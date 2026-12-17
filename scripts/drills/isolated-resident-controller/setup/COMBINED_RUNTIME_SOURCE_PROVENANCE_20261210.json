@@ -1,0 +1,129 @@
+{
+  "schema": "same-four-minimal-combined-source-provenance-v1",
+  "status": "OFFLINE_REVIEWED_SOURCE_INTEGRATION_ONLY",
+  "nativeSourceCommit": "a243b386b100a4d3d029e5e0b0182f351bcaacff",
+  "candidate": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/fixed-a243b386b100-integrated-01/candidate.json",
+    "sha256": "1a8381e01d3024276825f116818e8f47dde4c79f594ec9e2748ba43c33314cbe"
+  },
+  "stagingManifest": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-03/staging-manifest.json",
+    "sha256": "98201595068b452ced91bf481675240ec75d378cdc346016304456da13d78713"
+  },
+  "sources": [
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-03/reviewed-release/setup/minimal_worker_setup_v1.py",
+        "sha256": "a5e32fa74f4f8a8f1a60b0ae8fc604c16d5ae7730cc681965211b76275a98f83"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/setup/minimal_worker_setup_v1.py",
+      "relativePath": "setup/minimal_worker_setup_v1.py",
+      "beforeSha256": "db92343c7fa085958a35078d12d4c738528234fba57b9e1f26ae1364d997d028"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-03/reviewed-release/setup/test_minimal_worker_setup_v1.py",
+        "sha256": "85df249fe56e8e25716ff56d1ead6a419e22bffe3ff2b7c01b0682f6639bee5a"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/setup/test_minimal_worker_setup_v1.py",
+      "relativePath": "setup/test_minimal_worker_setup_v1.py",
+      "beforeSha256": "d75575c174348916d55299eef21540a7429f7f757134cc0b902f29b1a9f22b76"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-03/reviewed-release/activation/minimal_native_runtime_v1.py",
+        "sha256": "5c0693074f91b72c6b60d726c09adab52c2d6c6e47848b7188a6e7688bd74a36"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/activation/minimal_native_runtime_v1.py",
+      "relativePath": "activation/minimal_native_runtime_v1.py",
+      "beforeSha256": "e252624d2590cc196c89f3363853cdd571964f5443c6f88c3c6cb15235cdd661"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-03/reviewed-release/activation/minimal_native_launcher_v2.py",
+        "sha256": "ce2464e576111e15ebb8331eb8ec9cf6f10197f81fa4df2434a918fc820aff20"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/activation/minimal_native_launcher_v2.py",
+      "relativePath": "activation/minimal_native_launcher_v2.py",
+      "beforeSha256": null
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-03/reviewed-release/activation/test_minimal_borsh_install_v1.py",
+        "sha256": "b0df03cf32c4d247264d170bc4ab7f0853a9a03a9c90be2dfcf27980d3011d1b"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/activation/test_minimal_borsh_install_v1.py",
+      "relativePath": "activation/test_minimal_borsh_install_v1.py",
+      "beforeSha256": null
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-03/reviewed-release/activation/fixtures/minimal_native_runtime_pre_borsh_v1.py",
+        "sha256": "470edc5e5d686a98262d0c1e03618ac66398a5c55130422d29e422507ab39498"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/activation/fixtures/minimal_native_runtime_pre_borsh_v1.py",
+      "relativePath": "activation/fixtures/minimal_native_runtime_pre_borsh_v1.py",
+      "beforeSha256": null
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-03/reviewed-release/setup/README.combined-runtime-integration.ja.md",
+        "sha256": "ff83297e2bfb56f2336dc1acdc1fa9bd43ea735f4396c3c208bb9ab13e09f512"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/setup/README.combined-runtime-integration.ja.md",
+      "relativePath": "setup/README.combined-runtime-integration.ja.md",
+      "beforeSha256": null
+    }
+  ],
+  "offlineTestEvidence": [
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-02/combined-boundaries-01.json",
+      "sha256": "85c8dee059f631aebcef633f7c160baf19eb65763d4d4cc31bed0094a98b4e79"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-02/combined-integration-01.json",
+      "sha256": "14b6030494fc2f3d3bdf1b504388f7a656b1f9fe754c8f21451ab3ddb2380d8c"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-02/combined-defaults-01.json",
+      "sha256": "8bfc7d8029a2665c965ff6db14afa3cd3749852cbe413d2a0966e38b44505381"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-03/combined-borsh-01.json",
+      "sha256": "a5a75fe5888af02a0eb7509fbc302e3e1fadb3f7ccbffdd543120f24b8b2f9d3"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-combined-reader-03/borsh-contract-tests-01.json",
+      "sha256": "4b8aa71285db87a9949488f42e7192134b9aa950e9cb35127e9ee294ce45e4e7"
+    }
+  ],
+  "independentReviews": [
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-external-reader-review-01/INDEPENDENT_REVIEW.ja.md",
+      "sha256": "e900b53d4f3237323f800a5c850787bb7a3d94d6aa516c0705c2433e93dd4181"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-launcher-connection-01/independent-launcher-reader-tests-01.json",
+      "sha256": "29c1d1e69d77669430917bc24055e86c891fca6055cb1487994ffcd6bcac2cfd"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-minimal-borsh-install-01/independent-qualification-review-01.json",
+      "sha256": "2f8e6aab3cb4d9de069e5e0eec33e51adccf12f0b516978c0dfb5edc3ad9263c"
+    }
+  ],
+  "scopedQualificationDelivery": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-a243-private-qualification-01/delivery-manifest.json",
+    "sha256": "7f028a85e05831f78aa61cc749a9c530052ec5410399ef020690774fcbdb50fe"
+  },
+  "original69Preserved": true,
+  "sourceBoundaries89": true,
+  "fiveApiGraph23": true,
+  "defaultImports8": true,
+  "borsh67": true,
+  "allSelectedNativeTestsPassed": false,
+  "publicReleaseQualified": false,
+  "runtimeActivationValidated": false,
+  "nativeOperations": 0,
+  "actualIndependentControllerGroups": 1,
+  "thirdPartyIndependenceProven": false
+}

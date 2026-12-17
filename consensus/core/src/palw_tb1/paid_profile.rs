@@ -22,6 +22,7 @@ pub struct PaidTb1Profile {
 
 impl PaidTb1Profile {
     const TAG: &[u8; 8] = b"FOW1TB01";
+    const ORIGINAL_WINDOW_TAG: &[u8; 8] = b"FOW1TB02";
     const SIZE: usize =
         2 * 64 + 32 + stage_capacity::POLICY_BYTES + 8 + 33 + winner_clock::POLICY_BYTES + 6 * 8 + 4 + 3 * (64 + 8) + 4 + 2592 + 1;
 
@@ -33,16 +34,20 @@ impl PaidTb1Profile {
             ));
         }
         let mut bytes = borsh::to_vec(self)?;
-        bytes.extend_from_slice(Self::TAG);
+        bytes.extend_from_slice(if self.stage_capacity.original_window { Self::ORIGINAL_WINDOW_TAG } else { Self::TAG });
         Ok(bytes)
     }
 
     fn read(prefix: &[u8]) -> Option<Self> {
-        let bytes = prefix.strip_suffix(Self::TAG)?;
+        let (bytes, original_window) = match prefix.strip_suffix(Self::ORIGINAL_WINDOW_TAG) {
+            Some(body) => (body, true),
+            None => (prefix.strip_suffix(Self::TAG)?, false),
+        };
         let mut card = Self::try_from_slice(bytes.get(bytes.len().checked_sub(Self::SIZE)?..)?).ok()?;
         // FOW1TB01 selects the authenticated, short-freeze policy encoding.
         card.stage_capacity.authenticated_handover = true;
         card.stage_capacity.short_freeze = true;
+        card.stage_capacity.original_window = original_window;
         Some(card)
     }
 }

@@ -1,0 +1,127 @@
+{
+  "schema": "retirement-preflight-local-reservations-delivery-v1",
+  "source": {
+    "relative": "retirement_source_preflight_v2.py",
+    "sha256": "10a7b24825441e282fb1774aec5f47c6f1bf4ddf2483e3137835105409b7444b"
+  },
+  "files": [
+    {
+      "relative": "INDEPENDENT_RETIREMENT_PREFLIGHT_V2_REVIEW_01.ja.md",
+      "sha256": "054f17a9b03b5165645e23e42460b76479da0407c9b841db9dc666df97269b09"
+    },
+    {
+      "relative": "RETIREMENT_WALLET_RESERVATIONS_V2.ja.md",
+      "sha256": "4ccfb8295a3f945284c18fc52ce8077155265e0bdbbb37c63c64b83c04af8e6a"
+    },
+    {
+      "relative": "author-native-dependencies-review.json",
+      "sha256": "d9f79ae9edaf2ae20403dc229130c9079832a4c30875ce3032acbf4140f50541"
+    },
+    {
+      "relative": "author-review.json",
+      "sha256": "d9f79ae9edaf2ae20403dc229130c9079832a4c30875ce3032acbf4140f50541"
+    },
+    {
+      "relative": "build.py",
+      "sha256": "ac4b6e13c78e1fdd3fbc89fbf14a6d79581aa00f0df22c85b88cd248b09f621e"
+    },
+    {
+      "relative": "change-fragments.json",
+      "sha256": "68d2cd992e09c9e1460d75ffcae72ac9bd320486f1a14df5f5ebff1451e652ae"
+    },
+    {
+      "relative": "fixtures/four-quote-review.json",
+      "sha256": "f0b8284c79ab12ac3d4f3ece6a6dadfa694c440a50b0ef244d92a7e3a9b7769f"
+    },
+    {
+      "relative": "fixtures/inspection.json",
+      "sha256": "ed33ec1b5938c4ba70165504524332077ede2fd5aca8929ecabfa9ddc593ef41"
+    },
+    {
+      "relative": "fixtures/node-1.quote.json",
+      "sha256": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168"
+    },
+    {
+      "relative": "fixtures/node-1.wallet.json",
+      "sha256": "f158a1b70d709838b97fcde74aece656dd908d1e4726243ccbc8df70dd60bdf2"
+    },
+    {
+      "relative": "fixtures/node-2.quote.json",
+      "sha256": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168"
+    },
+    {
+      "relative": "fixtures/node-2.wallet.json",
+      "sha256": "ec1e4273306b1aaf4629b39284228139b4c1337844b839ba398d54482e6cdf0b"
+    },
+    {
+      "relative": "fixtures/node-3.quote.json",
+      "sha256": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168"
+    },
+    {
+      "relative": "fixtures/node-3.wallet.json",
+      "sha256": "ec1e4273306b1aaf4629b39284228139b4c1337844b839ba398d54482e6cdf0b"
+    },
+    {
+      "relative": "fixtures/node-4.quote.json",
+      "sha256": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168"
+    },
+    {
+      "relative": "fixtures/node-4.wallet.json",
+      "sha256": "ec1e4273306b1aaf4629b39284228139b4c1337844b839ba398d54482e6cdf0b"
+    },
+    {
+      "relative": "harness-failure-01.json",
+      "sha256": "cc8e7011572e4ec0590545d5278bebe08fd3fcbcdff03f39f2357cc6c3effc6c"
+    },
+    {
+      "relative": "independent-native-dependencies-guard-01.json",
+      "sha256": "a2eb9df00447ac31f1ea7cd1fc0ed521d60f883f188a90c81be34d30f39d33f1"
+    },
+    {
+      "relative": "independent-native-dependencies-review-01.json",
+      "sha256": "d9f79ae9edaf2ae20403dc229130c9079832a4c30875ce3032acbf4140f50541"
+    },
+    {
+      "relative": "independent-native-dependencies-review-01.log",
+      "sha256": "862e0bb5e0491c3f06804cf50175c6e83ddd0fa6dcd7159a24e732c26feed730"
+    },
+    {
+      "relative": "native-source/bond.rs.source.excerpts.txt",
+      "sha256": "1b45354a01a62c39da8bc1974175f3b804d3021635a32b855b1c9ea246309709"
+    },
+    {
+      "relative": "native-source/retained_public_identifier_guards.py",
+      "sha256": "df4189e582efdff2dcd229e5e6ba1970bf3038c2268186bc680cfda98bafba85"
+    },
+    {
+      "relative": "native-source/wallet.rs.source.excerpts.txt",
+      "sha256": "8f2fa47fb03b6b4acd9e483afdd24613849f5f74a3e248382bc1e18969141acf"
+    },
+    {
+      "relative": "original/retirement_source_preflight.py",
+      "sha256": "66f2d207a1f2854f80d5c636c9f3d995bf63a8420e526e3a86420a37719d3069"
+    },
+    {
+      "relative": "retirement_source_preflight_v2.py",
+      "sha256": "10a7b24825441e282fb1774aec5f47c6f1bf4ddf2483e3137835105409b7444b"
+    },
+    {
+      "relative": "review.harness-before-token-fix-01.py.txt",
+      "sha256": "bedae7f50d4a1080ba82f022497f137dd90c3355113cf43b5fdc457c3f8266c1"
+    },
+    {
+      "relative": "review.py",
+      "sha256": "77445cf8ee758a87989c3ca16894f13ffd8da9f6ecc3472205dcd26c2adf7fe3"
+    },
+    {
+      "relative": "review_native_dependencies.py",
+      "sha256": "a82102d659edf104127b840dc5eff163465c681caf2363dc0ac35ea46d6addd3"
+    }
+  ],
+  "authorCases": 36,
+  "independentCases": 36,
+  "nativeActionsBySourceTests": 0,
+  "newNativeRetirementNotClaimed": true,
+  "oldHelperPreserved": true,
+  "nativeNodeAndCliUnchanged": true
+}

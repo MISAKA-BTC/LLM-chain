@@ -1,5 +1,6 @@
-//! Offline preparation only. The native lifecycle reader checks canonical state
-//! again when it encounters the funded transaction.
+//! Manual preparation remains offline. The optional automatic mode observes
+//! selected state and stages only pre-approved packets for the existing holder.
+mod automatic;
 use super::{CliError, CliResult, CreditTerminalAction, exit, paid_submission::persist_new};
 use kaspa_consensus_core::{
     Hash64,
@@ -22,7 +23,19 @@ fn error(reason: impl ToString) -> CliError {
 #[serde(deny_unknown_fields)]
 struct Request {
     freeze: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
     credits: Vec<Credit>,
+    #[serde(default)]
+    tx_budgets: Vec<TxRange>,
+    automatic: Option<automatic::Settings>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TxRange {
+    budget: Hash64,
+    first: u16,
+    end_exclusive: u16,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +49,19 @@ fn opening(mut request: Request, policy: &SchedulePolicy) -> Result<ReserveOpeni
     for row in request.credits {
         if members.insert(row.work, row.purpose).is_some() {
             return Err(error("duplicate work in SCHEDULE reservation"));
+        }
+    }
+    for range in request.tx_budgets {
+        if range.first >= range.end_exclusive {
+            return Err(error("empty EXEC_TX permit range"));
+        }
+        for index in range.first..range.end_exclusive {
+            let id =
+                kaspa_consensus_core::palw_state_v2::exec_carrier::tx_budget::permit_id(range.budget, index, policy.allocation_policy)
+                    .ok_or_else(|| error("EXEC_TX permit outside profile"))?;
+            if members.insert(id, ExecPurpose::Transactions).is_some() || members.len() > policy.max_reservation_changes as usize {
+                return Err(error("duplicate or excessive EXEC_TX reservation"));
+            }
         }
     }
     // The supplied root, when present, is an assertion about the canonical set.
@@ -54,9 +80,15 @@ fn opening(mut request: Request, policy: &SchedulePolicy) -> Result<ReserveOpeni
     ReserveOpening::decode(&opening.payload().map_err(error)?, policy).map_err(error)
 }
 
-pub(super) fn reserve(input: &Path, profile: &Path, output: &Path) -> CliResult {
-    let request = serde_json::from_reader(BufReader::new(File::open(input).map_err(error)?)).map_err(error)?;
+pub(super) async fn reserve(ctx: &crate::node::Ctx, input: &Path, profile: &Path, output: &Path) -> CliResult {
+    let mut request: Request = serde_json::from_reader(BufReader::new(File::open(input).map_err(error)?)).map_err(error)?;
     let policy = serde_json::from_reader(BufReader::new(File::open(profile).map_err(error)?)).map_err(error)?;
+    if let Some(settings) = request.automatic.take() {
+        if !request.credits.is_empty() || !request.tx_budgets.is_empty() {
+            return Err(error("automatic SCHEDULE selection cannot mix manual credits"));
+        }
+        return automatic::run(ctx, settings, request.freeze, policy, output).await;
+    }
     let opening = opening(request, &policy)?;
     let intent = opening.commitment().map_err(error)?;
     let packet = opening.payload().map_err(error)?;

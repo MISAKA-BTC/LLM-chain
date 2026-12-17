@@ -39,6 +39,56 @@ pub fn palw_lead_model_opportunity_v1(
     budget.check_model_block_room_v1(mirror, &model, candidate_daa, crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1)
 }
 
+/// Class-local reasons to hold new work. The existing RPC renders these as
+/// text; producers use the typed decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PalwProducerClassHoldV1 {
+    Frozen,
+    MiningStopped,
+    MiningAuthorityNotEnrolled,
+    MiningNotAuthorized,
+    ModelBlockOpportunity,
+}
+
+impl PalwProducerClassHoldV1 {
+    pub fn detail(self, class: Hash64) -> String {
+        match self {
+            Self::Frozen => crate::palw_state_v2::PalwStateV2Error::FrozenClass(class).to_string(),
+            Self::MiningStopped => format!("class {class} mining is stopped under the common model policy"),
+            Self::MiningAuthorityNotEnrolled => format!("class {class} has no common model mining authorization: MAD2 authority is not enrolled at the selected parent"),
+            Self::MiningNotAuthorized => format!("class {class} has no common model mining authorization at the selected parent"),
+            Self::ModelBlockOpportunity => crate::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity.to_string(),
+        }
+    }
+}
+
+/// Diagnose the attempt fold's class check without changing its consensus
+/// error or applying new-work authorization to existing obligations.
+pub fn palw_producer_class_hold_v1(
+    state: &PalwChainStateV2,
+    class: Hash64,
+    daa: u64,
+    common_admission: bool,
+    protocol_cut: Option<u64>,
+) -> Option<PalwProducerClassHoldV1> {
+    use crate::palw_state_v2::PalwClassStatusV2;
+
+    if state.class(&class).is_some_and(|row| matches!(row.status, PalwClassStatusV2::Frozen { .. })) {
+        return Some(PalwProducerClassHoldV1::Frozen);
+    }
+    if common_admission && !state.model_mining_authorized_at_cut(class, daa, protocol_cut) {
+        if state.common_model_stopped(class) || state.retirement_review(class).is_some_and(|review| review.active(daa)) {
+            Some(PalwProducerClassHoldV1::MiningStopped)
+        } else if state.mad2_admission_authority().is_none() {
+            Some(PalwProducerClassHoldV1::MiningAuthorityNotEnrolled)
+        } else {
+            Some(PalwProducerClassHoldV1::MiningNotAuthorized)
+        }
+    } else {
+        None
+    }
+}
+
 /// The bond half — read only when a producer names the bond it intends to sign under.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PalwProducerBondFactsV2 {
@@ -265,6 +315,7 @@ pub struct PalwProducerFactsV2 {
     /// `Prefetching` reported no reason not to produce, and its producer mined claims its own chain
     /// refused (the 2026-09-23 route-matrix audit's #7).
     pub class_admission_refusal: Option<String>,
+    pub class_hold: Option<PalwProducerClassHoldV1>,
     /// **T-2(a)'s share of this class for the named bond, and what the bond holds against it at the
     /// tip** — `(share, unlicensed)` from `palw_bond_class_share_read_v1`, filled by the caller that
     /// fills [`Self::class_admission_refusal`]; `None` where the share is no rule (below R-core+, the
@@ -330,12 +381,26 @@ impl PalwProducerFactsV2 {
         Ok(())
     }
 
+    /// Recheck the signer and its backing independently of class and attempt
+    /// capacity. A binder may legitimately run at the exposure ceiling.
+    pub fn check_producer_bond_v3(&self, local_pubkey: &[u8], rcore_plus: bool) -> Result<&PalwProducerBondFactsV2, &'static str> {
+        self.ready_to_spend_receipts(local_pubkey)?;
+        let bond = self.bond.as_ref().ok_or(PALW_NOT_READY_BOND_UNKNOWN_V2)?;
+        if rcore_plus && bond.producer_floor_shortfall.is_some() {
+            return Err(PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2);
+        }
+        // ADR-0160 lane liab (AG-3): admission refuses a frozen bond after the floor (`ProducerFrozen`).
+        if rcore_plus && bond.frozen {
+            return Err(PALW_NOT_READY_BOND_FROZEN_V1);
+        }
+        Ok(bond)
+    }
+
     /// Every stateful precondition a producer can check BEFORE running an inference, in one
     /// answer. `Ok(())` is not a promise the block lands — the chain can move underneath it —
     /// but each `Err` is a reason it certainly would not have.
     pub fn ready_to_produce(&self, local_pubkey: &[u8]) -> Result<(), &'static str> {
-        self.ready_to_spend_receipts(local_pubkey)?;
-        let bond = self.bond.as_ref().ok_or(PALW_NOT_READY_BOND_UNKNOWN_V2)?;
+        let bond = self.check_producer_bond_v3(local_pubkey, false)?;
         if self.class_admission_refusal.is_some() {
             return Err(PALW_NOT_READY_CLASS_NOT_ADMITTING_V2);
         }
@@ -362,15 +427,7 @@ impl PalwProducerFactsV2 {
         if !rcore_plus {
             return self.ready_to_produce(local_pubkey);
         }
-        self.ready_to_spend_receipts(local_pubkey)?;
-        let bond = self.bond.as_ref().ok_or(PALW_NOT_READY_BOND_UNKNOWN_V2)?;
-        if bond.producer_floor_shortfall.is_some() {
-            return Err(PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2);
-        }
-        // ADR-0160 lane liab (AG-3): admission refuses a frozen bond after the floor (`ProducerFrozen`).
-        if bond.frozen {
-            return Err(PALW_NOT_READY_BOND_FROZEN_V1);
-        }
+        let bond = self.check_producer_bond_v3(local_pubkey, true)?;
         if self.class_admission_refusal.is_some() {
             return Err(PALW_NOT_READY_CLASS_NOT_ADMITTING_V2);
         }
@@ -688,6 +745,7 @@ pub fn palw_producer_facts_v4(
     Some(PalwProducerFactsV2 {
         // The caller that holds the block's fences asks the fold's class gate (route-matrix #7).
         class_admission_refusal: None,
+        class_hold: None,
         bond_class_share: None,
         // Lane bind-deadlock: the caller that holds `Params::palw_anchor_at_ceiling` fills it.
         binder_due: false,

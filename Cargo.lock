@@ -3860,6 +3860,7 @@ dependencies = [
  "criterion",
  "crossbeam-channel",
  "faster-hex 0.10.1",
+ "fips205",
  "flate2",
  "futures-util",
  "indexmap 2.14.0",
@@ -3906,6 +3907,7 @@ dependencies = [
  "misaka-palw-tir-exec",
  "misaka-palw-tir-lower",
  "misaka-palw-tir-sketch",
+ "misaka-pq-auth",
  "once_cell",
  "parking_lot",
  "rand 0.8.6",
@@ -5502,6 +5504,7 @@ dependencies = [
  "tokio",
  "toml",
  "workflow-log",
+ "zeroize",
 ]
 
 [[package]]
@@ -6188,6 +6191,7 @@ dependencies = [
  "log",
  "misaka-endpoints",
  "rand 0.8.6",
+ "serde_json",
  "tokio",
  "uuid",
 ]
@@ -6603,6 +6607,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha3",
+ "sysinfo",
  "tempfile",
  "thiserror 1.0.64",
  "tokio",

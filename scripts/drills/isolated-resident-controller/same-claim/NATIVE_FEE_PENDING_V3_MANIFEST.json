@@ -1,0 +1,77 @@
+{
+  "archiveRoot": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-fee-pending-v3-source-01",
+  "bounds": {
+    "beforeBlue": 5750,
+    "beforeDaa": 2957,
+    "firstActualExecutionRounds": 1,
+    "maximumIndependentPending": 4,
+    "maximumSelectedChildrenPerOperation": 16,
+    "nativePerBlockMaximumMassComponent": 500000,
+    "ordinaryFeesSompi": 16250000,
+    "originalTransactions": 65,
+    "perTransactionMaximumMassComponent": 250000,
+    "physicalLeaves": 61
+  },
+  "documentation": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/NATIVE_FEE_PENDING_V3.ja.md",
+    "sha256": "005acc0204fbee45c962c4abf2c04d1c4b1c3bf06734ef8432957797cd944b35"
+  },
+  "nativeExecutionByAgent": false,
+  "originalPlanModified": false,
+  "originalSource": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/ordinary_fee_coordinator_v2.py",
+    "sha256": "eda234fbb44204397e23604bb0ed593f614842a0d786421a051d116984bcd957"
+  },
+  "parentHeldStop": {
+    "blue": 5604,
+    "daa": 2801,
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-cohort6-fees-v2-boundary-stop-01.json",
+    "sha256": "b0f2da677e328dcb0998271ff7b293e187e82ccca63e6ff594b72cda16979c46"
+  },
+  "plan": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-cohort6-physical-fees-v7-01.plan.json",
+    "sha256": "5a5acf14e8830461fc4da29d275461709c1c84fd4a1ca74bf13f48e00aed9ee9"
+  },
+  "reports": [
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-fee-pending-v3-source-01/gc2_audit/fee_parallel_01/offline-review-01.json",
+      "sha256": "e08e88218feb62ce5eb0c27381e4250e0d9266e8f98f685aa1242de7aed81818"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-fee-pending-v3-source-01/gc2_audit/fee_parallel_01/offline-review-02.json",
+      "sha256": "0b27229bfe35b565d66272f9c207baab6f4b37cfdaf401cfc3d427ae6fceff64"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-fee-pending-v3-source-01/gc2_audit/fee_parallel_01/independent-fee-parallel-review-01.json",
+      "sha256": "0b27229bfe35b565d66272f9c207baab6f4b37cfdaf401cfc3d427ae6fceff64"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-fee-pending-v3-source-01/gc2_audit/fee_parallel_01/independent-fee-parallel-review-01-guard.json",
+      "sha256": "cd9bf4b9fd0e9c5578b4bb278fd58afa91db1e9575affbbc13abe36f4557f8f8"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-fee-pending-v3-source-01/gc2_audit/fee_parallel_01/independent-fee-parallel-review-01.log",
+      "sha256": "7a81aae9c7de78c45b71c6a2cc72d79e0092817e7d210fff770a26eaf7a62886"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-fee-pending-v3-source-01/gc2_audit/fee_parallel_01/INDEPENDENT_FEE_PARALLEL_REVIEW_01.ja.md",
+      "sha256": "8b955dccd2f63b24bf95d16a3808ae7ffc2abecfae7fa709dcc0ee42bba6e373"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-fee-pending-v3-source-01/gc2_audit/fee_parallel_01/NATIVE_PENDING_SELECTION_BOUNDARY.ja.md",
+      "sha256": "725cac69e71f20882dbb555fe27b301f330bcb5cd373805ae1201018ceb1bfc7"
+    }
+  ],
+  "schema": "native-fee-pending-v3-delivery-manifest-v1",
+  "singleBlockInclusionGranted": false,
+  "source": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/ordinary_fee_coordinator_v3.py",
+    "sha256": "f88310a5dfb248a5ab08cb1b3f3bd7038ee2aee3b6fe028f7e251117afef46e6"
+  },
+  "status": "INDEPENDENTLY_REVIEWED_SOURCE",
+  "test": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-fee-pending-v3-source-01/gc2_audit/fee_parallel_01/review_fee_parallel_v3.py",
+    "sha256": "22954b0d5be16991df84b2becdc0e96b40ee6b5b229c2fe71d14317d51d133f5"
+  },
+  "throughputGuaranteeClaimed": false
+}

@@ -1340,7 +1340,13 @@ pub(super) fn resolve_exact_pending_v18(
     b.native_reservation.grow_v1(requests).map_err(PalwStateV2Error::NativeResource)?;
     let closed = super::palw_claim_local_compact_sources_v1::PalwClosedClaimSourceV1 {
         version: 1,
-        ruleset: row.ruleset,
+        // Pending was authenticated at removal. A5 is a new row written at
+        // closed_at, which may now be on the other side of the ROLE fence.
+        ruleset: if b.extras.common_role_release_v2 {
+            b.extras.native_fact_ruleset.ok_or_else(|| err(bad("terminal18 missing native closure writer")))?
+        } else {
+            row.ruleset
+        },
         claim: id,
         birth: row.birth,
         original: row.original.clone(),
@@ -1741,7 +1747,7 @@ pub(super) fn validate_network_context_v18(
         let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &global.palw_consensus_mode else {
             return Err(bad("terminal18 pending requires configured V2 network"));
         };
-        if row.ruleset != global.consensus_params_id() {
+        if row.ruleset != global.consensus_params_id_at_role_cut(row.removed.daa_score) {
             return Err(bad("terminal18 pending differs from actual configured native ruleset"));
         }
         if let Err(e) = check_record(s, &bundle.state, rv, &row) {
@@ -1756,7 +1762,7 @@ pub(super) fn validate_network_context_v18(
     result.map_err(err)?;
     nodes::complete_rows(&StateNodesV2(s), root(s, PAID_LEDGER, None).map_err(err)?, |_, rv| {
         let row = body::<PaidLedgerV18>(s, rv)?;
-        if row.ruleset != global.consensus_params_id() {
+        if row.ruleset != global.consensus_params_id_at_role_cut(row.birth.daa_score) {
             return Err(bad("owner18 paid native ledger belongs to another ruleset"));
         }
         Ok(())

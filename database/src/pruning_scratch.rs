@@ -28,19 +28,30 @@ fn lock(file: &fs::File) -> io::Result<()> {
 
 pub fn open() -> io::Result<Arc<DB>> {
     let budget = storage_budget::global();
-    let base = if budget.is_some() { storage_budget::managed_temp_dir() } else { std::env::temp_dir().join("rusty-kaspa") };
+    let base = match budget {
+        Some(b) => b.root().join(storage_budget::STORAGE_TMP_DIR),
+        None => std::env::temp_dir().join("rusty-kaspa"),
+    };
     open_in(&base, budget)
+}
+
+/// Planned transient reservation for one capped proof DB. Use the same
+/// settings as `open` to check the configured allowance before IBD starts.
+pub fn required_budget_bytes() -> u64 {
+    StorageDbBounds::PRUNING_SCRATCH.transient_bound()
 }
 
 fn open_in(base: &Path, budget: Option<&Arc<storage_budget::StorageBudget>>) -> io::Result<Arc<DB>> {
     // Proof construction can hold consensus locks. Reserve from the last scan
     // without invoking reclaim callbacks that may need the same locks.
-    let bounds = budget.map(|_| StorageDbBounds::SMALL);
+    let bounds = budget.map(|_| StorageDbBounds::PRUNING_SCRATCH);
     let reservation = budget
-        .zip(bounds)
-        .map(|(b, limits)| b.reserve(storage_budget::StorageCategory::IbdSpill, limits.transient_bound()))
+        .map(|b| b.reserve(storage_budget::StorageCategory::IbdSpill, required_budget_bytes()))
         .transpose()
         .map_err(io::Error::other)?;
+    if let Some(hold) = &reservation {
+        hold.check_fresh_allocation(base).map_err(io::Error::other)?;
+    }
     fs::create_dir_all(base)?;
     let directory = tempfile::Builder::new().prefix(PREFIX).tempdir_in(base)?;
     #[cfg(unix)]
@@ -114,12 +125,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scratch_rechecks_physical_space_with_an_inflight_producer_before_creating_any_files() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory, StorageRefusal, StorageRefusalReason};
+
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("storage-tmp");
+        let config = StorageBudgetConfig::for_cap(root.path().to_owned(), 8_000_000_000);
+        let quote = 1 << 20;
+        let needed = config.physical_margin_bytes + required_budget_bytes() + quote;
+        let free = Arc::new(AtomicU64::new(40_000_000_000));
+        let probe = free.clone();
+        let budget = StorageBudget::with_probe(
+            config,
+            Arc::new(move |_| {
+                let available = probe.load(Ordering::SeqCst);
+                (available != 0).then_some(available)
+            }),
+        );
+        budget.assign_path(base.clone(), StorageCategory::IbdSpill);
+        let producer = budget.reserve(StorageCategory::PalwRetained, quote).unwrap();
+        let before = budget.snapshot();
+        for (available, reason) in [(needed - 1, StorageRefusalReason::PhysicalVolume), (0, StorageRefusalReason::UnknownVolume)] {
+            free.store(available, Ordering::SeqCst);
+            let error = open_in(&base, Some(&budget)).err().expect("scratch must refuse before opening");
+            assert_eq!(error.get_ref().unwrap().downcast_ref::<StorageRefusal>().unwrap().reason, reason);
+            assert!(!base.exists());
+            assert_eq!(budget.snapshot().reserved, before.reserved);
+            assert_eq!(budget.snapshot().physical_free, before.physical_free);
+        }
+        free.store(needed, Ordering::SeqCst);
+        let db = open_in(&base, Some(&budget)).unwrap();
+        assert_eq!(budget.snapshot().reserved[StorageCategory::IbdSpill.index()], required_budget_bytes());
+        // Keep a scan of the old directory after its final owner has gone.
+        free.store(40_000_000_000, Ordering::SeqCst);
+        budget.refresh_measurement();
+        assert!(budget.snapshot().scanned[StorageCategory::IbdSpill.index()] > 0);
+        drop(db);
+        assert_eq!(budget.snapshot().reserved, before.reserved);
+        // A new, still unwritten spill cannot be credited for the old directory.
+        let other = budget.reserve(StorageCategory::IbdSpill, quote).unwrap();
+        free.store(needed + quote - 1, Ordering::SeqCst);
+        let error = open_in(&base, Some(&budget)).err().expect("the previous directory cannot fund a new DB");
+        assert_eq!(error.get_ref().unwrap().downcast_ref::<StorageRefusal>().unwrap().reason, StorageRefusalReason::PhysicalVolume);
+        assert_eq!(budget.snapshot().reserved[StorageCategory::IbdSpill.index()], quote);
+        free.store(needed + quote, Ordering::SeqCst);
+        drop(open_in(&base, Some(&budget)).unwrap());
+        drop(other);
+        assert_eq!(budget.snapshot().reserved, before.reserved);
+        drop(producer);
+        assert_eq!(budget.snapshot().reserved[StorageCategory::PalwRetained.index()], 0);
+    }
+
+    #[test]
     fn scratch_reserves_before_open_and_releases_with_last_db_reference() {
         use storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory};
         let root = tempfile::tempdir().unwrap();
         let base = root.path().join("storage-tmp");
         let mut cfg = StorageBudgetConfig::for_cap(root.path().to_owned(), 30_000_000_000);
-        let amount = StorageDbBounds::SMALL.transient_bound();
+        let amount = required_budget_bytes();
         cfg.budgets[StorageCategory::IbdSpill.index()] = amount;
         let budget = StorageBudget::with_probe(cfg, Arc::new(|_| Some(40_000_000_000)));
         budget.assign_path(base.clone(), StorageCategory::IbdSpill);
@@ -136,6 +200,58 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(budget.refresh().reserved[StorageCategory::IbdSpill.index()], 0);
         assert!(open_in(&base, Some(&budget)).is_ok());
+    }
+
+    #[test]
+    fn scratch_opens_under_default_8gb_cap_and_refuses_subthreshold_budget_before_writing() {
+        use storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory};
+        let root = tempfile::tempdir().unwrap();
+        let mut cfg = StorageBudgetConfig::for_cap(root.path().to_owned(), 8_000_000_000);
+        let spill = StorageCategory::IbdSpill.index();
+        let required = required_budget_bytes();
+        assert_eq!(cfg.budgets[spill], 214_748_364);
+        assert_eq!(required, 184_549_376);
+        assert!(StorageDbBounds::SMALL.transient_bound() > cfg.budgets[spill]);
+
+        let base = root.path().join("storage-tmp");
+        let budget = StorageBudget::with_probe(cfg.clone(), Arc::new(|_| Some(40_000_000_000)));
+        budget.assign_path(base.clone(), StorageCategory::IbdSpill);
+        budget.refresh();
+        let db = open_in(&base, Some(&budget)).unwrap();
+        // Check the settings RocksDB actually opened, not just the estimate.
+        let options = fs::read_dir(db.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("OPTIONS-"))
+            .max()
+            .unwrap();
+        let actual = fs::read_to_string(options).unwrap();
+        let bounds = StorageDbBounds::PRUNING_SCRATCH;
+        for (name, value) in [
+            ("max_total_wal_size", bounds.max_total_wal_size),
+            ("target_file_size_base", bounds.target_file_size_base),
+            ("max_compaction_bytes", bounds.max_compaction_bytes),
+            ("max_manifest_file_size", bounds.max_manifest_file_size as u64),
+            ("max_log_file_size", bounds.max_log_file_size as u64),
+            ("max_background_jobs", bounds.max_background_jobs as u64),
+        ] {
+            let expected = format!("{name}={value}");
+            assert!(actual.lines().any(|line| line.trim() == expected), "missing RocksDB option {expected}");
+        }
+        db.put(b"proof-row", b"retained data").unwrap();
+        db.flush().unwrap();
+        assert_eq!(db.get(b"proof-row").unwrap().as_deref(), Some(&b"retained data"[..]));
+        assert_eq!(budget.refresh().reserved[spill], required);
+        drop(db);
+        assert_eq!(budget.refresh().reserved[spill], 0);
+
+        cfg.budgets[spill] = required - 1;
+        let too_small = StorageBudget::with_probe(cfg, Arc::new(|_| Some(40_000_000_000)));
+        too_small.refresh();
+        let refused_path = root.path().join("refused");
+        assert!(open_in(&refused_path, Some(&too_small)).is_err());
+        assert!(!refused_path.exists());
+        assert_eq!(too_small.refresh().reserved[spill], 0);
     }
 
     #[test]

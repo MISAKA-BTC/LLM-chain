@@ -494,32 +494,76 @@ fn retention_prune_plan_with_material_v1(
     free: u64,
     reserve: u64,
 ) -> (Vec<usize>, u64) {
-    plan_retention_for_horizons(claims, chain, material_owed, attempt_horizon,
-                                crate::palw_producer::PALW_RETENTION_HORIZON, free, reserve)
+    plan_retention_for_horizons(claims, chain, |row| GcCheck::unattributed(material_owed(row)), attempt_horizon,
+                                crate::palw_producer::PALW_RETENTION_HORIZON, free, reserve, &mut ReclaimInventory::default())
 }
 
+// Local pins short-circuit the oracle. Never infer a branch from the pass clock.
+enum GcCheck {
+    Publication,
+    PressureGrace,
+    Oracle(Result<kaspa_consensus_core::api::PalwMaterialGcObservationV1, String>),
+}
+
+impl GcCheck {
+    fn unattributed(result: Result<bool, String>) -> Self {
+        Self::Oracle(result.map(|held| (held, None, "unattributed")))
+    }
+
+    fn hold(self, i: usize, row: &RetainedClaimV1, inventory: &mut ReclaimInventory, recheck: bool) -> Option<&'static str> {
+        if let Some(trace) = inventory.tracked.get_mut(&i) {
+            trace.cuts[usize::from(recheck)] = match &self {
+                Self::Oracle(Ok((_, cut, source))) => Some((*cut, *source)),
+                Self::Oracle(Err(_)) => Some((None, "unavailable")),
+                _ => None,
+            };
+        }
+        match self {
+            Self::Publication => Some("publication"),
+            Self::PressureGrace => Some("pressure_grace"),
+            Self::Oracle(Ok((true, _, _))) => Some("oracle_pinned"),
+            Self::Oracle(Ok((false, _, _))) => None,
+            Self::Oracle(Err(_)) => {
+                inventory.pending(row);
+                Some("oracle_unavailable")
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_retention_for_horizons(
     claims: &[RetainedClaimV1],
     chain: impl Fn(&RetainedClaimV1) -> Option<RetainedChainViewV1>,
-    material_owed: impl Fn(&RetainedClaimV1) -> Result<bool, String>,
+    material_owed: impl Fn(&RetainedClaimV1) -> GcCheck,
     attempt_horizon: Duration,
     free_prompt_horizon: Duration,
     free: u64,
     reserve: u64,
+    inventory: &mut ReclaimInventory,
 ) -> (Vec<usize>, u64) {
     let mut doomed = Vec::new();
     let mut pressure_candidates = Vec::new();
     let mut freed = 0u64;
     for (i, c) in claims.iter().enumerate() {
-        if c.age.is_none() || !matches!(material_owed(c), Ok(false)) {
+        if c.age.is_none() {
+            inventory.note(i, "unknown_age", "not_run", "kept");
+            continue;
+        }
+        if let Some(reason) = material_owed(c).hold(i, c, inventory, false) {
+            inventory.note(i, reason, "not_run", "kept");
             continue;
         }
         let view = chain(c);
         if view.as_ref().is_some_and(|view| view.da_owed) {
+            inventory.note(i, "da_owed", "not_run", "kept");
             continue;
         }
         let due = match c.kind {
-            RetainedKindV1::Unknown => continue,
+            RetainedKindV1::Unknown => {
+                inventory.note(i, "unknown_kind", "not_run", "kept");
+                continue;
+            }
             // The attempt lane's bytes say what the claim is, whatever the chain knows yet.
             RetainedKindV1::Attempt => crate::palw_producer::retained_capture_prune_due_v1(
                 c.age,
@@ -540,8 +584,11 @@ fn plan_retention_for_horizons(
             freed = freed.saturating_add(c.bytes);
         } else if free < reserve && c.bytes > 0 && c.kind != RetainedKindV1::FreePrompt {
             pressure_candidates.push(i);
+        } else {
+            inventory.note(i, "not_due", "not_run", "kept");
         }
     }
+    inventory.due_by_age = doomed.len();
     // The space rule picks the oldest eligible attempts first, then eligible
     // foreign copies. DA-owed copies were excluded above in both cases.
     let mut short = reserve.saturating_sub(free.saturating_add(freed));
@@ -550,12 +597,17 @@ fn plan_retention_for_horizons(
             let c = &claims[i];
             (c.kind == RetainedKindV1::Foreign, std::cmp::Reverse(c.age.unwrap_or(Duration::MAX)), i)
         });
-        for i in pressure_candidates {
+        for &i in &pressure_candidates {
             if short == 0 {
                 break;
             }
             doomed.push(i);
             short = short.saturating_sub(claims[i].bytes);
+        }
+    }
+    if inventory.samples.is_some() || !inventory.tracked.is_empty() {
+        for &i in &pressure_candidates[doomed.len() - inventory.due_by_age..] {
+            inventory.note(i, "pressure_not_needed", "not_run", "kept");
         }
     }
     (doomed, short)
@@ -581,14 +633,106 @@ fn capture_unlink_allocation(meta: &std::fs::Metadata, _previous: Option<&Retain
     unlink_allocation(meta)
 }
 
+const GC_LOG: &str = "kaspad::palw_retention::gc";
+
+// One representative per fixed decision tuple per pass. No path, material,
+// raw error or arbitrary extension is ever copied into the diagnostic.
+#[derive(Debug)]
+struct GcSample {
+    index: usize,
+    decision: (&'static str, &'static str, &'static str),
+    groups: usize,
+}
+
+impl GcSample {
+    fn line(&self, claims: &[RetainedClaimV1], pass_daa: u64) -> String {
+        let row = &claims[self.index];
+        let (plan, recheck, outcome) = self.decision;
+        let has = |ext: &str| row.files.iter().any(|f| f.path.extension().is_some_and(|s| s == ext));
+        format!(
+            "gc_sample pass_virtual_daa={pass_daa} branch=unknown sample_claim={} kind={:?} material={} answer={} replay={} \
+             plan={plan} recheck={recheck} outcome={outcome} decision_groups={}",
+            row.claim, row.kind, has("material"), has("answer"), has("replay"), self.groups,
+        )
+    }
+}
+
+type GcCut = (Option<(Hash64, u64)>, &'static str);
+
+#[derive(Default)]
+struct TrackedGc {
+    cuts: [Option<GcCut>; 2],
+    decision: Option<(&'static str, &'static str, &'static str)>,
+    first_unlink_error: Option<std::io::ErrorKind>,
+}
+
+impl TrackedGc {
+    fn line(&self, row: &RetainedClaimV1, pass_daa: u64) -> String {
+        fn at(cut: Option<GcCut>) -> String {
+            match cut {
+                Some((Some((sink, daa)), source)) => format!("{source}/{sink}/{daa}"),
+                Some((None, source)) => format!("{source}/unknown/unknown"),
+                None => "not_run".into(),
+            }
+        }
+        let (plan, recheck, outcome) = self.decision.unwrap_or(("unknown", "unknown", "unobserved"));
+        let has = |ext: &str| row.files.iter().any(|f| f.path.extension().is_some_and(|s| s == ext));
+        format!(
+            "gc_claim pass_virtual_daa={pass_daa} claim={} kind={:?} material={} answer={} replay={} \
+             plan={plan} plan_cut={} recheck={recheck} recheck_cut={} outcome={outcome} first_unlink_error={:?}",
+            row.claim, row.kind, has("material"), has("answer"), has("replay"),
+            at(self.cuts[0]), at(self.cuts[1]), self.first_unlink_error,
+        )
+    }
+}
+
+// Optional, bounded diagnostics only. Match by index so a foreign copy
+// and the producer's copy cannot overwrite each other's observations.
+type GcTargets = (std::collections::BTreeMap<usize, TrackedGc>, std::collections::BTreeSet<Hash64>);
+
+fn tracked_gc(claims: &[RetainedClaimV1], filter: &str) -> Option<GcTargets> {
+    const MAX_IDS: usize = 32;
+    let mut ids = std::collections::BTreeSet::new();
+    for (index, raw) in filter.split(',').enumerate() {
+        if index >= MAX_IDS || raw.len() != 128 || !ids.insert(raw.parse::<Hash64>().ok()?) {
+            return None;
+        }
+    }
+    let mut missing = ids.clone();
+    let mut tracked = std::collections::BTreeMap::new();
+    for (index, row) in claims.iter().enumerate() {
+        if ids.contains(&row.claim) {
+            missing.remove(&row.claim);
+            tracked.insert(index, TrackedGc::default());
+        }
+    }
+    Some((tracked, missing))
+}
+
 #[derive(Default)]
 struct ReclaimInventory {
     pending_groups: usize,
     pending_bytes: u64,
     free_prompt_removed: usize,
+    due_by_age: usize,
+    samples: Option<Vec<GcSample>>,
+    tracked: std::collections::BTreeMap<usize, TrackedGc>,
 }
 
 impl ReclaimInventory {
+    fn note(&mut self, index: usize, plan: &'static str, recheck: &'static str, outcome: &'static str) {
+        let decision = (plan, recheck, outcome);
+        if let Some(trace) = self.tracked.get_mut(&index) {
+            trace.decision = Some(decision);
+        }
+        let Some(samples) = &mut self.samples else { return };
+        if let Some(sample) = samples.iter_mut().find(|sample| sample.decision == decision) {
+            sample.groups += 1;
+        } else {
+            samples.push(GcSample { index, decision, groups: 1 });
+        }
+    }
+
     fn pending(&mut self, row: &RetainedClaimV1) {
         self.pending_groups += 1;
         self.pending_bytes = self.pending_bytes.saturating_add(row.bytes);
@@ -601,32 +745,30 @@ fn prune_retained_claims_v1(
     doomed: Vec<usize>,
     material_owed: impl Fn(&RetainedClaimV1) -> Result<bool, String>,
 ) -> (usize, u64) {
-    prune_with_inventory(claims, doomed, material_owed, &mut ReclaimInventory::default())
+    prune_with_inventory(claims, doomed, |row| GcCheck::unattributed(material_owed(row)), &mut ReclaimInventory::default())
 }
 
 fn prune_with_inventory(
     claims: &[RetainedClaimV1],
     doomed: Vec<usize>,
-    material_owed: impl Fn(&RetainedClaimV1) -> Result<bool, String>,
+    material_owed: impl Fn(&RetainedClaimV1) -> GcCheck,
     inventory: &mut ReclaimInventory,
 ) -> (usize, u64) {
     let mut removed = 0usize;
     let mut bytes = 0u64;
     let mut unchanged = Vec::new();
-    'claims: for i in doomed {
+    'claims: for (position, i) in doomed.into_iter().enumerate() {
         let c = &claims[i];
+        let plan = if position < inventory.due_by_age { "age_clear" } else { "pressure_clear" };
         // Keep registration serialized with the final check and unlink.
         let active = ACTIVE_ATTEMPT_PUBLICATIONS.lock().unwrap();
         if active.contains_key(&c.claim) {
+            inventory.note(i, plan, "publication", "kept");
             continue;
         }
-        match material_owed(c) {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(_) => {
-                inventory.pending(c);
-                continue;
-            }
+        if let Some(reason) = material_owed(c).hold(i, c, inventory, true) {
+            inventory.note(i, plan, reason, "kept");
+            continue;
         }
         // A publication can replace a file and release its guard between the
         // scan and this lock. Discard the old plan for the whole capture.
@@ -637,12 +779,13 @@ fn prune_with_inventory(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 _ => {
                     inventory.pending(c);
+                    inventory.note(i, plan, "oracle_clear", "metadata_changed_or_unavailable");
                     continue 'claims;
                 }
             }
         }
         let mut removed_file = false;
-        let mut failed = false;
+        let mut first_error = None;
         let mut previous = None;
         for (file, meta) in unchanged.drain(..) {
             match std::fs::remove_file(&file.path) {
@@ -662,17 +805,30 @@ fn prune_with_inventory(
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
-                    failed = true;
-                    trace!("[{PALW_RETENTION}] cannot prune {}: {e}", file.path.display());
+                    first_error.get_or_insert(e.kind());
                 }
             }
         }
-        if failed {
+        drop(active);
+        let failed = first_error.is_some();
+        if let Some(kind) = first_error {
             inventory.pending(c);
+            if let Some(trace) = inventory.tracked.get_mut(&i) {
+                trace.first_unlink_error = Some(kind);
+            }
+            trace!("[{PALW_RETENTION}] cannot prune claim={} error_kind={kind:?}", c.claim);
         } else if removed_file && c.kind == RetainedKindV1::FreePrompt {
             inventory.free_prompt_removed += 1;
         }
         removed += usize::from(removed_file);
+        // This reports only the capture files; a grace marker is best-effort.
+        let outcome = match (removed_file, failed) {
+            (true, false) => "unlinked",
+            (true, true) => "partial_failure",
+            (false, true) => "unlink_failed",
+            (false, false) => "no_file",
+        };
+        inventory.note(i, plan, "oracle_clear", outcome);
     }
     (removed, bytes)
 }
@@ -901,21 +1057,35 @@ impl PalwRetentionJanitor {
                 phase: state.phase,
             })
         };
-        let unreadable = std::cell::RefCell::new(ReclaimInventory::default());
-        let owed = |row: &RetainedClaimV1| {
-            if ACTIVE_ATTEMPT_PUBLICATIONS.lock().unwrap().contains_key(&row.claim)
-                || (free < reserve && attempt_pressure_grace_v1(row, now, self.attempt_horizon))
-            {
-                return Ok(true);
-            }
-            let result = session.with_consensus_api_v1(|consensus| consensus.palw_material_gc_pinned_v1(row.claim));
-            if result.is_err() {
-                unreadable.borrow_mut().pending(row);
-            }
-            result
+        let mut inventory = ReclaimInventory {
+            samples: log::log_enabled!(target: GC_LOG, log::Level::Debug).then(|| Vec::with_capacity(32)),
+            ..Default::default()
         };
-        let (doomed, _) = plan_retention_for_horizons(&claims, chain, owed, self.attempt_horizon, self.free_prompt_horizon, free, reserve);
-        let mut inventory = unreadable.into_inner();
+        if inventory.samples.is_some()
+            && let Ok(filter) = std::env::var("MISAKA_PALW_GC_TRACE_CLAIMS")
+        {
+            match tracked_gc(&claims, &filter) {
+                Some((tracked, missing)) => {
+                    inventory.tracked = tracked;
+                    for claim in missing {
+                        log::debug!(target: GC_LOG, "[{PALW_RETENTION}] gc_claim pass_virtual_daa={now_daa} claim={claim} outcome=not_in_scan");
+                    }
+                }
+                None => log::debug!(target: GC_LOG, "[{PALW_RETENTION}] invalid GC trace filter, expected 1..32 distinct Claim IDs"),
+            }
+        }
+        let owed = |row: &RetainedClaimV1| {
+            if ACTIVE_ATTEMPT_PUBLICATIONS.lock().unwrap().contains_key(&row.claim) {
+                return GcCheck::Publication;
+            }
+            if free < reserve && attempt_pressure_grace_v1(row, now, self.attempt_horizon) {
+                return GcCheck::PressureGrace;
+            }
+            GcCheck::Oracle(session.with_consensus_api_v1(|consensus| consensus.palw_material_gc_observed_v1(row.claim, false)))
+        };
+        let (doomed, _) = plan_retention_for_horizons(
+            &claims, chain, owed, self.attempt_horizon, self.free_prompt_horizon, free, reserve, &mut inventory,
+        );
         for row in &claims {
             if row.age.is_none() {
                 inventory.pending(row);
@@ -923,15 +1093,24 @@ impl PalwRetentionJanitor {
         }
         let (removed, bytes) = prune_with_inventory(&claims, doomed, |row| {
             if free < reserve && attempt_pressure_grace_v1(row, std::time::SystemTime::now(), self.attempt_horizon) {
-                return Ok(true);
+                return GcCheck::PressureGrace;
             }
             // Planning can race a new income hold or DA obligation. The
             // resident oracle checks both rules at the current branch and DAA.
-            self.consensus_manager
+            GcCheck::Oracle(self.consensus_manager
                 .consensus()
                 .unguarded_session()
-                .with_consensus_api_v1(|consensus| consensus.palw_material_gc_recheck_v1(row.claim))
+                .with_consensus_api_v1(|consensus| consensus.palw_material_gc_observed_v1(row.claim, true)))
         }, &mut inventory);
+        // Formatting and logging happen only after the publication locks are released.
+        for (index, trace) in &inventory.tracked {
+            log::debug!(target: GC_LOG, "[{PALW_RETENTION}] {}", trace.line(&claims[*index], now_daa));
+        }
+        if let Some(samples) = &inventory.samples {
+            for sample in samples {
+                log::debug!(target: GC_LOG, "[{PALW_RETENTION}] {}", sample.line(&claims, now_daa));
+            }
+        }
         if self.free_prompt_horizon != crate::palw_producer::PALW_RETENTION_HORIZON {
             info!("[{PALW_RETENTION}] GC inventory virtual_daa={now_daa} pending_groups={} pending_bytes={} free_prompt_removed={}",
                   inventory.pending_groups, inventory.pending_bytes, inventory.free_prompt_removed);
@@ -1052,7 +1231,7 @@ mod tests {
         let (doomed, short) = plan(unowed);
         assert_eq!((doomed.as_slice(), short), (&[0, 1, 2][..], 10));
         let mut inventory = ReclaimInventory::default();
-        assert_eq!(prune_with_inventory(&claims, doomed, unavailable, &mut inventory), (0, 0));
+        assert_eq!(prune_with_inventory(&claims, doomed, |row| GcCheck::unattributed(unavailable(row)), &mut inventory), (0, 0));
         assert_eq!((inventory.pending_groups, inventory.pending_bytes, inventory.free_prompt_removed), (3, 90, 0));
         assert!(claims.iter().all(|claim| claim.files[0].path.is_file()));
 
@@ -1060,11 +1239,124 @@ mod tests {
         let newly_owed = |row: &RetainedClaimV1| Ok(row.claim == claims[0].claim);
         let allocated = claims.each_ref().map(|claim| kaspa_utils::storage_budget::disk_usage(&claim.files[0].path));
         let mut inventory = ReclaimInventory::default();
-        assert_eq!(prune_with_inventory(&claims, doomed, newly_owed, &mut inventory), (2, allocated[1] + allocated[2]));
+        assert_eq!(prune_with_inventory(&claims, doomed, |row| GcCheck::unattributed(newly_owed(row)), &mut inventory), (2, allocated[1] + allocated[2]));
         assert_eq!((inventory.pending_groups, inventory.pending_bytes, inventory.free_prompt_removed), (0, 0, 1));
         assert!(claims[0].files[0].path.is_file());
         assert_eq!(prune_retained_claims_v1(&claims, vec![0], unowed), (1, allocated[0]));
         assert!(claims.iter().all(|claim| !claim.files[0].path.exists()));
+    }
+
+    #[test]
+    fn gc_samples_pair_plan_and_recheck_without_repeating_reads_or_exposing_paths() {
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        let mut rows = vec![
+            claim(9001, RetainedKindV1::Attempt, 10, 90),
+            claim(9002, RetainedKindV1::Attempt, 10, 90),
+            claim(9003, RetainedKindV1::Foreign, 10, 30),
+            claim(9004, RetainedKindV1::Foreign, 10, 10),
+            claim(9005, RetainedKindV1::Attempt, 10, 5),
+        ];
+        for (i, row) in rows.iter_mut().enumerate() {
+            let ext = if row.kind == RetainedKindV1::Foreign { "replay" } else { "material" };
+            let path = dir.path().join(format!("private-{i}.{ext}"));
+            std::fs::write(&path, b"private-material").unwrap();
+            row.files.push(RetainedFileV1::new(path.clone(), &std::fs::metadata(path).unwrap()));
+        }
+        let mut inventory = ReclaimInventory { samples: Some(Vec::new()), ..Default::default() };
+        let reads = Cell::new(0);
+        let (doomed, short) = plan_retention_for_horizons(
+            &rows, |_| None, |row| {
+                reads.set(reads.get() + 1);
+                if row.claim == rows[4].claim { GcCheck::PressureGrace } else { GcCheck::unattributed(Ok(false)) }
+            }, MIN * 60, MIN * 60, 0, 30, &mut inventory,
+        );
+        assert_eq!((doomed.as_slice(), short, reads.get()), (&[0, 1, 2][..], 0, 5));
+        let checks = Cell::new(0);
+        let (removed, _) = prune_with_inventory(&rows, doomed, |row| {
+            checks.set(checks.get() + 1);
+            if row.claim == rows[0].claim {
+                GcCheck::unattributed(Ok(true))
+            } else if row.claim == rows[1].claim {
+                GcCheck::unattributed(Err("private-error".into()))
+            } else {
+                GcCheck::unattributed(Ok(false))
+            }
+        }, &mut inventory);
+        assert_eq!((removed, checks.get(), inventory.pending_groups), (1, 3, 1));
+        assert!(rows.iter().enumerate().all(|(i, row)| row.files[0].path.exists() == (i != 2)));
+        let samples = inventory.samples.unwrap();
+        assert_eq!(samples.len(), rows.len());
+        for (index, expected) in [
+            ("age_clear", "oracle_pinned", "kept"),
+            ("age_clear", "oracle_unavailable", "kept"),
+            ("pressure_clear", "oracle_clear", "unlinked"),
+            ("pressure_not_needed", "not_run", "kept"),
+            ("pressure_grace", "not_run", "kept"),
+        ].into_iter().enumerate() {
+            let sample = samples.iter().find(|sample| sample.index == index).unwrap();
+            assert_eq!(sample.decision, expected);
+            let line = sample.line(&rows, 17);
+            assert!(line.contains(&format!("pass_virtual_daa=17 branch=unknown sample_claim={}", rows[index].claim)));
+            assert!(line.contains(if rows[index].kind == RetainedKindV1::Foreign { "replay=true" } else { "material=true" }));
+            assert!(!line.contains("private"));
+        }
+    }
+
+    #[test]
+    fn gc_targeted_trace_keeps_both_branches_and_separate_copies() {
+        let rows = vec![
+            claim(9010, RetainedKindV1::Attempt, 10, 90),
+            claim(9010, RetainedKindV1::Foreign, 10, 90),
+            claim(9011, RetainedKindV1::Attempt, 10, 90),
+        ];
+        let filter = rows[0].claim.to_string();
+        let absent = Hash64::from_u64_word(9012);
+        let (tracked, missing) = tracked_gc(&rows, &format!("{filter},{absent}")).unwrap();
+        assert_eq!(missing.into_iter().collect::<Vec<_>>(), vec![absent]);
+        let mut inventory = ReclaimInventory { tracked, ..Default::default() };
+        assert_eq!(inventory.tracked.keys().copied().collect::<Vec<_>>(), vec![0, 1]);
+        assert!(tracked_gc(&rows, &format!("{filter},{filter}")).is_none());
+        assert!(tracked_gc(&rows, "bad").is_none());
+        let excess = (1..=33).map(|n| Hash64::from_u64_word(n).to_string()).collect::<Vec<_>>().join(",");
+        assert!(tracked_gc(&rows, &excess).is_none());
+        let before = Hash64::from_u64_word(21);
+        let after = Hash64::from_u64_word(22);
+        let (doomed, short) = plan_retention_for_horizons(
+            &rows, |_| None, |_| GcCheck::Oracle(Ok((false, Some((before, 30714)), "clear"))),
+            MIN, MIN, 0, 30, &mut inventory,
+        );
+        assert_eq!((doomed.len(), short), (3, 0));
+        let (removed, bytes) = prune_with_inventory(&rows, doomed, |row| {
+            if row.kind == RetainedKindV1::Foreign {
+                GcCheck::Oracle(Err("private oracle error".into()))
+            } else {
+                GcCheck::Oracle(Ok((true, Some((after, 30714)), "reversible")))
+            }
+        }, &mut inventory);
+        assert_eq!((removed, bytes, inventory.pending_groups), (0, 0, 1));
+        let own = inventory.tracked[&0].line(&rows[0], 30713);
+        let foreign = inventory.tracked[&1].line(&rows[1], 30713);
+        assert!(own.contains(&format!("plan_cut=clear/{before}/30714")));
+        assert!(own.contains(&format!("recheck_cut=reversible/{after}/30714 outcome=kept")));
+        assert!(foreign.contains("recheck_cut=unavailable/unknown/unknown outcome=kept"));
+        assert!(!foreign.contains("private"));
+    }
+
+    #[test]
+    fn gc_samples_bound_repeated_holds_and_keep_per_group_accounting() {
+        let rows: Vec<_> = (0..1000).map(|n| claim(n, RetainedKindV1::Foreign, 7, 80)).collect();
+        let mut inventory = ReclaimInventory { samples: Some(Vec::new()), ..Default::default() };
+        let (doomed, short) = plan_retention_for_horizons(
+            &rows, |_| panic!("no chain read after unavailable oracle"), |_| GcCheck::unattributed(Err("unavailable".into())),
+            MIN, MIN, 0, 500, &mut inventory,
+        );
+        assert!(doomed.is_empty());
+        assert_eq!((short, inventory.pending_groups, inventory.pending_bytes), (500, 1000, 7000));
+        let samples = inventory.samples.unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].groups, 1000);
+        assert_eq!(samples[0].decision, ("oracle_unavailable", "not_run", "kept"));
     }
 
     #[test]

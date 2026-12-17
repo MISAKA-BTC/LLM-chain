@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from check_moe3_award import recheck_payment_edges
+from check_moe3_award import AwaitingSettlement, recheck_payment_edges, settled_payments
 
 
 class PaidPaymentAgeTests(unittest.TestCase):
@@ -34,3 +34,17 @@ class PaidPaymentAgeTests(unittest.TestCase):
                 recheck_payment_edges(peers, tip, award, early)
             with self.assertRaisesRegex(ValueError, 'award changed'):
                 recheck_payment_edges(peers, tip, dict(award, claim='other'), early)
+
+    def test_same_daa_frontier_must_cover_the_accepting_block(self):
+        block, tip = 'a' * 128, 'b' * 128
+        peer = Mock()
+        row = dict(daaScore=12, sinkDaa=13, available=True, settled=True, depth=1,
+                   depthIsLowerBound=False, safeFrontierDaa=12, safeFrontierBlueScore=23)
+        peer.call.side_effect = lambda method, *args: row if method == 'getPalwSettlement' else {'sink': tip}
+        payments = dict(batches=[dict(acceptingBlock=block)], outputs={'p:0': dict(blockDaaScore=12)})
+        with patch('check_moe3_award.selected_archive_header', return_value=dict(daaScore=12, blueScore=24)), \
+                patch('check_moe3_award.block_read', return_value=dict(header=dict(daaScore=13))):
+            with self.assertRaisesRegex(AwaitingSettlement, 'accepting block'):
+                settled_payments([peer], tip, payments)
+            row['safeFrontierBlueScore'] = 24
+            self.assertEqual(settled_payments([peer], tip, payments)['acceptedBlock'], block)

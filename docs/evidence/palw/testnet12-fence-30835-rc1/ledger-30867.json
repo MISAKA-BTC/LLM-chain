@@ -1,0 +1,187 @@
+{
+  "scriptCommit": "b51c8f52c307860e0a0f751c00984f76bba24b3d",
+  "scope": "legacy 2b67d21d6 read-only T12. No post-rollout credit.",
+  "qualified": false,
+  "historicalReceiptSha256": "f1ac374c8e2c0a8a2a110b4d241ce386b1aa44d946b44c04d12698b93051cad6",
+  "historicalSavedCounterChecks": 4,
+  "regression": {
+    "offlineSha256": "2ff3458b7ec1ebb7faf5bd97d619bd4cdf000be01477652d9cf4ae94f70ba05c",
+    "runs": {
+      "drills/isolated-resident-controller/timing": 52,
+      "drills/tests": 357,
+      "ops": 319
+    },
+    "attempts": [
+      {
+        "run": "tests44",
+        "exit": 1,
+        "result": "FAILED (failures=12)",
+        "sha256": "94ffcc1cad1d1bb0103ea54aa9422edc1b0a9f33571bdedd5c79c04e2af03ade"
+      },
+      {
+        "run": "tests45",
+        "exit": 0,
+        "result": "OK",
+        "sha256": "f14c7011ea6f697cd83edc249c84a0d27e8e6eda87af71513f3791a5304a6eed"
+      }
+    ]
+  },
+  "points": [
+    {
+      "run": "ledger04",
+      "observers": 4,
+      "before": "2026-12-16T09:28:52.522858+00:00",
+      "after": "2026-12-16T09:29:04.314953+00:00",
+      "sha256": "40e1f60c83d6646e44bf535906cf3942178b3d7a1772692d08fd51221d7da1a3",
+      "bmr": {
+        "block": "f14c36288f2410c56c4d7537c027c08557548292a05abc918d9eb14c6a95d137fc3d3dfe3f447b23de15636963b3473f1fd715e360f8125e292fef8e92dc1590",
+        "dutyPointers": 18,
+        "escrowOwners": 0,
+        "lots": 37,
+        "parent": "dd8b7752b76b38841538b46eefd76407e58c09f079c49a75c9905e87c9894c31cbe436122424740c31f1aee2c04d99b15b74a0b3c58c716edb8ff14a107a7057",
+        "parentStateRoot": "688c650445659d796356a805f4b4e8aa75712fbe6c8e65e19647467967ee85da29848ba5cc67c21f1d4ca99e9f764c43221d394033ab4b61eea2407f7cdf1c6b",
+        "reservedSompi": 44538608332,
+        "sources": 10,
+        "sourcesWithoutCurrentBond": 0,
+        "status": "rows-checked"
+      },
+      "carriage": {
+        "bytes": 671889,
+        "parent": "dd8b7752b76b38841538b46eefd76407e58c09f079c49a75c9905e87c9894c31cbe436122424740c31f1aee2c04d99b15b74a0b3c58c716edb8ff14a107a7057",
+        "root": "688c650445659d796356a805f4b4e8aa75712fbe6c8e65e19647467967ee85da29848ba5cc67c21f1d4ca99e9f764c43221d394033ab4b61eea2407f7cdf1c6b",
+        "sha256": "2c3b2131506e584151dc7498cfaddbb6dd88632c0a4b97508655c438be8bfec9"
+      },
+      "checkpoint": {
+        "block": "f14c36288f2410c56c4d7537c027c08557548292a05abc918d9eb14c6a95d137fc3d3dfe3f447b23de15636963b3473f1fd715e360f8125e292fef8e92dc1590",
+        "blue": 126417,
+        "daa": 30867,
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "palwCommitment": "688c650445659d796356a805f4b4e8aa75712fbe6c8e65e19647467967ee85da29848ba5cc67c21f1d4ca99e9f764c43221d394033ab4b61eea2407f7cdf1c6b",
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "parent": "dd8b7752b76b38841538b46eefd76407e58c09f079c49a75c9905e87c9894c31cbe436122424740c31f1aee2c04d99b15b74a0b3c58c716edb8ff14a107a7057",
+        "parentStateRoot": "688c650445659d796356a805f4b4e8aa75712fbe6c8e65e19647467967ee85da29848ba5cc67c21f1d4ca99e9f764c43221d394033ab4b61eea2407f7cdf1c6b",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+        "utxoCommitment": "274196019ae57c9fcbad53cdeed7bff65174bb409d5fb85c62bf682b7e186a0941dfa96c1f87d7fa6fde3cc690d7fe67921cbad9b35374567d13004ee970bd18"
+      },
+      "economic": {
+        "amounts": {
+          "burnedSompi": "0",
+          "createdSompi": "8075111556450744",
+          "execKernelFeeSompi": "0",
+          "execSliceSompi": "0",
+          "latchedSompi": "0",
+          "liveSompi": "18852985889712",
+          "movedSompi": "8056258570561032",
+          "outstandingSompi": "18852985889712",
+          "reporterAwardedSompiOfQuery": "0",
+          "reporterPendingSompiOfQuery": "0"
+        },
+        "counts": {
+          "execRowsTotal": 0,
+          "latchedRows": 0,
+          "liveRows": 68,
+          "lockedSources": 0,
+          "reporterAwardedRows": 0,
+          "reporterPendingRows": 0,
+          "tipDaa": 30867
+        },
+        "settlement": {
+          "depth": 0,
+          "depthIsLowerBound": true,
+          "pendingAnchors": 15,
+          "safeFrontierBlueScore": 60588,
+          "safeFrontierDaa": 18348,
+          "settled": true,
+          "uncertifiedFinalAnchors": 6
+        },
+        "vestingStateRoot": "b1d1c204832fd4692cef5a0cd5e24cdae1daaf97e0b3a028cb71faffdd40b5b33df689c3d4dbc80bb8852cdcaba0ad2a5443d02adf9c4bf984f87ddcf8dc647c"
+      },
+      "obligations": {
+        "courtRows": 91,
+        "courtRowsSha256": "5627a46fd88b9f3f24696091908b7da4d3b2be8fffde8c6edaed50144a36af53",
+        "roleAssignments": {}
+      }
+    },
+    {
+      "run": "ledger05",
+      "observers": 4,
+      "before": "2026-12-16T09:31:25.389041+00:00",
+      "after": "2026-12-16T09:31:38.574399+00:00",
+      "sha256": "69ca412015f2bc46cf55f2c76b58faf45b5488b9c65a413323dccee64e798b3f",
+      "bmr": {
+        "block": "e45fdfb52cf52ccabd61f775b3d146c2d9d821069c19bede7191756b7b98cc7c6e71163ca9d9d313ed4e964262ffb009852afc8408e7b50b812ed94b61708515",
+        "dutyPointers": 18,
+        "escrowOwners": 0,
+        "lots": 37,
+        "parent": "f14c36288f2410c56c4d7537c027c08557548292a05abc918d9eb14c6a95d137fc3d3dfe3f447b23de15636963b3473f1fd715e360f8125e292fef8e92dc1590",
+        "parentStateRoot": "b1d1c204832fd4692cef5a0cd5e24cdae1daaf97e0b3a028cb71faffdd40b5b33df689c3d4dbc80bb8852cdcaba0ad2a5443d02adf9c4bf984f87ddcf8dc647c",
+        "reservedSompi": 44538608332,
+        "sources": 10,
+        "sourcesWithoutCurrentBond": 0,
+        "status": "rows-checked"
+      },
+      "carriage": {
+        "bytes": 671889,
+        "parent": "f14c36288f2410c56c4d7537c027c08557548292a05abc918d9eb14c6a95d137fc3d3dfe3f447b23de15636963b3473f1fd715e360f8125e292fef8e92dc1590",
+        "root": "b1d1c204832fd4692cef5a0cd5e24cdae1daaf97e0b3a028cb71faffdd40b5b33df689c3d4dbc80bb8852cdcaba0ad2a5443d02adf9c4bf984f87ddcf8dc647c",
+        "sha256": "355235238ae70464904eb9bab75d6cb05bbb041cfbcaac1a2ae8fba686d2b5c4"
+      },
+      "checkpoint": {
+        "block": "e45fdfb52cf52ccabd61f775b3d146c2d9d821069c19bede7191756b7b98cc7c6e71163ca9d9d313ed4e964262ffb009852afc8408e7b50b812ed94b61708515",
+        "blue": 126419,
+        "daa": 30867,
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "palwCommitment": "b1d1c204832fd4692cef5a0cd5e24cdae1daaf97e0b3a028cb71faffdd40b5b33df689c3d4dbc80bb8852cdcaba0ad2a5443d02adf9c4bf984f87ddcf8dc647c",
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "parent": "f14c36288f2410c56c4d7537c027c08557548292a05abc918d9eb14c6a95d137fc3d3dfe3f447b23de15636963b3473f1fd715e360f8125e292fef8e92dc1590",
+        "parentStateRoot": "b1d1c204832fd4692cef5a0cd5e24cdae1daaf97e0b3a028cb71faffdd40b5b33df689c3d4dbc80bb8852cdcaba0ad2a5443d02adf9c4bf984f87ddcf8dc647c",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+        "utxoCommitment": "d057342039f7f59a08c7f3f6bf11c4b7571a5a2b0d48ebac6959e6905583cba31ae6848f583fced12896391550799754b54047b2e0aafbe2d53b7f72394c560f"
+      },
+      "economic": {
+        "amounts": {
+          "burnedSompi": "0",
+          "createdSompi": "8075111556450744",
+          "execKernelFeeSompi": "0",
+          "execSliceSompi": "0",
+          "latchedSompi": "0",
+          "liveSompi": "18852985889712",
+          "movedSompi": "8056258570561032",
+          "outstandingSompi": "18852985889712",
+          "reporterAwardedSompiOfQuery": "0",
+          "reporterPendingSompiOfQuery": "0"
+        },
+        "counts": {
+          "execRowsTotal": 0,
+          "latchedRows": 0,
+          "liveRows": 68,
+          "lockedSources": 0,
+          "reporterAwardedRows": 0,
+          "reporterPendingRows": 0,
+          "tipDaa": 30867
+        },
+        "settlement": {
+          "depth": 0,
+          "depthIsLowerBound": true,
+          "pendingAnchors": 15,
+          "safeFrontierBlueScore": 60588,
+          "safeFrontierDaa": 18348,
+          "settled": true,
+          "uncertifiedFinalAnchors": 6
+        },
+        "vestingStateRoot": "72bf2c5ebd22154790632a099bcbaf1efdf53e80f5c4819fe007cc27b327c1956efff666f52fff5ed2f697bc46bc7405f965859cb62eb8fd982a982365f383b7"
+      },
+      "obligations": {
+        "courtRows": 91,
+        "courtRowsSha256": "5627a46fd88b9f3f24696091908b7da4d3b2be8fffde8c6edaed50144a36af53",
+        "roleAssignments": {}
+      }
+    }
+  ],
+  "firstRead": {
+    "run": "ledger03",
+    "exit": 1,
+    "reason": "No identical tip and selected DAA throughout the initial capture",
+    "logSha256": "6d65bf654d1b71ba94177e71fcf6d81923c6daef182f28e1356e93aa95e080e0"
+  }
+}

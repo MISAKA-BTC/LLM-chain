@@ -1,7 +1,10 @@
 //! Review the selected model committee and genesis markets before preparing an admission carrier.
 pub mod service;
 use crate::paid_hex64::read;
-use kaspa_consensus_core::{Hash64, config::params::Params, palw_state_v2::PalwChainStateV2};
+use kaspa_consensus_core::{
+    Hash64, config::params::Params, palw_state_v2::PalwChainStateV2,
+    palw_tb1::{mad2_first::enrollment_profile, mad2_profile::ModelGovernanceProfile},
+};
 use serde::Deserialize;
 use std::{error::Error, path::Path};
 
@@ -54,16 +57,31 @@ fn genesis_market_review(
     Ok((ready, genesis_rows))
 }
 
-/// Reopen the signed enrollment against the same chain rules used before funding.
+/// CLI carriage authenticates the selected parent's state. At the boundary block,
+/// wait until a selected child commits the boundary row before preparing a pinned packet.
+pub fn reviewed_enrollment_profile(
+    params: &Params, state: &PalwChainStateV2, daa: u64,
+) -> Result<Option<ModelGovernanceProfile>, &'static str> {
+    let profile = enrollment_profile(params, state, daa)?;
+    if params.palw_mad2_first.is_some_and(|first| {
+        daa >= first.activation_daa && state.last_point().is_some_and(|point| point.daa_score < first.activation_daa)
+    }) {
+        return Err("MAD2 first enrollment awaits a selected header committing the boundary");
+    }
+    Ok(profile)
+}
+
+/// Validate the enrollment and its owner consents against the selected chain.
+/// Fee signature verification belongs to the native transaction path.
 pub fn check_signed_enrollment(
     params: &Params, state: &PalwChainStateV2, daa: u64, transactions: &[kaspa_consensus_core::tx::Transaction],
     unspent: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<u64>,
 ) -> Result<(), Box<dyn Error>> {
-    let plan = params.palw_mad2_plan_at(daa).ok_or("MAD2 plan is inactive")?;
+    let profile = reviewed_enrollment_profile(params, state, daa)?;
+    let plan = profile.map(|p| p.admission_plan).or_else(|| params.palw_mad2_plan_at(daa)).ok_or("MAD2 plan is inactive")?;
     let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
         params.net.to_string().as_bytes(), Some(params.genesis.hash),
     );
-    let profile = params.public_model_profile_at(daa);
     if transactions.len() != 1 + usize::from(profile.is_some()) || !genesis_market_review(params, state, daa)?.0 {
         return Err("committee enrollment requires eligible genesis markets and an unregistered authority".into());
     }
@@ -97,7 +115,11 @@ pub fn review_at(
     }
 
     let point = state.last_point().ok_or("missing selected parent")?;
-    let plan = params.palw_mad2_plan_at(intake_daa).ok_or("MAD2 plan is inactive")?;
+    let selection = reviewed_enrollment_profile(params, state, intake_daa);
+    let profile = selection.ok().flatten();
+    let eligibility_error = selection.err();
+    let plan = profile.map(|p| p.admission_plan).or_else(|| params.palw_mad2_plan_at(intake_daa))
+        .ok_or(eligibility_error.unwrap_or("MAD2 plan is inactive"))?;
     let authority = state.mad2_admission_authority();
     let enrolled = authority.is_some();
     let common_active = params.palw_common_admission_active_at(intake_daa);
@@ -114,9 +136,10 @@ pub fn review_at(
     let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let (marker, policy, version) = mad2_authority::assigned_payload(&payload, plan, domain.as_bytes())
         .ok_or("MAD2 assignment differs from the committed plan")?;
-    let profile = params.public_model_profile_at(intake_daa);
     let consent = manifest.bond_consent_transaction;
-    if consent.is_some() && profile.is_none() { return Err("committee bond consents outside the funded profile".into()); }
+    if consent.is_some() && matches!(selection, Ok(None)) {
+        return Err("committee bond consents outside the funded profile".into());
+    }
     if let Some(tx) = &consent {
         let native = kaspa_consensus_core::tx::Transaction::try_from(tx.clone())?;
         if native.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
@@ -124,7 +147,7 @@ pub fn review_at(
             return Err("invalid committee bond consent transaction".into());
         }
     }
-    let ready = ready && profile.is_none_or(|p| p.policy_id == policy && intake_daa < p.service_until_exclusive && consent.is_some());
+    let ready = ready && selection.is_ok() && profile.is_none_or(|p| p.policy_id == policy && intake_daa < p.service_until_exclusive && consent.is_some());
     let binding = review_class.map(|id| -> Result<_, &'static str> {
         let registered = state.class(&id).ok_or("requested binding class is not registered")?;
         state.tir_class_v1(&id).ok_or("requested binding class has no TIR record")?;
@@ -150,8 +173,55 @@ pub fn review_at(
         "genesisHash":params.genesis.hash, "bindingReview":binding, "marketAndAuthorityPreflightPassed":ready, "migrationActivationDaa":params.palw_current_protocol_cut(),
         "commonRolesActivationDaa":params.palw_tb1_common_roles_cut(), "initialRecoveryActivationDaa":params.palw_t12_initial_recovery_cut(),
         "fundedGovernanceActive":profile.is_some(), "committeeConsentTransactionPresent":consent.is_some(),
+        "enrollmentEligibilityError":eligibility_error,
         "serviceUntilExclusive":profile.map(|p| p.service_until_exclusive), "evidenceWindowDaa":profile.map(|p| p.evidence_window_daa),
         "commonAdmissionActive":common_active, "marketMigrationActive":migrate,
         "coinbaseSpendMaturityDaa":params.coinbase_spend_maturity(), "genesisMarkets":genesis_rows, "payloadBytes":payload.len()});
     Ok(EnrollmentReview { report, payload, enrollment_ready: ready, bond_consent: consent })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        config::params::{OverrideParams, palw_t12_shipped_params},
+        palw_gc2::capacity_v1::CapacityAnchorV1,
+        palw_tb1::mad2_first::FirstEnrollmentV1,
+    };
+
+    #[test]
+    fn first_enrollment_requires_selected_history_before_packet_or_consent_preparation() {
+        let overrides: OverrideParams =
+            serde_json::from_slice(include_bytes!("../tests/fixtures/testnet12-paid-review-only.json")).unwrap();
+        let prior = palw_t12_shipped_params().override_params(overrides).unwrap();
+        let old_end = prior.public_model_profile_at(100_000).unwrap().service_until_exclusive;
+        let activation = old_end + 100;
+        let anchor = CapacityAnchorV1 {
+            block: Hash64::from_u64_word(1),
+            daa_score: activation - 1,
+            blue_score: activation - 2,
+            palw_state: Hash64::from_u64_word(2),
+        };
+        let first = FirstEnrollmentV1::new(&prior, activation, anchor).unwrap();
+        let mut params = prior;
+        params.install_mad2_first_activation(first).unwrap();
+
+        let state = PalwChainStateV2::genesis();
+        let missing_manifest = Path::new("unused-committee-manifest.json");
+        let before = service::review(&params, &state, activation - 1, missing_manifest).unwrap_err();
+        assert_eq!(before.to_string(), "committee already enrolled or service term expired");
+
+        let expected = enrollment_profile(&params, &state, activation).unwrap_err();
+        let signed = check_signed_enrollment(&params, &state, activation, &[], |_| {
+            panic!("an unverified enrollment boundary must prevent collateral reads")
+        });
+        assert_eq!(signed.unwrap_err().to_string(), expected);
+        assert_eq!(service::review(&params, &state, activation, missing_manifest).unwrap_err().to_string(), expected);
+        let payload = service::payload(&params, &state, activation, missing_manifest, missing_manifest);
+        assert_eq!(payload.unwrap_err().to_string(), expected);
+        let signature = service::sign(
+            &params, &state, activation, missing_manifest, 0, Hash64::default(), missing_manifest,
+        );
+        assert_eq!(signature.err().unwrap().to_string(), expected);
+    }
 }

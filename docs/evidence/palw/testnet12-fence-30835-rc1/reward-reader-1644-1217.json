@@ -1,0 +1,26 @@
+{
+  "candidate": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "cliSha256": "f16b3d7900e2eaee8745e18d82e95a8b9a82aa14704f6495a12a944c1c2b3ffe",
+  "formats": {
+    "human": "RewardAuthorityMismatch",
+    "json": "RewardAuthorityMismatch"
+  },
+  "publicQualification": false,
+  "savedRound34": {
+    "authorityMatchesSavedConfiguration": true,
+    "readFailureCause": "UNKNOWN",
+    "recordedTransitions": {
+      "NativeReadFailed": 17,
+      "TipMoved": 17
+    }
+  },
+  "settlementTests": 22,
+  "sha256": {
+    "out.json": "8ebcca236af115c70fe501ccf1d0aa44b9216c9c4ba7d918422ef40882248ddd",
+    "paid_model_settlement.py": "db9e40d5779b394e993b56376fd6ea59e683f5b2976fd83570398db7ed65b7f3",
+    "testnet12_reward_cli_check.py": "0dbac499ed78480d375e414ae95d105554c92b19d2541ef6574e7426cfbea048",
+    "tests.log": "26ee1a1d9592b98a16c6ccb57ab3a631dec602c1dfbc756d64aa9a5b7f1be514"
+  },
+  "syntheticOnly": true,
+  "wrongCliDigestRejected": true
+}

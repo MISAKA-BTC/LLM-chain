@@ -160,7 +160,7 @@ mod mockery {
     impl Mock for RpcHeader {
         fn mock() -> Self {
             RpcHeader {
-                version: mock(),
+                version: 2,
                 timestamp: mock(),
                 bits: mock(),
                 nonce: mock(),
@@ -181,6 +181,7 @@ mod mockery {
                 palw_state_root: Default::default(),
                 // MISAKA ADR-0038 (wire v5): the post-PoW PALW commitment.
                 palw_commitment: vec![0xAB; 32],
+                gc2_extension: Default::default(),
             }
         }
     }
@@ -188,7 +189,7 @@ mod mockery {
     impl Mock for RpcRawHeader {
         fn mock() -> Self {
             RpcRawHeader {
-                version: mock(),
+                version: 2,
                 timestamp: mock(),
                 bits: mock(),
                 nonce: mock(),
@@ -208,6 +209,7 @@ mod mockery {
                 palw_state_root: Default::default(),
                 // MISAKA ADR-0038 (wire v5): the post-PoW PALW commitment.
                 palw_commitment: vec![0xAB; 32],
+                gc2_extension: Default::default(),
             }
         }
     }
@@ -462,7 +464,7 @@ mod mockery {
     impl Mock for RpcOptionalHeader {
         fn mock() -> Self {
             RpcOptionalHeader {
-                version: mock(),
+                version: Some(2),
                 timestamp: mock(),
                 bits: mock(),
                 nonce: mock(),
@@ -475,6 +477,7 @@ mod mockery {
                 blue_score: mock(),
                 blue_work: mock(),
                 pruning_point: mock(),
+                gc2_extension: None,
             }
         }
     }

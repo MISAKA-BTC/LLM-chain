@@ -1,5 +1,5 @@
 //! Audit an exported selected PALW carriage against its authenticated header root.
-//! Arguments: --testnet12 or STATE_PARAMS.borsh, then CARRIAGE.borsh EXPECTED_PALW_ROOT.
+//! Arguments: optional --vesting, then --testnet12 or STATE_PARAMS.borsh, then CARRIAGE.borsh EXPECTED_PALW_ROOT.
 use std::{
     collections::BTreeSet,
     env,
@@ -12,13 +12,19 @@ use kaspa_consensus_core::{
     palw_model_market_v1::moe3::POSITION_ATOMS_PER_WHOLE,
     palw_state_v2::{PalwStateCarriageV2, PalwStateParamsV2},
     palw_user_views_v1::{palw_bond_key_text_v1, palw_claim_phase_text_v1},
+    palw_vesting_v1::PalwVestingLegKindV1,
 };
 use serde_json::json;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [params_file, carriage_file, expected_root] = args.as_slice() else {
-        return Err("usage: palw-market-migration-audit (--testnet12 | STATE_PARAMS.borsh) CARRIAGE.borsh EXPECTED_PALW_ROOT".into());
+    let vesting_only = args.first().is_some_and(|arg| arg == "--vesting");
+    let frozen_only = args.first().is_some_and(|arg| arg == "--frozen-positions");
+    let [params_file, carriage_file, expected_root] = &args[usize::from(vesting_only || frozen_only)..] else {
+        return Err(
+            "usage: palw-market-migration-audit [--vesting | --frozen-positions] (--testnet12 | STATE_PARAMS.borsh) CARRIAGE.borsh EXPECTED_PALW_ROOT"
+                .into(),
+        );
     };
     let root: Hash64 = expected_root.parse()?;
     let carriage: PalwStateCarriageV2 = borsh::from_reader(&mut BufReader::new(File::open(carriage_file)?))?;
@@ -58,6 +64,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     .map_err(|error| format!("invalid carriage or selected root: {error}"))?;
     let point = state.last_point().ok_or("carriage has no selected block")?;
+    if frozen_only {
+        if params_file != "--testnet12" {
+            return Err("frozen positions require the T12 profile".into());
+        }
+        let component = state.t12_frozen_whole_positions_v1()?;
+        serde_json::to_writer(
+            io::stdout().lock(),
+            &json!({
+                "version": 1, "selectedBlock": point.block, "daa": point.daa_score, "blue": point.blue_score,
+                "palwRoot": root, "frozenWholePositions": component, "rows": holders.len(),
+                "activationAllowed": false, "ledgerWrites": false,
+            }),
+        )?;
+        return Ok(());
+    }
+    if vesting_only {
+        // Preserve expiry order, each seat (including repeated payees), and the unowned reserve.
+        // Payout payloads and queue keys are not migration authorizations.
+        let mut rows = Vec::with_capacity(state.vesting_len());
+        let mut total = 0u128;
+        for row in state.vesting_iter_by_expiry() {
+            if state.vesting_row(&row.claim_id) != Some(row) {
+                return Err("vesting claim mismatch".into());
+            }
+            let mut amount = 0u128;
+            let mut legs = Vec::new();
+            for leg in row.legs() {
+                let kind = match leg.kind {
+                    PalwVestingLegKindV1::Producer => "producer",
+                    PalwVestingLegKindV1::Seat => "seat",
+                    PalwVestingLegKindV1::Reserve => "reserve",
+                    PalwVestingLegKindV1::Reporter => return Err("unexpected reporter leg in native vesting row".into()),
+                };
+                amount = amount.checked_add(leg.amount.into()).ok_or("vesting overflow")?;
+                legs.push(json!({
+                    "kind": kind, "bond": leg.payee_bond.as_ref().map(palw_bond_key_text_v1),
+                    "payout": leg.payee_bond.map(|_| leg.payload), "queueKey": leg.queue_key, "sompi": leg.amount.to_string(),
+                }));
+            }
+            if amount != row.total_sompi_u128() {
+                return Err("vesting legs mismatch".into());
+            }
+            total = total.checked_add(amount).ok_or("vesting sum overflow")?;
+            rows.push(json!({
+                "claim": row.claim_id, "class": row.class_id, "finalDaa": row.final_daa, "expiryDaa": row.expiry_daa,
+                "maturedAt": row.matured_at, "sompi": amount.to_string(), "legs": legs,
+            }));
+        }
+        if rows.len() != state.vesting_len() {
+            return Err("vesting expiry index mismatch".into());
+        }
+        serde_json::to_writer(
+            io::stdout().lock(),
+            &json!({
+                "version": 1, "selectedBlock": point.block, "daa": point.daa_score, "palwRoot": root,
+                "liveSompi": total.to_string(), "nativeVesting": rows,
+            }),
+        )?;
+        return Ok(());
+    }
     let mut models = Vec::new();
     for line in lines {
         let materialized = state.model_market(&line);

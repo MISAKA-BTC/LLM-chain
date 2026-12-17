@@ -1,0 +1,93 @@
+{
+  "observedUtc": "2026-12-16T11:48:09.956216+00:00",
+  "candidate": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "sourceListSha256": "6090a9ce7a127f55fa615e128c7e71eb783c1a41601d687415065726a8cc04c7",
+  "fixtureBasisSha256": "275f6e5cdc7831cec772ac7397dc1760254a14c7c516ff895f843b1a7c803d72",
+  "histories": [
+    {
+      "source": "747cba3c3484d59d2c39394477c9162c9abcf05c",
+      "samples": 492,
+      "eightNodeSamples": 491,
+      "rssBytes": 7335264256,
+      "drawdownBytes": 1113120768
+    },
+    {
+      "source": "747cba3c3484d59d2c39394477c9162c9abcf05c",
+      "samples": 113,
+      "eightNodeSamples": 112,
+      "rssBytes": 3365126144,
+      "drawdownBytes": 291098624
+    },
+    {
+      "source": "411cf8b0ada4b9ef0724770e03769cff69c30614",
+      "samples": 429,
+      "eightNodeSamples": 427,
+      "rssBytes": 6983319552,
+      "drawdownBytes": 1672089600
+    },
+    {
+      "source": "573fed01174f9b3a802defc94e383bcf26645829",
+      "samples": 541,
+      "eightNodeSamples": 540,
+      "rssBytes": 7168999424,
+      "drawdownBytes": 2740051968
+    },
+    {
+      "source": "ccd1511e3a6fac50fa163bd7c495a06947fc39ea",
+      "samples": 704,
+      "eightNodeSamples": 703,
+      "rssBytes": 9328541696,
+      "drawdownBytes": 2291453952
+    },
+    {
+      "source": "1c2f9459d3fa435eb52ca5c002548467aa8bf708",
+      "samples": 707,
+      "eightNodeSamples": 706,
+      "rssBytes": 7601209344,
+      "drawdownBytes": 3441618944
+    },
+    {
+      "source": "7d6dfb8b1cdf4e8f262e309959c6b185d39a650e",
+      "samples": 525,
+      "eightNodeSamples": 524,
+      "rssBytes": 6819512320,
+      "drawdownBytes": 966488064
+    },
+    {
+      "source": "7d6dfb8b1cdf4e8f262e309959c6b185d39a650e",
+      "samples": 27,
+      "eightNodeSamples": 26,
+      "rssBytes": 1797799936,
+      "drawdownBytes": 34889728
+    },
+    {
+      "source": "ead948754250f05a70be3263909ca36e5263e1a1",
+      "samples": 66,
+      "eightNodeSamples": 65,
+      "rssBytes": 2493874176,
+      "drawdownBytes": 120012800
+    },
+    {
+      "source": "2d2dd1379124f7cb4ed71a446b173f2bbb27c83a",
+      "samples": 63,
+      "eightNodeSamples": 62,
+      "rssBytes": 2212528128,
+      "drawdownBytes": 74293248
+    }
+  ],
+  "bounds": {
+    "peakNodesBytes": 9328541696,
+    "largestDrawdownBytes": 3441618944,
+    "laneBytes": 2483027968,
+    "lanes": 4,
+    "requiredMemoryBytes": 27801159936,
+    "estimatedMemoryBytes": 27144193310,
+    "memoryMarginBytes": -656966626,
+    "requiredDiskBytes": 32177635910,
+    "freeDiskBytes": 38135820288,
+    "diskMarginBytes": 5958184378,
+    "belowMinimum": true
+  },
+  "observerMemoryVerified": false,
+  "launchAuthorized": false
+}

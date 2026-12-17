@@ -1,9 +1,11 @@
 //! Independent replay of a selected Original followed by authenticated first-difference descent.
+#[path = "history_discovery/canonical_trace.rs"]
+mod canonical_trace;
 use super::*;
 use kaspa_consensus_core::{
     palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL,
     palw_prompt_ids_v1::prompt_token_ids_root_v1,
-    palw_tb1::qf1_terminal_carrier::{HistoryWork, Qf1TerminalRelation},
+    palw_tb1::qf1_terminal_carrier::{HistoryInputTokens, HistoryWork, Qf1TerminalRelation},
 };
 use misaka_palw_tir_exec::{
     TirExecutor, node::{TirArtifactV1, decoder_spec::DecoderSpec, decoder_trace::DecoderPositionTrace, decoder_work::DecoderWork},
@@ -21,9 +23,10 @@ pub struct Replay {
     pub(super) claim: Hash64,
     pub(super) original_block: Hash64,
     pub(super) pending_operand: Option<PendingOperand>,
-    inputs: Vec<u32>,
+    inputs: HistoryInputTokens,
     positions: Vec<Position>,
     matches: bool,
+    facts: Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>,
     roots: [Hash64; 4],
     last: u32,
     post_slot: u32,
@@ -63,6 +66,9 @@ impl Replay {
     pub fn matches_original(&self, claim: Hash64, block: Hash64) -> bool {
         self.matches && self.claim == claim && self.original_block == block
     }
+    pub(super) fn canonical_facts(&self) -> Option<&kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1> {
+        self.facts.as_ref()
+    }
 }
 
 pub(super) enum Finding {
@@ -85,7 +91,19 @@ fn step(
     artifact.check_weights_unmodified().map_err(invalid)
 }
 
-fn replay_live_original(artifact: &TirArtifactV1, work: &HistoryWork, claim: Hash64, inputs: Vec<u32>) -> io::Result<Replay> {
+pub(super) fn replay_live_original(artifact: &TirArtifactV1, work: &HistoryWork, claim: Hash64, inputs: HistoryInputTokens) -> io::Result<Replay> {
+    replay_live_original_inner(artifact, work, claim, inputs, None)
+}
+pub(super) fn replay_live_original_with_meter(
+    artifact: &TirArtifactV1, work: &HistoryWork, claim: Hash64, inputs: HistoryInputTokens,
+    meter: &kaspa_consensus_core::palw_canonical_ccu_v1::CheckedTirMeterV1,
+) -> io::Result<Replay> {
+    replay_live_original_inner(artifact, work, claim, inputs, Some(meter))
+}
+fn replay_live_original_inner(
+    artifact: &TirArtifactV1, work: &HistoryWork, claim: Hash64, inputs: HistoryInputTokens,
+    meter: Option<&kaspa_consensus_core::palw_canonical_ccu_v1::CheckedTirMeterV1>,
+) -> io::Result<Replay> {
     let spec = DecoderSpec::from_artifact(artifact, work.limit, work.eos).map_err(invalid)?;
     DecoderSpec::from_hex64_preimages(&work.descriptor.as_bytes(), &spec.encode(), &work.frame).map_err(invalid)?;
     let readout = DecoderReadout::resolve(artifact.plan()).map_err(invalid)?;
@@ -93,12 +111,19 @@ fn replay_live_original(artifact: &TirArtifactV1, work: &HistoryWork, claim: Has
     let mut exec = TirExecutor::new(artifact.plan(), artifact.params()).map_err(invalid)?;
     let mut positions = Vec::new();
     let mut generated = Vec::new();
+    let mut routes = Vec::new();
+    let mut route_values = 0u64;
     let mut row = Vec::new();
     let mut token = *inputs.first().ok_or_else(|| invalid("empty registered input"))?;
     loop {
         let pos = exec.pos();
         let mut trace = DecoderPositionTrace::new(pos);
-        step(artifact, &mut exec, &readout, inputs.len(), token, &mut row, &mut trace)?;
+        if let Some(meter) = meter {
+            canonical_trace::step(artifact, &mut exec, &readout, inputs.len(), token, &mut row, &mut trace,
+                meter, &mut routes, &mut route_values)?;
+        } else {
+            step(artifact, &mut exec, &readout, inputs.len(), token, &mut row, &mut trace)?;
+        }
         let (count, root) = trace.commitment(&work.descriptor.as_bytes()).map_err(invalid)?;
         let first_readout = trace.readout_first_tile();
         committed.position(pos, count, root, first_readout.map(|i| (i, row.as_slice()))).map_err(invalid)?;
@@ -119,11 +144,24 @@ fn replay_live_original(artifact: &TirArtifactV1, work: &HistoryWork, claim: Has
     }
     let result = committed.finish(&generated, work.eos, work.limit).map_err(invalid)?;
     let matches = result.counts == work.counts && result.roots == work.roots && result.ticket == work.ticket;
+    let facts = meter.map(|meter| {
+        use kaspa_consensus_core::palw_canonical_ccu_v1::{CanonicalExecutionFactsV1, CanonicalStopV1};
+        let last_token = *generated.last().ok_or_else(|| invalid("canonical replay generated no token"))?;
+        let facts = CanonicalExecutionFactsV1 { version: 1,
+            input_tokens: u32::try_from(inputs.len()).map_err(invalid)?,
+            generated_tokens: u32::try_from(generated.len()).map_err(invalid)?,
+            stop: if Some(last_token) == work.eos { CanonicalStopV1::Eos } else { CanonicalStopV1::Limit },
+            last_token, reused_prefix: None, routes,
+        };
+        facts.check_original_counts(result.counts, &work.decoder)?;
+        facts.check_meter(meter)?;
+        Ok::<_, io::Error>(facts)
+    }).transpose()?;
     let mut tokens = inputs;
-    tokens.extend_from_slice(&generated[..generated.len()-1]);
+    work.append_replay_generated_prefix(&mut tokens, &generated[..generated.len()-1])?;
     let post = artifact.plan().program.schedule.layers.len() + 1;
     Ok(Replay { local_cache_until: work.local_cache_until, post_slot: artifact.plan().slot_bases[post], post_occurrence: u32::try_from(post).map_err(invalid)?,
-        local_openings: LocalPositionOpenings::default(), pending_operand: None, claim, original_block: work.original_block, inputs: tokens, positions, matches, roots: result.roots, last: *generated.last().expect("nonempty answer") })
+        local_openings: LocalPositionOpenings::default(), pending_operand: None, claim, original_block: work.original_block, inputs: tokens, positions, matches, facts, roots: result.roots, last: *generated.last().expect("nonempty answer") })
 }
 
 fn local_tile(model: &Path, work: &HistoryWork, inputs: &[u32], target: &Position, pos: u32, index: u32)
@@ -299,9 +337,10 @@ fn retained_job(dir: Option<&Path>, work: &HistoryWork) -> io::Result<Option<Vec
 /// job commitment before using any off-chain input in a local replay.
 fn direct_job(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, work: &HistoryWork, directory: &Path)
     -> io::Result<Option<Vec<u32>>> {
+    super::super::opening_journal::payload_retirement::require_available(directory,claim)?;
     if work.local_cache_until.is_none() { return Ok(None); }
     if let Ok(tokens) = super::super::opening_journal::signed_job(directory, claim, work) { return Ok(Some(tokens)); }
-    let first = work.decoder.job_input_offset(&work.frame).map_err(invalid)?;
+    let first = work.job_input_offset()?;
     let end = first.checked_add(u64::from(work.job_tokens)).ok_or_else(|| invalid("input range overflow"))?;
     let mut tokens = Vec::new();
     let mut index = first;
@@ -326,6 +365,7 @@ fn direct_job(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, work: &Hist
 
 pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path, work: &HistoryWork,
     directory: Option<&Path>, cache: &mut Option<Replay>) -> io::Result<Finding> {
+    if let Some(dir)=directory { super::super::opening_journal::payload_retirement::require_available(dir,claim)?; }
     if cache.as_ref().is_none_or(|r| (r.claim, r.original_block) != (claim, work.original_block)) {
         // Local job material is an optional acquisition shortcut. Only a matching
         // commitment may replace the selected Input openings, including after restart.
@@ -338,7 +378,7 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
         let job = if let Some(job) = local {
             job
         } else {
-            let start = work.decoder.job_input_offset(&work.frame).map_err(invalid)?;
+            let start = work.job_input_offset()?;
             let mut job = Vec::new();
             let mut missing = Vec::new();
             for index in start..start + u64::from(work.job_tokens) {
@@ -362,13 +402,13 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
         if prompt_token_ids_root_v1(&job).map_err(invalid)? != work.job {
             return filing(work, Qf1TerminalRelation::ExecInput, kaspa_consensus_core::palw_qf1::hex64_input::SELECTED_JOB);
         }
-        let inputs = work.decoder.input_tokens(&work.frame, &work.attempt, &job).map_err(invalid)?;
+        let inputs = work.replay_input_tokens(&job)?;
         *cache = Some(replay_live_original(&TirArtifactV1::open(model).map_err(invalid)?, work, claim, inputs)?);
     }
     let replay = cache.as_mut().expect("initialized replay");
     if replay.matches { return Ok(Finding::Matches); }
     if replay.roots[0] != work.roots[0] {
-        let start = usize::try_from(work.decoder.job_input_offset(&work.frame).map_err(invalid)?).map_err(invalid)?;
+        let start = usize::try_from(work.job_input_offset()?).map_err(invalid)?;
         let end = start.checked_add(work.job_tokens as usize).ok_or_else(|| invalid("job extent overflow"))?;
         let job = replay.inputs.get(start..end).ok_or_else(|| invalid("job outside rendered input"))?;
         let wire: Vec<_> = job.iter().flat_map(|id| id.to_le_bytes()).collect();
@@ -459,6 +499,12 @@ pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, mo
             tile = next.filter(|&next| next > tile && next < expected.tiles).ok_or_else(|| invalid("no differing tile subtree"))?;
         }
     }
+    terminal_openings(native, tip, claim, work, directory)
+}
+
+pub(super) fn terminal_openings(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64,
+    work: &HistoryWork, directory: Option<&Path>) -> io::Result<Finding> {
+    if work.counts[1] == 0 || work.counts[3] == 0 { return Err(invalid("empty terminal tree")); }
     let mut records = Vec::new();
     let mut paths = Vec::new();
     for (tree, count) in [(TreeKind::Answer, work.counts[1]), (TreeKind::Trace, work.counts[3])] {

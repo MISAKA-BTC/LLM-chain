@@ -1,0 +1,61 @@
+{
+  "schema": "root-retire8-native-common-selection-review-v1",
+  "createdUtc": "2026-12-10T06:26:45.720138+00:00",
+  "source": {
+    "block": "a35da69a3cc6ad337ecddf94d289df0480c64e9867f66241d0a6b49f3098f6a75820670abebfdabbe5dad9608ff89ba1cfcef26f1a0444eb31938be41ebc2bbe",
+    "parent": "eb3bf5a63408991528ab27acef57efd18b8db6f6520505562c3a7d24106738f0ec4acbc3f32cc60511836604f381c45534db1a9912736cde8323cd70f5300aa9",
+    "daa": 2845,
+    "blue": 5692,
+    "palwCommitment": "187fb17416547b1f9d13f7ff708701e1adf0b4ecc1c0f3fa2155c7bf2d308e457d252ca261951e21db614111500762b3e493f1bfaa578bcd98aee2c6ceb1125f",
+    "utxoCommitment": "4dfbc12d528c8f3d6ad0fc7f92cb8b2b9661260ac01011acb222a2e3d0c8a4c40961c2d104e7a521421b4b8158bbf0a7778c693c70a53f9b5c78ccfaaeae713a",
+    "genesis": "5ba90a408b1bfecce86ee90759f673397d2f5ddaffe41e99d38e429e7a9f4d0aecb52d7b22b17ee95414bcb55ce411c6127a2721cca50cba95aa1e8a6949d469",
+    "params": "c2acf20471fc1a877bc12613d758d2102fc4a222ec47a01d350a402fdb519373",
+    "schedule": "63221dda78886c7442a19f6a25ab18832ae2f910fe3b0ebfc05861d0f5fc197f",
+    "parentStateRoot": "187fb17416547b1f9d13f7ff708701e1adf0b4ecc1c0f3fa2155c7bf2d308e457d252ca261951e21db614111500762b3e493f1bfaa578bcd98aee2c6ceb1125f"
+  },
+  "inventory": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-retire-rest-v10-01-13-retirement-8-inventory/inventory.json",
+    "sha256": "cff404812592883b7acaa18980c5cd7f5311d9c12d802e0b24d6ef51e0b8ef75"
+  },
+  "selectedCoin": {
+    "blockDaaScore": 48,
+    "bonded": false,
+    "coinbase": false,
+    "mature": true,
+    "outpoint": "7d6561c2865cc2743efaf14d9cdb8c954b090d8a9cfc5418d8f472b4886f434cfb21fdfda31ea303e196f58a84aafd9a73353cd3d149bd2f5a4cd66093dde07c:0",
+    "reserved": false,
+    "settlement": {
+      "depth": 0,
+      "depthIsLowerBound": false,
+      "pendingAnchors": 0,
+      "settled": false
+    },
+    "sompi": 9999462663
+  },
+  "allFourQuotesEqual": true,
+  "amountSompi": 4999731331,
+  "feeSompi": 250000,
+  "quoteRefs": [
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retire8-four-quotes-01/node-1.quote.json",
+      "sha256": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retire8-four-quotes-01/node-2.quote.json",
+      "sha256": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retire8-four-quotes-01/node-3.quote.json",
+      "sha256": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retire8-four-quotes-01/node-4.quote.json",
+      "sha256": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168"
+    }
+  ],
+  "nativeSignaturesCreated": 0,
+  "nativeTransactionsSubmitted": 0,
+  "reservedCoinsChanged": false,
+  "clockChanged": false,
+  "retirementSubmitted": false
+}

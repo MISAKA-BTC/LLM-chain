@@ -1,0 +1,316 @@
+{
+  "scope": "Read-only comparison and offline regression. Prior requests are not live inspections or authorizations.",
+  "freshClaims": 0,
+  "launched": false,
+  "authorized": false,
+  "publicUpdate": false,
+  "source": "16f622b0726b1c28db65cf7b7fc457ce1d957073",
+  "previousRequests": [
+    {
+      "historicalSource": "747cba3c3484d59d2c39394477c9162c9abcf05c",
+      "planSha256": "a087f1f6bea19467c973a6851ced03c57c00c18ebc85d9e3d9f0de8ddf39b3d5",
+      "workerInputs": 40,
+      "sources": 313,
+      "responseInputs": 4,
+      "followerRequests": 10,
+      "holderScopes": 8,
+      "quotedInputs": 18
+    },
+    {
+      "historicalSource": "747cba3c3484d59d2c39394477c9162c9abcf05c",
+      "planSha256": "1252d0ac61adca8ea8cd5a0fa8a005c165007a10a62755917a0b2662c557caf9",
+      "workerInputs": 40,
+      "sources": 313,
+      "responseInputs": 4,
+      "followerRequests": 10,
+      "holderScopes": 8,
+      "quotedInputs": 0
+    },
+    {
+      "historicalSource": "411cf8b0ada4b9ef0724770e03769cff69c30614",
+      "planSha256": "0983bc3ce600480c147bf9f64728a0989de2149c7b106cc89cd711fadda18e66",
+      "workerInputs": 40,
+      "sources": 313,
+      "responseInputs": 4,
+      "followerRequests": 10,
+      "holderScopes": 8,
+      "quotedInputs": 18
+    },
+    {
+      "historicalSource": "573fed01174f9b3a802defc94e383bcf26645829",
+      "planSha256": "4480f375ffa7bd3daee3268a8f0e59977650ea06d1b333f91f5669e5672335aa",
+      "workerInputs": 40,
+      "sources": 313,
+      "responseInputs": 4,
+      "followerRequests": 10,
+      "holderScopes": 8,
+      "quotedInputs": 18
+    },
+    {
+      "historicalSource": "ccd1511e3a6fac50fa163bd7c495a06947fc39ea",
+      "planSha256": "dd064b98431405ba8f0df123dfe0cff837667f00f4f8b16f995d34964272a8c1",
+      "workerInputs": 40,
+      "sources": 313,
+      "responseInputs": 4,
+      "followerRequests": 10,
+      "holderScopes": 8,
+      "quotedInputs": 18
+    },
+    {
+      "historicalSource": "1c2f9459d3fa435eb52ca5c002548467aa8bf708",
+      "planSha256": "7d94064c3611b2780b8d1808a37c630407a625c4ceb1bec7da5936df02e43ddc",
+      "workerInputs": 40,
+      "sources": 313,
+      "responseInputs": 4,
+      "followerRequests": 10,
+      "holderScopes": 8,
+      "quotedInputs": 18
+    },
+    {
+      "historicalSource": "7d6dfb8b1cdf4e8f262e309959c6b185d39a650e",
+      "planSha256": "52fa5abc9f3c280d538ad05956cc63f49639d104b06575f211bde881ad9da6e9",
+      "workerInputs": 40,
+      "sources": 313,
+      "responseInputs": 4,
+      "followerRequests": 10,
+      "holderScopes": 8,
+      "quotedInputs": 18
+    },
+    {
+      "historicalSource": "ead948754250f05a70be3263909ca36e5263e1a1",
+      "planSha256": "61f6bcb64acbddf18ffd5abb3fe5ff3ba4b459bd4a1641df1ca2b48c18e75390",
+      "workerInputs": 40,
+      "sources": 313,
+      "responseInputs": 4,
+      "followerRequests": 10,
+      "holderScopes": 8,
+      "quotedInputs": 0
+    },
+    {
+      "historicalSource": "2d2dd1379124f7cb4ed71a446b173f2bbb27c83a",
+      "planSha256": "ad2f576e2e8a82f333192afa73e7ec77a2451f8e6f88c97c3ae63f4f0e972139",
+      "workerInputs": 40,
+      "sources": 313,
+      "responseInputs": 4,
+      "followerRequests": 10,
+      "holderScopes": 8,
+      "quotedInputs": 0
+    }
+  ],
+  "missing": [
+    {
+      "historicalSource": "7d6dfb8b1cdf4e8f262e309959c6b185d39a650e",
+      "missing": "worker-fee-outputs-confirmed.json"
+    }
+  ],
+  "priorBudgetSompi": {
+    "allocationsIncludingSplit": 41222000000,
+    "committee": 80661332052,
+    "capital": 20165333013,
+    "roles": 800000000,
+    "twoClaims": 7153322890026,
+    "external": 0,
+    "dedicatedGenesisFees": 5554025
+  },
+  "offline": [
+    {
+      "run": 33,
+      "source": "7673ccc7e72c9589991756fcc27286cba7b6f1d0",
+      "counts": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 364,
+        "ops": 319
+      },
+      "exit": 0,
+      "sha256": "04625a763e9c666906b3384a33ffe135070d073e7f9bbd45ac8e4d9b375add39"
+    },
+    {
+      "run": 34,
+      "source": "66ff8db9e609b7152bc20fc675d4de50c98c2751",
+      "counts": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 368,
+        "ops": 319
+      },
+      "exit": 0,
+      "sha256": "b3c10ca2667e894bc0e36cc9f8a4cd5a4958cfb34958e1344cec984b497fb6d7"
+    },
+    {
+      "run": 35,
+      "source": "f5aa094e4c16718fe73ae9092633411c95bfe40d",
+      "counts": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 372,
+        "ops": 319
+      },
+      "exit": 0,
+      "sha256": "202bca5012c2310a38cbabca320094b5a808d3677c06c4e84b278b5211bc3e54"
+    },
+    {
+      "run": 36,
+      "source": "16f622b0726b1c28db65cf7b7fc457ce1d957073",
+      "counts": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 373,
+        "ops": 319
+      },
+      "exit": 0,
+      "sha256": "2012962fd49a3bdbef76ee5ff4aa0f116a0b3ba81697ae1d7f6906c8444f7747"
+    }
+  ],
+  "runs": {
+    "tests46": {
+      "exit": 0,
+      "sha256": "04318e2bb4ccc8a48e3f46c4ca56fa661c609eb8380a64bd2c8707cd8db7e02c"
+    },
+    "tests47": {
+      "exit": 1,
+      "sha256": "e8fde4205d58b1a4f15686e60ff233355df806b3890073aa5716b5a7da3c9c6b"
+    },
+    "tests48": {
+      "exit": 0,
+      "sha256": "60f69bfad6d9e05fa7e241a51e089a947980c6fe5b58c2bd6d01c84a5ff0f9ae"
+    },
+    "tests49": {
+      "exit": 0,
+      "sha256": "e575974f265733f14f7a048186d79683c716dff0591686a5f1d886e43d2b2ad1"
+    },
+    "tests50": {
+      "exit": 0,
+      "sha256": "7139fcee0bf00e730a9cf45a28eec03ff3872f2e73965c46b1cb3c3e40b43c24"
+    },
+    "tests51": {
+      "exit": 0,
+      "sha256": "a5d3382c237a0019c434831497902cab9af77839431547b7134f3a0b11bca157"
+    },
+    "tests52": {
+      "exit": 0,
+      "sha256": "60281e332ecf59d5d7cd28ff456800102c9d0c4ae95467280bbfd5d3b7edccf5"
+    },
+    "importcheck-03": {
+      "exit": 0,
+      "sha256": "68d02955bf07fee6f1eca7eb9b33cd9b36b630421444fe6cec9b7d8cc8511ff6"
+    },
+    "importcheck-05": {
+      "exit": 0,
+      "sha256": "d0f1f483fe540aa1ae911628041279d8372919068252039aa94b1c44d402ff73"
+    },
+    "envelope02": {
+      "exit": 2,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "linux-drill03": {
+      "source": "16f622b0726b1c28db65cf7b7fc457ce1d957073",
+      "packageSha256": "e7f4be5c13ab78a442db581a37ac61c0c1742f7c9a4b2f4e7d7c4f1064d8b6cf",
+      "bytes": 2454744,
+      "modules": [
+        "test_palw_fleet_pin",
+        "test_paid_model_admission_fleet",
+        "test_paid_autonomous_four",
+        "test_testnet12_runtime_imports",
+        "test_paid_model_settlement",
+        "test_testnet12_lifecycle_preflight",
+        "test_testnet12_session_verdict",
+        "test_testnet12_offline_db_migration",
+        "test_paid_inference_timing",
+        "test_paid_fleet_slots",
+        "test_paid_cycle_capacity",
+        "test_testnet12_control_profile",
+        "test_testnet12_funding",
+        "test_testnet12_session_capacity",
+        "test_testnet12_dag_miner",
+        "test_testnet12_dag_parallel"
+      ],
+      "logSha256": "8635a784f89dee91a70ce07c85d74124c286bc33d39a00b05c5eb08b79676f17",
+      "exit": 0,
+      "result": [
+        "Ran 210 tests in 3.835s",
+        "OK (skipped=1)"
+      ]
+    },
+    "linux-drill04": {
+      "source": "16f622b0726b1c28db65cf7b7fc457ce1d957073",
+      "packageSha256": "bc1a681900b33221dcf08b52ba03abe77a4dbbcf5b5e3f2c2a4af64f3d006fd9",
+      "bytes": 2554408,
+      "modules": [
+        "test_palw_fleet_pin",
+        "test_paid_model_admission_fleet",
+        "test_paid_autonomous_four",
+        "test_testnet12_runtime_imports",
+        "test_paid_model_settlement",
+        "test_testnet12_lifecycle_preflight",
+        "test_testnet12_session_verdict",
+        "test_testnet12_offline_db_migration",
+        "test_paid_inference_timing",
+        "test_paid_fleet_slots",
+        "test_paid_cycle_capacity",
+        "test_testnet12_control_profile",
+        "test_testnet12_funding",
+        "test_testnet12_session_capacity",
+        "test_testnet12_dag_miner",
+        "test_testnet12_dag_parallel"
+      ],
+      "logSha256": "7cee88966e4bc6194242577d4258e8ced2bbb51709928e2c9bf2fee8c23666c8",
+      "exit": 0,
+      "result": [
+        "Ran 210 tests in 4.035s",
+        "OK"
+      ]
+    },
+    "holder-recovery-01": {
+      "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77",
+      "exeSha256": "ff48531034bc58ed31977bda7417f777b767a8e82dbb7acef43a24d455af0c95",
+      "logSha256": "a7fba9a451616e4b63fd3f4dadaaaa49035dbf9f67166d48e9270529699b90ca",
+      "exit": 0,
+      "cases": [
+        "palw_tb1_holder::managed_gc::tests::discovery_accepts_only_canonical_managed_claim_payloads",
+        "palw_tb1_holder::managed_gc::tests::new_original_rechecks_payloads_written_since_last_sweep",
+        "palw_tb1_holder::managed_gc::tests::public_window_release_is_required_and_old_absolute_gc_draft_is_rejected",
+        "palw_tb1_holder::managed_gc::tests::restart_recovers_pending_claims_and_keeps_completed_slots_charged",
+        "palw_tb1_holder::managed_gc::tests::retained_case_over_capacity_does_not_hide_independently_collectible_claims",
+        "palw_tb1_holder::successor_exchange::duty_keys::deferred::dispatch_tests::additional_only_service_rechecks_the_cut_and_keeps_its_own_pending_authority",
+        "palw_tb1_holder::successor_exchange::duty_keys::deferred::dispatch_tests::idle_service_without_fees_or_successor_scopes_does_not_read_or_sign",
+        "palw_tb1_holder::successor_exchange::duty_keys::deferred::dispatch_tests::successor_only_service_polls_native_selection_without_initial_fees_or_premature_signatures",
+        "palw_tb1_holder::successor_exchange::duty_keys::deferred::tests::selected_deferred_signature_waits_for_eligibility_and_resumes_only_its_original_cut",
+        "palw_tb1_holder::successor_exchange::duty_keys::deferred::tests::successor_journals_preserve_independent_activation_intents",
+        "palw_tb1_holder::successor_exchange::funding::action_journal::tests::corrupt_signature_and_send_journal_gap_fail_closed",
+        "palw_tb1_holder::successor_exchange::funding::action_journal::tests::crash_after_intent_stops_without_a_replacement_signature",
+        "palw_tb1_holder::successor_exchange::funding::action_journal::tests::dag_stale_group_probe_never_spends_or_resets_retry_budget",
+        "palw_tb1_holder::successor_exchange::funding::action_journal::tests::group_restore_requires_exact_signed_bytes_and_original_intent",
+        "palw_tb1_holder::successor_exchange::funding::action_journal::tests::legacy_complete_outbox_migrates_but_missing_bytes_stop",
+        "palw_tb1_holder::successor_exchange::funding::action_journal::tests::resident_group_waits_without_charging_its_other_members",
+        "palw_tb1_holder::successor_exchange::funding::action_journal::tests::restart_reuses_verified_bytes_and_never_reopens_signing",
+        "palw_tb1_holder::successor_exchange::funding::action_journal::tests::retry_count_and_backoff_survive_restart_and_backward_clock",
+        "palw_tb1_holder::successor_exchange::funding::autonomy_policy::tests::confirmed_change_survives_restart_but_is_never_earned_income_or_unconfirmed_money",
+        "palw_tb1_holder::successor_exchange::funding::autonomy_policy::tests::dag_final_retry_pins_deadline_and_requires_the_old_reservation",
+        "palw_tb1_holder::successor_exchange::funding::autonomy_policy::tests::no_reclassification_double_reservation_or_authority_extension",
+        "palw_tb1_holder::successor_exchange::funding::autonomy_policy::tests::ordinary_funding_prices_fresh_candidates_but_never_replaces_a_bound_input",
+        "palw_tb1_holder::successor_exchange::funding::autonomy_policy::tests::policy_signature_binds_genesis_plan_owner_and_finite_limits",
+        "palw_tb1_holder::successor_exchange::funding::autonomy_policy::tests::resident_final_preflight_checks_cumulative_limits_before_any_reservation",
+        "palw_tb1_holder::successor_exchange::funding::autonomy_policy::tests::restart_keeps_budget_and_expiry_only_drains_original_actions",
+        "palw_tb1_holder::successor_exchange::funding::autonomy_policy::tests::v7_mixed_generation_reserve_sign_and_send_preserves_both_authorities_on_restart"
+      ],
+      "results": [
+        "test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 1327 filtered out; finished in 0.93s",
+        "            57851904  maximum resident set size"
+      ]
+    }
+  },
+  "sourceOnlyReview": {
+    "ledgerFiles": 30,
+    "controlTemplates": 6,
+    "workerTemplates": 3,
+    "reviewOrigins": 11,
+    "modifiedLedgerRefused": true,
+    "changedAdapterRefused": true,
+    "capacityExit": 2,
+    "importTestSha256": "7a9f88c695b08df2d6e0cf2e9ed4e7d6ff17b27e248eb28cb8d200120134701a"
+  },
+  "publicIntake": {
+    "utc": "2026-12-16T10:02:34Z",
+    "items": 26,
+    "sha256": "da59aa6073f11da12eb05b51280061a7019c86ea7c3f6afbd2fd16bc2b63226d",
+    "reverifiedAfterDeployment": 0
+  }
+}

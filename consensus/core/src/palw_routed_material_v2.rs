@@ -98,6 +98,9 @@ pub struct PalwMaterialNativeAuthorityV2 {
     record: NativeRetainedV1<PalwMaterialAuthorityRecordV2>,
 }
 impl PalwMaterialNativeAuthorityV2 {
+    pub fn into_retained_record(self) -> NativeRetainedV1<PalwMaterialAuthorityRecordV2> {
+        self.record
+    }
     pub fn record(&self) -> &PalwMaterialAuthorityRecordV2 {
         &self.record
     }

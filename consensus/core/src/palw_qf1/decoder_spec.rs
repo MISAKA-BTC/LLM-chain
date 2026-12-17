@@ -8,7 +8,7 @@ use misaka_palw_tir::{DType, Dim};
 const FRAME_DOMAIN: &[u8] = b"MISAKA/PALW/TIR/hex64-decoder-frame/v1";
 pub const DOMAIN: &[u8] = b"MISAKA/PALW/TIR/local-decoder-final-carry/v1";
 
-#[derive(Debug, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub struct DecoderSpec {
     pub program_digest: [u8; 64],
     pub inventory_root: [u8; 64],
@@ -23,6 +23,7 @@ pub struct DecoderSpec {
     pub width: u32,
 }
 
+#[derive(Clone)]
 pub struct RegisteredDecoder {
     pub descriptor: Hash64,
     pub class_id: Hash64,
@@ -163,6 +164,22 @@ impl RegisteredDecoder {
 }
 
 impl DecoderSpec {
+    /// Necessary for a later registered HEX64 opening. This does not validate
+    /// the remaining descriptor fields or authorize a mining job.
+    pub fn check_final_carry(space: &PalwTirStepSpaceV1) -> Result<(), &'static str> {
+        let position = space.program.schedule.layers.len();
+        let &(block, Some(_)) = space.occurrences().get(position).ok_or("missing final decoder layer")? else {
+            return Err("missing final decoder layer");
+        };
+        let body = &space.program.blocks[usize::from(block)];
+        let &node = body.carry_out.first().ok_or("missing decoder carry")?;
+        let producer = body.nodes.get(usize::from(node)).ok_or("missing decoder carry producer")?;
+        if !producer.commit || producer.out.dtype != DType::I32 {
+            return Err("registered HEX64 requires a committed I32 final layer carry, incompatible with the QF1 I16 residual");
+        }
+        Ok(())
+    }
+
     /// Recover the source coordinates only after both layers of the independently pinned profile match.
     pub fn from_hex64_preimages(expected: &[u8; 64], base: &[u8], frame: &[u8]) -> Result<Self, String> {
         if blake2b_simd::Params::new().key(FRAME_DOMAIN).hash(frame).as_bytes() != expected

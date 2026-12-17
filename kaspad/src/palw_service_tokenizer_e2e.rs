@@ -114,6 +114,13 @@ impl Monitor {
         let Some(progress) = chain.tc.palw_staged_owned_progress_v1((claim, owner)).unwrap() else { return };
         assert_eq!((progress.claim, progress.reserver), (claim, owner));
         assert!(progress.now_daa <= chain.daa(), "the monitor uses an accepted native snapshot clock");
+        if let Some(bundle) = &progress.bundle {
+            let pin = (bundle.plan.id_v1(claim), progress.reserved_daa);
+            assert_eq!(bundle.bundle_id, pin.0);
+            if let Some(previous) = self.bundle_seed.replace(pin) {
+                assert_eq!(previous, pin, "the paid bundle and original reservation survive restart");
+            }
+        }
         // A false signed length is already refuted by the bundle's authenticated
         // whole-file EOF. Key-work needs the subsequent owned Tokenizer stage.
         let (offset, tokenizer_sealed, completed, seed_id) = if self.signed_length != self.actual_length {
@@ -188,7 +195,10 @@ impl Monitor {
         };
         assert_eq!((reference.claim, reference.reserver), (claim, owner));
         assert_eq!((reference.seed_id, reference.reserved_daa), self.seed.unwrap());
+        let (bundle_id, reserved_daa) = self.bundle_seed.expect("accepted bundle snapshot");
+        assert_eq!(reserved_daa, reference.reserved_daa);
         if self.signed_length != self.actual_length {
+            assert_eq!(bundle_id, reference.seed_id);
             let state = chain.tc.palw_state_v2_store.read().load_tip(&chain.bundle.state).unwrap().unwrap().1;
             assert!(matches!(
                 reference.resolve_fault_v1(&state, chain.view(claim).execution_root).unwrap(),
@@ -206,6 +216,7 @@ impl Monitor {
                     && (movement.claim, movement.reserver) == (claim, owner)
                 {
                     movement.check().unwrap();
+                    assert_eq!(movement.reserved_daa, reserved_daa);
                     assert_eq!(movement.seed_id, reference.seed_id, "EOF fault remains on its exact original bundle");
                     match movement.action {
                         PalwConstraintStreamActionV1::BundleOpen { .. } => {}
@@ -260,25 +271,60 @@ impl Monitor {
         let mut packets = 0;
         let mut seals = 0;
         let mut rendering = 0;
+        assert_ne!(bundle_id, reference.seed_id, "key-work is convicted on its activated tokenizer child");
+        let opened_children: std::collections::HashMap<_, _> = carriers.iter().filter_map(|carrier| match carrier {
+            PalwConsensusObjectV2::PublicCourtStreamOpenedV1 { seed }
+                if (seed.claim, seed.reserver, seed.reserved_daa) == (claim, owner, reserved_daa) =>
+            {
+                Some((Hash64::from_bytes(seed.signing_message().try_into().unwrap()), true))
+            }
+            PalwConsensusObjectV2::PublicCourtStreamOpenedNativeV1 { seed }
+                if (seed.claim, seed.reserver, seed.reserved_daa) == (claim, owner, reserved_daa) => Some((seed.seed_id_v1(), false)),
+            _ => None,
+        }).collect();
+        let mut opened_bundle = false;
+        let mut active_child = None;
         let mut bundle_controls = 0;
         for carrier in carriers {
             if let PalwConsensusObjectV2::PublicCourtStreamMoveV1 { movement } = carrier
                 && movement.claim == claim
                 && movement.reserver == owner
-                && movement.seed_id == reference.seed_id
             {
                 movement.check().unwrap();
-                if matches!(
-                    movement.action,
-                    PalwConstraintStreamActionV1::BundleOpen { .. }
-                        | PalwConstraintStreamActionV1::ActivateStage { .. }
-                        | PalwConstraintStreamActionV1::InventoryPart { .. }
-                        | PalwConstraintStreamActionV1::InventoryFinish
-                ) {
-                    bundle_controls += 1;
+                assert_eq!(movement.reserved_daa, reserved_daa);
+                match &movement.action {
+                    PalwConstraintStreamActionV1::BundleOpen { plan } => {
+                        plan.check_v1().unwrap();
+                        assert_eq!((plan.id_v1(claim), movement.seed_id), (bundle_id, bundle_id));
+                        assert!(!opened_bundle);
+                        opened_bundle = true;
+                        bundle_controls += 1;
+                        continue;
+                    }
+                    PalwConstraintStreamActionV1::InventoryPart { .. } | PalwConstraintStreamActionV1::InventoryFinish => {
+                        assert!(opened_bundle && active_child.is_none());
+                        assert_eq!(movement.seed_id, bundle_id);
+                        bundle_controls += 1;
+                        continue;
+                    }
+                    PalwConstraintStreamActionV1::ActivateStage { previous_seed, next_seed } => {
+                        assert!(opened_bundle && active_child != Some(reference.seed_id));
+                        // The control fold selects the active legacy seed, falling back to the plan ID.
+                        let prior_control = active_child.filter(|id| opened_children.get(id) == Some(&true)).unwrap_or(bundle_id);
+                        assert_eq!(*previous_seed, prior_control);
+                        assert_eq!(movement.seed_id, *previous_seed);
+                        assert!(opened_children.contains_key(next_seed));
+                        active_child = Some(*next_seed);
+                        bundle_controls += 1;
+                        continue;
+                    }
+                    _ => {}
+                }
+                assert_eq!(Some(movement.seed_id), active_child);
+                if movement.seed_id != reference.seed_id {
+                    assert_ne!(movement.phase, PalwConstraintStreamPhaseV1::Tokenizer);
                     continue;
                 }
-                assert_eq!(movement.seed_id, reference.seed_id, "every tokenizer continuation names the exact convicted family seed");
                 assert_eq!(movement.phase, PalwConstraintStreamPhaseV1::Tokenizer);
                 match &movement.action {
                     PalwConstraintStreamActionV1::TokenizerPacket(packet) => {
@@ -292,6 +338,7 @@ impl Monitor {
                 }
             }
         }
+        assert_eq!(active_child, Some(reference.seed_id));
         assert!(bundle_controls > 0, "the admitted required-family bundle uses its own signed control seed");
         assert!(packets > 16 && rendering > 0);
         assert_eq!(seals, 1);

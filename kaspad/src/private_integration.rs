@@ -49,6 +49,7 @@ pub fn private_holder_service(
 pub mod g14_drill_factory;
 mod protected_claim_factory_v3;
 pub use protected_claim_factory_v3::{PrivateProtectedClaimProfileV3, export_private_protected_bootstrap_v3};
+pub(crate) mod native_startup_v1;
 #[cfg(feature = "private-integration-clock")]
 mod historical_clock;
 #[cfg(feature = "private-integration-clock")]
@@ -164,7 +165,8 @@ pub const PRIVATE_PROBE_MARKER_V1: &str = "rfc12-private-probe-v1.json";
 pub fn private_native_settlement_params_v1(
     params: kaspa_consensus_core::config::params::Params,
 ) -> Result<kaspa_consensus_core::config::params::Params, String> {
-    let params = with_native_settlement_policy(params);
+    let predecessor = kaspa_consensus_core::config::params::private_t12_release_v7_over_v1(params);
+    let params = with_native_settlement_policy(predecessor);
     validate_private_native_relations(&params)?;
     Ok(params)
 }
@@ -306,7 +308,8 @@ pub fn private_complete_check_params_v1(
     use kaspa_consensus_core::{
         config::params::ForkActivation, palw_panel_free_v1::PalwPanelFreeFenceV1, palw_tir_v1::PalwTirFenceV1,
     };
-    let mut params = kaspa_consensus_core::config::drill::palw_chain_params_v1(palw_drill_network_v1(), Some(salt))?;
+    let salted = kaspa_consensus_core::config::drill::palw_chain_params_v1(palw_drill_network_v1(), Some(salt))?;
+    let mut params = kaspa_consensus_core::config::params::private_t12_release_v7_over_v1(salted);
     // T12 already arms the canonical economic bundle from genesis. The IR's
     // mirror and its own prerequisite validator must agree at the probe height.
     if params.palw_canonical_work_daa() != Some(0) {
@@ -328,7 +331,7 @@ pub fn private_complete_check_params_v1(
     // RFC-0015 §8.3 (lead default 2026-10-15, pending user review): a network with an OPV policy budgets every Panel-free claim, so
     // this private profile carries the UNAPPROVED mechanics budget (the paid profile replaces it with its own explicit policy).
     params.arm_palw_opv_mechanics_budget_v1();
-    params = private_native_settlement_params_v1(params)?;
+    params = with_native_settlement_policy(params);
     validate_private_complete_relations(&params)?;
     Ok(params)
 }
@@ -362,14 +365,19 @@ fn private_g14_drill_of_config_v1(config: &Config) -> Result<Option<self::g14_dr
     if config.params.palw_protected_planning_v3.is_some() || config.params.private_tb1_bootstrap_plan().is_some() {
         return Ok(None);
     }
+    // The ordinary salted network has its own scheduled G14 fence. Only the drill moves
+    // the first release day to the factory's cut; its exact params ID is checked at startup.
+    if config.params.palw_panel_seed_execution != Some(ForkActivation::new(self::g14_drill_factory::PRIVATE_G14_DRILL_FLAG_DAYS_V1[0])) {
+        return Ok(None);
+    }
     let Some(at) = config.params.palw_g14_route_required_v1.filter(|f| *f != ForkActivation::never()) else { return Ok(None) };
     let salt = config.palw_drill_genesis_salt.as_ref().ok_or("the G14 drill needs its salted genesis")?;
     let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &config.params.palw_consensus_mode else {
         return Err("the G14 drill needs its ConsensusV2 bundle".into());
     };
-    let set = if config.params.palw_legacy_public_filer_v1.is_some() {
+    let set = if config.params.palw_legacy_public_filer_v1 == Some(at) {
         PrivateG14DrillSetV1::Full
-    } else if config.params.palw_probabilistic_constraints_v1.is_some_and(|f| f != ForkActivation::never()) {
+    } else if config.params.palw_probabilistic_constraints_v1 == Some(at) {
         PrivateG14DrillSetV1::KernelSlice
     } else {
         PrivateG14DrillSetV1::RouteRequiredOnly
@@ -551,9 +559,9 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
     if tb1.is_some() && config.private_population.is_some() {
         return Err("TB1 bootstrap expects the salted genesis registry".into());
     }
-    let expected_genesis = match config.private_population {
-        Some(profile) => {
-            let expected = derive_private_population_v1(salt, profile)?;
+    let population = config.private_population.map(|profile| derive_private_population_v1(salt, profile)).transpose()?;
+    let expected_genesis = match population.as_ref() {
+        Some(expected) => {
             let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(actual) = &config.params.palw_consensus_mode else {
                 return Err("the private population needs its native registry".into());
             };
@@ -595,9 +603,7 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
     let g14_drill = private_g14_drill_of_config_v1(config)?;
     // The kernel-slice G14 drill arms the kernel route too: it is the G14 drill, not the complete-only bootstrap profile.
     let private_complete = g14_drill.is_none()
-        && (config.params.palw_probabilistic_constraints_v1.is_some()
-            || config.params.palw_signed_registration_v1.is_some()
-            || config.params.palw_panel_free_v1.is_some());
+        && config.params.palw_panel_free_v1.as_ref().is_some_and(|fence| fence.activation.is_active(0));
     // Exactly one profile owns consensus validation. A record-validated G14
     // factory must not fall through to the ordinary validator, which correctly
     // refuses those private arming records. Common Args/genesis/network and
@@ -656,12 +662,23 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
         validate_private_complete_relations(&config.params)?;
     } else {
         if config.params.palw_dns_retirement.is_some() {
-            validate_private_native_relations(&config.params)?;
+            let base = match population {
+                Some(population) => population.params,
+                None => kaspa_consensus_core::config::drill::palw_chain_params_v1(palw_drill_network_v1(), Some(salt))?,
+            };
+            let expected = private_expected_retirement_v1(private_native_settlement_params_v1(base)?, config)?;
+            if config.params.consensus_params_id() != expected.consensus_params_id() {
+                return Err("private native settlement Config differs from its exact salted factory policy".into());
+            }
         } else {
             config.params.validate_palw_v1().map_err(|error| error.to_string())?;
             config.params.validate_palw_v2().map_err(|error| error.to_string())?;
         }
     }
+    validate_private_process_options(args, config)
+}
+
+fn validate_private_process_options(args: &Args, config: &Config) -> Result<(), String> {
     let mut applied = config.clone();
     args.apply_to_config(&mut applied);
     if applied.params.consensus_params_id() != config.params.consensus_params_id()
@@ -703,7 +720,11 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
 
 /// Refuse to reuse arbitrary existing data or another private policy. A cold
 /// restart is allowed only with the exact previously pinned private identity.
+mod probe_marker;
+
 fn pin_owned_probe_directory(args: &Args, config: &Config) -> Result<(), String> {
+    if probe_marker::preflight_minimal_transition_v1(args, config)? { return Ok(()); }
+
     let directory = Path::new(args.appdir.as_ref().ok_or("missing private app directory")?);
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let marker = directory.join(PRIVATE_PROBE_MARKER_V1);
@@ -1160,7 +1181,21 @@ pub fn create_private_integration_core_with_campaign_workers_v1(
 /// Validate and pin ownership before Runtime opens a log or any node service.
 /// Repeated calls accept only the same exact salted private policy.
 pub fn prepare_private_integration_probe(args: &Args, config: &Config) -> Result<(), String> {
-    validate_private_probe(args, config)?;
+    if config.params.is_paid_devnet() {
+        validate_args(args).map_err(|e| e.to_string())?;
+        if args.network() != config.params.net || config.params.skip_proof_of_work || config.private_population.is_some()
+            || config.palw_drill_genesis_salt.is_some() {
+            return Err("paid Devnet requires its authenticated genesis and real work".into());
+        }
+        #[cfg(feature = "devnet-prealloc")]
+        if !config.initial_utxo_set.is_empty() || args.num_prealloc_utxos.is_some() || args.prealloc_address.is_some() {
+            return Err("additional Devnet premine is incompatible with the manifest".into());
+        }
+        config.params.validate_palw_v2().map_err(|e| e.to_string())?;
+        validate_private_process_options(args, config)?;
+    } else {
+        validate_private_probe(args, config)?;
+    }
     pin_owned_probe_directory(args, config)
 }
 
@@ -1177,9 +1212,12 @@ mod tests {
             .spawn(|| {
                 use g14_drill_factory::PrivateG14DrillSetV1;
                 let salt = PalwDrillSaltV1::from_bytes([0x37; 32]).unwrap();
-                for set in [PrivateG14DrillSetV1::Full, PrivateG14DrillSetV1::RouteRequiredOnly] {
+                for (set, at) in [
+                    (PrivateG14DrillSetV1::Full, kaspa_consensus_core::config::params::PALW_T12_G14_18400_DAA_V1),
+                    (PrivateG14DrillSetV1::RouteRequiredOnly, 40),
+                ] {
                     let dir = tempfile::tempdir().unwrap();
-                    let mut config = Config::new(private_g14_drill_params_v1(&salt, 40, set, 3).unwrap());
+                    let mut config = Config::new(private_g14_drill_params_v1(&salt, at, set, 3).unwrap());
                     config.palw_drill_genesis_salt = Some(salt);
                     let args = Args {
                         testnet: true,

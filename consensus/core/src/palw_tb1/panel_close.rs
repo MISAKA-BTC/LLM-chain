@@ -49,6 +49,17 @@ impl PanelConsumerCommitment {
         Ok(())
     }
 
+    fn bind_common_pool(&mut self, reserved: Hash64, eligible: &[(Hash64,u64)]) -> io::Result<()> {
+        self.hash.update(b"MISAKA/PALW/GC2/common-g14-pool/v2");
+        self.hash.update(reserved.as_byte_slice());
+        self.hash.update(u32::try_from(eligible.len()).map_err(|_| invalid("P2 G14 population overflow"))?.to_be_bytes());
+        for &(actor, capital) in eligible {
+            self.hash.update(actor.as_byte_slice());
+            self.hash.update(capital.to_be_bytes());
+        }
+        Ok(())
+    }
+
     pub fn finish(mut self, candidates: &[(Hash64, u64)]) -> io::Result<[u8; 64]> {
         if self.remaining != 0 {
             return Err(invalid("incomplete PANEL submission set"));
@@ -162,6 +173,9 @@ pub(super) fn indexed_panel_close(
             return Err(invalid("PANEL material reservation names a different Original"));
         }
         commitment.push(slot, original, &row, material)?;
+        if let Some((reserved, eligible)) = state.gc2_common_g14_pool(original)? {
+            commitment.bind_common_pool(reserved, &eligible)?;
+        }
     }
     if intake.next().is_some() {
         return Err(invalid("PANEL close omitted an admitted Original"));

@@ -1,0 +1,140 @@
+{
+  "issues": [
+    "T12-PRUNE-005",
+    "T12-IBD-001"
+  ],
+  "sourceCommit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "tree": "31dbdb5807c15ef5def828b2b416b87b069710f8",
+  "testBinary": "kaspa_consensus-ad260ac4211e788f",
+  "sha256": "5268007f914a977c94dae426a6220b3f35647b5fd5635a8a167efb970ce99f76",
+  "run": {
+    "cases": [
+      "model::stores::palw_state_v2::tests::a_pruning_point_snapshot_serve_decodes_once_per_row_and_not_at_all_for_a_hash_we_do_not_hold",
+      "model::stores::palw_state_v2::tests::concurrent_cold_readers_share_one_materialization_and_error_retries_progress",
+      "model::stores::palw_state_v2::tests::court_pressure_releases_only_exact_exclusive_residents_and_keeps_cold_verification",
+      "model::stores::palw_state_v2::tests::moe3_tip_and_reservation_survive_reopen_and_rejected_batch",
+      "model::stores::palw_state_v2::tests::nested_native_pressure_is_local_and_corrupt_frames_remain_data_errors",
+      "model::stores::palw_state_v2::tests::pq_key_generation_survives_disk_reopen_snapshot_and_branch_switch",
+      "pipeline::pruning_processor::processor::write_phase_tests::pruning_write_phase_releases_its_guard_on_early_return",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::detached_pruning_capture_allows_real_store_writer_and_serves_exact_historical_root",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::periodic_prefix_gc_drains_a_fixed_checkpoint_without_expiring_its_boundary",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::periodic_prefix_gc_runs_while_the_node_is_idle",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pq_predecessor_transfer_between_independent_stores_needs_only_one_donor_delta",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pq_pruning_predecessor_is_header_bound_with_or_without_a_live_tip",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pruning_capture_cancellation_between_deltas_never_publishes_or_deletes",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pruning_capture_same_point_new_import_epoch_refuses_stale_publication",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pruning_capture_uses_shorter_verified_checkpoint_instead_of_far_live_tip",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pruning_snapshot_checked_reader_preserves_absence_corruption_and_recovery",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pruning_snapshot_declaration_read_fault_aborts_sparse_and_complete_export",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pruning_snapshot_readiness_fault_preserves_body_delta_and_same_point_repairs",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pruning_snapshot_readiness_missing_active_tip_is_context_not_inactive_success",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pruning_snapshot_readiness_missing_walk_history_never_enters_delete",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pruning_snapshot_readiness_reuses_cold_exact_snapshot_after_partial_prune",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::pruning_snapshot_readiness_valid_genesis_and_inactive_lane_keep_contract",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::rfc37_actual_snapshot_bridge_inventory_validation_and_native_import_agree",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::rfc37_store_bridge_pins_source_and_suffix_before_any_output"
+    ],
+    "passed": 24,
+    "filtered": 1622,
+    "seconds": 89.16,
+    "exit": 0,
+    "maximumRssKiB": 228280,
+    "sha256": {
+      "tests.log": "3c34376531eb4d550d53cfbcbac3539996014f37f0ab1456a3d5871c1c179131",
+      "targets": "6137315c173bceaa59eb5c3c315234b085261d92c7f7848753318d0a8e4b0ae7",
+      "time.log": "9a5bdecf185b16647e5a57c75dc5ccc7eedf2e7a0b6bac1e7f7762e6e93d2337",
+      "run.sh": "db4327a28252d2c8bb3b2308cf3e228e8ea788ed93033546943c8b15ad595376",
+      "queue.log": "cd0a26d97602360d577c981b83a9d30ffa32d2a84ded00f914e4a87f93424fe8",
+      "result.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+    }
+  },
+  "command": "kaspa_consensus-ad260ac4211e788f --exact --include-ignored --test-threads=1 <24 listed cases>",
+  "environment": "Linux, private network and temporary DBs, 55% CPU quota, 768 MiB memory cap, no swap, reused binary",
+  "pressureChild": "Within the parent test. 7656 bytes released before retry of 8719760 bytes. Not an extra case.",
+  "exitRecord": "The EXIT trap wrote the 2-byte status after the final source check. Moved that exact untracked file (inode 6889533) to cold97/result.exit and verified clean source and identical tree. Future runs use absolute output.",
+  "scope": "Storage and consensus fixtures. Includes the 60-second idle GC worker. Not a real pruning checkpoint advance on the public chain.",
+  "replay": {
+    "pid": 2140944,
+    "startTicks": 500806415,
+    "fromJst": "2026-12-16T23:21:02.050000+09:00",
+    "toJst": "2026-12-16T23:23:32.220000+09:00",
+    "inputSha256": "1644df2e583f69d441a239124e66726a0b8e1ca6c47d2c3052025cf62b43d6b9",
+    "donorSha256": "2a5b4199e6d78924a03fa6b02099cd6dfca8dfbf2b700893dfb3304e752ac750",
+    "pruningPoint": "407574736aa05910e4287fb31149f1cad1c2351fcabf5d37291e37a5fda6cf6c3dfe70f6cc17eb962295351d226be5bf4a278a0ad01ce894f3767f3b4ea0098e",
+    "counters": [
+      {
+        "serverTime": 1797430862050,
+        "sink": "3aff1919e63f4ca02ec9ae6ef4242b992ff0d92f1b0f1df1df57eeb22cc81db66983077d46051ce3ef09faa468bac7495ad9c6013fb90a8b6e0bc5374e33173d",
+        "daa": 18481,
+        "bodies": 169609,
+        "chain": 26397
+      },
+      {
+        "serverTime": 1797430892069,
+        "sink": "768be0fb32a52d6959f77eb2daa6fceef53e87acc11423074b119d63d64422cc24fbdeec1ede8bdbf4d2c77e7c98debfa1c3f46e356e16e3fdee20ce479f9ea6",
+        "daa": 18483,
+        "bodies": 169807,
+        "chain": 26544
+      },
+      {
+        "serverTime": 1797430922134,
+        "sink": "123c9b032f2c63eab68421f460630a08e5550f9add692227f1099b042509b9f4421d3ba2ffdf0e1bd2d95bd7b06d143520f53416a4a75975bed00c2b9d7b2ff8",
+        "daa": 18484,
+        "bodies": 169906,
+        "chain": 26664
+      },
+      {
+        "serverTime": 1797430952168,
+        "sink": "ac6191fb53282d9dd938c56b7102fb4594810de6925f79f8f436a278874cecfd11185504dea3f1093d15b8de36df80eae14664847f176263a1355de9d75284bd",
+        "daa": 18486,
+        "bodies": 170104,
+        "chain": 26716
+      },
+      {
+        "serverTime": 1797430982206,
+        "sink": "1e3aacc3a8bfe13578687357d061b23a5e5bc1f72cbef4976dddcfdbbca837a26c169b569afcaf02cd3044f954b8b39318451fd96cf05fb0d1277a270eda88b3",
+        "daa": 18487,
+        "bodies": 170203,
+        "chain": 26836
+      },
+      {
+        "serverTime": 1797431012220,
+        "sink": "36a435c6de03fe0e35ec2afd5de7b036de71dc48078e9e0a04f45e01fe89de51e2a709c95ac8a929cd872d9324d4882814b82da63572a92b1e7e9c7aee4064ea",
+        "daa": 18488,
+        "bodies": 170401,
+        "chain": 26903
+      }
+    ],
+    "observedLogEvents": {
+      "byDaa": {
+        "18482": 66,
+        "18483": 122,
+        "18484": 109,
+        "18485": 103,
+        "18486": 109,
+        "18487": 117,
+        "18488": 118,
+        "18489": 16
+      },
+      "bytes": 1859498,
+      "candidateParents": 461,
+      "candidateTargets": 461,
+      "events": {
+        "merge": 299,
+        "own": 461,
+        "rewardRefusal": 760
+      },
+      "first": 1797430862116,
+      "last": 1797431011683,
+      "processReleases": {
+        "Native": 1965,
+        "Transport": 54
+      },
+      "sha256": "b02ae11080915abe888d336084c8f66cac3b430901c44950d294f5a377e29f95"
+    },
+    "interpretation": "Process counts are not the missing-body list. The candidate DAA is not the selected virtual DAA. Candidate fold refusals do not diagnose transport or a rejected block.",
+    "targetDaa": 24338,
+    "observedCheckpointAdvance": false,
+    "fullSyncVerified": false
+  }
+}

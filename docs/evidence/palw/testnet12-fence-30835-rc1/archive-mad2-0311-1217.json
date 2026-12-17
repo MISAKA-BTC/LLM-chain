@@ -1,0 +1,140 @@
+{
+  "scope": "Private paid archive regression, public carrier preparation with mocked fee signing, no broadcast",
+  "archiveRc1": {
+    "commit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+    "test": "pipeline::virtual_processor::tests::g14_kernel_route_e2e::opv_bootstrap::paid_archive_v3::rfc23s2_paid_archive_genuine_selected_receipts_same_db_restart_and_reorg",
+    "line": 128,
+    "exit": 101,
+    "runnerExit": 1,
+    "testSeconds": 1064.6,
+    "peakRssKiB": 492712,
+    "minimumAvailableBytes": 17731096576,
+    "selectedTip": "7ae0039dc42da0d39cd0b95177742e2c1d239804435576be9203a9b7eae49a27f0e3cb9fa8e8dda04ade037aca0a42fc739aba1f64cfcf0b269cd57b2f50e69b",
+    "expectedTip": "7f60ff16832e703591e99b8b4256991fce48ff2cf8d72284f1903073314b9be9376789f020e84ce944cdba6ed186a212e7e2d7ced492247b41e7eb8ed925ca8d",
+    "reachedBeforeFailure": [
+      "paid receipt selected",
+      "same DB restart root and route matched",
+      "independent branch economic tuple greater"
+    ],
+    "notProven": [
+      "reorg",
+      "archive undo",
+      "cause of different tip",
+      "fee trial not reached"
+    ],
+    "sha256": {
+      "result.exit": "39b8dc3fc8b44765c8e6f1adee04c5b465e555ab791cc42d0d9e810d5b64297c",
+      "targets": "5f92d229cf7085e0a773046e939067a590408a2ba7014e80eb3e851066125771",
+      "samples.jsonl": "59f0a9ef058b71d087b9179214ba18088ddc79021ca2b55f6f2b589a5aa78861",
+      "tests.log": "8f4ef217457664a81e58ba2c929b1237ae9f178a4b0affd14327abe7973689a2",
+      "time.log": "bb5ca4774c387a21973ab70f45ed187478f9b64d28c7ff18019f09462dd166ec"
+    }
+  },
+  "linuxFollowup": {
+    "testChange": "1b6cc8c000f2b621f94c60f312b59e1f8330a10c",
+    "source": "cb73025c9d65e77be335f3875f757bec8db58c51",
+    "tree": "76176a418f04b13b7309cb75687568ba533f4c37",
+    "filesSha256": "f7204f60514ca73179d86f837896efd8a7ff9c30bfc3166526ad187ad9885cf4",
+    "commitProbeLogSha256": "a4fa1e4b35e57b86910ec21ef366cb1651bf2403f67c72e993b766a75b827664",
+    "status": "queued, no build or test result",
+    "priorWork": [
+      "35fef09fc",
+      "resume113",
+      "post114"
+    ]
+  },
+  "interruptedIbd": {
+    "resume102": {
+      "exit": 1,
+      "logSha256": "676298f0973087edb80e2da1d25b74331df161c8169b6fc38d0ddc6db32b22fd"
+    },
+    "post103": {
+      "exit": 1,
+      "logSha256": "164fc1927c3c917d49b822f1531c9ce6995cf2b3e29c091ee2f0d69d695f2a5e"
+    }
+  },
+  "smol": {
+    "preSignGuard": "78331e304f8cd25b3b3f1a6098b6de14290b530c",
+    "reproduction": {
+      "car118red": {
+        "exit": 1,
+        "sha256": "c49a045aff1127ed8017d7e6fbb9df9891aa3caeaccf13de0b00b2bce8c04a82"
+      },
+      "car118packetred": {
+        "exit": 1,
+        "sha256": "4ce4332136876140d4e5d66ec4478b8d6ccec3c725b05c28a342c14edcc2c41f"
+      },
+      "car119b": {
+        "exit": 0,
+        "sha256": "6e5ca6c3e266b8b68fa8612a87e5f536cb92e4aba710b68125d09419fc569653"
+      }
+    },
+    "runs": [
+      {
+        "commit": "9c9eab7ddc3a20914571fed3a96d3d4ec135c2cd",
+        "macPython": {
+          "drills/isolated-resident-controller/timing": 52,
+          "drills/tests": 415,
+          "ops": 397
+        },
+        "macLogSha256": "d49eefd09eba1312cfd96bd122316800a857f9991a3e58a980a6c1fc4a0f106c",
+        "linuxPython": {
+          "ops-repeat": {
+            "passed": 103,
+            "exit": 0,
+            "sha256": "e87958f20c7cde661694de0327ebd1b81e57abf3da9cf9cb1804a220d63166fa"
+          },
+          "drills-repeat": {
+            "passed": 149,
+            "exit": 0,
+            "sha256": "0dc53b137395535379193e9f259ed7b0895278c7087f292a29046e1d611a37a4"
+          }
+        },
+        "linuxArchiveSha256": "1383cc413bd176715f8d51a7cf2b0abc0af9b9b48e7acc7e0f426513fa45664c"
+      },
+      {
+        "commit": "3090ec05067c3259b59974a12f6c3fafc8082e9b",
+        "macPython": {
+          "drills/isolated-resident-controller/timing": 52,
+          "drills/tests": 415,
+          "ops": 399
+        },
+        "macLogSha256": "be0466cad9fd2ff5926868e6acc3982fcd45fe275989a200ced05e9256c1cb41",
+        "linuxPython": {
+          "ops-repeat": {
+            "passed": 105,
+            "exit": 0,
+            "sha256": "be1bfff4aa4fd4221891fd96007f5c5d17ff9b1401b623c5ebc00d6665857d5b"
+          },
+          "drills-repeat": {
+            "passed": 149,
+            "exit": 0,
+            "sha256": "4947e5d1ad7cfa8985d7a59807a5ca9f1a4e07267cd8b6502f2394d76576c913"
+          }
+        },
+        "linuxArchiveSha256": "c55e1afbdd4960be5f6ea2a754dba48af621565e92ca88d56fb765afa4365092"
+      }
+    ],
+    "publicActivation": false,
+    "realFeesSigned": false
+  },
+  "capacity": {
+    "observedUtc": "2026-12-16T18:10:49.635610+00:00",
+    "candidate": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38848450560,
+      "diskMarginBytes": 6670814650,
+      "belowMinimum": true
+    },
+    "launchAuthorized": false
+  },
+  "performanceComparison": null
+}

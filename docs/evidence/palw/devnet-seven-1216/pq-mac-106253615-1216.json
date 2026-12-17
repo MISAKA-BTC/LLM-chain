@@ -1,0 +1,32 @@
+{
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77",
+  "exit": 0,
+  "recipeSha256": "edeff4b8102c0243cbf125abdcb6606599ab8553adb5b801a6db61ce65dc34f3",
+  "logSha256": "84593890abf3985fe27d8ae1f7b3815e2293b8be547c4dc21d22e36ebd3be3ba",
+  "log": "106253615-pqcheck-1797426419450832000-pq-core.log",
+  "namedTests": [
+    "config::params::pq_fence::market::tests::market_close_deferred_refund_must_be_queued_once_for_the_original_payer",
+    "config::params::pq_fence::market::tests::market_close_matches_the_parent_evm_queue_and_committed_system_ops",
+    "config::params::pq_fence::market::tests::market_close_rejects_truncated_acceptance_and_detached_coinbase",
+    "config::params::pq_fence::market::tests::market_close_requires_the_complete_sale_and_fee_prefix_and_its_next_acceptance",
+    "config::params::pq_fence::precut::tests::precut_native_consent_and_frozen_balance",
+    "config::params::pq_fence::tests::compiled_cut_installs_both_fields_atomically_and_binds_the_exact_profile",
+    "config::params::pq_fence::tests::normal_t12_config_refuses_unpinned_pq_even_with_matching_params",
+    "config::params::pq_fence::tests::pq_fence_checks_the_restored_parent_and_never_relabels_unpaid_assets",
+    "config::params::pq_fence::tests::pq_fence_holds_on_missing_or_incomplete_order_reconciliation_even_when_pinned",
+    "config::params::pq_fence::tests::pq_fence_rechecks_parent_on_each_crossing_and_rejects_foreign_receipts",
+    "config::params::pq_fence::tests::pq_fence_rejects_cross_profile_changes_and_incomplete_inventory",
+    "config::params::pq_fence::tests::pq_fence_rejects_rosters_that_cannot_carry_one_block_of_v1_recovery_signatures",
+    "config::params::pq_fence::tests::pq_quorum_cost_uses_real_pair_sizes_and_fails_on_overflow"
+  ],
+  "statsSha256": "cee5d27d33fa6b342fa7c73a83da49557d46bd102acda24cb367a705e1262f8e",
+  "probeSha256": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+  "testResult": "test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 6975 filtered out; finished in 21.29s",
+  "buildDuration": "Finished `test` profile [unoptimized] target(s) in 20m 54s",
+  "minDiskBytes": 38110732288,
+  "diskSamples": 1265,
+  "filter": "config::params::pq_fence::",
+  "scope": "isolated Mac core regressions only",
+  "publicActivation": false
+}

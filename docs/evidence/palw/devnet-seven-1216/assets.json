@@ -1,0 +1,157 @@
+{
+  "observation": "2026-12-16 JST",
+  "scope": "file size and SHA-256 against retained release inventory only",
+  "localInventoryDigest": "4a300b9cba4b5d7570dd892237394ecdaab3bfa5ad2dce4780db43c2f4f8edd0",
+  "paidExecutionVerified": false,
+  "classes": [
+    {
+      "classId": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+      "label": "Qwen2.5-1.5B A16 2M",
+      "artifact": {
+        "repo": "Misakachain/Qwen2.5-1.5B-PALW-A16-runtime",
+        "revision": "aae9559bae6abd91988b465728d2ccbb2039e435",
+        "file": "palw-runtime/qwen25-1.5b-a16-2m.palwart",
+        "bytes": 2868906956,
+        "sha256": "35d41da6272010035894d76bbd0c17edfb76f20a6b6625063e639ccd06739bf3",
+        "localMatch": false
+      },
+      "role": "paid"
+    },
+    {
+      "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "label": "SmolLM2-135M",
+      "artifact": {
+        "repo": "Misakachain/SmolLM2-135M-PALW",
+        "revision": "d2346b7204d2134287c1cd8ae9e5cdd8ccc398dd",
+        "file": "palw-runtime/model.palwtir",
+        "bytes": 180336320,
+        "sha256": "48c72278b0d9b45c7ab92b6e70f5fbcef47fa86cc8644cd4307798354639fe90",
+        "localMatch": true
+      },
+      "role": "paid",
+      "offline": {
+        "kind": "tir",
+        "gate": true,
+        "gateAt": "at DAA 22850 (every fence this network schedules in force, palw_tir_v1 among them)",
+        "fresh": {
+          "observed": {
+            "all_tiles_64": false,
+            "context": 8192,
+            "depth": 30,
+            "vocabulary": 49152
+          },
+          "paid_hex64": {
+            "decoder_carry_error": null,
+            "decoder_final_carry": "I32",
+            "registration_final_carry": "I16[4096]",
+            "status": "INCOMPATIBLE_MAD2CD01"
+          },
+          "required": {
+            "commit_tile": 64,
+            "context": 8192,
+            "depth": 36,
+            "vocabulary": 151936
+          },
+          "route": "MAD2CD01",
+          "status": "INCOMPATIBLE_GEOMETRY"
+        },
+        "artifactRoot": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+        "matched": true,
+        "rawSha256": "e5ff74b81ec2f592fd2d4b288897821d07728b98a92dfb05edd904af27d95deb",
+        "exit": 0,
+        "elapsedSeconds": 46.74
+      }
+    },
+    {
+      "classId": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+      "label": "Qwen2.5-1.5B family A16 2K",
+      "artifact": null,
+      "role": "paid"
+    },
+    {
+      "classId": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+      "label": "Llama-3.2-3B-Instruct Uncensored",
+      "artifact": null,
+      "role": "paid"
+    },
+    {
+      "classId": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+      "label": "Qwen2.5-1.5B A16 8K",
+      "artifact": {
+        "repo": "Misakachain/Qwen2.5-1.5B-PALW-A16-runtime",
+        "revision": "aae9559bae6abd91988b465728d2ccbb2039e435",
+        "file": "palw-runtime/qwen25-1.5b-a16-8k.palwart",
+        "bytes": 1799359436,
+        "sha256": "b73600cfeef3f54fd6e9f6a831c504588aa3b20ea2506ae824799206201e8ac8",
+        "localMatch": true
+      },
+      "role": "paid",
+      "offline": {
+        "kind": "legacy_a16",
+        "artifactRoot": "88096dc177826d880c1c5fca4ec93cffe5ab51af108ed169a8e03cd4726308f91263f79f81904b043327bfa277e3558b1656f14259f6dd33603a9f91871aae20",
+        "matched": true,
+        "rawSha256": "9112affa37fbba7c0d202f61bacb24654e565c93471aadce67e49230ac63e0d0",
+        "exit": 0,
+        "elapsedSeconds": 87.46
+      }
+    },
+    {
+      "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+      "label": "PALW-BASE-0",
+      "artifact": null,
+      "role": "recovery"
+    },
+    {
+      "classId": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "label": "SmolLM2-1.7B-Instruct",
+      "artifact": {
+        "repo": "Misakachain/SmolLM2-1.7B-Instruct-PALW",
+        "revision": "8c77f086260e5397946aedcd516dc52c38f845c3",
+        "file": "palw-runtime/smollm2-1.7b-instruct.class.palwtir",
+        "bytes": 1866691136,
+        "sha256": "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f",
+        "localMatch": true
+      },
+      "role": "paid",
+      "offline": {
+        "kind": "tir",
+        "gate": true,
+        "gateAt": "at DAA 22850 (every fence this network schedules in force, palw_tir_v1 among them)",
+        "fresh": {
+          "observed": {
+            "all_tiles_64": false,
+            "context": 512,
+            "depth": 24,
+            "vocabulary": 49152
+          },
+          "paid_hex64": {
+            "decoder_carry_error": null,
+            "decoder_final_carry": "I32",
+            "registration_final_carry": "I16[4096]",
+            "status": "INCOMPATIBLE_MAD2CD01"
+          },
+          "required": {
+            "commit_tile": 64,
+            "context": 8192,
+            "depth": 36,
+            "vocabulary": 151936
+          },
+          "route": "MAD2CD01",
+          "status": "INCOMPATIBLE_GEOMETRY"
+        },
+        "artifactRoot": "d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81",
+        "matched": true,
+        "rawSha256": "f2c8d855c3d5b0c9d1981e49e25564109eb84cdc1fe7f02bd22d6ab19419d5c0",
+        "exit": 0,
+        "elapsedSeconds": 52.55
+      }
+    }
+  ],
+  "inspection": {
+    "network": "testnet-12",
+    "mode": "offline model inspect",
+    "binarySource": "55e29f0c293940d027990f9e75ab19ef2a3cb5b9",
+    "binarySha256": "aeaeb277eb284a572c107f10235afa6a9a51230f57efb00aae268c1e80edd5d4",
+    "scope": "Class ID and registered inventory root only. Does not establish active admission."
+  }
+}

@@ -20,6 +20,7 @@ pub(crate) fn funded_court_fixture(cut: u64) -> super::CommonDutySettings {
         winner_capacity::{LocalEvidencePolicy, SplitFilingPolicy}};
     let target = crate::palw_qf1::private_paid::TARGET;
     super::CommonDutySettings {
+        common_role_release_v2: None,
         recovery_daa: cut, winner_registration_daa: cut, difficulty_snapshot: crate::Hash64::from_u64_word(17),
         target_high: target[0], target_low: target[1..].try_into().unwrap(),
         court_clock: crate::palw_tb1::winner_clock::Policy {
@@ -29,7 +30,7 @@ pub(crate) fn funded_court_fixture(cut: u64) -> super::CommonDutySettings {
             from_daa: cut, panel_principal: 4, registrant_principal: 1, miner_cap: 5,
             max_review_daa: 2, unwind_units: 2, service_period_daa: 32,
         },
-        post_final: Some(PostFinalPolicy { from_daa: cut, notice_width_daa: 7,
+        post_final: Some(PostFinalPolicy { deferred_award: None, from_daa: cut, notice_width_daa: 7,
             miner_liability_sompi: 5, panel_liability_sompi: 4, max_reward_sompi: 1 }),
         service_capacity: Some(service_capacity()),
         split_filing: Some(SplitFilingPolicy { from_daa: cut, cases_per_claim: 1, witness_bytes: 2,
@@ -43,6 +44,36 @@ pub(crate) fn funded_court_fixture(cut: u64) -> super::CommonDutySettings {
 }
 
 #[test]
+fn role_release_replay_resolves_the_writing_block_only() {
+    let shipped = palw_t12_shipped_params();
+    let full = shipped.palw_full_protocol_v1_fence().unwrap().daa_score();
+    let common = full + 10_000;
+    let mut duty = funded_court_fixture(common);
+    duty.model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(common, full));
+    let mut overrides = super::OverrideParams::from(shipped.clone());
+    overrides.palw_common_duty = Some(duty);
+    let mut params = shipped.override_params(overrides).unwrap();
+    let old = params.consensus_params_id();
+    let at = (common + 1..).find(|n| !params.fence_schedule_v1().contains(n)).unwrap();
+    let release = super::CommonRoleReleaseV2 {
+        genesis: params.genesis.hash,
+        prior_params_id: old,
+        prior_schedule_id: params.consensus_schedule_id(),
+        activation_daa: at,
+    };
+    assert_eq!(params.consensus_params_id_at_role_cut(at), old);
+    params.install_common_role_release_v2(release).unwrap();
+    let new = params.consensus_params_id();
+    assert_ne!(new, old);
+    for (daa, expected) in [(0, old), (at - 1, old), (at, new), (at + 1, new), (at - 1, old)] {
+        assert_eq!(params.consensus_params_id_at_role_cut(daa), expected);
+    }
+    params.max_block_mass -= 1;
+    assert_ne!(params.consensus_params_id_at_role_cut(at - 1), old);
+    assert!(params.validate_palw_v2().is_err());
+}
+
+#[test]
 fn funded_post_final_configuration_survives_operator_json_and_checks_both_bonds() {
     let shipped = palw_t12_shipped_params();
     let full = shipped.palw_full_protocol_v1_fence().unwrap().daa_score();
@@ -53,12 +84,12 @@ fn funded_post_final_configuration_survives_operator_json_and_checks_both_bonds(
         let mut overrides = super::OverrideParams::from(shipped.clone());
         overrides.palw_common_duty = Some(settings);
         let json = serde_json::to_vec(&overrides).unwrap();
-        shipped.clone().override_params(serde_json::from_slice(&json).unwrap())
+        shipped.clone().override_params(serde_json::from_slice(&json).unwrap()).unwrap()
     };
     let mut native_change = super::OverrideParams::from(shipped.clone());
     native_change.palw_common_duty = Some(duty);
     native_change.max_block_mass = Some(shipped.max_block_mass - 1);
-    assert!(shipped.clone().override_params(native_change).validate_palw_v2().is_err());
+    assert!(shipped.clone().override_params(native_change).unwrap().validate_palw_v2().is_err());
     let candidate = configure(duty);
     candidate.validate_palw_v2().unwrap();
     assert_eq!(candidate.palw_post_final_policy_at(cut - 1), None);
@@ -282,7 +313,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     params.palw_exec_schedule = Some(policy);
     assert_eq!(params.palw_winner_schedule_policy(), Some(policy));
     let encoded = serde_json::to_vec(&super::OverrideParams::from(params.clone())).unwrap();
-    let restored = palw_t12_shipped_params().override_params(serde_json::from_slice(&encoded).unwrap());
+    let restored = palw_t12_shipped_params().override_params(serde_json::from_slice(&encoded).unwrap()).unwrap();
     assert_eq!(restored.palw_winner_service_capacity, Some(service_capacity()));
     assert_eq!(restored.palw_winner_schedule_policy(), Some(policy));
     assert_eq!(restored.palw_tb1_common_roles_cut(), Some(cut));
@@ -411,7 +442,7 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     use crate::palw_tb1::stage_capacity::{Policy, Resources};
     const TEST_POLICY: Policy = Policy {
         partition: Resources([200_000, 200_000, 32, 32, 32, 2_000_000]), phases: [[Resources([1, 1, 1, 1, 1, 606_539]); 9]; 3],
-        max_open_assignments: 2, short_freeze: true, authenticated_handover: true,
+        max_open_assignments: 2, short_freeze: true, authenticated_handover: true, original_window: false,
     };
     for purpose in 0..3 {
         let mut policy = TEST_POLICY;
@@ -482,6 +513,12 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
 
 #[test]
 fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
+    for original_window in [false, true] {
+        check_paid_mainnet_genesis(original_window);
+    }
+}
+
+fn check_paid_mainnet_genesis(original_window: bool) {
     use crate::{Hash, Hash64, palw_tb1::{mad2_profile::test_profile, paid_profile::PaidTb1Profile, panel_policy, stage_capacity}};
     let cut = 100;
     let governance = crate::palw_tb1::mad2_profile::ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..test_profile(cut, cut) };
@@ -497,6 +534,9 @@ fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
     panel.max_originals = 2;
     let mut stage = stage_capacity::TESTNET12_INITIAL_POLICY;
     stage.max_open_assignments = 1;
+    let historical_policy = stage.id();
+    stage.original_window = original_window;
+    assert_eq!(stage.id() != historical_policy, original_window);
     let mut target = [0; 33];
     target[1] = 127;
     let card = PaidTb1Profile {
@@ -517,6 +557,7 @@ fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
     assert!(!params.palw_t12_initial_recovery_active_at(cut));
     assert!(params.palw_common_recovery_active_at(cut));
     assert_eq!(params.palw_tb1_bootstrap_plan_at(cut), Some(card.predecessor_plan));
+    assert_eq!(params.palw_tb1_stage_capacity_policy().unwrap().original_window, original_window);
     assert_eq!(params.palw_tb1_stage_capacity_policy().unwrap().id(), card.stage_capacity.id());
     assert_eq!(panel_policy::public_panel_policy(&params, cut).unwrap().id(), card.panel.id());
     assert!(params.palw_paid_registration_target(cut).is_none());

@@ -513,7 +513,8 @@ impl Params {
                 "palw_court_capacity_v1's policy is not the one its measurement record derives (PalwCourtMeasurementV1::policy)",
             ));
         }
-        if self.has_isolated_g14_genesis_v1() {
+        if self.has_isolated_g14_genesis_v1() || (self.paid_devnet_g14_start_at(at)
+            && fence.policy == crate::palw_g14_values_v1::PALW_G14_COURT_CAPACITY_POLICY_ESTIMATE_V1) {
             return Ok(());
         }
         let Some(measurement) = fence.measurement else {

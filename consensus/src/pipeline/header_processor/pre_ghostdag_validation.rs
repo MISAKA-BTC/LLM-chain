@@ -86,6 +86,9 @@ impl HeaderProcessor {
             }
         }
         if header.pow_algo_id == round_id {
+            if self.isolated_gc2_profile.is_some_and(|p| p.exec_annex_at(header.daa_score)) && (any_round || non_round != 1) {
+                return Err(RuleError::BadRoundLaneParents("GC2 EXEC requires a single ordinary SecurityParent".into()));
+            }
             if non_round > 1 {
                 return Err(RuleError::BadRoundLaneParents(format!(
                     "a round block names at most one parent that is not a round block (its anchor); this one names {non_round}"
@@ -116,13 +119,21 @@ impl HeaderProcessor {
     /// selected-parent EVM lane has no gaps. Inert on every current network
     /// (`evm_activation_daa_score = u64::MAX` ⇒ the rule stays `== v1`).
     fn check_header_version(&self, header: &Header) -> BlockProcessResult<()> {
-        let expected = if header.daa_score >= self.evm_activation_daa_score {
+        let gc2 = self.isolated_gc2_profile.filter(|profile| profile.active_at(header.daa_score));
+        let expected = if gc2.is_some() {
+            kaspa_consensus_core::header::GC2_HEADER_VERSION
+        } else if header.daa_score >= self.evm_activation_daa_score {
             kaspa_consensus_core::constants::EVM_HEADER_VERSION
         } else {
             constants::BLOCK_VERSION
         };
         if header.version != expected {
             return Err(RuleError::WrongBlockVersion(header.version, expected));
+        }
+        header.check_gc2_extension_shape().map_err(|e| RuleError::InvalidGc2Header(format!("{e:?}")))?;
+        if let Some(profile) = gc2 {
+            kaspa_consensus_core::palw_gc2::header::PinnedGc2Header::read(profile, header, header.hash)
+                .map_err(|e| RuleError::InvalidGc2Header(format!("{e:?}")))?;
         }
         // audit R2-#2: the two EVM commitment fields are excluded from the v0/v1
         // header preimage (hashing/header.rs), so on a pre-activation header they
@@ -131,7 +142,7 @@ impl HeaderProcessor {
         // header store / relay / IBD / orphan paths, before the body ever
         // arrives). Enforce zero in HEADER-ONLY validation (body validation keeps
         // the same check as defense-in-depth).
-        if expected < kaspa_consensus_core::constants::EVM_HEADER_VERSION {
+        if header.daa_score < self.evm_activation_daa_score {
             let zero = kaspa_hashes::Hash64::default();
             if header.evm_payload_hash != zero || header.evm_commitment_root != zero {
                 return Err(RuleError::NonZeroEvmHeaderFieldsBeforeActivation);
@@ -232,7 +243,9 @@ impl HeaderProcessor {
         // hash-INVISIBLE, so a non-zero value there is block-hash malleability (two serialized
         // headers, one identity) and is refused at the door. This also closes the pre-ADR-0060
         // gap: nothing previously refused a stuffed root on an algo-1..5 header at all.
-        let root_committing_lane = kaspa_consensus_core::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id) || heartbeat_open;
+        let root_committing_lane = kaspa_consensus_core::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id) || heartbeat_open
+            || (header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
+                && self.isolated_gc2_profile.is_some_and(|p| p.exec_annex_at(header.daa_score)));
         if !root_committing_lane && header.palw_state_root != kaspa_hashes::ZERO_HASH64 {
             return Err(RuleError::UncommittedPalwStateRoot(header.pow_algo_id));
         }

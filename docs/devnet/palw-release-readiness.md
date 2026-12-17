@@ -2974,3 +2974,28 @@ IBM試験ノードは本文の途中まで保存して再開可能だが、そ�
   - Params fingerprint: `4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e`
   - Schedule ID: `150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d` (`750, ..., 18640, 22649, 22760, 22850`)
   - `misakascan.com` 公開 `/api/v1/health` 正常追従確認済み。
+
+### 2026-12-10　Macでの停止台帳からの初回同期と復旧
+
+固定版 `ebe59c156cdd7f5175148e27c4fd34ee22d24eda` のMac用隔離ノードで、Blue 5565 / DAA 2782の停止済みArchival台帳の複製から、空のPrunedとArchivalへ同期した。
+
+| 受信側 | IBD完了まで | ローカル一時保留後の再試行 | ピアなし再起動 |
+| --- | ---: | ---: | --- |
+| Pruned | 42.79秒 | 6回 | 元状態と一致 |
+| Archival | 43.79秒 | 7回 | 元状態と一致 |
+
+両側で選択点、PALW/UTXO commitment、Court 309行、搬送資料546,505 bytes、元の9 outpointを照合。元snapshotと時計の保全、試験DBの終了を確認した。現行fleetへのRPC・採掘・署名は0件。実測ファイルは `mac-candidate-verification-bBMwdB1P/restore-readback-ebe59c156-jNVeR3/run-01/verified.json`、SHA-256は `df12f06d639748947932bb9366968c5fde33291957c9875d696bf4ac4fc53329`。旧版 `08b3550d4` の両モードの失敗を保存している。
+
+この測定の対象は元の隔離P2台帳である。公開Minimalの実網移行、有償Claimの決済、独立operator・公開反証・長期運転の判定にはそれぞれ所定の証跡を要する。Mac統合試験の版別結果は[PLANS.md](../../PLANS.md)に記録する。
+
+### 2026-12-11 隔離devnetの新規Claim連続運転
+
+対象genesisは `0f42deac98ce1c5b562ac483c8b34d854eb987b2849d7474091e9302398672272af18ef385a896f0dd16e0cdb628ce00344020aa34faed6bd099e1bf9025c95d`。DAA 260・Blue 521で4台の選択ブロックと初回105・後継104の未使用出力が一致した。全4モデルの照合では採掘許可・市場・選択epochの配分を満たすものが0件で、新規Job・Claim・G14 Final・受賞は各0件。次の実運転には正規の委員登録・モデル採択・資本割当を要する。実時間の600秒周期は未観測。
+
+| 確認範囲 | 固定版と結果 | 証跡（Mac検証ディレクトリ配下） |
+| --- | --- | --- |
+| 再送、元期限、予約不足、資料転送再開、Panel待機、再起動時のjournal | `c1d7c164a` の通常コンポーネント回帰7件成功 | `ordinary-failure-paths-t7t8nx50/result.json` |
+| 公開GC2 calendar、Minimal移行、既存資金の受付 | `c1d7c164a` の回帰31件成功。既知の公開GC2回帰5件も同版で個別に成功 | `gc2-activation-funding-ae5p2ydt/result.json`、`v7-fixed-handover-JXhtn5db/historical-public-gc2-five.json` |
+| 加速時計の機能試験と実時間の周期判定 | `b7090dcf8` のMac回帰490件成功。加速時計の場合は実測間隔とともに `wallClockQualification=false` を記録する | `mac-fixed-b7090dcf8/result.json` |
+
+4台実走で確認した障害復旧は資金配賦途中の再起動・同じ署名済み取引の再送まで。新規Claim実行中の障害復旧、2件連続のFinal・受賞・報酬拘束は未検証。個別の台帳記録と資金の内訳は[実行記録](../../PLANS.md)に記載した。

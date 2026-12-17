@@ -1,0 +1,234 @@
+{
+  "scope": "Isolated Mac CLI and offline tests only",
+  "liveClaims": 0,
+  "publicRollout": false,
+  "cli": {
+    "sourceCommit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77",
+    "binarySha256": "cdd6380423e4cd16bb4cefbd380eefb9770aeeddb2b9b4e186ac5926134c23be",
+    "cargoArguments": [
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "build",
+      "--locked",
+      "--offline",
+      "-j1",
+      "-p",
+      "kaspa-database",
+      "-p",
+      "kaspa-consensusmanager",
+      "-p",
+      "kaspa-p2p-lib",
+      "-p",
+      "kaspa-rpc-service",
+      "-p",
+      "kaspa-p2p-flows",
+      "-p",
+      "kaspa-wallet-core",
+      "-p",
+      "kaspad",
+      "-p",
+      "misaka-cli",
+      "-p",
+      "misaka-palw-sdk",
+      "--bin",
+      "misaka",
+      "--features",
+      "misaka-cli/paid-devnet,kaspad/private-integration-clock,kaspad/evm",
+      "--timings"
+    ],
+    "cargoLockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+    "exit": 0,
+    "seconds": 57.96,
+    "availableBytesBefore": 31960420352,
+    "availableBytesAfter": 31620960256,
+    "logs": {
+      "106253615-observe-1797409709970757000-build-stats.jsonl": "58c97b3aba9c6aff156db5d0cb45a3a947337bdbfe683eb8d78a82acf3d1ec4d",
+      "106253615-observe-1797409709970757000-build.json": "175b599311a2fd2c71ee5b2a72d782694a1197380319cf7f13ad6df98581c340",
+      "106253615-observe-1797409709970757000-build.log": "aecf4e7af1b7380b0e5754e8a6c235c3a0657c140b6e3d651c749deadb013abb",
+      "106253615-observe-1797409709970757000-mine-paid-series.txt": "582daa52347709f032f286b40826e3bfa0ff5aca928524681a4dd9a0b728a589",
+      "106253615-observe-1797409709970757000-probe.log": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+      "106253615-observe-1797409709970757000-review-continuous-awards.txt": "4116084e1e3e5b2a6b34dd89439c4433e1df5d47f55c82cccd2ea042478993b6"
+    }
+  },
+  "python": [
+    {
+      "run": 26,
+      "commit": "258c3cde3b0e15575b2058c513a16a3277d499ad",
+      "tests": [
+        319,
+        231,
+        52
+      ],
+      "exit": 0,
+      "receiptSha256": "52c88b224d88e4195f7d9fe1db614ade16f396a8e6b74e9d15d8c2e1b7001f74",
+      "logSha256": "dc9c3c16b175d0b737683882c36d45e99f075530f7980f5e2f4880cf857bbcaf"
+    },
+    {
+      "run": 27,
+      "commit": "426409d87cc6baf43ac43e1abd94281e11a0774b",
+      "tests": [
+        319,
+        233,
+        52
+      ],
+      "exit": 0,
+      "receiptSha256": "398637c2bf9d7710bca420116b1845ea03c01354ad943465d45201defa0c77bf",
+      "logSha256": "ee44bee2dfb52d92a37fdb2dc676c10200e7fd1350d0fe6179637939ee8b23c8"
+    },
+    {
+      "run": 28,
+      "commit": "f23a1d64a4ebf758c0ab3e2e277f4430b5d5c43e",
+      "tests": [
+        319,
+        233,
+        52
+      ],
+      "exit": 0,
+      "receiptSha256": "0936b36114528d181985ce095f7a2b71a94bcc4d86a65db468fc6aeef1bde234",
+      "logSha256": "3d1aaefafdaaaf9451499b1f607c11de7fc33f578e31f1a88d229c28ada6f95f"
+    },
+    {
+      "run": 29,
+      "commit": "30c7591e24dcdf863166f5921be72e67ed36c748",
+      "tests": [
+        319,
+        233,
+        52
+      ],
+      "exit": 0,
+      "receiptSha256": "fa461f4c8cfa3821523cf4e7894d57eee24f934806d0bd829849d619fd6a4a34",
+      "logSha256": "6de7403bdf77d7442f3d7e4233c590bcaa877b8ca2a028d930fa9a0176e83517"
+    },
+    {
+      "run": 30,
+      "commit": "267fa3e73fccd26163cbe7cd4199bf817105a050",
+      "tests": [
+        319,
+        346,
+        52
+      ],
+      "exit": 0,
+      "receiptSha256": "e0add63155a4a13aa5b47af721133d66e32f480b6bddb377783140a4389ca05b",
+      "logSha256": "3fbd57b5e10e5ef76971e0e14ef45931eae7552252a35a833f95cba02b0dfc5b"
+    }
+  ],
+  "drillTests": {
+    "run": 35,
+    "tests": 253,
+    "exit": 0,
+    "logSha256": "cf8796f2019547da5ba3fa5c89a0ae4c7012c0740faa0d24c4f2359306e64f67"
+  },
+  "drillRegression": {
+    "run": 37,
+    "exit": 0,
+    "tests": 257,
+    "logSha256": "fb26807a8576bd297e440564cd0f012de5dc796f33637808bb15d0867154edd0"
+  },
+  "observerImports": {
+    "onlySyntheticInputs": true,
+    "profile": "two-job-v1",
+    "checkedModules": 6,
+    "workerProbeExit": 0,
+    "mutatedLedgerExit": 1,
+    "exit": 0,
+    "logSha256": "afa69286a0e16ed5775e537c27dca6cc43f4b5d2032906de805c473a1e1778d4",
+    "scriptSha256": "e05c70fc7cda6d1f96356377d6a8e7f2d148322d35086160db55641eebc5e2fa"
+  },
+  "isolatedArtifacts": {
+    "sourceCommit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77",
+    "cargoArguments": [
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "build",
+      "--locked",
+      "--offline",
+      "-j1",
+      "-p",
+      "kaspa-database",
+      "-p",
+      "kaspa-consensusmanager",
+      "-p",
+      "kaspa-p2p-lib",
+      "-p",
+      "kaspa-rpc-service",
+      "-p",
+      "kaspa-p2p-flows",
+      "-p",
+      "kaspa-wallet-core",
+      "-p",
+      "kaspad",
+      "-p",
+      "misaka-cli",
+      "-p",
+      "misaka-palw-sdk",
+      "-p",
+      "misaka-palw-remote",
+      "-p",
+      "kaspa-consensus-core",
+      "--bin",
+      "misaka-rfc12-private-node",
+      "--bin",
+      "palw-evidence",
+      "--example",
+      "verify-paid-devnet",
+      "--features",
+      "misaka-cli/paid-devnet,kaspad/private-integration-clock,kaspad/evm",
+      "--timings"
+    ],
+    "exit": 0,
+    "elapsedCargoSeconds": 152,
+    "availableBytesBefore": 31611650048,
+    "availableBytesAfter": 30708019200,
+    "embeddedCommitConfirmed": [
+      "misaka",
+      "misaka-rfc12-private-node",
+      "palw-evidence"
+    ],
+    "helperWithoutEmbeddedHash": [
+      "verify-paid-devnet"
+    ],
+    "hashes": {
+      "misaka": "cdd6380423e4cd16bb4cefbd380eefb9770aeeddb2b9b4e186ac5926134c23be",
+      "misaka-rfc12-private-node": "9a96d7340508bcb00c36a8851c34d85fcf5b8e6d4f1bc0412de04a2a275aeb7c",
+      "palw-evidence": "a1c308f7aded07b4407e291fc6842075f2c26af6ab75448a8acf43ea233cb2ca",
+      "verify-paid-devnet": "a37e439438caeb3cc0d8ae800735fd54d55692c711fb8570226bd810ee8cf8df"
+    },
+    "logs": {
+      "106253615-session-1797410287435548000-private-stats.jsonl": "61184dccd341d2f5be59e7a46428c94cd5a22d13df279a6f96e5c0bace4923f5",
+      "106253615-session-1797410287435548000-private.json": "29dae627448807efb470fdd4924593bdbf1103bb47ea207418df79830e4dd582",
+      "106253615-session-1797410287435548000-private.log": "c9d9c12294a39856d5bf152805816811fec09a1c1894de107a3ba666da0112b1"
+    }
+  },
+  "intermediateCompression": {
+    "rlibAndRmetaFiles": 23,
+    "shaAndMtimeRechecked": true,
+    "availableBytesBefore": 30708121600,
+    "availableBytesAfter": 31080517632,
+    "manifestSha256": "18d4df4a473df3dea94fba37b26de644a1faf6cfd042e3a7d0adb8df28216b7c",
+    "logSha256": "5619bd86d7a810b36b9ebd5021a46e36238b952a6117412d0077f7f4ef22383a"
+  },
+  "savedGenesisRead": {
+    "exit": 0,
+    "logSha256": "2eec7a38532dd0188e24bcd9bc7489d2fc763d27e44e165ca7779df645cea397",
+    "genesis": "35932d9e14c1bd15615d3be615efaa372be0e1463a6d25a0287d4a83b97023a0c328f0ad1ba2b1513613f2af7ae4bc2a6c516d878909ca96c8a0e1d1d80a9c21",
+    "consensusParamsId": "0e475e15fc8a4d74d94f0e4673f643acf2d59622888532931c6ea621ec389e93",
+    "consensusScheduleId": "cd0c00546a405bf7af8e9ff7a8799a058cc02633be679ec243e23730bc780066",
+    "manifestSha256": "a115ff2aeb3c22257ceb5d5d38b462d840fb7cc446c10d68a128051d6e1ba954",
+    "network": "devnet-1",
+    "newRoleV2Tested": false
+  }
+}

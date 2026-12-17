@@ -6,7 +6,7 @@ import json
 import re
 
 from misaka_wrpc_json import WsRpc
-from protected_claim_observation import hash64, require
+from protected_claim_observation import hash64, require, unsigned
 
 
 def identity(rpc):
@@ -22,22 +22,29 @@ def identity(rpc):
                 schedule=schedule, importEpoch=status["importSessionEpoch"])
 
 
+class SelectionLost(ValueError):
+    """A well-formed reply explicitly placed the requested block off chain."""
+
+
 def selected(rpc, block):
     body = rpc.call("getBlock", dict(hash=block, includeTransactions=False))["block"]
     header, verbose = body["header"], body["verboseData"]
-    require(header["hash"] == verbose["hash"] == block and verbose["isChainBlock"] is True,
-            "pinned block is not selected on this node")
-    return dict(block=block, parent=hash64(verbose["selectedParentHash"]), daa=header["daaScore"], blue=header["blueScore"],
-                palwCommitment=hash64(header["palwStateRoot"]), utxoCommitment=hash64(header["utxoCommitment"]))
+    require(header["hash"] == verbose["hash"] == hash64(block) and type(verbose["isChainBlock"]) is bool,
+            "invalid selected block response")
+    row = dict(block=block, parent=hash64(verbose["selectedParentHash"]), daa=unsigned(header["daaScore"]),
+               blue=unsigned(header["blueScore"]), palwCommitment=hash64(header["palwStateRoot"]),
+               utxoCommitment=hash64(header["utxoCommitment"]))
+    if not verbose["isChainBlock"]:
+        raise SelectionLost("pinned block is not selected on this node")
+    return row
 
 
-def observe(peers, block):
+def observe(peers, block, *, map_peers=map, include_selected_daa=False, include_parent_daa=False):
     hash64(block)
     require(len(peers) == 4, "exactly four nodes required")
-    nodes, common = [], None
-    for rpc in peers:
+
+    def first(rpc):
         node = identity(rpc)
-        require(all(prior["peer"] != node["peer"] for prior in nodes), "duplicate node identity")
         header = selected(rpc, block)
         page = rpc.call("getPalwStateCarriage", dict(blockHash=block, offset=0, limitBytes=1024))
         require(page["available"], f"node cannot reconstruct pinned state: {page.get('reason')}")
@@ -45,16 +52,30 @@ def observe(peers, block):
                 and page["offset"] == 0 and page["totalBytes"] > 0, "state carriage names a different checkpoint")
         at = dict(header, genesis=node["genesis"], params=node["params"], schedule=node["schedule"],
                   parentStateRoot=hash64(page["stateRoot"]))
-        require(common is None or at == common, "pinned ledger or consensus identity differs")
-        common = at
-        nodes.append(node)
+        if include_parent_daa:
+            at["parentDaa"] = unsigned(page["parentHeader"]["daaScore"])
+            require(at["parentDaa"] <= header["daa"], "selected parent DAA exceeds checkpoint")
+        return node, at
+
+    nodes, checkpoints = zip(*map_peers(first, peers))
+    common = checkpoints[0]
+    require(len({node["peer"] for node in nodes}) == 4, "duplicate node identity")
+    require(all(at == common for at in checkpoints), "pinned ledger or consensus identity differs")
+
     # A reorg or a pruning import while the remaining peers were read invalidates this observation.
-    for rpc, node in zip(peers, nodes):
+    def confirm(rpc, node):
         require(identity(rpc) == node, "peer or import generation changed")
-        require(selected(rpc, block)["parent"] == common["parent"], "pinned parent changed")
+        current = selected(rpc, block)
+        require(current["parent"] == common["parent"], "pinned parent changed")
+        if include_selected_daa:
+            require(all(current[field] == common[field] for field in current), "selected header changed")
+            node["selectedDaa"] = current["daa"]
         dag = rpc.call("getBlockDagInfo")
         node.update(sink=hash64(dag["sink"]), virtualDaa=dag["virtualDaaScore"])
-    return dict(observedAt=datetime.now(timezone.utc).isoformat(), checkpoint=common, nodes=nodes)
+        return node
+
+    checked = list(map_peers(confirm, peers, nodes))
+    return dict(observedAt=datetime.now(timezone.utc).isoformat(), checkpoint=common, nodes=checked)
 
 
 RECOVERY_LEAD_DAA = 512
@@ -85,10 +106,25 @@ def main():
     parser.add_argument("--ports", type=int, nargs=4, required=True, help="four local wRPC ports, one tunnel per node")
     parser.add_argument("--initial-recovery-boundary", action="store_true",
                         help="calculate both activation cuts from this live pre-build fleet observation")
+    parser.add_argument("--role-release-v2", type=hash64, metavar="ASSIGNMENT", help="verify four original ROLE lots in the committed parent state")
+    parser.add_argument("--role-profile", help="fixed --print-paid-devnet-genesis V2 output")
+    parser.add_argument("--role-seats", help="expected state of slots 0..3, H=held and R=released")
+    parser.add_argument("--role-state-root", type=hash64, help="expected parent root from a prior observation at the same carrier")
     args = parser.parse_args()
+    if args.role_release_v2:
+        if not args.role_profile or not re.fullmatch("[HR]{4}", args.role_seats or ""):
+            parser.error("--role-release-v2 requires --role-profile and four --role-seats H/R values")
+    elif args.role_profile or args.role_seats or args.role_state_root:
+        parser.error("ROLE observation inputs require --role-release-v2")
     with ExitStack() as stack:
         clients = [stack.enter_context(closing(WsRpc(port=port, timeout=90))) for port in args.ports]
         report = observe(clients, args.block)
+        if args.role_release_v2:
+            from tb1_role_release_observation import four_observations
+            with open(args.role_profile) as source:
+                profile = json.load(source)
+            report["roleReleaseV2"] = four_observations(clients, report, args.role_release_v2, profile,
+                                                       args.role_seats, args.role_state_root)
         if args.initial_recovery_boundary:
             report["initialRecoveryBoundary"] = recovery_boundary(report)
         print(json.dumps(report, indent=2))

@@ -1,0 +1,139 @@
+{
+  "body": {
+    "scope": "capacity-interrupted",
+    "peer": "127.0.0.1:42911",
+    "target": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+    "logSha256": "c2bb7dc53e1488658a664bc69635f236ddd718bbd174ca4fdbb446c307ce1a67",
+    "logBytes": 2683090,
+    "requests": [
+      {
+        "missing": 23540,
+        "first": "7837b4e008e4dcdee6f0ff0cf1c430c86a068369287da041fd75021f2f4bfc8f57615ab81e370406c1e7869eda80ca413776c16451433d608dab15f634432921",
+        "firstDaa": 19153,
+        "last": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+        "lastDaa": 24338,
+        "processed": 0,
+        "percent": 0,
+        "finalCount": 0,
+        "finalPercent": 0
+      }
+    ],
+    "disconnectAfterStop": false,
+    "localConsensusExitAfterStop": false,
+    "ibdSuccess": false,
+    "sourceRefusal": {
+      "send": 3093,
+      "encodedBytes": 122,
+      "codecRequested": 196974,
+      "localAvailable": 1316429824,
+      "externalOtherPending": 1383635884,
+      "refusedAt": "2026-12-16T19:47:03.001000+01:00",
+      "flowErrorAt": "2026-12-16T19:47:03.007000+01:00",
+      "logSha256": "1d1caa9a22689fb1d86c9162215f5e245248a06419807dd2f0611312e2586af5",
+      "logBytes": 2184269,
+      "preStopBytes": 2183613,
+      "waitingHash": "c35516645d6d2b81c2e2eb62b7bc9e28b36f0c317e8aed583cfbdd391ea3a1980839ebdd7ba9a95f78caa38b4dea9ec049d21c500d924d009fad2677af5d2c8d",
+      "receiverWaitingAt": "2026-12-16T19:47:03.066000+01:00",
+      "receiverClosedAt": "2026-12-16T19:47:03.066000+01:00"
+    },
+    "preStopBytes": 2681667,
+    "previousLogSha256": "8f743030ac2bddb6932dbb036b121a123cf7870ef1a223097b1fe37a2cd1124c",
+    "sameRangeAsPrevious": false,
+    "fewerMissingThanPrevious": true
+  },
+  "stops": [
+    {
+      "scope": "observed-leases-only",
+      "observedLeasesReleased": true,
+      "leases": 3539,
+      "events": {
+        "reserve": 2040,
+        "materialized": 1810,
+        "split": 1499,
+        "release": 3539,
+        "merge": 1410
+      },
+      "chargedBytes": {
+        "Native": 56190973124,
+        "Transport": 45719142
+      },
+      "returnedBytes": {
+        "Native": 56190973124,
+        "Transport": 45719142
+      },
+      "logBytes": 2683090,
+      "shutdownOffset": 2683005,
+      "logSha256": "c2bb7dc53e1488658a664bc69635f236ddd718bbd174ca4fdbb446c307ce1a67",
+      "lastReleaseSeqReservedPending": {
+        "1": [
+          6815,
+          0,
+          0
+        ],
+        "4": [
+          560,
+          0,
+          0
+        ],
+        "35": [
+          15,
+          0,
+          0
+        ]
+      },
+      "log": "r113-receiver.log",
+      "pid": 2227614,
+      "preStopLogBytes": 2681667,
+      "exitSha256": "7dbf4ee26ad33216ad21ce4a04ff79542fa40d53eb093ef77a18291f5d0283cd"
+    },
+    {
+      "scope": "observed-leases-only",
+      "observedLeasesReleased": true,
+      "leases": 2475,
+      "events": {
+        "reserve": 2472,
+        "materialized": 1238,
+        "split": 3,
+        "release": 2475,
+        "merge": 1
+      },
+      "chargedBytes": {
+        "Native": 216230202,
+        "Transport": 2718242368
+      },
+      "returnedBytes": {
+        "Native": 216230202,
+        "Transport": 2718242368
+      },
+      "logBytes": 2184269,
+      "shutdownOffset": 2184184,
+      "logSha256": "1d1caa9a22689fb1d86c9162215f5e245248a06419807dd2f0611312e2586af5",
+      "lastReleaseSeqReservedPending": {
+        "1": [
+          3104,
+          0,
+          0
+        ],
+        "11": [
+          3067,
+          0,
+          0
+        ],
+        "37": [
+          15,
+          0,
+          0
+        ]
+      },
+      "log": "r113-source.log",
+      "pid": 2227216,
+      "preStopLogBytes": 2183613,
+      "exitSha256": "e5be818bf38d87bcd41bfccaa754daff4b52f910526e5c2dec231f38afde57f2"
+    }
+  ],
+  "receiverDatabase": [
+    2049,
+    6861247
+  ],
+  "priorEpoch": 1
+}

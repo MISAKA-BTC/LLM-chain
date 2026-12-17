@@ -1,0 +1,121 @@
+# Testnet12 初回委員登録の復旧判定
+
+**12月17日 17:36 JST　公開保留**　[現行設定と合成FirstEnrollmentのCLI照合](testnet12-sessions-1216.md#t12-1217-247)。Mac 26件成功。Linuxは入力照合済み、通常release待ち。オフラインの旧期限表示から登録可否を判定しない。
+
+**12月17日 10:59 JST　ユーザー決定で今回の公開範囲を変更**　通常版の切替・MAD2限定初回登録の発効と公開4台の更新後確認まで。PQ専用Fence・移行・復旧は別途扱う。09:29の範囲指定と以降の旧判定に優先。公開保留。[対象と残件](testnet12-sessions-1216.md#t12-1217-1059)。
+
+2026年12月17日 JST、T12-MAD-020。**ユーザー決定「限定初回登録を復旧方針として採択する」。発効値と公開操作は未承認。** 旧条件での初回登録は終了している。通常交代には承認元の現任委員が必要で、未登録状態から始められない。[RFC-0007 §§5・6・16・16.1](../rfc/0007-bft-model-admission.md) と [ADR-0007](../adr/0007-bft-only-model-admission.md) に従う。委員が成立した後に定足数を失う場合の特例復旧は未採択であり、今回の未登録とは分ける。
+
+## 公開旧版での観測
+
+主担当が08:50:48〜56に採取した `fence-1235/admission31.json`（SHA256 `04d420b3dbba5235de2f23b65281d4050c0a4633c56edef61a75b80ce9808d5b`、終了0）では、4台から次の異なる時点を照合した。
+
+| 対象 | 観測結果 | 判定できる範囲 |
+|---|---|---|
+| 選択先端の親 | `8d220f34…`、DAA 31,188、Blue 127,708、PALW state root `f2e3c146…` | 旧役務の排他的終端 28,714 を経過。authority・registration・boundary・generation・opening・seat・due・activity の8分類はすべて0件 |
+| 選択先端 | `721c9963…`、DAA 31,189、Blue 127,711、仮想DAA 31,189 | 委員未登録。TB1初回復旧も未記録。役務担保額で共通候補24件 |
+| 次の受付評価 | DAA 31,190 | 指定7登録の有効YESは0件、採掘認可0件、欠測0件。応答は全件 `effectiveAdmissionYes=null` で、NO決議を示さない |
+
+役務4席の[公開原票](../evidence/palw/testnet12-mad2-service-seats-public.json)の順序は出力番号 0・5・7・6。4件とも各93,906,321,001,040 sompiのUTXOを観測。同意取引用の手数料候補6,081,608,351 sompiは金額・script・旧DAAが一致した。これらは担保余力、未予約、手数料の支出可能性、鍵保有者の独立性・同意、役務選出を確約しない。[以前の手数料3候補の観測](../evidence/palw/testnet12-fence-30835-rc1/producer-facts-0539-1217.json)は別の選択点である。
+
+## 承認と実行の依存関係
+
+1. **未登録に限る復旧方針は採択済み**。旧発効24,618、旧終端28,714、既存の契約・資産・期限は保存する。[当初の実装・回帰の記録](testnet12-independent-audit.md)に続き、今回、未登録履歴での [FirstEnrollmentV1](../../consensus/core/src/palw_tb1/mad2_first.rs) の一度限りの利用を復旧方針とした。旧profileの複数の発効点を一括設定する `assemble_testnet12_paid_profile.py` ではこの変更を構成できない。
+2. **発効入力と公開変更の承認**。network・genesis・admission plan、直前の params、schedule、identity の3 ID、独立した発効DAA (A) とその直前の実親の block・DAA・Blue・PALW state root を固定する。[設定検査](../../consensus/core/src/config/params/mad2_first.rs)では公開Court・GC2・ROLE解除V2の後継設定より前に導入し、他の発効点と共有できない。通常更新で使う選択DAA＋100は初回登録の境界を決めない。[RFC-0020 §12.7のPQ専用発効](../rfc/0020-devnet-release-and-migration.md)やTB1復旧の権限も流用しない。配備・有効化は対象バイナリと設定ごとに承認を確認する。
+3. **実親と未使用履歴の再検証**。前掲の親は既に子を持つ過去の観測点。将来の発効を跨ぐ実親に転用できない。実親DAAは旧終端以上かつ (A) 未満であり、[合意側の照合](../../consensus/core/src/palw_state_v2/mad2_first.rs)では指定した実親と未登録履歴が一致し、子のBlueが増加し、子のDAAが (A) 以上 (A+4096) 未満であることを要する。親の交代、既使用、旧記録の発見、期限超過では当該条件のまま進めない。境界行は登録行と別に保持される。
+4. **担保所有者の個別同意と取引承認**。[通常CLI](../../misaka/apps/cli/src/mad2_enrollment.rs)で選択ヘッダーが境界行を含む親状態を確定した後に、`review-mad2-enrollment` と [`review-mad2-service-bonds`](../../misaka/apps/cli/src/mad2_enrollment/service.rs) を通す。相異なる4席、用途別の鍵、適格担保の余力と未使用UTXO、genesis市場の移行条件を再確認。元本は各20,165,333,013 sompi、合計80,661,332,052 sompi、勤務終端 (A+4096)、通常解放 (A+4160)。未決事件のある席は拘束を継続。4所有者の当該絶対期限と金額への同意、対になる登録・同意取引の重複しない手数料入力、署名・支出・送信の承認を要する。両取引の同時収録、選択枝での登録、再起動・再編時の復元を検査する。
+5. **対象ごとの実効化と運転**。初回登録時に対象の明示genesis記録を照合する。追加のモデル採用には BaseCompatible、提案前に固定したMODEL_ADMISSION権限のroster、有効な世代の異なる3/4席のYES、発効条件、停止・廃止の有無を確認する。定足数・署名用途・原期限を維持し、無応答を票に数えない。4台で同じ選択点の採掘認可を照合し、通常Minerの資本配賦、producer担保・権限、実受理は別に確認する。QF1の保留は維持する。
+
+## 読取専用検査
+
+`e089bd4a3` の [観測](../../scripts/ops/testnet12_public_fence_observe.py)はモデル指定時の記録をv3とし、4台で親ヘッダーのhash・DAA・Blueを取得。子の前後2回の状態取得から得る親DAAと照合し、親rootは子ヘッダーに結び付ける。[事前検査](../../scripts/ops/testnet12_public_fence_preflight.py)の `--mad2` では保存した履歴件数と再集計の型も照合する。v1・v2の記録に親DAAの推定値を加えず、親での期限判定は `null` とする。現時点の診断が正常に完了しても発効・登録を認可せず終了1、資料不整合は終了2。
+
+主担当のMac回帰は最初の42件で1件失敗。試験が集計と原票を同じ辞書で保持し、集計変更時に原票まで変更したため、先に4台不一致を検出した。保存済みJSONと同じく独立した辞書に直し、観測・事前検査・手数料の42件すべて成功、終了0。`mad139b.log` のSHA256は `5f97ec0e13281487a2a5cf21e01b46cfa0cc8803e4a62afc4f5d63fa9f5786a4`。旧版v2の親での期限判定は未確認のまま、v3の `mad2review34.json`（SHA256 `067e21a5e73a49adf32bbd0c84cb4d726d1bc87b0663e36712e773dd0811a563`）は親での期限経過を確認し、委員未登録のため終了1。将来の境界親・登録資格はいずれも未確定。
+
+## 旧profileからの単独設定と承認できる時点
+
+`49df254bc` の実装を静的に照合した。**単独設定を読む入口はある。保存資料だけで実際の発効入力を確定することはできない。** 出荷時には初回境界の指定がなく、今回も発効設定を作成していない。
+
+| 時点 | 正規の入口と検査 | 別途確定すること |
+|---|---|---|
+| 発効前の準備 | [kaspad](../../kaspad/src/daemon.rs) と [CLI](../../misaka/apps/cli/src/wallet.rs) の `--override-params-file` は [Params::override_params](../../consensus/core/src/config/params.rs) を共用する。公開testnet-12、通常genesis、旧ファイルの `palw_common_duty` 全体を維持し、トップレベルの追加は `palw_mad2_first` 一つに限る。旧設定を別ファイルから暗黙に合成しない。 | 旧profile SHA256 `39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9` と対象版の一致。隔離devnet、drill salt、他の新規発効やネイティブパラメータ変更は今回の範囲外。 |
+| 発効入力の照合 | [FirstEnrollmentV1::validate_against_params](../../consensus/core/src/palw_tb1/mad2_first.rs) が旧設定の3 ID・plan・期限・金額を照合する。既設境界の置換は不可。ネイティブ、年次カタログ、PALWの全発効点との衝突を検査し、Blue と A＋4,160 は u64 最大値未満とする。後で公開GC2を導入する場合も初回境界を正確な前身設定に含める。 | [config review-paid-profile](../../misaka/apps/cli/src/config.rs) はオフラインで設定を検証し、genesis、params、scheduleを返す。旧版の `consensus_identity_id()` はこの出力にもv3資料にもない。対象版のネイティブ処理で取得・照合が必要。`activeModelGovernance` は元の役務条件で、初回境界や新終端を確認する欄ではない。 |
+| 境界を跨ぐ前 | [設定の識別](../../consensus/core/src/config/params/identity.rs)では、新設定でparamsとscheduleが変わり、正規化したidentityは同じ。書込DAAが A 未満のROLE記録には旧設定を使用する。発効前後のfork ID、旧DB再開、再編・IBDの一致を対象版で検査する。 | 実親の処理後のrootと8分類の履歴を選択状態から取得できる手段、その親を保ったまま具体値の承認・配備・発効を完了できる手順が必要。親を固定後、A 未満の別の子が選択されて実親が変わると跨げない。運転中の停止・再開や更新の可否も個別に判断し、親の差替えや遡及適用をしない。 |
+| 境界を跨ぐ子とその後 | 合意は実親で `anchored` を検査し、子で境界行を記録する。[通常CLI](../../misaka/apps/cli/src/mad2_enrollment.rs) は選択ヘッダーに結び付いた**親**に境界行があるまで登録を保留する。従って境界を記録した子自身のヘッダーでは足りず、最短でもその子を親とした次の選択ヘッダーが必要。 | [有償操作の入口](../../misaka/apps/cli/src/paid_submission.rs) で同期、genesis・params・schedule、選択先端と親rootを再照合。CLIの `reviewDaa` は選択ヘッダーのDAAで、モデル観測の次回評価DAAとは異なる。役務終端までに登録できることを実際の収録時にも確認する。 |
+| 登録前後 | 所有者同意を得る前の委員確認では `enrollmentEligibilityError`、`fundedGovernanceActive`、期限、genesis市場を読む。同意取引がなければ `marketAndAuthorityPreflightPassed` は成立しない。4席の確認後に個別同意・手数料支出を承認し、対の取引を検査してから送信を判断する。 | 境界のみで失効しても再発効できない。登録後は境界ID、登録ブロック、世代と鍵、原期限の復元、各モデルの実効性を確認。これらの確認を先取りして署名・資金操作・公開を行わない。 |
+
+[単独設定の読取専用検査](../../scripts/ops/testnet12_mad2_first_preflight.py) は `--profile` に固定旧版、`--live` に保存済みv3を受け取る。任意の `--candidate` は既存の未署名ファイルを読むだけで、値を選定・作成・再出力しない。旧設定の厳密な保存、版、ネットワーク、plan、旧params・schedule、固定旧identityとの一致、親の各型、原期限と上限を検査する。先端の座標が一致しても、その処理後のroot、未登録履歴、実際に境界を跨ぐ親子、候補のネイティブ設定検査と全発効点は未確認とする。診断終了1、入力不整合は終了2。終了0で発効可能とする経路は設けていない。[回帰](../../scripts/ops/test_testnet12_mad2_first_preflight.py)は架空のgenesisと不完全な旧設定を使用する。
+
+[旧公開版](testnet12-release-checks-1216.md) `2b67d21d6` に初回境界設定と `minimal-resident-state-v1` の入口はない。候補の [getPalwFenceSchedule](../../rpc/service/src/service.rs) には、選択先端の処理後の `nativePostStateRoot` を返す[読取処理](../../rpc/service/src/resident_observation.rs)がある。先端とimport epochが読取中に動けば再取得を要する。この応答にもMAD2履歴8分類はない。実親の全条件を発効前に確認するには、同一選択点の履歴を補う必要がある。
+
+主担当の初回回帰 `fence-1235/check145.log` は8件中1件で試験用のファイル読取が公開原票の取得まで置換した。置換を仮入力の2パスに限定し、`check145b.log`（SHA256 `c86f3ac709257edea6b0ceff866946998b5807e569c1328898a9b01d528edcfc`）は8件成功、終了0。上記v3と固定旧版だけを読んだ `check145.json`（SHA256 `039e0753a0eb13faa73df89a19e9b2d8d1fbd8269fa8721f577541966196af89`）は終了1。候補なし、ネイティブの前身identityと発効点、実親の状態・履歴、親子の境界通過は未確認。発効と登録はいずれも未承認。
+
+## SmolLM2 の登録前確認（12月17日 09:10 JST）
+
+**対象モデルの TIR container は未紐付け。** [SmolLM2 用の運用手順](../../scripts/ops/smol_admission_carriers.py) の `check_binding` は委員登録に進む前にこの紐付けを要求する。この順序は当該手順に固有で、[初回境界の合意条件](../../consensus/core/src/palw_state_v2/mad2_first.rs) にモデル固有の要件を追加しない。
+
+主担当が旧公開4台から09:10:22〜31に採取した `fence-1235/smol151.json`（SHA256 `a0203e83da19395194b243f3fa2131c6583489ad8b89fda53c29837545181592`、終了0）の4応答が一致。選択先端 `11e8ef41…` はDAA 31,197、Blue 127,744、仮想DAA 31,197。親DAA 31,196では旧任期の終端を経過し、8分類の履歴なし。次回評価31,198で指定7件の有効YESは全て `null`、採掘認可0件。
+
+| 読取先 | 一致した項目と保留事項 |
+|---|---|
+| [mad2-admission](../../consensus/core/src/palw_user_status_v1.rs) | class `f7e45711…`、登録inventory root `d1d5fad6…`、active registrantの担保 `5e0d5f1b…:1` は原票と一致。`containerBinding=null` のため、期待container root `2a8a0644…` と一致する受理済みの紐付けはない。 |
+| [getPalwProducerFacts](../../rpc/service/src/service.rs) | 指定担保は既知でPALWの拘束一覧に存在。登録公開鍵から[アドレス用ハッシュ](../../crypto/hashes/src/lib.rs)と[テストネットアドレス](../../crypto/addresses/src/bech32.rs)を再計算し、期待する登録者アドレスと一致。鍵の所持や署名の承認は未確認。 |
+| getPalwAcceptanceReads | 手数料候補は `0004533d…:2` 6,081,608,351 sompi（DAA 14,267）と `00022210…:1` 243,264,334,061 sompi（DAA 7,742）。双方ともcoinbaseで、金額とscriptが原票に一致。各scriptは登録公開鍵からの再計算にも一致し、両入力ともPALW拘束一覧に見当たらない。同意取引用の別出力 `001f1b7c…:1` と区別する。 |
+
+[観測](../../scripts/ops/testnet12_public_fence_observe.py)は従来のモデル指定に `--smol-binding` を追加した場合だけ、各 `views` の `modelAdmissions` に3項目を保存し、`smolBinding` に比較結果を残す。紐付け欄の欠測は `unobserved`、明示的なnullは `unbound`、既存rootは一致・不一致で `matching`・`conflicting` とする。登録者担保が欠測または異なる場合、指定担保の公開鍵から実際の登録者を推定しない。診断は同じ選択先端を挟んだ複数の読取であり、支出可能性や未予約を保証しない。従来のv3集計と発効判定には加えていない。
+
+次は[通常CLIの登録確認](../../misaka/apps/cli/src/mad2_enrollment.rs)で同じ選択ヘッダーが確定する親の `bindingReview`、登録者、対象市場、手数料入力を照合する。未紐付けなら[登録者による紐付け](../../misaka/apps/cli/src/paid_submission/binding.rs)に先立ち、発効済みの受付条件、PALWART3 openingから復元するcontainer・inventory・プログラム・tokenizer、実鍵との一致を確認する。登録者の同意・署名、入力選定、成熟、アドレス索引、mempool、stake、予約台帳、手数料上限、支出・送信の承認は別に必要。選択枝で期待rootの受理を再確認し、既に一致すれば再送せず、不一致なら上書きしない。今回の観測では入力選定・予約・署名・送信を行っていない。
+
+主担当の[観測回帰](../../scripts/ops/test_testnet12_public_fence_observe.py)は `public_fence_observe-153.log` 23件成功、旧identity固定と委員未成立理由の出力を含む `mad2_first_preflight-153.log` は10件成功、いずれも終了0。`smol151.json` を読んだ `first153.json` は終了1。発効設定なし、実親と境界の通過は未確認。
+
+## 固定旧版の識別子の実測
+
+09:07 JST、seat5の b6abeac4e の `misaka-dnsseeder` で、固定旧設定（SHA256 `39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9`）をネットワークから隔離し、`--network-id testnet-12 --override-params-file … --check-profile` を実行した。終了0、標準エラー0 B。DAA 31,195の4台が返したgenesis・params・scheduleと一致した。旧identityは `5de80e64b63572de0cbf1a09679034e3a1765166e8249d3a88f8e29891215bb5`。[バイナリ、入力、出力、照合結果](../evidence/palw/testnet12-fence-30835-rc1/ledger-1217.json)。
+
+事前検査は形式が正しくてもこの値と違えば拒否する。委員・担保の診断理由も保存する。新設定のネイティブ検査、他の境界との衝突、署名前の同一選択点での各担保の未使用・原額・登録時点・凍結状態と市場の適格性は別途照合する。今回の資料は署名同意や発効入力に使えない。
+
+## 4件の担保額と現存UTXO
+
+09:16:04〜13 JST、[4台の照合と試験記録](../evidence/palw/testnet12-fence-30835-rc1/services-1217.json)。選択DAA 31,199、Blue 127,752、親31,198。委員未登録、採掘認可0/7。公開原票の席順0・5・7・6で、4件とも登録DAA 0、active、共通候補のoperatorと一致した。UTXOは各93,906,321,001,040 sompi、台帳の担保全額との差は順に100,000,000・0・0・0 sompi。差額を使用可能額とは扱わない。
+
+`--smol-binding` を指定すると、役務元本との比較に加え、4件の `getPalwBondDetail` の登録DAA・状態・operator・担保額を照合する。旧版の [共通候補選定](../../consensus/core/src/palw_tb1/common_role.rs) は凍結中の担保を除外する。詳細RPC単独には凍結行・sinkがなく、前後の選択点と次ブロック時計を照合しても署名時の状態は保証できない。所有者の同意、独立性、利用枠と凍結状態の最終確認、実拘束は未確認。
+
+Macの初回はテスト用RPCのインデント誤りで読込み不可、修正後26件成功。Linuxの初回は検査用ディレクトリの証跡ファイル不足。既存固定資料を補い、観測26件と事前検査10件成功。両OSの事前診断は終了1、出力SHA256一致。ae5f127e5のprofile指定時の紐付けと予算の照合はMac 36件成功。実際の登録・受理は未実証。
+
+## 12月17日 09:30 JST　4台追跡
+
+scripts/ops/testnet12_mad2_follow.py で旧版と単独の初回登録後継版を区別する。元のprofile、別に固定したネイティブの --check-profile 出力、後継時は差分とファイルSHA256も必要。読取前後の選択点・importEpoch、親状態から開いた境界・登録・世代、登録ブロックと現在の委員、7モデル別の認可・市場・資本を4台で比較する。ネイティブ検査の実行自体の証明、配備・署名の許可を出力しない。発効後の実台帳は未検証。
+
+[観測と入力のハッシュ](../evidence/palw/testnet12-fence-30835-rc1/follow-1217.json)。旧版31,203、登録・現任・採掘認可なし。epoch 17の配賦なし、次回境界31,360。この値に発効権限はない。
+
+## 12月17日 11:15 JST　初回登録に伴う同期用チェックポイントの再照合
+
+[実機検査](testnet12-sessions-1216.md#t12-1217-1115)により、IBMは引数、中継は環境変数でDAA 21,645の同一hashを使用する。現行の中継は旧paramsを参照。通常更新では現行paramsに揃える。初回登録の後継profileではidentityを維持しつつparamsとscheduleが変わる。[起動時のparams](../../protocol/flows/src/flow_context.rs)と[IBDの確定条件](../../protocol/flows/src/ibd/flow.rs)を再照合し、承認済み後継profile導入時は両方のcheckpointのDAA・hashを保存しparamsを後継の値に合わせる。未照合なら導入を保留。チェックポイントの削除・緩和は行わない。
+
+## 12月17日 11:40 JST　選択先端の履歴と事後照合
+
+[先端の読取検査](../../scripts/ops/testnet12_mad2_tip.py)は通常profileの4台に --ports で接続する。旧版限定の --legacy-kernel-only は処理後rootをnullで保存する。通常モードでは同じ選択block、DAA、Blue、genesis、params、schedule、importEpochで、Kernel読取前後の minimal-resident-state-v1 の nativePostStateRoot が一致することを要求する。取得不能時に旧版へ切り替えない。[Kernelの頁検査](../../scripts/drills/testnet12_reopen.py)は仮想DAA、全行の順序・件数、aux rootを再計算して照合し、table 212から履歴8分類を数える。4台の選択点、取込世代、頁の内容と集計を照合する。
+
+これらは複数RPCの観測であり、読取中に別の枝へ移って戻る可能性を排除できない。実親の選択と未登録条件は合意側で必ず再検査する。直後の選択子から復元した親状態との[実測比較](testnet12-sessions-1216.md#t12-1217-1140)は過去の点の確認に限る。通常更新、Aの指定、発効、登録は未実施。
+
+Smol用補助の EnrollmentCli は旧RC1のSHA256に固定されている。新CLIのdigestはLinuxの固定ビルド完了後に実行物・埋込commitと照合する。初回登録の資金付けには通常CLIで受理済みのcontainer紐付けを確認する。正規の登録と担保同意の2取引は、承認済みの場合のみ [ローカルheartbeat](../../kaspad/src/palw_heartbeat_miner/local_mad2.rs)の MISAKA_HEARTBEAT_MAD2_PACKET で同一テンプレートに渡し、選択枝の同一ブロックで対の受理を確認する。汎用の個別送信経路には一括収録の保証がない。委員成立、各モデルのYES、採掘認可、資本有効化を別々に追跡する。
+
+## 12月17日 11:58 JST　後継設定と起動引数の照合
+
+[起動前検査](../../scripts/ops/testnet12_mad2_handoff.py)は通常版の配備後、別途固定された後継設定が存在する場合に使う。入力は対象unit、統合版のnode・dnsseeder・後継設定・独立に採取した --check-profile の標準出力・先端観測の各SHA256と観測ファイル。通常版の配置先で mad2-<SHA256>.json を読み、同じファイルでネイティブの設定検査を再実行する。先端観測は旧版モードを使わず、4台の同一選択点・取込世代・処理後root・履歴8分類ゼロを確認する。採取後に親が変わる可能性があるため、発効時は合意側の再検査が必要。
+
+固定された通常起動スクリプトを再構成し、後継設定のパス・ハッシュ、IBMの引数、中継の環境変数をメモリ上で差し替える。DAA 21,645とブロックを保存し、後継paramsだけをチェックポイントに適用する。他の引数と3宣言は保存する。出力はプレビューのSHA256と診断項目に限定。起動ファイルの作成、サービス変更、発効や署名の承認は行わない。[模擬回帰と未検証範囲](testnet12-sessions-1216.md#t12-1217-1158)。
+
+## 12月17日 12:22 JST　保存済み観測と稼働サービスの照合
+
+28ebbeed0 で[先端検査](../../scripts/ops/testnet12_mad2_tip.py)に各peerの処理後root・Kernel・Court行数・履歴を残すよう変更した。11:58の手順に加え、[起動前検査](../../scripts/ops/testnet12_mad2_handoff.py)は通常版が稼働中の各ホストで実行する。対象unitの実行物・起動引数・チェックポイント・RPC待受を確認し、同じpeer IDと取込世代の観測を1件だけ特定する。4件の保存結果と集計を照合した上で、そのホストのJSON RPCから同じ選択点を再読し、処理後root・履歴・Kernelが一致し、読取前後で実プロセスが同一であることを要求する。古い集計だけの観測は使用しない。
+
+4台の出力はunitとpeerの重複がなく、同じ入力・block・profile・発効点であることを確認する。サービスが交代した場合は観測し直す。先端の再取得は複数台にまたがる原子的な検査ではない。実際の選択親が変われば前提が崩れる。実親と未使用履歴の最終判定は発効時の合意処理で行う。Macの模擬回帰は46件成功。公開4台の統合版による実行、発効と登録は未実施。
+
+## 12月17日 12:33 JST　4台の検査を一括照合
+
+[一括照合](../../scripts/ops/testnet12_mad2_fleet.py)は保存済みの観測だけを読む。通常更新後の4台で [inspect_running](../../scripts/ops/testnet12_ordinary_launcher.py) の出力をunit名をキーとする1つのJSONにまとめる。先端観測と各台での起動前検査を挟み、再び4台で同じ観測を行う。前後のJSONを --before と --after、各台の起動前検査の出力4ファイルを --previews に渡す。--original に固定元設定、--profile に後継設定、--native にそのネイティブ検査結果、--tip に4台の先端観測を指定し、node・seeder・profile・native・tip の各 --*-sha256 は独立に固定したものを指定する。
+
+4台のunit・peer・取込世代・稼働プロセスの対応、RPC待受、先端の処理後root、各台の履歴と集計、発効点、構成とバイナリを突合する。各ホストの起動内容はポートが異なる。起動スクリプトのプレビューのハッシュやプロセス世代が重複しても拒否する。保存記録の発行元と鮮度は保証しない。発効や配備の許可は出さない。
+
+Macでの初回一括回帰は50件中48件成功。2台の模擬起動設定に台別の待受がなくプレビューが重複し、正常系の2件が失敗した。各台のJSON・Borsh待受を設定後50件成功、終了0。fleet211のmac.log SHA256は `bcadaa78b96d287a8d9390fa36355ea76b8c672c2a4fb876bc75329b4857284a`。Linuxは回帰ビルドの空きメモリを優先して待機。実機の通常更新後の一括照合は未実施。

@@ -55,6 +55,7 @@ inline void compress(thread ulong *h, thread ulong *m, uint count, bool last) {
     for (uint i = 0; i < 8; i++) { v[i] = h[i]; v[8+i] = iv[i]; }
     v[12] ^= count;
     if (last) v[14] = ~v[14];
+    #pragma clang loop unroll(full)
     for (uint r = 0; r < 12; r++) {
         for (uint i = 0; i < 4; i++)
             mix(v[i], v[i+4], v[i+8], v[i+12], m[sigma[r][2*i]], m[sigma[r][2*i+1]]);

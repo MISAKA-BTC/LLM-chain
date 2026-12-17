@@ -1,0 +1,37 @@
+{
+  "scope": "Comparison against previous plan only. Not current session approval.",
+  "previous": "55e29f0c293940d027990f9e75ab19ef2a3cb5b9",
+  "timeUtc": "2026-12-16T09:39:41Z",
+  "previousLimitsSha256": "261addd499945f8d9e2c0d52e7b9e44d0065943a16da47f5f7e6af760f84bb84",
+  "previousEvidenceMatched": true,
+  "requiredFreeBytes": 30969239750,
+  "freeBytes": 38748352512,
+  "diskHeadroom": 7779112762,
+  "memoryWorkingSetBytes": 26073827584,
+  "memoryEstimateBytes": 26456998543,
+  "memoryHeadroom": 383170959,
+  "candidateApproved": false,
+  "launch": false,
+  "fixture": {
+    "exeSha256": "808ff030e71f47847d7ff8143e972c3934f38c924a717e4aeb5bc223fd10887b",
+    "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "modelSha256": "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f",
+    "logSha256": "6a056bb089fc7b112a067fc0917573bedd54a2428d5f86048f82fb81003be8fc",
+    "test": "paid_hex64::retained_replay_test::shortest_registered_job_retains_authenticated_tiles",
+    "peakRssBytes": 2198814720,
+    "peakFootprintBytes": 318769624,
+    "archiveBytes": 343216384,
+    "exit": 0,
+    "observedSeconds": 13.67,
+    "positions": 98
+  },
+  "estimate": {
+    "historicalEightNodeRssBytes": 7601209344,
+    "lanes": 4,
+    "perLaneWorkspaceBytes": 2483027968,
+    "perLaneWeightsBytes": 1866691136,
+    "controlBytes": 1073741824,
+    "totalBytes": 26073827584,
+    "liveNodesMeasured": false
+  }
+}

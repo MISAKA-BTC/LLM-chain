@@ -1,0 +1,112 @@
+{
+  "asOf": "2026-12-17T01:15:31+09:00",
+  "public": "preflight-31018.json",
+  "publicDeployment": false,
+  "mac": {
+    "isolatedCandidate": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "capacityAt": "2026-12-16T16:13:55.928121+00:00",
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 39009624064,
+      "diskMarginBytes": 6831988154,
+      "belowMinimum": true
+    },
+    "capacitySha256": "229d8e1527e058e1378012810dfcf429fcdd7f2f72a691ce23730a50bd98e695",
+    "unattendedClaims": 0,
+    "started": false,
+    "partialRegression": {
+      "suiteSize": 1314,
+      "passed": 766,
+      "ignored": 2,
+      "failed": 1,
+      "complete": false
+    }
+  },
+  "linuxIbd": {
+    "commit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+    "targetDaa": 24338,
+    "receiverSample": {
+      "sink": "6f14832b78f99cbf07ceab7bf210490aac23b58ec661bc5f368e4d3ba25eec8197d2b2412eccb04237d0d7f6d89c98ea23ade4f2dcd88214d4e1a9b3778658da",
+      "daa": 18959,
+      "pruningPoint": "407574736aa05910e4287fb31149f1cad1c2351fcabf5d37291e37a5fda6cf6c3dfe70f6cc17eb962295351d226be5bf4a278a0ad01ce894f3767f3b4ea0098e",
+      "pid": 2140944,
+      "startTicks": 500806415,
+      "metrics": {
+        "networkDifficulty": 1.0000001192093038,
+        "networkMempoolSize": 0,
+        "networkPastMedianTime": 1793523155125,
+        "networkTipHashesCount": 1,
+        "networkVirtualDaaScore": 18959,
+        "networkVirtualParentHashesCount": 1,
+        "nodeBlocksSubmittedCount": 411920,
+        "nodeBodiesProcessedCount": 190993,
+        "nodeChainBlocksProcessedCount": 40135,
+        "nodeDatabaseBlocksCount": 11568,
+        "nodeDatabaseHeadersCount": 16947,
+        "nodeDependenciesProcessedCount": 260891,
+        "nodeHeadersProcessedCount": 220927,
+        "nodeMassProcessedCount": 5919109328,
+        "nodeTransactionsProcessedCount": 242772
+      },
+      "serverTime": 1797437636824,
+      "monotonicNs": 5025430447103683,
+      "elapsedNs": 9092316,
+      "io": {
+        "rchar": "117032611080",
+        "wchar": "157303882986",
+        "syscr": "34773096",
+        "syscw": "7029126",
+        "read_bytes": "6446559232",
+        "write_bytes": "158213398528",
+        "cancelled_write_bytes": "44103335936"
+      }
+    },
+    "sha256": "82b6e1a2a8334264617be4adc17c6253fe911ac46228d9dd8bc3b8b98d432ba3",
+    "completed": false,
+    "receiverRestartsVerified": false,
+    "mixedDirectionsVerified": 0
+  },
+  "prunedCheck": {
+    "commit": "54eb1939f76e3eb1971e32b90a4b866a1611e681",
+    "beforeSha256": "bdb4730295541bfa1b66b65840a837b534b508627eee63e4dcca7120b70abdc1",
+    "mac": {
+      "count": 27,
+      "exit": 0,
+      "sha256": "e4a0a90022e56400b54c6123a6efeb3c75b4b4aef52864df88d849b512bf2c88"
+    },
+    "linux": {
+      "count": 27,
+      "exit": 0,
+      "sha256": "258f234a29ac7a3467da9f7ca30a4711c117789655aa1c3068f3be592cdfad85"
+    },
+    "post103": "waiting",
+    "post103ManifestSha256": "14f23b6a95234ef171df897874b17e73dd9af44c479b2f1ecae19a74f241ea69"
+  },
+  "miner": {
+    "archive": "224b0a9393f1160787411b2b0e0f92cd1d6b1e95",
+    "commit": "35fef09fc111c069d02cbef7bfe9892c65af059c",
+    "tree": "d6dffbd479a3309174e0b67a0dfd93394f899f52",
+    "linuxCommitProbe": "35fef09fc111c069d02cbef7bfe9892c65af059c",
+    "manifestSha256": "d3b926406f97072a80aaa516854e347dbe4b87a7ad670d0506ae4a9f6ce70792",
+    "unit": "t12-offline-35fef09fc",
+    "rustCheck": "queued",
+    "rustTests": "queued",
+    "pythonMac": {
+      "exit": 0,
+      "groups": [
+        372,
+        412,
+        52
+      ],
+      "sha256": "68d51e065f8a57bb7cbf40416e5875056a44eee99ba3d27e1b062eace3a6f978"
+    },
+    "performanceComparison": null
+  }
+}

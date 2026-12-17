@@ -98,13 +98,14 @@ fn native_canonicality_missing_or_corrupt_reachability_is_not_branch_denial() {
 async fn native_canonicality_real_ancestor_and_sibling_keep_exact_evm_decisions() {
     let n = Native::new();
     let genesis = n.node.params().genesis.hash;
-    for id in [0x12ca20, 0x12ca21] {
-        n.node.add_empty_utxo_valid_block_with_parents(hash(id), vec![genesis]).await.unwrap();
-    }
+    let siblings = [
+        n.node.add_finalized_empty_block(genesis, 0x12ca20).await.unwrap(),
+        n.node.add_finalized_empty_block(genesis, 0x12ca21).await.unwrap(),
+    ];
     let tip = n.node.get_sink();
     assert_ne!(tip, genesis);
     assert!(n.node.is_chain_ancestor_of(genesis, tip).unwrap(), "real accepted distinct ancestor remains true");
-    let side = [hash(0x12ca20), hash(0x12ca21)]
+    let side = siblings
         .into_iter()
         .find(|h| !n.node.is_chain_block(*h).unwrap())
         .expect("real accepted sibling outside selected-parent chain");

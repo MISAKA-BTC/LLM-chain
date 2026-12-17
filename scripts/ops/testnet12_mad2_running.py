@@ -1,0 +1,85 @@
+"""Read-only check of a standalone MAD2 successor after its reviewed launcher is installed."""
+import argparse
+from hashlib import sha256
+import json
+import re
+import subprocess
+import sys
+
+import testnet12_mad2_follow as follow
+from testnet12_mad2_fleet import compare
+from testnet12_mad2_handoff import launch, require, reviewed_script, same
+from testnet12_ordinary_service import PORTS, profile_observation
+
+
+def inspect(unit, node, seeder, profile, native, launcher):
+    script, identity, stage = reviewed_script(unit, node, seeder, profile, native)
+    require(sha256(script.encode()).hexdigest() == launcher, "different reviewed launcher")
+    path = launch.NEW / "start-mad2"
+    checkpoint = (launch.previous.CHECKPOINT + identity["params"]).partition("=")[2]
+    args = launch.capture(script)
+
+    def read():
+        launch.check_file(path, launcher)
+        pid, live = launch._live_arguments(unit, launch.NEW, path, checkpoint)
+        require(live == args, "MAD2 service arguments changed")
+        return pid, profile_observation(unit, pid, live, identity)
+
+    pid, service = read()
+    launch.check_file(launch.NEW / "kaspad", node, launch.CANDIDATE)
+    launch.check_file(launch.NEW / f"mad2-{profile}.json", profile)
+    require(same(read(), (pid, service)), "MAD2 service changed")
+    return dict(unit=unit, sourceCommit=launch.CANDIDATE, binarySha256=node, seederSha256=seeder,
+                profileSha256=profile, nativeSha256=native, launcherSha256=launcher, **identity,
+                activationDaa=stage["activation_daa"], service=service, diagnosticOnly=True,
+                activationAllowed=False, deploymentAuthorized=False, signingAuthorized=False)
+
+
+def collect(peers, models, services, previews, *, ordinary_before, ordinary_after, tip, pins, original, profile, native):
+    """Bracket the live follow reader with local inspections using the pre-reviewed four previews."""
+    compare(ordinary_before, previews, ordinary_after, pins=pins, original=original, profile=profile,
+            native=native, tip=tip)
+    identity, stage = follow.check_inputs(original, native, pins["native"], profile, pins["profile"])
+    common = dict(sourceCommit=launch.CANDIDATE, binarySha256=pins["node"], seederSha256=pins["seeder"],
+                  profileSha256=pins["profile"], nativeSha256=pins["native"], **identity,
+                  activationDaa=stage["activation_daa"], diagnosticOnly=True, activationAllowed=False,
+                  deploymentAuthorized=False)
+    before = services()
+    require(set(before) == set(PORTS), "missing successor service")
+    observations = {}
+    for row in previews:
+        unit = row["unit"]
+        svc = before[unit]["service"]
+        prior = row["localSample"]
+        old = ordinary_before[unit]["service"]
+        require(svc["appdirSha256"] == old["appdirSha256"] and svc["archivalFlag"] is old["archivalFlag"],
+                "changed storage configuration")
+        require(same(before[unit], dict(common, unit=unit, launcherSha256=row["launcherPreviewSha256"],
+                                        service=svc, signingAuthorized=False)), "different successor")
+        require(svc["jsonAndBorshOwned"] is True and svc["externalWalOverride"] is False
+                and follow.uint(svc["importEpoch"]) and svc["importEpoch"] == prior["importEpoch"]
+                and sha256(svc["peer"].encode()).hexdigest() == prior["peerSha256"]
+                and re.fullmatch("[0-9a-f]{64}", svc["generationSha256"])
+                and svc["generationSha256"] != prior["generationSha256"], "wrong successor service")
+        observations[svc["peer"]] = svc["importEpoch"]
+    require(len(observations) == 4 and len({r["service"]["generationSha256"] for r in before.values()}) == 4,
+            "duplicate successor service")
+    report = follow.collect(peers, identity, stage, models)
+    require(same(before, services()), "successor changed during RPC reads")
+    for side in ("before", "after"):
+        nodes = report[side]["nodes"]
+        require(len(nodes) == 4 and same({n["peer"]: n["importEpoch"] for n in nodes}, observations),
+                "different successor RPC peers")
+    return dict(report, matchedServices=4, serviceObservations=before, deploymentAuthorized=False)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--unit", required=True, choices=sorted(PORTS))
+    for name in ("node", "seeder", "profile", "native", "launcher"):
+        parser.add_argument(f"--{name}-sha256", required=True, dest=name)
+    try:
+        print(json.dumps(inspect(**vars(parser.parse_args())), sort_keys=True))
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:
+        print("MAD2 service inspection refused", type(exc).__name__, file=sys.stderr)
+        sys.exit(1)

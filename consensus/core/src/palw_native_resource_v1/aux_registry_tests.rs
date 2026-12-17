@@ -909,3 +909,67 @@ fn native_budget_binding_aux_scanner_uses_both_exact_writer_keys() {
     unknown_source[2] = 3;
     assert!(scan(&primary, &unknown_source).is_err(), "unknown native source enum is not opaque bytes");
 }
+
+#[test]
+fn native39_post_final_row_codecs_follow_the_mining_writer() {
+    use crate::{
+        palw_native_mining_v39::*, palw_native_receipt_v39::native_mining_row_key_v39, palw_state_v2::PalwBondKeyV2,
+        tx::TransactionOutpoint,
+    };
+    let claim = [1u8; 64];
+    let job = [2u8; 64];
+    let id = [3u8; 64];
+    let finder = PalwBondKeyV2(TransactionOutpoint::new(crate::Hash64::from_u64_word(4), 0));
+    let commitment = NativeMiningConvictionV39 {
+        version: 39,
+        claim,
+        stage: 0,
+        proof: [5; 64],
+        established: 20,
+        collected: 10,
+        finder: Some(finder),
+        finder_credit: 4,
+        revoked_weight: 3,
+        attestors_charged: 2,
+    };
+    let counts = NativeMiningAccusationCountsV39 { demands: 1, open: 1 };
+    let demand = NativeMiningDemandV39 {
+        version: 39,
+        id,
+        claim,
+        stage: 0,
+        job,
+        demand: vec![6; 12],
+        accuser: finder,
+        accuser_operator: [7; 64],
+        accuser_payout: crate::Hash64::from_u64_word(8),
+        bond: 10,
+        opened: 11,
+        deadline: 20,
+        settled: false,
+    };
+    for (kind, subject, bytes) in [
+        (MINING_CONVICTED_KIND_V39, claim, borsh::to_vec(&commitment).unwrap()),
+        (MINING_RECEIPT_GRANTED_KIND_V39, id, borsh::to_vec(&300u128).unwrap()),
+        (MINING_JOB_HOLD_KIND_V39, job, borsh::to_vec(&(claim, 200u64)).unwrap()),
+        (MINING_ACCUSATION_COUNT_KIND_V39, claim, borsh::to_vec(&counts).unwrap()),
+        (MINING_ACCUSATION_DEMAND_KIND_V39, id, borsh::to_vec(&demand).unwrap()),
+    ] {
+        let key = native_mining_row_key_v39(kind, &subject);
+        let mut reader = NativeWireReaderV1::new(bytes.as_slice(), bytes.len() as u64);
+        super::wire_kernel_aux::scan_native_aux_row_v1(MINING_TABLE_V39, &key, &mut reader).unwrap();
+        assert_eq!(reader.remaining(), 0, "the full writer value for mining kind {kind}");
+    }
+    for (index, bytes) in [
+        (0u16, MINING_ACCUSATION_PART_BYTES_V39),
+        (MINING_ACCUSATION_PARTS_MAX_V39 as u16 - 1, 1),
+        (u16::MAX, MINING_ACCUSATION_PART_BYTES_V39 * MINING_ACCUSATION_PARTS_MAX_V39 as usize),
+    ] {
+        let key = native_mining_row_key_v39(MINING_ACCUSATION_REPLY_KIND_V39, &(id, index));
+        let payload = vec![9u8; bytes];
+        let mut reader = NativeWireReaderV1::new(payload.as_slice(), bytes as u64);
+        let shape = super::wire_kernel_aux::scan_native_aux_row_v1(MINING_TABLE_V39, &key, &mut reader).unwrap();
+        assert_eq!(reader.remaining(), 0);
+        assert!(shape.heap >= bytes as u64 && shape.byte_entries == bytes as u64);
+    }
+}

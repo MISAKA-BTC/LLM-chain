@@ -234,3 +234,6 @@ pub mod fd_budget;
 pub mod storage_budget;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sysinfo;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod shutdown_trace;

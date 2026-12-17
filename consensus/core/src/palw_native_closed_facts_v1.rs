@@ -174,7 +174,7 @@ pub fn validate_fact_archives_context_v1(
     };
     for (_, row) in read_native_closed_facts_v1(state)?.iter() {
         let o = &row.origin;
-        if o.ruleset != params.consensus_params_id()
+        if o.ruleset != params.consensus_params_id_at_role_cut(o.source_point.daa_score)
             || o.canonical_work_daa != params.palw_canonical_work_daa()
             || o.retirement_daa != bundle.state.claim_retirement_daa()
             || (o.family != ClosedFactFamilyV1::LegacyAttempt && o.quantum_maturity_daa != params.palw_exec_quantum_maturity_v1())

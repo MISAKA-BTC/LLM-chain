@@ -5,7 +5,7 @@ use super::*;
 use kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose;
 use misaka_palw_remote::tb1_exposure::vss_link::{BootstrapVssLink, Phase};
 use std::{
-    io::Write,
+    io::{IoSlice, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     time::Instant,
 };
@@ -66,9 +66,34 @@ impl Write for TimedStream {
             }
         }
     }
+    fn write_vectored(&mut self, parts: &[IoSlice<'_>]) -> io::Result<usize> {
+        loop {
+            self.wait(libc::POLLOUT)?;
+            match self.socket.write_vectored(parts) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                result => return result,
+            }
+        }
+    }
     fn flush(&mut self) -> io::Result<()> {
         self.socket.flush()
     }
+}
+
+// A single authorized frame, including its existing tag. Partial writes
+// continue on the same TimedStream and never renew the handshake deadline.
+pub(super) fn write_frame<const N: usize>(out: &mut impl Write, parts: [&[u8]; N]) -> io::Result<()> {
+    let mut slices = parts.map(IoSlice::new);
+    let mut rest = &mut slices[..];
+    while rest.iter().any(|part| !part.is_empty()) {
+        match out.write_vectored(rest) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => IoSlice::advance_slices(&mut rest, n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 struct Route {
@@ -204,6 +229,67 @@ impl VssExchange {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn one_frame_write_preserves_bytes_across_short_writes_and_interrupts() {
+        struct Sink {
+            calls: usize,
+            limit: usize,
+            bytes: Vec<u8>,
+        }
+        impl Write for Sink {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                panic!("expected vectored frame")
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn write_vectored(&mut self, parts: &[IoSlice<'_>]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.limit == 3 && self.calls == 2 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let start = self.bytes.len();
+                self.bytes.extend(parts.iter().flat_map(|part| part.iter().copied()).take(self.limit));
+                Ok(self.bytes.len() - start)
+            }
+        }
+        let parts: [&[u8]; 5] = [b"TGC4", &[1; 64], &[2; 64], &[0, 3], &[1]];
+        let expected = parts.concat();
+        for limit in [0, 3, 4, 68, 131, expected.len()] {
+            let mut sink = Sink { calls: 0, limit, bytes: Vec::new() };
+            let result = write_frame(&mut sink, parts);
+            if limit == 0 {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WriteZero);
+                continue;
+            }
+            result.unwrap();
+            assert_eq!(sink.bytes, expected);
+            assert_eq!(sink.calls, expected.len().div_ceil(limit) + usize::from(limit == 3));
+        }
+    }
+
+    #[test]
+    fn dealer_frame_omits_absent_cross_dealer_and_obeys_original_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut reader, _) = listener.accept().unwrap();
+        reader.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut stream = TimedStream::new(socket, Duration::from_secs(2)).unwrap();
+        let parts: [&[u8]; 5] = [b"TGC3", &[1; 64], &[2; 64], &[0, 3], &[]];
+        write_frame(&mut stream, parts).unwrap();
+        stream.deadline = Instant::now();
+        assert_eq!(write_frame(&mut stream, parts).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        drop(stream);
+        let mut received = Vec::new();
+        reader.read_to_end(&mut received).unwrap();
+        assert_eq!(received, parts.concat());
     }
 }
 

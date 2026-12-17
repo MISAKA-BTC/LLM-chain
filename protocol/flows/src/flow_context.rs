@@ -52,7 +52,7 @@ use kaspa_p2p_mining::rule_engine::MiningRuleEngine;
 use kaspa_utils::iter::IterExtensions;
 use kaspa_utils::networking::PeerId;
 use parking_lot::{Mutex, RwLock};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use std::{collections::hash_map::Entry, fmt::Display};
 use std::{
@@ -497,6 +497,12 @@ mod tests {
         assert_eq!(fork_id_rejudge_v1(&armed, FENCE + 500, &reconnected), None, "a peer that carries the fence is kept");
         // A peer already past the fence when this node meets it below it proves the fence in its announcement: kept.
         let ahead = fork_id_fields_v1(&armed, FENCE - 10, new_now.fired.as_bytes().as_slice(), new_now.next);
+        // Even an ahead peer with an identical fired-height digest can carry
+        // a different PQ descriptor. A pre-cut connection must be rechecked.
+        let mut different = ahead.clone();
+        different.t12_pq_params_mismatch_at = Some(FENCE);
+        assert_eq!(fork_id_rejudge_v1(&armed, FENCE - 1, &different), None);
+        assert_eq!(fork_id_rejudge_v1(&armed, FENCE, &different), Some((ForkIdMismatch::T12PqParamsDiffer, FENCE)));
         assert_eq!(fork_id_rejudge_v1(&armed, FENCE + 5, &ahead), None, "an announcement that proves the fence is not dropped");
         // A network whose gate is not armed never drops anyone on a crossing.
         let disarmed = Params::from(NetworkId::new(NetworkType::Mainnet));
@@ -533,6 +539,182 @@ mod tests {
         // The property the wallet actually depends on: the panel's fee outpoint is in the set the
         // node hands out, so the input selector can skip it.
         assert!(all.contains(&configured), "the configured --palw-fee-outpoint must be answerable");
+    }
+
+    #[test]
+    fn fee_reservations_require_a_live_unambiguous_successor() {
+        let point = |i| TransactionOutpoint::new(TransactionId::from_u64_word(i), 0);
+        let book = ReservedOutpoints::default();
+        book.reserve_successor(point(1), point(2));
+        assert_eq!(book.all(), [point(2)]);
+        assert!(book.successor_probes(64).is_empty());
+        book.reserve_successor(point(2), point(3));
+        book.reserve_successor(point(2), point(3));
+        let old = book.successor_probes(64);
+        assert_eq!(old, [point(3)]);
+        assert_eq!(book.project(&old), [point(3)]);
+        book.reserve_successor(point(3), point(4));
+        assert_eq!(book.project(&old), book.all(), "pending change arrived during the read");
+        book.reserve_successor(point(3), point(5));
+        book.reserve_successor(point(3), point(4));
+        assert!(book.successor_probes(64).is_empty());
+        assert_eq!(book.project(&[point(4)]), book.all(), "replacement is ambiguous");
+        let many = ReservedOutpoints::default();
+        for i in 0..64 {
+            many.reserve(point(i));
+            many.reserve_successor(point(i), point(i + 100));
+        }
+        assert_eq!(many.successor_probes(64).len(), 64);
+        many.reserve(point(64));
+        many.reserve_successor(point(64), point(164));
+        assert!(many.successor_probes(64).is_empty());
+        assert_eq!(many.all().len(), 130);
+    }
+
+    #[test]
+    #[ignore = "requires T12_FEE_AUDIT, audited spent, live and unknown rows"]
+    fn fee_reservations_replay_public_history() {
+        let parse = |s: &str| {
+            let (id, index) = s.split_once(':').unwrap();
+            TransactionOutpoint::new(id.parse().unwrap(), index.parse().unwrap())
+        };
+        let data = std::fs::read_to_string(std::env::var("T12_FEE_AUDIT").unwrap()).unwrap();
+        let book = ReservedOutpoints::default();
+        let mut expected = Vec::new();
+        let mut live = Vec::new();
+        for line in data.lines() {
+            let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
+            match fields.as_slice() {
+                ["spent", from, to] => {
+                    book.reserve(parse(from));
+                    book.reserve_successor(parse(from), parse(to));
+                }
+                ["live", point, count] => {
+                    live.push((parse(point), count.parse::<usize>().unwrap()));
+                    expected.push(parse(point));
+                }
+                ["unknown", point] => {
+                    book.reserve(parse(point));
+                    expected.push(parse(point));
+                }
+                _ => panic!("invalid fee audit record"),
+            }
+        }
+        let full = book.all();
+        let probes = book.successor_probes(64);
+        assert_eq!((full.len(), probes.len(), expected.len()), (763, 3, 7));
+        live.sort_by_key(|(_, n)| *n);
+        assert_eq!(live.iter().map(|(_, n)| *n).collect::<Vec<_>>(), [209, 232, 315]);
+        for (tip, count) in live {
+            assert!(probes.contains(&tip));
+            let remaining: Vec<_> = probes.iter().copied().filter(|p| *p != tip).collect();
+            let restored = book.project(&remaining);
+            assert_eq!(restored.len(), 7 + count);
+            assert!(expected.iter().all(|p| restored.contains(p)));
+        }
+        expected.sort_unstable_by_key(|p| (p.transaction_id, p.index));
+        assert_eq!(book.project(&probes), expected);
+        assert_eq!(book.project(&[]), full);
+        assert_eq!(book.all(), full);
+        assert_eq!(book.inner.read().len(), 763);
+        let bytes = |entries: &[TransactionOutpoint]| {
+            let rows = entries.iter().map(|p| format!(r#""{}:{}""#, p.transaction_id, p.index)).collect::<Vec<_>>();
+            rows.join(",").len() + 2
+        };
+        println!(
+            "fee audit: JSON array bytes {} -> {}, retained rows {}, capacity {}, link bytes per entry {}",
+            bytes(&full),
+            bytes(&expected),
+            full.len(),
+            book.inner.read().capacity(),
+            std::mem::size_of::<FeeLinks>()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires T12_FEE_FOLLOW from scripts/ops/testnet12_fee_follow.py"]
+    fn fee_reservations_replay_public_follow() {
+        let parse = |s: &str| {
+            let (id, index) = s.split_once(':').unwrap();
+            TransactionOutpoint::new(id.parse().unwrap(), index.parse().unwrap())
+        };
+        let sorted = |mut points: Vec<TransactionOutpoint>| {
+            points.sort_unstable_by_key(|p| (p.transaction_id, p.index));
+            points
+        };
+        let data = std::fs::read_to_string(std::env::var("T12_FEE_FOLLOW").unwrap()).unwrap();
+        let book = ReservedOutpoints::default();
+        let mut protected = Vec::new();
+        let mut chains = Vec::new();
+        let mut common = 0;
+        for line in data.lines() {
+            let mut fields = line.split_ascii_whitespace();
+            match fields.next().unwrap() {
+                kind @ ("common" | "unknown") => {
+                    let point = parse(fields.next().unwrap());
+                    assert!(fields.next().is_none());
+                    if kind == "common" {
+                        common += 1;
+                    }
+                    book.reserve(point);
+                    protected.push(point);
+                }
+                "chain" => {
+                    let prior = fields.next().unwrap().parse::<usize>().unwrap();
+                    let path = fields.map(parse).collect::<Vec<_>>();
+                    book.reserve(path[0]);
+                    for pair in path[..=prior].windows(2) {
+                        book.reserve_successor(pair[0], pair[1]);
+                    }
+                    chains.push((prior, path));
+                }
+                _ => panic!("invalid fee follow record"),
+            }
+        }
+        assert_eq!((common, protected.len()), (25, 29));
+        let lengths = chains.iter().map(|(prior, path)| (*prior, path.len() - 1 - *prior)).collect::<Vec<_>>();
+        assert_eq!(lengths, [(315, 8), (232, 9), (209, 9)]);
+        let old = chains.iter().map(|(prior, path)| path[*prior]).collect::<Vec<_>>();
+        let new = chains.iter().map(|(_, path)| *path.last().unwrap()).collect::<Vec<_>>();
+        assert_eq!(book.all().len(), 788);
+        assert_eq!(sorted(book.successor_probes(64)), sorted(old.clone()));
+        assert_eq!(book.project(&old), sorted([protected.clone(), old.clone()].concat()));
+        for (prior, path) in &chains {
+            for pair in path[*prior..].windows(2) {
+                book.reserve_successor(pair[0], pair[1]);
+            }
+        }
+        let full = book.all();
+        assert_eq!(full.len(), 814);
+        assert_eq!(book.project(&old), full, "stale confirmations cannot hide a replaced tail");
+        let compact = sorted([protected, new.clone()].concat());
+        assert_eq!(compact.len(), 32);
+        assert_eq!(sorted(book.successor_probes(64)), sorted(new.clone()));
+        assert_eq!(book.project(&new), compact);
+        // Simulate each branch losing its newest output. The old tail may
+        // again be unspent. Keep both reservations until a fresh lookup.
+        for (i, (_, path)) in chains.iter().enumerate() {
+            let mut confirmed = new.clone();
+            confirmed.remove(i);
+            let restored = book.project(&confirmed);
+            assert!(restored.contains(&old[i]) && restored.contains(&new[i]));
+            let mut expected = compact.clone();
+            expected.extend_from_slice(&path[..path.len() - 1]);
+            assert_eq!(restored, sorted(expected));
+            let fresh = book.successor_probes(64);
+            assert_eq!(sorted(fresh.clone()), sorted(new.clone()));
+            assert_eq!(book.project(&fresh), compact, "new tail re-confirmed");
+        }
+        assert_eq!(book.project(&[]), full);
+        assert_eq!(book.all(), full, "projection must not discard recovery records");
+        let array_bytes = |rows: &[TransactionOutpoint]| {
+            2 + rows.iter().map(|p| format!(r#""{}:{}""#, p.transaction_id, p.index).len()).sum::<usize>()
+                + rows.len().saturating_sub(1)
+        };
+        println!(
+            "fee follow: retained={} capacity={} projected={} JSON array bytes {} -> {}",
+            full.len(), book.inner.read().capacity(), compact.len(), array_bytes(&full), array_bytes(&compact)
+        );
     }
 
     /// **One peer's `found: false` must not end a node's life** (audit3 H2/H9).
@@ -862,18 +1044,92 @@ impl Drop for IbdRunningGuard {
 /// testable instead of being three lines inside `FlowContext`.
 #[derive(Default)]
 pub struct ReservedOutpoints {
-    inner: RwLock<std::collections::HashSet<kaspa_consensus_core::tx::TransactionOutpoint>>,
+    // Append-only. Indices stay stable even as the table grows, so recording a
+    // link never requires another copy of either 64-byte transaction ID.
+    inner: RwLock<indexmap::IndexMap<TransactionOutpoint, FeeLinks>>,
+}
+
+#[derive(Default)]
+struct FeeLinks {
+    previous: FeeLink,
+    next: FeeLink,
+}
+
+#[derive(Default, Copy, Clone, PartialEq)]
+enum FeeLink {
+    #[default]
+    Unknown,
+    Unique(usize),
+    Conflicting,
+}
+
+impl FeeLink {
+    fn record(&mut self, index: usize) {
+        *self = match *self {
+            Self::Unknown => Self::Unique(index),
+            Self::Unique(existing) if existing == index => *self,
+            _ => Self::Conflicting,
+        };
+    }
 }
 
 impl ReservedOutpoints {
-    pub fn reserve(&self, outpoint: kaspa_consensus_core::tx::TransactionOutpoint) {
-        self.inner.write().insert(outpoint);
+    pub fn reserve(&self, outpoint: TransactionOutpoint) {
+        self.inner.write().entry(outpoint).or_default();
     }
 
-    pub fn all(&self) -> Vec<kaspa_consensus_core::tx::TransactionOutpoint> {
-        let mut out: Vec<_> = self.inner.read().iter().copied().collect();
-        out.sort_by(|a, b| (a.transaction_id, a.index).cmp(&(b.transaction_id, b.index)));
+    fn reserve_successor(&self, previous: TransactionOutpoint, next: TransactionOutpoint) {
+        let mut state = self.inner.write();
+        let prior = state.get_index_of(&previous);
+        state.entry(next).or_default();
+        let Some(prior) = prior else { return };
+        if previous != next {
+            let current = state.get_index_of(&next).unwrap();
+            state[prior].next.record(current);
+            state[current].previous.record(prior);
+        }
+    }
+
+    fn successor_probes(&self, limit: usize) -> Vec<TransactionOutpoint> {
+        let state = self.inner.read();
+        let mut probes = Vec::new();
+        for (index, (point, links)) in state.iter().enumerate() {
+            let FeeLink::Unique(previous) = links.previous else { continue };
+            if links.next == FeeLink::Unknown && state[previous].next == FeeLink::Unique(index) {
+                // Never let hash iteration or truncation choose whose locks to hide.
+                if probes.len() == limit {
+                    return Vec::new();
+                }
+                probes.push(*point);
+            }
+        }
+        probes
+    }
+
+    fn project(&self, confirmed_successors: &[TransactionOutpoint]) -> Vec<TransactionOutpoint> {
+        let state = self.inner.read();
+        let mut consumed = HashSet::new();
+        for successor in confirmed_successors {
+            let Some(mut current) = state.get_index_of(successor) else { continue };
+            // A new submission or replacement can arrive during the ledger read.
+            if state[current].next != FeeLink::Unknown {
+                continue;
+            }
+            while let FeeLink::Unique(previous) = state[current].previous {
+                if state[previous].next != FeeLink::Unique(current) || !consumed.insert(previous) {
+                    break;
+                }
+                current = previous;
+            }
+        }
+        let mut out: Vec<_> = state.keys().enumerate().filter_map(|(i, p)| (!consumed.contains(&i)).then_some(*p)).collect();
+        drop(state);
+        out.sort_unstable_by_key(|outpoint| (outpoint.transaction_id, outpoint.index));
         out
+    }
+
+    pub fn all(&self) -> Vec<TransactionOutpoint> {
+        self.project(&[])
     }
 }
 
@@ -1088,6 +1344,13 @@ impl FlowContext {
 
     pub(crate) fn boot_consensus_params_id(&self) -> Hash256 {
         self.boot_consensus_ids().params
+    }
+
+    pub(crate) fn isolated_gc2_profile(&self) -> Option<kaspa_consensus_core::palw_gc2::profile::Gc2Profile> {
+        self.config.params.isolated_gc2_profile()
+    }
+    pub(crate) fn isolated_gc2_profile_id(&self) -> Vec<u8> {
+        self.config.params.isolated_gc2_profile().map_or_else(Vec::new, |profile| profile.id().as_bytes().to_vec())
     }
 
     pub fn palw_gossip(&self) -> &crate::palw_gossip::PalwGossipCenter {
@@ -1485,7 +1748,7 @@ impl FlowContext {
                 let _ = self.challenger_tx.send(id);
             }
             None => record_stage(
-                RecoveryStage::Rejected,
+                RecoveryStage::Observation,
                 None,
                 None,
                 None,
@@ -2189,6 +2452,23 @@ impl FlowContext {
         self.palw_reserved_outpoints.reserve(outpoint);
     }
 
+    /// Record the actual input and change from a locally submitted fee payment.
+    /// An unreserved input does not establish a fee lineage.
+    pub fn palw_reserve_successor(&self, previous: TransactionOutpoint, next: TransactionOutpoint) {
+        self.palw_reserved_outpoints.reserve_successor(previous, next);
+    }
+
+    /// Probe only endpoints that can establish a known local fee lineage.
+    pub fn palw_reserved_successor_probes(&self, limit: usize) -> Vec<TransactionOutpoint> {
+        self.palw_reserved_outpoints.successor_probes(limit)
+    }
+
+    /// Wallet-facing projection from successor outpoints proven present at the
+    /// response's selected ledger. The reservation set remains available for reorg.
+    pub fn palw_reserved_outpoints_at(&self, confirmed_successors: &[TransactionOutpoint]) -> Vec<TransactionOutpoint> {
+        self.palw_reserved_outpoints.project(confirmed_successors)
+    }
+
     /// Everything this node has reserved, for the wallet-facing RPC.
     pub fn palw_reserved_outpoints(&self) -> Vec<kaspa_consensus_core::tx::TransactionOutpoint> {
         self.palw_reserved_outpoints.all()
@@ -2610,6 +2890,20 @@ impl FlowContext {
 
 #[async_trait]
 impl ConnectionInitializer for FlowContext {
+    fn validate_registered_connection(&self, router: &Router) -> Result<(), ProtocolError> {
+        let props = router.properties();
+        if let Some(at) = props.t12_pq_params_mismatch_at {
+            let daa = self.consensus().unguarded_session().get_virtual_daa_score();
+            if daa >= at {
+                return Err(ProtocolError::WrongForkId(
+                    self.config.network_name(), daa, at,
+                    kaspa_consensus_core::fork_id_v1::ForkIdMismatch::T12PqParamsDiffer.to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn initialize_connection(&self, router: Arc<Router>) -> Result<(), ProtocolError> {
         // Build the handshake object and subscribe to handshake messages
         let mut handshake = KaspadHandshake::new(&router);
@@ -2647,6 +2941,8 @@ impl ConnectionInitializer for FlowContext {
             local_fork_id.fired.as_bytes().to_vec(),
             local_fork_id.next,
         );
+        self_version_message.isolated_gc2_profile_id = self.isolated_gc2_profile_id();
+        self_version_message.gc2_certificate_relay = self.isolated_gc2_profile().is_some();
         self_version_message.add_user_agent(name(), version(), &self.config.user_agent_comments);
         // TODO: get number of live services
         // TODO: disable_relay_tx from config/cmd
@@ -2670,18 +2966,40 @@ impl ConnectionInitializer for FlowContext {
         if peer_version.network != network_name {
             return Err(ProtocolError::WrongNetwork(network_name, peer_version.network));
         }
+        handshake_isolated_gc2_profile_verdict_v1(
+            &self.isolated_gc2_profile_id(), &peer_version.isolated_gc2_profile_id,
+        )?;
+        if let Some(profile) = self.isolated_gc2_profile() {
+            if !peer_version.gc2_certificate_relay || peer_version.protocol_version < PROTOCOL_VERSION_PALW_PREFIX_HISTORY {
+                return Err(ProtocolError::Other("isolated GC2 peer lacks carrier-independent certificate relay"));
+            }
+            router.set_gc2_certificate_limit_v1(profile.manifest().certification.max_certificate_bytes);
+        }
 
         // Answering to the same network name does not mean running the same rules: the genesis,
         // then the rules (`handshake_rules_verdict_v1`, whose doc carries the reasons). `Ok(true)`
         // is a peer that agrees on every rule in force now and schedules a future fence
         // differently — kept, and reported here.
-        if handshake_rule_ids_verdict_v1(
+        let different_params = handshake_rule_ids_verdict_v1(
             &network_name,
             self.config.genesis.hash,
             self.boot_consensus_ids().params,
             self.boot_consensus_ids().identity,
             &peer_version,
-        )? {
+        )?;
+        let pq_mismatch = self.config.params.t12_pq_params_mismatch_at(different_params);
+        let check_pq_peer = |daa| {
+            if pq_mismatch.is_some_and(|at| daa >= at) {
+                return Err(ProtocolError::WrongConsensusParams(
+                    network_name.clone(),
+                    self.boot_consensus_ids().params.to_string(),
+                    describe_fingerprint(&peer_version.consensus_params_id),
+                ));
+            }
+            Ok(())
+        };
+        check_pq_peer(local_daa_score)?;
+        if different_params {
             warn!(
                 "peer {} agrees on every rule in force now and schedules a FUTURE fence differently (local {}, \
                  peer {}); keeping the peer — the two builds agree on every block either can produce today and \
@@ -2809,12 +3127,17 @@ impl ConnectionInitializer for FlowContext {
             disable_relay_tx: peer_version.disable_relay_tx,
             subnetwork_id: peer_version.subnetwork_id.to_owned(),
             time_offset,
+            t12_pq_params_mismatch_at: pq_mismatch,
             ..fork_id_record
         });
         router.set_properties(peer_properties);
 
         // Send and receive the ready signal
         handshake.exchange_ready_messages().await?;
+        // This connection was not in the hub while READY was in flight.
+        if pq_mismatch.is_some() {
+            check_pq_peer(self.consensus().unguarded_session().get_virtual_daa_score())?;
+        }
 
         info!("Registering p2p flows for peer {} for protocol version {}", router, applied_protocol_version);
 
@@ -2910,6 +3233,13 @@ fn handshake_rules_verdict_v1(
     )
 }
 
+fn handshake_isolated_gc2_profile_verdict_v1(local: &[u8], peer: &[u8]) -> Result<(), ProtocolError> {
+    if local != peer {
+        return Err(ProtocolError::WrongIsolatedGc2Profile(describe_fingerprint(local), describe_fingerprint(peer)));
+    }
+    Ok(())
+}
+
 fn handshake_rule_ids_verdict_v1(
     network_name: &str,
     local_genesis: BlockHash,
@@ -2973,6 +3303,9 @@ fn fork_id_rejudge_v1(
     local_daa_score: u64,
     properties: &PeerProperties,
 ) -> Option<(kaspa_consensus_core::fork_id_v1::ForkIdMismatch, u64)> {
+    if let Some(at) = properties.t12_pq_params_mismatch_at.filter(|at| *at <= local_daa_score) {
+        return Some((kaspa_consensus_core::fork_id_v1::ForkIdMismatch::T12PqParamsDiffer, at));
+    }
     // The named refusal first: a snapshot that already disagreed is refused for what it said.
     let named = if properties.fork_id_refusal_height.is_none_or(|height| height > local_daa_score) {
         None
@@ -3110,5 +3443,21 @@ impl FlowContext {
             }
         );
         self.hub().broadcast_to_peers_with_min_version(msg, PROTOCOL_VERSION_PALW_PULL).await;
+    }
+}
+
+#[cfg(test)]
+mod isolated_gc2_handshake_tests {
+    use super::handshake_isolated_gc2_profile_verdict_v1;
+
+    #[test]
+    fn isolated_profile_matches_before_any_history_or_fence_comparison() {
+        let first = [1u8; 64];
+        let second = [2u8; 64];
+        assert!(handshake_isolated_gc2_profile_verdict_v1(&[], &[]).is_ok());
+        assert!(handshake_isolated_gc2_profile_verdict_v1(&first, &first).is_ok());
+        assert!(handshake_isolated_gc2_profile_verdict_v1(&first, &[]).is_err());
+        assert!(handshake_isolated_gc2_profile_verdict_v1(&[], &first).is_err());
+        assert!(handshake_isolated_gc2_profile_verdict_v1(&first, &second).is_err());
     }
 }

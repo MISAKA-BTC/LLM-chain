@@ -515,11 +515,14 @@ pub struct GetMoe3PositionResponse {
     pub real_sompi: String,
     pub virtual_sompi: String,
     pub seed_floor_sompi: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settlement: Option<kaspa_consensus_core::market_external_v1::PositionSettlement>,
 }
 
 impl Serializer for GetMoe3PositionResponse {
     fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        store!(u16, &1, writer)?;
+        let version: u16 = if self.settlement.is_some() { 2 } else { 1 };
+        store!(u16, &version, writer)?;
         store!(String, &self.parent, writer)?;
         store!(String, &self.root, writer)?;
         store!(String, &self.model, writer)?;
@@ -535,13 +538,17 @@ impl Serializer for GetMoe3PositionResponse {
         store!(String, &self.real_sompi, writer)?;
         store!(String, &self.virtual_sompi, writer)?;
         store!(String, &self.seed_floor_sompi, writer)?;
+        if let Some(settlement) = &self.settlement {
+            store!(String, &serde_json::to_string(settlement).map_err(std::io::Error::other)?, writer)?;
+        }
         Ok(())
     }
 }
 
 impl Deserializer for GetMoe3PositionResponse {
     fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
-        if load!(u16, reader)? != 1 { return Err(std::io::ErrorKind::InvalidData.into()); }
+        let version = load!(u16, reader)?;
+        if !matches!(version, 1 | 2) { return Err(std::io::ErrorKind::InvalidData.into()); }
         Ok(Self {
             parent: load!(String, reader)?,
             root: load!(String, reader)?,
@@ -558,6 +565,31 @@ impl Deserializer for GetMoe3PositionResponse {
             real_sompi: load!(String, reader)?,
             virtual_sompi: load!(String, reader)?,
             seed_floor_sompi: load!(String, reader)?,
+            settlement: if version == 2 {
+                Some(serde_json::from_str(&load!(String, reader)?).map_err(std::io::Error::other)?)
+            } else { None },
         })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tx07_position_legacy_and_protected_wire_versions() {
+    use kaspa_consensus_core::{Hash64, market_external_v1::{PositionSettlement, PositionStatus}};
+    let mut response = GetMoe3PositionResponse::default();
+    for version in [1u16, 2] {
+        if version == 2 {
+            response.settlement = Some(PositionSettlement {
+                profile: Hash64::from_u64_word(7), status: PositionStatus::SafetyStop, external_atoms: "0".into(),
+                safe: None, settled: None, settled_atoms: None,
+            });
+        }
+        let mut bytes = Vec::new();
+        Serializer::serialize(&response, &mut bytes).unwrap();
+        assert_eq!(&bytes[..2], &version.to_le_bytes());
+        let back = <GetMoe3PositionResponse as Deserializer>::deserialize(&mut bytes.as_slice()).unwrap();
+        assert_eq!(back.settlement, response.settlement);
+        bytes.pop();
+        assert!(<GetMoe3PositionResponse as Deserializer>::deserialize(&mut bytes.as_slice()).is_err());
     }
 }

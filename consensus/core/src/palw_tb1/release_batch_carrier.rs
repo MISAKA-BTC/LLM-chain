@@ -300,7 +300,8 @@ fn resolve_release(state: &crate::palw_state_v2::PalwChainStateV2, purpose: supe
     let index = purpose.ordinal() as usize;
     let schedule = &source.plan().rounds[index];
     let round_ref = source.round_for(purpose);
-    if for_publication && !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&point.daa_score) {
+    let event = !matches!(purpose, RecoveryPurpose::Role) && state.tb1_event_service(source.plan_id())?;
+    if for_publication && (point.daa_score >= schedule.deadline_exclusive_daa || (!event && point.daa_score < schedule.release_from_daa)) {
         return Err(bad("successor release outside the published interval"));
     }
     let (qual_root, freeze_id, qualified) = if matches!(purpose, RecoveryPurpose::Role) {
@@ -377,6 +378,51 @@ fn checked_successor_row(source: &super::common_role::RoleSource, context: Tb1Re
     Ok((decoded.holder_slot, msg_len, decoded.shares))
 }
 
+/// The balance, Court turn and selected short-freeze authority of a KEY05 release
+/// belong to the parent of the mined batch, even if the certificate is prepared much later.
+pub fn event_release_source_permits(native: &dyn crate::api::ConsensusApi, batch: &crate::header::Header,
+    assignment: crate::Hash64, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64) -> std::io::Result<bool> {
+    use std::io::{Error, ErrorKind};
+    if matches!(purpose, super::rebootstrap::RecoveryPurpose::Role) || crate::hashing::header::hash(batch) != batch.hash {
+        return Ok(false);
+    }
+    let parent = native.get_selected_parent_hash(batch.hash).map_err(Error::other)?;
+    let round = super::vss_public::successor_ready::common_round_ref(assignment, purpose);
+    let mut answer = None;
+    native.palw_gc2_read_parent_state_v1(batch.hash, batch.hash, &mut |source| {
+        if answer.is_some() || source.last_point().is_none_or(|p| p.block != parent) {
+            return Err(Error::new(ErrorKind::InvalidData, "wrong selected parent for TB1 release batch"));
+        }
+        answer = Some(source.tb1_event_service(assignment)?
+            && source.tb1_short_freeze(round)?.is_some_and(|[_, accepted_close, _]| accepted_close == close)
+            && source.tb1_service_permits_at(assignment, purpose, super::split_windows::Service::Release,
+                batch.blue_score, batch.daa_score)?);
+        Ok(())
+    })?;
+    answer.ok_or_else(|| ErrorKind::WouldBlock.into())
+}
+
+pub fn release_source_permits(native: &dyn crate::api::ConsensusApi, state: &crate::palw_state_v2::PalwChainStateV2,
+    purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64, batch: &crate::header::Header) -> std::io::Result<bool> {
+    let release = selected_release(state, purpose, close)?;
+    let assignment = release.source.plan_id();
+    if !matches!(purpose, super::rebootstrap::RecoveryPurpose::Role) && state.tb1_event_service(assignment)? {
+        return event_release_source_permits(native, batch, assignment, purpose, close);
+    }
+    state.tb1_service_permits_at(assignment, purpose, super::split_windows::Service::Release, batch.blue_score, batch.daa_score)
+}
+
+/// Preserve the legacy parent clock. Only the opt-in EXEC/PANEL contracts charge a live candidate slot.
+pub fn worker_service_point(state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose,
+    close: crate::Hash64, virtual_blue: u64, virtual_daa: u64) -> std::io::Result<(u64, u64)> {
+    let point = state.last_point().ok_or(std::io::ErrorKind::WouldBlock)?;
+    if !matches!(purpose, super::rebootstrap::RecoveryPurpose::Role)
+        && state.tb1_event_service(selected_release(state, purpose, close)?.source.plan_id())? {
+        if virtual_daa < point.daa_score || virtual_blue <= point.blue_score { return Err(std::io::ErrorKind::WouldBlock.into()); }
+        Ok((virtual_blue, virtual_daa))
+    } else { Ok((point.blue_score.checked_add(1).ok_or(std::io::ErrorKind::InvalidData)?, point.daa_score)) }
+}
+
 /// Verify a peer's individual common-duty share against the same closed state as batch assembly.
 pub fn verify_common_share(params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
     assignment: crate::Hash64, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
@@ -393,16 +439,58 @@ pub fn verify_common_share(params: &crate::config::params::Params, state: &crate
     Ok(())
 }
 
-/// Assemble previously released message/signature pairs for a selected close.
+/// Construct a batch for publication at the selected signing point.
 pub fn assemble_successor_batch(
     params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
     packets: &[Vec<u8>],
 ) -> std::io::Result<Vec<u8>> {
-    let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
-    if !(3..=4).contains(&packets.len()) {
-        return Err(bad("expected three or four distinct holder packets"));
+    let daa = state.last_point().ok_or_else(|| std::io::Error::other("missing TB1 signing point"))?.daa_score;
+    assemble_successor_batch_at(params, state, purpose, close, packets, super::split_windows::Service::Release, daa)
+}
+
+/// Reconstruct the batch while charging the action currently being prepared.
+/// A certificate references an earlier release whose own block clock is checked separately.
+pub fn assemble_successor_batch_at(
+    params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2, purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64,
+    packets: &[Vec<u8>], service: super::split_windows::Service, daa: u64,
+) -> std::io::Result<Vec<u8>> {
+    let blue = state.last_point().and_then(|p| p.blue_score.checked_add(1))
+        .ok_or_else(|| std::io::Error::other("missing next TB1 service point"))?;
+    assemble_successor_batch_at_point(params, state, purpose, close, packets, service, blue, daa)
+}
+
+pub fn assemble_successor_batch_at_point(
+    params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
+    purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64, packets: &[Vec<u8>],
+    service: super::split_windows::Service, blue: u64, daa: u64,
+) -> std::io::Result<Vec<u8>> {
+    let selected = selected_release(state, purpose, close)?;
+    if !state.tb1_service_permits_at(selected.source.plan_id(), purpose, service, blue, daa)? {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "TB1 carrier outside its signed service window"));
     }
-    let SelectedRelease { source, round_ref, qual_root, freeze_id, qualified } = selected_release(state, purpose, close)?;
+    authenticated_batch(params, state, purpose, close, selected, packets)
+}
+
+/// Independently reconstruct the exact KEY05 batch in the funding client's committed source opening.
+/// The live worker preflight prices its candidate, then consensus prices the mined body at its own parent.
+pub fn authenticate_event_batch(params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
+    purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64, packets: &[Vec<u8>], payload: &[u8]) -> std::io::Result<()> {
+    let selected = selected_release(state, purpose, close)?;
+    if matches!(purpose, super::rebootstrap::RecoveryPurpose::Role) || !state.tb1_event_service(selected.source.plan_id())? {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    if authenticated_batch(params, state, purpose, close, selected, packets)? != payload {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "node substituted the original TB1 release packets"));
+    }
+    Ok(())
+}
+
+fn authenticated_batch(params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
+    purpose: super::rebootstrap::RecoveryPurpose, close: crate::Hash64, selected: SelectedRelease,
+    packets: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+    let bad = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
+    if !(3..=4).contains(&packets.len()) { return Err(bad("expected three or four distinct holder packets")); }
+    let SelectedRelease { source, round_ref, qual_root, freeze_id, qualified } = selected;
     super::short_freeze::ReleaseAuthority::at_close(params, state, &source, purpose, close, crate::Hash64::from_bytes(freeze_id))?;
     let common = source.common_suite();
     let (tag, _) = batch_format(common);
@@ -471,6 +559,133 @@ pub fn common_batch_packets(payload: &[u8]) -> std::io::Result<Vec<Vec<u8>>> {
         packet.extend_from_slice(row.signature);
         Ok(packet)
     }).collect()
+}
+
+/// Physical capacity is reserved at the header of the block carrying a TB1 service.
+/// The later acceptance of its fee transaction has its own receipt and cannot move this reservation.
+pub fn has_timed_service(transactions: &[crate::tx::Transaction]) -> bool {
+    transactions.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.first_chunk::<8>().is_some_and(|tag| {
+        matches!(tag, b"TB1REL03" | b"TB1SFR01" | b"TB1CRT01" | b"TB1PCF01" | b"TB1CRA01" | b"TB1HCR01")
+    }))
+}
+
+/// Identify only EXEC/PANEL packets owned by the newly signed KEY05 contract.
+pub fn event_service(state: &crate::palw_state_v2::PalwChainStateV2, tx: &crate::tx::Transaction)
+    -> std::io::Result<Option<(crate::Hash64, super::rebootstrap::RecoveryPurpose, super::split_windows::Service)>> {
+    use super::{rebootstrap::RecoveryPurpose, split_windows::Service, vss_public::successor_ready::common_round_ref};
+    use crate::Hash64;
+    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE { return Ok(None); }
+    let Some((tag, data)) = tx.payload.split_first_chunk::<8>() else { return Ok(None) };
+    let (assignment, purpose, service) = match tag {
+        b"TB1SFR01" if tx.payload.len() == super::short_freeze::CERTIFICATE_BYTES => {
+            let Some(&purpose) = RecoveryPurpose::ORDERED.get(usize::from(data[192])) else { return Ok(None) };
+            (Hash64::from_bytes(data[128..192].try_into().unwrap()), purpose, Service::ShortFreeze)
+        }
+        b"TB1CRT01" | b"TB1PCF01" if data.len() == 128 => {
+            let close = Hash64::from_bytes(data[..64].try_into().unwrap());
+            let (exec, purpose) = if tag == super::publication::EXEC_CERTIFICATE_TAG { (close, RecoveryPurpose::Exec) }
+                else if let Some(panel) = state.tb1_panel_close(close) { (panel.exec_close(), RecoveryPurpose::Panel) } else { return Ok(None) };
+            let Some(prep) = state.tb1_exec_close_receipt(exec).and_then(|r| r.preparation_for(exec)) else { return Ok(None) };
+            let Some(id) = state.tb1_common_preparation_assignment(prep) else { return Ok(None) };
+            (id, purpose, Service::Certificate)
+        }
+        b"TB1REL03" => {
+            let Ok(rows) = decode_successor_rows(&tx.payload, 4, tx.payload.len(), true) else { return Ok(None) };
+            for id in state.tb1_open_stage_assignments()? {
+                for purpose in [RecoveryPurpose::Exec, RecoveryPurpose::Panel] {
+                    let round = common_round_ref(id, purpose);
+                    if rows.iter().any(|row| row.context.round_ref == round.as_byte_slice()) && state.tb1_event_service(id)? {
+                        return Ok(Some((id, purpose, Service::Release)));
+                    }
+                }
+            }
+            return Ok(None);
+        }
+        _ => return Ok(None),
+    };
+    Ok((purpose != RecoveryPurpose::Role && state.tb1_event_service(assignment)?).then_some((assignment, purpose, service)))
+}
+
+pub fn source_windows_permit(
+    params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
+    txs: &[crate::tx::Transaction], blue: u64, daa: u64,
+    mut fits: impl FnMut(&crate::tx::Transaction, &crate::palw_native_carriage_v22::NativeCarrierEnvelopeV22,
+        crate::Hash64, super::rebootstrap::RecoveryPurpose, super::split_windows::Service) -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    use super::{rebootstrap::RecoveryPurpose, split_windows::Service, vss_public::successor_ready::common_round_ref};
+    use crate::Hash64;
+    let mut reservations = Vec::new();
+    for assignment in state.tb1_open_stage_assignments()? {
+        let reservation = state.tb1_stage_reservation(assignment)?.ok_or_else(|| std::io::Error::other("missing indexed TB1 reservation"))?;
+        if reservation.event_linked() || reservation.split_windows()?.is_some() {
+            reservations.push((assignment, reservation.event_linked()));
+        }
+    }
+    if reservations.is_empty() { return Ok(true); }
+    let mut in_budget = |tx: &crate::tx::Transaction, assignment, purpose, service| -> std::io::Result<bool> {
+        if matches!(purpose, RecoveryPurpose::Role) || !reservations.iter().any(|&(id,event)| id == assignment && event) {
+            return Ok(true);
+        }
+        // The opt-in service consumes the candidate's single shared PALW position. Older contracts
+        // keep their normal packet rules. Ordinary transactions keep their separately measured share.
+        if txs.iter().filter(|t| t.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).take(2).count() != 1 { return Ok(false); }
+        let row = state.tb1_stage_reservation(assignment)?.ok_or_else(|| std::io::Error::other("missing event service reservation"))?;
+        let Some(envelope) = row.event_carrier_envelope(purpose, service) else { return Ok(false) };
+        fits(tx, &envelope, assignment, purpose, service)
+    };
+    for tx in txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
+        let Some((tag, data)) = tx.payload.split_first_chunk::<8>() else { continue };
+        match tag {
+            b"TB1REL03" => {
+                // Non-canonical packets cannot open a paid release. The existing parser owns their handling.
+                let Ok(rows) = decode_successor_rows(&tx.payload, 4, tx.payload.len(), true) else { continue };
+                for &(assignment, event) in &reservations {
+                    for purpose in RecoveryPurpose::ORDERED {
+                        let round = common_round_ref(assignment, purpose);
+                        if !rows.iter().any(|row| row.context.round_ref == round.as_byte_slice()) { continue; }
+                        if !state.tb1_service_permits_at(assignment, purpose, Service::Release, blue, daa)? { return Ok(false); }
+                        if event && !matches!(purpose, RecoveryPurpose::Role) {
+                            if !in_budget(tx, assignment, purpose, Service::Release)? { return Ok(false); }
+                            let Some([_, close, _]) = state.tb1_short_freeze(round)? else { return Ok(false); };
+                            let Ok(packets) = common_batch_packets(&tx.payload) else { return Ok(false); };
+                            if successor_payload(txs, true) != Some(tx.payload.as_slice()) { return Ok(false); }
+                            match assemble_successor_batch_at_point(params, state, purpose, close, &packets, Service::Release, blue, daa) {
+                                Ok(payload) if payload == tx.payload => (),
+                                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Err(err),
+                                _ => return Ok(false),
+                            }
+                        }
+                    }
+                }
+            }
+            b"TB1SFR01" if tx.payload.len() == super::short_freeze::CERTIFICATE_BYTES => {
+                let assignment = Hash64::from_bytes(data[128..192].try_into().expect("fixed freeze envelope"));
+                if let Some(&purpose) = RecoveryPurpose::ORDERED.get(usize::from(data[192]))
+                    && (!state.tb1_service_permits_at(assignment, purpose, Service::ShortFreeze, blue, daa)?
+                        || !in_budget(tx, assignment, purpose, Service::ShortFreeze)?) { return Ok(false); }
+            }
+            b"TB1CRT01" | b"TB1PCF01" if data.len() == 128 => {
+                let close = Hash64::from_bytes(data[..64].try_into().expect("fixed certificate reference"));
+                let (exec, purpose) = if tag == super::publication::EXEC_CERTIFICATE_TAG {
+                    (close, RecoveryPurpose::Exec)
+                } else {
+                    let Some(panel) = state.tb1_panel_close(close) else { continue };
+                    (panel.exec_close(), RecoveryPurpose::Panel)
+                };
+                let Some(prepared) = state.tb1_exec_close_receipt(exec).and_then(|receipt| receipt.preparation_for(exec)) else { continue };
+                if let Some(assignment) = state.tb1_common_preparation_assignment(prepared)
+                    && (!state.tb1_service_permits_at(assignment, purpose, Service::Certificate, blue, daa)?
+                        || !in_budget(tx, assignment, purpose, Service::Certificate)?) { return Ok(false); }
+            }
+            b"TB1CRA01" | b"TB1HCR01" => {
+                let Some(source) = super::common_role::RoleSource::selected(state)? else { continue };
+                let service = if tag == b"TB1HCR01" { Service::Handover } else { Service::Certificate };
+                if !state.tb1_split_permits(source.plan_id(), RecoveryPurpose::Role, service, daa)? { return Ok(false); }
+            }
+            _ => (),
+        }
+    }
+    Ok(true)
 }
 
 pub fn successor_batch_template_marker(transactions: &[crate::tx::Transaction], max_bytes: usize, common_active: bool) -> Option<[u8; 64]> {

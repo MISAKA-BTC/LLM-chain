@@ -1,0 +1,141 @@
+{
+  "facts": {
+    "actualLazyHelperFile": "/tmp/independent-consolidation-pacing-emyni5j7/evidence/normal_owner_replacement_v2.py",
+    "actualLazyHelperSha256": "e7c4a4582d2a67f8df29091cca19fabd97f20c7a9a21a54a6f6e6952def0a0c5",
+    "actualPrepareSourceSha256": "6dd6fc6c97888091ad805f49680686be14d3871ab98f70855080b2beb723e291",
+    "children": 16,
+    "feeSompi": 250000,
+    "minimumChildren": 3,
+    "newNativeOperations": 0
+  },
+  "failed": 0,
+  "forbiddenCalls": [],
+  "inputs": {
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/SAVED_PUBLIC_ADDITIONAL_SOURCES.json": "626c672f3f12ceb829cf64e2701a47d613091552bbc358bdb4ccc9cccc038c01",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/SAVED_PUBLIC_SOURCES.json": "c1d546a52d159f7d30da6ac02012b18964a1a8c46e64398aea4c23c70c51c049",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/normal_owner_replacement_v2.py": "e7c4a4582d2a67f8df29091cca19fabd97f20c7a9a21a54a6f6e6952def0a0c5",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/review_registration_funding_repair_v2.py": "f1d7b97db376951e586e0566d6bf85ce19952d4c5111651cb13ce76ebcf23a2e",
+    "/workspace/scratch/794f9d3a1ce3/registration_pacing_v2/actual-current-runtime-e465.json": "e465cc7f125721368f251da5cdefd1262b0ea4695bcda3250023a0de199e31eb",
+    "/workspace/scratch/794f9d3a1ce3/registration_pacing_v2/prepare_replacement_pacing_plan.original.py.txt": "7fbfed357921907798960a1400142f9e824b99d8cf0c3b3feff90af176743e80",
+    "/workspace/scratch/794f9d3a1ce3/registration_pacing_v2/prepare_replacement_pacing_plan_v2.py": "6dd6fc6c97888091ad805f49680686be14d3871ab98f70855080b2beb723e291",
+    "/workspace/scratch/794f9d3a1ce3/registration_pacing_v2/test_independent_consolidation_pacing_v2.py": "24d7cd0a3576b294ff9aba826a8e973fd592bc8a4c2248ff308135cd810b4ef4"
+  },
+  "inputsUnchanged": true,
+  "nativeExecutions": 0,
+  "passed": 18,
+  "results": [
+    {
+      "error": null,
+      "expectedRuntimeRejection": null,
+      "name": "exact lazy helper -> full repair proof -> four histories -> worker plan",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRuntimeRejection": null,
+      "name": "ordinary3-child branch remains finite",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('exact consolidation producer/source/owner lineage required')",
+      "expectedRuntimeRejection": "exact consolidation producer/source/owner lineage required",
+      "name": "changed submitted parent",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('exact consolidation producer/source/owner lineage required')",
+      "expectedRuntimeRejection": "exact consolidation producer/source/owner lineage required",
+      "name": "unknown receipt producer",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('exact consolidation producer/source/owner lineage required')",
+      "expectedRuntimeRejection": "exact consolidation producer/source/owner lineage required",
+      "name": "wrong original acceptance",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('exact consolidation producer/source/owner lineage required')",
+      "expectedRuntimeRejection": "exact consolidation producer/source/owner lineage required",
+      "name": "wrong owner",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('exact consolidation producer/source/owner lineage required')",
+      "expectedRuntimeRejection": "exact consolidation producer/source/owner lineage required",
+      "name": "boolean owner",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('consolidation submitted output contract differs')",
+      "expectedRuntimeRejection": "consolidation submitted output contract differs",
+      "name": "changed output amount",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('unknown replacement carrier')",
+      "expectedRuntimeRejection": "unknown replacement carrier",
+      "name": "unknown submitted schema",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('retained repair pending ID/inputs/outputs differ from exact native quote')",
+      "expectedRuntimeRejection": "retained repair pending ID/inputs/outputs differ",
+      "name": "changed retained signed pending body fails real wire commitment",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('source changed after submission; inspect acceptance instead of reconstructing a plan')",
+      "expectedRuntimeRejection": "source changed after submission",
+      "name": "actual selected source moved",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('saved exact ordinary carrier absent or changed')",
+      "expectedRuntimeRejection": "saved exact ordinary carrier absent or changed",
+      "name": "current four-peer body changed after retained commitment",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('saved exact ordinary carrier absent or changed')",
+      "expectedRuntimeRejection": "saved exact ordinary carrier absent or changed",
+      "name": "signed primary missing from current pool",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('repair source transfer lacks its original unique selected acceptance')",
+      "expectedRuntimeRejection": "repair source transfer lacks its original unique selected acceptance",
+      "name": "one peer original selected history removed",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('pinned public artifact changed: /tmp/independent-consolidation-pacing-emyni5j7/evidence/normal_owner_replacement_v2.py')",
+      "expectedRuntimeRejection": "pinned public artifact changed",
+      "name": "changed actual helper fails pin before lazy execution",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRuntimeRejection": null,
+      "name": "canonical topup still uses original ordinary-transfer branch",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRuntimeRejection": null,
+      "name": "all four legacy branches and original bounds are AST-identical",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRuntimeRejection": null,
+      "name": "prepare never invokes a wallet process or signature",
+      "pass": true
+    }
+  ],
+  "schema": "independent-consolidation-pacing-function-graph-v1",
+  "scope": "Exact real lazy import/repair lineage/wire/history/prepare. Earlier topup/consolidation process and current native state are explicit RegistrationGraph transports; no real native admission claim.",
+  "signaturesCreated": 0,
+  "submissions": 0,
+  "tests": 18
+}

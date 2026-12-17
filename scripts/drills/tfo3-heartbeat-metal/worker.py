@@ -12,6 +12,10 @@ import time
 DOMAIN = b'kaspa-pq-l1-blake2b-sha3-v1'
 FINAL = b'kaspa-pq-pow-v1'
 NETWORK = b'\x0a\x00testnet-12'
+# The native CPU searches [0, 2**25) for each template. Use the high half
+# of the same unsigned 64-bit nonce space for the live Metal helper.
+METAL_NONCE_START = 1 << 63
+MAX_HASH_LIMIT = 1 << 62
 
 
 def inputs(work):
@@ -48,6 +52,9 @@ def run(args):
 
 
 def drive(gpu, args):
+    # Devnet wrappers also call drive directly, outside the argument parser.
+    if not 0 < args.hash_limit <= MAX_HASH_LIMIT:
+        raise ValueError('invalid heartbeat hash limit')
     began = time.monotonic()
     job = None
     done = winners = 0
@@ -69,7 +76,7 @@ def drive(gpu, args):
                 raise ValueError("unsupported private heartbeat difficulty")
             batch = min(args.batch, 4 * (1 << work_log2)) if work_log2 == 12 else args.batch
             raw, first, final = inputs(work)
-            job, solved, start = key, False, 0
+            job, solved, start = key, False, METAL_NONCE_START if args.dir else 0
         if args.dir and solved:
             time.sleep(.01)
             continue
@@ -106,7 +113,7 @@ if __name__ == '__main__':
     ap.add_argument('--hash-limit', type=int, default=1 << 28)
     ap.add_argument('--batch', type=int, default=1 << 18)
     options = ap.parse_args()
-    if (not 1 <= options.batch <= 1 << 22 or options.seconds <= 0 or not 0 < options.hash_limit <= 1 << 62
+    if (not 1 <= options.batch <= 1 << 22 or options.seconds <= 0 or not 0 < options.hash_limit <= MAX_HASH_LIMIT
             or (options.dir and (not options.dir.is_absolute() or not options.dir.is_dir()))):
         ap.error('use positive work limits and an existing absolute private directory')
     print(json.dumps(run(options)))

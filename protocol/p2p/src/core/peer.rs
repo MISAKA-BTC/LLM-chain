@@ -22,6 +22,9 @@ pub struct PeerProperties {
     /// The local DAA score this node stood at when it judged that fork id (the handshake's). A connection judged below a
     /// gate fence this node has since crossed is judged again (`fork_id_crossing_rejudge_v1`).
     pub fork_id_judged_at_daa: u64,
+    /// A full Params ID mismatch accepted before the terminal T12 PQ boundary.
+    /// Local handshake metadata only, never a peer-supplied activation height.
+    pub t12_pq_params_mismatch_at: Option<u64>,
 }
 
 #[derive(Debug)]

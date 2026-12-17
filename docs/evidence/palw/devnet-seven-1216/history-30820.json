@@ -1,0 +1,692 @@
+{
+  "scope": "Testnet-12 selected execution history, header roles only",
+  "source": "devnet7/hist02.json",
+  "sourceSha256": "77f8c3cd28cedaa1de12e174af74f8546c1faefb95ad5a2f915b2642accfeaef",
+  "observedUtc": [
+    "2026-12-16T07:26:22.693688+00:00",
+    "2026-12-16T07:26:52.210632+00:00"
+  ],
+  "observerCount": 4,
+  "checkpoint": {
+    "block": "95145e98672313a79bc12e4559848df84e26a9460e8f28e0941c7d909cf8cfe091244311ce1cd50df631a936228c17fa0b6e41eebce8fc008a0205c16b5a307b",
+    "parent": "1355ca3cb1d9420833f80e22d229ce13a34f19c9b8bb07c6ce8fb40bf34e42f6940c635e89ee8a0c522645540648cd2d3d43d66a7aff8e48a71ebcb94f4cf508",
+    "daa": 30820,
+    "blue": 126228,
+    "palwCommitment": "b39833265320bf0145b56ef999c57fb1c03025fd3c41712e40385af0f8ff339a9b4c3ab8a83e873e3109796a7502fe64615bdc6f28d42e599301062348014887",
+    "utxoCommitment": "fa2443996bc6bb3366394e5eb3d173d0ebc144878a249b1eba30246f1153eefe22bcee925b55c489c0bcc59e63243bf2f8c84b4d4fef8e4ffbc6e25e08d9cefd",
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "parentStateRoot": "b39833265320bf0145b56ef999c57fb1c03025fd3c41712e40385af0f8ff339a9b4c3ab8a83e873e3109796a7502fe64615bdc6f28d42e599301062348014887"
+  },
+  "classes": {
+    "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+      "miningAuthorized": false,
+      "effectiveAdmissionYes": null,
+      "selectedEpochAllocation": null,
+      "marketExists": false,
+      "stopped": false
+    },
+    "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+      "miningAuthorized": false,
+      "effectiveAdmissionYes": null,
+      "selectedEpochAllocation": null,
+      "marketExists": false,
+      "stopped": false
+    },
+    "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+      "miningAuthorized": false,
+      "effectiveAdmissionYes": null,
+      "selectedEpochAllocation": null,
+      "marketExists": false,
+      "stopped": false
+    },
+    "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+      "miningAuthorized": false,
+      "effectiveAdmissionYes": null,
+      "selectedEpochAllocation": null,
+      "marketExists": false,
+      "stopped": false
+    },
+    "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+      "miningAuthorized": false,
+      "effectiveAdmissionYes": null,
+      "selectedEpochAllocation": null,
+      "marketExists": false,
+      "stopped": false
+    },
+    "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+      "miningAuthorized": false,
+      "effectiveAdmissionYes": null,
+      "selectedEpochAllocation": null,
+      "marketExists": false,
+      "stopped": false
+    },
+    "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+      "miningAuthorized": false,
+      "effectiveAdmissionYes": null,
+      "selectedEpochAllocation": null,
+      "marketExists": false,
+      "stopped": false
+    }
+  },
+  "baseline": {
+    "block": "6418c1d215a972c24d54599c2ef0c396435629250200a6c0e2ac77927237c83952b9ab7b13d3a7db402f6d934cb052f6f78f596210cb18e55006f411894472ec",
+    "timestampMs": 1797399636016,
+    "daa": 30783,
+    "algo": 8,
+    "blockKind": "LEGACY_HEARTBEAT",
+    "role": "heartbeat"
+  },
+  "stats": {
+    "blocks": 74,
+    "roleCounts": {
+      "heartbeat": 74
+    },
+    "roleShares": {
+      "heartbeat": 1.0
+    },
+    "headerBps": 0.011886194506329398,
+    "maximumHeaderGapMs": 197473,
+    "maximumHeartbeatHeaderGapMs": 197473,
+    "recoverySequences": [],
+    "openRecoveryStart": "7ddffc1682f8e78b2fb5f4b1f18f3984435715659ebc49b7b656381001b00d09fed0adcc91225dc98cf6d1e2474874719b9d6d317e89f2b8afdc57fc7d441666",
+    "unknownRoleBlocks": [],
+    "recoveryScope": "HEADER_KINDS_ONLY",
+    "headerClockNondecreasing": true
+  },
+  "blocks": [
+    {
+      "block": "7ddffc1682f8e78b2fb5f4b1f18f3984435715659ebc49b7b656381001b00d09fed0adcc91225dc98cf6d1e2474874719b9d6d317e89f2b8afdc57fc7d441666",
+      "timestampMs": 1797399776026,
+      "daa": 30783,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "4f606a0a59d1d33383485d31685a6485db918ee08efa1c266742a14e486db917f61e6e38aff4e2e1d25adb8dd24fee718c4244fc5dc4e3b1688a263bc1c22415",
+      "timestampMs": 1797399860869,
+      "daa": 30784,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "f0977c6ea3aa7470d43cd5fab7fc23be02f38301e4cf7b264c04327d7063a345a4a58b4dc68c231dd04fde778fc43fd6884b6c87defbb8250284a08ef3261679",
+      "timestampMs": 1797400000875,
+      "daa": 30784,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "6cc648174d5f3608eefca830295b8aca034a75206edaa8c755109929caede117f2e5e1f9ec70cd5c51a0ae528e291e1db7354734551986bf784de639d0358790",
+      "timestampMs": 1797400020135,
+      "daa": 30785,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "5a4ea5188017cce67a8fc8b98b47237a321a9dc2ad97371cf61786a1808616b0ae28cc6625cfd6a6d51623c5ec5bf15b500b0fe97200eb2779183eeacdf0fc6d",
+      "timestampMs": 1797400160141,
+      "daa": 30785,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "9f879af63471156527de7d709d317d0ae42b61ddd49f3e2300d9a17cfc41254c4f9f01e8c7772aa210ae86d8bc352fd1b47473328e57244c310383bab808528a",
+      "timestampMs": 1797400196387,
+      "daa": 30786,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "8fa56cb3ac4e453b9935ca61cac4be2d62386b072899770dd84a2e3c549ad36ba0fd72d9a29a819f827eed5e015df94abab325285fd0a365d640a1f5ece7f029",
+      "timestampMs": 1797400336395,
+      "daa": 30786,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "6790d4779a2b28f01c0aad011b0bdaaef29ec6dd5294c9a5a42de4515b87b6fd03f60573d9d40ea4ef8c59b8d4d0952e18955658644984790b59d7e9b6a1114e",
+      "timestampMs": 1797400369370,
+      "daa": 30787,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "45e85a1f213fe59d59b0e311e7a616d43136b2317c44f760506013754b3d5d5bce529063422a79bc9b55e279db668b6747357446a212353df28dce564b848973",
+      "timestampMs": 1797400509393,
+      "daa": 30787,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "ff747581fdbb5d0774cd7afefb4324957c9e867a3294b835bfb5be66498209d676c2eb3f9b28ef8f733c800b0a06b5b128c105a977ca97a3fe5309fa26007b81",
+      "timestampMs": 1797400565271,
+      "daa": 30788,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "20a3d16cdacce6e0037fe19034323308abb932f5ba79322853826e29e5f1f2c5d4157585eae19c2adb9872c8a804ab4c8b942de04b90c688fd38587920aa1263",
+      "timestampMs": 1797400705276,
+      "daa": 30788,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "0c6d301c397a8ac8aeafd68bfbff358373bbb69fe862d5dfd38bf31e1de42c183819e9dcec394dc128d93b065454bf90c038cafe4f742bad69d937c40de49c67",
+      "timestampMs": 1797400756097,
+      "daa": 30789,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "f01d72f8f4004e46a234aa8c2f52c4197e3d32cd697f1454b0ba4eec19d0b3dddc1b7ca1d857c71a453d3708ec8bcae8379af93904b9e5d18e4e34eba86524a7",
+      "timestampMs": 1797400896106,
+      "daa": 30789,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "65c0ad495dba56d7a5254ef5ba51aeb126d8564d5aa1b5e8c5f719a26ec3249d7a95fa6555cde6f9cf82df5e5a7e228924c05bc6214aaeaf37be57621aadf90b",
+      "timestampMs": 1797400951224,
+      "daa": 30790,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "4249115e603a8ee7cbafd893074e9df80c2d6364454fa98a6e9ee4f3cf635091cdd7590bde836d6eab9cbd86565af47649c54d365f541281ed770dd6613d3d19",
+      "timestampMs": 1797401091230,
+      "daa": 30790,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "75698de45f1092d074dfee8e88d6d7b51869f4ad41c657be0fff21ab8568d9a48f91391c81052dd98e4bbee6d959c6b8eec2f6fb8adc95b9e53abd812c9311d8",
+      "timestampMs": 1797401092658,
+      "daa": 30791,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "19ca9898b8c052a8e145eb2ac7e9d50a9eb926227c1f390506f8db6a2599ae7392cd4aa5ac1522790e96b94a6c9cd886ba7db959563ebeacfa8f532b386fc153",
+      "timestampMs": 1797401232663,
+      "daa": 30791,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "a29abe1caab011e87d000db1b51157b4d76c11fb44f01a9ff0fa3d654760304b497ef4179e6e3583b56c00770fe3685290128742031e517853213bae81167b18",
+      "timestampMs": 1797401266632,
+      "daa": 30792,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "1ab7f6e44b2be9574ee4f34ab5ba335f8d6f4d540e9da9d05d7e37a85b1a71cfd70524cd2d3cc19b430345f7d7982f04cf76619cec0fbe5297b46ae30e3c8d1f",
+      "timestampMs": 1797401406639,
+      "daa": 30792,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "7427c30effca64b67b35ef270cf53a8972b7cedc85fb3ae49eec475ad5c048bdbedf23ee6f424a97cdd5f95fa0447e060006f7e3541ebbb28460958237b468f4",
+      "timestampMs": 1797401425973,
+      "daa": 30793,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "9c0ab6e19e26758bfcb8762dd6b94fad7450e1f1c46e67eb21ed2c959de6aeff1255de0f65d07fb4f728ba23546ae894babae7ba14a5b62e4ee9916fb36cc94a",
+      "timestampMs": 1797401603347,
+      "daa": 30793,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "6223ff670ebce6dc5258bd7fd9f6d5c89c7e67f9e0bbaabe51e7251c9f2dd832602b9eea6038979382344d06c7d32d132c15d6b7961883d662a42344d3973f08",
+      "timestampMs": 1797401607620,
+      "daa": 30794,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "02e9c3e4ab6d60b8034087643b94a9d236b4c57a81bd6e0038f39a81c2701c352b6a39aa8627edac138a2889b3e63d5c69f822b777354725937009f3703bf76d",
+      "timestampMs": 1797401747630,
+      "daa": 30794,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "a62d88f27a7126a9d4f04ed04a8f8e4590559b4e63fae0f8f02260d20f64243d9c44522e960b39932f2bfdd7fbba64ed46ca84f9097b1e5623c6afba3ef34352",
+      "timestampMs": 1797401773128,
+      "daa": 30795,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "8267c28c979f4cecd1ec485b97d28e06b23bbf71c9a22a40635ba92435f99e50fece246e168f891a35f47463fd20109df1646b85fe476c52f237cb7c38d788ef",
+      "timestampMs": 1797401938178,
+      "daa": 30795,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "c3f1f0d02a0b660dae2e137fd682b0814a411f35020db1804f83a29a527995b9fc5f68a52bf16b4624cc392100078cc404a084ba60748d0eca17f455f361fae1",
+      "timestampMs": 1797401963316,
+      "daa": 30796,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "58673ceab66a419e827df785e65592714ea676e4672a4e8d75bb0149d59196fc8f705720c2da96b2042e7195123091bb6495d9e9ca432d7d3bc16682adf27e95",
+      "timestampMs": 1797402103325,
+      "daa": 30796,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "49c2af73e96f47bdd5007da513c2518cc7033ba5cdfde619e55c67d2bff206ce0235d25cef4c39153479647d5fab880552a63c63be901e9e2e5b26d024b36740",
+      "timestampMs": 1797402135674,
+      "daa": 30797,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "40490c95678f738e74d8db093bb543c7d65a37f6eb0a1b43d01d29e82cf59f3840a07d424215f48518738bfa9a633fbd82958621a0eff042538da9788dc8364e",
+      "timestampMs": 1797402275680,
+      "daa": 30797,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "751955479a80fde326f5eab8e880dcd76a3267902a19e3acd35dcdcbfd9218a6141e1a2a5c0c89c93e9353cfac0ed46fa6da708f3c139bcb844c86f1cf5e367f",
+      "timestampMs": 1797402281168,
+      "daa": 30798,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "fa14cf98c3f8f7aa8a04ae2bf6d1e85d39edd2b42f02274a367288c78752dfb883ad7360870fec89c2e928999c3f99997dc4e7b366de20b376ae28689404751e",
+      "timestampMs": 1797402421185,
+      "daa": 30798,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "3a17b54323e542f03c72392318ffb011ecac49bb0601511d43eb6ea7baf1eefb6e7507c92debaae2b2031bb15a405cd09906764110c9407d7ce0cd5843aa3952",
+      "timestampMs": 1797402428290,
+      "daa": 30799,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "d86f2d87965002d594ae33720d988fde912bba6a4917c5730394428b32bb862e6217c538088698b532c31aa5eee58d5b90f042e43c5c5696bda355dd0a854c2d",
+      "timestampMs": 1797402568298,
+      "daa": 30799,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "469fef1e2c95c5af84d649b7dbd7dc0f860a7739ff60c958e54df8c64ac1e0ae7f7e622f7c374b21e3dcc3578b96c5aa05ad8ff8eb32b617e2b9b2e46cae6213",
+      "timestampMs": 1797402595562,
+      "daa": 30800,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "479f5b3ed7237016008cace0d2f8fb864411322becc45f03fffd73ebdb615e396ba217e1114feff7f07c9426e08d6aecf36e671c5b19f45e09759da7b4d69048",
+      "timestampMs": 1797402735572,
+      "daa": 30800,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "97644f4fc27ca8ce9cb30f57a6e563d274e2a62a2a7c919bfa0723dab3bbf2341dcc89e7a0065f6127a588fbe25ad5769162cad67be4545bb34edebb9c69f8c3",
+      "timestampMs": 1797402737371,
+      "daa": 30801,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "77769ce24f58257e97f97f40abf6e869fe4d391363e64b75e2304004a3a1e1c4f957b0a7eeed736045cbbfbb945461f76dac136f4791dd6fc48330dcf4525666",
+      "timestampMs": 1797402877378,
+      "daa": 30801,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "a040d75e88066fc8bcb5b88eba71fb6d27abfcb29bc252df567dfbc9be6d977715b127d2737bfbc576db6da77e5570951ad2fc13953888732b95c62e8ea39de8",
+      "timestampMs": 1797402898916,
+      "daa": 30802,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "96c25641c3fc7dbe604a98bed5ec02f6b34925a08933db17f4635be597e858c898d414f05c4b8b6ef8cd80b2a3fe464c35ac5b12020a4d42ddd186dd90531bbd",
+      "timestampMs": 1797403038927,
+      "daa": 30802,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "0bbf796b68fd79a19e2921cfcf59d6f076e50edbb53b37073f213df09a99ee906a4d72434299becafabc544a4d4e79a1b5ee81c63e5134302f2af4fa5a5a07dc",
+      "timestampMs": 1797403109467,
+      "daa": 30803,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "36a936b202b164129ec86be020db2da2c8bb366667506a2bf34bc0fece913e38423b10c26aba3fc1de86c052706f99958292ff47b3d779049b055ac20504e86d",
+      "timestampMs": 1797403249480,
+      "daa": 30803,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "6b9b9717dddb8e484e9500bbbebe551fedcbffa74a6dd9d09ae75e86d0a74a4d27f5ea528d60224005302b60cbaa655d8639644d4839ed787312227d390294b7",
+      "timestampMs": 1797403251255,
+      "daa": 30804,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "565addc0487756522259a1fb2bd0990744e35b5d91725f2aecaba1257f9c3c93ccdf80da038d0a5322b915ffd8ba2f32258958a31be291c5a8f8733f391d133c",
+      "timestampMs": 1797403391260,
+      "daa": 30804,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "d53f348e819034f0e7a17023023b671b6c799f1a2152e16744ba0ed3afe6293c358ae87c8d156fe87613b035467981db86d440b9bdf1d06a45156e8b2b35143b",
+      "timestampMs": 1797403398256,
+      "daa": 30805,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "4ddf73276e926c6228fb8d2837ce2186bdd9b30218d561fa3fd19ef228da9b5da11230903b22533cdffed3ec038f10a3280eec1fefb57afbd4ff58dfaecad7b1",
+      "timestampMs": 1797403538294,
+      "daa": 30805,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "67004904c778c97813253e87132c8259ec0aa1e619298c5bb412cce37c31ac28b1d4e872871e8a19c980084fc9676c37b12a91b87b8b18ebf18061ea8217d97a",
+      "timestampMs": 1797403538800,
+      "daa": 30806,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "c00a7003eb97c5c7338acd58674e2109955109fe78e1d1a52150c35b8a8ee2a04d6d9b4a2b4e3ddf4076c905ad2d015cd016878d2084c850bcd5b6543c19ff80",
+      "timestampMs": 1797403678813,
+      "daa": 30806,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "aedddc85517a0869039513bec3593d82774cd8e7c5f5676e178594fb97efd776aa524c4d1010f7da7ab8665c37051931ab3d682188ea633529b338ff67af22d6",
+      "timestampMs": 1797403689878,
+      "daa": 30807,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "76998a6e1486cc63358ca4fb3461a4bd971b12d8b959a94ad730800f0dac817a937ec9537310f7127a24a6a53855fe3ddd203fcd6b46ee30fd978dadb4a25afa",
+      "timestampMs": 1797403829890,
+      "daa": 30807,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "eedf914da14e80160da9e6011550bd16db70d5aa56414b041becf725a644dc05aa6760d4c64e59e63f623b79fac06dd591c06fb152f430cf0ee97ad86798116b",
+      "timestampMs": 1797403869949,
+      "daa": 30808,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "aea3538ba406a937485d6dd1a6d6c81cd2d749dc388dd7091d0cebcca88223da13094afd126e940e1ec0e2f67b91b2ecc304ce033c9b2b8ecedb7b4e909fe6b5",
+      "timestampMs": 1797404009961,
+      "daa": 30808,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "4fa94de2fe8826e3c2a6c3f747f4535a3cf6fe3c267fea55b58f6410f6aeb178041610e6683d7a9bd9bd9587bb09ae38e94ddc140626f208d5007d673f3f5708",
+      "timestampMs": 1797404034729,
+      "daa": 30809,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "4e1189183eead00d3217d389c1aa1328860bea4ccc079764ec4aa97b79568f1556870df56fe155c5252c65bbdb68f9c588fe53b1d6d2bbded4d1363504549d00",
+      "timestampMs": 1797404174736,
+      "daa": 30809,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "ae20c4d16649b5dacb328729b392528bc435f049e197f0fa7ea4b63f8a4f9f80e722e6336b5b6db2855463efe2f32b569a33756e0d1ffaf55ee0fa7264e5e4a9",
+      "timestampMs": 1797404175499,
+      "daa": 30810,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "e7f475b825bef464100230ae5b949999a12febe8b1dc48929c2641a1c0870943d9f0e7a811f0d9144c233ac3e555b83fd6aa2c9f79ccca4b2254f0ec4e3b11ce",
+      "timestampMs": 1797404315514,
+      "daa": 30810,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "417f0b7771a3efcbbce9426123c42c2adf476a01f720df7b5ec4b159979fa6ae98e786fbce06e107519c285e0510aacdcb07fa6f695adc9c2a00e604a8378307",
+      "timestampMs": 1797404323417,
+      "daa": 30811,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "f89298ba32a324af86d3770f76aa674e498dc1d9fbf08be87ab85747b1a2d66b6c49e5203a0c41f2f4600c18a591813ab2bc15e0df9e41dbefe4f9e06a23172d",
+      "timestampMs": 1797404463439,
+      "daa": 30811,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "5a8142302e7be067e52ca4ec55ec7c9b400128ff7813358052f264d2b2b18608123b5e02aeeac3708a5d0be0875d9276bb02b1c7546b40267832c9c84ae6020a",
+      "timestampMs": 1797404484726,
+      "daa": 30812,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "304aa803e7682d687a5c5f78e8860b2bee97647a274f62f2de319d4820c58996fb9e44556b1aab12bf1404d7662083326f241519d254c33126938d57b5d2a106",
+      "timestampMs": 1797404624733,
+      "daa": 30812,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "9048582cd8540bf0725989a0ff2abc223997871116c05e23f9b988d4750c2bdb2525310f2b97e478846922811a2ba07a2516c0cd4027a87ccecd9102df433f8c",
+      "timestampMs": 1797404636948,
+      "daa": 30813,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "ce78ce6762bfe1141c611964e366b79fcbdebffb82058bd5db02b17fe300d614d0c1bde4c0cd76c0c98c21ec1775c17e76d3c38e372114258b31128535ba3e1b",
+      "timestampMs": 1797404776975,
+      "daa": 30813,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "c03ac6c7d565b365be36bbb3a17c545a76556a437d4cd37efac686ed97ac4384bdde1b66689b00f577fb9a5266e4ad97c9b03df51da2dc585255fc81adf095b3",
+      "timestampMs": 1797404777317,
+      "daa": 30814,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "30180106af56af3df8ed3b05edd8663def1e6e67e89633395152ad27860225813b1f5a20b3a8eb5ff38bb9a5ecdfce0b4972bce9b27a503e90e75997e6774844",
+      "timestampMs": 1797404917322,
+      "daa": 30814,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "0a1cd49ca0aafa922d264ddb961a970a6c891bdc902049f4da86e796b03db4989cc596e54f5b538ea4283ad5ea925a19fa733530ad0c9d6b16f3992a36f77300",
+      "timestampMs": 1797404931774,
+      "daa": 30815,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "bc27c6122209e899d0aff295100c2514d85e33c3389cad6b5cb152906769b9309a5c2fa1ec661cc9850a12d591974e4fab8d77c62564a185e03ed60e72550297",
+      "timestampMs": 1797405129247,
+      "daa": 30815,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "457b134eb1c7712ab1437d3cf9a8016c807bad2e2abc69376631845ede3eb5444307909eff848c34980e34f53d97ab78c38cdd918450a6b889570376fff916bc",
+      "timestampMs": 1797405245840,
+      "daa": 30816,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "33b7b13b96fba14be46e2eb982442c7605ec529a69051937722778fc66f843ccd1f48ae4e9b9732cf91adb5c35a803d5eacfd0f40d82e68de0f7ad6edeabc4ea",
+      "timestampMs": 1797405385849,
+      "daa": 30816,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "aed53ddb007cd6bf0c1918e8bf2ab4919ba94a076c84fb2b1d72d075c9bc2ee7554b13e5e393274fc82eed7966490cc0dbef41c26dfd8dd394849acd0720e3e8",
+      "timestampMs": 1797405400439,
+      "daa": 30817,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "638ba0910d3b9cb2334f721e4d704aab6967107e2d9cdcaece69cb38d4b3c95176291495533701293859ae1139fa106e32936621bf2ce09d8ef34f90e12d3d92",
+      "timestampMs": 1797405540447,
+      "daa": 30817,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "3630802b9f3ac7dfca48241504f74cf3a68c42186fac8b087ae6af15430f38bef251a0f490a60911cfeae8e98da8b47ff12161e49533b58f7c83549d068c75ea",
+      "timestampMs": 1797405554065,
+      "daa": 30818,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "b2720d09e0de0ec631e23bfffa4837f07e12b81d344a150609a4b167a1d9d7dc03334ff4aade13ff3fdc74d0b31a9f1580483ada05286b1dcdab27faca022d2a",
+      "timestampMs": 1797405694069,
+      "daa": 30818,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "3e69db222ba7495a0adce75a6362254c2514c9d7846edf56b4a3269d87c52c10f90e1130cd4c038826d4cb6b6b161034a4de27eaf731dc6195931ba288973e56",
+      "timestampMs": 1797405711434,
+      "daa": 30819,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "1355ca3cb1d9420833f80e22d229ce13a34f19c9b8bb07c6ce8fb40bf34e42f6940c635e89ee8a0c522645540648cd2d3d43d66a7aff8e48a71ebcb94f4cf508",
+      "timestampMs": 1797405851443,
+      "daa": 30819,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    },
+    {
+      "block": "95145e98672313a79bc12e4559848df84e26a9460e8f28e0941c7d909cf8cfe091244311ce1cd50df631a936228c17fa0b6e41eebce8fc008a0205c16b5a307b",
+      "timestampMs": 1797405861726,
+      "daa": 30820,
+      "algo": 8,
+      "blockKind": "LEGACY_HEARTBEAT",
+      "role": "heartbeat"
+    }
+  ]
+}

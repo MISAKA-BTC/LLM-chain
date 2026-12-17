@@ -1,0 +1,70 @@
+{
+  "acceptancePassed": false,
+  "clock": "accelerated",
+  "confirmedAtJst": "2026-12-17T13:52:17.796770+09:00",
+  "diagnosticOnly": true,
+  "excludedSeasoningSeconds": 3002.290560625028,
+  "firstExhaustedDaa": 1866,
+  "fourPeerEvidenceSha256": "591610b9df9193736e82e35f9061e0670f23ef9054f93481a48fc578d7417ee3",
+  "jobs": [
+    {
+      "atJst": "2026-12-17T13:39:13.084953+09:00",
+      "claimTransactions": 0,
+      "inferenceStartSha256": "ca564038ebe22f5c072c43ec686ea03cbcfb8cc7ae81e4ff864caf4f882bfe4b",
+      "job": "1340bbbf48d7a3da35a434148fddb3ba029ad1819639d4e85d82b1f0c72a3afe1c8061e2b842ffc64576d0f4b68febb3102f38f872a7d896b8499de3bc47f888",
+      "meetsTarget": false,
+      "missSha256": "d775eecc5902ac67853b516844efa1e63527bed110c45581b26031927a63db21",
+      "outcome": "ticket_misses_target",
+      "slot": 0,
+      "target": "008000000000000000000000000000000000000000000000000000000000000000",
+      "ticket": "c1456fc79140a4ef5ffb6c24ecee5e3431b5173e73443931346df2cf8ed55a4a"
+    },
+    {
+      "approvalBlock": "8a06ef60429875dbc85df071388c965438c1c0f43f5ff0f36c0ee6b36f804740f20b7eab701cb8049b29bfbd76dc9c35862f30dfceeb80b1f442ffdc2ffcc07b",
+      "archiveDelivered": true,
+      "atJst": "2026-12-17T13:49:12.731271+09:00",
+      "claim": "ee5b989c955f5cb7b31eb1c3ca655e128080698af6e2b5167fef34b3b5f57309fa93b01682c0a49b51acb2fbeaeeed3cf915169604c7c21771513480992a4894",
+      "committedParentRoot": "2da9344f2640486e8c90ba4d6610dbb37acfd08b7c8e5c719bcd053eae98d43622df2c177a45fe4248612f9a6b14d81aa5a823e742b6661cd4e73543eeeea6cf",
+      "confirmedPeers": 4,
+      "finalDaa": 1863,
+      "finalMarker": "4e1dd9aed6ad0f7d8a0674229f3745ad38e5d6e8bca81308feaedf43fb7f23c05ba220bbf49529c40711e4bd7140c58763deffd1475ef54e54c6e803b4a6f3b1",
+      "finalRowSha256": "5f9ebbfe9ab8f2b967f6f526acc113f0e5d661b578d1ce251c7c7cd7aaf0db0f",
+      "inferenceStartSha256": "3d382422d4eff766ccec730878ae13b63aa18b3a126d10daa93a2da5259eefe6",
+      "job": "035d28e06aa4bd5bde931b11d15a896ae06a730d302a1cda495c0013daa75046105fb7af495877f757c471682d32d6b6036b4a62ab96ef72d1c787b961d7fa22",
+      "outcome": "original_included",
+      "selectedBlock": "6e2d6808da478af454e6050cb3b2e7988b775f2714900b02fe282287c006f7c5b37fb50c7ec2e281866c17716ee03c5907f0e23ac54926c21eedb11f3d7a15b8",
+      "selectedDaa": 1927,
+      "slot": 1
+    }
+  ],
+  "matchingSourceReadLogs": 0,
+  "monotonicIntervalNs": 599736282000,
+  "nextLoggedPreInferenceJst": "2026-12-17T13:50:48.868000+09:00",
+  "preflightSha256": "fa14f30dc889ee0b3990ba440adc1d9b08006bd4625c91454e8a493f9aba4694",
+  "previousBaseSubmissionJst": "2026-12-17T13:48:48.584000+09:00",
+  "publicActivity": false,
+  "session": 34,
+  "setupSeconds": 1212.4439493749724,
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "sourceRequests": [
+    {
+      "index": 0,
+      "parent": "c6f17e1174b62b294fdcb9828c1dd7e78df724746761359e709580010651ae08b05152e48d5f6cbb33c8ff838087bf76f4b2d2bec19c875cbbffb8f56bf626ea",
+      "requestSha256": "401b28cf2ec7faedfb896c429b4f875ec52b4f5099ce0d951db16278c815f9f7",
+      "secondsFromSubmission": 87.822
+    },
+    {
+      "index": 1,
+      "parent": "170fef8c09d7d664c345a3b0a130c9c5733273a6a21b8bce907dc32c3706258f5f7925a6018c23adb6550f9d7cb9408bc4e815b723fc32412a7111d494034b96",
+      "requestSha256": "0a358c0e86ef3d3dc600221668ef913bc7bc8554139ac3e1328cf63758f48e9f",
+      "secondsFromSubmission": 89.383
+    },
+    {
+      "index": 2,
+      "parent": "04516c560fadd96b56a2bb1778750d23185c3a57fee1f4f6f4a20a2f4b10e41814e56f8ec3c1eb6a2f43160fa7f682224982b010883fa81749ffccb870e17286",
+      "requestSha256": "789b0128ed84ed117e63542dea1d460aa4e2771c3377f7bb4b9a509d391c7f35",
+      "secondsFromSubmission": 89.934
+    }
+  ],
+  "startsSha256": "994ab3600108bd780182f9543be8e3e0f29bbda608aecd66e18b7a050d298b14"
+}

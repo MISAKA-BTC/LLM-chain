@@ -1,0 +1,36 @@
+{
+  "accountScan": false,
+  "activationAllowed": false,
+  "binarySha256": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+  "block": "48d3b99e4e9bdfb5593e3ae0243886d23d38d2c3969e16ec6b2817df76682eb324c1e8434a1af5e122390de196ad6a75e0b18252db23874bf8fd176c0bb7e6cf",
+  "candidateReplayRejected": true,
+  "checkpointMismatches": [
+    "kaspad-t12.service"
+  ],
+  "clientCommit": "846fca09e88e2e9de623207d595047a1b255fb17",
+  "deploymentAuthorized": false,
+  "diagnosticOnly": true,
+  "linuxTests": 18,
+  "macTests": 18,
+  "matchedUnits": 4,
+  "nodeTests": 3,
+  "observations": [
+    "2026-12-17T07:38:49.044565+00:00",
+    "2026-12-17T07:39:04.640536+00:00"
+  ],
+  "sdk": {
+    "js": "9bcf3a4f1460e3116273620cf1df2fe25163a84ba86acc057e0e3e7532ede896",
+    "revision": "846fca09e88e2e9de623207d595047a1b255fb17",
+    "wasm": "00d5140b810c2197e2e1a583f42bc2d4955cfd569af4536c61550f15a4bff8b7"
+  },
+  "selectedDaa": 31364,
+  "sha256": {
+    "read.py": "f752dcaabb6d1a1643108bdc720e2869c913c9d98b514f502f01d914341f862c",
+    "read2.json": "42aeed4078aaab107b1ab91b269069f69627f3832458b20c8a680cec7120f35d",
+    "t12-wallet-reconnect.cjs": "c32a77e49aaffb02226ac240a8b0c90fc9f8d9f95913d951c7253a1df395300a",
+    "testnet12_wallet_fleet.py": "54f14c57a85ca2572971660b585a8a08fc183208d00b4eb8e265da1c65f964e4",
+    "tests.tar": "f918f3a2d27ba0ac05188f7f5ae29116c299151c4f8747dee95d1c62eca38c7b"
+  },
+  "sourceCommit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+  "verifiedConnections": 16
+}

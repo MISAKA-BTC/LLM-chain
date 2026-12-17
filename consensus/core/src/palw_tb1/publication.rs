@@ -1,4 +1,7 @@
 //! TB1 release verification from branch-pinned native history.
+pub mod gc2;
+pub mod gc2_conflict;
+
 pub use crate::palw_tb1::release_batch_carrier::PublishedRelease;
 use crate::{
     Hash64,
@@ -373,7 +376,7 @@ impl PublicationView {
         }
     }
 
-    fn check(&self, native: &dyn ConsensusApi, close: Hash64, parent: Hash64) -> io::Result<()> {
+    pub fn check(&self, native: &dyn ConsensusApi, close: Hash64, parent: Hash64) -> io::Result<()> {
         match self {
             Self::Finalized(snapshot) => BranchPublicationGate::check_finalized_branch(native, close, parent, snapshot),
             Self::Short { point, certificate } => {
@@ -400,6 +403,7 @@ pub struct BranchPublicationGate {
     release_from_daa: u64,
     deadline_exclusive_daa: u64,
     short_certificate: Option<Hash64>,
+    event_reservation: Option<super::stage_capacity::Reservation>,
     stable_block: Hash64,
     closed_at: u64,
     stable_at: u64,
@@ -612,6 +616,13 @@ impl BranchPublicationGate {
                     return Err(invalid("mining freeze differs from the reserved common Ready qualification"));
                 }
             }
+            if state.tb1_event_service(source.plan_id())? {
+                if gate.short_certificate.is_none() {
+                    return Err(invalid("event release requires the selected short freeze certificate"));
+                }
+                gate.event_reservation = Some(state.tb1_stage_reservation(source.plan_id())?
+                    .ok_or_else(|| invalid("event release lacks its signed allocation"))?);
+            }
             gate.successor = Some(Box::new(SuccessorPublication { source, ready, purpose }));
         }
         if let Some(certificate) = gate.short_certificate {
@@ -648,6 +659,7 @@ impl BranchPublicationGate {
             release_from_daa: round.release_from_daa,
             deadline_exclusive_daa: round.deadline_exclusive_daa,
             short_certificate: settlement.certificate(),
+            event_reservation: None,
             stable_block,
             closed_at: position(header.daa_score, header.blue_score, 3)?,
             stable_at: position(stable.daa_score, stable.blue_score, 3)?,
@@ -658,7 +670,7 @@ impl BranchPublicationGate {
         if daa >= self.deadline_exclusive_daa {
             return Err(Error::new(ErrorKind::TimedOut, "TB1 original release deadline elapsed"));
         }
-        if daa < self.release_from_daa {
+        if self.event_reservation.is_none() && daa < self.release_from_daa {
             return Err(invalid("native tip outside original TB1 release window"));
         }
         Ok(())
@@ -750,6 +762,14 @@ impl BranchPublicationGate {
         }
         self.check_window(block.header.daa_score)?;
         self.check_window(header.daa_score)?;
+        if let Some(reservation) = &self.event_reservation {
+            use super::split_windows::Service;
+            if !super::release_batch_carrier::event_release_source_permits(native, &block.header, successor.source.plan_id(), successor.purpose, self.close)?
+                || !reservation.event_permits(successor.purpose, Service::Release, block.header.blue_score, block.header.daa_score)
+                || !reservation.event_permits(successor.purpose, Service::Certificate, header.blue_score, header.daa_score) {
+                return Err(invalid("successor publication differs from its signed event allocation"));
+            }
+        }
         let round_ref = successor.source.round_for(successor.purpose);
         let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: self.qual_root, freeze_id: self.freeze_id };
         let cut = self.release_cut(context, header)?;
@@ -759,12 +779,16 @@ impl BranchPublicationGate {
     }
 
     fn release_cut<'a>(&self, context: Tb1ReleaseContext<'a>, header: &Header) -> io::Result<Tb1ReleaseCut<'a>> {
+        let after_stability = self.stable_at.checked_add(1).ok_or_else(|| invalid("TB1 gate overflow"))?;
+        let release_from = match self.event_reservation {
+            Some(_) => after_stability,
+            None => daa_start(self.release_from_daa)?.max(after_stability),
+        };
         Ok(Tb1ReleaseCut {
             context,
             closed_at: self.closed_at,
             stable_at: self.stable_at,
-            release_from: daa_start(self.release_from_daa)?
-                .max(self.stable_at.checked_add(1).ok_or_else(|| invalid("TB1 gate overflow"))?),
+            release_from,
             deadline_exclusive: daa_start(self.deadline_exclusive_daa)?,
             certificate_at: position(header.daa_score, header.blue_score, 3)?,
         })
@@ -947,6 +971,26 @@ mod short_publication_tests {
             }
             Ok(block == ancestor)
         }
+    }
+
+    #[test]
+    fn native_mining_batch_needs_finalized_close_at_its_own_parent() {
+        let [genesis, close, parent, later, sibling, unknown] = [0, 1, 2, 3, 4, 5].map(|id| Hash64::from_bytes([id; 64]));
+        let history = SelectedParents(vec![(close, genesis), (parent, close), (later, parent), (sibling, genesis)]);
+        let check = |history: &SelectedParents, generation, finalized| {
+            let snapshot = NativeSettlementSnapshotV1 {
+                version: 1, ruleset_id: Default::default(), policy_id: genesis, retirement_daa: 0,
+                generation, frontier: Some(generation), latest: Some(generation), safe: finalized, finalized,
+                depth: 1, unique_work: "1".into(), stop: None,
+            };
+            PublicationView::Finalized(snapshot).check(history, close, parent)
+        };
+        check(&history, parent, Some(close)).unwrap();
+        for (generation, finalized) in [(parent, None), (parent, Some(genesis)), (later, Some(close)), (parent, Some(sibling))] {
+            assert_eq!(check(&history, generation, finalized).unwrap_err().kind(), ErrorKind::InvalidData);
+        }
+        let missing = SelectedParents(vec![(parent, unknown)]);
+        assert_eq!(check(&missing, parent, Some(close)).unwrap_err().kind(), ErrorKind::Other);
     }
 
     #[test]

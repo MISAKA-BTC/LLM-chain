@@ -91,6 +91,7 @@ mod material_pool;
 use material_pool::PoolBooksV1;
 
 mod carrier_chain;
+mod strict_carrier;
 use carrier_chain::{CarrierBookMutV1, CarrierChainV1, CarrierInFlightUpdateV1, PreparedCarrierV1};
 
 pub(crate) mod court_outbox;
@@ -1255,6 +1256,50 @@ pub(crate) const PALW_PANEL_TICK_SLOW_SECS_V1: f64 = 20.0;
 static PALW_PANEL_TICKS_V1: std::sync::Mutex<(std::collections::VecDeque<u64>, (u64, &'static str))> =
     std::sync::Mutex::new((std::collections::VecDeque::new(), (0, "")));
 pub(crate) const PALW_PANEL_TICK_HISTORY_V1: usize = 20;
+
+// A resolver can name the expected root without having compared any local bytes.
+// Only evidence for this exact class may support a mismatch diagnostic.
+fn panel_resolution_hold(
+    failure: &str,
+    class_id: Hash64,
+    expected: Hash64,
+    measured: impl Iterator<Item = (Hash64, Hash64)>,
+) -> kaspa_consensus_core::palw_panel_view_v1::PalwPanelHoldReasonV1 {
+    use kaspa_consensus_core::palw_panel_view_v1::PalwPanelHoldReasonV1 as Hold;
+    let mut different = false;
+    for (class, root) in measured {
+        if class != class_id {
+            continue;
+        }
+        if root == expected {
+            return Hold::BackendUnavailable;
+        }
+        different = true;
+    }
+    if different {
+        Hold::ArtifactRootMismatch
+    } else if failure.starts_with("this node holds no artifact whose digest is the registered root ")
+        || (failure.starts_with("the chain names the ") && failure.contains(" class and this node holds no artifact whose "))
+    {
+        Hold::NoArtifact
+    } else {
+        Hold::BackendUnavailable
+    }
+}
+
+#[test]
+fn panel_expected_root_in_an_error_does_not_prove_mismatch() {
+    let h = Hash64::from_u64_word;
+    let status = |msg: &str, loaded: &[(Hash64, Hash64)]| panel_resolution_hold(msg, h(1), h(2), loaded.iter().copied()).code();
+    let unsupported = format!("this node cannot serve the registered class {} (artifact root {})", h(1), h(2));
+    let missing = format!("this node holds no artifact whose digest is the registered root {} — fetch the class's artifact", h(2));
+    assert_eq!(status(&unsupported, &[]), "BACKEND_UNAVAILABLE");
+    assert_eq!(status(&missing, &[(h(9), h(3))]), "NO_ARTIFACT");
+    assert_eq!(status("the chain names the A16 class and this node holds no artifact whose registered root form is x", &[]), "NO_ARTIFACT");
+    assert_eq!(status("root lookup failed", &[]), "BACKEND_UNAVAILABLE");
+    assert_eq!(status(&missing, &[(h(1), h(3))]), "ARTIFACT_ROOT_MISMATCH");
+    assert_eq!(status(&unsupported, &[(h(1), h(3)), (h(1), h(2))]), "BACKEND_UNAVAILABLE");
+}
 
 /// `tick_last_s=.. tick_max20_s=.. tick_slowest=<phase>:<s>` — the loop's iteration time as the status line reads it
 /// (empty before the first iteration finishes).
@@ -3136,6 +3181,8 @@ fn fp_capture_view(
 /// and each rebuild spends a fee. Long enough that a retry means the object really was dropped.
 const CLASS_REGISTRATION_RETRY_DAA: u64 = 200;
 
+/// Physical predecessor capture verification used by normal and isolated bootstrap audits.
+pub mod gc2_predecessor_capture;
 mod canonical_capture;
 mod signed_registration;
 
@@ -3329,6 +3376,8 @@ pub(crate) fn palw_receipt_lane_takes_v1(lane_inflight: Option<usize>, lanes: us
 pub(crate) struct PalwReadinessLaneV1 {
     pub(crate) funding: Option<(TransactionOutpoint, UtxoEntry)>,
     pub(crate) inflight: usize,
+    /// Local observation only. A stuck readiness carrier must stop reserving licence turns.
+    pub(crate) proof_sent_daa: Option<u64>,
     /// The DAA the lane last scanned for an output and found none: one scan a DAA at most.
     pub(crate) unfunded_at: Option<u64>,
 }
@@ -4277,6 +4326,7 @@ pub struct PalwPanelConfig {
     /// `<txid>:<index>` of the fee UTXO, paying to the bond key's P2PKH. `None` disables the
     /// submitter: the node still signs and broadcasts receipts, and somebody funded submits.
     pub fee_outpoint: Option<String>,
+    pub strict_carrier_policy: Option<String>,
     /// Where the rolling fee outpoint survives a restart.
     pub state_dir: PathBuf,
     /// The court this network admits classes against — needed to resolve a duty's class the same
@@ -4559,6 +4609,7 @@ struct PendingFullReplayV1 {
 }
 
 pub struct PalwPanelService {
+    strict_carrier: Option<std::sync::Mutex<strict_carrier::Ledger>>,
     worker_running: std::sync::atomic::AtomicBool,
     /// **DRILL ONLY (`--palw-drill-extra-seat`)**: this service's own copy of the node's gossip inbox, fanned out by the daemon when
     /// several seat identities share the process; `None` takes the node's inbox as before.
@@ -5097,7 +5148,11 @@ impl PalwPanelService {
         } else {
             None
         };
+        let strict_carrier = strict_carrier::Ledger::open(&config.state_dir, config.strict_carrier_policy.as_deref(),
+            config.fee_outpoint.as_deref(), consensus_config.params.genesis.hash, keypair.as_deref())
+            .unwrap_or_else(|e| panic!("strict carrier policy: {e}")).map(std::sync::Mutex::new);
         Self {
+            strict_carrier,
             worker_running: std::sync::atomic::AtomicBool::new(false),
             drill_inbox: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -5270,12 +5325,13 @@ impl PalwPanelService {
                     }
                 }
                 Err(e) => {
-                    let msg = e.to_lowercase();
-                    hold = Some(if msg.contains("root") {
-                        PalwPanelHoldReasonV1::ArtifactRootMismatch
-                    } else {
-                        PalwPanelHoldReasonV1::NoArtifact
+                    // Use only loaded IR identities. Do not rescan weights or infer
+                    // another lineage's root from its file name or sidecar.
+                    let measured = backends.holdings().iter().filter_map(|holding| {
+                        let entry = misaka_palw_sdk::lineages::tir::tir_entry_of(holding)?;
+                        Some((entry.class_id(), entry.artifact_root))
                     });
+                    hold = Some(panel_resolution_hold(&e, class.class_id, class.artifact_root, measured));
                 }
             }
             if ibd {
@@ -6070,6 +6126,9 @@ impl PalwPanelService {
             )
             .await;
         lane.inflight = inflight;
+        if carried {
+            lane.proof_sent_daa = Some(current_daa);
+        }
         carried
     }
 
@@ -6084,6 +6143,7 @@ impl PalwPanelService {
         session: &kaspa_consensusmanager::ConsensusProxy,
         main: &[TransactionOutpoint],
     ) -> Option<(TransactionOutpoint, UtxoEntry)> {
+        if self.strict_carrier.is_some() { return None; }
         self.config.fee_outpoint.as_ref()?;
         let script = self.fee_script(session)?;
         let pov_daa = session.get_virtual_daa_score();
@@ -6388,6 +6448,12 @@ impl PalwPanelService {
         tx: Transaction,
         guard: Option<kaspa_mining::manager::LocalTransactionSubmissionGuard>,
     ) -> Result<(), String> {
+        if let Some(policy) = &self.strict_carrier {
+            let ledger = policy.lock().map_err(|_| "strict carrier state lock poisoned")?;
+            if !ledger.permits_relay(&tx, session.get_virtual_daa_score())? {
+                return Err("transaction outside retained strict carrier authority".into());
+            }
+        }
         use kaspa_mining::mempool::tx::RbfPolicy;
         // DRILL ONLY (the G14 collusion drill): a colluding seat files nothing against its producer — no accusation, demand,
         // disclosure or filing leaves this node; its receipts, readiness proofs and bond objects do.
@@ -6701,6 +6767,21 @@ impl PalwPanelService {
         };
         // Only ours are off-limits to a wallet (audit3 H12): the reservation exists because this
         // panel might spend the outpoint, and one it cannot sign for it will never spend.
+        if let Some(policy) = &self.strict_carrier {
+            // A crash after signing or a reorg may restore an earlier input. Reoffer only the
+            // original retained packet. Never replace it or charge the grant a second time.
+            let ledger = policy.lock().ok()?;
+            let point = ledger.restored_input(pov_daa, |point| is_free(&point)
+                && session.get_virtual_utxo_entry(point).is_some_and(|entry| usable(&point, &entry)))
+                .or_else(|| ledger.next(pov_daa))?;
+            drop(ledger);
+            let entry = session.get_virtual_utxo_entry(point)?;
+            if !is_free(&point) || !usable(&point, &entry) || entry.amount < minimum || funding_is_foreign(script.as_ref(), &entry.script_public_key) {
+                return None;
+            }
+            self.flow_context.palw_reserve_outpoint(point);
+            return Some((point, entry));
+        }
         let mut foreign: Vec<TransactionOutpoint> = Vec::new();
         for outpoint in candidates.iter() {
             self.flow_context.palw_reserve_outpoint(*outpoint);
@@ -7383,9 +7464,10 @@ impl PalwPanelService {
                 return;
             }
         };
-        for (session_id, round, mine_is_responder, object) in batch {
+        let mut flight = court_outbox::ProviderDaFlightV1::new(batch);
+        while let Some(((session_id, round, mine_is_responder, object), stamp)) = flight.next(court_outbox) {
             let key = (session_id, round, mine_is_responder);
-            let stamp = match court_outbox.provider_da_stamp(key, &object) {
+            let stamp = match stamp {
                 Ok(stamp) => stamp,
                 Err(why) => {
                     warn!("[{PALW_PANEL}] provider DA packet withheld: {why}");
@@ -7553,6 +7635,7 @@ impl PalwPanelService {
                 }
             }
         }
+        drop(flight);
         court_outbox.finish_flush(unsent);
         // **ADR-0125 §7.3: a permit signed twice, filed.** The relay queues each pair once;
         // the evidence proves itself, so any funded panel may carry it. Behind the court's
@@ -7739,6 +7822,33 @@ impl PalwPanelService {
         let daa = self.consensus_manager.consensus().unguarded_session().get_virtual_daa_score();
         let replaces_feerate = replaces_feerate
             .or_else(|| self.carrier_replacement.lock().unwrap().as_ref().and_then(|opening| opening.floor_for(&funding_outpoint)));
+        if let Some(policy) = &self.strict_carrier {
+            if !extra_outputs.is_empty() || replaces_feerate.is_some() { return Err("strict carrier cannot lock principal or replace a pending payment".into()); }
+            let session = self.consensus_manager.consensus().unguarded_session();
+            let authorize = || {
+                let at = session.get_virtual_daa_score();
+                if session.get_virtual_utxo_entry(funding_outpoint).as_ref() != Some(funding)
+                    || self.flow_context.mining_manager().outpoint_is_spent_in_mempool(&funding_outpoint)
+                    || !palw_fee_funding_usable_v1(&funding_outpoint, funding, at, self.consensus_config.params.coinbase_spend_maturity(),
+                        self.bond, &session.palw_locked_bond_outpoints_checked_v3().map_err(|e| e.to_string())?.into_iter().collect()) {
+                    return Err("strict carrier requires a confirmed unreserved original or its change".to_string());
+                }
+                Ok(at)
+            };
+            let mut ledger = policy.lock().map_err(|_| "strict carrier state lock poisoned")?;
+            let at = authorize()?;
+            let payload = borsh::to_vec(&(PALW_LIFECYCLE_TX_VERSION_V2, object)).map_err(|e| e.to_string())?;
+            let rent = palw_carrier_fees::palw_lifecycle_carrier_rent_v2(&self.consensus_config.params, object, at);
+            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_lifecycle_fee_only(&self.consensus_config, &kp.verification_key,
+                payload, rent, funding_outpoint, funding)?;
+            return ledger.sign(kp, funding, &prepared, || {
+                let now = authorize()?;
+                if palw_carrier_fees::palw_lifecycle_carrier_rent_v2(&self.consensus_config.params, object, now) != rent {
+                    return Err("strict carrier rent changed during preparation".into());
+                }
+                Ok(now)
+            });
+        }
         palw_carrier_fees::build_lifecycle_carrier_v2(
             &self.consensus_config,
             kp,
@@ -15930,6 +16040,12 @@ mod held_class_form_pin {
         s
     }
 
+    fn method_source<'a>(source: &'a str, name: &str) -> &'a str {
+        use crate::palw_panel::readiness_memory_and_stuck_carrier_tests::CodeNeedleV1 as _;
+        let method = &source[source.find_code(&format!("fn {name}(")).expect(name)..];
+        &method[..method.find("\n    }").expect("the end of the panel method")]
+    }
+
     /// **ADR-0118 Decision 3, pinned where it lives: every payload this panel decodes, every
     /// prompt it derives and every carriage a seat builds reads the claim's CLASS's form.** A held
     /// class commits Merkle ids on a network minted flat, so a reader that took the network's form
@@ -15956,7 +16072,7 @@ mod held_class_form_pin {
             "palw_fp_material_decode_v1(",
             "palw_fp_job_material_decode_v1(",
             "palw_fp_answer_decode_v1(",
-            "palw_fp_committed_output_ids_decode_v1(",
+            "palw_fp_capture_parts_v1(",
             "palw_fp_seat_prompt_admit_v1(",
             "fp_prompt_for_job(",
             "fp_capture_view(",
@@ -15968,6 +16084,37 @@ mod held_class_form_pin {
                 assert!(!call.contains_code("self.config.prompt_ids_form"), "{callee} reads the network's form: {call}");
             }
         }
+
+        // The seat and the Court close both use the claim-bound reader. The
+        // older ids-only decoder returned unbound output IDs; its existence is
+        // not evidence that either real caller uses the claim's class.
+        let seat = method_source(source, "fp_committed_answer_v1");
+        assert!(seat.contains_code(
+            "self.fp_answer_for_claim_v1(backend, duty.claim_id, duty.class_id, duty.output_root, duty.fp_job_pin_v1(), pooled)"
+        ));
+
+        let court = include_str!("palw_panel/court_progress.rs");
+        assert!(court.contains_code(
+            "self.fp_answer_for_claim_v1(backend.as_ref(), duty.claim_id, duty.class_id, duty.output_root, job_pin, pooled)"
+        ));
+        assert!(court.contains_code(
+            "Self::close_source_from_served_intervals_v1(backend.as_ref(), self.class_prompt_ids_form(duty.class_id), &duty.claim_id, interval_answer.as_ref(), pool_books.intervals.map(), index)"
+        ));
+
+        let reader = method_source(source, "fp_answer_for_claim_v1");
+        let form = reader.find_code("let form = self.class_prompt_ids_form(class);").expect("the claim supplies the class");
+        let decode = reader.find_code("Self::fp_bound_answer_v1(backend, bytes, form, class, output_root, job_pin)?")
+            .expect("the selected class supplies the decoder form");
+        assert!(form < decode, "resolve the class's form before decoding either answer payload");
+
+        let bound = method_source(source, "fp_bound_answer_v1");
+        assert!(bound.contains_code("palw_fp_answer_decode_v1(bytes, form)"), "the FPA1 reader uses the claim's form");
+        assert!(bound.contains_code("palw_fp_capture_parts_v1(bytes, form)?"), "the FPC1 reader uses the claim's form");
+        let class_check = bound.find_code("material.job.class_id != class || ids.is_empty()").expect("bind class and require answer IDs");
+        let job_check = bound.find_code("palw_fp_job_pin_of_context_v1(&ctx) != pin").expect("bind the job when the duty carries a pin");
+        let output_check = bound.find_code("backend.output_root_for_context_v1(&ctx, &ids)? != output_root").expect("bind the output root");
+        let returned = bound.find_code("Some((material, ids))").expect("return the bound material");
+        assert!(class_check < job_check && job_check < output_check && output_check < returned);
     }
 }
 

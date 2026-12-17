@@ -552,6 +552,19 @@ impl TestConsensus {
             .virtual_state_task
     }
 
+    /// Inserts a block under its serialized header hash. The nonce distinguishes
+    /// siblings even when the template builder gives them identical timestamps.
+    #[cfg(test)]
+    pub(crate) async fn add_finalized_empty_block(&self, parent: BlockHash, nonce: u64) -> BlockProcessResult<BlockHash> {
+        let miner_data = MinerData::new(p2pkh_mldsa87_spk(&[0u8; 64]), vec![]);
+        let mut block = self.block_builder.build_block_template_with_parents(vec![parent], miner_data, vec![])?.block;
+        block.header.nonce = nonce;
+        block.header.finalize();
+        let hash = block.header.hash;
+        self.validate_and_insert_block(block.to_immutable()).virtual_state_task.await?;
+        Ok(hash)
+    }
+
     pub fn add_empty_utxo_valid_block_with_parents(
         &self,
         hash: BlockHash,

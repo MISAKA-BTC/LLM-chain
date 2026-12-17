@@ -10,6 +10,8 @@ use crate::{
 use kaspa_hashes::blake2b_512_keyed;
 use misaka_pq_auth::account::{AccountPolicy, KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTES};
 
+pub mod recovery_fee;
+
 pub const MAGIC: &[u8; 8] = b"LMCUTXO1";
 pub const DOMAIN: &[u8] = b"MISAKA/native/utxo-spend/v1";
 pub const MAX_WITNESS_BYTES: usize = MAGIC.len() + KEY_PAIR_BYTES + SIGNATURE_PAIR_BYTES;

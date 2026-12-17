@@ -44,6 +44,12 @@ impl Pipeline {
     }
 }
 impl ConsensusApi for Pipeline {
+    fn pruning_import_status(
+        &self,
+    ) -> kaspa_consensus_core::errors::pruning::PruningImportResult<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool)> {
+        assert!(self.workers.load(Ordering::Acquire), "startup metadata was observed before recovery");
+        Ok((kaspa_consensus_core::pruning::PruningImportSessionStateV1 { epoch: 41, ..Default::default() }, false))
+    }
     fn get_sink(&self) -> BlockHash {
         BlockHash::from_bytes([42; 64])
     }
@@ -103,6 +109,26 @@ async fn startup_gate_recovery_writer_finishes_before_inbound_sync_then_sync_suc
     start(&instance, &pipeline);
     assert_eq!(tokio::time::timeout(Duration::from_secs(5), sync).await.unwrap(), BlockStatus::StatusHeaderOnly);
     assert_eq!(pipeline.calls.lock().as_slice(), &[(BlockHash::from_bytes([1; 64]), false)]);
+}
+
+#[tokio::test]
+async fn status_waits_for_startup_then_reads_import_metadata_during_pruning() {
+    let (instance, lock, pipeline) = initializing();
+    let observation = instance.unguarded_session();
+    let status = observation.async_pruning_import_status();
+    futures::pin_mut!(status);
+    assert!(matches!(futures::poll!(&mut status), Poll::Pending));
+    start(&instance, &pipeline);
+    let writer = lock.0.write().await;
+    let guarded = instance.session();
+    futures::pin_mut!(guarded);
+    assert!(matches!(futures::poll!(&mut guarded), Poll::Pending));
+    let (state, stable) = tokio::time::timeout(Duration::from_secs(5), status).await.unwrap().unwrap();
+    assert_eq!(state.epoch, 41);
+    assert!(!stable);
+    assert!(matches!(futures::poll!(&mut guarded), Poll::Pending));
+    drop(writer);
+    drop(guarded.await);
 }
 
 #[tokio::test]

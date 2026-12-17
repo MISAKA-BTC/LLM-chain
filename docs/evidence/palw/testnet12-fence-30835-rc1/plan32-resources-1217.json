@@ -1,0 +1,56 @@
+{
+  "control": "a04417b14b6ae6ded247e54cca3abefb877e5fac",
+  "createdGenesis": false,
+  "historicalCounts": {
+    "genesis": 8,
+    "manifestSha256": 8,
+    "premineTxid": 8
+  },
+  "launchAuthorized": false,
+  "ledgerWrites": false,
+  "native": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "session32Separate": true,
+  "sha256": {
+    "checked.json": "eb4d0fe1c79194479cf70361ce40bbc81f49d3b27cb39f03bebe1d505bea3e7a",
+    "profile.patch": "fdf401cec804a07837bc483cd44187b09c03bdc6237d31389ed7163ff6220f39",
+    "resources.py": "73f4f5cf666a8113fad24173ff00b9fd800aee995e907c53589cc2bbe73f3d46",
+    "suite.log": "2eb42bacca163aa95212d86ed083eac9531dfcde9c07cdbaeebc3d1c6468b564",
+    "suite2.log": "2748469750264ed4895825e067d169bc639b69b33cb254bcb7196e1a6d7905ab",
+    "unsigned.py": "fbbfa47de3f4f929424091ca0a07811e4d169eb046729ab14f1ab06339f22596"
+  },
+  "signature": false,
+  "sourceFiles": 30,
+  "stackKiB": 65520,
+  "telemetry170": {
+    "completeSessionCoverage": false,
+    "controlPeaksBytesAndUnixNs": {
+      "controlFootprintBytes": [
+        904098512,
+        1797469621296025000
+      ],
+      "controlRssBytes": [
+        1723940864,
+        1797469621296025000
+      ]
+    },
+    "diagnosticOnly": true,
+    "firstUnixNs": 1797469621296025000,
+    "individualPeakFootprintBytes": {
+      "cli": 735274080,
+      "miner": 166022600,
+      "node": 4995280856,
+      "roleObserver": 30687712,
+      "supervision": 141085840
+    },
+    "lastUnixNs": 1797470154084799000,
+    "prefixBytes": 1934488,
+    "prefixSha256": "0728ef423e1ac7ecc58bb3229b83709eee0f9730e4d5dc34d9a4b12898bee399",
+    "sampleCounts": {
+      "all": 497,
+      "controlFootprintAboveGiB": 0,
+      "controlRssAboveGiB": 309,
+      "covered": 462
+    }
+  },
+  "tests": 10
+}

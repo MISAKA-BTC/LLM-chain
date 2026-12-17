@@ -1,0 +1,16 @@
+{
+  "deploymentAuthorized": false,
+  "linuxTests": 24,
+  "macTests": 24,
+  "publicQualification": false,
+  "restored": false,
+  "scope": "SYNTHETIC_COLD_PAIR_ONLY",
+  "sha256": {
+    "linux.log": "270ca12bf38242f55e90029b1655ed1bb793e150d2914f768abf354002b7d973",
+    "mac3.log": "9b1d7ce4353b3d50c206c5535e9bac24ccb69c4a8cc6ab56161c8a2fbc1b24a5",
+    "testnet12_recovery_pair.py": "795c17a6c5751cc7ddda31696030d5527db8a3143feb13efdaf0245065888311",
+    "testnet12_stopped_db_backup.py": "16d099e53817aeaa5248460c4eee4e5b462d08128190d26bce1d76bf3843d0a0",
+    "testnet12_stopped_seat_backup.sh": "51c5661039365bedaf5377592a739b3685b5b1d100b9690ec6a8508f77f1ed18",
+    "tests.tar": "c95272b31f5a80e7ffa4aec21c148fa7e435e3006fd7c023092fb797790688dc"
+  }
+}

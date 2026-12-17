@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import struct
+import subprocess
 from pathlib import Path
 
 from tb1_public_carrier_capacity import check_public_carriers
@@ -26,6 +27,7 @@ from tb1_recovery_request import (
 
 
 ADOPTED_STAGE_POLICY_ID = 'c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830'
+SHORT_DEVNET_STAGE_POLICY_ID = '947ceeea1de114f33b3510fa50ec4f64ea7489644fd899ff4e8e879308fa58657b758bf90d0602fb78326ca04f20b432514e61b6276749f683b65811c08c438c'
 
 
 def hash_bytes(domain, data):
@@ -58,7 +60,11 @@ def public_evidence_bytes(max_candidates):
 def reviewed_stage_policy(profile, expected_id, max_candidates=4):
     """Encode the exact Rust stage_capacity::Policy fields in Borsh order."""
     short = isinstance(profile, dict) and 'publicationPolicy' in profile
-    fields(profile, 'partition phases maxOpenAssignments' + (' publicationPolicy' if short else ''))
+    original_window = isinstance(profile, dict) and 'originalWindow' in profile
+    fields(profile, 'partition phases maxOpenAssignments' + (' publicationPolicy' if short else '')
+           + (' originalWindow' if original_window else ''))
+    if original_window and (profile['originalWindow'] is not True or profile.get('publicationPolicy') != 'TB1HCR01'):
+        raise ValueError('the Original window requires the authenticated handover policy')
     if short and profile['publicationPolicy'] not in ('TB1SFR01', 'TB1HCR01'):
         raise ValueError('unknown TB1 publication policy')
     phases = profile['phases']
@@ -80,6 +86,8 @@ def reviewed_stage_policy(profile, expected_id, max_candidates=4):
     domain = 'MISAKA/TB1/stage-capacity-policy/short-freeze/v1' if short else 'MISAKA/TB1/stage-capacity-policy/v1'
     if profile.get("publicationPolicy") == "TB1HCR01":
         domain = "MISAKA/TB1/stage-capacity-policy/authenticated-handover/v1"
+    if original_window:
+        domain = "MISAKA/TB1/stage-capacity-policy/authenticated-original/v1"
     actual = hash_bytes(domain, encoded)
     if actual != digest(expected_id, 64):
         raise ValueError('stage resource table differs from the proposed signed policy')
@@ -359,7 +367,7 @@ def encode_common_seats(seats):
     return encoded
 
 
-def body_for(proposal, old_exec_release):
+def body_for(proposal, old_exec_release, *, genesis=GENESIS, predecessor=PREDECESSOR):
     fields(proposal, 'ruleset stableAnchor validFromDaa deadlineExclusiveDaa suite seats rounds serviceFromDaa '
            'serviceUntilExclusive evidenceUntilExclusive exposureSompi maxCandidates')
     start, end, service, until, evidence, exposure = (
@@ -399,7 +407,7 @@ def body_for(proposal, old_exec_release):
     if a[5] >= b[5] or ex['releaseFromDaa'] >= pa['releaseFromDaa'] or a[5] - max(a[4], b[4]) < 2:
         raise ValueError('EXEC/PANEL schedule lacks the required joint preparation interval')
     schedule = hash_bytes('MISAKA/TB1/common-duty/first-schedule/v2', plan)
-    return (bytes.fromhex(GENESIS) + ruleset + bytes.fromhex(PREDECESSOR)
+    return (digest(genesis, 64) + ruleset + digest(predecessor, 64)
             + struct.pack('<Q', 1) + digest(proposal['stableAnchor'], 64) + struct.pack('<QQ', start, end)
             + plan + suite + schedule + struct.pack('<QQQQI', service, until, evidence, exposure, maximum) + encoded)
 
@@ -441,8 +449,20 @@ def initial_ledger_writes(recovery, key_body):
 
 def paid_original_window(rounds, short_freeze):
     gap = rounds['PANEL']['vssAndFreezeBlue'][5] - rounds['EXEC']['vssAndFreezeBlue'][5]
-    minimum_gap = 8 if short_freeze else 4
+    minimum_gap = 9 if short_freeze else 5
     return dict(closeBlueGap=gap, minimumBlueGap=minimum_gap, fitsEarliestOriginal=gap >= minimum_gap)
+
+
+def paid_final_window(rounds, duty):
+    """Necessary funding bound, using the latest legal EXEC close (strictly before release)."""
+    latest_close = uint(rounds['EXEC']['releaseFromDaa']) - 1
+    panel_release = uint(rounds['PANEL']['releaseFromDaa'])
+    width = uint(duty['court_clock']['notice']) - uint(duty['post_final']['notice_width_daa'])
+    latest_final = latest_close + width
+    if width <= 0 or latest_final < panel_release:
+        raise ValueError(f'latest possible paid Final DAA {latest_final} precedes PANEL release {panel_release} '
+                         f'or has no funded window (latest EXEC close {latest_close}, Final window {width})')
+    return dict(latestExecCloseDaa=latest_close, latestPossibleFinalDaa=latest_final, panelReleaseDaa=panel_release)
 
 
 def public_preparation_room(report, protected):
@@ -1196,7 +1216,7 @@ def review_public_timing(proposal, samples, depths):
     return review
 
 
-def review_role_continuation(proposal, terms, opening, profile=None):
+def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None):
     """Open CommonRoleTerms and the fixed Borsh ScheduleOpening for the first ordinary handover."""
     fields(terms, 'next_suite next_schedule service_from_daa service_until_exclusive evidence_until_exclusive exposure_sompi max_candidates')
     suite = digest(terms['next_suite'], 64)
@@ -1237,6 +1257,9 @@ def review_role_continuation(proposal, terms, opening, profile=None):
         raise ValueError('no prospective handover before successor preparation')
     review = dict(rolePolicy=policy, scheduleCommitment=schedule.hex(), earliestHandoverDaa=first,
                   lastHandoverBlue=min(c[0] for c in cuts)-2)
+    if paid_duty is not None:
+        review['initialFinalWindow'] = paid_final_window(old, paid_duty)
+        review['rollingFinalWindow'] = paid_final_window(rounds, paid_duty)
     if profile is not None:
         review['paidOriginalWindow'] = paid_original_window(
             rounds, profile.get('publicationPolicy') in ('TB1SFR01', 'TB1HCR01'))
@@ -1296,11 +1319,14 @@ def review_role_continuation(proposal, terms, opening, profile=None):
 
 
 def bound_successor_keys(seats, materials):
+    return _bound_successor_keys(seats, materials, b'testnet-12', GENESIS)
+
+
+def _bound_successor_keys(seats, materials, net, genesis):
     """Hash the ordered public key files produced by prepare_common_role_keys."""
     if len(seats) != 4 or len(materials) != 4:
         raise ValueError('four successor keysets required')
-    net = b'testnet-12'
-    network = hashlib.blake2b(struct.pack('<Q', len(net)) + net + bytes.fromhex(GENESIS),
+    network = hashlib.blake2b(struct.pack('<Q', len(net)) + net + digest(genesis, 64),
                               key=b'misaka-palw/attempt-v2/network-domain/v1').digest()
     commitments = bytearray()
     used = set()
@@ -1330,6 +1356,16 @@ def successor_key_bindings(seats, materials):
             for i, seat in enumerate(seats)]
 
 
+def paid_devnet_successor_key_bindings(seats, materials, manifest_genesis):
+    """Use the genesis returned by the native devnet-1 manifest loader."""
+    encode_common_seats(seats)
+    if manifest_genesis == GENESIS:
+        raise ValueError('public testnet genesis in paid Devnet request')
+    roots = _bound_successor_keys(seats, materials, b'devnet-1', manifest_genesis)
+    return [dict(seat=i, **seat, keyCommitment=roots[64*i:64*(i+1)].hex())
+            for i, seat in enumerate(seats)]
+
+
 def review_packet(body, manifest, witness):
     if witness:
         raise ValueError("all-bond recovery requires an empty roster witness")
@@ -1340,11 +1376,11 @@ def review_packet(body, manifest, witness):
     return body + manifest + witness
 
 
-def review_selected_assignment(rpc, body, manifest, witness, pay_address=None):
+def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *, network="testnet-12", genesis=GENESIS):
     packet = review_packet(body, manifest, witness)
     dag = rpc.call('getBlockDagInfo')
-    if dag['network'] != 'testnet-12' or rpc.call('getPalwNodeStatus')['genesisHash'] != GENESIS:
-        raise ValueError('expected the pinned testnet-12 genesis for common recovery preview')
+    if dag['network'] != network or rpc.call('getPalwNodeStatus')['genesisHash'] != genesis:
+        raise ValueError('expected the pinned network and genesis for common recovery preview')
     if rpc.call('getServerInfo')['isSynced'] is not True:
         raise ValueError('common recovery preview requires a synchronized node')
     tip = dag['sink']
@@ -1417,6 +1453,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('manifest', type=Path, help='original bootstrap manifest JSON')
     p.add_argument('proposal', type=Path)
+    p.add_argument('--paid-devnet', nargs=4, metavar=('VERIFIER', 'MANIFEST', 'SHA256', 'RELEASE_PROFILE'),
+                   help='use the devnet-1 genesis and recovery terms checked by verify-paid-devnet')
+    p.add_argument('--common-role-release-v2', nargs=2, metavar=('FILE', 'SHA256'),
+                   help='apply the pinned ROLE release profile to isolated Devnet recovery review')
     output = p.add_mutually_exclusive_group()
     output.add_argument('--body-out', type=Path, help='write the exact bytes to sign')
     output.add_argument('--review-out', type=Path, help='write the complete public packet for each local common-authorize signer')
@@ -1456,19 +1496,56 @@ def main():
         if args.protected_block_mass is None or min(args.protected_block_mass) <= 0:
             p.error('export requires --protected-block-mass with positive reserved Court and ordinary processing requirements in both columns')
     try:
+        local = None
+        expected_stage_policy = ADOPTED_STAGE_POLICY_ID
+        network, genesis, predecessor = 'testnet-12', GENESIS, PREDECESSOR
+        if args.common_role_release_v2 and not args.paid_devnet:
+            raise ValueError('--common-role-release-v2 requires --paid-devnet')
+        if args.paid_devnet:
+            verifier, path, pin, economics = args.paid_devnet
+            command = [verifier, 'devnet-1', path, pin, economics]
+            if args.common_role_release_v2:
+                command.extend(['--common-role-release-v2', *args.common_role_release_v2])
+            result = subprocess.run(command, capture_output=True, text=True)
+            if result.returncode:
+                raise ValueError(f"Devnet profile validation failed: {result.stderr.strip()}")
+            local = json.loads(result.stdout)
+            if args.common_role_release_v2 and local.get('commonRoleReleaseV2', {}).get('inputSha256') != args.common_role_release_v2[1]:
+                raise ValueError('Devnet verifier did not attest the requested ROLE release input')
+            if local.get('shortCourtProfile') is True:
+                expected_stage_policy = SHORT_DEVNET_STAGE_POLICY_ID
+            if (local['network'] != 'devnet-1' or local['manifestSha256'] != pin
+                    or local['genesis'] == GENESIS or local['predecessorPlan'] == PREDECESSOR
+                    or local['capacityPolicy'] != expected_stage_policy):
+                raise ValueError('unexpected paid Devnet recovery profile')
+            network, genesis, predecessor = local['network'], local['genesis'], local['predecessorPlan']
         public = json.loads(args.manifest.read_bytes())
         manifest = bytes.fromhex(public['planBorshHex'])
-        if (len(manifest) != 10520 or public['planId'] != PREDECESSOR or
-                hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', manifest).hex() != PREDECESSOR):
-            raise ValueError('manifest differs from the pinned original testnet-12 plan')
+        if (len(manifest) != 10520 or public['planId'] != predecessor or
+                hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', manifest).hex() != predecessor):
+            raise ValueError('manifest differs from the pinned predecessor plan')
         proposal = json.loads(args.proposal.read_bytes())
-        body = body_for(proposal, struct.unpack_from('<Q', manifest, 64 + 4 * 2592 + 6 * 8)[0])
+        if local and proposal['ruleset'] != dict(baseConsensusParamsId=local['predecessorParamsId'],
+                initialRecoveryActivationDaa=local['recoveryDaa'], commonRolesActivationDaa=local['recoveryDaa'],
+                stagePolicyId=local['capacityPolicy']):
+            raise ValueError('proposal differs from authenticated Devnet recovery terms')
+        body = body_for(proposal, struct.unpack_from('<Q', manifest, 64 + 4 * 2592 + 6 * 8)[0],
+                        genesis=genesis, predecessor=predecessor)
         duty_assignment = hash_bytes(COMMON_RECOVERY_CONTEXT, body).hex()
         witness = args.validator_witness.read_bytes() if args.validator_witness else b''
         if witness:
             raise ValueError("all-bond recovery requires an empty roster witness")
         boundary_review = None
-        if args.fleet_boundary:
+        if args.fleet_boundary and local:
+            observation = json.loads(args.fleet_boundary.read_bytes())
+            checkpoint, nodes = observation['checkpoint'], observation['nodes']
+            expected = dict(genesis=genesis, params=local['consensusParamsId'], schedule=local['consensusScheduleId'])
+            if (len(nodes) != 4 or len({node['peer'] for node in nodes if node['peer']}) != 4
+                    or any(row[k] != v for row in [checkpoint, *nodes] for k, v in expected.items())
+                    or any(uint(node['virtualDaa']) < uint(checkpoint['daa']) for node in nodes)):
+                raise ValueError('expected four selected-chain observations matching the authenticated Devnet')
+            boundary_review = dict(initialRecoveryActivationDaa=local['recoveryDaa'], commonRolesActivationDaa=local['recoveryDaa'])
+        elif args.fleet_boundary:
             from palw_fleet_pin import recovery_boundary
             observation = json.loads(args.fleet_boundary.read_bytes())
             boundary_review = recovery_boundary(observation)
@@ -1482,8 +1559,8 @@ def main():
         reviewed_policy = None
         if args.stage_policy:
             reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
-            if exporting and reviewed_policy['stagePolicyId'] != ADOPTED_STAGE_POLICY_ID:
-                raise ValueError('new testnet-12 recovery artifacts require the adopted stage capacity table')
+            if exporting and reviewed_policy['stagePolicyId'] != expected_stage_policy:
+                raise ValueError('new recovery artifacts require the authenticated stage capacity table for this profile')
             if exporting and not args.fleet_boundary:
                 raise ValueError('new recovery artifacts require --fleet-boundary from the build authorization observation')
             check_public_carriers(reviewed_policy['profile'], proposal)
@@ -1499,7 +1576,9 @@ def main():
         context = KEY_BOUND_RECOVERY_CONTEXT if key_bound else COMMON_RECOVERY_CONTEXT
         seat_bindings = []
         if key_bound:
-            seat_bindings = successor_key_bindings(proposal['seats'], [json.loads(path.read_bytes()) for path in args.successor_public_keys])
+            materials = [json.loads(path.read_bytes()) for path in args.successor_public_keys]
+            seat_bindings = (paid_devnet_successor_key_bindings(proposal['seats'], materials, genesis) if local else
+                             successor_key_bindings(proposal['seats'], materials))
             body += b''.join(bytes.fromhex(seat['keyCommitment']) for seat in seat_bindings)
         assignment = hash_bytes(context, body).hex()
         loads = capacity_review(proposal, short_freeze=short, authenticated_handover=key_bound,
@@ -1520,7 +1599,9 @@ def main():
             from contextlib import closing
             from misaka_wrpc_json import WsRpc
             with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
-                samples = observe_timing(rpc, headers=512) if key_bound else observe_timing(rpc)
+                if local and rpc.call('getPalwNodeStatus')['genesisHash'] != genesis:
+                    raise ValueError('timing node differs from the selected Devnet genesis')
+                samples = observe_timing(rpc, headers=512 if key_bound else 193, network=network)
                 if not key_bound:
                     depths = publication_depths(rpc, samples[0])
                 if key_bound:
@@ -1544,9 +1625,14 @@ def main():
         if args.role_continuation:
             terms_path, schedule_path = args.role_continuation
             terms = json.loads(terms_path.read_bytes())
+            paid_duty = None
+            if local:
+                paid_duty = (local['courtTiming'] if expected_stage_policy == SHORT_DEVNET_STAGE_POLICY_ID
+                             else json.loads(Path(economics).read_bytes())['palw_common_duty'])
             continuation = review_role_continuation(
                 proposal, terms, schedule_path.read_bytes(),
-                reviewed_policy['profile'] if reviewed_policy else None)
+                reviewed_policy['profile'] if reviewed_policy else None,
+                paid_duty=paid_duty)
             if key_bound:
                 maximum = terms['max_candidates']
                 reviewed_stage_policy(reviewed_policy['profile'], proposal['ruleset']['stagePolicyId'], maximum)
@@ -1554,7 +1640,7 @@ def main():
                 continuation['publicEvidenceRetention'] = dict(maxCandidates=maximum, bytesByPurpose=minima,
                                                                bytesPerAssignment=sum(minima.values()))
             if key_bound and reviewing and not continuation['paidOriginalWindow']['fitsEarliestOriginal']:
-                raise ValueError('successor rolling schedule cannot include a paid Original before PANEL close (minimum blue gap 8)')
+                raise ValueError('successor rolling schedule cannot include a paid Original strictly before PANEL close')
         elif key_bound and reviewing:
             raise ValueError('preparing a recovery artifact requires --role-continuation terms and rolling schedule')
         native_preview = None
@@ -1564,7 +1650,8 @@ def main():
             from contextlib import closing
             from misaka_wrpc_json import WsRpc
             with closing(WsRpc(port=args.preview_rpc_port, timeout=30)) as rpc:
-                native_preview = review_selected_assignment(rpc, body, manifest, witness, args.preview_pay_address)
+                native_preview = review_selected_assignment(rpc, body, manifest, witness, args.preview_pay_address,
+                                                            network=network, genesis=genesis)
         vote_review = None
         if args.carrier_out or args.check_signatures:
             if not args.approved_assignment:
@@ -1598,7 +1685,7 @@ def main():
         elif args.body_out:
             with args.body_out.open('xb') as dst:
                 dst.write(body)
-        print(json.dumps(dict(proposal=proposal, genesis=GENESIS, predecessor=PREDECESSOR, generation=1,
+        print(json.dumps(dict(proposal=proposal, genesis=genesis, predecessor=predecessor, generation=1,
                               fleetBoundary=boundary_review, nativePreview=native_preview, signatureReview=vote_review, context=context if reviewed_policy else None, dutyAssignment=duty_assignment, signedRuleset=body[64:96].hex(),
                               assignment=assignment if reviewed_policy else None, bodyBytes=len(body) if reviewed_policy else None,
                               roleContinuation=continuation, successorKeyBindings=seat_bindings, publicCarrierMassReview=loads, reviewedStagePolicy=reviewed_policy, observedTiming=timing,

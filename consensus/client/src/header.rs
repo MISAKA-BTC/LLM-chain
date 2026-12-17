@@ -7,7 +7,6 @@
 use crate::error::Error;
 use js_sys::{Array, Object};
 use kaspa_consensus_core::BlockHash; // PR-9.5e: block ids (pruning point, parents) are Hash64
-use kaspa_consensus_core::hashing;
 use kaspa_consensus_core::header as native;
 use kaspa_hashes::Hash64; // kaspa-pq (ADR-0004 / design §12): utxo_commitment is 64-byte BLAKE2b-512
 use kaspa_utils::hex::ToHex;
@@ -19,6 +18,11 @@ use workflow_wasm::prelude::*;
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_HEADER: &'static str = r#"
+export interface IGc2HeaderExtension {
+    contractId: HexString;
+    securityParent: HexString;
+    orderedAcceptanceRoot: HexString;
+}
 /**
  * Interface defining the structure of a block header.
  *
@@ -38,6 +42,14 @@ export interface IHeader {
     blueWork: bigint | HexString;
     blueScore: bigint;
     pruningPoint: HexString;
+    powAlgoId?: number;
+    evmPayloadHash?: HexString;
+    evmCommitmentRoot?: HexString;
+    overlayCommitmentRoot?: HexString;
+    palwStateRoot?: HexString;
+    palwCommitment?: Uint8Array | number[];
+    /** Required for header version 3, absent for legacy versions. */
+    gc2Extension?: IGc2HeaderExtension;
 }
 
 /**
@@ -61,6 +73,14 @@ export interface IRawHeader {
     blueWork: bigint | HexString;
     blueScore: bigint;
     pruningPoint: HexString;
+    powAlgoId?: number;
+    evmPayloadHash?: HexString;
+    evmCommitmentRoot?: HexString;
+    overlayCommitmentRoot?: HexString;
+    palwStateRoot?: HexString;
+    palwCommitment?: Uint8Array | number[];
+    /** Required for header version 3, absent for legacy versions. */
+    gc2Extension?: IGc2HeaderExtension;
 }
 "#;
 
@@ -106,19 +126,18 @@ impl Header {
     /// Finalizes the header and recomputes (updates) the header hash
     /// @return { String } header hash
     #[wasm_bindgen(js_name = finalize)]
-    pub fn finalize_js(&mut self) -> String {
-        // let inner = self.inner.lock().unwrap();
+    pub fn finalize_js(&mut self) -> std::result::Result<String, JsError> {
         let inner = self.inner_mut();
-        inner.hash = hashing::header::hash(inner);
-        inner.hash.to_hex()
+        inner.try_finalize().map_err(|why| JsError::new(&why.to_string()))?;
+        Ok(inner.hash.to_hex())
     }
 
     /// Obtain `JSON` representation of the header. JSON representation
     /// should be obtained using WASM, to ensure proper serialization of
     /// big integers.
     #[wasm_bindgen(js_name = asJSON)]
-    pub fn as_json(&self) -> String {
-        serde_json::to_string(self.inner()).unwrap()
+    pub fn as_json(&self) -> std::result::Result<String, JsError> {
+        serde_json::to_string(self.inner()).map_err(|why| JsError::new(&why.to_string()))
     }
 
     #[wasm_bindgen(getter = version)]
@@ -127,8 +146,29 @@ impl Header {
     }
 
     #[wasm_bindgen(setter = version)]
-    pub fn set_version(&mut self, version: u16) {
-        self.inner_mut().version = version
+    pub fn set_version(&mut self, version: u16) -> std::result::Result<(), JsError> {
+        native::Gc2HeaderExtension::encoded_len_for_version(version).map_err(|why| JsError::new(&why.to_string()))?;
+        self.inner_mut().version = version;
+        Ok(())
+    }
+
+    #[wasm_bindgen(getter = gc2Extension)]
+    pub fn get_gc2_extension(&self) -> std::result::Result<JsValue, JsError> {
+        self.inner().check_gc2_extension_shape().map_err(|why| JsError::new(&why.to_string()))?;
+        if self.inner().version != native::GC2_HEADER_VERSION { return Ok(JsValue::UNDEFINED); }
+        serde_wasm_bindgen::to_value(&self.inner().gc2_extension).map_err(|why| JsError::new(&why.to_string()))
+    }
+
+    #[wasm_bindgen(setter = gc2Extension)]
+    pub fn set_gc2_extension(&mut self, value: JsValue) -> std::result::Result<(), JsError> {
+        let extension: native::Gc2HeaderExtension = if value.is_null() || value.is_undefined() {
+            Default::default()
+        } else {
+            serde_wasm_bindgen::from_value(value).map_err(|why| JsError::new(&why.to_string()))?
+        };
+        extension.check_for_version(self.inner().version).map_err(|why| JsError::new(&why.to_string()))?;
+        self.inner_mut().gc2_extension = extension;
+        Ok(())
     }
 
     #[wasm_bindgen(getter = timestamp)]
@@ -272,6 +312,11 @@ impl Header {
     }
 }
 
+fn optional_header_hash(object: &Object, field: &'static str) -> Result<Hash64, Error> {
+    object.try_get_value(field)?.map(|value| value.try_into_owned()
+        .map_err(|why| Error::convert(field, why))).transpose().map(|value| value.unwrap_or_default())
+}
+
 impl TryCastFromJs for Header {
     type Error = Error;
     fn try_cast_from<'a, R>(value: &'a R) -> Result<Cast<'a, Self>, Self::Error>
@@ -294,9 +339,14 @@ impl TryCastFromJs for Header {
 
                 let parents_by_level = parents_by_level_vec.try_into()?;
 
-                let header = native::Header {
+                let version = object.get_u16("version")?;
+                let gc2_extension: native::Gc2HeaderExtension = object.try_get_value("gc2Extension")?
+                    .map(|value| serde_wasm_bindgen::from_value(value).map_err(Error::from))
+                    .transpose()?.unwrap_or_default();
+                gc2_extension.check_for_version(version).map_err(|why| Error::convert("gc2Extension", why))?;
+                let mut header = native::Header {
                     hash: object.get_value("hash")?.try_into_owned().unwrap_or_default(),
-                    version: object.get_u16("version")?,
+                    version,
                     parents_by_level,
                     hash_merkle_root: object
                         .get_value("hashMerkleRoot")?
@@ -315,7 +365,8 @@ impl TryCastFromJs for Header {
                     // PR-9.5d: optional `powAlgoId` JS field; defaults to the
                     // Phase 1 kHeavyHash algo id when absent. The WASM Header
                     // getter/setter for this field is a Phase-2 follow-on.
-                    pow_algo_id: object.get_u8("powAlgoId").unwrap_or(kaspa_consensus_core::pow_layer0::POW_ALGO_ID_KHEAVYHASH),
+                    pow_algo_id: object.try_get_value("powAlgoId")?.map(|value| value.try_as_u8()).transpose()?
+                        .unwrap_or(kaspa_consensus_core::pow_layer0::POW_ALGO_ID_KHEAVYHASH),
                     daa_score: object.get_u64("daaScore")?,
                     bits: object.get_u32("bits")?,
                     blue_work: object.get_value("blueWork")?.try_into().map_err(|err| Error::convert("blueWork", err))?,
@@ -324,24 +375,18 @@ impl TryCastFromJs for Header {
                         .get_value("pruningPoint")?
                         .try_into_owned()
                         .map_err(|err| Error::convert("pruningPoint", err))?,
-                    // ADR-0020: EVM commitments are optional JS fields; default to
-                    // zero (a v2 EVM-aware WASM getter/setter is a later follow-on,
-                    // mirroring the pow_algo_id note above).
-                    evm_payload_hash: Default::default(),
-                    evm_commitment_root: Default::default(),
-                    // ADR-0022: optional JS overlay-commitment field; default to zero
-                    // (a WASM getter/setter is a later follow-on, like the EVM fields).
-                    overlay_commitment_root: Default::default(),
-                    palw_state_root: Default::default(),
-                    // ADR-0038: the attempt envelope a PALW header carries. Empty here for the
-                    // same reason the fields above are zero — this constructor takes a plain JS
-                    // object and there is no WASM accessor for it yet. It is not optional in
-                    // `Header`, though, and leaving it out is why `Build WASM32 SDK` could not
-                    // compile at all while `Check WASM32` passed: the two exercise different
-                    // features, and only one of them reaches this initializer.
-                    palw_commitment: Default::default(),
+                    // Preserve every supplied hash-preimage field. Older JS callers may omit
+                    // the pre-GC2 optional fields; version 3 may never omit its extension.
+                    evm_payload_hash: optional_header_hash(&object, "evmPayloadHash")?,
+                    evm_commitment_root: optional_header_hash(&object, "evmCommitmentRoot")?,
+                    overlay_commitment_root: optional_header_hash(&object, "overlayCommitmentRoot")?,
+                    palw_state_root: optional_header_hash(&object, "palwStateRoot")?,
+                    palw_commitment: object.try_get_value("palwCommitment")?
+                        .map(|value| value.try_as_vec_u8()).transpose()?.unwrap_or_default(),
+                    gc2_extension,
                 };
 
+                header.try_finalize().map_err(|why| Error::convert("header", why))?;
                 Ok(header.into())
             } else {
                 Err(Error::Custom("supplied argument must be an object".to_string()))

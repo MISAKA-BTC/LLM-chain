@@ -1,13 +1,11 @@
 use borsh::{BorshDeserialize, BorshSerialize};
-use kaspa_consensus_core::{BlockHash, BlueWorkType, header::Header}; // PR-9.5e: block ids are Hash64
+use kaspa_consensus_core::{BlockHash, BlueWorkType, header::{Header, Gc2HeaderExtension, GC2_HEADER_VERSION}}; // PR-9.5e: block ids are Hash64
 use kaspa_hashes::Hash64; // kaspa-pq (ADR-0004 / design §12): utxo_commitment is 64-byte BLAKE2b-512
-use serde::{Deserialize, Serialize};
 use workflow_serializer::prelude::*;
 
 use crate::{RpcCompressedParents, RpcError, RpcResult};
 
-#[derive(Clone, Debug, Serialize, Deserialize, BorshSerialize, BorshDeserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default)]
 pub struct RpcOptionalHeader {
     /// Level: None - Cached hash
     pub hash: Option<BlockHash>,
@@ -37,9 +35,20 @@ pub struct RpcOptionalHeader {
     pub blue_score: Option<u64>,
     /// Level: Full
     pub pruning_point: Option<BlockHash>,
+    /// Included whenever the partial view includes header version 3.
+    pub gc2_extension: Option<Gc2HeaderExtension>,
 }
 
 impl RpcOptionalHeader {
+    pub fn check_gc2_extension_shape(&self) -> std::io::Result<()> {
+        match (self.version, self.gc2_extension) {
+            (None | Some(0..=2), None) => Ok(()),
+            (Some(GC2_HEADER_VERSION), Some(extension)) => extension.check_for_version(GC2_HEADER_VERSION),
+            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                "optional header GC2 extension requires its exact supported header version")),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.hash.is_none()
             && self.version.is_none()
@@ -54,6 +63,7 @@ impl RpcOptionalHeader {
             && self.blue_work.is_none()
             && self.blue_score.is_none()
             && self.pruning_point.is_none()
+            && self.gc2_extension.is_none()
     }
 }
 
@@ -79,6 +89,7 @@ impl From<Header> for RpcOptionalHeader {
             blue_work: Some(header.blue_work),
             blue_score: Some(header.blue_score),
             pruning_point: Some(header.pruning_point),
+            gc2_extension: (header.version == GC2_HEADER_VERSION).then_some(header.gc2_extension),
         }
     }
 }
@@ -99,6 +110,7 @@ impl From<&Header> for RpcOptionalHeader {
             blue_work: Some(header.blue_work),
             blue_score: Some(header.blue_score),
             pruning_point: Some(header.pruning_point),
+            gc2_extension: (header.version == GC2_HEADER_VERSION).then_some(header.gc2_extension),
         }
     }
 }
@@ -107,6 +119,10 @@ impl TryFrom<RpcOptionalHeader> for Header {
     type Error = RpcError;
 
     fn try_from(header: RpcOptionalHeader) -> RpcResult<Self> {
+        header.check_gc2_extension_shape().map_err(|why| RpcError::General(why.to_string()))?;
+        if header.version == Some(GC2_HEADER_VERSION) {
+            return Err(RpcError::General("GC2 consensus conversion requires a full header, not a partial optional view".into()));
+        }
         Ok(Self {
             hash: header.hash.ok_or(RpcError::MissingRpcFieldError("RpcHeader".to_owned(), "hash".to_owned()))?,
             version: header.version.ok_or(RpcError::MissingRpcFieldError("RpcHeader".to_owned(), "version".to_owned()))?,
@@ -142,6 +158,7 @@ impl TryFrom<RpcOptionalHeader> for Header {
             palw_state_root: Default::default(),
             // ADR-0038: RpcOptionalHeader has no palw field (cosmetic view); default to empty.
             palw_commitment: Default::default(),
+            gc2_extension: Default::default(),
         })
     }
 }
@@ -150,6 +167,10 @@ impl TryFrom<&RpcOptionalHeader> for Header {
     type Error = RpcError;
 
     fn try_from(header: &RpcOptionalHeader) -> RpcResult<Self> {
+        header.check_gc2_extension_shape().map_err(|why| RpcError::General(why.to_string()))?;
+        if header.version == Some(GC2_HEADER_VERSION) {
+            return Err(RpcError::General("GC2 consensus conversion requires a full header, not a partial optional view".into()));
+        }
         Ok(Self {
             hash: header.hash.ok_or(RpcError::MissingRpcFieldError("RpcHeader".to_owned(), "hash".to_owned()))?,
             version: header.version.ok_or(RpcError::MissingRpcFieldError("RpcHeader".to_owned(), "version".to_owned()))?,
@@ -186,13 +207,16 @@ impl TryFrom<&RpcOptionalHeader> for Header {
             palw_state_root: Default::default(),
             // ADR-0038: RpcOptionalHeader has no palw field (cosmetic view); default to empty.
             palw_commitment: Default::default(),
+            gc2_extension: Default::default(),
         })
     }
 }
 
 impl Serializer for RpcOptionalHeader {
     fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        store!(u16, &1, writer)?;
+        self.check_gc2_extension_shape()?;
+        let wire_version: u16 = if self.version == Some(GC2_HEADER_VERSION) { 7 } else { 1 };
+        store!(u16, &wire_version, writer)?;
 
         store!(Option<BlockHash>, &self.hash, writer)?;
         store!(Option<u16>, &self.version, writer)?;
@@ -208,6 +232,7 @@ impl Serializer for RpcOptionalHeader {
         store!(Option<BlueWorkType>, &self.blue_work, writer)?;
         store!(Option<u64>, &self.blue_score, writer)?;
         store!(Option<BlockHash>, &self.pruning_point, writer)?;
+        if let Some(extension) = self.gc2_extension { writer.write_all(&extension.to_bytes())?; }
 
         Ok(())
     }
@@ -215,10 +240,16 @@ impl Serializer for RpcOptionalHeader {
 
 impl Deserializer for RpcOptionalHeader {
     fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
-        let _version = load!(u16, reader)?;
+        let wire_version = load!(u16, reader)?;
+        if !matches!(wire_version, 1 | 7) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "unsupported optional header wire version"));
+        }
 
         let hash = load!(Option<BlockHash>, reader)?;
         let version = load!(Option<u16>, reader)?;
+        if (wire_version == 7) != (version == Some(GC2_HEADER_VERSION)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "optional header wire and GC2 version differ"));
+        }
         let parents_by_level = load!(Option<RpcCompressedParents>, reader)?;
         // PR-9.5c: merkle roots deserialised as Hash64.
         let hash_merkle_root = load!(Option<kaspa_hashes::Hash64>, reader)?;
@@ -231,8 +262,13 @@ impl Deserializer for RpcOptionalHeader {
         let blue_work = load!(Option<BlueWorkType>, reader)?;
         let blue_score = load!(Option<u64>, reader)?;
         let pruning_point = load!(Option<BlockHash>, reader)?;
+        let gc2_extension = if wire_version == 7 {
+            let mut bytes = [0u8; 192];
+            reader.read_exact(&mut bytes)?;
+            Some(Gc2HeaderExtension::from_bytes(&bytes)?)
+        } else { None };
 
-        Ok(Self {
+        let header = Self {
             hash,
             version,
             parents_by_level,
@@ -246,6 +282,9 @@ impl Deserializer for RpcOptionalHeader {
             blue_work,
             blue_score,
             pruning_point,
-        })
+            gc2_extension,
+        };
+        header.check_gc2_extension_shape()?;
+        Ok(header)
     }
 }

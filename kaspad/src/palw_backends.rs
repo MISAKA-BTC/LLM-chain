@@ -1755,19 +1755,37 @@ pub fn palw_class_default_residency_v1(available: Option<u64>) -> misaka_palw_sd
 /// every duty for hours on a host with 18.7 GB `MemAvailable`. The host-wide `MemAvailable` already
 /// counts those pages as available; the cgroup term did not.
 pub fn host_available_bytes_v1() -> Option<u64> {
-    let host = mem_available_bytes_v1()?;
-    Some(cgroup_headroom_bytes_v1().map_or(host, |cgroup| cgroup.min(host)))
+    host_budget_sample_v1(0).available
 }
 
-fn cgroup_headroom_bytes_v1() -> Option<u64> {
+// The memory bank consumes only available. Keep the diagnostic terms from
+// the same observation, including the absence of a usable host measurement.
+fn headroom_after_reserve_v1(host: Option<u64>, cgroup: Option<u64>, reserve: u64) -> Option<u64> {
+    host.map(|h| cgroup.map_or(h, |limit| limit.min(h)).saturating_sub(reserve))
+}
+
+pub(crate) fn host_budget_sample_v1(reserve: u64) -> kaspa_core::memory_budget::HeadroomSample {
+    let host_bytes = mem_available_bytes_v1();
     #[cfg(target_os = "linux")]
-    {
-        let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-        cgroup_headroom_from_v1(&own, process_lazyfree_bytes_v1(), |path| std::fs::read_to_string(path).ok())
-    }
+    let (cgroup_bytes, lazyfree_status, lazyfree_age_ms, lazyfree_eligible_bytes) = {
+        match host_bytes.and_then(|_| std::fs::read_to_string("/proc/self/cgroup").ok()) {
+            Some(own) => {
+                let reading = process_lazyfree_reading_v1();
+                let limit = cgroup_headroom_from_v1(&own, reading.credit, |path| std::fs::read_to_string(path).ok());
+                (limit, reading.status, reading.age_ms, reading.credit)
+            }
+            None => (None, "not_sampled", None, 0),
+        }
+    };
     #[cfg(not(target_os = "linux"))]
-    {
-        None
+    let (cgroup_bytes, lazyfree_status, lazyfree_age_ms, lazyfree_eligible_bytes) = (None, "unsupported", None, 0);
+    kaspa_core::memory_budget::HeadroomSample {
+        available: headroom_after_reserve_v1(host_bytes, cgroup_bytes, reserve),
+        host_bytes,
+        cgroup_bytes,
+        lazyfree_status,
+        lazyfree_age_ms,
+        lazyfree_eligible_bytes,
     }
 }
 
@@ -1785,7 +1803,7 @@ fn cgroup_headroom_bytes_v1() -> Option<u64> {
 /// other terms (the declared share, every reservation, the 1 GiB reserve) and the credit's cap
 /// ([`PALW_LAZYFREE_CREDIT_PERMILLE_V1`]) are what that error is spent against.
 #[cfg(target_os = "linux")]
-fn process_lazyfree_bytes_v1() -> u64 {
+fn process_lazyfree_reading_v1() -> lazyfree_sample::Reading {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     static SAMPLED: OnceLock<Arc<Mutex<lazyfree_sample::LazyFreeSample>>> = OnceLock::new();
@@ -1797,7 +1815,7 @@ fn process_lazyfree_bytes_v1() -> u64 {
                 // Date at the beginning: a slow smaps walk cannot make old
                 // page-table observations appear newly sampled on completion.
                 let started = Instant::now();
-                let result = std::fs::read_to_string("/proc/self/smaps_rollup").ok().map(|text| lazyfree_from_smaps_rollup_v1(&text));
+                let result = std::fs::read_to_string("/proc/self/smaps_rollup").ok().and_then(|text| parse_lazyfree_bytes_v1(&text));
                 if let Ok(mut sample) = writer.lock() {
                     sample.complete(started, result);
                 }
@@ -1809,7 +1827,9 @@ fn process_lazyfree_bytes_v1() -> u64 {
         }
         cell
     });
-    cell.lock().map(|sample| sample.credit(Instant::now(), Duration::from_secs(PALW_LAZYFREE_EXPIRY_SECS_V1))).unwrap_or(0)
+    cell.lock()
+        .map(|sample| sample.reading(Instant::now(), Duration::from_secs(PALW_LAZYFREE_EXPIRY_SECS_V1)))
+        .unwrap_or(lazyfree_sample::Reading { status: "lock_unavailable", age_ms: None, credit: 0 })
 }
 
 /// How often the lazily-freed-memory sampler reads `/proc/self/smaps_rollup`.
@@ -1829,17 +1849,19 @@ pub const PALW_LAZYFREE_CREDIT_PERMILLE_V1: u64 = 600;
 /// `LazyFree:` of a `smaps_rollup` text, in bytes (0 where the kernel does not print it).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn lazyfree_from_smaps_rollup_v1(text: &str) -> u64 {
-    text.lines()
-        .find_map(|line| {
-            let rest = line.strip_prefix("LazyFree:")?.trim();
-            rest.strip_suffix("kB")?.trim().parse::<u64>().ok().map(|kb| kb.saturating_mul(1024))
-        })
-        .unwrap_or(0)
+    parse_lazyfree_bytes_v1(text).unwrap_or(0)
+}
+
+fn parse_lazyfree_bytes_v1(text: &str) -> Option<u64> {
+    text.lines().find_map(|line| {
+        let rest = line.strip_prefix("LazyFree:")?.trim();
+        rest.strip_suffix("kB")?.trim().parse::<u64>().ok().map(|kb| kb.saturating_mul(1024))
+    })
 }
 
 /// The smallest `limit − (usage − reclaimable)` over a process's memory cgroup and every ancestor
 /// that sets a limit, from `/proc/self/cgroup`'s text and a reader for the cgroup filesystem.
-/// `lazy_free` is the process's clean `MADV_FREE`d bytes ([`process_lazyfree_bytes_v1`]): charged to
+/// `lazy_free` is the process's clean `MADV_FREE`d bytes (`process_lazyfree_reading_v1`): charged to
 /// every cgroup on the way up, reclaimable from each, so it is credited at every level — capped at
 /// [`PALW_LAZYFREE_CREDIT_PERMILLE_V1`] of that level's limit and at its own usage. cgroup v2's
 /// unified `0::<path>` reads `memory.max` (`max` is no limit) and `memory.current`; failing that,
@@ -2103,7 +2125,7 @@ pub fn host_memory_status_v1() -> String {
     #[cfg(target_os = "linux")]
     {
         let mib = |bytes: u64| bytes >> 20;
-        let lazy = process_lazyfree_bytes_v1();
+        let lazy = process_lazyfree_reading_v1().credit;
         let own = std::fs::read_to_string("/proc/self/cgroup").ok();
         let read = |path: &Path| std::fs::read_to_string(path).ok();
         let naive = own.as_deref().and_then(|text| cgroup_headroom_from_v1(text, 0, read));
@@ -3107,6 +3129,20 @@ mod tests {
         assert!(!crate::palw_artifact_pin::holding_is_pinned_v1(&holdings[0]), "the eviction released the pin");
         assert_eq!(incremental_replay_bytes_v1(&holdings[0]), Some(file), "and the file is charged again");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn budget_probe_preserves_missing_samples_and_the_existing_margin() {
+        let margin = 128_u64 << 20;
+        let live = 1_197_762_909;
+        for (host, cgroup) in [(None, None), (None, Some(9)), (Some(0), None), (Some(margin - 1), Some(margin)),
+            (Some(margin + live), None), (Some(u64::MAX), Some(margin + live)), (Some(margin + live), Some(u64::MAX))] {
+            let original = host.map(|h| cgroup.map_or(h, |c| c.min(h))).map(|h| h.saturating_sub(margin));
+            assert_eq!(headroom_after_reserve_v1(host, cgroup, margin), original);
+        }
+        assert_eq!(parse_lazyfree_bytes_v1("Rss: 10 kB"), None);
+        assert_eq!(parse_lazyfree_bytes_v1("LazyFree: 0 kB"), Some(0));
+        assert_eq!(parse_lazyfree_bytes_v1("LazyFree: 7 kB"), Some(7168));
     }
 
     /// **A cgroup's headroom is the least over the process's cgroup and its ancestors**, v2 first

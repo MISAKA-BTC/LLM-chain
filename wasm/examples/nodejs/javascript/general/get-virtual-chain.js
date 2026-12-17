@@ -29,7 +29,10 @@ const { networkId, encoding } = parseArgs();
 
   console.log("Getting virtual chain from sink hash...");
 
-  // 1. wait for the sink hash to be confirmed by 30 blocks
+  // Both calls sample the same starting hash independently. An unchanged sink gives no additions.
+  // 1. Only additions with sink.blueScore - block.blueScore > 30 qualify.
+  // A gap of 30 is excluded and 31 qualifies. This measures neither blocks nor DAA.
+  // The RPC can return an empty batch without waiting for the gap to grow.
   const virtualChainFromBlockResponseOne = await rpc.getVirtualChainFromBlock({
     startHash: sinkHash,
     includeAcceptedTransactionIds: true,
@@ -37,8 +40,11 @@ const { networkId, encoding } = parseArgs();
   });
   console.log({ virtualChainFromBlockResponseOne });
 
-  // 2. do not specify a minConfirmationCount, so the virtual chain will be returned from the sink hash
-  //    without waiting for any confirmations
+  // 2. Omitting minConfirmationCount has the same effect as zero. Batch limits still apply.
+  // For a sync client, undo removedChainBlockHashes in order before applying additions
+  // and their accepted IDs. Save the last applied addedChainBlockHashes entry as startHash.
+  // If none were added, keep the local tip after rollback. Check getPalwSettlement
+  // and the applicable contract separately for payment settlement.
   const virtualChainFromBlockResponseTwo = await rpc.getVirtualChainFromBlock({
     startHash: sinkHash,
     includeAcceptedTransactionIds: true,

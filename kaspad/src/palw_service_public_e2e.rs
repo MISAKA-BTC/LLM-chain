@@ -11,7 +11,7 @@ use kaspa_consensus::consensus::test_consensus::{TestConsensus, TestConsensusFac
 use kaspa_consensus_core::block::TemplateBuildMode;
 use kaspa_consensus_core::block::TemplateTransactionSelector;
 use kaspa_consensus_core::config::params::ForkActivation;
-use kaspa_consensus_core::config::params::{PALW_T12_GENESIS_BONDS, Params};
+use kaspa_consensus_core::config::params::{PALW_T12_GENESIS_BONDS, Params, palw_t12_pre_model_panel_one_params_v1};
 use kaspa_consensus_core::config::premine::{
     MAIN_PREMINE_INDEX, PALW_RC_BOND_FEE_FLOAT_SOMPI, PALW_T12_GENESIS_BOND_COLLATERAL_SOMPI, genesis_premine_utxos_for,
     premine_outpoint_for,
@@ -86,7 +86,8 @@ pub(super) const OUTSIDER: usize = 8;
 pub(super) fn key(card: usize) -> &'static libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair {
     static KEYS: std::sync::OnceLock<Vec<libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair>> = std::sync::OnceLock::new();
     &KEYS.get_or_init(|| {
-        (0..9)
+        // The extra keys pay only for fixture carriers, never for a panel seat.
+        (0..=2 * OUTSIDER as u8)
             .map(|i| {
                 let mut seed = [0xB0; 32];
                 seed[0] += i;
@@ -119,10 +120,10 @@ pub(super) fn fixture_config_with(
     constraint_v2: bool,
     tiled: bool,
 ) -> (Config, PalwConsensusParamsV2, Vec<Funding>, Vec<Funding>) {
-    let mut params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
-    // This historical fixture deliberately disarms dependencies of the later all-model route.
-    params.palw_model_panel_one_v1 = None;
-    params.palw_model_panel_one_retention_v1 = None;
+    // The service fixture exercises the historical G14 route. Start with its
+    // complete pre-ModelOne ruleset, including dormant Common Admission and
+    // Full Protocol, which depend on ModelOne and its retention fence.
+    let mut params = palw_t12_pre_model_panel_one_params_v1();
     let PalwConsensusMode::ConsensusV2(bundle) = &mut params.palw_consensus_mode else { unreachable!() };
     let mut row = 0;
     for object in &mut bundle.genesis_objects {
@@ -246,7 +247,9 @@ impl Chain {
         self.tc.get_virtual_daa_score()
     }
     pub(super) fn view(&self, claim: Hash64) -> PalwLegacyDisputeViewV1 {
-        self.tc.palw_legacy_dispute_v1(claim).unwrap()
+        self.tc
+            .palw_legacy_dispute_v1(claim)
+            .unwrap_or_else(|| panic!("claim {claim} is absent from the selected dispute state at DAA {}", self.daa()))
     }
     pub(super) async fn insert(&mut self, block: MutableBlock) -> Block {
         let block = block.to_immutable();
@@ -612,6 +615,7 @@ pub(super) fn panel_config(chain: &Chain, dir: &std::path::Path, bond: PalwBondK
     PalwPanelConfig {
         key_path: key_path.to_string_lossy().into_owned(),
         bond: format!("{}:{}", bond.0.transaction_id, bond.0.index),
+        strict_carrier_policy: None,
         fee_outpoint: Some(format!("{}:{}", funding.0.transaction_id, funding.0.index)),
         state_dir: dir.join("state"),
         court: chain.bundle.court,
@@ -2107,6 +2111,23 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
     let one_block_per_tick = case.staged_tokenizer()
         || case.native_prefix()
         || matches!(recovery_mode, Some(recovery::RecoveryMode::Network | recovery::RecoveryMode::NetworkVerifier));
+    // Once the verifier reserves the registered legacy claim it must run
+    // disclosure, replay and the producer and Panel commit/evidence/reveal
+    // steps before their original deadlines. The Panel scan visits a 64-block
+    // accepted-history page per two-second service tick. A 16-block test
+    // batch gives that scan room to catch up while advancing retry clocks.
+    // Setup and any explicit advances to fixed DAA fences stay unpaced.
+    let paced_registered_replay = matches!(
+        case,
+        PublicCase::TiledPrefixInitial
+            | PublicCase::TiledPrefixInherited
+            | PublicCase::TiledConstraintForbidden
+            | PublicCase::TiledConstraintStop
+            | PublicCase::TiledConstraintBeaten
+    );
+    const REGISTERED_REPLAY_BLOCKS_PER_TICK: usize = 16;
+    let worker_tick = Duration::from_secs(2);
+    let fast_poll = Duration::from_millis(100);
     let service_start = chain.history.len();
     let mut next_da_progress = chain.daa() + 100;
     let paced_socket = recovery.as_ref().is_some_and(|r| r.socket_transport()) && case.reacquire_honest();
@@ -2876,10 +2897,12 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
                         }
                     }
                     if panels.len() != all_seats.len() {
-                        for _ in 0..10 {
+                        let blocks = if paced_registered_replay { REGISTERED_REPLAY_BLOCKS_PER_TICK } else { 10 };
+                        for _ in 0..blocks {
                             pool_heartbeat_observed(&mut chain, &manager, &pool, claim, &mut recovery, &mut running).await;
                         }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        let pause = if paced_registered_replay { worker_tick } else { fast_poll };
+                        tokio::time::sleep(pause).await;
                         continue;
                     }
                     if let Some(best) = &producer_reward {
@@ -2903,7 +2926,11 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
                         .filter_map(|t| borsh::from_slice::<PalwLifecycleTxPayloadV2>(&t.payload).ok())
                         .map(|p| p.object)
                         .collect::<Vec<_>>();
+                    // The legacy answer and its demand belong to the same DA session.
+                    // Staged courts authenticate the carried binding and their own
+                    // acquisition requests in the corresponding monitor below.
                     if !case.native_prefix() && !case.staged_tokenizer() {
+                        assert!(demanded, "the legacy exact court acquired its demanded binding");
                         assert!(
                             chain.history[service_start..]
                                 .iter()
@@ -3074,9 +3101,6 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
                         }
                     }
                     assert!(reserved);
-                    if !case.staged_tokenizer() {
-                        assert!(demanded, "the legacy exact court acquired its demanded binding");
-                    }
                     assert!(chain.tc.palw_fraud_filer_status_v1(bond).unwrap().live.iter().all(|r| r.claim_id != claim));
                     eprintln!(
                         "[service-public] exact {case:?} conviction plus all {} Valid signer sanctions/reveals at DAA {}, producer collateral {} -> {}, kind4 consumed {} additional amount {}",
@@ -3172,7 +3196,8 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
             // Keep the original hard clock and the real-Honest/release assertions.
             pool_heartbeat_observed(&mut chain, &manager, &pool, claim, &mut recovery, &mut running).await;
         } else if demanded {
-            for _ in 0..50 {
+            let blocks = if paced_registered_replay { REGISTERED_REPLAY_BLOCKS_PER_TICK } else { 50 };
+            for _ in 0..blocks {
                 pool_heartbeat_observed(&mut chain, &manager, &pool, claim, &mut recovery, &mut running).await;
             }
         } else if reserved {
@@ -3184,7 +3209,8 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
             // producing before the target reserves, including while another claim is pursued.
             pool_heartbeat_observed(&mut chain, &manager, &pool, claim, &mut recovery, &mut running).await;
         }
-        tokio::time::sleep(if one_block_per_tick { Duration::from_secs(2) } else { Duration::from_millis(100) }).await;
+        let pause = if one_block_per_tick || (paced_registered_replay && reserved) { worker_tick } else { fast_poll };
+        tokio::time::sleep(pause).await;
     }
     if let Some(recovery) = recovery.as_mut() {
         recovery.finish(&chain, claim, service_start).await;

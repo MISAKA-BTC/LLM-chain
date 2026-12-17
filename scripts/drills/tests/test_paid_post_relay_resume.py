@@ -100,6 +100,24 @@ class PostRelayRecovery(unittest.TestCase):
     def recover(self):
         return launch.recover_relay(self.paid, self.peers, self.expected, self.final, self.trial)
 
+    def test_storage_cut_requires_a_complete_cached_sample(self):
+        self.paid.work.mkdir(exist_ok=True)
+        sample = {}
+
+        def first(method, args=None):
+            if method == 'getMetrics':
+                return dict(consensusMetrics=self.rpc(0, method, args)['consensusMetrics'], **sample)
+            return self.rpc(0, method, args)
+
+        self.peers[0].call.side_effect = first
+        for missing in ({}, dict(storageMetrics=None), dict(storageMetrics={})):
+            sample = missing
+            with self.assertRaises(launch.StorageSampleUnavailable):
+                launch.storage_cut(self.paid, self.peers, digest(6))
+        sample = dict(storageMetrics=dict(storageSizeBytes=0))
+        cut = launch.storage_cut(self.paid, self.peers, digest(6))
+        self.assertEqual([row['managedAllocatedBytes'] for row in cut['nodes']], [0, 100, 100])
+
     def test_selected_award_recovered_on_three_peers(self):
         self.assertEqual(self.recover(), (digest(4), self.relay))
 

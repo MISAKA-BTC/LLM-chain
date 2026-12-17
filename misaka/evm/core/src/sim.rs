@@ -132,9 +132,19 @@ pub fn simulate_call(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCa
     simulate_call_with_authority(snapshot, env, call, None)
 }
 
-/// Use the same fixed-contract and call-frame rules as a PQ block at this head.
+/// Non-persistent eth_call may inspect unreviewed code. Asset restrictions still apply.
 pub fn simulate_call_with_authority(
     snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall, pq: Option<&crate::executor::PqExecutionAuthority>,
+) -> Result<EthCallOutcome, EvmExecError> {
+    run_call(snapshot, env, call, pq, crate::pq_assets::ExecutionMode::ReadOnlySimulation)
+}
+
+fn run_call(
+    snapshot: &EvmStateSnapshot,
+    env: &EthCallEnv,
+    call: &EthCall,
+    pq: Option<&crate::executor::PqExecutionAuthority>,
+    mode: crate::pq_assets::ExecutionMode,
 ) -> Result<EthCallOutcome, EvmExecError> {
     let market = market_handlers_for_env_v2(env)?;
     let mut db = seed_cachedb(snapshot)?;
@@ -178,7 +188,7 @@ pub fn simulate_call_with_authority(
             Box::new(move |h| {
                 crate::precompiles::register_for_profile(h, f003_active, market.clone(), pq.map(|p| p.slh_verify_gas));
                 if pq.is_some() {
-                    crate::pq_assets::register(h, market.clone());
+                    crate::pq_assets::register_for_mode(h, market.clone(), mode);
                 }
             })
         })
@@ -205,7 +215,10 @@ pub fn estimate_gas_with_authority(
     snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall, pq: Option<&crate::executor::PqExecutionAuthority>,
 ) -> Result<u64, EvmExecError> {
     let cap = effective_gas(0, env.gas_limit);
-    let at_cap = simulate_call_with_authority(snapshot, env, &EthCall { gas_limit: cap, ..call.clone() }, pq)?;
+    let run = |gas_limit| {
+        run_call(snapshot, env, &EthCall { gas_limit, ..call.clone() }, pq, crate::pq_assets::ExecutionMode::Persistent)
+    };
+    let at_cap = run(cap)?;
     if !at_cap.success {
         return Err(EvmExecError::InvalidTx("execution reverted at the gas cap (cannot estimate gas)".to_string()));
     }
@@ -217,7 +230,7 @@ pub fn estimate_gas_with_authority(
         // A hard execution/setup fault (DB miss, invalid env) is NOT "needs more
         // gas" — propagate it rather than silently returning an inflated estimate
         // (audit H-03). Only a genuine revert/OOG (`Ok(false)`) bumps `lo`.
-        let ok = simulate_call_with_authority(snapshot, env, &EthCall { gas_limit: mid, ..call.clone() }, pq)?.success;
+        let ok = run(mid)?.success;
         if ok {
             hi = mid;
         } else {

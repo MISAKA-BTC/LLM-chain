@@ -4,7 +4,7 @@
 use super::*;
 use crate::{block::Block, mass::MassCalculator, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CarrierMeter {
     pub block: Cad1FlowVectorV1,

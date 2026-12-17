@@ -33,7 +33,7 @@ use rand::seq::SliceRandom;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
@@ -71,11 +71,12 @@ struct AnchorProbeInitializer {
     consensus_schedule_id: Vec<u8>,
     fork_id_fired: Vec<u8>,
     fork_id_next: u64,
-    peer_version: Arc<Mutex<Option<Version>>>,
+    peer_version: Mutex<Option<Version>>,
+    router: OnceLock<Weak<Router>>,
 }
 
 impl AnchorProbeInitializer {
-    fn new(params: &Params, peer_version: Arc<Mutex<Option<Version>>>) -> Self {
+    fn new(params: &Params) -> Self {
         let fork_id = fork_id_v1(params, 0);
         Self {
             network: params.network_name(),
@@ -85,7 +86,8 @@ impl AnchorProbeInitializer {
             consensus_schedule_id: params.consensus_schedule_id().as_bytes().to_vec(),
             fork_id_fired: fork_id.fired.as_bytes().to_vec(),
             fork_id_next: fork_id.next,
-            peer_version,
+            peer_version: Mutex::new(None),
+            router: OnceLock::new(),
         }
     }
 
@@ -109,6 +111,9 @@ impl AnchorProbeInitializer {
 #[async_trait::async_trait]
 impl ConnectionInitializer for AnchorProbeInitializer {
     async fn initialize_connection(&self, router: Arc<Router>) -> Result<(), ProtocolError> {
+        // A probe makes exactly one attempt. Remember the router before the first
+        // await, even when the handshake never reaches the hub's peer map.
+        let _ = self.router.set(Arc::downgrade(&router));
         let mut handshake = KaspadHandshake::new(&router);
         router.start();
         let peer_message = handshake.handshake(self.local_version().into()).await?;
@@ -131,7 +136,12 @@ const MAX_TCP_CONNS: usize = 512;
 const TCP_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Parser, Debug)]
-#[command(name = "misaka-dnsseeder", version, about = "MISAKA (kaspa-pq) DNS seeder — serves live peer IPs over DNS")]
+#[command(
+    name = "misaka-dnsseeder",
+    version,
+    long_version = kaspa_utils::git::version_with_commit(),
+    about = "MISAKA (kaspa-pq) DNS seeder — serves live peer IPs over DNS"
+)]
 struct Args {
     /// Network id (e.g. testnet-10) the co-located node serves. Used to derive the default
     /// node wRPC Borsh port when `--node-wrpc-borsh` is not given (testnet-10 => 127.0.0.1:27210),
@@ -148,7 +158,13 @@ struct Args {
     /// UDP bind for the DNS server. Real delegation needs port 53 (root or cap_net_bind_service).
     #[arg(long, default_value = "0.0.0.0:53", env = "MISAKA_SEEDER_LISTEN")]
     listen: String,
-    /// Anchor peer IPv4s (comma-separated) ALWAYS served (the seed nodes), for bootstrap.
+    /// Public T12 node profile. Use the same file as kaspad and verify configured anchors only.
+    #[arg(long, requires = "network_id")]
+    override_params_file: Option<std::path::PathBuf>,
+    /// Print expected P2P identifiers and exit without opening sockets.
+    #[arg(long, requires = "network_id")]
+    check_profile: bool,
+    /// Anchor peer IPv4s (comma-separated). Only verified peers are served.
     #[arg(long, default_value = "", env = "MISAKA_SEEDER_ANCHORS")]
     anchors: String,
     /// Max A records per response (a random subset of the live set).
@@ -197,15 +213,25 @@ fn validate_anchor_peer(peer: &Version, expected: &AnchorIdentity) -> Result<(),
     Ok(())
 }
 
-async fn probe_anchor(anchor: Ipv4Addr, p2p_port: u16, params: &Params, expected: &AnchorIdentity) -> Result<(), String> {
-    let peer_version = Arc::new(Mutex::new(None));
-    let initializer = Arc::new(AnchorProbeInitializer::new(params, peer_version.clone()));
-    let adaptor = Adaptor::client_only(Hub::new(), initializer, Default::default());
+async fn probe_anchor(
+    anchor: Ipv4Addr,
+    p2p_port: u16,
+    params: &Params,
+    expected: &AnchorIdentity,
+    deadline: Duration,
+) -> Result<(), String> {
+    let initializer = Arc::new(AnchorProbeInitializer::new(params));
+    let adaptor = Adaptor::client_only(Hub::new(), initializer.clone(), Default::default());
     let address = format!("{anchor}:{p2p_port}");
-    let connect_result = adaptor.connect_peer_with_retries(address, 1, Duration::ZERO).await.map_err(|error| error.to_string());
+    let result = timeout(deadline, adaptor.connect_peer(address)).await;
+    // NewPeer is queued asynchronously. Draining the hub alone can miss both a
+    // pending insertion and a router whose handshake was cancelled by timeout.
+    if let Some(router) = initializer.router.get().and_then(Weak::upgrade) {
+        router.close().await;
+    }
     adaptor.close().await;
-    connect_result?;
-    let peer = peer_version.lock().await.take().ok_or_else(|| "handshake completed without a peer version".to_string())?;
+    result.map_err(|_| "P2P ruleset probe timed out".to_string())?.map_err(|error| error.to_string())?;
+    let peer = initializer.peer_version.lock().await.take().ok_or_else(|| "handshake completed without a peer version".to_string())?;
     validate_anchor_peer(&peer, expected)
 }
 
@@ -345,12 +371,11 @@ async fn refresh_verified(
     // P2P port. Require the full handshake and exact identity/schedule match before advertising.
     let mut rejected: Vec<(Ipv4Addr, String)> = Vec::new();
     for anchor in anchors {
-        match tokio::time::timeout(Duration::from_secs(8), probe_anchor(*anchor, p2p_port, params, expected_identity)).await {
-            Ok(Ok(_)) => {
+        match probe_anchor(*anchor, p2p_port, params, expected_identity, Duration::from_secs(8)).await {
+            Ok(()) => {
                 set.insert(*anchor);
             }
-            Ok(Err(error)) => rejected.push((*anchor, error)),
-            Err(_) => rejected.push((*anchor, "P2P ruleset probe timed out".to_string())),
+            Err(error) => rejected.push((*anchor, error)),
         }
     }
     for (anchor, reason) in &rejected {
@@ -445,22 +470,57 @@ fn build_dns_response(query: &[u8], ips: &[Ipv4Addr], ttl: u32) -> Option<Vec<u8
     Some(resp)
 }
 
+fn discovery_params(network: NetworkId, profile: Option<&std::path::Path>) -> Result<Params, String> {
+    let Some(path) = profile else { return Params::from(network).validated_runtime_params() };
+    if network != NetworkId::with_suffix(NetworkType::Testnet, 12) {
+        return Err("--override-params-file is only supported on testnet-12".into());
+    }
+    let data = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let overrides: kaspa_consensus_core::config::params::OverrideParams =
+        serde_json::from_slice(&data).map_err(|e| format!("invalid T12 profile: {e}"))?;
+    if overrides.palw_common_duty.is_none() {
+        return Err("public T12 profile requires palw_common_duty".into());
+    }
+    let params = Params::from(network).override_params(overrides)?;
+    params.validated_runtime_params().map_err(|e| format!("invalid T12 rules: {e}"))
+}
+
 #[tokio::main]
 async fn main() {
-    kaspa_core::log::init_logger(None, "info");
     let args = Args::parse();
-    let anchors = parse_anchors(&args.anchors);
-    let node_rpc = resolve_node_rpc(&args.network_id, &args.node_rpc);
-    let network = match args.network_id.as_deref() {
-        Some(value) => NetworkId::from_str(value).unwrap_or_else(|error| {
-            warn!("[dnsseeder] invalid --network-id {value}: {error}; falling back to devnet identity checks");
-            NetworkId::new(NetworkType::Devnet)
-        }),
-        None => NetworkId::new(NetworkType::Devnet),
-    };
-    let params = Params::from(network);
+    let network = args.network_id.as_deref().unwrap_or("devnet").parse::<NetworkId>().unwrap_or_else(|e| {
+        eprintln!("invalid --network-id: {e}");
+        std::process::exit(2)
+    });
+    let params = discovery_params(network, args.override_params_file.as_deref()).unwrap_or_else(|e| {
+        eprintln!("invalid seeder configuration: {e}");
+        std::process::exit(2)
+    });
     let expected_identity = AnchorIdentity::from_params(&params);
     let p2p_port = network.default_p2p_port();
+    if args.check_profile {
+        println!(
+            "{}",
+            serde_json::json!({
+                "network": network.to_string(), "p2pPort": p2p_port,
+                "genesis": bytes_hex(&expected_identity.genesis_hash),
+                "params": bytes_hex(&expected_identity.consensus_params_id),
+                "identity": bytes_hex(&expected_identity.consensus_identity_id),
+                "schedule": bytes_hex(&expected_identity.consensus_schedule_id)
+            })
+        );
+        return;
+    }
+    let anchors = parse_anchors(&args.anchors);
+    // The address manager alone does not attest an exact profile or the default P2P port.
+    if args.override_params_file.is_some()
+        && (!args.anchors_only || anchors.is_empty() || anchors.iter().any(|ip| !is_routable_v4(ip)))
+    {
+        eprintln!("a public T12 profile requires --anchors-only and public IPv4 --anchors");
+        std::process::exit(2);
+    }
+    kaspa_core::log::init_logger(None, "info");
+    let node_rpc = resolve_node_rpc(&args.network_id, &args.node_rpc);
     info!("[dnsseeder] co-located node wRPC Borsh: {node_rpc}");
     info!(
         "[dnsseeder] anchor verification identity: network={}, p2p_port={}, schedule={:?}",
@@ -687,6 +747,98 @@ mod tcp_tests {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn outbound_close_before_hub_registration_releases_both_routers() {
+        struct EarlyClose(AnchorProbeInitializer);
+
+        #[async_trait::async_trait]
+        impl ConnectionInitializer for EarlyClose {
+            async fn initialize_connection(&self, router: Arc<Router>) -> Result<(), ProtocolError> {
+                self.0.initialize_connection(router.clone()).await?;
+                // Reproduce the exact event order independently of the OS scheduler:
+                // PeerClosing is queued before the connector can submit NewPeer.
+                assert!(router.close().await);
+                Ok(())
+            }
+        }
+
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let addr = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap();
+        let peer = Arc::new(AnchorProbeInitializer::new(&params));
+        let server = Adaptor::bidirectional(addr.into(), Hub::new(), peer.clone(), Default::default()).unwrap();
+        let early = Arc::new(EarlyClose(AnchorProbeInitializer::new(&params)));
+        let client = Adaptor::client_only(Hub::new(), early.clone(), Default::default());
+        tokio::task::yield_now().await;
+        timeout(Duration::from_secs(8), client.connect_peer(addr.to_string())).await.unwrap().unwrap();
+        let local = early.0.router.get().unwrap();
+        let remote = peer.router.get().unwrap();
+        timeout(Duration::from_secs(3), async {
+            while local.upgrade().is_some() || remote.upgrade().is_some() || client.has_peers() || server.has_peers() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("late NewPeer retained a closed probe");
+        client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn anchor_probe_releases_quiet_peer_after_success_rejection_and_timeout() {
+        // Keep the inbound handshake quiet after Ready, so unrelated traffic cannot
+        // accidentally clean up a missed outbound close. Delay Ready in the last case.
+        struct QuietPeer {
+            handshake: AnchorProbeInitializer,
+            delay_ready: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl ConnectionInitializer for QuietPeer {
+            async fn initialize_connection(&self, router: Arc<Router>) -> Result<(), ProtocolError> {
+                let mut handshake = KaspadHandshake::new(&router);
+                router.start();
+                let version = handshake.handshake(self.handshake.local_version().into()).await?;
+                router.set_identity(Version::try_from(version).unwrap().id);
+                self.handshake.router.set(Arc::downgrade(&router)).unwrap();
+                if self.delay_ready {
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    return Ok(());
+                }
+                handshake.exchange_ready_messages().await
+            }
+        }
+
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        for (wrong_schedule, delayed) in [(false, false), (true, false), (false, true)] {
+            let addr = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap();
+            let peer = Arc::new(QuietPeer { handshake: AnchorProbeInitializer::new(&params), delay_ready: delayed });
+            let server = Adaptor::bidirectional(addr.into(), Hub::new(), peer.clone(), Default::default()).unwrap();
+            tokio::task::yield_now().await;
+            let mut expected = AnchorIdentity::from_params(&params);
+            if wrong_schedule {
+                expected.consensus_schedule_id[0] ^= 1;
+            }
+            let deadline = if delayed { Duration::from_millis(800) } else { Duration::from_secs(8) };
+            let result = probe_anchor(Ipv4Addr::LOCALHOST, addr.port(), &params, &expected, deadline).await;
+            if delayed {
+                assert_eq!(result.unwrap_err(), "P2P ruleset probe timed out");
+            } else if wrong_schedule {
+                assert!(result.unwrap_err().contains("fence schedule id mismatch"));
+            } else {
+                result.unwrap();
+            }
+            let remote = peer.handshake.router.get().expect("version exchange did not complete");
+            timeout(Duration::from_secs(3), async {
+                while remote.upgrade().is_some() || server.has_peers() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("probe left a connection open");
+            server.close().await;
+        }
+    }
+
     #[test]
     fn resolve_node_rpc_explicit_and_fallback() {
         // explicit --node-wrpc-borsh / env wins over the network
@@ -709,11 +861,27 @@ mod tests {
     }
 
     #[test]
+    fn public_t12_profile_matches_live_rules_and_rejects_unconfigured_anchor() {
+        let t12 = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/t12-24618.json");
+        let params = discovery_params(t12, Some(&file)).unwrap();
+        let expected = AnchorIdentity::from_params(&params);
+        assert_eq!(bytes_hex(&expected.consensus_params_id), "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d");
+        assert_eq!(bytes_hex(&expected.consensus_schedule_id), "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669");
+        let advertised = AnchorProbeInitializer::new(&params).local_version();
+        validate_anchor_peer(&advertised, &expected).unwrap();
+        let old = AnchorIdentity::from_params(&discovery_params(t12, None).unwrap());
+        assert!(validate_anchor_peer(&advertised, &old).is_err());
+        assert!(discovery_params(NetworkId::new(NetworkType::Mainnet), Some(&file)).is_err());
+        assert!(discovery_params(t12, Some(&file.with_extension("missing"))).is_err());
+    }
+
+    #[test]
     fn anchor_identity_rejects_a_different_fence_schedule() {
         let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
         let params = Params::from(network);
-        let mut expected_schedule = vec![750, 1000, 1300, 1700, 2000, 3600, 5300, 5395, 5490, 5585, 15500, 18400];
-        expected_schedule.push(kaspa_consensus_core::config::params::PALW_T12_MODEL_PANEL_ONE_FENCE_DAA_V1);
+        let expected_schedule =
+            vec![750, 1000, 1300, 1700, 2000, 3600, 5300, 5395, 5490, 5585, 15500, 18400, 18640, 22649, 22760, 22850];
         assert_eq!(params.fence_schedule_v1(), expected_schedule);
         let expected = AnchorIdentity::from_params(&params);
         let mut peer = Version::new(

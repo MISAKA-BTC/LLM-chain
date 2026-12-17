@@ -6789,6 +6789,7 @@ from!(item: RpcResult<&kaspa_rpc_core::GetMoe3PositionResponse>, protowire::GetM
         real_sompi: item.real_sompi.clone(),
         virtual_sompi: item.virtual_sompi.clone(),
         seed_floor_sompi: item.seed_floor_sompi.clone(),
+        settlement_json: item.settlement.as_ref().map(|value| serde_json::to_string(value).expect("JSON-safe POSITION settlement")),
         error: None,
     }
 });
@@ -6810,5 +6811,7 @@ try_from!(item: &protowire::GetMoe3PositionResponseMessage, RpcResult<kaspa_rpc_
         real_sompi: item.real_sompi.clone(),
         virtual_sompi: item.virtual_sompi.clone(),
         seed_floor_sompi: item.seed_floor_sompi.clone(),
+        settlement: item.settlement_json.as_deref().map(serde_json::from_str).transpose()
+            .map_err(|error| RpcError::General(format!("invalid POSITION settlement: {error}")))?,
     }
 });

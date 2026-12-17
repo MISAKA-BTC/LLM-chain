@@ -1,5 +1,6 @@
 //! Ordinary MOE3 orders from the accepted transaction stream. The native
 //! payer's ALL signature binds its inputs, order, cash sink and refund owner.
+pub mod provisional;
 use super::*;
 use super::{moe3_award::{position, row}, qf1_terminal_court::{TABLE, key}};
 use crate::palw_model_market_v1::moe3::trade::{Creator, Trade};
@@ -160,6 +161,24 @@ impl RefundSlots {
         self.0 = left;
         Ok(())
     }
+}
+
+/// Read-only adoption check. A market payout can have left the deferred
+/// journal but still be waiting in the coinbase queue. The shared key prefix
+/// is conservative: an ambiguous row delays rollout, never deletes a payout.
+pub(crate) fn check_pq_market_drain(state: &PalwChainStateV2) -> Result<(), &'static str> {
+    if !state.evm_settlements.is_empty() {
+        return Err("parent still owes EVM MarketSettle operations");
+    }
+    let route = state.kernel_route.as_ref().ok_or("missing market refund state")?;
+    check_refund_snapshot(route, Some(&state.pending_payouts)).map_err(|_| "invalid funded refund journal")?;
+    if pending_refunds(state).next().is_some() {
+        return Err("deferred market refunds remain");
+    }
+    if state.pending_payouts_iter().any(|(k, _)| k.as_byte_slice()[0] == PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX) {
+        return Err("possible market payments remain in the payout queue");
+    }
+    Ok(())
 }
 
 fn deferred_count(state: &PalwChainStateV2) -> u32 {
@@ -435,6 +454,7 @@ mod refund_tests {
         fold(&mut b, &point, action).unwrap();
         assert_eq!(b.state.pending_payouts.len(), PALW_V2_MAX_PENDING_PAYOUTS);
         assert_eq!(deferred_count(&b.state), 1);
+        assert_eq!(check_pq_market_drain(&b.state), Err("deferred market refunds remain"));
         drain_refunds(&mut b).unwrap();
         assert_eq!(deferred_count(&b.state), 1);
         assert!(b.state.pending_payout(&palw_model_refund_payout_key_v1(&txid)).is_none());
@@ -453,6 +473,7 @@ mod refund_tests {
         assert_eq!(deferred_count(&b.state), 0);
         let refund = palw_model_refund_payout_key_v1(&txid);
         assert_eq!(b.state.pending_payout(&refund), Some(&row));
+        assert_eq!(check_pq_market_drain(&b.state), Err("possible market payments remain in the payout queue"));
         let mut paid_to_owner = 0;
         for _ in 0..(2 + PALW_V2_MAX_PENDING_PAYOUTS / PALW_V2_MAX_PAYOUTS_PER_BLOCK) {
             // Use the same parent prefix as the native coinbase builder and its journaled consumer.
@@ -465,6 +486,7 @@ mod refund_tests {
             drain_refunds(&mut b).unwrap();
         }
         assert_eq!(paid_to_owner, row.amount);
+        assert_eq!(check_pq_market_drain(&b.state), Ok(()));
         assert!(b.state.pending_payout(&refund).is_none());
         let paid = b.state.state_root();
         for entry in b.entries.iter().rev() {
@@ -589,6 +611,7 @@ fn fold_position(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2
 }
 
 pub struct PositionView {
+    pub settlement: Option<crate::market_external_v1::PositionSettlement>,
     pub root: Hash64,
     pub market: crate::palw_model_market_v1::moe3::MarketAmounts,
     pub balance: u128,
@@ -607,6 +630,7 @@ impl PalwChainStateV2 {
         let source = self.position_source(model, owner, bond).ok_or(ErrorKind::PermissionDenied)?;
         let corrupt = |e: PalwStateV2Error| Error::new(ErrorKind::InvalidData, e.to_string());
         Ok(PositionView {
+            settlement: None,
             market, root: self.state_root(),
             balance: self.position_value(&source).map_err(corrupt)?,
             allowance: self.position_value(&allowance_key(&source, owner, spender)).map_err(corrupt)?,

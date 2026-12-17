@@ -203,6 +203,7 @@ function pathRpc(path, method, params = {}, timeout = 12000) {
       done(resolve, body);
     };
     s.onerror = () => done(reject, new Error(path + " connection failed"));
+    s.onclose = () => { clearTimeout(to); reject(new Error(method + " closed without a reply")); };
   });
 }
 function seedRpc(method, params = {}, timeout = 12000){ return pathRpc(WS_PATH_SEED, method, params, timeout); }
@@ -389,26 +390,22 @@ function bpsNow(){
   return (dt > 0 && db >= 0) ? db/dt : null;
 }
 
-// Current block reward (per-block coinbase subsidy, in sompi) — derived live from the coinbase
-// emission in the recent window (see refreshTxFeedInner). NOTE: we do NOT use the REST
-// /info/blockreward + /info/halving endpoints: those read Kaspa's stock deflationary table
-// (500→440 MSK), which does not match Misaka's real ~2.3 MSK/block emission. Deriving from the
-// actual coinbase keeps the figure honest for this chain.
-let blockSubsidy = null;              // sompi; min coinbase-output-sum over the recent window
+// DAG coinbase outputs can include fees and deferred allocations.
+let meanCoinbaseOutputs = null;              // sample mean of observed coinbase output sums in sompi
 
 // Latest-transactions feed: derived node-direct from getBlocks(includeTransactions:true) so it
 // is always live (independent of the Postgres tx index, which can lag). Also yields the recent
-// miner-payout set (distinct largest-coinbase-output addresses) and the live TPS estimate.
+// set of known coinbase output addresses and the live TPS estimate.
 let txFeed = [];                      // newest-first: {txid, kind, addr, value, ins, outs, block, ts, coinbase}
 let txKnown = new Set();              // txids already in txFeed
 let txShown = new Set();              // txids already painted (flash only new arrivals)
 let txFeedBusy = false;
 const TX_FEED_LIMIT = 25;
 const TX_FEED_REFRESH_MS = 4000;
-let recentMiners = 0;                 // distinct coinbase-payout addresses in the window
+let recentOutputAddresses = null;                 // distinct coinbase-payout addresses in the window
 let tpsEma = null;                    // smoothed non-coinbase tx/s over the recent window
 let txFeedTs = 0;
-function dropTxFeed(){ txFeed = []; txKnown = new Set(); txShown = new Set(); recentMiners = 0; tpsEma = null; blockSubsidy = null; }
+function dropTxFeed(){ txFeed = []; txKnown = new Set(); txShown = new Set(); recentOutputAddresses = null; tpsEma = null; meanCoinbaseOutputs = null; }
 
 // formatting helpers for the hero band
 function fmtHashrate(hs){
@@ -1167,11 +1164,12 @@ async function renderModelClass(arg){
   const seatHtml = seatRows.map(s => `<tr><td class="mono" title="${esc(s.bondOutpoint)}">${esc(short(s.bondOutpoint, 10))}</td>
     <td>${s.ready ? `<span class="scan-ok">ready</span>` : `<span class="scan-warn">not ready</span>`}</td><td>${s.eligible == null ? "unreported" : s.eligible ? "eligible" : "held"}</td>
     <td class="num">${s.assigned == null ? "—" : num(s.assigned)}</td><td class="dim">${esc(s.hold ? (s.hold.message || s.hold.code || JSON.stringify(s.hold)) : "")}</td></tr>`).join("");
-  const assignments = panels && Array.isArray(panels.assignments)
+  const hasAssignments = panels?.available === true && Array.isArray(panels.assignments);
+  const assignments = hasAssignments
     ? panels.assignments.filter(a => String(a.classId || "").toLowerCase() === classId) : [];
   const panelHtml = assignments.map(a => `<tr><td><a class="hash" href="#/claim/${esc(a.claimId)}">${esc(short(a.claimId, 8))}</a></td>
     <td>${esc(a.licensedState || "—")}</td><td class="num">${num(a.validReceiptSeats)} / ${num(a.selectedPanelSeats)}</td>
-    <td>${(a.seats || []).map(s => `<span class="scan-chip mono" title="${esc(s.seatId)}">${esc(short(s.seatId, 8))} · ${esc(s.receiptStatus || "pending")}</span>`).join("")}</td>
+    <td>${(a.seats || []).map(s => `<span class="scan-chip mono" title="${esc(s.seatId)}">${esc(short(s.seatId, 8))} · ${esc(s.receiptStatus || "unknown")}</span>`).join("")}</td>
     <td class="num">${num(a.deadlineDaa)}</td></tr>`).join("");
   // producers + their claims of this class
   const bonds = Array.from(new Set(scanKnownBonds(classId).concat(seatRows.map(x => x.bondOutpoint).filter(Boolean)))).slice(0, 24);   // producers seen on the page + the class's seats (genesis bonds are both)
@@ -1197,9 +1195,9 @@ async function renderModelClass(arg){
     <h2 class="sec">Panel seats (${seatRows.length}) <span class="dim" style="font-size:13px">${esc(panel.source)} · DAA ${num(panel.tipDaa)}</span></h2>
     <div class="tblscroll"><table class="tbl"><thead><tr><th>Seat bond</th><th>Readiness</th><th>Eligible</th><th class="num">Assigned</th><th>Hold</th></tr></thead>
       <tbody>${seatHtml || `<tr><td colspan="5" class="dim">${seats && seats.__unsupported ? "getPalwPanelSeats is not served by this node" : "no seat for this class"}</td></tr>`}</tbody></table></div>
-    <h2 class="sec">Panel assignments (${assignments.length})${panels && panels.truncated ? ' <span class="dim" style="font-size:13px">node response capped at 512 across all classes</span>' : ""}</h2>
-    <div class="tblscroll"><table class="tbl"><thead><tr><th>Claim</th><th>State</th><th>Receipts</th><th>Drawn seats</th><th class="num">Deadline DAA</th></tr></thead>
-      <tbody>${panelHtml || `<tr><td colspan="5" class="dim">${panels && panels.__unsupported ? "getPalwPanelAssignments is not served by this node" : "no active panel assignment for this class"}</td></tr>`}</tbody></table></div>
+    <h2 class="sec">Reported Panel assignments (${hasAssignments ? assignments.length : "unknown"})${panels && panels.truncated ? ' <span class="dim" style="font-size:13px">node response capped at 512 across all classes</span>' : ""}</h2>
+    <div class="tblscroll"><table class="tbl"><thead><tr><th>Claim</th><th>State</th><th>Panel receipts / seats</th><th>Reported seats (including terminal claims)</th><th class="num">Panel deadline DAA</th></tr></thead>
+      <tbody>${panelHtml || `<tr><td colspan="5" class="dim">${!hasAssignments || panels.truncated ? "assignment coverage unknown" : "no panel assignment reported for this class"}</td></tr>`}</tbody></table></div>
     ${claimRulesView()}
     <h2 class="sec">Claims (${claims.length}) <span class="dim" style="font-size:13px">Final / Court / Expired · rounds spent/permitted</span></h2>
     <div class="tblscroll"><table class="tbl"><thead><tr><th>Claim</th><th>State</th><th class="num">Accepted DAA</th><th>Rounds</th><th>Producer</th></tr></thead>
@@ -1207,6 +1205,24 @@ async function renderModelClass(arg){
 }
 
 // ---- claim page: #/claim/<claim id>[/<executor bond>]
+function scanClaimView(reply, kind, id){
+  if (reply?.available !== true || reply.found !== true || !Number.isSafeInteger(reply.nowDaa) || reply.nowDaa < 0) return null;
+  let v;
+  try { v = JSON.parse(reply.viewJson); } catch { return null; }
+  if (v?.kind !== kind || v.nowDaa !== reply.nowDaa || typeof v.tipBlock !== "string" || !/^[0-9a-f]{128}$/.test(v.tipBlock) || /^0+$/.test(v.tipBlock)) return null;
+  return (kind === "palwClaimDetail" ? v.claim?.claimId : v.claimId) === id ? v : null;
+}
+function scanAuditStep(audit, awaiting, nowDaa){
+  const step = { k:"", n:"Capacity auditor receipts", d:"unknown" };
+  if (audit?.status === "not-applicable" && awaiting !== true) return { ...step, d:"not applicable" };
+  if (audit?.status !== "applicable") return step;
+  const { validReceipts:v, requiredReceipts:r, satisfied, auditedAtDaa:at } = audit;
+  if (typeof awaiting !== "boolean" || audit.awaiting !== awaiting || (awaiting && satisfied) ||
+      !Number.isSafeInteger(v) || v < 0 || !Number.isSafeInteger(r) || r < 1 || satisfied !== (v >= r) ||
+      (satisfied ? !Number.isSafeInteger(at) || at < 0 || at > nowDaa : at != null)) return step;
+  return { ...step, k:satisfied ? "done" : audit.awaiting === true ? "active" : "",
+    d:`${num(v)} / ${num(r)} · ${satisfied ? "quorum at DAA " + num(at) : "below quorum"}` };
+}
 async function renderClaim(arg){
   const __g = routeGen;
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -1215,33 +1231,79 @@ async function renderClaim(arg){
   let bond = bondRaw ? decodeURIComponent(bondRaw) : "";
   const head = `<div class="crumbs"><a href="#/">Home</a> › Claim</div>`;
   viewFor(__g).innerHTML = head + `<h1 class="page">Claim <span class="mono" style="font-size:15px">${esc(short(id, 12))}</span></h1><div class="loading">Loading…</div>`;
-  if (!/^[0-9a-f]{16,}$/.test(id)) return showErrFor(__g, "A claim id is hex.");
-  let claim = null;
-  const tryBond = async b => { const rows = await scanClaimsOf(b); const c = rows && rows.find(x => x.claimId === id); if (c) { claim = c; bond = b; } };
-  if (bond) await tryBond(bond);
-  if (!claim) for (const b of scanKnownBonds()) { await tryBond(b); if (claim) break; }
-  const asg = await palwRead("getPalwPanelAssignments", { claimId: id, seatId: "" });
-  if (curSeg() !== "claim") return;
-  const a = asg && Array.isArray(asg.assignments) ? asg.assignments[0] : null;
-  if (!claim && !a) return showErrFor(__g, "This node holds no record of that claim among the bonds this page knows (open it from a model or execution row), and it has no panel assignment for it.");
-  const c = claim || {};
+  if (!/^[0-9a-f]{128}$/.test(id)) return showErrFor(__g, "A claim id requires 128 hex digits.");
+  const [raw, status, asg] = await Promise.all([
+    // Older nodes close a socket on an unknown operation. Probe each optional
+    // method separately so the shared Panel connection survives either close.
+    pathRpc(WS_PATH, "getPalwClaimDetail", { claimHex:id }).catch(() => null),
+    pathRpc(WS_PATH, "getPalwFenceSchedule", { view:"claim-lifecycle", key:id }).catch(() => null),
+    palwRead("getPalwPanelAssignments", { claimId:id, seatId:"" }),
+  ]);
+  if (__g !== routeGen) return;
+  const detail = scanClaimView(raw, "palwClaimDetail", id);
+  const life = scanClaimView(status, "palwClaimLifecycle", id);
+  // Assignment RPC reports DAA only, which cannot identify the selected branch.
+  const a = asg?.available === true && Array.isArray(asg.assignments) && asg.assignments.length === 1 &&
+    asg.assignments[0]?.claimId === id && (!detail || asg.assignments[0].classId === detail.claim.classId) ? asg.assignments[0] : null;
+  const rc = a ? `${num(a.validReceiptSeats)} / ${num(a.selectedPanelSeats)} reported at DAA ${num(asg.tipDaa)} · ${esc(a.licensedState || "")}${a.fullSeat ? " · full seat " + esc(short(a.fullSeat, 8)) : ""} · branch unverified` : "unknown";
+  const panelReport = rc + (asg?.available === true && asg.truncated ? " · response truncated" : "");
+  if (!detail) {
+    // Older list responses have no selected block. Keep both observations separate.
+    let list = "";
+    for (const b of new Set([bond, ...scanKnownBonds()].filter(Boolean))) {
+      const row = (await scanClaimsOf(b))?.find(x => x.claimId === id);
+      if (__g !== routeGen) return;
+      if (row) {
+        list = `<div class="note">Bond list · ${esc(b)} · ${esc(row.phase || "unknown")} · model ${esc(row.classId || "unknown")}
+          · accepted DAA ${row.acceptedDaa ? num(row.acceptedDaa) : "unknown"} · rounds ${num(row.execFirstRound)}–${num(row.execLastRound)}
+          · tickets spent ${num(row.execTicketsSpent)} / ${num(row.execTickets)} · vesting ${esc(row.vestingStage || "unknown")}</div>`;
+        break;
+      }
+    }
+    viewFor(__g).innerHTML = head + `<h1 class="page">Claim ${esc(short(id, 12))}</h1>
+      <div class="note">Selected block unavailable. Claim status unknown. Certification and settlement unverified.</div>
+      ${list}<div class="note">Panel receipts · ${panelReport}</div>`;
+    return;
+  }
+  const row = detail.claim, lane = row.execLane;
+  bond = row.executorBond;
+  const listRow = bond ? (await scanClaimsOf(bond))?.find(x => x.claimId === id && x.executorBond === bond && x.classId === row.classId) : null;
+  if (__g !== routeGen) return;
+  const c = { ...row, isFreePrompt:row.freePrompt, deadlineDaa:row.phaseDeadlineDaa, execStage:lane?.stage,
+    execSpan:lane?.span, execCredit:lane?.credit, execTickets:lane?.tickets, execTicketsSpent:lane?.ticketsSpent,
+    execFirstRound:lane?.firstRound, execLastRound:lane?.lastRound };
+  const matched = life?.route === "chain" && life.tipBlock === detail.tipBlock && life.nowDaa === detail.nowDaa && !!c.classId && !!bond &&
+    life.phase === c.phase && life.classId === c.classId && life.bond === bond;
   const roundBlocks = (recent || []).filter(b => scanIsRound(b) && ((b.exec && b.exec.claimId === id) ||
       (!b.exec && b.round && b.round.bond === bond && c.execTickets > 0 && b.round.round >= Number(c.execFirstRound) && b.round.round <= Number(c.execLastRound))));
   const st = (done, active, fail) => fail ? "fail" : done ? "done" : active ? "active" : "";
   const phase = String(c.phase || ""), isFinal = phase === "final", isVoid = phase === "voided";
   const steps = [];
   steps.push({ k: st(!!c.acceptedDaa), n: "Attempt", d: c.acceptedDaa ? `accepted at DAA ${num(c.acceptedDaa)} in ${c.acceptedBlock ? linkBlock(c.acceptedBlock) : "—"}${c.reboundDaa ? ` · re-anchored at ${num(c.reboundDaa)}` : ""}` : "not seen" });
-  steps.push({ k: st(c.boundDaa != null, phase === "provisional", false), n: "Panel bind", d: c.boundDaa != null ? `bound at DAA ${num(c.boundDaa)} · ${num((c.seats || []).length)} seat(s)` : "waiting for the panel draw" + (c.deadlineDaa && phase === "provisional" ? ` (by DAA ${num(c.deadlineDaa)})` : "") });
-  const rc = a ? `${num(a.validReceiptSeats)} Valid receipt seat(s) of ${num(a.selectedPanelSeats)} · ${esc(a.licensedState || "")}${a.fullSeat ? " · full seat " + esc(short(a.fullSeat, 8)) : ""}` : "assignment not reported by this node";
-  steps.push({ k: st(["receipt_licensed", "final"].includes(phase), phase === "panel_bound", isVoid && c.boundDaa != null && !isFinal), n: "Receipts", d: rc + (phase === "panel_bound" && c.deadlineDaa ? ` · receipt window ends DAA ${num(c.deadlineDaa)}` : "") });
-  steps.push({ k: st(isFinal, ["receipt_licensed", "default_disputed"].includes(phase), isVoid), n: "Final / Court", d: isFinal ? `Final at DAA ${num(c.phaseDaa)}` : isVoid ? `voided at DAA ${num(c.phaseDaa)} · ${esc(c.voidReason || "")}` : phase === "default_disputed" || Number(c.openCourts) > 0 ? `court open (${num(c.openCourts)}) · deadline DAA ${num(c.deadlineDaa)}` : phase === "receipt_licensed" ? `licensed; Final floor at DAA ${num(c.deadlineDaa)}` : "—" });
-  steps.push({ k: c.securityCertification === "certified" ? "done" : "", n: "SecurityCertified", d: c.securityCertification ? esc(c.securityCertification) : "not reported by this node; Final alone does not establish certification" });
+  const seatCount = Array.isArray(c.seats) ? num(c.seats.length) : "unknown";
+  steps.push({ k: st(c.boundDaa != null, phase === "provisional", false), n: "Panel bind", d: c.boundDaa != null ? `bound at DAA ${num(c.boundDaa)} · reported seats: ${seatCount} (history not included)` : phase === "provisional" ? "waiting for the panel draw" + (c.deadlineDaa ? ` (by DAA ${num(c.deadlineDaa)})` : "") : "not reported" });
+  steps.push({ k:"", n:"Panel receipts", d:panelReport + (phase === "panel_bound" && c.deadlineDaa ? ` · claim receipt window ends DAA ${num(c.deadlineDaa)}` : "") });
+  steps.push(scanAuditStep(matched ? life.capacityAudit : null, detail.awaitsCapacityAudit, detail.nowDaa));
+  const waiting = detail.awaitsCapacityAudit === true ? " · awaiting capacity audit" : "";
+  const deadline = c.deadlineDaa === null ? "phase deadline not set" : c.deadlineDaa === undefined ? "phase deadline unknown" : `deadline DAA ${num(c.deadlineDaa)}`;
+  const resolution = isFinal ? `Final at DAA ${num(c.phaseDaa)}` :
+    isVoid ? `voided at DAA ${num(c.phaseDaa)} · ${esc(c.voidReason || "")}` :
+    phase === "default_disputed" || Number(c.openCourts) > 0 ? `court open (${num(c.openCourts)})${waiting} · ${deadline}` :
+    phase === "receipt_licensed" ? `licensed${waiting} · ${waiting || c.deadlineDaa == null ? deadline : "Final floor at DAA " + num(c.deadlineDaa)}` : "—";
+  steps.push({ k: st(isFinal, ["receipt_licensed", "default_disputed"].includes(phase), isVoid), n: "Final / Court", d:resolution });
+  const cert = matched && (life.certificationCode !== c.securityCertification || life.securityCertified !== (c.securityCertification === "certified")) ? null : c.securityCertification;
+  steps.push({ k: cert === "certified" ? "done" : "", n: "SecurityCertified", d: esc(cert || "unknown") });
+  const held = matched && cert && life.certification?.heldRewardSompi;
+  steps.push({ k:"", n:"Certification reward held", d:Number.isSafeInteger(held) && held >= 0 ? num(held) + " sompi" : "unknown" });
+  steps.push({ k:"", n:"Claim-local settlement", d:esc(c.claimLocalSettlement || "unknown") });
+  steps.push({ k:"", n:"Reward vesting", d:esc(listRow?.vestingStage || "unknown") + " · separate bond list, branch unverified" });
   const stg = String(c.execStage || "");
-  steps.push({ k: st(stg === "scheduled", stg === "credited" || stg === "maturing", false), n: "Maturity", d: stg ? `execution lane: ${esc(stg)} (span ${num(c.execSpan)}, credit ${num(c.execCredit)})${c.vestingStage ? " · reward " + esc(c.vestingStage) : ""}` : isFinal ? "earned no execution credit, or the state no longer keeps it" : "—" });
+  steps.push({ k: st(stg === "scheduled", stg === "credited" || stg === "maturing", false), n: "Execution maturity", d: stg ? `execution lane: ${esc(stg)} (span ${num(c.execSpan)}, credit ${num(c.execCredit)})` : isFinal ? "earned no execution credit, or the state no longer keeps it" : "—" });
   const t = Number(c.execTickets) || 0, n = Number(c.execTicketsSpent) || 0;
-  steps.push({ k: st(t > 0 && n >= t, t > 0 && n < t, isVoid && t > 0), n: "Execution rounds", d: t > 0 ? `<span class="scan-bar ${n >= t ? "done" : ""}"><i style="width:${Math.round(100 * n / t)}%"></i></span> <b>${num(n)}</b> accepted of ${num(t)} permitted · rounds ${num(c.execFirstRound)}–${num(c.execLastRound)}` : "no tickets minted" });
+  steps.push({ k: st(t > 0 && n >= t, t > 0 && n < t, isVoid && t > 0), n: "Execution rounds", d: t > 0 ? `<span class="scan-bar ${n >= t ? "done" : ""}"><i style="width:${Math.round(100 * n / t)}%"></i></span> <b>${num(n)}</b> accepted of ${num(t)} permitted · rounds ${num(c.execFirstRound)}–${num(c.execLastRound)}` : lane?.tickets === 0 ? "no tickets in this lane" : "execution lane unavailable or no longer retained" });
   const kv = [["Claim id", `<span class="hash">${esc(id)}</span>`], ["Model", `<a href="#/models/${esc(c.classId || "")}">${esc(scanClaimClassName(c.classId))}</a>`],
-    ["Producer bond", `<span class="mono">${esc(bond || "—")}</span>`], ["Source", c.isFreePrompt ? "free-prompt" : "attempt"]];
+    ["Producer bond", `<span class="mono">${esc(bond || "—")}</span>`], ["Source", c.isFreePrompt ? "free-prompt" : "attempt"],
+    ["Selected block", linkBlock(detail.tipBlock) + " · evaluated at DAA " + num(detail.nowDaa)]];
   viewFor(__g).innerHTML = head + `<h1 class="page">Claim <span class="mono" style="font-size:15px">${esc(short(id, 12))}</span></h1>
     <div class="kv">${kv.map(x => `<div class="row"><div class="key">${x[0]}</div><div class="val">${x[1]}</div></div>`).join("")}</div>
     <h2 class="sec">Timeline</h2>
@@ -1422,8 +1484,7 @@ async function refreshHomeInner(){
   try { supply = await rpc("getCoinSupply"); } catch { supply = null; }
   const nativeSettlement = await readNativeSettlement();
   // DNS-finality overlay status (kaspa-pq) — cheap, best-effort
-  let dns = null;
-  try { dns = await rpc("getDnsConfirmation"); } catch { dns = null; }
+  const { dns, vs, label: dnsLabel } = await readDnsView();
   await refreshBridgeAnchorBlue(dns);   // claude-bridge-fresh-v2
   // **This chain is not found by hashing, so it does not report a hashrate.**
   //
@@ -1459,13 +1520,13 @@ async function refreshHomeInner(){
   document.getElementById("footNet").textContent = dag.network || "—";
   const supplyVal = supply ? coin(supply.circulatingSompi)+" "+SYMBOL : "n/a";
   const supplySub = supply ? "max "+coin(supply.maxSompi)+" "+SYMBOL : "needs --utxoindex";
-  const dnsVal = nativeSettlement && nativeSettlement.dnsRetiredAt != null ? "PALW native settlement" : dns ? (dns.dnsConfirmed ? "DNS confirmed" : (dns.powConfirmed ? "PoW confirmed" : "pending"))
-                     : "n/a";
-  const dnsSub = nativeSettlement && nativeSettlement.dnsRetiredAt != null ? "DNS validator role retired" : dns ? `${ROLLOUT_STAGES[dns.rolloutStage]||("stage "+dns.rolloutStage)} · ${DNS_HEALTH[dns.health]||("health "+dns.health)}`
-                       + bridgeFreshNote(dns, sbs)
-                     : "overlay";
+  const dnsVal = nativeSettlement?.dnsRetiredAt != null ? "PALW native settlement"
+    : dnsLabel || (dns.dnsConfirmed ? "DNS confirmed" : (dns.powConfirmed ? "PoW confirmed" : "pending"));
+  const dnsSub = nativeSettlement?.dnsRetiredAt != null ? "DNS validator role retired" : dnsLabel ? "DNS finality"
+    : `${ROLLOUT_STAGES[dns.rolloutStage]||("stage "+dns.rolloutStage)} · ${DNS_HEALTH[dns.health]||("health "+dns.health)}`
+      + bridgeFreshNote(dns, sbs, vs);
   // ONE uniform grid: headline metrics + chain/overlay/economics detail, every box the same size
-  // (dynamic TPS/BPS/Miners/Block reward come from the rolling rate window + tx sweep).
+  // (dynamic TPS/BPS/coinbase statistics come from the rolling rate window + tx sweep).
   const bps = bpsNow();
   const circ = supply ? Number(supply.circulatingSompi)/10**DECIMALS : null;
   const maxc = supply ? Number(supply.maxSompi)/10**DECIMALS : null;
@@ -1512,14 +1573,14 @@ async function refreshHomeInner(){
     { sec:"PALW consensus", k:"BPS", v: bpsShown==null?"—":bpsShown.toLocaleString("en-US",{maximumFractionDigits:4}), s:"DAG blocks/s" },
     { sec:"PALW consensus", k:"TPS", v: tpsEma==null?"—":tpsEma.toLocaleString("en-US",{maximumFractionDigits:2}), s:"excl. coinbase" },
     { sec:"PALW consensus", k:"Mempool", v: num(info.mempoolSize), s:"txs waiting" },
-    { sec:"PALW consensus", k:"Miners", v: recentMiners?num(recentMiners):"—", s:"recent payouts", href:"#/miners" },
+    { sec:"PALW consensus", k:"Output addresses", v: recentOutputAddresses==null?"—":num(recentOutputAddresses), s:"known coinbase addresses", href:"#/miners" },
 
     { sec:"Supply", k:"Circulating", v: circ==null?"—":fmtCompact(circ)+" "+SYMBOL,
       // NOT "mined": on this chain the overwhelming majority of circulating supply is the genesis
       // premine, and calling 47% of the cap "mined" claimed an emission history that never happened.
       s: minedPct==null?"supply":(minedPct.toLocaleString("en-US",{maximumFractionDigits:2})+"% of cap"), cls:"good" },
-    { sec:"Supply", k:"Block reward", v: blockSubsidy==null?"—":(Number(blockSubsidy)/10**DECIMALS).toLocaleString("en-US",{maximumFractionDigits:2})+" "+SYMBOL,
-      s: palw ? "mean minted/block · rest escrowed" : "per block" },
+    { sec:"Supply", k:"Coinbase outputs", v: meanCoinbaseOutputs==null?"—":(Number(meanCoinbaseOutputs)/10**DECIMALS).toLocaleString("en-US",{maximumFractionDigits:DECIMALS})+" "+SYMBOL,
+      s:"sample mean including fees" },
     { sec:"Supply", k:"Max supply", v: maxc==null?"—":fmtCompact(maxc)+" "+SYMBOL, s:"MSK cap" },
 
     { sec:"Network", k:"Network", v: esc(dag.network||"—"), s:"v"+esc(info.serverVersion||"?"), cls:"acc" },
@@ -1779,7 +1840,7 @@ function linkAddrShort(a){ return `<a class="hash" href="#/address/${esc(a)}">${
 
 // Throttled, node-direct sweep of the recent DAG window for transactions. Independent of the
 // Postgres tx index (which can lag) → the feed is always live. Also derives the recent
-// miner-payout set and the live (non-coinbase) TPS estimate.
+// coinbase address count and the live (non-coinbase) TPS estimate.
 async function maybeRefreshTxFeed(sink){
   if (txFeedBusy) return;
   if (Date.now() - txFeedTs < TX_FEED_REFRESH_MS) return;
@@ -1787,6 +1848,9 @@ async function maybeRefreshTxFeed(sink){
   try { await refreshTxFeedInner(sink); } catch {} finally { txFeedTs = Date.now(); txFeedBusy = false; }
 }
 async function refreshTxFeedInner(sink){
+  // Do not present the last sample as current if the new sweep fails or is empty.
+  meanCoinbaseOutputs = null;
+  recentOutputAddresses = null;
   // getBlocks returns blocks FORWARD of lowHash, so anchor a window behind the sink. Reuse the
   // recent-blocks anchor when available; otherwise walk selectedParentHash back from the sink.
   let anchor = recentLow;
@@ -1803,14 +1867,8 @@ async function refreshTxFeedInner(sink){
   const blocks = gb.blocks || [];
   if (!blocks.length){ renderTxFeed(); return; }   // swept, nothing forward → paint the empty-state note
 
-  const miners = new Set();
+  const sample = observedCoinbase(blocks);
   let nNonCoinbase = 0, minTs = Infinity, maxTs = 0;
-  // **Mean coinbase, not minimum.** The minimum is not the subsidy on this chain: a PALW block
-  // withholds its claim's escrowed worker reward from its own coinbase (ADR-0042 Decision 10) and
-  // pays it out only when that claim reaches Final, so per-block coinbase legitimately ranges from
-  // near zero to several times the base. Taking the smallest sample reported 0.0037 MSK/block on
-  // the previous network against a measured ~573 MSK/block actually minted.
-  let cbSum = 0, cbBlocks = 0;
   const fresh = [];
   const windowIds = new Set();        // every non-coinbase txid in THIS sweep's window (dedup floor)
   for (const blk of blocks){
@@ -1819,17 +1877,12 @@ async function refreshTxFeedInner(sink){
     if (bts){ if (bts<minTs) minTs=bts; if (bts>maxTs) maxTs=bts; }
     for (const t of (blk.transactions||[])){
       const kind = txKind(t);
-      // true largest output (by value) is the representative payee — miner subsidy for coinbase,
-      // recipient/change for a transfer. If it has no address (non-standard), addr stays null.
+      if (kind.key === "coinbase") continue;
+      // For the transfer feed, use the largest output as a representative address.
       const outs = (t.outputs||[]);
       let maxOut=null, value=0;
       for (const o of outs){ const v=Number(o.value||0); value+=v; if (!maxOut || v>Number(maxOut.value||0)) maxOut=o; }
       const addr = (maxOut && maxOut.verboseData && maxOut.verboseData.scriptPublicKeyAddress) || null;
-      if (kind.key === "coinbase"){                 // mining issuance → Miners stat + subsidy, not the feed
-        if (addr) miners.add(addr);
-        if (value>0){ cbSum += value; cbBlocks++; }
-        continue;
-      }
       nNonCoinbase++;
       const id = t.verboseData && t.verboseData.transactionId;
       if (!id) continue;
@@ -1847,8 +1900,8 @@ async function refreshTxFeedInner(sink){
     // bound dedup memory without resurrecting in-window txs: floor = this window's ids ∪ feed ids
     if (txKnown.size > 4000) txKnown = new Set([...windowIds, ...txFeed.map(t=>t.txid)]);
   }
-  recentMiners = miners.size;
-  if (cbBlocks > 0) blockSubsidy = cbSum / cbBlocks;        // mean minted per block (sompi)
+  recentOutputAddresses = sample.sampled ? sample.known : null;
+  meanCoinbaseOutputs = sample.mean;
   const span = (maxTs>minTs) ? (maxTs-minTs)/1000 : 0;
   if (span > 0){ const tps = nNonCoinbase/span; tpsEma = (tpsEma==null) ? tps : (tpsEma*0.6 + tps*0.4); }
   renderTxFeed();
@@ -1883,8 +1936,13 @@ async function renderBlock(hash){
     <h1 class="page">Block</h1><div class="loading">Loading block…</div>`;
   let r;
   try { r = await rpc("getBlock", { hash: hash.toLowerCase(), includeTransactions: true }); }
-  catch (e) { return showErrFor(__g, `Block not found: ${esc(e.message)}`, hash); }
-  if (!r || !r.block) return showErrFor(__g, "Block not found.", hash);
+  catch (e) {
+    const message = String(e.message || e);
+    const kind = /cannot find header /i.test(message) ? "Block not found"
+      : /cannot find full block /i.test(message) ? "Block body unavailable" : "Block read failed";
+    return showErrFor(__g, `${kind} · ${esc(message)}`, hash);
+  }
+  if (!r || !r.block) return showErrFor(__g, "Block data unavailable.", hash);
   const blk = r.block, hd = blk.header, vd = blk.verboseData || {};
   const txs = blk.transactions || [];
   txs.forEach(t => { const id = t.verboseData && t.verboseData.transactionId; if (id) txCache.set(id, { tx: t, blockHash: hd.hash }); });
@@ -1892,43 +1950,47 @@ async function renderBlock(hash){
 
   // DNS finality for this block (kaspa-pq ADR-0009): is it covered by the stake-confirmed anchor,
   // and which validators have attested (scored) it? Best-effort — overlay calls never block the page.
-  let bdns = null; try { bdns = await rpc("getDnsConfirmation", { blockHash: String(hd.hash).toLowerCase() }); } catch {}
-  const _bDaa       = Number(hd.daaScore || 0);
+  const lookupHash = String(hd.hash).toLowerCase();
+  const [{ dns: bdns, label: dnsLabel }, blockNativeStatus, reserve] = await Promise.all([
+    readDnsView(lookupHash), readNativeSettlement(), readBlockReserve(lookupHash),
+  ]);
   const _anchorHash = bdns && bdns.lastDnsConfirmedAnchor ? String(bdns.lastDnsConfirmedAnchor).toLowerCase() : "";
   const _anchorDaa  = bdns ? Number(bdns.lastDnsConfirmedAnchorDaaScore || 0) : 0;
-  // Prefer the node's authoritative per-block evaluation (block_* from getDnsConfirmation(blockHash));
-  // fall back to the client-side heuristic only on older nodes that do not return them.
-  const _hasSrv     = bdns && (typeof bdns.blockIsDnsFinal === "boolean" || typeof bdns.blockIsConfirmedAnchor === "boolean");
-  const _isAnchor   = _hasSrv ? !!bdns.blockIsConfirmedAnchor
-                              : (_anchorHash && /[1-9a-f]/.test(_anchorHash) && _anchorHash === String(hd.hash).toLowerCase());
-  const _dnsFinal   = _hasSrv ? !!bdns.blockIsDnsFinal
-                              : (bdns && bdns.dnsConfirmed && _anchorDaa > 0 && vd.isChainBlock && _bDaa <= _anchorDaa);
-  const blockNativeStatus = await readNativeSettlement();
+  // Different blocks can share a DAA. Only an exact confirmed anchor identifies a
+  // block on peers missing per-block verdicts. Never override an explicit negative.
+  const _isAnchor = bdns?.dnsConfirmed === true && bdns.blockIsConfirmedAnchor !== false
+    && bdns.blockIsDnsFinal !== false && /^[0-9a-f]{128}$/.test(_anchorHash)
+    && /[1-9a-f]/.test(_anchorHash) && _anchorHash === lookupHash;
+  const _dnsFinal = bdns?.dnsConfirmed === true && bdns.blockIsDnsFinal === true;
+  const scoreUnavailable = blockNativeStatus?.dnsRetiredAt != null ? "DNS voting retired"
+    : dnsLabel || (bdns?.blockFound === false ? "Block not found in DNS lookup"
+      : !_isAnchor && typeof bdns?.blockIsDnsFinal !== "boolean" ? "Block finality unavailable" : "");
   const _dnsCell = blockNativeStatus && blockNativeStatus.dnsRetiredAt != null
     ? `<span class="pill">DNS role retired</span> · <a href="#/finality">native settlement heads</a>`
+    : scoreUnavailable ? scoreUnavailable
     : _isAnchor
     ? '<span class="pill chain">stake-confirmed anchor</span>'
     : _dnsFinal
       ? `<span class="pill chain">DNS-final</span> <span class="dim">(≤ confirmed anchor @ DAA ${num(_anchorDaa)})</span>`
       : (bdns && bdns.dnsConfirmed)
-        ? `<span class="pill">not yet DNS-final</span> <span class="dim">(beyond the confirmed anchor @ DAA ${num(_anchorDaa)})</span>`
+        ? `<span class="pill">No DNS confirmation for this block</span>`
         : '<span class="dim">DNS overlay not confirming</span>';
-  // DNS score = the StakeScore (stake-weight) confirming this block's finality, plus the attestation
-  // shards in the recent window whose anchor sits at/above this block (so they transitively finalize it).
-  // A validator attests ~one anchor per epoch, so an exact-hash match is rare — coverage is the real signal.
-  const _coverAtts   = (attLog || []).filter(a => Number(a.targetDaa) >= _bDaa);
+  // Only attribute directly targeted shards. DAA order alone does not establish ancestry.
+  const _coverAtts = (attLog || []).filter(a => String(a.targetHash || "").toLowerCase() === lookupHash);
   const _coverShards = _coverAtts.reduce((s,a)=>s + (Number(a.nAtt)||1), 0);
   const _coverVals   = [...new Set(_coverAtts.map(a=>short(a.validatorId,8)))];
   let _scoreCell;
-  if (_isAnchor || _dnsFinal){
+  if (scoreUnavailable) {
+    _scoreCell = !bdns ? "DNS read failed" : bdns.available !== true ? "DNS unavailable" : "Unavailable";
+  } else if (_isAnchor || _dnsFinal){
     const _sd = (bdns && bdns.stakeDepth!=null && bdns.stakeDepth!=="")
       ? `<span class="pill chain">StakeScore ${esc(bdns.stakeDepth)} / ${esc(bdns.requiredStakeDepth)} req</span>` : "";
     const _ev = _coverAtts.length
-      ? `<span class="dim">${num(_coverShards)} attestation shard(s) in window confirm this block · ${_coverVals.join(", ")}</span>`
-      : `<span class="dim">confirmed by the stake-anchor (no shard in the recent window)</span>`;
+      ? `<span class="dim">${num(_coverShards)} attestation shard(s) directly target this block · ${_coverVals.join(", ")}</span>`
+      : `<span class="dim">no directly targeted shard in the recent window</span>`;
     _scoreCell = _sd ? `${_sd} ${_ev}` : _ev;
   } else if (bdns && bdns.dnsConfirmed){
-    _scoreCell = `<span class="dim">pending — beyond the confirmed anchor @ DAA ${num(_anchorDaa)}</span>`;
+    _scoreCell = `<span class="dim">No confirmed score for this block</span>`;
   } else {
     _scoreCell = '<span class="dim">DNS overlay not confirming</span>';
   }
@@ -1940,7 +2002,9 @@ async function renderBlock(hash){
     ["DAA score", num(hd.daaScore)],
     ["Blue score", num(hd.blueScore)],
     [blockNativeStatus && blockNativeStatus.dnsRetiredAt != null ? "PALW settlement" : "DNS finality", _dnsCell],
+    ["DNS block lookup", dnsBlockLookup(bdns)],
     ["DNS score", _scoreCell],
+    ["DNS security reserve", reserve],
     ["Blue work", `<span class="hash">${esc(hd.blueWork)}</span>`],
     ["Difficulty", Number(vd.difficulty||0).toLocaleString("en-US",{maximumFractionDigits:0})],
     ["Version", num(hd.version)],
@@ -2147,7 +2211,7 @@ async function renderTx(txid){
     <div class="txbox"><b>Inputs &amp; outputs</b>
       <div class="io">
         <div class="side"><div class="dim" style="margin-bottom:4px">Inputs (${inputs.length})</div>
-          ${coinbase?'<div class="line muted">Coinbase — newly minted</div>':
+          ${coinbase?'<div class="line muted">Coinbase outputs</div>':
             inputs.map(i=>{const op=i.previousOutpoint||{};return `<div class="line">${linkTx(op.transactionId)} <span class="dim">#${esc(op.index||0)}</span></div>`;}).join("")||'<div class="line muted">—</div>'}
         </div>
         <div class="arrow">➔</div>
@@ -2491,6 +2555,46 @@ async function scanOverlay(anchor){
   overlayStats.attShards = attShards;
 }
 
+// Voting can end under the current protocol before a native settlement fence exists.
+// Only getPalwSettlement can select the native settlement view.
+async function readDnsView(blockHash) {
+  const [dns, vs] = await Promise.all([
+    rpc("getDnsConfirmation", blockHash ? { blockHash } : {}).catch(() => null),
+    rpc("getValidatorStatus").catch(() => null),
+  ]);
+  const retired = vs?.mode === "retired";
+  const label = retired ? "DNS voting retired" : !dns ? "DNS read failed"
+    : dns.available !== true ? "DNS unavailable" : !vs ? "Validator status read failed" : "";
+  return { dns, vs, label };
+}
+
+function dnsBlockLookup(dns) {
+  if (!dns) return "DNS read failed";
+  if (dns.blockFound === false) return "Block not found in DNS lookup";
+  if (dns.blockFound !== true) return "Block lookup unavailable";
+  return "Block found" + (dns.blockDaaScore != null ? " · DAA " + esc(num(dns.blockDaaScore)) : "");
+}
+
+async function readBlockReserve(blockHash) {
+  try {
+    const answer = await rpc("getPalwAcceptanceReads", { reserveBlocks: [blockHash], outpoints: [] });
+    if (answer?.available !== true || !Array.isArray(answer.reserveBalances)) return "Reserve unavailable";
+    const rows = answer.reserveBalances.filter(row => row?.blockHash?.toLowerCase() === blockHash);
+    if (rows.length !== 1 || rows[0].known !== true) return "Reserve unknown";
+    const amount = rows[0].balanceSompi;
+    if (typeof amount === "number" && Number.isSafeInteger(amount) && amount >= 0) return amount + " sompi";
+    if (typeof amount === "string" && /^[0-9]+$/.test(amount)) return amount + " sompi";
+    return "Exact reserve unavailable";
+  } catch { return "Reserve read failed"; }
+}
+
+function dnsStatusView(view, status) {
+  const detail = !view.dns ? "DNS read failed" : view.dns.available !== true ? "DNS unavailable" : "";
+  const notes = [detail, !view.vs && "Validator status read failed", !status && "Settlement read failed"]
+    .filter(note => note && note !== view.label);
+  return '<h1 class="page">DNS finality</h1><div class="note">' + [view.label, ...notes].join(" · ") + '</div>';
+}
+
 async function readNativeSettlement() {
   try { return await rpc("getPalwSettlement", {daaScore: 0}); } catch { return null; }
 }
@@ -2562,7 +2666,7 @@ async function refreshNativeSettlement(generation) {
 }
 function armNativeSettlementRefresh(generation) {
   const refresh = () => refreshNativeSettlement(generation);
-  armPoll(refresh, 20000);
+  armPoll(() => generation === routeGen, refresh, 20000);
   onBlockAdded(refresh);
 }
 
@@ -2582,10 +2686,15 @@ async function renderOverlay(){
     <h1 class="page">PoS overlay <span class="dim" style="font-size:14px">(kaspa-pq staking &amp; DNS finality)</span></h1>
     <div class="loading">Loading overlay state…</div>`;
   // fresh DNS + local validator status; reuse cached bonds (kick a scan if stale)
-  let dns=null, vs=null, dag=null;
+  const view = await readDnsView();
+  if (generation !== routeGen) return;
+  if (view.label) {
+    viewFor(generation).innerHTML = dnsStatusView(view, status);
+    return;
+  }
+  const { dns, vs } = view;
+  let dag=null;
   try { dag = await rpc("getBlockDagInfo"); } catch {}
-  try { dns = await rpc("getDnsConfirmation"); } catch {}
-  try { vs  = await rpc("getValidatorStatus"); } catch {}
   if (dag) { overlayStats.ts = 0; await maybeRefreshOverlay(dag.sink, recentLow || dag.sink); }
 
   const dnsRows = dns ? [
@@ -2630,7 +2739,7 @@ async function renderOverlay(){
 
     ${vsRows ? `<h2 class="sec">This node's validator</h2>
       <div class="kv">${vsRows.map(r=>`<div class="row"><div class="key">${r[0]}</div><div class="val">${r[1]}</div></div>`).join("")}</div>`
-      : `<h2 class="sec">This node's validator</h2><div class="note">DNS voting is inactive on this node. Historical validator and stake figures come from recorded bonds and attestations.</div>`}
+      : `<h2 class="sec">This node's validator</h2><div class="note">${vs ? "DNS voting is inactive on this node." : "Validator status read failed."} Historical validator and stake figures come from recorded bonds and attestations.</div>`}
 
     <h2 class="sec">Stake bonds (${bonds.length})</h2>
     ${bonds.length ? `<table class="tbl"><thead><tr><th>Bond (tx id)</th><th>Validator id</th><th class="num">Amount</th><th class="num">Activation DAA</th><th>Status</th></tr></thead><tbody>${
@@ -2663,89 +2772,132 @@ async function renderOverlay(){
 // Live, ordered list of blocks that have passed DNS finality: the selected-chain
 // blocks at or below the stake-confirmed anchor (ADR-0009). Newest first; as the
 // anchor advances, newly-finalized blocks are prepended (and briefly highlighted).
-let finalFeed = [];            // newest-first: {hash, daa, blue, ts, isChain}
-let finalKnown = new Set();    // lowercase hashes already in finalFeed
-let finalAnchor = null;        // last anchor hash we walked back from
-let finalBusy = false;         // re-entry guard for the poll
+let finalFeed = [];            // newest-first: {hash, daa, blue, ts, merges}
+let finalBusy = null;          // route generation currently refreshing
 const FINAL_FEED_LIMIT = 150;  // cap the rendered feed
 const FINAL_WALK_MAX = 60;     // max blocks to walk per refresh
 
-// Walk the selected chain backward from `fromHash`, collecting blocks until we reach
-// `stopAt` (exclusive), run out of chain, or hit `limit`. Returns newest-first. Every
-// block on this walk is a selected-chain block at/below the anchor ⇒ DNS-final.
-async function walkChainBack(fromHash, stopAt, limit){
-  const out = []; let cur = fromHash;
-  const stop = stopAt ? String(stopAt).toLowerCase() : null;
-  for (let i=0; i<limit && cur && /[1-9a-f]/i.test(cur); i++){
-    if (stop && String(cur).toLowerCase() === stop) break;
-    let r; try { r = await rpc("getBlock", { hash: String(cur).toLowerCase(), includeTransactions:false }); } catch { break; }
-    if (!r || !r.block) break;
-    const hd = r.block.header, vd = r.block.verboseData || {};
-    // mergeSet = {selectedParent} ∪ {parallel blocks merged}; the selected parent is mergeSetBlues[0]
-    // and is itself the next chain block — so parallel (non-chain) blocks absorbed = mergeset − 1.
-    // DAA counts every DAG block, hence daa(B) − daa(selectedParent) = 1 + (parallel merged).
+function dnsHash(value){
+  return typeof value === "string" && /^[0-9a-f]{128}$/i.test(value) && /[1-9a-f]/i.test(value)
+    ? value.toLowerCase() : null;
+}
+
+// Only an exact selected-parent link to the old head permits reusing the old feed.
+async function walkChainBack(fromHash, stopAt, limit, generation){
+  const out = [], seen = new Set();
+  let cur = dnsHash(fromHash);
+  while (cur && cur !== stopAt && out.length < limit && !seen.has(cur)){
+    let r; try { r = await rpc("getBlock", { hash: cur, includeTransactions:false }); } catch { break; }
+    if (generation !== routeGen) return null;
+    const hd = r?.block?.header, vd = r?.block?.verboseData;
+    if (dnsHash(hd?.hash) !== cur || vd?.isChainBlock !== true) break;
+    seen.add(cur);
     const merges = Math.max(0, (vd.mergeSetBluesHashes||[]).length + (vd.mergeSetRedsHashes||[]).length - 1);
-    out.push({ hash: hd.hash, daa: Number(hd.daaScore||0), blue: Number(hd.blueScore||0), ts: Number(hd.timestamp||0), isChain: !!vd.isChainBlock, merges });
-    cur = vd.selectedParentHash;
+    out.push({ hash: cur, daa: Number(hd.daaScore||0), blue: Number(hd.blueScore||0), ts: Number(hd.timestamp||0), merges });
+    cur = dnsHash(vd.selectedParentHash);
+    const parents = hd.parentsByLevel?.[0];
+    if (parents != null && (!Array.isArray(parents) || !parents.some(h => dnsHash(h) === cur))) cur = null;
   }
-  return out;
+  if (seen.has(cur)) return { rows: [], connected: false };
+  return { rows: out, connected: !!cur && cur === stopAt };
 }
 
 async function renderFinality(){
   const generation = routeGen;
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  finalFeed = [];
   const status = await readNativeSettlement();
   if (generation !== routeGen) return;
   if (status && status.dnsRetiredAt != null) {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     showNativeSettlement(status, generation);
     armNativeSettlementRefresh(generation);
     return;
   }
   const __g = routeGen;   // claude-route-guard-v1: the generation this render belongs to
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-  finalFeed = []; finalKnown = new Set(); finalAnchor = null;
+  const view = await readDnsView();
+  if (generation !== routeGen) return;
+  if (view.label) {
+    viewFor(generation).innerHTML = dnsStatusView(view, status);
+    armPoll(() => generation === routeGen, renderFinality, 20000);
+    return;
+  }
   viewFor(__g).innerHTML = `<div class="crumbs"><a href="#/">Home</a> › DNS Finality</div>
     <h1 class="page">DNS-final blocks <span class="dim" style="font-size:14px">(stake-confirmed, in order)</span></h1>
     <div class="cards" id="finalCards"><div class="loading">Loading DNS-final chain…</div></div>
-    <div class="note" style="margin:10px 0">Every block below sits on the selected chain at or below the stake-confirmed anchor — <b>irreversible under DNS finality</b> (ADR-0009). Newest first; the anchor advances as validators attest. This is the <b>selected-chain backbone</b>: <b>Merged</b> counts the parallel blocks each chain block absorbs but which aren't on the chain. Those merged blocks are finalized too, as part of the chain's past. On testnet-12 DAA is the chain's clock (about one step per 120 s), not a block count, so it does not step by the number of blocks between rows. Verified per-block via <span class="mono">getDnsConfirmation(blockHash)</span>.</div>
+    <div class="note" style="margin:10px 0">The node reports the confirmed DNS anchor through <span class="mono">getDnsConfirmation</span>. This list follows selected parents from that anchor using <span class="mono">getBlock</span>. Several blocks can share a DAA score. Merged counts parallel blocks outside this list.</div>
     <table class="tbl"><thead><tr>
       <th class="num">DAA</th><th class="num">Blue score</th><th class="num">Merged</th><th>Block</th><th>Age</th><th class="num">Attestations</th><th>Status</th>
     </tr></thead><tbody id="finalBody"><tr><td colspan="7" class="spin">Walking the selected chain…</td></tr></tbody></table>`;
-  await refreshFinality();
-  armPoll(()=>{ const s=curSeg(); return s==="finality"||s==="dns"; }, refreshFinality, 3000);
+  await refreshFinality(view);
+  armPoll(() => generation === routeGen, refreshFinality, 3000);
 }
 
-async function refreshFinality(){
-  if (finalBusy) return; finalBusy = true;
+async function refreshFinality(initialView){
+  const generation = routeGen;
+  if (finalBusy === generation) return;
+  finalBusy = generation;
   try {
     const cards = document.getElementById("finalCards"), body = document.getElementById("finalBody");
     if (!cards || !body) return;   // navigated away mid-flight
-    let dns=null, dag=null;
-    try { dns = await rpc("getDnsConfirmation"); } catch {}
-    try { dag = await rpc("getBlockDagInfo"); } catch {}
-    if (dag) { try { await maybeRefreshOverlay(dag.sink, recentLow || dag.sink); } catch {} }
-
-    const anchor = dns && dns.lastDnsConfirmedAnchor ? String(dns.lastDnsConfirmedAnchor).toLowerCase() : "";
-    const anchorOk = !!(anchor && /[1-9a-f]/i.test(anchor) && dns && dns.dnsConfirmed);
-    if (!anchorOk){
+    const view = initialView || await readDnsView();
+    if (generation !== routeGen) return;
+    if (view.label) {
+      finalFeed = [];
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      cards.innerHTML = "";
+      body.innerHTML = "";
+      const status = await readNativeSettlement();
+      if (generation !== routeGen) return;
+      if (status?.dnsRetiredAt != null) {
+        showNativeSettlement(status, generation);
+        armNativeSettlementRefresh(generation);
+        return;
+      }
+      viewFor(generation).innerHTML = dnsStatusView(view, status);
+      armPoll(() => generation === routeGen, renderFinality, 20000);
+      return;
+    }
+    const { dns } = view;
+    const anchor = dns.dnsConfirmed === true && dnsHash(dns.lastDnsConfirmedAnchor);
+    if (!anchor){
+      finalFeed = [];
       cards.innerHTML = `<div class="card"><div class="k">DNS finality</div><div class="v sm">${dns?(dns.powConfirmed?"PoW only":"pending"):"n/a"}</div><div class="sub">${dns?esc(DNS_HEALTH[dns.health]||dns.health):""}</div></div>`;
-      body.innerHTML = `<tr><td colspan="7" class="dim">DNS finality is not confirming yet${dns?` — stage ${esc(ROLLOUT_STAGES[dns.rolloutStage]||dns.rolloutStage)}`:""}. Blocks become DNS-final once a bonded validator's attestations advance a selected-chain anchor past the required StakeScore (see <a href="#/overlay">PoS overlay</a>). On testnet-12 DNS finality activates only once at least 6 validators hold at least 120,000,000 ${SYMBOL} of active stake; validators are funded after launch. Until then, treat a payment as final only at finality depth (600 blue, about 4 hours) or once a <b>Final</b> PALW anchor covers it (<span class="mono">getPalwSettlement</span>).</td></tr>`;
-      finalAnchor = null;
+      body.innerHTML = '<tr><td colspan="7" class="dim">No confirmed DNS anchor available.</td></tr>';
       return;
     }
 
     const anchorDaa = Number(dns.lastDnsConfirmedAnchorDaaScore||0);
     const fresh = new Set();
-    if (!finalFeed.length){
-      const seed = await walkChainBack(anchor, null, FINAL_WALK_MAX);
-      finalFeed = seed; finalFeed.forEach(b => finalKnown.add(b.hash.toLowerCase()));
-    } else if (anchor !== finalAnchor){
-      const added = await walkChainBack(anchor, finalAnchor, FINAL_WALK_MAX);
-      const news = added.filter(b => !finalKnown.has(b.hash.toLowerCase()));
-      news.forEach(b => { finalKnown.add(b.hash.toLowerCase()); fresh.add(b.hash.toLowerCase()); });
-      finalFeed = news.concat(finalFeed).slice(0, FINAL_FEED_LIMIT);
+    const previous = finalFeed;
+    const changed = anchor !== previous[0]?.hash;
+    if (changed) {
+      finalFeed = [];
+      cards.innerHTML = "";
+      body.innerHTML = '<tr><td colspan="7">Reading the selected chain…</td></tr>';
     }
-    finalAnchor = anchor;
+    let dag=null;
+    try { dag = await rpc("getBlockDagInfo"); } catch {}
+    if (generation !== routeGen) return;
+    if (dag) { try { await maybeRefreshOverlay(dag.sink, recentLow || dag.sink); } catch {} }
+    if (generation !== routeGen) return;
+    if (changed) {
+      const walk = await walkChainBack(anchor, previous[0]?.hash, FINAL_WALK_MAX, generation);
+      if (generation !== routeGen || !walk) return;
+      const latest = await readDnsView();
+      if (generation !== routeGen) return;
+      if (latest.label || latest.dns?.dnsConfirmed !== true || dnsHash(latest.dns.lastDnsConfirmedAnchor) !== anchor) {
+        body.innerHTML = '<tr><td colspan="7">DNS anchor changed or unavailable. Waiting for an update.</td></tr>';
+        return;
+      }
+      if (walk.connected) {
+        walk.rows.forEach(b => fresh.add(b.hash));
+        if (previous.some(b => fresh.has(b.hash))) {
+          body.innerHTML = '<tr><td colspan="7">Inconsistent selected-parent history.</td></tr>';
+          return;
+        }
+      }
+      finalFeed = (walk.connected ? walk.rows.concat(previous) : walk.rows).slice(0, FINAL_FEED_LIMIT);
+    }
 
     const attBy = {};
     (attLog||[]).forEach(a => { const k=String(a.targetHash||"").toLowerCase(); if(k) attBy[k]=(attBy[k]||0)+(Number(a.nAtt)||1); });
@@ -2754,7 +2906,7 @@ async function refreshFinality(){
 
     cards.innerHTML = `
       <div class="card"><div class="k">Confirmed anchor</div><div class="v sm">${linkBlock(anchor)}</div><div class="sub">finality frontier</div></div>
-      <div class="card"><div class="k">Anchor DAA</div><div class="v">${num(anchorDaa)}</div><div class="sub">DNS-final ≤ this</div></div>
+      <div class="card"><div class="k">Anchor DAA</div><div class="v">${num(anchorDaa)}</div><div class="sub">anchor score</div></div>
       <div class="card"><div class="k">Lag from tip</div><div class="v sm">${num(lag)} DAA</div><div class="sub">sink @ ${num(sink)}</div></div>
       <div class="card"><div class="k">Health</div><div class="v sm">${esc(DNS_HEALTH[dns.health]||dns.health)}</div><div class="sub">${esc(ROLLOUT_STAGES[dns.rolloutStage]||dns.rolloutStage)} · ${num(finalFeed.length)} shown</div></div>`;
 
@@ -2769,8 +2921,8 @@ async function refreshFinality(){
         <td class="dim" title="${esc(dt(b.ts))}">${b.ts?ago(b.ts):"—"}</td>
         <td class="num">${att?num(att):'<span class="dim">—</span>'}</td>
         <td>${isA?'<span class="pill blue">confirmed anchor</span>':'<span class="pill chain">DNS-final</span>'}</td></tr>`;
-    }).join("") || `<tr><td colspan="7" class="dim">No DNS-final blocks yet.</td></tr>`;
-  } finally { finalBusy = false; }
+    }).join("") || '<tr><td colspan="7" class="dim">Selected-chain history unavailable.</td></tr>';
+  } finally { if (finalBusy === generation) finalBusy = null; }
 }
 
 /* ----------------------- kaspa-pq EVM LANE (ADR-0020) ------------------ */
@@ -4532,9 +4684,9 @@ async function renderMiners(){
   const __g = routeGen;   // claude-route-guard-v1: the generation this render belongs to
   if (pollTimer) { clearInterval(pollTimer); pollTimer=null; }
   viewFor(__g).innerHTML = `<div class="crumbs"><a href="#/">Home</a> › Miners</div>
-    <h1 class="page">Miners <span class="dim" style="font-size:14px">(recent coinbase payout ranking)</span></h1>
+    <h1 class="page">Miners <span class="dim" style="font-size:14px">(recent coinbase outputs)</span></h1>
     <div class="cards" id="minerCards"><div class="loading">Loading miner stats…</div></div>
-    <h2 class="sec">Ranking</h2>
+    <h2 class="sec">Sampled addresses</h2>
     <div id="minerWrap"><div class="spin">Scanning recent blocks…</div></div>`;
   await refreshMiners();
   armPoll(()=>curSeg()==="miners", refreshMiners, 20000);
@@ -4550,23 +4702,77 @@ async function refreshMiners(){
   try { do { minersPending=false; try { await minersScanRender(); } catch {} } while (minersPending && curSeg()==="miners"); }
   finally { minersBusy=false; }
 }
+function observedCoinbase(blocks){
+  const entries = new Map();
+  let outputs = 0, sampled = 0;
+  for (const block of blocks) {
+    // Only the first transaction is a coinbase. Never guess from missing inputs.
+    const tx = block.transactions?.[0];
+    if (!Array.isArray(tx?.inputs) || !isCoinbaseTx(tx) || !Array.isArray(tx.outputs)) continue;
+    if (typeof tx.subnetworkId !== "string" || SUBNET[tx.subnetworkId.toLowerCase()]?.key !== "coinbase") continue;
+    sampled++;
+    for (const output of tx.outputs) {
+      const raw = output?.verboseData?.scriptPublicKeyAddress;
+      const address = typeof raw === "string" && raw.trim() ? raw : null;
+      const row = entries.get(address) || { count: 0, sum: 0n };
+      const value = output?.value;
+      const exact = typeof value === "bigint" || Number.isSafeInteger(value)
+        || (typeof value === "string" && /^[0-9]{1,20}$/.test(value));
+      const amount = exact ? BigInt(value) : null;
+      if (amount == null || amount < 0n || amount > 0xffffffffffffffffn) row.sum = null;
+      else if (row.sum != null) row.sum += amount;
+      row.count++;
+      outputs++;
+      entries.set(address, row);
+    }
+  }
+  const known = entries.size - Number(entries.has(null));
+  let sum = 0n;
+  for (const { sum: amount } of entries.values()) {
+    if (amount == null) return { entries, sampled, known, outputs, mean: null };
+    sum += amount;
+  }
+  const mean = sampled && sum <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(sum) / sampled : null;
+  return { entries, sampled, known, outputs, mean };
+}
+
+function renderObservedCoinbase(blocks, cards, wrap){
+  const { entries, sampled, known, outputs } = observedCoinbase(blocks);
+  cards.innerHTML = [
+    ["DAG blocks sampled", blocks.length], ["Coinbases read", sampled],
+    ["Outputs", outputs], ["Known addresses", known],
+  ].map(([title, count]) => `<div class="card"><div class="k">${title}</div><div class="v sm">${num(count)}</div></div>`).join("");
+  const note = '<div class="note">Observed DAG outputs include all allocations and may be off the selected chain. Mining wins, recipient roles and settlement cannot be inferred from this sample.</div>';
+  if (!outputs) {
+    wrap.innerHTML = note + '<div class="note">No coinbase outputs available in this sample.</div>';
+    return;
+  }
+  const rows = [...entries].map(([address, row]) => `<tr>
+    <td>${address ? linkAddrShort(address) : "Address unavailable"}</td>
+    <td class="num">${num(row.count)}</td>
+    <td class="num">${row.sum == null ? "Exact total unavailable" : row.sum.toLocaleString("en-US")}</td>
+  </tr>`).join("");
+  wrap.innerHTML = note + `<table class="tbl"><thead><tr><th>Output address</th><th class="num">Outputs</th>
+    <th class="num">Total (sompi)</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
 async function minersScanRender(){
   {
     const { blocks, dag } = await collectRecentBlocks({ walkBack:70, maxBlocks:150, includeTx:true });
     const cardsEl=document.getElementById("minerCards"), wrap=document.getElementById("minerWrap");
     if (!cardsEl || !wrap) return;
-    // **No hashrate column on a PALW lane.** Blocks here are won by running a pinned model, so
-    // "share × network hashrate" was share of a quantity nothing on this network produces. The
-    // honest per-miner figure is the share itself, and the honest network figure is the cadence.
-    const palwLane = isPalwLane(overlayStats.powAlgoId);
-    let netHsEst = null;
-    if (!palwLane) {
-      try {
-        const e = await rpc("estimateNetworkHashesPerSecond", { windowSize: 1000 });
-        const v = Number(e && e.networkHashesPerSecond);
-        if (Number.isFinite(v)) netHsEst = v;
-      } catch {}
+    // A PALW coinbase may contain several worker outputs and other allocations.
+    // A sample can span a lane change while the overlay is still loading.
+    if (!blocks.length || isPalwLane(overlayStats.powAlgoId) || blocks.some(b => ![1, 2, 3].includes(b.header?.powAlgoId))) {
+      renderObservedCoinbase(blocks, cardsEl, wrap);
+      return;
     }
+    let netHsEst = null;
+    try {
+      const e = await rpc("estimateNetworkHashesPerSecond", { windowSize: 1000 });
+      const v = Number(e && e.networkHashesPerSecond);
+      if (Number.isFinite(v)) netHsEst = v;
+    } catch {}
     const tally=new Map(); let minTs=Infinity,maxTs=0,totalCb=0;
     for (const b of blocks){ const bts=Number((b.header&&b.header.timestamp)||0); if (bts){ if(bts<minTs)minTs=bts; if(bts>maxTs)maxTs=bts; }
       for (const t of (b.transactions||[])){ if (!isCoinbaseTx(t)) continue;
@@ -4577,27 +4783,23 @@ async function minersScanRender(){
     const netHs = netHsEst != null ? netHsEst : (dag ? Number(dag.difficulty||0)*2 : 0);
     const spanSec = (maxTs>minTs) ? (maxTs-minTs)/1000 : 0;
     cardsEl.innerHTML = [
-      ["Miners seen", num(list.length), "distinct payout addrs"],
+      ["Estimated miners", num(list.length), "distinct payout addrs"],
       ["Blocks sampled", num(totalCb), spanSec?("over "+fmtDur(spanSec)):"recent window"],
-      palwLane
-        ? ["Consensus", "PALW", powLaneLabel(overlayStats.powAlgoId).text]
-        : ["Network hashrate", fmtHashrate(netHs), netHsEst!=null ? "node estimate" : "≈ difficulty ×2 (fallback)"],
+      ["Network hashrate", fmtHashrate(netHs), netHsEst!=null ? "node estimate" : "≈ difficulty ×2 (fallback)"],
       ["Avg DAG block time", spanSec&&totalCb? (spanSec/totalCb).toLocaleString("en-US",{maximumFractionDigits:2})+" s":"—", "wall-clock / DAG block"],
     ].map(c=>`<div class="card"><div class="k">${c[0]}</div><div class="v sm">${c[1]}</div><div class="sub">${c[2]}</div></div>`).join("");
     if (!list.length){ wrap.innerHTML = `<div class="note">No coinbase payouts found in the sampled window.</div>`; return; }
-    wrap.innerHTML = `<table class="tbl"><thead><tr><th class="num">#</th><th>Miner (payout address)</th>
-        <th class="num">Blocks</th><th>Share</th>${palwLane?"":'<th class="num">Est. hashrate</th>'}<th class="num">Reward (window)</th></tr></thead><tbody>${
+    wrap.innerHTML = `<table class="tbl"><thead><tr><th class="num">#</th><th>Estimated miner</th>
+        <th class="num">Blocks</th><th>Share</th><th class="num">Est. hashrate</th><th class="num">Largest outputs</th></tr></thead><tbody>${
       list.map((m,i)=>{ const share=totalCb?m.blocks/totalCb:0;
         return `<tr><td class="num">${i+1}</td>
           <td>${linkAddrShort(m.addr)}</td>
           <td class="num">${num(m.blocks)}</td>
           <td><div class="sharebar"><i style="width:${(share*100).toFixed(1)}%"></i></div><span class="dim" style="font-size:11px">${(share*100).toFixed(1)}%</span></td>
-          ${palwLane?"":`<td class="num">${fmtHashrate(share*netHs)}</td>`}
+          <td class="num">${fmtHashrate(share*netHs)}</td>
           <td class="num coin">${coin(m.reward)} ${SYMBOL}</td></tr>`; }).join("")
     }</tbody></table>
-    <div class="note" style="margin-top:8px">Ranking by coinbase blocks won in the recent on-chain window (node-direct). ${palwLane
-      ? "Blocks on this lane are won by running a pinned model, not by hashing, so there is no hashrate to estimate \u2014 share of blocks is the whole measure."
-      : "Estimated hashrate = share \u00d7 network hashrate (node-estimated)."} Pool labels are not applied (raw payout addresses).</div>`;
+    <div class="note" style="margin-top:8px">Each block is attributed to its largest coinbase output for this estimate. Estimated hashrate is the resulting share multiplied by the network rate.</div>`;
   }
 }
 
@@ -4709,11 +4911,12 @@ async function refreshBridgeAnchorBlue(dns){
     bridgeAnchor = { hash, blue: bs != null ? Number(bs) : null };
   } catch { bridgeAnchor = { hash, blue: null }; }
 }
-function bridgeFreshNote(dns, sbs){
+function bridgeFreshNote(dns, sbs, vs){
   if (bridgeNativeSettlement && bridgeNativeSettlement.dnsRetiredAt != null) {
     const s = bridgeNativeSettlement.nativeSettlement;
     return s && s.safe ? " · native settlement safe prefix available" : " · native settlement safe head unavailable";
   }
+  if (!vs || vs.mode === "retired" || dns?.available !== true) return " · EVM bridge status unavailable";
   const anchorDaa = Number(dns.lastDnsConfirmedAnchorDaaScore) || 0;
   if (!dns.dnsConfirmed)
     return ` · <b>EVM bridge paused</b> — DNS not confirmed` + (anchorDaa ? ` (last anchor DAA ${num(anchorDaa)})` : "");

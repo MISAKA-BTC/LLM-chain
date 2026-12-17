@@ -13,6 +13,7 @@ use std::{
 };
 
 pub(super) const TAG: &[u8; 4] = b"SFV1";
+pub(super) const ORIGINAL_TAG: &[u8; 4] = b"SFV2";
 
 struct Ballot {
     view: (Hash64, u64),
@@ -22,21 +23,26 @@ struct Ballot {
 
 #[derive(Default)]
 pub(super) struct Exchange {
-    ballots: [Option<Ballot>; 3],
-    next_route: usize,
-    last_send: Option<Instant>,
+    ballots: std::collections::BTreeMap<(Hash64, u64), Ballot>,
+    view: Option<(Hash64, u64)>,
+    routes: std::collections::BTreeMap<Hash64, (usize, Instant)>,
 }
 
 impl Exchange {
     pub fn reserved(&mut self, tip: Hash64, epoch: u64, statement: ShortFreeze, own_vote: Vec<u8>) {
-        let index = statement.purpose.ordinal() as usize;
-        self.ballots[index] = Some(Ballot { view: (tip, epoch), statement, own_vote });
+        let view = (tip, epoch);
+        if self.view != Some(view) {
+            self.routes.retain(|id, _| self.ballots.range((*id, 0)..=(*id, u64::MAX)).next().is_some());
+            self.ballots.clear();
+            self.view = Some(view);
+        }
+        self.ballots.insert((statement.assignment, statement.purpose.ordinal()), Ballot { view, statement, own_vote });
     }
 
     pub fn funded_packet(&self, view: (Hash64, u64),
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
         purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dir: &Path) -> io::Result<Option<Vec<u8>>> {
-        let Some(ballot) = &self.ballots[purpose.ordinal() as usize] else { return Ok(None) };
+        let Some(ballot) = self.ballots.get(&(epoch.assignment, purpose.ordinal())) else { return Ok(None) };
         if ballot.view != view || ballot.statement.assignment != epoch.assignment || ballot.statement.round != epoch.round_ref(purpose) {
             return Ok(None);
         }
@@ -65,11 +71,9 @@ impl Exchange {
         if signer >= 4 || signer == local || usize::from(route[1]) != local {
             return Err(bad());
         }
-        let ballot = self
-            .ballots
-            .iter()
-            .flatten()
-            .find(|b| b.view == view && b.statement.assignment == assignment && b.statement.round == Hash64::from_bytes(round))
+        let ballot = self.ballots.range((assignment, 0)..=(assignment, u64::MAX))
+            .map(|(_, ballot)| ballot)
+            .find(|b| b.view == view && b.statement.round == Hash64::from_bytes(round))
             .ok_or_else(bad)?;
         let mut vote = [0; VOTE_BYTES];
         stream.read_exact(&mut vote)?;
@@ -88,18 +92,24 @@ impl Exchange {
         seat: usize,
         peers: &[SocketAddr; 4],
         keys: &[[u8; 2592]; 4],
+        original: bool,
         current: impl Fn() -> io::Result<()>,
     ) -> io::Result<()> {
-        if self.last_send.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+        let prior = self.routes.get(&assignment).copied();
+        if prior.is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(1)) {
             return Ok(());
         }
-        let route = (0..12).map(|offset| (self.next_route + offset) % 12).find(|i| {
-            i % 4 != seat && self.ballots[i / 4].as_ref().is_some_and(|b| b.view == view && b.statement.assignment == assignment)
+        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+        let routes = if original { 8 } else { 12 };
+        let next = (0..routes).find_map(|offset| {
+            let route = (prior.map_or(0, |(next, _)| next) + offset) % routes;
+            let purpose = RecoveryPurpose::ORDERED[route / 4];
+            let ballot = self.ballots.get(&(assignment, purpose.ordinal()))
+                .filter(|b| b.view == view && route % 4 != seat)?;
+            Some((route, ballot))
         });
-        let Some(route) = route else { return Ok(()) };
-        self.next_route = (route + 1) % 12;
-        self.last_send = Some(Instant::now());
-        let ballot = self.ballots[route / 4].as_ref().unwrap();
+        let Some((route, ballot)) = next else { return Ok(()) };
+        self.routes.insert(assignment, ((route + 1) % routes, Instant::now()));
         let peer = route % 4;
         let directory = ballot.directory(root);
         let quorum = ballot.collect(&directory, keys, &current);
@@ -107,7 +117,12 @@ impl Exchange {
         let timeout = Duration::from_millis(500);
         let sent =
             TcpStream::connect_timeout(&peers[peer], timeout).and_then(|s| TimedStream::new(s, timeout)).and_then(|mut stream| {
-                stream.write_all(TAG)?;
+                if original {
+                    stream.write_all(ORIGINAL_TAG)?;
+                    stream.write_all(assignment.as_byte_slice())?;
+                } else {
+                    stream.write_all(TAG)?;
+                }
                 stream.write_all(&[seat as u8, peer as u8])?;
                 stream.write_all(ballot.statement.round.as_byte_slice())?;
                 stream.write_all(&ballot.own_vote)
@@ -195,7 +210,7 @@ mod tests {
             let saved = std::fs::read(&packet).unwrap();
             send(0, 0, view, true).unwrap();
             assert_eq!(saved, std::fs::read(&packet).unwrap());
-            let ballot = exchange.ballots[purpose.ordinal() as usize].as_ref().unwrap();
+            let ballot = exchange.ballots.get(&(assignment, purpose.ordinal())).unwrap();
             ballot.collect(&directory, &public, || Ok(())).unwrap();
             let mut corrupt = saved;
             corrupt[0] ^= 1;

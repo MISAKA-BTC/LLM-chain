@@ -41,7 +41,9 @@ async fn br1_v1_foreign_payload_or_stray_evm_fields_leave_the_block_retryable() 
     // The block the network produced.
     let producer = TestConsensus::new(&config);
     let producer_handles = producer.init();
-    let honest = producer.build_utxo_valid_block_with_parents(1.into(), vec![config.genesis.hash], miner(), vec![]);
+    let mut honest = producer.build_utxo_valid_block_with_parents(Default::default(), vec![config.genesis.hash], miner(), vec![]);
+    honest.header.finalize();
+    let honest_hash = honest.header.hash;
     assert!(honest.header.version < EVM_HEADER_VERSION);
     assert!(honest.evm_payload.is_empty());
 
@@ -49,7 +51,7 @@ async fn br1_v1_foreign_payload_or_stray_evm_fields_leave_the_block_retryable() 
     let control = TestConsensus::new(&config);
     let control_handles = control.init();
     control.validate_and_insert_block(honest.clone().to_immutable()).virtual_state_task.await.expect("control: the block is valid");
-    assert_eq!(control.block_status(1.into()), BlockStatus::StatusUTXOValid);
+    assert_eq!(control.block_status(honest_hash), BlockStatus::StatusUTXOValid);
 
     // The upstream carve-out: a relay that tampers with the TRANSACTIONS does not poison. (This
     // also leaves the victim holding the header, so the next deliveries skip header validation.)
@@ -61,7 +63,7 @@ async fn br1_v1_foreign_payload_or_stray_evm_fields_leave_the_block_retryable() 
         victim.validate_and_insert_block(bad_txs.to_immutable()).virtual_state_task.await,
         Err(RuleError::BadMerkleRoot(_, _))
     );
-    assert_eq!(victim.block_status(1.into()), BlockStatus::StatusHeaderOnly, "BadMerkleRoot leaves the block retryable");
+    assert_eq!(victim.block_status(honest_hash), BlockStatus::StatusHeaderOnly, "BadMerkleRoot leaves the block retryable");
 
     // Attack 1: a relayer attaches a payload. Same header ⇒ same block id.
     let mut forged = honest.clone();
@@ -78,7 +80,7 @@ async fn br1_v1_foreign_payload_or_stray_evm_fields_leave_the_block_retryable() 
     );
     // FIXED (BR-1; was StatusInvalid): the delivery is refused, the block id is not condemned.
     assert_eq!(
-        victim.block_status(1.into()),
+        victim.block_status(honest_hash),
         BlockStatus::StatusHeaderOnly,
         "BR-1: a relay-chosen payload leaves the block retryable"
     );
@@ -97,7 +99,7 @@ async fn br1_v1_foreign_payload_or_stray_evm_fields_leave_the_block_retryable() 
         Err(RuleError::NonZeroEvmHeaderFieldsBeforeActivation)
     );
     assert_eq!(
-        victim.block_status(1.into()),
+        victim.block_status(honest_hash),
         BlockStatus::StatusHeaderOnly,
         "BR-1: relay-chosen EVM header fields leave the block retryable"
     );
@@ -109,14 +111,16 @@ async fn br1_v1_foreign_payload_or_stray_evm_fields_leave_the_block_retryable() 
         .virtual_state_task
         .await
         .expect("BR-1: the honest body is accepted");
-    assert_eq!(victim.block_status(1.into()), BlockStatus::StatusUTXOValid);
+    assert_eq!(victim.block_status(honest_hash), BlockStatus::StatusUTXOValid);
     // … and so is a descendant (was InvalidParent), exactly as on the control node.
     producer.validate_and_insert_block(honest.clone().to_immutable()).virtual_state_task.await.expect("producer: b1 is valid");
-    let child = producer.build_utxo_valid_block_with_parents(2.into(), vec![1.into()], miner(), vec![]);
+    let mut child = producer.build_utxo_valid_block_with_parents(Default::default(), vec![honest_hash], miner(), vec![]);
+    child.header.finalize();
+    let child_hash = child.header.hash;
     control.validate_and_insert_block(child.clone().to_immutable()).virtual_state_task.await.expect("control: the child is valid");
-    assert_eq!(control.block_status(2.into()), BlockStatus::StatusUTXOValid);
+    assert_eq!(control.block_status(child_hash), BlockStatus::StatusUTXOValid);
     victim.validate_and_insert_block(child.to_immutable()).virtual_state_task.await.expect("BR-1: the child is valid");
-    assert_eq!(victim.block_status(2.into()), BlockStatus::StatusUTXOValid);
+    assert_eq!(victim.block_status(child_hash), BlockStatus::StatusUTXOValid);
 
     victim.shutdown(victim_handles);
     control.shutdown(control_handles);
@@ -142,9 +146,9 @@ mod evm {
     /// A v2 block with an empty payload whose `evm_commitment_root` is the real acceptance result
     /// over `evm_parent` (the producer computes it the way the verifier will) — the shape
     /// `evm_active_chain_executes_persists_and_moves_heads` uses.
-    fn evm_block(consensus: &TestConsensus, hash: u64, parent: BlockHash, evm_parent: Option<&EvmRow>) -> (MutableBlock, EvmRow) {
+    fn evm_block(consensus: &TestConsensus, nonce: u64, parent: BlockHash, evm_parent: Option<&EvmRow>) -> (MutableBlock, EvmRow) {
         let payload = EvmExecutionPayload::default();
-        let mut b = consensus.build_utxo_valid_block_with_parents(hash.into(), vec![parent], miner(), vec![]);
+        let mut b = consensus.build_utxo_valid_block_with_parents(Default::default(), vec![parent], miner(), vec![]);
         b.header.version = EVM_HEADER_VERSION;
         b.header.evm_payload_hash = payload.payload_hash();
         let empty = EvmStateSnapshot::default();
@@ -171,6 +175,8 @@ mod evm {
         let (res, snap) = kaspa_evm::snapshot::execute_block_from_snapshot(parent_snapshot, &input).unwrap();
         b.header.evm_commitment_root = res.header.commitment_root();
         b.evm_payload = payload;
+        b.header.nonce = nonce;
+        b.header.finalize();
         (b, (res.header, snap))
     }
 
@@ -188,10 +194,12 @@ mod evm {
         let producer = TestConsensus::new(&config);
         let producer_handles = producer.init();
         let (honest, b1_row) = evm_block(&producer, 1, genesis, None);
+        let honest_hash = honest.header.hash;
         assert_eq!(honest.header.version, EVM_HEADER_VERSION);
         producer.validate_and_insert_block(honest.clone().to_immutable()).virtual_state_task.await.expect("control: b1 is valid");
-        assert_eq!(producer.block_status(1.into()), BlockStatus::StatusUTXOValid);
-        let (child, _) = evm_block(&producer, 2, 1.into(), Some(&b1_row));
+        assert_eq!(producer.block_status(honest_hash), BlockStatus::StatusUTXOValid);
+        let (child, _) = evm_block(&producer, 2, honest_hash, Some(&b1_row));
+        let child_hash = child.header.hash;
         producer.validate_and_insert_block(child.clone().to_immutable()).virtual_state_task.await.expect("control: b2 is valid");
 
         // The attack: same header (so the same block id), a payload of the relayer's choosing.
@@ -207,7 +215,7 @@ mod evm {
         );
         // FIXED (BR-1; was StatusInvalid → KnownInvalid → InvalidParent).
         assert_eq!(
-            victim.block_status(1.into()),
+            victim.block_status(honest_hash),
             BlockStatus::StatusHeaderOnly,
             "BR-1: a relay-chosen payload leaves the block retryable"
         );
@@ -216,9 +224,9 @@ mod evm {
             .virtual_state_task
             .await
             .expect("BR-1: the honest body is accepted");
-        assert_eq!(victim.block_status(1.into()), BlockStatus::StatusUTXOValid);
+        assert_eq!(victim.block_status(honest_hash), BlockStatus::StatusUTXOValid);
         victim.validate_and_insert_block(child.to_immutable()).virtual_state_task.await.expect("BR-1: the child is valid");
-        assert_eq!(victim.block_status(2.into()), BlockStatus::StatusUTXOValid);
+        assert_eq!(victim.block_status(child_hash), BlockStatus::StatusUTXOValid);
 
         // An over-cap FORGED payload under the honest header: the hash is checked before the cap,
         // so it is a mismatch (a delivery fault), not a verdict on the id.
@@ -232,7 +240,7 @@ mod evm {
             Err(RuleError::EvmPayloadHashMismatch)
         );
         assert_eq!(
-            victim2.block_status(1.into()),
+            victim2.block_status(honest_hash),
             BlockStatus::StatusHeaderOnly,
             "BR-1: an over-cap FORGED payload is a delivery fault"
         );
@@ -245,16 +253,16 @@ mod evm {
         // Unchanged verdict: a block whose id COMMITS to an over-cap payload is itself invalid, and
         // stays condemned — the exemption covers only payloads the id does not commit to.
         let mut committed_big = honest.clone();
-        committed_big.header.hash = 3.into(); // a distinct id (test consensus uses precomputed ids)
         committed_big.header.evm_payload_hash = oversized.payload_hash();
         committed_big.evm_payload = oversized;
+        committed_big.header.finalize();
         assert!(evm_payload_matches_header(&committed_big.header, &committed_big.evm_payload), "the id commits to it");
         assert_match!(
             victim2.validate_and_insert_block(committed_big.clone().to_immutable()).virtual_state_task.await,
             Err(RuleError::EvmPayloadTooLarge(_, _))
         );
         assert_eq!(
-            victim2.block_status(3.into()),
+            victim2.block_status(committed_big.header.hash),
             BlockStatus::StatusInvalid,
             "a committed over-cap payload condemns its block, as before"
         );

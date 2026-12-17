@@ -25,6 +25,17 @@ pub(super) struct ManifestEvmProjection {
 }
 
 impl VirtualStateProcessor {
+    // The legacy F002 ABI immediately materializes a spendable UTXO. It
+    // carries no protected request reference. Check actual execution results
+    // (including internal calls) before projecting or committing any effects.
+    #[cfg(feature = "evm")]
+    fn check_legacy_bridge_exit(&self, daa: u64, result: &kaspa_consensus_core::evm::EvmExecutionResult) -> Result<(), String> {
+        if !result.withdrawals.is_empty() && self.native_redemption_params_v33.palw_tx_profile_at(daa).is_some() {
+            return Err("legacy EVM withdrawal has no protected external request".into());
+        }
+        Ok(())
+    }
+
     /// Disposable market effects for Manifest fee selection. No UTXO bridge
     /// effects or commit-ready EVM rows escape this method: acceptance can
     /// still change when the projected fees are applied. The converged pass
@@ -87,7 +98,11 @@ impl VirtualStateProcessor {
         let gas_cap = kaspa_consensus_core::evm::evm_user_gas_cap_v1(self.palw_execution_lane_at(header.daa_score).map(|_| {
             ctx.palw_round_verdicts.as_ref().map(|v| kaspa_consensus_core::evm::evm_distinct_permitted_rounds_v1(&v.uses)).unwrap_or(0)
         }));
-        let ordered = self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score);
+        let ordered = if let Some(order) = ctx.gc2_order() {
+            order.blocks().to_vec()
+        } else {
+            self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score)
+        };
         let (result, child_snapshot, _, _, parent_snapshot) = crate::processes::evm::evm_execute_acceptance_with_parent(
             &self.evm_header_store,
             &self.evm_state_store,
@@ -113,6 +128,7 @@ impl VirtualStateProcessor {
         pq_enrollment::exclude_accounts(&mut vacant, &parent_snapshot);
         pq_enrollment::exclude_accounts(&mut vacant, &child_snapshot);
         for claim in &result.applied_deposit_claims { vacant.remove(&claim.evm_address.as_bytes()); }
+        self.check_legacy_bridge_exit(header.daa_score, &result)?;
         Ok(Some((result, vacant)))
     }
 
@@ -146,19 +162,20 @@ impl VirtualStateProcessor {
             .unwrap_or_else(|| ManifestEvmProjection { actions: Vec::new(), vacant: Default::default() }))
     }
 
-    /// Only after native fees converge may bridge inputs be checked against
-    /// the resulting UTXOs. Rebuild commitments without producing a DB stage.
+    /// Execute the same EVM projection and ordinary deposit/settlement rules,
+    /// then apply its bridge effects to this disposable native candidate. It
+    /// produces no EVM DB stage and cannot publish a snapshot.
     #[cfg(feature = "evm")]
-    pub(super) fn recommit_manifest_template_evm_v3<V: UtxoView>(
+    pub(super) fn project_template_evm_state_v1<V: UtxoView>(
         &self,
-        header: &mut Header,
+        header: &Header,
         ctx: &mut UtxoProcessingContext<'_>,
         selected_parent_utxo_view: &V,
         state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         payload: &kaspa_consensus_core::evm::EvmExecutionPayload,
-    ) -> Result<(), EvmChainContextFaultV2> {
-        let Some((result, _)) = self.execute_manifest_evm_projection_v3(header.hash, header, ctx, state, Some(payload))? else {
-            return Ok(());
+    ) -> Result<(ManifestEvmProjection, Option<(Hash64, Hash64)>), EvmChainContextFaultV2> {
+        let Some((result, vacant)) = self.execute_manifest_evm_projection_v3(header.hash, header, ctx, state, Some(payload))? else {
+            return Ok((ManifestEvmProjection { actions: Vec::new(), vacant: Default::default() }, None));
         };
         let claim_view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
         let locks = crate::processes::evm::validate_evm_deposit_claims(payload, &claim_view, header.daa_score)?;
@@ -180,23 +197,40 @@ impl VirtualStateProcessor {
             parent,
             settlements,
         )?;
-        header.evm_payload_hash = payload.payload_hash();
-        header.evm_commitment_root = result.header.commitment_root();
-        header.utxo_commitment = ctx.multiset_hash.clone().finalize();
-        header.finalize();
-        Ok(())
+        let roots = (payload.payload_hash(), result.header.commitment_root());
+        Ok((ManifestEvmProjection { actions: result.market_actions, vacant }, Some(roots)))
     }
 
     #[cfg(not(feature = "evm"))]
-    pub(super) fn recommit_manifest_template_evm_v3<V: UtxoView>(
+    pub(super) fn project_template_evm_state_v1<V: UtxoView>(
         &self,
-        header: &mut Header,
+        header: &Header,
         ctx: &mut UtxoProcessingContext<'_>,
         _selected_parent_utxo_view: &V,
         state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         payload: &kaspa_consensus_core::evm::EvmExecutionPayload,
-    ) -> Result<(), EvmChainContextFaultV2> {
+    ) -> Result<(ManifestEvmProjection, Option<(Hash64, Hash64)>), EvmChainContextFaultV2> {
         self.execute_manifest_evm_projection_v3(header.hash, header, ctx, state, Some(payload))?;
+        Ok((ManifestEvmProjection { actions: Vec::new(), vacant: Default::default() }, None))
+    }
+
+    /// Only after native fees converge may bridge inputs be checked against
+    /// the resulting UTXOs. Rebuild commitments without producing a DB stage.
+    pub(super) fn recommit_manifest_template_evm_v3<V: UtxoView>(
+        &self,
+        header: &mut Header,
+        ctx: &mut UtxoProcessingContext<'_>,
+        selected_parent_utxo_view: &V,
+        state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
+        payload: &kaspa_consensus_core::evm::EvmExecutionPayload,
+    ) -> Result<(), EvmChainContextFaultV2> {
+        let (_, roots) = self.project_template_evm_state_v1(header, ctx, selected_parent_utxo_view, state, payload)?;
+        if let Some((payload_hash, commitment_root)) = roots {
+            header.evm_payload_hash = payload_hash;
+            header.evm_commitment_root = commitment_root;
+            header.utxo_commitment = ctx.multiset_hash.clone().finalize();
+            header.finalize();
+        }
         Ok(())
     }
 
@@ -276,7 +310,7 @@ impl VirtualStateProcessor {
         // ADR-0089: the pipeline pre-executed without the window; past the fence its result is
         // consumed and discarded, and the block is executed inline with the market inputs.
         let pipelined = pipeline.and_then(|p| p.recv(current)).filter(|result| {
-            market.pq.is_none() && !market_fences.evm_active
+            market.pq.is_none() && !market_fences.evm_active && !market_fences.protected_market_exits
                 && match result {
                     Ok(staged) => staged.result.header.gas_limit == user_gas_cap,
                     // An error carries no executed gas-limit identity: the worker
@@ -292,7 +326,11 @@ impl VirtualStateProcessor {
                 // AcceptedEvmTxs(B) source: the consensus-ordered mergeset (selected
                 // parent first, then ascending blue work — §3.1 canonical order).
                 // Lane accept-order: past its fence, parents-first at this block's DAA score.
-                let sorted_mergeset: Vec<BlockHash> = self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score);
+                let sorted_mergeset: Vec<BlockHash> = if let Some(order) = ctx.gc2_order() {
+                    order.blocks().to_vec()
+                } else {
+                    self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score)
+                };
                 let map_err = market_owned_v2::execution_fault_v2;
                 // The validated flat/reconstruct seed (S9), or None ⇒ seed from 206 (the default,
                 // and the fallback for pre-activation / Unavailable parents).
@@ -377,6 +415,7 @@ impl VirtualStateProcessor {
             // store corruption — never a reachable consensus state.
             panic!("EVM result for {current} exists but its UTXO diff does not — corrupt store");
         };
+        self.check_legacy_bridge_exit(header.daa_score, &staged.result)?;
         // §9: fold the bridge's UTXO side-effects into THIS block's diff +
         // multiset (before verify_expected_utxo_state reads them).
         apply_evm_bridge_effects(
@@ -514,6 +553,7 @@ impl VirtualStateProcessor {
         // tx here would make our OWN block payload-block-invalid, so hard-filter
         // rather than trust the pool; independently re-enforce the byte cap.
         // The candidates execute in a LATER accepting chain block, never here.
+        let mut first_tipped = None;
         let own_payload = {
             use kaspa_consensus_core::evm::{EvmExecutionPayload, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK};
             let mut payload = EvmExecutionPayload::default();
@@ -524,15 +564,19 @@ impl VirtualStateProcessor {
                     continue;
                 }
                 let pq = self.evm_pq_launch.map(|p| p.activation_daa).filter(|cut| header.daa_score >= *cut).map(|_| (self.genesis.hash, header.daa_score));
-                match crate::processes::evm::admit_evm_payload_txs(&EvmExecutionPayload {
-                    transactions: vec![raw.clone()],
-                    ..Default::default()
-                }, pq) {
-                    Ok(()) => {
+                let fee = match pq {
+                    Some((genesis, daa)) => kaspa_evm::tx::checked_priority_fee(&raw, genesis, daa),
+                    None => kaspa_evm::tx::admit_tx(&raw).map(|_| 0),
+                };
+                match fee {
+                    Ok(cap) => {
+                        if cap > 0 && first_tipped.is_none() {
+                            first_tipped = Some(payload.transactions.len());
+                        }
                         budget -= 4 + raw.len();
                         payload.transactions.push(raw);
                     }
-                    Err((_, reason)) => {
+                    Err(reason) => {
                         warn!("EVM template: dropping inadmissible mempool candidate ({reason})");
                     }
                 }
@@ -593,7 +637,7 @@ impl VirtualStateProcessor {
             EvmChainContextFaultV2::Local(why) => why.into_rule_error_v1(),
             EvmChainContextFaultV2::Invalid(why) => RuleError::EvmTemplateExecutionFailed(why),
         };
-        let result = match parent_override {
+        let (result, _, _, _, parent_snapshot) = match parent_override {
             Some(seed) => {
                 evm_execute_acceptance_with_parent(
                     &self.evm_header_store,
@@ -613,7 +657,6 @@ impl VirtualStateProcessor {
                     market.clone(),
                 )
                 .map_err(mapper)?
-                .0
             }
             None => {
                 // C-01 S9b: with 206 retired there is no 206 seed for an EVM-active parent. Unlike the
@@ -657,9 +700,17 @@ impl VirtualStateProcessor {
                     market.clone(),
                 )
                 .map_err(mapper)?
-                .0
             }
         };
+        // The byte cap may have removed the tipped suffix. Never emit a
+        // remaining fee-bearing payload with an unusable local beneficiary.
+        if first_tipped.is_some_and(|i| i < own_payload.transactions.len()) {
+            let auth = market.pq.as_ref().ok_or_else(|| RuleError::EvmTemplateExecutionFailed("missing PQ fee authority".into()))?;
+            auth.check_template_beneficiary(&parent_snapshot, own_payload.evm_coinbase)
+                .map_err(|e| RuleError::EvmTemplateExecutionFailed(e.to_string()))?;
+        }
+        drop(parent_snapshot);
+        self.check_legacy_bridge_exit(header.daa_score, &result).map_err(RuleError::EvmTemplateExecutionFailed)?;
         let mut header = header.with_evm_payload_hash(own_payload.payload_hash()).with_evm_commitment(result.header.commitment_root());
         // §9: the validator folds the bridge's UTXO side-effects (consumed
         // deposit locks + materialized withdrawals) into THIS block's diff and
@@ -967,13 +1018,29 @@ impl VirtualStateProcessor {
         let Some(lane) = self.palw_execution_lane.filter(|lane| lane.activation.is_active(virtual_state.daa_score)) else {
             return Err(RuleError::UnknownPowAlgoId(POW_ALGO_ID_PALW_ROUND_V1));
         };
-        let sink = virtual_state.ghostdag_data.selected_parent;
-        let anchor = self
-            .ghostdag_store
-            .get_selected_parent(sink)
-            .ok()
-            .filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))
-            .ok_or_else(|| RuleError::BadRoundLaneParents("the sink has no chain block beneath it to anchor a round block".into()))?;
+        let annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
+            .filter(|p| p.exec_annex_at(virtual_state.daa_score) && round.is_some());
+        let anchor = if annex.is_some() {
+            let parent = self.gc2_template_security_parent(&virtual_state).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            if template.selected_parent_hash != parent {
+                return Err(RuleError::InvalidGc2Header("EXEC parent changed before signing".into()));
+            }
+            parent
+        } else {
+            self.ghostdag_store.get_selected_parent(virtual_state.ghostdag_data.selected_parent)
+                .ok().filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))
+                .ok_or_else(|| RuleError::BadRoundLaneParents("the sink has no chain block beneath it to anchor a round block".into()))?
+        };
+        let check_fold = if annex.is_some() {
+            let stores = self.virtual_stores.read();
+            let observed = stores.state.get().map_err(|e| gc2_virtual_v1::local(e).into_rule_error_v1())?;
+            if !Arc::ptr_eq(&observed, &virtual_state) {
+                return Err(RuleError::InvalidGc2Header("EXEC virtual generation changed".into()));
+            }
+            let reverse = virtual_state.utxo_diff.clone().to_reversed();
+            Some(self.annex_lane_fold(&stores, anchor, &[], &reverse, &self.initial_active_bond_view())
+                .map_err(|e| gc2_virtual_v1::local(e).into_rule_error_v1())?)
+        } else { None };
         // §7.2: the width in force at the anchor. The round block's own DAA score is at least the
         // anchor's and widths only grow, so a mergeset bounded by this passes the header's bound.
         let round_width = lane.width_at_daa(self.headers_store.get_daa_score(anchor).unwrap_or_default());
@@ -1017,6 +1084,7 @@ impl VirtualStateProcessor {
             }
             all
         };
+        if annex.is_some() { round_tips.clear(); }
         for (_, tip) in round_tips {
             if parents_with_anchor(&parents).len() >= max_block_parents {
                 break;
@@ -1080,6 +1148,18 @@ impl VirtualStateProcessor {
         if !lane.activation.is_active(daa_window.daa_score) {
             return Err(RuleError::UnknownPowAlgoId(POW_ALGO_ID_PALW_ROUND_V1));
         }
+        // Match check_header_version at the lane's own DAA. Neither TX nor
+        // SLICE can reuse the standard template's GC2 order after reparenting.
+        let version = if let Some(profile) = annex {
+            if !profile.exec_annex_at(daa_window.daa_score) || !self.palw_exec_v2_active_at(daa_window.daa_score) {
+                return Err(RuleError::InvalidGc2Header("EXEC lane crossed its contract boundary".into()));
+            }
+            kaspa_consensus_core::header::GC2_HEADER_VERSION
+        } else { exec_lane_template_version(
+            daa_window.daa_score,
+            self.evm_activation_daa_score,
+            self.native_redemption_params_v33.isolated_gc2_profile_at(daa_window.daa_score).is_some(),
+        )? };
         // This header can fall on a different side of transport activation
         // than the virtual DAA used during initial transaction selection.
         if round.is_some()
@@ -1158,11 +1238,6 @@ impl VirtualStateProcessor {
             // An `EXEC_SLICE` carries no user transaction batch: the coinbase alone.
             transactions.truncate(1);
         }
-        let version = if daa_window.daa_score >= self.evm_activation_daa_score {
-            kaspa_consensus_core::constants::EVM_HEADER_VERSION
-        } else {
-            BLOCK_VERSION
-        };
         let evm_payload = kaspa_consensus_core::evm::EvmExecutionPayload::default();
         let mut header = Header::new_finalized(
             version,
@@ -1179,8 +1254,16 @@ impl VirtualStateProcessor {
             ghostdag.blue_score,
             header_pruning_point,
         );
-        if version >= kaspa_consensus_core::constants::EVM_HEADER_VERSION {
+        if daa_window.daa_score >= self.evm_activation_daa_score {
             header = header.with_evm_payload_hash(evm_payload.payload_hash());
+        }
+        if let (Some(profile), Some((root, utxo, ids, order))) = (annex, check_fold) {
+            header.palw_state_root = root;
+            header.utxo_commitment = utxo;
+            header.accepted_id_merkle_root = ids;
+            header = header.with_gc2_extension(kaspa_consensus_core::header::Gc2HeaderExtension {
+                contract_id: profile.id(), security_parent: anchor, ordered_acceptance_root: order,
+            }).map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
         }
         let calculated_fees =
             if template.calculated_fees.len() + 1 == transactions.len() { template.calculated_fees } else { Vec::new() };
@@ -1200,6 +1283,14 @@ impl VirtualStateProcessor {
         )
         .with_coinbase_allocation_v2(allocation))
     }
+}
+
+fn exec_lane_template_version(daa: u64, evm_activation_daa: u64, gc2_active: bool) -> Result<u16, RuleError> {
+    let version = if daa >= evm_activation_daa { kaspa_consensus_core::constants::EVM_HEADER_VERSION } else { BLOCK_VERSION };
+    if gc2_active {
+        return Err(RuleError::WrongBlockVersion(version, kaspa_consensus_core::header::GC2_HEADER_VERSION));
+    }
+    Ok(version)
 }
 
 fn round_template_projected_tip_v1(
@@ -1222,13 +1313,31 @@ fn round_template_projected_tip_v1(
 
 #[cfg(test)]
 mod tests {
-    use super::round_template_projected_tip_v1;
+    use super::{RuleError, exec_lane_template_version, round_template_projected_tip_v1};
     use kaspa_consensus_core::{
         blockhash::ORIGIN,
+        constants::{BLOCK_VERSION, EVM_HEADER_VERSION},
+        header::GC2_HEADER_VERSION,
         palw_state_v2::PalwBlockContextV2,
         palw_tokenizer_registration_carriage_v1::{TokenizerRegistrationCarrierContextV1, TokenizerRegistrationFeeV1},
     };
     use kaspa_hashes::Hash64;
+
+    #[test]
+    fn exec_lane_template_preserves_legacy_versions_across_evm_activation() {
+        assert_eq!(exec_lane_template_version(19, 20, false).unwrap(), BLOCK_VERSION);
+        assert_eq!(exec_lane_template_version(20, 20, false).unwrap(), EVM_HEADER_VERSION);
+    }
+
+    #[test]
+    fn exec_lane_template_refuses_both_legacy_versions_when_gc2_is_active() {
+        for (daa, legacy) in [(19, BLOCK_VERSION), (20, EVM_HEADER_VERSION)] {
+            assert!(matches!(
+                exec_lane_template_version(daa, 20, true),
+                Err(RuleError::WrongBlockVersion(actual, GC2_HEADER_VERSION)) if actual == legacy
+            ));
+        }
+    }
 
     #[test]
     fn round_template_tip_counts_only_matching_registration_burn() {

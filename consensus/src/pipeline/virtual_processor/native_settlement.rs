@@ -36,7 +36,7 @@ use crate::model::{
 };
 use kaspa_consensus_core::{
     BlockHash, Hash64,
-    config::params::ForkActivation,
+    config::params::{ForkActivation, Params},
     palw_fork_choice_commitment_v1::{PalwForkChoiceDeltaV1, PalwForkChoiceLeafV1, palw_committed_root_of_parts_v1},
     palw_native_readiness_v1::{
         ClaimStageV1, FinalizedReadinessV1, FinalizedWaitV1, HistoryGapV1, NATIVE_READINESS_LISTED_V1, NativeReadinessInputV1,
@@ -62,6 +62,52 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+
+/// The validated chain parameters are immutable for this processor's lifetime.
+/// Hash each historical preimage once, outside the block and archive walks.
+pub(super) struct NativeRulesets {
+    current: kaspa_consensus_core::Hash,
+    before: Vec<(u64, kaspa_consensus_core::Hash)>,
+}
+
+impl NativeRulesets {
+    pub(super) fn new(params: &Params) -> Self {
+        let mut cuts = Vec::new();
+        if let Some(stage) = params.palw_mad2_first {
+            cuts.push(stage.activation_daa);
+        }
+        if let Some(stage) = params.palw_public_court {
+            cuts.push(stage.activation_daa);
+        }
+        if params.palw_public_court.is_some() || params.palw_mad2_first.is_some() {
+            if let Some(profile) = params.palw_public_gc2 {
+                cuts.push(profile.manifest().activation_daa);
+                if let Some(minimal) = profile.public_minimal_activation() {
+                    cuts.push(minimal.activation_daa);
+                }
+            }
+        }
+        if let Some(release) = params.palw_common_role_release_v2 {
+            cuts.push(release.activation_daa);
+        }
+        cuts.sort_unstable();
+        let before = cuts.into_iter().filter_map(|cut| {
+            cut.checked_sub(1).map(|daa| (cut, params.consensus_params_id_at_role_cut(daa)))
+        }).collect();
+        Self { current: params.consensus_params_id(), before }
+    }
+
+    fn at(&self, daa: u64) -> kaspa_consensus_core::Hash {
+        self.before.iter().find(|(cut, _)| daa < *cut).map_or(self.current, |(_, id)| *id)
+    }
+
+    fn matches(&self, id: kaspa_consensus_core::Hash, header_daa: impl FnOnce() -> Option<u64>) -> bool {
+        if self.before.is_empty() {
+            return id == self.current;
+        }
+        header_daa().is_some_and(|daa| id == self.at(daa))
+    }
+}
 
 /// What one executed selected-chain block contributes to the snapshot at the captured pruning boundary.
 /// Ordinary cached rows are independent of the sink/boundary; a checkpoint-only row is never cached.
@@ -354,10 +400,13 @@ impl VirtualStateProcessor {
         self.native_evaluate(sink).snapshot
     }
 
-    /// The exact boot Params identity, already pinned when this processor was constructed.
-    /// Reading confidence labels must not hash every genesis registration again.
-    pub(crate) fn native_boot_ruleset_id(&self) -> kaspa_consensus_core::Hash {
-        self.palw_native_ruleset_id
+    /// Resolve by the immutable writer's clock, including across a reorg.
+    pub(super) fn native_ruleset_at(&self, write_daa: u64) -> kaspa_consensus_core::Hash {
+        self.native_rulesets.at(write_daa)
+    }
+
+    pub(crate) fn native_snapshot_ruleset_matches(&self, s: &NativeSettlementSnapshotV1) -> bool {
+        self.native_rulesets.matches(s.ruleset_id, || self.headers_store.get_daa_score(s.generation).ok())
     }
 
     /// The deepest head this node published as finalized, retained through absent labels and restart.
@@ -379,7 +428,7 @@ impl VirtualStateProcessor {
         if publication.as_ref().is_some_and(|s| {
             s.version != 1
                 || s.policy_id != retirement.settlement.id()
-                || s.ruleset_id != self.palw_native_ruleset_id
+                || !self.native_snapshot_ruleset_matches(s)
                 || s.retirement_daa != retirement.activation.daa_score()
                 || s.finalized.is_none()
                 || s.safe.is_none()
@@ -429,12 +478,12 @@ impl VirtualStateProcessor {
 
     fn native_evaluate_at_boundary(&self, sink: BlockHash, pruning: BlockHash, source: NativeSettlementSource) -> NativeEvaluation {
         let retirement = self.palw_dns_retirement.expect("called only after the retirement fence");
-        let sink_daa = self.headers_store.get_daa_score(sink).unwrap_or(0);
+        let sink_daa = self.headers_store.get_daa_score(sink).ok();
         let sink_blue = self.headers_store.get_blue_score(sink).unwrap_or(0);
         let branch_view = matches!(&source, NativeSettlementSource::SelectedBranch(_));
         let mut result = NativeSettlementSnapshotV1 {
             version: 1,
-            ruleset_id: self.palw_native_ruleset_id,
+            ruleset_id: sink_daa.map(|daa| self.native_ruleset_at(daa)).unwrap_or_default(),
             policy_id: retirement.settlement.id(),
             generation: sink,
             retirement_daa: retirement.activation.daa_score(),
@@ -452,6 +501,9 @@ impl VirtualStateProcessor {
             pruning,
             detail: NativeDetail::Stopped(wait),
         };
+        let Some(sink_daa) = sink_daa else {
+            return stopped(result, gap(HistoryGapV1::HeaderUnreadable, Some(sink)));
+        };
         if !branch_view && !self.pruning_meta_stores.read().pruning_utxoset_stable_flag() {
             return stopped(result, gap(HistoryGapV1::PruningImportIncomplete, Some(pruning)));
         }
@@ -462,7 +514,7 @@ impl VirtualStateProcessor {
                 Ok(Some(s))
                     if s.version == 1
                         && s.policy_id == retirement.settlement.id()
-                        && s.ruleset_id == self.palw_native_ruleset_id
+                        && self.native_snapshot_ruleset_matches(&s)
                         && s.retirement_daa == retirement.activation.daa_score() =>
                 {
                     Some(s)
@@ -830,7 +882,7 @@ impl VirtualStateProcessor {
                 Err(_) => return stopped(result, gap(HistoryGapV1::RootChainBroken, Some(sink))),
             };
         if let Some(archived) = archived.as_ref() {
-            if archived.ruleset != self.palw_native_ruleset_id
+            if archived.ruleset != self.native_ruleset_at(archived.point.daa_score)
                 || archived.policy_id != retirement.settlement.id()
                 || archived.retirement_daa != retirement.activation.daa_score()
             {
@@ -1002,7 +1054,8 @@ impl VirtualStateProcessor {
                     .native_snapshot()
                     .ok()
                     .flatten()
-                    .is_some_and(|s| s.generation == snapshot.generation && s.finalized.is_none());
+                    .is_some_and(|s| s.generation == snapshot.generation && s.finalized.is_none()
+                        && self.native_snapshot_ruleset_matches(&s));
                 if committed_withdrawal { self.native_finalized_publication().ok().flatten().and_then(|s| s.finalized) } else { None }
             } else {
                 None
@@ -1105,6 +1158,24 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_rulesets_follow_the_writer_across_staged_cuts_and_rollback() {
+        let id = |n| kaspa_consensus_core::Hash::from_bytes([n; 32]);
+        let history = NativeRulesets {
+            current: id(4),
+            before: vec![(10, id(0)), (20, id(1)), (30, id(2)), (40, id(3))],
+        };
+        for (cut, index) in [(10, 1), (20, 2), (30, 3), (40, 4), (20, 2)] {
+            assert_eq!(history.at(cut), id(index));
+            assert!(history.matches(id(index - 1), || Some(cut - 1)));
+            assert!(!history.matches(id(index - 1), || Some(cut)));
+            assert!(!history.matches(id(index), || Some(cut - 1)));
+            assert!(!history.matches(id(index), || None));
+        }
+        let single = NativeRulesets::new(&kaspa_consensus_core::config::params::palw_t12_shipped_params());
+        assert!(single.matches(single.current, || panic!("unchanged ruleset should not need a historical header")));
+    }
 
     /// The cache's per-block footprint without evidence, for the record: evidence is a handful of claim records only in blocks
     /// that finalize or spend work.

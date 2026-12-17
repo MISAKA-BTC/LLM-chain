@@ -2261,14 +2261,14 @@ impl Deserializer for GetPalwProducerFactsRequest {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetPalwProducerFactsResponse {
-    /// False on every network that is not `ConsensusV2`, and on one that is but does not know the
-    /// class. Both are honest answers rather than errors: a producer asking a hash-only chain for
-    /// a class target is on the wrong network, and should be able to find that out by asking.
+    /// For a named class, false when the network does not know that class.
+    /// For a classless request, true after a successful wallet lock read, including an empty set.
     pub available: bool,
     /// The state's chain point these facts were read at — a producer that builds against a
     /// different point built against a different state.
     pub chain_point: String,
-    /// The CANDIDATE's DAA score, not the tip's: admission's epoch index comes from the candidate.
+    /// Candidate DAA for a named class. Virtual DAA used to evaluate collateral locks for a
+    /// classless wallet request.
     pub daa_score: u64,
     pub class_id: String,
     pub artifact_root: String,
@@ -2629,3 +2629,6 @@ pub use palw_state_carriage::*;
 
 mod palw_tokenizer_registration;
 pub use palw_tokenizer_registration::*;
+
+mod paid_exec_draft;
+pub use paid_exec_draft::*;

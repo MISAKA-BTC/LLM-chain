@@ -1,0 +1,218 @@
+{
+  "asOfJst": "2026-12-16T21:54:31+09:00",
+  "host": "seat5",
+  "source": "d423c70c4",
+  "scope": "peer02 interrupted transfers only",
+  "checker": "e2630e85f0fe21cd2d5c1b0fd1419cab16948f26",
+  "leases": 6372,
+  "closedLogs": [
+    {
+      "scope": "observed-leases-only",
+      "observedLeasesReleased": true,
+      "leases": 1244,
+      "events": {
+        "reserve": 1242,
+        "materialized": 622,
+        "split": 2,
+        "release": 1244
+      },
+      "chargedBytes": {
+        "Native": 19542356,
+        "Transport": 122272774
+      },
+      "returnedBytes": {
+        "Native": 19542356,
+        "Transport": 122272774
+      },
+      "logBytes": 1289575,
+      "shutdownOffset": 1289490,
+      "logSha256": "9fc147e3d4b55fe92105314a55fe9fb269f157134d2ae3063da632f08b3a7fb7",
+      "lastReleaseSeqReservedPending": {
+        "1": [
+          1558,
+          0,
+          0
+        ],
+        "6": [
+          1535,
+          0,
+          0
+        ],
+        "27": [
+          15,
+          0,
+          0
+        ]
+      },
+      "log": "fresh.log",
+      "pid": 2130934,
+      "preStopLogBytes": 1285154,
+      "exitSha256": "83926682b8fe2aa632be4f5aa903c4da0c02acb5caa843841f7ec5c263a2d4d0",
+      "priorLogRecord": "join-1216.json"
+    },
+    {
+      "scope": "observed-leases-only",
+      "observedLeasesReleased": true,
+      "leases": 1349,
+      "events": {
+        "reserve": 1346,
+        "materialized": 676,
+        "split": 3,
+        "release": 1349,
+        "merge": 1
+      },
+      "chargedBytes": {
+        "Native": 216230202,
+        "Transport": 10647483886
+      },
+      "returnedBytes": {
+        "Native": 216230202,
+        "Transport": 10647483886
+      },
+      "logBytes": 1277755,
+      "shutdownOffset": 1277670,
+      "logSha256": "5404094bc37739855ac685e43d4686e44dd8b41d24a7cb6c66f615140ce0b867",
+      "lastReleaseSeqReservedPending": {
+        "1": [
+          1696,
+          0,
+          0
+        ],
+        "11": [
+          1660,
+          0,
+          0
+        ],
+        "37": [
+          15,
+          0,
+          0
+        ]
+      },
+      "log": "source.log",
+      "pid": 2130565,
+      "preStopLogBytes": 1277098,
+      "exitSha256": "7978b7be930f85595a2c1618a80c50de570aa2bf592f1d0a658f9790f8b867cb",
+      "priorLogRecord": "join-1216.json"
+    },
+    {
+      "scope": "observed-leases-only",
+      "observedLeasesReleased": true,
+      "leases": 1834,
+      "events": {
+        "reserve": 1833,
+        "materialized": 917,
+        "split": 1,
+        "release": 1834
+      },
+      "chargedBytes": {
+        "Native": 9771178,
+        "Transport": 180666348
+      },
+      "returnedBytes": {
+        "Native": 9771178,
+        "Transport": 180666348
+      },
+      "logBytes": 1831543,
+      "shutdownOffset": 1831458,
+      "logSha256": "aab186868eabeaa482eea419d0ddda9c9c55da3b03fd06c5d7853e1335467832",
+      "lastReleaseSeqReservedPending": {
+        "1": [
+          2294,
+          0,
+          0
+        ],
+        "4": [
+          2275,
+          0,
+          0
+        ],
+        "25": [
+          15,
+          0,
+          0
+        ]
+      },
+      "log": "resumed.log",
+      "pid": 2136731,
+      "preStopLogBytes": 1830962,
+      "exitSha256": "bbef093d6dc124bb880c2c0113c593da43b71f5407742c08ca9031175d7195a7",
+      "priorLogRecord": "join-restart-result-1216.json"
+    },
+    {
+      "scope": "observed-leases-only",
+      "observedLeasesReleased": true,
+      "leases": 1945,
+      "events": {
+        "reserve": 1939,
+        "materialized": 975,
+        "split": 6,
+        "release": 1945,
+        "merge": 1
+      },
+      "chargedBytes": {
+        "Native": 5936372218,
+        "Transport": 15778967086,
+        "Snapshot": 71232
+      },
+      "returnedBytes": {
+        "Native": 5936372218,
+        "Transport": 15778967086,
+        "Snapshot": 71232
+      },
+      "logBytes": 1777470,
+      "shutdownOffset": 1777385,
+      "logSha256": "21b9d16afe650c823d7ecf869181fc07c574531754487bed9304f548b0e5bd8a",
+      "lastReleaseSeqReservedPending": {
+        "1": [
+          2444,
+          0,
+          0
+        ],
+        "11": [
+          2400,
+          0,
+          0
+        ],
+        "37": [
+          15,
+          0,
+          0
+        ]
+      },
+      "log": "source-resumed.log",
+      "pid": 2136553,
+      "preStopLogBytes": 1776594,
+      "exitSha256": "4a799dcd61ac84b72d6bc4e485d4334156467d25da06741d02061c51004531f5",
+      "priorLogRecord": "join-restart-result-1216.json"
+    }
+  ],
+  "ibdSucceeded": false,
+  "publicQualification": false,
+  "offline": {
+    "drills/isolated-resident-controller/timing": {
+      "ran": 52,
+      "complete": true,
+      "skipped": [],
+      "failed": []
+    },
+    "drills/tests": {
+      "ran": 402,
+      "complete": true,
+      "skipped": [],
+      "failed": []
+    },
+    "ops": {
+      "ran": 341,
+      "complete": true,
+      "skipped": [],
+      "failed": []
+    }
+  },
+  "external": {
+    "leases-04.jsonl": "d44f69b0671855e62cbbbba1663f1e76f1acc1080ede3f5a7fcbc5dc0345229f",
+    "offline-52.json": "bcf60d41af74dd4a0b3af258c197aaeeab454510876b14a1a886d6a3ffc997c1",
+    "lease-tests03.log": "322e9bec5d6bbde47d6476008f309469c1e42048ed96320a3bae52af8811e27a",
+    "envelope23.json": "e92ee874b6cdb3985c0962d11ed972094cf2087d57ac6d9a891caf3fcd0afd19"
+  }
+}

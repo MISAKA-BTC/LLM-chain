@@ -9,7 +9,7 @@ use futures::pin_mut;
 use futures::stream::StreamExt;
 use regex::Regex;
 struct Inner {
-    task_ctl: DuplexChannel,
+    task_ctl: AsyncMutex<Option<DuplexChannel>>,
     rpc: Mutex<Option<Rpc>>,
     multiplexer: Multiplexer<Box<Events>>,
     running: AtomicBool,
@@ -28,7 +28,7 @@ impl SyncMonitor {
             inner: Arc::new(Inner {
                 rpc: Mutex::new(rpc.clone()),
                 multiplexer: multiplexer.clone(),
-                task_ctl: DuplexChannel::oneshot(),
+                task_ctl: AsyncMutex::new(None),
                 running: AtomicBool::new(false),
                 is_synced: AtomicBool::new(false),
                 state_observer: StateObserver::default(),
@@ -69,10 +69,9 @@ impl SyncMonitor {
     }
 
     pub async fn stop(&self) -> Result<()> {
+        let mut ctl = self.inner.task_ctl.lock().await;
+        Self::stop_poll(&mut ctl).await?;
         self.inner.is_synced.store(false, Ordering::SeqCst);
-        if self.is_running() {
-            self.stop_task().await?;
-        }
         Ok(())
     }
 
@@ -81,6 +80,11 @@ impl SyncMonitor {
     }
 
     pub async fn bind_rpc(&self, rpc: Option<Rpc>) -> Result<()> {
+        // The poll and its completion belong to the old binding. Do not let
+        // a detached RPC publish its sync bit or consume the next stop signal.
+        let mut ctl = self.inner.task_ctl.lock().await;
+        Self::stop_poll(&mut ctl).await?;
+        self.inner.is_synced.store(false, Ordering::SeqCst);
         *self.inner.rpc.lock().unwrap() = rpc;
         Ok(())
     }
@@ -107,18 +111,23 @@ impl SyncMonitor {
     }
 
     async fn get_sync_status(&self) -> Result<bool> {
-        Ok(self.rpc_api().get_sync_status().await?)
+        let rpc = self.inner.rpc.lock().unwrap().as_ref().ok_or(Error::NotConnected)?.rpc_api().clone();
+        Ok(rpc.get_sync_status().await?)
     }
 
     pub async fn start_task(&self) -> Result<()> {
+        let mut ctl = self.inner.task_ctl.lock().await;
         if self.is_running() {
-            panic!("SyncProc::start_task() called while already running");
+            return Ok(());
         }
-
+        if self.inner.rpc.lock().unwrap().is_none() {
+            return Err(Error::NotConnected);
+        }
         let this = self.clone();
+        let channel = ctl.insert(DuplexChannel::oneshot());
+        let task_ctl_receiver = channel.request.receiver.clone();
+        let task_ctl_sender = channel.response.sender.clone();
         this.inner.running.store(true, Ordering::SeqCst);
-        let task_ctl_receiver = self.inner.task_ctl.request.receiver.clone();
-        let task_ctl_sender = self.inner.task_ctl.response.sender.clone();
         let events = self.multiplexer().channel();
 
         spawn(async move {
@@ -134,15 +143,19 @@ impl SyncMonitor {
                     _ = interval.next().fuse() => {
                         if this.is_synced() {
                             break;
-                        } else if let Ok(is_synced) = this.get_sync_status().await
-                            && is_synced {
-                                if is_synced != this.is_synced() {
-                                    this.inner.is_synced.store(true, Ordering::SeqCst);
-                                    this.notify(Events::SyncState { sync_state : SyncState::Synced }).await.unwrap_or_else(|err|log_error!("SyncProc error dispatching notification event: {err}"));
-                                }
-
-                                break;
+                        }
+                        // Detaching cannot wait on an unresponsive server.
+                        let polled = select_biased! {
+                            _ = task_ctl_receiver.recv().fuse() => break,
+                            result = this.get_sync_status().fuse() => result,
+                        };
+                        if matches!(polled, Ok(true)) {
+                            if !this.inner.is_synced.swap(true, Ordering::SeqCst) {
+                                this.notify(Events::SyncState { sync_state: SyncState::Synced }).await
+                                    .unwrap_or_else(|err| log_error!("SyncProc error dispatching notification event: {err}"));
                             }
+                            break;
+                        }
                     }
 
                     msg = events.receiver.recv().fuse() => {
@@ -163,13 +176,23 @@ impl SyncMonitor {
 
             log_trace!("sync monitor task is shutting down...");
             this.inner.running.store(false, Ordering::SeqCst);
-            task_ctl_sender.send(()).await.unwrap();
+            let _ = task_ctl_sender.try_send(());
         });
         Ok(())
     }
 
     pub async fn stop_task(&self) -> Result<()> {
-        self.inner.task_ctl.signal(()).await.expect("SyncProc::stop_task() `signal` error");
+        let mut ctl = self.inner.task_ctl.lock().await;
+        Self::stop_poll(&mut ctl).await
+    }
+
+    async fn stop_poll(ctl: &mut Option<DuplexChannel>) -> Result<()> {
+        if let Some(task) = ctl.as_ref() {
+            // An earlier stop waiter may have been cancelled after requesting shutdown.
+            let _ = task.request.sender.try_send(());
+            task.response.receiver.recv().await.map_err(|_| Error::custom("sync monitor stopped without acknowledgement"))?;
+            *ctl = None;
+        }
         Ok(())
     }
 
@@ -257,5 +280,27 @@ impl StateObserver {
         }
 
         state
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn detach_stops_poll_and_disallows_status_from_an_absent_rpc() {
+        let monitor = SyncMonitor::new(None, &Multiplexer::default());
+        for _ in 0..2 {
+            monitor.bind_rpc(Some(Rpc::from(Arc::new(crate::tests::RpcCoreMock::new())))).await.unwrap();
+            monitor.start_task().await.unwrap();
+            monitor.stop().await.unwrap();
+            assert!(!monitor.is_synced() && !monitor.is_running());
+            monitor.start_task().await.unwrap();
+            monitor.bind_rpc(None).await.unwrap();
+            assert!(!monitor.is_running() && !monitor.is_synced());
+            assert!(matches!(monitor.get_sync_status().await, Err(Error::NotConnected)));
+            assert!(matches!(monitor.start_task().await, Err(Error::NotConnected)));
+            monitor.stop_task().await.unwrap();
+        }
     }
 }

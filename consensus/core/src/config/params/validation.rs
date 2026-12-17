@@ -176,6 +176,83 @@ impl Params {
         )
     }
 
+    // These capabilities pin the complete historical profile. A later ROLE
+    // descriptor must not enter the earlier GC2 bootstrap/adoption hashes.
+    fn validate_gc2_predecessor_pins(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        self.validate_mad2_first_predecessor()?;
+        self.validate_public_court_predecessor()?;
+        match (self.palw_public_gc2, self.public_gc2_predecessor()) {
+            (None, None) => {}
+            (Some(profile), Some(predecessor)) => {
+                if predecessor.palw_public_gc2.is_some() || predecessor.palw_public_gc2_predecessor.is_some()
+                    || predecessor.is_paid_devnet() || self.is_paid_devnet() {
+                    return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                        "public GC2 has a nested or isolated predecessor",
+                    ));
+                }
+                #[cfg(feature = "private-integration-config")]
+                if self.isolated_gc2.is_some() || predecessor.isolated_gc2.is_some() {
+                    return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                        "public and isolated GC2 profiles cannot coexist",
+                    ));
+                }
+                predecessor.validate_palw_v2()?;
+                let activation = profile.public_activation().ok_or(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                    "public GC2 capability lacks its explicit activation",
+                ))?;
+                if activation.adopt(predecessor) != Ok(profile.without_public_minimal_activation()) || activation.validate_current(self).is_err() {
+                    return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                        "public GC2 no longer matches its exact predecessor or prospective rules",
+                    ));
+                }
+            }
+            _ => return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "public GC2 requires both the installed profile and exact predecessor",
+            )),
+        }
+        if let Some(minimal) = self.palw_public_gc2.and_then(|p| p.public_minimal_activation()) {
+            let prior = self.public_minimal_predecessor().ok_or(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing public Minimal predecessor"))?;
+            minimal.validate_against_params(&prior).map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "public Minimal differs from its public P2 V2, original cycle, I17 or exact parent configuration",
+            ))?;
+        }
+        self.validate_isolated_minimal_activation().map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
+            "isolated MinimalGC2 differs from its exact predecessor or explicitly adopted native policies",
+        ))?;
+        self.validate_gc2_capacity().map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
+            "isolated capacity differs from its exact predecessor or protected resource rules",
+        ))?;
+        #[cfg(feature = "private-integration-config")]
+        if let Some(profile) = self.isolated_gc2 {
+            let base = profile.without_minimal_activation().without_capacity();
+            let mut predecessor = self.without_isolated_minimal_activation();
+            predecessor.isolated_gc2 = Some(base);
+            if crate::palw_gc2::profile::Gc2Profile::adopt(&predecessor, *profile.manifest()) != Ok(base) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                    "isolated GC2 profile no longer matches the paid genesis and legacy rule pins",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // The runtime PQ descriptor is verified below against this same exact
+    // predecessor. Never mix a later pin into older capability hashes.
+    pub(super) fn validate_public_predecessor_pins(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some() {
+            return self.before_t12_pq().validate_public_predecessor_pins();
+        }
+        if let Some(release) = self.palw_common_role_release_v2 {
+            let mut prior = self.clone();
+            prior.palw_common_role_release_v2 = None;
+            release.validate_predecessor(&prior)?;
+            prior.validate_gc2_predecessor_pins()?;
+        } else {
+            self.validate_gc2_predecessor_pins()?;
+        }
+        Ok(())
+    }
+
     fn validate_palw_v2_inner(
         &self,
         private_rule_e: bool,
@@ -183,17 +260,47 @@ impl Params {
         cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
         kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
     ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
-        if let Some(profile) = &self.evm_pq_launch {
-            if profile.legacy_reserved.windows(2).any(|a| a[0] >= a[1])
-                || profile.contracts.iter().any(|pin| profile.legacy_reserved.binary_search(&pin.address).is_ok())
+        self.validate_public_predecessor_pins()?;
+        if let Some(profile) = self.palw_fast_final600 {
+            use crate::palw_mode_v2::PalwModeV2Error::Invalid;
+            use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+            profile.validate_native_activation().map_err(Invalid)?;
+            let network = crate::palw_attempt_v2::palw_network_domain_v2_for(
+                self.net.to_string().as_bytes(), Some(self.genesis.hash),
+            );
+            if profile.network != network {
+                return Err(Invalid("FastFinal600 profile differs from network and genesis"));
+            }
+            let schedule = self.palw_exec_schedule.ok_or(Invalid("FastFinal600 requires an adopted common carrier schedule"))?;
+            let NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms } = schedule.rate_clock else {
+                return Err(Invalid("FastFinal600 requires the selected-prefix monotonic V2 clock"));
+            };
+            if origin_ms != profile.origin_ms || profile.carrier_policy != Self::fast_final600_schedule_id(&schedule)
+                || schedule.activation_daa > profile.activation_daa
             {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ legacy reservations must be unique, sorted and disjoint from active fixed contracts"));
+                return Err(Invalid("FastFinal600 and carrier clocks, network or activation disagree"));
             }
-            if !misaka_pq_auth::freeze::valid_roster(profile.recovery_roster) {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ launch requires a fixed 3f+1 recovery roster with distinct SLH keys"));
+            let gc2 = self.isolated_gc2_profile_at(profile.activation_daa)
+                .ok_or(Invalid("MinimalGC2 requires an independently adopted V2 GC2 header contract"))?;
+            crate::palw_state_v2::moe3_award::gc2_confirmation::validate_minimal_source_activation_v1(
+                gc2.manifest(), profile.activation_daa,
+            ).map_err(|_| Invalid("MinimalGC2 requires active bounded source confirmation with sufficient original Work/depth capacity"))?;
+            profile.court.check_native_supply(self, profile.activation_daa).map_err(Invalid)?;
+        }
+        if self.t12_pq_rules.is_some() && (!self.is_palw_testnet12_genesis() || self.evm_pq_launch.is_none()) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("orphan T12 PQ rules commitment"));
+        }
+        if let Some(profile) = &self.evm_pq_launch {
+            use crate::palw_mode_v2::PalwModeV2Error::Invalid;
+            profile.validate_pins().map_err(Invalid)?;
+            if self.is_palw_testnet12_genesis() {
+                pq_fence::checked_t12_fence(self).map_err(Invalid)?;
+                // A pinned descriptor still needs a normal-node source of the
+                // authenticated, selected-parent migration and recovery inventory.
+                return Err(Invalid("T12 PQ selected-parent inventory source is unavailable"));
             }
-            let quorum = 2 * ((profile.recovery_roster.len() - 1) / 3) + 1;
-            let certificate_bytes = 16 + quorum as u64 * (1 + 29_792);
+            let certificate_bytes = pq_fence::quorum_cost(profile.recovery_roster.len(), self.mass_per_tx_byte)
+                .ok_or(Invalid("PQ certificate byte mass overflow"))?.freeze_carrier_bytes;
             if certificate_bytes.checked_mul(self.mass_per_tx_byte).is_none_or(|mass| mass >= self.max_block_mass) {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ emergency certificate exceeds the per-block byte mass budget"));
             }
@@ -1709,9 +1816,12 @@ impl Params {
                  not armed from genesis: that kernel is adjudicated only where its fence is (ADR-0102)",
             ));
         }
-        // The isolated Studio genesis constructs its TIR catalog entry through admission v10.
-        // All existing networks retain the Phase F genesis rule.
-        if crate::palw_tir_class_v1::palw_genesis_registers_tir_class_v1(bundle) && !self.has_tfo3_model_genesis() {
+        // The isolated genesis constructors price and verify their TIR catalog entry through admission v10.
+        #[cfg(feature = "private-integration-config")]
+        let pinned_model = self.paid_devnet_manifest().is_some_and(|m| m.matches_model_row(bundle));
+        #[cfg(not(feature = "private-integration-config"))]
+        let pinned_model = false;
+        if crate::palw_tir_class_v1::palw_genesis_registers_tir_class_v1(bundle) && !self.has_tfo3_model_genesis() && !pinned_model {
             return Err(PalwModeV2Error::Invalid(
                 "this ruleset's genesis set registers an IR class: IR genesis rows arrive with RFC-0002 Phase H",
             ));
@@ -2102,7 +2212,7 @@ impl Params {
         // choice a base is allowed to make), and `finality_depth` / `pruning_depth` are raised by
         // the assembly to cover the claim lattice — both already carry their own bounds above.
         {
-            let canonical = BlockrateParams::new_two_minute_bps();
+            let canonical = self.canonical_v2_blockrate();
             let mismatch = (self.blockrate.ghostdag_k != canonical.ghostdag_k)
                 || (self.blockrate.mergeset_size_limit != canonical.mergeset_size_limit)
                 || (self.blockrate.merge_depth != canonical.merge_depth)
@@ -2112,8 +2222,7 @@ impl Params {
                 || (self.blockrate.max_block_parents < canonical.max_block_parents);
             if mismatch {
                 return Err(PalwModeV2Error::Invalid(
-                    "a ConsensusV2 network runs the 120 s DAG parameters, not just the 120 s clock: k, mergeset, \
-                     merge depth and maturity are derived from the same rate and must come from new_two_minute_bps",
+                    "a ConsensusV2 network requires the canonical 120 s DAG parameters for its genesis profile",
                 ));
             }
         }

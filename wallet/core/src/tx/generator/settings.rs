@@ -69,6 +69,7 @@ impl GeneratorSettings {
         if !account.utxo_context().network_matches_processor() {
             return Err(Error::UtxoContextNetworkMismatch);
         }
+        account.utxo_context().processor().palw_locks()?;
         let network_id = account.utxo_context().processor().network_id()?;
         let change_address = account.change_address()?;
         let multiplexer = account.wallet().multiplexer().clone();
@@ -112,6 +113,7 @@ impl GeneratorSettings {
         if !utxo_context.network_matches_processor() {
             return Err(Error::UtxoContextNetworkMismatch);
         }
+        utxo_context.processor().palw_locks()?;
         let network_id = utxo_context.processor().network_id()?;
         let utxo_iterator = UtxoIterator::new(&utxo_context);
 

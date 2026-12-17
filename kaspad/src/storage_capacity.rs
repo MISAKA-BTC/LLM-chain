@@ -1,7 +1,8 @@
 //! **The node's storage budget, wired** (G14 capacity lane; `kaspa_utils::storage_budget` holds the
 //! model, `docs/design/palw/storage/capacity.md` the inventory and the plan).
 //!
-//! Off unless `--storage-cap-bytes` is given. When on, the daemon:
+//! Without a cap, only read-only storage telemetry runs. With
+//! `--storage-cap-bytes` the daemon additionally:
 //! 1. builds the budget over the managed root `<appdir>/<network>` before any database opens, assigns
 //!    every known path to its category, and installs it as the process budget (so the consensus
 //!    factory, the IBD spill and the intake gates find it);
@@ -16,7 +17,7 @@ use kaspa_core::{
     trace, warn,
 };
 use kaspa_utils::storage_budget::{
-    FnReclaimer, ReclaimMode, STORAGE_TMP_DIR, StorageBudget, StorageBudgetConfig, StorageCategory, StorageReservation,
+    FnReclaimer, ReclaimMode, STORAGE_TMP_DIR, StorageBudget, StorageBudgetConfig, StorageCategory, StorageReservation, StorageUsage,
     reclaim_log_archives, reclaim_temp_dir,
 };
 use std::{
@@ -71,6 +72,31 @@ pub fn storage_budget_config(
     Ok(Some(config))
 }
 
+// Static lower bound for one pruning proof DB. The live reservation still
+// checks other writers, WAL, the physical margin and the measured volume.
+fn proof_scratch_shortfall(config: &StorageBudgetConfig) -> Option<(u64, u64)> {
+    let required = kaspa_database::pruning_scratch::required_budget_bytes();
+    let available = config.budgets[StorageCategory::IbdSpill.index()]
+        .min(config.cap_bytes.saturating_sub(config.safety_margin_bytes));
+    (available < required).then_some((available, required))
+}
+
+// At startup there are no pending writers or assigned staging paths. Estimate
+// only the physical limit here. The factory checks all limits again after reclaim.
+fn staging_volume_startup(config: &StorageBudgetConfig, free: Option<u64>) -> (bool, String) {
+    let required = config.budgets[StorageCategory::StagingDb.index()];
+    let margin = config.physical_margin_bytes;
+    let Some(free) = free else {
+        return (false, format!("staging-db requires {required} B, physical free unknown, margin {margin} B, shortfall unknown"));
+    };
+    let available = free.saturating_sub(margin);
+    let shortfall = required.saturating_sub(available);
+    let summary = format!(
+        "staging-db requires {required} B, physical free {free} B, margin {margin} B, usable {available} B, shortfall {shortfall} B"
+    );
+    (shortfall == 0, summary)
+}
+
 /// The paths of the managed root, by category.
 pub struct ManagedPaths {
     pub db_dir: PathBuf,
@@ -83,9 +109,40 @@ pub struct ManagedPaths {
     pub qf1_holder_dir: Option<PathBuf>,
 }
 
+impl ManagedPaths {
+    fn assignments(&self, root: &Path) -> Vec<(PathBuf, StorageCategory)> {
+        let mut paths = vec![
+            (self.consensus_db_dir.clone(), StorageCategory::ActiveDb),
+            (self.meta_db_dir.clone(), StorageCategory::ActiveDb),
+            (self.utxoindex_db_dir.clone(), StorageCategory::ActiveDb),
+            (root.join("palw-retention"), StorageCategory::PalwRetained),
+            (root.join("palw-panel"), StorageCategory::PalwRetained),
+            (root.join(STORAGE_TMP_DIR), StorageCategory::IbdSpill),
+        ];
+        paths.extend(self.log_dir.iter().cloned().map(|path| (path, StorageCategory::Logs)));
+        // An external WAL dir is still the node's bytes.
+        paths.extend(self.wal_dir.iter().cloned().map(|path| (path, StorageCategory::WalMaintenance)));
+        paths
+    }
+
+    pub fn observe(&self, root: PathBuf) -> Arc<StorageUsage> {
+        let paths = self.assignments(&root);
+        #[cfg(unix)]
+        let holder_dir = self.qf1_holder_dir.clone();
+        #[cfg(not(unix))]
+        let holder_dir = None;
+        Arc::new(StorageUsage::new(root, paths, holder_dir))
+    }
+}
+
 /// Build, assign, install and measure the budget. Returns it (the daemon keeps the handle for the
 /// reclaimers and the service it registers later).
 pub fn install_storage_budget(config: StorageBudgetConfig, paths: &ManagedPaths) -> Arc<StorageBudget> {
+    if let Some((available, required)) = proof_scratch_shortfall(&config) {
+        warn!(
+            "[storage] pruning proof scratch cannot fit before peer sync: effective ibd-spill={available} B, one DB requires {required} B. Check --storage-cap-bytes, safety margin and --storage-category-budget."
+        );
+    }
     for w in config.warnings() {
         warn!("[storage] {w}");
     }
@@ -93,18 +150,8 @@ pub fn install_storage_budget(config: StorageBudgetConfig, paths: &ManagedPaths)
     #[cfg(unix)]
     let config = StorageBudgetConfig { qf1_holder_dir: paths.qf1_holder_dir.clone(), ..config };
     let budget = StorageBudget::new(config);
-    budget.assign_path(paths.consensus_db_dir.clone(), StorageCategory::ActiveDb);
-    budget.assign_path(paths.meta_db_dir.clone(), StorageCategory::ActiveDb);
-    budget.assign_path(paths.utxoindex_db_dir.clone(), StorageCategory::ActiveDb);
-    budget.assign_path(root.join("palw-retention"), StorageCategory::PalwRetained);
-    budget.assign_path(root.join("palw-panel"), StorageCategory::PalwRetained);
-    budget.assign_path(root.join(STORAGE_TMP_DIR), StorageCategory::IbdSpill);
-    if let Some(log_dir) = &paths.log_dir {
-        budget.assign_path(log_dir.clone(), StorageCategory::Logs);
-    }
-    if let Some(wal_dir) = &paths.wal_dir {
-        // An external WAL dir is still the node's bytes; it is measured wherever it lives.
-        budget.assign_path(wal_dir.clone(), StorageCategory::WalMaintenance);
+    for (path, category) in paths.assignments(&root) {
+        budget.assign_path(path, category);
     }
     let _ = std::fs::create_dir_all(root.join(STORAGE_TMP_DIR));
     if kaspa_utils::storage_budget::install_global(Arc::clone(&budget)).is_err() {
@@ -119,6 +166,13 @@ pub fn install_storage_budget(config: StorageBudgetConfig, paths: &ManagedPaths)
         budget.config().resume_margin_bytes,
         snapshot.summary_line()
     );
+    let (fits_volume, staging) = staging_volume_startup(budget.config(), snapshot.physical_free);
+    let volume = budget.root().display();
+    if !fits_volume {
+        warn!("[storage] before peer sync on managed root {volume}: {staging}. Staging creation will recheck after reclaim.");
+    } else {
+        info!("[storage] before peer sync on managed root {volume}: {staging}. Other reservations and the cap still apply.");
+    }
     if snapshot.charge_total > budget.config().cap_bytes {
         warn!(
             "[storage] the managed root already holds {} bytes, above the cap of {} — the node starts PAUSED and will \
@@ -167,39 +221,64 @@ pub fn log_rotation_reservation(budget: &Arc<StorageBudget>) -> Option<StorageRe
     }
 }
 
-/// **The monitor**: measures the managed root every [`STORAGE_SCAN_PERIOD`] and drives the
-/// low-space pause. The scan runs on a blocking thread.
+/// Measures the managed root on a blocking thread. Only the capped service
+/// participates in storage enforcement.
+#[derive(Clone)]
+enum StorageMonitor {
+    Budget(Arc<StorageBudget>),
+    Usage(Arc<StorageUsage>),
+}
+
 pub struct StorageBudgetService {
-    budget: Arc<StorageBudget>,
+    monitor: StorageMonitor,
     _standing: Vec<StorageReservation>,
     shutdown: kaspa_utils::triggers::SingleTrigger,
 }
 
 impl StorageBudgetService {
     pub fn new(budget: Arc<StorageBudget>, standing: Vec<StorageReservation>) -> Self {
-        Self { budget, _standing: standing, shutdown: Default::default() }
+        Self { monitor: StorageMonitor::Budget(budget), _standing: standing, shutdown: Default::default() }
+    }
+
+    pub fn observe(usage: Arc<StorageUsage>) -> Self {
+        Self { monitor: StorageMonitor::Usage(usage), _standing: Vec::new(), shutdown: Default::default() }
     }
 
     async fn worker(self: &Arc<Self>) {
         let mut last_summary = std::time::Instant::now();
-        let mut was_paused = self.budget.is_paused();
+        let mut was_paused = matches!(&self.monitor, StorageMonitor::Budget(budget) if budget.is_paused());
         loop {
-            let budget = Arc::clone(&self.budget);
-            let snapshot = match tokio::task::spawn_blocking(move || budget.refresh()).await {
-                Ok(s) => s,
-                Err(e) => {
-                    warn!("[storage] the measurement task failed: {e}");
-                    continue;
+            let shutdown = self.shutdown.listener.clone();
+            if shutdown.is_triggered() {
+                break;
+            }
+            let monitor = self.monitor.clone();
+            match tokio::task::spawn_blocking(move || match monitor {
+                StorageMonitor::Budget(budget) => Ok(Some(budget.refresh())),
+                StorageMonitor::Usage(usage) => {
+                    let started = std::time::Instant::now();
+                    let outcome = usage.refresh_until(|| shutdown.is_triggered());
+                    trace!("[storage] uncapped scan elapsed_ms={} complete={}", started.elapsed().as_millis(), outcome.is_ok());
+                    outcome.map(|()| None)
                 }
-            };
-            if snapshot.paused != was_paused || last_summary.elapsed() >= STORAGE_SUMMARY_PERIOD {
-                if snapshot.paused {
-                    warn!("[storage] {}", snapshot.summary_line());
-                } else {
-                    info!("[storage] {}", snapshot.summary_line());
+            })
+            .await
+            {
+                Ok(Ok(Some(snapshot))) => {
+                    if snapshot.paused != was_paused || last_summary.elapsed() >= STORAGE_SUMMARY_PERIOD {
+                        if snapshot.paused {
+                            warn!("[storage] {}", snapshot.summary_line());
+                        } else {
+                            info!("[storage] {}", snapshot.summary_line());
+                        }
+                        last_summary = std::time::Instant::now();
+                        was_paused = snapshot.paused;
+                    }
                 }
-                last_summary = std::time::Instant::now();
-                was_paused = snapshot.paused;
+                Ok(Ok(None)) => {}
+                Ok(Err(_)) if self.shutdown.listener.is_triggered() => break,
+                Ok(Err(e)) => warn!("[storage] incomplete allocation scan: {e}"),
+                Err(e) => warn!("[storage] the measurement task failed: {e}"),
             }
             tokio::select! {
                 _ = tokio::time::sleep(STORAGE_SCAN_PERIOD) => {}
@@ -245,6 +324,71 @@ pub fn reclaim_need(mode: ReclaimMode) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_startup_reports_physical_shortfall_and_preserves_active_data_on_retry() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join("consensus-001");
+        std::fs::create_dir(&active).unwrap();
+        let marker = active.join("marker");
+        std::fs::write(&marker, b"original").unwrap();
+        let config = StorageBudgetConfig::for_cap(dir.path().to_owned(), 30_000_000_000);
+        let category = StorageCategory::StagingDb;
+        let required = config.budgets[category.index()];
+        assert_eq!(required, 10_497_346_816);
+        assert!(!staging_volume_startup(&config, None).0);
+        let margin = config.physical_margin_bytes;
+        let free = Arc::new(AtomicU64::new(8_189_574_144));
+        let probe = Arc::clone(&free);
+        let budget = StorageBudget::with_probe(config, Arc::new(move |_| Some(probe.load(Ordering::Relaxed))));
+        budget.assign_path(active, StorageCategory::ActiveDb);
+        for usable in [8_189_574_144 - margin, required - 1, required, required + 1] {
+            free.store(usable + margin, Ordering::Relaxed);
+            let (fits, summary) = staging_volume_startup(budget.config(), budget.refresh().physical_free);
+            assert_eq!(fits, usable >= required);
+            assert!(summary.contains(&format!("physical free {} B", usable + margin)));
+            assert!(summary.ends_with(&format!("shortfall {} B", required.saturating_sub(usable))));
+            assert_eq!(budget.snapshot().reserved[category.index()], 0);
+            let result = budget.reserve_after_reclaim(category, required);
+            if usable < required {
+                let failure = result.unwrap_err();
+                assert_eq!(failure.reason, kaspa_utils::storage_budget::StorageRefusalReason::PhysicalVolume);
+                assert_eq!(failure.available, usable);
+            } else {
+                drop(result.unwrap());
+            }
+            assert_eq!(budget.snapshot().reserved[category.index()], 0);
+            assert_eq!(std::fs::read(&marker).unwrap(), b"original");
+        }
+
+        // The last startup sample fits. Change only the probe to check that the
+        // live reservation sees both subsequent loss of space and recovery.
+        free.store(required + margin - 1, Ordering::Relaxed);
+        let failure = budget.reserve_after_reclaim(category, required).unwrap_err();
+        assert_eq!(failure.reason, kaspa_utils::storage_budget::StorageRefusalReason::PhysicalVolume);
+        assert_eq!(failure.available, required - 1);
+        free.store(required + margin, Ordering::Relaxed);
+        drop(budget.reserve_after_reclaim(category, required).unwrap());
+        assert_eq!(budget.snapshot().reserved[category.index()], 0);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"original");
+    }
+
+    #[test]
+    fn proof_scratch_checks_the_effective_budget_before_network_start() {
+        let mut config = StorageBudgetConfig::for_cap(PathBuf::from("/managed"), 8_000_000_000);
+        let required = kaspa_database::pruning_scratch::required_budget_bytes();
+        let spill = StorageCategory::IbdSpill.index();
+        assert_eq!(config.budgets[spill], 214_748_364);
+        assert_eq!(required, 184_549_376);
+        assert!(proof_scratch_shortfall(&config).is_none());
+        for limit in [required - 1, required, required + 1] {
+            config.budgets[spill] = limit;
+            assert_eq!(proof_scratch_shortfall(&config).is_some(), limit < required);
+        }
+        config.safety_margin_bytes = config.cap_bytes - required + 1;
+        assert_eq!(proof_scratch_shortfall(&config), Some((required - 1, required)));
+    }
 
     #[test]
     fn category_overrides_and_the_cap_parse_and_unknown_categories_are_refused() {

@@ -1,0 +1,367 @@
+{
+  "qualification": false,
+  "method": "Fixed 600s header intervals. One Final or earlier Court carrier per usable position. Protect hypothetical TB1 + two native sends. No banking or deadline changes.",
+  "snapshotSha256": "d5be2216ebee8f254152107cf68e09ed29884d7d3cc762acd9a90935072d735c",
+  "observerSha256": "255d1ec8f275f6a30f0acfc6923fb1e6d7cde0b3cf5922db0aad611f66595955",
+  "daaHalfOpen": [
+    27360,
+    28080
+  ],
+  "headerMsHalfOpen": [
+    1796852572864,
+    1796967421904
+  ],
+  "completeCycles": 191,
+  "excludedTailMs": 249040,
+  "demands": [
+    [
+      2,
+      0
+    ],
+    [
+      2,
+      2
+    ],
+    [
+      2,
+      4
+    ],
+    [
+      4,
+      0
+    ],
+    [
+      4,
+      4
+    ],
+    [
+      4,
+      8
+    ],
+    [
+      8,
+      0
+    ],
+    [
+      8,
+      8
+    ],
+    [
+      8,
+      16
+    ],
+    [
+      16,
+      0
+    ],
+    [
+      16,
+      16
+    ],
+    [
+      16,
+      32
+    ],
+    [
+      32,
+      0
+    ],
+    [
+      32,
+      32
+    ],
+    [
+      32,
+      64
+    ]
+  ],
+  "scenarios": [
+    {
+      "jobTokens": 1,
+      "finalMass": [
+        54863,
+        90932
+      ],
+      "cyclesWithInsufficientRoom": [
+        0,
+        1,
+        68,
+        1,
+        149,
+        191,
+        149,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191
+      ],
+      "lowerBoundUnservedCarriers": [
+        0,
+        1,
+        90,
+        1,
+        356,
+        1119,
+        356,
+        1883,
+        3411,
+        1883,
+        4939,
+        7995,
+        4939,
+        11051,
+        17163
+      ]
+    },
+    {
+      "jobTokens": 3,
+      "finalMass": [
+        54871,
+        90964
+      ],
+      "cyclesWithInsufficientRoom": [
+        0,
+        1,
+        68,
+        1,
+        149,
+        191,
+        149,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191
+      ],
+      "lowerBoundUnservedCarriers": [
+        0,
+        1,
+        90,
+        1,
+        356,
+        1119,
+        356,
+        1883,
+        3411,
+        1883,
+        4939,
+        7995,
+        4939,
+        11051,
+        17163
+      ]
+    },
+    {
+      "jobTokens": 512,
+      "finalMass": [
+        56907,
+        99108
+      ],
+      "cyclesWithInsufficientRoom": [
+        0,
+        1,
+        68,
+        1,
+        149,
+        191,
+        149,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191
+      ],
+      "lowerBoundUnservedCarriers": [
+        0,
+        1,
+        90,
+        1,
+        356,
+        1119,
+        356,
+        1883,
+        3411,
+        1883,
+        4939,
+        7995,
+        4939,
+        11051,
+        17163
+      ]
+    },
+    {
+      "jobTokens": 4096,
+      "finalMass": [
+        71243,
+        156452
+      ],
+      "cyclesWithInsufficientRoom": [
+        0,
+        1,
+        68,
+        1,
+        149,
+        191,
+        149,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191
+      ],
+      "lowerBoundUnservedCarriers": [
+        0,
+        1,
+        90,
+        1,
+        356,
+        1119,
+        356,
+        1883,
+        3411,
+        1883,
+        4939,
+        7995,
+        4939,
+        11051,
+        17163
+      ]
+    },
+    {
+      "jobTokens": 6209,
+      "finalMass": [
+        79695,
+        190260
+      ],
+      "cyclesWithInsufficientRoom": [
+        0,
+        1,
+        68,
+        1,
+        149,
+        191,
+        149,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191
+      ],
+      "lowerBoundUnservedCarriers": [
+        0,
+        1,
+        90,
+        1,
+        356,
+        1119,
+        356,
+        1883,
+        3411,
+        1883,
+        4939,
+        7995,
+        4939,
+        11051,
+        17163
+      ]
+    },
+    {
+      "jobTokens": 6210,
+      "finalMass": [
+        79699,
+        190276
+      ],
+      "cyclesWithInsufficientRoom": [
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191
+      ],
+      "lowerBoundUnservedCarriers": [
+        382,
+        382,
+        383,
+        764,
+        765,
+        1120,
+        1528,
+        1884,
+        3411,
+        3056,
+        4939,
+        7995,
+        6112,
+        11051,
+        17163
+      ]
+    },
+    {
+      "jobTokens": 8192,
+      "finalMass": [
+        87627,
+        221988
+      ],
+      "cyclesWithInsufficientRoom": [
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191,
+        191
+      ],
+      "lowerBoundUnservedCarriers": [
+        382,
+        382,
+        383,
+        764,
+        765,
+        1120,
+        1528,
+        1884,
+        3411,
+        3056,
+        4939,
+        7995,
+        6112,
+        11051,
+        17163
+      ]
+    }
+  ]
+}

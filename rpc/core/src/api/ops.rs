@@ -291,6 +291,8 @@ pub enum RpcApiOps {
     GetPalwLegacyDisputes = 205,
     /// Lane LG14-A: one bond's standing as a public filer — its live reservations, the deposits held on it, its exposure. Appended.
     GetPalwFraudFilerStatus = 206,
+    /// Signed paid EXEC draft intake for a node's configured heartbeat producer.
+    SubmitPaidExecDraft = 207,
     /// RFC-0010 (lane C2; op range 220–229): a permissionless-Panel claim's status — the rule that governs it, its seal, frozen
     /// snapshot, certified-beacon state, assignment, retries and terminal reason — and the engine's overview, as one versioned
     /// JSON observation. Read-only: no rule reads it. Appended at the tail: a node built before it drops the WebSocket on it.

@@ -1,0 +1,150 @@
+--- prepare_native_key06_plan_v1.py
++++ prepare_native_key06_plan_v2.py
+@@ -1,5 +1,5 @@
+ #!/opt/homebrew/bin/python3
+-"""Root-invoked read-only capture of four submitted KEY06 carriers and a finite plan.
++"""Read-only first Gen6 KEY06 plan from original pre-capacity v6 tail funding.
+ No key reads, signatures, submissions, blocks, clock writes, or process control.
+ Exact native mempool bytes and quoted fees are inputs, never mining authority.
+ """
+@@ -13,16 +13,19 @@
+  'same_claim_orchestrator.py':'b657d89da8139ed1b88f4dc42df9e7c795297d33376c6e521e3aa654b6cb41e8',
+  'same_claim_role_preparation.py':'8671d49875265adac27655d8688861a2a4b84a4fe5ba4cc61976c94b98ebc6fe',
+  'native_worker_wire.py':'034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d',
+- 'prepare_native_worker_scope_future_v2.py':'138bff702b45c78bf8b8f684181b98da8bfccc6bcca858acfaff60528d341236',
+- 'advance_same_claim_workers_future_v2.py':'08c34b74caf8fa35d91c2d05c94dc83b9fd619c194eb2fee849aff0bc146f178',
++ 'prepare_native_worker_scope_future_v4.py':'ecb8a5b2603e92c94ca4be9644a20f065a802aff6be49583c5b56b32a481d0cf',
++ 'advance_same_claim_workers_future_v6.py':'2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3',
++ 'native_key06_primary_authority_v1.py':'98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0',
++ 'restart_same_claim_cohort_locks_v6.py':'522fa73e3ef744c0b398ba0700958f5847a850ffb2bdb674840a535a5f7cfc86',
+  'prepare_key06_tail_funding_v1.py':'e19c3a7f04dd422f52601d29fb3d908368cec030a01f2da2e611bfa674c5e809'}
+-NATIVE={
+- 'consensus/core/src/palw_tb1/common_keys.rs':'16ff09e607245607f4a6c1b388c3a14fd09ce22254dab6deca04c79cad3e5ddb',
+- 'consensus/core/src/palw_tb1/split_contract/default_schedule.rs':'d85accd7f8d798ad829cd6fc3c81424fab9f902b68fa7b757fb2d78b13797368',
+- 'misaka/apps/cli/src/paid_hex64.rs':'854dad696e1d607d723c6d694b57834cc8c0fee7bf597d9be9cd42b21b44e134',
+- 'misaka/apps/cli/src/paid_submission.rs':'5f507daa19facc62cae4f43182644cbf0e00e434ec233d73bee2873af8562941',
+- 'rpc/service/src/service.rs':'cbb20f0846f018cd757b85d3a88424da45061b8f0037d1238a601e45b05448c1'}
++NATIVE={'consensus/core/src/palw_tb1/common_keys.rs': '16ff09e607245607f4a6c1b388c3a14fd09ce22254dab6deca04c79cad3e5ddb', 'consensus/core/src/palw_tb1/split_contract/default_schedule.rs': 'd85accd7f8d798ad829cd6fc3c81424fab9f902b68fa7b757fb2d78b13797368', 'misaka/apps/cli/src/paid_hex64.rs': '854dad696e1d607d723c6d694b57834cc8c0fee7bf597d9be9cd42b21b44e134', 'misaka/apps/cli/src/paid_submission.rs': '5f507daa19facc62cae4f43182644cbf0e00e434ec233d73bee2873af8562941', 'consensus/src/consensus/mod.rs': '4816399bb2013e1cc5058eb8ebbe18f5f8ad2ade114157d3cb20bf0bea3e91bd', 'consensus/src/pipeline/virtual_processor/private_tb1_close.rs': '0eb427a07ae0ea0f632d04436710fafc839bc53d64e5a42ac04aca913a9d8c84', 'rpc/service/src/service.rs': 'cbb20f0846f018cd757b85d3a88424da45061b8f0037d1238a601e45b05448c1'}
+ BODY=3045;PROPOSAL=472;PAYLOAD=34436
++FIRST_PHYSICAL={'path':str(E/'continuation-cohort6-physical-fees-v4-01.json'),
++ 'sha256':'40d61f38ea1a8743880e17ec74a0ad2919b2f42f631e2ce5d6a2bca0ef0802f1'}
++FIRST_PHYSICAL_PLAN={'path':str(E/'continuation-cohort6-physical-fees-v7-01.plan.json'),
++ 'sha256':'5a5acf14e8830461fc4da29d275461709c1c84fd4a1ca74bf13f48e00aed9ee9'}
++FIRST_OWNER_RECOVERY={'path':str(E/'continuation-owner-recovery-completion-01/operation.json'),
++ 'sha256':'93a742b1f005a812400bb8fd3dde26815bd492823e550cc7fedff35807568985'}
+ 
+ def need(ok,why):
+  if not ok:raise RuntimeError(why)
+@@ -70,6 +73,57 @@
+   refs.append(ref(path));results.append(output(r))
+  return refs,results
+ 
++def first_gen6_runtime(ctx,scope,funding,review,candidate):
++ """Authenticate this first physical Gen6/v6 lineage; no later producer fallback."""
++ legacy={'path':str(E/'restart_same_claim_cohort_locks_v6.py'),
++  'sha256':PINS['restart_same_claim_cohort_locks_v6.py']}
++ tail={'path':str(E/'prepare_key06_tail_funding_v1.py'),
++  'sha256':PINS['prepare_key06_tail_funding_v1.py']}
++ need(review['helper']==tail and review['runtimeHelper']==legacy
++      and review['runtimeContext']==ctx.c['runtimeContext']==scope['runtimeContext'],
++      'first Gen6 requires its original tail-v1 and exact current pre-capacity v6 runtime')
++ checked(tail);checked(legacy)
++ need(ctx.capacity is None and ctx.c.get('capacity') is None,
++      'first Gen6 planner does not accept an adopted-capacity configuration')
++ cal=scope['calendar'];selected=cal.get('selectedSuccessor')
++ need(type(cal['epoch']) is int and cal['epoch']==5 and type(funding['generation']) is int
++      and funding['generation']==6 and type(selected) is dict
++      and selected['assignment']==funding['assignment']==review['selectedSuccessor']['assignment'],
++      'first Gen6 requires the actual selected native successor of cohort5')
++ need(review['physical']==FIRST_PHYSICAL and review['physicalPlan']==FIRST_PHYSICAL_PLAN,
++      'first Gen6 must retain the exact completed original61 physical allocation')
++ physical=read(checked(FIRST_PHYSICAL));plan=read(checked(FIRST_PHYSICAL_PLAN))
++ need(physical['schema']=='same-claim-physical-fee-coins-v1' and physical['kind']=='cohort'
++      and type(physical['number']) is int and physical['number']==6 and physical['plan']==FIRST_PHYSICAL_PLAN
++      and physical['genesis']==ctx.genesis and physical['allFourNativeSelectedAcceptance'] is True,
++      'first Gen6 physical receipt differs from its original completed native funding')
++ need(plan['schema']=='same-claim-ordinary-fee-coin-plan-v1' and plan['kind']=='cohort'
++      and type(plan['number']) is int and plan['number']==6
++      and type(plan['physicalCoinCount']) is int and plan['physicalCoinCount']==61
++      and plan['runtimeHelper']==legacy and plan['initialRuntimeContext']==FIRST_OWNER_RECOVERY,
++      'first Gen6 physical plan changes its actual pre-capacity v6 origin')
++ initial=read(checked(plan['initialContext']))
++ need(initial['schema']=='same-claim-cohort-config-v1' and initial['runtimeContext']==FIRST_OWNER_RECOVERY
++      and initial['genesis']==ctx.genesis and initial.get('capacity') is None,
++      'first Gen6 physical source configuration differs')
++ # The exact existing reader authenticates every retained transition, candidate
++ # and source object. A claimed status or a reference-only chain is insufficient.
++ owner=module('restart_same_claim_cohort_locks_v6.py','first_gen6_actual_v6_owner')
++ current=owner.current_context(ctx.c['runtimeContext'])
++ need(current['contextRef']==ctx.c['runtimeContext'] and current['installedCapacity'] is None
++      and current.get('gc2Installation') is None
++      and current['contextKind'] in ('initial-owner-recovery','fee-only','protected-additions','same-profile-reopen'),
++      'first Gen6 current context is not an authenticated pre-capacity v6 descendant')
++ need(current['initialOwnerRecovery']==FIRST_OWNER_RECOVERY and current['candidate']==scope['candidate']
++      and current['candidateValue']==candidate and current['cliBinary']==ref(ctx.cli)
++      and current['observed']['checkpoint']['genesis']==ctx.genesis,
++      'first Gen6 current candidate, CLI, genesis or original owner lineage changed')
++ return {'schema':'first-gen6-pre-capacity-key06-source-v1','runtimeHelper':legacy,
++  'runtimeContext':current['contextRef'],'initialOwnerRecovery':current['initialOwnerRecovery'],
++  'candidate':current['candidate'],'physical':FIRST_PHYSICAL,'physicalPlan':FIRST_PHYSICAL_PLAN,
++  'tailProducer':tail,'sourceGeneration':5,'successorGeneration':6,'installedCapacity':None,
++  'currentContextKind':current['contextKind'],'selectedAcceptanceVerified':False}
++
+ def main():
+  p=argparse.ArgumentParser(description=__doc__)
+  for name in ('cohort-config','commands','funding','worker-scope','out'):p.add_argument('--'+name,type=Path,required=True)
+@@ -84,7 +138,7 @@
+  funding_ref={'path':str(a.funding),'sha256':a.funding_sha256};funding=read(checked(funding_ref))
+  scope_ref={'path':str(a.worker_scope),'sha256':a.worker_scope_sha256};scope=read(checked(scope_ref))
+  need(scope['schema']=='same-claim-native-worker-future-scope-v1' and scope['status']=='PREPARED_NOT_ADVANCED'
+-      and scope['helper']=={'path':str(E/'prepare_native_worker_scope_future_v2.py'),'sha256':PINS['prepare_native_worker_scope_future_v2.py']}
++      and scope['helper']=={'path':str(E/'prepare_native_worker_scope_future_v4.py'),'sha256':PINS['prepare_native_worker_scope_future_v4.py']}
+       and scope['cohortConfig']==ref(ctx.path) and scope['runtimeContext']==ctx.c['runtimeContext']
+       and scope['allowedLocalPaidPackets'] is False,'actual same-context future worker scope required')
+  checked(scope['runtimeContext']);checked(scope['sourceEvidence']);candidate=read(checked(scope['candidate']))
+@@ -102,6 +156,7 @@
+       and fund_review['source']==head and fund_review['selectedSuccessor']==selected,'original unsigned successor source changed')
+  need(ledger['schema']=='same-claim-key06-local-allocation-v1' and ledger['review']==funding['sourceEvidence']
+       and ledger['assignment']==funding['assignment'],'separate KEY06 allocation ledger differs')
++ first_path=first_gen6_runtime(ctx,scope,funding,fund_review,candidate)
+  directory=ctx.root/'cohorts'/funding['assignment']
+  need(commands==directory/'key06.commands.json','KEY06 manifest outside actual successor directory')
+  prep_ref=ref(directory/'review.json');prep=read(checked(prep_ref))
+@@ -164,15 +219,17 @@
+     pool=peer.call('getMempoolEntries',{'includeOrphanPool':True,'filterTransactionPool':False})['mempoolEntries']
+     targets={};additional=[];spent={}
+     for entry in pool:
++     need(isinstance(entry,dict) and entry.get('is_orphan') is False,
++          'native mempool requires is_orphan false; missing, alternate or orphan entries are refused')
+      tx=wire.core(entry['transaction']);wire.encode(tx)
+      for inp in tx['inputs']:spent.setdefault(point(inp['previousOutpoint']),[]).append(tx['id'])
+      if tx['id'] in expected:
+-      need(entry['isOrphan'] is False and tx==expected[tx['id']] and tx['id'] not in targets,
++      need(entry['is_orphan'] is False and tx==expected[tx['id']] and tx['id'] not in targets,
+            'actual pending KEY06 bytes differ, are orphaned, or duplicate')
+       target=next(x for x in public if x['txid']==tx['id'])
+       need(entry['fee']==target['feeSompi'],'native pending KEY06 fee differs from actual unsigned quote')
+       targets[tx['id']]={'transaction':tx,'feeSompi':entry['fee']}
+-     else:additional.append({'id':tx['id'],'transaction':tx,'fee':entry['fee'],'isOrphan':entry['isOrphan']})
++     else:additional.append({'id':tx['id'],'transaction':tx,'fee':entry['fee'],'isOrphan':entry['is_orphan']})
+     need(set(targets)==set(expected),'not all four exact native KEY06 transactions are pending on every node')
+     need(all(spent[k]==[txid] for txid,tx in expected.items() for k in [point(tx['inputs'][0]['previousOutpoint'])]),
+          'pending transaction collides with a KEY06 fee input')
+@@ -205,6 +262,8 @@
+   for item in helpers+[command_ref,funding_ref,scope_ref]+receipts:checked(item)
+   a.out.mkdir(mode=0o700)
+   proof=save(a.out/'native-pending.json',{'schema':'same-claim-native-key06-pending-v1','helper':ref(Path(__file__).resolve()),
++   'authorityVerifier':{'path':str(E/'native_key06_primary_authority_v1.py'),'sha256':PINS['native_key06_primary_authority_v1.py']},
++   'firstGen6PreCapacitySource':first_path,
+    'commands':command_ref,'funding':funding_ref,'workerScope':scope_ref,'source':head,'candidate':scope['candidate'],
+    'nativeSourcePins':NATIVE,'fourNodes':observations,'transactions':public,'allFourExactPending':True,
+    'allFourNativeSignedBindingPreviews':True,'selectedAcceptanceVerified':False,
+@@ -220,7 +279,7 @@
+    'queriesBefore':[],'queriesEach':[],'queriesAfter':[],'workerScope':scope_ref}
+   saved=save(a.out/'advance-plan.json',plan)
+   result=save(a.out/'preparation.json',{'schema':'same-claim-native-key06-plan-preparation-v1','helper':ref(Path(__file__).resolve()),
+-   'plan':saved,'pending':proof,'pacer':{'path':str(E/'advance_same_claim_workers_future_v2.py'),'sha256':PINS['advance_same_claim_workers_future_v2.py']},
++   'plan':saved,'pending':proof,'pacer':{'path':str(E/'advance_same_claim_workers_future_v6.py'),'sha256':PINS['advance_same_claim_workers_future_v6.py']},
+    'source':head,'assignment':funding['assignment'],'transactionIds':[r['txid'] for r in public],
+    'exactAllFourFeeSompi':sum(r['feeSompi'] for r in public),'nativeSelectedAcceptance':False,
+    'next':'Root must run the pinned future pacer review and execute; then inspect four native selected KEY06 and consent rows.'})

@@ -1,0 +1,217 @@
+{
+  "scope": "read-only 2b67d21d6 before d423c70c4",
+  "deployed": false,
+  "stoppedCopyMade": false,
+  "qualified": false,
+  "beforeUtc": "2026-12-16T09:13:23.452768+00:00",
+  "afterUtc": "2026-12-16T09:13:30.660345+00:00",
+  "checkpoint": {
+    "block": "e137429a8ce5a02db2eb78e4a2e2587745b2dd6d2495d5e21a1dfadc9243aef1267ec43cea659643b227573a7e8c2211967527e018c37824e4f45a72f66850cf",
+    "parent": "fd587bb8dd0a2e741a407b211c926213d2d18c87277f618c3aa6418ab69b4984cae2d9537dc7e4f9dc8f41a9456c921e47cb7ce8443e23b8c1f24e3ee8a6b73d",
+    "daa": 30861,
+    "blue": 126393,
+    "palwCommitment": "a8288924bb969456dfb41d4e04386d50ac88f8aa0cca7b80f191b2efb956935082cb416d13a0be5a34017bf838527ba56b09e3b888627e1a1bba022b8312e378",
+    "utxoCommitment": "49f76771d5efac7fa1fefcb844bf395445a3a81601b6b18d5148ce0c510ea8f869b9e078eb276b7422c41a7e2de4ec73a815d0799fe9667ff754d44c3cd69452",
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "parentStateRoot": "a8288924bb969456dfb41d4e04386d50ac88f8aa0cca7b80f191b2efb956935082cb416d13a0be5a34017bf838527ba56b09e3b888627e1a1bba022b8312e378"
+  },
+  "observers": 4,
+  "nodesUnchangedAcrossRead": true,
+  "matchingViews": [
+    "tb1",
+    "mad2",
+    "modelAdmissions",
+    "candidateSets",
+    "committedParent"
+  ],
+  "tb1": {
+    "nowDaa": 30861,
+    "selectedTip": "e137429a8ce5a02db2eb78e4a2e2587745b2dd6d2495d5e21a1dfadc9243aef1267ec43cea659643b227573a7e8c2211967527e018c37824e4f45a72f66850cf",
+    "initialRecovery": {
+      "state": "absent"
+    },
+    "bootstrapPreparation": {
+      "block": null,
+      "state": "absent"
+    },
+    "timingInput": "verified_plan",
+    "commonRolesActivationDaa": 24618
+  },
+  "reviewExit": 1,
+  "reviewSha256": "2a4dc5f03f33b853f70253b60256bb6399bb10d43d648723f6598aa7cd4d7ea0",
+  "review": {
+    "activationAllowed": false,
+    "authorityObservation": {
+      "block": "e137429a8ce5a02db2eb78e4a2e2587745b2dd6d2495d5e21a1dfadc9243aef1267ec43cea659643b227573a7e8c2211967527e018c37824e4f45a72f66850cf",
+      "candidateCountsByExposureSompi": {
+        "1": 24,
+        "100000000": 24,
+        "20165333013": 24
+      },
+      "candidateSelectionProven": false,
+      "candidatesAtServiceBond": 24,
+      "daa": 30861,
+      "enrolled": false,
+      "matchedProvisionalSeats": {
+        "1": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "100000000": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "20165333013": [
+          0,
+          1,
+          2,
+          3
+        ]
+      },
+      "modelAdmissions": {
+        "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        }
+      },
+      "nextDaa": 30862,
+      "observedAt": "2026-12-16T09:13:30.660345+00:00",
+      "originalEnrollmentBlocker": "original_service_term_expired",
+      "originalEnrollmentStatus": "original_term_closed_unenrolled",
+      "originalServiceUntilExclusive": 28714,
+      "originalTermExpiredAtNextDaa": true,
+      "originalTermExpiredAtSelectedDaa": true,
+      "recovery": "absent",
+      "serviceBondSompi": 20165333013,
+      "virtualDaa": 30861
+    },
+    "diagnosticOnly": true,
+    "reasons": [
+      "no_mad2_authority_before_original_expiry"
+    ],
+    "sha256": {
+      "live": "1d57875e15b1219d6b0779c6b0caebdace8ff9da83016164b8282368108e9186",
+      "profile": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+    },
+    "status": "blocked"
+  },
+  "capacityEstimateOnly": {
+    "ibm": {
+      "observedUtc": "2026-12-16T09:16:01Z",
+      "unit": "misaka-t12-node0.service",
+      "arch": "x86_64",
+      "libc": [
+        "glibc",
+        "2.39"
+      ],
+      "freeBytes": 182200320000,
+      "estimatedLocalBackupMinimum": 19640123751,
+      "dbFiles": 887,
+      "dbBytes": 6218350951,
+      "estimatedHeadroom": 162560196249,
+      "activeNode": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+      "declarationsSha256": "104105d85a01ec5d9568fd5b6b6176ce335458ef6446adb0c82b7dd3635607bc",
+      "oldLauncher": "2398bda0f7432ad3f0370d9872d2524bd52a320f2e4a088d13572acd0179d132",
+      "candidate": {},
+      "rawSha256": "6f035e9e48ea0e9e877496c32d7c1485062c4d100bdb627f297c1ec2429871ee"
+    },
+    "seat7": {
+      "observedUtc": "2026-12-16T09:16:01Z",
+      "unit": "misaka-t12-seat7.service",
+      "arch": "x86_64",
+      "libc": [
+        "glibc",
+        "2.39"
+      ],
+      "freeBytes": 140605673472,
+      "estimatedLocalBackupMinimum": 19442586773,
+      "dbFiles": 849,
+      "dbBytes": 6020813973,
+      "estimatedHeadroom": 121163086699,
+      "activeNode": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+      "declarationsSha256": "104105d85a01ec5d9568fd5b6b6176ce335458ef6446adb0c82b7dd3635607bc",
+      "oldLauncher": "37bc61d9f5f5d16cb588688d88cc197a8cecea160d6cfed8f240de90ea20a21a",
+      "candidate": {},
+      "rawSha256": "f56dc1cbd7f8361a91d30b94169d4e85a5b4e22d0e4ce325fdc519cbcab9e5c8"
+    },
+    "seat5": {
+      "observedUtc": "2026-12-16T09:15:58Z",
+      "unit": "misaka-t12-seat5.service",
+      "arch": "x86_64",
+      "libc": [
+        "glibc",
+        "2.39"
+      ],
+      "freeBytes": 209182859264,
+      "estimatedLocalBackupMinimum": 39077513417,
+      "dbFiles": 849,
+      "dbBytes": 6194170057,
+      "estimatedHeadroom": 170105345847,
+      "activeNode": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+      "declarationsSha256": "104105d85a01ec5d9568fd5b6b6176ce335458ef6446adb0c82b7dd3635607bc",
+      "oldLauncher": "19bcc48b8a6c2b7d4f9ad633a7a6b01c222882912d748871225ce7c06427d486",
+      "candidate": {},
+      "rawSha256": "15ec49aab0cfd427b3986c3ab16f2d2768664566720e7d2ebf6edbefd3af63ce"
+    },
+    "relay": {
+      "observedUtc": "2026-12-16T09:16:01Z",
+      "unit": "kaspad-t12.service",
+      "arch": "x86_64",
+      "libc": [
+        "glibc",
+        "2.39"
+      ],
+      "freeBytes": 108501278720,
+      "estimatedLocalBackupMinimum": 20164792418,
+      "dbFiles": 962,
+      "dbBytes": 6743019618,
+      "estimatedHeadroom": 88336486302,
+      "activeNode": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+      "declarationsSha256": "104105d85a01ec5d9568fd5b6b6176ce335458ef6446adb0c82b7dd3635607bc",
+      "oldLauncher": "cb7767214b39f014948cecd6d8aca76eaa703011dbb632eff29850327384ff41",
+      "candidate": {},
+      "rawSha256": "06058a4005dd6c257733c23cfe964a40b105f514f296ccfe65cac74a69780370"
+    }
+  }
+}

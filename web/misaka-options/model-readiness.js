@@ -8,17 +8,41 @@
   const escape = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const positive = value => { try { return BigInt(value || 0) > 0n; } catch (_) { return false; } };
   const seatCount = model => model?.available === true && model?.found === true && Number.isSafeInteger(model.readySeats) && model.readySeats >= 0 ? model.readySeats : null;
-  function classify(model, probes, economics, probeComplete) {
+  const hash64 = value => typeof value === 'string' && /^[0-9a-f]{128}$/.test(value);
+  function admissionAt(reply, classId) {
+    if (reply?.available !== true || reply?.found !== true || typeof reply.viewJson !== 'string') return null;
+    try {
+      const view = JSON.parse(reply.viewJson);
+      if (view?.kind !== 'palwMad2Admission' || !hash64(view.selectedBlock) || view.model?.model !== classId
+          || !Number.isSafeInteger(view.nowDaa) || view.nowDaa < 0 || view.nowDaa !== reply.nowDaa
+          || typeof view.model.miningAuthorized !== 'boolean'
+          || ('commonAdmissionActive' in view && typeof view.commonAdmissionActive !== 'boolean')) return null;
+      return view;
+    } catch (_) { return null; }
+  }
+  function matchingFacts(probe, bond, admission, classId) {
+    return probe?.available === true && probe.bondKnown === true && typeof probe.notReadyReason === 'string'
+      && probe.classId === classId && probe.chainPoint === admission.selectedBlock && probe.daaScore === admission.nowDaa
+      && Array.isArray(probe.lockedBondOutpoints) && probe.lockedBondOutpoints.includes(bond);
+  }
+  function classify(model, probes, economics, probeComplete, admission, classId) {
     const ledger = economics?.ledger;
     const finals = ledger?.available === true ? ledger.finals : economics?.claimsFinal;
     const rewardRecorded = ledger?.available === true && positive(ledger.producerNamedSompi ?? ledger.producerPaidSompi);
     const history = finals == null ? 'Final unknown' : `Final ${finals}${rewardRecorded ? ' · reward recorded' : ''}`;
-    if (model?.available !== true || model?.found !== true) return {label:'Unknown', tone:'dim', history, reason:'The node has not confirmed this class registration.'};
-    const passing = probes.find(p => p?.available === true && p.bondKnown === true && p.notReadyReason === '');
-    if (passing) return {label:'Ready', tone:'ok', history, reason:`The node permits an inspected registered bond to produce at DAA ${passing.daaScore}. This is eligibility, not proof that a producer is running or that the next claim will reach Final.`};
+    if (model?.available !== true || model?.found !== true || model.classId !== classId) return {label:'Unknown', tone:'dim', history, reason:'The node has not confirmed this class registration.'};
+    if (!admission || admission.model?.model !== classId) return {label:'Unknown', tone:'dim', history, reason:'Mining authorization for this class is unconfirmed.'};
+    const legacy = admission.commonAdmissionActive === false;
+    if (admission.model.miningAuthorized === false && admission.commonAdmissionActive === undefined)
+      return {label:'Unknown', tone:'dim', history, reason:'No MAD2 mining authorization. This node did not report whether the rule applies at this point.'};
+    if (!legacy && admission.model.miningAuthorized === false) return {label:'Not ready', tone:'warn', history, reason:`The class is not authorized to mine at evaluation DAA ${admission.nowDaa}.`};
+    if (!legacy && admission.model.miningAuthorized !== true) return {label:'Unknown', tone:'dim', history, reason:'Mining authorization for this class is unconfirmed.'};
+    const verified = probes.filter(({facts, bond}) => matchingFacts(facts,bond,admission,classId));
+    const passing = verified.find(({facts}) => facts.notReadyReason === '');
+    if (passing) return {label:'Ready', tone:'ok', history, reason:`At evaluation DAA ${admission.nowDaa}, ${legacy ? 'the prior contract applies' : 'mining is authorized'} and the node reports eligibility for an inspected bond on the same selected parent. Producer activity and Final are separate.`};
     const ready = seatCount(model);
     const seats = ready === null ? 'Seats unknown' : `${ready} registry-ready seats`;
-    const refusal = probes.find(p => p?.available === true && p.bondKnown === true && p.notReadyReason)?.notReadyReason;
+    const refusal = verified.find(({facts}) => facts.notReadyReason)?.facts.notReadyReason;
     if (refusal) return {label:'Not ready', tone:'warn', history, reason:`${seats}. Inspected bonds are not eligible: ${refusal}`};
     return {label:probeComplete ? 'Registered only' : 'Unknown', tone:'dim', history, reason:`${seats}. No inspected bond has a confirmed ready-to-produce verdict. ${model.reason || model.registryState || ''}`};
   }
@@ -56,31 +80,35 @@
       const fleet = [...new Set((seats?.seats || []).map(s => s.bondOutpoint).filter(Boolean))].slice(0,16);
       const econ = new Map((economics?.available ? economics.classes || [] : []).map(e => [e.classId,e]));
       await parallel(ids, async classId => {
-        const [model, panel] = await Promise.all([
+        const [model, panel, admissionReply] = await Promise.all([
           safe('getPalwModel', {classId}),
           safe('getPalwClassPanelStatus', {classId}),
+          safe('getPalwFenceSchedule', {view:'mad2-admission',key:classId}),
         ]);
+        const admission = admissionAt(admissionReply,classId);
         const panelStatus = panel?.available && panel.found ? panel.status : null;
         const owners = records.filter(r => (r.classId || r.lineId) === classId).map(r => r.row?.owner).filter(o => o?.transactionId).map(o => `${o.transactionId}:${o.index}`);
         const bonds = [...new Set([...owners,...fleet])].slice(0,16);
         const probes = [];
-        const entry = {at:Date.now(),readySeats:seatCount(model),requiredReadySeats:model?.requiredReadySeats,panelSize:panelStatus?.panelSize,panelRequiredReady:panelStatus?.requiredReadySeats,state:classify(model,[],econ.get(classId),false)};
+        const entry = {at:Date.now(),readySeats:seatCount(model),requiredReadySeats:model?.requiredReadySeats,panelSize:panelStatus?.panelSize,panelRequiredReady:panelStatus?.requiredReadySeats,state:classify(model,[],econ.get(classId),false,admission,classId)};
         cache.set(classId,entry);
         notify(); // Panel count and registration/Final history never wait for all bond probes.
-        // Always ask the consensus verdict. The built-in floor is explicitly not gated
+        // Probe only when authorized or explicitly on the prior contract. The built-in floor is not gated
         // by Panel quorum, so readySeats < requiredReadySeats is not a universal refusal.
-        if (model?.found) {
+        if (model?.available === true && model.found === true && model.classId === classId && (admission?.commonAdmissionActive === false || admission?.model.miningAuthorized === true)) {
           let permitted = false;
           await parallel(bonds, async bond => {
             if (permitted) return;
-            const match = /^([0-9a-f]{128}):(\d+)$/.exec(bond);
-            if (!match) return;
+            const match = /^([0-9a-f]{128}):(0|[1-9]\d{0,9})$/.exec(bond);
+            if (!match || Number(match[2]) > 0xffffffff) return;
             const probe = await safe('getPalwProducerFacts', {classId,bondTransactionId:match[1],bondIndex:Number(match[2]),withBond:true});
-            probes.push(probe);
-            if (probe?.available === true && probe.bondKnown === true && probe.notReadyReason === '') permitted = true;
+            probes.push({facts:probe,bond});
+            if (matchingFacts(probe,bond,admission,classId) && probe.notReadyReason === '') permitted = true;
           },4);
         }
-        cache.set(classId,{...entry,at:Date.now(),state:classify(model,probes,econ.get(classId),seats?.available === true && probes.every(Boolean))});
+        const complete = seats?.available === true && probes.length === bonds.length
+          && probes.every(({facts,bond}) => matchingFacts(facts,bond,admission,classId));
+        cache.set(classId,{...entry,at:Date.now(),state:classify(model,probes,econ.get(classId),complete,admission,classId)});
         notify();
       });
       lastRefresh = Date.now();

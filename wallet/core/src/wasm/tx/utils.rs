@@ -79,6 +79,26 @@ declare! {
 const TS_CREATE_TRANSACTIONS: &'static str = r#"
 "#;
 
+// workflow-core 0.18 initializes its animation frame shim via new Function,
+// which fails under a browser policy that permits WASM but forbids eval.
+// Yield to a host task after each transaction in both windows and workers.
+// Passing the Promise resolver directly requires no dynamically compiled JS.
+async fn yield_transaction_task() -> Result<()> {
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(catch, js_name = setTimeout)]
+        fn schedule(resolve: &js_sys::Function, delay: u32) -> std::result::Result<JsValue, JsValue>;
+    }
+
+    let task = js_sys::Promise::new(&mut |resolve, reject| {
+        if let Err(error) = schedule(&resolve, 0) {
+            let _ = reject.call1(&JsValue::UNDEFINED, &error);
+        }
+    });
+    wasm_bindgen_futures::JsFuture::from(task).await?;
+    Ok(())
+}
+
 /// Helper function that creates a set of transactions using the transaction {@link Generator}.
 /// @see {@link IGeneratorSettingsObject}, {@link Generator}, {@link estimateTransactions}
 /// @category Wallet SDK
@@ -91,7 +111,7 @@ pub async fn create_transactions_js(settings: IGeneratorSettingsObject) -> Resul
         let mut transactions = vec![];
         while let Some(transaction) = stream.try_next().await? {
             transactions.push(PendingTransaction::from(transaction));
-            yield_executor().await;
+            yield_transaction_task().await?;
         }
         let transactions = Array::from_iter(transactions.into_iter().map(JsValue::from)); //.collect::<Array>();
         let summary = JsValue::from(generator.summary());
@@ -121,7 +141,7 @@ pub async fn estimate_transactions_js(settings: IGeneratorSettingsObject) -> Res
         // yield after each generated transaction if operating in the browser
         let mut stream = generator.stream();
         while stream.try_next().await?.is_some() {
-            yield_executor().await;
+            yield_transaction_task().await?;
         }
         Ok(generator.summary())
     } else {

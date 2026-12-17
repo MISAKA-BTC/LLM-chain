@@ -59,7 +59,7 @@ misaka-palw-kernel.workspace = true
 misaka-palw-tir-lower = { path = "../../palw/tir/lower", features = ["remote"] }
 # ADR-0110: `verify-context` reports the process's peak resident set — a host fact, never compared.
 libc.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
 serde = { workspace = true, features = ["derive"] }
 toml.workspace = true
 dirs.workspace = true
@@ -74,7 +74,7 @@ clap = { workspace = true, features = ["env"] }
 # `signal`: the mining supervisor stops its children in order on SIGINT/SIGTERM and drains on SIGUSR1;
 # `net` + `io-util`: `misaka dashboard` serves its read-only page on 127.0.0.1:8791 (ADR-0122);
 # `sync`: setup's questions read the terminal on a thread of their own and answer over a oneshot.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "signal", "net", "io-util", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "signal", "net", "io-util", "sync", "process"] }
 
 # EVM-send track (Tier B). Gated behind a feature so the DEFAULT `misaka` build
 # stays secp-free (observability + PQ wallet only); `--features evm-send` pulls
@@ -92,6 +92,7 @@ kaspa-bip32 = { workspace = true, features = ["legacy-secp256k1"], optional = tr
 zeroize.workspace = true
 
 [features]
+paid-devnet = ["kaspa-consensus-core/private-integration-config"]
 private-paid-fixture = ["misaka-palw-remote/private-tb1-tir"]
 evm-send = ["dep:alloy-consensus", "dep:alloy-signer", "dep:alloy-signer-local", "dep:alloy-eips", "dep:alloy-primitives", "dep:alloy-sol-types", "dep:kaspa-bip32"]
 

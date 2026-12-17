@@ -142,10 +142,10 @@ pub(super) mod tests {
         let declared = native_params_at(ForkActivation::new(100));
         // Normalize the legacy gates that overrides deliberately clear before
         // checking that a subsequent no-op override preserves these inputs.
-        let mut original = declared.clone().override_params(empty_override());
+        let mut original = declared.clone().override_params(empty_override()).unwrap();
         original.palw_manifest_ingress_v3 = declared.palw_manifest_ingress_v3;
         original.palw_protected_planning_v3 = declared.palw_protected_planning_v3;
-        let carried = original.clone().override_params(empty_override());
+        let carried = original.clone().override_params(empty_override()).unwrap();
         assert_eq!(carried.palw_manifest_ingress_v3, declared.palw_manifest_ingress_v3);
         assert_eq!(carried.palw_protected_planning_v3, declared.palw_protected_planning_v3);
         assert_eq!(carried.consensus_params_id(), original.consensus_params_id());

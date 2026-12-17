@@ -6,8 +6,9 @@ use kaspa_consensus_core::{
     config::params::Params,
     palw_attempt_v2::palw_network_domain_v2_for,
     palw_state_v2::PalwChainStateV2,
-    palw_tb1::common_keys::{BODY_LEN, CHANNEL_DOMAINS, CHANNEL_ROW, CommonDutyKeyBinding, OWNER_DOMAIN, POSSESSION_DOMAIN, TAG, channel_commitment},
+    palw_tb1::common_keys::{BODY_LEN, CHANNEL_DOMAINS, CHANNEL_ROW, BindingConsent, CommonDutyKeyBinding, channel_commitment},
 };
+use kaspa_consensus_core::palw_tb1::split_contract::default_schedule::{DefaultScheduleProposal, PROPOSAL_BYTES};
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{error::Error, path::Path};
 
@@ -53,19 +54,52 @@ pub fn sign_common_role_keys(
     owner_seed: &Path,
     custody: &Path,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
+    sign_common_role_keys_for(params, state, assignment, seat, owner_seed, custody, None)
+}
+
+pub fn sign_common_role_keys_for(params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner_seed: &Path, custody: &Path, terms: Option<Hash64>) -> Result<Vec<u8>, Box<dyn Error>> {
+    sign_common_role_keys_with_proposal(params, state, assignment, seat, owner_seed, custody, terms, None, None)
+}
+
+pub fn sign_common_role_keys_with_proposal(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner_seed: &Path, custody: &Path, terms: Option<Hash64>, proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
-    let proofs = prepare_common_role_key_proofs(params, state, assignment, seat, custody)?;
-    // The co-located producer has already locked this exact body in custody.
-    authorize_proofs(params, state, assignment, seat, &owner, None, &proofs)
+    let proofs = prepare_common_role_key_proofs_with_proposal(params, state, assignment, seat, custody, terms, proposal, source)?;
+    // The same durable journal locked this seat to its original body and consent.
+    authorize_proofs(params, state, assignment, seat, &owner, None, &proofs, terms, proposal, source)
 }
 
 // This envelope is exchanged between the duty host and its Bond owner off chain.
 const PROOF_TAG: &[u8; 8] = b"TB1KPF01";
+fn proof_tag(consent: BindingConsent) -> &'static [u8; 8] {
+    match consent {
+        BindingConsent::Original => PROOF_TAG,
+        BindingConsent::Split(_) => b"TB1KPF03",
+        BindingConsent::Event(_) => b"TB1KPF05",
+        BindingConsent::Schedule(_) => b"TB1KPF06",
+    }
+}
 pub const COMMON_ROLE_KEY_PROOF_BYTES: usize = 8 + BODY_LEN + 4627 + 3 * CHANNEL_ROW;
+pub const SCHEDULE_ROLE_KEY_PROOF_BYTES: usize = COMMON_ROLE_KEY_PROOF_BYTES + PROPOSAL_BYTES;
 
 /// Lock the role keyset to the selected duty and return its four proofs of possession.
 pub fn prepare_common_role_key_proofs(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8, custody: &Path,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    prepare_common_role_key_proofs_for(params, state, assignment, seat, custody, None)
+}
+
+pub fn prepare_common_role_key_proofs_for(params: &Params, state: &PalwChainStateV2, assignment: Hash64,
+    seat: u8, custody: &Path, terms: Option<Hash64>) -> Result<Vec<u8>, Box<dyn Error>> {
+    prepare_common_role_key_proofs_with_proposal(params, state, assignment, seat, custody, terms, None, None)
+}
+
+pub fn prepare_common_role_key_proofs_with_proposal(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64,
+    seat: u8, custody: &Path, terms: Option<Hash64>, proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let daa = state.last_point().ok_or("missing selected state")?.daa_score;
     if !params.palw_tb1_common_roles_active_at(daa) {
@@ -96,10 +130,14 @@ pub fn prepare_common_role_key_proofs(
         signing_key: signer.verification_key.as_slice().try_into()?,
     };
     binding.check_selection(state, network, daa)?;
-    let body = borsh::to_vec(&binding)?;
-    retain_once(custody, &format!("common-role-keys-{assignment}-{seat}"), &body)?;
-    let possession = ml_dsa_87::sign(&signer.signing_key, &body, POSSESSION_DOMAIN, [0; 32]).map_err(|_| "role key signing failed")?;
-    let mut proofs = [PROOF_TAG.as_slice(), &body, possession.as_slice()].concat();
+    let body: [u8; BODY_LEN] = borsh::to_vec(&binding)?.try_into().map_err(|_| "invalid TB1 duty key length")?;
+    let consent = BindingConsent::requested_with_proposal(params, state, assignment, daa, terms, proposal, source)?;
+    let message = consent.message(&body);
+    // Using the same assignment/seat journal prevents switching the offer after signing.
+    retain_once(custody, &format!("common-role-keys-{assignment}-{seat}"), &message)?;
+    let possession = ml_dsa_87::sign(&signer.signing_key, &message, consent.worker_domain(), [0; 32]).map_err(|_| "role key signing failed")?;
+    let schedule = proposal.map(borsh::to_vec).transpose()?.unwrap_or_default();
+    let mut proofs = [proof_tag(consent).as_slice(), body.as_slice(), schedule.as_slice(), possession.as_slice()].concat();
     for (key, context) in channel_keys.iter().zip(CHANNEL_DOMAINS) {
         let proof = ml_dsa_87::sign(&key.signing_key, &body, context, [0; 32]).map_err(|_| "TB1 channel signing failed")?;
         proofs.extend_from_slice(key.verification_key.as_slice());
@@ -127,37 +165,69 @@ pub fn authorize_common_role_key_proofs(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner_seed: &Path, owner_journal: &Path, proofs: &[u8],
 ) -> Result<Vec<u8>, Box<dyn Error>> {
+    authorize_common_role_key_proofs_for(params, state, assignment, seat, owner_seed, owner_journal, proofs, None)
+}
+
+pub fn authorize_common_role_key_proofs_for(params: &Params, state: &PalwChainStateV2, assignment: Hash64,
+    seat: u8, owner_seed: &Path, owner_journal: &Path, proofs: &[u8], terms: Option<Hash64>) -> Result<Vec<u8>, Box<dyn Error>> {
+    authorize_common_role_key_proofs_with_proposal(params, state, assignment, seat, owner_seed, owner_journal, proofs, terms, None, None)
+}
+
+pub fn authorize_common_role_key_proofs_with_proposal(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner_seed: &Path, owner_journal: &Path, proofs: &[u8], terms: Option<Hash64>, proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
-    authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs)
+    authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs, terms, proposal, source)
 }
 
 fn authorize_proofs(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
-    owner: &ml_dsa_87::MLDSA87KeyPair, owner_journal: Option<&Path>, proofs: &[u8],
+    owner: &ml_dsa_87::MLDSA87KeyPair, owner_journal: Option<&Path>, proofs: &[u8], terms: Option<Hash64>,
+    proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let daa = state.last_point().ok_or("missing selected state")?.daa_score;
     if !params.palw_tb1_common_roles_active_at(daa) {
         return Err("common ROLE duties are inactive".into());
     }
-    if proofs.len() != COMMON_ROLE_KEY_PROOF_BYTES {
-        return Err("invalid TB1 duty proof length".into());
-    }
-    let (body, rest) = proofs.strip_prefix(PROOF_TAG).and_then(|p| p.split_first_chunk::<BODY_LEN>())
-        .ok_or("invalid TB1 duty proof envelope")?;
-    let (possession, channels) = rest.split_first_chunk::<4627>().ok_or("missing TB1 operational possession")?;
-    let binding = CommonDutyKeyBinding::verify_possessions(body, possession, channels)?;
+    let consent = BindingConsent::requested_with_proposal(params, state, assignment, daa, terms, proposal, source)?;
+    let (body, possession, channels) = open_key_proofs(proofs, consent, proposal)?;
+    let binding = CommonDutyKeyBinding::verify_possessions_for(body, possession, channels, consent)?;
     if binding.assignment != assignment || binding.seat != seat {
         return Err("TB1 duty proof differs from the requested assignment or seat".into());
     }
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     binding.check_selection(state, network, daa)?;
+    let message = consent.message(body);
     if let Some(journal) = owner_journal {
-        retain_once(journal, &format!("common-role-keys-{assignment}-{seat}"), body)?;
+        retain_once(journal, &format!("common-role-keys-{assignment}-{seat}"), &message)?;
     }
-    let authorization = ml_dsa_87::sign(&owner.signing_key, body, OWNER_DOMAIN, [0; 32]).map_err(|_| "owner signing failed")?;
-    let wire = [TAG.as_slice(), body.as_slice(), possession.as_slice(), authorization.as_slice(), channels].concat();
-    CommonDutyKeyBinding::verify_payload(&wire, state, network, daa)?;
+    let authorization = ml_dsa_87::sign(&owner.signing_key, &message, consent.owner_domain(), [0; 32]).map_err(|_| "owner signing failed")?;
+    let schedule = proposal.map(borsh::to_vec).transpose()?.unwrap_or_default();
+    let wire = [consent.tag().as_slice(), body.as_slice(), schedule.as_slice(),
+        possession.as_slice(), authorization.as_slice(), channels].concat();
+    CommonDutyKeyBinding::verify_at_with_source(params, &wire, state, network, daa, source)?;
     Ok(wire)
+}
+
+fn open_key_proofs<'a>(
+    proofs: &'a [u8], consent: BindingConsent, proposal: Option<&DefaultScheduleProposal>,
+) -> Result<(&'a [u8; BODY_LEN], &'a [u8; 4627], &'a [u8]), Box<dyn Error>> {
+    let schedule = proposal.map(borsh::to_vec).transpose()?.unwrap_or_default();
+    if proofs.len() != COMMON_ROLE_KEY_PROOF_BYTES + schedule.len()
+        || matches!(consent, BindingConsent::Schedule(_)) != proposal.is_some()
+        || (proposal.is_some() && schedule.len() != PROPOSAL_BYTES)
+    {
+        return Err("invalid TB1 duty proof length or schedule mode".into());
+    }
+    let (body, rest) = proofs.strip_prefix(proof_tag(consent)).and_then(|p| p.split_first_chunk::<BODY_LEN>())
+        .ok_or("invalid TB1 duty proof envelope")?;
+    let (proposed, rest) = rest.split_at(schedule.len());
+    if proposed != schedule {
+        return Err("TB1 duty proof differs from the reviewed successor schedule".into());
+    }
+    let (possession, channels) = rest.split_first_chunk::<4627>().ok_or("missing TB1 operational possession")?;
+    Ok((body, possession, channels))
 }
 
 const COMMON_KEY_FILES: [&str; 4] =
@@ -356,6 +426,50 @@ mod tests {
         std::fs::remove_file(&seed).unwrap();
         assert!(schedule_channel_key(dir.path(),false).is_err());
         assert!(!seed.exists());
+    }
+
+    #[test]
+    fn schedule_proof_framing_binds_source_rules_and_opening() {
+        let proposal: DefaultScheduleProposal = borsh::from_slice(&[0; PROPOSAL_BYTES]).unwrap();
+        let consent = BindingConsent::Schedule(Hash64::from_u64_word(7));
+        let mut packet = Vec::with_capacity(SCHEDULE_ROLE_KEY_PROOF_BYTES);
+        packet.extend_from_slice(proof_tag(consent));
+        packet.extend_from_slice(&[0; BODY_LEN]);
+        packet.extend_from_slice(&borsh::to_vec(&proposal).unwrap());
+        packet.resize(SCHEDULE_ROLE_KEY_PROOF_BYTES, 0);
+        assert!(open_key_proofs(&packet, consent, Some(&proposal)).is_ok());
+        assert!(open_key_proofs(&packet, consent, None).is_err());
+        assert!(open_key_proofs(&packet, BindingConsent::Original, Some(&proposal)).is_err());
+        assert!(open_key_proofs(&packet[..packet.len() - 1], consent, Some(&proposal)).is_err());
+        let mut changed = proposal.clone();
+        changed.opening.rounds[2].vss_and_freeze_blue[5] = 1;
+        assert!(open_key_proofs(&packet, consent, Some(&changed)).is_err());
+        changed = proposal.clone();
+        changed.source_parent = Hash64::from_u64_word(11);
+        assert!(open_key_proofs(&packet, consent, Some(&changed)).is_err());
+        changed = proposal.clone();
+        changed.rules_version = 2;
+        assert!(open_key_proofs(&packet, consent, Some(&changed)).is_err());
+        packet[7] = b'5';
+        assert!(open_key_proofs(&packet, consent, Some(&proposal)).is_err());
+        let old = [PROOF_TAG.as_slice(), vec![0; COMMON_ROLE_KEY_PROOF_BYTES - PROOF_TAG.len()].as_slice()].concat();
+        assert!(open_key_proofs(&old, BindingConsent::Original, None).is_ok());
+        assert!(open_key_proofs(&old, consent, Some(&proposal)).is_err());
+    }
+
+    #[test]
+    fn schedule_signing_journal_keeps_one_contract_after_reopen() {
+        let body = [3; BODY_LEN];
+        let selected = BindingConsent::Schedule(Hash64::from_u64_word(11)).message(&body);
+        let changed = BindingConsent::Schedule(Hash64::from_u64_word(12)).message(&body);
+        let event = BindingConsent::Event(Hash64::from_u64_word(13)).message(&body);
+        let journal = tempfile::tempdir().unwrap();
+        let name = format!("common-role-keys-{}-0", Hash64::from_u64_word(7));
+        retain_once(journal.path(), &name, &selected).unwrap();
+        retain_once(journal.path(), &name, &selected).unwrap();
+        assert!(retain_once(journal.path(), &name, &changed).is_err());
+        assert!(retain_once(journal.path(), &name, &event).is_err());
+        assert_eq!(std::fs::read(journal.path().join(name)).unwrap(), selected.as_ref());
     }
 
     #[test]

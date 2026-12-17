@@ -371,9 +371,60 @@ fn rfc23s2_reference_descriptor_heartbeat_does_not_copy_immutable_material() {
         "point advancement must not journal old/new copies of unchanged material");
 }
 
+enum ReleasedCheckpoint {
+    FlatV1,
+    DescriptorV2,
+}
+
+/// Use the real folded claims and their scoped sources with one released
+/// physical checkpoint representation. Owner 12 holds the D3 current indexes.
+fn released_checkpoint_fixture(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    format: ReleasedCheckpoint,
+) -> PalwChainStateV2 {
+    use crate::palw_claim_local_context_nodes_v2::ComponentRootV2;
+    use crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1;
+    use super::super::{palw_claim_local_context_store_v2 as store, palw_claim_local_descriptor_v2 as v2};
+
+    let logical = super::super::palw_claim_local_checkpoint_snapshot_v2(state).unwrap().unwrap();
+    let extras = extra();
+    let mut builder = TransitionBuilder::new(state, params, false, false, false, false, &extras);
+    let route = state.kernel_route.as_ref().unwrap();
+    let mut old_roots = Vec::new();
+    for ((table, key), raw) in &route.aux {
+        if *table == PALW_CLAIM_LOCAL_TABLE_V1 && key.first() == Some(&store::CONTEXT_CURRENT_PREFIX_V2) {
+            let root: ComponentRootV2 = borsh::from_slice(raw).unwrap();
+            if root.spec.owner == 12 {
+                old_roots.push(key.clone());
+            }
+        }
+    }
+    assert!(!old_roots.is_empty(), "source fixture contains the current D3 checkpoint");
+    let descriptor_key = v2::palw_claim_descriptor_key_v2().to_vec();
+    assert_eq!(&route.aux[&(PALW_CLAIM_LOCAL_TABLE_V1, descriptor_key.clone())][..2], &3u16.to_le_bytes());
+    for key in old_roots {
+        builder.write_kernel_row(PALW_CLAIM_LOCAL_TABLE_V1, key, None).unwrap();
+    }
+    builder.write_kernel_row(PALW_CLAIM_LOCAL_TABLE_V1, descriptor_key, None).unwrap();
+    match format {
+        ReleasedCheckpoint::FlatV1 => {
+            let key = super::super::palw_claim_local_checkpoint_key_v1();
+            builder.write_kernel_row_encoded_v1(PALW_CLAIM_LOCAL_TABLE_V1, &key, Some(&*logical)).unwrap();
+        }
+        ReleasedCheckpoint::DescriptorV2 => v2::write(&mut builder, &logical).unwrap(),
+    }
+    store::collect_unreachable_v2(&mut builder).unwrap();
+    let recovered = super::super::palw_claim_local_checkpoint_snapshot_v2(&builder.state).unwrap().unwrap();
+    assert_eq!(*recovered, *logical);
+    builder.state.assert_internal_consistency(params).unwrap();
+    builder.state
+}
+
 #[test]
 fn rfc23s2_reference_descriptor_missing_same_snapshot_blob_is_not_material() {
-    let (_p, mut state, _) = world(false);
+    let (p, state, _) = world(false);
+    let mut state = released_checkpoint_fixture(&state, &p, ReleasedCheckpoint::DescriptorV2);
     let key = (crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1, super::super::palw_claim_descriptor_key_v2().to_vec());
     let descriptor: super::super::PalwClaimDescriptorV2 = borsh::from_slice(&state.kernel_route.as_ref().unwrap().aux[&key]).unwrap();
     let id = descriptor.liability.expect("actual unresolved liability blob");
@@ -388,19 +439,12 @@ fn rfc23s2_reference_descriptor_missing_same_snapshot_blob_is_not_material() {
 
 #[test]
 fn rfc23s2_reference_descriptor_retains_legacy_flat_v1_read_compatibility() {
-    use crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1;
-    let (p, mut state, _) = world(false);
-    let logical = super::super::palw_claim_local_checkpoint_snapshot_v2(&state).unwrap().unwrap();
-    state.kernel_route.as_mut().unwrap().aux.retain(|(t, k), _| {
-        *t != PALW_CLAIM_LOCAL_TABLE_V1 || !k.first().is_some_and(|p| super::super::palw_claim_local_descriptor_v2::is_prefix(*p))
-    });
-    state.kernel_route.as_mut().unwrap().aux.insert(
-        (PALW_CLAIM_LOCAL_TABLE_V1, super::super::palw_claim_local_checkpoint_key_v1().to_vec()),
-        borsh::to_vec(&*logical).unwrap(),
-    );
-    let recovered = super::super::palw_claim_local_checkpoint_snapshot_v2(&state).unwrap().unwrap();
-    assert_eq!(*recovered, *logical, "V1 C bytes retain their original meaning");
-    state.assert_internal_consistency(&p).unwrap();
+    let (p, state, _) = world(false);
+    let legacy = released_checkpoint_fixture(&state, &p, ReleasedCheckpoint::FlatV1);
+    let restored = PalwStateCarriageV2::from_state(&legacy)
+        .into_state_v3(&p, Some(legacy.state_root()), false, None)
+        .unwrap();
+    assert_eq!(checkpoint_bytes(&restored), checkpoint_bytes(&state), "V1 C bytes retain their original meaning");
 }
 
 #[test]
@@ -503,7 +547,7 @@ fn rfc23s2_checkpoint_pruned_import_reproduces_and_refuses_a_forged_row() {
     let (n2, _) = step(&restored, &p, 11, 149, &[], None, &extra());
     assert_eq!(n1.state_root(), n2.state_root());
     // A row that disguises unresolved A as closed is refused by the recomputation check.
-    let mut forged = s.clone();
+    let mut forged = released_checkpoint_fixture(&s, &p, ReleasedCheckpoint::DescriptorV2);
     let key = (PALW_CLAIM_LOCAL_TABLE_V1, super::super::palw_claim_descriptor_key_v2().to_vec());
     let mut cp = (*super::super::palw_claim_local_checkpoint_snapshot_v2(&forged).unwrap().unwrap()).clone();
     let work = PalwClaimLocalWorkRefV1::ChainClaim { claim: a };
@@ -844,7 +888,17 @@ fn rfc23s2_owned_native_lifecycle_preserves_open_a_and_blocks_dependent_c_credit
     drop(view);
     let birth = state.claim(&a).unwrap().clone();
     let key = crate::palw_claim_local_v1::palw_claim_liability_frame_key_v1(birth.accepted_block);
-    state.kernel_route.as_mut().unwrap().aux.remove(&(crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1, key.to_vec())).unwrap();
+    use crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1;
+    use super::super::palw_claim_local_source_admission_v8 as source;
+    let original = source::for_stored_claim_v8(&state, a, &birth).unwrap().unwrap().original_reference_v18();
+    state.kernel_route.as_mut().unwrap().aux.remove(&(PALW_CLAIM_LOCAL_TABLE_V1, key.to_vec())).unwrap();
+    assert!(
+        super::super::palw_claim_local_owned_checkpoint_v1(&state, &p, &point).unwrap().is_some(),
+        "the complete scoped original survives retirement of its legacy full frame"
+    );
+    let mut key = vec![super::super::palw_claim_local_context_store_v2::CONTEXT_BODY_PREFIX_V2];
+    key.extend_from_slice(original.data.as_byte_slice());
+    state.kernel_route.as_mut().unwrap().aux.remove(&(PALW_CLAIM_LOCAL_TABLE_V1, key)).unwrap();
     assert!(
         super::super::palw_claim_local_owned_checkpoint_v1(&state, &p, &point).is_err(),
         "claim metadata and a remaining commitment cannot mint an EVM lifecycle capability after actual admission material is lost"

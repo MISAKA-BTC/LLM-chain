@@ -1,10 +1,12 @@
-# RFC-0020 — ローカルdevnet・公開条件・移行
+# RFC-0020 — Testnet12 PQ発効・安定確認・Testnet13移行と旧経路整理
 
-- 文書日付：2026-11-30（Asia/Tokyo）
+- 文書日付：2026-12-14（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。採択済みの規則を統合する。提案に限る部分は該当節で明示する。
 - 判断理由：[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
-- 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。
+- 本文は実装の設計を定める。旧暗号認可の撤去と§12.7はT12公開条件。その他のT13固有部分は移行案。削除実施・実測合格・公開発効を宣言しない。
+
+**2026-12-14改訂**　§12.7でTestnet12 PQ公開条件を先に判定する。§11の旧暗号認可の撤去を前倒しする。その他のT13固有の削除と移行は分離する。
 
 ## 1. 開発の目標
 
@@ -46,6 +48,12 @@ heartbeat、次slot通知、イベント駆動、準備済みcheckpointを利用
 snapshotは有限数とし、複製の実容量を確認する。不要な生成cacheを除去しても、活動中のclaim・署名・責任・曝露の保存を壊さない。
 
 ## 6. 完成の証拠
+
+初期鍵・モデル・認可・有限費用設定を固定し、通常workerが登録から実受賞まで進み、先行責任期間中に後続登録も受賞することを確認する。controllerの担当は時計・障害注入・観測に限る。close、share、certificate送信の途中でrestart・通信遅延・reorgを与え、4ノードの同一選択枝・root・予約・責任lot・Ticket消費・原資と会計を照合する。manifestにはbinary、features、digest、genesis、params、時計を固定する。通常時間profileと隔離高速時計の結果は別に記録する。
+
+Mainnetの新規genesisで上記の日程下界を選ぶ場合は有償TB1 trailerを `FOW1TB02` とし、authenticated-original/v1 の容量policy digestを署名対象に含める。旧 `FOW1TB01` は元のdigestと受付規則で読み取る。Testnetの既存genesis・署名済みassignmentへの適用には別の明示fenceを要する。
+
+合意結果が変わる新日程・予約方式は、新規受付時に署名された契約版とnetwork policyの発効境界で選ぶ。発効値と公開操作は別決定とする。発効前に受理した義務は元契約で履行・復元・精算する。ローカルの診断と同一bytes再送は既存合意に適用できる。
 
 claim ID、受付block/DAA、Panel承認、Court終端、Final、公開Court条件、正規当選Ticket、受賞block hash、初回submitBlock、P2P伝播、3peerのroot、仕事キー所有、消費index、予算差分、報酬UTXO、settled frontier、終了codeを保存する。
 
@@ -121,26 +129,817 @@ RFCの番号を変えてもwire・署名domain・既存enum値・block/claim ID�
 
 <a id="legacy-paths"></a>
 
-## 11. 新規契約から廃止する経路と旧契約の完結
+## 11. testnet13前の旧経路削除と監査対象の確定
 
-新規受付の規則は対象networkの発効境界と契約世代で決める。下表の番号は整理候補の照合用である。表は実装を削除する際の規範であり、削除済みファイルの一覧や公開網での利用実績を示すものではない。
+本節は2026-12-09の指示に基づくtestnet13用の設計草稿である。表の記載は実装削除、試験合格、公開有効化を意味しない。
+既存の01〜28を追跡IDとして維持し、29〜33を追加する。IDは文書上の整理番号であり、wire tag、署名domain、DB番号ではない。
+現行のG14、GC2、直接Court、TB1、MAD2、MOE3を正規経路とし、使用されない旧生成器・受付・実行系をtestnet13配布物から削除する。
+本節の新方針はtestnet13新規契約に適用する。testnet12で成立した旧契約の署名、原資、期限、反証権、責任、決済を遡及変更しない。
 
-| 番号 | 対象 | 統合後の規則 |
+### 11.1 処分の分類
+
+| 判定 | 意味 | 完了の条件 |
 |---|---|---|
-| 01 | MAD2 authority欠落時のActive fallback | 新規Attempt・モデル別配分ではRFC-0007の有効な採用recordを検査する。明示したgenesis登録は固定artifactと照合する。既存classのActive表示だけで新規採掘を許可しない。旧fallbackを読む範囲は明示した境界前の履歴に限る。 |
-| 02 | DNS/BFTのconfirmed anchor・reorg判定 | **現状維持で統合する。** RFC-0015 §1に従い、有効なprofileの検査と評価順、退役境界、既存履歴を保全する。今回の廃止対象から除外する。 |
-| 03 | 所有者によるmodel lineの単独Retired化 | 新規の停止・解除・恒久廃止はRFC-0017の権限と事件手続に従う。所有者だけの旧writerによる採掘停止・市場閉鎖を新規経路から外す。 |
-| 04 | compact V4 | 常時拒否する旧生成・検証本体を除去する。旧wireを識別して拒否する境界と、現行Courtが直接使用する検査部品を保全する。 |
-| 05–09 | 多数receipt、S1部分coverage、S2 optimistic licence、shard licence、Vertex票集計 | 新規G14の承認はproducerを除く適格1席の完全再実行に限る。旧licenceの生成・受付は、その方式を固定済みの旧Claimの完結・再生に限定する。 |
-| 10–11 | PanelなしのOPV成功Final、独立Gate C | 新規Claimの成功経路から除外する。旧Gate Cの抽選・署名・精算は元の契約で検証する。private設定で新規公開契約の合格条件を変更できない。 |
-| 12・17・18 | Final後のreceipt lottery・quantum別Ticket、SWC1/CAD1の追加抽選、旧WorkBeacon・opt-in・seal-reveal | RFC-0004の元Ticketを一回消費し、用途別乱数はRFC-0006に従う。旧方式による追加当選・代替乱数の生成を新規経路から外す。 |
-| 13–16 | audit meshの追加当番、Capped onboarding、interactive paid rounds V3、trap-or-nullと専用bounty | 新規の役務・検証・資産拘束を開始しない。自由参加の公開監視、資料供給契約、客観的な違反に対する実回収と立証報酬は維持する。 |
-| 19–21 | MAS1全項目PASS、試験・Probation・Lapsed、model-epoch多数票による補助金gate | 新規採否はMAD2の決定、支払は適用中の経済契約に従う。封鎖済みの試験・更新・補助金判定本体は共有呼出と旧債務を確認して除去する。 |
-| 22–24 | 旧tierの0.3係数・年次昇格、MOE2直接払・旧単位、同一model lineの上書き・巻戻し | 新規は全モデル係数1.0、不変instance、共通MOE3市場とする。旧注文・残額・受取権は元の単位と契約で精算する。現行のatoms・quote型は引き続き使用する。 |
-| 25–26 | 画像・動画採掘、モデル改善protocol | 延期機能として現行公開profileの新規受付・worker・報酬から外す。text共通処理を維持する。過去のtestnetで有効だった区間は当時の設定で再生する。 |
-| 27 | 旧private burn-pauseのgenesis免除・登録者限定解除 | exact markerを持つ旧契約に限定する。現行の停止・解除権限はRFC-0017による。 |
-| 28 | CourtOpenedから始まる対話二分探索 | RFC-0008・0009で許す任意の局所化として扱う。正常なG14承認と直接反証は対話なしで受理する。旧往復を削減する場合も、共有の数値分割・局所checker・公開資料のOpen/Part/Finishを維持する。 |
+| `REMOVE` | 対象profileで不要な実装、入口、専用依存を物理削除する | 生成から復元まで参照を追跡し、配布物・公開API・設定から除去した証拠がある |
+| `MOVE_SHARED` | 現行用途もある部品を現行の所有moduleへ移す | 型・意味・domain・符号化・資産会計を保存して現行呼出元を接続し、旧wrapperを削除した |
+| `HISTORY` | 既受理契約の完結又は履歴再生に必要な最小処理を保存する | 対象network・契約版・受付境界・削除可能条件が固定され、新規旧契約の生成に使えない |
+| `KEEP` | 現行の規範を実装する機能を保持する | 担当RFC、通常入口、資源上界、保存・復元、受入試験が監査索引から追える |
 
-整理は01・03の認可入口、04・20・21の封鎖済み本体、旧Panel・抽選・経済の世代分離の順で行う。入口にはworker・RPC・CLI・設定組立・台帳writerを含む。presetの初期値と後段setterを照合し、発効した旧区間を特定する。新規受付と旧契約の完結が同じ関数を使う場合は、受付時に固定した契約で分岐し、新規生成だけを閉じる。
+同じファイル内に複数の判定が混在してよい。ファイル名、古いRFC番号、`legacy`、`dns`、`gate_c`、`bisect`という文字列だけで処分しない。
+`None`、`false`、未発効fence、feature無効化だけでは`REMOVE`完了としない。旧wireを明確に拒否する最小の識別子・errorは、理由を明記した残存物とする。
+専用型を消した結果、Borsh enumの番号が詰まること、予約済みtagを別用途へ再利用すること、既存fingerprintを黙って変えることを禁止する。
 
-移行試験では同じ境界の直前・当日で新規受付を比較し、旧Claimの署名・元期限・未決責任・Bond・支払を照合する。restart、reorgのundo/redo、pruned・archival IBDで同じ選択ブロックの状態commitmentと資産会計が一致することを確認する。DNS/BFTは既存profileの退役前後で候補枝の採否が統合前と一致することを確認する。MWA1などの未発効提案や現行共通部品は、名称や未発効という理由だけで削除しない。
+### 11.2 削除マトリクス
+
+表の「処分」は機能単位の目標である。`HISTORY`の有無は、対象台帳の棚卸しと§11.4の条件で確定する。
+コードパスは添付ソースにある調査起点であり、単独ファイルの削除命令ではない。通常の呼出元と共用依存も同じmanifestに含める。
+
+| ID | 対象・コード起点 | testnet13の処分 | 維持する境界 |
+|---|---|---|---|
+| 01 | MAD2 authority不在時のActive fallback：`consensus/core/src/palw_state_v2/common_admission.rs` | 旧認可fallbackを`REMOVE`。有効な採用recordと明示genesis登録を共通判定へ接続 | 現行MAD2の採用・停止・解除・廃止、凍結roster、共通市場を`KEEP` |
+| 02 | DNS/BFT投票・confirmed anchor・reorg veto：`consensus/src/pipeline/virtual_processor/dns_bft.rs`、`processor/dns.rs` | testnet13の独立投票・新anchor・veto・専用報酬を`REMOVE` | 退役前の旧履歴と未決bondを`HISTORY`。共用決済関数は`MOVE_SHARED`。peer discoveryのdnsseederは`KEEP` |
+| 03 | 所有者だけによるmodel lineのRetired化：`consensus/core/src/palw_model_lines_v1.rs` | 単独writerを新規入口から`REMOVE` | 現行の専用BFT制御とBMR1を`KEEP`。旧事件は元権限で再生 |
+| 04 | compact V4：`palw_claim_compact_v4.rs`、`palw_claim_compact_v1.rs`、kernelの`claim_compact_v1` | 常時拒否された生成・検証本体・policy・専用fixtureを`REMOVE` | 非V4 round検査を`MOVE_SHARED`。旧tag/table番号の拒否識別を保全 |
+| 05 | 旧多数receiptによるlicence：`palw_panel_v2.rs` | 新規多数receiptの成功・受賞経路を`REMOVE` | G14選出1席の完全再実行を`KEEP`。既成立licenceの責任は`HISTORY` |
+| 06 | S1部分coverageによる承認：`kaspad/src/palw_panel.rs`、`palw_panel/collector.rs` | 部分coverageを肯定承認へ変える経路と専用collectorを`REMOVE` | 現行公開監視の部分検査・局所化を`KEEP` |
+| 07 | S2 optimistic licence：`palw_panel/batch_licence.rs`、旧Panel検証分岐 | 省略再実行・楽観的licenceの新規生成と受付を`REMOVE` | 元契約の既成立報酬・責任だけを`HISTORY` |
+| 08 | shard licence：`palw_shard_licensing_v1.rs`、`palw_shard_panel_v1.rs`、`palw_panel/tir_shard.rs` | shard多数決でG14を代替する処理を`REMOVE` | 局所演算の分割、Merkle opening、現行搬送は`MOVE_SHARED`又は`KEEP` |
+| 09 | Vertex票集計：`kaspad/src/palw_panel/vertex.rs` | 旧licence用の票生成・集計・状態を`REMOVE` | 使用中のP2P共通輸送、責任署名の再生を維持 |
+| 10 | Panel=0/OPV成功Final：`palw_panel_free_v1.rs`、`palw_panel_free_gate_v1.rs`、`palw_opv_bootstrap_v1.rs` | Panel省略の新規Final・credit・報酬・有効化設定を`REMOVE` | 自由参加の公開Court、現行資料要求、監視者の立証権を`KEEP` |
+| 11 | 旧独立Gate C：`palw_security_certification_fold_v1.rs`、`palw_rfc0018_v1.rs` | 旧契約を新規発行する抽選・受付・workerを`REMOVE` | 旧held reward・責任・署名を`HISTORY`。現GC2一式は`KEEP` |
+| 12 | Final後receipt lottery・quantum別Ticket | 新規の追加当選権・追加仕事計上・再抽選を`REMOVE` | RFC-0004の元Ticket、一回消費、元の不変仕事キーを`KEEP` |
+| 13 | audit meshの追加当番：`palw_mesh_v1.rs`、`palw_mesh_fold_v1.rs`、`palw_panel/mesh.rs` | 専用当番・新規拘束・旧報酬sweepを`REMOVE` | 自由参加の監視、正規Court、客観的違反の立証報酬を`KEEP` |
+| 14 | Capped onboarding：旧model registry、`palw_onboarding_fold_v1.rs` | 試験採掘・追加席・準採用を作る経路を`REMOVE` | 登録artifactの技術互換検査とMAD2決定recordを`KEEP` |
+| 15 | interactive paid rounds V3：`palw_claim_interactive_v3.rs`、`palw_claim_challenge_fold_v2.rs`、SDK `claim_paid_v2.rs` | StageMessage/FundRound/LockRound/RoundReceiptと新規対話Finalを`REMOVE` | 旧enrollment・lock・原資・refundの完結を`HISTORY`。共有署名検査を`MOVE_SHARED` |
+| 16 | trap-or-nullと専用bounty：`palw_paid_claim_trap_v1.rs`、`palw_paid_claim_trap_fold_v1.rs` | 新規trap登録・deposit・抽選条件・専用報酬を`REMOVE` | 既受理deposit・held feeを元契約で清算。通常の不正反証・49/51回収を`KEEP` |
+| 17 | SWC1/CAD1等の追加抽選 | 新規の別consumer・追加credit・再当選を`REMOVE` | 共通仕事identity、一回会計、使用中の算術・符号化部品を保全 |
+| 18 | WorkBeacon・opt-in・seal-reveal：`palw_beacon_source_*`、`palw_claim_challenge_fold_v2.rs` | 新規の代替乱数source・専用役務・workerを`REMOVE` | 現行TB1・VSS・ML-KEM・公開復元を`KEEP`。旧releaseと資金義務は`HISTORY` |
+| 19 | MAS1全PASS自動採用：`palw_mas1.rs`、remote `tb1_exposure/qf1.rs` | 全PASSによる採用と常時不成立の旧NewMining入口を`REMOVE` | 現行技術互換・MAD2採否を`KEEP`。旧停止証明の型・domainは用途分離 |
+| 20 | Probation/Eligible/Lapsed・更新試験：`palw_model_eligibility_v1.rs`、同`_fold_v1.rs` | 封鎖済み試験・draw・fee・quota・更新sweep・grantを`REMOVE` | 旧Gate Cが共用するattestation型は`MOVE_SHARED`、未決支払は`HISTORY` |
+| 21 | model-epoch多数票の補助金gate：`palw_econ_contracts_v1.rs`、同`_fold_v1.rs` | 廃止済みの補助金判定・専用writerを`REMOVE` | 現行MOE3と成立済みの元支払条件を維持 |
+| 22 | 旧tier 0.3係数・年次昇格：`palw_model_tier_v1.rs` | 新規係数・昇格・専用状態更新を`REMOVE` | 全モデル係数1.0。旧状態の当時の値は`HISTORY` |
+| 23 | MOE2直接払・旧whole単位：`palw_model_market_v1/moe2.rs`、`palw_state_v2/moe3_migration.rs` | 新規旧注文・旧報酬writerを`REMOVE` | 残高・reserve・注文・受取権・単位変換を保存して移行。`moe2`名の現行共用関数は`MOVE_SHARED` |
+| 24 | 同一model lineの上書き・巻戻し | 新規artifact差替え・履歴再定義を`REMOVE` | 不変instanceと版付きルール更新、元Claimとの結合を`KEEP` |
+| 25 | 延期中の画像・動画採掘 | 専用受付・worker・報酬・配置設定をtestnet13配布物から`REMOVE` | text共用runtimeと有効だった旧区間の必要再生を維持 |
+| 26 | 延期中のモデル改善：`palw_improve_*`、`palw_panel/improve.rs` | 専用評価・昇格・新規資金拘束・workerを`REMOVE` | 現行推論・Courtの共用数値部品を`MOVE_SHARED` |
+| 27 | 旧private burn-pauseのgenesis免除・登録者限定解除 | 新規例外writer・設定を`REMOVE` | exact markerで特定した旧契約を`HISTORY`。全モデル共通MAD2制御を`KEEP` |
+| 28 | CourtOpenedから始まる対話二分探索：`palw_state_v2/objects.rs`、`palw_validate/court.rs` | 新規の二者往復・応答待ち・専用timeout裁定とworkerを`REMOVE` | 数値分割checker、直接証拠、資料Open/Part/Finish、独立分割搬送を`KEEP`。既存事件は`HISTORY` |
+| 29 | ECDSA/secp256k1 EOA・session・permit認可：`misaka/evm/contracts/pq-account/src/MisakaPqSmartAccount.sol`、EntryPoint | RFC-0001のPQ-only境界に従い、新規EC認可・session selector・ERC1271の旧EC sessionを`REMOVE`又はPQ版に置換 | 所有者の正規PQ登録、PQ認可、旧資産の凍結・照合を`KEEP`。旧blockだけ当時の署名を再生 |
+| 30 | Nodeの不要な全TRACE予約・Claimごとのモデル重複保管 | 正常時にGC2署名検査へ重ねた全量再実行・重複保管の算定を`REMOVE` | Panelの完全再実行、元契約のTRACE保持、共有資材refcount、Court保護容量は`KEEP` |
+| 31 | 廃止設計本文・改訂コピー・旧運用手順 | 旧RFC/ADR本文、v1/v2/archiveコピー、現行入口からの誤誘導を`REMOVE` | RFC20本・ADR20本、小さな旧参照対応表、原本の実測証跡を`KEEP` |
+| 32 | 廃止経路専用の設定・CLI/UI/SDK・fixture・依存 | 01〜30に属する再有効化入口と専用補助物を`REMOVE` | 現行の正常系・攻撃系・履歴互換試験は`KEEP`。旧fixtureの再利用理由を索引へ記載 |
+| 33 | 退役済みPALW V1 credit overlay：`consensus/core/src/palw_credit.rs` | 既存の実行系削除を確認し、不要な公開設定を`REMOVE` | Borsh/fingerprintの予約型だけ残る場合は理由を記録。新genesis/schema分離時に最終判定 |
+
+29にはEOA取引だけでなく、代理送信、bridge、permit、session key、ERC1271、管理者・proxy変更、委任先を含める。
+ECRECOVER precompileを停止しただけで29を完了としない。任意bytecodeが旧検証を実装できることを前提に、RFC-0001・0015の全EVM認可境界と未審査コードの永続実行拒否を検証する。
+30は新規契約の不要な義務と二重算定を外す方針であり、既受理資料の物理削除や保持時間短縮の許可ではない。
+MWA1、新認証state map、未採択の保持期間・容量案を、未発効という理由だけで削除対象に追加しない。
+
+### 11.3 生成から復元までの追跡
+
+削除対象ごとに、次の各面をmanifestで列挙する。対象なしの場合も、検索範囲と根拠を記録する。
+
+| 面 | 必須確認 |
+|---|---|
+| 生成 | wallet、SDK、CLI、Studio、template、fixture、daemonが旧payloadを新規生成しない |
+| 受付 | RPC、mempool、P2P、block本体、merge-set、内部queueが同じ版境界で拒否する |
+| 実行 | fold、worker、scheduler、timeout、報酬、slash、資金解放に旧新規効果が残らない |
+| 搬送 | message種類、gossip、request/response、outbox、再送、bulk供給の専用経路を追う |
+| 公開面 | CLI help、RPC schema、SDK export、UI導線、診断・設定例を更新する |
+| 設定 | preset、後段setter、feature、環境変数、private overrideに再有効化入口を残さない |
+| 保存 | row、table、index、commitment、journal、snapshot、pruning、readerを分類する |
+| 復元 | restart、crash recovery、undo/redo、archival/pruned IBDの旧新境界を再検証する |
+| 依存 | module宣言、Cargo workspace/crate/features、生成コード、専用assetを追う |
+| 試験・文書 | 旧機能を成功させる専用fixture、期待値、説明、リンクを削除又は履歴試験へ限定する |
+
+複数用途の部品は現行の呼出元を列挙してから移す。新旧の同名wrapperを並置しただけで統合完了としない。
+名前の変更で合意IDが変わる場合は改名を行わず、意味を明確にするコメントと型境界を用いる。
+廃止機能のfixtureを通常回帰から外す場合、同じ入口で旧入力を拒否する負例と必要な履歴再生試験を残す。
+
+### 11.4 既存義務と履歴reader
+
+旧経路の受付停止と、既受理義務の完結は別遷移とする。
+移行manifestに、契約版別の未決Claim、Court、資料要求、release、Bond、注文、返金、未払い報酬、未消費権利の件数・金額・commitmentを記録する。
+「コード上は使わない」「最新画面にない」「期限が過ぎた」を残債ゼロの証明にしない。
+元期限内に受理された申立て、保持中資料、係争中の担保は、当該契約の終端条件まで保持する。
+対話経路を止めたこと自体を当事者の不履行として新たにslashしない。
+旧資産を清算できない場合は保全状態と再開条件を記録し、burn、所有者再割当、成功Finalへの書換えで消さない。
+
+`HISTORY` entryは、対象genesis、受理DAA、契約版、署名domain、読み出すtable、呼出元、終了条件を必須とする。
+入力が対象範囲外なら旧経路へfallbackせず拒否する。通常の生成器・CLIから新契約を発行できないようにする。
+履歴を読むためだけの型から、新規台帳writerへ到達できない構造にする。
+署名journal、TB1 share曝露journal、未決責任の証拠は、可逆な枝状態のpruneと分ける。
+
+旧実行系をtestnet13のbinaryから全て外す場合は、§12の移行方式でT12の再生環境と移行起点を確定する。
+同一履歴をgenesisから再生する仕様なら、その再生に必要な最小readerは`HISTORY`であり、未使用実装とは分類しない。
+古いbinaryで再生したという申告だけでsnapshotを信頼せず、元commitment・供給量・責任・所有者・移行権利を照合する。
+根拠が不足するentryは`REMOVE`完了にせず、該当する公開条件だけを未達とする。
+
+### 11.5 現行Court・GC2の維持
+
+新規G14はproducerを除く選出1席が完全再実行する。新規GC2は同じPanel登録から独立担当を選び、元G14担当を承認数へ含めない。
+GC2未成立の仕事は選択score、safe/settled frontier、追加EXEC credit、後続確認量、拘束報酬支出に寄与させない。
+Node正常時は元Claim、四Root、割当、資格、署名domain、定足数、期限、責任Bond、一回計上を検査する。
+GC2証明書に全TRACE・全モデル重みを添付させることを正常経路の条件にしない。
+
+監視者の直接取得、相手と対話しない自己完結した局所反証、Nodeの決定論的局所裁定を維持する。
+資料不足時の有界な公開要求と、公開資料Open/Part/Finishは、旧二者対話とは別機能として`KEEP`に分類する。
+独立した分割反証の保護容量を通常資料要求から隔離し、先着要求で元の反証権を失わせない。
+Court判定・個別実回収・49%立証報酬/51%burn・二重回収拒否を削除前後で照合する。
+
+共通モデル資材はartifact root等の正規identityで共有し、参照中の別Claimがある間は削除しない。
+Claim固有TRACEは元Originalのcommitment、保持義務、期限、責任主体と結合する。
+Node資源予約の削減は新規契約から適用し、Miner/Panelの全再実行や資料供給を削除したと扱わない。
+`palw_gc2/registration.rs`の未採択TRACE保持policyや試験用の幅を、公開保持値として使用しない。
+
+### 11.6 監査索引と文書整理
+
+現行RFC20本・ADR20本を維持する。RFCには実装契約、ADRには選択理由を置き、同じ規範を両方に複製しない。
+旧RFC/ADR本文のarchive、RFC-v1/v2、改訂コピーは作らない。削除履歴はGitと小さな対応表で追跡する。
+技術補助資料は現行の担当RFC・適用profile・用途を持つものだけ現行入口へリンクする。
+過去の生ログ、失敗結果、実測データ、署名済み原本は監査証跡として保存し、現在の成功証拠とは区別する。
+旧証跡内の本文を現在仕様へ書き換えない。参照先の削除は固定commitへの参照又は対応表で解決する。
+
+監査索引は次の最小schemaを持つ。これは文書用metadataであり、新たな合意wireではない。
+
+```text
+AuditEntry {
+  id, subject, disposition,
+  normative_refs, affected_networks, contract_versions, activation_ref,
+  source_paths, symbols, callers, producers, acceptance_entries,
+  workers, transports, rpc_cli_sdk_ui, config_features, dependencies,
+  wire_ids, signature_domains, db_tables,
+  shared_owners, historical_reason, pending_obligations_root,
+  removal_conditions, tests, evidence_refs,
+  source_commit, candidate_digest, result, unresolved
+}
+```
+
+`result`は`NOT_STARTED / STATIC_ONLY / REMOVED / BUILD_PASS / RUNTIME_PASS / RELEASED`を区別する。
+`HISTORY`は保存理由と削除可能条件が空なら監査未完とする。`KEEP`も担当RFCと通常呼出元が空なら監査未完とする。
+実装がない提案、未実行の試験、採択済みだが未発効のpolicyを成功へ自動昇格させない。
+
+機械検査はmanifestの全entry、現行module/依存、RPC schema、設定、禁止された新規生成器、参照切れを照合する。
+検索結果ゼロだけで到達不能としない。通常入口からの呼出関係と、設定組立・復元時のdispatchも確認する。
+文書検査は `docs/maintenance/generate_indexes.py`、`check_design_docs.py`、`check_docs.py` を使い、既存欠落と今回追加の欠落を分ける。
+
+### 11.7 削除の受入表
+
+| ID | 必須試験 | 合格条件 |
+|---|---|---|
+| DEL-01 | 旧wireをRPC/mempool/P2P/block/merge-setへ送る | T13新規受付は全入口で拒否し、資産・予約・creditを作らない |
+| DEL-02 | 対話相手なしの正常Claimと直接反証 | G14→Final→一回受賞、GC2→credit、Court裁定・実回収が通常経路で進む |
+| DEL-03 | 旧pending契約の清算 | 元期限・署名・Bond・返金・支払が保存され、二重支払と強制失効がない |
+| DEL-04 | 旧Gate C証明の転用、同一G14席のGC2算入 | 新規GC2の資格・domain・定足数・一回性で拒否する |
+| DEL-05 | 旧DNS投票・anchorをT13へ投入 | DAG選択・creditへ影響せず、現MAD2・TB1・peer discoveryは動作する |
+| DEL-06 | 旧市場・注文・残高の移行 | UTXO/EVM/POSITION、reserve、総供給、未払い責任が一致する |
+| DEL-07 | 共通資料を複数Claimで参照し片方だけ終端 | 他方の義務中は削除せず、合法な終端後だけ解放する |
+| DEL-08 | restart/crash/reorg/undo-redo/archival・pruned IBD | 同じ選択枝のroot・残高・責任・Ticket消費先を再現する |
+| DEL-09 | EC session/permit/relay/proxy/旧selector | 全EVM資産・権限の旧EC認可は失敗し、正規PQ経路は成功する |
+| DEL-10 | 配布feature・binary・CLI/RPC・依存の照合 | 不要な旧worker・生成器・公開設定・専用依存が残存しない |
+| DEL-11 | RFC/ADR/補助資料/証跡の索引検査 | 正本各20本、新規参照欠落ゼロ、削除理由と保存理由が追跡できる |
+
+各試験は対象commit、profile、境界、入力、期待結果、実測結果、証跡digestを記録する。
+旧契約の再生成功とT13新規経路の成功を同じ件数に合算しない。削除完了は表の静的・実動条件を共に満たした時だけ記録する。
+
+### 11.8 添付ソースから確認できた削除上の注意
+
+- compact V4は設定・オブジェクト受付で常時拒否されるが、`validate_paid_round_v4`はnon-V4検査にも使われる。
+- `CourtOpened`は`held_context_ladder`がある場合だけ拒否され、全profileで無条件に死んでいるわけではない。
+- `palw_claim_challenge_fold_v2`にはinteractive roundの通常dispatchが残る。実装の存在と実台帳の利用件数は別である。
+- `dns_finality::coinbase_spend_settled`はTB1のfunding/ready feeでも使われる。旧投票の廃止と共用決済の削除を混同しない。
+- `palw_security_certification_fold_v1`は旧受付DAAを読む。現GC2の削除対象にしない。
+- `MisakaPqSmartAccount`にはsecp256k1 session認可がある。名称にPQを含むことを合格根拠にしない。
+
+これらの静的所見は、公開網の現在値、未決契約ゼロ、削除後のビルド成功を証明しない。
+
+
+### 連続受賞の4台照合
+
+以下はT12側で引き続き確認する通常経路の観測手順である。T13の削除完了とは別に記録する。
+
+隔離paid Devnetでは `mining review-continuous-awards --peers ADDR2 ADDR3 ADDR4 --first-claim CLAIM1 --second-claim CLAIM2` を使用する。第1ノードは通常の `--rpc ADDR1`、profileは起動時と同じものを与える。観測時は4台のsinkが一致していることが必要である。P2P IDとloopback endpointがそれぞれ4つ異なることを確認する。
+
+第2登録を含むheaderがcommitした親状態で、先行Claimのminer lotが実際に拘束されていたことを読む。第2受賞blockを選択親とする直後のheaderから、その時点の両Claimの責任lot、予約、Ticket消費先、EXECとPANEL証明書、G14承認、Final、受賞原資outpoint・会計を照合する。各ノードで専用補助金と受賞coinbaseの該当出力を認証済みbodyから照合し、2件のattempt・予約・work・原資が異なることを確認する。4台の結果と最後のsinkが一致した場合にJSON記録を出す。この観測は、起動時のbinary・profile、workerの自動動作、および障害注入・復旧の実行記録と併せて保存する。
+
+同じEXEC closeで受付した2人の受賞は `--shared-exec` を付けて照合する。受賞順にClaimを指定し、同じ選択closeの異なるslotであること、受付前の親状態には各予約がなく直後の状態には両slotの資料保持量があること、第2受賞時点でも各予約の保持量と期限別Court日程を確認できることを調べる。独立したTicket・原資・会計は両方のClaimについて照合する。この記録はG03の同時受付とG11の複数利用者に使う。先行Claimの責任期間中に新たな登録を受け付けた証跡は、別のEXEC closeによる通常の連続受賞照合で取得する。
+
+別々のEXEC closeでの連続受賞には、先行Claimの予約が残る同一台帳で通常のROLE後継認可と発効を通す試験を含める。直前の登録で確定していた後継scheduleを参照し、受付時に割り当てた取得・提出・裁定の位相と後継EXEC・PANEL closeが到達可能なDAAの範囲を照合する。既存の予約と衝突する場合は後継認可の拒否理由を記録し、先行受賞、Ticket消費、予約、責任期限が維持されることを4台で確認する。正常系では先行責任を保持したまま、後継の発効後に通常workerによる登録から受賞までを追跡する。
+
+## GC2新規契約
+
+GC2は新規登録に適用する版付き契約である。以下は2026-12-07の指示に基づく隔離実装・検証の規範とする。公開パラメータと発効境界は未採択。既受理Claimは受付時の署名、期限、責任、会計に従う。
+
+従来のG01〜G11に、同一Claimの後参加Court・実回収のG12、Gate Cを含む正規履歴選択と安全性のG13を加える。G13ではGC01〜GC26、関連するCourt・成熟・復元試験、正常Claimの対照と継続を評価する。G12では同じClaimの受付から実回収までを追跡する。単体試験や旧profileの証跡でGC2実動を代替しない。4台と4席は独立に記録する。
+
+### GC2 世代分離
+
+activation network、genesis、profile、開始境界を明示し、その後の新規登録からGC2を適用する。
+
+旧Claim、旧Gate C、現行Gate CなしClaimはそれぞれ元契約で終端する。旧signature、wire tag、expiry、lot、成立報酬を現在時刻で書き換えない。
+
+GC2開始後に新規のG14担当を受けるPanelは、共通Panel登録の更新で両役務契約と必要資源を受諾しなければならない。更新しない旧Panelの既存義務は元契約で終端できるが、新規GC2のG14だけを続ける資格は与えない。両役務を受諾する更新であり、別Gate Cサービスへの二重加入ではない。
+
+旧profileの未認証weightを、新しいGC2起点で認証済みと見なすことを禁止する。移行起点には明示的な監査済みcheckpointと残債一覧を用意する。未処理の旧義務は旧経済契約として保持し、新creditへ自動変換しない。
+
+移行が難しい場合は隔離Devnetで新genesisから検証する。その成功を、既存公開網への無停止移行の成功と扱わない。
+
+### GC2 独立隔離manifestとDB writer境界
+
+GC2の追加規則は既存のpaid-genesis manifestと別の固定ファイルでpinする。元genesis、Params、schedule、元署名済み義務を保ったまま導入し、GC2 dealer付きの別genesis manifestへ差し替えない。公開presetはこの追加manifestを持たず、GC2は無効のままとする。
+
+独立manifestのframingはmagic `MSKGC201` とversion1のBorsh本文とし、全体4096 bytes以下、末尾余剰なしとする。本文にはnetwork、genesis、header_version=3、activation DAA、bootstrap、history上限、certification条件、raw dealer descriptor、confirmation_workのunsigned512bit little-endian値とconfirmation_depthをこの順に保持する。全体IDは `MISAKA/PALW/GC2/isolated-protocol-profile/v1` と本文へのSHA3-512で導出する。派生した全体IDや、GC2導入後のschedule IDを自身の前画像へ入れない。
+
+bootstrapはblock hash、DAA、blue score、PALW/UTXO/EVM、実効順序、認証index、未決責任、保持資料の各rootと、元consensus identity/schedule IDを固定する。EVM未発効時の零EVM rootを除き、必要rootの零値を欠落扱いとする。実4 DB・旧journal・元契約の棚卸しとの一致をrootで検証する。番号や高さだけを信頼起点とせず、旧weightを新creditへ移さない。
+
+historyにはmax_merge_groups、max_accepted_transactions、max_parent_reads、max_parent_edgesを含める。certificationにはfaults、max_positions、max_population、max_reservations_per_panel、minimum_liability_per_position、max_replay_window_daa、max_certificate_bytes、max_certificates_per_block、max_observed_certificatesを含める。確認量/深度を含め、ゼロ・欠落を無制限と解釈しない。数値は隔離の役務・容量・試行予算の採択値を使い、公開値へ流用しない。
+
+既存paid manifestにdealer descriptorがある場合は一致を要求する。ない場合は独立manifestのactivation以後に成立する新規dealer権限だけを導入する。元Paramsのlegacy identity/scheduleとgenesis/networkを照合してからprofile capabilityを作る。bootstrap DBの検証と旧義務の継承確認が済む前に有効化しない。
+
+confirmation_depthの後にmaturity: Option<MaturityRules>、続けてforfeiture: Option<ForfeitureRules>を明示する。MaturityRulesはfrom_daa、max_original_depth、max_custody_bytes、max_progress_bytesの4つのu64とし、from_daaはbootstrap DAAより後の有限値、各上限は非零・有限、byte上限の加算・usize変換はcheckedとする。depthをdとするとprogressは150+216*d以上、custodyはmax(5921,506+216*d)以上を要し、乗加算overflowを拒否する。G05の開始境界はGC2 header activationと独立であり、同値を要求しない。Noneまたはfrom_daa未満は旧成熟経路とrootを保持する。Some以後も元source・受賞・policy・期限・旧v1残額を保存し、処分権や没収配分を追加しない。G05 terms IDは `MISAKA/PALW/MOE3/maturity-sweep/v1` とBorsh(network,genesis,MaturityRules)へのSHA3-512とする。全体profile IDはこのOptionを含むraw manifest全体をpinする。
+
+ForfeitureRulesはversion:u16=1とfrom_daa:u64だけを持つ。from_daaはbootstrapより後の有限値、maturityはSomeを必須とし、率などの自由値を増やさない。terms IDは `MISAKA/isolated/MOE3-worker-forfeiture/v1` とForfeitureRulesのcanonical BorshへのSHA3-512である。全体profile IDは両Optionを含む。実適用は新GC2 wrapperのowner署名・正確なprofile一致・GC2 activation・maturity開始・登録open_daaがforfeiture境界以後であることを全て満たす元契約だけとする。元registration、Original、profile/rules IDをimmutable sourceに固定し、既存LockedAwardへmarkerを後付けしない。
+
+version1が許す新規処分は、正規Courtの確定反証に対する未成熟・未市場執行のworker予算 `D = purchase - lp_cash` の一度だけの失権burnである。LPのJ+A、Panel/BFT役務P/F、fee、元v1の残額/期限、既払い分は元契約に保持する。元市場注文は終了させ、縮小注文への書換えをしない。実UTXO debit、失権receipt、用途別残額、注文終端、MuHashを同じ原子deltaへ確定し、v2の元期限後burnは既失権額を引いた元残額だけに作用する。公開fence/配備/REVIEW_HOLD解除の権限は含まない。
+
+DB writer versionは10とする。新binaryは旧version8/9を読み、consensus instanceの書込開始前にmetadataだけを同期WALでversion10へ更新する。旧header行・UTXO行・既存世代は書き換えない。これは保存形式のwriter gateであり、GC2合意の公開発効とは別である。GC2がまだ無効でも新版writerが稼働する前にこのgateを確立する。
+
+v0/v1/v2 header行とv3行はversion-aware serde/bincodeで混在読取する。旧prefixのHeader2互換は実key不在時の既存経路として残し、破損した新行を旧行と再解釈しない。version10を知らない旧binaryは起動前に拒否し、削除・再ラベルへ進まない。rollbackは停止時の移行前checkpoint/backupと対応binaryを組にして行う。metadata更新失敗時はconsensus writesを始めない。
+
+Header型、Borsh、binary serde、WRPC、P2P/RPC、独自import reader、native resource scanner、historical measurementを同じ候補で検証する。旧bytesの固定、Headerの後ろのblock_level/次Headerを消費しないこと、v3固定192B、未知版・切断・混在不整合、restart/reorg/IBDで同じrootへ復元することを必須回帰とする。
+
+### GC2 実施条件
+
+実装・攻撃試験の段階は、**単一エージェント、単一worktree、既存の隔離4ノードDevnet**を使う。短窓genesis・高速ブロックの既存許可は隔離用途に限る。
+
+公開ネットで攻撃しない。検証Nodeの合意無効化、架空署名、DB直接書換え、強制当選、強制Final、強制受賞、PoW/認証skipで正常経路を代替しない。
+
+今回のRFC作成は設計作業であり、この実動試験を実施したものではない。
+
+### GC2 Gate CとDAG安全性
+
+| ID | 試験 | 合格条件 |
+|---|---|---|
+| GC01 | 正常Miner＋G14一席 | Gate C/Court満了を待たず正規暫定受賞。拘束出力とTicket消費を記録 |
+| GC02 | 同一attemptで偽Rootをhash探索 | G14共謀で暫定受賞できてもGate C不成立、全安全性consumerへの寄与0 |
+| GC03 | 多数の偽Claim | 通常の制限内で発行させ、不当なweight、EXEC増幅、frontier進行なし |
+| GC04 | G14票をGate Cへ転載 | 割当・domain・主体の不一致で拒否 |
+| GC05 | Gate C一部無応答 | qを下げず、無料再抽選せず、元契約内で終端 |
+| GC06 | threshold内の悪意席 | 虚偽認証を拒否し、正常仕事は規定条件下で認証可能 |
+| GC07 | 署名subset・順序・carrierを変更 | 同じWorkKeyから一件のcreditのみ |
+| GC08 | 他枝のanchorへ証明を付替え | 文脈・規範入力不一致で拒否 |
+| GC09 | 共通祖先のcertificateを両枝へ転載 | 両枝に共通する加点だけ。片枝の追加支持にしない |
+| GC10 | ゼロcreditの子・heartbeat大量追加 | secure head、safe frontier、pruning権威を進めない |
+| GC11 | private branch内の期間満了 | 時間だけでGate C・成熟・旧鍵の権威を生成しない |
+| GC12 | 受賞前の仕事を受賞後に掲載 | 対象受賞の後続確認に数えない |
+| GC13 | 競合枝・分断・遅延公開 | 同じ有効データ集合で4Nodeが同じ選択親・rootに収束 |
+| GC14 | header/body到着順を変更 | header hintが正規選択を上書きしない |
+| GC15 | 最初の認証と並行Claim | bootstrap循環なし。無関係な正常Claimが継続受賞 |
+| GC16 | Gate C支配を意図的に成立 | 有効な反証でSafetyFault。自動巻戻し・偽の確定継続なし |
+| GC17 | 原子登録の資源・元本不足 | 部分状態を書かず拒否。同じBondで無限責任を持てない |
+| GC18 | 同じ資本を多数鍵へ分割 | 選出確率・最大授権量の増加がないことを規範式と統計で確認 |
+| GC19 | abortを含む大量抽選 | 全試行をLへ計数。期間全体の誤認証リスクを報告 |
+| GC20 | q署名のgossip・集約者隠蔽 | 誰でも証明を再構成。特定carrierの検閲だけで認証資料を隠せない |
+| GC21 | PanelをG14専業/Gate C専業として登録 | 片方だけの有効登録を拒否し、共通登録だけを受理 |
+| GC22 | 同じPanelへ別Claimの両担当を割当 | 同じ資格・鍵・Bondから、別DutyIDと責任lotで正規に履行 |
+| GC23 | 同じClaimのG14担当をGate Cへ計数 | 元担当除外とdomain検証で拒否。不足時も戻さない |
+| GC24 | Gate Cだけ休止・容量0でG14継続 | 新規両役務の共通稼働条件に従い拒否。既存義務は保存 |
+| GC25 | 共通Bond・容量へ両担当を同時割当 | 原子的に合計予約し、過大割当・二重担保なし |
+| GC26 | 非Panel監視者が反証を提出 | Gate C役務への加入を要求せず、正規Courtで受付 |
+
+### GC2 G12：同一共謀Claimの事後反証・実回収
+
+同一Claimについて、元のA03〜A10を連続して実証する。
+
+1. 不正Miner・共謀G14の正規鍵、元登録、自然当選Ticket、責任lotを用意する。
+2. 偽計算のOriginalから、受付可能な範囲でG14承認・暫定Final・PALW受賞まで進む。
+3. GC2ではここでGate Cが拒否し、合意weightが0であることを別途確認する。Gate Cを強制成功させてG12成功としない。
+4. Final/受賞後に、元Miner・G14・TB1 cohortと独立した監視者が参加する。
+5. 正規経路から資料を取得し、攻撃fixtureの正解や秘密鍵を使わず完全再計算する。
+6. opening・局所反証を提出し、元Panelの同意なしでCourtが受理する。
+7. Miner・G14それぞれの元義務を判定し、実Bond残額を減らす。
+8. 発見報酬49%、burn51%、責任解除、未成熟原資の処分を全会計で確認する。
+
+資料隠蔽・改変・一部欠落は別branchまたは別実行で試し、計算不正と供給義務違反を区別する。ROLE世代交代後の後参加検証者も含める。
+
+### GC2 Court、成熟、復元
+
+| ID | 試験 | 合格条件 |
+|---|---|---|
+| CT01 | 無効分割2件の完了/放棄 | 枠返還後に有効な後発反証を受理 |
+| CT02 | 先頭断片だけで放置 | 個別進捗期限で終端、永久拘束なし |
+| CT03 | 再送・別名義・restart | 元notice/resolve/lock終端を延ばさない |
+| CT04 | 最遅noticeで最大証拠を開始 | 元予約内で搬送・裁定・実回収を完了 |
+| CT05 | 分割枠使用中の直接反証 | 既存直接経路で受付可能 |
+| CT06 | 正常Claimへ無効反証 | 誤Slashなし、即時生成を継続 |
+| CT07 | 同batchの反証・Bond解除・成熟 | 正規の適時反証が先行し、回収逃れなし |
+| CT08 | 応答機会・帰責不足 | 自動有罪にせず、有限の不確定終端 |
+| CT09 | 反証検閲・想定超過負荷 | 保証外を明示、未認証creditの解禁なし |
+| CT10 | 同じ不正を別立証者が再提出 | 二重回収・報酬の盗用なし |
+| CT11 | 正常受賞の完全成熟 | 診断フラグだけでなく実UTXOを一回支出 |
+| CT12 | 攻撃者への49%還流 | 純損失0.51Sのケースを経済評価へ反映 |
+| CT13 | Court中の別正常Claim | 正常採掘・認証・受賞を継続 |
+| CT14 | 回収/解放途中のcrash | 原子的復元と会計保存 |
+| CT15 | reorg、cold restore、pruned IBD | lot、receipt、権利、選択親、state root一致 |
+| CT16 | 古い鍵・古いbootstrap | 偽歴史を現行認証として採用しない |
+| CT17 | 資料GCと最遅事件 | 必要資料を保持し、無断削除なし |
+| CT18 | CPU/GPU、全局所関係の不正注入 | 正常値一致、有効反証のみ採択 |
+| CT19 | ROLE候補上限+1 | active集合全体を停止させず、正規待機/拒否 |
+| CT20 | 公開境界、旧新Claimの混在 | 旧署名・期限・責任を不遡及で再現 |
+
+### GC2 保存する証跡
+
+各実行は、元network/profile/genesis、Original/Claim/Ticket/WorkKey、実行anchor、Miner/G14/Gate C席、抽選証明、四Root、再計算結果、不一致位置、Court本文・受付位置、責任lot、前後実残高、報酬・burn、認証index、成熟receipt、通常Claimの継続、4Nodeの選択枝・state root、restart/reorg後の一致を保存する。
+
+攻撃が入口で拒否された場合は、拒否した正規条件を記録する。禁止されたfixtureで障壁を外して先へ進めない。
+
+単体試験、署名検証だけのmock、合意skipの旧fixtureだけではG12/G13合格としない。結果・失敗条件・未実証項目・修正・再検証をPLANS.mdへ記録する。
+
+### GC2 必須パラメータ
+
+| 分類 | 必須の値・根拠 | 欠落時 |
+|---|---|---|
+| 世代 | network/genesis/profile/activation、旧新境界 | 新規登録拒否 |
+| Panel | 共通登録、両役務受諾、共通容量、休止/退出境界 | 片方だけの新規担当を許可しない |
+| Gate C | m、q、抽選方式、故障仮定、最大L、応答期限 | 認証・公開有効化拒否 |
+| 独立乱数 | freeze、TB1 session、秘密分離、abort規則 | 再抽選fallback禁止 |
+| 元本 | 役割/席/Claim別責任額、同時上限、元終端 | 予約拒否 |
+| 仕事 | 入力写像、target、重み式、整数幅 | credit拒否 |
+| 確認 | confirmation_work、confirmation_depth、根拠 | 外部確定・成熟を提供しない |
+| Court | 最大証拠、全資源、active上限、全期限、全費用 | 受付拒否 |
+| 資料 | manifest、保持者、保持終端、役務予算 | Gate C認証拒否 |
+| 同期 | checkpoint手続き、最大離脱/partition期間 | 同期・確定を保留 |
+| 復旧 | SafetyFault検出、保存、復旧profile手順 | 自動復帰禁止 |
+
+ゼロ・欠落・未知値を無制限や無検査として解釈しない。公開の数値を隔離短窓genesisから転記しない。
+
+### GC2 実装順序
+
+1. **契約・入力結合**：新profile、WorkContext、独立乱数、wire/domain、一意性を定義する。
+2. **Gate Cの正規接続**：旧部品を再利用し、公開FOW1、役務予約、完全再実行、元本、manifestを接続する。
+3. **DAGと全consumer**：新しい選択式、ゼロcredit、IBD、pruning、RPCを統一する。
+4. **Courtと元本**：split有限化、実回収、同batch順序、不成功終端を実装する。
+5. **正常成熟と出力**：MaturityReceiptから実UTXO・EVM・外部表示まで接続する。
+6. **復元・長期鍵・移行**：bootstrap、GC、journal、旧新契約の共存を実装する。
+7. **G12/G13実動と容量測定**：隔離4Nodeで攻撃・対照・正常継続を実施する。
+8. **公開判定**：安全性分析、パラメータ、性能、運用手順、証跡を揃えた後に別途判定する。
+
+採掘速度を達成するためにGate Cを省略したり、公開profileのfenceを先に解除したりしない。認証費用・遅延が利用条件に収まらない場合は、未完成のまま公開せず、モデル・負荷・設計を再検討する。
+
+### GC2 T12公開候補の完了条件
+
+以下の全てを満たすまで、本案をT12安全性対策の完了としない。
+
+1. Miner＋元G14共謀の偽Claimが、Gate C前に安全性weightを得られない。
+2. Gate Cが元仕事・計算前履歴・独立抽選・資料・元本へ結合している。
+3. 旧Gate Cのpublic待ち・循環乱数・後発weight取消しを無検討に復活させていない。
+4. ゼロcredit carrier、certificate転載、履歴付替え、私的な時計進行に選択上の優位がない。
+5. 採択した故障・資本・仕事・通信モデルで、common-prefix等の分析と実動結果が説明できる。
+6. 正常Claimは即時生成、Gate C認証、後続確認、Court終端、実支出まで進む。
+7. 後参加の独立検証者がG12の客観的反証・双方の実回収を実行できる。
+8. 無効反証、枠消費、最遅申立、再送、再起動、reorgで誤Slash・永久拘束・二重会計がない。
+9. Gate C自体の誤認証ではSafetyFaultが働き、既存ブロックの自動巻戻しや偽の確定継続を起こさない。
+10. checkpoint依存、計算費用、署名閾値、検閲下の回収限界を公開説明から隠していない。
+
+**本案は、一つのPanel登録にG14とGate Cの両役務を必須として持たせる。G14の即時生成を維持し、同じPanelプールの別担当によるGate Cを合意creditの前に接続する。その接続を安全にする入力・履歴・会計・同期の契約も同時に改訂する。**
+
+### T12 隔離 GC2 のローカル保存と公開順序
+
+旧 `VirtualState` の bincode 本体を変更せず、prefix 64 の `MSKGCV01` 固定 722 byte 行で ledger tip、secure head、実親状態の各 commitment、実 acceptance order、certified index と旧 virtual 全 field の canonical fingerprint を結ぶ。raw GHOSTDAG の selected parent は ledger tip の代替値にならない。prefix 65 の accepted-link 行はローカル codec `MSKGCL02` / version 2 / 固定 828 byte とし、core の固定 `Gc2LinkRecord` に実 SecurityParent の inner PALW root、DAA/blue、350 byte 以下の canonical committed leaf と長さを保持する。残りは零 padding に限定する。
+
+再読出しでは、通常 UTXO 検証済み status、実 header、実 parent point、実 parent inner post-root、当該 point の既存 committed-leaf grammar、実 acceptance data と UTXO multiset を再照合する。内部 root と leaf を包んだ header commitment を同一視しない。保存された leaf の既存 Rule-E 指標を GC2 credit として利用しない。旧・未知 tag、extent、padding 不整合は拒否する。この隔離候補はまだ稼働しておらず、初期試作 `MSKGCL01` を稼働 DB の暗黙移行形式とはしない。
+
+VirtualState と GC2 sidecar は UTXO/PALW/EVM と同じ DB batch へ stage し、commit 前には通常 cache と LKG のどちらも公開しない。commit 後に durable sidecar の全値と VirtualState の実保存 byte digest が一致したときのみ、一つの世代で LKG を公開する。バッチ破棄、commit 未実施、保存 byte 不一致では旧 LKG を保持し、後者では処理を保留する。serializer と WriteBatch の追加記憶域は実 serialized-size に基づいて事前予約し、publication capability が DB commit まで保持する。diff fingerprint の hash walk は既存 UTXO transition の所有値を読み、実 entry 数と script 長に比例した追加 local capacity を事前予約する。これらはホスト資源の admission であり、新たな consensus cap ではない。
+
+### 隔離GC2共通Panelの新規P2発効
+
+P2は明示採用した新規隔離manifestのversion=2、外部magic `MSKGC202`、全体ID domain `MISAKA/PALW/GC2/isolated-protocol-profile/v2` に限る。元のmanifest数量・上限・期限とdealer限定profile IDの導出を維持する。P1用の版1manifest・登録・未終端義務は元のbytesと署名で完結する。P2登録と元本・資源予約にはRFC-0011のP2規則を用いる。公開網の発効点や既存DBの移行時点はこの隔離契約から導出しない。
+
+For a P2 close, retain the original registration, native accepted enrollment locators, complete booked common pool, combined native stock/service and separate G14 and Gate C lot indices. Replay two valid threshold subsets with overlap through selected acceptance. Observe one stable work credit, the union of actual signers, signed position multiplicity and selected receipt identities. A timely public computational ruling must debit only those proven positions. Compare the cumulative 49 percent amount, burn, untouched bystanders, recovered source and restored journal across disconnect and restart. A late filing, forged vote, unfinished upload, or gossip-only subset supplies no such debit.
+
+An independent P2 replay worker uses the ordinary node option `--palw-tb1-custody-dir=<directory>`. In that directory, `gc2-panel-worker.json` contains `version` (2), `genesis`, `profile`, `panel`, `workerSeed`, and `model`. Supply the enrolled P2 panel ID and the real HEX64 TIR artifact path. For a continuous worker, substitute `workerActor` for `panel` using the public `workerActor` reported by P2 enrollment inspection. This selects the same enrolled signing identity across new registration IDs. Supply exactly one selector. The identities use the standard full-width hexadecimal encoding. The worker seed is the enrolled ML-DSA-87 signing seed in an owner-only regular file (raw 32 bytes or 64 hex digits). Relative paths resolve from the worker directory. Keep the seed and its sibling `gc2-positive-*.intent` and `.vote` files together on durable storage across restart and branch changes. Moving or cloning a seed into a different independent journal breaks the operator's non-equivocation guarantee.
+
+For a dedicated worker also supply `gc2-panel-gateway.json` with `version` (2), the same `genesis` and `profile`, and `collectors`, an array of one to four distinct loopback socket addresses of configured common workers. A common holder can use `gc2-panel-worker.json` alongside its ordinary peer configuration and forward its own verified vote. The independent gateway requires neither a TB1 share nor a stage fee key. Both modes consult the native selected paid CERT, original registered model/class and actual O2 input. They run complete HEX64 decoding, compare all four commitments, counts and the ticket, then reopen the current assignment before signing. An ordinary head extension can preserve that assignment. An expired or changed assignment cannot authorize a new vote. The signer persists its intent before signature creation and its verified packet before export. A collector rechecks the complete inner signature against its current native assignment.
+
+### GC2の容量分離に関する4ノード合格条件
+
+対象commit・digest・profileを固定し、4台の同一選択点で、正規の実SmolLM2登録からG14、独立Gate C、受賞・決済まで追跡する。通常Nodeの検証量、証明書単体と取引全体のMass、選出席の再実行量、Court局所反証、保持ピークとTB1の各窓を個別に実測する。Nodeが全TRACEを通常保持しなくても第三者が元commitmentを検査して直接反証できること、取得不能・並行申立・期限後の保全、restart・reorg・pruned/archival IBDでの予約とGCの一致を確認する。6時間後の予約解放を実測し、1時間は取得・反証に必要な余裕を独立に検証するまで比較値として扱う。容量削減量は実測と前提を添えて記録する。
+
+### 条件付きGC2の隔離4台照合
+
+検証担当は、署名済み第4世代の既存履歴、次の未署名世代で認証したTB1KEY05、旧固定位置契約を区別して試験する。`scripts/drills/gc2_conditional_four.py` は4つの異なるノードIDについて、同じ選択先端と安定したインポート世代で通常の予約照会を行う。新契約では署名対象をBorshの並びから独立に再計算し、quota、元親、profile、PALWとUTXOのcommitment、4台の受付可否と拒否理由を照合する。採択済みでも元親または実候補のclockが違う見積りは `reviewOnly`、署名可能な候補は `conditionalOffer` として区別する。未採択の応答も記録する。同じドリルに `--reservation`、`--candidate-blue`、`--candidate-daa` を渡すと受理後の4台を照合し、消費数・上限・OriginalとG14の異なる受理ブロックを検査する。
+
+本番の実証では同じslot・Claimが競合時に待機すること、適格な後続候補での再試行、元期限での未成功終端、元の手数料・担保・未決Courtの精算を観測する。実受理前の予定位置を成功証跡に使わない。Original、G14、七段階の搬送元・支払い、Final、元Ticket、認証、成熟、受賞原資、MOE3とPOSITIONの枝別履歴を記録し、restart、reorg、pruned/archival IBD後に同じ採用枝で照合する。
+
+<a id="isolated-p2-prospective-capacity-v1"></a>
+
+### T12隔離P2の将来容量契約（実装候補・未発効、2026-12-09）
+
+本節は、既存の隔離P2で初回受賞から後続確認Work、成熟、MOE3決済、POSITION配分まで成立させる容量拡張の**実装候補**を定める。具体的な容量値・親checkpoint・発効DAAの採択、型検査・回帰・ビルドの合格、実運転、公開T12への配備を示さない。最小検証GC2、連続するJobの実推論開始、6時間Court、7日無人運転の採否・実証とは別の変更である。
+
+base P2のraw manifest、profile ID、dealer profile ID、既存Originalの契約IDと署名を維持し、`IsolatedCapacityV1`を独立した任意descriptorとして追加する。全presetでcapacity設定は既定`None`とし、既存定数を増やしただけでは有効にしない。版1の外部magicは`MSKGC2Q1`、上限は2,048 bytes、IDは`MISAKA/isolated/GC2/prospective-capacity/v1`とcanonical BorshへのSHA3-512である。descriptorにはnetwork、genesis、base profile ID、activation DAA、採用親のblock/DAA/blue/inner PALW state root、変更直前のparams/schedule ID、最初の後継assignment、前任assignment/世代、新規Court・共有容量の全規則、period/width、独立funding policy IDを固定する。
+
+CLIの`--gc2-capacity FILE SHA256`はpinned descriptorを読み、明示的な`palw_gc2_capacity` overrideも同じchecked installerを通す。隔離nodeは元Paramsの四DB/bootstrap監査、元P2の導入、capacityの導入の順とし、descriptor導入後も元bootstrapの監査を現在のparams hashへ読み替えない。baseのconsensus identityを保持し、新descriptor IDと発効境界を完全なparams/schedule fingerprintへ追加する。`None`の場合は従来のfingerprint bytesを追加・変更しない。公開T12の`PublicActivationV1`への重ね掛けと、通常presetからの黙示導入を拒否する。
+
+| 項目 | 新規容量契約の制約 |
+|---|---|
+| 対象 | 明示導入した既存隔離P2。同じbase profileと元のtarget・確認Work 6／depth 2を保持する。 |
+| periodと時計 | 旧period 4を厳密に細分する8・12・16だけを許し、widthは元の10を保持する。新規`daa_per_service_unit = period × width + 1`、新規inclusionは元値以上かつ`period × width`以上とする。period 4を新規版の別名として受け入れない。 |
+| 保護する上限 | raw service総量、ordinary枠、Mass、fee、共有IO・transport、notice、証拠量・source body量・最大position tilesを元値に保持する。 |
+| 新規期間と予約 | data・filing・adjudicationの保証service単位と完全reexecutionの総量を減らさない。新規hard/material/liabilityを明示し、Originalの元64 DAA機会と終端の余裕を確保する。拡張したstockは旧義務を含む合計予約に対して検査する。 |
+| 旧契約 | 元period・phase、replay rate、元期限、保持、Court、Bond、未決責任、資産・署名を固定する。G14や確認が済んだという理由で残存予約を解放しない。 |
+| 新規署名 | capacityに結び付く新規KEY06/default scheduleは規則版2を使う。旧署名済みKEY06/PLANは元の規則と期限で読み、現在のdescriptorで再解釈しない。 |
+
+最初の発効blockはdescriptorが固定したselected parentを直接継承する。DAAだけの通過を採用証拠とせず、親block、DAA、blue、`PalwChainStateV2::state_root`の実値を全て照合する。このinner state rootを、headerのcommitted leafを包んだcommitmentと混同しない。元のROLE freeze・選出・前任世代を照合し、最初の後継assignmentにKEY、consent、schedule proposal、authority又は予約が既に成立していれば拒否する。署名済み世代をこのdescriptorへ付け替えず、新たな未署名後継を選び直す。
+
+native full foldは、新規登録・enrollmentを受け入れる前に`gc2/isolated-capacity/v1`の専用行を一度書く。元protocol-profile行を上書きしない。境界前はcapacity行がなく、境界後は設定と完全一致する行があることを要求する。snapshot/import、historical reader、成熟復元、restartで同じ検査を使い、未知版、切断・余分なbytes、base行なし、公開activationとの混在、設定差替えを拒否する。行は既存のnative codec、資源計上、delta、undo/redoへ含める。境界を戻すと旧行なしの状態へ戻り、再適用は同じrootと予約を復元する。
+
+受入条件は、旧予約を残した通常の見積りと、同一候補の通常経路で確認する。対象Originalと確認Workの全poolについて、stock、連続service、旧4と新periodの競合、Court phaseとdealerの必要枠を同時に計数する。後続候補を一件ずつ見積もれたことだけで全体成立としない。容量値を設定できること、論理上の予算検算、物理性能の実測を別に記録する。
+
+実証では同一Claimの新規登録、Original、G14、独立GC2、Final、受賞、一回消費、後続Work、成熟、MOE3の実支払い、POSITION配分までを結び、旧契約の保全と4台のroot・予約・残高を比較する。境界前後、異なる親/root、先行KEY、capacityなし/異なる設定、restart、reorg、両IBDの拒否と復元を含める。具体descriptorの採用・配備・発効はこの実装候補とは別に明示する。
+
+実装境界は[capacity descriptor](../../consensus/core/src/palw_gc2/capacity_v1.rs)、[Params導入・検証](../../consensus/core/src/config/params.rs)、[native profile/capacity行](../../consensus/core/src/palw_state_v2/gc2_protocol_profile.rs)とする。予約・期間の新旧共存は[RFC-0011](0011-gate-c-and-consensus-credit.md)・[RFC-0014](0014-exec-schedule-and-capacity.md)の該当契約と照合する。
+
+## 12. testnet12の安定確認とtestnet13への移行
+
+T12の[限定復旧手数料V1](proposals/RFC-Isolated-T12-PQ-Recovery-Fee-V1.ja.md)は隔離用の受付まで採択した。通常網での同形式の拒否、異なる選択親・期限外・重複時の無変更、取消しと再適用を検査する。隔離差分だけではPQ-07の実動合格としない。定足数の搬送と共有予約、再起動、IBD、復旧後の支出まで確認する。
+
+[分割搬送V1](proposals/RFC-Isolated-T12-PQ-Recovery-Transport-V1.ja.md)の隔離試験は、4席中3席・7席中5席の署名検査、全票と費用の同一ブロック収録、共有予約保護、再編時の一括取消しを分けて記録する。署名だけで収録上限を超える構成は発効保留。
+
+本節はtestnet12更新後に安定を確認し、続いてtestnet13へ移行するための条件を定める。
+本草稿の作成だけで配備、chain reset、資産移転、発効DAA、安定期間の数値を採択しない。
+順序はT12事前移行・PQ実装→隔離実証・監査→T12 PQ候補固定→個別承認と公開発効→安定観測→T13固有の改善と移行判定。
+T13用設計・実装・静的監査はT12観測と並行できるが、T12実運転の所有者・署名者・DB writerを重複させない。
+
+### 12.1 二つのリリースmanifest
+
+T12安定判定とT13移行判定は別manifestを持つ。T13の成功をT12の未確認項目の代替にしない。
+同じソース候補を変更した場合、変更の影響範囲を記録し、再利用可能な証跡と取り直す証跡を明示する。
+
+| manifest | 必須項目 |
+|---|---|
+| T12安定 | network/genesis、source commit、Cargo.lock、toolchain、target/features、各実行binary digest、設定digest、DB schema、profile、発効境界、観測開始/終了checkpoint |
+| T12観測条件 | 最低実時間、最低DAA/blue進行、最大対象責任horizon、必要ROLE世代更新回数、同時・連続Claim件数、負荷条件、許容遅延・資源上限、障害・復旧条件 |
+| T13移行 | 履歴継続/新genesisの選択、chain identity、移行元checkpoint、PQ/GC2/削除profile、旧新混在規則、発効条件、残債・資産inventory roots |
+| T13配布・復旧 | OS/CPU別成果物digest、最低対応client、snapshot/IBD条件、旧版復元可能範囲、発効後の復旧手順、停止条件 |
+| 共通証跡 | 同一Claimの受付から終端までのID、状態root、会計、署名・元契約、テスト結果、未達事項、監査参照 |
+
+数値未指定、未採択、欠落、単位不明の欄は公開判定を通さない。ゼロを「制限なし」「試験不要」に読み替えない。
+本RFCでは安定期間を24時間、72時間等の任意値に固定しない。採択する数値は実際の契約horizon、ROLE日程、負荷、観測結果に基づく。
+DAA、blue、選択親辺数、壁時計を相互代用しない。採択済みprofileの同じ単位で期限と予約を照合する。
+
+### 12.2 T12安定判定の範囲
+
+安定とはプロセスが稼働し続けることだけではなく、通常の依頼が資産・責任を保全して繰り返し終端し、障害から復元できることである。
+各観測区間は実行中digest・設定・選択sinkと結合し、古いbinaryの成功を新候補へ無条件に流用しない。
+
+| 項目 | 必須観測 |
+|---|---|
+| 基本合意 | 同じ選択親・入力・処理順で4ノードのPALW/UTXO/EVM/state rootが一致し、不明な分岐・停止・同期脱落がない |
+| 複数の仕事 | 複数利用者の連続Claimと、先行責任が残る状態での同時受付を通常CLI/Studio/daemonから通す |
+| 元仕事の一回性 | EXEC、Original、G14、Final、元Ticket消費、受賞、MOE3会計、成熟を同じClaimで照合する |
+| GC2 | 共通Panelの両役務、同一ClaimのG14除外、定足数、資料、Bond、証明書、creditとfrontierの接続を確認する |
+| ROLE/TB1 | 既存Court予約を保ったまま、通常の後継ROLE計画・署名・release・certificate・発効が完結する |
+| 待機・期限 | 人数・資金・容量不足、資料欠落、期限不足で新規受付を保留し、既存義務を壊さず再開又は正規終端する |
+| 反証・回収 | G12の同一共謀Claimで第三者再実行、直接/分割証拠、両責任への実回収、49/51配分、二重回収拒否を確認する |
+| 原資と返金 | 受賞原資、reservations、返金、未払い報酬、未消費権利が増殖・消失せず元契約どおり完結する |
+| 資料 | 共有資材、Claim別TRACE、公開要求、Court資料、保持・解放の上限と参照を確認する |
+| 障害と復旧 | 再起動、異常終了、遅延、分断・再合流、reorg、pruned/archival IBDから同じ状態を再現する |
+
+最低観測区間は、対象profileの最大責任horizonを扱える幅と、採択した複数ROLE更新・複数Claimを完了できる条件を満たす。
+最長契約をfixtureで短縮した結果だけでは実日程の安定確認に代えない。長期未決がある場合はdrain状態と公開可否を個別に記録する。
+全検証席を同一運営者が持つ隔離4台の一致から、公開網の独立性・正直者割合を推定しない。Node数と役務席数を別に記録する。
+負荷試験では同じ原因の無益な反復を避け、最大許可job、競合する予約、連続受付で残るリスクを検査する。
+
+### 12.3 T13候補の実装・監査ゲート
+
+T12 PQ候補はRFC-0001の認可・暗号更新と§11の旧暗号認可の撤去を同一commitで検証する。T13では他の削除項目を含めて再確認する。
+旧EC入口を閉じる操作、PQ鍵登録、BFT承認、state保存だけが個別に成功しても、通常の資産操作が接続されるまでは完成としない。
+
+| ゲート | 合格条件 |
+|---|---|
+| PQ認可 | EOA/session/permit/bridge/委任/管理者/復旧を含む全EVM資産・口座・管理権限が採択済みPQ policyに従う。未審査コードの永続実行は拒否 |
+| 暗号更新 | 凍結rosterの正規定足数、専用domain、元policy、告知・発効・廃止境界、未知suite拒否を全Nodeが検証する |
+| 復旧 | 事前登録した独立復旧資格、nonce/世代、停止・再開、署名journalを維持し、侵害方式だけで復旧権を奪えない |
+| 資源 | 新署名・公開鍵・証明書の実サイズでMass、検証量、通信、保存、最大取引を採択・測定する |
+| 削除 | §11の全entryに処分・根拠・試験があり、不要な旧実行系・生成器・専用依存が配布物から除かれている |
+| 歴史 | 必要最小の旧reader、元署名、未決債務、移行権利が移行方式に従って検証できる |
+| 可視性 | RPC/CLI/Studioがpolicy世代、拒否理由、発効境界、未成熟/凍結/残債を正しく表示する |
+
+BFTは既知で実装済みのsuite・policyの切替を認可する。未実装暗号や未定義wireを票だけで実行可能にしない。
+BFTへ台帳finality、DAG選択、reorg veto、利用者資産の再割当権限を付与しない。
+
+### 12.4 履歴継続と新genesis
+
+移行方式は本草稿では未選定である。選定はmanifestの必須項目とし、いずれの方式でも所有権・供給量・未決責任を保全する。
+
+| 方式 | 必須条件 |
+|---|---|
+| 同一履歴の継続 | 既存genesisと履歴を保ち、network別の明示境界で新規契約を切替。境界前の署名・DB・当時規則を再生し、境界前後のreorg・IBDを検証する |
+| 新genesisへの移行 | 新chain identityを確定し、T12の監査済みcheckpointから移行対象・所有者・供給・未決義務を結ぶmanifestを作る。旧新の二重請求・リプレイ・二重発行を防ぐ |
+
+履歴継続では、T13新規受理から旧生成・受付を外しても、旧履歴を評価する最小readerは必要に応じて残る。
+新genesisではT12の既存DB・鍵・署名journal・原本・再生binaryを保全する。新DBの作成を旧データの削除理由にしない。
+旧網に未決義務を残す場合はT12側の履行主体・資金・期限・検証環境を固定し、T13で同じ権利を再発行しない。
+義務をT13へ持ち込む場合は、元契約との結合、担当・資料・Bond・返金・期限の引継ぎを明示し、権利者の同意が必要な変更を勝手に行わない。
+旧EOAのPQ結合を立証できない資産は凍結・保全し、chain resetで消失させたり別所有者へ割り当てたりしない。
+
+### 12.5 native Linux・Mac・4ノード検証
+
+最終候補は固定source commit、Cargo.lock、features、profileから対象OS/CPU別にビルドする。
+native Linux x86_64とMacの対象architectureを明示し、エミュレーション結果をnative Linuxの合格に代えない。
+埋込みfull commitと実行binaryのSHA256を照合する。同一OS/CPU配布内の一致と、異なるOS/CPU間の成果物の違いを区別する。
+4ノードでは異なるP2P ID・endpoint、同一profile・合意設定を確認し、同じ選択位置のroot・会計・責任を比較する。
+MacとLinuxでbinary hashが異なることは当然にあり得る。比較対象はそれぞれの配布digestと、同じ規範入力に対する合意結果である。
+検証controllerは初期設定、障害注入、時計、観測に限定し、手動certificate作成・状態注入・署名skipを成功条件にしない。
+
+### 12.6 最終合格表と停止条件
+
+| ID | 判定項目 | 必須証跡 |
+|---|---|---|
+| T13-01 | T12更新候補の正規履歴・復旧が合格 | 配布digest、実DB、履歴checkpoint、restart/reorg/IBD結果 |
+| T13-02 | 採択済み安定条件をT12が充足 | 観測manifest、全期間の選択位置・資源・義務・障害記録 |
+| T13-03 | PQ-onlyと暗号更新が通常経路で成立 | 正常/異常取引、凍結roster証明、policy世代、発効前後の4台一致 |
+| T13-04 | 旧経路削除・現行機能維持が合格 | 削除manifest、依存/設定検査、DEL-01〜11、共用部品の照合 |
+| T13-05 | 移行方式と残債・資産が確定 | 新旧identity、所有者・供給・reserve・責任roots、二重請求拒否 |
+| T13-06 | native Linux/Mac候補と4台が一致 | full commit、対象別digest、実行中検査、同親root・会計比較 |
+| T13-07 | 監査用資料と重要指摘の処理が完了 | 監査版digest、再現手順、内部レビュー、指摘と修正、未解決事項の明示 |
+| T13-08 | 公開・復旧の条件が確定 | 発効manifest、旧新混在可否、rollback可能範囲、配備判定記録 |
+
+既知のroot不一致、二重消費、無認可支出、未知suite受理、必要責任の消失、反証不能な新成功経路があれば公開を進めない。
+観測不足、参加者不足、未採択の数値、未実行の復旧は未達として記録し、成功済みの別profileや小fixtureで補わない。
+発効後の新履歴を旧binaryが理解できない場合、単なるbinary差戻しを復旧手段にしない。整合したDB・境界・前進修正を明示する。
+公開配備はT13-01〜08の証跡が揃った具体候補を対象に判定する。RFCの完成、実装の完成、公開網の更新を別の状態で報告する。
+
+外部監査を実施した場合、その対象版・範囲・結果を内部レビューと別欄で記録する。本改訂は外部監査の実施済み宣言や依頼を行わない。
+
+### 12.7 Testnet12 専用 PQ Activation Fence（2026-12-14、未発効）
+
+**2026-12-15 改訂**　独立復旧名簿、緊急復旧計画、旧所有者の移行記録の手動提出を廃止する。選択親に結び付く登録済み資格、事前確定した計画、受理済み同意と原資をノード側で照合する。旧権利が確認でき、移行同意がない場合は凍結保全する。原資料不足、復旧資格や計画の未確立、未精算は引き続き保留する。入力票や外部申告には発効権限がない。[移行V1](proposals/RFC-T12-PQ-Precut-Inventory-V1.ja.md)と[復旧搬送V2](proposals/RFC-T12-PQ-Recovery-Transport-V2.ja.md)の採択範囲は隔離での実装・検証までとする。
+
+T12のPQ化には§12.4の同一履歴継続を採用する。T13自体の移行方式は決めない。T12の現用Genesis・資産を保持し、既存の段階的発効で用いる選択親照合とParams識別を再利用する。既存のGC2、Minimal、Court、MAD2、ROLE、native初期署名の発効値や過去候補を代用しない。T13-03を待たず、以下をT12で満たす。
+
+1. **移行前**　旧規則で認証した基準点を独立に確認する。正規の旧所有認可と新PQ所持を同一の移行本文に拘束し、締切前に確認した対応だけを使う。旧EOA、Native UTXO、POSITION、注文、未決出金、allowance、Bond、報酬、管理権限等を権利単位で照合する。凍結を含む全残高・供給・責任・旧契約の原期限と反証可能性を維持する。移行漏れを再割当や焼却で補わない。旧注文の精算は境界前に完了させる。選択親までの受理履歴と精算履歴を照合し、未処理注文、次の子が担うMarketSettle、繰延返金、支払待ちの返金・売却代金・手数料を確認する。残件、履歴欠落、照合不能のいずれかで発効を保留する。未移行資産の凍結は旧注文の精算に算入しない。
+2. **判定入力**　専用版、network、Genesis、発効DAA、選択親のblock・DAA・Blue・状態、旧新Params ID・schedule、暗号policyと有効suite、鍵・roster世代、所有者台帳、移行・凍結・残債・許可code・独立復旧planのcommitmentを固定する。新Params IDは記述子を含む規則から算出した値を別途照合し、自己参照しない。OS/CPU別バイナリSHA-256、source、lock、feature、起動設定を同じ記述子に結合した配布記録で照合する。機種別ハッシュを台帳規則の入力にしない。
+3. **境界**　選択親が境界前で受理ヘッダーDAAが境界以上となる最初の遷移で、監査した正規親と各rootを確認する。高さの飛び越しでも検査する。以後は選択親に継承された当該発効記録を確認し、別枝のcacheや壁時計を使わない。境界を跨ぐdetach・再適用では親から再判定する。元の署名履歴を消去しない。不一致や未定義を自動的に旧方式で受け付けない。候補親が確定できない限り公開を保留し、成り行きで別親・別高さを選ばない。
+4. **新規認可**　RFC-0001 §10・§11を全消費先に適用し、旧暗号による新規認可・移行・権限取得を禁止する。履歴再生と旧債務の履行は元規則に限定する。統一BFTによる方式更新に台帳finalityやDAG選択の権限を与えない。ML停止後は独立資格のみで通信、費用、TB1、採掘、検証、包含から通常支出再開まで実証する。
+5. **公開の判定**　PQ-I01〜07、PQ-01〜17、Studioでの鍵登録・送金・EVM・採掘、通常Miner・Panel・Nodeによる同一会期の無人運転で、新規Claimを連続2件以上確認することを必須とする。各件の選出席による完全再実行、4台G14 Final、自然受賞と報酬拘束、次Jobへの自動移行を照合する。同一Minerの実推論開始時刻と間隔を実測し、開始間隔の長短は合否に使わない。Court・GC2・TB1の共有予約、最大署名と資料のMass、gas、帯域、CPU、RAM、保持容量を実測する。両OSの固定版・全対象回帰、既存DB、境界前後・reorg・restart・両IBDで4台のUTXO・EVM・state root・会計を照合する。暗号台帳、脅威モデル、監査結果と残存リスク、更新・停止・復旧手順を公開する。未実証、旧認可への到達、復旧不能、既存義務の毀損、資源不足のいずれでも発効しない。
+
+実装・監査・隔離実測後に承認された公開値を固定する。現時点で公開DAA・新Params ID・署名・配備は未確定。24時間・7日間と独立operatorの継続検証は公開後に行う。
+
+## 参考資料
+
+### ローカル根拠
+
+以下は添付版の根拠であり、実動合格の証明ではない。
+
+-  [RFC-0011](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/rfc/0011-gate-c-and-consensus-credit.md)、[ADR-0011](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/adr/0011-independent-gate-c-certification.md)。現行Gate C撤去と条件付き公開Court、旧新契約の扱い。
+-  [RFC-0015](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/rfc/0015-dag-blocks-and-settlement.md) §11、[qf1_terminal_court.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_state_v2/qf1_terminal_court.rs)、[moe3_award.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_state_v2/moe3_award.rs)。即時受賞、拘束出力、後続認証・成熟。
+-  [palw_security_certification_v1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_security_certification_v1.rs)、[palw_security_certification_fold_v1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_security_certification_fold_v1.rs)。旧Gate Cの抽選・承認・責任・公開待ち・取消し。
+-  [palw_fork_choice.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_fork_choice.rs)。frontier、safe weight、live total、hashの現行比較。
+-  [split_cases.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases.rs)、[split_filing.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_tb1/split_filing.rs)。累積used、active、断片費、完成時裁定。
+-  [bmr1/qf1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_state_v2/bmr1/qf1.rs)。責任予約、回収、累積49%、解除索引。
+-  [RFC-0004](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/rfc/0004-fow1-execution-and-ticket.md)、[RFC-0013](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/rfc/0013-model-work-accounting.md)、[PRINCIPLES.md](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/PRINCIPLES.md)。仕事・費用の区別、MWA1のPROPOSED状態、共通runtime方針。
+-  [common_role.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_tb1/common_role.rs)、[tb1_exposure.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/misaka/palw/remote/src/tb1_exposure.rs)。候補・曝露journal。
+-  [eth_rpc.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/kaspad/src/eth_rpc.rs)、[PLANS.md](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/PLANS.md)。確定表示と既存作業記録。PLANS記載を本RFCでの再実行結果とは扱わない。
+
+### 外部の一次資料
+
+-  [参考資料](https://www.avivz.net/pubs/2021/phantom_ghostdag.pdf) Sompolinsky, Wyborski, Zohar, “PHANTOM GHOSTDAG: A Scalable Generalization of Nakamoto Consensus.” https://www.avivz.net/pubs/2021/phantom_ghostdag.pdf — 仕事生成・ネットワーク遅延を含む安全性モデルの参照。GC2の安全性証明として流用しない。
+-  [参考資料](https://www.usenix.org/legacy/publications/library/proceedings/osdi99/full_papers/castro/castro_html/castro.html) Castro, Liskov, “Practical Byzantine Fault Tolerance,” OSDI 1999. https://www.usenix.org/legacy/publications/library/proceedings/osdi99/full_papers/castro/castro_html/castro.html — 閾値による状態機械複製の一次資料。Gate CをPBFTそのものとは扱わない。
+-  [参考資料](https://arxiv.org/abs/1809.09044) Al-Bassam, Sonnino, Buterin, “Fraud and Data Availability Proofs,” arXiv:1809.09044. https://arxiv.org/abs/1809.09044 — 反証と資料可用性を区別する背景。
+-  [参考資料](https://ethereum.org/developers/docs/consensus-mechanisms/pos/weak-subjectivity/) Ethereum公式 “Weak subjectivity.” https://ethereum.org/developers/docs/consensus-mechanisms/pos/weak-subjectivity/ — 古い署名履歴と最近の信頼起点の問題。Ethereumの仕様をLLMarketの採択済み規則とは扱わない。
+-  [参考資料](https://docs.pytorch.org/docs/stable/notes/randomness.html) PyTorch公式 “Reproducibility.” https://docs.pytorch.org/docs/stable/notes/randomness.html — seed固定と版/platformをまたぐ決定性の区別。
+
+外部資料は一般的な安全性論点の根拠であり、LLMarketの攻撃成立・本案の実装完了・公開安全性を証明するものではない。
+
+## 最小検証GC2の実装・公開判定
+
+対象は[RFC-0011の新規契約](0011-gate-c-and-consensus-credit.md#最小検証gc2の新規契約2026-12-09採択)。旧P2回帰は元契約の履歴互換の証跡として保持する。新旧の契約を同じ台帳で照合し、署名・期限・資産・未決責任を移行で変更しない。発効前に時計と境界、役務交代上限、資料供給と保護枠、証拠と帰責、後続Work・creditの扱いを版付きprofileに確定する。
+
+1. 通常Node／CLIで、実推論・元targetで自然当選したTicket、独立した2席の各1 replay、暫定承認、暫定受賞・一回消費を同一Claimで4台照合する。不一致、離脱・自動交代、候補枯渇、異なる役務の署名流用も検証する。
+2. 6時間窓の開始・期限前・期限境界での受付、時計停止・reorg、第三者の資料取得と直接反証、適時申立ての窓外裁定、帰責できる実回収、未決Bond・報酬・資料の保全を確認する。
+3. 公開窓と成熟条件をそれぞれ満たす前の支払いを拒否し、後続Work、MOE3の実支払い、POSITION配分、手数料・原資・残高を照合する。restart・reorg・両IBDでも同じ結果を再現する。
+4. 常駐workerがROLE交代・確認Work・Court・決済と並行して後続仕事を開始することを確認する。公開後は同一候補の無人運転を24時間・7日間の各時点で検証する。実際の開始件数と間隔を集計し、経過時間から換算した件数を合格条件にしない。手動投入・署名・補充の有無、実支出可能資金の再投入、資料・未決責任の上限を記録する。資源不足・障害時の安全停止と正常復旧も測る。未実行の機会や失敗を母数から除外しない。
+
+5. [RFC-0014の難易度調整](0014-exec-schedule-and-capacity.md#最小検証gc2の自然当選と難易度調整)について、target未満と一致の境界、当選0件・1件・複数件の周期、供給の増減、観測窓の境界、reorgを検証する。同じ選択親で4台のtarget snapshotと当選判定が一致し、既登録試行のtargetが変わらないことを確認する。平均当選間隔を600秒目標と照合する。空振り・停止・搬送遅延を含む実測から、当選と正規Finalそれぞれの件数、平均、分位点、最長間隔を記録する。
+
+今回の設計採択はコードの検証合格、公開profileの具体値、Fence、配備を確定しない。
+
+
+<a id="capacity-optimization-acceptance"></a>
+
+## 搬送・共有容量・保持の最適化を判定する条件
+
+本節は2026-12-10の利用者指示による、既存機能を維持した実装最適化の規範とする。対象は[RFC-0009のCourt搬送](0009-court-and-claim-final.md#court-transport-optimization)、[RFC-0010の資料配送](0010-materials-and-funded-delivery.md#material-delivery-optimization)、[RFC-0014の共有資源処理](0014-exec-schedule-and-capacity.md#shared-capacity-optimization)、[RFC-0018の保存会計](0018-storage-pruning-and-ibd.md#storage-capacity-optimization)である。以下の表・試験IDは追跡用であり、新しいwire tag、署名domain、RPC又は合意authorityではない。
+
+### 機能同値と適用境界
+
+モデル・入力・seed・数値規則・四Root・実CCU、Miner/G14/Gate Cの担当と完全再実行、独立性、自然当選、元の公開反証機会、Bond、Slash・報酬・手数料・確認Work・MOE3・POSITION・I17の条件を維持する。推論開始間隔の比較参考値と難易度調整の平均当選目標は区別する。いずれも600秒以内のFinal・Court完了を保証しない。モジュール分離は専任役務、別市場、追加BFT、別台帳、追加の中央schedulerを作らない。
+
+| 差分の種類 | 今回の扱い | 適用条件 |
+| --- | --- | --- |
+| 既存の正規bytesを保持するCAS、可逆圧縮、stream、取得再開、内部キュー・worker分離 | 意味を保存する最適化 | 同じ入力・契約に対する受理結果、状態root、責任、期限、会計が一致すること。cache・並列完了順・ローカル時刻で合意を変えない |
+| 署名対象、wire、予約の計数対象、受付集合、解放述語を変える差分 | 既存契約へ遡及しない | 対応する新規契約版と互換reader、計数規則、必要なprofile/発効境界を確定してから適用。版を付けるだけでは意味変更を認可しない。受理・責任・期限・会計の意味を変える差分は別途採択を要し、本最適化の認可へ含めない |
+| 上限増加、反証件数・期間の削減、担当再実行の省略、担保・料金の変更 | 本最適化の対象外 | 現行上限で成立しない場合は不足軸と量を報告し、別の判断を経ずに採用しない |
+
+先に全入口の計数と実データ経路を追う。実装上の部品を分離する際も、通常Node/CLIのquote、実受付、template、block fold、復元が同じ契約版の計数・判定を呼ぶことを確認する。旧P2の全pool予約を新Minimalへ復活させず、旧P2側の成立済み予約は元のまま保持する。
+
+### 通常経路と実装責務の対応
+
+| 対象 | 再利用・照合する入口 | 最適化の完成条件 |
+| --- | --- | --- |
+| 期限・marker・役務上界 | `consensus/core/src/palw_tb1/winner_capacity/fast_court.rs` | 元の最大事件数・最大断片・全段階の需要と期限を共通計数へ渡す。test用値を公開値へ流用しない |
+| Job受付・Court予約のClaimへの移管 | `consensus/core/src/palw_state_v2/court6h_job_capacity.rs` | 既存負荷、旧義務、未消費stockを同じ選択親で照合し、元offerから一度だけ移管する |
+| 共通carrierの資源判定 | `consensus/core/src/palw_state_v2/gc2_shared_calendar.rs`、`consensus/core/src/palw_gc2/shared_court_schedule.rs` | 保護予約と条件付き役務を区別し、実候補の全資源を共通native判定で照合する |
+| 資料の合意受付・供給開始 | `consensus/core/src/palw_state_v2/court6h_material.rs`、`consensus/core/src/palw_state_v2/minimal_review/supply.rs` | bulk取得は合意処理の外で実行する。供給開始は両承認、元Manifest/四Root/固定座標、認証opening、実支払receipt、元供給義務、実受理clockの現行照合で決定し、ローカル取得完了やcache命中を起点にしない |
+| fault/failureの保存枠 | `consensus/core/src/palw_state_v2/fast_cycle/protected.rs` | 通常行が終端・反証の保護metadataを消費せず、元の解放と復元を維持する |
+| blob・キャッシュ・GC・同期 | RFC-0010/0018に従う既存の資料reader・保存・pruning経路 | 実装時に通常の呼出し元まで対応表へ特定する。新しい外部サービスがあるという仮定で完成扱いにしない |
+
+上記は今回照合した接続対象であり、モジュール分離や性能改善が実装済みであるという記録ではない。数値を埋めたprivate fixtureの成功と、対象公開profileの資格を分ける。
+
+### 事前に固定する容量証跡
+
+対象commit・source差分・binary digest・network/genesis・契約版・profile・selected parentを固定し、同じ仕事集合と負荷について最適化前後を比較する。容量報告は、次の入力と計算結果を機械可読で出力する。
+
+| 証跡 | 必須内容 |
+| --- | --- |
+| 仕事・並行数 | 最大許可モデル/入力/positions/TRACE、現行の同時受付・交代・事件・断片上限、旧契約・準備中Job・未決tail・元料金上限 |
+| 合意資源 | marker、正規carrier bytes、compute/transient/storage Mass、署名と局所検証量、状態read/write、保持予約を元単位で計数 |
+| 時間と割当 | clock種別、最早・最遅位置、先行依存、保護予約/条件付き区分、具体的割当又は実候補条件、通常枠と旧義務の控除、余裕と不成立理由 |
+| 配送 | node/送信元/受信者別の実wire bytes、取得開始/終了、cold/warm、再送・再開、送信集約、peer fan-out、最大chunk・展開量、待ち行列、取得不能 |
+| 保存 | Node合意資料、供給者bulk、共有blob、各Claim参照、未決pin、temp、compaction、復旧領域、hot/cold別の論理量と実物理量 |
+| 時刻 | 実UTCと単調時計・process/boot識別子、合意上の受付時計を分離。ファイルmtime・予定開始を実所要時間の代わりにしない |
+
+`transport_available`等のbytes値には、その値が適用されるcalendar位置・区間・windowと更新条件を併記する。bytesを根拠なくbytes/sへ換算せず、DAA/blue/選択辺/壁時計を同一視しない。`claim_service_interval_ms = service_interval_ms * max_active_claims` を使う版では、現在の実Claim数を代入して保証間隔を短く見積もらない。公開T12のmergeset上界と隔離共有calendarのwidthの対応は対象profileで確認し、旧公開幅不整合の回帰を本最適化で合格に読み替えない。
+
+`21,600 / 600 = 36` は平均流入を仮定した参考であり最大在庫ではない。旧P2の約180 MB/pool、640 MiB stock、試験用service間隔を、新Minimalの必要保持量・採択上限・実効帯域へ自動代入しない。新しい計数でも上限に収まる証跡がなければ、容量問題の解消は未確認とする。
+
+<a id="600秒の開始周期と累積義務の公開前判定"></a>
+
+### 連続するJobの推論開始と累積義務の公開前判定
+
+同一の無人運転で新規Claimを連続2件以上追跡し、同一Miner・同一bootの実推論開始イベントを単調時計で記録する。開始間隔の600秒は比較参考値に限る。測定に必要なイベントの欠落は未測定とし、手動介入した会期は無人運転の合格に数えない。元契約の期限、負荷試験の流入条件、平均当選目標は維持する。
+
+受入対象のモデル・最大入力形状、同時Claim数、同じ期限に到来するCourt件数を明示する。各組合せで次のJobを開始できた時刻と、前世代から繰り越した義務の消化量を併記する。成立した1組の測定を他のモデル、同時数、長期の容量認定に転用しない。
+
+- 通常Miner、選出Panel、供給者、Nodeについて、前Jobのどの確定状態が次の開始に必要かを元契約で指定する。独立して実行できる配送や計測を先行・並列化する際も、元資料、署名権限、供給完了確認、期限、実際に使用するworker数を保つ。
+- 周期ごとに流入量・完了量・期末未処理量・最古の元期限を集計する。CPU/GPUの役務時間、ピークRAM、送受信者ごとの帯域、同じcalendar位置の全Mass軸、ホストごとの資料・一時領域を各単位で判定する。周期平均に余裕があっても、単一の割当先が元期限を満たせない場合はその条件を不合格とする。
+- 各Bond・ROLE lot・未成熟報酬は発生元、資産、支払元、元期限、解除述語、実際の解除または没収を対応付ける。同一所有者の期首残高と新規拘束・回収・解除・期末残高を照合する。確認仕事量、未決Courtや未履行供給の終了時刻が不明なら、拘束継続時の流入と新規受付の停止境界を記録する。有限期間の試算で無限期間の安定を認定しない。
+- 公開前は通常経路の短時間実測・既存証跡・容量境界の再現を用い、モデル別に成立、超過、未計測の軸を報告する。既存のOPT01以降の証跡は対応する条件で再利用する。24時間・7日間の実行と独立運営の実証は公開後の判定に従う。
+
+### 必須試験
+
+以下は追加する試験要件であり、この文書更新で実行済みにはしない。各試験は通常の入口と保存・復元まで追跡し、旧契約と新契約を個別に判定する。
+
+| ID | 試験 | 合格条件 |
+| --- | --- | --- |
+| OPT01 | 同じ契約・入力の最適化前後比較 | 正規bytes・四Root・CCU・当選・承認・Court判断・資産差分・root・一回性が一致 |
+| OPT02 | 元profile最大の同時Claimで最遅反証、TB1/ROLE更新、GC2、通常処理が競合 | 元の保護枠と全資源の上限を維持し、予約モードでは依存を満たす具体配置、条件付きモードでは実候補の受理/待機/元期限終端が正しい |
+| OPT03 | 各資源軸の境界と1単位超過 | 超過軸を特定して新規の過大拘束を拒否。余った別軸やモジュール別枠で相殺しない |
+| OPT04 | 異なるpeer到着順・並列完了順・cache状態、同じ選択親 | 4 Nodeが同じ予約commitment・受理結果・状態rootを導出 |
+| OPT05 | 全量TRACEを通常Nodeへ送らず、本人G14/Gate Cと第三者反証を実施 | 両席が元の完全再実行を行い、Nodeは元の自己完結局所証拠から同じ裁定・回収を行う |
+| OPT06 | 最大仕事のcold取得、低速peer・供給者停止・破損・不完全chunk | 有界な取得先切替/再開と元公開要求が機能。取得不能を承認や供給済み、timeoutだけをSlashにしない |
+| OPT07 | 同じblobを複数Claim・異なる期限で参照 | 物理重複は減っても責任・再実行・送受信・元費用は個別に残り、一方の終端で他方の資料を消さない |
+| OPT08 | 圧縮不能・最大展開・過大展開・最大断片 | 正規byte同値を維持し、展開/組立/ハッシュのCPU・RAM・I/O・temp上界を超えない。圧縮率を安全予約の根拠にしない |
+| OPT09 | 6時間境界直前の適格申立てと未履行供給 | 起点と6時間を保持し、窓後も必要な資料・Bond・報酬を元契約の終端まで保全 |
+| OPT10 | 再送、同一証拠を別経路で搬送、二重Finish・二重解放 | 元IDで冪等処理又は正規拒否。追加の権利・料金・Slash報酬を作らない |
+| OPT11 | GCと新規参照/裁定が競合し、restart/reorg/両IBDを実施 | pin・参照・予約・受理・元署名journalが復元。欠損を空行や検証済みと扱わない |
+| OPT12 | 未決tailで容量が埋まる | 新規受付を抑え、元の保護枠・反証権・終端経路と解放可能データのGCを維持。参加・原資・適格条件を満たす処理を進め、条件付き役務は元規則の待機/未成功を許容。期限短縮や成功化で空きを作らない |
+| OPT13 | 旧P2と新Minimal、旧新計数版が同居 | 元署名・旧予約・元期限・会計・復元結果を保全。境界前後と未知版を正しく判定 |
+| OPT14 | 同じモデル以外の最大データ、複数受信者・複数保存ホスト | 共有・圧縮・温cacheがない場合も採択済み上限へ計上。ホスト別コピーと受信者別転送を隠さない |
+
+### 段階別の判定と残る不足
+
+開発段階では、モジュール接続、機能同値、静的な最悪需要検算、元期限の境界・競合・復元試験、複数の連続Jobを通す短時間統合、実測eventと自動判定機構を完成させる。時間境界を合成した試験は期限判定の機能試験として記録し、通常網で実6時間の反証機会を提供した証拠へ流用しない。
+
+独立管理者・公開第三者・分散条件での実供給、実6時間の公開反証、24時間/7日間の無人運転と長期経済循環の実証は、Testnet側の判定として別に記録する。移行は当該試験の省略又は合格認定ではなく、試験を実施する段階の変更である。独立役務者が揃わない開発環境ではその要件を未実証のまま残し、別鍵を独立者として扱わない。
+
+最大仕事の自己完結反証が、最適化後も元のブロック枠・期間・検証・保存・供給上限を超える場合は、不足資源、必要量、供給量、対象profileを報告する。モジュール分離やオフチェーン移設だけで数学的に存在しない余力は作れない。既受理義務を保全し、現行の新規受付制限を維持する。具体的な容量profileの選定、実装・試験の合格、公開有効化はそれぞれ別の記録とする。
+
+3課題を解決と判断する根拠と条件は、利用者指示に従い[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md#capacity-resolution-decision)と同節から参照する各ADRに記す。本節はその判断に用いる実装・計測・試験の契約を定める。
+
+<a id="public-t12-calendar-v2-adoption"></a>
+
+## 公開T12 calendar V2の導入・復元条件（2026-12-10採択、未発効）
+
+[RFC-0014のV2](0014-exec-schedule-and-capacity.md#public-t12-calendar-v2)を希望する公開T12の将来契約は、前任・資源・初代後継を確定した明示descriptorでのみ導入する。全presetの既定は無効。外部framingは `MSKT12G2`、合計4,096 bytes以下。V2の正規bodyはversion 2、元manifest、version 2のservice rules、V2拡張（calendar、変更前Params ID、発効親のblock/DAA/blue/inner PALW state root、funding-calendar ID）の順である。activation IDは `MISAKA/testnet-12/TB1-GC2/public-activation/v2` と正規bodyのSHA3-512。V1のmagic、外部・台帳のBorsh bytes、各ID、consentは旧版のまま扱う。資料不足・未知値・末尾余分・非正規値は拒否する。
+
+通常のprepareではrules JSONの `version: 2` と `adoption_v2`（`calendar`、`prior_params_id`、`adoption_parent`、`funding_calendar_id`）を元manifest、履歴overrideとともに明示する。bootstrap監査は4 DBの合意commitment、元資産・義務と前任の選出・未署名後継の同一性を要求する。実発効の最初の子は、指定された親block・DAA・blue・inner state rootへ直接接続し、同じ未署名後継をnativeに再検査する。bootstrapに記録する合意commitmentと、発効親のinner state rootを別々に固定する。
+
+発効の前後で、通常受付・quote・実投入・KEY06/PLAN6・支払い・RPCが同一calendarと原契約を参照すること、再起動・reorg・両IBDで原期限・全予約・未決資料・残債と決済frontierを再現することを照合する。既知5回帰では、通常T12の前任identity、同時I17、override往復、原子的な置換拒否、fence列挙、native規則変更拒否をV2で検査し、V1/幅10の通常T12への導入拒否を別途検査する。公開値・Fence・配備、独立運営と長期実測は別の判断である。[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md#public-t12-calendar-v2)
+
+<a id="public-t12-minimal-transition"></a>
+
+## 公開P2 V2からMinimalへの限定移行（2026-12-10採択、公開未発効）
+
+通常の公開T12の既定は無効とする。初版では、既に発効した公開P2 V2の同じ選択枝上で、前任のnative cycle・I17 scheduleが両方導入済みで、descriptorの継承条件と完全一致するときだけ、正規の発効親から新規契約を開く。前任へのcycle・I17の同時追加、既存値の置換、隔離descriptor経由の導入は拒否する。[限定移行仕様](proposals/RFC-Public-T12-Minimal-GC2-Activation.ja.md)・[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md#public-t12-minimal-transition)
+
+| ケース | 入力・操作 | 自動判定に使う期待結果 |
+| --- | --- | --- |
+| PM01 正例 | 公開T12の合成P2 V2前任、完全一致するcycle・I17、対応するdescriptorと発効親 | 設定を往復して正規bytesとdescriptor IDが一致。境界前は旧契約のみ。指定親からの有効な子で一度だけ新規受付可能。前任のcycle・I17の正規値を前後で照合する。 |
+| PM02 前任 | P2なし、公開V1、隔離P2、別network、別genesis、未知版、前任activation/base profile/Params/schedule/identityの各IDを1件ずつ変える | 各入力を個別に拒否。設定・台帳に変更なし。初版のdescriptorを指定しない全presetで新規受付は無効。 |
+| PM03 cycle・I17 | cycle欠落、I17欠落、両方欠落、片方のみ不一致、両方不一致。IDと実体を別々に変える | 各入力を個別に拒否。元clock・周期起点・I17のキュー、credit、消費済み記録を維持。 |
+| PM04 境界 | 親block、DAA、blue、native PALW state rootの各不一致、同じ高さの別枝、遅着、適用済みdescriptorの置換・重複、壊れた符号化 | 各不正入力で新しい受付・二重の初期化・旧資産の変更が発生しない。正規の同一枝の再生では一意の導入結果を再現する。 |
+| PM05 旧残高と元契約 | 旧契約の未使用出力・資金拘束・予約・未決Courtと未払報酬を持つ親に通常の新規契約を追加する | 移行処理単独の前後で旧outpoint、所有script、額、予約先、元Job/Claim ID、原期限、残債と決済frontierが一致。共存する通常取引の増減はtxidと入出力で別に説明する。旧契約は元規則で一度だけ決済し、新Jobの支払いを新Jobに紐付いた実入力から確認する。 |
+| PM06 chain | 同じ入力で親→発効子→後続子を選択し、restart・発効子を外すreorg・同じ枝のredo・Pruned/Archival IBDを行う | 各方式で同じ選択点のblockとnative state rootが参照ノードと一致。親に戻すと新規受付は閉じ、両版の契約・資金・予約・原期限とfrontierを当該選択点の値に復元。redoで再発行・二重決済がない。 |
+
+公開wireのmagicは `MSKT12M1` とし、ID計算の入力は公開専用domainとBorsh bodyとする。PM01では独立に導出した固定bytesとIDを照合する。PM04では、公開P2 V2・cycle・I17が発効済みの指定親に対して `anchor.daa < activation_daa <= child.daa` とchecked減算の `child.daa - anchor.daa <= 180` を検査する。descriptorでは親から発効DAAまでの差も当該網のmergeset上限以内に拘束する。foldのケースを境界直前・ちょうど・許容範囲内の跨ぎ・上限超過・逆順に分けて記録する。
+
+判定器はケース・変異名ごとに入力descriptor、前任ID、合成/実網の区分、実行候補、期待/実際の受付、比較対象の前後記録、終了結果を保存する。PM05・PM06は同じ選択点の個別台帳項目とstate rootを照合する。未実行、裏付けの欠落、拒否理由を確かめられない入力を合格に含めない。
+
+
+<a id="mev-and-palw-recovery-acceptance"></a>
+
+## G14・G15 MOE3のMEV抑止とPALWの障害回復
+
+この節のG14とG15は受入試験IDであり、G14 Panelは検証役務を指す。隔離候補の通常経路と採択済みprofileを使い、実行commit、profile、障害条件又は市場入力の上限、各ノードの観測と証跡digestを記録する。結果が不足する条件は未実証とし、公開合格へ進めない。新しいBurn率・回復規則の採択と公開有効化は別途判断する。
+
+| ID | 試験 | 合格条件 |
+| --- | --- | --- |
+| G14 | MOE3売買BurnによるMEV抑止 | [RFC-0016の損益検算](0016-position-market-and-rewards.md#moe3-mev-burn-acceptance)に従い、採択候補と同じ整数会計で利益上限と必要率を算出する。対象範囲の各利益機会について、登録者分等の還流とその他費用を反映したBurn前純利益を実効Burn負担が厳密に上回り、Burn後に正のMEVが残らないこと。Burn前から非正のケースはBurn後も非正であること。通常売買の対照、損益分岐の等号と前後、同一台帳での曲線・残高・reserve・Burn累計も照合する。 |
+| G15 | PALWの障害隔離・安全な継続と再開 | [RFC-0015の回復規則](0015-dag-blocks-and-settlement.md#palw-safe-recovery-acceptance)に従い、下表の条件を隔離4ノードで確認する。健全な経路の仕事と通常送金は安全条件を満たす範囲で継続し、保全停止が必要な経路は原因除去後に承認済み手続きで再開する。停止中と再開後の選択枝、safe/settled frontier、PALW・UTXO commitment、元期限・未決Bondを照合する。 |
+
+### G15の障害別判定
+
+| 障害 | 観測する処理 |
+| --- | --- |
+| TB1乱数失敗 | 元roundを正規に未成功終端し、元の凍結・消費・署名journalを保持する。RFC-0006で許された条件で後続round又は正規回復を一度だけ適用する。 |
+| 自然当選者不在 | 元Jobを規定どおり終端し、通常の次Jobへ進む。架空のTicket・報酬・合意creditを発生させない。 |
+| 特定モデルの停止 | 他の適格モデルの新規仕事と、停止モデルの既受理責任・資料提供をそれぞれ進める。 |
+| 全モデル停止又は適格Miner不在 | 残存する正規認証で安全に進められる範囲を測る。新規仕事を要する確定は安全条件が成立するまで保全し、適格経路復帰後の最初の通常仕事、送金確定及び4台の収束までを確認する。 |
+| G14 Panel不在、又は対象契約で必要なGate C担当不在 | 元契約が認める再割当があれば元期限と抽選条件の範囲で行う。認めない契約では元attemptの保留・未成功終端と後続Jobを確認する。担当不在のまま承認・creditを付けない。 |
+| Court滞留 | 元の資料、期限、未決責任、Bondを維持し、影響を受ける成熟・決済だけを規則どおり制限する。処理復帰後に裁定・回収・解放の一回性を確認する。 |
+| POSITION市場停止又は実準備金ゼロ | 市場legを隔離し、支払可能額を超える売却を拒否する。reserveの不足が通常送金や独立した役務の成立を阻害しないことを確認する。 |
+
+各ケースで、健全な対照の通常送金、Jobと認証の進捗、停止理由・開始点・再開点、再開に必要な時間とDAAを記録する。全モデル停止を含む確定保留のケースでは、通常の検証試験で競合支払いの片方だけが確定し、再起動・reorg後も二重消費が発生しないことを確認する。
+
+事後Courtの試験では、Finalと責任確定を分離し、支出可能時期に[RFC-0015の経済成熟規則](0015-dag-blocks-and-settlement.md#11-事後court付き有償g14の受賞と経済成熟2026-12-05-採択公開未有効化)を適用する。[RFC-0012の経済評価](0012-bonds-budgets-and-slashing.md#gc2-経済評価)と照合し、実回収可能Bond B、成立確率の下限 p、別IDへの最大還流率 r（保守ケース49%）、不正報酬 R、市場等の追加利益 M を記録して `p × (1-r) × B > R+M` を評価する。複数Jobの未決lotが同じ元本を重複消費せず合計をカバーすることを確認する。この経済評価に必要な上限・下限が未確定なら抑止は未実証とし、DAG選択と二重支払い防止はG15及び既存の合意試験で独立に判定する。
+
+
+<a id="palw-exec-tx-market-acceptance"></a>
+
+## EXEC_TX拡張・市場連鎖巻戻し・Heartbeat復旧の受入試験（2026-12-12 採択・未発効）
+
+[RFC-0014](0014-exec-schedule-and-capacity.md#palw-exec-tx-expansion)、[RFC-0015](0015-dag-blocks-and-settlement.md#palw-exec-tx-settlement)、[RFC-0016](0016-position-market-and-rewards.md#provisional-market-replay)、[RFC-0018](0018-storage-pruning-and-ibd.md#bounded-provisional-market-storage)の採択済み新profileの発効に必要な追加試験。既存T12公開条件、旧署名・元期限、既存の連続Jobの推論開始間隔の計測を削除・置換しない。対象testnetと発効点は別途確定し、稼働中のprofileへ無断適用しない。
+
+2026年12月13日改訂。Testnet12公開前はTX-01の100枠と事前固定した発行時点の単一設定でTX-01〜09を判定する。100・200・300・600枠と発行時点2通りの比較は今回省略し、公開の必須条件から除外する。他設定に合格実績を転用しない。消費・失効の一回性、成熟時の重複発行防止、復帰時間、負荷・安全性の実測は維持する。公開網の設定や発効条件に変更はない。
+
+| ID | 隔離通常経路の検証 | 合格条件 |
+| --- | --- | --- |
+| TX-01 | 実モデル・正規Finalから100 EXEC_TX permitを予約・消費 | PALW受賞・報酬・認証仕事は一回、TX上限内、SLICE/Ticket/新規推論権増加なし。新block種別なし |
+| TX-02 | 過去EXEC A/B交互使用、同一Workの別carrier/署名subset、重複index、期限前後、別枝、restart | 無限延伸、再発行、権利復活、付替えなし。競合枝の枠を合算せず二重署名証跡を保全 |
+| TX-03 | 固定した発行時点の前後と経済成熟の境界、Court不成功、slot競合、model stop | 無効な新規permit拒否、未使用枠失効、既存反証・責任保全、成熟時二重発行なし |
+| TX-04 | TX-01と同一設定、実Final間隔、空振り、複数モデル、TB1/GC2/Court同時負荷 | global上限・全Mass等・既存予約/期限保全、健全な同一Minerの後続Jobへの移行を確認し、実推論開始間隔を別途記録。認証weight/depth/frontierはTX数で増加しない |
+| TX-05 | 正常時、Final不足、SCHEDULE停止、全モデル停止、partition/再合流と復旧 | 正常時はPALW/EXEC主体。Heartbeat/BASEは最小限の復旧・時計用途で、無推論高BPS/weight/報酬/成熟を作らない。正規回復後は通常運転へ戻る |
+| TX-06 | Aの競合入金→B/CへのPOSITION移転・売買→Dの別モデル購入、多段swap/allowance/EVM、burn・creator fee・報酬配分 | 同一枝二重消費なし。旧枝派生残高/価格/reserve/fee/burn除去。署名・許容価格を保全。4観測Nodeの全rootと保存則一致 |
+| TX-07 | 暫定入金/売却益/報酬からの送金・bridge・API/モデル利用、出金競合・再送・crash | 暫定資産の外部流出0、保護済み同一要求の外部履行1回、未成熟採掘報酬支出なし。深いreorg/SafetyFaultで確定保留・既払いjournal維持 |
+| TX-08 | 長期未確定、最大suffix・候補枝・連鎖取引、RAM/disk/IO上限、restart/reorg/archival/pruned IBD | 有界保存・再生・RAM、超過前の受付制御、既存Court/TB1とPALW保護、全差分再生・root・会計・外部一回性一致 |
+
+固定版・profile・実バイナリを結合し、適格Final数、実BPSと役務別割合、取引包含/決済/出金時間、rollback範囲と所要時間、未決bytes・RAM/disk/IOピーク、Heartbeat最大間隔と回復時間、Court期限、実推論開始間隔を記録する。ダミーblock、加速時計、強制Ticketを実測達成に数えない。N、寿命、global資源、market上限、復旧間隔、外部出金停止条件、移行・復旧、旧履歴readerの採択値と実証が揃うまで新profile発効を保留する。絶対liveness/finalityを宣言しない。
+
+<a id="tx-09"></a>
+
+### TX-09　Testnet12 公開前の生成・約定・出金時間と障害時の保全（2026-12-12 追加）
+
+**12月17日 20:55 JST　初回公開の確認範囲を改訂**　[短時間確認と公開後の実測](../maintenance/testnet12-release-checks-1216.md#t12-quick-1217)。今回の公開判定から長時間実測待ちを外す。従来の記録・試験合否と合意規則を維持する。公開操作は未実施。 今回に限り、以下のTX-09の長時間実測は公開後に追跡する。
+
+Testnet12 の公開前必須試験とする。TX-01〜08 と同じ通常経路の証跡を再利用する。同一の無人運転での新規Claim連続2件以上、実推論開始時刻と間隔の計測、新規モデルのBFT採用から停止までの条件も維持する。本項は受入試験の追加であり、公開発効、合意上の期限や経済規則を変更しない。
+
+| 指標 | 計測区間と合格条件 |
+| --- | --- |
+| 正常時のブロック生成 | 実際の PALW Final の有限な EXEC_TX 生成権を使用する。選択履歴と消費記録に合致する PALW・EXEC_TX の生成間隔の最大値が **10秒以内**。事前固定した窓の先頭・末尾の停止も計上する。Heartbeat・BASE は停止防止・復旧専用。SLICE、未承認候補、競合枝、時計前進で間隔を埋めない |
+| POSITION 暫定購入・暫定売却 | 各注文の最初の通常送信から同じ取引の選択枝受付と本人の保有量・実準備金の約定差分が4ノードで一致するまで、購入・売却それぞれの最大値が **10秒以内**。未約定、単なる受信、後の再送からの計時を成功にしない。暫定成立は取消可能 |
+| 安全なLMC出金 | 決済済みで利用可能な専用原資からの最初の出金要求から、原資と要求の双方が同じ保護履歴に入り、確認Work/depth・Court・全holdと一回性を満たし、受取先の正しい額の新規出力1件を4台で確認する。12月13日の改訂で出金の所要時間に合否上限を設けない。保護待ちを含む時間は参考値として記録する。隔離受領証だけでは未達。危険時は支払いを保留し、時間目標のために保護を省略しない |
+| 同時負荷 | 複数の採択済みモデルが実際に同時稼働し Court と GC2 が共有枠を競合する正常負荷区間も計時する。元のTB1・Court・GC2等の予約、Mass・検証量、元期限の遵守を照合する |
+| 障害と復旧 | reorg、同一原資の競合支出・再送、生成権枯渇と再供給を別々に発生させる。旧枝由来の支払い0、同一原資の有効支出は最大1件、資産流出・二重出金・既存契約の期限違反は全区間で0件。既払いと矛盾する深い再編では保全停止する。枯渇時の架空の権利再発行を禁止し、正規供給後の復帰時間を記録する |
+
+正常区間・障害注入点・負荷・全注文と原資・観測期限を事前に固定する。予期せぬ枯渇や遅延を後から除外しない。正常時の未完了は合格にせず、未成熟報酬・暫定原資など意図的な拒否試験では外部流出0を要求する。実時計の未加工証跡、選択枝と枝別差分を保存し、欠測・不一致・介入・加速・強制当選を合格に含めない。[実行と測定](../devnet/testnet12-exec-tx.md#tx-09)を参照。
+
+## 同時当選とDAG合流の受入試験（2026-12-13）
+
+通常Minerの同時当選に対し、登録・予約・EXECのcloseとslot・四Root・Ticket・署名者が同じ元の仕事を指すか確認する。Jobの指定値が同じでも、異なる登録やowner・nonceを含む元のJobをひとまとめにしない。実行前には署名済みprofileの周期当たり総Job上限、既存の引当、審査中の仕事と最も小さい適用上限を確認する。単一leaseの観測から全体の空きや将来の当選を保証しない。独立した到着順、同一役務の複数候補、選択台帳の時計が1ずつ進まない場合も、審査機会・原期限と上限を確認する。
+
+Minimal契約では選出の元集合、各役務の抽選、割当、実際の承認者、承認の受理点、Finalの元識別子を照合する。同じ仕事の再掲、別Claimへの承認記録の流用、同じEXEC枠の重複は新規実績に含めない。異なるモデルの確認には元の採択・class・モデルの実体を突合する。単なる当選待ちと計算済みの自然落選を区別し、未開始、未完了、台帳で未観測のいずれも落選として補完しない。
+
+同一EXECを評価する際には、署名済み上限と凍結済みoffer列に対して全slotを列挙する。Original未掲載、受理後の審査待ち、Final済み、Court終端、認証、実発行、生成権を別々に記録する。Minimal契約での認証仕事は、同一Claim・profileの公開窓が閉じ、正規履歴上でClosedVerifiedが成立した後に対応する認証が確認できる場合だけ集計する。後続の確認深度は異なる支持先に従う。側枝参照数、未解決義務の残数、実効合流数のそれぞれに分母と観測時点を付す。
+
+側枝の搬送元は、実効受理順を保った取引列と元のblock本文を対応付ける。Originalは四Root・Ticket・GC2の仕事識別子・実行枠と両方の役務同意、Finalは要求・同じClaimの予約参照・開示を含む全構成取引を照合する。受理IDの並べ替えや一部取引だけの一致で合流と判定しない。別枝から同じ署名を再掲載した件数、直接合流した件数、認証仕事の支持先、受賞と予算の発行を分ける。
+
+[試験手順と証跡](../devnet/testnet12-dag-parallel.md)に従い、2件は共通Anchor、4件は複数モデル、8件は並行負荷、16・32件は容量境界を検査する。自然当選し通常経路で送出した試行を集計し、各規模で受付・Final・実効合流・認証仕事利用・受賞と拘束額・EXEC_TX予算と消費・Court件数とbytes・実推論開始間隔を報告する。合流元のblockと実際の受理先を結び、別枝の取引を取り込んだだけでFinal合流に数えない。
+
+同一入力の順序反転、重複、競合支払、競合Anchor、欠落履歴、容量不足、reorg・restart・IBDを含める。4台以上の同じ選択先端で順序root、状態、認証集合、権利の一回性を照合する。16・32件の境界では安全な容量拒否と全件処理成功を別に記す。既存義務や原期限を侵害すれば不合格。未観測、手動介入、強制当選、合成fixture、隔離時計を明示し、実測欠落を合格にしない。公開発効条件は維持する。
+
+合流の測定では全親からSecurityParentの過去を引いたgroupを依存順と同順位hash順で検査し、受理0件のgroupを含める。平坦な受理TxID列だけで搬送元を断定しない。同じTxIDが複数groupにある場合はgroup別の受理証跡を要求し、特定できない場合は未実証。元署名で新しい選択親へ再搬送したFinalは、その再掲載を記録し、側枝から直接取り込んだFinalと区別する。
+
+[RFC-0015の発行前成熟](0015-dag-blocks-and-settlement.md#最小検証gc2の発行前成熟と専用source)の適用時は、暫定Finalでの予約拘束、Court認証、後続の異なるAnchor数と仕事量、専用source、名目額・未発行額・実発行額を分ける。旧契約の貨幣拘束額へ実発行額を加算しない。認証や義務の観測窓が終了していない場合、合格実績へ含めない。
+
+同じFinalの親切替では、旧ブロックと再掲載先の全署名済み取引、選択された子の受理順を各ノードから読む。ローカルに元取引が一部または全部残る場合も同じ一組だけを掲載する。署名だけが変わった同一TxID、別支出、支払元消尽、元期限切れでは再掲載を認めない。観測区間の末尾で子の受理が未確定の場合は保留する。旧ブロックが以前の選択枝だったことは、当時の選択記録で別途確認する。
+
+同一EXECで同時に推論するJobの開始差と、後継EXECへの移行時間を区別する。前者は同一ホスト・同一bootの単調時計で、成功した推論の開始以上・終了未満の区間が重なる異なる予約数と重複時間を記録する。再試行を新規の予約に数えない。後者は同一Minerで各EXECの最初の推論開始を使い、元の選択履歴で後継関係と完全性を検査する。1つのEXECだけでは後継への実推論開始間隔は未測定。別枝への切替や欠測から次の周期を推定しない。
+
+混雑試験では3取引一組のFinalの合計がMass上限に達する前後、支払上限不足、既存の一部予約からの再開、通常送金との競合を確認する。先行CourtとFinalの搬送候補が同じ位置を消費する場合、両方を同時に収録できると仮定しない。過去のヘッダー時刻・Massを用いた容量計算と実際に受理した当選数を分ける。
+
+同じ周期に複数leaseを投入し、他の所有者、未割当Job、支払完了済みのJobが通常Minerの処理順を占有しないことを調べる。全lease合計の件数と各leaseの内訳を同じ選択先端で確認する。2・4・8・16・32件の各規模について、契約上限を超える場合、既存利用分を引くと不足する場合、件数上は収まる場合を区別し、後者でもMass、検証量、原期限を照合する。
+
+受賞報告の保存時点までのMinerのイベント列を元ファイルの長さ・連番・SHA-256で照合する。停止時に追記分を含めても、同じMinerと起動時計、別々のEXEC、各予約の最初の推論開始と実測間隔が一致することを確認する。計測の成功から受賞・報酬拘束・独立性を推定しない。

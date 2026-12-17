@@ -2461,8 +2461,9 @@ mod tests {
         let carry = &production[production.find_code("    async fn carry_priority_v1(").expect("the priority lane")..];
         let carry = &carry[..carry.find("\n    }\n").expect("its end")];
         let admitted = carry.find_code("court_outbox.try_take_priority()").expect("admitted EDF before draining");
-        let consume = carry.find_code("for (session_id, round, mine_is_responder, object) in batch").expect("consume admitted batch");
-        assert!(admitted < consume);
+        let flight = carry.find_code("court_outbox::ProviderDaFlightV1::new(batch)").expect("wrap admitted batch");
+        let consume = carry.find_code("flight.next(court_outbox)").expect("consume in EDF order");
+        assert!(admitted < flight && flight < consume);
         let owner = include_str!("court_outbox.rs");
         let take = &owner[owner.find_code("fn try_take_priority(").expect("typed priority operation")..];
         let take = &take[..take.find("\n    }").expect("its end")];

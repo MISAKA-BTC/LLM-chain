@@ -1,0 +1,73 @@
+{
+  "schema": "batch-before-signature-reserve-source-review-v1",
+  "status": "PASS",
+  "cases": 24,
+  "caseNames": [
+    "remaining22_ideal5662",
+    "remaining22_last5670",
+    "remaining22_first_rejected5671",
+    "registration11_normal5695",
+    "registration11_last5703",
+    "registration11_first_rejected5704",
+    "last_step_last5733",
+    "last_step_rejected5734",
+    "last_daa2956_is_not_guarantee",
+    "release_daa2957_rejected",
+    "boolean_blue_rejected",
+    "boolean_daa_rejected",
+    "negative_blue_rejected",
+    "negative_daa_rejected",
+    "unknown_stage_rejected",
+    "zero_ordinal_rejected",
+    "boolean_ordinal_rejected",
+    "past_stage_ordinal_rejected",
+    "last_retirement_keeps11_registrations",
+    "changed_blue_deadline_rejected",
+    "non_integral_release_rejected",
+    "actual_execute_before_quote_late_blue",
+    "actual_execute_before_quote_late_daa",
+    "actual_execute_reaches_only_intercepted_quote_at_boundary"
+  ],
+  "graph": {
+    "lateBlue": {
+      "writes": [
+        "binding.json",
+        "step-03-before-signature-hold.json"
+      ],
+      "interceptedQuoteCalls": 0,
+      "actualNativeCalls": 0,
+      "actualSignatures": 0,
+      "actualSubmissions": 0
+    },
+    "lateDaa": {
+      "writes": [
+        "binding.json",
+        "step-03-before-signature-hold.json"
+      ],
+      "interceptedQuoteCalls": 0,
+      "actualNativeCalls": 0,
+      "actualSignatures": 0,
+      "actualSubmissions": 0
+    },
+    "lastNecessaryBoundary": {
+      "writes": [
+        "binding.json",
+        "step-03-remaining-reserve.json",
+        "step-03-intent.json",
+        "step-03-stopped.json"
+      ],
+      "interceptedQuoteCalls": 1,
+      "actualNativeCalls": 0,
+      "actualSignatures": 0,
+      "actualSubmissions": 0
+    }
+  },
+  "source": {
+    "path": "/workspace/scratch/794f9d3a1ce3/batch_reserve_v10/normal_replacement_batch_locks_v10.py",
+    "sha256": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2"
+  },
+  "exactReverseToV9": true,
+  "transportAndAuthorityAreFixtures": true,
+  "nativeAcceptanceClaimed": false,
+  "nativeActions": 0
+}

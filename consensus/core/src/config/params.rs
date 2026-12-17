@@ -10,13 +10,20 @@ use crate::{
         DEFAULT_BRIDGE_FINALITY_MAX_STALENESS_DAA_SCORE, DnsParams, DnsReorgMode, FeeSplitParams, MAX_ATTESTATIONS_PER_SHARD,
         RewardParams, STAKE_SCORE_SCALE, StakeScore,
     },
-    network::{NetworkId, NetworkType},
+    network::{NetworkId, NetworkIdError, NetworkType},
     token::TokenParams,
     vlt::VltParams,
 };
 /// Domain separator for [`Params::consensus_params_id`]. Versioned so a future encoding change is
 /// a deliberate, visible break rather than a silent one.
 const CONSENSUS_FINGERPRINT_DOMAIN_V1: &[u8] = b"misaka/consensus-fingerprint/v1";
+
+mod common_role_release_v2;
+mod mad2_first;
+pub mod pq_fence;
+mod public_court;
+pub use common_role_release_v2::CommonRoleReleaseV2;
+mod fast_final600;
 
 use kaspa_addresses::Prefix;
 use kaspa_hashes::{ConsensusParamsId, Hash};
@@ -270,6 +277,10 @@ impl BlockrateParams {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommonDutySettings {
+    /// A separately adopted, network-bound successor. An older reader must reject
+    /// this field rather than ignore it, hence its placement inside this strict object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common_role_release_v2: Option<CommonRoleReleaseV2>,
     pub recovery_daa: u64,
     pub winner_registration_daa: u64,
     pub difficulty_snapshot: crate::Hash64,
@@ -295,6 +306,7 @@ impl CommonDutySettings {
     fn from_params(params: &Params) -> Option<Self> {
         let (difficulty_snapshot, [target_high, target_low @ ..]) = params.palw_winner_difficulty?;
         Some(Self {
+            common_role_release_v2: params.palw_common_role_release_v2,
             recovery_daa: params.palw_tb1_common_roles_cut()?,
             winner_registration_daa: params.palw_ticket_qualified_panel_v1?.daa_score(),
             difficulty_snapshot, target_high, target_low,
@@ -319,9 +331,31 @@ pub struct OverrideParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_common_duty: Option<CommonDutySettings>,
 
-    /// Optional complete private-network SCHEDULE profile. Its fields enter network identity.
+    /// Explicit public T12 MAD2 first enrollment. Unset on all shipped presets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_mad2_first: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
+
+    /// Pre-P2 Court supply. Canonical, disabled on every shipped preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_public_court: Option<crate::palw_gc2::public_court_activation_v1::PublicCourtActivationV1>,
+    /// Explicit public T12 GC2/TB1 activation. Unset preserves all shipped identity bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_public_gc2: Option<crate::palw_gc2::public_activation::PublicActivationV1>,
+    /// Canonical public Minimal successor. Never supplies a missing cycle or I17.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_public_minimal_gc2: Option<crate::palw_gc2::public_minimal_activation_v1::PublicMinimalActivationV1>,
+    /// Explicit prospective capacity; requires the already installed isolated P2 base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_gc2_capacity: Option<crate::palw_gc2::capacity_v1::IsolatedCapacityV1>,
+    /// Exact historical overlay for public bootstrap verification. At most one level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_public_gc2_predecessor: Option<Box<OverrideParams>>,
+
+    /// Optional complete SCHEDULE profile. Its fields enter network identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_exec_schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_tx_profile: Option<crate::palw_tx_profile::TxProfile>,
 
     /// Timestamp deviation tolerance (in seconds)
     pub timestamp_deviation_tolerance: Option<u64>,
@@ -393,6 +427,13 @@ impl From<Params> for OverrideParams {
         Self {
             palw_common_duty: CommonDutySettings::from_params(&p),
             palw_exec_schedule: p.palw_exec_schedule,
+            palw_tx_profile: p.palw_tx_profile,
+            palw_mad2_first: p.palw_mad2_first,
+            palw_public_court: p.palw_public_court,
+            palw_public_gc2: p.palw_public_gc2.and_then(|profile| profile.public_activation()),
+            palw_public_minimal_gc2: p.palw_public_gc2.and_then(|profile| profile.public_minimal_activation()),
+            palw_gc2_capacity: p.isolated_gc2_profile().and_then(|profile| profile.capacity()),
+            palw_public_gc2_predecessor: p.public_gc2_predecessor().cloned().map(|prior| Box::new(Self::from(prior))),
             timestamp_deviation_tolerance: Some(p.timestamp_deviation_tolerance),
             pre_crescendo_target_time_per_block: Some(p.pre_crescendo_target_time_per_block),
             difficulty_window_size: Some(p.difficulty_window_size),
@@ -432,6 +473,51 @@ pub enum PqEnforcementMode {
     PolicyOnly,
     /// Block validation + script engine enforce ML-DSA-87-only. kaspa-pq default.
     Consensus,
+}
+
+/// Network defaults needed to construct a transaction and estimate its mass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransactionParams {
+    pub mass_per_tx_byte: u64,
+    pub mass_per_script_pub_key_byte: u64,
+    pub mass_per_sig_op: u64,
+    pub storage_mass_parameter: u64,
+    pub pq_enforcement: PqEnforcementMode,
+}
+
+const DEFAULT_TRANSACTION_PARAMS: TransactionParams = TransactionParams {
+    mass_per_tx_byte: 1,
+    mass_per_script_pub_key_byte: 10,
+    mass_per_sig_op: 10000,
+    storage_mass_parameter: STORAGE_MASS_PARAMETER,
+    pq_enforcement: PqEnforcementMode::Consensus,
+};
+
+impl TryFrom<NetworkId> for TransactionParams {
+    type Error = NetworkIdError;
+
+    fn try_from(network: NetworkId) -> Result<Self, Self::Error> {
+        // Transaction construction is also available on targets that cannot assemble
+        // the native PALW genesis state. Resolve these preset defaults before any such work.
+        match (network.network_type, network.suffix) {
+            (NetworkType::Mainnet | NetworkType::Devnet | NetworkType::Simnet, None)
+            | (NetworkType::Testnet, Some(10 | 11 | 12)) => Ok(DEFAULT_TRANSACTION_PARAMS),
+            (NetworkType::Testnet, None) => Err(NetworkIdError::MissingNetworkSuffix(network.to_string())),
+            _ => Err(NetworkIdError::InvalidNetworkId(network.to_string())),
+        }
+    }
+}
+
+impl From<&Params> for TransactionParams {
+    fn from(params: &Params) -> Self {
+        Self {
+            mass_per_tx_byte: params.mass_per_tx_byte,
+            mass_per_script_pub_key_byte: params.mass_per_script_pub_key_byte,
+            mass_per_sig_op: params.mass_per_sig_op,
+            storage_mass_parameter: params.storage_mass_parameter,
+            pq_enforcement: params.pq_enforcement,
+        }
+    }
 }
 
 /// **ADR-0065 D1's parameter: a fence and the window it turns on.**
@@ -2567,16 +2653,40 @@ pub struct Params {
     pub palw_current_protocol_v1: Option<ForkActivation>,
     /// Frozen base fingerprint and adopted reservation table for the first common cohort.
     pub palw_tb1_common_capacity: Option<(Hash, &'static crate::palw_tb1::stage_capacity::Policy)>,
+    /// Installed only by the feature-gated Devnet genesis constructor.
+    #[cfg(feature = "private-integration-config")]
+    pub paid_devnet: Option<std::sync::Arc<super::paid_devnet::GenesisManifest>>,
+    /// Independently pinned prospective rules for this existing isolated genesis.
+    /// Never populated by a shipped preset or an unpinned environment variable.
+    #[cfg(feature = "private-integration-config")]
+    pub isolated_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
+    /// Validated public T12 capability, supplied only through explicit adoption.
+    pub palw_public_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
+    /// One-time public T12 MAD2 enrollment, enabled only by an adopted descriptor.
+    pub palw_mad2_first: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
+    /// Exact pre-enrollment settings authenticated by the adopted descriptor.
+    pub palw_mad2_first_predecessor: Option<Box<Params>>,
+    pub palw_public_court: Option<crate::palw_gc2::public_court_activation_v1::PublicCourtActivationV1>,
+    /// Exact pre-Court configuration, validated against all committed predecessor identifiers.
+    pub palw_public_court_predecessor: Option<Box<Params>>,
+    /// Exact pre-overlay configuration. One level only; its pins are committed by the profile.
+    pub palw_public_gc2_predecessor: Option<Box<Params>>,
     /// Decoded and validated against the mainnet genesis payload before consensus startup.
     pub palw_mainnet_paid_tb1: Option<(crate::Hash64, std::sync::Arc<crate::palw_tb1::paid_profile::PaidTb1Profile>)>,
     /// Testnet-12 transition from dedicated TB1 enrollment to common bonded duties.
     pub palw_tb1_common_roles_v1: Option<ForkActivation>,
+    /// Applies only to new assignments at their original acceptance DAA.
+    pub palw_common_role_release_v2: Option<CommonRoleReleaseV2>,
     /// Initial TB1 recovery and registered HEX64 boundary on testnet-12. Dormant unless adopted.
     pub palw_t12_initial_recovery_v1: Option<ForkActivation>,
     /// Difficulty snapshot and strict threshold authenticated at the funded registration cut.
     pub palw_winner_difficulty: Option<(crate::Hash64, [u8; 33])>,
     /// Independently adopted future-slot schedule for ExecCredit.
     pub palw_exec_schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+    pub palw_tx_profile: Option<crate::palw_tx_profile::TxProfile>,
+    /// Explicit prospective FastFinal600 contract. No preset or override enables
+    /// this value; native readiness, a pinned schedule and the genesis must agree.
+    pub palw_fast_final600: Option<crate::palw_fast_final600::FastFinalProfileV1>,
     /// Dedicated canonical winner material bytes, after protecting existing storage obligations.
     pub palw_winner_material_stock_bytes: Option<u64>,
     /// RFC-0004 winner-only intake, fixed at funded registration. Dormant on shipped networks.
@@ -4340,6 +4450,9 @@ pub struct Params {
     pub evm_typed_receipt_root_activation_daa_score: u64,
     /// PQ EVM authorization cut. None preserves historical ECDSA execution.
     pub evm_pq_launch: Option<crate::pq_accounts::LaunchRules>,
+    /// T12 descriptor without the resulting fingerprint or schedule. Absent
+    /// on every shipped preset. This commitment alone cannot arm a cut.
+    pub t12_pq_rules: Option<crate::Hash64>,
 }
 
 /// **ADR-0062 SA-6: what the data-availability court adds to a claim's lattice.**
@@ -4635,7 +4748,7 @@ impl Params {
     /// what lets a live network's assembly call it without moving `consensus_params_id`.
     pub fn with_two_minute_cadence(mut self) -> Self {
         let widened_parents = self.blockrate.max_block_parents;
-        self.blockrate = BlockrateParams::new_two_minute_bps();
+        self.blockrate = self.canonical_v2_blockrate();
         if widened_parents > self.blockrate.max_block_parents {
             self.blockrate = self.blockrate.increase_max_block_parents(widened_parents);
         }
@@ -4644,6 +4757,15 @@ impl Params {
             self.dns_params = Some(dns.at_two_minute_cadence());
         }
         self
+    }
+
+    fn canonical_v2_blockrate(&self) -> BlockrateParams {
+        let blockrate = BlockrateParams::new_two_minute_bps();
+        #[cfg(feature = "private-integration-config")]
+        if self.paid_devnet_manifest().is_some_and(|manifest| manifest.short_court()) {
+            return BlockrateParams { mergeset_size_limit: super::paid_devnet::SHORT_COURT_MERGESET_LIMIT, ..blockrate };
+        }
+        blockrate
     }
 
     /// **The rules whose change invalidates history — everything the fingerprint covers EXCEPT the
@@ -4684,7 +4806,7 @@ impl Params {
     /// between those heights. Closing that needs a shared height in the handshake, which this
     /// message does not carry.
     pub fn consensus_identity_id(&self) -> Hash {
-        let mut normalized = self.clone();
+        let mut normalized = self.without_isolated_minimal_activation();
         // Active at genesis stays distinguishable; anything else is "not yet".
         normalized.for_each_fence(&mut |score| *score = if *score == 0 { 0 } else { u64::MAX });
         normalized.normalize_values_a_scheduled_fence_drags_with_it();
@@ -5379,13 +5501,13 @@ impl Params {
     }
 
     fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
-        if self.is_palw_testnet12_genesis() && self.palw_current_protocol_cut().is_some_and(|cut| self.public_model_profile_at(cut).is_none()) {
+        if (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && self.palw_current_protocol_cut().is_some_and(|cut| self.public_model_profile_at(cut).is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "testnet-12 current protocol requires funded MAD2 governance terms at the same DAA",
             ));
         }
         if let Some(profile) = self.palw_t12_model_governance
-            && (!self.is_palw_testnet12_genesis() || self.public_model_profile_at(profile.activation_daa).is_none()) {
+            && (!(self.is_palw_testnet12_genesis() || self.is_paid_devnet()) || self.public_model_profile_at(profile.activation_daa).is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid testnet-12 funded model governance profile"));
         }
         if let Some(start) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())
@@ -5400,7 +5522,11 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid funded QF1 supplier attribution policy"));
         }
         if let Some(policy) = self.palw_post_final_policy
-            && (policy.from_daa == u64::MAX || self.palw_split_filing_policy_at(policy.from_daa).is_none()
+            && (policy.deferred_award.is_some_and(|award| award.from_daa == u64::MAX
+                    || award.from_daa < policy.from_daa || award.economic_depth == 0
+                    || self.palw_winner_court_clock.is_none_or(|clock| award.marker_calendar(self, clock).is_err())
+                    || self.palw_current_protocol_cut().is_none_or(|cut| award.from_daa < cut))
+                || policy.from_daa == u64::MAX || self.palw_split_filing_policy_at(policy.from_daa).is_none()
                 || self.palw_winner_court_clock.is_none_or(|clock| clock.from_daa > policy.from_daa
                     || policy.terms(policy.from_daa, clock, policy.max_reward_sompi).is_err())
                 || self.palw_bmr1_policy.is_none_or(|bond| bond.from_daa > policy.from_daa
@@ -5456,11 +5582,11 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("registered mainnet HEX64 needs a matching funded TB1 and winner profile"));
         }
         if self.palw_tb1_common_roles_v1.is_some_and(|at| at != ForkActivation::never())
-            && !self.is_palw_testnet12_genesis() && self.mainnet_paid_tb1_profile().is_none()
+            && !self.is_palw_testnet12_genesis() && !self.is_paid_devnet() && self.mainnet_paid_tb1_profile().is_none()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing public common TB1 profile"));
         }
-        if self.is_palw_testnet12_genesis() && self.palw_current_protocol_cut() != self.palw_tb1_common_roles_cut() {
+        if (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && self.palw_current_protocol_cut() != self.palw_tb1_common_roles_cut() {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("testnet-12 current protocol and common TB1 roles require the same activation DAA"));
         }
         if self.palw_tb1_common_roles_cut().is_some() {
@@ -5485,7 +5611,7 @@ impl Params {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("ticket-qualified Panel requires a positive winner material stock"));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
-            && !self.is_palw_testnet12_genesis() && self.mainnet_paid_tb1_profile().is_none()
+            && !self.is_palw_testnet12_genesis() && !self.is_paid_devnet() && self.mainnet_paid_tb1_profile().is_none()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "ticket-qualified Panel registration requires a public winner profile",
@@ -5500,6 +5626,9 @@ impl Params {
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && !self.winner_registration_inputs_valid(at.daa_score())) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("winner registration requires an adopted difficulty snapshot and target"));
+        }
+        if self.palw_tx_profile.is_some() && self.palw_winner_schedule_policy().is_none() {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("isolated EXEC_TX requires matching GC2, recovery and SCHEDULE policies"));
         }
         if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa != u64::MAX) && self.palw_winner_schedule_policy().is_none() {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("EXEC schedule requires active winner registration and finite positive limits"));
@@ -5532,7 +5661,7 @@ impl Params {
     /// Prospective testnet-12 boundary at the block accepting a new duty.
     /// Existing lease settlement and previously accepted rounds keep their original terms.
     pub fn palw_tb1_common_roles_cut(&self) -> Option<u64> {
-        if self.is_palw_testnet12_genesis() || self.mainnet_paid_tb1_profile().is_some() {
+        if self.is_palw_testnet12_genesis() || self.is_paid_devnet() || self.mainnet_paid_tb1_profile().is_some() {
             self.palw_tb1_common_roles_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
         } else { None }
     }
@@ -5551,6 +5680,10 @@ impl Params {
     /// The raw configuration remains visible to the consensus parameter and schedule fingerprints.
     pub(crate) fn palw_tb1_recovery_signing_profile(&self) -> Option<(Hash, &crate::palw_tb1::stage_capacity::Policy)> {
         self.palw_tb1_initial_capacity_profile().filter(|(base, policy)| {
+            #[cfg(feature = "private-integration-config")]
+            if let Some(manifest) = self.paid_devnet_manifest() {
+                return manifest.predecessor_params() == Some(*base) && policy.id() == manifest.stage_policy().id();
+            }
             if self.is_palw_testnet12_genesis() {
                 *base == PALW_T12_PRE_RECOVERY_PARAMS_ID && policy.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
             } else {
@@ -5570,6 +5703,10 @@ impl Params {
     /// Only a configured mainnet paid profile may use the key-bound common
     /// bootstrap. Dedicated lease recovery remains a testnet-12 history contract.
     pub fn palw_common_recovery_cut(&self) -> Option<u64> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(manifest) = self.paid_devnet_manifest() {
+            return Some(manifest.recovery_daa());
+        }
         self.palw_t12_initial_recovery_cut().or_else(|| self.mainnet_paid_tb1_profile().map(|card| card.activation_daa))
     }
 
@@ -5588,6 +5725,214 @@ impl Params {
         self.palw_t12_initial_recovery_cut().is_some_and(|from| daa_score >= from)
     }
 
+    #[cfg(feature = "private-integration-config")]
+    pub fn paid_devnet_manifest(&self) -> Option<&super::paid_devnet::GenesisManifest> {
+        self.paid_devnet.as_deref().filter(|manifest| self.net == super::paid_devnet::NETWORK
+            && self.genesis.hash == manifest.genesis_hash())
+    }
+
+    /// Local holder authority scope for the original isolated v7 rolling-Court contract.
+    pub fn is_paid_rolling_court_v7(&self) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest().is_some_and(|manifest| manifest.is_rolling_court_v7()) }
+        #[cfg(not(feature = "private-integration-config"))]
+        { false }
+    }
+
+    pub fn palw_prospective_court_close_bound(
+        &self, state: &crate::palw_state_v2::PalwChainStateV2, blue: u64, daa: u64,
+    ) -> std::io::Result<Option<u64>> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(schedule) = self.paid_devnet_manifest().and_then(|manifest| manifest.rolling_court()) {
+            return schedule.close_bound(state, blue, daa, self.mergeset_size_limit_history().upper_bound());
+        }
+        let _ = (state, blue, daa);
+        Ok(None)
+    }
+
+    /// Exact historical configuration retained when a public activation is installed.
+    /// It is never reconstructed by deleting prospective fences from current Params.
+    pub fn public_gc2_predecessor(&self) -> Option<&Params> {
+        self.palw_public_gc2_predecessor.as_deref()
+    }
+
+    pub fn install_public_gc2_profile(
+        &mut self,
+        activation: crate::palw_gc2::public_activation::PublicActivationV1,
+        predecessor: Params,
+    ) -> Result<(), String> {
+        if predecessor.palw_public_gc2.is_some() || predecessor.palw_public_gc2_predecessor.is_some()
+            || predecessor.is_paid_devnet() || self.is_paid_devnet() {
+            return Err("public GC2 requires one exact public predecessor without nested activation".into());
+        }
+        #[cfg(feature = "private-integration-config")]
+        if self.isolated_gc2.is_some() || predecessor.isolated_gc2.is_some() {
+            return Err("public and isolated GC2 profiles cannot coexist".into());
+        }
+        predecessor.validate_palw_v2().map_err(|e| format!("invalid GC2 predecessor: {e}"))?;
+        let profile = activation.adopt(&predecessor)
+            .map_err(|e| format!("public GC2 profile differs from the historical predecessor: {e:?}"))?;
+        if self.palw_public_gc2.is_some_and(|existing| existing.without_public_minimal_activation() != profile) {
+            return Err("an installed public GC2 activation cannot be replaced".into());
+        }
+        let mut configured = self.clone();
+        if let Some(stage) = predecessor.palw_public_court {
+            if self.palw_public_court != Some(stage)
+                || self.palw_exec_schedule.is_some_and(|s| s != stage.schedule)
+                || self.palw_fast_final600.is_some_and(|p| p != stage.profile)
+            {
+                return Err("public P2 cannot replace the adopted Court, cycle or I17".into());
+            }
+            configured.palw_exec_schedule = Some(stage.schedule);
+            configured.palw_fast_final600 = Some(stage.profile);
+        }
+        configured.palw_public_gc2 = self.palw_public_gc2.or(Some(profile));
+        configured.palw_public_gc2_predecessor = Some(Box::new(predecessor));
+        activation.validate_current(&configured)
+            .map_err(|e| format!("public GC2 profile differs from the prospective configuration: {e:?}"))?;
+        configured.validate_mad2_first_predecessor().map_err(|err| err.to_string())?;
+        *self = configured;
+        Ok(())
+    }
+
+    /// Add one explicitly reviewed capacity descriptor to its unchanged base
+    /// capability. Only the descriptor is removed in the hash comparison below;
+    /// no clock, fee, target, confirmation condition or predecessor is inferred.
+    pub fn install_gc2_capacity(
+        &mut self, capacity: crate::palw_gc2::capacity_v1::IsolatedCapacityV1,
+    ) -> Result<(), String> {
+        #[cfg(not(feature = "private-integration-config"))]
+        {
+            let _ = capacity;
+            Err("isolated prospective capacity requires the isolated integration capability".into())
+        }
+        #[cfg(feature = "private-integration-config")]
+        {
+            if self.palw_public_gc2.is_some() {
+                return Err("isolated prospective capacity cannot overlay a public activation".into());
+            }
+            let original = self.isolated_gc2.ok_or("capacity requires an installed isolated P2 base")?;
+            if original.minimal_activation().is_some() {
+                return if original.capacity() == Some(capacity) { Ok(()) }
+                    else { Err("capacity cannot alter the exact predecessor of an installed MinimalGC2 activation".into()) };
+            }
+            if original.capacity().is_some_and(|old| old != capacity) {
+                return Err("an installed prospective capacity cannot be replaced".into());
+            }
+            let mut prior = self.clone();
+            prior.isolated_gc2 = Some(original.without_capacity());
+            capacity.validate_against_params(&prior)?;
+            self.isolated_gc2 = Some(original.with_capacity(capacity).map_err(|e| e.to_string())?);
+            Ok(())
+        }
+    }
+
+    pub fn install_gc2_capacity_file(&mut self, path: &std::path::Path, sha256: &str) -> Result<(), String> {
+        self.install_gc2_capacity(crate::palw_gc2::capacity_v1::IsolatedCapacityV1::load_pinned(path, sha256)?)
+    }
+
+    pub(crate) fn validate_gc2_capacity(&self) -> Result<(), String> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(profile) = self.isolated_gc2 {
+            if let Some(capacity) = profile.capacity() {
+                let mut prior = self.without_isolated_minimal_activation();
+                prior.isolated_gc2 = Some(profile.without_minimal_activation().without_capacity());
+                capacity.validate_against_params(&prior)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// An adopted candidate contract is distinct from a production capability.
+    /// Full startup validation still checks the native activation prerequisites.
+    pub fn palw_fast_final600_at(&self, daa: u64) -> Option<crate::palw_fast_final600::FastFinalProfileV1> {
+        self.palw_fast_final600.filter(|profile| profile.active_at(daa))
+    }
+
+    /// Installed capability already checked against its exact network and predecessor pins.
+    /// The historical name is kept for common GC2 consumers on both permitted profiles.
+    pub fn isolated_gc2_profile(&self) -> Option<crate::palw_gc2::profile::Gc2Profile> {
+        if let Some(profile) = self.palw_public_gc2 { return Some(profile); }
+        #[cfg(feature = "private-integration-config")]
+        { self.isolated_gc2 }
+        #[cfg(not(feature = "private-integration-config"))]
+        { None }
+    }
+
+    pub fn isolated_gc2_profile_at(&self, daa: u64) -> Option<crate::palw_gc2::profile::Gc2Profile> {
+        self.isolated_gc2_profile().filter(|profile| profile.active_at(daa))
+    }
+
+    /// A separately fenced Court schedule on one operator-pinned isolated P2 profile.
+    pub fn isolated_court_schedule_active_at(&self, daa: u64) -> bool {
+        self.isolated_gc2_profile_at(daa).is_some_and(|profile|
+            profile.manifest().genesis == self.genesis.hash
+                && (profile.public_activation_id().is_some()
+                    || self.net == NetworkId::with_suffix(NetworkType::Devnet, 1))
+                && crate::palw_gc2::court_schedule::active(profile, daa))
+    }
+
+    pub fn isolated_maturity_rules_at(&self, daa: u64) -> Option<crate::palw_gc2::profile::MaturityRules> {
+        self.isolated_gc2_profile()?.manifest().maturity.filter(|rules| daa >= rules.from_daa)
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    pub fn install_isolated_gc2_profile(
+        &mut self, manifest: crate::palw_gc2::profile::IsolatedGc2Manifest,
+    ) -> Result<(), String> {
+        let retained_capacity = self.isolated_gc2.and_then(|profile| profile.capacity());
+        let mut base = self.clone();
+        base.isolated_gc2 = base.isolated_gc2.map(|profile| profile.without_capacity());
+        let mut profile = crate::palw_gc2::profile::Gc2Profile::adopt(&base, manifest)
+            .map_err(|e| format!("isolated GC2 profile is incompatible with this paid genesis: {e:?}"))?;
+        if let Some(capacity) = retained_capacity {
+            capacity.validate_against_params(&base)?;
+            profile = profile.with_capacity(capacity).map_err(|e| e.to_string())?;
+        }
+        if self.isolated_gc2.is_some_and(|existing| existing != profile) {
+            return Err("an installed isolated GC2 profile cannot be replaced".into());
+        }
+        self.isolated_gc2 = Some(profile);
+        Ok(())
+    }
+
+    pub fn isolated_gc2_dealer_descriptor(&self) -> Option<&crate::palw_state_v2::gc2_dealer_fold::IsolatedDealerDescriptor> {
+        if let Some(profile) = &self.palw_public_gc2 { return Some(&profile.manifest().dealer); }
+        #[cfg(feature = "private-integration-config")]
+        {
+            self.paid_devnet_manifest().and_then(|manifest| {
+                manifest.gc2_dealer_descriptor()
+                    .or_else(|| self.isolated_gc2.as_ref().map(|profile| &profile.manifest().dealer))
+            })
+        }
+        #[cfg(not(feature = "private-integration-config"))]
+        { None }
+    }
+
+    pub fn isolated_gc2_dealer_active_at(&self, daa: u64) -> bool {
+        self.isolated_gc2_dealer_descriptor().is_some_and(|descriptor| daa >= descriptor.from_daa)
+    }
+
+    pub fn is_paid_devnet(&self) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest().is_some() }
+        #[cfg(not(feature = "private-integration-config"))]
+        { false }
+    }
+
+    pub fn paid_devnet_transition_rules_at(&self, _daa: u64) -> crate::palw_state_v2::PaidDevnetTransitionRulesV1 {
+        use crate::palw_state_v2::PaidDevnetTransitionRulesV1;
+        #[cfg(feature = "private-integration-config")]
+        if let Some(manifest) = self.paid_devnet_manifest() {
+            return if manifest.g14_settled_anchors_active_at(_daa) {
+                PaidDevnetTransitionRulesV1::G14SettledAnchors
+            } else {
+                PaidDevnetTransitionRulesV1::CommonExec
+            };
+        }
+        PaidDevnetTransitionRulesV1::Disabled
+    }
+
     pub(crate) fn is_palw_testnet12_genesis(&self) -> bool {
         self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
             && self.net == crate::network::NetworkId::with_suffix(crate::network::NetworkType::Testnet, 12)
@@ -5601,6 +5946,12 @@ impl Params {
 
     pub fn palw_winner_material_stock_at(&self, daa: u64) -> Option<u64> {
         self.winner_stock_limit(daa).filter(|_| self.palw_ticket_qualified_panel_active_at(daa))
+    }
+
+    pub fn palw_deferred_award_fence(&self) -> Option<ForkActivation> {
+        self.palw_post_final_policy?.deferred_award
+            .filter(|policy| policy.from_daa != u64::MAX)
+            .map(|policy| ForkActivation::new(policy.from_daa))
     }
 
     pub fn palw_post_final_policy_at(&self, daa: u64) -> Option<crate::palw_tb1::exec_registration::PostFinalPolicy> {
@@ -5648,13 +5999,18 @@ impl Params {
 
     fn winner_stock_limit(&self, daa: u64) -> Option<u64> {
         if let Some(clock) = self.palw_winner_court_clock.filter(|clock| daa >= clock.from_daa) {
+            let clock = if self.isolated_court_schedule_active_at(daa) {
+                crate::palw_gc2::court_schedule::revised_for_profile_at(self.isolated_gc2_profile_at(daa)?, clock, daa).ok()?
+            } else {
+                clock
+            };
             return clock.valid().then_some(clock.network_stock_bytes);
         }
         self.palw_winner_material_stock_bytes.filter(|bytes| *bytes > 0)
     }
 
     fn winner_registration_inputs_valid(&self, daa: u64) -> bool {
-        (self.is_palw_testnet12_genesis() || self.mainnet_paid_tb1_profile().is_some())
+        (self.is_palw_testnet12_genesis() || self.is_paid_devnet() || self.mainnet_paid_tb1_profile().is_some())
             && self.winner_stock_limit(daa).is_some()
             && self.palw_winner_court_clock.is_none_or(|clock| daa < clock.from_daa || self.valid_winner_service_capacity().is_some())
             && self.palw_winner_difficulty.is_some_and(|(snapshot, target)| {
@@ -5663,10 +6019,30 @@ impl Params {
             })
     }
 
+    pub fn market_external_payout_policy(&self, daa: u64) -> Option<crate::market_external_v2::PayoutPolicy> {
+        let tx = self.palw_tx_profile_at(daa)?;
+        let policy = tx.external_payout?;
+        let profile = self.isolated_gc2_profile_at(daa)?;
+        let activation = profile.minimal_activation_at(daa)?;
+        (profile.public_activation_id().is_none() && tx.matches_schedule(&activation.schedule)
+            && policy.genesis == self.genesis.hash && policy.network == activation.network).then_some(policy)
+    }
+
+    pub fn market_lock_policy_at(&self, daa: u64) -> Option<crate::market_external_v1::LockPolicy> {
+        self.palw_tx_profile_at(daa)?.external_lock
+    }
+
+    /// The full profile and its matching schedule are validated at startup.
+    pub fn palw_tx_profile_at(&self, daa: u64) -> Option<crate::palw_tx_profile::TxProfile> {
+        self.palw_tx_profile.filter(|p| daa >= p.activation_daa && self.is_paid_devnet()
+            && self.palw_exec_schedule.is_some_and(|s| s.activation_daa == p.activation_daa))
+    }
+
     pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
         self.palw_exec_schedule.filter(|p| p.plan_anchor != crate::Hash64::default() && self.palw_schedule_candidate_valid(p)
             && self.palw_tb1_common_roles_active_at(p.activation_daa)
-            && self.palw_t12_initial_recovery_active_at(p.activation_daa)
+            && (self.palw_t12_initial_recovery_active_at(p.activation_daa)
+                || (self.is_paid_devnet() && self.palw_common_recovery_active_at(p.activation_daa)))
             && self.palw_bmr1_policy.is_some_and(|bond| bond.from_daa <= p.activation_daa)
             && self.palw_winner_court_clock.is_some_and(|court| court.from_daa <= p.activation_daa && court.valid()))
     }
@@ -5683,7 +6059,17 @@ impl Params {
             && p.max_plan_entries != 0
             && p.schedule_partition.0.iter().all(|&value| value > 0)
             && crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.partition.subtract(p.schedule_partition).is_some()
-            && p.allocation_policy == crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id()
+            && match self.palw_tx_profile {
+                None => p.allocation_policy == crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
+                Some(profile) => self.is_paid_devnet() && profile.matches_schedule(p)
+                    && profile.external_payout.is_none_or(|l| self.genesis.hash == l.genesis
+                        && self.palw_fast_final600.is_some_and(|f| f.network == l.network))
+                    && profile.external_lock.is_none_or(|l| self.genesis.hash == l.genesis
+                        && self.palw_fast_final600.is_some_and(|f| f.network == l.network))
+                    && self.palw_common_admission_active_at(p.activation_daa)
+                    && self.isolated_gc2_profile_at(p.activation_daa).is_some()
+                    && self.palw_fast_final600.is_some_and(|f| f.active_at(p.activation_daa) && f.validate_native_activation().is_ok()),
+            }
             && p.max_schedule_slots != 0 && p.max_reservation_changes != 0
     }
 
@@ -5702,6 +6088,10 @@ impl Params {
 
     // MAD2 enrollment stays bound to the original roster across TB1 recovery.
     fn initial_tb1_plan_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(manifest) = self.paid_devnet_manifest() {
+            return Some(manifest.predecessor_id());
+        }
         if self.net.network_type() == NetworkType::Mainnet {
             return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.predecessor_plan);
         }
@@ -5727,6 +6117,10 @@ impl Params {
     }
 
     pub fn palw_tb1_panel_policy_at(&self, daa_score: u64) -> Option<crate::Hash64> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(manifest) = self.paid_devnet_manifest() {
+            return Some(manifest.panel().id());
+        }
         if self.net.network_type() == NetworkType::Mainnet {
             return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.panel.id());
         }
@@ -6067,6 +6461,7 @@ impl Params {
             evm_active: self.palw_model_evm_active_at(daa_score),
             leg_v2_active: self.palw_model_leg_v2_active_at(daa_score),
             seed_v2_active: self.palw_model_seed_v2_active_at(daa_score),
+            protected_market_exits: self.palw_tx_profile_at(daa_score).is_some(),
             legacy_position_claim: self.palw_current_protocol_active_at(daa_score),
             audit_2026_09_23_active: self.palw_audit_2026_09_23_active_at(daa_score),
             virtual_v1_from: self.palw_model_virtual_v1_from_at(daa_score),
@@ -6745,12 +7140,60 @@ impl Params {
         self.net.default_rpc_port()
     }
 
-    pub fn override_params(self, overrides: OverrideParams) -> Self {
-        // A paid-duty overlay on the unchanged public genesis must retain the
-        // historical fences. Native parameter experiments keep their existing override rules.
-        let keep_public_fences = overrides.palw_common_duty.is_some()
-            && self.is_palw_testnet12_genesis() && overrides.matches_native_params(&self);
-        Self {
+    pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
+        let release = overrides.palw_common_duty.and_then(|duty| duty.common_role_release_v2);
+        let installed_release = self.palw_common_role_release_v2;
+        if installed_release.is_some() && release.is_some() && installed_release != release {
+            return Err("an installed common ROLE release contract cannot be replaced".into());
+        }
+        // Configure and authenticate predecessors in their original order before
+        // applying the separately pinned, prospective ROLE-only overlay.
+        self.palw_common_role_release_v2 = None;
+        let mad2_first = overrides.palw_mad2_first.or(self.palw_mad2_first);
+        if self.palw_mad2_first.is_some() && mad2_first != self.palw_mad2_first {
+            return Err("an installed MAD2 first enrollment cannot be replaced".into());
+        }
+        let stage = overrides.palw_public_court.or(self.palw_public_court);
+        if self.palw_public_court.is_some() && stage != self.palw_public_court {
+            return Err("a public Court activation cannot be replaced".into());
+        }
+        let installed_minimal = self.palw_public_gc2.and_then(|p| p.public_minimal_activation());
+        let public_minimal = overrides.palw_public_minimal_gc2.or(installed_minimal);
+        if installed_minimal.is_some() && installed_minimal != public_minimal {
+            return Err("an installed public Minimal descriptor cannot be replaced".into());
+        }
+        let prospective_capacity = overrides.palw_gc2_capacity
+            .or_else(|| self.isolated_gc2_profile().and_then(|profile| profile.capacity()));
+        let public_activation = overrides.palw_public_gc2
+            .or_else(|| self.palw_public_gc2.and_then(|profile| profile.public_activation()));
+        if self.palw_public_gc2.is_some_and(|installed| installed.public_activation() != public_activation) {
+            return Err("an installed public GC2 activation cannot be replaced".into());
+        }
+        let public_predecessor = if public_activation.is_some() {
+            let base = self.public_gc2_predecessor().cloned().unwrap_or_else(|| self.clone());
+            Some(if let Some(prior) = &overrides.palw_public_gc2_predecessor {
+                if prior.palw_public_gc2.is_some() || prior.palw_public_gc2_predecessor.is_some() || prior.palw_public_minimal_gc2.is_some()
+                    || prior.palw_common_duty.is_some_and(|duty| duty.common_role_release_v2.is_some()) {
+                    return Err("public GC2 predecessor overlay cannot contain a nested activation".into());
+                }
+                base.override_params(prior.as_ref().clone())?
+            } else { base })
+        } else {
+            if overrides.palw_public_gc2_predecessor.is_some() {
+                return Err("a predecessor overlay requires an explicit public GC2 activation".into());
+            }
+            None
+        };
+        if overrides.palw_public_gc2_predecessor.is_some() {
+            // Current settings overlay the explicitly reconstructed historical settings.
+            // They never silently replace the predecessor used for the bootstrap audit.
+            self = public_predecessor.as_ref().ok_or("missing public predecessor")?.clone();
+        }
+        // A paid-duty/public-GC2 overlay on the unchanged public genesis retains
+        // historical fences. Native parameter experiments keep their existing rules.
+        let keep_public_fences = (overrides.palw_common_duty.is_some() || public_activation.is_some() || prospective_capacity.is_some() || stage.is_some() || mad2_first.is_some())
+            && (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && overrides.matches_native_params(&self);
+        let mut configured = Self {
             dns_seeders: self.dns_seeders,
             net: self.net,
             genesis: self.genesis.clone(),
@@ -6929,10 +7372,23 @@ impl Params {
             palw_full_protocol_v1: self.palw_full_protocol_v1,
             palw_current_protocol_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_current_protocol_v1),
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
+            palw_common_role_release_v2: None,
             palw_tb1_common_roles_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_tb1_common_roles_v1),
             palw_t12_initial_recovery_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1),
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
+            palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
+            palw_mad2_first: self.palw_mad2_first,
+            palw_mad2_first_predecessor: self.palw_mad2_first_predecessor.clone(),
+            palw_public_court: self.palw_public_court,
+            palw_public_court_predecessor: self.palw_public_court_predecessor.clone(),
+            palw_public_gc2: self.palw_public_gc2,
+            palw_public_gc2_predecessor: self.palw_public_gc2_predecessor.clone(),
+            palw_fast_final600: self.palw_fast_final600,
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet: self.paid_devnet.clone(),
+            #[cfg(feature = "private-integration-config")]
+            isolated_gc2: self.isolated_gc2,
             palw_mainnet_paid_tb1: self.palw_mainnet_paid_tb1.clone(),
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
@@ -7142,7 +7598,39 @@ impl Params {
             // §12 Phase-7: consensus-fixed (the receipts-root encoding is consensus), never overridable.
             evm_typed_receipt_root_activation_daa_score: self.evm_typed_receipt_root_activation_daa_score,
             evm_pq_launch: self.evm_pq_launch,
+            t12_pq_rules: self.t12_pq_rules,
+        };
+        if let (Some(activation), Some(predecessor)) = (public_activation, public_predecessor) {
+            if mad2_first.is_some() && mad2_first != predecessor.palw_mad2_first {
+                return Err("MAD2 first enrollment must be installed in the exact public P2 predecessor".into());
+            }
+            if stage.is_some() && stage != predecessor.palw_public_court {
+                return Err("Court must be installed in the exact public P2 predecessor".into());
+            }
+            configured.install_public_gc2_profile(activation, predecessor)?;
+        } else {
+            if let Some(value) = mad2_first {
+                configured.install_mad2_first_activation(value)?;
+            }
+            if let Some(stage) = stage {
+                configured.install_public_court_activation(stage)?;
+            }
         }
+        if let Some(minimal) = public_minimal {
+            configured.install_public_minimal_activation(minimal)?;
+        }
+        if let Some(capacity) = prospective_capacity {
+            configured.install_gc2_capacity(capacity)?;
+        }
+        if let Some(value) = release.or(installed_release) {
+            // Match GenesisManifest::assemble on a finalized isolated genesis.
+            // It has no dedicated testnet-12 holder recovery.
+            if configured.is_paid_devnet() {
+                configured.palw_t12_initial_recovery_v1 = None;
+            }
+            configured.install_common_role_release_v2(value)?;
+        }
+        Ok(configured)
     }
 }
 
@@ -8025,8 +8513,8 @@ pub const MAINNET_PARAMS: Params = Params {
     // Note that storage mass will kick in and gradually penalize also for lower lengths (generalized KIP-0009, plurality will be high).
     max_script_public_key_len: 10_000,
 
-    mass_per_tx_byte: 1,
-    mass_per_script_pub_key_byte: 10,
+    mass_per_tx_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_tx_byte,
+    mass_per_script_pub_key_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_script_pub_key_byte,
     // kaspa-pq Phase 7 (ML-DSA-87 verify recalibration; supersedes the
     // Phase-6 ML-DSA-87 numbers). Measured on Apple Silicon arm64 via
     // `crypto/txscript/benches/bench.rs` (ml_dsa_87::verify):
@@ -8038,10 +8526,10 @@ pub const MAINNET_PARAMS: Params = Params {
     // value is calibrated against the slowest variant so that no-SIMD
     // low-end reference platforms remain safely budgeted:
     //   1000 (upstream) × 6.01 (slowest ratio) × 1.59 (safety) = 9548 → 10_000.
-    mass_per_sig_op: 10000,
+    mass_per_sig_op: DEFAULT_TRANSACTION_PARAMS.mass_per_sig_op,
     max_block_mass: 500_000,
 
-    storage_mass_parameter: STORAGE_MASS_PARAMETER,
+    storage_mass_parameter: DEFAULT_TRANSACTION_PARAMS.storage_mass_parameter,
 
     // kaspa-pq emission: there is no flat pre-deflationary phase — the decay
     // table in `SUBSIDY_BY_MONTH_TABLE` (15B over 20 years at 5%/yr) applies from
@@ -8164,11 +8652,24 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    #[cfg(feature = "private-integration-config")]
+    paid_devnet: None,
+    #[cfg(feature = "private-integration-config")]
+    isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
+    palw_common_role_release_v2: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_tx_profile: None,
+    palw_mad2_first: None,
+    palw_mad2_first_predecessor: None,
+    palw_public_court: None,
+    palw_public_court_predecessor: None,
+    palw_public_gc2: None,
+    palw_public_gc2_predecessor: None,
+    palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -8359,7 +8860,7 @@ pub const MAINNET_PARAMS: Params = Params {
     // PALW LLM PoW: inert on mainnet until its own fork ADR schedules it.
     pow_palw_activation: ForkActivation::never(),
     pow_palw_ollama_activation: ForkActivation::never(),
-    pq_enforcement: PqEnforcementMode::Consensus,
+    pq_enforcement: DEFAULT_TRANSACTION_PARAMS.pq_enforcement,
     pq_activation_daa_score: 0,
     utxo_commitment_v2: None,
     // ADR-0020: EVM lane inert in P1 (no executor yet); the testnet value flips to
@@ -8372,6 +8873,7 @@ pub const MAINNET_PARAMS: Params = Params {
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
     evm_pq_launch: None,
+    t12_pq_rules: None,
 };
 
 pub const TESTNET_PARAMS: Params = Params {
@@ -8425,8 +8927,8 @@ pub const TESTNET_PARAMS: Params = Params {
     // Note that storage mass will kick in and gradually penalize also for lower lengths (generalized KIP-0009, plurality will be high).
     max_script_public_key_len: 10_000,
 
-    mass_per_tx_byte: 1,
-    mass_per_script_pub_key_byte: 10,
+    mass_per_tx_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_tx_byte,
+    mass_per_script_pub_key_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_script_pub_key_byte,
     // kaspa-pq Phase 7 (ML-DSA-87 verify recalibration; supersedes the
     // Phase-6 ML-DSA-87 numbers). Measured on Apple Silicon arm64 via
     // `crypto/txscript/benches/bench.rs` (ml_dsa_87::verify):
@@ -8438,10 +8940,10 @@ pub const TESTNET_PARAMS: Params = Params {
     // value is calibrated against the slowest variant so that no-SIMD
     // low-end reference platforms remain safely budgeted:
     //   1000 (upstream) × 6.01 (slowest ratio) × 1.59 (safety) = 9548 → 10_000.
-    mass_per_sig_op: 10000,
+    mass_per_sig_op: DEFAULT_TRANSACTION_PARAMS.mass_per_sig_op,
     max_block_mass: 500_000,
 
-    storage_mass_parameter: STORAGE_MASS_PARAMETER,
+    storage_mass_parameter: DEFAULT_TRANSACTION_PARAMS.storage_mass_parameter,
     // kaspa-pq emission: there is no flat pre-deflationary phase — the decay
     // table in `SUBSIDY_BY_MONTH_TABLE` (15B over 20 years at 5%/yr) applies from
     // genesis, so `deflationary_phase_daa_score` is 0. That makes
@@ -8573,11 +9075,24 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    #[cfg(feature = "private-integration-config")]
+    paid_devnet: None,
+    #[cfg(feature = "private-integration-config")]
+    isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
+    palw_common_role_release_v2: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_tx_profile: None,
+    palw_mad2_first: None,
+    palw_mad2_first_predecessor: None,
+    palw_public_court: None,
+    palw_public_court_predecessor: None,
+    palw_public_gc2: None,
+    palw_public_gc2_predecessor: None,
+    palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -8788,7 +9303,7 @@ pub const TESTNET_PARAMS: Params = Params {
     // sound. This line is the safety switch; the redesign is the fix.
     pow_palw_activation: ForkActivation::never(),
     pow_palw_ollama_activation: ForkActivation::never(),
-    pq_enforcement: PqEnforcementMode::Consensus,
+    pq_enforcement: DEFAULT_TRANSACTION_PARAMS.pq_enforcement,
     pq_activation_daa_score: 0,
     utxo_commitment_v2: None,
     // ADR-0020 (O13 activation): EVM lane GENESIS-ACTIVE on testnet — every
@@ -8813,6 +9328,7 @@ pub const TESTNET_PARAMS: Params = Params {
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
     evm_pq_launch: None,
+    t12_pq_rules: None,
 };
 
 pub const SIMNET_PARAMS: Params = Params {
@@ -8837,8 +9353,8 @@ pub const SIMNET_PARAMS: Params = Params {
     max_signature_script_len: 16_384,
     max_script_public_key_len: 10_000,
 
-    mass_per_tx_byte: 1,
-    mass_per_script_pub_key_byte: 10,
+    mass_per_tx_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_tx_byte,
+    mass_per_script_pub_key_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_script_pub_key_byte,
     // kaspa-pq Phase 7 (ML-DSA-87 verify recalibration; supersedes the
     // Phase-6 ML-DSA-87 numbers). Measured on Apple Silicon arm64 via
     // `crypto/txscript/benches/bench.rs` (ml_dsa_87::verify):
@@ -8850,10 +9366,10 @@ pub const SIMNET_PARAMS: Params = Params {
     // value is calibrated against the slowest variant so that no-SIMD
     // low-end reference platforms remain safely budgeted:
     //   1000 (upstream) × 6.01 (slowest ratio) × 1.59 (safety) = 9548 → 10_000.
-    mass_per_sig_op: 10000,
+    mass_per_sig_op: DEFAULT_TRANSACTION_PARAMS.mass_per_sig_op,
     max_block_mass: 500_000,
 
-    storage_mass_parameter: STORAGE_MASS_PARAMETER,
+    storage_mass_parameter: DEFAULT_TRANSACTION_PARAMS.storage_mass_parameter,
 
     skip_proof_of_work: true, // For simnet only, PoW can be simulated by default
     max_block_level: 250,
@@ -8964,11 +9480,24 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    #[cfg(feature = "private-integration-config")]
+    paid_devnet: None,
+    #[cfg(feature = "private-integration-config")]
+    isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
+    palw_common_role_release_v2: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_tx_profile: None,
+    palw_mad2_first: None,
+    palw_mad2_first_predecessor: None,
+    palw_public_court: None,
+    palw_public_court_predecessor: None,
+    palw_public_gc2: None,
+    palw_public_gc2_predecessor: None,
+    palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -9159,7 +9688,7 @@ pub const SIMNET_PARAMS: Params = Params {
     // PALW LLM PoW: simnet keeps instant local kHeavyHash (simulation/tests must not need a model).
     pow_palw_activation: ForkActivation::never(),
     pow_palw_ollama_activation: ForkActivation::never(),
-    pq_enforcement: PqEnforcementMode::Consensus,
+    pq_enforcement: DEFAULT_TRANSACTION_PARAMS.pq_enforcement,
     pq_activation_daa_score: 0,
     utxo_commitment_v2: None,
     // ADR-0020: EVM lane inert in P1 (no executor yet); the testnet value flips to
@@ -9172,6 +9701,7 @@ pub const SIMNET_PARAMS: Params = Params {
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
     evm_pq_launch: None,
+    t12_pq_rules: None,
 };
 
 /// MISAKA PALW staging net (`testnet-11`): the public-testnet SHAPE — the same 120 s
@@ -9739,8 +10269,13 @@ pub fn palw_v2_params_with_class_rows_v1(
     // "figure measured under one configuration" defect ADR-0082 §1 opens with.
     let prompt_ids_form = params.palw_prompt_ids_form_at(0);
     let funded_tfo3 = params.has_tfo3_funded_genesis();
-    let tir_rules = if params.has_tfo3_model_genesis() {
-        params.palw_class_semantics_v1 = Some(ForkActivation::always());
+    let tfo3_model = params.has_tfo3_model_genesis();
+    #[cfg(feature = "private-integration-config")]
+    let paid_model = params.paid_devnet_manifest().and_then(|m| m.model.clone());
+    #[cfg(not(feature = "private-integration-config"))]
+    let paid_model: Option<(crate::Hash64, crate::palw_tir_class_v1::PalwTirClassV1)> = None;
+    let tir_rules = if tfo3_model || paid_model.is_some() {
+        if tfo3_model { params.palw_class_semantics_v1 = Some(ForkActivation::always()); }
         (crate::palw_tir_v1::PALW_T12_TIR_V1_ENTRY.set)(&mut params, Some(ForkActivation::always()));
         Some(crate::palw_tir_admission_v1::PalwTirAdmissionRulesV1::at(&params, 0).ok_or(invalid("missing genesis TIR rules"))?)
     } else {
@@ -10096,7 +10631,15 @@ pub fn palw_v2_params_with_class_rows_v1(
     if let Some(rules) = tir_rules {
         use crate::palw_state_v2::{PalwConsensusObjectV2, palw_genesis_registrant_bond_v1};
         let (artifact, class, canonical): (crate::Hash64, crate::palw_tir_class_v1::PalwTirClassV1, crate::palw_v2::PalwJobContextV2) =
-            borsh::from_slice(include_bytes!("tfo3-smollm2-genesis-class.borsh")).map_err(|_| invalid("invalid TFO3 genesis card"))?;
+            if let Some((inventory, class)) = paid_model {
+                use crate::palw_tir_attempt_v1::{palw_tir_attempt_canonical_v1, palw_tir_canonical_context_v1};
+                let canonical = palw_tir_attempt_canonical_v1(&class)
+                    .and_then(|job| palw_tir_canonical_context_v1(&class, class.class_id(&inventory), job))
+                    .ok_or(invalid("invalid canonical job in paid Devnet model opening"))?;
+                (inventory, class, canonical)
+            } else {
+                borsh::from_slice(include_bytes!("tfo3-smollm2-genesis-class.borsh")).map_err(|_| invalid("invalid TFO3 genesis card"))?
+            };
         let class_id = class.class_id(&artifact);
         let registration = crate::palw_tir_admission_v1::palw_tir_post_genesis_registration_v1(
             class,
@@ -10144,7 +10687,7 @@ pub fn palw_v2_params_with_class_rows_v1(
     // nothing and `converge_idle_target_v1` moves an idle class only toward a price it is already
     // paying. A shared seed is therefore not a slow start; it is a permanent one.
     palw_seed_attempt_targets_v1(bundle)?;
-    if tir_rules.is_some() {
+    if tfo3_model {
         let declaration = borsh::from_slice(include_bytes!("../../../../scripts/drills/profiles/tfo3/class-semantics.borsh"))
             .map_err(|_| invalid("invalid TFO3 genesis tokenizer declaration"))?;
         bundle.genesis_objects.push(crate::palw_state_v2::PalwConsensusObjectV2::ClassSemanticsDeclaredV1 {
@@ -11958,7 +12501,10 @@ pub const PALW_T12_PUBLIC_PANEL_POLICY_ID_HEX_V1: &str =
 /// The live DAA-18,400 ruleset before the all-model migration, for historical
 /// replay identities and fixtures that deliberately disarm its prerequisites.
 pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
-    let mut params = palw_t12_shipped_params();
+    pre_model_panel_one_over_v1(palw_t12_shipped_params())
+}
+
+fn pre_model_panel_one_over_v1(mut params: Params) -> Params {
     params.palw_model_panel_one_v1 = None;
     params.palw_model_panel_one_retention_v1 = None;
     params.palw_common_admission_v1 = None;
@@ -11966,9 +12512,11 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_current_protocol_v1 = None;
     params.palw_tb1_common_capacity = None;
     params.palw_tb1_common_roles_v1 = None;
+    params.palw_common_role_release_v2 = None;
     params.palw_t12_initial_recovery_v1 = None;
     params.palw_winner_difficulty = None;
     params.palw_exec_schedule = None;
+    params.palw_tx_profile = None;
     params.palw_winner_material_stock_bytes = None;
     params.palw_ticket_qualified_panel_v1 = None;
     params.palw_moe3_market_burn_v2 = None;
@@ -12072,6 +12620,16 @@ pub fn palw_t12_drill_params_v1(salt: &crate::config::drill::PalwDrillSaltV1) ->
     // `Params::from(NetworkId)` wraps every preset in `with_registered_models`; the drill takes the
     // same wrapper so the two differ in the three fields above and nowhere else.
     with_registered_models(palw_t12_params_with_registry_v1(base, bonds, genesis_utxos))
+}
+
+#[cfg(feature = "private-integration-config")]
+pub(super) fn paid_devnet_base(manifest: std::sync::Arc<super::paid_devnet::GenesisManifest>) -> Result<Params, String> {
+    let mut base = palw_t12_base_params();
+    base.net = super::paid_devnet::NETWORK;
+    base.genesis = manifest.genesis().map_err(|e| e.to_string())?;
+    base.dns_seeders = &[];
+    base.paid_devnet = Some(manifest.clone());
+    try_t12_params_with_registry(base, manifest.registry(), manifest.utxos()).map(with_registered_models).map_err(|e| e.to_string())
 }
 
 /// Build the short-window card with its committed private genesis present from the first
@@ -13227,6 +13785,11 @@ fn try_t12_params_with_registry(
     params.palw_common_admission_v1 = Some(ForkActivation::new(PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1));
     // Scheduled at DAA 22,850 (Full RFC-0005 QF1 REVIEW_HOLD lifted + RFC-0006/0007 4-node committee) on 2026-11-29.
     params.palw_full_protocol_v1 = Some(ForkActivation::new(PALW_T12_FULL_PROTOCOL_FENCE_DAA_V1));
+    #[cfg(feature = "private-integration-config")]
+    if params.is_paid_devnet() {
+        let manifest = params.paid_devnet.clone().expect("authenticated Devnet manifest");
+        manifest.set_activation_heights(&mut params);
+    }
     params.sync_palw_g14_gates_v1();
     // **`palw_rc_arm_phase1` is NOT called here, and that is deliberate.** Its whole body is
     // "arm this if the preset left it dormant", and `palw_t12_arm_every_rule_from_genesis` has
@@ -14234,7 +14797,7 @@ pub fn palw_v2_params_on_base(
         &crate::palw_fp_devnet_v3::PRIVATE_PAID_QF1_COURT_WINDOWS
     } else if base.has_private_paid_qf1_fast_genesis() {
         &crate::palw_fp_devnet_v3::PRIVATE_PAID_FAST_WINDOWS
-    } else if base.net.network_type == crate::network::NetworkType::Devnet {
+    } else if base.net.network_type == crate::network::NetworkType::Devnet && !base.is_paid_devnet() {
         &crate::palw_fp_devnet_v3::PALW_DEVNET_WINDOWS_V1
     } else {
         &crate::palw_fp_devnet_v3::PALW_RC_WINDOWS_V1
@@ -14243,7 +14806,7 @@ pub fn palw_v2_params_on_base(
     // Decision 4's seat floor is 130,000 MSK. testnet-12 runs the mainnet-assumed bonds too (user
     // decision 2026-09-24). Chosen by network like the windows above: testnet-11 and devnet keep the
     // policy floor, and their bundles and fingerprints do not move.
-    let min_collateral = if base.net.network_type == crate::network::NetworkType::Mainnet
+    let min_collateral = if base.is_paid_devnet() || base.net.network_type == crate::network::NetworkType::Mainnet
         || (base.net.network_type == crate::network::NetworkType::Testnet && base.net.suffix == Some(12))
     {
         crate::palw_fp_devnet_v3::PALW_MAINNET_MIN_COLLATERAL_SOMPI
@@ -14527,7 +15090,7 @@ pub fn palw_v2_params_on_base(
 
 pub const DEVNET_PARAMS: Params = Params {
     // kaspa-pq: PQ-only enforcement from genesis (ADR-0019).
-    pq_enforcement: PqEnforcementMode::Consensus,
+    pq_enforcement: DEFAULT_TRANSACTION_PARAMS.pq_enforcement,
     pq_activation_daa_score: 0,
     utxo_commitment_v2: None,
     // ADR-0020 activation prep (O13 sandbox stage): EVM lane GENESIS-ACTIVE on
@@ -14547,6 +15110,7 @@ pub const DEVNET_PARAMS: Params = Params {
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
     evm_pq_launch: None,
+    t12_pq_rules: None,
     // kaspa-pq: devnet now uses the same MISAKA DNS seeders as mainnet/testnet for automatic
     // peer discovery (devnet default P2P port is 26611, matching the live mesh — see
     // NetworkId::default_p2p_port). Nodes launched WITHOUT `--nodnsseed` resolve these to find
@@ -14581,8 +15145,8 @@ pub const DEVNET_PARAMS: Params = Params {
     max_signature_script_len: 16_384,
     max_script_public_key_len: 10_000,
 
-    mass_per_tx_byte: 1,
-    mass_per_script_pub_key_byte: 10,
+    mass_per_tx_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_tx_byte,
+    mass_per_script_pub_key_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_script_pub_key_byte,
     // kaspa-pq Phase 7 (ML-DSA-87 verify recalibration; supersedes the
     // Phase-6 ML-DSA-87 numbers). Measured on Apple Silicon arm64 via
     // `crypto/txscript/benches/bench.rs` (ml_dsa_87::verify):
@@ -14594,10 +15158,10 @@ pub const DEVNET_PARAMS: Params = Params {
     // value is calibrated against the slowest variant so that no-SIMD
     // low-end reference platforms remain safely budgeted:
     //   1000 (upstream) × 6.01 (slowest ratio) × 1.59 (safety) = 9548 → 10_000.
-    mass_per_sig_op: 10000,
+    mass_per_sig_op: DEFAULT_TRANSACTION_PARAMS.mass_per_sig_op,
     max_block_mass: 500_000,
 
-    storage_mass_parameter: STORAGE_MASS_PARAMETER,
+    storage_mass_parameter: DEFAULT_TRANSACTION_PARAMS.storage_mass_parameter,
 
     // kaspa-pq emission: decay table applies from genesis (see MAINNET_PARAMS).
     deflationary_phase_daa_score: 0,
@@ -14754,11 +15318,24 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_full_protocol_v1: None,
     palw_current_protocol_v1: None,
     palw_tb1_common_capacity: None,
+    #[cfg(feature = "private-integration-config")]
+    paid_devnet: None,
+    #[cfg(feature = "private-integration-config")]
+    isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
+    palw_common_role_release_v2: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_tx_profile: None,
+    palw_mad2_first: None,
+    palw_mad2_first_predecessor: None,
+    palw_public_court: None,
+    palw_public_court_predecessor: None,
+    palw_public_gc2: None,
+    palw_public_gc2_predecessor: None,
+    palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -14974,6 +15551,23 @@ pub const DEVNET_PARAMS: Params = Params {
     pow_palw_ollama_activation: ForkActivation::never(),
 };
 
+#[cfg(all(test, target_pointer_width = "64"))]
+#[test]
+fn transaction_params_match_shipped_presets() {
+    let networks = [
+        NetworkId::new(NetworkType::Mainnet),
+        NetworkId::new(NetworkType::Devnet),
+        NetworkId::new(NetworkType::Simnet),
+        NetworkId::with_suffix(NetworkType::Testnet, 10),
+        NetworkId::with_suffix(NetworkType::Testnet, 11),
+        NetworkId::with_suffix(NetworkType::Testnet, 12),
+    ];
+    for network in networks {
+        let transaction_params = TransactionParams::try_from(network).unwrap();
+        assert_eq!(transaction_params, TransactionParams::from(&Params::from(network)), "{network}");
+    }
+}
+
 #[cfg(test)]
 mod consensus_params_id_tests;
 
@@ -14985,6 +15579,8 @@ mod model_panel_one_retention_config_tests;
 
 #[cfg(test)]
 pub(crate) mod current_protocol_config_tests;
+#[cfg(test)]
+mod public_gc2_config_tests;
 
 #[cfg(test)]
 mod fingerprint_probe {

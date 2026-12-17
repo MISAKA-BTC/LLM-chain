@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::imports::*;
 use crate::parents::CompressedParents as WasmCompressedParents;
 use js_sys::Object;
-use kaspa_consensus_core::{BlockHash, BlueWorkType}; // PR-9.5e: hash + pruning_point are block ids (Hash64)
+use kaspa_consensus_core::{BlockHash, BlueWorkType, header::{Gc2HeaderExtension, GC2_HEADER_VERSION}}; // PR-9.5e: hash + pruning_point are block ids (Hash64)
 use kaspa_hashes::Hash64; // kaspa-pq (ADR-0004 / design §12): utxo_commitment is 64-byte BLAKE2b-512
 use kaspa_utils::hex::ToHex;
 use workflow_wasm::extensions::{JsValueExtension, ObjectExtension};
@@ -33,6 +33,7 @@ export interface IOptionalHeader {
     blueWork?: bigint | HexString;
     blueScore?: bigint;
     pruningPoint?: HexString;
+    gc2Extension?: IGc2HeaderExtension;
 }
 "#;
 
@@ -60,9 +61,24 @@ pub struct OptionalHeader {
     blue_work: Option<BlueWorkType>,
     blue_score: Option<u64>,
     pruning_point: Option<BlockHash>,
+    gc2_extension: Option<Gc2HeaderExtension>,
 }
 
 impl OptionalHeader {
+    pub fn with_gc2_extension(mut self, extension: Option<Gc2HeaderExtension>) -> Self {
+        self.gc2_extension = extension;
+        self
+    }
+
+    fn check_gc2_extension_shape(&self) -> Result<(), Error> {
+        match (self.version, self.gc2_extension) {
+            (None | Some(0..=2), None) => Ok(()),
+            (Some(GC2_HEADER_VERSION), Some(extension)) =>
+                extension.check_for_version(GC2_HEADER_VERSION).map_err(|why| Error::convert("gc2Extension", why)),
+            _ => Err(Error::custom("optional header GC2 extension requires its exact supported version")),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new_from_fields(
         hash: Option<BlockHash>,
@@ -94,6 +110,7 @@ impl OptionalHeader {
             blue_work,
             blue_score,
             pruning_point,
+            gc2_extension: None,
         }
     }
 }
@@ -113,6 +130,15 @@ impl OptionalHeader {
     #[wasm_bindgen(getter)]
     pub fn version(&self) -> Option<u16> {
         self.version
+    }
+
+    #[wasm_bindgen(getter, js_name = gc2Extension)]
+    pub fn gc2_extension(&self) -> Result<JsValue, JsError> {
+        self.check_gc2_extension_shape().map_err(|why| JsError::new(&why.to_string()))?;
+        match self.gc2_extension {
+            Some(extension) => serde_wasm_bindgen::to_value(&extension).map_err(|why| JsError::new(&why.to_string())),
+            None => Ok(JsValue::UNDEFINED),
+        }
     }
 
     #[wasm_bindgen(getter, js_name = parentsByLevel)]
@@ -191,7 +217,7 @@ impl TryCastFromJs for OptionalHeader {
             if let Some(object) = Object::try_from(value.as_ref()) {
                 let parents_by_level = object.try_get_value("parentsByLevel")?.map(|pbl_val| pbl_val.try_into_owned()).transpose()?;
 
-                Ok(OptionalHeader {
+                let header = OptionalHeader {
                     hash: object
                         .try_get_value("hash")?
                         .map(|v| v.try_into_owned().map_err(|err| Error::convert("hash", err)))
@@ -223,8 +249,11 @@ impl TryCastFromJs for OptionalHeader {
                         .try_get_value("pruningPoint")?
                         .map(|v| v.try_into_owned().map_err(|err| Error::convert("pruningPoint", err)))
                         .transpose()?,
-                }
-                .into())
+                    gc2_extension: object.try_get_value("gc2Extension")?
+                        .map(|value| serde_wasm_bindgen::from_value(value).map_err(Error::from)).transpose()?,
+                };
+                header.check_gc2_extension_shape()?;
+                Ok(header.into())
             } else {
                 Err(Error::Custom("supplied argument must be an object".to_string()))
             }

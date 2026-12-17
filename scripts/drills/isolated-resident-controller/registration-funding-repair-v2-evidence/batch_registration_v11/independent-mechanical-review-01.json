@@ -1,0 +1,65 @@
+{
+  "approvalScope": "Mechanical adapter only. New normal_owner_replacement_v2 must pass separate source and dependency review before preparation/execution. Owner0 registration must be actually accepted before prefix2; original failed batch remains failed.",
+  "base": {
+    "path": "/workspace/scratch/794f9d3a1ce3/batch_reserve_v10/normal_replacement_batch_locks_v10.py",
+    "sha256": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2"
+  },
+  "byteExactReverse": true,
+  "completedPrefixRequired": [
+    {
+      "index": 0,
+      "kind": "owner-funding"
+    },
+    {
+      "index": 0,
+      "kind": "registration"
+    }
+  ],
+  "exactThreeBasenameChanges": true,
+  "nativeOperations": 0,
+  "remainingSignatureReserveAndAllOtherGuardsUnchanged": true,
+  "remainingSteps": [
+    {
+      "index": 1,
+      "kind": "owner-funding"
+    },
+    {
+      "index": 1,
+      "kind": "registration"
+    },
+    {
+      "index": 1,
+      "kind": "capability"
+    },
+    {
+      "index": 2,
+      "kind": "owner-funding"
+    },
+    {
+      "index": 2,
+      "kind": "registration"
+    },
+    {
+      "index": 2,
+      "kind": "capability"
+    },
+    {
+      "index": 3,
+      "kind": "owner-funding"
+    },
+    {
+      "index": 3,
+      "kind": "registration"
+    },
+    {
+      "index": 3,
+      "kind": "capability"
+    }
+  ],
+  "schema": "replacement-batch-v11-independent-mechanical-review-v1",
+  "source": {
+    "path": "/workspace/scratch/794f9d3a1ce3/batch_registration_v11/normal_replacement_batch_locks_v11.py",
+    "sha256": "6a73c181b748d42042e2af3ed22c6de8ff2cee70403e0b2a8ef163c5674d87e2"
+  },
+  "syntax": "PASS"
+}

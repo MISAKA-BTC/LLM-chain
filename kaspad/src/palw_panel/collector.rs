@@ -3,6 +3,36 @@
 //! No verification pool, replay task or material cache can be mutated here.
 use super::*;
 
+/// Preserve a licence turn when an ordinary possession proof already has
+/// its own confirmed funding. Escalation and replacement stay ahead of it.
+pub(super) fn reserve_licence_turn(slots: &PalwCarrierSlotsV1, queued: bool, readiness_available: bool) -> bool {
+    slots.licence_turn && queued && readiness_available
+}
+
+pub(super) fn proof_still_landing(sent: Option<u64>, now: u64) -> bool {
+    use kaspa_consensus_core::palw_readiness_escalation_v1::PALW_READINESS_ESCALATION_LANDING_DAA_V1;
+    sent.and_then(|at| now.checked_sub(at)).is_some_and(|age| age < PALW_READINESS_ESCALATION_LANDING_DAA_V1)
+}
+
+/// A settled change output belongs to this seat. Reuse it before scanning for
+/// a new UTXO. Never move a pending carrier or open a second lane for its class.
+pub(super) fn assign_receipt_lane(lanes: &mut BTreeMap<Hash64, PalwReadinessLaneV1>, class: Hash64) -> bool {
+    if let Some(lane) = lanes.get(&class)
+        && (lane.inflight != 0 || lane.funding.is_some())
+    {
+        return palw_receipt_lane_takes_v1(Some(lane.inflight), lanes.len());
+    }
+    let Some(idle) = lanes.iter().find_map(|(&key, lane)| (lane.inflight == 0 && lane.funding.is_some()).then_some(key)) else {
+        return palw_receipt_lane_takes_v1(lanes.get(&class).map(|lane| lane.inflight), lanes.len());
+    };
+    let settled = lanes.remove(&idle).expect("selected lane is still held");
+    if let Some(unfunded) = lanes.insert(class, settled) {
+        // Preserve the unfilled slot's scan budget even when its class changes.
+        lanes.insert(idle, unfunded);
+    }
+    true
+}
+
 pub(super) struct CollectorReadV1<'a> {
     pub(super) receipt_pool_v2: &'a crate::palw_receipt_pool::PalwReceiptPoolV1<PalwSeatReceiptV2>,
     pub(super) receipt_pool_v3: &'a crate::palw_receipt_pool::PalwReceiptPoolV1<PalwSeatReceiptV3>,
@@ -629,6 +659,21 @@ impl PalwPanelService {
                 Some(duties) => duties,
                 None => self.readiness_duties_for_tick(session, current_daa, proof_waited_last_tick).await,
             };
+            let licence_turn = !duties.is_empty()
+                && funding.is_some()
+                && slots.offers(PalwCarrierSiteV1::Own, carrier_chain.inflight())
+                && self.consensus_config.params.palw_rcore_plus_active_at(current_daa)
+                && reserve_licence_turn(
+                    &slots,
+                    receipt_pool_v2.pooled_claim_ids().chain(receipt_pool_v2.own_claim_ids()).any(|claim| {
+                        receipt_facts.panel(claim).is_some()
+                            && submitted.get(claim).is_none_or(|at| current_daa >= at.saturating_add(COURT_MOVE_REPLAN_DAA))
+                    }),
+                    readiness_lane.funding.is_some(),
+                );
+            let mut licence_turn_reserved =
+                licence_turn && readiness_lane.inflight != 0 && proof_still_landing(readiness_lane.proof_sent_daa, current_daa);
+            let mut proof_deferred = false;
             for duty in duties {
                 // **A due proof behind a LOST carrier of ours replaces it** (the pre-t12 drill of
                 // 2026-09-25): unconfirmed for the court lane's own re-plan horizon, the carrier is
@@ -656,8 +701,15 @@ impl PalwPanelService {
                         continue;
                     }
                 }
-                if funding.is_none() || !slots.offers(PalwCarrierSiteV1::Own, carrier_chain.inflight()) {
-                    // V07: the main slot cannot take it this tick — the readiness lane can, past R-core+.
+                // A second ordinary proof must not reclaim the licence slot
+                // just freed by a successful send on the readiness lane.
+                if licence_turn_reserved && !duty.escalates() {
+                    proof_deferred = true;
+                    continue;
+                }
+                let reserve_main = licence_turn && !duty.escalates() && readiness_lane.inflight == 0;
+                if funding.is_none() || !slots.offers(PalwCarrierSiteV1::Own, carrier_chain.inflight()) || reserve_main {
+                    // V07: the main slot is occupied or reserved for licences this tick.
                     let main: Vec<TransactionOutpoint> = funding
                         .iter()
                         .chain(carrier_chain.funding().iter())
@@ -667,6 +719,7 @@ impl PalwPanelService {
                     if self.consensus_config.params.palw_rcore_plus_active_at(current_daa)
                         && self.carry_on_readiness_lane_v1(session, &duty, current_daa, readiness_lane, &main).await
                     {
+                        licence_turn_reserved |= reserve_main;
                         (*readiness_waiting) = false;
                         continue;
                     }
@@ -1080,10 +1133,9 @@ impl PalwPanelService {
                     }
                 }
             }
-            let mut own: Vec<(Hash64, PalwSeatReceiptV2)> =
-                own_receipts.iter().map(|(claim, (receipt, _))| (*claim, receipt.clone())).collect();
-            own.sort_by_key(|(claim, _)| *claim);
-            for (claim, receipt) in own {
+            let mut own: Vec<_> = own_receipts.iter().filter(|(_, (_, deadline))| current_daa <= *deadline).collect();
+            own.sort_unstable_by_key(|(claim, (_, deadline))| (*deadline, **claim));
+            for (&claim, (receipt, _)) in own {
                 if let Some(at) = supplementary_submitted.get(&claim)
                     && current_daa < at.saturating_add(COURT_MOVE_REPLAN_DAA)
                 {
@@ -1096,9 +1148,10 @@ impl PalwPanelService {
                     // RFC-0018 (iv): the main slot is taken (one carrier in flight, a court storm, a waiting possession proof):
                     // the receipt rides its class's lane, if this seat holds a spare output for it.
                     let Some(class) = own_receipt_class.get(&claim).copied() else { continue };
-                    if !palw_receipt_lane_takes_v1(receipt_lanes.get(&class).map(|l| l.inflight), receipt_lanes.len()) {
+                    if !assign_receipt_lane(receipt_lanes, class) {
                         continue;
                     }
+                    let Some(object) = session.palw_v2_supplementary_receipt_assemble(claim, vec![receipt.clone()]) else { continue };
                     let held: Vec<TransactionOutpoint> = funding
                         .iter()
                         .chain(carrier_chain.funding().iter())
@@ -1117,7 +1170,6 @@ impl PalwPanelService {
                             continue;
                         }
                     }
-                    let Some(object) = session.palw_v2_supplementary_receipt_assemble(claim, vec![receipt]) else { continue };
                     let Some((lane_outpoint, lane_entry)) = lane.funding.clone() else { continue };
                     match self.prepare_lifecycle_carrier_v1(&object, lane_outpoint, &lane_entry, current_daa) {
                         Ok(prepared_carrier) => {
@@ -1145,7 +1197,7 @@ impl PalwPanelService {
                     continue;
                 }
                 let Some((funding_outpoint, funding_entry)) = funding.clone() else { continue };
-                let Some(object) = session.palw_v2_supplementary_receipt_assemble(claim, vec![receipt]) else { continue };
+                let Some(object) = session.palw_v2_supplementary_receipt_assemble(claim, vec![receipt.clone()]) else { continue };
                 match self.prepare_lifecycle_carrier_v1(&object, funding_outpoint, &funding_entry, current_daa) {
                     Ok(prepared_carrier) => {
                         let txid = prepared_carrier.id();
@@ -1171,6 +1223,9 @@ impl PalwPanelService {
                 }
             }
             (*last_lane) = slots.finish(carrier_chain.inflight());
+            // Re-read the selected state on the next tick, bypassing the
+            // 30-second scan throttle without holding this tick's licences.
+            *readiness_waiting |= proof_deferred;
             // V01's panel side: the opening closes with the tick. One the pool took in the stuck
             // carrier's place is the chain's new tip (written back below); one nothing took leaves
             // the stuck carrier holding the slot, exactly as it did before the tick.

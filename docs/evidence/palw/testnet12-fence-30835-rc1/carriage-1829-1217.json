@@ -1,0 +1,59 @@
+{
+  "cliProfile": "Mac debug",
+  "linuxDirectory": "seat5/carriage252",
+  "linuxEarlyExit": 1,
+  "linuxReleaseTested": false,
+  "linuxTestLogSha256": "f03ca231148d0801bc7adf4255e668c8455f6e736698f98c32aab739210240b7",
+  "linuxTests": 19,
+  "logDirectory": "fence-1235/carriage252",
+  "macTests": 19,
+  "nodeSource": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+  "receipt": {
+    "activationAllowed": false,
+    "baselineSha256": "dbe5c9baa41659d61e3707d7f56b4d5ec5faaf8c9c5d49f622469a17cec13517",
+    "cliSha256": "f16b3d7900e2eaee8745e18d82e95a8b9a82aa14704f6495a12a944c1c2b3ffe",
+    "diagnosticOnly": true,
+    "export": {
+      "block": "8e343907bf813697118ac24f75a6ff8dbf9e74fe4d16a8cbfee014e85ad285fb9d3368b7d4edf0a3cc9bf3c067df83165a5bb7e7c9f4ce5f163e3a540b2265e7",
+      "bytes": 671889,
+      "committedRoot": "cefed0aa6d5301f82da5755e697c61f3c906660892cab0e608074cde27d7f8eba76878714ccc1ba777798dd603f69abdbe8ce576c05f30164437a47fe560203f",
+      "parent": "37975fafc2109d6adc86996320d49e0ebb0fa9e6f736c53a4e80e93e49ba926c1d5bef3933422c0fc86c23d61c5bf8ff702890e887d1009d725a2e93e6a0226f",
+      "parentDaa": 31400,
+      "schema": "misaka.palw.state-carriage.export.v1",
+      "stateRoot": "cefed0aa6d5301f82da5755e697c61f3c906660892cab0e608074cde27d7f8eba76878714ccc1ba777798dd603f69abdbe8ce576c05f30164437a47fe560203f",
+      "verification": "pinned-header-committed-root"
+    },
+    "wrongRootExit": 1,
+    "wrongRootOutputCreated": false
+  },
+  "sha256": {
+    "inputs.sha256": "8ba0b5a2e2e54a7ef6497de172dfd98641df804eb082a99c45106100522b8bba",
+    "live.json": "6745f409474e3884d6a4a49524d5a2690d5ff71e89e0c40b95833638a1c8be69",
+    "live2.json": "6745f409474e3884d6a4a49524d5a2690d5ff71e89e0c40b95833638a1c8be69",
+    "mac-export.json": "b03815ed71c5195e2050a73370e5ef46bbd64c7f7cb548d6cafe366373f4af14",
+    "mac.log": "25b4766a4f559ce3a06efbd1141b51aead60a9a8435949156cd8fc49ffa469f4",
+    "read.py": "f831d473fba9522d3005f7a1b56f06b93d8dd875207d6ccd23a079b2cddc2e6d",
+    "run.sh": "72f8b42c731b5188b3b759f7c214d47b5db6a9bd16c56247bf55941e5c18f7f7",
+    "test_testnet12_carriage_cli.py": "63d32125ea659ae00021c8d4ac529eb374b46b6de44d37c88b61b50ef97d7988",
+    "testnet12_carriage_cli.py": "6ea0382ca05917af09865140e79fa3695a63c70537199cf0ed7a935698fb73a9"
+  },
+  "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "units": {
+    "kaspad-t12.service": {
+      "identityDigest": "6d51d64a4dba79087de23eae445dd51e7e9028386285006473433994a39ca920",
+      "unitReadDigest": "fc776323470235af3e54ca520bb03fc0811b626666439bdd126d34190ff9f860"
+    },
+    "misaka-t12-node0.service": {
+      "identityDigest": "3d5de8438fa5e63c52968bf354074ebcc3b893e1af0305e0f4f3f0837549b2de",
+      "unitReadDigest": "dc88e226368e129656916322ab906c5034512d8219e4a878eaa49d342fdf4c7e"
+    },
+    "misaka-t12-seat5.service": {
+      "identityDigest": "f7ceb10ae581adf8bdc35360103e08fb8aa1f27874275a4843b1d7feb5e5b90c",
+      "unitReadDigest": "f321f639ca7bb762ec9754681b45551f193b1fe453f6f1d315cba5ecf4998e1b"
+    },
+    "misaka-t12-seat7.service": {
+      "identityDigest": "bc9935fe02a5ff66ab8bce9e592afa00731ba68a25d54e7b659dca500f26179a",
+      "unitReadDigest": "4c2e8c46d5f0fc4a80a10ef7a8707cfa183fa09cf036546cfb960a542b5c0dd0"
+    }
+  }
+}

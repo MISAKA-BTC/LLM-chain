@@ -34,6 +34,8 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         boundary_blue: u64,
     ) -> Result<(), PalwStateV2Error> {
+        self.validate_minimal_gc2_activation_history_v1(state)?;
+        self.check_maturity_checkpoint_profile_v1(state)?;
         state.check_moe3_funding_headers(&self.native_redemption_params_v33, |block| {
             match self.headers_store.get_header(block) {
                 Ok(header) => Ok(Some(header.daa_score)),
@@ -53,7 +55,7 @@ impl VirtualStateProcessor {
             ))
         };
         let Some(retirement) = self.palw_dns_retirement else { return Err(invalid("native archived settlement policy absent")) };
-        if row.ruleset != self.palw_native_ruleset_id
+        if row.ruleset != self.native_ruleset_at(row.point.daa_score)
             || row.policy_id != retirement.settlement.id()
             || row.retirement_daa != retirement.activation.daa_score()
             || row.effect.daa_score < self.evm_activation_daa_score

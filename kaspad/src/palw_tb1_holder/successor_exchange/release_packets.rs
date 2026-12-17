@@ -17,6 +17,7 @@ use std::{
 };
 
 pub(super) const TAG: &[u8; 4] = b"SRP1";
+pub(super) const ORIGINAL_TAG: &[u8; 4] = b"SRP2";
 
 pub(super) fn name(round: Hash64, close: Hash64, seat: usize) -> String {
     let locator = format!("common-role-release-{round}-{close}-{seat}");
@@ -44,18 +45,10 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(packet))
 }
 
-fn selected_close(
-    native: &dyn ConsensusApi,
-    tip: Hash64,
-    epoch: &CommonVssEpoch,
-    purpose: RecoveryPurpose,
-) -> io::Result<Option<Hash64>> {
-    let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
-    let daa = native.get_header(tip).map_err(io::Error::other)?.daa_score;
-    if !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&daa) {
-        return Ok(None);
-    }
-    Ok(native.palw_tb1_short_freeze(tip, epoch.round_ref(purpose))?.map(|[_, close, _]| close))
+#[derive(Clone, Copy)]
+pub(super) struct Close {
+    pub block: Hash64,
+    pub certificate: Option<Hash64>,
 }
 
 pub(super) fn receive(
@@ -65,12 +58,14 @@ pub(super) fn receive(
     view: (Hash64, u64),
     epoch: &CommonVssEpoch,
     seat: usize,
+    original_mining: bool,
+    closes: &[Option<Close>; 3],
 ) -> io::Result<()> {
     let mut header = [0; 3];
     stream.read_exact(&mut header)?;
     let [p, sender, receiver] = header.map(usize::from);
     let purpose = *RecoveryPurpose::ORDERED.get(p).ok_or_else(|| io::Error::other("invalid common release purpose"))?;
-    if receiver != seat || sender >= 4 || sender == seat {
+    if receiver != seat || sender >= 4 || sender == seat || (original_mining && matches!(purpose, RecoveryPurpose::Role)) {
         return Err(io::Error::other("invalid common release route"));
     }
     let mut size = [0; 2];
@@ -81,8 +76,10 @@ pub(super) fn receive(
     }
     let mut packet = vec![0; size];
     stream.read_exact(&mut packet)?;
-    let close =
-        selected_close(native, view.0, epoch, purpose)?.ok_or_else(|| io::Error::other("common release has no accepted freeze"))?;
+    let close = closes[p].ok_or_else(|| io::Error::other("common release has no accepted freeze"))?.block;
+    if original_mining && native.palw_tb1_funded_mining_duty(view.0, epoch.assignment, seat, close, purpose)?.is_none() {
+        return Ok(());
+    }
     native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, sender, &packet)?;
     current(native, view.0, view.1)?;
     let dir = directory(root, epoch.assignment);
@@ -115,27 +112,45 @@ impl Exchange {
         epoch: &CommonVssEpoch,
         seat: usize,
         peers: &[SocketAddr; 4],
+        original_mining: bool,
+        closes: &[Option<Close>; 3],
     ) -> io::Result<()> {
         if self.last_send.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return Ok(());
         }
         let dir = directory(root, epoch.assignment);
-        for offset in 0..12 {
-            let index = (self.next + offset) % 12;
+        let routes = if original_mining { 8 } else { 12 };
+        for offset in 0..routes {
+            let index = (self.next + offset) % routes;
             let peer = index % 4;
             if peer == seat {
                 continue;
             }
             let purpose = RecoveryPurpose::ORDERED[index / 4];
-            let Some(close) = selected_close(native, view.0, epoch, purpose)? else { continue };
+            let Some(Close { block: close, .. }) = closes[index / 4] else { continue };
+            if original_mining && native.palw_tb1_funded_mining_duty(view.0, epoch.assignment, seat, close, purpose)?.is_none() {
+                continue;
+            }
             let Some(raw) = read(&dir.join(name(epoch.round_ref(purpose), close, seat)))? else { continue };
-            self.next = (index + 1) % 12;
+            let service = kaspa_consensus_core::palw_tb1::split_windows::Service::Release;
+            let event = purpose != RecoveryPurpose::Role && native.palw_tb1_event_service(view.0, epoch.assignment)?;
+            let daa = if event { native.get_virtual_daa_score() } else { native.get_header(view.0).map_err(io::Error::other)?.daa_score };
+            if !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? {
+                continue;
+            }
+            self.next = (index + 1) % routes;
             self.last_send = Some(Instant::now());
             native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, seat, &raw)?;
             let timeout = Duration::from_millis(500);
             let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
             current(native, view.0, view.1)?;
-            stream.write_all(TAG)?;
+            if event && !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? { return Ok(()); }
+            if original_mining {
+                stream.write_all(ORIGINAL_TAG)?;
+                stream.write_all(epoch.assignment.as_byte_slice())?;
+            } else {
+                stream.write_all(TAG)?;
+            }
             stream.write_all(&[(index / 4) as u8, seat as u8, peer as u8])?;
             stream.write_all(&(raw.len() as u16).to_be_bytes())?;
             return stream.write_all(&raw);
@@ -150,15 +165,19 @@ pub(super) fn batch(
     view: (Hash64, u64),
     epoch: &CommonVssEpoch,
     purpose: RecoveryPurpose,
+    gate: Close,
 ) -> io::Result<Option<Vec<u8>>> {
+    let close = gate.block;
     let round = epoch.round_ref(purpose);
-    let Some(close) = selected_close(native, view.0, epoch, purpose)? else { return Ok(None) };
     let dir = directory(root, epoch.assignment);
     let mut records = Vec::new();
     for seat in 0..4 {
         if let Some(raw) = read(&dir.join(name(round, close, seat)))? {
             records.push((seat, raw));
         }
+    }
+    if records.len() < 3 || (gate.certificate.is_none() && !native.palw_tb1_batch_parent_stable(view.0, view.0, close, purpose)?) {
+        return Ok(None);
     }
     // Reconstruct the same retained batch on every retry even if a fourth share arrives later.
     // A faulty point cannot suppress reconstruction from the other three seats.
@@ -195,6 +214,7 @@ pub(super) fn reference(
     tip: Hash64,
     epoch: &CommonVssEpoch,
     purpose: RecoveryPurpose,
+    gate: Close,
     cursor: &mut Option<Hash64>,
 ) -> io::Result<Option<Vec<u8>>> {
     use kaspa_consensus_core::{
@@ -205,7 +225,7 @@ pub(super) fn reference(
         subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     };
     let round = epoch.round_ref(purpose);
-    let Some(close) = selected_close(native, tip, epoch, purpose)? else { return Ok(None) };
+    let close = gate.block;
     let mut at = match *cursor {
         Some(block) if native.is_chain_ancestor_of(block, tip).map_err(io::Error::other)? => block,
         _ => tip,
@@ -219,20 +239,14 @@ pub(super) fn reference(
         if block.hash() != at {
             return Err(io::Error::other("missing selected release batch body"));
         }
-        if block.header.daa_score < epoch.plan.rounds[purpose.ordinal() as usize].release_from_daa {
+        if block.header.daa_score < epoch.plan.rounds[purpose.ordinal() as usize].release_from_daa
+            && (purpose == RecoveryPurpose::Role || !native.palw_tb1_event_service(tip, epoch.assignment)?) {
             *cursor = None;
             return Ok(None);
         }
         for tx in block.transactions.iter().filter(|tx| {
             tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && !tx.inputs.is_empty() && tx.payload.starts_with(COMMON_BATCH_TAG)
         }) {
-            let pre_batch = native.get_selected_parent_hash(at).map_err(io::Error::other)?;
-            let Some([certificate, accepted_close, _]) = native.palw_tb1_short_freeze(tip, round)? else { return Ok(None) };
-            if accepted_close != close
-                || (pre_batch != certificate && !native.is_chain_ancestor_of(certificate, pre_batch).map_err(io::Error::other)?)
-            {
-                continue;
-            }
             if !matches_common_batch(&block, at, &tx.payload) {
                 continue;
             }
@@ -241,7 +255,13 @@ pub(super) fn reference(
             if rows.iter().any(|p| p.get(4..68) != Some(round.as_byte_slice().as_slice())) {
                 continue;
             }
-            match native.palw_tb1_assemble_release_batch(tip, purpose, close, &rows) {
+            let pre_batch = native.get_selected_parent_hash(at).map_err(io::Error::other)?;
+            let ready = match gate.certificate {
+                Some(certificate) => certificate == pre_batch || native.is_chain_ancestor_of(certificate, pre_batch).map_err(io::Error::other)?,
+                None => native.palw_tb1_batch_parent_stable(tip, pre_batch, close, purpose)?,
+            };
+            if !ready { continue; }
+            match native.palw_tb1_reopen_release_batch(tip, purpose, close, &rows, at) {
                 Ok(payload) if payload == tx.payload => (),
                 Ok(_) => continue,
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,

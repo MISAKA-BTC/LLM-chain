@@ -1,0 +1,120 @@
+{
+  "issues": [
+    "T12-OBS-006",
+    "T12-OBS-017",
+    "T12-IBD-001"
+  ],
+  "scope": "single Linux receiver during ordinary block body replay",
+  "pin": {
+    "block": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+    "blue": 108907,
+    "daa": 24338,
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "palwCommitment": "c5be645dfea3ccfff326406cccf03b955b1d11cd41355558b180931773d0e95bb41c7699c0747a66307e245951988501652a3dc88e56f7c4881942156dcf1d59",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "parent": "b257675da8d3fcbbe7ad8495497ed87834743b4fa92339d1346037ff5e910325765eeaaa352fd225074f209924caf2c2f3e132fda279e4955932f510c4d0d0a4",
+    "parentState": "c5be645dfea3ccfff326406cccf03b955b1d11cd41355558b180931773d0e95bb41c7699c0747a66307e245951988501652a3dc88e56f7c4881942156dcf1d59",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "utxoCommitment": "28cbb7ba3950fbb026782f1308fe15cc171d8c099dff67696b6bd4aa0b0a0f4a986ec55e3820846929e733958a51dbfb58dc9fa92fd9c7ba89324429ea229947"
+  },
+  "rc": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "pid": 2140944,
+  "startTicks": 500806415,
+  "fromJst": "2026-12-16T23:26:00.178431+09:00",
+  "lastStartJst": "2026-12-16T23:36:03.831373+09:00",
+  "script": "03c9ddf0aae280ec56de86733d6f5b1d2d4ae78a",
+  "regression": {
+    "drills/isolated-resident-controller/timing": 52,
+    "drills/tests": 410,
+    "ops": 363
+  },
+  "regressionSha256": "5a01e2bdcbd41695cb215d3483d9aa1e975d170a93a932a20d7637b12310f6bd",
+  "sha256": "9d36040f476e457b39fac064d958e24f8319c11d787c3df8d4fb059d3609894b",
+  "probeExit": 0,
+  "method": "101 rounds of five independent loopback wRPC JSON connections at 6-second intervals after completion. Six second socket timeout. Nearest rank client timing after handshake.",
+  "actual": {
+    "scope": "isolated RPC observations during replay",
+    "rounds": 101,
+    "missingRounds": 0,
+    "allFiveCallsOverlapped": 21,
+    "errors": {},
+    "incompleteFields": {},
+    "completeMeasurements": true,
+    "completeRpcNs": {
+      "getServerInfo": {
+        "count": 101,
+        "p50": 2763152,
+        "p95": 11662191,
+        "p99": 142817656,
+        "maximum": 144442185
+      },
+      "getBlockDagInfo": {
+        "count": 101,
+        "p50": 2763402,
+        "p95": 13847356,
+        "p99": 26284610,
+        "maximum": 59007452
+      },
+      "getPalwNodeStatus": {
+        "count": 101,
+        "p50": 3631695,
+        "p95": 17169501,
+        "p99": 64513748,
+        "maximum": 74069836
+      },
+      "getSyncStatus": {
+        "count": 101,
+        "p50": 2333978,
+        "p95": 8483083,
+        "p99": 35667973,
+        "maximum": 39471327
+      },
+      "getMetrics": {
+        "count": 101,
+        "p50": 1976440,
+        "p95": 10850595,
+        "p99": 22469066,
+        "maximum": 25135749
+      }
+    },
+    "bothSyncedRounds": 0,
+    "differingSyncRounds": 0,
+    "missingSyncPairs": 0,
+    "importEpochs": [
+      1
+    ],
+    "pruningPoints": [
+      "407574736aa05910e4287fb31149f1cad1c2351fcabf5d37291e37a5fda6cf6c3dfe70f6cc17eb962295351d226be5bf4a278a0ad01ce894f3767f3b4ea0098e"
+    ],
+    "sampledStorageBytes": {
+      "count": 101,
+      "p50": 5808209920,
+      "p95": 5848117248,
+      "p99": 5862830080,
+      "maximum": 5862830080
+    },
+    "unmeasuredStorage": 0,
+    "zeroStorage": 0,
+    "firstMetrics": {
+      "bodies": 170995,
+      "chain": 27358,
+      "virtualDaa": 18495
+    },
+    "lastMetrics": {
+      "bodies": 173965,
+      "chain": 29203,
+      "virtualDaa": 18524
+    }
+  },
+  "priorMacRpc": {
+    "pin": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "test": "service::storage_metrics_tests::storage_metrics_distinguish_an_absent_sample_from_measured_zero",
+    "sha256": "c7871246b9b7143d13abf2f533bc1f869e0bbec28c48642c1f6b031b0c1cd8ed",
+    "scope": "prior unit regression for missing versus zero, unchanged rpc/service sources"
+  },
+  "limits": [
+    "Fixed pruning point throughout. No measurement of a GHOSTDAG cleanup pause or scan failure.",
+    "Client intervals include serialization and scheduling. Two resource-limited test units ran during part of the window.",
+    "Counter deltas do not establish sync completion. No public RPC or settlement verdict."
+  ]
+}

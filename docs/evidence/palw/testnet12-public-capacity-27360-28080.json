@@ -1,0 +1,737 @@
+{
+  "network": "Testnet12",
+  "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+  "consensusParamsId": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+  "consensusScheduleId": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+  "observedAt": "2026-12-12T08:05:24.973207+00:00",
+  "method": "DAA half-open filter, first selected header at or beyond each cut; elapsed is header-clock seconds, with no independent reference clock",
+  "unit": "non-contextual compute and transient Mass",
+  "qualification": "Retrospective selected-chain demand and candidate transaction shapes. Physical delivery, GC2 co-inclusion and 600-second paid inference cadence remain unmeasured.",
+  "inputsSha256": {
+    "anchor-path.ndjson": "8176cc748cfc1693d407aa5e685e7e02792c2130dfe0df43dbefd276f66d1b52",
+    "selected-blocks.ndjson": "d5be2216ebee8f254152107cf68e09ed29884d7d3cc762acd9a90935072d735c",
+    "collection.json": "affd675c19974ee2f4684a4f360a6d6937c2dbd1ff10da077be935ef32029bde"
+  },
+  "fourPhases": [
+    {
+      "rangeDaa": [
+        27360,
+        27540
+      ],
+      "left": {
+        "block": "fd427f5696a59beeadcf87238dd269a20525a6a4cfc50407aa24218e32c9e73c966393b8040178473628243ed55c8b35277a11d2e2d986c985cf152f0d6b6eb6",
+        "daa": 27360,
+        "timestampMs": 1796852572864
+      },
+      "right": {
+        "block": "a8eee13b5e8325eec553e4552a2af926e43a8e8eb366ced6e695f16a0528b2802649a8068f3a7fb92806c22e0241521caad2cf4d8c190e854fcdaa70fbab1b70",
+        "daa": 27540,
+        "timestampMs": 1796881589345
+      },
+      "elapsedHeaderMilliseconds": 29016481,
+      "timestampReverseEdges": 0,
+      "selectedBlocks": 360,
+      "missingMassBlocks": [],
+      "observedNonCoinbaseTransactions": 82,
+      "observedNonCoinbaseBlocks": 56,
+      "scenarios": {
+        "observed": {
+          "fixedComputeTransient": [
+            0,
+            0
+          ],
+          "fitKnownBlocks": 360,
+          "nonFitKnownBlocks": 0,
+          "minimumPerBlock": [
+            369468,
+            63552
+          ],
+          "maximumPerBlock": [
+            500000,
+            500000
+          ],
+          "aggregateNonnegativeFit": [
+            175028726,
+            163627784
+          ]
+        },
+        "tb1": {
+          "fixedComputeTransient": [
+            94407,
+            249108
+          ],
+          "fitKnownBlocks": 331,
+          "nonFitKnownBlocks": 29,
+          "minimumPerBlock": [
+            275061,
+            -185556
+          ],
+          "maximumPerBlock": [
+            405593,
+            250892
+          ],
+          "aggregateNonnegativeFit": [
+            132604613,
+            77615252
+          ]
+        },
+        "tb1Court1Send0": {
+          "fixedComputeTransient": [
+            146610,
+            415080
+          ],
+          "fitKnownBlocks": 304,
+          "nonFitKnownBlocks": 56,
+          "minimumPerBlock": [
+            222858,
+            -351528
+          ],
+          "maximumPerBlock": [
+            353390,
+            84920
+          ],
+          "aggregateNonnegativeFit": [
+            107430560,
+            25815680
+          ]
+        },
+        "tb1Court1Send1": {
+          "fixedComputeTransient": [
+            165608,
+            445392
+          ],
+          "fitKnownBlocks": 304,
+          "nonFitKnownBlocks": 56,
+          "minimumPerBlock": [
+            203860,
+            -381840
+          ],
+          "maximumPerBlock": [
+            334392,
+            54608
+          ],
+          "aggregateNonnegativeFit": [
+            101655168,
+            16600832
+          ]
+        },
+        "tb1Court1Send2": {
+          "fixedComputeTransient": [
+            184606,
+            475704
+          ],
+          "fitKnownBlocks": 304,
+          "nonFitKnownBlocks": 56,
+          "minimumPerBlock": [
+            184862,
+            -412152
+          ],
+          "maximumPerBlock": [
+            315394,
+            24296
+          ],
+          "aggregateNonnegativeFit": [
+            95879776,
+            7385984
+          ]
+        },
+        "tb1Court2Send0": {
+          "fixedComputeTransient": [
+            198813,
+            581052
+          ],
+          "fitKnownBlocks": 0,
+          "nonFitKnownBlocks": 360,
+          "minimumPerBlock": [
+            170655,
+            -517500
+          ],
+          "maximumPerBlock": [
+            301187,
+            -81052
+          ],
+          "aggregateNonnegativeFit": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "rangeDaa": [
+        27540,
+        27720
+      ],
+      "left": {
+        "block": "a8eee13b5e8325eec553e4552a2af926e43a8e8eb366ced6e695f16a0528b2802649a8068f3a7fb92806c22e0241521caad2cf4d8c190e854fcdaa70fbab1b70",
+        "daa": 27540,
+        "timestampMs": 1796881589345
+      },
+      "right": {
+        "block": "8fcce2656bae600efd8ce007896a87e8641d7e38c70b0c682a01dc31a2181875cbe41d86c83572859768fa8cc7a087f1006a1499e2c8452086a7e42f490cc93a",
+        "daa": 27720,
+        "timestampMs": 1796910178068
+      },
+      "elapsedHeaderMilliseconds": 28588723,
+      "timestampReverseEdges": 0,
+      "selectedBlocks": 360,
+      "missingMassBlocks": [],
+      "observedNonCoinbaseTransactions": 82,
+      "observedNonCoinbaseBlocks": 69,
+      "scenarios": {
+        "observed": {
+          "fixedComputeTransient": [
+            0,
+            0
+          ],
+          "fitKnownBlocks": 360,
+          "nonFitKnownBlocks": 0,
+          "minimumPerBlock": [
+            370041,
+            65844
+          ],
+          "maximumPerBlock": [
+            500000,
+            500000
+          ],
+          "aggregateNonnegativeFit": [
+            174891955,
+            163080700
+          ]
+        },
+        "tb1": {
+          "fixedComputeTransient": [
+            94407,
+            249108
+          ],
+          "fitKnownBlocks": 341,
+          "nonFitKnownBlocks": 19,
+          "minimumPerBlock": [
+            275634,
+            -183264
+          ],
+          "maximumPerBlock": [
+            405593,
+            250892
+          ],
+          "aggregateNonnegativeFit": [
+            135255780,
+            75490440
+          ]
+        },
+        "tb1Court1Send0": {
+          "fixedComputeTransient": [
+            146610,
+            415080
+          ],
+          "fitKnownBlocks": 291,
+          "nonFitKnownBlocks": 69,
+          "minimumPerBlock": [
+            223431,
+            -349236
+          ],
+          "maximumPerBlock": [
+            353390,
+            84920
+          ],
+          "aggregateNonnegativeFit": [
+            102836490,
+            24711720
+          ]
+        },
+        "tb1Court1Send1": {
+          "fixedComputeTransient": [
+            165608,
+            445392
+          ],
+          "fitKnownBlocks": 291,
+          "nonFitKnownBlocks": 69,
+          "minimumPerBlock": [
+            204433,
+            -379548
+          ],
+          "maximumPerBlock": [
+            334392,
+            54608
+          ],
+          "aggregateNonnegativeFit": [
+            97308072,
+            15890928
+          ]
+        },
+        "tb1Court1Send2": {
+          "fixedComputeTransient": [
+            184606,
+            475704
+          ],
+          "fitKnownBlocks": 291,
+          "nonFitKnownBlocks": 69,
+          "minimumPerBlock": [
+            185435,
+            -409860
+          ],
+          "maximumPerBlock": [
+            315394,
+            24296
+          ],
+          "aggregateNonnegativeFit": [
+            91779654,
+            7070136
+          ]
+        },
+        "tb1Court2Send0": {
+          "fixedComputeTransient": [
+            198813,
+            581052
+          ],
+          "fitKnownBlocks": 0,
+          "nonFitKnownBlocks": 360,
+          "minimumPerBlock": [
+            171228,
+            -515208
+          ],
+          "maximumPerBlock": [
+            301187,
+            -81052
+          ],
+          "aggregateNonnegativeFit": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "rangeDaa": [
+        27720,
+        27900
+      ],
+      "left": {
+        "block": "8fcce2656bae600efd8ce007896a87e8641d7e38c70b0c682a01dc31a2181875cbe41d86c83572859768fa8cc7a087f1006a1499e2c8452086a7e42f490cc93a",
+        "daa": 27720,
+        "timestampMs": 1796910178068
+      },
+      "right": {
+        "block": "d616280be61c62c9b90ba523ffdb686f334a027d3905c7ae040d8037bc22f6a769bbf1c65551ba8ccabdae3a3f1d353bdf4ba494ee0bdb0cf121781696567212",
+        "daa": 27900,
+        "timestampMs": 1796939062903
+      },
+      "elapsedHeaderMilliseconds": 28884835,
+      "timestampReverseEdges": 0,
+      "selectedBlocks": 360,
+      "missingMassBlocks": [],
+      "observedNonCoinbaseTransactions": 83,
+      "observedNonCoinbaseBlocks": 69,
+      "scenarios": {
+        "observed": {
+          "fixedComputeTransient": [
+            0,
+            0
+          ],
+          "fitKnownBlocks": 360,
+          "nonFitKnownBlocks": 0,
+          "minimumPerBlock": [
+            361563,
+            31932
+          ],
+          "maximumPerBlock": [
+            500000,
+            500000
+          ],
+          "aggregateNonnegativeFit": [
+            174826392,
+            162861288
+          ]
+        },
+        "tb1": {
+          "fixedComputeTransient": [
+            94407,
+            249108
+          ],
+          "fitKnownBlocks": 339,
+          "nonFitKnownBlocks": 21,
+          "minimumPerBlock": [
+            267156,
+            -217176
+          ],
+          "maximumPerBlock": [
+            405593,
+            250892
+          ],
+          "aggregateNonnegativeFit": [
+            134596211,
+            75509444
+          ]
+        },
+        "tb1Court1Send0": {
+          "fixedComputeTransient": [
+            146610,
+            415080
+          ],
+          "fitKnownBlocks": 291,
+          "nonFitKnownBlocks": 69,
+          "minimumPerBlock": [
+            214953,
+            -383148
+          ],
+          "maximumPerBlock": [
+            353390,
+            84920
+          ],
+          "aggregateNonnegativeFit": [
+            102836490,
+            24711720
+          ]
+        },
+        "tb1Court1Send1": {
+          "fixedComputeTransient": [
+            165608,
+            445392
+          ],
+          "fitKnownBlocks": 291,
+          "nonFitKnownBlocks": 69,
+          "minimumPerBlock": [
+            195955,
+            -413460
+          ],
+          "maximumPerBlock": [
+            334392,
+            54608
+          ],
+          "aggregateNonnegativeFit": [
+            97308072,
+            15890928
+          ]
+        },
+        "tb1Court1Send2": {
+          "fixedComputeTransient": [
+            184606,
+            475704
+          ],
+          "fitKnownBlocks": 291,
+          "nonFitKnownBlocks": 69,
+          "minimumPerBlock": [
+            176957,
+            -443772
+          ],
+          "maximumPerBlock": [
+            315394,
+            24296
+          ],
+          "aggregateNonnegativeFit": [
+            91779654,
+            7070136
+          ]
+        },
+        "tb1Court2Send0": {
+          "fixedComputeTransient": [
+            198813,
+            581052
+          ],
+          "fitKnownBlocks": 0,
+          "nonFitKnownBlocks": 360,
+          "minimumPerBlock": [
+            162750,
+            -549120
+          ],
+          "maximumPerBlock": [
+            301187,
+            -81052
+          ],
+          "aggregateNonnegativeFit": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "rangeDaa": [
+        27900,
+        28080
+      ],
+      "left": {
+        "block": "d616280be61c62c9b90ba523ffdb686f334a027d3905c7ae040d8037bc22f6a769bbf1c65551ba8ccabdae3a3f1d353bdf4ba494ee0bdb0cf121781696567212",
+        "daa": 27900,
+        "timestampMs": 1796939062903
+      },
+      "right": {
+        "block": "ab2ec939b7daef4786c089b3b988de94bc6df5148cc8d7857cc9fbaa7b9909a7737fea42c67b84de8c9dbe93e37adb884726d062b8a7066f7f3d1e432107ac95",
+        "daa": 28080,
+        "timestampMs": 1796967421904
+      },
+      "elapsedHeaderMilliseconds": 28359001,
+      "timestampReverseEdges": 0,
+      "selectedBlocks": 360,
+      "missingMassBlocks": [],
+      "observedNonCoinbaseTransactions": 84,
+      "observedNonCoinbaseBlocks": 70,
+      "scenarios": {
+        "observed": {
+          "fixedComputeTransient": [
+            0,
+            0
+          ],
+          "fitKnownBlocks": 360,
+          "nonFitKnownBlocks": 0,
+          "minimumPerBlock": [
+            370140,
+            66240
+          ],
+          "maximumPerBlock": [
+            500000,
+            500000
+          ],
+          "aggregateNonnegativeFit": [
+            174841411,
+            162964204
+          ]
+        },
+        "tb1": {
+          "fixedComputeTransient": [
+            94407,
+            249108
+          ],
+          "fitKnownBlocks": 345,
+          "nonFitKnownBlocks": 15,
+          "minimumPerBlock": [
+            275733,
+            -182868
+          ],
+          "maximumPerBlock": [
+            405593,
+            250892
+          ],
+          "aggregateNonnegativeFit": [
+            136539229,
+            75352516
+          ]
+        },
+        "tb1Court1Send0": {
+          "fixedComputeTransient": [
+            146610,
+            415080
+          ],
+          "fitKnownBlocks": 290,
+          "nonFitKnownBlocks": 70,
+          "minimumPerBlock": [
+            223530,
+            -348840
+          ],
+          "maximumPerBlock": [
+            353390,
+            84920
+          ],
+          "aggregateNonnegativeFit": [
+            102483100,
+            24626800
+          ]
+        },
+        "tb1Court1Send1": {
+          "fixedComputeTransient": [
+            165608,
+            445392
+          ],
+          "fitKnownBlocks": 290,
+          "nonFitKnownBlocks": 70,
+          "minimumPerBlock": [
+            204532,
+            -379152
+          ],
+          "maximumPerBlock": [
+            334392,
+            54608
+          ],
+          "aggregateNonnegativeFit": [
+            96973680,
+            15836320
+          ]
+        },
+        "tb1Court1Send2": {
+          "fixedComputeTransient": [
+            184606,
+            475704
+          ],
+          "fitKnownBlocks": 290,
+          "nonFitKnownBlocks": 70,
+          "minimumPerBlock": [
+            185534,
+            -409464
+          ],
+          "maximumPerBlock": [
+            315394,
+            24296
+          ],
+          "aggregateNonnegativeFit": [
+            91464260,
+            7045840
+          ]
+        },
+        "tb1Court2Send0": {
+          "fixedComputeTransient": [
+            198813,
+            581052
+          ],
+          "fitKnownBlocks": 0,
+          "nonFitKnownBlocks": 360,
+          "minimumPerBlock": [
+            171327,
+            -514812
+          ],
+          "maximumPerBlock": [
+            301187,
+            -81052
+          ],
+          "aggregateNonnegativeFit": [
+            0,
+            0
+          ]
+        }
+      }
+    }
+  ],
+  "fullCycle": {
+    "rangeDaa": [
+      27360,
+      28080
+    ],
+    "left": {
+      "block": "fd427f5696a59beeadcf87238dd269a20525a6a4cfc50407aa24218e32c9e73c966393b8040178473628243ed55c8b35277a11d2e2d986c985cf152f0d6b6eb6",
+      "daa": 27360,
+      "timestampMs": 1796852572864
+    },
+    "right": {
+      "block": "ab2ec939b7daef4786c089b3b988de94bc6df5148cc8d7857cc9fbaa7b9909a7737fea42c67b84de8c9dbe93e37adb884726d062b8a7066f7f3d1e432107ac95",
+      "daa": 28080,
+      "timestampMs": 1796967421904
+    },
+    "elapsedHeaderMilliseconds": 114849040,
+    "timestampReverseEdges": 0,
+    "selectedBlocks": 1440,
+    "missingMassBlocks": [],
+    "observedNonCoinbaseTransactions": 331,
+    "observedNonCoinbaseBlocks": 264,
+    "scenarios": {
+      "observed": {
+        "fixedComputeTransient": [
+          0,
+          0
+        ],
+        "fitKnownBlocks": 1440,
+        "nonFitKnownBlocks": 0,
+        "minimumPerBlock": [
+          361563,
+          31932
+        ],
+        "maximumPerBlock": [
+          500000,
+          500000
+        ],
+        "aggregateNonnegativeFit": [
+          699588484,
+          652533976
+        ]
+      },
+      "tb1": {
+        "fixedComputeTransient": [
+          94407,
+          249108
+        ],
+        "fitKnownBlocks": 1356,
+        "nonFitKnownBlocks": 84,
+        "minimumPerBlock": [
+          267156,
+          -217176
+        ],
+        "maximumPerBlock": [
+          405593,
+          250892
+        ],
+        "aggregateNonnegativeFit": [
+          538995833,
+          303967652
+        ]
+      },
+      "tb1Court1Send0": {
+        "fixedComputeTransient": [
+          146610,
+          415080
+        ],
+        "fitKnownBlocks": 1176,
+        "nonFitKnownBlocks": 264,
+        "minimumPerBlock": [
+          214953,
+          -383148
+        ],
+        "maximumPerBlock": [
+          353390,
+          84920
+        ],
+        "aggregateNonnegativeFit": [
+          415586640,
+          99865920
+        ]
+      },
+      "tb1Court1Send1": {
+        "fixedComputeTransient": [
+          165608,
+          445392
+        ],
+        "fitKnownBlocks": 1176,
+        "nonFitKnownBlocks": 264,
+        "minimumPerBlock": [
+          195955,
+          -413460
+        ],
+        "maximumPerBlock": [
+          334392,
+          54608
+        ],
+        "aggregateNonnegativeFit": [
+          393244992,
+          64219008
+        ]
+      },
+      "tb1Court1Send2": {
+        "fixedComputeTransient": [
+          184606,
+          475704
+        ],
+        "fitKnownBlocks": 1176,
+        "nonFitKnownBlocks": 264,
+        "minimumPerBlock": [
+          176957,
+          -443772
+        ],
+        "maximumPerBlock": [
+          315394,
+          24296
+        ],
+        "aggregateNonnegativeFit": [
+          370903344,
+          28572096
+        ]
+      },
+      "tb1Court2Send0": {
+        "fixedComputeTransient": [
+          198813,
+          581052
+        ],
+        "fitKnownBlocks": 0,
+        "nonFitKnownBlocks": 1440,
+        "minimumPerBlock": [
+          162750,
+          -549120
+        ],
+        "maximumPerBlock": [
+          301187,
+          -81052
+        ],
+        "aggregateNonnegativeFit": [
+          0,
+          0
+        ]
+      }
+    }
+  }
+}

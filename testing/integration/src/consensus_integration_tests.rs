@@ -763,7 +763,7 @@ async fn json_test(file_path: &str, concurrency: bool) {
     let params = {
         let first_line = lines.next().unwrap();
         let parsed_params = if let Ok(override_params) = serde_json::from_str::<OverrideParams>(&first_line) {
-            Some(DEVNET_PARAMS.override_params(override_params))
+            Some(DEVNET_PARAMS.override_params(override_params).expect("valid integration overrides"))
         } else {
             None
         };

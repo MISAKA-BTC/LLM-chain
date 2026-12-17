@@ -1,0 +1,347 @@
+{
+  "scope": "T12-IBD-001 and T12-STOP-021, isolated peer04. Receipt validation does not establish a completed sync, a public join, or restorable data.",
+  "ready": false,
+  "updatedJst": "2026-12-17T02:33:31+09:00",
+  "node": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "reader": "38caa12bb62e58ff674b5803a0f88457c602dddb",
+  "secondsLimit": 21600,
+  "observedBeforeStop": {
+    "sink": "84532c6c84adc8c2a034cf6abcb705a03725777f8e73d346883b9088863861a36b67ab8dc8ea81fd714fde6719a70fe5c9a399b7133d5f7b88134386369617da",
+    "daa": 19149,
+    "pruningPoint": "407574736aa05910e4287fb31149f1cad1c2351fcabf5d37291e37a5fda6cf6c3dfe70f6cc17eb962295351d226be5bf4a278a0ad01ce894f3767f3b4ea0098e",
+    "pid": 2140944,
+    "startTicks": 500806415,
+    "metrics": {
+      "networkDifficulty": 1.0000001192093038,
+      "networkMempoolSize": 0,
+      "networkPastMedianTime": 1793579256515,
+      "networkTipHashesCount": 1,
+      "networkVirtualDaaScore": 19149,
+      "networkVirtualParentHashesCount": 1,
+      "nodeBlocksSubmittedCount": 417662,
+      "nodeBodiesProcessedCount": 196735,
+      "nodeChainBlocksProcessedCount": 45867,
+      "nodeDatabaseBlocksCount": 11758,
+      "nodeDatabaseHeadersCount": 16947,
+      "nodeDependenciesProcessedCount": 260891,
+      "nodeHeadersProcessedCount": 220927,
+      "nodeMassProcessedCount": 5919109328,
+      "nodeTransactionsProcessedCount": 248514
+    },
+    "serverTime": 1797441833356,
+    "monotonicNs": 5029626977539110,
+    "elapsedNs": 12155804,
+    "io": {
+      "rchar": "119390983804",
+      "wchar": "160114889625",
+      "syscr": "37973616",
+      "syscw": "7230008",
+      "read_bytes": "6996881408",
+      "write_bytes": "161129717760",
+      "cancelled_write_bytes": "44267143168"
+    }
+  },
+  "beforeStopSha256": "e7d4b7e5cfdc3da9380f048e27b3a54891d7ec2110673a7c4fbfe65c903e2d92",
+  "interruption": {
+    "controllerExit": 1,
+    "timeout": true,
+    "body": {
+      "scope": "interrupted",
+      "peer": "127.0.0.1:42911",
+      "target": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+      "logSha256": "8f743030ac2bddb6932dbb036b121a123cf7870ef1a223097b1fe37a2cd1124c",
+      "logBytes": 168345027,
+      "requests": [
+        {
+          "missing": 220253,
+          "first": "152e0dcc3c38f8f67b8b714681896a173f05e2e763f4d12d89751c60ed97497ca5ed9a78a0ea213f0c0c4f70739ce932c945c629940e8045efb069656a4e8981",
+          "firstDaa": 7392,
+          "last": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+          "lastDaa": 24338,
+          "processed": 193644,
+          "percent": 69,
+          "finalCount": 193644,
+          "finalPercent": 69
+        }
+      ],
+      "disconnectAfterStop": false,
+      "localConsensusExitAfterStop": true,
+      "ibdSuccess": false
+    },
+    "outcomeSha256": "dc8bfd67ac1117515c9c9968cab5836166f616aa9c0f021c8340c322ad7c5aab",
+    "pinSha256": "2a5b4199e6d78924a03fa6b02099cd6dfca8dfbf2b700893dfb3304e752ac750",
+    "joinVerified": false
+  },
+  "observationsSha256": "23c763ef2d9003601145ebbdec76c34df39999865dd22bc520104768df2f13bb",
+  "shutdown": [
+    {
+      "who": "receiver",
+      "report": {
+        "scope": "one isolated peer shutdown only",
+        "pid": 2140944,
+        "requestNs": 5029664699563173,
+        "waitCompletedNs": 5029670237278695,
+        "parentElapsedNs": 5537715522,
+        "db": [
+          2049,
+          6861247
+        ],
+        "pidfdReadyObservedNs": 5029670090472978,
+        "pidGoneObservedNs": 5029670254487668,
+        "lastPidfdNotReadyNs": 5029670022904685,
+        "locksGoneObservedNs": 5029667282648420,
+        "bannerObservedNs": 5029667563211503,
+        "workerSamplesAfterBanner": 16,
+        "ibdSuccessProven": false,
+        "startTicks": 500806415,
+        "samples": 1371,
+        "exitSha256": "2fc3a3092a5357a15b96402d093dd2acd6c9d59d1a1974717f5ccb35591e9664"
+      },
+      "observerSha256": "0c386e0ace258594a4782b240720f98c26fa9ab2e9e8b2a1a9cdab3df48fbb03",
+      "receipt": {
+        "pid": 2140944,
+        "requested": true,
+        "returncode": 0,
+        "exitSignal": null,
+        "groupRemaining": false,
+        "requestMonotonicNs": 5029664699563173,
+        "waitStartedMonotonicNs": 5029664699765977,
+        "waitCompletedMonotonicNs": 5029670237278695,
+        "timeoutSeconds": 300,
+        "timedOut": false,
+        "timeoutMonotonicNs": null,
+        "forced": false,
+        "killRequestedMonotonicNs": null,
+        "killWaitTimedOut": false,
+        "dbBefore": [
+          2049,
+          6861247
+        ],
+        "dbAfter": [
+          2049,
+          6861247
+        ],
+        "preStopLogBytes": 168343219
+      }
+    },
+    {
+      "who": "source",
+      "report": {
+        "scope": "one isolated peer shutdown only",
+        "pid": 2140566,
+        "requestNs": 5029670252475805,
+        "waitCompletedNs": 5029673095660961,
+        "parentElapsedNs": 2843185156,
+        "db": [
+          55,
+          6862098
+        ],
+        "pidfdReadyObservedNs": 5029673085095319,
+        "pidGoneObservedNs": 5029673098613280,
+        "lastPidfdNotReadyNs": 5029673027807349,
+        "locksGoneObservedNs": 5029672231579502,
+        "bannerObservedNs": 5029672537841878,
+        "workerSamplesAfterBanner": 7,
+        "ibdSuccessProven": false,
+        "startTicks": 500801478,
+        "samples": 1410,
+        "exitSha256": "ed72cdd2163d9d4d1245fb051621dd141799015b1a7448f96242dc2f232da562"
+      },
+      "observerSha256": "82ac1c61f6279e35b7c136a327b9498bb8def2e8e2690d0b3bdc81fa7c3f71e6",
+      "receipt": {
+        "pid": 2140566,
+        "requested": true,
+        "returncode": 0,
+        "exitSignal": null,
+        "groupRemaining": false,
+        "requestMonotonicNs": 5029670252475805,
+        "waitStartedMonotonicNs": 5029670252532720,
+        "waitCompletedMonotonicNs": 5029673095660961,
+        "timeoutSeconds": 300,
+        "timedOut": false,
+        "timeoutMonotonicNs": null,
+        "forced": false,
+        "killRequestedMonotonicNs": null,
+        "killWaitTimedOut": false,
+        "dbBefore": [
+          55,
+          6862098
+        ],
+        "dbAfter": [
+          55,
+          6862098
+        ],
+        "preStopLogBytes": 673970900
+      }
+    }
+  ],
+  "observedLeases": [
+    {
+      "scope": "observed-leases-only",
+      "observedLeasesReleased": true,
+      "leases": 798454,
+      "events": {
+        "reserve": 798442,
+        "materialized": 399234,
+        "split": 12,
+        "release": 798454,
+        "merge": 4
+      },
+      "chargedBytes": {
+        "Native": 6149377126,
+        "Transport": 106274523154,
+        "Snapshot": 71232
+      },
+      "returnedBytes": {
+        "Native": 6149377126,
+        "Transport": 106274523154,
+        "Snapshot": 71232
+      },
+      "logBytes": 673971782,
+      "shutdownOffset": 673971697,
+      "logSha256": "33edea27f5631d2f922cdf6d19960d6b2b05f44f1f083f7d75a6a9eaff6f0cfc",
+      "lastReleaseSeqReservedPending": {
+        "1": [
+          998105,
+          0,
+          0
+        ],
+        "11": [
+          998010,
+          0,
+          0
+        ],
+        "37": [
+          15,
+          0,
+          0
+        ]
+      },
+      "log": "decl-source.log",
+      "pid": 2140566,
+      "preStopLogBytes": 673970900,
+      "exitSha256": "ed72cdd2163d9d4d1245fb051621dd141799015b1a7448f96242dc2f232da562"
+    },
+    {
+      "scope": "observed-leases-only",
+      "observedLeasesReleased": true,
+      "leases": 220723,
+      "events": {
+        "reserve": 121619,
+        "materialized": 112085,
+        "split": 99104,
+        "release": 220723,
+        "merge": 92857
+      },
+      "chargedBytes": {
+        "Native": 8682123569658,
+        "Transport": 1995052268
+      },
+      "returnedBytes": {
+        "Native": 8682123569658,
+        "Transport": 1995052268
+      },
+      "logBytes": 168345027,
+      "shutdownOffset": 168344942,
+      "logSha256": "8f743030ac2bddb6932dbb036b121a123cf7870ef1a223097b1fe37a2cd1124c",
+      "lastReleaseSeqReservedPending": {
+        "1": [
+          430592,
+          0,
+          0
+        ],
+        "4": [
+          23820,
+          0,
+          0
+        ],
+        "30": [
+          15,
+          0,
+          0
+        ]
+      },
+      "log": "decl-receiver.log",
+      "pid": 2140944,
+      "preStopLogBytes": 168343219,
+      "exitSha256": "2fc3a3092a5357a15b96402d093dd2acd6c9d59d1a1974717f5ccb35591e9664"
+    }
+  ],
+  "leaseAndRestartExit": 1,
+  "reason": "failed IBD or reopen",
+  "reopened": false,
+  "realOver320MiB": false,
+  "linuxCheck": {
+    "commit": "176b03e0dafb4ec181b101b3e1aadf09db517da3",
+    "exit": 1,
+    "reason": "IBD reserve",
+    "samples": 159,
+    "elapsedSampleSeconds": 474.924380591,
+    "availableStartBytes": 17416867840,
+    "availableEndBytes": 8411389952,
+    "memoryReserveBytes": 8589934592,
+    "cgroup": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0",
+    "diskEndBytes": 190950023168,
+    "regressionStarted": false
+  },
+  "pending": {
+    "continuation": "Only after the previous reader rejects the recorded local shutdown before any node restart, all prior processes exit and the shared resource checks pass.",
+    "manifestSha256": {
+      "resume102": "c7fa7701b54ee039f7c63a8ad978eece1d3fe052d45dcc643b8783d4ae482a91",
+      "post103": "14f23b6a95234ef171df897874b17e73dd9af44c479b2f1ecae19a74f241ea69",
+      "resume113": "664812913f200cacdbbe68e01fb59220ab6f611fd6bece1be10dba7245343325",
+      "post114": "113344203ada0144b0094a9853fa835abbb3fa58ec82b9cf995420c2bc5500eb"
+    },
+    "readerTests": 10,
+    "linuxShellCases": 14,
+    "macShellFixture": "failed before Linux check: noncanonical TMPDIR, no flock",
+    "resumeStarted": false,
+    "postStarted": false
+  },
+  "public": {
+    "probe": "preflight-31046.json",
+    "sha256": "e278bfe2206a94304e641b906fc0f17a91865e1d43650b9be95bf290e3501a74",
+    "rollout": false
+  },
+  "filesSha256": {
+    "gate92-176b03e0d/result.exit": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865",
+    "gate92-176b03e0d/run.log": "76e974ae332085c60d6b6fb25c6d55d2bf6bca9adaff6a30532060193fecf85e",
+    "gate92-176b03e0d/types.log": "137ff00fdf26e9ff84f2fb51349a64115c65c72589a30cd2152ae6a2553f3a15",
+    "gate92-176b03e0d/types.metrics": "7e291265c553e22e3d76da9f9918cf35c1e22ea7c3bc61d56c36e414cafb7dfb",
+    "leasecheck04/exit": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865",
+    "leasecheck04/log": "5dc9301ade4c3f95970fcc1fe08db90194827181e007aee6385af917bc4c9c0d",
+    "observe04/outcome.json": "dc8bfd67ac1117515c9c9968cab5836166f616aa9c0f021c8340c322ad7c5aab",
+    "peer02/decl-receiver-exit.json": "2fc3a3092a5357a15b96402d093dd2acd6c9d59d1a1974717f5ccb35591e9664",
+    "peer02/decl-source-exit.json": "ed72cdd2163d9d4d1245fb051621dd141799015b1a7448f96242dc2f232da562",
+    "peer04/probe.exit": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865",
+    "peer04/probe.log": "0e8a77dbd37ffd8307c521fdd52045630761dde06e4b8f61849d964662831729",
+    "post114/preflight.log": "c32e5189ca1f65e67202a66a498ae886124627e1a5579273051f00df35d13e2e",
+    "resume113/preflight.log": "7e12db562efc833011b90158a6f5d8d0ccd57bdd04ba86bc4489b2153da7f93c",
+    "resume113/test.log": "1d77f82fd570ae084eda9abb23a0923db8381e507643be5058be666525454a88",
+    "review112/guard.log": "2f693d7b0bee3fa6870510097349441412a19fd4d5be9e9dcaada883c1885f51"
+  },
+  "mac": {
+    "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "capacityObservedUtc": "2026-12-16T17:33:31.965468+00:00",
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38860951552,
+      "diskMarginBytes": 6683315642,
+      "belowMinimum": true
+    },
+    "repeat": {
+      "successes": 751,
+      "ignored": 1,
+      "completed": false
+    },
+    "sessionStarted": false,
+    "claims": 0
+  }
+}

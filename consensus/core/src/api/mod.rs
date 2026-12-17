@@ -48,6 +48,8 @@ pub use tokenizer_registration_v1::*;
 /// balances and spent/unknown outpoints are explicit; storage failures are errors.
 #[derive(Clone, Debug)]
 pub struct PalwAcceptanceReadsV1 {
+    /// Internal snapshot identity for local wallet reads. Never serialized on the RPC.
+    pub virtual_parents: BlockHashSet,
     pub sink: BlockHash,
     pub virtual_daa: u64,
     pub reserve_balances: Vec<(BlockHash, Option<u64>)>,
@@ -230,9 +232,42 @@ pub struct BlockValidationFutures {
     pub virtual_state_task: BlockValidationFuture,
 }
 
+/// Local progress token for an authenticated history walk. Never transmitted to peers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ChainHistoryScopeV1 {
+    pub import_epoch: u64,
+    pub pruning_point: BlockHash,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ChainAncestorSliceV1 {
+    Complete(bool),
+    Continue { scope: ChainHistoryScopeV1, authenticated_edges: u64 },
+    LocalUnavailable(String),
+}
+
+/// Local GC decision, the selected sink and virtual DAA used by the deciding
+/// check (when known), and its diagnostic basis. A reversible pin can come
+/// from a different block. Only the bool authorizes retention or release.
+pub type PalwMaterialGcObservationV1 = (bool, Option<(Hash64, u64)>, &'static str);
+
 /// Abstracts the consensus external API
 #[allow(unused_variables)]
 pub trait ConsensusApi: Send + Sync {
+    fn gc2_has_certificate_v1(&self, profile: crate::Hash64, id: crate::Hash64) -> std::io::Result<bool> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
+    }
+    /// Raw transport data only. Complete native history authentication is required on submit.
+    fn gc2_submit_certificate_v1(&self, original: BlockHash, bytes: &[u8]) -> std::io::Result<crate::palw_gc2::relay::CertificateSubmitV1> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate relay unavailable"))
+    }
+    fn gc2_certificate_inventory_v1(&self, profile: crate::Hash64, after: crate::Hash64, limit: u8) -> std::io::Result<crate::palw_gc2::relay::CertificateInventoryV1> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
+    }
+    fn gc2_certificate_frame_v1(&self, profile: crate::Hash64, id: crate::Hash64) -> std::io::Result<Option<crate::palw_gc2::relay::CertificateFrameV1>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 certificate archive unavailable"))
+    }
+
     /// Acquire a read session for a literal accepted Positive source request.
     /// The actual implementation revalidates current generation/root/prefix
     /// on each operation. This default grants no duty or completion authority.
@@ -309,6 +344,18 @@ pub trait ConsensusApi: Send + Sync {
         Err(RuleError::LocalNativeCapacityUnavailable(crate::palw_native_resource_v1::NativeCoverageV1::unsupported::<BlockTemplate>(
             "receipt template convergence",
             "consensus implementation has no finalizer",
+        )))
+    }
+
+    /// Project the ordinary full fold of one actual signed candidate. A
+    /// changed root is returned explicitly for normal work regeneration.
+    fn project_palw_signed_template_v1(
+        &self,
+        _template: BlockTemplate,
+        _budget: &mut crate::block::PalwTemplateProjectionBudgetV1,
+    ) -> Result<crate::block::PalwTemplateProjectionResultV1, RuleError> {
+        Err(RuleError::LocalNativeCapacityUnavailable(crate::palw_native_resource_v1::NativeCoverageV1::unsupported::<BlockTemplate>(
+            "producer full template projection", "consensus implementation has no full projector",
         )))
     }
 
@@ -462,6 +509,13 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Process-local version of the published virtual state, for bracketing
+    /// related producer reads on the same consensus instance. No chain meaning.
+    /// Implementations without a publication counter cannot attest a combined view.
+    fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+        None
+    }
+
     /// **What a `ConsensusV2` block producer must read from chain state** — see
     /// [`crate::palw_producer_v2`] for why it is one derived answer rather than the ingredients.
     ///
@@ -480,6 +534,12 @@ pub trait ConsensusApi: Send + Sync {
     /// Return the selected parent's finality point and whether it covers the recovery anchor.
     fn palw_tb1_recovery_anchor(&self, _tip: BlockHash, _anchor: BlockHash) -> std::io::Result<(BlockHash, bool)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 recovery anchor unavailable"))
+    }
+
+    /// Check the original native publication boundary at the prospective or historical batch parent.
+    fn palw_tb1_batch_parent_stable(&self, _tip: BlockHash, _parent: BlockHash, _close: BlockHash,
+        _purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose) -> std::io::Result<bool> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 historical finality unavailable"))
     }
 
     /// Validate a prospective first common cohort against one selected state, finality point and UTXO view.
@@ -515,13 +575,87 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "PQ branch registry unavailable"))
     }
 
+    fn palw_exec_tx_live_claims(&self, _tip: BlockHash) -> std::io::Result<(u64, BlockHash, Vec<BlockHash>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "EXEC_TX inventory unavailable"))
+    }
+
+    fn palw_exec_tx_budget(&self, _tip: BlockHash, _claim: BlockHash)
+        -> std::io::Result<(u64, Option<crate::palw_state_v2::exec_carrier::tx_budget::BudgetView>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "EXEC_TX budget unavailable"))
+    }
+
     fn palw_exec_credit_state(&self, _tip: BlockHash, _work: BlockHash)
         -> std::io::Result<(u64, Option<crate::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1>)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "EXEC credit state unavailable"))
     }
 
+    /// Authenticate one paid EXEC draft for the local producer. Does not reserve a slot.
+    fn palw_tb1_check_exec_draft(
+        &self, _tip: BlockHash, _source_parent: BlockHash, _candidate_daa: u64, _payload: &[u8],
+    ) -> std::io::Result<(u64, BlockHash, BlockHash, u8)> {
+        Err(std::io::Error::other("shared EXEC draft verification is unavailable"))
+    }
+
     fn palw_tb1_key_binding_preview(&self, _tip: BlockHash, _daa: u64, _payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 key registration preview unavailable"))
+    }
+
+    /// Derive the default successor proposal, or authenticate an already reviewed proposal.
+    /// An empty proposal requests deterministic derivation from the pinned committed state.
+    fn palw_tb1_successor_schedule_review(
+        &self, _tip: BlockHash, _assignment: BlockHash, _proposal: &[u8],
+    ) -> std::io::Result<(u64, BlockHash, Vec<u8>, serde_json::Value)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 successor schedule review unavailable"))
+    }
+
+    /// Bounded, read-only preparation against the actual current selected
+    /// parent poststate. An empty descriptor requests context; canonical bytes
+    /// additionally run the unchanged native adoption predicate.
+    fn palw_gc2_capacity_adoption_review_v1(
+        &self, _tip: BlockHash, _descriptor: &[u8],
+    ) -> std::io::Result<(u64, serde_json::Value)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "current GC2 capacity review unavailable"))
+    }
+
+    /// Producer candidate only. No accepted link, certification or economic authority.
+    fn palw_gc2_work_proposal(
+        &self, _selected_header: BlockHash, _state_point: BlockHash, _close: BlockHash, _slot: u64, _reservation: BlockHash,
+    ) -> std::io::Result<crate::palw_gc2::runtime::WorkProposalV1> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 work proposals unavailable"))
+    }
+
+    /// Fixed-size, unsigned dealer request against the state after the pinned tip.
+    fn palw_gc2_selected_calendar_quote(&self, _tip: BlockHash, _anchor: BlockHash, _accepted_daa: u64, _version: u16, _request: &[u8])
+        -> std::io::Result<(u64, Hash64, bool, crate::palw_gc2::selected_calendar::SelectedAllocation, Option<(u64, u64, bool)>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected dealer calendar unavailable"))
+    }
+
+    /// Unsigned worker observation. The native node selects the actual next template coordinates.
+    fn palw_gc2_claim_service(&self, _tip: BlockHash, _key: BlockHash, _g14: bool)
+        -> std::io::Result<(u64, u64, u64, Option<(BlockHash, bool, bool)>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "conditional GC2 claim service unavailable"))
+    }
+
+    /// Read-only view of a single published GC2 ledger selection.
+    fn palw_gc2_dag_selection_v1(&self, _tip: BlockHash) -> std::io::Result<(u64, String)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 selection unavailable"))
+    }
+
+    fn palw_gc2_conditional_status(&self, _tip: BlockHash, _reservation: BlockHash, _blue: u64, _daa: u64)
+        -> std::io::Result<(u64, Option<String>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "conditional GC2 status unavailable"))
+    }
+
+    fn palw_gc2_event_funding_review(&self, _tip: BlockHash, _reservation: BlockHash, _expected_candidate_daa: Option<u64>)
+        -> std::io::Result<(u64, u64, u64, BlockHash, BlockHash, BlockHash)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected GC2 funding review unavailable"))
+    }
+
+    /// Read-only preflight of the exact signed Original4. These observations
+    /// do not certify work, reserve inputs or replace ordinary submission.
+    fn palw_gc2_original_review(&self, _tip: BlockHash, _blue: u64, _daa: u64, _packet: &[u8])
+        -> std::io::Result<(u64, Hash64, Hash64, [Hash64; 4])> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 Original review unavailable"))
     }
 
     fn palw_tb1_common_panel_intake(&self, _tip: BlockHash, _close: BlockHash, _daa: u64, _packet: &[u8])
@@ -625,6 +759,43 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Resolve a signing or funding window from the selected original contract.
+    fn palw_tb1_event_service(&self, tip: BlockHash, assignment: BlockHash) -> std::io::Result<bool> {
+        let mut event = None;
+        self.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            if event.is_some() || state.last_point().is_none_or(|p| p.block != tip) {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "TB1 event contract query changed state point"));
+            }
+            event = Some(state.tb1_event_service(assignment)?);
+            Ok(())
+        })?;
+        event.ok_or_else(|| std::io::ErrorKind::WouldBlock.into())
+    }
+
+    fn palw_tb1_service_permits(&self, tip: BlockHash, assignment: BlockHash, purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose,
+        service: crate::palw_tb1::split_windows::Service, daa: u64) -> std::io::Result<bool> {
+        let mut allowed = false;
+        self.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            let point = state.last_point().filter(|p| p.block == tip).ok_or(std::io::ErrorKind::WouldBlock)?;
+            let blue = point.blue_score.checked_add(1).ok_or(std::io::ErrorKind::InvalidData)?;
+            allowed = state.tb1_service_permits_at(assignment, purpose, service, blue, daa)?;
+            Ok(())
+        })?;
+        Ok(allowed)
+    }
+
+    /// Rebuild an unsigned container for the holder's original signed event votes.
+    fn palw_tb1_event_freeze_packet(&self, _tip: BlockHash, _purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose,
+        _close: BlockHash, _packets: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Authenticate the referenced source at its release DAA and reconstruct the certificate at tip.
+    fn palw_tb1_reopen_release_batch(&self, tip: BlockHash, purpose: crate::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, packets: &[Vec<u8>], _source_block: BlockHash) -> std::io::Result<Vec<u8>> {
+        self.palw_tb1_assemble_release_batch(tip, purpose, close, packets)
+    }
+
     fn palw_schedule_mass_parameters(&self) -> std::io::Result<crate::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native SCHEDULE mass parameters unavailable"))
     }
@@ -632,6 +803,12 @@ pub trait ConsensusApi: Send + Sync {
     /// Four still-backed common service lots in a single selected parent and UTXO view.
     fn palw_schedule_service_backed(&self, _tip: BlockHash, _assignment: BlockHash) -> std::io::Result<bool> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "selected SCHEDULE funding view unavailable"))
+    }
+
+    /// Resolve the original PREPARED plan for a journal's assignment on the selected branch.
+    fn palw_tb1_prepared_mining_epoch(&self, _tip: BlockHash, _assignment: BlockHash)
+        -> std::io::Result<Option<crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "original TB1 mining plan unavailable"))
     }
 
     /// Resolve the still-funded original common mining obligation at this selected tip.
@@ -781,6 +958,84 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_qf1_public_end_original(&self, _tip: BlockHash, _claim: BlockHash, _record: crate::palw_tb1::panel_material::PublicEndRecord)
         -> std::io::Result<Option<BlockHash>> { Err(std::io::ErrorKind::Unsupported.into()) }
 
+    /// Reauthenticate the selected slot's original accepted funding, native
+    /// parent commitment and dealer/owner signatures before opening custody.
+    /// Missing history is retryable; retained grant rows alone grant no authority.
+    fn palw_gc2_verify_funding_v1(&self, _tip: BlockHash, _slot: BlockHash) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Paid-stage ownership checked against the selected native capture. The
+    /// accepting group and literal source body are separately verified by the caller.
+    fn palw_gc2_paid_vss_action_v1(&self,_tip:BlockHash,_accepting:BlockHash,_source:BlockHash,_tx:BlockHash,
+        _slot:BlockHash,_reservation:BlockHash,_phase:u8)->std::io::Result<bool>{
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Visit the immutable per-Original payment chain at the exact requested historical state.
+    fn palw_gc2_visit_shared_vss_payments(&self, _tip: BlockHash, _slot: BlockHash,
+        _terms: &crate::palw_state_v2::gc2_dealer_funding::FundingTerms,
+        _visit: &mut dyn FnMut(crate::palw_state_v2::gc2_dealer_publication::Gc2StagePayment) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// A native bounded history of the original signed VSS phase for this
+    /// selected slot. Kept owned across local custody and outbox operations.
+    fn palw_gc2_public_vss_v1(&self, _tip: BlockHash, _slot: BlockHash)
+        -> std::io::Result<Option<crate::palw_tb1::vss_public::gc2::Gc2VssHistory>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Authorize the explicitly named original sponsor input and actual signed
+    /// stage packet at this selected tip before constructing a paid carrier.
+    fn palw_gc2_stage_funding_v1(&self, _tip: BlockHash, _slot: BlockHash, _payload: &[u8],
+        _input: crate::tx::TransactionOutpoint) -> std::io::Result<Option<crate::palw_state_v2::gc2_dealer_publication::Gc2StageFunding>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Select publication references from the exact native slot, never from
+    /// a worker-supplied claim, certificate or preparation locator.
+    fn palw_gc2_publication_payload_v1(&self, _tip: BlockHash, _slot: BlockHash,
+        _action: crate::palw_state_v2::gc2_dealer_publication::Gc2PublicationAction)
+        -> std::io::Result<Option<Vec<u8>>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Reconstruct a prospective one-shot GC2 consent statement from this
+    /// node's exact native state. A plain remote DTO cannot authorize signing.
+    fn palw_gc2_freeze_statement_v1(&self, _tip: BlockHash, _slot: BlockHash)
+        -> std::io::Result<Option<crate::palw_tb1::publication::gc2::freeze_consent::FreezeConsentStatement>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Borrow a fully authenticated prospective GC2 release gate while its
+    /// original qualification, funding and actual branch remain retained.
+    fn palw_gc2_with_publication_v1(&self, _tip: BlockHash, _slot: BlockHash,
+        _visit: &mut dyn FnMut(&crate::palw_tb1::publication::gc2::GateCPublication<'_>) -> std::io::Result<()>)
+        -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Open a live, fully reconstructed Gate C worker assignment after the
+    /// independent CERT payment. A caller publishes its local output only on
+    /// successful return after the final selected-generation recheck.
+    fn palw_gc2_with_gate_c_assignment_v1(&self,_tip:BlockHash,_slot:BlockHash,
+        _visit:&mut dyn FnMut(&crate::palw_state_v2::gc2_panel_v2::Gc2PanelFreeze,
+            &crate::palw_gc2::attestation::GateCAssignment<'_>)->std::io::Result<()>)->std::io::Result<bool>{
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_gc2_panel_replay_work_v2(&self,_tip:BlockHash,_slot:BlockHash)
+        ->std::io::Result<Option<crate::palw_tb1::qf1_terminal_carrier::HistoryWork>>{
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Selected Original and G14 receipt for a GC2 registration. Legacy admissions
+    /// and ledgers with no GC2 Original writer have no such receipt.
+    fn palw_gc2_original_receipt(&self, _close: BlockHash, _original: BlockHash)
+        -> std::io::Result<Option<crate::palw_tb1::publication::gc2::SelectedOriginalReceipt>> {
+        Ok(None)
+    }
+
     /// Accepted Original block indexed by the selected ledger, for holders whose request body was pruned.
     fn palw_qf1_original_block(&self, _tip: BlockHash, _original: BlockHash) -> std::io::Result<Option<BlockHash>> {
         Ok(None)
@@ -828,6 +1083,22 @@ pub trait ConsensusApi: Send + Sync {
         Err("MAD2 authority state unavailable".into())
     }
 
+    /// Isolated external-lock V1. Returns the local publication generation,
+    /// latest selected ledger and verified, contiguous protected prefix.
+    fn market_lock_publication_v1(&self) -> std::io::Result<(u64, BlockHash, BlockHash)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Pin the previously observed publication for one short local receipt
+    /// operation. The action must never reenter consensus or call a network
+    /// service. An error from the action may follow a committed receipt.
+    fn with_market_lock_publication_v1(
+        &self, _generation: u64, _tip: BlockHash, _confirmed: BlockHash,
+        _action: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn moe3_position_view(
         &self, _parent: BlockHash, _model: Hash64, _owner: Hash64, _spender: Hash64,
         _bond: Option<crate::palw_state_v2::PalwBondKeyV2>,
@@ -837,6 +1108,7 @@ pub trait ConsensusApi: Send + Sync {
 
     fn palw_moe3_check_funding_source(
         &self, _parent: BlockHash, _daa: u64, _job: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        _contract: crate::palw_state_v2::moe3_award::SourceContract,
     ) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
@@ -896,6 +1168,12 @@ pub trait ConsensusApi: Send + Sync {
     /// Returns that generation for a second check immediately before inference.
     fn palw_producer_context_v1(&self, _parent: BlockHash, _daa: u64, _root: Hash64) -> Result<u64, String> {
         Err("local producer context is unavailable".into())
+    }
+
+    /// Recheck the checked ledger tip, virtual clock and stable import generation
+    /// as one local publication before starting or releasing producer work.
+    fn palw_producer_view_current_v1(&self, _parent: BlockHash, _daa: u64, _epoch: u64) -> bool {
+        false
     }
 
     /// **What the free-prompt lane would charge one commitment, before anyone pays to carry it**
@@ -966,6 +1244,129 @@ pub trait ConsensusApi: Send + Sync {
             crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
         ))
     }
+    /// Authoritative wallet lock set with the selected ledger point and virtual DAA
+    /// that were used to evaluate it.
+    fn palw_locked_bond_outpoints_with_point_v1(
+        &self,
+    ) -> Result<(BlockHash, u64, Vec<TransactionOutpoint>), crate::palw_state_v2::PalwStateV2Error> {
+        Err(crate::palw_state_v2::PalwStateV2Error::NativeContextUnavailable(
+            crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+        ))
+    }
+
+    /// Authenticate one realized GC2 service payout bundle against the current
+    /// selected branch and spendable native UTXO. Stored local receipts are
+    /// candidates only; restart and reorg must call this reader again.
+    /// Actual new v2 close registration bytes, authenticated by its native
+    /// accepted receipt and exact tagged source body. Legacy rounds cannot stand in.
+    fn palw_fast_exec_registration_v1(&self, _tip: Hash64, _close: Hash64, _slot: u64) -> std::io::Result<Option<Vec<u8>>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Recheck an unsigned finite lease against its authenticated source and
+    /// the current candidate clocks, real collateral and reserved capacity.
+    fn palw_fast_cycle_lease_preflight_v1(&self, _tip: BlockHash,
+        _lease: &crate::palw_fast_final600::cycle::CycleLeaseV1) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Recheck the exact signed Job at the current candidate clocks and UTXOs.
+    /// The original selected source and snapshot remain immutable on retries.
+    fn palw_fast_job_preflight_v1(&self, _tip: BlockHash,
+        _offer: &crate::palw_fast_final600::offer::JobOfferV1) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_fast_exec_close_v2(&self, _tip: BlockHash, _cycle: Hash64)
+        -> std::io::Result<Option<crate::palw_state_v2::fast_jobs::execution::PreparedExecCloseV2>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Actual selected EXEC and numerical input, from the header's authenticated
+    /// semantic parent. An RPC tip or local cache cannot grant a work proposal.
+    fn palw_minimal_producer_work_v1(&self, _tip: BlockHash, _offer: Hash64, _prompt: &[u32])
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::producer::ProducerWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_facts_work_v1(&self, _tip: BlockHash, _claim: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::FactsWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_reward_source_quote_v1(&self, _tip: BlockHash,
+        _reference: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference)
+        -> std::io::Result<Option<crate::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_supply_work_v1(&self, _tip: BlockHash, _claim: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::SupplyWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_original_replay_work_v1(&self, _tip: BlockHash, _claim: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::OriginalReplayWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_final_payloads_v1(&self, _tip: BlockHash, _claim: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::FinalWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Selected-history natural target, or one retained immutable snapshot.
+    /// The pinned parent must remain selected throughout the read.
+    fn palw_natural_target_status_v1(&self, _tip: BlockHash, _snapshot: Option<Hash64>)
+        -> std::io::Result<(u64, Option<serde_json::Value>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native natural-target reader unavailable"))
+    }
+
+    /// Recompute the model-specific target and maximum reward at a pinned parent.
+    /// This is an unsigned quote, not a budget reservation or admission receipt.
+    fn palw_natural_job_economics_v1(&self, _tip: BlockHash,
+        _job: &crate::palw_fast_final600::offer::StaticJobV1, _maximum_ccu: u128)
+        -> std::io::Result<(u64, crate::palw_minimal_economics_v1::FrozenJobEconomicsV1)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native model-target quote unavailable"))
+    }
+
+    /// Derive the complete eligible common Panel snapshot at this exact parent.
+    /// The draft may omit only its candidate commitment; no role or funds are reserved.
+    fn palw_minimal_review_candidate_snapshot_v1(&self, _tip: BlockHash,
+        _offer: &crate::palw_fast_final600::offer::JobOfferV1)
+        -> std::io::Result<(u64, crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native minimal review snapshot unavailable"))
+    }
+
+    fn palw_minimal_review_replay_work_v1(&self, _tip: BlockHash, _claim: Hash64,
+        _role: crate::palw_minimal_review_v1::ReviewRoleV1, _allocation: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::ReplayWorkV1>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native minimal replay work unavailable"))
+    }
+
+    /// Exact dedicated fee quote for one admitted job's real signed Original.
+    /// This read never grants an ordinary UTXO-validation exception.
+    fn palw_fast_job_original_funding_v1(&self, _tip: Hash64, _offer: Hash64, _payload: &[u8], _input: TransactionOutpoint)
+        -> std::io::Result<Option<crate::palw_state_v2::fast_jobs::funding::FastJobOriginalFunding>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_minimal_operator_preflight_v1(&self, _tip: Hash64,
+        _body: &crate::palw_minimal_review_v1::operator::MinimalOperatorRegistrationV1)
+        -> std::io::Result<(u64, serde_json::Value)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Native earned-role quote over the current real dedicated UTXO. Zero
+    /// transaction fee is for mass estimation only and cannot authorize a debit.
+    fn palw_minimal_review_fee_quote_v1(&self, _tip: Hash64, _offer: Hash64, _allocation: Hash64, _transaction_fee: u64)
+        -> std::io::Result<Option<crate::palw_minimal_review_v1::fees::MinimalReviewFeeQuoteV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_pending_review_fees_v1(&self, _tip: Hash64, _after: Option<Hash64>, _limit: u32)
+        -> std::io::Result<Vec<(Hash64, Hash64)>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_autonomous_service_income_v1(&self, _tip: BlockHash, _allocation: BlockHash, _recipient: Hash64)
+        -> std::io::Result<Option<crate::palw_autonomous_income::NativeServiceIncomeV1>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native service income reader unavailable"))
+    }
+
     /// Historical diagnostic-only compatibility; do not use to authorize funding.
     #[deprecated(note = "diagnostic-only compatibility; funding must use palw_locked_bond_outpoints_checked_v3")]
     fn palw_locked_bond_outpoints_v2(&self) -> Vec<crate::tx::TransactionOutpoint> {
@@ -1033,6 +1434,12 @@ pub trait ConsensusApi: Send + Sync {
     /// planning pass if the expensive native reversible view must be rebuilt.
     fn palw_material_gc_recheck_v1(&self, claim: Hash64) -> Result<bool, String> {
         self.palw_material_gc_pinned_v1(claim)
+    }
+
+    /// Observe the same single decision without attempting a separate tip read.
+    fn palw_material_gc_observed_v1(&self, claim: Hash64, recheck: bool) -> Result<PalwMaterialGcObservationV1, String> {
+        let pinned = if recheck { self.palw_material_gc_recheck_v1(claim)? } else { self.palw_material_gc_pinned_v1(claim)? };
+        Ok((pinned, None, "unattributed"))
     }
 
     /// Coherent signed service terms, recovery state and native payment/tail
@@ -1553,6 +1960,10 @@ pub trait ConsensusApi: Send + Sync {
     fn get_virtual_merge_depth_blue_work_threshold(&self) -> BlueWorkType {
         unimplemented!()
     }
+
+    /// A coherent published semantic tip. Local GC2 pending/corruption cannot
+    /// be substituted with raw GHOSTDAG in an authority-bearing read.
+    fn get_checked_sink_v1(&self) -> ConsensusResult<BlockHash> { Ok(self.get_sink()) }
 
     fn get_sink(&self) -> BlockHash {
         unimplemented!()
@@ -3503,6 +3914,17 @@ pub trait ConsensusApi: Send + Sync {
         ))
     }
 
+    /// Authenticate at most one native GC2 route slice. Backends without a
+    /// resumable native reader produce only their original complete verdict.
+    fn chain_ancestor_slice_v1(
+        &self, low: BlockHash, high: BlockHash, expected: Option<ChainHistoryScopeV1>,
+    ) -> ConsensusResult<ChainAncestorSliceV1> {
+        if expected.is_some() {
+            return Ok(ChainAncestorSliceV1::LocalUnavailable("history continuation unsupported".into()));
+        }
+        self.is_chain_ancestor_of(low, high).map(ChainAncestorSliceV1::Complete)
+    }
+
     fn is_chain_ancestor_of(&self, low: BlockHash, high: BlockHash) -> ConsensusResult<bool> {
         unimplemented!()
     }
@@ -3933,6 +4355,41 @@ pub trait ConsensusApi: Send + Sync {
         unimplemented!()
     }
 
+    /// Reopen the accepted P2 enrollment source on the exact semantic history.
+    fn palw_gc2_check_panel_origin_v2(
+        &self, _tip: BlockHash, _origin: &crate::palw_state_v2::gc2_panel_v2::PanelEnrollmentOriginV2,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Borrow the wrapped native parent committed by an actually accepted GC2 child on tip's semantic history.
+    fn palw_gc2_read_parent_state_v1(&self, _tip: BlockHash, _child: BlockHash,
+        _visit: &mut dyn FnMut(&crate::palw_state_v2::PalwChainStateV2) -> std::io::Result<()>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Resolve ancestry without losing the difference between unavailable and inconsistent history.
+    fn palw_gc2_checked_ancestor_v1(&self, _low: BlockHash, _high: BlockHash) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Borrow one actual persisted GC2 acceptance record. Implementations
+    /// must check the original profile extent and reserve the decode allocation
+    /// before materializing any collection, retain that owner until the visitor
+    /// returns, and invoke the visitor exactly once on success.
+    /// No ordinary decoded-cache or unbounded-getter fallback is permitted.
+    /// Missing local history remains WouldBlock; malformed/profile-exceeding
+    /// records remain InvalidData. A captured history adapter must forward this
+    /// read through the same retained native view as headers and source bodies.
+    fn palw_with_gc2_acceptance_v1(
+        &self,
+        _accepting: BlockHash,
+        _limits: crate::palw_gc2::profile::HistoryLimits,
+        _visit: &mut dyn FnMut(&AcceptanceData) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Returns acceptance data for a set of blocks belonging to the selected parent chain.
     ///
     /// See `self::get_virtual_chain`
@@ -4028,3 +4485,26 @@ pub trait ConsensusApi: Send + Sync {
 }
 
 pub type DynConsensus = Arc<dyn ConsensusApi>;
+
+#[test]
+fn material_gc_observation_preserves_legacy_dispatch_without_guessing_a_tip() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Default)]
+    struct Legacy(AtomicUsize);
+    impl ConsensusApi for Legacy {
+        fn palw_material_gc_pinned_v1(&self, claim: Hash64) -> Result<bool, String> {
+            assert_eq!(self.0.fetch_add(1, Ordering::Relaxed), 0);
+            Ok(claim == Hash64::from_u64_word(1))
+        }
+        fn palw_material_gc_recheck_v1(&self, claim: Hash64) -> Result<bool, String> {
+            assert_eq!(self.0.fetch_add(1, Ordering::Relaxed), 1);
+            assert_eq!(claim, Hash64::from_u64_word(1));
+            Err("new planning pass required".into())
+        }
+    }
+    let api = Legacy::default();
+    let claim = Hash64::from_u64_word(1);
+    assert_eq!(api.palw_material_gc_observed_v1(claim, false), Ok((true, None, "unattributed")));
+    assert_eq!(api.palw_material_gc_observed_v1(claim, true), Err("new planning pass required".into()));
+    assert_eq!(api.0.load(Ordering::Relaxed), 2);
+}

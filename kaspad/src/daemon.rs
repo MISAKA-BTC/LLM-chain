@@ -37,7 +37,7 @@ use kaspa_consensus::{
     consensus::factory::MultiConsensusManagementStore, model::stores::headers::DbHeadersStore, pipeline::monitor::ConsensusMonitor,
 };
 use kaspa_consensus::{
-    consensus::factory::{Factory as ConsensusFactory, LATEST_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION},
+    consensus::factory::{Factory as ConsensusFactory, LATEST_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION},
     params::{OverrideParams, Params},
     pipeline::ProcessingCounters,
 };
@@ -404,6 +404,10 @@ pub fn create_core(args: Args, fd_total_budget: i32) -> (Arc<Core>, Arc<RpcCoreS
     // ADR-0152 §8.2 (P2-12): a drill's argument rules, its keyring export (which exits) and its
     // app-directory guard run BEFORE the logger opens a file under the app directory — a drill
     // pointed at a public node's directory is refused before it writes a line there.
+    if let Err(error) = crate::gc2_bootstrap::validate_startup_args(&args) {
+        eprintln!("Public GC2 bootstrap refused: {error}");
+        exit(1);
+    }
     crate::palw_drill::palw_drill_preflight_v1(&args);
     let rt = Runtime::from_args(&args);
     create_core_with_runtime(&rt, &args, fd_total_budget)
@@ -498,6 +502,8 @@ pub(crate) fn create_core_with_runtime_inner(
     private_config: Option<kaspa_consensus_core::config::Config>,
     native_custody: Option<crate::palw_native_custody_v3::PalwNativeCustodyHookV3>,
 ) -> (Arc<Core>, Arc<RpcCoreService>) {
+    #[cfg(feature = "private-integration-config")]
+    let private_native_startup = private_config.is_some();
     let network = args.network();
     let mut fd_remaining = fd_total_budget;
     let utxo_files_limit = if args.utxoindex {
@@ -612,7 +618,10 @@ pub(crate) fn create_core_with_runtime_inner(
                     println!("Failed to parse override params file '{}': {}", path, err);
                     exit(1);
                 });
-                params.override_params(override_params)
+                params.override_params(override_params).unwrap_or_else(|err| {
+                    println!("Invalid consensus override configuration: {err}");
+                    exit(1);
+                })
             }
             None => params,
         }
@@ -694,6 +703,20 @@ pub(crate) fn create_core_with_runtime_inner(
             .apply_args(|config| args.apply_to_config(config))
             .build(),
     });
+
+    // Complete the original four-state/journal/material audit in this actual
+    // process before any local holder or writable consensus DB is opened.
+    match crate::gc2_bootstrap::audit_startup(&config.params,
+        args.palw_gc2_bootstrap_inputs.as_deref(),
+        args.palw_gc2_bootstrap_inputs_sha256.as_deref(),
+        args.palw_gc2_bootstrap_audit_only) {
+        Ok(true) => exit(0),
+        Ok(false) => {},
+        Err(error) => {
+            eprintln!("Public GC2 bootstrap refused: {error}");
+            exit(1);
+        }
+    }
 
     let court_worker = args.palw_court_worker_dir.as_ref().map(|dir| {
         crate::palw_tb1_holder::ConfiguredHolder::open_public(&config.params, std::path::Path::new(dir))
@@ -893,31 +916,31 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     // **G14 capacity lane: the storage budget, before any database opens** (off without
     // `--storage-cap-bytes`). Installed process-wide so the consensus factory, the IBD spill and the
     // intake gates find it; every DB below is opened with footprint bounds when it is in force.
+    let storage_root = app_dir.join(network.to_prefixed());
+    let managed_storage_paths = crate::storage_capacity::ManagedPaths {
+        db_dir: db_dir.clone(),
+        consensus_db_dir: consensus_db_dir.clone(),
+        meta_db_dir: meta_db_dir.clone(),
+        utxoindex_db_dir: utxoindex_db_dir.clone(),
+        log_dir: runtime.log_dir.as_ref().map(PathBuf::from),
+        wal_dir: wal_dir.clone(),
+        #[cfg(unix)]
+        qf1_holder_dir: args.palw_tb1_holder_dir.as_ref().map(PathBuf::from),
+    };
     let storage_budget = match crate::storage_capacity::storage_budget_config(
         args.storage_cap_bytes,
         args.storage_safety_margin_bytes,
         &args.storage_category_budgets,
-        app_dir.join(network.to_prefixed()),
+        storage_root.clone(),
     ) {
-        Ok(Some(storage_config)) => Some(crate::storage_capacity::install_storage_budget(
-            storage_config,
-            &crate::storage_capacity::ManagedPaths {
-                db_dir: db_dir.clone(),
-                consensus_db_dir: consensus_db_dir.clone(),
-                meta_db_dir: meta_db_dir.clone(),
-                utxoindex_db_dir: utxoindex_db_dir.clone(),
-                log_dir: runtime.log_dir.as_ref().map(PathBuf::from),
-                wal_dir: wal_dir.clone(),
-                #[cfg(unix)]
-                qf1_holder_dir: args.palw_tb1_holder_dir.as_ref().map(PathBuf::from),
-            },
-        )),
+        Ok(Some(storage_config)) => Some(crate::storage_capacity::install_storage_budget(storage_config, &managed_storage_paths)),
         Ok(None) => None,
         Err(why) => {
             println!("{why}");
             exit(1);
         }
     };
+    let uncapped_storage_usage = storage_budget.is_none().then(|| managed_storage_paths.observe(storage_root));
     let small_db_bounds = storage_budget.as_ref().map(|_| kaspa_database::prelude::StorageDbBounds::SMALL);
 
     if !args.archival
@@ -966,10 +989,10 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             println!("Cannot read the node database version: {error}. Database reset was not attempted.");
             exit(1);
         });
-        if !matches!(version, UNTAGGED_UTXO_STATE_DB_VERSION | LATEST_DB_VERSION) {
+        if !matches!(version, UNTAGGED_UTXO_STATE_DB_VERSION | PRE_GC2_HEADER_DB_VERSION | LATEST_DB_VERSION) {
             println!(
                 "Refusing to open node database version {version} with this build (version {LATEST_DB_VERSION}). \
-                 Only version {UNTAGGED_UTXO_STATE_DB_VERSION} has a compatible metadata-only upgrade. \
+                 Only versions {UNTAGGED_UTXO_STATE_DB_VERSION} and {PRE_GC2_HEADER_DB_VERSION} have compatible metadata-only upgrades. \
                  Use a compatible binary or restore a matching backup. The database will not be deleted or relabeled."
             );
             exit(1);
@@ -980,7 +1003,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         });
         if upgraded {
             info!(
-                "Node database metadata upgraded from version {UNTAGGED_UTXO_STATE_DB_VERSION} to {LATEST_DB_VERSION}; \
+                "Node database metadata upgraded from version {version} to {LATEST_DB_VERSION}; \
                  consensus generations and UTXO rows were retained. Returning to an older binary requires a pre-upgrade database backup."
             );
         }
@@ -1242,6 +1265,17 @@ Do you confirm? (y/n)";
             exit(1);
         }
     };
+    // Native history is cold-validated now; no processor or resident worker
+    // has started. A private clock and an adoption marker share this one owner.
+    #[cfg(feature = "private-integration-config")]
+    if private_native_startup {
+        if let Err(why) = crate::private_integration::native_startup_v1::finish_private_native_startup_v1(
+            args, &config, &consensus_manager,
+        ) {
+            kaspa_core::error!("private native startup refused before workers: {why}");
+            exit(1);
+        }
+    }
     // Node-side IBD checkpoints, the startup self-check: a checkpoint this node's OWN selected chain
     // covers but does not pass through is a wrong entry (a merged or round block, a reorged-out block,
     // a typo) or a node on the wrong chain. Caught here, on the synced fleet at the upgrade, before
@@ -1596,7 +1630,7 @@ Do you confirm? (y/n)";
         }
         match (base_class_id, &args.palw_producer_key, &producer_bond, &palw_producer_pay_address) {
             (Some(class_id), Some(key_path), Some(bond), Some(pay_address)) => {
-                Some(Arc::new(crate::palw_producer::PalwProducerService::new(
+                let mut producer = crate::palw_producer::PalwProducerService::new(
                     crate::palw_producer::PalwProducerConfig {
                         telemetry: palw_telemetry.clone(),
                         key_path: key_path.clone(),
@@ -1771,7 +1805,13 @@ Do you confirm? (y/n)";
                     mining_manager.clone(),
                     flow_context.clone(),
                     config.clone(),
-                )))
+                );
+                if config.params.is_paid_devnet() && args.palw_heartbeat_miner_address.is_some()
+                    && config.params.palw_heartbeat_lane_fence().is_some()
+                {
+                    producer.local_publish = Some(Default::default());
+                }
+                Some(Arc::new(producer))
             }
             (None, _, _, _) => {
                 warn!(
@@ -1810,7 +1850,7 @@ Do you confirm? (y/n)";
                     config.params.net
                 );
             }
-            Some(Arc::new(crate::palw_heartbeat_miner::PalwHeartbeatMinerService::new(
+            let mut heartbeat = crate::palw_heartbeat_miner::PalwHeartbeatMinerService::new(
                 crate::palw_heartbeat_miner::PalwHeartbeatMinerConfig {
                     heartbeat_work_log2: config.params.heartbeat_work_log2_for_genesis(),
                     pay_address: pay_address.clone(),
@@ -1820,7 +1860,10 @@ Do you confirm? (y/n)";
                 consensus_manager.clone(),
                 mining_manager.clone(),
                 flow_context.clone(),
-            )))
+            );
+            heartbeat.local_publish = palw_producer_service.as_ref().and_then(|producer| producer.local_publish.clone())
+                .or_else(|| config.params.palw_tx_profile.map(|_| Default::default()));
+            Some(Arc::new(heartbeat))
         }
         (Some(_), None) => {
             warn!(
@@ -1842,7 +1885,7 @@ Do you confirm? (y/n)";
     // line above said why).
     let palw_round_producer_service = match &palw_duty_plan.round_lane {
         Ok(crate::palw_duties::PalwBondIdentityV1 { key_path, bond }) => {
-            Some(Arc::new(crate::palw_round_producer::PalwRoundProducerService::new(
+            let mut service = crate::palw_round_producer::PalwRoundProducerService::new(
                 crate::palw_round_producer::PalwRoundProducerConfig {
                     key_path: key_path.clone(),
                     bond: bond.clone(),
@@ -1855,7 +1898,11 @@ Do you confirm? (y/n)";
                 consensus_manager.clone(),
                 mining_manager.clone(),
                 flow_context.clone(),
-            )))
+            );
+            if config.params.palw_tx_profile.is_some() {
+                service.local_publish = palw_heartbeat_miner_service.as_ref().and_then(|h| h.local_publish.clone());
+            }
+            Some(Arc::new(service))
         }
         Err(_) => None,
     };
@@ -1998,7 +2045,8 @@ Do you confirm? (y/n)";
             system_info,
             mining_rule_engine.clone(),
         )
-        .with_palw_class_ledger_provider(palw_class_ledger_provider),
+        .with_palw_class_ledger_provider(palw_class_ledger_provider)
+        .with_uncapped_storage_usage(uncapped_storage_usage.clone()),
     );
     let grpc_service_broadcasters: usize = 3; // TODO: add a command line argument or derive from other arg/config/host-related fields
     let grpc_service = if !args.disable_grpc {
@@ -2107,6 +2155,7 @@ Do you confirm? (y/n)";
                         key_path: key_path.clone(),
                         bond: bond.clone().unwrap_or_default(),
                         fee_outpoint: fee_outpoint.clone(),
+                        strict_carrier_policy: args.palw_strict_carrier_policy.clone(),
                         state_dir: palw_panel_state_dir(&app_dir, network),
                         court,
                         prompt_ids_form: config_for_palw_panel.params.palw_prompt_ids_form_v1(),
@@ -2576,6 +2625,8 @@ Do you confirm? (y/n)";
     if let Some(budget) = &storage_budget {
         let standing = crate::storage_capacity::log_rotation_reservation(budget).into_iter().collect();
         async_runtime.register(Arc::new(crate::storage_capacity::StorageBudgetService::new(Arc::clone(budget), standing)));
+    } else if let Some(usage) = uncapped_storage_usage {
+        async_runtime.register(Arc::new(crate::storage_capacity::StorageBudgetService::observe(usage)));
     }
     // **ADR-0067 Decision 6: declarations this node did not watch arrive.** A pruned sync brings
     // the class table and no carriage rows, so an operator on such a node supplies them. The

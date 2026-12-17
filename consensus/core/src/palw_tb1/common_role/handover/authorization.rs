@@ -19,7 +19,7 @@ pub const OPENING_BYTES: usize = 400;
 pub const VOTE_BYTES: usize = 1 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 pub const CERTIFICATE_BYTES: usize = TAG.len() + OPENING_BYTES + 3 * VOTE_BYTES;
 
-#[derive(BorshSerialize)]
+#[derive(BorshSerialize,borsh::BorshDeserialize)]
 pub struct Statement {
     pub genesis: Hash64,
     pub policy: Hash64,
@@ -87,7 +87,8 @@ impl Statement {
         if freeze.round != round || selected.round != round || selected.freeze != freeze.id() {
             return Err(fail("ROLE result and freeze differ"));
         }
-        let plan = opening.plan(&freeze.terms, &selected.seats).ok_or_else(|| fail("invalid precommitted schedule opening"))?;
+        let plan = opening.selected_plan(state, selected.freeze, &freeze.terms, &selected.seats)?
+            .ok_or_else(|| fail("invalid committed or unanimously selected schedule opening"))?;
         let duty =
             state.tb1_common_service_duty(selected.freeze).map_err(io::Error::other)?.ok_or_else(|| fail("missing successor duty"))?;
         let predecessor_duty =
@@ -107,6 +108,9 @@ impl Statement {
         }
         let generation = generation.checked_add(1).ok_or_else(|| fail("TB1 generation exhausted"))?;
         let deadline_exclusive_daa = role_deadline.min(predecessor_duty.service_until_exclusive);
+        let base=plan.commitments().map_err(fail)?.0;
+        let authorized=state.tb1_unanimous_event_intent(selected.freeze)?.map_or(base, |intent|
+            crate::palw_tb1::split_contract::authorized_event_plan(base,intent));
         Ok(Self {
             genesis,
             policy,
@@ -117,7 +121,7 @@ impl Statement {
             role_result: selected.marker(),
             generation,
             key_commitments,
-            plan: plan.commitments().map_err(fail)?.0,
+            plan: authorized,
             schedule: opening.commitment(),
             deadline_exclusive_daa,
         })
@@ -178,21 +182,29 @@ impl Statement {
 
     pub fn successor_ready(
         &self, params: &Params, state: &PalwChainStateV2, opening: &ScheduleOpening, blue: u64, daa: u64,
-        mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+        unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
     ) -> io::Result<bool> {
+        Ok(self.successor_hold(params, state, opening, blue, daa, unspent)?.is_none())
+    }
+
+    /// A selected successor can remain valid while its activation conditions are pending.
+    pub fn successor_hold(
+        &self, params: &Params, state: &PalwChainStateV2, opening: &ScheduleOpening, blue: u64, daa: u64,
+        mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+    ) -> io::Result<Option<&'static str>> {
         for seat in 0..4 {
             if !state.tb1_mining_duty_backed(self.freeze, seat, daa, &mut unspent).map_err(io::Error::other)? {
-                return Ok(false);
+                return Ok(Some("successor seat duty is not funded"));
             }
         }
         let freeze = state.tb1_common_role_freeze(self.role_round)?.ok_or_else(|| io::Error::other("missing ROLE freeze"))?;
         let selected =
             state.tb1_common_role_assignment(self.role_round)?.ok_or_else(|| io::Error::other("missing ROLE result"))?;
-        let Some(plan) = opening.plan(&freeze.terms, &selected.seats) else { return Ok(false) };
-        if Allocation::check(params, state, self.freeze, &plan, blue, daa, freeze.terms.evidence_until_exclusive)?.is_none() {
-            return Ok(false);
-        }
-        Ok(true)
+        let Some(plan) = opening.selected_plan(state, selected.freeze, &freeze.terms, &selected.seats)? else {
+            return Ok(Some("successor schedule differs from the committed ROLE terms"));
+        };
+        Ok(Allocation::review(params, state, self.freeze, &plan, blue, daa, freeze.terms.evidence_until_exclusive)?
+            .err().map(|reason| reason.reason()))
     }
 
     /// Verify a single ballot against its authenticated predecessor seat.
@@ -323,6 +335,7 @@ impl Verified {
         let Ok(opening) = borsh::from_slice::<ScheduleOpening>(opening) else { return Ok(None) };
         let (statement, source) = Statement::selected(params, state, &opening)?;
         if !(source.plan.rounds[2].release_from_daa..statement.deadline_exclusive_daa).contains(&daa)
+            || !state.tb1_split_permits(source.assignment, RecoveryPurpose::Role, crate::palw_tb1::split_windows::Service::Handover, daa)?
             || state.tb1_cohort_successor(statement.parent_authority)?.is_some()
             || state.tb1_cohort_authority(statement.freeze)?.is_some()
         {

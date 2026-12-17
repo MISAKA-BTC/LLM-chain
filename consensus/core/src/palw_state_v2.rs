@@ -430,6 +430,7 @@ mod palw_claim_local_material_income_lineage_v7;
 mod palw_claim_local_prefix_financial_archive_v4;
 #[path = "palw_exec_v2_material_scope_v7.rs"]
 mod palw_exec_v2_material_scope_v7;
+pub(crate) use palw_claim_local_checkpoint_fold_v1::FoldDerivedClaimCheckpointV1;
 pub use palw_claim_local_checkpoint_fold_v1::{
     PalwClaimLocalCheckpointStatusV1, PalwClaimLocalNativeFrontierRecordV1, PalwLocallyAdmittedClaimCheckpointV20,
     palw_claim_local_checkpoint_construction_requests_v20, palw_claim_local_checkpoint_construction_requests_v24,
@@ -2531,7 +2532,7 @@ pub fn palw_claim_safe_contribution_v3(
 /// A bond identity — its registration outpoint — with the total order `TransactionOutpoint`
 /// itself does not carry. The order is `(transaction_id, index)`, both fixed-width, so map
 /// iteration (and therefore every root) is identical on every ISA.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize, serde::Deserialize)]
 pub struct PalwBondKeyV2(pub TransactionOutpoint);
 
 impl PartialOrd for PalwBondKeyV2 {
@@ -3060,9 +3061,11 @@ pub fn palw_bond_committed_checked_v2(
     let producer = state.bmr1_producer_tail(*bond, now_daa)?;
     let tb1 = state.tb1_holder_balance(*bond)?;
     let qf1 = bmr1::qf1::balance(state, *bond)?;
+    let common_panel = gc2_panel_v2::balance(state, *bond)?;
     legacy
         .checked_add(u128::from(tb1))
         .and_then(|n| n.checked_add(u128::from(qf1)))
+        .and_then(|n| n.checked_add(u128::from(common_panel)))
         .and_then(|n| n.checked_add(u128::from(detached)))
         .and_then(|n| n.checked_add(producer))
         .and_then(|n| n.checked_add(native))
@@ -3736,7 +3739,7 @@ pub fn palw_bond_collateral_is_locked_checked_v7(
     raw_depth: Option<u64>,
     duty_gate: bool,
 ) -> Result<bool, PalwStateV2Error> {
-    if bmr1::qf1::balance(state, *key)? > 0 || state.tb1_holder_balance(*key)? > 0 || state.bmr1_review_balance(*key, now_daa)?.0 > 0 || state.bmr1_producer_tail(*key, now_daa)? > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
+    if gc2_panel_v2::balance(state, *key)? > 0 || bmr1::qf1::balance(state, *key)? > 0 || state.tb1_holder_balance(*key)? > 0 || state.bmr1_review_balance(*key, now_daa)?.0 > 0 || state.bmr1_producer_tail(*key, now_daa)? > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
         return Ok(true);
     }
     Ok(palw_bond_collateral_is_locked_legacy_v6(state, params, key, bond, now_daa, withdrawal_delay_daa, raw_depth, duty_gate))
@@ -6007,7 +6010,7 @@ pub struct PalwEpochBudgetsV2 {
 
 /// One chain point, as the transition consumes it. `blue_score` must strictly increase along a
 /// chain and `daa_score` must not decrease; the transition enforces both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize, serde::Deserialize)]
 pub struct PalwBlockContextV2 {
     pub block: BlockHash,
     pub daa_score: u64,
@@ -12016,13 +12019,40 @@ pub use bmr1::common_tb1::CommonServiceDuty;
 pub use bmr1::{CourtLot as Bmr1CourtLot, Duty as Bmr1Duty};
 mod common_admission;
 pub use common_admission::{Mad2BallotDuty, Mad2SignedVote};
+mod gc2_state_rows;
+pub mod gc2_original_receipt;
+pub mod gc2_protocol_profile;
+mod mad2_first;
+pub mod gc2_certification;
+pub mod court6h;
+pub mod fast_cycle;
+pub mod fast_jobs;
+pub mod minimal_selection;
+pub mod minimal_review;
+pub mod canonical_ccu;
+pub mod minimal_operator;
+pub mod minimal_review_fee;
+pub mod natural_target;
+pub mod fast_vss;
+mod gc2_fault_receipt;
+pub use gc2_fault_receipt::Gc2FaultReceipt;
+pub mod gc2_dealer_reader;
+pub mod gc2_dealer_fold;
+pub mod gc2_dealer_economic;
+pub mod gc2_dealer_funding;
+pub mod gc2_dealer_publication;
+pub mod gc2_dealer_lifecycle;
+pub mod gc2_panel_v2;
+pub mod gc2_shared_calendar;
 pub(crate) mod qf1_terminal_court;
 pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
-pub use qf1_terminal_court::{Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
+pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
 pub mod moe3_award;
 pub mod exec_carrier;
 pub mod moe3_order;
+pub mod external_lock;
+pub mod external_payout;
 mod moe3_migration;
 pub use private_moe2_settlement::{Moe2ExecAwardInputV1, Moe2ExecAwardV1, Moe2ExecCloseV1, Moe2ExecWorkerPayees, Moe2QuoteAnchorV1};
 mod evm_replay_settlements_owned_v2;
@@ -15167,7 +15197,12 @@ pub fn palw_v2_pre_object_base_retained_v1(
         bmr1::producer::sweep(&mut builder, ctx.daa_score)?;
     }
     if extras.private_common_admission || extras.bmr1_policy.is_some() {
-        qf1_terminal_court::close_elapsed_winner_cases(&mut builder, ctx)?;
+        if !qf1_terminal_court::sweep_minimal_deferred_awards(&mut builder, parent, ctx)? {
+            // Preserve historical rehearsal before the explicit new boundary.
+            // The old broad sweep was never an ordinary fold writer.
+            qf1_terminal_court::expire_deferred_awards(&mut builder, ctx.daa_score)?;
+            qf1_terminal_court::close_elapsed_winner_cases(&mut builder, ctx)?;
+        }
         bmr1::qf1::sweep(&mut builder, ctx.daa_score)?;
     }
     if extras.private_common_admission {
@@ -16098,6 +16133,75 @@ pub struct PositiveCaseReplayInputV2<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn apply_moe3_maturity_retained_v1(
+    state: crate::palw_native_resource_v1::NativeChainStateV1,
+    delta: crate::palw_native_resource_v1::NativeStateDeltaV1,
+    parent: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    ctx: &PalwBlockContextV2,
+    extras: &PalwTransitionExtrasV1,
+    unavailable_abstains: bool,
+    capability_bound: bool,
+    uncertified_weightless: bool,
+    da_court: bool,
+    from_daa: u64,
+    genesis: Hash64,
+    budget: moe3_award::DeferredMaturityBudget,
+    base: &impl crate::utxo::utxo_view::UtxoView,
+    diff: &mut crate::utxo::utxo_diff::UtxoDiff,
+    multiset: &mut kaspa_muhash::MuHash,
+    confirmation: impl FnMut(&moe3_award::gc2_confirmation::Gc2ConfirmationRequestV1<'_>)
+        -> std::io::Result<moe3_award::gc2_confirmation::Gc2ConfirmationOutcomeV1>,
+    charge: impl FnMut(moe3_award::DeferredMaturityCharge) -> Result<(), PalwStateV2Error>,
+    ancestry: impl FnMut(Hash64, Hash64) -> Result<bool, &'static str>,
+) -> Result<
+    (crate::palw_native_resource_v1::NativeChainStateV1, crate::palw_native_resource_v1::NativeStateDeltaV1),
+    PalwStateV2Error,
+> {
+    use crate::palw_native_resource_v1::{NativeTransitionReservationV1, native_typed_value_requests_v1};
+    use crate::utxo::utxo_view::UtxoViewComposition;
+    if ctx.daa_score < from_daa {
+        return Ok((state, delta));
+    }
+    let bad = PalwStateV2Error::DeltaMismatch;
+    if state.last_point() != Some(ctx) || delta.point != *ctx {
+        return Err(bad("maturity retained owners belong to another candidate"));
+    }
+    let selected_parent = parent.last_point().ok_or(bad("missing maturity selected parent"))?.block;
+    let (state, mut reservation) = NativeTransitionReservationV1::take_state_v1(state)
+        .map_err(PalwStateV2Error::NativeResource)?;
+    // Keep the old delta ticket alive through the handoff. Reserve the complete
+    // actually typed journal before transferring its Vec into the writer; this
+    // avoids a state clone and never detaches an existing allocation ticket.
+    reservation.grow_v1(native_typed_value_requests_v1(&*delta).map_err(PalwStateV2Error::NativeResource)?)
+        .map_err(PalwStateV2Error::NativeResource)?;
+    reservation.reserve_output_owners_v1(ctx).map_err(PalwStateV2Error::NativeResource)?;
+    let (delta, prior_delta_lease) = delta.into_parts_v1();
+    let mut builder = TransitionBuilder::from_native_parts_v1(
+        state, reservation, params, unavailable_abstains, capability_bound, uncertified_weightless, da_court, extras,
+    );
+    builder.entries = delta.entries;
+    let debit = {
+        let composed = base.compose(&*diff);
+        moe3_award::advance_deferred_maturity_with_gc2(
+            &mut builder, parent, selected_parent, ctx.block, genesis, budget, charge, ancestry, &composed, confirmation,
+        )?
+    };
+    builder.state.validate_public_verification_delta_v1(&builder.entries, false)?;
+    let delta = PalwStateDeltaV2 { point: *ctx, entries: builder.entries };
+    let (state, delta, _empty_skips) = builder.native_reservation
+        .finish_transition_v1(builder.state, delta, Vec::new())
+        .map_err(PalwStateV2Error::NativeResource)?;
+    // No source effect occurs before all state/delta owners have been retained.
+    // stage performs all refusal checks before mutating the candidate diff.
+    if let Some(debit) = debit {
+        debit.stage(base, diff, multiset)?;
+    }
+    drop(prior_delta_lease);
+    Ok((state, delta))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn apply_palw_transition_retained_v8(
     parent: &PalwChainStateV2,
     params: &PalwStateParamsV2,
@@ -16183,6 +16287,8 @@ fn apply_palw_transition_v7_inner(
     ),
     PalwStateV2Error,
 > {
+    let free_conditional = extras.gc2_idle_source.filter(|_|private_qf1_court.is_none() && extras.gc2_dealer_plan.is_none()
+        && extras.gc2_dealer_funding.is_none() && extras.gc2_dealer_stage.is_none()).and_then(|proof|proof.at(ctx.block));
     let (moe3_award, private_qf1_court) = match private_qf1_court {
         Some(Qf1TerminalUpdate::Moe3Award(award)) => (Some(award), None),
         other => (None, other),
@@ -16212,6 +16318,18 @@ fn apply_palw_transition_v7_inner(
         review,
         retirement,
     )?;
+    mad2_first::fold(&mut builder, parent, ctx, extras.mad2_first_activation)?;
+    if let Some(step) = extras.pq_t12_step {
+        if let Some(row) = step.insertion(parent, ctx, extras.pq_authority_profile).map_err(PalwStateV2Error::DeltaMismatch)? {
+            builder.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE, crate::pq_accounts::T12_RECEIPT, Some(&row))?;
+        }
+    } else if let Some(route) = parent.kernel_route_state_v1()
+        && route.pq_t12_receipt().map_err(|_| PalwStateV2Error::DeltaMismatch("invalid T12 PQ receipt"))?.is_some()
+    {
+        return Err(PalwStateV2Error::DeltaMismatch("missing T12 PQ transition"));
+    }
+    gc2_protocol_profile::fold_stage(&mut builder, parent, ctx, extras.public_court_activation)?;
+    gc2_protocol_profile::fold_capacity(&mut builder, parent, ctx, extras.gc2_protocol_profile)?;
     if let Some(witness) = retirement_witness {
         builder.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE,
             &[common_admission::DECISION_WITNESS, ctx.block.as_byte_slice()].concat(), Some(&witness))?;
@@ -16231,13 +16349,98 @@ fn apply_palw_transition_v7_inner(
         other => other,
     };
     ordered_prefix::apply_ordered_prefix_v1(&mut builder, parent, ctx, accepted_objects)?;
+    gc2_dealer_lifecycle::settle_unactivated(&mut builder, ctx)?;
+    for enrollment in &extras.gc2_panel_enrollments {
+        gc2_panel_v2::fold_panel_enrollment_v2(&mut builder, ctx, enrollment)?;
+    }
+    if let Some(plan) = &extras.gc2_dealer_plan {
+        gc2_dealer_lifecycle::fold_dealer_plan(&mut builder, ctx, plan)?;
+    }
+    if let Some(funding) = &extras.gc2_dealer_funding {
+        gc2_dealer_funding::fold_dealer_funding(&mut builder, parent, ctx, funding)?;
+    }
+    for debit in &extras.gc2_dealer_stage_debits {
+        gc2_dealer_publication::fold_stage_debit(&mut builder,parent,ctx,debit)?;
+    }
+    match (&extras.gc2_dealer_stage,&extras.gc2_dealer_stage_transfer) {
+        (Some(event),Some(transfer)) => {
+            gc2_dealer_publication::fold_stage_proposal(&mut builder,ctx,event,transfer)?;
+            gc2_dealer_publication::fold_stage(&mut builder,parent,ctx,event)?;
+        }
+        (None,None) => (),
+        _ => return Err(PalwStateV2Error::DeltaMismatch("GC2 publication marker lacks its original signed fee transfer")),
+    }
+    if let Some(gc2) = &extras.gc2_dealer_activation {
+        gc2_dealer_fold::fold_dealer_activation(&mut builder, parent, ctx, gc2)?;
+    }
+    for debit in &extras.fast_job_original_debits {
+        fast_jobs::funding::fold_original_debit(&mut builder,parent,ctx,debit)?;
+    }
+    for debit in &extras.minimal_review_fee_debits {
+        minimal_review_fee::fold_debit(&mut builder,parent,ctx,debit)?;
+    }
+    // Advance recurring preparation on the accepting parent's authenticated
+    // clock before QF1 consumes Ready and before the carrier cursor changes.
+    if let Some(Ok(carrier))=&extras.exec_carrier {
+        if carrier.block()!=ctx.block {
+            return Err(PalwStateV2Error::DeltaMismatch("recurring preparation carrier differs from accepting block"));
+        }
+        fast_vss::advance(&mut builder,ctx,carrier.inclusion_window().rate_clock_ms)?;
+        natural_target::advance(&mut builder,ctx,carrier.inclusion_window().rate_clock_ms)?;
+        minimal_review::advance(&mut builder,ctx)?;
+        minimal_review_fee::sweep(&mut builder,ctx,carrier.inclusion_window().rate_clock_ms)?;
+    }
+    court6h::begin_block(&mut builder, ctx)?;
+    let has_fast_original=matches!(private_qf1_court.as_ref(),Some(Qf1TerminalUpdate::Original(admission)) if admission.fast_final.is_some());
+    if has_fast_original!=extras.fast_job_original_proposal.is_some(){
+        return Err(PalwStateV2Error::DeltaMismatch("Fast Original lacks its exact funded native proposal"));
+    }
     qf1_terminal_court::fold_model_burns(&mut builder, &extras.private_model_burns)?;
+    let tx_final = match &private_qf1_court {
+        Some(Qf1TerminalUpdate::SuccessFinal(finality)) => Some(finality.subject.source.claim),
+        _ => None,
+    };
     if let Some(court) = private_qf1_court {
         if !bmr1::qf1::fold_service(&mut builder, parent, ctx, &court)? {
+            let fault = gc2_fault_receipt::prepare(parent, *ctx, &court)?;
             bmr1::qf1::before_court(&mut builder, ctx, &court)?;
             qf1_terminal_court::fold_terminal_court(&mut builder, parent.last_point().map(|point| point.block), ctx, court)?;
+            gc2_fault_receipt::commit(&mut builder, *ctx, fault)?;
         }
     }
+    if let Some(proposal)=&extras.fast_job_original_proposal {
+        fast_jobs::funding::fold_original_proposal(&mut builder,ctx,proposal)?;
+    }
+    // Timely evidence precedes expiration; new certification and settlement follow it.
+    court6h::sweep(&mut builder, ctx)?;
+    if !builder.state.fast_cycle_leases()
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 active leases: {error}")))?.is_empty()
+    {
+        let carrier = extras.exec_carrier.as_ref().and_then(|value| value.as_ref().ok())
+            .filter(|carrier| carrier.block() == ctx.block)
+            .ok_or(PalwStateV2Error::DeltaMismatch("active cycle lease lacks an authenticated accepting clock"))?;
+        let leases = builder.state.fast_cycle_leases()
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid active job lease"))?;
+        let clock = leases.first().ok_or(PalwStateV2Error::DeltaMismatch("missing active job lease"))?
+            .elapsed_clock(carrier.inclusion_window().rate_clock_ms)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid accepting job clock"))?;
+        fast_jobs::sweep(&mut builder, ctx, clock)?;
+        fast_cycle::sweep(&mut builder, ctx.daa_score, carrier.inclusion_window().rate_clock_ms)?;
+    }
+    gc2_dealer_lifecycle::selected_slots::finish_block(&mut builder, ctx, extras.gc2_dealer_stage.as_ref())?;
+    gc2_dealer_lifecycle::selected_slots::finish_conditional(&mut builder,parent,ctx,extras.gc2_dealer_stage.as_ref(),free_conditional)?;
+    if let Some(profile) = extras.gc2_protocol_profile {
+        gc2_protocol_profile::fold(&mut builder, ctx, profile)?;
+    }
+    if let Some(accepted) = &extras.gc2_selected_certification {
+        gc2_certification::fold(&mut builder, parent, *ctx, accepted)?;
+        gc2_panel_v2::fold_evidence(&mut builder,parent,*ctx,accepted,None)?;
+    }
+    for (receipt,evidence) in &extras.gc2_selected_frames {
+        gc2_certification::fold(&mut builder,parent,*ctx,receipt)?;
+        gc2_panel_v2::fold_evidence(&mut builder,parent,*ctx,receipt,evidence.as_ref())?;
+    }
+    gc2_panel_v2::sweep_one(&mut builder, parent, ctx.daa_score)?;
     // G14 lane court-f02 (RFC-0026 F02 / ADR-0192 A): this accepting block's actual reserved court service supply, after every
     // object (so the block's own unreserved court spend is known). Dormant: past `palw_tir_public_conviction_v1` with a pinned
     // service profile only (none is pinned).
@@ -16268,6 +16471,7 @@ fn apply_palw_transition_v7_inner(
         builder.advance_due_positive_cases_v2(parent, ctx, input)?;
     }
 
+    gc2_dealer_publication::fee_release::sweep_one(&mut builder,*ctx)?;
     source_bootstrap_v1::settle(&mut builder, ctx)?;
     #[cfg(test)]
     for (table, key, row) in &extras.exec_v2_test_kernel_rows {
@@ -16931,6 +17135,13 @@ fn apply_palw_transition_v7_inner(
         }
     }
     exec_carrier::apply(&mut builder, parent, ctx, &scheduled_slices)?;
+    // The native Final reader needs the installed point and the authenticated
+    // cursor. A carrier cannot reserve a budget created in its own transition.
+    if let Some(claim) = tx_final {
+        exec_carrier::tx_budget::issue(&mut builder, claim, true, ctx.daa_score)?;
+    }
+    external_lock::fold(&mut builder, ctx, &extras.external_locks)?;
+    external_payout::fold(&mut builder, ctx, &extras.external_payouts)?;
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
@@ -17015,7 +17226,26 @@ fn apply_palw_transition_v7_inner(
     builder.claim_local_retired_exec_events_v24.clear();
     builder.claim_local_retired_claim_events_v25.clear();
     builder.state.validate_public_verification_delta_v1(&builder.entries, false)?;
+    court6h::validate_completed_state(&builder.state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 completed clock: {error}")))?;
+    fast_cycle::validate_state(&builder.state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 completed lease: {error}")))?;
     let delta = PalwStateDeltaV2 { point: *ctx, entries: builder.entries };
+    bmr1::common_tb1::finish_delta(&builder.state, &delta, false)?;
+    fast_jobs::finish_delta(&builder.state,&delta)?;
+    minimal_review_fee::finish_delta(&builder.state,&delta)?;
+    minimal_review::finish_delta(&builder.state,&delta)?;
+    fast_vss::finish_delta(&builder.state,&delta)?;
+    canonical_ccu::check_delta(&delta)?;
+    minimal_operator::check_delta(&delta)?;
+    canonical_ccu::validate_state(&builder.state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("canonical CCU model state: {error}")))?;
+    natural_target::check_delta(&builder.state,&delta)?;
+    minimal_review::check_delta(&delta)?;
+    minimal_selection::check_delta(&delta)?;
+    exec_carrier::tx_budget::check_delta(&delta)?;
+    external_lock::check_delta(&delta)?;
+    external_payout::check_delta(&delta)?;
     let materials =
         PositiveAssignmentMaterialOutcomeV2 { records: builder.assignment_materials, case_records: builder.assignment_case_materials };
     materials.validate_v2(&delta.entries)?;
@@ -21870,6 +22100,16 @@ pub fn palw_model_refund_payout_key_v1(carrier: &crate::tx::TransactionId) -> Ha
     Hash64::from_bytes(key_bytes)
 }
 
+/// Rules selected by the authenticated paid Devnet manifest at the block's DAA.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PaidDevnetTransitionRulesV1 {
+    #[default]
+    Disabled,
+    CommonExec,
+    G14SettledAnchors,
+}
+
 /// **ADR-0088 / ADR-0089: what a block's transition is told beyond its objects and its work.**
 /// `Default` is every shipped preset — every fence dormant — and is byte-identical to the
 /// transition before the struct existed.
@@ -21890,6 +22130,8 @@ pub struct PalwTransitionExtrasV1 {
     pub g14_consent: Option<crate::palw_bmr1_consent::VerifiedConsent>,
     /// Assigned RFC-0007 role on an isolated genesis and its active technical contract.
     pub private_common_admission: bool,
+    /// Select the version at acceptance. Existing duties keep their original queue.
+    pub common_role_release_v2: bool,
     /// First DAA requiring an explicit genesis or MAD2 decision for new work.
     pub current_protocol_cut: Option<u64>,
     /// DAA at which a reservation is a BMR1 lot. `Some(0)` is a private profile that
@@ -21904,6 +22146,31 @@ pub struct PalwTransitionExtrasV1 {
     /// Isolated RFC-0064 registration cohort. No shipped network selects this
     /// path. Classification uses the active catalog in the native state params.
     pub private_moe2_registration: bool,
+    pub paid_devnet_rules: PaidDevnetTransitionRulesV1,
+    /// Isolated GC2 dealer grants authenticated at the original selected parent.
+    pub gc2_dealer_activation: Option<gc2_dealer_fold::DealerFoldInput>,
+    /// Exactly one GC2 native funding carrier at a selected transition.
+    pub gc2_dealer_funding: Option<gc2_dealer_funding::AcceptedDealerFunding>,
+    pub gc2_dealer_plan: Option<gc2_dealer_lifecycle::AcceptedDealerPlan>,
+    pub gc2_dealer_stage: Option<gc2_dealer_publication::VerifiedGc2DealerStageV1>,
+    pub gc2_dealer_stage_transfer: Option<gc2_dealer_publication::VerifiedGc2StageTransfer>,
+    pub gc2_idle_source:Option<gc2_dealer_lifecycle::Gc2IdleOpportunity>,
+    pub gc2_claim_quota:Option<gc2_dealer_lifecycle::ClaimQuotaProof>,
+    pub gc2_dealer_stage_debits: Vec<gc2_dealer_publication::Gc2StageDebit>,
+    /// Authenticated Original source is only a proposal. Ordinary accepted
+    /// native UTXO spending below supplies the separate economic receipt.
+    pub fast_job_original_proposal: Option<fast_jobs::funding::VerifiedFastJobOriginalTransfer>,
+    pub fast_job_original_debits: Vec<fast_jobs::funding::FastJobOriginalDebit>,
+    pub minimal_review_fee_debits: Vec<minimal_review_fee::MinimalReviewFeeDebitV1>,
+    pub gc2_panel_enrollments: Vec<gc2_panel_v2::AcceptedPanelEnrollmentV2>,
+    /// A verified branch-local GC2 observation. The global certificate
+    /// stream has an independent authenticated input.
+    pub gc2_protocol_profile: Option<crate::palw_gc2::profile::Gc2Profile>,
+    /// Full configured scope, including pre-boundary blocks and the stage before P2.
+    pub mad2_first_activation: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
+    pub public_court_activation: Option<crate::palw_gc2::public_court_activation_v1::PublicCourtActivationV1>,
+    pub gc2_selected_certification: Option<crate::palw_gc2::attestation::VerifiedSelectedReceipt>,
+    pub gc2_selected_frames: Vec<(crate::palw_gc2::attestation::VerifiedSelectedReceipt,Option<crate::palw_gc2::certificate::VerifiedPanelEvidenceV2>)>,
     /// Activated common-duty TB1 / MAD2 carriers on testnet-12.
     pub testnet_common_tb1: bool,
     /// Winner-qualified funded contracts with the public Court on testnet-12.
@@ -21917,9 +22184,12 @@ pub struct PalwTransitionExtrasV1 {
     pub merged_exec_carriers: Vec<exec_carrier::AcceptedCarrier>,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,
+    pub pq_t12_step: Option<crate::config::params::pq_fence::CheckedStep>,
     pub pq_authority_profile: Option<crate::pq_accounts::LaunchRules>,
     pub pq_authority_carriers: Vec<Vec<u8>>,
     pub pq_vacant_addresses: BTreeSet<[u8; 20]>,
+    pub external_locks: Vec<external_lock::AcceptedLock>,
+    pub external_payouts: Vec<external_payout::AcceptedPayout>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,
     /// Node-owned planning declaration selected at this block's inclusion DAA.
@@ -23870,6 +24140,23 @@ fn apply_attempt(
     let class = builder.state.classes.get(&attempt.class_id).ok_or(PalwStateV2Error::MissingClass(attempt.class_id))?;
     if matches!(class.status, PalwClassStatusV2::Frozen { .. })
         || (builder.extras.private_common_admission && !builder.state.model_mining_authorized_at_cut(attempt.class_id, ctx.daa_score, builder.extras.current_protocol_cut)) {
+        // The same legacy error covers both branches. Preserve the gate's
+        // actual state before a merge rollback, without repeating any reads.
+        if !origin.rider {
+            use crate::palw_court_observation_v1::{WorkClassRefusalV1, record_work_refusal_v1};
+            record_work_refusal_v1(ctx.block, WorkClassRefusalV1 {
+                source: origin.carrying_block,
+                class: attempt.class_id,
+                status: match class.status {
+                    PalwClassStatusV2::Active => "active",
+                    PalwClassStatusV2::Frozen { .. } => "frozen",
+                    PalwClassStatusV2::Registered { .. } => "registered",
+                    PalwClassStatusV2::Dormant { .. } => "dormant",
+                },
+                common_admission: builder.extras.private_common_admission,
+                protocol_cut: builder.extras.current_protocol_cut,
+            });
+        }
         return Err(PalwStateV2Error::FrozenClass(attempt.class_id));
     }
     // This legacy claim path has no wide reader/court adapter. It must refuse
@@ -24337,6 +24624,9 @@ pub(crate) fn apply_delta_prefix_v2(
     params: &PalwStateParamsV2,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
     let entries = delta.entries.get(..end).ok_or(PalwStateV2Error::DeltaMismatch("recorded prefix exceeds actual delta"))?;
+    crate::pq_accounts::check_adoption(parent, delta)?;
+    mad2_first::replay(parent, delta, false)?;
+    gc2_protocol_profile::check_minimal_activation_replay_boundary(parent, delta, false)?;
     let mut state = parent.clone();
     for (index, entry) in entries.iter().enumerate() {
         private_moe2_settlement::check_exec_settlement_debit_v1(entry, delta.point, &entries[..index])?;
@@ -24371,6 +24661,7 @@ pub(crate) fn replay_delta_owned_v1(
     params: &PalwStateParamsV2,
     revert: bool,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
+    check_delta_before_replay_v2(&state, delta, revert)?;
     palw_claim_local_execution_cohort_census_v15::prepare_compact_replay_activity_v15(&mut state, params, delta);
     use crate::palw_staged_court_state_v1::{PalwStagedCourtKeyV1 as CourtKey, PalwStagedCourtRowV1 as CourtRow};
     // A verified tokenizer may only enter a trusted journal as an immutable
@@ -24448,20 +24739,45 @@ pub(crate) fn replay_delta_owned_v1(
             tokenizer_registration_changed = true;
         }
     }
-    let mut owner_schedule_changed = false;
-    let mut replay_entry = |entry: &PalwDeltaEntryV2| {
-        owner_schedule_changed |= matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { key: CourtKey::TirOwnerSchedule(_), .. });
-        apply_delta_entry(&mut state, entry, revert)
-    };
-    if revert {
-        for entry in delta.entries.iter().rev() {
-            replay_entry(entry)?;
-        }
-    } else {
-        for entry in &delta.entries {
-            replay_entry(entry)?;
+    let release = moe3_award::ReleaseEdge::read(delta)?;
+    if let Some(edge)=&release {
+        if revert {edge.applied(&state)?} else {edge.parent(&state)?}
+    }
+    let fault = gc2_fault_receipt::before_replay(&state, delta, revert)?;
+    let certification = gc2_certification::delta_receipts(&state,&delta.entries)?;
+    for &(work,original) in certification.iter() {
+        if revert {
+            gc2_certification::verify_replayed_receipt(&state, work, delta.point)?;
+        } else {
+            gc2_certification::verify_replay_parent(&state, original)?;
         }
     }
+    let mut owner_schedule_changed = false;
+    let mut replay_entry = |i:usize, entry: &PalwDeltaEntryV2| {
+        if !revert && let Some(edge)=&release {edge.before_row(&state,i)?}
+        owner_schedule_changed |= matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { key: CourtKey::TirOwnerSchedule(_), .. });
+        apply_delta_entry(&mut state, entry, revert)?;
+        if revert && let Some(edge)=&release {edge.before_row(&state,i)?}
+        Ok::<(),PalwStateV2Error>(())
+    };
+    if revert {
+        for (i,entry) in delta.entries.iter().enumerate().rev() {replay_entry(i,entry)?;}
+    } else {
+        for (i,entry) in delta.entries.iter().enumerate() {replay_entry(i,entry)?;}
+    }
+    if let Some(edge)=&release {
+        if revert {edge.parent(&state)?} else {edge.applied(&state)?}
+    }
+    for &(work,original) in certification.iter() {
+        if revert {
+            gc2_certification::verify_replay_parent(&state, original)?;
+        } else {
+            gc2_certification::verify_replayed_receipt(&state, work, delta.point)?;
+        }
+    }
+    if !revert { exec_carrier::tx_budget::check_replayed_issuance(&state, delta)?; }
+    gc2_fault_receipt::after_replay(&state, delta, revert, fault)?;
+    gc2_panel_v2::replay_evidence(&state,delta,revert)?;
     // Candidate acquisition/response and roster rows must agree after the
     // whole journal is applied, in either direction. Legacy deltas have no
     // schedule key and do not pay for the second traversal.
@@ -24521,8 +24837,62 @@ pub(crate) fn replay_delta_owned_v1(
     rebuild_deadline_index_v2(&mut state, params)?;
     rebuild_capacity_weight_index_v1(&mut state, params);
     palw_claim_local_execution_cohort_census_v15::settle_replay_boundary_v15(&mut state, params)?;
-    state.validate_public_verification_delta_v1(&delta.entries, revert)?;
+    check_delta_after_replay_v2(&state, delta, revert)?;
     Ok(state)
+}
+
+fn check_delta_before_replay_v2(
+    state: &PalwChainStateV2,
+    delta: &PalwStateDeltaV2,
+    revert: bool,
+) -> Result<(), PalwStateV2Error> {
+    if !revert { crate::pq_accounts::check_adoption(state, delta)?; }
+    mad2_first::replay(state, delta, revert)?;
+    gc2_protocol_profile::check_minimal_activation_replay_boundary(state, delta, revert)?;
+    court6h::check_delta(state, delta, revert)?;
+    fast_cycle::check_delta(state, delta, revert)?;
+    fast_jobs::check_delta(state, delta, revert)?;
+    fast_vss::check_delta(state, delta, revert)?;
+    canonical_ccu::check_delta(delta)?;
+    minimal_operator::check_delta(delta)?;
+    natural_target::check_delta(state,delta)?;
+    minimal_review::check_delta(delta)?;
+    minimal_review_fee::check_delta(delta)?;
+    minimal_selection::check_delta(delta)?;
+    exec_carrier::tx_budget::check_delta(delta)?;
+    external_lock::check_delta(delta)?;
+    external_payout::check_delta(delta)?;
+    if revert { exec_carrier::tx_budget::check_replayed_issuance(state, delta)?; }
+    fast_cycle::validate_state(state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 pre-replay lease: {error}")))?;
+    Ok(())
+}
+
+fn check_delta_after_replay_v2(
+    state: &PalwChainStateV2,
+    delta: &PalwStateDeltaV2,
+    revert: bool,
+) -> Result<(), PalwStateV2Error> {
+    state.validate_public_verification_delta_v1(&delta.entries, revert)?;
+    court6h::finish_delta(state, delta)?;
+    fast_cycle::finish_delta(state, delta)?;
+    bmr1::common_tb1::finish_delta(state, delta, revert)?;
+    fast_jobs::finish_delta(state, delta)?;
+    minimal_review_fee::finish_delta(state, delta)?;
+    minimal_review::finish_delta(state, delta)?;
+    fast_vss::finish_delta(state, delta)?;
+    canonical_ccu::validate_state(state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed canonical CCU state: {error}")))?;
+    minimal_operator::validate_state(state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed minimal operator state: {error}")))?;
+    natural_target::validate_state(state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed natural target state: {error}")))?;
+    fast_cycle::validate_state(state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 replayed lease: {error}")))?;
+    if revert { crate::pq_accounts::check_adoption(state, delta)?; }
+    mad2_first::replay(state, delta, !revert)?;
+    gc2_protocol_profile::check_minimal_activation_replay_boundary(state, delta, !revert)?;
+    Ok(())
 }
 
 /// RFC-0007: one [`PalwDeltaEntryV2::VertexRow`] applied or reverted — decode the key and the rows as the table's types, check the
@@ -24537,6 +24907,7 @@ fn apply_kernel_route_row_v1(
     new: &Option<Vec<u8>>,
     revert: bool,
 ) -> Result<(), PalwStateV2Error> {
+    gc2_protocol_profile::check_minimal_activation_journal(table, key, old, new)?;
     let (expected, install) = if revert { (new, old) } else { (old, new) };
     if table == crate::palw_positive_contract_v2::PUBLIC_TFP1_LINK_TABLE_V1 && !matches!((old, new), (None, Some(_))) {
         return Err(PalwStateV2Error::DeltaMismatch("TFP1 link journal only permits an immutable insertion"));
@@ -25093,6 +25464,7 @@ fn apply_delta_entry(state: &mut PalwChainStateV2, entry: &PalwDeltaEntryV2, rev
                 PalwDeltaEntryV2::PrivateMoe2ExecWorkSettlement { work, .. } => (Some(work), None),
                 _ => (None, None),
             };
+            private_moe2_settlement::check_gc2_settlement_record(state, record, work.copied(), attempt)?;
             if state.last_point != Some(record.position.point)
                 || !record.has_consistent_reward()
                 || state.model_market(&record.model) != record.reward.allocation.market.map(|quote| quote.after).as_ref()
@@ -27177,6 +27549,180 @@ impl borsh::BorshDeserialize for PalwStateCarriageV2 {
     }
 }
 
+// Keep borrowed exports and owned pruning exports on the same field list.
+// The wire order remains the order of the Borsh struct declaration.
+macro_rules! carriage_projection_v2 {
+    (copy [$($plain:ident,)*] owned [$($heap:ident,)*]) => {
+        impl PalwStateCarriageV2 {
+            pub(crate) fn from_owned_snapshot_v1(state: PalwChainStateV2) -> Self {
+                Self {
+                    version: PALW_STATE_V2_VERSION,
+                    kernel_route: state.kernel_route,
+                    $($plain: state.$plain,)*
+                    $($heap: state.$heap,)*
+                }
+            }
+
+            fn from_state_with_claim_local_projection_v1(state: &PalwChainStateV2, omit_claim_local: bool) -> Self {
+                Self {
+                    version: PALW_STATE_V2_VERSION,
+                    kernel_route: Self::project_kernel_route_v1(state, omit_claim_local),
+                    $($plain: state.$plain,)*
+                    $($heap: state.$heap.clone(),)*
+                }
+            }
+        }
+    };
+}
+
+carriage_projection_v2! {
+    copy [
+        panel_reserve_sompi,
+        round_span,
+        round_seed_anchor,
+        work_target_shadow,
+        work_target,
+        reporter_counters,
+        vesting_counters,
+        activation_pool_counters,
+        floor_state,
+        safe_weight,
+        retired_safe_weight,
+        settled_attempt_finals,
+        bounded_immature,
+        safe_frontier_blue_score,
+        safe_frontier,
+        last_point,
+    ]
+    owned [
+        bonds,
+        reserved_exposure,
+        classes,
+        class_targets,
+        class_shares,
+        registration_exposure,
+        class_walks,
+        epoch_budgets,
+        receipt_targets,
+        capabilities,
+        claims,
+        pending_payouts,
+        certified_families,
+        fp_certified_families,
+        fp_certified_classes,
+        pending_chunks,
+        court_close_groups,
+        derived_artifacts,
+        panels,
+        court_sessions,
+        epoch_counters,
+        receipt_epoch_counters,
+        model_markets,
+        private_moe2_exec_settlements,
+        private_moe2_work_uses,
+        private_moe2_attempt_uses,
+        model_positions,
+        model_lines,
+        model_benefits,
+        model_position_since,
+        class_shard_plans,
+        bond_shards,
+        shard_licensing,
+        held_da_missing,
+        held_leaf_demands,
+        class_step_ladders,
+        panel_duties,
+        round_finals,
+        round_schedules,
+        round_permits_used,
+        round_equivocations,
+        round_pending,
+        model_lifecycles,
+        seat_readiness,
+        claim_economics,
+        final_work,
+        artifact_owners,
+        fp_work_profiles,
+        fp_claim_prompts,
+        consumed_offences,
+        slashable_locks,
+        panel_liabilities,
+        withholding_strikes,
+        reward_pending,
+        reporter_commitments,
+        reporter_rewards,
+        vesting,
+        da_sessions,
+        da_claims,
+        activation_pools,
+        activation_pool_scheduled,
+        activation_readiness_landed,
+        held_forfeits,
+        probation_memory,
+        bond_freezes,
+        audit_receipts,
+        excluded_auditors,
+        issuance_buckets,
+        network_demand,
+        operator_ring,
+        capacity_ledger,
+        tir_classes,
+        tir_dissections,
+        gen_classes,
+        improvement_lines,
+        improvement_epochs,
+        improvement_policies,
+        improvement_usage,
+        improvement_heads,
+        improvement_pools,
+        improvement_material,
+        improvement_candidates,
+        improvement_pool_entries,
+        improvement_items,
+        improvement_results,
+        improvement_grants,
+        improvement_earnings,
+        improvement_cases,
+        improvement_opt_ins,
+        improvement_setter_sets,
+        improvement_datasets,
+        improvement_artifacts,
+        improvement_licences,
+        improvement_composite_classes,
+        improvement_eval_jobs,
+        class_court_windows,
+        vertex,
+        tir_shard_plans,
+        tir_shard_claims,
+        seat_availability,
+        seat_root_readiness,
+        panel_v3,
+        legacy_disputes,
+        tir_designated,
+        funded_escrows,
+        d2_readiness,
+        fp_public_jobs,
+        panel_da_disclosures,
+        class_semantics,
+        claim_semantics,
+        legacy_answers,
+        terminal_evidence,
+        staged_courts,
+        bond_budget,
+        exec_v2,
+        exec_v2_rewards,
+        exec_v2_reward_holds,
+        exec_v2_origins,
+        exec_v2_job_uses,
+        model_versions,
+        model_proposals,
+        model_evaluations,
+        claim_roots,
+        evm_settlements,
+        recent_anchor_daas,
+    ]
+}
+
 impl PalwStateCarriageV2 {
     pub fn from_state(state: &PalwChainStateV2) -> Self {
         Self::from_state_with_claim_local_projection_v1(state, false)
@@ -27188,171 +27734,30 @@ impl PalwStateCarriageV2 {
         Self::from_state_with_claim_local_projection_v1(state, true)
     }
 
-    fn from_state_with_claim_local_projection_v1(state: &PalwChainStateV2, omit_claim_local: bool) -> Self {
-        Self {
-            version: PALW_STATE_V2_VERSION,
-            bonds: state.bonds.clone(),
-            reserved_exposure: state.reserved_exposure.clone(),
-            classes: state.classes.clone(),
-            class_targets: state.class_targets.clone(),
-            class_shares: state.class_shares.clone(),
-            registration_exposure: state.registration_exposure.clone(),
-            class_walks: state.class_walks.clone(),
-            epoch_budgets: state.epoch_budgets.clone(),
-            receipt_targets: state.receipt_targets.clone(),
-            capabilities: state.capabilities.clone(),
-            claims: state.claims.clone(),
-            pending_payouts: state.pending_payouts.clone(),
-            certified_families: state.certified_families.clone(),
-            fp_certified_families: state.fp_certified_families.clone(),
-            fp_certified_classes: state.fp_certified_classes.clone(),
-            pending_chunks: state.pending_chunks.clone(),
-            court_close_groups: state.court_close_groups.clone(),
-            derived_artifacts: state.derived_artifacts.clone(),
-            panels: state.panels.clone(),
-            court_sessions: state.court_sessions.clone(),
-            epoch_counters: state.epoch_counters.clone(),
-            receipt_epoch_counters: state.receipt_epoch_counters.clone(),
-            model_markets: state.model_markets.clone(),
-            private_moe2_exec_settlements: state.private_moe2_exec_settlements.clone(),
-            private_moe2_work_uses: state.private_moe2_work_uses.clone(),
-            private_moe2_attempt_uses: state.private_moe2_attempt_uses.clone(),
-            model_positions: state.model_positions.clone(),
-            model_lines: state.model_lines.clone(),
-            model_benefits: state.model_benefits.clone(),
-            model_position_since: state.model_position_since.clone(),
-            class_shard_plans: state.class_shard_plans.clone(),
-            bond_shards: state.bond_shards.clone(),
-            shard_licensing: state.shard_licensing.clone(),
-            held_da_missing: state.held_da_missing.clone(),
-            held_leaf_demands: state.held_leaf_demands.clone(),
-            class_step_ladders: state.class_step_ladders.clone(),
-            panel_duties: state.panel_duties.clone(),
-            panel_reserve_sompi: state.panel_reserve_sompi,
-            round_span: state.round_span,
-            round_finals: state.round_finals.clone(),
-            round_schedules: state.round_schedules.clone(),
-            round_permits_used: state.round_permits_used.clone(),
-            round_equivocations: state.round_equivocations.clone(),
-            round_pending: state.round_pending.clone(),
-            round_seed_anchor: state.round_seed_anchor,
-            model_lifecycles: state.model_lifecycles.clone(),
-            seat_readiness: state.seat_readiness.clone(),
-            claim_economics: state.claim_economics.clone(),
-            work_target_shadow: state.work_target_shadow,
-            final_work: state.final_work.clone(),
-            work_target: state.work_target,
-            artifact_owners: state.artifact_owners.clone(),
-            fp_work_profiles: state.fp_work_profiles.clone(),
-            fp_claim_prompts: state.fp_claim_prompts.clone(),
-            consumed_offences: state.consumed_offences.clone(),
-            slashable_locks: state.slashable_locks.clone(),
-            panel_liabilities: state.panel_liabilities.clone(),
-            withholding_strikes: state.withholding_strikes.clone(),
-            reward_pending: state.reward_pending.clone(),
-            reporter_commitments: state.reporter_commitments.clone(),
-            reporter_rewards: state.reporter_rewards.clone(),
-            reporter_counters: state.reporter_counters,
-            vesting: state.vesting.clone(),
-            vesting_counters: state.vesting_counters,
-            da_sessions: state.da_sessions.clone(),
-            da_claims: state.da_claims.clone(),
-            activation_pools: state.activation_pools.clone(),
-            activation_pool_counters: state.activation_pool_counters,
-            activation_pool_scheduled: state.activation_pool_scheduled.clone(),
-            activation_readiness_landed: state.activation_readiness_landed.clone(),
-            held_forfeits: state.held_forfeits.clone(),
-            probation_memory: state.probation_memory.clone(),
-            bond_freezes: state.bond_freezes.clone(),
-            audit_receipts: state.audit_receipts.clone(),
-            excluded_auditors: state.excluded_auditors.clone(),
-            issuance_buckets: state.issuance_buckets.clone(),
-            network_demand: state.network_demand.clone(),
-            operator_ring: state.operator_ring.clone(),
-            capacity_ledger: state.capacity_ledger.clone(),
-            tir_classes: state.tir_classes.clone(),
-            tir_dissections: state.tir_dissections.clone(),
-            gen_classes: state.gen_classes.clone(),
-            improvement_lines: state.improvement_lines.clone(),
-            improvement_epochs: state.improvement_epochs.clone(),
-            improvement_policies: state.improvement_policies.clone(),
-            improvement_usage: state.improvement_usage.clone(),
-            improvement_heads: state.improvement_heads.clone(),
-            improvement_pools: state.improvement_pools.clone(),
-            improvement_material: state.improvement_material.clone(),
-            improvement_candidates: state.improvement_candidates.clone(),
-            improvement_pool_entries: state.improvement_pool_entries.clone(),
-            improvement_items: state.improvement_items.clone(),
-            improvement_results: state.improvement_results.clone(),
-            improvement_grants: state.improvement_grants.clone(),
-            improvement_earnings: state.improvement_earnings.clone(),
-            improvement_cases: state.improvement_cases.clone(),
-            improvement_opt_ins: state.improvement_opt_ins.clone(),
-            improvement_setter_sets: state.improvement_setter_sets.clone(),
-            improvement_datasets: state.improvement_datasets.clone(),
-            improvement_artifacts: state.improvement_artifacts.clone(),
-            improvement_licences: state.improvement_licences.clone(),
-            improvement_composite_classes: state.improvement_composite_classes.clone(),
-            improvement_eval_jobs: state.improvement_eval_jobs.clone(),
-            class_court_windows: state.class_court_windows.clone(),
-            vertex: state.vertex.clone(),
-            tir_shard_plans: state.tir_shard_plans.clone(),
-            tir_shard_claims: state.tir_shard_claims.clone(),
-            floor_state: state.floor_state,
-            seat_availability: state.seat_availability.clone(),
-            seat_root_readiness: state.seat_root_readiness.clone(),
-            panel_v3: state.panel_v3.clone(),
-            kernel_route: state.kernel_route.as_ref().map(|route| {
-                if !omit_claim_local {
-                    return route.clone();
-                }
-                crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
-                    header: route.header.clone(),
-                    rows: route.rows.clone(),
-                    aux: route
-                        .aux
-                        .iter()
-                        .filter(|((table, _), _)| *table != crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1)
-                        .map(|(key, row)| (key.clone(), row.clone()))
-                        .collect(),
-                    retirement_lots: route.retirement_lots.clone(),
-                    duty_lot_owners: route.duty_lot_owners.clone(),
-                    positive_job_owners_v2: route.positive_job_owners_v2.clone(),
-                    positive_gate_c_schedule_v2: route.positive_gate_c_schedule_v2.clone(),
-                    ledger_cache: Default::default(),
-                }
-            }),
-            legacy_disputes: state.legacy_disputes.clone(),
-            tir_designated: state.tir_designated.clone(),
-            funded_escrows: state.funded_escrows.clone(),
-            d2_readiness: state.d2_readiness.clone(),
-            fp_public_jobs: state.fp_public_jobs.clone(),
-            panel_da_disclosures: state.panel_da_disclosures.clone(),
-            class_semantics: state.class_semantics.clone(),
-            claim_semantics: state.claim_semantics.clone(),
-            legacy_answers: state.legacy_answers.clone(),
-            terminal_evidence: state.terminal_evidence.clone(),
-            staged_courts: state.staged_courts.clone(),
-            bond_budget: state.bond_budget.clone(),
-            exec_v2: state.exec_v2.clone(),
-            exec_v2_rewards: state.exec_v2_rewards.clone(),
-            exec_v2_reward_holds: state.exec_v2_reward_holds.clone(),
-            exec_v2_origins: state.exec_v2_origins.clone(),
-            exec_v2_job_uses: state.exec_v2_job_uses.clone(),
-            model_versions: state.model_versions.clone(),
-            model_proposals: state.model_proposals.clone(),
-            model_evaluations: state.model_evaluations.clone(),
-            claim_roots: state.claim_roots.clone(),
-            evm_settlements: state.evm_settlements.clone(),
-            safe_weight: state.safe_weight,
-            retired_safe_weight: state.retired_safe_weight,
-            settled_attempt_finals: state.settled_attempt_finals,
-            recent_anchor_daas: state.recent_anchor_daas.clone(),
-            bounded_immature: state.bounded_immature,
-            safe_frontier_blue_score: state.safe_frontier_blue_score,
-            safe_frontier: state.safe_frontier,
-            last_point: state.last_point,
-        }
+    fn project_kernel_route_v1(
+        state: &PalwChainStateV2,
+        omit_claim_local: bool,
+    ) -> Option<crate::palw_kernel_route_v1::PalwKernelRouteStateV1> {
+        state.kernel_route.as_ref().map(|route| {
+            if !omit_claim_local {
+                return route.clone();
+            }
+            crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
+                header: route.header.clone(),
+                rows: route.rows.clone(),
+                aux: route
+                    .aux
+                    .iter()
+                    .filter(|((table, _), _)| *table != crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1)
+                    .map(|(key, row)| (key.clone(), row.clone()))
+                    .collect(),
+                retirement_lots: route.retirement_lots.clone(),
+                duty_lot_owners: route.duty_lot_owners.clone(),
+                positive_job_owners_v2: route.positive_job_owners_v2.clone(),
+                positive_gate_c_schedule_v2: route.positive_gate_c_schedule_v2.clone(),
+                ledger_cache: Default::default(),
+            }
+        })
     }
 
     /// `H(canonical(carriage))` — what a pruning proof commits to when it carries the snapshot.
@@ -27694,6 +28099,23 @@ impl PalwStateCarriageV2 {
         state.rebuild_vesting_indices();
         state.assert_internal_consistency_v3(params, uncertified_weightless, canonical_work_daa)?;
         state.assert_deadline_consistency(params)?;
+        court6h::validate_completed_state(&state)
+            .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored clock: {error}")))?;
+        fast_cycle::validate_state(&state)
+            .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored lease: {error}")))?;
+        bmr1::common_tb1::validate_restored_state(&state)?;
+        fast_jobs::validate_state(&state)?;
+        minimal_review_fee::validate_state(&state)?;
+        fast_vss::validate_restored_state(&state)?;
+        canonical_ccu::validate_state(&state)
+            .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("restored canonical CCU state: {error}")))?;
+        minimal_operator::validate_state(&state)
+            .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("restored minimal operator state: {error}")))?;
+        natural_target::validate_state(&state)
+            .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("restored natural target state: {error}")))?;
+        minimal_review::validate_restored_state(&state)?;
+        minimal_selection::validate_restored_state(&state)?;
+        exec_carrier::tx_budget::validate_state(&state)?;
         if let Some(expected) = expected_root {
             let got = state.state_root();
             if got != expected {

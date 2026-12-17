@@ -261,6 +261,22 @@ pub(crate) async fn claim_detail(ctx: &Ctx, claim: &str, json: bool) -> CliResul
     Ok(())
 }
 
+// The optional lifecycle query uses a separate connection. Equal DAA alone cannot identify a branch.
+fn same_claim_observation(doc: &Value, lifecycle: &Value) -> bool {
+    let claim = &doc["claim"];
+    let same_id = |a: &Value, b: &Value| a.as_str().is_some_and(|id| id.parse::<Hash64>().is_ok() && a == b);
+    lifecycle["route"] == "chain"
+        && same_id(&claim["claimId"], &lifecycle["claimId"])
+        && same_id(&doc["tipBlock"], &lifecycle["tipBlock"])
+        && doc["nowDaa"].as_u64().is_some_and(|now| Some(now) == lifecycle["nowDaa"].as_u64())
+        && claim["phase"].is_string()
+        && claim["phase"] == lifecycle["phase"]
+}
+
+fn reported(value: &Value) -> String {
+    if value.is_null() { "unavailable".into() } else { text(value) }
+}
+
 pub(crate) fn render_claim_detail(doc: &Value) -> String {
     let c = &doc["claim"];
     let mut out = String::new();
@@ -275,16 +291,23 @@ pub(crate) fn render_claim_detail(doc: &Value) -> String {
     );
     out += &format!(
         "  certification (Gate C) {}  governs {}  — Final is not SecurityCertified\n",
-        text(&c["securityCertification"]),
-        text(&doc["gateCGoverns"])
+        reported(&c["securityCertification"]),
+        reported(&doc["gateCGoverns"])
     );
-    out += &format!("  claim-local settlement {}\n", text(&c["claimLocalSettlement"]));
+    let seats = c["seats"].as_array().map(|rows| rows.len().to_string()).unwrap_or_else(|| "unavailable".into());
+    out += &format!("  Panel seats on record {seats}  cumulative seat history unavailable in claim detail\n");
     out += &format!(
-        "  reserved {} sompi  committed {} sompi  escrow {}  payout pending {}\n",
+        "  valid Panel receipts unavailable in claim detail (separate read: misaka palw panel assignments --claim {})\n",
+        text(&c["claimId"])
+    );
+    out += &format!("  awaiting capacity audit {}\n", reported(&doc["awaitsCapacityAudit"]));
+    out += &format!("  claim-local settlement {}\n", reported(&c["claimLocalSettlement"]));
+    out += &format!(
+        "  reserved {} sompi  committed {} sompi  reward escrow (sompi) {}  payout pending (sompi) {}\n",
         text(&c["reservedSompi"]),
         text(&c["committedSompi"]),
-        text(&c["escrowedRewardSompi"]),
-        text(&c["payoutPendingSompi"])
+        reported(&c["escrowedRewardSompi"]),
+        reported(&c["payoutPendingSompi"])
     );
     out += &format!("  accusation pending {}\n", text(&doc["accusationPending"]));
     let p = &doc["receiptPause"];
@@ -313,8 +336,10 @@ pub(crate) fn render_claim_detail(doc: &Value) -> String {
             text(&d["hardDeadlineDaa"]),
             d["live"].as_array().map_or(0, |a| a.len())
         );
-    } else {
+    } else if d["record"] == Value::Bool(false) {
         out += "  dispute record: none\n";
+    } else {
+        out += "  dispute record: unavailable\n";
     }
     for s in doc["daSessions"].as_array().into_iter().flatten() {
         out += &format!(
@@ -328,13 +353,28 @@ pub(crate) fn render_claim_detail(doc: &Value) -> String {
     for s in doc["courtSessions"].as_array().into_iter().flatten() {
         out += &render_session_line(s);
     }
-    if doc["lifecycle"].is_object() {
-        for line in crate::palw_status::render_lifecycle(&doc["lifecycle"]).lines().skip(1) {
+    let lifecycle = &doc["lifecycle"];
+    if same_claim_observation(doc, lifecycle) {
+        let audit = &lifecycle["capacityAudit"];
+        match audit["status"].as_str() {
+            Some("applicable") if audit["validReceipts"].is_u64() && audit["requiredReceipts"].is_u64() => {
+                out += &format!(
+                    "  capacity auditor receipts {} valid / {} required  satisfied {}\n",
+                    audit["validReceipts"], audit["requiredReceipts"], reported(&audit["satisfied"])
+                );
+            }
+            Some("not-applicable") => out += "  capacity auditor receipts not applicable\n",
+            _ => out += "  capacity auditor receipts unavailable\n",
+        }
+        out += "  lifecycle (separate read at the same tip and DAA, held means Final pending certification)\n";
+        out += &format!("  certification reward hold (sompi) {}\n", reported(&lifecycle["certification"]["heldRewardSompi"]));
+        for line in crate::palw_status::render_lifecycle(lifecycle).lines().skip(1) {
             out += line;
             out += "\n";
         }
     } else {
-        out += "  lifecycle: unavailable (the node predates op 227's view kinds)\n";
+        out += "  lifecycle unavailable at this claim and tip (separate read)\n";
+        out += "  capacity auditor receipts unavailable\n  certification reward hold (sompi) unavailable\n";
     }
     out += &format!("  judged at DAA {} (tip {})\n", text(&doc["nowDaa"]), text(&doc["tipDaa"]));
     out
@@ -361,23 +401,31 @@ pub(crate) async fn court_state(ctx: &Ctx, claim: Option<&str>, session: Option<
     let _ = reader.client.disconnect().await;
     let r = answer.map_err(|e| read_error("getPalwCourtState", 226, "`misaka palw claim` lists open courts per claim", &e))?;
     let doc = parse_view("getPalwCourtState", r.available, r.found, &r.view_json, "such claim or court session")?;
-    emit(ctx, json, doc, |doc| {
-        let mut out = format!(
-            "court around claim {} (held {}, phase {}): accusation pending {}, open courts {}\n",
-            text(&doc["claimId"]),
-            text(&doc["claimHeld"]),
-            text(&doc["phase"]),
-            text(&doc["accusationPending"]),
-            text(&doc["openCourts"])
-        );
-        for s in doc["courtSessions"].as_array().into_iter().flatten() {
-            out += &render_session_line(s);
-        }
-        let k = &doc["courtClocks"];
-        out += &format!("  hard deadline {}  notice until {}\n", text(&k["hardDeadlineDaa"]), text(&k["noticeUntilDaa"]));
-        out
-    });
+    emit(ctx, json, doc, render_court_state);
     Ok(())
+}
+
+fn render_court_state(doc: &Value) -> String {
+    let mut out = format!(
+        "court around claim {} (claim record present {}, phase {}): accusation pending {}, open courts {}\n",
+        text(&doc["claimId"]),
+        reported(&doc["claimHeld"]),
+        text(&doc["phase"]),
+        text(&doc["accusationPending"]),
+        text(&doc["openCourts"])
+    );
+    out += "  claimHeld reports existence only. Check certification, reward holds and settlement separately with claim-detail.\n";
+    for s in doc["courtSessions"].as_array().into_iter().flatten() {
+        out += &render_session_line(s);
+    }
+    let k = &doc["courtClocks"];
+    out += &format!(
+        "  hard deadline {}  notice until {}  reserve hard deadline {}\n",
+        text(&k["hardDeadlineDaa"]),
+        text(&k["noticeUntilDaa"]),
+        reported(&k["reserveHardDeadlineDaa"])
+    );
+    out
 }
 
 /// Exactly one of `--claim` / `--session`, each a 128-hex id.
@@ -418,7 +466,7 @@ pub(crate) fn render_bond_detail(doc: &Value) -> String {
         text(&l["daaClockRelease"]),
         text(&l["retireRefusedWhileLocked"])
     );
-    for (label, key) in [("as executor", "claimsAsExecutor"), ("as seat", "claimsAsSeat")] {
+    for (label, key) in [("as executor", "claimsAsExecutor"), ("as current Panel seat", "claimsAsSeat")] {
         let rows = doc[key]["rows"].as_array().cloned().unwrap_or_default();
         out +=
             &format!("  live claims {label}: {}{}\n", rows.len(), if doc[key]["truncated"] == Value::Bool(true) { "+" } else { "" });
@@ -1461,6 +1509,79 @@ mod tests {
         let s = render_claim_detail(&doc);
         assert!(s.contains("notice until 3125") && s.contains("extended hard 10005") && s.contains("per-turn 120"));
         assert!(s.contains("certification (Gate C) pending") && s.contains("Final is not SecurityCertified"));
+    }
+
+    #[test]
+    fn ops010_court_presence_is_independent_of_reward_holds() {
+        for present in [true, false] {
+            let doc = serde_json::json!({
+                "claimId": "c", "claimHeld": present, "courtClocks": { "hardDeadlineDaa": 100, "reserveHardDeadlineDaa": 200 }
+            });
+            let output = render_court_state(&doc);
+            assert!(output.contains(&format!("claim record present {present}")));
+            assert!(output.contains("claimHeld reports existence only"));
+            assert!(output.contains("hard deadline 100") && output.contains("reserve hard deadline 200"));
+            assert!(!output.contains("(held "));
+        }
+        assert!(render_court_state(&serde_json::json!({})).contains("claim record present unavailable"));
+    }
+
+    #[test]
+    fn ops010_panel_seats_do_not_supply_auditor_receipts() {
+        let mut doc = serde_json::json!({
+            "claim": { "claimId": claim().to_string(), "phase": "receipt_licensed", "seats": ["bond:7"] },
+            "awaitsCapacityAudit": true, "tipBlock": "ab".repeat(64), "nowDaa": 100,
+            "lifecycle": {
+                "route": "chain", "claimId": claim().to_string(), "phase": "receipt_licensed",
+                "tipBlock": "ab".repeat(64), "nowDaa": 100,
+                "capacityAudit": { "status": "applicable", "validReceipts": 0, "requiredReceipts": 1, "satisfied": false }
+            }
+        });
+        let original = doc.clone();
+        let output = render_claim_detail(&doc);
+        assert_eq!(doc, original);
+        assert!(output.contains("Panel seats on record 1") && output.contains("cumulative seat history unavailable"));
+        assert!(output.contains("valid Panel receipts unavailable") && output.contains("panel assignments --claim"));
+        assert!(output.contains("awaiting capacity audit true"));
+        assert!(output.contains("capacity auditor receipts 0 valid / 1 required  satisfied false"));
+        for (field, value) in [
+            ("tipBlock", Value::String("cd".repeat(64))),
+            ("tipBlock", Value::Null),
+            ("nowDaa", Value::from(101)),
+            ("claimId", Value::String("ef".repeat(64))),
+            ("phase", Value::String("final".into())),
+        ] {
+            let mut mixed = doc.clone();
+            mixed["lifecycle"][field] = value;
+            assert!(render_claim_detail(&mixed).contains("capacity auditor receipts unavailable"));
+        }
+        doc["lifecycle"]["capacityAudit"] = Value::Null;
+        assert!(render_claim_detail(&doc).contains("capacity auditor receipts unavailable"));
+    }
+
+    #[test]
+    fn ops010_final_does_not_imply_certification_or_settlement() {
+        let doc = serde_json::json!({
+            "claim": { "claimId": claim().to_string(), "phase": "final", "securityCertification": "not-certified",
+                       "escrowedRewardSompi": 0, "claimLocalSettlement": null },
+            "tipBlock": "ab".repeat(64), "nowDaa": 100,
+            "lifecycle": {
+                "route": "chain", "claimId": claim().to_string(), "phase": "final", "final": true,
+                "tipBlock": "ab".repeat(64), "nowDaa": 100, "held": false, "securityCertified": false,
+                "capacityAudit": { "status": "not-applicable" }
+            }
+        });
+        let output = render_claim_detail(&doc);
+        assert!(output.contains("Final true  SecurityCertified false") && output.contains("certification (Gate C) not-certified"));
+        assert!(output.contains("claim-local settlement unavailable") && output.contains("reward escrow (sompi) 0"));
+        assert!(output.contains("certification reward hold (sompi) unavailable") && output.contains("payout pending (sompi) unavailable"));
+        assert!(output.contains("Panel seats on record unavailable") && output.contains("capacity auditor receipts not applicable"));
+        for amount in [0_u64, 320_084_650_080] {
+            let mut observed = doc.clone();
+            observed["lifecycle"]["certification"] = serde_json::json!({ "heldRewardSompi": amount });
+            let line = format!("  certification reward hold (sompi) {amount}");
+            assert!(render_claim_detail(&observed).lines().any(|row| row == line));
+        }
     }
 
     #[test]

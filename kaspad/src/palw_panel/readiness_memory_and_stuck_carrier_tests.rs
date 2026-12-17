@@ -657,7 +657,7 @@ fn a_proof_the_main_slot_cannot_take_rides_the_readiness_lane() {
         is_coinbase: false,
     };
     let at = TransactionOutpoint::new(Hash64::from_u64_word(0x1A), 0);
-    let funded = |inflight: usize| PalwReadinessLaneV1 { funding: Some((at, entry.clone())), inflight, unfunded_at: None };
+    let funded = |inflight: usize| PalwReadinessLaneV1 { funding: Some((at, entry.clone())), inflight, ..Default::default() };
     let settled = |mut lane: PalwReadinessLaneV1, confirmed: bool, spent: bool, kept: bool| {
         lane.settle(confirmed, spent, kept);
         (lane.funding.map(|(outpoint, _)| outpoint), lane.inflight)

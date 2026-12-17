@@ -45,6 +45,38 @@ mod tests {
     const MAX_BLOCK_MASS: u64 = 500_000;
 
     #[test]
+    fn dag_saved_spend_matches_only_the_exact_pooled_witness() {
+        let consensus = ConsensusMock::new();
+        let manager = Arc::new(MiningManager::new(
+            TARGET_TIME_PER_BLOCK, false, MAX_BLOCK_MASS, None, Arc::new(MiningCounters::default()),
+        ));
+        let proxy = crate::manager::MiningManagerProxy::new(manager.clone());
+        let funding = create_transaction_without_input(vec![500 * SOMPI_PER_KASPA]);
+        let saved = create_transaction(&funding, DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE);
+        let point = saved.inputs[0].previous_outpoint;
+        let other = create_transaction(&funding, 5 * DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE);
+        consensus.add_transaction(funding, 1);
+        assert!(!proxy.conflicts_with_saved_spend(&point, &saved));
+        manager.validate_and_insert_transaction(
+            &consensus, saved.clone(), Priority::Low, Orphan::Forbidden, RbfPolicy::Forbidden,
+        ).unwrap();
+        let exact = manager.get_transaction(&saved.id(), TransactionQuery::TransactionsOnly).unwrap().tx;
+        assert!(proxy.outpoint_is_spent_in_mempool(&point));
+        assert!(!proxy.conflicts_with_saved_spend(&point, &exact));
+        assert!(proxy.conflicts_with_saved_spend(&point, &other));
+        let mut changed = (*exact).clone();
+        changed.inputs[0].signature_script.push(0);
+        changed.finalize();
+        assert_eq!(changed.id(), exact.id());
+        assert!(proxy.conflicts_with_saved_spend(&point, &changed));
+        let changed = (*exact).clone();
+        changed.set_mass(exact.mass().wrapping_add(1));
+        assert_eq!(changed.id(), exact.id());
+        assert!(proxy.conflicts_with_saved_spend(&point, &changed));
+        assert!(proxy.outpoint_is_spent_in_mempool(&point));
+    }
+
+    #[test]
     fn local_submission_guard_rechecks_after_worker_handoff_before_insert_or_rbf() {
         use crate::manager::MiningManagerProxy;
         use kaspa_consensusmanager::ConsensusSessionOwned;

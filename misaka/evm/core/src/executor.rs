@@ -264,6 +264,27 @@ pub struct PqExecutionAuthority<'a> {
 }
 
 impl<'a> PqExecutionAuthority<'a> {
+    /// Local producer preflight using the canonical, sorted parent snapshot
+    /// already returned by acceptance. The accepting block still checks the
+    /// actual nonzero tip and recipient against its own execution view.
+    pub fn check_template_beneficiary(
+        &self,
+        parent: &kaspa_consensus_core::evm::EvmStateSnapshot,
+        beneficiary: kaspa_consensus_core::evm::EvmAddress,
+    ) -> Result<(), EvmExecError> {
+        let hash = match parent.accounts.binary_search_by_key(&beneficiary, |a| a.address) {
+            Ok(i) => revm::primitives::B256::from(parent.accounts[i].code_hash.as_bytes()),
+            Err(_) => revm::primitives::KECCAK_EMPTY,
+        };
+        let address = Address::from(beneficiary.as_bytes());
+        if !crate::pq_assets::eligible(self.registry, &self.fixed_contracts, address, hash)
+            .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?
+        {
+            return Err(EvmExecError::InvalidTx(format!("unbound or unreviewed template fee recipient {address}")));
+        }
+        Ok(())
+    }
+
     pub fn from_profile(
         registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
         rules: &kaspa_consensus_core::pq_accounts::LaunchRules,
@@ -286,6 +307,39 @@ pub(crate) fn decode_profile_candidate(
         None => None,
     };
     Ok(crate::tx::decode_pq_tx_to_env(raw, |_, _| binding))
+}
+
+fn check_recipient(
+    db: &mut CacheDB<EmptyDB>,
+    pq: Option<&PqExecutionAuthority>,
+    address: Address,
+) -> Result<(), EvmExecError> {
+    if let Some(auth) = pq {
+        let hash = db.load_account(address).map_err(|e| EvmExecError::InvalidTx(format!("protected recipient: {e:?}")))?.info.code_hash;
+        if !crate::pq_assets::eligible(auth.registry, &auth.fixed_contracts, address, hash)
+            .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))? {
+            return Err(EvmExecError::InvalidTx(format!("unbound or unreviewed protected recipient {address}")));
+        }
+    }
+    Ok(())
+}
+
+// revm credits the accepting block during execution. The final beneficiary
+// must qualify even if both coinbases coincide and no reroute is needed.
+fn route_tip(
+    db: &mut CacheDB<EmptyDB>,
+    pq: Option<&PqExecutionAuthority>,
+    coinbase: Address,
+    beneficiary: Address,
+    tip: U256,
+) -> Result<(), EvmExecError> {
+    if !tip.is_zero() {
+        check_recipient(db, pq, beneficiary)?;
+        if beneficiary != coinbase {
+            reroute_balance(db, coinbase, beneficiary, tip)?;
+        }
+    }
+    Ok(())
 }
 
 fn execute_block_evm_inner_v2(
@@ -322,17 +376,6 @@ fn execute_block_evm_inner_v2(
     let mut market_credited_wei: u128 = 0;
     let writer = to_revm_address(&MISAKA_MODEL_WRITER);
 
-    let check_recipient = |db: &mut CacheDB<EmptyDB>, address: Address| -> Result<(), EvmExecError> {
-        if let Some(auth) = pq {
-            let hash = db.load_account(address).map_err(|e| EvmExecError::InvalidTx(format!("protected recipient: {e:?}")))?.info.code_hash;
-            if !crate::pq_assets::eligible(&auth.registry, &auth.fixed_contracts, address, hash)
-                .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))? {
-                return Err(EvmExecError::InvalidTx(format!("unbound or unreviewed protected recipient {address}")));
-            }
-        }
-        Ok(())
-    };
-
     // 1. Bounded deposit claims, applied before user txs (design §3.2): credit
     //    `(amount − claim_tip) × EVM_NATIVE_SCALE` wei to the deposit address
     //    and `claim_tip × SCALE` to the ACCEPTING block's coinbase (the AH-1
@@ -346,11 +389,11 @@ fn execute_block_evm_inner_v2(
                 let credit_wei = U256::from((claim.amount_sompi - tip_sompi) as u128 * EVM_NATIVE_SCALE as u128);
                 let tip_wei = U256::from(tip_sompi as u128 * EVM_NATIVE_SCALE as u128);
                 if !credit_wei.is_zero() {
-                    check_recipient(&mut state_db, to_revm_address(&claim.evm_address))?;
+                    check_recipient(&mut state_db, pq, to_revm_address(&claim.evm_address))?;
                 }
                 credit_balance(&mut state_db, to_revm_address(&claim.evm_address), credit_wei)?;
                 if !tip_wei.is_zero() {
-                    check_recipient(&mut state_db, coinbase)?;
+                    check_recipient(&mut state_db, pq, coinbase)?;
                     credit_balance(&mut state_db, coinbase, tip_wei)?;
                 }
                 gas_used = gas_used.saturating_add(SYSTEM_DEPOSIT_GAS_PER_CLAIM);
@@ -389,6 +432,7 @@ fn execute_block_evm_inner_v2(
                     PalwEvmSettlementOutcomeV1::Filled { net_sompi, .. } => {
                         let net_wei = U256::from(net_sompi as u128 * EVM_NATIVE_SCALE as u128);
                         if !net_wei.is_zero() {
+                            check_recipient(&mut state_db, pq, account)?;
                             credit_balance(&mut state_db, account, net_wei)?;
                             market_credited_wei = market_credited_wei.saturating_add(net_sompi as u128 * EVM_NATIVE_SCALE as u128);
                         }
@@ -396,6 +440,7 @@ fn execute_block_evm_inner_v2(
                     // A refused buy: the escrow goes back; a refused sell moved nothing.
                     PalwEvmSettlementOutcomeV1::Refused { .. } => {
                         if s.carries_escrow() && !escrow_wei.is_zero() {
+                            check_recipient(&mut state_db, pq, account)?;
                             reroute_balance(&mut state_db, writer, account, escrow_wei)?;
                         }
                     }
@@ -456,7 +501,12 @@ fn execute_block_evm_inner_v2(
     // at MAX_WITHDRAWALS_PER_EVM_BLOCK via a per-tx class-2 skip (see the
     // commit-points below). Inert below the fence ⇒ withdrawals uncapped and
     // execution byte-identical to before this change.
-    let withdraw_cap_active = input.daa_score >= input.f002_withdraw_cap_activation_daa_score;
+    // Only inspect effective logs after nested calls and reverts. On the
+    // prospective market profile F002 has no protected request reference,
+    // so drop the complete transaction before commit on either gas path.
+    let protected = input.market.fences.protected_market_exits;
+    let withdrawal_limit = if protected { 0 } else { MAX_WITHDRAWALS_PER_EVM_BLOCK };
+    let withdraw_cap_active = protected || input.daa_score >= input.f002_withdraw_cap_activation_daa_score;
     // PREA P0-1: register the F003 verify precompile only at/after its fence. Inert
     // (u64::MAX) ⇒ false ⇒ F003 handler not registered ⇒ byte-identical execution.
     let f003_active = input.daa_score >= input.f003_mldsa_verify_activation_daa_score;
@@ -592,7 +642,7 @@ fn execute_block_evm_inner_v2(
             let exec = if withdraw_cap_active || bridge_ledger_active {
                 match evm.transact() {
                     Ok(rs) => {
-                        if withdraw_cap_active && withdrawals.len() + count_withdraws(&rs.result) > MAX_WITHDRAWALS_PER_EVM_BLOCK {
+                        if withdraw_cap_active && withdrawals.len() + count_withdraws(&rs.result) > withdrawal_limit {
                             skipped_tx_count += 1; // class 2: state dropped — no nonce/burn/withdrawal/gas/receipt
                             outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 2 });
                             continue;
@@ -634,9 +684,7 @@ fn execute_block_evm_inner_v2(
                     // moves WITHIN the EVM lane — supply-neutral.
                     let tip = tip_per_gas.saturating_mul(U256::from(tx_gas));
                     let payload_cb = to_revm_address(&cand.payload_coinbase);
-                    if !tip.is_zero() && payload_cb != accepting_coinbase {
-                        reroute_balance(evm.db_mut(), accepting_coinbase, payload_cb, tip)?;
-                    }
+                    route_tip(evm.db_mut(), pq, accepting_coinbase, payload_cb, tip)?;
                     // F002 withdrawals (design §9.3): the COMMITTED logs are exactly
                     // the effective (non-reverted) withdraw calls. Materialize each
                     // as a WithdrawOp and burn the escrowed wei out of F002 — the
@@ -739,7 +787,7 @@ fn execute_block_evm_inner_v2(
             let exec = if withdraw_cap_active || bridge_ledger_active {
                 match evm.transact() {
                     Ok(rs) => {
-                        if withdraw_cap_active && withdrawals.len() + count_withdraws(&rs.result) > MAX_WITHDRAWALS_PER_EVM_BLOCK {
+                        if withdraw_cap_active && withdrawals.len() + count_withdraws(&rs.result) > withdrawal_limit {
                             skipped_tx_count += 1; // class 2
                             outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 2 });
                             continue;
@@ -781,9 +829,7 @@ fn execute_block_evm_inner_v2(
                     burn_this_block = tx_burn;
                     let tip = tip_per_gas.saturating_mul(U256::from(tx_gas));
                     let payload_cb = to_revm_address(&cand.payload_coinbase);
-                    if !tip.is_zero() && payload_cb != accepting_coinbase {
-                        reroute_balance(evm.db_mut(), accepting_coinbase, payload_cb, tip)?;
-                    }
+                    route_tip(evm.db_mut(), pq, accepting_coinbase, payload_cb, tip)?;
                     // AUDIT M-03: the WithdrawOp cap is ENFORCED at the commit point
                     // above (the `withdraw_cap_active` branch class-2-skips a tx whose
                     // withdrawals would breach MAX_WITHDRAWALS_PER_EVM_BLOCK, dropping
@@ -1647,6 +1693,15 @@ mod tests {
         let accepted = [cand(raw, 0xFE)];
         let (result, mut db) = execute_block_evm(CacheDB::new(EmptyDB::default()), &input_with(&payload, &accepted)).unwrap();
 
+        for gas_pool_v2_activation_daa_score in [0, u64::MAX] {
+            let mut guarded = input_with(&payload, &accepted);
+            guarded.gas_pool_v2_activation_daa_score = gas_pool_v2_activation_daa_score;
+            guarded.market.fences.protected_market_exits = true;
+            let (blocked, mut state) = execute_block_evm(CacheDB::new(EmptyDB::default()), &guarded).unwrap();
+            assert!(blocked.withdrawals.is_empty() && blocked.receipts.is_empty());
+            assert_eq!(state.basic(sender).unwrap().unwrap().nonce, 0);
+            assert_eq!(blocked.header.evm_total_native_balance, EvmU256::from(10_000u128 * EVM_NATIVE_SCALE as u128));
+        }
         assert!(result.receipts[0].succeeded, "the withdraw call succeeded");
         assert_eq!(result.withdrawals.len(), 1);
         let w = &result.withdrawals[0];
@@ -2001,6 +2056,7 @@ mod tests {
                 evm_active,
                 leg_v2_active: false,
                 seed_v2_active: false,
+                protected_market_exits: false,
                 legacy_position_claim: false,
                 audit_2026_09_23_active: false,
                 virtual_v1_from: None,
@@ -2382,6 +2438,70 @@ mod tests {
         assert_eq!(errors::seed_after_trade(), kaspa_consensus_core::evm::model_market::abi_selector("SeedAfterTrade()"));
     }
 
+    #[test]
+    fn pq_automatic_credits_require_bound_recipients() {
+        use kaspa_consensus_core::{
+            evm::model_market::refusal,
+            palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+            pq_accounts::internal_address,
+        };
+        use kaspa_hashes::Hash64;
+
+        let genesis = Hash64::from_u64_word(1);
+        let mut registry = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(genesis, genesis), None, Default::default());
+        let owner = Hash64::from_u64_word(9);
+        let address = internal_address(genesis, owner);
+        let key = [b"PQ/account/v1/".as_slice(), address.as_slice()].concat();
+        registry.aux.insert((212, key), borsh::to_vec(&(owner, 0u64, genesis, false)).unwrap());
+        let auth = PqExecutionAuthority {
+            legacy_reserved: &[],
+            registry: &registry,
+            genesis,
+            fixed_contracts: Default::default(),
+            slh_verify_gas: 500_000u64.try_into().unwrap(),
+        };
+        let bound = Address::from(address);
+        let unbound = Address::from([0xEE; 20]);
+        let empty = Default::default();
+        assert!(auth.check_template_beneficiary(&empty, EvmAddress::from_bytes(address)).is_ok());
+        assert!(auth.check_template_beneficiary(&empty, EvmAddress::from_bytes([0xEE; 20])).is_err());
+        assert!(auth.check_template_beneficiary(&empty, EvmAddress::default()).is_err());
+        for coinbase in [bound, unbound] {
+            let mut db = funded_seed(coinbase, 10);
+            assert!(route_tip(&mut db, Some(&auth), coinbase, unbound, U256::ZERO).is_ok());
+            assert!(matches!(route_tip(&mut db, Some(&auth), coinbase, unbound, U256::from(10)), Err(EvmExecError::InvalidTx(_))));
+            assert_eq!(db.basic(coinbase).unwrap().unwrap().balance, U256::from(10));
+            route_tip(&mut db, Some(&auth), coinbase, bound, U256::from(10)).unwrap();
+            assert_eq!(db.basic(bound).unwrap().unwrap().balance, U256::from(10));
+        }
+        let line = Hash64::from_u64_word(7);
+        let view = line_view(line);
+        for (action, escrow_sompi, outcome) in [
+            (PALW_EVM_ACTION_BUY, 3, PalwEvmSettlementOutcomeV1::Refused { reason: refusal::BELOW_FLOOR }),
+            (PALW_EVM_ACTION_SELL, 0, PalwEvmSettlementOutcomeV1::Filled {
+                units: 2, gross_sompi: 4, net_sompi: 3, price_after_sompi: 90,
+            }),
+        ] {
+            for recipient in [address, [0xEE; 20]] {
+                let account = EvmAddress::from_bytes(recipient);
+                let expected = [PalwEvmSettlementV1 { seq: 0, account, line_id: line, action, escrow_sompi, outcome }];
+                let payload = EvmExecutionPayload { system_ops: vec![EvmSystemOp::MarketSettle(expected[0])], ..Default::default() };
+                let mut input = input_v2(&payload, &[]);
+                input.market = market_input(&view, true, &expected);
+                input.market.pq = Some(auth.clone());
+                let amount = 3 * EVM_NATIVE_SCALE as u128;
+                let seed = funded_seed(to_revm_address(&MISAKA_MODEL_WRITER), amount);
+                let result = execute_block_evm(seed, &input);
+                if recipient == address {
+                    let (_, mut db) = result.unwrap();
+                    assert_eq!(db.basic(Address::from(address)).unwrap().unwrap().balance, U256::from(amount));
+                } else {
+                    assert!(matches!(result, Err(EvmExecError::InvalidTx(_))));
+                }
+            }
+        }
+    }
+
     /// ADR-0089 Decision 6 at the executor: a block's `MarketSettle` ops must equal, in order,
     /// the list its selected parent's fold decided; a filled buy's escrow leaves the EVM, a
     /// refused buy's escrow goes back to its account, a filled sell's net is credited; their
@@ -2481,6 +2601,13 @@ mod tests {
         let input = EvmBlockInput { market: market_input(&view, true, &expected), ..input_v2(&short, &accepted) };
         let err = execute_block_evm(funded_seed(from, 0), &input).err().unwrap();
         assert!(matches!(err, EvmExecError::MarketSettlementMismatch(_)), "{err:?}");
+        let empty = EvmExecutionPayload::default();
+        let omitted = EvmBlockInput { market: market_input(&view, true, &expected), ..input_v2(&empty, &[]) };
+        let snapshot = Default::default();
+        assert!(matches!(
+            crate::snapshot::execute_block_from_snapshot(&snapshot, &omitted),
+            Err(EvmExecError::MarketSettlementMismatch(_))
+        ));
         let mut altered = expected;
         altered[1].escrow_sompi = 4;
         let altered = EvmExecutionPayload { system_ops: ops(&altered), ..payload.clone() };

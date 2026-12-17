@@ -1,0 +1,123 @@
+{
+  "model": "Qwen3-8B fixed-scale, 7169 input plus 1024 output, 8192 forward positions",
+  "profile": "Private QF1 M1 Max conformance with concurrent jobs; hypothetical flows with zero prior load; no public throughput or retention qualification",
+  "cycleSeconds": 600,
+  "resources": [
+    {
+      "resource": "Miner execution",
+      "kind": "service",
+      "unit": "microseconds",
+      "scope": "one serial Metal producer; execution only",
+      "basis": "docs/evidence/palw/pgm1-qf1-runtime/max-combined-8192.json timing.execution_ms",
+      "capacity": 600000000,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 33084874000
+        }
+      ]
+    },
+    {
+      "resource": "Panel execution",
+      "kind": "service",
+      "unit": "microseconds",
+      "scope": "one serial independent Metal seat; full replay execution only",
+      "basis": "docs/evidence/palw/pgm1-qf1-runtime/max-combined-8192.json independent_full_replay.execution_ms",
+      "capacity": 600000000,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 45932520000
+        }
+      ]
+    },
+    {
+      "resource": "Body spool stock illustration",
+      "kind": "stock",
+      "unit": "allocated file bytes",
+      "scope": "hypothetical one distinct full copy per completion, six-hour residence; actual producer spool is transient",
+      "basis": "docs/evidence/palw/pgm1-qf1-runtime/max-combined-8192.json live_file_allocation.body.allocated_file_bytes",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 22142582784,
+          "holdSeconds": 21600
+        }
+      ]
+    },
+    {
+      "resource": "Full-body payload illustration",
+      "kind": "service",
+      "unit": "application payload bytes",
+      "scope": "one full logical spool copy from one sender per job; no wire measurement",
+      "basis": "docs/evidence/palw/pgm1-qf1-runtime/max-combined-8192.json live_file_allocation.body.logical_bytes",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 22142580971
+        }
+      ]
+    },
+    {
+      "resource": "Producer worker host reservations",
+      "kind": "stock",
+      "unit": "host reservation bytes",
+      "scope": "one distinct overlapping worker per arrival with fixed peak reservation for the entire execution; excludes artifact open and other tasks",
+      "basis": "docs/evidence/palw/pgm1-qf1-runtime/max-combined-8192.json producer.process_host_peak_reserved_bytes and timing.execution_ms",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 3535878231,
+          "holdSeconds": 33085
+        }
+      ]
+    },
+    {
+      "resource": "Panel worker host reservations",
+      "kind": "stock",
+      "unit": "host reservation bytes",
+      "scope": "one distinct overlapping worker per arrival with fixed peak reservation for the entire execution; independent seat pool, excludes artifact open and other tasks",
+      "basis": "docs/evidence/palw/pgm1-qf1-runtime/max-combined-8192.json independent_full_replay.resource_check.host_peak_reserved_bytes and execution_ms",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 3535811968,
+          "holdSeconds": 45933
+        }
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "1-claims-1008-cycles",
+      "cycles": 1008,
+      "arrivalsPerCycle": {
+        "claims": 1
+      }
+    },
+    {
+      "name": "2-claims-1008-cycles",
+      "cycles": 1008,
+      "arrivalsPerCycle": {
+        "claims": 2
+      }
+    },
+    {
+      "name": "4-claims-1008-cycles",
+      "cycles": 1008,
+      "arrivalsPerCycle": {
+        "claims": 4
+      }
+    }
+  ]
+}

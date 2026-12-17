@@ -1,5 +1,9 @@
 //! Release and material holders for the configured bootstrap plan.
-use kaspa_consensus_core::{api::ConsensusApi, config::params::Params, palw_tb1::bootstrap::{Tb1BootstrapPlan, holder_panel_policy_at, holder_plan_at}};
+use kaspa_consensus_core::{
+    api::ConsensusApi,
+    config::params::Params,
+    palw_tb1::bootstrap::{Tb1BootstrapPlan, holder_panel_policy_at, holder_plan_at},
+};
 use kaspa_consensusmanager::ConsensusManager;
 use kaspa_core::{
     task::service::{AsyncService, AsyncServiceFuture},
@@ -17,16 +21,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use misaka_palw_remote::tb1_exposure::holder_key;
 #[cfg(feature = "private-integration-config")]
 pub use misaka_palw_remote::tb1_exposure::common_keys::{prepare_common_role_keys, sign_common_role_keys};
-#[cfg(feature = "private-integration-config")]
-pub use misaka_palw_remote::tb1_exposure::recovery_review::review_common_recovery_funding;
+use misaka_palw_remote::tb1_exposure::holder_key;
 #[cfg(feature = "private-integration-config")]
 pub use misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery;
+#[cfg(feature = "private-integration-config")]
+pub use misaka_palw_remote::tb1_exposure::recovery_review::review_common_recovery_funding;
+mod gc2_panel_gateway;
+mod minimal_review_gateway;
+mod minimal_miner_gateway;
+mod managed_gc;
+mod operation;
 mod ready_fees;
-mod vss_exchange;
 mod successor_exchange;
+mod vss_exchange;
+mod worker_authority;
 use kaspa_consensus_core::config::Config;
 use kaspa_p2p_flows::flow_context::FlowContext;
 use ready_fees::{MaterialTask, ReadyFees};
@@ -75,8 +85,8 @@ fn read_configuration<T: borsh::BorshDeserialize>(path: &Path) -> io::Result<T> 
 #[serde(rename_all = "camelCase")]
 pub struct SuccessorCrossChecks {
     matches: usize,
-    missing: Vec<(usize,usize)>,
-    mismatches: Vec<(usize,usize)>,
+    missing: Vec<(usize, usize)>,
+    mismatches: Vec<(usize, usize)>,
 }
 
 /// Inspect the retained rows of the original dedicated lease at a verified state commitment.
@@ -86,7 +96,7 @@ pub fn successor_dealer_custody(
 ) -> io::Result<(usize, [Vec<usize>; 3], [SuccessorCrossChecks; 3])> {
     use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
     use misaka_palw_remote::tb1_exposure::successor_dealer;
-    let (slot,storage) = successor_seat(root,receipt)?;
+    let (slot, storage) = successor_seat(root, receipt)?;
     successor_dealer::check(root, receipt, slot, &storage)?;
     let mut available: [Vec<usize>; 3] = Default::default();
     let mut checks: [SuccessorCrossChecks; 3] = Default::default();
@@ -98,10 +108,10 @@ pub fn successor_dealer_custody(
                 Err(e) => return Err(e),
             }
             for peer in (0..receipt.holders.len()).filter(|&p| p != slot) {
-                match successor_dealer::cross_check_matches(root,receipt,purpose,dealer,slot,peer,&storage) {
+                match successor_dealer::cross_check_matches(root, receipt, purpose, dealer, slot, peer, &storage) {
                     Ok(true) => report.matches += 1,
-                    Ok(false) => report.mismatches.push((dealer,peer)),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => report.missing.push((dealer,peer)),
+                    Ok(false) => report.mismatches.push((dealer, peer)),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => report.missing.push((dealer, peer)),
                     Err(e) => return Err(e),
                 }
             }
@@ -113,7 +123,8 @@ pub fn successor_dealer_custody(
 /// Authenticate every column this seat would need in an EXEC or PANEL
 /// release. Report only dealer slots, never decrypted field elements.
 pub fn check_successor_joint_custody(
-    root: &Path, recovery: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    root: &Path,
+    recovery: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
     joint: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JointReadyReceipt,
 ) -> io::Result<(usize, [Vec<usize>; 2])> {
     use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
@@ -124,8 +135,10 @@ pub fn check_successor_joint_custody(
     let mut columns: [Vec<usize>; 2] = Default::default();
     for ((cut, slots), purpose) in joint.rounds.iter().zip(&mut columns).zip([RecoveryPurpose::Exec, RecoveryPurpose::Panel]) {
         for (dealer, end) in cut.qualified_ends() {
-            misaka_palw_remote::tb1_exposure::successor_dealer::check_ready_custody(root, recovery, purpose, dealer, holder, end, &storage)
-                .map_err(|e| io::Error::new(e.kind(), format!("{} dealer {dealer} at holder {holder}: {e}", purpose.name())))?;
+            misaka_palw_remote::tb1_exposure::successor_dealer::check_ready_custody(
+                root, recovery, purpose, dealer, holder, end, &storage,
+            )
+            .map_err(|e| io::Error::new(e.kind(), format!("{} dealer {dealer} at holder {holder}: {e}", purpose.name())))?;
             slots.push(dealer);
         }
     }
@@ -145,11 +158,15 @@ fn common_mining_signer(root: &Path, directory: &Path) -> io::Result<libcrux_ml_
 
 /// Queue a selected common-duty close in the assignment's own custody directory.
 pub fn request_common_release(
-    root: &Path, epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
-    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, close: kaspa_consensus_core::Hash64,
+    root: &Path,
+    epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+    close: kaspa_consensus_core::Hash64,
 ) -> io::Result<()> {
     use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
-    if matches!(purpose, RecoveryPurpose::Role) { return Err(io::Error::other("expected EXEC or PANEL")); }
+    if matches!(purpose, RecoveryPurpose::Role) {
+        return Err(io::Error::other("expected EXEC or PANEL"));
+    }
     let directory = misaka_palw_remote::tb1_exposure::successor_dealer::common::directory(root, epoch);
     let signer = common_mining_signer(root, &directory)?;
     if !epoch.keys.iter().any(|key| key.as_slice() == signer.verification_key.as_slice()) {
@@ -159,23 +176,33 @@ pub fn request_common_release(
     successor_exchange::retain_once(&directory, &format!("release-request-{round}"), &borsh::to_vec(&close)?)
 }
 
-fn successor_seat(root:&Path, receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt) -> io::Result<(usize,[u8;32])> {
+fn successor_seat(
+    root: &Path,
+    receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+) -> io::Result<(usize, [u8; 32])> {
     let seed = read_key(&root.join("successor-signing.seed"))?;
     let storage = read_key(&root.join("storage.key"))?;
     if seed == storage {
         return Err(io::Error::other("successor signing and storage keys must differ"));
     }
     let key = libcrux_ml_dsa::ml_dsa_65::generate_key_pair(seed);
-    let slot = receipt.holders.iter().position(|h| h.key.as_slice() == key.verification_key.as_slice())
+    let slot = receipt
+        .holders
+        .iter()
+        .position(|h| h.key.as_slice() == key.verification_key.as_slice())
         .ok_or_else(|| io::Error::other("successor signer is outside the authorized roster"))?;
-    Ok((slot,storage))
+    Ok((slot, storage))
 }
 
-pub fn successor_complaints(root:&Path, receipt:&kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
-    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dealer:usize, cut:kaspa_consensus_core::Hash64)
-    -> io::Result<Vec<Vec<u8>>> {
-    let (slot,storage) = successor_seat(root,receipt)?;
-    misaka_palw_remote::tb1_exposure::successor_dealer::complaint_messages(root,receipt,purpose,dealer,slot,&storage,cut)
+pub fn successor_complaints(
+    root: &Path,
+    receipt: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryReceipt,
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    cut: kaspa_consensus_core::Hash64,
+) -> io::Result<Vec<Vec<u8>>> {
+    let (slot, storage) = successor_seat(root, receipt)?;
+    misaka_palw_remote::tb1_exposure::successor_dealer::complaint_messages(root, receipt, purpose, dealer, slot, &storage, cut)
 }
 
 pub fn enroll_tb1_holder(params: &Params, root: &Path) -> io::Result<()> {
@@ -256,6 +283,7 @@ pub(super) struct HolderService {
     config: Arc<Config>,
     flow: Arc<FlowContext>,
     holder: Arc<Mutex<ConfiguredHolder>>,
+    managed_gc: Option<Arc<Mutex<managed_gc::Controller>>>,
     shutdown: SingleTrigger,
 }
 impl Holder {
@@ -292,34 +320,109 @@ impl Holder {
 pub(super) struct ConfiguredHolder {
     service_name: &'static str,
     worker: Worker,
-    _material_lease: Option<std::fs::File>,
+    managed_gc: Option<managed_gc::Controller>,
+    _directory_lease: Option<std::fs::File>,
 }
 
 enum Worker {
     Successor(Box<successor_exchange::Exchange>),
+    Panel(gc2_panel_gateway::Gateway),
+    Minimal(minimal_review_gateway::Gateway),
+    MinimalMiner(minimal_miner_gateway::Gateway),
     Bootstrap(Holder),
     Material { fees: ReadyFees },
 }
 
 impl ConfiguredHolder {
     pub(super) fn open_public(params: &Params, root: &Path) -> io::Result<Self> {
-        let fees = ReadyFees::open(root)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing Court funding"))?;
-        if fees.material_only_genesis != Some(params.genesis.hash) || holder_panel_policy_at(params, u64::MAX).is_none()
-            || !fees.public_court_tasks_only() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected Court funding for this genesis and a replay model, held evidence, explicit public openings or material responses"));
+        let file = Self::lease_directory(root)?;
+        let managed_gc = managed_gc::Controller::open(root, params)?;
+        let mut fees = ReadyFees::open(root)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing Court funding"))?;
+        fees.bind_operation_policy(params)?;
+        if fees.material_only_genesis != Some(params.genesis.hash)
+            || holder_panel_policy_at(params, u64::MAX).is_none()
+            || !fees.public_court_tasks_only()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected Court funding for this genesis and a replay model, held evidence, explicit public openings or material responses",
+            ));
         }
-        let file = std::fs::File::open(root)?;
+        Ok(Self { service_name: "palw-qf1-court-worker", worker: Worker::Material { fees }, managed_gc, _directory_lease: Some(file) })
+    }
+
+    fn lease_directory(root: &Path) -> io::Result<std::fs::File> {
+        let directory = std::fs::File::open(root)?;
+        if !directory.metadata()?.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder custody must be a directory"));
+        }
+        // Custody provisioning takes short locks on the directory inode.
+        // Use a separate lifetime lease so the same process cannot deadlock
+        // when common/GC2/SCHEDULE preparation acquires those existing locks.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(root.join(".holder-service.lock"))?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "holder service lease must be a regular file"));
+        }
         misaka_palw_remote::monetary_material::try_exclusive_lease(&file)?;
-        Ok(Self { service_name: "palw-qf1-court-worker", worker: Worker::Material { fees }, _material_lease: Some(file) })
+        directory.sync_all()?;
+        Ok(file)
     }
 
     pub(super) fn open(params: &Params, root: &Path) -> io::Result<Self> {
+        if params.palw_tb1_common_roles_cut().is_none()
+            && holder_plan_at(params, u64::MAX).is_none()
+            && params.isolated_gc2_profile().is_none()
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires a configured native duty"));
+        }
+        // All holder variants can sign. Acquire the same exclusive directory
+        // lease before loading any key or opening a network exchange.
+        let lease = Some(Self::lease_directory(root)?);
+        let managed_gc = managed_gc::Controller::open(root, params)?;
         let mut fees = ReadyFees::open(root)?;
+        if let Some(fees) = &mut fees {
+            fees.bind_operation_policy(params)?;
+        }
         if let Some(exchange) = successor_exchange::Exchange::open(root, params)? {
+            exchange.require_operation_policy(params)?;
             if fees.is_some() {
                 return Err(io::Error::other("successor exchange requires a separate holder directory"));
             }
-            return Ok(Self { service_name: "palw-tb1-common-duty", worker: Worker::Successor(Box::new(exchange)), _material_lease: None });
+            return Ok(Self {
+                service_name: "palw-tb1-common-duty",
+                worker: Worker::Successor(Box::new(exchange)),
+                managed_gc,
+                _directory_lease: lease,
+            });
+        }
+        if let Some(worker) = minimal_miner_gateway::Gateway::open(root, params)? {
+            if fees.is_some() || root.join("minimal-review-gateway.json").try_exists()? {
+                return Err(io::Error::other("Original owner needs its own key and authority directory"));
+            }
+            return Ok(Self { service_name: "palw-minimal-owner", worker: Worker::MinimalMiner(worker), managed_gc, _directory_lease: lease });
+        }
+        if let Some(worker) = minimal_review_gateway::Gateway::open(root, params)? {
+            if fees.is_some() { return Err(io::Error::other("minimal replay needs its own key and authority directory")); }
+            return Ok(Self { service_name: "palw-minimal-review", worker: Worker::Minimal(worker), managed_gc, _directory_lease: lease });
+        }
+        if let Some(panel) = gc2_panel_gateway::Gateway::open(root, params)? {
+            if fees.is_some() {
+                return Err(io::Error::other("use a separate directory for funded Court and independent P2 duties"));
+            }
+            return Ok(Self { service_name: "palw-gc2-panel", worker: Worker::Panel(panel), managed_gc, _directory_lease: lease });
+        }
+        if params.palw_fast_final600.is_some() && fees.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "FastFinal600 bootstrap worker requires signed funded operation authority",
+            ));
         }
         if params.palw_tb1_common_roles_cut().is_some() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "configured common TB1 duty requires successor-peers.json"));
@@ -327,13 +430,6 @@ impl ConfiguredHolder {
         if holder_plan_at(params, u64::MAX).is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "TB1 holder requires a configured bootstrap plan"));
         }
-        let lease = if fees.as_ref().is_some_and(|f| !f.material_tasks().is_empty()) {
-            let file = std::fs::File::open(root)?;
-            misaka_palw_remote::monetary_material::try_exclusive_lease(&file)?;
-            Some(file)
-        } else {
-            None
-        };
         let worker = if let Some(material) = fees.take_if(|plan| plan.material_only_genesis.is_some()) {
             if holder_panel_policy_at(params, u64::MAX).is_none()
                 || material.material_only_genesis != Some(params.genesis.hash)
@@ -349,11 +445,35 @@ impl ConfiguredHolder {
         } else {
             Worker::Bootstrap(Holder::open_bootstrap(params, root, fees)?)
         };
-        Ok(Self { service_name: "palw-tb1-holder", worker, _material_lease: lease })
+        Ok(Self { service_name: "palw-tb1-holder", worker, managed_gc, _directory_lease: lease })
     }
 
-    pub(super) fn service(self, manager: Arc<ConsensusManager>, config: Arc<Config>, flow: Arc<FlowContext>) -> HolderService {
-        HolderService { name: self.service_name, manager, config, flow, holder: Arc::new(Mutex::new(self)), shutdown: SingleTrigger::default() }
+    fn reserve_legacy_send(
+        &self,
+        transactions: &[&kaspa_consensus_core::tx::Transaction],
+    ) -> io::Result<successor_exchange::SendPermit> {
+        let fees = match &self.worker {
+            Worker::Material { fees } => fees,
+            Worker::Bootstrap(holder) => holder.fees.as_ref().ok_or(io::ErrorKind::NotFound)?,
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        };
+        fees.reserve_funded_send(transactions, kaspa_core::time::unix_now())
+    }
+
+    pub(super) fn service(mut self, manager: Arc<ConsensusManager>, config: Arc<Config>, flow: Arc<FlowContext>) -> HolderService {
+        let managed_gc = self.managed_gc.take().map(|gc| Arc::new(Mutex::new(gc)));
+        if let Worker::Successor(exchange) = &mut self.worker {
+            exchange.attach_archive_controller(managed_gc.clone());
+        }
+        HolderService {
+            name: self.service_name,
+            manager,
+            config,
+            flow,
+            holder: Arc::new(Mutex::new(self)),
+            managed_gc,
+            shutdown: SingleTrigger::default(),
+        }
     }
 }
 impl AsyncService for HolderService {
@@ -362,37 +482,64 @@ impl AsyncService for HolderService {
     }
     fn start(self: Arc<Self>) -> AsyncServiceFuture {
         Box::pin(async move {
+            let gc_task = self.managed_gc.as_ref().map(|_| {
+                let service = self.clone();
+                tokio::spawn(async move { service.run_managed_gc().await })
+            });
             let mut last_fee_warning = None;
             loop {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
                 let holder = self.holder.clone();
                 let config = self.config.clone();
-                let (exchange_open, fees_open, material_tasks) = session
+                // A busy collector or unknown inventory closes new payload
+                // admission without holding up already accepted obligations.
+                let archive_admission = self.managed_gc.as_ref()
+                    .and_then(|gc|gc.try_lock().ok().map(|gc|gc.admission_available())).unwrap_or(false);
+                let (exchange_open, fees_open, material_tasks, transfer_work) = session
                     .spawn_blocking(move |api| {
                         if api.is_consensus_in_transitional_ibd_state() {
-                            return (false, false, Vec::new());
+                            return (false, false, Vec::new(), None);
                         }
                         let Ok(head) = api.get_header(api.get_sink()) else {
-                            return (false, false, Vec::new());
+                            return (false, false, Vec::new(), None);
                         };
                         let mut holder = holder.lock().unwrap();
                         let holder = match &mut holder.worker {
+                            Worker::MinimalMiner(worker) => {
+                                worker.poll(api, &config.params, head.hash);
+                                return (false, false, Vec::new(), None);
+                            }
+                            Worker::Minimal(worker) => {
+                                worker.poll(api, &config.params, head.hash);
+                                return (false, false, Vec::new(), None);
+                            }
+                            Worker::Panel(panel) => {
+                                panel.poll(api, &config.params, head.hash);
+                                return (false, false, Vec::new(), None);
+                            }
                             Worker::Material { fees } => {
                                 let tasks = holder_panel_policy_at(&config.params, head.daa_score)
-                                    .map(|_| fees.material_tasks()).unwrap_or_default();
-                                return (false, false, tasks);
+                                    .map(|_| fees.material_tasks())
+                                    .unwrap_or_default();
+                                return (false, false, tasks, None);
                             }
                             Worker::Successor(exchange) => {
-                                if config.params.palw_t12_initial_recovery_active_at(head.daa_score)
+                                exchange.set_new_payload_admission(archive_admission);
+                                if config.params.palw_fast_final600.is_some()
+                                    || config.params.palw_t12_initial_recovery_active_at(head.daa_score)
                                     || config.params.palw_tb1_common_roles_active_at(head.daa_score)
                                 {
-                                    exchange.poll(api);
-                                    return (false, exchange.has_funding(), Vec::new());
+                                    #[cfg(feature = "private-integration-clock")]
+                                    let measured = config.params.is_paid_devnet() && kaspa_core::time::test_clock::active();
+                                    #[cfg(not(feature = "private-integration-clock"))]
+                                    let measured = false;
+                                    let transfer = exchange.poll(api, measured);
+                                    return (false, exchange.has_funding(), Vec::new(), transfer);
                                 }
-                                return (false, false, Vec::new());
+                                return (false, false, Vec::new(), None);
                             }
-                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => return (false, false, Vec::new()),
+                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => return (false, false, Vec::new(), None),
                             Worker::Bootstrap(holder) => holder,
                         };
                         holder.poll(api);
@@ -408,6 +555,7 @@ impl AsyncService for HolderService {
                                     })
                             }),
                             holder.fees.as_ref().map(ReadyFees::material_tasks).unwrap_or_default(),
+                            None,
                         )
                     })
                     .await;
@@ -446,9 +594,12 @@ impl AsyncService for HolderService {
                     .await
                     .unwrap()
                 } else {
-                    Duration::from_millis(500)
+                    successor_exchange::after_transfer(transfer_work)
                 };
                 tokio::select! {_=self.shutdown.listener.clone()=>break,_=tokio::time::sleep(delay)=>()}
+            }
+            if let Some(task) = gc_task {
+                task.await.map_err(|error| kaspa_core::task::service::AsyncServiceError::Service(format!("managed archive task failed: {error}")))?;
             }
             Ok(())
         })
@@ -462,6 +613,25 @@ impl AsyncService for HolderService {
 }
 
 impl HolderService {
+    // Archive copying/deletion must not hold the normal signer worker mutex.
+    // It is a bounded sibling task in the same ordinary resident service.
+    async fn run_managed_gc(&self) {
+        let Some(controller) = &self.managed_gc else { return };
+        loop {
+            let instance = self.manager.consensus();
+            let session = tokio::select! { _=self.shutdown.listener.clone()=>break, s=instance.session()=>s };
+            let controller = controller.clone();
+            session
+                .spawn_blocking(move |native| {
+                    if !native.is_consensus_in_transitional_ibd_state() {
+                        controller.lock().unwrap().poll(native);
+                    }
+                })
+                .await;
+            tokio::select! { _=self.shutdown.listener.clone()=>break, _=tokio::time::sleep(Duration::from_secs(1))=>() }
+        }
+    }
+
     async fn publish_material(&self, task: MaterialTask) -> io::Result<()> {
         let instance = self.manager.consensus();
         let session = instance.session().await;
@@ -475,7 +645,7 @@ impl HolderService {
                 let mut h = holder.lock().unwrap();
                 let fees = match &mut h.worker {
                     Worker::Material { fees, .. } => fees,
-                    Worker::Successor(_) => return Ok(None),
+                    Worker::Successor(_) | Worker::Panel(_) | Worker::Minimal(_) | Worker::MinimalMiner(_) => return Ok(None),
                     Worker::Bootstrap(holder) => {
                         let Some(fees) = &mut holder.fees else { return Ok(None) };
                         fees
@@ -493,7 +663,9 @@ impl HolderService {
                     return Ok(None);
                 }
                 fees.bind_material_view(material_instance, status.epoch);
-                if matches!(task, MaterialTask::Request) { fees.observe_verdicts(api, tip)?; }
+                if matches!(task, MaterialTask::Request) {
+                    fees.observe_verdicts(api, tip)?;
+                }
                 let Some(points) = fees.task_points(tip, task) else { return Ok(None) };
                 if points.iter().all(|point| flow.mining_manager().outpoint_is_spent_in_mempool(point)) {
                     return Ok(None);
@@ -506,6 +678,12 @@ impl HolderService {
             })
             .await?;
         let Some((tip, epoch, pair)) = prepared else { return Ok(()) };
+        match self.holder.lock().unwrap().reserve_legacy_send(&[&pair[0], &pair[1]])? {
+            successor_exchange::SendPermit::Ready => (),
+            successor_exchange::SendPermit::Backoff => return Ok(()),
+            successor_exchange::SendPermit::Exhausted => return Err(io::Error::other("RetryBudgetExhausted: material duty retained")),
+        }
+        // The flow checks selected tip/import again after the durable send reservation.
         self.flow.submit_qf1_material_pair(&session, tip, epoch, pair).await
     }
 
@@ -522,20 +700,93 @@ impl HolderService {
             let holder = self.holder.clone();
             let config = self.config.clone();
             let flow = self.flow.clone();
-            let prepared = session.clone().spawn_blocking(move |api| {
-                let mut holder = holder.lock().unwrap();
-                let Worker::Successor(exchange) = &mut holder.worker else { return Ok(None) };
-                if api.is_consensus_in_transitional_ibd_state() {return Ok(None);}
-                exchange.funded(api, &config, |point| flow.mining_manager().outpoint_is_spent_in_mempool(&point))
-            }).await;
+            let prepared = session
+                .clone()
+                .spawn_blocking(move |api| {
+                    let mut holder = holder.lock().unwrap();
+                    let Worker::Successor(exchange) = &mut holder.worker else { return Ok(None) };
+                    if api.is_consensus_in_transitional_ibd_state() {
+                        return Ok(None);
+                    }
+                    exchange.funded(api, &config, |point, saved| match saved {
+                        Some(tx) => flow.mining_manager().conflicts_with_saved_spend(&point, tx),
+                        None => flow.mining_manager().outpoint_is_spent_in_mempool(&point),
+                    })
+                })
+                .await;
             match prepared {
                 Ok(Some((tip, epoch, tx))) => {
+                    let tx = if tx.payload.starts_with(kaspa_consensus_core::palw_gc2::certificate::MAGIC) {
+                        let config = self.config.clone();
+                        match session
+                            .clone()
+                            .spawn_blocking(move |api| {
+                                successor_exchange::c1_payment_needed(api, &config.params, tip, epoch, &tx.payload)
+                                    .map(|needed| needed.then_some(tx))
+                            })
+                            .await
+                        {
+                            Ok(Some(tx)) => tx,
+                            Ok(None) => return,
+                            Err(e) => {
+                                warn_pending(format_args!("C1 publication receipt unavailable: {e}"));
+                                return;
+                            }
+                        }
+                    } else {
+                        tx
+                    };
                     if session.with_consensus_api_v1(|api| {
-                        !api.is_consensus_in_transitional_ibd_state() && api.get_sink() == tip && api.pruning_import_status().is_ok_and(|(s, stable)|
-                            stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch)
+                        !api.is_consensus_in_transitional_ibd_state()
+                            && api.get_sink() == tip
+                            && api.pruning_import_status().is_ok_and(|(s, stable)| {
+                                stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
+                            })
                     }) {
-                        match tokio::time::timeout(Duration::from_secs(2), self.flow.submit_rpc_transaction(
-                            &session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden)).await {
+                        let permit = {
+                            let holder = self.holder.lock().unwrap();
+                            let Worker::Successor(exchange) = &holder.worker else { return };
+                            exchange.reserve_funded_send(&tx, kaspa_core::time::unix_now())
+                        };
+                        match permit {
+                            Ok(successor_exchange::SendPermit::Ready) => (),
+                            Ok(successor_exchange::SendPermit::Backoff) => return,
+                            Ok(successor_exchange::SendPermit::Exhausted) => {
+                                warn_pending(format_args!("RetryBudgetExhausted: funded duty retained for receipt reconciliation"));
+                                return;
+                            }
+                            Err(error) => {
+                                warn_pending(format_args!("funded duty send journal: {error}"));
+                                return;
+                            }
+                        }
+                        // Journal fsync can span a selected/import transition.
+                        if !session.with_consensus_api_v1(|api| {
+                            !api.is_consensus_in_transitional_ibd_state()
+                                && api.get_sink() == tip
+                                && api.pruning_import_status().is_ok_and(|(s, stable)| {
+                                    stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
+                                })
+                        }) {
+                            return;
+                        }
+                        // Observation must never block dispatch or alter a send permit.
+                        if log::log_enabled!(target: "kaspad::palw_tb1_holder::successor_timing", log::Level::Debug) {
+                            if let Ok(mut holder) = self.holder.try_lock() {
+                                if let Worker::Successor(exchange) = &mut holder.worker {
+                                    exchange.observe_submit(&tx.payload, epoch);
+                                }
+                            } else {
+                                log::debug!(target: "kaspad::palw_tb1_holder::successor_timing",
+                                    "palw-holder-sample-v1 metric=holder_submit_observation_missed_count value=1");
+                            }
+                        }
+                        match tokio::time::timeout(
+                            Duration::from_secs(2),
+                            self.flow.submit_rpc_transaction(&session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden),
+                        )
+                        .await
+                        {
                             Ok(Ok(())) => (),
                             Ok(Err(e)) => warn_pending(format_args!("funded common duty relay: {e}")),
                             Err(_) => warn_pending(format_args!("funded common duty relay timed out")),
@@ -632,6 +883,27 @@ impl HolderService {
             }) {
                 continue;
             }
+            match self.holder.lock().unwrap().reserve_legacy_send(&[&tx]) {
+                Ok(successor_exchange::SendPermit::Ready) => (),
+                Ok(successor_exchange::SendPermit::Backoff) => continue,
+                Ok(successor_exchange::SendPermit::Exhausted) => {
+                    warn_pending(format_args!("RetryBudgetExhausted: original funded duty retained"));
+                    continue;
+                }
+                Err(error) => {
+                    warn_pending(format_args!("funded send journal: {error}"));
+                    continue;
+                }
+            }
+            if !session.with_consensus_api_v1(|api| {
+                !api.is_consensus_in_transitional_ibd_state()
+                    && api.get_sink() == tip
+                    && api.pruning_import_status().is_ok_and(|(s, stable)| {
+                        stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
+                    })
+            }) {
+                continue;
+            }
             let id = tx.id();
             match tokio::time::timeout(
                 Duration::from_secs(2),
@@ -676,8 +948,13 @@ mod tests {
         assert_eq!(holder_panel_policy_at(&params, AT), Some(Params::palw_t12_public_panel_policy_id_v1()));
         let dir = tempfile::tempdir().unwrap();
         let plan = Tb1BootstrapPlan {
-            isolation: params.genesis.hash, holder_keys: [[0; 2592]; 4],
-            exchange_blue: 1, complaint_blue: 2, reveal_blue: 3, consistent_blue: 4, ready_blue: 5,
+            isolation: params.genesis.hash,
+            holder_keys: [[0; 2592]; 4],
+            exchange_blue: 1,
+            complaint_blue: 2,
+            reveal_blue: 3,
+            consistent_blue: 4,
+            ready_blue: 5,
             rounds: [[7, 9, 10], [11, 12, 13]],
         };
         std::fs::write(dir.path().join("plan.borsh"), borsh::to_vec(&plan).unwrap()).unwrap();
@@ -778,6 +1055,20 @@ mod tests {
         spec["material_only_genesis"] = serde_json::json!(params.genesis.hash);
         spec["outpoints"][0][0] = format!("{}:0", id(5)).into();
         assert_eq!(open(&spec).err().unwrap().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn service_lease_is_exclusive_without_blocking_custody_provisioning() {
+        let directory = tempfile::tempdir().unwrap();
+        let lease = ConfiguredHolder::lease_directory(directory.path()).unwrap();
+        assert_eq!(ConfiguredHolder::lease_directory(directory.path()).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        // VSS provisioning already locks this inode briefly. The long-lived
+        // service lock must not deadlock its own ordinary preparation call.
+        let provisioning = std::fs::File::open(directory.path()).unwrap();
+        misaka_palw_remote::monetary_material::try_exclusive_lease(&provisioning).unwrap();
+        drop(provisioning);
+        drop(lease);
+        drop(ConfiguredHolder::lease_directory(directory.path()).unwrap());
     }
 
     #[test]

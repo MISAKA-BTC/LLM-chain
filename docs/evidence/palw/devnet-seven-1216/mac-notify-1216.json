@@ -1,0 +1,26 @@
+{
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "exeSha256": "ff48531034bc58ed31977bda7417f777b767a8e82dbb7acef43a24d455af0c95",
+  "case": "palw_artifact_pin::tests::the_pinners_readiness_reaches_the_notify_socket",
+  "runs": [
+    {
+      "tmp": "long",
+      "socketPathBytes": 119,
+      "exit": 101,
+      "logSha256": "fab6c30f2369a13c1b63b23b9acc26c3854d8662a26bad1723a19bbce6d502f9"
+    },
+    {
+      "tmp": "short",
+      "socketPathBytes": 50,
+      "exit": 0,
+      "logSha256": "d24340b3a57fcf8c54b8dd3acea0d1e0d1d26d59db2020883069719d846ca9b7"
+    }
+  ],
+  "diagnosticOnly": true,
+  "error": "path must be shorter than SUN_LEN",
+  "sameHomeAndFlags": true,
+  "runner": "private-remainder01",
+  "runnerEnded": false,
+  "rerunCoverageAccepted": false,
+  "priorHarnessMismatch": "notify93a looked for sun_path instead of SUN_LEN after observing exits 101 and 0"
+}

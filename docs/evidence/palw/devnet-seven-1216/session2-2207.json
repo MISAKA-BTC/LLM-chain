@@ -1,0 +1,133 @@
+{
+  "scope": "serial reruns only, not paid operation",
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "binarySha256": "ff48531034bc58ed31977bda7417f777b767a8e82dbb7acef43a24d455af0c95",
+  "tests": {
+    "0": {
+      "receiptSha256": "7246db37afcf1f581cba980cbed5575a49d785768cdd32f4e42703a705e89f5b",
+      "logSha256": "c2509cb15fc80c8b42151b488c718471627fdee5574303dba792e0a74340761d",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 0.17852633306756616,
+      "test": "palw_panel::p2_6_da_accusation_policy::the_tick_runs_every_carrier_site_through_the_one_scheduler_in_tick_order"
+    },
+    "1": {
+      "receiptSha256": "f609944ea6fa9e5bc13ab88a180bdccd9639982f0b23d0681136c0f1de012bee",
+      "logSha256": "8c12d84c18de03f9084a3b3a9ace9feb74f9eaa3e5a224b6d3ceddc40a139363",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 486.8966270830715,
+      "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_native_public_prefix_inherited_convicts_all_custodians"
+    },
+    "2": {
+      "receiptSha256": "1c14a1cac69f7d4ac6d393e1fe72036ebb7f3e2f4178a36cbf8faf85bbe1cb26",
+      "logSha256": "a9d61fac028e3e745a68cb623f064e47e07943e8e7ceb97c62e142f6dae47b7e",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 490.8898881250061,
+      "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_native_public_prefix_initial_convicts_all_custodians"
+    },
+    "3": {
+      "receiptSha256": "65241e28b88f47175257b4ac321839cf716e167aeef1f03bae6a7e36aac5b444",
+      "logSha256": "9ef62822f518bf6f0365c33213bafc8ccd745883ab5552b0cb5f344c333a582c",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 168.4102856250247,
+      "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_registered_prefix_inherited_after_pruned_import"
+    },
+    "4": {
+      "receiptSha256": "b3418687e345cbc7496fba820b0b77436e66b875c25488af728fb61aac80b720",
+      "logSha256": "645850f3835f820de59ebd18007b5a62bc492f8838b976f829a7ece20069204b",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 167.16504358302336,
+      "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_registered_prefix_initial_after_pruned_import"
+    },
+    "5": {
+      "receiptSha256": "6110d34b0b1ea5744b188bc72b23eb9a3591701251475748e587c9d94fcb254a",
+      "logSha256": "67040f50dfa799e4988434e4ddb16d50c543a47a31cb2204f3e1d789a0d6ee69",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 141.88215674995445,
+      "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_registered_tiled_constraint_beaten_across_tiles"
+    },
+    "6": {
+      "receiptSha256": "3744c9edf357ae0ba77539c8dc22b022630188f5a0e0de9f995d990c217280bc",
+      "logSha256": "4013605e647b8e41bbf3d97f002e1b75c670412b7b1dfd7b6b533f0480630f59",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 133.43468362500425,
+      "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_registered_tiled_constraint_premature_stop"
+    },
+    "7": {
+      "receiptSha256": "23eed6f5d0f50f63862e8fbee4356f8d2621cee85a43f619ca0eaff71bb7f100",
+      "logSha256": "9744c35f3e7f4049721e9cf436e312381e2a0cc5b28789f2eefcb2005ea68b14",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 497.03250262502115,
+      "test": "palw_panel::palw_service_public_e2e::recovery::fpcp_public_prefix_inherited_conviction_survives_a_reorg"
+    },
+    "8": {
+      "receiptSha256": "b08401eb62ad24defcca1bedf209dac85ecb919344a658a3e7ed791f7be223f3",
+      "logSha256": "a63ce4e01fa530977f9ef601b00b1a582e1eab2d9aae1d77f1cfb15b3fc3a45b",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 499.02814750000834,
+      "test": "palw_panel::palw_service_public_e2e::recovery::fpcp_public_prefix_initial_conviction_survives_a_restart"
+    },
+    "9": {
+      "receiptSha256": "361962922e8a5359c353e6c9f6e2ace9b58ad24498118ebbf0b501901df91e65",
+      "logSha256": "d62d839acb41357997b9b77f794c12937e7ef7a03860bd7a1407803f2d154ccf",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 198.2616664590314,
+      "test": "palw_panel::palw_service_public_e2e::staged_tokenizer::registered_a16_understated_tokenizer_key_work_restarts_and_collects_full_panel_through_rooted_court19"
+    },
+    "10": {
+      "receiptSha256": "09406dcef8ab2200497b361020ce243f6289bd6682b17dafceb28245eb6844de",
+      "logSha256": "4045dc102cca084d0ddbfb85fe209795a0479e38364afe85b24e240d24e69710",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 3657.6295705831144,
+      "test": "palw_panel::palw_service_public_e2e::tir_frame::tir_frame_node_tn1_an_honest_framed_claim_is_final_with_its_payment_right"
+    },
+    "11": {
+      "receiptSha256": "a021fe9b9e764a38fdabeb09f7940d00b805312b0c878b20b7b0843580ebf773",
+      "logSha256": "3ca14de57416a1a68a64037e210ddc27c6511559c79e0f2ea22968762f8232ba",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 2103.969914749963,
+      "test": "palw_panel::palw_service_public_e2e::tir_frame::tir_frame_node_tn1_default_semantics_spends_an_actual_honest_quantum",
+      "nestedValidated7880": 2,
+      "identicalReopens": true
+    },
+    "12": {
+      "receiptSha256": "ed59f723e5ef581d8655f0d2da88bda0a589b1e94cade51087309d4f869758cb",
+      "logSha256": "3e2d846de62b4bf954e301e456b562dc459ad98b721a0b85cb4324ad2bc05d48",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 0.7945095000322908,
+      "test": "palw_panel::q7_sampled_and_collector_tests::the_collector_follows_the_licences_and_sampled_precedes_the_memory_check"
+    }
+  },
+  "capacity": {
+    "observedUtc": "2026-12-16T13:07:05.649132+00:00",
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38573047808,
+      "diskMarginBytes": 6395411898,
+      "belowMinimum": true
+    },
+    "sha256": "54705ab2b73f0f3105a7facf47f0d38cf292c4a2491b3e52761ca208dbf8a718"
+  },
+  "unattendedClaimsObserved": 0,
+  "sessionStarted": false,
+  "fullRegressionVerified": false
+}

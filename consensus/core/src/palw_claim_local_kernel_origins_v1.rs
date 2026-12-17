@@ -139,7 +139,7 @@ pub(super) fn validate_context(state: &PalwChainStateV2, global: &crate::config:
             }
             let id = Hash64::from_bytes(k[1..].try_into().expect("fixed compact kernel key"));
             let row = read(state, id)?.expect("existing compact kernel source");
-            if row.ruleset != global.consensus_params_id() || !bundle.state.claim_local_settlement_active_at(row.birth.daa_score) {
+            if row.ruleset != global.consensus_params_id_at_role_cut(row.closed_at.daa_score) || !bundle.state.claim_local_settlement_active_at(row.birth.daa_score) {
                 return Err(bad("compact kernel origin differs from actual network/fence"));
             }
         }

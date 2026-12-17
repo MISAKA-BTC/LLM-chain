@@ -72,38 +72,55 @@ pub(super) fn tir_frame_config() -> (Config, PalwConsensusParamsV2, Vec<Funding>
     (Config::new(p), bundle, premine, floats)
 }
 
-/// Several cards' objects in ONE carrying block (each card once), then the folding block — through the node's mempool check.
-pub(super) async fn send_batch(chain: &mut Chain, floats: &mut [Funding], items: Vec<(usize, PalwConsensusObjectV2)>) {
-    // Three carriers a block (a readiness proof is ~150 KB of transient mass against the 500,000 block limit).
-    for chunk in items.chunks(3) {
-        send_block(chain, floats, chunk).await;
+// A supplementary receipt lane scans every spendable output of the seat's script.
+// Keep the fixture payer outside that set. The seat still signs its own proof.
+fn fixture_payer(card: usize, funding: &Funding) -> usize {
+    if funding.1.script_public_key == card_payout_spk(card) {
+        return card;
     }
-    chain.heartbeat(vec![]).await;
+    assert!((1..OUTSIDER).contains(&card));
+    let payer = OUTSIDER + card;
+    assert_eq!(funding.1.script_public_key, card_payout_spk(payer));
+    payer
 }
 
-async fn send_block(chain: &mut Chain, floats: &mut [Funding], items: &[(usize, PalwConsensusObjectV2)]) {
-    let daa = chain.daa();
-    let mut txs = Vec::new();
-    for (card, object) in items {
-        let funding = &mut floats[*card];
-        let tx =
-            palw_carrier_fees::build_lifecycle_carrier_v2(&chain.config, key(*card), object, funding.0, &funding.1, &[], None, daa)
-                .unwrap();
-        let mut validated = MutableTransaction::from_tx(tx);
-        chain
-            .tc
-            .validate_mempool_transaction(&mut validated, &Default::default())
-            .unwrap_or_else(|e| panic!("the mempool takes card {card}'s carrier: {e}"));
-        let tx = validated.tx.as_ref().clone();
-        let index = tx.outputs.len() - 1;
-        let output = &tx.outputs[index];
-        *funding = (
-            TransactionOutpoint::new(tx.id(), index as u32),
-            UtxoEntry::new(output.value, output.script_public_key.clone(), daa + 1, false),
-        );
-        txs.push(tx);
+/// At most three proof carriers per block. Only advance a payer after the folding block.
+pub(super) async fn send_batch(chain: &mut Chain, floats: &mut [Funding], items: Vec<(usize, PalwConsensusObjectV2)>) {
+    let mut changes = Vec::with_capacity(items.len());
+    let mut seen = BTreeSet::new();
+    for chunk in items.chunks(3) {
+        let daa = chain.daa();
+        let mut txs = Vec::with_capacity(chunk.len());
+        for (card, object) in chunk {
+            assert!(seen.insert(*card), "one spend per payer in the batch");
+            let funding = &floats[*card];
+            let payer = fixture_payer(*card, funding);
+            let tx = palw_carrier_fees::build_lifecycle_carrier_v2(
+                &chain.config, key(payer), object, funding.0, &funding.1, &[], None, daa,
+            )
+            .unwrap();
+            let mut validated = MutableTransaction::from_tx(tx);
+            chain.tc.validate_mempool_transaction(&mut validated, &Default::default())
+                .unwrap_or_else(|e| panic!("card {card}, input {:?}, DAA {daa}: {e}", funding.0));
+            let tx = validated.tx.as_ref().clone();
+            let index = tx.outputs.len() - 1;
+            changes.push((*card, TransactionOutpoint::new(tx.id(), index as u32), tx.outputs[index].clone()));
+            txs.push(tx);
+        }
+        let block = chain.heartbeat(txs).await;
+        for (_, point, _) in changes.iter().rev().take(chunk.len()) {
+            assert!(block.transactions.iter().any(|tx| tx.id() == point.transaction_id), "carrier {point:?} omitted at DAA {daa}");
+        }
     }
-    chain.heartbeat(txs).await;
+    chain.heartbeat(vec![]).await;
+    for (card, point, expected) in changes {
+        let entry = chain.tc.get_virtual_utxo_entry(point)
+            .unwrap_or_else(|| panic!("card {card} change {point:?} absent after fold at DAA {}", chain.daa()));
+        assert_eq!(entry.amount, expected.value);
+        assert_eq!(entry.script_public_key, expected.script_public_key);
+        assert!(!entry.is_coinbase);
+        floats[card] = (point, entry);
+    }
 }
 
 /// The card the probation probes are mined by — not the frame's producer (card 0): a probe's drawn roots are a harness shortcut a
@@ -366,8 +383,7 @@ impl TirFixture {
         }
     }
 
-    /// Every seat but the registrant re-proves readiness for the current span — all seven carriers in ONE block (a span is short on
-    /// this network, and a proof carried a span late is stale).
+    /// Every seat but the registrant re-proves readiness for the current span — carriers share a block up to the mass budget.
     pub async fn refresh_readiness(&self, chain: &mut Chain, floats: &mut [Funding]) {
         let items: Vec<(usize, PalwConsensusObjectV2)> =
             (1..chain.bonds.len()).map(|card| (card, self.readiness(chain, card))).collect();
@@ -549,7 +565,7 @@ impl TirFixture {
             .collect();
         let object = chain.tc.palw_v2_receipt_quorum_assemble(claim, receipts).expect("the Panel licenses");
         let card = chain.bonds.iter().position(|b| *b == duties[0].seat_bond).unwrap();
-        chain.send(card, &object, &mut floats[card], &[]).await;
+        chain.send(fixture_payer(card, &floats[card]), &object, &mut floats[card], &[]).await;
     }
 
     /// **Piece 1: the whole walk to `Active` through the mempool and the production template** — registration, certification,
@@ -916,9 +932,9 @@ async fn step_ready(node: &Node, chain: &mut Chain, floats: &mut [Funding], fixt
 }
 
 /// The TFP1-framed free-prompt claims producer card 0 carried in the actual blocks (the envelope's pledge names the claim).
-fn framed_claims(chain: &Chain) -> Vec<Hash64> {
+fn framed_claims_since(chain: &Chain, start: usize) -> Vec<Hash64> {
     chain
-        .history
+        .history[start..]
         .iter()
         .flat_map(|b| b.transactions.iter())
         .filter_map(|t| kaspa_consensus_core::palw_tir_public_fp_envelope_v1::PalwTirPublicFpEnvelopeV1::decode_v1(&t.payload).ok())
@@ -932,17 +948,115 @@ async fn anchor_block(chain: &mut Chain) {
     chain.insert(anchor).await;
 }
 
+struct ServiceFollowups {
+    first: Hash64,
+    cursor: usize,
+    seen: BTreeSet<Hash64>,
+    latest_accepted: u64,
+}
+
+impl ServiceFollowups {
+    fn new(chain: &Chain, first: Hash64, latest_accepted: u64) -> Self {
+        Self { first, cursor: chain.history.len(), seen: BTreeSet::new(), latest_accepted }
+    }
+
+    async fn prepare_new(
+        &mut self,
+        node: &Node,
+        chain: &mut Chain,
+        floats: &mut [Funding],
+        fixture: &TirFixture,
+        ready_at: &mut u64,
+        deadline: std::time::Instant,
+    ) {
+        const MAX_FOLLOWUPS: usize = 8;
+        if self.seen.len() >= MAX_FOLLOWUPS {
+            return;
+        }
+        // Revisit the last carrier in case it was folded by this step's first block.
+        let new_claims = framed_claims_since(chain, self.cursor.saturating_sub(1));
+        self.cursor = chain.history.len();
+        for candidate in new_claims {
+            if self.seen.len() >= MAX_FOLLOWUPS || std::time::Instant::now() >= deadline {
+                break;
+            }
+            if candidate == self.first || self.seen.contains(&candidate) {
+                continue;
+            }
+            let Some(next) = chain.tc.palw_tir_public_frame_v1(candidate).unwrap() else { continue };
+            if next.producer != chain.bonds[0] {
+                continue;
+            }
+            self.seen.insert(candidate);
+            self.latest_accepted = self.latest_accepted.max(next.accepted_daa);
+            prepare_followup(node, chain, floats, fixture, ready_at, candidate, deadline).await;
+        }
+    }
+}
+
+/// Give a subsequent service claim the same real draw and preparation opportunity as the first.
+/// The production services own every debit, grant and licence. The harness only paces its accelerated
+/// clock while they submit carriers, without moving any deadline or inspecting a receipt ticket.
+async fn prepare_followup(
+    node: &Node,
+    chain: &mut Chain,
+    floats: &mut [Funding],
+    fixture: &TirFixture,
+    ready_at: &mut u64,
+    claim: Hash64,
+    deadline: std::time::Instant,
+) {
+    let mut preparation_until = 0;
+    chain
+        .tc
+        .palw_tir_public_read_v1(&mut |state| {
+            if let Some(frame) = kaspa_consensus_core::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim) {
+                preparation_until = frame.plan_v1().preparation_until_daa;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let slot = chain.view(claim).accepted_daa + chain.bundle.panel.anchor_delay();
+    fixture.refresh_readiness(chain, floats).await;
+    *ready_at = chain.daa();
+    while chain.daa() < slot && std::time::Instant::now() < deadline {
+        step_ready(node, chain, floats, fixture, ready_at).await;
+    }
+    if chain.daa() < slot || chain.daa() > preparation_until {
+        return;
+    }
+    anchor_block(chain).await;
+    while chain.daa() <= preparation_until && std::time::Instant::now() < deadline {
+        match chain.view(claim).phase {
+            PalwClaimPhaseV2::ReceiptLicensed { .. } | PalwClaimPhaseV2::Final { .. } | PalwClaimPhaseV2::Voided { .. } => break,
+            _ => {}
+        }
+        // Allow the other seats in the same round to finish after the first submission.
+        // With no submission the clock must still advance, including through an expiry.
+        let until = deadline.min(std::time::Instant::now() + Duration::from_secs(45));
+        while std::time::Instant::now() < until {
+            let (pending, _) = node.pool.clone().get_all_transactions(TransactionQuery::TransactionsOnly).await;
+            if !pending.is_empty() {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        step_ready(node, chain, floats, fixture, ready_at).await;
+    }
+    eprintln!("[service-tir-frame] follow-up {claim} at DAA {}: {:?}", chain.daa(), chain.view(claim).phase);
+}
+
 /// Heartbeats carry transactions and advance DAA, but never supply a receipt
 /// beacon. Add an actual executed attempt for each newly matured set of slots.
 /// The attempt's own class lottery is solved normally; no receipt ticket is
 /// inspected while selecting the block, and a slot is never rerolled on a loss.
-async fn supply_receipt_beacon(chain: &mut Chain, fixture: &TirFixture, supplied: &mut BTreeSet<u64>) {
-    let candidates = framed_claims(chain);
+async fn supply_receipt_beacon(chain: &mut Chain, fixture: &TirFixture, candidates: &[Hash64], supplied: &mut BTreeSet<u64>) {
     let mut due = BTreeSet::new();
     chain
         .tc
         .palw_tir_public_read_v1(&mut |state| {
-            for candidate in &candidates {
+            for candidate in candidates {
                 let Some(claim) = state.claim(candidate) else { continue };
                 let PalwClaimPhaseV2::Final { final_daa } = claim.phase else { continue };
                 let Ok(clock) = kaspa_consensus_core::palw_rfc0018_v1::palw_fp_receipt_clock_v2(
@@ -1292,7 +1406,7 @@ async fn colluders_license(
     };
     // Convicted before the colluders' licence could land: no Valid receipt is on chain, so no colluding seat is chargeable.
     let Some(object) = object else { return Vec::new() };
-    chain.send(seats[0], &object, &mut floats[seats[0]], &[]).await;
+    chain.send(fixture_payer(seats[0], &floats[seats[0]]), &object, &mut floats[seats[0]], &[]).await;
     assert!(matches!(chain.view(claim).phase, PalwClaimPhaseV2::ReceiptLicensed { .. }), "{:?}", chain.view(claim).phase);
     seats
 }
@@ -1439,480 +1553,525 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
     // fabricated roots, rightly pursued — while the chain walks to the frame route, not later inside a frame's owner window).
     let dirs = tempfile::tempdir().unwrap();
     let mut node = Node::new(&chain);
-    let mut config = service_config(&chain, &dirs.path().join("outsider"), OUTSIDER, outsider, &floats[OUTSIDER], &fixture);
-    config.evidence_provider_dirs = provider_read.clone();
-    node.start(&chain, config);
-    node.connect().await;
-    // The frame route is in force only where every rule its verdicts consume is (testnet-12's aggregate liability at DAA 1,700 is the
-    // latest): walk there through the node (the outsider's carriers ride the template), the seats' readiness kept fresh.
-    let route = chain.config.params.palw_tir_public_conviction_v1_fence().expect("the frame route is armed").daa_score();
-    let mut ready_at = chain.daa();
-    while chain.daa() < route + 2 {
-        step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
-    }
-    let class_id = fixture.class_id;
-    let mut layout = None;
-    assert_eq!(
-        chain.tc.palw_tir_public_read_v1(&mut |state| {
-            layout = kaspa_consensus_core::palw_staged_court_state_v1::palw_staged_tir_layout_v1(state, class_id).cloned();
-            Ok(())
-        }),
-        Ok(true),
-        "the frame route is in force"
-    );
-    assert_eq!(layout.as_ref(), Some(&fixture.layout), "piece 2: the published layout is on chain");
-    fixture.refresh_readiness(&mut chain, &mut floats).await;
-    assert_eq!(fixture.lifecycle(&chain), Some(PalwModelLifecycleV1::Active), "the IR class stays Active");
-    // The harness keeps the seats' readiness fresh while the services run: testnet-12's heartbeat clock paces one DAA per 120 s of
-    // block time, so a chain that moves faster than the wall clock is never `is_nearly_synced` and a service files no possession
-    // proof of its own (every other duty runs). So each card's fee float is split first — one output for its service, one for the
-    // harness — and neither ever spends the other's.
-    let mut service_floats = floats.clone();
-    for card in 0..chain.bonds.len() {
-        let half = floats[card].1.amount / 2;
-        let object = if card == 0 {
-            let capable_classes = BTreeSet::from([chain.bundle.base_class_id, fixture.class_id]);
-            let message = kaspa_consensus_core::palw_state_v2::palw_bond_capability_message_v2(
-                chain.network_domain,
-                &chain.bonds[0],
-                &capable_classes,
-            );
-            PalwConsensusObjectV2::BondCapabilityDeclared {
-                bond: chain.bonds[0],
-                capable_classes,
-                signature: signed(
-                    0,
-                    message.as_byte_slice(),
-                    kaspa_consensus_core::palw_state_v2::PALW_BOND_CAPABILITY_V2_MLDSA87_CONTEXT,
-                ),
-            }
-        } else {
-            fixture.readiness(&chain, card)
-        };
-        let tx = chain.send(card, &object, &mut floats[card], &[TransactionOutput::new(half, card_payout_spk(card))]).await;
-        service_floats[card] = (
-            TransactionOutpoint::new(tx.id(), 0),
-            UtxoEntry::new(tx.outputs[0].value, tx.outputs[0].script_public_key.clone(), chain.daa(), false),
+    // Drain socket workers and release DB handles even if a fixture assertion fails.
+    use futures_util::FutureExt;
+    let exercise = async {
+        let mut config = service_config(&chain, &dirs.path().join("outsider"), OUTSIDER, outsider, &floats[OUTSIDER], &fixture);
+        config.evidence_provider_dirs = provider_read.clone();
+        node.start(&chain, config);
+        node.connect().await;
+        // The frame route is in force only where every rule its verdicts consume is (testnet-12's aggregate liability at DAA 1,700 is the
+        // latest): walk there through the node (the outsider's carriers ride the template), the seats' readiness kept fresh.
+        let route = chain.config.params.palw_tir_public_conviction_v1_fence().expect("the frame route is armed").daa_score();
+        let mut ready_at = chain.daa();
+        while chain.daa() < route + 2 {
+            step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
+        }
+        let class_id = fixture.class_id;
+        let mut layout = None;
+        assert_eq!(
+            chain.tc.palw_tir_public_read_v1(&mut |state| {
+                layout = kaspa_consensus_core::palw_staged_court_state_v1::palw_staged_tir_layout_v1(state, class_id).cloned();
+                Ok(())
+            }),
+            Ok(true),
+            "the frame route is in force"
         );
-    }
-    service_floats[0] = producer_float;
-    // Piece 3: the producer's actual service — canonical free-prompt claims on the IR class, published as ORIGINAL frames (`TFP1`).
-    let mut producer = service_config(&chain, &dirs.path().join("producer"), 0, chain.bonds[0], &service_floats[0], &fixture);
-    producer.evidence_provider_dirs = provider_read.clone();
-    match rail {
-        None => {
-            producer.canonical_claims = true;
-            producer.canonical_class = Some(fixture.class_id.to_string());
-            producer.canonical_interval_daa = 200;
-            if forged {
-                producer.drill_tamper_tir_frame = Some(super::super::PalwDrillTirFrameFaultV1::Cone { leaf: 5 });
+        assert_eq!(layout.as_ref(), Some(&fixture.layout), "piece 2: the published layout is on chain");
+        fixture.refresh_readiness(&mut chain, &mut floats).await;
+        assert_eq!(fixture.lifecycle(&chain), Some(PalwModelLifecycleV1::Active), "the IR class stays Active");
+        // The harness keeps the seats' readiness fresh while the services run: testnet-12's heartbeat clock paces one DAA per 120 s of
+        // block time, so a chain that moves faster than the wall clock is never `is_nearly_synced` and a service files no possession
+        // proof of its own (every other duty runs). Split the seat float before starting its service.
+        let mut service_floats = floats.clone();
+        for card in 0..chain.bonds.len() {
+            let half = floats[card].1.amount / 2;
+            let object = if card == 0 {
+                let capable_classes = BTreeSet::from([chain.bundle.base_class_id, fixture.class_id]);
+                let message = kaspa_consensus_core::palw_state_v2::palw_bond_capability_message_v2(
+                    chain.network_domain,
+                    &chain.bonds[0],
+                    &capable_classes,
+                );
+                PalwConsensusObjectV2::BondCapabilityDeclared {
+                    bond: chain.bonds[0],
+                    capable_classes,
+                    signature: signed(
+                        0,
+                        message.as_byte_slice(),
+                        kaspa_consensus_core::palw_state_v2::PALW_BOND_CAPABILITY_V2_MLDSA87_CONTEXT,
+                    ),
+                }
+            } else {
+                fixture.readiness(&chain, card)
+            };
+            let separate = !forged && card != 0;
+            let mut outputs = vec![TransactionOutput::new(if separate { half / 2 } else { half }, card_payout_spk(card))];
+            if separate {
+                // One quarter for the main service, change for its parallel lane, half for the harness.
+                outputs.push(TransactionOutput::new(half, card_payout_spk(OUTSIDER + card)));
             }
-            node.start(&chain, producer);
+            let tx = chain.send(card, &object, &mut floats[card], &outputs).await;
+            let confirmed = |index| {
+                let point = TransactionOutpoint::new(tx.id(), index);
+                (point, chain.tc.get_virtual_utxo_entry(point).expect("fee split folded"))
+            };
+            service_floats[card] = confirmed(0);
+            if separate {
+                assert_eq!(floats[card].0.index, 2);
+                assert_eq!(confirmed(2).1.script_public_key, card_payout_spk(card));
+                floats[card] = confirmed(1);
+                assert_eq!(fixture_payer(card, &floats[card]), OUTSIDER + card);
+            }
         }
-        // A rail beside its own node: the node runs every duty but files no canonical claim; it reads the original from the provider.
-        Some((false, _)) => node.start(&chain, producer),
-        // Node-less: the producer runs no node at all.
-        Some((true, _)) => {}
-    }
-    // Piece 4: the honest Panel's seats are actual services (they replay, sign, prepare, grant + Ready and license); in the forged
-    // case the whole Panel colludes (harness-scripted below), so no seat service runs. The outside verifier always runs.
-    if !forged {
-        for card in 1..chain.bonds.len() {
-            let mut config = service_config(
-                &chain,
-                &dirs.path().join(format!("seat{card}")),
-                card,
-                chain.bonds[card],
-                &service_floats[card],
-                &fixture,
-            );
-            config.evidence_provider_dirs = provider_read.clone();
-            node.start(&chain, config);
+        service_floats[0] = producer_float;
+        // Piece 3: the producer's actual service — canonical free-prompt claims on the IR class, published as ORIGINAL frames (`TFP1`).
+        let mut producer = service_config(&chain, &dirs.path().join("producer"), 0, chain.bonds[0], &service_floats[0], &fixture);
+        producer.evidence_provider_dirs = provider_read.clone();
+        match rail {
+            None => {
+                producer.canonical_claims = true;
+                producer.canonical_class = Some(fixture.class_id.to_string());
+                producer.canonical_interval_daa = 200;
+                if forged {
+                    producer.drill_tamper_tir_frame = Some(super::super::PalwDrillTirFrameFaultV1::Cone { leaf: 5 });
+                }
+                node.start(&chain, producer);
+            }
+            // A rail beside its own node: the node runs every duty but files no canonical claim; it reads the original from the provider.
+            Some((false, _)) => node.start(&chain, producer),
+            // Node-less: the producer runs no node at all.
+            Some((true, _)) => {}
         }
-    }
-    node.connect().await;
-    let mut ready_at = chain.daa();
-    let deadline = std::time::Instant::now() + Duration::from_secs(7_200);
-    // The producer's first framed claim (lane FPSEL: or the rail's one claim).
-    let mut colluder_reader = None;
-    let claim = if rail.is_some() {
-        step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
-        let (claim, original) = rail_tfp1_claim_v1(&mut chain, &fixture, &mut rail_float, &provider, forged.then_some(5)).await;
-        if forged {
-            let header = chain.tc.palw_tir_public_frame_v1(claim).unwrap().unwrap().header;
+        // Piece 4: the honest Panel's seats are actual services (they replay, sign, prepare, grant + Ready and license); in the forged
+        // case the whole Panel colludes (harness-scripted below), so no seat service runs. The outside verifier always runs.
+        if !forged {
+            for card in 1..chain.bonds.len() {
+                let mut config = service_config(
+                    &chain,
+                    &dirs.path().join(format!("seat{card}")),
+                    card,
+                    chain.bonds[card],
+                    &service_floats[card],
+                    &fixture,
+                );
+                config.evidence_provider_dirs = provider_read.clone();
+                node.start(&chain, config);
+            }
+        }
+        node.connect().await;
+        let mut ready_at = chain.daa();
+        let deadline = std::time::Instant::now() + Duration::from_secs(7_200);
+        // The producer's first framed claim (lane FPSEL: or the rail's one claim).
+        let mut colluder_reader = None;
+        let claim = if rail.is_some() {
+            step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
+            let (claim, original) = rail_tfp1_claim_v1(&mut chain, &fixture, &mut rail_float, &provider, forged.then_some(5)).await;
+            if forged {
+                let header = chain.tc.palw_tir_public_frame_v1(claim).unwrap().unwrap().header;
+                colluder_reader = Some(
+                    fixture
+                        .backend(&chain)
+                        .open_tir_public_capture_v1(
+                            &header,
+                            std::sync::Arc::new(RailOriginal(original)),
+                            &dirs.path().join("rail-responses"),
+                        )
+                        .expect("the rail reopens its own original"),
+                );
+            }
+            claim
+        } else {
+            loop {
+                if std::time::Instant::now() >= deadline {
+                    panic!("the producer service carried no TFP1 claim");
+                }
+                step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
+                if let Some(claim) =
+                    framed_claims_since(&chain, 0).into_iter().find(|c| chain.tc.palw_tir_public_frame_v1(*c).ok().flatten().is_some())
+                {
+                    break claim;
+                }
+            }
+        };
+        let provider_down = matches!(rail, Some((_, false)));
+        let frame = chain.tc.palw_tir_public_frame_v1(claim).unwrap().unwrap();
+        if forged && rail.is_none() {
+            // These scripted seats lie about the computation, not availability. They
+            // signed the producer's actual forged original and must answer its
+            // authenticated custody requests too. The producer's real service still
+            // answers for card 0; the outside verifier remains entirely autonomous.
+            let original_path = crate::palw_producer::palw_retained_material_path(&dirs.path().join("producer/retention"), &claim);
+            let original_bytes = std::fs::read(&original_path).expect("the service retained its accepted forged FPC1 original");
+            let network_form = chain.config.params.palw_prompt_ids_form_v1();
+            let form = chain
+                .tc
+                .palw_registered_class_carriage_v1(fixture.class_id)
+                .map(|(profile, _)| kaspa_consensus_core::palw_prompt_ids_v1::palw_prompt_ids_form_of_class_v1(network_form, &profile))
+                .unwrap_or(network_form);
+            let original = kaspa_consensus_core::palw_freeprompt_v3::palw_fp_capture_decode_v1(&original_bytes, form)
+                .expect("the actual retained original has its authenticated prompt material");
+            chain
+                .tc
+                .palw_tir_public_read_v1(&mut |state| {
+                    let accepted = kaspa_consensus_core::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim)
+                        .expect("the accepted forged frame");
+                    assert_eq!(original.material.job, accepted.original_v1().job, "colluders supply exactly the accepted job");
+                    Ok(())
+                })
+                .unwrap();
             colluder_reader = Some(
                 fixture
                     .backend(&chain)
                     .open_tir_public_capture_v1(
-                        &header,
-                        std::sync::Arc::new(RailOriginal(original)),
-                        &dirs.path().join("rail-responses"),
+                        &frame.header,
+                        std::sync::Arc::new(RailOriginal(original.capture)),
+                        &dirs.path().join("colluder-responses"),
                     )
-                    .expect("the rail reopens its own original"),
+                    .expect("colluders reopen the actual service's forged capture against its accepted header"),
             );
         }
-        claim
-    } else {
-        loop {
-            assert!(std::time::Instant::now() < deadline, "the producer service carried no TFP1 claim");
-            step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
-            if let Some(claim) =
-                framed_claims(&chain).into_iter().find(|c| chain.tc.palw_tir_public_frame_v1(*c).ok().flatten().is_some())
-            {
-                break claim;
-            }
-        }
-    };
-    let provider_down = matches!(rail, Some((_, false)));
-    let frame = chain.tc.palw_tir_public_frame_v1(claim).unwrap().unwrap();
-    if forged && rail.is_none() {
-        // These scripted seats lie about the computation, not availability. They
-        // signed the producer's actual forged original and must answer its
-        // authenticated custody requests too. The producer's real service still
-        // answers for card 0; the outside verifier remains entirely autonomous.
-        let original_path = crate::palw_producer::palw_retained_material_path(&dirs.path().join("producer/retention"), &claim);
-        let original_bytes = std::fs::read(&original_path).expect("the service retained its accepted forged FPC1 original");
-        let network_form = chain.config.params.palw_prompt_ids_form_v1();
-        let form = chain
-            .tc
-            .palw_registered_class_carriage_v1(fixture.class_id)
-            .map(|(profile, _)| kaspa_consensus_core::palw_prompt_ids_v1::palw_prompt_ids_form_of_class_v1(network_form, &profile))
-            .unwrap_or(network_form);
-        let original = kaspa_consensus_core::palw_freeprompt_v3::palw_fp_capture_decode_v1(&original_bytes, form)
-            .expect("the actual retained original has its authenticated prompt material");
-        chain
-            .tc
-            .palw_tir_public_read_v1(&mut |state| {
-                let accepted = kaspa_consensus_core::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim)
-                    .expect("the accepted forged frame");
-                assert_eq!(original.material.job, accepted.original_v1().job, "colluders supply exactly the accepted job");
-                Ok(())
-            })
-            .unwrap();
-        colluder_reader = Some(
-            fixture
-                .backend(&chain)
-                .open_tir_public_capture_v1(
-                    &frame.header,
-                    std::sync::Arc::new(RailOriginal(original.capture)),
-                    &dirs.path().join("colluder-responses"),
-                )
-                .expect("colluders reopen the actual service's forged capture against its accepted header"),
-        );
-    }
-    eprintln!("[service-tir-frame] piece 3: framed claim {claim} accepted at DAA {}: {frame:?}", chain.daa());
-    if declared {
-        let context = &frame.header.job_context;
-        assert_eq!(context.model_profile_id, Hash64::from_u64_word(0x02B1));
-        assert_eq!(context.runtime_manifest_hash, Hash64::from_u64_word(0x02B2));
-        assert_eq!(context.runtime_class_id, Hash64::from_u64_word(0x02B3));
-        assert_eq!(context.cu_ruleset_id, Hash64::from_u64_word(0x02B4));
-        let mut original = None;
-        chain
-            .tc
-            .palw_tir_public_read_v1(&mut |state| {
-                let semantics = state.class_semantics_v1(&fixture.class_id).expect("the signed semantic declaration");
-                assert!(semantics.matches_context(context));
-                assert_eq!(
-                    state.staged_tokenizer_inventory_v1(semantics.tokenizer_id).unwrap().actual_bytes,
-                    fixture.semantic_source.as_ref().unwrap().0.len() as u64
-                );
-                original = kaspa_consensus_core::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim)
-                    .map(|frame| frame.original_v1().clone());
-                Ok(())
-            })
-            .unwrap();
-        let original = original.unwrap();
-        // An original quote is prospective: the live node correctly refuses to
-        // attach a second allocation to this already accepted claim. Replay the
-        // public prefix before its carrier for both sides of the 02-B check.
-        let carrier = chain
-            .history
-            .iter()
-            .position(|block| {
-                block.transactions.iter().any(|tx| {
-                    kaspa_consensus_core::palw_tir_public_fp_envelope_v1::PalwTirPublicFpEnvelopeV1::decode_v1(&tx.payload)
-                        .is_ok_and(|envelope| envelope.pledge.claim == claim)
-                })
-            })
-            .expect("the original frame's public carrier");
-        let prospective = Chain::new(chain.config.clone(), chain.bundle.clone(), &premine);
-        for block in &chain.history[..carrier] {
-            prospective
+        eprintln!("[service-tir-frame] piece 3: framed claim {claim} accepted at DAA {}: {frame:?}", chain.daa());
+        if declared {
+            let context = &frame.header.job_context;
+            assert_eq!(context.model_profile_id, Hash64::from_u64_word(0x02B1));
+            assert_eq!(context.runtime_manifest_hash, Hash64::from_u64_word(0x02B2));
+            assert_eq!(context.runtime_class_id, Hash64::from_u64_word(0x02B3));
+            assert_eq!(context.cu_ruleset_id, Hash64::from_u64_word(0x02B4));
+            let mut original = None;
+            chain
                 .tc
-                .validate_and_insert_block(block.clone())
-                .virtual_state_task
-                .await
-                .expect("the prospective peer validates the real public prefix");
-        }
-        let (_, quote) = prospective
-            .tc
-            .palw_tir_public_original_quote_v1(original.clone(), frame.header.clone())
-            .unwrap()
-            .expect("02-B: the exact registered original has a complete prospective quote");
-        assert_eq!(quote.source_id, frame.source_id);
-        assert!(quote.semantic.is_some(), "02-B includes the paid semantic court");
-        let mut wrong = frame.header.clone();
-        wrong.job_context.runtime_manifest_hash = Hash64::from_u64_word(0xBAD02B);
-        assert!(
-            prospective.tc.palw_tir_public_original_quote_v1(original, wrong).is_err(),
-            "02-B: changing only the registered manifest must refuse the frame on the same prospective snapshot"
-        );
-    }
-    // The colluding Panel prepares inside the frame's preparation window (harness-scripted adversary).
-    let producer_bond = chain.bonds[0];
-    let collateral_of = |chain: &Chain, bond: PalwBondKeyV2| {
-        chain
-            .tc
-            .palw_claim_rows_v1(bond, kaspa_consensus_core::palw_producer_v2::PalwClaimRoleV1::Executor, false, 0)
-            .unwrap()
-            .bond
-            .unwrap()
-            .collateral
-    };
-    let before = collateral_of(&chain, producer_bond);
-    let seat_collateral: Vec<(usize, _)> =
-        (1..chain.bonds.len()).map(|card| (card, collateral_of(&chain, chain.bonds[card]))).collect();
-    let mut colluders = Vec::new();
-    let mut colluder_collateral = std::collections::BTreeMap::new();
-    if forged {
-        let slot = chain.view(claim).accepted_daa + chain.bundle.panel.anchor_delay();
-        while chain.daa() < slot {
-            step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
-        }
-        anchor_block(&mut chain).await;
-        let drawn = colluders_prepare(&mut chain, &mut floats, claim).await;
-        assert!(!drawn.is_empty(), "the early bound panel must prepare and sign");
-        colluder_collateral = drawn.iter().map(|c| (*c, collateral_of(&chain, chain.bonds[*c]))).collect();
-        colluders = colluders_license(&node, &mut chain, &mut floats, &fixture, &mut ready_at, claim, drawn).await;
-        assert!(!colluders.is_empty(), "a forged claim must be licensed before conviction to exercise seat slash");
-    }
-    // The honest Panel is drawn at the anchor after the claim's anchor delay.
-    if !forged {
-        let slot = chain.view(claim).accepted_daa + chain.bundle.panel.anchor_delay();
-        while chain.daa() + 2 < slot {
-            step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
-        }
-        // Fresh readiness right before the draw (the harness's, see above).
-        fixture.refresh_readiness(&mut chain, &mut floats).await;
-        ready_at = chain.daa();
-        while chain.daa() < slot {
-            step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
-        }
-        anchor_block(&mut chain).await;
-    }
-    // **The harness's clock against the services' wall clock**: a block here takes ~60 ms, a service's replay and open take seconds,
-    // and the frame's owner-open door is a few DAA under the TEST-ONLY clock (a real network's DAA is a heartbeat). Through the
-    // open door the harness paces one DAA per 4 s, so the outside service's open lands inside it as it would on a network.
-    let (mut open_until, mut collect_until) = (0, 0);
-    chain
-        .tc
-        .palw_tir_public_read_v1(&mut |state| {
-            if let Some(frame) = kaspa_consensus_core::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim) {
-                open_until = frame.plan_v1().terms.open_until_daa;
-                collect_until = frame.plan_v1().terms.collect_until_daa;
-            }
-            Ok(())
-        })
-        .unwrap();
-    eprintln!("[service-tir-frame] owner-open door until DAA {open_until} (now {})", chain.daa());
-    let mut preparation_until = 0;
-    chain
-        .tc
-        .palw_tir_public_read_v1(&mut |state| {
-            preparation_until = kaspa_consensus_core::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim)
-                .map(|frame| frame.plan_v1().preparation_until_daa)
-                .unwrap_or(0);
-            Ok(())
-        })
-        .unwrap();
-    while chain.daa() <= open_until {
-        // Honest services need accepted WorkDebit/Ready moves before the
-        // preparation deadline. Fast templates must not outrun their workers;
-        // the actual licensed phase is the barrier, not a guessed replay time.
-        let phase = chain.view(claim).phase;
-        let preparing = !forged && !matches!(&phase, PalwClaimPhaseV2::ReceiptLicensed { .. } | PalwClaimPhaseV2::Final { .. });
-        // The slow pace also covers the outside owner's window after preparation.
-        let pace = if preparing || chain.daa() + 1 >= preparation_until { 90 } else { 4 };
-        eprintln!(
-            "[service-tir-frame] owner window DAA {}, preparation until {preparation_until}, {phase:?}, pace {pace}s",
-            chain.daa()
-        );
-        tokio::time::sleep(Duration::from_secs(pace)).await;
-        step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
-        if let Some(reader) = colluder_reader.as_deref_mut() {
-            // The node-less rail has no producer responder; its existing path
-            // supplies every signer. Service-forged supplies only the drawn
-            // colluders, leaving card 0 to the real producer service.
-            let scripted_cards = rail.is_none().then_some(colluders.as_slice());
-            rail_colluders_answer(&mut chain, &mut floats, claim, reader, scripted_cards).await;
-        }
-    }
-    loop {
-        assert!(std::time::Instant::now() < deadline, "no outcome: {:?}", chain.view(claim));
-        // The owner's acquisition, dissection and filing run on its own loop (tens of moves, seconds each in this debug build): through
-        // the frame's collection door the harness paces one DAA per 2 s (a testnet-12 DAA is 120 s).
-        if forged && chain.daa() <= collect_until {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-        step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
-        if let Some(reader) = colluder_reader.as_deref_mut() {
-            // The node-less rail has no producer responder; its existing path
-            // supplies every signer. Service-forged supplies only the drawn
-            // colluders, leaving card 0 to the real producer service.
-            let scripted_cards = rail.is_none().then_some(colluders.as_slice());
-            rail_colluders_answer(&mut chain, &mut floats, claim, reader, scripted_cards).await;
-        }
-        let view = chain.view(claim);
-        match &view.phase {
-            PalwClaimPhaseV2::Final { .. } => {
-                assert!(!forged, "a forged claim reached Final: {view:?}");
-                assert!(!provider_down, "no service could read the original, yet the claim reached Final: {view:?}");
-                break;
-            }
-            PalwClaimPhaseV2::Voided { reason, .. } if provider_down => {
-                // Lane FPSEL: the provider's silence is the claimant's DA no-response — a default, never a computation fault.
-                assert_ne!(*reason, PalwVoidReasonV2::CourtFraud, "provider silence convicted the computation: {view:?}");
-                eprintln!("[service-tir-frame] provider down: claim {claim} voided by DA default ({reason:?}) at DAA {}", chain.daa());
-                break;
-            }
-            PalwClaimPhaseV2::Voided { reason, .. } => {
-                assert!(forged, "an honest claim was voided: {view:?}");
-                assert_eq!(*reason, PalwVoidReasonV2::CourtFraud, "{view:?}");
-                break;
-            }
-            _ => {}
-        }
-        if chain.daa() % 50 == 0 {
-            eprintln!("[service-tir-frame] DAA {}: {:?}", chain.daa(), view.phase);
-        }
-    }
-    if forged {
-        assert!(collateral_of(&chain, producer_bond) < before, "the producer is slashed");
-        for card in &colluders {
-            assert!(collateral_of(&chain, chain.bonds[*card]) < colluder_collateral[card], "colluding seat {card} is slashed");
-        }
-        for _ in 0..20 {
-            step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
-        }
-        assert!(spend_one_quantum(&mut chain, 0, claim).await.is_none(), "a voided claim's quanta never spend");
-        eprintln!("[service-tir-frame] forged: convicted by the outside service at DAA {}", chain.daa());
-    } else if provider_down {
-        // No seat licensed what it could not replay: no seat (and not the outside verifier) is charged for the claimant's silence.
-        for (card, was) in &seat_collateral {
-            assert_eq!(collateral_of(&chain, chain.bonds[*card]), *was, "seat {card} was charged for the claimant's DA silence");
-        }
-        assert!(spend_one_quantum(&mut chain, 0, claim).await.is_none(), "a defaulted claim's quanta never spend");
-    } else if rail.is_some() {
-        // Lane FPSEL: the rail's one claim is Final with unspent priced quanta (its payment right). A receipt spend needs a winning
-        // quantum among this ONE claim's draws; the producer-service case above proves the spend path, so it is not required here.
-        let mut source = None;
-        chain
-            .tc
-            .palw_tir_public_read_v1(&mut |state| {
-                source = state.claim(&claim).map(|c| (c.source.clone(), c.pwu));
-                Ok(())
-            })
-            .unwrap();
-        let (source, pwu) = source.expect("the Final claim is in the state");
-        let kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2::FreePrompt { quanta, .. } = &source else {
-            panic!("a free-prompt claim: {source:?}")
-        };
-        assert!(*quanta >= 1 && pwu > 0, "the rail's Final claim holds priced quanta: {source:?} pwu {pwu}");
-        assert_eq!(collateral_of(&chain, producer_bond), before, "the honest producer is not charged");
-        eprintln!("[service-tir-frame] rail: claim {claim} Final with {quanta} quanta at DAA {}", chain.daa());
-    } else {
-        assert_eq!(collateral_of(&chain, producer_bond), before, "the honest producer is not charged");
-        // Require a real receipt spend. The producer keeps submitting honest frames: if this
-        // frame's fixed beacon loses, observe subsequent Final frames rather than treating a
-        // payment right as payment or rerolling the same claim's ticket.
-        let mut source = None;
-        chain
-            .tc
-            .palw_tir_public_read_v1(&mut |state| {
-                source = state.claim(&claim).map(|c| (c.source.clone(), c.pwu));
-                Ok(())
-            })
-            .unwrap();
-        let (source, pwu) = source.expect("the Final claim is in the state");
-        let kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2::FreePrompt { quanta, spent } = &source else {
-            panic!("a free-prompt claim: {source:?}")
-        };
-        assert!(*quanta >= 1 && spent.is_empty() && pwu > 0, "the Final claim holds unspent priced quanta: {source:?} pwu {pwu}");
-        let mut paid = None;
-        let mut beacon_slots = BTreeSet::new();
-        for _ in 0..1_800 {
-            assert!(std::time::Instant::now() < deadline, "no honest framed claim paid before the test deadline");
-            supply_receipt_beacon(&mut chain, &fixture, &mut beacon_slots).await;
-            let (_, state) = chain.tc.palw_state_v2_store.read().load_tip(&chain.bundle.state).unwrap().unwrap();
-            let mut finalized = 0usize;
-            let mut mature = 0usize;
-            for candidate in framed_claims(&chain) {
-                let Some(row) = state.claim(&candidate) else { continue };
-                let PalwClaimPhaseV2::Final { final_daa } = row.phase else { continue };
-                finalized += 1;
-                if kaspa_consensus_core::palw_rfc0018_v1::palw_fp_receipt_clock_v2(
-                    &chain.bundle.state,
-                    &state,
-                    &candidate,
-                    row,
-                    final_daa,
-                )
-                .ok()
-                .and_then(|clock| {
-                    kaspa_consensus_core::palw_freeprompt_v3::fp_draw_slot_v3(clock, chain.bundle.freeprompt.receipt_maturity_daa())
+                .palw_tir_public_read_v1(&mut |state| {
+                    let semantics = state.class_semantics_v1(&fixture.class_id).expect("the signed semantic declaration");
+                    assert!(semantics.matches_context(context));
+                    assert_eq!(
+                        state.staged_tokenizer_inventory_v1(semantics.tokenizer_id).unwrap().actual_bytes,
+                        fixture.semantic_source.as_ref().unwrap().0.len() as u64
+                    );
+                    original = kaspa_consensus_core::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim)
+                        .map(|frame| frame.original_v1().clone());
+                    Ok(())
                 })
-                .is_some_and(|slot| slot <= chain.daa())
-                {
-                    mature += 1;
-                }
+                .unwrap();
+            let original = original.unwrap();
+            // An original quote is prospective: the live node correctly refuses to
+            // attach a second allocation to this already accepted claim. Replay the
+            // public prefix before its carrier for both sides of the 02-B check.
+            let carrier = chain
+                .history
+                .iter()
+                .position(|block| {
+                    block.transactions.iter().any(|tx| {
+                        kaspa_consensus_core::palw_tir_public_fp_envelope_v1::PalwTirPublicFpEnvelopeV1::decode_v1(&tx.payload)
+                            .is_ok_and(|envelope| envelope.pledge.claim == claim)
+                    })
+                })
+                .expect("the original frame's public carrier");
+            let prospective = Chain::new(chain.config.clone(), chain.bundle.clone(), &premine);
+            for block in &chain.history[..carrier] {
+                prospective
+                    .tc
+                    .validate_and_insert_block(block.clone())
+                    .virtual_state_task
+                    .await
+                    .expect("the prospective peer validates the real public prefix");
             }
-            for candidate in framed_claims(&chain) {
-                if matches!(chain.view(candidate).phase, PalwClaimPhaseV2::Final { .. })
-                    && let Some(block) = spend_one_quantum(&mut chain, 0, candidate).await
-                {
-                    paid = Some((candidate, block));
+            let (_, quote) = prospective
+                .tc
+                .palw_tir_public_original_quote_v1(original.clone(), frame.header.clone())
+                .unwrap()
+                .expect("02-B: the exact registered original has a complete prospective quote");
+            assert_eq!(quote.source_id, frame.source_id);
+            assert!(quote.semantic.is_some(), "02-B includes the paid semantic court");
+            let mut wrong = frame.header.clone();
+            wrong.job_context.runtime_manifest_hash = Hash64::from_u64_word(0xBAD02B);
+            assert!(
+                prospective.tc.palw_tir_public_original_quote_v1(original, wrong).is_err(),
+                "02-B: changing only the registered manifest must refuse the frame on the same prospective snapshot"
+            );
+        }
+        // The colluding Panel prepares inside the frame's preparation window (harness-scripted adversary).
+        let producer_bond = chain.bonds[0];
+        let collateral_of = |chain: &Chain, bond: PalwBondKeyV2| {
+            chain
+                .tc
+                .palw_claim_rows_v1(bond, kaspa_consensus_core::palw_producer_v2::PalwClaimRoleV1::Executor, false, 0)
+                .unwrap()
+                .bond
+                .unwrap()
+                .collateral
+        };
+        let before = collateral_of(&chain, producer_bond);
+        let seat_collateral: Vec<(usize, _)> =
+            (1..chain.bonds.len()).map(|card| (card, collateral_of(&chain, chain.bonds[card]))).collect();
+        let mut colluders = Vec::new();
+        let mut colluder_collateral = std::collections::BTreeMap::new();
+        if forged {
+            let slot = chain.view(claim).accepted_daa + chain.bundle.panel.anchor_delay();
+            while chain.daa() < slot {
+                step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
+            }
+            anchor_block(&mut chain).await;
+            let drawn = colluders_prepare(&mut chain, &mut floats, claim).await;
+            assert!(!drawn.is_empty(), "the early bound panel must prepare and sign");
+            colluder_collateral = drawn.iter().map(|c| (*c, collateral_of(&chain, chain.bonds[*c]))).collect();
+            colluders = colluders_license(&node, &mut chain, &mut floats, &fixture, &mut ready_at, claim, drawn).await;
+            assert!(!colluders.is_empty(), "a forged claim must be licensed before conviction to exercise seat slash");
+        }
+        // The honest Panel is drawn at the anchor after the claim's anchor delay.
+        if !forged {
+            let slot = chain.view(claim).accepted_daa + chain.bundle.panel.anchor_delay();
+            while chain.daa() + 2 < slot {
+                step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
+            }
+            // Fresh readiness right before the draw (the harness's, see above).
+            fixture.refresh_readiness(&mut chain, &mut floats).await;
+            ready_at = chain.daa();
+            while chain.daa() < slot {
+                step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
+            }
+            anchor_block(&mut chain).await;
+        }
+        // **The harness's clock against the services' wall clock**: a block here takes ~60 ms, a service's replay and open take seconds,
+        // and the frame's owner-open door is a few DAA under the TEST-ONLY clock (a real network's DAA is a heartbeat). Through the
+        // open door the harness paces one DAA per 4 s, so the outside service's open lands inside it as it would on a network.
+        let (mut open_until, mut collect_until) = (0, 0);
+        chain
+            .tc
+            .palw_tir_public_read_v1(&mut |state| {
+                if let Some(frame) = kaspa_consensus_core::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim) {
+                    open_until = frame.plan_v1().terms.open_until_daa;
+                    collect_until = frame.plan_v1().terms.collect_until_daa;
+                }
+                Ok(())
+            })
+            .unwrap();
+        eprintln!("[service-tir-frame] owner-open door until DAA {open_until} (now {})", chain.daa());
+        let mut preparation_until = 0;
+        chain
+            .tc
+            .palw_tir_public_read_v1(&mut |state| {
+                preparation_until = kaspa_consensus_core::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim)
+                    .map(|frame| frame.plan_v1().preparation_until_daa)
+                    .unwrap_or(0);
+                Ok(())
+            })
+            .unwrap();
+        while chain.daa() <= open_until {
+            // Honest services need accepted WorkDebit/Ready moves before the
+            // preparation deadline. Fast templates must not outrun their workers;
+            // the actual licensed phase is the barrier, not a guessed replay time.
+            let phase = chain.view(claim).phase;
+            let preparing = !forged && !matches!(&phase, PalwClaimPhaseV2::ReceiptLicensed { .. } | PalwClaimPhaseV2::Final { .. });
+            // The slow pace also covers the outside owner's window after preparation.
+            let pace = if preparing || chain.daa() + 1 >= preparation_until { 90 } else { 4 };
+            eprintln!(
+                "[service-tir-frame] owner window DAA {}, preparation until {preparation_until}, {phase:?}, pace {pace}s",
+                chain.daa()
+            );
+            tokio::time::sleep(Duration::from_secs(pace)).await;
+            step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
+            if let Some(reader) = colluder_reader.as_deref_mut() {
+                // The node-less rail has no producer responder; its existing path
+                // supplies every signer. Service-forged supplies only the drawn
+                // colluders, leaving card 0 to the real producer service.
+                let scripted_cards = rail.is_none().then_some(colluders.as_slice());
+                rail_colluders_answer(&mut chain, &mut floats, claim, reader, scripted_cards).await;
+            }
+        }
+        let mut followups = ServiceFollowups::new(&chain, claim, frame.accepted_daa);
+        loop {
+            if std::time::Instant::now() >= deadline {
+                panic!("no outcome: {:?}", chain.view(claim));
+            }
+            // The owner's acquisition, dissection and filing run on its own loop (tens of moves, seconds each in this debug build): through
+            // the frame's collection door the harness paces one DAA per 2 s (a testnet-12 DAA is 120 s).
+            if forged && chain.daa() <= collect_until {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
+            if let Some(reader) = colluder_reader.as_deref_mut() {
+                // The node-less rail has no producer responder; its existing path
+                // supplies every signer. Service-forged supplies only the drawn
+                // colluders, leaving card 0 to the real producer service.
+                let scripted_cards = rail.is_none().then_some(colluders.as_slice());
+                rail_colluders_answer(&mut chain, &mut floats, claim, reader, scripted_cards).await;
+            }
+            if !forged && rail.is_none() {
+                followups.prepare_new(&node, &mut chain, &mut floats, &fixture, &mut ready_at, deadline).await;
+            }
+            let view = chain.view(claim);
+            match &view.phase {
+                PalwClaimPhaseV2::Final { .. } => {
+                    assert!(!forged, "a forged claim reached Final: {view:?}");
+                    assert!(!provider_down, "no service could read the original, yet the claim reached Final: {view:?}");
                     break;
                 }
-            }
-            if paid.is_some() {
-                break;
+                PalwClaimPhaseV2::Voided { reason, .. } if provider_down => {
+                    // Lane FPSEL: the provider's silence is the claimant's DA no-response — a default, never a computation fault.
+                    assert_ne!(*reason, PalwVoidReasonV2::CourtFraud, "provider silence convicted the computation: {view:?}");
+                    eprintln!("[service-tir-frame] provider down: claim {claim} voided by DA default ({reason:?}) at DAA {}", chain.daa());
+                    break;
+                }
+                PalwClaimPhaseV2::Voided { reason, .. } => {
+                    assert!(forged, "an honest claim was voided: {view:?}");
+                    assert_eq!(*reason, PalwVoidReasonV2::CourtFraud, "{view:?}");
+                    break;
+                }
+                _ => {}
             }
             if chain.daa() % 50 == 0 {
-                eprintln!(
-                    "[service-tir-frame] receipt progress at DAA {}: finalized frames {finalized}, mature draw slots {mature}, attempt beacons supplied {}, spendable winners none yet",
-                    chain.daa(),
-                    beacon_slots.len()
-                );
+                eprintln!("[service-tir-frame] DAA {}: {:?}", chain.daa(), view.phase);
             }
-            step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
         }
-        let (paid_claim, block) = paid.expect("T-N1 requires an actual quantum spend, not only a payment right");
-        let paid_frame = chain.tc.palw_tir_public_frame_v1(paid_claim).unwrap().expect("the paid claim has its ORIGINAL frame");
-        if declared {
-            assert_eq!(paid_frame.header.job_context.runtime_manifest_hash, Hash64::from_u64_word(0x02B2));
-            assert_eq!(paid_frame.header.job_context.cu_ruleset_id, Hash64::from_u64_word(0x02B4));
+        if forged {
+            assert!(collateral_of(&chain, producer_bond) < before, "the producer is slashed");
+            for card in &colluders {
+                assert!(collateral_of(&chain, chain.bonds[*card]) < colluder_collateral[card], "colluding seat {card} is slashed");
+            }
+            for _ in 0..20 {
+                step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
+            }
+            assert!(spend_one_quantum(&mut chain, 0, claim).await.is_none(), "a voided claim's quanta never spend");
+            eprintln!("[service-tir-frame] forged: convicted by the outside service at DAA {}", chain.daa());
+        } else if provider_down {
+            // No seat licensed what it could not replay: no seat (and not the outside verifier) is charged for the claimant's silence.
+            for (card, was) in &seat_collateral {
+                assert_eq!(collateral_of(&chain, chain.bonds[*card]), *was, "seat {card} was charged for the claimant's DA silence");
+            }
+            assert!(spend_one_quantum(&mut chain, 0, claim).await.is_none(), "a defaulted claim's quanta never spend");
+        } else if rail.is_some() {
+            // Lane FPSEL: the rail's one claim is Final with unspent priced quanta (its payment right). A receipt spend needs a winning
+            // quantum among this ONE claim's draws; the producer-service case above proves the spend path, so it is not required here.
+            let mut source = None;
+            chain
+                .tc
+                .palw_tir_public_read_v1(&mut |state| {
+                    source = state.claim(&claim).map(|c| (c.source.clone(), c.pwu));
+                    Ok(())
+                })
+                .unwrap();
+            let (source, pwu) = source.expect("the Final claim is in the state");
+            let kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2::FreePrompt { quanta, .. } = &source else {
+                panic!("a free-prompt claim: {source:?}")
+            };
+            assert!(*quanta >= 1 && pwu > 0, "the rail's Final claim holds priced quanta: {source:?} pwu {pwu}");
+            assert_eq!(collateral_of(&chain, producer_bond), before, "the honest producer is not charged");
+            eprintln!("[service-tir-frame] rail: claim {claim} Final with {quanta} quanta at DAA {}", chain.daa());
+        } else {
+            assert_eq!(collateral_of(&chain, producer_bond), before, "the honest producer is not charged");
+            // Require a real receipt spend. The producer keeps submitting honest frames: if this
+            // frame's fixed beacon loses, observe subsequent Final frames rather than treating a
+            // payment right as payment or rerolling the same claim's ticket.
+            let mut source = None;
+            chain
+                .tc
+                .palw_tir_public_read_v1(&mut |state| {
+                    source = state.claim(&claim).map(|c| (c.source.clone(), c.pwu));
+                    Ok(())
+                })
+                .unwrap();
+            let (source, pwu) = source.expect("the Final claim is in the state");
+            let kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2::FreePrompt { quanta, spent } = &source else {
+                panic!("a free-prompt claim: {source:?}")
+            };
+            assert!(*quanta >= 1 && spent.is_empty() && pwu > 0, "the Final claim holds unspent priced quanta: {source:?} pwu {pwu}");
+            let mut paid = None;
+            let mut beacon_slots = BTreeSet::new();
+            // Preserve the observation budget for the last prepared frame too. Scan only new
+            // carriers on each step, so waiting for more draws does not rescan the entire prefix.
+            let mut candidates = Vec::new();
+            let mut inspected = 0;
+            let observe_until = chain.daa() + followups.latest_accepted.saturating_sub(frame.accepted_daa) + 1_800;
+            while chain.daa() <= observe_until && std::time::Instant::now() < deadline {
+                // The default court can finish before the service files its second frame.
+                // Keep preparing later frames within the original, fixed observation window.
+                followups.prepare_new(&node, &mut chain, &mut floats, &fixture, &mut ready_at, deadline).await;
+                candidates.extend(framed_claims_since(&chain, inspected));
+                inspected = chain.history.len();
+                supply_receipt_beacon(&mut chain, &fixture, &candidates, &mut beacon_slots).await;
+                let (_, state) = chain.tc.palw_state_v2_store.read().load_tip(&chain.bundle.state).unwrap().unwrap();
+                let mut finalized = 0usize;
+                let mut mature = 0usize;
+                for &candidate in &candidates {
+                    let Some(row) = state.claim(&candidate) else { continue };
+                    let PalwClaimPhaseV2::Final { final_daa } = row.phase else { continue };
+                    finalized += 1;
+                    if kaspa_consensus_core::palw_rfc0018_v1::palw_fp_receipt_clock_v2(
+                        &chain.bundle.state,
+                        &state,
+                        &candidate,
+                        row,
+                        final_daa,
+                    )
+                    .ok()
+                    .and_then(|clock| {
+                        kaspa_consensus_core::palw_freeprompt_v3::fp_draw_slot_v3(clock, chain.bundle.freeprompt.receipt_maturity_daa())
+                    })
+                    .is_some_and(|slot| slot <= chain.daa())
+                    {
+                        mature += 1;
+                    }
+                }
+                // Scan once across losing frames. Recheck a winner before constructing its actual spend.
+                if mature > 0
+                    && let Some(win) = chain.tc.palw_fp_spendable_v3(producer_bond.0).into_iter().find(|q| {
+                        q.wins
+                            && candidates.contains(&q.claim_id)
+                            && state.claim(&q.claim_id).is_some_and(|row| matches!(row.phase, PalwClaimPhaseV2::Final { .. }))
+                    })
+                    && let Some(block) = spend_one_quantum(&mut chain, 0, win.claim_id).await
+                {
+                    paid = Some((win.claim_id, block));
+                    break;
+                }
+                if chain.daa() % 50 == 0 {
+                    eprintln!(
+                        "[service-tir-frame] receipt progress at DAA {}: finalized frames {finalized}, mature draw slots {mature}, attempt beacons supplied {}, spendable winners none yet",
+                        chain.daa(),
+                        beacon_slots.len()
+                    );
+                }
+                step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
+            }
+            let Some((paid_claim, block)) = paid else {
+                panic!(
+                    "T-N1 requires an actual quantum spend, not only a payment right (DAA {}, follow-ups attempted {}, beacon slots {:?})",
+                    chain.daa(),
+                    followups.seen.len(),
+                    beacon_slots
+                );
+            };
+            let paid_frame = chain.tc.palw_tir_public_frame_v1(paid_claim).unwrap().expect("the paid claim has its ORIGINAL frame");
+            if declared {
+                assert_eq!(paid_frame.header.job_context.runtime_manifest_hash, Hash64::from_u64_word(0x02B2));
+                assert_eq!(paid_frame.header.job_context.cu_ruleset_id, Hash64::from_u64_word(0x02B4));
+            }
+            let mut spent = false;
+            chain
+                .tc
+                .palw_tir_public_read_v1(&mut |state| {
+                    spent = matches!(state.claim(&paid_claim).map(|c| &c.source),
+                    Some(kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2::FreePrompt { spent, .. }) if !spent.is_empty());
+                    Ok(())
+                })
+                .unwrap();
+            assert!(spent, "the receipt block must consume the claim's quantum in consensus state");
+            if !declared {
+                let child = chain.history.last().unwrap().hash();
+                chain.heartbeat(Vec::new()).await;
+                let anchor = receipt_replay::settle_worker(&mut chain, &fixture, &mut floats, child).await;
+                receipt_replay::check_readers(&chain, paid_claim, block, child, anchor).await;
+            }
+            assert_eq!(collateral_of(&chain, producer_bond), before, "payment never charges the honest producer");
+            eprintln!("[service-tir-frame] honest: claim {paid_claim} Final and paid in receipt block {block} at DAA {}", chain.daa());
         }
-        let mut spent = false;
-        chain
-            .tc
-            .palw_tir_public_read_v1(&mut |state| {
-                spent = matches!(state.claim(&paid_claim).map(|c| &c.source),
-                Some(kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2::FreePrompt { spent, .. }) if !spent.is_empty());
-                Ok(())
-            })
-            .unwrap();
-        assert!(spent, "the receipt block must consume the claim's quantum in consensus state");
-        if !declared {
-            let child = chain.history.last().unwrap().hash();
-            chain.heartbeat(Vec::new()).await;
-            let anchor = receipt_replay::settle_worker(&mut chain, &fixture, &mut floats, child).await;
-            receipt_replay::check_readers(&chain, paid_claim, block, child, anchor).await;
-        }
-        assert_eq!(collateral_of(&chain, producer_bond), before, "payment never charges the honest producer");
-        eprintln!("[service-tir-frame] honest: claim {paid_claim} Final and paid in receipt block {block} at DAA {}", chain.daa());
-    }
+    };
+    let result = std::panic::AssertUnwindSafe(exercise).catch_unwind().await;
     node.finish().await;
+    if let Err(failure) = result {
+        std::panic::resume_unwind(failure);
+    }
 }
 
 // Read each reader's own accepted state and UTXO set after the blue child's coinbase is merged.

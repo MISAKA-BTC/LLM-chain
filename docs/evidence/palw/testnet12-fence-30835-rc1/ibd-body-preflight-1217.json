@@ -1,0 +1,116 @@
+{
+  "scope": "RC1 interrupted body sync recovery preflight only",
+  "observer": "e781270f253141abcac75d2ff729ed709a248702",
+  "rc1": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "nodeSha256": "4b1d182a9fdfd3afab1b4c0dc67e5eac45a559ea8226d47e9bd638b7c26d1170",
+  "sourceDaa": 24338,
+  "heldPruningPoint": "407574736aa05910e4287fb31149f1cad1c2351fcabf5d37291e37a5fda6cf6c3dfe70f6cc17eb962295351d226be5bf4a278a0ad01ce894f3767f3b4ea0098e",
+  "importStatus": {
+    "importSessionAvailable": true,
+    "pruningImportStable": true,
+    "importSessionPhase": "idle",
+    "importSessionPoint": "",
+    "importSessionEpoch": 1,
+    "genesisHash": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "consensusParamsId": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "consensusScheduleId": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669"
+  },
+  "samples": [
+    {
+      "sha256": "2650cca14f3dc4c48f3e9a3d9a1d30ceff336a352db1b1f0941aab97e558aaf8",
+      "serverTime": 1797434462847,
+      "monotonicNs": 5022256460572450,
+      "virtualDaa": 18637,
+      "sink": "594965b81501aa1e289e53dc7c07614bfe4e9d063cd3cea50c5f02fa616598424c030239d4ad75942f09cdfc4575e63a273c265f37267b2e264708ea289525e3",
+      "bodies": 185350,
+      "chain": 35035
+    },
+    {
+      "sha256": "387f87b1dd28edb1d78f8d80a9623303ba11839d0201be92f182029ffede20dc",
+      "serverTime": 1797434619177,
+      "monotonicNs": 5022412797534088,
+      "virtualDaa": 18642,
+      "sink": "9601a9ae1e431e627db1aea7d4f65e74617382193ccc7b8049694cb83e644a0c96de7a2c1a82ba7f84d926887ed15ebf23edb666aa866cbfabe62a1973fee940",
+      "bodies": 185746,
+      "chain": 35251
+    },
+    {
+      "sha256": "ab60466aeb264122d59bd0ac25a43aa274925d18929d8aea8dba51184e406fdc",
+      "serverTime": 1797434886576,
+      "monotonicNs": 5022680198545555,
+      "virtualDaa": 18652,
+      "sink": "8cc62e0fd506e522e57d506e7b6faf2466e0c1d3dd75cf44b5065441561e79fa2ba4a3233f7d07f53bb3888dcb5494549c40de6f023a7c97ebb0e97490fae32e",
+      "bodies": 186439,
+      "chain": 35789
+    }
+  ],
+  "metricDelta": {
+    "bodies": 1089,
+    "seconds": 423.737973105,
+    "processBodiesPerSecond": 2.5699844458597805
+  },
+  "streamCheck": {
+    "bothLockOwnersObserved": true,
+    "partialReceiverLogBytes": 132590818,
+    "acceptedAsComplete": false
+  },
+  "mac": {
+    "pythonResults": {
+      "drills/isolated-resident-controller/timing": 52,
+      "drills/tests": 410,
+      "ops": 372
+    },
+    "regressionSha256": "beebe2bd6514ad64135efefc8bd83d21323a5de18f79ca225e475481dfa4512c",
+    "regressionExit": 0,
+    "targetedIncludingResume": 26,
+    "targetedExit": 0,
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 39005900800,
+      "diskMarginBytes": 6828264890,
+      "belowMinimum": true
+    },
+    "initialMacTestsSoFar": {
+      "total": 1314,
+      "passed": 765,
+      "failed": 1,
+      "ignored": 2,
+      "final": false
+    },
+    "newClaims": 0
+  },
+  "linux": {
+    "resumeTests": 9,
+    "inputsExit": 0,
+    "unit": "t12-rc1-resume102",
+    "observedState": "waiting",
+    "manifestSha256": "c7fa7701b54ee039f7c63a8ad978eece1d3fe052d45dcc643b8783d4ae482a91",
+    "inputs": {
+      "before.json": "387f87b1dd28edb1d78f8d80a9623303ba11839d0201be92f182029ffede20dc",
+      "queue.sh": "a04680df1ff7879d89872b5082a76d8f2677d420c9f549f84b9a76db5afdd905",
+      "run.py": "f2162d08412f503e8f4a43cea086ae0777fb5d1427dfa837e4bcb1f2de5056a1",
+      "test_testnet12_ibd_resume.py": "0dff8cfd3c59dc44cd579db84ef6716f0cae9423af30568278877224ae621668",
+      "testnet12_ibd_resume.py": "83b8170a3d426b90c2e52a6e1746d652ce9ead13f502c4a8e460c942e523df93"
+    },
+    "prerequisites": [
+      "peer04 receiver wait timed out",
+      "original stops and lease accounting verified",
+      "same DB and pinned input profile",
+      "gate92, reopen95, mixed96b, award101 terminal",
+      "no competing workload and shared lock held"
+    ]
+  },
+  "actualRetryStarted": false,
+  "bodySyncVerified": false,
+  "reopenVerified": false,
+  "publicJoinVerified": false,
+  "realOver320MiB": false,
+  "publicDeployment": false
+}

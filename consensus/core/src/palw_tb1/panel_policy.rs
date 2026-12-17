@@ -24,7 +24,7 @@ use sha3::{Digest, Sha3_512};
 use std::io;
 
 pub const PANEL_CLOSE_TAG: &[u8; 8] = b"TB1PNC01";
-const MAX_ORIGINALS: usize = 16;
+pub const MAX_ORIGINALS: usize = 16;
 const ASSIGNMENT_BYTES: usize = 64 + SIGNATURE_BYTES;
 pub const MATERIAL_DOMAIN: &[u8] = b"MISAKA/private/TB1/PANEL/material-assignment/v1";
 
@@ -129,7 +129,14 @@ pub fn public_panel_policy_by_id(params: &crate::config::params::Params, id: Has
     let policy = if params.net.network_type() == crate::network::NetworkType::Mainnet {
         params.mainnet_paid_tb1_profile().ok_or_else(|| invalid("missing mainnet paid profile"))?.panel.clone()
     } else {
-        let mut policy = testnet12_panel_policy()?;
+        #[cfg(feature = "private-integration-config")]
+        let local = params.paid_devnet_manifest().map(|manifest| manifest.panel());
+        #[cfg(not(feature = "private-integration-config"))]
+        let local: Option<Tb1PanelPolicy> = None;
+        let mut policy = match local {
+            Some(policy) => policy,
+            None => testnet12_panel_policy()?,
+        };
         if params.is_palw_testnet12_genesis() && id == crate::config::params::Params::palw_t12_winner_panel_policy_id() {
             policy.candidates.sort_by_key(|(actor, _)| *actor);
         }
@@ -175,7 +182,7 @@ fn pinned_panel_carrier(block: &Block, policy_for: impl FnOnce(Hash64) -> Hash64
     decode_panel_payload(payload, policy_for(Hash64::from_bytes(*close))).map(Some)
 }
 
-fn decode_panel_payload(payload: &[u8], policy_id: Hash64) -> io::Result<(Hash64, Tb1PanelPolicy, &[u8])> {
+pub(crate) fn decode_panel_payload(payload: &[u8], policy_id: Hash64) -> io::Result<(Hash64, Tb1PanelPolicy, &[u8])> {
     let (close, mut payload) = payload.split_first_chunk::<64>().ok_or_else(|| invalid("short QF1 PANEL close carrier"))?;
     let close = Hash64::from_bytes(*close);
     let policy = Tb1PanelPolicy::deserialize(&mut payload).map_err(|_| invalid("invalid QF1 PANEL policy encoding"))?;
@@ -389,6 +396,11 @@ fn pinned_panel_close(
         }
     }
     let materials = checked_material_assignments(state, parent, chain, close, &policy, payload, candidate.header.daa_score)?;
+    for &(original, _) in &materials {
+        if state.gc2_common_g14_pool(original)?.is_some_and(|(_, pool)| pool.iter().any(|(actor,_)| *actor == provider_id)) {
+            return Err(invalid("G14 material provider reuses a common Panel identity"));
+        }
+    }
 
     let legacy_history = match exec_source {
         PanelExecSource::History(native) => Some(native),
@@ -465,7 +477,13 @@ pub fn draw_pinned_panel(
         }
         // These exclusions belong to the Original's admission generation, even if
         // its certificate arrives after a protocol change.
-        let candidates = draw.eligible_candidates(state.qf1_winner_trace_descriptor(original).is_some(), state.g14_excluded_actors(original))?;
+        let common = state.gc2_common_g14_pool(original)?;
+        let uses_common = common.is_some();
+        let candidates = match common {
+            Some((_, candidates)) if draw.seats == 1 => candidates,
+            Some(_) => return Err(invalid("P2 Original requires one G14 replay seat")),
+            None => draw.eligible_candidates(state.qf1_winner_trace_descriptor(original).is_some(), state.g14_excluded_actors(original))?,
+        };
         draws.push(
             PanelReplayCut {
                 closure: &close.closure,
@@ -477,7 +495,7 @@ pub fn draw_pinned_panel(
                 candidates: &candidates,
                 seats: draw.seats,
             }
-            .draw(cert.certificate, seed)?,
+            .draw_with_capital(cert.certificate, seed, uses_common)?,
         );
     }
     if intake.next().is_some() {

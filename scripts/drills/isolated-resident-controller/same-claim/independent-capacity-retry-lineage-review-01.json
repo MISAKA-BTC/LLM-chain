@@ -1,0 +1,669 @@
+{
+  "actualRuntimeInstallationClaimed": false,
+  "checks": 97,
+  "clockWrites": 0,
+  "fixtureScope": "Synthetic public receipt graph with hash-checked file transport; native stack and capacity proof validator boundaries explicitly substituted. Actual top-level old/new context dispatch, ordinary historical validation, compare_state/preserve, wrapper.controller and new retry-edge validation execute unchanged. No native acceptance is simulated as real.",
+  "limits": {
+    "capacityChildren": 2,
+    "capacityExecutionContextOwner": "restart_same_claim_cohort_locks_v6.py",
+    "futureGc2ProposalPolicyChanged": false,
+    "oldSourceFilesChanged": false
+  },
+  "manifest": {
+    "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/CAPACITY_RETRY_LINEAGE_SOURCE_MANIFEST.json",
+    "sha256": "559daa029810925206374d67016a00c113050236c4d615a20a498e6a255a5d8b"
+  },
+  "nativeExecutions": 0,
+  "observedDispatchBoundaryCalls": [
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "historical-source-load",
+      "restart_same_claim_gc2_v1.py"
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v7.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ],
+    [
+      "capacity-native-proof-boundary",
+      "activate_same_claim_capacity_locks_v6.py",
+      {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/offline-base-owner.json",
+        "sha256": "58abbe4233dd61adc9020c93a31ea9684c2c15cd8b5d6eaa75377225d5b26156"
+      }
+    ]
+  ],
+  "passed": 97,
+  "predecessorReview": {
+    "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/independent-read-retry-successors-01.json",
+    "sha256": "c0bb6c01123bf264c15d73c01ab586c21f84d939d32aff6b743826d067499a33"
+  },
+  "prohibitedCalls": [],
+  "results": [
+    {
+      "name": "exact source and predecessor: activate_same_claim_capacity_locks_v7.py",
+      "status": "PASS"
+    },
+    {
+      "name": "all unchanged decision functions retained: activate_same_claim_capacity_locks_v7.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: restart_same_claim_gc2_v2.py",
+      "status": "PASS"
+    },
+    {
+      "name": "all unchanged decision functions retained: restart_same_claim_gc2_v2.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: advance_same_claim_current_gc2_v2.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: advance_same_claim_current_gc2_v2.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: prepare_native_worker_scope_future_v3.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: prepare_native_worker_scope_future_v3.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: prepare_native_worker_scope_gc2_v2.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: prepare_native_worker_scope_gc2_v2.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: advance_same_claim_workers_future_v5.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: advance_same_claim_workers_future_v5.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: advance_same_claim_workers_gc2_v4.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: advance_same_claim_workers_gc2_v4.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: native_paid_observer_scope_v7.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: native_paid_observer_scope_v7.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: advance_same_claim_paid_groups_v6.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: advance_same_claim_paid_groups_v6.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: advance_same_claim_paid_groups_gc2_v4.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: advance_same_claim_paid_groups_gc2_v4.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: prepare_native_paid_group_plan_v5.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: prepare_native_paid_group_plan_v5.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: prepare_native_paid_group_plan_gc2_v4.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: prepare_native_paid_group_plan_gc2_v4.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: prepare_future_empty_plan_v4.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: prepare_future_empty_plan_v4.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: prepare_gc2_empty_plan_v4.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: prepare_gc2_empty_plan_v4.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: prepare_gc2_runtime_install_v2.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: prepare_gc2_runtime_install_v2.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact source and predecessor: prepare_future_cohort_config_gc2_v2.py",
+      "status": "PASS"
+    },
+    {
+      "name": "inverse exact declared wiring: prepare_future_cohort_config_gc2_v2.py",
+      "status": "PASS"
+    },
+    {
+      "name": "exact native capacity authority: preparation",
+      "status": "PASS"
+    },
+    {
+      "name": "exact native capacity authority: context_owner",
+      "status": "PASS"
+    },
+    {
+      "name": "exact native capacity authority: validate_plan",
+      "status": "PASS"
+    },
+    {
+      "name": "exact native capacity authority: validate_restart",
+      "status": "PASS"
+    },
+    {
+      "name": "exact native capacity authority: validate_fold_proof",
+      "status": "PASS"
+    },
+    {
+      "name": "exact native capacity authority: verify_processes",
+      "status": "PASS"
+    },
+    {
+      "name": "exact native capacity authority: paced_controller",
+      "status": "PASS"
+    },
+    {
+      "name": "exact native capacity authority: transform_launch_spec",
+      "status": "PASS"
+    },
+    {
+      "name": "exact inherited native install boundary: validate_gc2_context",
+      "status": "PASS"
+    },
+    {
+      "name": "exact inherited native install boundary: install_gc2_files",
+      "status": "PASS"
+    },
+    {
+      "name": "future TB1 scope has no newly added GC2 authority",
+      "status": "PASS"
+    },
+    {
+      "name": "actual retry_adapter verifies all three original source pins",
+      "status": "PASS"
+    },
+    {
+      "name": "actual two-controller wrapper authenticates exact capacity edge receipt",
+      "status": "PASS"
+    },
+    {
+      "name": "new capacity execution owner remains the original v6",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt command old writer",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt command extra option",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt command two children",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt command different runtime",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt command different runtime digest",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt command different interpreter",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt changed parent",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt nonempty authority",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt integer empty-body flag",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt old clock writer field",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt different wrapped source",
+      "status": "PASS"
+    },
+    {
+      "name": "reject receipt broader retry method",
+      "status": "PASS"
+    },
+    {
+      "name": "reject changed edge binding receiptProducer",
+      "status": "PASS"
+    },
+    {
+      "name": "reject changed edge binding clockWriter",
+      "status": "PASS"
+    },
+    {
+      "name": "reject changed edge binding wrappedClockWriter",
+      "status": "PASS"
+    },
+    {
+      "name": "reject changed edge binding intent",
+      "status": "PASS"
+    },
+    {
+      "name": "reject wrong retained runtime digest",
+      "status": "PASS"
+    },
+    {
+      "name": "real current + ordinary readers reuse old capacity v6",
+      "status": "PASS"
+    },
+    {
+      "name": "real current + ordinary readers reuse new capacity v7",
+      "status": "PASS"
+    },
+    {
+      "name": "exact typed capacity dispatch defaults only to legacy v6",
+      "status": "PASS"
+    },
+    {
+      "name": "reject capacity helper reference 66",
+      "status": "PASS"
+    },
+    {
+      "name": "reject capacity helper reference 67",
+      "status": "PASS"
+    },
+    {
+      "name": "reject capacity helper reference 68",
+      "status": "PASS"
+    },
+    {
+      "name": "reject incomplete/unrelated capacity proof result candidate",
+      "status": "PASS"
+    },
+    {
+      "name": "reject incomplete/unrelated capacity proof result initialOwnerRecovery",
+      "status": "PASS"
+    },
+    {
+      "name": "reject incomplete/unrelated capacity proof result candidateValue",
+      "status": "PASS"
+    },
+    {
+      "name": "reject incomplete/unrelated capacity proof result sourceProvenance",
+      "status": "PASS"
+    },
+    {
+      "name": "reject incomplete/unrelated capacity proof result nodeBinary",
+      "status": "PASS"
+    },
+    {
+      "name": "reject incomplete/unrelated capacity proof result cliBinary",
+      "status": "PASS"
+    },
+    {
+      "name": "reject incomplete/unrelated capacity proof result observed",
+      "status": "PASS"
+    },
+    {
+      "name": "reject incomplete/unrelated capacity proof result launch",
+      "status": "PASS"
+    },
+    {
+      "name": "reject incomplete/unrelated capacity proof result installedCapacity",
+      "status": "PASS"
+    },
+    {
+      "name": "actual previous GC2 v1 reader authenticates retained same-profile context",
+      "status": "PASS"
+    },
+    {
+      "name": "previous GC2 recursion is routed through new bounded reader",
+      "status": "PASS"
+    },
+    {
+      "name": "actual new reader authenticates later reopen over prior GC2 and capacity",
+      "status": "PASS"
+    },
+    {
+      "name": "actual new reader reopens following capacity v7 without relabeling owner",
+      "status": "PASS"
+    },
+    {
+      "name": "native proof boundaries visited through exact old and new capacity modules",
+      "status": "PASS"
+    },
+    {
+      "name": "later same-profile reader preserved immutable stack/state proof calls",
+      "status": "PASS"
+    },
+    {
+      "name": "actual reader rejects unknown producer",
+      "status": "PASS"
+    },
+    {
+      "name": "actual reader rejects wrong previous source digest",
+      "status": "PASS"
+    },
+    {
+      "name": "actual reader rejects unknown context kind",
+      "status": "PASS"
+    },
+    {
+      "name": "actual reader rejects non-PASS transition",
+      "status": "PASS"
+    },
+    {
+      "name": "actual reader rejects wrong predecessor",
+      "status": "PASS"
+    },
+    {
+      "name": "actual reader rejects changed installed capacity",
+      "status": "PASS"
+    },
+    {
+      "name": "actual reader rejects relabeled capacity execution owner",
+      "status": "PASS"
+    },
+    {
+      "name": "actual reader rejects dropped capacity helper",
+      "status": "PASS"
+    },
+    {
+      "name": "actual reader rejects clock write claim",
+      "status": "PASS"
+    },
+    {
+      "name": "actual reader rejects altered protected inputs",
+      "status": "PASS"
+    },
+    {
+      "name": "bounded context depth rejects before historical routing",
+      "status": "PASS"
+    },
+    {
+      "name": "all source and predecessor hashes unchanged",
+      "status": "PASS"
+    },
+    {
+      "name": "zero native process/network/signing/clock operations",
+      "status": "PASS"
+    }
+  ],
+  "schema": "capacity-retry-lineage-offline-review-v1",
+  "signatures": 0,
+  "sourcePins": {
+    "advance_same_claim_current_gc2_v1.py": "6a4ba8e9e189ed6c54847523bd728d0d0d9834889330645559fb652308ba71d2",
+    "fee_recovery_01/misaka_wrpc_json.py": "abc03536262f13fe812f01b111f8ea7b27fd8fa1d1f2d9c364c31517d94811ad",
+    "fee_recovery_01/pace_to.py": "7bcbf65e2f7c2af1b7a4f63e5702e4d29baca7a029f0e6008ce200e197695b12",
+    "prepare_gc2_runtime_install_v1.py": "114505effe369302969a32c11ce938058636d793e7fd3cfd9d96cc7e023adb47",
+    "prepare_native_worker_scope_future_v2.py": "138bff702b45c78bf8b8f684181b98da8bfccc6bcca858acfaff60528d341236",
+    "prepare_native_worker_scope_gc2_v1.py": "e8fb865901636d9c7687c4058191501b26dcc148bc91458939f49e9b381bdfbe",
+    "read_retry_future_01/activate_same_claim_capacity_locks_v6.py": "6049d212e6f685242869e14357f876b31d47d4b122b11fe5d74452398c5927bf",
+    "read_retry_future_01/advance_same_claim_paid_groups_gc2_v3.py": "15e20fb2732bf90cd847dd987a52596873bd4f40edcbc167a6b0eb2a744b66e3",
+    "read_retry_future_01/advance_same_claim_paid_groups_v5.py": "8970f0f0de6df86f437bd53136fb2ac9f92639cfd50b4d2fac31b6f765eb9c9f",
+    "read_retry_future_01/advance_same_claim_workers_future_v4.py": "74ae470d13caf1ac8ce1d88acd74a8664a3257e8adfb716e55cd1d8b31fa04d8",
+    "read_retry_future_01/advance_same_claim_workers_gc2_v3.py": "a96ad8cf39d95c1681791cf7ce0305f03e1a08b27639a099d1dadec92986ae0c",
+    "read_retry_future_01/capacity_lineage_01/activate_same_claim_capacity_locks_v7.py": "c240ccda3542d5fcf5f9f3bc17541dc236e9958663ee9eadd73fd2ff9c41cecc",
+    "read_retry_future_01/capacity_lineage_01/advance_same_claim_current_gc2_v2.py": "e6e0f8f0dd03c41e16b112a475b5dd53a1d75934147ef7b16eacba413a1325d8",
+    "read_retry_future_01/capacity_lineage_01/advance_same_claim_paid_groups_gc2_v4.py": "1b58c75607bc444e074c0daa37762b196ad57956ef92385475068ddc70e8b122",
+    "read_retry_future_01/capacity_lineage_01/advance_same_claim_paid_groups_v6.py": "a4ada3abb15174dd64fc9f4ab6a253e5f40493295ea0a6e471608446d8a82386",
+    "read_retry_future_01/capacity_lineage_01/advance_same_claim_workers_future_v5.py": "c92fec7d10a147be1ba479eac0e28ecd009711b90867501046116ed82be1061d",
+    "read_retry_future_01/capacity_lineage_01/advance_same_claim_workers_gc2_v4.py": "d8118b067a8d119dd08ae156f194b0d28330a0b5fa9ea7acacd2fc3cdf70fce8",
+    "read_retry_future_01/capacity_lineage_01/native_paid_observer_scope_v7.py": "ffe05f7f51b21c452548905dc51742ee19adb893f2d12c8b417a6b790481028a",
+    "read_retry_future_01/capacity_lineage_01/prepare_future_cohort_config_gc2_v2.py": "b82eba3b2f71d28113b00bd0391ea53866f71578ee3ab91a3b54aa8aef3c2382",
+    "read_retry_future_01/capacity_lineage_01/prepare_future_empty_plan_v4.py": "ee2fe2e276eccda233156e75f8031b591b63a1890517368172091c3ccaed693b",
+    "read_retry_future_01/capacity_lineage_01/prepare_gc2_empty_plan_v4.py": "731b52dc9a547e88f9c175674826e265960a2a7bb415b5ef42ba73c0241eb95b",
+    "read_retry_future_01/capacity_lineage_01/prepare_gc2_runtime_install_v2.py": "51848cd95052851e967a484921c9ed7e9ecd8da386fcbf4cd2ab46719ed1f020",
+    "read_retry_future_01/capacity_lineage_01/prepare_native_paid_group_plan_gc2_v4.py": "20489a8c41febaaafc8c58b533016edfcb16217002e1df5453d06b57b32e02bc",
+    "read_retry_future_01/capacity_lineage_01/prepare_native_paid_group_plan_v5.py": "7c55ee6f1864ec1e4a967f7129efc4bde36547f489aadd150af48bfddd5a2466",
+    "read_retry_future_01/capacity_lineage_01/prepare_native_worker_scope_future_v3.py": "859bf66ac99373ebf167e2990d045791dd3519ba7150cefc36568404746f4648",
+    "read_retry_future_01/capacity_lineage_01/prepare_native_worker_scope_gc2_v2.py": "3c9ab4158ac0b94af6e122659b0d1d1a98f182497532c36dae66dbbdb04430eb",
+    "read_retry_future_01/capacity_lineage_01/restart_same_claim_gc2_v2.py": "4b52ace4ae13fe763c98ddb1600d9a0cc63cd35fc1c59f50d89e193aa4f5c060",
+    "read_retry_future_01/native_paid_observer_scope_v6.py": "eadff8a63b2d62f915c36a1d31daa1a0ef168e9cc908a161d4e0d99807e76b3c",
+    "read_retry_future_01/pace_same_claim_capacity.py": "103abf6d445fce3154cc07e7ba31c4ca3a621f97ea574cfcb54cebc1174d5bf4",
+    "read_retry_future_01/pace_to_native_read_retry_v2.py": "b14bcee2344cd440d56108b9bf6d2588fa9e7d99e1b0655ae54058fa297f9e19",
+    "read_retry_future_01/prepare_future_cohort_config_gc2_v1.py": "2a0fca1d4156aa5d3e6f6d08c166a76187c0b9438f70127e51b7147dda08f9e1",
+    "read_retry_future_01/prepare_future_empty_plan_v3.py": "8cb8cf32e553fc47224a4ab28ba87c7c4b328b01250de8e874260fb0ba740b25",
+    "read_retry_future_01/prepare_gc2_empty_plan_v3.py": "b111c61756ca6f5e6762258a91b6ed8f6d6f22945ef996e0b1b77716577d8d19",
+    "read_retry_future_01/prepare_native_paid_group_plan_gc2_v3.py": "b1533194ddfe5eb31b678a31905350db750f5023425fb118387db376f2e2b913",
+    "read_retry_future_01/prepare_native_paid_group_plan_v4.py": "3bb271da78c1d1d84d8bc02160136edea9d9fce74e6b6df08c041d709add9916",
+    "restart_same_claim_gc2_v1.py": "9e03605e798fb2dbe4ae6b961eb5da0aff4f554d75a6a30282f5202119b3d03f"
+  },
+  "sourcesUnchanged": true,
+  "status": "PASS"
+}

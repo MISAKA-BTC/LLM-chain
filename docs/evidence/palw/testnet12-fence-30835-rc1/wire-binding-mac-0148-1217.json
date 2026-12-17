@@ -1,0 +1,396 @@
+{
+  "asOf": "2026-12-17T01:48:36+09:00",
+  "scope": "Read only on public seat5. Isolated peer04 and Mac tests remain in progress. No performance optimization or change to consensus.",
+  "ready": false,
+  "changes": {
+    "80913a4e9": "80913a4e96fc3473ead0597b4589f438143c644b",
+    "213cb7d3d": "213cb7d3de245e50ef14170ce29d67d8556d5c43",
+    "3644927f4": "3644927f484816d4c799205b43561cb08a38774f",
+    "e0d76a875": "e0d76a87577887734b7803be42b54cf5ec7e700b"
+  },
+  "macTests": {
+    "binding108-before": {
+      "exit": 1,
+      "logSha256": "63ae2c5e985773be8a8261e4c3d4ee6cef09d91f2278679bd3bf2e2064f70ed4",
+      "summary": [
+        "Ran 56 tests in 0.152s",
+        "FAILED (errors=1)"
+      ]
+    },
+    "binding108-end": {
+      "exit": 0,
+      "logSha256": "c614ae1f50de0b719232368eac1d67b9a371565c8a7a04ab0842b0b97d4694df",
+      "summary": [
+        "Ran 59 tests in 0.158s",
+        "OK"
+      ]
+    },
+    "terms108-before": {
+      "exit": 1,
+      "logSha256": "42d96fd4678cc5ace99883f928ea3afdcec1e5116500c3762ba3a6a1c9e5a425",
+      "summary": [
+        "Ran 3 tests in 0.003s",
+        "FAILED (failures=1)"
+      ]
+    },
+    "terms108-after": {
+      "exit": 0,
+      "logSha256": "e3e6afc6d7d9aa36b43ffc4bb8cbc27a3e4f464cb642b332d30413353d3dddd2",
+      "summary": [
+        "Ran 59 tests in 0.160s",
+        "OK"
+      ]
+    },
+    "pages109-before": {
+      "exit": 1,
+      "logSha256": "9350cf97547c24cc394b31247895228561332645bd960f8810c0b512bbea4043",
+      "summary": [
+        "Ran 8 tests in 0.005s",
+        "FAILED (failures=1, errors=2)"
+      ]
+    },
+    "pages109-extra": {
+      "exit": 1,
+      "logSha256": "089f1b562f72a56aeccc80d4554bedcbcc9e17ee3d6fcc17d80fb334368a6815",
+      "summary": [
+        "Ran 9 tests in 0.077s",
+        "FAILED (failures=1)"
+      ]
+    },
+    "pages109-boundary": {
+      "exit": 0,
+      "logSha256": "cb41b287c6030422e130e9e4446cff355fda8155b96cc4e3f388a9ea3ce29ce1",
+      "summary": [
+        "Ran 29 tests in 0.049s",
+        "OK"
+      ]
+    },
+    "cargo110-first": {
+      "exit": 1,
+      "logSha256": "cf949e0f3fc4d5acbd860ecc97c16b2b8b8822cf867665ec9502fccc0ad87b8a",
+      "summary": [
+        "Ran 2 tests in 0.000s",
+        "FAILED (errors=2)"
+      ]
+    },
+    "cargo110-39-before": {
+      "exit": 1,
+      "logSha256": "bbf5391e50b81cbb8a9f53f0741a31d4a7c53d0003dd40e62c0663fc8b2bec5e",
+      "summary": [
+        "Ran 9 tests in 0.009s",
+        "FAILED (errors=1)"
+      ]
+    },
+    "cargo110-end-39": {
+      "exit": 0,
+      "logSha256": "203e8d11dc9529763cb172c4d4acdffe3b67db7d123ed6f2223ef9c377a8923b",
+      "summary": [
+        "Ran 9 tests in 0.012s",
+        "OK"
+      ]
+    },
+    "cargo110-end-314": {
+      "exit": 0,
+      "logSha256": "31fee74ca91764ff428912a09870cbe01b998b86899b47ff32b2bbbf7fdc0d92",
+      "summary": [
+        "Ran 9 tests in 0.009s",
+        "OK"
+      ]
+    },
+    "offline-66": {
+      "exit": 0,
+      "logSha256": "bd1ce2a2bdd3c9c064a18ed49119cecb05b72f37baf9cdb5127e7f15d09d6b16",
+      "summary": [
+        "Ran 379 tests in 15.625s",
+        "OK",
+        "Ran 414 tests in 5.619s",
+        "OK",
+        "Ran 52 tests in 0.119s",
+        "OK"
+      ],
+      "source": "213cb7d3de245e50ef14170ce29d67d8556d5c43"
+    },
+    "offline-67": {
+      "exit": 0,
+      "logSha256": "196d048d1e19a6ff0e57b4064affe0ca0999de82494157a44fbb59f28800400c",
+      "summary": [
+        "Ran 382 tests in 16.181s",
+        "OK",
+        "Ran 414 tests in 5.690s",
+        "OK",
+        "Ran 52 tests in 0.124s",
+        "OK"
+      ],
+      "source": "3644927f484816d4c799205b43561cb08a38774f"
+    },
+    "offline-68": {
+      "exit": 0,
+      "logSha256": "a20dc5c2722bdf52e3f94cb8a6d659b3f9f0a5965ed35c23e53f98bd69f296b2",
+      "summary": [
+        "Ran 382 tests in 16.218s",
+        "OK",
+        "Ran 415 tests in 5.733s",
+        "OK",
+        "Ran 52 tests in 0.126s",
+        "OK"
+      ],
+      "source": "e0d76a87577887734b7803be42b54cf5ec7e700b"
+    }
+  },
+  "linuxPython": [
+    {
+      "commit": "213cb7d3de245e50ef14170ce29d67d8556d5c43",
+      "archiveSha256": "27b32187639b2bb56a0008ea9387cd91a8d15adf4b92a61d93e776f0cbd656b4",
+      "ops": 59,
+      "drills": 149,
+      "exits": [
+        0,
+        0
+      ],
+      "skipped": 0,
+      "logSha256": [
+        "303a1d6fde94a63f2e4bb55b777ea7eae80942532826a9c943dd0cac90bcfa49",
+        "2df556c4ed5a53ad26bd1266170a0ad1e9260c16ac340c43e3798793d19ae890"
+      ]
+    },
+    {
+      "commit": "3644927f484816d4c799205b43561cb08a38774f",
+      "archiveSha256": "281c187b0bd83040c6dcaa6ed78318a7ead5c647612b14250629676d2904e414",
+      "ops": 88,
+      "drills": 149,
+      "exits": [
+        0,
+        0
+      ],
+      "skipped": 0,
+      "logSha256": [
+        "ff9c73fdada1f4961029ce18cd5f412a53cd586d3e44d78b01b1db7420d59200",
+        "db3d3b3beadfb4d7a4a2c1417d2f3f24017a50586e1c3685d9f9543b119fa3a5"
+      ]
+    }
+  ],
+  "binding": {
+    "reader": "213cb7d3de245e50ef14170ce29d67d8556d5c43",
+    "node": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+    "cli": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+    "observation": {
+      "activeRegistrantMatched": true,
+      "after": {
+        "daa": 31027,
+        "parent": "d193785b64d63f49bab51e6a2579eee1127f345d8cdf31ae60d830695242d72ea1d1b07f0c9a12cb9a020a4c33ac13e45ab938dfb60c699947457cc19f19ac37",
+        "parentDaa": 31027,
+        "sink": "946a571c24e934c842d6bf2f526e79603f54004f49d484b83305385dfe6e5a51d15c8408aeb845bdfba1f8401c58f5b5928e5cf676f6c7da4f90b679c61ff50a",
+        "stateRoot": "0f4fcfb3d6d80dc18da9cf887be3fa95b927cbc9d93f8fcbc5b99ea4505d20070617310599c0a4f798ddbaf1c002c3915b169ba53be54bcf84203ff0229bc800",
+        "virtualDaa": 31028
+      },
+      "before": {
+        "daa": 31027,
+        "parent": "d193785b64d63f49bab51e6a2579eee1127f345d8cdf31ae60d830695242d72ea1d1b07f0c9a12cb9a020a4c33ac13e45ab938dfb60c699947457cc19f19ac37",
+        "parentDaa": 31027,
+        "sink": "946a571c24e934c842d6bf2f526e79603f54004f49d484b83305385dfe6e5a51d15c8408aeb845bdfba1f8401c58f5b5928e5cf676f6c7da4f90b679c61ff50a",
+        "stateRoot": "0f4fcfb3d6d80dc18da9cf887be3fa95b927cbc9d93f8fcbc5b99ea4505d20070617310599c0a4f798ddbaf1c002c3915b169ba53be54bcf84203ff0229bc800",
+        "virtualDaa": 31028
+      },
+      "binding": null,
+      "eligibilityProven": false,
+      "end": "2026-12-16T16:40:58.905314+00:00",
+      "feeCapSompi": 469687,
+      "observed": "2026-12-16T16:40:53.431895+00:00",
+      "observedFeeCandidates": 2,
+      "readOnly": true,
+      "registeredMarketEligible": true
+    },
+    "carriage": {
+      "bytes": 671889,
+      "parent": "d193785b64d63f49bab51e6a2579eee1127f345d8cdf31ae60d830695242d72ea1d1b07f0c9a12cb9a020a4c33ac13e45ab938dfb60c699947457cc19f19ac37",
+      "root": "0f4fcfb3d6d80dc18da9cf887be3fa95b927cbc9d93f8fcbc5b99ea4505d20070617310599c0a4f798ddbaf1c002c3915b169ba53be54bcf84203ff0229bc800",
+      "sha256": "1f3166b3fe4eaa49f7b6511d540438b87006e736631a6cd9ea1be8fcd237d326"
+    },
+    "receiptSha256": [
+      "a4727bd0b62767996a822fbebcad02a74c9d761eb77dc0341b1e535ef2d2eb2b",
+      "2a99a251e41b7b3f57e598a5832db8e9b625d5de181f5b4c36f512a06661f1df",
+      "56e3f1200a6a1232a580ad69903aa8632b6147e4662ed5a41cd572a83590a88a",
+      "8b55f76f274e6677f14fdf87aa09837d58f89636d2fdf30d3e55e8d375eb08ab"
+    ],
+    "originalUntilExclusive": 28714,
+    "readOnlyCoinExit": [
+      0,
+      0
+    ],
+    "signed": false
+  },
+  "ibd": {
+    "reader": "3644927f484816d4c799205b43561cb08a38774f",
+    "wire": {
+      "checkpoint": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+      "daa": 24338,
+      "inputs": {
+        "decl-receiver.log": {
+          "prefixBytes": 2273206,
+          "prefixSha256": "14dc51f14dadbb788677a4acec4dd051d101d1749abb8714e7dc6fb3acf4f526"
+        },
+        "decl-source.log": {
+          "prefixBytes": 3935640,
+          "prefixSha256": "6f3b453ed01d77f75271a7b6ea4f266e569dfec469af047953431b3fc373db3a"
+        }
+      },
+      "transfer": {
+        "encodedBytes": 302519649,
+        "headerSlots": 49375,
+        "legacyOrdinaryMaxBytes": 302511484,
+        "legacyOrdinaryMinBytes": 302510582,
+        "legacyOrdinarySize": "within-limit",
+        "maximumFrameBytes": 8378976,
+        "maximumPerPageProcessReservationBytes": 35017967,
+        "maximumProofBytes": 8378967,
+        "pages": 37,
+        "releasedLeases": 148,
+        "scope": "single-transfer-only",
+        "totalProofBytes": 302519317,
+        "uniqueHeaders": 49150
+      }
+    },
+    "wireSha256": "59735f3989e58c5a5f85f6683364a0bccb10a134ed69005e345e2598226bdd57",
+    "live": {
+      "sink": "e9d5c7f79826d392df5ef254cf01ac2ab0ef8dee49f8dd868712238319801b34aeebbd71c5a5e56abd6829fb37d96d0e255674c6a9eb0b8b8d04cfa794b0097e",
+      "daa": 19057,
+      "pruningPoint": "407574736aa05910e4287fb31149f1cad1c2351fcabf5d37291e37a5fda6cf6c3dfe70f6cc17eb962295351d226be5bf4a278a0ad01ce894f3767f3b4ea0098e",
+      "pid": 2140944,
+      "startTicks": 500806415,
+      "metrics": {
+        "networkDifficulty": 1.0000001192093038,
+        "networkMempoolSize": 0,
+        "networkPastMedianTime": 1793549544906,
+        "networkTipHashesCount": 1,
+        "networkVirtualDaaScore": 19057,
+        "networkVirtualParentHashesCount": 1,
+        "nodeBlocksSubmittedCount": 414098,
+        "nodeBodiesProcessedCount": 193171,
+        "nodeChainBlocksProcessedCount": 42303,
+        "nodeDatabaseBlocksCount": 11666,
+        "nodeDatabaseHeadersCount": 16947,
+        "nodeDependenciesProcessedCount": 260891,
+        "nodeHeadersProcessedCount": 220927,
+        "nodeMassProcessedCount": 5919109328,
+        "nodeTransactionsProcessedCount": 244950
+      },
+      "serverTime": 1797439709988,
+      "monotonicNs": 5027503612090022,
+      "elapsedNs": 7184762,
+      "io": {
+        "rchar": "117937060972",
+        "wchar": "158386902163",
+        "syscr": "36003863",
+        "syscw": "7111005",
+        "read_bytes": "6673166336",
+        "write_bytes": "159338024960",
+        "cancelled_write_bytes": "44166397952"
+      }
+    },
+    "sampleSha256": "5b1aea885c6ebe8cc9f25ab93bda02cc3af6b4c9d7a0574f6ef8d2127ecf7b80",
+    "targetDaa": 24338,
+    "above320MiBRealHistoryProven": false,
+    "fullSyncAndRestartProven": false
+  },
+  "mac": {
+    "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "exeSha256": "ff48531034bc58ed31977bda7417f777b767a8e82dbb7acef43a24d455af0c95",
+    "failedBatch": {
+      "passed": 1309,
+      "failed": [
+        "palw_artifact_pin::tests::the_pinners_readiness_reaches_the_notify_socket",
+        "workspace_default_members::default_members_covers_every_member_but_the_pinned_runtime"
+      ],
+      "ignored": 3,
+      "filtered": 39,
+      "seconds": 11645.01,
+      "exit": 101,
+      "logSha256": "e61b5c3c0b1cf5892f15b322a46f3acc674d48e1abed15ae0b937af3cd4daf49",
+      "receiptSha256": "2d92d288ebcc31dd1080562ebd5c8a71ecfc663f17989cffd9e87ddd9f196582"
+    },
+    "firstGateExits": {
+      "remaining01": 1,
+      "mac-check08": 1,
+      "after08": 1,
+      "relay09b": 1
+    },
+    "repeat": {
+      "pid": 71384,
+      "runner": 52080,
+      "interimSuccesses": 690,
+      "notifyPassed": true,
+      "metadataCasePassed": null,
+      "setupDuringRegressionBeforeCase": true,
+      "complete": false
+    },
+    "repro": {
+      "before": {
+        "exit": 1,
+        "reason": "pinned toolchain not visible"
+      },
+      "after": {
+        "exit": 0,
+        "version": "cargo 1.93.0 (083ac5135 2025-12-15)",
+        "outputSha256": "c16b4ba0714c5a61a88fcdaa9f7fbcfe9acd977e6f931ba0016bd77603d1e867",
+        "members": 114,
+        "defaultMembers": 113,
+        "excluded": "misaka-palw-worker"
+      },
+      "toolchain": "1.93.0-aarch64-apple-darwin",
+      "manifestSha256": "10fe019a963ff62c5314ccd3f3eeb1f1d4711ad7683e28bfafe944b8af4761f5",
+      "cargoSha256": "46c9483604e913070b085dc5acf972bc560395c10dfec1cdb389c4b6bf17cf67"
+    },
+    "setup": {
+      "observedNs": 1797439452333255000,
+      "pid": 71384,
+      "runner": 52080,
+      "temporaryHome": "tmptt2e_18f",
+      "toolchain": "1.93.0-aarch64-apple-darwin",
+      "cargoSha256": "46c9483604e913070b085dc5acf972bc560395c10dfec1cdb389c4b6bf17cf67",
+      "result": {
+        "exit": 0,
+        "version": "cargo 1.93.0 (083ac5135 2025-12-15)",
+        "outputSha256": "c16b4ba0714c5a61a88fcdaa9f7fbcfe9acd977e6f931ba0016bd77603d1e867",
+        "members": 114,
+        "defaultMembers": 113,
+        "excluded": "misaka-palw-worker"
+      },
+      "reproSha256": "38ae0a1d5395dfc08af710053b533c0b2a0d343375cef517e2f284a867ad5282",
+      "beforeTest": true,
+      "sessionStarted": false
+    },
+    "nextRunPreflight": {
+      "cargoSha256": "46c9483604e913070b085dc5acf972bc560395c10dfec1cdb389c4b6bf17cf67",
+      "defaultMembers": 113,
+      "members": 114,
+      "socketBytes": 55,
+      "version": "cargo 1.93.0 (083ac5135 2025-12-15)"
+    },
+    "relaySha256": "eef7e41e194ae675a351baa82201b2a5a8e116c41dbd684ae977769118ba3e2f",
+    "stageInputs": 139,
+    "stageSeal": "4089a836158562f8a6308ec4c371a99278714abfe0c7ae9454a874543ac90e1d",
+    "stageLogs": {
+      "install09": "1cc992ebcea99655e1faa2dcd9b6a2f6eb51b6d967bdc889e124af83fbe0d47d",
+      "sealtest09": "ab73e250f934f0133ce335db878ca92f4b292c563be57e647241e0cdb8570396",
+      "retest09": "b32e42e89ac31c1af8a57ad5c81df763e4eff7c5b64843d96f46dadd059f9a12",
+      "mac-dry09": "3c1ef3ecdf3adb52e5622eb181538c04d12130658f50bf1c9e4f50db7948fc2a",
+      "after-inspect09": "396aef9fc43cebd406ed258430ea65a951c886cb06e1cfe288dfe0218bde9809"
+    },
+    "controlTests": 174,
+    "capacity": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38976946176,
+      "diskMarginBytes": 6799310266,
+      "belowMinimum": true
+    },
+    "sessionStarted": false,
+    "claims": 0
+  }
+}

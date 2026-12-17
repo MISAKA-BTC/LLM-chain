@@ -262,7 +262,7 @@ pub enum PalwTirWorkError {
 }
 
 /// A node's value is a param seen through structural primitives only: the param, or `None`.
-fn param_view(block: &Block, r: Ref) -> Option<u16> {
+pub(crate) fn param_view(block: &Block, r: Ref) -> Option<u16> {
     // A shared Concat/Slice DAG can encode exponentially many paths while keeping its
     // tensors and node count small. Visit each structural node once, in operand order.
     let mut seen = vec![false; block.nodes.len()];
@@ -311,7 +311,7 @@ fn traces_to_topk(block: &Block, r: Ref) -> bool {
 
 /// A node's value is a `Gather` of a param view by router indices, seen through structural
 /// primitives: the gathered node.
-fn routed_view(block: &Block, r: Ref) -> Option<u16> {
+pub(crate) fn routed_view(block: &Block, r: Ref) -> Option<u16> {
     let mut r = r;
     loop {
         let Ref::Node(m) = r else { return None };

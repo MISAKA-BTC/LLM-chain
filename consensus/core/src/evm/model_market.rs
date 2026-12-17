@@ -320,6 +320,8 @@ impl PalwEvmSettlementV1 {
 /// by the RPC at the simulated head, so `eth_call` registers the same handlers (parity).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PalwEvmMarketFencesV1 {
+    /// A legacy F002 receipt cannot authorize irreversible delivery.
+    pub protected_market_exits: bool,
     /// Enforce whole-market migration and accept owner-directed claims on migrated POSITION balances.
     pub legacy_position_claim: bool,
     /// `Params::palw_model_market` (ADR-0087 D6).

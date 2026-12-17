@@ -1,4 +1,9 @@
-"""Compare the first testnet-12 service-bond CLI review with the adopted terms."""
+"""Compare the first testnet-12 service-bond CLI review with the adopted terms.
+
+The legacy review contains consent digests and terms for the supplied DAA.
+It cannot establish FirstEnrollmentV1 activation or enrollment eligibility
+on the selected branch. The release DAA assumes no unresolved cases.
+"""
 import argparse
 import hashlib
 import json
@@ -41,6 +46,9 @@ def initial_profile(cut, manifest_bytes, service_grant):
 
 def verify_review(cut, manifest_bytes, review):
     manifest = read_manifest(cut, manifest_bytes)
+    # FirstEnrollmentV1::validate also excludes the u64::MAX sentinel.
+    require(cut + SERVICE_DURATION + EVIDENCE_WINDOW < 2**64 - 1,
+            'invalid activation DAA for FirstEnrollmentV1')
     terms = bytes.fromhex(manifest['mad2TermsHex'])
     plan = bytes.fromhex(manifest['planId'])
     until = cut + SERVICE_DURATION
@@ -75,7 +83,7 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--review', type=Path, help='JSON from mining review-mad2-service-bonds')
     mode.add_argument('--profile-service-grant', choices=['granted', 'withheld'],
-                      help='emit an offline ModelGovernanceProfile candidate with this service-plan permission')
+                      help='emit the legacy offline ModelGovernanceProfile candidate with this service-plan permission')
     args = parser.parse_args()
     manifest_bytes = args.manifest.read_bytes()
     if args.review:

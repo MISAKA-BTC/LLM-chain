@@ -1,3 +1,8 @@
+#[cfg(feature = "private-integration-config")]
+pub mod isolated_recovery_v1;
+#[cfg(feature = "private-integration-config")]
+pub mod isolated_recovery_v2;
+
 use crate::constants::{MAX_SOMPI, SEQUENCE_LOCK_TIME_DISABLED, SEQUENCE_LOCK_TIME_MASK};
 use kaspa_consensus_core::{
     dns_finality::{DnsCoinbaseSettlement, coinbase_spend_settled},
@@ -71,7 +76,7 @@ impl TransactionValidator {
 
         // The following call is not a consensus check (it could not be one in the first place since it uses a floating number)
         // but rather a mempool Replace by Fee validation rule. It is placed here purposely for avoiding unneeded script checks.
-        Self::check_feerate_threshold(fee, mass_and_feerate_threshold)?;
+        super::relay_policy::check_feerate_threshold(fee, mass_and_feerate_threshold)?;
 
         if let Some(registry) = registry {
             // The cached script result may belong to a different key generation or freeze state.
@@ -133,18 +138,6 @@ impl TransactionValidator {
                     .with_script_policy(ScriptPolicy::PQ_ONLY)
                     .execute()
                     .map_err(|err| map_script_err(err, input))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn check_feerate_threshold(fee: u64, mass_and_feerate_threshold: Option<(u64, f64)>) -> TxResult<()> {
-        // An actual check can only occur if some mass and threshold are provided,
-        // otherwise, the check does not verify anything and exits successfully.
-        if let Some((contextual_mass, feerate_threshold)) = mass_and_feerate_threshold {
-            assert!(contextual_mass > 0);
-            if fee as f64 / contextual_mass as f64 <= feerate_threshold {
-                return Err(TxRuleError::FeerateTooLow);
             }
         }
         Ok(())
@@ -944,9 +937,49 @@ mod positive_relay_full_script_tests_v2 {
             tv.validate_with_native_registry(&populated, 10, flags, None, None, Some(registry))
         };
         assert_eq!(validate(&tx, &registry, TxValidationFlags::Full), Ok(2000));
+        // A single signed input must distinguish local replacement policy from block admission.
+        let relay = |tx: &Transaction, registry: &PalwKernelRouteStateV1, threshold| {
+            let populated = PopulatedTransaction::new(tx, vec![entry.clone()]);
+            tv.validate_with_native_registry(&populated, 10, TxValidationFlags::SkipMassCheck, threshold, None, Some(registry))
+        };
+        let mass_before = tx.mass();
+        let txid_before = tx.id();
+        // Fee 2,000 / mass 4,000 is exactly 0.5. Exercise both adjacent f64 thresholds.
+        let below = f64::from_bits(0.5_f64.to_bits() - 1);
+        let above = f64::from_bits(0.5_f64.to_bits() + 1);
+        assert_eq!(relay(&tx, &registry, None), Ok(2_000));
+        assert_eq!(relay(&tx, &registry, Some((4_000, below))), Ok(2_000));
+        for threshold in [0.5, above] {
+            assert_eq!(relay(&tx, &registry, Some((4_000, threshold))), Err(TxRuleError::FeerateTooLow));
+        }
+        assert_eq!((tx.mass(), tx.id()), (mass_before, txid_before));
+        assert_eq!(validate(&tx, &registry, TxValidationFlags::Full), Ok(2_000));
+
         // Install the generation-one row as it would be read from a restored branch.
         registry.aux.insert(row.clone(), borsh::to_vec(&(owner, 1u64, commitment, false)).unwrap());
         assert!(validate(&tx, &registry, TxValidationFlags::SkipScriptChecks).is_err());
+        // The old signature no longer authorizes the input. RBF still runs before authorization.
+        let too_low = Some((4_000, 0.5));
+        assert_eq!(relay(&tx, &registry, too_low), Err(TxRuleError::FeerateTooLow));
+        assert_eq!(relay(&tx, &registry, Some((4_000, below))), Err(TxRuleError::PqInputUnauthorized(0)));
+        assert_eq!(validate(&tx, &registry, TxValidationFlags::Full), Err(TxRuleError::PqInputUnauthorized(0)));
+        let mut locked = tx.clone();
+        locked.inputs[0].sequence = 9; // Input DAA 2, first spend at DAA 11.
+        locked.finalize();
+        assert_eq!(relay(&locked, &registry, too_low), Err(TxRuleError::SequenceLockConditionsAreNotMet));
+        let mut overspent = tx.clone();
+        overspent.outputs[0].value = 10_001;
+        overspent.finalize();
+        assert_eq!(relay(&overspent, &registry, too_low), Err(TxRuleError::SpendTooHigh(10_001, 10_000)));
+
+        let wrong_mass = tx.clone();
+        wrong_mass.set_mass(mass_before + 1);
+        let populated = PopulatedTransaction::new(&wrong_mass, vec![entry.clone()]);
+        assert_eq!(
+            tv.validate_with_native_registry(&populated, 10, TxValidationFlags::Full, too_low, None, Some(&registry)),
+            Err(TxRuleError::WrongMass(mass_before, mass_before + 1))
+        );
+
         let policy = registry.pq_account(owner, addr).unwrap().unwrap();
         let digest = native::digest(network, &PopulatedTransaction::new(&tx, vec![entry.clone()]), 0,
             &Mldsa87SigHashReusedValuesUnsync::new());

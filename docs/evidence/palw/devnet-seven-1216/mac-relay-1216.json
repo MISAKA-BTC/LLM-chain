@@ -1,0 +1,78 @@
+{
+  "scope": "Preflight and supervisor fixtures only",
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "at": "2026-12-16T14:02:19.678852+00:00",
+  "bounds": {
+    "peakNodesBytes": 9328541696,
+    "largestDrawdownBytes": 3441618944,
+    "laneBytes": 2483027968,
+    "lanes": 4,
+    "requiredMemoryBytes": 27801159936,
+    "estimatedMemoryBytes": 27144193310,
+    "memoryMarginBytes": -656966626,
+    "requiredDiskBytes": 32177635910,
+    "freeDiskBytes": 38320979968,
+    "diskMarginBytes": 6143344058,
+    "belowMinimum": true
+  },
+  "oldSeal": "149762af2024b96cdcb22faad2844106c5f903619f7321eae0cb4c60d0cc7683",
+  "proposedSeal": "4089a836158562f8a6308ec4c371a99278714abfe0c7ae9454a874543ac90e1d",
+  "installed": false,
+  "stage09RegressionPassed": false,
+  "sessionStarted": false,
+  "approvalConsumed": false,
+  "paidClaims": 0,
+  "publicQualification": false,
+  "supervisor": "relay09b",
+  "waitingFor": [
+    "remaining01",
+    "mac-check08",
+    "after08",
+    "remaining02b original failure check"
+  ],
+  "expectedOriginal": {
+    "passed": 1310,
+    "failed": 1,
+    "ignored": 3,
+    "filtered": 39,
+    "requiredFailure": "the_pinners_readiness_reaches_the_notify_socket"
+  },
+  "actualOriginalCompleted": false,
+  "repeatRequired": true,
+  "requiredPythonGroups": [
+    53,
+    30,
+    19,
+    8,
+    16,
+    19,
+    12,
+    8,
+    9
+  ],
+  "gates": {
+    "outerTestCatalog": 1353,
+    "outerPassedRequired": 1350,
+    "outerIgnored": 3,
+    "requirePQ": true,
+    "requireCapacity": true,
+    "allowNewPublicAction": false
+  },
+  "files": {
+    "relay09b.py": "c0ff41ff30ae030bd737083f87b13b5e81400192d2514597ad80c6fe5f8d4996",
+    "retest09b.py": "adaa46be7249fa16548047a5ddd9117fa338b084df5b62423571f98059c272c3",
+    "sealtest09.py": "5b5a08eb3318860f65e0a515c6d7bcc17ddc980a7a6fcd97a0affed3fdbf01b3",
+    "mac-check09.py": "a1dd9df4e0ca936175cca61750609203e427d37cac4e484299ea9325c422d743",
+    "install09.py": "daa4d05584100e1d2a87b994928a1d25452d1985f1d633284724d01126db7f0e",
+    "after09.py": "2aa50f1dddc234476e32323a9d8e7d995772913a9c5f449d28bb7addb893f619",
+    "verify-relay09b.py": "df9d8d9ad4537b09f25de01d91ef2a7ccaa540df32a2f87be171c59d83412f55",
+    "verify-relay09b.log": "c5257f05396828d7aad4bdec2a5d52b6d4fc93b1911d861bf6184e543b6c522d",
+    "envelope28.json": "726e16595e9b5e0cc0c0b25359017c166777b3ea6bb6aa06b69196fc517b526d"
+  },
+  "fixtures": {
+    "rejectedUnexpectedReasons": 5,
+    "simulatedSequences": 6,
+    "exit": 0,
+    "realControllerInvoked": false
+  }
+}

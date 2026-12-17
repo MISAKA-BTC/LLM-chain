@@ -1,0 +1,90 @@
+{
+  "scope": "T12-MAD-020 public read only, no signatures or activation",
+  "reader": "03c9ddf0aae280ec56de86733d6f5b1d2d4ae78a",
+  "captureSha256": "9f1de2d3618f955201b87fd046392c66d0b329d2ecc3ee590d3b886a46406ffa",
+  "reviewSha256": "c4077dba3e6186d2020677c124999fad4164a6df0997c8e548f9cf24e80b94de",
+  "captureExit": 0,
+  "reviewExit": 1,
+  "before": "2026-12-16T14:30:37.541800+00:00",
+  "after": "2026-12-16T14:30:44.350885+00:00",
+  "observers": [
+    "ae4a20cf-3d88-4177-842a-7732efd07c9c",
+    "7fcd13fd-e1af-498b-9567-4479fdec4854",
+    "73902aa0-6c19-44f1-93ba-6836dc7d150d",
+    "4e96478b-cb46-461b-9564-618ed11dabf2"
+  ],
+  "nodesAndCheckpointStable": true,
+  "matchingViews": 4,
+  "checkpoint": {
+    "block": "c84e88804c829d963c81cfdf56bc77c13afcce09e249f41e342968a94ec45282a242bb08a8e050bd2c6ca66b4a8e5d40af620ae12df13dcc23edca12c755cbe0",
+    "parent": "23eccd5faf92f43553049cfce0349ee253da9fe6802126931cf565c1bc653ca181a87cc832358e09df4dff35898d57401d75bf97174c62c133f1a1542675f9ce",
+    "daa": 30978,
+    "blue": 126859,
+    "palwCommitment": "8c6a3671d601f7a1c1e5d2d9264db660289b4563550820d8d5f126eed81a8a388da5f8f75719373225998621ea13a527ed981a84c66ba03e9acc9a77bb618a05",
+    "utxoCommitment": "3b6de70628cf70c049f9f84b1c04806ca73bac46ff9ad5216fd4da92e2131df97e804ee140588ad15308d71012d2282c51e10b52b3c0eb6f7df5fef526fc8847",
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "parentStateRoot": "8c6a3671d601f7a1c1e5d2d9264db660289b4563550820d8d5f126eed81a8a388da5f8f75719373225998621ea13a527ed981a84c66ba03e9acc9a77bb618a05"
+  },
+  "tb1": {
+    "nowDaa": 30978,
+    "selectedTip": "c84e88804c829d963c81cfdf56bc77c13afcce09e249f41e342968a94ec45282a242bb08a8e050bd2c6ca66b4a8e5d40af620ae12df13dcc23edca12c755cbe0",
+    "initialRecovery": {
+      "state": "absent"
+    },
+    "bootstrapPreparation": {
+      "block": null,
+      "state": "absent"
+    },
+    "timingInput": "verified_plan",
+    "commonRolesActivationDaa": 24618
+  },
+  "parentRowCount": 91,
+  "reasons": [
+    "no_mad2_authority_before_original_expiry"
+  ],
+  "originalServiceUntilExclusive": 28714,
+  "recovery": "absent",
+  "enrolled": false,
+  "models": {
+    "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    }
+  },
+  "candidatesAtServiceBond": 24,
+  "candidateSelectionProven": false,
+  "activated": false
+}

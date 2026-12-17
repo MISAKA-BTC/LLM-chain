@@ -1,0 +1,161 @@
+{
+  "scope": "read-only 2b67d21d6 before d423c70c4",
+  "deployed": false,
+  "stoppedCopyMade": false,
+  "qualified": false,
+  "beforeUtc": "2026-12-16T12:59:30.564449+00:00",
+  "afterUtc": "2026-12-16T12:59:40.438816+00:00",
+  "checkpoint": {
+    "block": "c4b8b5a9ca6f77f25f4c5c0acc39ae1b0c3a5e8e54e5a9a55b5436fa54f02edb9c3580fd502f870a99b9cfde7a79472aa9f814240dec4a3a4e5dbd1a6d555d18",
+    "parent": "30ae825a1d45a532dca107aa3d6f9f3bff847bdfd5763173cc70362ce4c0f481c36e52e4785c568edff5263bf872bf363631ea6343a6c1aca204edf3dca3bddd",
+    "daa": 30944,
+    "blue": 126727,
+    "palwCommitment": "520a7e189745ea122bec731299ba72416436ca931717d4380b92242bb7a611c6bfe461434b5840728464ff53fb8fe2995079223cb35a7492cfaca11093917637",
+    "utxoCommitment": "580b7f62ff5706225fdbaa273387d3e800b74c7bf121a5b52f5404792982b85f541780648ee22d80cb5b4d1df486fa704317074b98da66e3ea21b980de75ffe1",
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "parentStateRoot": "520a7e189745ea122bec731299ba72416436ca931717d4380b92242bb7a611c6bfe461434b5840728464ff53fb8fe2995079223cb35a7492cfaca11093917637"
+  },
+  "observers": 4,
+  "nodesUnchangedAcrossRead": true,
+  "matchingViews": [
+    "tb1",
+    "mad2",
+    "modelAdmissions",
+    "candidateSets",
+    "committedParent"
+  ],
+  "tb1": {
+    "nowDaa": 30944,
+    "selectedTip": "c4b8b5a9ca6f77f25f4c5c0acc39ae1b0c3a5e8e54e5a9a55b5436fa54f02edb9c3580fd502f870a99b9cfde7a79472aa9f814240dec4a3a4e5dbd1a6d555d18",
+    "initialRecovery": {
+      "state": "absent"
+    },
+    "bootstrapPreparation": {
+      "block": null,
+      "state": "absent"
+    },
+    "timingInput": "verified_plan",
+    "commonRolesActivationDaa": 24618
+  },
+  "parentRowCount": 91,
+  "reviewExit": 1,
+  "reviewSha256": "4c30c8c79c8acde3a0b056528d7f4e08ef788224c06ec315f819e4e978fae4bd",
+  "review": {
+    "activationAllowed": false,
+    "authorityObservation": {
+      "block": "c4b8b5a9ca6f77f25f4c5c0acc39ae1b0c3a5e8e54e5a9a55b5436fa54f02edb9c3580fd502f870a99b9cfde7a79472aa9f814240dec4a3a4e5dbd1a6d555d18",
+      "candidateCountsByExposureSompi": {
+        "1": 24,
+        "100000000": 24,
+        "20165333013": 24
+      },
+      "candidateSelectionProven": false,
+      "candidatesAtServiceBond": 24,
+      "daa": 30944,
+      "enrolled": false,
+      "matchedProvisionalSeats": {
+        "1": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "100000000": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "20165333013": [
+          0,
+          1,
+          2,
+          3
+        ]
+      },
+      "modelAdmissions": {
+        "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        }
+      },
+      "nextDaa": 30945,
+      "observedAt": "2026-12-16T12:59:40.438816+00:00",
+      "originalEnrollmentBlocker": "original_service_term_expired",
+      "originalEnrollmentStatus": "original_term_closed_unenrolled",
+      "originalServiceUntilExclusive": 28714,
+      "originalTermExpiredAtNextDaa": true,
+      "originalTermExpiredAtSelectedDaa": true,
+      "parentMad2History": {
+        "counts": {
+          "activity": 0,
+          "authority": 0,
+          "boundary": 0,
+          "due": 0,
+          "generation": 0,
+          "opening": 0,
+          "registration": 0,
+          "seat": 0
+        },
+        "enrollmentEligibilityProven": false,
+        "markersPresent": false,
+        "parent": "30ae825a1d45a532dca107aa3d6f9f3bff847bdfd5763173cc70362ce4c0f481c36e52e4785c568edff5263bf872bf363631ea6343a6c1aca204edf3dca3bddd",
+        "stateRoot": "520a7e189745ea122bec731299ba72416436ca931717d4380b92242bb7a611c6bfe461434b5840728464ff53fb8fe2995079223cb35a7492cfaca11093917637"
+      },
+      "recovery": "absent",
+      "serviceBondSompi": 20165333013,
+      "virtualDaa": 30944
+    },
+    "diagnosticOnly": true,
+    "reasons": [
+      "no_mad2_authority_before_original_expiry"
+    ],
+    "sha256": {
+      "live": "66cf8a5636283888fe4da4fa4a0a3651de82c68fe9696cba18d7e2be61f8d198",
+      "profile": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+    },
+    "status": "blocked"
+  },
+  "scriptCommit": "5ecfdd99129f7396029da4adfea34d6789960d43",
+  "offlineRegression": {
+    "sha256": "ff227c8eec5903d07d29b916c900620bf1c0bdee5d185ff23e78ca30078083c0",
+    "ran": {
+      "drills/isolated-resident-controller/timing": 52,
+      "drills/tests": 402,
+      "ops": 343
+    }
+  }
+}

@@ -1,0 +1,55 @@
+test_all_four_actual_native_rpc_rows_use_exact_snake_case (first_gen6_retained_shape_cases.NativeShapeTests.test_all_four_actual_native_rpc_rows_use_exact_snake_case) ... ok
+test_camel_case_only_is_not_a_fallback (first_gen6_retained_shape_cases.NativeShapeTests.test_camel_case_only_is_not_a_fallback) ... ok
+test_changed_signature_bytes_rejected_against_retained_target (first_gen6_retained_shape_cases.NativeShapeTests.test_changed_signature_bytes_rejected_against_retained_target) ... ok
+test_duplicate_exact_target_rejected (first_gen6_retained_shape_cases.NativeShapeTests.test_duplicate_exact_target_rejected) ... ok
+test_empty_list_rejected (first_gen6_retained_shape_cases.NativeShapeTests.test_empty_list_rejected) ... ok
+test_integer_one_rejected (first_gen6_retained_shape_cases.NativeShapeTests.test_integer_one_rejected) ... ok
+test_integer_zero_is_not_false (first_gen6_retained_shape_cases.NativeShapeTests.test_integer_zero_is_not_false) ... ok
+test_missing_exact_target_rejected (first_gen6_retained_shape_cases.NativeShapeTests.test_missing_exact_target_rejected) ... ok
+test_missing_orphan_field_rejected (first_gen6_retained_shape_cases.NativeShapeTests.test_missing_orphan_field_rejected) ... ok
+test_native_true_rejected_even_with_false_camel_case (first_gen6_retained_shape_cases.NativeShapeTests.test_native_true_rejected_even_with_false_camel_case) ... ok
+test_non_object_entry_has_typed_refusal (first_gen6_retained_shape_cases.NativeShapeTests.test_non_object_entry_has_typed_refusal) ... ok
+test_none_rejected (first_gen6_retained_shape_cases.NativeShapeTests.test_none_rejected) ... ok
+test_original_camel_case_loop_reproduces_saved_shape_failure (first_gen6_retained_shape_cases.NativeShapeTests.test_original_camel_case_loop_reproduces_saved_shape_failure) ... ok
+test_other_native_pending_preserves_old_evidence_field_label (first_gen6_retained_shape_cases.NativeShapeTests.test_other_native_pending_preserves_old_evidence_field_label) ... ok
+test_pending_fee_input_collision_rejected (first_gen6_retained_shape_cases.NativeShapeTests.test_pending_fee_input_collision_rejected) ... ok
+test_stale_cached_native_transaction_id_rejected (first_gen6_retained_shape_cases.NativeShapeTests.test_stale_cached_native_transaction_id_rejected) ... ok
+test_string_false_rejected (first_gen6_retained_shape_cases.NativeShapeTests.test_string_false_rejected) ... ok
+test_unrelated_orphan_is_not_carried_as_native_pending (first_gen6_retained_shape_cases.NativeShapeTests.test_unrelated_orphan_is_not_carried_as_native_pending) ... ok
+test_wrong_quoted_target_fee_rejected (first_gen6_retained_shape_cases.NativeShapeTests.test_wrong_quoted_target_fee_rejected) ... ok
+test_actual_installed_capacity_cannot_use_first_path (__main__.FirstGen6Tests.test_actual_installed_capacity_cannot_use_first_path) ... ok
+test_actual_original_source_shape_and_exact_v6_reader_dispatch (__main__.FirstGen6Tests.test_actual_original_source_shape_and_exact_v6_reader_dispatch) ... ok
+test_capacity_object_even_without_config_reference_is_rejected (__main__.FirstGen6Tests.test_capacity_object_even_without_config_reference_is_rejected) ... ok
+test_capacity_reference_in_configuration_is_rejected_before_runtime (__main__.FirstGen6Tests.test_capacity_reference_in_configuration_is_rejected_before_runtime) ... ok
+test_current_candidate_and_cli_are_exact (__main__.FirstGen6Tests.test_current_candidate_and_cli_are_exact) ... ok
+test_current_context_cannot_return_another_reference (__main__.FirstGen6Tests.test_current_context_cannot_return_another_reference) ... ok
+test_current_genesis_is_retained (__main__.FirstGen6Tests.test_current_genesis_is_retained) ... ok
+test_current_owner_origin_cannot_be_substituted (__main__.FirstGen6Tests.test_current_owner_origin_cannot_be_substituted) ... ok
+test_current_reader_cannot_be_relabelled_gc2_v2 (__main__.FirstGen6Tests.test_current_reader_cannot_be_relabelled_gc2_v2) ... ok
+test_false_is_not_absent_capacity (__main__.FirstGen6Tests.test_false_is_not_absent_capacity) ... ok
+test_gc2_installation_is_not_a_first_path_context (__main__.FirstGen6Tests.test_gc2_installation_is_not_a_first_path_context) ... ok
+test_missing_or_wrong_selected_assignment_is_rejected (__main__.FirstGen6Tests.test_missing_or_wrong_selected_assignment_is_rejected) ... ok
+test_only_actual_source_generation5_is_supported (__main__.FirstGen6Tests.test_only_actual_source_generation5_is_supported) ... ok
+test_only_actual_successor_generation6_is_supported (__main__.FirstGen6Tests.test_only_actual_successor_generation6_is_supported) ... ok
+test_original_config_cannot_invent_capacity_or_other_genesis (__main__.FirstGen6Tests.test_original_config_cannot_invent_capacity_or_other_genesis) ... ok
+test_original_physical_plan_reference_is_mandatory (__main__.FirstGen6Tests.test_original_physical_plan_reference_is_mandatory) ... ok
+test_original_physical_receipt_reference_is_mandatory (__main__.FirstGen6Tests.test_original_physical_receipt_reference_is_mandatory) ... ok
+test_physical_plan_requires_v6_initial_origin_and61 (__main__.FirstGen6Tests.test_physical_plan_requires_v6_initial_origin_and61) ... ok
+test_physical_shape_requires_gen6_completed_native_record (__main__.FirstGen6Tests.test_physical_shape_requires_gen6_completed_native_record) ... ok
+test_runtime_reference_must_match_scope_and_review (__main__.FirstGen6Tests.test_runtime_reference_must_match_scope_and_review) ... ok
+test_supported_v6_descendant_kinds_preserve_origin (__main__.FirstGen6Tests.test_supported_v6_descendant_kinds_preserve_origin) ... ok
+test_tail_or_owner_file_digest_change_is_rejected (__main__.FirstGen6Tests.test_tail_or_owner_file_digest_change_is_rejected) ... ok
+test_tail_same_bytes_at_a_different_path_are_rejected (__main__.FirstGen6Tests.test_tail_same_bytes_at_a_different_path_are_rejected) ... ok
+test_tail_v2_or_unknown_producer_cannot_enter_first_path (__main__.FirstGen6Tests.test_tail_v2_or_unknown_producer_cannot_enter_first_path) ... ok
+test_unknown_or_capacity_context_kind_is_rejected (__main__.FirstGen6Tests.test_unknown_or_capacity_context_kind_is_rejected) ... ok
+test_exact_approved_worker_scope_authority_and_runtime_bytes (__main__.SourceContractTests.test_exact_approved_worker_scope_authority_and_runtime_bytes) ... ok
+test_final_dependency_set_contains_no_unresolved_or_later_producer (__main__.SourceContractTests.test_final_dependency_set_contains_no_unresolved_or_later_producer) ... ok
+test_first_original_records_match_actual_readonly_mac_metadata (__main__.SourceContractTests.test_first_original_records_match_actual_readonly_mac_metadata) ... ok
+test_pending_names_exact_authority_and_explicit_first_path_proof (__main__.SourceContractTests.test_pending_names_exact_authority_and_explicit_first_path_proof) ... ok
+test_remaining_original_planner_authority_body_is_preserved (__main__.SourceContractTests.test_remaining_original_planner_authority_body_is_preserved) ... ok
+
+----------------------------------------------------------------------
+Ran 49 tests in 0.322s
+
+OK
+{"tests": 49, "passed": 49, "failures": 0, "errors": 0, "skipped": 0, "forbiddenCalls": [], "inputsUnchanged": true}

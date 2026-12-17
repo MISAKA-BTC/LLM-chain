@@ -30,6 +30,28 @@ struct Capture {
     block: Hash64,
     rows: Vec<CourtOutcomeV1>,
     overflow: bool,
+    work: Option<Vec<WorkClassRefusalV1>>,
+}
+
+/// Disposable diagnostics for the candidate log only. These describe refusals
+/// even after a merged attempt rolls back. Never publish them as Court outcomes.
+#[derive(Clone, Copy, Debug)]
+pub struct WorkClassRefusalV1 {
+    pub source: Hash64,
+    pub class: Hash64,
+    pub status: &'static str,
+    pub common_admission: bool,
+    pub protocol_cut: Option<u64>,
+}
+
+pub(crate) fn record_work_refusal_v1(block: Hash64, row: WorkClassRefusalV1) {
+    CAPTURE.with(|c| {
+        let mut slot = c.borrow_mut();
+        let Some(work) = slot.as_mut().filter(|v| v.block == block).and_then(|v| v.work.as_mut()) else { return };
+        if work.len() < MAX_OUTCOMES_V1 && work.try_reserve(1).is_ok() {
+            work.push(row);
+        }
+    });
 }
 thread_local! {
     static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
@@ -54,12 +76,19 @@ pub fn restore_v1(saved: CourtObservationCheckpointV1) {
 /// Not Send: the synchronous fold and its guard must stay on the same thread.
 /// A nested capture temporarily replaces the outer one; it cannot append to it.
 pub struct CourtObservationGuardV1 {
+    generation: Option<u64>,
     active: bool,
     previous: Option<Capture>,
     _thread: PhantomData<Rc<()>>,
 }
 impl CourtObservationGuardV1 {
     pub fn enter(block: Hash64) -> Self {
+        Self::capture(block, None)
+    }
+    pub fn enter_candidate(block: Hash64) -> Self {
+        Self::capture(block, Some(Vec::new()))
+    }
+    fn capture(block: Hash64, work: Option<Vec<WorkClassRefusalV1>>) -> Self {
         let generation = GENERATION.with(|g| {
             let next = g.get().checked_add(1);
             if let Some(n) = next {
@@ -68,8 +97,15 @@ impl CourtObservationGuardV1 {
             next
         });
         let previous =
-            CAPTURE.with(|c| c.replace(generation.map(|generation| Capture { generation, block, rows: Vec::new(), overflow: false })));
-        Self { active: true, previous, _thread: PhantomData }
+            CAPTURE.with(|c| c.replace(generation.map(|generation| Capture { generation, block, rows: Vec::new(), overflow: false, work })));
+        Self { generation, active: true, previous, _thread: PhantomData }
+    }
+    /// Drain once, immediately after the synchronous candidate fold.
+    pub fn take_work_refusals(&self) -> Vec<WorkClassRefusalV1> {
+        CAPTURE.with(|c| {
+            c.borrow_mut().as_mut().filter(|v| Some(v.generation) == self.generation)
+                .and_then(|capture| capture.work.take()).unwrap_or_default()
+        })
     }
     pub fn finish(mut self) -> Option<Vec<CourtOutcomeV1>> {
         self.active = false;
@@ -183,6 +219,28 @@ mod tests {
     }
     fn emit(block: Hash64) {
         record_v1(block, h(2), h(3), 244, "RoutedStep", 7, PalwShardCourtVerdictV1::ExecutorGuilty, &42u64, None);
+    }
+    #[test]
+    fn class_refusals_are_candidate_local_bounded_and_not_committed() {
+        let outer = CourtObservationGuardV1::enter_candidate(h(1));
+        let row = WorkClassRefusalV1 {
+            source: h(2), class: h(3), status: "active", common_admission: true, protocol_cut: Some(10),
+        };
+        record_work_refusal_v1(h(4), row);
+        {
+            let inner = CourtObservationGuardV1::enter_candidate(h(1));
+            record_work_refusal_v1(h(1), row);
+            assert!(outer.take_work_refusals().is_empty());
+            assert_eq!(inner.take_work_refusals().len(), 1);
+        }
+        for _ in 0..=MAX_OUTCOMES_V1 {
+            record_work_refusal_v1(h(1), WorkClassRefusalV1 { source: h(5), ..row });
+        }
+        let rows = outer.take_work_refusals();
+        assert_eq!(rows.len(), MAX_OUTCOMES_V1);
+        assert!(rows.iter().all(|v| v.source == h(5)));
+        assert!(outer.take_work_refusals().is_empty());
+        assert!(outer.finish().unwrap().is_empty());
     }
     #[test]
     fn elapsed_measurement_requires_active_matching_capture() {

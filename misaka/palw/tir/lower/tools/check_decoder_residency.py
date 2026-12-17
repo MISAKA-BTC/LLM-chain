@@ -979,7 +979,8 @@ def check_family(binaries, work, model, metal_budget, ticket_tiles=False):
     fixed_jobs = {"records":[{"input_ids":[7], "attempt":v} for v in attempts]}
     jobs.write_text(json.dumps(fixed_jobs))
     opts = ["--attempt-frame", frame, "--new-tokens", 1]
-    framed_spec = generate(*opts, "--describe-decoder")
+    from check_decoder_work import worker_descriptor
+    framed_spec = worker_descriptor(generate(*opts, "--describe-decoder"), artifact)
     pinned_frame = [*opts, "--expect-decoder", framed_spec["digest"], "--trace-positions"]
     products = generate(*pinned_frame, "--prompts", jobs, "--readout-out", rows)
     producer.write_text(json.dumps(products))

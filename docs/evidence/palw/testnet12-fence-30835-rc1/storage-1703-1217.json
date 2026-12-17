@@ -1,0 +1,302 @@
+{
+  "atomicSnapshot": false,
+  "deploymentAuthorized": false,
+  "linuxTests": 19,
+  "macTests": 19,
+  "publicQualification": false,
+  "scope": "READ_ONLY_LIVE_METADATA_AND_SYNTHETIC_BACKUP_TESTS",
+  "services": {
+    "kaspad-t12.service": {
+      "allocatedBySuffix": {
+        "log": 142462976,
+        "other": 138371072,
+        "sst": 6711078912
+      },
+      "appdirSha256": "a23bbcfc9f0b35f5eb5ba7dd949edffc663c4ddb189003407f82c6d96bdc8041",
+      "arch": "x86_64",
+      "archival": false,
+      "binaryDirFree": 108212588544,
+      "binarySha256": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "bytesFree": 108212588544,
+      "bytesFreeAfter": 108212588544,
+      "candidateAlreadyPresent": false,
+      "checkedUnixNs": 1797494293533686066,
+      "copyReserveBytes": 12884901888,
+      "counts": {
+        "allocatedBytes": 6991912960,
+        "dirs": 8,
+        "logicalBytes": 6989636858,
+        "paths": 985
+      },
+      "db": {
+        "bytes": 6780300593,
+        "files": 974,
+        "py": [
+          3,
+          12,
+          3
+        ],
+        "runningRefused": true
+      },
+      "dirs": 1,
+      "elapsedMs": 28,
+      "entries": 1,
+      "estimatedHeadroomAfterOneCopyAndReserve": 87801178886,
+      "generationSha256": "f7fc185b05f7b8db8e3e3ce4124bc73485996ec5c37b82f73c3c25e4488c5363",
+      "importEpoch": 0,
+      "layout": {
+        "appdirMatches": true,
+        "currentCount": 3,
+        "dbCanonical": true,
+        "dbLayout": {
+          "consensus": true,
+          "meta": true,
+          "utxoindex": true
+        },
+        "expectedDirsOnly": true,
+        "helper": "56ef6868641ff4356046cd3ede74cf3fb05ea0a40b3313306dd8d3d859384886",
+        "ledgerHelper": "a06ff785065856f9096594dc5683b0293b53991a30150d051a279a5bbdf1c942",
+        "ledgerPresent": false,
+        "lockCount": 3,
+        "priorUnit": true,
+        "tools": {
+          "fuser": true,
+          "readelf": true,
+          "rsync": true,
+          "sha256sum": true
+        }
+      },
+      "ledger": {
+        "exit": 0,
+        "status": "absent"
+      },
+      "libc": "glibc 2.39",
+      "rootDepth": 4,
+      "sharedFS": true,
+      "sourceCommit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+      "symlinks": 0
+    },
+    "misaka-t12-node0.service": {
+      "allocatedBySuffix": {
+        "log": 127827968,
+        "other": 217255936,
+        "sst": 6146879488
+      },
+      "appdirSha256": "a23bbcfc9f0b35f5eb5ba7dd949edffc663c4ddb189003407f82c6d96bdc8041",
+      "arch": "x86_64",
+      "archival": false,
+      "binaryDirFree": 179387543552,
+      "binarySha256": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "bytesFree": 179387543552,
+      "bytesFreeAfter": 179387543552,
+      "candidateAlreadyPresent": false,
+      "checkedUnixNs": 1797494292845531275,
+      "copyReserveBytes": 12884901888,
+      "counts": {
+        "allocatedBytes": 6491963392,
+        "dirs": 12,
+        "logicalBytes": 6489064503,
+        "paths": 1099
+      },
+      "db": {
+        "bytes": 6213793007,
+        "files": 892,
+        "py": [
+          3,
+          12,
+          3
+        ],
+        "runningRefused": true
+      },
+      "dirs": 1,
+      "elapsedMs": 26,
+      "entries": 1,
+      "estimatedHeadroomAfterOneCopyAndReserve": 159476706249,
+      "generationSha256": "4a2d1c6321b813f79619b28fc7b3a83b94e9a288d9cb56eacb8ad7af5b7f8559",
+      "importEpoch": 0,
+      "layout": {
+        "appdirMatches": true,
+        "currentCount": 3,
+        "dbCanonical": true,
+        "dbLayout": {
+          "consensus": true,
+          "meta": true,
+          "utxoindex": true
+        },
+        "expectedDirsOnly": true,
+        "helper": "56ef6868641ff4356046cd3ede74cf3fb05ea0a40b3313306dd8d3d859384886",
+        "ledgerHelper": "a06ff785065856f9096594dc5683b0293b53991a30150d051a279a5bbdf1c942",
+        "ledgerPresent": true,
+        "lockCount": 3,
+        "priorUnit": true,
+        "tools": {
+          "fuser": true,
+          "readelf": true,
+          "rsync": true,
+          "sha256sum": true
+        }
+      },
+      "ledger": {
+        "exit": 0,
+        "status": "present"
+      },
+      "libc": "glibc 2.39",
+      "rootDepth": 4,
+      "sharedFS": true,
+      "sourceCommit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+      "symlinks": 0
+    },
+    "misaka-t12-seat5.service": {
+      "allocatedBySuffix": {
+        "log": 96776192,
+        "other": 392638464,
+        "sst": 6105317376
+      },
+      "appdirSha256": "a23bbcfc9f0b35f5eb5ba7dd949edffc663c4ddb189003407f82c6d96bdc8041",
+      "arch": "x86_64",
+      "archival": false,
+      "binaryDirFree": 177638649856,
+      "binarySha256": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "bytesFree": 177638649856,
+      "bytesFreeAfter": 177638649856,
+      "candidateAlreadyPresent": false,
+      "checkedUnixNs": 1797494289998168105,
+      "copyReserveBytes": 68719476736,
+      "counts": {
+        "allocatedBytes": 6594732032,
+        "dirs": 12,
+        "logicalBytes": 6590472359,
+        "paths": 1291
+      },
+      "db": {
+        "bytes": 6179452927,
+        "files": 859,
+        "py": [
+          3,
+          12,
+          3
+        ],
+        "runningRefused": true
+      },
+      "dirs": 1,
+      "elapsedMs": 62,
+      "entries": 1,
+      "estimatedHeadroomAfterOneCopyAndReserve": 101791829849,
+      "generationSha256": "d16cfa90facd146807a571bf50b5d9e5a941db6afd4e48339df0186d6f5ad3d4",
+      "importEpoch": 0,
+      "layout": {
+        "appdirMatches": true,
+        "currentCount": 3,
+        "dbCanonical": true,
+        "dbLayout": {
+          "consensus": true,
+          "meta": true,
+          "utxoindex": true
+        },
+        "expectedDirsOnly": true,
+        "helper": "56ef6868641ff4356046cd3ede74cf3fb05ea0a40b3313306dd8d3d859384886",
+        "ledgerHelper": "a06ff785065856f9096594dc5683b0293b53991a30150d051a279a5bbdf1c942",
+        "ledgerPresent": true,
+        "lockCount": 3,
+        "priorUnit": true,
+        "tools": {
+          "fuser": true,
+          "readelf": true,
+          "rsync": true,
+          "sha256sum": true
+        }
+      },
+      "ledger": {
+        "exit": 0,
+        "status": "present"
+      },
+      "libc": "glibc 2.39",
+      "rootDepth": 4,
+      "sharedFS": true,
+      "sourceCommit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+      "symlinks": 0
+    },
+    "misaka-t12-seat7.service": {
+      "allocatedBySuffix": {
+        "log": 167108608,
+        "other": 73797632,
+        "sst": 5948571648
+      },
+      "appdirSha256": "a23bbcfc9f0b35f5eb5ba7dd949edffc663c4ddb189003407f82c6d96bdc8041",
+      "arch": "x86_64",
+      "archival": false,
+      "binaryDirFree": 140243697664,
+      "binarySha256": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "bytesFree": 140243697664,
+      "bytesFreeAfter": 140243697664,
+      "candidateAlreadyPresent": false,
+      "checkedUnixNs": 1797494292690404072,
+      "copyReserveBytes": 12884901888,
+      "counts": {
+        "allocatedBytes": 6189477888,
+        "dirs": 12,
+        "logicalBytes": 6187542158,
+        "paths": 883
+      },
+      "db": {
+        "bytes": 6011936816,
+        "files": 868,
+        "py": [
+          3,
+          12,
+          3
+        ],
+        "runningRefused": true
+      },
+      "dirs": 1,
+      "elapsedMs": 10,
+      "entries": 1,
+      "estimatedHeadroomAfterOneCopyAndReserve": 120634382706,
+      "generationSha256": "38eae4a003e4af016f551bf8e78f0d31b49f020f832c15cd34c08e8fae93b4fa",
+      "importEpoch": 0,
+      "layout": {
+        "appdirMatches": true,
+        "currentCount": 3,
+        "dbCanonical": true,
+        "dbLayout": {
+          "consensus": true,
+          "meta": true,
+          "utxoindex": true
+        },
+        "expectedDirsOnly": true,
+        "helper": "56ef6868641ff4356046cd3ede74cf3fb05ea0a40b3313306dd8d3d859384886",
+        "ledgerHelper": "a06ff785065856f9096594dc5683b0293b53991a30150d051a279a5bbdf1c942",
+        "ledgerPresent": true,
+        "lockCount": 3,
+        "priorUnit": true,
+        "tools": {
+          "fuser": true,
+          "readelf": true,
+          "rsync": true,
+          "sha256sum": true
+        }
+      },
+      "ledger": {
+        "exit": 0,
+        "status": "present"
+      },
+      "libc": "glibc 2.39",
+      "rootDepth": 4,
+      "sharedFS": true,
+      "sourceCommit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+      "symlinks": 0
+    }
+  },
+  "sha256": {
+    "inventory.py": "5310bca075c87db71d108acd733fa5d426fe6954fff62f427cb9a8b495596620",
+    "layout.py": "2db61872a8fe6a6d41726f564b6425dcac205624b72ed97e65266375d55d06ea",
+    "linux.log": "cc67c5c01400d6be95e4fecd284c079f133a81b7ae3078db1af701016d1e002e",
+    "mac3.log": "3b56e7c8f59741a9bd47990e797da80ef293e9ec4900a6248bc8b6ff18ccdc56",
+    "probe.py": "f5a3b5c19a8f1ad568e62c4951d66228be2672051fd980ed39a43084142f685c",
+    "sizes.py": "bbf1689d354c9bdb5312226ef484bc2b53da16468b59a49eeec4d72bbff54d20",
+    "testnet12_stopped_db_backup.py": "117a28ed3458a19ab6832258858eb7cafd95811ba6d05836dc234cb296221a0b",
+    "testnet12_stopped_seat_backup.sh": "8bb009df95d0ca777ca13c3a75ba9cd9de333fab1d819802517fa7930919ddff",
+    "tests.tar": "4c1c563742b170cc9680a9eca4bcfb3b3646fe70d13936595cc19470d1fed63c"
+  },
+  "snapshotVerified": false
+}

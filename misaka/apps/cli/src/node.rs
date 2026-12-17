@@ -30,7 +30,13 @@ pub(crate) fn resolve_network(flag_or_env: Option<String>, config_file: Option<S
     flag_or_env.or(config_file).unwrap_or_else(|| DEFAULT_NETWORK.to_string())
 }
 
+#[cfg(unix)]
+pub(crate) fn paid_devnet_rpc_is_loopback(endpoint: &str) -> bool {
+    endpoint.parse::<std::net::SocketAddr>().is_ok_and(|address| address.ip().is_loopback() && address.port() != 0)
+}
+
 /// Shared CLI context (the resolved global flags).
+#[derive(Clone)]
 pub struct Ctx {
     pub output: OutputFormat,
     pub network: String,
@@ -43,6 +49,15 @@ pub struct Ctx {
     /// `--palw-drill-genesis-salt` (ADR-0152 §8.2): the testnet-12 drill whose genesis this CLI's
     /// params carry (`wallet::chain_params`); `None` on every real network.
     pub palw_drill_genesis_salt: Option<String>,
+    pub paid_devnet: Option<std::sync::Arc<kaspa_consensus_core::config::params::Params>>,
+}
+
+impl Ctx {
+    pub fn paid_network_selected(&self) -> bool {
+        self.palw_drill_genesis_salt.is_none()
+            && (matches!(self.network.as_str(), "testnet-12" | "mainnet")
+                || self.paid_devnet.as_ref().is_some_and(|p| p.is_paid_devnet() && p.net.to_string() == self.network))
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]

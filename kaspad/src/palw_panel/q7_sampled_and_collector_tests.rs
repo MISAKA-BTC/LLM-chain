@@ -233,8 +233,21 @@ fn the_collector_follows_the_licences_and_sampled_precedes_the_memory_check() {
         "X22's order is the fence's"
     );
     let collector = source.find_code("session.palw_v2_supplementary_assemble(claim, v3, v2)").expect("the supplementary collector");
-    let own = source.find_code("session.palw_v2_supplementary_receipt_assemble(claim, vec![receipt])").expect("the own V2 receipt");
+    // Both the spare class lane and main carrier borrow the retained receipt.
+    // Check the actual branches inside the collector, independent of the other tick modules.
+    let own = source.find_code("slots.at(PalwCarrierSiteV1::OwnReceipts, carrier_chain.inflight());").expect("own V2 site");
     assert!(licences < collector && collector < own, "licences, then the collector, then the seat's own receipt");
+    let call = "session.palw_v2_supplementary_receipt_assemble(claim, vec![receipt.clone()])";
+    let worker = include_str!("collector.rs");
+    let retained = worker.find_code("for (&claim, (receipt, _)) in own {").expect("retained seats");
+    let branches = &worker[retained..];
+    let spare = branches.find_code("if !main_takes {").expect("class lane");
+    let main = branches.find_code("let Some((funding_outpoint, funding_entry)) = funding.clone() else { continue };")
+        .expect("main funding");
+    assert!(spare < main);
+    assert_eq!(worker.count_code(call), 2);
+    assert_eq!(branches[spare..main].count_code(call), 1, "class lane uses the seat receipt");
+    assert_eq!(branches[main..].count_code(call), 1, "main carrier uses the seat receipt");
     let gated = &source[..collector];
     assert!(
         gated.rfind("if self.consensus_config.params.palw_rcore_plus_active_at(current_daa)").is_some_and(|at| at > licences),

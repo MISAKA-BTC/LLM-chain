@@ -3,6 +3,45 @@
 use super::*;
 
 impl Params {
+    /// Native rows, unlike peer announcements, retain the ruleset of their
+    /// writing block. The descriptor's exact preimage is verified on startup.
+    /// Recompute from the supplied Params in standalone DB/archive readers so
+    /// an unchecked prior_params_id can never authorize material on its own.
+    pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
+        if self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some_and(|p| write_daa < p.activation_daa) {
+            return self.before_t12_pq().consensus_params_id_at_role_cut(write_daa);
+        }
+        // Rows keep the actual writer's exact preimage across all staged cuts.
+        if let Some(stage) = self.palw_mad2_first {
+            if write_daa < stage.activation_daa && let Some(prior) = self.mad2_first_predecessor() {
+                return prior.consensus_params_id_at_role_cut(write_daa);
+            }
+        }
+        if let Some(stage) = self.palw_public_court {
+            if write_daa < stage.activation_daa && let Some(prior) = self.public_court_predecessor() {
+                return prior.consensus_params_id();
+            }
+        }
+        if self.palw_public_court.is_some() || self.palw_mad2_first.is_some() {
+            if let Some(p) = self.palw_public_gc2 {
+                if write_daa < p.manifest().activation_daa && let Some(prior) = self.public_gc2_predecessor() {
+                    return prior.consensus_params_id();
+                }
+                if p.public_minimal_activation().is_some_and(|a| write_daa < a.activation_daa)
+                    && let Some(mut prior) = self.public_minimal_predecessor() {
+                    prior.palw_common_role_release_v2 = None;
+                    return prior.consensus_params_id();
+                }
+            }
+        }
+        if self.palw_common_role_release_v2_cut().is_some_and(|at| write_daa < at) {
+            let mut prior = self.clone();
+            prior.palw_common_role_release_v2 = None;
+            return prior.consensus_params_id();
+        }
+        self.consensus_params_id()
+    }
+
     /// **A value that only takes effect AT a fence must leave the identity with it** (audit3 H1).
     ///
     /// Normalising the fences is not enough on its own, because some fences cannot be armed alone.
@@ -28,6 +67,32 @@ impl Params {
     /// The same shape applies to `TokenParams`: its fences cannot be armed without also freezing
     /// the emission constants that are `TBD` while it is inert, and those are not fences either.
     pub(super) fn normalize_values_a_scheduled_fence_drags_with_it(&mut self) {
+        // Capacity is a future isolated rule; the base profile and legacy
+        // identity remain exact until the candidate's separately hashed fence.
+        #[cfg(feature = "private-integration-config")]
+        { self.isolated_gc2 = self.isolated_gc2.map(|profile| profile.without_capacity()); }
+        // The immutable public capability carries its schedule with it. Drop it
+        // only from this identity-only clone; a future deployment must still peer
+        // with its predecessor before activation. Full params/schedule retain it.
+        // The fence visitor has normalized every future activation to MAX.
+        // Leave isolated launches and genesis rules untouched.
+        if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some()
+            && self.evm_pq_launch.is_some_and(|p| p.activation_daa == u64::MAX)
+        {
+            self.evm_pq_launch = None;
+            self.t12_pq_rules = None;
+        }
+        self.palw_mad2_first = None;
+        self.palw_mad2_first_predecessor = None;
+        if self.palw_public_court.take().is_some() {
+            self.palw_public_court_predecessor = None;
+            self.palw_fast_final600 = None;
+            self.palw_exec_schedule = None;
+        }
+        if self.palw_public_gc2.is_some_and(|profile| profile.manifest().activation_daa != 0) {
+            self.palw_public_gc2 = None;
+            self.palw_public_gc2_predecessor = None;
+        }
         if self.palw_t12_model_governance.is_some_and(|p| p.activation_daa == u64::MAX) {
             self.palw_t12_model_governance = None;
         }
@@ -696,6 +761,9 @@ impl Params {
         if self.palw_current_protocol_v1 == Some(ForkActivation::never()) {
             self.palw_current_protocol_v1 = None;
         }
+        if self.palw_common_role_release_v2.is_some_and(|v| v.activation_daa == u64::MAX) {
+            self.palw_common_role_release_v2 = None;
+        }
         if self.palw_tb1_common_roles_v1 == Some(ForkActivation::never()) {
             self.palw_tb1_common_roles_v1 = None;
         }
@@ -704,6 +772,7 @@ impl Params {
         }
         if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa == u64::MAX) {
             self.palw_exec_schedule = None;
+            self.palw_tx_profile = None;
         }
         self.palw_post_final_policy = self.palw_post_final_policy.filter(|policy| policy.from_daa != u64::MAX);
         self.palw_qf1_supplier_attribution = self.palw_qf1_supplier_attribution.filter(|policy| policy.from_daa != u64::MAX);
@@ -1253,11 +1322,16 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_tb1_common_capacity: _,
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet: _, // The genesis hash commits the complete public manifest.
             palw_mainnet_paid_tb1: _,
             palw_tb1_common_roles_v1,
+            palw_common_role_release_v2,
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule,
+            palw_tx_profile: _,
+            palw_fast_final600,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
@@ -1447,8 +1521,20 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score: _,
             evm_typed_receipt_root_activation_daa_score: _,
             evm_pq_launch: _,
+            t12_pq_rules: _,
+            // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
+            #[cfg(feature = "private-integration-config")]
+            isolated_gc2: _,
+            // Public capability is hashed separately in full; predecessor is audit-only
+            // configuration whose exact consensus pins are already in that capability.
+            palw_public_gc2: _,
+            palw_public_court: _,
+            palw_public_court_predecessor: _,
+            palw_mad2_first: _,
+            palw_mad2_first_predecessor: _,
+            palw_public_gc2_predecessor: _,
         } = self;
-        vec![
+        let mut fences = vec![
             ("palw_bootstrap_activation", *palw_bootstrap_activation),
             ("palw_unavailable_abstains", *palw_unavailable_abstains),
             ("palw_bond_maturity", palw_bond_maturity.map(|f| f.activation)),
@@ -1773,6 +1859,14 @@ impl Params {
             ("palw_tb1_common_roles_v1", palw_tb1_common_roles_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_t12_initial_recovery_v1", palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_exec_schedule", palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX).map(|p| ForkActivation::new(p.activation_daa))),
+            ("palw_public_court", self.palw_public_court.map(|a| ForkActivation::new(a.activation_daa))),
+            ("palw_public_gc2", self.palw_public_gc2.map(|profile| ForkActivation::new(profile.manifest().activation_daa))),
+            ("palw_gc2_capacity_v1", self.isolated_gc2_profile().and_then(|p| p.capacity()).map(|c| ForkActivation::new(c.activation_daa))),
+            ("palw_public_gc2_maturity", self.palw_public_gc2.and_then(|profile|
+                profile.manifest().maturity.map(|rules| ForkActivation::new(rules.from_daa)))),
+            ("palw_public_gc2_forfeiture", self.palw_public_gc2.and_then(|profile|
+                profile.manifest().forfeiture.map(|rules| ForkActivation::new(rules.from_daa)))),
+            ("palw_fast_final600", palw_fast_final600.map(|p| ForkActivation::new(p.activation_daa))),
             ("palw_ticket_qualified_panel_v1", palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_moe3_market_burn_v2", palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())),
             ("palw_court_clock_v2", *palw_court_clock_v2),
@@ -1821,14 +1915,45 @@ impl Params {
             ("palw_gdn_key_heads", *palw_gdn_key_heads),
             // Also advertised to the fork-id gate; absent on every shipped preset.
             ("utxo_commitment_v2", *utxo_commitment_v2),
-        ]
+        ];
+        // A successor adds its fence only when installed. Empty presets keep their
+        // original schedule and legacy iteration order.
+        if let Some(value) = self.palw_public_gc2.and_then(|p| p.public_minimal_activation()) {
+            fences.push(("palw_public_minimal_gc2", Some(ForkActivation::new(value.activation_daa))));
+        }
+        if let Some(value) = self.palw_mad2_first {
+            fences.push(("palw_mad2_first", Some(ForkActivation::new(value.activation_daa))));
+        }
+        if let Some(value) = palw_common_role_release_v2 {
+            fences.push(("palw_common_role_release_v2", Some(ForkActivation::new(value.activation_daa))));
+        }
+        if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some()
+            && let Some(profile) = self.evm_pq_launch
+        {
+            fences.push(("t12_pq_rules", Some(ForkActivation::new(profile.activation_daa))));
+        }
+        fences
     }
 
     fn hash_winner_terms(&self, h: &mut ConsensusParamsId) {
+        if let Some(value) = self.palw_public_gc2.and_then(|profile| profile.public_minimal_activation()) {
+            h.write(b"palw_public_minimal_gc2_activation_v1");
+            h.write(value.id().expect("installed public Minimal descriptor is validated").as_byte_slice());
+        }
+        if let Some(value) = self.isolated_gc2_profile().and_then(|profile| profile.minimal_activation()) {
+            h.write(b"palw_isolated_minimal_gc2_activation_v1");
+            h.write(value.id().expect("installed MinimalGC2 activation is validated").as_byte_slice());
+        }
         if let Some(policy) = self.palw_post_final_policy {
             h.write(b"palw_post_final_policy_v1");
             for value in [policy.from_daa, policy.notice_width_daa, policy.miner_liability_sompi, policy.panel_liability_sompi, policy.max_reward_sompi] {
                 h.write(value.to_le_bytes());
+            }
+            if let Some(award) = policy.deferred_award {
+                h.write(b"palw_deferred_award_policy_v1");
+                h.write(award.from_daa.to_le_bytes());
+                h.write(award.economic_depth.to_le_bytes());
+                h.write([award.court_marker_period]);
             }
         }
         if let Some(policy) = self.palw_split_filing_policy.filter(|policy| policy.from_daa != u64::MAX) {
@@ -1866,11 +1991,23 @@ impl Params {
             h.write(cap.transient_mass.to_le_bytes());
             h.write(cap.verification_units.to_le_bytes());
         }
+        if let Some(profile) = self.palw_fast_final600 {
+            h.write(b"palw_fast_final600_court6h_v1");
+            h.write(profile.id().as_byte_slice());
+        }
+        if let Some(profile) = self.palw_tx_profile {
+            h.write(b"palw_tx_profile_v1");
+            h.write(profile.id().as_byte_slice());
+        }
         if let Some(schedule) = self.palw_exec_schedule.filter(|policy| policy.activation_daa != u64::MAX) {
             h.write(b"palw_winner_exec_schedule_v1");
             match schedule.rate_clock {
                 crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms } => {
                     h.write(b"rate_clock_selected_parent_timestamp_v1");
+                    h.write(origin_ms.to_le_bytes());
+                }
+                crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms } => {
+                    h.write(b"rate_clock_selected_prefix_monotonic_v2");
                     h.write(origin_ms.to_le_bytes());
                 }
             }
@@ -2380,6 +2517,9 @@ impl Params {
         if let Some(at) = self.palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_t12_initial_recovery_v1");
             h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(value) = &self.palw_common_role_release_v2 {
+            value.write_fingerprint(&mut h);
         }
         self.hash_winner_terms(&mut h);
         if let Some(at) = self.palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
@@ -3165,6 +3305,24 @@ impl Params {
             h.write(b"palw_tb1_all_eligible_bonds_role_duties_v2");
             h.write(cut.to_le_bytes());
         }
+        // Unset contributes no bytes: historical T12 and isolated identities remain exact.
+        // A public activation pins its entire independently reviewed schedule and rules.
+        if let Some(stage) = self.palw_mad2_first {
+            h.write(b"palw_mad2_first_enrollment_v1");
+            h.write(stage.id().expect("installed MAD2 first enrollment is validated").as_byte_slice());
+        }
+        if let Some(stage) = self.palw_public_court {
+            h.write(b"palw_public_court_cycle_v1");
+            h.write(stage.id().expect("installed public Court is validated").as_byte_slice());
+        }
+        if let Some(id) = self.palw_public_gc2.and_then(|profile| profile.public_activation_id()) {
+            h.write(b"palw_public_gc2_activation_v1");
+            h.write(id.as_byte_slice());
+        }
+        if let Some(capacity) = self.isolated_gc2_profile().and_then(|profile| profile.capacity()) {
+            h.write(b"palw_gc2_capacity_v1");
+            h.write(capacity.id().expect("installed capacity is validated").as_byte_slice());
+        }
         h.finalize()
     }
 
@@ -3329,11 +3487,16 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_tb1_common_capacity: _,
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet: _, // The genesis hash commits the complete public manifest.
             palw_mainnet_paid_tb1: _,
             palw_tb1_common_roles_v1,
+            palw_common_role_release_v2,
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule,
+            palw_tx_profile,
+            palw_fast_final600,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
@@ -3539,8 +3702,45 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
             evm_pq_launch,
+            t12_pq_rules: _,
+            // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
+            #[cfg(feature = "private-integration-config")]
+            isolated_gc2,
+            // Public capability is hashed separately in full; predecessor is audit-only
+            // configuration whose exact consensus pins are already in that capability.
+            palw_public_gc2,
+            palw_public_court,
+            palw_public_court_predecessor: _,
+            palw_mad2_first,
+            palw_mad2_first_predecessor: _,
+            palw_public_gc2_predecessor: _,
         } = self;
 
+        #[cfg(feature = "private-integration-config")]
+        if let Some(capacity) = (*isolated_gc2).and_then(|profile| profile.capacity()) {
+            let mut coordinate = capacity.activation_daa;
+            visit(&mut coordinate);
+        }
+
+        // Report the independently validated capability's fence to schedule and
+        // readiness visitors. Do not rewrite its signed descriptor; identity-only
+        // normalization removes the whole prospective capability above.
+        if let Some(stage) = *palw_mad2_first {
+            let mut at = stage.activation_daa;
+            visit(&mut at);
+        }
+        if let Some(stage) = *palw_public_court {
+            let mut at = stage.activation_daa;
+            visit(&mut at);
+        }
+        if let Some(profile) = *palw_public_gc2 {
+            let manifest = profile.manifest();
+            for mut coordinate in [Some(manifest.activation_daa),
+                manifest.maturity.map(|rules| rules.from_daa),
+                manifest.forfeiture.map(|rules| rules.from_daa)].into_iter().flatten() {
+                visit(&mut coordinate);
+            }
+        }
         fork(crescendo_activation, visit);
         fork(pow_blake2b_sha3_activation, visit);
         fork(pow_palw_activation, visit);
@@ -4422,7 +4622,10 @@ impl Params {
         {
             fork(at, visit);
         }
-        if let Some(policy) = palw_post_final_policy.as_mut() { visit(&mut policy.from_daa); }
+        if let Some(policy) = palw_post_final_policy.as_mut() {
+            visit(&mut policy.from_daa);
+            if let Some(award) = policy.deferred_award.as_mut() { visit(&mut award.from_daa); }
+        }
         if let Some(policy) = palw_split_filing_policy.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_local_evidence_policy.as_mut() { visit(&mut policy.from_daa); }
         if let Some(policy) = palw_qf1_supplier_attribution.as_mut() { visit(&mut policy.from_daa); }
@@ -4434,6 +4637,9 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(value) = palw_common_role_release_v2.as_mut() {
+            visit(&mut value.activation_daa);
+        }
         if let Some(at) = palw_tb1_common_roles_v1.as_mut()
             && *at != ForkActivation::never()
         {
@@ -4444,10 +4650,18 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(profile) = palw_fast_final600.as_mut() {
+            visit(&mut profile.activation_daa);
+        }
         if let Some(policy) = palw_exec_schedule.as_mut()
             && policy.activation_daa != u64::MAX
         {
+            let prior = policy.activation_daa;
             visit(&mut policy.activation_daa);
+            if let Some(profile) = palw_tx_profile.as_mut().filter(|p| p.activation_daa == prior && p.id() == policy.purpose_domain) {
+                profile.activation_daa = policy.activation_daa;
+                policy.purpose_domain = profile.id();
+            }
         }
         if let Some(at) = palw_ticket_qualified_panel_v1.as_mut()
             && *at != ForkActivation::never()
@@ -5058,11 +5272,16 @@ impl Params {
             palw_full_protocol_v1,
             palw_current_protocol_v1,
             palw_tb1_common_capacity,
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet: _, // Authenticated by the hashed genesis header.
             palw_mainnet_paid_tb1,
             palw_tb1_common_roles_v1,
+            palw_common_role_release_v2,
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule: _,
+            palw_tx_profile: _,
+            palw_fast_final600: _,
             palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
@@ -5262,6 +5481,18 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
             evm_pq_launch,
+            t12_pq_rules,
+            // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
+            #[cfg(feature = "private-integration-config")]
+            isolated_gc2: _,
+            // Public capability is hashed separately in full; predecessor is audit-only
+            // configuration whose exact consensus pins are already in that capability.
+            palw_public_gc2: _,
+            palw_public_court: _,
+            palw_public_court_predecessor: _,
+            palw_mad2_first: _,
+            palw_mad2_first_predecessor: _,
+            palw_public_gc2_predecessor: _,
         } = self;
 
         let mut h = ConsensusParamsId::new();
@@ -5330,6 +5561,10 @@ impl Params {
         h.write(evm_f002_withdraw_cap_activation_daa_score.to_le_bytes());
         h.write(evm_f003_mldsa_verify_activation_daa_score.to_le_bytes());
         h.write(evm_typed_receipt_root_activation_daa_score.to_le_bytes());
+        if let Some(pin) = t12_pq_rules {
+            h.write(b"testnet-12/pq-rules/v1");
+            h.write(pin.as_byte_slice());
+        }
         if let Some(profile) = evm_pq_launch {
             h.write(b"evm-pq-auth/v1");
             h.write(profile.activation_daa.to_le_bytes());
@@ -5923,6 +6158,9 @@ impl Params {
         if let Some(at) = palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_t12_initial_recovery_v1");
             h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(value) = palw_common_role_release_v2 {
+            value.write_fingerprint(&mut h);
         }
         self.hash_winner_terms(&mut h);
         if let Some(at) = palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
@@ -6964,6 +7202,24 @@ impl Params {
             h.write(manifest.as_byte_slice());
         }
 
+        // Unset contributes no bytes: historical T12 and isolated identities remain exact.
+        // A public activation pins its entire independently reviewed schedule and rules.
+        if let Some(stage) = self.palw_mad2_first {
+            h.write(b"palw_mad2_first_enrollment_v1");
+            h.write(stage.id().expect("installed MAD2 first enrollment is validated").as_byte_slice());
+        }
+        if let Some(stage) = self.palw_public_court {
+            h.write(b"palw_public_court_cycle_v1");
+            h.write(stage.id().expect("installed public Court is validated").as_byte_slice());
+        }
+        if let Some(id) = self.palw_public_gc2.and_then(|profile| profile.public_activation_id()) {
+            h.write(b"palw_public_gc2_activation_v1");
+            h.write(id.as_byte_slice());
+        }
+        if let Some(capacity) = self.isolated_gc2_profile().and_then(|profile| profile.capacity()) {
+            h.write(b"palw_gc2_capacity_v1");
+            h.write(capacity.id().expect("installed capacity is validated").as_byte_slice());
+        }
         h.finalize()
     }
 }

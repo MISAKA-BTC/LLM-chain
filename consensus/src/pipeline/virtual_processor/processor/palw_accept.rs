@@ -998,9 +998,11 @@ impl VirtualStateProcessor {
         let state_params = self.palw_state_params_v2.as_ref()?;
         let admission = self.palw_admission_params_v2.as_ref()?;
         let (chain_point, state) = self.palw_v2_reader_state(state_params).ok().flatten()?;
-        let virtual_read = self.virtual_stores.read();
-        let candidate_daa = virtual_read.state.get().ok()?.daa_score;
-        drop(virtual_read);
+        let virtual_state = self.virtual_stores.read().state.get().ok()?;
+        if self.gc2_virtual_ledger_tip_v1(&virtual_state).ok()? != chain_point {
+            return None;
+        }
+        let candidate_daa = virtual_state.daa_score;
         let budget_fences = self.palw_epoch_budget_fences_at(candidate_daa);
         let mut facts = kaspa_consensus_core::palw_producer_v2::palw_producer_facts_v4(
             &state,
@@ -1081,10 +1083,19 @@ impl VirtualStateProcessor {
             &class_id,
             extras.tir_public_conviction_active,
         );
-        facts.class_admission_refusal =
+        use kaspa_consensus_core::palw_producer_v2::{PalwProducerClassHoldV1, palw_producer_class_hold_v1};
+        // The attempt fold checks this before the registry's capacity and
+        // idle-only gates. The facts use the candidate's common-admission
+        // fence because the placeholder block in extras is the parent.
+        let common_admission = self.palw_common_admission_active_at(candidate_daa);
+        facts.class_hold = palw_producer_class_hold_v1(&state, class_id, candidate_daa, common_admission, extras.current_protocol_cut);
+        facts.class_admission_refusal = if let Some(hold) = facts.class_hold {
+            Some(hold.detail(class_id))
+        } else {
             kaspa_consensus_core::palw_state_v2::palw_class_admits_claim_v1(&state, state_params, &extras, &class_id, candidate_daa)
                 .err()
-                .map(|refusal| refusal.to_string());
+                .map(|refusal| refusal.to_string())
+        };
         // **Lane g14-court-capacity-r2: and the bounded court admission** (`palw_court_capacity_v1`, dormant): a fused-attention attempt
         // whose hard-deadline bucket is full would be SKIPPED (no claim, no reward), so the producer holds instead of spending an
         // inference. The retention is the one the attempt will carry (`candidate + min_trace_retention_daa`). `Ok` below the fence.
@@ -1145,11 +1156,14 @@ impl VirtualStateProcessor {
         // A lead reserves a whole block against its artifact's allocation. A locally
         // valid work ticket can otherwise be merged and refused by the accepting fold.
         if facts.class_admission_refusal.is_none() {
-            facts.class_admission_refusal = kaspa_consensus_core::palw_producer_v2::palw_lead_model_opportunity_v1(
+            if let Err(refusal) = kaspa_consensus_core::palw_producer_v2::palw_lead_model_opportunity_v1(
                 &state, state_params, &class_id, &facts.artifact_root, extras.artifact_root_ownership_active, candidate_daa,
-            )
-            .err()
-            .map(|refusal| refusal.to_string());
+            ) {
+                if refusal == kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity {
+                    facts.class_hold = Some(PalwProducerClassHoldV1::ModelBlockOpportunity);
+                }
+                facts.class_admission_refusal = Some(refusal.to_string());
+            }
         }
         // **RFC-0002 Part II Proposal A (`palw_class_seating`): and the class is seated for the named bond**, the fold's
         // seating door asked before an inference is spent (`Ok` below the fence).
@@ -4186,6 +4200,146 @@ impl VirtualStateProcessor {
         Some(kaspa_consensus_core::palw_g14_values_v1::palw_g14_batch_replay_profile_estimate_v1(service_profile))
     }
 
+    /// Check the branch's adoption receipt after existing replay or restore
+    /// checks have authenticated its retained PALW state.
+    pub(super) fn check_t12_pq_retained_state(
+        &self,
+        point: BlockHash,
+        state: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
+    ) -> Result<(), PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
+        let unavailable = |why: &str| NativeCoverageV1::unsupported::<Self>("retained T12 PQ state", why);
+        let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| unavailable(why))? else {
+            return Ok(());
+        };
+        let header = self.headers_store.get_header(point).map_err(|_| unavailable("missing retained point header"))?;
+        if header.hash != point {
+            return Err(unavailable("retained point header has the wrong identity").into());
+        }
+        let state = state.ok_or_else(|| unavailable("missing retained PALW state"))?;
+        if point == self.genesis.hash
+            && state.last_point().is_none()
+            && header.daa_score == self.genesis.daa_score
+            && !fence.requires_adoption(header.daa_score)
+        {
+            return Ok(());
+        }
+        fence.check_retained_state(&header, state).map_err(|why| unavailable(why).into())
+    }
+
+    /// A post-cut pruning snapshot requires an independent authorized PQ
+    /// origin. A peer's header and state commitment do not establish it.
+    pub(super) fn check_t12_pq_pruning_target(&self, header: &Header) -> Result<(), PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
+        let unavailable = |why: &str| NativeCoverageV1::unsupported::<Self>("T12 PQ pruning import", why);
+        let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| unavailable(why))? else {
+            return Ok(());
+        };
+        let origin_missing = "independently authenticated T12 PQ pruning origin is unavailable";
+        if fence.requires_adoption(header.daa_score) {
+            return Err(unavailable(origin_missing).into());
+        }
+        // The import can publish its own one-parent virtual view, whose rule
+        // clock may already reach the cut even though the snapshot is earlier.
+        if header.daa_score.checked_add(1).is_none_or(|daa| fence.requires_adoption(daa)) {
+            self.ghostdag_store.get_data(header.hash).map_err(|_| unavailable("missing pruning target DAG state"))?;
+            let ghostdag = self.ghostdag_manager.ghostdag(&[header.hash]);
+            let daa = self.window_manager.block_daa_window(&ghostdag)
+                .map_err(|_| unavailable("missing pruning target virtual DAA window"))?.daa_score;
+            if fence.requires_adoption(daa) {
+                return Err(unavailable(origin_missing).into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retain_t12_pq_market_close(&self, audit: crate::consensus::T12PqVerifiedMarketClose) {
+        if matches!(&self.t12_pq_fence, Ok(Some(_))) {
+            *self.t12_pq_market_close.write() = Some(audit);
+        }
+    }
+
+    /// Resolve only in the candidate fold, which owns the reconstructed
+    /// selected-parent state and validates the child's PALW commitment.
+    pub(super) fn prepare_t12_pq_candidate_step(
+        &self,
+        selected_parent: BlockHash,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        point: kaspa_consensus_core::palw_state_v2::PalwBlockContextV2,
+    ) -> Result<Option<kaspa_consensus_core::config::params::pq_fence::CheckedStep>, PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::{palw_native_resource_v1::NativeCoverageV1, palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1};
+        let unavailable = |why: &str| NativeCoverageV1::unsupported::<Self>("T12 PQ fence", why);
+        let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| unavailable(why))? else {
+            return Ok(None);
+        };
+        // The historical readers also allow the initial state without a
+        // last point when it represents genesis. A later missing parent
+        // point must still fail selected-parent authentication.
+        if selected_parent == self.genesis.hash
+            && state.last_point().is_none()
+            && self.evm_pq_launch.is_some_and(|p| point.daa_score < p.activation_daa)
+        {
+            return Ok(None);
+        }
+        let header = self.headers_store.get_header(selected_parent)
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+        if header.hash != selected_parent {
+            return Err(unavailable("selected-parent header has the wrong identity").into());
+        }
+        fence.prepare_candidate_step(&header, state, point, || self.read_t12_pq_crossing_inventory(fence, &header, state))
+            .map_err(|why| unavailable(why).into())
+    }
+
+    /// Check policy readiness on a retained selected parent only. This
+    /// runs in local consumers after parent restoration, never in virtual
+    /// resolution or restoration itself.
+    pub(super) fn check_t12_pq_preview_parent(
+        &self,
+        daa: u64,
+        parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
+    ) -> Result<(), PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
+        let unavailable = |why: &str| NativeCoverageV1::unsupported::<Self>("T12 PQ fence preview", why);
+        let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| unavailable(why))? else {
+            return Ok(());
+        };
+        if !fence.requires_adoption(daa) {
+            return Ok(());
+        }
+        let (selected_parent, state) = parent.ok_or_else(|| unavailable("missing authenticated selected parent"))?;
+        let header = self.headers_store.get_header(selected_parent)
+            .map_err(|_| unavailable("missing selected-parent header"))?;
+        if header.hash != selected_parent {
+            return Err(unavailable("selected-parent header has the wrong identity").into());
+        }
+        fence.check_candidate_parent(&header, state, daa, || self.read_t12_pq_crossing_inventory(fence, &header, state))
+            .map(|_| ())
+            .map_err(|why| unavailable(why).into())
+    }
+
+    fn read_t12_pq_crossing_inventory(
+        &self,
+        fence: &kaspa_consensus_core::config::params::pq_fence::CheckedFence,
+        header: &Header,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    ) -> Result<kaspa_consensus_core::config::params::pq_fence::ParentInventoryV1, &'static str> {
+        // Read the executed commitments at the authenticated parent. Copying
+        // the commitments from the header would compare the header to itself.
+        let selected_parent = header.hash;
+        let utxo = self.utxo_multisets_store.get(selected_parent)
+            .map_err(|_| "T12 PQ selected-parent UTXO multiset is unavailable")?.finalize();
+        let evm = self.evm_header_store.get(selected_parent)
+            .map_err(|_| "T12 PQ selected-parent EVM execution is unavailable")?.commitment_root();
+        fence.check_crossing_commitments(header, utxo, evm)?;
+        let anchor = kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1 {
+            block: selected_parent, daa_score: header.daa_score, blue_score: header.blue_score, palw_state: state.state_root(),
+        };
+        let close = self.t12_pq_market_close.read().as_ref().and_then(|audit| audit.for_parent(anchor))
+            .ok_or("missing archival reconciliation of accepted T12 orders and payments at the selected parent")?;
+        fence.check_archived_market(state, close)?;
+        Err("missing authenticated T12 prior policy and generations, migration and freezing of rights, outstanding contracts, audited code, and independent recovery enrollment and emergency plan at the selected parent")
+    }
+
     /// The extras every production fold and every acceptance rehearsal carry (ADR-0088 D11,
     /// ADR-0089 D9). The action list is the EVM step's and is added by the caller that has it.
     /// The fold's extras for the block `point` names — every fence resolved at its DAA score, and
@@ -4225,9 +4379,14 @@ impl VirtualStateProcessor {
             testnet_winner_contracts: testnet_common_tb1
                 && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),
             private_common_admission: common_admission && point.block != self.genesis.hash,
+            common_role_release_v2: testnet_common_tb1 && point.block != self.genesis.hash
+                && self.native_redemption_params_v33.palw_common_role_release_v2_active_at(daa_score),
             current_protocol_cut: self.native_redemption_params_v33.palw_current_protocol_cut(),
             winner_service_capacity: self.native_redemption_params_v33.palw_winner_service_capacity_at(daa_score),
             winner_tb1_mass_partition: self.native_redemption_params_v33.palw_shared_winner_mass_at(daa_score),
+            // Split filing only says witness carriage is available. The fold
+            // applies this exclusive overlap refusal solely to a close that
+            // does not carry a shared marker calendar.
             winner_exclusive_marker: self.native_redemption_params_v33.palw_split_filing_policy_at(daa_score).is_some(),
             winner_material_stock: self.native_redemption_params_v33.palw_winner_court_clock
                 .filter(|policy| daa_score >= policy.from_daa)
@@ -4245,10 +4404,25 @@ impl VirtualStateProcessor {
             model_evidence_window_daa: governance.map(|p| p.evidence_window_daa),
             common_admission_kernel: common_admission.then(|| kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(&self.native_redemption_params_v33, daa_score)).flatten(),
             private_moe2_registration: self.private_moe2_registration_from.is_some_and(|from| daa_score >= from),
+            paid_devnet_rules: self.native_redemption_params_v33.paid_devnet_transition_rules_at(daa_score),
+            gc2_dealer_activation: None,
+            gc2_dealer_funding: None,
+            gc2_dealer_plan: None,
+            gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None,
+            gc2_dealer_stage_debits: Vec::new(), gc2_panel_enrollments: Vec::new(), gc2_selected_frames: Vec::new(),
+            fast_job_original_proposal:None, fast_job_original_debits:Vec::new(), minimal_review_fee_debits:Vec::new(),
+            mad2_first_activation: self.native_redemption_params_v33.palw_mad2_first,
+            public_court_activation: self.native_redemption_params_v33.palw_public_court,
+            gc2_protocol_profile: self.native_redemption_params_v33.isolated_gc2_profile_at(daa_score),
+            gc2_selected_certification: None,
             private_moe2_exec_close: None,
+            // Attached only by the candidate owner after selected-parent authentication.
+            pq_t12_step: None,
             pq_authority_profile: self.evm_pq_launch.filter(|profile| daa_score >= profile.activation_daa),
             pq_authority_carriers: Vec::new(),
             pq_vacant_addresses: Default::default(),
+            external_locks: Vec::new(),
+            external_payouts: Vec::new(),
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             protected_planning_v3: self.palw_protected_planning_v3
@@ -4417,12 +4591,12 @@ impl VirtualStateProcessor {
                     maturity_daa: self.palw_exec_quantum_maturity_daa,
                 }
             }),
-            native_fact_ruleset: Some(self.palw_native_ruleset_id),
+            native_fact_ruleset: Some(self.native_ruleset_at(daa_score)),
             native_fact_quantum_maturity_daa: Some(self.palw_exec_quantum_maturity_daa),
             native39_settlement_checkpoint: self.palw_dns_retirement.filter(|f| f.activation.is_active(daa_score)).map(|retirement| {
                 kaspa_consensus_core::palw_native39_settlement_checkpoint_v1::Native39SettlementFoldV1 {
                     retirement,
-                    ruleset: self.palw_native_ruleset_id,
+                    ruleset: self.native_ruleset_at(daa_score),
                     evm_activation_daa: self.evm_activation_daa_score,
                     fork_choice_commitment: self.palw_fork_choice_commitment_v1,
                 }

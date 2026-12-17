@@ -529,7 +529,10 @@ pub struct GetPalwNodeStatusResponse {
     pub producer_bond: String,
     pub producer_class: String,
     pub draws: u64,
+    /// Producer submission sequence for this run, including receipts and redemptions.
+    /// A submitted block can remain outside the selected chain.
     pub produced_blocks: u64,
+    /// Receipt and redemption submissions included in the producer sequence.
     pub receipt_blocks: u64,
     /// Draws that won the class ticket and lost the network draw against bits.
     pub network_lost: u64,

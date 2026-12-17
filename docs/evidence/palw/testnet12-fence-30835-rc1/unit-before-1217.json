@@ -1,0 +1,41 @@
+{
+  "observedAt": "2026-12-17T12:02:21.389523+00:00",
+  "units": [
+    {
+      "baseSha256": "ea0a1aba376801e0fbf0763f485cce02686221b8086999c49a9d1d34973724c1",
+      "deploymentAuthorized": false,
+      "effectiveSha256": "ea0a1aba376801e0fbf0763f485cce02686221b8086999c49a9d1d34973724c1",
+      "launcher": "/root/palw-node-candidate-2b67d21d6/start-candidate",
+      "mode": "original",
+      "override": "/etc/systemd/system/misaka-t12-node0.service.d/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-ordinary-7ad4e4638.conf",
+      "unit": "misaka-t12-node0.service"
+    },
+    {
+      "baseSha256": "b47ba959a1ca9e6409d2f98d426512dead2403b42389405130b143fa878bd53d",
+      "deploymentAuthorized": false,
+      "effectiveSha256": "b47ba959a1ca9e6409d2f98d426512dead2403b42389405130b143fa878bd53d",
+      "launcher": "/root/palw-node-candidate-2b67d21d6/start-candidate",
+      "mode": "original",
+      "override": "/etc/systemd/system/misaka-t12-seat7.service.d/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-ordinary-7ad4e4638.conf",
+      "unit": "misaka-t12-seat7.service"
+    },
+    {
+      "baseSha256": "b0c66c2ac853e4538ff57932b2173e8f76514a1a9fdfc3256539fcffff3821a7",
+      "deploymentAuthorized": false,
+      "effectiveSha256": "b0c66c2ac853e4538ff57932b2173e8f76514a1a9fdfc3256539fcffff3821a7",
+      "launcher": "/root/palw-node-candidate-2b67d21d6/start-candidate",
+      "mode": "original",
+      "override": "/etc/systemd/system/misaka-t12-seat5.service.d/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-ordinary-7ad4e4638.conf",
+      "unit": "misaka-t12-seat5.service"
+    },
+    {
+      "baseSha256": "9cd244ee8b1484a29d4eddb52a0889f1ae49b7d872ab9b2a5a412432fe5d3f3d",
+      "deploymentAuthorized": false,
+      "effectiveSha256": "9cd244ee8b1484a29d4eddb52a0889f1ae49b7d872ab9b2a5a412432fe5d3f3d",
+      "launcher": "/root/palw-node-candidate-2b67d21d6/start-candidate",
+      "mode": "original",
+      "override": "/etc/systemd/system/kaspad-t12.service.d/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-ordinary-7ad4e4638.conf",
+      "unit": "kaspad-t12.service"
+    }
+  ]
+}

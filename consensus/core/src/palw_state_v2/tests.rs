@@ -8074,6 +8074,14 @@ fn r5_f03_colluders_refill_every_slot_and_one_outsider_reaches_a_verdict_in_time
         assert_eq!(cap, 8, "the fixture's cap");
         let genesis = PalwChainStateV2::genesis();
         let mut objects = register_class_and_bond();
+        // This test isolates the session cap. The coalition must also fund the
+        // four existing claims/seats and every possible court principal before
+        // any ingress fee can be burned from its remaining free collateral.
+        let collateral = objects.iter_mut().find_map(|object| match object {
+            PalwConsensusObjectV2::BondRegistered { bond, collateral, .. } if *bond == bond_key(1) => Some(collateral),
+            _ => None,
+        }).expect("the coalition registration");
+        *collateral = 10_000;
         objects.push(PalwConsensusObjectV2::BondRegistered {
             bond: bond_key(2),
             pubkey: vec![8; 4],
@@ -8106,6 +8114,15 @@ fn r5_f03_colluders_refill_every_slot_and_one_outsider_reaches_a_verdict_in_time
             claims.iter().map(|c| PalwConsensusObjectV2::ReceiptLicensed { claim: *c, receipts: seat_says(true) }).collect();
         (s, _) = apply(&s, &p, &ctx(daa, daa, daa), &licences, None);
         daa += 1;
+        let extras = PalwTransitionExtrasV1::default();
+        let builder = TransitionBuilder::new(&s, &p, false, false, false, false, &extras);
+        let held = crate::palw_state_v2::palw_court_capacity_fold_v1::fee_reserved_principal_v1(&builder, &bond_key(1), daa)
+            .expect("the coalition's existing principal is accounted");
+        let free = u128::from(s.bond(&bond_key(1)).unwrap().collateral).saturating_sub(held);
+        assert!(
+            free >= u128::from(cap) * (s.claim(&target).unwrap().reserved + u128::from(FEE)),
+            "the coalition can fund every court slot and its fee without burning reserved principal"
+        );
         // The coalition opens one court a block on every decoy and space until the fold refuses: the non-reserved room
         // (cap − R = 4 armed; the whole cap's legacy share below) is theirs.
         let mut coalition: Vec<PalwConsensusObjectV2> = Vec::new();
@@ -8583,6 +8600,187 @@ fn a_legacy_active_class_requires_explicit_admission_for_new_work_at_the_cut() {
     assert!(state.model_mining_authorized_at_cut(h64(1), 100, Some(101)));
     assert!(!state.model_mining_authorized_at_cut(h64(1), 101, Some(101)));
     assert!(!state.common_model_mining_authorized(h64(1), 100));
+}
+
+#[test]
+fn historical_claim_status_reports_capacity_audit_receipts_and_remaining_pool() {
+    use crate::config::params::ForkActivation;
+    use crate::palw_aggregate_liability_v1::{PalwCapacityLiabilityV1, PalwCapacityStepV1};
+    use crate::palw_user_status_v1::palw_claim_lifecycle_json_v1;
+    use crate::palw_user_views_v1::{PalwUserViewClockV1, palw_bond_key_text_v1};
+
+    let legacy = params();
+    let (parent, _) = apply(&PalwChainStateV2::genesis(), &legacy, &ctx(1, 100, 1), &register_class_and_bond(), None);
+    let env = attempt(40, 1);
+    let claim_id = attempt_id_v2(&env.attempt);
+    let (mut state, _) = apply(&parent, &legacy, &ctx(2, 101, 2), &[], Some(&env));
+    let claim = state.claims.get_mut(&claim_id).unwrap();
+    claim.phase = PalwClaimPhaseV2::ReceiptLicensed { licensed_daa: 110 };
+    claim.escrowed_reward = 1;
+    state.last_point = Some(ctx(3, 130, 3));
+    let credited = legacy.clone()
+        .with_capacity_liability(Some(PalwCapacityLiabilityV1 {
+            activation: ForkActivation::new(100),
+            steps: vec![PalwCapacityStepV1 { from_daa: 100, rho: 250, q_credit_permille: 1000 }],
+        }))
+        .with_capacity_stage2_mirrors(Some(100), vec![bond_key(1), bond_key(2), bond_key(3)], None);
+    let clock = PalwUserViewClockV1 { next_daa: 131, ..Default::default() };
+    let read = |state: &PalwChainStateV2, params: &PalwStateParamsV2| {
+        palw_claim_lifecycle_json_v1(state, params, &claim_id, &clock).unwrap()["capacityAudit"].clone()
+    };
+
+    let non_applicable = read(&state, &legacy);
+    assert_eq!(non_applicable["status"], "not-applicable");
+    assert!(non_applicable["validReceipts"].is_null());
+    assert!(non_applicable.get("additionalEligibleBonds").is_none());
+
+    let empty = read(&state, &credited);
+    assert_eq!(empty["status"], "applicable");
+    assert_eq!(empty["validReceipts"], 0);
+    assert_eq!(empty["requiredReceipts"], 2);
+    assert_eq!(empty["satisfied"], false);
+    assert_eq!(empty["awaiting"], true);
+    assert_eq!(empty["additionalEligibleBonds"].as_array().unwrap().len(), 2);
+
+    let first = crate::palw_audit_door_v1::PalwAuditStatusV1::default().with_v1(bond_key(2), 120);
+    state.audit_receipts.insert(claim_id, first.clone());
+    let pending = read(&state, &credited);
+    assert_eq!(pending["validReceipts"], 1);
+    assert_eq!(pending["satisfied"], false);
+    assert_eq!(pending["additionalEligibleBonds"], serde_json::json!([palw_bond_key_text_v1(&bond_key(3))]));
+    let unknown = read(&state, &legacy);
+    assert_eq!(unknown["status"], "unknown");
+    assert!(unknown["satisfied"].is_null());
+    assert!(unknown["requiredReceipts"].is_null());
+
+    state.audit_receipts.insert(claim_id, first.with_v1(bond_key(3), 126));
+    state.claims.get_mut(&claim_id).unwrap().phase = PalwClaimPhaseV2::Final { final_daa: 127 };
+    let complete = read(&state, &credited);
+    assert_eq!(complete["validReceipts"], 2);
+    assert_eq!(complete["requiredReceipts"], 2);
+    assert_eq!(complete["satisfied"], true);
+    assert_eq!(complete["auditedAtDaa"], 126);
+    assert_eq!(complete["awaiting"], false);
+    assert!(complete.get("additionalEligibleBonds").is_none());
+}
+
+#[test]
+fn historical_claim_status_separates_g14_route_from_current_mining_authorization() {
+    use crate::palw_user_status_v1::{PalwStatusViewV1, palw_status_view_with_cut_v1};
+    use crate::palw_user_views_v1::PalwUserViewClockV1;
+
+    let p = params();
+    let (registered, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &register_class_and_bond(), None);
+    let env = attempt(40, 1);
+    let tip = ctx(2, 101, 2);
+    let (state, _) = apply(&registered, &p, &tip, &[], Some(&env));
+    let claim = attempt_id_v2(&env.attempt);
+    let clock = PalwUserViewClockV1 { next_daa: 102, ..Default::default() };
+    for (cut, authorized) in [(102, false), (103, true)] {
+        let read = |view| palw_status_view_with_cut_v1(&state, &p, view, &clock, Some(cut)).unwrap();
+        let lifecycle = read(PalwStatusViewV1::ClaimLifecycle(claim));
+        let admission = read(PalwStatusViewV1::Mad2Admission(Some(env.attempt.class_id)));
+        assert_eq!(lifecycle["tipBlock"], tip.block.to_string());
+        assert_eq!(lifecycle["nowDaa"], clock.next_daa);
+        assert_eq!(lifecycle["tipBlock"], admission["selectedBlock"]);
+        assert_eq!(lifecycle["nowDaa"], admission["nowDaa"]);
+        assert_eq!(lifecycle["newAttemptOfClassNow"], serde_json::json!({ "admitted": true }));
+        assert_eq!(lifecycle["newAttemptOfClassNowScope"], "g14-route-only");
+        let mining = &lifecycle["miningAuthorization"];
+        assert_eq!(mining["authorized"], authorized);
+        assert_eq!(mining["authorized"], admission["model"]["miningAuthorized"]);
+        assert_eq!(mining["why"].is_null(), authorized);
+        if !authorized {
+            assert!(mining["why"].as_str().unwrap().contains("MAD2 authority is not enrolled"));
+        }
+    }
+}
+
+#[test]
+fn active_base_direct_attempt_refuses_missing_common_mining_authority() {
+    use crate::palw_producer_v2::{PalwProducerClassHoldV1, palw_producer_class_hold_v1};
+    let p = params();
+    let (state, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &register_class_and_bond(), None);
+    let id = h64(1);
+    assert_eq!(state.class(&id).unwrap().status, PalwClassStatusV2::Active);
+    assert_eq!(palw_producer_class_hold_v1(&state, id, 101, false, Some(101)), None);
+    assert_eq!(
+        palw_producer_class_hold_v1(&state, id, 101, true, Some(101)),
+        Some(PalwProducerClassHoldV1::MiningAuthorityNotEnrolled),
+    );
+
+    let env = attempt(40, 1);
+    let extras = PalwTransitionExtrasV1 { private_common_admission: true, current_protocol_cut: Some(101), ..Default::default() };
+    let observation = crate::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(ctx(2, 101, 2).block);
+    let result = apply_palw_transition_v7(
+        &state, &p, None, &ctx(2, 101, 2), &[], PalwBlockWorkV3::Attempt(&env), &[],
+        Hash64::default(), false, false, false, false, &extras,
+    );
+    assert!(matches!(result, Err(PalwStateV2Error::FrozenClass(class)) if class == id));
+    let rows = observation.take_work_refusals();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].source, rows[0].class, rows[0].status), (ctx(2, 101, 2).block, id, "active"));
+    assert!(observation.finish().unwrap().is_empty());
+    assert!(state.claim(&attempt_id_v2(&env.attempt)).is_none());
+}
+
+#[test]
+fn active_real_attempt_without_common_mining_authority_is_skipped_when_merged() {
+    use crate::palw_producer_v2::{PalwProducerClassHoldV1, palw_producer_class_hold_v1};
+    let p = params();
+    let id = h64(2);
+    let artifact = h64(12);
+    let mut objects = register_class_and_bond();
+    objects.push(PalwConsensusObjectV2::ClassRegistered {
+        class_id: id,
+        artifact_root: artifact,
+        slash_value_per_pwu: 5,
+        pwu_rule: PalwPwuRuleV2::MaxPerAttempt(160),
+        initial_target: u128::MAX,
+        share_permille: 300,
+        activation_daa: 0,
+        admission: None,
+    });
+    let (state, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &objects, None);
+    assert_eq!(state.class(&id).unwrap().status, PalwClassStatusV2::Active);
+    assert_eq!(palw_producer_class_hold_v1(&state, id, 100, true, Some(101)), None);
+    assert_eq!(
+        palw_producer_class_hold_v1(&state, id, 101, true, Some(101)),
+        Some(PalwProducerClassHoldV1::MiningAuthorityNotEnrolled),
+    );
+
+    let env = attempt_for_class(20, 2, id, bond_key(1), vec![7; 4], op_id(21), artifact);
+    let carrying_block = h64(0xB1);
+    let merged = [PalwMergedWorkV1 {
+        carrying_block,
+        work: PalwBlockWorkV3::Attempt(&env),
+        execution_key: Hash64::default(),
+        subsidy: 0,
+        escrow_carve: None,
+        bits: 0,
+        job_anchor: Hash64::default(),
+    }];
+    let admission = crate::palw_admission_v2::PalwAdmissionParamsV2::new(500).unwrap();
+    let point = ctx(2, 101, 2);
+    let extras = PalwTransitionExtrasV1 { private_common_admission: true, current_protocol_cut: Some(101), ..Default::default() };
+    let fold = |work: &[PalwMergedWorkV1<'_>]| {
+        apply_palw_transition_v7(
+            &state, &p, Some(&admission), &point, &[], PalwBlockWorkV3::None, work,
+            Hash64::default(), false, false, false, false, &extras,
+        ).unwrap()
+    };
+    let observation = crate::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(point.block);
+    let (after, _, skips) = fold(&merged);
+    assert_eq!(skips, vec![(carrying_block, PalwStateV2Error::FrozenClass(id).to_string())]);
+    let rows = observation.take_work_refusals();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].source, rows[0].class, rows[0].status), (carrying_block, id, "active"));
+    assert!(rows[0].common_admission);
+    assert_eq!(rows[0].protocol_cut, Some(101));
+    assert!(observation.finish().unwrap().is_empty());
+    assert_eq!(after.state_root(), fold(&[]).0.state_root());
+    assert!(after.claim(&attempt_id_v2(&env.attempt)).is_none());
+    assert_eq!(after.state_root(), fold(&merged).0.state_root());
 }
 
 // ---- P0-11: the lifecycle objects reach a chain through transactions ----
@@ -11891,8 +12089,13 @@ fn a_class_freezes_only_on_a_contradiction_about_itself() {
     let (frozen, _) = apply(&base, &p, &ctx(2, 101, 2), &[freeze(h64(2))], None);
     assert!(matches!(frozen.class(&h64(2)).unwrap().status, PalwClassStatusV2::Frozen { since_daa: 101 }));
     let entrant_attempt = attempt_for_class(40, 1, h64(2), bond_key(1), vec![7; 4], op_id(21), h64(12));
+    let observation = crate::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(ctx(3, 102, 3).block);
     let refused = apply_palw_transition_v2(&frozen, &p, &ctx(3, 102, 3), &[], Some(&entrant_attempt));
     assert!(matches!(refused, Err(PalwStateV2Error::FrozenClass(id)) if id == h64(2)), "got {refused:?}");
+    let rows = observation.take_work_refusals();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, "frozen");
+    drop(observation);
 
     // (e) One-way. There is no edge back to Active anywhere in this machine — a chain-level
     //     unfreeze would turn an objective, permanent consequence into a temporary one, which
@@ -14431,7 +14634,7 @@ mod fp_compute_pricing {
         //    the object at all, so the fold has nothing to read it from.
         assert_ne!(PALW_FP_PROMPT_MODE_USER, PALW_FP_PROMPT_MODE_CANONICAL, "the two modes are distinct on the wire");
         let fold_source = crate::palw_state_v2::palw_state_v2_fold_source_v1();
-        let body = &fold_source[..fold_source.find("\n#[cfg(test)]").expect("the tests follow the fold")];
+        let body = &fold_source[..fold_source.find("\n#[cfg(test)]\npub(crate) mod tests;").expect("the tests follow the fold")];
         assert!(
             body.lines().count() > 30_000,
             "the production body the guard scans is the whole fold, not a prefix a column-0 `#[cfg(test)]` cut short"
@@ -27572,6 +27775,15 @@ mod model_benefits {
         let restored =
             borsh::from_slice::<PalwStateCarriageV2>(&snapshot).unwrap().into_state(&params, Some(selected.state_root())).unwrap();
         assert_eq!(restored.moe3_amounts_from_whole_market(&class), Ok(Some(amounts)));
+        let frozen = selected.t12_frozen_whole_positions_v1().unwrap();
+        assert_eq!(restored.t12_frozen_whole_positions_v1(), Ok(frozen));
+        let mut changed = restored.clone();
+        changed.model_position_since.insert((class, holder), u64::MAX);
+        assert_eq!(changed.t12_frozen_whole_positions_v1(), Err("future POSITION tenure"));
+        changed.model_position_since.remove(&(class, holder));
+        let legacy = changed.t12_frozen_whole_positions_v1().unwrap();
+        changed.model_position_since.insert((class, holder), 0);
+        assert_ne!(changed.t12_frozen_whole_positions_v1().unwrap(), legacy);
         let budget = moe3::allocate_coinbase(1_000_000, 1_000_000, &[(class, 1)]).unwrap().models[&class];
         let quote = amounts
             .quote(
@@ -27592,6 +27804,7 @@ mod model_benefits {
         let mut missing = restored;
         missing.model_positions.remove(&(class, holder));
         assert_eq!(missing.moe3_amounts_from_whole_market(&class), Err(moe3::Refusal::InvalidMarket));
+        assert_eq!(missing.t12_frozen_whole_positions_v1(), Err("inconsistent POSITION supply or reserve"));
     }
 
     /// **The read a provider serves on carries the chain's tenure and tier, per holder, at one
@@ -29327,7 +29540,22 @@ mod evm_market {
 
     fn extras(actions: Vec<PalwEvmMarketActionV1>) -> PalwTransitionExtrasV1 {
         PalwTransitionExtrasV1 {
+            gc2_dealer_activation: None,
+            gc2_dealer_funding: None,
+            gc2_dealer_plan: None,
+            gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None, gc2_dealer_stage_debits: Vec::new(),
+            fast_job_original_proposal: None,
+            fast_job_original_debits: Vec::new(),
+            minimal_review_fee_debits: Vec::new(),
+            gc2_panel_enrollments: Vec::new(),
+            gc2_protocol_profile: None,
+            mad2_first_activation: None,
+            public_court_activation: None,
+            gc2_selected_certification: None,
+            gc2_selected_frames: Vec::new(),
+            paid_devnet_rules: PaidDevnetTransitionRulesV1::Disabled,
             private_common_admission: false,
+            common_role_release_v2: false,
             current_protocol_cut: None,
             common_admission_from_daa: None,
             model_review_limit_daa: None,
@@ -29356,9 +29584,12 @@ mod evm_market {
             merged_exec_carriers: Vec::new(),
             exec_carrier: None,
             private_moe2_exec_close: None,
+            pq_t12_step: None,
             pq_authority_profile: None,
             pq_authority_carriers: Vec::new(),
             pq_vacant_addresses: Default::default(),
+            external_locks: Vec::new(),
+            external_payouts: Vec::new(),
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             protected_planning_v3: None,
@@ -29685,7 +29916,22 @@ mod evm_market {
         assert_eq!(st[0].escrow_sompi, 10 * MSK, "a refused buy's escrow is the refund the child pays");
         // Below the fence the same actions write nothing.
         let dormant = PalwTransitionExtrasV1 {
+            gc2_dealer_activation: None,
+            gc2_dealer_funding: None,
+            gc2_dealer_plan: None,
+            gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None, gc2_dealer_stage_debits: Vec::new(),
+            fast_job_original_proposal: None,
+            fast_job_original_debits: Vec::new(),
+            minimal_review_fee_debits: Vec::new(),
+            gc2_panel_enrollments: Vec::new(),
+            gc2_protocol_profile: None,
+            mad2_first_activation: None,
+            public_court_activation: None,
+            gc2_selected_certification: None,
+            gc2_selected_frames: Vec::new(),
+            paid_devnet_rules: PaidDevnetTransitionRulesV1::Disabled,
             private_common_admission: false,
+            common_role_release_v2: false,
             current_protocol_cut: None,
             common_admission_from_daa: None,
             model_review_limit_daa: None,
@@ -29714,9 +29960,12 @@ mod evm_market {
             merged_exec_carriers: Vec::new(),
             exec_carrier: None,
             private_moe2_exec_close: None,
+            pq_t12_step: None,
             pq_authority_profile: None,
             pq_authority_carriers: Vec::new(),
             pq_vacant_addresses: Default::default(),
+            external_locks: Vec::new(),
+            external_payouts: Vec::new(),
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             protected_planning_v3: None,
@@ -35671,7 +35920,7 @@ mod class_verify_deadline {
     #[test]
     fn td0_the_final_floor_has_one_producer() {
         let source = crate::palw_state_v2::palw_state_v2_fold_source_v1();
-        let rules = &source[..source.find("\n#[cfg(test)]").expect("the rules precede the tests")];
+        let rules = &source[..source.find("\n#[cfg(test)]\npub(crate) mod tests;").expect("the rules precede the tests")];
         let lines: Vec<&str> = rules.lines().collect();
         let helper_start = lines.iter().position(|l| l.starts_with("pub fn palw_claim_final_floor_v1(")).expect("the helper");
         let helper_end = helper_start + lines[helper_start..].iter().position(|l| *l == "}").expect("its end");

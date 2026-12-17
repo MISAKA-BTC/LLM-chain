@@ -3,6 +3,69 @@ use kaspa_consensus_core::{Hash64, config::params::Params, palw_state_carriage_r
 use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_wrpc_client::KaspaRpcClient;
 
+/// Retry a read at the same RPC arguments. Callers revalidate the selected
+/// header after assembling the response. Never use this for submissions.
+pub async fn read_with_transport_retry<T, F>(
+    mut read: impl FnMut() -> F,
+) -> Result<T, kaspa_rpc_core::error::RpcError>
+where
+    F: std::future::Future<Output = Result<T, kaspa_rpc_core::error::RpcError>>,
+{
+    let mut delays = [250, 500, 1000].into_iter();
+    loop {
+        match read().await {
+            Err(e) if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&e) => {
+                    let Some(ms) = delays.next() else { return Err(e) };
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                }
+            result => return result,
+        }
+    }
+}
+
+/// Public read family on the existing getPalwFenceSchedule method.
+pub enum Gc2FenceView<'a> {
+    Quote { version: u16, origin: Hash64, acceptance_daa: u64, schedule_packet: &'a [u8] },
+    Status { reservation: Hash64, candidate_blue: u64, candidate_daa: u64 },
+    Original { registration_slot: Hash64 },
+    G14 { claim: Hash64 },
+    Funding { reservation: Hash64 },
+}
+
+/// Each read pins one selected tip. Preserve unavailable and not-found responses, including
+/// the node's quote rejection reason, so signers can distinguish waiting from a closed contract.
+pub async fn gc2_fence_view(client: &KaspaRpcClient, tip: Hash64, view: Gc2FenceView<'_>)
+    -> Result<kaspa_rpc_core::GetPalwFenceScheduleResponse, kaspa_rpc_core::error::RpcError> {
+    use kaspa_rpc_core::{GetPalwFenceScheduleRequest, error::RpcError};
+    let (view, key, max_reply) = match view {
+        Gc2FenceView::Quote { version, origin, acceptance_daa, schedule_packet } => {
+            use std::fmt::Write;
+            let view = match version {
+                4 => "gc2-selected-calendar-v4",
+                6 => "gc2-selected-calendar-v6",
+                _ => return Err(RpcError::General("unsupported GC2 quote version".into())),
+            };
+            if schedule_packet.is_empty() || schedule_packet.len() > 24 * 1024 {
+                return Err(RpcError::General("GC2 quote packet exceeds its wire bound".into()));
+            }
+            let mut key = format!("{tip}/{origin}/{acceptance_daa}/");
+            key.reserve(2 * schedule_packet.len());
+            for byte in schedule_packet { write!(key, "{byte:02x}").expect("writing to String"); }
+            (view, key, 64 << 10)
+        }
+        Gc2FenceView::Status { reservation, candidate_blue, candidate_daa } =>
+            ("gc2-conditional-status-v6", format!("{tip}/{reservation}/{candidate_blue}/{candidate_daa}"), 32 << 10),
+        Gc2FenceView::Original { registration_slot } => ("gc2-claim-service-v6", format!("{tip}/original/{registration_slot}"), 2048),
+        Gc2FenceView::G14 { claim } => ("gc2-claim-service-v6", format!("{tip}/g14/{claim}"), 2048),
+        Gc2FenceView::Funding { reservation } => ("gc2-selected-funding-v6", format!("{tip}/{reservation}/current"), 2048),
+    };
+    let response = read_with_transport_retry(|| client.get_palw_fence_schedule(GetPalwFenceScheduleRequest {
+        view: view.into(), key: key.clone(),
+    })).await?;
+    if response.view_json.len() > max_reply { return Err(RpcError::General("GC2 view exceeds its bounded response".into())); }
+    Ok(response)
+}
+
 pub async fn fetch_state_carriage_v1(
     client: &KaspaRpcClient,
     params: &Params,
@@ -13,12 +76,11 @@ pub async fn fetch_state_carriage_v1(
     let mut assembler: Option<PalwStateCarriageAssemblerV1> = None;
     loop {
         let offset = assembler.as_ref().map_or(0, |a| a.cursor());
-        let response = client
-            .get_palw_state_carriage(kaspa_rpc_core::GetPalwStateCarriageRequest {
+        let response = read_with_transport_retry(|| client.get_palw_state_carriage(kaspa_rpc_core::GetPalwStateCarriageRequest {
                 block_hash: pinned.to_string(),
                 offset,
                 limit_bytes: limit as u32,
-            })
+            }))
             .await
             .map_err(|e| format!("getPalwStateCarriage: {e}"))?;
         if !response.available {
@@ -57,4 +119,27 @@ pub async fn fetch_state_carriage_v1(
         }
     }
     assembler.ok_or_else(|| identity("no page was assembled".into()))?.finish(params).map_err(identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_rpc_core::error::RpcError;
+
+    #[test]
+    fn read_recovers_from_lost_reply_but_preserves_node_refusal() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let run = |mut replies: std::vec::IntoIter<Result<u8, RpcError>>| {
+            let value = runtime.block_on(read_with_transport_retry(|| std::future::ready(replies.next().unwrap())));
+            (value, replies.len())
+        };
+        let (result, left) = run(vec![Err(RpcError::ClientRequestTimeout), Ok(3)].into_iter());
+        assert_eq!((result.unwrap(), left), (3, 0));
+        let (result, left) = run(vec![Err(RpcError::RpcSubsystem("RPC request timed out".into())), Ok(3)].into_iter());
+        assert!(result.is_err());
+        assert_eq!(left, 1);
+        let (result, left) = run(vec![Err(RpcError::ClientRequestTimeout); 5].into_iter());
+        assert!(matches!(result, Err(RpcError::ClientRequestTimeout)));
+        assert_eq!(left, 1);
+    }
 }

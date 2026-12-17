@@ -1,0 +1,313 @@
+{
+  "snapshot": "2026-12-17T08:59:08.087933+09:00",
+  "verdict": "HOLD",
+  "released": false,
+  "source": {
+    "72c77186e": "72c77186e8f480af0c6e9c7693d5e3830a9fc9e5",
+    "65e0ca51d": "65e0ca51dd28bb7637823473d4b5e615dcff935e",
+    "e089bd4a3": "e089bd4a30aba8da1f0a3f6d90f41197e75b9b04",
+    "665b296b2": "665b296b2277034c69ae2e021457a8c26d1ba685",
+    "106253615": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "421c844e5": "421c844e56da3f2b5666b865186fae06ca34d901"
+  },
+  "mac": {
+    "originalPrecheck": "stopped without exit before reservation, last observation 06:13:16 JST. No timeout assumed.",
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 28174985461,
+      "memoryMarginBytes": 373825525,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 45193981952,
+      "diskMarginBytes": 13016346042,
+      "belowMinimum": false
+    },
+    "approvalConsumed": 1,
+    "genesis": "e4840605a501bdd26aed8d4b9c128b623dda643c3f1a74fa61fd9bea9044f517d1ed3bc721c61f281b91bd8942913fce8535383ea7d836df7015d2ca2ca25aaf",
+    "session": "fresh-eight-cycle-gc-role-round32-106253615",
+    "execution": "runtime-eight-1797465380444891000",
+    "originUnixNs": 1797465380444891000,
+    "endLimitUnixNs": 1797472580444891000,
+    "failedPreparation": "plan31 failed while deriving first key. plan32 resolver expected an old manifest before comparing ledger IDs. Setup stopped after one reservation and new genesis, no signatures or nodes.",
+    "continuation": "Same reservation and clock. Prior 8 complete summaries checked, 1 aborted folder remains retired. Reverified native/helper metadata, original inventory, limits and closure. No regeneration. 43 generated scripts plus seasoning. First dry-run exited 1 on inherited stack. Shell soft stack 65520 KiB; passed second check and started original runtime once. Manual prelaunch repair recorded, no claim verdict.",
+    "ack": {
+      "bindingSha256": "938b310a4ef0bbc0a9123e80e1d1040860327cedfde32d4d702bf59e3643ca1d",
+      "commandMs": 1797464722866,
+      "driverPid": 20022,
+      "observedUnixNs": 1797465442706043000,
+      "phase": "initial",
+      "pids": [
+        19794,
+        19800,
+        19803,
+        19806,
+        19809,
+        19812,
+        19815,
+        19818
+      ],
+      "values": [
+        1797464722866,
+        1797464722866,
+        1797464722866,
+        1797464722866,
+        1797464722866,
+        1797464722866,
+        1797464722866,
+        1797464722866
+      ]
+    },
+    "stageAtSnapshot": {
+      "stage": "finite-initial-setup",
+      "unixNs": 1797465443870145000,
+      "daa": 0
+    },
+    "sample": {
+      "observedUnixNs": 1797465546983095000,
+      "elapsedSeconds": 166.53773295902647,
+      "originalRuntimeDeadlineUnixNs": 1797472580444891000,
+      "originalRuntimeRemainingSeconds": 7033.461727,
+      "freeBytes": 45154316288,
+      "nativeNodeResidentBytes": {
+        "19794": 225492992,
+        "19800": 226148352,
+        "19803": 229408768,
+        "19806": 225296384,
+        "19809": 208420864,
+        "19812": 212058112,
+        "19815": 208470016,
+        "19818": 208535552
+      },
+      "nativeNodeAggregateResidentBytes": 1743831040,
+      "memoryPressure": "The system has 34359738368 (2097152 pages with a page size of 16384).\nSystem-wide memory free percentage: 82%",
+      "swapUsage": "total = 1024.00M  used = 0.25M  free = 1023.75M  (encrypted)",
+      "clock": {
+        "version": 1,
+        "genesis": "e4840605a501bdd26aed8d4b9c128b623dda643c3f1a74fa61fd9bea9044f517d1ed3bc721c61f281b91bd8942913fce8535383ea7d836df7015d2ca2ca25aaf",
+        "timestampMs": 1797470090366
+      },
+      "chain": {
+        "block": "47bf951b05fdf00b2127580d43c08a462f24675d1cc1c759161c849dcdb7b3a4cfb7939850f31f318a251ba322be61f289fbd26043abe16fdc3023e37d548549",
+        "virtualDaa": 6,
+        "daa": 5,
+        "blue": 12
+      }
+    },
+    "verifiedPaidClaims": 0,
+    "verifiedPaidFinals": 0,
+    "controllerClosed": false,
+    "operatorFiles": {
+      "mac-check09.log": "a0a9de4b04e47299d8fa676f0b11310c3634cba29ea91d1256bd9412c59d1547",
+      "relay09c.log": "15f045de17abdfcb6a9a7bb7d953bcf3e5f23971d0fda05bd91b5591b5f76bb6",
+      "recover138.py": "a850e7707e572b119280a82af7d95025e4286d0f020489ffccca7c41162af5af",
+      "mac-check136.log": "d4902eed7c127cd55203a3363b5556f60ed996e838362acfd717a25d16f5df46",
+      "mac-check136.regression.json": "1651c60e0715b7e969ba5b5574ebd2113df9dd880a77c30f3df04a0d17c3dd92",
+      "approved32-controller.log": "8e2331bce1a604128370bd222a9a8dcd4aaeaa43f6640bf97f1a853446a7e4c3",
+      "continue139/pins.sha256": "26f1be4c77a39517765e6dd19ff9b0af0a7ca53954731dc7bbea075b1e4b7083",
+      "continue139/resumed": "7caf020961d9c748214444dee7e412927c302fb44c57650350d11a1a1913c239",
+      "continue139/controller.log": "4c3a2d7e969002a933b9cfbdb0a1dd86f783d55dd47f63a87e29d6ae06cb3719",
+      "continue139/launch.sha256": "45b851a7448f4eca2f4765a83d67527372f115f935cd5021a7308d663794468e",
+      "continue139/dry.log": "6ae5dd05bfd3eaabb6214c43322463f7126d55114fb5768c9aeef73cea583757",
+      "continue139/launch_supervisor.py": "d583000303fd30c67096247ae6940833343d6d290f496d7f2fa83058739049c0"
+    },
+    "control": {
+      "approval.json": "5fee1662ab5f16ec33daccc519e4510fada061f2e94bb67019ca1262bee363b5",
+      "source-pins.json": "4089a836158562f8a6308ec4c371a99278714abfe0c7ae9454a874543ac90e1d",
+      "control/bootstrap-evidence.json": "8e117e9429be5383eae8ca850a5065e53aa43321733a1e8706a1ada00349975a",
+      "control/one-genesis-reservation.json": "fb0f2ddd6146c09380988968f0da5761153d79e70bdfa0f6c87f79811cd51a75",
+      "preparation/unsigned-review-manifest.json": "a65f5302ee433a959eef7b6f6bbe3ffbc4a1eba1389f715b8fea4715a0272366",
+      "control/launch-evidence.json": "f23b9c44afec7fe0375c2cab2fe9cc18b6cf7d04d06d93943bc9c4b552f93899",
+      "control/launch.json": "a55497731fe11e0838157481dd99aa101c59b53c1f274e6f546722cff5ccce7c",
+      "control/collected-key-isolation.json": "c660e49a063a15d11d86619b1ee05746774c60a0717a19ad9aa37339a6acd7c0",
+      "control/collected-capacity-post-genesis.json": "753c55411d4bf66b8df4969354f9280e511ce82a5315c54c2a8f7da8dee924b0",
+      "control/staged-code/code-only-manifest.json": "fa1872ec2c6bc4a35257570c94aa24e998308c3806bd0850d387e2c88d0a986c"
+    },
+    "launch": {
+      "one-shot-start.json": "f38fbf57200abc35adf0813faffd5d6bb14312d4e6390619652a8c8b985b7e6a",
+      "manifest-summary.json": "53b2d42e6485a95efa5b1ab90584d3060a004a4d9f911b77517439cec467a496",
+      "run_eight_release.py": "27df410553b7a6bdd863c7ef8d6187190a9039eea5cf5098db1ec1933da9bfd4"
+    },
+    "early": {
+      "initial-fresh-eight-ack.json": "668674d9b73c371828a7dd4caea9c4f47760e2cd208b5b595154049368a142a4",
+      "initial-ready-gate.json": "65c16052af9a43570d59ff1577727e1feb7efa93809a355742c26ad4988fce0a",
+      "immutable-inputs.json": "332f04cd2835a83130da11dc029617561a313acad3707ac4494cd81e7d2594c9"
+    }
+  },
+  "linux": {
+    "at": "2026-12-16T23:58:27.433426+00:00",
+    "jobs": {
+      "gate126-03e8bfcfe": {
+        "exitFiles": {
+          "result.exit": "143"
+        },
+        "started": true,
+        "complete": false,
+        "hashes": {
+          "regression.metrics": "4b36090bc2ba050d2b6441040c9261fcbd07cd7a250153b086cc9a4c1a3eba8f",
+          "regression.log": "43308c98c04792bcf88e618edbb799e93d3a72bf570aea6c06ce92349290b9e0",
+          "verify.probe.log": "f175599c0ec1b40b051a2531cb51d6f9e7926d9220d940cf908a4afdff0d7e95",
+          "files.sha256": "9a98e3cb46ab47c2d166890eb8cf1a1fa49e7baaf329b3cd63312b667eca43c9",
+          "preflight.probe.log": "f175599c0ec1b40b051a2531cb51d6f9e7926d9220d940cf908a4afdff0d7e95"
+        },
+        "regression.metrics": {
+          "start": "2026-12-16T20:12:49.566016+00:00",
+          "end": "2026-12-16T22:33:05.609396+00:00",
+          "minAvailable": 8680615936,
+          "minSwapFree": 8777920512,
+          "last": {
+            "cpu.stat": "usage_usec 10114505072\nuser_usec 8888428847\nsystem_usec 1226076225\ncore_sched.force_idle_usec 0\nnr_periods 110058\nnr_throttled 1385\nthrottled_usec 50565869\nnr_bursts 0\nburst_usec 0",
+            "io.stat": "8:0 rbytes=30197776384 wbytes=22025199616 rios=3215131 wios=4535551 dbytes=0 dios=0",
+            "memory.current": "8582565888",
+            "memory.events": "low 0\nhigh 573049\nmax 0\noom 0\noom_kill 0\noom_group_kill 0",
+            "memory.swap.current": "3875536896"
+          },
+          "count": 2736
+        }
+      },
+      "resume127c": {
+        "exitFiles": {
+          "result.exit": "1"
+        },
+        "started": false,
+        "complete": false,
+        "hashes": {
+          "files.sha256": "f55da09ed563e6a19e17e81fedd5166449e943f71f3c902cec62942149551201"
+        }
+      },
+      "quarantine133": {
+        "exitFiles": {
+          "watch.exit": "1",
+          "run.exit": "0"
+        },
+        "started": false,
+        "complete": false,
+        "hashes": {
+          "watch.log": "79c755a4d4506c438b55af0efc2a029c5ebe162707e15d9b33a465029b276056"
+        }
+      },
+      "gate128b-03e8bfcfe": {
+        "exitFiles": {},
+        "started": true,
+        "complete": false,
+        "hashes": {
+          "reserve138-after": "b83b6b413c736dd34241efc6d877e513ad64d21c3065c7a67d6f136d733fe932",
+          "reserve138-before": "6396f3a34ca4c17d4e563f81926c06169b1f6910f231fb410b3b7dcf46393d3a",
+          "verify.probe.log": "f175599c0ec1b40b051a2531cb51d6f9e7926d9220d940cf908a4afdff0d7e95",
+          "files.sha256": "76735a34267fbe843362f0ec118d9a3816ef113263cf18b83cf3a619ddd505fc"
+        },
+        "build.metrics": {
+          "start": "2026-12-16T22:33:57.828806+00:00",
+          "end": "2026-12-16T23:58:23.302461+00:00",
+          "minAvailable": 9223643136,
+          "minSwapFree": 8985137152,
+          "last": {
+            "cpu.stat": "usage_usec 1817398491\nuser_usec 1480857793\nsystem_usec 336540698\ncore_sched.force_idle_usec 0\nnr_periods 48438\nnr_throttled 89\nthrottled_usec 2168180\nnr_bursts 0\nburst_usec 0",
+            "io.stat": "8:0 rbytes=11759431680 wbytes=8121675776 rios=1261648 wios=1892657 dbytes=0 dios=0",
+            "memory.current": "7587143680",
+            "memory.events": "low 0\nhigh 737427\nmax 0\noom 0\noom_kill 0\noom_group_kill 0",
+            "memory.swap.current": "3618603008"
+          },
+          "count": 909
+        }
+      },
+      "gate135-8dcf31d76": {
+        "exitFiles": {
+          "result.exit": "143"
+        },
+        "started": false,
+        "complete": false,
+        "hashes": {
+          "inputs2.sha256": "457c472d3124ecdee93dda535c0580f12778a1949b2969cfa72c64fe3b0f6c38",
+          "files.sha256": "1345015f30623ac5272b5aad638c90240a165e7073ec52256785b21f590fc2f8",
+          "preflight.probe.log": "b18eb5a64d09b983525d63c75776dbe0eca17ae8fd839dda847c7c6d9d686d1c"
+        }
+      },
+      "settlement136": {
+        "exitFiles": {
+          "follow.exit": "1",
+          "tests.exit": "0"
+        },
+        "started": false,
+        "complete": false,
+        "hashes": {}
+      },
+      "gate139-72c77186e": {
+        "exitFiles": {},
+        "started": false,
+        "complete": false,
+        "hashes": {
+          "inputs2.sha256": "287dee52279bd1c50eda26e0380cb1c85576c03976affa790a65e454b0f46c01",
+          "preflight.probe.log": "27cf78582ee58eb0efbb23e555fc7f002a275b9996a3a7a714ad5e805daf5190"
+        }
+      },
+      "resume140": {
+        "exitFiles": {},
+        "started": false,
+        "complete": false,
+        "hashes": {
+          "files.sha256": "96d86682b8cc8014b1c55e04c6106b7931c1ffa62c4df47d50568dfaf12b927d"
+        }
+      },
+      "quarantine141": {
+        "exitFiles": {},
+        "started": false,
+        "complete": false,
+        "hashes": {
+          "files.sha256": "472942364b42724403084c594355ea81d473f214fb8324f2591a2c3d67e48d15"
+        }
+      }
+    },
+    "publicPid": "749718",
+    "oom": "Dec 16 23:33:07 kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=/,mems_allowed=0,oom_memcg=/system.slice/t12-check126-03e8bfcfe.service,task_memcg=/system.slice/t12-check126-03e8bfcfe.service,task=rustc,pid=2283163,uid=0"
+  },
+  "linuxPlan": {
+    "archive128bReserveMiB": [
+      7744,
+      7936,
+      3584
+    ],
+    "oldGateWithdrawnBeforeStart": true,
+    "integratedCases": 86,
+    "integratedProbe": true,
+    "releaseVerified": false,
+    "bodySyncVerified": false,
+    "scope": "48 earlier cases + 37 settlement and authority + 1 transport loopback. Only test opt-level for kaspa-consensus and kaspa-consensus-core reduced to 0 after compiler OOM. Normal EVM release unchanged. Resume requires verified release and resource gates."
+  },
+  "regressions": {
+    "mac": {
+      "ibd": 59,
+      "mad2": 42,
+      "control": 10
+    },
+    "linux": {
+      "ibd": 59,
+      "mad2": 42,
+      "control": 10,
+      "resumeInputs": [
+        24,
+        5
+      ]
+    },
+    "attempts": "Mac first new IBD case errored on candidate, then one previously mocked commit unsupported. Fixed fixture and repeated 59. Linux first batch 101 with 42 missing input errors. Same revision candidate-bindings.json and testnet12-initial-paid-template.json supplied. Repeated 42 plus control 10. Input tests overlap. No performance claim.",
+    "controlLog": "dc00eacc4ba49b4a69854d819639f798e462a0442245fbb5af230523bd36b5cc",
+    "hashes": {
+      "inputs140.log": "b2f7eb12960f12ee8ab78e78f12c96808e61e6e37a39876a6821c5ed0ec17c01",
+      "transfer142-before.log": "b95d893d99a34c2fafc2c54c091d9f6e756e02310b16ac7dca52169befb5c801",
+      "transfer142-after.log": "935bb94cb4bce22086db0ee6eabf913465d16007feebf5b2dab31c10470ab85b",
+      "transfer142-final.log": "0d06984e3aed63fdf38d49661925451fc9747c5d698c583059a24ace5e8625e9",
+      "mad139.log": "ee951ad55d988df8f9bd676a72e00ca25314cb03a7cfe198458e48fb3a5bf841",
+      "mad139b.log": "5f97ec0e13281487a2a5cf21e01b46cfa0cc8803e4a62afc4f5d63fa9f5786a4",
+      "admission31.json": "04d420b3dbba5235de2f23b65281d4050c0a4633c56edef61a75b80ce9808d5b",
+      "mad2review34.json": "067e21a5e73a49adf32bbd0c84cb4d726d1bc87b0663e36712e773dd0811a563",
+      "check142/input.tgz": "077e235543dd322abc0c164526901096d69d66c59ee12f231c367755bba1b138",
+      "check142/linux.log": "2b280fbaf335c7fb1ba5d948cda345550b3f1666742f2b60623c9dd3fd0dcab9",
+      "check142/linux2.log": "982a8568a9525b19f0786d443511bd3db0f684c0cc0532d2e53c89e08e82731d",
+      "gate139/inputs2.sha256": "287dee52279bd1c50eda26e0380cb1c85576c03976affa790a65e454b0f46c01",
+      "resume140/files.sha256": "96d86682b8cc8014b1c55e04c6106b7931c1ffa62c4df47d50568dfaf12b927d",
+      "quarantine141/files.sha256": "472942364b42724403084c594355ea81d473f214fb8324f2591a2c3d67e48d15"
+    }
+  }
+}

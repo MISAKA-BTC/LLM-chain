@@ -1,0 +1,73 @@
+{
+  "scope": "Preflight, shutdown accounting and serial job registration only. No live join or release verification.",
+  "observed": "2026-12-17T04:09:47+09:00",
+  "candidate": "03e8bfcfe5eebb34cb34dd606b4b7a34edba1d09",
+  "tree": "fb8c9bc3e9eba5e165b346a802e2ae3b70bf3784",
+  "embeddedProbeMatches": true,
+  "releaseBuilt": false,
+  "releaseVerified": false,
+  "oldDbResumeVerified": false,
+  "quarantineCleared": false,
+  "macPython": {
+    "reader": "2bc0a92342e852e9b321acd1ec0ec5e21ac58d15",
+    "passes": [
+      404,
+      424,
+      52
+    ],
+    "exit": 0,
+    "logSha256": "298d278c332dbf5c6875c4db0a6201a760c0dcfd3a5a0e04eff4f8cda5b2f7d5",
+    "summarySha256": "0639af77bd30e6c8d27c81a28e2db4e089d0a6eb93567e33a90e85ec7078a05f"
+  },
+  "macCapacity": {
+    "peakNodesBytes": 9328541696,
+    "largestDrawdownBytes": 3441618944,
+    "laneBytes": 2483027968,
+    "lanes": 4,
+    "requiredMemoryBytes": 27801159936,
+    "estimatedMemoryBytes": 27144193310,
+    "memoryMarginBytes": -656966626,
+    "requiredDiskBytes": 32177635910,
+    "freeDiskBytes": 38821625856,
+    "diskMarginBytes": 6643989946,
+    "belowMinimum": true
+  },
+  "interruptedBuild": {
+    "commit": "cb73025c9d65e77be335f3875f757bec8db58c51",
+    "exit": 1,
+    "availableBytes": 8587284480,
+    "minimumAvailableBytes": 8589934592,
+    "oomKills": 0,
+    "testsStarted": false,
+    "metricsSha256": "d36efb729c1002d604bdee08d6d1c4232721ee8c96440eac22075dac6a4d4cc7",
+    "logSha256": "ee1e6482b85e23654a2d69921ea7f0cc07c0489fcc9f8e7c779255107cdf428d"
+  },
+  "linuxReview": {
+    "priorStopAuditSha256": "887a12a646d2418ccb2a6392d69565111bf17536daad340e1bfac16bb9195def",
+    "replayExit": 0,
+    "testsPassed": 20,
+    "preparationFailure": "integer keys and tuples did not match JSON",
+    "withdrawnBeforeDbOpen": "resume127b",
+    "withdrawnExit": 143
+  },
+  "linuxQueue": [
+    {
+      "unit": "t12-check126-03e8bfcfe",
+      "manifestSha256": "9a98e3cb46ab47c2d166890eb8cf1a1fa49e7baaf329b3cd63312b667eca43c9",
+      "pidAtRegistration": 2237139,
+      "observed": "queued"
+    },
+    {
+      "unit": "t12-resume127c-03e8bfcfe",
+      "manifestSha256": "f55da09ed563e6a19e17e81fedd5166449e943f71f3c902cec62942149551201",
+      "pidAtRegistration": 2240850,
+      "observed": "queued"
+    },
+    {
+      "unit": "t12-archive128b-03e8bfcfe",
+      "manifestSha256": "76735a34267fbe843362f0ec118d9a3816ef113263cf18b83cf3a619ddd505fc",
+      "pidAtRegistration": 2240961,
+      "observed": "queued"
+    }
+  ]
+}

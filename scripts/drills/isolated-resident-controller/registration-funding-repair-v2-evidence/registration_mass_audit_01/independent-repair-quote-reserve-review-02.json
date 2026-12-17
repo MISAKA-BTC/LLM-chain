@@ -1,0 +1,364 @@
+{
+  "failed": 0,
+  "forbiddenCalls": [],
+  "inputFiles": {
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_audit_01/test_independent_repair_quote_boundaries_v1.py": "623accfeecf96a80439eea3588302e0dcf0373ba1298c5e9a0809f9971f07158",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/00-accepted.json": "ccfd872e9208867b2ce8bdc0b942694ff5dbf7f4c14e40b4a0eef4444e9fd439",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/01-transfer-review.json": "18c3927c0e11c44d90da196391ffd630652cd21daec8cc8ebfe286d4233ba99b",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/02-keys.json": "f8e4ded5e65cf7a4fbc45840347dbcbe3e35476ee1180847561b1c69d0c58966",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/03-normal_replacement_batch_locks_v10.py": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/04-normal_owner_replacement.py": "bad7c3b05fada8579693ad6f337b4e48b93d502a1ec2d0fdb37f70823f0078ce",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/05-normal-owner-replacement-plan-420p.proposed.json": "b6d12d89ba58c867ad829ba86618b2db5c08152440629940a74bccad4fc54ac0",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/06-node-2.topup-quote.json": "55e067676ec49efc6896f9e85d4e6ee95650326fa0fe8b030781f46aa422673a",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/07-send_quote.rs.a614.source": "5bf32b18b40ebabff1677fbceb8d5f66415a2c559e7451db20a659165a70db86",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/08-node-3.topup-quote.json": "55e067676ec49efc6896f9e85d4e6ee95650326fa0fe8b030781f46aa422673a",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/09-node-2.owner-wallet.json": "ac7304bcf3dc871e1318a1d27becef03c91b3626b951ceb0bab2c70415b3d1fe",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/10-node-3.owner-wallet.json": "ac7304bcf3dc871e1318a1d27becef03c91b3626b951ceb0bab2c70415b3d1fe",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/11-node-4.topup-quote.json": "55e067676ec49efc6896f9e85d4e6ee95650326fa0fe8b030781f46aa422673a",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/12-node-1.topup-quote.json": "55e067676ec49efc6896f9e85d4e6ee95650326fa0fe8b030781f46aa422673a",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/13-bond_remote.rs.a614.source": "f718ecb3bf912f616f73a06a0bb5568a169c8a6e69a4811777d18eaabfda077c",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/14-review.json": "a710bf3bf7db4dea64157e0a77bfa9f9078913a49cdd6df8e5f7b0f5a5380699",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/15-node-1.owner-wallet.json": "ac7304bcf3dc871e1318a1d27becef03c91b3626b951ceb0bab2c70415b3d1fe",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/16-node-4.owner-wallet.json": "ac7304bcf3dc871e1318a1d27becef03c91b3626b951ceb0bab2c70415b3d1fe",
+    "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/normal_owner_replacement_v2.py": "e7c4a4582d2a67f8df29091cca19fabd97f20c7a9a21a54a6f6e6952def0a0c5",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/native-source/retained_public_identifier_guards.py": "df4189e582efdff2dcd229e5e6ba1970bf3038c2268186bc680cfda98bafba85"
+  },
+  "inputsUnchanged": true,
+  "nativeOperations": 0,
+  "passed": 54,
+  "results": [
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "actual node1 native unsigned topup quote",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "actual node2 native unsigned topup quote",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "actual node3 native unsigned topup quote",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "actual node4 native unsigned topup quote",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "wrong parent",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "wrong genesis",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "wrong params",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "wrong schedule",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "wrong payer",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "wrong payee",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "changed transfer amount",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "boolean amount",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "changed fee ceiling",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "boolean fee ceiling",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedRejection": true,
+      "name": "coinbase only",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "stale virtual DAA",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "boolean virtual DAA",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "fee above old cap",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "zero fee",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "boolean fee",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "changed block cap",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair input/change conservation differs')",
+      "expectedRejection": true,
+      "name": "change conservation",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "computeMass rejects481k despite native block500k",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "computeMass rejects bool",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "computeMass exact480k boundary",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "transientMass rejects481k despite native block500k",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "transientMass rejects bool",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "transientMass exact480k boundary",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "storageMass rejects481k despite native block500k",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedRejection": true,
+      "name": "storageMass rejects bool",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "storageMass exact480k boundary",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair input/change conservation differs')",
+      "expectedRejection": true,
+      "name": "extra input",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote did not select exactly the reviewed inputs/order')",
+      "expectedRejection": true,
+      "name": "wrong input point",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair funding is not exact ordinary owner money')",
+      "expectedRejection": true,
+      "name": "wrong input script",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair funding is not exact ordinary owner money')",
+      "expectedRejection": true,
+      "name": "coinbase input",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair funding is not exact ordinary owner money')",
+      "expectedRejection": true,
+      "name": "boolean input amount",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair funding is not exact ordinary owner money')",
+      "expectedRejection": true,
+      "name": "boolean input DAA",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('invalid outpoint')",
+      "expectedRejection": true,
+      "name": "boolean input index",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "remaining12 last admissible source",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('repair plus remaining registration minimum and final16 reserve does not fit')",
+      "expectedRejection": true,
+      "name": "remaining12 exact exclusive blue",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('repair plus remaining registration minimum and final16 reserve does not fit')",
+      "expectedRejection": true,
+      "name": "remaining12 exact release DAA",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "remaining11 last admissible source",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('repair plus remaining registration minimum and final16 reserve does not fit')",
+      "expectedRejection": true,
+      "name": "remaining11 exact exclusive blue",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('repair plus remaining registration minimum and final16 reserve does not fit')",
+      "expectedRejection": true,
+      "name": "remaining11 exact release DAA",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "remaining10 last admissible source",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('repair plus remaining registration minimum and final16 reserve does not fit')",
+      "expectedRejection": true,
+      "name": "remaining10 exact exclusive blue",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('repair plus remaining registration minimum and final16 reserve does not fit')",
+      "expectedRejection": true,
+      "name": "remaining10 exact release DAA",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('integral actual repair checkpoint required')",
+      "expectedRejection": true,
+      "name": "boolean blue",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('integral actual repair checkpoint required')",
+      "expectedRejection": true,
+      "name": "float DAA",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('exact remaining repair/registration operations required')",
+      "expectedRejection": true,
+      "name": "unknown remaining count",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('exact remaining repair/registration operations required')",
+      "expectedRejection": true,
+      "name": "boolean remaining count",
+      "pass": true
+    },
+    {
+      "error": null,
+      "expectedRejection": false,
+      "name": "synthetic exact2 and worst old fee5m leaves50m change",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair quote did not select exactly the reviewed inputs/order')",
+      "expectedRejection": true,
+      "name": "synthetic wrong native input order",
+      "pass": true
+    },
+    {
+      "error": "RuntimeError('native repair input/change conservation differs')",
+      "expectedRejection": true,
+      "name": "synthetic single old funding cannot cover repaired amount",
+      "pass": true
+    }
+  ],
+  "schema": "independent-registration-repair-quote-reserve-boundaries-v1",
+  "scope": "Real production pure quote/reserve functions, exact four saved native topup quotes; explicitly synthetic two-input worst-fee quote. No full graph/native acceptance claim.",
+  "signatures": 0,
+  "source": {
+    "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/normal_owner_replacement_v2.py",
+    "sha256": "e7c4a4582d2a67f8df29091cca19fabd97f20c7a9a21a54a6f6e6952def0a0c5"
+  },
+  "submissions": 0,
+  "tests": 54
+}

@@ -198,6 +198,11 @@ pub enum RpcError {
     #[error(transparent)]
     NodeIdError(#[from] uuid::Error),
 
+    /// Local client timer elapsed before a reply. The server may still have
+    /// completed the request, including any submitted transaction.
+    #[error("RPC request timed out")]
+    ClientRequestTimeout,
+
     #[error("RPC Server (remote error) -> {0}")]
     RpcSubsystem(String),
 

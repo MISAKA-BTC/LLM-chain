@@ -2,7 +2,7 @@ use crate::result::Result;
 use crate::tx::{MAXIMUM_STANDARD_TRANSACTION_MASS, mass};
 use js_sys::Array;
 use kaspa_consensus_client::*;
-use kaspa_consensus_core::config::params::Params;
+use kaspa_consensus_core::config::params::TransactionParams;
 use kaspa_consensus_core::mass::{UtxoCell, calc_storage_mass};
 use kaspa_consensus_core::network::{NetworkId, NetworkIdT};
 use kaspa_wasm_core::types::NumberArray;
@@ -35,8 +35,7 @@ pub fn maximum_standard_transaction_mass() -> u64 {
 pub fn calculate_unsigned_transaction_mass(network_id: NetworkIdT, tx: &TransactionT, minimum_signatures: Option<u16>) -> Result<u64> {
     let tx = Transaction::try_cast_from(tx)?;
     let network_id = NetworkId::try_owned_from(network_id)?;
-    let consensus_params = Params::from(network_id);
-    let mc = mass::MassCalculator::new(&consensus_params);
+    let mc = mass::MassCalculator::for_network(network_id)?;
     mc.calc_overall_mass_for_unsigned_client_transaction(tx.as_ref(), minimum_signatures.unwrap_or(1))
 }
 
@@ -57,8 +56,7 @@ pub fn calculate_unsigned_transaction_mass(network_id: NetworkIdT, tx: &Transact
 #[wasm_bindgen(js_name = updateTransactionMass)]
 pub fn update_unsigned_transaction_mass(network_id: NetworkIdT, tx: &Transaction, minimum_signatures: Option<u16>) -> Result<bool> {
     let network_id = NetworkId::try_owned_from(network_id)?;
-    let consensus_params = Params::from(network_id);
-    let mc = mass::MassCalculator::new(&consensus_params);
+    let mc = mass::MassCalculator::for_network(network_id)?;
     let mass = mc.calc_overall_mass_for_unsigned_client_transaction(tx, minimum_signatures.unwrap_or(1))?;
     if mass > MAXIMUM_STANDARD_TRANSACTION_MASS {
         Ok(false)
@@ -86,14 +84,14 @@ pub fn calculate_unsigned_transaction_fee(
 ) -> Result<Option<u64>> {
     let tx = Transaction::try_cast_from(tx)?;
     let network_id = NetworkId::try_owned_from(network_id)?;
-    let consensus_params = Params::from(network_id);
-    let mc = mass::MassCalculator::new(&consensus_params);
+    let mc = mass::MassCalculator::for_network(network_id)?;
     let mass = mc.calc_overall_mass_for_unsigned_client_transaction(tx.as_ref(), minimum_signatures.unwrap_or(1))?;
     if mass > MAXIMUM_STANDARD_TRANSACTION_MASS { Ok(None) } else { Ok(Some(mc.calc_fee_for_mass(mass))) }
 }
 
 /// `calculateStorageMass()` is a helper function to compute the storage mass of inputs and outputs.
-/// This function can be use to calculate the storage mass of transaction inputs and outputs.
+/// Inputs and outputs must be positive safe integers in sompi. Invalid amounts
+/// produce undefined. This value-only estimate assumes plurality one.
 /// Note that the storage mass is only a component of the total transaction mass. You are not
 /// meant to use this function by itself and should use `calculateTransactionMass()` instead.
 /// This function purely exists for diagnostic purposes and to help with complex algorithms that
@@ -106,15 +104,27 @@ pub fn calculate_unsigned_transaction_fee(
 #[wasm_bindgen(js_name = calculateStorageMass)]
 pub fn calculate_storage_mass(network_id: NetworkIdT, input_values: &NumberArray, output_values: &NumberArray) -> Result<Option<u64>> {
     let network_id = NetworkId::try_owned_from(network_id)?;
-    let consensus_params = Params::from(network_id);
+    let params = TransactionParams::try_from(network_id)?;
 
-    let input_values =
-        Array::from(input_values).to_vec().iter().map(|v| UtxoCell::new(1, v.as_f64().unwrap() as u64)).collect::<Vec<UtxoCell>>();
-    let output_values =
-        Array::from(output_values).to_vec().iter().map(|v| UtxoCell::new(1, v.as_f64().unwrap() as u64)).collect::<Vec<UtxoCell>>();
+    // The JS helper takes number[], unlike the generator's bigint amounts.
+    // Invalid or lossy observations are unavailable, never rounded UTXOs.
+    let cells = |values: &NumberArray| -> Option<Vec<UtxoCell>> {
+        if !Array::is_array(values) {
+            return None;
+        }
+        Array::from(values)
+            .iter()
+            .map(|v| {
+                let amount = v.as_f64()?;
+                (amount > 0.0 && amount <= 9_007_199_254_740_991.0 && amount.fract() == 0.0)
+                    .then(|| UtxoCell::new(1, amount as u64))
+            })
+            .collect()
+    };
+    let Some(input_values) = cells(input_values) else { return Ok(None) };
+    let Some(output_values) = cells(output_values) else { return Ok(None) };
 
-    let storage_mass =
-        calc_storage_mass(false, input_values.into_iter(), output_values.into_iter(), consensus_params.storage_mass_parameter);
+    let storage_mass = calc_storage_mass(false, input_values.into_iter(), output_values.into_iter(), params.storage_mass_parameter);
 
     Ok(storage_mass)
 }

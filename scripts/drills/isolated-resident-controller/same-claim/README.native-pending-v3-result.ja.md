@@ -1,0 +1,13 @@
+# v3 同時待機の原本と初回実行結果
+
+この版は最大4つの別payer・別inputを通常mempoolへ投入する準備処理である。各取引のnative事前Mass上限は250,000、native block上限は500,000のまま。元planの65取引、61葉、手数料上限16,250,000 sompi、blue5750/DAA2957、各round最大16childは変更していない。44件と独立44件のoffline検証を通過した原本をそのまま保存した。
+
+## 実際の初回結果
+
+`continuation-cohort6-fees-v3-01-first` で4取引の送信と4台pending一致まで完了した。既存v8 pacerのreviewは成功したが、executeの採掘前observeで「four native template transaction bytes/order differ」により終了した。execute側の出力・miner起動・childは作られていない。先端はblue5604/DAA2801であり、受理済みは4プール+6葉のまま。61葉の完成や決済の成功ではない。
+
+元のround010/submitted.jsonはSHA ec98c1d74bc1b60616f90421771ee2bc9c7d54bf909a8476d1e5ae2e135ff5fa。4取引は再署名・再送せず、同じplanとsubmittedを後継pacerで検証する。read-only記録 `continuation-fees-held5604-pending4-readonly-02/readback.json` (5e387980af887603e18e7b5f5ab3732e9c1e24ff12f886a98e68812504f5879a) は全4台の同じpending4件と未進行の先端を確認した。その観測時は各proposalが3取引でたまたま一致したが、常時の一致を証明しない。
+
+Nativeのweighted selectorは各候補を選び、transaction-filtered permitを受けたminerはtemplate cacheを消して選び直す。したがって4台のproposal同一性も、事前のNode1 proposal本文がそのまま採掘されることも保証できない。合意で一致させるのは通常受理された選択枝・状態・UTXO・受理履歴であり、未採掘proposalの順序ではない。後継pacerの変更とその独立検証・実受理は別の記録に残す。v3の元処理・失敗ログ・未完了記録は保存する。
+
+取り込み元は `/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210`。manifestとdeliveryには不変の原本・実quote・テスト・失敗証跡のSHAがある。このGitコピー単独を別のruntimeとして選ばない。

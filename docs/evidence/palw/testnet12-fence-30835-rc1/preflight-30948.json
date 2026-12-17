@@ -1,0 +1,406 @@
+{
+  "scope": "read-only 2b67d21d6 before d423c70c4",
+  "deployed": false,
+  "stoppedCopyMade": false,
+  "qualified": false,
+  "beforeUtc": "2026-12-16T13:13:00.150496+00:00",
+  "afterUtc": "2026-12-16T13:13:08.533890+00:00",
+  "checkpoint": {
+    "block": "3797941bf70fae129cd879315ba2a5bd4f32e08e4e0029090befa3e0be2f2677a9d0ab27a20aedf49f69c3e965c03b7619c725ffea2486c70e403a4ef339cca1",
+    "parent": "7e8a8de51b96750f74300cc2c37e2ffa8f3d209f2c5c21beee84c96dd4c1f10c339c98127402b3eaf001c9dd31d79389af6bc0138a00a557afb1b3536392ca37",
+    "daa": 30948,
+    "blue": 126743,
+    "palwCommitment": "a2d2486e6ed397955d81b064c03dff3e9d2e81e064a2e4c83cc94e2b1125f2e64902439734ad6f4d5cc253133770402e10322d4b711d5466a2c11c1407e7d50a",
+    "utxoCommitment": "f61c8fe6470c82ffffd0080d79dcee032386dfe930cd9a8d3874fc5c39ebfed4f94eb7b38e409273c2c3a33bb15cddbfdd65b627981c6c4ff906d1c35f591f18",
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "parentStateRoot": "a2d2486e6ed397955d81b064c03dff3e9d2e81e064a2e4c83cc94e2b1125f2e64902439734ad6f4d5cc253133770402e10322d4b711d5466a2c11c1407e7d50a"
+  },
+  "observers": 4,
+  "nodesUnchangedAcrossRead": true,
+  "matchingViews": [
+    "tb1",
+    "mad2",
+    "modelAdmissions",
+    "candidateSets",
+    "committedParent",
+    "mad2Funding"
+  ],
+  "tb1": {
+    "nowDaa": 30948,
+    "selectedTip": "3797941bf70fae129cd879315ba2a5bd4f32e08e4e0029090befa3e0be2f2677a9d0ab27a20aedf49f69c3e965c03b7619c725ffea2486c70e403a4ef339cca1",
+    "initialRecovery": {
+      "state": "absent"
+    },
+    "bootstrapPreparation": {
+      "block": null,
+      "state": "absent"
+    },
+    "timingInput": "verified_plan",
+    "commonRolesActivationDaa": 24618
+  },
+  "parentRowCount": 91,
+  "reviewExit": 1,
+  "reviewSha256": "733a534a7a62ebee40fed63888649371edc7a472cf5f58bff5c8d2718a865dec",
+  "review": {
+    "activationAllowed": false,
+    "authorityObservation": {
+      "block": "3797941bf70fae129cd879315ba2a5bd4f32e08e4e0029090befa3e0be2f2677a9d0ab27a20aedf49f69c3e965c03b7619c725ffea2486c70e403a4ef339cca1",
+      "candidateCountsByExposureSompi": {
+        "1": 24,
+        "100000000": 24,
+        "20165333013": 24
+      },
+      "candidateSelectionProven": false,
+      "candidatesAtServiceBond": 24,
+      "daa": 30948,
+      "enrolled": false,
+      "mad2Funding": {
+        "commonInventorySha256": "9576d4c254967c40a68be063fb4595bdaff776ec40a1f8cf46fbd19700433ce6",
+        "consentFeeAmountScriptAndPriorDaaMatch": true,
+        "consentFeeAmountSompi": 6081608351,
+        "consentFeeBlockDaa": 19852,
+        "consentFeeCoinbase": true,
+        "consentFeeOutpoint": "001f1b7c467795292bcd846d5bfd48ca60fe4b4a2ac66ffa9185783866963915871771427de8985539804bdc144c9f56f0f99ab15a3997c2d9a990e715e8d705:1",
+        "consentFeeSpendabilityProven": false,
+        "enrollmentEligibilityProven": false,
+        "manifestSha256": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+        "ownerIndependenceProven": false,
+        "requiredTotalSompi": 80661332052,
+        "reservationMadeByProbe": false,
+        "seats": [
+          {
+            "amountSompi": 93906321001040,
+            "commonCandidateOperator": "0f00d433a4007afacf897c5320cc47471567933babb0ab48194f1b526fb79bfd60731de49bef3c8d219803c957284c8c26c5fa0fdad2a14d6e23394805a1a98f",
+            "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+            "present": true,
+            "slot": 0
+          },
+          {
+            "amountSompi": 93906321001040,
+            "commonCandidateOperator": "516ebdda19e09cf79a79472bd781918e80c8dbdf5c7d7dc2813af01633df1e0501242f0ab1f72571751dc996951dd710198341dfd6bac8d517b39f025088a8a3",
+            "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+            "present": true,
+            "slot": 1
+          },
+          {
+            "amountSompi": 93906321001040,
+            "commonCandidateOperator": "0735c5fb617f66e19e2c5715e005f95579dbd8a6918d89ab03fde43dd2cee96e10af6b88e0234e84ab39e22b4719f1b82466d3a2ea0fcfc9902c9b80b437cb93",
+            "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:7",
+            "present": true,
+            "slot": 2
+          },
+          {
+            "amountSompi": 93906321001040,
+            "commonCandidateOperator": "a38bb2ef8ec4ba41a9a4ff17ca50cafd9d31608206ddc777058e70a379f07809b958483bd06a10101a00bafa88ac4062eab404a5560d122d10c8511103a21afb",
+            "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:6",
+            "present": true,
+            "slot": 3
+          }
+        ]
+      },
+      "matchedProvisionalSeats": {
+        "1": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "100000000": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "20165333013": [
+          0,
+          1,
+          2,
+          3
+        ]
+      },
+      "modelAdmissions": {
+        "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        },
+        "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+          "effectiveAdmissionYes": null,
+          "miningAuthorized": false,
+          "status": "observed"
+        }
+      },
+      "nextDaa": 30949,
+      "observedAt": "2026-12-16T13:13:08.533890+00:00",
+      "originalEnrollmentBlocker": "original_service_term_expired",
+      "originalEnrollmentStatus": "original_term_closed_unenrolled",
+      "originalServiceUntilExclusive": 28714,
+      "originalTermExpiredAtNextDaa": true,
+      "originalTermExpiredAtSelectedDaa": true,
+      "parentMad2History": {
+        "counts": {
+          "activity": 0,
+          "authority": 0,
+          "boundary": 0,
+          "due": 0,
+          "generation": 0,
+          "opening": 0,
+          "registration": 0,
+          "seat": 0
+        },
+        "enrollmentEligibilityProven": false,
+        "markersPresent": false,
+        "parent": "7e8a8de51b96750f74300cc2c37e2ffa8f3d209f2c5c21beee84c96dd4c1f10c339c98127402b3eaf001c9dd31d79389af6bc0138a00a557afb1b3536392ca37",
+        "stateRoot": "a2d2486e6ed397955d81b064c03dff3e9d2e81e064a2e4c83cc94e2b1125f2e64902439734ad6f4d5cc253133770402e10322d4b711d5466a2c11c1407e7d50a"
+      },
+      "recovery": "absent",
+      "serviceBondSompi": 20165333013,
+      "virtualDaa": 30948
+    },
+    "diagnosticOnly": true,
+    "reasons": [
+      "no_mad2_authority_before_original_expiry"
+    ],
+    "sha256": {
+      "live": "2fe97eac6a46e38124b3b7f0fee53550bc3a07d0a304c7e031960deb8cf7a474",
+      "profile": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+    },
+    "status": "blocked"
+  },
+  "scriptCommit": "5e22000b8572031fc984510a1db0e6b16140159d",
+  "offlineRegression": {
+    "sha256": "8b167830b3a827612aaecf8ffbe7ef155d607aa6f33c4983779a65268c106ccb",
+    "ran": {
+      "drills/isolated-resident-controller/timing": 52,
+      "drills/tests": 402,
+      "ops": 348
+    }
+  },
+  "admissionCaptureVersion": 2,
+  "serviceEntry": {
+    "seats": 24,
+    "active": true,
+    "matchingProvisionalSeats": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "digest": "9576d4c254967c40a68be063fb4595bdaff776ec40a1f8cf46fbd19700433ce6",
+    "point": "3797941bf70fae129cd879315ba2a5bd4f32e08e4e0029090befa3e0be2f2677a9d0ab27a20aedf49f69c3e965c03b7619c725ffea2486c70e403a4ef339cca1",
+    "nowDaa": 30948,
+    "exposureSompi": 20165333013
+  },
+  "serviceInputs": {
+    "pool": {
+      "commonRolesActive": true,
+      "exposureSompi": 20165333013,
+      "maxCandidates": 4096,
+      "point": "3797941bf70fae129cd879315ba2a5bd4f32e08e4e0029090befa3e0be2f2677a9d0ab27a20aedf49f69c3e965c03b7619c725ffea2486c70e403a4ef339cca1",
+      "seats": [
+        {
+          "index": 7,
+          "operator": "0735c5fb617f66e19e2c5715e005f95579dbd8a6918d89ab03fde43dd2cee96e10af6b88e0234e84ab39e22b4719f1b82466d3a2ea0fcfc9902c9b80b437cb93",
+          "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+        },
+        {
+          "index": 0,
+          "operator": "0f00d433a4007afacf897c5320cc47471567933babb0ab48194f1b526fb79bfd60731de49bef3c8d219803c957284c8c26c5fa0fdad2a14d6e23394805a1a98f",
+          "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+        },
+        {
+          "index": 0,
+          "operator": "1f6c9edd97a989e6e3ddbe2890df1d66c7e7b05ef3105d1ec106940715db09b3656eec46a70c2174b39ebceb5fe7b21cce1c80e861e2527bc7a3782575882789",
+          "transactionId": "8672910d484ec065122bf376bb63da5d8c37c2ad39b0a32213c0e754a843db596f39407db291e1e2e54754a85439cccd6d3626368b79f560586dfeefdf87900e"
+        },
+        {
+          "index": 0,
+          "operator": "21ca78fd48b116fc3e84cece4da8de0a4301facedc877ca085c3a1e1a89406ec6c7cded308f0cfaee2904f040548ba8024918193adef08e3065377205846a684",
+          "transactionId": "c4c35945d6b69bfa0f54fa5b71173188ee948ed21c10a8cf88086cc7733a34e7110ed36f64af2fec8c22f0a02ad9e8f6f83da5cd6aa7f33a493443e8a83b3d22"
+        },
+        {
+          "index": 0,
+          "operator": "3086a767b63495d5be104e4433b21040eb679b1761e727b7f91c4ed0f2313c47a1064ee6d89d9bd53caed2a6097934698a9006ad5341587ba02522ad660c70e3",
+          "transactionId": "ca045bd2f803c4f47a7d3ad63c8701d85bd69fdd1161520a358c2edb09621fb65884d00cfc6a082407c22042bdc4b0696c4cf97989af4715aa6da4a898b406f7"
+        },
+        {
+          "index": 2,
+          "operator": "342136d622800dbce8f693e564bed02966a4086147921b3e84e099b81f85e5a8849528f872d835024b016b16b3be95de288c4ff0bd5c8652c3e3299258184bf7",
+          "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+        },
+        {
+          "index": 0,
+          "operator": "3d6555e0315fedd9b0f838e50387dfa8d65f46e6a3cf1221622144771912774a778ba8030679b208b7c3c4c3e61735e7d34478ae81b8d4b73bcf05621244366b",
+          "transactionId": "677853754f19541a03a01ea5a16dcbe8be4e8c1f3115865933ea1d26d8016e77ae283c8871791b6db3c39975364cb2d70a5f8974271632e67e5e4e7f731e2e16"
+        },
+        {
+          "index": 1,
+          "operator": "470c7b174a933dc32a87b7440458a341816549e71617731af6602fdf43209528eda894c69f4bcfd7b45c95d64b3a86d6ae3b5b0a1cb2fcd4f6ce00c7d45590f0",
+          "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+        },
+        {
+          "index": 0,
+          "operator": "472e027570e35219798582916c7746f878d8f38cb54a1d4c4607a41de730f67befcf16623fa4a2061b2a0ff2c7722726ab372692429bf919231ea8bd533a42e9",
+          "transactionId": "1785cfda28211b0f6932c484a2598545b3b60c53f6265350e654c2458923c0024c4d593e1298fed04f993aa6972b9a5c9bf3583358ec5651081fe73b9a0c843c"
+        },
+        {
+          "index": 5,
+          "operator": "516ebdda19e09cf79a79472bd781918e80c8dbdf5c7d7dc2813af01633df1e0501242f0ab1f72571751dc996951dd710198341dfd6bac8d517b39f025088a8a3",
+          "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+        },
+        {
+          "index": 0,
+          "operator": "54baecb410a11e912cfc598ca21f406203c3a6e3aad4a21c3f76d8d594fe38dd2cb701696ec05be719bd7008b77b8cf2a7e5fadf612205ffdcca25aa3ede5b7f",
+          "transactionId": "ad22c908941d3c2ad03c220ea9386c622e7f6ddf2fce0e6472e8743e0eab11eb3dc2c97743fdafaae8515c22ea62d21cd8947529999da1c1c83fc91fdca2e450"
+        },
+        {
+          "index": 4,
+          "operator": "66e01d4f03694c734fa3f6c3dc27cc5a97a5e9703a1ca224b196d783da0ab23b872abf13695924adb4341071add3207c9f8c2538670785b09abef5ad56675275",
+          "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+        },
+        {
+          "index": 0,
+          "operator": "687da8b1bb79ef7235afb1846f111a744cd0a354fc5541559c029f816ce2b9fe6c38bfccc8dc9c9ed7b839a96aa745e40a7ed7baab5370c5d767ca0812d720ed",
+          "transactionId": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209"
+        },
+        {
+          "index": 0,
+          "operator": "7ecc572d09a5f86ad701018b1137029c520dcd57e4b7529df9393aa6a26a3083633f6895d9be6797ec452b1f515cee451f7be255478cc84920aa4694cc69845c",
+          "transactionId": "e13624d802786a03babf5c336d364625e32ab8ae51e7874fe2cb799e6bf7ac4897975b20e34a870d4e5ddbc74fdd31812068f4986b41f4a77c3b4d1c182d0426"
+        },
+        {
+          "index": 0,
+          "operator": "82ad5effd2a54a0fffb9ca7d08cd535b4440dad2b6b1672a464c7a1443791f28a0c54399d93e0033e5879b1a977645f2128215972df0a1975a9d5cd3e460a54e",
+          "transactionId": "245c7442d695b92b2d411a13309ebae28285d762b1879465251c6be401bcaf05169339e89b762019ecc4edd8f8bf2a05e154083f495d5fa6a18e2d5ec27eaad9"
+        },
+        {
+          "index": 0,
+          "operator": "85172a42a8c7ffe75cc008bf798ce13117bde51d7fbd27321e80162ee9cfb6d6ab6bd54deadbf151a9bee1bf55c9badf4576c0b596bbb369938d44a7e2bbf080",
+          "transactionId": "56102f6b7e035b7663dba0cbfa437025d30337e3fe44af3112ddf30ba51c7c55a79fffff9bbd90dbcaf58340e797a64906f7a61759c2f8577d784787fd2a121e"
+        },
+        {
+          "index": 0,
+          "operator": "995f344679bf5976a81d53b74c002416940801afb392b9cdc1f2732637b652d7d6bd5c5a49cfb6e8a09fe2d14e8057d4a2e08e4ffd7f95e3e8663cf5234f3c6d",
+          "transactionId": "8ad97637bff3bd538ee3198275d9bcd61a0e2c0172ff2db97543455bf85ce2219548ab39cf5c8ade6b9e3f8bbd45c98ff8ab0afbf827fcff00d14fe8cc7a0939"
+        },
+        {
+          "index": 6,
+          "operator": "a38bb2ef8ec4ba41a9a4ff17ca50cafd9d31608206ddc777058e70a379f07809b958483bd06a10101a00bafa88ac4062eab404a5560d122d10c8511103a21afb",
+          "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+        },
+        {
+          "index": 0,
+          "operator": "b0994dbb31e1168b68731367ed5cf5679635a06e0ead74fe0d533de17a846c8ad7502230990fa5368cc922dd3e9538d5ac4c1bc4b7e385f04cc47736e0e9a57f",
+          "transactionId": "a1986986760edad2a7a22c5c78deafeaecb0e2441dfbda464336dbac2cf80852c1a9ef0d6f24bfa85ad52eac54faf4fab8a66d764eec095cfd5deff9901caf6a"
+        },
+        {
+          "index": 0,
+          "operator": "b26725e199dff444c06a1444a1efb8d73332e7ae8acb25716dfd284ef23575acd933b48eedb29c326bfe31156dc827c2d33af96638967cfcc0d9b30f7689ab11",
+          "transactionId": "9277896c36555ef995a7834b4c1e30053de028b5267e4ff8cc2ece29f50358a59fed4f0f5e68c8bf74c1951298ff3c08216eb8bf172e4480ad934e8969157781"
+        },
+        {
+          "index": 0,
+          "operator": "b64932f8eac781c9e3f398494a846dab33f2d07c1bd21961f1e63c56f8d112c880e3aef28caebc2fbbefdbebba92650951ce2554a47dc5a00ee791ded84a3c1b",
+          "transactionId": "03baabea397d142a62c159892a64c7ef71aabaced95117e48fb694ec69a7c6d32628aaef13cb4c69bbb69007cfc404d1c9855e1fb50eb5e412e7218baaa14392"
+        },
+        {
+          "index": 0,
+          "operator": "e089dd9daba17ec1d52b1497944f247f8d79cfbbab8fce0a10c607411c52910b41551f24902956ba68939df141da196540c683582dee09f76b47698641699e2d",
+          "transactionId": "e487ee55b8bebc766300ac8967747dd5c99443a7819c9ece9d7204f04aded99fee8a4c127c1030c95521060a8497477f33ab4281e80ec5c8e81cca8802478366"
+        },
+        {
+          "index": 0,
+          "operator": "e3ad8a54fa3ba888158c4b78c5220b088d59bdea9fb69704283c8b066bf1326f724b5602741e85f7ae4e9ace9adf29be54585d0e57ec0fb8753509238d8a2630",
+          "transactionId": "9f76559462bca4f6ad502d26b23f7a666c8f5e3d8cee22ff85305afa78e8b53ac60620333a3416ddb332003beb63363f9b90aa668660c99af7533ed35df6314d"
+        },
+        {
+          "index": 3,
+          "operator": "fc2c4cda175cd3857dee2121542eb690b5f0c035f371f51f78f914e0b9cb12b51ce1c4ea4cf04ae25b7717743491ad7440b0cb6ccfea6d7dc81e4ca0228ff170",
+          "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+        }
+      ]
+    },
+    "reads": {
+      "available": true,
+      "outpoints": [
+        {
+          "amount": 93906321001040,
+          "blockDaaScore": 0,
+          "isCoinbase": false,
+          "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+          "present": true,
+          "scriptHex": "76c4407d714bdada1ee1e2e5dece5ea0f03f42818bc045adef4a8279024b4d03faba46a87367f3d4d9e935fa6ff9f61a8a6d27b6eb3c5974c5e7f5245c7885553dfc0688a6",
+          "scriptVersion": 0
+        },
+        {
+          "amount": 93906321001040,
+          "blockDaaScore": 0,
+          "isCoinbase": false,
+          "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+          "present": true,
+          "scriptHex": "76c4407d714bdada1ee1e2e5dece5ea0f03f42818bc045adef4a8279024b4d03faba46a87367f3d4d9e935fa6ff9f61a8a6d27b6eb3c5974c5e7f5245c7885553dfc0688a6",
+          "scriptVersion": 0
+        },
+        {
+          "amount": 93906321001040,
+          "blockDaaScore": 0,
+          "isCoinbase": false,
+          "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:7",
+          "present": true,
+          "scriptHex": "76c4407d714bdada1ee1e2e5dece5ea0f03f42818bc045adef4a8279024b4d03faba46a87367f3d4d9e935fa6ff9f61a8a6d27b6eb3c5974c5e7f5245c7885553dfc0688a6",
+          "scriptVersion": 0
+        },
+        {
+          "amount": 93906321001040,
+          "blockDaaScore": 0,
+          "isCoinbase": false,
+          "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:6",
+          "present": true,
+          "scriptHex": "76c4407d714bdada1ee1e2e5dece5ea0f03f42818bc045adef4a8279024b4d03faba46a87367f3d4d9e935fa6ff9f61a8a6d27b6eb3c5974c5e7f5245c7885553dfc0688a6",
+          "scriptVersion": 0
+        },
+        {
+          "amount": 6081608351,
+          "blockDaaScore": 19852,
+          "isCoinbase": true,
+          "outpoint": "001f1b7c467795292bcd846d5bfd48ca60fe4b4a2ac66ffa9185783866963915871771427de8985539804bdc144c9f56f0f99ab15a3997c2d9a990e715e8d705:1",
+          "present": true,
+          "scriptHex": "76c4404fa20ce16a96d6af66c218ab775a2cbf53954bbeb22c967075bd1af30dddf7eb7f6990d4851a58c3490abc50ff1aac8da24ec93424d07292ab4781c512ad91f788a6",
+          "scriptVersion": 0
+        }
+      ],
+      "reserveBalances": [],
+      "sink": "3797941bf70fae129cd879315ba2a5bd4f32e08e4e0029090befa3e0be2f2677a9d0ab27a20aedf49f69c3e965c03b7619c725ffea2486c70e403a4ef339cca1",
+      "virtualDaa": 30948
+    }
+  },
+  "priorFundingCaptureSha256": "bac18968663bac60a8f39612cb36c2068461b76a608ce0ae6feabacdec9b7e3f",
+  "priorFundingObservedUtc": "2026-12-16T13:11:35.820245+00:00"
+}

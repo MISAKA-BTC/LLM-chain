@@ -1,0 +1,341 @@
+"""Inventory BASE and six model classes on four paused, isolated paid Devnet peers.
+
+Use the paid_devnet_resume directory and repeat --model-id seven times. Exit 0
+requires seven registrations and six active, authorized, bound TIR models.
+BASE is tracked for recovery only. The RPC cannot establish HEX64 decoder
+compatibility. Allocation and Job execution are not tested.
+"""
+import argparse
+from contextlib import ExitStack, closing
+import hashlib
+import json
+from pathlib import Path
+
+from misaka_wrpc_json import PaidPeerRpc
+from palw_fleet_pin import SelectionLost, observe
+from protected_claim_observation import hash64, require
+
+BASE = ("f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897"
+        "bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8")
+
+
+def expected_ids(models):
+    ids = [hash64(model) for model in models]
+    require(len(ids) == len(set(ids)) == 7, "expected seven distinct class IDs")
+    require(BASE in ids, "expected the BASE recovery class and six other IDs")
+    return ids
+
+
+def score(value):
+    require(type(value) is int and 0 <= value < 2**64, "invalid DAA")
+    return value
+
+
+class TipMoved(ValueError):
+    """A read-only admission may restart on a new common point before launch."""
+
+
+def pin(peers, block, manifest, *, include_parent_daa=False, map_peers=map):
+    try:
+        report = observe(peers, block, map_peers=map_peers, include_selected_daa=True,
+                         include_parent_daa=include_parent_daa)
+    except SelectionLost as exc:
+        raise TipMoved("Devnet checkpoint left the selected chain") from exc
+    cp = report["checkpoint"]
+    require(manifest["network"] == "devnet-1" and cp["genesis"] == manifest["genesis"]
+            and cp["params"] == manifest["consensusParamsId"] and cp["schedule"] == manifest["consensusScheduleId"],
+            "paid Devnet profile mismatch")
+    score(cp["daa"])
+    dags = map_peers(lambda peer: peer.call("getBlockDagInfo"), peers)
+    for dag, node in zip(dags, report["nodes"], strict=True):
+        require(dag["network"] == manifest["network"], "different Devnet network")
+        if hash64(dag["sink"]) != block or node["sink"] != block or score(dag["virtualDaaScore"]) != score(node["virtualDaa"]):
+            raise TipMoved("Devnet tip moved")
+    require(len({node["virtualDaa"] for node in report["nodes"]}) == 1, "different virtual DAA")
+    return report
+
+
+def check_authority(authority):
+    for key in ("block", "rosterMarker", "policy"):
+        hash64(authority[key])
+    score(authority["version"])
+
+
+def read_admission(peer, model, point):
+    reply = peer.call("getPalwFenceSchedule", {"view": "mad2-admission", "key": model})
+    require(type(reply["available"]) is bool and type(reply["found"]) is bool, "invalid availability")
+    if not reply["available"]:
+        return {"status": "unavailable"}
+    if not reply["found"]:
+        return {"status": "not_found"}
+    require(isinstance(reply["viewJson"], str), "invalid admission JSON")
+    doc = json.loads(reply["viewJson"])
+    require(doc["kind"] == "palwMad2Admission" and type(doc["version"]) is int and doc["version"] == 1,
+            "unexpected admission view")
+    if (doc["selectedBlock"] != point["block"] or score(doc["selectedDaa"]) != point["daa"]
+            or score(reply["nowDaa"]) != score(doc["nowDaa"]) or doc["nowDaa"] != point["nowDaa"]):
+        return {"status": "point_mismatch"}
+    enrolled = doc["authorityEnrolled"]
+    authority = doc["authority"]
+    # Earlier versions omitted this candidate-clock flag. Preserve their other
+    # observations without inferring activation from the selected DAA.
+    active = doc.get("commonAdmissionActive")
+    require(type(enrolled) is bool and (active is None or type(active) is bool), "invalid committee flags")
+    if enrolled:
+        check_authority(authority)
+    else:
+        require(authority is None, "unexpected authority")
+    result = dict(status="observed", authorityEnrolled=enrolled, authority=authority,
+                  commonAdmissionActive=active)
+    row = doc["model"]
+    if not model:
+        require(row is None, "unexpected model")
+        return result
+    if row is None:
+        return {"status": "missing_model"}
+    if row["model"] != model:
+        return {"status": "model_mismatch"}
+    for key in ("authorized", "miningAuthorized", "stopped"):
+        require(type(row[key]) is bool, "invalid model flag")
+    yes = row["effectiveAdmissionYes"]
+    require(yes is None or type(yes) is bool, "invalid vote")
+    root = row["registeredTirInventoryRoot"]
+    if root is not None:
+        hash64(root)
+    binding = row["containerBinding"]
+    if binding is not None:
+        hash64(binding["containerRoot"])
+        require(root is not None and score(binding["boundDaa"]) <= point["daa"], "invalid TIR binding")
+    latest = row["latestProposal"]
+    if latest is not None:
+        hash64(latest["anchor"])
+        require(isinstance(latest["state"], str) and latest["state"], "invalid proposal")
+        if latest["deadlineExclusive"] is not None:
+            score(latest["deadlineExclusive"])
+    # The latest proposal can be a different generation from the effective YES.
+    if yes is not None:
+        for key in ("effectiveAdmissionAnchor", "effectiveAdmissionBlock", "effectiveAdmissionMarker"):
+            hash64(row[key])
+        opening = row["effectiveAdmissionOpening"]
+        artifact = hash64(opening["artifactRoot"])
+        for key in ("registrationRef", "descriptor", "kernelContract"):
+            hash64(opening[key])
+        require(score(opening["generation"]) > 0, "invalid opening generation")
+        if row["effectiveAdmissionAuthority"] is not None:
+            check_authority(row["effectiveAdmissionAuthority"])
+        if root is not None and artifact != root:
+            return {"status": "opening_mismatch"}
+    else:
+        require(all(row[key] is None for key in ("effectiveAdmissionAnchor", "effectiveAdmissionBlock",
+                "effectiveAdmissionMarker", "effectiveAdmissionOpening", "effectiveAdmissionAuthority")),
+                "unexpected effective admission without a decision")
+    result["model"] = {k: row[k] for k in (
+        "model", "registeredTirInventoryRoot", "containerBinding", "latestProposal", "effectiveAdmissionYes",
+        "effectiveAdmissionAnchor", "effectiveAdmissionBlock", "effectiveAdmissionMarker",
+        "effectiveAdmissionOpening", "effectiveAdmissionAuthority", "authorized", "miningAuthorized", "stopped")}
+    # Retain exactly the selected-parent economic fields. Older sources
+    # can lack them. Absence is not an observed allocation or an empty one.
+    for field in ("marketExists", "selectedEpochAllocation", "selectedAllocationEpoch"):
+        if field in row:
+            result["model"][field] = row[field]
+    return result
+
+
+def selected_economics(row, point):
+    """Check the model side only. Effective bond assignment is a separate view."""
+    allocation = row.get("selectedEpochAllocation")
+    if row.get("marketExists") is not True:
+        return "market_unconfirmed"
+    if not isinstance(allocation, dict):
+        return "allocation_unconfirmed"
+    try:
+        if (score(allocation["epoch"]) != score(row["selectedAllocationEpoch"])
+                or score(allocation["epochStartDaa"]) > point["daa"]):
+            return "wrong_allocation_epoch"
+        score(allocation["availableSompi"])
+        # The native view can omit the block-unit limit during bootstrap.
+        if allocation["availableBlockUnits"] is not None:
+            score(allocation["availableBlockUnits"])
+        weight = allocation["weight"]
+        require(isinstance(weight, str) and weight.isascii() and weight.isdecimal(), "invalid weight")
+    except (KeyError, ValueError, TypeError):
+        return "invalid_allocation"
+    return "observed"
+
+
+def read_classes(peer, point):
+    # This response carries only the virtual DAA. Registration also needs the
+    # inventory root in the hash-bound model view, between the two fleet pins.
+    reply = peer.call("getPalwClasses")
+    if reply["available"] is False:
+        return {"status": "unavailable"}
+    require(reply["available"] is True and isinstance(reply["classes"], list), "invalid class table")
+    if score(reply["tipDaa"]) != point["virtualDaa"]:
+        return {"status": "clock_mismatch"}
+    return dict(status="observed", rows=reply["classes"])
+
+
+def registration(table, model, point):
+    if table["status"] != "observed":
+        return table
+    rows = [r for r in table["rows"] if isinstance(r, dict) and r.get("classId") == model]
+    if not rows:
+        return {"status": "missing_class"}
+    if len(rows) != 1:
+        return {"status": "duplicate_class"}
+    row = rows[0]
+    require(isinstance(row["status"], str) and row["status"] and type(row["isBaseClass"]) is bool,
+            "invalid class status")
+    require(score(row["registeredDaa"]) <= point["daa"], "future registration")
+    if row["isBaseClass"] != (model == BASE):
+        return {"status": "base_mismatch"}
+    return dict(status="observed", classStatus=row["status"], registeredDaa=row["registeredDaa"],
+                artifactRoot=hash64(row["artifactRoot"]), isBaseClass=row["isBaseClass"])
+
+
+def read(function, *args):
+    try:
+        return function(*args)
+    except (OSError, RuntimeError):
+        return {"status": "rpc_error"}
+    except (KeyError, TypeError, ValueError):
+        return {"status": "unknown"}
+
+
+def verdict(reg, admission, committee):
+    if reg["status"] != "observed":
+        return reg["status"]
+    if admission["status"] != "observed":
+        return admission["status"]
+    model = admission["model"]
+    if (model["registeredTirInventoryRoot"] not in (None, reg["artifactRoot"])
+            or model["effectiveAdmissionYes"] is not None
+            and model["effectiveAdmissionOpening"]["artifactRoot"] != reg["artifactRoot"]):
+        return "registration_mismatch"
+    if committee["status"] != "observed":
+        return "committee_unknown"
+    if committee["commonAdmissionActive"] is None or admission["commonAdmissionActive"] is None:
+        return "activation_unknown"
+    if any(admission[k] != v for k, v in committee.items()):
+        return "committee_mismatch"
+    if reg["isBaseClass"]:
+        return "recovery_only"
+    if not committee["authorityEnrolled"] or not committee["commonAdmissionActive"]:
+        return "committee_inactive"
+    if model["effectiveAdmissionYes"] is not True:
+        return "no_effective_vote" if model["effectiveAdmissionYes"] is None else "effective_no"
+    if not model["miningAuthorized"] or not model["authorized"] or model["stopped"]:
+        return "not_authorized"
+    return "authorized"
+
+
+def summarize(readings, committees):
+    results = {}
+    for model, rows in readings.items():
+        first = rows[0]
+        reg = first["registration"]
+        registered = reg["status"] == "observed" and all(
+            r["registration"] == reg and r["status"] != "registration_mismatch" for r in rows)
+        agree = all(row == first for row in rows) and all(c == committees[0] for c in committees)
+        result = dict(first) if agree else dict(status="peer_mismatch", byPeer=rows)
+        admission = first["admission"]
+        route = "unknown"
+        if model == BASE:
+            route = "recovery_only"
+        elif registered and agree and admission["status"] == "observed":
+            row = admission["model"]
+            if row["registeredTirInventoryRoot"] is None:
+                route = "non_tir"
+            elif row["containerBinding"] is None:
+                route = "tir_unbound"
+            else:
+                route = "tir_bound"
+        authorized = model != BASE and result["status"] == "authorized"
+        result.update(registered=registered, route=route, authorizationConfirmed=authorized,
+                      paidAdmissionConfirmed=authorized and route == "tir_bound" and reg["classStatus"] == "Active")
+        results[model] = result
+    registered = sum(r["registered"] for r in results.values())
+    authorized = sum(r["authorizationConfirmed"] for r in results.values())
+    paid = sum(r["paidAdmissionConfirmed"] for r in results.values())
+    routes = {route: [k for k, r in results.items() if r["route"] == route]
+              for route in ("recovery_only", "non_tir", "tir_unbound", "tir_bound", "unknown")}
+    unsupported = routes["non_tir"] + routes["tir_unbound"]
+    base_observed = results[BASE]["status"] == "recovery_only"
+    return dict(models=results, registeredCount=registered, allSevenRegistered=registered == 7,
+                recoveryBaseRegistered=results[BASE]["registered"], routes=routes,
+                recoveryBaseObserved=base_observed, recoveryExecution="not_checked",
+                scope="registration_and_admission_only", hex64Compatibility="not_checked",
+                authorizedNonBaseCount=authorized, allSixAuthorized=authorized == 6,
+                boundTirCount=len(routes["tir_bound"]), unsupportedOrUnbound=unsupported, paidAdmissionCount=paid,
+                allSixPaidAdmissions=paid == 6, complete=registered == 7 and base_observed and paid == 6)
+
+
+def inspect_fleet(peers, block, models, manifest):
+    ids = expected_ids(models)
+    before = pin(peers, block, manifest)
+    cp = before["checkpoint"]
+    virtual = before["nodes"][0]["virtualDaa"]
+    point = dict(block=block, daa=cp["daa"], virtualDaa=virtual,
+                 nowDaa=max(virtual, min(cp["daa"] + 1, 2**64 - 1)))
+    committees, readings = [], {model: [] for model in ids}
+    for peer in peers:
+        table = read(read_classes, peer, point)
+        committee = read(read_admission, peer, "", point)
+        committees.append(committee)
+        for model in ids:
+            reg = read(registration, table, model, point)
+            admission = read(read_admission, peer, model, point)
+            readings[model].append(dict(status=verdict(reg, admission, committee),
+                                        registration=reg, admission=admission))
+    after = pin(peers, block, manifest)
+    require(before["checkpoint"] == after["checkpoint"] and before["nodes"] == after["nodes"],
+            "checkpoint, peer or import generation changed")
+    return dict(identity=before, finishedAt=after["observedAt"], point=point, committees=committees,
+                **summarize(readings, committees))
+
+
+def observer_ports(nodes):
+    require(isinstance(nodes, list) and len(nodes) in (4, 8), "expected four or eight configured nodes")
+    ports = [node["ports"]["json"] for node in nodes]
+    require(all(type(p) is int and 0 < p < 65536 for p in ports) and len(set(ports)) == len(nodes),
+            "expected distinct local ports")
+    stores = set()
+    for node in nodes[:4]:
+        appdir, = [arg.split("=", 1)[1] for arg in node["argv"] if arg.startswith("--appdir=")]
+        info = Path(appdir).stat()
+        stores.add((info.st_dev, info.st_ino))
+    require(len(stores) == 4, "observers share a data directory")
+    return ports[:4]
+
+
+def inspect_directory(directory, block, models):
+    ids = expected_ids(models)
+    hash64(block)
+    local = json.loads((directory / "local-nodes.json").read_bytes())
+    manifest = json.loads((directory / "manifest-summary.json").read_bytes())
+    network, wire, digest, _ = local["profile"]
+    require(network == manifest["network"] == "devnet-1", "expected isolated paid Devnet")
+    require(hashlib.sha256(Path(wire).read_bytes()).hexdigest() == digest == manifest["manifestSha256"],
+            "paid genesis manifest pin differs")
+    ports = observer_ports(local["node"])
+    with ExitStack() as stack:
+        peers = [stack.enter_context(closing(PaidPeerRpc("127.0.0.1", port, timeout=10))) for port in ports]
+        return dict(manifest=digest, **inspect_fleet(peers, block, ids, manifest))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--block", required=True, type=hash64)
+    parser.add_argument("--model-id", "--model", action="append", required=True, type=hash64)
+    args = parser.parse_args()
+    try:
+        report = inspect_directory(args.directory, args.block, args.model_id)
+    except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(report, indent=2))
+    return 0 if report["complete"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

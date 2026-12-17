@@ -1,14 +1,53 @@
 // @ts-ignore
-globalThis.WebSocket = require("websocket").w3cwebsocket; // W3C WebSocket module shim
+// Return a new cursor only after every removal and acceptance has been logged.
+// A persistent indexer should commit its journal and cursor in one transaction.
+async function logPage(rpc, startHash, page, log = console.info) {
+  const { removedChainBlockHashes: removed, addedChainBlockHashes: added,
+    chainBlockAcceptedTransactions: accepted } = page;
+  if (![removed, added, accepted].every(Array.isArray)) {
+    throw new Error("Expected chain and acceptance arrays");
+  }
+  if (removed.length && removed[0] !== startHash) {
+    throw new Error("Removal does not start at the saved tip");
+  }
+  if (added.length !== accepted.length ||
+      added.some((hash, i) => hash !== accepted[i].chainBlockHeader.hash || !Array.isArray(accepted[i].acceptedTransactions))) {
+    throw new Error("Acceptance data does not match the added chain");
+  }
 
-const kaspa = require("../../../../nodejs/kaspa");
-const { RpcClient, Encoding } = kaspa;
+  let next = added.at(-1) ?? startHash;
+  if (removed.length && !added.length) {
+    // No local history in this example. Recover the common ancestor from the last removal.
+    const hash = removed.at(-1);
+    const { block } = await rpc.getBlock({ hash, includeTransactions: false });
+    const parent = block.verboseData?.selectedParentHash;
+    if (block.verboseData?.hash !== hash || !parent || removed.includes(parent)) {
+      throw new Error("Cannot resolve the surviving tip");
+    }
+    next = parent;
+  }
 
-kaspa.initConsolePanicHook();
+  for (const hash of removed) await log("Removed block hash:", hash);
+  for (const [i, hash] of added.entries()) {
+    await log("Added block hash:", hash);
+    await log(accepted[i].chainBlockHeader);
+    await log(accepted[i].acceptedTransactions);
+  }
+  return next;
+}
 
-const delay = (ms) => new Promise((res) => setTimeout(res, ms));
+module.exports = { logPage };
 
-(async () => {
+async function main() {
+  globalThis.WebSocket = require("websocket").w3cwebsocket; // W3C WebSocket module shim
+
+  const kaspa = require("../../../../nodejs/kaspa");
+
+  kaspa.initConsolePanicHook();
+
+  const delay = (ms) => new Promise((res) => setTimeout(res, ms));
+
+  const { RpcClient, Encoding } = kaspa;
   const rpc = new RpcClient({
     url: "127.0.0.1",
     encoding: Encoding.Borsh,
@@ -24,7 +63,7 @@ const delay = (ms) => new Promise((res) => setTimeout(res, ms));
   const info = await rpc.getBlockDagInfo();
   console.info("BlockDagInfo:", info);
 
-  // Start from node sink / pruning point
+  // Start this log-only example at the current sink. An indexer resumes from its saved hash.
   let lowHash = info.sink;
   console.info("Starting lowHash (sink):", lowHash);
 
@@ -34,6 +73,10 @@ const delay = (ms) => new Promise((res) => setTimeout(res, ms));
   while (true) {
     try {
       const date = new Date();
+      // Positive N requires sink.blueScore - block.blueScore > N for additions.
+      // With N = 10, a gap of 10 is excluded and 11 qualifies. Zero or omission
+      // disables this filter. Batch limits still apply. Blue score measures neither
+      // block count nor DAA. Check getPalwSettlement and the applicable contract for payments.
       const vspc = await rpc.getVirtualChainFromBlockV2({
         startHash: lowHash,
         minConfirmationCount: 10,
@@ -41,21 +84,7 @@ const delay = (ms) => new Promise((res) => setTimeout(res, ms));
       });
       console.info("VSPC Info:", vspc);
 
-      for (const hash of vspc.removedChainBlockHashes) {
-        console.info("Removed block hash:", hash);
-      }
-
-      for (const hash of vspc.addedChainBlockHashes) {
-        console.info("Added block hash:", hash);
-        lowHash = hash;
-      }
-
-      for (const cbat of vspc.chainBlockAcceptedTransactions) {
-        // Do something with the chain block header
-        console.info(cbat.chainBlockHeader);
-        // Do something with the accepted transactions
-        console.info(cbat.acceptedTransactions);
-      }
+      lowHash = await logPage(rpc, lowHash, vspc);
 
       console.info("Time span:", Date.now() - date.getTime(), "ms");
     } catch (innerErr) {
@@ -66,4 +95,8 @@ const delay = (ms) => new Promise((res) => setTimeout(res, ms));
     // wait 10 seconds before next iteration
     await delay(10000);
   }
-})();
+}
+
+if (require.main === module) {
+  main().catch(error => { console.error(error); process.exitCode = 1; });
+}

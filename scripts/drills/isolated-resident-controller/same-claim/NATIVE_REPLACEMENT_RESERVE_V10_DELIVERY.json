@@ -1,0 +1,23 @@
+{
+  "schema": "native-replacement-reserve-v10-delivered-v1",
+  "createdUtc": "2026-12-10T05:55:23.264193+00:00",
+  "archive": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-batch-reserve-v10-source-01",
+  "manifest": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-batch-reserve-v10-source-01/batch_reserve_v10/delivery-manifest.json",
+    "sha256": "d33f8ee5d10e87b60b66ea5421c6745122798af70a649179ba4960b995592542"
+  },
+  "exports": [
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/normal_replacement_batch_locks_v10.py",
+      "sha256": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/NATIVE_REPLACEMENT_RESERVE_V10.ja.md",
+      "sha256": "112e82c657ebae6bb39b0681814cc7cdf0da5fde3623a722eaca65b2230f13f1"
+    }
+  ],
+  "authorCasesPassed": 24,
+  "independentCasesPassed": 24,
+  "actualNativeActions": 0,
+  "oldFilesChanged": 0
+}

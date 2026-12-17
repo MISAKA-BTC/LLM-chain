@@ -80,6 +80,7 @@ pub struct PalwRoundProducerConfig {
 }
 
 pub struct PalwRoundProducerService {
+    pub(crate) local_publish: Option<crate::palw_producer::local_publish::LocalPublish>,
     config: PalwRoundProducerConfig,
     consensus_manager: Arc<ConsensusManager>,
     mining_manager: MiningManagerProxy,
@@ -110,7 +111,7 @@ impl PalwRoundProducerService {
                 None
             }
         };
-        Self { config, consensus_manager, mining_manager, flow_context, key, bond, shutdown: Default::default() }
+        Self { local_publish: None, config, consensus_manager, mining_manager, flow_context, key, bond, shutdown: Default::default() }
     }
 
     /// Whether the bond's key and outpoint loaded — the worker produces nothing otherwise, and the
@@ -255,6 +256,16 @@ impl PalwRoundProducerService {
         .ok_or_else(|| format!("no nonce in {NONCES_PER_ROUND_BLOCK} tries"))?;
         // ADR-0125 §7.3: the round is recorded BEFORE it is signed. A crash between the two costs this
         // round's permit; the other order could sign one permit twice across a restart.
+        // Serialize only the final publication window. The round template's
+        // physical anchor can differ from the sink named by its signed plan.
+        let _turn = if let (Some(gate), Some(plan)) = (&self.local_publish, scheduled)
+            && self.flow_context.config.params.palw_tx_profile_at(adapted.block.header.daa_score).is_some()
+        {
+            let current = async { session.async_get_sink().await == plan.selected_parent };
+            let guard = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, gate.enter(current)).await
+                .ok_or_else(|| format!("{}: waiting for EXEC publication", crate::palw_producer::PALW_PRODUCER_EXITING))?;
+            Some(guard.ok_or("SCHEDULE parent changed before acquiring publication turn")?)
+        } else { None };
         let view = session.palw_round_view_v1(round).ok_or("permit view unavailable before signing")?;
         if view.scheduled.as_ref() != scheduled || !view.permits.contains(permit) || view.used.contains(&permit.index) {
             return Err("permit or schedule changed before signing".into());
@@ -296,6 +307,7 @@ impl PalwRoundProducerService {
             exec_v2,
         );
         header.finalize();
+        crate::palw_producer::generation::record(header, if exec_v2 { "execTx" } else { "round" }, scheduled);
         // A round ends a second after it starts; a block solved past it still carries its round's
         // timestamp and stays valid while the chain can merge it, so it is submitted either way.
         let late = kaspa_core::time::unix_now().saturating_sub(header.timestamp) > PALW_EXEC_ROUND_MS;

@@ -150,6 +150,7 @@ impl Router {
                 ResolveFinalityConflict,
                 Shutdown,
                 SubmitBlock,
+                SubmitPaidExecDraft,
                 SubmitTransaction,
                 SubmitTransactionReplacement,
                 Unban,

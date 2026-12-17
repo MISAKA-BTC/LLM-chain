@@ -186,6 +186,7 @@ pub struct HeaderProcessor {
     /// after activation, v1 (`BLOCK_VERSION`) before. `u64::MAX` (inert) on
     /// every current network.
     pub(super) evm_activation_daa_score: u64,
+    pub(super) isolated_gc2_profile: Option<kaspa_consensus_core::palw_gc2::profile::Gc2Profile>,
 
     // DB
     db: Arc<DB>,
@@ -314,6 +315,7 @@ impl HeaderProcessor {
             palw_header_forms: params.palw_header_form_fences_v1(),
             pow_palw_ollama_activation: params.pow_palw_ollama_activation,
             evm_activation_daa_score: params.evm_activation_daa_score,
+            isolated_gc2_profile: params.isolated_gc2_profile(),
         }
     }
 
@@ -336,7 +338,14 @@ impl HeaderProcessor {
         }
 
         // Wait until all workers are idle before exiting
+        let id = self.db.shutdown_trace_id();
+        kaspa_utils::shutdown_trace::record(format_args!("event=header_intake_end db={id} queued={}", self.receiver.len()));
         self.task_manager.wait_for_idle();
+        kaspa_utils::shutdown_trace::record(format_args!(
+            "event=header_pending_empty db={id} queued={} owners={}",
+            self.receiver.len(),
+            Arc::strong_count(self)
+        ));
 
         // Pass the exit signal on to the following processor
         self.body_sender.send(BlockProcessingMessage::Exit).unwrap();
@@ -714,5 +723,15 @@ mod genesis_window_tests {
         altered.finalize();
         assert_eq!(altered.hash, genesis.hash);
         assert!(!is_genesis_window_header(&Block::new(altered, vec![]), genesis));
+    }
+}
+
+impl Drop for HeaderProcessor {
+    fn drop(&mut self) {
+        kaspa_utils::shutdown_trace::record(format_args!(
+            "event=header_last_owner db={} db_refs={}",
+            self.db.shutdown_trace_id(),
+            Arc::strong_count(&self.db)
+        ));
     }
 }

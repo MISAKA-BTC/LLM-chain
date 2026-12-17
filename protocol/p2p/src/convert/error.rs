@@ -6,6 +6,9 @@ pub enum ConversionError {
     #[error("General p2p conversion error")]
     General,
 
+    #[error("invalid header GC2 extension: {0}")]
+    InvalidHeaderExtension(String),
+
     #[error("Optional field is None while expected to be Some")]
     NoneValue,
 

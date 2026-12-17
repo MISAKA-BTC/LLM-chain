@@ -480,22 +480,23 @@ mod tests {
     /// **T51/T52: an old node drops the unknown op and the probe says so** — classified by the
     /// error the call returned, whatever the client's connection flag reads by then: a dropped
     /// connection is the node's age (COMPONENT_DOWN, rebuild), anything else the node's own reason.
-    /// The errors are the wRPC client's own renderings, flattened as its `RpcApi` methods flatten
-    /// them (`RpcSubsystem`), the pending call's `Disconnect` and a call after the drop alike.
+    /// The wRPC client tags a locally observed disconnect. Remote error text can contain the
+    /// same words and must retain its generic status.
     #[test]
     fn t51_a_dropped_connection_reads_as_a_node_older_than_op_241() {
         use kaspa_rpc_core::RpcError;
         use kaspa_wrpc_client::client::WebSocketError;
-        for lost in [
-            RpcError::RpcSubsystem("WebSocket disconnected".into()),
-            RpcError::RpcSubsystem(format!("WebSocket -> {}", WebSocketError::NotConnected)),
-        ] {
+        use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic};
+        for message in ["WebSocket disconnected".to_owned(), format!("WebSocket -> {}", WebSocketError::NotConnected)] {
+            let lost = RpcError::Diagnostic(Box::new(RpcDiagnostic::new(DiagnosticCode::Disconnected, RetryClass::Reconnect, message)));
             let old = vesting_read_error(&lost);
             assert_eq!(old.code, exit::COMPONENT_DOWN, "{lost}");
             assert!(old.msg.contains("predates ADR-0152's vesting read"));
         }
         for refused in [
             RpcError::General("name at most one of bond, payoutAddress and claimId".into()),
+            RpcError::ClientRequestTimeout,
+            RpcError::RpcSubsystem("WebSocket disconnected".into()),
             RpcError::RpcSubsystem("RPC request timeout".into()),
         ] {
             let refused = vesting_read_error(&refused);

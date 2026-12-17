@@ -43,6 +43,9 @@ pub(super) fn report_slot_request(path: &std::path::Path, permit: &super::Histor
 /// nonce against the current header with the native PoW verifier.
 pub(super) struct PrivateNonceSource {
     answer: std::path::PathBuf,
+    // This instance is bound to the immutable header and network published by for_header.
+    rejected: Option<u64>,
+    last_poll: Option<std::time::Instant>,
 }
 
 impl PrivateNonceSource {
@@ -57,7 +60,7 @@ impl PrivateNonceSource {
             "timestamp": header.timestamp, "bits": header.bits, "algo": header.pow_algo_id, "workLog2": work_log2,
         });
         publish_private_file(&directory.join("work.json"), work.to_string().as_bytes()).ok()?;
-        Some(Self { answer: directory.join("nonce.le64") })
+        Some(Self { answer: directory.join("nonce.le64"), rejected: None, last_poll: None })
     }
 
     fn candidate(&self) -> Option<u64> {
@@ -71,8 +74,25 @@ impl PrivateNonceSource {
         Some(u64::from_le_bytes(bytes))
     }
 
-    pub(super) fn verified(&self, solves: impl FnOnce(u64) -> bool) -> Option<u64> {
-        self.candidate().filter(|&nonce| solves(nonce))
+    pub(super) fn poll(&mut self, solves: impl FnOnce(u64) -> bool) -> Option<u64> {
+        let now = std::time::Instant::now();
+        if self.last_poll.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(1)) {
+            return None;
+        }
+        self.last_poll = Some(now);
+        self.verified(solves)
+    }
+
+    pub(super) fn verified(&mut self, solves: impl FnOnce(u64) -> bool) -> Option<u64> {
+        let candidate = self.candidate()?;
+        if self.rejected == Some(candidate) {
+            return None;
+        }
+        if solves(candidate) {
+            return Some(candidate);
+        }
+        self.rejected = Some(candidate);
+        None
     }
 }
 
@@ -141,7 +161,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("heartbeat-permit.json");
         let reply = dir.path().join("heartbeat-slot.json");
-        let permit = super::super::HistoricalHeartbeatPermit { sink: Default::default(), daa: 17, transaction_id: None };
+        let permit = super::super::HistoricalHeartbeatPermit { sink: Default::default(), daa: 17, transaction_id: None, require_local_paid_packet: false, coinbase_only: false };
         std::fs::write(dir.path().join(format!("heartbeat-slot-{}-16.request", permit.sink)), []).unwrap();
         report_slot_request(&path, &permit, 250_000);
         assert!(!reply.exists());
@@ -156,7 +176,7 @@ mod tests {
     #[test]
     fn optional_nonce_requires_a_complete_reply_and_current_header_verification() {
         let directory = tempfile::tempdir().unwrap();
-        let source = PrivateNonceSource { answer: directory.path().join("nonce.le64") };
+        let mut source = PrivateNonceSource { answer: directory.path().join("nonce.le64"), rejected: None, last_poll: None };
         assert!(source.verified(|_| true).is_none());
         for malformed in [&[0u8; 7][..], &[0u8; 9][..]] {
             std::fs::write(&source.answer, malformed).unwrap();
@@ -164,7 +184,13 @@ mod tests {
         }
         std::fs::write(&source.answer, 42u64.to_le_bytes()).unwrap();
         assert!(source.verified(|n| n == 41).is_none());
-        assert_eq!(source.verified(|n| n == 42), Some(42));
+        assert!(source.verified(|_| panic!("same rejected nonce for this header")).is_none());
+        publish_private_file(&source.answer, &43u64.to_le_bytes()).unwrap();
+        assert_eq!(source.verified(|n| n == 43), Some(43));
+        // The same numeric nonce can win for the next header, even at the same path.
+        publish_private_file(&source.answer, &42u64.to_le_bytes()).unwrap();
+        let mut next = PrivateNonceSource { answer: source.answer, rejected: None, last_poll: None };
+        assert_eq!(next.poll(|n| n == 42), Some(42));
     }
 
     #[test]

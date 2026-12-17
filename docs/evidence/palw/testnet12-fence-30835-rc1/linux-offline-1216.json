@@ -1,0 +1,62 @@
+{
+  "sourceCommit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "tree": "31dbdb5807c15ef5def828b2b416b87b069710f8",
+  "scope": "Linux build and isolated historical database only",
+  "rollout": false,
+  "fullLinuxRegression": false,
+  "build": {
+    "endedUtc": "2026-12-16T07:22:57Z",
+    "exit": 0,
+    "cargoSeconds": 13312,
+    "embeddedCommitChecked": true,
+    "filesManifestSha256": "13414884d88c7fb4150d209955288a5119e7907e4e1ada51ce5d9291c2bc27af",
+    "artifactsSha256": {
+      "kaspad": "4b1d182a9fdfd3afab1b4c0dc67e5eac45a559ea8226d47e9bd638b7c26d1170",
+      "misaka": "01f4bcd3e9030a18ef48048f894bbb754e91e45734f28e3bc5741312215a75a3"
+    }
+  },
+  "migration": {
+    "endedUtc": "2026-12-16T07:28:23Z",
+    "exit": 0,
+    "receiptSha256": "f1ac374c8e2c0a8a2a110b4d241ce386b1aa44d946b44c04d12698b93051cad6",
+    "copyMode": "overlay",
+    "daa": 24338,
+    "outcome": "verified",
+    "matched": [
+      "checkpoint",
+      "parentCarriage",
+      "economicSnapshot",
+      "obligations"
+    ],
+    "trials": [
+      {
+        "role": "legacy-open",
+        "commit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+        "exit": 0,
+        "peers": 0,
+        "seconds": 55.277
+      },
+      {
+        "role": "candidate-open",
+        "commit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+        "exit": 0,
+        "peers": 0,
+        "seconds": 58.525
+      },
+      {
+        "role": "candidate-restart",
+        "commit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+        "exit": 0,
+        "peers": 0,
+        "seconds": 55.262
+      },
+      {
+        "role": "legacy-recovery",
+        "commit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+        "exit": 0,
+        "peers": 0,
+        "seconds": 55.307
+      }
+    ]
+  }
+}

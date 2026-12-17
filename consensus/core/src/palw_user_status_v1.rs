@@ -17,6 +17,8 @@ use crate::palw_user_views_v1::{PalwUserViewClockV1, palw_bond_key_text_v1, palw
 use kaspa_hashes::Hash64;
 use serde_json::{Value, json};
 
+mod deferred_custody;
+
 /// The documents' schema version (each carries `"version"`).
 pub const PALW_USER_STATUS_VERSION_V1: u32 = 1;
 /// The cap on the rows a list view returns (classes, models, waivers per fence are counted whole).
@@ -183,6 +185,44 @@ fn certification_json(
     })
 }
 
+fn capacity_audit_json(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    claim_id: &Hash64,
+    claim: &crate::palw_state_v2::PalwClaimStateV2,
+) -> Value {
+    use crate::palw_audit_door_v1::{
+        palw_audit_pool_of_claim_v1, palw_capacity_audit_gate_v1, palw_capacity_awaits_audit_v1, palw_capacity_claim_k_aud_v1,
+    };
+
+    let receipts = state.audit_status_of_v1(claim_id);
+    let Some(audited_at) = palw_capacity_audit_gate_v1(params, claim, receipts) else {
+        return json!({
+            "status": if receipts.is_some() { "unknown" } else { "not-applicable" },
+            "validReceipts": null, "requiredReceipts": null, "satisfied": null, "auditedAtDaa": null, "awaiting": null,
+        });
+    };
+    // The rooted row counts distinct, accepted auditors. The fold never
+    // re-evaluates these receipts against the current audit pool.
+    let awaiting = palw_capacity_awaits_audit_v1(params, claim, receipts);
+    let mut view = json!({
+        "status": "applicable",
+        "validReceipts": receipts.map_or(0, |status| status.receipts.len()),
+        "requiredReceipts": palw_capacity_claim_k_aud_v1(params, claim),
+        "satisfied": audited_at.is_some(),
+        "auditedAtDaa": audited_at,
+        "awaiting": awaiting,
+    });
+    if awaiting {
+        view["additionalEligibleBonds"] = json!(palw_audit_pool_of_claim_v1(state, params, claim_id, claim)
+            .iter()
+            .filter(|bond| !receipts.is_some_and(|status| status.has_v1(bond)))
+            .map(palw_bond_key_text_v1)
+            .collect::<Vec<_>>());
+    }
+    view
+}
+
 /// **`claimLifecycle`**: a chain claim (phase, void reason with its code, Gate C state with its code, the certification row: draws,
 /// approvals of k/m, deadline, held reward, outcome) or, when no chain claim has the id, a kernel-route claim's certification row and
 /// its held Final reward. `None` when neither is held.
@@ -192,6 +232,18 @@ pub fn palw_claim_lifecycle_json_v1(
     claim_id: &Hash64,
     clock: &PalwUserViewClockV1,
 ) -> Option<Value> {
+    claim_lifecycle_with_cut_v1(state, params, claim_id, clock, None)
+}
+
+fn claim_lifecycle_with_cut_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    claim_id: &Hash64,
+    clock: &PalwUserViewClockV1,
+    cut: Option<u64>,
+) -> Option<Value> {
+    use crate::palw_producer_v2::palw_producer_class_hold_v1;
+
     let rfc18 = params.rfc0018_v1();
     let policy = rfc18.map(|m| &m.certification);
     let now = clock.next_daa;
@@ -209,6 +261,9 @@ pub fn palw_claim_lifecycle_json_v1(
         let held = final_reached && status == "pending";
         let fused = state.class(&claim.class_id).is_some_and(|c| c.fused_attention);
         let attempt_refusal = crate::palw_g14_gates_v1::palw_g14_route_attempt_refusal_for_class_v1(params, now, fused);
+        // This is the same class authorization predicate as the MAD2 view.
+        // It does not inspect a proposed producer bond, capacity, or a Ticket.
+        let mining_hold = palw_producer_class_hold_v1(state, claim.class_id, now, true, cut);
         let mut reasons = Vec::new();
         if let Some(code) = &void_code {
             reasons.push(coded(code));
@@ -240,9 +295,16 @@ pub fn palw_claim_lifecycle_json_v1(
                 view["heldAttestorLots"] = json!(held_gate_c_lots_v1(state, r));
                 view
             }),
+            "capacityAudit": capacity_audit_json(state, params, claim_id, claim),
             "newAttemptOfClassNow": match &attempt_refusal {
                 Some(why) => json!({ "admitted": false, "code": crate::palw_g14_gates_v1::PALW_G14_ROUTE_ABSENT_CODE_V1, "why": why }),
                 None => json!({ "admitted": true }),
+            },
+            "newAttemptOfClassNowScope": "g14-route-only",
+            "miningAuthorization": {
+                "scope": "common-model-policy",
+                "authorized": mining_hold.is_none(),
+                "why": mining_hold.map(|hold| hold.detail(claim.class_id)),
             },
             "reasons": reasons,
         }));
@@ -278,6 +340,10 @@ pub fn palw_claim_lifecycle_json_v1(
             "amountSompi": h.amount, "heldDaa": h.held_daa, "producerBond": hex64(&h.producer_bond), "posterBond": hex64(&h.poster_bond),
         })),
         "certification": row.as_ref().map(|r| certification_json(r, policy, state.round_seed_anchor().map(|anchor| anchor.span))),
+        "capacityAudit": {
+            "status": "unknown", "validReceipts": null, "requiredReceipts": null,
+            "satisfied": null, "auditedAtDaa": null, "awaiting": null,
+        },
         "reasons": [coded(code)],
     }))
 }
@@ -674,7 +740,37 @@ pub fn palw_status_view_json_v1(
     palw_status_view_with_cut_v1(state, params, view, clock, None)
 }
 
+/// Compatibility entry point. The node uses the fallible read so an invalid
+/// custody record becomes a selected-state error, not a payment estimate.
 pub fn palw_status_view_with_cut_v1(
+    state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
+    clock: &PalwUserViewClockV1, cut: Option<u64>,
+) -> Option<Value> {
+    palw_status_view_checked_with_cut_v1(state, params, view, clock, cut).ok().flatten()
+}
+
+pub fn palw_status_view_checked_with_cut_v1(
+    state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
+    clock: &PalwUserViewClockV1, cut: Option<u64>,
+) -> Result<Option<Value>, crate::palw_state_v2::PalwStateV2Error> {
+    let custody = match view {
+        PalwStatusViewV1::Moe3Award(claim) => state.moe3_deferred_custody_view(claim)?,
+        _ => None,
+    };
+    let total = custody.as_ref().map(|_| state.moe3_total_worker_forfeit()).transpose()?;
+    let mut doc = palw_status_view_unchecked_with_cut_v1(state, params, view, clock, cut);
+    if let (Some(doc), Some(custody), Some(total)) = (doc.as_mut(), custody, total) {
+        deferred_custody::apply(doc, custody, total);
+    }
+    if let (PalwStatusViewV1::Moe3Award(claim), Some(doc)) = (view, doc.as_mut())
+        && let Some(facts) = state.moe3_gc2_award_observation(claim)
+            .map_err(crate::palw_state_v2::PalwStateV2Error::DeltaMismatch)? {
+        doc["gc2Reward"] = facts;
+    }
+    Ok(doc)
+}
+
+fn palw_status_view_unchecked_with_cut_v1(
     state: &PalwChainStateV2,
     params: &PalwStateParamsV2,
     view: PalwStatusViewV1,
@@ -683,7 +779,7 @@ pub fn palw_status_view_with_cut_v1(
 ) -> Option<Value> {
     let now = clock.next_daa;
     match view {
-        PalwStatusViewV1::ClaimLifecycle(c) => palw_claim_lifecycle_json_v1(state, params, &c, clock),
+        PalwStatusViewV1::ClaimLifecycle(c) => claim_lifecycle_with_cut_v1(state, params, &c, clock, cut),
         PalwStatusViewV1::ExecutorClaimsPage(bond, cursor) => {
             // Bound the scan even if none of the scanned claims belongs to this bond.
             let mut iter = state.claims_after(cursor);
@@ -789,9 +885,16 @@ pub fn palw_status_view_with_cut_v1(
             let funding = state.moe3_issued_funding(claim);
             let receipt = state.moe3_award_receipt(claim);
             let service = funding.as_ref().zip(receipt.as_ref()).filter(|(f, _)| f.expiry_close_slot.is_some())
-                .and_then(|(f, r)| crate::palw_state_v2::moe3_award::market_expiry::ServiceDebit::from_award(claim, r, f).ok());
+                .and_then(|(f, r)| crate::palw_state_v2::moe3_award::market_expiry::ServiceDebit::from_native_award(
+                    state.kernel_route()?,claim,r,f).ok());
+            let minimal=state.moe3_minimal_review_award(claim).ok().flatten();
             Some(json!({
             "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Award", "root": state.state_root(),
+            "minimalReviewSettlement":minimal.as_ref().map(|r|serde_json::json!({
+                "version":2,"offer":r.quote.offer,"payer":r.quote.payer,"feeFinalization":r.quote.fee_finalization,
+                "nominalSompi":r.quote.nominal_sompi.to_string(),"actualIssuedSompi":r.quote.issued_sompi.to_string(),
+                "panelBudgetSompi":r.quote.panel_budget_sompi.to_string(),"paidServiceSompi":r.quote.paid_service_sompi.to_string(),
+                "payerReimbursementSompi":r.quote.reimbursement_sompi.to_string(),"unissuedSompi":r.quote.unissued_sompi.to_string()})),
             "marketReserveFunding": service.zip(receipt.as_ref()).and_then(|(service, receipt)|
                 crate::palw_state_v2::moe3_award::market_expiry::ReserveDebit::from_award(service, receipt).ok()
                     .map(|debit| json!({

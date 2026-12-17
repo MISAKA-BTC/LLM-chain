@@ -1,0 +1,143 @@
+{
+  "accountScan": false,
+  "after": {
+    "at": "2026-12-17T03:27:49.094092+00:00",
+    "exit": 0,
+    "history": {
+      "activity": 0,
+      "authority": 0,
+      "boundary": 0,
+      "due": 0,
+      "generation": 0,
+      "opening": 0,
+      "registration": 0,
+      "seat": 0
+    },
+    "matchingPeers": 4,
+    "nativePostStateRoot": null,
+    "selected": {
+      "block": "728e99d6128d6196944bb74ab6dfe2033dc7b314201ef390516e5ec32c068aac9c3540f8c620dd1a2ad190bcace16ceb9da17387c8548822c1d12586046ffd3e",
+      "blue": 128034,
+      "daa": 31270,
+      "parentStateRoot": "1d75e9de8e01e730f6ea87e4de8778f5c9bec3cd5fa973a2f603e26e47552ca90b286c200668a18d7bb6a23453fa79e6fc27fe9d09cc26c6fced79fbd4404e03"
+    },
+    "tipSha256": "eb31b2ad0254fb0ec2525221d82ac498a2d6fd24838bfe877afc9c8a937e1e27"
+  },
+  "batch": {
+    "expectedMassRefusals": 12,
+    "ok": true,
+    "parityPasses": 3,
+    "stable": true,
+    "successfulControls": 12
+  },
+  "clientCommit": "846fca09e88e2e9de623207d595047a1b255fb17",
+  "diagnosticOnly": true,
+  "exitCodes": {
+    "batch": 0,
+    "browser": 0,
+    "build": 0,
+    "epoch38": 0,
+    "rollback-coinbase": 0,
+    "wallet": 0,
+    "walletweb": 0
+  },
+  "logSha256": {
+    "batch": "1d4ffedb5748695f052dd567141a9e7d03c4b52c2cda7849608d3a71ce965fd0",
+    "browser": "ab045d8a0c487b239d12b75538f4d74850b094b909d4642074fb7c167345ca3e",
+    "build": "bc0b43e2c06d1fb04102406db1ebf9ad6aa74cafb4461a8cdb4d9fb0046a4f71",
+    "epoch38": "30bd2e9259edbb5df20f29f7bee169afd87c4951f07b839085285707d178887f",
+    "rollback-coinbase": "158b379c552619eeb89b3d7163e9a56eef6ff10edaa2fbb87086a4b8a5b91404",
+    "wallet": "3fe80e2eb4e0b4ae0d181dfe08fd1cca60d3c5a0326241c30dc9d1e815a7c97c",
+    "walletweb": "dcd4668a982fa708df2efc4b735aba29e88bac0ea04e5b781e7313aedd665219"
+  },
+  "offlineRecheck": true,
+  "probeWrapperError": "TypeError at final sha(Path), probe function expects bytes",
+  "probeWrapperExit": 1,
+  "publicRollbackObserved": false,
+  "recheckSha256": "7c130ba09b83020b775ff8c5bfa09ecb27cf56aa710cfe92c4915b7880064ea0",
+  "reports": [
+    {
+      "atJst": "2026-12-17T12:26:30.612935+09:00",
+      "exit": 0,
+      "sha256": "f78df8547c79d0c2f16fe47dffd8a79f4503fd3b15c1fed4f6acb766db6194ab",
+      "virtualDaa": [
+        [
+          31270,
+          31270
+        ],
+        [
+          31270,
+          31270
+        ]
+      ]
+    },
+    {
+      "atJst": "2026-12-17T12:26:48.474147+09:00",
+      "exit": 0,
+      "sha256": "d7bde03235a23d6043285226db358ed083a0be8689c2761f00f17a9c9f6cf569",
+      "virtualDaa": [
+        [
+          31270,
+          31270
+        ],
+        [
+          31270,
+          31270
+        ]
+      ]
+    },
+    {
+      "atJst": "2026-12-17T12:26:50.726251+09:00",
+      "exit": 0,
+      "sha256": "a76f5aea07f18afc9c1b919242e3debbe99ae1bc07d2d558e71ecc33bd18f260",
+      "virtualDaa": [
+        [
+          31270,
+          31270
+        ],
+        [
+          31270,
+          31270
+        ]
+      ]
+    },
+    {
+      "atJst": "2026-12-17T12:27:07.131949+09:00",
+      "exit": 0,
+      "sha256": "bd18a6212d822b0a92c52d3501195e68c4c4f53d45204b27b54dd28bd766ee2a",
+      "virtualDaa": [
+        [
+          31270,
+          31270
+        ],
+        [
+          31270,
+          31270
+        ]
+      ]
+    }
+  ],
+  "sameSinkDuringReads": true,
+  "sdk": {
+    "nodejs-sdk": {
+      "js": "9bcf3a4f1460e3116273620cf1df2fe25163a84ba86acc057e0e3e7532ede896",
+      "revision": "846fca09e88e2e9de623207d595047a1b255fb17",
+      "wasm": "00d5140b810c2197e2e1a583f42bc2d4955cfd569af4536c61550f15a4bff8b7"
+    },
+    "web-core": {
+      "js": "965c853fe5d7a1de26295dcd009cdb163afbe8c6d486917d8d23ffeb9aabc01a",
+      "package": "6dc1b06d6b093e9cccb20bee06a93836eee0420ae26803ca2ce4065d82f070d1",
+      "revision": "846fca09e88e2e9de623207d595047a1b255fb17",
+      "wasm": "8faf78b7d2b45764b6f04a305fa4b5241fd8e4a824e8d0ae55bec0ea2dedd9a4"
+    },
+    "web-sdk": {
+      "js": "38163a82d65e060538771561d0f3cb5093828219eb317c5967a22fa6bb37c053",
+      "package": "6dc1b06d6b093e9cccb20bee06a93836eee0420ae26803ca2ce4065d82f070d1",
+      "revision": "846fca09e88e2e9de623207d595047a1b255fb17",
+      "wasm": "ffc76ad6be1b71531a1a47386545ed527c525acdbf426b3735aaa327d5320338"
+    }
+  },
+  "server": "prior public build",
+  "verifiedConnections": 16,
+  "wrapperLogSha256": "0764b06d7ec1f9fe04ac3443bd414d9e49a9c2bff3026aa598effb555c7c023f"
+}

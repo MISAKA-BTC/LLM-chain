@@ -571,7 +571,16 @@ pub(super) fn prepare_ordered_prefix_v1<'a>(
         }
         bmr1::review_hold::expire(&mut builder, ctx.daa_score)?;
         bmr1::producer::sweep(&mut builder, ctx.daa_score)?;
+    }
+    if extras.private_common_admission || extras.bmr1_policy.is_some() {
+        // Same prospective rule as rehearsal; no legacy Court expiry effects.
+        qf1_terminal_court::sweep_minimal_deferred_awards(&mut builder, parent, ctx)?;
+    }
+    if extras.private_common_admission {
         bmr1::qf1::sweep(&mut builder, ctx.daa_score)?;
+        // The selected fold and accepted-prefix replay share this transition.
+        // Historical blocks never committed the rehearsal-only ROLE sweep.
+        if extras.common_role_release_v2 { bmr1::common_tb1::sweep(&mut builder, ctx.daa_score)?; }
         if extras.model_review_limit_daa.is_some() { bmr1::model_service::sweep(&mut builder, ctx.daa_score)?; }
         if let Some(review) = review {
             common_admission::apply_review(&mut builder, parent.last_point().map(|p| p.block), ctx, review)?;

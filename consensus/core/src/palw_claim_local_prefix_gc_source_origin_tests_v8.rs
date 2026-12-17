@@ -158,6 +158,74 @@ fn exact_edges(state: &PalwChainStateV2, params: &PalwStateParamsV2) -> Vec<(Pre
     edges
 }
 #[test]
+fn role_release_closed_replay_requires_the_same_retained_body() {
+    use super::super::palw_claim_local_exact_closed_source_v5::authenticate_closed_writer_v5;
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(2), 4, 1000, 100, 1000, 0)
+        .unwrap()
+        .with_claim_local_settlement_from_daa(Some(0));
+    let keys = dsa::generate_key_pair([91; 32]);
+    let pk = keys.verification_key.as_ref().to_vec();
+    let native = crate::palw_tir_public_claim_v1::palw_tir_public_frame_fixture_ruled_v1(2, |j| j.executor_pubkey = pk.clone(), None);
+    let source_job = native.frame.original_v1().clone();
+    let a = crate::palw_freeprompt_v3::fp_claim_id_v3(&source_job);
+    let a_born = claim(&source_job, point(10));
+    let horizon = source_job.trace_retention_daa;
+    assert!(horizon > 30);
+    let mut state = PalwChainStateV2::genesis();
+    state.kernel_route = Some(crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(
+        crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(11), h(12)),
+        None,
+        misaka_palw_kernel::rows::LedgerScalarsV1 { daa: 30, burned: 0 },
+    ));
+    state.last_point = Some(point(30));
+    let closed = compact::PalwClosedClaimSourceV1 {
+        version: 1,
+        ruleset: crate::Hash::from_bytes([11; 32]),
+        claim: a,
+        birth: point(10),
+        original: a_born.clone(),
+        terminal_phase: PalwClaimPhaseV2::Final { final_daa: 11 },
+        closed_at: point(12),
+        material_until: horizon,
+        winner: None,
+        approval: vec![],
+        permitted: true,
+    };
+    let current = crate::Hash::from_bytes([22; 32]);
+    let accepts = |s: &PalwChainStateV2, active, writer, row: &compact::PalwClosedClaimSourceV1, deny| {
+        let extras = PalwTransitionExtrasV1 {
+            common_role_release_v2: active, native_fact_ruleset: writer, ..Default::default()
+        };
+        let b = TransitionBuilder::new(s, &params, false, false, false, false, &extras);
+        authenticate_closed_writer_v5(&b, row, deny).unwrap()
+    };
+    assert!(accepts(&state, false, Some(closed.ruleset), &closed, false));
+    assert!(!accepts(&state, true, Some(current), &closed, false));
+    let mut k = vec![b'S'];
+    k.extend_from_slice(a.as_byte_slice());
+    state.kernel_route.as_mut().unwrap().aux.insert((PALW_CLAIM_LOCAL_TABLE_V1, k), borsh::to_vec(&closed).unwrap());
+    assert!(!accepts(&state, false, Some(current), &closed, false));
+    assert!(!accepts(&state, true, None, &closed, false));
+    assert!(accepts(&state, true, Some(current), &closed, false));
+    assert!(!accepts(&state, true, Some(current), &closed, true));
+    let mut denied = closed.clone();
+    denied.permitted = false;
+    assert!(!accepts(&state, true, Some(current), &denied, false));
+    assert!(accepts(&state, true, Some(current), &denied, true));
+    for mut changed in [closed.clone(), denied] {
+        let deny = !changed.permitted;
+        changed.approval.push(1);
+        assert!(!accepts(&state, true, Some(current), &changed, deny));
+        changed.approval.clear();
+        changed.birth.block = h(4);
+        assert!(!accepts(&state, true, Some(current), &changed, deny));
+        changed.birth = closed.birth;
+        changed.ruleset = crate::Hash::from_bytes([33; 32]);
+        assert!(!accepts(&state, true, Some(current), &changed, deny));
+    }
+}
+
+#[test]
 fn rfc40_scoped_retired_prefix_edge_survives_f1_release_and_exact_birth_reuse() {
     let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(2), 4, 1000, 100, 1000, 0)
         .unwrap()

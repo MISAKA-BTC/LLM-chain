@@ -96,11 +96,16 @@ impl Params {
             return self.mainnet_model_profile_at(daa);
         }
         let profile = self.palw_t12_model_governance?;
-        (self.is_palw_testnet12_genesis() && profile.valid_terms() && profile.pause_sompi == 0 && profile.resume_sompi == 0 && daa >= profile.activation_daa
+        let plan = if self.is_paid_devnet() {
+            self.palw_tb1_bootstrap_plan_at(daa)?
+        } else {
+            Self::palw_t12_public_tb1_plan_id_v1()
+        };
+        ((self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && profile.valid_terms() && profile.pause_sompi == 0 && profile.resume_sompi == 0 && daa >= profile.activation_daa
             && self.palw_full_protocol_v1_fence()?.daa_score() == profile.full_protocol_daa
             && self.palw_current_protocol_cut() == Some(profile.activation_daa)
             && self.palw_common_admission_v1_fence()?.is_active(profile.activation_daa)
-            && profile.admission_plan == Self::palw_t12_public_tb1_plan_id_v1()).then_some(profile)
+            && profile.admission_plan == plan).then_some(profile)
     }
 
     pub fn mainnet_model_profile_at(&self, daa: u64) -> Option<ModelGovernanceProfile> {

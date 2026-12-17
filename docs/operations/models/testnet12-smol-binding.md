@@ -148,7 +148,9 @@ jq -en --arg anchor "${PROPOSAL_ANCHOR:?}" --arg commitment "${PROPOSAL_COMMITME
 
 `PROPOSAL_ID` は64 Bの提案識別子（16進128桁）。`THREE_VOTES_JSON` は各委員の正規出力から `slot` と `signatureHex` の2項目を取り出した3要素の配列。anchor・commitmentと釣銭txidには選択枝で受理された値を使用する。
 
-後続の委員会登録・提案・開示・投票では、smol_admission_carriers.py が署名済み取引と手数料予約を同じ SQLite トランザクションで保存する。出力を受け取る前に中断した場合は、同じ DB から各段階の送信用取引を復元できる。
+後続の委員会登録・提案・開示・投票では、最初の予約と同じ永続DBを使い続ける。署名準備から予約保存まで、同じDBの隣の `.prepare.lock` で排他し、予約済みの段階と入力を署名前に拒否する。動作中にロックファイルを移動・削除しない。別のDBを指定した場合や、署名後に保存が完了する前に中断した場合は、予約照会だけでは再署名を防げない。再試行前に原票・署名記録・選択枝とmempoolを照合する。
+
+smol_admission_carriers.py は署名済み取引と手数料予約を同じ SQLite トランザクションで保存する。出力を受け取る前に中断した場合は、同じ DB から各段階の送信用取引を復元できる。
 
 ```bash
 python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup enrollment --include-transaction
@@ -156,7 +158,9 @@ python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup enrollment -
 
 段階名は enrollment、proposal、disclosure、vote。提案・開示の2件は一括で保存される。lookup は予約 ID・手数料・入力・transaction を読み出す。実際の再送前には同 ID の収録と mempool、対象段階の台帳状態を照合する。旧 DB の ID のみの予約には取引本体がないため、当時の署名済みファイルを使用する。
 
-新しい予約では、取引をまとめた元の提出用JSONも同じDBに保存する。提案と開示の2件を一緒に復元するには以下を使う。
+ノードで設定を上書きしている場合は、`review-binding`、`enrollment`、`proposal`、`vote` に同じ `--override-params-file`、照合済みのLinux RC1 `--cli`、同じノードの `--borsh-port` と `--rpc-port` を指定する。選択先端が確約する親の状態と手元の資料を照合する。`proposal` と `vote` は委員登録後に限り、別途承認済みの手数料入力で署名する。`vote` は元の提案名簿の3票を集約する。追加の開示費用を伴う `canonicalWork` はこの2取引の承認範囲外。初回委員登録の期限超過はこの手順では復旧できない。
+
+監査用の原票にはCLIの `point` と `reviewDaa` が含まれる場合がある。提案と開示の原票を同じ予約DBから照会するには以下を使う。
 
 ```bash
 python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup-packet proposal
@@ -164,9 +168,10 @@ python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup-packet propo
 
 提案packetの `selectedParent` は照合済みの台帳状態、`templateParent` はその状態をheaderで確約した選択tip。heartbeatはこの親子関係と、提案・開示の両方を含むtemplateの合意markerを確認する。復元時にどちらのhashも書き換えない。初期のDBに提出用JSONがない場合は元のbuilder出力を使う。
 
-heartbeat用の入力は、署名済み取引を予約した同じDBから復元する。段階名は `enrollment`、`proposal`、`vote`。以下は集約票のJSONを標準出力に表示する。
+heartbeat用の入力は、署名済み取引を予約した同じDBから復元する。段階名は `enrollment`、`proposal`、`vote`。提案はheartbeatが受け取る9項目に限る。監査用の原票はそのまま保持する。以下は提案と集約票それぞれの復元例。
 
 ```bash
+python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" heartbeat-packet proposal
 python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" heartbeat-packet vote
 ```
 

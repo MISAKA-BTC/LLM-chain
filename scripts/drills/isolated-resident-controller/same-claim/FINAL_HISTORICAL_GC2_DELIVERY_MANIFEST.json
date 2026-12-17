@@ -1,0 +1,1969 @@
+{
+  "archivalDraftsAndFailuresAreEvidenceOnly": true,
+  "bundle": {
+    "bytes": 4566123,
+    "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_final_delivery_01/historical-gc2-final-closed-refs-reviewed.tar.gz",
+    "sha256": "c7bb5665d2c36032dc8494896d57e1c101cd2a8c92aff11b15d43e4bde91c095"
+  },
+  "deliveryOwner": "qualification_audit; root retains sole native execution ownership",
+  "evidenceDestination": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-historical-gc2-closed-refs-01",
+  "firstGen6Preserved": {
+    "authority": {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_key06_primary_authority_v1.py",
+      "sha256": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0"
+    },
+    "oldPendingMustKeepOriginalScopeAndWorker": true,
+    "planner": {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_key06_plan_v2.py",
+      "sha256": "39ec0762a14f815344587ab15c6b04d99aa457eb3b2832474554bde44b5b182b"
+    }
+  },
+  "memberCount": 326,
+  "members": [
+    {
+      "bytes": 28645,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/advance_same_claim_c1_primary_v1.py",
+      "sha256": "1fa9da2d615221edab9d533ac4a463441f9f43eb78f40aae757c213ba7c6e73e"
+    },
+    {
+      "bytes": 1281,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/advance_same_claim_c1_primary_v1.py.patch",
+      "sha256": "f02f88fbf780a26191138b4a8cb0088e6afe713cfbf41f5e992c8fc2075e4f29"
+    },
+    {
+      "bytes": 12243,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/author-closed-reference-tests-01.json",
+      "sha256": "2567b7e78ee5a0f28b02a32594a0f9498b59d15e051c89b367485e050723d20d"
+    },
+    {
+      "bytes": 7843,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/author-closed-reference-tests-01.log",
+      "sha256": "efde0d6a7b74b657a41cbbdbc0ef99ff1ce44b23f001b91412acc8c70906a45d"
+    },
+    {
+      "bytes": 1529,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/author-policy2-c1-graph-01.log",
+      "sha256": "c00e6659532258d17ba72c555fdbe23e6290892c3d4d4640e89a14f4d1fee96b"
+    },
+    {
+      "bytes": 19135,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/author-policy2-c1-graph-02.json",
+      "sha256": "c160974da8c0382fd82dd134ccc284bf89eef6ac1bf3729db968396863ed4a73"
+    },
+    {
+      "bytes": 4494,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/author-policy2-c1-graph-02.log",
+      "sha256": "eccac50a3bceab896c8630c4f6471e46896763367a5ecd4deaa7d17e66f3f304"
+    },
+    {
+      "bytes": 34886,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/base_paid_group_controller_v6.py",
+      "sha256": "220ac10fff22f52d02334eae8dd1b6f489d7a721a3c0d5e06b1a3e80441f60b3"
+    },
+    {
+      "bytes": 725,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/c1-graph-candidate-manifest-path.patch",
+      "sha256": "3f5a5b2a7c5b9da5b38f57b542555444628afd8168916ba05bae0051bdec1f6d"
+    },
+    {
+      "bytes": 1057,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/c1-graph-manifest-reference-correction.json",
+      "sha256": "4672f3ae4b6d64dbfb7c0d1f7d17b4ce3a5bb65ee0b468aa58a02ed85bad1d7a"
+    },
+    {
+      "bytes": 12243,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/independent-closed-reference-tests-01.json",
+      "sha256": "5d58a8893912f49e5eeca1d319480270a6629fa7dee9b28f2c28a5fcd7adc5c2"
+    },
+    {
+      "bytes": 7848,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/independent-closed-reference-tests-01.log",
+      "sha256": "c5d5e67a90ab3a299a5c32b804284217be660c7a2fe9ad49ae930c5cc72e0d9e"
+    },
+    {
+      "bytes": 19135,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/independent-policy2-c1-graph-01.json",
+      "sha256": "c160974da8c0382fd82dd134ccc284bf89eef6ac1bf3729db968396863ed4a73"
+    },
+    {
+      "bytes": 4494,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/independent-policy2-c1-graph-01.log",
+      "sha256": "eccac50a3bceab896c8630c4f6471e46896763367a5ecd4deaa7d17e66f3f304"
+    },
+    {
+      "bytes": 11248,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/native-source/c1.rs",
+      "sha256": "c236faa61696d208eec234aa6781d6b2de44daa2be53fb39ebf1673b6677ad66"
+    },
+    {
+      "bytes": 3759,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/native-source/c1_registration.rs",
+      "sha256": "1c4566c0c5b4ac77a096ead9a6e4fba8613db10ccde7e6532a6fb5f9f4252f9c"
+    },
+    {
+      "bytes": 14013,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/native-source/certificate.rs",
+      "sha256": "890fe1497c49dd833d8474c3c78a7180e9d8811f9084ecc73d2a711c8e4a5664"
+    },
+    {
+      "bytes": 20141,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/native_c1_primary_v1.py",
+      "sha256": "48267f9d4af45dd7321357539c53d9fa460e55af453bdb284ab3c4eaedb3f891"
+    },
+    {
+      "bytes": 12959,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/native_worker_wire.py",
+      "sha256": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d"
+    },
+    {
+      "bytes": 10853,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/prepare_native_c1_primary_plan_v1.py",
+      "sha256": "bdab1582e1ef1e8bc1be26beef36d0182d28f582af0bcb8d8acee41c06fcda88"
+    },
+    {
+      "bytes": 647,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/prepare_native_c1_primary_plan_v1.py.patch",
+      "sha256": "866c56e59e2046d076bc877293d33ec5f0b8dfc69127c23156c6060267038617"
+    },
+    {
+      "bytes": 23078,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/review_historical_c1_pipeline_closed_refs_v1.py",
+      "sha256": "8177e9f26b3206872be9da87d0d8f939e2df36620b27f2383c6817dcbe1f60e6"
+    },
+    {
+      "bytes": 23071,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/review_historical_c1_pipeline_v1.py",
+      "sha256": "1f0252d522e363c11f879b37abfd9ccf3b2f221135c45fa1aa1b31a0ca41ce87"
+    },
+    {
+      "bytes": 703,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/review_historical_c1_pipeline_v1.py.fixture.patch",
+      "sha256": "c3a90c37aa893e937cb8e5f948a1ef8284cc8011416c8d1994d07ce792f0f6df"
+    },
+    {
+      "bytes": 32214,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/test_native_c1_primary_v1.py",
+      "sha256": "c66894b5463fc4bec99c84b3bed02746982e5743801eafbe9308e92f842f74ac"
+    },
+    {
+      "bytes": 1525,
+      "path": "downstream_p2_audit_01/c1_historical_integration_candidate_03/test_native_c1_primary_v1.py.fixture.patch",
+      "sha256": "91c2a8effe0d89764647ba156082c809ad7c939e0dbddf6f7f249aa3c8f56264"
+    },
+    {
+      "bytes": 11911,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/author-closed-reference-tests-01.json",
+      "sha256": "70a8e308a634384b6687d313e2ef679bfb128930fb20e004579870fa708f8dd8"
+    },
+    {
+      "bytes": 6938,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/author-closed-reference-tests-01.log",
+      "sha256": "721a036a03494bec466ffa282cae0206939eec2554c8f3f0b5ca571717f059d7"
+    },
+    {
+      "bytes": 1029,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/fixtures/SOURCE_MANIFEST.json",
+      "sha256": "694c318b2b7170c685936ed43eab16795c4873b5d05f537c594c966b9c836505"
+    },
+    {
+      "bytes": 1202105,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/fixtures/after.json",
+      "sha256": "ab18833b92deb959b2d406bc98230e634c46f35b6c80282a1d86f7d483584101"
+    },
+    {
+      "bytes": 1141553,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/fixtures/readback.json",
+      "sha256": "a25efa693f29363c60814c08dab2ce65f053eb75523ffb7507ace9c2a831d17e"
+    },
+    {
+      "bytes": 21262,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/fixtures/submitted.json",
+      "sha256": "34ad00ab0500f2c78c6d811a97bb647e801bb7dda45356fb7d463809be2bc79a"
+    },
+    {
+      "bytes": 14394,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/fixtures/transaction-proof.json",
+      "sha256": "540feca792a1fc3481b1c0e0a8c93e16a065cffd7611d26f217e903239239fa6"
+    },
+    {
+      "bytes": 11911,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/independent-closed-reference-tests-01.json",
+      "sha256": "a5ab91d112792885252b72f057e2a0c2bc1442753dbd91736fb07baaa5ae7e92"
+    },
+    {
+      "bytes": 6943,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/independent-closed-reference-tests-01.log",
+      "sha256": "70d58c49c91167802a2cbbfdf2221b12fff0d61fe6678e125aa83ebe1fac30a1"
+    },
+    {
+      "bytes": 47574,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/ordinary_fee_coordinator_checkpoint_base_v2.py",
+      "sha256": "eda234fbb44204397e23604bb0ed593f614842a0d786421a051d116984bcd957"
+    },
+    {
+      "bytes": 47649,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/ordinary_fee_coordinator_future_base_v1.py",
+      "sha256": "e5e2acfeb22f87fe53e617ba70fdc73b4e9c24a9c0acf76357967d7e802a7dc9"
+    },
+    {
+      "bytes": 49635,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/ordinary_fee_coordinator_future_v2.py",
+      "sha256": "b0b64fa5232a21897292db78c7818de087d1ef01ed2a5b9d597e313b1f38213a"
+    },
+    {
+      "bytes": 1069,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/ordinary_fee_coordinator_future_v2.py.patch",
+      "sha256": "d6e49fe133bdc1b24a8f8bdcedd8182c1c2b6c2eef86c651e495fda8bfcdeee7"
+    },
+    {
+      "bytes": 28005,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/test_future_fee_v2_boundaries.py",
+      "sha256": "fd57db200efaad865f79835a3b82f7fe62125ee7519fdcad307d6981f76b2db2"
+    },
+    {
+      "bytes": 3997,
+      "path": "downstream_p2_audit_01/future_fee_v2_candidate_03/test_future_fee_v2_boundaries.py.fixture.patch",
+      "sha256": "7068e391b57a3df3f9e99e5b7b239dfee5a0554d33cb2a40479a9866ac6455a6"
+    },
+    {
+      "bytes": 8658,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/author-closed-reference-tests-01.json",
+      "sha256": "671a3d065b07077d8b1ef2ca9cb78545a19faa3db3667fb6519f267f91aa3f05"
+    },
+    {
+      "bytes": 5364,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/author-closed-reference-tests-01.log",
+      "sha256": "53e1fd72d89498841948cad840a7323fddfb3b2307965ce5f743adb52ef39aab"
+    },
+    {
+      "bytes": 7676,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/author-closed-reference-tests-02.json",
+      "sha256": "e4d12ab4c41ab5202f52ed506524e0aced4437ab94803f6f59aadd1025548e1e"
+    },
+    {
+      "bytes": 4383,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/author-closed-reference-tests-02.log",
+      "sha256": "66196e0dd8b59c20d9a84e0be01d4d3b2d6e887461f4b5055c1872286dc7c0d7"
+    },
+    {
+      "bytes": 1002,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/closed-reference-fixture-correction.json",
+      "sha256": "27547b1b67b660f8dee16a0268ab8d1b6b9ae2380dfd9f8066dd1d79689948d5"
+    },
+    {
+      "bytes": 18803,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/fixtures/node-1.json",
+      "sha256": "341b243d87035ced21d4a9665aecf27606c6e7d9f1ed1e3abfeb34ef1260c290"
+    },
+    {
+      "bytes": 18803,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/fixtures/node-2.json",
+      "sha256": "7be4cfc7b77750e96b9cc49992dd5e612d1ec3794c6ab9fdad0b685876a13648"
+    },
+    {
+      "bytes": 18803,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/fixtures/node-3.json",
+      "sha256": "b65c9ae43d6c59c7791b3214f4726174cd22409aee52a6a38f24afa2bed4f05e"
+    },
+    {
+      "bytes": 18803,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/fixtures/node-4.json",
+      "sha256": "0c5a217a3816d94d773eeb9785fcdf6393bd8116d51dd6cf73387d88750be5c1"
+    },
+    {
+      "bytes": 3327,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/fixtures/readback.json",
+      "sha256": "07275da928345d49d0cc8d81ed9b51cdc9b8ead78f70ec341cc890c0b91e1ef1"
+    },
+    {
+      "bytes": 7676,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/independent-closed-reference-tests-01.json",
+      "sha256": "888eef79d86219ad135ea4403eae9c20fe895532f9bbea80b8567390e1ca3cff"
+    },
+    {
+      "bytes": 4383,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/independent-closed-reference-tests-01.log",
+      "sha256": "c9def5fae31c9624fbc4f43df6b4fc8daee63e948027750ff0d3e9232716bc10"
+    },
+    {
+      "bytes": 12959,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/native_worker_wire.py",
+      "sha256": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d"
+    },
+    {
+      "bytes": 18883,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/prepare_native_key06_plan_base_v1.py",
+      "sha256": "efff609acc6b25d758d83112063c049afc754e2304849f78327fcb049b936759"
+    },
+    {
+      "bytes": 19742,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/prepare_native_key06_plan_v3.py",
+      "sha256": "dabac512c2bf20b36e40be3b37fb89742430a4d97f8075181a43f2fb85812b61"
+    },
+    {
+      "bytes": 2189,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/prepare_native_key06_plan_v3.py.patch",
+      "sha256": "ff946f412090dd2af1487345d7bcb52a91b74a20247d3cd7d1763d0316a8be3a"
+    },
+    {
+      "bytes": 1287,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/test-closed-reference-fixture-correction.patch",
+      "sha256": "d9a9408b7fc5ce2bea49e58bce7b15d48f3ce891b1abd87c476242750e82c1b1"
+    },
+    {
+      "bytes": 18997,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/test_key06_native_mempool_shape_v3.py",
+      "sha256": "890505d106958b922635c45b2e998d3f283b56bb8c484059379ca52646d07776"
+    },
+    {
+      "bytes": 7751,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/test_key06_native_mempool_shape_v3.py.fixture.patch",
+      "sha256": "0946e021e5224781a48cedfb97c68d6f0b89959740adab03ec266827cef45a61"
+    },
+    {
+      "bytes": 19036,
+      "path": "downstream_p2_audit_01/key06_planner_v3_candidate_02/test_key06_native_mempool_shape_v3_closed_refs.py",
+      "sha256": "f9aaf3998279e2c38530040bdcc54296c1b09f6cfc671fbe3c23d02cde4a468a"
+    },
+    {
+      "bytes": 3895,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/DELIVERY_MANIFEST.json",
+      "sha256": "cba3b2c2e2bc0d6ce8aba152cdf85ac96bd3e825431ff635c3ffb5b8e59a3fcc"
+    },
+    {
+      "bytes": 2875,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/INDEPENDENT_KEY06_AUTHORITY_V2_REVIEW_01.ja.md",
+      "sha256": "67809796ad1b174daf1529f750d51c9c73c4aa98f8400dc6544bdea0415694cb"
+    },
+    {
+      "bytes": 2791,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/KEY06_AUTHORITY_V2.ja.md",
+      "sha256": "cc1281d728ea9e09a7ce15ab42b9e6c614a6a77ae06845702a203906723270c0"
+    },
+    {
+      "bytes": 3087,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/authority-v1-to-v2.patch",
+      "sha256": "20a4eec11588e8c9391b06af0473d4a9bb2a14c0a3c3e277ff140f7d9f1bd06c"
+    },
+    {
+      "bytes": 13290,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/independent-offline-boundaries-01.json",
+      "sha256": "3e621ec15deed26a3843a005633d48755df8e6b973827e540b09e1a0159a8a34"
+    },
+    {
+      "bytes": 13192,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/independent-offline-boundaries-01.log",
+      "sha256": "75c06da21c3f26b60b7d3d3ca57d9590d6a95b45cde9808b07dc48c87d9d3a7d"
+    },
+    {
+      "bytes": 24093,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/native_key06_primary_authority_base_v1.py",
+      "sha256": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0"
+    },
+    {
+      "bytes": 25093,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/native_key06_primary_authority_v2.py",
+      "sha256": "e95a9c3ad59e84dafa1769cbff444c1d66eaa662b770cedea2da8187783502fd"
+    },
+    {
+      "bytes": 12959,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/native_worker_wire.py",
+      "sha256": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d"
+    },
+    {
+      "bytes": 13290,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/offline-boundaries-01.json",
+      "sha256": "c198ce98c694061bdf50fa357120eb623d3e70701eb40feeec0a93960fe8c8f9"
+    },
+    {
+      "bytes": 38822,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/test_native_key06_primary_authority_v2.py",
+      "sha256": "4f29ead9896afb89e3ea33f902ee460672ea94e82a72ceed8078c9eda69ad663"
+    },
+    {
+      "bytes": 209349,
+      "path": "downstream_p2_audit_01/key06_primary_authority_v2_01/transfer-payload.json",
+      "sha256": "4de74d20e07bd9f3bd8a9575949cbce36c2ea5532a42cb4035ee5ba70edb7399"
+    },
+    {
+      "bytes": 11145,
+      "path": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/author-closed-reference-tests-01.json",
+      "sha256": "3703fcc22eed334326d8eb6f39df273818022fc2359be474a78c4f19640c1217"
+    },
+    {
+      "bytes": 8510,
+      "path": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/author-closed-reference-tests-01.log",
+      "sha256": "aff47245d7cdc3231165c1838af43ee6cfb539ac17ead9000aee79f1211c8e4d"
+    },
+    {
+      "bytes": 11145,
+      "path": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/independent-closed-reference-tests-01.json",
+      "sha256": "59a1ae3a83bf5ec43c0bcff84811612bb6c65edd13c81385176e48c331d67422"
+    },
+    {
+      "bytes": 8515,
+      "path": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/independent-closed-reference-tests-01.log",
+      "sha256": "c1c44d2802af48264b277f333064c33110fca8194041ccb4a20571a55c104a83"
+    },
+    {
+      "bytes": 45906,
+      "path": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/ordinary_fee_coordinator_history.py",
+      "sha256": "14f0d0e068374c0386a2097f6705937b8c99e849942f61ff8f0e02e2d64f081d"
+    },
+    {
+      "bytes": 11424,
+      "path": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/prepare_key06_tail_funding_base_v1.py",
+      "sha256": "e19c3a7f04dd422f52601d29fb3d908368cec030a01f2da2e611bfa674c5e809"
+    },
+    {
+      "bytes": 17479,
+      "path": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/prepare_key06_tail_funding_v2.py",
+      "sha256": "eabae2548d34078407ca1a9eb8cd9bf97f7cb5d60029907114435729d54a24c1"
+    },
+    {
+      "bytes": 743,
+      "path": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/prepare_key06_tail_funding_v2.py.patch",
+      "sha256": "4282cabfb105aea2c125451d542bc9d95eeefcf6ead1f191472764947a1535ad"
+    },
+    {
+      "bytes": 25040,
+      "path": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/test_key06_tail_runtime_lineage_v2.py",
+      "sha256": "60b538715629843f43023092bf77a7fa3a69f78becbd70ce3c34cb2220fc4756"
+    },
+    {
+      "bytes": 3460,
+      "path": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/test_key06_tail_runtime_lineage_v2.py.fixture.patch",
+      "sha256": "4c45b5ab07aa93aa0be84fd248270c6a95636b119464f077e758f6b60acbbfad"
+    },
+    {
+      "bytes": 6311,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/author-closed-reference-tests-01.json",
+      "sha256": "e895550c61a346c5fb85d7ac2edc89712202a0ad501db1099790ac231db50de0"
+    },
+    {
+      "bytes": 3870,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/author-closed-reference-tests-01.log",
+      "sha256": "6b7459a270f11fcd6519524572398c608351bcf038d5caff5afbe30683804628"
+    },
+    {
+      "bytes": 6311,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/independent-closed-reference-tests-01.json",
+      "sha256": "67abc82541741279b83f4e5103a6a4792816cb7b980adc852229ce7c0494bffd"
+    },
+    {
+      "bytes": 3875,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/independent-closed-reference-tests-01.log",
+      "sha256": "d6418a2b05038bc5ee6251d5bad919978a5d289fcf316c50405a1c4427231067"
+    },
+    {
+      "bytes": 11424,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/prepare_key06_tail_funding_base_v1.py",
+      "sha256": "e19c3a7f04dd422f52601d29fb3d908368cec030a01f2da2e611bfa674c5e809"
+    },
+    {
+      "bytes": 17479,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/prepare_key06_tail_funding_candidate_v2.py",
+      "sha256": "eabae2548d34078407ca1a9eb8cd9bf97f7cb5d60029907114435729d54a24c1"
+    },
+    {
+      "bytes": 73280,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/same_claim_orchestrator_base_v3.py",
+      "sha256": "a67e66dec4232eaf2cd1a1d02d7a144f6241456b96dec34c2520eb615301daea"
+    },
+    {
+      "bytes": 73574,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/same_claim_orchestrator_v4.py",
+      "sha256": "6fbe6201c87a5a4cbf8432942e46a56c19ca122fe1405667e446659b45b29e9b"
+    },
+    {
+      "bytes": 545,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/same_claim_orchestrator_v4.py.patch",
+      "sha256": "a45a4675587b13c6de68452bd9297e85b086264419cbf97f0a811350ae9ce2e3"
+    },
+    {
+      "bytes": 14866,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/test_orchestrator_allocation_v4.py",
+      "sha256": "5ac9e7f151486f73890f4f265f562533ac9ac947f5dc1cdd3b80d12280505554"
+    },
+    {
+      "bytes": 3373,
+      "path": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/test_orchestrator_allocation_v4.py.fixture.patch",
+      "sha256": "89c807f6220fed67a9d6c3ab783af7d1158dfe9f95aa73e27059a2e1edfc415f"
+    },
+    {
+      "bytes": 14347,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/AUTHOR_REFERENCE_CLOSURE_REVIEW.json",
+      "sha256": "8498555b54feaae06152382fe4d246b9864be85428a6cfedd5e7cfeb46613ce4"
+    },
+    {
+      "bytes": 10795,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/CLOSED_REFERENCE_USE_GUIDE.ja.md",
+      "sha256": "6116dec3edf5a62b2b100dd0e2a7d04ee2d37eb2ca46c58f5bf939a044d2e931"
+    },
+    {
+      "bytes": 8378,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/INDEPENDENT_FINAL_REFERENCE_CLOSURE_REVIEW_01.ja.md",
+      "sha256": "17ba9acb578e82d1355054c3796cd57063fa6b319d9bfa56f6f6dbe0c354743e"
+    },
+    {
+      "bytes": 17710,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/INDEPENDENT_FINAL_REFERENCE_CLOSURE_REVIEW_01.json",
+      "sha256": "0f7714a0190f8d5f04afe6389b1d6db4400dbb67eae2ca13396ea5639b48df29"
+    },
+    {
+      "bytes": 42688,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/INDEPENDENT_SOURCE_CLOSURE_REVIEW_01.json",
+      "sha256": "d793025d0995e6181b10a49ede5be732fa04a94957b3c81187ccf7ac3ea2e73f"
+    },
+    {
+      "bytes": 3703,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/SOURCE_CLOSURE_MANIFEST.json",
+      "sha256": "eb2b9460f9a1342eba32c8d20ae50ad5555980a3bc2fa3252c84c7fb05c4246b"
+    },
+    {
+      "bytes": 3813,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/TEST_REFERENCE_ADAPTATION.json",
+      "sha256": "072a12101e2f200bac8f7b8cb78aedfed87cfab5edbf3cfe1304fec4d65fb871"
+    },
+    {
+      "bytes": 103,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/independent-source-closure-01.log",
+      "sha256": "092e4135e055273d5c1887d3b25fc013f982cd452862313842db31852e7311cc"
+    },
+    {
+      "bytes": 6268,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/independent_source_closure_v1.py",
+      "sha256": "fe8c7a2f808e31d7e065f3e92a5f6bbcdf307f319f24359bffa711112ce16e2f"
+    },
+    {
+      "bytes": 9071,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/mac_final_delivery_01/target-preflight.json",
+      "sha256": "32a22d1e5afe87fe6ac6e6790e59c61d9d7f073f09ff0f123b68f3aa243038ca"
+    },
+    {
+      "bytes": 13789,
+      "path": "downstream_p2_audit_01/policy2_consumer_closure_01/write_independent_final_review_v1.py",
+      "sha256": "05c0535c0a7ffbee63533db635fce6b652d3a1e274aeaee354d01815527e4eb4"
+    },
+    {
+      "bytes": 9801,
+      "path": "gc2_audit/future_eligibility_audit_01/FUTURE_GC2_PROPOSAL_WITNESS_BOUNDARY.ja.md",
+      "sha256": "897066ecc0dbe04c2e6c56cdd9b4c81b5b0d39485a6af37e7fc28f472a1fbf44"
+    },
+    {
+      "bytes": 6570,
+      "path": "gc2_audit/future_eligibility_audit_01/GC2_HISTORICAL_INSTALLED_SCOPE_BOUNDARY_01.ja.md",
+      "sha256": "f5a093180546e035148baad1243329aa71ad337b789551ddc185c37267bc42e2"
+    },
+    {
+      "bytes": 6460,
+      "path": "gc2_audit/future_eligibility_audit_01/GC2_NATIVE_EXCLUSION_SOURCE_RULES_01.ja.md",
+      "sha256": "e95347e53f5fbb4286e9a464b5cd1fc02c27e7578a2399bfb5133f1f5d44f832"
+    },
+    {
+      "bytes": 3344,
+      "path": "gc2_audit/future_eligibility_audit_01/GC2_PROFILE_VERSION_BINDING_01.ja.md",
+      "sha256": "0a2a0444507cc05fa39a3870f7bd8bf40962d89ae9bb8c5755a44db6eebd8384"
+    },
+    {
+      "bytes": 1917,
+      "path": "gc2_audit/future_eligibility_audit_01/historical_scope_sources_01/SOURCE_REFERENCES.json",
+      "sha256": "9161c99682f34bc9500412933e8f167e9baf246b3d418701687fd1473ed813b9"
+    },
+    {
+      "bytes": 15503,
+      "path": "gc2_audit/future_eligibility_audit_01/historical_scope_sources_01/consensus/core/src/palw_gc2/shared_court_schedule.rs",
+      "sha256": "1590255b4aec8eca8860f69037a8e7206791c0d7fd9e8658578a5c125ed69943"
+    },
+    {
+      "bytes": 4642,
+      "path": "gc2_audit/future_eligibility_audit_01/historical_scope_sources_01/consensus/core/src/palw_state_v2/gc2_dealer_publication/authentication.rs",
+      "sha256": "5e14160c0f6b8affe8f0858265c7379c8f5644c09101d74bb39d7528756f3763"
+    },
+    {
+      "bytes": 12878,
+      "path": "gc2_audit/future_eligibility_audit_01/historical_scope_sources_01/consensus/core/src/palw_state_v2/gc2_dealer_publication/context.rs",
+      "sha256": "62c4ec5b7982f8f3dd6f2e4f94c00b64e462e357d9f9e6258d3d0d1ea978d6b5"
+    },
+    {
+      "bytes": 18460,
+      "path": "gc2_audit/future_eligibility_audit_01/native/consensus/core/src/palw_state_v2/gc2_dealer_lifecycle/conditional.rs",
+      "sha256": "196570bea23ce18d9b3c77a09f7edd0f26a6cfe1252b5904b415b04a517aa8e2"
+    },
+    {
+      "bytes": 28364,
+      "path": "gc2_audit/future_eligibility_audit_01/native/consensus/core/src/palw_state_v2/gc2_dealer_lifecycle/selected_history.rs",
+      "sha256": "b811eac78255a98dcb4c802aabbe85433090b08f23dfeb8f5f9a09cfc5b4d381"
+    },
+    {
+      "bytes": 4455,
+      "path": "gc2_audit/future_eligibility_audit_01/native/consensus/core/src/palw_state_v2/gc2_dealer_publication/carrier.rs",
+      "sha256": "451f7b0594d7a78b57f79b2f85f76059742fa296eb48de31e5c8f08e50a3fa3e"
+    },
+    {
+      "bytes": 18441,
+      "path": "gc2_audit/future_eligibility_audit_01/native/consensus/core/src/palw_state_v2/gc2_dealer_publication/owner.rs",
+      "sha256": "07d4a1b24a2c7ab6e728c1be33a75c0afed2b5bf2a15096c6243e6e12c3ff1ca"
+    },
+    {
+      "bytes": 17531,
+      "path": "gc2_audit/future_eligibility_audit_01/native/consensus/core/src/palw_state_v2/gc2_dealer_publication/stage_funding.rs",
+      "sha256": "a44a01560f273f463d1395f686d7bc6b1c21a42a6ce2d6b289bfe2ee96b1b8ee"
+    },
+    {
+      "bytes": 9567,
+      "path": "gc2_audit/future_eligibility_audit_01/native/consensus/core/src/palw_state_v2/gc2_dealer_reader.rs",
+      "sha256": "7a182c5875487eb51ec7d60ab0eb5c157cf5e9789526e4e284f250f15f4948fd"
+    },
+    {
+      "bytes": 107910,
+      "path": "gc2_audit/future_eligibility_audit_01/native/consensus/src/pipeline/virtual_processor/processor/palw_candidate_v3.rs",
+      "sha256": "7a7374888194240a834bdf9538a96beae6cc44d41f4de43b080acec041529328"
+    },
+    {
+      "bytes": 68333,
+      "path": "gc2_audit/future_eligibility_audit_01/native/kaspad/src/palw_tb1_holder/successor_exchange/funding.rs",
+      "sha256": "249c8d3dc97594d39dbd52adbb544e894c77a327a02044c0d14a8b5a96e7ee57"
+    },
+    {
+      "bytes": 4005,
+      "path": "gc2_audit/future_eligibility_audit_01/native/kaspad/src/palw_tb1_holder/successor_exchange/gc2/publication.rs",
+      "sha256": "ff7f68fb4a2f3ef38ffdbf4a58d07a7d73653541fd1b7036629374893862db6e"
+    },
+    {
+      "bytes": 950,
+      "path": "gc2_audit/future_eligibility_audit_01/native/source-references-02.json",
+      "sha256": "395293ac757f664fbceb84090e10b0a17733b4edb6a7784f42e8fd80f7d5de9b"
+    },
+    {
+      "bytes": 1913,
+      "path": "gc2_audit/future_eligibility_audit_01/native/source-references.json",
+      "sha256": "c12d0f7db513fd59cb368b9d2466b5e19e1cab1d52091e0cb04482c91de4d7fa"
+    },
+    {
+      "bytes": 20346,
+      "path": "gc2_audit/future_eligibility_audit_01/native_worker_eligibility_future_v1.py",
+      "sha256": "1b15e661f7028d6612b226c09082057c1aeca30416d913bf04e95ab8f6714730"
+    },
+    {
+      "bytes": 16151,
+      "path": "gc2_audit/future_eligibility_audit_01/native_worker_packets_future_v1.py",
+      "sha256": "0720573c0be028dcc4fea57e989eeba07f796232855fe2417e552b68c0c01d1f"
+    },
+    {
+      "bytes": 3497,
+      "path": "gc2_audit/future_eligibility_audit_01/profile_binding_sources_01/SOURCE_REFERENCES.json",
+      "sha256": "ec8def31a170c6518fc97f5b9abb5c59a05c8ca62a111a20b32b585619a681e4"
+    },
+    {
+      "bytes": 383,
+      "path": "gc2_audit/future_eligibility_audit_01/profile_binding_sources_01/consensus__core__src__config__params.rs.excerpts.txt",
+      "sha256": "c5cf1f2c93d2246605e4ea1b13a8124f91469bf8f67828dc1d800c742e001910"
+    },
+    {
+      "bytes": 4369,
+      "path": "gc2_audit/future_eligibility_audit_01/profile_binding_sources_01/consensus__core__src__palw_gc2__profile.rs.excerpts.txt",
+      "sha256": "d9211b6d97118aff57549efb05d6e38c020f058b84ed1aba408a53968d36063a"
+    },
+    {
+      "bytes": 3163,
+      "path": "gc2_audit/future_eligibility_audit_01/profile_binding_sources_01/consensus__core__src__palw_state_v2__gc2_dealer_lifecycle__selected_slots__physical.rs.excerpts.txt",
+      "sha256": "18928ffd588dbb41dd552dea6731e02773d294bdb4e3c7d281ce4ca20f3de788"
+    },
+    {
+      "bytes": 4719,
+      "path": "gc2_audit/future_eligibility_audit_01/profile_binding_sources_01/consensus__src__pipeline__virtual_processor__processor__template.rs.excerpts.txt",
+      "sha256": "d99478bcb4bd67b50f6ea5bf3e07789e0ba8053eccb3d9008df495d0e6899fe3"
+    },
+    {
+      "bytes": 980,
+      "path": "gc2_audit/future_eligibility_audit_01/profile_binding_sources_01/isolated-p2-blue3710.borsh",
+      "sha256": "3b3ded5ee085809bd2a4c78d6748ee70f84440de6526458e154ec3c9b820edf5"
+    },
+    {
+      "bytes": 3760,
+      "path": "gc2_audit/future_eligibility_audit_01/profile_binding_sources_01/rpc__service__src__service.rs.excerpts.txt",
+      "sha256": "e474dd228c634bb1ab21f31d7f9bc41f9afc04662a37308218d0dee48dcf9db2"
+    },
+    {
+      "bytes": 541,
+      "path": "gc2_audit/future_eligibility_audit_01/source-references.json",
+      "sha256": "679c0ae1c576c6323d356491e42723ba77938596f62e368a5a42492151c21cc0"
+    },
+    {
+      "bytes": 12261,
+      "path": "gc2_audit/future_producer_01/FUTURE_GC2_PRODUCER_DELIVERY_MANIFEST.json",
+      "sha256": "410ada7c746da8cfe570b4ba2c3039191c226d85cd6ce3d0c55af4418bfc3287"
+    },
+    {
+      "bytes": 14850,
+      "path": "gc2_audit/future_producer_01/FUTURE_GC2_PRODUCER_GUIDE_DRAFT.ja.md",
+      "sha256": "b5c2c1644d375032c747210b484db18c4e07eb15b5fe37f960dc4d339f0487b5"
+    },
+    {
+      "bytes": 9963,
+      "path": "gc2_audit/future_producer_01/FUTURE_GC2_PRODUCER_SOURCE_MANIFEST.json",
+      "sha256": "a717bac56c70a7a875e27bbacf31f57c92e6792633cc60784643232e3cc0ebe7"
+    },
+    {
+      "bytes": 16239,
+      "path": "gc2_audit/future_producer_01/FUTURE_GC2_PRODUCER_V1.ja.md",
+      "sha256": "c85b93d178c91c7f5a448b32c5b55f8931ffadfb27f131c6d8d708e589e7f598"
+    },
+    {
+      "bytes": 6285,
+      "path": "gc2_audit/future_producer_01/INDEPENDENT_FUNCTION_GRAPH_REVIEW_01.ja.md",
+      "sha256": "967888d2b35de926db0c47dd378fe3b1dbd3b69323febcdcccbc13990e869edb"
+    },
+    {
+      "bytes": 4093,
+      "path": "gc2_audit/future_producer_01/INDEPENDENT_POLICY_REVIEW_01.ja.md",
+      "sha256": "9354af5205fb7291ca80d51276d5ef808595bfce51dc42e09a96c7774321d9da"
+    },
+    {
+      "bytes": 3835,
+      "path": "gc2_audit/future_producer_01/MAC_DELIVERY_READBACK_01.json",
+      "sha256": "3afd86d7baa9f0686d803d820b79abb837468179fcbbf33921cf7acae4bbc6ed"
+    },
+    {
+      "bytes": 34886,
+      "path": "gc2_audit/future_producer_01/advance_same_claim_paid_groups_gc2_v5.py",
+      "sha256": "b7f874873dab8d4b74c4e082fb3ca80e6c82450a8ee951bdb2cf283b840ccc2e"
+    },
+    {
+      "bytes": 34604,
+      "path": "gc2_audit/future_producer_01/advance_same_claim_paid_groups_v7.py",
+      "sha256": "10da21098cff82a7e3385a145070ef2e51751d9b258c02fb7652940f0384c60d"
+    },
+    {
+      "bytes": 57251,
+      "path": "gc2_audit/future_producer_01/advance_same_claim_workers_future_v6.py",
+      "sha256": "2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3"
+    },
+    {
+      "bytes": 70786,
+      "path": "gc2_audit/future_producer_01/advance_same_claim_workers_gc2_v5.py",
+      "sha256": "8ddb181734ead6a0f1efd88cf29151482353ab6ddd8fab1a8291eaa4dd8ea36c"
+    },
+    {
+      "bytes": 30516,
+      "path": "gc2_audit/future_producer_01/build_future_producer_successors.py",
+      "sha256": "d42fdca399ec087735b57c77e223263d00abbd5deac1d50948ecae618e6f0acc"
+    },
+    {
+      "bytes": 4177,
+      "path": "gc2_audit/future_producer_01/graph-review-draft-01.json",
+      "sha256": "f2ac8117f9222a6f56996eea3886bc89392ea392847261595609bb84fbdc5306"
+    },
+    {
+      "bytes": 4201,
+      "path": "gc2_audit/future_producer_01/graph-review-draft-02.json",
+      "sha256": "d54ade81225445121faac762048a356be3df55f5c02e9cfaa8c41ef1c0057dd1"
+    },
+    {
+      "bytes": 11401,
+      "path": "gc2_audit/future_producer_01/graph-review-draft-03.json",
+      "sha256": "40a227ab96cd8f10df4817ae0f004176f0feca031736aa906a73e6a4a3e20d19"
+    },
+    {
+      "bytes": 11401,
+      "path": "gc2_audit/future_producer_01/graph-review-final-01.json",
+      "sha256": "e433f616b23142bea88a91daab9847723ac9e3fa461e537469109c27ba55b9bc"
+    },
+    {
+      "bytes": 13683,
+      "path": "gc2_audit/future_producer_01/independent-gc2-source-exclusion-review-01.json",
+      "sha256": "c196da4745f5be68e36557274d8f9163dd26be3b284c31c5904de8b6477a11bc"
+    },
+    {
+      "bytes": 7849,
+      "path": "gc2_audit/future_producer_01/independent-gc2-source-exclusion-review-01.log",
+      "sha256": "3892f3f151935d25859311ec200eb1ae2fcbf2d0bd07e0283b0a4648a0c1f579"
+    },
+    {
+      "bytes": 13674,
+      "path": "gc2_audit/future_producer_01/independent-gc2-source-exclusion-review-02.json",
+      "sha256": "dba7e3b9cc7ae43106a49e97523967b45f32d67a8a067ff67e14482c42f1f570"
+    },
+    {
+      "bytes": 7840,
+      "path": "gc2_audit/future_producer_01/independent-gc2-source-exclusion-review-02.log",
+      "sha256": "28c1b8e9e0c06bebca33878909c3b4df7a5b697fba7fe565db332a8a16b9d43b"
+    },
+    {
+      "bytes": 10349,
+      "path": "gc2_audit/future_producer_01/independent-key06-worker-hook-review-01.json",
+      "sha256": "0a2cb1cb0ebc4a683d6f998fb4fb2ff8c950f7e34d059ae07c78cecbf07c3672"
+    },
+    {
+      "bytes": 5562,
+      "path": "gc2_audit/future_producer_01/independent-key06-worker-hook-review-01.log",
+      "sha256": "d87776b9c606cf6e8e72f72d032399112c471bbfcc78839fa9bcc69a20f32071"
+    },
+    {
+      "bytes": 11401,
+      "path": "gc2_audit/future_producer_01/independent-paid-pipeline-review-01.json",
+      "sha256": "e433f616b23142bea88a91daab9847723ac9e3fa461e537469109c27ba55b9bc"
+    },
+    {
+      "bytes": 4949,
+      "path": "gc2_audit/future_producer_01/independent-paid-pipeline-review-01.log",
+      "sha256": "9795813c66fc7300deb360ed99d52d86eda140a8d3429ba11975bdb5c36ad08f"
+    },
+    {
+      "bytes": 1116,
+      "path": "gc2_audit/future_producer_01/independent-policy-fixtures/ACTUAL_SOURCE_REFERENCES.json",
+      "sha256": "0260fcef634b60b52ae1845c92bff9e9c3893b3df50ff563b87c24f53737629c"
+    },
+    {
+      "bytes": 1514106,
+      "path": "gc2_audit/future_producer_01/independent-policy-fixtures/candidate-source-manifest.json",
+      "sha256": "8d891ef85eb4d35d678a93116d09ed71cf9690ed15431363f79108cf40bde8ef"
+    },
+    {
+      "bytes": 25915,
+      "path": "gc2_audit/future_producer_01/independent-policy-fixtures/candidate.json",
+      "sha256": "6a3b1b8fb5f966bac7509dcaf22db9677ea0f91ef3c0d7a8c4ba89721aa4c7d1"
+    },
+    {
+      "bytes": 14,
+      "path": "gc2_audit/future_producer_01/independent-policy-fixtures/origin.json",
+      "sha256": "5ac347c8d7d3541ee617aeb85371089b5db170092ab28018c83edfa96c855ee4"
+    },
+    {
+      "bytes": 23237,
+      "path": "gc2_audit/future_producer_01/independent-policy-review-01.json",
+      "sha256": "3b6a5274be9f218cb103057043df9ab526c3041b432a4a52087b90018f1a8f7d"
+    },
+    {
+      "bytes": 15754,
+      "path": "gc2_audit/future_producer_01/independent-policy-review-01.log",
+      "sha256": "70d293ea1a2ca648ff3fa0bf745d32223d2048d7b3b82360390feaca58fdcdaf"
+    },
+    {
+      "bytes": 23237,
+      "path": "gc2_audit/future_producer_01/independent-policy-review-02.json",
+      "sha256": "ab7fda71f9ba2a5c662bf648302c979c3d56c348994b96327316ee20f0bb1ec6"
+    },
+    {
+      "bytes": 15754,
+      "path": "gc2_audit/future_producer_01/independent-policy-review-02.log",
+      "sha256": "9df0d684e4b566719f8bff3fa88008d3365ea5ab75dcc23bf44c59e409fb12f3"
+    },
+    {
+      "bytes": 10349,
+      "path": "gc2_audit/future_producer_01/key06-hook-review-draft-01.json",
+      "sha256": "0a2cb1cb0ebc4a683d6f998fb4fb2ff8c950f7e34d059ae07c78cecbf07c3672"
+    },
+    {
+      "bytes": 32589,
+      "path": "gc2_audit/future_producer_01/native_gc2_worker_packets_v2.py",
+      "sha256": "597afafaeb40e2f1bd62fcbc7118e148ef34a3d92a1675c6b19a6e31d269ab57"
+    },
+    {
+      "bytes": 21122,
+      "path": "gc2_audit/future_producer_01/native_worker_eligibility_future_v2.py",
+      "sha256": "b214b601a996b64f30fe10dbd9a24065f651760f9429c1919a5378cee4a2f354"
+    },
+    {
+      "bytes": 36449,
+      "path": "gc2_audit/future_producer_01/native_worker_producer_policy_v1.py",
+      "sha256": "ebcd7e15b920c361afc734504b436a9d79a8d98bb9e92a251c85dfe6c25472bc"
+    },
+    {
+      "bytes": 11315,
+      "path": "gc2_audit/future_producer_01/paid_controller_successor_parts.py",
+      "sha256": "e6a269014a81161d94ccc916d18817bdeac17d0d98c5a291004ee8040fe1aca1"
+    },
+    {
+      "bytes": 3943,
+      "path": "gc2_audit/future_producer_01/prepare_future_empty_plan_v5.py",
+      "sha256": "d5b9e5abe8a029740f32a4683f30a121efd6f5b4e1dfb8c55cabbabf02469601"
+    },
+    {
+      "bytes": 3949,
+      "path": "gc2_audit/future_producer_01/prepare_gc2_empty_plan_v5.py",
+      "sha256": "af7b5521c2bd727fa01865b8077ced283c2b071cb6ed550ca5bc6948b0f4faa2"
+    },
+    {
+      "bytes": 9580,
+      "path": "gc2_audit/future_producer_01/prepare_native_paid_group_plan_gc2_v5.py",
+      "sha256": "fa5aec97da442740bff17553c1905926d3b982f27cf3b9b9287ed9e5a366dabf"
+    },
+    {
+      "bytes": 9576,
+      "path": "gc2_audit/future_producer_01/prepare_native_paid_group_plan_v6.py",
+      "sha256": "0a31ae6d0063f57b7f79df4a47103053486e0b8df872812c2e31ac3688d3efcc"
+    },
+    {
+      "bytes": 15364,
+      "path": "gc2_audit/future_producer_01/prepare_native_worker_scope_future_v4.py",
+      "sha256": "ecb8a5b2603e92c94ca4be9644a20f065a802aff6be49583c5b56b32a481d0cf"
+    },
+    {
+      "bytes": 23580,
+      "path": "gc2_audit/future_producer_01/prepare_native_worker_scope_gc2_v3.py",
+      "sha256": "489ebf86ccd3afb464364d1f671fe3e942165d3d41b68b4fbfc384dff1cd3f55"
+    },
+    {
+      "bytes": 46518,
+      "path": "gc2_audit/future_producer_01/review_future_paid_pipeline_v1.py",
+      "sha256": "b0174123201295f35dafc1e3ecf9307e9e482201c1d9755ecf3f4ee2b91bd87f"
+    },
+    {
+      "bytes": 15788,
+      "path": "gc2_audit/future_producer_01/review_key06_worker_hook_v1.py",
+      "sha256": "2a1d3dfbf2fa2756fb1ac40eb292d1d0eda4f6e2d2a97ec08567a996a6fc168c"
+    },
+    {
+      "bytes": 95260,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/00-worker-scope.json",
+      "sha256": "fe272ab2c7a89c143ed098b93bcd5da80752aae2e86d4c93d028d155ec467014"
+    },
+    {
+      "bytes": 2771468,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/01-native-source.json",
+      "sha256": "cc60b481470c0953a451ddf4e8fb88b4b4fdddc64a185e659b0a8e4afdeaa5cd"
+    },
+    {
+      "bytes": 6155535,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/02-native-source-proof.json",
+      "sha256": "a722fd065be5a6fff19a2d389c10e8c4641fe3bf3898f42a0ba7edcb57fcb0da"
+    },
+    {
+      "bytes": 25915,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/03-candidate.json",
+      "sha256": "6a3b1b8fb5f966bac7509dcaf22db9677ea0f91ef3c0d7a8c4ba89721aa4c7d1"
+    },
+    {
+      "bytes": 1514106,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/04-candidate-inputs-a614342e3e1f9f6b894407ab6ae8c76de5f4040a.json",
+      "sha256": "8d891ef85eb4d35d678a93116d09ed71cf9690ed15431363f79108cf40bde8ef"
+    },
+    {
+      "bytes": 38174,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/05-common-fees-next.json",
+      "sha256": "fa338123c1219f02b1678d483a1c0e11c6957646ed42e2cd4fc0b549ce3112d3"
+    },
+    {
+      "bytes": 30830,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/06-common-fees-next.json",
+      "sha256": "90ed7b1994a822eb7722608f58b9582b5b94b7aa595ee64b9c0f8509d43e30fe"
+    },
+    {
+      "bytes": 38174,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/07-common-fees-next.json",
+      "sha256": "cdd2a37a2bc184008a2ef7d68a885d65ddaf6a875aeee642289a0d4b96dc77bc"
+    },
+    {
+      "bytes": 38759,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/08-common-fees-next.json",
+      "sha256": "5f0f15c94175fa25e54f27069e030a62bb7bc165292ab4ae6ff79d3395116269"
+    },
+    {
+      "bytes": 69325,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/09-same_claim_orchestrator.py",
+      "sha256": "b657d89da8139ed1b88f4dc42df9e7c795297d33376c6e521e3aa654b6cb41e8"
+    },
+    {
+      "bytes": 21705,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/10-same_claim_cohorts.py",
+      "sha256": "3321ecb02222e04fba01e69d17ff8b9d29da918c12ee18721e7d78bad856f333"
+    },
+    {
+      "bytes": 6509,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/11-native_worker_packets.py",
+      "sha256": "68a4ebb690f976f97a2d6b71f937f7e6ffc034ea87c53fdc2685132c7b670a21"
+    },
+    {
+      "bytes": 3717,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/12-native-worker-wire-source-pins.json",
+      "sha256": "cf13832edc5b8a9688a19134fba07fc788ba588e1e495fecc8ba5484f6a30de3"
+    },
+    {
+      "bytes": 3281,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/13-native-worker-future-source-pins-v1.json",
+      "sha256": "d0e7d8d0ad19193b0f26a8d25ab810b1d94ff1e4981d3f6ca940d08173e5ccc5"
+    },
+    {
+      "bytes": 2967,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/14-native-paid-stage-source-pins-v2.json",
+      "sha256": "986249d6e5c4456c80ae853af682111598f3d44209be17ed4db2607b5012ca64"
+    },
+    {
+      "bytes": 5513,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/15-native-gc2-worker-source-pins-v2.json",
+      "sha256": "f649bf5a1b240e0578271cf0bc27efa94c23e56c02d144d022e89d10fb31f398"
+    },
+    {
+      "bytes": 4667,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/SAVED_PUBLIC_SOURCE_MANIFEST.json",
+      "sha256": "e2c5871bd5ce6c2dc28aba6e923531727efbb28b22065ed65c020df242201e22"
+    },
+    {
+      "bytes": 5952,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/00-coinbase.rs",
+      "sha256": "500a7bec3f28b750c550716958743b52ae5d93ca53c140290271bd2a39947c13"
+    },
+    {
+      "bytes": 35304,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/01-palw_exec_v2_anchor.rs",
+      "sha256": "fce6fe8515daf7dcfd1ac6fa25aa0cb63d45aad09d49222734f9cf8350a446f3"
+    },
+    {
+      "bytes": 13031,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/02-award_reference.rs",
+      "sha256": "82328dfe670a72ce4e222d2373e0abf062b57cffcd1e1c6657555af9b5a8af4a"
+    },
+    {
+      "bytes": 329922,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/03-qf1_terminal_court.rs",
+      "sha256": "101be24089ff0d4a6fb5de2822a4b8da0e58f47a714250463840be6e362a6eb9"
+    },
+    {
+      "bytes": 47740,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/04-exec_close_carrier.rs",
+      "sha256": "dfe2776c9c399748c641d86615ebdb528accf42fee0baf78ea9fa989957a0ef9"
+    },
+    {
+      "bytes": 33333,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/05-exec_registration.rs",
+      "sha256": "0ec8556af669cde7ef4084f67478a346c1dd7a7aea32835f3261276df8d1a07f"
+    },
+    {
+      "bytes": 4714,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/06-freeze.rs",
+      "sha256": "4909b142ba7b56c4e197b167590f96edb7768fc00932bb852b3d2a7b47e33554"
+    },
+    {
+      "bytes": 10785,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/07-material_supplier.rs",
+      "sha256": "404676d8998bdaa5c7a29c18b0c6b4810f68e0d79001b6e299d468b51649283e"
+    },
+    {
+      "bytes": 45589,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/08-moe2_exec_close.rs",
+      "sha256": "5d82c365412de9272e8b52a7de064169c680ad3a27664209c86ff26694a4a5aa"
+    },
+    {
+      "bytes": 7784,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/09-panel_payee.rs",
+      "sha256": "67c5965f2a510e3cf095170f0ba09e60a5045e49fdb7b2db52464a457422b420"
+    },
+    {
+      "bytes": 14246,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/10-panel_reply_carrier.rs",
+      "sha256": "458e032a70f40656c491e41eb59538e43cdd10f2d5e681a8aa6bcfc50dff318b"
+    },
+    {
+      "bytes": 49639,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/11-qf1_original_carrier.rs",
+      "sha256": "f14a2e393ab4736b31ee4bac1291a232018fbbd95c7c5cc2d3a72ee446d75d31"
+    },
+    {
+      "bytes": 21342,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/12-qf1_work_carrier.rs",
+      "sha256": "5bb82a3a6d8068403226beeb7063c66681c5dfccf23c761bb0be170769e86d77"
+    },
+    {
+      "bytes": 101553,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/13-template.rs",
+      "sha256": "efc29cbb17275fbfa06c19b0b1f4c40398072f46112ba68d530ea35c0c3d7384"
+    },
+    {
+      "bytes": 14163,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/14-hash64.rs",
+      "sha256": "22f850a916fa1158d61fdcc2ebd735e1dafe9dd84645b167aa0c7d2d5e662854"
+    },
+    {
+      "bytes": 41934,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/15-local_mad2.rs",
+      "sha256": "1576323c1f73ef0f5ef6d60b9baeb9907640bc63eac692dbd79a2549438aeea2"
+    },
+    {
+      "bytes": 173061,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/16-paid_submission.rs",
+      "sha256": "5f507daa19facc62cae4f43182644cbf0e00e434ec233d73bee2873af8562941"
+    },
+    {
+      "bytes": 13269,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/17-selected_award.rs",
+      "sha256": "5928aa52874cc42ed765fbc99edfb1dbeaa7b019db8da2c8f5ea9eed4f31e62c"
+    },
+    {
+      "bytes": 26016,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/18-selected_replay.rs",
+      "sha256": "9014e52f9ec6addf18ae603d7f6e167356111425b143429fa39d4e6c1b20d09d"
+    },
+    {
+      "bytes": 480299,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/19-service.rs",
+      "sha256": "cbb20f0846f018cd757b85d3a88424da45061b8f0037d1238a601e45b05448c1"
+    },
+    {
+      "bytes": 6568,
+      "path": "gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/SOURCE_REFERENCES.json",
+      "sha256": "28cbc6d42965c3d86364de923d4c7ceb10bbbeb3d874d14fd695bc5c6e5ccea3"
+    },
+    {
+      "bytes": 41119,
+      "path": "gc2_audit/future_producer_01/test_independent_native_producer_policy_v1.py",
+      "sha256": "d27dddb0209fa76a8e5f8d2ab54ba601bb46860e64e0743f3e54b6156bd027c0"
+    },
+    {
+      "bytes": 27290,
+      "path": "gc2_audit/future_producer_01/test_native_gc2_source_exclusion_01.initial-harness.snapshot.txt",
+      "sha256": "0beb8e15c6d15f7d0176299bac37d7e531da6f5785ab02a16de96d8b16952a6e"
+    },
+    {
+      "bytes": 27562,
+      "path": "gc2_audit/future_producer_01/test_native_gc2_source_exclusion_01.py",
+      "sha256": "4c00c518cd711baa9c4d1839c0182fb6a23df88372babdeb6fa6d772500f6de0"
+    },
+    {
+      "bytes": 8342,
+      "path": "gc2_audit/historical_gc2_final_delivery_01/FINAL_HISTORICAL_GC2_PACKAGE.ja.md",
+      "sha256": "848bbe21e2d6fa298d607ead31b90f74822974b390d9cd041e4a047546d16e42"
+    },
+    {
+      "bytes": 24632,
+      "path": "gc2_audit/historical_gc2_final_delivery_01/FINAL_HISTORICAL_GC2_SOURCE_MANIFEST.json",
+      "sha256": "a355cb65d0399f264cc3b0e8c8289cada0ffeba068c7c5e63a15bcc82ea60bb9"
+    },
+    {
+      "bytes": 9362,
+      "path": "gc2_audit/historical_gc2_final_delivery_01/build_final_historical_delivery.py",
+      "sha256": "899141479505224ef3dc9e61b100e6f6f5f75000e3c3dc4f42ff42f2a8d1c367"
+    },
+    {
+      "bytes": 12609,
+      "path": "gc2_audit/historical_gc2_lineage_01/HISTORICAL_GC2_LINEAGE_V1.ja.md",
+      "sha256": "c3a708c5e62f31c0aa5eb96663b696ef3bd455573257aed8bcb0de9b0a46435d"
+    },
+    {
+      "bytes": 10702,
+      "path": "gc2_audit/historical_gc2_lineage_01/HISTORICAL_GC2_SOURCE_MANIFEST.json",
+      "sha256": "2f406871a8bf486fcad00b0112587891a408e4beba0d8bacb25edf48a61c19db"
+    },
+    {
+      "bytes": 7475,
+      "path": "gc2_audit/historical_gc2_lineage_01/INDEPENDENT_HISTORICAL_GC2_REVIEW_01.ja.md",
+      "sha256": "7d744ab0efd6caca6c8aebcd024283b26efc6bd723182a97d8c45aba9d245b40"
+    },
+    {
+      "bytes": 32240,
+      "path": "gc2_audit/historical_gc2_lineage_01/advance_same_claim_current_gc2_v3.py",
+      "sha256": "65d67b58f80d10288052d78c72fc7d7b1092ba2cb2624214e72ecffed7108f70"
+    },
+    {
+      "bytes": 34886,
+      "path": "gc2_audit/historical_gc2_lineage_01/advance_same_claim_paid_groups_gc2_v6.py",
+      "sha256": "a2357ccf87d2efd326757abd417dcc4c921344620ff37e170eb8599445bae2b9"
+    },
+    {
+      "bytes": 34604,
+      "path": "gc2_audit/historical_gc2_lineage_01/advance_same_claim_paid_groups_v8.py",
+      "sha256": "9f897f5afd0e960e57bb61b021b3ebcd23bf55a0029b18dc4c932e7a2b2a303a"
+    },
+    {
+      "bytes": 57251,
+      "path": "gc2_audit/historical_gc2_lineage_01/advance_same_claim_workers_future_v7.py",
+      "sha256": "b444d7fb1451b0cba82b0b25cbad4cac60e75814fd99912abb240563d377ad38"
+    },
+    {
+      "bytes": 70786,
+      "path": "gc2_audit/historical_gc2_lineage_01/advance_same_claim_workers_gc2_v6.py",
+      "sha256": "74f962ebf5c8af96ff21ffc456835595ff0cf66e7b6a40d29008d3b448358c18"
+    },
+    {
+      "bytes": 5021,
+      "path": "gc2_audit/historical_gc2_lineage_01/author-historical-pipeline-review-01.json",
+      "sha256": "944e65009aec639f584dd60287ef308178d7fe549d22da02209890d48164eb45"
+    },
+    {
+      "bytes": 9505,
+      "path": "gc2_audit/historical_gc2_lineage_01/author-historical-pipeline-review-02.json",
+      "sha256": "2bb460976faf9831a1bbbf1769c22df91f3be288097f127cfb7b80460a101340"
+    },
+    {
+      "bytes": 20957,
+      "path": "gc2_audit/historical_gc2_lineage_01/author-historical-pipeline-review-03.json",
+      "sha256": "8cafcadd926ef1e55fd68c5d5111b482ed10f69fc257c34470d9fede50b15c40"
+    },
+    {
+      "bytes": 10416,
+      "path": "gc2_audit/historical_gc2_lineage_01/author-historical-scope-review-01.json",
+      "sha256": "7db50678e86464d120d69994583ed2d634ab89f274bd00c1f65e96d9546609dc"
+    },
+    {
+      "bytes": 4075,
+      "path": "gc2_audit/historical_gc2_lineage_01/build_historical_delivery.py",
+      "sha256": "c3bdae414bbb2209a2faee6a4c58440bd91a8cebc2da2c0f73aa8eb4ba1bcbc9"
+    },
+    {
+      "bytes": 8434,
+      "path": "gc2_audit/historical_gc2_lineage_01/build_historical_gc2_successors.py",
+      "sha256": "ee946946db04502a70cffd45a9e0f62314d6e96803ef3d2c63b537a65b7f5fb9"
+    },
+    {
+      "bytes": 11418,
+      "path": "gc2_audit/historical_gc2_lineage_01/build_historical_guide.py",
+      "sha256": "3c1e133498601d73488ee9831fce7b528aa16bec424f9c0ca6a2bc837e2b9b13"
+    },
+    {
+      "bytes": 5285,
+      "path": "gc2_audit/historical_gc2_lineage_01/build_historical_pipeline_fixture.py",
+      "sha256": "a03d1d9a0e16c08c1b1f54a77f7004e76b2370b24a0f7330b1d8f4e4e16f3fc8"
+    },
+    {
+      "bytes": 259,
+      "path": "gc2_audit/historical_gc2_lineage_01/debug-01-NOT-A-REVIEW.txt",
+      "sha256": "850cc9ce3e5c92a1b37f04faacad2b7b833e2cc3217739a4787d5f4287f0fd93"
+    },
+    {
+      "bytes": 3952,
+      "path": "gc2_audit/historical_gc2_lineage_01/debug-01.json",
+      "sha256": "28bc6353febbcc8e00b657e11ef6f3591caf2a267b9886ab48209ff70d23c685"
+    },
+    {
+      "bytes": 12311,
+      "path": "gc2_audit/historical_gc2_lineage_01/historical_pipeline_fixture_parts.py",
+      "sha256": "fc5ff75de85e844d4c173f62b2d30994ff9e1a3e5091e460f27d49006f76793a"
+    },
+    {
+      "bytes": 7894,
+      "path": "gc2_audit/historical_gc2_lineage_01/historical_successor_parts.py",
+      "sha256": "87030188a470a57884f8be47f76ba3689d1824060b4b335fb63135fdf716cde6"
+    },
+    {
+      "bytes": 20957,
+      "path": "gc2_audit/historical_gc2_lineage_01/independent-historical-pipeline-review-01.json",
+      "sha256": "8cafcadd926ef1e55fd68c5d5111b482ed10f69fc257c34470d9fede50b15c40"
+    },
+    {
+      "bytes": 9712,
+      "path": "gc2_audit/historical_gc2_lineage_01/independent-historical-pipeline-review-01.log",
+      "sha256": "d1a8e199abd6d680b405a552eb9600a909e44b3835c2c137e67b2fb074e8842f"
+    },
+    {
+      "bytes": 16167,
+      "path": "gc2_audit/historical_gc2_lineage_01/independent-historical-runtime-review-01.json",
+      "sha256": "05cef431a7de69a1b038e45ba3f0726e529a128db69740c5bf612b46a16fdf3a"
+    },
+    {
+      "bytes": 16098,
+      "path": "gc2_audit/historical_gc2_lineage_01/independent-historical-runtime-review-02.json",
+      "sha256": "0e9fb3826b56e222e5223af198f41813e9d36134294f206fe0cc2a277ab8e8b4"
+    },
+    {
+      "bytes": 16283,
+      "path": "gc2_audit/historical_gc2_lineage_01/independent-historical-runtime-review-03.json",
+      "sha256": "d0790ea01d9416297a3257391c3dc0e5fc2e663cf9c62c9937d0758cb3e202a3"
+    },
+    {
+      "bytes": 10416,
+      "path": "gc2_audit/historical_gc2_lineage_01/independent-historical-scope-review-01.json",
+      "sha256": "7db50678e86464d120d69994583ed2d634ab89f274bd00c1f65e96d9546609dc"
+    },
+    {
+      "bytes": 5904,
+      "path": "gc2_audit/historical_gc2_lineage_01/independent-historical-scope-review-01.log",
+      "sha256": "b49d412ff3d97b81f9d1366a00d8502bf15e5272837432075c906996ee70ec70"
+    },
+    {
+      "bytes": 18005,
+      "path": "gc2_audit/historical_gc2_lineage_01/native_paid_observer_scope_v8.py",
+      "sha256": "da292d4ec660287a7d1a8cf326cf64218bedcfe1de9c36e0187f3768d98286af"
+    },
+    {
+      "bytes": 11913,
+      "path": "gc2_audit/historical_gc2_lineage_01/pre-review-drafts/HISTORICAL_GC2_LINEAGE_V1.ja.md.0e6b0e0a051f5c8c1bc9e9d3328496eb5679b516273334c612744896f39e81ce.snapshot.txt",
+      "sha256": "0e6b0e0a051f5c8c1bc9e9d3328496eb5679b516273334c612744896f39e81ce"
+    },
+    {
+      "bytes": 10702,
+      "path": "gc2_audit/historical_gc2_lineage_01/pre-review-drafts/HISTORICAL_GC2_SOURCE_MANIFEST.b3933aeb4ab269934af6e5dcab4f0c3893064a0ba0ca4055c568d93626dee69c.json",
+      "sha256": "b3933aeb4ab269934af6e5dcab4f0c3893064a0ba0ca4055c568d93626dee69c"
+    },
+    {
+      "bytes": 34886,
+      "path": "gc2_audit/historical_gc2_lineage_01/pre-review-drafts/advance_same_claim_paid_groups_gc2_v6.py.b550769b3f08ee4e42af4fdf2a13a3e770a45cfe00cf7bb8cdebc1d7ea1a287a.snapshot.txt",
+      "sha256": "b550769b3f08ee4e42af4fdf2a13a3e770a45cfe00cf7bb8cdebc1d7ea1a287a"
+    },
+    {
+      "bytes": 70786,
+      "path": "gc2_audit/historical_gc2_lineage_01/pre-review-drafts/advance_same_claim_workers_gc2_v6.py.cba2d0070e2d4fed7f3f43ed62fece5fb0e610f1305b440142bc6c4e1bc601b2.snapshot.txt",
+      "sha256": "cba2d0070e2d4fed7f3f43ed62fece5fb0e610f1305b440142bc6c4e1bc601b2"
+    },
+    {
+      "bytes": 3949,
+      "path": "gc2_audit/historical_gc2_lineage_01/pre-review-drafts/prepare_gc2_empty_plan_v6.py.ffc441795504155c34b19cc13e3599ffcbece5656ef080592e48a44b565ce0c4.snapshot.txt",
+      "sha256": "ffc441795504155c34b19cc13e3599ffcbece5656ef080592e48a44b565ce0c4"
+    },
+    {
+      "bytes": 9580,
+      "path": "gc2_audit/historical_gc2_lineage_01/pre-review-drafts/prepare_native_paid_group_plan_gc2_v6.py.6b45ba82af14f073b381991027f91f95d52470a23ed2885c03d7648f59d58200.snapshot.txt",
+      "sha256": "6b45ba82af14f073b381991027f91f95d52470a23ed2885c03d7648f59d58200"
+    },
+    {
+      "bytes": 29160,
+      "path": "gc2_audit/historical_gc2_lineage_01/pre-review-drafts/prepare_native_worker_scope_gc2_v4.py.64570f8f4a075379abb365338f1dd67e70159a6208fe0204438f32b727aa1dc0.snapshot.txt",
+      "sha256": "64570f8f4a075379abb365338f1dd67e70159a6208fe0204438f32b727aa1dc0"
+    },
+    {
+      "bytes": 55967,
+      "path": "gc2_audit/historical_gc2_lineage_01/pre-review-drafts/review_historical_gc2_pipeline_v1.py.365038bfded1b0d039c92d35a925a471d6476b751b8bf252b2eeffa7c9c6a752.snapshot.txt",
+      "sha256": "365038bfded1b0d039c92d35a925a471d6476b751b8bf252b2eeffa7c9c6a752"
+    },
+    {
+      "bytes": 5990,
+      "path": "gc2_audit/historical_gc2_lineage_01/prepare_future_cohort_config_gc2_v3.py",
+      "sha256": "1d78dec6c39bb2095efda98bff78ab9d5b1d50ae38b0d3b99e0a9f08994ebd70"
+    },
+    {
+      "bytes": 3943,
+      "path": "gc2_audit/historical_gc2_lineage_01/prepare_future_empty_plan_v6.py",
+      "sha256": "5dea14b34b7814612586f977e1f0e1f48d993c4c340b8973b805a22ffa768f7c"
+    },
+    {
+      "bytes": 3949,
+      "path": "gc2_audit/historical_gc2_lineage_01/prepare_gc2_empty_plan_v6.py",
+      "sha256": "60f2b30772ce30292de872d12490630176d7eabbba601dcb2c6869975eca5ec9"
+    },
+    {
+      "bytes": 5007,
+      "path": "gc2_audit/historical_gc2_lineage_01/prepare_gc2_runtime_install_v3.py",
+      "sha256": "39e6e6d42e575a4000d0924f54ec8a227b1acff31efa27e8b08d69fcdfd7e496"
+    },
+    {
+      "bytes": 9580,
+      "path": "gc2_audit/historical_gc2_lineage_01/prepare_native_paid_group_plan_gc2_v6.py",
+      "sha256": "4698729b3634a02c2b553a45833c7356ea297c7eb7e36e513f7bf8276e841b83"
+    },
+    {
+      "bytes": 9576,
+      "path": "gc2_audit/historical_gc2_lineage_01/prepare_native_paid_group_plan_v7.py",
+      "sha256": "ee55e3009a2d6d0b67b0c9e196580fb07a490ee9782b480af9861206c69b2bef"
+    },
+    {
+      "bytes": 15364,
+      "path": "gc2_audit/historical_gc2_lineage_01/prepare_native_worker_scope_future_v5.py",
+      "sha256": "8d9ece8d3b96af207146c8c5be57d74409012fc11e40b27c10141db847f1098e"
+    },
+    {
+      "bytes": 29139,
+      "path": "gc2_audit/historical_gc2_lineage_01/prepare_native_worker_scope_gc2_v4.py",
+      "sha256": "28b1cc60542fb9d4e7097658a4a0ce21e9cda316b64f20578dd6b6136a6283ad"
+    },
+    {
+      "bytes": 103067,
+      "path": "gc2_audit/historical_gc2_lineage_01/restart_same_claim_gc2_v3.py",
+      "sha256": "fc377d72d821555eb3dad193e28226f4bffcb83e0a266196f386558497e44401"
+    },
+    {
+      "bytes": 55945,
+      "path": "gc2_audit/historical_gc2_lineage_01/review_historical_gc2_pipeline_v1.draft01.py",
+      "sha256": "31caccf97acd348dc8eb7a2e109a0bb2a54c287ca21fbc6cf47de15555de3324"
+    },
+    {
+      "bytes": 56255,
+      "path": "gc2_audit/historical_gc2_lineage_01/review_historical_gc2_pipeline_v1.py",
+      "sha256": "3706132bda3b10a68041d999424c4e9fefb3dd64ac8fbd01c66db36e01770666"
+    },
+    {
+      "bytes": 11522,
+      "path": "gc2_audit/historical_gc2_lineage_01/review_historical_gc2_scope_v1.py",
+      "sha256": "453e327936e8fb29dc95bd34380c895aa9a543fadf1ea483fb30e0081c33bdd7"
+    },
+    {
+      "bytes": 36722,
+      "path": "gc2_audit/historical_gc2_lineage_01/test_independent_historical_runtime_v3.before-scope-stability-repin.snapshot.txt",
+      "sha256": "877bf1bd23776a53a7a098c1ac900cce869be181be28e310d6f6bde65901b4cc"
+    },
+    {
+      "bytes": 36607,
+      "path": "gc2_audit/historical_gc2_lineage_01/test_independent_historical_runtime_v3.initial-harness.snapshot.txt",
+      "sha256": "d78534cabb26fcec9a10ac6c7a79f0f7d6ca497dfbacb76ff6d4f584b43afd25"
+    },
+    {
+      "bytes": 36748,
+      "path": "gc2_audit/historical_gc2_lineage_01/test_independent_historical_runtime_v3.py",
+      "sha256": "afc7dc087928b23d6bcb6e6aae3c59adce661f588a063b7453931473031b0f98"
+    },
+    {
+      "bytes": 9728,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/HISTORICAL_POLICY2_CANDIDATE_MANIFEST.json",
+      "sha256": "3db99d40a834d10cceb41498a8ce6dd36ab951da1eb6699fe6d9e5fee89946c4"
+    },
+    {
+      "bytes": 32240,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_current_gc2_v3.py",
+      "sha256": "65d67b58f80d10288052d78c72fc7d7b1092ba2cb2624214e72ecffed7108f70"
+    },
+    {
+      "bytes": 34886,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_paid_groups_gc2_v6.py",
+      "sha256": "220ac10fff22f52d02334eae8dd1b6f489d7a721a3c0d5e06b1a3e80441f60b3"
+    },
+    {
+      "bytes": 882,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_paid_groups_gc2_v6.py.patch",
+      "sha256": "187a29c76ea616f2aab7e1ebea949c89f3095c21253854773f8064d4da40aead"
+    },
+    {
+      "bytes": 34604,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_paid_groups_v8.py",
+      "sha256": "d8b1b82020f4f2a34dd12935a53e61fdffc2aeb6de01fa0294299a0256415b29"
+    },
+    {
+      "bytes": 880,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_paid_groups_v8.py.patch",
+      "sha256": "5bef1c3195d83d385bafd0d36287dc8809417f4b02369f48fe0385a240c5e105"
+    },
+    {
+      "bytes": 57251,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_workers_future_v7.py",
+      "sha256": "ed595b6a0e4d9b45515bd7f1b7fa020c68fddbe7356a45c6df974089160a7b4f"
+    },
+    {
+      "bytes": 1287,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_workers_future_v7.py.patch",
+      "sha256": "c352ffa32c51ca0c9ed49738dc2f3c3bbf664300566625e60716b14a0865db8b"
+    },
+    {
+      "bytes": 70786,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_workers_gc2_v6.py",
+      "sha256": "13b2f8de02368fa23ee17bf735c720eb86a8da53e31e1b824d3ac87efe59d80d"
+    },
+    {
+      "bytes": 1275,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_workers_gc2_v6.py.patch",
+      "sha256": "97db1a7bf951e96fbb5a7e302bbc9af51847a37d64150068aae1c137620afec0"
+    },
+    {
+      "bytes": 21306,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/author-policy2-historical-graph-01.json",
+      "sha256": "8dce5e8d7e431108c5648ca801ca95d3e442723b3590f6d8eff575f4b8e5cbc3"
+    },
+    {
+      "bytes": 9683,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/author-policy2-historical-graph-01.log",
+      "sha256": "48fb99fe9d612c02b891bdaeda18540d6f40e863222d846352394315f4e6eaf4"
+    },
+    {
+      "bytes": 6893,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/build_policy2_candidate.py",
+      "sha256": "becf4ae0139bd3ebb8705cfd5d637ce778b5c30a4ae51e6f268e204f0cbd5ef7"
+    },
+    {
+      "bytes": 21306,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/independent-policy2-historical-graph-01.json",
+      "sha256": "8dce5e8d7e431108c5648ca801ca95d3e442723b3590f6d8eff575f4b8e5cbc3"
+    },
+    {
+      "bytes": 9688,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/independent-policy2-historical-graph-01.log",
+      "sha256": "7a0a02ce9c4578fa799968abb911e9c0837710ae69e856dfb2e3e774b3c24d02"
+    },
+    {
+      "bytes": 18005,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/native_paid_observer_scope_v8.py",
+      "sha256": "da292d4ec660287a7d1a8cf326cf64218bedcfe1de9c36e0187f3768d98286af"
+    },
+    {
+      "bytes": 36449,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/native_worker_producer_policy_v2.py",
+      "sha256": "6a8b1e33a6bddac7069fb51c3b0bb3f44c817751044b5e7331e1a7f108f65ad1"
+    },
+    {
+      "bytes": 855,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/native_worker_producer_policy_v2.py.patch",
+      "sha256": "67741a5777a1b6e96303a11ce4b98c63f6bd8a0075887eacc76a37ea57fa542a"
+    },
+    {
+      "bytes": 5990,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_future_cohort_config_gc2_v3.py",
+      "sha256": "1d78dec6c39bb2095efda98bff78ab9d5b1d50ae38b0d3b99e0a9f08994ebd70"
+    },
+    {
+      "bytes": 3943,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_future_empty_plan_v6.py",
+      "sha256": "bcfb5d4c1ef18787f473eb55621d0ea726facf4d88afc018cd0d9f7ebabd98e7"
+    },
+    {
+      "bytes": 995,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_future_empty_plan_v6.py.patch",
+      "sha256": "e4295ec87d4077a76ab41f042dfccbc54af382d85cf26d7ed6a0f20519b0db40"
+    },
+    {
+      "bytes": 3949,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_gc2_empty_plan_v6.py",
+      "sha256": "2008410cb77041bbb47c46b3310ddddc78ce838f5ec54e069b9f8acda25cd25b"
+    },
+    {
+      "bytes": 977,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_gc2_empty_plan_v6.py.patch",
+      "sha256": "e56697406141046c78afd4636adac611207af0f2890e4ab48814c8a5d5699a6e"
+    },
+    {
+      "bytes": 5007,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_gc2_runtime_install_v3.py",
+      "sha256": "39e6e6d42e575a4000d0924f54ec8a227b1acff31efa27e8b08d69fcdfd7e496"
+    },
+    {
+      "bytes": 9580,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_paid_group_plan_gc2_v6.py",
+      "sha256": "50671d83d2ba0e89a0cf3f9439b56490395fdaca9a915cee90da8340c29feea1"
+    },
+    {
+      "bytes": 674,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_paid_group_plan_gc2_v6.py.patch",
+      "sha256": "558464fe15b96aa40c0974e81ac139f11dec1fb8c86cc5c8415df4084af56ff2"
+    },
+    {
+      "bytes": 9576,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_paid_group_plan_v7.py",
+      "sha256": "312cb5533c8b24273ca6a6281a663b0c66e3dcaf739892f477c60f20043005db"
+    },
+    {
+      "bytes": 658,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_paid_group_plan_v7.py.patch",
+      "sha256": "c015606ce609364b37dc62e53a0d0768fa08a55f68cf1beae38f7e8b3c31e98d"
+    },
+    {
+      "bytes": 15364,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_worker_scope_future_v5.py",
+      "sha256": "fb728138c3d5d8c6042dbaf5677bcc080fda8aa876b040559b267d3016077b9b"
+    },
+    {
+      "bytes": 1066,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_worker_scope_future_v5.py.patch",
+      "sha256": "93292ff3a09bd45de2069807be203cf744668649957135374f568e3a086b9209"
+    },
+    {
+      "bytes": 29139,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_worker_scope_gc2_v4.py",
+      "sha256": "b0af9bb6e85ac821ead477c1e987b3dfbab9e3ad0a4771ea4ede90014f621728"
+    },
+    {
+      "bytes": 1060,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_worker_scope_gc2_v4.py.patch",
+      "sha256": "a11ca331625f76e985610b6ec6e2f88ff0174f3a2314474e4b9b30fb72e46c7a"
+    },
+    {
+      "bytes": 103067,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/restart_same_claim_gc2_v3.py",
+      "sha256": "fc377d72d821555eb3dad193e28226f4bffcb83e0a266196f386558497e44401"
+    },
+    {
+      "bytes": 56255,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/review_historical_gc2_pipeline_v1.py",
+      "sha256": "dc453d316f615d9400d717df7f6edbc29f0034e580c53d3b98ac9a7f7ac617dc"
+    },
+    {
+      "bytes": 1037,
+      "path": "gc2_audit/historical_gc2_policy2_candidate_01/review_historical_gc2_pipeline_v1.py.fixture.patch",
+      "sha256": "ca7f5cbb98a50174200156728f220ca5cbc045c672958f6e37aa12c057be82b5"
+    },
+    {
+      "bytes": 24697,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/author-key06-v2-hook-review-01.json",
+      "sha256": "481458c7c1cdee3aa22ad15441b923feaf0d67961157b0c8ec3799fd2529f141"
+    },
+    {
+      "bytes": 5567,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/author-key06-v2-hook-review-01.log",
+      "sha256": "d00a2cac13f13c64ebdd0c718e7f1bbbcce7be27ac14c1c4cb9203956d99bb83"
+    },
+    {
+      "bytes": 4791,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/author-policy2-object-graph-review-01-objects.json",
+      "sha256": "ee5c0346446edd9b3ec0a1c7e102d208714f015c76b667fde00cccdba1e5a3fa"
+    },
+    {
+      "bytes": 21306,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/author-policy2-object-graph-review-01.json",
+      "sha256": "8dce5e8d7e431108c5648ca801ca95d3e442723b3590f6d8eff575f4b8e5cbc3"
+    },
+    {
+      "bytes": 9913,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/author-policy2-object-graph-review-01.log",
+      "sha256": "782a3748c8be00da29153cafb678562ca4a7eaca84fde8842b12dfee2e9a7fd5"
+    },
+    {
+      "bytes": 5442,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/build_hook_v2.py",
+      "sha256": "586ddadc43fa70506d37acde01f9d9b9f9df71e5d3499466f433809422703c89"
+    },
+    {
+      "bytes": 24697,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/independent-historical-key06-policy2-hook-01.json",
+      "sha256": "481458c7c1cdee3aa22ad15441b923feaf0d67961157b0c8ec3799fd2529f141"
+    },
+    {
+      "bytes": 5581,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/independent-historical-key06-policy2-hook-01.log",
+      "sha256": "936b477cc0bb0b960f56867b8c3556bde2ca50b7c3986b05b31d57328ab66ea0"
+    },
+    {
+      "bytes": 4800,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/independent-historical-policy2-object-graph-01-objects.json",
+      "sha256": "be6be88a9d1f75ebe3f69b1ffb55b17499058504de97560381a373748a6fd11a"
+    },
+    {
+      "bytes": 21306,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/independent-historical-policy2-object-graph-01.json",
+      "sha256": "8dce5e8d7e431108c5648ca801ca95d3e442723b3590f6d8eff575f4b8e5cbc3"
+    },
+    {
+      "bytes": 9931,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/independent-historical-policy2-object-graph-01.log",
+      "sha256": "a1461b05bbc08912bf79b895558e70febd13f9ae1ebd7f5940139cce770a9165"
+    },
+    {
+      "bytes": 17821,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/review_historical_key06_worker_hook_v2.py",
+      "sha256": "5d8e013f40182855d90e3c8c2cf5b71a3748a23d9eb66ededdbac6159b35d286"
+    },
+    {
+      "bytes": 3323,
+      "path": "gc2_audit/historical_key06_policy2_hook_01/review_historical_policy2_object_graph_v1.py",
+      "sha256": "83131c00f009ba79f35b872998662eb923fd601a0816d670e542ae6363d65864"
+    },
+    {
+      "bytes": 44536,
+      "path": "gc2_audit/native_gc2_runtime_install_v1.py",
+      "sha256": "8597a76c7f50a39ce459d8aaa0ad981972516d9c90810dd0a01ce0bb5abaefa6"
+    },
+    {
+      "bytes": 32550,
+      "path": "gc2_audit/native_gc2_worker_packets_v1.py",
+      "sha256": "f8a89a71574140d29c269c32cebf31dfb320e694a49a9a5b0951843e6203008a"
+    },
+    {
+      "bytes": 12959,
+      "path": "gc2_audit/native_worker_wire.py",
+      "sha256": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d"
+    },
+    {
+      "bytes": 14673,
+      "path": "gc2_audit/review_native_gc2_worker_v2.py",
+      "sha256": "7bca6dee05d4b559b65e3be36395a934c6ec0783127cc2ea6c26962af23bdfde"
+    }
+  ],
+  "nativeExecuted": false,
+  "nodeFleetChanged": false,
+  "onlyOperationalSourcesAreNewExecutionEntrypoints": true,
+  "operationalSources": [
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/native_worker_producer_policy_v2.py",
+      "bytes": 36449,
+      "fileName": "native_worker_producer_policy_v2.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_producer_policy_v2.py",
+      "sha256": "6a8b1e33a6bddac7069fb51c3b0bb3f44c817751044b5e7331e1a7f108f65ad1",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/native_worker_producer_policy_v2.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/restart_same_claim_gc2_v3.py",
+      "bytes": 103067,
+      "fileName": "restart_same_claim_gc2_v3.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/restart_same_claim_gc2_v3.py",
+      "sha256": "fc377d72d821555eb3dad193e28226f4bffcb83e0a266196f386558497e44401",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/restart_same_claim_gc2_v3.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_current_gc2_v3.py",
+      "bytes": 32240,
+      "fileName": "advance_same_claim_current_gc2_v3.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_current_gc2_v3.py",
+      "sha256": "65d67b58f80d10288052d78c72fc7d7b1092ba2cb2624214e72ecffed7108f70",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_current_gc2_v3.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_future_cohort_config_gc2_v3.py",
+      "bytes": 5990,
+      "fileName": "prepare_future_cohort_config_gc2_v3.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_cohort_config_gc2_v3.py",
+      "sha256": "1d78dec6c39bb2095efda98bff78ab9d5b1d50ae38b0d3b99e0a9f08994ebd70",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/prepare_future_cohort_config_gc2_v3.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_gc2_runtime_install_v3.py",
+      "bytes": 5007,
+      "fileName": "prepare_gc2_runtime_install_v3.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_runtime_install_v3.py",
+      "sha256": "39e6e6d42e575a4000d0924f54ec8a227b1acff31efa27e8b08d69fcdfd7e496",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/prepare_gc2_runtime_install_v3.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/native_paid_observer_scope_v8.py",
+      "bytes": 18005,
+      "fileName": "native_paid_observer_scope_v8.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_paid_observer_scope_v8.py",
+      "sha256": "da292d4ec660287a7d1a8cf326cf64218bedcfe1de9c36e0187f3768d98286af",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/native_paid_observer_scope_v8.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_worker_scope_future_v5.py",
+      "bytes": 15364,
+      "fileName": "prepare_native_worker_scope_future_v5.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_future_v5.py",
+      "sha256": "fb728138c3d5d8c6042dbaf5677bcc080fda8aa876b040559b267d3016077b9b",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_worker_scope_future_v5.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_worker_scope_gc2_v4.py",
+      "bytes": 29139,
+      "fileName": "prepare_native_worker_scope_gc2_v4.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_gc2_v4.py",
+      "sha256": "b0af9bb6e85ac821ead477c1e987b3dfbab9e3ad0a4771ea4ede90014f621728",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_worker_scope_gc2_v4.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_workers_future_v7.py",
+      "bytes": 57251,
+      "fileName": "advance_same_claim_workers_future_v7.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_future_v7.py",
+      "sha256": "ed595b6a0e4d9b45515bd7f1b7fa020c68fddbe7356a45c6df974089160a7b4f",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_workers_future_v7.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_paid_groups_v8.py",
+      "bytes": 34604,
+      "fileName": "advance_same_claim_paid_groups_v8.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_v8.py",
+      "sha256": "d8b1b82020f4f2a34dd12935a53e61fdffc2aeb6de01fa0294299a0256415b29",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_paid_groups_v8.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_paid_group_plan_v7.py",
+      "bytes": 9576,
+      "fileName": "prepare_native_paid_group_plan_v7.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_v7.py",
+      "sha256": "312cb5533c8b24273ca6a6281a663b0c66e3dcaf739892f477c60f20043005db",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_paid_group_plan_v7.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_future_empty_plan_v6.py",
+      "bytes": 3943,
+      "fileName": "prepare_future_empty_plan_v6.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_empty_plan_v6.py",
+      "sha256": "bcfb5d4c1ef18787f473eb55621d0ea726facf4d88afc018cd0d9f7ebabd98e7",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/prepare_future_empty_plan_v6.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_workers_gc2_v6.py",
+      "bytes": 70786,
+      "fileName": "advance_same_claim_workers_gc2_v6.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_gc2_v6.py",
+      "sha256": "13b2f8de02368fa23ee17bf735c720eb86a8da53e31e1b824d3ac87efe59d80d",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_workers_gc2_v6.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_paid_groups_gc2_v6.py",
+      "bytes": 34886,
+      "fileName": "advance_same_claim_paid_groups_gc2_v6.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_gc2_v6.py",
+      "sha256": "220ac10fff22f52d02334eae8dd1b6f489d7a721a3c0d5e06b1a3e80441f60b3",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/advance_same_claim_paid_groups_gc2_v6.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_paid_group_plan_gc2_v6.py",
+      "bytes": 9580,
+      "fileName": "prepare_native_paid_group_plan_gc2_v6.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_gc2_v6.py",
+      "sha256": "50671d83d2ba0e89a0cf3f9439b56490395fdaca9a915cee90da8340c29feea1",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/prepare_native_paid_group_plan_gc2_v6.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "gc2_audit/historical_gc2_policy2_candidate_01/prepare_gc2_empty_plan_v6.py",
+      "bytes": 3949,
+      "fileName": "prepare_gc2_empty_plan_v6.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_empty_plan_v6.py",
+      "sha256": "2008410cb77041bbb47c46b3310ddddc78ce838f5ec54e069b9f8acda25cd25b",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_policy2_candidate_01/prepare_gc2_empty_plan_v6.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "downstream_p2_audit_01/future_fee_v2_candidate_03/ordinary_fee_coordinator_future_v2.py",
+      "bytes": 49635,
+      "fileName": "ordinary_fee_coordinator_future_v2.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/ordinary_fee_coordinator_future_v2.py",
+      "sha256": "b0b64fa5232a21897292db78c7818de087d1ef01ed2a5b9d597e313b1f38213a",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/future_fee_v2_candidate_03/ordinary_fee_coordinator_future_v2.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/prepare_key06_tail_funding_v2.py",
+      "bytes": 17479,
+      "fileName": "prepare_key06_tail_funding_v2.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_key06_tail_funding_v2.py",
+      "sha256": "eabae2548d34078407ca1a9eb8cd9bf97f7cb5d60029907114435729d54a24c1",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_tail_funding_v2_candidate_05/prepare_key06_tail_funding_v2.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "downstream_p2_audit_01/key06_planner_v3_candidate_02/prepare_native_key06_plan_v3.py",
+      "bytes": 19742,
+      "fileName": "prepare_native_key06_plan_v3.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_key06_plan_v3.py",
+      "sha256": "dabac512c2bf20b36e40be3b37fb89742430a4d97f8075181a43f2fb85812b61",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_planner_v3_candidate_02/prepare_native_key06_plan_v3.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/same_claim_orchestrator_v4.py",
+      "bytes": 73574,
+      "fileName": "same_claim_orchestrator_v4.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/same_claim_orchestrator_v4.py",
+      "sha256": "6fbe6201c87a5a4cbf8432942e46a56c19ca122fe1405667e446659b45b29e9b",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/orchestrator_allocation_v4_candidate_02/same_claim_orchestrator_v4.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "downstream_p2_audit_01/c1_historical_integration_candidate_03/advance_same_claim_c1_primary_v1.py",
+      "bytes": 28645,
+      "fileName": "advance_same_claim_c1_primary_v1.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_c1_primary_v1.py",
+      "sha256": "1fa9da2d615221edab9d533ac4a463441f9f43eb78f40aae757c213ba7c6e73e",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/c1_historical_integration_candidate_03/advance_same_claim_c1_primary_v1.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "downstream_p2_audit_01/c1_historical_integration_candidate_03/prepare_native_c1_primary_plan_v1.py",
+      "bytes": 10853,
+      "fileName": "prepare_native_c1_primary_plan_v1.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_c1_primary_plan_v1.py",
+      "sha256": "bdab1582e1ef1e8bc1be26beef36d0182d28f582af0bcb8d8acee41c06fcda88",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/c1_historical_integration_candidate_03/prepare_native_c1_primary_plan_v1.py",
+      "unchangedC1Reader": false
+    },
+    {
+      "archivePath": "downstream_p2_audit_01/c1_historical_integration_candidate_03/native_c1_primary_v1.py",
+      "bytes": 20141,
+      "fileName": "native_c1_primary_v1.py",
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_c1_primary_v1.py",
+      "sha256": "48267f9d4af45dd7321357539c53d9fa460e55af453bdb284ab3c4eaedb3f891",
+      "sourcePath": "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/c1_historical_integration_candidate_03/native_c1_primary_v1.py",
+      "unchangedC1Reader": true
+    }
+  ],
+  "privateKeysRead": false,
+  "publicPush": false,
+  "schema": "historical-gc2-final-closed-delivery-manifest-v1",
+  "sourceManifest": {
+    "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/historical_gc2_final_delivery_01/FINAL_HISTORICAL_GC2_SOURCE_MANIFEST.json",
+    "sha256": "a355cb65d0399f264cc3b0e8c8289cada0ffeba068c7c5e63a15bcc82ea60bb9"
+  },
+  "status": "APPROVED_FOR_APPEND_ONLY_SOURCE_DELIVERY",
+  "unchangedExternalDependencies": [
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/activate_same_claim_capacity_locks_v6.py",
+      "sha256": "6049d212e6f685242869e14357f876b31d47d4b122b11fe5d74452398c5927bf"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/activate_same_claim_capacity_locks_v7.py",
+      "sha256": "c240ccda3542d5fcf5f9f3bc17541dc236e9958663ee9eadd73fd2ff9c41cecc"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_held5565_owner_recovery_locks_v6.py",
+      "sha256": "e3400718bbd59d8cf0b38dca62d9694e739245276979d2b6464f2c352cbdd3a1"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/complete_owner_recovery_observation_v1.py",
+      "sha256": "69f3ae42ddf88cdaa4722ff40944717b7cdf0a6319ee90c0b973d6fdb3832736"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_gc2_runtime_install_v1.py",
+      "sha256": "8597a76c7f50a39ce459d8aaa0ad981972516d9c90810dd0a01ce0bb5abaefa6"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_gc2_worker_packets_v2.py",
+      "sha256": "597afafaeb40e2f1bd62fcbc7118e148ef34a3d92a1675c6b19a6e31d269ab57"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_key06_primary_authority_v2.py",
+      "sha256": "e95a9c3ad59e84dafa1769cbff444c1d66eaa662b770cedea2da8187783502fd"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_paid_stage_packets_v2.py",
+      "sha256": "7481ca0dc23d56f85f2d81db11b2d3cedc895abf37c19126f56cd3b5e87716a4"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_stack_runtime_v2.py",
+      "sha256": "0fe7478d47aaad9909fe9f6aa3caa09ddcfece75203cb1bd57748d32e7832a5c"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_eligibility_future_v2.py",
+      "sha256": "b214b601a996b64f30fe10dbd9a24065f651760f9429c1919a5378cee4a2f354"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_packets_future_v1.py",
+      "sha256": "0720573c0be028dcc4fea57e989eeba07f796232855fe2417e552b68c0c01d1f"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_wire.py",
+      "sha256": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/ordinary_fee_coordinator.py",
+      "sha256": "14f0d0e068374c0386a2097f6705937b8c99e849942f61ff8f0e02e2d64f081d"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/ordinary_fee_coordinator_future_v1.py",
+      "sha256": "e5e2acfeb22f87fe53e617ba70fdc73b4e9c24a9c0acf76357967d7e802a7dc9"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/pace_to_native_read_retry_v2.py",
+      "sha256": "b14bcee2344cd440d56108b9bf6d2588fa9e7d99e1b0655ae54058fa297f9e19"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_key06_tail_funding_v1.py",
+      "sha256": "e19c3a7f04dd422f52601d29fb3d908368cec030a01f2da2e611bfa674c5e809"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/restart_same_claim_cohort_locks_v6.py",
+      "sha256": "522fa73e3ef744c0b398ba0700958f5847a850ffb2bdb674840a535a5f7cfc86"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/restart_same_claim_gc2_v2.py",
+      "sha256": "4b52ace4ae13fe763c98ddb1600d9a0cc63cd35fc1c59f50d89e193aa4f5c060"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/same_claim_cohorts.py",
+      "sha256": "3321ecb02222e04fba01e69d17ff8b9d29da918c12ee18721e7d78bad856f333"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/same_claim_orchestrator.py",
+      "sha256": "b657d89da8139ed1b88f4dc42df9e7c795297d33376c6e521e3aa654b6cb41e8"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/same_claim_orchestrator_v3.py",
+      "sha256": "a67e66dec4232eaf2cd1a1d02d7a144f6241456b96dec34c2520eb615301daea"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/same_claim_role_preparation.py",
+      "sha256": "8671d49875265adac27655d8688861a2a4b84a4fe5ba4cc61976c94b98ebc6fe"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/start_future_cohort.py",
+      "sha256": "c275c7f03e8de80c79f363ec335956cd6813754d64d789d2128f28771622f880"
+    }
+  ],
+  "workingCheckoutChanged": false
+}

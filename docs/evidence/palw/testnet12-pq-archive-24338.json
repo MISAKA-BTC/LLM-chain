@@ -1,0 +1,91 @@
+{
+  "activationAllowed": false,
+  "archived": {
+    "anchor": {
+      "checkpoint": {
+        "block": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+        "blue": 108907,
+        "daa": 24338,
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "parent": "b257675da8d3fcbbe7ad8495497ed87834743b4fa92339d1346037ff5e910325765eeaaa352fd225074f209924caf2c2f3e132fda279e4955932f510c4d0d0a4",
+        "parentStateRoot": "c5be645dfea3ccfff326406cccf03b955b1d11cd41355558b180931773d0e95bb41c7699c0747a66307e245951988501652a3dc88e56f7c4881942156dcf1d59",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+        "utxoCommitment": "28cbb7ba3950fbb026782f1308fe15cc171d8c099dff67696b6bd4aa0b0a0f4a986ec55e3820846929e733958a51dbfb58dc9fa92fd9c7ba89324429ea229947",
+        "vestingStateRoot": "c310589c59e0a83ad6a4e19757bf0ffd78f689dd65152efe75cd9cb00b3cc52754d431ef33a87d7e72f4493297ca6daf00d233458ff72f4e9c8fce92d9abad5c"
+      },
+      "child": {
+        "block": "29fd1eab519fa71e3c809cc3fb0e5a0523b9ed2b9eee98e92f2e79e7372a37a151eda8b87ade9a57f20bf30b6c60ebda547d669d334081748409bed56ed18c14",
+        "blue": 108908,
+        "daa": 24338,
+        "palwCommitment": "c310589c59e0a83ad6a4e19757bf0ffd78f689dd65152efe75cd9cb00b3cc52754d431ef33a87d7e72f4493297ca6daf00d233458ff72f4e9c8fce92d9abad5c",
+        "parent": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+        "utxoCommitment": "28cbb7ba3950fbb026782f1308fe15cc171d8c099dff67696b6bd4aa0b0a0f4a986ec55e3820846929e733958a51dbfb58dc9fa92fd9c7ba89324429ea229947"
+      },
+      "matchingPeers": 4,
+      "observedAt": "2026-12-14T22:13:23.592641+00:00"
+    },
+    "backup": {
+      "bytes": 6539937610,
+      "files": 950,
+      "manifestSha256": "d9effbb09120b4cf22cceb600870b822b63f8a941894e2d973146f223d2213cb"
+    },
+    "capacityStop": {
+      "allowed": 3006477103,
+      "blue": 60709,
+      "daa": 18400,
+      "failureSha256": "3ae9fe665cf7ee890c08db1515bda441476b6996b834452e26dc9d2fd8c9a4d5",
+      "headerEvidenceSha256": "5e4d2d326e55d0559fbaf58a4393f652c1fd803d1afd976ca6b7c2f312d35161",
+      "logSha256": "a485b45f0d4c853b3071c25a446a0cf54e5359f00f9f3e66ade8652149226d92",
+      "outstanding": 1277534996,
+      "preflightFix": "70c2d774e9283cc9f99d4c0f3c169a4e8ebb542d",
+      "preservedSha256": "419a6b6d271953c3254099b562e82a7f3d4fe6bb98744edff1af78794d24f52a",
+      "requested": 10185182616
+    },
+    "inventory": "a2ffb2bbc43914938d74f8a61f1df56214d03941",
+    "linuxX86_64Sha256": "4838b7d83c6d9c02f037b8a5ad196ffd7f07c6ff26ce303988889f759a06ea62",
+    "mismatch": {
+      "daa": 30039,
+      "exitCode": 1,
+      "logSha256": "51b492fadbf22c5f1ed801eab624893037838cced255c48f3a4d2c5728e3f3f8",
+      "preservedSha256": "077563485b045c4b148b4a41b99873047da6c77e95a1ebe197e7a78aee755c0f",
+      "receipt": false
+    },
+    "pinSha256": "a8bdff9857c95a2c834be0cf817272142c111e3e0cf468c16961e558db773bb6",
+    "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+    "source": "ef3cc02afc9923603bc17382936334ea9e5a2069",
+    "wrapper": "7d04f626e39579caa6741954d18a5b89db767936"
+  },
+  "awards": {
+    "liveAwardVerified": false,
+    "selectedTestsPassed": {
+      "cliBinary": 3,
+      "kaspad": 10,
+      "rpc": 1
+    },
+    "source": "438749c0d094b24df2dec07a5c61e65f9a67cad9",
+    "testLogSha256": "1db70a22d28efe06506ef9f0a6c661344883a3eed304869598e2cbe69b3cec67",
+    "unselected": [
+      "cliLibrary"
+    ]
+  },
+  "marketSettlementVerified": false,
+  "preparation": {
+    "daa": 30039,
+    "kitSha256": "91453fb54ea1ba872729db2de9d5b97ddd107ebc420205d45b6fc6c5db0015d3",
+    "pinSha256": "3df351c2442efa72adf689740a507c2c10acc74bdb0209146c6a5c90307139d9",
+    "source": "df759c2cd712c76cdbfacdb95d5e47704dffe574"
+  },
+  "python": {
+    "acceptance": {
+      "drills": 25,
+      "ops": 37
+    },
+    "integration": {
+      "drills": 25,
+      "ops": 36
+    }
+  },
+  "scope": "offline T12 preparation only",
+  "signaturesVerified": false
+}

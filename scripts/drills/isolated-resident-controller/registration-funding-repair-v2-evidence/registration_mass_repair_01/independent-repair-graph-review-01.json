@@ -1,0 +1,452 @@
+{
+  "actualInputs": [
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/00-accepted.json",
+      "sha256": "ccfd872e9208867b2ce8bdc0b942694ff5dbf7f4c14e40b4a0eef4444e9fd439"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/01-transfer-review.json",
+      "sha256": "18c3927c0e11c44d90da196391ffd630652cd21daec8cc8ebfe286d4233ba99b"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/02-keys.json",
+      "sha256": "f8e4ded5e65cf7a4fbc45840347dbcbe3e35476ee1180847561b1c69d0c58966"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/03-normal_replacement_batch_locks_v10.py",
+      "sha256": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/04-normal_owner_replacement.py",
+      "sha256": "bad7c3b05fada8579693ad6f337b4e48b93d502a1ec2d0fdb37f70823f0078ce"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/05-normal-owner-replacement-plan-420p.proposed.json",
+      "sha256": "b6d12d89ba58c867ad829ba86618b2db5c08152440629940a74bccad4fc54ac0"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/06-node-2.topup-quote.json",
+      "sha256": "55e067676ec49efc6896f9e85d4e6ee95650326fa0fe8b030781f46aa422673a"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/07-send_quote.rs.a614.source",
+      "sha256": "5bf32b18b40ebabff1677fbceb8d5f66415a2c559e7451db20a659165a70db86"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/08-node-3.topup-quote.json",
+      "sha256": "55e067676ec49efc6896f9e85d4e6ee95650326fa0fe8b030781f46aa422673a"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/09-node-2.owner-wallet.json",
+      "sha256": "ac7304bcf3dc871e1318a1d27becef03c91b3626b951ceb0bab2c70415b3d1fe"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/10-node-3.owner-wallet.json",
+      "sha256": "ac7304bcf3dc871e1318a1d27becef03c91b3626b951ceb0bab2c70415b3d1fe"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/11-node-4.topup-quote.json",
+      "sha256": "55e067676ec49efc6896f9e85d4e6ee95650326fa0fe8b030781f46aa422673a"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/12-node-1.topup-quote.json",
+      "sha256": "55e067676ec49efc6896f9e85d4e6ee95650326fa0fe8b030781f46aa422673a"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/13-bond_remote.rs.a614.source",
+      "sha256": "f718ecb3bf912f616f73a06a0bb5568a169c8a6e69a4811777d18eaabfda077c"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/14-review.json",
+      "sha256": "a710bf3bf7db4dea64157e0a77bfa9f9078913a49cdd6df8e5f7b0f5a5380699"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/15-node-1.owner-wallet.json",
+      "sha256": "ac7304bcf3dc871e1318a1d27becef03c91b3626b951ceb0bab2c70415b3d1fe"
+    },
+    {
+      "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/actual/16-node-4.owner-wallet.json",
+      "sha256": "ac7304bcf3dc871e1318a1d27becef03c91b3626b951ceb0bab2c70415b3d1fe"
+    }
+  ],
+  "actualNativeAdmissionProved": false,
+  "checks": [
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "retained exact four native topup quotes pass standard480k and old fee5m",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "actual source5698 leaves final16 reserve for all12 operations",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "actual original funding receipt and unchanged key/runtime refs replay",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "real topup quote/run/pending/original acceptance graph",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "real consolidation quote/run exact2input/pending/original acceptance graph",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "real finish and typed repair stored source/history/wire proof replay",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "real original registration quote and prepared-only run use repaired source",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "original acceptance remains exact and is never relabeled",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "C+50m source and >=50m ordinary change remain separate from old5m fee cap",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "synthetic graph sends exactly2 ordinary transports and no registration signing",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedError": "standard mass cap",
+      "name": "quote rejects computeMass 480001",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedError": "standard mass cap",
+      "name": "quote rejects transientMass 480001",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedError": "standard mass cap",
+      "name": "quote rejects storageMass 480001",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedError": "standard mass cap",
+      "name": "quote rejects storageMass True",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedError": "standard mass cap",
+      "name": "quote rejects storageMass -1",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedError": "standard mass cap",
+      "name": "quote rejects feeSompi 5000001",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedError": "standard mass cap",
+      "name": "quote rejects feeSompi True",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedError": "standard mass cap",
+      "name": "quote rejects virtualDaaScore False",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote exceeds unchanged fee or native standard mass cap')",
+      "expectedError": "standard mass cap",
+      "name": "quote rejects maxBlockMass 480000",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedError": "source/owner/amount",
+      "name": "quote rejects version True",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedError": "source/owner/amount",
+      "name": "quote rejects amountSompi 100000001",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedError": "source/owner/amount",
+      "name": "quote rejects maximumFeeSompi 5000001",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedError": "source/owner/amount",
+      "name": "quote rejects coinbaseOnly True",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote source/owner/amount/fee policy differs')",
+      "expectedError": "source/owner/amount",
+      "name": "quote rejects checkpoint 'ac6c759e6f1de4d7251b0093407b124f0c7c5581fa9b8f10d",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair input/change conservation differs')",
+      "expectedError": "conservation",
+      "name": "quote rejects changeSompi 999175551328722452",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair quote schema differs')",
+      "expectedError": "schema differs",
+      "name": "quote rejects unknownField 1",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair funding is not exact ordinary owner money')",
+      "expectedError": "ordinary owner money",
+      "name": "coinbase input",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('invalid outpoint')",
+      "expectedError": "invalid outpoint",
+      "name": "boolean input index",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair funding is not exact ordinary owner money')",
+      "expectedError": "ordinary owner money",
+      "name": "different payer script",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('native repair input/change conservation differs')",
+      "expectedError": "conservation",
+      "name": "duplicate inputs",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('repair permits one treasury or exactly two owner inputs')",
+      "expectedError": "exactly two",
+      "name": "third input",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('repair plus remaining registration minimum and final16 reserve does not fit')",
+      "expectedError": "does not fit",
+      "name": "full reserve refuses 5701/2848/12",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('repair plus remaining registration minimum and final16 reserve does not fit')",
+      "expectedError": "does not fit",
+      "name": "full reserve refuses 5698/2957/12",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('repair plus remaining registration minimum and final16 reserve does not fit')",
+      "expectedError": "does not fit",
+      "name": "full reserve refuses 5734/2848/10",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('exact remaining repair/registration operations required')",
+      "expectedError": "exact remaining",
+      "name": "remaining operation count cannot be weakened to9",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('unrecognized owner0 typed funding repair')",
+      "expectedError": "unrecognized",
+      "name": "producer",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('typed repair relabels actual funding history, collateral, or float')",
+      "expectedError": "relabels",
+      "name": "old source relabeled",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('unrecognized owner0 typed funding repair')",
+      "expectedError": "unrecognized",
+      "name": "old receipt rewritten",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('original funding/topup were not both consumed by the recorded consolidation')",
+      "expectedError": "both consumed",
+      "name": "old input not spent",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('typed repair lacks four retained spent-input reads')",
+      "expectedError": "four retained",
+      "name": "spent peer missing",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('typed repair recorded source/reserve/inventory differs')",
+      "expectedError": "source/reserve",
+      "name": "reserve weakened",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('typed repair recorded source/reserve/inventory differs')",
+      "expectedError": "source/reserve",
+      "name": "owner inventory substituted",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('typed repair lost original unique selected history')",
+      "expectedError": "unique selected",
+      "name": "historical accepting block changed",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('typed repair relabels actual funding history, collateral, or float')",
+      "expectedError": "relabels",
+      "name": "maximum fee raised",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('owner0 repaired registration source moved; fresh repair observation required')",
+      "expectedError": "source moved",
+      "name": "registration rejects moved repaired source before native export",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "current exact2 output inventory and original8/4 lifecycle source replay",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('repair owner inventory differs from exact retained sources')",
+      "expectedError": "owner inventory differs",
+      "name": "one peer missing repaired output holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('old future-work eligibility has not retired')",
+      "expectedError": "eligibility has not retired",
+      "name": "one original Bond no longer Retiring holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('repair requires original8 Retiring and preserved4 Active with owner0 still unregistered')",
+      "expectedError": "owner0 still unregistered",
+      "name": "owner0 already permanently registered holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('repair requires original8 Retiring and preserved4 Active with owner0 still unregistered')",
+      "expectedError": "preserved4 Active",
+      "name": "fifth Active before repair holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('new operation requires empty four-node mempools')",
+      "expectedError": "empty four-node",
+      "name": "unrelated pending carrier holds before quote or signing",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('repair source moved during inventory')",
+      "expectedError": "source moved",
+      "name": "one peer selected-parent drift holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('repair would use a protected or nonordinary owner input')",
+      "expectedError": "protected or nonordinary",
+      "name": "newly protected repaired source cannot be spent",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('repair source transfer lacks its original unique selected acceptance')",
+      "expectedError": "unique selected acceptance",
+      "name": "original selected source removed on one peer holds",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "owner1 real funding/acceptance/register graph preserves C+100m and fee5m",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "owner2 real funding/acceptance/register graph preserves C+100m and fee5m",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "owner3 real funding/acceptance/register graph preserves C+100m and fee5m",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('owner0 initial funding already exists; use its exact typed repair')",
+      "expectedError": "owner0 initial funding already exists",
+      "name": "owner0 cannot receive a second initial funding through new owner branch",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "all inherited sign/accept/key decision bodies remain unchanged",
+      "status": "PASS"
+    }
+  ],
+  "clockWrites": 0,
+  "forbiddenCalls": [],
+  "nativeExecutions": 0,
+  "passed": 59,
+  "realSignatures": 0,
+  "realSubmissions": 0,
+  "schema": "offline-registration-funding-repair-review-v1",
+  "source": {
+    "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/normal_owner_replacement_v2.py",
+    "sha256": "e7c4a4582d2a67f8df29091cca19fabd97f20c7a9a21a54a6f6e6952def0a0c5"
+  },
+  "status": "PASS",
+  "tests": {
+    "path": "/workspace/scratch/794f9d3a1ce3/registration_mass_repair_01/review_registration_funding_repair_v2.py",
+    "sha256": "f1d7b97db376951e586e0566d6bf85ce19952d4c5111651cb13ce76ebcf23a2e"
+  },
+  "total": 59,
+  "transportBoundaries": [
+    "exact actual starting acceptance/keys/native topup quotes",
+    "previously authenticated runtime snapshot and Bond collection",
+    "explicit synthetic later quote, signed-byte and process responses (no real key/signature)",
+    "synthetic selected history and UTXO/native registration bundle"
+  ]
+}

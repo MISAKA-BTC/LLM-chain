@@ -290,7 +290,7 @@ pub(super) fn validate_native_baseline_v22(s: &PalwChainStateV2, p: &PalwStatePa
 }
 pub(super) fn validate_network_v22(s: &PalwChainStateV2, global: &crate::config::params::Params) -> Result<(), PalwStateV2Error> {
     if let Some(b) = read::<BaselineV22>(s, BASELINE, Hash64::default()).map_err(err)?
-        && (b.ruleset != global.consensus_params_id() || b.genesis_block != global.genesis.hash)
+        && (b.ruleset != global.consensus_params_id_at_role_cut(0) || b.genesis_block != global.genesis.hash)
     {
         return Err(err(bad("native census baseline belongs to another ruleset")));
     }

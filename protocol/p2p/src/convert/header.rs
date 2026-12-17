@@ -1,6 +1,6 @@
 use crate::pb as protowire;
 use kaspa_consensus_core::BlockHash;
-use kaspa_consensus_core::{BlueWorkType, header::Header}; // PR-9.5e: p2p block-hash convert sites widened to Hash64
+use kaspa_consensus_core::{BlueWorkType, header::{Header, Gc2HeaderExtension}}; // PR-9.5e: p2p block-hash convert sites widened to Hash64
 
 use super::error::ConversionError;
 use super::option::TryIntoOptionEx;
@@ -68,6 +68,8 @@ impl From<(HeaderFormat, &Header)> for protowire::BlockHeader {
             // block-identity preimage on PALW algo ids — dropping it on relay
             // would split-brain the identity hash between peers.
             palw_commitment: item.palw_commitment.clone(),
+            gc2_extension: item.gc2_extension.encode_for_version(item.version)
+                .expect("validated outgoing header GC2 shape"),
         }
     }
 }
@@ -90,6 +92,9 @@ impl TryFrom<Versioned<protowire::BlockHeader>> for Header {
     type Error = ConversionError;
     fn try_from(value: Versioned<protowire::BlockHeader>) -> Result<Self, Self::Error> {
         let Versioned(header_format, item) = value;
+        let version: u16 = item.version.try_into()?;
+        let gc2_extension = Gc2HeaderExtension::decode_for_version(version, &item.gc2_extension)
+            .map_err(|why| ConversionError::InvalidHeaderExtension(why.to_string()))?;
 
         let parents_by_level = match header_format {
             HeaderFormat::Compressed => item
@@ -110,8 +115,8 @@ impl TryFrom<Versioned<protowire::BlockHeader>> for Header {
                 .try_into()?,
         };
 
-        Ok(Header::new_finalized(
-            item.version.try_into()?,
+        let mut header = Header::new_finalized(
+            version,
             parents_by_level,
             item.hash_merkle_root.try_into_ex()?,
             item.accepted_id_merkle_root.try_into_ex()?,
@@ -150,7 +155,10 @@ impl TryFrom<Versioned<protowire::BlockHeader>> for Header {
         .with_palw_state_root(item.palw_state_root.map(BlockHash::try_from).transpose()?.unwrap_or_default())
         // MISAKA ADR-0038: restore the post-PoW PALW commitment BEFORE the
         // identity re-hash — on a PALW header it is part of the preimage.
-        .with_palw_commitment(item.palw_commitment))
+        .with_palw_commitment(item.palw_commitment);
+        header.gc2_extension = gc2_extension;
+        header.try_finalize().map_err(|why| ConversionError::InvalidHeaderExtension(why.to_string()))?;
+        Ok(header)
     }
 }
 
@@ -170,6 +178,7 @@ impl TryFrom<Versioned<protowire::IbdCandidateSummaryMessage>> for crate::conver
             pruning_point: msg.pruning_point.try_into_ex()?,
             genesis_hash: msg.genesis_hash,
             consensus_params_id: msg.consensus_params_id,
+            isolated_gc2_profile_id: super::messages::bounded_fingerprint("isolatedGc2ProfileId", msg.isolated_gc2_profile_id)?,
         })
     }
 }
@@ -266,6 +275,7 @@ mod tests {
             pruning_point: Some(h(4).into()),
             genesis_hash: vec![],
             consensus_params_id: vec![],
+            isolated_gc2_profile_id: vec![],
         };
         let converted = std::panic::catch_unwind(|| IbdCandidateSummary::try_from(Versioned(HeaderFormat::Compressed, summary)));
         assert!(converted.expect("the IBD candidate summary panicked the conversion").is_err());
@@ -281,6 +291,44 @@ mod tests {
             let back = Header::try_from(Versioned(format, wire)).expect("an honest header converts");
             assert_eq!(back.hash, header.hash);
             assert_eq!(back.parents_by_level, header.parents_by_level);
+        }
+    }
+
+    #[test]
+    fn gc2_p2p_roundtrip_requires_the_complete_fixed_extension() {
+        use kaspa_consensus_core::header::GC2_HEADER_VERSION;
+        let mut header = honest_header();
+        header.version = GC2_HEADER_VERSION;
+        header.gc2_extension = Gc2HeaderExtension {
+            contract_id: h(101), security_parent: h(102), ordered_acceptance_root: h(103),
+        };
+        header.try_finalize().unwrap();
+        for format in [HeaderFormat::Legacy, HeaderFormat::Compressed] {
+            let wire = protowire::BlockHeader::from((format, &header));
+            assert_eq!(wire.gc2_extension, header.gc2_extension.to_bytes());
+            let back = Header::try_from(Versioned(format, wire.clone())).unwrap();
+            assert_eq!(back.hash, header.hash);
+            assert_eq!(back.gc2_extension, header.gc2_extension);
+            for bytes in [vec![], vec![1; 191], vec![1; 193], vec![0; 192]] {
+                let mut bad = wire.clone();
+                bad.gc2_extension = bytes;
+                assert!(Header::try_from(Versioned(format, bad)).is_err());
+            }
+            for version in [4, u16::MAX as u32 + 1, u32::MAX] {
+                let mut bad = wire.clone();
+                bad.version = version;
+                assert!(Header::try_from(Versioned(format, bad)).is_err());
+            }
+            let mut legacy = honest_header();
+            for version in 0..=2 {
+                legacy.version = version;
+                legacy.try_finalize().unwrap();
+                let mut old = protowire::BlockHeader::from((format, &legacy));
+                assert!(old.gc2_extension.is_empty());
+                assert_eq!(Header::try_from(Versioned(format, old.clone())).unwrap().hash, legacy.hash);
+                old.gc2_extension = header.gc2_extension.to_bytes().to_vec();
+                assert!(Header::try_from(Versioned(format, old)).is_err());
+            }
         }
     }
 }

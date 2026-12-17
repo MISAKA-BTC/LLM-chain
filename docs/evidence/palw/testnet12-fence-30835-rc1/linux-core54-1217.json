@@ -1,0 +1,114 @@
+{
+  "host": "seat5",
+  "source": "846fca09e88e2e9de623207d595047a1b255fb17",
+  "candidate": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "gate": 229,
+  "exit": 1,
+  "profile": "linux-x86_64 EVM private-integration-config",
+  "scope": "Linux pending cases only. Mapping of declarations does not certify the build or runtime.",
+  "startedJst": "2026-12-17T15:56:13+09:00",
+  "lastSampleJst": "2026-12-17T16:04:26+09:00",
+  "samples": 163,
+  "lastAvailableBytes": 8589168640,
+  "minRequiredAvailableBytes": 8589934592,
+  "lastDiskBytes": 177919938560,
+  "lastSwapFreeBytes": 12650508288,
+  "memoryPeakBytes": 9639747584,
+  "lastOomKill": 0,
+  "reason": "IBD reserve",
+  "executed": 0,
+  "remaining": 54,
+  "queueSha256": "56ac7494aa37bd1faf08858bf7d97575aceafbe88caa4b04304bce582dbe3f0c",
+  "metricsSha256": "ffac9c5310a1f2ee562b1644332db273e874228ffeb363d26e664c8ac9f8f377",
+  "files": {
+    "consensus/core/src/config/params/pq_fence.rs": {
+      "sha256": "fe97bee9713baabd6962763c5a37054b59a980bf95b4c485b297c468a2a47e18",
+      "cases": [
+        "runtime_validation_preserves_unarmed_profiles_and_rejects_retired_rules",
+        "pq_after_mad2_keeps_historical_ids_and_rejects_stale_peers_only_at_the_cut",
+        "pq_parent_must_have_crossed_each_installed_predecessor",
+        "normal_t12_config_refuses_unpinned_pq_even_with_matching_params",
+        "compiled_cut_installs_both_fields_atomically_and_binds_the_exact_profile",
+        "pq_fence_rejects_rosters_that_cannot_carry_one_block_of_v1_recovery_signatures",
+        "pq_fence_rechecks_parent_on_each_crossing_and_rejects_foreign_receipts",
+        "pq_fence_checks_the_restored_parent_and_never_relabels_unpaid_assets",
+        "pq_fence_holds_on_missing_or_incomplete_order_reconciliation_even_when_pinned",
+        "pq_fence_rejects_cross_profile_changes_and_incomplete_inventory"
+      ]
+    },
+    "consensus/core/src/palw_court_observation_v1.rs": {
+      "sha256": "7ff1d103b97fb6c9a6d886666ecdc3bbc16d85444c5c058a1f96fcd0ad135806",
+      "cases": [
+        "palw_court_observation_v1::tests::class_refusals_are_candidate_local_bounded_and_not_committed"
+      ]
+    },
+    "consensus/core/src/palw_producer_v2.rs": {
+      "sha256": "66ed5eb7a9eb590d9d5767c9e3adb56a5e73ec7907b7c68e4a8a4d657693345f",
+      "cases": [
+        "ready_to_produce_v3_reads_the_floor_and_the_committed_ledger_past_the_fence"
+      ]
+    },
+    "consensus/core/src/palw_state_v2/tests.rs": {
+      "sha256": "5a82f33dc7292f5d6bf2b60b00fb52f347970e2d71761a7e309e60cf71378629",
+      "cases": [
+        "historical_claim_status_separates_g14_route_from_current_mining_authorization",
+        "palw_state_v2::tests::active_base_direct_attempt_refuses_missing_common_mining_authority",
+        "palw_state_v2::tests::active_real_attempt_without_common_mining_authority_is_skipped_when_merged",
+        "palw_state_v2::tests::a_class_freezes_only_on_a_contradiction_about_itself"
+      ]
+    },
+    "consensus/core/src/palw_state_v2/tests/bond_budget_fold_v1.rs": {
+      "sha256": "9efcbf1faad6b4a2216615a65bf2934adeca491b7cb782d5acb600487e3f1e11",
+      "cases": [
+        "t12_clock45_base_block_room_and_mining_authorization_are_independent",
+        "t12_clock45_rejects_a_discounted_second_model_before_allocation",
+        "the_model_allocation_clips_reward_only_and_unassigned_budget_is_never_minted",
+        "palw_state_v2::tests::bond_budget_fold_v1::alpha_two_divides_the_realized_carve_four_to_one_and_every_block_replays"
+      ]
+    },
+    "consensus/core/src/palw_state_v2/tests/exec_v2_fold_v1.rs": {
+      "sha256": "7accd2fe5ff702219352ab88d53a7913bf3dd07fdeb009e31245043e6ac3c430",
+      "cases": [
+        "palw_state_v2::tests::exec_v2_fold_v1::a_used_index_a_skip_an_overlap_and_a_replay_credit_nothing",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::a_later_final_cannot_recreate_a_forfeited_executor_fee_or_slice_reward",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::a_pending_prefix_holds_the_roots_final_and_its_conviction_or_default_voids_the_whole_session",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::a_prefix_claim_cannot_be_reused_by_a_second_root",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::a_settled_prefix_or_middle_slice_verdict_reverses_native_weight_evidence_and_every_unreleased_leg_once",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::a_verified_slice_whose_claim_forfeits_after_final_defaults_and_voids_an_unsettled_root",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::aggregate_intent_burns_only_the_executor_own_unpaid_funds_even_after_maturity_and_is_fenced",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::all_executor_rewards_wait_through_the_inclusive_horizon_and_release_finitely_with_retirement_and_queue_width",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::bmr1_panel_release_checks_amount_and_preserves_other_reservations",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::bmr1_panel_release_requires_lot_from_binding_fence",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::common_role_release_v2_keeps_the_original_recovery_and_never_debits_twice",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::common_role_retained_prefix_expiry_and_replay",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::common_service_court_collects_only_backed_principal_once",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::common_tb1_term_keeps_only_the_disputed_seat_and_preserves_prior_lots",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::complete_reward_reader_conserves_all_funds_and_pages_each_leg_without_changing_totals",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::complete_reward_reader_names_actor_hold_and_exact_release_after_native_moves",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::exec_native_model_court_cannot_extend_past_the_frozen_kernel_window",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::exec_paid_material_contract_refuses_short_signed_horizon_before_any_fee_or_provider_write",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::exec_transferred_pending_claim_without_live_provider_lapses_without_an_expiry_charge",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::exec_transferred_post_final_provider_court_defaults_the_root_without_charging_its_workers",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::exec_transferred_prefix_requires_the_providers_signed_consumer_horizon",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::exec_transferred_provider_lease_expiry_after_held_horizon_is_lawful",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::executor_tier_freeze_holds_only_its_funds_through_restart_and_releases_at_its_lift",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::executor_vesting_has_a_separate_optional_rooted_tail_and_refuses_shortened_or_overallocated_restore",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::final_journal_freezes_the_consumer_window_for_native_maturity_and_readiness_after_retirement",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::gc2_activated_dealer_terminal_releases_four_clean_lots_and_keeps_contested_or_collected_principal",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::native_final_reversal_closes_the_settled_exec_root_without_returning_exposure_twice",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::root_final_funds_vested_job_fees_within_one_allocation_and_refunds_unused_escrow",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::shared_qf1_source_survives_cold_restore_and_final_owner_gc_rollback",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::void_and_ready_root_expiry_release_all_escrows_without_a_reward",
+        "palw_state_v2::tests::exec_v2_fold_v1::exec_material_reverse_index_counts_shared_prefix_and_slices_and_replays_each_direction",
+        "palw_state_v2::tests::exec_v2_fold_v1::rfc0012_an_open_computation_court_excludes_work_and_holds_native_settlement"
+      ]
+    },
+    "consensus/core/src/palw_state_v2/tests/mad2_conflict.rs": {
+      "sha256": "10c29c90b240d88ca70257796e6ff0010e7c4bc5c5f55486340f0b1428960357",
+      "cases": [
+        "temporary_mining_pause_requires_the_same_live_approval_and_a_reversible_hold",
+        "opposing_decisions_hold_only_the_signed_generation_inside_its_deadline"
+      ]
+    }
+  }
+}

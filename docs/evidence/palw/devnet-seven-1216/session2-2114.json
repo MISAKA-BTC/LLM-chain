@@ -1,0 +1,142 @@
+{
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "drills": "421c844e56da3f2b5666b865186fae06ca34d901",
+  "fix": "596a07369b83f7cad24ea58941b0517ddfe0435b",
+  "integration": "bdf9cdc334fec48c768911937ef632b237cf331a",
+  "observer": "eb47bfe70eec000d300289176fd3a8472f81adac",
+  "sealSha256": "149762af2024b96cdcb22faad2844106c5f903619f7321eae0cb4c60d0cc7683",
+  "stageSha256": "eab77aaaa1573f04b3570ebb6dd97cbe1987dfbc37f2199048a6da6f919b196c",
+  "inputs": 136,
+  "templates": 44,
+  "approvalUses": 0,
+  "logs": {
+    "tests69": {
+      "exit": 1,
+      "sha256": "ca607cbe9dde65a88f929dc9abc66e327373b2f962ccdad7b895e4b43c9f218e"
+    },
+    "tests70": {
+      "exit": 0,
+      "sha256": "48bf4e220a7cd10fb373053bf04444657126a7b95004fe335217a10c48119604"
+    },
+    "stage08": {
+      "exit": 1,
+      "sha256": "39be788b186e4fd1e1934450a96164b4b579f7d2fef1dd5747ac0968860ecc69"
+    },
+    "stage08b": {
+      "exit": 0,
+      "sha256": "27e779290017bb7021100a1d722536a42e39db830fa0d96962bb092b1091fbc0"
+    },
+    "retest08c": {
+      "exit": 0,
+      "sha256": "de220e7092174ed0397e6af62d257f91de89cfc3d838ada9817217ca0f450ffa"
+    },
+    "seal08": {
+      "exit": 0,
+      "sha256": "76a0556fde23359a3eafb05b1c8a6e3843edf982a870b755439a20090039c6d5"
+    },
+    "sealtest08": {
+      "exit": 0,
+      "sha256": "3a711b83bfb9086e970264cf6b26fe5b82feb9780410fc767d647da8f09ec488"
+    },
+    "monSmoke01": {
+      "exit": 1,
+      "sha256": "5908101aa8722bbe1820514799b9e28bd0d0a1a17dddde7819e8a8b6db863ce1"
+    },
+    "monSmoke02": {
+      "exit": 1,
+      "sha256": "cbd884497a7ce678c49abafc8d7f797ba670c13783e0faadee50a5a811826598"
+    },
+    "monSmoke03": {
+      "exit": 1,
+      "sha256": "e4f5d2a207a30e84525d48f2039c53ff1933b43dd0a4d859b643cef91ec11369"
+    },
+    "monSmoke04": {
+      "exit": 0,
+      "sha256": "9994d9b25b59658318e71dc810b7de0b25dfccb120b686796d138a1c800e6467"
+    },
+    "monSmoke05": {
+      "exit": 0,
+      "sha256": "64e5f4cd73212cc88e53fa3d24e59575399fffdf3fb9066b3e13b0632a91e731"
+    }
+  },
+  "failedSetupLogs": {
+    "08b-candidate-drill-regression03.log": "4d9ba55f92d3a3ba70608305ff70b6aef81f992c37f025a42ba2410aa39bbd92",
+    "08b-control-regression03.log": "1b5e2e3544bc939d5c6a9c389db5ca925451ad0eeeed0074c710573927106b84",
+    "08b-extra-control-regression03.log": "21042a4174c7dfaf4295b1c540fab9fdb47877cdd3e96f59207ed033639bdc33",
+    "08b-offline-regression03.log": "ddbc5bf15c26bf2c15a86c04aa1c4eb9dbb31a4d245c800b95a5282be426a476"
+  },
+  "fixedPythonGroups": [
+    53,
+    30,
+    19,
+    8,
+    16,
+    19,
+    12,
+    8,
+    9
+  ],
+  "offline": {
+    "48": {
+      "commit": "bdf9cdc334fec48c768911937ef632b237cf331a",
+      "ran": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 402,
+        "ops": 322
+      },
+      "sha256": "dc077f63d5e495030e8a0498df03293cbd7d2eae4956bc4c41e26359f84146cf"
+    },
+    "49": {
+      "commit": "eb47bfe70eec000d300289176fd3a8472f81adac",
+      "ran": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 402,
+        "ops": 330
+      },
+      "sha256": "f157a4ae63da6487790b45f881b0667518c7b861a17e9f249e29816893cf475f"
+    }
+  },
+  "syntheticProcessScope": "8 sleep processes plus controller, supervisor and sibling, no live miners",
+  "capacity": {
+    "observedUtc": "2026-12-16T12:13:01.460646+00:00",
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38560108544,
+      "diskMarginBytes": 6382472634,
+      "belowMinimum": true
+    },
+    "sha256": "a802635e2014b2a27ce63b48a85ef7c196f65148e94f5783aedee99a5dc1ba8c"
+  },
+  "public": {
+    "observedUtc": "2026-12-16T12:08:39.354934+00:00",
+    "observers": 4,
+    "selectedDaa": 30926,
+    "parentDaa": 30926,
+    "blue": 126656,
+    "settlementVerified": false,
+    "sha256": "60f696e3ad1b911f729bf3ef4a8201e5ff63d469982e2dec23015b004ccb4e25"
+  },
+  "linux": {
+    "phase": "body sync",
+    "observedJst": "2026-12-16T21:12:49+09:00",
+    "bodies": 13068,
+    "phasePercent": 8,
+    "joined": false
+  },
+  "pending": [
+    "Mac full node matrix",
+    "PQ core",
+    "live supervisor memory",
+    "fresh isolated two-job session",
+    "IBD head, restart and state comparison",
+    "release"
+  ],
+  "macPostCheckSha256": "dc91ff3e30dee13ae6497377c8cc4455b07d756247b85fea113a070464c72f77"
+}

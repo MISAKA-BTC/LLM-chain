@@ -51,11 +51,14 @@ pub enum PalwPanelHoldReasonV1 {
     /// (`ExecutorConformancePending`). Appended last.
     ExecutorNotConformant,
     ExecutorConformancePending,
+    /// Local resolution failed without evidence of a bad artifact.
+    BackendUnavailable,
 }
 
 impl PalwPanelHoldReasonV1 {
     pub const fn code(self) -> &'static str {
         match self {
+            Self::BackendUnavailable => "BACKEND_UNAVAILABLE",
             Self::NoArtifact => "NO_ARTIFACT",
             Self::ArtifactRootMismatch => "ARTIFACT_ROOT_MISMATCH",
             Self::ReplayBudgetInsufficient => "REPLAY_BUDGET_INSUFFICIENT",
@@ -75,6 +78,7 @@ impl PalwPanelHoldReasonV1 {
 
     pub const fn message(self) -> &'static str {
         match self {
+            Self::BackendUnavailable => "this node cannot resolve a runnable backend for the registered class",
             Self::NoArtifact => "this node does not hold a converted artifact for the class",
             Self::ArtifactRootMismatch => "the held artifact roots to a different value than the class registered",
             Self::ReplayBudgetInsufficient => "this host cannot spare the working set the class's replay needs",

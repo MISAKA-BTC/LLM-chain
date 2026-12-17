@@ -97,6 +97,33 @@ impl DbAcceptanceDataStore {
         Ok(Some(visit(AcceptanceArchiveViewV2::new(&bytes)?)))
     }
 
+    /// Restore a GC2 link from the actual archived acceptance. Counts and all
+    /// fixed hash frames are checked BEFORE generic decode; no decoded cache
+    /// outlives the temporary allocation owner returned to this closure.
+    pub(crate) fn with_gc2_acceptance_v1<T>(
+        &self,
+        block: BlockHash,
+        limits: kaspa_consensus_core::palw_gc2::profile::HistoryLimits,
+        visit: impl FnOnce(&AcceptanceData) -> T,
+    ) -> Result<T, StoreError> {
+        let key = kaspa_database::prelude::DbKey::new(&[u8::from(DatabaseStorePrefixes::AcceptanceData)], block);
+        let raw = self.db.get_pinned(&key)?.ok_or_else(|| StoreError::KeyNotFound(key))?;
+        let (groups, transactions) = check_gc2_acceptance_extent_v1(&raw, limits)?;
+        let heap = groups
+            .checked_mul(size_of::<MergesetBlockAcceptanceData>())
+            .and_then(|n| n.checked_add(transactions.checked_mul(size_of::<AcceptedTxEntry>())?))
+            .and_then(|n| n.checked_mul(2))
+            .and_then(|n| n.checked_add(size_of::<AcceptanceData>()))
+            .ok_or_else(|| StoreError::LocalResourceUnavailable("GC2 acceptance allocation overflow".into()))?;
+        let lease = kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(heap as u64)
+            .map_err(|e| StoreError::LocalResourceUnavailable(e.to_string()))?;
+        let decoded: AcceptanceData = bincode::deserialize(&raw)?;
+        if let Some(owner) = &lease {
+            owner.materialized_v1();
+        }
+        Ok(visit(&decoded))
+    }
+
     pub fn insert_batch(
         &self,
         batch: &mut WriteBatch,
@@ -230,9 +257,69 @@ fn visit_acceptance_bytes_v2(mut raw: &[u8], mut stop: impl FnMut(u64, ArchiveOr
     Ok(())
 }
 
+fn check_gc2_acceptance_extent_v1(
+    mut raw: &[u8],
+    limits: kaspa_consensus_core::palw_gc2::profile::HistoryLimits,
+) -> Result<(usize, usize), StoreError> {
+    let invalid = || StoreError::DataInconsistency("GC2 acceptance has invalid framing or exceeds its profile".into());
+    fn word(raw: &mut &[u8]) -> Option<u64> {
+        let (head, tail) = raw.split_first_chunk::<8>()?;
+        *raw = tail;
+        Some(u64::from_le_bytes(*head))
+    }
+    let groups = word(&mut raw).ok_or_else(invalid)?;
+    if groups == 0 || groups > u64::from(limits.max_merge_groups) {
+        return Err(invalid());
+    }
+    let mut total = 0usize;
+    for _ in 0..groups {
+        if word(&mut raw) != Some(64) {
+            return Err(invalid());
+        }
+        raw = raw.get(64..).ok_or_else(invalid)?;
+        let count = usize::try_from(word(&mut raw).ok_or_else(invalid)?).map_err(|_| invalid())?;
+        total = total.checked_add(count).filter(|n| *n <= limits.max_accepted_transactions as usize).ok_or_else(invalid)?;
+        let extent = count.checked_mul(76).ok_or_else(invalid)?;
+        let (entries, tail) = raw.split_at_checked(extent).ok_or_else(invalid)?;
+        raw = tail;
+        for entry in entries.chunks_exact(76) {
+            if entry[..8] != 64u64.to_le_bytes() {
+                return Err(invalid());
+            }
+        }
+    }
+    if !raw.is_empty() {
+        return Err(invalid());
+    }
+    Ok((groups as usize, total))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gc2_acceptance_checks_collection_lengths_before_generic_decode() {
+        use kaspa_consensus_core::palw_gc2::profile::HistoryLimits;
+        let limits = HistoryLimits { max_merge_groups: 2, max_accepted_transactions: 1, max_parent_reads: 2, max_parent_edges: 2 };
+        let block = BlockHash::from_bytes([1; 64]);
+        let data = vec![MergesetBlockAcceptanceData {
+            block_hash: block,
+            accepted_transactions: vec![AcceptedTxEntry { transaction_id: BlockHash::from_bytes([2; 64]), index_within_block: 0 }],
+        }];
+        let raw = bincode::serialize(&data).unwrap();
+        assert_eq!(check_gc2_acceptance_extent_v1(&raw, limits).unwrap(), (1, 1));
+        let mut huge = raw.clone();
+        huge[..8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(check_gc2_acceptance_extent_v1(&huge, limits).is_err());
+        let mut huge = raw.clone();
+        huge[80..88].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(check_gc2_acceptance_extent_v1(&huge, limits).is_err());
+        let mut trailing = raw.clone();
+        trailing.push(0);
+        assert!(check_gc2_acceptance_extent_v1(&trailing, limits).is_err());
+        assert!(check_gc2_acceptance_extent_v1(&raw[..raw.len() - 1], limits).is_err());
+    }
 
     #[test]
     fn bounded_acceptance_lookup_matches_persisted_bincode_ordinals() {

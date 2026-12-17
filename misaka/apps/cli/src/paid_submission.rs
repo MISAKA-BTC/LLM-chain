@@ -1,25 +1,58 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
 pub(crate) mod binding;
+mod reviewed_pin;
+#[cfg(unix)]
+pub(crate) mod model_stop;
+mod tb1_binding_journal;
+pub(crate) use reviewed_pin::ReviewedBlock;
 pub(crate) mod capital;
+pub(crate) mod input_inspection;
+pub(crate) mod panel_directions;
+mod payee_session;
+pub(crate) mod selected_replay;
+mod selected_award;
+pub(crate) mod continuous_awards;
+mod registration_resume;
+mod miner_signing;
+pub(crate) mod signing_journal;
+pub(crate) mod producer_exec;
+pub(crate) mod assignment;
+pub(crate) mod miner_series;
+mod ordinary_capacity;
+mod follow_on;
+pub(crate) mod panel_archive;
+#[cfg(unix)]
+pub(crate) mod trace_cache;
+pub(crate) mod gc2_plan;
+pub(crate) mod gc2_deal;
+pub(crate) mod gc2_panel;
 
 use crate::{CliError, CliResult, node::Ctx, exit, wallet};
 use kaspa_consensus_core::{Hash64, hashing::tx::hash, tx::Transaction};
 use kaspa_rpc_core::{RpcTransaction, api::rpc::RpcApi};
+use misaka_cli::paid_hex64::PanelClockWait;
+use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use serde::{Deserialize, Serialize};
 use std::{fs::File, path::Path};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SignedStage {
     genesis: Hash64,
     pinned_block: Hash64,
     source_parent: Hash64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_producer_peer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     common_panel_close: Option<Hash64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     g14_approval: Option<kaspa_consensus_core::palw_tb1::panel_reply_carrier::G14PacketTerms>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public_final: Option<kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_admission: Option<kaspa_consensus_core::palw_canonical_ccu_v1::admission::ModelAdmissionPacketTermsV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fresh_commitment: Option<Hash64>,
     transactions: Vec<RpcTransaction>,
 }
 
@@ -27,7 +60,80 @@ fn error(reason: impl ToString) -> CliError {
     CliError::new(exit::GENERIC, reason.to_string())
 }
 
-pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_json::Value) -> CliResult {
+/// A paid registration or a work group with its reference must fit in one block. The
+/// node still checks each storage commitment against the selected UTXOs.
+fn check_work_group_mass(params: &kaspa_consensus_core::config::params::Params, group: &[Transaction]) -> CliResult {
+    use kaspa_consensus_core::{mass::MassCalculator, palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
+    use kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG;
+    if !group.iter().any(|tx| Moe2AwardReference::is_carrier(tx) || tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+        || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG)
+        || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::BOND_CONSENT_TAG)
+        || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_admission::registration::CANDIDATE_TAG)
+        || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_admission::control::SCOPED_TAG)
+        || tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG)) { return Ok(()); }
+    let calculator = MassCalculator::new_with_consensus_params(params);
+    let mut inputs = std::collections::HashSet::new();
+    let mut totals = [0u64; 3];
+    for tx in group {
+        if tx.inputs.iter().any(|input| !inputs.insert(input.previous_outpoint)) {
+            return Err(error("paid work group spends one fee input twice"));
+        }
+        let mass = calculator.calc_non_contextual_masses(tx);
+        if mass.max().max(tx.mass()) > kaspa_consensus_core::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS {
+            return Err(error("paid work carrier exceeds standard transaction Mass"));
+        }
+        for ((sum, value), axis) in totals.iter_mut().zip([mass.compute_mass, mass.transient_mass, tx.mass()])
+            .zip(["compute", "transient", "storage"]) {
+            *sum = sum.checked_add(value).ok_or_else(|| error(format!("paid group {axis} Mass overflow")))?;
+            if *sum > params.max_block_mass {
+                return Err(error(format!("paid group {axis} Mass {sum} exceeds block limit {}", params.max_block_mass)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The saved marker and the two signed carriers travel together. Native admission
+/// rechecks the authority, generation, signature and active kernel at intake.
+fn check_fresh_group(
+    params: &kaspa_consensus_core::config::params::Params, native: &[Transaction], marker: Option<Hash64>,
+    review_daa: Option<u64>, conflicting_stage: bool,
+) -> CliResult {
+    use kaspa_consensus_core::{palw_tb1::mad2_admission::{AdmissionProposal, PROPOSAL_TAG, registration},
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+    let has_candidate = native.iter().any(|tx| tx.payload.starts_with(registration::CANDIDATE_TAG));
+    if !has_candidate && marker.is_none() { return Ok(()); }
+    if marker.is_none_or(|hash| hash == Hash64::default()) || conflicting_stage || native.len() != 2 {
+        return Err(error("fresh TIR stage requires its reviewed commitment and exactly two dedicated carriers"));
+    }
+    for (tx, tag) in native.iter().zip([PROPOSAL_TAG, registration::CANDIDATE_TAG]) {
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !tx.payload.starts_with(tag)
+            || tx.inputs.len() != 1 || tx.inputs[0].signature_script.is_empty() || !tx.id_is_current()
+        {
+            return Err(error("fresh TIR stage changes proposal order, disclosure or signed funding"));
+        }
+    }
+    let proposal: AdmissionProposal = borsh::from_slice(&native[0].payload[PROPOSAL_TAG.len()..]).map_err(error)?;
+    let object = registration::decode_candidate(&native[1].payload[registration::CANDIDATE_TAG.len()..], params)
+        .ok_or_else(|| error("invalid bounded fresh TIR disclosure"))?;
+    let daa = review_daa.ok_or_else(|| error("fresh TIR stage lacks its native review clock"))?;
+    if !params.palw_common_admission_active_at(daa) || !params.palw_current_protocol_active_at(daa)
+        || params.public_model_profile_at(daa).is_some_and(|profile| profile.policy_id != proposal.policy)
+        || daa >= proposal.deadline_exclusive || proposal.deadline_exclusive == u64::MAX
+    {
+        return Err(error("inactive fresh TIR policy or invalid proposal deadline"));
+    }
+    let kernel = registration::active_kernel(params, daa).ok_or_else(|| error("inactive TIR kernel"))?;
+    if !matches!(&object, kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. }
+        if admission.signature.len() == kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN)
+        || !proposal.matches_registration(&object, kernel)
+    {
+        return Err(error("fresh TIR proposal differs from its exact signed registration"));
+    }
+    Ok(())
+}
+
+pub fn save(path: &Path, pinned_block: Hash64, params: &kaspa_consensus_core::config::params::Params, packet: &serde_json::Value) -> CliResult {
     let result = packet.get("result").unwrap_or(packet);
     let transactions: Vec<RpcTransaction> = serde_json::from_value(result["transactions"].clone()).map_err(error)?;
     if result["outcome"].as_str() == Some("ticket_misses_target") {
@@ -44,11 +150,41 @@ pub fn save(path: &Path, pinned_block: Hash64, genesis: Hash64, packet: &serde_j
     if transactions.is_empty() {
         return Err(error("signed stage contains no transactions"));
     }
+    let native = transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+    check_work_group_mass(params, &native)?;
     let source_parent = serde_json::from_value(packet["point"].clone()).map_err(error)?;
     let common_panel_close = packet.get("commonPanelExecClose").cloned().map(serde_json::from_value).transpose().map_err(error)?;
     let g14_approval = result.get("g14Approval").cloned().map(serde_json::from_value).transpose().map_err(error)?;
     let public_final = result.get("publicFinal").cloned().map(serde_json::from_value).transpose().map_err(error)?;
-    let stage = SignedStage { genesis, pinned_block, source_parent, common_panel_close, g14_approval, public_final, transactions };
+    let model_admission: Option<kaspa_consensus_core::palw_canonical_ccu_v1::admission::ModelAdmissionPacketTermsV1> =
+        result.get("modelAdmission").cloned().map(serde_json::from_value).transpose().map_err(error)?;
+    let fresh_commitment: Option<Hash64> = result.get("freshCommitment").cloned().map(serde_json::from_value).transpose().map_err(error)?;
+    check_fresh_group(params, &native, fresh_commitment, result["reviewDaa"].as_u64(),
+        common_panel_close.is_some() || g14_approval.is_some() || public_final.is_some() || model_admission.is_some())?;
+    if let Some(marker) = fresh_commitment {
+        if pinned_block == source_parent || pinned_block == Hash64::default() || source_parent == Hash64::default() {
+            return Err(error("fresh TIR proposal lacks its pinned block and reviewed parent"));
+        }
+        let reviewed: Hash64 = serde_json::from_value(result["commitment"].clone()).map_err(error)?;
+        if marker != reviewed { return Err(error("fresh TIR marker differs from reviewed native opening")); }
+    }
+    let has_canonical = native.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG));
+    if has_canonical != model_admission.is_some() {
+        return Err(error("canonical model stage requires its typed reviewed admission terms"));
+    }
+    if let Some(terms) = model_admission {
+        if common_panel_close.is_some() || g14_approval.is_some() || public_final.is_some() {
+            return Err(error("canonical model stage conflicts with another signed stage"));
+        }
+        let daa = result["reviewDaa"].as_u64().ok_or_else(|| error("canonical model stage lacks its native review clock"))?;
+        terms.check_group(params, &native, daa).map_err(error)?;
+        let marker: Hash64 = serde_json::from_value(result["commitment"].clone()).map_err(error)?;
+        if marker != terms.commitment { return Err(error("canonical model marker differs from reviewed native opening")); }
+    }
+    let expected_producer_peer: Option<String> = result.get("expectedProducerPeer")
+        .cloned().map(serde_json::from_value).transpose().map_err(error)?.flatten();
+    let stage = SignedStage { genesis: params.genesis.hash, pinned_block, source_parent, common_panel_close, expected_producer_peer,
+        g14_approval, public_final, model_admission, fresh_commitment, transactions };
     write_new_json(path, &stage)
 }
 
@@ -68,6 +204,11 @@ pub(crate) fn persist_new(path: &Path, write: impl FnOnce(&mut File) -> CliResul
 async fn spendable_fee_input(node: &wallet::NodeView, funding: &Path) -> Result<misaka_cli::paid_hex64::Funding, CliError> {
     use misaka_cli::paid_hex64;
     let input: paid_hex64::Funding = serde_json::from_slice(&paid_hex64::read(funding, 64 << 10).map_err(error)?).map_err(error)?;
+    check_spendable_fee_input(node, &input).await?;
+    Ok(input)
+}
+
+async fn check_spendable_fee_input(node: &wallet::NodeView, input: &misaka_cli::paid_hex64::Funding) -> CliResult {
     let address = kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)?;
     let available = wallet::page_all(node, &address).await?;
     if !available.iter().any(|u| u.selectable() && u.outpoint == input.point && u.amount == input.output.value
@@ -80,7 +221,7 @@ async fn spendable_fee_input(node: &wallet::NodeView, funding: &Path) -> Result<
         .any(|entry| entry.transaction.inputs.iter().any(|tx_input| tx_input.previous_outpoint == point)) {
         return Err(error("fee input already spent by a pending transaction"));
     }
-    Ok(input)
+    Ok(())
 }
 
 /// Authenticate the pinned state and ensure its committing header is still selected.
@@ -96,8 +237,10 @@ pub(crate) async fn selected_carriage(
 async fn selected_carriage_header(
     node: &wallet::NodeView, pinned: Hash64, parent: Hash64, committed_root: Hash64,
 ) -> Result<kaspa_rpc_core::RpcHeader, CliError> {
-    let block = node.client.get_block(pinned, false).await.map_err(error)?;
+    let block = read_with_transport_retry(|| node.client.get_block(pinned, false)).await.map_err(error)?;
+    let header = kaspa_consensus_core::header::Header::try_from(&block.header).map_err(error)?;
     if block.header.hash != pinned || block.header.palw_state_root != committed_root
+        || kaspa_consensus_core::hashing::header::hash(&header) != pinned
         || !block.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == pinned && v.selected_parent_hash == parent) {
         return Err(error("paid operation carriage differs from the pinned selected header"));
     }
@@ -105,14 +248,40 @@ async fn selected_carriage_header(
 }
 
 pub(crate) async fn check_paid_profile(node: &wallet::NodeView) -> CliResult {
-    if !node.client.get_server_info().await.map_err(error)?.is_synced {
+    if !read_with_transport_retry(|| node.client.get_server_info()).await.map_err(error)?.is_synced {
         return Err(error("paid operation requires a synchronized node"));
     }
-    let status = node.client.get_palw_node_status().await.map_err(error)?;
+    let status = read_with_transport_retry(|| node.client.get_palw_node_status()).await.map_err(error)?;
     if status.genesis_hash != node.params.genesis.hash.to_string()
         || status.consensus_params_id != node.params.consensus_params_id().to_string()
         || status.consensus_schedule_id != node.params.consensus_schedule_id().to_string() {
         return Err(error("running node and paid operation use different consensus profiles; check --override-params-file"));
+    }
+    if let Some(profile) = node.params.palw_public_gc2 {
+        let response = read_with_transport_retry(|| node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+            view: "gc2-profile-v1".into(), key: String::new(),
+        })).await.map_err(error)?;
+        let view: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+        let expected = profile.public_activation().ok_or_else(|| error("missing installed public GC2 activation"))?
+            .view().map_err(error)?;
+        if !response.available || !response.found || view["version"] != 1
+            || view["genesis"] != node.params.genesis.hash.to_string()
+            || view["profileId"] != profile.id().to_string()
+            || view["publicActivation"] != expected {
+            return Err(error("running node and paid operation use different public GC2 activations; check --override-params-file"));
+        }
+    }
+    if node.params.is_paid_devnet() {
+        let response = read_with_transport_retry(|| node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+            view: "isolated-gc2-profile-v1".into(), key: String::new(),
+        })).await.map_err(error)?;
+        let view: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+        let expected = node.params.isolated_gc2_profile().map(|p| p.id().to_string());
+        if !response.available || response.found != expected.is_some() || view["version"] != 1
+            || view["genesis"] != node.params.genesis.hash.to_string()
+            || view["profileId"] != serde_json::json!(expected) {
+            return Err(error("running node and paid operation use different isolated GC2 profiles; check --gc2-isolated-profile"));
+        }
     }
     Ok(())
 }
@@ -124,30 +293,51 @@ pub(crate) async fn mad2_intake_carriage(
     check_paid_profile(node).await?;
     let carriage = selected_carriage(node, pinned).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("MAD2 packet preparation requires the current selected sink"));
+        return Err(error(MAD2_CURRENT_SINK));
     }
     Ok(carriage)
 }
 
-/// Resolve each signed service bond at the same sink as the selected carriage.
-async fn check_enrollment_at_sink(
+type CommitteeValues = std::collections::HashMap<kaspa_consensus_core::tx::TransactionOutpoint, u64>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommitteeRead {
+    BeforeFeeSignature,
+    SignedPacket,
+}
+
+const MAD2_CURRENT_SINK: &str = "MAD2 packet preparation requires the current selected sink";
+
+fn check_committee_read(phase: CommitteeRead, available: bool, same_sink: bool, complete: bool) -> CliResult {
+    // Only a well-formed response from a different sink before the fee signer
+    // can use the setup worker's existing bounded, unsigned retry path.
+    if !available || !complete || !same_sink {
+        if available && complete && !same_sink && phase == CommitteeRead::BeforeFeeSignature {
+            return Err(error(MAD2_CURRENT_SINK));
+        }
+        return Err(error("unavailable committee bond view at selected sink"));
+    }
+    Ok(())
+}
+
+/// Fetch the exact roster's collateral at the reviewed sink. Keep these
+/// amounts local to this invocation and still verify the actual signed packet.
+async fn committee_values_at_sink(
     node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-    sink: Hash64, daa: u64, transactions: &[Transaction],
-) -> CliResult {
+    sink: Hash64, daa: u64, consent: Option<&[u8]>, phase: CommitteeRead,
+) -> Result<CommitteeValues, CliError> {
     use kaspa_consensus_core::palw_tb1::mad2_authority;
+    use misaka_cli::mad2_enrollment::reviewed_enrollment_profile;
     let mut values = std::collections::HashMap::new();
-    if node.params.public_model_profile_at(daa).is_some() {
-        let payload = transactions.iter().find(|tx| tx.payload.starts_with(mad2_authority::BOND_CONSENT_TAG))
-            .ok_or_else(|| error("missing signed committee bond consents"))?;
-        let points = mad2_authority::consent_outpoints(&payload.payload).ok_or_else(|| error("malformed committee bond consents"))?;
+    if reviewed_enrollment_profile(&node.params, state, daa).map_err(error)?.is_some() {
+        let payload = consent.ok_or_else(|| error("missing signed committee bond consents"))?;
+        let points = mad2_authority::consent_outpoints(payload).ok_or_else(|| error("malformed committee bond consents"))?;
         for batch in points.chunks(64) {
             let outpoints: Vec<_> = batch.iter().map(|point| format!("{}:{}", point.transaction_id, point.index)).collect();
             let read = node.client.get_palw_acceptance_reads(kaspa_rpc_core::GetPalwAcceptanceReadsRequest {
                 reserve_blocks: Vec::new(), outpoints: outpoints.clone(),
             }).await.map_err(error)?;
-            if !read.available || read.sink != sink.to_string() || read.outpoints.len() != outpoints.len() {
-                return Err(error("unavailable committee bond view at selected sink"));
-            }
+            check_committee_read(phase, read.available, read.sink == sink.to_string(), read.outpoints.len() == outpoints.len())?;
             for ((point, expected), entry) in batch.iter().zip(outpoints).zip(read.outpoints) {
                 if entry.outpoint != expected || !entry.present || values.insert(*point, entry.amount).is_some() {
                     return Err(error("missing or duplicate committee bond UTXO"));
@@ -155,14 +345,73 @@ async fn check_enrollment_at_sink(
             }
         }
     }
+    Ok(values)
+}
+
+// Submission independently reopens the signed packet and its live collateral.
+// It must never report a pre-signature retry after a packet exists.
+async fn check_enrollment_at_sink(
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    sink: Hash64, daa: u64, transactions: &[Transaction],
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::mad2_authority;
+    let consent = transactions.iter().find(|tx| tx.payload.starts_with(mad2_authority::BOND_CONSENT_TAG))
+        .map(|tx| tx.payload.as_ref());
+    let values = committee_values_at_sink(node, state, sink, daa, consent, CommitteeRead::SignedPacket).await?;
     misaka_cli::mad2_enrollment::check_signed_enrollment(&node.params, state, daa, transactions, |point| values.get(point).copied())
         .map_err(error)
 }
 
-pub async fn fund_mad2_service_bonds(ctx: &Ctx, pinned: Hash64, manifest: &Path, signatures: &Path,
+// The enrollment verifier needs lifecycle payloads and fee outpoints, not fee signatures.
+fn unsigned_committee_carrier(payload: Vec<u8>, fee: Option<kaspa_consensus_core::tx::TransactionOutpoint>) -> Transaction {
+    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput};
+    let inputs = fee.into_iter().map(|point| TransactionInput::new(point, vec![], 0, 0)).collect();
+    Transaction::new(0, inputs, vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+}
+
+// The sink authenticates the reviewed state, but a fee signature is for
+// a future carrier. Keep the sink checks and also enforce the template's
+// actual DAA, including a flat DAA or an exclusive service boundary.
+fn recheck_committee_clock(
+    sink_daa: u64, candidate_daa: u64, check: impl FnOnce(u64) -> CliResult,
+) -> CliResult {
+    if candidate_daa < sink_daa {
+        return Err(error("committee template precedes reviewed sink"));
+    }
+    if candidate_daa == sink_daa { return Ok(()); }
+    check(candidate_daa)
+}
+
+fn check_committee_tip(pinned: Hash64, candidate: u64, sink: Hash64, virtual_daa: u64) -> CliResult {
+    if sink != pinned { return Err(error(MAD2_CURRENT_SINK)); }
+    if virtual_daa != candidate {
+        return Err(error("committee inclusion clock changed before fee signature"));
+    }
+    Ok(())
+}
+
+async fn recheck_committee_before_funding(
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    head: &kaspa_rpc_core::RpcHeader, input: &misaka_cli::paid_hex64::Funding,
+    carriers: &[Transaction], values: &CommitteeValues,
+) -> CliResult {
+    use misaka_cli::paid_hex64::{candidate_clock, CandidateTipChanged};
+    let (_, daa) = candidate_clock(&node.client, &node.params, head, input).await
+        .map_err(|why| if why.is::<CandidateTipChanged>() { error(MAD2_CURRENT_SINK) } else { error(why) })?;
+    recheck_committee_clock(head.daa_score, daa, |candidate| {
+        misaka_cli::mad2_enrollment::check_signed_enrollment(
+            &node.params, state, candidate, carriers, |point| values.get(point).copied(),
+        ).map_err(error)
+    })?;
+    let dag = node.client.get_block_dag_info().await.map_err(error)?;
+    check_committee_tip(head.hash, daa, dag.sink, dag.virtual_daa_score)
+}
+
+pub async fn fund_mad2_service_bonds(ctx: &Ctx, review: ReviewedBlock, manifest: &Path, signatures: &Path,
     funding: &Path, output: &Path) -> CliResult {
-    use kaspa_consensus_core::{config::Config, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+    use kaspa_consensus_core::config::Config;
     let node = wallet::connect(ctx).await?;
+    let pinned = review.resolve_at(&node).await?;
     let (view, head) = mad2_intake_carriage(&node, pinned).await?;
     let (enrollment, payload) = misaka_cli::mad2_enrollment::service::payload(
         &node.params, &view.state, head.daa_score, manifest, signatures,
@@ -170,12 +419,15 @@ pub async fn fund_mad2_service_bonds(ctx: &Ctx, pinned: Hash64, manifest: &Path,
     let input = spendable_fee_input(&node, funding).await?;
     misaka_cli::paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
     let amount = input.output.value;
-    let transaction = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
+    let values = committee_values_at_sink(&node, &view.state, pinned, head.daa_score, Some(&payload), CommitteeRead::BeforeFeeSignature).await?;
+    let carriers = [unsigned_committee_carrier(enrollment, None), unsigned_committee_carrier(payload, Some(input.point))];
+    misaka_cli::mad2_enrollment::check_signed_enrollment(
+        &node.params, &view.state, head.daa_score, &carriers, |point| values.get(point).copied(),
+    ).map_err(error)?;
+    recheck_committee_before_funding(&node, &view.state, &head, &input, &carriers, &values).await?;
+    let [_, consent] = carriers;
+    let transaction = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, consent.payload).map_err(error)?;
     let native = Transaction::try_from(transaction.clone()).map_err(error)?;
-    // The enrollment body here identifies the roster for validation. Only the real registrant-funded
-    // transaction will be included in the enrollment packet.
-    let enrollment = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, enrollment);
-    check_enrollment_at_sink(&node, &view.state, pinned, head.daa_score, &[enrollment, native.clone()]).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("committee tip changed")); }
     let fee = amount.checked_sub(native.outputs.first().ok_or_else(|| error("missing change"))?.value)
         .ok_or_else(|| error("invalid service bond carrier change"))?;
@@ -185,14 +437,15 @@ pub async fn fund_mad2_service_bonds(ctx: &Ctx, pinned: Hash64, manifest: &Path,
 }
 
 pub async fn fund_mad2_enrollment(
-    ctx: &Ctx, pinned: Hash64, manifest: &Path, class: Hash64, expected_container_root: Hash64, funding: &Path, output: &Path,
+    ctx: &Ctx, review: ReviewedBlock, manifest: &Path, class: Hash64, expected_container_root: Hash64, funding: &Path, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_tir_container_v1::palw_tir_container_registrant_v1};
     use misaka_cli::{mad2_enrollment, paid_hex64};
-    if ctx.palw_drill_genesis_salt.is_some() || !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") {
+    if !ctx.paid_network_selected() {
         return Err(error("MAD2 enrollment requires a public network profile"));
     }
     let node = wallet::connect(ctx).await?;
+    let pinned = review.resolve_at(&node).await?;
     let (view, head) = mad2_intake_carriage(&node, pinned).await?;
     if !node.params.palw_current_protocol_active_at(head.daa_score) || !node.params.palw_common_admission_active_at(head.daa_score) {
         return Err(error("market migration and common admission must be active before funding"));
@@ -208,14 +461,31 @@ pub async fn fund_mad2_enrollment(
     }
     let input = spendable_fee_input(&node, funding).await?;
     paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
-    let (_, bond) = palw_tir_container_registrant_v1(&view.state, &class).map_err(error)?
-        .ok_or_else(|| error("missing active model registrant"))?;
+    let payer = match palw_tir_container_registrant_v1(&view.state, &class).map_err(error)? {
+        Some((_, bond)) => bond.pubkey.as_slice(),
+        #[cfg(feature = "paid-devnet")]
+        None if view.state.class(&class).is_some_and(|row| row.registrant_bond.is_none()) => {
+            node.params.paid_devnet_manifest().and_then(|m| m.model_enrollment_payer(class))
+                .ok_or_else(|| error("missing active model registrant"))?
+        }
+        None => return Err(error("missing active model registrant")),
+    };
     let address = kaspa_addresses::Address::new(node.params.prefix(), kaspa_addresses::Version::PubKeyHashMlDsa87,
-        &kaspa_hashes::blake2b_512_address_payload(&bond.pubkey).as_bytes());
-    if kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)? != address
-        || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        &kaspa_hashes::blake2b_512_address_payload(payer).as_bytes());
+    if kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)? != address {
         return Err(error("registrant fee address or selected tip differs"));
     }
+    let consent = review.bond_consent.as_ref().map(|tx| tx.payload.as_slice());
+    let values = committee_values_at_sink(&node, &view.state, pinned, head.daa_score, consent, CommitteeRead::BeforeFeeSignature).await?;
+    let mut carriers = vec![unsigned_committee_carrier(review.payload.clone(), Some(input.point))];
+    if let Some(consent) = &review.bond_consent {
+        carriers.push(Transaction::try_from(consent.clone()).map_err(error)?);
+    }
+    mad2_enrollment::check_signed_enrollment(
+        &node.params, &view.state, head.daa_score, &carriers, |point| values.get(point).copied(),
+    ).map_err(error)?;
+    recheck_committee_before_funding(&node, &view.state, &head, &input, &carriers, &values).await?;
+    let consent_id = carriers.get(1).map(Transaction::id);
     let amount = input.output.value;
     let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, review.payload).map_err(error)?;
     let change = tx.outputs.first().ok_or_else(|| error("missing enrollment change"))?.value;
@@ -223,13 +493,11 @@ pub async fn fund_mad2_enrollment(
     let id = Transaction::try_from(tx.clone()).map_err(error)?.id();
     let mut transactions = vec![tx];
     transactions.extend(review.bond_consent);
-    let native = transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
-    check_enrollment_at_sink(&node, &view.state, pinned, head.daa_score, &native).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during committee enrollment review"));
     }
-    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":transactions}))?;
-    println!("{}", serde_json::json!({"transactionId":id,"committeeConsentTransactionId":native.get(1).map(Transaction::id),
+    save(output, pinned, &node.params, &serde_json::json!({"point":view.parent,"transactions":transactions}))?;
+    println!("{}", serde_json::json!({"transactionId":id,"committeeConsentTransactionId":consent_id,
         "feeSompi":fee,"payer":address.to_string(),"class":class,"containerRoot":expected_container_root,"pinnedBlock":pinned,"packet":output}));
     Ok(())
 }
@@ -283,14 +551,18 @@ pub async fn review_tb1_recovery(ctx: &Ctx, pinned: Hash64, approved: Hash64, ex
 }
 
 pub async fn fund_tb1_recovery(
-    ctx: &Ctx, pinned: Hash64, port: u16, approved: Hash64, certificate: &Path, funding: &Path, output: &Path,
+    ctx: &Ctx, reviewed: ReviewedBlock, port: u16, approved: Hash64, certificate: &Path, funding: &Path, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2, palw_tb1::common_rebootstrap};
     use misaka_cli::paid_hex64;
-    if !matches!(ctx.network.as_str(), "testnet-12" | "mainnet") || ctx.palw_drill_genesis_salt.is_some() {
-        return Err(error("initial TB1 recovery funding requires a public paid network"));
+    if !ctx.paid_network_selected() {
+        return Err(error("initial TB1 recovery funding requires a paid network"));
     }
     let node = wallet::connect(ctx).await?;
+    let pinned = reviewed_pin::receive(reviewed.pinned_block, reviewed.pinned_block_file.as_deref(), std::time::Duration::from_secs(60)).await?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("funding tip or header clock changed"));
+    }
     let (view, header) = selected_carriage(&node, pinned).await?;
     let input = spendable_fee_input(&node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() {
@@ -314,7 +586,7 @@ pub async fn fund_tb1_recovery(
     let change = native.outputs.first().ok_or_else(|| error("missing recovery fee change"))?.value;
     let fee = amount.checked_sub(change).ok_or_else(|| error("invalid recovery fee change"))?;
     let packet = serde_json::json!({"point":view.parent,"transactions":[transaction]});
-    save(output, pinned, node.params.genesis.hash, &packet)?;
+    save(output, pinned, &node.params, &packet)?;
     println!("{}", serde_json::json!({"assignment":approved,"pinnedBlock":pinned,"sourceParent":view.parent,
         "transactionId":native.id(),"fundingOutpoint":source,"feeSompi":fee,"packet":output}));
     Ok(())
@@ -322,6 +594,49 @@ pub async fn fund_tb1_recovery(
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum Tb1ReleaseStage { Freeze, Batch, Reference }
+
+async fn review_tb1_event_publication(node: &wallet::NodeView, tip: Hash64,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, stage: Tb1ReleaseStage,
+    close: Hash64, source: Option<Hash64>, files: &[std::path::PathBuf]) -> Result<Vec<u8>, CliError> {
+    use kaspa_consensus_core::palw_tb1::{short_freeze::CERTIFICATE_BYTES, release_batch_carrier::MAX_SUCCESSOR_PACKET_BYTES};
+    let (kind, cap) = match stage {
+        Tb1ReleaseStage::Freeze if files.len() == 1 || files.len() == 3 => ("freeze", CERTIFICATE_BYTES),
+        Tb1ReleaseStage::Batch if (3..=4).contains(&files.len()) => ("batch", MAX_SUCCESSOR_PACKET_BYTES),
+        Tb1ReleaseStage::Reference if (3..=4).contains(&files.len()) => ("reference", MAX_SUCCESSOR_PACKET_BYTES),
+        _ => return Err(error("invalid number of signed TB1 publication packets")),
+    };
+    let mut key = format!("{tip}/{}/{kind}/{close}/{}", purpose.name(), source.map_or_else(|| "-".into(), |h| h.to_string()));
+    let mut packets = Vec::with_capacity(files.len());
+    for path in files {
+        let bytes = misaka_cli::paid_hex64::read(path, cap).map_err(error)?;
+        key.push('/');
+        key.push_str(&faster_hex::hex_string(&bytes));
+        packets.push(bytes);
+    }
+    let response = read_with_transport_retry(|| node.client.get_palw_fence_schedule(
+        kaspa_rpc_core::GetPalwFenceScheduleRequest { view: "tb1-event-publication-review-v5".into(), key: key.clone() },
+    )).await.map_err(error)?;
+    let max = CERTIFICATE_BYTES.max(12 + 4 * (4 + MAX_SUCCESSOR_PACKET_BYTES));
+    if !response.available || !response.found || response.view_json.len() > 1024 + 2 * max {
+        return Err(error("native KEY05 publication is unavailable for this candidate"));
+    }
+    let row: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+    let encoded = row["payload"].as_str().ok_or_else(|| error("missing native TB1 payload"))?;
+    if row["version"] != 5 || row["point"] != tip.to_string() || row["close"] != close.to_string()
+        || encoded.is_empty() || encoded.len() % 2 != 0 || encoded.len() > 2 * max {
+        return Err(error("native TB1 publication review differs from the selected close"));
+    }
+    let mut bytes = vec![0; encoded.len() / 2];
+    faster_hex::hex_decode(encoded.as_bytes(), &mut bytes).map_err(error)?;
+    if matches!(stage, Tb1ReleaseStage::Freeze) {
+        kaspa_consensus_core::palw_tb1::short_freeze::ShortFreeze::authenticate_event_votes(
+            &node.params, state, purpose, close, &packets, &bytes).map_err(error)?;
+    } else {
+        kaspa_consensus_core::palw_tb1::release_batch_carrier::authenticate_event_batch(
+            &node.params, state, purpose, close, &packets, &bytes).map_err(error)?;
+    }
+    Ok(bytes)
+}
 
 pub async fn fund_tb1_release(
     ctx: &Ctx, stage: Tb1ReleaseStage, pinned: Hash64, purpose: &str, close: Hash64, batch_block: Option<Hash64>,
@@ -337,10 +652,27 @@ pub async fn fund_tb1_release(
     if matches!(stage, Tb1ReleaseStage::Reference) != batch_block.is_some() {
         return Err(error("--batch-block is required exclusively for the reference stage"));
     }
+    let exec = match purpose {
+        RecoveryPurpose::Exec => Some(close),
+        RecoveryPurpose::Panel => view.state.tb1_panel_close(close).map(|p| p.exec_close()),
+        RecoveryPurpose::Role => None,
+    };
+    let assignment = exec.and_then(|block| view.state.tb1_exec_close_receipt(block)?.preparation_for(block))
+        .and_then(|prep| view.state.tb1_common_preparation_assignment(prep));
+    let event = assignment.map(|id| view.state.tb1_event_service(id)).transpose().map_err(error)?.unwrap_or(false);
+    let event_payload = if event {
+        Some(review_tb1_event_publication(&node, pinned, &view.state, purpose, stage, close, batch_block, files).await?)
+    } else { None };
     let payload = match stage {
+        Tb1ReleaseStage::Freeze if event => event_payload.ok_or_else(|| error("missing native KEY05 freeze"))?,
         Tb1ReleaseStage::Freeze => misaka_cli::tb1_release::freeze_payload(&node.params, &view.state, purpose, close, files).map_err(error)?,
         Tb1ReleaseStage::Batch | Tb1ReleaseStage::Reference => {
-            let batch = misaka_cli::tb1_release::batch_payload(&node.params, &view.state, purpose, close, files).map_err(error)?;
+            use kaspa_consensus_core::palw_tb1::split_windows::Service;
+            let service = if batch_block.is_some() { Service::Certificate } else { Service::Release };
+            let batch = match event_payload {
+                Some(batch) => batch,
+                None => misaka_cli::tb1_release::batch_payload_at(&node.params, &view.state, purpose, close, files, service, view.parent_daa).map_err(error)?,
+            };
             if !batch.starts_with(COMMON_BATCH_TAG) { return Err(error("expected a common-duty release batch")); }
             if let Some(id) = batch_block {
                 use kaspa_consensus_core::palw_tb1::{
@@ -371,7 +703,12 @@ pub async fn fund_tb1_release(
                 }
                 let prior = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, id)
                     .await.map_err(error)?;
-                let original = misaka_cli::tb1_release::batch_payload(&node.params, &prior.state, purpose, close, files).map_err(error)?;
+                let original = if event {
+                    misaka_cli::tb1_release::batch_payload_at_point(&node.params, &prior.state, purpose, close, files,
+                        native.header.blue_score, native.header.daa_score)
+                } else {
+                    misaka_cli::tb1_release::batch_payload_at(&node.params, &prior.state, purpose, close, files, Service::Release, native.header.daa_score)
+                }.map_err(error)?;
                 if original != batch {
                     return Err(error("batch parent and selected state disagree about the release"));
                 }
@@ -444,11 +781,12 @@ pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: Option<&Path
     let source = RoleSource::selected(&view.state).map_err(error)?.ok_or_else(|| error("missing selected ROLE source"))?;
     let round = source.round();
     let schedule = source.schedule();
+    let candidate_blue = head.blue_score.checked_add(1).ok_or_else(|| error("ROLE candidate blue score overflow"))?;
     if !node.params.palw_tb1_common_roles_active_at(head.daa_score)
-        || head.blue_score < schedule.vss_and_freeze_blue[4] || head.blue_score >= schedule.vss_and_freeze_blue[5]
-        || head.daa_score >= schedule.release_from_daa || view.state.tb1_common_role_freeze(round).map_err(error)?.is_some()
+        || !schedule.accepts_role_freeze_at(candidate_blue, head.daa_score)
+        || view.state.tb1_common_role_freeze(round).map_err(error)?.is_some()
         || view.state.tb1_common_role_assignment(round).map_err(error)?.is_some() {
-        return Err(error("selected ROLE round is outside the candidate freeze window or already closed"));
+        return Err(error("selected ROLE round cannot freeze in the next candidate or already closed"));
     }
     let terms: CommonRoleTerms = if let Some(path) = terms {
         serde_json::from_slice(&misaka_cli::paid_hex64::read(path, node.params.max_block_mass as usize)
@@ -498,7 +836,7 @@ async fn save_tb1_control(
     let native = Transaction::try_from(transaction.clone()).map_err(error)?;
     let change = native.outputs.first().ok_or_else(|| error("missing TB1 control change"))?.value;
     let fee = amount.checked_sub(change).ok_or_else(|| error("invalid TB1 control change"))?;
-    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[transaction]}))?;
+    save(output, pinned, &node.params, &serde_json::json!({"point":view.parent,"transactions":[transaction]}))?;
     report["pinnedBlock"] = serde_json::json!(pinned);
     report["transactionId"] = serde_json::json!(native.id());
     report["feeSompi"] = serde_json::json!(fee);
@@ -569,7 +907,7 @@ pub async fn fund_tb1_joint_ready(ctx: &Ctx, pinned: Hash64, assignment: Hash64,
     let change = native.outputs.first().ok_or_else(|| error("missing joint Ready change"))?.value;
     let fee = amount.checked_sub(change).ok_or_else(|| error("invalid joint Ready change"))?;
     let packet = serde_json::json!({"point":view.parent,"transactions":[transaction]});
-    save(output, pinned, node.params.genesis.hash, &packet)?;
+    save(output, pinned, &node.params, &packet)?;
     println!("{}", serde_json::json!({"assignment":assignment,"execReadyCut":cuts[0],"panelReadyCut":cuts[1],
         "pinnedBlock":pinned,"transactionId":native.id(),"feeSompi":fee,"packet":output}));
     Ok(())
@@ -606,7 +944,7 @@ pub async fn fund_tb1_vss(
     let native = Transaction::try_from(tx.clone()).map_err(error)?;
     let change = native.outputs.first().ok_or_else(|| error("missing VSS change"))?.value;
     let fee = amount.checked_sub(change).ok_or_else(|| error("invalid VSS change"))?;
-    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
+    save(output, pinned, &node.params, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
     println!("{}", serde_json::json!({"round":epoch.round_ref(purpose),"purpose":purpose.name(),"precedingCut":preceding_cut,
         "phase":phase,"dealer":dealer,"sender":sender,"transactionId":native.id(),"feeSompi":fee,"packet":output}));
     Ok(())
@@ -621,13 +959,24 @@ fn panel_policy_context(params: &kaspa_consensus_core::config::params::Params, d
     Ok((policy, chain.as_bytes()))
 }
 
+fn accepted_panel_policy_context(
+    params: &kaspa_consensus_core::config::params::Params,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, close: Hash64, review_daa: u64,
+) -> Result<(Hash64, [u8; 64]), CliError> {
+    if state.tb1_exec_close_receipt(close).and_then(|receipt| receipt.preparation_for(close)).is_none() {
+        return Err(error("PANEL policy requires the original EXEC close in committed history"));
+    }
+    let (scheduled, chain) = panel_policy_context(params, review_daa)?;
+    let policy = kaspa_consensus_core::palw_tb1::panel_policy::panel_policy_for_accepted_exec(state, close, scheduled);
+    Ok((policy, chain))
+}
+
 async fn selected_panel_intake(
-    node: &wallet::NodeView, head: &kaspa_rpc_core::RpcHeader, close: Hash64, daa: u64, packet: Option<&[u8]>,
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    head: &kaspa_rpc_core::RpcHeader, close: Hash64, daa: u64, packet: Option<&[u8]>,
 ) -> Result<kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake, CliError> {
     use kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake;
-    let exec = node.client.get_block(close, false).await.map_err(error)?.header;
-    if exec.hash != close || exec.daa_score > daa { return Err(error("invalid PANEL registration header")); }
-    let (policy, _) = panel_policy_context(&node.params, exec.daa_score)?;
+    let (policy, _) = accepted_panel_policy_context(&node.params, state, close, daa)?;
     let mut key = format!("{}/{close}/{daa}", head.hash);
     if let Some(bytes) = packet {
         if bytes.is_empty() { return Err(error("empty signed PANEL close")); }
@@ -651,9 +1000,8 @@ async fn selected_panel_intake(
 
 pub async fn review_panel_intake(ctx: &Ctx, pinned: Hash64, close: Hash64) -> CliResult {
     let node = wallet::connect(ctx).await?;
-    let head = node.client.get_block(pinned, false).await.map_err(error)?.header;
-    if head.hash != pinned { return Err(error("wrong PANEL review header")); }
-    let review = selected_panel_intake(&node, &head, close, head.daa_score, None).await?;
+    let (view, head) = selected_carriage(&node, pinned).await?;
+    let review = selected_panel_intake(&node, &view.state, &head, close, head.daa_score, None).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("PANEL intake changed")); }
     let originals: Vec<_> = review.rows.into_iter().map(|(slot, claim, row)| serde_json::json!({
         "slot":slot, "claim":claim, "originalBlock":row.original_block, "deadlineDaa":row.deadline,
@@ -720,26 +1068,73 @@ pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, require_
     Ok(())
 }
 
+use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_archive::ProviderArchiveV1;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PanelMaterial { claim: Hash64, original_block: Hash64, material: Hash64 }
+
+async fn validate_panel_archive(
+    node: &wallet::NodeView, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    head: &kaspa_rpc_core::RpcHeader, close: Hash64, slot: u64, claim: Hash64, original: Hash64,
+    directory: &Path, manifest: ProviderArchiveV1,
+) -> Result<PanelMaterial, CliError> {
+    use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork;
+    if manifest.genesis != node.params.genesis.hash || manifest.close != close || manifest.slot != slot
+        || manifest.claim != claim || manifest.original_block != original
+        || !view.state.qf1_panel_intake_slot_matches(close, slot, claim, original) {
+        return Err(error("material manifest differs from the selected PANEL intake"));
+    }
+    let (_, chain) = panel_policy_context(&node.params, head.daa_score)?;
+    let close_body = qf1_source_body(node, &view.state, close).await?;
+    let origin = qf1_source_body(node, &view.state, original).await?;
+    let work = HistoryWork::from_original(chain, &view.state, claim, &origin, &close_body)
+        .map_err(error)?.ok_or_else(|| error("selected Original material is unavailable"))?;
+    let directory = directory.to_path_buf();
+    let material = tokio::task::spawn_blocking(move || {
+        manifest.validate(&directory, Hash64::from_bytes(chain), &work)?;
+        Ok::<_, std::io::Error>(manifest.commitment())
+    }).await.map_err(error)?.map_err(error)?;
+    Ok(PanelMaterial { claim, original_block: original, material })
+}
+
 pub async fn prepare_panel_assignments(
-    ctx: &Ctx, pinned: Hash64, close: Hash64, materials: &Path, provider_seed: &Path, output: &Path,
+    ctx: &Ctx, pinned: Hash64, close: Hash64, materials: Option<&Path>, received: Option<&Path>, provider_seed: &Path, output: &Path,
+) -> CliResult {
+    let node = wallet::connect(ctx).await?;
+    let (view, head) = selected_carriage(&node, pinned).await?;
+    let review = selected_panel_intake(&node, &view.state, &head, close, head.daa_score, None).await?;
+    let supplied = if let Some(directory) = received {
+        let mut supplied = Vec::with_capacity(review.rows.len());
+        for (slot, claim, row) in &review.rows {
+            let directory = directory.join(claim.to_string()).join(row.original_block.to_string());
+            let bytes = misaka_cli::paid_hex64::read(&directory.join("manifest.json"), 4096).map_err(error)?;
+            let manifest = serde_json::from_slice(&bytes).map_err(error)?;
+            supplied.push(validate_panel_archive(&node, &view, &head, close, *slot, *claim, row.original_block,
+                &directory, manifest).await?);
+        }
+        supplied
+    } else {
+        let path = materials.ok_or_else(|| error("PANEL preparation requires received archives or an external commitment list"))?;
+        serde_json::from_slice(&misaka_cli::paid_hex64::read(path, 64 << 10).map_err(error)?).map_err(error)?
+    };
+    sign_panel_assignments(&node, &view, &head, close, review, supplied, provider_seed, output).await
+}
+
+async fn sign_panel_assignments(
+    node: &wallet::NodeView, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    head: &kaspa_rpc_core::RpcHeader, close: Hash64,
+    review: kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake,
+    supplied: Vec<PanelMaterial>, provider_seed: &Path, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, public_panel_policy_by_id};
     use libcrux_ml_dsa::ml_dsa_87;
-    use misaka_cli::paid_hex64::{randomness, read, seed};
+    use misaka_cli::paid_hex64::{randomness, seed};
     use std::io::Write;
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Material { claim: Hash64, original_block: Hash64, material: Hash64 }
-
-    let node = wallet::connect(ctx).await?;
-    let head = node.client.get_block(pinned, false).await.map_err(error)?.header;
-    if head.hash != pinned { return Err(error("wrong PANEL signing header")); }
+    let pinned = head.hash;
     let (_, chain) = panel_policy_context(&node.params, head.daa_score)?;
-    let review = selected_panel_intake(&node, &head, close, head.daa_score, None).await?;
     let policy = public_panel_policy_by_id(&node.params, review.policy).map_err(error)?;
     let intake = review.rows;
-    let supplied: Vec<Material> = serde_json::from_slice(&read(materials, 64 << 10).map_err(error)?).map_err(error)?;
     if supplied.len() != intake.len()
         || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("PANEL policy, assignment count or selected tip differs"));
@@ -760,7 +1155,7 @@ pub async fn prepare_panel_assignments(
     }
     let rows: Vec<_> = signatures.iter().map(|(material, sig)| (*material, sig)).collect();
     let packet = policy.carrier(close, &rows);
-    let target = selected_panel_intake(&node, &head, close, head.daa_score, Some(&packet)).await?.target_blue;
+    let target = selected_panel_intake(node, &view.state, head, close, head.daa_score, Some(&packet)).await?.target_blue;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("PANEL intake changed")); }
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
@@ -781,7 +1176,7 @@ pub async fn fund_panel_close(ctx: &Ctx, pinned: Hash64, signed: &Path, funding:
     let (id, _) = payload.strip_prefix(PANEL_CLOSE_TAG).and_then(|p| p.split_first_chunk::<64>())
         .ok_or_else(|| error("invalid signed common PANEL close"))?;
     let close = Hash64::from_bytes(*id);
-    let review = selected_panel_intake(&node, &head, close, head.daa_score, Some(&payload)).await?;
+    let review = selected_panel_intake(&node, &view.state, &head, close, head.daa_score, Some(&payload)).await?;
     let target = review.target_blue;
     let assignments = review.assignments.ok_or_else(|| error("missing signed PANEL assignments"))?;
     let input = spendable_fee_input(&node, funding).await?;
@@ -790,7 +1185,7 @@ pub async fn fund_panel_close(ctx: &Ctx, pinned: Hash64, signed: &Path, funding:
     let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
     let packet = serde_json::json!({"point":view.parent,"commonPanelExecClose":close,"assignments":assignments,
         "closeBlueScore":target,"transactions":[tx]});
-    save(output, pinned, node.params.genesis.hash, &packet)?;
+    save(output, pinned, &node.params, &packet)?;
     println!("{packet}");
     Ok(())
 }
@@ -811,7 +1206,7 @@ pub async fn fund_tb1_ready(
     let (blue, daa) = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &block.header, &input).await.map_err(error)?;
     let packet = misaka_cli::paid_hex64::prepare_tb1_ready_at(&node.params, &view.state, blue, daa, purpose, ready, input)
         .map_err(error)?;
-    save(output, pinned, node.params.genesis.hash, &packet)?;
+    save(output, pinned, &node.params, &packet)?;
     println!("{packet}");
     Ok(())
 }
@@ -851,69 +1246,294 @@ pub async fn fund_schedule_plan(ctx:&Ctx,pinned:Hash64,path:&Path,proofs:&[std::
         return Err(error("SCHEDULE fee input is bonded or the selected tip changed"));
     }
     let tx=misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()),input,packet).map_err(error)?;
-    save(output,pinned,node.params.genesis.hash,&serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
+    save(output,pinned,&node.params,&serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
     println!("{}",serde_json::json!({"assignment":body.assignment,"round":body.round,"pinnedBlock":pinned,"output":output}));
+    Ok(())
+}
+
+async fn check_split_binding_origin(node: &wallet::NodeView, pinned: Hash64) -> CliResult {
+    let anchor = kaspa_consensus_core::palw_tb1::split_contract::history_anchor(&node.params);
+    let block = node.client.get_block(anchor, false).await.map_err(error)?;
+    if block.header.hash != anchor || !block.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == anchor)
+        || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("TB1 split contract requires its adopted ancestor and the current selected sink"));
+    }
+    Ok(())
+}
+
+fn successor_proposal(path: &Path) -> Result<kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal, CliError> {
+    use kaspa_consensus_core::palw_tb1::split_contract::default_schedule::PROPOSAL_BYTES;
+    let bytes = misaka_cli::paid_hex64::read(path, PROPOSAL_BYTES).map_err(error)?;
+    if bytes.len() != PROPOSAL_BYTES { return Err(error("default successor proposal has a different wire extent")); }
+    borsh::from_slice(&bytes).map_err(error)
+}
+
+fn default_successor_required(
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    assignment: Hash64,
+) -> Result<bool, CliError> {
+    let daa = state.last_point().ok_or_else(|| error("missing TB1 state point"))?.daa_score;
+    kaspa_consensus_core::palw_tb1::split_contract::default_schedule::required_for_assignment(
+        &node.params, state, assignment, daa,
+    ).map_err(error)
+}
+
+struct ReviewedSuccessorProposal {
+    proposal: kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal,
+    terms: Hash64,
+    details: serde_json::Value,
+    source: Option<kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1>,
+}
+
+/// Reopen the proposal source through a selected child that authenticates its state.
+/// The adopted history limits bound header reads; a changed chain never permits signing.
+async fn successor_proposal_source(
+    node: &wallet::NodeView, pinned: Hash64, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    assignment: Hash64, proposal: &kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal,
+) -> Result<Option<kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1>, CliError> {
+    let point = state.last_point().ok_or_else(|| error("missing successor proposal state"))?;
+    if point.block == proposal.source_parent || state.tb1_successor_proposal(assignment).map_err(error)?.is_some() { return Ok(None); }
+    let profile = node.params.isolated_gc2_profile_at(point.daa_score).ok_or_else(|| error("missing successor history profile"))?;
+    let limits = profile.manifest().history;
+    let mut cursor = pinned;
+    let mut previous_blue = u64::MAX;
+    for _ in 0..limits.max_parent_reads.min(limits.max_parent_edges) {
+        let block = read_with_transport_retry(|| node.client.get_block(cursor, false)).await.map_err(error)?;
+        let header = kaspa_consensus_core::header::Header::try_from(&block.header).map_err(error)?;
+        let selected = block.verbose_data.as_ref().filter(|v| v.is_chain_block && v.hash == cursor)
+            .ok_or_else(|| error("successor proposal source left the selected chain"))?;
+        if block.header.hash != cursor || kaspa_consensus_core::hashing::header::hash(&header) != cursor
+            || header.blue_score >= previous_blue || !header.direct_parents().contains(&selected.selected_parent_hash) {
+            return Err(error("successor proposal ancestry has an invalid header or parent"));
+        }
+        if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION {
+            let bound = kaspa_consensus_core::palw_gc2::header::PinnedGc2Header::read(profile, &header, cursor)
+                .map_err(|why| error(format!("successor proposal ancestry header binding: {why:?}")))?;
+            if bound.declared_security_parent() != selected.selected_parent_hash {
+                return Err(error("successor proposal ancestry differs from the authenticated SecurityParent"));
+            }
+        }
+        if selected.selected_parent_hash == proposal.source_parent {
+            let (source, _) = selected_carriage(node, cursor).await?;
+            if source.parent != proposal.source_parent || source.state.last_point().map(|p| p.block) != Some(proposal.source_parent) {
+                return Err(error("successor proposal source differs from authenticated carriage"));
+            }
+            return Ok(Some(source));
+        }
+        previous_blue = header.blue_score;
+        cursor = selected.selected_parent_hash;
+    }
+    Err(error("successor proposal source exceeds the adopted bounded history review; no signature was made"))
+}
+
+async fn checked_successor_proposal_terms(
+    node: &wallet::NodeView, pinned: Hash64, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    assignment: Hash64,
+    requested: Option<&kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal>,
+) -> Result<ReviewedSuccessorProposal, CliError> {
+    use kaspa_consensus_core::palw_tb1::split_contract::{self, default_schedule::{DefaultScheduleProposal, PROPOSAL_BYTES}};
+    let point = state.last_point().ok_or_else(|| error("missing TB1 state point"))?;
+    let requested_bytes = requested.map(borsh::to_vec).transpose().map_err(error)?;
+    let key = match &requested_bytes {
+        Some(bytes) => format!("{pinned}/{assignment}/{}", faster_hex::hex_string(bytes)),
+        None => format!("{pinned}/{assignment}"),
+    };
+    let response = read_with_transport_retry(|| node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+        view: "tb1-successor-proposal-v6".into(), key: key.clone(),
+    })).await.map_err(error)?;
+    let review: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+    if !response.available || !response.found || response.now_daa != point.daa_score
+        || review["point"] != pinned.to_string() || review["statePoint"] != point.block.to_string()
+        || review["assignment"] != assignment.to_string() {
+        return Err(error("default successor proposal differs from the native selected-parent view"));
+    }
+    let encoded = review["proposalHex"].as_str().filter(|s| s.len() == 2 * PROPOSAL_BYTES)
+        .ok_or_else(|| error("native successor proposal has a different wire extent"))?;
+    let mut bytes = [0; PROPOSAL_BYTES];
+    faster_hex::hex_decode(encoded.as_bytes(), &mut bytes).map_err(error)?;
+    if requested_bytes.as_ref().is_some_and(|expected| expected.as_slice() != bytes.as_slice()) {
+        return Err(error("native review changed the previously reviewed successor proposal"));
+    }
+    let proposal: DefaultScheduleProposal = borsh::from_slice(&bytes).map_err(error)?;
+    let source = successor_proposal_source(node, pinned, state, assignment, &proposal).await?;
+    let details = split_contract::proposal_signing_terms_details(
+        &node.params, state, assignment, point.daa_score, &proposal, source.as_ref().map(|view| &view.state),
+    ).map_err(error)?;
+    let terms: Hash64 = details["termsId"].as_str().ok_or_else(|| error("missing successor terms digest"))?.parse().map_err(error)?;
+    if review["terms"] != details || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("default successor proposal differs from deterministic derivation or selected tip changed"));
+    }
+    Ok(ReviewedSuccessorProposal { proposal, terms, details, source })
+}
+
+pub async fn review_tb1_key_terms(
+    ctx: &Ctx, pinned: Hash64, assignment: Hash64, event_service: bool, output_proposal: Option<&Path>, funding: Option<&Path>,
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::split_contract;
+    use std::io::Write;
+    let node = wallet::connect(ctx).await?;
+    let (view, _) = selected_carriage(&node, pinned).await?;
+    let daa = view.state.last_point().ok_or_else(|| error("missing TB1 state point"))?.daa_score;
+    check_split_binding_origin(&node, pinned).await?;
+    let default = default_successor_required(&node, &view.state, assignment)?;
+    if default && event_service { return Err(error("new successor duties require the profile's default proposal")); }
+    let reviewed = if default { Some(checked_successor_proposal_terms(&node, pinned, &view.state, assignment, None).await?) } else { None };
+    let (terms, details) = if let Some(reviewed) = &reviewed {
+        (reviewed.terms, reviewed.details.clone())
+    } else if event_service {
+        (split_contract::event_signing_terms(&node.params, &view.state, assignment, daa).map_err(error)?,
+         split_contract::event_signing_terms_details(&node.params, &view.state, assignment, daa).map_err(error)?)
+    } else {
+        (split_contract::signing_terms(&node.params, &view.state, assignment, daa).map_err(error)?,
+         split_contract::signing_terms_details(&node.params, &view.state, assignment, daa).map_err(error)?)
+    };
+    let binding_funding = if let Some(path) = funding {
+        let input = spendable_fee_input(&node, path).await?;
+        Some(misaka_cli::paid_hex64::quote_tb1_key_binding(&node.params, &view.state, &input, reviewed.is_some()).map_err(error)?)
+    } else { None };
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed during unsigned binding review"));
+    }
+    if let Some(path) = output_proposal {
+        let proposal = reviewed.as_ref().ok_or_else(|| error("this historical contract has no default successor proposal"))?;
+        let bytes = borsh::to_vec(&proposal.proposal).map_err(error)?;
+        persist_new(path, |file| file.write_all(&bytes).map_err(error))?;
+    }
+    println!("{}", serde_json::json!({"pinnedBlock":pinned,"statePoint":view.parent,"assignment":assignment,
+        "splitTerms":terms,"terms":details,"defaultSchedule":default,
+        "successorProposal":output_proposal,"bindingFunding":binding_funding,
+        "proposalHex":reviewed.as_ref().map(|r| borsh::to_vec(&r.proposal).map(|b| faster_hex::hex_string(&b))).transpose().map_err(error)?,
+        "successorScheduleCommitment":reviewed.as_ref().map(|r| r.proposal.opening.commitment()),
+        "eventService":event_service || default,
+        "consent": if default { "All four new seats and the predecessor quorum authenticate the same derived proposal and source." }
+        else if event_service { "All four new seats bind identical EXEC/PANEL terms. The predecessor quorum authorizes that event contract." }
+        else { "The original contract and its previously adopted service terms remain in force." }}));
     Ok(())
 }
 
 pub async fn prove_tb1_keys(
     ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, custody: &Path, output: &Path,
+    split_terms: Option<Hash64>, proposal_path: Option<&Path>, funding: Option<&Path>,
 ) -> CliResult {
     use std::io::Write;
+    let requested = proposal_path.map(successor_proposal).transpose()?;
     let node = wallet::connect(ctx).await?;
     let (view, _) = selected_carriage(&node, pinned).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("TB1 possession signatures require the current sink"));
     }
-    let proofs = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_key_proofs(
-        &node.params, &view.state, assignment, seat, custody,
+    let default = default_successor_required(&node, &view.state, assignment)?;
+    if split_terms.is_some() || default { check_split_binding_origin(&node, pinned).await?; }
+    let reviewed = if requested.is_some() || default {
+        let reviewed = checked_successor_proposal_terms(&node, pinned, &view.state, assignment, requested.as_ref()).await?;
+        if split_terms != Some(reviewed.terms) { return Err(error("default successor proposal requires its explicitly reviewed terms digest")); }
+        Some(reviewed)
+    } else { None };
+    if reviewed.is_some() && funding.is_none() {
+        return Err(error("default proposal proofs require --funding for unsigned fee preflight before the signature journal is locked"));
+    }
+    let binding_funding = if let Some(path) = funding {
+        let input = spendable_fee_input(&node, path).await?;
+        Some(misaka_cli::paid_hex64::quote_tb1_key_binding(&node.params, &view.state, &input, reviewed.is_some()).map_err(error)?)
+    } else { None };
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed during binding fee preflight; no signature was made"));
+    }
+    let proofs = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_key_proofs_with_proposal(
+        &node.params, &view.state, assignment, seat, custody, split_terms,
+        reviewed.as_ref().map(|r| &r.proposal), reviewed.as_ref().and_then(|r| r.source.as_ref()).map(|s| &s.state),
     ).map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed while preparing TB1 possession signatures"));
     }
     persist_new(output, |file| file.write_all(&proofs).map_err(error))?;
-    println!("{}", serde_json::json!({"pinnedBlock":pinned,"assignment":assignment,"seat":seat,"proofBytes":proofs.len(),"output":output}));
+    println!("{}", serde_json::json!({"pinnedBlock":pinned,"assignment":assignment,"seat":seat,"proofBytes":proofs.len(),
+        "splitTerms":split_terms,"bindingFunding":binding_funding,"successorScheduleCommitment":reviewed.as_ref().map(|r| r.proposal.opening.commitment()),"output":output}));
     Ok(())
 }
 
 pub async fn prepare_tb1_binding(
-    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: Option<&Path>, proofs_file: Option<&Path>, owner_journal: Option<&Path>, funding: &Path, destination: &Path,
+    ctx: &Ctx, pinned: Option<Hash64>, pin_file: Option<&Path>, assignment: Hash64, seat: u8, owner: &Path, custody: Option<&Path>,
+    proofs_file: Option<&Path>, owner_journal: Option<&Path>, funding: &Path, destination: &Path,
+    split_terms: Option<Hash64>, proposal_path: Option<&Path>,
 ) -> CliResult {
     use misaka_cli::paid_hex64;
+    use misaka_palw_remote::tb1_exposure::common_keys::{COMMON_ROLE_KEY_PROOF_BYTES, SCHEDULE_ROLE_KEY_PROOF_BYTES};
+    let requested = proposal_path.map(successor_proposal).transpose()?;
     let node = wallet::connect(ctx).await?;
+    let pinned = reviewed_pin::receive(pinned, pin_file, std::time::Duration::from_secs(60)).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("TB1 key registration requires the current sink"));
+        return Err(error("TB1_PIN_STALE_BEFORE_SIGNING: TB1 key registration requires the current sink"));
     }
-    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
-        .await.map_err(error)?;
+    let (view, _) = selected_carriage(&node, pinned).await?;
     let input = spendable_fee_input(&node, funding).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("selected tip changed during TB1 key registration review"));
+        return Err(error("TB1_PIN_STALE_BEFORE_SIGNING: selected tip changed during TB1 key registration review"));
     }
-    let packet = match (custody, proofs_file, owner_journal) {
-        (Some(keys), None, None) => paid_hex64::prepare_tb1_key_binding(&node.params, &view.state, assignment, seat, owner, keys, input),
+    let default = default_successor_required(&node, &view.state, assignment)?;
+    if split_terms.is_some() || default { check_split_binding_origin(&node, pinned).await?; }
+    let reviewed = if requested.is_some() || default {
+        let reviewed = checked_successor_proposal_terms(&node, pinned, &view.state, assignment, requested.as_ref()).await?;
+        if split_terms != Some(reviewed.terms) { return Err(error("default successor proposal requires its explicitly reviewed terms digest")); }
+        Some(reviewed)
+    } else { None };
+    let proposal = reviewed.as_ref().map(|r| &r.proposal);
+    let source = reviewed.as_ref().and_then(|r| r.source.as_ref()).map(|s| &s.state);
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("TB1_PIN_STALE_BEFORE_SIGNING: selected tip changed before TB1 key binding"));
+    }
+    // Pin the immutable request before authorizing either the duty or the fee.
+    // A moved sink must leave the signed transaction recoverable without a second signature.
+    let (directory, proofs) = match (custody, proofs_file, owner_journal) {
+        (Some(keys), None, None) => (keys, None),
         (None, Some(path), Some(journal)) => {
-            let proofs = paid_hex64::read(path, misaka_palw_remote::tb1_exposure::common_keys::COMMON_ROLE_KEY_PROOF_BYTES).map_err(error)?;
-            paid_hex64::prepare_tb1_key_binding_from_proofs(&node.params, &view.state, assignment, seat, owner, journal, &proofs, input)
+            let limit = if proposal.is_some() { SCHEDULE_ROLE_KEY_PROOF_BYTES } else { COMMON_ROLE_KEY_PROOF_BYTES };
+            (journal, Some(paid_hex64::read(path, limit).map_err(error)?))
         }
         _ => return Err(error("supply --custody or both --proofs-file and --owner-journal")),
-    }.map_err(error)?;
+    };
+    let stage = directory.join(format!("funded-tb1-key-{assignment}-{seat}"));
+    let request = serde_json::json!({
+        "version": 1, "genesis": node.params.genesis.hash, "block": pinned, "parent": view.parent,
+        "assignment": assignment, "seat": seat, "owner": owner, "terms": split_terms,
+        "proposal": proposal.map(|p| p.opening.commitment()),
+        "proofs": proofs.as_ref().map(signing_journal::digest).transpose()?,
+        "input": input.point, "output": input.output, "daa": input.accepting_daa, "cap": input.approved_fee_cap()
+    });
+    let packet = tb1_binding_journal::retain(&stage, &request, || {
+        match proofs {
+            None => paid_hex64::prepare_tb1_key_binding_with_proposal(
+                &node.params, &view.state, assignment, seat, owner, directory, input, split_terms, proposal, source,
+            ),
+            Some(bytes) => paid_hex64::prepare_tb1_key_binding_from_proofs_with_proposal(
+                &node.params, &view.state, assignment, seat, owner, directory, &bytes, input, split_terms, proposal, source,
+            ),
+        }.map_err(error)
+    })?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("selected tip changed while preparing the signed TB1 binding"));
+        return Err(error("selected tip changed after TB1 signing; funded binding retained in its signing journal; no submission"));
     }
-    save(destination, pinned, node.params.genesis.hash, &packet)?;
+    save(destination, pinned, &node.params, &packet)?;
     println!("{packet}");
     Ok(())
 }
 
 pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64, output_request: Option<&Path>) -> CliResult {
-    use kaspa_consensus_core::{block::Block, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-        palw_state_v2::moe3_award};
     let node = wallet::connect(ctx).await?;
-    let info = node.client.get_block_dag_info().await.map_err(error)?;
-    let (view, head) = selected_carriage(&node, info.sink).await?;
+    let sink = node.client.get_block_dag_info().await.map_err(error)?.sink;
+    let (producer_request, template, claim) = checked_source_template(&node, sink, original_block).await?;
+    if let Some(path) = output_request { write_new_json(path, &producer_request)?; }
+    println!("{}", serde_json::json!({"claim":claim,"originalBlock":original_block,"sink":sink,"producerRequest":producer_request,"template":template}));
+    Ok(())
+}
+
+async fn checked_source_template(node: &wallet::NodeView, sink: Hash64, original_block: Hash64)
+    -> Result<(serde_json::Value, kaspa_rpc_core::GetBlockTemplateResponse, Hash64), CliError> {
+    use kaspa_consensus_core::{block::Block, palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
+    use kaspa_consensus_core::palw_state_v2::moe3_award;
+    let (view, head) = selected_carriage(node, sink).await?;
     // The selected Original receipt below binds either source of the body to this carriage.
-    let original = qf1_source_body(&node, &view.state, original_block).await?;
+    let original = qf1_source_body(node, &view.state, original_block).await?;
     let job = Moe2AwardReference::from_transactions(original.transactions.iter()).map_err(|why| error(why.reason()))?;
     if view.state.qf1_original_receipt(job.claim).map(|(block, _)| block) != Some(original_block) {
         return Err(error("source job differs from the selected Original receipt"));
@@ -929,28 +1549,28 @@ pub async fn moe3_source_template(ctx: &Ctx, original_block: Hash64, output_requ
     // remains unchanged. Ask for its actual DAA before encoding the contract.
     let mut expiry_burn = node.params.moe3_market_burn_active(head.daa_score);
     if !expiry_burn && node.params.moe3_market_burn_active(u64::MAX) {
-        let ordinary = node.client.get_block_template(address.clone(), Vec::new()).await.map_err(error)?;
+        let ordinary = claim_template(node, sink, address.clone(), Vec::new()).await?;
         let header = &ordinary.block.header;
-        if !ordinary.is_synced || !header.parents_by_level.first().is_some_and(|parents| parents.contains(&info.sink))
-            || header.daa_score < head.daa_score || node.client.get_block_dag_info().await.map_err(error)?.sink != info.sink {
+        if !ordinary.is_synced || !header.parents_by_level.first().is_some_and(|parents| parents.contains(&sink))
+            || header.daa_score < head.daa_score || node.client.get_block_dag_info().await.map_err(error)?.sink != sink {
             return Err(error("MOE3 source contract requires a synchronized candidate on the pinned sink"));
         }
         expiry_burn = node.params.moe3_market_burn_active(header.daa_score);
     }
-    let extra = moe3_award::source_template_request_at(genesis, job, expiry_burn);
-    let producer_request = serde_json::json!({"parent":info.sink,"extraData":std::str::from_utf8(&extra).map_err(error)?});
-    let template = node.client.get_block_template(address, extra).await.map_err(error)?;
+    let extra = if view.state.qf1_has_deferred_award(job.claim) {
+        moe3_award::deferred_source_template_request(genesis, job)
+    } else {
+        moe3_award::source_template_request_at(genesis, job, expiry_burn)
+    };
+    let producer_request = serde_json::json!({"parent":sink,"extraData":std::str::from_utf8(&extra).map_err(error)?});
+    let template = claim_template(node, sink, address, extra).await?;
     let block = Block::try_from(template.block.clone()).map_err(error)?;
-    if !template.is_synced || !block.header.direct_parents().contains(&info.sink)
-        || node.client.get_block_dag_info().await.map_err(error)?.sink != info.sink {
+    if !template.is_synced || !block.header.direct_parents().contains(&sink)
+        || node.client.get_block_dag_info().await.map_err(error)?.sink != sink {
         return Err(error("MOE3 template requires a synchronized node and a current source parent"));
     }
-    misaka_cli::paid_hex64::check_source_subsidy(&node.params, &block, job).map_err(error)?;
-    if let Some(path) = output_request {
-        write_new_json(path, &producer_request)?;
-    }
-    println!("{}", serde_json::json!({"claim":job.claim,"originalBlock":original_block,"sink":info.sink,"producerRequest":producer_request,"template":template}));
-    Ok(())
+    misaka_cli::paid_hex64::check_source_subsidy(&node.params, &view.state, &block, job).map_err(error)?;
+    Ok((producer_request, template, job.claim))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -970,11 +1590,41 @@ fn court_filing_kind(payload: &[u8]) -> Option<CourtFilingKind> {
         .map(|_| CourtFilingKind::SuppliedOpening)
 }
 
+// These are the only paid claim groups whose members must all travel
+// together through the ordinary submission path. References and disclosures
+// are shared with other transitions and cannot identify the group alone.
+fn claim_group_marker(payload: &[u8]) -> bool {
+    use kaspa_consensus_core::{palw_state_v2::moe3_award, palw_tb1::{panel_reply_carrier, qf1_work_carrier}};
+    payload.starts_with(panel_reply_carrier::TAG) || payload == qf1_work_carrier::FINAL_TAG || payload == moe3_award::TAG
+}
+
+async fn claim_template(node: &wallet::NodeView, tip: Hash64, address: kaspa_addresses::Address, extra: Vec<u8>)
+    -> Result<kaspa_rpc_core::GetBlockTemplateResponse, CliError> {
+    let mut attempt = 0;
+    loop {
+        match node.client.get_block_template(address.clone(), extra.clone()).await {
+            Ok(template) => return Ok(template),
+            Err(reason) => {
+                let Some(ms) = misaka_cli::paid_hex64::claim_template_retry_ms(&reason, attempt) else { return Err(error(reason)) };
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                // A changed sink requires a fresh duty and deadline review by
+                // the follower using the saved packet and original acceptance pin.
+                if worker_sink(node).await? != tip { return Err(error(reason)); }
+            }
+        }
+    }
+}
+
 async fn lifecycle_template(node: &wallet::NodeView, tip: Hash64, tx: &Transaction)
     -> Result<kaspa_consensus_core::block::Block, CliError> {
     let change = tx.outputs.first().ok_or_else(|| error("missing funded carrier change output"))?;
     let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
-    let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
+    let template = if claim_group_marker(&tx.payload) {
+        claim_template(node, tip, address, Vec::new()).await?
+    } else {
+        node.client.get_block_template(address, Vec::new()).await.map_err(error)?
+    };
     let block = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
     if !template.is_synced || !block.header.direct_parents().contains(&tip) {
         return Err(error("funded carrier requires a synchronized template containing the reviewed tip"));
@@ -1001,17 +1651,1307 @@ async fn qf1_source_body(
     if let Some(body) = state.qf1_retained_source_body(hash).map_err(error)? {
         return Ok(body);
     }
-    let body = node.client.get_block(hash, true).await.map_err(error)?;
+    let body = read_with_transport_retry(|| node.client.get_block(hash, true)).await.map_err(error)?;
     let block = kaspa_consensus_core::block::Block::try_from(body).map_err(error)?;
     kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash)
         .map_err(|why| error(format!("invalid QF1 source body: {why:?}")))?;
     Ok(block)
 }
 
-pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
-    let stage: SignedStage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
+/// A retained packet may outlive the branch on which its fee inputs were
+/// selected. Only the matching two-carrier reply can use reserved change.
+fn check_reserved_supplier_spends(
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, native: &[Transaction],
+) -> CliResult {
+    use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
+    use kaspa_consensus_core::palw_tb1::panel_material::REPLY_TAG;
+    if !native.iter().flat_map(|tx| &tx.inputs).any(|input| state.qf1_supplier_input_reserved(input.previous_outpoint)) {
+        return Ok(());
+    }
+    let (source, reference) = Moe2AwardSource::from_transactions_with_carrier(native).map_err(|err| error(err.reason()))?;
+    let reply = native.iter().find(|tx| tx.payload.starts_with(REPLY_TAG))
+        .ok_or_else(|| error("signed fee input is now reserved for a Court response"))?;
+    let claim = source.reference.claim;
+    let funding = state.qf1_current_supplier_reply_funding(claim).ok_or_else(|| error("selected Claim lacks its input pair or remaining fee authority"))?;
+    if native.len() != 2 || [reply, reference].iter().zip(funding.inputs).any(|(tx, point)|
+        !matches!(tx.inputs.as_slice(), [input] if input.previous_outpoint == point)) {
+        return Err(error("signed supplier packet differs from its current input pair or remaining fee authority"));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_miner_registration_packet(
+    params: &kaspa_consensus_core::config::params::Params, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, miner: &misaka_cli::paid_hex64::MinerAuthorization,
+    packet: &serde_json::Value,
+) -> CliResult {
+    let wire: Vec<RpcTransaction> = serde_json::from_value(packet["transactions"].clone()).map_err(error)?;
+    use kaspa_consensus_core::palw_tb1::exec_close_carrier::{ExecCloseCarrier, EXEC_CLOSE_CARRIER_TAG};
+    let mut closes = wire.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
+    let tx = closes.next().ok_or_else(|| error("missing registration close for miner preflight"))?;
+    if closes.next().is_some() { return Err(error("multiple registration closes in miner preflight")); }
+    let close = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), params.max_block_mass as usize)
+        .map_err(|e| error(format!("invalid registration close: {e:?}")))?;
+    miner.check_proposed_slot(params, state, &close).map_err(error)?;
+    let inputs = wire.into_iter().flat_map(|tx| tx.inputs).map(|input| input.previous_outpoint.into());
+    miner.check_registration_funding(state, inputs).map_err(error)
+}
+
+pub(crate) fn check_new_miner_output(path: &Path) -> CliResult {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(error(e)),
+        Ok(_) => Err(error("miner output exists; inspect and retry the saved signed packet")),
+    }
+}
+
+pub async fn mine_assignment(
+    ctx: &Ctx, assignment: assignment::Assignment, request: &Path, mine_request: &Path, registration_output: &Path, original_output: &Path, panel_signers: Option<&Path>,
+) -> CliResult {
+    let inputs = MinerInputs::load(request, mine_request, panel_signers)?;
+    mine_authorized_assignment(ctx, assignment, mine_request, registration_output, original_output, inputs, None, None).await
+}
+
+enum ExecDraftRoute {
+    Individual,
+    ConnectedNode,
+    Producer(String),
+}
+
+impl ExecDraftRoute {
+    fn shared(&self) -> bool {
+        !matches!(self, Self::Individual)
+    }
+}
+
+struct MinerInputs {
+    registration_bytes: Vec<u8>,
+    miner_bytes: Vec<u8>,
+    signer_bytes: Option<Vec<u8>>,
+    intent: misaka_cli::paid_registration::RegistrationIntent,
+    miner: misaka_cli::paid_hex64::MinerAuthorization,
+    signers: Option<Vec<panel_directions::Signer>>,
+    route: ExecDraftRoute,
+}
+
+fn checked_miner_job(intent: &misaka_cli::paid_registration::RegistrationIntent, miner: &misaka_cli::paid_hex64::MinerAuthorization)
+    -> Result<misaka_cli::paid_hex64::JobOpening, CliError> {
+    let opening = intent.job_opening().map_err(error)?;
+    if miner.job_opening().map_err(error)? != opening {
+        return Err(error("registered job or tokenizer differs from miner authority"));
+    }
+    Ok(opening)
+}
+
+impl MinerInputs {
+    fn load(request: &Path, mine_request: &Path, panel_signers: Option<&Path>) -> Result<Self, CliError> {
+        use misaka_cli::{paid_hex64::{read, MinerAuthorization}, paid_registration::RegistrationIntent};
+        let registration_bytes = read(request, 64 << 10).map_err(error)?;
+        let miner_bytes = read(mine_request, 64 << 10).map_err(error)?;
+        let signer_bytes = panel_signers.map(|path| read(path, 64 << 10)).transpose().map_err(error)?;
+        let intent = RegistrationIntent::from_bytes(&registration_bytes).map_err(error)?;
+        let miner = MinerAuthorization::from_bytes(mine_request, &miner_bytes).map_err(error)?;
+        let signers = signer_bytes.as_deref().map(panel_directions::from_bytes).transpose()?;
+        if intent.slot() != miner.slot() { return Err(error("miner and registration authorize different slots")); }
+        Ok(Self { registration_bytes, miner_bytes, signer_bytes, intent, miner, signers, route: ExecDraftRoute::Individual })
+    }
+}
+
+/// Joint Ready is not the source of the EXEC deadline. Use only the accepted
+/// schedule for this assignment, even if another cohort is already current.
+fn selected_unready_exec(
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    parent: Hash64,
+    assignment: Hash64,
+) -> Result<Option<kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound>, CliError> {
+    use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::common_round_ref};
+    let role = common_round_ref(assignment, RecoveryPurpose::Role);
+    let plan = if let Some(handover) = state.tb1_common_handover(role).map_err(error)? {
+        if handover.assignment != assignment || handover.round() != role {
+            return Err(error("unprepared EXEC handover differs from the selected assignment"));
+        }
+        handover.plan
+    } else if let Some(initial) = state.tb1_common_initial_recovery().map_err(error)?
+        .filter(|receipt| receipt.terms.assignment() == assignment)
+    {
+        initial.terms.plan
+    } else {
+        return Ok(None);
+    };
+    if state.last_point().map(|p| p.block) != Some(parent) {
+        return Err(error("unprepared EXEC state differs from the selected parent"));
+    }
+    let [exec, _, _] = plan.rounds;
+    Ok(Some(exec))
+}
+
+fn check_unready_exec_window(exec: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound, blue: u64, daa: u64) -> CliResult {
+    // Match Tb1MiningRound::registration_open_at without inventing a qualified pair.
+    // PAID_WINDOW_EXPIRED advances miner_series to the next job. Missing
+    // Joint Ready at the original close must instead stop the whole series.
+    if blue >= exec.vss_and_freeze_blue[5] || daa >= exec.release_from_daa {
+        return Err(error("selected EXEC registration window closed without joint Ready"));
+    }
+    Ok(())
+}
+
+fn expired_mining_window(stage: &str, source: serde_json::Value, header: &kaspa_rpc_core::RpcHeader,
+                         state_at: Hash64, blue_limit: Option<u64>, daa_limit: Option<u64>) -> CliError {
+    println!("{}", serde_json::json!({"outcome":"paid_window_expired","stage":stage,"source":source,
+        "sink":header.hash,"stateAt":state_at,"headerBlue":header.blue_score,"headerDaa":header.daa_score,
+        "blueLimit":blue_limit,"daaLimit":daa_limit,"nextAction":"next_authorized_assignment"}));
+    CliError::new(exit::PAID_WINDOW_EXPIRED, format!("selected {stage} window expired"))
+}
+
+/// A reconnected endpoint must still serve this worker's authorized profile.
+async fn worker_sink(node: &wallet::NodeView) -> Result<Hash64, CliError> {
+    let mut attempts = 0;
+    let dag = read_with_transport_retry(|| {
+        attempts += 1;
+        node.client.get_block_dag_info()
+    }).await.map_err(|e| {
+        if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&e) {
+            CliError::connection(e.to_string())
+        } else {
+            error(e)
+        }
+    })?;
+    if attempts > 1 { check_paid_profile(node).await?; }
+    Ok(dag.sink)
+}
+
+/// A selected state opening authenticated against the operator's checkpoint hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PaidCheckpointPin {
+    hash: Hash64,
+    daa: Option<u64>,
+}
+
+impl std::str::FromStr for PaidCheckpointPin {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (daa, hash) = match text.split_once(':') {
+            Some((daa, hash)) => (Some(daa.parse().map_err(|_| "invalid paid checkpoint DAA")?), hash),
+            None => (None, text),
+        };
+        let hash = hash.parse().map_err(|_| "invalid paid checkpoint block hash")?;
+        Ok(Self { hash, daa })
+    }
+}
+
+impl PaidCheckpointPin {
+    fn check_daa(self, observed: u64) -> CliResult {
+        if self.daa.is_some_and(|expected| expected != observed) {
+            return Err(error("pinned paid checkpoint DAA differs from its authenticated block"));
+        }
+        Ok(())
+    }
+
+    async fn open(self, node: &wallet::NodeView) -> Result<PaidCheckpoint, CliError> {
+        let (view, header) = selected_carriage(node, self.hash).await?;
+        self.check_daa(header.daa_score)?;
+        Ok(PaidCheckpoint { hash: self.hash, parent: view.parent, state_root: view.committed_root })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PaidCheckpoint {
+    hash: Hash64,
+    parent: Hash64,
+    state_root: Hash64,
+}
+
+impl PaidCheckpoint {
+    async fn check(self, node: &wallet::NodeView) -> CliResult {
+        selected_carriage_header(node, self.hash, self.parent, self.state_root).await?;
+        Ok(())
+    }
+}
+
+async fn mine_authorized_assignment(
+    ctx: &Ctx, selector: assignment::Assignment, mine_request: &Path, registration_output: &Path, original_output: &Path, inputs: MinerInputs, series: Option<(Hash64, &mut std::collections::HashSet<Hash64>, Option<PaidCheckpointPin>)>,
+    guard: Option<&follow_on::JobGuard>,
+) -> CliResult {
+    use misaka_cli::paid_hex64::candidate_clock;
+    if registration_output == original_output { return Err(error("registration and Original require distinct packet paths")); }
+    let MinerInputs { registration_bytes, miner_bytes, signer_bytes, intent, miner, mut signers, route } = inputs;
+    let shared_exec = route.shared();
     let node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
+    if series.as_ref().is_some_and(|(id, _, _)| *id != node.params.genesis.hash) { return Err(error("miner series genesis mismatch")); }
+    let checkpoint = match series.as_ref().and_then(|(_, _, checkpoint)| *checkpoint) {
+        Some(pin) => Some(pin.open(&node).await?),
+        None => None,
+    };
+    let mut series = series;
+    let mut model = None;
+    let mut poll_ms = 500;
+    let started = std::time::Instant::now();
+    let mut journal = None;
+    let mut inputs_checked = false;
+    let mut last_tip = None;
+    let mut prepared = None;
+    let mut reserved_parent = None;
+    loop {
+        let tip = worker_sink(&node).await?;
+        if last_tip == Some(tip) {
+            tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
+            continue;
+        }
+        let (view, head) = selected_carriage(&node, tip).await?;
+        if let Some(anchor) = checkpoint {
+            anchor.check(&node).await?;
+            if worker_sink(&node).await? != tip { continue; }
+        }
+        last_tip = Some(tip);
+        let Some(assignment) = selector.resolve(&view.state, node.params.genesis.hash, registration_output)? else {
+            if let Some(saved) = selector.recorded_successor(node.params.genesis.hash, registration_output)? {
+                let path = registration_resume::journal_path(registration_output, node.params.genesis.hash, saved,
+                    mine_request, &registration_bytes, &miner_bytes, signer_bytes.as_deref(), shared_exec)?;
+                if let Some(stage) = registration_resume::restore(&path, registration_output)? {
+                    if let Some((_, seen, _)) = series.take() && !seen.insert(saved) {
+                        return Err(error("two miner series entries resolve to the same certified assignment"));
+                    }
+                    return registration_resume::drive(ctx, &node, stage, selector, saved, registration_output, miner, original_output, checkpoint, &route).await;
+                }
+            }
+            if let Some(guard) = guard {
+                if guard.at_parent(&node, &view, &head, None, true).await? == follow_on::Decision::Stop {
+                    return Ok(());
+                }
+            }
+            if head.daa_score >= intent.deadline() {
+                if worker_sink(&node).await? != tip { continue; }
+                if registration_output.try_exists().map_err(error)? || original_output.try_exists().map_err(error)? {
+                    return Err(error("selected successor unavailable for previously saved miner packet"));
+                }
+                return Err(expired_mining_window("successor", serde_json::json!(selector), &head, view.parent, None, Some(intent.deadline())));
+            }
+            prepared = None;
+            continue;
+        };
+        if journal.is_none() {
+            if let Some((_, seen, _)) = series.take() && !seen.insert(assignment) {
+                return Err(error("two miner series entries resolve to the same certified assignment"));
+            }
+            journal = Some(registration_resume::journal_path(registration_output, node.params.genesis.hash, assignment,
+                mine_request, &registration_bytes, &miner_bytes, signer_bytes.as_deref(), shared_exec)?);
+        }
+        let journal = journal.as_deref().expect("initialized registration journal");
+        if let Some(stage) = registration_resume::restore(journal, registration_output)? {
+            return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route).await;
+        }
+        if reserved_parent.is_none() {
+            reserved_parent = miner_signing::Registration::retained_parent(journal)?;
+        }
+        let ready = view.state.tb1_common_joint_ready(assignment).map_err(error)?;
+        if ready.is_none()
+            && let Some(exec) = selected_unready_exec(&view.state, view.parent, assignment)?
+            && let Err(expired) = check_unready_exec_window(&exec, head.blue_score, head.daa_score)
+        {
+            if worker_sink(&node).await? != tip { continue; }
+            println!("{}", serde_json::json!({"outcome":"paid_window_expired","stage":"joint_ready","source":assignment,
+                "sink":tip,"stateAt":view.parent,"headerBlue":head.blue_score,"headerDaa":head.daa_score,
+                "blueLimit":exec.vss_and_freeze_blue[5],"daaLimit":exec.release_from_daa,"nextAction":"stop"}));
+            return Err(expired);
+        }
+        if let Some(guard) = guard { guard.record_assignment(&view.state, assignment)?; }
+        if head.daa_score >= intent.deadline() {
+            if worker_sink(&node).await? != tip { continue; }
+            return Err(expired_mining_window("registration", serde_json::json!(assignment), &head, view.parent, None, Some(intent.deadline())));
+        }
+        if reserved_parent.is_some_and(|parent| parent != tip) {
+            if let Some(ready) = &ready
+                && let Some(pair) = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
+                && !pair.exec().registration_open_at(head.blue_score, head.daa_score)
+            {
+                if worker_sink(&node).await? != tip { continue; }
+                return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
+                    Some(pair.exec().close_blue_score), Some(pair.exec().release_from_daa)));
+            }
+            // The completed base packet may resume if its parent is selected
+            // again. Its authorization remains consumed on every other parent.
+            continue;
+        }
+        let fresh_admission = if let Some(guard) = guard {
+            guard.at_parent(&node, &view, &head, Some(assignment), true).await?
+        } else {
+            follow_on::Decision::Admit
+        };
+        if fresh_admission == follow_on::Decision::Stop { return Ok(()); }
+        if !inputs_checked {
+            check_new_miner_output(original_output)?;
+            checked_miner_job(&intent, &miner)?;
+            if let Some(ref mut group) = signers {
+                panel_directions::warm(group, journal).await?;
+                eprintln!("miner native payee setup finished after {} ms", started.elapsed().as_millis());
+            }
+            inputs_checked = true;
+        }
+        if model.is_none() {
+            match intent.preload(&node.params, &view.state, head.daa_score) {
+                Ok(Some(checked)) => {
+                    model = Some(checked);
+                    eprintln!("miner inventory verified after {} ms", started.elapsed().as_millis());
+                }
+                Ok(None) => {
+                    // The current admission may still be pending. Do not open
+                    // keys or the model after the only eligible EXEC parent.
+                    if let Some(ready) = &ready
+                        && let Some(pair) = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
+                        && !pair.exec().registration_open_at(head.blue_score, head.daa_score)
+                    {
+                        if worker_sink(&node).await? != tip { continue; }
+                        return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
+                            Some(pair.exec().close_blue_score), Some(pair.exec().release_from_daa)));
+                    }
+                    continue;
+                }
+                Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
+                    eprintln!("{e}");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    last_tip = None;
+                    continue;
+                }
+                Err(e) => return Err(error(e)),
+            }
+            if worker_sink(&node).await? != tip { continue; }
+        }
+        let Some(ready) = ready else { prepared = None; continue };
+        if view.state.tb1_common_preparation_assignment(ready.block) != Some(assignment) {
+            return Err(error("joint Ready differs from the selected common PREPARED assignment"));
+        }
+        let rounds = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
+            .ok_or_else(|| error("missing qualified pair for selected common PREPARED"))?;
+        if !rounds.exec().registration_open_at(head.blue_score, head.daa_score) {
+            if worker_sink(&node).await? != tip { continue; }
+            return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
+                Some(rounds.exec().close_blue_score), Some(rounds.exec().release_from_daa)));
+        }
+        // A single block can be shorter than the normal 500 ms poll. Only
+        // accelerate near this assignment's close; never predict the candidate clock.
+        poll_ms = if rounds.exec().close_blue_score.saturating_sub(head.blue_score) <= 4 { 20 } else { 500 };
+        if fresh_admission == follow_on::Decision::Wait { continue; }
+        if prepared.as_ref().map(|(block, _)| *block) != Some(ready.block) {
+            let (snapshot, header) = selected_carriage(&node, ready.block).await?;
+            if snapshot.parent != ready.parent { return Err(error("joint Ready parent differs from PREPARED ledger")); }
+            prepared = Some((ready.block, (snapshot.state, header.daa_score)));
+        }
+        let (blue, daa) = match candidate_clock(&node.client, &node.params, &head, intent.close_fee()).await {
+            Ok(clock) => clock,
+            Err(_) if worker_sink(&node).await? != tip => continue,
+            Err(e) => return Err(error(e)),
+        };
+        if !rounds.exec().accepts_exec_close_at(blue, daa) { continue; }
+        if let Some(anchor) = checkpoint {
+            anchor.check(&node).await?;
+            if worker_sink(&node).await? != tip { continue; }
+        }
+        let accepted_clock = std::time::Instant::now();
+        eprintln!("EXEC candidate parent={tip} blue={blue} daa={daa} after {} ms", started.elapsed().as_millis());
+        let (_, snapshot) = prepared.take().ok_or_else(|| error("missing PREPARED ledger"))?;
+        let request = misaka_cli::paid_registration::RegistrationIntent::from_bytes(&registration_bytes).map_err(error)?;
+        let opening = misaka_cli::paid_registration::p2_opening::selected(
+            &node.client, &node.params, &rounds, request.opening_path(),
+        ).await.map_err(error)?;
+        if let Some(guard) = guard {
+            let opening = opening.as_ref().ok_or_else(|| error("follow-on requires its retained original P2 opening"))?;
+            let unsigned = misaka_cli::paid_registration::RegistrationIntent::from_bytes(&registration_bytes)
+                .map_err(error)?
+                .quote_preloaded(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot.clone(), Some(opening), model.as_ref());
+            let unsigned = match unsigned {
+                Ok(quote) => quote,
+                Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
+                    eprintln!("{e}");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    last_tip = None;
+                    continue;
+                }
+                Err(refusal) => {
+                    if let Some(capacity) = refusal.downcast_ref::<misaka_cli::paid_registration::CourtCapacityRefusal>() {
+                        println!("{}", serde_json::json!({
+                            "outcome":"court_capacity_refused", "stage":"unsigned_exec_registration",
+                            "assignment":assignment, "slot":intent.slot(), "sink":tip,
+                            "stateAt":view.parent, "candidateBlue":blue, "candidateDaa":daa,
+                            "reason":capacity.reason(), "nativeCapacity":capacity.details(),
+                            "privateKeyReads":0, "signatures":0,
+                            "nextAction":"wait for native capacity with unchanged signed policy and fee grants"
+                        }));
+                        continue;
+                    }
+                    return Err(error(refusal));
+                }
+            };
+            match guard.before_sign(&node, &view, &head, assignment, &unsigned).await? {
+                follow_on::Decision::Stop => return Ok(()),
+                follow_on::Decision::Wait => continue,
+                follow_on::Decision::Admit => {}
+            }
+            if worker_sink(&node).await? != tip { continue; }
+        }
+        miner.check_supplier_sequence(&node.params, &view.state, daa).map_err(error)?;
+        if let Some(ref mut group) = signers { panel_directions::check_sessions(group)?; }
+        let pin = serde_json::json!({"genesis":node.params.genesis.hash, "assignment":assignment, "preparation":ready.block,
+            "parent":tip, "stateAt":view.parent, "root":view.committed_root, "blue":blue, "daa":daa,
+            "slot":intent.slot(), "opening":signing_journal::digest(&opening)?});
+        if worker_sink(&node).await? != tip { continue; }
+        let mut reserved = None;
+        let mut packet = match request.sign_reserved(&node.params, &view.state, ready.block, &rounds, tip, blue, daa,
+            snapshot, opening.as_ref(), model.as_ref(), |report| {
+                let (stage, saved) = miner_signing::Registration::reserve(journal, &pin, report).map_err(|e| e.msg)?;
+                reserved = Some(stage);
+                Ok(saved)
+            }) {
+            Ok(packet) => packet,
+            Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
+                eprintln!("{e}");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                last_tip = None;
+                continue;
+            }
+            Err(refusal) => {
+                let Some(capacity) = refusal.downcast_ref::<misaka_cli::paid_registration::CourtCapacityRefusal>() else {
+                    return Err(error(refusal));
+                };
+                println!("{}", serde_json::json!({
+                    "outcome": "court_capacity_refused", "stage": "exec_registration", "reason": capacity.reason(),
+                    "source": {"assignment": assignment, "slot": intent.slot(), "preparation": ready.block},
+                    "sink": tip, "stateAt": view.parent, "candidateBlue": blue, "candidateDaa": daa,
+                    "blueLimit": rounds.exec().close_blue_score, "daaLimit": rounds.exec().release_from_daa,
+                    "nextAction": "wait_for_selected_parent"
+                }));
+                // The normal loop revalidates the checkpoint and window on a
+                // different selected parent. A refusal is not an expiry.
+                continue;
+            }
+        };
+        let stages = reserved.ok_or_else(|| error("missing miner signing reservation"))?.complete(&packet)?;
+        eprintln!("EXEC registration retained {} ms after candidate", accepted_clock.elapsed().as_millis());
+        reserved_parent = Some(tip);
+        if signers.is_some() && worker_sink(&node).await? != tip {
+            last_tip = None;
+            continue;
+        }
+        if let Some(group) = signers.take() {
+            if let panel_directions::Attachment::SelectedTipChanged(why) =
+                panel_directions::attach_journaled(&node, &view.state, assignment, tip, daa, &mut packet, group, Some(&stages)).await?
+            {
+                eprintln!("{}", why.msg);
+                signers = signer_bytes.as_deref().map(panel_directions::from_bytes).transpose()?;
+                inputs_checked = false;
+                last_tip = None;
+                continue;
+            }
+            eprintln!("EXEC payee group retained {} ms after candidate", accepted_clock.elapsed().as_millis());
+        }
+        check_miner_registration_packet(&node.params, &view.state, &miner, &packet)?;
+        if !shared_exec && packet["requiresPanelPayees"].as_bool() == Some(true) {
+            let actors = miner.mining_actors(&view.state).map_err(error)?;
+            panel_directions::check_coverage(&node.params, daa, &packet, actors)?;
+        }
+        if let Err(e) = save(journal, tip, &node.params, &packet) {
+            // A concurrent invocation with the same authorization may have sealed its packet first.
+            if !journal.try_exists().map_err(error)? { return Err(e); }
+        }
+        let stage = registration_resume::restore(journal, registration_output)?
+            .ok_or_else(|| error("signed registration journal missing after save"))?;
+        return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route).await;
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MinerTicketMiss {
+    genesis: Hash64,
+    registration_tx: Hash64,
+    close: Hash64,
+    certificate: Hash64,
+    slot: u64,
+    ticket: [u8; 32],
+}
+
+impl MinerTicketMiss {
+    fn read(path: &Path) -> Result<Option<Self>, CliError> {
+        match File::open(path) {
+            Ok(file) => serde_json::from_reader(file).map(Some).map_err(error),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(error(e)),
+        }
+    }
+}
+
+/// Follow one locally signed EXEC registration through the ordinary paid miner.
+pub async fn follow_registration(ctx: &Ctx, registration: &Path, authorization: misaka_cli::paid_hex64::MinerAuthorization, output: &Path, shared_exec: bool) -> CliResult {
+    let stage = serde_json::from_reader(File::open(registration).map_err(error)?).map_err(error)?;
+    follow_registration_stage(ctx, stage, registration, authorization, output, None, shared_exec).await
+}
+
+fn exec_publication_expired(committed_daa: u64, deadline_exclusive: u64, has_certificate: bool) -> bool {
+    !has_certificate && committed_daa >= deadline_exclusive
+}
+
+async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: &Path, authorization: misaka_cli::paid_hex64::MinerAuthorization, output: &Path, checkpoint: Option<PaidCheckpoint>, shared_exec: bool) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
+    use misaka_cli::paid_hex64::{fetch_authenticated_body, mine_selected_registration};
+
+    let saved: Option<SignedStage> = match File::open(output) {
+        Ok(file) => Some(serde_json::from_reader(file).map_err(error)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(error(e)),
+    };
+
+    let node = wallet::connect(ctx).await?;
+    check_paid_profile(&node).await?;
+    if stage.genesis != node.params.genesis.hash {
+        return Err(error("registration belongs to another genesis"));
+    }
+    let group = stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+    let mut closes = group.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
+    let tx = closes.next().ok_or_else(|| error("registration packet lacks EXEC close"))?;
+    if closes.next().is_some() { return Err(error("ambiguous EXEC close in registration packet")); }
+    let close = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), node.params.max_block_mass as usize)
+        .map_err(|e| error(format!("invalid signed EXEC close: {e:?}")))?;
+    let freeze = close.closure.commitment(stage.pinned_block);
+    let signed_hash = hash(tx);
+    let slot = authorization.slot();
+    let slot_id = registration_resume::slot_attempt_id(&close, slot)?;
+    let mut miss_name = output.as_os_str().to_owned();
+    miss_name.push(".miss.json");
+    let miss_path = Path::new(&miss_name);
+    let mut last_tip = None;
+    let mut waiting_attempt = None;
+    'selected: loop {
+        let tip = worker_sink(&node).await?;
+        if last_tip == Some(tip) {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            continue;
+        }
+        let (view, header) = selected_carriage(&node, tip).await?;
+        if let Some(anchor) = checkpoint {
+            anchor.check(&node).await?;
+            if worker_sink(&node).await? != tip { continue; }
+        }
+        let Some(rounds) = view.state.tb1_prepared_mining_pair(close.preparation, view.parent).map_err(error)? else {
+            if view.parent_daa >= close.closure.round.deadline_exclusive_daa {
+                if worker_sink(&node).await? != tip { continue; }
+                registration_resume::ensure_unattempted(registration, stage.genesis, signed_hash, slot, output)?;
+                if registration_resume::CertifiedAttempt::recorded(registration, stage.genesis, slot_id, slot)?.is_some() {
+                    return Err(error("saved mining attempt lost its PREPARED assignment"));
+                }
+                return Err(expired_mining_window("preparation_absent", serde_json::json!({"registrationTx":signed_hash,
+                    "slot":authorization.slot(),"stateDaa":view.parent_daa}), &header, view.parent, None,
+                    Some(close.closure.round.deadline_exclusive_daa)));
+            }
+            last_tip = Some(tip);
+            continue;
+        };
+        let window_closed = header.blue_score.saturating_add(1) >= rounds.panel().close_blue_score;
+        let local_attempt = registration_resume::CertifiedAttempt::recorded(registration, stage.genesis, signed_hash, slot)?;
+        let slot_attempt = registration_resume::CertifiedAttempt::recorded(registration, stage.genesis, slot_id, slot)?;
+        if let Some(attempt) = waiting_attempt.as_ref()
+            && (local_attempt.as_ref() != Some(attempt) || slot_attempt.is_none())
+        {
+            return Err(error("paused mining attempt lost its certified binding"));
+        }
+        let recorded = slot_attempt.as_ref().or(local_attempt.as_ref());
+        let mut indexed = None;
+        let mut short_freeze_required = false;
+        if let Some(epoch) = view.state.tb1_common_prepared_epoch(close.preparation).map_err(error)? {
+            let round = epoch.round_ref(kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose::Exec);
+            short_freeze_required = epoch.requires_short_freeze(&node.params).map_err(error)?;
+            indexed = view.state.tb1_short_freeze(round).map_err(error)?.map(|[_, block, _]| block);
+        }
+        let children = match (recorded, indexed) {
+            (Some(attempt), Some(block)) if attempt.close != block => return Err(error("selected freeze replaced the recorded EXEC close")),
+            (Some(attempt), _) => vec![attempt.close],
+            (_, Some(block)) => vec![block],
+            (None, None) if short_freeze_required => Vec::new(),
+            (None, None) => {
+                let parent = read_with_transport_retry(|| node.client.get_block(stage.pinned_block, false)).await.map_err(error)?;
+                let verbose = parent.verbose_data.ok_or_else(|| error("registration parent lacks DAG data"))?;
+                if !verbose.is_chain_block || verbose.hash != stage.pinned_block {
+                    return Err(error("registration freeze parent left the selected chain"));
+                }
+                verbose.children_hashes
+            }
+        };
+        let mut matched_binding = false;
+        for child in children {
+            use kaspa_consensus_core::palw_state_v2::CertifiedExecReadError;
+            let (receipt, cert) = match view.state.read_certified_exec(view.parent, child) {
+                Ok(pair) => pair,
+                Err(CertifiedExecReadError::MissingClose { .. } | CertifiedExecReadError::MissingCertificate { .. }) => continue,
+                Err(cause) => return Err(error(cause)),
+            };
+            if receipt.selected_parent() != stage.pinned_block
+                || receipt.preparation_for(child) != Some(close.preparation)
+                || (!shared_exec && receipt.freeze_id != freeze) { continue; }
+            let body = match view.state.qf1_retained_source_body(child).map_err(error)? {
+                Some(body) => body,
+                None => fetch_authenticated_body(&node.client, child).await.map_err(error)?,
+            };
+            if shared_exec {
+                let selected = ExecCloseCarrier::from_block(&body, usize::from(u16::MAX), node.params.max_block_mass as usize)
+                    .map_err(|e| error(format!("invalid selected EXEC carrier: {e:?}")))?;
+                if !selected.contains_signed_slot(&close, slot) { continue; }
+            } else if !contains_signed_group(&body.transactions, &group) {
+                continue;
+            }
+            let (_, registered, _) = ExecCloseCarrier::read_accepted_registration(&body, &receipt, slot)
+                .map_err(|e| error(format!("invalid registered miner slot: {e:?}")))?;
+            let binding = registration_resume::CertifiedAttempt { genesis: stage.genesis, registration_tx: signed_hash,
+                slot, close: child, certificate: cert.certificate() };
+            let slot_binding = registration_resume::CertifiedAttempt { registration_tx: slot_id, ..binding };
+            binding.check_recorded(registration)?;
+            slot_binding.check_recorded(registration)?;
+            if local_attempt.is_some() && slot_attempt.is_none() {
+                slot_binding.reserve(registration)?;
+            }
+            matched_binding = true;
+            if let Some(miss) = MinerTicketMiss::read(miss_path)? {
+                if saved.is_some() { return Err(error("both a signed Original and a ticket miss exist for this output")); }
+                if (miss.genesis, miss.registration_tx, miss.close, miss.certificate, miss.slot)
+                    != (stage.genesis, signed_hash, child, cert.certificate(), slot)
+                    || registered.ticket_qualifies(&miss.ticket).map_err(error)? {
+                    return Err(error("saved ticket miss does not match the selected mining attempt"));
+                }
+                println!("{}", serde_json::json!({"outcome":"ticket_misses_target","record":miss}));
+                return Ok(());
+            }
+            if let Some(original) = saved {
+                let group = original.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+                let reference = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(&group)
+                    .map_err(|e| error(e.reason()))?;
+                if (original.genesis, reference.close, reference.slot) != (stage.genesis, child, slot) {
+                    return Err(error("saved Original differs from this registration"));
+                }
+                return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint).await;
+            }
+            if window_closed { break; }
+            if let Some(anchor) = checkpoint {
+                anchor.check(&node).await?;
+                if worker_sink(&node).await? != tip { continue 'selected; }
+            }
+            if registered.gc2_terms.is_some() {
+                let identity = Hash64::from_bytes(kaspa_consensus_core::palw_model_market_v1::moe2::settlement::
+                    Moe2ExecSlot::consent_ref(registered.key, slot));
+                if !claim_service_ready(&node, &header, "original", identity).await? {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    last_tip = None;
+                    continue 'selected;
+                }
+            }
+            if shared_exec {
+                authorization.check_proposed_slot(&node.params, &view.state, &close).map_err(error)?;
+            }
+            if waiting_attempt.is_some() {
+                // Both reservations were durably synced by this worker. Never
+                // re-create a missing journal or overwrite a changed binding.
+                slot_binding.require_recorded(registration)?;
+                binding.require_recorded(registration)?;
+            } else {
+                slot_binding.reserve(registration)?;
+                binding.reserve(registration)?;
+            }
+            let packet = match mine_selected_registration(&node.client, &node.params, &view.state, authorization.clone(), &header, body).await {
+                Ok(packet) => packet,
+                Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue 'selected,
+                Err(e) if e.is::<misaka_cli::paid_hex64::MiningTemporarilyPaused>() || e.is::<PanelClockWait>() => {
+                    waiting_attempt = Some(binding);
+                    // Keep the certified binding. The template clock can move
+                    // even while the selected sink remains unchanged.
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    last_tip = None;
+                    continue 'selected;
+                }
+                Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
+                    eprintln!("{e}");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    last_tip = None;
+                    continue 'selected;
+                }
+                Err(e) => return Err(error(e)),
+            };
+            save(output, tip, &node.params, &packet)?;
+            if packet["result"]["outcome"].as_str() == Some("ticket_misses_target") {
+                let mut ticket = [0; 32];
+                let encoded = packet["result"]["ticket"].as_str().ok_or_else(|| error("missing miner ticket"))?;
+                faster_hex::hex_decode(encoded.as_bytes(), &mut ticket).map_err(error)?;
+                let miss = MinerTicketMiss { genesis: stage.genesis, registration_tx: signed_hash, close: child,
+                    certificate: cert.certificate(), slot, ticket };
+                write_new_json(miss_path, &miss)?;
+                println!("{packet}");
+                return Ok(());
+            }
+            let original = serde_json::from_reader(File::open(output).map_err(error)?).map_err(error)?;
+            return follow_original_stage(ctx, original, Some(cert.certificate()), checkpoint).await;
+        }
+        // A funded registration cannot produce a Ticket after the original
+        // EXEC publication window closes without a certified registration.
+        if exec_publication_expired(view.parent_daa, rounds.exec().deadline_exclusive_daa, matched_binding) {
+            if worker_sink(&node).await? != tip { continue; }
+            if recorded.is_some() || saved.is_some() || MinerTicketMiss::read(miss_path)?.is_some() {
+                return Err(error("past EXEC publication deadline with an unreconciled recorded attempt"));
+            }
+            return Err(expired_mining_window("exec_publication", serde_json::json!({"registrationTx":signed_hash,
+                "slot":authorization.slot(),"stateDaa":view.parent_daa}), &header, view.parent, None,
+                Some(rounds.exec().deadline_exclusive_daa)));
+        }
+        if window_closed {
+            if (recorded.is_some() && !matched_binding) || saved.is_some() || MinerTicketMiss::read(miss_path)?.is_some() {
+                return Err(error("saved miner outcome could not be reconciled with its selected registration"));
+            }
+            if worker_sink(&node).await? != tip { continue; }
+            return Err(expired_mining_window("original", serde_json::json!({"registrationTx":signed_hash,"slot":authorization.slot()}),
+                &header, view.parent, Some(rounds.panel().close_blue_score), None));
+        }
+        last_tip = Some(tip);
+    }
+}
+
+fn contains_signed_group(block: &[Transaction], expected: &[Transaction]) -> bool {
+    let mut missing: std::collections::HashSet<_> = expected.iter().map(hash).collect();
+    if missing.is_empty() || missing.len() != expected.len() { return false; }
+    for tx in block {
+        missing.remove(&hash(tx));
+        if missing.is_empty() { return true; }
+    }
+    false
+}
+
+/// Drive a saved Original until the selected parent's receipt authenticates the
+/// exact signed group. A tip body can already carry it one header before that.
+pub async fn follow_original(ctx: &Ctx, path: &Path) -> CliResult {
+    let stage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
+    follow_original_stage(ctx, stage, None, None).await
+}
+
+/// Only the post-tip native state can price a conditional claim. A carriage opened by
+/// the tip authenticates its parent and can lag a newly accepted predecessor by one block.
+async fn claim_service_ready(node: &wallet::NodeView, header: &kaspa_rpc_core::RpcHeader,
+    kind: &str, subject: Hash64) -> Result<bool, CliError> {
+    use misaka_palw_sdk::state_carriage_rpc::{Gc2FenceView, gc2_fence_view};
+    let view = match kind {
+        "original" => Gc2FenceView::Original { registration_slot: subject },
+        "g14" => Gc2FenceView::G14 { claim: subject },
+        _ => return Err(error("unknown conditional claim service")),
+    };
+    if worker_sink(node).await? != header.hash { return Ok(false); }
+    let response = gc2_fence_view(&node.client, header.hash, view).await.map_err(error)?;
+    if !response.available { return Ok(false); }
+    if response.view_json.len() > 2048 || response.now_daa != header.daa_score {
+        return Err(error("conditional claim query returned an inconsistent clock or oversized response"));
+    }
+    let row: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+    if row["version"] != 6 || row["point"] != header.hash.to_string() || row["key"] != subject.to_string()
+        || row["kind"] != kind || row["candidateBlue"].as_u64().is_none_or(|n| n <= header.blue_score)
+        || row["candidateDaa"].as_u64().is_none_or(|n| n < header.daa_score) {
+        return Err(error("conditional claim query differs from the selected job"));
+    }
+    if !response.found {
+        if !row["reservation"].is_null() { return Err(error("unexpected conditional claim reservation")); }
+        return Ok(true);
+    }
+    let _: Hash64 = row["reservation"].as_str().ok_or_else(|| error("missing conditional reservation"))?.parse().map_err(error)?;
+    if !row["open"].as_bool().ok_or_else(|| error("missing conditional claim status"))? {
+        return closed_claim_service(kind, header.hash, worker_sink(node).await?);
+    }
+    row["free"].as_bool().ok_or_else(|| error("missing conditional claim capacity"))
+}
+
+// A stale close must not persist expired.json. All three followers re-read
+// the selected receipt on Ok(false), including G14 and saved Originals.
+fn closed_claim_service(kind: &str, reviewed: Hash64, observed: Hash64) -> Result<bool, CliError> {
+    if reviewed != observed { return Ok(false); }
+    Err(CliError::new(exit::PAID_WINDOW_EXPIRED,
+        format!("conditional {kind} reservation closed before receipt on selected tip {reviewed}")))
+}
+
+fn paused_original_producer(
+    native: &[Transaction], state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    beneficiary: Hash64, consent: &[u8; 64],
+) -> Result<kaspa_consensus_core::palw_state_v2::PalwBondKeyV2, &'static str> {
+    kaspa_consensus_core::palw_tb1::exec_registration::original_producer(native, state, beneficiary, consent)?
+        .ok_or("missing winner producer consent")
+}
+
+// The selected receipt and current tip body were checked by the follower.
+// A negative result still needs the full submission review.
+fn paused_original(
+    params: &kaspa_consensus_core::config::params::Params, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    registration: &kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration<'_>,
+    job: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+    close_daa: u64, chain: &[u8; 64], native: &[Transaction], original: &Transaction, clock: (u64, u64),
+    panel_wait: Option<PanelClockWait>,
+) -> Result<bool, &'static str> {
+    use kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot;
+    use kaspa_consensus_core::palw_tb1::{
+        exec_registration::producer_consent_message,
+        qf1_original_carrier::{Qf1OriginalAdmission, Qf1OriginalCarrier, check_winner_funding, signing_id},
+    };
+    let (blue, daa) = clock;
+    let producer = || {
+        let carrier = Qf1OriginalCarrier::decode(&original.payload).map_err(|_| "invalid saved Original")?;
+        let claim = signing_id(chain, &registration.key, job.slot, &job.attempt, carrier.body);
+        let slot = Moe2ExecSlot { registration: registration.key, slot: job.slot, close: job.close,
+            close_daa, quote: registration.quote.ok_or("missing Original funding quote")? };
+        job.check_execution_slot(claim, job.attempt, &slot)?;
+        let consent = producer_consent_message(chain, &registration.key, job.slot);
+        paused_original_producer(native, state, registration.beneficiary, &consent)
+    };
+    if let Some(wait) = panel_wait {
+        let terms = kaspa_consensus_core::palw_tb1::qf1_original_carrier::winner_packet_terms(chain, native)?;
+        if terms != (job.claim, registration.deadline_exclusive_daa) {
+            return Err("saved winner differs from its signed claim or deadline");
+        }
+        wait.review_winner(params, state, registration, job, close_daa, producer)?;
+        return Ok(true);
+    }
+    Qf1OriginalAdmission::check_certified_slot_open(state, job.close, job.slot, blue)?;
+    misaka_cli::paid_hex64::paused_winner(params, state, registration, job.close, daa, || {
+        check_winner_funding(job, state, daa, registration, close_daa)?;
+        producer()
+    })
+}
+
+async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certificate: Option<Hash64>, checkpoint: Option<PaidCheckpoint>) -> CliResult {
+    use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+    use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{Qf1OriginalAdmission, TAG};
+
+    let node = wallet::connect(ctx).await?;
+    check_paid_profile(&node).await?;
+    if stage.genesis != node.params.genesis.hash { return Err(error("Original belongs to another genesis")); }
+    let native = stage.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+    if native.iter().filter(|tx| tx.payload.starts_with(TAG)).count() != 1 {
+        return Err(error("expected one signed Original carrier"));
+    }
+    let job = Moe2AwardReference::from_transactions(&native).map_err(|e| error(e.reason()))?;
+    let pin = if registered_certificate.is_some() {
+        worker_sink(&node).await?
+    } else { stage.pinned_block };
+    let (review, _) = selected_carriage(&node, pin).await?;
+    if pin == stage.pinned_block && review.parent != stage.source_parent { return Err(error("Original review parent changed")); }
+    let (receipt, certificate) = review.state.read_certified_exec(review.parent, job.close)
+        .map_err(|e| error(format!("Original review lacks its certified EXEC: {e:?}")))?;
+    let close = qf1_source_body(&node, &review.state, job.close).await?;
+    let (context, registration, _) = kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier::read_accepted_registration(
+        &close, &receipt, job.slot,
+    ).map_err(|e| error(format!("invalid Original registration: {e:?}")))?;
+    let gc2 = registration.gc2_terms.is_some();
+    let registered_slot = Hash64::from_bytes(kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot::consent_ref(registration.key, job.slot));
+    let expected_attempt = if gc2 {
+        let signed = native.iter().find(|tx| tx.payload.starts_with(TAG)).ok_or_else(|| error("missing GC2 Original"))?;
+        let carrier = kaspa_consensus_core::palw_tb1::qf1_original_carrier::Qf1OriginalCarrier::decode(&signed.payload)
+            .map_err(|_| error("invalid signed GC2 Original"))?;
+        // Every submission re-derives this full-width binding on the current native EXEC
+        // certificate. A selected receipt instead authenticates these exact transaction bytes.
+        let binding = carrier.gc2.ok_or_else(|| error("signed GC2 Original has no work binding"))?.binding;
+        kaspa_consensus_core::palw_gc2::container_attempt_label(binding.attempt)
+    } else { kaspa_consensus_core::palw_qf1::attempt(context, &certificate.beacon_seed()).map_err(error)? };
+    if registered_certificate.is_some_and(|expected| certificate.certificate() != expected) || expected_attempt != job.attempt {
+        return Err(error("signed Original differs from the certified EXEC attempt"));
+    }
+    let needs_panel_intake = registration.ticket_qualified_panel;
+    drop(review);
+    let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+        node.params.net.to_string().as_bytes(), Some(stage.genesis),
+    );
+    let mut last_tip = None;
+    loop {
+        let tip = worker_sink(&node).await?;
+        if last_tip == Some(tip) {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            continue;
+        }
+        if let Some(anchor) = checkpoint {
+            anchor.check(&node).await?;
+            if worker_sink(&node).await? != tip { continue; }
+        }
+        let (live, header) = selected_carriage(&node, tip).await?;
+        let (live_receipt, selected) = live.state.read_certified_exec(live.parent, job.close)
+            .map_err(|e| error(format!("Original lost its certified EXEC: {e:?}")))?;
+        if selected.certificate() != certificate.certificate() { return Err(error("Original EXEC certificate changed")); }
+        if let Some((block, deadline)) = live.state.qf1_original_receipt(job.claim) {
+            let original = qf1_source_body(&node, &live.state, block).await?;
+            if (needs_panel_intake && !live.state.qf1_panel_intake_slot_matches(job.close, job.slot, job.claim, block))
+                || !contains_signed_group(&original.transactions, &native)
+                || Moe2AwardReference::from_transactions(original.transactions.iter()).ok() != Some(job) {
+                return Err(error("selected claim receipt differs from signed Original group"));
+            }
+            if worker_sink(&node).await? != tip { continue; }
+            println!("{}", serde_json::json!({"outcome":"original_included","claim":job.claim,"originalBlock":block,
+                "execClose":job.close,"slot":job.slot,"certificate":selected.certificate(),"deadline":deadline,
+                "sink":tip,"selectedParent":live.parent,"stateRoot":live.committed_root}));
+            return Ok(());
+        }
+        let body = qf1_source_body(&node, &live.state, tip).await?;
+        if !(Qf1OriginalAdmission::tip_carries_slot(&chain.as_bytes(), &live.state, &close, job.slot, &body)
+            || (gc2 && misaka_cli::paid_hex64::gc2_tip_mentions_slot(&body, job.close, job.slot))) {
+            let panel_close = if needs_panel_intake {
+                let rounds = live.state.tb1_prepared_mining_pair(live_receipt.preparation, live.parent).map_err(error)?
+                    .ok_or_else(|| error("missing Original intake schedule"))?;
+                if header.blue_score.saturating_add(1) >= rounds.panel().close_blue_score {
+                    if live.state.qf1_panel_intake(job.close, live.parent).is_none()
+                        || live.state.qf1_original_for_slot(job.close, job.slot).map_err(error)?.is_some() {
+                        return Err(error("cannot establish empty selected intake for the expired Original"));
+                    }
+                    if worker_sink(&node).await? != tip { continue; }
+                    return Err(expired_mining_window("signed_original", serde_json::json!({"claim":job.claim,"close":job.close,"slot":job.slot}),
+                        &header, live.parent, Some(rounds.panel().close_blue_score), None));
+                }
+                Some(rounds.panel().close_blue_score)
+            } else { None };
+            Qf1OriginalAdmission::check_certified_slot_open(&live.state, job.close, job.slot, header.blue_score.saturating_add(1))
+                .map_err(error)?;
+            // A closed GC2 service reservation remains terminal even during a pause.
+            let service_ready = !gc2 || claim_service_ready(&node, &header, "original", registered_slot).await?;
+            let review_pause = |clock, panel_wait: Option<PanelClockWait>| {
+                if panel_wait.is_some() { check_reserved_supplier_spends(&live.state, &native)?; }
+                let original = native.iter().find(|tx| tx.payload.starts_with(TAG)).ok_or_else(|| error("missing Original"))?;
+                paused_original(&node.params, &live.state, &registration, job, close.header.daa_score,
+                    &chain.as_bytes(), &native, original, clock, panel_wait).map_err(error)
+            };
+            let paused = if needs_panel_intake && (live.state.common_model_stopped(registration.class_id)
+                || live.state.retirement_review(registration.class_id).is_some_and(|review| review.active(header.daa_score))) {
+                let original = native.iter().find(|tx| tx.payload.starts_with(TAG)).ok_or_else(|| error("missing Original"))?;
+                let clock = lifecycle_inclusion_clock(&node, &header, original).await;
+                if worker_sink(&node).await? != tip { continue; }
+                let clock = clock?;
+                review_pause(clock, panel_close.and_then(|close| PanelClockWait::new(header.blue_score, clock, close)))?
+            } else { false };
+            if paused || !service_ready {
+                // Keep the original packet, certificate and acceptance pin.
+                // Reopen the receipt before every wait or send, even at this tip.
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                last_tip = None;
+                continue;
+            }
+            // The regular submission path checks current UTXOs and accepts exact mempool duplicates.
+            match submit_selected_packet(ctx, &stage, tip, live.parent, panel_close).await {
+                Ok(Submission::Complete) => (),
+                Ok(Submission::ReviewPanelClock(clock)) => {
+                    if worker_sink(&node).await? != tip { continue; }
+                    let wait = panel_close.and_then(|close| PanelClockWait::new(header.blue_score, clock, close))
+                        .ok_or_else(|| error("candidate differs from the reviewed PANEL window"))?;
+                    review_pause(clock, Some(wait))?;
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    last_tip = None;
+                    continue;
+                }
+                Err(e) => {
+                    if worker_sink(&node).await? != tip { continue; }
+                    return Err(e);
+                }
+            }
+        }
+        last_tip = Some(tip);
+    }
+}
+
+pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
+    let stage = serde_json::from_reader(File::open(path).map_err(error)?).map_err(error)?;
+    submit_stage(ctx, stage, false).await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Submission {
+    Complete,
+    ReviewPanelClock((u64, u64)),
+}
+
+impl Submission {
+    fn require_complete(self) -> CliResult {
+        match self {
+            Self::Complete => Ok(()),
+            Self::ReviewPanelClock(_) => Err(CliError::new(exit::NOT_READY, "candidate reached PANEL close")),
+        }
+    }
+}
+
+async fn submit_selected_claim(ctx: &Ctx, stage: &SignedStage, tip: Hash64, parent: Hash64) -> CliResult {
+    submit_selected_packet(ctx, stage, tip, parent, None).await?.require_complete()
+}
+
+// Only an Original follower provides the PANEL close from this selected
+// parent. Other stages retain the ordinary bounded submission policy.
+async fn submit_selected_packet(
+    ctx: &Ctx, stage: &SignedStage, tip: Hash64, parent: Hash64, panel_close: Option<u64>,
+) -> Result<Submission, CliError> {
+    let mut current = stage.clone();
+    current.pinned_block = tip;
+    current.source_parent = parent;
+    // Revalidate against the live tip, but search acceptance from the original
+    // signature review. Replacing both pins loses already accepted carriers.
+    submit_saved_from(ctx, &current, None, stage.pinned_block, panel_close).await
+}
+
+async fn submit_saved_stage(ctx: &Ctx, stage: &SignedStage) -> CliResult {
+    submit_saved_using(ctx, stage, None).await
+}
+
+async fn submit_saved_using(ctx: &Ctx, stage: &SignedStage, first: Option<&wallet::NodeView>) -> CliResult {
+    submit_saved_from(ctx, stage, first, stage.pinned_block, None).await?.require_complete()
+}
+
+async fn submit_saved_from(
+    ctx: &Ctx, stage: &SignedStage, mut first: Option<&wallet::NodeView>, acceptance_pin: Hash64,
+    panel_close: Option<u64>,
+) -> Result<Submission, CliError> {
+    let mut delays = [250, 500, 1000].into_iter();
+    loop {
+        // First send may share the authenticated connection. Transport retries
+        // still reconnect, revalidate the profile and submit exactly the saved bytes.
+        let result = match first.take() {
+            Some(node) => submit_connected(node, stage.clone(), true, acceptance_pin, panel_close).await,
+            None => {
+                let node = wallet::connect(ctx).await?;
+                submit_connected(&node, stage.clone(), true, acceptance_pin, panel_close).await
+            }
+        };
+        match result {
+            Err(e) if e.code == exit::PAID_SUBMISSION_UNCONFIRMED => {
+                let Some(ms) = delays.next() else { return Err(e) };
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -> CliResult {
+    let node = wallet::connect(ctx).await?;
+    let pin = stage.pinned_block;
+    submit_connected(&node, stage, require_pinned_tip, pin, None).await?.require_complete()
+}
+
+// A node can evict a carrier from its mempool before the accepting child
+// becomes visible. Only a selected acceptance *after* this review can clear
+// that uncertainty. A transaction ID omits signatures and storage mass.
+// The RPC limits both added blocks and merged blocks per page. Cap local
+// work per attempt and retain only block hashes and one matching ID set.
+const MAX_CARRIER_PAGES: usize = 64;
+
+struct CarrierScan {
+    cursor: Hash64,
+    sink: Hash64,
+    seen: std::collections::HashSet<Hash64>,
+    selected: Option<(Hash64, kaspa_rpc_core::RpcAcceptedTransactionIds)>,
+    pages: usize,
+}
+
+fn carrier_unconfirmed(reason: &'static str) -> CliError {
+    CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, reason)
+}
+
+impl CarrierScan {
+    fn new(pin: Hash64, sink: Hash64) -> Self {
+        Self { cursor: pin, sink, seen: [pin].into(), selected: None, pages: 0 }
+    }
+
+    fn advance(&mut self, page: kaspa_rpc_core::GetVirtualChainFromBlockResponse, ids: &[Hash64]) -> CliResult {
+        if !page.removed_chain_block_hashes.is_empty() {
+            return Err(error("carrier review block or page cursor left the selected chain"));
+        }
+        let added = page.added_chain_block_hashes;
+        if added.len() != page.accepted_transaction_ids.len() {
+            return Err(error("incomplete selected carrier acceptance groups"));
+        }
+        if added.is_empty() && self.cursor != self.sink {
+            return Err(carrier_unconfirmed("selected carrier path stopped before the pinned sink"));
+        }
+        for (block, group) in added.into_iter().zip(page.accepted_transaction_ids) {
+            if self.cursor == self.sink {
+                return Err(carrier_unconfirmed("selected carrier path advanced beyond the pinned sink"));
+            }
+            if !self.seen.insert(block) || group.accepting_block_hash != block {
+                return Err(error("repeated block or mismatched carrier acceptance group on selected path"));
+            }
+            if group.accepted_transaction_ids.iter().any(|id| ids.contains(id)) {
+                if self.selected.is_some() || ids.iter().any(|id| group.accepted_transaction_ids.iter().filter(|x| *x == id).count() > 1) {
+                    return Err(error("duplicate or split selected carrier acceptance"));
+                }
+                self.selected = Some((self.cursor, group));
+            }
+            self.cursor = block;
+        }
+        self.pages += 1;
+        if self.pages >= MAX_CARRIER_PAGES && self.cursor != self.sink {
+            return Err(carrier_unconfirmed("selected carrier path exceeds the reconciliation page budget"));
+        }
+        Ok(())
+    }
+}
+
+fn signed_carrier_in_source(txs: &[Transaction], expected: &Transaction) -> Result<bool, CliError> {
+    let mut found = false;
+    for tx in txs.iter().filter(|tx| tx.id() == expected.id()) {
+        if tx != expected || found {
+            return Err(error(format!("ambiguous or different signed carrier {} in selected source", expected.id())));
+        }
+        found = true;
+    }
+    Ok(found)
+}
+
+// A selected acceptance group may merge several source blocks. Each claim group needs
+// all signed members in one body as well as one committed accepted-ID set.
+fn signed_members_in_source(txs: &[Transaction], expected: &[Transaction]) -> Result<usize, CliError> {
+    let mut count = 0;
+    for tx in expected {
+        count += usize::from(signed_carrier_in_source(txs, tx)?);
+    }
+    Ok(count)
+}
+
+fn check_claim_group_acceptance(expected: &[Transaction], accepted: &[Hash64], together: usize, sink_stable: bool) -> CliResult {
+    if !sink_stable {
+        return Err(CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, "selected tip moved during claim group reconciliation"));
+    }
+    let ids = expected.iter().map(Transaction::id).collect::<std::collections::HashSet<_>>();
+    if !(2..=3).contains(&expected.len()) || ids.len() != expected.len() {
+        return Err(error("invalid signed claim group"));
+    }
+    if !ids.iter().all(|id| accepted.iter().filter(|other| *other == id).count() == 1) || together != expected.len() {
+        return Err(error(format!("partial or split selected claim group acceptance for {}. Preserve the signed group and check its receipt", expected[0].id())));
+    }
+    Ok(())
+}
+
+fn checked_carrier_header(
+    block: kaspa_rpc_core::RpcBlock, parent: Hash64, accepting: Hash64,
+) -> Result<(kaspa_consensus_core::header::Header, kaspa_rpc_core::RpcBlockVerboseData), CliError> {
+    use kaspa_consensus_core::header::Header;
+    let header = Header::try_from(&block.header).map_err(error)?;
+    let verbose = block.verbose_data.ok_or_else(|| error("carrier acceptance lacks selected context"))?;
+    let parent_matches = if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION {
+        header.gc2_extension.security_parent == parent
+    } else {
+        header.direct_parents().contains(&parent)
+    };
+    if block.header.hash != accepting || kaspa_consensus_core::hashing::header::hash(&header) != accepting
+        || verbose.hash != accepting || !verbose.is_chain_block || verbose.selected_parent_hash != parent || !parent_matches
+    {
+        return Err(error("carrier accepting header differs from selected path"));
+    }
+    Ok((header, verbose))
+}
+
+async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expected: &[Transaction]) -> Result<bool, CliError> {
+    use kaspa_consensus_core::merkle::chained_accepted_id_root;
+    let first = expected.first().ok_or_else(|| error("empty carrier reconciliation"))?;
+    let sink = worker_sink(node).await?;
+    let read_error = |why: kaspa_rpc_core::RpcError| {
+        if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) {
+            CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, format!("carrier {} acceptance unreadable: {why}", first.id()))
+        } else {
+            error(why)
+        }
+    };
+    let ids = expected.iter().map(Transaction::id).collect::<Vec<_>>();
+    let mut scan = CarrierScan::new(pin, sink);
+    loop {
+        let cursor = scan.cursor;
+        let page = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(cursor, true, None))
+            .await.map_err(read_error)?;
+        let first_added = page.added_chain_block_hashes.first().copied();
+        scan.advance(page, &ids)?;
+        // A resumed page must start at the selected child of the previous
+        // cursor, even when the carrier matched on a different page.
+        if cursor != pin && let Some(child) = first_added {
+            let block = read_with_transport_retry(|| node.client.get_block(child, false)).await.map_err(read_error)?;
+            checked_carrier_header(block, cursor, child)?;
+        }
+        if scan.cursor == sink { break; }
+        if worker_sink(node).await? != sink {
+            return Err(carrier_unconfirmed("selected tip moved between carrier pages"));
+        }
+    }
+    let Some((parent, group)) = scan.selected else {
+        if worker_sink(node).await? != sink {
+            return Err(carrier_unconfirmed("selected tip moved during carrier reconciliation"));
+        }
+        return Ok(false);
+    };
+    let accepting = group.accepting_block_hash;
+    let block = read_with_transport_retry(|| node.client.get_block(accepting, false)).await.map_err(read_error)?;
+    let (header, verbose) = checked_carrier_header(block, parent, accepting)?;
+    let mut sources = verbose.merge_set_blues_hashes;
+    sources.extend(verbose.merge_set_reds_hashes);
+    sources.push(parent);
+    sources.sort_unstable();
+    sources.dedup();
+    if sources.len() as u64 > node.params.mergeset_size_limit_history().upper_bound() {
+        return Err(error("carrier acceptance exceeds the merge set limit"));
+    }
+    let mut together = 0;
+    for source in sources {
+        let body = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, source).await
+            .map_err(|why| match why.downcast::<kaspa_rpc_core::RpcError>() {
+                Ok(rpc) => read_error(*rpc),
+                Err(other) => error(other),
+            })?;
+        if source == parent && chained_accepted_id_root(body.header.accepted_id_merkle_root, group.accepted_transaction_ids.clone())
+            != header.accepted_id_merkle_root
+        {
+            return Err(error("carrier acceptance differs from the committed accepted ID root"));
+        }
+        // The same signed carrier may be propagated in several merged blocks.
+        // Every occurrence of this ID must be byte-identical.
+        together = together.max(signed_members_in_source(&body.transactions, expected)?);
+    }
+    let stable = worker_sink(node).await? == sink;
+    if expected.len() > 1 {
+        check_claim_group_acceptance(expected, &group.accepted_transaction_ids, together, stable)?;
+    } else if !stable || together != 1 {
+        return Err(carrier_unconfirmed("selected carrier lacks a stable authenticated source"));
+    }
+    Ok(true)
+}
+
+// Keep the one-shot submission JSON contract. A follower that recovered an
+// already accepted group waits silently for its selected lifecycle receipt.
+fn submission_report(group: &[Transaction], recovered_by_follower: bool) -> Option<serde_json::Value> {
+    (!recovered_by_follower).then(|| serde_json::json!({"transactionIds":group.iter().map(Transaction::id).collect::<Vec<_>>() }))
+}
+
+fn await_panel_clock(
+    reviewed_tip: Hash64, sink: Hash64, tip_blue: u64, clock: (u64, u64), panel_close: Option<u64>,
+) -> bool {
+    reviewed_tip == sink && panel_close.and_then(|close| PanelClockWait::new(tip_blue, clock, close)).is_some()
+}
+
+fn check_original_send_clock(
+    reviewed_tip: Hash64, reviewed_clock: (u64, u64), sink: Hash64, clock: (u64, u64),
+) -> CliResult {
+    if sink != reviewed_tip {
+        return Err(error("selected tip changed before Original submission; recheck the signed packet"));
+    }
+    if clock != reviewed_clock {
+        // The same sink may acquire a new candidate. Re-enter the bounded
+        // saved-packet review rather than continuing a partially sent group.
+        return Err(carrier_unconfirmed("Original inclusion clock changed; recheck the signed packet"));
+    }
+    Ok(())
+}
+
+async fn check_saved_producer(node: &wallet::NodeView, peer: Option<&str>, tip: Hash64) -> CliResult {
+    if let Some(peer) = peer {
+        misaka_cli::paid_hex64::SourceAuthority::verify_producer(&node.client, &node.params, peer, tip)
+            .await.map_err(|e| {
+                if misaka_cli::paid_hex64::SourceAuthority::temporarily_unavailable(&*e) {
+                    CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, e.to_string())
+                } else { error(e) }
+            })?;
+    }
+    Ok(())
+}
+
+async fn submit_connected(
+    node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool, acceptance_pin: Hash64,
+    panel_close: Option<u64>,
+) -> Result<Submission, CliError> {
+    check_saved_producer(node, stage.expected_producer_peer.as_deref(), stage.pinned_block).await?;
+    check_paid_profile(node).await?;
     if stage.genesis != node.params.genesis.hash {
         return Err(error("signed stage belongs to another genesis"));
     }
@@ -1024,8 +2964,17 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     if native.is_empty() || native.iter().any(|tx| tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
         return Err(error("stage has no funded lifecycle group"));
     }
+    check_work_group_mass(&node.params, &native)?;
+    check_fresh_group(&node.params, &native, stage.fresh_commitment, Some(head.daa_score),
+        stage.common_panel_close.is_some() || stage.g14_approval.is_some() || stage.public_final.is_some() || stage.model_admission.is_some())?;
+    let has_canonical = native.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG));
+    if has_canonical != stage.model_admission.is_some()
+        || (stage.model_admission.is_some() && (stage.common_panel_close.is_some() || stage.g14_approval.is_some() || stage.public_final.is_some()))
+    {
+        return Err(error("canonical model stage is missing its typed scope or conflicts with another stage"));
+    }
     if native.iter().any(|tx| capital::is_assignment_payload(&tx.payload)) {
-        if native.len() != 1 || node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
+        if native.len() != 1 || worker_sink(&node).await? != stage.pinned_block {
             return Err(error("capital assignment requires its reviewed sink and a single carrier"));
         }
     }
@@ -1035,11 +2984,16 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         vss_public::successor_ready::CommonVssEpoch,
     };
     use kaspa_consensus_core::palw_tb1::common_keys;
-    if let Some(tx) = native.iter().find(|tx| tx.payload.starts_with(common_keys::TAG)) {
-        if native.len() != 1 || tx.payload.len() != common_keys::PAYLOAD_LEN {
+    if let Some(tx) = native.iter().find(|tx| common_keys::is_binding(&tx.payload)) {
+        let expected_len = if tx.payload.starts_with(common_keys::SCHEDULE_TAG) {
+            common_keys::SCHEDULE_PAYLOAD_LEN
+        } else {
+            common_keys::PAYLOAD_LEN
+        };
+        if native.len() != 1 || tx.payload.len() != expected_len {
             return Err(error("TB1 key registration requires one complete binding carrier"));
         }
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let tip = worker_sink(&node).await?;
         let block = lifecycle_template(&node, tip, tx).await?;
         let daa = block.header.daa_score;
         let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
@@ -1048,13 +3002,13 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let review: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
         if !response.available || !response.found || review["point"] != tip.to_string()
             || review["candidateDaa"].as_u64() != Some(daa) || review["committedRoot"] != block.header.palw_state_root.to_string()
-            || node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+            || worker_sink(&node).await? != tip {
             return Err(error("signed TB1 key registration differs from the current template state"));
         }
     }
     let mut ready = native.iter().filter(|tx| tx.payload.starts_with(COMMON_READY_TAG)).peekable();
     if let Some(&first_ready) = ready.peek() {
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let tip = worker_sink(&node).await?;
         let (live, header) = selected_carriage(&node, tip).await?;
         let (blue, daa) = lifecycle_inclusion_clock(&node, &header, first_ready).await?;
         if !node.params.palw_tb1_common_roles_active_at(daa) {
@@ -1069,7 +3023,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
                 return Err(error("signed Ready differs from the selected round, signer or next inclusion window"));
             }
         }
-        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+        if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during Ready review; retry the signed packet"));
         }
     }
@@ -1077,13 +3031,12 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     if let Some(expected_close) = stage.common_panel_close {
         let [tx] = native.as_slice() else { return Err(error("common PANEL close requires one funded carrier")); };
         if !tx.payload.starts_with(PANEL_CLOSE_TAG) { return Err(error("missing signed PANEL close")); }
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
-        let header = node.client.get_block(tip, false).await.map_err(error)?.header;
-        if header.hash != tip { return Err(error("wrong PANEL submission header")); }
+        let tip = worker_sink(&node).await?;
+        let (view, header) = selected_carriage(&node, tip).await?;
         let candidate = lifecycle_template(&node, tip, tx).await?;
-        let review = selected_panel_intake(&node, &header, expected_close, candidate.header.daa_score, Some(&tx.payload)).await?;
+        let review = selected_panel_intake(&node, &view.state, &header, expected_close, candidate.header.daa_score, Some(&tx.payload)).await?;
         review.check_close_template(&candidate.header).map_err(error)?;
-        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+        if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during PANEL close review"));
         }
     }
@@ -1092,7 +3045,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         if native.len() != 1 {
             return Err(error("initial recovery submission requires one certificate transaction"));
         }
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let tip = worker_sink(&node).await?;
         let header = node.client.get_block(tip, false).await.map_err(error)?.header;
         if header.hash != tip { return Err(error("recovery review header differs from the selected tip")); }
         let block = lifecycle_template(&node, tip, tx).await?;
@@ -1110,12 +3063,13 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             || review["committedRoot"] != block.header.palw_state_root.to_string()
             || review["candidateClock"] != serde_json::json!([daa, blue])
             || review["commonRecoveryRuleset"] != ruleset.to_string()
-            || node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+            || worker_sink(&node).await? != tip {
             return Err(error("signed recovery is no longer eligible at the selected tip"));
         }
     }
     use kaspa_consensus_core::palw_tb1::{exec_close_carrier::{ExecCloseCarrier, EXEC_CLOSE_CARRIER_TAG}, panel_payee};
-    let mut closes = native.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
+    let mut closes = native.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)).peekable();
+    let exec_group = closes.peek().is_some();
     if let Some(tx) = closes.next() {
         if closes.next().is_some() {
             return Err(error("signed stage contains multiple EXEC closes"));
@@ -1129,7 +3083,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         }
         let freeze = close.closure.commitment(stage.pinned_block);
         panel_payee::read_close(&view.state, &round.chain_id, &freeze, daa, &native).map_err(error)?;
-        if node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
+        if worker_sink(&node).await? != stage.pinned_block {
             return Err(error("EXEC close parent changed; review the new freeze before submitting"));
         }
     }
@@ -1137,22 +3091,38 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     let enrollment = native.iter().find(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG));
     let quorum = native.iter().find(|tx| tx.payload.starts_with(mad2_admission::QUORUM_TAG));
     let proposal = native.iter().find(|tx| tx.payload.starts_with(mad2_admission::PROPOSAL_TAG));
+    if stage.model_admission.is_some() && (proposal.is_none() || quorum.is_some() || enrollment.is_some()) {
+        return Err(error("canonical model packet must open exactly its reviewed proposal"));
+    }
     if let Some(tx) = enrollment {
         let (_, intake_daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
         check_enrollment_at_sink(&node, &view.state, stage.pinned_block, intake_daa, &native).await?;
-        if node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
+        if worker_sink(&node).await? != stage.pinned_block {
             return Err(error("committee enrollment requires its reviewed sink"));
         }
     }
     if let Some(tx) = quorum.or(proposal) {
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let tip = worker_sink(&node).await?;
         let (live, header) = selected_carriage(&node, tip).await?;
         let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
         );
         let (_, intake_daa) = lifecycle_inclusion_clock(&node, &header, tx).await?;
-        let (_, update) = live.state.common_admission_update(&native, network.as_bytes(), intake_daa, &node.params, |_, _| false)
-            .ok_or_else(|| error("MAD2 packet no longer admissible"))?;
+        if let Some(terms) = stage.model_admission { terms.check_group(&node.params, &native, intake_daa).map_err(error)?; }
+        let (marker, update) = live.state.common_admission_update(&native, network.as_bytes(), intake_daa, &node.params, |state, object| {
+            stage.fresh_commitment.is_some() && mad2_admission::registration::verify_candidate_signature(state, object, network,
+                |pk, msg, sig, ctx| kaspa_txscript::verify_mldsa87_with_context(pk, msg, sig, ctx).unwrap_or(false)).is_ok()
+        }).ok_or_else(|| error("MAD2 packet no longer admissible"))?;
+        if let Some(expected) = stage.fresh_commitment {
+            if expected.as_bytes() != marker || !matches!(&update,
+                Qf1TerminalUpdate::CommonOpening(_, mad2_admission::registration::RegistrationOpening::NewRegistration))
+            {
+                return Err(error("fresh TIR marker or registration changed at the actual native intake parent"));
+            }
+        }
+        if stage.model_admission.is_some_and(|terms| terms.commitment.as_bytes() != marker) {
+            return Err(error("canonical model marker changed at the actual native intake parent"));
+        }
         match update {
             Qf1TerminalUpdate::CommonOpening(..) if quorum.is_none() => (),
             Qf1TerminalUpdate::CommonDecision(decision) if quorum.is_some() && native.len() == 1 => {
@@ -1165,19 +3135,53 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             }
             _ => return Err(error("packet no longer opens a proposal or records its first decision")),
         }
-        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+        if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during MAD2 packet review; retry the signed packet"));
         }
     }
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
-    if let Some(original_tx) = native.iter().find(|tx| tx.payload.starts_with(qf1_original_carrier::TAG)) {
+    let original_review = if let Some(original_tx) = native.iter().find(|tx| tx.payload.starts_with(qf1_original_carrier::TAG)) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let tip = worker_sink(&node).await?;
         let (live, header) = selected_carriage(&node, tip).await?;
         let close = qf1_source_body(&node, &live.state, reference.close).await?;
         let (blue, daa) = lifecycle_inclusion_clock(&node, &header, original_tx).await?;
-        if let Some(contract) = qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, blue, daa)
+        if panel_close.is_some() && tip != stage.pinned_block {
+            return Err(error("selected tip changed before Original review; recheck the signed packet"));
+        }
+        if await_panel_clock(stage.pinned_block, tip, header.blue_score, (blue, daa), panel_close) {
+            return Ok(Submission::ReviewPanelClock((blue, daa)));
+        }
+        let receipt = live.state.tb1_exec_close_receipt(reference.close).ok_or_else(|| error("missing selected EXEC close"))?;
+        let (_, registration, _) = kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier::read_accepted_registration(
+            &close, &receipt, reference.slot).map_err(|_| error("invalid selected EXEC registration"))?;
+        let gc2 = registration.gc2_terms.is_some();
+        if gc2 {
+            let original = qf1_original_carrier::Qf1OriginalCarrier::decode(&original_tx.payload)
+                .map_err(|_| error("invalid saved GC2 Original"))?;
+            let annex = original.gc2.as_ref().filter(|annex| annex.job_tokens.is_some())
+                .ok_or_else(|| error("new GC2 Original requires its exact O2 prompt opening"))?;
+            if native.len() != 4 { return Err(error("GC2 Original requires its complete saved four-transaction packet")); }
+            let bytes = borsh::to_vec(&native).map_err(error)?;
+            let key = format!("{tip}/{blue}/{daa}/{}", faster_hex::hex_string(&bytes));
+            let response = read_with_transport_retry(|| node.client.get_palw_fence_schedule(
+                kaspa_rpc_core::GetPalwFenceScheduleRequest { view: "gc2-original-review-v1".into(), key: key.clone() },
+            )).await.map_err(error)?;
+            if !response.available || !response.found || response.now_daa != header.daa_score || response.view_json.len() > 4096 {
+                return Err(error("native GC2 packet review is unavailable at the pinned parent"));
+            }
+            let review: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+            let hashes: Vec<_> = native.iter().map(hash).collect();
+            if review["version"] != 1 || review["point"] != tip.to_string()
+                || review["candidateBlue"].as_u64() != Some(blue) || review["candidateDaa"].as_u64() != Some(daa)
+                || review["claim"] != reference.claim.to_string() || review["canonicalAttempt"] != annex.binding.attempt.to_string()
+                || review["signedTransactions"] != serde_json::json!(hashes) {
+                return Err(error("native GC2 review differs from the exact saved signatures or selected context"));
+            }
+            // This preflight does not certify work. The same bytes go through
+            // ordinary per-transaction submission and native block admission.
+        } else if let Some(contract) = qf1_original_carrier::check_original_submission(&node.params, &live.state, &close, &native, blue, daa)
             .map_err(error)? {
             misaka_cli::paid_hex64::check_submitted_supplier_inputs(&node.client, &node.params, &live.state, contract, tip)
                 .await.map_err(error)?;
@@ -1186,24 +3190,28 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
         );
-        if qf1_original_carrier::Qf1OriginalAdmission::tip_carries_slot(&chain.as_bytes(), &live.state, &close, reference.slot, &tip_body) {
+        if qf1_original_carrier::Qf1OriginalAdmission::tip_carries_slot(&chain.as_bytes(), &live.state, &close, reference.slot, &tip_body)
+            || (gc2 && misaka_cli::paid_hex64::gc2_tip_mentions_slot(&tip_body, reference.close, reference.slot)) {
             return Err(error("selected tip already carries an Original for this EXEC slot; check its receipt before retrying"));
         }
-        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+        if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during Original review; retry the signed packet"));
         }
-    }
+        Some((header, original_tx, (blue, daa)))
+    } else {
+        None
+    };
     use kaspa_consensus_core::palw_tb1::{panel_reply_carrier, panel_mismatch};
     let approval = native.iter().find(|tx| tx.payload.starts_with(panel_reply_carrier::TAG));
     let mismatch = native.iter().find(|tx| tx.payload.starts_with(panel_mismatch::TAG));
-    if let Some(terms) = stage.g14_approval {
-        terms.check_group(&native).map_err(error)?;
+    if stage.g14_approval.is_some() && approval.is_none() {
+        return Err(error("G14 approval packet lacks its signed reply"));
     }
     if let Some(carrier) = approval.or(mismatch) {
         if approval.is_some() && mismatch.is_some() { return Err(error("conflicting G14 approval and mismatch notice")); }
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_state_v2::Qf1CourtOutcome};
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let tip = worker_sink(&node).await?;
         let (live, header) = selected_carriage(&node, tip).await?;
         let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             node.params.net.to_string().as_bytes(), Some(node.params.genesis.hash),
@@ -1226,6 +3234,17 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
                 return Err(error("G14 mismatch notice already pending"));
             }
         } else {
+            if live.state.qf1_bmr1_requires_consent(reference.claim) {
+                if native.len() != 3 {
+                    return Err(error("G14 approval requires a funded Bond responsibility carrier"));
+                }
+                kaspa_consensus_core::palw_bmr1_consent::verify(&live.state, &draw, &native).map_err(error)?;
+            } else if native.len() != 2 {
+                return Err(error("unexpected G14 responsibility carrier"));
+            }
+            if let Some(terms) = stage.g14_approval {
+                terms.check_group(&native[..2]).map_err(error)?;
+            }
             let marker = draw.check_reply_group(&native, daa).map_err(error)?;
             let end = live.state.qf1_hard_end(reference.claim).ok_or_else(|| error("missing G14 approval horizon"))?.min(draw.deadline);
             if daa >= end { return Err(error("G14 approval outside the selected Court adjudication window")); }
@@ -1235,7 +3254,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
                 return Err(error("G14 packet marker or deadline differs from the selected duty"));
             }
         }
-        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+        if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during G14 reply review; retry the signed packet"));
         }
     }
@@ -1252,7 +3271,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
                 && (pair[0].id() != carrier.id() || pair[1].payload.as_slice() != reference.encode().as_slice()) {
                 return Err(error("signed Court group differs from its carrier and Original reference"));
             }
-            let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+            let tip = worker_sink(&node).await?;
             let (live, header) = selected_carriage(&node, tip).await?;
             let (_, daa) = lifecycle_inclusion_clock(&node, &header, carrier).await?;
             let receipt = live.state.qf1_original_receipt(reference.claim).ok_or_else(|| error("missing selected Court Original"))?;
@@ -1309,7 +3328,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         || tx.payload.starts_with(PUBLIC_END_REQUEST_TAG) && court_filing_kind(&tx.payload).is_none()) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
         let (source, reference_tx) = Moe2AwardSource::from_transactions_with_carrier(&native).map_err(|e| error(e.reason()))?;
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let tip = worker_sink(&node).await?;
         let (live, _) = selected_carriage(&node, tip).await?;
         Qf1TerminalCarrier::check_signed_filing_capacity(&node.params, &live.state, source.reference.claim, request, reference_tx).map_err(error)?;
     }
@@ -1326,7 +3345,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         let reference = source.reference;
         let expected = view.state.qf1_pending_material_case_at(reference.claim, actor, head.daa_score).map_err(error)?
             .ok_or_else(|| error("material request was not pending at the signed stage"))?;
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let tip = worker_sink(&node).await?;
         let (live, header) = selected_carriage(&node, tip).await?;
         Qf1TerminalCarrier::check_signed_filing_capacity(&node.params, &live.state, reference.claim, reply, reference_tx).map_err(error)?;
         let (_, daa) = lifecycle_inclusion_clock(&node, &header, reply).await?;
@@ -1339,7 +3358,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         if !live.state.qf1_check_material_reply_payload(reference.claim, actor, daa, &reply.payload).map_err(error)? {
             return Err(error("signed material opening differs from the selected Trace request"));
         }
-        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+        if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during material reply review; retry the signed packet"));
         }
     }
@@ -1347,7 +3366,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     if let Some(terms) = stage.public_final { terms.check_group(&native).map_err(error)?; }
     if let Some(marker) = native.iter().find(|tx| tx.payload.starts_with(FINAL_TAG)) {
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardSource, palw_tb1::candidate_carriage};
-        let tip = node.client.get_block_dag_info().await.map_err(error)?.sink;
+        let tip = worker_sink(&node).await?;
         let (live, header) = selected_carriage(&node, tip).await?;
         let (_, daa) = lifecycle_inclusion_clock(&node, &header, marker).await?;
         if !node.params.palw_fow1_public_final_active_at(daa)
@@ -1368,7 +3387,7 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
             ).map_err(error)?;
             if current != terms { return Err(error("Final packet differs from the current Court decision or reservation")); }
         }
-        if node.client.get_block_dag_info().await.map_err(error)?.sink != tip {
+        if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during Final review; retry the signed packet"));
         }
     }
@@ -1394,32 +3413,438 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
         );
         resolve_moe3_award_work(&chain.as_bytes(), &view.state, job, &close, &original, disclosure)
             .map_err(|why| error(format!("MOE3 disclosure differs from the accepted work: {why:?}")))?;
-        if node.client.get_block_dag_info().await.map_err(error)?.sink != stage.pinned_block {
+        if worker_sink(&node).await? != stage.pinned_block {
             return Err(error("MOE3 subsidy source is no longer the selected tip"));
+        }
+    }
+    let tip = worker_sink(&node).await?;
+    if original_review.as_ref().is_some_and(|(header, _, _)| header.hash != tip) {
+        return Err(error("selected tip changed between Original and fee review; recheck the signed packet"));
+    }
+    if tip == stage.pinned_block {
+        check_reserved_supplier_spends(&view.state, &native)?;
+    } else {
+        let (current, _) = selected_carriage(&node, tip).await?;
+        check_reserved_supplier_spends(&current.state, &native)?;
+    }
+    if worker_sink(&node).await? != tip {
+        return Err(error("selected tip changed during fee reservation review; retry the signed packet"));
+    }
+    for tx in &native {
+        use kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::selected_history;
+        // A saved PLAN4 presented before adoption is an opaque fee-paying payload on the predecessor.
+        // The authenticated pinned header must be its signed parent, and its source template must recognize it.
+        if !selected_history::recognizes(&node.params, &view.state, head.daa_score, &tx.payload).map_err(error)? {
+            return Err(error("signed selected calendar is outside the active rule at its pinned source parent"));
+        }
+        use kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2;
+        let public_plan = plan2::is_plan_payload(&tx.payload)
+            && node.params.palw_public_gc2.and_then(|p| p.public_activation()).is_some_and(|a| a.adoption_v2.is_some());
+        if public_plan && plan2::selected_packet_version(&tx.payload) != Some(plan2::EVENT_VERSION) {
+            return Err(error("new public P2 V2 admission requires PLAN6"));
+        }
+        if let Some(parent)=view.state.gc2_admission_source_parent(&tx.payload).map_err(error)? {
+            let template=lifecycle_template(&node,tip,tx).await?;
+            if !selected_history::recognizes(&node.params, &view.state, template.header.daa_score, &tx.payload).map_err(error)? {
+                return Err(error("signed selected calendar is outside the active rule at its source template"));
+            }
+            if native.len()!=1 || parent!=stage.pinned_block || tip!=parent || template.header.gc2_extension.security_parent!=parent
+                || worker_sink(&node).await?!=parent {return Err(error("GC2 signed admission parent changed before submission"));}
+            if public_plan {
+                gc2_plan::review_public_submission(node, parent, &tx.payload, template.header.blue_score, template.header.daa_score).await?;
+            }
+        }
+    }
+    // Active P2 carriers must retain their reviewed sink. Earlier opaque
+    // payload semantics and all existing native admission checks are preserved.
+    for tx in &native {
+        use kaspa_consensus_core::palw_gc2::panel_v2::{ENROLLMENT_TAG_V2, PanelEnrollmentV2};
+        if tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            && node.params.isolated_gc2_profile_at(head.daa_score)
+                .is_some_and(|profile| profile.manifest().version == 2)
+            && tx.payload.starts_with(ENROLLMENT_TAG_V2)
+        {
+            let packet = PanelEnrollmentV2::decode(&tx.payload).map_err(error)?;
+            let bond = packet.terms.bond.0;
+            if native.iter().flat_map(|other| &other.inputs)
+                .any(|input| input.previous_outpoint == bond)
+            {
+                return Err(error("P2 carrier group spends its responsibility Bond"));
+            }
+            gc2_panel::check_native_backing_at_sink(
+                &node, &view.state, stage.pinned_block, head.daa_score, bond,
+            ).await?;
+        }
+    }
+    if require_pinned_tip && tip != stage.pinned_block {
+        return Err(error("worker submission requires its reviewed selected tip"));
+    }
+    // A proposal and its reviewed disclosure carriers must reach the same block.
+    // Individual RPC acceptance provides no atomic group guarantee, so these
+    // exact reviewed bytes use the existing operator-local heartbeat path.
+    if stage.fresh_commitment.is_some() {
+        return Err(error("fresh TIR admission requires atomic inclusion. Use the saved packet as MISAKA_HEARTBEAT_MAD2_PACKET and observe the native opening receipt"));
+    }
+    if stage.model_admission.is_some() {
+        return Err(error("canonical model admission cannot use individual transaction RPC submission; use mining prepare-mad2-model-proposal --output-packet with the exact .json path configured as MISAKA_HEARTBEAT_MAD2_PACKET on the heartbeat node, then observe its native opening receipt; do not submit the three carriers separately"));
+    }
+    // Never fill in missing claim group members after a partial selected spend.
+    // Reconcile once before the first send, including retries of the original pin.
+    let atomic_group = native.iter().any(|tx| claim_group_marker(&tx.payload));
+    let report = |recovered| {
+        if let Some(value) = submission_report(&native, recovered && require_pinned_tip) {
+            println!("{value}");
+        }
+        Ok(Submission::Complete)
+    };
+    if atomic_group {
+        if selected_carrier_accepted(node, acceptance_pin, &native).await? {
+            return report(true);
+        }
+        if worker_sink(node).await? != tip {
+            return Err(error("selected tip changed during claim group reconciliation"));
         }
     }
     for (wire, expected) in stage.transactions.into_iter().zip(&native) {
         let id = expected.id();
+        // A watcher may be one selected header ahead of its PALW receipt.
+        // Reconcile each previously accepted carrier before any repeat send.
+        if !atomic_group && acceptance_pin != stage.pinned_block {
+            if selected_carrier_accepted(node, acceptance_pin, std::slice::from_ref(expected)).await? { continue; }
+            if worker_sink(node).await? != stage.pinned_block {
+                return Err(error("selected tip changed during carrier reconciliation"));
+            }
+        }
+        if exec_group {
+            let sink = worker_sink(node).await?;
+            if sink != stage.pinned_block {
+                return Err(error(format!("EXEC parent {} moved to {sink} before carrier {id}; preserve the signed group", stage.pinned_block)));
+            }
+        }
+        if let Some((header, original_tx, reviewed_clock)) = &original_review {
+            // Every carrier, including fee/support carriers, relies on the
+            // Original's reviewed candidate. Reconciliation may have taken time.
+            let clock = lifecycle_inclusion_clock(node, header, original_tx).await?;
+            let sink = worker_sink(node).await?;
+            if await_panel_clock(header.hash, sink, header.blue_score, clock, panel_close) {
+                return Ok(Submission::ReviewPanelClock(clock));
+            }
+            check_original_send_clock(header.hash, *reviewed_clock, sink, clock)?;
+        }
+        check_saved_producer(node, stage.expected_producer_peer.as_deref(), stage.pinned_block).await?;
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
             Ok(_) => return Err(error("node returned a different carrier ID")),
             Err(reason) => {
-                let live = node.client.get_mempool_entry(id, false, false).await
-                    .ok().and_then(|entry| Transaction::try_from(entry.transaction).ok());
-                if !live.is_some_and(|tx| hash(&tx) == hash(expected)) {
-                    return Err(error(format!("carrier {id}: {reason}")));
+                // The rejection text selects a read-only recovery path, never success.
+                let duplicate = reason.to_string().contains("was already accepted by the consensus");
+                if !duplicate {
+                    let live = read_with_transport_retry(|| node.client.get_mempool_entry(id, false, false)).await;
+                    if let Ok(entry) = live {
+                        let tx = Transaction::try_from(entry.transaction).map_err(error)?;
+                        if &tx != expected {
+                            return Err(error(format!("mempool carrier {id} differs from the saved signatures")));
+                        }
+                        continue;
+                    }
+                    if !kaspa_wrpc_client::error::rpc_error_is_transient_transport(&reason) {
+                        return Err(error(format!("carrier {id}: {reason}")));
+                    }
+                }
+                let mut delays = [250, 500, 1000].into_iter();
+                // A consensus duplicate must never enter the transport resend loop.
+                loop {
+                    let members = if atomic_group { native.as_slice() } else { std::slice::from_ref(expected) };
+                    match selected_carrier_accepted(node, acceptance_pin, members).await {
+                        Ok(true) if atomic_group => return report(true),
+                        Ok(true) => break,
+                        Ok(false) => (),
+                        Err(e) if duplicate && e.code == exit::PAID_SUBMISSION_UNCONFIRMED => (),
+                        Err(e) => return Err(e),
+                    }
+                    let Some(ms) = delays.next() else {
+                        let code = if duplicate { exit::NOT_READY } else { exit::PAID_SUBMISSION_UNCONFIRMED };
+                        return Err(CliError::new(code,
+                            format!("carrier {id} submission unconfirmed after {acceptance_pin}: {reason}")));
+                    };
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 }
             }
         }
     }
-    println!("{}", serde_json::json!({"transactionIds":native.iter().map(Transaction::id).collect::<Vec<_>>()}));
-    Ok(())
+    report(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn conditional_close_expires_only_on_the_reviewed_sink() {
+        let tip = Hash64::from_bytes([1; 64]);
+        let other = Hash64::from_bytes([2; 64]);
+        for kind in ["original", "g14"] {
+            assert!(!closed_claim_service(kind, tip, other).unwrap());
+            assert_eq!(closed_claim_service(kind, tip, tip).unwrap_err().code, exit::PAID_WINDOW_EXPIRED);
+        }
+    }
+
+    #[test]
+    fn signed_original_revisits_candidate_close_without_reporting_a_send() {
+        let tip = Hash64::from_bytes([1; 64]);
+        let moved = Hash64::from_bytes([2; 64]);
+        let close = Some(100);
+        // A later carrier can encounter a different candidate under the same tip.
+        assert!(!await_panel_clock(tip, tip, 98, (99, 1), close));
+        assert!(await_panel_clock(tip, tip, 98, (100, 2), close));
+        assert_eq!(Submission::ReviewPanelClock((100, 2)).require_complete().unwrap_err().code, exit::NOT_READY);
+        assert!(!await_panel_clock(tip, tip, 98, (99, 2), close));
+        assert!(!await_panel_clock(tip, tip, 99, (100, 2), close));
+        assert!(!await_panel_clock(tip, tip, 98, (100, 2), None));
+        assert!(!await_panel_clock(tip, moved, 98, (100, 2), close));
+        assert_eq!(check_original_send_clock(tip, (99, 1), moved, (100, 1)).unwrap_err().code, exit::GENERIC);
+        assert_eq!(check_original_send_clock(tip, (99, 1), tip, (99, 2)).unwrap_err().code,
+            exit::PAID_SUBMISSION_UNCONFIRMED);
+    }
+
+    #[test]
+    fn paused_original_requires_one_valid_producer_consent() {
+        use kaspa_consensus_core::{palw_state_v2::PalwChainStateV2, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+        let state = PalwChainStateV2::genesis();
+        let review = |group: &[Transaction]| paused_original_producer(group, &state, Hash64::default(), &[0; 64]);
+        let carrier = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, b"FOW1PR01".to_vec());
+        assert_eq!(review(&[]), Err("missing winner producer consent"));
+        assert!(review(std::slice::from_ref(&carrier)).is_err());
+        assert!(review(&[carrier.clone(), carrier]).is_err());
+    }
+
+    #[test]
+    fn original_send_keeps_reviewed_tip_and_both_candidate_clocks() {
+        let tip = Hash64::from_bytes([1; 64]);
+        let other = Hash64::from_bytes([2; 64]);
+        let clock = (127, 98);
+        assert!(check_original_send_clock(tip, clock, tip, clock).is_ok());
+        assert_eq!(check_original_send_clock(tip, clock, other, clock).unwrap_err().code, exit::GENERIC);
+        for changed in [(128, 98), (127, 99), (126, 98), (127, 97)] {
+            assert_eq!(check_original_send_clock(tip, clock, tip, changed).unwrap_err().code,
+                exit::PAID_SUBMISSION_UNCONFIRMED);
+        }
+    }
+
+    #[test]
+    fn claim_group_marker_excludes_shared_supporting_and_unrelated_carriers() {
+        use kaspa_consensus_core::{palw_state_v2::moe3_award, palw_tb1::{panel_reply_carrier, qf1_work_carrier}};
+        assert!(claim_group_marker(&[panel_reply_carrier::TAG.as_slice(), &[1]].concat()));
+        assert!(claim_group_marker(qf1_work_carrier::FINAL_TAG));
+        assert!(claim_group_marker(moe3_award::TAG));
+        for tag in [b"MOE2REF1", b"MOE2REF2", b"G14LOT01", qf1_work_carrier::TAG, b"TB1OTHER"] {
+            assert!(!claim_group_marker(tag));
+        }
+    }
+
+    #[test]
+    fn claim_template_retry_is_bounded_and_specific_to_missing_history() {
+        use misaka_cli::paid_hex64::claim_template_retry_ms;
+        use kaspa_rpc_core::error::RpcError;
+        let message = "local native context unavailable; virtual resolution was not completed: own bootstrap selected-chain history is unavailable";
+        let history = RpcError::RpcSubsystem(message.into());
+        assert_eq!([0, 1, 2, 3].map(|i| claim_template_retry_ms(&history, i)), [Some(50), Some(100), Some(200), None]);
+        assert_eq!(claim_template_retry_ms(&RpcError::General(message.into()), 0), None);
+        assert_eq!(claim_template_retry_ms(&RpcError::RpcSubsystem(format!("carrier rejected: {message}")), 0), None);
+        assert_eq!(claim_template_retry_ms(&RpcError::RpcSubsystem(message.replace(
+            "own bootstrap selected-chain history is unavailable", "own native store/context is unreadable")), 0), None);
+    }
+
+    #[test]
+    fn committee_funding_rechecks_the_actual_template_before_fee_signature() {
+        // These callers already validated the sink. A new blue can have the same DAA.
+        assert!(recheck_committee_clock(28713, 28713, |_| panic!("duplicate review")).is_ok());
+        assert!(recheck_committee_clock(28713, 28712, |_| panic!("regression")).is_err());
+        let review = |daa| if daa < 28714 { Ok(()) } else { Err(error("expired")) };
+        assert!(recheck_committee_clock(28711, 28713, review).is_ok());
+        for candidate in [28714, 28716] {
+            assert_eq!(recheck_committee_clock(28713, candidate, review).unwrap_err().msg, "expired");
+        }
+    }
+
+    #[test]
+    fn committee_signature_requires_the_same_sink_and_template_clock() {
+        let pin = Hash64::from_u64_word(1);
+        assert!(check_committee_tip(pin, 28713, pin, 28713).is_ok());
+        for later in [28712, 28714] {
+            assert_ne!(check_committee_tip(pin, 28713, pin, later).unwrap_err().msg, MAD2_CURRENT_SINK);
+        }
+        assert_eq!(check_committee_tip(pin, 28713, Hash64::from_u64_word(2), 28713).unwrap_err().msg, MAD2_CURRENT_SINK);
+    }
+
+    #[test]
+    fn committee_retry_is_only_for_a_stale_complete_read_before_fee_signing() {
+        for phase in [CommitteeRead::BeforeFeeSignature, CommitteeRead::SignedPacket] {
+            for available in [false, true] {
+                for same in [false, true] {
+                    for complete in [false, true] {
+                        let result = check_committee_read(phase, available, same, complete);
+                        assert_eq!(result.is_ok(), available && same && complete);
+                        let retry = result.is_err_and(|err| err.code == exit::GENERIC && err.msg == MAD2_CURRENT_SINK);
+                        assert_eq!(retry, phase == CommitteeRead::BeforeFeeSignature && available && !same && complete);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_joint_ready_stops_the_series_at_either_original_exec_limit() {
+        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound;
+        let exec = RecoveryRound {
+            vss_and_freeze_blue: [2650, 2700, 2750, 2800, 2850, 2962],
+            release_from_daa: 1483,
+            deadline_exclusive_daa: 1510,
+            freeze_policy: Hash64::default(),
+        };
+        assert!(check_unready_exec_window(&exec, 2961, 1482).is_ok());
+        for (blue, daa) in [(2962, 1482), (2961, 1483), (2962, 1483), (2963, 1484)] {
+            let refusal = check_unready_exec_window(&exec, blue, daa).unwrap_err();
+            assert_eq!(refusal.code, exit::GENERIC);
+            assert_ne!(refusal.code, exit::PAID_WINDOW_EXPIRED);
+        }
+    }
+
+    #[test]
+    fn exec_publication_expiry_uses_the_committed_parent_and_preserves_late_discovery() {
+        assert!(!exec_publication_expired(19, 20, false));
+        assert!(exec_publication_expired(20, 20, false));
+        assert!(!exec_publication_expired(20, 20, true));
+        assert!(!exec_publication_expired(25, 20, true));
+    }
+
+    #[test]
+    fn carrier_recovery_requires_a_unique_selected_acceptance_after_review() {
+        use kaspa_rpc_core::{GetVirtualChainFromBlockResponse, RpcAcceptedTransactionIds};
+        let [pin, parent, tip, id] = [1, 2, 3, 4].map(Hash64::from_u64_word);
+        let group = |block, ids| RpcAcceptedTransactionIds { accepting_block_hash: block, accepted_transaction_ids: ids };
+        let mut chain = GetVirtualChainFromBlockResponse::new(vec![], vec![parent, tip],
+            vec![group(parent, vec![]), group(tip, vec![id])]);
+        let check = |path: &GetVirtualChainFromBlockResponse| {
+            let mut scan = CarrierScan::new(pin, tip);
+            scan.advance(path.clone(), &[id]).map(|()| scan.selected.map(|(p, group)| (p, group.accepting_block_hash)))
+        };
+        assert_eq!(check(&chain).unwrap(), Some((parent, tip)));
+        assert_eq!(CarrierScan::new(pin, parent).advance(chain.clone(), &[id]).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
+        chain.accepted_transaction_ids[1].accepted_transaction_ids.clear();
+        assert_eq!(check(&chain).unwrap(), None);
+        chain.accepted_transaction_ids[1].accepted_transaction_ids = vec![id, id];
+        assert!(check(&chain).is_err());
+        chain.accepted_transaction_ids[1] = group(parent, vec![id]);
+        assert!(check(&chain).is_err());
+        chain.accepted_transaction_ids[1] = group(tip, vec![id]);
+        chain.removed_chain_block_hashes.push(pin);
+        assert!(check(&chain).is_err());
+    }
+
+    fn carrier_page(block: Hash64, ids: &[Hash64]) -> kaspa_rpc_core::GetVirtualChainFromBlockResponse {
+        kaspa_rpc_core::GetVirtualChainFromBlockResponse::new(vec![], vec![block], vec![kaspa_rpc_core::RpcAcceptedTransactionIds {
+            accepting_block_hash: block, accepted_transaction_ids: ids.to_vec(),
+        }])
+    }
+
+    #[test]
+    fn carrier_recovery_keeps_the_matching_parent_across_pages() {
+        let [pin, middle, tip, id] = [1, 2, 3, 4].map(Hash64::from_u64_word);
+        for (first, last, matched) in [
+            (vec![id], vec![], Some((pin, middle))),
+            (vec![], vec![id], Some((middle, tip))),
+            (vec![], vec![], None),
+        ] {
+            let mut scan = CarrierScan::new(pin, tip);
+            scan.advance(carrier_page(middle, &first), &[id]).unwrap();
+            assert_eq!(scan.cursor, middle);
+            scan.advance(carrier_page(tip, &last), &[id]).unwrap();
+            assert_eq!(scan.cursor, tip);
+            assert_eq!(scan.selected.map(|(p, g)| (p, g.accepting_block_hash)), matched);
+        }
+    }
+
+    #[test]
+    fn carrier_recovery_rejects_cross_page_conflicts_and_gaps_even_after_a_match() {
+        let [pin, middle, tip, id, sibling] = [1, 2, 3, 4, 5].map(Hash64::from_u64_word);
+        let mut removed = carrier_page(tip, &[]);
+        removed.removed_chain_block_hashes.push(middle);
+        let mut incomplete = carrier_page(tip, &[]);
+        incomplete.accepted_transaction_ids.clear();
+        for page in [removed, incomplete, carrier_page(pin, &[]), carrier_page(middle, &[]),
+                     carrier_page(tip, &[id]), carrier_page(tip, &[sibling])] {
+            let mut scan = CarrierScan::new(pin, tip);
+            scan.advance(carrier_page(middle, &[id]), &[id, sibling]).unwrap();
+            assert!(scan.advance(page, &[id, sibling]).is_err());
+        }
+    }
+
+    #[test]
+    fn carrier_recovery_stops_on_stalled_or_exhausted_pages() {
+        let [pin, tip, id] = [1, 2, 3].map(Hash64::from_u64_word);
+        let empty = kaspa_rpc_core::GetVirtualChainFromBlockResponse::new(vec![], vec![], vec![]);
+        CarrierScan::new(pin, pin).advance(empty.clone(), &[id]).unwrap();
+        let mut scan = CarrierScan::new(pin, tip);
+        assert_eq!(scan.advance(empty, &[id]).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
+        for page in 1..MAX_CARRIER_PAGES {
+            scan.advance(carrier_page(Hash64::from_u64_word(10 + page as u64), &[]), &[id]).unwrap();
+        }
+        assert_eq!(scan.advance(carrier_page(id, &[id]), &[id]).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
+    }
+
+    #[test]
+    fn carrier_recovery_checks_signatures_and_mass_even_when_id_matches() {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput};
+        let signed = |byte| Transaction::new(0, vec![TransactionInput::new(Default::default(), vec![byte], 0, 1)],
+            vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![7]);
+        let expected = signed(1);
+        assert!(signed_carrier_in_source(&[signed(1)], &expected).unwrap());
+        assert!(!signed_carrier_in_source(&[], &expected).unwrap());
+        assert_eq!(expected.id(), signed(2).id());
+        assert!(signed_carrier_in_source(&[signed(2)], &expected).is_err());
+        let changed = signed(1);
+        changed.set_mass(1);
+        assert_eq!(expected.id(), changed.id());
+        assert!(signed_carrier_in_source(&[changed], &expected).is_err());
+    }
+
+    #[test]
+    fn claim_group_acceptance_requires_one_authenticated_source_and_one_accepted_set() {
+        use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
+        let tx = |marker| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![marker]);
+        let group = [tx(1), tx(2), tx(3)];
+        let ids = group.each_ref().map(Transaction::id);
+        assert_eq!(submission_report(&group, false), Some(json!({"transactionIds":ids})));
+        assert_eq!(submission_report(&group, true), None);
+        let members = |body: &[Transaction]| signed_members_in_source(body, &group).unwrap();
+        let complete = members(&[tx(3), tx(4), tx(1), tx(2)]);
+        assert!(check_claim_group_acceptance(&group, &ids, complete, true).is_ok());
+        assert!(check_claim_group_acceptance(&group[..2], &ids[..2], 2, true).is_ok());
+        for partial in [&ids[..1], &ids[1..], &ids[..2]] {
+            assert!(check_claim_group_acceptance(&group, partial, complete, true).is_err());
+        }
+        let split = members(&group[..1]).max(members(&group[1..]));
+        assert!(check_claim_group_acceptance(&group, &ids, split, true).is_err());
+        assert_eq!(check_claim_group_acceptance(&group, &ids[..1], split, false).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
+        assert!(check_claim_group_acceptance(&group, &[ids[0], ids[1], ids[2], ids[2]], complete, true).is_err());
+        assert!(signed_members_in_source(&[tx(1), tx(1)], &group).is_err());
+        let changed = tx(3);
+        changed.set_mass(1);
+        assert!(signed_members_in_source(&[tx(1), tx(2), changed], &group).is_err());
+    }
+
+    #[test]
+    fn selected_original_requires_every_distinct_signed_carrier() {
+        use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
+        let tx = |marker| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![marker]);
+        let block = [tx(3), tx(2), tx(1)];
+        assert!(contains_signed_group(&block, &[tx(1), tx(3)]));
+        assert!(!contains_signed_group(&block, &[tx(1), tx(4)]));
+        assert!(!contains_signed_group(&block, &[tx(1), tx(1)]));
+        assert!(!contains_signed_group(&block, &[]));
+    }
 
     #[test]
     fn only_supplied_openings_use_the_split_witness_review() {
@@ -1441,10 +3866,67 @@ mod tests {
         let legacy = json!({"genesis":hash(1),"pinned_block":hash(2),"source_parent":hash(3),"transactions":[]});
         let mut stage: SignedStage = serde_json::from_value(legacy.clone()).unwrap();
         assert_eq!(stage.common_panel_close, None);
+        assert_eq!(stage.model_admission, None);
         assert_eq!(serde_json::to_value(&stage).unwrap(), legacy);
         stage.common_panel_close = Some(hash(4));
         let restored: SignedStage = serde_json::from_value(serde_json::to_value(stage).unwrap()).unwrap();
         assert_eq!(restored.common_panel_close, Some(hash(4)));
+    }
+
+
+    #[test]
+    fn canonical_model_packet_metadata_roundtrips_without_changing_legacy_bytes() {
+        use kaspa_consensus_core::palw_canonical_ccu_v1::admission::ModelAdmissionPacketTermsV1;
+        let h = Hash64::from_u64_word;
+        let legacy = json!({"genesis":h(1),"pinned_block":h(2),"source_parent":h(3),"transactions":[]});
+        let mut stage: SignedStage = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&stage).unwrap(), legacy);
+        let terms = ModelAdmissionPacketTermsV1 { version: 1, profile: h(4), commitment: h(5) };
+        stage.model_admission = Some(terms);
+        let mut encoded = serde_json::to_value(&stage).unwrap();
+        assert_eq!(serde_json::from_value::<SignedStage>(encoded.clone()).unwrap().model_admission, Some(terms));
+        encoded["model_admission"]["uncheckedCarrier"] = json!(true);
+        assert!(serde_json::from_value::<SignedStage>(encoded).is_err());
+    }
+
+    #[test]
+    fn fresh_tir_stage_requires_dedicated_carriers_and_a_reviewed_marker() {
+        use kaspa_consensus_core::{config::params::TESTNET_PARAMS, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            palw_tb1::mad2_admission::{PROPOSAL_TAG, registration::{CANDIDATE_TAG, HEX64_TAG}}};
+        let h = Hash64::from_u64_word;
+        let legacy = json!({"genesis":h(1),"pinned_block":h(2),"source_parent":h(3),"transactions":[]});
+        let mut stage: SignedStage = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(stage.fresh_commitment, None);
+        assert_eq!(serde_json::to_value(&stage).unwrap(), legacy);
+        stage.fresh_commitment = Some(h(4));
+        let encoded = serde_json::to_value(&stage).unwrap();
+        assert_eq!(encoded["fresh_commitment"], json!(h(4)));
+        assert_eq!(serde_json::from_value::<SignedStage>(encoded).unwrap().fresh_commitment, Some(h(4)));
+
+        let tx = |tag: &[u8]| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec());
+        let params = TESTNET_PARAMS;
+        let registered = [tx(PROPOSAL_TAG), tx(HEX64_TAG)];
+        assert!(check_fresh_group(&params, &registered, None, None, false).is_ok());
+        assert!(check_fresh_group(&params, &registered, Some(h(4)), Some(1), false).is_err());
+        let group = [tx(PROPOSAL_TAG), tx(CANDIDATE_TAG)];
+        assert!(check_fresh_group(&params, &group, None, Some(1), false).is_err());
+        assert!(check_fresh_group(&params, &group, Some(h(4)), Some(1), true).is_err());
+        assert!(check_fresh_group(&params, &group[1..], Some(h(4)), Some(1), false).is_err());
+        group[1].set_mass(kaspa_consensus_core::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS + 1);
+        assert!(check_work_group_mass(&params, &group).is_err());
+    }
+
+    #[test]
+    fn canonical_model_group_mass_is_checked_before_saving() {
+        use kaspa_consensus_core::{config::params::TESTNET_PARAMS, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            palw_canonical_ccu_v1::admission::TAG};
+        let params = TESTNET_PARAMS;
+        use kaspa_consensus_core::palw_tb1::mad2_authority;
+        for tag in [TAG.as_slice(), mad2_authority::TAG.as_slice(), mad2_authority::BOND_CONSENT_TAG.as_slice()] {
+            let tx = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec());
+            tx.set_mass(kaspa_consensus_core::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS + 1);
+            assert!(check_work_group_mass(&params, &[tx]).is_err());
+        }
     }
 
     #[test]
@@ -1461,16 +3943,43 @@ mod tests {
     }
 
     #[test]
+    fn funded_reference_group_fits_each_native_block_axis_before_saving() {
+        use kaspa_consensus_core::{config::params::TESTNET_PARAMS, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
+        let params = TESTNET_PARAMS;
+        let reference = Moe2AwardReference { claim: Hash64::default(), attempt: [0; 32], close: Hash64::default(),
+            slot: 1, reservation: Hash64::default() };
+        let make = |bytes| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, bytes);
+        let group = [make(reference.encode().to_vec()), make(b"TB1MREP1".to_vec())];
+        let standard = kaspa_consensus_core::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS;
+        group[0].set_mass(standard + 1);
+        assert!(check_work_group_mass(&params, &group).is_err());
+        group[0].set_mass(standard);
+        group[1].set_mass(params.max_block_mass - standard);
+        assert!(check_work_group_mass(&params, &group).is_ok());
+        group[1].set_mass(params.max_block_mass - standard + 1);
+        assert!(check_work_group_mass(&params, &group).is_err());
+        let close = make(kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG.to_vec());
+        close.set_mass(standard);
+        assert!(check_work_group_mass(&params, &[close, group[1].clone()]).is_err());
+        let packet = json!({"point":Hash64::default(),"transactions":group.iter().map(RpcTransaction::from).collect::<Vec<_>>()});
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("too-large.json");
+        assert!(save(&path, Hash64::default(), &params, &packet).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn a_losing_attempt_does_not_create_a_submission_packet() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("stage.json");
         let id = Hash64::default();
         let miss = json!({"point":id,"result":{"outcome":"ticket_misses_target","transactions":[]}});
-        assert!(save(&path, id, id, &miss).is_ok());
+        assert!(save(&path, id, &kaspa_consensus_core::config::params::TESTNET_PARAMS, &miss).is_ok());
         assert!(!path.exists());
-        assert!(save(&path, id, id, &json!({"point":id,"transactions":[]})).is_err());
+        assert!(save(&path, id, &kaspa_consensus_core::config::params::TESTNET_PARAMS, &json!({"point":id,"transactions":[]})).is_err());
         std::fs::write(&path, b"previous packet").unwrap();
-        assert!(save(&path, id, id, &miss).is_err());
+        assert!(save(&path, id, &kaspa_consensus_core::config::params::TESTNET_PARAMS, &miss).is_err());
         assert_eq!(std::fs::read(path).unwrap(), b"previous packet");
     }
 }

@@ -1,0 +1,53 @@
+{
+  "scope": "Linux isolated type-check and regression retry. No release credit.",
+  "ready": false,
+  "source": "35fef09fc111c069d02cbef7bfe9892c65af059c",
+  "original": {
+    "job": "gate104-35fef09fc",
+    "exit": 1,
+    "startUtc": "2026-12-16T17:58:30Z",
+    "lastSampleUtc": "2026-12-16T18:34:09Z",
+    "samples": 701,
+    "hostAvailableBytesMin": 8575221760,
+    "reserveBytes": 8589934592,
+    "groupCurrentBytesMax": 9332625408,
+    "oomKills": 0,
+    "regressionStarted": false,
+    "reason": "IBD reserve",
+    "typesSha256": "972a8b3fa3e9afe994962cdff3908f90a1cfe9be19b871ed963bd60e4cd21f17",
+    "metricsSha256": "675ac86ff23824df8ff3b6d6fc55d4f79e5c9d8b459842c82988f8859e4a6660",
+    "runLogSha256": "6ccee0a9f5843582a5467893f112a1dfddd157115b4520c061a8edc98d6b37b2"
+  },
+  "retry": {
+    "job": "gate123-35fef09fc",
+    "pid": 2226908,
+    "unit": "t12-recheck123-35fef09fc",
+    "queuedUtc": "2026-12-16T18:36:08Z",
+    "status": "WAITING",
+    "requiresExclusiveCompletionOf": [
+      "resume113",
+      "post114",
+      "gate117-cb73025c9"
+    ],
+    "toolchain": "1.93.0",
+    "preflightExit": 0,
+    "preflightSha256": "0a72c41fe9cd7fece1182f399d84c4ad2748d11aa635b9b8f575e834a901fc46",
+    "sourceReusedReadOnly": "gate104-35fef09fc/src",
+    "newTargetUpperOnly": true,
+    "preflightFullCommit": "35fef09fc111c069d02cbef7bfe9892c65af059c",
+    "cargoLockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+    "queueFiles": {
+      "files.sha256": "be77ef4fb293af15a35b00a44185e5e1fa53ce71910ffa78691ae50a0db4d7c7",
+      "check.sh": "35b3629dacaed179207e9c0c15402531db70960b0c429017c55151db8be33453",
+      "queue.sh": "92f6d956d83f192c11fd482387dbd69d720e595327351a468c17db670a7a722d",
+      "watch.py": "779453cca006c98f41fdfbc14e92368e22cf3f671831021c2b1d82030d98ae34"
+    },
+    "hostMinAvailableBytes": 8589934592,
+    "hostMinFreeSwapBytes": 8589934592,
+    "hostMinFreeDiskBytes": 68719476736,
+    "groupMemoryHighBytes": 6442450944,
+    "groupMemoryMaxBytes": 7516192768,
+    "groupSwapMaxBytes": 3221225472,
+    "globalSettingsChanged": false
+  }
+}

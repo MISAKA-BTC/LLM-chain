@@ -64,7 +64,12 @@ impl Moe2AwardReference {
         if parent.private_moe2_exec_settlement(&self.claim).is_some() || parent.moe3_award_receipt(self.claim).is_some() {
             return Err("private MOE2 claim has already settled on this branch");
         }
-        if parent.private_moe2_attempt_work(&self.attempt).is_some() || parent.moe3_attempt_consumed(&self.attempt) {
+        let consumed = match parent.gc2_final_attempt_for(*self).map_err(|_| "invalid GC2 Original source")? {
+            Some(attempt) => parent.gc2_consumed_attempt_work(attempt)
+                .map_err(|_| "invalid GC2 consumed attempt")?.is_some(),
+            None => parent.private_moe2_attempt_work(&self.attempt).is_some() || parent.moe3_attempt_consumed(&self.attempt),
+        };
+        if consumed {
             return Err("private MOE2 attempt has already settled on this branch");
         }
         Ok(())
@@ -92,12 +97,47 @@ impl Moe2AwardReference {
             .map_err(|_| (InvalidData, "invalid MOE3 EXEC slot receipt"))?.is_some() {
             return Err((AlreadyExists, "signed EXEC slot was consumed by a MOE3 award"));
         }
+        if parent.qf1_expired_award(self.claim).is_some()
+            || parent.qf1_deferred_award_window(self.claim).is_some_and(|(_, expires_at)| daa >= expires_at)
+        {
+            return Err((TimedOut, "signed EXEC right expired without a MOE3 award"));
+        }
         let row = parent
             .bond_budget()
             .and_then(|budget| budget.claim_row(&self.reservation))
             .ok_or((NotFound, "private MOE2 reservation is absent from the selected parent"))?;
-        let PalwBudgetOriginV1::Moe2ExecBound { expires_at, close, slot } = row.origin else {
-            return Err((InvalidInput, "private MOE2 reservation has no bound EXEC close and slot"));
+        let (expires_at, close, slot, fast_offer)=match row.origin {
+            PalwBudgetOriginV1::Moe2ExecBound{expires_at,close,slot}=>(expires_at,close,slot,None),
+            PalwBudgetOriginV1::FastExecBound{expires_at,close,slot,offer,offer_accepted_daa,source_anchor}=>{
+                let accepted=parent.fast_cycle_offer(offer).map_err(|_|(InvalidData,"invalid original Fast Job"))?
+                    .ok_or((NotFound,"original Fast Job unavailable"))?;
+                if accepted.accepted.daa_score!=offer_accepted_daa || row.accepted_daa!=offer_accepted_daa
+                    || accepted.offer.source_anchor!=source_anchor || accepted.offer.review.is_none()
+                    || accepted.offer.version!=2
+                    || accepted.phase!=(crate::palw_state_v2::fast_jobs::JobPhaseV1::ExecBound{
+                        close,slot,reservation:self.reservation}) {
+                    return Err((InvalidData,"Fast EXEC lost original signed offer reservation"));
+                }
+                let native=parent.fast_exec_close(close).map_err(|_|(InvalidData,"invalid native EXEC close"))?
+                    .ok_or((NotFound,"native EXEC close unavailable"))?;
+                let entry=usize::try_from(slot).ok().and_then(|n|native.close.rows.get(n))
+                    .filter(|e|e.offer==offer).ok_or((InvalidData,"Fast EXEC slot changes original offer"))?;
+                let parsed=crate::palw_tb1::exec_registration::ExecRegistration::inspect_context(&entry.context)
+                    .map_err(|_|(InvalidData,"invalid retained native registration"))?;
+                let quote=parsed.quote.ok_or((InvalidData,"native registration lost original quote"))?;
+                let exact=Moe2ExecSlot{registration:parsed.key,slot,close,close_daa:native.accepted.daa_score,quote};
+                let mut projected=crate::palw_fast_final600::offer::StaticJobV1::from_registration(
+                    &parsed,accepted.offer.job.post_final,accepted.offer.job.earliest_open_daa,accepted.offer.job.latest_open_daa)
+                    .map_err(|_|(InvalidData,"native registration leaves original offer envelope"))?;
+                projected.economics=accepted.offer.job.economics;
+                if projected!=accepted.offer.job || exact.reservation_key()!=self.reservation
+                    || !exact.matches_budget_origin(row.origin).map_err(|_|(InvalidData,"invalid native reservation origin"))?
+                    || !exact.matches_budget_acceptance(row).map_err(|_|(InvalidData,"invalid native offer budget clock"))? {
+                    return Err((InvalidData,"Fast EXEC reservation differs from actual close and original offer"));
+                }
+                (expires_at,close,slot,Some(offer))
+            }
+            _=>return Err((InvalidInput,"private MOE2 reservation has no bound EXEC close and slot")),
         };
         if (close, slot) != (self.close, self.slot) {
             return Err((InvalidInput, "private MOE2 reservation names a different EXEC close or slot"));
@@ -108,7 +148,12 @@ impl Moe2AwardReference {
         if !row.open || !row.live || row.reserved.claims != 1 {
             return Err((InvalidInput, "private MOE2 reservation is no longer available at this DAA"));
         }
-        parent.check_winner_court_owner(expires_at - 1, self.reservation, self.claim).map_err(|reason| (InvalidInput, reason))?;
+        if let Some(offer)=fast_offer {
+            parent.check_fast_job_court_owner(offer,self.reservation,self.claim)
+                .map_err(|_|(InvalidInput,"native Court capacity is not owned by this Job or Claim"))?;
+        }else{
+            parent.check_winner_court_owner(expires_at - 1, self.reservation, self.claim).map_err(|reason| (InvalidInput, reason))?;
+        }
         Ok(row)
     }
 
@@ -152,6 +197,11 @@ impl Moe2AwardReference {
         Ok(payload)
     }
 
+    pub fn is_carrier(tx: &Transaction) -> bool {
+        tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && (tx.payload.starts_with(TAG) || tx.payload.starts_with(CONTEXT_TAG))
+    }
+
     /// Use the candidate's transactions, in isolation from mergeset carriers.
     pub fn from_transactions<'a>(txs: impl IntoIterator<Item = &'a Transaction>) -> Result<Self, Moe2AwardReferenceError> {
         Ok(Moe2AwardSource::from_transactions(txs)?.reference)
@@ -191,7 +241,8 @@ impl<'a> Moe2AwardSource<'a> {
         Ok((Self { reference: Moe2AwardReference::read_fields(payload), context: Some(context) }, carrier))
     }
 
-    pub(crate) fn registration_context(&self) -> Option<&'a [u8]> {
+    /// The supplied registration preimage, absent for an archived reference.
+    pub fn registration_context(&self) -> Option<&'a [u8]> {
         self.context
     }
 

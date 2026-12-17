@@ -1,0 +1,46 @@
+{
+  "scope": "Isolated RC1 Linux same-DB resume. Both peers shared one host. No public activation.",
+  "sourceCommit": "d423c70c4",
+  "receiverLastSampleDaa": 19157,
+  "targetDaa": 24338,
+  "missingAtRequest": 23540,
+  "receiver": {
+    "reserveAt": "2026-12-17T03:47:02.996+09:00",
+    "nativeLease": 3214,
+    "pendingBytes": 1383635884,
+    "materializedAt": "2026-12-17T03:47:03.078+09:00",
+    "participation": "quarantined",
+    "sha256": "c2bb7dc53e1488658a664bc69635f236ddd718bbd174ca4fdbb446c307ce1a67"
+  },
+  "sender": {
+    "refusedAt": "2026-12-17T03:47:03.001+09:00",
+    "send": 3093,
+    "encodedBytes": 122,
+    "codecRequested": 196974,
+    "localAvailable": 1316429824,
+    "externalOtherPending": 1383635884,
+    "scope": "process",
+    "phase": "codec",
+    "sha256": "1d1caa9a22689fb1d86c9162215f5e245248a06419807dd2f0611312e2586af5"
+  },
+  "resumeExit": 1,
+  "queueSha256": "ab8c9ffbf0c6666ebe50af2e0865e7e7e223e1961539573626d414b20729861e",
+  "postExit": 1,
+  "postReopenVerified": false,
+  "fix": {
+    "commit": "b65eeb3b062f048d71d9dc77c151c341212cbe30",
+    "fileSha256": "3e85facd0f272aa4dd18b665ef9bc0d53b7a5359fbbe4fbedad1cf2db09d196e",
+    "retryDelaysMsPerRequest": [
+      100,
+      200,
+      400
+    ],
+    "testScope": "Only the compact body request module against cached Linux dependencies, with simulated send outcomes. No live replay.",
+    "firstLinkExit": 1,
+    "firstLogSha256": "98c3807f2986922cd9b6127097ba60c8641e3c438378061267c54d87ea058775",
+    "withLibstdcppExit": 0,
+    "retryLogSha256": "042ef79876646f2b49d43c40e579e790023e6144e3e31d907f34e000532e9d49",
+    "passed": 4,
+    "fullCandidateVerified": false
+  }
+}

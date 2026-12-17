@@ -1017,8 +1017,11 @@ mod tests {
         assert!(traced.frame.error.is_none());
     }
 
-    #[test]
-    fn pq_candidate_and_accepted_trace_match_the_authorized_block() {
+    fn pq_fixture() -> (
+        kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
+        [u8; 20],
+        impl Fn(u64, Address, u128) -> Vec<u8>,
+    ) {
         use kaspa_consensus_core::{palw_kernel_route_v1::*, pq_accounts::internal_address};
         use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
         use misaka_pq_auth::{account::AccountPolicy, evm::DOMAIN};
@@ -1035,30 +1038,146 @@ mod tests {
             (212, [b"PQ/account/v1/".as_slice(), &sender].concat()),
             borsh::to_vec(&(owner, policy.generation, policy.key_commitment, false)).unwrap(),
         );
-        let auth = crate::executor::PqExecutionAuthority {
-            legacy_reserved: &[],
-            registry: &registry, genesis, fixed_contracts: Default::default(), slh_verify_gas: 500_000u64.try_into().unwrap(),
+        let envelope = move |nonce: u64, target: Address, priority: u128| {
+            let mut raw = b"LMC-EVM1".to_vec();
+            raw.extend(genesis.as_bytes());
+            raw.extend(EVM_CHAIN_ID.to_be_bytes());
+            raw.extend(owner.as_bytes());
+            raw.extend(policy.generation.to_be_bytes());
+            raw.extend(sender);
+            raw.extend(nonce.to_be_bytes());
+            raw.extend(100u64.to_be_bytes()); // expiration
+            raw.push(1);
+            raw.extend(target.as_slice());
+            raw.extend([0; 32]);
+            raw.extend(50_000u64.to_be_bytes());
+            raw.extend((EVM_INITIAL_BASE_FEE as u128 * 4).to_be_bytes());
+            raw.extend(priority.to_be_bytes());
+            raw.extend(0u32.to_be_bytes());
+            let digest = policy.operation_message(kaspa_hashes::blake2b_512_keyed(DOMAIN, &raw));
+            raw.extend_from_slice(&keys);
+            let coins = if priority == 0 { [8; 32] } else { [7; 32] };
+            raw.extend(sign(&key.signing_key, digest.as_byte_slice(), DOMAIN, coins).unwrap().as_slice());
+            raw
         };
-        let target = Address::with_last_byte(1); // ecrecover is disabled under these frame rules
-        let mut raw = b"LMC-EVM1".to_vec();
-        raw.extend(genesis.as_bytes());
-        raw.extend(EVM_CHAIN_ID.to_be_bytes());
-        raw.extend(owner.as_bytes());
-        raw.extend(policy.generation.to_be_bytes());
-        raw.extend(sender);
-        raw.extend(0u64.to_be_bytes()); // nonce
-        raw.extend(100u64.to_be_bytes()); // expiration
-        raw.push(1);
-        raw.extend(target.as_slice());
-        raw.extend([0; 32]);
-        raw.extend(50_000u64.to_be_bytes());
-        raw.extend((EVM_INITIAL_BASE_FEE as u128 * 4).to_be_bytes());
-        raw.extend(0u128.to_be_bytes());
-        raw.extend(0u32.to_be_bytes());
-        let digest = policy.operation_message(kaspa_hashes::blake2b_512_keyed(DOMAIN, &raw));
-        raw.extend(keys);
-        raw.extend(sign(&key.signing_key, digest.as_byte_slice(), DOMAIN, [8; 32]).unwrap().as_slice());
+        (registry, sender, envelope)
+    }
+
+    fn pq_authority(
+        registry: &kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    ) -> crate::executor::PqExecutionAuthority<'_> {
+        crate::executor::PqExecutionAuthority {
+            legacy_reserved: &[],
+            registry,
+            genesis: Hash64::from_bytes(SELECTED_PARENT),
+            fixed_contracts: Default::default(),
+            slh_verify_gas: 500_000u64.try_into().unwrap(),
+        }
+    }
+
+    #[test]
+    fn pq_positive_tip_rejects_the_whole_merge_without_changing_the_parent() {
+        use crate::snapshot::execute_block_from_snapshot;
+        use kaspa_consensus_core::pq_accounts::internal_address;
+
+        let (unbound, sender, envelope) = pq_fixture();
+        // A payload beneficiary enrolled on only one branch. Keep the EVM
+        // snapshot and signed candidates identical across the two parent views.
+        let owner = Hash64::from_u64_word(77);
+        let beneficiary = internal_address(Hash64::from_bytes(unbound.header.policy.network_domain), owner);
+        let recipient = EvmAddress::from_bytes(beneficiary);
+        let mut bound = unbound.clone();
+        bound.aux.insert(
+            (212, [b"PQ/account/v1/".as_slice(), &beneficiary].concat()),
+            borsh::to_vec(&(owner, 0u64, Hash64::from_u64_word(78), false)).unwrap(),
+        );
         let snap = fund(Address::from(sender));
+        let original = snap.clone();
+        let sender_address = EvmAddress::from_bytes(sender);
+        assert!(pq_authority(&bound).check_template_beneficiary(&snap, recipient).is_ok());
+        assert!(pq_authority(&unbound).check_template_beneficiary(&snap, recipient).is_err());
+        // A successful zero-tip prefix must leave no receipt, nonce or fee
+        // behind if the next candidate invalidates the accepting block.
+        let prefix = envelope(0, Address::from(sender), 0);
+        for (target, succeeds) in [(Address::from(sender), true), (Address::with_last_byte(1), false)] {
+            let candidates = [
+                AcceptedTxCandidate { raw: prefix.clone(), payload_coinbase: recipient },
+                AcceptedTxCandidate { raw: envelope(1, target, 1), payload_coinbase: recipient },
+            ];
+            for gas_pool_v2_activation_daa_score in [0, u64::MAX] {
+                for accepting in [sender_address, recipient] {
+                    let payload = EvmExecutionPayload { evm_coinbase: accepting, ..Default::default() };
+                    let execute = |registry: &_, parent_hash, count: usize| {
+                        let input = EvmBlockInput {
+                            market: crate::EvmMarketInput { pq: Some(pq_authority(registry)), ..Default::default() },
+                            parent: None,
+                            header_timestamp_ms: 1_000,
+                            selected_parent_hash: parent_hash,
+                            blue_work_be: Vec::new(),
+                            daa_score: 0,
+                            payload: &payload,
+                            accepted_txs: &candidates[..count],
+                            gas_pool_v2_activation_daa_score,
+                            f002_withdraw_cap_activation_daa_score: u64::MAX,
+                            bridge_ledger_activation_daa_score: u64::MAX,
+                            f003_mldsa_verify_activation_daa_score: u64::MAX,
+                            typed_receipt_root_activation_daa_score: u64::MAX,
+                            user_gas_cap: kaspa_consensus_core::evm::EVM_CHAIN_BLOCK_GAS_CEILING_V1,
+                        };
+                        execute_block_from_snapshot(&snap, &input)
+                    };
+                    let prefix_only = execute(&unbound, SELECTED_PARENT, 1).unwrap();
+                    assert!(prefix_only.0.receipts[0].succeeded);
+                    assert_eq!(prefix_only.1.accounts.len(), 1);
+                    assert_eq!(prefix_only.1.accounts[0].nonce, 1);
+                    let good = execute(&bound, [0xBB; 64], 2).unwrap();
+                    assert_eq!(good.0.receipts.len(), 2);
+                    assert_eq!(good.0.receipts[1].succeeded, succeeds);
+                    let gas = good.0.receipts[1].gas_used;
+                    assert!(gas > 0);
+                    let paid = good.1.accounts.iter().find(|a| a.address == recipient).unwrap();
+                    assert_eq!(paid.balance.try_to_u128(), Some(u128::from(gas)));
+                    assert_eq!(good.1.accounts.iter().find(|a| a.address == sender_address).unwrap().nonce, 2);
+                    assert!(matches!(execute(&unbound, SELECTED_PARENT, 2), Err(crate::EvmExecError::InvalidTx(reason))
+                        if reason.contains("unbound or unreviewed protected recipient")));
+                    assert_eq!(snap, original);
+                    assert_eq!(execute(&unbound, SELECTED_PARENT, 1).unwrap(), prefix_only);
+                    assert_eq!(execute(&bound, [0xBB; 64], 2).unwrap(), good);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pq_candidate_and_accepted_trace_match_the_authorized_block() {
+        let (registry, sender, envelope) = pq_fixture();
+        let auth = pq_authority(&registry);
+        let target = Address::with_last_byte(1); // ecrecover is disabled under these frame rules
+        let tipped = envelope(0, target, 1);
+        let snap = fund(Address::from(sender));
+        for gas_pool_v2_activation_daa_score in [0, u64::MAX] {
+            for (beneficiary, bound) in [(sender, true), ([0x55; 20], false)] {
+                let candidates = [AcceptedTxCandidate { raw: tipped.clone(), payload_coinbase: EvmAddress::from_bytes(beneficiary) }];
+                let payload = EvmExecutionPayload { evm_coinbase: EvmAddress::from_bytes(sender), ..Default::default() };
+                let input = EvmBlockInput {
+                    market: crate::EvmMarketInput { pq: Some(auth.clone()), ..Default::default() },
+                    parent: None, header_timestamp_ms: 1_000, selected_parent_hash: SELECTED_PARENT,
+                    blue_work_be: Vec::new(), daa_score: 0, payload: &payload, accepted_txs: &candidates,
+                    gas_pool_v2_activation_daa_score, f002_withdraw_cap_activation_daa_score: u64::MAX,
+                    bridge_ledger_activation_daa_score: u64::MAX, f003_mldsa_verify_activation_daa_score: u64::MAX,
+                    typed_receipt_root_activation_daa_score: u64::MAX,
+                    user_gas_cap: kaspa_consensus_core::evm::EVM_CHAIN_BLOCK_GAS_CEILING_V1,
+                };
+                let result = execute_block_evm(seed_cachedb(&snap).unwrap(), &input);
+                if bound {
+                    assert_eq!(result.unwrap().0.receipts.len(), 1);
+                } else {
+                    assert!(matches!(result, Err(crate::EvmExecError::InvalidTx(reason))
+                        if reason.contains("unbound or unreviewed protected recipient")));
+                }
+            }
+        }
+        let raw = envelope(0, target, 0);
         let candidate = trace_candidate_with_authority(&snap, &head_env(), &raw, TraceLimits::default(), Some(&auth), 0).unwrap();
         assert!(candidate.executed && !candidate.succeeded);
         let (receipt, body) = run_and_body_with_authority(&snap, raw, Some(&auth));

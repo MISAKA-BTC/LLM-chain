@@ -1,0 +1,23 @@
+{
+  "activationAllowed": false,
+  "deploymentAuthorized": false,
+  "linux": 38,
+  "mac": 38,
+  "publicQualification": false,
+  "scope": "SYNTHETIC_ONLY",
+  "sha256": {
+    "linux.log": "896cab4e659012dcd3eaed3123ab5dbbfefed7f6e63c24f811d0326754f706a9",
+    "mac.log": "7d0746d120b3593d58355f466fba04fe4112fb51292ec0548c9a5ad60babfd76",
+    "testnet12_mad2_handoff.py": "3fa17a6ffedecf3e8938c128afaec63aa7516bb852d211841e5cd29a0e828693",
+    "testnet12_mad2_running.py": "e5480586ea60f7b2bd075c5e1cac9a49b5b6617d3d725015696f1898baf4e315",
+    "testnet12_ordinary_launcher.py": "5d7bbf2477bceb58af634349a5725aa4026412402f178d4eac65b8e47c24059c",
+    "testnet12_ordinary_service.py": "0ea86c74c18357b7c5fda9491bc190523613aac634894eebe354492726f71077",
+    "tests.tar": "a1cac0123ce419cc121b8c88441f536a9313220575461e510cb7081617ad8b21"
+  },
+  "suites": [
+    "test_testnet12_mad2_handoff",
+    "test_testnet12_ordinary_service",
+    "test_testnet12_ordinary_launcher",
+    "test_testnet12_mad2_follow"
+  ]
+}

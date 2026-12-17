@@ -717,7 +717,7 @@ pub(crate) fn bonded_genesis_utxos(
 /// ([`palw_t12_drill_bonded_utxos_v1`]) is minted by the same arithmetic as the network it drills
 /// and cannot drift from it. `premine_outpoint_for(net, i)` is `(premine_txid_for(net), i)`, so the
 /// public networks' sets are unchanged byte for byte.
-fn bonded_genesis_utxos_on(
+pub(super) fn bonded_genesis_utxos_on(
     premine_txid: Hash64,
     main_payload: &[u8; 64],
     collateral: u64,

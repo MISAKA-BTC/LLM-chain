@@ -67,7 +67,7 @@ impl ScheduleOpening {
         Some((next, next_terms))
     }
 
-    fn plan(&self, terms: &CommonRoleTerms, seats: &[CommonRoleSeat; 4]) -> Option<RecoveryPlan> {
+    pub(crate) fn plan(&self, terms: &CommonRoleTerms, seats: &[CommonRoleSeat; 4]) -> Option<RecoveryPlan> {
         let (_, next_terms) = self.successor(terms)?;
         let mut rounds = self.rounds.clone();
         rounds[2].freeze_policy = next_terms.policy_root();
@@ -75,6 +75,106 @@ impl ScheduleOpening {
         let plan = RecoveryPlan { suite: terms.next_suite, roster, rounds };
         plan.commitments().ok()?;
         Some(plan)
+    }
+
+    /// A KEY06 opening becomes eligible only after all four selected owners and
+    /// workers have accepted its exact contract. The predecessor certificate
+    /// separately authenticates this plan before handover activation.
+    pub(crate) fn selected_plan(
+        &self,
+        state: &PalwChainStateV2,
+        assignment: Hash64,
+        terms: &CommonRoleTerms,
+        seats: &[CommonRoleSeat; 4],
+    ) -> io::Result<Option<RecoveryPlan>> {
+        Ok(self.terms_for_assignment(state, assignment, terms)?.and_then(|selected| self.plan(&selected, seats)))
+    }
+
+    /// Derive the next ROLE contract from the actual authenticated opening,
+    /// including a KEY06 schedule selected by this assignment.
+    pub fn successor_for_assignment(
+        &self, state: &PalwChainStateV2, assignment: Hash64, terms: &CommonRoleTerms,
+    ) -> io::Result<Option<(Self, CommonRoleTerms)>> {
+        Ok(self.terms_for_assignment(state, assignment, terms)?.and_then(|selected| self.successor(&selected)))
+    }
+
+    fn terms_for_assignment(
+        &self, state: &PalwChainStateV2, assignment: Hash64, terms: &CommonRoleTerms,
+    ) -> io::Result<Option<CommonRoleTerms>> {
+        let mut selected = terms.clone();
+        if let Some(enrolled) = state.tb1_successor_schedule(assignment)? {
+            if borsh::to_vec(&enrolled)? != borsh::to_vec(self)?
+                || state.tb1_unanimous_event_intent(assignment)?.is_none()
+            {
+                return Ok(None);
+            }
+            selected.next_schedule = self.commitment();
+        }
+        Ok(Some(selected))
+    }
+}
+
+/// An isolated profile opens the first successor schedule committed by the
+/// initial recovery. Later openings come from selected handover receipts.
+#[cfg(feature = "private-integration-config")]
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+pub(crate) struct CourtSchedule {
+    pub first_terms: CommonRoleTerms,
+    pub first_opening: ScheduleOpening,
+    pub protected_successors: u8,
+}
+
+#[cfg(feature = "private-integration-config")]
+impl CourtSchedule {
+    pub const BYTES: usize = 1 + (2 * 64 + 4 * 8 + 4) + (3 * (8 * 8 + 64) + 2 * 8);
+
+    pub fn valid(&self) -> bool {
+        (1..=16).contains(&self.protected_successors)
+            && self.first_opening.successor(&self.first_terms).is_some()
+    }
+
+    pub fn close_bound(&self, state: &PalwChainStateV2, blue: u64, daa: u64, step: u64)
+        -> io::Result<Option<u64>>
+    {
+        let mut proposed = None;
+        let opening = if let Some(round) = state.tb1_current_common_handover()? {
+            if let Some(selected) = state.tb1_common_role_assignment(round)? {
+                proposed = state.tb1_successor_schedule(selected.freeze)?;
+            }
+            let handover = state.tb1_common_handover(round)?
+                .filter(|receipt| receipt.round() == round)
+                .ok_or_else(|| io::Error::other("missing selected Court schedule handover"))?;
+            handover.opening.next().ok_or_else(|| io::Error::other("TB1 schedule exhausted"))?
+        } else {
+            let recovery = state.tb1_common_initial_recovery()?
+                .ok_or_else(|| io::Error::other("missing selected first cohort for Court schedule"))?;
+            if recovery.terms.plan.rounds[2].freeze_policy != self.first_terms.policy_root() {
+                return Err(io::Error::other("initial Court schedule differs from signed ROLE terms"));
+            }
+            self.first_opening.clone()
+        };
+        let original = self.bound_from(opening, blue, daa, step)?;
+        // An accepted KEY06 row is immutable while the remaining owners and
+        // predecessor quorum decide. Preserve both forecasts during enrollment.
+        let proposed = proposed.map(|opening| self.bound_from(opening, blue, daa, step)).transpose()?.flatten();
+        Ok(original.max(proposed))
+    }
+
+    fn bound_from(&self, mut opening: ScheduleOpening, blue: u64, daa: u64, step: u64)
+        -> io::Result<Option<u64>>
+    {
+        let mut last = None;
+        for generation in 0..self.protected_successors {
+            last = last.max(opening.rounds[..2].iter().filter_map(|round| {
+                super::super::stage_capacity::mining_close_daa_bound(
+                    blue, daa, step, round.vss_and_freeze_blue[5], round.release_from_daa,
+                )
+            }).max());
+            if generation + 1 < self.protected_successors {
+                opening = opening.next().ok_or_else(|| io::Error::other("TB1 schedule exhausted"))?;
+            }
+        }
+        Ok(last)
     }
 }
 
@@ -131,7 +231,7 @@ impl Handover {
         {
             return Ok(None);
         }
-        let Some(plan) = schedule.plan(&freeze.terms, &selected.seats) else { return Ok(None) };
+        let Some(plan) = schedule.selected_plan(state, selected.freeze, &freeze.terms, &selected.seats)? else { return Ok(None) };
         // All four selected signers must have established custody before activation.
         let Some(duty) = state.tb1_common_service_duty(selected.freeze).map_err(io::Error::other)? else { return Ok(None) };
         for (i, seat) in selected.seats.iter().enumerate() {
@@ -169,6 +269,78 @@ mod tests {
         rounds[1].release_from_daa = 52;
         rounds[2].freeze_policy = Hash64::default();
         ScheduleOpening { rounds, blue_stride: 20, daa_stride: 10 }
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    #[test]
+    fn court_bound_covers_only_the_committed_successors_and_both_mining_rounds() {
+        let first_opening = opening();
+        let first_terms = CommonRoleTerms {
+            next_suite: Hash64::from_bytes([3; 64]),
+            next_schedule: first_opening.commitment(),
+            service_from_daa: 50,
+            service_until_exclusive: 57,
+            evidence_until_exclusive: 75,
+            exposure_sompi: 135,
+            max_candidates: 10,
+        };
+        let profile = CourtSchedule { first_terms, first_opening, protected_successors: 2 };
+        assert!(profile.valid());
+        assert_eq!(borsh::to_vec(&profile).unwrap().len(), CourtSchedule::BYTES);
+        assert_eq!(profile.bound_from(profile.first_opening.clone(), 3, 30, 10).unwrap(), Some(61));
+        assert_eq!(profile.bound_from(profile.first_opening.clone(), 39, 30, 10).unwrap(), None);
+        assert_eq!(profile.bound_from(profile.first_opening.clone(), 3, 62, 10).unwrap(), None);
+        assert!(!CourtSchedule { protected_successors: 0, ..profile.clone() }.valid());
+        let mut different = profile;
+        different.first_opening.rounds[0].release_from_daa += 1;
+        assert!(!different.valid());
+    }
+
+    #[test]
+    fn selected_schedule_preserves_original_upper_bounds_and_predecessor_terms() {
+        let original = opening();
+        let terms = CommonRoleTerms {
+            next_suite: Hash64::from_bytes([3; 64]),
+            next_schedule: original.commitment(),
+            service_from_daa: 50,
+            service_until_exclusive: 57,
+            evidence_until_exclusive: 75,
+            exposure_sompi: 135,
+            max_candidates: 10,
+        };
+        let unchanged = borsh::to_vec(&terms).unwrap();
+        let mut proposed = original.clone();
+        for round in &mut proposed.rounds {
+            for cut in &mut round.vss_and_freeze_blue { *cut += 2; }
+            round.release_from_daa += 1;
+        }
+        let validate = |opening: &ScheduleOpening| crate::palw_tb1::split_contract::proposed_role_terms(&original, opening, &terms);
+        let effective = validate(&proposed).unwrap();
+        assert_eq!(effective.next_schedule, proposed.commitment());
+        assert_eq!(borsh::to_vec(&terms).unwrap(), unchanged);
+        assert!(original.successor(&terms).is_some());
+        assert!(proposed.successor(&terms).is_none());
+        assert!(proposed.successor(&effective).is_some());
+        for purpose in 0..3 {
+            let mut changed = proposed.clone();
+            changed.rounds[purpose].deadline_exclusive_daa += 1;
+            assert!(validate(&changed).is_err());
+            changed = proposed.clone();
+            changed.rounds[purpose].release_from_daa = terms.service_from_daa;
+            assert!(validate(&changed).is_err());
+            changed = proposed.clone();
+            changed.rounds[purpose].vss_and_freeze_blue[1] = changed.rounds[purpose].vss_and_freeze_blue[0];
+            assert!(validate(&changed).is_err());
+            changed = proposed.clone();
+            changed.rounds[purpose].freeze_policy = Hash64::from_u64_word(99);
+            assert!(validate(&changed).is_err());
+        }
+        let mut changed = proposed.clone();
+        changed.blue_stride += 1;
+        assert!(validate(&changed).is_err());
+        changed = proposed;
+        changed.daa_stride += 1;
+        assert!(validate(&changed).is_err());
     }
 
     #[test]

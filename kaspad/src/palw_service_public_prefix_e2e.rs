@@ -6,6 +6,8 @@ use kaspa_consensus_core::{
     palw_offence_attribution_v1::PalwExecutorRefutedEvidenceV1,
     palw_offence_v1::PalwPanelContradictionV1,
     palw_prefix_family_court_v1::PalwPrefixFamilyCursorV1,
+    palw_prefix_public_source_v1::{PalwPrefixPublicAnswerActionV1 as Answer, PalwPrefixPublicAnswerUnitV1 as Unit},
+    palw_staged_bundle_v1::PalwStagedFamilyV1,
     palw_staged_court_state_v1::PalwStagedOwnedCursorV1,
 };
 
@@ -167,43 +169,68 @@ impl Monitor {
         let seed = seeds[0];
         assert_eq!(Hash64::from_bytes(seed.signing_message().try_into().unwrap()), reference.seed_id);
         assert!(matches!(seed.auxiliary, Some(PalwAuxiliaryPublicCourtSeedV1::PublicPrefix { slots: 7, prefix_tokens: 2, .. })));
-        let mut demands = 0;
-        let mut answers = 0;
-        let mut bundle_controls = 0;
+        let mut demands = BTreeSet::new();
+        let mut finished = BTreeSet::new();
+        let mut bundle_id = None;
+        let mut activated = false;
         for object in carriers {
-            if let PalwConsensusObjectV2::PublicCourtStreamMoveV1 { movement } = object
-                && (movement.claim, movement.reserver) == (claim, owner)
-                && movement.seed_id == reference.seed_id
-            {
-                movement.check().unwrap();
-                if matches!(
-                    movement.action,
-                    PalwConstraintStreamActionV1::BundleOpen { .. }
-                        | PalwConstraintStreamActionV1::ActivateStage { .. }
-                        | PalwConstraintStreamActionV1::InventoryPart { .. }
-                        | PalwConstraintStreamActionV1::InventoryFinish
-                ) {
-                    bundle_controls += 1;
-                    continue;
+            let PalwConsensusObjectV2::PublicCourtStreamMoveV1 { movement } = object else { continue };
+            if (movement.claim, movement.reserver) != (claim, owner) {
+                continue;
+            }
+            movement.check().unwrap();
+            assert_eq!(movement.reserved_daa, reference.reserved_daa);
+            match &movement.action {
+                PalwConstraintStreamActionV1::BundleOpen { plan } => {
+                    plan.check_v1().unwrap();
+                    let id = plan.id_v1(claim);
+                    assert_eq!(movement.seed_id, id);
+                    assert_ne!(id, reference.seed_id);
+                    assert_eq!(plan.stages.first().unwrap().family, PalwStagedFamilyV1::PublicPrefix);
+                    assert!(bundle_id.replace(id).is_none(), "the paid bundle opens only once");
                 }
-                assert_eq!(movement.seed_id, reference.seed_id, "every prefix continuation names the exact convicted family seed");
-                match &movement.action {
-                    PalwConstraintStreamActionV1::PrefixPublicDemand(_) => demands += 1,
-                    PalwConstraintStreamActionV1::PrefixPublicAnswer(answer) => {
-                        assert_eq!(
-                            answer.answerer,
-                            chain.view(claim).producer,
-                            "the actual custodian service answered retained original material"
-                        );
-                        answers += 1;
+                PalwConstraintStreamActionV1::ActivateStage { previous_seed, next_seed } => {
+                    assert_eq!(Some(*previous_seed), bundle_id, "the first activation follows the prepaid bundle");
+                    assert_eq!(movement.seed_id, *previous_seed);
+                    assert_eq!(*next_seed, reference.seed_id, "activation names the child that produced the conviction");
+                    assert!(!activated, "the prefix child activates only once");
+                    activated = true;
+                }
+                PalwConstraintStreamActionV1::InventoryPart { .. } | PalwConstraintStreamActionV1::InventoryFinish => {
+                    assert_eq!(Some(movement.seed_id), bundle_id);
+                    assert!(!activated, "bundle inventory precedes the first child activation");
+                }
+                action => {
+                    assert!(activated, "prefix continuations follow the actual child activation");
+                    assert_eq!(movement.seed_id, reference.seed_id);
+                    match action {
+                        PalwConstraintStreamActionV1::PrefixPublicDemand(demand) => {
+                            let id = Hash64::from_bytes(movement.signing_message().try_into().unwrap());
+                            assert!(demands.insert((id, demand.cursor_id)), "duplicate public demand");
+                        }
+                        PalwConstraintStreamActionV1::PrefixPublicAnswer(answer) => {
+                            assert_eq!(
+                                answer.answerer,
+                                chain.view(claim).producer,
+                                "the actual custodian service answered retained original material"
+                            );
+                            let key = (answer.demand_id, answer.cursor_id);
+                            assert!(demands.contains(&key), "answer lacks a matching signed public demand");
+                            if matches!(&answer.action, Answer::Finish)
+                                || matches!(&answer.action, Answer::Batch(units) if matches!(units.last(), Some(Unit::Finish)))
+                            {
+                                assert!(finished.insert(key), "duplicate completion of a public demand");
+                            }
+                        }
+                        PalwConstraintStreamActionV1::Prefix(_) | PalwConstraintStreamActionV1::PrefixBatch(_) => {}
+                        _ => panic!("native exact-prefix case must not route through other courts or DA collection"),
                     }
-                    PalwConstraintStreamActionV1::Prefix(_) | PalwConstraintStreamActionV1::PrefixBatch(_) => {}
-                    _ => panic!("native exact-prefix case must not route through other courts or DA collection"),
                 }
             }
         }
-        assert!(bundle_controls > 0, "the claim's required-family bundle is carried through its own control seed");
-        assert!(demands > 0 && answers >= demands, "signed automatic custodian answers fulfilled every demanded original leaf");
+        assert!(activated, "the carried prepaid bundle activated the convicted prefix child");
+        assert!(!demands.is_empty(), "the public prefix court must request original leaves");
+        assert_eq!(finished, demands, "each signed public leaf demand has a matching completed answer");
         let original = chain
             .history
             .iter()

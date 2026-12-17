@@ -3,11 +3,16 @@ pub mod class_manifest_const_v1;
 pub mod constants;
 pub mod drill;
 pub mod genesis;
+pub mod gc2_input;
 pub mod ibd_checkpoint;
 pub mod params;
 pub mod premine;
 #[cfg(feature = "private-integration-config")]
 pub mod private_population;
+#[cfg(feature = "private-integration-config")]
+pub mod paid_devnet;
+#[cfg(feature = "private-integration-config")]
+pub mod gc2_isolated;
 pub mod trusted_checkpoint;
 
 use kaspa_utils::networking::{ContextualNetAddress, NetAddress};
@@ -344,24 +349,9 @@ impl ConfigBuilder {
     ///
     /// No shipped preset can reach the panic: `palw_credit` is `None` on all of them, and
     /// [`Params::validate_palw_v1`] returns `Ok` for `None`.
-    pub fn build(self) -> Config {
-        if let Err(e) = self.config.params.validate_palw_v1() {
-            panic!(
-                "network {} installs a PALW fence that does not validate: {e}. \
-                 Refusing to start rather than run rules this node cannot satisfy.",
-                self.config.params.net
-            );
-        }
-        // ADR-0042 Decision 1: the V2 mode's startup invariants, before a peer is dialed. The
-        // same fail-loud stance as the V1 gate above — a node that cannot hold the whole atomic
-        // ruleset does not get to hold part of it.
-        if let Err(e) = self.config.params.validate_palw_v2() {
-            panic!(
-                "network {} declares a PALW V2 mode that does not validate: {e}. \
-                 Refusing to start rather than run half a ruleset.",
-                self.config.params.net
-            );
-        }
+    pub fn build(mut self) -> Config {
+        self.config.params = self.config.params.validated_runtime_params()
+            .unwrap_or_else(|e| panic!("{e}. Refusing to start rather than run half a ruleset."));
         self.config
     }
 }

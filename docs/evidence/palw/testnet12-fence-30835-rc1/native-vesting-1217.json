@@ -1,0 +1,53 @@
+{
+  "activationAllowed": false,
+  "ledgerWrites": false,
+  "nativeVestingReview": {
+    "distinctPositiveQueueKeys": 72,
+    "liveRows": 68,
+    "liveSompi": "18852985889712",
+    "ownershipVerified": false,
+    "positivePayeeLegs": 372,
+    "producerSompi": "16967687300778",
+    "reportSha256": "8c02126898036dccd78958a8759cec0ddb84704af129d08a2070786103b500cd",
+    "reserveSompi": "124",
+    "seatSompi": "1885298588810",
+    "settlementVerified": false,
+    "zeroRows": 6
+  },
+  "captureSha256": "fb6f0c0daee2b5f6d00cb0c5b381af82ad3ca3fd175df802eddc8a5c7a18d27b",
+  "component": {
+    "activationAllowed": false,
+    "blue": 127736,
+    "daa": 31195,
+    "frozenWholePositions": "7682b66bfc231236b4016969a3eeccde23a9b260886415b03ec29421e3a721dee2f1f7093f532196456fab8bed1631bf250b9f283925d855feeb4bf7b3a1b4a7",
+    "ledgerWrites": false,
+    "palwRoot": "845460ad1a91dc0342e8fdd10abe6083fc13cb2097d29d88185f0ccd2c583488ee2a523dda6f873973aa993c082bc9d23d42208d9e9d1107c1140efd7c608183",
+    "rows": 2,
+    "selectedBlock": "9477c579811d6ee3c8049d372c9743b3fb1ca889b979283bea8167fe125b3775127488d04580baa1d22df2ab7c4032b0a729ccf17716dd7420da9fdc8db8c281",
+    "version": 1
+  },
+  "inventoryComplete": false,
+  "queuedNativePayouts": 0,
+  "queuedSompi": "0",
+  "marketSettlementVerified": false,
+  "accounting": {
+    "createdSompi": "8075111556450744",
+    "movedSompi": "8056258570561032",
+    "burnedSompi": "0",
+    "liveSompi": "18852985889712"
+  },
+  "regressions": {
+    "mac": 31,
+    "linux": 31
+  },
+  "sha256": {
+    "check167/mac.log": "ab78067fd52aab8d45b6951b37ae8cae9b5991bcbba64ec4bc7dcc04f676552c",
+    "check167/linux.log": "345b1f80f1ac80d0e753ad5e65b2b01684595ee83e4fa2375e0a77fe11c3bb1e",
+    "check167/diff.tgz": "9b0580c5e9ca9cea20cfc8cecf9ca4dad201032bee1236de08dc80b36cf6b42b",
+    "check167/ledger.json": "3c1fc68495f1eae05095bdede3d9815f49a6ef5342adffdf9e4b4a2da0d04e22",
+    "pq144/child/post-vesting.json": "8c02126898036dccd78958a8759cec0ddb84704af129d08a2070786103b500cd",
+    "pq144/child/post-market.json": "ae41091fee71391567c651fe8855e877eba062befe21484e536ee3b267c31d8e",
+    "pq144/child/post.borsh": "473da569ef6d9bb2853f4a944c8298ce1ab4116a404ea99c0b330ed564b69b6a",
+    "pq144/child/post.json": "be0e1ae87826afab534531b7771e57963ce7776175910188e508befea4fa105d"
+  }
+}

@@ -1,6 +1,6 @@
 //! Candidate funded lifecycle openings for the pre-authorized SCHEDULE profile.
 use super::{
-    CreditHold, ExecPurpose, Hash64, PalwChainStateV2, ReservationChange, ScheduleFreeze, SchedulePolicy, TABLE, credit_set_root,
+    CreditHold, ExecPurpose, Hash64, PalwChainStateV2, ReservationChange, ScheduleFreeze, SchedulePolicy, TABLE, credit_set_for,
     inventory_key, matches_carrier_policy,
 };
 use crate::{
@@ -16,6 +16,12 @@ use std::{
 };
 
 pub const RESERVE: &[u8; 8] = b"EXCRSV01";
+pub const RESERVE_V2: &[u8; 8] = b"EXCRSV02";
+fn reserve_tag(allocation: Hash64) -> &'static [u8; 8] {
+    if crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy(allocation).is_some() {
+        RESERVE_V2
+    } else { RESERVE }
+}
 pub const RELEASE: &[u8; 8] = b"EXCREL01";
 pub const CANCEL: &[u8; 8] = b"EXCCAN01";
 
@@ -33,14 +39,16 @@ pub struct ReserveOpening {
 
 impl ReserveOpening {
     pub fn new(mut freeze: ScheduleFreeze, credits: BTreeMap<Hash64, ExecPurpose>) -> Self {
-        freeze.credit_set = credit_set_root(&credits);
+        freeze.credit_set = credit_set_for(freeze.allocation_policy, &credits);
         Self { freeze, credits: credits.into_iter().collect() }
     }
 
     pub fn commitment(&self) -> io::Result<Hash64> {
         Ok(Hash64::from_bytes(
             Sha3_512::new()
-                .chain_update(b"MISAKA/PALW/SCHEDULE/reserve-opening/v1")
+                .chain_update(if reserve_tag(self.freeze.allocation_policy) == RESERVE_V2 {
+                    b"MISAKA/PALW/SCHEDULE/reserve-opening/v2"
+                } else { b"MISAKA/PALW/SCHEDULE/reserve-opening/v1" })
                 .chain_update(borsh::to_vec(self)?)
                 .finalize()
                 .into(),
@@ -48,13 +56,13 @@ impl ReserveOpening {
     }
 
     pub fn payload(&self) -> io::Result<Vec<u8>> {
-        let mut bytes = RESERVE.to_vec();
+        let mut bytes = reserve_tag(self.freeze.allocation_policy).to_vec();
         self.serialize(&mut bytes)?;
         Ok(bytes)
     }
 
     pub fn decode(payload: &[u8], policy: &SchedulePolicy) -> io::Result<Self> {
-        let mut rest = payload.strip_prefix(RESERVE).ok_or_else(|| invalid("invalid reservation tag"))?;
+        let mut rest = payload.strip_prefix(reserve_tag(policy.allocation_policy)).ok_or_else(|| invalid("invalid reservation tag"))?;
         let freeze = ScheduleFreeze::deserialize(&mut rest)?;
         let count = u32::deserialize(&mut rest)?;
         if count == 0 || count > policy.max_reservation_changes || u64::from(count) * 65 != rest.len() as u64 {
@@ -70,7 +78,7 @@ impl ReserveOpening {
         }
         if !matches_carrier_policy(&freeze, policy)
             || freeze.reservation == Hash64::default()
-            || credit_set_root(&credits.iter().copied().collect()) != freeze.credit_set
+            || credit_set_for(freeze.allocation_policy, &credits.iter().copied().collect()) != freeze.credit_set
         {
             return Err(invalid("reservation differs from the configured or committed work set"));
         }
@@ -149,7 +157,7 @@ pub fn terminal_payload(
 
 pub fn is_control(tx: &Transaction) -> bool {
     tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-        && [RESERVE, RELEASE, CANCEL].iter().any(|tag| tx.payload.starts_with(tag.as_slice()))
+        && [RESERVE, RESERVE_V2, RELEASE, CANCEL].iter().any(|tag| tx.payload.starts_with(tag.as_slice()))
 }
 
 impl super::AcceptedCarrier {
@@ -172,7 +180,7 @@ impl super::AcceptedCarrier {
         }
         // An anchor may be a future block or belong to another branch.
         // Its absence from the accepting state does not hold native progress.
-        if tx.payload.starts_with(RESERVE) && !state.has_schedule_anchor(policy.plan_anchor) {
+        if tx.payload.starts_with(reserve_tag(policy.allocation_policy)) && !state.has_schedule_anchor(policy.plan_anchor) {
             return Ok(());
         }
         let additions = match changes(native, self.parent, point, tx, state, policy, &mut unspent) {
@@ -186,7 +194,7 @@ impl super::AcceptedCarrier {
             if let super::ReservationChange::Freeze { work, hold } = change {
                 let Some(route) = state.kernel_route.as_ref() else { return Ok(()) };
                 let lock = [super::LOCK, work.as_byte_slice(), hold.freeze.reservation.as_byte_slice()].concat();
-                if state.active_work(*work, point.daa_score, cut).is_err()
+                if state.active_permit(*work, hold.purpose, policy, point.daa_score, cut).is_err()
                     || state.exec_credit_hold(*work).is_some()
                     || !super::future_schedule(hold.freeze.first_slot, &self.carrier, policy.publication_lead_slots)
                     || route.aux.contains_key(&(TABLE, hold.round_key()))
@@ -232,7 +240,7 @@ fn changes(
     let mut works = BTreeSet::new();
     {
         let packet = &tx.payload;
-        let reserve = packet.starts_with(RESERVE);
+        let reserve = packet.starts_with(reserve_tag(policy.allocation_policy));
         let cancel = packet.starts_with(CANCEL);
         if !reserve && !cancel && !packet.starts_with(RELEASE) {
             return Ok(out);
@@ -281,6 +289,11 @@ fn changes(
                 return Err(invalid("EXEC terminal reservation changed"));
             }
             if cancel {
+                // Unreserved children are invalidated by the shared budget.
+                // They have no retained hold to erase or individual stock to spend.
+                if hold.is_none() && super::tx_budget::child(route,work).is_some() {
+                    return Err(invalid("unreserved EXEC_TX child has no terminal row"));
+                }
                 if !matches!(
                     state.exec_credit_state(work, point.daa_score),
                     Some(ExecCreditLifecycleStateV1::Expired | ExecCreditLifecycleStateV1::Invalidated)

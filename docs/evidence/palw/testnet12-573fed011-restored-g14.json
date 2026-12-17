@@ -1,0 +1,138 @@
+{
+  "claimChecks": {
+    "archival": "eb90121fdc463407a2348529d38976046d252f926c6e1e9da23069a46f87e1bd",
+    "archival-offline": "3b5338382351c3e32710bb2dace8e9d6bff79f1eaca920b8560c22a9b16bb30e",
+    "pruned": "8ec86d4ca7a97e160dd5a37a37f81593f42c7ab5d2161523b0a73c932fb68f8a",
+    "pruned-offline": "4c8c6094c56c4385da2611018290a98c88dacd7392c9f63ee04cdd5866a569d3",
+    "restart-1": "3588032d7d1038487b9842527063b55376bba56a9410db37d0b180cc70c3a391",
+    "restart-2": "3b940bea72a44818ff48ddb5210c0c74b02b9d32600b996a36c1decab70c4045",
+    "restart-3": "90d5dcfe40b6513e4fb42939e958f5874c98f0b3ae20c019c08aedc3b99a6c60",
+    "restart-4": "659630a100e23a8641d10b6c77fa293c3c9f4d61fee749f2807d552f4d61460d"
+  },
+  "claims": {
+    "finals": [
+      {
+        "actor": "069f5cfddde06f5267c9f2629bac4147691e9b416d1e407b32f6197e29df029365f338246867828e352015622abd07f7b82c2655f4a1aa40e617ba2c80cf15f7",
+        "approval": {
+          "block": "1ab45ca2ace00b731afe40687ba884e79058438a28da30b4735938b6640f76fa62a54c26a6b0c2b527fbde1db11f6157df8e0cff6cfbd1ab1dea0647121e66b8",
+          "blue": 3735,
+          "daa": 1862,
+          "palwCommitment": "194090f281e8caafcf8976f784153a043885e91743d3a00c4adf1cb52259daebcee30c2785f018323b7d00bf86dcb70ac6194e3511a0b4a7025c6e832747ba38",
+          "parent": "f872832829de7e81fbfef8fb95c871557a17712e88d8797da4147338cc1e7ea711ce56c07cfb7d3a0b085c9d9770c6a28f8b514da19b3b92689523da07f01f36",
+          "utxoCommitment": "22a2517408aa3bb8c1d569d8b408c5ba8cbaab16efe9ba0d94781c5ebe74e219daa288854e67d45ab8afafe3871a4a219375d91ab37cc35b453c7c3515472388"
+        },
+        "child": {
+          "block": "98107a595fd2befaca8124652f1b7ec0a6491e232755ce6a97663b3bed09b695797a99f9a0a597cefcb1b15a0caa2714d986e81e4f7abfee1ffd0591140378ca",
+          "blue": 3738,
+          "daa": 1864,
+          "palwCommitment": "4beac842641e014b65d251aa7079b004c4566aeef8a741ba626a16979606b5c5b387769556dfb6eca1bc9227c53c3d47efd7ade9104b8e1d8528f8afe70324d8",
+          "parent": "d8ce2acf696774209c266f84a6184acbcadcf74b3ed02efd736ac0a41305022a6c26cc4c1a6425534bd8e2bdd2712b09b230115e4c378878c1ef20f135b82b81",
+          "utxoCommitment": "d4c00eeff345df80a25d7e9994d1f6924c18393a739e0dcb8b6e809882955a93b47a91774ac86689a1677dd2c4ac8756a6da3d19dad9525726174966713ecf35"
+        },
+        "claim": "3b9938e14dc2387fb154bc86506394f4a2ebf5be94f7726844b8cb6d4c04136085b754f3dd9c7cf3519da56dace05ae38c318578bf0d3feee48356a4c08c9e48",
+        "committedParent": {
+          "block": "d8ce2acf696774209c266f84a6184acbcadcf74b3ed02efd736ac0a41305022a6c26cc4c1a6425534bd8e2bdd2712b09b230115e4c378878c1ef20f135b82b81",
+          "blue": 3737,
+          "daa": 1863,
+          "palwCommitment": "b8b2410c160e9cd1321074b151c67874c881835a24cc1902ffa75dad84f4c06ca838d3f39b52bfc91a7c2f8c0337474ccf96d733beb9cadaeefdeb3e4d6318e9",
+          "parent": "7e93cc4777d77790cab94f6b9e832d69460a1521e8e1dcfeb56d4496580c34c92f7ade769069b98ad8c8ebaf2e36f9a932c3c2ad67c1c8f94e82f17faab9e397",
+          "utxoCommitment": "c0f4758880620a14d09c275d4e77189169969f05e99bf3d5156788fd9aff50083c7388607ccfbc39467c6dcc3bb463dae1a9b696e0bdfc2a07f322adcc5d274a"
+        },
+        "duty": "489739b8e92c4f130b31bb051f024e3bd307b3f36788870956b7cbd36312f9a5bc1ba839ee360252d3cc01f78587bb7617c681297b92ea6cc0a8f2da43f8fe6d",
+        "finalDaa": 1863,
+        "finalMarker": "166d486ab23ec9817a9178035611365024a5cf7ed1b362d71973c1fcdb88d56b8756630556f4f9b09202258451b813a784ad8ae0f7675b5bab81ed9e7ce741ce",
+        "miner": {
+          "index": 7,
+          "txid": "8f4a0c8c32b5ac23aade4fa5f962cc353faee2c49d6272ff78cd345191f0a11c4d228ddc998477898f1c4f15dbf63b3a37489664ed52e6adc3bb69693a1287b3"
+        },
+        "original": {
+          "block": "12012b473a2c4da0e7c77a6ebf8d202ce5f17eb218342b729def1454e946734e9d17f64f51fa4a538a1fadb75c8802d52a9b26495d60a43acc84331cfc9f96a1",
+          "blue": 3683,
+          "daa": 1836,
+          "palwCommitment": "e4faa017b7605ee23c7b61f3290a3e2a1ecd4d20d68e176c87cdca27fa6f774f64945865cc5de6323c227121fd90247c6b2679e26bb3ea4843343ae376ba98a9",
+          "parent": "2832e79a4137b60170650cfcb06e302c6ae917a3eaecd9752f0322a675d6bd2532c96ba1b9bc967a10fa0daf597fce6e5caaf7e752e471b8ddde11ceeb3466c2",
+          "utxoCommitment": "11eff1b83b456a046ac62dcbe74a3f9626acf7410e266e7a5adb95184130ef44fe3127fe0034a87623a58f6ca696089c2cc2267328f9ff9d8760974319851851"
+        },
+        "payout": "ed92260f58b46fdf0b24c7edce85a8682020bede8695ba354d29709773a1f796cddbbeeebf64f62732029ceb3cee0b656f741255906b8f9ed18eab3cc3230b09",
+        "receiptSha256": "40f84318aa31df0fcddcfc91796622ea4e3fb2f7cd0005fcc881f676614e71ac"
+      }
+    ],
+    "originals": [
+      {
+        "child": {
+          "block": "a505a880e4538e2d07f0962ef1d837cc19e53cc4fe04c0ced3dbb649c8f212beb9d2d17d9bfc24ccdba2c311762e0ecfeca969534ae45e95ed438174c95d24f6",
+          "blue": 2996,
+          "daa": 1494,
+          "palwCommitment": "d7a49b636eb65b0b9fd733ee97ce981e0c8b61d488f8e696948964ef43545529c30c24516fdb4c7be18d7c61dfbcfbd8bd9bb06a17c81b06f99b047dec764433",
+          "parent": "62c90792414490e4d8e25c76d1f278ab7258c29d695b0edc72f4db6356072847c8be5364af211ed3cd15c147e3e329fda486082a6a42567470840f7e7e065c43",
+          "utxoCommitment": "196dae93990a2ecfed07b68f82c89ffe4489066dbff0b0f00a0f2999135450c725d355686cb0078d4d36983dee197c5a855e8489fd85a3ce3d8671ca988bd19f"
+        },
+        "claim": "559eac517d9f4fc12c0d126b4f9b55b980f8efba9d60b01e3d0a86eb658a68ff6698358d9383d91d6bd7ff27da59c84d7c79b448380b9bb5747e941a5d69ae2a",
+        "closingParentAwardPresent": false,
+        "closingParentFinalMarkers": [],
+        "deadline": 167445,
+        "expired": null,
+        "original": {
+          "block": "62c90792414490e4d8e25c76d1f278ab7258c29d695b0edc72f4db6356072847c8be5364af211ed3cd15c147e3e329fda486082a6a42567470840f7e7e065c43",
+          "blue": 2995,
+          "daa": 1494,
+          "palwCommitment": "7f054e99ec93c9d7e8c2336bab0c6de056fcf3995edc16ed39357d73f060aa03e13256351c04c7b99d4fb83aba1141de2ceb0030026881729c7ae8086b953d64",
+          "parent": "54ecc5220474a859514852a84574e9433629a911b50c3efa43fccf90197e8b119d8d063b268730d228bca442f6d25650efd7e8a8dc083ccae6f0ae1d3650fdb7",
+          "utxoCommitment": "55ef78c42e20dbfe7d8e4a96c17649c9f6270b145d25fdc3a0aecf80848d1265c6f43de125f22dde2c9e040a20d9bf404282a606aaf9c12bb5ad9dc681ba5740"
+        },
+        "slot": 0
+      },
+      {
+        "child": {
+          "block": "296f7f1bd5331c35602f052df3419570ee1793742ff844181fc05ce68b694aecd9a11204ee7a6975d377203acb3d9e11d73d54075069dd204149a6261a0b1d3b",
+          "blue": 3684,
+          "daa": 1837,
+          "palwCommitment": "32067f169e1cf1eb6fe929ed9c23cd845b70afc21f2758975a15d8adfd2217f0aaa327807b087bc1f7b58dd0031d66c22433a145cea8a2e3d52f0c4288e06755",
+          "parent": "12012b473a2c4da0e7c77a6ebf8d202ce5f17eb218342b729def1454e946734e9d17f64f51fa4a538a1fadb75c8802d52a9b26495d60a43acc84331cfc9f96a1",
+          "utxoCommitment": "1adbb39625346be540866fe8551a40fdf5033ebda1eba789e43ad957c8eb1e78ff809a454153edc39ec57b84dce1ef094969a9290c1e60a2ec69f3835cad877c"
+        },
+        "claim": "3b9938e14dc2387fb154bc86506394f4a2ebf5be94f7726844b8cb6d4c04136085b754f3dd9c7cf3519da56dace05ae38c318578bf0d3feee48356a4c08c9e48",
+        "closingParentAwardPresent": false,
+        "closingParentFinalMarkers": [
+          "166d486ab23ec9817a9178035611365024a5cf7ed1b362d71973c1fcdb88d56b8756630556f4f9b09202258451b813a784ad8ae0f7675b5bab81ed9e7ce741ce"
+        ],
+        "deadline": 167785,
+        "expired": null,
+        "original": {
+          "block": "12012b473a2c4da0e7c77a6ebf8d202ce5f17eb218342b729def1454e946734e9d17f64f51fa4a538a1fadb75c8802d52a9b26495d60a43acc84331cfc9f96a1",
+          "blue": 3683,
+          "daa": 1836,
+          "palwCommitment": "e4faa017b7605ee23c7b61f3290a3e2a1ecd4d20d68e176c87cdca27fa6f774f64945865cc5de6323c227121fd90247c6b2679e26bb3ea4843343ae376ba98a9",
+          "parent": "2832e79a4137b60170650cfcb06e302c6ae917a3eaecd9752f0322a675d6bd2532c96ba1b9bc967a10fa0daf597fce6e5caaf7e752e471b8ddde11ceeb3466c2",
+          "utxoCommitment": "11eff1b83b456a046ac62dcbe74a3f9626acf7410e266e7a5adb95184130ef44fe3127fe0034a87623a58f6ca696089c2cc2267328f9ff9d8760974319851851"
+        },
+        "slot": 1
+      }
+    ]
+  },
+  "fourDistinctStoppedDatabases": true,
+  "genesis": "88c9809c40e1a834ace921c9e18b545bff18563816cffc2513162d5ad7fde84012a11b7762be8659903440605dd2c66f79686cca3c98e9a89598748439514b7e",
+  "ibdSeconds": {
+    "archival": 15.73,
+    "pruned": 15.821
+  },
+  "livePropagationTimingVerified": false,
+  "liveQualification": false,
+  "publicActivation": false,
+  "recoveryBinaryCommit": "02a2bf9c0668a61a791f4eb7b0442774bf9fb130",
+  "recoveryBinarySha256": "9b532474095ba66b44a79609b71f7969a66e41b58d13fe2b50556d601aee63fe",
+  "releaseOfUnawardedBudgetVerified": false,
+  "reorg": "UNOBSERVED",
+  "runnerSha256": "8856ed7301ae036d2b9e246d1d42227722ee9ce5c91d7fe61ed1284123146d07",
+  "scope": "retained_selected_state_only",
+  "sourceCommit": "573fed01174f9b3a802defc94e383bcf26645829",
+  "summarySha256": "0695ef1aa19d869fe14bac70d2b13f4067b1c3ec6ee7294239486ac26365d80d",
+  "tip": {
+    "block": "03113e9afc009bf237660d9fba6a9ad30d812d5a67586f5ca4601f0e24a49ed8bc0109fb62f30831ecc80b823df2f7661a2cb0db7eb16a885ae356c077231a0d",
+    "blue": 4251,
+    "daa": 2120,
+    "palwCommitment": "b5ab1c6d753594adb76450ce06865b654b25b970232b70b0d20fb6390ff768c71d4c73331a98ea623d1ff504267fe0b62a8601d04b468b90565adddd813eb6dc",
+    "parent": "883f6b828b41b2240cecd525ecf1f698008729afbf3d694895800e80a16cc8f9465874dfd905c38cdfcb4c41f46fdcebf732f723fb4da8b1002f963353f4d2e1",
+    "utxoCommitment": "f49078ba6ac0b6ac0d7e4946405095bff8dd45f443ab0e54e5d3a35b34ad972ccfe7fd4dbe847b8d4ec3c6793869416f7ec742eba2a2027026afbce280adf0e9"
+  }
+}

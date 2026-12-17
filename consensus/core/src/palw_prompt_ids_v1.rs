@@ -258,6 +258,37 @@ pub fn prompt_token_ids_root_v1(ids: &[u32]) -> Result<Hash64, PalwPromptIdsErro
     Ok(prompt_ids_outer_root_v1(count, &root))
 }
 
+/// Compute the same tiled prompt root from borrowed wire IDs. Bounds and
+/// exact length are checked before the caller allocates an owned token vector.
+/// Only one 32-ID tile and a fixed promote-odd frontier are retained.
+pub fn prompt_token_ids_root_from_iter_v1(
+    count: u32, mut ids: impl Iterator<Item = u32>,
+) -> Result<Hash64, &'static str> {
+    use crate::palw_step_leg::{step_merkle_leaf_v1, step_merkle_node_v1};
+    let tiles = prompt_ids_tile_count_v1(u64::from(count)).ok_or("prompt exceeds the step tree")?;
+    let mut frontier: [Option<Hash64>; 64] = [None; 64];
+    let mut remaining = count;
+    for index in 0..tiles {
+        let take = remaining.min(PALW_PROMPT_IDS_TILE_LEN) as usize;
+        let mut tile = [0; PALW_PROMPT_IDS_TILE_LEN as usize];
+        for slot in &mut tile[..take] { *slot = ids.next().ok_or("truncated prompt token opening")?; }
+        let leaf = prompt_ids_tile_leaf_v1(u64::from(count), index, &tile[..take]);
+        let mut node = step_merkle_leaf_v1(index, &leaf);
+        let mut height = 0;
+        while let Some(left) = frontier[height].take() {
+            node = step_merkle_node_v1(&left, &node); height += 1;
+        }
+        frontier[height] = Some(node);
+        remaining -= take as u32;
+    }
+    if remaining != 0 || ids.next().is_some() { return Err("prompt token opening length differs"); }
+    let mut root = None;
+    for peak in frontier.into_iter().flatten() {
+        root = Some(match root { None => peak, Some(right) => step_merkle_node_v1(&peak, &right) });
+    }
+    Ok(prompt_ids_outer_root_v1(u64::from(count), &root.unwrap_or_default()))
+}
+
 fn prompt_ids_tile_leaves_v1(ids: &[u32]) -> Vec<Hash64> {
     let count = ids.len() as u64;
     ids.chunks(PALW_PROMPT_IDS_TILE_LEN as usize)
@@ -709,5 +740,20 @@ mod tests {
         assert_eq!(pin(prompt_token_ids_root_v1(&[1, 2, 3, 4, 5]).unwrap()), "02bca4cb945994ab06703e7df49bf17b");
         assert_eq!(pin(prompt_token_ids_root_v1(&ids(100)).unwrap()), "e4cc01395aebc5f7b021f1b1247c25b9");
         assert_eq!(pin(prompt_token_ids_root_v1(&[]).unwrap()), "cb6b8efaa8127bc6bdd93caf61a39e39");
+    }
+}
+
+
+#[cfg(test)]
+mod borrowed_prompt_tests {
+    use super::*;
+    #[test]
+    fn borrowed_prompt_matches_canonical_tiles_before_allocating_ids() {
+        for count in [0, 1, 31, 32, 33, 63, 64, 65, 96, 97, 1024] {
+            let ids: Vec<u32> = (0..count).map(|n| n ^ 0x305).collect();
+            assert_eq!(prompt_token_ids_root_from_iter_v1(count, ids.iter().copied()).unwrap(), prompt_token_ids_root_v1(&ids).unwrap());
+            assert!(prompt_token_ids_root_from_iter_v1(count + 1, ids.iter().copied()).is_err());
+            if count > 0 { assert!(prompt_token_ids_root_from_iter_v1(count - 1, ids.iter().copied()).is_err()); }
+        }
     }
 }

@@ -220,7 +220,7 @@ fn the_maturity_rides_its_bundle_inside_the_horizon() {
     assert!(format!("{why:?}").contains("stated without palw_economic_safety"), "{why:?}");
     // And an override drops it with the bundle it rides.
     let overrides: OverrideParams = serde_json::from_str("{}").expect("an empty override");
-    let overridden = t12.clone().override_params(overrides);
+    let overridden = t12.clone().override_params(overrides).unwrap();
     assert_eq!(overridden.palw_economic_safety, None);
     assert_eq!(overridden.palw_exec_quantum_maturity_daa, None, "rides palw_economic_safety through an override");
 }

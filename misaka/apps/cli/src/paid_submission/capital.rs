@@ -30,6 +30,14 @@ struct Terms {
     change_address: String,
 }
 
+pub(super) fn inspect_terms(bytes: &[u8], network: &str) -> CliResult {
+    let terms: Terms = serde_json::from_slice(bytes).map_err(error)?;
+    if terms.network != network { return Err(error("capital terms network mismatch")); }
+    crate::bond::parse_outpoint(&terms.registrant_bond)?;
+    crate::bond::parse_outpoint(&terms.input)?;
+    Ok(())
+}
+
 pub(super) fn is_assignment_payload(payload: &[u8]) -> bool {
     payload.get(..2) == Some(PALW_LIFECYCLE_TX_VERSION_V2.to_le_bytes().as_slice()) && payload.get(2) == Some(&140)
 }
@@ -88,7 +96,7 @@ fn check_tip(
 
 pub(crate) async fn prepare(
     ctx: &Ctx,
-    pinned: Hash64,
+    review: crate::paid_submission::ReviewedBlock,
     terms: &Path,
     descriptor: Hash64,
     object: &Path,
@@ -100,17 +108,28 @@ pub(crate) async fn prepare(
         return Err(error("capital assignment proposal differs from the public network"));
     }
     let node = wallet::connect(ctx).await?;
+    let pinned = review.resolve_at(&node).await?;
     let (view, head) = mad2_intake_carriage(&node, pinned).await?;
     let state = &view.state;
     let model = terms.model_class;
     let bond = PalwBondKeyV2(parse_outpoint(&terms.registrant_bond)?);
     let cut = node.params.palw_current_protocol_cut();
     let daa = head.daa_score;
+    let capital_owner = state.class(&model).and_then(|row| {
+        #[cfg(feature = "paid-devnet")]
+        if row.registrant_bond.is_none() {
+            // The manifest assigns its genesis model's material provider to the first mining bond.
+            let manifest = node.params.paid_devnet_manifest()?;
+            manifest.model_enrollment_payer(model)?;
+            return manifest.registry().first().map(|seat| seat.bond);
+        }
+        row.registrant_bond
+    });
     if !node.params.palw_current_protocol_active_at(daa)
         || !state.effective_admission_at_cut(model, daa, cut).is_some_and(|d| d.yes && d.proposal.descriptor == descriptor)
         || !state.model_mining_authorized_at_cut(model, daa, cut)
         || state.moe3_market(model).is_none()
-        || state.class(&model).and_then(|r| r.registrant_bond) != Some(bond)
+        || capital_owner != Some(bond)
     {
         return Err(error("assignment requires the selected registrant, active voted descriptor and MOE3 market"));
     }
@@ -177,7 +196,7 @@ pub(crate) async fn prepare(
         return Err(error("selected sink changed while preparing the assignment"));
     }
     let id = Transaction::try_from(tx.clone()).map_err(error)?.id();
-    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
+    save(output, pinned, &node.params, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
     println!(
         "{}",
         serde_json::json!({"transactionId":id,"pinnedBlock":pinned,"model":model,"descriptor":descriptor,

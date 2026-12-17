@@ -245,10 +245,19 @@ impl Params {
                 }));
             }
         }
-        if self.has_isolated_g14_genesis_v1() {
+        if self.has_isolated_g14_genesis_v1() || self.paid_devnet_g14_start_at(at.daa_score()) {
             return Ok(());
         }
-        match palw_kernel_route_arming_record_admits_v1(fence, self.palw_arming_record_genesis_v1(), at.daa_score(), records) {
+        let genesis = self.palw_arming_record_genesis_v1();
+        // Explicit records in the private build name the actual salted chain. The pinned
+        // release table still resolves a drill of the shipped schedule to its public record.
+        #[cfg(feature = "private-integration-config")]
+        let genesis = if records != PALW_KERNEL_ROUTE_ARMING_RECORDS_V1 && self.has_t12_drill_genesis_v1() {
+            self.genesis.hash
+        } else {
+            genesis
+        };
+        match palw_kernel_route_arming_record_admits_v1(fence, genesis, at.daa_score(), records) {
             Ok(()) => Ok(()),
             Err(PalwG14ArmingRefusalV1::NoRecord) => Err(PalwModeV2Error::Invalid(fence.no_record_refusal())),
             Err(other) => Err(PalwModeV2Error::Invalid(other.reason())),

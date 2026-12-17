@@ -1,0 +1,238 @@
+use super::*;
+use kaspa_consensus_core::acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn id(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
+fn point(n: u64) -> Prefix {
+    Prefix { block: id(n), root: id(n + 100) }
+}
+
+struct Ledger {
+    p: Publication,
+    reservation: Reservation,
+    generation: AtomicU64,
+    fault: bool,
+    orphan: Option<Hash64>,
+    missing: bool,
+    fail_pin: bool,
+}
+
+impl Ledger {
+    fn new() -> Self {
+        let request = Request {
+            network: id(1),
+            genesis: id(2),
+            owner: id(3),
+            asset: id(4),
+            amount: 12,
+            destination: id(5),
+            nonce: 3,
+            source: id(6),
+            policy: id(7),
+        };
+        Self {
+            p: Publication {
+                network: request.network,
+                genesis: request.genesis,
+                policy: request.policy,
+                latest: point(50),
+                settled: point(30),
+                limits: HistoryLimits { max_merge_groups: 1, max_accepted_transactions: 1, max_parent_reads: 4, max_parent_edges: 4 },
+                generation: 0,
+            },
+            reservation: Reservation {
+                request,
+                source: Accepted { block: id(10), transaction: id(1100) },
+                intent: Accepted { block: id(20), transaction: id(1200) },
+                mature: true,
+                court_released: true,
+                funds: Funds { latest: 12, settled: 12, ..Default::default() },
+            },
+            generation: AtomicU64::new(1),
+            fault: false,
+            orphan: None,
+            missing: false,
+            fail_pin: false,
+        }
+    }
+}
+
+impl ConsensusApi for Ledger {
+    fn get_sink(&self) -> Hash64 {
+        self.p.latest.block
+    }
+    fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, high: Hash64) -> io::Result<bool> {
+        Ok(Some(low) != self.orphan && low <= high)
+    }
+    fn palw_with_gc2_acceptance_v1(
+        &self,
+        accepting: Hash64,
+        limits: HistoryLimits,
+        visit: &mut dyn FnMut(&AcceptanceData) -> io::Result<()>,
+    ) -> io::Result<()> {
+        assert_eq!(limits, self.p.limits);
+        if self.missing {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let txid = if accepting == id(10) { id(1100) } else { id(1200) };
+        visit(&vec![MergesetBlockAcceptanceData {
+            block_hash: id(99),
+            accepted_transactions: vec![AcceptedTxEntry { transaction_id: txid, index_within_block: 1 }],
+        }])
+    }
+}
+
+impl GuardedLedger for Ledger {
+    fn with_publication(&self, p: Publication, action: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
+        if self.fail_pin || self.publication()? != p {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        action()
+    }
+    fn chain(&self) -> &dyn ConsensusApi {
+        self
+    }
+    fn publication(&self) -> io::Result<Publication> {
+        if self.fault {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(Publication { generation: self.generation.load(Ordering::SeqCst), ..self.p })
+    }
+    fn retained_root(&self, block: Hash64) -> io::Result<Hash64> {
+        (1..=50).find(|&n| id(n) == block).map(|n| point(n).root).ok_or_else(|| ErrorKind::WouldBlock.into())
+    }
+    fn reservation(&self, _: Hash64) -> io::Result<Option<Reservation>> {
+        Ok(Some(self.reservation))
+    }
+}
+
+#[derive(Default)]
+struct LocalService<'a> {
+    sent: usize,
+    lookups: usize,
+    paid: Option<Receipt>,
+    unknown: bool,
+    lose_response: bool,
+    change_after_lookup: Option<&'a AtomicU64>,
+}
+
+impl Delivery for LocalService<'_> {
+    fn lookup(&mut self, _: Hash64) -> io::Result<Option<Receipt>> {
+        self.lookups += 1;
+        if let Some(generation) = self.change_after_lookup.take() {
+            generation.fetch_add(1, Ordering::SeqCst);
+        }
+        if self.unknown {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        Ok(self.paid)
+    }
+    fn deliver_once(&mut self, key: Hash64, request: &Request) -> io::Result<()> {
+        assert_eq!(key, request.id()?);
+        assert!(self.paid.is_none());
+        self.sent += 1;
+        self.paid = Some(Receipt { request: key, external_reference: id(111) });
+        if self.lose_response {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn tx07_native_requires_protected_request_and_source_in_the_same_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::new();
+    let mut service = LocalService::default();
+    let request = ledger.reservation.request;
+    for settled in [5, 15] {
+        ledger.p.settled = point(settled);
+        assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::Held);
+    }
+    ledger.p.settled = point(30);
+    ledger.missing = true;
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::Held);
+    ledger.missing = false;
+    ledger.orphan = Some(id(10));
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::Held);
+    ledger.orphan = None;
+    ledger.reservation.court_released = false;
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::Held);
+    assert_eq!(service.lookups, 0);
+    ledger.reservation.court_released = true;
+    ledger.reservation.intent.transaction = id(999);
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::SafetyStop);
+    assert_eq!(service.sent, 0);
+}
+
+#[test]
+fn tx07_unknown_result_reopens_and_competing_destination_never_redelivers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::new();
+    let mut service = LocalService { lose_response: true, ..Default::default() };
+    let request = ledger.reservation.request;
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap_err().kind(), ErrorKind::TimedOut);
+    assert_eq!(service.sent, 1);
+    service.unknown = true;
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap_err().kind(), ErrorKind::TimedOut);
+    service.unknown = false;
+    ledger.p.settled = point(40);
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::Fulfilled(service.paid.unwrap()));
+    ledger.reservation.request.destination = id(998);
+    assert_eq!(fulfill(dir.path(), ledger.reservation.request, &ledger, &mut service).unwrap(), Status::Held);
+    ledger.reservation.request = request;
+    ledger.p.settled = point(45);
+    ledger.orphan = Some(id(40));
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::SafetyStop);
+    ledger.orphan = None;
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::SafetyStop);
+    assert_eq!(service.sent, 1);
+}
+
+#[test]
+fn tx07_publication_change_during_lookup_and_safety_fault_never_deliver() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::new();
+    let request = ledger.reservation.request;
+    let mut service = LocalService { change_after_lookup: Some(&ledger.generation), ..Default::default() };
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(service.sent, 0);
+    ledger.fault = true;
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::SafetyStop);
+    ledger.fault = false;
+    assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::SafetyStop);
+    assert_eq!(service.sent, 0);
+}
+
+#[test]
+fn tx07_isolated_receiver_is_guarded_and_shared_across_reopened_journals() {
+    use super::super::isolated::LocalReceiver;
+    let journal = tempfile::tempdir().unwrap();
+    let replica = tempfile::tempdir().unwrap();
+    let receiver = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::new();
+    let request = ledger.reservation.request;
+    let attempt = |path: &Path, ledger: &Ledger| {
+        let mut target = LocalReceiver { dir: receiver.path(), request };
+        fulfill(path, request, ledger, &mut target)
+    };
+    ledger.p.settled = point(15);
+    assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::Held);
+    ledger.p.settled = point(30);
+    ledger.fail_pin = true;
+    assert_eq!(attempt(journal.path(), &ledger).unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 0);
+    ledger.fail_pin = false;
+    let Status::Fulfilled(receipt) = attempt(journal.path(), &ledger).unwrap() else { panic!("protected delivery missing") };
+    assert_eq!(attempt(replica.path(), &ledger).unwrap(), Status::Fulfilled(receipt));
+    assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::Fulfilled(receipt));
+    assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 1);
+    ledger.orphan = Some(id(30));
+    ledger.p.settled = point(45);
+    assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::SafetyStop);
+    ledger.orphan = None;
+    assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::SafetyStop);
+    assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 1);
+}

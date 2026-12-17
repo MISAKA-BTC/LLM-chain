@@ -11,6 +11,8 @@ use kaspa_utils::mem_size::MemSizeEstimator;
 use std::sync::Arc;
 mod rpc_projection;
 mod transactions_v3;
+mod template_projection_v1;
+pub use template_projection_v1::{PalwTemplateProjectionBudgetV1, PalwTemplateProjectionResultV1};
 pub use rpc_projection::{RetainedTransactionIdsV1, RpcBlockProjectionV1};
 pub use transactions_v3::BlockTransactionsV3;
 
@@ -190,6 +192,38 @@ pub trait TemplateTransactionSelectorFactory {
     ) -> Box<dyn TemplateTransactionSelector> {
         self.build_selector(latest_ready_epoch)
     }
+
+    /// A bounded snapshot of ready pool rows for normal funded Original templates.
+    /// The template authenticates the packet against its own view.
+    fn funded_original_candidates(&self) -> Vec<Arc<Transaction>> {
+        Vec::new()
+    }
+
+    /// Reopen the pool and prioritize the exact authenticated group, or defer
+    /// if membership, readiness, or available mass has changed.
+    fn build_selector_with_funded_original(
+        &self,
+        _latest_ready_epoch: Option<u64>,
+        _native: Option<&crate::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        _packet: &crate::palw_tb1::qf1_original_carrier::template_packet::FundedOriginalTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        None
+    }
+
+    /// Ready ordinary pool rows for a complete paid common EXEC. The producer
+    /// authenticates all roles at the pinned selected-parent view.
+    fn paid_exec_candidates(&self) -> Vec<Arc<Transaction>> {
+        Vec::new()
+    }
+
+    fn build_selector_with_paid_exec(
+        &self,
+        _latest_ready_epoch: Option<u64>,
+        _native: Option<&crate::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        _packet: &crate::palw_tb1::exec_close_carrier::template_packet::PaidExecTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        None
+    }
 }
 
 /// Block template build mode
@@ -311,6 +345,12 @@ impl BlockTemplate {
     pub fn with_coinbase_allocation_v2(mut self, allocation: crate::coinbase::CoinbaseAllocationV2) -> Self {
         self.coinbase_allocation_v2 = allocation;
         self
+    }
+
+    /// Transfer the replacement render's admitted allocation without copying
+    /// the other transactions merely to change the owner.
+    pub fn set_coinbase_allocation_v2(&mut self, allocation: crate::coinbase::CoinbaseAllocationV2) {
+        self.coinbase_allocation_v2 = allocation;
     }
 
     /// Admit the coinbase and miner-data copy before cloning a cached template.

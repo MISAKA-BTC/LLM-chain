@@ -159,6 +159,25 @@ impl ExecInputTerms<'_> {
             .ok_or_else(|| invalid("invalid private EXEC target"))
     }
 
+    /// Explicit new GC2 contract. The legacy inner codec/descriptor remains
+    /// byte-identical; the outer wrapper authenticates new runtime semantics.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gc2_registration_preimage(
+        &self, profile: kaspa_consensus_core::palw_gc2::profile::Gc2Profile,
+        preparation: Hash64, rounds: &QualifiedExecPanel, owner: &MLDSA87VerificationKey,
+        max_tokens: usize, class: &kaspa_consensus_core::palw_tir_class_v1::PalwTirClassV1, base: &[u8],
+    ) -> io::Result<Vec<u8>> {
+        let Some(super::qf1::Qf1Use::RegisteredHex64 { decoder, frame, ticket_qualified_panel: true, court_policy: Some(_), .. }) = self.qf1
+            else { return Err(invalid("GC2 registration requires a funded registered winner contract")); };
+        if decoder.frame_tokens != kaspa_consensus_core::palw_gc2::runtime::SEED_TOKENS {
+            return Err(invalid("GC2 registration must use the explicit full64 input geometry"));
+        }
+        let inner = self.registration_preimage(preparation, rounds, owner, max_tokens)?;
+        let terms = kaspa_consensus_core::palw_gc2::runtime::derive_terms(profile, &inner, class, base, frame)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("GC2 registration runtime differs: {e:?}")))?;
+        kaspa_consensus_core::palw_gc2::registration::wrap(&inner, terms).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("GC2 registration wrapper: {e:?}")))
+    }
+
     /// Canonical owner-signed preimage committed by the EXEC registration key.
     pub fn registration_preimage(
         &self,
@@ -225,9 +244,20 @@ impl ExecInputTerms<'_> {
         self.threshold()?;
         let job = prompt_token_ids_root_v1(self.job_tokens).map_err(|_| invalid("invalid job token commitment"))?;
         let mut c = Vec::new();
-        if let Some(Qf1Use::RegisteredHex64 { decoder, accepted, source_digest, ticket_qualified_panel, court_policy, post_final, .. }) = self.qf1 {
-            use kaspa_consensus_core::palw_tb1::exec_registration::{HEX64_PAID_CONTEXT_DOMAIN, HEX64_TICKET_QUALIFIED_DOMAIN};
-            c.extend_from_slice(if post_final.is_some() { kaspa_consensus_core::palw_tb1::exec_registration::HEX64_POST_FINAL_DOMAIN } else if court_policy.is_some() { kaspa_consensus_core::palw_tb1::exec_registration::HEX64_COURT_CONTEXT_DOMAIN } else if ticket_qualified_panel { HEX64_TICKET_QUALIFIED_DOMAIN } else { HEX64_PAID_CONTEXT_DOMAIN });
+        if let Some(Qf1Use::RegisteredHex64 { decoder, accepted, source_digest, ticket_qualified_panel, court_policy, post_final, deferred_award, .. }) = self.qf1 {
+            use kaspa_consensus_core::palw_tb1::exec_registration::{
+                HEX64_COURT_CONTEXT_DOMAIN, HEX64_DEFERRED_AWARD_DOMAIN, HEX64_PAID_CONTEXT_DOMAIN,
+                HEX64_POST_FINAL_DOMAIN, HEX64_TICKET_QUALIFIED_DOMAIN,
+            };
+            let domain = match (deferred_award, post_final, court_policy, ticket_qualified_panel) {
+                (Some(_), Some(_), _, _) => HEX64_DEFERRED_AWARD_DOMAIN,
+                (Some(_), None, _, _) => return Err(invalid("deferred award requires signed post-Final terms")),
+                (None, Some(_), _, _) => HEX64_POST_FINAL_DOMAIN,
+                (None, None, Some(_), _) => HEX64_COURT_CONTEXT_DOMAIN,
+                (None, None, None, true) => HEX64_TICKET_QUALIFIED_DOMAIN,
+                (None, None, None, false) => HEX64_PAID_CONTEXT_DOMAIN,
+            };
+            c.extend_from_slice(domain);
             for root in [accepted, decoder.descriptor, source_digest] {
                 c.extend_from_slice(root.as_byte_slice());
             }
@@ -294,8 +324,16 @@ impl ExecInputTerms<'_> {
                 }
             }
         }
-        if let Some(Qf1Use::RegisteredHex64 { post_final: Some(terms), .. }) = self.qf1 {
+        if let Some(Qf1Use::RegisteredHex64 { post_final: Some(terms), deferred_award, .. }) = self.qf1 {
             c.extend(borsh::to_vec(&terms)?);
+            if let Some(award) = deferred_award {
+                use kaspa_consensus_core::palw_tb1::exec_registration::DeferredAwardTerms;
+                let deadline = self.moe2_quote.ok_or_else(|| invalid("missing deferred award funding"))?.deadline;
+                if DeferredAwardTerms::from_policy(award.policy_digest, terms, deadline, award.economic_depth) != Some(award) {
+                    return Err(invalid("deferred award does not match the signed Final window and quote"));
+                }
+                c.extend_from_slice(&award.wire_bytes());
+            }
         }
         if let Some(quote) = self.moe2_quote {
             if quote.model != self.class_id
@@ -575,8 +613,8 @@ impl<'a> ExecInputBatch<'a> {
         slot: u64,
         max_close_bytes: usize,
     ) -> io::Result<BranchExecInput<'a>> {
-        let parent = state.last_point().ok_or_else(|| invalid("missing native EXEC parent"))?.block;
-        let (receipt, certificate) = state.tb1_certified_exec(parent, close).ok_or_else(|| invalid("missing certified native EXEC close"))?;
+        let parent = state.last_point().ok_or(kaspa_consensus_core::palw_state_v2::CertifiedExecReadError::MissingPoint { close })?.block;
+        let (receipt, certificate) = state.read_certified_exec(parent, close)?;
         let closure = if native.get_sink() == parent {
             match native.palw_tb1_certified_exec(parent, close) {
                 Ok((accepted, seed)) => {
@@ -833,6 +871,9 @@ impl<'a> ExecInputBatch<'a> {
     ) -> io::Result<DerivedExecInput<'a>> {
         let entry = self.entries.get(&slot).ok_or_else(|| invalid("unknown closed EXEC slot"))?;
         let (c, terms) = (&entry.context, entry.terms);
+        if kaspa_consensus_core::palw_gc2::registration::split_wrapper(c).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("invalid GC2 wrapper: {e:?}")))?.is_some() {
+            return Err(invalid("GC2 input requires the full-width runtime and native anchor, not a legacy EXEC seed"));
+        }
         let (attempt, tokens) = if let Some(mode) = terms.qf1 {
             let attempt = kaspa_consensus_core::palw_qf1::attempt(c, seed).map_err(invalid)?;
             let tokens = match mode {

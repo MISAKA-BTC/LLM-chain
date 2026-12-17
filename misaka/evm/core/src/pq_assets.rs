@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
 use revm::{
     Database, FrameOrResult, FrameResult,
     handler::register::EvmHandler,
-    interpreter::{CallOutcome, CreateOutcome, Gas, InstructionResult, InterpreterResult, opcode},
+    interpreter::{CallOutcome, CallScheme, CreateOutcome, Gas, InstructionResult, InterpreterResult, opcode},
     primitives::{Address, B256, Bytes, EVMError, KECCAK_EMPTY},
 };
 use std::{
@@ -76,9 +76,23 @@ impl AssetContext for Option<&crate::executor::PqExecutionAuthority<'_>> {
     fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> { *self }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ExecutionMode {
+    Persistent,
+    ReadOnlySimulation,
+}
+
 pub(crate) fn register<DB: Database, EXT: AssetContext>(
     handler: &mut EvmHandler<'_, EXT, DB>,
     market: Option<crate::model_market::MarketHandlers>,
+) {
+    register_for_mode(handler, market, ExecutionMode::Persistent);
+}
+
+pub(crate) fn register_for_mode<DB: Database, EXT: AssetContext>(
+    handler: &mut EvmHandler<'_, EXT, DB>,
+    market: Option<crate::model_market::MarketHandlers>,
+    mode: ExecutionMode,
 ) {
     // Shanghai SELFDESTRUCT transfers value outside the CALL hook and can
     // destroy reviewed code. The launch ruleset disables it in all frames.
@@ -88,6 +102,11 @@ pub(crate) fn register<DB: Database, EXT: AssetContext>(
     let prev_create = handler.execution.create.clone();
     handler.execution.create = Arc::new(move |ctx, inputs| {
         let auth = ctx.external.authority().ok_or_else(|| EVMError::Custom("missing PQ frame authority".into()))?;
+        // A runtime pin does not authorize constructor code or its initial storage.
+        // This covers internal CREATE and CREATE2 even with zero endowment.
+        if mode == ExecutionMode::Persistent {
+            return Ok(FrameOrResult::Result(FrameResult::Create(CreateOutcome::new(refused(inputs.gas_limit), None))));
+        }
         let nonce = ctx.evm.load_account(inputs.caller)?.info.nonce;
         let address = inputs.created_address(nonce);
         let occupied = auth.legacy_reserved.binary_search(&address.into_array()).is_ok()
@@ -109,7 +128,7 @@ pub(crate) fn register<DB: Database, EXT: AssetContext>(
         let sender = inputs.caller;
         let target = inputs.target_address;
         let code = inputs.bytecode_address;
-        let delegate = target != code;
+        let delegate = target != code || matches!(inputs.scheme, CallScheme::DelegateCall | CallScheme::CallCode);
         let door = native_door(code);
         let mut permitted = true;
         // EC signature recovery and alt_bn128 operations are unavailable even via
@@ -122,7 +141,7 @@ pub(crate) fn register<DB: Database, EXT: AssetContext>(
                 m.fences().evm_active && (code.into_array() == MISAKA_MODEL_WRITER.as_bytes() || m.facade_v2(&code).is_some())
             });
         }
-        if delegate && (contracts.contains_key(&target) || door) {
+        if delegate && (mode == ExecutionMode::Persistent || contracts.contains_key(&target) || door) {
             permitted &= !door && contracts.get(&target).is_some_and(|c| c.delegates.contains(&code)) && contracts.contains_key(&code);
         }
         for address in [target, code] {
@@ -131,6 +150,17 @@ pub(crate) fn register<DB: Database, EXT: AssetContext>(
                     && pin.code_hash != B256::ZERO
                     && ctx.evm.load_account(address)?.info.code_hash == pin.code_hash;
             }
+        }
+        // Zero-value CALL can still mutate storage or grant authority. Only the
+        // isolated eth_call simulator may run unreviewed code. Reserved protocol
+        // addresses must not fall through to legacy bytecode when a hook is off.
+        if mode == ExecutionMode::Persistent && !contracts.contains_key(&code) {
+            let hash = ctx.evm.load_account(code)?.info.code_hash;
+            let bytes = code.into_array();
+            permitted &= hash == KECCAK_EMPTY
+                && code != Address::ZERO
+                && (kaspa_consensus_core::pq_accounts::protocol_address(bytes)
+                    || registry.pq_address_bound(bytes).map_err(|e| EVMError::Custom(e.to_string()))?);
         }
         if inputs.transfers_value() || (door && !inputs.is_static) {
             let mut check_account = |address: Address| -> Result<bool, EVMError<DB::Error>> {
@@ -208,7 +238,15 @@ mod tests {
         let run = |auth: &PqExecutionAuthority, call: &EthCall| {
             simulate_call_with_authority(&snapshot, &env, call, Some(auth)).unwrap().success
         };
+        // Read-only inspection is allowed, but the persistent rules used by
+        // block execution and gas estimates reject even a zero-value CALL.
         assert!(run(&auth, &call));
+        assert!(crate::sim::estimate_gas_with_authority(&snapshot, &env, &call, Some(&auth)).is_err());
+        assert!(crate::sim::estimate_gas(&snapshot, &env, &call).is_ok());
+        let create = EthCall { from: EvmAddress::from_bytes(sender), to: None, data: vec![opcode::STOP], ..Default::default() };
+        assert!(run(&auth, &create));
+        assert!(crate::sim::estimate_gas_with_authority(&snapshot, &env, &create, Some(&auth)).is_err());
+        assert!(crate::sim::simulate_call(&snapshot, &env, &create).unwrap().success);
         let payment = EthCall { from: EvmAddress::from_bytes(sender), value: EvmU256::from_u128(1), ..call.clone() };
         assert!(!run(&auth, &payment));
         assert!(crate::sim::estimate_gas_with_authority(&snapshot, &env, &payment, Some(&auth)).is_err());

@@ -13,6 +13,58 @@ use crate::tx::ScriptPublicKey;
 #[cfg(test)]
 mod debit_tests;
 mod winner_permit;
+mod exec_credit;
+pub(crate) mod minimal_review;
+pub use minimal_review::MinimalReviewAwardReceiptV2;
+pub mod gc2_confirmation;
+mod gc2_discovery;
+mod gc2_settlement;
+#[cfg(all(test,feature="private-integration-config"))]
+mod gc2_release_regression;
+pub(in crate::palw_state_v2) use gc2_settlement::ReleaseEdge;
+mod maturity_candidate;
+mod paired_fill;
+mod maturity_progress;
+mod maturity_receipt;
+mod maturity;
+mod maturity_codec;
+mod worker_forfeiture;
+mod worker_forfeiture_fold;
+pub(crate) use worker_forfeiture::is_terminal as is_worker_forfeiture_terminal;
+mod custody_view;
+pub use custody_view::{DeferredCustodyAmounts, DeferredCustodyDebitView, DeferredCustodyPhase, DeferredCustodyPoint, DeferredCustodyView, WorkerForfeitureView};
+pub(crate) use maturity_codec::{check_maturity_snapshot, scan_maturity_row};
+pub use maturity_progress::{DeferredMaturityBudget, DeferredMaturityCharge};
+/// Current one-model SourceReservation (237 B), fixed custody/quote/market
+/// (1097 B including that reservation), and at most 3 PANEL + 64 BFT rows
+/// of 72 B each. Keep the canonical wire format unchanged.
+pub const MAX_DEFERRED_AWARD_CUSTODY_BYTES:usize=5921;
+pub const MAX_DEFERRED_AUTHORITY_READ_BYTES:u64=super::gc2_original_receipt::MAX_AUTHORIZATION_READ_BYTES as u64;
+impl DeferredMaturityBudget {
+    /// Admission/adoption check. Do not accept a signed Original whose later
+    /// canonical custody or maturity receipt can poison the bounded cursor.
+    pub fn check_gc2_depth(self,original:u64,confirmation:u32)->Result<(),&'static str>{
+        let (_,_,progress)=self.bounds(original)?;
+        if confirmation==0 || (confirmation as usize)>gc2_discovery::Gc2Search::max_refs(progress,self.max_custody_bytes) {
+            return Err("original custody and progress cannot retain the required GC2 depth");
+        }
+        Ok(())
+    }
+    pub fn check_original_contract(self,depth:u64)->Result<(),&'static str>{
+        self.bounds(depth)?;
+        let required=maturity_receipt::MaturityReceipt::max_bytes(depth)?
+            .max(MAX_DEFERRED_AWARD_CUSTODY_BYTES);
+        if required>self.max_custody_bytes {
+            return Err("maturity profile cannot retain the original signed source and receipt");
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+pub(super) use maturity_progress::{MaturitySearch, advance_search};
+pub(in crate::palw_state_v2) use maturity::{DeferredSourceDebit, advance_deferred_maturity_with_gc2};
+pub(crate) use maturity_receipt::check_opening as check_maturity_opening;
+pub use maturity_candidate::{DeferredAccountingPlan, DeferredCashPlan, DeferredMarketPlan, DeferredSettlementCandidate};
 pub(crate) use winner_permit::{award_permit_horizon, validate_winner_permits};
 /// A selected-state failure carries its authenticated root through the node's I/O boundary.
 #[derive(Debug, thiserror::Error)]
@@ -84,11 +136,88 @@ pub fn source_script(genesis: Hash64, reference: Moe2AwardReference, expiry_burn
     crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payload)
 }
 
+/// v5 custody output. Ordinary script execution always ends with false.
+pub fn deferred_source_script(genesis: Hash64, reference: Moe2AwardReference) -> ScriptPublicKey {
+    use sha3::{Digest, Sha3_512};
+    let digest = Sha3_512::new().chain_update(b"MISAKA/PALW/MOE3/custody/v1")
+        .chain_update(genesis.as_bytes()).chain_update(reference.encode()).finalize();
+    // Two pushed fields, each dropped, followed by OP_FALSE. The output
+    // stays in the UTXO set for a later, consensus-authorized debit.
+    let script = [DEFERRED_CUSTODY_PREFIX, digest.as_slice(), DEFERRED_CUSTODY_SUFFIX].concat();
+    ScriptPublicKey::from_vec(0, script)
+}
+
+const DEFERRED_CUSTODY_PREFIX: &[u8] = b"\x08MOE3LOCK\x75\x40";
+const DEFERRED_CUSTODY_SUFFIX: &[u8] = &[0x75, 0x00];
+
+pub fn is_deferred_source_script(script: &ScriptPublicKey) -> bool {
+    script.version() == 0 && script.script().strip_prefix(DEFERRED_CUSTODY_PREFIX)
+        .and_then(|rest| rest.strip_suffix(DEFERRED_CUSTODY_SUFFIX)).is_some_and(|digest| digest.len() == 64)
+}
+
+impl PalwChainStateV2 {
+    pub fn moe3_source_script(&self, genesis: Hash64, job: Moe2AwardReference, expiry_burn: bool) -> ScriptPublicKey {
+        if self.qf1_has_deferred_award(job.claim) {
+            deferred_source_script(genesis, job)
+        } else {
+            source_script(genesis, job, expiry_burn)
+        }
+    }
+}
+
 /// RPC-only template request. The block commits the derived P2PKH script;
 /// these request bytes do not consume the coinbase extra-data budget.
 pub const SOURCE_REQUEST: &[u8; 8] = b"MOE3SRC1";
 
 pub const SOURCE_REQUEST_V2: &[u8; 8] = b"MOE3SRC2";
+pub const SOURCE_REQUEST_DEFERRED: &[u8; 8] = b"MOE3SRC3";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourceContract {
+    Legacy,
+    Expiry,
+    Deferred,
+}
+
+impl SourceContract {
+    pub fn from_request(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(SOURCE_REQUEST_DEFERRED) { Some(Self::Deferred) }
+        else if bytes.starts_with(SOURCE_REQUEST_V2) { Some(Self::Expiry) }
+        else if bytes.starts_with(SOURCE_REQUEST) { Some(Self::Legacy) }
+        else { None }
+    }
+
+    pub fn matches_source(self, expiry_active: bool) -> bool {
+        match self {
+            Self::Legacy => !expiry_active,
+            Self::Expiry => expiry_active,
+            Self::Deferred => true,
+        }
+    }
+
+    pub fn script(self, genesis: Hash64, job: Moe2AwardReference) -> ScriptPublicKey {
+        match self {
+            Self::Legacy => source_script(genesis, job, false),
+            Self::Expiry => source_script(genesis, job, true),
+            Self::Deferred => deferred_source_script(genesis, job),
+        }
+    }
+}
+
+/// The paid Devnet source block commits to the Final it funds. Its own BASE
+/// work validates the header but carries no separate claim for this subsidy.
+const PAID_DEVNET_SOURCE_MARKER: &[u8; 8] = b"MDVSRC01";
+
+pub fn paid_devnet_source_marker(claim: Hash64) -> Vec<u8> {
+    [PAID_DEVNET_SOURCE_MARKER.as_slice(), claim.as_byte_slice()].concat()
+}
+
+pub fn paid_devnet_source_claim(coinbase_payload: &[u8]) -> Option<Hash64> {
+    let extra = crate::coinbase::coinbase_payload_extra_data(coinbase_payload)?;
+    let (extra, _) = crate::palw_exec_v2_anchor::palw_exec_v2_anchor_split(extra).ok()?;
+    Some(Hash64::from_bytes(extra.strip_prefix(PAID_DEVNET_SOURCE_MARKER)?.try_into().ok()?))
+}
+
 
 /// Public source templates use the network admission schedule. Mainnet additionally
 /// requires the governance manifest bound to its genesis.
@@ -103,13 +232,21 @@ pub fn source_template_request(genesis: Hash64, reference: Moe2AwardReference) -
 
 pub fn source_template_request_at(genesis: Hash64, reference: Moe2AwardReference, expiry_burn: bool) -> Vec<u8> {
     let tag = if expiry_burn { SOURCE_REQUEST_V2 } else { SOURCE_REQUEST };
+    source_request_bytes(genesis, reference, tag)
+}
+
+pub fn deferred_source_template_request(genesis: Hash64, reference: Moe2AwardReference) -> Vec<u8> {
+    source_request_bytes(genesis, reference, SOURCE_REQUEST_DEFERRED)
+}
+
+fn source_request_bytes(genesis: Hash64, reference: Moe2AwardReference, tag: &[u8; 8]) -> Vec<u8> {
     // gRPC represents extra_data as a UTF-8 string, whereas wRPC uses bytes.
     let wire = [genesis.as_byte_slice().as_slice(), reference.encode().as_slice()].concat();
     [tag.as_slice(), faster_hex::hex_string(&wire).as_bytes()].concat()
 }
 
 pub fn source_template_reference(genesis: Hash64, request: &[u8]) -> Result<Moe2AwardReference, &'static str> {
-    let hex = request.strip_prefix(SOURCE_REQUEST).or_else(|| request.strip_prefix(SOURCE_REQUEST_V2)).ok_or("missing MOE3 source request tag")?;
+    let hex = request.strip_prefix(SOURCE_REQUEST).or_else(|| request.strip_prefix(SOURCE_REQUEST_V2)).or_else(|| request.strip_prefix(SOURCE_REQUEST_DEFERRED)).ok_or("missing MOE3 source request tag")?;
     let mut wire = [0; 64 + Moe2AwardReference::ENCODED_LEN];
     if hex.len() != 2 * wire.len() || faster_hex::hex_decode(hex, &mut wire).is_err() {
         return Err("invalid MOE3 source request encoding");
@@ -184,7 +321,7 @@ impl AwardReceipt {
     }
 }
 
-pub(super) fn row(kind: u8, id: &[u8]) -> Vec<u8> {
+pub(crate) fn row(kind: u8, id: &[u8]) -> Vec<u8> {
     let mut bytes = b"MOE3".to_vec();
     bytes.push(kind);
     bytes.extend_from_slice(id);
@@ -198,6 +335,113 @@ pub struct IssuedFunding {
     pub attempt: [u8; 32],
     pub source_daa: u64,
     pub expiry_close_slot: Option<(Hash64, u64)>,
+}
+
+#[derive(Clone, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub(crate) struct LockedAward {
+    subject: Hash64,
+    policy: Hash64,
+    award_daa: u64,
+    award_blue: u64,
+    output_remainder: u64,
+    bft_service_planned: bool,
+    market: PendingMarket,
+    service: Vec<(Hash64, u64)>,
+}
+
+impl LockedAward {
+    pub(crate) fn bft_service_planned(&self) -> bool { self.bft_service_planned }
+
+    pub(crate) fn check(
+        &self, route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64,
+        receipt: &AwardReceipt, funding: &IssuedFunding,
+    ) -> Result<(), &'static str> {
+        let terms = super::qf1_terminal_court::deferred_award_contract(route, claim).ok_or("missing v5 award contract")?;
+        let selected: Hash64 = route.aux_row(TABLE, &[super::qf1_terminal_court::POST_FINAL_SUBJECT.as_slice(), claim.as_byte_slice()].concat())
+            .ok_or("missing v5 award Final")?;
+        let service = self.service.iter().try_fold(0u64, |sum, (_, amount)| sum.checked_add(*amount));
+        let expected_service = receipt.panel.checked_add(if self.bft_service_planned { receipt.bft } else { 0 });
+        if receipt.bft_paid || self.policy != terms.policy_digest || self.subject != selected || self.market.claim != claim
+            || !(funding.source_daa..=terms.last_award_daa).contains(&self.award_daa)
+            || receipt.coinbase.checked_add(self.output_remainder) != Some(funding.output_value)
+            || service.is_none() || service != expected_service
+        {
+            return Err("deferred MOE3 custody differs from the accepted award");
+        }
+        self.market.checked_source(receipt)?;
+        Ok(())
+    }
+}
+
+/// Inputs to the v5 economic precondition. This does not release a UTXO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DeferredEconomicReadiness {
+    court_ready: bool,
+    frontier_covers_award: bool,
+    later_anchors: u64,
+    required: u64,
+}
+
+impl DeferredEconomicReadiness {
+    pub(super) fn ready(self) -> bool {
+        self.required != 0 && self.court_ready && self.frontier_covers_award && self.later_anchors >= self.required
+    }
+}
+
+/// The frontier and award must be comparable on the selected chain of the state being read.
+fn frontier_covers_award(
+    award: Hash64, award_blue: u64, frontier: (u64, Hash64), state_tip: Hash64,
+    mut is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
+) -> bool {
+    let (frontier_blue, frontier_block) = frontier;
+    frontier_block != Hash64::default() && frontier_blue >= award_blue
+        && (frontier_blue != award_blue || frontier_block == award)
+        && is_chain_ancestor(award, frontier_block) && is_chain_ancestor(frontier_block, state_tip)
+}
+
+#[cfg(test)]
+mod terminal_consumption_tests {
+    use super::*;
+    use super::super::gc2_original_receipt::{self, tests::{forfeiture_manifest_fixture, install_forfeiture_source}};
+
+    #[test]
+    fn terminal_award_reauthenticates_contract_specific_consumption() {
+        let h = Hash64::from_u64_word;
+        for gc2 in [false, true] {
+            let (mut route, legacy, _, mut receipt, funding, _) = maturity_receipt::restore_tests::fixture(false);
+            let (claim, label, consumed_key, consumed_value) = if gc2 {
+                let claim = install_forfeiture_source(&mut route, &forfeiture_manifest_fixture(), h(7), 2,
+                    receipt.reservation, h(34), h(33), 30);
+                let source = gc2_original_receipt::read_source(&route, claim).unwrap().unwrap();
+                receipt.work = source.subject.work_key;
+                let label = crate::palw_gc2::container_attempt_label(source.subject.attempt);
+                let key = [gc2_original_receipt::CONSUMED_ATTEMPT, source.subject.attempt.as_byte_slice()].concat();
+                (claim, label, key, borsh::to_vec(&(claim, receipt.work)).unwrap())
+            } else {
+                (legacy, funding.attempt, row(b'a', &funding.attempt), borsh::to_vec(&legacy).unwrap())
+            };
+            receipt.market_terminal = Some(h(40));
+            receipt.unallocated_cash = receipt.purchase + receipt.lp_cash;
+            receipt.check_conservation().unwrap();
+            route.aux.insert((TABLE, row(b'r', claim.as_byte_slice())), borsh::to_vec(&receipt).unwrap());
+            for key in [row(b's', receipt.source.as_byte_slice()), row(b'w', receipt.work.as_byte_slice())] {
+                route.aux.insert((TABLE, key), borsh::to_vec(&claim).unwrap());
+            }
+            if gc2 {
+                route.aux.insert((TABLE, row(b'a', &label)), borsh::to_vec(&claim).unwrap());
+            }
+            let mut state = PalwChainStateV2::genesis();
+            state.kernel_route = Some(route);
+            assert!(state.moe3_terminal_award(claim, &label).is_none());
+            let route = state.kernel_route.as_mut().unwrap();
+            if gc2 { route.aux.remove(&(TABLE, row(b'a', &label))); }
+            route.aux.insert((TABLE, consumed_key), consumed_value);
+            assert_eq!(state.moe3_terminal_award(claim, &label), Some(receipt));
+            let mut wrong = label;
+            wrong[0] ^= 1;
+            assert!(state.moe3_terminal_award(claim, &wrong).is_none());
+        }
+    }
 }
 
 pub(crate) fn funding_owner_key(outpoint: crate::tx::TransactionOutpoint) -> Vec<u8> {
@@ -216,6 +460,10 @@ pub(super) fn position(model: Hash64, miner: PalwBondKeyV2) -> Vec<u8> {
 impl PalwChainStateV2 {
     /// Pending winners spend the market allocation of their already accepted award.
     fn market_retry_authorized(&self, claim: Hash64, receipt: &AwardReceipt, daa: u64, cut: Option<u64>) -> Result<bool, PalwStateV2Error> {
+        if !self.fast_final_new_effects_checked(claim)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid FastFinal600 market contract"))? {
+            return Ok(false);
+        }
         let route = self.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing MOE3 retry ledger"))?;
         if !winner_permit::qualified(route, claim) {
             return Ok(self.model_mining_authorized_at_cut(receipt.model, daa, cut));
@@ -230,8 +478,12 @@ impl PalwChainStateV2 {
         let receipt: AwardReceipt = route.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))?;
         receipt.market_terminal?;
         receipt.check_conservation().ok()?;
-        let uses = [row(b's', receipt.source.as_byte_slice()), row(b'w', receipt.work.as_byte_slice()), row(b'a', attempt)];
-        uses.iter().all(|k| route.aux_row::<Hash64>(TABLE, k) == Some(claim)).then_some(receipt)
+        if route.aux_row::<Hash64>(TABLE, &row(b's', receipt.source.as_byte_slice())) != Some(claim) { return None; }
+        let owns = self.award_owns_consumption_at(claim, attempt, receipt.work, |source| Moe2AwardReference {
+            claim, attempt: *attempt, close: source.work.execution_anchor, slot: source.work.exec_slot,
+            reservation: receipt.reservation,
+        }).ok()?;
+        owns.then_some(receipt)
     }
 
     /// Resolve a template commitment against an unspent slot and its accepted
@@ -247,7 +499,9 @@ impl PalwChainStateV2 {
         job.check_parent_unspent(self).map_err(|reason| (AlreadyExists, reason))?;
         let row = job.reservation_status(self, daa)?;
         let model = row.model.ok_or((InvalidData, "MOE3 reservation lacks its model"))?.0;
-        let subject = self.qf1_final_attempt_owner(&job.attempt).ok_or((NotFound, "missing MOE3 Final for attempt"))?;
+        let subject = self.qf1_final_attempt_owner_for(job)
+            .map_err(|_| (InvalidData, "invalid full-width MOE3 Final source"))?
+            .ok_or((NotFound, "missing MOE3 Final for attempt"))?;
         let receipt = self.fow1_public_final_receipt(&subject.as_bytes()).ok_or((NotFound, "missing MOE3 Final receipt"))?;
         if receipt.claim != job.claim { return Err((InvalidInput, "MOE3 Final belongs to another claim").into()); }
         if self.common_model_stopped(model) { return Err(FundingError::Halted); }
@@ -267,6 +521,16 @@ impl PalwChainStateV2 {
         }
         if !self.qf1_award_court_ready(job.claim, daa) {
             return Err((WouldBlock, "MOE3 funding requires a released Court decision").into());
+        }
+        if self.minimal_review_original_offer(job.claim).map_err(|_| (InvalidData, "invalid minimal Original contract"))?.is_some() {
+            let nominal=self.minimal_review_nominal_reward(job.claim)
+                .map_err(|_| (WouldBlock, "minimal award awaits native CCU approval"))?
+                .ok_or((InvalidData, "minimal Original lacks native reward terms"))?;
+            self.minimal_review_reward_quote(job.claim,nominal.reward)
+                .map_err(|_| (WouldBlock, "minimal award awaits fee finalization"))?
+                .ok_or((InvalidData, "minimal Original lacks fee finalization owner"))?;
+        } else {
+            self.qf1_deferred_award_ready(job.claim, subject, daa).map_err(|reason| (WouldBlock, reason))?;
         }
         self.fow1_public_original(job.claim).ok_or(FundingError::Reservation(NotFound, "missing MOE3 registered Original"))
     }
@@ -321,9 +585,17 @@ impl PalwChainStateV2 {
                 return Err(invalid("MOE3 funding binding differs from award inclusion boundary"));
             }
             if let Some(funding) = funding {
-                if funding.expiry_close_slot.is_some() && self.last_point().is_some_and(|p| p.block == receipt.block) {
-                    let claim = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| invalid("invalid MOE3 award key"))?);
-                    let debit = market_expiry::ServiceDebit::from_award(claim, &receipt, &funding).map_err(invalid)?;
+                let claim = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| invalid("invalid MOE3 award key"))?);
+                let locked: Option<LockedAward> = route.aux_row(TABLE, &row(b'L', claim.as_byte_slice()));
+                if let Some(locked) = &locked {
+                    check_maturity_opening(route, claim, locked, &receipt, &funding).map_err(invalid)?;
+                    self.check_moe3_maturity_headers(claim, &mut header_daa)?;
+                    if included.is_some_and(|daa| daa != locked.award_daa) {
+                        return Err(invalid("MOE3 custody DAA differs from its award header"));
+                    }
+                }
+                if locked.is_none() && funding.expiry_close_slot.is_some() && self.last_point().is_some_and(|p| p.block == receipt.block) {
+                    let debit = market_expiry::ServiceDebit::from_native_award(route,claim, &receipt, &funding).map_err(invalid)?;
                     if (debit.service_sompi > 0) != (pending_service == Some(claim)) {
                         return Err(invalid("missing or unexpected service debit at award tip"));
                     }
@@ -366,6 +638,94 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'U', claim.as_byte_slice()))
     }
 
+    /// Diagnostics for v5 custody on the exact selected state. The safe
+    /// frontier is checked independently from later authenticated Finals.
+    pub fn moe3_deferred_award_status(&self, claim: Hash64) -> Result<Option<serde_json::Value>, &'static str> {
+        self.moe3_deferred_award_status_with_history(claim, |low, high| low == high)
+    }
+
+    pub fn moe3_deferred_award_status_with_history(
+        &self, claim: Hash64, is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
+    ) -> Result<Option<serde_json::Value>, &'static str> {
+        let Some(view)=self.moe3_deferred_custody_view(claim).map_err(|error|match error {
+            PalwStateV2Error::DeltaMismatch(why)=>why,
+            _=>"invalid deferred custody view",
+        })? else{return Ok(None)};
+        let route=self.kernel_route.as_ref().ok_or("missing deferred custody state")?;
+        let raw=route.aux.get(&(TABLE,row(b'L',claim.as_byte_slice()))).ok_or("missing deferred custody row")?;
+        let locked=LockedAward::decode_bounded(raw,raw.len())?;
+        let receipt=self.moe3_award_receipt(claim).ok_or("missing deferred award receipt")?;
+        let terms=super::qf1_terminal_court::deferred_award_contract(route,claim).ok_or("missing deferred award policy")?;
+        let gc2_pending=view.phase==DeferredCustodyPhase::Locked && maturity::gc2_maturity_pending(self,self,claim)?;
+        let readiness=if view.phase==DeferredCustodyPhase::Locked && !gc2_pending {
+            Some(self.deferred_economic_readiness(claim,&receipt,&locked,terms.economic_depth,is_chain_ancestor)?)
+        }else{None};
+        let mut status=serde_json::json!({
+            "custody":view.phase.as_str(),
+            "awardDaa":locked.award_daa,
+            "awardBlue":locked.award_blue,
+            "fundedRewardSompi":receipt.coinbase,
+            "outputRemainderSompi":locked.output_remainder,
+            "courtReady":readiness.as_ref().map(|r|r.court_ready),
+            "safeFrontierCoversAward":readiness.as_ref().map(|r|r.frontier_covers_award),
+            "eligibleLaterAnchorsUpToRequired":readiness.as_ref().map(|r|r.later_anchors),
+            "requiredLaterAnchors":if gc2_pending {None}else{Some(terms.economic_depth)},
+            "economicConditionsMet":if gc2_pending {Some(false)}else{readiness.as_ref().map(|r|r.ready())},
+            "economicPendingReason":if gc2_pending {Some("gc2-selected-confirmation-unavailable")}else{None},
+            "maturityCommitted":view.maturity.is_some(),
+            "marketTerminated":view.market_terminal.is_some(),
+            "serviceDebitSompi":view.service.map_or(0,|debit|debit.debit),
+            "marketReserveDebitSompi":view.market_reserve.map_or(0,|debit|debit.debit),
+            "expiryBurnSompi":view.expiry_burn.map_or(0,|debit|debit.debit),
+            "workerForfeitBurnSompi":view.worker_forfeiture.map_or(0,|loss|loss.worker_burned),
+            "retainedCustodySompi":view.remainder.map_or(0,|(_,amount)|amount),
+            // The remaining source is still constrained; any issued POSITION
+            // or funded service queue has its own availability rules.
+            "spendable":false,
+        });
+        if let Some(source)=self.gc2_original_source(claim).map_err(|_|"invalid GC2 status Original")?
+            && crate::palw_gc2::registration::funds_court_fault(source.version) {
+            let manifest=self.gc2_protocol_manifest().map_err(|_|"invalid GC2 status profile")?.ok_or("missing GC2 status profile")?;
+            let point=self.last_point().ok_or("missing selected GC2 status point")?;
+            let own=self.gc2_selected_certification_receipt(source.subject.work_key).map_err(|_|"invalid GC2 status certificate")?;
+            let fault=self.gc2_consensus_fault_receipt(source.work.protocol_profile).map_err(|_|"invalid GC2 status fault")?.is_some();
+            let court=self.qf1_v5_release_court_ready(claim,point.daa_score)?;
+            let issued=route.aux.get(&(TABLE,maturity_receipt::claim_key(maturity_receipt::MATURE,claim)))
+                .map(|raw|gc2_settlement::Record::read_verified(route,claim,raw)).transpose()?;
+            let proof=issued.as_ref().map(|r|r.confirmed());
+            let reason=if view.worker_forfeiture.is_some(){Some("worker-forfeited")}
+                else if fault{Some("gc2-profile-court-fault")}
+                else if proof.is_some(){None}
+                else if own.is_none(){Some("gc2-own-gate-c-missing")}
+                else if !court{Some("gc2-court-pending")}
+                else{Some("gc2-awaiting-selected-confirmation")};
+            status["courtReady"]=court.into();
+            status["requiredLaterAnchors"]=manifest.confirmation_depth.into();
+            status["eligibleLaterAnchorsUpToRequired"]=serde_json::json!(proof.map(|p|p.depth));
+            status["economicConditionsMet"]=serde_json::json!(if fault||view.worker_forfeiture.is_some(){Some(false)}else if proof.is_some(){Some(true)}else if !court||own.is_none(){Some(false)}else{None});
+            status["economicPendingReason"]=serde_json::json!(reason);
+            status["gc2Confirmation"]=serde_json::json!({"selectedPoint":point.block,"ownCertificate":own.map(|v|v.certificate),
+                "requiredWorkLeHex":Hash64::from_bytes(manifest.confirmation_work_le),
+                "committedWorkLeHex":proof.map(|p|Hash64::from_bytes(p.total)),"committedDepth":proof.map(|p|p.depth),
+                "settlementParent":proof.map(|p|p.selected_parent),"profileFault":fault});
+        }
+        Ok(Some(status))
+    }
+
+    /// Branch-qualified readiness for diagnostics and the future atomic settlement plan.
+    /// Caller validates the retained terms, receipt and custody opening at this state.
+    pub(super) fn deferred_economic_readiness(
+        &self, claim: Hash64, receipt: &AwardReceipt, locked: &LockedAward, required: u64,
+        is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
+    ) -> Result<DeferredEconomicReadiness, &'static str> {
+        let tip = self.last_point().ok_or("missing deferred award selected point")?;
+        let daa = tip.daa_score;
+        let covers_award = frontier_covers_award(receipt.block, locked.award_blue, self.safe_frontier(), tip.block, is_chain_ancestor);
+        let court_ready = self.qf1_g14_anchor_economically_valid(claim, daa);
+        let count = self.qf1_economic_anchor_depth(locked.award_blue, daa, required)?;
+        Ok(DeferredEconomicReadiness { court_ready, frontier_covers_award: covers_award, later_anchors: count, required })
+    }
+
     pub fn moe3_award_receipt(&self, claim: Hash64) -> Option<AwardReceipt> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))
     }
@@ -384,24 +744,75 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, row(b'w', work.as_byte_slice()))))
     }
 
+    /// Inspect an award's two selected consumption owners (used by the paid
+    /// builder, Studio and the four-node award report). Only old contracts use
+    /// their 32-byte attempt row; mere presence never proves ownership.
+    pub fn moe3_award_owns_consumption(&self, reference: Moe2AwardReference, work: Hash64) -> std::io::Result<bool> {
+        self.award_owns_consumption_at(reference.claim, &reference.attempt, work, |_| reference)
+    }
+
+    /// Some readers have an external slot nomination; the archive has only
+    /// the award and its container label. In that case the slot must come from
+    /// the authenticated Original. Both paths use the same paid work owners.
+    fn award_owns_consumption_at(
+        &self, claim: Hash64, attempt: &[u8; 32], work: Hash64,
+        gc2_reference: impl FnOnce(&super::gc2_original_receipt::OriginalSource) -> Moe2AwardReference,
+    ) -> std::io::Result<bool> {
+        let Some(route) = &self.kernel_route else { return Ok(false) };
+        let owner = |k| -> std::io::Result<Option<Hash64>> {
+            route.aux.get(&(TABLE, k)).map(|raw| borsh::from_slice(raw)).transpose()
+        };
+        if owner(row(b'w', work.as_byte_slice()))? != Some(claim) { return Ok(false); }
+        match super::gc2_original_receipt::read_source(route, claim)? {
+            Some(source) => super::gc2_original_receipt::consumption_matches_source(route, &source, gc2_reference(&source), work),
+            None => Ok(owner(row(b'a', attempt))? == Some(claim)),
+        }
+    }
+
+    /// Selected ledger facts for a GC2 monetary award. Own certification and
+    /// economic release are distinct. No archive, elapsed-time or legacy
+    /// maturity evidence is sufficient for finality.
+    pub fn moe3_gc2_award_observation(&self, claim: Hash64) -> Result<Option<serde_json::Value>, &'static str> {
+        let Some(source) = self.gc2_original_source(claim).map_err(|_| "invalid GC2 reward Original")? else { return Ok(None) };
+        let Some(award) = self.moe3_award_receipt(claim) else { return Ok(None) };
+        let job = Moe2AwardReference { claim, close: source.work.execution_anchor, slot: source.work.exec_slot,
+            attempt: crate::palw_gc2::container_attempt_label(source.subject.attempt), reservation: source.reservation };
+        if award.reservation != job.reservation || !self.moe3_award_owns_consumption(job,award.work)
+            .map_err(|_| "invalid GC2 reward owners")? { return Err("GC2 award has no matching consumption"); }
+        let cert = self.gc2_selected_certification_receipt(source.subject.work_key)
+            .map_err(|_| "invalid selected GC2 reward certificate")?;
+        let own = cert.filter(|r| r.original == claim && r.attempt == source.subject.attempt
+            && r.execution_anchor == job.close);
+        let view = self.moe3_deferred_custody_view(claim).map_err(|_| "invalid GC2 reward custody")?;
+        let route = self.kernel_route.as_ref().ok_or("missing GC2 reward ledger")?;
+        // The Court may already have ruled before the bounded one-Claim
+        // sweep reaches this award. A ruling alone proves no money was burnt.
+        let refuted = route.aux.get(&(TABLE, key(b'F', claim.as_byte_slice()))).map(|raw|
+            borsh::from_slice::<crate::palw_tb1::qf1_terminal_carrier::Qf1RefutationReceipt>(raw)
+        ).transpose().map_err(|_| "invalid selected Court refutation")?.is_some();
+        let status = match view.as_ref().map(|v| v.phase) {
+            Some(DeferredCustodyPhase::WorkerForfeited) => "workerForfeited",
+            Some(DeferredCustodyPhase::Locked) if refuted => "courtRefuted",
+            Some(DeferredCustodyPhase::Locked) if own.is_some() => "certifiedImmature",
+            Some(DeferredCustodyPhase::Locked) if cert.is_none() => "awaitingGateC",
+            Some(DeferredCustodyPhase::Matured) => "matured",
+            Some(DeferredCustodyPhase::MarketFilled) => "marketFilled",
+            Some(DeferredCustodyPhase::MarketExpiredV2) => "marketExpired",
+            Some(DeferredCustodyPhase::MarketRetainedV1) => "marketRetained",
+            _ => "unavailable",
+        };
+        let retention = self.last_point().map(|p| self.gc2_trace_retention(claim, p.daa_score))
+            .transpose().map_err(|_| "invalid GC2 TRACE retention")?.flatten();
+        Ok(Some(serde_json::json!({ "status": status, "certificateId": own.map(|r|r.certificate),
+            "traceRetention": retention,
+            "workerBurnedSompi": view.and_then(|v|v.worker_forfeiture).map(|loss|loss.worker_burned.to_string()) })))
+    }
+
     pub fn moe3_attempt_consumed(&self, attempt: &[u8; 32]) -> bool {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, row(b'a', attempt))))
     }
 }
 
-impl crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
-    pub(super) fn issued_exec_credit(&self, work: Hash64) -> Option<(AwardReceipt, Hash64, u64)> {
-        let expiry: u64 = self.aux_row(TABLE, &row(b'e', work.as_byte_slice()))?;
-        let claim: Hash64 = self.aux_row(TABLE, &row(b'w', work.as_byte_slice()))?;
-        let award: AwardReceipt = self.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))?;
-        let source_claim: Hash64 = self.aux_row(TABLE, &row(b's', award.source.as_byte_slice()))?;
-        if expiry == 0 || award.work != work || source_claim != claim {
-            return None;
-        }
-        award.check_conservation().ok()?;
-        Some((award, claim, expiry))
-    }
-}
 
 /// The count precedes the seat vector in the canonical Borsh frame. Bound it
 /// before allocation just as the roster verifier does on the funding path.
@@ -529,6 +940,8 @@ pub struct Award {
     output_value: u64,
     expiry_burn: bool,
     panel: Vec<(PalwBondKeyV2, u64)>,
+    review: Option<super::minimal_review_fee::MinimalReviewRewardQuoteV1>,
+    minimal_proof: Option<gc2_confirmation::MinimalRewardSourceProofV1>,
 }
 
 impl Award {
@@ -538,27 +951,37 @@ impl Award {
     pub fn from_work(
         parent: &PalwChainStateV2, anchor: &PalwChainStateV2, slot: Moe2ExecSlot,
         source_sompi: u64, funding: crate::tx::TransactionOutpoint, output_value: u64, expiry_burn: bool, work: &CertifiedQf1Work<'_>, protocol_cut: Option<u64>,
+        minimal_proof: Option<&gc2_confirmation::MinimalRewardSourceProofV1>,
     ) -> Result<Self, &'static str> {
         let subject = work.certification_subject();
         let source = parent.last_point().ok_or("MOE3 source absent")?;
+        let review = parent.minimal_review_reward_quote(subject.source.claim, source_sompi)
+            .map_err(|_| "minimal award awaits its exact native fee and CCU settlement")?;
+        let issued = review.as_ref().map_or(source_sompi, |q| q.issued_sompi);
+        match (review.as_ref(),minimal_proof) {
+            (Some(_),Some(proof))=>proof.check_source(parent,&subject.source,proof.issuance_daa())
+                .map_err(|_|"minimal award lacks authenticated pre-issuance maturity")?,
+            (None,None)=>(),
+            _=>return Err("minimal maturity proof differs from original contract version"),
+        }
         if slot.quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms
             || subject.class != slot.quote.model || subject.work != work.key()
             || work.registered_readout().0 != source.block
             || anchor.last_point().is_none_or(|p| p.block != slot.quote.quote_anchor
                 || !anchor.model_mining_authorized_at_cut(subject.class, p.daa_score, protocol_cut))
             || !parent.paid_work_authorized(&subject, source.daa_score, protocol_cut)
-            || source_sompi == 0 || source_sompi > output_value || source_sompi > source.subsidy || source_sompi > slot.quote.limits.max_reward
+            || source_sompi == 0 || issued > output_value || (review.is_none() && source_sompi > source.subsidy) || source_sompi > slot.quote.limits.max_reward
         {
             return Err("MOE3 award differs from its signed source or quote");
         }
         subject.source.check_execution_slot(subject.source.claim, subject.source.attempt, &slot)?;
         let panel_total = source_sompi / 20;
-        let panel = if panel_total == 0 { Vec::new() } else {
+        let panel = if review.is_some() || panel_total == 0 { Vec::new() } else {
             let seats = work.panel_reward_bonds(parent)?;
             if seats.is_empty() { return Err("missing MOE3 approved Panel seats"); }
             crate::palw_model_market_v1::moe3::service_payments(&seats, panel_total).collect()
         };
-        Ok(Self { source: source.block, subject, slot, source_sompi, funding, output_value, expiry_burn, panel,
+        Ok(Self { source: source.block, subject, slot, source_sompi, funding, output_value, expiry_burn, panel, review, minimal_proof:minimal_proof.cloned(),
             anchor_market: anchor.moe3_market(subject.class).ok_or("missing MOE3 price anchor")? })
     }
 }
@@ -574,19 +997,33 @@ pub(super) fn apply(
     let model = subject.class;
     let work = subject.work;
     let c = award.source_sompi;
+    if parent.minimal_review_reward_quote(reference.claim,c).map_err(|_|bad("minimal award fee settlement unavailable"))? != award.review
+        || builder.state.minimal_review_reward_quote(reference.claim,c).map_err(|_|bad("minimal award fee settlement changed"))? != award.review {
+        return Err(bad("minimal award changes its native nominal or actual issuance"));
+    }
+    let issued = award.review.as_ref().map_or(c,|q|q.issued_sompi);
     let daa = point.daa_score;
+    match (&award.review,&award.minimal_proof) {
+        (Some(_),Some(proof))=>proof.check_source(parent,&reference,daa).map_err(|_|bad("minimal issuance maturity proof changed"))?,
+        (None,None)=>(),
+        _=>return Err(bad("minimal issuance proof or contract missing")),
+    }
     let slot = award.slot;
+    let gc2_attempt = builder.state.gc2_final_attempt_for(reference).map_err(|_| bad("invalid GC2 award source"))?;
+    let gc2_consumed = gc2_attempt.map(|attempt| builder.state.gc2_consumed_attempt_work(attempt))
+        .transpose().map_err(|_| bad("invalid GC2 consumed attempt"))?.flatten().is_some();
     if !builder.extras.private_common_admission || parent.last_point().map(|p| p.block) != Some(award.source)
         || !builder.state.paid_work_authorized(&subject, daa, builder.extras.current_protocol_cut)
         || !builder.state.qf1_award_court_ready(reference.claim, daa)
         || builder.state.private_moe2_exec_settlement(&reference.claim).is_some()
-        || builder.state.private_moe2_attempt_work(&reference.attempt).is_some()
+        || gc2_consumed || (gc2_attempt.is_none() && builder.state.private_moe2_attempt_work(&reference.attempt).is_some())
         || builder.state.private_moe2_work_claim(&work).is_some()
     { return Err(bad("MOE3 award is unavailable on the selected branch")); }
     let route = builder.state.kernel_route.as_ref().ok_or(bad("missing MOE3 ledger"))?;
     let claim = row(b'r', reference.claim.as_byte_slice());
-    let uses = [row(b's', award.source.as_byte_slice()), row(b'w', work.as_byte_slice()), row(b'a', &reference.attempt)];
-    if std::iter::once(&claim).chain(uses.iter()).any(|k| route.aux.contains_key(&(TABLE, k.clone()))) {
+    let uses = [Some(row(b's', award.source.as_byte_slice())), Some(row(b'w', work.as_byte_slice())),
+        gc2_attempt.is_none().then(|| row(b'a', &reference.attempt))];
+    if std::iter::once(&claim).chain(uses.iter().flatten()).any(|k| route.aux.contains_key(&(TABLE, k.clone()))) {
         return Err(bad("MOE3 source, right or work already settled"));
     }
     let funds = reference.parent_reservation(parent, daa).map_err(bad)?;
@@ -597,39 +1034,62 @@ pub(super) fn apply(
     // Original admission writes this descriptor only for a funded, ticket-qualified
     // HEX64 registration. Its policy was fixed at the EXEC close.
     let qualified = winner_permit::qualified(route, reference.claim);
-    if qualified && !builder.state.winner_court_owned_by(slot.quote.deadline, reference.reservation, reference.claim).map_err(bad)? {
-        return Err(bad("winner award requires ownership of its original signed slot"));
+    if qualified {
+        let owns = match funds.origin {
+            crate::palw_bond_budget_v1::PalwBudgetOriginV1::FastExecBound { offer, .. } =>
+                builder.state.check_fast_job_court_owner(offer, reference.reservation, reference.claim)
+                    .map_err(|_| bad("invalid native Fast Job Court ownership"))?,
+            _ => builder.state.winner_court_owned_by(slot.quote.deadline, reference.reservation, reference.claim).map_err(bad)?,
+        };
+        if !owns { return Err(bad("winner award requires ownership of its original signed slot")); }
     }
+    let subject_id = Hash64::from_bytes(*subject.id());
+    let deferred = if award.review.is_some() { None } else {
+        let saved=parent.qf1_deferred_award_ready(reference.claim, subject_id, daa).map_err(bad)?;
+        if builder.state.qf1_deferred_award_ready(reference.claim, subject_id, daa).map_err(bad)? != saved {
+            return Err(bad("deferred award eligibility changed since the selected parent"));
+        }
+        saved
+    };
     let payment = subject.certified_payment(parent, builder.params, daa).ok_or(bad("missing MOE3 Final or Gate C"))?;
     if subject.certified_payment(&builder.state, builder.params, daa) != Some(payment) {
         return Err(bad("MOE3 certified payment changed"));
     }
     let horizon = payment.minimum_liability_until();
-    let release = Moe2WorkerRelease { reward: c, miner_now: 0, panel_now: c/20, vest_until: None,
+    let immediate = deferred.is_none();
+    let vest_until = if immediate { None } else {
+        Some(horizon.checked_add(1).ok_or(bad("deferred award liability horizon overflow"))?)
+    };
+    let release = Moe2WorkerRelease { reward: c, miner_now: 0, panel_now: if immediate && award.review.is_none() { c/20 } else { 0 }, vest_until,
         liability_until: horizon, signed_hard_deadline: slot.quote.deadline, material_ttl_until: horizon,
         retire_not_before: horizon };
-    payment.check_release(daa, &release, true).map_err(bad)?;
-    for s in [parent, &builder.state] {
-        payment.check_anchor_maturity(s, daa, builder.params.window_court(), super::palw_settled_anchor_depth_v1(builder.extras)).map_err(bad)?;
+    payment.check_release(daa, &release, immediate).map_err(bad)?;
+    if immediate && award.review.is_none() {
+        for s in [parent, &builder.state] {
+            payment.check_anchor_maturity(s, daa, builder.params.window_court(), super::palw_settled_anchor_depth_v1(builder.extras)).map_err(bad)?;
+        }
     }
     let (bond_collateral, other_live_liability, bond_locked_until) = builder.state.bond_liability_terms_v1(&funds.bond, funds.liability_sompi);
     let policy = &builder.params.bond_budget().ok_or(bad("MOE3 budget absent"))?.policy;
     palw_settlement_liability_sourced_v1(&PalwSettlementTermsSourcedV1 {
         reserved_reward: Ok(funds.reserved.reward_sompi), consumed_reward: Ok(funds.consumed.reward_sompi),
-        draw: c, payment: c, paid_now: c, exported_before: Ok(funds.consumed.reward_sompi),
+        draw: issued, payment: issued, paid_now: if immediate { issued } else { 0 }, exported_before: Ok(funds.consumed.reward_sompi),
         export_cap: Ok(crate::palw_bond_budget_v1::palw_bond_budget_export_cap_v1(policy, funds.liability_sompi)),
         liability_sompi: Ok(funds.liability_sompi), bond_collateral, other_live_liability, bond_locked_until,
         liability_until: Ok(horizon), signed_hard_deadline: Ok(slot.quote.deadline), material_ttl_until: Ok(horizon),
-        vest_until: None, retire_not_before: Ok(horizon), now: daa,
+        vest_until, retire_not_before: Ok(horizon), now: daa,
     }).map_err(|_| bad("MOE3 liability insufficient"))?;
     let mut book = ReservationBook::default();
-    book.reserve(parent, c.into(), &[(model, 1)], None).map_err(|_| bad("MOE3 source reservation refused"))?;
+    match award.review.as_ref(){
+        Some(q)=>book.reserve_minimal_review(parent,q,model),
+        None=>book.reserve(parent,c.into(),&[(model,1)],None),
+    }.map_err(|_|bad("MOE3 source reservation refused"))?;
     let reservation = book.get(award.source).ok_or(bad("MOE3 source missing"))?;
     let market = builder.state.moe3_market(model).ok_or(bad("MOE3 market missing"))?;
     if award.expiry_burn && daa > slot.quote.deadline {
         return Err(bad("MOE3 award arrived after its signed deadline"));
     }
-    let quote = if award.expiry_burn && daa < slot.quote.valid_from {
+    let quote = if !immediate || (award.expiry_burn && daa < slot.quote.valid_from) {
         None
     } else {
         market_quote(reservation, &slot.quote, &award.anchor_market, &market, award.expiry_burn)?
@@ -638,6 +1098,9 @@ pub(super) fn apply(
     let budget = allocation.models[&model];
     // Service ownership and payment terms belong to the same source cut.
     let source_bound = builder.extras.current_protocol_cut.is_some_and(|cut| daa >= cut);
+    if !immediate && !source_bound {
+        return Err(bad("deferred MOE3 award requires bound issuance"));
+    }
     let authority_state = if source_bound { parent } else { &builder.state };
     let authority = authority_state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
     let source_daa = parent.last_point().ok_or(bad("MOE3 service source missing"))?.daa_score;
@@ -652,22 +1115,32 @@ pub(super) fn apply(
     }
     let mut receipt = AwardReceipt { source: award.source, block: point.block, work, model, reservation: reference.reservation,
         miner: payment.miner, coinbase: c, purchase: budget.purchase() as u64, lp_cash: budget.lp_leg() as u64,
-        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block, bft_paid: service.is_some(),
+        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block, bft_paid: immediate && service.is_some(),
         deadline: slot.quote.deadline, market_terminal: None, unallocated_cash: 0, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0 };
     builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
-        budget.consume_exec_slot_reward(&reference.reservation, c, journal)
+        budget.consume_exec_slot_reward(&reference.reservation, issued, journal)
     })?.ok_or(bad("missing MOE3 budget journal"))?.map_err(|_| bad("MOE3 slot debit refused"))?;
+    let bft_service_planned = service.is_some();
     let mut queued_service = 0u64;
+    let mut locked_service = Vec::new();
+    if let Some(q)=&award.review {
+        if !immediate || !source_bound || !award.expiry_burn || !award.panel.is_empty() { return Err(bad("minimal reward cannot issue provisional custody or legacy service money")); }
+        minimal_review::bind(builder,reference.claim,&receipt,q,award.minimal_proof.as_ref().ok_or(bad("minimal source proof missing"))?)?;
+        if q.reimbursement_sompi>0 {
+            builder.add_panel_payout(q.payer,q.reimbursement_sompi)?;
+            queued_service=q.reimbursement_sompi;
+        }
+    }
     for (bond, amount) in award.panel {
         let payload = builder.state.bond(&bond).ok_or(bad("MOE3 Panel payee missing"))?.payout_payload;
         if parent.bond(&bond).map(|row| row.payout_payload) != Some(payload) { return Err(bad("MOE3 Panel destination changed")); }
         queued_service = queued_service.checked_add(amount).ok_or(bad("MOE3 Panel payout sum overflow"))?;
-        builder.add_panel_payout(payload, amount)?;
+        if immediate { builder.add_panel_payout(payload, amount)?; } else { locked_service.push((payload, amount)); }
     }
     if let Some((_, plan)) = service {
         for (payee, amount) in plan.payments(receipt.bft) {
             queued_service = queued_service.checked_add(amount).ok_or(bad("MOE3 BFT payout sum overflow"))?;
-            builder.add_panel_payout(payee, amount)?;
+            if immediate { builder.add_panel_payout(payee, amount)?; } else { locked_service.push((payee, amount)); }
         }
     }
     if let Some(trade) = quote {
@@ -676,13 +1149,21 @@ pub(super) fn apply(
         let (digest, bytes) = reservation.checkpoint();
         let pending = PendingMarket { claim: reference.claim, source_root: reservation.source_point().1,
             reservation_digest: digest, reservation_bytes: bytes, offer: slot.quote, anchor: award.anchor_market };
-        if award.expiry_burn {
+        if let Some(terms) = deferred {
+            let output_remainder = award.output_value.checked_sub(c).ok_or(bad("deferred award output shortfall"))?;
+            let locked = LockedAward { subject: subject_id, policy: terms.policy_digest, award_daa: daa,
+                award_blue: point.blue_score, output_remainder, bft_service_planned, market: pending, service: locked_service };
+            builder.write_kernel_row_encoded_v1(TABLE, &row(b'L', reference.claim.as_byte_slice()), Some(&locked))?;
+        } else if award.expiry_burn {
             market_expiry::enqueue(builder, &pending, daa)?;
         } else {
             builder.write_kernel_row_encoded_v1(TABLE, RETRY, Some(&pending))?;
         }
     }
     receipt.check_conservation().map_err(bad)?;
+    if !immediate || award.review.is_some() && builder.state.qf1_deferred_award_window(reference.claim).is_some() {
+        super::qf1_terminal_court::consume_deferred_award_window(builder, reference.claim, reference.reservation, daa)?;
+    }
     if qualified || source_bound {
         if builder.state.moe3_consumed_slot(reference.reservation)?.is_some() {
             return Err(bad("MOE3 EXEC reservation already consumed"));
@@ -703,8 +1184,8 @@ pub(super) fn apply(
             builder.write_kernel_row_encoded_v1(TABLE, &super::bmr1::qf1::award_service_key(reference.claim.as_byte_slice()), Some(&(policy.id(), period)))?;
         }
         let funding = IssuedFunding { outpoint: award.funding, output_value: award.output_value, attempt: reference.attempt, source_daa, expiry_close_slot: award.expiry_burn.then_some((reference.close, reference.slot)) };
-        if award.expiry_burn {
-            let debit = market_expiry::ServiceDebit::from_award(reference.claim, &receipt, &funding).map_err(bad)?;
+        if immediate && award.expiry_burn {
+            let debit = market_expiry::ServiceDebit::from_native_award(builder.state.kernel_route.as_ref().ok_or(bad("missing native issuance sidecar"))?,reference.claim, &receipt, &funding).map_err(bad)?;
             if debit.service_sompi != queued_service { return Err(bad("service payouts differ from source debit")); }
             if receipt.gross_atoms > 0 {
                 market_expiry::ReserveDebit::from_award(debit, &receipt).map_err(bad)?;
@@ -717,16 +1198,31 @@ pub(super) fn apply(
         builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&funding))?;
     }
     builder.write_kernel_row_encoded_v1(TABLE, &claim, Some(&receipt))?;
-    for k in uses { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
+    for k in uses.into_iter().flatten() { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
+    let retained_gc2 = super::gc2_original_receipt::retain_attempt_consumption(builder, reference, work)?;
+    if retained_gc2 != gc2_attempt.is_some() { return Err(bad("award source changed while recording attempt consumption")); }
     // A mature paid work has exactly one source row, regardless of how its
     // market leg settles. Market retries never run the mint again.
-    if builder.extras.testnet_winner_contracts && parent.tb1_winner_close_assignment(reference.close).is_some()
+    if immediate && builder.extras.testnet_winner_contracts
+        && parent.execution_close_role_assignment(reference.close)
+            .map_err(|_|bad("invalid mature award EXEC ownership"))?.is_some()
         && builder.state.model_mining_authorized_at_cut(model, daa, builder.extras.current_protocol_cut)
+        && (award.review.is_none()||builder.state.bond(&receipt.miner).is_some_and(|b|b.status==PalwBondStatusV2::Active))
         && let Some(policy) = builder.extras.exec_schedule_policy
         && policy.credit_lifetime_daa != 0 && daa >= policy.activation_daa
     {
+        let route=builder.state.kernel_route.as_ref().ok_or(bad("missing mature award credit owner"))?;
+        if award.review.is_some()
+            && minimal_review::credit_maturity(route,reference.claim,&receipt).map_err(bad)?!=Some(daa) {
+            return Err(bad("minimal EXEC credit must share actual first monetary maturity"))
+        }
+        let key=row(b'e',work.as_byte_slice());
+        if route.aux.contains_key(&(TABLE,key.clone())){return Err(bad("EXEC credit was already issued for this Work"))}
         let expiry = daa.checked_add(policy.credit_lifetime_daa).ok_or(bad("EXEC credit expiry overflow"))?;
-        builder.write_kernel_row_encoded_v1(TABLE, &row(b'e', work.as_byte_slice()), Some(&expiry))?;
+        builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&expiry))?;
+        if award.review.is_some() {
+            super::exec_carrier::tx_budget::issue(builder, reference.claim, false, daa)?;
+        }
     }
     Ok(())
 }
@@ -734,6 +1230,29 @@ pub(super) fn apply(
 #[cfg(test)]
 mod funding_tests {
     use super::*;
+
+    #[test]
+    fn deferred_economic_readiness_requires_positive_depth_and_all_conditions() {
+        let complete = DeferredEconomicReadiness { court_ready: true, frontier_covers_award: true, later_anchors: 30, required: 30 };
+        assert!(complete.ready());
+        for pending in [
+            DeferredEconomicReadiness { later_anchors: 29, ..complete }, DeferredEconomicReadiness { required: 0, ..complete },
+            DeferredEconomicReadiness { frontier_covers_award: false, ..complete }, DeferredEconomicReadiness { court_ready: false, ..complete },
+        ] { assert!(!pending.ready()); }
+    }
+
+    #[test]
+    fn deferred_frontier_requires_the_selected_award_and_state_branch() {
+        let h = Hash64::from_u64_word;
+        let history = |lo, hi| [(h(1), h(1)), (h(1), h(2)), (h(1), h(3)), (h(2), h(3))].contains(&(lo, hi));
+        assert!(frontier_covers_award(h(1), 100, (101, h(2)), h(3), history));
+        assert!(frontier_covers_award(h(1), 100, (100, h(1)), h(3), history));
+        assert!(!frontier_covers_award(h(1), 100, (99, h(1)), h(3), history));
+        assert!(!frontier_covers_award(h(1), 100, (100, h(2)), h(3), history));
+        assert!(!frontier_covers_award(h(1), 100, (101, h(4)), h(3), history));
+        assert!(!frontier_covers_award(h(1), 100, (101, h(2)), h(4), history));
+        assert!(!frontier_covers_award(h(1), 100, (101, h(2)), h(3), |_, _| false));
+    }
 
     #[test]
     fn public_source_requires_the_candidate_admission_profile() {
@@ -749,6 +1268,22 @@ mod funding_tests {
         let mut mainnet = Params::from(NetworkId::new(NetworkType::Mainnet));
         mainnet.palw_common_admission_v1 = Some(ForkActivation::new(101));
         assert!(!public_source_active(&mainnet, 101));
+    }
+
+    #[test]
+    fn deferred_custody_script_and_request_bind_the_network_and_original_slot() {
+        let h = Hash64::from_u64_word;
+        let genesis = h(11);
+        let job = Moe2AwardReference { claim: h(2), attempt: [3; 32], close: h(4), slot: 5, reservation: h(6) };
+        let request = deferred_source_template_request(genesis, job);
+        assert_eq!(SourceContract::from_request(&request), Some(SourceContract::Deferred));
+        assert_eq!(source_template_reference(genesis, &request), Ok(job));
+        let locked = SourceContract::Deferred.script(genesis, job);
+        assert!(is_deferred_source_script(&locked));
+        assert_eq!(locked.script().last(), Some(&0));
+        assert!(!is_deferred_source_script(&funding_script(genesis, job)));
+        assert_ne!(locked, deferred_source_script(h(12), job));
+        assert_ne!(locked, deferred_source_script(genesis, Moe2AwardReference { slot: 6, ..job }));
     }
 
     #[test]

@@ -1,0 +1,157 @@
+//! Private replay DB only. One serialized writer holds the selected view
+//! through db.write or discards the batch. Never open a public DB with this
+//! namespace. Local rows cannot authorize a vote or replace signature replay.
+use super::utxo_set::{DbUtxoSetStore, UtxoSetStoreReader};
+use borsh::{BorshDeserialize, BorshSerialize};
+use kaspa_consensus_core::{
+    Hash64,
+    hashing::tx::hash,
+    pq_accounts::native::recovery_fee::transport_v2::{Effect, State},
+    tx::Transaction,
+    utxo::{utxo_collection::UtxoCollection, utxo_diff::UtxoDiff},
+};
+use kaspa_database::prelude::{CachePolicy, DB, StoreResultExt};
+use rocksdb::WriteBatch;
+use std::{io, sync::Arc};
+
+const TIP: &[u8] = b"isolated/PQ02/tip";
+const RECORD: &[u8] = b"isolated/PQ02/accepted/";
+const FUNDS: &[u8] = b"isolated/PQ02/funds/";
+const MAX_ROW: usize = (128 << 10) + 512;
+
+#[derive(Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub(crate) struct Origin {
+    pub parent: Hash64,
+    pub accepting: Hash64,
+    pub carrier: Hash64,
+    pub ordinal: u32,
+}
+
+#[derive(BorshSerialize, BorshDeserialize)]
+struct Header {
+    origin: Origin,
+    previous: Option<Hash64>,
+}
+
+pub(crate) struct Journal {
+    db: Arc<DB>,
+    funds: DbUtxoSetStore,
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "isolated V2 journal does not match the accepted recovery effect")
+}
+fn row_key(block: Hash64) -> Vec<u8> {
+    [RECORD, block.as_byte_slice()].concat()
+}
+fn check(origin: Origin, tx: &Transaction, effect: &Effect) -> io::Result<()> {
+    if origin.accepting == Hash64::default()
+        || origin.accepting == origin.parent
+        || !effect.matches_origin(origin.parent, origin.carrier)
+        || !tx.id_is_current()
+        || effect.signed_tx_hash != hash(tx)
+        || effect.input().1.amount.checked_sub(effect.change().map_or(0, |(_, entry)| entry.amount)) != Some(effect.fee)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+impl Journal {
+    pub fn new(db: Arc<DB>) -> Self {
+        // A staging writer with a populated cache could publish a dropped batch.
+        let funds = DbUtxoSetStore::new(db.clone(), CachePolicy::Empty, FUNDS.to_vec());
+        Self { db, funds }
+    }
+
+    pub fn funds(&mut self) -> &mut DbUtxoSetStore {
+        &mut self.funds
+    }
+
+    fn record(&self, id: Hash64) -> io::Result<(Header, Effect)> {
+        let bytes = self.db.get_pinned(row_key(id)).map_err(io::Error::other)?.ok_or_else(invalid)?;
+        if bytes.len() > MAX_ROW {
+            return Err(invalid());
+        }
+        let mut input: &[u8] = &bytes;
+        let header = Header::deserialize(&mut input)?;
+        let effect = Effect::restore(input)?;
+        if header.origin.accepting != id
+            || header.previous == Some(id)
+            || !effect.matches_origin(header.origin.parent, header.origin.carrier)
+        {
+            return Err(invalid());
+        }
+        Ok((header, effect))
+    }
+
+    fn tip(&self) -> io::Result<Option<Hash64>> {
+        self.db.get_pinned(TIP).map_err(io::Error::other)?.map(|v| borsh::from_slice(&v)).transpose()
+    }
+
+    pub fn read(&self) -> io::Result<Option<(Hash64, State)>> {
+        self.tip()?.map(|id| Ok((id, self.record(id)?.1.accepted_state().clone()))).transpose()
+    }
+
+    pub fn attach(&mut self, origin: Origin, tx: &Transaction, state: &State, effect: &Effect, limit: u64) -> io::Result<WriteBatch> {
+        check(origin, tx, effect)?;
+        let previous = self.read()?;
+        if previous.as_ref().is_some_and(|(_, current)| current != state)
+            || self.db.get_pinned(row_key(origin.accepting)).map_err(io::Error::other)?.is_some()
+        {
+            return Err(invalid());
+        }
+        let mut row = borsh::to_vec(&Header { origin, previous: previous.map(|(id, _)| id) })?;
+        effect.serialize(&mut row)?;
+        if row.len() > MAX_ROW {
+            return Err(invalid());
+        }
+        let mut batch = WriteBatch::default();
+        batch.put(row_key(origin.accepting), row);
+        batch.put(TIP, borsh::to_vec(&origin.accepting)?);
+        self.stage(batch, state.clone(), effect, false, limit)
+    }
+
+    /// Require a fresh replay of the original transaction against its old view.
+    pub fn detach(&mut self, origin: Origin, tx: &Transaction, replay: &Effect, limit: u64) -> io::Result<WriteBatch> {
+        check(origin, tx, replay)?;
+        if self.tip()? != Some(origin.accepting) {
+            return Err(invalid());
+        }
+        let (header, saved) = self.record(origin.accepting)?;
+        if header.origin != origin || borsh::to_vec(&saved)? != borsh::to_vec(replay)? {
+            return Err(invalid());
+        }
+        let mut batch = WriteBatch::default();
+        batch.delete(row_key(origin.accepting));
+        if let Some(previous) = header.previous {
+            if self.record(previous)?.1.accepted_state() != replay.previous_state() {
+                return Err(invalid());
+            }
+            batch.put(TIP, borsh::to_vec(&previous)?);
+        } else {
+            batch.delete(TIP);
+        }
+        self.stage(batch, replay.accepted_state().clone(), replay, true, limit)
+    }
+
+    fn stage(&mut self, mut batch: WriteBatch, mut state: State, effect: &Effect, undo: bool, limit: u64) -> io::Result<WriteBatch> {
+        let mut funds = UtxoCollection::default();
+        for (point, _) in std::iter::once(effect.input()).chain(effect.change()) {
+            if let Some(entry) = self.funds.get(point).optional().map_err(io::Error::other)? {
+                funds.insert(*point, (*entry).clone());
+            }
+        }
+        let before = funds.clone();
+        if undo {
+            effect.undo(&mut state, &mut funds)?;
+        } else {
+            effect.apply(&mut state, &mut funds)?;
+        }
+        self.funds.write_diff_batch(&mut batch, &UtxoDiff::new(funds, before)).map_err(io::Error::other)?;
+        if batch.size_in_bytes() as u64 > limit {
+            return Err(io::Error::other("isolated V2 write batch exceeds reservation"));
+        }
+        Ok(batch)
+    }
+}

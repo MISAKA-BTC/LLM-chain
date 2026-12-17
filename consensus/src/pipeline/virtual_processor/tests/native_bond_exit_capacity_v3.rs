@@ -46,7 +46,7 @@ async fn native_bond_exit_checked_readers_retry_capacity_without_poisoning_or_gr
     // its actual genesis decision even under a locally exhausted checker.
     assert_eq!(vp.palw_v2_locked_bond_outpoints(&state, now).unwrap(), expected);
     assert!(
-        matches!(vp.palw_locked_bond_outpoints_checked_v3_impl(), Err(PalwStateV2Error::NativeResource(_))),
+        matches!(vp.palw_locked_bond_outpoints_with_point_v1_impl(), Err(PalwStateV2Error::NativeResource(_))),
         "cold own state is unavailable, not an empty wallet grant"
     );
     let Err(PalwLocalTransitionFaultV1::Resource(why)) = vp.palw_mempool_bond_gate(now) else {
@@ -57,6 +57,10 @@ async fn native_bond_exit_checked_readers_retry_capacity_without_poisoning_or_gr
     assert!(vp.palw_mempool_locked_cache.lock().is_none(), "a failed local read must not install a permissive or invalid gate cache");
     assert_eq!(state.state_root(), root);
     drop(pressure);
+    let (point, evaluation_daa, outpoints) = vp.palw_locked_bond_outpoints_with_point_v1_impl().unwrap();
+    assert_eq!(point, chain.ctx.consensus.get_sink());
+    assert_eq!(evaluation_daa, now);
+    assert_eq!(outpoints.into_iter().collect::<std::collections::HashSet<_>>(), expected);
     assert_eq!(
         vp.palw_locked_bond_outpoints_checked_v3_impl().unwrap().into_iter().collect::<std::collections::HashSet<_>>(),
         expected,

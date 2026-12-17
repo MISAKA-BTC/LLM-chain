@@ -52,6 +52,8 @@ manual.update({
 manual.add('crate::palw_batch_court_v1::carriage::BatchStopControlV1')
 manual.add('crate::palw_batch_court_v1::rooted::RootedBatchNumericalReceiptV1')
 manual.add('crate::palw_batch_court_v1::rooted::RootedBatchStopReceiptV1')
+# RFC-0015: Header v0/v1/v2 has no GC2 suffix; v3 has exactly 192 bytes.
+manual.add('crate::header::Header')
 manual.add('crate::tx::TransactionMass')
 manual.add('crate::tx::script_public_key::ScriptPublicKey')
 import hashlib
@@ -97,6 +99,19 @@ manual.update({
     'crate::palw_positive_contract_v2::tfp1_original::public_policy::declaration::ProtectedPlanningDeclarationV3',
 })
 manual.update({'crate::palw_positive_assignment_resources_v2::' + name for name in ('AssignmentCancellationRuleV2', 'AssignmentSourceResponsibilityV2', 'AssignmentSourceReleaseV2')})
+# GC2 persisted rows have explicit owner wire adapters in gc2_state_rows.
+# Carrier/attestation capabilities and static launch policies have no transport
+# codec; heap reachability does not imply Borsh serialization authority.
+manual.update(G['T12_OWNER_NATIVE_HEAP'])
+manual.update({
+    'crate::pq_accounts::LaunchRules',
+    'crate::palw_state_v2::PaidDevnetTransitionRulesV1',
+    'crate::palw_state_v2::private_moe2_settlement::Moe2ExecCloseV1',
+    'crate::palw_bmr1_consent::VerifiedConsent',
+    'crate::palw_tb1::winner_capacity::PeriodicCourtStages',
+    'crate::palw_tb1::publication::gc2::GateCRound',
+    'crate::palw_tb1::winner_capacity::gc2_budget::ReservedStage',
+})
 REVIEW=runpy.run_path(str(Path(__file__).with_name('rfc06_native_manual_wire_review_v1.py')))['PINNED']
 for _path in sorted(G['wire_visited']):
  _item=defs.get(_path)
@@ -588,7 +603,11 @@ router_arms += '191 if key_bytes==132=>crate::palw_monetary_material_fee_v2::Pal
 router_arms += '191=>return Err(wire::wire_bad("unallocated finite provider fee V2 row namespace")),\n'
 # The restore decoder indexes at most one live retirement lot or duty owner per
 # matching canonical row; both collections are skipped by Borsh serialization.
-router_arms += '''crate::palw_state_v2::qf1_terminal_court::TABLE => crate::palw_state_v2::qf1_terminal_court::scan_row(k, frame)?
+router_arms += '''crate::palw_state_v2::qf1_terminal_court::TABLE => (if crate::palw_bmr1::is_duty_pointer(table, k) {
+        <(crate::palw_state_v2::PalwBondKeyV2, u64)>::scan_native_wire_v1(frame)?
+    } else {
+        crate::palw_state_v2::qf1_terminal_court::scan_row(k, frame)?
+    })
     .allocation(u64::from(crate::palw_bmr1::is_lot_row(table, key)), size_of::<typed::BTreeNodeEnvelopeV1<crate::palw_bmr1::RetirementLotKey, ()>>())?
     .allocation(u64::from(crate::palw_bmr1::is_duty_pointer(table, key)), size_of::<typed::BTreeNodeEnvelopeV1<crate::palw_bmr1::DutyLot, crate::palw_bmr1::DutyOwner>>())?,
 '''

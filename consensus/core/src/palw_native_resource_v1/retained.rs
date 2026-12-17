@@ -416,6 +416,11 @@ mod tests {
         let projected = retained.try_carriage_v1().unwrap();
         assert!(projected._lease.as_ref().unwrap().memory_v1() > 0);
         assert_eq!(borsh::to_vec(&projected).unwrap(), canonical);
+        drop(projected);
+        let charge = retained._lease.as_ref().unwrap().memory_v1();
+        let moved = retained.into_snapshot_carriage_v1();
+        assert_eq!(moved._lease.as_ref().unwrap().memory_v1(), charge);
+        assert_eq!(borsh::to_vec(&moved).unwrap(), canonical);
         // Unknown shapes preserve legacy decoder behaviour. The absence of a
         // ticket is explicit; this path is covered only by cold-reader limits.
         let legacy =
@@ -433,6 +438,17 @@ mod tests {
 }
 
 impl NativeRetainedV1<crate::palw_state_v2::PalwChainStateV2> {
+    /// A freshly restored pruning state has one owner. Transfer its primary
+    /// tables and full reservation into the serving cache. Derived indexes
+    /// drop here, so the original charge conservatively covers the result.
+    pub fn into_snapshot_carriage_v1(self) -> NativeRetainedV1<crate::palw_state_v2::PalwStateCarriageV2> {
+        const {
+            assert!(size_of::<crate::palw_state_v2::PalwChainStateV2>() >= size_of::<crate::palw_state_v2::PalwStateCarriageV2>());
+        }
+        let Self { value, _lease } = self;
+        NativeRetainedV1 { value: crate::palw_state_v2::PalwStateCarriageV2::from_owned_snapshot_v1(value), _lease }
+    }
+
     /// Carriage contains the state's primary tables and drops derived indexes;
     /// one full typed state copy bounds this specific projection's allocation.
     pub fn try_carriage_v1(&self) -> Result<NativeRetainedV1<crate::palw_state_v2::PalwStateCarriageV2>, NativeCoverageV1> {

@@ -1,0 +1,119 @@
+{
+  "capturedUtc": "2026-12-16T11:24:39.661628+00:00",
+  "receiverDatabase": [
+    2049,
+    6861247
+  ],
+  "controllerSha256": "a42f9e35a9ddd372e88e4a6dcf0056080f8387ced7333fb661193fabba87f262",
+  "proofReconstructed": true,
+  "transfer": {
+    "scope": "single-transfer-only",
+    "pages": 37,
+    "headerSlots": 49375,
+    "uniqueHeaders": 49150,
+    "encodedBytes": 302519649,
+    "maximumFrameBytes": 8378976,
+    "maximumPerPageProcessReservationBytes": 35017967,
+    "releasedLeases": 148
+  },
+  "block": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+  "daa": 24338,
+  "logs": {
+    "source-resumed.log": {
+      "prefixBytes": 1777470,
+      "prefixSha256": "21b9d16afe650c823d7ecf869181fc07c574531754487bed9304f548b0e5bd8a"
+    },
+    "resumed.log": {
+      "prefixBytes": 1831543,
+      "prefixSha256": "aab186868eabeaa482eea419d0ddda9c9c55da3b03fd06c5d7853e1335467832"
+    },
+    "fresh.log": {
+      "prefixBytes": 1289575,
+      "prefixSha256": "9fc147e3d4b55fe92105314a55fe9fb269f157134d2ae3063da632f08b3a7fb7"
+    }
+  },
+  "matchingFirstThreeSamples": [
+    [
+      "1015",
+      "1",
+      "2026-10-09 20:06:37.000:+0200"
+    ],
+    [
+      "3063",
+      "2",
+      "2026-10-10 04:54:38.000:+0200"
+    ],
+    [
+      "5018",
+      "3",
+      "2026-10-10 12:29:35.000:+0200"
+    ]
+  ],
+  "processed": 220274,
+  "reportedDaaProgress": 100,
+  "controllerExit": 1,
+  "ibdSuccessLog": false,
+  "stagingCommitted": false,
+  "fixedPointRecord": false,
+  "restartRecord": false,
+  "publicJoinVerified": false,
+  "controllerTail": "ValueError: IBD failure",
+  "stops": {
+    "resumed": {
+      "returncode": 0,
+      "forced": false,
+      "timedOut": false,
+      "groupRemaining": false,
+      "dbBefore": [
+        2049,
+        6861247
+      ],
+      "dbAfter": [
+        2049,
+        6861247
+      ]
+    },
+    "source-resumed": {
+      "returncode": 0,
+      "forced": false,
+      "timedOut": false,
+      "groupRemaining": false,
+      "dbBefore": [
+        55,
+        6862098
+      ],
+      "dbAfter": [
+        55,
+        6862098
+      ]
+    }
+  },
+  "receiverReason": "cannot establish import context for pruning point 407574736aa05910e4287fb31149f1cad1c2351fcabf5d37291e37a5fda6cf6c3dfe70f6cc17eb962295351d226be5bf4a278a0ad01ce894f3767f3b4ea0098e: snapshot declarations: snapshot class 74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a is missing its required declaration",
+  "donorRefusal": {
+    "point": "407574736aa05910e4287fb31149f1cad1c2351fcabf5d37291e37a5fda6cf6c3dfe70f6cc17eb962295351d226be5bf4a278a0ad01ce894f3767f3b4ea0098e",
+    "mode": "chunked",
+    "stage": "declarations",
+    "reason": "index_row_missing"
+  },
+  "fix": "65f9cfe39f97224640e9b5f1415bab695334b137",
+  "declaredSourceDigests": {
+    "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": "4ebc8f249632ef5a64893399c7c25cde260cb4b46418a51672f8b5c40f53394b",
+    "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": "806d26f2a7e1c5d31e1d649689814c7d3af0e72705bb3d7ce0cb8d540ada72f5",
+    "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": "516db5a3dad27337dc04a524d7fc17f2bdeaf0c423908603ef8393887eda388e"
+  },
+  "adoptionLogSha256": "54c48972b2887f24b36b6a5f4c82dfee5482db0e27be194dcc8361aa021a586f",
+  "regressions": [
+    {
+      "label": "targeted",
+      "exit": 0,
+      "passed": 28,
+      "sha256": "55d2155efbce685b3f6d4a14e4c46e5139b01095f4706a06b226706d9941dec0"
+    },
+    {
+      "label": "offline",
+      "exit": 0,
+      "passed": 764,
+      "sha256": "da2545564ee8e22b8203310e494e3c5036c08e7eff3ede03ebaf858dbf53cd48"
+    }
+  ]
+}

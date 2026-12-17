@@ -142,10 +142,7 @@ pub(super) fn read_record<const N: usize>(path: &Path) -> io::Result<Option<[u8;
 }
 
 fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote: &[u8]) -> io::Result<()> {
-    w.write_all(TAG)?;
-    w.write_all(&[from as u8, to as u8])?;
-    w.write_all(statement.id().as_byte_slice())?;
-    w.write_all(vote)
+    super::write_frame(w, [TAG, &[from as u8, to as u8], statement.id().as_byte_slice(), vote])
 }
 
 pub(super) fn handle_body(
@@ -248,6 +245,19 @@ mod tests {
         let saved = std::fs::read(&path).unwrap();
         retain_once(&ballot.directory, &name(&ballot.statement, 0), &ballot.own_vote).unwrap();
         Exchange::default().collect_quorum(&ballot, &pubkeys, || Ok(())).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        let mut amended_opening = ballot.opening.clone();
+        amended_opening.rounds[2].vss_and_freeze_blue[5] += 1;
+        let mut amended: Statement = borsh::from_slice(&borsh::to_vec(&ballot.statement).unwrap()).unwrap();
+        amended.schedule = amended_opening.commitment();
+        amended.plan = h(25);
+        assert_ne!(amended.id(), ballot.statement.id());
+        assert_eq!(name(&amended, 0), name(&ballot.statement, 0));
+        assert!(amended.verify_packet(&amended_opening, &pubkeys, &saved).is_err());
+        assert!(ballot.statement.verify_packet(&amended_opening, &pubkeys, &saved).is_err());
+        let mut amended_vote = vec![0];
+        amended_vote.extend_from_slice(ml_dsa_87::sign(&keys[0].signing_key, &amended.message(), DOMAIN, [0; 32]).unwrap().as_slice());
+        assert!(retain_once(&ballot.directory, &name(&amended, 0), &amended_vote).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), saved);
         let mut damaged = saved;
         damaged[0] ^= 1;

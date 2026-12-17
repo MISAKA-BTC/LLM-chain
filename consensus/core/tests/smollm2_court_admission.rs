@@ -141,7 +141,7 @@ fn shortest_smol_job_uses_local_court_reservations() {
     // Exercise the proposed notice width with a synthetic 16-DAA registration-to-Final
     // allowance. Preserve all downstream service windows and the signed funding horizon.
     use kaspa_consensus_core::palw_tb1::exec_registration::PostFinalPolicy;
-    let post = PostFinalPolicy { from_daa: 1, notice_width_daa: 3783, miner_liability_sompi: 4,
+    let post = PostFinalPolicy { deferred_award: None, from_daa: 1, notice_width_daa: 3783, miner_liability_sompi: 4,
         panel_liability_sompi: 4, max_reward_sompi: 1 };
     assert!(post.terms(100_000, p, 1).is_err());
     let notice = post.notice_width_daa + 16;

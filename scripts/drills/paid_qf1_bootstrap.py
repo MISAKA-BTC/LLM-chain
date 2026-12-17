@@ -115,14 +115,14 @@ class PaidBootstrap:
                 self.next_storage_sample = monotonic() + (600 if sampled else 5)
 
     def sample_storage(self, clients, tip, header):
-        from paid_live_launch import storage_cut
+        from paid_live_launch import StorageSampleUnavailable, storage_cut
         try:
             settlement = settlement_at_acceptance(clients[0], header['daaScore'])
             ready = settlement.get('nativeReadiness')
             if not ready or ready['generation'] != tip:
                 return False
             cut = storage_cut(self, clients, tip)
-        except ContextMoved:
+        except (ContextMoved, StorageSampleUnavailable):
             return False
         blocking = ready.get('blocking') or {}
         report = dict(tip=tip, blue=header['blueScore'], daa=header['daaScore'], freeBytes=cut['volumeFreeBytes'],

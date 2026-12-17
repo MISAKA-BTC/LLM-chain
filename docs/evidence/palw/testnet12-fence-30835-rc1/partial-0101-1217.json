@@ -1,0 +1,76 @@
+{
+  "mac": {
+    "commit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "log": "private-remainder01.log",
+    "partial": true,
+    "passed": 766,
+    "failed": 1,
+    "ignored": 2,
+    "recentCase": "test palw_panel::palw_service_public_e2e::tir_frame::tir_frame_node_tn1_nodeless_rail_provider_down_is_a_da_default",
+    "start": 1147725,
+    "endExclusive": 1198536,
+    "sectionSha256": "219909d34f37e4d2c163f9cf91beecd574c8788f0f53b25bf71397639df4515a",
+    "caseResult": "ok",
+    "nextCase": "test palw_panel::palw_service_public_e2e::tir_frame::tir_frame_node_tn1_rail_honest_framed_claim_is_final",
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 39032098816,
+      "diskMarginBytes": 6854462906,
+      "belowMinimum": true
+    },
+    "newPaidClaims": 0
+  },
+  "linux": {
+    "commit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+    "samples": [
+      {
+        "serverTime": 1797435306201,
+        "virtualDaa": 18804,
+        "chain": 36516,
+        "bodies": 187330,
+        "sampleSha256": "309fc8e2e14d91a8f545f5188175cc0767efcaeebc2046ba03f43d7a2de010c5"
+      },
+      {
+        "serverTime": 1797435604861,
+        "virtualDaa": 18898,
+        "chain": 37066,
+        "bodies": 187885,
+        "sampleSha256": "f3d973a5a3b3369aaa848dc7d485c10f09c8aa995821aa48ceb4275e91a4c17b"
+      },
+      {
+        "serverTime": 1797436061327,
+        "virtualDaa": 18911,
+        "chain": 37858,
+        "bodies": 188716,
+        "sampleSha256": "c3d882db3ce83829b4ef018e00d94387552ac6267cef649cf484532fe0f35160"
+      },
+      {
+        "serverTime": 1797436644658,
+        "virtualDaa": 18927,
+        "chain": 38848,
+        "bodies": 189706,
+        "sampleSha256": "66789b6d688aab602253e57e395242193f0aafe38c63b8a32ff280be7adfcba1"
+      },
+      {
+        "serverTime": 1797436876249,
+        "virtualDaa": 18934,
+        "chain": 39244,
+        "bodies": 190102,
+        "sampleSha256": "2c42d49d3e2055d5cab1c09f9f9a434bee8ac81de03e40985d3267a097b543f9"
+      }
+    ],
+    "target": 24338,
+    "reportedDaaPercent": 68,
+    "reportedBodyCount": 188892,
+    "completed": false
+  },
+  "publicObservation": "preflight-31013.json",
+  "deployed": false
+}

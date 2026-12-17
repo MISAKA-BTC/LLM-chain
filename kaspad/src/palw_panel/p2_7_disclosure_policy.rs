@@ -543,47 +543,71 @@ fn provider_court_slot_is_carrier_scoped_and_expires_after_one_full_pass() {
 #[test]
 fn the_tick_answers_da_sessions_and_keeps_what_it_answers_from() {
     use crate::palw_panel::readiness_memory_and_stuck_carrier_tests::CodeNeedleV1 as _;
-    let source = crate::palw_panel::source_support::former_parent_production_source_v1();
     let court = include_str!("court_progress.rs");
     let worker = include_str!("../palw_panel.rs");
-    let read = court.find_code("let disclosure = session.palw_disclosure_duties_v1(vec![bond_key]);").expect("the duty read");
-    let pinned = read
-        + court[read..].find_code("self.foreign_pinned.lock().unwrap().extend(disclosure_retain.iter().copied());").expect("pinned");
-    let built = pinned
-        + court[pinned..]
-            .find_code("self.rcore_da_answers_v1(session, network_domain, &duties, flat_queued.contains(&claim)).await")
-            .expect("each claim's answers built");
-    let queued = built + court[built..].find_code("court_outbox.push_pending((key.0, key.1, key.2, object));").expect("and queued");
-    let seats = worker.find_code("let duties = session.palw_seat_duties_v2(vec![bond_key]);").expect("the seat's duties");
-    assert!(read < pinned && pinned < built && built < queued, "read, pin, build, queue");
-    let court_call = worker.find(".court_progress_tick_v1(").expect("court stage");
-    assert!(court_call < seats, "court/DA progression precedes the seat duty read");
-    let seat_progress = worker.find_code("self.seat_progress_tick_v1(").expect("the seat pass");
-    let provider_dispatch =
-        worker.find_code("let court_request = self.provider_court_request.lock().unwrap().take();").expect("deferred Court fetch");
-    assert!(seat_progress < provider_dispatch, "the seat's existing HTTP fallback gets first use of the slot");
-    let fp = &source[source.find_code("    async fn fp_seat_replay_pass_v1(").expect("the FP replay")..];
-    let fp = &fp[..fp.find("\n    }\n").expect("its end")];
-    assert!(
-            fp.contains_code("PalwSeatReplayStepV1::Licensed,\n                            Some(palw_fp_material_encode_v1(&material.job, &material.prompt_token_ids)),)"),
-            "a licence keeps the job it licensed"
-        );
-    assert!(!fp.contains_code("payloads.first()"), "never the first-arrived spelling");
-    let licensed = &source[source.find_code("(PalwSeatReplayStepV1::Licensed, bytes) => {").expect("the licence arm")..];
-    let valid = licensed.find_code("break 'verdict Some(PalwReceiptVerdictV2::Valid);").expect("its Valid");
-    let abstain = licensed
-            .find_code("if !self.licensed_job_kept_v1(&duty.claim_id, bytes, current_daa) {\n                                        break 'verdict None;")
-            .expect("the kept-or-abstain gate");
-    assert!(abstain < valid, "past the fence nothing is signed that this seat cannot answer for");
-    let gate = &source[source.find_code("    fn licensed_job_kept_v1(").expect("the gate")..];
-    let gate = &gate[..gate.find("\n    }\n").expect("its end")];
-    assert!(
-        gate.contains_code("bytes.is_some_and(|bytes| {")
-            && gate.contains_code("let path = self.fp_retained_replay_path(claim);")
-            && gate.contains_code("crate::palw_retention::ensure_retained_replay(&path, &bytes, || {")
-            && gate.contains_code("if !kept {"),
-        "the job is kept, or past the fence the licence is not signed"
+    let seat = include_str!("seat_progress.rs");
+    let retirement = include_str!("retirement.rs");
+    let after = |source: &str, start: usize, needle: &str| {
+        start + source[start..].find_code(needle).unwrap_or_else(|| panic!("missing production statement: {needle}"))
+    };
+
+    let read = after(court, 0, "let disclosure = session.palw_disclosure_duties_v1(vec![bond_key]);");
+    let retain = after(
+        court,
+        read,
+        "disclosure.retain.iter().map(|(claim, _)| *claim).chain(disclosure.duties.iter().map(|duty| duty.claim_id)).collect();",
     );
+    let pinned = after(court, retain, "self.foreign_pinned.lock().unwrap().extend(disclosure_retain.iter().copied());");
+    let due = after(court, pinned, "if !palw_disclosure_due_v1(duty, current_daa) {");
+    let built = after(court, due, "self.rcore_da_answers_v1(session, network_domain, &duties, flat_queued.contains(&claim)).await");
+    let provider = after(court, built, "court_outbox.try_push_provider_da(key, object, due, stamp)");
+    let queued = after(court, provider, "court_outbox.push_pending((key.0, key.1, key.2, object));");
+    assert!(read < retain && retain < pinned && pinned < due && due < built && built < provider && provider < queued);
+
+    let court_call = after(worker, 0, "let court_progress = self.court_progress_tick_v1(");
+    let seats = after(worker, 0, "let duties = session.palw_seat_duties_v2(vec![bond_key]);");
+    let seat_progress = after(worker, 0, "self.seat_progress_tick_v1(");
+    let provider_dispatch = after(worker, 0, "let court_request = self.provider_court_request.lock().unwrap().take();");
+    let retire = after(worker, 0, "self.retire_tick_v1(");
+    assert!(court_call < seats && seats < seat_progress && seat_progress < provider_dispatch && provider_dispatch < retire);
+    assert!(worker[retire..].contains_code("court_progress: &court_progress,"));
+    let reset = after(retirement, 0, "*self.foreign_pinned.lock().unwrap() = live.clone();");
+    let keep_sessions = after(
+        retirement,
+        reset,
+        "self.foreign_pinned.lock().unwrap().extend(court_progress.disclosure_retain.iter().copied());",
+    );
+    assert!(reset < keep_sessions, "retirement preserves the open sessions after refreshing live pins");
+
+    let fp = &worker[after(worker, 0, "async fn fp_seat_replay_pass_v1(")..];
+    let fp = &fp[..fp.find("\n    }\n").expect("the end of the FP replay method")];
+    assert!(
+        fp.contains_code(
+            "return (PalwSeatReplayStepV1::Licensed, Some(palw_fp_material_encode_v1(&material.job, &material.prompt_token_ids)), public_inputs,);"
+        ),
+        "a licence keeps the exact replayed job and forwards the checked public inputs"
+    );
+    assert!(!fp.contains_code("payloads.first()"), "never the first-arrived spelling");
+    let replay = after(seat, 0, "let pass = self.fp_seat_replay_pass_v1(session, duty, seat_r_duty, current_daa, pooled, seat_replays).await;");
+    let licensed = after(seat, replay, "match pass { (PalwSeatReplayStepV1::Licensed, bytes, checked) => {");
+    let licensed = &seat[licensed..after(seat, licensed, "(PalwSeatReplayStepV1::Refuted, _, _) => {")];
+    let abstain = after(
+        licensed,
+        0,
+        "if !self.licensed_job_kept_v1(&duty.claim_id, bytes, current_daa) { break 'verdict None; }",
+    );
+    let pass_checked = after(licensed, abstain, "checked_public_replay = checked;");
+    let valid = after(licensed, 0, "break 'verdict Some(PalwReceiptVerdictV2::Valid);");
+    assert!(abstain < pass_checked && pass_checked < valid, "past the fence, retain the job before returning Valid");
+
+    let gate = &worker[after(worker, 0, "fn licensed_job_kept_v1(")..];
+    let gate = &gate[..gate.find("\n    }\n").expect("the end of the retained-job gate")];
+    let bytes = after(gate, 0, "let kept = bytes.is_some_and(|bytes| {");
+    let path = after(gate, bytes, "let path = self.fp_retained_replay_path(claim);");
+    let keep = after(gate, path, "crate::palw_retention::ensure_retained_replay(&path, &bytes, || {");
+    let fail = after(gate, keep, "if !kept {");
+    let reject = after(gate, fail, "return false;");
+    assert!(bytes < path && path < keep && keep < fail && fail < reject);
 }
 
 /// **The queue key names the claim and the unit**: the same unit keys the same entry (so a

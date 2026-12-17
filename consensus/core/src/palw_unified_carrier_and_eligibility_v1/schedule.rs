@@ -14,24 +14,40 @@ use crate::{Hash64, palw_state_v2::PalwBondKeyV2};
 
 /// Candidate native clock. The variant and epoch are committed by the
 /// network profile before use. No shipped network selects this rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 #[serde(deny_unknown_fields)]
 pub enum NativeRateClockPolicy {
     SelectedParentTimestampV1 { origin_ms: u64 },
+    /// Max of the selected prefix's retained clock and the next selected
+    /// parent timestamp. Reorg replay restores the branch-local clock row.
+    SelectedPrefixMonotonicV2 { origin_ms: u64 },
 }
 
 impl NativeRateClockPolicy {
-    /// A timestamp preceding the agreed epoch cannot open slot zero.
-    pub fn elapsed_ms(self, selected_parent_timestamp_ms: u64) -> Option<u64> {
+    pub fn origin_ms(self) -> u64 {
         match self {
-            Self::SelectedParentTimestampV1 { origin_ms } => selected_parent_timestamp_ms.checked_sub(origin_ms),
+            Self::SelectedParentTimestampV1 { origin_ms } | Self::SelectedPrefixMonotonicV2 { origin_ms } => origin_ms,
         }
+    }
+
+    /// Raw timestamp conversion. The V2 native reader must additionally fold
+    /// the exact selected-prefix clock with fold_elapsed_ms before using it.
+    pub fn elapsed_ms(self, selected_parent_timestamp_ms: u64) -> Option<u64> {
+        selected_parent_timestamp_ms.checked_sub(self.origin_ms())
+    }
+
+    pub fn fold_elapsed_ms(self, previous_elapsed_ms: Option<u64>, selected_parent_timestamp_ms: u64) -> Option<u64> {
+        let raw = self.elapsed_ms(selected_parent_timestamp_ms)?;
+        Some(match self {
+            Self::SelectedParentTimestampV1 { .. } => raw,
+            Self::SelectedPrefixMonotonicV2 { .. } => previous_elapsed_ms.map_or(raw, |previous| previous.max(raw)),
+        })
     }
 }
 
 /// Shipped only with an adopted common carrier profile. A winner profile
 /// can operate independently while the schedule suite is pending.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SchedulePolicy {
     pub carrier_meter: meter::CarrierMeter,
@@ -70,7 +86,7 @@ impl SchedulePolicy {
     /// anchor to merge beside the next protected carrier within its lifetime.
     pub fn calendar_can_progress(&self) -> bool {
         let width = super::UAI1_CARRIER_SLOT_MS_V1;
-        let NativeRateClockPolicy::SelectedParentTimestampV1 {origin_ms} = self.rate_clock;
+        let origin_ms = self.rate_clock.origin_ms();
         (64u64..128).all(|slot| self.control_slot(slot * width).is_some()) &&
             (64u64..128).filter(|&slot| self.exec_slot(slot)).all(|slot| {
                 self.control_slot(slot * width).and_then(|control| self.next_control_timestamp(control))
@@ -83,7 +99,7 @@ impl SchedulePolicy {
     /// signing anchor's clock and the next accepting control slot. The latest
     /// protected slot precedes at most 63 consecutive EXEC slots.
     pub fn signing_rounds(&self, genesis: u64, anchor_ms: u64, accepting_ms: u64, closed: Option<u64>) -> Option<Vec<u64>> {
-        let NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms } = self.rate_clock;
+        let origin_ms = self.rate_clock.origin_ms();
         let width = super::UAI1_CARRIER_SLOT_MS_V1;
         let accepting = self.control_slot(accepting_ms)?;
         let anchor_slot = anchor_ms / width;
@@ -106,7 +122,7 @@ impl SchedulePolicy {
     /// successor, even if no EXEC permit has been issued.
     pub fn next_control_timestamp(&self, slot: u64) -> Option<u64> {
         let next = (1..=64).filter_map(|n| slot.checked_add(n)).find(|&s| !self.exec_slot(s))?;
-        let NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms } = self.rate_clock;
+        let origin_ms = self.rate_clock.origin_ms();
         // Open an EXEC slot after the next protected turn as well. A signer
         // hangs its block from the parent of the sink, so both positions must
         // be visible at the original signing anchor.
@@ -280,7 +296,7 @@ impl ScheduleRound {
                     Ok(())
                 })?;
             }
-            let prev = native.get_ghostdag_data(header.hash).map_err(Error::other)?.selected_parent;
+            let prev = native.get_selected_parent_hash(header.hash).map_err(Error::other)?;
             let prior = native.get_header(prev).map_err(Error::other)?;
             if prior.hash != prev || prior.blue_score >= header.blue_score { return Err(invalid("invalid SCHEDULE Ready ancestry")); }
             header = prior;
@@ -633,7 +649,7 @@ impl ScheduleStability {
             return Err(invalid("SCHEDULE v1 requires the fixed four-seat roster"));
         }
         let prepared_keys = roster.holder_keys.try_into().map_err(|_| invalid("invalid SCHEDULE roster length"))?;
-        let predecessor = native.get_ghostdag_data(self.carrier).map_err(Error::other)?.selected_parent;
+        let predecessor = native.get_selected_parent_hash(self.carrier).map_err(Error::other)?;
         short_freeze::check_selected_depth(native, freeze_block, predecessor)?;
         if self.carrier == self.accepted_in || !native.is_chain_ancestor_of(self.carrier, self.accepted_in).map_err(Error::other)? {
             return Err(invalid("SCHEDULE freeze certificate outside selected history"));
@@ -696,7 +712,7 @@ impl ScheduleBatch<'_> {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate outside signed anchor prefix"));
         }
         let blue = native.get_header(certificate_block).map_err(Error::other)?.blue_score;
-        let predecessor = native.get_ghostdag_data(certificate_block).map_err(Error::other)?.selected_parent;
+        let predecessor = native.get_selected_parent_hash(certificate_block).map_err(Error::other)?;
         let (marker, seed) = self.reconstruct(native, predecessor, blue, prepared, limits)?;
         if !native.palw_coinbase_commits_to(self.freeze.network.as_bytes(), certificate_block, &marker).map_err(Error::other)? {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate commitment missing"));
@@ -736,7 +752,7 @@ impl ScheduleBatch<'_> {
             return Err(invalid("SCHEDULE freeze outside committed Ready and release bounds"));
         }
         let (_, payload) = accepted_publication(native, carrier, accepting, batch_tx)?;
-        let carrier_parent = native.get_ghostdag_data(carrier).map_err(Error::other)?.selected_parent;
+        let carrier_parent = native.get_selected_parent_hash(carrier).map_err(Error::other)?;
         if score(carrier_parent)? < release_from
             || !(release_from..deadline_exclusive).contains(&score(carrier)?) {
             return Err(invalid("invalid SCHEDULE release carrier or publication window"));

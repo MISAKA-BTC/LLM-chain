@@ -124,15 +124,7 @@ impl TransactionValidator {
     /// (e.g., BBT relies on mempool in isolation checks even though virtual daa score might have changed)   
     pub fn validate_tx_in_isolation(&self, tx: &Transaction) -> TxResult<()> {
         self.check_transaction_inputs_in_isolation(tx)?;
-        self.check_transaction_outputs_in_isolation(tx)?;
-        self.check_transaction_pq_output_classes(tx)?;
-        self.check_activation_sink_outputs_in_isolation(tx)?;
-        self.check_improvement_sink_outputs_in_isolation(tx)?;
-        self.check_coinbase_in_isolation(tx)?;
-
-        check_transaction_output_value_ranges(tx)?;
-        check_duplicate_transaction_inputs(tx)?;
-        check_gas(tx)?;
+        self.check_isolation_fields(tx)?;
         let payload = self.palw_fp_door_payload_v1(tx, None)?;
         if tx.subnetwork_id == SUBNETWORK_ID_PALW_FP_COMMITMENT {
             kaspa_consensus_core::palw_fp_constraint_job_v1::validate_palw_fp_commitment_tx_under_v9(
@@ -180,6 +172,72 @@ impl TransactionValidator {
         check_transaction_version(tx)
     }
 
+    #[cfg(feature = "private-integration-config")]
+    pub(super) fn check_isolated_fee_shape_v1(
+        &self,
+        tx: &Transaction,
+        expected: kaspa_consensus_core::pq_accounts::native::recovery_fee::ledger::Operation,
+    ) -> TxResult<()> {
+        use kaspa_consensus_core::pq_accounts::native::recovery_fee::{
+            is_isolated_v1_frame,
+            isolated_v1::Witness,
+            ledger::{Operation, claimed_owner},
+            transport::is_activation_payload,
+        };
+        self.check_transaction_inputs_count(tx)?;
+        // The entry point fixes the operation independently of the payer.
+        // Neither a matching fee frame nor a valid payload suffices alone.
+        let payload_matches = match expected {
+            Operation::AuthRecover => claimed_owner(&tx.payload).is_some(),
+            Operation::CryptoRecoveryActivate => is_activation_payload(&tx.payload),
+        };
+        if !payload_matches
+            || !is_isolated_v1_frame(tx)
+            || !Witness::decode(&tx.inputs[0].signature_script).is_ok_and(|w| w.terms.operation == expected)
+        {
+            return Err(TxRuleError::PqInputUnauthorized(0));
+        }
+        self.check_isolation_fields(tx)?;
+        check_transaction_version(tx)
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    pub(super) fn check_isolated_freeze_shape_v1(&self, tx: &Transaction) -> TxResult<()> {
+        use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport::is_freeze_payload;
+
+        // Before the freeze the payer still uses ordinary native inputs.
+        self.check_transaction_inputs_in_isolation(tx)?;
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !is_freeze_payload(&tx.payload) {
+            return Err(TxRuleError::PqInputUnauthorized(0));
+        }
+        self.check_isolation_fields(tx)?;
+        check_transaction_version(tx)
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    pub(super) fn check_isolated_recovery_shape_v2(&self, tx: &Transaction) -> TxResult<()> {
+        use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::is_frame;
+
+        self.check_transaction_inputs_count(tx)?;
+        if !is_frame(tx) {
+            return Err(TxRuleError::PqInputUnauthorized(0));
+        }
+        self.check_isolation_fields(tx)?;
+        check_transaction_version(tx)
+    }
+
+    fn check_isolation_fields(&self, tx: &Transaction) -> TxResult<()> {
+        self.check_transaction_outputs_in_isolation(tx)?;
+        self.check_transaction_pq_output_classes(tx)?;
+        self.check_activation_sink_outputs_in_isolation(tx)?;
+        self.check_improvement_sink_outputs_in_isolation(tx)?;
+        self.check_coinbase_in_isolation(tx)?;
+
+        check_transaction_output_value_ranges(tx)?;
+        check_duplicate_transaction_inputs(tx)?;
+        check_gas(tx)
+    }
+
     /// kaspa-pq PQ-only (ADR-0019 §7 / docs/design/pq/kaspa-pq-design-mldsa87.md): on a
     /// PQ-active network **every** transaction output — native spend, coinbase
     /// (miner payout *and* validator-reward), and DNS-overlay — must use the sole
@@ -212,6 +270,11 @@ impl TransactionValidator {
             return Ok(());
         }
         for (i, output) in tx.outputs.iter().enumerate() {
+            if tx.is_coinbase() && self.moe3_custody_fence.is_some()
+                && kaspa_consensus_core::palw_state_v2::moe3_award::is_deferred_source_script(&output.script_public_key)
+            {
+                continue;
+            }
             let class = ScriptClass::from_script(&output.script_public_key);
             // kaspa-pq EVM Lane v0.4 §9.2: the EVM_DEPOSIT_LOCK output class is
             // consensus-allowed (PQ-safe — its only script spend path is the
@@ -2115,6 +2178,32 @@ mod pq_output_class_enforcement_tests {
         );
         // A canonical ML-DSA P2PKH coinbase output is accepted.
         assert!(tv.check_transaction_pq_output_classes(&tx_with_output(pq_p2pkh_spk(), SUBNETWORK_ID_COINBASE)).is_ok());
+    }
+
+    #[test]
+    fn deferred_custody_output_requires_coinbase_and_its_own_fence() {
+        use crate::processes::transaction_validator::tx_validation_in_header_context::LockTimeArg;
+        use kaspa_consensus_core::{
+            Hash64, config::params::ForkActivation,
+            palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_state_v2::moe3_award::deferred_source_script,
+        };
+        let h = Hash64::from_u64_word;
+        let reference = Moe2AwardReference { claim: h(1), attempt: [2; 32], close: h(3), slot: 4, reservation: h(5) };
+        let script = deferred_source_script(h(6), reference);
+        let coinbase = tx_with_output(script.clone(), SUBNETWORK_ID_COINBASE);
+        let inactive = validator(PqEnforcementMode::Consensus);
+        let armed = validator(PqEnforcementMode::Consensus).with_moe3_custody_fence(Some(ForkActivation::new(100)));
+        let refusal = Err(TxRuleError::NonPqStandardOutputClass(0));
+        assert!(!inactive.deferred_award_script_active(100, &script));
+        assert!(!armed.deferred_award_script_active(99, &script));
+        assert!(armed.deferred_award_script_active(100, &script));
+        assert!(!armed.deferred_award_script_active(100, &legacy_spk()));
+        assert_eq!(inactive.check_transaction_pq_output_classes(&coinbase), refusal);
+        assert!(armed.check_transaction_pq_output_classes(&coinbase).is_ok());
+        assert_eq!(armed.validate_tx_in_header_context(&coinbase, LockTimeArg::Finalized, 99), refusal);
+        assert!(armed.validate_tx_in_header_context(&coinbase, LockTimeArg::Finalized, 100).is_ok());
+        assert_eq!(armed.check_transaction_pq_output_classes(&tx_with_output(script, SUBNETWORK_ID_NATIVE)), refusal);
     }
 
     #[test]

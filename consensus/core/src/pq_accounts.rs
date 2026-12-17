@@ -32,6 +32,44 @@ pub struct LaunchRules {
     pub recovery_generation: u64,
 }
 
+impl LaunchRules {
+    /// Reject malformed profiles before the first PQ block. Keep the contract
+    /// checks aligned with kaspa_evm::pq_assets::reviewed_contracts. Actual
+    /// runtime code and branch occupancy still require selected-state checks.
+    pub fn validate_pins(&self) -> std::result::Result<(), &'static str> {
+        use std::collections::BTreeSet;
+
+        if !misaka_pq_auth::freeze::valid_roster(self.recovery_roster) || self.recovery_roster.contains(&[0; 64]) {
+            return Err("PQ launch requires a fixed 3f+1 recovery roster with distinct nonzero SLH keys");
+        }
+        if self.legacy_reserved.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err("PQ legacy reservations must be unique and sorted");
+        }
+        let mut addresses = BTreeSet::new();
+        for pin in self.contracts {
+            if !addresses.insert(pin.address) || protocol_address(pin.address) {
+                return Err("PQ contract pin duplicates an address or overlaps a protocol handler");
+            }
+            if self.legacy_reserved.binary_search(&pin.address).is_ok() {
+                return Err("PQ contract pin overlaps a legacy reservation");
+            }
+            if pin.runtime_hash == [0; 32] || pin.runtime_hash == crate::evm::EVM_EMPTY_CODE_HASH.as_bytes() {
+                return Err("PQ contract pin requires a nonempty runtime code hash");
+            }
+        }
+        // Resolve forward references only after collecting every reviewed address.
+        for pin in self.contracts {
+            let mut delegates = BTreeSet::new();
+            for &target in pin.delegates {
+                if !addresses.contains(&target) || !delegates.insert(target) {
+                    return Err("PQ delegates must be distinct reviewed contracts");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Leased exact-block state for read-only execution. Its registry lives for
 /// the whole call, including all gas-estimation probes.
 pub struct SimulationState {
@@ -59,6 +97,7 @@ pub fn registration_address(network: Hash64, payload: &[u8]) -> Option<[u8; 20]>
 }
 
 const TABLE: u8 = 212;
+pub(crate) const T12_RECEIPT: &[u8] = b"PQ/testnet-12/adoption/v1";
 pub(crate) const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
 pub(crate) const PREFIX: &[u8] = b"PQ/account/v1/";
 
@@ -132,8 +171,59 @@ struct FreezeRecord {
     decision: Hash64,
 }
 
+/// Network, fence ID, activation DAA, parent block and root, first child.
+/// Fixed-width tuple is also the native snapshot scanner's wire layout.
+pub(crate) type Adoption = (Hash64, Hash64, u64, Hash64, Hash64, Hash64);
+
+fn adoption(network: Hash64, bytes: &[u8]) -> Result<Adoption> {
+    let row: Adoption = borsh::from_slice(bytes)?;
+    if row.0 != network || [row.0, row.1, row.3, row.4, row.5].contains(&Hash64::default())
+        || row.3 == row.5 || matches!(row.2, 0 | u64::MAX)
+    {
+        return Err(invalid("malformed T12 PQ adoption"));
+    }
+    Ok(row)
+}
+
+/// Verify the original forward edge on both replay and rollback. Only the
+/// authenticated pre-state has the parent root. Snapshot import must still
+/// authenticate its own root and check the approved ID separately.
+pub(crate) fn check_adoption(
+    parent: &crate::palw_state_v2::PalwChainStateV2,
+    delta: &crate::palw_state_v2::PalwStateDeltaV2,
+) -> std::result::Result<(), crate::palw_state_v2::PalwStateV2Error> {
+    let bad = crate::palw_state_v2::PalwStateV2Error::DeltaMismatch("PQ adoption edge");
+    let mut rows = delta.entries.iter().filter_map(|e| match e {
+        PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } if key == T12_RECEIPT => Some((old, new)),
+        _ => None,
+    });
+    let Some((old, new)) = rows.next() else { return Ok(()) };
+    let mut points = delta.entries.iter().filter_map(|e| match e {
+        PalwDeltaEntryV2::LastPoint { old, new } => Some((old.as_ref(), new.as_ref())),
+        _ => None,
+    });
+    let (Some((Some(prev), Some(next))), Some(route), Some(raw)) =
+        (points.next(), parent.kernel_route_state_v1(), new.as_deref()) else { return Err(bad) };
+    let Ok((_, _, at, block, root, child)) = adoption(Hash64::from_bytes(route.header.policy.network_domain), raw) else { return Err(bad) };
+    if rows.next().is_some() || old.is_some() || points.next().is_some()
+        || Some(prev) != parent.last_point() || *next != delta.point || prev.block != block
+        || next.block != child || prev.daa_score >= at || next.daa_score < at || next.daa_score == u64::MAX
+        || next.blue_score <= prev.blue_score || parent.state_root() != root
+    {
+        return Err(bad);
+    }
+    Ok(())
+}
+
 /// Validate a journal's forward transition, including while reverting it.
 pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Result<()> {
+    if table == TABLE && key == T12_RECEIPT {
+        if old.is_some() {
+            return Err(invalid("immutable PQ adoption"));
+        }
+        adoption(network, new.ok_or_else(|| invalid("missing PQ adoption"))?)?;
+        return Ok(());
+    }
     if table == TABLE && key == FREEZE {
         if old.is_some() {
             return Err(invalid("PQ emergency freeze must be an immutable insertion"));
@@ -159,6 +249,17 @@ pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[
 }
 
 impl PalwKernelRouteStateV1 {
+    /// Branch-local read only. Never import a receipt from peer metadata
+    /// or infer it from the current time, node settings or virtual tip.
+    pub(crate) fn pq_t12_receipt(&self) -> Result<Option<Hash64>> {
+        self.pq_t12_adoption().map(|row| row.map(|adoption| adoption.1))
+    }
+
+    pub(crate) fn pq_t12_adoption(&self) -> Result<Option<Adoption>> {
+        self.aux.get(&(TABLE, T12_RECEIPT.to_vec()))
+            .map(|raw| adoption(Hash64::from_bytes(self.header.policy.network_domain), raw)).transpose()
+    }
+
     pub fn pq_normal_active(&self, daa: u64) -> Result<bool> {
         match self.aux.get(&(TABLE, FREEZE.to_vec())) {
             Some(raw) => Ok(daa < borsh::from_slice::<FreezeRecord>(raw)?.boundary),
@@ -231,6 +332,17 @@ impl PalwKernelRouteStateV1 {
         Ok(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: FREEZE.to_vec(), old: None, new: Some(borsh::to_vec(&record)?) })
     }
 
+    /// At migration, a reserved legacy right or contract may never be
+    /// reinterpreted as an enrolled sender, even in an imported registry.
+    pub(crate) fn check_t12_occupancy(&self, reserved: &[[u8; 20]], contracts: &[ContractPin]) -> Result<()> {
+        for address in reserved.iter().copied().chain(contracts.iter().map(|pin| pin.address)) {
+            if self.pq_address_bound(address)? {
+                return Err(invalid("T12 owner collides with a frozen right or contract"));
+            }
+        }
+        Ok(())
+    }
+
     /// Reverse lookup for a recipient of a protected asset. Decode verifies the
     /// full owner against the internal address on the same branch.
     pub fn pq_address_bound(&self, address: [u8; 20]) -> Result<bool> {
@@ -252,6 +364,7 @@ impl PalwKernelRouteStateV1 {
 
     pub(crate) fn check_pq_accounts(&self) -> Result<()> {
         self.pq_normal_active(0)?;
+        self.pq_t12_receipt()?;
         let network = Hash64::from_bytes(self.header.policy.network_domain);
         for ((table, key), value) in self.aux.range((TABLE, PREFIX.to_vec())..) {
             if *table != TABLE || !key.starts_with(PREFIX) {
@@ -371,6 +484,67 @@ mod tests {
     use misaka_palw_kernel::rows::LedgerScalarsV1;
 
     #[test]
+    fn launch_pins_check_roster_reservations_and_all_delegate_targets_at_startup() {
+        const EMPTY: [u8; 32] = crate::evm::EVM_EMPTY_CODE_HASH.as_bytes();
+        const TARGET: ContractPin = ContractPin { address: [12; 20], runtime_hash: [1; 32], delegates: &[] };
+        const PROXY: ContractPin = ContractPin { address: [13; 20], runtime_hash: [2; 32], delegates: &[TARGET.address] };
+        let profile = LaunchRules {
+            activation_daa: 50,
+            slh_verify_gas: 100u64.try_into().unwrap(),
+            contracts: &[PROXY, TARGET],
+            legacy_reserved: &[[10; 20], [11; 20]],
+            recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+            recovery_generation: 1,
+        };
+        assert_eq!(profile.validate_pins(), Ok(()));
+        assert_eq!(LaunchRules { contracts: &[], ..profile }.validate_pins(), Ok(()));
+        for invalid in [
+            LaunchRules { recovery_roster: &[[0; 64], [2; 64], [3; 64], [4; 64]], ..profile },
+            LaunchRules { recovery_roster: &[[1; 64], [1; 64], [3; 64], [4; 64]], ..profile },
+            LaunchRules { recovery_roster: &[[1; 64], [2; 64], [3; 64]], ..profile },
+            LaunchRules { legacy_reserved: &[[11; 20], [10; 20]], ..profile },
+            LaunchRules { legacy_reserved: &[[10; 20], [10; 20]], ..profile },
+            LaunchRules { legacy_reserved: &[TARGET.address], ..profile },
+            LaunchRules { contracts: &[TARGET, TARGET], ..profile },
+            LaunchRules { contracts: &[PROXY], ..profile },
+            LaunchRules { contracts: &[TARGET, ContractPin { delegates: &[TARGET.address, TARGET.address], ..PROXY }], ..profile },
+            LaunchRules { contracts: &[ContractPin { address: [0; 20], ..TARGET }], ..profile },
+            LaunchRules { contracts: &[ContractPin { runtime_hash: [0; 32], ..TARGET }], ..profile },
+            LaunchRules { contracts: &[ContractPin { runtime_hash: EMPTY, ..TARGET }], ..profile },
+        ] {
+            assert!(invalid.validate_pins().is_err(), "accepted invalid launch profile {invalid:?}");
+        }
+    }
+
+    #[test]
+    fn snapshot_scans_only_exact_account_and_freeze_rows() {
+        use crate::palw_native_resource_v1::NativeWireReaderV1;
+        let accepts = |key: &[u8], bytes: &[u8]| {
+            let mut frame = NativeWireReaderV1::new(bytes, bytes.len() as u64);
+            crate::palw_state_v2::qf1_terminal_court::scan_row(key, &mut frame).is_ok() && frame.remaining() == 0
+        };
+        let owner = Hash64::from_u64_word(1);
+        let commitment = Hash64::from_u64_word(2);
+        let key = [PREFIX, &internal_address(commitment, owner)].concat();
+        let mut account = borsh::to_vec(&Record { owner, generation: 1, commitment, require_both: true }).unwrap();
+        let freeze = borsh::to_vec(&FreezeRecord { roster_generation: 1, signed_parent: owner, boundary: 42, decision: commitment }).unwrap();
+        let raw = borsh::to_vec(&(owner, commitment, 42u64, owner, commitment, commitment)).unwrap();
+        assert!(check_delta(owner, TABLE, T12_RECEIPT, None, Some(&raw)).is_ok());
+        assert!(check_delta(commitment, TABLE, T12_RECEIPT, None, Some(&raw)).is_err());
+        assert!(check_delta(owner, TABLE, T12_RECEIPT, Some(&raw), Some(&raw)).is_err());
+        assert!(check_delta(owner, TABLE, T12_RECEIPT, None, None).is_err());
+        for (k, row) in [(key.as_slice(), &account), (FREEZE, &freeze), (T12_RECEIPT, &raw)] {
+            assert!(accepts(k, row));
+            assert!(!accepts(&k[..k.len() - 1], row));
+            assert!(!accepts(&[k, &[0]].concat(), row));
+            assert!(!accepts(k, &row[..row.len() - 1]));
+            assert!(!accepts(k, &[row.as_slice(), &[0]].concat()));
+        }
+        *account.last_mut().unwrap() = 2;
+        assert!(!accepts(&key, &account));
+    }
+
+    #[test]
     fn freeze_applies_at_boundary_and_rejects_replacement() {
         let network = Hash64::from_u64_word(1);
         let parent = Hash64::from_u64_word(2);
@@ -415,6 +589,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(served.pq_account(owner, address).unwrap(), Some(row));
+        assert!(served.check_t12_occupancy(&[[9; 20]], &[]).is_ok());
+        assert!(served.check_t12_occupancy(&[address], &[]).is_err());
+        let contract = ContractPin { address, runtime_hash: [1; 32], delegates: &[] };
+        assert!(served.check_t12_occupancy(&[], &[contract]).is_err());
         assert_eq!(restored.aux_root(), route.aux_root());
         assert_eq!(restored.pq_account(owner, address).unwrap(), Some(row));
         assert!(restored.pq_account(network, address).unwrap().is_none());

@@ -1,0 +1,46 @@
+source sha256 1523cc6cec5a9fca1d4fbe893b023a586678a3aa2af29214b637797c264d8d98
+984:     // Fund the carrier from a MATURE, UNBONDED UTXO at this address. `page_all` already marks the
+985:     // bonded ones, and spending collateral to pay for its own release is the one input choice that
+986:     // could not possibly be meant.
+987:     let mut spendable: Vec<&crate::wallet::Funding> = all.iter().filter(|u| u.selectable()).collect();
+988:     spendable.sort_by(|a, b| b.amount.cmp(&a.amount));
+989:     let fee = estimate_fee(&key, &nv.params, 1, false);
+990:     let funding = spendable.first().ok_or_else(|| {
+991:         CliError::new(
+992:             exit::GENERIC,
+993:             format!("no mature, unbonded UTXO at {addr} to pay the carrier's {fee} sompi fee — fund the address and retry"),
+994:         )
+995:     })?;
+996:     if funding.amount <= fee {
+997:         return Err(CliError::new(
+998:             exit::GENERIC,
+999:             format!("largest spendable UTXO at {addr} holds {} sompi, under the {fee} sompi fee", funding.amount),
+1000:         ));
+1001:     }
+1002: 
+1003:     let bond = PalwBondKeyV2(bond_outpoint);
+1004:     let message = palw_bond_retirement_message_v2(network_domain(&nv), &bond);
+1005:     // `sign_with_context` is the same signing path the validator and the panel use, so a
+1006:     // retirement is signed exactly as a registration was — one helper, one context argument.
+1007:     let signature = key.sign_with_context(message.as_byte_slice(), PALW_BOND_RETIREMENT_V2_MLDSA87_CONTEXT).to_vec();
+1008: 
+1009:     let object = PalwConsensusObjectV2::BondRetireRequested { bond, signature };
+1010:     let tx = key
+1011:         .build_palw_lifecycle_tx(&object, funding.outpoint, &funding.entry, fee)
+1012:         .map_err(|e| CliError::new(exit::GENERIC, format!("build the retirement carrier: {e}")))?;
+1013:     let txid = tx.id();
+1014: 
+1015:     if dry_run || !yes {
+1016:         match ctx.output {
+1017:             OutputFormat::Human => {
+1018:                 println!("bond:    {}:{}", bond_outpoint.transaction_id, bond_outpoint.index);
+1019:                 println!("carrier: {txid} (fee {fee} sompi from {}:{})", funding.outpoint.transaction_id, funding.outpoint.index);
+1020:                 println!();
+1021:                 println!("This asks the chain to move the bond to Retiring. The collateral is released");
+1022:                 println!("after the withdrawal delay, not immediately — the delay is what makes fraud");
+1023:                 println!("provable after a producer stops.");
+1024:                 println!();
+1025:                 println!("{}", if dry_run { "--dry-run: nothing submitted." } else { "Re-run with --yes to submit." });
+1026:             }
+1027:             OutputFormat::Json => println!(
+1028:                 "{}",

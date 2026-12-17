@@ -45,6 +45,11 @@ impl OutgoingTransaction {
         self.inner.id
     }
 
+    // Equality by txid alone cannot distinguish a later submission after reconnect.
+    pub(crate) fn same_submission(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     pub fn payment_value(&self) -> Option<u64> {
         self.inner.pending_transaction.payment_value()
     }

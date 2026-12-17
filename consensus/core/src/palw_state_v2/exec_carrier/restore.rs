@@ -5,7 +5,7 @@ use super::{
 use crate::{
     Hash64,
     palw_kernel_route_v1::PalwKernelRouteStateV1,
-    palw_state_v2::moe3_award::{AwardReceipt, row},
+    palw_state_v2::moe3_award::row,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -198,7 +198,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     // Missing issuance rows are valid for awards predating the profile. Every
     // present issuance must have its own work pointer and paid award.
     for (work, _) in rows(route, b"MOE3e") {
-        route.issued_exec_credit(id(work)?).ok_or_else(invalid)?;
+        route.check_issued_exec_credit_maturity(id(work)?).map_err(|_| invalid())?;
     }
 
     let mut cursor = None;
@@ -241,7 +241,9 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
             current_work = Some(work);
             freeze_blocks.clear();
         }
-        let _: u64 = required(route, row(b'e', work.as_byte_slice()))?;
+        if super::tx_budget::child(route, work).is_none() {
+            let _: u64 = required(route, row(b'e', work.as_byte_slice()))?;
+        }
         let block = if raw.len() == 64 {
             let block: Hash64 = borsh::from_slice(raw)?;
             legacy.insert((block, reservation));
@@ -249,7 +251,8 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
         } else {
             let (block, generation, round, purpose): super::FreezeLock = borsh::from_slice(raw)?;
             let (anchor, freeze, typed) = rounds.get(&(generation, round)).ok_or_else(invalid)?;
-            if matches!(typed, RoundPublication::Legacy) || *anchor != block || freeze.reservation != reservation {
+            if super::tx_budget::owner(route, work, purpose, freeze.allocation_policy).is_none()
+                || matches!(typed, RoundPublication::Legacy) || *anchor != block || freeze.reservation != reservation {
                 return Err(invalid());
             }
             if matches!(typed, RoundPublication::Pending | RoundPublication::Published(..) | RoundPublication::InventoryPending(_) | RoundPublication::InventoryPublished(..))
@@ -289,7 +292,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
             _ => return Err(invalid()),
         }
         if let RoundPublication::InventoryPublished(seed, root, round_ref, freeze_id, _) = phase {
-            let (assigned, computed_root) = slots.allocate(*round_ref, *freeze_id, seed, &inventory.credits).ok_or_else(invalid)?;
+            let (assigned, computed_root) = slots.allocate_for(freeze.allocation_policy, *round_ref, *freeze_id, seed, &inventory.credits).ok_or_else(invalid)?;
             if *root != computed_root { return Err(invalid()); }
             assigned_slots.insert(coords, assigned);
         }
@@ -303,7 +306,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
         }
         match openings.get(&coords) {
             Some(members) if !legacy.contains(&(*block, freeze.reservation))
-                && super::credit_set_root(members) == freeze.credit_set => (),
+                && super::credit_set_for(freeze.allocation_policy, members) == freeze.credit_set => (),
             None if matches!(typed, RoundPublication::Legacy) && legacy.contains(&(*block, freeze.reservation)) => (),
             _ => return Err(invalid()),
         }
@@ -314,7 +317,9 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     for prefix in [HELD, VOID, USED] {
         for (work, raw) in rows(route, prefix) {
             let work = id(work)?;
-            let _: u64 = required(route, row(b'e', work.as_byte_slice()))?;
+            if super::tx_budget::child(route, work).is_none() {
+                let _: u64 = required(route, row(b'e', work.as_byte_slice()))?;
+            }
             let last_slot = cursor.ok_or_else(invalid)?;
             if !stages.insert(work) {
                 return Err(invalid());
@@ -341,8 +346,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
                     }
                     _ => (),
                 }
-                let claim: Hash64 = required(route, row(b'w', work.as_byte_slice()))?;
-                let award: AwardReceipt = required(route, row(b'r', claim.as_byte_slice()))?;
+                let award = super::tx_budget::owner(route, work, hold.purpose, hold.freeze.allocation_policy).ok_or_else(invalid)?;
                 if used.spend.work != work
                     || !super::distinct_schedule_blocks(hold.freeze_block, used.certificate_block, used.carrier)
                     || !super::distinct_schedule_blocks(hold.freeze_block, used.certificate_block, used.accepting)
@@ -370,7 +374,7 @@ mod tests {
     use super::*;
     use crate::{
         palw_kernel_route_v1::palw_kernel_route_policy_v1,
-        palw_state_v2::PalwBondKeyV2,
+        palw_state_v2::{PalwBondKeyV2, moe3_award::AwardReceipt},
         palw_unified_carrier_and_eligibility_v1::schedule::{ExecPurpose, ScheduledSpend},
         tx::TransactionOutpoint,
     };

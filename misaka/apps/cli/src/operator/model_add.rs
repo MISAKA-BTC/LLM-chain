@@ -323,6 +323,7 @@ impl Walk<'_> {
             quiet: true,
             override_params_file: self.ctx.override_params_file.clone(),
             palw_drill_genesis_salt: self.ctx.palw_drill_genesis_salt.clone(),
+            paid_devnet: self.ctx.paid_devnet.clone(),
         }
     }
 

@@ -515,19 +515,19 @@ pub(crate) fn render(report: &Report) -> String {
     }
     let telemetry: Vec<&RpcPalwClassEconomics> = report.rows.iter().filter(|r| r.telemetry.available).collect();
     if !telemetry.is_empty() {
-        out.push_str("This node's own work (since the process started):\n");
+        out.push_str("Local work since startup. Winning draws are counted before retention and submission.\n");
         for row in telemetry {
             let t = &row.telemetry;
             out.push_str(&format!(
-                "  {:<28} draws {} · class wins {} · blocks {} · {} s/draw · {} MiB/draw · replays {} · {} s/replay · receipts V {} U {} I {} · openings {}\n",
+                "  {:<28} draws {} · class wins {} · winning draws {} · {} s/draw · {} MiB/draw · replays {} · {} s/replay · receipts V {} U {} I {} · openings {}\n",
                 name_of(row),
                 t.draws,
                 t.class_wins,
                 t.produced,
-                if t.draws == 0 { 0 } else { t.draw_millis / t.draws / 1000 },
+                mean_seconds(t.draw_millis, t.draws),
                 if t.draws == 0 { 0 } else { t.storage_read_mib / t.draws },
                 t.replays,
-                if t.replays == 0 { 0 } else { t.replay_millis / t.replays / 1000 },
+                mean_seconds(t.replay_millis, t.replays),
                 t.receipts_valid,
                 t.receipts_unavailable,
                 t.receipts_incapable,
@@ -623,6 +623,22 @@ pub(crate) fn render(report: &Report) -> String {
         out.push_str("  window/prefetch in execution spans (5 anchors); cap = inflight claims Little's law allows at 70 % over seven seats; util = seat-time demanded / offered a span.\n");
     }
     out
+}
+
+// Human output only. Keep whole seconds compact and round the mean once, to milliseconds.
+fn mean_seconds(millis: u64, samples: u64) -> String {
+    if samples == 0 {
+        return "n/a".into();
+    }
+    if millis > 0 && millis < samples {
+        return "<0.001".into();
+    }
+    let mean = (u128::from(millis) + u128::from(samples / 2)) / u128::from(samples);
+    if mean % 1000 == 0 {
+        (mean / 1000).to_string()
+    } else {
+        format!("{}.{:03}", mean / 1000, mean % 1000)
+    }
 }
 
 fn giga(compute: u128) -> String {
@@ -773,6 +789,28 @@ pub(crate) async fn run(ctx: &Ctx) -> CliResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subsecond_draws_and_replays_keep_their_units_and_raw_counters() {
+        let mut r = t11();
+        r.ledger_available = true;
+        let t = &mut r.classes[1].telemetry;
+        t.available = true;
+        t.draw_millis = 259_367;
+        t.draws = 2_131;
+        t.replay_millis = 1_999;
+        t.replays = 2;
+        let snapshot = report(&r);
+        let text = render(&snapshot);
+        assert!(text.contains("0.122 s/draw"));
+        assert!(text.contains("replays 2 · 1 s/replay"));
+        let data = json_report(&snapshot);
+        assert_eq!(data["census"][1]["telemetry"]["draw_millis"], 259_367);
+        assert_eq!(data["census"][1]["telemetry"]["replay_millis"], 1_999);
+        assert_eq!(mean_seconds(0, 0), "n/a");
+        assert_eq!(mean_seconds(1, 2), "<0.001");
+        assert_eq!(mean_seconds(u64::MAX, u64::MAX), "0.001");
+    }
 
     /// testnet-11 past 6,001 as the node would answer it, with the live targets of 2026-09-17 and
     /// the hybrid's panels licensing nothing.
@@ -976,11 +1014,14 @@ mod tests {
         assert!(text.contains("Escrow cap under the rate"));
         assert!(text.contains("End to end — this node's ledger: 1419 claims, accepted DAA 3542–5774"));
         assert!(text.contains("actual gap, producer BILI / attempted CCU: ∞ (Qwen3.6-35B-A3B/graph-v3 paid nothing)"));
-        assert!(text.contains("draws 979 · class wins 977 · blocks 202 · 120 s/draw · 9700 MiB/draw"));
+        assert!(text.contains("Winning draws are counted before retention and submission."));
+        assert!(text.contains("draws 979 · class wins 977 · winning draws 202 · 120 s/draw · 9700 MiB/draw"));
+        assert!(!text.contains("class wins 977 · blocks 202"));
         assert!(text.contains("EconomicRate (C)"));
         let doc = json_report(&report);
         assert_eq!(doc["ledger"]["claims"], 1_419);
         assert_eq!(doc["census"][2]["ledger"]["finals"], 48);
+        assert_eq!(doc["census"][1]["telemetry"]["produced"], 202);
         assert_eq!(doc["census"][1]["telemetry"]["artifact_bytes_fetched_mib"], 979 * 9_700);
         assert_eq!(doc["end_to_end"][1]["under"][0]["basis"], "leaves");
         assert_eq!(doc["end_to_end"][0]["cap_utilization_permille"], 187);

@@ -51,6 +51,16 @@ impl CommonRoleTerms {
         Ok(())
     }
 
+    pub fn check_release_storage_at(&self, params: &Params, acceptance_daa: u64) -> Result<(), &'static str> {
+        if params.palw_common_role_release_v2_active_at(acceptance_daa)
+            && !params.palw_tb1_stage_capacity_policy()
+                .is_some_and(|p| p.reserves_common_role_release_v2(self.max_candidates, params.isolated_gc2_profile().is_some()))
+        {
+            return Err("new ROLE release index exceeds the original evidence reserve");
+        }
+        Ok(())
+    }
+
     pub fn policy_root(&self) -> Hash64 {
         digest(b"MISAKA/TB1/common-role/terms/v1", &borsh::to_vec(self).expect("fixed terms"))
     }
@@ -141,8 +151,7 @@ impl CommonRoleFreeze {
         if !params.palw_tb1_common_roles_active_at(daa)
             || ready.round != source.round()
             || schedule.freeze_policy != terms.policy_root()
-            || schedule.vss_and_freeze_blue[5] != blue
-            || daa >= schedule.release_from_daa
+            || !schedule.accepts_role_freeze_at(blue, daa)
             || terms.service_from_daa < schedule.deadline_exclusive_daa
             || terms.service_from_daa >= terms.service_until_exclusive
             || terms.service_until_exclusive > terms.evidence_until_exclusive
@@ -155,6 +164,7 @@ impl CommonRoleFreeze {
         }
 
         terms.check_candidate_storage(params)?;
+        terms.check_release_storage_at(params, daa)?;
         let qual_root = qualification_root(ready)?;
         let candidates = funded_common_candidates(params, state, terms.exposure_sompi, terms.max_candidates, unspent)?;
         if candidates.len() < 4 { return Err("fewer than four distinct eligible common participants"); }

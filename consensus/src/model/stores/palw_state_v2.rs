@@ -63,6 +63,8 @@ use serde::{Deserialize, Serialize};
 pub mod assignment_journal;
 pub(crate) mod funding_relay;
 mod moe3_reservation;
+#[cfg(feature = "private-integration-config")]
+pub mod recovery_votes;
 pub mod positive_journal;
 
 /// The layout the rows were written under. Bump on ANY change to the wrapped Borsh types or to
@@ -174,7 +176,7 @@ pub struct DbPalwStateV2Store {
     /// virtual walk and a re-materialization at the same block with a different root is a different
     /// state. Shared through the `Arc` so a `clone()` of the store is the same cache, and holding
     /// the state itself in an `Arc` so a hit hands out a pointer rather than a copy of the tip.
-    tip_cache: Arc<parking_lot::Mutex<Option<(BlockHash, Hash64, Arc<NativeChainStateV1>)>>>,
+    tip_cache: Arc<parking_lot::Mutex<Option<(BlockHash, Hash64, [u8; 32], Arc<NativeChainStateV1>)>>>,
     // Separate from the cache lock: only cold readers serialize, while hits
     // and DB writers never wait for materialization under a cache mutex.
     tip_load: Arc<parking_lot::Mutex<()>>,
@@ -197,7 +199,7 @@ pub struct DbPalwStateV2Store {
     /// what makes it correct across reorgs: a re-captured snapshot writes a different row, the key
     /// misses, and the answer is re-materialized. Nothing invalidates this cache by hand, so
     /// nothing can forget to.
-    pruning_snapshot_cache: Arc<parking_lot::Mutex<Option<(BlockHash, Hash64, Arc<NativeStateCarriageV1>)>>>,
+    pruning_snapshot_cache: Arc<parking_lot::Mutex<Option<(BlockHash, Hash64, [u8; 32], Arc<NativeStateCarriageV1>)>>>,
     pruning_snapshot_load: Arc<parking_lot::Mutex<()>>,
     /// Carriage bytes borsh-decoded for pruning-point snapshot serves. The same measurement as
     /// `tip_bytes_decoded`, for the lane that has no authentication in front of it at all.
@@ -233,6 +235,12 @@ fn native_identity_key_v1(pruning: bool) -> [u8; 2] {
 fn stage_native_identity_v1(batch: &mut WriteBatch, pruning: bool, block: BlockHash, root: Hash64) -> StoreResult<()> {
     batch.put(native_identity_key_v1(pruning), bincode::serialize(&(1u16, block, root))?);
     Ok(())
+}
+
+// Local cache discriminator. Irreversible cleanup checks pinned bytes too.
+fn wire_digest(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
 }
 
 impl DbPalwStateV2Store {
@@ -833,6 +841,109 @@ impl DbPalwStateV2Store {
             })
             .transpose()
     }
+    /// Collect the union into caller-owned scratch. A failure discards the whole
+    /// set. Reuse only an authenticated resident of this store with identical
+    /// durable bytes. A cold read keeps the original full verification and lease.
+    pub(crate) fn collect_court_pins(
+        &self,
+        params: &PalwStateParamsV2,
+        snapshot: Option<BlockHash>,
+        pins: &mut kaspa_consensus_core::BlockHashSet,
+    ) -> StoreResult<bool> {
+        let pruning = snapshot.is_some();
+        let label = if pruning { "pruning snapshot" } else { "tip" };
+        let invalid = |e: std::io::Error| StoreError::DataInconsistency(format!("Court {label} source: {e}"));
+        self.with_pinned_tip_v1(pruning, |record| {
+            if snapshot.is_some_and(|point| point != record.block) {
+                return Err(StoreError::DataInconsistency("Court pruning point changed".into()));
+            }
+            let verify = |digest| {
+                if wire_digest(record.carriage_borsh) != digest {
+                    return Err(StoreError::DataInconsistency(format!("Court {label} bytes changed at the same block and root")));
+                }
+                Ok(())
+            };
+            if pruning {
+                let cached = self.pruning_snapshot_cache.lock().clone();
+                if let Some((block, root, digest, carriage)) = cached
+                    && (block, root) == (record.block, record.state_root)
+                {
+                    verify(digest)?;
+                    carriage.qf1_collect_source_hashes(pins).map_err(invalid)?;
+                    return Ok(true);
+                }
+            } else {
+                let cached = self.tip_cache.lock().clone();
+                if let Some((block, root, digest, state)) = cached
+                    && (block, root) == (record.block, record.state_root)
+                {
+                    verify(digest)?;
+                    state.qf1_collect_source_hashes(pins).map_err(invalid)?;
+                    return Ok(true);
+                }
+            }
+            let state = self.materialize_native_fields_v1(record.block, record.state_root, record.carriage_borsh, params, label)?;
+            state.qf1_collect_source_hashes(pins).map_err(invalid)?;
+            Ok(false)
+        })?
+        .ok_or_else(|| StoreError::DataInconsistency(format!("missing Court {label}")))
+    }
+
+    /// Under pruning exclusion, project the other row's pins and relinquish
+    /// its decode lease only if the cache is still its sole owner. Never wait
+    /// on a loader, or hash, project or drop a native owner under its mutex.
+    pub(crate) fn release_resident_court_pins(
+        &self,
+        snapshot: Option<BlockHash>,
+        pins: &mut kaspa_consensus_core::BlockHashSet,
+    ) -> StoreResult<bool> {
+        fn take_matching<T>(
+            slot: &parking_lot::Mutex<Option<(BlockHash, Hash64, [u8; 32], Arc<T>)>>,
+            record: &PalwTipRecordViewV1<'_>,
+        ) -> StoreResult<Option<T>> {
+            let Some(entry) = slot.try_lock() else { return Ok(None) };
+            let Some((block, root, digest, owner)) = entry.as_ref() else { return Ok(None) };
+            if (*block, *root) != (record.block, record.state_root) || Arc::strong_count(owner) != 1 {
+                return Ok(None);
+            }
+            let expected = *digest;
+            drop(entry);
+            if wire_digest(record.carriage_borsh) != expected {
+                return Err(StoreError::DataInconsistency("Court resident bytes changed at the same block and root".into()));
+            }
+            let Some(mut entry) = slot.try_lock() else { return Ok(None) };
+            let Some((block, root, digest, owner)) = entry.take() else { return Ok(None) };
+            if (block, root, digest) == (record.block, record.state_root, expected) {
+                match Arc::try_unwrap(owner) {
+                    Ok(state) => {
+                        drop(entry);
+                        return Ok(Some(state));
+                    }
+                    Err(shared) => *entry = Some((block, root, digest, shared)),
+                }
+            } else {
+                *entry = Some((block, root, digest, owner));
+            }
+            Ok(None)
+        }
+
+        self.with_pinned_tip_v1(snapshot.is_some(), |record| {
+            if snapshot.is_some_and(|point| point != record.block) {
+                return Err(StoreError::DataInconsistency("Court pruning point changed on retry".into()));
+            }
+            let invalid = |e: std::io::Error| StoreError::DataInconsistency(format!("Court resident source: {e}"));
+            if snapshot.is_some() {
+                let Some(carriage) = take_matching(&self.pruning_snapshot_cache, &record)? else { return Ok(false) };
+                carriage.qf1_collect_source_hashes(pins).map_err(invalid)?;
+            } else {
+                let Some(state) = take_matching(&self.tip_cache, &record)? else { return Ok(false) };
+                state.qf1_collect_source_hashes(pins).map_err(invalid)?;
+            }
+            Ok(true)
+        })?
+        .ok_or_else(|| StoreError::DataInconsistency("missing Court source on retry".into()))
+    }
+
     pub fn load_pruning_snapshot_retained_v1(
         &self,
         params: &PalwStateParamsV2,
@@ -878,7 +989,7 @@ impl DbPalwStateV2Store {
         if block != pruning_point {
             return Ok(None);
         }
-        if let Some((cached_block, cached_root, carriage)) = self.pruning_snapshot_cache.lock().as_ref()
+        if let Some((cached_block, cached_root, _, carriage)) = self.pruning_snapshot_cache.lock().as_ref()
             && *cached_block == block
             && *cached_root == root
         {
@@ -891,7 +1002,7 @@ impl DbPalwStateV2Store {
         if block != pruning_point {
             return Ok(None);
         }
-        if let Some((cached_block, cached_root, carriage)) = self.pruning_snapshot_cache.lock().as_ref()
+        if let Some((cached_block, cached_root, _, carriage)) = self.pruning_snapshot_cache.lock().as_ref()
             && *cached_block == block
             && *cached_root == root
         {
@@ -910,8 +1021,9 @@ impl DbPalwStateV2Store {
             self.pruning_snapshot_bytes_decoded.fetch_add(record.carriage_borsh.len() as u64, std::sync::atomic::Ordering::Relaxed);
             let state =
                 self.materialize_native_fields_v1(record.block, record.state_root, record.carriage_borsh, params, "pruning snapshot")?;
-            let served = Arc::new(state.try_carriage_v1().map_err(|e| StoreError::LocalResourceUnavailable(e.to_string()))?);
-            *self.pruning_snapshot_cache.lock() = Some((record.block, record.state_root, Arc::clone(&served)));
+            let served = Arc::new(state.into_snapshot_carriage_v1());
+            let digest = wire_digest(record.carriage_borsh);
+            *self.pruning_snapshot_cache.lock() = Some((record.block, record.state_root, digest, Arc::clone(&served)));
             Ok(Some(served))
         })
         .map(Option::flatten)
@@ -1018,12 +1130,12 @@ impl DbPalwStateV2Store {
         let _load = self.tip_load.lock();
         let key = self.tip_key()?;
         let cached = self.tip_cache.lock().take();
-        if let Some((block, root, state)) = cached
+        if let Some((block, root, digest, state)) = cached
             && key == Some((block, root))
         {
             match Arc::try_unwrap(state) {
                 Ok(state) => return Ok(Some((block, state))),
-                Err(shared) => *self.tip_cache.lock() = Some((block, root, shared)),
+                Err(shared) => *self.tip_cache.lock() = Some((block, root, digest, shared)),
             }
         }
         self.load_tip_retained_v1(params)
@@ -1033,7 +1145,7 @@ impl DbPalwStateV2Store {
     /// Irreversible GC must not turn a cold allocation refusal into an absent claim.
     pub(crate) fn load_tip_resident_v1(&self) -> StoreResult<Option<(BlockHash, Arc<NativeChainStateV1>)>> {
         let Some((block, root)) = self.tip_key()? else { return Ok(None) };
-        if let Some((cached_block, cached_root, state)) = self.tip_cache.lock().as_ref()
+        if let Some((cached_block, cached_root, _, state)) = self.tip_cache.lock().as_ref()
             && *cached_block == block
             && *cached_root == root
         {
@@ -1059,7 +1171,7 @@ impl DbPalwStateV2Store {
         let Some((block, root)) = self.tip_key()? else {
             return Ok(None);
         };
-        if let Some((cached_block, cached_root, state)) = self.tip_cache.lock().as_ref()
+        if let Some((cached_block, cached_root, _, state)) = self.tip_cache.lock().as_ref()
             && *cached_block == block
             && *cached_root == root
         {
@@ -1067,7 +1179,7 @@ impl DbPalwStateV2Store {
         }
         let _load = self.tip_load.lock();
         let Some((block, root)) = self.tip_key()? else { return Ok(None) };
-        if let Some((cached_block, cached_root, state)) = self.tip_cache.lock().as_ref()
+        if let Some((cached_block, cached_root, _, state)) = self.tip_cache.lock().as_ref()
             && *cached_block == block
             && *cached_root == root
         {
@@ -1079,7 +1191,8 @@ impl DbPalwStateV2Store {
             self.tip_bytes_decoded.fetch_add(record.carriage_borsh.len() as u64, std::sync::atomic::Ordering::Relaxed);
             let state =
                 Arc::new(self.materialize_native_fields_v1(record.block, record.state_root, record.carriage_borsh, params, "tip")?);
-            *self.tip_cache.lock() = Some((record.block, record.state_root, Arc::clone(&state)));
+            let digest = wire_digest(record.carriage_borsh);
+            *self.tip_cache.lock() = Some((record.block, record.state_root, digest, Arc::clone(&state)));
             Ok((record.block, state))
         })
     }
@@ -1117,6 +1230,19 @@ impl DbPalwStateV2Store {
         if let Some(why) = kaspa_consensus_core::palw_state_v2::palw_carriage_version_refusal_v1(canonical) {
             return Err(StoreError::DataInconsistency(format!("palw v2 {label}: {why}")));
         }
+        // Local measurements only. Do not pass allocator details or row data to peers.
+        let observe = |stage: &str, error: &StoreError| {
+            if label == "pruning snapshot" && matches!(error, StoreError::LocalResourceUnavailable(_)) {
+                let budget = kaspa_core::memory_budget::global_memory_budget().snapshot();
+                kaspa_core::warn!(
+                    "[palw-snapshot] local refusal point={block} stage={stage} wire={} limit={} reserved={} pending={}",
+                    canonical.len(),
+                    budget.limit_bytes,
+                    budget.reserved_bytes,
+                    budget.pending_bytes
+                );
+            }
+        };
         let mut restored = retain_native_carriage_decode_with_preflight_error_v1(
             block,
             canonical,
@@ -1147,14 +1273,20 @@ impl DbPalwStateV2Store {
                 })
             },
         )
-        .map_err(|why| match why {
-            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(e) => {
-                StoreError::LocalResourceUnavailable(e.to_string())
-            }
-            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(e) => e,
+        .map_err(|why| {
+            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+            let (stage, error) = match why {
+                NativeDecodeErrorV1::Resource(e) => ("wire_admission", StoreError::LocalResourceUnavailable(e.to_string())),
+                NativeDecodeErrorV1::Decode(e) => ("restore", e),
+            };
+            observe(stage, &error);
+            error
         })?;
-        self.check_native39_frontier_context_v1(&restored)?;
-        restored.release_decode_workspace_v1().map_err(|why| StoreError::LocalResourceUnavailable(why.to_string()))?;
+        self.check_native39_frontier_context_v1(&restored).inspect_err(|e| observe("frontier", e))?;
+        restored
+            .release_decode_workspace_v1()
+            .map_err(|why| StoreError::LocalResourceUnavailable(why.to_string()))
+            .inspect_err(|e| observe("workspace", e))?;
         Ok(restored)
     }
 }
@@ -1598,6 +1730,24 @@ mod tests {
         store.set_tip_batch(&mut batch, block, &PalwChainStateV2::genesis()).unwrap();
         db.write(batch).unwrap();
         assert_eq!(store.load_tip_cached(&params()).unwrap().unwrap().0, block);
+        // A valid cold snapshot fits alone but not alongside the cached tip.
+        // Exercise real reservation failure and recovery with the pressure
+        // lease held throughout, including the second full restoration.
+        let mut batch = WriteBatch::default();
+        store.set_pruning_snapshot_batch(&mut batch, block, &PalwChainStateV2::genesis()).unwrap();
+        db.write(batch).unwrap();
+        let bytes = store.pruning_snapshot_record().unwrap().unwrap().carriage_borsh;
+        let full = preflight_native_carriage_v1(bytes.as_slice(), bytes.len() as u64).unwrap().memory_requests_v1().unwrap();
+        let pressure = budget.try_reserve_retained(MemoryClass::Native, native_cap - full).unwrap();
+        let mut pins = kaspa_consensus_core::BlockHashSet::default();
+        assert!(matches!(store.collect_court_pins(&params(), Some(block), &mut pins), Err(StoreError::LocalResourceUnavailable(_))));
+        let before = budget.snapshot().reserved_bytes;
+        assert!(store.release_resident_court_pins(None, &mut pins).unwrap());
+        let after = budget.snapshot().reserved_bytes;
+        assert!(after < before);
+        assert!(!store.collect_court_pins(&params(), Some(block), &mut pins).unwrap());
+        println!("Court cold retry under pressure: released={} request={full}", before - after);
+        drop(pressure);
         std::fs::write(std::env::var_os("MISAKA_NATIVE_PRESSURE_RESULT").unwrap(), b"passed").unwrap();
     }
 
@@ -1624,6 +1774,52 @@ mod tests {
         assert!(status.success());
         assert_eq!(std::fs::read(&marker).unwrap(), b"passed", "the filtered child test must actually run");
         std::fs::remove_file(marker).unwrap();
+    }
+
+    #[test]
+    fn court_pressure_releases_only_exact_exclusive_residents_and_keeps_cold_verification() {
+        let (_lt, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(16));
+        store.reindex_if_stale().unwrap();
+        let p = params();
+        let c = ctx(0xB1, 100, 100);
+        let (state, _) = apply_palw_transition_v2(&PalwChainStateV2::genesis(), &p, &c, &registrations(), None).unwrap();
+        let mut batch = WriteBatch::default();
+        store.set_tip_batch(&mut batch, c.block, &state).unwrap();
+        store.set_pruning_snapshot_batch(&mut batch, c.block, &state).unwrap();
+        db.write(batch).unwrap();
+        let mut pins = kaspa_consensus_core::BlockHashSet::default();
+        let mut expected = pins.clone();
+        for point in [None, Some(c.block)] {
+            assert!(!store.release_resident_court_pins(point, &mut pins).unwrap());
+            assert!(!store.collect_court_pins(&p, point, &mut expected).unwrap());
+        }
+        let (_, tip) = store.load_tip_cached(&p).unwrap().unwrap();
+        let snapshot = store.load_pruning_snapshot_carriage_cached(&p, c.block).unwrap().unwrap();
+        let tip_ref = Arc::downgrade(&tip);
+        let snapshot_ref = Arc::downgrade(&snapshot);
+        for point in [None, Some(c.block)] {
+            assert!(!store.release_resident_court_pins(point, &mut pins).unwrap());
+        }
+        drop((tip, snapshot));
+        assert!(store.release_resident_court_pins(Some(Hash64::from_u64_word(0xBAD)), &mut pins).is_err());
+        let guard = store.tip_cache.lock();
+        assert!(!store.release_resident_court_pins(None, &mut pins).unwrap());
+        drop(guard);
+        let key: Vec<u8> = DatabaseStorePrefixes::PalwPruningPointState.into();
+        let original = db.get(&key).unwrap().unwrap();
+        let mut changed: PalwStateTipRecordV2 = bincode::deserialize(&original).unwrap();
+        changed.carriage_borsh.truncate(1);
+        db.put(&key, bincode::serialize(&changed).unwrap()).unwrap();
+        assert!(store.release_resident_court_pins(Some(c.block), &mut pins).is_err());
+        db.put(&key, original).unwrap();
+        for point in [None, Some(c.block)] {
+            assert!(store.release_resident_court_pins(point, &mut pins).unwrap());
+            assert!(!store.collect_court_pins(&p, point, &mut expected).unwrap());
+        }
+        assert!(tip_ref.upgrade().is_none() && snapshot_ref.upgrade().is_none());
+        assert!(store.load_tip_resident_v1().is_err());
+        assert_eq!(pins, expected);
     }
 
     #[test]
@@ -1664,12 +1860,45 @@ mod tests {
             assert!(Arc::ptr_eq(&answer.0, &answers[0].0));
             assert!(Arc::ptr_eq(&answer.1, &answers[0].1));
         }
+        let cold = DbPalwStateV2Store::new(db.clone(), CachePolicy::Empty);
+        let mut pins = kaspa_consensus_core::BlockHashSet::default();
+        let started = std::time::Instant::now();
+        for point in [Some(c.block), None] {
+            assert!(!cold.collect_court_pins(&p, point, &mut pins).unwrap());
+        }
+        let cold_us = started.elapsed().as_micros();
+        let started = std::time::Instant::now();
+        let mut warm = kaspa_consensus_core::BlockHashSet::default();
+        for point in [Some(c.block), None] {
+            assert!(store.collect_court_pins(&p, point, &mut warm).unwrap());
+        }
+        println!("Court pin pair cold_us={cold_us} resident_us={} reused_bytes={}", started.elapsed().as_micros(), tip_len + snapshot_len);
+        assert_eq!(warm, pins);
+        assert!(store.collect_court_pins(&p, Some(Hash64::from_u64_word(0xBAD)), &mut warm).is_err());
+        let snapshot_key: Vec<u8> = DatabaseStorePrefixes::PalwPruningPointState.into();
+        let original = db.get(&snapshot_key).unwrap().unwrap();
+        let mut broken: PalwStateTipRecordV2 = bincode::deserialize(&original).unwrap();
+        broken.carriage_borsh.truncate(1);
+        let mut bad = WriteBatch::default();
+        bad.put(&snapshot_key, bincode::serialize(&broken).unwrap());
+        db.write(bad).unwrap();
+        assert!(store.collect_court_pins(&p, Some(c.block), &mut warm).is_err());
+        let mut restore = WriteBatch::default();
+        restore.put(&snapshot_key, original);
+        db.write(restore).unwrap();
+        assert!(store.collect_court_pins(&p, Some(c.block), &mut warm).unwrap());
         // A failed cold decode must release the load gate. It is not cached;
         // after the durable row is repaired, the same store makes progress.
         let previous = Arc::downgrade(&answers[0].0);
         drop(answers);
         let mut record = writer.tip_record().unwrap().unwrap();
         let good = record.clone();
+        let mut changed = record.clone();
+        changed.carriage_borsh.truncate(1);
+        let mut batch = WriteBatch::default();
+        writer.set_tip_record_batch(&mut batch, changed).unwrap();
+        db.write(batch).unwrap();
+        assert!(store.collect_court_pins(&p, None, &mut warm).is_err(), "unchanged identity cannot excuse changed bytes");
         record.state_root = Hash64::from_u64_word(0xBAD);
         record.carriage_borsh.truncate(1);
         let mut batch = WriteBatch::default();
@@ -1736,7 +1965,9 @@ mod tests {
         for _ in 0..CALLS {
             answers.push(store.load_pruning_snapshot_carriage_cached(&p, c1.block).unwrap().expect("the snapshot is there"));
         }
-        let first_carriage = store.pruning_snapshot_record().unwrap().unwrap().carriage_borsh.len() as u64;
+        let persisted = store.pruning_snapshot_record().unwrap().unwrap().carriage_borsh;
+        assert_eq!(borsh::to_vec(&*answers[0]).unwrap(), persisted);
+        let first_carriage = persisted.len() as u64;
         assert_eq!(
             store.pruning_snapshot_bytes_decoded(),
             first_carriage,

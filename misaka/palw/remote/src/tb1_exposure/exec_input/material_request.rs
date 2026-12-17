@@ -153,23 +153,23 @@ pub(super) fn audit_history_tile(
 ) -> io::Result<Option<Vec<u8>>> {
     let body = LocalOriginalBody { counts: work.counts, roots: work.roots, ticket: work.ticket };
     assemble_history_tile(work.descriptor, &work.attempt, &body, position, tile,
-        |query| super::registered_audit::acquire(native, tip, claim, work, directory, query))
+        |query, parent| super::registered_audit::acquire_with_parent(native, tip, claim, work, directory, query, parent))
 }
 
 fn read_history_tile(
     native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, descriptor: Hash64, attempt: &[u8; 32],
     body: &LocalOriginalBody, position: u32, tile: u32,
 ) -> io::Result<Option<Vec<u8>>> {
-    assemble_history_tile(descriptor, attempt, body, position, tile, |query| native.palw_qf1_public_opening(tip, claim, query))
+    assemble_history_tile(descriptor, attempt, body, position, tile, |query, _| native.palw_qf1_public_opening(tip, claim, query))
 }
 
 fn assemble_history_tile(descriptor: Hash64, attempt: &[u8; 32], body: &LocalOriginalBody, position: u32, tile: u32,
-    mut read: impl FnMut(kaspa_consensus_core::palw_tb1::panel_material::PublicOpening) -> io::Result<Option<(Vec<u8>, Vec<[u8; 64]>)>>)
+    mut read: impl FnMut(kaspa_consensus_core::palw_tb1::panel_material::PublicOpening, Option<&[u8]>) -> io::Result<Option<(Vec<u8>, Vec<[u8; 64]>)>>)
     -> io::Result<Option<Vec<u8>>> {
     use kaspa_consensus_core::{palw_qf1::{TreeKind, hex64_tiles::authenticate_ticket_tile}, palw_tb1::panel_material::PublicOpening};
     let outer = PublicOpening { tree: TreeKind::Trace, index: u64::from(position), tile: None };
-    let Some((record, path)) = read(outer)? else { return Ok(None) };
-    let Some((bytes, siblings)) = read(PublicOpening { tile: Some(tile), ..outer })?
+    let Some((record, path)) = read(outer, None)? else { return Ok(None) };
+    let Some((bytes, siblings)) = read(PublicOpening { tile: Some(tile), ..outer }, Some(&record))?
         else { return Ok(None) };
     if !matches!(record.len(), 78 | 86) || record[0] != 1 || record[1..5] != position.to_le_bytes() {
         return Err(invalid("invalid ticket position framing"));
@@ -348,7 +348,7 @@ impl LocalOriginalBody {
     pub fn publication_payload(&self, signature: &MLDSA87Signature) -> Vec<u8> {
         let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
         borsh::BorshSerialize::serialize(self, &mut body.as_mut_slice()).expect("fixed-size QF1 Original body");
-        Qf1OriginalCarrier { body: &body, signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-87 signature") }
+        Qf1OriginalCarrier { gc2: None, body: &body, signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-87 signature") }
             .encode()
     }
 }
@@ -361,4 +361,54 @@ pub(super) fn decode_published_qf1_original(
     let carrier = Qf1OriginalCarrier::from_block(source)
         .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("QF1 Original carrier: {why:?}")))?;
     Ok((borsh::from_slice(carrier.body)?, MLDSA87Signature::new(*carrier.signature)))
+}
+
+#[test]
+fn retained_tile_assembly_reuses_position_and_rejects_modified_child() {
+    use kaspa_consensus_core::{
+        palw_artifact::{artifact_leaf_parts_v1, artifact_node_v1},
+        palw_qf1::{
+            hex64_terminal::{hash, hex64_work_ticket},
+            hex64_tiles::{TILE_DOMAIN, authenticate_ticket_tile, position_root},
+        },
+    };
+    let descriptor = Hash64::from_u64_word(9);
+    let spec = descriptor.as_bytes();
+    let attempt = [5u8; 32];
+    let tile = [3u8, 4, 5];
+    let tile_leaf = artifact_leaf_parts_v1(TILE_DOMAIN, None, 0, &tile);
+    let mut record = vec![1];
+    record.extend(0u32.to_le_bytes());
+    record.extend(1u64.to_le_bytes());
+    record.extend(position_root(&spec, 0, 1, tile_leaf).as_bytes());
+    record.push(1);
+    record.extend(0u64.to_le_bytes());
+    let leaf = hash(b"MISAKA/PALW/TIR/hex64-work/leaf/v1", &[&[4], &0u64.to_le_bytes(), &record]);
+    let end = Hash64::from_u64_word(8);
+    let top = artifact_node_v1(&leaf, &end);
+    let mut roots = [end; 4];
+    roots[3] = hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[&spec, &attempt, &[4], &2u64.to_le_bytes(), &top.as_bytes()]);
+    let counts = [1, 1, 1, 2];
+    let body = LocalOriginalBody { counts, roots, ticket: hex64_work_ticket(&spec, &attempt, &counts, &roots).unwrap() };
+    for corrupt in [false, true] {
+        let mut reads = Vec::new();
+        let result = assemble_history_tile(descriptor, &attempt, &body, 0, 0, |query, parent| {
+            reads.push(query.tile);
+            if query.tile.is_none() {
+                assert!(parent.is_none());
+                return Ok(Some((record.clone(), vec![end.as_bytes()])));
+            }
+            assert_eq!(parent, Some(record.as_slice()));
+            let mut bytes = tile.to_vec();
+            bytes[0] ^= u8::from(corrupt);
+            Ok(Some((bytes, vec![])))
+        });
+        assert_eq!(reads, [None, Some(0)]);
+        if corrupt {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        } else {
+            let wire = result.unwrap().unwrap();
+            assert_eq!(authenticate_ticket_tile(&spec, &attempt, &body.ticket, 0, 0, &wire).unwrap(), &tile);
+        }
+    }
 }

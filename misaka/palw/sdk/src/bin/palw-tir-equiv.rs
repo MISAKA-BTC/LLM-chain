@@ -5,6 +5,8 @@
 //! palw-tir-equiv --network <id> [--model-id <row>]
 //!                (--artifact <file.palwart> [--respan] | --derive [--derive-seed N])
 //!                [--tir <file.palwtir>] [--prompts N] [--seed N] [--max-prefill N] [--json]
+//!                [--require-registration] [--registered-class-id <hash> --registered-artifact-root <hash>]
+//!                [--registered-artifact-digest <hash>]
 //! ```
 //!
 //! The row defaults to testnet-12's dense `Qwen/Qwen2.5-1.5B/graph-v7@8192`. The legacy side runs
@@ -19,14 +21,22 @@
 //! `--artifact` names the legacy artifact. Its rotary table is a function of the shape, so an
 //! artifact converted at a narrower width can be widened to the row's with `--respan` (the table
 //! regenerated, nothing else touched); the tool says whether the artifact then pairs with the
-//! root the network registered for the row at genesis — i.e. whether it IS the registered
-//! artifact. `--derive` uses the deterministic artifact at the row's exact shape instead (no file:
+//! root the network registered for the row at genesis. An inventory root by itself does
+//! not bind the tokenizer. `--derive` uses the deterministic artifact at the row's exact shape instead (no file:
 //! the same function, synthetic weights). `--max-prefill` caps prompt lengths for a quick run.
 //!
 //! For the current T12 CoreV1 draw, use `--core-v1-anchor <hash> --core-v1-daa <score>`
 //! with the exact registered 8K artifact. This is an offline arithmetic comparison.
 //!
-//! Exit status: 0 equal everywhere, 2 a difference (the first ones printed), 1 usage or I/O.
+//! Strict mode checks the class and registration root against genesis or an
+//! independently verified pair. It also checks the decoded A16 artifact digest
+//! (including the tokenizer commitment) against the T12 8K manifest for that
+//! row, or a required external digest for other rows. An external digest cannot
+//! override the manifest. Any registration flag enables strict mode. A supplied TIR file must also
+//! match the source tokenizer and every converted tensor. No TIR registration,
+//! admission or chain membership of external pins is established here.
+//!
+//! Exit status: 0 equal everywhere, 2 a difference, 1 usage, identity or I/O error.
 
 #![allow(warnings)]
 use kaspa_consensus_core::Hash64;
@@ -42,7 +52,7 @@ use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
 use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
 use kaspa_consensus_core::palw_v2::PalwJobContextV2;
 use misaka_palw_base0::artifact::{Base0ArtifactV1, decode_artifact_file_mapped_v1};
-use misaka_palw_base0::classes::{A16_GRAPH_V7_8K_MODEL_ID, CanonicalClassV1, canonical_classes_v1};
+use misaka_palw_base0::classes::{A16_GRAPH_V7_8K_MODEL_ID, ArtifactSourceV1, CanonicalClassV1, canonical_classes_v1};
 use misaka_palw_base0::engine_a16::derived_a16_store;
 use misaka_palw_base0::mmap::ReadOnlyMap;
 use misaka_palw_base0::qwen25_a16_backend::A16_PREFILL_RUN_POSITIONS;
@@ -57,7 +67,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: palw-tir-equiv --network <id> [--model-id <row>] (--artifact <file.palwart> [--respan] | --derive [--derive-seed N]) [--tir <file.palwtir>] [--prompts N] [--seed N] [--max-prefill N] [--core-v1-anchor <hash> --core-v1-daa <score> [--position-progress <N>]] [--json]";
+const USAGE: &str = "usage: palw-tir-equiv --network <id> [--model-id <row>] (--artifact <file.palwart> [--respan] | --derive [--derive-seed N]) [--tir <file.palwtir>] [--prompts N] [--seed N] [--max-prefill N] [--core-v1-anchor <hash> --core-v1-daa <score> [--position-progress <N>]] [--require-registration] [--registered-class-id <hash> --registered-artifact-root <hash>] [--registered-artifact-digest <hash>] [--json]";
 
 fn die(message: String) -> ! {
     eprintln!("palw-tir-equiv: {message}");
@@ -72,6 +82,95 @@ fn number<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T {
     match flag(args, name) {
         None => default,
         Some(v) => v.parse().unwrap_or_else(|_| die(format!("{name} {v}: not a number"))),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Registration {
+    ArithmeticOnly,
+    Genesis,
+    Pinned { class: Hash64, root: Hash64 },
+}
+
+const DIGEST: &str = "--registered-artifact-digest";
+
+fn registration_pin(value: &str) -> Result<Hash64, &'static str> {
+    value.parse::<Hash64>().ok().filter(|h| *h != Hash64::default() && h.to_string() == value)
+        .ok_or("registration pins must be nonzero canonical 128-digit lowercase hex")
+}
+
+fn check_artifact_digest(actual: Hash64, manifest: Option<Hash64>, external: Option<Hash64>) -> Result<&'static str, &'static str> {
+    if manifest.is_some_and(|expected| actual != expected) {
+        return Err("A16 artifact digest differs from the T12 8K manifest");
+    }
+    if external.is_some_and(|expected| actual != expected) {
+        return Err("A16 artifact digest differs from the external pin");
+    }
+    match (manifest, external) {
+        (Some(_), Some(_)) => Ok("t12_8k_manifest_and_external_pin"),
+        (Some(_), None) => Ok("t12_8k_manifest"),
+        (None, Some(_)) => Ok("external_pin"),
+        (None, None) => Err("this registration requires an independently verified --registered-artifact-digest"),
+    }
+}
+
+impl Registration {
+    fn parse(args: &[String]) -> Result<Self, &'static str> {
+        const STRICT: &str = "--require-registration";
+        const CLASS: &str = "--registered-class-id";
+        const ROOT: &str = "--registered-artifact-root";
+        let switches = [STRICT, "--json", "--derive", "--respan"];
+        let valued = [
+            CLASS, ROOT, DIGEST, "--network", "--model-id", "--artifact", "--tir", "--prompts", "--seed",
+            "--max-prefill", "--core-v1-anchor", "--core-v1-daa", "--position-progress", "--derive-seed",
+        ];
+        // Reject misspelled switches before deciding whether strict mode was
+        // requested. Otherwise an invalid registration switch can silently
+        // select the arithmetic-only path.
+        if args.iter().any(|s| s.starts_with('-') && !switches.contains(&s.as_str()) && !valued.contains(&s.as_str())) {
+            return Err("unknown option; pass values as separate arguments");
+        }
+        if !args.iter().any(|s| [STRICT, CLASS, ROOT, DIGEST].contains(&s.as_str())) {
+            return Ok(Self::ArithmeticOnly);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut it = args.iter().map(String::as_str);
+        while let Some(key) = it.next() {
+            if !seen.insert(key) { return Err("duplicate option in registration check"); }
+            if switches.contains(&key) { continue; }
+            if !valued.contains(&key) { return Err("unexpected argument in registration check"); }
+            let value = it.next().filter(|s| !s.is_empty() && !s.starts_with('-')).ok_or("missing option value in registration check")?;
+            if key == DIGEST { registration_pin(value)?; }
+        }
+        let count = |key: &str| args.iter().filter(|s| s.as_str() == key).count();
+        if count("--artifact") != 1 || ["--derive", "--derive-seed", "--respan"].iter().any(|key| count(key) != 0) {
+            return Err("registration checks require the original unmodified --artifact");
+        }
+        let pin = |key: &str| registration_pin(flag(args, key).ok_or("missing registration pin")?);
+        match (count(CLASS), count(ROOT)) {
+            (0, 0) => Ok(Self::Genesis),
+            (1, 1) => Ok(Self::Pinned { class: pin(CLASS)?, root: pin(ROOT)? }),
+            _ => Err("supply --registered-class-id and --registered-artifact-root exactly once together"),
+        }
+    }
+
+    fn check(self, class: Hash64, root: Hash64, genesis: Option<Hash64>) -> Result<Option<&'static str>, &'static str> {
+        if self == Self::ArithmeticOnly {
+            return Ok(None);
+        }
+        if genesis.is_some_and(|registered| registered != root) {
+            return Err("A16 artifact root differs from this class's genesis registration");
+        }
+        if let Self::Pinned { class: expected_class, root: expected_root } = self {
+            if class != expected_class || root != expected_root {
+                return Err("A16 class or artifact root differs from the supplied registration");
+            }
+            return Ok(Some(if genesis.is_some() { "genesis_and_external_pin" } else { "external_pin" }));
+        }
+        if genesis.is_none() {
+            return Err("no genesis registration; provide the verified class and artifact root together");
+        }
+        Ok(Some("genesis"))
     }
 }
 
@@ -119,6 +218,8 @@ fn core_v1_mirror_program(row: &CanonicalClassV1, ctx: &PalwJobContextV2) -> Res
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let registration = Registration::parse(&args[1..]).unwrap_or_else(|why| die(why.into()));
+    let external_digest = flag(&args, DIGEST).map(registration_pin).transpose().unwrap_or_else(|why| die(why.into()));
     let has = |f: &str| args.iter().any(|a| a == f);
     let network = flag(&args, "--network").unwrap_or_else(|| die(USAGE.into()));
     let model_id = flag(&args, "--model-id").unwrap_or(A16_GRAPH_V7_8K_MODEL_ID);
@@ -153,6 +254,9 @@ fn main() {
         .into_iter()
         .find(|c| c.model_id == model_id)
         .unwrap_or_else(|| die(format!("no class row `{model_id}` in this build's table")));
+    if registration != Registration::ArithmeticOnly && row.source != ArtifactSourceV1::ConvertedA16 {
+        die("registration checks require a converted A16 class".into());
+    }
     let registered: Option<Hash64> = bundle.genesis_objects.iter().find_map(|o| match o {
         PalwConsensusObjectV2::ClassRegistered { class_id, artifact_root, .. } if *class_id == row.class_id() => Some(*artifact_root),
         _ => None,
@@ -199,7 +303,14 @@ fn main() {
         ));
     }
     let root = row.artifact_root(&artifact).unwrap_or_else(|e| die(format!("the row's inventory over this artifact: {e:?}")));
-    let exact_artifact_digest = exact.then(|| artifact.artifact_digest());
+    let checked = registration.check(row.class_id(), root, registered).unwrap_or_else(|why| die(why.into()));
+    let exact_artifact_digest = (exact || checked.is_some()).then(|| artifact.artifact_digest());
+    let digest_source = checked.map(|_| {
+        let canonical = (network_id.to_string() == "testnet-12" && model_id == A16_GRAPH_V7_8K_MODEL_ID)
+            .then(|| artifact_digest_of(QWEN25_A16_8K_MANIFEST_V1));
+        check_artifact_digest(exact_artifact_digest.expect("checked artifact"), canonical, external_digest)
+            .unwrap_or_else(|why| die(why.into()))
+    });
     if exact && (registered != Some(root) || exact_artifact_digest != Some(artifact_digest_of(QWEN25_A16_8K_MANIFEST_V1))) {
         die("the original T12 8K artifact digest or registered inventory root differs".into());
     }
@@ -231,11 +342,28 @@ fn main() {
             if c.program != mirror {
                 die(format!("{p} carries another program than this row's mirror (convert the artifact with palw-a16-to-tir)"));
             }
+            // Compare the complete conversion before sampling any jobs. Remove
+            // each checked tensor so the two full tensor sets never coexist.
+            let mut expected = checked.map(|_| {
+                if c.header.tokenizer_id.as_slice() != artifact.tokenizer_commitment.as_byte_slice() {
+                    die("TIR tokenizer differs from the registered A16 source".into());
+                }
+                let tensors = a16_tir_tensor_bytes(&artifact, &program).unwrap_or_else(|e| die(e.to_string()));
+                if tensors.len() != c.header.tensors.len() {
+                    die("TIR tensor count differs from the registered A16 conversion".into());
+                }
+                tensors
+            });
             c.header
                 .tensors
                 .iter()
                 .map(|e| {
                     let b = c.read_tensor_bytes(e.param, e.layer).unwrap_or_else(|x| die(format!("{p}: {x}")));
+                    if let Some(tensors) = &mut expected {
+                        if tensors.remove(&(e.param, e.layer)).as_deref() != Some(b.as_slice()) {
+                            die(format!("TIR tensor {} layer {:?} differs from the registered A16 conversion", e.param, e.layer));
+                        }
+                    }
                     ((e.param, e.layer), b)
                 })
                 .collect()
@@ -344,6 +472,15 @@ fn main() {
             "ir_ms_per_position": 1e3 * report.ir_seconds / report.positions.max(1) as f64,
             "first_mismatches": report.first_mismatches, "seed": seed, "prompts": prompts, "prefill": prefill, "decode": decode,
         });
+        if let Some(source) = checked {
+            v["a16_registration"] = serde_json::json!({
+                "source": source, "class_id": row.class_id().to_string(), "artifact_root": root.to_string(),
+                "artifact_digest": exact_artifact_digest.map(|h| h.to_string()), "artifact_digest_source": digest_source,
+                "tokenizer_commitment": artifact.tokenizer_commitment.to_string(),
+                "tokenizer_file_checked": false,
+                "tir_file_checked": has("--tir"),
+            });
+        }
         if let Some(evidence) = exact_evidence {
             v["core_v1"] = evidence;
             v["prompts"] = serde_json::json!(0);
@@ -358,6 +495,11 @@ fn main() {
             report.node_rows_equal, report.node_rows, report.commits_without_row
         );
         println!("  artifact {pairing}");
+        if let Some(source) = checked {
+            println!("  A16 registration matched ({source}) class {} root {root}", row.class_id());
+            println!("  A16 artifact digest {} ({}) includes tokenizer commitment {} (tokenizer file not checked)",
+                exact_artifact_digest.expect("checked artifact"), digest_source.expect("checked source"), artifact.tokenizer_commitment);
+        }
         if let Some(evidence) = exact_evidence {
             println!("  CoreV1 comparison: {evidence}");
         }
@@ -376,6 +518,91 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pin(byte: u8) -> Hash64 {
+        Hash64::from_bytes([byte; 64])
+    }
+
+    #[test]
+    fn strict_inventory_match_still_requires_the_original_artifact_digest() {
+        let canonical = artifact_digest_of(QWEN25_A16_8K_MANIFEST_V1);
+        let mut bytes = canonical.as_bytes();
+        bytes[0] ^= 1;
+        let changed = Hash64::from_bytes(bytes);
+        assert!(Registration::Genesis.check(pin(1), pin(2), Some(pin(2))).is_ok());
+        assert_eq!(check_artifact_digest(canonical, Some(canonical), None), Ok("t12_8k_manifest"));
+        assert_eq!(check_artifact_digest(canonical, Some(canonical), Some(canonical)), Ok("t12_8k_manifest_and_external_pin"));
+        assert!(check_artifact_digest(changed, Some(canonical), Some(changed)).is_err());
+        assert!(check_artifact_digest(canonical, Some(canonical), Some(changed)).is_err());
+        assert!(check_artifact_digest(canonical, None, None).is_err());
+        assert!(check_artifact_digest(changed, None, Some(canonical)).is_err());
+        assert_eq!(check_artifact_digest(changed, None, Some(changed)), Ok("external_pin"));
+    }
+
+    #[test]
+    fn strict_parser_rejects_missing_duplicate_or_misspelled_scope() {
+        let parse = |s: &str| Registration::parse(&s.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(parse(&format!("--artifact f {DIGEST} {}", pin(7))), Ok(Registration::Genesis));
+        assert!(parse(&format!("--artifact f {DIGEST} {}", pin(0))).is_err());
+        assert!(parse(&format!("--artifact f {DIGEST} {}", pin(255).to_string().to_uppercase())).is_err());
+        for option in ["--prompts", "--seed", "--max-prefill", "--core-v1-anchor", "--core-v1-daa", "--position-progress", DIGEST] {
+            let args = format!("--artifact f --require-registration {option}");
+            assert!(parse(&args).is_err());
+            assert!(parse(&format!("{args} --json")).is_err());
+            assert!(parse(&format!("{args} {} {option} {}", pin(1), pin(2))).is_err());
+        }
+        for bad in ["--require-registratio", "--registered-artifact-diges", "--requre-registration", "-require-registration"] {
+            assert!(parse(&format!("--artifact f {bad}")).is_err());
+        }
+        assert!(parse("--artifact f --require-registration false").is_err());
+        assert!(parse("--artifact f --require-registration --json --json").is_err());
+        assert_eq!(parse("--network testnet-12 --derive --derive-seed 10 --json"), Ok(Registration::ArithmeticOnly));
+    }
+
+    #[test]
+    fn arithmetic_equality_alone_cannot_pass_a_registration_check() {
+        let (class, root) = (pin(1), pin(2));
+        // The check runs before the evaluator and never accepts an
+        // arithmetic result in place of an independently supplied identity.
+        assert_eq!(Registration::ArithmeticOnly.check(class, root, Some(pin(3))), Ok(None));
+        assert!(Registration::Genesis.check(class, root, None).is_err());
+        assert!(Registration::Genesis.check(class, root, Some(pin(3))).is_err());
+        assert_eq!(Registration::Genesis.check(class, root, Some(root)), Ok(Some("genesis")));
+        let external = Registration::Pinned { class, root };
+        assert_eq!(external.check(class, root, None), Ok(Some("external_pin")));
+        assert_eq!(external.check(class, root, Some(root)), Ok(Some("genesis_and_external_pin")));
+        assert!(external.check(class, root, Some(pin(3))).is_err());
+        assert!(external.check(pin(3), root, Some(root)).is_err());
+        assert!(external.check(class, pin(3), Some(pin(3))).is_err());
+        assert!(external.check(class, pin(3), None).is_err());
+        assert!(external.check(root, class, None).is_err());
+    }
+
+    #[test]
+    fn registration_options_never_fall_back_to_a_synthetic_or_partial_check() {
+        let parse = |s: &str| Registration::parse(&s.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(parse("--derive"), Ok(Registration::ArithmeticOnly));
+        assert_eq!(parse("--artifact f --respan"), Ok(Registration::ArithmeticOnly));
+        assert_eq!(parse("--artifact f --require-registration"), Ok(Registration::Genesis));
+        let pair = format!("--registered-class-id {} --registered-artifact-root {}", pin(1), pin(2));
+        assert_eq!(parse(&format!("--artifact f {pair}")), Ok(Registration::Pinned { class: pin(1), root: pin(2) }));
+        for args in [
+            format!("--artifact f {pair} {pair}"),
+            format!("--artifact f {pair} --tir"),
+            format!("--artifact f {pair} --tir=other.palwtir"),
+            format!("--artifact f {pair} --respan"),
+            format!("--artifact f {pair} --derive"),
+            format!("--artifact f {pair} --model-id row1 --model-id row2"),
+            format!("--artifact f --registered-class-id {}", pin(1)),
+            format!("--artifact f --registered-artifact-root {}", pin(2)),
+            format!("--artifact f --registered-class-id {} --registered-artifact-root {}", pin(1), pin(0)),
+            format!("--artifact f --registered-class-id {} --registered-artifact-root", pin(1)),
+            "--artifact f --require-registration=true".into(),
+            "--derive --require-registration".into(),
+        ] {
+            assert!(parse(&args).is_err(), "{args}");
+        }
+    }
 
     #[test]
     fn exact_t12_selector_uses_the_chain_prompt_and_one_token_draw() {

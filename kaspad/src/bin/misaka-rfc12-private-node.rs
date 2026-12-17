@@ -2,6 +2,8 @@
 //! kaspad Args/presets never select this constructor. Real PoW and exact salted
 //! monetary genesis remain mandatory; private mechanics are not release approval.
 #![allow(warnings)]
+#[path="rfc12_private/gc2_bootstrap.rs"]
+mod gc2_bootstrap;
 use kaspa_consensus_core::config::{
     Config,
     drill::{PalwDrillSaltV1, palw_chain_params_v1, palw_drill_network_v1},
@@ -29,6 +31,12 @@ use kaspad_lib::{
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
+Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NETWORK MANIFEST SHA256 RELEASE_PROFILE
+  --gc2-isolated-profile FILE SHA256 retains its independently audited P2 capability.
+  --common-role-release-v2 ABSOLUTE_JSON SHA256 installs a genesis-bound ROLE release fence.
+  --minimal-gc2-activation ABSOLUTE_JSON SHA256 adds the first explicit native schedule and MinimalGC2 profile.
+  Every policy value and the exact prior identity/schedule/params and selected adoption parent are mandatory.
+  Existing native schedules, profiles, P2 manifests, keys and signed contracts are never replaced.
 --private-probe-profile=native-v1|tb1-v1|tb1-native-v1|tb1-short-v1|fow1-public-final-v1|fow1-paid-qf1-v1|fow1-paid-qf1-fast-v1|population-v1|complete-v1|paid-v3|paid-v4|g14-v1|protected-v3|source-v1|source-paid-v1 --private-probe-salt=HEX --testnet --netsuffix=12
 protected-v3 requires --private-probe-protected-policy=ABSOLUTE_JSON: version 3, complete planning and manifest declarations,
   and tokenizer_policy_path naming an absolute Borsh TokenizerRegistrationPolicyV1. Parsed once; no capacity/price defaults.
@@ -198,7 +206,185 @@ fn split(args: Vec<String>) -> Result<PrivateFlags, String> {
     }
     Ok(out)
 }
+fn private_fd_budget(args: &Args) -> Result<i32, String> {
+    let limit = kaspa_utils::fd_budget::try_set_fd_limit(DESIRED_DAEMON_SOFT_FD_LIMIT).map_err(|e| e.to_string())?;
+    if limit < MINIMUM_DAEMON_SOFT_FD_LIMIT {
+        return Err(format!("private node needs at least {MINIMUM_DAEMON_SOFT_FD_LIMIT} file descriptors"));
+    }
+    let available = i32::try_from(limit).map_err(|_| "private descriptor limit exceeds the node budget type")?;
+    let rpc_clients = i32::try_from(args.rpc_max_clients).map_err(|_| "RPC client count exceeds the node budget type")?;
+    let inbound = i32::try_from(args.inbound_limit).map_err(|_| "inbound count exceeds the node budget type")?;
+    let outbound = i32::try_from(args.outbound_target).map_err(|_| "outbound count exceeds the node budget type")?;
+    let budget = available
+        .checked_sub(rpc_clients)
+        .and_then(|n| n.checked_sub(inbound))
+        .and_then(|n| n.checked_sub(outbound))
+        .filter(|n| *n > 0)
+        .ok_or("private file descriptor budget exhausted")?;
+    Ok(budget)
+}
+
 fn run(raw: Vec<String>) -> Result<(), String> {
+    if raw.get(1).is_some_and(|arg| matches!(arg.as_str(), "--print-paid-devnet-genesis" | "--paid-devnet-node")) {
+        let [program, mode, network, path, digest, economics, options @ ..] = raw.as_slice() else {
+            return Err("expected --print-paid-devnet-genesis NETWORK MANIFEST SHA256 RELEASE_PROFILE".into());
+        };
+        let manifest = kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(network, Path::new(path), digest)?;
+        let mut summary = manifest.summary().map_err(|e| e.to_string())?;
+        let mut params = manifest.assemble(Path::new(economics))?;
+        let mut options = options.to_vec();
+        let mut isolated = None;
+        let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
+        let mut role_release_input: Option<(std::path::PathBuf, String)> = None;
+        let mut minimal_input: Option<(std::path::PathBuf, String)> = None;
+        let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
+        let mut index = 0;
+        while index < options.len() {
+            if options[index] == "--common-role-release-v2" {
+                if role_release_input.is_some() || options.len() < index + 3 {
+                    return Err("expected one --common-role-release-v2 ABSOLUTE_JSON SHA256".into());
+                }
+                role_release_input = Some((options[index + 1].clone().into(), options[index + 2].clone()));
+                options.drain(index..index + 3);
+                continue;
+            }
+            if options[index] == "--minimal-gc2-activation" {
+                if minimal_input.is_some() || options.len() < index + 3 {
+                    return Err("expected one --minimal-gc2-activation ABSOLUTE_JSON SHA256".into());
+                }
+                minimal_input = Some((options[index + 1].clone().into(), options[index + 2].clone()));
+                options.drain(index..index + 3); continue;
+            }
+            if options[index] == "--gc2-capacity" {
+                if capacity_input.is_some() || options.len() < index + 3 { return Err("expected one --gc2-capacity FILE SHA256".into()); }
+                capacity_input = Some((options[index + 1].clone().into(), options[index + 2].clone()));
+                options.drain(index..index + 3); continue;
+            }
+            if options[index]=="--gc2-bootstrap-sources" {
+                if audit_sources.is_some() || options.len()<index+3{return Err("expected one --gc2-bootstrap-sources FILE SHA256".into());}
+                audit_sources=Some((options[index+1].clone().into(),options[index+2].clone()));
+                options.drain(index..index+3);continue;
+            }
+            if options[index] != "--gc2-isolated-profile" { index += 1; continue; }
+            if isolated.is_some() || options.len() < index + 3 {
+                return Err("expected one --gc2-isolated-profile FILE SHA256".into());
+            }
+            isolated = Some(kaspa_consensus_core::config::gc2_isolated::load_pinned(
+                Path::new(&options[index + 1]), &options[index + 2],
+            )?);
+            options.drain(index..index + 3);
+        }
+        if audit_sources.is_some() && isolated.is_none(){return Err("four-DB source inventory requires a pinned GC2 profile".into())}
+        if capacity_input.is_some() && isolated.is_none() { return Err("prospective capacity requires its pinned base P2 profile".into()); }
+        if minimal_input.is_some() && isolated.is_none() { return Err("MinimalGC2 activation requires its pinned base P2 profile".into()); }
+        if let Some(manifest) = isolated {
+            if manifest.version==2 && mode=="--paid-devnet-node" && audit_sources.is_none(){
+                return Err("new isolated GC2 node requires --gc2-bootstrap-sources FILE SHA256".into());
+            }
+            if let Some((path,pin))=audit_sources {
+                let profile=kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params,manifest).map_err(|e|format!("{e:?}"))?;
+                let findings=gc2_bootstrap::audit(&params,profile,&path,&pin,mode=="--paid-devnet-node")?;
+                summary["fourDbBootstrapInventory"]=serde_json::to_value(&findings).map_err(|e|e.to_string())?;
+            }
+            params.install_isolated_gc2_profile(manifest)?;
+            if let Some((path, pin)) = &capacity_input {
+                params.install_gc2_capacity_file(path, pin)?;
+            }
+            params.validate_palw_v2().map_err(|e| e.to_string())?;
+            let profile = params.isolated_gc2_profile().ok_or("isolated GC2 installation failed")?;
+            summary["isolatedGc2"] = serde_json::json!({
+                "profileId": profile.id().to_string(),
+                "activationDaa": profile.manifest().activation_daa,
+                "headerVersion": profile.manifest().header_version,
+                "bootstrapBlock": profile.manifest().bootstrap.block.to_string(),
+                "bootstrapDaa": profile.manifest().bootstrap.daa_score,
+                "bootstrapBlue": profile.manifest().bootstrap.blue_score,
+                "maturityFromDaa": profile.manifest().maturity.map(|rules| rules.from_daa),
+                "maturityRulesId": profile.manifest().maturity_rules_id().map_err(|e| format!("{e:?}"))?.map(|id| id.to_string()),
+            });
+        }
+        if let Some(annex) = params.isolated_gc2_profile().and_then(|p| p.manifest().exec_annex) {
+            summary["isolatedGc2"]["execAnnex"] = serde_json::json!({
+                "version": annex.version, "activationDaa": annex.activation_daa,
+                "txProfileId": annex.tx_profile.to_string(), "scheduleId": annex.schedule_id.to_string(),
+            });
+        }
+        if let Some((path, pin)) = minimal_input {
+            let (value, tx) = kaspa_consensus_core::palw_gc2::minimal_activation_v1::load_isolated_policy(&path, &pin)?;
+            params.install_isolated_minimal_with_tx(value, tx)?;
+            let mut view = value.view().map_err(|e| e.to_string())?;
+            if let Some(profile) = tx {
+                view["txProfile"] = serde_json::json!({"id": profile.id(), "policy": profile});
+            }
+            view["inputPath"] = path.display().to_string().into();
+            view["inputSha256"] = pin.into();
+            summary["minimalGc2Activation"] = view;
+        }
+        if let Some((path, pin)) = role_release_input {
+            params.install_isolated_role_release_v2_file(&path, &pin)?;
+            summary["commonRoleReleaseV2"] = serde_json::json!({
+                "descriptor": params.palw_common_role_release_v2,
+                "inputSha256": pin,
+            });
+        }
+        if let Some(capacity) = params.isolated_gc2_profile().and_then(|p| p.capacity()) {
+            summary["prospectiveCapacity"] = capacity.view().map_err(|e| e.to_string())?;
+        }
+        summary["consensusParamsId"] = params.consensus_params_id().to_string().into();
+        summary["consensusScheduleId"] = params.consensus_schedule_id().to_string().into();
+        if let Some(fence) = params.palw_deferred_award_fence() {
+            let daa = fence.daa_score();
+            let post_final = params.palw_post_final_policy_at(daa).ok_or("missing v5 post-Final policy")?;
+            let court_clock = params.palw_winner_court_clock.ok_or("missing v5 Court clock")?;
+            let marker_calendar = post_final.deferred_award.ok_or("missing v5 award settings")?.marker_calendar(&params, court_clock)?;
+            summary["v5Registration"] = serde_json::json!({
+                "fromDaa": daa,
+                "postFinalPolicy": post_final,
+                "courtClock": court_clock,
+                "markerPeriod": marker_calendar.0,
+                "markerWidthDaa": marker_calendar.1,
+                "serviceCapacity": params.palw_winner_service_capacity_at(daa),
+            });
+        }
+        summary["build"] = serde_json::json!({
+            "sourceCommit": kaspa_utils::git::hash_str(),
+            "privateIntegrationConfig": cfg!(feature = "private-integration-config"),
+            "privateIntegrationClock": cfg!(feature = "private-integration-clock"),
+        });
+        if mode == "--paid-devnet-node" {
+            params.check_isolated_exec_annex_binding()?;
+            let argv = std::iter::once(program.clone()).chain(options.iter().cloned());
+            let mut args = Args::parse(argv).map_err(|e| e.to_string())?;
+            if !args.devnet || args.testnet || args.simnet { return Err("paid Devnet requires --devnet".into()); }
+            if params.isolated_gc2_profile().and_then(|profile| profile.minimal_activation()).is_some()
+                && (!args.archival || !options.iter().any(|option| option == "--archival"))
+            {
+                return Err("MinimalGC2 private activation requires explicit --archival: pruned import/restore cannot reauthenticate its adopted native history".into());
+            }
+            args.paid_devnet_manifest_selected = true;
+            let mut config = Config::new(params);
+            config.perf.adjust_to_consensus_params(&config.params);
+            #[cfg(not(feature = "private-integration-clock"))]
+            if std::env::var_os("MISAKA_PAID_DEVNET_CLOCK").is_some() {
+                return Err("paid Devnet clock requires the private-integration-clock feature".into());
+            }
+            #[cfg(feature = "private-integration-clock")]
+            let _clock = std::env::var_os("MISAKA_PAID_DEVNET_CLOCK").map(|path| {
+                let origin = std::env::var("MISAKA_PAID_DEVNET_CLOCK_FROM_MS").map_err(|_| "missing paid Devnet clock origin")?
+                    .parse::<u64>().map_err(|_| "invalid paid Devnet clock origin")?;
+                kaspad_lib::private_integration::PrivateHistoricalClockV1::start_paid_devnet(&args, &config, Path::new(&path), origin)
+            }).transpose()?;
+            let runtime = Runtime::from_args(&args);
+            let (core, rpc) = create_private_integration_core_with_runtime(&runtime, &args, private_fd_budget(&args)?, config)?;
+            Arc::new(kaspa_core::signals::Signals::new(&core)).init();
+            drop(rpc);
+            core.run();
+        } else {
+            if !options.is_empty() { return Err("unexpected options on genesis inspection".into()); }
+            println!("{summary}");
+        }
+        return Ok(());
+    }
     let mut flags = split(raw)?;
     if flags.help {
         println!("{USAGE}");
@@ -582,20 +768,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         .as_deref()
         .map(|path| kaspad_lib::private_integration::PrivateHistoricalClockV1::start(&args, &config, Path::new(path)))
         .transpose()?;
-    let limit = kaspa_utils::fd_budget::try_set_fd_limit(DESIRED_DAEMON_SOFT_FD_LIMIT).map_err(|e| e.to_string())?;
-    if limit < MINIMUM_DAEMON_SOFT_FD_LIMIT {
-        return Err(format!("private node needs at least {MINIMUM_DAEMON_SOFT_FD_LIMIT} file descriptors"));
-    }
-    let available = i32::try_from(limit).map_err(|_| "private descriptor limit exceeds the node budget type")?;
-    let rpc_clients = i32::try_from(args.rpc_max_clients).map_err(|_| "RPC client count exceeds the node budget type")?;
-    let inbound = i32::try_from(args.inbound_limit).map_err(|_| "inbound count exceeds the node budget type")?;
-    let outbound = i32::try_from(args.outbound_target).map_err(|_| "outbound count exceeds the node budget type")?;
-    let budget = available
-        .checked_sub(rpc_clients)
-        .and_then(|n| n.checked_sub(inbound))
-        .and_then(|n| n.checked_sub(outbound))
-        .filter(|n| *n > 0)
-        .ok_or("private file descriptor budget exhausted")?;
+    let budget = private_fd_budget(&args)?;
     let runtime = Runtime::from_args(&args);
     let (core, rpc) = if profile == "source-v1" {
         create_private_integration_core_with_source_workers_v1(&runtime, &args, budget, config, source_checker, source_producer)?

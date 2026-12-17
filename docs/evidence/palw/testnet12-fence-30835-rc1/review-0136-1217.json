@@ -1,0 +1,276 @@
+{
+  "asOf": "2026-12-17T01:36:17+09:00",
+  "scope": "Observation and enrollment review only. No activation, signatures, payment, public update or performance change.",
+  "changes": {
+    "2c3f0a6cd": "2c3f0a6cd71a582226a474dee3fb8f2709591594",
+    "0531f5245": "0531f5245fce2147fcdf8378b3205b8ee2bb0bd7",
+    "e7a66a213": "e7a66a2137caa5f22a0722e5eff6c5c475709e50",
+    "d853310a0": "d853310a0d4d760530ec902ec4eb2643c7048c82",
+    "5e8814587": "5e88145873bce7393b60b6292df14b4b8551b68a",
+    "7eac788b8": "7eac788b8058b5f53b19ee82ea9b9e58eae85505"
+  },
+  "macPython": {
+    "identity105-before": {
+      "exit": 1,
+      "sha256": "4397fc49cb09e9fa5e5ed95ac828fa03dc7982e772b0a31dd88af6f114a11142",
+      "summary": [
+        "Ran 1 test in 0.014s",
+        "FAILED (failures=8)"
+      ]
+    },
+    "identity105-after": {
+      "exit": 0,
+      "sha256": "a9ac5ce2daa7a8e7243d98f79a3459f2b440db814bddf1005692c28a73e211fa",
+      "summary": [
+        "Ran 55 tests in 0.211s",
+        "OK"
+      ]
+    },
+    "settle105-first": {
+      "exit": 0,
+      "sha256": "9231d97636a5720c3fe03be354717f1088d6d961f7c873c7e754ee6fe33a96ff",
+      "summary": [
+        "Ran 83 tests in 0.944s",
+        "OK"
+      ]
+    },
+    "settle105-mixed": {
+      "exit": 0,
+      "sha256": "6d9a5504e29b409a9d08aecaef0a02d435a5e81a06d3a5e082dda6c769574a2e",
+      "summary": [
+        "Ran 30 tests in 0.623s",
+        "OK"
+      ]
+    },
+    "mad105-old-signer": {
+      "exit": 1,
+      "sha256": "00f1671690e6ecdcb5e0d69d35cf9388b27049e63f0ccefd37e59dff1b40c558",
+      "summary": [
+        "Ran 1 test in 0.033s",
+        "FAILED (failures=1)"
+      ]
+    },
+    "mad105-second": {
+      "exit": 0,
+      "sha256": "377db669f478f8c3a429b9051ded8472e7d18191f1c191d580926fa65f39aa69",
+      "summary": [
+        "Ran 53 tests in 0.132s",
+        "OK"
+      ]
+    },
+    "mad106-change": {
+      "exit": 0,
+      "sha256": "5014f3fbf002f9e39ba00e4ff99579a60936ec886252450ce6882fe29439b7fd",
+      "summary": [
+        "Ran 53 tests in 0.130s",
+        "OK"
+      ]
+    },
+    "window106-before": {
+      "exit": 1,
+      "sha256": "f7044d15eddb6ebf4770a581115e194299e07b976d4c7365661a18a14679692b",
+      "summary": [
+        "Ran 1 test in 0.015s",
+        "FAILED (failures=7)"
+      ]
+    },
+    "window106-tickets": {
+      "exit": 0,
+      "sha256": "8d5be0c6b367e4d6e4df7300142a924a27274202acd4f2c0bd9798c24cdcd68f",
+      "summary": [
+        "Ran 149 tests in 1.182s",
+        "OK"
+      ]
+    },
+    "mad107-before": {
+      "exit": 1,
+      "sha256": "8538be230f38d5b491074408a0d1e9252b405595fe6b9dbf04ec6557f0483af8",
+      "summary": [
+        "Ran 55 tests in 0.149s",
+        "FAILED (errors=1)"
+      ]
+    },
+    "mad107-cli": {
+      "exit": 0,
+      "sha256": "b1bc6bb581ef780b967198620dda635e01bb5574558a3c3e73e21282809ede4e",
+      "summary": [
+        "Ran 55 tests in 0.154s",
+        "OK"
+      ]
+    },
+    "offline-64": {
+      "exit": 0,
+      "sha256": "b879e5cf3c89d1fe5bdc1c31d21a5a3457c0462257894636f1f09891d8c08e6a",
+      "summary": [
+        "Ran 373 tests in 16.031s",
+        "OK",
+        "Ran 414 tests in 5.766s",
+        "OK",
+        "Ran 52 tests in 0.125s",
+        "OK"
+      ]
+    },
+    "offline-65": {
+      "exit": 0,
+      "sha256": "0251cf7d7c83edb64eba56a5d8e30fcc3f9b19b192e17e79c885a87bf44d8068",
+      "summary": [
+        "Ran 375 tests in 16.144s",
+        "OK",
+        "Ran 414 tests in 5.675s",
+        "OK",
+        "Ran 52 tests in 0.125s",
+        "OK"
+      ]
+    }
+  },
+  "linuxPython": [
+    {
+      "commit": "5e88145873bce7393b60b6292df14b4b8551b68a",
+      "archiveSha256": "e8934728986ee01387f0328852c4631dbf1c623c92d0d53ae4efb5e460fd7052",
+      "initial": "ops 13 missing template errors, drills skipped 1 missing recorded history. Both inputs restored for rerun.",
+      "ops": 53,
+      "drills": 149,
+      "skipped": 0,
+      "exits": [
+        0,
+        0
+      ],
+      "logSha256": [
+        "4ac7cc628dca5833d55f32bf3ec4bbc5d59e43ad3765f4dda57ae34acc5e1ca1",
+        "7f254db6e23e88a08f8e9652f3cd6e3a6cb40604487d1274597945b4d15d48f1"
+      ]
+    },
+    {
+      "commit": "7eac788b8058b5f53b19ee82ea9b9e58eae85505",
+      "archiveSha256": "c022908696c5a30d7a5c98e55c1a20dc6e966f2906ea8cb9b4a5b4f3cb44cb05",
+      "ops": 55,
+      "drills": 149,
+      "skipped": 0,
+      "exits": [
+        0,
+        0
+      ],
+      "logSha256": [
+        "5debf37c077ff1378f1c2559a300a9afd2ffa9b1f7b0da26b6a7c91f5f723d96",
+        "a7dfde40723e5e6fb2a28872b34ae905e496751132121f9c57d46b8c878da87d"
+      ]
+    }
+  ],
+  "linuxPending": "35fef09fc Rust check and regressions pending. RC1 and Mac drill unchanged.",
+  "mad2": {
+    "cli": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+    "publicNode": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+    "cliSha256": "01f4bcd3e9030a18ef48048f894bbb754e91e45734f28e3bc5741312215a75a3",
+    "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+    "manualComparison": {
+      "daa": 31024,
+      "selectedPointSha256": "908d81401434623eca1b10acfa1376bef7f59aa75ac277026bfc846ba203c1d3",
+      "withoutOverrideExit": 1,
+      "error": "different consensus profiles",
+      "withOverrideExit": 0,
+      "reviewSha256": "9c378b778f668b5261e4a2fe5fb25fae33ea3edcaedbc73b01d262bc6ea7c73e"
+    },
+    "nativeReview": {
+      "after": {
+        "daa": 31026,
+        "parent": "8fb6af2bb6bccc126dfb53b5aaadcf222f7dd163aa3e567b298f25e9630d9251c28049f6f89a9009521d3659c1e121f4c56d8a6f64d37aa58a16d410ceea7297",
+        "parentDaa": 31025,
+        "sink": "33c7f363061d7e9acc4850e2a267e7fcabe5657cd91ebaa4eff82621851053e16c04dd6c72e2133bb2000a1fc184e6a679c65ff3dc5cab9fd336b7d7f1ffa839",
+        "stateRoot": "927d4db103d84d7fe7ea4dc605771f70ae9a1859969b177feffdfa36c0e51fcf6f6eebfa5d78b012631b01fd4df5cbf546e1e13768774816d89eeeea029f938f",
+        "virtualDaa": 31026
+      },
+      "before": {
+        "daa": 31026,
+        "parent": "8fb6af2bb6bccc126dfb53b5aaadcf222f7dd163aa3e567b298f25e9630d9251c28049f6f89a9009521d3659c1e121f4c56d8a6f64d37aa58a16d410ceea7297",
+        "parentDaa": 31025,
+        "sink": "33c7f363061d7e9acc4850e2a267e7fcabe5657cd91ebaa4eff82621851053e16c04dd6c72e2133bb2000a1fc184e6a679c65ff3dc5cab9fd336b7d7f1ffa839",
+        "stateRoot": "927d4db103d84d7fe7ea4dc605771f70ae9a1859969b177feffdfa36c0e51fcf6f6eebfa5d78b012631b01fd4df5cbf546e1e13768774816d89eeeea029f938f",
+        "virtualDaa": 31026
+      },
+      "end": "2026-12-16T16:35:32.706161+00:00",
+      "rc": 0,
+      "reason": "MAD2 service window expired or unknown",
+      "reviewSha256": "9091d139f47cbd1c94355873ab61c39974ecc2f4c6035c82aa2f346aab2121c7",
+      "start": "2026-12-16T16:35:31.852067+00:00"
+    },
+    "carriage": {
+      "bytes": 671889,
+      "parent": "8fb6af2bb6bccc126dfb53b5aaadcf222f7dd163aa3e567b298f25e9630d9251c28049f6f89a9009521d3659c1e121f4c56d8a6f64d37aa58a16d410ceea7297",
+      "root": "927d4db103d84d7fe7ea4dc605771f70ae9a1859969b177feffdfa36c0e51fcf6f6eebfa5d78b012631b01fd4df5cbf546e1e13768774816d89eeeea029f938f",
+      "sha256": "8f4e369e1ece7b509f75e3550fc959988c9080c6697fcf80ad128958e4c77fd1"
+    },
+    "originalEndExclusive": 28714,
+    "committeeEnrolled": false,
+    "smolContainerBound": false,
+    "unsignedReadOnly": true,
+    "publicPreflight": "First read while capture was still empty exited 2. Reread after capture exit 0 returned blocked (1). See preflight-31026.json."
+  },
+  "mac": {
+    "capacity": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38935289856,
+      "diskMarginBytes": 6757653946,
+      "belowMinimum": true
+    },
+    "partialRustAt": "2026-12-17T01:36:07+09:00",
+    "rust": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "passedSoFar": 770,
+    "failedSoFar": 1,
+    "ignoredSoFar": 2,
+    "retryPending": true,
+    "newClaims": 0,
+    "plan32Started": false,
+    "pairedClockControllerAppliedToPlan32": false
+  },
+  "pruned": {
+    "sample": {
+      "sink": "a2f823d57d4da4ab446140218dd905cf331dbb432dd414fe369aa500fb0d764dc7c224678e2a38b6ac626c71c315dfc4b0455ecd8bc6d073ac0085eed2f4158f",
+      "daa": 19020,
+      "pruningPoint": "407574736aa05910e4287fb31149f1cad1c2351fcabf5d37291e37a5fda6cf6c3dfe70f6cc17eb962295351d226be5bf4a278a0ad01ce894f3767f3b4ea0098e",
+      "pid": 2140944,
+      "startTicks": 500806415,
+      "metrics": {
+        "networkDifficulty": 1.0000001192093038,
+        "networkMempoolSize": 0,
+        "networkPastMedianTime": 1793537635430,
+        "networkTipHashesCount": 1,
+        "networkVirtualDaaScore": 19020,
+        "networkVirtualParentHashesCount": 1,
+        "nodeBlocksSubmittedCount": 413306,
+        "nodeBodiesProcessedCount": 192379,
+        "nodeChainBlocksProcessedCount": 41511,
+        "nodeDatabaseBlocksCount": 11629,
+        "nodeDatabaseHeadersCount": 16947,
+        "nodeDependenciesProcessedCount": 260891,
+        "nodeHeadersProcessedCount": 220927,
+        "nodeMassProcessedCount": 5919109328,
+        "nodeTransactionsProcessedCount": 244158
+      },
+      "serverTime": 1797438968316,
+      "monotonicNs": 5026761939719096,
+      "elapsedNs": 8014196,
+      "io": {
+        "rchar": "117637927726",
+        "wchar": "158030274639",
+        "syscr": "35559929",
+        "syscw": "7080820",
+        "read_bytes": "6640156672",
+        "write_bytes": "158966272000",
+        "cancelled_write_bytes": "44141907968"
+      }
+    },
+    "sha256": "7b98db86351ce3aa10e19c92bfc46d85c17ebbae551aa89ded4f3dad99215ac4",
+    "target": 24338,
+    "completed": false,
+    "restartProven": false,
+    "above320MiBRealHistoryProven": false
+  },
+  "releaseReady": false
+}

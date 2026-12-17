@@ -1,5 +1,665 @@
 # 実装計画と進捗
 
+**12月17日 21:03 JST　通常版4台の条件付き配備承認**　[対象・条件・旧版の起動先照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-258)。31,560通過、Linux候補・短時間検査・復元準備の合格待ち。未配備。MAD2発効・公開署名・支出は未承認。
+
+**12月17日 20:55 JST　初回公開の確認範囲を改訂**　[短時間確認と公開後の実測](docs/maintenance/testnet12-release-checks-1216.md#t12-quick-1217)。今回の公開判定から長時間実測待ちを外す。従来の記録・試験合否と合意規則を維持する。公開操作は未実施。
+
+**12月17日 20:02 JST　公開保留**　[TX-09の出金保護と選択履歴の照合を修正](docs/maintenance/testnet12-sessions-1216.md#t12-1217-255)。Mac・Linuxの合成回帰は各32件成功。実支払い・同時負荷は未測定。
+
+**12月17日 19:03 JST　公開保留**　[MacのT-N1支払権とFinalの検査が成功](docs/maintenance/testnet12-sessions-1216.md#t12-1217-253)。通常設定での支払い試験とLinux releaseを継続中。
+
+**12月17日 18:29 JST　公開保留**　[Mac候補CLIで旧4台からDAA 31,400の親状態を復元](docs/maintenance/testnet12-sessions-1216.md#t12-1217-252)。保存済みの671,889 Bと一致。誤ったrootでファイル生成を拒否。Linuxの実行物は未確認。
+
+**12月17日 18:20 JST　公開保留**　[旧公開4台で過去の親状態を再取得、選択DAA 31,401で報酬会計を再照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-251)。Mac・Linux各16件成功。更新後の照合は未実施。
+
+**12月17日 18:10 JST　公開保留**　[Linux合意ライブラリ生成とMac起動前の容量確認](docs/maintenance/testnet12-sessions-1216.md#t12-1217-250)。通常release継続中。隔離35の模擬5件成功、実会期は回帰待ち。
+
+**12月17日 18:07 JST　公開保留**　[隔離会期の32.18 GB開始条件を撤廃](docs/maintenance/testnet12-sessions-1216.md#t12-1217-249)。空き29.66 GBで事前容量検査成功。予測不足による整理を停止。回帰合格待ち。
+
+**12月17日 17:53 JST　公開保留**　[Macの共有領域と隔離35の開始余力](docs/maintenance/testnet12-sessions-1216.md#t12-1217-248)。当初の候補だけでは約2.15 GB不足見込み。追加候補110件の参照検査完了。回帰中、未削除。
+
+**12月17日 17:36 JST　公開保留**　[現行設定と合成FirstEnrollmentのCLI照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-247)。Mac 26件成功。Linuxは入力照合済み、通常release待ち。オフラインの旧期限表示から登録可否を判定しない。
+
+**12月17日 17:31 JST　公開保留**　[Mac候補CLIと旧公開4台のMAD2読取検査](docs/maintenance/testnet12-sessions-1216.md#t12-1217-246)。誤設定と古い選択点の拒否24件、関連回帰60件成功。Linux実行物・登録成立は未確認。
+
+**12月17日 17:23 JST　公開保留**　[Mac回帰の終了見込みと隔離開始条件](docs/maintenance/testnet12-sessions-1216.md#t12-1217-245)。Linuxは型検査合格、配布用ビルド中。公開までの作業枠は今回を含め最短3回、30〜60時間。
+
+**12月17日 17:07 JST　公開保留**　[復旧用のDBと台帳を同一停止時点に固定](docs/maintenance/testnet12-sessions-1216.md#t12-1217-244)。模擬回帰はMac・Linux各24件成功。実機の復元と再起動は未検証。
+
+**12月17日 17:03 JST　公開保留**　[4台の容量と停止時の復旧用保存](docs/maintenance/testnet12-sessions-1216.md#t12-1217-243)。全台で稼働中の保存を拒否。Mac・Linux模擬各19件成功。実際の停止、保存、復元、更新は未実施。
+
+**12月17日 16:56 JST　公開保留**　[Linux修正版8パッケージの型検査成功](docs/maintenance/testnet12-sessions-1216.md#t12-1217-241)。43分01秒、終了0。通常releaseを開始。修正版のLinux回帰・実履歴復旧は未完了。
+
+**12月17日 16:48 JST　公開保留**　[MAD2切替後の稼働確認](docs/maintenance/testnet12-sessions-1216.md#t12-1217-240)。模擬回帰はMac・Linux各38件成功。配備・発効・実登録は未実施。
+
+**12月17日 16:44 JST　公開保留**　[報酬読取の異常分類](docs/maintenance/testnet12-sessions-1216.md#t12-1217-239)。隔離35の実行前にCLIの権限不一致検出を確認。実決済は未確認。
+
+**12月17日 16:39 JST　公開保留**　[Walletと4台の同時照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-238)。旧版の選択DAA 31,364で16接続成功。候補への更新後に再実施。
+
+**12月17日 16:35 JST　公開保留**　[Linux残り54件の試験準備](docs/maintenance/testnet12-sessions-1216.md#t12-1217-237)。先行回帰の合格後に実行。隔離35はMacのノード回帰待ち。
+
+**12月17日 16:31 JST　公開保留**　[復旧の待機と旧公開4台の再観測](docs/maintenance/testnet12-sessions-1216.md#t12-1217-236)。選択DAA 31,361でMAD2認可0/7。起動・同期・MAD2等の検査はMac・Linux各113件成功。配備未実施。
+
+**12月17日 16:19 JST　公開保留**　[Linux修正版の型検査と隔離35の入力固定](docs/maintenance/testnet12-sessions-1216.md#t12-1217-231)。Linux未実行54件は別途追跡。Macは全体回帰の完了待ち。
+
+**12月17日 16:10 JST　公開保留**　[Mac修正版の実モデルと部分回帰](docs/maintenance/testnet12-sessions-1216.md#t12-1217-mac230)。実モデルを含む562件成功。ノード残件を実行中。Linuxは50/104件。
+
+**12月17日 16:06 JST　公開保留**　[隔離35のビルド再照合とLinux保護停止](docs/maintenance/testnet12-sessions-1216.md#t12-1217-review35)。Mac隔離用4本を照合。Linux 50/104件、残り54件はコンパイル中に停止。
+
+**12月17日 15:59 JST　公開保留**　[隔離35の事前検査とLinux残件](docs/maintenance/testnet12-sessions-1216.md#t12-1217-pre35)。修正版の再接続模擬試験8件成功。実走前。
+
+**12月17日 15:53 JST　公開保留**　[継続承認と残り3回の作業見積もり](docs/maintenance/testnet12-sessions-1216.md#t12-1217-standing)。新規隔離会期の都度承認は不要。Linux基準版50/104件、Mac修正版の送信回帰138件成功。隔離前の新候補回帰を開始。MAD2 0/7。前回の隔離はFinal 1/2、受賞・決済0/2。
+
+**12月17日 14:34 JST　公開保留**　[第1回の終了確認と第2回の進捗](docs/maintenance/testnet12-sessions-1216.md#t12-1217-stop34)。隔離34は上限時間で停止。8台正常終了、全資料保全。残り最短3回に第2回の候補検証を含む。追加隔離会期の未使用枠0。
+
+**12月17日 14:10 JST　公開保留**　[隔離34の4台Final、原資要求の失効と残り会期の見積もり](docs/maintenance/testnet12-sessions-1216.md#t12-1217-award)。1/2件がFinal、受賞・決済0/2、追加承認残0。Linux基準版の回帰と復旧は未完了。MAD2認可0/7。
+
+**12月17日 13:47 JST　公開保留**　[今回を含む残り4セッションの計画](docs/maintenance/testnet12-sessions-1216.md#t12-replan-1217)。plan34は1件目が自然落選。Linuxはメモリ下限で中断後、13:46に同じソース・既存キャッシュで再開。MAD2の起動前照合を含むMac・Linux回帰各50件成功。
+
+**12月17日 12:41 JST　公開保留**　plan34でDAA 41の切替後、48のTB1復旧を4台で照合。モデルと4席の紐付けを確認。無人合格0/2、承認残0。Linuxの対象回帰はビルド中。[隔離の検査記録](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1241)。
+
+**12月17日 12:29 JST　公開保留**　修正後のplan34は隔離8台で開始。承認残0、無人合格0/2。統合版WASMの6検査が終了0。旧公開4台とのWallet接続16回を照合し、選択DAA 31,270で一致。Linux回帰はコンパイル中。[検査範囲と実測](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1229)。
+
+**12月17日 12:18 JST　公開保留**　plan33はROLE切替に伴う接続交代で初回復旧の署名前に停止。無人Claim 0/2。修正後の新規隔離1会期のみ別途承認され、plan34は162入力を照合して待機。旧公開4台で先行版Walletの再接続を確認。統合版のWASMとLinux回帰は進行中。[実測と承認範囲](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1218)。
+
+**12月17日 11:58 JST　公開保留**　plan33の隔離8台が起動し、承認残0。無人合格0/2。Macは失敗2件を含む再検査26件成功、元の終了コードは欠測。MAD2起動準備の模擬回帰は両OS各44件成功。Linux統合版の回帰・ビルドと履歴同期、停止DB復旧の実測待ち。[記録と判定範囲](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1158)。
+
+**12月17日 11:40 JST　公開保留**　新規隔離1会期のみ承認。plan33は162入力を固定しMacの解放待ち。復旧の回帰は両OS各33件、MAD2先端観測は各25件成功。旧公開4台のDAA 31,251で履歴8分類は0。Linux統合版の実復旧、無人有償2件、公開配備と通常切替・MAD2発効は未完了。[実測と再開条件](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1140)。
+
+**12月17日 11:18 JST　統合版の回帰**　846fca09eのMac 52件中50件成功、2件はfork_id_v1の列挙試験で公開Court記述子を組み立てられず失敗。テスト専用の設定作成を修正し全件列挙を維持する。通常の起動・合意ソースは固定。Macは既存のtargetで同じfeaturesを使い、fork ID、公開Court、MAD2の関連試験を再実行。Linuxの既存104件はこの列挙2件を含まないため継続。
+
+**12月17日 11:15 JST　公開保留**　Linux 846fca09eの型検査成功、回帰をコンパイル中。旧版4台の稼働プロセスとRPCをDAA 31,242で照合。中継の旧checkpoint設定を更新・復旧用起動処理で修正、公開側は未変更。通常切替・MAD2の実発効は未確認、PQは対象外。[実測と残件](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1115)。
+
+**12月17日 11:02 JST　公開保留**　PQを除外。通常版の `--release-100` とMAD2関連の回帰は両OS各66件成功。切替起点は未設定。旧版4台はDAA 31,236で一致、採掘認可0/7、隔離Claim 0/2。[公開範囲と実測](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1059)。
+
+**12月17日 11:04 JST　起動設定の照合**　旧版2b67d21d6から統合版846fca09eへの通常切替。testnet12_ordinary_launcher.py で対象unit、元のテンプレート、profileと3宣言、バイナリのSHA256と埋込40桁、起動中の引数を照合する。書出しは新候補の場所だけに限定。旧DB用の復旧手順を別に保持。実機では読取検査のみ。4種の形・変更拒否・再起動中のPID交代を合成試験で確認し、配備後に同じ検査と台帳照合を再実行する。
+
+**12月17日 11:07 JST　通常切替の通過観測**　起点の4台観測と別記したSHA256、旧profileから目標を再計算。testnet12_ordinary_follow.py は4台の選択系列を起点から現在のsinkまでページ取得し、目標を跨ぐ直前親と子、子から再構築した親状態、現在の先端と取込世代を照合する。未到達・同DAA・飛越し・再編・欠頁・不一致をfixtureで検査し、旧版の実履歴30,835と直近の未到達点で読み取りを確認する。通過と新バイナリ稼働・MAD2発効の証跡は分ける。
+
+**12月17日 11:11 JST　起動環境とRPCの対応**　既存4台の起動中PID・開始世代、JSON/Borsh待受ソケット、peer・取込世代、appdir・外部WAL有無を起動設定と照合する。中継の環境変数はDAA 21,645の同一ブロックに旧paramsが残る。更新・旧DB復旧の双方で通常版paramsに固定し、未知の値を拒否する。実機は読取のみ。合成試験でサービスと選択観測の間の変化、旧版混在を検出。MAD2用の別承認ではIBMの引数と中継の環境変数の両方を後継paramsと照合する。
+
+**12月17日 10:59 JST　ユーザー決定で今回の公開範囲を変更**　通常版の切替・MAD2限定初回登録の発効と公開4台の更新後確認まで。PQ専用Fence・移行・復旧は別途扱う。09:29の範囲指定と以降の旧判定に優先。公開保留。[対象と残件](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1059)。 通常更新の観測は旧profileと4台の選択点を用い、選択DAA＋100を診断表示する。単独のMAD2境界は別に検査する。両OSで同一入力、先端交代・再取込・高さ上限・認可なしを確認する。
+
+**12月17日 10:53 JST　公開保留**　877a7e60fの履歴検査をMac・Linux各27件通過。連続アーカイブの所在確認と、既存の選択状態によるPOSITION成分の独立照合を分けて進める。隔離Claim 0/2、直近の公開認可0/7。統合版846fca09eを検査中。[履歴の照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1053)。
+
+**12月17日 10:36 JST　公開保留**　旧版4台はDAA 31,228で一致、認可0/7。隔離のClaim 0/2。Linuxは846fca09eの型検査、104件、通常release、既存受信DBの順。5b9f0da26で世代1と受理IDを固定し、再起動後に旧会計を比較する。[記録と見通し](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1036)。
+
+**12月17日 10:19 JST　公開保留**　plan32は無人推論2回、開始間隔609.143616秒。両方落選しClaim 0/2、8台停止・DB保全。Linux回帰とMacのWASMをコンパイル中。公開4台の採掘認可0/7。[実測と残件](docs/maintenance/testnet12-sessions-1216.md)。
+
+**12月17日 10:12 JST　公開保留**　plan32は1件目で推論し抽選落選、Claim 0/2。後継Jobの準備に移行。2件限定のためこの会期だけで合格できない。公開の旧報酬68行は台帳から再出力して一致。[実測と対象版](docs/maintenance/testnet12-sessions-1216.md)。
+
+**12月17日 10:07 JST　公開保留**　隔離8台の資本がDAA 1,452で有効化。事前検査通過、無人の通常workerを開始。公開旧版4台はDAA 31,217、採掘認可0/7。Linuxは72c77186eの回帰をコンパイル中、846fca09eは待機。[観測と検査順](docs/maintenance/testnet12-sessions-1216.md)。
+
+**12月17日 09:52 JST　公開保留**　72c77186e のLinux型検査は終了0、86件の回帰をコンパイル中。PQ設定・接続の修正は846fca09eで検査待ち。旧台帳の報酬68行を確認。[実測と対象版](docs/maintenance/testnet12-sessions-1216.md)。通常版、MAD2、PQの発効後4台確認はいずれも未了。
+
+**12月17日 09:34 JST　公開保留**　[通常版・MAD2・PQの実発効と4台確認](docs/maintenance/testnet12-pq-execution-1217.md)まで今回のGoal。公開4台はDAA 31,203で採掘認可0/7。隔離会期は配賦321/321を確認しDAA 1,452を待機、無人Claim 0/2。Linux統合版を検査中。[観測記録](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
+
+**2026-12-17　09:12 JST　公開保留**　[公開4台・隔離会期・Linuxの実測](docs/maintenance/testnet12-sessions-1216.md)。隔離8台、TB1鍵4件と資本組入れ、配賦確認267/321、無人Claim 0/2。72c77186eのLinux型検査中。公開4台のDAA 31,195から旧POSITION 2行を再計算。31,197でSmolLM2のコンテナ未結合、採掘認可0/7。旧設定のidentityを確定。配備・初回登録発効値・署名・資金・PQ発効は未承認。
+
+**2026-12-17　08:59 JST　公開保留**　[再開経緯と実測](docs/maintenance/testnet12-sessions-1216.md)。plan32の同一genesisで08:56に隔離8台を起動、初期設定中。無人Claim 0/2。Linux先行版の回帰はOOM、72c77186eの86件・通常release・復旧確認を登録。65e0ca51dの両OS関連検査成功。[MAD2初回復旧方針](docs/maintenance/testnet12-mad2-first-1217.md)を採択、未発効。公開4台は選択DAA 31,189、採掘認可0/7。配備、Fence、更新後の一致は未達。
+
+**2026-12-17　08:47 JST　公開保留・同一会期の準備停止**　Linux先行版は回帰のコンパイル中にOOM。最新候補72c77186eで既存キャッシュを使い、同時ビルドを避けて型検査・対象回帰・通常release→隔離本文復旧と再起動を確認する。Macのplan32は容量確認、予約1件とgenesis生成後、旧plan31の作成されなかったmanifestを参照して停止。申請済みの1件を保持し、旧会期の予約・失敗証跡と全既成台帳の識別子を署名前に照合。新規生成時は予約前にも検査する。旧資料欠落と作成前中断を区別し、原期限内の同一genesisに限って未開始工程、鍵の独立性、準備後容量と起動前の通常検査を確認する。署名開始、2件のClaim、4台のFinal・決済は実動後に判定。[進捗](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　06:10 JST　Testnet12**　[分割転送の計測と未達項目](docs/maintenance/testnet12-sessions-1216.md)。a78eeff31のMac合成P2P試験で圧縮後507,228,536 Bの送受信と544件の予約返却を確認。72c77186eのMac・Linux各58件成功。実履歴の同期再開、同一候補回帰、未起動の有償会期は保留。
+
+**2026-12-17　06:00 JST　T12-IBD-001　計測追加の試験計画**　[公開前検証](docs/maintenance/testnet12-sessions-1216.md)。分割要求を発行するpull_pruning_proof → ProofReceiver::feedの受信後に、復号成功したページのstream、位置、内側の正規protobuf長をtransport debugログに残す。通常IBDの開始と全体受領の間だけを対象に、送信側の順序・容量・予約返還と照合。途中放棄・不正ページは完了に含めない。合成再開試験と保存ログ互換を先行し、実機のヘッダー同期、本文復帰、同一DB再起動、選択点一致は別判定。既存候補は変更しない。
+
+**2026-12-17　05:53 JST　Testnet12**　[公開前検証の進捗](docs/maintenance/testnet12-sessions-1216.md)。旧RC1の決済・Court等32件成功。8dcf31d76の追試は待機。公開4台は選択DAA 31,122一致、採掘認可0/7。Macはメモリ不足、隔離会期の新規有償Claim 0/2、公開保留。
+
+**2026-12-17　05:39 JST　Testnet12**　8dcf31d76で手数料の選択点と仮想DAAを照合。Mac・Linux各38件成功。RPC読取世代の修正を含む候補はLinuxの型検査と48件の回帰待ち。公開4台DAA 31,116、認可0/7件。新規有償Claim 0/2件。[試験と公開判定](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　05:23 JST　Testnet12**　d09c1c98d・d7ac84b9dで同期中断時の予約拒否と再起動時の隔離維持の判定を修正。Mac・Linux各53件成功。Linuxの実機再開待ち。Macは推定メモリ約657 MB不足で新規有償Claim 0/2件。[5回計画と証跡](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　05:12 JST　Testnet12**　[Linux 03e8bfcfeの型検査](docs/evidence/palw/testnet12-fence-30835-rc1/linux-types-0512-1217.json)は終了0、対象回帰40件のコンパイル開始。Macの会期はメモリ待ち、無人Claim 0/2。公開保留。
+
+**2026-12-17　05:06 JST　Testnet12**　Macの隔離候補でRust 1,890件成功、ノード既定除外3件。会期開始に推定メモリ約657 MB不足、Claim 0/2。e3f28a87dで同期失敗の検出を修正しMac・Linux各45件成功。Linux候補の型検査は継続。[記録と未達](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　04:54 JST　Testnet12**　Linux RC1で125行を復元、3種の既存WASMでWalletの成熟と担保遷移を確認。署名数の修正c62b7e271は再ビルド前。旧版4台DAA 31,100一致、採掘認可0/7。無人Claim 0/2、公開保留。[判定と残件](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　04:40 JST　Testnet12**　9aefe54acと1a8012c13で繰延決済2件の配分検査と停止後の再照合を修正。Mac軽量891件、両OSで対象42件成功。Linux先行35fef09fcはOOMで停止、03e8bfcfe型検査中。Mac統合回帰768件成功、未終了。無人Claim 0/2。[判定と根拠](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　04:25 JST　Testnet12**　b0ce022a3でMAD2とTB1の証跡の検査を修正。Mac軽量885件、Linux対象60件成功。公開旧版4台DAA 31,087一致、委員登録なし、採掘認可0/7。先行Linux型検査は当該ジョブのメモリ抑制開始を変更し継続中。[実測と未達項目](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　04:10 JST　Testnet12**　公開旧版4台DAA 31,083一致、MAD2未登録。Mac軽量880件成功。Linuxの有償受領追試はメモリ下限でコンパイル中断、先行型検査は再実行中。03e8bfcfeの試験と隔離同期診断を順番に登録。本文同期・参加再開・無人Claimは未達。[停止原因と追試条件](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　03:52 JST　Testnet12**　隔離LinuxのRC1は共有メモリ予約の競合で本文同期を中断。b65eeb3b0の送信再試行は単体4件成功、実機未確認。公開旧版4台DAA 31,076一致、MAD2未登録。新規無人Claim 0/2。[判定と証跡](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　03:46 JST　公開保留**　[Linux RC1で中断した本文同期を再開](docs/evidence/palw/testnet12-fence-30835-rc1/resume-trace-0345-1217.json)。同じDBと終点で23,540件を要求、仮想DAA 19,153を確認。30a2512eeで通常観測の拒否表示を修正、単体3件成功。全体への組込と同期完了は未検証。
+
+**2026-12-17　03:38 JST　公開保留**　[4276a299bの移行検査と公開4台](docs/evidence/palw/testnet12-fence-30835-rc1/accounting-31069.json)。EXECを含む残高と支払区分の照合を追加。DAA 31,069は旧版4台の会計一致、EXEC 0行。移行関連27件はMac・Linuxで成功。[Linux型検査](docs/evidence/palw/testnet12-fence-30835-rc1/linux-check-0336-1217.json)は空き下限で中断。再試験は排他待ち。同期再開の送信側を起動中。無人Claim 0/2。
+
+**2026-12-17　03:27 JST　公開保留**　[28e61374bの停止後6原票照合](docs/evidence/palw/devnet-seven-1216/follower-origins-1217.json)。次回生成分のG14・Final・受賞について標準出力、要求、署名済み資料と実行参照を照合。Mac軽量874件、Linux対象262件成功。生成と読込検査は模擬。現行plan32は未変更・未開始、無人Claim 0/2。実運転・合意確認の代替には使わない。
+
+**2026-12-17　03:19 JST　公開保留**　[公開4台のDAA 31,063一致](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-31063.json)。MAD2は未登録で期限超過、認可0/7。次回生成用の観測修正1d29c5072・a1cbb420eを含むMac軽量回帰868件成功。Macの別回帰は765件成功時点で進行中。Linux型検査中、同期再開・再編追試待ち。plan32未開始、無人Claim 0/2。[検証記録](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　03:12 JST　公開保留**　[有償履歴の再編不一致とMAD2対策](docs/evidence/palw/testnet12-fence-30835-rc1/archive-mad2-0311-1217.json)。RC1の再起動後の枝交代で不一致、cb73025c9追試待ち。Linux 35fef09fc型検査中。3090ec050のPythonはMac 866件、Linux対象254件成功。公開4台はDAA 31,061で一致、MAD2未登録、採掘認可0/7。新規無人Claim 0/2。[段階別の記録](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　03:00 JST　有償受領の再編検査を調査中**　RC1の私設試験で、正規の受領から選択承認を保存し同一DB再起動まで通過。競合枝への切替で失敗。後続35fef09fcに[試験限定の検査](consensus/src/pipeline/virtual_processor/tests/g14_kernel_route_e2e/opv_bootstrap/paid_archive_v3.rs)を追加。分岐点のroot再現、受信側finalityの祖先関係、実累積作業量、経済優位、UTXO有効性、受信側の順位、実際の旧枝離脱、rootと承認取消をすべて要求する。EVM・PQ有効のLinuxで同じ試験と別のOPV手数料試験を実施予定。公開用の有償Claim、配備、同期回復の合格には含めない。
+
+**2026-12-17　02:54 JST　Testnet12 第2回継続、公開保留**　[公開4台の照合](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-31054.json)はDAA 31,054で一致。MAD2初回登録期限超過、認可0/7。Macは再試験763件成功の途中経過、推定メモリ約657 MB不足。新会期未起動、無人Claim 0/2。[5回の進行記録](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-17　02:44 JST　第2回再試験・第4回先行**　[ヘッダー転送の単独判定と予約の照合](docs/evidence/palw/testnet12-fence-30835-rc1/header-transfer-0244-1217.json)。105ef4da5でPython回帰Mac 860件、Linux対象248件成功。DAA 24,338の停止済みログ37頁は旧上限内。320 MiB超の実履歴、同期・復旧は未達。Linuxの有償取引履歴の回帰とMacの一括再試験が進行中。無人Claim 0/2、公開保留。
+
+**2026-12-17　02:33 JST　第2回再試験・第4回先行**　[RC1の6時間同期失敗、正常停止と追加型検査の中断](docs/evidence/palw/testnet12-fence-30835-rc1/timeout-0233-1217.json)。本文要求220,253件のうち最後の進行ログは193,644件。再開と復元は未実証。176b03e0dのLinux型検査は空き8 GiBを割り停止。[公開旧版4台のDAA 31,046](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-31046.json)は一致し、認可0/7。無人Claim 0/2。公開保留。
+
+**2026-12-17　02:05 JST　第2回再試験と第4回の先行検証**　[同期中のRPC、CPUと再開判定の回帰](docs/evidence/palw/testnet12-fence-30835-rc1/replay-0205-1217.json)。38caa12bbでMacのPython回帰854件、Linux対象242件成功。仮想DAA 19,106、目標24,338。[旧版4台](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-31034.json)はDAA 31,034で一致し、認可0/7。Mac一括再試験中、無人Claim 0/2、公開保留。
+
+**2026-12-17　01:48 JST　第2回追試・第4回先行**　[初回回帰の2件失敗、1,314件再試験、実機37頁の集計と結合前確認](docs/evidence/palw/testnet12-fence-30835-rc1/wire-binding-mac-0148-1217.json)。139入力と制御174件成功。MacのPython回帰849件、Linux対象237件。新規ノードは仮想DAA 19,057。公開seat5のDAA 31,027でSmolLM2未結合。初回委員期限超過。無人Claim 0/2、公開保留。
+
+**2026-12-17　01:36 JST　第2回追試・第4回先行**　[7eac788b8のPython回帰はMac 841件、Linux対象204件成功](docs/evidence/palw/testnet12-fence-30835-rc1/review-0136-1217.json)。[公開4台はDAA 31,026で一致](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-31026.json)。実機の合意設定でMAD2登録期限超過を検出。認可0/7。新規ノードは仮想DAA 19,020まで。Mac一括回帰の通知ソケット失敗、メモリ不足、無人Claim 0/2。公開保留。
+
+**2026-12-17　01:15 JST　第2回追試・第4回先行**　[Pruned判定のMac・Linux各27件と35fef09fcのPython回帰836件成功](docs/evidence/palw/testnet12-fence-30835-rc1/monitor-0115-1217.json)。Rust型検査・回帰は待機。[旧版4台のDAA 31,018](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-31018.json)で一致、認可0/7。隔離IBDは本文処理中、無人新規Claim 0/2。未配備。
+
+**2026-12-17　01:01 JST　第2回追試・第4回先行**　[提供者停止時のDA default試験成功と本文同期68%](docs/evidence/palw/testnet12-fence-30835-rc1/partial-0101-1217.json)。[旧版4台のDAA 31,013で観測一致](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-31013.json)、認可0/7で判定保留。新規無人Claim 0/2。
+
+**2026-12-17　00:30 JST　第4回先行**　[Linuxの本文同期と同一DB再開の事前検査](docs/evidence/palw/testnet12-fence-30835-rc1/ibd-body-preflight-1217.json)。e781270f2でPython 834件、Linuxの対象9件成功。取り込み世代1、DAA 18,652。本文の同期・再起動未完、時間切れ時の再開は待機中。Mac新規無人Claim 0/2。
+
+**2026-12-17　00:21 JST　第2回追試・第4回先行**　[公開旧版のDAA 30,997で4台一致](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-30997.json)。初回登録期限超過、認可0/7。Linux隔離同期は仮想DAA 18,637、Macは回帰中で推定メモリ約657 MB不足。新規無人Claim 0/2。未配備。
+
+**2026-12-17　00:18 JST　第1回追加・第4回先行**　[RC1の決済・再編等の11件成功と2件の残件](docs/evidence/palw/testnet12-fence-30835-rc1/award-replay-1217.json)。初回G14は試験メモリ不足、OPVは2回時間切れ。G14は再試験成功、OPVと有償受領履歴は別実行待ち。Linux本文はDAA進捗66%。無人Claim 0/2、未配備。
+
+**2026-12-16　23:37 JST　第1回追加・第4回先行**　[RC1の履歴整理・復旧24件](docs/evidence/palw/testnet12-fence-30835-rc1/cold-replay-1216.json)、[同期中の101組505応答](docs/evidence/palw/testnet12-fence-30835-rc1/ibd-rpc-1216.json)、03c9ddf0aのPython 825件を確認。[公開DAA 30,978](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-30978.json)で未登録・認可0/7。別の決済回帰は768 MiBで失敗・時間切れ、3 GiBで再試験中。無人の新規有償Claim 0/2。
+
+**2026-12-16　23:18 JST　第2回追試2・第4回先行**　[同期の互換性と予約解放の検査](docs/evidence/palw/testnet12-fence-30835-rc1/mixed-preflight-1216.json)。6ab504043でPython 819件成功。Linuxの本文はDAA進捗65%、混在は待機中。Macの一括回帰は途中で750成功、1失敗、既定除外1。無人Claim 0/2、未配備。
+
+**2026-12-16　23:02 JST　第2回追試2**　[Macの再試験と起動前制御](docs/evidence/palw/devnet-seven-1216/mac-relay-1216.json)の独立レビュー後、既知の単独失敗と追加失敗を区別する監視を開始。初回回帰中、承認未消費、0/2。LinuxのDAA進捗63%。
+
+**2026-12-16　22:53 JST　第4回先行**　[DAA 24,338の隔離送信側と移行前後の照合](docs/evidence/palw/testnet12-fence-30835-rc1/pruned-control-24338.json)。Kernel 125行、旧BASE Claim 6件、担保2件、供給量、会計・決済位置が一致。df2301cf9でPython回帰816件成功。本文のDAA進捗58%。受信DBの再起動照合は同期・予約回収・後続候補の回帰終了待ち。
+
+**2026-12-16　22:45 JST　第2回追試2・第4回先行**　[公開4台のDAA 30,961](docs/evidence/palw/testnet12-fence-30835-rc1/fee-candidates-30961.json)で手数料3候補の金額・スクリプト・選択親での成熟が一致。初回のsink不一致を棄却。重複出力の拒否を6e538b0d5で修正、1811a7172でPython回帰810件成功。実入力選定・MAD2発効・新規会期は未実施。Linux本文のDAA進捗53%。
+
+**2026-12-16　22:36 JST　第2回追試2・第4回先行**　[02ef84b07のMac再試験準備](docs/evidence/palw/devnet-seven-1216/mac-remainder-preflight-1216.json)。通知ソケットの55バイト事前検査、Python804件成功。初回1,314件は失敗あり、終了後に同一全件の再試験を待機。新会期の予約なし。Linuxは本文126,423件、DAA進捗49%。
+
+**2026-12-16　22:30 JST　第2回追試2**　[MacのPQ回帰13件成功](docs/evidence/palw/devnet-seven-1216/pq-mac-106253615-1216.json)。別の一括回帰で[通知ソケットのパス長超過](docs/evidence/palw/devnet-seven-1216/mac-notify-1216.json)を再現。119バイトで失敗、50バイトで成功。個別診断のため一括回帰は未達。承認未消費。
+
+**2026-12-16　22:13 JST　第4回先行、T12-MAD-020**　[5e22000b8の4台照合と再検算入力](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-30948.json)。旧版DAA 30,948でMAD2名簿順の4出力・手数料候補を確認。初回登録期限超過と認可0/7は未解決。Python802件成功。Linux隔離同期は本文93,357件・DAA進捗表示36%。
+
+**2026-12-16　22:08 JST　第2回追試2**　[106253615の個別再試験13/13件成功](docs/evidence/palw/devnet-seven-1216/session2-2207.json)。同時運転・全件回帰・無人有償運転の合格は未判定。PQ試験用ビルド開始。LinuxのRC1隔離同期は本文82,269件、DAA進捗表示33%。
+
+**2026-12-16　22:02 JST　第2回追試2・第4回先行**　[5ecfdd991の公開4台・選択親の照合](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-30944.json)。旧版DAA 30,944、MAD2初回期限超過、履歴8分類0件、採掘認可0/7。Python797件成功。Mac旧失敗12/13件が再試験成功、推定メモリ約657 MB不足、無人Claim 0/2。隔離同期は本文66,033件、DAA進捗28%。未配備。
+
+**2026-12-16　21:54 JST　第4回の先行試験**　[RC1の中断・再試行後の予約照合](docs/evidence/palw/testnet12-fence-30835-rc1/join-leases-1216.json)。e2630e85fで送受信4ログの6,372件解放を確認。両試行の同期は不合格。進行中の本文54,252件、DAA表示24%。軽量回帰795件成功。Linux修正版の型検査は待機、Mac全回帰未完。公開保留。
+
+**2026-12-16　21:48 JST　第2回追試2・第4回先行**　[176b03e0dの修正と版別の実測](docs/evidence/palw/devnet-seven-1216/real92-1216.json)。T12-MINER-002のREAL担保再検査と有償Originalの停止・復帰を分離。Python790件成功。先行Linux型検査は資源競合で中断、次の検査は隔離同期終了待ち。RC1本文21%。Mac旧失敗10/13件通過、plan32は全回帰・容量の確認待ち。新規Claim 0/2。公開保留。[手順と残件](docs/maintenance/testnet12-sessions-1216.md)
+
+**2026-12-16　21:29 JST　第2回追試2・第4回先行**　[T12-MINER-002の親状態・署名と試験記録](docs/evidence/palw/devnet-seven-1216/gate91-1216.json)。旧版41署名と73参照を検算。全件で対象モデルの採掘認可根拠なし。既存RC1の追加2試験中1失敗。45569d829で試験データ、ff754436fで推論・送信直前の再確認を修正しLinux検査中。Mac別版の旧失敗5/13成功、標準決済の二度の再読結果が一致。軽量回帰790件成功。新会期は未署名、Claim 0/2。公開保留。
+
+**2026-12-16　21:14 JST　第2回追試2・第4回先行**　[停止判定と資源の記録](docs/evidence/palw/devnet-seven-1216/session2-2114.json)。596a07369で停止要求後の無人合格を防止し、隔離制御421c844e5を固定。会期用174件と軽量回帰784件成功。eb47bfe70の監視は模擬プロセスのみ確認。Mac全回帰とメモリ約657 MBが不足し、新規会期は未署名、Claim 0/2。Linuxの本文13,068件、同期未完了。[5回計画・引継ぎ](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-16　21:00 JST　第2回追試2・第4回先行**　[試験内訳](docs/evidence/palw/devnet-seven-1216/session2-2100.json)と[セッション記録](docs/maintenance/testnet12-sessions-1216.md)。Macの旧失敗13件中4件成功。1,353件の全件照合を5d92c6ad6、ca4a41877で分割実行に対応。制御入力131件固定、軽量回帰770件通過。Mac全件、PQ、資源、署名後実動、Linuxの本文同期・再起動は未判定。新規有償Claim 0/2。
+
+**2026-12-16　20:48 JST　第2回追試2・第4回先行**　[新規同期の再試験](docs/evidence/palw/testnet12-fence-30835-rc1/join-declarations-progress-1216.json)で、送信元の宣言不足解消後にヘッダー220,274件、staging確定、UTXO 86,999件の受信を確認。本文と再起動は未判定。Macの推定空きは必要量まで656,966,626 B不足。旧公開4台は選択DAA 30,918で一致。新規Claim 0/2。署名とテスト資金は承認済・未使用。[記録と次の判定](docs/maintenance/testnet12-sessions-1216.md)。
+
+**2026-12-16　新規同期 T12-IBD-001 と第2回追試2**　[受信量・実ノードの初回試験](docs/evidence/palw/testnet12-fence-30835-rc1/join-1216.json)と[5回計画](docs/maintenance/testnet12-sessions-1216.md)。旧版の502,155,152 B超過を確認。両端RC1の隔離実機で37頁の再構成後に試験期限到達。同じDBで再試験、同期完了は未達。Mac新会期は未署名、承認は未消費。
+
+**2026-12-16 19:45 JST**　[第2回追試2](docs/maintenance/testnet12-sessions-1216.md#第2回追試2)。新規隔離1会期の署名・テスト資金承認を受領。plan32は準備中で未消費。bf9ba4edfと7cae6d90fで復旧・決済・ROLEの判定を修正。Linux 234件、Macはb64050568で758件成功。メモリ1.34 GB不足、Court単独追試中、Claim 0/2。旧公開4台DAA 30,895で一致。IBD-001を並行実測中。
+
+**2026-12-16 19:17 JST**　[第2回追試1](docs/maintenance/testnet12-sessions-1216.md)。d27a808c8で決済の親DAA、7d3339ddfで観測出力上限、5aca62ab1で容量見積もりの時計を修正。保存見積もりの不整合24例を拒否。Macオフライン751件、Linux217件、隔離版Rust対象21件成功。公開4台の親DAA 30,881を照合。98位置の4枠試験は実動件数に含めない。ディスク余裕6.58 GB、推定メモリ1.69 GB不足。新会期の承認待ち、新規Claim 0/2、未配備。
+
+**2026-12-16 19:04 JST**　[5回計画の第2回、起動前で保留](docs/maintenance/testnet12-sessions-1216.md)。7673ccc7eで原資・役務上限、d7e0aee39で8台の必要量、f5aa094e4と16f622b07で制御ソース生成・停止後判定・予約前検査を修正。Macのオフライン744件、既存Rust26件、Linuxの対象210件成功。10会期の実測基準でディスク余力6.58 GB、推定メモリ不足1.34 GB。専用Genesis分を含む隔離1会期の承認待ち。新規Claim 0/2、公開DAA 30,877でMAD2の認可0/7、配備なし。
+
+**2026-12-16 18:42 JST**　[全5回の第1回完了、第2回の準備中](docs/maintenance/testnet12-sessions-1216.md)。固定候補d423c70c4のLinux型検査・対象Rust49件・Python143件成功。別のドリルb51c8f52cのLinux再試験171件成功。第2回は隔離候補の現行資源・起動条件・復旧準備を確認する。第3回の新会期は署名・原資の承認待ち。公開前Goalは継続中。
+
+**2026-12-16 18:33 JST**　[公開前の5セッション計画](docs/maintenance/testnet12-sessions-1216.md)で進める。第1回は固定候補のLinux検査と基準値の確定。b51c8f52cで会計の取得点・保存則・決済境界の検査を強化。Mac監査728件成功。[公開4台の同一DAAの親子](docs/evidence/palw/testnet12-fence-30835-rc1/ledger-30867.json)で会計・Courtを照合。既存債務と新規実動0/2は別判定。
+
+**2026-12-16 18:25 JST**　[起動前の選択枝再検査](docs/devnet/seven-model-autonomy.md#起動前の選択枝再検査)を52f88331aで修正。対象133件・監査727件成功。公開4台のDAA 30,865で一致、MAD2未登録。無人0/2。[旧ビルド62件の退避](docs/devnet/seven-model-autonomy.md#macの退避と保護対象)でMacの実空き38.76 GB。
+
+**2026-12-16 18:20 JST**　[隔離版のROLE V2起動前検査](docs/devnet/seven-model-autonomy.md#隔離ノードと検証ツールの照合)は両経路で一致。追加Python回帰56件成功、実動0/2。[旧版4台のDAA 30,861](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-30861.json)は一致、MAD2原期限超過で公開不可。Linux RC1は対象Rust回帰32件と追加8件成功、型検査中。
+
+**2026-12-16 17:49 JST**　[旧版4台でDAA 30,851を再照合](docs/maintenance/testnet12-release-checks-1216.md#4台の再確認と初回登録の期限)。4台とも停止時保存の概算余力あり。MAD2初回登録の原期限超過で事前検査は終了1。採掘認可0/7、通常版RC1未配備。既存会期と台帳は保全。
+
+**2026-12-16 17:42 JST**　[起動前の再確認と決済の観測期限](docs/devnet/seven-model-autonomy.md#起動前の先端移動と決済観測の期限)。30c7591e2 の対象257件、267fa3e73 の監査回帰717件成功。Mac 106253615 の隔離用4成果物と旧genesis再読を確認。新しい実走・公開配備は未実施。
+
+**2026-12-16 17:31 JST**　[隔離版の決済観測](docs/devnet/seven-model-autonomy.md#決済観測の固定と停止時の照合)を追加。106253615 CLI の引数確認、f23a1d64a のMac回帰604件成功。新規会期は未開始、無人実証0/2。[通常版RC1](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)はLinuxのPython 143件再試験成功。Rust回帰・型検査、現行DB復元余力、実動の判定を継続。公開保留。
+
+**2026-12-16 16:48 JST**　[単一系列の計時と受賞前後の観測](docs/devnet/seven-model-autonomy.md#単一系列の計時と受賞前後の観測)。81366208bで1モデル2 Jobの計時を早期終了から分離。4台の途中観測を追加。Python 217件成功、新規実動は0件。[公開条件と復旧容量](docs/maintenance/testnet12-release-checks-1216.md)。
+
+**2026-12-16 16:43 JST　[Mac空きと単一モデル試験の位置付け](docs/devnet/seven-model-autonomy.md#単一モデルと同時負荷の判定)**　整理後の実空き31,569,899,520 B。旧1モデル2 Jobの見積もりを600,659,770 B上回る。新会期の署名・原資・起動審査は未実施。通常経路で1モデルの決済・無人後継を先に検証する。TX-09の複数モデル負荷と全6件同時試験の判定は個別管理。d0d1e63d6のMac回帰540件、Linux通常版の隔離DB移行成功を実動に加算しない。
+
+**2026-12-16 16:12 JST　[オフライン実行と残件](docs/devnet/seven-model-autonomy.md)**　Rust 106253615は対象32＋5件、保存済み1.7B再実行1件、Python b59c82f98は212件を確認。DAA 30,804の選択hashを固定入力にしてBASEとSmolLM2 2件をSDKで実行。Qwen 8K・2Mは原本照合と短い整数比較、2Kは再生成診断、LlamaはGGUFまで。新会期の有償決済0/12、BASE実復旧未達。[検証記録](docs/evidence/palw/devnet-seven-1216/verification.json)。
+
+**2026-12-16 15:47 JST　[6モデルの計時・BASE分離](docs/devnet/seven-model-autonomy.md)**　755b5410eまで、Python回帰168件成功。公開4台の選択DAA 30,804までの追加42ブロックは全てHeartbeatで、登録7件の採掘認可なし。BASE復旧は未実証。有償決済0/12、同時稼働、無人後継、障害分離は未達。通常版RC1にはこれらの差分を含めない。
+
+**2026-12-16 15:14 JST　[7件の再照合](docs/devnet/seven-model-autonomy.md)**　既存CLIで3現物のclass IDとinventory rootが一致、公開の採掘認可は未確認のまま。決済読取99b0d03f2、再起動c884edd52、停止時監視81b67c3c1。Python回帰148件終了0。新規有償決済0/12、BASE復旧・実機並行運転未達。CLIの先行試験は1c498886cを固定し実行中。
+
+**2026-12-16 15:01 JST　[7登録の検証](docs/devnet/seven-model-autonomy.md)**　BASE復旧未実証、有償0/6件・完了0/12周期。配布記録と現物一致3件。4台で各モデルの採択元と受賞を追跡する変更を統合。Python回帰139件成功。CLI単体試験は `1c498886c` を別checkoutに固定して実行中。後続の `142121c4b`・`cc6b97620`・`955f92456` はこの実行に含まれない。未承認の署名や搬送、Genesis作成なし。
+
+**2026-12-16 14:46 JST　新しいDevnet目標**　[登録別実動記録](docs/devnet/seven-model-autonomy.md)。登録7件をすべて追跡。利用者指定でBASEは復旧専用として別判定し、非BASE6件はそれぞれ有償Job、4台G14 Final、自然受賞、報酬拘束と決済、後継Jobを無人で2周期以上、同時稼働で600秒周期を検証する。障害分離・IBD・再編・再起動・世代交代も対象。時限条件は以下の旧会期や通常版Fenceへ遡及しない。現状は0/6モデル実証。
+
+**2026-12-16 12:42 JST　Testnet通常版の配備**　利用者の指示で選択DAA 30,735＋100＝30,835を切替目標に固定。ローカルタグ `testnet12-fence-30835-rc1`、ソース `d423c70c4`。[固定記録](docs/evidence/palw/testnet12-fence-30835-rc1/manifest.json)・[切替記録](docs/maintenance/testnet12-feedback-1216.md#daa-30835-の通常版切替)。公開有効化と4台配備は承認済み。今回に限りLinux同一候補回帰・4台起動条件・無人有償Claim連続2件の未達を明記して進める。検証合格への読み替えなし。旧profileと合意規則を維持。公開切替はまだ行っていない。以下は各時点の記録。
+
+**2026-12-16　目標9の改定**　Devnet、Fence、Testnet公開前後の判定から実推論開始間隔の600秒上限と換算件数を外す。過去の会期記録には当時の判定を残す。間隔は同一Miner・同一bootの単調時計で測り、性能比較に使う。時間超過だけを理由とする再試行は不要。
+
+同一の無人運転で新規有償Claimを連続2件以上追跡し、指定EXEC到達、Panel開始待ち・完全再実行、4台での同一G14 Final、自然受賞、報酬拘束、次Jobを確認する。元期限・合意・安全条件と公開後の24時間・7日間の連続観測は維持する。[受入条件](docs/rfc/0020-devnet-release-and-migration.md#連続するjobの推論開始と累積義務の公開前判定)・[長時間の検証手順](scripts/drills/testnet_rfc_qualification.md)
+
+**2026-12-16　Testnet 12:18版の追跡**　公開 `2b67d21d6` の26件を継続追跡。6d1d321ccでオフライン521件成功。Macで31b1f4c99のMiner試験は容量保護でコンパイル中に停止。登録時の2入力再確認、モデル照会の時点分離、費用署名前の実template再確認を追加。75fe75833を含むa6b51e477でMacのCLI検査から直列に再開。同期中断試験の実機適用は未完。DAA 30717でMAD2未登録。1 sompi診断は実額での指定席充足を保証しない。Mac隔離用ソース `a1c82e84a` で認可再判定とCLI表示を検査。DAA 2120の保護台帳の隔離コピーを2回再起動し現行17件は一致。公開Original 2件は選択枝1,257ヘッダーの全親状態で通常Claim行を持たず、Courtで受領2件・Final 1件を確認。照会範囲の相違を記録し、当初の試験終了コード3を保存。空DBからのPruned・Archivalは別途未実証。[公開前の確認表](docs/maintenance/testnet12-release-checks-1216.md)・[検証記録](docs/maintenance/testnet12-feedback-1216.md)。Fence保留。
+
+2026-12-16 JST　[公開監査26件と隔離候補の検証記録](docs/maintenance/testnet12-feedback-1216.md)。固定版573fed011は保全。別worktreeの候補4b6bd224dで停止・IBD・RPC・Walletの対象回帰を通過。合意46件、DAA2120の単独Archival起動・再開を通過。空DB同期・複数実機・配布SDKは未判定。隔離会期での実推論開始間隔は617.038304秒。Finalは2件中1件、自然受賞は0件。Fence・公開は保留。 [公開前の残件26件](docs/maintenance/testnet12-release-checks-1216.md)。
+
+12月12日18:07 JST、公開4台の選択先端 DAA 28,701／Blue 118,581 で未成熟報酬68行、未払18,852,985,889,712 sompi、pending anchors 15、決済済みfrontier DAA 18,348 が一致した。旧版DB・候補・再起動・旧版復帰の照合に同じ会計読取を追加した。12月4日の停止DBにはその採取時点の値を使う。[公開会計の照合記録](docs/evidence/palw/testnet12-public-accounting-28701.json)
+
+公開前Preflightの任意入力にモデル・役務別の600秒容量比較を接続し、公開720 DAAの計測値をリポジトリ向けJSONに保存した。変更 `fa16c7f4d` は運転候補 `beec6b7f0` の後続評価用差分。Preflight回帰23件・容量回帰5件が成功。比較用入力は元のgenesis・起動条件に介入しない。公開向け実測には同じモデルと仕事条件の実開始・選出・再実行・収録を照合する。[公開4相の計測](docs/evidence/palw/testnet12-public-capacity-27360-28080.json)・[モデル別比較の使い方](docs/devnet/testnet12-public-capacity-evidence.md)
+
+公開4台の移行前基準は共通DAA 28,669で照合した。公開720 DAAの実選択枝1,440ブロックについて、ヘッダー時間差、非coinbase取引331件の両Mass、4相別の残余を計測済み。次に同じ選択親で実際のGC2案件の需要と収録位置を照合する。LinuxのTCP統計は自己所有loopbackで送受信各5 B・再送0 Bまで照合済み。[公開容量の集計](docs/devnet/testnet12-public-capacity-evidence.md)・[移行基準](docs/devnet/testnet12-linux-db-migration.md)
+
+## 16:56 JST　旧Court回帰で隔離開始条件を満たさず
+
+固定候補 `86908e665` の `fresh_public_bond_service_native_public_prefix_inherited_convicts_all_custodians` は通常役務の搬送と通報を実行した後に失敗。全回帰は続行中で、失敗理由と件数は終了ログで確定する。修正後の検証と容量検査を通すまで新genesis枠は未使用。[回帰ログ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/private-regression.log)
+
+隔離会期で検証する固定版は `86908e665`。後続差分 `b7daab75d` に通常CLIの接続別TCP統計と、未解放義務を含む周期容量の集計を保存した。Macの自己所有loopbackで送受信各5 B、再送0 Bの記録を確認した。Linux実接続、Courtの実資料搬送、後続差分を含む最終統合ビルドは未検証。隔離会期の成果は起動票のバイナリに対応付ける。[固定した7ファイル](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/post-session-observability.json)
+
+公開入力で測ったサイズのTB1とCourt 2件が同一位置に重なるとtransient Massが81,052不足する。公開入力193ブロックの再集計を保存し、期限内の複数位置への振り分けを通常の共有予約で検査する。経済容量には運転開始時点の既存拘束と解放時刻を加え、期間内ピークと終端残を分けて評価する。実測したClaim・受賞・拘束額は次会期の台帳と突き合わせる。[公開枠の計算](docs/devnet/testnet12-public-capacity-evidence.md)・[経済の観測先](docs/devnet/testnet12-cycle-dependencies.md)
+
+## 連続運転の依存関係と検証順
+
+先行Jobの資料配送と後続Jobの通常登録・推論を並行化し、停止後の配送再開を含めて固定版で確認する。続いて実選択枝の共有枠、役務ごとのCPU・RAM、資料保持・資金拘束の増減を同一時刻に採取する。 [状態遷移と依存](docs/devnet/testnet12-cycle-dependencies.md)・[モデル別実測](docs/devnet/testnet12-model-throughput.md)・[公開枠と累積義務](docs/devnet/testnet12-public-capacity-evidence.md)
+
+管理GCは保持中と記帳済みのClaimをIDで重複排除して累積枠を数え、未完了記録だけを起動時に復元する。元の累積承認枠を使い切ると新規受付が止まる。署名済み世代の切替、稼働中に複数受付が集中する境界、元期限における実解放は実走で確認する。配送並行化と累積枠の修正は `57c0a6aaa` で統合し、現在の検証候補 `86908e665` に含まれる。固定候補のRust回帰・Mac通常版・Linux配布物の結果は個別に記録する。[固定候補の入力](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/linux/preflight.json)
+
+追加の隔離8ノードは条件付きで1会期承認済み。ソースのビルド・回帰・容量確認後に独立genesisを生成する。最大2 Job、setup 3,000秒、全体7,200秒、新規ROLE V2発効DAA 41、8台ACK・47,500ms・100倍上限。実行枠は未使用。[承認された費目別上限](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/approval.json)
+
+通常運転のPython側は `14cd9b1f423b314255ca804964344bb2982ab3c1` に固定。ROLE descriptorのdigestをPreflight・8台のNode・Miner/Panel/受賞確認に渡す接続を変更し、関連回帰44件（23＋21）が通過。全区間47,500msの時計はsetup 0.920実秒・引継ぎ後0.475実秒。時計のオフライン回帰12件が通過。実走開始は未実施。[固定スクリプトのSHA-256](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/drill-profile-source.json)・[接続回帰](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/ordinary-drill-regression-final.log)
+
+先行版 `d2aab30c4` のMac隔離Node・CLI・証拠ツールは1,610.637秒でビルド通過。既存manifestへの読み取り専用照合ではDAA 40が拒否され、41〜48でそれぞれ独立のparams/schedule IDを確認した。4台の解除証跡は次の隔離会期に属する。[隔離バイナリSHA-256](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/private-artifacts.json)・[発効境界の実測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-exec-window-feasibility-01/native-fences.json)
+
+2 Jobの隔離会期は、共有モデル・Miner/G14/providerの実コピーとGC退避4件の同時重畳を計上し、停止水位込みで30,969,239,750 Bを見積もった。旧coreへの依存が確認できた中間物652件を整理し、実空きは28,370,690,048 Bから31,665,938,432 Bに増加。再測定時31,584,333,824 B。実モデルの保持付き回帰を `/usr/bin/time -l` で計測し、メモリ予算と起動時の残量も再照合する。候補のRust・容量・承認・初期設定を照合する1回限りのコントローラを準備。genesis作成前の段階。[容量の根拠](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/control/capacity-bounds.md)・[整理記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/obsolete-transitive-result.json)
+
+先行候補 `d2aab30c4` のNode全回帰は1,199成功・88失敗・1 ignored。CLI 411件・ライブラリ25件は別実行で成功。通常の通知socketは短いtempパスで単独成功した。旧G14・private factoryの発効順、Panel/producerの実装配線監査、Cargo既定メンバーの整合を調査・修正して候補に統合する。新genesis・資金操作は未実行。[Node回帰](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/private-regression.log)・[CLI回帰](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/separate-misaka.log)・[モデル実測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/retained-memory-direct.log)
+
+88件の失敗を分類し、旧private/G14 profileの発効依存、実行経路の監査、既定ビルドに必要な2 crateを修正。新候補は `86908e665a50f7816b13d6e531495822007667a8`。短い隔離tempで全対象回帰を開始した。旧G14 FullのDAA 0/40は計費recordがなく拒否される。Fullの正検査は既存recordのある18,400、RouteOnlyは0/40で確認する。公開用記録表の新規発効は含まない。承認済み会期は回帰・実モデル・容量が揃うまで未使用。[固定候補のcommit照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/actual-commit.log)・[一括回帰ログ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/private-regression.log)
+
+## 2026-12-12 14:55 JST　隔離35932d9e終了、新規Claim 0/2
+
+会期は12:54:47から全体上限7,200秒まで。設定作業は1,363.795秒（上限3,000秒）、資本実効待ちは4,759.245秒。DAA 1452の資本、同一台帳のPreflight（1回目で許可）、通常worker 11本の起動を確認。初回Job `7f2d667a…` の実推論は17.147秒、元Ticketは自然落選し送信取引は0。後継の実推論開始は0。新規Claim・G14完全再実行・4台Final・受賞・報酬拘束は各0。600秒の推論開始間隔は未測定。[通常Minerの計測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/ordinary-workers/timing/events.local-paid.miner-0.5032-86f7ebfa72b759402e4d8cff55ab95de.jsonl)・[起動許可](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/lifecycle-admitted.json)・[セットアップ実測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/setup-timing.json)
+
+4台の共通枝にROLE Ready 16/16とBlue 3172があり、同ブロックのROLE freezeが欠落した。指定費用を持つnode-3には署名意図が保存されず、node-1の空heartbeatは親の出現から241 msで同位置を消費した。前回成功時は1.891秒。後継KEY・HCR・EXECに必要なこの遷移を優先して修正・検証する。両EXECの指定Blue 2962→3642の実生成時刻差は761.148秒。隔離の100倍上限下でも、通常heartbeatの120秒＋猶予20秒を62秒刻みで満たすには3刻みを要する。候補の時計見積もりにはこの140秒を使い、固定した処理速度を実走で評価する。[ROLE両会期の比較](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-freeze-3172-comparison.json)・[4台の履歴](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/exec-window-control-01/read-history.log)
+
+最後の資源標本はDAA 1939／Blue 3887。会期は元の時間上限で終了コード1、8ノードは各0で終了しDBを保全した。追加genesis 1回の承認枠は消費済み。旧会期の署名・資金・元期限を引き継ぐ再実行は行わない。ROLE V2は今回無効。次の新規会期は修正版の一括検証後、対象版・発効条件・費用と時間上限を特定して判断する。[会期終了](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/exec-window-control-01/exit.json)・[ノード終了](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/native-close-1797054888127218000.json)
+
+### 14:58 JST　実走後の修正を固定
+
+`d2aab30c4fde020cda2ca446f9ef50d83f469ad3`（親 `96177e8df`）で、正規ROLE・PANEL・EXECの指定Blueの空heartbeat待機、指定holder側の費用確認順、nonceの重複照合、140秒のheartbeat条件を使う隔離時計見積もりを固定した。選択親・必要なReady・元期限を照合し、同じBlueの待機は最大4秒を1回に限る。47.5秒刻みと処理時間20%短縮を合わせた587.454秒は比較見積もりで、実測の合格とは区別する。次の新規会期の時計設定は未確定。
+
+固定版の時計・計測・ROLE台帳・fleetのPython回帰16件が通過し、[実checkoutの埋込commit](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/actual-commit.log)を照合した。Mac候補の[一括ビルド記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/private-input.json)に通常Node・CLIと隔離版の結果を連結する。旧Mac生成物21本の内容と参照を確認して整理し、整理直後の実空きは28,235,952,128 B。[整理証跡](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/release-sources-s2kx4gzg/retired-executables.json)
+
+## 2026-12-12 13:57 JST　配布前の停止DB照合と次の検証版
+
+Seat5・Seat7の停止DBは2台合計1,903ファイル・13,079,634,641 B。各ファイルの内容が停止時manifestのSHA-256と一致し、照合前後で稼働中の公開ノードのPIDは一致した。[Seat5の照合票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/linux-stopped-db-hash-01/seat5-verify.json)・[Seat7の照合票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/linux-stopped-db-hash-01/seat7-verify.json)。公開候補を用いたDB移行・復元は今後の検証項目。
+
+隔離運転中の `1c2f9459d` を親に、次回検証用ソース17ファイルを `96177e8df6889d615ec69c0062dddb4df3366e29`（tree `f82c4a11b2020b85c5464c7cc74743e6ba680258`）でローカルに固定した。[検証用Gitリポジトリ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/release-sources-s2kx4gzg/candidate.git)のrefは `refs/heads/codex/t12-release-observation`。4台のROLE台帳行からのroot再計算・再起動後の照合、分岐変更後の計測、署名済み受領記録とTCP接続別バイト数の観測、停止DBの独立コピー照合を含む。PythonのROLE・fleet・計測回帰は合計14件通過。Rust一括ビルド、物理搬送の実測、新規ROLEの実解除は未実施。稼働中の会期は起動時のバイナリ・設定を使用する。
+
+## 2026-12-12 13:15 JST　隔離 35932d9e の初期配賦完了
+
+固定版 `1c2f9459d3fa435eb52ca5c002548467aa8bf708` の追加1回は12:54:47 JSTに開始済み。4席の初期KEYが選択枝に入り、321件の異なる出力を確認した。合計410.615 BILI、分割手数料0.8025 BILI。運転スクリプトが予定の8台のholderへ切り替え、全8台が同じ時計値に応答した。モデル資本実効化、2件の推論開始・Claim・Final・受賞、600秒間隔はこの時点で未確認。[起動記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/exec-window-control-01/launch.json)・[配賦](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/initial-setup/execution/all-321-allocations.json)・[段階記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/stages.ndjson)・[8台の応答](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/active-fresh-eight-ack.json)
+
+次の担当はこの運転の終了記録と通常workerの計測を引き継ぐ。署名前に固定したこのgenesisではROLE解除V2は無効。解除V2の検証には発効済みの契約、元期限前後の4台のrootと拘束額、再起動・IBD・reorg後の照合が別途必要。[固定版の検査範囲](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/private6/offline-verification.json)
+
+### 同じ会期の初期セットアップの照合
+
+4観測者がDAA 48／Blue 98で同じ復旧を確認し、KEYの選択点はDAA 53・55・59・61。モデル資本201.65333013 BILIの予約をDAA 75で観測した。実効化の確認点はDAA 1452。[セットアップ照合票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/exec-window-control-01/checkpoint.json)
+
+次候補の600秒計測では、同じ予約IDに分岐変更前の推論があるとき、選択されたEXECのanchorとslotに合致する最初の開始を使う。異なる親の開始時刻が599秒、選択側の実間隔が600秒+1 nsの例を含む対象回帰5件が通過した。実走版の計測コードは起動時のまま。[計測実装](scripts/drills/paid_inference_timing.py)・[回帰](scripts/drills/tests/test_paid_inference_timing.py)
+
+### 公開前に残る3項目の実行先
+
+| 項目 | 現時点の成果 | 合格に必要な次の証跡 |
+| --- | --- | --- |
+| [ROLE解除V2](docs/devnet/testnet12-role-v2-verification.md) | 次候補の隔離Node・CLI・復旧レビューで同一の発効記述とSHAを指定できるようにした。旧8 BILIはDAA 2033〜2035の4台で照合済み | 固定ビルド、発効済み新規契約で期限前後の解除額と4台のroot、restart・IBD・reorg |
+| [Court・共有枠・経済容量](docs/devnet/testnet12-public-capacity-evidence.md) | 公開・隔離の計測元と単位を整理。次候補の公開GC2検査CLIでcalendar幅・位置別上限・Minimalサービス間隔を出力する変更を追加 | CLIのビルドと実出力、同じ選択親での競合、実搬送と6時間保持のピーク、実受賞後の会計 |
+| [Linux配布・公開DB移行](docs/devnet/testnet12-linux-db-migration.md) | IBM・host95の停止DB計1,912ファイルの名前とサイズが目録と一致。先行候補1c2向けLinuxビルドの入力を照合 | 最終ソース固定後に通常Node・CLIをビルドし、DBの各ファイル内容、移行・復旧、配布SHAを照合 |
+
+運転版 `1c2f9459d` と通常ソースを直接比較し、新たな差分は8ファイル。ROLE設定・公開容量CLI・600秒計測を含む[差分スナップショット](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-public-capacity-review/379fe6bb817e7a1471b8c63fe58ddb5dd06469225d9721c70559322ee80c1a75/candidate.patch)は17,298 Bで、同固定版への `git apply --check` が通過。Rust型検査と固定版の一括ビルドは残る。
+
+隔離CLIの再審査で、同じ発効指定を重ねると複数引数がまとまり、指定が無視され得る経路を確認した。前身profileとROLE記述のどちらも重複を引数解析で拒否するよう修正し、1組の受理と各重複の拒否を次の固定版の回帰に追加した。構文と[更新差分](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-public-capacity-review/2a4fb1a025bde43c33887de074b08f9d2bc2f4d2f898aecf7e49e6603042f056/candidate.patch)の適用を確認。Rust回帰の実行は一括検証時。
+
+<!-- t12-fence-sync-72005980 -->
+## 2026-12-12 12:27 JST　追加隔離 72005980 の記録
+
+**公開判定は保留。** 別承認の隔離1回を `7d6dfb8b1cdf4e8f262e309959c6b185d39a650e` で使用。旧台帳と旧8 BILIを保全し、独立した鍵・DB・テスト資金を使用した。8ノードと4観測者はMac Studio上で1人が管理する。初回・後継ともにJoint Readyを選択枝と署名要求で照合。初回の有償推論は1件完了し、Ticketは自然落選した。後継EXECでは同居ノードのheartbeatが指定Blueを先に使用し、最後の受取先手数料の署名前に安全停止。2回目の推論開始なし。Claim・完全再実行・G14 Final・自然受賞・報酬拘束は各0件。600秒間隔は未測定。4台一致のDAA 1818／Blue 3642で8台とも終了。今回の承認枠は使用済みで、再開・署名の使い回しは行わない。次の隔離1回に限り条件付きで別途承認済み。下記の条件が成立するまでは新genesisを作成しない。 [実走と停止の照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/result.json)
+
+新規ROLE解除V2を検証用 `de92771df828be922470233c14d0acbacf97d192` で固定し、同じ38ファイルの差分を作業ツリーに反映した。Rust対象483件中480件合格、失敗0件。手動容量計測3件は未実行。旧8 BILIは元の拘束を維持し、公開網の発効DAAは未設定。今回の隔離実走は従来版のためV2の現物検証には数えない。 後継EXECの競合対策を別の検証コピー `86d8a07a676158d26e92893e18ac40f4f1d125e9` で固定し、2ファイルを反映。関連12試験が通過。実ノードでの再検証は未実施。 後継のVSS通信後の待機を含む統合版 `1c2f9459d3fa435eb52ca5c002548467aa8bf708` の同じ43ファイルを元の作業ツリーで照合した。通常Mac版ノード・CLIはROLE版 `de92771df` でビルド済み。統合版は運転スクリプト663件、実装に関連する13件、隔離時計12件、保存済みのMetal 3件が通過した。新genesisでの追加1回はビルド、回帰、実モデルの短縮確認が前提。現時点で未使用。 [検証範囲](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/exec-window-control-01/scope.json)
+
+[初回復旧と321件の照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/checkpoint.json)・[実走の段階記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-fence-sync-01/runtime-eight-1797038263820667000/stages.ndjson)
+
+- 起動前の39試験が通過。DAA 9のブロック伝播は3台で20.857〜21.006秒。120秒の再同期待ちで通過し、DAA 40で起動時の4台と再照合した。DAA 51／Blue 104で復旧取引・割当・commitmentが4台一致。復旧手数料554,025 sompi。初期KEYの4台確認はDAA 67、70、73、77。
+- 321件の署名記録と送信結果の取引ID、送信額、確定記録の手数料を照合。配賦410.615 BILI、分割手数料0.8025 BILI、計411.4175 BILIで上限412.22 BILI以内。DAA 103でモデル資本201.65333013 BILIの予約を確認。初期設定の作業時間は資本実効待ち開始まで1180.597秒。初期設定上限3,000秒、実効待ちも含む全体上限7,200秒。設定済みの無人切替でHolderサービスを8台に接続した。
+- 経過時間は実時計、チェーンは隔離用の加速時計。推論間隔は同一bootの実推論開始2件から測る。EXEC締切の間隔や単体試験を代用しない。外部入金、旧資金の転用、公開有効化、VPSへの配備、QF1解除はいずれも行わない。
+
+### 初回と後継の実測
+
+- 実効化はDAA 1452。開始許可後に通常worker 11本を自動起動。初期設定は有償運転への移行まで1,225.576秒、資本実効待ちは3,226.192秒、閉鎖までの経過は5,382.985秒。初回復旧後の手動操作なし。停止時の4台の選択点とcommitmentは再照合済み。8台の終了コードはすべて0、管理プロセスは異常を検出して1で終了。DAA 2034の役務終了境界に未到達。部分照合でClaim候補なし。未決責任、資料保全、拘束残高の完全な終了確認はできていない。新旧DB、元の鍵、署名journal、資料を保持する。
+- [4台の選択履歴・VSSの席別照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/vss-live.json) はBlue 2630〜3610の981ブロック。初回PANELの2698を含む。初回EXEC・PANEL・ROLEは各交換60/60、選択受理16件ずつ。初回Joint Readyは2924。後継KEY 4席は3208〜3211、HCR 3214、権限移行3266。後継PANELは3330までに交換57/60、行12・交差45、Ready受理13件。ディーラー順に3・4・4・2席で3列が適格。後継EXECは60/60で16件受理。後継のJoint Ready搬送4件のうちMiner登録の準備元と一致したのは3605。後継ROLE 60/60、Ready窓は停止後。席別の時刻・余裕と制限付き警告を記録し、正確な再試行回数は未計測。
+- 初回はBlue 2962／DAA 1478、証明2976。Job `ba13f31c…` の有償推論は11:32:54.724〜11:35:14.533 JSTで、同一ホストの単調時計差139.808633秒。Ticket `e7c590b1…` は元target以上。Originalは送信なし。PANEL締切3010の採掘ログまで約36.521秒しかなく、5本の監視workerが3011で未受付終了を記録。当選時でも同じ所要時間では間に合わない。固定入力再生・実当選・公開時計の判定を分ける。
+- 後継は親 `00f28686…` の出現から785 msで同じノードのheartbeat `1af01c12…` がBlue 3642を占有。Miner登録と受取先3件、手数料0番と2番の署名は保存済み。1番の手数料は署名直前の親不一致で拒否。登録グループの封印・送信なし。元期限、署名束縛、親照合を維持する。初回と後継の指定Blueの採掘ログ差895.104秒、初回推論から後継位置まで870.114秒。いずれも開始間隔の合格証跡には使えない。
+- 実走の8台合計RSSは標本最大6,819,512,320 B、空き最小26,368,086,016 B。Metalの完了3区間は12.03〜12.89 MH/s、先頭当選nonceはすべて上位半分。初回EXEC〜Blue 3610の同一DAAの隣接324組中322組はヘッダ時刻差235〜245秒、中央値239.650秒。隔離時計の指示間隔と実効進行を区別する。PoW、合意と元日程は変更していない。
+
+### 後継EXECの競合修正と次の判定
+
+- [反映差分とSHA-256](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/wait-applied.json)・[関連12試験](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/guards5/execute.log)。`kaspad/src/palw_heartbeat_miner.rs` と `kaspad/src/palw_heartbeat_miner/exec_close_wait.rs`。隔離時計有効時のpaid Devnetで、通常の空テンプレートかつ同じ選択親・全親で準備済みのEXEC指定Blueに限り、ローカルの空heartbeatの探索を1回だけ最大4秒待つ。初回の親からグループ包含までの計測3.559秒に基づく。適格な非空テンプレート・親変更・終了通知で早期復帰し、再構築する。公開網、他ノード、親変化時の拒否、送信排他、署名前照合、難易度、合意期限を維持。外部競合、遅延による不成立は残る。
+- 次回は時間不足を見逃さない。通常ノード・CLIのビルド、実モデルと資料の固定入力再生、署名・包含、G14再実行、後継VSSと推論開始の全時間を評価する。今回の初回推論が受付残時間を超えたため、開発・試験profileで `misaka-palw-tir-exec` のみ最適化レベル3を検証する。検証規則、参照TIR、算術検査は維持。次回の新規費目上限や公開発効日は変更していない。
+
+### ROLEの検証範囲
+
+- [変更38ファイルとハッシュ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/promoted.json)・[差分](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/test4-candidate.patch)・[試験結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/test4/evidence/result.json)。検証用の独立コピーを使用。利用者の元ブランチとindexは変更なし。差分のSHA-256は `28a662b26e3fb455efbe9f8025ac70490c8ae4ca8853486bead7618a78618173`。
+- RFC・ADR 0006と0012に沿い、受理時の版情報に割当あたり207 Bを予約。元の期限、席ごとの係争、未履行の役務、実回収と残額を照合し、1遷移最大4席を解除する。旧契約、他の役務と旧履歴のrootを維持する。旧契約には当時の確定手順を使う。
+- 新規境界8件、公開・既存互換34件、共通役務41件、公開条件48件、履歴等349件。最初の試験で分かった初回予約前の原資行の有無、隔離用容量と公開設定の排他、FastFinal600の発効点、没収設定を検査するための成熟条件を試験入力に反映。発効前後の混在、回収済み元本の保全、繰り返し適用、undo/redo、Borsh状態復元とroot照合を確認。テストバイナリSHA-256は `6076d9dcd29263ca47cf6b9eb54aac927784f17b4accce5e64e54df3ab2e38f9`。
+- 新版の実4台の確定・再起動・IBDは未実証。係争のため除外された席以外で、元の期限列の先頭4席すべてに未決の供給責任が残ると、後続席の処理はその解消まで遅れ得る。通常のLinux配布物作成と公開は未実施。
+
+### 次の隔離実走の準備
+
+- [通常Mac版のビルド](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/ordinary4b/verified.json) でnodeとCLIの埋込commitとSHA-256を照合。最初のビルド中に空き容量の監視で停止した。未完了のリンク出力を圧縮して復元ダイジェストを確認。休止中のRust試験実行ファイルとCargoキャッシュをAPFSで透過圧縮し、前後の内容・属性を照合した。再ビルド成功。最新の統合版での通常ノード、Linux配布物の合格は別途必要。
+- [変更43ファイルの照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/pace-applied.json)・[13試験](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/guards6/execute.log)・[運転用の試験](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/checks6/checks.json)。13件は先の12件を含む。新規に完了した隔離VSS通信の処理時間を500 msの待機枠へ算入し、25 ms以上休む。失敗・重複・無通信時の待機は維持。隔離ビルドは既存の推論用TIR、ML-DSAとそのSHA3の最適化を検証。元の検証手順と依存版を維持する。
+- [時計の差分](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/staged62/clock.patch)・[12試験](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/staged62/tests.log) は単一周期での9件を含む。前回の開始審査には約42秒を要した。隔離上限100倍、1回最大62,000 ms、全8台の応答とプロセス同一性を条件に固定する。更新判定の間隔は開始前1.2秒、承認済みの有償運転マーカーと8台のPID・manifest・genesisを照合後は一律0.62秒とする。途中のJob・当落・進行による調整なし。総時間、期限、時計の上限、難易度は維持。実際の推論開始間隔は有償推論の同一bootの単調時計で測る。
+
+<!-- /t12-fence-sync-72005980 -->
+
+<!-- t12-c320-role-v2 -->
+## 2026-12-12 09:26 JST　隔離実走 c320e23a の停止と新規ROLE解除の採択
+
+**公開判定は保留。** 固定版 `7d6dfb8b1cdf4e8f262e309959c6b185d39a650e` で承認済み新genesis 1回を使用した。隔離8ノードの起動時は4観測者の選択点が一致した。DAA 9／Blue 19で接続を再確立する間に、4台一致を待つ20秒の制限に達した。観測3台へのブロック伝播は採掘側の記録から21.461〜21.540秒後。最終的な4台一致は未確認。273.302秒で8台とも終了し、初回復旧の署名、初期配賦、推論開始、Claimは各0件。600秒間隔は未測定。旧台帳・鍵・journalを保全した。停止時の債務の全件照合は未完了。[停止記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/holder-priority-control-01/result.json)
+
+初回のDAA 40以上103未満に進むための署名前の読み取りに限り、同じ4台の再同期を1観測あたり120秒まで再試行する。初回境界の保存前に起動時との識別情報も再照合する。署名後の挙動、他の20秒制限、元の契約期限、初期設定3,000秒・全体7,200秒は維持。追加10試験に合格。停止したランは再開しない。次の新genesisは別途承認が必要。[観測修正の照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/holder-priority-control-01/recovery-wait/validated.json)・[追加試験](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/observer.log)
+
+新規ROLE限定の解除案を採択。初回・後継の受理時に発効境界で版を決める。新規分は専用期限索引に登録し、元の期限が過ぎ未決責任がない場合に限り、1遷移で最大4席の残額を一度だけ解除する。旧契約と旧8 BILIの拘束を維持し、公開DAAは設定しない。通常公開候補でも同じ確定処理を通るため、適用契約での解除と履歴互換の実証を要する。[4台の履歴照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-release-review-7d6dfb8b1-01/README.ja.md)
+
+| 受入項目 | 通常処理と保存する証跡 | 状況 |
+| --- | --- | --- |
+| 新旧切替 | 共通復旧・後継の通常受付、元のgenesis・params・schedule、受理DAA、版行と4席の責任lot | 適用境界を実装中。公開発効は未設定 |
+| 確定と履歴 | 事前検査・選択順序の再生・空ブロック、元期限と係争、控除後の残額、undo/redoと保存復元、親子root | 旧履歴で原因確認。新しい固定版で検査する |
+| 隔離2 Job | 4台同一枝、資本実効化、通常Preflight、PANEL・Joint Ready、実推論時刻、完全再実行、G14 Final、自然受賞と次Job | 初回署名前に停止。新規Claim 0件 |
+| 配布 | 同一版の通常node、CLI、Linux成果物と起動設定、4台での履歴互換と再起動・IBD | 公開前の3条件が未達。配備・有効化・QF1変更なし |
+
+<!-- /t12-c320-role-v2 -->
+
+## 2026-12-12 08:27 JST　隔離候補 7d6dfb8b1 の検査、実走は未達
+
+**新規Claim 0/2件、実際の推論開始0件。600秒間隔は未測定。** 実走したのは `ead948754250f05a70be3263909ca36e5263e1a1`。4台でDAA 2053・Blue 4119の停止時点を照合。下の[実走記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/two-job-result.json)と[後継交換の集計](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/successor-exchange-counts.json)を参照。個別の起動枠は使用済み。既存の台帳、鍵、DB、署名履歴と拘束を保全する。旧Job・旧資金の再利用、再送、同じ開始票での再開をしない。
+
+修正後の検査用コピーは `7d6dfb8b1cdf4e8f262e309959c6b185d39a650e`（親は `6b5291628a1fc9df33ae8579bc749931d590294c`）。[Mac Studioの統合検査](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/offline-verification.json) はオフラインで計1,109件合格（Python 663、CLI 410、ライブラリ 25、ノード関連の抽出試験 10、SmolLM2実モデルの別試験 1件。別モデルQwen2.5の拡張試験1件は対象外）。この版での新規genesis・ノード起動・署名・送信は未実施。主作業ツリーの既存差分を維持し、外部へのpush・公開配備は行っていない。
+
+### 判定と再現条件
+
+- 初代の必須位相Blue 2698を欠いた実履歴は、4台が同一のDAA 1466を返した時点で修正後の履歴検査が拒否した。ADR-0060のheartbeatと同居するfloorの送信をノード単位で排他し、直前に選択親・親集合を再確認。ネットワークから受信する分岐や処理の遅延まで排除する保証はない。
+- 後継4席のKEYはDAA 1600、1601、1601、1602。HCRは1603、引継ぎの取引は1630。保存名から数えた非公開交換はPANEL 9行＋20 cross、EXECとROLEは各12行＋48 cross。最早のBlue期限から優先し、5回に1回は最長待機の用途に譲る。既存の暗号・期限・転送上限・資格条件を維持する。期限内の交換完了は実走の判定項目。
+- TB1の登録は元のBlueとDAAで判定する。登録済みjournalからの復元を優先し、Joint Readyがないままどちらかが閉じた場合は後続Jobに置き換えず停止。委員担保は手数料署名前に照会し、実署名済みパケット、署名後の先端、送信時の担保確認を継続。曖昧な署名後の再試行は許可しない。
+- 24ビットのPoWと時計条件を維持。CPUとMetalで探索範囲を分割。[保存済みDevnet入力3件](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/metal-devnet-offline/result.json) は元の解と上位範囲の解を全件再検証。実際の推論開始間隔は未実証。
+- [ROLE残存の分析](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-local-publish-verification-01/role-sweep-analysis.json) と [期限後の検証](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-local-publish-verification-01/role-sweep-final.json) を参照。旧台帳へ遡って解除処理を加えるとrootが変わりうる。新規適用境界・再生・再編成・IBDの互換性を確認するまで解決済みとしない。
+- 次回は追加の隔離1回に関する承認と費目を確認後、独立した鍵、DB、テスト資金、固有のgenesisと対応する2 Jobの原本を作成し、新しいmanifestの照合・初期設定・同一4台Preflightから開始する。初回と後継の両方でJoint Ready、実際の登録・推論開始、完全再実行、G14 Final、自然受賞、報酬拘束、次Jobを追跡する。600秒の判定は同じ実走での2つの開始記録を用いる。公開操作、外部入金は別途扱う。
+
+### 検査した範囲
+
+`--locked --offline -j2` のmacOS private-integration-clock、EVM、paid-devnet のdevビルド。[比較した11ファイルとハッシュ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/snapshot.json)、[コンパイル記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/isolated.log)、[署名前の判定検査](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/pre-sign-review.json) を参照。CLIの試験はこのビルドの依存ファイルを再利用。最初の試験用コンパイルではCARGOの指定がなくBorshで停止。ビルドと同じCargoを指定して合格。[実モデルでの固定入力再実行](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/smol-offline.log) は今回と同じSmolLM2の実体を使い、出力・仕事量・root・Ticketと保存資料の先頭と末尾の位置を照合した。通常試験で除外された2件のうち、この1件を独立実施。未成立の2 Claimの再実行には数えない。Consensus・P2P・RPC・Cargo.lockに差分なし。コア全回帰、公開release、移行、Linux、restart・reorg・IBDの新規検証を含まない。保存済み資料や旧実行物の削除なし。
+
+| 実行ファイル | SHA-256 |
+|---|---|
+| misaka-rfc12-private-node | `63ed98245c7aabd25877b5197aeb8267ff4548ac89a0bf203e2e88007bb508af` |
+| misaka | `9825622681b820fdda9f829f803ce6baf65b0400ac09f510ac4cd4534ea3d835` |
+| palw-evidence | `9c6f66b6bb3a224094320bbbab09f721ffb42880ad291c172450b9c1a3a5e9cd` |
+
+統合検査記録のSHA-256は `3993926286255963702dfe25c785e04e0ad8fe24e5944c5fef82acc67e4fa328`。
+
+## 2026-12-12 07:59 JST　bb5862d1 は全台停止、2 Claimと600秒間隔は未実証
+
+[実走結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/two-job-result.json) は初回起動06:06:36から07:59:21まで6,764.619秒。上限7,200秒以内。初期setupは資本の有効化待ち3,255.025秒を除く1,953.226秒で、上限3,000秒以内。実走版 `ead948754250f05a70be3263909ca36e5263e1a1`、独立DBの隔離Devnet、運用者1人。承認済みの1回の枠は使用済み。終了点は4観測者共通のDAA 2053、Blue 4119。ノード8台は終了コード0、worker 11本と監督プロセスは終了。DB、鍵、署名journal、未コミットの既存作業を保全。既存のgenesisを再起動・再送しない。
+
+初期KEYの4件はDAA 58、61、65、68で成立。委員同意を運ぶ手数料の署名直後に照会が失敗し、初期設定を一度手動復旧した。KEYと委員同意4件をそのまま使い、元の手数料入力・署名対象・上限・未送信を確認後に手数料取引1件だけを再構成した。元のメモリ上のバイト列は未保存で、直接比較できなかった。321出力と分割料は合計411.4175 BILI（上限412.22）。4台のモデル資本201.65333013 BILI実効化をDAA 1452で確認。後継の権限引継ぎも成立した。
+
+旧版のPreflightは共通DAA 1466・Blue 2942で16合格、1条件付き、8実行時判定。07:33:25に通常workerを起動した。初回は同一親の2ブロックが合流して必須のBlue 2698が欠落。PANELのReadyが成立せず、[修正後の履歴検査](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/preflight-replay-v1.json) では起動前に拒否。後継PANELは[非公開交換の保存名の照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/successor-exchange-counts.json) で29/60、入力完備2件。EXEC・ROLEは各60/60。どちらのJobも登録できず、推論開始・新規Claimは各0件。完全再実行、G14 Final、自然受賞、報酬拘束、次Jobと実開始間隔はいずれも未実証。[Blue 2962と3642の採掘ログ差](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/selected-exec-log-times.json) は892.598秒。推論時間の評価には使用しない。
+
+DAA 2038に4台でworker用40出力の全額未使用を照合。[ROLEの12件の証明](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-local-publish-verification-01/role-sweep-final.json) は親DAA 2033・2034・2035で全て一致。係争0件でも8 BILIの拘束が残存した。解除の事前判定が実際の確定経路に接続されていない。経済的精算、責任解放、資料削除を認める証跡はない。既存rootを変える変更や遡及解除は禁止。旧資金の再利用・公開操作・外部入金は実施していない。
+
+## 2026-12-12 08:04 JST　手数料署名の前後を分けた再試行条件
+
+実走版の MAD2 委員担保の照合は手数料署名後にRPCを読み直していた。停止点と復旧後の手数料取引の対応は [実行結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/two-job-result.json) の証跡を参照。委員4席の同意は再署名なし。保存前に失敗した手数料署名は同じ条件で1回再構成した。元のメモリ上の署名バイトとの直接比較はできない。
+
+次の隔離候補では paid_submission の fund_mad2_service_bonds と fund_mad2_enrollment の選択点・担保照会を手数料署名前に行い、その金額で実際の署名済みパケットを検証する。元の署名後の先端確認と送信時に独立に担保を読み直す入口を維持する。ジャーナルに未解決の署名、出力ファイル、認識不能な障害があれば自動再試行しない。正常・期限移動・不足・署名後を含む全16条件と、初回2 Jobの起動前検査、後継の期限別経路とCPU・Metalの区分を統合回帰で確認する。実機の新規実走とは判定を分ける。
+
+## 2026-12-12　未達の2 Jobと追加の検査範囲
+
+旧版 `ead948754250f05a70be3263909ca36e5263e1a1` の同一台帳では新規2件の成立余地はない。失効済みの窓、署名journal、DB、責任拘束、資金をそのまま保全。台帳条件・仕事量・時計設定・責任期間を変更しない。成功条件は同じランで2件それぞれの実開始とClaim受付を結びつけ、同じClaimの完全再実行、G14 Final、自然受賞、拘束を4観測者で確認すること。実開始時刻の差600秒以内と次Jobへの無人移行を実測する。単一管理者での機能試験であり独立運用者の検証は別途必要。
+
+| 判明した課題 | 入口と保全する条件 | 次の検査 |
+|---|---|---|
+| 初回のPANEL必須位相欠落 | ローカルのproducer・heartbeat競合を避け、4台の履歴を照合。既存の投票・期限・再編成判定を維持 | 旧履歴のBlue 2698欠落を起動前に拒否。異なる選択親の候補を破棄 |
+| 後継の非公開VSS交換が期限切れ | holderのsuccessor_exchangeが最早期限と配布の依存関係を見て宛先を巡回。既存の暗号化ファイルと再開条件を維持 | 最早期限、同目的内の再試行、後続用途への公平性、期限経過、完了済み経路を回帰。実機で3用途のReadyとJoint Readyを確認 |
+| 実際のブロック進行が遅い | 通常PoWのCPUとMetalの探索域を確認し、同じ候補での重複を削減。検証、難易度、承認上限を維持 | 探索範囲の端点、候補更新、検証一致、同じ入力のオフライン計測。効果は実走で別途確認 |
+| 期限後も残るROLE拘束 | 事前判定と選択枝確定時の処理を区別 | 旧台帳のrootを書き換えない。新規適用境界と再生互換性を確定するまで未解決 |
+
+候補の検査はローカル限定。追加の独立genesisを用いる実走は新しい承認枠に限定する。
+
+## 2026-12-12 07:50 JST　bb5862d1 で発生した選択枝の欠落と隔離候補の検査計画
+
+元の実行版 `ead948754250f05a70be3263909ca36e5263e1a1`。初回EXECのBlue 2962と後継のDAA 1822を通過し、登録0件。4台で [Blue 2699の親](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/blue-2699-merge.json) と [Readyの照合結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/exec-ready-authentication.json) を保存した。新候補は隔離専用。旧署名・旧台帳・合意・期限・抽選条件は不変。既存の稼働版への差替えは行わない。
+
+| 合格条件 | 通常入口と担当 | 保存と復元後の観測 | 検査 |
+|---|---|---|---|
+| 同一ノードのheartbeatとfloorの並行送信を防ぐ | daemon → palw_heartbeat_miner / palw_producer の署名前と送信前 | 保持するのは送信区間だけの排他。再起動時は新規作成し選択親と全直接親を照合 | 同じ親の競合、キャンセル、別ノード、実際の選択枝を確認 |
+| 経過済みの必須VSS位相を全て確認する | testnet12_lifecycle_preflight → 4観測者 | 同一assignment・generation、EXEC / PANEL の履歴と各hashを復元 | 既存DAA 1466の履歴で欠落を拒否し、正例・不一致・未来の境界を回帰 |
+| 有償Minerが元期限で停止する | CLI paid_submission → 同一assignmentの登録journal、初回復旧または後継契約参照 | 既存登録の復元を優先。Joint ReadyなしでBlue・DAAのどちらかが閉じたら選択先を再照会し、後続へ自動代替しない | ADR-0006、0014とTB1の受付境界に沿い、前・一致・経過を検査 |
+| 2 Claimと実開始間隔 | 通常worker → 完全再実行、G14、自然受賞、拘束を同一Claimごとに4台照合 | workerの実開始時刻2件と台帳受領証、支出元、拘束、次Jobを突合 | 実時計差600秒以内。未成立の場合は欠測。追加genesisには別の実行枠が必要 |
+
+修正7ファイルのみを隔離コピーで固定し、build.rsの照合、locked offlineのprivateノード・CLI・evidenceビルド、CLIとdrillsの回帰をまとめて行う。既定の実空き下限は24,719,239,750バイト。既存のROLE責任拘束の期限後の残存は別途記録し、過去rootを変更する解放処理を加えない。
+
+## 2026-12-12 06:25 JST　隔離実走 bb5862d1 の初期設定と復旧条件
+
+[追加の隔離1回の承認記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-panel-exec-01/review/decision.json) に基づき、固定ソース `ead948754250f05a70be3263909ca36e5263e1a1` を独立したDB・鍵・テスト資金で起動した。[元の開始票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-panel-exec-01/one-shot-start.json) は06:06:36 JST、上限は08:06:36 JST。setup上限3,000秒、合計7,200秒。元の2 Jobと費目上限を維持。既存ランへの書込み、別genesisの追加、公開操作は対象外。
+
+[初期設定の記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-panel-exec-01/review/initial-stop-and-continuity.json) でDAA 53の復旧と58、61、65、68の初期KEYを確認した。委員同意4件を保存後、DAA 71の署名時点と担保照会の一致を確認できず停止。4台の保存点はDAA 72、Blue 145。全8台が正常終了した。分割43件のうち確認ファイルは39件。未確認4件の扱いは4台照合で確定する。委員同意を運ぶ取引は手数料署名後、保存・送信より前に失敗した。初期KEYと同意署名は保全し、手数料取引は元の署名対象と決定性、未使用入力、未送信・競合なしを確認できた場合に限って同一内容を再構成する。
+
+[固定候補の検査](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/all-fixed-verification.json) に加え、監督・初期設定の回帰29件を確認した。起動前の88入力は [固定一覧](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-panel-exec-01/runtime-eight-1797023196868736000/immutable-inputs.json) に保存。
+
+2026-12-10以降の公開候補は、同一の候補・profileで通常ROLEから支出可能残高の再投入、世代交代、障害復旧までをつなぐ。実装・回帰・計測準備は並行し、同じ署名journal・資産・選択枝への書込みは通常の所有者と排他を維持する。Macの完了判定とTestnetの実証結果を個別に記録する。[試験profile・必要な証跡・段階別判定](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
+
+## 12月11日 通常600秒周期と自然当選率の観測範囲
+
+旧隔離4台の保存資料を現行集計器で再計算した。600.009992084秒、各台60回、計240件の記録はすべてAPI状態の観測だった。同一run・ROLE・leaseの実開始2回を特定できず、開始間隔、推論時間、自然当選率は未実証。Blue 5706の完全な有効lease一覧は空で、過去の実開始との対応づけには使えない。照合は `mac-candidate-verification-bBMwdB1P/worker-cadence-IW2cuv/audit.json`（SHA-256 `a59633e2b129d7f612da0649ddbfe366bcc5b45176f92582e62c391ace543c1b`）。
+
+Testnetの無人運転判定で、4台の収集開始がworker計測より1秒遅れても24時間の重なりがあれば合格するケースを再現した。固定版 `8724ac0c6` は当選率を計算するworker窓全体を4台の観測で覆うことを検査する。開始側と終了側の欠落を個別に拒否し、既存の全窓正例も通過。Mac回帰は483件成功・スキップ0件。Testnetでの24時間・7日間の実運転は持ち越し。
+
+## 12月11日 04:46 JST 元4台の停止と保存DBの照合
+
+元ノード4台はSIGTERMでRPCを終了し、全DBのopen ownerが0件であることを確認した。シグナルの送信元は不明。各停止DBからRocksDBと識別markerだけを個別に複製し、固定候補 `24291b0b3` のRPCでBlue 5706を読み出した。コピー4個のpost-state rootは `fd6297a506d3a85e1db10c2b7eeb256d747be2dab404ba8e48dc625321740ef1d993b3ee220564cc2e4e51ccabc1f7930c4f2f1d55332d4ab04c4e98da7e7542` で一致。Court 309行、owner0の受理1回、active担保と2 UTXOも一致した。これは元実行版a614がライブで返さなかった値を、実データ4組から候補版で読み出した結果である。Blue 5706自身のヘッダーが確約する親のbond集合にはowner0は未収載。元台帳への後続ブロック送信は未実行。
+
+全コピーの終了後、元DBファイルのdigestを再照合した。readbackの結果は `four-original-5706-readback-j914z07b/result.json`（SHA-256 `c99912197794bfadb87130b434a28f21f20449a4ce688d6075c0541b7a28fc25`）、停止の観測は `original-four-stop-vp7y7pkp/observed.json`。元台帳の再起動手順の実空き下限24,719,239,750バイトに対し、今回の隔離読取中の最低値は20,913,303,552バイト。
+
+固定版 `29df88e8d` のMac回帰は483件成功、スキップ0。G15/TB1初回復旧では、元3席に保存された承認本文と分離署名の全6件を選択取引に照合した。元round自体の失敗終端および後続の再編成を通じた復旧の一回性は未実証。証跡 `g15-tb1-journals-d5Sm0JBW/observation.json`（SHA-256 `5aa8b4dfd325ed44d53857d41b12d6272044381f1b244f439aa4eb9f4cb1d883`）。
+
+## 12月11日 有償履歴の初回同期・分岐切替と通常売買の収支
+
+固定ノード `24291b0b3` の空のPruned・Archivalで、隔離seedからBlue 5706まで通常IBDを実行した。各6回の自動再試行を経てPrunedは43.97秒、Archivalは42.96秒で完了した。切断・単独再起動後も登録の受理1件、2 UTXO、Court 309行、状態root、決済frontierがseedと一致した。safeFrontierDaaは0、settledはfalse。別の分岐試験では原Blue 5567の受理で代替5566が外れ、原5566と5567が選択された。両モードが141ブロックを受理し、再起動後も選択枝の226取引に重複はなく、未決OriginalのCourt期限167723と責任期限170725が一致した。元4台への接続、新規採掘、署名は0。これらの履歴は公開Minimal発効前の隔離契約に属する。
+
+初回の容量停止と再起動用ポート競合の記録を保存した。完了済みビルドのRust中間ライブラリ34件をAPFS圧縮し、再読取りで全件のSHA-256が一致した。これらの割当量は計1,570,897,920バイト減少した。再試験の最低実空きは22,149,087,232バイトだった。
+
+`38c11a82c` のMac回帰481件が合格。経済循環のTestnet判定は元の認証と後続Workの個別受付、重みの和、EXEC基点の数を照合する。旧隔離の通常売買では2件の手数料と実受取額を反映した収支が−703,989 sompi。公開条件での利益上限と必要Burn率は未確定。
+
+| 証跡（mac-candidate-verification-bBMwdB1P内） | result.jsonのSHA-256 |
+|---|---|
+| native-ibd-5706-o4ihpvat | f63203e4b595e882b426d5812376d0e081bde0f8c454f76e33f8479705ee8541 |
+| paid-sibling-reorg-jrijxyx8 | 0ab44285fd841dd8bb9228b5dd45aa83c042d6b792f3073dc4d2e1a2e91cffee |
+| g14-integer-cashflow-8NVqXGU3 | 533edde4c206995c545353a841c6aced058ffffcfdad3e516eab5af906adb0e1 |
+| mac-fixed-38c11a82c | 21c20d9e9afa11db19a3eda3d19708a54fa808ec21421db4a050745fdfb8af9d |
+
+## 12月11日 固定版の検証結果
+
+`24291b0b3` の通常・隔離ノードをビルドし、実行ファイルのfull commitとSHA-256を照合した。heartbeatのRust回帰は通常15/15、隔離22/22。元台帳と同じ旧版での固定ブロック受理までを下記に記録する。`ab96b1e4c` の公開Minimal移行回帰は14/14、Mac自動回帰は479/479で、いずれも終了コード0。対象テストの実測範囲は[仕様・試験対応表](docs/devnet/palw-testnet-spec-audit.md)に記録した。ローカル証跡は `native-coinbase-only-nc2ziks0/completed.json`、`native-public-transition-z44_4_hi/completed.json`、`mac-fixed-ab96b1e4c/result.json`。
+
+## 12月11日 元のBlue 5706までの再生と、隔離コピーでのowner0登録後の状態照合
+
+Macの隔離ノード `24291b0b3e742bd18b65e7cd261ec2c68efd397b`（SHA-256 `febc7f1d10cc44fa473f854e32f3729640d339b82b635c6dce436774bfb24381`）で4台の既確定履歴141ブロック・223取引をBlue 5565から再生した。再起動後も全141ブロックの本体、Blue 5704からの受理履歴、owner0の2 UTXOと担保が元の4台の記録に一致した。履歴RPCの最初の分割継続を既存の有界再読取器で完走した。
+
+再生済みBlue 5706の別コピー2台で通常PoWによる同一の後続Blue 5707を選択した。子の本体はcoinbase 1件で、親から確定した資金取引も0件。子が確約する親の状態rootと、owner0のactive担保58,682,185,848,000 sompiが2台で一致した。時計は元4台のRPCで観測した最小時刻から1倍速で動き、起動後の時刻指示は0回。元4台はこの実験に参加していない。元の有償Claimの決済と元台帳での次ブロックは未確認。
+
+元4台と同一の旧版 `a614342e3` でもBlue 5706の停止コピーを開き、隔離2台で既採掘の同一ブロックだけを通常RPCに1回提出した。Blue 5707で受理され、担保・2 UTXO・親状態の確約が候補と一致した。再署名、追加採掘、元ネットワークへの通信は各0件。検証結果は `backward-a614-5707-_doi8cll/result.json`（SHA-256 `29a0eed3bc13b20b3c518f4ebf4057479679d8eb5bef63b10bbf2bdd7010a3fc`）、固定ブロックのsubmitBlockリクエストは同じフォルダの `submit-block-5707.json`（SHA-256 `4cee9413086ca76d3b2c0d4fbe2138a3ad07a2eddc2c6d353de17baa09e1b78b`）に保存した。
+
+別のBlue 5565コピーでも子の本体はcoinbaseのみだったが、その子で親の既存通常取引3件（合計手数料1,529,661 sompi）が確定した。元4台の当時の実子と受理列が一致する。追加支出の確認では、子の取引本体と、親から子で選択受理された取引の両方を検査する。
+
+ローカル証跡ディレクトリは `mac-candidate-verification-bBMwdB1P`。再生は `historical-replay-pfvz8ntl/result.json`（SHA-256 `b57a6ee7a564bfc9bba59cece2ad6dbf5e5d41527652a5ac9d24f7c22e7dd67e`）、隔離子は `5706-child-loopback-36q9u87u/result.json`（`d7ee8f9f95286a443be8e211df0ab7450a40c4c058e2232778e022cc79a68210`）、親取引の再照合は `coinbase-only-readback-d50bnrfm/result.json`（`0e26837d9d3fa70e21f9fdbd7ecc05d49c7e238e64701b952945de1d9b589711`）に保存した。
+
+## 12月11日 公開Minimalの前任・境界・会計の固定回帰
+
+PM01–04では、合成の公開P2 V2前任を使い、descriptorの各ID、cycle・I17の欠落と不一致、親の4座標、跨ぎのDAA上限、旧creditの保留・消費済み履歴を個別に検査する。PM05では同一の親と発効子に旧Original、元の予約とsource feeを置き、別bondの新Job予約を通す。元期限の解放、予算への一回の計上、再適用時のroot・journalを照合する。実UTXOへの支払い、新Jobの署名・lease受付、実網前任での移行には別の証跡を要する。
+
+## 12月11日 隔離devnetの後続1ブロックの試験条件
+
+元の登録取引を再送せず、次のブロックで登録後の状態を照合するため、隔離ノードの通常heartbeat workerに、指定した親とvirtual DAAでcoinbaseだけを許すローカルpermitを追加する。通常のslot・nonce・合意検査を通し、提出前に親・DAA・permitと完成したブロック本体を再照合する。旧ノードは新書式のpermitを拒否する。
+
+固定版で通常・隔離ノードをビルドし、書式互換、追加取引・余分な親・EVM操作の拒否を検査する。停止済み台帳の独立コピーで後続ブロックとpeer伝播を観測し、親、取引本体、提出journal、両peerの選択枝を照合する。元4台の登録後state root、残りの登録、元Claimの決済はそれぞれ実台帳の証跡を要する。
+
+## 12月9日 最新：bc45の第5世代PREPAREDまで実行、通常CLIの市場期限検査で署名前停止
+
+現稼働候補は `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`。Remote Desktopから既存の隔離4台を操作し、第5世代のKEY06・通常4 Bond・用途別資金・VSSを進めた。**新規Claim、Final、受賞、決済は未成立。** 現在はblue **5,564**／DAA **2,781**の同一状態で保持している。
+
+| 工程 | 今回の実測 |
+|---|---|
+| Rust回帰 | 全9対象 **1,239合格・失敗0・9 ignored**。型検査とPython595件も合格。 |
+| 候補導入 | bc45の固定node/CLIを隔離4台へ導入し、同一状態復元と実稼働digestを照合。 |
+| Gen5 KEY06・引継ぎ | 4 KEY06、HCR、CHOを実受理。KEY06手数料は承認済み合計2,631,848 sompi。 |
+| 通常4 Bond | 全件active、担保計14,225,984,448,000 sompi、登録料計1,679,748 sompi。新規lock/exposure/slashは0。 |
+| Claim用資金 | 9件配置・2件分割を実選択。現在31 UTXO／44,999,000,000 sompiが未使用で4台一致。 |
+| VSS／PREPARED | 実PREPAREDはblue5,563／DAA2,781。その通常子5,564でPREPAREDのstateをheader認証。 |
+| Owner契約 | native事前検査が下記の期限矛盾を拒否。署名opening／owner署名journal／Claimは未生成。元nonce・未署名grantを保持。 |
+| IBM/Linux bc45 | 通常native build、正規T12履歴再生、cold再起動、旧DAA24,338保存点への復旧の完了証跡をrootでも照合。Gen5の新規決済実証とは別。 |
+| 公開testnet-12／Fence | 保留を継続。 |
+
+実際の拒否は `paid quote deadline 171745 must cover the MOE3 market clock floor 174624`。採用済みCourtが許すOriginal expiryは171,624〜171,681、quoteは171,745固定。一方、現CLIがPostFinalにも適用する従来market floorは最低174,624で、2,879 DAA不足する。許される全58期限に解がなく、待機、nonce再作成、署名期限の変更では解消しない。通常CLIのprospective quote検査を、native PostFinalの保管・責任・受賞条件と一致させる2ファイル修正を完成し、独立レビュー後に既存worktreeへ適用した。新規Rust回帰はCLI8件＋core1件を準備済みで、**修正版のコンパイル・Rust試験・実運転は未実施**。稼働node/CLIの実SHAは元build receiptと一致することを再照合した。一方、`source-bc45dc21e16b` のworking treeでは元manifestとの差55件を検出した（欠落0、検査時11,524一致）。この保存パスを正本として再ビルドしない。Git内のbc45 tree `4d95e7ace3f0ab95dd4d74771aaa63a278150910` から [元ソースarchive](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/bc45-exact-git-tree.tar) を作成し、[全11,579入力が元manifestと完全一致することを検証](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/bc45-exact-git-tree-verified.json)した。archive SHA256は `883bd7410a02452f16e14a53c238607657f8c0abffd62ed3731d8e3a96a5e511`。元のworking treeへ戻す操作は行わず、今回依存するnative処理・規範のレビューも元Git blobへ基準を置き直した。次候補は `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa` に対する [v3差分](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/proposed.patch)（SHA256 `bb110036950b4ba2946cc8f510a484aee26a2ef73b4777742a1243609756fa2c`）だけを対象とする。11,579入力の [次候補manifest](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/expected-inputs-bc45-plus-v3.json) は2ファイル置換のみ。並行作業中の公開profile等のmain差分を候補へ混入させない。
+
+`AGENTS.md` の「testnet-12 有償Claim・G14・Final Goalの実行規則（2026-12-02）」に従い、この新規差分のnativeビルド明示許可を待つ。bc45の既許可ビルドを再承認対象にはしない。対象は新差分のsource固定、Macの必要な型検査・既存9対象回帰＋新規9ケース、同じfixed sourceの隔離node/CLIビルド。完了後はsource/embedded full commit/CLI・node SHA/運用pinを照合し、保持中PREPAREDと同じunsigned grant・nonceから通常経路を再開する。新source commit作成・公開操作・新しい追加Bondはまだ行っていない。
+
+20:17:55 JSTの追加read-only照合でも、4台は同じblue5,564／DAA2,781、mempool 0、miner／pacer／通常Claimサービスなし、確認前後の先端不変だった。[最新4台保持照合](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/owner-opening-attempts/market-clock-incompatibility/short-fleet-handoff-20261209T111755Z.json)。元ソースarchive作成後20:25 JSTの空きは26,783,973,376 bytes。保持先端は `ed0012c64a40425f27a3204509bbfeceb33d5bffc5b5f22dd260bba90fe0fbc9bf06612e022755f29d64c0f625e29bd4e289941e4c7e7256e82e71eabeeaca7b`。[保持状態の全4台照合](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/owner-opening-attempts/market-clock-incompatibility/held-state-20261209T105544Z.json) ／ [4 Bond最終認証](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/ordinary-bonds/treasury-final.json) ／ [GC2専用資金](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/ordinary-gc2/run/dedicated-funds.json)
+
+今回の差分と再開準備の正本: [設計と根本原因](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/DESIGN.ja.md) ／ [build・回帰・再開手順](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/BUILD_AND_RESTART_PLAN.ja.md) ／ [mainへの保全適用](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/root-application-20261209T111632Z/applied.json) ／ [元Git blobによる期限・受付の独立再検証](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/owner-opening-attempts/market-clock-incompatibility/proposal-canonical-20261209T112543Z-review.ja.md) ／ [規範・支払い・容量予約の独立再レビュー](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/owner-opening-attempts/market-clock-incompatibility/independent-postfinal-canonical-addendum-20261209T112805Z.json)。正本への再帰属後も追加修正指摘0。新規Rust9件は未実行。通常Final・受賞は後続のGC2完了を待つ一律条件にはせず、実workerを並行させて各receiptを判定する。経済決済には別にGC2と正規の後続確認Workが必要で、今回の静的合格を決済成功とは扱わない。
+
+以下の古い時点の記録は履歴として保全する。
+
+## 12月9日　隔離R12の4台発効・通常TB1予約の実測
+
+新規CourtとGate Cが共有するマーカーの位相・旧予約・元の期限を相互照合するR12を隔離4台に配備した。発効境界DAA 1,974の前後を正規ブロックで追跡し、blue 3,951／DAA 1,975で4台の同期・選択ブロック・PALW・UTXOが一致した。確認仕事量6・深度2、1ブロック1マーカー、旧契約とBondを維持。冷間バックアップと旧署名ジャーナル1,234件を照合した。[検証記録](../t12-candidate-88501446/rdc-p2-live-blue3710/r12-operations/R12_ISOLATED_VALIDATION.ja.md) ／ [正規境界・会計](../t12-candidate-88501446/rdc-p2-live-blue3710/r12-operations/prospective-boundary.json)
+
+第3世代の通常TB1はリリースと証明を同じ期間に予約する。最小SmolLM2のCourt一時Mass 219,472、通常処理100,000、PANELの予約198,924だけで上限500,000を18,396超える。4台の実状態のネイティブ受付でも両順序が拒否された。条件付きの将来試算では元の広い期間に限り両順序が通った。新規有料登録は0件、旧受賞は成熟0/30、320,084,650,080 sompiが拘束中、POSITIONは0、手数料UTXOは61/61未使用。実Claimの6/2、決済、連続受賞、Courtの裁定・回収、最終公開候補と公開配備は残る。[発効後4状態](../t12-candidate-88501446/rdc-p2-live-blue3710/r12-preparation/final-online-daa1975-native-preview.json) ／ [通常RPC](../t12-candidate-88501446/rdc-p2-live-blue3710/r12-operations/quote-surface-daa1975.json)
+
+## 12月9日　隔離R11の4台発効と新規契約の共有マーカー
+
+容量改定版R11を隔離4台へ配備し、正規のblue 3,944／DAA 1,971から3,945・3,946／1,972、3,947／1,973を照合した。新規契約のCourt再実行期間は3,520 DAA、論理資料保管枠は640 MiB。4台が同じ選択ブロック、PALW・UTXO commitmentに到達し、境界照合時の同期表示は全台true。旧署名ジャーナル1,234件と各台の現用DB・署名履歴を切替前に保存した。[採択](../t12-candidate-88501446/rdc-p2-live-blue3710/r11/P2_COURT_R11_ADOPTION.json) ／ [冷間保存](../t12-candidate-88501446/rdc-p2-live-blue3710/r11-operations/cold-complete.json) ／ [発効境界](../t12-candidate-88501446/rdc-p2-live-blue3710/r11-operations/prospective-boundary.json)
+
+旧受賞は境界通過後も経済成熟0/30。320,084,650,080 sompiは全額が元の拘束UTXOにあり、POSITION・市場・役務への配分は0。次の手数料用の61 UTXOも全件未使用。R11のCourt単独照合では既存予約を含めて新規2件が収まった。Gate CとCourtは正規ブロックの同じマーカーを必要とするため、この結果だけでは新規Claimの受付を開始できない。[4台の会計](../t12-candidate-88501446/rdc-p2-live-blue3710/r11-operations/boundary-custody-after.json) ／ [Courtの通常予約計算](../t12-candidate-88501446/rdc-p2-live-blue3710/r11-court-preview/native-preview.json)
+
+利用者承認を受け、新規の隔離契約に限って双方が空き位相と元の期限を照合するR12を別の作業ツリーで実装中。基準履歴はblue 3,947／DAA 1,973、候補の適用境界は1,974。確認仕事量6・深度2、旧予約、反証権、Bond拘束、1ブロック1マーカーを維持する。新規Claimの実受理、受賞後のPOSITION増加、二件目の連続受賞、未決Courtの裁定・実回収、公開配備は未完了。
+
+G07では安全状態を覆う履歴を持つR10の実DBから再起動し、DAA 43,244でsafe／finalized状態と、以前の保存点で前進したpruning pointを照合した。DAA 74,922の長時間試験では、試験コードがpruningのblue scoreをDAAと同じ単位で扱い、照合できる期間を通過していた。二つの長時間陽性ケースは未完了。[実DBの照合と試験条件](../t12-candidate-88501446/rdc-p2-live-blue3710/g07-native39-frontier-review-20261209/G07_NATIVE_SETTLEMENT.ja.md)
+
+## 12月9日　隔離P2発効後の実測と次の切替点
+
+隔離P2は4台でDAA 1,856に発効し、1,857でも同じ状態を確認した。世代3へ引き継いだblue 3,943／DAA 1,971の固定先端を再照会したところ、4台の選択先・UTXO・PALWは一致し、先端の鮮度低下で同期表示はfalse。旧Claimは成熟0/30、320,084,650,080 sompi全額が元UTXOに拘束され、POSITION・市場準備金・役務への支出は0。凍結済み署名履歴1,234件は全件照合し、現用側では1,222件が同一、12件が元内容を保った追記だった。[発効境界](../t12-candidate-88501446/rdc-p2-live-blue3710/boundary-result.json) ／ [4台の最新会計](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/four-node-current-20261208T225402Z.json) ／ [署名履歴の照合](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/journal-check-20261208T230846Z.json)
+
+利用者承認範囲は、新規契約に限る再実行期間と資料保管枠の実測・改定・採択・隔離検証まで。旧契約は元の予約と期限を維持する。最小の新規SmolLM2仕事は9回の再実行を予約し、資料予約は1件180,898,184 B。既存R10総枠134,217,728 Bでは1件も収まらない。比較対象の新規案は6,144 DAA・総枠640 MiBで、同時3件時の旧予約を含む資料使用量は562,784,112 B。旧実Claimの再実行で4ルート・Ticket・98箇所を再現し、実TRACEは343,216,384 Bだった。この同一TRACEの独立コピー1・2・3本と旧予約相当のファイルを物理書込みし、再マウント後に全SHA-256を再照合した。実登録・自然当選・経済成熟はそれぞれ別の検証項目。[設計比較](../t12-candidate-88501446/rdc-p2-live-blue3710/panel-intake/registration-patch/capacity-design-3943/report.json) ／ [実SmolLM2の再実行](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/offline-smol-20261208T225741Z/result.json) ／ [保管と復元](../t12-candidate-88501446/rdc-p2-live-blue3710/storage-rehearsal-20261209/measured-p31tklmx/result.json)
+
+R10のG09はIBMの正規DAGを隔離再生。DAA 24,338から24,620まで側枝込み578本体・564受理群・7資産状態を照合し、旧版を24,338に復旧した。観測時の未決Courtは0件。G10はIBMのnative Linux x86_64上で更新・復旧、953ファイルのバックアップを照合し、旧版24,338とR10の24,620から正常起動・終了した。Linux候補の埋め込みcommitは隔離用 `1708b0dd97fb155b3f1cba04b662e1c5695f428d`。最終公開commit・digestでの再確認は残る。G07はR8のDAA 61,489の実DBからR10で再開し、pruning point前進後も元のnonceの子を受理。DAA 74,922の決済 `FrontierNotCovered` は未解決。[G09](../t12-candidate-88501446/rdc-p2-live-blue3710/g09-ibm-history/rdc-cold-resume-20261209/receipt.json) ／ [G10](../t12-candidate-88501446/rdc-p2-live-blue3710/g10-ibm/artifacts/r10-native-recovery-verified.json) ／ [G07保存点](../t12-candidate-88501446/rdc-p2-live-blue3710/native39-r10-r8-checkpoint-lcjujqfo/receipt.json)
+
+### 2026-12-09　隔離P2の稼働切替と初回テンプレートの修正
+
+blue 3,710の既存4台を正常終了し、停止した4 DBの80・83・83・83ファイルと、署名ジャーナル317・298・316・303件（計1,234件）をMac内で保全し、原本とコピーの内容を照合した。採択済みmanifest（発効DAA 1,856、確認仕事量6、深度2）を同一digestのR8で読み込み、全4台で同期、元選択先端、PALW・UTXOルート、署名履歴が一致した。[事前照合](../t12-candidate-88501446/rdc-p2-live-blue3710/preflight.json) ／ [稼働切替](../t12-candidate-88501446/rdc-p2-live-blue3710/runtime-switch.json) ／ [4台の復元結果](../mac-devnet-short-court-rolling-three/rdc-p2-four-restored-blue3710.json)
+
+通常採掘でblue 3,712、header DAA 1,855、virtual DAA 1,856を選択した後、4台とも最初のP2テンプレート作成で履歴エラーを返した。4台の親状態carriageは同一root、417,126 B。GC2のDBバッチ書込み後、通常読取と最新公表状態が別々に確保したRustオブジェクトを参照していた。修正版では永続バイトとsidecarの照合後に同じオブジェクトを両方へ公開する。隔離有償CLIで共通Panelとdealerの正規コマンドが入口で拒否される分岐も修正した。[通常RPCの拒否と親状態](../t12-candidate-88501446/rdc-p2-live-blue3710/r8-first-active-template-verified.json) ／ [修正版のビルド](../t12-candidate-88501446/rdc-p2-live-blue3710/r9/build.json)
+
+
+12月9日、R9で4台がblue 3,712の同じDBを再開し、通常テンプレートで親状態が読めるようになった。初回P2（DAA 1,856）のテンプレートは4台でversion 2、GC2拡張なしとなり、通常投影のversion検査で停止。埋め込みcommitは `88501446af6a73820979581c89bbf532aecb8577`。同じR9による過去の隔離台帳4 DBの復元では1 LMC送金、EVM預入50,000,000 sompiと出金1,000,000 sompi、および過去の実行receiptを照合した。旧受賞の決済は引き続き0/30。[R9切替](../t12-candidate-88501446/rdc-p2-live-blue3710/r9/switch.json) ／ [R9の初回テンプレート](../t12-candidate-88501446/rdc-p2-live-blue3710/r9/first-active-templates.json) ／ [LMC・EVM台帳の照合](../t12-candidate-88501446/rdc-p2-live-blue3710/g06-r9-copies/g06-history-20261208T165011Z.json)
+
+12月9日02:19 JST、修正版R10（Node SHA-256 `03245c46b10343d10cdae041495bc4ae083e2fcb607f2766fe71781f19f4dc41`）で隔離P2の稼働切替と発効を完了した。4台すべてが同期し、blue 3,712／DAA 1,855のversion 2から、blue 3,713・3,714／DAA 1,856とblue 3,715／DAA 1,857のversion 3へ進んだ。3つの正規ブロックで、採択したprofile、SecurityParent、受理順序、PALWとUTXOのcommitmentが全台で一致した。境界のブロックはheartbeatで、新規P2 Claimの認証仕事量6・深度2は別途実測する。[発効境界前後の4台の実ヘッダー](../t12-candidate-88501446/rdc-p2-live-blue3710/boundary-result.json) ／ [R10ビルド](../t12-candidate-88501446/rdc-p2-live-blue3710/r10/build.json)
+
+R10で、空DBからpruned設定とarchival設定の受信ノードを個別に接続した。両方とも通常IBDが終了し、発効後blue 3,715の正規ブロック、PALW・UTXOルート、停止後の同じDBからの復元が一致した。pruned設定での整合照会は初回に更新中の一時拒否を受けたため、ブロックを固定したまま再照会し、別の空DBでもP2P側の正常終了を記録した。pruning pointを進めたスナップショット取込みは今回の結果には含めない。[pruned同期](../t12-candidate-88501446/rdc-p2-live-blue3710/ibd/r10-pruned-co2gy4_7/result.json) ／ [pruned再起動](../t12-candidate-88501446/rdc-p2-live-blue3710/ibd/r10-pruned-co2gy4_7/reopen-result.json) ／ [archival同期](../t12-candidate-88501446/rdc-p2-live-blue3710/ibd/r10-archival-iw1d_sva/result.json) ／ [archival再起動](../t12-candidate-88501446/rdc-p2-live-blue3710/ibd/r10-archival-iw1d_sva/reopen-result.json)
+
+新規P2 Claimの通常EXEC closeは現行条件で受付不能。世代3を正規に引き継いだblue 3,943／DAA 1,971の4台で、同じ確定状態（455,875 B）を取得し、候補R10のCourt受付関数を読み取り専用で実行した。最大の1運営者を除いた後もGate Cの4席を満たす最小構成は独立3運営者・各2席で、必要な完全再実行は計9回。1回は基礎サービスに含まれ、追加8回だけで219,742,025,480検証単位／DAA、9回では少なくとも247,209,778,665。採択済み上限137,344,553,588を上回る。4台とも追加分だけで `winner service verification capacity exhausted` を返した。小さい正の対照要求は全台で受付可。旧Claimもこの選択点で0/30、元UTXO全額拘束、実支払・POSITIONは0。世代3の署名履歴と資金を保全し、後継Claimの登録支出を保留した。[4台での通常受付関数の判定](../t12-candidate-88501446/rdc-p2-live-blue3710/panel-intake/registration-patch/capacity/native-capacity-verification.json) ／ [blue 3,943の会計](../t12-candidate-88501446/rdc-p2-live-blue3710/settlement-3943-20261208T173135Z.json) ／ [世代3引継ぎ](../t12-candidate-88501446/rdc-p2-live-blue3710/panel-intake/cohort3/role-run/result.json)
+
+G06は、専用のdevnet-v5実台帳をR10で4台に復元し、新規LMC送金10,000,000 sompi、EVM預入39,250,000 sompi、EVM内送金、deploy・call（戻り値42）、1,000,000 sompiの出金UTXOを照合した。続いて同じ4 DBを再起動し、通常のREVERT取引についてstatus 0、gas 21,040、手数料168,320 wei、nonce 10→11、送付額の巻戻しを4台で照合した。各運転の最後に全4台が正常終了した。対象は専用G06台帳であり、P2のClaimに対する経済成熟は別途実証する。[G06結果](../t12-candidate-88501446/rdc-p2-live-blue3710/g06-r10-positive/G06_R10_RESULT.ja.md) ／ [正常取引](../t12-candidate-88501446/rdc-p2-live-blue3710/g06-r10-positive/positive-result.json) ／ [REVERTの会計](../t12-candidate-88501446/rdc-p2-live-blue3710/g06-r10-positive/self-revert-verified.json)
+
+## 12月8日　隔離4 DBの復元とT12公開前検証
+
+修正後の隔離Nodeで既存4 DBの複製を旧P1から復元し、4台同時の接続と再起動を確認した。比較用の冷間保存点はDAA 1802、blue 3605。現用の旧P1は別運転で進み、12月9日00:57 JSTに鮮度低下で4台とも同期false、01:42 JSTにDAA 1,856へ進んで同期を回復した。02:46 JSTの観測では4台が同じ選択先端DAA 1,971、接続3/1/1/1で全台同期していた。P2採択原本がなく、最終候補の長時間回帰も継続中のため、公開総合判定は保留。R8の新Nodeで4 DBの切替前復元を再実施し、長時間3件を除いてRust 894件が重複なしで合格。確定した親状態をテンプレートに記録する修正を同候補で検証した。[G01〜G13の条件と証跡](../t12-candidate-88501446/rdc-g06-r11-20261208/gate-evidence-map.md)
+
+12月9日02:40 JST、2量子版はDAA 61,489で終了101。選択親を固定している間にpruning pointが正規に前進し、1,200件の差分を反映した。監視用の試験コードが同じ選択親でのpruning point変更をエラーにした。RocksDBの公式保存点と親・UTXO commitment・時計・nonceを保全した。決済版と独立Claim版はこの観測時点で継続中。[保存点の記録](../t12-candidate-88501446/rdc-g06-r11-20261208/fixed-native39-r8/two-quantum/attempt-1/failure-checkpoint.context.txt) ／ [試験別の終了結果](../t12-candidate-88501446/rdc-g06-r11-20261208/r8-candidate-verification/result.json)
+
+### 4 DBと隔離ノード
+
+停止中に4 DBの201ファイル、165,654,705バイトを冷間保全し、コピー前後のSHA-256を照合した。元の署名journalは292・280・291・285件の計1,148件。作業中に空き容量の保護で旧4台が2回停止した。2回目は16:22:31 JSTに停止し、16:26:25 JSTまでに全4台が同じ選択先端で同期した。保存点を進めずに観測したところ、follower3台で18:37:35 JST、producerで18:38:05 JSTに初めて `isSynced=false` を観測。接続・DB・選択先端は維持された。時計・期限・保存点を手動変更していない。[冷間保全](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/legacy-fleet-restore-20261208T0650Z-complete/result.json) ／ [2回目の復元](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/legacy-fleet-restore-20261208T0650Z-complete/four-legacy-installed-controller-restored-20261208T072517Z-result.json) ／ [元4台の照合](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/legacy-fleet-restore-20261208T0650Z-complete/after-native39-r2-live.json)
+
+R4の隔離Node（SHA-256 `8e0f45c3654a818953af83e258d795c839e8d9a1eccf9fc466cbfe6c2af9a216`）で、保全した各DBの複製をpeer 0で順次起動し、すべて正常終了した。さらに別の複製4台を専用loopbackで同時起動し、peer 3/1/1/1から1台の正常停止で2/1/1、同じDBからの再起動と通常の `addPeer` 後に3/1/1/1へ復帰。選択先端、親状態、PALW、UTXO、元の手数料用UTXO・Bond、DB識別子を照合し、全プロセスが終了0、冷間保全201ファイルのSHA-256も不変だった。[R4のDB復元・接続・再起動の実測](../t12-candidate-88501446/rdc-g06-r11-20261208/p1-repeat-final-candidate/20261208T100241Z-8e0f45c3654a-wuvox3h5/final.json)
+
+P2の採択済みmanifest・発効DAA・確認仕事量・確認深度は関連するローカル原本・受け渡し資料から特定できなかった。ランチャーに、全台でのP2固有ID・発効条件・bootstrapを照合する起動検査を設置した。単体・模擬回帰は12件合格。固定候補と現用トポロジーでの実試験では、P2情報がない場合、子ノードの起動0件で拒否した。[採択原本の探索](../t12-candidate-88501446/logs/gc2-p2-adoption-input-search-20261208T064557Z.json) ／ [起動検査の設置](../t12-candidate-88501446/p2-fleet-controller-20261208T065945Z/controller-verification.json)
+
+21:50〜21:51 JSTに、Macで12月6日から稼働していた別の運転プロセスが現用の旧4台を再起動した。21:54:05 JSTに4台の新しい選択点DAA 1,820、接続3/1/1/1、全台 `isSynced=true` を確認した。旧ノードと同じP1設定のまま、4 DBの識別子計12件、資金UTXO、active Bond、旧署名journal 1,148件は一致。今回のRDC検証による採掘・切替・巻戻しは行っていない。候補間の比較は旧P1のDAA 1,802で冷間保全したDBを使う。[現用4台の別プロセスによる再起動と照合](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/legacy-fleet-restore-20261208T0650Z-complete/externally-restarted-legacy-20261208T1250Z.json)
+
+### コードと試験結果
+
+旧候補で仮のブロックIDを使うEVM関連の11試験が失敗した。8つの試験関係ファイルを修正し、親・分岐・照会に実際のヘッダーハッシュを用いた。修正時のNode・CLIはそれぞれ旧r11と同じSHA-256を再現した。元の682件を含む840件、修正した11件、別のLMC 2件が重複なしで合格。初回の長時間3件（native39）は全件終了101。決済・2量子版は4ブロックのreorgと報酬・credit支出を通過した後、50,000個弱のheartbeatを経てテンプレート読取りで停止した。別の独立Claim版では、nativeのみの未決責任を合意処理自身のチェックポイントが拒否する実装不具合が発覚した。[初回3件](../t12-candidate-88501446/rdc-g06-r11-20261208/fixed-native39-r2/result.json) ／ [EVM・LMCの実測範囲](../t12-candidate-88501446/rdc-g06-r11-20261208/native-lmc-fixed-supplement-20261208T073346Z/g06-delta-coverage.json)
+
+R3ではpruning中に同じ親・入力でテンプレートを再取得する試験修正を追加した。10回の一時拒否から実回復し、以前の停止点を越えた。その後DAA 38,984では3秒以内に復帰できず、終了101。R4はD3の保存形式を保ち、正規の受理・拘束・資料に由来するnativeのみの未決責任を合意処理が照合できるよう修正した。R4の直接回帰は合格し、独立Claimの実走でも前回停止したステージ75を通過した。その先では同じモデルを二重登録する旧試験の設定により、2件目の登録時に停止した。[R3経過](../t12-candidate-88501446/rdc-g06-r11-20261208/fixed-native39-r3/settlement/result.json) ／ [R4の修正差分](../t12-candidate-88501446/rdc-g06-r11-20261208/native-only-checkpoint-r4-review/native-only-checkpoint.patch) ／ [R4独立Claim実走](../t12-candidate-88501446/rdc-g06-r11-20261208/fixed-native39-r4/independent-claim/result.json)
+
+R4は標準等840件・EVM再確認11件が合格。実Qwen2.5 A16と実SmolLM2も新しいCLIの各テスト実行体で再実行して合格した。A16はtestnet-11の登録manifestとgraph-v5@512を使う試験で、G01〜G13には機種名を指定した受入要件はない。復元・GC2設定・受賞証跡・市場照会・資源測定のPython 50件も合格した。旧checkpoint形式を扱う追加4試験の準備不備は、R4変更前の固定実行体でも同じ失敗を確認した。[R4通常回帰](../t12-candidate-88501446/rdc-g06-r11-20261208/t12-remote-g06-native-scope-r4-20261208T082540Z-standard/result.json) ／ [EVM 11件](../t12-candidate-88501446/rdc-g06-r11-20261208/t12-remote-g06-native-scope-r4-20261208T082540Z-recheck/result.json) ／ [追加回帰](../t12-candidate-88501446/rdc-g06-r11-20261208/native-scope-r4-checkpoint-template-lmc-20261208T082540Z/result.json) ／ [実モデル2件](../t12-candidate-88501446/rdc-g06-r11-20261208/p1-repeat-final-candidate/real-models-20261208T093637Z-8jx3son5/result.json) ／ [Python](../t12-candidate-88501446/rdc-g06-r11-20261208/supporting-drills.log)
+
+R5はGit HEAD `88501446af6a73820979581c89bbf532aecb8577`、Cargo入力6,285件、digest `656093ff2c437ca4a5053e739ce71f0b2d15228cccb26fdb6b541f0eba29f521`。R4からのCargo入力差分は試験ファイル3つ。実際のpruning進捗と同一親の保持を検証し、同じ登録モデルで異なる仕事を持つ2件のMaster/Claimを投入する。旧保存形式は各版の正規writerで組み立てる。テスト用ビルド2,785.94秒・プログラムビルド135.54秒はいずれも終了0、入力変更なし。R4のノード・CLIとR5はそれぞれバイト単位で一致。元標準を含む840件、EVM 11件、checkpoint/LMC/親状態25件、pruningで重複を除いた4件、および同じテスト実行体での実モデル2件の計882件が合格した。この数字に長時間3件は含めていない。[R5検証結果とケース別判定](../t12-candidate-88501446/rdc-g06-r11-20261208/r5-candidate-verification/result.json) ／ [R5の4 DB・実モデルとの対応](../t12-candidate-88501446/rdc-g06-r11-20261208/p1-repeat-final-candidate/r5-orchestration-20261208T095648Z/final.json) ／ [R5のノード・CLIのSHA-256](../t12-candidate-88501446/rdc-g06-r11-20261208/t12-remote-g06-recovery-runtime-r5-20261208T104911Z-artifacts/result.json) ／ [固定差分と開始記録](../t12-candidate-88501446/rdc-g06-r11-20261208/r5-candidate-verification/patch-and-build.json) ／ [Cargo入力](../t12-candidate-88501446/logs/t12-remote-g06-recovery-r5-20261208T100245Z.json)
+
+R5独立Claimでは異なるMasterに属する2仕事・2件のClaimを受理し、Gate C抽選まで進んだ。検証者票を反映するheartbeatで `StatusDisqualifiedFromChain`、終了101。固定した同じ実行体で再現したところ、報酬メタデータ検査が補助テーブル112を「未割当」と判定していた。受理済みの別々の2経路の記録と実装を照合し、正規writerが作成する `[39,117]` の保留記録（キー66バイト、値72バイト）が読取側に欠けていると確認した。決済版は前回停止したpruning区間を越えたが、親DAA 43,250でテンプレート再取得に成功した後、空のheartbeatが失格となり、3,434.91秒で終了101。R5のログにはこのブロックに対する規則名が出ておらず、独立Claimと同じ原因かは未確定。2量子版も親DAA 43,244で63.12秒・106回の再取得後、待機上限に達し、3,701.36秒で終了101。停止時のRocksDB checkpointを保全した。R5の長時間3本は合格0件。[独立Claimの実測](../t12-candidate-88501446/rdc-g06-r11-20261208/fixed-native39-r5/independent-claim/result.json)
+
+R6は、採掘と裁定の既存writerが保存する補助記録6種類について、型・キー長・既存のデータ量上限を用いて読取側を補った。R5から変わったCargo入力は6ファイル。生成器を別々に再実行してRust 1,762ファイルを比較し、変化した生成物3ファイルの30行が修正内容と一致した。6,285入力のdigestは `162f1a80944c7274d4c10b9b7b05144420aefd766c2e6e387f0781bbec6318b8`、12月8日20:27 JSTにMacの固定ビルドを開始した。[修正と入力の照合](../t12-candidate-88501446/rdc-g06-r11-20261208/r6-candidate-verification/patch-and-build.json) ／ [正規writerと実データ](../t12-candidate-88501446/rdc-g06-r11-20261208/native39-aux-r6-review/writer-inventory-match.json) ／ [生成物の照合](../t12-candidate-88501446/rdc-g06-r11-20261208/native39-aux-r6-review/codegen-output-parity.json)
+
+R6のテストビルドは2,400.00秒で終了0、入力変更なし。標準840件・EVM 11件・checkpoint/親状態/LMC 25件・pruningの追加4件・新規の採掘補助形式1件・実モデル2件の計883件が重複なしで合格した。実Qwen2.5 A16（78.849秒）とSmolLM2（187.519秒）はいずれもR6の新しい実行体で再実行した。長時間3件はこの件数に含めない。R5の2量子版の停止時に取得したRocksDBは90ファイル。別々の複製でRocksDBの読取専用checksumと元データの全SHAを照合した。pruning処理自身は同じ待機中に1,000行から8,000行まで進んでいた。21:00:01 JST時点の原本4台は接続3/1/1/1、同じ選択先端・資金UTXO・Bond・署名journal計1,148件を維持した。[R6の883件](../t12-candidate-88501446/rdc-g06-r11-20261208/r6-candidate-verification/rust-short.json) ／ [保存したRocksDBの照合](../t12-candidate-88501446/rdc-g06-r11-20261208/r5-two-quantum-checkpoint-diagnosis/rocksdb-readonly.result.json) ／ [元4台の最終照合](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/legacy-fleet-restore-20261208T0650Z-complete/after-native39-r5-live.json)
+
+R6実行用ビルドも932.46秒で終了0、入力変更なし。Node `91c88ecbc719f7ceb3c95ab2cb062b6e707645cbc0b190157e845a31198f91ed` とCLI `c390e74793233134f52591b8f60f7c3fe297a61c8d0e403fdad34ece0834a70e` を固定し、入口9件を確認した。このNodeで4 DB個別の隔離復元、4台同時接続、1台の停止・同一DBからの再起動・再接続を再実施し合格。R6独立ClaimはR5停止点を越え、7名のGate C検証者による認証とDAA 15,265での4量子receipt発行に成功。その後、試験が新形式では作成されない旧F1出生frameを要求して終了101。決済・2量子の長時間運転は継続中。G09はR6でも2 DBの保存資産・発効境界5件、G10は通常featureと公開手順のMac上の10件が合格した。[R6総合証拠](../t12-candidate-88501446/rdc-g06-r11-20261208/r6-candidate-verification/result.json) ／ [R6の4 DB実測](../t12-candidate-88501446/rdc-g06-r11-20261208/p1-repeat-final-candidate/20261208T122258Z-91c88ecbc719-jt_uoz5u/final.json) ／ [R6の独立Claim](../t12-candidate-88501446/rdc-g06-r11-20261208/fixed-native39-r6/independent-claim/result.json)
+
+R7では、同じ親・UTXO・時計・nonceを保つ試験が、pruning中に当該ノードで実際に処理した行を観測できるよう修正した。旧F1とV20が混在する過去DBの互換性は、正規writerで構築する独立回帰へ移した。現行形式は受理時とreceipt発行後の状態および2件のClaimをcold restoreで照合する。保全した2量子DBの複製で復旧を確かめる入口も追加した。R6との差7ファイル、Cargo入力6,286件のdigest `101d78d336cac7938e1e62cbdb42cd77ed0cdffe67042f0253e8a41badd36a8e`で検証を開始。[R7の修正と入力](../t12-candidate-88501446/rdc-g06-r11-20261208/r7-candidate-verification/patch-and-build.json)
+
+R6の決済・2量子は以前の停止点を越えた後、親DAA 44,779・44,763でそれぞれテンプレート再取得に成功した直後の空ブロックが拒否された。通常の検証ログに、テンプレートのPALW状態ルートがゼロ、検証側が取得した選択親ルートが非ゼロと記録された。R7では、事前回帰890件とDAA 43,244で保存したRocksDB複製からの復旧1件が合格。実行体のSHAは `e15251569c4146c284c9dfa31e12baf1f7f4882095fbbf20efe8327b8e1cbcb2`。同じ親・時計・nonceで通常の子43,245を受理し、11,400行の走査と第19保存点の永続化を確認した。独立Claimは正規receipt、生誕履歴のcold restore、UTXO-validなPNR9まで進み、試験の変更データに対する正しい早期拒否を旧試験が扱えず終了101。決済・2量子のR7新規実行はR6で同一本体の問題が特定されたためR8に移した。[R6決済拒否](../t12-candidate-88501446/rdc-g06-r11-20261208/fixed-native39-r6/settlement/result.json) ／ [R6の2量子拒否](../t12-candidate-88501446/rdc-g06-r11-20261208/fixed-native39-r6/two-quantum/result.json) ／ [R7の890件](../t12-candidate-88501446/rdc-g06-r11-20261208/r7-candidate-verification/rust-short.json) ／ [43,244からの復旧](../t12-candidate-88501446/rdc-g06-r11-20261208/r5-two-quantum-checkpoint-diagnosis/boundary-run-h1pyp5xc/result.json)
+
+R8は通常PALW V2で厳密読取と旧形式の正規再構成がいずれも選択親状態を確定できない場合、テンプレートの作成側が元のローカル再取得理由を返す。親ルートを検証する側の規則は維持した。独立Claimの試験は、現行checkpointが本来早く拒否する場合にも元の資金状態・選択点・保存点の不変を照合する。R7から4ファイルの変更でCargo入力6,286件、digest `7ffb2c7ade3cc1f8cfcfe3adf7e9d3f250c42e12108d61f0fa17b356a3ce6a6e`。[R8の修正と入力](../t12-candidate-88501446/rdc-g06-r11-20261208/r8-candidate-verification/patch-and-build.json)
+
+22:21:44 JST、外部運転下の現用P1は4台DAA 1,825・元の保存点から46ブロック追加、除去0。4台のDB識別子、資金UTXO、Bondは一致。現用journalは計1,191ファイル。元1,148のうち1,140はファイル全体SHA一致、8件は元バイト列をそのまま保持して正規の予約を追記したことを確認した。追加43件は外部運転の記録。[現用4台](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/legacy-fleet-restore-20261208T0650Z-complete/after-native39-r7-live.json) ／ [8件の追記照合](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/legacy-fleet-restore-20261208T0650Z-complete/external-journal-prefix-and-format-20261208T1320Z.json)
+
+R8のMacテストビルド727.32秒、実行用ビルド241.48秒はいずれも終了0、全入力変更なし。隔離Node `cb4db670f5047f0ce2603c61a423f842c1bfdca76fff0b0a072fd8b5ac9fc46d`、CLI `c390e74793233134f52591b8f60f7c3fe297a61c8d0e403fdad34ece0834a70e`。正規親の欠落時は再取得を返し、復元後は正しい親ルートをcommitして子を受理した。関連8件中5件は既存範囲内。実モデル2件はR6での実走とR8の実行体・外部入力がバイト一致。短時間等893件＋DAA 43,244からの正規RocksDB複製復旧1件の計894件が重複なしで合格した。R8ノードでDAA 1,802の4 DBを個別・同時に再復元し、follower再起動・再接続、資金・選択状態、冷間201ファイル、P2入力欠落によるspawn 0も再確認。元の条件は現用プロセスから独立した凍結コピーを使用した。長時間3件は同一の `6b57285ca5d24f6b25e8b8933ae8cd29e477c20cb134eb013156e3a490e95658` で12月8日22:36〜22:39 JSTに開始、運転中。G09の2 DB・5境界、G10のMac側10検査もR8で再確認した。[R8総合証拠・長時間状況](../t12-candidate-88501446/rdc-g06-r11-20261208/r8-candidate-verification/result.json) ／ [R8の四台実動](../t12-candidate-88501446/rdc-g06-r11-20261208/p1-repeat-final-candidate/20261208T134051Z-cb4db670f504-imarwsy_/final.json) ／ [修正の直接回帰](../t12-candidate-88501446/rdc-g06-r11-20261208/template-missing-parent-r8-direct/result.json) ／ [R8の保存点復旧](../t12-candidate-88501446/rdc-g06-r11-20261208/r5-two-quantum-checkpoint-diagnosis/boundary-run-ef4x86pa/result.json) ／ [G09](../t12-candidate-88501446/rdc-g06-r11-20261208/g09-r8-offline/result.json) ／ [G10](../t12-candidate-88501446/rdc-g06-r11-20261208/g10-r8-normal-features/result.json)
+
+12月9日には、G06の過去の実送金履歴をR8の通常RPCで再照合した。旧v5保存点の4 DBをそれぞれ複製し、外部接続・署名・採掘を抑止して1台ずつ起動。全台DAA 2,605・peer 0。ネイティブ1 LMC移転の選択済みブロック、EVMの5操作×4台のreceipt全項目、正規blockHashとstateRoot、各時点の残高・nonce、出金1,000,000 sompiのUTXOが旧実送金記録と一致した。全原本SHA不変、4実行とも終了0。R8自体による新規外部RPC送金の実績には算入していない。R8のRust側でも鍵更新後の支出、入出金、gas会計、再編と状態ルートを検証した。[R8での4 DB・20 receipt照合](../t12-candidate-88501446/rdc-g06-r11-20261208/g06-r8-v5-closed-reads-20261208T154348Z/result.json) ／ [LMC/EVMの操作別根拠](../t12-candidate-88501446/rdc-g06-r11-20261208/r8-candidate-verification/lmc-evm-scope.json)
+
+12月9日00:57:00 JSTは現用旧P1が全4台同期true、00:57:30 JSTには全台falseを観測した。停止せず同じDAA 1,855・同じ先端・peer 3/1/1/1で応答しており、同期フラグを変えるための再起動はしていない。[現用旧P1の鮮度観測](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/legacy-fleet-restore-20261208T0650Z-complete/external-legacy-1855-freshness-transition.json)
+
+### T12移行と配布候補
+
+G09ではhost95・IBMの保存DBをOSの書込み禁止で再読し、DAA 24338・blue 108907、Bond 26行、Claim 83行、旧POSITION 2行などが一致した。R4 CLIで旧公開profileの24339/24617/24618/24619と既定profileの24618の計5出力が全項目一致した。両DBに24339の観測ブロック・選択親・24618のヘッダーがなく、24619以降までの正規再生は保留。G10ではR5入力でNode・CLIのLinux向け通常feature依存4構成、リリース自己試験4件、実行環境検査2件を確認した。実機のLinux x86_64公開候補のビルド、実行、SHA-256、更新・復旧は保留。[G09の保存点と発効境界](../t12-candidate-88501446/rdc-g06-r11-20261208/g09-r4-offline-20261208T082540Z/result.json) ／ [G10の通常構成と環境検査](../t12-candidate-88501446/rdc-g06-r11-20261208/g10-r5-normal-features/result.json)
+
+## GC2 通常経路の実装と固定候補の検証（2026-12-08 JST）
+
+新規の隔離profile 2用に、通常CLIの入場と資金確保、公開workerと共通Panel、選択履歴、Court、成熟・精算を接続した。候補は既存の作業ツリー上で固定した。下記の証跡はMac上のテストとビルドの結果である。既存4 DBへのprofile 2導入とG01〜G13の実動受入は保留中。
+
+| 通常経路 | 固定候補の実装 |
+|---|---|
+| PLAN3・DEAL2 | `palw gc2-plan` で元条件と5件の承認を用意し、`palw gc2-deal fund-plan` で入場料を用意する。受理後は `inspect`、4席のdealerとBond所有者それぞれの `sign`、8署名を照合する `fund` に進む。新規PLAN3と該当するDEAL2は実際の収録元ブロックのSecurityParentに署名し、後続の受理時点でも元のBondと選択枝・残高・期限を再照合する。 |
+| 公開段階・Panel | VSS、PREP、CLOSE、CONSENT、release batch、CERTの各署名イベントを元の窓と用途別予算へ結び付ける。実UTXOの消費額と同一スポンサーのお釣り・receiptを受理時に同時保存する。独立workerが支払済みCERTを発見し、選択された仕事を登録済みHEX64で再実行する。署名journal、票の収集、C1の通常手数料取引と、元期限後の拘束解除を接続した。 |
+| 履歴・Court | 認証済みの受理履歴からSecurityParentとconfirmed headを選択する。選択枝の経済receiptと観測済み証明を区別し、確定先端をUTXO・PALW・EVMと同じ永続更新で保存する。Courtは元期限内の同一証明に実署名した席の和集合から重複回収を除き、元の申立に49%を通算する。新規契約で元容量に予約した1,195 Bを最初の有効なFaultReceiptへ振り替える。 |
+| 成熟・復旧 | 元の報酬UTXO・Claim・仕事・自分のC1を再照合し、選択された独立の確認仕事量と深度を満たすと成熟する。長い履歴は元の読取り上限内で複数回に分けて保存済み差分を戻し、受理済みSecurityParentと状態rootを段ごとに照合する。4 DBの事前診断は元のBMR1 lot・用途別拘束・期限、署名登録、実資料と欠損をDBごとに列挙する。 |
+
+**検証対象**はGit HEAD `88501446af6a73820979581c89bbf532aecb8577` の作業ツリー。追跡済み・未追跡の対象全体 11,550 ファイルのSHA-256一覧digestは `34466dfe4b90229399e216e1b3461fca11b553cc5318d6dff6e44ce96e365a43`、Cargo入力 6,285 件のdigestは `d81829d1d5757a9d176a4f02ca85bceba1d7791b8bfffc571d2424b88c74ca04`。ビルド・回帰前後に照合した。検証後は結果を記す PLANS.md と T12_CODEX_HANDOFF.md の2文書を更新した。旧版での221件＋14件は、今回のテスト実行に含まれる。
+
+- 隔離Node・CLIと関連Rustテストの型検査、プログラムのビルド、CLIコマンド入口の確認が合格。固定したテスト実行ファイルで 682 件が合格、失敗0件。内訳はnative 32件、core 252件、grpc 1件、flows 2件、p2p 2件、rpc 5件、wrpc 1件、daemon 7件、private 2件、cli-library 8件、cli 349件、remote 21件。標準実行で測定用 2 件を除外し、このうち実SmolLM2による既存HEX64回帰1件を追加実行して合格。実Qwen2.5 A16ファイルを必要とするモデル登録回帰1件は未実行。CLIのRustテストスレッドには16 MiBを指定した。
+- 4人の署名者による重なる2証明から仕事を1回だけ計上し、裁定時に4席の合計400を回収して申立人196・焼却204を検証。別の成熟回帰では2つの異なる確認仕事を選択履歴から開き、報酬UTXOの支出、MuHash更新、元の親への巻き戻しを検証した。数値は隔離テスト用。
+- Studio UIの型検査・204件の回帰・67ファイルの本番用ビルド、Studio Rustランタイムの型検査・ビルド・起動ヘルプ確認、報酬のRust回帰2件が合格。Studio UIのdigestは `d7f340f7e8fe61c769872a4e77c465e64e0f22b74430869aa29787d557a41392`。
+- 署名済みjournalは4台で292/280/291/285件、全1,148件の元ファイルを再照合。稼働中の旧4台は同じtip、DAA 1802 / blue 3605、PALW・UTXO一致、全台 `isSynced=false`。profile 2の発効DAA・確認仕事量・確認深度は未指定。4 DB起動、Studio独立2利用者の実受賞、重複責任3件・実回収・成熟後支出、実運転の再起動・reorg・IBD・GC・容量/通常速度は未検証。G09の正規履歴、G10のネイティブLinux x86_64証跡も未取得。
+
+[固定候補の一覧](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/gc2-verified-r11-summary.json) ／ [Rust回帰の個別結果](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/t12-remote-gc2-verified-r11-20261208T055002Z-tests/result.json) ／ [実行ファイルとCLI確認](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/t12-remote-gc2-verified-r11-bin-20261208T061326Z-artifacts/result.json) ／ [実モデル再実行](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/t12-remote-gc2-verified-r11-20261208T055002Z-tests/cli-registered-smollm2-real-model.json) ／ [Studio runtime](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/studio-runtime-candidate.json) ／ [旧4台の再観測](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/four-existing-before-after.json) ／ [署名journal](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/final-original-journal-integrity.json)
+
+## 固定候補の検証前に記録した実装経緯（12月8日）
+
+新規の隔離契約で採択した条件は次の5件。
+
+1. 新規契約の元容量の内側に FaultReceipt の恒久記録を最大1,195 B予約し、最初の有効な裁定で振り替える。
+2. 共通Panelは本人とBond所有者がGate C席数にも署名する。総担保を席数で割り、端数は席番号順に配る。G14の1件と各Gate C席を元期限まで予約する。同じClaimのG14承認者は当該Gate Cから除く。
+3. PLAN3の条件付き予約は実DAAの進行に従い、署名窓の重なりを7項目すべてで計上する。選択された実ブロックで支払が成立した段階だけを消費に数える。
+4. 隔離profile起点は4つの既存DBごとに元契約・未決責任・用途別拘束・資料の実体と元期限を同じ版で再検証し、全台と既存commitmentが一致して採択する。
+5. 回収対象は元期限内の選択枝にある同一証明の実署名者の和集合。重複署名・同一席を1回だけ数え、49%配分は元のCourt申立ごとに通算する。
+
+実装中の候補には、PLAN3受付から実ブロックの手数料差額・お釣りを引き渡す8パッチ、P2署名と席別責任、合意履歴・confirmed headの保存、GC2成熟の証跡と4 DB監査入口が入った。コードの導入と候補による実行結果を区別する。以前の221件＋14件は以前のソースに対するもの。
+
+既存バイナリの4台では異なるRocksDB IDとpeer IDを確認し、全台 blue 3605 / DAA 1802、同じtip・PALW・UTXOで importStable=true、isSynced=false。4台の元署名journalは292/280/291/285ファイル（計1,148件）を既存の台帳で照合した。新バイナリによる4 DB起動・成熟後の実支出・実回収・Studio独立2ユーザーの受賞はまだ実証されていない。[4台の観測](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/four-existing-dbs.json) ／ [journal照合](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/original-journal-integrity.json) ／ [統合パッチのハッシュ](../t12-candidate-88501446/rdc-gc2-completion-20261208T0330Z/publication-integration.json)
+
 ## 次回 testnet-12 更新の実行計画（2026-12-03）
 
 起点は `pre@41479b695`。更新の完了点は、候補を管理4ノードへ配備し、同一選択ブロックの台帳 commitment と資産状態が一致すること。公開 Final、ブロック生成、決済、POSITION 売買はその後も継続する。各回は以下の成果が得られたときに閉じる。署名待ち・ビルド待ちで同じ調査を反復しない。
@@ -1105,38 +1765,2886 @@ IBMの同一選択tip DAA 23,975で、既知の旧Claim 21件はreceipt_licensed
 
 2026-12-04　初回testnet-12検証用に事後申立3,783 DAA、quote上限444,562,014,000 sompi、Miner・承認Panel責任各1,778,248,056,000 sompiを採択。MAD2初回委員のBFT役務計画認証権限を有効にする設定を用意した。支払周期64 DAA、役務任期4,096 DAA、3/4署名、既存5%と登録席の受取先を使用。固定公開manifestと発効境界から同一の設定を組み立てる手順は docs/devnet/palw-testnet-mad2.md。仮境界100,000でCLIの発効前後の設定照合1件、境界移動を含む設定生成1件、Smol準備用Python試験31件が成功。kaspad・misaka-cliのlocked/offline型検査終了0、TB1・MAD2・Court等のRust対象回帰は重複なし139件成功・失敗0、手動計測3件ignore。実発効DAAはビルド許可時に4台から算定する。公開release・署名・配備・支出・実Finalは未実施。
 
-2026-12-04　次回候補用に LLM-chain-pq-hardened.zip（SHA256 5ce47c9667193d5ba43c732381b86fdeff8b5b253c7de7dfaf00305d7ec990ab）の変更を pre@2b67d21d6 に統合。元ZIPの基点は f010b24a。EXEC v4・G14・MAD2の固定rosterと署名journalを維持し、購入の返金上限に達した際にも選択中のMuHash方式を維持する。統合版のkaspad／misaka-cli型検査終了0、TB1通信8件、MAD2認証2件、UTXO policy 5件が成功。pre基点とのアドレス不変性はソース35項目・参照ベクトル7項目で一致し、UTXO V1／V2独立ベクトルも一致。添付元の試験記録は統合版の実行数に含めない。公開testnetのUTXO V2発効DAAは未設定。現行IBM releaseは2b67d21d6に固定。統合版での稼働DB移行・実ノードIBD・配備は未実施。
+### 2026-12-04 Mac Studio 隔離 Devnet（開始時点）
 
-2026-12-04 testnet-12更新前の照合。IBMの配布候補は `2b67d21d62e08d232139eed1afa4c9e1469e9e29`。systemd終了0、kaspad・misakaの埋め込み40桁と配布ディレクトリのSHA256を再照合した。kaspadは `145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a`、misakaは `bba7ca4f11af4443131bc184f7ee6d21f564161fea0cacbcb8befcd64f0999a2`、profile.jsonは `39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9`。設定境界は24,106＋512＝24,618。4台はHotfix `c06b3e6b…009ae87` を実行し、DAA 24,203の同一sink `5f4459f5…6871e44a` のヘッダーでPALW state rootとUTXO commitmentが一致した。
+単一の作業ツリー `mac-devnet-2b67d21d6` を detached HEAD `2b67d21d62e08d232139eed1afa4c9e1469e9e29` に固定。Cargo.lock SHA256 `f15ae74bdcd56a6520679f3b94476b66c5951375baa769286c7d435aa0b8e92d`、指定 Rust 1.93.0。隣接する `mac-devnet-state-2b67d21d6` に専用saltと4席別のdb、keys、journalディレクトリを作成。初期観測の空きは16,803,152 KiB、モデル照合後は15,800,408 KiB。12 GiBを保つためにこの時点で追加使用できるのは約3.1 GiB。既存targetは `/private/tmp/palw-g14-admission-sdk-target` で別作業のCargo利用を観測。
 
-IBMでは候補を専用network namespaceの空DBと当該profileで起動してgenesisのRPC応答を確認した。169.58では署名鍵を持たない隔離環境へ旧rollback DBをコピーし、元のファイルmanifestと一致することを確認した。候補の初回起動・再起動ともDAA 20,999、sink `bdacc76c…38e62e`、同じPALW state root・UTXO commitmentを返した。証跡は同ホストの `/var/tmp/testnet12-candidate-2b67d21d6/{dag,block,roots}-{1,2}.json`。これは旧DBの起動互換試験。公開4台の更新・発効・新規有償ClaimのFinalは未実施。
+SmolLM2-1.7B-Instructの既存packageを読み取りで照合した。manifest 129,035 B、SHA256 `6c312bc26bc3a669071853053a8ef36620845490cf1ae86f65496628ac6dc6f2`。segment 1,869,559,364 B、SHA256 `abc008b8fad3e2cad8f66be89fa81c81257dfa5034faff8f334674abb9211af6`。パスを含む両ファイルの照合結果は状態ディレクトリの `shared-model.json` に保存。モデルの台帳登録・実行は未実施。
 
-同候補・同profileで169.58の隔離台帳にDAA 22,920の保存ブロックを再投入し、再起動と重複提出を確認した。旧検査スクリプトはClaim RPCの追加診断2欄と説明文の変更で停止した。受付済みClaimの元のphase期限・trace保持期限から各sweepを照合し、Bondを含む全4応答の他の値も一致した。元のtip・deltaと永続行がバイト一致し、全152,302 UTXO（合計1,007,724,449,593,467,540 sompi）の再計算commitmentも一致した。証跡は169.58の `/var/tmp/testnet12-candidate-2b67d21d6/palw-candidate.U8bl2q6D/evidence/`。候補の台帳・復元・同期検証と4台のバックアップ、境界までの準備時間確認を条件に、4台への配備とDAA 24,618の公開有効化が承認された。新規Claimの実署名・支出とは別工程。空DBからのpruned IBDを同ホストの専用network namespaceで開始した。
+`shasum -a 256` と `file` によりLinux候補kaspad（x86-64 ELF）のSHA256は `145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a`。既存Mac診断用misaka-rfc12-private-nodeは `608d92875fd034691c56eaa0fb4e8c824b110dff729abfe12459a6facf3128bf`。同一候補版であることは未確認。後者を `--testnet --netsuffix=12 --private-probe-profile=native-v1 --private-probe-salt=<ローカルsalt> --print-private-probe-profile` で起動すると終了1。provider courtの発効までにprobabilistic constraintsが必要という起動時エラーを返した。これは旧ローカル実行ファイルでの観測。
 
-- testnet-12 候補 2b67d21d6・発効 24618。隔離環境で公開台帳の実分岐を再現し、旧側1ブロックの除去、正規側3ブロックの追加、受理10取引と選択先端の両commitmentを照合した。[reorg記録](docs/evidence/palw/testnet12-candidate-2b67d21/isolated-selected-fork.json)
-- 同候補の初回pruned IBDは、旧DBを引き継いだ供給側でQwen 2Mの宣言索引が欠落し、復元を拒否した。[送受信ログ](docs/evidence/palw/testnet12-candidate-2b67d21/pruned-import-refusal.log)。同一候補の新規genesisにある宣言2件とDAA 508の登録原文を、隔離供給側だけに通常の宣言取込引数で渡して再試験中。公開4台はHotfixを継続。
-- 113の隔離供給ノードで3宣言を正規の `--palw-class-carriage` 経由で受理した。genesisの2件は同一候補・設定で初期化したIBMの隔離DB由来、DAA 508の1件は候補commitに収録された登録原文。供給側pruning pointはDAA 6,089で、archival検査の実取引ブロック6,349はその後にある。受信側への手動投入は行わずP2Pを検査する。[宣言のSHA256](docs/evidence/palw/testnet12-candidate-2b67d21/source-declarations.sha256)
-- Hotfix 4台で選択ブロック DAA 24,220、ヘッダーのUTXO・PALW commitmentと復元した親状態が一致。virtual DAAは全台24,221（発効まで397）。別の隔離ネットワークでarchival試験を起動し、空の受信側から同じ22,920先端・6,349の実取引本文を検査中。[4台の照合](docs/evidence/palw/testnet12-candidate-2b67d21/hotfix-common-24220.json)
-- pruned受信側が正規宣言をP2Pで検証し、DAA 6,089のPALW状態を取り込んだ。UTXO取込時にネイティブメモリ予約7,945,097,496 Bを一度確保できず、隔離archival試験を中断。pruned側の通常の再試行でimportが安定し、DAA 6,349の実ブロック本文、Merkle root、3取引のID・順序が参照値と一致した。[取込・照合記録](docs/evidence/palw/testnet12-candidate-2b67d21/pruned-import-and-6349.log)。次のarchival試験はprunedのDAA 22,920・候補digest合格後に同じ候補で順次実行する。
-- 配備直前バックアップの準備として、稼働中の4台の immutable SST を事前コピーした。IBM・95は管理Mac、5.104・169.58は各VPSに保持。95で921ファイルのSHA256が稼働側と一致。IBMで6,530,252,312 bytesを照合し、他2台では旧コピーと一致するSSTだけを再利用した。配備直前には停止状態でWAL・MANIFEST・各席固有journalを含めて再照合する。現在の事前コピー単独は復旧点としない。
-- 4台で稼働中の起動引数（IBM 31、seat5・seat7各28、95は17）を照合し、配布候補・設定・3宣言を固定した起動スクリプトの引数展開を確認した。サービス切替は未実施。IBMの既設 trusted checkpoint はDAA 21,645と同じブロックを指定する一方、旧設定ID `edf47229…` を含む。4台と候補供給側で当該ブロックの選択・UTXO・PALW・genesisが一致したため、IBM候補用には同じ履歴を採択済みprofileのID `448983ff…` に結合した。archival受信試験はこの条件でstaging commitと復元後の選択を検査する。[チェックポイント照合](docs/evidence/palw/testnet12-candidate-2b67d21/ibm-checkpoint-profile.json)
+候補ソースでも別に制約を確認。`Params::validate_palw_current_protocol_v1` は共通TB1とTicket付きPanelの発効に公開testnet-12 genesisまたはgenesisで認証されたmainnet paid profileを必要とする。`palw_t12_initial_recovery_cut`、MAD2の `public_model_profile_at`、fixtureの `read_state` も公開用に束縛される。既存fast paid profileは旧Qwen3用で、close後のpruning待機を含む。隔離SmolLM2の受理条件を実証するには専用genesisに前任plan・役務・発効条件を結び付け、ノード、署名者、読取ツールで同じ条件を導く実装が必要。4ノード未起動。Claim ID、Final、受賞block、決済ID、POSITION、事後Court、復元実測は未取得。
 
-- DAA 24,236でTB1・SmolLM2認可・MAD2担保同意用の既指定8入力を4台で照合した。所有者・額・元DAAが一致し、mempool競合とstake拘束は0件。DAA 24,237の各台のPALW拘束・ローカル予約との重複も0件。署名・支出直前には再照合する。[入力と照合時の選択枝](docs/evidence/palw/testnet12-candidate-2b67d21/precut-fee-input-check.json)
+同じSmolLM2 packageのPALWART3索引からmagic、版3、header長、末尾64バイトを読み、作成時のpack.logと照合した。container rootは `2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be`。実測した索引SHA256と単一segmentの名前・長さ・SHA256もpack.logに一致。重みinventory rootは作成記録上 `d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81`。今回の照合範囲はファイルの同一性まで。
 
-- 同一Claimの4台Final照合ツールがtestnet-12の素のpresetを読み、配布用overrideを無視する箇所を修正した。読取専用CLIに4台と同一のprofileを渡し、検証済み設定でstateを開いて、params・schedule・commitmentを照合する。Python側の対象試験2件成功。補助Rust readerのコンパイル、実Finalでの照合は未実施。候補のノード・運用CLIのバイナリは従来と同じ。
+Devnet専用差分が承認されたため、既存の4席別鍵ディレクトリにローカルのML-DSA-87 seedを作成し、公開部分を devnet-1 の初期manifestにまとめた。`python3 scripts/drills/mac_paid_devnet_genesis.py ../mac-devnet-state-2b67d21d6`。対象ファイル `paid-genesis-v1.borsh` は85,812 bytes、SHA256 `3cda7d027af179aea1d05e26a9a94ce1b1e087810f375522197d6d20508a31e6`。初期案の `genesis.manifest` は診断作業中に生成した別ファイル。実行に使うのはMAD2の鍵を含む前者。manifestに前任4席、8組のBond owner/operator、資金用公開鍵、MAD2投票・停止・解除各4席を収録。候補のprofile.jsonのSHA256も固定。full DAA 64、初回復旧DAA 128は隔離実装の初期設定で、実際の発効と4台の合意は未確認。
 
-- 配布候補2b67d21d6の通常CLIで、Final取引の作成と送信の双方が共用するreview_finalが、事後Court契約にも旧期限到達を要求していた。受付済み契約を検証する合意側のFinal判定を共用し、補助のFinal組立側にもFinal専用の検証を適用。候補直系の修正7578cb0d8はCLI・remoteの2ファイルのみ。公開照合ツールには元登録、実Finalからの異議期間、Miner・Panelの各拘束lotを照合する分岐を追加。旧契約は従来どおり閉鎖済みCourtを照合する。統合ツリーのノード・CLI・補助readerの型検査、Pythonの新旧Final・不正な期限・分岐等の2試験成功。実Finalは未取得。候補の配備は保留し、隔離IBDは継続する。
+Mac候補 `0af744b3ddcb00a54583c97ec943ee2f7ff2ec7a` でprivate nodeのoffline locked check・buildが終了0。MacバイナリSHA256 `440d4097f59ceed9e4d62c3923e5f0c71f87f885a198043f13419c34aee6ba3e`。状態ディレクトリの `inspect_candidate.py <binary>` でMainnet・公開testnet-12・異なるmanifest digestを各終了1で拒否。正しいdevnet-1も初回検査では終了1。短窓Devnetのclaim_retirement_daaがepoch_length以下のため、確定Claimを集計前に失う組合せを起動検査が検出した。4ノードの台帳試験開始前の結果。
 
-- IBMの既存候補CLIで実設定をDAA 24,618に指定すると、通常genesisでは新規Ticketと事後Courtが有効。隔離用genesis saltを追加すると同じ設定は終了31で拒否された。配布候補のTB1初回復旧はtestnet-12 genesisと旧計画IDを検査し、証明書の3署名を旧計画の公開鍵で検証する。隔離鍵を指定するだけでこの候補の公開復旧からFinalまで実証できるという従前の見通しを訂正する。公開鍵を使う署名は別途承認の対象。元候補直系のCLI修正7578cb0d8の型検査成功。再ビルドを伴わず同じテスト実行ファイルでCourt等22件、TB1・MAD2等22件に成功（1件ignore）。[コマンド・設定の識別情報・試験名](docs/evidence/palw/testnet12-candidate-2b67d21/final-profile-preflight.json)
+`a92cf868bf89ead61d13383f66a93bbcd96d636d` でDevnetの保存期間とBond下限をRCと同じ選択にし、軽量な検証CLIを追加。`cargo build --offline --locked -j 3 -p kaspa-consensus-core --features private-integration-config --example verify-paid-devnet` 終了0。正しいmanifestでのCLI検証は終了1。先の保存期間検査を通過し、次はkernel-routeの発効記録照合で停止した。`palw_probabilistic_constraints_v1` の既存記録は公開testnet-12のgenesisとDAA 18,400に束縛されている。コマンド・終了コード・拒否本文は状態ディレクトリの `verify-a92cf868b.json`。Devnetに同じ発効記録を流用した実績はない。
 
-- DAA 24,248で4台の同一sink、初回SmolLM2資本割当なし、モデル配分行なしを確認。既採択の資本割当が発効後24,618〜24,879に受理された場合、720 DAAのepochと1期のseasoningにより、反映境界は25,600（epoch 10）。24,880〜25,599の受理なら26,320。実受付後に選択枝のpendingPromotionDaaと配分行・未予約枠を照合し、有償EXECの登録・closeをその実枠に合わせる。TB1の初回復旧・独立ROLEの世代交代はそれぞれの元期限を守る。[4台の観測と条件付き日程](docs/evidence/palw/testnet12-candidate-2b67d21/precut-allocation-timing.json)
+実装候補 `4cc1e28544bdfabc6f636826c969794450aaf1d2`。private node、読取CLI、前任署名者のmanifest digest・genesis検査を共通化。後継者の通信先は隔離用の共通役務設定でloopbackに限定。選択台帳の初回復旧と所有者認証済みの役務鍵からローカルroundのdomainを再構成する。Macで `cargo check --offline --locked -j 3 -p kaspad --features private-integration-clock --bin misaka-rfc12-private-node --example tb1-ready-fixture` は終了0。OpenSSL 3を使った `test_tb1_common_recovery_request.py` 既存回帰55件は全件成功。公開網上の署名や送信は行っていない。
 
-- 配備前の席別復旧範囲を4台で確認。候補ノード・設定・3宣言と席別起動スクリプトを各台の /root/palw-node-candidate-2b67d21d6 に準備し、サービスの切替前に稼働引数と照合した。現在のSST事前コピーには appdir/misaka-testnet-12/palw-panel が含まれない。IBMでは同ディレクトリに palw-round-last-signed、料金outpoint、vertex round が存在し、seat5・seat7には料金outpointとvertex roundが存在した。95の当該appdir直下はdatadirとlogsのみ。停止時には各席の実在ファイルを再列挙し、同席上にpanel・retentionを含む状態を保存して照合する。ロールバック時は切替後に進んだ署名ロックを古いコピーで上書きしない。署名履歴が食い違う席は照合が済むまで署名を再開しない。
+起動を拒否したkernel-route発効記録は、genesis・DAAの組と証跡を照合する。既存の公開記録には公開testnet-12限定の免除と推定値も含む。実装者から独立したレビューが要件に含まれる（`consensus/core/src/palw_kernel_route_arming_v1.rs`）。この隔離genesisに対する記録は未確認。さらにfull DAA 64には、ModelOne・retention・G14の先行発効とbundleのmirrorの一致が必要で、現状の組み立ては公開網用の先行DAAを引き継いでいる。今回の起動拒否より先の検査については静的確認。4台のノード、実台帳復旧、Claim・Final・受賞block・決済・POSITIONはいずれも未実証。
 
-- IBMで候補ノード直系の修正版CLI 7578cb0d8 のreleaseビルドが12:52:39 JSTに終了0。埋め込み40桁commitとSHA256 b227fc46dbf3825898755febb553c7e035cc8096a96b3fafdbfd820b3021edfb を照合した。同じ実行ファイル・採択済みprofileでDAA 24,617から24,618への切替をオフラインで再生し、事後Court・Ticket・モデル認可・役務容量の4項目が境界で有効となった。これはCLI設定の実行確認で、実ClaimのFinal・公開配備は未実施。[ビルドと境界の照合](docs/evidence/palw/testnet12-candidate-2b67d21/isolated-cli-release.json)
+### 2026-12-04　隔離Devnetの前任・後継鍵と発効順
 
-- 113の隔離pruned IBDが終了0。受信側はtestnet-12 genesisから同期し、DAA 22,920・blue score 106,036の基準ブロックで供給側とPALW・UTXO commitment、選択親の状態root、genesis、params、scheduleが一致した。最後の1ブロックの受理取引IDも一致。候補kaspadと設定のdigestを照合済み。archival IBDは同候補で別途確認する。[pruned照合結果](docs/evidence/palw/testnet12-candidate-2b67d21/pruned-verified.json)・[受理取引](docs/evidence/palw/testnet12-candidate-2b67d21/pruned-accepted.json)
+基準 `2b67d21d6`、実装候補 `e97e26e3824e8ab10fbb50c72edc38c6a55f40f3`。同じmanifestをネイティブローダーで照合したgenesisは `d586019eafa1e10ab374939c63c449df90c95bbb448fe9613de7e20ff9e1d1e29faf8ac9cbb5bd2e00ed90e1c53d84cb6c17f9471180902dec3fe7cee604e722`。前任planは10,520 bytes。再生成時のmanifest SHA256は既存値と一致し、前任plan IDはnative値に一致した。
 
-- 修正版CLI 7578cb0d8 のLinux実行ファイルを隔離試験先で再度digest照合し、通常のBorsh RPCから候補kaspadの供給側・archival受信側を読み取った。供給側のDAA 22,920・sinkはpruned IBDの照合済み先端と一致。受信側はgenesisから同期開始。署名・送信を伴わないCLI接続試験で、Finalの実証は別工程。[CLIのDAG照会](docs/evidence/palw/testnet12-candidate-2b67d21/isolated-cli-dag.json)
+同じ4席のjournalに共通役務の通常鍵作成・読取関数で後継者鍵を作成した。署名と4用途計20公開鍵の重複なし、同一journalの再読込一致。ループバックの相互接続先を4席に設定。状態ディレクトリの `prepare_seats.py`、`seat_bindings.py`、`check_seat_bindings.rs` が各工程。初回の後継候補には各席の先頭Bond（出力0～3）を用い、operator順に並べた。4件ともnativeのowner/operator素材、operator ID、outpoint、各93,906,321,001,040 sompiのgenesis出力、後継鍵commitmentを照合。4件の未署名候補表SHA256は `8cf1ee7e9493b3bf4fa6e41d1b5d37584f1ec06bdfd146750903d259acecfd5a`。選択台帳上の適格性・拘束・復旧署名は未実証。成果物 `devnet-prestart-report.json`。
 
-- 公開testnet-12の管理4台を候補kaspad 2b67d21d6 に切り替えた。運用者の明示指示により隔離archival IBDの最終照合のみ事後確認に変更した。停止時の4台のDBをファイル単位で元と照合し、席固有の設定・署名履歴・保持状態を別途保存した。全台で稼働プロセスのSHA256は145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a。起動後4台は同期済み、同じsink（ヘッダーDAA 24,339、virtual DAA 24,340）、UTXO commitment・PALW commitment・再構成した親状態root、genesis・params・scheduleが一致した。公開機能の発効境界は24,618。今回の切替で新規有償Claim・Finalの署名や送信は行っていない。[バックアップ・実行ファイル](docs/evidence/palw/testnet12-candidate-2b67d21/public-node-cutover.json)・[切替後の4台照合](docs/evidence/palw/testnet12-candidate-2b67d21/public-fleet-after-cutover.json)
+`1fc07a7a8` で歴史的な発効リストの共通setterを使用し、隔離genesisのfull DAA 64に先立って順番に発効するよう修正。DAA 60 G14、61 ModelOne、62 retention、63共通受付。既存Macライブラリの個別検査による順序照合ではModelOne・retention・admission・fullの4件が成功。全体検査は発効記録を要求する。通常の記録照合関数の結果は公開genesis×18,400のみ受理、公開genesis×60、隔離genesis×18,400、隔離genesis×60は各 `NoRecord`（`check-kernel-record.log`）。既存ドリルには記録検査等を省略する別のgenesis markerがあるため本候補では使用していない。
+
+共通復旧のPython CLIにも `--paid-devnet VERIFIER MANIFEST SHA256 RELEASE_PROFILE` を接続。公開経路の既定値を維持し、隔離側は鍵commitmentと復旧bodyに固有のnetwork/genesis/predecessorを反映する。候補表出力には4ノード同一checkpointの観測が必要。既存回帰55件および復旧レビュー3件が成功。実Devnet manifestを既存検証バイナリへ渡した復旧準備CLIは発効記録不足で終了2。中間候補a866eab6aの検証CLIはcrate内限定APIを参照してcheck終了101。認証済みmanifestの公開getterへ改修し、e97e26e38の `cargo check --offline --locked -j 3 -p kaspa-consensus-core --features private-integration-config --example verify-paid-devnet` は終了0。現候補のノード実行バイナリは未作成。4台のDBは空のまま。公開testnet-12上の操作は実施していない。
+
+### 2026-12-04　隔離devnet-1の試験開始条件
+
+基準は `2b67d21d62e08d232139eed1afa4c9e1469e9e29`。Mac候補 `6e1a3cdc3f49aca7f9221c78fce30ceee4dd2751` のprivate nodeを既存targetにlocked・offlineでビルドした。SHA-256は `f8a747d59e4b95f74e292d65fcad4e910830f73d343951f4a0672fb9215b61a1`。Nodeの `--print-paid-devnet-genesis` と独立した検証CLIの両方が、同一のgenesis・params・scheduleを返した。manifest SHA-256は `3cda7d027af179aea1d05e26a9a94ce1b1e087810f375522197d6d20508a31e6`、paramsは `fa89ff55512314e42ea0c86f0c86c456b7323f22c114f48f860b3890fefe7fbc`、scheduleは `13f2bc8043d8afb9a7043c9f0e2529f9f07c8d5471764012b2a0a071031119ac`。前任4席、初期Bond 8件、G14発効DAA 60、full DAA 64、復旧DAA 128。Nodeで同じmanifestをtestnet-12・Mainnetに渡した検査とdevnet-1でpinを変えた検査は各終了1、正しいdevnet-1は終了0。公開網との通信は行っていない。
+
+1台目の起動はロガーの二重初期化で終了101。private node入口の重複1行を削除した候補は `2eba09fcfccdaedee05a4d62c44f34d9e1f0de56`。共通復旧リクエストの回帰試験55件が成功。独立レビューは未実施。Linux公開配布候補の検証は対象外。
+
+修正後のMacバイナリSHA-256は `10311c00dcc46897c3351d2618f90867a0821f19a32d3c449acf335bba5317c1`。同じ4件のprofile受理／拒否が再現した。起動コマンドは `PYTHONPATH=scripts/drills python3 ../mac-devnet-state-2b67d21d6/start_four.py /private/tmp/palw-g14-admission-sdk-target/debug/misaka-rfc12-private-node`。各ノードのRPCでgenesis、params、scheduleを照合した後、loopbackで接続した。2026-12-04 13:02 JSTにnode 1がheartbeat `d96332d3d5f04e469d9baf6296209c0d378841cc3266343d5bcb28bf854f16fa32d9e249d2f8732bb090535143788e8bdf32479f7d44ca4acb4e57454c5850bc` をsubmitし、node 2〜4もrelayで同じブロックを受理した。ログ4本と `../mac-devnet-state-2b67d21d6/four-node-heartbeat.json` に受理時刻を保存した。
+
+12 GiBを保護する容量監視が12.25 GiBで4プロセスを停止した。停止後の実空きは 13,147,312,128 bytes。ビルドのリンクと旧バイナリ保存が重なった時点には12,565,316 KiBを観測し、12 GiBを17,596 KiB下回った。DB、鍵、journal、モデルは保存した。最初のheartbeatは次のブロックがclockを進めるためのもの。TB1の3署名再始動、MAD2、実有償Claim、G14、Final、PALW受賞ブロック、決済、POSITIONは未実証。4台の選択状態root・UTXO commitmentを同一checkpointのRPCで実測する作業も未完了。
+
+容量停止後、同じmanifest SHA-256を照合し、格納済みの前任plan（10,520 bytes）を取り出して、4台のjournalにある既存signing.seedからOpenSSLで導出したML-DSA-87公開鍵と席順に比較した。4/4が一致。署名・journal更新は行っていない。復旧署名者の通常経路は `confirm_common` で稼働中の選択台帳を照合してから署名するため、停止中の鍵照合は初回復旧認証の証跡に含めない。
+
+### 2026-12-04　候補2eba09fcfの4台再起動・初期復旧準備
+
+指定された別作業のCargo target 4件を削除し、42,364,829,696 bytesを回収。同じMacバイナリ・genesis・DB・鍵・journalの4台を再起動した。初回heartbeatを全台で再読し、同じ選択ブロック・親・PALW state root・UTXO commitment・params・scheduleを確認。さらに再起動後の新しい選択ブロック `f3f7b0071ba0f1a71fe6dd38b9a9dc46c13a6b655d229f7a799752d18754a60dbaa4f62a2f6378ecf8dba6c4ef0ea2d5b1912c7d04c9cec83ae81de1e13a6cc2`（DAA 1、blue 4）で同項目と4つの異なるpeer IDをRPC検証した。状態ディレクトリの restart-heartbeat-selected.json、live-recovery-fleet-boundary.json。4ノードの接続数は中心3、他は各1。genesisのBond担保0–7と別に、各owner宛の手数料出力41–48（各10,000,000,000 sompi）を4台のUTXO indexで照合した。four-node-fee-floats.json に保存した。
+
+復旧カレンダーの未署名ドラフトは、最初の同時VSS案ではcompute容量100,000に対して140,889を要した。固定容量表を保ちPANEL・EXEC・ROLEのVSS期間をずらした案で、共通CLIによる初代・後継・ローリング世代の予約検査を通過。通過案の採用・署名・支出は未実施。DAA 128前のネイティブpreviewは通常の発効検査で拒否された。実際のblue/DAA、未決責任、発効後の状態・資金・アンカーを照合してから署名する。独立レビュー未実施。
+
+### 2026-12-04　隔離Devnet運用CLIの接続検証
+
+候補 3b64eecb761be3a6b76a3382ecc50378d85bb5bd のMac用 misaka を単一targetでビルドした。SHA-256 は 36156fde1930b55809159b37aec638de19188776516e2348a2702d6febc051df。DAA 7で同じ選択ブロックを返す4台のうち1台に対し、PYTHONPATH=scripts/drills python3 ../mac-devnet-state-2b67d21d6/check_committee_cli.py で5ケースを検査した。公開2網と非loopbackはRPC接続前に拒否し、誤ったpinはmanifest読込で拒否。正しいpinで実ノードの選択状態を照合し、発効前のMAD2担保同意レビューは funded MAD2 profile is inactive で終了した。committee-cli-profile-results.json に選択ブロック・CLI digest・全終了コードと出力を記録。担保同意、委員登録、投票は未成立。独立レビュー未実施。
+
+### 2026-12-04　隔離モデルの初期登録条件
+
+候補 513964d79 のMac Node（SHA-256 `23c118875366052c27a0f1ae50806ce85abd8c577edc24f7e41d04c9e475d69e`）とCLI（`52d62703a72a52a6ed19cc5a70bc7337631b24769b387b058f34d85da55cc895`）を一括ビルドした。従来の隔離manifestのgenesis・params・schedule・容量IDを再照合し、運用CLIでは公開網選択を拒否、隔離G14照会では存在しないブロックを拒否した。operator-build-checks-513964d79.json。既存4ノードのDAA 10でBond 0がactive、担保93,906,321,001,040 sompi、拘束ゼロ、別の手数料出力41が10,000,000,000 sompiであることを照合。registrant-bond-and-fee-four-node.json。
+
+現行3クラスには実行対象SmolLM2-1.7Bがない。発効後の登録に必要なBFT新規クラス審査はReadoutBindingのcontext 8192を要求し、実物のlayoutは512。既登録HEX64審査では元クラスと同じinventory・container bindingを要求する。発効前に登録する手順を採らず、未送信の登録準備を取り止めた。既存隔離genesisの台帳・鍵・journalを保持している。
+
+RFC-0007 §2に沿って、保存済みのprogram、layout、inventory、tokenizerから同じclass IDを再構成した。Devnet用v2 manifest案に14,002 bytesのモデル情報を含めた。SHA-256 `ef5fe170b34d19c33580e4e46130685faeecc8ea85661c32bd680cea7c4b2707`、初期機能DAA 16、復旧DAA 40。既存v1 manifestも元のdigestを再現。v2のモデルはgenesis登録候補で、HEX64の委員決定・実行・受賞は未実施。独立レビュー未実施。
+
+### 2026-12-04　SmolLM2を含む隔離genesisのネイティブ検査
+
+基準は 2b67d21d6。候補 e55346b69 は通常のgenesis検査で IR class が拒否された。候補 3a475475891a7defa8ccc789343c473f54d4f1ef は隔離manifestに結合された1件のモデル情報を照合した。Mac用Node・CLI・検証用exampleの同時ビルドは9分46秒、終了コード0。NodeのSHA-256は `38f88c5b6b81715d183822384b9d36787a17854f0f97c9fadf9a7de1210bd8d9`、CLIは `b24345b21ea3e1dfbb347b2d225a08156e543a2d98ee7b9294c44258db523fe2`。両方で埋め込みfull commitを照合した。検証用exampleは `8d3ab760c5b0e5c961b02ee6f60dbeaaf37795f7ffd65e658d3ad6126cb06807`。example自身にfull commit文字列は見つからず、同じビルドログと実ファイルdigestで識別する。
+
+`probe_model_genesis.py 3a4754758` でv1とv2を受理し、取り違えたpin、mainnet、testnet-12を拒否した。`check_model_opening_tamper.py` でtokenizer改変、モデル欠落、v1への追記、サイズ超過を拒否した。v2 genesisは `82ee0ee52a281e96133d39a8bccb201d190bc9d0b5166575fe865c0213298f142146d54d132f3ae1ae27b8b2ff54e1df00762cba0ef6a2b02bedf062db141ad2`。旧4台の共通選択ブロックはDAA 19、blue 39、`b54f608a2c8fd524623495149e46d987b2fb78fa0b36094138ef69e7dc3f7cda96c481d41d304b7e1a3c8b39d308f0be3d6895f230973a9ef7a59f4f3fbd4f16`。切替前の親状態・UTXO commitmentは last-v1-checkpoint.json に保存した。旧台帳を保持して同じ4ポートをv2に切り替えた。Linux配布候補の検証、独立レビュー、有償ClaimのFinal・決済は未実施。
+
+同じMac用Nodeを使う4台が新しいgenesis・params・scheduleで同期した。初回heartbeatの選択ブロックは `7b97789f8d744398c0978c574c4ed1c9f017c2f5fec8312a236c709cbde3c44665c9ccd6fd966e8f111ce49eca0bb0aeab5e16a073086fcf164cd557d783f888`、DAA 0、blue 1。異なる4 peer IDのPALW・UTXO commitmentが一致した。4台のクラス台帳にSmolLM2を含む4件、UTXO索引に専用treasuryと8件の手数料出力を確認した。証跡は live-recovery-fleet-boundary.json、four-node-model-registry-v2.json、four-node-fee-floats.json。SmolLM2の初回container bindingは専用出力41で411,850 sompi、compute mass 32,948の見積り。genesis-smol-binding-quote.json のdry runは台帳受付前。unsigned-seat-bindings.json は4席の鍵とBondの未署名照合。TB1カレンダーの初代・ローリング世代のROLE handover余裕は158 blue、最小14 blue。これは署名・復旧取引前の容量審査である。
+
+### 2026-12-04　隔離TB1の資金準備と運用CLI
+
+候補 3a4754758 の4台で、各custodyの既存鍵から導出した公開鍵と前任planの4席を照合した。v2-predecessor-custody-check.json。署名はまだ行っていない。CLIによる復旧取引の費用見積りは3署名で554,025 sompi、鍵登録は1席652,062 sompi。通常Court 1件と送金2件のMassを別途確保した。前任署名・担保登録・通常世代交代の受付証跡は未取得。
+
+手数料UTXO 46、47、48をそれぞれ同じ所有者への16出力に分割した。各取引は同一候補の ValidatorKey::build_funded_split_tx を使い、Devnet manifest・genesis・元UTXO・所有者を照合。最初の250,000 sompi提示は手数料不足で拒否され、全台で未使用を再確認した。実際の最低額301,560 sompiで3件を送信し、DAA 4 / blue 10で全4台の索引に48出力、合計29,999,095,320 sompiを確認した。3件のtxid・全出力・選択rootは four-node-worker-fee-outputs.json に収録。手順は publish_worker_fee_splits.py と observe_worker_fee_splits.py。モデルbinding、委員登録、TB1復旧の予定入力とは重複しない。
+
+資本割当とMOE3 POSITION売買の既存CLIはDevnet用プロファイル引数の対象外だった。専用CLIでこれらの操作を許可し、genesisモデルの初回割当ではmanifestが指定したモデルと最初の採掘Bondを照合する変更を追加した。資本割当を資金化する際のMAD2正式YES、descriptor、MOE3市場、所有署名、金額、UTXO検査は維持。公開網の指定は従来どおりDevnet用プロファイル読込前に拒否する。この時点の署名・割当・売買は未実施。
+
+CLI専用候補 1649f88fedec199afecafd5f205929ad44533e91 は8分52秒でビルド終了、SHA-256 `10441a1ad7021407298327386f0fb28c90d50913a6b20cb04f374c48507eceef`、埋め込みfull commitを確認した。Nodeは同じ 3a4754758 のまま。check_capital_cli.py の9ケースで、Devnetでは資本割当の金額0と期限切れのPOSITION売買を通常条件で拒否し、mainnetとtestnet-12では3操作ともDevnetプロファイルの指定を拒否した。capital-cli-1649f88fe.json。保存した4本のMAD2公開鍵と各席のballot鍵を照合し、TB1と別の署名journalを準備した。独立レビュー未実施。
+
+4台のネイティブSDKが同じ選択headerに対してRPC carriage全ページを取得・復元し、親状態のcommitmentを検証した。read_model_duty.py --prior の実測は親DAA 8、TB1復旧前の結合済み席0。対象のSmolLM2 binding fenceは、4台のgetPalwFenceScheduleで `palw_tir_container_identity_v1` がDAA 12に設定されていることを確認した。four-node-container-fence.json。
+
+SmolLM2のgenesis container bindingを通常の有償取引で送信し、選択DAA 13、blue score 27で4台すべての登録DAAとcontainer rootが一致した。手数料411,850 sompi、txid `ab004c05c4eb3b51e272556241a0f0096a3fccddd3407e81b926fc87bf1fbd9e74fd98a1c89d63c8c55232f673d321b49b1b7459f0b646b77467c3b1d77f524e`。four-node-genesis-container-binding.json に選択block、PALW・UTXO commitment、4台の照合結果を記録。これは隔離候補の初期bindingの実測であり、MAD2採択と有償ClaimのFinalは別途検証する。
+
+SmolLM2 bindingの実際の釣銭から第1署名者用に16個のUTXOを生成した。選択DAA 13・blue 28で4台の各16出力と総額9,999,286,590 sompiが一致した（four-node-first-worker-fee-outputs.json）。4署名者合計64出力のうち60個をReady・freeze・release等の手数料用に指定し、各署名者に独立したSCHEDULE通信鍵のpeer設定を適用。同じ4 DBで再起動し、同じblock・PALW commitment・UTXO commitment・genesis・params・scheduleを再取得した（worker-reload-before.json、worker-reload-after.json）。4台のSDKによる親状態の復元も一致、DAA 13で後継の登録済み席数0。専用台帳以外への送信は行っていない。
+
+実行予定の入力をUTF-8の `Hello`（改行なし）とし、保存済みSmolLM2 tokenizerとgenesisの登録commitmentを照合した。ネイティブの登録済みdecoderでtoken ID 19556、frame 96 token、最大生成2 token、必要なtrace容量99葉。採択済みのCourt条件で当選時の予約量20,089,560 bytes、直接反証のcompute mass 49,837・transient mass 113,668を計算。手順は inspect_paid_job.rs、実測は paid-smol-job-01-geometry.json。モデルの正式YES・EXEC乱数・当選・Claimはこの準備測定の対象外。
+
+4台のcapital-assignment照会で元Bond :0はactive、未割当。SmolLM2のselectedEpochAllocationは空。実行中のmanifestから組み立てた配分policyは起点DAA 12、epoch 720 DAA、seasoning 1 epoch。epoch 0で初回割当を収録すると通常の昇格条件 `submitted_epoch + 1 + seasoning_epochs` により発効下限はDAA 1,452。初回TB1役務の終端DAA 395を越える。これは初回割当の発効下限の計算であり、資本割当・最初の予算確保・実受賞の実測値は引き続き各世代の選択台帳で照合する。証跡 paid-job-allocation-profile.json と pre-recovery-capital-clock-*.json。
+
+選択DAA 16、blue 34の4台で共通admissionとQF1 fenceの発効を確認した。tb1-committeeのinitialRecoveryはinactive、currentProtocolActiveはfalse、G14設定は1席。QF1機能の発効とSmolLM2有償枠の正式な認可を区別する。four-node-qf1-fence-before-recovery.json。capture_common_preparation.py --before は同じ候補のネイティブSDKで4台の親台帳を開き、初回復旧前のcohort authority、successor、EXEC/PANEL共同Readyの3件がすべて空であることを確認した。
+
+### 2026-12-04　隔離devnet-1の可変速時計
+
+基準は `2b67d21d6`、Mac用候補ノードのソースは `765b0b4a0493c6429dacb2a5c1915e6fa890dba4`、実行ファイルの SHA256 は `40307df225c29b4368eecf608e5fa53ec023c68b2314bd1fd474d99d107530c6`。直前のノードは `3a4754758`、有償CLIは `1649f88fe`。時計の追加差分は `git show 765b0b4a0` で確認できる。既存のプロセス内試験時計を、専用バイナリの manifest 認証済み paid Devnet 起動経路から利用する。起点からの累積時刻は実時間の100倍以内で、1命令の上限は既存のheartbeat間隔120秒。通常のheader timestamp・PoW・DAA・各合意期限を用いる。生成許可は親ブロックとvirtual DAAを固定する。公開設定の追加変更は0件。このバイナリによるgenesis照合で mainnet、testnet-12、誤ったmanifest digestの3件を拒否した。
+
+保存した同一4台の通常速度の観測区間は14:48:46からの1,624.139秒。21本の選択heartbeatの最初と最後の差は20ブロック・10 DAA（14→24）、1ブロック平均81.21秒、1 DAA平均162.41秒。証跡は作業領域の `mac-devnet-state-2b67d21d6/variable-clock/{before,baseline,artifact}.json`。独立レビューは未実施。Linux配布候補の試験結果には算入しない。
+
+4台の既存DBを引き継ぎ、選択DAA 24・blue 49から、32本の正規heartbeatを経てDAA 40・blue 81の同一ブロック `d54e45ef0ed57eabf1484933d19a45071a7e8f7db2686af2f49d04f2eebdaa74ffedd17e51fac92b469781b47eb4ad035ca195d573d0258d4039f59c1bf7b2fe` に到達。実時間40.891秒、0.783 block/s、0.391 DAA/s。通常区間比は双方63.55倍。PoWには既存の並列探索・Metal探索を使用し、devnet-1のnetwork IDで計算したnonceをCPUとノードで検証した。各ノードで選択ヘッダー・UTXO commitment・復元したPALW状態を照合した。証跡は `variable-clock/rates-to-40.json` と `variable-clock/checkpoint-81.json`。
+
+初回復旧tx `576b4058603ed0c91f9272bf7192f1503da269928579a3153d7e7fef12bd0021a7dc760ffefaeb724286fbb02788fdcbcb99bec5802fe0c359b534f92b7dd880` は旧genesisの選択DAA 40、blue 82で4台一致。前任席0・1・2の署名、後継4席の鍵結合、DAA 44で委員登録、DAA 46でSmolLM2の正式YESとminingAuthorizedを確認。資本割当の取引と2つの資料供給者手数料UTXOも4台一致。旧台帳の確認位置は `mac-devnet-state-2b67d21d6/preserved-before-final-calendar.json`。初回スケジュールではEXEC closeがDAA 252より前、Final有効幅が3799−3783＝16 DAA、PANEL公開がDAA 295。最大でもFinal期限267で、後継も同じDAA差を保つ。署名前の検査がこの食い違いを見逃していた。非公開プロファイルの日程検査に初回・後継それぞれの必要条件を加え、旧日程の拒否、境界等号とその1 DAA超過、既存の55テストを確認した。
+
+ユーザー承認に従い旧4台を停止してDB・journalを保存し、同じ4台・同じポートを新しい隔離genesisに切り替えた。新genesis `728920a9d64794335eb99552ac6d363efe2260965dc03627b8990e661f6ed9d674f614dc6e1a8c1dd7b62ccdf2e1dc5b5353ed770bbb886c898dda325e056ef2`、manifest `aea8329aff8d675d3355591665f87ec54da3d4c432b958d5181531759e1bb15a`。前任の初回署名journalは世代1を端末単位で固定するため、新genesis専用の前任鍵を生成した。8 Bondの所有者・運営者、後継の用途別鍵、委員鍵、資金鍵は再利用した。候補日程はEXEC close blue 492、公開DAA 248、PANEL close blue 504、公開DAA 254。後継のオフセットは680 blue・340 DAA。実測のFinal証跡は未取得。
+
+新genesisでの実測。SmolLM2のコンテナ結合とworker用の64手数料UTXOを4台で照合し、このうち60入力をworker設定に割り当てた。連続したblue 49〜81（DAA 24〜40）は36.432秒、0.878 block/s、0.439 DAA/s。旧genesis通常区間比71.33倍。新genesis前任の席0・1・2による初回復旧取引 0fc3fb0a776883ab5b90179380fc1ba824a2967805ed50e2d7bfa83ed41f5fcd6e27e5fcb5bc63a6e1d38ece4ebcf11a2b802ba8a8a8f37b45cbfcea9f29a090 をblue 82、DAA 40の選択ブロックで4台とも確認。証跡は mac-devnet-final-calendar/variable-clock/rates-to-40.json と four-node-funded-recovery.json。操作者の日程検査の回帰56件成功。
+
+新genesisで委員会のBond同意・登録をDAA 42、3席の正式YESとSmolLM2の有償FOW1認可・MOE3市場をDAA 44で4台照合した。DAA 46で元Bond :0の20,165,333,013 sompiの割当申請を確認し、資料供給者の独立した2入力も照合した。選択blue 99で4台の親台帳を再構成し、初回復旧の後継4席と用途別鍵・登録Bondの結合を確認した。証跡は同作業領域の four-node-mad2-enrollment.json、four-node-model-yes.json、four-node-capital-assigned.json、four-node-supplier-response-inputs.json、four-node-initial-operational-keys.json。
+
+後継4台でEXECとPANELについて、各席の暗号化VSS記録16件（各用途64件）の存在を用途別ラウンドIDと照合。PANELのReadyは4 dealer × 4 holderの16署名を実ブロックの有償carrierで確認した。4台一致のReady取引の未使用change 16件を抽出。原本は variable-clock/PANEL-ready-inclusions.json と four-node-paid-claim-fees.json。
+
+新genesisの共同PREPAREDは世代1、選択ブロック 3e98d20c18e7368bc8185ee3a7abb0502830a4fd4bffafd28dcf7369168a6ddd09861730a8cea1e247b64a0c3b8b0a2debbfc7d5caf8e63c5661322b96acfaad。EXEC/PANEL各16件のReadyを確認した。EXEC close用の有償5取引とPANEL候補3席の真正な受取同意を準備し、通常のPoWでblue 492・DAA 245の候補 0ebe5203dde6ae1d8c698d5d1198e1f362c154d6cb97efe08f8b543895c9800a0af9e25040165dc72d9abd88a16dad4a80417442bfe41603468c1279d22908b3 を生成。選択はblue 491。状態遷移は「TB1 EXEC close has no preparation」で候補を除外した。Qf1TerminalUpdate::CommonJointReadyはCOMMON_PREPAREDを書き、同::ExecCloseは旧Pキーを無条件で要求する。正規の共同Readyは旧キーを書かない。証跡 mac-devnet-final-calendar/four-node-exec-close-refusal.json。EXEC certificate、実推論、Ticket、Finalは未成立。
+
+ユーザー承認後の隔離Devnet候補は `99995de6a729948a9857284dfe398110e2c5b8c1`。ノードのEXEC closeはmanifestで認証したdevnet-1で既存の共同PREPARED検証を呼び出し、CLIは同じプロファイルで署名済み事後Court契約を読み、既存のFinal判定に渡す。通常網の旧PREPARED・Court期限の条件を維持する。ノード・CLIをMac Studioの既存targetで一括ビルドし、完全commitを事前照合し、両バイナリへの埋め込みを確認した。ノードSHA256は `e940f12fa4309bb08139821b62a8b119d27d4da6c0dcdfbc69495efd6d8b5c8c`、CLIは `d19afbc3eb531761e2a4af3a4b2ba69f103ac7a9a81a4c97f893ddf73e3f3980`。両方で同じ隔離プロファイルのMainnet・testnet-12・不一致manifest digestでの使用を拒否した。ビルドログとプロファイル照合は `mac-devnet-final-calendar/build-99995de6a.log`、`profile-e940f12fa4309bb0.json`、`variable-clock/artifact-99995de6a.json`。TB1日程検査56件成功。独立レビュー未実施。
+
+`99995de6a` で4台が保持していたblue 491に復帰。元の有償5取引をCLIで再投入し、実PoWのblue 492候補 `d3a0426becacc52ef76d1a0daf5366fceb2285e2e787ca74864781d52b89cf0c793d21b6f46255ee7900d7828d8e2e6a095f5c2b8008e93d3d221c98d9bac827` を生成した。3台のDBのtipに候補が記録された直後、状態の再読込が `unallocated TB1 Court row key` で停止。4台目は候補時刻とノード時計の差による同期待ちで、親を保持。DBのtipを読み取り専用で比較し、追加された8行のうち `BMR1/QF1/1/` のEXEC権利行（識別子12、modelとreservation、bool）が既存のnative事前検査ではBMR1専用scannerに渡るが、Borsh復元では同scannerに渡らないことを特定した。既存の型・キー長の検証を両入口で共有する復元修正 `c7b98cc545763fa7486a4c51e3504f131b6752bf` を追加した。この時点の4ノードの一致とFinalは未確認。
+
+`c7b98cc54` のMac用ノードSHA256 `2e26b822e32c3f1553f4e19d19e4dd4b45425b357529cf945cb875bdb736ca5a`、CLI SHA256 `1f2558f1993efba5da05dc8954213dec7ef1ef45ada18518103c78d9d1ec3888`。両バイナリで埋め込みcommitと認証済みプロファイルを確認し、Mainnet・testnet-12・不一致digestで隔離プロファイルを拒否。旧DB・journalをそのまま起動し、同じ署名済み5取引を含む保存済みPoWブロックを通常のsubmitBlockで再投入した。4台がDAA 245・blue 492の同じEXEC closeを選択し、5取引を全台で照合した。証跡は `mac-devnet-final-calendar/paid-close-b0611f3358ada371ece4864388b6ca565adb6353a95ba650d6e6c3358341e2ad76bf7cfd1254c597166cf67fd3cd0a05ffa83576ba94c8ee7d087e78dad59230-funded-included.json` と `variable-clock/artifact-c7b98cc54.json`。
+
+復元後、4台で通常のEXEC freeze（`TB1SFR01`）、release batch（`TB1REL03`）、certificate（`TB1CRT01`）取引を順次収録した。選択certificateは `9f0b40b2b46b738febb038b71a59fa3f7c47a450798ce8fbc19d4b783502d405545b50b1ef7c7ab9b41a8e40275c625eca186b4217e61ef66b8b43d1433c90ae`（DAA 249・blue 501）。4台の証跡は実行領域の `EXEC-d3a0426becacc52e…-TB1{SFR01,REL03,CRT01}.json`。操作者スクリプトのファイル名がAPFSの上限を超えたため、ファイル名中の親IDをその全バイトから計算したSHA256で置き換えた。元のClose、親、取引参照はそのまま使用し、追加ブロックを出さずblue 502・DAA 250で有償slot 0のSmolLM2を実行した。
+
+実SmolLM2の初回計算は122.273秒。D=2の正規targetで自然当選し、Claim `822fe2a3f32c1b9c978c26d8fac68815bb792016036a116e231fc00d88eb2b0f62a4a159664b8400b26443f95fba01eceaa76c83d04a34c67d1ca9932d405d84`、attempt `67ed6462dd70e9d5d650cd55c9c52f75f73b21d8d49a170758df0f11c5341f08`、実Ticketとトレースを保持した。Originalの初回PoW候補 `2c0e4ec4d62d82e45abc27b3b6212c8e3d344a90ac2c9d377f60105cebe04899657bbf8b78587969d59e1ef23bb36a6dbb5718d307d0c1bd1e2834bbf042f5e6` は `QF1 liability differs from accepted contract` で選択されなかった。供給者のBondのBMR1 sequenceは1で、申請したlot 492は誤り。4ノードの認証済み親stateを照合して次のlot 2を確定し、同じClaim ID、attempt、Ticketを使用する再提出を開始した。照合記録は `mac-devnet-final-calendar/four-node-supplier-lot-before-original.json`。
+
+資料供給者のlot 2で署名し直した実SmolLM2計算は、初回のClaim ID、attempt、Ticketを含む計算bodyと完全に一致した。最初の除外候補に由来する受付済み取引キャッシュが再提出時に残った一方、4台の4入力はすべて未使用だった。既存DB・同一バイナリの通常再起動後、lot 2の4取引をDAA 250・blue 503のOriginal `0919afb3a6f002960d162cf17cac68495c4ba4d29f8d2c9f35fa286890544a31691b39d0f042574d1d2cc9cd23cc116ab63bf16e1218b593bf714dfae1f14b01` に収録し、4台で選択を確認した。証跡は実行領域の `mine-*-supplier-lot-2-packet-included.json`。PANEL準備でClapの全体出力形式と出力ファイルのIDが衝突するため、CLIだけの修正 `f5b6e2bd8ea08633ef0c583702834e7d63c6cf02` で個別出力を `--output-assignments` に変更した。PANEL close境界blue 504の直前で台帳を保持。
+
+4ノードのCLIによるPANEL intake照合も成功し、blue 504で選出すべきOriginalが上記Claim 1件だけであることを確認した。証跡は `mac-devnet-final-calendar/four-node-first-original.json`。CLIで旧 `--output` の別名を加えると全体オプションと衝突することを実行で確認したため、別名を外した `cc5d81ee2769bf52b2665eee5077ecfce6302a73` をビルドしている。ノードは `c7b98cc54` のまま、blue 503で保持。Final・PALW実ブロック・MOE3決済・POSITION配分はこの時点で未確認。
+
+CLI `cc5d81ee2` はビルドと `prepare-tb1-panel-assignments --help`、公開網・不一致pin拒否を確認。ノードは `c7b98cc54` を継続使用。PANEL close `7c21f5a0e96d03b1adabd904b284a13b0ea55075ecd2fb29a6d3b47a7ac623e078e51eedcf590f53ad956a89753c61473d5728880cf21ddbb7891c924f9461cb` をDAA 251・blue 504で4台が選択し、通常のfreeze・release・certificateを収録。PANEL certificateは `646bd9bd1fb073feb79ff6129f5c07b2d24c083f573366c886ee25bbfdaa64667c5861c7711b0fe9708115fea24bb7147191c2a97dfe9c11f6e8b15e1f5040ca`（DAA 255・blue 513）。DAA 256・blue 514で、台帳で選出された1席の実SmolLM2再実行を開始。証跡は `mac-devnet-final-calendar/resume-panel-cli-cc5d81ee2.log` と `variable-clock/artifact-cc5d81ee2.json`。
+
+PANELで選出された席はBond :2。実SmolLM2完全再実行でOriginalの計算body・Ticketと一致し、G14 marker `1f4bc2ddae45f7265b9266d09bb18a599bef4f6becd785368db7532bdd558b89fdbf52d1bf35d9abc0ef670f8e61975a5a02917e9ba3c282ddfc77efc627a2e4` を生成した。候補 `fa10c997a52bf47345b09dbd5d722eaecf3c9b3dc9e61b63ab353dab51d366473493a9a13c00e2eb0a036eb624700897b43fcdb83714cd12eac33872b00c50f5` は必須の `G14LOT01` 同意をCLIが出していないため通常のBMR1検査で拒否。CLI `79866b9cf8ed07adce052a04ebadc55558b662b8` は同じ台帳から責任条件を取得し、選出席と独立Bond所有者の署名を別の有償carrierとして同梱する。ノードは同じ検査を適用する。台帳はDAA 256・blue 514で保持して再提出を待つ。
+
+選出席とBond所有者のG14責任同意を含む3取引をDAA 256・blue 515の `d3097e5593a0ed7a844ff687d85aeccd053d91446ffb06c0dba869302ffe314324e106086600e4f77422d61a9185434a5092921efcb0a00d1957b8c4267762bd` に4台とも収録。再計算body・answer・G14 markerの一致を確認した。Finalの3取引はDAA 257・blue 517の選択ブロックに入ったが、DAA 258時点でFinal receiptは存在しなかった。ノードの `prepare_fow1_success_final` が署名済み事後Court契約でも旧Original期限で早期復帰し、coinbaseにFinal markerを積まないことが原因。隔離Devnetで台帳の事後Court契約を既存の `final_from_disclosure` に通すノード修正 `2352dcdb5a3a422fde20005a0c4e34c00b16fe4f` を追加した。再提出用の3入力は先の3取引の未使用changeで、4台で照合した。再提出では採掘許可前にテンプレートのcoinbaseに正規Final markerがあることも検査する。現時点でFinal成立は未確認。
+
+### 2026-12-04　隔離Devnetの有償Finalと高速な再開点
+
+同じ4 DBを保持し、Final再提出の署名済み3取引をheartbeatの通常経路から収録した。先の検査は汎用 `getBlockTemplate`（algo 6）のcoinbaseを見ていた。Final markerは `heartbeat_adapt_block_template` がその後に設定するため、汎用RPCでは3取引の同梱を確認し、選択された実ブロックでmarkerと3取引を再照合した。Mac用ノードは `2352dcdb5a3a422fde20005a0c4e34c00b16fe4f`、SHA-256 `8ae752fdf63c19194ef91d26089dd0aa73d7b9b9c48d16674b85bb4e30e0ffc4`。有償CLIは `79866b9cf8ed07adce052a04ebadc55558b662b8`、SHA-256 `64d204c803007f2e9e31a430c3986c201739f24e3bf295ba5a9d1cdf29a7f588`。この工程で新規コンパイル・DBコピーは行わなかった。
+
+同じClaim `822fe2a3f32c1b9c978c26d8fac68815bb792016036a116e231fc00d88eb2b0f62a4a159664b8400b26443f95fba01eceaa76c83d04a34c67d1ca9932d405d84`、元Ticket `5a0db2c0ca989562ebe6b6efa4eb9d3186a33b5e6b174a7399f98ce9d664fc12`。Finalブロック `39c4e2d6164281815406edd07d06115192ea3aace5257f52b169aeab28e7511e828c4bfe852c7a3908afdf3cc4df1d83ae35bf4ccadc7299c241c89018dfa3e4`（DAA 258、blue 519）。その直後の選択子 `3978409fed4d7fa6c1a566193ec46e438a39951884e6be4d69112319e881d298be6389e0e7547cad987a1feb4e0bc0e1d8e34c60c8c0b3454b04c9a46cd568c4`（DAA 259、blue 520）で、4ノードのFinal receipt、元Original、G14承認、選出actor・duty、親PALW state root、UTXO commitmentが一致した。Final markerは `7eb8c7e5675877df1c6e772087f8eb0a9d0f4972cde305fd6295ac19be081673f6affe9e656bce1a80856b1e98ec867a7d0985eec6dfd55b738852980782d247`。証跡は `mac-devnet-final-calendar/four-node-final-*.json`、`resume-final-native-heartbeat.log`、`variable-clock/blocks.ndjson`。Original選択からFinal選択まで1,883.231秒、G14承認選択からFinal選択まで1,110.452秒。再起動・診断を含む実時間。初回復旧境界から4台の照合完了まで6,196.400秒。事後Courtの3,783 DAAはFinalの前提待機に使っていない。
+
+RFC-0020 §4に従い、DAA 26,000の直接初期化の代わりに、正規ブロックで進んだ同じ早期発効プロファイルと4台の保存済みcheckpointを再利用する。manifestから初期Bond・隔離資金・SmolLM2のclass opening・初期委員会を組み立て、固定プロファイルはDAA 12〜40に発効境界を持つ。容量表はmanifestと認証済み経済設定から解決し、難易度・blue・累積work・成熟・epoch・pruningの履歴は各DBに保持する。後継結合、MAD2の認可、資本割当、担保・使用資金の確認は上記の実台帳証跡に基づく。初期manifestに置いたBond、初期資金、SmolLM2 class openingについては、その初期値を検証済みとし、通常の新規登録・資金移転・公開網のDAA 26,000までの履歴の検証には算入しない。通常速度は0.012314 block/s・0.006157 DAA/s、現行genesisのDAA 24〜40の高速区間は0.878360 block/s・0.439180 DAA/s（71.33倍、同区間で換算した待ち時間の98.60%短縮）。
+
+同じDAA 259の4台で元FinalのMOE3原資テンプレートを事前検査し、現行 `MOE3SRC1` の申請を受理、候補の宣言subsidy 444,562,014,000 sompiを確認した。検証時の選択ブロックやPOSITION残高への変化はない。この事前検査は実原資・受賞・決済の証跡に算入しない。
+
+再開用の `scripts/drills/paid_devnet_resume.py` を追加。保存済みの4 DBを使い、genesis・設定のpin、選択headerとPALW・UTXO commitment、累積work・難易度・pruning point、TB1・モデル・資本・市場・手数料UTXOを同一tipで再読する。DAA 259で実行し、4台一致の結果を `mac-devnet-final-calendar/resume-checkpoint-daa-259.json` に保存した。現行profileの発効、TB1初回復旧、SmolLM2のartifact bindingとMAD2有償認可、開設済み市場、active Bond、有効な非coinbase手数料入力を確認。資本割当申請20,165,333,013 sompiは発効予定DAA 1,452で、DAA 259のeffective assignmentとselected epoch allocationは空。今回の再開点を資本割当の成熟証跡には算入しない。
+
+同じgenesisの100倍設定区間を連続した32選択ブロックで個別に計測した。blue 297〜329の24.329秒で1.315302 block/s・0.657651 DAA/s、通常区間比106.81倍、換算待ち時間99.06%短縮。手続間の保持や再起動を含む全区間の倍率とは別に、継続生成時の実測として `mac-devnet-final-calendar/variable-clock/rates-steady-blue-297-329.json` に記録した。
+
+4台で同じ姿勢のFinalから作成した `MOE3SRC1` を起点に、既存バイナリの標準BASE producerへ、既存Bondの所有鍵と台帳で確認した別手数料UTXOを指定した。2026-12-04 17:45:30 JSTに通常の抽選を通ったalgo 6ブロック `d9498f318e5c74fcb14221c7d9e53c5b42f05a4930195a118d62770fbf9d5d841bc038e46e21d0dba7610cfb87ff0d084d1d60d68eb112e83218bec7de932eb2`（DAA 259、blue 521）を4ノードが選択。元Final専用の宣言subsidyは444,562,014,000 sompi。通常の署名済み受賞3取引を同じ親へ提出した。これは報酬原資の選択と搬送の証跡であり、受賞ブロックの選択とは別に計測する。
+
+4台の選択headerがcommitするBMR1状態から、元Claimに対するMiner Bond :0とPanel Bond :2の責任lot 2を照合。双方の予約上限と残額は1,778,248,056,000 sompi、契約の元期限はDAA 15,492。Panelの責任行のactorはFinal receiptの再実行承認actorと一致し、Lotは両方ともheld。証跡は `mac-devnet-final-calendar/four-node-responsibility-3978409fed4d*.json`。
+
+受賞候補 `bdba633768aedd8151714176a64d65755e80eb0a29256f0f2bd10e13ffef7858fb2d9f03b1d285d2399203b175b3f702d696eb477b75cacd12ed0cf7c7566663` を2026-12-04 17:49:07 JSTに実生成。4台で元原資の子として本文を取得したが、選択枝では `MOE3 source subsidy already allocated` により除外。原資ブロック自身のBASE claimの実エスクローは320,084,650,080 sompiで4台一致。旧候補はV3 R-capでworker予算全体を留保するため、専用宛先を持つだけではMOE3のcoinbase出力が生じない。4台の選択は同じ原資 `d9498f318e5c…`、DAA 259。Ticket消費receipt、MOE3決済、POSITION増加は未確認。候補生成を受賞実績には算入しない。証跡は `mac-devnet-final-calendar/four-node-first-award-refusal.json` と4台の `node.log`。
+
+候補ソース `01f389661beeb989eeaf032d363fede599a799e7` は、認証済み隔離profileの正規受賞候補で、原資が元仕事専用スクリプトに結合され、同じFinal・原期限・未使用予約・Courtの検査を通った場合に、原資自身の記録済みエスクローとskip carveを控除したworker予算だけを受賞のcoinbaseへ割り当てる。テンプレートと検証が同じ計算を用い、役務や元の承認・成熟・支払い条件は保存する。通常網では既存の留保額を使用する。既存の親固定producer運用を認証済みDevnetにも適用し、再起動後は同じ原資に対する署名済み3取引がテンプレートに揃ってから1回の採掘を許可する。`retry_award_with_candidate.py` に再開手順を準備した。既存build.rs実行ファイルで候補full commitを確認。候補のコンパイル・動作検証は未実施、起動中候補のSHA-256は `8ae752fdf63c19194ef91d26089dd0aa73d7b9b9c48d16674b85bb4e30e0ffc4`。
+
+候補 `01f389661` は撤回。選択枝の `palw_dns_retirement_v1` は未発効で、発効済みoverlayのworker枠72%は実エスクロー320,084,650,080 sompiと同額。未使用のworker残額がないため、この案はビルドしなかった。旧原資の予約は保存する。
+
+後続候補 `de7225394f6f939813c403d88eb72e67620a4c61` では、認証済みpaid Devnet限定で、新規原資ブロックのcoinbaseを `MDVSRC01` と元Claimに結合する。原資ブロックの正規BASE workと親状態の有効な元Finalを検査し、同じ原資からBASEの別作業報酬を予約しない。直後の選択子が同じ元予約・同じ原資スクリプトでMOE3受賞を検証する場合に限り、そのworker枠を使う。旧原資、全既存エスクロー、通常網、Final・責任・成熟・消費の規則を変更しない。ユーザーからMac Studioの隔離ノード1本のビルド許可を受け、同候補のfull commitを既存build.rs実行ファイルで照合後、`cargo build --locked --offline -j 3 -p kaspad --bin misaka-rfc12-private-node --features private-integration-clock --timings` を開始した。CLIは既存の `79866b9cf` を使う。
+
+旧producerは受賞候補の除外後に通常BASEブロック2本を生成した。停止直前の4台一致のfull hashは `4af29913a9469f37e5aec32109359d190d5aa80b5aef6d8fb2e0ec94028d2fa1a31f84345004f4d1d893d5ceab8bf1d4b494a612e4de1df21d7cb359c10b6d79`（DAA 260、blue 523）。この位置で新規受賞receiptがないことと、旧原資・同じFinalが選択履歴にあることを確認した。保存済みDBを通常終了。新候補では親固定運用を使う。証跡は `pre-marked-source-common-tip.json` と `pre-marked-source-stop.json`。
+
+保存済みOriginalと正規G14の再実行結果をJSONから独立に再照合。4つのroot、各要素数 `[97, 2, 64, 99]`、回答、元Ticketが一致した。Bond :2の再実行の観測時間は123.298秒。`mac-devnet-final-calendar/mine-*-supplier-lot-2-result.json` および `replay-*-responsibility-{result,timing}.json`。
+
+`de7225394` のMac隔離ノードは既存targetで9分41秒、終了0。バイナリSHA-256 `27176e4469c0ff755e4a88df9732cf628c3173a293cd6d269d067b4480566770` と埋め込みfull commitを照合。隔離devnet-1の元manifestを受理し、mainnet・testnet-12・変更pinをローカルの起動前検査でそれぞれ終了1と確認した。証跡は `build-de7225394.log`、`build-preflight-de7225394.log`、`profile-27176e4469c0ff75.json`、`marked-artifact-de7225394.json`（すべて `mac-devnet-final-calendar/`）。
+
+候補 `de7225394` で元4 DBのDAA 260・blue 523を同じcommitmentで再開。4台が2026-12-04 18:14:58 JSTに通常生成されたalgo 6の専用原資 `e90fc834f4ad54dba0a088813db1935822e6b4133a4dbbd692ed412a97adcd36f69ea1ac8f0714f8027e9474226410ea2b1e5ca4b713296d7b3e2b600ea4c155`（DAA 260、blue 524）を選択した。元FinalのClaimを `MDVSRC01` で照合し、このBASE作業について別の報酬Claimが作られていないことも4台で確認。証跡 `marked-moe3-source-de7225394.json`、`marked-source-no-own-escrow-de7225394.json`。
+
+旧受賞候補に含まれた手数料取引は後の通常ブロックのUTXO受理で元入力を消費していた。新原資への初回送信はorphanとなったため、各元取引の同じ所有者・スクリプトの釣銭3件を4台で確認して署名し直した。3件のmempool受付と、汎用テンプレートに3件すべて・同じ新原資・worker出力320,084,650,080 sompiがあることを照合し、同じ親でPALW採掘を許可した。証跡 `four-node-award-marked-fees.json`、`marked-award-template-*.json`、`marked-award-stage-ready.log`。この時点の原資出力はテンプレート上で検証した値。
+
+2026-12-04 18:17:34 JSTに、同じFinalと新原資を使うalgo 6の受賞候補 `6e40b78a64a0a067ab2306a91f6f3d3f9d15c851edb512bb0ae0446e49cb8acd03da0e1592aa3f14befc7f0d0ecd0d444fbab5d2d942e1de627180985a94122d` を実生成した。4台で同一本文を取得し、原資重複割当の検査を通過した。4台とも `FOW1 export awaits settled-anchor maturity` で選択枝から除外した。4台一致の選択は専用原資 `e90fc834f4ad…`、DAA 260、blue 524。再採掘許可ファイルは退避しており、同じ候補の再生成は停止している。証跡は `marked-award-refused-6e40b78a*.json`、`marked-award-settlement-ready.log` および各ノードの `node.log`。
+
+元Final直後と現在の選択親がcommitするFOW1仕事receiptを4台で開き、当該G14 Finalと結合した仕事のsettled-anchor基準値がどちらも0であることを確認。4台の現在値も0、次ブロックの有効深度は30、休止判定はfalse。受賞receiptなし、市場の実準備金・minerのPOSITIONはともに0で、元Final直後から変化なし。現行の `SuccessFinal` の公開G14分岐は仕事receiptへ基準値を書き込むが、実装済みのsettled-anchor加算箇所へ接続していない。heartbeatのDAA進行だけでは加算されない。受賞時の検査は `moe3_award.rs` の `check_anchor_maturity` で、事後Court 3,783 DAAの経過とは別の条件。元Ticketの一回消費、選択枝でのMOE3決済、POSITION配分と再消費拒否は未実証。
+
+保存済みcheckpointの再開検査に `--award-claim` と `--award-work` を追加。4台の親state commitment、kernel aux commitment、元G14 Finalへの結合を照合し、受賞receiptとsettled-anchor値を読み取る。現在の選択点で実行し、未成熟の資本割当とepoch配分を `--require-ready` が引き続き終了1で報告し、存在しない仕事も拒否することを確認。証跡は `four-node-award-anchor-clock-de7225394.json`、`resume-checkpoint-award-clock-de7225394.json`。
+
+候補 `ebf9a3030037ed22d88fed733e725611d37adb83` で、元隔離genesisのDAA 261以降に受理した後続G14成功Finalを正規のsettled-anchorカウンター・ringへ一度ずつ計上する。元FinalとDAA 260までの保存済み履歴に遡及せず、新規Finalの基準値は自分の加算後に記録する。受賞に必要な深度30、G14承認・Courtの条件および公開網の合意規則は維持する。Rust構文の解析、`git diff --check` と既存build.rsによるfull commitの照合を実施。ユーザーから当該候補の隔離ノード1本の追加ビルド許可を受け、同一targetで `build-ebf9a3030.log` に記録を開始した。
+
+後続の正規G14手続と資本成熟に必要な初回ROLEを進めた。既存4台でblue 543を保持し、4席ともROLEの私的交換記録16件が揃っていることを確認。blue 544・592・616の各VSS区間を正規ブロックで進め、各境界で公開訂正packetの有無を確認した。blue 642・643で署名済みReady 16件すべてが4台の同一選択枝に入った。証跡は `role-vss-entry-543.json`、`role-vss-phases.log`、`four-node-role-ready.json`。blue 664からの汎用テンプレートには、blue 702限定の署名済みROLE freeze取引が先行して入った。取引を `role-freeze-staged-blue-664.json` に保存し、同じ手数料入力で期限内に再掲できるようblue 664で生成を保持した。
+
+`ebf9a3030` の許可済み隔離ノード1本のビルドは9分41秒、終了0。SHA-256 `88cf6413df1e1bb48c2cfd4c32a84fa2c786aa6003be53c4321aa7438bee7345` と埋め込みfull commitを確認。起動前検査でdevnet-1の同じmanifest・genesis・params・schedule IDを確認し、mainnet・testnet-12・誤pinを拒否した。blue 664で、4台のネイティブROLE Ready cutと全4 dealer適格を再照合し、後継の鍵結合用4入力とepoch-start用1入力を確保済みと確認。証跡は `profile-88cf6413df1e1bb4.json`、`four-node-role-ready-cut-664.json`、`four-node-role-successor-fee-preflight-664.json`。
+
+稼働切替の最初の試行では、旧BASE producer向けに保存していた候補のうち起動時の手数料照合を通る入力がなく、3台のobserverを正常終了した。現在のROLE進行はBASE producerを必要としないため、同一4 DBをheartbeat構成で起動した。早期取り込み防止のため、保存済みROLE freezeの手数料行1件だけをローカルworker起動構成から一時保留。署名済み取引と元設定の両方を保持する。証跡は `g14-anchor-fleet-ebf9a3030.log`、`g14-anchor-fleet-heartbeat-only.log`、`g14-anchor-fleet-heartbeat-only.json`。
+
+候補 `ebf9a3030` の4台で保存済みDAA 329・blue 664の選択headerとstate commitmentを照合。元G14 Finalの仕事receipt、基準値0、現在のアンカー値0、受賞receiptの不在を再確認した。切断した1 peerは既存の隔離P2Pへ再接続し、同じ台帳上で進行を再開。予定のblue 702・DAA 348で元の署名済みROLE freeze取引を取り込み、4台でブロック `d8959f4c07c5f8a0d87c4f83b3ad4330137c02292e2bbb19a418e487b502c2b594743da9ff6ead8a536cccc2d2cb757b4f6285e9460a5ad050ca054c03c6d85c` を選択した。次headerがcommitしたfreeze行と4 dealer適格のmask 15を照合し、保留していたローカル手数料設定を復元した。証跡は `g14-anchor-resume-original-final-ebf9a3030.json`、`four-node-role-freeze-block-702.json`、`four-node-role-freeze-state-702.json`。
+
+ROLEの実行窓で `TB1SFR01`（blue 730）、`TB1REL03`（731）、`TB1CRA01`（732）を4台の選択枝に順に入れた。旧補助readerはROLE行の読み取り時に `unallocated TB1 Court row key` を返したため、4台のheaderがcommitするaux rootを再計算して、後継割当 `2b6e55ec56e0cb6e47d941dc7bf3799101c758157a943d91f80f27fca3021aeb74b74f37ce7dcd15dca084541cc5e6ffc7dd910b0c92a749e77c63b150a3419c` とBond席 `:3, :0, :2, :5` を照合した。既存CLIの正規possession・owner署名を使って4鍵結合をblue 734〜737で受理し、blue 738のcommitmentで4台の `TB1KEY02` 行と署名済み取引の本文が一致した。証跡 `four-node-role-TB1*.json`、`four-node-generation-2-selected.json`、`four-node-generation-2-operational-keys.json`。
+
+旧委員席0・1・2の後継認可 `TB1HCR01` がblue 738で選択され、次headerのaux commitmentから署名済み証明packet・後継authority・元委員からのedgeを4台で照合。既存の復旧取引の釣銭を使ったepoch startをDAA 395・blue 796のブロック `3c2d3c4846aca39573208d17b9cd443049db485a5d6465bce3251a28691bb237664bffe28ecb30378ed644a7bbb3a5125260bca192302ec68a9e3385af630428` で受理し、後続headerの第2世代handover行を4台で読み取った。証跡 `four-node-generation-2-certificate.json`、`four-node-generation-2-handover.json`。
+
+第2世代の既存非coinbase手数料候補を4 workerで各16件照合し、重複のない60件をReadyとfreeze・release・合流制御向けにステージした。署名日程上、次のPANELの最初の境界はblue 860、EXECの最初は1,012。blue 859・DAA 427でPANELの私的交換記録16件ずつが全4席に存在することを確認し、既存CLIでReadyを搬送する手順を起動した。証跡 `four-node-generation-2-worker-fee-inventory.json`、`generation2-worker-fees-staged.json`、`generation2-panel-ready.log`。
+
+### 2026-12-04　既存4ノード隔離Devnetでの受賞・決済再開
+
+- 同じ Mac Studio の `devnet-1` を保存済みDBと署名journalから再開。稼働ノード `ebf9a3030037ed22d88fed733e725611d37adb83` の SHA-256 は `88cf6413df1e1bb48c2cfd4c32a84fa2c786aa6003be53c4321aa7438bee7345`。既存CLI `79866b9cf8ed07adce052a04ebadc55558b662b8` の SHA-256 は `64d204c803007f2e9e31a430c3986c201739f24e3bf295ba5a9d1cdf29a7f588`。実行には既存の認証済みgenesis限定G14アンカー計上を使う。`resume_generation2_role.py` は署名済みのローリング日程と既存CLIを使って次のROLE取引を搬送する。
+- 第2世代PANELのReady 16件が4台の選択枝に収録された。DAA 477・blue 959で、元Claim `822fe2a3f32c1b9c978c26d8fac68815bb792016036a116e231fc00d88eb2b0f62a4a159664b8400b26443f95fba01eceaa76c83d04a34c67d1ca9932d405d84` と元Ticket `5a0db2c0ca989562ebe6b6efa4eb9d3186a33b5e6b174a7399f98ce9d664fc12` の保存済みFinalを照合。Finalブロックは `39c4e2d6164281815406edd07d06115192ea3aace5257f52b169aeab28e7511e828c4bfe852c7a3908afdf3cc4df1d83ae35bf4ccadc7299c241c89018dfa3e4`。受賞に必要な後続アンカーは0/30、受賞receiptは空。元Finalは資本配分反映前に成立した。台帳でSmolLM2のMAD2認可と開設済み市場を照合。割当20,165,333,013 sompiの昇格予定はDAA 1,452、effective assignmentとepoch配分はともに空。証跡は `mac-devnet-final-calendar/first-award-resume-blue-959.json`、`four-node-generation-2-PANEL-ready.json`。
+- 通常の参照速度は0.012314 block/s・0.006157 DAA/s。既存のMetal nonce探索とネイティブPoW検証を使った連続区間は1.315302 block/s・0.657651 DAA/s（106.81倍、待機99.06%短縮）。元Finalまでの実測は上記6,196.400秒。選択枝での受賞ブロック、決済ID、POSITION増加量、受賞実時間は未成立。
+- DAA 702・blue 1,409 の4ノードの親state commitmentから、元Claimの `G14CLK01` と `G14SVEC1` を照合。元Original受理DAA 250、事後申立の終端4,041、専有Court処理枠の終端12,489（当日を含む）、資料・責任の原期限15,491、資金期限33,013。現行規則では後続の激突しない新規有償登録はDAA 12,490以降。資本割当反映だけでは受付可能にならない。証跡は `mac-devnet-final-calendar/four-node-award-service-clock-1409.json`。
+- 正規ブロックによる再開区間blue 980〜1,223は243ブロック、122 DAA、226.598秒。1.072385 block/s・0.538399 DAA/s、参照DAA速度の87.44倍、換算待ち98.86%短縮。第2世代ROLEのReady 16件と予定blue 1,382のfreezeは4ノードで収録を確認した。証跡は `mac-devnet-final-calendar/variable-clock/rates-resume-blue-980-1223.json`、`four-node-generation-2-ROLE-ready.json`、`generation-2-role-freeze-included.json`。
+- 署名済みローリング日程のEXEC受付上限をCourt枠の終端と照合。第37世代のEXEC release開始DAA 12,488は現行のCourt枠内。次の適格候補は第38世代（EXEC closeはblue 25,652、release開始はDAA 12,828）。これは署名済み日程と現在の枠からの算定で、選択枝での資本・枠・受付を登録前に再照合する。元Claimの受賞成熟は別に同一枝で確認する。
+- 第2世代のfreezeから、短縮freeze証明、正規release batch、ROLE選出参照を既存CLIで順に収録。第3世代の選出4席の鍵を登録し、前任席1・2・3の証明とepoch startを4台で照合。第3世代はDAA 735・blue 1,476のブロック `efdb294c088b1cf07fc2e2eea95682f80a425fe17b818781692e3ab2a0738689fd5ee62ff32e53b3cbac90f2a26f9500baa583abae6431e3db87f2666cbd9046` で開始。2件の使用済み釣銭は、同じ所有者の4台一致の未使用出力に署名前に差し替えた。証跡 `four-node-generation-3-{selected,operational-keys,certificate,handover}.json`。既存のループバックRPCとPoWのみで、`advance_role_to_epoch.py` を第3世代から第38世代までの境界付き実行として起動した。
+- 新規SmolLM2仕事用に同じartifactとtokenizerで1 byteの別入力 `A`（語彙ID 49）を準備。旧供給者lotの2入力を使い回さず、既存CLIで同じ隔離供給者の受取先に各2,200,000,000 sompiの新規応答UTXOを作成。各手数料250,000 sompi。DAA 966・blue 1,937で4台一致し、commit済み責任台帳で2入力が未割当、次の供給者lotが3であることを確認。証跡 `four-node-next-supplier-response-inputs.json` と `next-supplier-fund-*-sent.json`。登録時には新しい選択親で再照合する。
+- 第3世代から第4世代への正規ROLE引き継ぎを自動手順で実走。旧契約のReady・freeze・短縮freeze証明・release・後継選出・4鍵・前任3署名を選択枝で扱い、第4世代がDAA 1,075・blue 2,156の `ecb1ddbdeaed1ddeab383c9b8623e91b11ef741002ef0479a016b0f1b0e1b7eb9aa6c8735fb5d6d503ec58e0357451670e07946ca7cc002d60f6b8c80dd8d7ed` で開始。one-block親commitmentの照合と再起動を伴わない搬送は `four-node-generation-4-handover.json`、運用計測は `role-advance-3-through-38.log`。第3世代の連続426ブロックは403.054秒、1.056930 block/s・0.528465 DAA/s。照会間隔を短縮した後続区間は別に測定する。
+
+### 2026-12-04　保存済みFinalからのPALW受賞を再照合
+
+4台の選択ヘッダー `30ff9f254d3c02896d5b44b9064529197fb1fc2eff3fe6754c7ba0e3555774d5b57d5945d756804c92083e1c2e00072ab19a2ab509549abb1068ce061d3da276`（DAA 5,305）で元Claimの受賞receiptは空、後続アンカーは0/30。SmolLM2の資本割当とepoch 7のモデル配分は有効。配分残高162,282,917,590,560 sompi。元登録の資金期限はDAA 33,013。既存producer手数料候補16件は使用済みで、同じ財布で4台一致の非coinbase候補16件を確認。元Original用の原資テンプレート照会は成功。実原資の生成や受賞の証跡には算入しない。
+
+親commitmentに結合する元ClaimのMiner・Panel責任lotは、両方とも `held=false`、残額0。元契約の事後申立終端は4,041。解除済みの元lotを維持中として示すことや、遡って同じ期限を変更することはできない。RFC-0011は新G14 profileにも各効果が要する成熟を維持し、RFC-0015 §2は受賞時の成熟検査を要求する。実装は同一受賞遷移で `Fow1CertifiedPaymentV1::check_anchor_maturity` と予算消費・出力計上を実施する。RFC-0015 §5の決済frontierは別の条件。現行profileの30を削除してよい根拠は確認できず、heartbeatはアンカーを増やさない。コード・設定・台帳は変更せず、受賞ブロックとTicket消費は未成立。証跡 `original-award-recheck-5304.json`、`original-award-funding-and-bonds-5305.json`、`original-award-source-preview-5305.json`。
+
+4台の同じDAA 5,305で、元EXEC close・Original・Finalの3ブロックが現在も選択枝にあることを確認した。元Ticket `5a0db2c0ca989562ebe6b6efa4eb9d3186a33b5e6b174a7399f98ce9d664fc12` のslot 0に結合されたepoch 0の予約はopenかつlive。報酬予約444,562,014,000 sompi、予算消費は全項目ゼロ、予約・Claim・attempt・workのMOE3消費行はいずれも不在。予約の `reuseNotBefore` は965、排他的失効境界は33,014。これは元予約が残る証跡であり、別に0/30の受賞成熟と解除済み責任lotの制約が残る。根拠は `mac-devnet-final-calendar/original-ticket-unused-at-5305.json`。
+
+4ノードの履歴ヘッダー（DAA 4,041〜4,043）がcommitする親状態を開き、両責任lotの実解除を特定。DAA 4,042・blue 8,089のヘッダーでは親のMiner :0・Panel :2のlot 2が各1,778,248,056,000 sompiで拘束中。直後のblue 8,090のヘッダーがcommitする状態では両方が0・held=false。解除を取り込んだ選択ブロックは `e4b71dbb27f0697ee60ad411c45664943d61e79a6eef0d2c25aa35a9cea7063f1b5d8293ed8c722f954e83732a5cdc92124b152a23b4ce38269be8c90bc8824c`。証跡 `mac-devnet-final-calendar/original-bond-release-boundary-4042.json`。同じ選択枝のアンカーカウンターは正方向に単調増加し、現在0のため解除前にも後続アンカーは成立していない。既存の責任予約は同じClaim・役割の契約行がある場合に再予約を拒否する。
+
+### 2026-12-05　新規有償G14契約の受賞・経済成熟・Court共有容量
+
+採択した候補1・3・4と通常ネットワークでのG14アンカー計上を、[RFC-0004](docs/rfc/0004-fow1-execution-and-ticket.md)、[RFC-0009](docs/rfc/0009-court-and-claim-final.md)、[RFC-0011](docs/rfc/0011-gate-c-and-consensus-credit.md)、[RFC-0014](docs/rfc/0014-exec-schedule-and-capacity.md)、[RFC-0015](docs/rfc/0015-dag-blocks-and-settlement.md)、[RFC-0016](docs/rfc/0016-position-market-and-rewards.md)および対応ADRに反映した。後続深度30は新契約の受賞条件に使わず、経済側の隔離検証値として扱う。受賞へ合意weight、frontier、EXEC creditを直接付与しない。既存の署名済み契約と解除済みlotは元状態で扱う。
+
+| 接続順 | 実装入口と検証 |
+| --- | --- |
+| 1 | `config/params.rs`、`palw_tb1/exec_registration.rs`、`palw_tb1/moe2_exec_close.rs`で新しい受付版、policy digest、署名、共有暦の発効を結合する。旧設定・旧wire・旧予約のreplayはそのまま検査する。発効値と搬送・経済深度はネットワーク単位で固定する。 |
+| 2 | `qf1_terminal_court.rs`の`SuccessFinal`と`transition_builder.rs`の認証差分をつなぐ。G14成功Finalの一回帰属、元Final位置、有効な後続認証の投影をrootに含める。旧アンカーに依存する席・Bond・vestingの経路と、新しい正規G14経路を検証する。 |
+| 3 | `moe3_award.rs`の`apply`と`utxo_validation.rs`で受賞・原資拘束の原子遷移を実装する。元Miner・Panelの両lot、元期限、親と適用中のCourtを再検査する。既存の即時役務支払・市場反映を新契約に適用する前に成熟へ移し、通常spend・redeem・exportを全入口で照合する。 |
+| 4 | `palw_winner_service_vector_fold_v1.rs`、`palw_court_capacity_fold_v1.rs`とCourt搬送で期限別枠を予約・消費する。旧exclusiveの保証を既予約として反映する。最遅の適格申立を含む全段階を検査し、満杯・DAA飛越・undo/redoを比較する。 |
+| 5 | `palw_bond_budget_v1.rs`の`release_due`とTicketの状態記録をつなぎ、新契約の未受賞失効・予約解放を一回化する。同じ候補のCourt優先と期限境界、保持・責任の連続性、再送拒否を確認する。 |
+| 6 | 同じ候補版の4ノードで正常Claimを複数連続受賞させる。保護期間が重なること、未成熟の支出拒否、正規成熟後の一回決済、後発反証、restart・reorg・archival/pruned IBDを照合する。検証commit、候補バイナリdigest、Claim・Ticket・Final・受賞hash、実測を記録する。 |
+
+この改訂で確認したのは規範文書間の参照とソース上の接続点。実装・発効・新契約の実台帳検証は未実施。旧隔離Devnetの元Ticketおよび解除済みlotはこの変更で復元しない。
+
+2026-12-05　実装に着手。新規有償HEX64 v5のEXEC署名本文にpolicy digestと受賞期限上限を追加した。v4の署名本文・規則は維持し、v5の受付は会計・Court容量の接続まで拒否する。Originalからv5条件を保存し、正規G14成功Finalの一回帰属と同じfoldに、選択位置付きの新契約アンカーと元Claimからの逆引きを追加した。旧認証時計とは別の名前空間を使い、snapshot取込み時に連番と元Finalへの結合を検査する。Rust構文と差分を確認。型検査・回帰・実ノードの検証は未実施。
+
+同日の追記。原資templateと受賞foldの双方からv5の元Final・受賞期限・元Miner/Panel責任lot・未決Courtの検査を呼ぶ。受賞foldは親と適用中の両方を検査し、拘束原資の遷移に未接続のv5は拒否する。次の接続は `moe3_award::apply` の原資拘束と、`utxo_validation.rs` のUTXO差分。実際の受賞、4ノード受理、型検査は未確認。
+
+2026-12-05　v5の受賞foldに、元Ticket・予約の一回消費、受賞receiptと拘束原資を同じ可逆差分で記録する処理を接続した。v5では役務支払queue・POSITION市場・EXEC creditを受賞時に更新しない。元quote、原資の出力額と報酬外残額、役務の宛先と金額を保存する。専用coinbase出力はgenesisと元jobに結合した通常支出不能スクリプトで作成する。RPC・producer・CLI・受賞検証で版を照合し、PQ出力の例外を専用の発効境界とcoinbaseに限定した。復元時は拘束行と元Final、受賞、原資、役務を照合する。専用スクリプト、ネットワークとslot結合、発効前後と通常tx拒否の回帰を追加。Rust構文と差分を確認済み。v5の受付、Court共有容量、Ticket失効、経済成熟後の決済、型検査と4ノード実証は未完。
+
+2026-12-05　v5の未受賞権に、Original時の受賞期限索引、成功Finalによる元契約内での期限短縮、受賞と排他的なExpired記録を接続した。期限の次の選択点で通常の予算掃引と受賞検査に先行して、未使用報酬を現行会計窓と該当する元epochへ戻す。Court予約・資料保持・BMR1責任lotは各自の処理を続ける。復元ではPending・Consumed・Expiredの排他、期限・予約・元Finalとの結合を検査。未使用報酬の一回返却、受賞済み枠の拒否、予算差分のundo/redo回帰を追加した。Rust構文と差分の確認まで。Court共有容量、v5受付、対象回帰の実行と4ノード実証は未完。
+
+2026-12-05　v5用Court共有容量に、EXECの予約順で未使用のマーカー位相を割り当てる処理を追加した。従来のcompute/transient Mass・検証量・保持stock検査は継続する。旧専有契約は保護中の競合を拒否する。予約行をOriginalへ付け替え、通常Court搬送と供給者の予約候補をその位相に限定する。復元時に容量行・所有者・位相の競合を照合し、重複窓と旧契約を対照にした回帰を追加した。現時点の位相はDAAで表した搬送機会であり、実ブロック包含の保証は別途必要。最遅の適格反証、選択枝での実際の枠供給、優先度と時計条件の検証が残る。v5の受付は停止中。Rust構文と差分を確認した。
+
+2026-12-05　v5の設定境界、署名側とEXEC closeの契約導出を接続した。genesis、経済深度、裁定時計・搬送暦、資料・分割反証・容量の採用値をpolicy digestに含める。Court枠の幅はDAAが1点ずつ進む仮定から外し、通常mergeset上限以上の幅を確保する。経済状態のRPCは、受賞位置より後の有効G14アンカー、事後Courtの終端、safe frontierを照合する。拘束原資の支出は引き続き不可。型検査の初回はメモリ計量の新規フィールド漏れと失効行の所有権エラーで終了101。両方を修正し、同一キャッシュで再検査した。現行Macプロファイルの2 DAA/役務単位は新しい共有暦を満たさず、v5発効値はまだ設定していない。
+
+再検査は終了0（2分03秒）。対象はMac隔離ノード `misaka-rfc12-private-node`、`tb1-ready-fixture`、CLI `misaka`。型検査ログは `/private/tmp/misaka-v5-mac-check-1796435894.log`。同じキャッシュで合意coreの対象回帰を開始した。実ノード・署名・DBの操作は行っていない。
+
+2026-12-05　統合回帰の最初のコンパイルで、v5試験のHash64参照・供給者枠のテスト呼出し・従前のDevnet規則追加に追随していなかった2件の明示的なfixtureを修正した。同じキャッシュに対する合意core回帰は再実行中。旧v1/v2 manifestと公開設定を保持し、隔離v3 manifest `7d3492493fdbb7aa498a9b92f6035a67369a914466359a36c0ae82abd6a2001f` を公開v2入力から再現した。v3のみ共有Courtの2位相と経済深度30を設定し、搬送期限を合意上のDAA増分上限に合わせて算定する。事後申立幅3,783 DAAは既存値を引き継ぐ。v3の4席に新規DB・journalのパスを割り当て、元のモデル登録データと席鍵を再利用する構成を `../mac-devnet-v5/local-nodes.json` に保存した。v3の起動、DB作成、署名は未実施。元の4ノードの状態と旧証跡を保全した。
+
+2026-12-05　旧DevnetのEXEC作成スクリプトがCourt hard値12,239とquote幅32,768を固定していたため、v5用の作成手順を分離した。候補ノードの起動前照会に、検証済みv5の署名時計・受賞発効境界・搬送周期・資源上限を含める。v5用EXEC作成は4ノードでgenesis・params・scheduleを照合し、元Finalの最終DAA、Court hard、資料・責任の保持範囲を正式に読んでquoteと登録の終端を算出する。資本割当の照会対象もv3のpremineに結合する。Pythonの算出と不正境界の拒否、差分を確認。合意coreの回帰コンパイルはPID 70572/70573で継続中（ログ `/private/tmp/misaka-v5-mac-regression-1796436173.log`）。この時点のv5起動・署名・受賞は未実施。
+
+2026-12-05　v2とv3 manifestの公開鍵ブロックおよびSmolLM2 class openingがバイト一致し、manifestの版・隔離nonceが異なることを照合した。v3側では同一の公開モデル入力だけを準備し、既存DB・署名journalの複製や起動を行っていない。旧ノード／CLI／照合バイナリはAPFS cloneで保全。旧ノードのSHA-256は `88cf6413df1e1bb48c2cfd4c32a84fa2c786aa6003be53c4321aa7438bee7345`。読み取り専用の起動前照会で旧バイナリは保存済みv2のgenesis・params・scheduleを再現し、v3を拒否した。回帰は同じcargoジョブを監視中。
+
+2026-12-05　合意coreの対象回帰8件が成功（失敗0、6319件対象外）。署名契約版、Court枠、拘束出力、未受賞失効と予算差分の巻戻しを含む。候補commit `a0817360e8cbbd226a7d31db9b23f335c8ecd706`。既存のbuild.rs実行ファイルが同じ40桁を解決することを確認し、Rust 1.93.0／aarch64-apple-darwin、Cargo.lock SHA-256 `f15ae74bdcd56a6520679f3b94476b66c5951375baa769286c7d435aa0b8e92d`、既存targetで隔離ノード・CLI・TB1補助ツールの単一ビルドを開始した（ログ `/private/tmp/misaka-v5-mac-build-1796438810.log`）。v3の起動前検証と、既存のMetal nonce探索を使う隔離時計の準備手順を配置した。まだv3時計の初期化とノード起動は行っていない。
+
+2026-12-05　v3のpredecessor計画が新manifest内と一致することを確認し、4席の既存運用鍵から署名・EXEC・PANEL・ROLE・SCHEDULEの公開情報を読み取り専用で再導出した。全席で保存済みの公開鍵・commitmentと一致。鍵ディレクトリのsymlinkは既存のcustody検証が拒否したため、v3の0700ディレクトリに鍵ファイルだけをAPFS cloneした。署名記録・役割のロック・資金状態・台帳は複製していない。v3のloopback連絡先を準備し、候補ビルドを引き続き監視する。
+
+2026-12-05　候補ビルド完了を待つ起動前照合ジョブを開始。完全commit、バイナリSHA-256、v3 manifest pin、3,783 DAAの事後申立幅、共有Court設定を照合した後にのみv3専用時計を初期化する。旧バイナリを与えるとcommit不一致で拒否し、v3のsummaryと時計は作成されないことを確認した。既存の4台起動手順とMetal探索を使うv3起動に、既存loopbackポートがすべて空いていることの検査を追加。旧4ノードは稼働を維持しており、v3は未起動。
+
+2026-12-05　候補ビルドは終了0、所要10分25秒。検証commitは `a0817360e8cbbd226a7d31db9b23f335c8ecd706`、MacノードSHA-256は `0c542b8f936f6c6d6cb8612d8c9b736a12cb1db1dc1992a4dc4405676221d63e`。読み取り専用の起動前照会で、隔離v3のgenesis、consensus params・schedule、新契約の発効DAA 40、Courtの2位相と各180 DAAの搬送帯、3,783 DAAの事後申立幅、経済深度30を取得した。証跡は `../mac-devnet-v5/manifest-summary.json`。同じ合意coreをリンクした照合例で、同じgenesis・params・scheduleと前任params IDを確認した。
+
+旧台帳の4ノードは切り替え直前に同じ選択DAA 5,305・block・PALW state root・UTXO commitment・再構成した親状態を返した。同期フラグはいずれもfalse。RPC観測を `../mac-devnet-v5/v2-before-handoff.json` に保存してから旧4ノードを正常停止し、元DBと署名journalを保存。同じloopbackポートで隔離v3だけを起動した。最初の起動はPythonモジュールの参照パス不足でノード起動前に終了し、既存drillのパスを指定して再実行した。新genesis・Bond outpointと既存4席の鍵から未署名の後継結合を作成し、初代・ローリングROLEの未署名カレンダーを容量検査した。
+
+2026-12-05　v3の4台でgenesis・params・scheduleのRPC照合が完了し、最初の正規heartbeatを4台が受理した。低DAAの複数のfork境界では通常P2Pの再接続が入り、遅れた場合は検証済みのcoinbaseのみの同じブロックを4台の隔離RPC内で再搬送した。再搬送は `allowNonDAABlocks=false`、同じgenesis・params・scheduleと直前の親を検査して行う。この実測をPALW受賞のP2P伝播証跡には含めない。CLIのSHA-256は `5ffb063eea095fda0680f0e27879055aadcaafd1cc577be1d999cdbcd3597c6b`。
+
+配分の季節条件から、epoch 0の割当が有効化される最短DAA 1,452に28 DAAの予算形成余裕を置き、未署名の初回EXEC closeをDAA約1,480／blue 2,962、EXEC公開をDAA 1,483、PANEL公開をDAA 1,489に設定した。初回復旧受付はDAA 40～102、初代の役務終端はDAA 1,630。旧カレンダーをこのgenesisで署名しておらず、初回のROLE交代前に受賞へ進める構成。配分が実際に有効になり、必要な予算と原資があることはEXECを署名する時点の選択台帳で検査する。
+
+2026-12-05　v3がDAA 40／blue 81の同一選択ブロックに到達。DAA 20〜38は35.779秒、1.006 block/s・0.503 DAA/s。旧4台の通常観測値との比較で81.71倍、同一進行量の待機時間を98.78%短縮した。初期の起動・接続待ちとfork再接続を含むDAA 0〜40は361.784秒、17.96倍。証跡は `../mac-devnet-v5/variable-clock/rates-to-40.json`。v3のtreasuryと独立した手数料UTXO 8件を4台で確認した。
+
+初回のCLIパッケージ指定に `paid-devnet` が欠けていたため、署名前に引数検査が停止した。同一commit・同一キャッシュを用いて22.29秒で作り直し、CLI SHA-256 `1cd4dda7b58d6480a332befabe6f4e03bab23a0eb7ffb85b3c2f62af089ec859` と稼働中のノードのSHA-256が同じことを確認した。前任の署名鍵4本をgenesis内の前任planと照合し、鍵のみ新しい保管先へ配置した。前任0・1・2席の署名で通常の初回復旧を実施。復旧取引 `2ce88d929c864fca5231670aaf0ab93622fb8f6476fadc0f38e834bf4a06b20642b42a88b0327971a0ec29f897765dc537da513ba97bd1c0d4588bc89eaff269` はDAA 40／blue 82の選択ブロック `20a3fe4a1b98a1f37a6635eec3d260d499910750ac563c74b09e4c8b307d455290dd4d22e70dfe9f7cd8a92b63e922af1470b569c3dcb886104cca5387bd61a4` で4台一致。直後の子から復旧receiptを全台で照合した。証跡は `../mac-devnet-v5/four-node-funded-recovery.json`。旧署名journalの行は持ち込んでいない。
+
+2026-12-05　隔離v3のSmolLM2 artifact bindingをDAA 41で収録し、子のDAA 42で4台のcontainer rootを確認。MAD2の4席の担保同意と委員会登録はDAA 43の選択ブロック、3席の正式YESはDAA 45の選択ブロックで収録し、DAA 46の4台で有償FOW1認可と開設済み市場を照合した。資料供給者の返信と参照用に独立した2出力、TB1 worker用の手数料権限60件も4台の台帳から準備。証跡は `../mac-devnet-v5/four-node-genesis-container-binding.json`、`four-node-mad2-enrollment.json`、`four-node-model-yes.json`、`four-node-supplier-response-inputs.json`。候補coreにリンクしたネイティブ照合で、同じSmolLM2 tokenizer、入力ID 19556、96 token frame・最大生成2 token、四Root構築に使う99葉、20,089,560 bytesの当選時予約量を確認した。実推論・G14・Finalの証跡とは別の事前検査である。
+
+v3専用の有償carrierペーサーは、要求取引がmempoolにあり、4台のgenesisと選択親が一致している間に、親のheartbeat時刻から計算した通常の1区間を進める。取引指定つきの採掘許可は維持する。commitmentが親状態を指す照会では必要な子ブロックも通常生成してから台帳状態を確認した。
+
+2026-12-05　SmolLM2の割当20,165,333,013 sompiはDAA 48／blue 97で4台一致、epoch 0受付・epoch 2反映予定、正規昇格境界DAA 1,452を台帳で確認した。旧4席由来の後継鍵については、4件のOwner結合carrierと各釣銭を同じ選択枝で照合した。手数料と認証済みVSS連絡先を読み込むため同じ4 DBで再起動。DAA 50／blue 101の選択ブロック・PALW・UTXO commitment・親状態が再起動前後に一致した。子のblue 102で4席の結合、genesis、初代assignment、EXEC・PANEL・ROLEのround IDを4台の親状態から再構成した。証跡は `../mac-devnet-v5/four-node-capital-assigned.json`、`four-node-initial-key-carriers.json`、`four-node-bound-after-reload.json`、`four-node-initial-operational-keys.json`。
+
+2026-12-05　初回PANELの私的VSS記録を4席×16件で照合し、公開境界まで既存Metal探索と正規heartbeatを使って進行した。DAA 100〜400の300 DAA／600選択ブロックは541.555秒、0.554 DAA/s・1.108 block/s。旧通常観測比89.97倍、待機時間98.89%短縮。始点・終点の選択ブロックとコミットメントは `../mac-devnet-v5/variable-clock/rates-daa100-400.json`。これは資本配分・VSS境界への進行区間である。
+
+2026-12-05　DAA 1,480／blue 2,961でSmolLM2の有効配分と共同PREPAREDを照合した。EXEC登録はv5本文4,439 bytesの符号化時に `Limit` で拒否され、署名・登録前の同じ選択点を保持した。原因は `exec_close_carrier.rs` の搬送長上限と符号化長一覧にv5の固定長が欠落していたこと。両入口を修正したcommitは `6f20e6edd89fbd066fc09f55eeb9088f5d1e6291`。同じキャッシュでノードと有償CLIを再ビルド中。PANEL・EXECのReady証跡と既存DB・journalを保持し、ビルド後に同じ点から再開する。
+
+2026-12-05　修正版commit `6f20e6edd89fbd066fc09f55eeb9088f5d1e6291` のノードSHA-256は `259c9795f2ee6476b98439527d3a87fa28523c9147a76a4e536d9c80296c4654`。保存していたDAA 1,480でv5 EXEC登録を収録し、EXEC freeze・release・certificate、実SmolLM2計算、Original、PANEL certificate、選出1席の完全再実行、G14成功Finalを成立させた。FinalはDAA 1,492、Claim `b3993e6a4959ff7f147d871745bd51b840a4ddb3f9432d708f9adeafd78165669b1a7ba9e19ff641db6475f761fec5f51dbd18af6867d6872d23730af43ed8bc`。4台の同一選択点による証跡は `../mac-devnet-v5/four-node-final-b3993e6a4959ff7f147d871745bd51b840a4ddb3f9432d708f9adeafd78165669b1a7ba9e19ff641db6475f761fec5f51dbd18af6867d6872d23730af43ed8bc.json`。受賞用source templateと独立した手数料入力の事前照合は完了。source producerはclass `f1c563...623c8` の当該epoch機会不足で待機中。PALW受賞ブロックとTicket消費は未確認。
+
+2026-12-05　有効配分を持つSmolLM2を通常producerへ指定し、同じFinalの原資候補 `ae7e377b8b1b7bd8510b11fb5fbebb2257f4bac51cff5c8391c918ca85bddc2b767cdf1a76bae8856e2fa4d397c868755924dea0997aaf318bebe9d0aaabe4c2` が自然当選した。body検査がcoinbase本文の拘束スクリプトをPQ標準外として拒否したため、選択枝への収録は成立していない。v5発効時の固定された拘束スクリプト形状を本文にも受理する修正commit `711464ad2809258a86ce59c4f9b0eb26267140d6` を追加した。発効前・別スクリプトの拒否を回帰対象に含める。元Claim・Finalと4 DBは保持し、同一キャッシュで候補を再ビルド中。
+
+2026-12-05　coinbase本文の修正版 `711464ad2809258a86ce59c4f9b0eb26267140d6` はビルド成功、ノードSHA-256 `a77668c20032d5ec0e2d8135696b50252698471dd9de6a9dc3f38ba766a4b2a0`。発効境界の対象回帰は `kaspa-consensus` の既存テスト全体のコンパイルでEVM featureに依存する未解決import、既存型推論とPurpose網羅漏れにより終了101。対象テスト自体は未実行。ログは `/private/tmp/misaka-v5-custody-regression.log`。
+
+同じFinalに対するSmolLM2 source候補 `8e8cc05c2a6cad545dc81a02ae720121a83db56c1246133ee95a13b90477ed862ca38ed1dfe6bbda0c83ecda9da58897d6c0e7722d0df6c646c7d2a74ee9c0c9` はbodyを通過したが、隔離sourceが要求するBASE workと一致せず選択枝から除外された。BASE sourceの合意foldはそのworkを新規Claimとして計上しない一方、producer事前検査は新規Claim用のモデル機会枠を要求し、資本未配分のBASEを停止していた。producer側に、隔離Devnet・BASE・機会枠拒否・親を固定したsource要求に限定し、元Final・Ticket・責任・原資を通常APIで検査してから残りのproducer資格を再検査する修正 `0453206c88f89e241879504a5639070638ea9e12` を追加し再ビルド中。BASEの抽選・署名・sourceの合意検査は引き続き実行する。
+
+2026-12-05　修正版 `0453206c88f89e241879504a5639070638ea9e12` のノードSHA-256は `3322b52212a05c7bc695e5f49730b6d43c0faf6edbfb0299f2d26cc1025542a0`。BASE原資ブロック `5972e50e02976b694d1f9130f704c07262d2eccca64f363da42ba2a8b643395f7375397796e02ec6c97aed734fc8167d5663a80349d5230620e6001e016fe1b3` は4台の同一選択枝に収録。元Finalの受賞carrier 3取引を収容した自然当選候補 `63b3b3119af5d8f0631cb79afa929e13e57a72881b66497f59222e62fe980a19073ed9f371e2bd4fb55178e55a968d98060c54a3a723d20df5e8d7bf45a2127b` の処理後、4ノードは状態再読込の責任期限不一致で停止した。4台受理・Ticket消費は未確認。原因は新契約で保存したCourt責任期限を復元時に旧契約のOriginal期限から再計算していたこと。署名済みPost-Final Court時計、Final subject、資金attemptの所有関係を照合する修正commit `2fe9a6db08c8fecacd777605c8486ad8045ab3f0` を作成し、同じDBとビルドキャッシュで再開準備中。旧契約の検査は維持する。
+
+2026-12-06　受賞候補本文を4台のDBから読み出し、同一のcoinbaseと署名済み受賞3取引が存在すること、3取引のIDが送信記録と一致すること、選択親が上記BASE sourceであることを確認した。元Ticketは `50c545cba5deada7e72077af81e3e110d19257a3179bff7996cb5b964de9b069`。候補はDB上にあるが4台ともまだ非選択。証跡 `../mac-devnet-v5/saved-award-candidate-four-node-before-reselection.json`。責任期限修正版 `2fe9a6db08c8fecacd777605c8486ad8045ab3f0` はビルド成功、ノードSHA-256 `b9d90e844c850cdd9a6aa8069ae3add21e2f528d8e6e186dee043e299eb9bf1e`。同じ4 DBで再起動できたが、PALW tipは候補、virtual選択親はsourceというクラッシュ途中状態が残り、親状態の厳密照合でテンプレート生成が保留された。保存済みdeltaを使ってvirtual親の状態とrootを再構成する修正、旧テストのfeature条件・型・Bond分類修正、責任期限の復元回帰をcommit `c04e3fdc9b1c50ef9cde9e5dcc53f912e9b53e54` にまとめた。対象回帰を実行中。
+
+今回の専用BASE sourceのマーカー、source workを新規Claimに計上しないfold、機会枠のproducer例外は `is_paid_devnet()` とprivate featureに限定される。一方、元Finalに結合するsource template・原資スクリプト・通常合意検査は公開経路にも存在し、公開側は `public_source_active` の有効化条件を使う。今回の成功を公開ネットワークで同じBASE例外が使える根拠にはしない。
+
+2026-12-06　4台に残っていた候補を変更せず、各ローカルRPCの `submitBlock` で再提出した。4台ともsuccessを返し、`63b3b3119af5d8f0631cb79afa929e13e57a72881b66497f59222fe980a19073ed9f371e2bd4fb55178e55a968d98060c54a3a723d20df5e8d7bf45a2127b` を同一選択枝に採用。元々候補本文は4台に伝播・保存済みで、今回の再評価は各台への明示再提出で行った。正規heartbeat子 `08619274ebb54352ad3248d5815ea1ba413f5ae6f93e6fc9872206fe1dd4492f0c2126ed3950f6d8c6324cb6ff233f940de50754f9ce9d800951e5e128484d7d` の同一親状態で受賞receipt、元TicketのworkConsumed、再消費templateへのAlreadyConsumed、原資 `320084650080` sompiのcoinbase UTXO拘束、経済成熟0/30、G14アンカーordinal 1を確認した。MinerとPanelの元lotは各 `1778248056000` sompi以上でheld。Final DAA 1492、受賞DAA 1494。Court時計に結合されたlot終端はDAA 1457619で、3,783 DAAの申立幅より長い採用済み搬送・責任時計に拘束される。証跡 `../mac-devnet-v5/four-node-deferred-award.json`、`../mac-devnet-v5/four-node-responsibility-08619274ebb54352ad3248d5815ea1ba413f5ae6f93e6fc9872206fe1dd4492f0c2126ed3950f6d8c6324cb6ff233f940de50754f9ce9d800951e5e128484d7d.json`。受賞後の再起動照合と対象回帰は未完了。
+
+2026-12-06　選択子のstate proofを4台で取得し、署名済み時計の責任offset `1456133`、Original受付DAA `1485`、保存済みCourt責任期限と受賞permitの包括DAA `1457618`、Miner・Panel lotの解除境界DAA `1457619`、同じFinal subjectを照合した。証跡 `../mac-devnet-v5/four-node-award-signed-clock.json`。同じ選択点でMiner bond予算表示も4台一致し、受賞後window reward `1084731314160` sompiを記録した（`../mac-devnet-v5/four-node-award-budget.json`）。この値には当該受賞以外の予約も含まれるため、単独の受賞額として扱わない。
+
+2026-12-06　commit `c04e3fdc9b1c50ef9cde9e5dcc53f912e9b53e54` の `kaspa-consensus` 非EVM既定featureで対象テストバイナリがコンパイルされ、coinbaseの拘束出力・発効境界回帰 `deferred_custody_output_requires_coinbase_and_its_own_fence` は1件成功、終了0。従前の未解決import、型推論、Purpose非網羅のコンパイルエラーは解消。ログ `/private/tmp/misaka-v5-integrated-custody-test.log`。同commitのMacノードを単一cargoジョブでビルドし、受賞後DBの再起動照合を準備中。
+
+受賞参照の詳細: EXEC close `da9922334b43cd57cc32f2a608e08196163497871285bdca9167277ccde0c8d86423f06504fdc2d08ffdc9024e1d2a5a8b82f55c5b7057f91879c8a93cd376db`、G14承認 `1e2e3210b6f8d29ae57f5bba7893d99f9fd4715fadf0684733d0214f233f4d45132c4546234ebafafc50b961e32533097bce7fbe4ae9d75400b6c62eec2f5626`、Final marker `e3de08913166ee255bac8a3c6ffcd149afaf16327ef20761ca660d8311b528e10f3b7684b101def2e66b17b1cc562a9609e350868eb5d799b2748368c23b9757`、拘束原資outpoint `2569fdd90f71ba552c6b2026f94d5bcf7477e3ac28dfb364343b0ae6f3e44ca0e5fce236d406d62bd65ac394c95cd6f6550885e581ea5d4c59e2e6efb24e1094:0`。Final記録完了2026-12-05 20:33:51 JSTから候補再提出による初台受理2026-12-06 01:23:51 JSTまで実時間約4時間50分。この間には不具合解析、ビルド、停止・再起動を含む。旧0/30問題の解消後、後続30アンカー待ちやCourt満了待ちは発生していない。restart deltaとreorg delta、受賞予約再オープンの既存テスト各1件も成功（`/private/tmp/misaka-v5-restart-delta-test.log`、`/private/tmp/misaka-v5-reorg-delta-test.log`、`/private/tmp/misaka-v5-award-store-test.log`）。
+
+2026-12-06　commit `c04e3fdc9b1c50ef9cde9e5dcc53f912e9b53e54` のMac隔離ノードビルド成功（10分27秒、SHA-256 `ba7940ff7b7ce58b3641b09f3600d6eb4a7d18fe0076db649ef15d15795a910a`）。同じ4 DBとjournalを使い受賞後に4台を再起動し、同一選択子 `08619274ebb54352ad3248d5815ea1ba413f5ae6f93e6fc9872206fe1dd4492f0c2126ed3950f6d8c6324cb6ff233f940de50754f9ce9d800951e5e128484d7d`、PALW受賞ブロック、receipt・Ticket消費、拘束原資、両責任lotと署名済み時計が再起動前と一致することを確認した。証跡 `../mac-devnet-v5/four-node-award-after-restart.json`。新しい責任期限の対象回帰を単一cargoジョブで実行中。
+
+2026-12-06　同commitのcore回帰 `post_final_permit_horizon_restores_signed_clock_and_requires_its_final` は成功（ログ `/private/tmp/misaka-v5-final-permit-test.log`）。同じテストバイナリでsource受付profile、原資scriptと元slotの結合、旧受賞permitの復元、旧原資権利、共有Court位相と旧専有維持、重複窓、未受賞予約の失効を対象とする7件も成功（ログ `/private/tmp/misaka-v5-final-selected-regressions.log`）。実台帳の受賞後再起動時にはcoinbase拘束UTXOも4台で再起動前と一致した。共有Courtのこれらは予約・容量の回帰であり、複数の実Claimの連続受賞実証ではない。
+
+2026-12-06　4台の同一選択点で元EXEC予約ID `b5413ab7401a3ad29d11b15cc9c3240b216a051ff2444c38f3fceccf342feafbe2d3da8d49976c59611b051899c9237b8ce05cd18f495dd5aeeeaf6a8af65834` の `claim-budget` 行を照合した。署名済み予約上限 `444562014000` sompiのうち、受賞receiptと拘束UTXOに等しい `320084650080` sompiがconsumedに計上される。証跡 `../mac-devnet-v5/four-node-award-reservation-consumed.json`。同じ選択状態のCourtマーカー予約は4台一致で周期2・位相0・幅180 DAA、位相1は未予約（`../mac-devnet-v5/four-node-court-marker-reservations.json`）。位相の空きだけでは全資源を確保した別Claimの実受付を証明しない。同commitのCourt service vector回帰8件は全成功（`/private/tmp/misaka-v5-court-capacity-full.log`）。
+
+2026-12-06　共有Courtを追加照合。既存の合意遷移回帰 `claim_court_admission_workspace_v2` 10件は成功し、複数slotの資源予約、過負荷拒否、割当、delta適用・巻戻しを確認した（`/private/tmp/misaka-v5-court-admission-transitions.log`）。これらはv5共有マーカー指定の実Claim受賞を示さないため、v5位相指定で2 slotを同一transitionに予約し、3軸容量・位相重複・delta replay/revertを検査するテストを追加して実行中。既存受賞Claimや署名済み期限は変更しない。
+
+実装範囲の監査: `moe3_award.rs` のv5拘束出力は通常scriptが `OP_FALSE` で終わり、`moe3_deferred_award_status` は経済条件の計算結果と別に `spendable: false` を返す。今回の受賞・拘束と再起動実証は成立しているが、成熟receiptの生成と成熟後にこの出力を一回だけ解放・支出する正規経路の実証には使えない。支出・経済成熟後の実証は今回の対象外であり、公開前の別途検証を要する。RFC-0014 §共有容量とRFC-0015 §11.3にある複数の実Claimの並行・連続受賞および境界試験も今回の1件の証跡では証明されていない。
+
+2026-12-06　受賞後・再起動後の同一state proofで、元Claimに紐づく `G14ANCH5` が各ノードに厳密に1行、対応する `G14ACLM5` がordinal 1であることを確認した。証跡 `../mac-devnet-v5/four-node-award-g14-anchor-unique.json`。これは本Claimの実台帳上の一回計上を示し、後続reorgやIBDの全経路を実ノードで実証したものではない。事後Final関連の元lot、反証とreceipt、契約境界、credit復元の既存回帰5件も成功（`/private/tmp/misaka-v5-post-final-extra-regressions.log`）。
+
+2026-12-06　v5の周期2・幅3を指定する合意予約入口 `reserve_winner_service_vector` の追加回帰 `shared_marker_slots_reserve_capacity_together_and_replay_atomically` が成功（終了0、`/private/tmp/misaka-v5-shared-slot-transition-test.log`）。2つのslotについてstock・3軸serviceと別位相を同一transitionへ書き込み、2枠満了と資源上限の拒否、snapshot検証、同一deltaの適用と巻戻しを確認した。テストのみのcommit `e871dd3ea`。実証に使用したノードは前記commit `c04e3fdc9b1c50ef9cde9e5dcc53f912e9b53e54` のままで、テスト追加によるノード再ビルド・再起動は行っていない。このfixtureは2つのEXEC slotの予約を確認するものであり、複数の実Original/Claimの受付や連続受賞を示さない。
+
+2026-12-06　4台の過去選択ブロックのstate proofを検証し、Finalブロック `438292f03dbf979885778eacd9b90851cd5b432e8fd2ba1357afbb37543ffced5affda270f16ec2aaab06482954b9880a982546dfd8ae6e93c1b94d8e4cca65d` の適用前後に元ClaimのG14アンカーが0→1件となることを確認した（`../mac-devnet-v5/four-node-g14-anchor-transition.json`）。同様にPALW受賞ブロックの前後で、受賞receipt、元予約の消費permit、原資、拘束の4行が同じ状態遷移で不在→存在へ変わることを4台で照合した（`../mac-devnet-v5/four-node-award-atomic-rows.json`）。予算消費額は別途 `four-node-award-reservation-consumed.json` で4台一致し、合意foldの `consume_exec_slot_reward` は同じtransition builderで実行される。前後state proofから予算行の差額自体を直接証明したものではない。G14承認の復元・reorg、source予約の一回性、旧原資、未受賞失効の既存4回帰も成功（`/private/tmp/misaka-v5-restoration-followup.log`）。
+
+2026-12-06　署名済みCourt時計の下限を実ClaimのEXEC登録資料と4台のstate proofに照合した。実SmolLM2の登録geometry `[97,2,64,99]` は1件859 opening、同時2件で、依存する要求・応答を各座標で逐次収容するため `2×2×859=3436` service turnを要求する。v5の同じ合意profileはperiod 2、DAA幅180で、`marker_calendar` はservice delayを少なくとも360 DAAとし、署名値は361 DAA。したがって同profile・同需要を維持した資料取得の保守的下限は `3436×360=1236960` DAA、実署名のdataは `3436×361=1240396` DAA。3,783 DAAは事後申立幅であり、この資料取得・裁定時計を含む責任lot全体の期間ではない。並行opening 16は依存する逐次最悪ケースの要件を短縮しない。証跡 `../mac-devnet-v5/signed-court-clock-lower-bound.json` と `/private/tmp/misaka-v5-court-clock-bounds.log`（geometry・逐次期限の既存回帰2件成功）。この下限は今回profileと現行規則に限定し、他の採用済みprofile一般の下限とは扱わない。現Claimの署名済み時計は改変しない。
+
+2026-12-06 訂正: 先に「Miner・Panel lot終端／解除境界がDAA 1457619」と記載したのは不正確。これは両lotの元契約上の最大deadlineであり、無条件の通常解除予定ではない。Final `1492` の受理時に `schedule_final_release` は、事後申立幅 `3783` のinclusive noticeまで拘束し、その翌DAA `5276` にMiner・Panelそれぞれのrelease sweepを予約する。受賞後・再起動後の同一選択状態で、この2つのexpiry entryが `5276` にあることを4台の認証済みstate proofで確認した。supplier役割14のexpiry entryは `1457619` に残る。証跡 `../mac-devnet-v5/four-node-liability-release-schedule.json`。sweep時に適時noticeに基づく追完権、未決Court・資料義務、関連reviewまたは未回収の反証がある場合、元契約のdeadlineまたは解決まで保持される。未決がなければ予定境界でrelease可能だが、DAAを進めて実際に解除したわけではなく、今回のGoalは解除を待たない。旧記録の1,456,133 DAAは資料取得・追完の最悪時を収容する署名済み時計として正しいが、正常時のMiner・Panel一律拘束期間ではない。競合する未決義務がlotを保持し、他のreleaseを妨げない既存回帰を含む3件は成功（`/private/tmp/misaka-v5-liability-sweep-regressions.log`）。
+
+2026-12-06　並行受付の検証準備として、受賞済みv5台帳を維持し初代ROLEの正規handoverを実施。blue 3013から、4台の隔離clock更新を受理履歴に沿って再同期した上で進行。64件の私的VSS記録、既存の16手数料入力、署名済みReady 16件を4台の選択枝で照合（`../mac-devnet-v5/four-node-generation-1-ROLE-ready.json`）。ROLE freezeはblue 3172、certificateとrelease batchは作業者が既に正規搬送した取引を4台で照合し再利用、次世代4席の鍵結合と前任3席の署名certificateを確認（`../mac-devnet-v5/four-node-generation-2-certificate.json`）。世代2 epoch startはDAA 1630・blue 3262、block `b2d588d42c1f5d66dec39499fadbd1a721ef5e4a13c752fc8988c560260134659fdc9d7edb0c61a44193e65b5d77a3a780190a70e5a8715e0a033bd2a368ba0c`（`../mac-devnet-v5/four-node-generation-2-handover.json`）。使用済みだったfreeze費用入力は、同じ署名者の選択済みReady釣銭から4台一致で置換（`../mac-devnet-v5/parallel-role-freeze-replacement.json`）。まだ第2の有償Originalは登録していない。
+
+2026-12-06　第2世代のEXEC・PANEL・ROLEについて、同一選択親blue 3263までに4席すべての私的VSS交換が完了したことを各node logで確認した。4台のUTXO照会で一致する未使用のworker費用入力を60件準備し、先のClaim・受賞・資料供給者に割当済みの入力と重複しないことを確認（`../mac-devnet-v5/four-node-generation-2-worker-fee-inventory.json`、`generation2-worker-fees-staged.json`）。並行受付の検証は進行中で、これだけでは第2 Claimの受付を示さない。
+
+2026-12-06　第2世代のPANELおよびEXECの署名済みReady各16件を4ノードの同一選択枝へ収録した（`../mac-devnet-v5/four-node-generation-2-PANEL-ready.json`、`four-node-generation-2-EXEC-ready.json`）。共同Readyはblue 3603の `b4344c4f2ebca455ac61476a96c82f49a7ffcf0216f8bfda75738a8c3e25ebb1b6abb6656f3645de340ee9c02f355752f16ff4ac2cf60faf2d569649c290a60e` に収録し、子の4台でholder maskと元のparent stateを照合した。Python 3.9の整数API差異とmacOS標準LibreSSLのML-DSA非対応は隔離用スクリプトとOpenSSL指定で解消した。
+
+同じ既存SmolLM2 geometryによる2件目の登録は、blue 3641の4台共通選択親 `47d8a5d0abee92be2f452b670c5f0e97c24e93afc651e1599e098821e69de04cd51c937bcc716f4c4bd32d53af5e87d3c21c082e60cc55e133372c99e2ab1eff` で、署名前の通常CLI事前検査が `winner service transient Mass exhausted` を返し成立していない。既存ClaimのCourt保護は維持され、新しいClaimや取引は登録していない。v5の署名済みservice capacityはtransient 239999、実Claimの要求は200460であり、追加のTB1未使用枠も含めた同時容量検査は両需要を収容できなかった。位相1が空いていることと3軸容量が十分であることは別条件である。短縮geometryの試行は、登録済みdecoderまたは資金条件との不一致で容量検査より前に拒否され、容量不足を解消したとはいえない。保存済みの元Claimやその責任lotを変更していない。複数slotの合意transition回帰は成功済みだが、このprofileでの複数実Claim受付は未実証。
+
+2026-12-06　同じ第2世代close候補DAA 1820でのtransient不足を、署名済み需要とTB1予約表から定量化した（`../mac-devnet-v5/parallel-court-capacity-bound.json`）。元の実SmolLM2 slotの署名前reviewでは1 slot 200460、同一geometryの2 slotは400920。Court基礎枠239999とTB1枠260000に対し、既存EXECのDAA [1823,1828) のphase 6・7だけで111852+87072=198924を確保済みである。実装の `future_mass_peak` はこの将来peakを残し、残余Court枠は高々301075、2 slotに対して少なくとも99845不足する。ほかのTB1予約によって実際の残余はさらに小さくなり得る。これは現行の保守的集計方式に対する上界であり、すべての安全な期限別スケジューラで並行処理が不可能という証明ではない。RFC-0014 §新規有償契約の要求する依存関係・期限別の実枠割当と、現在の `remaining_winner_rates` が実施する生存slotのベクトル合算とは区別する。マーカー位相だけを根拠に一律割引したり、TB1の将来義務を取り除く修正はしていない。
+
+2026-12-06　実測profileの数値による回帰 `smol_parallel_slots_require_real_tb1_headroom_despite_distinct_marker_turns` を追加した。先行slotに位相0が存在して位相1が空いていても、TB1 releaseの予約198924がある場合は2件目がtransient不足で拒否され、TB1枠が実際に全て未使用という仮定では同じ3軸需要が受付可能になることを検査する。このtestは現行の保守的実装の安全境界を固定するもので、実際の第2 Claim受付や期限別スケジューラの実装を示さない。関連修正の統合前のため未コンパイル・未実行。今回の関連修正をまとめてから検証する方針に従い、ノード再ビルド・再起動は行っていない。
+
+2026-12-06　共有markerのfixtureを拡張し、2 slotを別々の合成Claimへ付け替えた際の各位相、state delta適用と巻戻しを検査するコードを追加した。実署名Originalの受付を再現するものではない。単一Cargoジョブで2件の追加回帰を試験しようとしたが、変更crateのテストバイナリ生成が約28分継続したため、合意修正をまとめてからビルドする今回の方針に合わせて中断した（終了130）。したがって追加分はコンパイル・実行とも未確認。既存バイナリ、4 DB、journalは変更しておらず、並行実Claim受付も未成立。最初にキャッシュ設定が合わず開始された依存コンパイルも数秒で中断した。`git diff --check` は成功。
+
+2026-12-06　RFC-0014の期限別予約に向け、`consensus/core/src/palw_tb1/winner_capacity/deadline_calendar.rs` に単一段階の予約部品を追加した。呼出側が保証済み選択系列候補とDAA上下限を明示し、marker・bytes・compute/transient/storage Mass・検証量を各候補で検査する。必要数を確保できない場合は入力を変更しない。候補順・DAA境界・資源不足・原子性の単体fixtureを同梱した。DAAからブロック数を推定しない。これは未接続の部品であり、候補位置の合意上の保証、各stage間の依存、stock、登録順と期限順、既存TB1・旧契約の予約、state deltaと復元の統合は未実装。今回のノードには反映していない。rustfmtと `git diff --check` のみ成功し、コンパイル・テストは未実行。
+
+2026-12-06　期限別予約の未接続部品に複数slot・複数stageのバッチ選択を追加した。各slotの次stageを期限、登録順、slot ID、stage番号で選び、前段の最遅完了DAAと応答間隔・選択blue後継を満たす候補を使う。全段階が確保できた時だけ入力の資源残量へ反映し、途中不足・重複slot・演算overflowは変更なしで拒否する。入力長と反復量は制限する。合成fixtureで優先順、依存間隔と途中失敗時のrollbackを記述した。候補位置の保証、旧契約とTB1予約、保持stock、on-chain状態遷移・undo/IBD、および合意発効への接続は未実装であり、この部品だけで受付可能と扱わない。rustfmtと `git diff --check` は成功、コンパイル・テストは未実行。
+
+2026-12-06　期限別予約部品だけを子moduleとして読み込む軽量harnessで `rustc --test` を実行し、枠不足時の変更なし、選択位置とDAA上限、複数slotの優先順・stage依存、重複slotとdelay overflowの4件が成功した。harness生成・コンパイル・実行の終了0。最初のファイル単独コンパイルはmodule階層がなく `pub(super)` を解決できず終了1であり、親moduleを設けて再実行した。これは当該独立部品の検査で、合意crate全体の型検査や先の2件の統合回帰、実Claimの受付を示さない。独立unitsだけを同一stageにし、依存するunitsは別stageとする制約を明記した。既存nodeバイナリ・DBへの適用は行っていない。
+
+2026-12-06　期限別予約部品に、保持stockと全stageの一括確保を追加した。要求stockをchecked加算・減算し、stock不足またはstage確保失敗時に双方を変更しない。独立harnessでstock不足、成功後の残高、stage失敗時のstockと暦の不変を含め計5件が成功（終了0）。このharnessは合意crateの統合試験ではない。確認した現行 `DeferredAwardPolicy::signed_terms` はCourt時計・暦・capacityをdigestに含み、既存EXEC closeには将来選択位置の保証を表す一覧がない。既存署名の意味を変更したり、DAAから仮の未来ブロックを生成したりして新部品を受付へ接続していない。実台帳での並行受付と復元は未確認。
+
+2026-12-06 訂正: 未接続の期限別予約部品が使う候補位置を `blue` から、固定した親に対する選択ブロックの順序番号 `ordinal` へ改めた。選択blue scoreは飛び得るため、将来の固定blue値を各ブロックと同一視しない。前記「選択blue後継」はこの部品の現行表現としては選択位置の後継を意味する。各位置のDAA上下限、位置が期限内に現れる仮定、reorg時の親固定は依然として呼出側が正規に保証する必要があり、今回生成・仮定していない。独立harness 5件は修正後も成功、合意経路は未接続。
+
+2026-12-06　未接続の期限別予約部品に、親DAAと明示された選択ブロック当たり進行上下限から各ordinalのDAA範囲をchecked arithmeticで生成する処理を追加した。下限0を受理し、実測速度から正の進行下限を推定しない。各位置の容量から既存義務を差し引き、選択ブロックの出現と入力boundsが採択されたnetwork policyに基づくことは呼出側の責任であり、この部品は保証しない。marker容量異常、上下限の逆転、overflowを拒否する。独立harness 6件成功、合意crate・実台帳への接続と検証は未実施。
+
+2026-12-06　未接続の期限別予約部品の候補位置に、totalから通常枠、TB1、既存Courtを各資源軸ごとにchecked subtractionする `PositionBudget` を追加した。どの軸でも既存義務が容量を超える場合とmarker二重予約は拒否する。残余を与える位置生成と、全6軸超過・marker占有のfixtureを含む独立harness 7件成功、終了0。TB1の既存 `Resources` とCourt部品の資源単位・軸順の対応付け、選択状態からの正規な予約読取、連続するclockの保証、合意受付および復元は引き続き未接続・未検証。入力されたbudgetの真正性はこの部品では検証しない。
+
+2026-12-06　新規有償契約のMass受付を、生存slotのベクトル合算から共有マーカー位相のピークへ切り替えた。`winner_exclusive_marker` は分割反証policyの有無のまま残し、専有拒否は共有暦を持たないcloseに限る。CLIの共有Court事前検査は `check_shared_winner_service_vector`、EXEC closeの `reserve_winner_service_vector` は暦があるslotを同じ位相ピークで検査する。compute/transient Massは、共有暦の新規slotについてはそのslot自身と全ブロックを専有する旧予約だけを足す。別位相の既存slotは同じブロックに載らないため合算しない。位相を持たない候補は最混雑の既存turnに載り得るため、そのピークを加える。検証量は生存slotを合算する。旧契約でマーカturnのない行は全ブロックを専有し続ける。TB1の `future_mass_peak` は減算せず、後続TB1予約は `tb1_mass_fits_winners` でCourtの最混雑turnを保護する。6軸の `deadline_calendar` は単位が異なる未接続部品のままで、合意受付には使っていない。対象回帰はソース上の `shared_turns_do_not_sum_mass_and_still_sum_verification` までで、コンパイル・実行・4ノード再起動・第2実Claimは未実施。先行Claimの責任期間中に別Claimを通常経路で受け付ける実証は未了。
+
+2026-12-06　資料要求の搬送位置とCourt搬送の受理が、他の生存予約が持つ主要マーカーを避けるようにした。`court_marker_held_by_other` は、共有暦の行についてはその位相のDAAだけを、turnのない旧行については生存中の全DAAを、所有者以外に対して使用中とみなす。`supplier_marker` と分割反証を含むCourt搬送のfoldは、自分の予約turnに加えこの条件を使う。template生成とUTXO受付は従来どおり `transition_tag_with_split` で1ブロック1主要マーカーを検査する。`another_reservation_holds_only_its_own_marker_phase` は未コンパイル・未実行。
+
+2026-12-06　template選択が、ノード受付と同じ `transaction_primary_tag` で主要マーカーを1ブロック1件に制限するようにした。先に収まったEXEC close・PANEL close・証明書・Original・Panel応答・Court・分割反証・公開Final・MOE3受賞は残し、同じtemplateの後続主要マーカーはpoolに残して次ブロックへ回す。VSS・Ready・releaseは主要マーカーに数えない。分割反証は公開資料と分割policyが有効なときだけ主要マーカーになる。`admission_and_template_share_one_primary_marker_per_block` は未コンパイル・未実行。特定DAAの位相へproducerが再配置する処理はまだなく、空いた次templateへの繰延である。
+
+2026-12-06　`two_overlapping_smol_slots_fit_in_the_remaining_transient_room` を追加した。実測の2 slot（transient 各200460）は、TB1を引いた残余の上界301075に対して別turnなら受付側を通る。この301075は上界であり、他のTB1予約で1 slot分の200460を下回れば2件目は拒否する。空のcloseに2 slotを並べる場合と、位相0が既にある台帳へ2件目を `admit_shared_winner_service` する場合の両方を含む。1 slotを400920に膨らませた需要は同じ残余で拒否する。位相を持たない検査は2件目を足して拒否する。未コンパイル・未実行。4ノードの第2 Claimは未実施。
+
+2026-12-06　期限を過ぎてservice vectorを解放したブロックでも、復元時と同じ `validate_service_vector_snapshot` を通す。turnだけ残る、または同じ位相の重なりが残る解放は受理しない。未コンパイル・未実行。
+
+2026-12-06　Originalが共有予約をClaimへ付け替え、時計を書いた直後にも、復元時と同じ `validate_service_vector_snapshot` を通す。付替え後の所有者、hard、Claim turnが予約と一致しないOriginalは受理しない。未コンパイル・未実行。
+
+2026-12-06　共有暦を書いたEXEC closeの末尾で、復元時と同じ `validate_service_vector_snapshot` を通す。重なる予約が同じマーカーturnを持つこと、Claimへ付けたturnが予約と一致すること、定量行にvectorがあることを、そのブロックの受理前に拒否する。未コンパイル・未実行。
+
+2026-12-06　空いているマーカーturnがないEXEC closeに加え、予約turn外のCourt搬送も、templateが主要マーカーに選ぶ前に外す。award referenceは残す。Finalと受賞が同じ参照を使うためであり、参照自体は主要マーカーではない。未コンパイル・未実行。
+
+2026-12-06　`a_legacy_row_blocks_shared_admission_through_its_inclusive_hard_daa` を追加した。turnのない旧予約はhard DAA当日まで共有受付を止め、その次のDAAからは新しい共有slotを受け付ける。未コンパイル・未実行。
+
+2026-12-06　共有暦を持つslotが一つもないcloseは、書く前の一括検査もCourt容量の読み出しもしない。旧形式のcloseを、共有容量が未設定であることだけで拒否しない。
+
+2026-12-06　一つのEXEC closeに入る共有slotは、stockと資金を書く前に `preview_shared_winner_slots` で全部見る。先行slotの検証量は加算し、Massは別turnのまま、位相は先に取ったものを使用中とする。不足ならclose全体を書かない。`one_close_previews_every_slot_before_writing` は未コンパイル・未実行。
+
+2026-12-06　定量前の旧service windowも、hard後は `qf1_unresolved_post_final_duty` が残る間は新規予約を止める。資料義務が閉じても分割反証かopening exhaustionが残る旧契約を、定量済み予約より先に空き枠へしない。未コンパイル・未実行。
+
+2026-12-06　`shared_admission_accepts_a_free_turn_and_stops_when_the_calendar_is_full` を追加した。旧専有行がある間は共有受付を拒否し、1位相が空いていればMassとturnを同時に通し、period分の位相が埋まった次のslotはturn不足で拒否する。未コンパイル・未実行。
+
+2026-12-06　CLIの共有Court事前検査とEXEC closeの予約が `admit_shared_winner_service` を共有する。Mass、検証量、空いているマーカーturnを同じ順で見る。close側だけ、今書き込んだ未定量のservice windowを既存の旧予約とみなさない。未コンパイル・未実行。
+
+2026-12-06　service vectorのhard後の生存条件を、マーカーturnと同じ `qf1_unresolved_post_final_duty` に揃えた。資料義務、未完了の分割反証、opening exhaustionのいずれかが残る間はMassをTB1との共有枠に残す。資料義務だけが閉じても分割反証の搬送枠を先に手放さない。期限を過ぎたbucket解放も同じ義務が残る予約を消さない。未提出slotに所有者はいないので、資金期限後の失効は従来どおり行う。未コンパイル・未実行。
+
+2026-12-06　templateは、採ったCourt搬送（資料要求・応答・直接反証・分割反証・parameter・terminal）が選択親の予約turn外、または他の生存予約の主要マーカー上にあるとき、その搬送だけをpoolへ戻す。award referenceは残す。EXEC close、証明書、Original、公開Final、MOE3受賞はこのturn制限の対象外で、1ブロック1主要マーカーの繰延だけを受ける。未コンパイル・未実行。
+
+2026-12-06　新規TB1予約のMass検査は、Courtの最も忙しいturnのcompute Massとtransient Massだけを既存TB1ピークに足す。Courtのverification unitsが上限を超えていても、その理由だけではTB1を拒否しない。Court側の受付は検証量を従来どおり加算する。未コンパイル・未実行。
+
+2026-12-06　重なる2件の資料保持は、各予約のbytesを一度だけ足す。`overlapping_claims_share_material_stock_until_the_cap` は、実測の約9.9 MiBを2件置いたあと、64 MiB枠の残りちょうどまでは受け、1 byte超過は予約を書かずに拒否する。未コンパイル・未実行。
+
+2026-12-06　マーカーturnを失ったservice vectorは、再び全ブロックのMassを専有する。共有受付はturnがある間だけ別位相のMassを足さない。`dropping_a_marker_turn_returns_the_row_to_every_block` は未コンパイル・未実行。解放処理自体はturnとvectorを同じ遷移で消す。復元時の `check_winner_stock_snapshot` は、Court slot・stock・service windowの同一予約を二重所有者として拒否し、service vectorの対応も検査する。この経路は既存のcheckpointとpruning carriageの検査に接続済みで、今回その呼び出しを変更していない。
+
+2026-12-06　受賞バイナリ `c04e3fdc9b1c50ef9cde9e5dcc53f912e9b53e54` の `remaining_winner_rates` は、マーカー位相に関係なく生存中の全service vectorのcompute Massとtransient Massを同じ残量から引いていた。現行の `service_occupancy` は、共有turnを持つ行のMassを候補のturnへ足さない。検証量は足す。turnを持たない旧行は全ブロック分として残す。この差分は未コンパイル・未実行。停止中の node-1 の最新WAL `000243.log` では、同じ予約が37回とも次の値だった。期限 1457629、turn `(2, 0, 180)`、service vector は close 1480、hard 1454616、compute 92061、transient 200460、verification 45785376306。別の位相は無かった。SST `000242.sst` にも同じマーカーキーが2回ある。これは選択tipの状態復元ではなく、書かれた予約が位相0を持つことの記録である。同じWALの `G14TRCL5` は Claim `b3993e6a4959ff7f147d871745bd51b840a4ddb3f9432d708f9adeafd78165669b1a7ba9e19ff641db6475f761fec5f51dbd18af6867d6872d23730af43ed8bc` を期限 1457629 と turn `(2, 0, 180)` に結んでいる。`G14CLK01` の hard は 1454616 で vector の hard と一致し、accepted 1485 は close 1480 以上である。`G14VCLM1` は compute 92061、transient 200460、verification 45785376306 で vector と一致する。したがって現行の所有者検査はこの行を壊れた予約として拒否しない。位相1は空いている。2件目は同じ幅180ならこの transient を足さない。検証量は2倍の 91570752612 になる。`live_phase_zero_assignment_admits_the_same_rate_on_phase_one` はこの形を、assigned stock・時計・rate・Claim turn ごと再現し、位相1への同じ rate の受付と、位相を持たない検査の拒否を見る。同じ Claim の搬送は DAA 1820（位相0）では自分の turn であり、DAA 1980（位相1）では外れる。最新WALでは期限 1457629 の `G14SSLT1` が37回あり、値は `Some(Claim)` に版タグを付けた66 byteである。`G14SWIN1` と `G14CSLT1` は0回なので、所有者検査は割当後の stock 経路を通り、版なし stock としては拒否しない。未コンパイル・未実行。
+
+2026-12-06　`two_shared_slots_reserve_when_only_one_slots_mass_fits` は、実測の1 slot分のtransientしかない容量へ、共有カレンダー付きの2 slotを `reserve_winner_service_vector` で書く。合算すると拒否される需要は、書込み前に拒否する。未コンパイル・未実行。
+
+2026-12-06　先行ClaimのCourt hard 1,454,616は、Original受付1,485に採用プロファイルのhard 1,453,131を足した値である。`deadlines` は `hard_until = accepted + policy.hard`。公開テンプレートの原時計は notice 3,799、data 6,872、reexecution 128、filing 1,144、adjudication 8、inclusion 32、hard 12,239、単位2 DAA、slack 256、supplier delay 1である。v5の `configure_deferred_award_duty` はマーカー周期 `180 * 2 + delay = 361` を新しいサービス単位にし、data・filing・adjudication を `ceil(原期間/2) * 361` で伸ばす。dataだけで 3,436 * 361 = 1,240,396 DAAになる。reexecutionは3倍の384、inclusionは周期360へ上げる。合計hardは 4,799 + 4,012 * 361 = 1,453,131。1,485 + 1,453,131 = 1,454,616。materialとliabilityは原時計のhard超過分3,002を足し、1,485 + 1,456,133 = 1,457,618。予約キーの1,457,629は資金期限であり、このhardではない。マーカー暦が実際に要求するのは単位361以上、inclusion・filing・noticeが周期360以上であることだけで、6,872 DAAのdata期間を約181倍する必要はない。ただしこの長い時計は既にgenesisの合意パラメータと先行Claimの署名期限に入っている。ここで式を戻すと既存DBの再生と先行契約が別プロファイルになる。今回の検証ビルドではこの式を変えず、先行期限を維持したまま第2 Claimの受付へ進む。
+
+2026-12-06　型検査と対象回帰。`cargo test --locked -p kaspa-consensus-core --lib` は HEAD `e871dd3ea09f7ed55d0462391cbeb045df4e9673` を期待commitにして実行した。作業ツリーは未commitの差分を含む。`live_phase_zero_assignment_admits_the_same_rate_on_phase_one` を含む11件は各1 passed、失敗0。初回の試験コンパイルは `candidate_carriage` の試験が兄弟モジュールを `super` で参照して失敗し、`super::super` に直したあとの再実行である。`cargo check --locked -p kaspa-consensus --tests` は、templateのタグ参照を8 byteの値にしてから成功した。exit 0、dev profile、1m10s。`cargo build --locked --release -p kaspad --bin kaspad --timings` は exit 0、13m59s。成果物 `target/release/kaspad` の SHA256 は `2f8ccb49e5b6b99c790e67aa8f96734d4070614c2896d0a10a901c3bcc4034d7`。このバイナリは `--print-paid-devnet-genesis` を持たない。4ノードの起動入口 `misaka-rfc12-private-node` を `--features private-integration-config` で release した。exit 0、12m21s。SHA256 は `1cd4c88bba3cb1240d77b4fc06a99a9a5b9db43f56fb5e46d165fc76ac38de94`。`--print-paid-devnet-genesis` の consensusParamsId は `ac6dc59b62a722e139aae09801d998d2a0bb299854213fc230afe8bb50107322`、schedule は `c572b29d820b48e0fa8c36fe7bb11ce77ef442306de1ee52a66d195a431b6e92` で、既存devnetのcheckpointと一致する。時計は hard 1453131、単位361、幅180、周期2。4ノードを既存DBでこのバイナリから起動した。4ノードともRPCのconsensusParamsIdとscheduleが一致し、選択sinkは `47d8a5d0abee92be2f452b670c5f0e97c24e93afc651e1599e098821e69de04cd51c937bcc716f4c4bd32d53af5e87d3c21c082e60cc55e133372c99e2ab1eff`、virtual DAA 1820で、checkpoint-3641と同じである。選択tipの状態carriageは4ノードとも state root `4758635c16acd236056318b2fc7ecfdc1827d1f4f9928ddc87e3180c6d78c752e8f8fa8d23e175aed5cb486aa709a1e9a7c7bae9babbf5451f3dd4df4d08a57f`、389,398 byte、header DAA 1820、blue 3641。node-1のcarriageには先行Claimの行が各1件ある。`G14CLK01` は accepted 1485、notice 5275、hard 1454616、materialとliability 1457618。`G14SVEC1` と `G14VCLM1` は close 1480、hard 1454616、compute 92061、transient 200460、verification 45785376306。`G14TRCL5` と `G14TRSV5` は期限 1457629、turn `(2, 0, 180)`。`G14SSLT1` はそのClaimを指し、`G14HARD1` は 1454616。第2 Claimの受付は未実施。`misaka` を `--features paid-devnet` で debug ビルドし、exit 0、8m00s。既存の登録要求（parent は sink `47d8a5d0…b1eff`、preparation `b4344c4f…90a60e`）に対する `register-paid-hex64` は、Court容量の前に `paid HEX64 registration differs from the registered decoder or funded terms` で終了した。exit 1。台帳への提出はしていない。decoderの `max_new_tokens` は2で、保存要求の decode limit 1 と max leaves 98 は全文decodeの必要量に足りなかった。decode limit 2、max leaves 99 にした要求で `register-paid-hex64` は exit 0。registration key `2c30b8be70529634340379a5409429591e15e9e1fe5c4c9d744c0cbbc655824444fec3bc868633dd`。需要は compute 92061、transient 200460、verification 45785376306。受付時の残余容量は compute 189555、transient 250891、verification 137344553588。Court bucket は既存予約1、上限10。これはCLI事前検査であり、EXEC closeの台帳受付、Original、Final、PALW受賞は未実施。
+
+2026-12-06　停止原因はCourtの合意受付ではなく、再起動時に可変クロックが付いていなかったことだった。`misaka-rfc12-private-node` を `--features private-integration-config,private-integration-clock` で release した。exit 0、13m58s。SHA256 は `a8096738041207cfbe89bcb558c92b38b5bfdc2f405b96ffbad311e97d412fed`。型検査、11件の回帰、それ以前のreleaseは再実行していない。`start_four.py` は `variable-clock/origin.json` と `clock.json` があるとき、4ノードへ `KASPA_TEST_CLOCK_ISOLATED=1`、`MISAKA_PAID_DEVNET_CLOCK`、`MISAKA_PAID_DEVNET_CLOCK_FROM_MS`、heartbeat permit、nonceディレクトリを渡す。保存クロックは選択tipのtimestamp `1796714275528` より229ms遅れていたので、再起動前にそのtimestampへ合わせた。OS時刻、既存header、DAA、時刻検査は変えていない。4ノードのRPC identityは一致し、仮想時刻は壁時計より先行した。選択tipの次heartbeat slotは120秒先で、約48時間の壁時計待ちには戻らなかった。登録キー `2c30b8be70529634340379a5409429591e15e9e1fe5c4c9d744c0cbbc655824444fec3bc868633dd61d9e2ae9c0281e151f49ebbbc4718dc716c3fd29e13a1d9` の既存packetは、期限 `deadline_exclusive` 1454968、quote deadline 1457969、親 `47d8a5d0…b1eff`、5つの未使用資金入力、再提出で同じ5つのtransaction idを返し、作り直していない。Metal heartbeat scannerを同じクロックのnonceディレクトリに対して起動した。4ノードの選択枝はブロック `7c175034961d6680443d7705ddb3813e85fe6bd2e91f7f7f38a4c33c89a81b11916087eb99b708370f673cfe00ac50f9273abbf5685e8caecf17051d2bc96093`、親は元のsink、header DAA 1820、blue 3642、virtual DAA 1821、timestamp `1796714531111`、algo 8。state root は4ノードとも `b8a8bf3e0b0b112cf6e9264d12b0562c1f1a46836bb0cef1b89a2c37ac668fff51bbc43b92e51c1fef1d6b6ac2922a5ada9a26868b95fd4ae812d34bf41a6689`。ブロックは `TB1EXC01`、`TB1PAY01` 3件、`FOW1MP01` を含み、coinbase extraは64 byteで `d80d40e5…` から始まる。証跡は `../mac-devnet-v5/paid-close-second-shared-funded-packet-included.json`。選択状態の `G14CLK01`、`G14SVEC1`、`G14VCLM1`、`G14TRCL5`、`G14TRSV5`、`G14SSLT1`、`G14HARD1`、`G14MBYT1` は各1件のままで、先行Claimの行は残っている。第2 Claimのservice vectorは増えていない。Originalの既存手順は、先行のsupplier response入力が `G14SOWN2` として残っているため同じ入力を再利用できない。先行lotを維持する `fund_next_supplier_inputs.py` の追加入力はまだ無い。Original、G14、Final、PALW受賞、Ticket消費は未実施。
+
+2026-12-06　先行supplier lotを残したまま、`fund_next_supplier_inputs.py` で応答出力を2件追加した。1件目はblue 3644、2件目はblue 3645に収まり、`four-node-next-supplier-response-inputs.json` を4台の選択枝で確認した。この入力で `paid-hex64` のmineを実行すると、推論の前に `missing selected EXEC certificate` で終了した。参照は `tb1_certified_exec`。closeブロック `7c175034…96093` は4ノードの選択枝に残っているが、証明書は無い。heartbeat permitは仮想DAAを1つ先にずらして置き、次のslotがquote期限へ進まないようにしてある。現在の4ノード選択sinkは `bbd4181af4d8737dd20dc7c6b3f355453a2a4d186691f59ab784495e303b54d6d954af864e06939d560e4287c59811fe60ec78da54cf838e711dc5743b5b89b2`、virtual DAA 1822、blue 3645、state root `d974acb48e96a185f66e07f0053c1f48dce4a9e6b589b77a1ec3895fd3abb657d8d7367fefe862815abf2558fd17597ad105ac8d291cdb29250b48e3e5a76854`。G14、Final、PALW受賞、Ticket消費は未実施。
+
+2026-12-06　可変クロックで選択枝を header DAA 1823、blue 3647、sink `e8ef0f6ccc5923b56024ef675175b2f32a03c3e36d76743dcbb27314fe4a9d437cefb16af4c5b22f4585fffc2ca1e029abb36af7c2c4328b07a995a61249aa23` まで進めた。4ノードの選択状態には第2 Claimの行が増えている。`G14SVEC1` と `G14TRSV5` は各2件、`G14MBYT1` は2件、`TB1/exec-hex64/` は2件、close `7c175034…96093` の receipt キーは1件ある。証明書キーは0件。node-1のjournalは同じ時刻に `TB1SFR01` の freeze certificate packet を書いた。未使用のgeneration-2手数料 `44716b04…8705fe:0` で `fund-tb1-release --stage freeze --purpose EXEC` を実行すると、`successor release outside the published interval` で拒否した。選択状態に残る mining round は close blue 3642、release DAA 1823、deadline 1828 である。公開検査 `resolve_release` はこのDAAをその公開区間に含めていない。Original、G14、Final、PALW受賞、Ticket消費は未実施。heartbeat permitは仮想DAA 1824に置き、tipを1823に止めている。
+
+2026-12-06　公開区間は選択状態の親DAAで見る。header DAA 1823のtipでは親が1822のため区間外だった。1ブロック進めた親DAA 1823で、generation-2の手数料をnode-2のready-fee.seedで署名し、4ノードの選択枝へ順に収めた。freeze `TB1SFR01` は blue 3649、release batch `TB1REL03` は blue 3651、証明書 `TB1CRT01` は blue 3652、transaction `d4948eb39532ce6dc64d69c46e26b859dff96f0584155738746a007d0410070a4353ddb41a89f3e2cc4ccab8ecfd2b5dfd67d121e8ff2cf4a94a38c38009e6ac`。次のblue 3653で receipt キーと証明書キーが各1件になった。`paid-hex64` のmineは `QF1 Original arrived at or after PANEL close` で終了した。PANEL close blue は3654で、証明書が見える状態の次の子はblue 3654になる。Original、G14、Final、PALW受賞、Ticket消費は未実施。tipは `ce372085721d55bbbe635c987d3fec8605eb16cd3f9fbd81b0baf640dd31fa49323768d05ea43c4dffeca373fa1191b1ec02e6391c9e419363b5394a227d1219`、header DAA 1826、blue 3653。
+
+2026-12-06　第2 ClaimのOriginalを拒否する規則は `Qf1OriginalAdmission::check_certified_slot_open` である。選択状態の準備済みPANEL roundについて、候補ブロックの blue score が `close_blue_score` 以上なら `QF1 Original arrived at or after PANEL close` を返す。CLIは同期済みtemplateの blue をこの候補値にする。templateは選択tipを直接の親にし、blue は親より大きくなければならない。4ノードのRPCは一致した。sink は `ce372085721d55bbbe635c987d3fec8605eb16cd3f9fbd81b0baf640dd31fa49323768d05ea43c4dffeca373fa1191b1ec02e6391c9e419363b5394a227d1219`、header DAA 1826、blue 3653、blue work `0x200e44`、timestamp `1796716761319`、state root `8d84e5dd9e8b1a300731ef87106253057e013c3372219df0e236fceec1479f72f603bc74b2abe0c5fb523125a3132a15a496e312e403f2285f03496aa6de389a`。tipは1つで、virtual parent もこのsinkである。同期済みtemplateの子は blue 3654、header DAA 1826、blue work `0x200e45`、親はこのsinkだけである。選択枝は一列で、blue 3642 が第2 Claimの EXEC close `7c175034961d6680443d7705ddb3813e85fe6bd2e91f7f7f38a4c33c89a81b11916087eb99b708370f673cfe00ac50f9273abbf5685e8caecf17051d2bc96093`、blue 3649 が `TB1SFR01`、blue 3651 が `TB1REL03`、blue 3652 が `TB1CRT01`、blue 3653 はcoinbaseのみである。証明書を処理した状態をcommitしているのは blue 3653 のheaderで、その次の選択子は blue 3654 になる。3654 はPANEL close以上なので、この子にOriginalを載せられない。証明書ブロックを親にする同blueの兄弟は blue 3653、blue work も `0x200e44` になり、選択sinkを置き換えるにはfork choiceで現tipより重くなければならない。現行templateはその兄弟を作らない。兄弟は提出していない。Original、G14、Final、PALW受賞、Ticket消費は未実施。Goalは未完了。
+
+選択状態の予約は4ノードで同じ220行だった。close receipt `E` と証明書 `S` は、第2 close `7c175034…96093` と先行close `da9922334b43cd57cc32f2a608e08196163497871285bdca9167277ccde0c8d86423f06504fdc2d08ffdc9024e1d2a5a8b82f55c5b7057f91879c8a93cd376db` に各1件ある。未処理root `e` は第2 closeだけにある。`TB1/exec-hex64/` は2件。先行Claim `b3993e6a4959ff7f147d871745bd51b840a4ddb3f9432d708f9adeafd78165669b1a7ba9e19ff641db6475f761fec5f51dbd18af6867d6872d23730af43ed8bc` の予約は `b5413ab7401a3ad29d11b15cc9c3240b216a051ff2444c38f3fceccf342feafbe2d3da8d49976c59611b051899c9237b8ce05cd18f495dd5aeeeaf6a8af65834`、資金期限 1457629、turn `(2, 0, 180)`。service vector は close 1480、hard 1454616、compute 92061、transient 200460、verification 45785376306。`G14CLK01` は accepted 1485、notice 5275、hard 1454616、material 1457618、liability 1457618、evidence bytes 9943324、source body 500000、tiles 20800。`G14TRCL5`、`G14SSLT1`、`G14VCLM1`、`G14HARD1` はこのClaimに残る。第2 Claimの予約は `46a768e8c99bf858b17556118bca7586af1a86e062e4c50f6ee0288fa69218ed1e81c294f6afbba6ddda00b6bb93e10992961bf18139bbc0f89793e8fcc856e1`、資金期限 1457969、turn `(2, 1, 180)`。service vector は close 1820、hard 1454967、compute 92061、transient 200460、verification 45785376306。`G14MBYT1` は両予約とも 20098776 byte。第2 Claimには `G14TRCL5`、`G14CLK01`、`G14SSLT1`、`G14VCLM1` が無い。
+
+2026-12-06　空heartbeat差し替えの引き継ぎ確認。隔離v5の4 RPC（38120〜38123）で getBlockDagInfo、getBlock、getPalwStateProof（kernel-aux-v32）を再照合した。全台のsinkは blue 3653（ce372085721d55bb…、coinbaseのみ）。第2 close の証明書行 S はこのheaderの親状態に1件、その選択親 blue 3652（dfa9747696c004ba…、2取引）のheaderの親状態に0件。paid_hex64::candidate_clock は選択sinkを直接の親に持つ同期済みtemplateを要求するため、3652を指定して3653の兄弟を作る通常CLI経路はない。3653を指定すると候補は最短でも3654でPANEL締切に達する。この判定は現行の通常経路に限定する。3652 headerの状態は3652本体の適用前なので、そこに証明書行が無いことだけで仮想的な兄弟の合意違反を判定することはできない。兄弟の生成・送信、DB変更、再ビルドなし。第2 Original・G14・Final・PALW受賞・Ticket消費は未達。
+
+## 2026-12-06 自律採掘Goalの通常経路
+
+基準は pre 88501446a。上記blue 3642–3654は過去の隔離実行記録。新日程の不成立拒否や予約権は新規契約版・明示fenceが必要。公開profileの発効値は未決。旧契約の期限・責任・既知seedを再利用して再登録しない。
+
+| 現行RFCと対応する同番号ADR | 通常の実装入口・復元 | 実装と回帰の進捗 |
+| --- | --- | --- |
+| 0006 §6.1、0014 §3 | qualification / stage_capacity / release_batch_carrier / qf1_original_carrier | 規範追記。PREPARED・登録・closeの全工程共通検査は未接続。厳密締切、同一DAA、blue飛越、部分予約なしを確認する |
+| 0006 §7、0019 §5 | successor_exchange::scheduled_mining_close → ConsensusApi::palw_tb1_prepared_mining_epoch → 選択状態の元assignmentのJointReady・PREPARED | 自動探索の現世代制限を解除するソース変更。元funded duty・署名journalで再検査。世代交代・再起動・再送の回帰未検証 |
+| 0019 §2–5 | paid_hex64::prepare_with_tip → read_certified_exec | CLIでstate不在・tip不一致・receipt未可視・certificate未可視・close/freeze不一致を区別。包含済み未可視の積極判定には本文照合が別途必要 |
+| 0014 §3–5、0018 §7 | deadline_calendar / private_moe2_settlement / candidate_carriage / service vector snapshot | 期限別予約の通常受付・供給・復元は未接続。既存turnと別に原子的な全slot確保、最遅反証、TB1競合を検証する |
+| 0004 §3、0008 §3、0009 §7 | Mine・Original・Replay・Final、元slot・G14 duty・Court | 規範追記。自動発見・有限費用・失効・再送の連続経路は未完 |
+| 0015 §11、0016 §4 | Award・producer・MOE3原資と責任lot | 規範追記。通常profileの原資発見と一回会計の接続を要確認 |
+| 0018 §7、0020 §6 | journal/outbox、import、通常workerの連続運転 | 契約別復元規範と連続試験条件を追記。対象回帰・4台実証は未完 |
+
+変更対象は各RFC・対応ADR・両INDEX、規約・Goal・方針書、上表の元計画探索とCLI診断のRust入口。静的なgit diff --checkを実施。コンパイル・試験・ノード起動は未実施。
+
+### 自律採掘の日程下界と契約互換
+
+RFC-0006 §6.1の、親状態commitmentが必要な通常Minerの下界を qualification::check_original_window に実装した。短時間freezeでは既存の選択親3辺とDAA安定条件を参照し、freeze carrier、release batch、certificate、可視化header、Originalを順に数える。close + 8 が最小Originalで、同blueのPANEL closeは拒否する。release DAAは独立の半開区間で検査する。旧CLIの8 blue差の判定は可視化headerを計上していなかった。
+
+新規契約を識別する容量policy digestとMainnet genesis trailer FOW1TB02を追加した。従来profileの値・FOW1TB01・既存台帳の受付規則は維持する。通常の計画予約（Reservation::make）、PREPAREDのtemplateとblock検査、CLI登録、EXEC closeの検証へ接続。合意入口は新policy限定。検査は最短正常経路の必要条件で、実推論時間・遅延・他の予約があるときの期限内供給を保証しない。記録済みblue 3642→3654はこの下界を満たし、実際のcertificate遅延で残余が尽きた事例。期限別割当・実供給・Testnet移行fenceは別途接続が必要。
+
+回帰ソースはqualificationの締切同値・DAA境界・overflow、stage_capacityの旧新予約境界、mainnet_paid_profile_uses_its_own_capacity_target_and_committeeの旧新genesis読取。静的なdiff --check通過。コンパイル・回帰・4台実証は未実施。
+
+RFC-0008/0009/0015の部分接続。G14 Replayの生成と提出時再検査（paid_hex64 / paid_submission）は、認証された元ClaimのBMR1責任行から必要な同意carrierを決める。3取引の場合は責任carrierの検査を通した後、先頭2取引を元dutyと照合する。通常網の事後Court付きFinalは、新policyを署名した元assignmentと元Claimの事後契約を permits_early_paid_final で照合し、CLIとprepare_fow1_success_finalで同じ受付境界を用いる。fow1_public_final_cutの承認・lot・Court・期限、既存一回性検査を経由する。全worker接続、通常の原資取得・実受賞、履歴復元時の回帰は未検証。新policyは公開未有効化。
+
+### 元cohortのfreeze・share・費用付き公開の再開
+
+RFC-0006 §7、0019 §5、0018 §7。holderのscheduled_mining_closeは選択状態の元PREPAREDを使い、既受理freezeからcloseを再発見する。未freeze時の検索は正確なblueを選択親64辺単位で探し、再開cursorの枝を照合する。同一DAA・blue飛越でも近い別blockに代替しない。先行世代のfreeze票・公開済みshareは元assignmentを付けて同じholder接続で運ぶ（SFV2/SRP2）。受信側は元journal・選択PREPARED・元席の鍵を照合し、freeze票/公開shareの元の検証器を通す。現世代の既存SFV1/SRP1も保持する。旧世代向け搬送には両端のworker更新が必要。roundごとにfreeze票を保管し、別世代の同purposeが同時に存在する場合の上書きを防ぐ。
+
+common-fees.jsonの指定assignment・packet・outpoint・上限で、退任後のEXEC/PANELも元の有償義務を解決してfreeze/batch/referenceを構成する。certificateのbatch検索cursorは費用entry単位。送信前の完全な取引bytesを一意の支払入力別に保持し、再試行時は現行認可で決定論的に再構成して全bytes一致を要求する。履行の証拠は通常の用途receipt。設定済みoutpointの枯渇や未割当で新資金を調達する機構は今回の変更に含まれない。
+
+対象は successor_exchange.rs、funding.rs、freeze_votes.rs、release_packets.rs、common/release.rs。回帰ソースは公開packet名・roundへの束縛、再起動後の同一取引再送と変更拒否。世代交代・同時公開・4台通信の実証は未実行。rustfmtによる構文解析とgit diff --checkを実施。ビルド・ノード操作なし。
+
+### 元PREPAREDの周期Court契約とOriginalの期限診断
+
+RFC-0014の期限別予約について、登録署名とEXEC closeの双方で元PREPAREDの容量policy IDを参照する。新契約に限り、最遅notice後の資料要求と応答、提出、裁定に必要な主要marker数を各段階のDAA窓と照合する。幅W、周期Pの位相でn回の異なる機会を待つ保守上界は n×P×W + W−1。DAAの停滞は追加供給に数えず、包含・進行は別途必要。元契約が旧版ならdeferred-award署名digest v1、新版なら元容量policy IDを含むv2を使う。全slot同時の多軸割当とstock・供給実績への接続は残る。
+
+MinerのMine/Original準備では、元closeと候補blueでPANEL締切を先に評価し、締切後にcertificate未可視だけを返す動作を修正。その他の工程は元のcertificate検査を通す。変更対象はexec_registration.rs、moe2_exec_close.rs、deadline_calendar.rs、winner_capacity.rs、paid_registration.rs、paid_hex64.rs。周期・位相境界の回帰ソースを追加。静的差分検査のみ。ビルド・試験・ノード起動は未実施。
+
+### 自律採掘Goalの残りセッション計画（2026-12-06）
+
+今回を1回目として標準9回、見積り幅8〜12回。単一担当・同じworktreeで続ける。以下の回数は作業量の目安で、承認待ちの時間は含めない。各回は実装入口・静的確認・未検証項目をここに残し、未達条件があれば次回の先頭へ繰り越す。第7回までの終了条件はソース上の接続、第8・9回は実行結果で判定する。
+
+| 回 | 対象 | 終了条件 |
+| --- | --- | --- |
+| 1 | EXEC日程の残余窓 | 計画予約・PREPARED・登録・closeが元契約を参照し、公開下限とblue締切を同時に満たせない新計画を拒否。境界・旧契約の回帰ソースを確認 |
+| 2 | Court共有予約 | 全slotを既存義務・TB1・通常取引・保持量と照合し、失敗時は部分予約ゼロ。Original付替え、template、block、供給記録・解放・importを同じ契約に接続 |
+| 3 | Miner・holder | 初期認可から有償登録、元roundのfreeze/share・証明書の用途受理、実推論・自然当選・Original提出までworkerを接続。手動request作成を除く |
+| 4 | PANEL・G14・Final | 元PANEL公開から選出1席の再実行、承認・反証と正規Final提出まで状態を監視。費用枯渇・期限切れを識別 |
+| 5 | 原資・受賞・経済 | 通常profileの原資と元Ticket・責任lotを照合。受賞生成から原子的な拘束・消費・未受賞失効へ接続。原資契約に要採択事項があれば特定して提示 |
+| 6 | 復元・診断 | restart・reorg・重複送信・世代交代を各workerの入口に接続し、元署名・未決Court・一回性と次動作を照合 |
+| 7 | 回帰・隔離試験準備 | 上記の通常入口に対する回帰、2 Claim・4台の障害試験と起動manifestを用意。未接続箇所を再点検し、揃ってから対象commit・binary・featuresを示してビルド許可を求める |
+| 8 | 明示許可後のビルド・回帰 | 残容量・commit・成果物digestを確認し、必要な対象を一括ビルド。対象回帰の実行結果・不合格の修正を記録 |
+| 9 | 隔離4台の実証 | 手動stage操作なしで、先行責任期間中に後続Claimも受賞。障害復旧後を含め4台の選択枝、state root、元Ticketの一回消費・責任・会計を照合 |
+
+見積りの主な変動要因は、Court多軸割当と既存台帳の互換、通常網の原資取得契約、初回ビルド後に判明する統合差分、自然当選と隔離4台の復旧。第2・5・8回の終了時に実績で残数を見直す。公開網操作は行わない。
+
+第1回の実績。短時間freezeのcarrier自身が元release DAA以降にしか受理されないため、観測headerのDAAから公開下限に達するまでの最小選択辺数と、その後の4辺をPANEL締切と照合した。qualification::check_short_release_reachableをReservation::make、元assignmentのcheck_paid_window経由でPREPAREDのtemplate・block、登録CLI、EXEC closeへ接続。準備前の観測DAAと将来のEXEC close blueを同じ位置として計算しない。旧容量policyにこの新しい拒否条件を課さない。RFC-0006 §6.1に計算根拠を追記。締切同値、1辺の余裕、DAA差の切上げ、overflow、旧契約と新契約の同一計画の予約回帰を追加。変更したRust 6ファイルをrustfmtで構文解析し、git diff --check通過。回帰実行・コンパイルは許可後。第2回へ引き渡すのは、日程に収まる位置の実資源割当と未供給時の扱い。
+
+第2回の途中経過。既存のfold_exec_close_v1は書込み前に全slotの保持量を合算し、共有slotについてはpreview_shared_winner_slotsで検証量を合算、異なる位相を予約していた。通常templateでは空き位相が1つあるかだけを照合していたため、空き1つに共有2枠を要求するcloseを残す一方、全占有時は共有0枠のcloseまで除外していた。exec_close_carrierで元payload内の共有契約行だけを数え、通常・refill両方で受付と同一の位相集合の空き数に照合した。署名・容量・stockの最終検査は従来のblock foldが行う。
+
+資料供給の単一座標・複数座標バッチでは、元Claimの周期位相の先頭へ直接進み、正規範囲内で既存資料予約・旧Court役務・他Claimと照合する。元の応答期限と包含遅延は維持する。snapshot/import・Original付替えに共通のvalidate_service_vector_snapshotは、閉区間が重なる予約のperiodまたはwidth不一致も拒否し、旧予約の終了後は別のcalendarを認める。追加回帰ソースは混在closeの符号化、位相到達・overflow、snapshotの締切同値と翌DAA。対象5 Rustファイルの構文解析とgit diff --check通過。コンパイル・試験は未実行。
+
+第2回の終了条件は未達。任意の選択位置に対する段階別・複数slotの配置を通常受付と状態行へつなぐ作業、非供給・解放の照合を継続する。現時点の稼働経路は依然として周期位相に基づく。原計画の第2回完了時に残数を再見積もりする。
+
+第2回の続き。新しい短時間freezeの元policyに限り、署名済みの最遅noticeとdata/reexecution/filing/adjudicationの各DAA幅、段階別marker数をPeriodicCourtStagesに導出した。各slotについて、元位相に属する次の完全な周期窓、最後の選択位置のDAA上限、段階締切を配置する。CLI署名前は全位相、EXEC closeのfoldは選択親と同バッチ先行slotから割当てた位相で、最も早いhard期限までに全段階が収まるかを書込み前に検査する。受付・保持の新行は既存G14TRSV5の74バイト形（旧10バイト）、付替えはG14TRCL5の83バイト形（旧82バイト）。元行の寿命と解放処理を継承。既存のstockとMass・検証役務の上限検査を併用する。
+
+Original付替え・snapshot/importで元phase、所有者の版、段階の期限を再照合し、資料状態CLIは選択状態から各段階の最初と最後のDAA・元期限・marker数を返す。最新noticeのための周期枠配置であり、経過した周期を実供給と認定しない。旧新2slotのfold/付替え/undo/redo/snapshot検査と版欠損の拒否、完全位相の締切・overflow回帰を追加。位相をまたぐ共通枠への多軸割当、TB1主要markerの競合と追完の検証は残る。
+
+Original受付では元予約から読み出した段階条件を、元の署名済みservice clock・local/split上限・post-Final契約から再導出して照合する。対象Rustの構文解析とgit diff --checkを実施。型検査・回帰実行・隔離4台は未実施。
+
+第2回・資料応答枠の追完。段階別予約を持つClaimでは、予約位置が空、別の主要marker、またはDAA飛越で過ぎても、未応答の座標を元の包含遅延・応答期限・費用権限内で次の空き位相へ予約する。元G14MTRN1を保持し、追完中だけ逆引きG14MRTY1と追完識別付きG14MTD01を保持する。満了時は追完予約を外し、回答そのものの未決状態は既存の期限・裁定処理に委ねる。回答受理時は同じ座標の将来枠を取り消す。追完を空block観測や供給者defaultの根拠にはしない。選択枝上の差分でundo/redoし、importで追完枠と逆引き、元区間、費用付き包含遅延、位相、未応答状態を照合する。旧契約に追完枠を発行しない。
+
+通常templateとrefillでは、候補に含まれる署名検査済みの応答・参照が元slot、actor、予定位相、署名済み入力・手数料・残予算、予約Massと公開資料に一致したとき、その応答を他の主要markerより優先する。確定済みmarkerのあるtemplateへのrefillは既存選択を維持する。通常holderのscheduled opening検索が同じ追完枠を読み、CLIの資料状態は元区間と追完DAAを区別する。これは候補生成の局所優先であり、採掘者による実包含を保証しない。
+
+追加した回帰ソースは2slotの選択状態から元割当87を飛び越え、候補88で89へ追完する例。予定が尽きても未応答が残ること、retry位置の空blockでdefault観測が生じないこと、snapshot・枝の巻戻しを照合する。静的差分検査と対象Rustの構文解析を実施。ビルド・回帰・ノード起動は未実施。第2回の残りは、時間が固定されたTB1 close等を新規Court受付の位置選択に反映し、逆向きの受付でも保護すること、資料以外の段階と共通枠の検証。
+
+第2回の続き。TB1の既存stage行からEXEC/PANELの固定close blueとrelease DAAを復元し、段階別Claimで具体的な資料応答・追完を探す際にclose可能区間を飛ばすようにした。逆方向ではOriginal日程policyのTB1 assignment受付と台帳foldで、同区間の既存G14MTD01を範囲検索し、競合時は書込み前に拒否する。blue差・最大DAA進行・排他的release・経過済みblueの境界を回帰ソースに追加。静的確認まで。EXEC closeでの全slotの段階位置の確保、実要求前の段階枠の逆向き保護、共通資源の配置と統合回帰は残る。
+
+同じ競合検査を具体的な応答予約に加え、最新noticeに対して予約する取得・filing・裁定の段階枠へ接続した。EXEC closeの全slot書込み前と個別予約でTB1のclose候補区間を照合する。逆向きのTB1割当では、未経過の段階予約を期限順に引き、段階の先頭から末尾までの範囲内で所有位相に一致するDAAだけを競合とする。2slot回帰ソースにOriginal付替え前後の段階両端と直前の別位相を追加。別の空き位相への再配置、共通資源の多軸割当と実行検証が残る。
+
+第2回・複数slotの再配置。元policyから段階別日程を導出する通常登録CLI、EXEC closeのtemplate/refill、全slot受付で同じplan_court_phasesを参照する。全体のstock・Mass・検証量を検査した後、空き位相と各slotの全段階期限・TB1固定closeから適格集合を作り、最大16位相の増加路で異なる位相を全slotに割り当てる。台帳への書込みは選んだ位相を再検査し、同じ位相を保持する。段階契約なしのcloseは従来どおり。通常登録は単一slotの現時点の見通しであり、将来の予約を確約しない。2slotの制約付き再配置・全体拒否、16位相上限の回帰ソースを追加。構文解析と差分の空白検査のみ実施。通常取引・TB1・Courtを差引いた候補位置への多軸割当、期限別の共通枠と供給実績は引き続き実装対象。
+
+第2回・候補位置での実供給。通常templateの予約済み資料応答は、全候補から一意の参照を先に要求すると別Claimの参照1件で優先選択できなくなっていた。選択状態の予約ID・元Original・slot・未決caseのattempt・供給者の署名済み両入力から対象の組を選ぶように変更。個別実取引のcompute/transientとUTXO由来のstorage Mass、標準取引上限・手数料、組の保護Massを照合し、refillで選択済みの参照を保護する。競合参照と別主要marker・通常の付随取引が同時にある分類回帰を追加。git diff --checkと対象Rustの構文解析を実施。コンパイル・回帰未実行。対象は実供給候補の選択であり、将来位置の全軸事前割当と4台の実証は残る。
+
+第2回・取得開始の繰下げと段階別Mass。固定TB1 closeと最初の資料取得枠が重なる場合に、同じ位相の次の完全な窓へ進んでも全段階が元期限内かを登録・template・全slot受付で照合する。繰下げ時のみG14TRSV5に実際の開始DAAを追加し、元10/74バイト行と新82バイト行を読める。付替え、snapshot、後続TB1割当とCLIは同じ配置を復元する。各段階のDAA区間で同時になるTB1のcompute/transient Massを共用枠から差し引く。通常取引の外枠と独立の検証量上限は維持する。期限内繰下げ・期限超過・不正開始行、異なるblue/DAA窓の半開区間境界の回帰ソースを追加。変更Rustの構文解析とgit diff --checkのみ実施。bytes・contextual storageの全段階の事前確保、実行検証は残る。
+
+第2回・搬送bytesと実入力。登録CLIは段階別のnative推定bytes、slotの需要と空きを既存transient係数から導出する。参照付き有償グループはoutbox保存前と送信前に、重複入力とcompute/transient/storage commitmentの各合計を検査する。既存Claimの供給予約入力を登録・Original・一般の手数料から除き、所有Claimの応答は元ペアと元料金を使う。再提出時にも選択状態の予約を照合する。
+
+Moe2PreDrawQuoteには全提出者のfee outpoint・釣銭条件がない。SupplierFundingで保証する応答以外の将来storage枠には、元署名で拘束する入力条件またはstorage予算とprofile上限の決定が残る。実入力での包含検査を登録時保証には数えない。bytesの切捨て、storage合計の上限同値・超過、保存前の拒否を回帰ソースに追加。構文と差分のみ検査した。
+
+第3回・登録から採掘までの通常CLI。register-paid-hex64 の初期認可に --mine-request と --original-output を渡すと、登録slot照合・登録packetの永続化・通常送信に続き選択状態を監視する。既送信の登録には follow-paid-registration を使える。元freeze親の子と、選択状態の準備・freeze・EXEC証明書・認証済みbody内の署名済み登録取引hashを照合する。PANEL closeに達する候補では期限切れ。mine認可のclose_blockは探索結果から設定し、既存の推論、自然当落、署名済みOriginalの保存・送信を使う。初回のPREPARED探索、holderとの連続稼働、落選の永続記録、送信後の包含確認と自動復旧は残る。第2回の将来storage予算も未決。ビルド・試験は未実施。
+
+第3回・Originalの包含と再開。通常Minerは自然当選した署名済みgroupを保存し、選択親のClaim受付、同じEXEC証明書、認証済みOriginal本体の全署名済み取引、Ticket選出PANELのslot受付を照合して original_included を返す。tip自身がOriginalを含む間は次のheaderの状態commitを待機する。既存groupの再送でも署名と元期限を維持する。follow-paid-registrationの再起動では既存Originalを登録のclose・slotと突合し、submit-paid-hex64 --follow-originalでも同じ包含監視を再開できる。落選は出力packet名に .miss.json を付けた別ファイルへ原子的に記録し、同一登録tx・genesis・close・証明書・slotと元targetを照合して再計算を省く。履歴が利用できない場合の復元、PREPARED探索、holderからFinalまでの連続動作は引き続き対象。静的確認のみ。ビルド・試験・4台の包含確認は未実施。
+
+第3回・初期認可からのPREPARED検出。通常CLIの mine-paid-assignment は対象common TB1 assignment・有償登録条件・Miner認可を一度読み、選択状態のjoint ReadyからPREPAREDとEXEC/PANEL組を特定する。PREPARED headerの親台帳をRPCのcommitmentと照合して保持し、登録親・quote anchorを省略した初期認可では、それぞれclose候補の選択tipとPREPAREDの選択親を署名前に束縛する。明示anchor、金額、元期限、モデル条件は既存検査を通す。候補templateのblue/DAAがEXEC closeを満たす時だけ署名し、登録保存・送信から既存Minerの当落・Original包含確認まで接続。既存の固定親指定CLI・オフラインのPREPAREDファイル検査を維持。初期認可と固定親要求のJSON互換を回帰ソースに追加。構文・空白検査のみで実走未確認。PANEL方向署名を要する契約の取得、役割の実接続と後続Claimの自動開始は残る。
+
+第3回・PANEL方向署名。MOE3受賞は原資の1/20が正なら選出actorのEXEC close時点の両署名を必要とする。通常Minerに候補別の署名コマンドを接続。各actorは自身の選択状態・割当と登録bondを照合して台帳の支払先を署名し、Minerは既存TB1PAY01の検証を経て手数料付きcarrierを登録groupへ追加する。固定済み方向ファイルとの混在も同じ検査を通す。両方の自動登録入口で候補別の署名範囲を確認し、未被覆の独立候補が残る登録を送信しない。候補除外・不足の回帰ソース追加。RFC-0019に実際の入出力を記録。ビルド・署名者間通信・実枠内での包含・4台実証は未実施。
+
+第4回・G14/Finalの通常担当。follow-paid-claimで各担当は初期のassignment・slot・既存replay/final認可から選択枝の元EXECとOriginalを検出する。資料請求済みの有無に依存しないslot索引を既存材料dutyと共用し、PANEL証明書・選出席と照合。選出1席は既存完全再実行・責任署名を通し比較不一致を保存、Final提出者は通常受付を再評価しながら別の費用認可で提出。再起動時に保存groupと元Claimを照合し、選択親のG14受付またはFinal receiptで判定する。資料請求済みのslot解決と空slotの回帰ソースを既存fixtureに追加。変更Rustの構文確認とgit diff --checkを実施。ビルド・回帰・4台実証は未実施。資料不足時の自動請求、比較不一致からの根拠別のCourt提出、通常受賞builderの接続は残る。
+
+第5回・通常受賞builderの接続。follow-paid-claimのaward認可は元assignment/slotのOriginal・attemptを選択親のFinal receiptに結び、moe3_funding_statusの成立を待つ。既存の専用補助金を利用し、producerの初期認可があれば通常templateで検査した親別依頼を永続化する。依頼数はgenesis・予約ごとに明示上限を持ち、同じ親の競合では先着を保持する。既存の単独依頼ファイルも読める。元の署名済み受賞groupを保存し、再送は現在の専用原資と元workを通常受付で再検査。受賞receipt・Ticket/attempt/workの消費・原資・会計保存を照合して初めて受賞を報告する。producerの親別読取りとbuilderの依頼枠・中断復元・競合の回帰ソースを追加。構文と差分を確認。実行検証・2回連続受賞、経済台帳の障害復旧試験は未実施。
+
+第6回・有償登録の中断復元。mine-paid-assignmentの既存出力一律拒否を修正。読み込んだ同一の初期認可から登録記録を特定し、署名済みgroupをfsync/no-clobberで保存した後に登録出力を同一inodeとして公開する。既存署名の送信、部分送信後の再開、進んだ選択枝の包含監視に同じ入口から戻れる。登録の一部だけが入ったブロックを採掘の根拠にしない。実推論前のclose・証明書の拘束を永続化し、reorgで別seedに進む経路を止めた。確定済み登録からOriginalを復元するとき、元context・証明書からattemptを再計算する。G14・Final・受賞も保存済み取引を選択親に対して再検査して送信する。復元公開の競合・別認可・二重抽選拒否の回帰ソースを追加。受賞原資依頼の枠ファイル名が一般的な255バイト上限を超える問題も修正。Rust構文と差分のみ検査、実行試験未実施。
+
+第7回・連続受賞の4台照合ソース。隔離Devnet限定の読み取りCLIを追加。4つのloopback RPC・異なるP2P ID・同じ選択tipを要求。第2登録直前に先行miner lotを検査し、第2受賞直後の状態commitで両受賞の責任lot、原期限、予約、EXEC/PANEL証明書・承認・Final・別々のTicket消費、署名済み原資条件、受賞coinbase実出力と会計を照合する。現在tipと履歴の証拠を4台で独立に再構成し比較する。期限同値の拒否を回帰ソースへ追加。構文と空白のみ確認。実台帳、正常workerの起動・障害時の再起動・reorg、Prunedでの観測に必要な履歴の取得可能性は未検証。
+
+第3・7回の繰越。通常Minerに mine-paid-series を追加した。既知の異なる割当を初期認可し、先行の自然落選または選択Originalの包含後に次の登録を監視する。各割当の既存署名journalを再利用し、別genesisを拒否する。再起動時は各割当の元の選択履歴を再確認する。重複割当拒否の回帰ソースを追加した。未知の後継割当の発見、先行履歴をPrunedで取得する条件、4台での2受賞は未検証。
+
+残りの見積りを標準6セッション（5〜9）に更新する。作業単位の1〜7には着手済みだが、実走合格した工程はない。今後は (1) Courtの共通容量・保存予算・供給記録を照合、(2) 資料不足と再実行不一致から請求・反証・期限処理へ接続、(3) 後続割当発見と再起動/reorg・Pruned履歴の復元を接続、(4) 4台起動manifest・障害回帰と仕様/実装の突合せ、(5) 実装完了と明示許可後に一括ビルド・回帰実行、(6) 隔離4台の連続受賞・責任重複・会計・復旧の実測を行う。前半4項目の欠落または実行不合格は繰り越す。許可待ちと自然当選までの経過時間は回数に含めない。
+
+残り計画1・共有Courtの資料応答。追完枠の作成で元の供給契約だけを読んでいたため、応答・参照の2入力の現所有者と残額を調べる通常workerと同じ qf1_current_supplier_reply_funding を使うようにした。費用不足では次の枠を消費せず、元の請求・期限を保つ。通常template/refillでは、応答と参照の入力を使う他取引も競合とし、refill前に残った取引との衝突も照合する。通常CLIの生きた請求の診断に、正規の予約行・現在の支出認可・予約時刻に基づく状態と、元枠の空block観測を追加。回帰ソースに残額ちょうど/1不足、両入力それぞれとの競合を追加。Rust構文とgit diff --checkを確認、実行前。全段階のcontextual storage予算・隔離4台の実台帳での供給量は未確認。
+
+残り計画1・通常workerの実搬送量。段階別契約の登録見積りとEXEC closeで、G14責任同意（席・bond所有者の2署名）を含む承認3取引と、登録context付き参照を含む受賞3取引のcompute/transientを計上。CLIの段階内訳にも追加。通常の署名済みEXEC登録・参照付きgroupでは、保存・送信前に個別標準Massと入力重複、組全体のcompute/transient/committed storageを検査する。標準上限480,000の2取引だけでも計960,000となり、標準設定のブロック上限500,000を超えるため、個別上限から全段階の将来storage確保は導出できない。実承認payload長、二段階の軸別最大、個別・合計境界の回帰ソースを更新。変更Rustの構文とgit diff --checkを確認、型検査・実行試験は未実施。
+
+残り計画1・登録前のOriginal資金検査。通常の単発/連続Minerとmine-request付き固定親登録では、PANEL支払方向も揃ったEXEC groupから対象slotを復号し、owner・選択producer bondとbeneficiary、登録・将来Original・供給応答間の手数料入力重複、既存bond・Court入力予約を照合する。署名済みcloseを同じ親へ再送する入口でも再検査。Originalは初期認可にある3入力（供給同意付きは4入力）について、slotの実context長と各carrierの通常手数料から支払後の釣銭を計算し、個別標準上限・group全体のcompute/transient/storage Massを登録前に検査する。入力額は初期認可値であり、将来のUTXO予約・全役割の経済保証を示すものではない。回帰ソースに費用の段階間重複、供給者の入力・bond競合、手数料上限不足と過小釣銭を追加。構文と差分検査まで、実行検証前。
+
+残り計画2・G14不一致の引渡し。選出席にhistory_filing_directoryを初期設定すると、登録jobのEXEC入力反証が通常Court検査を通れば、元Claim・Original block別の本文を永続化する。Answer/Readout/Trace差では端末レコード調査の依頼を公開資料holderへ渡す。holderは現枝のHistoryWorkから末尾Answer・Traceを解決し、資料不足を通常有償請求、認証済み資料をEnd/TraceGeometry検査へ接続する。終端に矛盾がない内部差は既存history_model担当の局所化が必要。選出席の復元は元dutyのmismatch決定と元blockの引渡し記録を要求し、選択枝上のRefutedまたは元期限を監視する。引渡しだけで裁定済みにしない。旧history.filing読取りを維持。回帰ソースは同一再保存・異なる本文の拒否・別block・資料要求の分離。構文とgit diff --checkを確認、ビルド・資料往復・4台実証は未実施。
+
+残り計画3・後継割当の自動発見。CLIのmine-paid-assignment・follow-paid-claim、連続Minerのmanifest、PANEL方向署名者が既知の先行cohort authorityから選択枝上の唯一の後継行を参照できる。割当側authorityとの一致を照合し、genesis・先行authority・後継割当・後継authorityを各出力先にno-clobberで保存。異なる後継が選ばれた場合の再認可・再抽選を防ぐ。元の割当直指定との互換を維持。連続Minerは異なる指定が同じ実割当に解決された場合も2回目の登録を拒否する。各担当の初期認可には先行authorityが必要。準備前の行欠落、旧指定、競合する枝と再起動時の拘束を回帰ソースに追加。構文・空白のみ確認、署名・受賞の実台帳試験前。
+
+残り計画3・Pruned Minerの登録復元。署名済み登録の親blockの子一覧を毎回取得していた。試行記録がある場合はそのclose、短窓freezeが選択台帳にあればそのcloseを使い、短窓契約の公開待ちには過去親を要求しない。receiptの親・準備・freeze、選択EXEC証明書、元の全署名取引組を照合する。既存試行と異なるcloseは拒否。旧日程の初回発見と保持本文がない場合はRPC履歴に依存する。試行記録のslot分離・再読込の回帰ソースを追加。実台帳・Pruned IBD・再起動は未検証。
+
+残り計画3・G14/Final/受賞担当の復元。通常 follow-paid-claim は共通割当の元policyで短窓freezeを要求する場合、選択台帳のround→close行を待ち、公開前に過去の親をRPCでたどらない。毎tipで短窓記録の準備・freeze・公開blockを検査し、reorg後は旧closeのcacheで代用しない。元EXEC公開期限まで記録がない場合と、Originalの期限後にも選択G14 dutyを取得できない場合の停止理由を分けた。Miner・holderと同じ元policy判定を使用する。期限直前/同値/再起動後、別freeze・失われたcloseの回帰ソースを追加。旧native-finality日程の履歴探索は残る。Rust構文と空白のみ確認。ビルド・実行試験・4台受賞は未実施。
+
+残り計画4・隔離4台の通常worker起動入口を追加。外部start_four.pyの単一原資要求ファイルとbuilderの親別directoryは別入口だった。リポジトリ内のpaid_autonomous_four.pyでnode/CLI/topology digest、埋込node commit・時計feature、genesis/params/schedule、原資要求先、4 DBとportを照合。同期後にmine-paid-seriesと各割当のfollow-paid-claimを初期設定から起動する。時計制御・Claimの手動stage操作は含めない。構文・差分検査まで。実manifestの鍵/資金/role配置、CLI featureの動作、障害復旧、2件の自然受賞とも一括ビルド後の確認を要する。
+
+残り計画4・隔離4台の連続受賞採取。任意の --award-report を起動入口に追加。各builderの終了出力から異なるClaimを特定し、受賞blockの選択blue順で通常のreview-continuous-awardsへ渡す。独立の4台照合後に新規JSONを原子的に保存。同一tipの伝播・第2受賞の状態commit待ちだけを次の共通tipで再試行する。照合中に先端が伸びても元検査点が選択枝にあり4台の終了時sinkが一致することを確認。自然落選等で対象Originalが無い場合は登録時のPANEL closeを過ぎた選択状態と認証済みintake indexの両方から監視終了を判断し、抽選結果は推測しない。順序・重複・証跡上書き拒否の回帰ソースを追加。構文と差分のみ確認。実走・故障復旧・連続受賞は未確認。
+
+残り計画4・連続受賞の責任lot監査を修正。責任中の最終DAAを排他的上限として1早く落としていた。署名済みCourt clockのliability_until+1と実lot期限を照合し、最終DAAと翌DAAの回帰を区別。Originalの当時の親状態・EXEC本文で通常の受付と供給者同意を再構成し、同意の有無・bond・lot・principalを照合する。選出G14席とbond所有者の原署名、Final時のnotice再計算、実lotの主体・原本・モデル・期限を照合。第2登録前から第2受賞直後まで先行Miner lotが同一であることも検査する。供給者任意の契約・欠落・余分なlot・内容不一致の回帰ソースを追加。変更Rustの構文とgit差分の空白検査のみ。Prunedノードから承認前carriageを取得できるかを含め、実行検証前。
+
+残り計画3・4。通常Minerが証明書を固定した後、候補template・供給者UTXOの照会中にtipが変わると終了していた。tip変更を型で返し、同じ初期認可のコピーと永続試行を使って選択枝の照合から再開する。別入力・費用不足等は元の拒否。隔離4台起動に任意の --restart-miner を追加。自分が起動した系列Minerの初回試行だけをEXEC証明書の永続記録後、結果生成前に停止・再起動する。報告には署名済み登録・試行の不変digestと4台の登録取引hash・close・証明書・slotが一致した受賞を要求。自然落選・別Claimの受賞だけでは復旧実証にしない。試験注入の単発性と別署名取引・試行上書き拒否の回帰ソースを追加。Rust/Python構文・差分検査のみ、注入・実採掘・再起動実証は未実施。
+
+残り計画3・4。系列Minerは選択枝で確認できた受付失効を専用終了コード38で扱い、次の認可済み割当へ進む。選択先端の変化、保存済み署名との未解決の不一致、履歴不足は失効として処理しない。native EXEC closeの期待blueではreceiptが欠けているときに本文のcarrier不在も照合する。隔離4台の再起動試験は、復旧後Originalファイルの署名付き取引組と供給者同意の有無を各ノードの受賞元で照合し、同じファイルのSHA-256を報告する。実行結果は未取得。
+
+残り計画3・4。隔離起動で全workerの --inspect-authority を実行する配線を追加。CLI自身で全系列の登録・採掘slotとowner、手数料認可と支払鍵、登録・PANEL支払・Original・供給応答入力の重複、各G14/Final/受賞担当の自身の手数料入力をローカル照合する。重複と鍵不一致の回帰ソースを追加。通常系列でも全登録の形式とslotを初回送信前に読む。EXEC履歴エラー時、元の照会tipが枝から外れたことをRPCで確認できれば新しい枝で再探索する。作業ディレクトリ直下の3環境にあるlocal-nodes.jsonは各4台だが、いずれもargvに --palw-produce がなく、連続受賞用の初期配置は未確定。実行前。
+
+残り計画4。mac-devnet-v5の標準local-nodesとは別に、local-nodes-award-v5.jsonにproducer（node 0）、鍵ファイル、bond 5d4b4387…82e5:0と候補費用入力0c42b050…40c82:0（624705411 sompi）があった。bondはcapital-owner-reviewと一致し、費用入力は保存済みfour-node-source-feeの行と一致、当時の受賞3手数料とは別。観測はblue 2987・DAA 1493で、保存されたproducerPinnedTipの先端とは異なる。現時点での未消費・登録状態は未確認。隔離起動スクリプトがこの単一候補形式を読めるよう変更。3台の指定tip・UTXO全行と照会後のtipを再照合してから指定producerを起動する。異なる指定、UTXO欠落、枝移動の回帰ソースを追加。実走・受賞は未検証。
+
+同じ起動検査に、登録/Original・G14・Final・受賞の認可済み手数料/応答outpointを接続。2件の割当について各工程の入力が重複せず、producerの指定費用入力も残る組合せを検査する。選出前の候補席は代替を許す。両件の実当選・全候補の資金存在の証跡ではない。重複のみ・代替候補あり・producerと競合の回帰ソースを追加。Rust/Python構文・空白を確認、実行前。
+
+隔離4台の連続受賞照合を更新。先着2件で照合を開始すると、中断対象のMinerが3件目に受賞した場合や先行責任期間が終わった場合に、有効な後続ペアを検査できなかった。通常builderの結果にEXEC closeを含め、選択枝の受賞・Original・登録の順序、責任期間の最終DAA、中断対象のclose/slotからペアを選定する。実証は引き続き4台の署名・台帳照合を要求する。候補が後から揃う場合、期限同値、孤立した旧受賞の回帰ソースを追加。静的確認のみ。
+
+通常のG14候補が非選出を最初に観測して直ちに終了するため、承認前reorgで自席に変わっても監視者がいなくなる箇所を修正。元の受付窓が開き承認未包含なら候補として監視を続ける。CourtがFinal前にRefuted/Unverifiedで終端した場合は未署名のFinal/award担当も当該Claimの結果を出す。選択済みFinal/受賞・保存済み後段パケットには各段階の既存照合を適用。ソース構文確認のみ、枝変更・複数Claimは未実走。
+
+通常builderの親別原資要求を修正。同じ親で2件のbuilderが競合した際、枠の確保と親別依頼の公開を共有ディレクトリのロック下で行い、通常の同時到着で公開できない側の依頼枠を温存する。依頼枠を使い切ったときは新規依頼を増やさず、元の認可で利用可能な原資を選択枝から監視する。許可枠の同時競合・上限到達の回帰ソースを更新。4台報告はClaim IDに加え、builder通知の受賞・Original・EXEC close・slot・原資・work・予約・Final marker・期限と4台再構成の一致を要求する。静的確認まで。
+
+受賞builderは未受賞失効receiptをG14 draw発見前にも検出し、Original由来のclose/slot/予約、親状態DAA、受賞とTicket消費の不在を照合してから、台帳に記録された解放量を報告する。署名済み窓にheaderだけが先に達した場合の解放報告は抑止。モデル停止時は次の選択状態を監視し、通常の原資検査がCourt反証を返した場合は当該caseを記録して終了する。
+
+計画3・通常RPCの遅延と応答喪失。wRPC内部タイムアウトを切断・サーバ拒否と型で区別。Miner/G14/Final/builderのsink監視、carriageページ、候補時計・供給UTXO頁、関連する本文読取が同じ引数で最大3回再試行する。workerのsink再取得後はgenesis・params・scheduleを照合。署名送信の応答喪失はmempoolで署名込みhashを確認し、結果が不明なら終了39として識別。通常workerだけが元の保存済み組を使い全受付と選択tipを検査し直して有界に再送する。支払先・署名・Ticketは変更しない。サーバ拒否との区別、回復、上限の回帰ソースを追加。構文と差分の静的確認まで。実遅延注入・4台受賞は未実施。
+
+計画4。隔離4台の連続受賞に --delay-builder INDEX MS を追加。対象builderだけにloopback中継を設け、新規受賞パケットの保存後、既存接続のbinaryフレーム配信を一度保留する。試験controllerは署名・取引・時計を変更しない。報告には対象builder自身の受賞を要求。review-continuous-awards --observed-award は全4台の選択受賞本文と保存済み3取引の署名込みhash・jobを照合し、保留時点のファイルdigestに結ぶ。握手・ping除外とbinary保持の回帰ソースを追加。P2P遅延、reorg実走、ACK喪失の証拠は別途必要。Rust/Python構文と差分空白を確認、実行前。
+
+計画4・連続受賞のreorg証跡。隔離起動に --require-reorg NODE_INDEX を追加。通常worker稼働中、指定ノードの選択tipが実際に除去された経路を観測する。先行受賞以降に分岐し、後続受賞までに新枝へ移ったペアに限り、元の責任重複・Ticket・会計と4台のpeer ID、除去系列、共通祖先、置換枝最初のblock・親rootと受賞照合tipを突合する。直線延長・任意区間の外の枝変更・1台のroot不一致の回帰ソースを追加。Python構文と差分空白のみ確認。枝の注入・実際のreorgと受賞は未実走。
+
+計画4の通常経路点検で、common TB1のshare中継とbatch・証明書公開が短窓のfreeze証明書を必須としていた箇所を修正。現役割当と履行中の旧採掘割当に元のpolicyを適用し、native finalityではcloseの安定性とbatch親時点のfinalityを読む。短窓は証明書包含を待つ。選択枝から得た採掘closeをローカル依頼より優先する。静的確認のみ。残りの計画は①通常workerの引渡し・公開権限の照合と境界回帰、②Courtの保存・未解決債務・復旧経路、③4台入力と実装の最終突合、④明示許可後に一括ビルド・対象回帰、⑤隔離4台で連続受賞・会計・再起動・reorgを実測。修正と再検証には追加枠を見込む。
+
+計画1・通常TB1公開の受付照合。nativeのEXEC・PANELの合意受付は、batch親のpruning境界とPALW settlementのfinalized履歴を要求する。ROLEのrecovery finalityとは異なる。公開workerが3席以上のshareからbatchを作る前と、再起動後に選択枝のbatch参照を復元する時に、それぞれの親で合意側と同じsettlement再構成・検査を使うよう修正。短窓割当は元の証明書を使用。後の親のfinality、別枝、finalizedなし、読取失敗の回帰ソースを追加。構文・空白の静的確認のみ。
+
+計画2・複数Claimの資料探索とPruned復元。通常の資料応答workerは選択枝の延長中に途中ページを完走し、前方に追加された請求・予約を同じtipでも再探索する。indexed openingは同じtipでの候補DAA変更も対象。G14の資料要求担当も選択枝の延長では後方ページに進み、枝の交代では最初から台帳を読む。回帰ソースに枝の延長・置換・候補DAA変更・再走後の静止を追加。Pruned IBDはOriginalとEXEC closeの本文を通常の99件単位で取得し、取引本文が残っていてもヘッダーが要求する非空のEVM payloadが欠けていれば再取得する。既存の本文・payloadの認証を通した後、保持済み取引のメモリ二重格納を省く。Rust構文・差分空白のみ確認。Pruned再起動・4台の責任重複と受賞は未実走。
+
+計画3・隔離4台の初期入力。local-nodes-award-v5.jsonが参照するgenesis・profile・4台のappdirは存在。mac-devnet-v5とmac-devnet-state-2b67d21d6の直下にはseries/autonomous名のJSONは見当たらず、実際の2件分の認可は未確認。従来の起動前検査はG14候補を入れ替えて入力の重複を解消できることにしていた。Minerの検査出力に隔離genesisと採掘認可の鍵から求めた適格席を追加し、各席のreplay認可と、2件の全選出組合せでの手数料入力の分離を起動前に照合する。別人の認可・片方の席でのみ費用が競合する回帰を追加。Rust/Python構文と差分空白を確認。ノード・CLIの実行と署名は未実施。
+
+計画3・隔離入力の実体確認。mac-devnet-v5とmac-devnet-state-2b67d21d6のJSON（DB・ログを除く、200 KB以下）を項目で探索。v5には登録6件、Mine 3件、Replay・Final・Award各1件。登録は2つの既知親、登録期限1454628または1454968、Mineは既知close、後段は既知close/Originalに固定されていた。自動発見用series・起動manifestはこの探索範囲では未確認。元の認可・資金・期限を転用していない。通常の新規Minerは登録認可と採掘認可のjob本文・tokenizer・token列を事前照合する。隔離inspectではreplay等についても照合し、Final/awardが元のtoken ID開示を使う場合はそのrootを確認する。別jobのFinalと元のtoken開示の回帰ソースを追加。Rust/Python構文、差分空白を確認。ビルド、4台での実行・会計照合は未実施。
+
+計画3・登録後の再起動と日程失効。選択EXEC close/freezeはあるが公開期限までに証明書がない場合、PANEL受付索引も作られず後段workerが任意の監視上限まで待つ経路を修正。選択親のDAAで元のEXEC期限を照合し、未署名の後段担当は理由とcloseを報告して終了する。連続Minerは自分の署名済み登録と一致する証明書が無い場合に次の認可済み割当へ進む。保存済み登録のPREPAREDが枝交代で見えなくなった場合は元期限まで同じ割当の復帰を監視し、試行記録・Original・落選記録があれば期限通過を自動継続に使わない。期限の等号・既存証明書の遅い発見・3種の保存記録に対する回帰ソースを追加。Rust構文と差分空白のみ確認、実行前。
+
+計画1・RFC/ADR整合。対象10組は全て差分あり。ADR-0019のEXEC照会判断を具体化し、通常Consensus API・remote計算入力・連続Miner・後段監視でread_certified_execの原因を維持した。認証状態に行がない場合と、復号不能・孤立証明書・freezeやcloseの不一致を区別する。後者を期限通過による正常終了へ変換しない。固定wireの不正行、結合不一致、待機可能な欠落、io::Errorからの原因取得の回帰ソースを追加。構文・差分空白のみ確認、ビルド前。
+
+計画2・共有Courtの予約所有者。Original受付のassign_winner_stockと受賞時の所有者検査を照合。snapshot復元でも、残存するCourt予約の所有者と受賞窓のClaimを突合し、同じ予約を複数Claimの受賞窓に割り当てる状態を拒否する。期限後にCourt予約行を回収した状態は引き続き復元対象。Finalの期限は署名済みlast_final_daaまでで、受賞窓の末尾はそれより後に設定される。Rust構文・差分空白を確認。復元・期限解放の実行結果はビルド許可後に取得する。
+
+計画3・2件分の初期資金。mac-devnet-v5の4台観測JSONで、award-fees 3件、first-worker-fee-outputs 16件、paid-claim-fees 16件、paid-generation-2-claim-fees 16件、worker-fee-outputs 48件、2世代のsupplier-response-inputs各2件の計103個の相異なるoutpointを確認した。過去の観測値であり、現在の未使用残高や新しい支出認可は未確認。paid_claim_stage.pyは選択済みEXEC close・Original・Finalを読み段階ごとに認可を生成していた。連続採掘の起動前検査を、2件の都合のよい資金組合せの存在確認から、起動対象全件の独立workerが使える費用の突合に修正。3件目の登録による先行受賞費用の消費、同一席の別認可に残る競合、排他的な席間での費用共有の回帰ソースを追加。Python構文と差分空白のみ確認。新規2件の認可確定・実走は未完。
+
+隔離入力の継続調査。local-nodes-award-v5.json指定のJSON RPC 38120–38123にLISTENはなかった。mac-devnet-v5直下の270個のJSONを読み、前回の103 outpointとsignatureScriptが空でないpreviousOutpointを照合すると28件で一致。award-feesの3件全て、paid-claim-feesの16件全て、generation-2の5件、worker-fee-outputsの4件。残る75件は当該記録内に署名済み入力を見つけなかっただけで、現在のUTXO・Court予約・支出許可は未確定。
+
+再起動と枝交代の同時発生。後続割当を固定して署名journalを書いた直後、公開outboxへのリンク前に停止し、再起動先の選択枝で後続割当が消えている場合に、登録期限で別の割当へ進み得た。保存済みのgenesis・先行コホートを照合し、元の署名journalを探して通常の復旧処理に渡す。新規署名には引き続き選択状態上の後続割当を要求する。別genesis・別先行コホートの記録を拒否する回帰ソースを追加。Rust構文と差分空白を確認。実走はビルド許可後。
+
+一括ビルド許可前の候補照合。基準HEAD 88501446af6a73820979581c89bbf532aecb8577。RFC 20本中10本とADR 20本中10本、両索引に変更。変更済み・新規のRust 61ファイルを個別にrustfmt --emit stdout（childrenなし）で解析し、Python 3ファイルをAST解析。git diff --check成功。型検査・試験・実走は未実施。変更済み/新規 .rs/.toml/.py 65個をパス順に path + NUL + 内容SHA256(生32バイト) で連結したSHA256は fe084e935dd7d5ca894e0af7fbeebac3116608703e87257498284a7d1932d154。Cargo.lockは変更なし、SHA256 c3761bbaaf35f491a721011371e7f65f6ad3ff61d3e0a2d98132749090cd2db0。Macの空き33 GiB、既存targetはduで55 GiB。toolchain 1.93.0。対象は通常featureのconsensus/core・consensus・P2P・SDK/remote・CLI/holder対象回帰、その後の隔離用kaspad --bin misaka-rfc12-private-node（private-integration-clock、既定EVM維持）とmisaka-cli --bin misaka（paid-devnet）。同一targetで重い処理を直列化し、12 GiB下限を守る。実行直前にsource・空き容量とRUSTY_KASPA_EXPECTED_COMMITを再照合。4台の新規認可・残高確認は未完。ビルドの明示許可待ち。
+
+ビルド許可待ちのキャッシュ照合。現worktreeのtarget/releaseにkaspadのdefault+evm+private-integration-clock+private-integration-configのfingerprintがあり、target/debugにmisaka-cliのpaid-devnetのfingerprintがある。いずれもnative、rustflagsは空。隔離用nodeはrelease、CLIはdevの既存領域を優先する。これらは以前のビルドの記録で、今回の変更を含むbinaryの証跡ではない。新規ビルド・実行なし。
+
+## T12候補実証 G01–G10（2026-12-06）
+明示許可により隔離試験に移行。基準88501446a＋既存差分。証跡は作業ツリー外の ../t12-candidate-88501446/logs/ に置く。G01進行中。Python test_paid_autonomous_four 初回12/13（Mac一時パスの /var と /private/var の比較）。fixtureの期待パスを正規化し再実行13/13、test_paid_*.py全体88/88（paid-regression.log、終了0）。通常CLIのpaid-devnet型検査でNativeHeapV1のPalwTransitionExtrasV1に既存のpq_authority_profile・pq_authority_carriers・pq_vacant_addressesの列挙漏れを検出。網羅列挙を更新、再型検査対象。G02–G10は今回の候補では未判定。以前のnodeの読取専用genesis照会はdevnet-1、params ac6dc59b62a722e139aae09801d998d2a0bb299854213fc230afe8bb50107322、schedule c572b29d820b48e0fa8c36fe7bb11ce77ef442306de1ee52a66d195a431b6e92。旧binaryにはbuild欄がなく今回の実動用binaryとしては未認証。
+
+G01型検査の再実行。cargo check --locked -p misaka-cli --bin misaka --features paid-devnetは上記3フィールド追加後に終了0（cli-check-r2.log、2分01秒）。同じtarget内で合意coreの対象回帰を開始。隔離4台の準備として保存済み75候補すべてのscriptを各1個の観測済みアドレスに対応付け、historical-utxo-candidates.jsonに保存。これは実残高ではない。SmolLM2資材1,866,691,136バイト、2件のjob・tokenizerの存在を確認。変速時計のoriginとcommand、heartbeat permitは存在し、permitのsinkは保存済みblue 3653の4台観測と一致する。以前のproducerFeeの固定tipはこれと異なるので、新規署名前に選択台帳で再照合する。
+
+G01：合意coreの対象回帰128合格（core-regression.log、終了0）。同じ実行ファイルでservice_vector、moe3_award、short_freeze、exec_registration、candidate_carriage等39合格（core-funding-award-regression.log、終了0）。manual TB1 capacity measurementは既定ignoreの1件。Pythonの隔離時計・障害時の進行停止10/10（historical-clock.log）。G09前提調査：既存のhost95とIBM停止時T12 datadirはローカルにあり、それぞれfiles.jsonのSHA256がverified.jsonと一致し959/953ファイルの存在とサイズを確認。各ファイルの内容照合、履歴再生、発効と資産継続は未試験。元DBの変更なし。
+
+G01隔離node型検査：cargo check --locked -p kaspad --bin misaka-rfc12-private-node --features private-integration-clock,evm 終了0（node-check.log、2分38秒）。short_freeze87容量測定もcoreテスト実行ファイルで個別に実行して合格（short-freeze-measurement.log）。debugの32証明書/96署名×5試行は0.689–0.730秒/試行。実ブロック速度・通常速度の検証には数えない。次はpaid-devnet CLIの対象回帰、CLI debug、node releaseを直列実行する。
+
+G09保存元の完全性を読み取り専用で再検証。host95 959件、IBM 953件の停止時DBについて、manifest SHA256、パス集合、各ファイルのバイト数とSHA256がすべて一致した（t12-stopped-database-check.json）。移行候補はまだこれらのDBを起動していない。履歴再生と資産・旧契約照合は未実施。
+
+G02資金準備。過去の候補75 outpointごとに保存済み支払鍵への参照を特定し、既存6鍵のML-DSA-87公開鍵から導出したスクリプトが75件すべての保存済み出力と一致した。秘密値は報告や証跡へ出していない。照合に使うOpenSSLはML-DSA対応のHomebrew版。現在のUTXO・責任予約・支出額と用途は4台の選択状態で別途確認する。型検査修正後の65ソース/試験ファイル差分SHA256は62e7b0ecd072c5424579dbe37d26f3a64575fc3be15e0fff93c1a876f7edc7c3（compiled-source-inputs.json）。Linux環境には停止中のColima arm64プロファイルが存在。公開候補のtarget ABIと実行環境はまだ未確定。
+
+G01 CLI paid-devnetのRust回帰はlib 7件とbin 25件が合格、実SmolLM2資材とscratchを必要とするretained replayの1件は既定ignore（cli-regression.log）。debugビルドは成功（cli-build.log）。CLI埋め込みcommit 88501446af6a73820979581c89bbf532aecb8577、SHA256 eddc55426a70dde63d66ef58b4d1b3891fb513504a59aaf96375c885ee9e9772（cli-artifact.json）。Git commitは基準HEADで、ビルドに含めた未コミット内容は上記ソース差分SHA256とファイル別ハッシュを参照。隔離ノードreleaseビルドは同じ直列ジョブで稼働確認。マシン空き30 GiB。
+
+G02復元の初回観測を組んだ。作業ツリー外のrestore_observe.pyは既存の4 DB・genesis・時計ファイルを利用し、全公開待受をloopbackに限定して、候補のcommit・private-integration-clockと4台のnetwork IDを照合する。最初の観測はheartbeat/受賞生成なしの一定tipで行い、候補75件のUTXO行とcommit済み親状態の資料応答予約を4台で照合する。確認後は起動した4プロセスを停止する。releaseジョブ成功後に同じ候補で実行する直列の待機ジョブを開始。実走結果はまだない。
+
+G01追加：既存の合意core対象バイナリで通常網の発効境界・Mainnet profile・計算/搬送/保持軸・Court原子的予約拒否・原資返金/復元の17ユニット回帰が合格（profile-and-economics-unit.log）。実台帳でのG03/G05/G09の合格には数えない。
+
+G01隔離ノードreleaseが13分47秒で終了0。default/EVM/private-integration-clock/private-integration-config、埋込commit 88501446af6a73820979581c89bbf532aecb8577、SHA256 588c2eca43a265e123db68c15fe48013d31d4a53f9c687509cee6aebfeed1cb0（node-artifact.json、node-release.log）。統合実動・全G01判定は保留。
+
+G02既存4ノードを候補releaseで復元。4台が同じgenesis/params/schedule、選択tip ce372085…d1219、header DAA 1826、blue 3653、virtual DAA 1826、親state root 8d84e5dd…e389a、UTXO commitment d992abe9…80961で一致。時計コマンド1796716725550 msを4台が復元した。75候補中15が未使用、うち2は認証済み親状態に資料応答予約あり。その他13の内訳は第2世代claim手数料11と次世代向け資料応答入力2。13件は現tipの完全な資金用途を確認する前の候補で、2件以上の独立工程を賄うには出力追加が必要。復元照会は終了0・4台停止。次heartbeat slot、資金分割・成熟と連続受賞は未検証。証跡 restored-utxo-observation.json、restore-node-{1..4}.log。
+
+## G11 StudioのNode不要採掘（必須）
+G01–G10に追加。公開T12への接続・配備・送信は行わない。既存の隔離4ノードをStudioの複数ユーザーが共有し、Studioごとに別のローカル鍵・支払先・認可・journalを使う。Studio本体の通常UI/APIから実LLM推論・有償登録・Original提出・通常のG14/Final/受賞まで進み、4台の受賞/報酬状態と各Studioの表示が一致することを要求する。CLI単体、mock、旧free-prompt railでの成功だけではG11を合格にしない。
+
+既存Studio checkoutは /Users/wata/Downloads/MISAKA-Studio（HEAD d2197d4）。指定元 MISAKA-BTC/LLM-Studio の main 27b5a1d を同一checkoutの llm-studio/main に取得。HEADと21/7コミットに分岐し、取得先の差分が既存未コミット7ファイル中6ファイルと重なる。既存差分を保全。現時点では両側のremote_miner.rsに有償登録〜Originalのmine-paid-series呼び出しがなく、既存palw-remote-minerとfree-prompt gateway/railは別の入口。Studio側は、Nodeの合意受付・証明書/登録/受取先の認証・署名journalを受け持つ通常有償workerを起動し、その診断と選択済み受賞を表示する接続が必要。既存のCLIローカル署名を利用し、シードやmnemonicをRPCへ送らない。
+
+検証では独立した2ユーザーの通常受賞と報酬照合に加え、Studio再起動、RPC切断、別の正規peerへの変更、同じpacketの再送、期限切れ、reorgについて、元登録・元期限・署名バイト・受賞/報酬帰属を確認する。誤network/profile・古い証明書・異なる受取人で先へ進めないことを確認。UI/APIの受理・選択枝の受付・受賞・経済成熟を区別して記録する。release候補完成判定はG01–G11全合格を要する。
+
+初回Studio変更：通常リモート採掘の設定で、json+指定、大文字ホスト、既定ポートで表記を変えた同一wRPC URLを複数ノードとして渡すことを拒否する。異なるポートは既存のpeer ID照合に委ねる。対象Rust回帰を既存target領域で開始（studio-remote-regression.log）。有償worker接続とG11実動は未実施。
+
+G11 Studioローカルのremote_miner対象回帰は終了0。test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 258 filtered out; finished in 0.01s 公開T12へ接続する既定ignoreは実行していない。
+
+G11有償worker起動をStudioの既存remote-miner開始・停止APIに接続。Node設定のmisaka_cli_path・明示Borsh endpoint、remote.paid_seriesのローカルmanifest・通常checkpointを使用し、misaka mining mine-paid-seriesを動かす。隔離ではNodeNetwork::Devnet＋genesis manifest/SHA256/economics＋numeric loopbackの組だけをdevnet-1に送る。既定outboxを旧remote-minerから分け、設定値・コマンドに秘密値を載せない。ローカルCLIのcheckpoint追加は選択headerとそのPALW状態carriageを同じBorsh接続で認証し、新規登録署名前、保存済み登録再送、Original生成前、Original追跡・再送時に照合する。旧worker起動は既存経路。Studioの対象回帰11合格（studio-paid-worker-regression.log）、CLIのpaid_submission回帰22合格（cli-studio-checkpoint-regression-r2.log）。初回CLI試験は内部follow関数に渡す引数の宣言ミスでコンパイル停止し、修正後に全対象合格。CLI、UI、Studio runtimeのビルドを直列実行中。Studio APIの実機起動・支出認可・2ユーザーの実受賞・報酬表示・復旧は未検証。公開T12への操作なし。
+
+G11ビルド完了。misaka paid-devnet debug SHA256 5c8167272da186478bae1c8ef11e87d158235fc9ed53d91b97bc2039ada94ec6、misaka-studiod debug SHA256 67c6c3dea14e098578299140f994ad7882c0143bcfb5d2e261286e072aadb01c、Studio UI build成功。既存4ノード候補binaryは変更なし。ローカルHTTPのStudio通常開始APIを立ち上げ、実binaryのCLIを起動し、空の認可をRPC接続前に終了1で拒否、その結果がStudio APIの状態とログに返ることを確認（studio-paid-api-smoke.json）。このguard試験のみmock backendを指定し、推論は実行していない。正規の新規認可を使った起動、4ノードの実受賞、報酬表示と障害復旧は引き続き未検証。
+
+G02正規資金準備。4台で既存11手数料入力の残高・owner・同一tipと認証済みbonds/auxを照合。2件の別用途の資料応答入力および既存Court予約は使用しなかった。通常のML-DSA native送金で各5出力、各500,000 sompi手数料の11取引を作成し、署名済みintentを保存後にrelay。templateの容量に合わせblue 3654–3657の4 heartbeatで全55出力を選択枝に包含。分割後合計6,861,023,992 sompi。再起動で残りを再送した際のmempool重複は、RPCのmempoolEntry名を修正し署名済み取引の内容と照合した。最後のtip eeb5ebff…6175f、blue 3657、header/virtualともDAA 1828が4台一致。候補 node 588c2eca…1cb0を使用し、全ノード停止を確認。加速は最後の計測区間で時計コマンド261.930秒／実21.745秒（約12.0倍）。100倍目標は未達。Metal探索は起動したが、採用nonceをMetalが供給したという証跡は未確認。保存先はfund-split-completed.jsonとfour-node-normal-fee-inventory.json。55出力のClaim/役割への割当、現在の正規PREPAREDから作る新規認可、連続受賞は未完。
+
+G02資金・稼働コホート。未署名のunsigned-funding-allocation.jsonに2件分の通常carrier用36入力、producerアドレスと一致する別の候補2入力を分離し、17件を未割当として保持。資料応答の入力と資金上限は新しい署名済み条件に従って別途照合する。生成2のfee stagingにあるROLE carrier 21件の全入力を4台の選択状態で未使用かつ既存資料応答予約なしと照合。4つのready-fee.seedから公開支払scriptを導出して照合し、既存各common-fees.jsonの入力・packetを全て残したままROLEの21件を追加。旧版はrole-fee-plan-backupに保存。採掘用38候補とのoutpoint重複なし。
+
+blue 3657・DAA 1828の4台で同一の認証済み状態を確認。現コホートは第2世代 b926f4d21035…、EXEC close blue 3642・締切DAA 1828、PANEL close blue 3654。過去2件のPREPAREDは存在するが、新規登録には両者とも閉じている。第2世代ROLEの窓はblue 3694/3742/3766/3790/3814/3852、公開DAA 1937、締切1969。ROLE freeze・抽選・次代コホートはまだない。旧common-readerはfunded permit horizonで停止した一方、今回のCLIは4台とも既存Claimの選択carriageを検証し終了0、同じ現行SDKで上記roundを4台照合（funding-cohort-observation.json、current-cohort-native-review.json）。閉じた期限・seedは変更せず、通常の時計とブロック生成で第2世代ROLEの開始直後blue 3695に進めるジョブを開始。結果 role-pace-fleet.log。新規２件の認可・受賞は未達。
+
+G02第2世代ROLE開始を既存4台で実証。補充したROLE費用21件を読み込んだ同じDevnetを起動し、blue 3657から3695まで38個の選択ブロックへ進んだ。終了0、4台でheader DAA 1847・tip a9e6ba2e9c00…592c、停止確認。観測区間35.496秒、時計コマンド進行2,654.014秒（約74.8倍）。既存時計の通常上限・1回120秒制限とclock permitを使用。holderのROLE VSS完了ログはnode 3・4で確認。node 1・2の完了と4台のReady包含、ROLE freeze、次代handoverは未確認。既存ROLE期限と署名は変更していない。証跡はrole-clock/checkpoint-3695.json、role-clock/blocks.ndjson、role-pace-node-*.log。
+
+G02 ROLE通常holderのReady実証。blue 3695で4席のprivate VSS custody 64/64ファイルを確認し、通常holderのfee authorityからReady 16件が4台のmempoolに到達した。blue 3808までに16/16が4台の選択枝で受理、close直前blue 3851の認証済みReady cutは4 dealerとも適格。証跡 role-ready-by-peer.json、role-ready-selected.json。
+
+ROLE closeを止めた原因。4台で対象fee outpointを逆引きすると、通常holderがTB1CRF01をblue 3816/DAA 1907で搬送し、署名済みROLE freeze位置blue 3852より早くfeeを消費。blue 3851/DAA 1925でも認証済みfreeze行は存在しない（role-freeze-early-relay.json）。previewはReady cut直後から署名を許し、合意はexact blue 3852でだけfreezeの効果を適用していた。RecoveryRoundの既存受付境界を共通化し、通常holderの生成を候補blueが元のcloseでvirtual DAAがrelease前の場合に限定。合意条件・期限は従来どおり。早すぎる3815、直前候補3851、正常3852、遅い3853、DAA締切同値の回帰ソースを追加。修正版releaseビルド開始（node-role-freeze-fix-build.log）、まだ未検証。4台はblue 3851で停止、正規closeは未通過。旧fee消費済みのため置換入力を選択台帳で再照合してから再開する。
+
+G02資料応答資金。blue 3808時点、同じsupplierのアドレスで親状態の資料応答予約・coinbase・指定Bondを除外した候補は2,200,000,000 sompi×2件（supplier-response-inventory.json）。現行local policyの2×859回の有償応答を両Claimに別々に賄える入力は未確定。正常fee・受賞原資・ROLE feeの候補と区別する。
+
+G02 ROLE修正版の再開準備。既存の早期carrierの同一支払scriptへのchangeを、元入力・選択ブロック・現UTXO・Bond不在・資料応答予約不在について4台で照合する手順を用意。成功後に既存planのrole-freeze.packet 1行だけを同じholder署名権限のchangeへ替え、元planと旧署名journalを保全する。修正版release build（node-role-freeze-fix-build.log）終了0後に、同じ隔離4台で照合・停止・置換・blue 3852限定の通常holder実証を直列実行するジョブを開始。修正版ソース差分SHA256 1039b643c3f9a4df0844ae45edbdd9b04ea064cb89b3e08f01c388b76d603ddb（role-fix-source-inputs.json）。結果未確認。
+
+資料応答資金の試算。現行manifestのnative carrier Massで reply 62,772、reference 30,924、1件あたり2×859=1,718応答。現在の2,200,000,000 sompi×2を、それぞれscriptを維持した通常自己送金（手数料500,000）で1,275,000,000および924,500,000 sompiへ分け、各ペアのreply/reference手数料650,000/325,000 sompiとすると、両出力が最終changeの保守的Mass下限を上回る。ペア最大1,675,050,000 sompi、protected pair Mass 93,696。根拠 supplier-capacity-estimate.json、supplier-pair-funding-plan.json。ここでは未署名・未送金。現在のROLE closeを先に実証し、その後に選択枝を再照合して実行する。
+
+G01 ROLE freeze修正版の隔離releaseは終了0（13分16秒、node-role-freeze-fix-build.log）。埋込HEAD `88501446af6a73820979581c89bbf532aecb8577`、コンパイル対象差分SHA256 `1039b643c3f9a4df0844ae45edbdd9b04ea064cb89b3e08f01c388b76d603ddb`、バイナリSHA256 `a0ff90195b4e42e6b8af343e6f0b00521765ca23a24de16119fecdc51c52e8e5`。featureはdefault・evm・private-integration-clock・private-integration-config。隔離genesis、params ID、schedule IDは node-role-freeze-fix-artifact.json に記録。追加の締切回帰は別途実行結果を記録する。
+
+G02検証手順。ROLE freezeの認証済み行を確かめた後、既存supplierの2入力を通常送金で各2出力へ分ける。残高だけでなく、親の選択状態証明を4台で照合し、Bondおよび既存Court予約を除外する。専用の送金補助は既存debugキャッシュのnativeトランザクション実装に対しコンパイル済み。署名・送信・選択枝包含は別途証跡で判定する。ROLE公開では、同じ4台で通常holderが生成・送信するfreeze certificate、release batch、certificate referenceの搬送と、認証済み次世代4席の確定を確認する。
+
+G02 ROLE freeze修正を4台で実動確認。旧早期carrierのchange（624,481,152 sompi）が4台の選択枝で未使用で、owner scriptが一致し、Bondと資料応答予約に無いことを確認。holder 3の既存fee planの該当1行だけを更新し、元planと署名journalを保全。初回の復元ランナーは既存証跡を再作成しようとして止まったため、読み取り専用のchange照合を呼ぶようランナーのみ訂正して再実行した。通常holderはblue 3851・DAA 1925で同一取引を4台へ送信し、元のclose blue 3852・DAA 1925の選択枝に包含。blue 3853・DAA 1926の4台の認証済み親状態で同じfreeze行とmask 15（4 dealer）を確認。証跡 role-freeze-fee-replacement.json、role-native-freeze-mempool.json、role-native-freeze-selected.json。公開DAA 1937、締切1969のまま。
+
+G02資料応答用の通常送金2件がいずれもblue 3854・DAA 1926で選択され、4台で元の2 UTXOの消費と、1,275,000,000＋924,500,000 sompiの出力ペア2組を同じ支払scriptで照合した。各500,000 sompi手数料。署名前に同一の認証済みbonds/auxとUTXOを全台で確認。実際の後続Claimへの予約・応答・回収は未実施。証跡 supplier-pair-send-intent.json と supplier-pair-selected-outputs.json。
+
+G02通常holderによるROLE公開を4台で実証。公開下限DAA 1937に到達後、freeze certificateをblue 3876、release batchを3877、certificate referenceを3878で受理。blue 3879・DAA 1939の親状態証明で、第3世代assignment `e1bfa0390979f2c4…` と選出4席を全台照合。ROLE公開ランナー終了0。証跡 role-native-release-certificate.json、role-native-release-batch.json、role-native-release-reference.json、role-native-successor-selected.json。役割世代の選出までで、運用鍵の登録、世代発効、PREPARED、2件の有償Claimと受賞は別段階。
+
+ROLE手動CLIのfund-tb1-role-freezeにも合意と通常holderの同じ判定を適用。締切より前の候補に関連費用を署名できた従来のCLIプレビューを、次候補が署名済みcloseと一致し公開前のときだけ進める。追加ソースは隔離ノードの上記digestに含まれないCLI限局差分。対象の追加型検査は未実施。
+
+G02第3世代の運用鍵4件を通常のTB1KEY02で登録。各carrierのfee UTXOは同一選択状態で未使用・同一payer script・Bondなし・資料応答予約なしを照合し、後続Claim候補、受賞原資、既存fee planを除外。blue 3880〜3883に4件を選択、blue 3884・DAA 1941の認証済み状態で4席のowner、assignment、各鍵を照合。ランナー終了0（bind-generation3-fleet.log、Devnetのgeneration-3-binding-*-included.json、four-node-generation-3-operational-keys.json）。
+
+G02第3世代が発効。第2世代の4席が生成した定足数3の通常authorizationを4台のpreviewで同じauthority `a8395cd7106a6186…` に照合。同じfeeの保留Txを先に通常holderが送信していたため、CLIの二重支出拒否後に、既存packetの完全一致を検証して同じ取引を再利用。blue 3885・DAA 1942に選択し、認証済み後継rowを4台で確認。元服務開始DAA 1970に通常CLIでepoch startを行いblue 3942・DAA 1970に包含。blue 3943・DAA 1971の4台で第3世代のcurrent handover・親・前世代round・assignmentを照合。証跡 generation-3-authorization-selected.json、generation-3-start-selected.json、four-node-generation-3-handover.json、activate-generation3-fleet-r2.log。公開接続なし。
+
+第3世代holderの手数料候補数はworker 1/2/3/4で24/13/19/14。UID別の既存plan・Claim/原資候補・選択枝の資料応答予約を除いた計数で各15の初期枠に対しworker 2が2件、worker 4が1件不足。次の選択tipでBondを含め候補を再照合し、通常送金で不足分を補う。証跡 generation-3-holder-fee-stock.json。既存Claim/Studioユーザーの枠、受賞原資は別途確保する。
+
+### T12＋Studioの残りセッション見積り
+
+第3世代発効時点で、残り標準6セッション、見積り幅5〜8。各回は同じworktree、同じ隔離4台を前回の確認点から再開する。新しい不具合や自然当選の実測で見積りを更新する。
+
+| 残りの回 | 終了条件 |
+| --- | --- |
+| 1 | G01の修正回帰と、第3世代の費用・通常holderのReady/PREPAREDを確認。独立する2件の新規有償採掘を登録し、EXEC公開からOriginal締切までを確認 |
+| 2 | G02の2件連続実受賞とG03の並行受付。G11ではStudio本体を使う2ユーザーの受賞・報酬・再起動・接続先変更を実証 |
+| 3 | G04〜G06のCourt実回収、経済・市場、ネイティブ送金・現行EVM |
+| 4 | G07の障害、reorg、署名journal、archival/pruned IBD、GC |
+| 5 | G03/G08の容量境界、長期負荷、時計・profile・容量を公開T12設定に合わせた通常速度 |
+| 6 | G09/G10の保存済み正規T12履歴の更新リハーサル、Linux配布候補、発効条件・更新・復旧手順 |
+
+今回の差分回帰とCLI検査は同じtargetで直列実行。成功後に同じ4台を起動して不足holderを通常自己送金で補充し、既存の予約・Bond・先行fee権限を除外して60件を確認する。既存4台の停止中に新しいfee planの各15行を追記して再起動し、通常holderのVSS・PANEL/EXEC ReadyとTB1JRD02を観測する。現時点はランナー準備までで、回帰・補充・PREPAREDの実績は別に記録する。
+
+G01追加回帰 `palw_tb1::rebootstrap::tests::role_freeze_accepts_only_the_signed_close_before_release` は1合格・失敗0。テストバイナリのコンパイル12分58秒、実行0.00秒。早期・直前・署名済みclose・遅い候補・公開DAA境界を照合。証跡 role-freeze-boundary-regression.log。追加CLIのソースSHA-256目録 `63fdff6e45ad496f76dd2d76ea4553abf6b44ac9729dd63718140c2cec8edbf8`。隔離ノードのソース目録との差は paid_submission.rs のCLIプレビューのみ。
+
+G11のコード点検で、従来のStudio有償起動はworkerのOriginal包含までを追い、受賞・POSITION計上を同じローカル認可に結び付けて再照会する表示が未接続と確認。認証済みの選択状態から、手元の署名済みOriginal、元Ticket、Final、受賞、POSITIONを一緒に照合する読み取り処理を準備中。既存のネットワーク・RPC・合意受付を使用する。Studioの実受賞として計上した件数は0。
+
+G01 paid-devnet CLIの追加型検査は終了0（2分01秒）、debug buildも終了0（5分48秒）。ROLEの次候補制限を含むCLI SHA-256 `18bc0adf81bb70191375e2035eeb57614f8f9744e520700c67f5a1b25fbefe43`。証跡 cli-role-freeze-check.log、cli-role-freeze-build.log、cli-role-freeze-sha256.txt。
+
+G11 StudioのNetwork画面と通常runtime APIに、同じBorsh接続とチェックポイントで既存outboxの報酬を照合する入口を追加。表示結果を照合時の選択tipに紐付け、再照会や接続先変更では古い結果を使わない。POSITIONは8桁の精度を保持して表示する。UI型検査は終了0、Studio runtime・CLI連携のビルドと実台帳の確認は個別に記録する。
+
+G02 holder補充の初回起動は、旧inventoryを配列順でworkerに対応付けたためnative署名前にpayer不一致で停止。各workerの旧署名権限と一致する既存fee planから正しいownerを復元し、手数料候補はworker 1/2/3/4で19/24/14/13と訂正した。worker 3・4の通常自己送金がblue 3944・DAA 1971で2件選択。4台で同一の出力10件を確認した（generation-3-fee-refill-selected.json）。各holder用の15件、合計60件のBond・予約・未使用を再照合し、第3世代のfee planを既存行と署名journalを保全して追記済み。直後の再起動はローカルTCPポートの予約待ちで開始前に止まったため、待受の停止を確認し同じ4台を再起動する。
+
+G11 同一の受賞・会計照合をnode CLIのread-onlyサブモードと既存Studio APIへ統合。CLI debug SHA-256 `f1e06e868262844471b8221c4dbe2328b527f1a4d88233cb8dd3c6ae4d05907a`、Studio runtime SHA-256 `f9df72153d50f8c07d2e43e66c4b05d9ea66bda884ed9970426c57cb31d3201a`。Studio remote_minerの対象回帰12合格・失敗0、runtimeとUI build終了0。証跡 cli-studio-rewards-build.log、studio-paid-rewards-regression.log、studio-paid-rewards-runtime-build.log、studio-paid-rewards-ui-build.log。G11の2ユーザー実採掘・受賞は未検証。
+
+G11 Studioの通常APIの読み取り実動。2つの別データ領域で `GET /api/v1/network/remote-miner/rewards` を実行し、既存4ノードの異なるBorsh peerへ接続。各Studioを停止・再起動し接続先を切り替えて、同じ隔離genesis・選択tip・state rootを認証した。フルNode追加なし、ローカル採掘outboxは空、実採掘・受賞・報酬0件の読み取り試験。証跡 studio-live-reward-smoke.json。
+
+2026-12-07 G02 第3世代のPANEL準備は不合格。復元直後に高速時計を進め、私がprivate VSSの完了を確認する前に元の第一境界blue 4010を通過した。blue 4011・DAA 2005を4台で保持して調べた結果、PANELのprivate custodyは選出4席で9/10/11/12レコード、4 dealerの完全holder数は2/0/0/0。認定には3 dealerが各3 holder以上を必要とする。正規private transferはblue 4010以降に再送できず、公開補正packetは0。EXECとROLEは各64/64を保存済み。次世代ではprivate custody照合を第一境界より前の必須条件にした。元の規則で第3世代ROLEと次世代の受付へ継続する。証跡 prepared-generation3-fleet-r2.log、generation-3-native-rounds.json、gen3-prepared-node-*.log。
+
+別途、後続2件の独立認可では、既に分割した応答UTXOが別々でも、同じsupplier Bondのlotを順番に先取りすると、先のTicketが自然落選した場合に後続だけで先頭lotを確定できない。正規受付の `reserve` が先端の次lotと完全一致を要求するため、後続Jobの前に独立するsupplier認可・未拘束のBond枠を確認し、必要な応答資金をそれぞれの支払scriptに用意する。
+
+同じ隔離4台のblue 4011の認証済みQF1行で、先行責任に拘束されている既存BondのindexはMiner 0、Panel 2、資料供給4と確認した。異なるローカル鍵を持つ候補からMiner 5・7、資料供給1・6を選び、各Bondはactive、Slash額・予約額・登録時拘束・稼働中lockは0と事前照会した。資料供給1と6には、それぞれの既存source sequenceから導出する次の独立lotを使う。費用は現在未予約の応答用現金UTXOだけから通常送金し、旧Bondは支出しない。証跡 disjoint-paid-bonds-4011.json。新しいsupplierへの送金・新規承認は別途実行結果を記録する。
+
+G02第3世代のROLEはPANELとは独立に完走。64/64 private custody、16/16 Ready、元のclose blue 4532、公開DAA 2277からcertificate（blue 4556）、batch（4557）、reference（4558）の通常holder搬送を確認。blue 4559・DAA 2279で第4世代の認証済み4席が一致。証跡 role-generation3-fleet-r2.log、generation-3-role-native-ready.json、generation-3-role-freeze.json、generation-3-native-successor-selected.json。
+
+G11既存の実PALW受賞の表示照合。第1世代で既に選択された署名済みOriginal（Claim b3993e6a…）を読み取り用outboxに置き、Studioの通常APIが現在の選択状態と照合。Studioを別のリモートpeerへ切り替えて再起動後も同じ受賞block 63b3b3119af5…、原資320,084,650,080 sompi、POSITION pendingを取得した。既存の受賞の再照会であり、新規Studio受賞としては数えない。証跡 studio-historical-award-verified.json。
+
+G02資料供給の独立化を実動確認。未予約の応答用現金UTXOから、先行責任に使っていないsupplier Bond 1と6の支払scriptへ通常送金4件を行い、blue 4560・DAA 2279の4台で確認。各1,274,500,000＋924,000,000 sompi、各送金fee 500,000 sompi。認証済みsourceの次lotは独立して2および3。元supplier Bond 4や先行責任lotの支出はなし。証跡 disjoint-supplier-payment-selected.json。第4世代の運用鍵4件もblue 4565・DAA 2282で認証済み状態を照合（bind-generation4-fleet.log）。
+
+G02第4世代を元のDAA 2310で発効。blue 4623の4台を最初のPANEL VSS境界より前で保持し、既存workerのprivate custodyが揃うまでクロックを進めない。世代交代前blue 4011と発効後blue 4623の認証済み親状態で、先行ClaimのMiner・Panel・supplier 3責任行が元lot・元期限を含め全台で同一であることを確認。証跡 generation-4-old-responsibilities-preserved.json、activate-generation4-fleet.log。新規受賞はこの保全確認と区別する。
+
+G02第4世代のprivate VSS in-flight対策を実証。blue 4623・DAA 2311を保持した期間に、既存holder 4台でEXEC・PANEL・ROLE各64、計192の認証付きcustody記録が揃った。最初のpublic PANEL境界blue 4690には達していない。各holderの費用候補数は `generation-4-holder-fee-scan.json` に記録。不足を通常自己送金1件の5出力で補いblue 4624で選択した。Bond、旧予約、Claim・producer用資金を除外した独立60入力の検査は4台一致。証跡 generation-4-before-public-custody.json、generation-4-holder-refill-selected.json、generation4-worker-fees-staged.json。Ready・PREPAREDは別段階。
+
+G11読み取り復旧の追加実動。保存済みの実受賞に対するStudio報酬照会は、設定先Borsh peerが到達不能の間にHTTP 502となり受賞結果を返さなかった。別の既存peerへ切り替えたStudioの再起動後、同じoutboxから現在の選択stateを再検証し、同じ実受賞と原資を返した（studio-reward-rpc-recovery.json）。採掘中の切断、重複送信、reorg後の受賞確認は別試験として残す。
+
+G02原資producer用の独立fee cashも、通常native送金2件で既存の先行責任に使っていないBond 3の所有scriptへ移し、blue 4625・DAA 2312で4台一致（fresh-producer-payment-selected.json）。同じ世代のPANEL境界blue 4690を、192件のprivate custody照合後に通過した。第4世代の通常PREPAREDとStudioの新規Originalへ続ける。
+
+G02通常holderで第4世代PANEL・EXEC Readyを各16件4台の選択枝に包含。TB1JRD02がblue 4963、親state proofはblue 4964・DAA 2481で一致してPREPARED成立（generation-4-native-prepared.json）。直後の登録前資金照合が、supplier Bond 6向けの別用途UTXO 2件と未署名の将来ROLE fee planの重複を検出。両方とも今後のROLE用なので、同一payer scriptの別未予約出力に差し替え、両supplier入力の残高と元ROLEの署名journalを保全する。新規有償登録はこの照合を通してから行う。
+
+G02登録前の重複修正完了。4台で同一所有scriptの未使用・非Bond・未予約2入力を選び、未署名の将来ROLE fee 2行だけを入れ替えた。再起動後、2件のClaim carrier 36入力、producer 2入力、supplier 4入力を同じ選択枝で独立・未使用・非Bond・予約なしと確認した（generation-4-paid-inputs-verified.json）。署名済みcloseの直前blue 5001に到達。最初のローカル認可作成はOSのOpenSSLでML-DSA公開鍵を導出できず終了したため、確認済みのHomebrew OpenSSL 3.6.3を使い、同じ親から再開。受付・署名はまだ行っていない。
+
+G02/G11第4世代のStudioユーザー2件分の初期採掘認可を作成。blue 5001の同一親で正常template候補blue 5002・DAAを4台で照合してから生成。別々のローカルMiner鍵・受取先・Borsh接続・outboxと、一意の新規nonceを設定。個別のCLI authority検査が両方成功し、各slotのfunding集合は互いに素、executorとproducerもユーザーごとに異なることを確認。正規G14・Final・受賞権限を別の担当に用意。証跡 generation-4-paid-authorizations.json、authorize-gen4-at-close-fleet.log。登録の包含を別に判定する。
+
+G02/G03/G11第4世代の通常Studio登録は不合格。2ユーザーとも署名・送信前に停止。slot 0は `winner service verification capacity exhausted`。slot 1は私が古い短縮入力のdecode上限1・葉上限98を採用したため、登録フレームに一致せず拒否された。登録済みフレームと同じ上限2・99、新規nonce、別のローカルoutboxでslot 1を再実行し、デコーダ検査を通過してslot 0と同じ検証容量拒否に達した。新規登録・Original・受賞は0件。4台で同一のblue 5001・DAA 2500を再起動後に確認し、元EXEC closeのblue 5002とPANEL closeのblue 5014は未通過。証跡 `generation-4-studio-intake-capacity.json`、`paid-studio-generation4-fleet-r4.log`、`diagnose-gen4-intake-fleet.log`。
+
+4台の認証済み予約では、段階別予約以前のCourtマーカー位相 `(2,0,180)` と `(2,1,180)` が両方使用中。前者は先行受賞Claimに割当済み（hard DAA 1,454,616、資金期限 1,457,629）、後者は第2 Claimの受付で予約されたままOriginal未成立（hard DAA 1,454,967、資金期限 1,457,969）。1件あたり45,785,376,306検証単位、2件差引後の上限は45,773,800,976。現在のprofileは旧予約2件と競合し、後続2件の登録を収容できない。同じprofileのマーカー位相上限も2。既存契約を保全し、期限経過による解放と新契約の段階別共有をどの試験profileで検証するかは別途記録する。
+
+G06 同じ隔離4台をblue 5001で再起動し、EVMのchain ID `0x4d534b`、EVM block 5001の本文・state root、gas price、zero addressの残高・nonceが4台で一致。EVM RPC観測と残高・receipt・市場読み取りのPython回帰19件が成功（`g06-four-node-evm-rpc-baseline.json`、`g06-evm-market-reads-unit.log`）。Rustの受理済み市場処理再生は4件合格。同じバイナリのEVM core全体は103合格・失敗0・既定skip 3件で終了0。native原資照合付き入出金、署名付き転送、revert、gas・nonce・receiptの対象を含む（`g06-evm-accepted-market-replay.log`、`g06-evm-core-regression.log`）。4台の実入出金・送金・deploy/call/revertは未実施。
+
+G07 既存core試験バイナリSHA-256 `58861e4a6e73f16a93f0dd05a394440468fb1a267042011fd57a2fa875a8ca85` で、未割当枠の元期限後の解放、未受賞報酬予約の一回返却と再生、復元後も残る取得枠の保護が各1件成功（`g07-expiry-replay-regression.log`）。保存された隔離台帳上の期限経過・reorg・IBDは別途検証する。
+
+G09/G10の配布条件の根拠を確認。現行リリース手順はLinux x86_64を静的musl、ARM64をglibc 2.39以上と定義し、`kaspad` と `misaka` のdigestとネットワーク識別子を各配布成分に要求する。`kaspad` の既定featureはEVM。隔離候補と公開候補の配布成分は別に検査する。停止済みColimaはARM64で、Linuxの候補ビルドと保存済み正規T12履歴の移行は未実行。
+
+残り計画を更新。現genesisで元契約を自然に満了させる経路は、3件以上の同時受付を実証できないため、全合格までの回数見積りから除く。RFC-0020 §4に対応する短窓の隔離genesisを採用する場合は、短窓profileの設定・境界回帰を加え、残り6〜8セッションを暫定見積りとする。その最初の回は署名前にOriginal枠・期限別Court枠・検証容量・資料保持と鍵domainを固定し、元4台のDBとjournalを停止保存したまま同じ4台を順次起動する。通常時計の実動と公開用Linux・履歴リハーサルは以前の受入条件を満たす必要がある。
+
+G03 新しい段階別Court予約では、EXEC close時に認証済みPREPAREDから元PANEL closeのblueを取り出し、未割当枠に保存する実装を追加。選択枝がそのblueに到達し、Originalがない枠について、マーカー、検証容量、保持stock、未使用報酬を同一deltaで解放する。Originalが成立した枠は元の責務と会計に引き継ぎ、従来の予約は元の失効処理を使用する。初回コンパイルで試験側の位相一覧のmoveを修正し、再実行で合意coreの対象回帰12件成功・失敗0。締切前・締切当日・再走・未割当と割当済みの区別・delta再生とundoを確認した。同一バイナリのservice vector・未受賞の予約解放・Original日程境界の22件も成功。バイナリSHA-256 `acef4ea4ae649c932db253cca0750f55232c59a322da0bb2bd8b6f4df7ba5ba1`（`g03-staged-unused-original-expiry-r3.log`、`g03-g07-cutoff-related-regressions.log`）。既存隔離台帳の予約解放は未実施。
+
+G11 設定済みの `DAA:block` からDAAがCLI呼び出し時に落ちていたため、Studioで両方を引き渡し、CLIで選択ヘッダーをハッシュ検証してからDAAを照合するよう修正。有償worker起動と報酬照会で同じ入口を使い、従来CLIのブロックハッシュ単体入力も受け付ける。Studio画面にローカル有償採掘認可manifestの設定欄を追加。RPC設定を変更して元に戻した場合や変更前の応答が遅れて届いた場合に、以前の報酬表示を復活させない。Studio runtime対象回帰12件合格、UI型検査終了0（`g11-studio-checkpoint-daa-regression.log`、`g11-studio-paid-authorization-typecheck-r2.log`）。CLI回帰・新バイナリによる実動は別途判定する。
+
+変更ソース目録は `g03-g11-cutoff-checkpoint-source-inputs-r2.json`。Node/CLIの基点は `88501446af6a73820979581c89bbf532aecb8577`、変更入力SHA-256 `6a92959d26095a08ef01d877f3a4a6f75e6fdd82c556aa36dbe0273250c49d4d`。Studioの基点は `d2197d4744b817fb476eb02a0b1cb0000aef263b`、変更入力SHA-256 `19ef6ec378dc53d85588213d31eac1cccee5d824ce57cc7be407e1ec303e5a96`。4台は引き続きblue 5001で停止している。
+
+G08 停止時の4台でDB・WAL・ノード内資料保持ディレクトリ・署名journal・ログを計測。対象2,902ファイルの論理合計282,492,059バイト、inodeの重複を除いた割当291,598,336バイト、実ボリューム空き25.76 GiB。割当値にはAPFS共有extentが重なる可能性がある。停止時に残ったRocksDB WALは合計144バイト。応答者の別領域や実走時のpeak、合意台帳上の保持stockはこの計測の対象外（`g08-v5-stopped-storage-baseline.json`）。DB複製なし。
+
+G11 有償CLIの回帰23件成功・失敗0。Studio UIのproduction buildとStudio runtime・paid-devnet CLIのdebug buildは終了0。CLIの埋込みcommitは `88501446af6a73820979581c89bbf532aecb8577`、SHA-256 `554c33baaad821035f3fe6ddc571354182ba7ae29efd7333c1b95346e9a8a2dd`、Studio runtimeのSHA-256 `a0ab37dff496ca46c9b61ff3eebc9423ed182afabf28ebafc0ba154ad4f38260`。証跡 `g11-cli-paid-submission-regression-r3.log`、`g11-studio-ui-build.log`、`g11-studio-checkpoint-daa-artifacts.txt`。
+
+G11 新CLI・Studio runtimeを既存4台の隔離台帳に接続。ブロックに対応しないcheckpoint DAA 1972を報酬APIがHTTP 502で拒否し、通常Studioから起動した有償workerも、実在の未署名採掘認可をロードした後にDAA不一致で停止した。新outboxに署名済みファイルなし。正しいDAA 1971に直して別peerに切り替え、Studio再起動後に保存済み受賞block `63b3b3119af5…` と原資320,084,650,080 sompiを再確認。同じruntimeが有償採掘認可欄を含むUIアセットを配信した。終了後に4台停止を照合（`g11-studio-checkpoint-daa-live.json`、`g11-checkpoint-daa-fleet-r2.log`）。新規登録・Original・Studio受賞の計上は0件。
+
+G01/G07 未割当枠の修正を含む隔離用ノードreleaseは12分07秒で終了0。埋込みcommit `88501446af6a73820979581c89bbf532aecb8577`、SHA-256 `0f6253c1590b30dab5b9bbd0bb0d4d895386006262aaaaf7ad8f433a0a0f83c0`、default/EVM/private-integration-clock/private-integration-config。genesis・parameter ID・schedule ID・旧capacity policyは前バイナリと一致。証跡 `g03-cutoff-node-release.log`、`g03-cutoff-node-release-artifact.json`。
+
+G07 新releaseで同じ4 DBを開き、blue 5001・header/virtual DAA 2500の選択tip・親・PALW/UTXO commitmentを照合。旧Court予約2件の元期限・位相・割当有無・service vectorと、保持stock各20,089,560バイトが4台で一致。新契約のOriginal失効索引は旧予約に作られなかった。確認後は全台停止。証跡 `g03-v5-cutoff-compatibility.json`、`g03-cutoff-compatibility-fleet.log`。実台帳の旧履歴全体の再生、reorg、pruned/archival IBDは未判定。
+
+G07 pruned schedule 2件、archivalの時計・受付policy 2件、複数GC境界の判定3件は成功。QF1資料の「本体なしと破損を区別する」試験と「再起動復元・最後の所有者GC・undo」試験は、kernel route未設定の試験環境で初期化に失敗した。前者は今回のCourt修正前と修正後の試験バイナリで同じ失敗を確認した。両fixtureへ同モジュールの有効化済み設定を適用し、隔離releaseと互換性確認が終わり次第、対象回帰を直列実行する。証跡 `g07-pruned-archival-retention-diagnosis.log`、`g07-source-cold-restore-fixture-r1.log`。実台帳IBDとGCの合格は未判定。
+
+試験設定を修正したQF1資料回帰は2件とも成功。prunedでの本文欠落と破損の区別、共有本文のcold restore、最後の保持ownerのGCとundo/redoを確認した（`g07-qf1-source-fixture-r2.log`）。4台の実IBD・GC検証とは別の結果。
+
+G04 分割申立の署名済み断片が元Claimの搬送予約に限定され、座標・所有者・ネットワーク・末尾断片の長さに結び付く回帰2件が成功（`g04-split-filing-transport-regression.log`）。隔離台帳上の裁定・Slash・実回収は未実施。
+
+### G09–G10 更新・復旧リハーサルの入力と照合順
+
+保存済みの公開T12履歴は、前回rolloutの4台一致点DAA 24,339、前回発効の実観測DAA 24,618、旧本文の再取得確認点DAA 13,494を照合に使う。履歴側のparameter IDとschedule IDはリポジトリ既定の `release.json` と異なる。再起動前に保存履歴のgenesisと前回の有効profileを両方固定する。停止DBの論理サイズはhost95 6,563,663,976バイト、IBM 6,548,965,088バイト。計測時の実空きは26.61 GiBで、12 GiB下限を残して大きい方を1世代展開すると余裕は約8.50 GiB。候補の新しい発効DAAは未確定。証跡 `g09-saved-history-rehearsal-inputs.json`。
+
+新CLIで前回配備profileをオフライン再構成した。既存4台の観測とgenesis・parameter ID `448983ff…623d`・schedule ID `771fa22b…1669` が一致し、今回評価したDAA 24,339・24,617では有償受付targetと容量が未有効、24,618・24,619で有効。前回profileには遅延受賞の共有Courtが入っていない。保存済みT12履歴をこの照合で起動・再生したわけではない。証跡 `g09-t12-previous-profile-*.json`。
+
+今回の段階別Court予約に必要な `original_window` は署名済みcapacity policyの識別子に含まれる。T12と既存隔離genesisの初代復旧検査は旧初代policy IDへ固定されているため、数値を変えた隔離clockだけで新契約の受付を検証できない。旧IDで受理された世代と予約を読み続け、新契約の発効境界から別IDを選ぶ手順が必要。Mainnetの署名済みgenesis profileで新旧IDの読取り、T12旧復旧境界、新しい日程検査を含む対象回帰3件は成功（`g09-signed-capacity-profile-regression.log`）。公開T12の新profileと発効点は未確定。
+
+1. 旧履歴の元manifestを再照合する。使用する停止DBは1世代に絞り、保存元を保持した上で使い捨ての復元領域で起動する。公開ピア、公開用署名、DNS seedを使用せず、選択tipと公開履歴のprofileを起動時に照合する。
+2. 発効前の同一選択点で旧版・候補版のheader、PALW/UTXO commitment、EVM state root・nonce・残高、Bond、TB1、MAD2、POSITION、未決報酬予約を照合する。DAA 13,494では保存済み本体digestと取引順序を比較する。pruned側の欠落と取得失敗は別々に記録する。
+3. 新しい境界が採択されたら、境界直前・境界・最初の適格な後続点およびその再起動後を照合する。元契約の当事者・残高・予約・期限が保持され、初回の新規処理だけに新規条件が適用されることを確認する。新規発効に使う値は候補のgenesis、parameter ID、schedule ID、Linux両ABIの実バイナリdigestと一緒に固定する。
+4. 発効前に差異があれば先へ進まず、旧版で取得した停止時のDBと同一設定で復元して元のrootを確認する。発効後の分岐や会計差異では、現DBと非巻戻しjournalを保全する。版を戻す操作は、旧設定で再生できる最後の保存点と採択済みの復旧境界を照合してから隔離でリハーサルする。
+
+### G02・G11 Court容量不足時の通常worker
+
+第4世代のStudio有償workerが終了した原因を、登録署名前のCourt容量拒否まで追跡した。CLIで認識済みの容量拒否を型付きで返し、同一tipに留まる間は再署名・再試行をせず、選択親が変われば同じ認可・checkpoint・元期限を再照合するよう変更した。選択枝の異常は容量不足と区別し、元登録journalが先に保存されていた場合は元packetを復元する。2ユーザーの有効な既存認可と別々の空のoutboxを使い、4台のblue 5001を維持してStudio通常APIから待機理由と終了操作を確認する。回帰・CLIビルド・実走は直列実行中。発効条件と容量上限は元台帳の値を使用する。
+
+登録回帰2件、paid_submission回帰23件、paid-devnet CLIビルドが成功。CLI SHA-256 `96c65d8f18b18319daccee38dae697567b801b8eb6188e2cfa718a2bd407ce84`、Studio runtime SHA-256 `a0ab37dff496ca46c9b61ff3eebc9423ed182afabf28ebafc0ba154ad4f38260`。差分ファイルは `g11-court-capacity-wait-source-files.json` に記録。
+
+同じ隔離4台と通常Studio APIで、2ユーザーともblue 5002・DAA 2500の候補について検証容量不足を1回報告し、tipがblue 5001に留まる間は動作中のまま待機した。明示停止後のoutboxには署名済みファイルなし。4台のtip一致、全台停止を確認。新規登録と新規受賞は0件。選択親の変化後に実登録へ復帰する試験は未実施（`g11-studio-court-capacity-wait-live.json`）。
+
+G10 `cargo tree --locked --offline` で、Linux ARM64 GNU・x86_64 muslの `kaspad` と `misaka-cli` の本体・ビルド依存を確認した。両ABIで通常 `kaspad` にEVM実行とEthereum RPCが含まれ、隔離時計・隔離設定・paid-devnet・試験fixtureは4件の配布用依存グラフに含まれなかった。試験依存には現れるため別に記録した。成果物のビルド・起動・ABI確認は未実施（`g10-public-default-feature-evidence.json`）。
+
+### G10 Linux ARM64 通常構成のビルドと隔離起動
+
+基点 `88501446af6a73820979581c89bbf532aecb8577` とその未コミット差分を固定し、Rust 1.93.0・Zig 0.16.0で `cargo zigbuild --locked --offline --release --target aarch64-unknown-linux-gnu.2.39 -j 4 --timings` を対象別に直列実行した。`kaspad --bin kaspad` は24分07秒、`misaka-cli --bin misaka` は16分21秒で成功。package既定featureを使用し、`kaspad` はEVM・Ethereum RPCを含む。隔離時計・隔離設定・paid-devnetは含めなかった。完全な基点commit、tracked差分SHA-256 `07a3c0a94b4022a173185c54a89ddcf2e512f5d131526704eca520c387887241`、未追跡ソースSHA-256、Cargo.lock、toolchainを `g10-arm64-source-inputs.json` に記録。ビルド前後のソースを照合した。
+
+| 実行ファイル | SHA-256 | ABI |
+|---|---|---|
+| `kaspad` | `28fd3fc2ae53a124bd9d6326deefab8e18a5a6b99c3405b262d726eb97d42d36` | AArch64・glibc 2.39 |
+| `misaka` | `7c04dc6f6b8ca660c436ac83f8094998e360c050f307bb8b7d22b667512cab19` | AArch64・glibc 2.39 |
+
+既存Colima環境の欠落したUbuntu 24.04 base imageを同一配布物から復元し、公開assetのSHA-256と一致を確認した。Ubuntu側でもバイナリのSHA-256が一致。経路なし・loopbackのみのネットワーク名前空間で `misaka` の設定確認と `kaspad` の起動・停止を実施した。新規の試験用DBだけを開いた。両者のgenesisとparameter ID `4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e`、schedule ID `150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d` は `release.json` の既定値に一致した。12秒では起動時モデル検査の途中だったため50秒で再試験し、ノードの起動・停止を確認した。証跡 `g10-arm64-verified-artifacts.json`、`g10-arm64-ubuntu-node-identity-r2.log`、`g10-arm64-kaspad-zigbuild.log`、`g10-arm64-misaka-zigbuild.log`。
+
+この既定設定は前回T12配備で使ったparameter ID・schedule IDと異なり、前回発効DAA 24,618で有償受賞target・容量が無効。ARM64のビルドと隔離起動は成功。保存履歴での移行、採択済みの発効境界、x86_64 muslは未検証。G09/G10の合格判定は保留。公開T12への接続・送信・配備なし。
+
+### G10 Linux x86_64 musl 通常構成のビルドと隔離起動
+
+同じ基点commitと同じ製品ソースで x86_64 musl の `kaspad` と `misaka` をビルドした。ARM64固定時からの差分は上記の `PLANS.md` 追記。Rust 1.93.0 のx86_64 musl targetを使用し、既存targetに両製品を一括で `--locked --offline --release -j 4 --timings`、package既定featureでビルドした。Zig 0.16.0の内蔵リンカーは `.cargo/config.toml` の `--allow-multiple-definition` を受理せず両製品で終了101。Rust/C++の静的PIEの小さなリンク試験を通した上で、ZigのC/C++コンパイラを維持し、リンクのみClang 22.1.3＋rust-lld 21.1.8に切り替えた。元のフラグを維持し、Zigのx86_64 libc++ / libc++abiを静的リンクした。リポジトリのビルド設定は編集していない。再試行は25分10秒・終了0。ソース固定情報、リンカーアダプタ、初回と再試行のログは `g10-amd64-musl-source-inputs.json`、`g10-amd64-linker-check/clang-musl-lld`、`g10-amd64-musl-zigbuild.log`、`g10-amd64-musl-zigbuild-r2.log`。
+
+| 実行ファイル | SHA-256 | ABI |
+|---|---|---|
+| `kaspad` | `75364633c3f0e3129eacf091290895fb9c2bf1e52f0e606810194ff3830f999d` | x86_64 musl・静的PIE |
+| `misaka` | `e3b46c6a546318170d8a94c73065c7728d6234ce9fedb6265f077d24946670bc` | x86_64 musl・静的PIE |
+
+両方のELFに動的ローダー、動的依存、GLIBCのversion要求がないことを確認。ARM64 Ubuntu 24.04上のRosettaで、外部経路なしのネットワーク名前空間を使用し、CLI設定確認とnode起動・停止を実行した。初回85秒はモデル検査が続いていた。再試行は識別子が揃ってから停止し終了0。両バイナリのgenesis、parameter ID、schedule IDはARM64と一致。再試行では新規の試験用DBを使用した。x86_64ネイティブ環境の試験と公開履歴の移行・発効は未実施。証跡 `g10-amd64-verified-artifacts.json`、`g10-amd64-ubuntu-node-identity-r2.log`。両ABIのビルド・隔離起動は成功し、G09/G10全体は未合格。公開T12への接続・送信・配備なし。
+
+### G06 隔離4台の通常LMC・EVM実動
+
+隔離 `devnet-1` の既存4 DBをblue 5001から再利用した。通常ウォレット・入出金ロック系CLIが隔離プロファイルのコマンド許可リストから漏れていたため、UTXO list・sendとEVM deposit-lock・claim・refundを許可対象に追加した。数値loopbackと `devnet-1` の制限、およびwallet接続時のgenesis・parameter ID・schedule ID認証を使用する。別networkと非loopbackの負例は接続前に拒否。node SHA-256 `0f6253c1590b30dab5b9bbd0bb0d4d895386006262aaaaf7ad8f433a0a0f83c0`、paid-devnet CLI SHA-256 `3beaaabeaf424d25cc5556bfc26682527ffc2984fabf606726f0fe15307875fb`。CLIビルド終了0（`g06-cli-paid-wallet-build.log`）。
+
+既定の最大額優先選択の上位UTXOは今回の未割当在庫に含まれなかったため、4台で未使用・所有・Court予約なしを照合した未割当outpoint 1件を指定し、通常のML-DSA-87送金ビルダーで1 LMCの送金を作った。`submitTransaction` で競合する別送金を拒否し、元送金をblue 5002で全4台が選択した（`g06-live-native-selected.json`、`g06-live-native-conflict-rejected.json`）。
+
+同じ台帳で0.5 LMCを通常CLIからlock・claimし、4台でEVM残高を照合した。使用済みlockの再claimは拒否した。EIP-1559送金、deploy、成功call、revert、F002の1,000,000 sompi出金を通常のEthereum JSON-RPCで実行。署名鍵は隔離用に生成しローカルに保管。送金のraw payload包含はblue 5005、その後の選択ブロックでreceipt成立。最初の試験は包含時点にreceiptを要求して失敗したため、後続選択での受付を別に検査した。4台のnonceは5、receipt・EVM state root・出金UTXOが一致。blue 5014・DAA 2506で、入金500,000,000,000,000,000 weiと送金者・受取人・出金・gasの合計が一致。gas 1,214,984 weiのうちbase fee burn 1,063,111 wei、producer tip 151,873 wei。既存Court予約2件の期限・turn・搬送枠・資料stockを照合した。旧第4世代のPANEL close blue 5014に到達したため、その採掘認可の再利用を試験前提にしない。証跡 `g06-live-final-accounting.json`、各 `g06-live-evm-*-selected.json`、`g06-live-evm-withdraw-native-utxo.json`。G06の隔離実動は合格。公開T12への接続・送信・配備なし。
+
+G07追加実動。取引完了後に既存4 DBと同じ可変時計で全台を停止・再起動した。新しいpeer IDの全4台でblue 5014の選択tip・PALW/UTXO commitment、既存Court予約2件、EVMの5 receipt・state root・残高・nonce・出金UTXO・会計が再起動前と一致した。検証後は全停止。証跡 `g07-post-evm-restart-accounting.json`、`g07-post-evm-restart-comparison.json`。工程途中のrestart、reorg、pruned/archival IBD、GCは引き続き別判定。
+
+### G07 同じ隔離4台での選択枝再編と空DBからのIBD
+
+既存4 DBの共通点 blue 5014／DAA 2506を使用。既存の2台ずつを順に起動し、それぞれで同じ隔離EVM送金者のnonce 5を使った別送金を通常JSON-RPCで受理した。短い枝はblue 5016／DAA 2507、長い枝はblue 5019／DAA 2509。4台を既存DBで開いた後、長い枝の5ブロックを通常 `submitBlock` で渡して収束を確認。短い枝側で `getVirtualChainFromBlock` が2ブロックの除去と5ブロックの追加を返し、短い枝のreceiptおよび受取残高が消え、長い枝のreceipt・残高・nonceが直接受理した2台と一致。完全な4台再接続後も同一tipを確認。分岐前のEVM receipt 5件、F002出金UTXO、Court予約2件の元期限・turn・保持stockを保全。選択header、PALW/UTXO commitment、PALW補助状態、EVM state rootは4台一致。PoW・時計は既存Metalと可変時計を使用。DB複製なし。証跡 `g07-live-reorg-result.json` と両枝の `g07-reorg-{a,b}-branch.json`。
+
+同じ4台目のポートに空DBの受信ノードを順に起動し、通常P2Pで3台の既存状態に追いつかせた。4台目の元DBは保全し、空DBからの再構築をpruned構成・archival構成で直列実行した。各受信者はgenesis・block/header count 0から5,020本のblock bodyを処理し、IBD成功をログで確認。接続指示後の照合までpruned 11.520秒、archival 11.497秒。両構成でblue 5019の選択tip、PALW/UTXO commitment、EVM state root、receipt 6件、F002出金UTXO、PALW補助状態、採取3点のblock bodyが既存peerと一致。証跡 `g07-live-ibd-pruned.json`、`g07-live-ibd-archival.json` と各受信ログ。受信DB実割当は63 MiB・65 MiB。検証後は全台停止。公開網への接続・送信・配備なし。
+
+G07の実reorgと通常IBDの両構成は合格。この台帳のpruning pointはgenesisのため、非genesisのpruning proof／snapshot import、複数GC周期、各採掘工程途中の障害復旧は未判定。以後の既存台帳再開点はblue 5019／DAA 2509、選択tip `c4efe2a652310b00…`。Court検証枠は旧2件が引き続き使用中。
+
+### G08 既存4台の時計実測とheartbeat継続負荷
+
+既存 `devnet-1` の4 DBをG07完了点blue 5019／DAA 2509から起動し、通常のheartbeatを96本ずつ2回生成した。両回とも既存Metalワーカー、4台の時計反映、ネットワーク設定・状態carriage照合を使用した。2回目は4台の独立した読取RPCを並行化し、ポーリング間隔を60 msから30 msにした。合意・時計の上限・署名済み契約は同じ。blue 5211／DAA 2605で、2件の旧Court予約と各20,089,560バイトの保持stock、分岐後に選択済みのEVM receiptを4台で照合した。検証終了後は全台停止。
+
+| 実測項目 | 1回目 | 2回目 |
+|---|---:|---:|
+| 選択heartbeat・header DAA | 96本・+48 | 96本・+48 |
+| 計測実時間 | 86.587秒 | 87.621秒 |
+| 設定倍率／実測倍率 | 100／77.99倍 | 100／77.05倍 |
+| header DAA / 秒 | 0.5544 | 0.5478 |
+| 4台の合計RSSの観測ピーク | 1,058,029,568 B | 1,095,811,072 B |
+| 4台の合計CPUの観測ピーク（1コア=100%） | 277.2% | 289.8% |
+| GPUデバイス全体の観測ピーク | 97% | 97% |
+| Metalの探索hash数／有効nonceを得たbatch数 | 1,633,681,408／96 | 1,722,023,936／96 |
+| P2P送信合計／受信合計 | 295,190 B／295,190 B | 1,486,177 B／1,486,177 B |
+| WAL割当の観測ピーク | 111,280,128 B | 130,170,880 B |
+| 同一tipを確認したサンプル | 31／31 | 31／31 |
+
+ディスク実空きの観測最小値は16,314,515,456バイト（15.19 GiB）。DB・WAL・node内retention／TRACE・署名journal・ログを区別して記録した。今回の負荷には新規Claimがなく、対象node内ディレクトリのretention／TRACEは0バイト。選択状態上の保護済みCourt保持stock 40,179,120バイトは別計上で、元の量を保持した。2回目のjournal論理サイズは4,376,051から4,665,143バイトに増加。割当ピークはサンプリング値で、APFS上の共有extentと物理使用量を同一視しない。GPU使用率はデバイス全体、nonce探索量はMetalワーカーの実測。証跡 `g08-steady-resource-summary.json`、`g08-paced-resource-summary.json`、対応する `*-observed-result.json` とメトリクスNDJSON。
+
+4台の並行照合では時計倍率が改善しなかった。2回の実測header DAA速度をそのまま外挿すると、先行予約の元期限1457629まで約30.6日。今回は100倍目標未達。多数Claim・Court搬送を伴う負荷、通常T12設定での自律採掘、複数GC周期の実証は残る。公開T12への接続・送信・配備なし。
+
+### G11 実際に再編されたチェックポイントでのStudio復旧
+
+G07で外れたblue 5016／DAA 2507の短枝を、G08後の既存4台（選択blue 5211／DAA 2605）で検証した。短枝ヘッダーが所在し選択枝から外れていることを通常RPCで照合。既存のStudio runtime SHA-256 `a0ab37dff496ca46c9b61ff3eebc9423ed182afabf28ebafc0ba154ad4f38260` とpaid-devnet CLI SHA-256 `3beaaabeaf424d25cc5556bfc26682527ffc2984fabf606726f0fe15307875fb` を再利用した。
+
+別々のStudioデータ領域2件で、通常settings APIからpinを書き換え、両方の報酬APIが外れた枝をHTTP 502で拒否し受賞内容を返さないことを確認した。同じStudioを動かしたまま正しいpinと別peerへ変更し、さらにStudioを再起動した。既存Originalを保持するユーザーは以前の実受賞（320,084,650,080 sompi）を照合でき、別ユーザーの空outboxには報酬を返さなかった。各outboxの内容は同一。別々の第4世代採掘認可でも通常Startを実行し、短枝のpinでは署名前に停止、正しい選択pinへ切り替えると元のEXEC close期限を `paid_window_expired` と判定した。両者とも署名済み出力0件。元契約・元期限を流用せず、4台のtipは同じまま。公開P2P・RPCへの接続なし。終了後にStudio・隔離4台を停止した。
+
+証跡 `g11-studio-real-reorg-recovery.json`。本試験での新規Studio受賞は0件。選択枝から外れたpinの拒否、接続先変更、再起動後の既存報酬照合、元期限切れの署名前停止は実証済み。2ユーザーが通常Studioから新規受賞するG11の必須条件は未達。
+
+### 短窓genesisへの切り替えと残りの検証順
+
+ユーザーの切り替え許可後、v5の4台を選択blue 5211／DAA 2605の観測後に正常停止した。既存のDB、Court予約、署名journal、G06・G07・G08・G11等の証跡を元の場所に保全し、4台分のファイルツリーと証跡のSHA-256を `v5-preservation-before-short-court.json` に記録した。旧ノードとCLIの同一バイナリも保存した。G05の旧台帳でMOE3市場・取引許可・既存受賞の経済保留状態を4台で読取確認した。買付・売却の署名や送信は行っていない。
+
+新しい `MSKPDV04` は別のgenesis manifest、鍵、DB、署名journalと時計を使う。4台の既存loopbackポートと既存Metal探索を再利用する。isolated profileでのみmerge-set上限を10とし、4位相の期限別Court予約とOriginalの日程検査を有効にした。公開T12と既存v5のprofileは元の設定を使用する。Courtの個別証拠・分割・sourceの上限、同じ署名検査、経済成熟30 anchorを引き継ぐ。再実行予算はレートと窓の積を維持し、部位ごとの必要ターン数から期限を計算する。compute・transient MassはTB1領域を差し引き、保持stockを独立して計上する。実際のstorage Mass、選択枝上の最遅申立て、必要手数料と3件の重複受賞は実動で判定する。型検査ログ `short-court-core-check.log`。回復レビューの既存Python回帰は3件合格（`short-court-recovery-review-test.log`）。
+
+初回releaseビルドは終了0。起動前のgenesis検査が、DAG設定の照合で短窓専用のmerge-set値を拒否した。組み立てと検証が同じgenesis固有の正規設定を参照するよう修正し、再ビルド前に軽量の公式genesis verifierで検査する。公開網および旧profileの既定値の照合は従来通り。Python回復レビュー3件と、段階ポリシーを取り違えた場合の拒否・PANEL締切の等号拒否を確認した（`short-court-recovery-review-r2.log`、`short-court-stage-policy-pins.log`）。
+
+修正版の公式verifierはdebugビルド終了0。新genesis `e41ff0b08d27d46a…`、parameter ID `e51cfc6dc620f782…`、schedule ID `be99eaa4bdf6b188…` を取得。旧v5のgenesis、manifest、parameter ID、schedule ID、capacity policyが保存済み記録と一致。公開Mainnet、公開T12、誤ったmanifest pinは拒否した。新profileのhardは165,898 DAA、資料保持・責任は168,900 DAA。最遅notice後について、取得3,436・提出572・裁定4のマーカー機会と工程依存を4位相×40開始位置の160通りで計算照合した。署名前の初期・後継TB1日程レビューも終了0。EXECとPANELのclose差は48 blue、初期PANEL公開の開始はDAA 1509、契約の最遅Finalの試算は1546。4台内の受付、資金、署名済み取引、実推論、受賞の証跡はこれから取得する。証跡 `short-court-real-genesis.json`、`short-court-placement-review.json`、新Devnetの `recovery-calendar-unsigned.json`。
+
+修正版のEVM・private-integration-clock付きMac releaseビルドは12分23秒で終了0。埋め込みcommit `88501446af6a73820979581c89bbf532aecb8577` と未コミット入力の目録 `short-court-node-source-inputs-r2.json` を記録した。ノードSHA-256 `e696194a972f3e867d8c20c3ee50fa3e6c208e718e07e84507f386c974f4b42d`。新4台が同じgenesisと識別子でloopback接続し、EVM chain IDは全台 `0x4d534b`。最初の2 heartbeatがDAA 0の同じ中継slotに入ったため、2番目は3台へ通常 `submitBlock` で同一ブロックを搬送した。受信3台が通常合意で受理し、その後のblue 3と4はP2Pで4台が選択した。DAA 40を目指した初回の走行は実空き12.25 GiBガードでblue 4／header DAA 1の直後に停止。古い再生成可能なdebug incremental cacheを2か所整理し、旧v5のDB・journal・証跡と新DBを保存して再開した（`short-court-disk-headroom.json`、`short-court-disk-resume-headroom.json`）。G02・G03・G11の新規受賞・重複受付はまだ計上していない。
+
+再起動後に4台のblue 4と認証済み親state rootを再照合し、同じDB・時計でblue 81／header DAA 40へ到達した。初期の連続発効境界で旧handshakeを切断する規則が働き、同じloopback peerを通常 `addPeer` で再接続した。4台の選択tip、親state root、UTXO commitment、virtual DAAが一致。DAA 2→40全区間は23.75倍、発効境界の集中区間を過ぎたDAA 20→40は61.03倍。100倍目標は未達。新genesisのtreasuryと未使用fee float 8件を4台で照合し、正規テンプレートblue 82／候補DAA 40で初期TB1復旧の署名前プレビューが成功した。証跡 `short-court-four-node-recovery-cut-resume.log`、`short-court-fork-peer-reconnect.ndjson`、`short-court-initial-speed.json`、`short-court-fee-floats.log`、`short-court-initial-native-review.log`。
+
+paid-devnet CLIのdebugビルドは5分16秒で終了0。埋め込みcommit `88501446af6a73820979581c89bbf532aecb8577`、SHA-256 `c943be0a291536cfc6aeb3e8be247737ea462048b4d7b9c3edc4b8f686ba8c83`。新genesisの前任4席のうち3席が、通常の内容照会とローカルjournalを経てTB1初期復旧を正規に署名。専用fee floatから支払い、取引 `86bdd89d19b0f0590…` をblue 82／DAA 40で包含した。blue 83／DAA 41から4台で復旧取引・承認assignment・担当assignmentを照合した。証跡 `short-court-paid-cli-sha256.txt`、`short-court-initial-recovery.log`、新Devnetの `four-node-funded-recovery.json`。
+
+新台帳でSmolLM2のgenesis containerを通常取引により束縛し、MAD2服務委員の登録、実モデルのBFT YESと採掘許可を4台で照合した。初回票の署名は新規journalへのローカル鍵配置漏れで停止した。genesisに対応する4席の公開鍵と一致することを照合して配置し、既に包含された提案を再利用して元の期限内で票を集めた。独立した資料応答用の2出力を選択し、モデルへの資本配分を登録。配分はepoch 2／DAA 1452で有効化予定。初期workerの手数料60件は重複なし。4席の運用鍵束縛4件を通常取引で選択し、blue 101／DAA 50まで4台一致。署名済み期限を変更していない。証跡 `short-court-mad2-activation-resume.log`、新Devnetの `four-node-model-yes.json`、`four-node-supplier-response-inputs.json`、`four-node-capital-assigned.json`、`four-node-initial-key-carriers.json`。
+
+同じ4台を停止・再起動し、blue 101の認証済み状態を復元して初期TB1服務開始のblue 209／DAA 104に到達。Studio候補の2ユーザー（Bond 6・7）へ新genesisの通常treasury送金で50 LMCずつ入れ、通常の分割取引2件で各12、合計24の互いに素なnative UTXOを確保した。blue 212／DAA 105で4台の選択枝・所有先・明細を照合。ユーザー別ローカル鍵・outbox・別Borsh peerの設定を作成した。Studioの有償認可は正規PREPARED後に作成する。最初のPANEL準備が開くblue 2650の手前、blue 2600へ同じ4台を高速進行中。停止位置で4台のtip・state rootを再確認する。証跡 `short-court-service-role-checkpoint.log`、`short-court-studio-24-fee-outputs-selected.json`、`short-court-pre-panel-pace.log`。
+
+切り替え時点の見積りは標準6セッション。第1回の短窓profile起動、TB1・MAD2、初期資金の確認まで実施した。残りは標準5セッションの見込みで、自然当選と現行T12との移行差分の実測で更新する。
+
+| 回 | 終了条件 |
+| --- | --- |
+| 1 | 短窓profileの型検査・ビルド、4台の同一genesis・parameter ID・schedule ID、通常資金と初期TB1・MAD2の復元 |
+| 2 | G02・G03・G11を優先し、Studioの2ユーザーの実受賞、3件以上の責任重複、Ticket一回消費、報酬照合 |
+| 3 | G04・G05の最遅申立て・搬送・Slash・実回収、経済成熟、POSITION発行・売買 |
+| 4 | G07・G08の工程途中の復元、IBD・GC、資源・容量負荷、通常速度 |
+| 5 | G09の保存済み公開T12履歴・資産・旧契約の再生と発効境界 |
+| 6 | 最終ソースのG01・G06関連回帰、G10のLinux通常featureとx86_64ネイティブ検証、更新・復旧手順 |
+
+短窓Devnetのblue 460（header DAA 229）で、新genesisとparameter ID・schedule IDを固定し、通常RPCの `tb1-successor-joint-ready` を4ノードで照合した。全ノードでまだ受付前。観測記録は `../mac-devnet-short-court/joint-ready-3a82f92e7a4f43697ccedce6fab8d773ef7a16f9d9183c0626515f1f732375830e0307264c6081ccc2cf1cbf8909e651ebe0f903c1df50c91561824489e97505.json`。初期workerの手数料設定には共同Ready提出用の独立入力があり、通常holderがEXEC・PANEL両方のReadyを確認して提出する。PREPARED包含とその親のstate carriageの取得は実動確認待ち。
+
+短窓Devnetでは、2件のClaimに割り当てる資料応答資金を別々のsupplier Bond（4、5）に用意した。新genesisのtreasuryからBond 5所有者への通常送金2件（各50 LMC）はblue 582、592の選択ブロックに包含された。4ノードで実取引の入力・出力・釣銭が事前照合値に一致し、blue 592でBond 4の既存2入力とBond 5の新規2入力をすべて未使用かつCourt未予約と照合した。証跡は `../t12-candidate-88501446/logs/short-court-two-supplier-pairs.json`、`short-court-supplier-5-selected-transactions.json`。各Claimでの資金拘束、最遅申立に対する資料応答と受賞は未検証。
+
+短窓Devnetのblue 724で、StudioのBond 6・7を対象に各18件、計36件の通常手数料入力を割り当てた。1ユーザーにつき登録・program 2件、Original 3件、supplier公開1件はユーザー側、Panel受取先指定3件、G14再実行・責任拘束3件、Final 3件、受賞3件は専用のworker手数料口座が負担する。2つのworker口座は隔離treasuryから各50 LMCの通常送金を受け、各12出力に分割した。4ノードで所有者・未使用状態・Court予約を照合し、36件相互、既設holderの60入力、資料応答の4入力と重複なし。ローカルの割当は `../mac-devnet-short-court/unsigned-funding-allocation.json`、資金の選択枝収録は `../t12-candidate-88501446/logs/short-court-worker-24-fee-outputs-selected.json`。工程ごとの実支出と受賞は未確認。
+
+新genesisで実際のStudioユーザーディレクトリ2つを使い、通常のStudio報酬APIを照合した。Bond 6の設定は2番ノードのblue 796、Bond 7の設定は3番ノードのblue 802を返し、それぞれのgenesis、選択block、PALW state rootを4ノードで確認した。両outboxのClaimは0件。登録・採掘・受賞の試験は未実施。証跡 `../t12-candidate-88501446/logs/short-court-studio-two-user-initial-view.json`。両ユーザーのseriesは現在のduty assignmentとローカルの登録・採掘権限ファイルの配置先を参照する。
+
+同じCLIの依存物でリンクした既存のjob検査器で、新genesisのSmolLM2クラス・disclosure・tokenizer・jobを照合。登録済みdecoderでdecode limitは2、必要traceは99 leaves、1件の予約は20,089,560 bytes、直接反証のcompute massは49,837、transient massは113,668。両ユーザーがこのjobを使う場合は同じ上限を採用する。証跡 `../mac-devnet-short-court/paid-smol-job-geometry.json`。同時受付容量と実推論の成否は未判定。
+
+短窓DevnetのPANEL規則は1席、1つのEXEC closeにつき最大1件のOriginal。合意受付は同じcloseの登録件数全体にこの上限を適用する。blue 952の4ノードでkernel-auxのcommitmentを検証し、初代assignmentに対応するcohort authorityと後継未確定を確認した。Studioユーザー6は初代、ユーザー7はこのauthorityから確定する直接の後継を指定する。両方とも各closeのslot 0。初代の責任期間中に後継の受賞を実証するための設定で、受賞件数は未加算。証跡 `short-court-studio-cohort-selection.json`。
+
+2ユーザー分のG14候補3席・Final・受賞の権限ファイルを通常CLIの `follow-paid-claim --inspect-authority` で10件すべて検査した。初代用のPanel受取先指定も準備した。後継用の受取先署名はassignmentが正規に確定してから行う。実再実行、Final提出、受賞ブロックは未実施。証跡 `../t12-candidate-88501446/logs/short-court-follow-worker-preflights.json`。
+
+初代Studio Claim用の通常 `follow-paid-claim` を5プロセス起動。G14候補3席、Final担当、受賞担当が隔離ノードのBorsh RPCへ実接続し、EXEC前から選択枝を監視している。接続先と同時点の4ノードcheckpointは `../t12-candidate-88501446/logs/short-court-claim1-live-followers.json` に記録した。観測時点のworker出力packetは0件。Studio登録権限作成の事前確認はblue 1177で正規のclose親待ちとなり、権限ファイルを作成する前に終了した。
+
+初代4 holderの永続journalで、EXEC・PANEL・ROLEについて各holder 16件、用途ごとに64件、合計192件の非公開VSS交換記録の存在と非空を確認。旧genesisの記録は参照していない。証跡には公開round、件数、4ノードのcheckpointのみを保存した。公開Ready包含・joint PREPAREDは別途検証する。blue 2600の既存ブロック生成終了後に同じ4ノードを引き継ぎ、公開Ready搬送を実際の選択ブロックで照合する時計制御を待機させた。
+
+短窓genesisの資料供給Bond 4・5について、4ノードごとにSDKで同一選択blockのstate carriageを復元し、実UTXOと `SupplierFunding::covers_registration` を照合した。各入力対が1,718回の応答・参照を賄い、各回650,000＋325,000 sompi、総上限1,675,050,000 sompiで保護対象ペアのMass上限100,000に収まる。最終釣銭はBond 4が3,882,814,219／4,441,164,219 sompi、Bond 5が3,883,300,000／4,441,650,000 sompi。総上限を1 sompi下げると全8組で受付関数が拒否。読取検査に署名・支出は伴わず、各回の実搬送、期限内収録、Slash・回収は実動試験待ち。証跡 `../t12-candidate-88501446/logs/short-court-supplier-capacity-verified.json`。
+
+初代Studioの制御は、4台一致のEXEC close親で初期権限が確定してから、Studioの通常HTTP APIで採掘を開始するよう待機中。同じ1台のMetal探索を前工程から引き継ぎ、登録グループ・EXEC証明書・自然当選時のOriginalが選択枝に含まれる位置を照合する。実提出・受賞は未実施。
+
+blue 1536でG08の初代PREPARED前の資源基準値を採取。測定時の各ノードDBの割当は20,709,376 bytes、そのうち数字名のRocksDB WALは3,391,488 bytes。各ノードのprocess・connection・bandwidth・consensus・storageのRPC値とjournalの割当を `../t12-candidate-88501446/logs/short-court-resources-before-first-prepared.json` に保存した。負荷時・長期稼働・通常速度の判定は継続。
+
+受賞原資を生成するproducerの手数料入力を準備した。短窓DevnetのBond 3所有者へ各50 LMCを通常送金し、blue 1611で2出力の選択を4ノードで確認。blue 1652で未使用・Court未予約、Bondの稼働状態と対象クラスを再照合し、初代用の1入力と隔離ノード1の起動設定を記録した。初代・後継のaward workerは同じproducer要求ディレクトリを使い、後継の権限検査を再実行した。現稼働ノードにはまだproducerを有効化していない。Final後の実補助金取得・受賞・原子的会計は未検証。隔離profileのsource markerを正規T12 featureの動作証跡に流用しない。証跡 `../t12-candidate-88501446/logs/short-court-source-producer-preflight.json`、`short-court-successor-award-queue-check.json`。
+
+後継への引継ぎで、通常holderが認証済み後継のepoch-startを送るための専用入力が、初代の既設60入力に未設定だった。短窓Devnetのtreasuryからノード2の正規手数料支払者へ50 LMCを送金し、blue 1727で4台が同じ出力を選択。blue 1745で所有権、未使用、Court未予約、既設入力との非重複を確認し、初代assignmentの `epoch-start.packet` に限り上限700,000 sompiでノード2の通常fee planへ追記した。元の60件と署名journalは保全。稼働中のholderは起動時に設定を読むため、反映は次回の計画再起動時。後継確定・epoch-start包含はまだ。証跡 `../t12-candidate-88501446/logs/short-court-initial-epoch-fee-plan.json`。
+
+初代PANEL closeの通常受付を確認。closeの親で選択済みOriginalの全件に対応する資料供給者署名が必要で、署名を含むTB1PNC01がない場合はPANEL receiptが成立しない。Bond 0側に通常送金で各50 LMCの手数料入力を2件準備し、blue 1897の4ノードで未使用・Court未予約を照合した。初代の供給者処理はblue 3009で4台のintakeとjournal・tilesを照合し、既存CLIのprepare・fund・submitで搬送するよう待機中。今回は隔離ホスト上の資料を参照し、リモート利用者から別ホストへの資料配送は未検証。供給者署名・PANEL包含・G14は未実施。証跡 `../t12-candidate-88501446/logs/short-court-panel-provider-fee-inputs.json`。
+
+初代のPANELからFinalまでの観測を開始。Studioからの登録結果を待ち、選択済みOriginalの供給者署名、PANEL close、freeze・release・certificateの各carrier、選出1席のG14、Finalについて通常workerが作成した取引と4ノードの選択ブロックを照合する。blue 2145ではまだ初代の公開Ready前で、これらの包含・受賞実績はない。隔離supervisorには、実際のFinal包含後の再起動でのみ使用するproducer設定を追加した。起動時に3観測ノードの選択先端・Final・手数料UTXO・Court予約・Bondのクラスを照合する。既存の稼働中supervisorは引き続き初代holderのまま。再起動時の通常worker復帰と原資取得の合否は実動後に記録する。
+
+blue 2564（virtual DAA 1282）でディスク空きが停止基準12.25 GiBを下回り、高速生成・4ノードが停止。直前200ブロックの仮想時計／実時間は83.91倍。空きが回復した後、同じDB・journal・時計で再起動し、旧permitによる先行生成を抑止した上で、異なる4 peerの選択ブロック、親state root、UTXO commitment、DAA、genesis・params・scheduleが停止時の値と一致した。証跡 `../mac-devnet-short-court/four-node-restored-2564.json`。同じMetal探索でblue 2600へ到達し、PANELの段階別検証を再開した。
+
+この停止で、待機中の通常Claim follower 5件はWebSocketの短時間再試行を使い切って終了した。同じ初期権限で5件を再起動。待機中のtip読取で通信再試行を使い切った場合に、通常CLIが接続を作り直し、元のgenesis・parameter ID・schedule IDと照合した上で選択状態を取り直す修正をビルド中。署名・送信の再実行はこの検査の対象外。長時間のRPC切断と復帰を別途実際の隔離ノードで確認する。
+
+初代PANELのReadyをblue 2749、EXECのReadyをblue 2901までに各16件確認した。両用途とも4 dealer × 4 holderの署名済み公開packetを16個の別々の取引が2ブロックで搬送した。全取引のpayloadとローカルの公開packetのバイト一致、各ブロックの選択状態、4 peerの独立したIDと合意識別子を検証した。証跡 `../t12-candidate-88501446/logs/short-court-initial-PANEL-ready-four-peers.json` と `short-court-initial-EXEC-ready-four-peers.json`。blue 2925で4台一致のjoint PREPAREDと親state carriageを取得。SmolLM2のepoch 2はDAA 1452開始、4台でminingAuthorized、11,000,000 block unitsの配分が有効。Claim登録・受賞は別判定。
+
+短窓初代Studioで通常のremote-miner APIを起動。blue 2961で選択PREPAREDを開き、Studio側の初期認可から作成した有償登録5取引がblue 2962（DAA 1480）に4台で包含された。EXECのfreezeはblue 2968、release batchは2969、証明書参照TB1CRT01は2970（DAA 1484）。可視化用の子blue 2971で時計を維持した。PANEL closeは3010で、次候補2972から3009まで38通りの包含位置が残る。証跡 `../t12-candidate-88501446/logs/short-court-studio-6-registration.json` と同ディレクトリの `short-court-studio-6-certificate-reference.json`。
+
+Claim followerの再接続修正版CLIの既存paid-devnet debug構成でのビルド成功。基点88501446af6a73820979581c89bbf532aecb8577を埋込み確認、SHA256 62b6fb16c933bb17e88a92aaa9fbb1f28f9e9f390a3a89e62774c59bcc611650。初回はincremental設定の差で別のcrate fingerprintを生成したため中断し、そのコンパイラが作った未完のworkingディレクトリ2件を取り除いた（2.35 GiB）。既存キャッシュのfingerprintを使用するCARGO_INCREMENTAL=0で完了。実Studio採掘は修正前に起動したCLIを使用中。修正版については同一Devnetを使用した9秒のRPC切断試験を開始した。
+
+初代Studioの実推論を完走。EXEC証明書参照blue 2970、可視化した子2971から採掘し、`ticket_misses_target`で終了。署名済み33バイト閾値は上位バイト0・下位256ビットが2^255、実Ticket先頭はe1。Originalは0件。PANEL closeをblue 3010、空intakeの証明書参照を3022で4台の選択枝に確認した。前回のblue締切超過とは別の結果。先行登録の期限・責任を維持し、後継を正規ROLEで選出中。証跡 `../t12-candidate-88501446/logs/short-court-studio-6-natural-miss.json`、`short-court-initial-panel-close-selected.json`、`short-court-initial-panel-certificate-reference-selected.json`。
+
+Claim待機中のRPC断は修正版CLIで合格。Studioユーザー7の後継用認可と隔離ノード1台のwRPCを使い、DAA 1496に起動。9秒間通信を遮断し、同一プロセスが2本目の接続を作成してDAA 1510で指定どおり期限終了した。署名packetは作成されなかった。本試験は待機中の通信復旧に限る。証跡 `../t12-candidate-88501446/logs/short-court-follower-reconnect-result.json`。
+
+12月7日の短窓初代試行後の残り作業見積りは標準6セッション、目安5〜9。①後継ROLE・独立した採掘認可の反復と最初の実受賞、②2ユーザーの受賞・報酬、責任が重なる3件以上の受付・受賞・Studio復旧（G02/G03/G11）、③Court実回収・経済決済と既合格G06の関連回帰（G04〜G06）、④障害復元・IBD・GC（G07）、⑤長期負荷・通常速度と最終回帰（G01/G08）、⑥公開T12保存履歴での移行リハーサル・native x86_64 Linux候補・更新復旧手順（G09/G10）。自然抽選の回数と不具合修正で変動する。第1試行の自然落選を受賞件数へ加えない。
+
+第2世代ROLEについても、16件の公開Readyを4台で確認した。通常holderのROLE freezeはblue 3172、ROLE証明書参照は3199。選出4席の鍵拘束後、先行世代の署名済み引継ぎがblue 3206で包含され、epoch-startが元の日程DAA 1630（blue 3262）で成立した。第2ユーザーが指定した先行authorityに対する後継assignmentを4台の状態から確認。旧世代の手数料61入力に対応する選択済み専用釣銭61件を照合し、新しい費用計画に割り当てた。各UTXOは4台で未使用、Court未予約、各actorの支出先・金額が一致。旧計画を保持して4ノード再起動、blue 3263・virtual DAA 1631で状態一致。証跡 `../mac-devnet-short-court/four-node-generation-2-handover.json`、`generation2-worker-fees-staged.json`、`four-node-gen2-fees-resumed.json`。第2世代の正規EXEC close blue 3642、PANEL close blue 3690。第2ユーザー用の通常worker 5件を起動した。第2ユーザーの新規登録・受賞はこの時点で未実証。
+
+第2世代ではEXEC・PANEL・ROLE全用途で4 holder × 16件の私信交換を再確認した。blue 3331の各ノードDB割当は54,382,592〜54,386,688 bytes、WALは各17,862,656 bytes。2人目はblue 3421（virtual DAA 1710）のPANEL Ready直前。空きが12.25 GiBの停止基準を割り、4ノードと時計生成が正常停止した。4台で最後に観測したブロック・UTXO commitment・親state root・仮想時計・各fee planのdigestを保存。再開時は同じDBとjournalでこの選択点を照合し、PANEL Ready→EXEC Ready→PREPAREDから継続する。2人目の有償登録・受賞は未実施、実PALW受賞は通算0件。証跡 `../t12-candidate-88501446/logs/short-court-generation2-disk-stop-3421.json`。
+
+後続試行のworker用50 LMCの独立した2出力はblue 3419までに4台で確認。これらを分割する2取引は署名済みで、容量停止時には24出力の選択確認が完了していない。再開時に保存済み取引ID、24出力、mempoolと入力の現況を確認する。証跡 `../t12-candidate-88501446/logs/short-court-following-worker-initial-funds.json` と `short-court-following-worker-fees-split-intent.json`。旧Claim・署名journal・旧Court予約は保全。
+
+blue 3421からの再開処理を準備し、停止時のcheckpoint・仮想時計・4件のfee plan digest・隔離releaseバイナリdigestを現物と照合した。後続向けの署名済み分割2件について、再開時の選択済み出力とmempoolを先に確認し、未使用入力の場合だけ保存済みの同一取引を送る。保存済みpacketを使ったRPC模擬回帰で、4台の選択済み出力、mempool既知、同一取引の再送、別支出済み入力の拒否を各1件確認。実DB復元と24出力の照合は別途記録する。再開用スクリプトは `../mac-devnet-short-court/resume_generation2.py`。
+
+同じ4ノードをblue 3421から復元。停止直前に永続化された直接のheartbeat子blue 3422も各peerで選択済みだったため、3421の保存済みstate・UTXO commitmentと3422の親・ブロック種別・時計を4台で再照合して継続した。保存済み2取引の24手数料出力はblue 3424で4台一致。第2世代PANEL Readyはblue 3430で16件が選択枝に入り、再開時にpayload全件を4台で再照合する。次のEXEC段階へ進む途中、blue 3468（virtual DAA 1734）で容量保護が再作動し4台停止。旧DB・journal・時刻を継続使用し、現行の空き基準を維持。第2Studioの登録はまだ。証跡 `../mac-devnet-short-court/four-node-restored-3421-verified.json`、`../t12-candidate-88501446/logs/short-court-following-worker-24-fee-outputs-selected.json`、`short-court-generation2-PANEL-ready.json`、`short-court-generation2-disk-stop-3468.json`。最新の復元事前照合はblue 3468で成功したが、再起動条件は実空き不足。
+
+停止中に第2世代PANELの公開Ready 16件をローカルjournalと既存のcarrier記録から再照合。packetのタグとSHA256、dealer・holderの組合せ、取引IDの一意性、Ready窓内の搬送位置を確認した。再起動後は同じ検査に4 peerの選択ブロックと取引payloadの照合を加える。保存済みの4台照合結果がある場合も毎回RPC結果を照合する。証跡 `../t12-candidate-88501446/logs/short-court-generation2-PANEL-ready-offline.log`。blue 3468の復元事前検査は合格、Macの実空きは約11.6 GiBで4ノード起動は未実施。
+
+容量停止の再確認。本番前の隔離fleetはblue 3468・virtual DAA 1734の保存点で停止したまま。Macの実空き12,475,899,904 bytesは起動・稼働下限13,153,337,344 bytesを677,437,440 bytes下回る。同じAPFSコンテナ以外に書込み用ボリュームは確認できず、保存済み公開T12履歴の移行試験にも復元先の容量が不足している。直前の稼働は空き約14.7 GiBから再度容量停止に至ったため、短時間の空き回復と安定して使える容量は区別する。旧DB・journal・Court予約・証跡・既存キャッシュを維持。容量確保後の最初の照合対象はblue 3468と第2世代PANELの4台payload、次にEXEC Ready、PREPARED、有償登録。
+
+12月7日のユーザー指示に従い、Mac Studioの不要な作業生成物を定期整理できる条件を元checkoutと稼働worktreeのAGENTS.mdに追記。停止中に過去のdebug用consensus core incremental中間物2件を個別削除した。対象の割当は計10,431,509,888 bytes、実空きは27,068,895,232 → 34,227,605,504 bytes（約6.67 GiB回復）。本体・CLI、依存rlib、現行キャッシュ、DB、署名journal、Court予約、モデル、証跡は保全。実空き32 GiB前後でblue 3468から再起動を開始。証跡 `../t12-candidate-88501446/logs/short-court-mac-generated-cleanup-3468.json`。
+
+同じ4台をblue 3468で復元し、停止前と選択ブロック、state root、UTXO commitment、仮想DAA、3つの合意識別子が一致。第2世代PANEL Ready 16件を保存済みpacketのpayloadと4台の選択ブロックで照合した。証跡 `../mac-devnet-short-court/four-node-restored-3468-verified.json` と `../t12-candidate-88501446/logs/short-court-generation2-PANEL-ready-four-peers.json`。同一の通常Claim follower 5件がRPC復帰後に動作中。
+
+第2世代のEXEC Ready 16件の取引payloadをblue 3581までの4選択枝で確認した。joint PREPAREDはblue 3604。2人目のStudio本体から開始し、専用認可・独立資金による有償登録5取引がEXEC close blue 3642（DAA 1820）で4台の選択枝に入った。証跡 `../t12-candidate-88501446/logs/short-court-generation2-EXEC-ready-four-peers.json`、`short-court-second-user-initial-authority.json`、`short-court-studio-7-registration.json`。認可スクリプトの標準出力が初回ユーザー番号を固定表示していたため、実際の設定値を表示するよう修正した。登録とPREPAREDの保存証跡はユーザー7の権限を使用。
+
+2人目のStudioでEXEC証明書参照をblue 3650に確認し、同じ通常CLIが実SmolLM2推論を実行。自然当選したOriginalがblue 3652で全4台の選択枝に含まれた。署名済みPANEL close 3690に対し38 blue前。Studio本体が当該Originalを `awaitingAward` と報告。生成したtilesの割当は約327 MiBで、資料・journalは保全。証跡 `../t12-candidate-88501446/logs/short-court-studio-7-certificate-reference.json`、`short-court-studio-7-original.json`、`short-court-studio-7-initial-claim-receipt.json`。現時点の受賞は0件。Final確定後の既存producer有効化を待機させた。
+
+第2世代のPANEL closeはblue 3690、証明書参照は3702。選出Panel 1席の実SmolLM2完全再実行によるG14と、正規Final workerが作成したFinalを4ノードで選択確認した。実運転ではPANEL参照可視化後に仮想時計を止め、再実行中の待機を確保。blue 3703のDB割当は47,288,320〜47,312,896 bytes、WALは各4,395,008 bytes。証跡 `../t12-candidate-88501446/logs/short-court-generation2-g14-selected.json`、`short-court-generation2-final-selected.json`、`short-court-resources-gen2-during-g14.json`。Final後は同じ4ノードを既定の原資producer設定で再起動する。受賞・Ticket消費は別判定。
+
+第2世代の最初の実PALW受賞を確認。最初の原資producerはSmolLM2を指定していたため、隔離profileが求めるBASE work検査で原資候補が選択枝から外れた。4台のRPCでBASE classとBond 3の権限を照合し、producerを既定BASEに変更して同じDBで再起動。通常award workerが要求した親に対して原資ブロックがblue 3708で選択され、受賞取引はblue 3710で4台一致。blue 3711を基準に、4台の署名検証済み状態から、元Ticket/予約slot、attempt、workの消費と受賞額の保存則を既存のreceipt検査で確認した。Studio本体を再起動し、通常の報酬APIで同じOriginal・受賞ブロック・受賞総額320,084,650,080 sompiの `awarded` を確認。責任期限DAA 170725は維持中。採掘ユーザーは7、最初のユーザー6は自然落選、総受賞は1件なのでG02/G03/G11は合格前。証跡 `../t12-candidate-88501446/logs/short-court-generation2-funding-and-ticket-confirmed.json`、`short-court-generation2-award-selected.json`、`short-court-studio-7-awarded.json`。採取スクリプトは受賞が選択された後にPathのimport漏れで一度終了したため、修正して同じ選択済みブロックから証跡のみ再取得した。
+
+初受賞・Studio報酬再表示の確認後、同じ4台で第2世代ROLEの通常進行を開始。blue 3713まで選択確認。次の認可と受賞は、DAA 170725の先行責任が残った状態で検証する。稼働中の記録は `../t12-candidate-88501446/logs/short-court-generation2-role-progress.log`。
+
+初受賞後、第2世代ROLEのReady 16件、freeze blue 3852、後継選出と4席の鍵拘束を通常経路で選択した。第3世代用18件の新規手数料、先行自然落選側の未予約・未使用資料応答入力、PANEL支払用の専用釣銭を4台で確認。blue 3882の4台の通常報酬読取で先行受賞とTicket消費を再確認。
+
+第3世代のTB1HCR01は未包含。4台の認証済み状態とoutpoint読取では旧席・次席とも4/4の責任Bondが有効、署名文は構築可能だが `successor_ready=false`。証跡はblue 3887のheaderが公開する親（blue 3886、DAA 1941）で取得。先行Claimの実Court取得予約の最初はDAA 2160、turn (4, 0, 10)。次世代の署名済みPANEL close blue 4370・release DAA 2189に対し、`tb1_close_overlaps_material_turn` の到達上限は2188。認可DAA 1937〜1968の全域で2160が範囲に入り、既存のマーカー・close条件では両立しない。合意や署名済み日程は変更せず、時計をblue 3887で保持。第3世代の発効・登録・受賞は未実施。証跡 `../t12-candidate-88501446/logs/short-court-gen3-handover-verified-placement.json`、`short-court-gen3-entire-authorization-window.json`、`short-court-gen3-election-prior-award-retained.json`。
+
+現行RFC-0014 §6との突合せでは、この拒否は新しいTB1割当から既予約を保護する規則に沿う。後続を通すため既予約を繰り下げたり、競合検査を外したりしない。連続処理の実装候補として、現在の割当時に確定している後継closeの上限を、新しいCourt予約の段階別配置へ署名前に取り込めるかを検証対象とする。後継開示の固定部分とまだ未確定のrole/状態を区別し、取得・応答・再実行・filing・裁定の元期限、位相、全容量軸と先行各義務を事前に検査する。保存済み第2世代の受賞と旧契約は移行・拒否の回帰証跡として保全。
+
+blue 3887の4台の認証済みaux行から、取得3436・提出572・裁定4枠の署名済みCourt配置を再計算。後継第3〜5世代のclose上限2188、2528、2868を、新規予約を置く時点で既知として扱う反実仮想では、同じ位相0の取得開始2200、2560、2880がそれぞれ成立し、全段階の枠数と期限は同じ。既存契約には適用していない。40 DAA周期と取得最終期限143066では、位相0の最新取得開始は5640、同じ340 DAA strideで先取りできるclose上限は第13世代まで。単発の先取りだけで無期限の世代交代は保証できない。証跡 `short-court-gen3-prospective-marker-layout.json` と `short-court-continuous-role-runway-bound.json`。
+
+合意の受理可否を保ったまま、TB1の予約検査を型付き理由付きで呼び出せるようにした。通常holderのdebug診断で、既予約とのmarker衝突、共有資源不足、日程不成立、既予約などを区別する。通常受付のOptionと結果は従来どおり。EVM・private-integration-config付きkaspa-consensusの型検査成功。短窓の実数値による配置回帰を実行中。既存liveバイナリは保存。
+
+G05前半を第3世代の引継ぎ停止点で読み取り確認。受賞原資320,084,650,080 sompiと購入・LP・Panel・BFTへの配分の合計、MOE3の小数8桁と発行量=在庫+保有+retiredを照合。4台の `getMoe3Position` は一致し、ユーザー7のbalanceは0かつmarket terminal未成立。30アンカー成熟とPOSITION発行・売買は未実施。証跡 `short-court-gen2-award-g05-pending-market.json`。
+
+G05の同じ選択点で通常 `moe3-award` RPCの保管状態も4台照合した。blue 3710の受賞原資は拘束中、適格後続アンカー0/30、safe frontier未到達、Court経済条件未成立、支出不可。受賞成立と経済成熟の別進行を同じ実受賞で確認した。証跡 `short-court-gen2-award-g05-custody.json`。
+
+診断変更と配置回帰の結果。kaspa-consensus型検査は終了0（1m37s）。実測の段階数・期限での配置と過大予約の拒否を含むdeadline_calendarの11件が合格。再利用した同一core試験バイナリでTB1 stage capacity、Original資格、ROLE認可、共有役務の14件も合格。計25件、失敗なし。最初の試験起動ではfixture差し込みがエラーになり、試験crateのコンパイルを止めて差し込み後に再実行した。証跡 `short-court-role-capacity-diagnostic-check.log`、`short-court-prospective-court-calendar-regression-r2.log`、`short-court-role-capacity-related-regression.log`。live fleetは初受賞、旧Court予約と第3世代選出票を保持したblue 3887。新しい期限やmarker配置を発効していない。
+
+### G02・G03・G11の残件と同一EXECでの複数受付
+
+blue 3887の選択tipから、4台で一致した認証済み親状態（blue 3886、DAA 1941）を既存合意の配置・資源・保持stockの各previewに入力した。既存1件を残したまま、実登録と同じ需要で追加3件分の独立位相 (4,1,10)、(4,2,10)、(4,3,10) が成立。取得・filing・裁定の各最終時刻は対応する期限内。登録済みstock 20,089,560 bytes、同じ需要で4件合計80,358,240 bytes、上限134,217,728 bytes。追加4件は独立markerと役務検証量の軸で拒否。以前のROLE引継ぎ衝突と別の同一EXEC受付の事前結果であり、実署名済み複数登録の合意受付、全stageのstorage Mass・資料応答資金・実受賞は未検証。証跡 `short-court-multi-claim-capacity-preview.json`、`short-court-multi-claim-native-stock-preview.json`。
+
+実選択EXEC close blue 3642の登録carrierは14,331 payload bytes、compute Mass 32,532、RPCのmass 10。PANEL payee方向3件は各11,986 payload bytes、各compute Mass 30,187。実PANEL close blue 3690のcarrierは7,576 payload bytes、compute Mass 25,777。既存1件の数値。証跡 `short-court-existing-close-wire-size.json`。
+
+通常CLIは各ユーザーが署名したcontext・資金同意を1行ずつ持つが、単独の入力集合rootとEXEC carrierを組み立てる。合意では1ブロックに1つのEXEC carrierを要求し、そのcarrierにはslot順に複数行を格納できる。通常workerは保存済みの単独carrierと選択bodyの完全一致で再開する。複数ユーザーを同じcloseに載せるには、既存producer側で同じPREPARED・closeに対する各署名済み行を集約し、slot・資金入力の一意性、通常のモデルprogram搬送と全Mass軸を検査する。共通rootとfreeze確定後に通常のPANEL支払方向を集め、Minerは認証済みの選択bodyで自分の署名済み行・予約・証明書を照合して続行する。この接続は未実装。秘密鍵をproducerやリモートNodeに渡す必要はない。
+
+隔離用 `MSKPDV05` を用意。既存v4と同じ短窓の時計・期限別Court規則を使い、PANELのOriginal枠を4件に設定。各OriginalのG14適格席は引き続き1席。既存manifestをpinで照合し、識別子と派生nonceだけを変えて別genesis用manifestを出力する。同じ入力の再実行で同一出力、誤pinは拒否。生成したmanifestのSHA256は `5cc3331564c12ed4dc191251219de7da6c02129e724352087e73e2e1f282d886`。私設profile付きkaspa-consensusの型検査は終了0。固定された旧DB・署名journal・責任予約を保持したまま、選択点はblue 3887。新profileの起動は保留。G02・G03・G11は判定前。
+
+既存の合意loaderでv4・v5を別プロセスで読み込んだ。v4のgenesis・parameter ID・schedule IDは稼働中の4台の証跡と一致。v5のgenesisは `c84dd8ad8652bd3a236d2580bedc7df1e9f69ff8a84cb3d2e59420c2b5cb4e3d42615dfef671e1da0bea8567692cbd4a35bc847e8e1f84bc8409272ad1a710cb`、parameter IDは `6dcd907dc02043f04f0f7da3b0a862880c85cc3a8e8553eba37b81f706e2de1c`、schedule IDは `4cdd8d27374e63445c5d45933569b55863a8104c39ff5d2569ddbf2047ac22d8`。Court時計・stage容量policy・有効化DAA・Bond数は一致。v4 pinを使ったv5読込は拒否。証跡 `short-court-multi-claim-genesis-loader-comparison.json`、`short-court-multi-claim-genesis-cross-pin-rejected.log`。
+
+同じ長さの4登録行、同じcarrier入出力、同じ共有payee/programを仮定したEXECの計算値はcarrier payload 55,635 bytes、集合compute Mass 183,266、1件時からのtransient Mass増分165,216。1 descriptorにつきprogramは1件を共有でき、同descriptorの再搬送は既存合意が拒否する。producerが実際に選んだ資金、異なるdescriptor、storage Mass、候補bodyの最終検査を別途確認する。証跡 `short-court-aggregate-close-size-preview.json`。
+
+単独の通常登録CLIも、署名済み行列から共通入力集合rootとEXEC carrierを構成する既存型の処理を使うよう変更した。slot順と重複を先に検査し、失敗時は受け取ったfreeze課題を書き換えない。既存のcarrier署名・合意受付・署名journalの経路は維持。CLI型検査と対象carrier回帰を直列実行する。リモートからの署名済み行の収集、共通freeze承認、選択後の行単位復元は残件。
+
+## T12公開判断までのセッション計画（2026-12-07更新）
+
+現時点から候補完成まで標準7セッション、目安6〜10。G01〜G11全合格後、公開実施には別途の明示承認と1セッションを見込む。公開日は発効境界と更新枠の確定後に決める。公開発効・配備・公開資金支出の許可は現在の範囲外。見積りの主な変動要因は自然当選に要する試行数、複数登録の通常経路の修正、既存T12履歴の差異、x86_64ネイティブ隔離環境の確保。
+
+| 判定 | 確認済み | 合格までに残る作業 |
+|---|---|---|
+| G01 | 先行候補のMacビルドと対象回帰、最新短窓profileの型検査とloader照合 | 追加修正を含む最終ソースの統合回帰・ビルド、実行ファイルのdigest |
+| G02 | Studioの実SmolLM2・自然当選・Original・G14 1席・Final・実PALW受賞を4台で1件確認。Ticket一回消費と会計を照合 | 通常workerで最低2件の連続受賞、3件目と責任重複 |
+| G03 | 先行1件に対する追加3件分の役務・位相・stockを実状態でpreview。旧予約との後継ROLE競合を再現 | 3件以上の実受付・受賞、期限別共有・上限超過・解放後再受付、実Mass・資金 |
+| G04 | 反証・搬送の対象回帰 | 最遅適格申立、資料応答、裁定・Slash・実回収と配分、二重回収拒否 |
+| G05 | 実受賞の原資拘束、保存則と市場保留状態を4台で照合 | 30アンカー成熟、報酬支出、POSITION発行・売買、モデルとROLEの経済処理 |
+| G06 | 既存隔離台帳で通常LMC、EVM入出金・送金・deploy/call/revert・receiptを実証 | 最終候補の関連回帰 |
+| G07 | 4台再起動、実reorg、archival/pruned IBD、状態一致を確認 | 採掘・Court工程途中の復旧、非genesis pruning、複数GC周期と再送 |
+| G08 | 4台同期下の時計、heartbeat、DB/WAL・保持stockの初期実測 | 長期負荷、容量飽和・解放、通常時計・通常profileでの自律採掘 |
+| G09 | 公開T12の停止DB 2世代の内容digest、旧profileと旧境界を照合 | 隔離再生、旧契約・資産保全、今回の発効前後、parameter ID・schedule ID |
+| G10 | 先行ソースの通常feature Linux ARM64/x86_64をビルド。x86_64候補はRosettaで隔離起動 | 最終ソースの候補、x86_64ネイティブ実行、発効・更新・復旧手順 |
+| G11 | Studio通常API・リモートNodeで1ユーザーの実受賞、再起動後の報酬表示。先行隔離履歴で接続先変更・reorg・期限停止を確認 | 別ユーザーも実受賞、複数ユーザーの帰属照合、同じ最終候補で復旧 |
+
+| 回 | 作業 | 次へ進む条件 |
+|---|---|---|
+| 1 | 既存CLI・producerの複数行EXEC集約、資金・PANEL承認・選択後復元を接続。現行v4保存点を照合し、隔離v5を起動するための対象回帰を揃える | 複数署名行、重複と再送、選択bodyの照合が通る。旧DB・journal・予約の保存を照合する |
+| 2 | 必要な一括ビルド後、単一4ノードでv5を運転。Studioの独立ユーザー2人以上で実受賞、3件以上の責任重複を実証。先行責任の下での後継ROLEと次回受付も検証 | 4台がOriginal、G14、Final、PALW、Ticket消費、報酬を同一結果として認証する。単独受賞履歴は別保存 |
+| 3 | Courtの最遅申立、資料応答、段階別搬送、実裁定・Slash・回収、容量上限と解放。Court並行中の正常受賞 | 受理・拒否、回収配分、二重回収拒否と解放を4台実台帳で確認 |
+| 4 | 経済・モデル市場、30アンカー成熟、報酬支出、POSITION、G06関連回帰 | 成熟前後と全資産の保存則を4台で照合 |
+| 5 | 署名・EXEC〜Court途中のrestart/reorg、IBD、GC。長期負荷と通常時計 | journalと台帳が復元され、二重処理がなく、通常時計で自律採掘と資源上限を確認 |
+| 6 | 保存済みT12で旧履歴を隔離再生し、新旧profile・資産・旧契約、今回の発効境界と復旧を照合 | 境界前後の状態を固定し、旧署名済み条件の継続を確認 |
+| 7 | 最終commitを固定しG01〜G11を集計。通常feature Linux候補とnative x86_64を実行、digest・発効・更新・復旧を記録 | G01〜G11全合格で公開判断用候補を提示 |
+| 8 | 公開枠 | 候補全合格と別途の明示承認後に実施 |
+
+セッション1を開始済み。旧4台のblue 3887／virtual DAA 1942と同一tipを再照合。Mac実空きは約30.8 GiB。v5と旧稼働v4の識別子を照合し、通常CLIが共有入力集合を組み立てるコードを対象回帰にかけている。現行4台とその証跡を保全しながら、この順序で残件を進める。
+
+セッション1追加。実選択済み5取引のサイズを現行式で再計算し、RPCのcompute Massと全件一致。1件時の集合compute／transient／storage Massは141,962／353,648／43。既存と同じ入出力・共有program・payeeを仮定した場合、3行の集合transient Massは463,792で通常500,000以下、4行は518,864で上限超過。単体carrierの標準上限だけではこの超過を検出できない。初回の複数登録は3行を上限候補とし、実際の候補bodyと全入力でさらに検査する。4つのPANEL枠を実運用の4件同時受付能力として扱わない。通常のMass上限を維持。証跡 `short-court-aggregate-close-size-preview.json`。CLI paid-devnet型検査は終了0（1m50s）。最初のcore回帰コンパイルは試験変数の同名使用で失敗し、名前を分けてwireの既存encodeとの同一性assertも追加して再実行中。
+
+セッション1の統合検査点。PANEL支払方向の既存signerは資格済みEXEC、選択親、候補DAA、assignment、actor・Bond・台帳支払先を照合してから共通freezeへ署名するため、集約側でこの入口を再利用する。専用carrier追加を前提にせず、既存の登録署名と資金同意、通常のfunded lifecycle groupを使う。再開時は同じgenesis・PREPARED・slotの自分の署名済み行と選択済み受付を認証し、別のowner、候補親の変更、期限到達、重複送信、選択枝外れを診断する。Studioは既存の通常 `mine-paid-series` 起動を使うため、接続と報酬確認は引き続き実Studioで検証する。
+
+セッション1回帰結果。core対象再実行は終了0（11m19s）、carrierの4件が合格。単独と複数行の入力集合root、旧encodeとのwire一致、同slot拒否を同一試験で確認。完成した同一coreバイナリで、EXEC program開示2、PANEL受付4、期限別Court calendar 11、TB1 stage容量10も合格。計31件、失敗なし。実profile切り替え、複数ユーザーの署名配送・集約と複数件受賞は残件。証跡 `short-court-multi-claim-signed-batch-regression-r2.log` と `short-court-multi-claim-signed-batch-related.log`。
+
+### セッション1共有EXECのMiner側照合
+
+通常CLIの `follow-paid-registration --shared-exec` を追加。保存済みpacketと、既存の認証済み選択枝のclose receipt・証明書・本文を照合する。closeを組み立てた親、PREPARED、qualified rounds、元のRoundRef、QualRoot、policy rootとslot内のcontext・owner署名・資金参照・資金同意が一致する場合に、異なるconsumer-set rootのEXECを追跡できる。採掘前にローカルowner・選択枝のproducer Bond・beneficiary・Original Massを元の認可と再照合する。元のローカルpacket hashによる既存journalを維持し、実際に観測したcloseと証明書を記録する。差し替わったclose・証明書での再抽選を既存の停止条件で拒否する。通常の単独登録・再送およびStudio `mine-paid-series` は現在の厳密なpacket一致を使用する。共有EXECは既存の通常合意受付を経る。producer側の署名済み行収集・一括送信とStudio自動接続は残件。
+
+同じ4台の選択tip、blue 3887、virtual DAA 1942、PALW state root、UTXO commitmentを再照合。時計、DB、旧予約、署名journal、および選択点はそのまま。証跡 `short-court-shared-exec-follower-live-baseline.json`。CLI型検査と、共有入力集合・別scope・別署名を区別するcarrier回帰を直列実行中。
+
+集約されたEXECでは外側の資金付けやcarrier hashが変わっても、所有者が署名した登録行は同じものとして扱う。そこで、既存のpacket別記録に加えて登録keyとslotから同じoutbox内の試行を引けるようにし、実推論前に同じclose・証明書を束縛する。既存記録は、当該選択枝で元のpacket・close・証明書と一致した時に登録key側にも記録する。元の買付・受賞証跡や過去のpacket別記録の形式は保持。最初の型検査は、この監査で記録単位を修正するため停止し、修正版のCLIおよび試験ターゲットを再度型検査している。
+
+CLIのpaid-devnet構成と試験ターゲットの型検査は終了0（1m48s、`short-court-shared-exec-follower-cli-check-r2.log`）。先行の試験記録は保持。coreのcarrier回帰は続行中。なお、producer側は共通closeの実候補DAAで登録の署名済みCourt条件を照合し直す必要がある。PANEL支払方向も同じ選択親と共通freezeが必要。最終親が確定してから長い資料処理を始めると搬送窓を失うため、候補前に再利用可能な登録検査を済ませ、実親で行う照合・署名・通常搬送の所要時間をセッション2で別測定する。
+
+共有短窓profileの起動前点検。新manifestのpinとloader出力を照合し、既存4台のloopback 20 endpointを使うtopologyを生成した。DBと署名journalパスは旧運転と重ならず、新運転の状態ディレクトリは未作成。証跡 `../t12-candidate-88501446/multi-claim-genesis-preflight/local-nodes.json`。通常heartbeat producerの永続packet入力は、選択親・元のcarriage・exact bodyとfreezeを認証した上で、すべての署名済みcarrierを一括で通常の候補ブロック検査に渡す。共有EXECもここを再利用する。
+
+前回のMiner側carrier回帰は終了0、4件合格（11m19s、`short-court-shared-exec-matching-regression.log`）。同じ署名済みslotは異なる入力集合rootでも一致し、別PANEL policy・別署名・未登録slotは不一致。CLI側の登録keyによる再抽選防止テストは同構成の型検査を通過している。
+
+### セッション1 producer側のEXEC集約
+
+`assemble-paid-exec` を既存の有償採掘CLIに追加。固定された同じgenesis、選択tip、認証済み親とPREPAREDに対する単独登録packetを受け取り、slot順に共通rootを作る。各owner署名・資金同意を通常のEXEC検査で照合し、資金提供BondはPREPAREDの認証済み状態から読む。descriptor単位で同じprogramを共有し、同じdescriptorの別の開示は拒否する。既存の候補日程とCourt位相を検査し、producer自身の専用入力で1件のcarrierを資金付けする。共通freezeのPANEL支払方向を元のsignerから集め、既存の重複入力・Bond・予約・3軸Mass検査を通して、通常producerの親固定packetを一括で永続化する。
+
+通常heartbeat producerのローカル入力も、現行PANEL policyに収まる複数登録・複数programを読めるよう変更した。既存の共通候補テンプレートが選択UTXO、署名、候補body、freeze、Massと完全なcarrier集合を照合する。旧単独募集のprofileは、その時点のPANEL容量を使用する。CLI・Nodeの試験ターゲット型検査とcore集約回帰を直列で実行中。Studioの通常workerから署名済み行を届け、producerが選択状態に応じて自動集約する接続と、4ノードでの複数実受賞が残る。
+
+通常速度の残検査。既存heartbeat producerは別の専用レーンや入力競合がある場合、その通常テンプレートを優先する。共有EXECが通常取引と合わせてMass上限を超える場合も、候補検査が失敗する。isolated fleetで時計を保持して集合を作れることに加え、その公開時計下の競合判定と元のcloseまでに搬送できることを実測する。現行のCourt優先順位を保持し、失敗時も署名済み期限は変更しない。
+
+producer実装の現行srcで `cargo check --locked -p misaka-cli -p kaspad --features misaka-cli/paid-devnet,kaspad/private-integration-clock --tests` は終了0（2m07s）。符号順に届かない単独登録の結合・署名済みslotの保持・複数行packetを単独draftとして拒否するcore回帰を実行中。既存4台の選択先端とstate root／UTXO commitmentは引き続きblue 3887・virtual DAA 1942で一致。新profileを起動していない。証跡 `short-court-shared-exec-producer-check.log` と `short-court-shared-exec-producer-core-regression.log`。
+
+producer coreの前回回帰は終了0（11m18s）、4件合格。逆順に渡した単独行のslot順序、元の行の保持、既に集約されたcarrierを単独登録として再投入した場合の拒否を確認した。
+
+### セッション1 Studio通常workerからproducerへの登録配送
+
+共有EXECの接続準備。Nodeの通常wRPCに署名済み単独登録とprogram取引だけを受ける入口を設ける。Node上のoperatorが指定するinboxに、現genesisと選択tipごとの上限内で保存する。要求への応答は登録keyとslot。SDKやStudioが受理・当選とみなす根拠は引き続き選択枝のreceiptと証明書。署名者の鍵、mnemonic、ローカル認可ファイルは要求に含めない。Producerは同じinboxから選択親が一致する登録件数を待ち、既存の共通freeze検査を通した集合だけを通常候補へ渡す。Studioの既存起動コマンドは、通常 `mine-paid-series` のジョブ設定を読み込む。
+
+実装を追加した。wRPC op 207は `MISAKA_PAID_EXEC_DRAFT_INBOX` を設定したNodeで受け付ける。PREPAREDの認証済み親state rootから資金提供鍵を取得し、従来のEXEC行検査でowner署名と資金同意を検査する。programの記述子と通常手数料入力を確認し、親ごとの件数・byte上限を適用。データを原子的に保存し、全署名込みで同じ送信を受けた場合は同じ行を維持する。CLIの `assemble-paid-exec --inbox ... --expected-drafts ...` が設定件数を待つ。Studioのジョブに `shared_exec: true` を指定する経路は、ローカルjournalへ常に先に保存し、単独carrierをmempoolへ送る経路の代わりに通常のwRPCで署名済みdraftを届ける。単独型のジョブ設定との互換は保持。RFC-0019・ADR-0019にも通常配送と選択受付の判定を反映した。CLI・Nodeの試験ターゲットを型検査中。4ノードは既存blue 3887を保持し、新genesisは未起動。
+
+共有EXEC配送のCLI・Nodeと試験ターゲットの型検査は終了0（2m01s、`short-court-shared-exec-remote-staging-check.log`）。旧NodeとCLIをAPFS cloneで退避、元の両binaryとbyte一致を確認（`short-court-v4-retained-before-remote-shared-exec.sha256`）。公開release用の事前スクリプトは未コミット差分を拒否したため、今回の隔離ビルドは既存utils build scriptを実checkoutで直接起動して固定した40桁commitを確認し、トラッキング済み差分と新規ソースのdigestを別途記録した。EVM既定feature・private-integration-clockの隔離Node release、続けてpaid-devnet CLI debugを同一targetで直列ビルド中。成果物のgenesis・識別子・feature・埋め込みcommit・SHA256を起動前に記録する。ソース入力の証跡は `short-court-multi-claim-build-inputs.log`。既存4台の停止、新4台の起動、G02/G03/G11の合格判定は未実施。
+
+新profile用launcherを準備した。稼働中の既存4台に対して、署名のないprofile確認用スタブを使って安全側の起動条件をテストした。loopback 38100の使用中を検出して終了し、新しいDB・journal・時計領域を作成していない。実起動時は隔離Node実バイナリでgenesis・pin・parameter ID・schedule ID・PANEL枠を照合し、空き容量・ポート・新DBパスを確認する。共有EXEC inboxは既存producer席のNode 1だけに渡す。証跡 `short-court-multi-claim-single-fleet-guard.json`。
+
+### 共有短窓Devnetの起動前・復旧準備
+
+v5 manifestに含まれる前任4席、8 Bondのowner/operator、MAD2 12役、treasuryの計33公開鍵をローカルcustodyと照合した。元のseed自体はローカルで別custodyへ引き継ぎ、旧DB・署名journal・時計は引き継いでいない。新journalで運用・チャネル公開鍵20件を生成し、再読で一致。新genesis・premineに結合した未署名席拘束とMAD2 enrollmentを生成した。新旧世代の未署名日程で後継gapは各158 blue（最小14）、証明書観測から最速Originalまでの日程検査を通過。復旧レビューの初回は新しい `common-public.json` の公開レコードが足りず停止したため、新journalの公開鍵から出力して再確認した。まだ新しいDB・復旧署名・発効はない。証跡 `short-court-multi-claim-genesis-custody-preflight.json`、`short-court-multi-claim-bootstrap-review_initial-r2.log`。
+
+停止切替の順序を準備した。新Node・CLIのdigestと新profileを照合し、旧4台で保存点のtip・state root・UTXO commitment・仮想DAA、受賞証跡を確認する。プロセスを旧fleetの親に限定して正常停止し、全待受が解放された後でDBとjournalの保全manifestを採取する。その後に同じポートで新4台を立ち上げ、既存Metal探索と可変時計で回復境界DAA 40まで進めて保持する。 launcherの構文を確認。現時点では旧4台が稼働し、Node releaseビルドを継続中で、停止操作は未実施。
+
+### 2026-12-07 添付方針によるGC2・G12/G13追加
+
+添付の `LLMARKET_GATE_C_SECURITY_RFC_DRAFT_2026-12-07.md` を、既存RFC・ADRの各主管節へ反映した。基準の添付RFC-0011は変更前の正本と一致。G14一席の完全再実行と即時PALW生成は維持し、新規GC2の合意creditには同じPanel母集団の別担当による独立認証を要する。旧契約の不遡及と公開未発効、公開m/q・発効境界・bootstrap信頼仮定の別途評価を明記した。G12同一Claimの独立事後反証・実回収、G13の認証仕事・履歴選択、GC01〜GC26・CT01〜CT20をRFC-0020の実動検証条件に追加。従来のG01〜G11も継続する。
+
+GC2実装の先行検証。固定幅WorkContext、anchorを含む実効seed、実入力用の64 token全byte写像、計算同一性・認証subjectの分離、厳密257 bit targetと512 bit加算・比較を実装し、先行ビルド中はcheckout外の同一ソースでnative単体を確認。anchor変更と入力、prompt結合、target境界、過大加算、無credit子の候補除外、同一計算のID保持を含む4件が合格（`gc2-canonical-identity-preflight-r3.log`）。最初の単体起動はRustのshift引数型、続く起動は単独rustcのBorsh derive用Cargo環境設定で失敗し修正した。通常受付、実SmolLM2 runtime、Gate C抽選・署名、fork choice全consumer、Court実回収と経済・IBDまでの接続は残件。共有EXECの隔離候補ビルドはGC2変更前の実動基準として扱い、G12/G13合格に数えない。
+
+GC2の着手順は、契約・数値入力と認証主体の固定、共通Panel登録・独立割当・資格／元本／保持の認証、認証indexと全履歴選択consumer、Court有限終端と実会計、成熟・外部API、長期復元の順とする。旧比較器の実参照箇所は `palw_fork_authority_v2`、`palw_fork_choice_commitment_v1`、`palw_fork_choice_rule_e_leaf_v3`、`palw_state_v2/chain_state` およびvirtual processorを確認。旧認証の `reverse_convicted_final` では既存weightを取り消す処理があるため、GC2のFaultReceiptは別契約にする。前回の公開候補セッション見積りはG01〜G11を対象にしており、GC2の実装・実動G12/G13・公開安全性評価を含まない。
+
+2026-12-07の追加指示により、GC2実装に1体の実装エージェントを追加した。同じworktree内で認証票・役務割当のモジュールに担当を限定し、主担当が切替・ビルド・統合とその他の合意入口を担当する。対象試験の追加・ビルド・複数fleet起動は各担当で重ねない。RFC・ADRは各20本のまま、GC2参照先27件、GC01〜GC26・CT01〜CT20をファイル上で照合した。
+
+共有EXECの比較用隔離Node releaseは12m37s、CLI debugは5m09sで終了0。Node digest `ee65aad54b9395409b3b909acc9a08434e254316e087f236e712334f2fd42750`、CLI digest `6d548704f1f8ddb8acbec620851ef75d69b278e3e306841c3c9b3d7b89a5eda0`。Node実バイナリがv5 genesis・parameter ID・schedule ID・PANEL4枠を返すことを照合。この版はGC2の基礎モジュールを統合する前の共有EXEC比較用候補。GC2の基礎モジュールをworktreeに登録し、既存ビルド終了後にcore回帰を開始した。
+
+旧fleetの切り替え直前照合では4台のblue 3887・virtual DAA 1942とstate root、UTXO commitment、初回受賞を保全した。最初の停止処理は待受解放後のプロセス終了を待つ前にassertで停止した。4プロセスと親の終了を改めて確認し、保存済みチェックポイントから再開して旧DB・journalのファイルdigestを記録した。証跡 `short-court-v4-before-multi-claim-cutover.json`、`short-court-v4-stopped-preservation-manifest.json`。v5 fleetの起動と初期復旧を順番に進めている。
+
+実装エージェントの第1差分は `consensus/core/src/palw_gc2/attestation.rs`。共通Panelの役務・資格、凍結済み選出・別担当・複数割当位置、元本金額を参照する責任lot、元期限とML-DSA87肯定票を結合する。元G14・Minerのactor/operatorの除外、元実行anchorからのAttempt、実計算のWorkKeyの再照合を含む。元G14用domainからの転載、署名部分集合・順序の違い、独立した責任予約、期限、anchor・計算入力の差し替えを含む単体10件がローカルnative事前試験で合格（`gc2-attestation-native-preflight.log`）。native選出・予約検証器が引き渡した資格と独立drawを前提とする。実装エージェントは次に、一回credit・anchor別重み・undo/redoの状態管理を担当中。パッケージ側の統合回帰は主担当が直列で行う。
+
+共有EXEC v5の実Node 4台が同一genesis・parameter ID・schedule ID・genesis UTXO commitmentを返した（`short-court-multi-claim-live-genesis.log`）。初回時計補助は `g08_paced_pin` の依存参照漏れで、最初のブロック生成前に4台を正常停止。元の4 DBと時計を復元し、依存のない実証済み `pace_to.py` で再開中。GC2用には既存SmolLM2 tokenizerの正規commitmentを照合し、256種類の非special tokenで64 byteを64 tokenへ写す隔離候補を作成した。既存frame 96 tokenに対し候補160 token。新入力での実モデル再実行、TRACE・Mass・Court保持stockは別途再計測する。証跡 `gc2-implementation-preflight/isolated-smollm2-seed-alphabet.json`。
+
+v5の同じ4 DBを復元してgenesisの完全一致を再確認し、時計補助を `pace_to.py` に替えて最初の選択heartbeat blue 1・DAA 0を確認した（`short-court-multi-claim-live-fleet-r2.log`、`short-court-multi-claim-resume-pace.log`）。依存読込失敗からの復旧でDB・日時・genesisの再生成は行っていない。回復境界への進行と通常署名による初期復旧を同じsupervisorで続行中。
+
+### GC2加点の事前回帰と短窓Devnetの復旧
+
+WorkKey・Attemptの二重加点防止、元Originalとの一致、ExecutionAnchor別の重み、巻戻し順・再適用、Uint512上限での原子性を実装した。ML-DSA署名を用いた加点4試験と従来の10試験は同じソース写しのnative試験で14/14合格。証跡は `gc2-credit-native-preflight.log`。選択履歴への永続化と実ノードでの加点は未検証。
+
+隔離v5で2個目のheartbeatだけがproducerで選択されて他の3台が親に残った。既存の再配送手順で選択済みの同一heartbeatを通常のsubmitBlockに渡し、3台すべてが成功した。4台の共通tipがblue 2を越えて進行した。証跡は `short-court-multi-claim-genesis-relay.log` と `short-court-multi-claim-resume-pace.log`。旧profileの台帳と鍵を確認した保存点は保持。新規のモデル登録前に必要な手数料分割補助をv5のmanifest digestへ固定した。
+
+### G12・G13追加後の残セッション見積り
+
+現在の作業枠を含め候補提示まで標準10枠（目安8〜14）。旧7枠の見積りに、GC2の入力・認証・永続化、合意履歴選択・障害復旧、G12/G13の独立実証を追加した。各行は実際の合格証跡で進め、枠の終了で合格としない。公開作業は全ゲート合格と別途承認を前提にさらに1枠。独立選出の秘密供給、通常速度の保持量、自然当選、公開パラメータの採択とnative Linux環境によって前後する。
+
+| 残作業枠 | 到達条件 |
+|---|---|
+| 1（進行中） | v5の有償初期復旧・資金、GC2基本実装・対象回帰を照合 |
+| 2 | v5の共有EXECとStudio複数ユーザーで連続実受賞、3件の責任と予約の重複を照合（G02・G03・G11） |
+| 3 | GC2入力を実推論・G14で照合、独立抽選・署名・資格・加点を実台帳へ接続 |
+| 4 | SecurityParent、frontier、抑止・復元・IBDで同一状態を導出、G13の正常例を確認 |
+| 5 | G04・G12の同一Claimで資料搬送・反証・双方の実回収。G13の未認証時の寄与と他の正常Claim継続を実測 |
+| 6 | G05経済成熟、支出・POSITION・モデル市場。G06現行EVMなどの関連回帰 |
+| 7 | G07の工程別再起動、reorg、非genesis pruning・IBD、複数GC周期。G13の復元境界を照合 |
+| 8 | G03・G08・G11の容量境界、解放後の再受付、通常時計、Studioの復旧と端末ごとの報酬を照合 |
+| 9 | G09保存済みT12を隔離再生し、旧債務・全資産・発効境界を照合 |
+| 10 | G01最終回帰、G10 native Linux x86_64と通常feature、digest・更新・復旧手順、G01〜G13総合判定 |
+
+4台でblue 20・header DAA 9の選択ブロック、PALW・UTXO commitment、復元した親state rootを照合した（`short-court-multi-claim-common-blue-20.json`）。v5専用の署名付き手数料分割補助を既存CLI依存から再リンクした。digestは `short-court-multi-claim-fee-helper-link-r2.log`。GC2基本4件はpackage Cargo回帰でも合格（`gc2-core-contract-regression.log`）。共通Panel選出・認証票・加点を親moduleに登録し、選出不足・凍結順を含む実装写し17件のnative事前試験が合格（`gc2-draw-integration-preflight.log`）。新しい独立TB1 seedの署名受付、選択台帳からの母集団復元、実受賞への接続が残る。
+
+v5起動時にMetal nonceの受渡しディレクトリが作成されず、最初のheartbeatはCPU探索で成立していた。稼働中に専用ディレクトリを作成し、既存Metalプロセスの起動、正規header work、8 byteの応答を確認（`short-court-multi-claim-metal-start.json`）。v5起動器と通常の隔離4台起動器を修正した。欠落ディレクトリの起動回帰を含むPython 14件合格（`v5-autonomous-launch-nonce-regression-r2.log`）。個々のblockでGPU解が最初に採用されたかは未測定。
+
+隔離v5の初期TB1復旧が4台で成立した。既存pace子プロセスが625秒の上限に到達したため、4 DB・時計・署名状態を維持して再開し、blue 81・header DAA 40で共通tipを照合。blue 33〜81の仮想時計は3,402.158秒進み、実時間53.553秒、平均63.53倍だった（`short-court-multi-claim-bootstrap-clock-rate.json`）。4台でTreasuryと8件の未使用手数料UTXOを照合。初回署名ではcustody内のsigning.seedが欠けていたため、席ごとにgenesis公開鍵を再照合して各席の保管済み鍵に接続した。旧journalは維持した。3席が同じ新genesisのassignmentに署名し、復旧TX `f5e81b73…e89c6da6` をblue 82・header DAA 40で包含、4台のCLIが同一TXとassignmentを検証した。証跡は新fleetの `four-node-funded-recovery.json` および `short-court-multi-claim-recovery-r4-include.log`。モデル採用・複数Claimの実受賞はこの記録に含まない。
+
+v5ではSmolLM2のcontainer bindingを4台が選択し、各workerへの手数料出力と60件の重複しない入力割当を確認した（`four-node-genesis-container-binding.json`、`four-node-worker-fee-outputs.json`）。Studioの利用者6と7にv5専用の設定と空のoutboxを準備し、同じblue 82・DAA 40の信頼checkpointを設定した。両者の通常Studio APIから異なるリモートNodeへ接続し、blue 87の同一state rootと初期の空の報酬履歴を照合した（`short-court-multi-claim-studio-two-user-initial-view.json`）。両者ともこのgenesisでの初受賞前。通常の共有EXEC使用設定で次の署名済み認可・資金確認へ進む。
+
+隔離v5でSmolLM2のMAD2採用YESを3席の正規署名付きで4台が選択した（blue 93、DAA 46、`four-node-model-yes.json`）。供給者の応答入力2件、20,165,333,013 sompiの資本割当（blue 97、DAA 48）、初期4席の鍵登録（blue 101、DAA 50）を照合。資本有効化はDAA 1452待ち。Studio利用者2人に各50 LMCを通常送金し、各12件・合計24件の手数料出力を4台で確認（`short-court-multi-claim-studio-24-fee-outputs-selected.json`）。供給者2人の入力ペアも選択済み（`short-court-multi-claim-two-supplier-pairs.json`）。実ジョブの事前計測はcompute 49,837、transient 113,668、受賞1件のstorage 20,089,560 bytes（`paid-smol-job-geometry.json`）。G02/G03/G11の実受賞は未確認。
+
+GC2の識別子・選出・認証票・一回加点のpackage回帰は17件合格（`gc2-draw-credit-package-regression.log`）。通常CLIに共有EXEC向け署名済み登録を別の認証済みproducer RPCへ転送する経路を追加。Studio利用者の状態観測と報酬照合は各利用者の接続先を使う。独立TB1公開の回帰・更新CLI・実ネットワーク経由の提出結果は個別に記録する。
+
+blue 115・DAA 57で利用者2人分の登録・Original・供給者公開・G14・Final・受賞用入力を合計36件割当。4台で所有者、金額、未使用、Court予約との重複を照合した（`short-court-multi-claim-allocate_paid_fees.log`、v5の `unsigned-funding-allocation.json`）。原資producerには別の正規入力2件を確保し、選択済み資金とBondを4台で確認（`short-court-multi-claim-source-producer-preflight.json`）。epoch開始手数料を元の60件と別に設定。同じ4 DBの再起動前に、選択tip・state root・UTXO commitment・仮想時計を `four-node-before-operator-restart.json` に保存した。
+
+資金と役割を設定した同じ4 DBを再起動し、blue 115・DAA 57で再起動前後のcheckpoint・4台のvirtual DAA・時計が一致した（v5 `four-node-operator-restarted-1796615921265096000.json`）。原資producerをClaim受付前から起動した。blue 115→247の実時間111.17秒に対する仮想時計は9,310.55秒、実測83.75倍。EXEC・PANEL・ROLEの各4席で既存の秘密交換記録を各16件確認した（`short-court-multi-claim-operator-clock-progress.json`）。ここで確認したのは交換記録の存在で、公開証明書・G14・受賞は後続の選択ブロックで判定する。
+
+GC2の独立TB1公開を含む `kaspa-consensus-core --features private-integration-config --lib gc2` は19件合格、0件失敗（`gc2-native-publication-core-regression.log`）。従来の17件を含む。実際の署名quorum・certificate markerの照合を通す回帰が追加された。4ノードの選択履歴でGC2 creditが発生した証跡はまだない。新genesisのblue 500・DAA 249からG08の運転中計測を開始し、最初の4プロセスRSSは307、174、169、167 MiB、各DBのWAL割当は20,049,920 bytes（`short-court-multi-claim-pre-vss-resources.ndjson`）。同時にCargoを実行しているため、GPUと空き容量はホスト全体の測定値として扱う。
+
+共有EXEC試験に2つのStudio API、通常のproducer集約、2組のG14・Final・受賞workerを接続する観測手順を準備。Originalと各後続stageは通常templateが採用した完全な署名groupを個別に追跡する。複数件が別々のブロックに入る場合にも、各利用者のoutbox・選択Original・受賞ブロックを独立に照合する。隔離fixtureのPANEL資料索引作成は利用者のローカル保管物を読んでいるため、別ホスト間の資料搬送はこの試験単独では検証できない。
+
+Studioの実プロセス（利用者7、採掘前）で通常の `/api/v1/network/remote-miner/rewards` を試験した。新CLI `a715992244a2cfe5e749a39e70d8e21326bc23c0dd62d510713f5bba5c9075aa` の共有EXEC transport設定回帰1件が合格。保管したチェックポイント、同じmanifest・outboxを利用し、設定の試験コピーでStudioを再起動。元Node接続200、RPC停止を模した未待受loopbackで502、別の稼働Nodeで200、同じblock hashに誤ったDAAを指定すると502、元Node・正しいpinに戻して200を確認。成功3回の回答はいずれも4台の選択状態rootと一致（`short-court-multi-claim-studio-before-claim-failover.json`）。実行中Claimの再送・切断中の受賞・報酬復元は後続試験に残す。
+
+追加の実装点検で、共有producer指定にも有償Devnetの数値loopback限定を適用した。IPv4・IPv6 loopback、ポート0、通常ホスト名、外部アドレス、通常網との区別を回帰に追加。上記digestはこの追加制約を組み込む前のCLI。別途直列で再テスト・再ビルドする。
+
+G13に向け、確定済みSecurityParentをたどり、認証indexのOwnを祖先ごとにchecked 512bitで合計する比較器と回帰2件を作成した。未支持の中間block、同点hash順、親読取不能・循環・予算超過・加算溢れを対象とする。moduleの結線とCargo試験は先行ビルド後の直列キューにあり、現行4台の履歴選択にはまだ使用していない。GC2専用の有限割当を読むworkerとfoldの統合パッチは現在の作業ツリーで適用前検査に合格。v5の発効設定とは別であり、専用の正規資金・容量予約の受付と実動試験が残る。
+
+GC2 dealer custody のpackage回帰3件が合格、0件失敗。書込み中断時に同じ多項式を復旧すること、再起動・競合枝で元割当を維持すること、異なるslot/RoundRefでの同じdealer定数を拒否することを確認した（`gc2-dealer-custody-regression.log`）。Devnet loopback制約を加えた共有producerの設定回帰も1件合格（`gc2-shared-producer-loopback-test.log`）。
+
+G03/G11の共有EXECでの2件受賞と、G02の先行責任期間中の新規受付は別の実証である。通常の連続受賞検査を保ち、同じ選択closeでの異なる2 slotについて、4台でEXEC前後の保持予約と第2受賞時点の両Court日程、元のTicket・原資・会計を照合する `review-continuous-awards --shared-exec` を追加。Studioの隔離試験は2人の受賞が揃った際にこの検査を実行する。受賞出力・4台会計の結果はまだない。
+
+共有EXEC対応CLI（SHA256 1930a58d2c9458683556102571681335561ebaa83a8f41aefa16d5173b6182ce）の実行試験で、Studio利用者7の報酬照会が数値loopbackで成功し、ホスト名指定は想定した受付エラーになった。blue 1402 / DAA 699 のsinkとstate rootを別々の4 peerで確認した。新規Claimと報酬はこの時点で0件。証跡 short-court-multi-claim-shared-producer-profile-check.json。GC2のdealer funding・予約foldパッチを統合し、ネイティブ資源計数の不足と funding parser の型エラーを修正。対象回帰を再実行中。
+
+G08途中計測。短窓v5のblue 500〜1553について、4台で両端の選択header timestampを再取得。実時間962.5秒、仮想時計の実効倍率76.79倍（目標100倍）。対象はVSS開始前の資金成熟で、同じMacでCargoも稼働。採掘時の負荷・通常速度の評価は未了。4台別の最大RSS、P2P送信量、最小空き容量を short-court-multi-claim-pre-vss-performance-1553.json に記録。
+
+G11の受賞後復旧試験を2利用者のStudio運転に接続した。受賞者ごとに同じローカルoutboxを参照してStudioプロセスを起動し直し、RPC切断、別の隔離ノードへの接続、誤ったチェックポイントの拒否、元接続の復帰を検査する。成功時には再起動前後のClaim識別子・受取先・受賞額・POSITION数量が一致し、受賞ブロックが4ノードの選択枝上にあることを要求する。受賞後の実行は新しい実受賞待ち。先行の受賞前切断試験の証跡は保全した。
+
+短窓v5のblue 1805 / DAA 900で、第3件以降の手数料を選択状態と照合した。登録済み配分・TB1 journal・資料応答入力の計101点を除外すると、利用者6と7にはそれぞれ未配分の通常入力が6件あり、先行2件用のworker手数料口には未配分が0件。4ノードのUTXO、ローカルの所有鍵から導出したアドレス、選択状態のCourt占有を照合した。証跡 short-court-multi-claim-following-claim-fees-1805.json。後続用worker資金の準備はEXEC producerへの通常送金の釣銭を引き継ぐよう修正し、VSS開始前に直列で送金・分割するよう接続した。後続用の出力包含は未確認。
+
+GC2の選択状態から旧Court・TB1・GC2予約を読む処理と、署名検証後の候補受付への接続を既存worktreeに統合した。DAAの同値・飛越しを許す現行規則での期限成立性、正規grantとfee-lockの発行、終端後の解除が未確認。第3パッチ統合前に起動したcore回帰と、統合後の型検査を区別する。
+
+GC2の計画受付パッチを統合した。元のslot・資金・期限から予約IDを導出し、将来のfunding carrierの親hashを先行計画に要求していた循環を解消。計画とfunding carrierはそれぞれ実際の選択parentを署名・照合する。未起動のまま元の保持期限が終わった計画の解放処理を追加した。起動済みの責任にはRFC-0009・0012の事件終端・元lot・回収を照合する必要がある。既存の旧TB1相反署名型はGC2 RoundRefを対象にしていない。実台帳でのGC2計画成立、起動済み資金の回収・解除は未確認。
+
+GC2 core対象回帰は25件合格、失敗0、他6373件はfilter対象外（gc2-funded-core-keyfix.log、実行0.33秒、ビルド12分36秒）。対象はdealer資金・予約・信用履歴の先行統合版。後続のprocessor/calendar・PLAN・終端パッチはこのバイナリの検証範囲外。private-integration-clock,evmのnode型検査は後続パッチを含めて開始した。
+
+共有EXEC producerの50 LMCをblue 2601、後続worker 2口の50 LMCずつをblue 2603、その各12件への正規分割をblue 2605 / DAA 1299で4ノード照合した。24件は全て異なるoutpointで各416,625,000 sompi。証跡 short-court-multi-claim-exec-sponsor-selected.json、short-court-multi-claim-following-worker-initial-funds.json、short-court-multi-claim-following-worker-24-fee-outputs-selected.json。後続Claimの署名・受賞とは区別する。
+
+GC2 funding・PLAN・経済監査・相反share検証を結線した隔離ノードのcargo check（private-integration-clock,evm）は終了0、1分57秒（gc2-economic-share-node-check.log）。署名済みfunding termsの親不一致は候補拒否とし、本当に親状態を取得できない場合の再試行と区別した。第5・6パッチを含む最新core回帰はgc2-economic-share-core-regression.logで実行中。稼働中の短窓v5は従来の検証済みnodeバイナリで、GC2を発効していない。
+
+短窓v5の初回PANEL VSSは、4 dealer × 4 holderのReady 16件をblue 2748（10件）と2749（6件）で選択した。各署名済みローカルpacketのSHA256と選択済み取引・本文payload、DAA、state rootを別々の4ノードで再照合した。資料の中身や秘密shareは証跡へ書き出していない。証跡 short-court-multi-claim-initial-PANEL-ready-four-node.json。独立照合は同じ手順でEXEC Readyを待っている。
+
+初回EXEC VSSも4 dealer × 4 holderのReady 16件をblue 2900〜2902で選択した。各ブロックの取引IDとpayloadのSHA256が署名済みpacketと一致し、4ノードで選択枝とstate rootを確認した。証跡 short-court-multi-claim-initial-EXEC-ready-four-node.json。別の4台照合では予定のDAA 1452で20,165,333,013 sompiのモデル配分が有効になり、採掘認可と選択済みepoch配分を確認した。証跡 short-court-multi-claim-epoch-activation-pending.json、short-court-multi-claim-epoch-activation-active.json。
+
+初回のStudio共有EXECは、4ノードで選択されたPREPAREDを確認し、blue 2961で利用者6・7へ独立した有償認可。2つのStudio通常APIからCLIを起動し、署名済みドラフトが同じproducer RPCへ届き、slot 0・1をまとめた5取引のパケットを作成した。直後のblue 2962 / DAA 1477は4ノードともcoinbaseのみで、EXECは0/5（short-court-multi-claim-studio-exec-close-missed.json）。失敗原因は、隔離可変時計のpermitが存在する時にlocal_mad2_heartbeatがoperator packetを読み込まず、空templateを許したこと。隔離paid Devnetのpermitに署名済みローカルパケットを必須とするモードを追加し、パケット検証を通ったtemplateが得られるまでそのslotを待つよう修正した。既存の取引指定permitとは排他。Studio試験driverもこのモードを要求する。型検査は直列実行中。通過したcloseは保持し、同じ台帳の署名済みROLE窓へ通常手順で進行を開始した。新規登録・Original・受賞は未実証。
+
+G11の資料搬送に向け、providerが受領済み資料の選択Original・四Root・全tiles・digestとsizeを確認してPANEL署名する入口と、セッションごとの署名付き分割フレーム型を統合した。送受信workerの通常入口への接続は実装担当が継続中。
+
+同じ短窓v5のROLE Readyは4 dealer × 4 holderの16件。blue 3114までの選択ブロックと署名済みpacket payloadを4ノードで独立照合した（short-court-multi-claim-initial-ROLE-ready-four-node.json）。署名済みROLE freezeは予定のblue 3172に包含し、以後のfreeze証明書・公開・ROLE証明書から次の4席を選出。blue 3207で4 peerのstate proofを確認した（four-node-generation-2-selected.json）。鍵拘束と引継ぎは通常経路で進行中。
+
+GC2の最新対象回帰28件は全件合格、実行0.35秒（gc2-economic-share-core-regression.log）。隔離の有償パケット必須permit、資料搬送の相互認証・分割転送・再接続を統合。provider archiveのmodule参照ミスを修正し、隔離ノードのcargo checkは終了0（private-integration-clock,evm、g11-paid-packet-permit-node-check-r2.log）。CLI型検査と搬送実動は未了。
+
+第2世代の4席の運用鍵を通常取引で拘束し、blue 3212で選択stateを照合。署名済みROLEの切替DAA 1630に達した後、blue 3269で第2世代の役務を4台で確定した。元の役務を終えたoperator手数料は、選択枝の釣銭55件と、未使用・Court未拘束・mempool未収載を確認した期限済み入力6件を選び、次世代用に計61件を準備した。証跡 four-node-generation-2-operational-keys.json、four-node-generation-2-handover.json、generation2-worker-fees-staged.json。ステージした設定は稼働中のjournal設定には未反映。
+
+blue 3270で引継ぎをcommitted viewに反映。旧v4のcurrent_cohort実行ファイルはv5 manifestを開けなかったため、旧バイナリの結果を次世代日程の証跡に使っていない。資料搬送CLIの型検査は終了0（g11-provider-archive-cli-check-r2.log）。現在はprovider archiveの対象回帰、CLI debug、隔離ノードreleaseを単一targetで直列実行している。
+
+第2世代の有効日程を、handover取引を含むblue 3268と、それをcommitする選択子blue 3269のstate proofで4ノード照合した。現行RustのBorsh型に合わせて後継者列・authority・各roundのcutを照合し、blue 3271でも同じ世代が有効であることを確認した（generation2-native-calendar.json）。EXEC closeはblue 3642、公開DAA 1823〜1843。PANEL closeはblue 3690、公開DAA 1849〜1872。ROLE closeはblue 3852。旧v4読取バイナリの失敗後にこの方法で取得した。
+
+blue 3271の4台で、新しいworker設定の61入力と異なる36件の採掘・replay・Final・受賞用手数料入力を照合した。Studio利用者6・7のoutboxと世代別ログ・EXEC受信先を分け、元の認可と署名証跡を保存。G11搬送回帰4件は合格（g11-provider-archive-remote-regression.log）。通常Studioからの受信・再開・PANEL、受賞観測へつなぐ第2世代の隔離試験driverを準備した。候補のdigestと4ノードの現行tipを検査してから既存DBで1回だけ再起動し、元のoperator fee設定を退避する手順を待機中。新バイナリでの起動・G11実搬送・PALW受賞は未確認。
+
+G11第2世代の試験driverにmacOSプロセス単位のファイルアクセス制限を追加し、providerから4つの新旧Studio利用者ディレクトリの読み取り、Studioから4つのノードDBパスの参照を実OSで拒否することを確認した。対照としてStudioの自分の設定、providerの公開日程ファイルは読める。資料搬送CLIのdebugビルド完了（g11-provider-archive-debug-build.sha256）。稼働中の隔離profileに候補CLIのproviderを起動し、Studioの2利用者の読み取り専用報酬照会をblue 3274で4ノードと照合した。結果はいずれも0件で、署名・送信・資料受信は未実行（g11-generation2-provider-preflight.json）。
+
+blue 3270の後に通常producerのcoinbase-onlyの選択ブロックが進み、blue 3274 / DAA 1632で4台が一致した。再起動直前に選択tipとoperator入力61件、署名済み選択履歴を再取得し、source producerの拘束と手数料入力も4台で照合。再起動後に同じtip・state rootを確認するため、launcherは時計ログの末尾ではなく検査済みの再起動checkpointを参照する。候補releaseのビルドとdigest待ちは継続中。再起動後のG08サンプラーは既存のCPU/GPU/RSS/P2P/WAL/保持量に加え、受領providerの資料保持容量を別に採取する。
+
+第2世代driverで、EXEC公開DAAを待つ際に署名済みPANEL closeを越えないよう隔離時計の停止境界を追加。公開マーカーはblue上限とは別に各roundの署名済み排他DAAを、候補と選択済み本文の両方で照合する。blue 3277 / DAA 1634の4ノードで、次blueを境界にした操作がブロック生成を要求せず停止し、選択tip・時計・permitが保持されたことを実測した（g11-generation2-clock-blue-boundary-control.json）。
+
+G10の通常配布向け依存関係をGC2統合後に再確認。Linux x86_64 muslとARM64 GNUのkaspad・misaka-cli計4グラフのnormal/build依存に隔離設定、隔離時計、paid-devnet、試験用featureは含まれず、通常kaspadでEVMも確認した（g10-post-gc2-public-feature-evidence.json）。Linux候補の再ビルドとネイティブx86_64検証は別工程。隔離候補のベースcommit、Cargo.lock、追跡差分と未追跡ファイルのdigestをg11-generation2-build-source-observation.jsonに採取した。起動前にノードの埋め込みcommit、各バイナリdigest、genesis、parameter ID、schedule IDを検査・記録する。
+
+隔離release buildは終了0、12分40秒。SHA256 c9ce0be7b07585d6425437151e9484de0e04d727989530897d5050519d9f48e4、基点commit 88501446af6a73820979581c89bbf532aecb8577、private-integration-clock,evm。候補CLIと併せてgenesis・parameter ID・schedule IDを照合し、blue 3277 / DAA 1634で既存4DBを再起動した。再起動前後に各4個のP2P IDを観測し、共通IDは0個。4台で選択tip・state root・UTXO commitment・virtual DAA・可変時計を照合。元fee設定は保存し、第2世代の61件用設定を読み込んだ。証跡 g07-v5-generation2-restart-attested.json。再起動後のVSS・Studio試験と負荷サンプラーを起動。
+
+第2世代スポンサー送金のpacerが、選択親のPoW種別が6のときに待機窓の時計を進めず停止しかけた。署名済み取引のmempoolと通常候補テンプレートを照合してから、隔離時計の許容範囲で進める処理を追加。旧pacerだけを終了し、同じ送信済みintent/ackで再開。50 LMCの出力をblue 3278で4台確認し、第2世代PANEL・EXECのVSS運転へ合流した（short-court-multi-claim-generation2-exec-sponsor-selected.json、short-court-multi-claim-generation2-vss-and-studio-r2.log）。まだStudio新規登録・実資料搬送・PALW受賞はない。
+
+第2世代のPANEL・EXECは各16件のReady（4 dealer×4 holder）を4ノードの選択本文と署名済みpacket SHA256で照合した。選択内訳 [('PANEL', [(3428, 10), (3429, 6)]), ('EXEC', [(3579, 1), (3580, 3), (3581, 10), (3582, 2)])]。証跡 short-court-multi-claim-generation2-PANEL-ready-four-node.json と short-court-multi-claim-generation2-EXEC-ready-four-node.json。G08途中測定はblue 3287〜3468で仮想時計70.19倍、実時間180.5秒（g08-generation2-initial-vss-performance.json）。通常速度や受賞時負荷の確認は未了。
+
+新releaseで第2世代Studioの独立2ユーザーがblue 3641で別々の有償jobを認可し、両者の署名済みdraftを通常producerへ送った。隔離の必須packet permitを使い、blue 3642 / DAA 1816の選択EXEC closeでslot 0・1の5取引全てを4台で同一IDとして確認した（short-court-multi-claim-generation2-studio-registration.json）。前回失敗した空closeを越え、元EXEC公開下限DAA 1823に到達。Original・資料搬送・受賞は引き続き確認中。
+
+第2世代のEXEC公開でfreeze証明書、release batch、TB1CRT01を、それぞれblue/DAA [(3657, 1823), (3658, 1824), (3659, 1824)]で選択し4台照合した。公開証明書の子blue 3660まで進行してから、PANEL closeまでの選択位置を温存してStudioの実推論を実行中。2利用者の通常minerプロセスが動作し、各outboxの元登録・試行journalは保存済み。自然当選・元Claimの選択確認は未了。
+
+第2世代の2人は実LLM推論後、利用者6が自然落選、利用者7のOriginalはblue 3661に選択。受領側はStudio利用者ディレクトリへのOSアクセスを拒否した状態で、blue 3662に利用者7の署名済み資料を検証・確定した（PANEL close blue 3690未満）。受領先からBLAKE2b-512とサイズを再確認し、JSONL 58548 bytes、tiles 343216384 bytes。証跡 g11-generation2-first-remote-archive-verified.json。G14・Final・受賞は未了。
+
+受領資料から通常PANEL closeを作り、選択順は [('panel-close', 3690, 1840), ('panel-freeze-certificate', 3709, 1849), ('panel-release-batch', 3710, 1850), ('panel-certificate-reference', 3711, 1850)]。4台のG14通常RPCでOriginal、PANEL証明書、選出1席、選択親state rootとCourt pendingが一致した（g11-generation2-g14-selected-duty-pin.json）。G14成功・Final receiptは未確認。
+
+利用者7のG14完全再実行は隔離PANELの選出1席（worker panel-3）が実行し、承認がblue 3713に選択。通常Final workerの提出はblue 3715に包含された。選択子blue 3716で4台の署名済み元Original・G14承認・Final receipt・state rootを再照合（g11-generation2-g14-final-four-node.json）。通常原資workerへの依頼も出力済み。受賞ブロック・報酬計上・Ticket消費は確認中。
+
+blue 3716の4台でFinal receiptを取得し、署名済み原資依頼が同じ選択親へ作られた。旧releaseでは通常producer自身の旧Claim 16件がverification backpressureを発動しており、元Finalを消費する原資生成も待機していた。隔離paid Devnetの原資markerが新規Claimを発生させないことを根拠に、選択parent・DAA・元Final・原資契約をネイティブに検査した依頼に限り、このproducerローカル待機を解除するよう修正。依頼削除・変更時は通常の新規drawへフォールバックせず、既存の署名直前・公開直前のparent再確認を維持する。通常producerのNode型検査は終了0。release再ビルド中。元Final・元署名journal・原資依頼を保全して同じ台帳から受賞だけ再開する手順を準備し、候補digest待ち。G02・G03・G11に必要な複数の実受賞は未達。
+
+原資待機修正の隔離releaseは4分51秒で終了0、SHA256 c1bed6dad11c9d454147bf2c95d2ff671d53d2911acb89219900f49e3d314ea3。同じ4DB・blue 3716のstate rootと時計を復元（g11-generation2-source-restart-attested.json）。保持した元Finalの通常producerが原資ブロックをblue 3717、自律award workerが実PALW受賞をblue 3718に包含。4ノードで元Ticketの一回消費、役務期間の保持、320084650080 sompiの計上、購入・LP・Panel・BFT配分の合計保存を確認した（g11-generation2-award-ticket-and-accounting.json）。利用者7の実受賞は1件、利用者6は自然落選。これでG11の単独リモート受賞まで確認し、2人目の受賞と責任期間が重なる次件は未確認。
+
+第2世代利用者7の実受賞後、Studio通常APIで元RPC 200、切断502、別ノード200、誤DAAのピン拒否502、元RPC復帰200を確認。3回の正常照会で同じ受賞・受取先・金額と4ノードの選択枝が一致（short-court-multi-claim-generation2-studio-7-after-award-failover.json）。旧ログ名に関数名が入る記録処理を修正し、検証済み証跡を正規名で保存した。後続ROLEを固定cutまで進める処理を起動済み。
+
+公開候補の残作業はあと9〜14セッションを見込む。最短側の配分は、責任重複の後続受賞・複数Studioと容量2回、通常Court実回収およびGC2の認証credit/選択順序・復元2回、経済・EVM関連回帰1回、障害復元・負荷・通常速度1回、保存済み公開T12移行1回、Linux x86_64通常候補と更新・復旧手順1回、最終統合判定1回。自然当選の幅、GC2の合意実装・発効条件、移行差異で追加を見込む。全合格後の公開配備は別承認の1セッションで、候補完成と配備を区別する。
+
+隔離v5で第3世代のROLE選出をblue 3891までに4台照合し、4席の鍵拘束をblue 3897・header DAA 1942で確認。最初の鍵証明は選択先端が進んだためCLIが拒否し、4台の共通先端確認後の再試行で成立した。通常TB1HCR01の待機は180秒で終了し、後継認可・発効は未包含。
+
+同じ4台の認証済み状態をT12候補と同じ有償profileを認識する読取診断に渡した。blue 3897のheaderがcommitする親blue 3896・DAA 1942で、旧席と次席の責任Bondは各4/4有効。署名文は構築できるが、通常の `Allocation::review` が `TB1 close conflicts with a reserved Court marker` を返した。後継closeの到達上限2188に対し、既受賞Claimの取得予約はDAA 2170、位相 (4,1,10)。この範囲に個別応答予約はなく、衝突は段階予約自身から生じる。既受賞の通常RPC結果も4台で一致。証跡 `g11-generation3-native-handover-diagnostic.json`、`g11-generation3-court-marker-conflict.json`。
+
+現行の段階配置は有効になったTB1割当のみを先読みする。後継ROLEの署名済みscheduleを受付時に考慮できる仕組みと、保存済み契約の移行境界が残る。連続受賞の受入条件に、先行予約と後継ROLE認可の両方を同じ台帳で照合する手順を追加した。既存v5のtip・DB・署名journalを保持。G02・G03・G11の複数受賞は未達。
+
+v5で観測した衝突に対し、新規受付時の後継日程を照合する隔離profile `MSKPDV07` を実装した。初回はgenesisでpinしたopeningを選択済み初回ROLEの署名済みpolicyと照合し、以後は選択済みhandoverのopeningから算出。CLI、templateの位相検査、選択closeの合意foldで同じ上限を使い、元の各段階期限と必要枠数を維持する。将来TB1用のMassを貸し出さない。今回の未署名候補は後継3世代を照合し、manifest SHA256は `453600e57eb0302ce22d0fff5cb514298269422c61a94a64e2579c2d33ce962c`、同一入力の再生成も一致した。v5・v6のgenesisと既存予約を保全し、v7はまだ起動していない。node・CLIの型検査は終了0（`g03-rolling-court-type-check.log`）。対象回帰とnative loaderでの互換確認を続ける。有限世代の保護は無期限の世代交代や最遅の実応答を実証するものではない。
+
+隔離v7の事前生成では、同一入力の再生成に加え、誤った元manifest pin、ROLE opening差替え、後継保護世代数0・17の拒否を確認した。v5と同じlocalhostの4ノード運用枠を共有し、別のデータパスを使うトポロジーを準備済み。既存4プロセスはv5のまま稼働し、新しいDBは作成していない。
+
+隔離v7の対象回帰は25件合格、失敗0。内訳は後継日程上限1件、期限別calendar 12件、共有Court受付・復元12件。blue 3897で採取したv5の取得・提出・裁定枠から、3世代分のPANEL上限DAA 2868を含めると、取得開始が2170から2890に移り、全段階の必要数と元期限が成立することを回帰で照合した（`g03-rolling-court-regression.log`）。v5のNode・CLIは元SHA256で保全。v5/v7のnative loader比較と未署名起動準備を開始し、通過後に隔離用NodeとCLIを直列ビルドする。v5の4ノード選択枝はblue 3897・DAA 1942で一致。実動の世代継続と複数受賞は判定前。
+
+隔離v7のnative loaderで新genesis `c80022f4…4ebf58dc`、parameter ID `07f7af1e…731f2920`、schedule ID `9c0cfcae…b99cd0` を確認。v5の識別子は以前の証跡と一致し、v7は誤pin・保護世代数0を拒否。両profileのCourt時計・PANEL受付上限4件は同値（`g03-rolling-court-profile-compatibility.json`）。初回担当4席の新しい運用・チャネル公開鍵20件を照合し、未署名の通常復旧プレビューで初回・後継の引継ぎgap各158 blue、最低14 blueを確認（`g03-rolling-court-v7-offline-unsigned-recovery.log`）。v5の4台は既受賞と選択tip blue 3897を反復照合済み。v7のNode・CLIビルド成功およびSHA照合後に、旧fleetの停止・保全manifest生成・同一ポートの新4台起動を順に実行する処理を起動済み。
+
+G09の旧公開T12保存DBについて、host95の959ファイル・6,563,663,976バイト、IBMの953ファイル・6,548,965,088バイトの実ファイルを保存manifestに照らし、全SHA256が一致した（`g09-stopped-public-t12-snapshot-reverification.json`）。採取後のDB完全性を読取確認した段階。候補でのDBオープン、履歴再生、各資産・契約・発効境界の照合は未実施。
+
+G10のx86_64向け通常featureをv7変更後に再確認。NodeのEVM依存を確認し、Node・CLIのrelease依存グラフにはpaid-devnet、private-integration-config/clock、test-clock、import failpointが含まれなかった。初回の確認ではCargoの開発依存まで含めていたため、release向けに開発依存を除外して再実行した。証跡 `g10-post-v7-*-release-features.log`。最終ソースのLinux成果物とx86_64ネイティブ実行は判定前。
+
+隔離v7のrelease Nodeは12分34秒でビルド成功。SHA256 `e923e3c0feb344ae45b975bea084dc8f10da70db6fcb5b33ea775ca909d8f2d6` の候補を実行して、loader証跡とgenesis・parameter ID・schedule ID、埋め込みbase commit `88501446af6a73820979581c89bbf532aecb8577`、隔離clock featureを照合した。作業差分とCargo.lockのハッシュは `g03-rolling-court-v7-release-node-attestation.json` に記録。CLIは同じtargetを使い直列ビルド中。v7向けSmolLM2資材のnative再計測、初回の起動・復旧・手数料準備、同じ4台でのworker有効化とStudioの資料搬送・受賞・後継ROLE確認を、バイナリ検証後の処理に接続した。これらの実動結果は未確定。
+
+隔離v7のdebug CLIは5分11秒でビルド成功。SHA256 `3ec1e3e299445d633ccb31e8eac6de4281ca9543585fcd90843bac5792980f5e`。初回の切替準備はjob計測補助が参照するidentityファイル名の不一致で停止し、参照名を修正して同じバイナリで再開した。新Node単体でも稼働中v5のgenesis・parameter ID・schedule IDを読めることを確認済み（`g03-rolling-court-v7-release-node-v5-compatibility.json`）。v5を正常停止し、選択blue 3897と先行受賞、4台のDB・署名journal合計1,542ファイルのSHA256を保全（`g03-v5-stopped-preservation-manifest.json`）。
+
+隔離v7を既存の4台運用枠で起動。固有P2P IDを持つ4台で新genesisと、その後の共通選択状態blue 8・header DAA 3、PALW・UTXO commitmentを認証済みの読み取りで照合（`g03-rolling-court-v7-four-node-live-attestation.json`）。実SmolLM2ジョブのv7用事前計測はcompute 49,837、transient 113,668、受賞用storage予約20,089,560 bytes。これは候補資源の計測で、採掘・受賞を示すものではない。初回復旧DAA 40へ進行中。起動直後のDAA fenceでは既存のfork-ID再検査で接続が切れ、通常の再接続周期により約28秒ずつ停止した。4台のgenesis・parameter ID・schedule ID・共通tipを確認した上で、切断した既存loopback peerに通常AddPeerを発行する手順を開始した。再接続後に選択枝が進行。初回復旧と実測時計倍率の最終結果は未確定。
+
+隔離v7の初回TB1復旧carrier `525d21aa…5164e2e3` はDAA 40・blue 82に選択。4台それぞれの通常CLIで認証済み復旧を確認し、選択ブロック本文の取引IDも4台で別途照合した（`g03-rolling-court-v7-recovery-transaction-selection.json`、`g03-rolling-court-v7-live-recovery-inclusion.log`）。隔離時計のheader時刻差と実時間差の比は、初期fork再接続の通常待機区間6.57倍、明示的な通常AddPeerによる再接続区間15.85倍、初期の密なfence通過後のblue 42〜81が61.65倍（`g08-rolling-court-v7-bootstrap-clock-rate.json`）。実測は100倍の目標未達。初回復旧から通常のSmolLM2採用・新規資金準備へ継続している。v7の後継ROLE発効、複数Studioの受賞、最遅反証、G02・G03・G11の合否は引き続き判定前。
+
+v7のSmolLM2 container bindingをblue 85・DAA 42の選択枝で4台確認し、通常worker手数料の48出力を同じ新genesisで照合した（v7 datadirの `four-node-genesis-container-binding.json`、`four-node-worker-fee-outputs.json`）。モデル採用投票、Studio利用者の資金・受付、受賞は引き続き実行中の検証範囲。
+
+v7の有償モデル採用提案を4台の選択枝で確認。投票CLIが参照するMAD2専用journalディレクトリがv7初期配置から漏れており、最初の投票はファイル未検出で停止した。各席の検証済みv7 ballot鍵を同一席の専用journalへローカルでリンクして、元の提案・投票期限を維持したまま再開。3席の投票署名を採取し、通常CLIでquorum取引を提出した（`g03-rolling-court-v7-live-model-and-funds.log`、v7 datadirの `model-quorum-submitted.json`）。4台の選択枝での採用確定・資本配分はこの記録時点では判定前。
+
+隔離v7のMAD2取引を含む選択枝で、SmolLM2の採用YES・市場登録・採掘認可を4台で照合（blue 93 / DAA 46、`four-node-model-yes.json`）。2系統の資料応答用入力を含む取引はblue 94で選択され、blue 95 / DAA 47で4台の未使用状態を確認。モデル向け資本配分はblue 97 / DAA 48で4台一致（`four-node-capital-assigned.json`）。稼働中の同じ4台と隔離Node・CLIのdigestを再検査し、初回の担当鍵binding、Studioの初期照合、利用者・workerの正規資金準備を再開した。次の再起動は同じDBを使い、共通tip、UTXO commitmentと可変時計を前後で照合する。
+
+4席の通常担当鍵bindingをblue 101 / DAA 50で確認（`four-node-initial-key-carriers.json`）。最初のStudio起動で、設定JSONにCLIの `devnet-1` を記載していたためdaemonが拒否した。Studioの設定値を `devnet` に修正し、同じgenesis・CLI・RPCで再実行。4台のローカルDBへのアクセスがOSで拒否されることを先に測定し、別々のRPCへ接続したStudio 6・7の通常報酬APIで、両者のgenesis、blue 101、状態root、空のClaim一覧を確認した（`g03-rolling-court-v7-studio-two-user-initial-view.json`）。使用Studio SHA256 `a0ab37dff496ca46c9b61ff3eebc9423ed182afabf28ebafc0ba154ad4f38260`。2利用者の独立した資金出力はblue 102・103で4台選択済み（`g03-rolling-court-v7-studio-initial-funds-selected.json`）。実採掘・受賞は未判定。
+
+G08の起動時計測をblue 103で採取した。4ノードのRSSは227,856、193,696、194,048、198,656 KiB、観測した各DBのWAL割当は9,539,584 bytes、ホストの空きは28,534,542,336 bytes。GPU・P2P・ストレージ計数は `g08-rolling-court-v7-bootstrap-resources.ndjson`。単一時点の基準値。負荷・通常時計・継続使用量は未判定。
+
+第2世代向けに、先行利用者の支出済み入力および責任予約を流用せず、正規treasury changeから資料応答の2入力ずつを新規調達する手順を隔離driverへ追加。第2世代の受付前に、4台の選択枝で未使用と予約の不存在、VSS開始までの余裕を照合する。隔離scriptの構文のみ確認。第2世代の発効・資料応答・受賞は未実行。
+
+隔離v7で通常workerを有効にする前に、2人分の登録・Original・資料公開・G14・Final・受賞用に異なる36入力を配分し、epoch開始用と受賞原資producerの入力を4台の選択枝で確認した。既存4 DBで再起動し、blue 116 / header DAA 57 / virtual DAA 58、選択tip、PALW・UTXO commitment、可変時計が前後で一致（`four-node-before-rolling-court-operator-restart.json`、`four-node-rolling-court-operator-restarted.json`）。P2P IDは再起動で全台変わり、再接続時に4つの固有IDを確認した。G07の通常起動・復元の部分証跡。工程途中の障害、reorg、IBD、GCは別途検証する。通常worker稼働下でblue 2600へペーシングを開始した。G08の連続計測は `g08-rolling-court-v7-pre-vss-resources.ndjson`。
+
+第2世代への再起動手順は、先行選択枝・固定された4 DBと時計・新規fee planのdigestを検査し、停止後に以前のfee planを保存してから切り替える。v7のgenesis・feature・バイナリdigest・ディスク条件まで事前検証済み。第2世代への切替と新規入力での採掘は未実行。初回に実受賞があれば、後継発効の前後で先行Award・責任期限・Court予約・service vectorを4台から採取する監視を開始した。
+
+通常worker起動後のG08区間 blue 116〜257では、端点それぞれの選択headerを4台で照合し、約118.5秒に対してheader時計の進行は83.21倍（設定100倍）。`g08-rolling-court-v7-post-worker-clock-rate.json` に両端点とモデル時計の計測値を保存。100倍目標、資料搬送・受賞負荷下の速度、通常時計での動作は引き続き判定前。
+
+隔離v7の連続受賞の照合を、別EXEC窓をまたぐ2件と、同一選択点でCourt責任が重なる3件以上に対応させた。Studioの報酬APIで観測したaward blockを、既存の通常CLI `review-continuous-awards` で4台から再構成し、別のTicket・仕事・原資・登録順を確認する。その後、同じ選択点で全Claimの期限・Court予約・service vectorが同時に残ることを照合する。順不同の入力・未受賞除外・受賞ブロック不一致拒否をfixtureで確認。ライブ受賞証跡は未取得。第3世代まで同じ4 DB・元のROLE期限で継続する準備と、新規資料応答入力を別の正規資金から取得する処理を接続した。バイナリ等の事前検査と構文を確認済みで、実切替は未実行。
+
+通常workerの稼働とVSS準備に向けた進行を継続し、直近計測点blue 539で4台の選択tipが一致（`g08-rolling-court-v7-pre-vss-resources.ndjson`）。VSS準備点はblue 2600。実推論・Original・受賞、G02/G03/G11の合否は判定前。
+
+### G09 保存済み公開T12停止DBの候補コードによる読み取り
+
+隔離v7候補のCargoキャッシュから既存の型付きRocksDBストアをリンクした読み取り専用ツールで、host95・IBMの停止済みconsensus DBを開いた。OSで両保存元への書き込みとネットワークを拒否し、別領域にRocksDBの診断ログを置いた。ノードは追加起動していない。両DBは選択tip `eb716341…f92b9e3`、blue 108907、header/virtual DAA 24338で一致。保存headerのhashを現行コードで再計算し、PALW・UTXO・EVM commitmentを照合した。選択tip適用後の保存PALW carriageは1,072,419 bytesで、rootとバイト列のSHA256が両DBで一致。旧DAA 13494のheaderは両DBの選択indexにあり、保持されたbodyの取引ID順が既存のarchival記録と一致した。証跡 `g09-stopped-public-t12-selected-anchors-r2.json`、ツールSHA256 `e70497743b212ac8f09e618254dbecea89ce87e5072a977f62b34fc83130837c`。
+
+保存DBのtipは前回起動後のDAA 24339の選択点ともその選択親とも異なる。前回起動後の選択点と旧発効点DAA 24618のheaderは両保存DBに無い。起動後・発効後の観測JSONは点の比較に使えるが、中間DAGや起動後の状態を再生する入力にはならない。旧発効境界までの候補再生には、その区間の保持DAGか、境界を越えた正規の保存DBが必要。今回の候補発効DAAは未確定。DBオープンと基準点の照合は実施済みで、旧境界の再生、個別資産・契約の照合、新しい境界の検証は未実施。
+
+### G10 既存x86_64成果物の再照合とネイティブ検証の準備
+
+既存の `kaspad` と `misaka` x86_64 musl releaseを再ハッシュし、旧ビルド記録のSHA256・サイズと一致。ELF64 x86-64静的PIE、動的ローダー・動的依存・GLIBC version要求なし、両バイナリ内に記録済みの40桁commitが存在することを確認した。同じ基点commitとCargo.lockでも、旧ビルド時の未追跡Rustソースのうち4ファイルの内容が現行と異なり、v7の未追跡Rustソースには旧ビルドの記録に無い25パスがある。旧成果物を最終候補に流用できない根拠を `g10-x86_64-historical-artifacts-provenance-recheck.json` へ保存した。
+
+既存のrelease smokeを使うネイティブ向け手順 `g10-native-preflight/native_identity.sh` を準備した。Linux x86_64とCPU資料、成果物のdigest・ABI・埋め込みcommitを記録し、ネットワーク名前空間を分離して経路が無いことを照合してから候補のnetwork、parameter ID、schedule IDを検査する。既存release smoke・release infoのselftestは双方成功。Mac Studioのarm64環境を拒否して候補を起動しないことも確認。手元のColimaは停止中のaarch64ゲストで、旧バイナリの動作記録はRosetta実行。ネイティブx86_64での候補起動、最終ソースからのビルド、G09・G10の合格判定はこれから。
+
+### G07 保全済み隔離v5の受賞・責任・署名journalの照合
+
+現行候補のネイティブcodecとv5固有のgenesis・parameter ID・schedule IDを使い、停止保全した旧4 DBを読み取り専用で開いた。OSで保存元への書き込みとネットワークを拒否した。4 DBでblue 3897 / header DAA 1942 / virtual DAA 1943、選択tip、PALW・UTXO commitmentが停止時の記録と一致。候補codecで保持状態のrootを検査し、既存Awardの資金outpoint、Ticket一回消費、MOE3の会計保存則、320,084,650,080 sompiの報酬が拘束中であることを照合した。
+
+Courtの段階別マーカー数は3,436・572・4、周期40 DAAで一致。Claim裁定のhard DAA 167723、責任期限170725、受賞原資の予約期限170780を別フィールドで確認し、Miner・Panel・Supplierの3 lotを保持。最初の照合では裁定期限を原資予約期限と比較して停止したため、ネイティブの各フィールドに比較先を修正した。読み取り後、DB 255ファイルとjournal 1,287ファイルのサイズおよびSHA256が旧保全manifestと全一致。証跡 `g07-v5-candidate-readonly-award-court-preservation.json`、ツールSHA256 `a40700257ea259d9f817de8adeb0f762975767e0244e0b286934e4807e800c9e`。新規受賞、支出、Slash、reorg、IBD、GCの合格証跡には含めない。
+
+隔離v7の初回EXEC・PANEL日程を、同じgenesisの4ノードが選択した `TB1RCV03` の本文まで照合した。日程と後継鍵commitmentから通常encoderで再構成した1,708バイトのbodyが、3席署名の証明書と選択取引のpayloadに一致。EXEC closeはblue 2962、PANEL closeは3010で差48、現行のOriginal日程受理に必要な下限は9。EXEC公開窓はDAA [1483, 1504)。この検査で署名済み日程を確認した。実際のEXEC証明書観測・Original包含までに選択枝がたどるDAAとblueは判定前。証跡 `g02-rolling-court-v7-signed-original-window.json`。
+
+G08のVSS前継続計測はblue 119〜1569で42回、各回4台の選択tipが一致。計測両端の選択headerを4台で照合し、実測82.67倍、平均70.60 blue/分。RSSピークは各ノード540,304・329,072・332,112・349,280 KiB。ホストGPU利用の標本ピーク96%。最終ディスク標本blue 1534で4台合計の割当はDB 66,363,392、WAL 98,713,600、保持資料9,633,792 bytes、TRACE 0。区間のノード1 P2P送信は17,676,730 bytes。最低空き28,279,877,632 bytes。起動後VSS前の実測であり、資料搬送・実受賞の負荷、長期定常時の使用量、通常速度は別途取得する。証跡 `g08-rolling-court-v7-live-pre-vss-summary.json`。
+
+通常workerのVSS開始前に、4台の各選択プロセスが同じPIDで担当seatのloopback TB1ポート（38200〜38203）をlistenしていることを確認。blue 1734で4台の選択headerを照合し、EXEC・PANEL・ROLEの各roundで4席それぞれ16件の非公開交換記録の存在を確認した。記録内容・鍵・shareは読み出していない。公開Readyと証明書の包含は未確認。証跡 `g02-rolling-court-v7-pre-vss-holder-readiness.json`。
+
+初代・後継・ROLEの公開Ready試験は、既存のquorum照合に加え、選択ブロックの取引IDとpayload digestを4台すべてで照合して記録する。既存選択のTB1 recovery取引を使った読み取り試験では4台の正しいdigestが一致し、期待digestを変えた比較は拒否された。本番の公開Ready試験は署名済み窓に到達後に実行する。
+
+隔離v7のStudio利用者7で、ローカル4ノードDBをOS sandboxで読めなくした状態の再起動・RPC切替を実行した。通常RPC（blue 1829）・別peer（blue 1847）・元peerへの復帰（blue 1855）で通常の報酬APIが200を返し、各応答のgenesis・状態rootを4台の選択枝で照合。待受なしのループバックRPCと、同一hashに誤ったDAAを指定したcheckpointは、各々の接続・認証エラーで502を返した。設定変更は一時ディレクトリ内で行い、元設定・空のoutboxを確認した。証跡 `g03-rolling-court-v7-studio-before-claim-failover.json`。Claim提出前のG11復旧証跡。提出途中と受賞後の復旧、重複送信・reorgは判定前。
+
+初回の有償受付前にblue 1977の共通選択tipを4台で固定し、Studio 2人の36入力、資料応答・PANEL provider・EXEC sponsor・受賞原資、通常holderの61手数料entryを突合。epoch開始用の1入力がholder planにも記載されるため一度だけ数え、106個の異なる入力が4台のUTXOに同じ額・script・受理DAAで存在することを確認した。選択Court auxに既存予約がある入力は0。最初の比較に混じっていた担当鍵binding用の4入力は、既に選択済みのbinding取引に使われた別枠として除外した。署名・登録・資金移動は伴わない照合。証跡 `g02-rolling-court-v7-live-funding-and-reservations.json`。実行時の利用条件と受賞原資の発行・会計は後続の選択証跡で判定する。
+
+公開Readyの隔離試験driverで再開処理を共通化した。署名済みReady窓の途中でdriverが再起動した場合は現在の選択blueから再開し、記録済みquorumは4台のpayloadを再照合する。元の窓が閉じた場合は新しい投入をせず、元の候補親で採取した認可のみ再利用する。初代・後継に同じ処理を接続。fixtureで窓途中からの再開、選択証跡の再利用、窓終了後の拒否を確認した。ライブのVSSとPREPAREDでの動作は判定前。
+
+隔離v7はblue 2600に到達し、後続世代workerの資金出力をblue 2602で4台確認した。初代PANELはblue 2749、EXECはblue 2901までに各16件の通常 `TB1RDY03` を選択枝に包含し、全payloadを4台で照合（`g03-rolling-court-v7-initial-PANEL-ready.json`、`g03-rolling-court-v7-initial-EXEC-ready.json`）。PREPAREDはblue 2923、2人の通常有償登録認可はblue 2961を共通parentとして準備した。
+
+初代のStudio workerはそれぞれ署名済み登録をoutboxに保存したが、設定されていたRPCが共有EXEC草案の受付を持たず、通常RPCが `this node has no configured shared EXEC producer inbox` を返した。待機中、通常producerのalgo 6ブロックがblue 2962に選択され、4台で共有EXEC carrier件数0。初代には登録・Original・受賞なし。証跡 `g03-rolling-court-v7-initial-studio-exec-close-missed.json`。署名済み期限、選択済みブロック、先行journalをそのまま保全した。
+
+後続世代の試験driverは、各Studioの元設定とoutboxを保持し、採掘開始時に通常の共有EXEC受付を持つproducer RPCへ接続するよう変更。worker失敗と親の進行は組立待ちの段階で検出する。隔離ノードは既存の `MISAKA_PRIVATE_FLOOR_PARENT` を使い、受賞原資の要求がある選択親にだけ通常producerへ採掘機会を渡す。これは隔離運転上の制御で、公開合意・署名検査・当選条件は変更していない。修正済みdriverでの後続登録は判定前。同じ4 DBを再起動し、blue 2962と時計・virtual DAA・commitmentの一致を確認して、初代ROLEを通常経路で再開した（`four-node-after-initial-missed-close-*.json`）。
+
+初代ROLEの公開Ready 16件をblue 3114で4台照合、ROLE freezeは3172。第2世代のhandoverをblue 3265 / DAA 1630に包含し、子blue 3266 / DAA 1631で発効を確認した。61件の後継worker fee planへ切り替えて同一4 DBを復元。別途、2人の36件の支出入力と4件の資料応答用入力を用意した。照会RPCは利用者ごとに従来の38131・38132を維持し、採掘manifestの既存 `producer_rpc` に38130を指定して草案だけを共有受付へ届けた。
+
+第2世代のStudio利用者2人の登録はslot 0・1で同じEXEC close blue 3642 / DAA 1819へ包含。4台で5取引を照合した。通常holderによるfreeze証明書3651、release batch3652、EXEC証明書3653を確認し、3654で証明書を参照可能になった。PANEL closeは3690で、元の署名済み日程内。2人とも通常minerが自然抽選の落選を記録し、Original・G14・受賞は0件。証跡 `g03-rolling-court-v7-generation2-studio-registration.json`、`g03-rolling-court-v7-generation2-studio-certificate-reference.json`、両利用者の `natural-miss.json`。
+
+落選後のPANEL進行中に、4台のうち2台が高速時計の1heartbeat上限を超えた更新を拒否。旧driverは動き続けるRPCの時刻で確認しており、各プロセスがその時計コマンドを適用したことを保証できなかった。driverを各watcherのコマンド受理記録を待つ方式に修正し、blue 3658で選択・署名・時計の証跡を保全した。再起動時は4台で採取した最大観測時刻を初期値とし、既存4 DBの選択枝・全4時計の受理を照合して復旧。空の通常PANEL closeは3690、PANEL証明書は3705、受賞なしの終了を3706で確認した。第2世代末ROLE freezeは3852、3代目の選出は3883。証跡 `g03-rolling-court-v7-generation2-clock-recovery.json`、`g03-rolling-court-v7-generation2-studio-no-award.json`。現在、第3世代の発効を進めている。
+
+第3世代のhandoverを選択し、子blue 3945 / DAA 1970で発効を4台確認（`four-node-generation-3-handover.json`、`generation3-native-calendar.json`）。後継worker資金表の作成で、初代のepoch開始入力が静的な原資表から漏れ、その入力の選択済みchangeを次の世代へたどれなかった。保存済みの正規epoch開始funding receiptを原資表へ加えて再実行し、61件の第3世代fee planを作成・照合した。第3世代の新規資金準備と同じ4台での切替を開始。次の登録・自然当選・受賞は未確認。
+
+第3世代のMiner・worker資金、supplier 4組、EXEC sponsor、PANEL providerを正規経路で準備。blue 3959 / DAA 1977で61件のfee planを切替前検査し、同じ4 DBを再起動した。切替前後の選択checkpoint・時計・virtual DAAの一致を確認。証跡は `g03-rolling-court-v7-generation3-restart.json` と `four-node-generation-3-restarted.json`。第3世代のVSS・Studio登録の進行を開始。
+
+公開fence到達に向け、単一worktree・既存4ノードを維持して並列検証を開始。実台帳の進行・署名・重いビルドを主担当に集約し、保存履歴、Linux候補、fence回帰の照合を分担した。第3世代のPANEL Ready 16件をblue 4110、EXEC Ready 16件を4262で4台照合。Studio利用者2人のslot 0・1登録が同一EXEC close blue 4322（DAA 2159、5取引）に入り、証明書を4333（DAA 2164）で選択。証跡は generation3-PANEL-ready、EXEC-ready、studio-registration、studio-certificate-reference 各JSON。
+G09追加調査では保存DB7件の最高virtual DAAは22920で、対象24339・24618の期待headerはいずれも未収録。別途、24340のBond 4件、24342の4台の資金・Bond、24361の入力3件とMAD2 3件の保存観測を照合し、移行比較用の基準に追加した（g09-offline-bmr1-local-history-inventory.json、g09-saved-public-asset-reference-points.json）。G10の候補照合に採択済みfence DAAと有償機能の検査を追加。旧x86_64 CLIの保存出力を拒否し、正1・負8 fixtureを確認。最終Linux native実動は未実施。
+
+第3世代の自然抽選は利用者6が当選、7が落選。利用者6のOriginalをblue 4335で4台が選択し、署名済みPANEL close 4370までに資料1件のprovider受領を確認。PANEL証明書はblue 4385。Studio受取履歴ではこの段階で awaitingAward。証跡は generation3-studio-original-6、6-original-receipt、7-natural-miss、provider-archives-selected、panel-certificate-reference。
+
+第3世代利用者6は正規G14をblue 4387、Finalを4389で選択。正規原資取得を経てPALW受賞blockを4392で4台が受理し、Studio受取記録は320084650080 sompi。4393で元Ticket消費後のCourt予約・責任（liabilityUntil 171065）と資料応答用UTXO 2件を4台で照合。StudioはローカルNode DBへのアクセスを閉じた条件で、受賞後のRPC切断と別ノードへの切替・復帰を完了。証跡は generation3-studio-single-award、generation3-studio-6-after-award-failover、generation3-prior-obligations、g04-rolling-court-v7-generation3-response-inputs。v7の受賞は現在1件。次の登録窓の受賞・3件の重複責任・Court裁定と回収は未確認。
+
+第4世代への引渡しに向け、第3世代ROLE Ready 16件をblue 4473で4台照合し、ROLE freezeを4532、通常freeze証明書を4560で確認した。第3世代受賞後も、source producerの設定済みfee inputが4台で未使用と確認できた。
+G05はblue 4558の同一選択点で、第3世代受賞の4配分が320084650080 sompiに一致。経済成熟は0/30、frontier未到達、報酬は拘束中で支出不可（g05-rolling-court-v7-generation3-owner6-market-4558.json）。現行deferred会計はLockedAwardを書き出す一方、通常foldに解除を適用する入口がなく、成熟の深度を読む診断もspendable=falseを返す。通常POSITIONの買い・売りは既存CLI経路があり、受賞金の自動解除・実支出を別途検証する。
+第4世代のROLE選出はblue 4564で4台照合。blue 4566で、第3世代の受賞・Court予約・原期限・責任の証跡をblue 4393の記録と再照合し一致した（g03-rolling-court-v7-generation4-election-prior-obligations.json）。第4世代の運用鍵binding、handover、登録・受賞は進行中。
+
+公開fenceの設定回帰は現行の歴史境界を固定したまま修正し、対象6件すべて合格。公開・unpinned DevnetでのGC2無効、既存fenceのarming、公開履歴のparameter境界を確認（g12-g13-fence-preflight/PublicFenceCoreRegression.log）。GC2認証・creditの通常受付と公開候補の実動は別判定で未確認。最新の隔離profile・GC2・fenceの統合回帰は実行中。
+G05は経済成熟のfrontierが受賞blockと照合対象のstate tipを結ぶ選択枝上にあることを検査するようにした。同じblueの別block・別枝・比較不能を未達として扱う。7境界の対象回帰を追加し、構文とdiff検査を実施した。認証済み後続仕事の台帳記録、成熟receiptと実UTXO引落しの同一blockへの結合、解除と支出の実動が残る。
+
+第4世代運用鍵4件を選択枝へ包含し、handoverの子blue 4627 / DAA 2311で第4世代発効を4台照合。新しい日程はEXEC 4842–5002、PANEL 4690–5050、ROLE 5054–5212。通常workerのfee planを準備し、新しいStudio利用者用の資金準備を開始。発効後にも第3世代の受賞・元予約・責任を4台で再照合し、受賞直後の保存記録と一致した（generation4-native-calendar.json、g03-rolling-court-v7-generation4-handover-prior-obligations.json）。
+
+第4世代の通常資金準備を完了し、blue 4641 / DAA 2318で61件のfee planを照合。既存4 DBを再起動し、同一checkpoint・virtual DAA・時計を確認した（generation4-restart.json）。第4世代VSS・Studioの通常経路を開始し、G08用に同じ4ノードのCPU/RAM/GPU・RPCカウンタ・台帳/資料容量の採取を開始（g08-rolling-court-v7-generation4-resources.ndjson）。
+G05の独立POSITION売買用に、blue 4664で成熟済み通常coinbase、Court予約と役務fee表からの分離、通常のKIP-9 Massと手数料条件を4台照合。最初の候補はstorage Mass条件が不足し、資金案を実行可能な二入力分の独立した送金に置き換えた。証跡は g05-rolling-court-v7-exact-position-funding-4664.json。送金・売買・実会計の照合は未実施。
+既存GC2 dealer状態のsnapshot・IBD読み戻しで、共有scannerが正規aux行を拒否する問題を特定し、既存の型付き行だけを認識する修正と対象回帰を追加した。対象回帰の実行結果は未確認。
+
+第4世代のPANEL Ready 16件をblue 4789で4台照合。G08の暫定計測ではblue 4641–4805の7サンプルすべてで選択tip一致、header時計は実測63.32倍（100倍目標は未達）、最小実空きは27,148,775,424 bytes。集計表示の誤ったキー参照を修正して終了0を確認した（g08-rolling-court-v7-generation4-vss-verified.json）。同じ環境でEXEC・Studioと測定を継続。
+GC2のOriginal受付記録を通常journalに保持する処理と、選択済みcloseの親state rootを照合する履歴readerを追加。既存dealer行と新しい受付記録の復元・再送・undo/redoの対象回帰を一括キューへ渡した。Rust回帰、署名済みGC2登録を検証する通常受付との接続、4台の認証credit計上は未確認。
+
+第4世代のEXEC Ready 16件をblue 4941で4台照合。Studio利用者2人の正規登録が同一EXEC close blue 5002に入り（slot 0/1、5取引）、freeze 5012、release batch 5013、EXEC証明書5014 / DAA 2504まで選択。証明書を参照できる子blue 5015で、第3世代の受賞・Court予約・責任が受賞直後と一致することを4台で再確認（generation4-exec-prior-obligations.json）。第4世代の自然抽選・Original・受賞は未確認。必要時に同じ4台で第5世代の通常handoverを進められるよう、隔離ドリルの世代選択を拡張して構文確認した。
+GC2・隔離profile等のRust対象回帰は37件合格。正規Originalの証明書による履歴選択、別Original拒否、undoを含む単体回帰を確認した（GC2AndPrivateProfileCoreRegression.log）。後続の状態復元・経済frontierの回帰を同じtargetで直列実行中。通常受付からの実台帳への認証credit計上はまだ未確認。
+
+第4世代はStudio利用者7が自然当選、利用者6が自然落選。利用者7のOriginalがblue 5016で4台の選択枝に入り、5017でproviderが資料1件を受領。先行する第3世代の受賞・Court予約・責任は同じ5017の4台照合で受賞直後の保存値と一致した。正規のPANEL close 5050に包含、公開とG14を進行中。証跡は generation4-studio-original-7、generation4-studio-provider-archives-selected、generation4-original-prior-obligations、generation4-studio-panel-close。第4世代のFinal・受賞は未確認で、連続受賞の判定は継続。
+
+第4世代のPANEL証明書はblue 5066、選出Panel 1席のG14完全再実行3取引は5068で4台が選択。G14がmempoolから選択枝へ移った瞬間、隔離ドリルがgetMempoolEntryのnot foundを失敗として停止した。既存4台の選択本文を照合し、監視側で同じtipから再観測する修正と、署名済み登録・Original・PANELを保持してG14以降を再開する入口を追加。再開後、Finalを5070、利用者7のPALW実受賞を5073で確認。Studioで320084650080 sompiと受賞後の接続切替・復帰を確認した。
+blue 5074で第3・第4世代の受賞2件と同時に残るCourt責任を4台で確認し、先行責任は元の値と一致。第4世代応答資金2件も照合した。通常CLIの組合せ検査 review-continuous-awards は QF1 liability differs from accepted contract で失敗。独立した4台の状態観測は成功したがG02/G03の正式回帰は保留して原因を調査中。証跡は generation4-combined-prior-obligations、generation4-studio-single-award、generation4-studio-7-after-award-failover、g04-rolling-court-v7-generation4-response-inputs。
+GC2復元・Original journal・frontierを含む凍結core回帰40件が合格。通常consensus readerのprivate-integration-config型検査も終了0（GC2RestorationAndDeferredFrontierRegression.log、GC2ConsensusReaderTypeCheck.log）。G08のblue 4641–5067は31/31サンプルで4台のtip一致。PANEL入りまでの計測時刻で33.30倍、GPU利用率の最大95%。計測点の一部はheartbeatの記録時刻がないため、両端とも同じサンプラー時刻を使用（g08-rolling-court-v7-generation4-panel-start.json）。
+
+連続受賞の責任重複判定を訂正。blue 5074の4台のstate proofから、先行第3世代ClaimのMiner lot 7とPanel lot 4はheld=false・残高0・active dutyなし、supplier lot 8のみ拘束中と確認。第4世代Claimは3役とも拘束中。第3世代は異議なしでnoticeUntil 2448の直後に正規解放し、第4世代受賞はDAA 2533。先行の署名済み最長責任期限171065、Court予約行、受賞の履歴が残っていても当該Bondの拘束は継続していない。通常CLIの拒否が妥当で、2件の実受賞は成立、G02/G03の責任重複条件は不合格（g03-v7-gen4-award-overlap-live-bond-lots.json）。第4世代のnoticeUntilは2788。同じ隔離4台で第5世代の正規ROLE進行を開始し、同一または十分近い受付窓で複数当選・受賞を狙う。署名済み期限は保全する。
+
+第5世代の運用鍵4件と通常handoverを選択。子blue 5308 / DAA 2651で4台の新世代と日程を照合（EXEC 5522–5682、PANEL 5370–5730、ROLE 5734–5892）。同一EXECに3利用者を入れる隔離ドリルを統合。第3枠はMiner Bond 0・slot 2・資料供給Bond 2・別Studioの通常認証を使用し、Miner Bond 1はPanel payeeとの役割競合のため候補から外した。資金／worker／provider／ Studioと3件の受賞記録の構文・名簿と資金連鎖をオフライン照合し、4台のROLE・資金適格性を現在枝で再照合して通常資金準備を開始。3件の有償登録・自然当選・実受賞は未確認。検証時には同じEXECのslotと実Bondを通常CLIで照合する。
+
+第5世代はStudio 3利用者・資料供給3組の正規資金を準備し、利用者用54の新規手数料入力と運用fee plan 61件をblue 5328 / DAA 2661で照合。provider支払鍵とMiner Bond 0の所有鍵が同じになる問題を、専用provider payerと既存operatorの分離で修正。最初の宛先照合はraw seedをUTF-8のkey-fileとして扱い停止し、支出前に既存のkey-stdin経路へ修正。確定済み支出を再送せず、専用provider資金がblue 5322で4台に選択された。同じ4 DBの再起動で選択checkpoint・virtual DAA・時計が一致し、第5世代VSSと負荷計測を開始。3利用者の実登録・当選・受賞は未確認。
+
+第5世代はPANEL Ready 16件をblue 5470、EXEC Ready 16件を5621で4台照合。3利用者の通常PREPARED認可と同一親への署名済みdraft 3件を確認したが、正規producerが Court marker turns不足で共有EXEC closeを組み立てず、登録は0件。4台は署名済みcloseの親blue 5681 / DAA 2837に留まり、draftと既存予約を保全した（g03-rolling-court-v7-generation5-three-draft-close-rejected.json）。上限4枠だけでは3件分の実効容量を保証できない。期限別の不足箇所を調査中。第5世代のVSS計測はblue 5328–5497で79.16倍（g08-rolling-court-v7-generation5-vss-interim.json）。
+GC2はEXEC初回share前のWorkContextを登録・anchor・実効順序・予約と照合する型付き検査を追加。新規2回帰は既存targetで実行中。通常の新版headerから照合入力を供給する接続は残る。
+
+第5世代3件拒否の原因を元選択親で確定。周期4・幅10で第3・第4世代の旧予約がphase 0・2を占有し、空きphase 1・3の2枠に対して3枠を要求していた。段階別見積りに入る前の正規拒否。空いている2枠では資料取得・反証提出・裁定の各期日を満たせるため、G02の独立確認を続行。元の3件のinbox SHA-256を保全し、署名内容が同一のslot 0・1の別入力を使い、通常producerでblue 5682に2件を包含した。3件同窓のG03は不合格のまま。新版producerの容量拒否に要求数・残数・planner由来の拒否理由を返す差分を追加し、受理条件は維持。対象回帰は未実施。G05用の読み取り事前検査を全現用・保存fee planへ拡張し、同親で成熟coinbase 9本と、通常walletの1入力／250000 sompi fee／change 0のdry-runを確認。実送金・売買は未実施。
+
+第5世代slot 0・1のEXEC証明書をblue 5695で選択し、両利用者の通常推論後の自然落選を確認。PANELを通常経路で閉じ、blue 5748でOriginal 0件・受賞0件として終了（generation5-studio-no-award.json）。G02は未合格。G03は空の独立隔離genesisで同一のv7期限別ルールと3利用者計画を再現する読み取り専用準備入口を作成。公開入力でmanifest生成・native ID照合と4回帰が合格（plan_v7_run.py、test_plan_v7_run.py）。新genesisの起動・3件受付は未実施。
+G05の通常POSITION市場。専用traderへの2,342,000 sompiの送金2件をblue 5749・5750に包含。初回previewと実送信のtxidが異なったため、4 mempoolで実TXを復元し、再送せず包含した。買いは5751、売りは5753で4台に包含。親状態を返すgetMoe3Positionは各子5752・5754で照合し、保有99,369 atoms→0、在庫回復、発行量保存、準備金1,987,400→20 sompiを確認。売却net 1,888,011 sompiの実UTXOは未確認（現在の2,092,000 sompiは売却手数料のお釣り）。証跡 g05-rolling-court-v7-position-{buy,sell}-selected.json。経済成熟後の受賞金支出は別の未完了項目。
+
+G05の通常POSITION売却代金1,888,011 sompiをblue 5755のcoinbase出力とtrader UTXOで4台照合。5756の選択親をコミットした証跡でqueue keyが消費済みとなり、同じ支払UTXOが1本だけ残ることを確認。5753は売却取引の本文包含、5754で選択親のmerge-setから注文が確定し、同時点のgetMoe3Position（tip後状態）とgetPalwStateProof（headerがコミットする親状態）の観測差により当初はqueueを確認できなかった。5755では親のqueueと払出しを同時に照合した。投入2,092,000 = 買いburn 104,600 + 売りburn 99,369 + 払出し1,888,011 + 準備金20（sompi）。証跡 g05-rolling-court-v7-position-sell-payout-selected.json、g05-rolling-court-v7-position-sell-payout-consumed.json。通常POSITION売買・払出しのこの試験は合格。30アンカー後の受賞金解除・実支出、T12経済全体の合格はなお未確認。
+
+新しい隔離genesisへ切り替えるため、現行v7の停止前チェックポイントを4台のblue 5756 / DAA 2875で照合した。第3・第4世代の受賞と残っているCourt予約行、POSITION売却の払出しUTXOが保存記録と一致。時計、4台の運用fee plan、拒否済み3件の証跡、2件の受賞・払出し証跡にSHA-256を記録（g03-rolling-court-v7-pre-cutover-live-pin.json）。この時点では既存fleetは稼働し、停止後のDB・署名journalの封印と新genesisの起動は未実施。
+G08第5世代の55サンプルはすべて4台の選択tipが一致。blue 5328–5756の27.09分を通じたheader時計は18.84倍。実推論中の待機と市場取引を含み、VSS区間の79.16倍とは分けて記録。GPU最大96%、最小実空き25,267,785,728 bytes、最終DB実割当約281 MB、WAL約16 MB（g08-rolling-court-v7-generation5-summary.json）。100倍・通常時計・長期飽和条件は未合格。
+GC2のEXEC前固定target回帰は2件合格。anchor・実効順序・登録契約の一致と、anchor時点の予約有効性を確認（GC2PreShareAnchorCoreRegression.log）。後から追加したCourt容量の詳細診断は別回帰を起動。GC2通常受付につなぐ新版headerと、公開発効条件は未確定のまま。
+
+G03の新隔離run用に、当選結果から選ばない新規公開isolation commitmentを先に固定し、既存native verifierで異なるgenesis・parameter ID・schedule IDと現行v7のCourt規則を照合した（g03-rolling-court-v7-three-user-new-run-plan.json）。現行4ノードについて停止直前に選択checkpoint・時計・証跡・手数料表を再照合し、同じ親の変化を拒否する停止／DB・journalインベントリ化の入口を用意した。検査モードはblue 5756で成功。新runディレクトリ作成、現行ノード停止、新ノード起動はまだ行っていない。初回3利用者用テンプレートを並行検証中。
+
+現行v7の4台をblue 5756の保存checkpointと照合して正常停止し、DBと署名journalのファイル別SHA-256を封印した（g03-rolling-court-v7-stopped-preservation-manifest.json）。同じ運用枠・loopback portと既存release・Metal資材を使い、別genesisの4台を起動。旧DBや過去の署名journalを新runへ複製せず、32バイトの承認済み鍵の公開対応と、4席の新規運用鍵を照合した。4台が同じgenesis・parameter/schedule ID・genesis UTXO commitmentを返した（mac-devnet-short-court-rolling-three/four-node-genesis-checkpoint.json）。初回3利用者のテンプレートを新runのみに導入し、正規TB1復旧点DAA 40に向けたheartbeatを開始。3利用者の正規受付・自然当選・実受賞は未確認。
+
+新genesisでは4席の20運用・公開channel鍵の相異と再実行時の一致、unsigned初回／rolling ROLE日程の必要間隔14に対する158、前任4鍵のgenesis planとの一致、MAD2公開登録資料を照合。新runのpin専用の通常TB1復旧・モデル資本／費用のスクリプトを配置し、旧runのfee splitterバイナリを新genesisで流用しないようhelperの入力pinを更新した。実ビルドは既存core検証後に直列で行う。開始直後にはVSSとは別のheartbeat搬送に遅れがあり、受理済みのブロックを既存コントローラで再搬送して4ノードの同一選択枝を維持。blue 16 / DAA 7まで進行を確認。DAA 40の共通checkpointとnative preview後に正規TB1復旧を提出する処理を待機させた。
+Court容量の詳細診断・期限calendar・予約の原子的反映と再生・Mass／保持量境界のcore回帰17件が合格（CourtCapacityTemplateCoreRegression.log）。新genesis専用のfee splitterは同じ既存CLI依存から正常にリンクした。正規TB1復旧を4台で確定後にMAD2採用・資本と運用鍵登録を進める処理を待機させた。通常復旧・モデル発効・3件受付の実動は継続中。
+
+新しい3利用者用genesisの通常TB1復旧トランザクションをblue 82 / DAA 40に包含し、子で4台の選択枝を照合した（mac-devnet-short-court-rolling-three/four-node-funded-recovery.json）。genesisモデルのcontainer bindingと48件のworker初期費用を4台で確認し、費用計画には重複のない60入力を割り当てた。MAD2 authorityをblue 88 / DAA 43で照合。既存提案の投票は初回に隔離run内の署名用ディレクトリ不足で停止したため、このgenesisの既存委員会鍵を所定の3個のjournalに接続し、同じ提案anchorから再開した。3席の署名を作成し、通常quorumの選択包含を確認中。3人の実ジョブの事前検査はcompute Mass 49,837、transient Mass 113,668、受賞者1件のstorage見積り20,089,560 bytes。G02/G03/G11の実受付・受賞・責任重複は判定前。
+
+同じMAD2提案の正規YESをblue 93 / DAA 46、2本の独立した資料応答入力をblue 95、資本割当をblue 97 / DAA 48で4台照合。既存の通常CLIで4席の運用鍵登録をblue 101 / DAA 50までに確認した（four-node-model-yes.json、four-node-supplier-response-inputs.json、four-node-capital-assigned.json、four-node-initial-key-carriers.json）。Studio 3利用者のローカル設定を用意し、4台で未使用・予約なしを照合したtreasury changeから通常送金を開始。受賞用producerの事前検査が成功した後、同一DBと時計の4台再起動を実行するよう待機中。
+
+Mac Studioで、対象の2 Git commitから再生成可能な一時ZIP 2本を全blob照合し、未使用を確認して289,702,549 bytesを削除した。実空き24,401,719,296 → 24,691,421,184 bytes（mac-devnet-short-court-rolling-three/evidence/temporary-pre-archive-cleanup.json）。ノードの資料保持用空き容量基準に近いため、実受賞前の使用量を引き続き測る。
+
+3利用者への通常資金送金はblue 104、対応する3 workerの独立費用はblue 107で4台が確認した。blue 106 / DAA 52の起動時G08標本は4台のtip一致、各RSS 201,984・175,824・173,616・167,552 KiB、実空き24,674,848,768 bytes。証跡 g08-rolling-court-v7-three-user-bootstrap-resources.ndjson。資料応答・EXECスポンサー・provider・受賞原資を通常経路で準備中。現runで判明したmanifest配置、専用splitter、3利用者のsource queue、MAD2 journalの事前条件を再生成テンプレートにも反映し、公開入力のfixture 4件が合格した。G05の成熟判定と原資清算の未接続箇所、対象回帰を g05-v5-maturity-and-spend-map.md に整理した。清算は未実装。
+
+隔離4台で3供給者に資料応答用の2入力ずつをblue 113、EXECスポンサーを114、PANEL搬送専用費用を115、受賞producerの2入力を117、epoch開始入力を118で確認した。Studio側の通常手数料出力は各12件、合計36件をblue 121までに4台で照合。署名済みのEXEC・PANEL・ROLE用VSSのローカル保有資料は、4席それぞれ16件を確認した（pre-vss-custody-counts.json）。選択枝でのReady・freezeはこれから。
+
+資料保持閾値の余裕を確保するため、停止済み隔離runの過去の再実行資料と搬送資料9コピーについて、元ファイルとSHA-256一致を確認しAPFS cloneへ置き換えた。パス、バイト列、mode、owner、mtime、ACL、拡張属性を再照合し、旧4台の封印対象には触れていない。各操作で合計約3.09 GB解放し、最終実空き27,741,356,032 bytes（historical-replay-extent-dedup.ndjson）。
+
+G13通常経路の監査で、認証済みWorkContextへ渡す実効取引順と実行anchor後状態の認証が通常header経路に欠けることを確認した。PALW rootがblock hash自体を含むため、同じheaderに自己のpost-state rootを直接追加すると循環する。既存の親状態rootを維持し、検証済みの直接子でanchor後状態を開く候補と、証明到着順と独立したcredit・経済receiptの接続順を g13-ordinary-callsite-audit.md に記録した。新版wireの実装・GC2の4台実証は未了。
+
+blue 124 / DAA 61で合計72件の分割手数料出力を4台で照合し、そこから工程別に重複のない54入力を配分した。Replay・Final・受賞の3件分を構成し、通常受賞producerの原資・Bond・3 workerの共通queueを選択枝で事前検査。既存4 DBを再起動し、同じ選択tip・PALW/UTXO root・virtual DAA・可変時計を照合した。証跡 four-node-before-initial-three-worker-restart.json、four-node-after-initial-three-worker-restart.json。通常worker起動後、VSS準備点blue 2600に向けて100倍設定で進行中。G08の採取を開始し、実効速度は区間終了時に評価する。旧v7封印対象3,324件・307,712,829 bytesは空き容量整理後に全件SHA-256再照合済み（historical-dedup-seal-verification.json）。
+
+G08の再起動後の速報はblue 124–305、6標本すべてで4ノードのtip一致。両端の選択header timestampを4台で確認し、実効84.55倍、毎分72.46 blueを測定。試験設定100倍に対して実効100倍の目標は未達。最小空き27,656,105,984 bytes、ノードRSSの標本最大242,912・196,912・196,736・199,408 KiB、ホストGPU最大96%。末尾時点の合計割当はDB 17,371,136、WAL 21,200,896 bytes、保持資料とTRACEは0。証跡 g08-rolling-court-v7-three-user-early-summary.json。VSS前区間の速報であり、資料搬送・G14・受賞時の性能は引き続き採取する。
+
+G05の現行RPCで、元契約を照合した後のCourt・選択枝frontier・認証アンカー数の判定を型付きに集約した。30アンカー、深度0、未到達、Court未確定の境界を含む対象core回帰を既存targetで起動（G05DeferredEconomicReadinessCoreRegression.log）。原資の同一block清算と実支出は未接続。容量確認で旧中断ビルドの未使用object 88本のみを整理し、実空きを約90 MB確保した（stale-core-compile-objects-cleanup.json）。
+
+初回Studioの結果確定後に同じgenesisで正規ROLE引継ぎを実行できるよう、第2世代の手順8ファイルを現run専用に配置した。既存ファイルとの衝突なし、bundle digest照合、fixture 3件合格（second-role-template-install.json、second-role-template-fixtures.log）。先行予約と未決義務から選択親の空きCourt位相を読む入口を含む。第2世代のROLE実行・費用設定reload・新規署名・受付は未実施。G08はblue 2600から初回VSS・Studio・資料搬送・実受賞の別区間を採取する監視を待機させた（initial-three-live-resource-sampler.log）。
+
+G05の通常foldは、受賞原資の候補を親状態で見つけた後、当該blockのCourtとfrontierを反映した状態で受賞・後続アンカーを再検査する必要がある。無効行を読取予算に含める探索と同block取消の境界fixtureを g05-v5-bounded-maturity-entry.md と g05-bounded-maturity-post-court-fixture.patch に用意。fixtureは構文・適用前検査済み。実際の選択原資の減額・支払いは未実装。
+
+G05の有界アンカー読取・再照合と、G13のローカルpre-share用の直接子開示をレビューし、現行のG05回帰が合格した後に差分適用と対象回帰を直列実行するキューを用意した。G05は無効行も読取予算に計上し、同じordinalに別ブロックが現れた場合や当該blockでのCourt取消を区別する。G13は既存のheader hashとPALW状態証明が同じroot適用条件を使う。競合枝のcreditにはローカルsink条件を流用せず、新版のSecurityParentと実効取引順を別作業として扱う。公開パラメータ・発効境界は未確定で、現行隔離4ノードは既存バイナリで採掘準備を継続する。
+
+同じ隔離4ノードの第2世代ROLE引継ぎを、初回の結果と各受賞者のStudio復旧が確認できた後に実行する待機処理を起動した。初回runner失敗時は既存状態を調査できるようその場で停止し、稼働中の4台へ別genesisや第2世代の費用設定を先回りで投入しない。0〜3受賞、復旧未完了、競合receipt、別genesisを使った入口試験に合格（second-role-continuation-fixtures.log）。
+
+G08の継続測定はblue 124–1179、30標本すべてで4台のtip一致。header時計85.20倍、毎分72.73 blue、ホストGPU最大96%、最低空き27,656,105,984 bytes。既存100倍設定でのVSS前測定。証跡 g08-rolling-court-v7-three-user-1000-blue-summary.json。VSS・実推論・PANEL資料搬送中の測定は別記録とする。
+
+G08で100倍未達の切り分けを実施。blue 124–1353の614組で、選択blueが2進む実時間中央値は1.518秒。時計制御ログから全区間85.18倍を再算出した。区間末はgenesis基点の100倍上限に対して162,689,307仮想msの余裕があり、全体上限に張り付いて停止した現象ではない。隔離バイナリは1回につき通常heartbeat間隔以内の時計進行を要求する。現行runの進行設定と署名日程は保ち、搬送・推論が入る区間を分けて計測する（g08-three-user-clock-controller-budget.json）。
+
+G08の時計搬送をblue 1594–1628の18回で実測。10ms刻みで時計指示、4台の反映ログ、選択枝更新を照合し、指示から最終ノード確認までの中央値99.1ms、最初と最後のノード確認の差59.6ms、指示から選択更新まで402.6msを観測した（g08-three-user-clock-ack-latency.json）。通常の1 heartbeat刻みとgenesisの100倍上限を維持したまま、隔離バイナリの時計指示pollを100msから25msに変更。実行中の4台は既存バイナリを継続し、修正版の再計測は他の必要修正と同時にビルドした後に行う。修正版の実効100倍達成は未確認。
+
+VSS前のblue 1641で時計ペーサーが進行待ちになった。4台は時計指示を反映しており、ノード3の確認行だけが別ログの書込みで分断されていた。元ログを保持したまま、確認prefixと次行の対応を復元し、反映時刻が指示より進んでいる通常ケースも認識するよう修正。途中行、対応しないsuffix、指示より古い反映を含む回帰に合格（clock-ack-parser-fixtures.log）。隔離Rust側でも出力前に確認行全体を組み立てる変更を追加。修正版Rustバイナリは未ビルド。
+
+通常ブロックを照合すると、同じ時計の間にblue 1643へ進んでいた。4台の共通tipと時計確認を保存し、ペーサーとGPU nonce scannerだけを入れ替え、既存4台・DB・署名journalで再開した（clock-ack-recovery-cut-1796754739487.json、initial-three-clock-ack-resume.log）。再開後に4台の選択枝が進行し、blue 2600のVSSを引き続き待つ。再開後のG08標本と、初回完了後に進む第2世代ROLE待機も再設定した。
+
+G05の最初の対象core回帰は6件合格、失敗0（20m37s、G05DeferredEconomicReadinessCoreRegression.log）。続けて、G05有界アンカー読取・同一候補のCourt再照合と、G13ローカルpre-shareの直接子開示の差分を適用し、同一targetで直列回帰を開始。G05の実清算とG13の通常ネットワーク合意接続は未完了。
+
+G09で既存releaseの依存キャッシュから読み取り専用の資産比較器をリンクし、保存済みhost95・IBMの停止DBをネットワークと保存元への書込みを拒否した状態で開いた。DAA 24338の同じ選択tip、header/body、PALW post-state carriageを再照合。Bond 26行、Claim 83行、旧POSITION 2行など、型付き資産分類の件数・digest・金額が一致した。この保存点のMAD2決定、MOE3 POSITION、EVM決済の該当行は0件。比較器SHA-256 7652869b66aa76dc9c67d23b53a60498324177748cbc86bc4adf12522c0d5ed5（g09-saved-t12-assets-24338-two-sites.json）。24339以降の不足する正規履歴、旧発効点24618をまたぐ再生、新発効境界での資産・契約の保全は未確認。
+
+### 総合合格までの残セッション見積りの更新
+
+着手できる保存履歴とLinux環境が揃う前提で、現在の作業枠を含め残り10〜15枠を目安とする。G01〜G13を同じ最終候補に結び付けて判定する。
+
+| 残作業 | 目安 | 確認する結果 |
+|---|---:|---|
+| G02・G03・G11 | 2〜3枠 | 初回のStudio 3件同窓、自然当選後の実受賞、責任が残る間の別EXEC窓での後続受賞、報酬帰属と復旧 |
+| G04・G05 | 2〜3枠 | Court資料応答・裁定と実回収、元契約の経済成熟・原資一回清算・受賞金の実支出 |
+| G12・G13 | 3〜4枠 | GC2の通常認証・版付き履歴選択・復元への接続、同一Claimの事後Court、4ノード実証と安全性条件 |
+| G06・G07・G08 | 1〜2枠 | 最終候補のLMC/EVM関連回帰、工程途中の復元・reorg・IBD・GC、通常時計と負荷 |
+| G01・G09・G10 | 2〜3枠 | 保存済み公開T12の境界前後の再生、Linux x86_64ネイティブ、最終digest・更新・復旧手順 |
+
+見積りの変動要因は自然当選を伴う連続受賞、GC2の履歴選択との統合、DAA 24338より後の正規履歴、native Linux x86_64環境、今回の公開発効条件の確定。外部入力が不足する間は準備済みの工程を継続する。総合合格後の公開Testnet配備は別途明示承認を前提にさらに1枠を見込む。候補の隔離更新・復旧手順を docs/operations/releases/release-process.md §5 に、G12/G13をGOALS.mdの受入表に反映した。
+
+blue 2149で4台の選択状態を照合し、初回の署名元日程はEXEC close blue 2962、PANEL close blue 3010、EXEC公開DAA 1483以上1504未満と確認。Originalはblue 3009までが最終包含位置。現時点の照合は署名日程と現在の選択枝であり、証明書公開・Originalの実時間を計測した結果ではない（initial-three-cutoff-pre-vss.json）。
+
+第2世代のreload前後照合、費用、Studio認可の9本を現runの未使用パスへ導入した。最初の資金候補は初回providerの支払changeから、後続2本のproducer送金とepoch開始送金を経た最新changeへ訂正した。保存済みの3送金連鎖と既存保護対象123 outpointを照合し、資金・金額・genesis改変を拒否するfixtureを実行した。現時点の選択枝で当該出力が使用可能かは送金前に4台で確認する。初回完了前に第2世代の署名、送金、reload、Studio起動は行っていない（second-cohort-epoch-source-install.json）。
+
+### 垂直統合と一括検証
+
+ユーザー指示に従い、作業worktreeとMISAKA-testnetのAGENTS.mdを更新。未接続の通常経路を先に入口から保存・復元・外部観測まで統合し、差分レビューと試験準備を済ませてから、固定したソース版で回帰・候補ビルド・4ノード実証をまとめて行う。G05の清算・支出とGC2の通常受付・履歴選択・復元は、部分差分の納品ごとのビルドを追加せず、担当の成果を統合する。開始済みのcore回帰と既存バイナリによる隔離Devnet運転は証跡として継続する。
+
+新しい隔離環境でblue 2600 / DAA 1299を4台の同一選択tipとして保存し、PANELからVSSの公開段階へ移った（variable-clock/checkpoint-2600.json）。時計ペーサー復旧後のblue 1684〜2608は28標本すべてで4台のtip一致、実効80.08倍、毎分68.28 blue、最小空き27,678,289,920 bytes。VSSに入る区間は別採取を開始済み（g08-rolling-court-v7-three-user-resumed-to-vss.json）。
+
+PANEL用VSSのReady 16件がblue 2749 / DAA 1374までに選択枝へ載り、4台で包含本文と資料digestを照合した。各holderの私的交換記録16件も照合済み。証跡 mac-devnet-short-court-rolling-three-initial-PANEL-ready.json。続けてEXEC側のVSS、PREPARED、Studio 3人の共同EXEC受付へ進行中。
+
+方針改訂前に開始済みのcore検証が終了0。同じ試験バイナリで、経済成熟・Court再照合7件、GC2ローカルpre-share直接子2件、既存のpinned-header状態証明1件が合格した（g05-g13-grouped-core-test-binary.sha256）。GC2の新版header・SecurityParentによる通常受付と、G05の受賞原資・役務・市場の一回清算は、通常経路へ統合した後の一括ビルドにまとめる。
+
+EXEC用VSSのReady 16件をblue 2901 / DAA 1450で4台照合し、blue 2925 / DAA 1462でPREPAREDを確認。Studio利用者6・7・0へ同じ選択親blue 2961で通常経路から認可を渡した。3人の有償登録は同じEXEC close blue 2962 / DAA 1480のslot 0・1・2に包含され、5取引が4台で一致した。選択子blue 2963がcommitする受付直後状態で、Court期限別予約3件が異なる位相0・1・2を確保し、位相3が空きと確認。受付前状態の予約は0件（initial-three-registrations-and-court-reservations.json）。実推論後の当選・Original・G14・Final・実PALW受賞は未判定。
+
+初回3件のEXEC freeze証明書はblue 2968、release batchは2969、EXEC証明書参照はblue 2970 / DAA 1484で、通常holder経路から4台の同じ選択枝に包含された。選択子blue 2971を観測し、PANEL close blue 3010の手前でブロック進行を保持したまま、各Studioの実計算と自然抽選を待機中。証跡 mac-devnet-short-court-rolling-three-initial-studio-{freeze-certificate,release-batch,certificate-reference}.json。3件の登録・予約と共有EXEC証明書を確認済み。Original以降の合否は別に記録する。
+
+初回Studio利用者7は実推論後の自然抽選に当選し、Originalの4取引がblue 2972 / DAA 1485に入り、4ノードの同じ選択枝で一致した（mac-devnet-short-court-rolling-three-initial-studio-original-7.json）。PANEL close blue 3010までに包含。利用者6は自然落選（initial-studio-6-natural-miss.json）。利用者0の結果と、G14・Final・実PALW受賞は引き続き観測する。
+
+利用者0のOriginal packetでは、本人のTB1ORG01は4台のmempoolに到達したが、添付のMOE2REF2・FOW1PR01・G14SUP02の3取引は、payloadと入力照合で利用者7のblue 2972包含分と一致した。Studio 0の通常CLIはそのうち1件の既受理エラーで終了。隔離driverは新規4取引の同時包含を待っており、選択枝はblue 2972を維持。利用者0のOriginalは未包含。署名済みpacketと利用者7の選択結果を保持し、通常CLIの添付取引組立てと、成立済み利用者7のPANEL以降への再開条件を調査する。
+
+blue 2972の本文を4台で再照合し、直前の「利用者7と同一取引」という記述を訂正する。利用者0と7の保存済みpacket同士の重複は0件。選択blockには利用者7の4件に加え、利用者0自身の補助3件が別の取引として包含されていた。未包含は利用者0のOriginal本体1件。packet SHA-256と照合結果は original-carrier-identity-recheck.json。分割包含の原因と通常受付での復旧条件は調査中。
+
+blue 2972を指定し、現tip状態を読む通常PANEL intake RPCを4台で照合した結果、正規Original行は0件だった（initial-original-panel-intake-at-2972.json）。利用者7の4取引は本文に包含されたが、合意上のOriginalは成立していないと訂正する。ネイティブ受付は候補本文のMOE2REF2を読み、複数あれば拒否し、利用者0の残り本体だけでは必要な同一本文の補助取引が不足する。両者の自然当選と取引包含は記録し、正規Original・G14・受賞の合格に計上しない。通常の空PANELと正規ROLEへの引継ぎを準備する。
+
+blue 2972の本文から、Original本体1件と、2候補のMOE2REF2・FOW1PR01・G14SUP02各2件を4台で照合し、通常templateの取引束の回帰入力として保存した（initial-original-template-group-regression-input.json）。初回の待機driverを終了し、同じ4 DB・時計・鍵で空PANEL再開を実行。close親blue 3009の四台PANEL intakeは空、通常providerの空PANELをblue 3010に包含した。PANEL証明書公開後に通常ROLEの引継ぎを実行する待機処理を起動した（empty-panel-recovery.log、second-role-after-empty-panel.log）。先行の自然当選・取引本文包含を実受賞には計上しない。
+
+空PANEL後の通常ROLEでReady 16件をblue 3113までに4台照合し、署名済みcloseに従ってROLE freezeをblue 3172 / DAA 1585へ包含した。通常の後継公開と発効を続行中（second-role-after-empty-panel.log）。第2世代のreload用空inboxを作成し、初回受賞が成立しなかった台帳で既存producer費用出力2件が4台すべてで未使用と確認した。reload直前にも再照合する（generation2-producer-fee-inventory-precheck.json）。
+
+通常ROLEの後継選出はblue 3201 / DAA 1600で観測し、選出席の鍵登録を既存4ノードで続行中（second-role-after-empty-panel.log）。発効とreloadは別に照合する。
+
+G02・G03・G11のOriginal修正として、通常producerのtemplateに署名済み4取引の一体選択を統合した。最初の選択と補充で同じ取引集合を使い、後段の制約で一部が落ちた場合は手数料列も含めて集合全体を外す。保存済みblue 2972の2 packetを照合した結果は original-template-packet-preflight/preserved-original-template-review.json。差分と逆適用の静的確認は通過。初回候補に4件が揃わない高負荷時の継続受付と、同じ親状態での4台PANEL intake、再送・reorg、他用途REFと旧契約の回帰は未検証。一括ビルド前に通常mempoolからの候補供給を照合する。
+
+Originalの一括除外処理を通常selectorの呼び出し契約に合わせた。refillが始まるたびにselectorの拒否通知先は最新batchへ切り替わる。前のbatchに属するOriginalの取引を最後にまとめて外す際は、本文と対応する手数料からのみ外し、古い取引IDをselectorに再通知しない。受入試験は初回選択の取引が後段の制約で落ち、refillも走るケースを含め、panicなし・部分包含なし・手数料対応を確認する。型検査と実動は一括検証で行う。
+
+Originalの一括除外を通常templateから呼ぶ処理に切り出し、既存のpacket回帰に完全4件の保持と、不完全packetに挟まる無関係2件の手数料対応を追加した。Rust構文整形と差分確認は通過し、回帰は候補の一括ビルドで実行する。隔離Devnetは後継鍵登録処理の次の発効待ちへ移り、blue 3221 / DAA 1610まで観測した（second-role-after-empty-panel.log）。
+
+第2世代ROLEがblue 3263 / DAA 1631で発効。後継暦と4台の正規引継ぎ行を照合し、61件のworker費用入力をstagingした。再起動前検査では4台の選択tip、virtual DAA、時計ACK、旧・新設定digest、費用入力の重複とCourt予約への非該当を確認した（four-node-generation-2-handover.json、four-node-generation-2-pre-reload.json）。再起動後の同一状態照合は未実施。
+
+第2世代のworker設定を既存4台へ反映。旧4設定は worker-config-generation1-pre-generation2 に退避してSHA-256を照合し、旧supervisorの正常停止と全listener解放の後、既存バイナリ・同一4 DBで起動した。四台でblue 3263 / DAA 1631の同一チェックポイント、virtual DAA、時計ACK、発効済みROLE行、費用設定4件のdigestを復元後に照合した（evidence/second-reload-verified.json）。時計はその位置に保ち、新規Claimの通常投入はOriginal修正を含む候補で検証する。
+
+復元後の隔離4台で第2世代資金準備を開始。通常wallet送金の前に同一選択枝上の財源、所有、既存予約を照合し、送金ごとの意図と受付結果を保存する。miner・worker・supplier・sponsor・providerの準備とStudio 3件分の設定までを順次実行中（evidence/generation2-funding-and-fee-staging.log）。Claim登録・抽選・Original提出はこの資金準備に含めない。
+
+第2世代のStudio利用者3人（6・7・0）に各50 LMCの通常送金が選択枝へ入り、blue 3266で4台の未使用出力を照合した（mac-devnet-short-court-rolling-three-generation2-miner-initial-funds.json）。worker向け送金も進行中。容量・報酬・Claim受付の合格判定には計上しない。
+
+第2世代のworker資金3件もblue 3269で4台の未使用出力を照合した（mac-devnet-short-court-rolling-three-generation2-worker-initial-funds.json）。miner側と合わせて6宛先がすべて異なることを確認。supplier向け送金へ進行中。通常templateで初回選択から漏れたOriginal補助取引を供給する経路の差分作業を分担し、既存の署名・UTXO・期限検査を統合条件とする。
+
+第2世代のEXECスポンサーについて、署名鍵から既存のbond 3所有アドレスを導出し、送金先との一致を送金前に必須にした。PANEL提供者の費用アドレスが既存の参加者アドレスと異なることも既存CLIで確認。隔離driverの構文検査は通過。資料提供者向け送金はblue 3273まで進行中（generation2-funding-and-fee-staging.log）。
+
+資料提供者3席への資金6出力（各50 LMC）がblue 3275で4台一致。EXECスポンサーへの送金を続行中。次のStudio費用分割driverは署名済み意図を送信前にfsyncし、再実行で既存の結果を上書きせず、その出力と4台で観測した元チェックポイントを再照合するよう修正した。構文確認済み。分割実行は進行中の資金準備に続く。
+
+EXECスポンサーの50 LMC出力をblue 3276、PANEL提供者の50 LMC出力をblue 3277で4台照合した。設定ファイルのoutpoint・額・scriptが実出力と一致することを確認し、続けてStudio miner用の費用分割へ進んだ（generation2-funding-and-fee-staging.log）。
+
+Studio miner側の費用分割がblue 3280までに完了し、3利用者各12件、合計36件の通常UTXOを隔離4台で照合した。worker側も最初の12件をblue 3281で照合し、残りの分割と設定生成を続行中（generation2-funding-and-fee-staging.log）。
+
+第2世代の費用分割をblue 3283で完了。minerとworkerが各36件、計72件の通常出力を4台で照合し、そのうち54件をStudio 3人の各工程に重複なく割り当てた。Studio個別設定とG14・Final・受賞workerの設定を生成。第2世代のPANEL監視driverは発効済み後継暦と認証済み既存provider鍵を参照するよう修正した。Studio統合driver全体とOriginal修正候補での実動は別途検証する。
+
+第2世代のStudio起動・役割workerを後継暦と生成済み3人分のslot設定に接続。各Studioの独立outboxから本人の既存署名鍵を参照し、別利用者の領域、Node DB、PANEL提供者の鍵へのアクセスを隔離する。macOS sandboxで3アカウントの許可・拒否と提供者側から利用者鍵を読めないことを実測した。対象日程のEXEC close blue 3642も照合済み。候補バイナリでの採掘は未実行。
+
+第2世代EXEC/PANELの前提となるVSS私的交換を各holder 16件ずつ確認した。既存の正規workerを使い、署名済みの窓内でPANEL・EXEC Readyを4台で照合し、PREPAREDを観測した位置で停止するdriverを起動した。登録認可やOriginal提出は行わない。実行ログは generation2-vss-until-prepared.log。
+
+Original packetの通常mempool供給を統合。初回選択で補助取引が揃わない場合、役割別の有界索引から候補を取得し、同一選択親・UTXO・証明書・既存規則で完全4件を認証した場合だけ通常templateへ供給する。予約済み資料応答、正規native turn、先に選ばれた別primaryの優先を維持する。差分・逆適用確認済み。型検査、初回選択漏れを再現する回帰と実際の4台PANEL intakeは一括検証で行う（original-candidate-supply-preflight/INTEGRATION.md）。
+
+第2世代PANELのReady 16件の本文をblue 3429 / DAA 1714までに隔離4台で照合した。署名済みPANEL closeはblue 3690のまま。EXEC Readyと合同PREPAREDに向け進行中（evidence/mac-devnet-short-court-rolling-three-generation2-PANEL-ready.json）。
+
+第2世代のEXEC Ready 16件をblue 3581までに4台で照合し、blue 3605 / DAA 1802の合同PREPAREDとその親状態を確認した。driverは予定どおり停止し、署名済みEXEC close blue 3642まで37ブロックの位置を保持する（joint-ready-8d87e0bfd7923abcb1f1d4e0ed09e65bcb597f4d06dad448ab586dc2fad1bc2fde1ddf69341a85261aa29a990171f1af97c72e8bb7ceb23531dfdb1e59b722b8.json）。Original候補供給の統合後6ファイルをRust構文解析し、差分・逆適用の確認は通過。型検査とClaim実動は一括検証に残る。
+
+PREPAREDの固定tip blue 3605で、第2世代Studio 3人の費用入力54件すべてが4台の選択枝上で未使用かつCourt保持用予約外であることを再照合した。期限別マーカーに3件分の事前検査余地があることも確認した。実際の予約受付は未実施（evidence/generation2-prepared-funding-court-precheck.json）。並行で、G05は残額・pruned復元と通常UTXO接続、G12/G13は認証結果の通常保存・再起動復元を担当分けした。
+
+Studio統合driverのOriginal判定を強化した。各勝者の4取引包含後、同じ選択ハッシュとEXEC closeを指定して4台すべての通常PANEL intake RPCを照合する。選択本文と正規受付が食い違った場合は期待slotと4台の受付行を保存し、G14・Finalへ進まない。blue 2972と同種の本文のみ包含を合格に計上しない。driver構文確認済み。候補での実行は残る。
+
+第2世代の4台照合済みPREPAREDと発効暦を照合。RFC-0006の3辺安定化と公開・認証・包含の構造下界を適用すると、EXEC close blue 3642に対して最速Originalは3650、最終候補は3689（PANEL close 3690の直前）。EXEC証明書のDAA受付窓は[1823, 1844)、PANEL releaseは1849。blue 3650–3689は構造上の範囲であり、実際に証明書を認証できた選択tipから残余窓と実推論・搬送を確認する（generation2-prepared-signed-window-review.json）。
+
+Studio試験はEXEC証明書の包含と後続headerを観測した直後に、同一選択tipを固定して4台の通常template候補blueを取得する。元PANEL close未満の残余blue位置を記録し、4台不一致または枠消滅なら証跡を残して停止する。第2世代driver構文確認済み。証明書公開・実推論・受賞の実動は未実施。
+
+一括候補への切替前の実機比較基準を保存。既存4ノードでblue 3605 / DAA 1802の選択tip・PALW/UTXO commitment・virtual DAA・genesis/parameter/scheduleを再取得し、可変時計ACKとheartbeat permitを照合。稼働済みノード・CLI・Studioバイナリおよびworker設定4件のSHA-256を記録した（evidence/generation2-candidate-handoff-baseline.json）。候補バイナリでの同一4 DB復元は未実施。
+
+G05の旧隔離受賞2件の保存証跡を確認した。どちらも原資は320,084,650,080 sompi、sourcePolicyはoriginal-v1。v5 Court契約と原資発行時のv1/v2規則は独立しており、旧原資にv2の期限後burnを適用できない。選択OriginalのEXEC closeとslotを再照合する修正版は git apply --check を通過した。通常候補への接続、残余額の保全、およびpruned復元の一体検証は残る（g05-v5-issued-source-settlement.patch）。
+
+G05の現行実装で、manifest候補は厳格なPALW準備からUTXO commitmentを検査し、非manifest候補では先にUTXO commitmentを検査してからPALW準備を行うことを参照元で確認した。通常精算の接続は、元契約に基づく対象選択とpruned復元をそろえ、両方の候補が確定前に同じ精算差分を反映する必要がある。Studio検証では自然当選が0件の場合もPANEL受付を4台照合し、空結果を同じtipの証跡に保存するよう修正した。Python構文確認済み。
+
+第2世代Studioの役割workerは起動前に、発効済みassignmentと利用者別slot、およびG14・Final・受賞の各設定が一致することを確認する。隔離driverの読み取り専用modeで利用者6・7・0のslot 0・1・2に対し各5設定、計15設定を照合した。署名・送信・worker起動は伴わない。
+
+Original候補索引の追加・削除が通常mempoolの共通入口を経由することを確認した。既存の有界候補回帰に、資料提供者の取引を削除すると候補供給を保留し、同じ取引を通常再投入すると候補索引へ1件だけ復帰する確認を追加。Rust構文と差分確認済み。reorgでの再送を含む実動と回帰の実行は一括ビルドに残す。
+
+G11第2世代の登録前復旧を既存Studioバイナリで実行。接続成功200、RPC切断502、別の隔離peerへ切替200、誤ったcheckpoint DAAを502で拒否、元peer復帰200。成功時のgenesis・状態rootを4ノードで照合し、元設定と空outboxを確認した。Node DBと他walletを読み取り不可にした状態で実施（evidence/mac-devnet-short-court-rolling-three-generation2-studio-before-claim-failover.json）。受賞後の照合先も世代別証跡へ修正済み。受賞後の実行は未実施。
+
+第2世代G11の登録前RPC切断・再起動・別peer切替・誤DAA拒否・元peer復帰を利用者6・7・0の全員で照合。各人の成功応答3件、計9件すべてのcheckpointがblue 3605で一致。既存バイナリでの読み取り復旧で、受賞後の復旧は未検証（evidenceの世代別studio-before-claim-failover証跡3件）。
+
+G09の旧T12発効境界で、保存済みprofile評価5件を照合した。旧配備profileはDAA 24617までPostFinalなし、24618・24619で有効。同じgenesisの別配布profileはDAA 24618で無効、parameter/schedule IDも両方異なる。このため復元の比較基準はgenesisだけで固定せず当時の両IDとDAAを伴う。元JSON 5件のSHA-256を g09-archived-activation-profile-comparison.json に記録した。設定評価の照合であり、DAA 24339以降のDAG再生と資産保全は未検証。
+
+G10のnative Linux検証手順に、指定commitと作業ツリー一致の検査、およびCargo.lock・release manifest・SHA256SUMS・照合スクリプトのdigest採取を追加した。bash構文とrelease smokeのselftestは通過。保存x86_64ノード・CLIは静的PIE ELFであることを再確認。現MacはDarwin arm64で、ローカルColimaもaarch64のため、最終候補のnative x86_64実行は未検証。
+
+G12/G13のGC2認証受領記録を状態fold・可逆journal・snapshot復元に統合した。認証済みの入力を同一選択親のGC2 Original/G14と照合し、WorkKeyとAttemptContextKeyを対で保存する。片側欠落の拒否、別署名集合での重複防止、undo/replayの回帰を含む。通常producer側の正式入力は未接続で、選択carrierに依存しない認証伝播とfork-choiceへの接続も残る。適用・逆適用・差分検査は通過、Cargo未実行（gc2-selected-receipt-preflight/INTEGRATION.md）。
+
+GC2状態入力の通常受付・同期・テストで、新フィールドを明示する初期化と既定値を使う入口を静的に照合した。snapshot回帰を拡充し、WorkKey行だけの欠落、AttemptContextKey行だけの欠落、AttemptContextKeyが別WorkKeyを指すケースを個別に拒否することを検査する。Rust構文と差分確認済み。回帰実行と通常producer経路の入力は未検証。
+
+G05の元契約付き精算処理を現worktreeに統合。選択済OriginalのEXEC close・slotと原資属性を照合し、v1原資へのv2期限後burnを除外する。全原資を精算できる場合のPALW行、実UTXO差分、MuHashを候補内で対にする処理と、元役務plan・quote・数量を復元時に照合する処理を追加した。適用・逆適用・差分の検査は通過。通常processorからの呼出し、部分残額とpruned同期の接続、型検査・実受賞精算は残る。
+
+G05の原資debit回帰を拡充。元DAA、額、coinbase属性がそれぞれ食い違う候補について、拒否後にUTXO差分とMuHashの両方が変わらないことを検査する。正常な一回減額・二重減額拒否・逆差分は同じfixtureで照合する。Rust構文検査を通過し、回帰実行・候補本体への接続は残る。
+
+G05通常候補の次の統合差分は、元受賞契約のeconomic_depthと決定論的なG14 ordinal順を使用し、親と候補で同じアンカー、選択枝、同一候補のCourt処理後の適格性を再確認する。診断用の全走査を候補ごとの合意処理には流用しない。既存ページからの有界選定と、両commitment確定前の呼び出し差分を並行実装に回した。未採択の仕事上限と刊行済み原資の処分規則は別に扱う。
+
+一括ビルド前に、既存のPython検証driver 4 suiteを同じ現行checkoutで通し、32件合格・終了0。対象は隔離4台起動と独立worker grant、実debitと回収の証跡検査、可変時計の4台ACKと停止、GC2隔離genesisの独立pin・境界（t12-integrated-drill-regressions.log）。ローカルfixtureであり、Rust統合候補や4台での新規受賞の判定に数えない。
+
+GC2 Originalの保持・snapshot復元で、記録されたTicketが元WorkContextのtargetを満たすかを既存work_weightで再確認するよう修正した。旧Original/G14 rowへの照合だけではこの条件を確認できなかった。保持とsnapshotの不適格Ticket回帰を追加し、Rust構文・差分確認済み。通常受付での認証済み計算入力の供給と型検査は残る。
+
+G08の第2世代VSS区間を保存時計ログから再計測。設定100倍に対しblue 3284–3605は実効73.66倍・63.02 blue/分、PANEL Ready区間68.38倍、EXEC Ready区間60.09倍。時計停止と搬送待ちを含むモード時計の計測で、100倍目標は未達（evidence/g08-generation2-vss-speed.json）。
+
+G05の固定Claimについて、元契約の必要深度まで選択親のG14 ordinalを有界に読み、同一候補のCourt後にまだ適格なアンカーだけを実原資精算へ渡す処理を統合した。読取枠を使い切った状態と、検索を終えても適格件数が不足する状態を区別する。適用・逆適用・差分確認は通過。全ノード共通の成熟Claim選定・読取枠、processor接続と実動は残る。
+
+G05の固定Claim精算入口は、呼出し元のslot指名を廃し、選択親の元EXEC closeに紐づく認証済みPANEL intakeから一意のslotを復元する。既存のPANEL最大件数を超える状態と同一Claimの重複slotを拒否し、精算本体で元登録・consent・Original・原資を親と候補の両方から再照合する。Rust構文・差分検査済み。候補を選ぶ通常processorと実動は残る。
+
+G05のslot復元に、対象Claimが1件、対象なし、異なるslotへの重複、PANEL容量超過の回帰を追加した。通常候補で使う同じ終端判定を試験する。Rust構文・差分確認済み。回帰の実行は一括ビルドに残る。
+
+
+## T12 Remote引継ぎ再開（2026-12-07）
+
+Desktop Commander Remoteから現worktree HEAD `88501446af6a73820979581c89bbf532aecb8577` を確認。既存差分・未追跡ソース、同一4 DBと第2世代の鍵・署名journal・資料を継承する。通常採掘/Studio、Court/経済、GC2を同一worktreeの非重複範囲で分担し、主担当が共有pipeline・統合・ノード運転・一括検証を管理する。新しいNode checkout/Devnetは作らない。PLANSの既存明示許可（G01開始記録）とT12_CODEX_HANDOFF.mdの既許可範囲を使用する。
+
+開始時の読取RPCで既存4台のblue 3605/DAA 1802、selected tip、PALW/UTXO commitment、genesis/parameter/schedule ID、virtual DAAと時計ACKが保存基準に一致。実空き25.92 GiB。証跡は `../mac-devnet-short-court-rolling-three/evidence/t12-remote-resume-baseline-20261207T123427Z.json`、内容digest目録は `../t12-candidate-88501446/logs/t12-remote-resume-source-20261207T123729Z.json`。旧binaryでの現況確認であり、今回の候補の合格証跡には数えない。
+
+公開接続・配備・資金支出・fence発効・REVIEW_HOLD解除は引継ぎの対象外。未規定の合意条件は採択済みと扱わず、当該工程の必要判断を具体化して独立工程を継続する。
+
+Remote再開の独立修正。Originalのproducer/supplier各最大8候補を総当たりすると、正規組が存在しても曖昧性検査を含む32回予算を使い切って保留する。template_packet.rsで元registration/slot/beneficiaryに対する既存producer署名検査を先に行い、共有32回予算内で候補を絞るよう修正。旧非ticket契約、4取引の完全認証、supplier資金、UTXO、曖昧組拒否と通常優先を維持した。8slotの実署名・改竄・予算不足回帰を追加。GC2 anchor.rsでは、申告WorkContextとopeningの自己整合だけでなく、検証済み直接子のcommitmentと申告rootを一致させる検査・回帰を追加した。
+
+G05調査中のIssuedFunding.source_daaと実UTXO.block_daa_scoreの等号追加案は撤回した。前者は原資の選択親、後者はcoinbaseを取り込む候補の時計であり、等号を要求すると正規決済を拒否する。追加コード・テストは担当の変更分だけを戻し、従来実装を保持した。
+
+utilsの既存build-scriptを実checkoutで実行し、期待full commit 88501446af6a73820979581c89bbf532aecb8577の出力を確認。初回統合cargo checkはgc2_certification::foldへctx参照を渡す既存型不一致1件で終了101。palw_state_v2.rsで値*ctxを渡すよう修正後、同一Node/CLI対象のr2は110.46秒・終了0、ソース変動なし。通常EVMと隔離clockを維持した。証跡は ../t12-candidate-88501446/logs/t12-remote-integrated-check-20261207T125004Z.* と t12-remote-integrated-check-r2-20261207T125323Z.*。r2のソース目録digestは074d0f5163cb727dd738fd748b62444f56ae9472aaf475a9136770288dd03189。これは既存dirty差分を含む開発候補であり、clean releaseや全ゲート合格ではない。
+
+続いてconsensus-core/private-integration-configとminingのlib回帰binaryを一括作成中。既存のtest cacheとディスク下限に合わせCARGO_PROFILE_DEV_DEBUG=0、CARGO_PROFILE_TEST_DEBUG=0を明示し、Cargo.tomlの最適化と安全検査は維持。実空き12 GiBを監視し、同targetのCargoは直列。未規定のGC2/header/acceptance/認証入力、G05成熟探索・残額・失権・receiptと必要外部入力はT12_PENDING_PROTOCOL_DECISIONS.mdに整理。Courtの既定8段階順そのものを未定義とは扱わない。
+
+### Remote再開中の追加判断（2026-12-07）
+
+ユーザーから、未定義だったGC2隔離header・履歴順・認証形式とG05成熟報酬の循環選定・探索継続・残額保全をRFCへ具体化して実装を進める許可を受領した。旧v1へのburn不遡及、公開T12接続・配備・fence発効の別承認を維持する。反証時に失権させる報酬legの内訳はこの許可に含めず、具体案を提示してから扱う。仕様値・互換性・資源上限を正本へ明記した後、その実装と検証を同一候補へ統合する。
+
+G09/G10についてユーザーが不足入力を確認。保存旧T12 DBはhost95・IBMともDAA 24338までで、24339以降から旧発効24618を越える再生可能なDB/DAGの所在は未確認。隔離native Linux x86_64環境も未確認で、Macと既存Linux VMはARM64。過去Rosetta実行はnative合格に数えない。この2項目は最終合格の未達として残し、入手待ちの間もG02〜G05・G11〜G13と現環境の検証を継続する。公開側へ取りに行く許可として解釈しない。
+
+2026-12-07のMac Studio容量整理。Cargo/rustcが動作していないことと対象に開いたファイルがないことを確認し、12月6日の再生成可能なdebug incremental中間物2件（kaspa_consensus_core-0db3gunx036kx、kaspa_consensus-1mhnnytm81pco）だけを削除。割当計2,686,128 KiB、実空き17,739,620 → 19,660,712 KiB（約1.83 GiB回復）。現行バイナリ、最近のビルド中間物、DB、鍵、journal、Court予約、モデル、証跡を保全した。
+
+Remote初回固定ソースのcore/miningテストbinary作成は897.6秒・終了0、ディスク下限停止なし、ビルド中ソース変動なし。直後の対象回帰は100件合格・失敗0。Original packet 2、GC2 39、moe3_award 16、bounded award/Court再検査1、Court受付12、共有service容量19、stage容量10、通常mempool Original供給1。証跡 ../t12-candidate-88501446/logs/t12-remote-integrated-core-mining-tests-20261207T125615Z.* と t12-remote-regressions-20261207T131345Z.json。初回実行スクリプトは存在しないservice_vector filterで70件通過後に停止したため、実binaryの一覧から正しいfilterを確認して再実行した。これは製品テスト失敗とは分ける。現段階の単体回帰であり、新worker、header v3、通常4nodeの新規受賞、G01〜G13全達成は未検証。
+
+初回回帰の確定後にソース凍結を解除。provider常駐化の4file差分を主担当が全体レビューし、各preimage SHA一致・git apply --check後に統合。既存ServePaidPanelArchivesへ有限local fee authorityを追加し、既存prepare/fund/submitを直接呼び出す。元PANEL windowと署名bytes/outboxを保持し、選択PANEL receiptと全署名付き本文の双方で完了を判定する。合意規則や期限は変更しない。patch SHA256 6efc3d6115727e6f9b048a6e045e69718227f0cd845d541b46f38850f8a1292e、../t12-candidate-88501446/remote-handoff-mining-preflight/provider-follow-patch/applied.json。新差分は次の一括型検査・回帰対象。
+
+### T12 remote continuation — 統合中の追加差分（2026-12-07、未ビルド）
+
+- ユーザーの追加回答「不足仕様を具体化して実装を進める」に基づき、GC2 header v3、実効順序、独立した隔離profile、新しい署名済み登録wrapperと、G05の有界成熟探索・残額保存をRFCへ具体化している。公開T12への接続・配備・fence発効・REVIEW_HOLD解除は行っていない。反証時の新たな報酬没収legも未採択のまま。
+- 旧MSKPDV07 paid genesis、旧parameter/identity/schedule、既存4 DBを維持する。独立MSKGC201 manifestを絶対pathとSHA256で有界読込する入口を追加。Paramsへのinstallation後にも原network/genesis/identity/scheduleを再検証する。GC2のactivation_daaと成熟sweepのfrom_daaは別値。新manifestを現4ノードへ配備・発効した事実はまだない。
+- Header v0/v1/v2の旧wire/hashを保ち、v3のみ固定192B拡張を追加。rootはHeaderProcessorでprofile・版・shape・hash・raw parent内SecurityParentを検査する入口を追加。EVMの発効条件はheader v3の版番号から独立させた。SecurityParentを実ledger親・選択へ接続する作業は引き続き未完了であり、これらの入口だけでG13合格とはしない。
+- P2P VersionMessage tag17、IBD候補summary tag5に独立profile IDを追加。旧public presetのfieldは空。接続とIBD候補選定で厳密照合する。RPC fence-scheduleのisolated-gc2-profile-v1 viewを追加し、paid Devnet CLI/workerも照合する。既存header wire番号は変更していない。
+- DB互換gateは8/9から10へのmetadata-only更新を用意し、旧rowの書換えを行わない。historical header measure、元EXEC証跡の独立Borsh decoder、mixed v2/v3 rowのcold read回帰を追加。現4 DBに対するupgrade実行は未実施。
+- resident EXEC workerとprovider close followerの差分を統合。EXECは予約済みmanifest、署名済みpacketの同一bytes再送、receiptと本文の別検査、実接続状態によるreconnectを用意。署名intent後・packet保存前の不完了は保護停止であり、全工程の自動復旧合格はまだ示していない。
+- G05の非manifest検証をcommitmentsとその他のcontext rulesに分離。新maturity cut以後のみ、rules→PALW/Court/maturity→UTXO/acceptedID commitment→state/diff commitの順にする。旧cut以前は従来順。成熟sweep本体とtemplate projectionはまだ接続作業中で、この時点では原子決済の実行試験未完了。
+- root追加22 Rustファイルはrustfmtのemit stdout/skip_childrenによる構文解析で0失敗。実ディスク空き18.598 GiBを観測。これは型検査やコンセンサス検証の成功証跡ではない。直前の対象100回帰合格は追加差分前の固定ソースに対するもので、今回差分へ流用しない。
+- 差分前後hashとpreimageは候補dirのroot-gc2-config、root-gc2-entrypoints、root-gc2-network、root-maturity-atomic、root-gc2-registrationに保存。登録wrapper patch SHA256は0cc00948efb49fcf71bb53f58e30c2ba4f835adab6d72bc58a61a869dc3985ee。各担当統合後にソースを固定し、同じ候補で一括build・回帰・4 DB復元を行う。
+
+#### 反証時worker原資処分の追加承認
+
+ユーザーは `T12_REWARD_FORFEITURE_PROPOSAL.md` の具体案に対し「この案を採用して実装を進める」と明示回答した。新規GC2署名登録の明示profile/cutに限り、未成熟・未執行worker購入予算 D=purchase-lp_cash を失権・burnする実装を進める。LP・役務・feeは元契約を保全し、旧登録/Lへ非遡及、既発行POSITION・市場reserveは非巻戻し。既存責任bond回収は別原資、v2期限後処分は残存額のみ。公開T12接続・配備・発効の承認は含まない。上記『没収leg未採択』の記述はこの追加回答以前の状態を記録したもので、本項が現在の承認範囲である。
+
+
+### Remote統合検証 2026-12-07: GC2 header/runtime と成熟 sweep
+
+- 元HEAD `88501446af6a73820979581c89bbf532aecb8577`、同一worktree。GC2独立profile/入口/通信pin、v3 headerの旧codec維持、DB v10旧row移行、G05の循環cursor・継続探索・原子UTXO差分、通常EXEC候補の完全group選択、常駐worker差分を統合中。公開接続・配備・fence・REVIEW_HOLD解除は実施していない。
+- 一括check r1は Params の exhaustive pattern 3件を検出。isolated_gc2を明示的に旧identity計算から除外し、独立profile handshakeへ分離。r2はNode/CLI/consensus/P2Pまで型検査を進めた後、core lib testのUtxoView所有権エラー1件でexit101。テストを `(&base).compose` に修正した。r2全体を合格扱いしない。
+- `t12-remote-integrated-gc2-maturity-unit-build-20261207T142913Z` はexit0、857.5秒、sourceDigest `c5000407579fe18fb03da97d10e25312f351be24a199e7dcf9af3589564835f5`、実行中ソース変更なし。共通cache・debug=0・locked/offline、core+mining lib、private-integration-config。resource logの12GiB guard停止なし。
+- 同ビルドの回帰は117 PASS / 0 FAIL / 0 ignored。GC2 codec6・header hash6・GC2 core39（全512-bit入力/semantic/prompt/新署名3件含む）・GC2 state8・MOE3 award27・旧3 identity不変3・EXEC packet5・QF1 Court18・Original header reader3・mining pool2。証跡 `../t12-candidate-88501446/logs/t12-remote-gc2-maturity-regressions-20261207T144546Z.json`。実通常4ノードの検証を代替しない。
+- この117件の後に full protocol profileのimmutable native row（dealer scopeとは別）10 files、および起動/IBD staged UTXOとPALW同一点照合3 filesを適用した。両変更はこの117件の検証対象外であり、次の統合検査が必要。各preimage/SHA/patchは `gc2-v3-20261207/protocol-profile-stage` と `root-maturity-restore-stage` に保存。
+- ユーザーは `T12_REWARD_FORFEITURE_PROPOSAL.md` を明示採用。新規署名GC2、未成熟・未執行のworker購入予算Dだけの処分権を実装中。v5 LPの期限処分には元の成熟条件も必要で、反証＋期限経過だけによる新LP burn権は追加しない。P/F/fee/LPは元用途custodyで保全し、反証後の独立役務支払は別の未検証条件として残す。
+- 既存4 processをread-only再照合し、同tip blue3605/DAA1802、元genesis/params/schedule、接続3/1/1/1を確認。`getInfo.isSynced` は4台ともfalseで、verify_fleet.pyのstrict確認は未合格。専用時計はcore::test_clockのwall offset方式でプロセス実時間も進むため、時計permitを止めた長時間の保持でrecent-sink条件を外れる。候補再起動時に同期・state・clock ACKを再照合する。観測証跡 `../mac-devnet-short-court-rolling-three/evidence/remote-fleet-sync-check-20261207.json`。時計・元期限・署名journalは変更していない。
+- Cargo容量確保では今回生成したcheck用incremental 469 directoriesと、無使用lock確認済み旧check専用metadata 1 directoryのみを整理した。Node DB、鍵、モデル、署名journal、codegen cache、既存バイナリには触れていない。`check-cache-reclamation-20261207.json` / `inactive-check-cache-reclamation-20261207.json` に範囲と空き容量を記録。
+- G09の24339〜24618越え履歴とG10のnative Linux x86_64はユーザー回答どおり未入手。G05通常template、GC2実SecurityParent/fork選択・gossip・worker/Original/G14、D実処分、同候補4DB再起動/障害/負荷は継続中。ゲート完了とは判定しない。
+
+
+### Remote統合継続 2026-12-07: 承認済み D 失権と通常候補の接続
+
+- 新GC2 Originalの不変source行・native G14認証入口19 files、checked custody RPC 3 files、D-only forfeitureと実残額view 10 files、観測済みGC2証明の到着時刻から独立した検証3 filesを、各preimage/patch SHA照合後に統合した。D処分は新署名登録が元profile/cutを明示採用し、未成熟・未執行で、認証済み初回Court反証がある場合だけ。元LP/P/F/feeを残し、既存bondの回収と区別する。RPCは実receiptと残額を返し、時刻経過から支払済みを推測しない。
+- 履歴から観測したGC2証明は保存assignment・元window・役割・予約・quorum署名を検証する。受信時DAAを署名時刻として扱わない。新規署名と選択枝への経済適用は実DAAで元windowを検査し続ける。過去署名時刻の暗号学的証明を得たとは主張しない。
+- `t12-remote-integrated-forfeiture-core-check-20261207T151126Z` は85.5秒・exit101、sourceDigest `6b1a3ce2136eb6cb4ac02814395f2d00db0060c36f1fdaa09914cee5202f900c`、ソース変更・12GiB guard停止なし。NativeHeapPalwTransitionExtrasV1への新gc2_protocol_profile追加に対し、生成済みexhaustive visitorが未追随だった3件を検出。合格扱いしない。
+- canonical native generatorの手書きKernelRoute codec guardを実コードと照合し、ownerが既に実装しているNativeHeap/wireの登録と公開ServiceVector再exportを生成元へ追加した。GC2のprocess-local検証capabilityに輸送codecを生成せず、BMR1 duty-pointerの既存scan分岐を維持。再生成はexit0・unresolved 0、証跡 `../t12-candidate-88501446/root-native-refresh-20261207`。型検査は再実行が必要。
+- 通常Originalの登録root/countだけから実入力を復元できないため、新隔離profile向けMSKGC2O2 annexに有界な実token列を含め、元root/count・署名・full 512-bit派生入力をnodeで独立検証する差分を作業中。旧O1は読取互換のみ、新profileの最初の受付の代用にしない。4取引構成を保ち、実wire bytesとstockを費用へ反映する。
+- full template projection、GC2 sidecar/ledger tipと通常worker、署名段階journalの復旧を担当別に作成中。rootが同一worktreeへ統合し、ソース固定後に同一候補で再ビルド・検証する。以前の117件PASSはc5000407候補に限定し、本項の追加差分へ流用しない。既存4 DB・鍵・journal・元時計/期限を保持し、公開T12接続・配備・fence発効を行っていない。
+
+
+### Remote統合継続: O2・候補再計算・署名段階journal（2026-12-07 UTC）
+
+- `forfeiture-native-owner-check-r2-20261207T154428Z` はexit101、85.52秒、sourceDigest `ee9f6d8c2144cc804ea5c6bd57e9daefa3547d49f360d423b5ce6e91eb4d1d28`。ソース変更・disk guard停止なし。既存owner実装と生成コードがGateCRound/ReservedStage NativeHeap、PeriodicCourtStages wireの3型で重複した。実ownerを読んだ上で生成元の明示登録を修正し、再生成はexit0・unresolved 0。型検査の成功とは区別する。
+- full template projection 15filesを既存のroot RPC/復元修正と局所mergeし、Block importを保持（SHA `0de713fe1ab2e3a234cce670ecd5e36de31a14c74f259709c160c1344a25f0a7`）。GC2のみ有効な候補もfull fold対象とするguard4files（08abcfc9…）を適用。実候補の署名・PALW/Court/成熟・UTXO/MuHash・EVMをdisposable contextで再計算し、DBへ公開しない。独立reviewで、root再計算後の抽選負けが投影済template/budgetを失い旧bucket0を反復する不具合を発見。未署名候補と残予算を次pollに保持する修正は担当が作成中、現時点で採掘継続合格とはしない。
+- GC2 sidecar foundation 8filesを適用（root merge SHA `20fd5ffa18f640e6a48813241d051009b418afbf6f1b6d3ff2436b6d8de3aafd`）。旧VirtualStateのwireを維持し、別prefixへ厳密な実行親と実acceptance linkを保持、DB commit後だけLKGを公開する基盤。通常fork選択/caller接続、旧Rule-E包絡rootの照合、追加allocation予約とLKG障害回帰は後続差分であり、基盤だけでG13完了としない。
+- O2/runtime/producer proposal/Massの10files（b54bb18e…）、EXECの元登録runtime照合1file（31520877…）、sourceのO2必須2files（38f316cd…）を適用。元登録のtoken root/countから実token列を検査し、新profileの最初の受付はO2必須。public ProposedInputは認証済み入力へ変換できず、Node通常受付が独立再計算する。worker/RPC/native入力owner接続は担当が作成中。
+- G06署名stage journal 6filesを適用（main50c123d4…/shared8ef2c891…）。完成済結果のみ再使用、intentだけの不明状態は再署名せず保護停止。元親/clock/profile/fee/signer/draftを固定し、exec-readyから最終packetへ同bytesをnoclobber保存。旧完成packetは既存検証で再送、旧attempt-onlyや不完全provider bindingをfresh署名へ昇格させない。14件のfault回帰は追加済み、まだ実行していない。
+- `gc2-o2-projection-journal-integrated-check-20261207T155012Z` でNode/CLI/core/mining testsの一括型検査を開始。sourceDigest `c9e5b7bbc1f29810bcf3e91b1b72cfe7a2d870ebcefbd54222e3f6d097dc8ed3`、locked/offline・通常EVMと隔離clock・paid-devnet、同Cargo cache。結果は後続記録へ追記する。
+
+
+### Remote T12 integration checkpoint — 2026-12-08 JST / 2026-12-07 16:32 UTC
+
+The user's D-only forfeiture approval is implemented in the candidate; public connection/deployment/fence remain separately held. The existing four-node databases and processes have not been restarted or reset.
+
+The full check at source 414f9a441b3ee2ea81df9fae685176872617b0778a179a6bb89942196947d4fd failed (exit 101, 96 s): missing qualified Block in producer projection and a Vec/slice argument. Both were corrected with a 2-line patch (dcec1702). The following integration included the bounded Original context warmup, semantic SecurityParent readers/strict restore gates, retained Original profile, arrival-independent observed credit owner, and corrected producer projection retry state.
+
+Check r3 at source cd3f02a22f3c4ee9e2254718fab0945391bbb98d30a3acee8ad2e4867ef4783a failed (exit 101, 120.57 s) on G06 journal plan params/schedule types: these are the existing 32-byte Hash, not Hash64. Source stayed unchanged and disk guard did not fire (14,798,352,384 bytes free). Node/core checks progressed through compilation; this does not constitute test or live execution evidence. Journal hash types were fixed (3cd694f8), preserving profile/genesis/chain Hash64 identities.
+
+Applied normal worker GC2 registration/full64 execution/O2 signing (b8025574) and native read-only signed Original4 preflight (2cc16da4). ProposedInput remains producer-only; actual input authority is independently reconstructed by the native owner. Legacy signed registrations retain their original semantics. Latest check r4 is running; no new regression result is claimed.
+
+Root carrier-independent certificate archive/anti-entropy relay is a candidate only under ../t12-candidate-88501446/root-gc2-certificate-gossip. It requires the actual historical assignment resolver and virtual reselect writer. The reviewer found request/server pacing could permanently lose certificate requests at a fixed network phase; the candidate now paces from received responses as well. No raw archive row is credit authority.
+
+Still open: normal GC2 ledger writer/bootstrap audit, native frozen assignment reconstruction, full64 Final/settled uniqueness, Court split filing typed replay, all new test execution, same-candidate binaries/Studio/four-DB restart/live load/reorg/pruned verification. G09 history beyond DAA 24338 and G10 native Linux x86_64 remain externally unavailable. Earlier 117 PASS belongs only to source c5000407, not the current candidate.
+
+
+## T12 remote integration checkpoint — 2026-12-07 17:05 UTC
+
+- Same Node worktree HEAD 88501446 and same four existing DBs are preserved. No public connection, deployment, fence activation, REVIEW_HOLD release, node restart or private clock advance in this checkpoint.
+- Applied root Final/consumed full-width owner, normal accepted-link writer, bounded GC2 certificate archive/P2P wire, checked public semantic readers, Court replay/native Resource propagation, remote replay ownership, Studio profile/display forwarding, private MOE2 full-width consumption. These are implementation changes, not live-gate passes.
+- Court/worker/Node Studio receipt batch: 99c349abd568a8e7b7686df9137545dae907ce312e0e108cbc58ef61ba6538c9 (18 files). Studio source batch: c865452e6e8042db4325aff595cc52d59fce12dbc54d1136af70f3b95b974eb2 (4 existing dirty files preserved). Canonical native wire generator completed with 1506 explicit types, 0 opaque/unresolved; 59 outputs normalized.
+- GC2 confirmation frontier/dealer scope: 7bcae7f3b67c9bde84bcba0d04cdaa8071f2db1a5d5d5758aad93fee837e87c6 / 3f9bd2f7d6b436cbc4f0574497e93956a5524ae51ed4fe58ff917ea9384f8a2d. Positive anchors and later work both required; zero-credit blocks add neither depth nor work. Publication writer/startup bootstrap remain under implementation.
+- r4/r5/r6/r7 locked/offline checks returned 101 on concrete integration type errors; none changed source mid-run or hit the 12 GiB guard. r6 source 2b4a8a9211e20635e0c1035e167e3ec5c017d16b90d131f0b0c8e4f2562a9db9 failed on seven borrowed-array call sites; fixed in 05539868c3ebea2b238614e47802c3d267e07ec788c74b22828f136449dcae68. r7 source 51001fc6a949ef13a2c3f8e048b4523ae9a8f4b4fd7f98d71cdb098545794a60 failed on HistoryInputTokens growth and static error-string lifetimes; fixed in fb04afb36cc43099a741a19283ad435e2f9a2d20a4ea7da4fb5e9ea559fc0a3c with an allocation-owning numerical-prefix method.
+- Private MOE2 consumption/restore batch b5feced16c63d78784439c5c270e2172bfa0bc39d6db8ab36e9ff9cfa6947fad (6 files) keeps old codecs/maps, writes full64 consumption in the same native journal, rejects orphan/dual/foreign ownership on restore. Partial legacy direct mutation APIs refuse GC2.
+- r8 check started from source 4e0832db02fc10ca764f6aa6bb7d229933602d7c10f965b0a12cc9cfdb2f48a8; log t12-remote-gc2-court-worker-consumption-check-r8-20261207T170500Z. Result pending at this entry. The prior 117 executed regression passes remain evidence only for old source c5000407; current tests have not been executed.
+- Found and are fixing a first-GateC finality cycle: requiring a credited confirmed frontier before releasing the first credit seed cannot start. Within the user's approval to concretize GC2 authentication, new prospective full-profile funding consent explicitly authorizes a dedicated 3-of-4 FreezeConsent with one-shot durable signing per (profile,round). It fixes one assignment and does not certify branch finality or economic maturity. No old short-freeze authority or raw-blue finality fallback. Exact new native receipts and ordinary VSS/Ready/qualification/release worker connections are still pending; current exchange-only worker is insufficient.
+- Additional open work: typed inner TIR inventory failures, real reserved service-fee consumption/terminal accounting, archive strict resolver/reselect, atomic virtual writer and startup audit, pruned IBD transport, unified release build/Studio build and same-four-DB real normal runs. G09 missing post-24338 canonical history and G10 missing native Linux x86_64 remain final blockers supplied by the user. Public operations continue to require separate approval.
+
+### T12 remote integration checkpoint — 2026-12-07 17:32 UTC
+- Root remains the only writer to the shared Node/Studio worktrees. Existing four DBs, processes, journals, private keys, model assets, and public fence remain untouched.
+- r8 source 4e0832db02fc10ca764f6aa6bb7d229933602d7c10f965b0a12cc9cfdb2f48a8 failed on two CLI SourceBody moves; exact borrowed clones fixed by 4d901320b09a6d2720f1182564d397cbf845eef095e4f24db9cc9719fcd8abb7.
+- r9 source cb47ef85843c771c33406c342062fcf4b9988a14c1b3c2b8246e0e33cfc86285 failed on four P2P test fixture array/slice mismatches; fixed by e6d86930d74990d0cd4d103f6f824a4a8eff985e64599252d431b90e19f97e70.
+- Applied Native accepted-history VSS reader 624ad321f3faedf2b6ae3ab340dd9a3ec63ca608d5190cd2f112ba9542cdce38; prospective FreezeConsent and GC2DEAL2 authorization 5d51a5721bdc5c319b81d92b26072da218994b4ec13755c7f53e046e024d2f03; full profile getter a5b8759d0848412cb8dcd41514df64b55b2f3ef964430c850e081f6f797ca125.
+- Applied typed inner Court inventory failures (8-file merged 8ea4a5026bd6f66a66c1b0599282a78417f2d23ac6be06c044e2ad6dc23d3336) and normal worker consumer 063d987f4f9a6558602473532608fea7f158e2d8be434bd1173da242f6bccaea. Local capacity remains Resource/WouldBlock; it cannot create a refutation.
+- Applied full-profile private custody/cross-check routes 44f4f53427d3745ba6295d1abc1255a5f3e1bcd25dbf530d986f8d6c18248313; old custody binding is not reset/reseeded.
+- Canonical Native generator after owner registry update: 1506 explicit types, 0 opaque/unresolved; 1449 public/31 private/79 tail adapters; rustfmt 1.93.0, 59 normalized files. Owner update/retained funding decode f2d82f03f67f10ca69187e566def5f8238df3705367e1df8e6ffc3ef0550a822.
+- r10 source 96801349515d06a9230120f80b8a1eda906e2506df9ef91f6d82536c0d2a2739 failed after 60.46 s on one funding preflight Vec/read mismatch. Fixed by 5eaace887e350b218fbf112b7b8e8cb0501e9b4290e03480d244f085a842b970; malformed preflight keeps its original InvalidData classification. No source mutation/disk guard stop during r8/r9/r10.
+- Root NativeRetained contract/slot context and two signing-provider interface declarations applied as 992a9530e81974a1a038ecad5a693031ea6003ab93e9208b9108a9c8dd5945b1. The interface defaults remain Unsupported until native actual-body verification is connected; no interim binary is run.
+- Confirmed actual-lane distinction: funding records retain their accepting block and use that block's acceptance data to locate the source transaction. New PREP/CLOSE/CONSENT/CERT use the existing own-candidate Native lane, with ordinary UTXO validation/paid inputs and marker exclusivity. Receipt poststate point equals the actual certificate block. They must not treat accepting-block body as funding source.
+- Remaining integration: new PLAN2 sponsor authority and original fee consumption/conditional future capacity, native public phase/close/consent/release writer, explicit Panel enrollment and reserved selection, global observed-certificate resolver/reselection and atomic confirmed-head sidecar, normal polling, end-to-end build/tests, existing DB restoration/2→3 participation/load/pruned and reorg verification.
+- Current source has not passed the broad typecheck or executed the newly added tests. The earlier 117 passing tests belong only to c5000407 source; they are not current-candidate proof. G09 canonical DAA24339→24618+ history and G10 native Linux x86_64 remain external final-gate inputs.
+
+### r11対象回帰の確定と修正後候補 — 2026-12-08 JST
+
+- 再開時HEADは `88501446af6a73820979581c89bbf532aecb8577`、既存dirty差分を維持。r11のcheck/build結果はexit0、同じ入力目録digest `51fc8bd330232a716f1a4d1eca4a6b32c76b6e14e4469c5442f129880919f020`。目録対象6,229ファイル（.rs/.toml/.lock/.py/.sh）が現ソースと一致した。r11 runnerには生成時binary SHA記録が無いため、生成パス・mtime・Cargo fingerprintと再開時SHAを照合した範囲を記録し、歴史的SHA一致は主張しない。
+- 既存core binary `kaspa_consensus_core-0579e2dc6c70965c` の再開時SHAは `51a5411fb2660bd9d87be44e31c7546c45139a2fb2370e41c8479031969e0585`、featuresはdefault/pq-only。remote binary `misaka_palw_remote-20d1e4c40b1ac3e1` は `89d9fb11e4b6d1a783ff79da089dafe9919111155d2c5cd0ac91553a62dc93b7`、featuresは空。いずれもMac arm64。
+- 同じr11入力に対し22 group・203対象回帰を実行し、**201 PASS / 2 FAIL / 0 ignored**。14.52秒、ソース・binary変更なし、test実行中の容量guard停止なし。結果は `../t12-candidate-88501446/logs/t12-r11-verified-regressions-20261207T194323Z.json`。旧117 PASSを今回の証跡へ流用しない。private-integration-config、mining、Node/CLI/Studio、4台実動はこの対象回帰に含まれない。
+- 失敗1 `maturity_original_contract_cap_covers_maximum_canonical_custody` は実5921 B/宣言5905 B。固定部1097 Bと67役務行×72 Bの算定に対しproduction capが16 B不足していた。低depthで過小profileを受理し後のcursorがL読取で停止し得るため、共通定数を5921へ訂正し、MaturityRules検査から同じ定数を参照した。最大Borsh長と5921合格/5920拒否、および5905〜5920の不足範囲を境界試験へ反映。既存wireを変更せず、RFC-0016と0020を同じ算定へ同期した。
+- 失敗2 `worker_forfeiture_consumes_authenticated_source_once_after_current_court_and_replays` は初期fixtureの `locked.check` で停止。SourceTermsの第4要素はsubsidy額なのにsource DAA=40を入れ、coinbase100が上限40を超えていた。元のcoinbase100/subsidy100予約bytes/digestを保持し、source_daa40を別に更新するよう修正。予約・署名・保存則・元期限の検査は緩和していない。
+- 今回の修正は `consensus/core/src/palw_state_v2/moe3_award.rs`、`palw_gc2/profile.rs`、`palw_state_v2/moe3_award/worker_forfeiture.rs`、RFC-0016/0020。3 Rustのrustfmt構文読取と対象diff --checkはexit0。前後像・patchは `../t12-candidate-88501446/r11-regression-fixes-20261207T195106Z`、patch SHA `a565d5fa28ba648462bebfbc92a420440d1e7e7795241c2850cf846f869d7f54`。既にpin/署名したmanifestのbytes・IDは変更していない。
+- 修正後入力digestは `f2314cad6d534f41ec9fe2da6417ff6c7e6b9d2275d8d4af614234b3d48cd373`。既存utils build scriptが同じfull HEADを返すことを実worktreeで確認。対象core/remote test --no-runを同じlocked/offline/-j4、DEV/TEST_DEBUG=0で直列実行。最初のr12は25.41秒で12 GiB guardがSIGTERMを送りexit -15、changedSources空。結果は `logs/t12-remote-r11-regression-fixes-unit-build-r12-20261207T195421Z.result.json`。コードのコンパイルエラーとは区別する。19:57:40 UTCから同じ入力でr12bを再試行中で、最終結果は追記する。
+- 容量整理は既承認の不要生成物の範囲。12/6の旧core hash bd71227217403a98/5a1599a3aabcb44b の512個の単独.rcgu.oだけを、保持rlib内の同じbytes/SHA、inode/size/nlink、lsof、compiler不在を主担当が再照合して除去。完成rlib、rmeta、fingerprint、incremental、現行binary、DB、鍵、モデル、journalは保持。実空き12,990,832,640→15,934,345,216 B。目録と結果は `logs/r11-rebuild-cleanup-inventory-20261208.json`、`logs/r11-rebuild-cleanup-20261207T195301Z.json`。
+
+#### 通常経路レビューと4台の観測
+
+| 範囲 | 現ソースの判定 | 次の受入 |
+| --- | --- | --- |
+| G05既存v5 | maturity.rsの有界cursor、通常processor/template、成熟後UTXO commitment、cold start/pruned照合へ接続済み | 通常候補・再生・部分残額・4台一致の実測 |
+| 新GC2成熟 | Gate C/認証仕事量・深度/SecurityParent/合意FaultReceiptが成熟入口へ未接続 | 旧G14条件を満たしてもGC2認証不足では支払い/POSITIONを進めない |
+| GC2認証・履歴 | certificate 4 API、publication 3 APIは既定Unsupported。selected certificationはNone。index/head選択/virtual sidecar writerの通常consumer不足 | 正規native resolver→P2P/archive→選択→同batch保存→経済receipt |
+| Studio/PANEL | 常駐close followerはソース接続済みだが既存driverがclose-authorityを渡さず別watcherで工程を実行 | 有限fee認可を常駐providerへ、watcherは読取のみ。GC2成熟状態のUI反映 |
+
+- 04:39:36 JSTの読取では既存4台のblue3605/DAA1802、tip、PALW/UTXO/parent root、genesis/params/scheduleがbaseline一致。ただしisSyncedは全台falseでstrict fleet checkは未合格。時計実装は固定offsetから実時間も進むため、停止したclock fileだけでsink新鮮さは保持されない。通常の同期条件は緩和しない。
+- **4台は04:47:25.006〜.010 JSTにSIGTERMを受け、通常shutdownへ入った。05:00:10 JSTでも全旧PID不在、loopback 38120〜38123接続拒否。** SIGTERM送信者・理由と終了codeは未収集。今回主担当/レビュー担当からnode停止・再起動・時計更新・DB変更は行っていない。容量整理04:53頃、r12開始04:54:21より前の停止であり、r12 guardとは別事象として記録する。
+- 観測要約・取得元・実shutdown末尾tool出力・停止再確認を、候補logsの `studio_four_node_observation_20261207T193936Z{,.provenance}.json`、`studio_four_node_shutdown_tail_tool_results.json`、`studio_four_node_stopped_confirmation_tool_result.json` へ保存。過去観測は現在稼働や同期合格の証明ではない。
+- 既存local-nodes.jsonの4台argvに `--gc2-isolated-profile FILE SHA256` は無い。過去に別argvで適用した実プロセス証拠は未取得。元4 DBと契約を保全し、GC2通常経路と起動監査を揃えてから独立manifestを明示pinする。過小capの既署名profileを同一IDのまま自動更新しない。
+- G09のDAA24339〜24618越え正規履歴、G10のnative Linux x86_64は引き続き不足。上記は隔離実装を止める理由とはせず、最終合格条件として保持する。公開接続・配備・送信・資金支出・fence発効・REVIEW_HOLD解除、commit/pushは行っていない。
+
+#### r12b の容量停止 — 2026-12-08 05:09 JST
+
+- 修正後候補 `f2314cad6d534f41ec9fe2da6417ff6c7e6b9d2275d8d4af614234b3d48cd373` のr12bは、662.4秒で実空き12 GiBのguardが自己のCargo process groupへSIGTERMを送り終了 -15。`diskGuardStopped=true`、`changedSources=[]`、終了時空き12,385,579,008 B。結果は `../t12-candidate-88501446/logs/t12-remote-r11-regression-fixes-unit-build-r12b-20261207T195740Z.result.json`。停止までのログにコンパイルエラーは観測していないが、対象test binaryは未完成であり、修正後2件および203件の合格は未確認。
+- 05:09:34 JST時点でCargo/rustc/clang/linker不在、実空き12,376,948,736 B。完成通常coreの `libkaspa_consensus_core-14b95bd6012ec0a5.rlib` は337,172,288 Bで、同hashの単独.rcgu.oは0件。再開前に今回中断の未完成一時生成物と元r11 profileの再利用可能性を読取確認する。容量下限を緩和したり、十分な空きの根拠なしに同じビルドを反復しない。
+
+#### 容量回復と非incrementalでの再検証 — 2026-12-08 05:21 JST
+
+- r11の通常core rlib `a2b3f66e986e83cb` は16個の非incremental CGU、r12の `14b95bd6012ec0a5` は256個のincremental CGU。r12のcore用incremental 2 directoryが合計5,407,275,338 Bを占有していた。r11 manifestにはenvが無いため起動時envそのものは確定しないが、生成物で設定差を確認。r11 core testの通常依存50件、remote testの25件は一致fingerprintとリンク可能artifactが全て残存した。過去PLANSの既存cache再利用記録とも整合するため、今回の次試行は `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0` を明示し、同target/argv/featuresを維持する。
+- r12b中断の `target/debug/incremental/kaspa_consensus_core-0wc79zyr86uyd/s-hov8k5fig1-0pp31vs-working` 259 fileと同じ未完testの1 object、旧consensus hash `8c219722ce35048e`/`af5e936069ad236d` の単独512 objectを主担当が再照合して除去。前者は完成work-products/bin/fingerprint不在、後者は保持rlib内同一bytes/SHAを確認。全772 fileのSHA/inode/size/nlink、lsof非使用、Cargo等不在を確認した。完成済みrlib/rmeta/fingerprint/incremental、binary、DB/鍵/モデル/journalは保持。実空き12,032,770,048→16,363,134,976 B、回復4,330,364,928 B（約4.03 GiB）。結果 `../t12-candidate-88501446/logs/r12b-verified-capacity-recovery-20261207T202111Z.json` と同logsの3目録を保存。
+- r12cを20:21:36 UTCに上記3envで開始。記録 `../t12-candidate-88501446/logs/t12-remote-r11-regression-fixes-unit-build-r12c-20261207T202136Z.json`、sourceDigestは同じ `f2314cad6d534f41ec9fe2da6417ff6c7e6b9d2275d8d4af614234b3d48cd373`。新しい `run_remote_validation_recorded_env.py` はenv・runner SHAを記録し、開始時14 GiB、実行中12 GiBのguardを維持する。ソース接続や試験合格はビルド結果と実行後に判定する。
+
+#### r12c 対象回帰と再生fixtureの追加修正 — 2026-12-08 05:53 JST
+
+- r12cの非incrementalビルドは終了0、1192.95秒、`diskGuardStopped=false`、`changedSources=[]`。結果 `../t12-candidate-88501446/logs/t12-remote-r11-regression-fixes-unit-build-r12c-20261207T202136Z.result.json`。core testのprofileはr11と同じ9358961556403125198、remoteは55471972352303581。入力f231に対する203件は **202 PASS / 1 FAIL / 0 ignored**、source/binary不変。結果 `logs/t12-r12c-verified-regressions-20261207T204202Z.json`。最大custody5921 Bと不足profile拒否は合格した。
+- r12c core SHAは `bf0ae892ad8b5156938ab99eb026629249ecdc15f761f472413f791e7fc3728a`、remote SHAは `196bc5d6b592629e653d044de10f1daed66b606ddefa90b8c064091c656c701a`。いずれもMac arm64、featuresはcore default/pq-onlyとremote空。後続ビルドで同名が更新されるため、名前だけで版を同定しない。
+- 残件は同じworker forfeiture試験の全状態replay比較（当時445行）。元のsubsidy fixture誤りは解消し、原資消費・D=50失権・57残額・UTXO/MuHash整合・RPC・破損拒否まで到達した。Mac内比較のmetadataでは全201 state fieldsのうちexecution_cohort_census_v15だけに差分があり、その内部はcompact_complete/legacy_base_present/readyの3項目のみ。aux/会計/last_point等は一致。手作りの履歴parentへgenesis専用censusを残したfixtureが原因で、通常fold/replayのinactive_censusと不整合だった。
+- 対象test内でparentをmutにし、params構築後・builder生成前に正規cold restoreと同じ所有者 `palw_claim_local_execution_cohort_census_v15::rebuild_v15` を呼ぶよう修正した。全状態のapply/revert比較、以後の復元・期限後重複消費拒否を維持。本番会計・replayやPartialEqは変更していない。変更前後とpatchは `../t12-candidate-88501446/r12c-replay-fixture-fix-20261207T205228Z`。patch SHA `acdbc6d515aa006ed8f7e738b5ac7790917124c594b337f4140bdb58b3c2e99e`、新入力digest `eea6c0db0361d8a031ef5c08f6d1cb8c5e85f90dc957128d44f4627b88b26b3f`。rustfmt構文読取・preimageへのpatch空白検査は終了0。445行以後の実行合格は次の実行で確認する。
+- 空き容量が15.77 GBへ回復し、開始14 GiB条件を満たしたため、完成cacheの圧縮・削除は追加しなかった。r12dを20:53:24 UTC、同じ3env・argv・targetで開始。記録 `logs/t12-remote-r11-regression-fixes-unit-build-r12d-20261207T205324Z.json`。通常worker/4台/G01全体は引き続き未合格。実sourceの.rs/.toml 5,577 file検索では、意図した境界試験以外の旧過小cap参照は無かった（golden fixtureの0x5905は容量と無関係）。
+
+#### r12d 容量停止と最終引継ぎ状態 — 2026-12-08 06:13 JST
+
+- r12dは913.37秒で実空き12 GiBのguardがSIGTERMを送り終了-15。`diskGuardStopped=true`、`changedSources=[]`、停止時実空き11,176,374,272 B。コンパイルエラー行は0。成功buildを前提とする待機runnerは回帰を開始しなかった。結果は `../t12-candidate-88501446/logs/t12-remote-r11-regression-fixes-unit-build-r12d-20261207T205324Z.result.json`。**最終実測はr12cの202 PASS / 1 FAIL / 0 ignored。追加したcensus fixture修正は静的確認のみで、再生・巻戻し以降の合格は未確認。**
+- 06:13:23 JST、最新source目録6,229項目を再計算し、r12d入力と全一致・digest `eea6c0db0361d8a031ef5c08f6d1cb8c5e85f90dc957128d44f4627b88b26b3f` を確認した。現存core/remote testのSHAはr12cと完全一致。coreは `bf0ae892ad8b5156938ab99eb026629249ecdc15f761f472413f791e7fc3728a`、remoteは `196bc5d6b592629e653d044de10f1daed66b606ddefa90b8c064091c656c701a`。追加fixture修正後のcore testではない。snapshotは `logs/t12-r12d-stop-state-20261207T211323Z.json`。
+- 同snapshotで実空き10,288,365,568 B（約9.58 GiB）、node/Cargo/compiler process不在、loopback38120〜38123は全接続拒否(code61)。4 DB・鍵・署名journal・曝露記録・モデルに対する停止/起動/時計変更/直接書換えは今回行っていない。04:47のnode SIGTERM原因と、今回の実空き急減の原因はいずれも未特定で、同じ原因と断定しない。
+- 06:11の対象検査で未完working/tmpは0件。r12d時刻内のcore test未完objectは1件、1,416 B/割当4 KiBのみで、容量解消にならないため削除していない。完成済みcacheの圧縮・追加削除も行っていない。容量下限を緩めず、同条件の追加buildを停止した。次回は継続的な使用量変動と容量急減の原因を確認し、開始14 GiBおよび実測ピーク分の余裕を確保してから、新labelのbuildとその成功manifestへ対応付けた同203回帰を行う。
+- 対象testの追加差分はparent可変化と正規restore所有者でのcensus初期化だけ。対象関数外と、extras以降の全遷移・末尾までのbytesは不変、assert32件を保持したことを独立レビューで再確認済み。本番会計/replay/PartialEqの変更はない。静的整合を実行合格として扱わない。
+- `T12_CODEX_HANDOFF.md` をこの停止結果まで更新する。G05の既存v5接続とGC2未接続、通常P2P/worker/sidecar/成熟の依存順、Studioの独立ユーザーと常駐provider、G01〜G13の正本、G09正規履歴・G10配布ABIとnative Linux実行、公開操作の別承認を保持。公開接続/配備/送信/資金支出/fence/REVIEW_HOLD解除、commit/pushは行っていない。
+
+#### r12d 容量整理・再ビルド・203回帰完了 — 2026-12-08 JST
+
+- 初回r12dで空き低下は終盤に集中し、906.83→911.84秒の5秒で約2.12 GB減。初回はファイル別・swap時系列が無く、直接原因は未確定。別途、非incrementalビルドに不要な旧core incremental 2ディレクトリが10,570,856 KiBを占有していた。Cargo/rustc不在・対象未使用を確認してこの2件のみ削除し、実空き14,596,776→25,003,220 KiB（約9.92 GiB回復）。削除前後で現行ノード・CLI・Studio SHA-256一致。DB、鍵、署名journal、証跡に変更なし（r12d-capacity-recovery-20261207T232037Z.txt）。
+- r12dと同一6,229入力・同一非incremental設定でビルド再試行、932.00秒、終了0、容量ガードなし、ソース変更なし。再試行の容量サンプルは最小25,377,595,392 B、別のファイル・swapサンプルではswap利用0、前回の急減は再現しなかった（r12d-retry-filesystem-20261207T232100Z.jsonl）。
+- 成功manifestと対応するcore/remoteで対象22群203件を実行し、203 PASS / 0 FAIL / 0 ignored。前回失敗したworker_forfeiture_consumes_authenticated_source_once_after_current_court_and_replaysも合格。ソース・バイナリ不変、実行後の空き25,597,603,840 B。証跡 t12-r12d-verified-regressions-20261207T233632Z.json。G01全体・4台実動・公開更新はこの試験範囲外。
+
+第2世代のStudio統合driverで、常駐PANEL archive providerに同じgenesis・選択assignment・既存の1費用入力・PANELの元期限内の監視上限を含む close-authority を渡すよう接続した。この世代では別の提出watcherを起動せず、driverはproviderが封印済みpacketを保存し、4台のmempoolで一致するまで読取観測だけを行う。旧世代driverの入口は保全。Python構文確認済み。候補CLIでの4台実行は未検証。
+
+常駐providerのpacketを読む試験driverで、CLIが保存したsealのbytes・BLAKE2b-512、genesis、署名済み単一取引の入力outpointと許可済み費用入力の一致を確認してから4台の受付を観測するようにした。seal存在のみで進めない。Python構文確認済み。候補での実行は未検証。
+
+Studio統合driverはPANEL closeを含む選択枝の後継headerを使い、4台すべてで親状態rootに束縛された正規PANEL close receiptを照合する。close block・選択親・元EXEC closeが一致した場合だけ後続のG14・受賞へ進み、通常運転ではreceipt digestを保存する。PANEL後再開でも同じ照合を行う。Python構文検査済み、候補での実動は未検証。
+
+常駐PANEL providerの検証driverで、元EXEC closeが署名済みpacketと取引本文に一致し、packetのsource parentも選択状態と一致することを追加確認する。保存済み初回PANELの署名済みpacketを使い、genesis・pinned block・source parent・元EXEC close・本文・費用入力が実際の保存形式に一致することを確認した。第2世代の候補での送信と包含は未検証。
+
+Studio 3件の責任重複照合について、各4台の受賞RPC結果が同じ選択tipを指すこと、Studioに表示された額が正規の拘束原資額と一致することを追加検査する。照合の末尾でも4台のtipを再読する。このフィールドの意味と正規実額の一致は保存済み第3世代owner6受賞で確認した。新候補での3件同時実行は未検証。
+
+Studio検証のOriginal日程で、利用者全員が自然当選し得るため1人につき1候補と、最後の受付を認証する後続headerを確保する。第2世代3人なら証明書の後続headerを観測してからPANEL closeまで4位置以上を要求し、最後のOriginalはclose-2まで、受付認証headerはclose-1までに置く。署名済み境界は変更しない。Python構文と境界計算を検査した。候補での実動は未検証。
+
+第2世代Studio検証のOriginal包含判定で、通常templateと実際の4台の選択本文に同じ署名済み4取引だけがあることを照合する。該当4タグへ別利用者の補助を混載した候補を拒否し、先に通常包含されたpacketの再開経路にも同じ検査を使う。合意のPANEL受付照合は別途維持する。構文確認済み。新候補での包含は未検証。
+
+新しいOriginal混載検査を保存済み利用者7・0の署名済みpacketでオフライン実行。利用者7の4取引は通過し、blue 2972と同じ別利用者の補助3件を追加した構成は拒否した。
+
+停止済みの既存4 DBを、保存済みSHAと一致する既存ノードで合同PREPAREDへ再起動。blue 3605 / DAA 1802の選択tip・PALW/UTXO commitment・genesis/parameter/schedule・virtual DAA・時計・heartbeat permitが再起動前と一致し、4台のP2P接続を確認した。RPC isSyncedは [True, True, True, True]。時計を進めず、候補CLI/Nodeへの切替は未実施（four-node-generation-2-prepared-restored.json）。
+
+停止から復元した合同PREPARED blue 3605で、Studio用54費用入力の実UTXO、Court予約非競合、3件分のマーカー事前検査結果が、4台すべてで切替基準と一致した（evidence/generation2-restored-funding-court-recheck.json）。実登録・予約受付は未実施。
+
+旧Studio用CLIをローカルhelpで実検査し、常駐PANEL providerの --close-authority が未搭載と確認した。第2世代driverは候補CLIの機能を起動前に検査し、未搭載なら認可作成・Studio起動・時計進行より先に停止する。旧バイナリでその拒否を実行確認。新候補での4台実動には統合CLIが必要。
+
+復元済み4台で、通常CLIに渡す第2世代EXECスポンサーと常駐PANEL providerの別々の50 LMC費用出力を再照合。blue 3605の同一選択tipで両方とも未使用・Court予約外、元計画との額・script一致、全台同期済みを確認した（evidence/generation2-restored-provider-funding.json）。署名・送金・時計変更なし。
+
+## r12d合格後の11担当・通常経路対応（2026-12-08 08:47 JST再開）
+
+最新版の T12_CODEX_HANDOFF.md を起点とする。HEAD は `88501446af6a73820979581c89bbf532aecb8577`。08:47 JSTに現在の対象6,229ファイルを成功したr12d retry manifestの各SHA256と照合し、追加・削除・変更0件、source digest `eea6c0db0361d8a031ef5c08f6d1cb8c5e85f90dc957128d44f4627b88b26b3f` と一致した。core binary `939fb2450b9c284a28f0d554389d10b0407b7e799ae358ca3fb4bbc50afdb7eb`、remote binary `196bc5d6b592629e653d044de10f1daed66b606ddefa90b8c064091c656c701a`、build manifest/logのSHA256も一致。22グループ203 PASS / 0 FAIL / 0 ignoredの証跡をこの入力・Mac arm64・記録済みfeaturesの範囲で再利用する。新しいRust差分、通常Node/CLI/Studio候補、4台の実動、G09/G10の証明には拡張しない。
+
+照合記録: `../t12-candidate-88501446/logs/r12d-handoff-baseline-verification-20261207T234735Z.json`。回帰記録: `../t12-candidate-88501446/logs/t12-r12d-verified-regressions-20261207T233632Z.json`（SHA256 `efa80f7b95b2ae068e01f779810ce9b8850ed5c409d390e33a4a0a4d6a3870dd`）。開始時の実空き25,635,213,312 bytes。Cargo/rustcの稼働なし。初回のprocess名検査は隔離Nodeの固有名を含めず、Node停止の判定には使えない。08:50 JSTに misaka-rfc12-private-node の4プロセス（PID 89314/89315/89316/89338、08:45 JST頃起動）を確認した。直前の復元記録は既存binaryによるblue 3605/DAA 1802の4 DB一致・全台isSynced trueであり、新候補への切替・4 DB復元の合格とは区別する。今回の主担当はNode・時計・台帳を操作していない。
+
+| 担当項目／実担当 | ゲート | 通常入口→保存・復元／依存関係 | 開始時の実装・証跡と次の合格観測 |
+|---|---|---|---|
+| A1 採掘受付／Studio担当＋主担当 | G01・G02・G03 | MAD2・モデル配分→通常CLI/RPC/worker→PREPARED、有償登録、EXEC証明書、実推論・自然抽選、Original一体受付。元認可・期限・予約・署名journalを復元。 | Originalの通常入力検証は既存。登録/closeでの成立性、Mass・重複/他予約・サービス競合と4台の正規PANEL受付を候補で検証。 |
+| A2 PANEL〜受賞／Studio担当＋主担当 | G02・G03 | 常駐archive provider→G14一席→Final→原資依頼→通常producer→Ticket一回消費。A1と元の有限fee・close認可に依存。 | generation2 driverのclose-authority、seal署名内容、4台canonical PANEL receipt照合は実装済み。新候補の実動、連続2受賞、3件以上の責任重複・容量拒否/解放は未実施。 |
+| A3 Studio／Studio担当 | G11 | 共通認証/RPC→Node不要の実推論・署名・Claim→報酬表示/永続状態。接続変更・restart・reorgで正規receiptを再照合。 | 現行UIと利用可能な認証済みRPC項目を確認中。6状態を推測で生成しない。独立2利用者、元受取先・残高・鍵非送信・異常復旧を実証する。 |
+| B1 Court／Court・経済担当＋主担当 | G03・G04・G12 | 元Originalの入力→資料/直接反証/分割→正規裁定→責任Bondの実回収・配分→解放/GC。GC2はC1/C2の元契約に依存。 | 既存元契約経路と未接続箇所を照合中。同一Claimの後参加Court・実回収、他の正当Claimの並行進行、二重回収拒否を4台で確認する。 |
+| B2 経済・市場／Court・経済担当＋主担当 | G05・G12 | 接続済みv5 maturity→GC2 selected certification/確認仕事量・深度/SecurityParent/Fault→UTXO/PALW/MuHashの原子確定。C3の選択枝receiptに依存。 | v5成熟・cold start/pruned importは接続済み。GC2追加条件は未接続。元v1/v2契約・D-only・役務/残額・POSITIONと同batch Court先行を検証する。 |
+| B3 モデル・旧契約／Court・経済担当＋主担当 | G02・G03・G05・G09 | MAD2採用/停止/解除/廃止、配分epoch、TB1 ROLE、旧義務、G14 anchor→正規台帳と再生。 | 最新候補の入口/保存経路を確認中。元Bond・資料・予約、未受賞Ticketの失効・再受付、旧世代継続を確認。G09の欠損履歴は独立した保留。 |
+| C1 GC2公開・支払い／GC2担当＋主担当 | G12・G13 | acceptance indexの元funding→PLAN2権限/fee→公開VSS/READY/資格→PREP/CLOSE/CONSENT/CERT→明示Panel登録・予約。 | native resolver、PLAN2、common Panel、公開workerが先行依存。同じ採用取引/署名をrestart時に再認証し、相反freeze・二重予約/支出・旧権限流用を拒否する。 |
+| C2 GC2認証・伝播／GC2担当＋主担当 | G12・G13 | C1の厳格resolver→版付きOriginal/G14/WorkContext/seed/資格→P2P/再送/archive→選択枝receipt。 | default Unsupportedの通常APIと履歴再取得を接続する。carrier/署名subset/到着順によらない一回計数、不正認証拒否と未知履歴再試行が合格条件。 |
+| C3 GC2履歴・復元／GC2担当＋主担当 | G07・G13 | C2認証仕事index→版付きheader/実効順序/SecurityParent/head→同batch UTXO/PALW/EVM/sidecar→commit後LKG。 | accepted-link保存とconfirmed-head保存を区別。通常consumer・起動監査・reorg/IBD・commit失敗時LKG維持、GC01〜GC26/該当CTの実証が残る。 |
+| D 検証・運用／主担当 | G01・G06・G07・G08 | 型付き停止理由/正規再送/非巻戻しjournal→既存4 DB復元、時計/障害driver、native/EVM/保存stock計測。全担当の候補を統合後に直列実行。 | r12d対象203件のみ合格再利用。現候補の4 DB復元・通常時計・複数GC/IBD・長期容量・LMC/EVM台帳照合は別途実施。実空き12 GiB停止基準と使用中資材保全を維持する。 |
+| E 移行・リリース／主担当 | G09・G10 | 保存済みT12正規履歴→隔離再生/資産・旧契約比較→通常featureのnative Linux x86_64候補→隔離更新/復旧。 | DAA24339以降〜24618超の正規履歴とnative x86_64実行環境は未確認。既存停止DB点検やARM/エミュレーションを代替合格としない。独立実装は継続する。 |
+
+共有ファイル `api/mod.rs`、`consensus/mod.rs`、`processor.rs`、`palw_accept.rs`、`palw_candidate_v3.rs`、`template.rs`、`utxo_validation.rs` とPLANSは主担当に集約する。各担当は編集所有を宣言し、通常呼出元・保存行・復元入口・試験範囲を納品する。重いCargoは統合後に同じtargetで直列実行し、既許可のビルドを再承認要求しない。公開配備・fence発効はG01〜G13の全証跡と別途明示承認を要する。
+
+GC2公開workerの保存差分 `remote-handoff-mining-preflight/gc2-worker-publication/gc2-worker-publication.patch` をr12d現行treeに適用前照合し、6ファイルの git apply --check は成功。現treeには元資金に束縛する `gc2_publication_context` とcarrier/contextがある一方、通常workerが必要とするサービス費用のopening・pending payment・stage receipt/paymentと、認証済みown-candidateからの所有者処理は未接続。依存が揃うまではworker差分だけを適用して公開完了に数えない。担当C1への引き継ぎは、原取引の採用確認→支払予約→通常受理時の実入力・お釣り確定→workerの順とする。
+
+候補切替用の4ノード復元検査に、4台isSynced、読み取り中の同一選択tip、保存済みcheckpoint・virtual DAA・時計との厳格一致を追加した。既存バイナリの4台でblue 3605基準の成功を記録し、blue 3263の古い基準は拒否して成功証跡を生成しないことも実行確認した（four-node-generation-2-synced-baseline.json）。新候補で同じ比較を行う。
+
+候補切替前の保全基準として、blue 3605に固定した4台の既存journalを2回読み、ファイル名・容量・SHA-256が一致したことを確認。比較用目録を隔離領域に0600で作成した（evidence/generation2-prepared-journal-baseline.json）。記録内容や鍵は複製せず、切替後は既存の非巻戻し記録の欠落・上書きをこの目録で確認する。
+
+候補切替後の4台検査へ、元journal 1,148件すべての存在・サイズ・SHA-256検査を接続。既存バイナリの同期済み4台で同一checkpoint・時計と合わせて成功し、目録のdigestを1件変えた対照は拒否して成功証跡を作らなかった。元journal側は読取りのみ（four-node-generation-2-preserved-journals-verified.json）。
+
+候補切替時の照合ではjournal読取り後に4台の選択tip・virtual DAAと仮想時計を再照会し、照合中に進んだ場合は証跡を発行せず停止する。既存4台のblue 3605 / DAA 1802で、同期と署名・share記録1,148件を含む厳格照合に成功した（four-node-generation-2-stable-restore-baseline.json）。新候補への切替は未実施。
+
+新候補切替の4台ランチャーに、任意の `MISAKA_ISOLATED_RESTART_EVIDENCE` を追加した。指定時は既存の `MISAKA_ISOLATED_RESTART_CHECKPOINT` と署名・share目録の存在を起動前に確認し、4台のP2P接続後に選択状態・時計・同期・journalの照合を必須にする。検査失敗時はランチャーが起動したノードを終了する。起動処理と同じ検査コマンドを既存稼働4台で実行し、成功証跡 `four-node-generation-2-launcher-verification.json` を生成した。領域外の出力指定の拒否も確認済み。新バイナリでの起動と異常時の終了処理は未実走。
+
+G09の履歴受入基準を `g09-canonical-history-intake.json` に固定した。保存2サイトが同じDAA 24338の選択blockを持つこと、両DBに旧DAA 24339の観測blockと旧発効DAA 24618の観測blockのheaderがないこと、旧profile評価5件の保存digestが一致することを元レポートから再照合した。受入には両観測点を正規の祖先関係で通過し、旧境界を越えて再生できる履歴を求める。候補発効DAAは未確定。今回の作業は保存証跡の照合であり、履歴再生と資産移行は未実施。
+
+現作業ツリーで `python3 -B -m unittest discover -s scripts/drills/tests -p 'test_*.py'` を実行し、Pythonのdrill回帰591件が10.423秒で完走、終了コード0（`t12-current-python-offline-drills.log`）。通常producer起動構成、復元、受賞証跡、容量、GC2隔離genesisなどのfixtureを含む。Rust・Studioの統合ビルド、4台での実受賞・移行の合格には計上しない。
+
+G11 Studio UIの現行差分で型検査が4件失敗。報酬ボタンが削除済みの手動関数を呼んでいたため、既存の認証付き報酬取得effectの再実行へ接続し、照会中と失敗を表示した。Studioの `npm run typecheck` と `npm test` は終了0、202件合格（`t12-studio-reward-refresh-ui.log`）。報酬の実残高・reorg反映・複数利用者の4ノード実動は新候補で未検証。
+
+G11のStudio UIを現行差分で `npm run build` し、型検査とVite production bundle生成が終了0。一時出力のindex.html・JS assetsを確認し、検証用の一時生成物は終了時に回収した。ログ `t12-studio-reward-ui-build.log` にViteのbundleサイズ警告あり。Studio runtime・CLI・4ノードを組み合わせた実動は未検証。
+
+Studio Runtimeの `cargo check --locked --offline -p misaka-studio-runtime --tests` が終了0。続けて `cargo test --locked --offline -p misaka-studio-runtime --lib remote_miner::tests` が14件合格。受取額の精度、未確定receipt、選択枝checkpoint、GC2識別子、隔離profile照合を含む。同じ既存targetを直列使用し、容量ガードは作動せず。ログは `t12-studio-runtime-check.log` と `t12-studio-runtime-remote-miner-tests.log`。4ノードを含むG11の受賞・復旧実動は未検証。
+
+現行Studio UIを組み込んだ `misaka-studiod` のdebugビルドが成功。既存targetを使用し、従来runtimeはハードリンク、従来UIは別ディレクトリ名で保全した。新runtimeを一時データ領域・loopbackのみで起動し、埋込みHTMLとremote-miner状態APIが応答することを確認後に停止。バイナリdigestとHTML digestは `t12-studio-integrated-local-smoke.json`。隔離4ノードへの接続・受賞は別途検証する。
+
+G11の現行Studio Runtimeを、既存の隔離4台に読み取り専用で接続した。独立した一時データ領域2件を使用し、各Runtimeの初回起動と別ノードへ切り替えた再起動で各1回、計4回の認証済み報酬照会が成功。全応答のgenesis・選択tip・PALW rootがblue 3605 / DAA 1802の保存点と一致した（`t12-studio-3605-reward-smoke.json`）。空outboxでの試験のため、実Claimの受賞・報酬額・reorg復旧は未検証。
+
+現行worktreeの隔離node＋通常CLI一括型検査が終了0（2分12秒、`t12-r12d-followup-node-cli-check.log`）。`kaspad/private-integration-clock,kaspad/evm,misaka-cli/paid-devnet` を有効にし、既存targetを直列再利用。未使用import等の警告あり。型検査の結果であり、配布用バイナリの生成や4ノードでの切替後実走は未実施。
+
+
+## G09・G10 外部入力のユーザー確認（2026-12-08 JST）
+
+ユーザー回答により、host95・IBMの保存DBはいずれもDAA 24338まで確認済みで、DAA 24339の観測点と旧発効DAA 24618のblock headerが両DBに無いことを再確認した。DAA 24619以降まで再生可能な正規DB/DAGの取得元は現時点で未確認。G09は未合格を維持し、保存点の一致を正規履歴再生の代替にしない。
+
+利用可能と確認済みのnative Linux x86_64端末・CIは無い。Mac Studioと既存Linux VMはいずれもARM64。x86_64端末/CIの確保と実行証跡が揃うまで、G10のnative実行検証は未合格を維持する。ARM64・変換実行・cross-buildを代替合格にしない。
+
+ユーザーはこの2項目に依存しない作業の継続を明示した。公開配備・fence発効の承認には進まず、主担当のソース固定・同target直列検証とC1/C2/C3/B2の残接続を続ける。同じ外部入力の再照会は行わず、新しい取得元/実行環境が提示された時に更新する。
+
+## PLAN2・履歴 owner 統合候補の回帰（2026-12-08 10:25 JST）
+
+対象HEADは `88501446af6a73820979581c89bbf532aecb8577`、6,238入力ファイル（.rs/.toml/.lock/.py/.sh）のsource digestは `b403bb96839a6da060a65cee777eaf32f244e07b2383181ab5dd7d50caf121b8`。既存dirty差分を保全した開発候補であり、配布commitではない。
+
+- Node型検査は終了0、111.704秒。core/remoteテスト用ビルドも終了0、1179.313秒。直列実行記録は `../t12-candidate-88501446/logs/plan2-history-validation-batch-20261208T010320Z.json`。
+- 対象回帰は **221 PASS / 0 FAIL / 0 ignored**。r12d基準203件、元funding再認証6件、GC2成熟保留5件、PLAN2 7件を実行した。初回214件で失敗した成熟fixtureのcanonical owner不足も解消し、本番検査と全状態比較を維持した。実行中のsource/binaryは不変。
+- 実行記録は `../t12-candidate-88501446/logs/funding-maturity-verified-regressions-20261208T012453Z.json`。core binary SHA256は `aafde580f42b435b8933dcf4eff2e103f3c4244b992006e3d219183e10937bcb`、remoteは `258293ba593655ffa5c50e99322c89855e9549f5ca725e0150e9270faf107593`。両方Mac ARM64。ビルドログ・mtime・Cargo fingerprint・features・全テスト列挙を記録と照合した。
+- 続く `kaspa-consensus --lib --features evm,private-integration-config --no-run` は同じsource/targetで進行中。保存codec・commit失敗・cold reopen・checked historyの実行結果はまだ成功扱いしない。開始manifestは `../t12-candidate-88501446/logs/t12-remote-plan2-history-native-test-build-20261208T012513Z.json`。
+- 通常workerの公開VSS/支払い、共通Panel登録/予約、完全な認証resolver、head再選択、通常virtual commit、完全GC2成熟、4 DB新候補復元・連続受賞は未合格。追加のpending PLAN2 stock、Court FaultReceipt、BMR1厳格読出し、CLI generator等はcheckout外の未統合draftであり、221件の合格範囲に含めない。
+
+GC2通常経路の統合を再開。worker再起動時の候補探索を、未発効・失効済みのPLAN累計ではなく、合意の試行上限を持つ選択枝の使用済みactivation indexへ変更した。activation済みで元PLAN indexを失った行は不正として扱い、旧形式でfull-profile consentを持たない行の公開不可は維持した。構文解析成功。P2 draftは未採択の契約変更、Court FaultReceipt draftは元の保持stock予約と恒久ownerが未接続であり、この差分では適用していない。公開worker・支出・裁定・履歴選択・成熟を統合するまで一括ビルドには進んでいない。
+
+GC2の元手数料・容量を再照合する通常calendar入口で、無制限のpending-plan decodeを既存の上限付きreaderへ統一した。元支払入力のUTXO照合とcalendar見積りが終わるまで確保済みメモリを保持し、見積り側はplanを借用する。対象2ファイルの構文・差分確認成功。段階別の実支出とお釣り保存は未接続。
+
+
+## RDC：GC2の通常受付・精算と観測（2026-12-08 JST）
+
+単一のMac開発worktreeで実装。Node HEAD は `88501446af6a73820979581c89bbf532aecb8577`。最新のNode/Studio別HEAD、入力digest、変更ファイル別SHA-256、構文検査と差分の診断は [integration.json](../t12-candidate-88501446/rdc-t12-award-20261208T0304Z/integration.json)。既存のDB・鍵・署名履歴・バイナリは保全した。
+
+- G02/G05/G11/G12：GC2では64バイトの元Attemptに結合した(Claim, work)消費記録を使う。CLIの受賞・連続受賞・Studio照会、D分失権の候補と復元、終端受賞によるarchive解放、成熟候補の所有検査を同じ元仕事・元予約に結合。旧契約は32バイトのClaim所有行を照合する。裁定受理、Dが実際に没収されたこと、報酬の支出可能性を区別。GC2の完全成熟保留は維持。
+- G03/G04/G07/G12：通常PANELの受付／再送とarchive提供者は元EXECの版と候補DAAに基づく。再起動時は署名済み親の直後の受付を照合し、共有Bondの既存責任lotとpointerの競合を台帳変更前に拒否。5,000 blue経過後の復旧、並行拘束・衝突・undo/redoのRust回帰は未実行。[変更前後と検査](../t12-candidate-88501446/panel-cli-recovery-20261208T030243Z/verified.json)。
+- G05/G12：D分失権の親・候補それぞれで128バイトの所有記録を課金する。12行のうち合計行はu128の16バイトなので、残り11行の上限をCとすると `11*C+16+128 <= 12*C`（最小C=5,921）。従来の合意上限は不変。正規fixtureに旧ラベルが無いこと、金額・残額・二重適用、破損復元の検査を追加／更新した。Rust回帰は実行待ち。
+- G07/G12/G13：保留PLANの元支払入力全件のロックを復元時に再認証。workerは同一tip/epochの未資金枠と処理可能枠を分ける。PLAN2/DEAL2の入場料は実UTXO入出力で検査し、他サービスの予約入力流用を拒否。CLIに署名済み役務の単価×単位、元窓、予約合計を表示。TB1の有償state読取りをsemantic ledger tip、永続世代、UTXO/PALW commitmentと結び、過去headerのhash・DAAを版判定前に検査。同一端点でもGC2 accepted linkを要求。
+- G01/G08：この候補のRust型検査・ビルド・回帰は未実施。Studioは型検査と報酬表示の新規2件が終了0。[UIの入力SHA・コマンドと出力](../t12-candidate-88501446/rdc-t12-award-20261208T0304Z/studio-validation.json)。以前の221合格＋native 14合格は入力digest `b403bb96839a6da060a65cee777eaf32f244e07b2383181ab5dd7d50caf121b8` に限定する。公開用source preflightはdirty checkoutを拒否（exit 2、配布物なし）。
+- G06：LMC・EVMについて新しい合格証跡はない。G09：保存履歴は24338まで。24339と24618→24619以降を含む正規履歴が必要。G10：native Linux x86_64での公開候補build/runは未実施。
+- 旧バイナリ4台はblue 3605 / DAA 1802、tip、PALW/UTXO commitment、親状態root、profileが従来基準と一致。ただし全台 `isSynced=false`。38120～38123のpeer数は3/1/1/1。[4台RPC](../t12-candidate-88501446/logs/rdc-fleet-checked-20261208T030359Z.json)。この観測を新候補の4 DB合格に数えない。
+
+**再開手順**：段階別署名取引と元予算の実入力・同一スポンサーのお釣り・receiptを原子的に保存（VSS各段階、stage 4のPREP/CLOSE/CONSENT、stage 6のCERT）→共通Panelの抽選・予約解放→実accepted historyから認証とSecurityParent再選択、confirmed headとUTXO/PALW/EVMの同一commit→同一候補でCourt FaultReceipt・確認仕事量・深度・成熟を照合。これらの通常経路を統合した時点で、単一target・実空き12 GiB下限で一括ビルド、対象回帰、既存4 DBでの復元・自律連続受賞、Studio独立2利用者、移行/復旧へ進む。G01〜G13の新規合格はない。
+
+受賞監査の追記：GC2の連続受賞では、Original前後の状態root、子headerのSecurityParent、元の署名済みproducer/supplier、Court期限と実責任lotを読み取り専用で照合する。受賞の識別・比較には元の512ビット `canonicalAttempt` を使い、32バイト `containerAttempt` は互換用と区別。RPCのGHOSTDAG親とSecurityParentが相違する辺では監査を停止し、G13の合格にしない。[変更差分と検査](../t12-candidate-88501446/continuous-awards-audit-20261208T031610Z/verified.json)。
+
+固定した今回の差分は **36ソースファイル、Rust構文成功32/32、全36ファイルの空白検査に診断なし**。Node入力6,241件のdigestは `03774761912e4388051c0981dc5ed8c13149fa7b4f639059aa4d4a301dcc6b9a`、Studio入力220件は `b771aff09915882805bb3ae0e595d733de3ab67aa9de74e9e33312747472649a`。対象suffixと全入力の目録はintegration.jsonと同じディレクトリに保存した。
+
+既存4台の同期判定を追加観測。各プロセスの隔離時計 `getMetrics.serverTime` と同一の選択先端時刻の差は3時間37分43秒～3時間38分16秒。このT12由来の隔離profileの鮮度上限は2時間12分であり、全台でこの条件だけで `isSynced=false` を説明できる。他の内部条件の成否は推定していない。[観測値・判定式・元の署名済み窓](../t12-candidate-88501446/logs/rdc-fleet-sync-freshness-20261208T032347Z.json)。
+
+## Mac Studio隔離Devnet・既存4ノードの有償Claim再開（2026-12-08 JST）
+
+- 単一の既存4 DBを合同Ready blue 3,605／DAA 1,802で復元。4台の同期、選択状態とcommitment、保存journalを照合。隔離manifest SHA256 `2d9c9c6f74b421c46b745143e1bb4c3d465bc789edd4cc7c210bebea48d06521`。使用Node SHA256 `e923e3c0feb344ae45b975bea084dc8f10da70db6fcb5b33ea775ca909d8f2d6`、CLI SHA256 `c390e74793233134f52591b8f60f7c3fe297a61c8d0e403fdad34ece0834a70e`。今回Rustの変更・ビルドなし。
+- 既存の仮想時計とMetal nonce scannerで正規ブロック36個を4台で選択。blue 3,641／DAA 1,820で停止し、EXEC締切blue 3,642を保全。実測 35.85 秒（1.004 block/s、0.502 DAA/s）。時計倍率設定100。比較用の等条件通常速度とFinal/受賞時間は未測定。[チェックポイント](../mac-devnet-short-court-rolling-three/variable-clock/checkpoint-3641.json)
+- Studio利用者6・7・0の既存資金とjob認可を固定。共有EXEC組立はCLIが要求する `isolated-gc2-profile-v1` が稼働Nodeで未対応のため終了。利用者の認可結果を保全し、同一tipで待機。新規EXECの台帳受付・Final・受賞・POSITION配分は未達。[組立ログ](../mac-devnet-short-court-rolling-three/evidence/mac-devnet-short-court-rolling-three-generation2-shared-exec-assembly.log)
+
+同日追記。既存debugノード（埋め込み `88501446af6a73820979581c89bbf532aecb8577`、SHA256 `91c88ecbc719f7ceb3c95ab2cb062b6e707645cbc0b190157e845a31198f91ed`）に切替。同一profile、保存DB4台、blue 3,641の選択状態、先行journalとCLIのGC2 profile照会を確認。切替時の比較入力を4台のvirtual DAA配列に揃え、元journalの全ファイルを検査してblue 3,641の基準へ結合した。利用者6・7・0の署名済み認可を使い、共有EXEC登録の5取引をblue 3,642で4台の選択枝に確認。EXEC証明書参照はblue 3,650。DevnetのPython launcherだけを変更し、停止後に検証基準を指定できるようにした。Studio再起動時の証跡は元ファイルを保持し、同一checkpointの再試行に別ファイルを作る。[4台復元](../mac-devnet-short-court-rolling-three/goal-candidate-restored-3641.json)・[EXEC登録](../mac-devnet-short-court-rolling-three/evidence/mac-devnet-short-court-rolling-three-generation2-studio-registration.json)
+
+実SmolLM2による第2世代の有償試行で、利用者7が自然当選し、利用者6・0は自然落選。Claim `dfdb29516a5cd7f8f70908ec2cb9f11ea5a8abddbe05b3b205d3dfee66cf7e0ba1549121087d12efae337f447965add2a75094c033a15f98cb46b2936256a971` のOriginalに必要な4取引をblue 3,652／DAA 1,825の選択ブロックで4台照合。後続ブロックで供給資料の受理を確認した。PANEL・Final・受賞は同じClaimで継続。[Originalの台帳受付](../mac-devnet-short-court-rolling-three/evidence/mac-devnet-short-court-rolling-three-generation2-studio-original-7.json)
+
+同じClaim `dfdb2951…6256a971` のPANEL証明書をblue 3,702／DAA 1,850で選択。G14承認をblue 3,704／DAA 1,851、Finalをblue 3,706／DAA 1,852で4台照合。Final blockは `3ff878284a3a51d27d9d83b14c2fc1b945019df64c6511dbcbae62d757e01d173afd143fef5a58b7721e8a422d54aec3217a58a405b66732e7c2b4c33c98e4fc`。Original受理からFinalまで27 DAA。通常producerで受賞処理を継続。[G14](../mac-devnet-short-court-rolling-three/evidence/mac-devnet-short-court-rolling-three-generation2-studio-g14-7.json)・[Final](../mac-devnet-short-court-rolling-three/evidence/mac-devnet-short-court-rolling-three-generation2-studio-final-7.json)
+
+受賞原資の通常producerはblue 3,707で資料保持の空き容量条件により保留。実空き 23,311,806,464 B、producerの保持下限 24,719,239,750 B。元Finalと同じClaimの原資要求を保存済み。別の既存Cargo処理を確認したため、その使用中のtargetには触れていない。[空き容量の観測](../mac-devnet-short-court-rolling-three/evidence/goal-award-retention-hold-3707.json)
+
+保持下限を維持して容量不足を解消した。12月6日以前の単独リンク中間objectのみ、保存済みアーカイブの同一バイト列または保存済みの旧テスト実行ファイルを確認し、コンパイラの対象hashと開いているファイルを照合して個別整理。実空き23,270,236,160 → 25,329,573,888 B。稼働producerは再起動なしで正規抽選を再開した。[整理結果](../mac-devnet-short-court-rolling-three/evidence/goal-award-cleanup-result.json)・[対象目録](../mac-devnet-short-court-rolling-three/evidence/goal-award-cleanup-inventory.json)
+
+旧診断の未使用複製9件は、同じSHA256の完了済み実行ファイルからAPFS cloneへ置換し、パス・内容・mode・owner・mtime・ACL・拡張属性を維持。直後の実空き 23,569,891,328 → 23,949,938,688 B。その後の実空き 23,782,256,640 B。producerは一度通常抽選を再開したが、ビルド領域の増加後に保持下限を再び下回った。[複製の照合記録](../mac-devnet-short-court-rolling-three/evidence/goal-award-clone-dedup.json)
+
+Mac Studio容量整理。RocksDBの完成アーカイブとバイト一致し、開かれていない単独オブジェクト2,632件のみ整理。実空き 25,319,059,456 → 27,502,301,184 B。目録 /Users/wata/Downloads/palw-testnet-work/mac-devnet-2b67d21d6/target/cargo-timings/disk-reclaim-1796737547684100000.json。
+
+
+## 12月9日　隔離4ノードでの既存受賞の決済照合（G05）
+
+旧P1（Studio表示 `original-contract`）のClaim `dfdb2951…6256a971` を4つの固有peerで再照合。Original blue 3,652、G14 3,704、Final 3,706、原資3,708、受賞3,709、受賞を受理した子3,710を固定した。子のheader DAAは1,854、照会時のvirtual DAAは1,855。通常CLIで元OriginalとFinal receiptを認証し、受賞coinbaseと3件の受賞取引を子のaccepted transaction IDsと照合した。拘束出力 `0b695d01…2158ca4:0` の全額320,084,650,080 sompiが4台の実UTXOに残っていた。元のgenesis・Claim・EXEC予約で再計算した `MOE3LOCK` スクリプトと一致。[4台の決済照合](../mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-four-node-settlement.json)
+
+- Ticket `48f44f4291b7c7d77cb75f920385607eea0d8c01e31d016d128bf9016855e86b`。受賞前に未登録だったattempt・work・予約slotの消費行が、受賞後に同じClaimを指した。元の原資要求を4台の `getBlockTemplate` で再照会すると、全台が `AlreadyConsumed`、再試行指定 `Never` を返した。候補ブロック自体の受理時における重複拒否は未試験。[Ticket消費の遷移](../mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-ticket-transition.json) ／ [再要求照会](../mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-repeat-source-preview.json)
+- 元MinerとG14 Panelの責任lotの残額は受賞後も各1,778,248,056,000 sompi、supplierは20,165,333,013 sompi。元の受付条件に基づく責任期限はDAA 170,725を含む。Original、G14、Final、受賞の各直後に4台の状態証明を照合した。[責任lotの履歴](../mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-responsibility-lots.json)
+- 受賞時の拘束内訳は、Miner購入160,042,325,040、LP購入64,016,930,016、LP現金64,016,930,016、Panel・BFT各16,004,232,504 sompi。市場支出と役務支出は各0。blue 3,708と3,709の状態をそれぞれ直後の子ヘッダーに結び付け、受賞者のPOSITIONは0→0 atoms、市場の実reserveは0→0 sompiと確認した。仮想reserveは1,000,000,000,000,000 sompi、在庫は50,000,000,000,000 atomsで両時点とも同じ。[市場の前後照合](../mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-market-edges.json)
+- 元契約の適格後続アンカーは0/30、Court条件とsafe frontierの受賞位置到達は未成立。成熟receipt、市場終端、支出可能残高、成熟後の役務支払UTXOは未確認。4台とも `isolated-gc2-profile-v1` の `profileId`、`activationDaa`、`maturityRulesId`、`maturityFromDaa` はnull。P2の切替は採択原本を確認してから検証する。[公開までの残作業](PUBLIC_RELEASE_REMAINING.ja.md)
+
+
+## 12月9日　隔離P2をblue 3,710の保存点から採択
+
+ユーザーの委任に基づき、隔離 `devnet-1` のP2 manifest（version 2、header v3、980 B）を新規採択した。発効DAA **1,856**、確認仕事量 **6**、確認深度 **2**。ファイルSHA-256は `3b3ded5ee085809bd2a4c78d6748ee70f84440de6526458e154ec3c9b820edf5`、契約のprofile IDは `1b431279b72b7150805f844f5a6e588d010757e18e3c464cb75851a5862d94a563d2ea36b5de866ea31e1999038c640cee7eba14a726ec1be1b0a1c053070f51`。[採択記録・全入力値](../t12-candidate-88501446/rdc-p2-intake-blue3710/P2_ADOPTION.ja.md) ／ [機械可読の採択記録](../t12-candidate-88501446/rdc-p2-intake-blue3710/adoption.json)
+
+- 元のheader DAAは1,854、4台のvirtual DAAは1,855。署名対象の旧登録で実測した閾値2^255を新規P2仕事に用いると、認証1件の重みは2。対象より後の同じSecurityParent履歴で仕事量と異なる正のアンカー数を照合する。同一アンカーに6を積んでも深度は1。旧ClaimのP2加点は0、元受賞の経済成熟条件は引き続き元の30アンカーとCourt等に従う。[実測と確認判定](../t12-candidate-88501446/rdc-p2-intake-blue3710/pilot-parameter-evidence.json)
+- 既存のMac ARM64候補 `cb4db670f5047f0ce2603c61a423f842c1bfdca76fff0b0a072fd8b5ac9fc46d` を使用。7ルートと旧ジャーナル1,234件を元4 DB・保存4 DBで別々に照合し、両方で4/4・失敗0件。通常ランチャーの4台の起動前照合とmanifestの独立復号も成功。既存ネイティブ回帰6/6。dealerはPLAN3のfreezeを3単位とする容量原本を固定した。[元DB監査](../t12-candidate-88501446/rdc-p2-intake-blue3710/p2-native-verify-live.json) ／ [保存DB監査](../t12-candidate-88501446/rdc-p2-intake-blue3710/p2-native-verify-frozen.json) ／ [起動前照合](../t12-candidate-88501446/rdc-p2-intake-blue3710/launcher-and-byte-verification.json)
+- 現用4台は採択後もblue 3,710、virtual DAA 1,855、P2 `profileId=null`、`isSynced=false`。後日の切替には、ベースラインに含まれる4台の元ジャーナルを同じ構成・内容で参照できることが必要。次工程は同じ保存点から4台の同一P2での復元と境界前後の実証。公開testnet-12の発効値・G09/G10・配備は別工程として残る。[4台の最終照会](../t12-candidate-88501446/rdc-p2-intake-blue3710/four-live-nodes-after-intake.json) ／ [元ジャーナルの再照合条件](../t12-candidate-88501446/rdc-p2-intake-blue3710/journal-retention.ja.md)
+
+
+## 12月9日　隔離R13の新規TB1と第3世代の受付検証
+
+第3世代の署名済みEXEC closeはblue 4,322。保持点から取り得るDAA 1,975〜2,162の188値を、4台の認証済み予約と元のCourt hard windowで確認した。最短の通常受付も一時Massの上限500,000を少なくとも18,396超える。[範囲と算定根拠](../t12-candidate-88501446/rdc-p2-live-blue3710/r12-preparation/normal-window-audit-20261209/receipt.json)
+
+ユーザーの指定に従い、隔離R13の第4世代以降に新規選出される4席のowner・workerが同一の細分日程に署名できるようにした。元外枠、Court反証とBond、通常処理100,000、一時Mass上限500,000は元の条件に従う。Mac ARM64の固定済みノードとCLIをビルドした。R13ネイティブコードで第3世代の4台分の保存状態を開き、同意0席・全台同一の通常受付拒否を再確認した。[ビルド証跡](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-final/build.json) · [4台分の旧契約の再検証](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-preparation/read-only-quote/baseline1975.json) · [隔離契約の規範](docs/rfc/0006-tb1-randomness-and-release.md)
+
+### 第4世代TB1の採択結果と有償Claimの残件
+
+隔離R13はblue 3,953／DAA 1,976で発効した。通常回帰312件、別実行した容量計測3件が通過。第3世代の実EXEC close（blue 4,322／DAA 2,160）は4台とも旧契約の日程で拒否された。第4世代は4件のKEY03を選択履歴に含み、先代の認可後のblue 4,622／DAA 2,310で成立。次の選択ヘッダーで4席のowner・worker署名、契約・予約・元取引が4台一致した。元のCourtに219,472、通常処理に100,000を取った条件付き照会は4台とも通過。blue 5,002／DAA 2,500は照会入力。新規Claimの受理はこれからの判定となる。[実EXECの旧契約](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-operations/gen3-actual-close-quote.json) · [第4世代の署名](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-operations/gen4-four-signed-contract.json) · [Courtの容量照会](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-operations/gen4-signed-projection-blue5002-daa2500.json)
+
+独立GC2では四つの候補日程が4台とも共有マーカー上限1で拒否された。ROLEの後まで待つ順序も最低2,010 DAAを要し、次HCRとCHOの期限を守れない。前置の4台での実照会と後置の必要条件証明を別々に保存した。台帳の8本は全てGenesis Bondで登録所有者と実出力のロック先が一致するものは0本。新規通常BondでDEAL2の4席を賄うには最低14,225,984,448,000 sompiの新規担保が必要。GC2向けの新規署名・送金・拘束は行っていない。Gate C成立が6時間の実測開始条件。最終候補のIBM試験・公開Fence・配備はこの隔離採択の対象外。[日程別の証跡](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-operations/gen4-marker-actual/ordering-feasibility.json) · [4台の担保照合](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-operations/gen4-gatec-bond-audit/summary.json)
+
+保存点は第4世代のblue 4,967／DAA 2,483。前代の釣銭を使う通常4分割2件（各500,000 sompi）で新役務の手数料61件を準備し、先代の未使用6件は保全した。4台の再起動では、過去の同一ブロックを上限付き履歴照会で最後まで検証し、起動ごとに更新されるP2P識別子を各DB・RPCポート・署名鍵・ルートに対応付けた。PANEL（4,789）・EXEC（4,941）はそれぞれ全16件のREADYを選択履歴で確認。共同PREPARED取引はblue 4,966／DAA 2,482。直後の選択子がその192バイトの確定行を認証し、前後各4候補×4台の計32照会が同じネイティブ受付拒否となった。現在は4台同期、旧受賞320,084,650,080 sompi拘束、POSITION 0、新役務の未使用28件。正規EXEC closeは5,002で、受付・決済・6時間実測は未着手。[4台の保存点](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-operations/gen4-parked-intake-checkpoint.json) · [PREPARED後の受付判定](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-operations/gen4-marker-prepared/prepared-quote-summary.json) · [資金の選択履歴](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-operations/gen4-service/funded-ordinary-four-peer-verification.json)
+
+## 12月9日　隔離GC2PLAN6・TB1KEY05の条件付き役務
+
+R13の次の未署名世代について、所有者・運用鍵4席のTB1KEY05と前任3/4席の後継計画署名により、新規受付の時間・容量条件を選ぶ。GC2PLAN6は七段階の上限48/16/16/16/3/1/1とOriginal・G14各1件に署名する。条件付きの搬送は実際の先行受理を必要とし、元期限内の具体的な候補の空きを都度検査する。保持stock、通常処理、既存ROLE・Court・固定予約を差し引く。後のDEALで同じ元契約を照合する。
+
+固定101辺方式は最初+5、最後+205、受理+206以降となり、1親でも到達域に40連続のDAAを含めば10 DAA幅の4相すべてに交差する。全40の開始剰余と4つの保護相の160通りを算術で照合した。未署名の固定版試案は有効化していない。新方式で各候補の実際の残量を照合する単体回帰を追加した。今回のソースに対する型検査、実残量を伴う4台での消費と復元、Linux候補の検証、公開配備は別途実行証跡を要する。
+
+GC2PLAN6は実Closeを根拠に独立再実行の開始DAAを凍結する。元の終了DAAとP2最大幅640 DAAを併用し、実証明書が選択枝で受理されるまでは署名を認めない。元幅640 DAAの場合は元開始を維持する。隔離4台の起動設定は共通の有償I16登録を採用し、独立SCHEDULE用の `palw_exec_schedule` は未設定である。
+
+第5世代の署名済みstrideからの機械的な投影には追加の制約がある。EXEC cutはblue 5,682（上限DAA 2,864）、PANEL cutは5,730（上限DAA 2,893）。PANEL short-freezeの最速5,734の次は、既存ROLEのVSSとfreezeの予約が5,735から5,892まで連続してマーカーを持つ。予約を保護するとPANEL releaseは早くても5,893、certificateは5,894以降となる。保存点blue 4,622／DAA 2,310の後も観測済みの+0/+1交互進行が続く仮定では、5,893のDAAは約2,945～2,946となるため元上限に間に合わない。条件付きの契約では、実DAA・実先行受理・空き・元期限で成否を決める。この仮定値は新世代の実測ではない。[元の第5世代投影](../t12-candidate-88501446/rdc-p2-live-blue3710/r13-operations/gen4-marker-actual/ordering-feasibility.json)
+
+## 12月9日　通常経路の統合と候補照合
+
+納品元と指定作業ツリーは同一のGit親 `88501446af6a73820979581c89bbf532aecb8577` にあった。納品時点の相違は50パス。Rust 38パスについて、指定作業ツリー側の内容または不在を、実際のR13配布版の全入力記録に照合した。その上でGC2PLAN4納品分と今回の実装を指定ツリーに統合した。異なる時点の運用記録は履歴を残して統合した。
+
+| 対象 | 通常経路と確認条件 |
+| --- | --- |
+| GC2PLAN6 | `palw gc2-plan quote --calendar-version 6` が元の選択親、役務上限、期限、担当、採択状況と署名対象を返す。受付時・資金拘束時に対象枝で再照合する。未成功終端、各段階の搬送元・支払、割当と消費を元の選択履歴に結ぶ。状態照会は `palw gc2-plan status`。 |
+| TB1KEY05 / TB1KPF05 | 新しい隔離世代の4席と前任3席の承認を要する。EXEC・PANELのfreeze、short-freeze、releaseとcertificateは元の締切と実受理の順を検査する。候補の空きが足りなければ後の適格ブロックを待つ。 |
+| 署名・担保 | PLANの支払と役務予算を拘束し、DEALでは4人のディーラーと4件のBond所有者の同意、選択枝の原本・残高・未拘束額を同じ遷移で検査する。未署名の見積りは支出権限を付与しない。 |
+| 同じslotの有償Claim | 登録済みFOW1試行のOriginalを実容量で受け、選出された別席の再実行を経てG14を後続ブロックで受ける。Final・元Ticket・暫定受賞・独立Gate C・経済成熟・MOE3・POSITIONの状態を選択枝から照合する。 |
+| 大型資料 | 元の認証成立点と4つのRoot、第三者による取得、未決Courtと共有資料の保全を接続した。6時間相当のDAA幅・発効点の採択表は空。実測と採択がそろうまで時間に基づくGCは閉じる。 |
+| I16/I17 | 隔離profileの入力には `palw_common_duty` があり、`palw_exec_schedule` は `None`。I17の独立SCHEDULE・RateClock・ExecCreditはこの候補で発効しない。 |
+
+4台の署名前照会と、受理済み予約の状態・実際のOriginal/G14受理ブロックを照合するドリルを追加した。MacのPython回帰は7件、StudioのNodeテストは205件が通過した。署名済み隔離ポリシー784 bytesの単独搬送を独立に再計算し、7段階すべてで通常予約を引いた各軸に1回分が入ることを確認した。特定枝の将来の空き、101回の実消費、Original/G14の実成立は4台で記録する。
+
+候補の固定時点ではRustの型検査、新候補の実台帳・restart・reorg・IBD、Linux G09/G10、公開有効化と公開後のFinal・決済は未確認。対象commit、対象・features、ソース照合表と実行ログを同じ記録ディレクトリに保存する。 [候補の記録](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/verification.json) ／ [統合ファイルとSHA256](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/integrated-files.sha256) ／ [7段階の容量計算](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/policy-arithmetic.json)
+
+保存済み公開testnet-12の連続565ヘッダー（12時間35分）では、末尾まで6時間以上を観測できた292窓のDAA増分は133〜137、中央値134だった。隔離4台の短い加速記録と異なる条件で採った同じ時期の重複窓であり、隔離契約の保持幅・発効境界は未採択。 [6時間の観測記録](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/trace-clock/observations.json)
+
+
+## 12月9日　GC2PLAN6候補の検証と新規後継日程の認可
+
+今回のユーザー指示は残作業の完了まで進めること。隔離4台のblue 4,967／DAA 2,483を再照会し、共同PREPARED、PALWとUTXO commitment、496,213 Bの状態原本、鍵と署名journalの一致を確認した。登録Bond 8本の実出力先を各登録所有者と照合した結果、GC2 DEAL2の既存適格Bondは0本であった。
+
+ユーザーは成立する新規隔離日程と資金条件を前提に、通常Bond 4本の元本を合計14,225,984,448,000 sompiまで登録し、正規所有者・担当者による署名と責任拘束まで進めることを承認した。各席の元本は3,556,496,112,000 sompi。役務費と取引手数料は元契約の上限を用いる。実行の採証先は ../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-execution/ 。
+
+型検査で見つかった共通後継計画commitmentの可視性をcrate内へ修正し、同じ検証計算を再利用した。その後に並行納品が更新されたため、途中の検査を現候補の証跡から外し、公開されたローカルcommit 98db3b7378b9a17bd9e877bc87dc3c6a38ee2295 の全11,576ファイルを照合した。固定候補のNode・CLI型検査は終了0、140.99秒、入力変化0件。Python回帰は595件中593件合格、2件skip。Macの実バイナリとLinuxの通常featureビルド・正規履歴再生を実行中である。
+
+新規第5世代の通常投影ではPANEL cutがblue 5,730、short-freezeが最速5,734、ROLEの正Mass予約が5,735〜5,892となる。通常の観測済み+0/+1 DAA進行が続く場合、releaseの最速5,893はDAA約2,946となり、元期限2,893を超える。ROLE予約の算定は全署名区間を保持し、未使用期間もその区間として計上する。既存のrolling openingは680 blue／340 DAAのstrideで次世代を拘束している。
+
+ユーザーは新規の未署名後継契約について、前任3/4席と新任4席の同意で衝突しない日程を選べる版の設計・実装・隔離採択・4台実動を承認した。既存第4世代の原本・期限・責任を引き継ぐ。正規の同意、同じ日程への3署名、選択枝と状態保存、通常CLI・Node、restart・reorg・IBDまでを一つの版付き入口へ接続する。現行候補の保存点復元とLinux再生はこの変更の基準証跡として扱い、最終候補を固定した後に影響範囲を再検証する。
+
+
+## 12月9日　既定日程の通常経路統合・完了作業
+
+ユーザーの「リモートデスクトップを使用して完了まで進めて」に従い、既定日程の統合、隔離4台の通常履行、最終Linux候補の更新・復旧を継続する。公開見送りは維持する。開始時のaab903c3cは日程ファイルを受け取って検査する版であり、RFC-0006/0014の既定規則・導出元結合は未接続だった。source-aab903c3c457の型検査は終了0。テスト用ビルドはSIGTERM終了(-15)、入力変化0、容量ガード発動falseで、回帰合格には数えない。98db3b7378b9のLinuxビルドと隔離再生controllerを比較基準として保全する。
+
+| 統合単位 | 通常入口・責務 | 保存・復元と受入観測 |
+| --- | --- | --- |
+| 既定規則 | split_contract/default_schedule の有界候補生成・順位・通常容量検査。入力は認証済み選択親、元ROLE結果、profileと予約。 | 同じ親で4台のproposalとdigestが一致。候補枯渇は理由付き拒否。将来DAA進行や条件付き搬送を確約しない。 |
+| 署名・受付 | Node/RPC/CLIが導出したproposalを新任4席と前任3席の同意へ結合。導出元が過去なら通常の認証履歴と祖先関係を検証。 | 400B openingにsource parent64B・rule8Bを加えた472Bの新規KEY06 proposalを保持し、保持枠へ課金。原本不一致・別枝・別規則・競合予約を拒否。 |
+| 台帳・引継ぎ | 既存の共通鍵登録fold、可逆delta、HCR/CHO、通常workerを使用。 | 親・規則・openingの同一性、四同意・前任署名・予約を復元時にも照合。署名・曝露journalは巻き戻さない。旧契約の期限・責任は不変。 |
+| 実動 | 既存第4世代の署名済みROLEを通常処理し、選ばれた後継で日程確認後に元許可内の署名・資金・担保を使う。 | 同一ClaimのOriginal/G14/GC2/Final/受賞/成熟/MOE3/POSITION、restart/reorg/IBDと保持期限。各工程の実ID・状態・digestを採証。 |
+| 最終検証 | 全差分を統合・固定後、同一targetの型検査・対象回帰・Mac候補とnative Linux候補を直列管理。 | 同一最終commitの埋込み情報・SHA256、正規T12履歴・資産・未決責任、更新・cold restart・rollback。公開前判定と分離。 |
+
+実装分担はscheduler/core、通常CLI/RPC/native履歴、KEY06符号化/保存、後続PLAN6運転準備。重いビルド・鍵/資金・4台時計・台帳は主担当のみ。新たな既定規則の数値は隔離候補の探索規則であり、実測済み・公開採択済みと扱わない。開始時の4台はblue4967/DAA2483、state496213Bで一致。既存第4世代の正規EXEC closeをblue5002/DAA2500で観測し、4台とも有償EXEC0件。署名済みROLEへ続行する。実行証跡は `../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/` と `plan6-held-fleet/completion-default-*.log` に保存する。
+
+
+## 12月9日　default-schedule実運転と独立Linux検証の担当確定
+
+ユーザーは「進行中のdefault-schedule側に実運転を一本化し、このセッションはLinux検証と照合を続ける」と決定した。実運転担当が日程採択、署名、資金、4台の時計と配備を管理し、独立検証担当は確定した候補のLinux G09/G10と選択履歴・実装の照合を進める。
+
+比較用400B日程版17b3c66a41a65e6a59d7152138b286e657b046c9は、通常コードとテストコードの型検査が終了0、Python回帰595件が全件合格した。型検査後の8対象のRust実行テストは、実運転担当へMacのビルド資源を渡すためコンパイル中に停止した。実行済みRustテストは0件。source変更0件、終了-15、ログとキャッシュを保存した。[型検査・回帰の記録](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-native-validation/)
+
+472BのDefaultScheduleProposalを独立照合したところ、TB1SCH06の保存側に対しnative scannerが400Bを読む不一致を確認した。静的な根拠、該当ファイルのSHA256、修正対象と保存・巻戻しの3回帰を記録した。新Bond準備driverについても現在親での受付再照会が必要な箇所を記録した。修正後の確定ソースと実行結果で解消を判定する。[独立照合](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-held-fleet/external-default-independent-review.md)
+
+第4世代のEXEC close、ROLE freeze、short freeze、release、assignment certificateの実source bodyを全4台で照合し、ROLE各段階の受理が元の期限内にあることを確認した。blue5259／DAA2629で、旧Original・G14・GC2の10種類の台帳prefix、受賞拘束、市場、POSITIONと保全UTXOが比較基準に一致した。[選択履歴と既存責任の照合](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-held-fleet/gen4-selected-readonly-5259-bebf5a9c10a7.json)
+
+Linuxは前身98db3b7378b9a17bd9e877bc87dc3c6a38ee2295の通常releaseと正規T12履歴を比較基準として検証中。G09/G10の最終判定には、default-schedule担当が固定した最終ソースの配布用Linuxバイナリを用い、578本体、564受理群、7資産状態、cold restartと旧版バックアップからの復旧を再照合する。
+
+### 既定日程候補の固定前確認（隔離・未署名第5世代）
+
+- 98db3b737 基準の隔離4台で既存第4世代を通常経路で継続。EXEC close は blue 5002/DAA 2500、ROLE freeze は blue 5212/DAA 2605、ROLE release/certificate を元期限内に受理し、第5世代割当 1733a011…719747 を選択した。
+- blue 5259/DAA 2629 で時計を保持。4台の選択ブロック、PALW/UTXO commitment、全499527 Bの状態が一致（状態SHA256 9e21a1b38824460df2bb6c50092565d70dc2e86ab4103c49dfa5530cf1e81a0f）。4台の鍵・署名journalの別々のinventoryを取得。証跡は release-followup-20261209/default-schedule-execution/gen5-before.json。
+- 同割当の鍵4行・鍵状態点4行・同意4行・日程・共同権限・容量予約の計15行が全4台で未登録。adoption-intake-exact-keys.jsonを根拠に、隔離採択の最初の割当とDAA2630を規則IDへ結合。署名済み旧契約へ遡及しない。
+- 472 B proposal（導出親64 B、規則版8 B、opening400 B）をNative導出・CLIレビュー・署名・受付・保存・復元へ統合。Native wireのTB1SCH06 scannerも472 Bへ揃え、完全消費・短い入力拒否の回帰を追加。
+- 通常Bond登録の既存署名/受付処理を隔離profileで利用できるよう接続し、チェーン同一性・入場入力・loopback endpointの検査を追加。新規Bond登録はまだ実行していない。
+- 新KEY06の手数料は旧652062 sompi上限を超える見込み。実パラメータ/入力/出力を使う署名前見積りを追加し、全4入力を確認してからproof/journalへ進む。上限の変更・第5世代の署名・送金は未実行。
+- 17b3c66a41a6旧手動日程snapshotの型検査は合格したが、test buildはSIGTERM終了(-15)。未実行回帰を合格扱いしない。以下の統合候補について型検査・Rust回帰・バイナリ作成をこれから実施する。
+- 公開testnet-12への配備・Fence発効は保留を継続。
+
+
+## 12月9日　既定日程589の検証状況と公開入口の照合
+
+12月09日 17時01分 JST時点。固定候補は `589e9b456b707654ef71ad34deac70f3c2425479`、treeは `89847a623733ddf5a1cd597b1ee33b64c96f6f00`。全11,579入力の一致を確認した。通常コードとテストコードの型検査は終了0、306.3秒、入力変化0件。ML-DSA対応OpenSSLを使うPython回帰は595件全件合格、skip 0件。Rustの実行回帰はテスト実行ファイルを生成中で、実行合格の判定は未取得。候補589の通常Linux releaseもビルド中で、同候補によるG09/G10は未実施。 [型検査](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-native-validation/cargo-default-589e9b456b70-typecheck-20261209T072603Z.result.json) ／ [Python回帰](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-native-validation/independent-default-589e9b456b70-python-regressions.json)
+
+比較基準 `98db3b7378b9a17bd9e877bc87dc3c6a38ee2295` はnative Linux x86_64 muslの通常releaseを完成し、正規T12のDAA24,338から24,620までを照合した。保存点の1本体と通常投入577本体、564受理群、6carriage、7時点の全型付き資産インベントリが一致。cold restart後も578本体と564受理群が一致し、953ファイル・6,548,965,088 Bの旧バックアップからの復旧で元のPALW・UTXO・EVM commitmentを再現した。旧版更新前、候補更新後、候補cold復旧、旧版backup復旧の4起動はすべて正常終了。最終状態の26 Bond、83 Claim、84段階別Court、194 Panel責任、既存POSITION等を比較した。開いたCourt sessionは0件。 [G09/G10総括](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-linux-preflight.LVNfgU/published/native-records/g09-g10-summary.json) ／ [全gate結果](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-linux-preflight.LVNfgU/published/native-records/historical-gates.json)
+
+公開入口のsource照合では、589のKEY06既定日程とGC2PLAN6は、隔離Devnet-1の固定profile・履歴anchor・第5世代assignmentに結び付くことを確認した。通常Linuxの公開T12履歴検証が覆う範囲は既存台帳の保全と更新・復旧である。次期機能の公開採択には、公開network/genesis/profile、最初の未署名後継cohort、発効条件を通常Node/CLI・署名・受付・復元へ接続した候補を固定し、その候補の実行結果と配布digestを照合する必要がある。DAA2630は隔離採択の値。公開Fenceの判定は保留を継続する。 [公開入口と検証範囲](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-held-fleet/candidate-589-public-entry-scope.md)
+
+
+Linux候補589の実行状態は [継続更新する現在状態](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-linux-preflight.LVNfgU/default-589e9b456b70/canonical-current-status.json) に保存する。16時41分JSTのビルド開始、実Cargoプロセス、source照合、資源推移、再生・復旧の実行段階と各receiptへの参照を含む。転送完了時の記録には、その時点の実施状況と観測時刻を保持している。
+
+
+### 既定日程589のRust実行回帰とテスト前提の修正
+
+12月9日、589e9b456b707654ef71ad34deac70f3c2425479 の9対象のRust実行回帰を完了。選択1,248件中1,231件合格、8件失敗、9件は既存のignore指定。テスト用コンパイルは終了0、2,275.52秒、入力変化0件。証跡は plan6-native-validation/regression-summary-20261209T080907Z.json。失敗を含むため、この候補の実動用Macバイナリ作成・4台切替には進めていない。
+
+失敗8件の原因を照合し、テストの前提だけを修正した。日程保存・復元3件は、永続化されないcohort censusのgenesis時cacheとcold復元時cacheを同一視していたため、fixtureを通常carriageの復元済み状態から開始し、完全state一致に加えてcarriage全bytesの一致を確認する。GC2 cursorの合成fixture1件は、意図して持たないOriginal・progress行まで完全route復元に要求していたため、不完全routeの拒否を明示し、対象Cursorの復元・apply・undo・replayを確認する。既存のsource走査2件はtests moduleの正確な境界へ、所有stateの走査1件は実際のfold・walkへの委譲先へ追従させた。Court容量1件は、既存責任と入場料を十分に賄うテスト元本を用意し、未拘束元本の前提も検査する。通常の受付・資金・期限・復元規則は緩和していない。
+
+修正したテストを含む次候補を固定し、型検査・Rust実行回帰・配布用binaryの同一性を再確認する。589のLinux検証は比較証跡として継続し、最終候補の代用とはしない。隔離4台はblue5259/DAA2629のまま、新しいKEY06署名とBond登録は未実行。KEY06手数料についてはユーザーが各657962 sompi・4件合計2631848 sompiまでの増額を明示承認済みで、署名前の通常見積りを必須とする。公開配備は保留を継続する。
+
+## 2026-12-09　添付版からのT13向けRFC改訂
+
+本記録はZIPコメント8d90d1434e25561c10eee22490fe66d9e0c30bec、ZIP SHA256 5b4d581e23ea0b6da652ed2038c3b130b1a9988a2af54708cc2cee67d6eade51の添付コピーに対する文書作業。稼働Mac/Linux、進行中のT12運転、GitHub最新状態の照合・変更をしていない。
+
+RFC-0001を全EVM PQ認可・共通suite/owner台帳・専用BFT暗号更新・独立復旧・費用とblock包含・移行/IBD・受入17項目へ改訂した。RFC-0020を削除33項目・共用/歴史区分・監査索引・T12安定/T13移行・受入11項目と最終8ゲートへ改訂した。対応原則・関連RFC/ADR・索引を同期する。規範詳細はT13実装仕様案であり、公開発効値の採択を行っていない。
+
+静的所見は共通PQ部品とEVM受付が既存、公開EVM PQとUTXO V2は未発効、T13 preset未導入、MAD2通常票の両署名/汎用suite切替不足、ML停止後の有償復旧carrierの接続不整合、PQ smart account内の旧EC session残存。対話roundのdispatchは残っており、未使用との一括断定はしない。
+
+今回の変更は文書のみ。Rust/Solidity実装変更・物理削除、コンパイル、実台帳・4台実動、暗号投票、鍵操作、公開配備は未実施。文書構造・参照検査と添付前後の比較結果を納品のvalidation.jsonへ記録する。元資料に存在する欠落リンクを成功で覆い隠さない。
+
+- 認証済み4 Bond後の同じtreasury changeから、Original用5件×5,000,000,000=25,000,000,000 sompiを通常walletで配置。署名前にnative unsigned quoteとwallet selectionを検査し、各実手数料250,000（計1,250,000）。owner/worker各12出力への通常分割2件も完了（各500,000）。供給者2口・provider1口を含む既存目的と上限を維持。
+- 続く同一treasury change chainからGC2のserviceBudget/planFee/dealFee/ordinaryC1へ各5,000,000,000（計20,000,000,000）を独立配置。4件の通常手数料合計1,000,000。全9配置と2分割の選択を4台で確認。GC2 serviceの実支払いはこの時点0、101 unit×5,000,000の505,000,000は予約予定容量で、支払い完了数ではない。
+- 最終資金head: blue5329/DAA2664、block `3f1c7989174cbc3e89673834f8dbfe6ade1103a6b6d9777a43960db8de7fa64c49075fa2c82bcdfd5cb6310ee7175e44c3c264d364487f60b3434ed56f4362a5`。`ordinary-gc2/run/dedicated-funds.json` SHA256 `b4d752a3a94c9aaf2531fd30f4aca68011dfd0363d2df183b9ed172f9a57cf3e`。`generation5-studio-staged.json` SHA256 `a17ee350ffd02341aacbcd5f726bed3e6e087727fb62156e0dcd3dbb907dc9dc`。
+- worker stagingのpublic-key導出はOS既定LibreSSLがML-DSA-87非対応で一度停止。既存OpenSSL3をPATH先頭に指定して、保持済み設定との一致を確認し再開・完了。鍵や署名の置換は行っていない。以後の通常Python操作も同じOpenSSL3を使用。
+- Gen5 VSS reviewでEXEC/PANEL/ROLE全4holder各16custody、61 fee entriesと実node起動後読込み、native日程を確認。最初の実PREPAREDで停止する通常 ready-prepared を開始。EXEC close5584を越えない。
+- native source照合により運転順序を明確化: 通常5workerは並行動作し、PostFinalのFinalはG14後、deferred awardは実Final後に作成可能で、GC2 7段完了待ちは不要。観測順は **G14→Final→award→GC2→settlement** とする。owner openingの実DAA DからlastFinal=D+64、awardはmin(D+320,実Final+256)であり、Original保管期限/quote期限と混同しない。既存expiry/quoteを延長せず、Final/awardは短い有限edge予算と実candidate DAAで確認する。
+- この時点でowner opening/Claim/Final/award/settlementは未成立。公開配備/Fenceは保留。
+
+
+## 2026-12-09 20:27 JST — T12 残実装（公開 KEY06/PLAN6・有限後続Work・I17）
+
+最新の依頼は T12 の3件の残実装であり、T13 と未採択の600秒/6時間・Autonomous Mining Network提案は対象外。公開配備・有効化は保留。隔離4台の時計・署名・資金・ノード制御は、ユーザー指定により切替を開始した既存担当へ統一し、本セッションはソース実装・独立検証を行う。
+
+編集前の11579入力は `default-schedule-execution/t12-remaining-implementation/baseline-inputs.json`（SHA256 a11cbc603bbd31732c81a63f5507bae2339bf308f0e04a8a84cf17af9d0c0d3c）に保全。元のHEAD/indexを変更せず、既存差分を保全する。`source-bc45dc21e16b` の作業コピーにfreeze後の変更を検出したため、比較の根拠は保存済み入力manifestと各ファイルの編集前bytesとする。既存bc45成果物の試験結果を今回の未ビルド差分の成功証拠にしない。
+
+| 受入対象 | 通常入口・保存/復元 | 担当・試験準備 |
+| --- | --- | --- |
+| 公開 KEY06/PLAN6 | 明示的なPublicActivationV1、通常override parser、正確なpredecessor、通常Node内4-source bootstrap audit、認証されたpublic-rules row、GC2 profile RPC/CLI照合 | linux_readinessがcore/復元/startup、rootがParams/identity/validation/RPC/CLI。基点で実在する共通ROLEの未署名後継を要求し、初回共通ROLEと公開KEY06発効を段階化する。数値既定値は追加しない。 |
+| 有限後続確認Work | 既存mine-paid-series、有限manifestと先行jobのassignment、対象Original/Claimのnative受賞・成熟、署名前gate、署名済み義務のresume、通常のP2/PLAN6/DEAL2 funding quote | isolated_readiness。未許可の鍵・支払元・fee・参加者を作らず、容量不足はnative診断で停止。 |
+| I17 | 既存SCHEDULE/RateClock/rank-pairを維持、GC2の初回native成熟から一度だけExecCreditを発行、元receipt/ownerのrestore検証、delta undo | schedule_review。既定None、期限・報酬・Court条件は変更せず、既成熟workへのbackfillなし。 |
+| 通常資金照会 | wallet quote-send（公開入力だけ）、wallet send --quote（選択枝・入力・capの再照合）、native massと共通選択器、pagerの進行/重複検査 | root、schedule_reviewが独立レビュー。native署名済みbuilderとの一致・overflow・stale/capの試験を追加。 |
+
+現行P2のtargetはweight2、必要work6/depth2なので、3本以上の相異なる後続認証Workと2つ以上の後続EXECアンカーが必要。新規逐次openingの対象と後続3poolの最小保持量722311588 bytesは固定671088640 bytesを超える。これは実装で上限を迂回する根拠にならない。旧契約・資産・責任・署名journalと元期限を保全し、profile容量/資本/公開日程は別の明示決定を要する。根拠は独立material addendumとpeer-review。
+
+現在はソース実装・静的レビュー・試験準備。全差分を統合して具体的な対象を提示するまで、今回のCargo/check/test/rustc/候補buildは開始しない。AGENTSの本Goalの明示ビルド許可規則に従う。公開・隔離の実運転権限は追加しない。
+
+
+## 2026-12-09 — T12残実装の統合・静的確認完了
+
+[今回の実装記録](T12_REMAINING_IMPLEMENTATION.ja.md) に、通常公開設定のprepare／inspect、Node内4-source監査、有限後続Workと資金quote、I17、保存・復旧、ビルド後の試験入口をまとめた。T13と未採択の600秒Final・6時間Court・7日無人運転は含めない。公開配備・Fence有効化は保留し、実運転の主担当は利用者が指定した既存側のままである。
+
+- 公開経路は通常featureから到達するPublicActivationV1、正確な前任Params、同一プロセスのnative bootstrap監査、KEY06／PLAN6、可逆public row、retained Originalのscopeを接続した。設定の型・構成・親・rule・費用の変更を検査し、発効前のidentityを保つ。オフラインCLIのbounded読込と完全override保存、起動前のdrill/keyring混在拒否も統合した。
+- 後続Workは実際のtarget Original／Claim／Awardと実assignmentを固定し、native first maturity・実決済・POSITION保存則を確認する。saved registrationを先に復旧し、Waitでも元期限を確認する。型付きcustodyで終端を判定し、元Awardのgross・LP・Miner配分と実reserve debitを報告する。
+- 全jobの元fee・supplier inputと、後から準備されるPLAN／DEAL／C1／service入力を公開情報だけで照合し、跨る重複を新規署名前に拒否する。欠けた将来の公開ファイルは前提条件として返し、署名済み義務のresumeを遮らない。
+- I17のGC2 first maturityからの一回発行、restore・rollback、public rowの実読取り費用を統合した。既定Noneと旧read boundは維持し、backfill・expiry更新を行わない。
+- normal walletのunsigned quoteと再照合は、既存のnative ML-DSA-87脚本長・fee/mass・UTXO選択・拘束を使う。署名前のcap、overflow、繰返しpagerと重複outpointも検査する。
+
+### 検証状態と保存証跡
+
+統合Rust差分 **73ファイルのRustfmt parse-onlyが全件成功、処理前後のbytes一致**。記録は `t12-remaining-implementation/consolidated-parse-only.json`、SHA256 `9ec9d3df15e268df71905e1056b51986f877dd6668e4c361c6c01b0f314c9d89`。これは型検査でもRust回帰の実行でもない。
+
+独立した静的レビューは、公開API／normal startup／通常CLI、mutable predecessorの推測拒否、24個のfallible override呼出し、retained Original5箇所、held-history9箇所、Params／Args／cfgを照合した。全入力の整合と具体的な型・引数・featureの未接続は見つからなかったが、コンパイラによる検証は未実施である。
+
+- 公開37-file handoff: `linux-public/handoff-20261209T115815Z/handoff.json`、SHA256 `37f519c0e363988ea072080b891258aacbb38f1e0bd3996e72e75a63aafc3d40`。
+- 後続Workの最終peer review: `follow-on-cross-review-20261209T115748Z/review.json`、SHA256 `686acd1466b7813ca2903e19cd2b569fa77ddbef403c42c7b5bef635c7f09bff`。
+- 外部からのpaid_registration PostFinal boundsとCourt testは独立に保存・レビューして保持。open2781の全58 expiry、funded171745の厳密一致、raw Court予約を保つ。legacy market-floor経路の維持もソースで確認し、外部変更を自担当作成や実行済み試験として数えない。
+- 基準は保存した11579-input manifestとimmutable `git show bc45dc21e16b:PATH`。基準時点で既に異なるPLANSは元HEAD＋保存済みbaseline patchから復元する。元HEADに未登録のPUBLIC_RELEASE_REMAININGは今回の追加節だけを除いたbytesが基準SHAと一致することを確認して別保存した。全before SHAを照合する。freeze後に変更されたreference作業コピーをbeforeimageにしない。
+- レビュー用の全入力manifest・今回patch・before／after copies・diff whitespace checkは [review-candidate/review.json](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/t12-remaining-implementation/review-candidate/review.json) に集約する。ソース固定commitと配布用成果物は未作成。
+
+今回のCargo/check/test/rustc/候補build、新差分でのLinux replayと4台実動は **未実施**。bc45の過去の回帰とLinux G09/G10成功は比較基準として保全し、今回の合格値に読み替えない。公開profile／DAAの採択、実際の4 DB監査、現行640 MiBでの新規順次target＋3確認pool不足の解決、実決済・restart・reorg・IBDはそれぞれ残る判定である。
+
+全実装と試験準備を上記の具体的な差分へ統合した。次はAGENTSの明示許可条件に従い、当該ソースを固定して、通常featureの型検査、対象回帰、隔離互換、必要なMac／native Linux Node・CLI候補と正規T12履歴の更新・復旧を主担当管理で一括検証する。公開・隔離の署名、送金、時計、運転担当の権限はこの検証許可へ含めない。
+
+
+## 2026-12-09 21:12 JST — 隔離Gen5の承認済み2ファイル候補 4a8c8821b579 とMac検証開始
+
+利用者の明示回答「この2ファイル差分を次の固定候補として、Macでの型検査・対象Rust回帰・node／CLIビルドを開始してよい」を受領。対象はPostFinal quote preflightの承認済みv3差分だけであり、並行して進む公開T12残実装・FastFinal600の差分はこの候補に含めない。公開testnet-12配備とFence発効の保留は継続。
+
+- 固定commit `4a8c8821b579f6b3d5dd4318402ccc41d832e693`、単一親 `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`、tree `a795232dd7b696ab91a1ac11abb80e5a5d7e6199`。差分は `misaka/apps/cli/src/paid_registration.rs` と `consensus/core/src/palw_gc2/court_schedule.rs`（追加試験のみ）の2件。承認patch SHA256 `bb110036950b4ba2946cc8f510a484aee26a2ef73b4777742a1243609756fa2c`。
+- 既存のcleanな旧02aed worktreeをGit tree archiveと元manifest照合で保全して再利用。worktree総数103を維持し、main HEAD/indexと作業中FastFinal sourceは不変。固定source `plan6-native-validation/source-postfinal-4a8c8821b579` はロック済み。全11,579入力が `postfinal-preflight-build-20261209/candidate-inputs.json`（SHA256 `42c30e73470a34edfda8a54d6c83a48718907298d3ed27200a477ef5ab9f9d5b`）と完全一致。
+- Git commit metadataは既存build scriptで通常branch／detached／linked／packed refs／更新／期待値不一致を検証し、実checkoutが40桁commitを正しく出すことを確認。`postfinal-preflight-build-20261209/build-commit-preflight.json`。
+- 2026-12-07の容量整理許可に従い、用途終了した旧Mac release core中間物8件を各path・inode・size・mtime・SHA・lsof・compiler idle・現行node/native helper依存と照合して整理。現行成果物・debug cache・DB・鍵・journal・モデル・証跡を保全。実空き26,626,011,136→29,861,666,816 B。`capacity-eight-core-deletion.json`。運転保存下限24,719,239,750 Bを検査中も維持。
+- 型検査を2026-12-09 12:11:48 UTC（21:11:48 JST）開始。`cargo-4a8c8821b579-typecheck-20261209T121148Z.json`、同`.log`／`.resources.jsonl`。同じtarget cache、既存features、debug profile、flags、`-j2`を維持。完了結果は未確認。以後は旧完全名1,248件＋追加9件を別集計し、node／CLIを同じ固定sourceから作成・commit／SHA照合する。
+- 4台はblue5564／DAA2781で同一head、synced、mempool0。旧bc45実行中、owner opening／Claim署名はまだ無い。新候補切替前に歴史的KEY06・担保・資金・PREPAREDと4台全状態／journalを照合する。歴史receiptを新binaryの値へ書換えず、明示的な移行receiptで接続する。
+
+固定source・回帰・ビルドの証跡ルート: `../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-native-validation/postfinal-preflight-build-20261209/`。型検査・回帰・ビルド・稼働切替・Gen5 Final／受賞／決済は個別に判定し、未完了段階を成功扱いしない。
+
+### 4a8c8821b579 続報 — 型検査合格・同一対象のRust試験バイナリ作成中
+
+Mac型検査はexit0、318.1秒、固定HEADと全source input不変。結果 `postfinal-preflight-build-20261209/cargo-4a8c8821b579-typecheck-20261209T121148Z.result.json`、log SHA256 `d586b7f13274e638ce7c9f8e45789724533e25d7946bd0273741850556cf652a`。12:17:09 UTCに旧候補と同じ9target/featuresの `cargo test --locked --offline --no-run -j2` を開始。旧完全名1248件（pass1239/ignored9の選択集合）を維持し、新9件を別実行・集計する。回帰実行とnode/CLI完成はまだ未確認。
+
+運用側の署名済みFinal/award期限ガードを、native sourceと分離した既存3 Python fileへ適用。元のreaderを共用し、全edgeで元lastFinal+1／実Final後min(lastAward,F+notice)+1を既存上限とのminで検査。独立native10file照合・純粋36件境界試験・旧slot計算5値の一致を確認。適用記録 `postfinal-preflight-build-20261209/operations-deadline-application/applied.json` SHA256 `22edeea70694ba02453c28c300aa000a8b1117aba76c7c26308fb6cb7c054308`。native候補の2fileと署名済み契約・期限・clock・nodeは不変。旧KEY06から新候補へのtransition v4は別途独立レビュー済み、実artifact/4台reopen receipt待ちで未適用。
+
+
+### 2026-12-09 22:01 JST — 4a8c8821b579 全9対象のRust回帰合格、Mac node／CLI作成中
+
+固定2ファイル候補の全対象Rust回帰を完了した。旧完全名1,248件は **1,239 passed / 0 failed / 9 ignored**、今回追加9件（CLI8＋consensus-core1）は **9 passed / 0 failed / 0 ignored**。重複を除く選択総数1,257件、合計 **1,248 passed / 0 failed / 9 ignored**。全9targetの実Cargo test artifact・登録test名・実行log・binary SHAを接続し、source／全11,579入力／HEAD／試験binaryの前後不変を確認。集計 `postfinal-preflight-build-20261209/regression/summary.json` SHA256 `765e8a02daac6c82213b17c13baddcf74b40db960303a1897264daf7a3b3c76b`。
+
+試験コンパイルはexit0、2,359.4秒（controller計測）、log SHA256 `cfd6e3c9b6514c5445ad18c894b78e904c23c2c52d458e57b51ed1ad2623cd4c`。続いて12:59:47 UTC（21:59:47 JST）、同じ固定sourceからMac node `misaka-rfc12-private-node` とCLI `misaka` のbuildを開始。`cargo-4a8c8821b579-binaries-20261209T125948Z.json` とlog/resources/time、既存features・debug cache・-j2・容量下限24,719,239,750 Bを保持。ビルド完了・固定artifactのfull commit照合・4台切替・新規Claimの成立はこの時点では未確認。
+
+切替driverは独立レビュー／pure9件合格に加えてMac上の限定read-only host probe（旧launcher＋4listenerのPID/argv/cwd/public環境、clock bytes、stale permit、directory fsync）を実施し適合。`switch-driver-readonly-host-probe.json` SHA256 `28c235b89ef0b56b56e43f12bf3b3cc83b6c5c1d81cb1e52549dd70f6b7b81c1`。このprobeによるnative/RPC/停止起動/clock/署名/送金はない。公開testnet-12/Fenceの保留を継続。
+
+
+## 2026-12-09 JST — POSITION初回決済の容量経路を実装
+
+利用者の「Remote Desktopを使用してPOSITION配分まで成立させるための容量問題の解決の実装完了まで」に対応した。基点は `88501446af6a73820979581c89bbf532aecb8577` と作業開始時の統合ソース。今回の実装は [T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md](T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md) に整理した。
+
+| 仕様 | 実装入口 | 保存・復元と試験準備 |
+| --- | --- | --- |
+| RFC-0014・0020の明示capacity | capacity_v1、Params/identity、CLI prepare/inspect、private node | 既定None、元identity保持、exact unsigned親、capacity行codec、undo/reapply |
+| RFC-0014の旧新共有予約 | winner_clock、exec_registration、shared_phase/calendar、winner service fold、shared_supply | 旧period/phase・期限・需要を固定、gcd/lcm、8/16相、dealer対向2枠、全資源合算 |
+| RFC-0011・0014のP2需要 | gc2_panel_v2 booking、paid_registration | 実foldと同じpopulation計算、fault二重加算防止、未確定typed pending |
+| RFC-0014の有限後続確認 | follow_on_capacity、follow_on、miner_series | 同一親合算、future下限と確定需要分離、署名前guard、既存signed resume優先 |
+| RFC-0014・0020の元cohort scope | split_contract/default_schedule、gc2_plan/deal、selected_history/lifecycle | KEY06規則版2、原source DAAと実世代、旧policy継続、node/local fingerprint、旧履歴互換 |
+
+作業開始baselineは11,590入力、SHA256 `aefab338f8b6b9f1fab5b97d5fc3889571e32f33d1ee4e9c1f551d281b6664c4`。今回の37 RustファイルはRustfmt parse-onlyを全件通過し、解析前後bytes一致。これは型検査・回帰実行の結果ではない。対象差分の `git diff --check` も確認した。全証跡は `../t12-capacity-implementation-20261209/` の `consolidated-parse-only.json`、`candidate-arithmetic.json`、`review-candidate.json`、`implementation.patch` とbefore/afterへ保存する。
+
+保存済みnative観測に基づく4pool＋旧保持量は743,682,296 B。1 GiBの例はstockに余地があるが、全4pool新clockの8相/10,240 DAA案を、先に旧R11で成立したtargetへ流用するとverification・markerが不足する。旧targetを保全する16相/32,768 DAAの例と、旧4相2件の全6組合せ＋新16相3pool＋dealer2枠の回帰ソースも準備した。算術はTB1/dealer等の全需要と実搬送機会のnative判定に代えない。
+
+capacity値・adoption親・発効DAAは未採択、既定None。現在の4台、キー、送金、署名journal、時計、旧予約は操作していない。公開T12の配備・Fence、最小検証GC2・600秒・6時間Court・7日運転の別作業はこの差分の実証と混同しない。他担当による文書更新・既存2ファイル候補の検証は保持した。
+
+次は今回の具体的な固定入力を対象に、通常featureと隔離featureの型検査・関連Rust回帰・必要なMac Node/CLIの一括ビルド許可を得る。AGENTSがcargo check/testを含めて明示許可を要求し、4a8c8821b579の2ファイル許可は今回の37ファイル差分を含まない。実native quote、同一Claimの成熟・MOE3・POSITION、4台restart/reorg/IBDはその後の結果として記録する。
+
+## 2026-12-09 RDC納品のソース統合
+
+公開preの8003df0f8、固定Gen5受付修正4a8c8821b、公開T12残実装、POSITION容量実装、最小検証GC2／CCU／無人運転の開発ソースを、codex/rdc-integration-20261209へ統合した。公開T12とPOSITION容量はレビュー済みのbefore/after原本とファイルSHAを照合して取り込んだ。開発ツリーの原資料はcodex/rdc-minimal-ccu-snapshot-20261209に保存した。規範本文は公開preの自然当選・平均600秒・モデル別target・CCU虚偽申告拒否を基準とする。
+
+重なるParams・fork表示は公開GC2と隔離の各capabilityを保持した。有限後続Workの元の署名前検査を維持し、無人運転側の署名journalと期限切れ記録を接続した。既存の4台、DB、鍵、署名journal、承認済みビルド入力は変更していない。
+
+統合版の型検査・Rust回帰・バイナリ作成は未実施。旧候補の試験結果を統合版へ引き継がない。容量値の採択、native quote、実決済とPOSITION配分、公開配備・発効は個別判定を維持する。
+
+
+## 2026-12-10 JST — 最小検証GC2・CCU・通常無人経路のソース統合
+
+対象は `codex/rdc-integration-20261209`、基点HEAD `c9dfe91db1a66615bd4e34980598cab93c96586d` の未コミット差分。利用者は `PALW_MINIMAL_GC2_COMPLETION_DECISIONS.ja.md` の5項目と `PALW_MINIMAL_GC2_FEE_SETTLEMENT_DECISION.ja.md` の実費・Panel 5%精算を明示採択した。既存T12/P2の容量工程と、新規Jobの版付き最小検証を分離して実装する。
+
+仕様節→通常入口→保存／復元→試験準備の対応は [PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md](PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md)、常駐workerの設定と署名権限は [PALW_MINIMAL_GC2_WORKERS_IMPLEMENTATION.ja.md](PALW_MINIMAL_GC2_WORKERS_IMPLEMENTATION.ja.md) を正本とする。RFC-0007/0008/0009/0011/0013/0014/0015/0016とADR-0014/0015に採択内容を具体化した。新しい公開preset・発効値は設定していない。
+
+今回の主要接続は、元BFT開示のCanonical CCU・model target、本人署名operator/control snapshot、元Jobの料金・責任・実UTXO、FFEXE002とFastExecBound、独立二役の実VSSと再実行、実供給からの6時間、局所虚偽CCU反証から本人lot回収、Court確認済みWork、実Final起点の発行前成熟、MNRISS02のC−U実出力とpayer一回精算、元authorityに拘束した無人workerである。新sourceのsubsidyに旧carveを重ねず、通常feeと旧sourceは元規則を保つ。I17、新EXECの実一回消費、0額報酬と元expiry、旧G14 anchorを作らない新Finalの復元も接続した。
+
+静的確認はrustfmtの `--emit stdout --config skip_children=true` によるparse-onlyと、前後SHA256、git差分形式、参照先の存在確認。**型検査・Rust回帰実行・候補build・ノード起動・実鍵署名・実UTXO操作・4台実証・commit/pushは未実施**。過去の682件等の成功を今回の差分へ流用しない。
+
+package・feature・toolchain・target・既存cache・対象回帰と候補binaryを [PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md](PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md) に準備した。AGENTSの明示build許可はこの固定差分についてまだ受けていない。主担当の最終source manifest・全変更Rust parse・リンク確認結果は、同文書の固定記録とcheckout外の `rdc-implementation-completion-20261209T142505Z` へ記録する。
+
+### 上記固定版の主担当確認
+
+2026-12-10 02:08 JSTのcode固定。差分192ファイル、Rust173ファイルを重複なしでparse-only確認し173/173成功・前後SHA256不変。`git diff --check` 終了0。非MarkdownのGit可視10,979入力を収めた `source_manifest.json` のSHA256は `3e8cf21dc7e58943083a7c90f1cd25a447bf5b4b357c51dc33a1670c92a5bad9`。codeの検査後は実装記録・検証範囲の文書だけを更新した。型検査／試験実行／candidate buildは未実施のまま。詳細と全ファイル一覧は `PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md` の固定記録へリンクした。
+
+
+## 2026-12-10 — 同一Claim実決済までの実行依頼
+
+利用者の今回の指示「remotedesctopを使用して同一Claimで実決済まで完了して」により、既存P2の所有者不一致修正の統合、必要な固定候補の型検査・回帰・Mac node/CLIビルド、既存隔離4台の後続世代・適格Panel・共有容量の照合から同一ClaimのFinal・受賞・経済成熟・MOE3・POSITION配分までを実施対象とする。旧契約の署名済み期限・責任・既存DB・鍵・journalを保全する。公開配備・Fence発効は別工程とする。
+
+合格条件は、同じ実ClaimのID・元Original・Ticket・Award・GC2認証・成熟根拠・実決済・POSITION増分を4ノードの同一選択点と実UTXOへ結び付け、二重発行・二重支払いがないことを通常経路で確認すること。未採択の容量候補は全共有需要の実native quoteを通してから隔離用に固定する。
+
+Start integration HEAD: 50862a107bfd5fa7a923e1f4d6dfffb1dc58f3c0 (clean). Applied the reviewed owner-rejection patch and native fixture tests sequentially. Six source files affected. Original main checkout, fixed 4a artifacts, and four running nodes preserved. Evidence: ../rdc-same-claim-settlement-20261210/. New minimal GC2 profile remains disabled for this existing-P2 run.
+
+Build scope: integrate owner rejection (six source files) and allow the existing Bond Capability handler through the paid-devnet command gate (main.rs only). Preserve devnet/network/loopback/pinned profile validation. Validate full integrated source; use existing Rust 1.93.0, debug cache, EVM, private-integration-clock, paid-devnet, -j2, debug=0, incremental=0, RUST_MIN_STACK=67108864. Main controls all compilation and isolated operations. Source/build evidence and results distinguish P2 from disabled minimal-GC2 profiles.
+
+Candidate 9330efebd typecheck failed with 53 diagnostics in core (77.23s, unchanged source, disk guard not triggered). Resolved shared integration compile causes: duplicate canonical Policy resource traits, missing exhaustive native resource traits, state visibility/imports, config parameter and borrows, exact outpoint tuple map keys, non-Copy error reuse and descriptive quote error conversion. No acceptance thresholds, signed terms, or live state changed. Full failed log and per-review patches retained in evidence.
+
+
+<!-- c462db653 historical work log follows. Current adopted behavior is described by the later integration entry, not by superseded intermediate proposals. -->
+
+## 2026-12-09 FastFinal600Court6hV1・無人循環の実装
+
+基準は `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`、開始時clean。branchは `codex/autonomous-fastfinal600-court6h-20261209`。既存単一worktreeで、主担当が設定・状態統合・RPC・文書、profile担当が登録/時計/反復乱数/搬送、autonomy担当が常駐処理/資金/再開、Court担当が終端/GC2 consumer/物理回収を編集する。元RFCパッケージ、過去証跡、鍵、DBを保全する。
+
+| 規範 | 通常の入口と変更 | 保存・復元 | 試験 |
+|---|---|---|---|
+| RFC-0004/0006/0014 | fast外側登録、cycle/round、native close/Original/Final、Params | 元署名、profile identity、予約とslot | F01〜F05 |
+| RFC-0009/0011/0015 | Court sweep、GC2認証/確認/EXEC credit/市場retry | compact終端、原資custody、apply/undo/replay | F06/F09 |
+| RFC-0018 | archive-release v2とmanaged heavy copy GC | selected/finalized証拠、tombstone、旧参照 | F07 |
+| RFC-0019 | holder排他lease、unsigned quote、Intent/Signed outbox、有限再送 | 元outpoint、累積予算、非巻戻しjournal | F08/F10 |
+| RFC-0020 | 同じ候補の統合、対象回帰、4台、長期試験 | manifest/digest、選択状態、実支出、実占有 | 24h/72h/7d |
+
+### 新契約に必要な接続と発見事項
+
+- 事前の登録集合/資金intentを、それを含む外側登録IDや後から導く予約IDに自己参照させない。元offer/lease/intentと、受理済みclose/source/reservationを明示的に結合する。
+- carrierのelapsed msと絶対cycle時計を混同しない。同じoriginと採択されたmonotonic V2時計、checked conversionが必要。
+- 既存CommonVssEpochの3用途だけではROLE内の反復cycleにならない。v2の同意/計画codecだけでも不十分で、資金・容量予約、VSS/Ready、秘密channel、全reader、常駐workerまで接続する。
+- 決定的permitにはprior authority、実費用、一回性、header/body、fork-choiceの接続が必要。現ROUND/heartbeatのPoW検査だけを外さない。
+- 未解決Courtの時間切れでburn/slashしない。既発行資金、既成立役務権、第三者のcommit済み確認を保全し、新規成功効果を止める。compact拘束資金をspendable cashと数えない。
+- source policyのDAA窓が新しい4時間の申立権を切り詰めないこと、releaseと復元境界が資料回収前に成立することを確認する。
+
+### ビルド許可と進捗
+
+ソース、仕様、試験準備を進めている。既存AGENTS.mdには途中のcargo check/testを含む明示ビルド規約があるため、この大きな変更の型検査を段階的に行えるよう、ユーザーへ本作業限定の許可を質問した。回答前にコンパイルを実行しない。対象はkaspa-consensus-core、kaspa-consensus、kaspad、kaspa-pq-validator-core、misaka-cli。公開配備・実資金操作を含めない。
+
+コンパイル、実ノード、実支出、6時間実回収、連続7日は未実施。新profileのnative readinessは未接続条件を理由付きで拒否する。後で各判定を実証した範囲だけ更新する。Mac Studioの空き容量はこの段階の観測で約25 GiB。重い検証前に既存キャッシュと必要空き容量を照合する。
+
+### 2026-12-09: intermediate compilation explicitly authorized
+
+The user explicitly authorized the necessary intermediate type checks, targeted regression tests, and candidate builds on Mac Studio for kaspa-consensus-core, kaspa-consensus, kaspad, kaspa-pq-validator-core, and misaka-cli. This task-specific authorization overrides the full-implementation-before-build ordering for these checks. Public deployment and real fund operations are excluded. Root serializes Cargo against the existing target cache; each pass freezes and records the dirty development overlay and expected full HEAD. Compilation is not evidence of operational acceptance.
+
+### FastFinal600 development verification pass 01
+
+- Mac Studio authorized intermediate check, baseline HEAD `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`, overlay source digest `85c0e182b92ea6e84db4717cfe43590d4bdc329ff9dd63d80c55584a1d974b5c`; metadata preflight and existing build-script Git fixtures exited 0.
+- Exact Cargo command/flags/environment and all-input manifest: parent directory `cargo-fastfinal600-check01-20261209T110741Z.json`, `snapshot-fastfinal600-01.json`. Existing cache reused, locked/offline, jobs 2, EVM and existing private/paid test features preserved.
+- `cargo check` for the five authorized packages exited 101 after 72.19 s: wrong exported wire macro path in new CycleTerms and one missing borrowed hash in Court. No source changed during the check; disk guard did not trigger. These are compile failures, not regression or operational results.
+- Next overlay fixes those errors, binds the explicit Court policy, adds native lease admission and real BMR1 holds, exact saved hold pointers, authenticated clock sweeping, replay/restore validators, global carrier slot uniqueness, runtime retirement tombstones, journaled existing fee adapters, and a typed native service-income reader.
+- Unfinished integrations remain repeated native VSS/Ready/EXEC/PANEL, deterministic native header admission, funded ms Court supplier consent, automatic fee selection from proved income, and ordinary timed all-copy GC orchestration. The activation gate remains closed. Neither a seven-day run nor any public deployment has been started.
+
+### FastFinal600 development verification passes 02–05 and funded job integration
+
+All five authorized packages were checked together, including libraries, binaries and test source, with the same locked/offline feature set and existing target cache. Each pass used an exact manifest and full-HEAD build-script preflight. These were type checks; no Rust test was executed in these passes.
+
+| Pass | Source digest | Elapsed | Exit | Finding and correction |
+|---|---|---:|---:|---|
+| 02 | e9c5bd2c35aebde708bfd95323cf647b17488b0907e4924a95ed0ab5ddafb2de | 67.17 s | 101 | Private SchedulePlan import and missing borrow of sealed lease admission corrected. |
+| 03 | f87bc2056bb45a96aa64d40d02e075d5510343c919f59e42de7786a094136ba6 | 102.13 s | 101 | ML-DSA verification-key construction corrected to the actual fixed-array constructor. |
+| 04 | c6081b5af0c5d55e29e08aced2bccb1b5bc76a4e6b9e963bcbdc82a75b68d0a1 | 107.34 s | 101 | Four ReadyFees tests used the old signature; updated to native locked-principal-aware fixtures and added the locked-input refusal case. |
+| 05 | 6e3d00c570f8427e8201a7b5193d5f592541d5c72504218c2bcaffa7d6fea790 | 172.39 s | 101 | One lease fixture omitted exposure and another unrelated fixture contained it; both corrected. Main package artifacts progressed, but overall check failed. |
+
+Source changes during these checks: zero. Disk guard: not triggered. Evidence is outside this checkout under the parent directory, in snapshot-fastfinal600-02.json through snapshot-fastfinal600-05.json and the corresponding cargo-fastfinal600-check02 through check05 JSON/log/result files. This dirty development overlay is not a distribution release and does not change the embedded base commit.
+
+The next integrated source adds a signed, finite JobOffer before randomness: separate input-owner, reward-owner and fee-payer ML-DSA consents; actual native reward reservation; an exact locked Original fee UTXO; bounded job/cycle and Court service capacity; and explicit selected-anchor and resource commitments. Real EXEC adopts the already held reward reservation atomically, preserving its original allocation epoch, acceptance DAA, liability and day/burst clocks. It does not release and re-reserve. Tests cover unchanged principal/clocks, exact apply/undo, duplicate handoff, and changed quote refusal.
+
+Original source publication and ordinary UTXO payment are distinct. A source must carry a sealed exact funded proposal. The ordinary mergeset path permits only that exact signed transaction/input through the PALW fee lock, retains independent DNS/escrow restrictions, and forces full script validation. Only actual accepted native spending creates the paid receipt; Final and new success effects require that receipt for the same offer/claim. Late unused proposals expire without pretending to have paid.
+
+Recurring v2 BGW preparation now has native queue-derived independent EXEC/PANEL round references, actual selected-clock phase cuts, bounded tagged public and Ready records, undo/restore verification, and exact serialized stock charging. Root connected its ordinary QF1 update, before-cursor advancement, delta replay and snapshot restoration. Fresh tagged EXEC close/certificate and the normal resident secret exchange/producer are subsequent integration work. Deterministic authenticated header transport remains a separate unfinished requirement. Activation stays closed.
+
+New Court booking and owner consent preserve old signed DAA liabilities while adding separately typed absolute-ms duties. Exact proposal/paid receipts, compact rights and heavy-payload release remain separate. The shared managed-archive engine is connected to the resident holder, but complete copy inventory and actual six-hour physical reclamation are not yet demonstrated. Signed protocol packets now persist intent before the first randomized signature and the exact complete funded packet before publication, including crash refusal on a bare intent.
+
+Public deployment, real-fund transactions, a new multi-node operational run, and the continuous 1,120-cycle acceptance run have not been performed.
+
+
+### 2026-12-09 最小検証GC2への方針修正とFinal間隔600秒の維持
+
+ユーザーが採択したG14 1席＋独立Gate C 1席、600秒開始周期、6時間公開反証へ変更する。追加指示「Final間隔600秒保証は維持する」に従い、正規Native Finalの初回・隣接・末尾空白を含む最大600秒を受入条件に維持する。指定元RFCが作業中に更新されたため確認し、ユーザーから「最新版の周期ごとに1件選出・target比較なしを基準に実装する」の明示回答を取得した。途中の自然当選・難易度調整案は新版に採用しない。
+
+指定元の採択節を候補の既存RFCへ反映し、関連ADR・PRINCIPLES・GOALSを同期した。20 RFC／20 ADRを維持。元checkoutのHEADと14文書のSHA256、今回の文書遷移差分はcheckout外 minimal-gc2-revision-20261209/source-manifest.json と adopted-policy-transition.patch に記録した。旧署名済み契約と過去の試験結果は変更しない。
+
+- 新規登録と選出: 固定した適格集合から1件。新版はtarget比較をせず、元Claim・登録・集合・独立乱数・選出の証拠を結ぶ。検証失敗時の同周期繰上げは行わない。
+- 再実行: G14と独立Gate Cの別運営者が各1回完全再実行する。両承認の暫定receiptと既存SuccessFinalの経済効果を分離し、未採択consumerのcredit・確認量を発生させない。
+- 公開反証: 両承認と認証済み供給条件を満たしてから6時間。適時に受理された未決事件、供給義務、証拠不足、回収を保全する。旧草稿の5時間30分強制終端・6時間強制削除を新版で用いない。
+- 回収: 新ArchiveReleaseはversion 3。実native解放証拠と選択／確定枝の一致、復元境界を確認する。RPCはpublicRefutationWindowとpayloadPinsを返し、絶対6時間TTLのretentionDeadlineMissを除去する。容量超過では新規受付を抑え、解放可能な旧資料のGCは続ける。
+- 検証: 24時間144周期、72時間432周期、7日1,008周期。Final600秒超過・空集合・役務不足・搬送遅延を失敗母数から除外しない。実支出可能な受取資金の次仕事への再支出を別に確認する。
+
+未完成の決定的header-grant草稿2ファイルはSHA256を保ってcheckout外 fastfinal-superseded-drafts-20261209へ移し、新profileの必須fieldと未接続module exportから外した。既存のPoW検査・既定presetは変更していない。Final600秒の受入条件を外す変更ではない。実搬送を含む最大間隔の証明・実測は未完了である。
+
+check05は終了101で、修正対象のtest fixtureの型不整合を検出した。check06のsource固定preflightは成功したが、別Goalの同一targetでCargoが動作していたためrunnerが開始前に拒否した。別Goalのプロセスは停止しない。現在の方針修正を統合した後に新しいsource manifestを作り、すでに許可された対象型検査・回帰・候補ビルドを直列で実施する。現段階の新版は実ノード・7日無人運転・資金循環の合格を報告するものではない。
+
+### 方針修正チェックポイント07の実装範囲
+
+追加した palw_minimal_selection_v1 はtargetを持たないOriginal署名形式、有限・正規化候補集合、集合固定後の独立乱数、空集合又は一件選出、同周期の結果改変拒否を扱う。順位は事前固定の集合・round・seed・Claimから導き、公開後に変えられるcertificate／carrier IDを順位入力にしない。palw_minimal_review_v1 はG14とGate Cの別domain署名、元選出・Original・WorkKey・4 roots・結果、固定候補順、別operator/control group、元期限を照合する。これらは構造・署名・純粋計算の実装であり、native受付の完成ではない。
+
+新しいOriginalのnative受付、CLAIM・G14・Gate Cの独立した証明書、資金付き役務lot、運営者支配の認証issuerは未接続である。minimal_selection／minimal_reviewのnative境界は、実証拠がなければNone、偽の新namespace行やdelta・snapshotは拒否する。公開供給開始も保持署名から発行しない。新profileのactivationと通常workerはこれらの不足を明示して署名・処理開始前に待機する。読み取りAPIや暫定receiptだけで新Native Final・credit・経済効果を作らない。
+
+Courtは公開窓の半開境界と未決pins、旧契約互換、実native解放を前提とするArchiveRelease v3へ修正した。現段階のPublicWindow receiptだけの保存行は、未接続の供給issuerを補えないためlive・delta・restoreで拒否する。managed GCはcapacity超過でも解放済みの別Claimの回収を継続する。ここでのadmission flagはhot inventoryの有限上限であり、物理空き全量・次job予測・全backup copyの容量証明ではない。
+
+Final600 monitorは独立観測evidenceと実native First Finalを分け、初回・隣接・末尾空白、重複、時計逆行、停止、reorgを有界に記録する。旧経路のlive tipで初めて受理されたFinalだけを認証し、古いFinalの歴史照会で現在のgapを埋めない。新版のactual Final readerと独立observer artifact接続は未完了であり、通常progressはnot_observedと原因を表示する。
+
+新規回帰は選出5件、2席承認／順位3件、偽native承認1件、Final monitor7件と通常待機1件、Court境界・pin・偽window・復元・GC等を準備した。実行結果は未取得。担当3名が編集を止め、主担当が型検査用のsource07を固定する。Rust静的parseとgit diff --checkは成功、今回の規範節から35個の文書リンク先ファイルを確認した。公開運転、7日受入、実資金再投入の合格は未取得である。
+
+
+### 2026-12-09: CCU・モデル別自然targetへの追加採択
+
+ユーザーは最新版RFC-0013 §10の実装を指示し、確認への回答で「今回の最新版RFCを優先し、自然当選・平均600秒に変更する。Final間隔600秒の上限保証は撤回する」と明示した。前節のtarget-free周期一件選出とFinal600最大間隔はこの新規版では撤回する。旧試験・過去の判断記録は書き換えない。16正本文書のSHA256と20文書の同期差分は checkout外 minimal-ccu-revision-20261209/ に保存した。
+
+さらにユーザーは次の更新規則を採択した。認証済み完了窓の時間L msと一意当選数Nについて、N>0は floor(現在target * L / (600000 * N))、N=0は事前指定の一回増加上限へ進め、共通上下限と一回の変動比で制限する。時計・履歴不足では更新せず理由を残す。空振り・供給不足の時間を除外せず、将来の新規登録だけに適用する。観測窓・初期値・上下限等の公開具体値と発効は別途決定する。
+
+型検査08〜11はいずれも終了101、Rust実行テストは未実施。全実行でsource変化0、容量guard未発動。08は21.03秒（digest965a65e8…f135）、09は72.23秒（8c3117c8…db2）、10は67.29秒（cdf3c200…e33e）、11は126.67秒（558eee04…355c）。NativeHeapへの新署名・資金proof列挙、参照/値と型導出、不要な未接続旧草稿の除去を行った。11の残りはnative fee pathのimport2件とprivate field読出し1件で、importと読み取り専用getterへ修正済み。再検査はCCU統合とsource固定後に実施する。ログ/result/snapshot-fastfinal600-08〜11は親ディレクトリに保存。
+
+現在の実装分担は、共通checked meterとMAD2登録をprofile担当、両席CCU署名と局所Court帰責をCourt担当、通常workerと有限複数slot/再開をautonomy担当、広幅target/報酬式・native snapshot・共有fold/restoreと文書を主担当とする。基準HEADと単一worktreeは維持。新profileの公開preset、実資金操作、公開配備、7日受入試験は開始していない。
+
+### 新規Native接続を完成させるための具体的判断案（未採択）
+
+RFC-0011/0009/0015が残している運営者境界、公開供給の開始根拠、暫定Workのconsumer条件には、native issuerの入力となる規則が必要である。AGENTS.mdの「未規定のプロトコル・合意経路・経済制度の追加禁止」に従い、未採択のまま役務や報酬のauthorityを発行しない。以下は実装候補であり、ユーザーの採択前に有効規則と扱わない。
+
+1. 運営者境界案: operator鍵と実Bond所有鍵が同じcontrol-group宣言へ同意し、選出前に固定する。同一operator、同一Bond所有者、同じ登録済control-groupの兼任を拒否する。別鍵による隠れた同一支配を暗号学的に否定できたとは主張せず、虚偽申告は具体的署名・所有権証拠による事後Courtの対象とする。モデルBFTへ新しい運営者選出権限を与えない。
+2. 公開供給開始案: 元Claim/四Root/モデル・入力・仕様/必要資料範囲を固定した公開Manifest、元本付き供給同意、有限の公開要求・反証保護枠、事前固定した取得検査の正規native成功を揃えてから6時間を開始する。資料そのものは通常P2Pで共有する。限定検査の成功を全byteの常時取得証明とは呼ばず、適時の未履行供給事件は報酬・lot・資料を保全する。検査の選択法・数・応答機会・bytes等は明示profile設定とする。
+3. consumer案: 新版の暫定承認Workは、公開6時間終了かつ適時の未決Court/供給義務の全解決までは後続確認・ExecCredit・合意weightへ0として扱う。その後も元の認証・成熟・一回性が成立した用途だけへ一度付与する。旧契約、既成立第三者権利、独立して成立した正規役務の支払権は保全する。運転資金はこの待機期間と未決分を別途賄う。
+
+
+### 2026-12-09: Native境界3案のユーザー採択
+
+前節の3案をユーザーがすべて明示採択した。運営者は選出前のoperator鍵・実Bond所有鍵の支配グループ共署名で判定する。公開6時間の起算には両席一致承認、固定した資料Manifest、資金付き供給同意、有限の公開要求／反証枠、事前固定した取得検査のnative成功を要求する。暫定Workは6時間と適時未決事件の全解決まで後続確認・ExecCredit・合意weightへ0とし、解放後も元の用途別条件・一回性を確認する。旧契約と独立した役務支払権を保全する。検査数・時計／期限等の公開具体値と発効は引き続き未設定である。
+
+難易度native履歴の並行レビューでは、最大Job CCUの申告値依存、欠落／重複観測、時計の自己整合のみの検査、容量不足が通常foldを失敗させる経路を修正した。最大CCUは承認済みmeterと当該Jobの実登録geometryから再算定する。実Originalのimmutable CCU/clock receiptと窓を双方向照合し、同一Claim・受理点の重複を拒否する。新snapshotは同deltaの実cursorと受理点へ結合する。保持容量不足は固定長の保留状態とし、closed ownerへの新snapshot配置を拒否する。旧観測がある時刻と同じ時刻で保留窓を閉じない。これらの型検査・回帰の実行結果は次の検証記録で確定する。
+
+既存PostFinalPolicyは正の最大報酬予約を要求するため、その条件をquote段階でも明示拒否理由とした。実Jobのfloor結果が0になる算術は維持し、実決済時の0原資は旧positive Awardを捏造せず新版の一回終端として接続する。予算枠の解放と、実UTXOの返還・支出可能性を区別する。
+
+### 2026-12-09: 5パッケージの型検査15 成功（native接続の実装継続）
+
+- `cargo check --keep-going --locked --offline -j2`、対象 `kaspa-consensus-core / kaspa-consensus / kaspad / kaspa-pq-validator-core / misaka-cli` の `--lib --bins --tests` は exit 0。機能 `kaspad/private-integration-clock,kaspad/evm,misaka-cli/paid-devnet`。
+- 記録: `../cargo-fastfinal600-check15-20261209T151108Z.result.json`。102.29秒、終了時空き 28,500,713,472 bytes、検査中 source 変更なし。事前 source manifest digest `163fc23753105aadc4fa67eea468f28c1a6f2d3bd76caeea8d9c76787feb418a`。
+- 12〜14の型エラーは各記録に保持。Hash64型、強い履歴参照、非標準Errorの変換、テストfixtureの新しい任意項目を修正した。テスト実行、native有効化、公開配備、無人運転合格を意味しない。
+- 凍結を解除し、採択済みの運営者宣言、3用途VSS/EXEC、独立2席、資金付き公開資料検査、6時間終了と未決事件保全、CCU決済のnative経路を接続する。
+
+### 2026-12-10: ユーザー指示による実装途中のローカルcommit
+
+ユーザーの「ここでcommitして」に従い、現在の差分をWIPチェックポイントとして固定する。今回のcommitは実装完了、全差分のコンパイル成功、Rustテスト合格、native有効化、資金循環・7日無人運転の合格を示さない。
+
+- 採択済みの基準は自然当選・平均600秒、モデル間は事前固定したモデル別target、同一モデル内のJob差は共通meterによるCCUと報酬原資で調整する。最大Final間隔600秒とtargetなし周期一件選出は撤回済み。
+- 型検査15はその時点のsource digest `163fc23753105aadc4fa67eea468f28c1a6f2d3bd76caeea8d9c76787feb418a` で対象5パッケージのlib/bins/testsを確認しexit 0。その後の差分は今回まだ型検査していない。Rustテスト実行・新候補ビルド・新しい実ノード試験は未実施。
+- その後、採択済みの運営者宣言、EXEC/G14/Gate Cの3用途publication、Originalの保持資源境界、署名済みreview期限、公開資料policy、正確なCCU報酬と未使用予約額解放、0原資の一回決済記録と既存MOE3決済への接続を追加した。通常入口・native issuer・復元・consumer・worker間の統合は途中であり、未接続のAPIと有効化拒否を含む。
+- 次の作業は、actual EXEC close/registration履歴、複数自然当選を含む検証集合、独立2席のnative承認、資金付きManifestと取得検査、公開反証終了・未決保全、実Finalと経済consumer・通常resident処理の接続を完了し、同じ固定候補で型検査・対象回帰を実行すること。
+- 既存の検証ログ、source manifest、旧草稿の保存分はcheckout外の親ディレクトリに保持する。秘密鍵・DB・署名journal・モデル資料・ビルド成果物はこのcommitの対象に含めない。
+- 今回の操作範囲はローカルcommit。push・公開配備・実資金移動・ノード運転は行わない。
+
+保存直前の静的確認では、`consensus/core/src/palw_state_v2/minimal_review.rs` が宣言する `admission`・`finality`・`rows`・`funding` の対応モジュール4件が未作成であることを確認した。このチェックポイントは現時点でコンパイル可能ではない。型検査15の成功を今回のcommit全体へ適用しない。ユーザー指定の時点を保存し、未作成部分の実装は後続作業として残す。
+
+## 2026-12-10 JST — c462db653の統合と後継世代の通常無人経路
+
+利用者の「remotedesctopを使用して完成まで続けて」に基づき、`ce47982d7fff2f604847af5e3d3f02a024a16575` を統合先として、`c462db6536933345487c9575643fed273b23ea16` の未完了マージをこのworktreeで継続する。元90競合のbefore-imageは `../rdc-c462-completion-evidence-20261210/initial-unmerged.tar.gz` とGitの元commitに保全した。先の5package中間検査許可と同一Claim完了依頼、および今回の継続指示に基づき、必要な統合版の型検査・関連回帰・候補build・既存隔離4台実証を主担当が直列管理する。公開網の配備・Fence発効は別工程のまま。
+
+`c462db653` のminimal_review v1草稿は、統合先にある元Job v2／最小GC2 v4の完了実装と同じschemaではない。未作成4moduleを重複して作らず、元候補snapshot、独立役務、既存Final所有権、固定料金、実供給起点6時間、確認Work、C−U発行とI17一回性を保つ。過去節のtargetなし一件選出、Final最大600秒、旧未接続草稿、旧検査結果は歴史記録であり、今回の採択規則・合格証拠として用いない。
+
+| 判定 | 統合で扱う通常経路 | 現在の証拠と残作業 |
+| --- | --- | --- |
+| 元契約とminimal_review | native Original、snapshot、役務割当、実lot、Final所有権、料金・保存復元 | source統合中。統合候補のコンパイル・実受理は未確認 |
+| 複数当選 | 同一周期のClaim×役割allocation・current・replay、bounded enumeration | 回帰source追加。実行前 |
+| 0額 | 元dueで未発行予約の解放とexpired dispositionを同一deltaへ記録 | 通常expire_deferred_awardsのreplay/revert・二重解放拒否回帰source追加。実行前 |
+| 世代移行 | 認証済みROLE後継と鍵、元8署名CycleLease、EXEC/PANEL準備、次Job | 有限policyの通常worker生成・署名交換・再送とsource/currentの照合を接続中 |
+| 同一Claim | 承認、資料実供給、6時間反証、Final、決済、後続確認Work | 同一隔離4台での自動受理をこれから観測。旧候補の成功は転用しない |
+
+600000msは開始周期であり、自然当選件数やFinal成立の毎周期保証ではない。完了は同じ隔離4台が世代をまたぎ、手動Job投入なしで後続の採掘と確認Workを実受理した証拠で判定する。署名済み期限・責任・既存DB・実鍵・署名journal・Court資料を保持する。新規公開profileや未認証authorityの値を推測して埋めない。
+
+### 統合検査05後の通常起動・モデル提案の接続（2026-12-10 JST）
+
+統合dirty overlayのcheck01/03/04/05はすべてexit 101であり、合格扱いしない。check02は共有cache lockでCargo開始前に止まり、検査結果を持たない。check05は8packageのtestsを対象に287.98秒実行し、source変更0、HEAD不変、容量guard停止なし。log SHA256は `649436de805c82554fbd1964a3ffd5b1d6a8f4f9452244f4bb91f484d3c03265`。既存sealed admissionを外から変更せず、test leaseの元容量をseal前に設定するfixtureへ修正した。workerの有限範囲・Outpoint比較・ML-DSA公開鍵の固定長・test初期値を実際の型へ合わせた。署名対象の列順や残高・期限の条件は緩めていない。
+
+今回の起動接続はprivate archival nodeだけを対象とする。既存DBの全marker factory出力を検証済み旧Paramsと照合し、cold validation後の実accepted native point/root/採用履歴を同じopaque witnessで確認してから、旧marker全bytesをimmutable intentに残して新markerへatomic replaceする。再開時もdirectory fsyncを完了し、旧設定への巻戻し・別descriptor・wrong adoption anchorを拒否する。新markerが実台帳採用の証明になるわけではなく、actual first active childの受理を別に確認する。pruned activation importの対応を主張しない。
+
+同じstartup witnessからaccepted headerとselected clock cursorを照合し、元のprivate clock bounds内でprocess clockを復元する。clock command fileは書き換えず、通常worker開始前に復元を完了する。processor未開始をtransitionalとする通常worker用readiness predicateは、このcold startup専用境界では使用しない。durable import stable/flags/epoch、既存anticone完了API、cold native historyの検査は維持する。
+
+新CCUモデルは、実登録TIR/decoderと採択meterからwork/graph/ruleを導出し、通常のMAD2 proposal・HEX64・MWACCU01の3carrierを個別funding・事前Mass見積り・実native opening markerへ結ぶ。旧BFT YESを新モデルのauthorityへ読み替えない。既存 `prepare-mad2-model-proposal --output-packet` と `MISAKA_HEARTBEAT_MAD2_PACKET` のatomic local publicationを使い、個別RPC送信は3carrierの同block受理を保証しないため拒否する。heartbeatのreviewed parentはGC2 SecurityParentを返す既存semantic APIで照合する。
+
+13fileのpending patchと8fileの型修正を統合し、21fileのparse-onlyとgit diff --checkは成功した。証跡はcheckout外 `../rdc-c462-completion-evidence-20261210/` の `pending-application01.json`、`root-check05-fixes.json`、`ccu-followup-application.json`、`root-integrated-startup-ccu-parse.json`。新snapshotで統合型検査を続ける。Rust回帰、固定candidate build、同じ4台のnative adoption/restart/世代越え/6時間Final/後続確認Workは未実施で、未設定の数値profileを推測して有効化しない。実DB・実鍵・署名journal・clock/permit・fleet processはこの実装作業では変更していない。
+
+## 2026-12-10 JST — upstream integrationの履歴の取り込み
+
+以下は別integrationブランチの ce47982d7..a614342e3 の保存済み作業記録である。そこに記された旧候補の検査・回帰・実機結果を、このc462統合候補の合格証拠へ転用しない。既存のc462統合記録、失敗ログ、未実施の実機gateは上記のまま保持する。
+
+Further integrated typechecks advanced through core, validator and remote crates; repaired one public ML-DSA library call and explicit path-module resolution, then 13 consensus diagnostics involving configuration references, complete outpoint keys, Hash64 iterator values, source-context accessor, sibling reader visibility and template carrier borrowing. No protocol/authority/threshold changes. Obsolete prior-day local consensus/core .rlib/.rmeta objects (53 files) were verified idle/unopened and removed under the existing 2026-12-07 cleanup authorization; all executable artifacts/native dependencies/DB/keys/journals preserved. Free bytes 27,927,638,016 to 35,323,564,032, receipt ../rdc-same-claim-settlement-20261210/obsolete-intermediate-cleanup.json.
+
+
+## 2026-12-10 JST: fixed P2 settlement candidate compilation and capacity admission
+
+The current user requested isolated same-Claim actual settlement through POSITION. The held four DBs remain at blue5565/DAA2782 while preparing a single reviewable candidate; no public deployment or Fence is in scope.
+
+Resolved integration build errors in RPC session ownership, CLI retained owner arrays, explicit Hash64 imports, wallet quoted-send compatibility and canonical outpoint ordering, CLI argument Debug derivations and error diagnostics, holder payer identity, holder helper visibility and task-join error propagation. The last preliminary --tests check reached all production targets and stopped only at a test mock using an outdated pruning-import result type; that mock now uses the canonical alias without changing assertions. Earlier failed checks and immutable source manifests are retained in ../rdc-same-claim-settlement-20261210.
+
+Normal GC2 PLAN/DEAL funding admission now recognizes the exact active capacity descriptor policy ID and SharedSupply, requiring the original service quote. Existing legacy policies, enrollment cutoff, cohort/source/consent checks are preserved. Five pinned-native-fixture regressions cover absent/early capacity, modified canonical fields, stock mismatch, legacy/cutoff compatibility and cohort separation. This is an implementation connection, not capacity adoption.
+
+Next gate: clean fixed-head --tests check, frozen historical1257 selection plus explicit supplemental tests, native owner tests with the held5565 fixture, and Node/CLI build. Runtime switch and collateral/authority actions remain gated on actual successful receipts. Prospective16phase/2GiB ten-attempt funding/capacity evidence is outside the source; exact native parent/ROLE and combined quotes are still required before adoption.
+
+The clean414ae check reached the later CLI library test target and exposed an exactly duplicated post_final_quote_bounds_tests module. Compared both complete module bodies before removing only the second copy; all8 unique names and assertions remain. The failed immutable check is retained. The separate rdc-wip-c462-merge worktree is compiling on the Mac; this task will wait for compiler/cache availability without stopping that unrelated build.
+
+The full working-revision --tests check passed: cargo-p2-test-fixture-fixed-check-20261209T203423Z, exit0,102.33s, no source changes or disk-floor stop. Fixed2 public-key array copies in minimal operator signature fixtures and explicitly initialized the3 absent inactive fast-job/review transfer fields in2 EVM fixtures; every assertion remains unchanged. The changed operator/EVM fixture modules are added to explicit supplemental native selection. The build controller records and rechecks the exact held5565 native fixture environment/manifest for owner execution, preventing a fixture-less pass from satisfying runtime gates.
+
+
+## 2026-12-10 Same-Claim settlement: ordinary retirement and exact capacity review
+
+The user authorized completing settlement of one immutable Claim on the existing isolated P2 fleet. The fleet remains held at blue5565 / DAA2782; no Claim settlement, key generation, retirement, replacement collateral or capacity activation has occurred in this step.
+
+- Added the ordinary Bond Retire command to the existing paid-devnet CLI allowlist. Network, loopback, owner, native retirement, fee and retained-liability checks stay in the ordinary implementation; withdrawal is not enabled by this change.
+- Added bounded read-only `getPalwFenceSchedule` view `gc2-capacity-adoption-review-v1`. It reads the actual native selected-parent poststate for the next candidate, binds its inner state root, native virtual clock and current unsigned successor, and optionally invokes the unchanged native capacity adoption predicate. The existing selected-parent carriage view is one block older and cannot be relabelled as the current anchor. No synthetic child, manual state override or activation is produced by the reviewer.
+- Added five native regressions for actual source point and root, no mutation, all unsigned-component barriers, actual candidate clock/window and detached ROLE selection.
+- Corrected the follow-on job-limit regression fixture: it omitted the follow-on goal and therefore selected the legacy 4096-job limit while expecting the 64-job follow-on limit. The corrected fixture supplies valid public role inputs and checks acceptance/rejection at 64/65 and 4096/4097. Production job limits and confirmation-work rules are unchanged.
+
+Validation before these changes: clean bf0778e9f7f6c5309838ed2c16afdb7858eb9c82 check and nine-target test compilation passed; historical native selection passed 1239 baseline cases plus9 postfinal cases with9 pre-existing ignored tests. Supplemental tests retain five failures in the new public activation path because public T12 has native width180 while that path's shared calendar requires width10. Removing the native guard or changing the public fixture would conceal the incompatibility. The isolated P2 width10 path is the task scope; public activation remains absent and public release is blocked. The whole supplemental suite is not reported as passing. A separate CLI supplemental failure exposed the fixture issue fixed above.
+
+The source and test preparation below are not evidence of settlement. Next: fixed-source check, affected native regressions including the retained baseline, actual owner-rejection fixture and CLI preflight, candidate node/CLI build, same-profile four-node recovery, ordinary participant replacement and later capacity admission. Keep original signatures, Court material/obligations and custody intact. Evidence lives in `../rdc-same-claim-settlement-20261210/`, including `public-width-blocker-isolated-scope-assessment.json` and `capacity-adoption-review-draft-v1/manifest.json`.
+
+
+## 2026-12-10 JST — 後継鍵とROLE公開の自動継続を追加確認
+
+利用者の今回の完了条件は、同じ隔離4台でROLE後継選出・鍵認証、次EXEC/PANEL、次Job、実Original、後続確認Workの実受理を通常workerだけで連続させること。開始時点でHEADは `b4a0fadfb15e2578f07eafc280f101228a21f454`、元90競合は0件であり、a614342e3e1fの既存統合差分と未コミットのCCU見積り変更を保持した。
+
+読み取りレビューで、通常workerから新任TB1KEY06を作る入口、および未知の後継assignmentへ有限の権限でROLE公開carrierを送る入口が不足していることを確認した。既存CycleLeaseやJobの署名を鍵登録権へ流用せず、元Bond所有者と運用鍵が同意する用途別・有限のlocal authorityを追加する。既存ML-DSA-87 keyset、nativeのROLE結果・既定日程・元担保検査と通常payer経路を再利用する。新規鍵や合意ルール、無期限の署名・支出権は生成しない。
+
+`integrated-check07` は別Goalの候補ビルド待ちでCargo未起動・子プロセスなしを確認し、主担当が当該待機PIDだけ停止した。理由は上記通常経路の修正を一括統合してから検証するため。既存候補ビルド、DB、鍵、journal、公開網は操作していない。証跡は `../rdc-c462-completion-evidence-20261210/check07-queue-cancellation-successor-fix.json`。
+
+| 完了条件 | 実装入口と保持 | 必要な検証 |
+| --- | --- | --- |
+| ROLE後継鍵 | `successor_exchange`の有限owner/worker mandate、元native lineage、同一assignment/seatのdurable署名 | 別owner/worker・用途・lineage・日程・期限・上限を拒否、同一bytes再送、再起動/reorg後の署名lock維持 |
+| 後継ROLE公開 | 既存funding/outboxに有限purpose tokenを接続 | 未署名/権限外assignment・費用超過拒否、旧fixed fee rowsを維持 |
+| 4台のnative進捗 | `minimal-resident-state-v1` / `cycle-v1` / `claim-v1`。実選択tip・import epoch・native rootの固定読取 | moving snapshotをretry、行数超過を拒否、未認証rowから確認権を作らない |
+| 後続確認Work | retained source confirmationを既存native所有権・一回消費で再認証して表示 | 後継の新Job/Original/独立両席/6時間後Workと元Claimの実確認集合を4台で照合 |
+
+native観測5ファイルをreviewしたexact bytesで統合した。元候補manifest作成後に更新された2ファイルは、旧hashを残して適用receiptへ現hashを記録した。source構文・型・回帰・実動は区別し、この段階は実動合格ではない。CLIの新authority準備・署名・検査候補は `pending-duty-key-cli`、workerは `pending-successor-duty-keys-review`、読み取りobserverは `pending-autonomous-acceptance` で準備する。隔離4台の新worker設定・native有効化・実受理は未実施。
+
+
+### 同時進行する統合差分の照合（2026-12-10 JST）
+
+後継鍵・ROLE公開候補と、0円の元due終端・完全capacity preflight・native観測の候補を同じソースへ揃える。共有の最新調整メモは `../rdc-c462-completion-evidence-20261210/COORDINATION-c462-source-validation.ja.md`。`pending-minimal-expiry` は実foldへの未接続を修正中であり、旧P2全体へのbroad sweepや資金解放のbatch遅延は採用しない。`pending-ccu/full-capacity-preflight` の3file候補は既存unsigned検査とactual reserveの判定を共通化し、独立review待ち。観測getterは論理certificate IDとactual accepting blockの最終照合が残る。これらが揃う前の構文解析・旧check結果を統合完了と表示しない。
+
+check07はCargo未起動で停止済み、source driftの観測receiptと既存の安全停止receiptを両方保持する。最終の回帰runnerは従来1257件と9ignoredを維持し、actual9target listsから追加選択を検証して同一lock下で実行する版へ更新した。最終HEADと全追加sourceへの明示的なselection plan更新が必要で、旧planのpinsを黙って差し替えない。実行は単一の固定候補・単一の共有cache担当に揃える。
+
+
+## 2026-12-10 JST — c462通常無人経路の検査候補固定
+
+統合rootがa614342e3e1f9f6b894407ab6ae8c76de5f4040aの通常マージ競合を解消し、後継ROLE鍵認証、有限ROLE公開、署名前の実容量検査、既存義務を継続するfunding分岐、native受理点の観測を同じ候補へ統合した。公開配備・Fence発効・実fleet切替はこの固定では行っていない。
+
+| 受入条件 | 通常入口・保持する状態 | 固定時の確認と実行gate |
+| --- | --- | --- |
+| 元P2と新Minimalの共存 | 明示Minimal activation、元Job v2 / Original v4、旧deferred due namespace | 旧90競合とa614差分を保全。統合型検査・既存native fixture回帰・同一4DB復元はこれから実行 |
+| C=0と未決責任 | ordered_prefixとrehearsalが同じnew-due owner検査を呼び、generic budget clockにもexact pin集合を渡す | 元dueを変更しない。非ゼロliability、atomic expiry/undo/redo、旧経路保持の13新component testsは未実行。全fold/cold restore成功とは数えない |
+| 後継ROLEから次Job | 既存owner/worker/channel鍵、有限DutyKeys authority、durable intent/packet、native successor edge、既存CycleLeaseとpayer authority | 同じ鍵・journalで再開し、署名・原資・世代数の上限を維持。実ROLE/鍵/EXEC/PANEL/Job/Work受理は4台で追う |
+| 容量不足でも既存義務継続 | native Job preflightとactual installed capacity読取、Job error後の独立common/P2 funding | 新Jobを署名/送信せず既存義務を継続。actualResourceUsageは単一selected sourceのnative数量で、全期間受付保証ではない |
+| 同一Claimと再開の証跡 | native actual accepted block/DAA、innerRootとcommittedRoot、offer.messageのnative長/SHA、同一4台の共通event後poststate | 大きい観測器は外部evidenceに保持。明示restart receiptと実current journal provenanceを照合し、fixtureを実運転の成功へ流用しない |
+
+適用receiptは `../rdc-c462-completion-evidence-20261210/` の `root-minimal-expiry-with-pins-application.json`、`root-native-capacity-diagnostics-application.json`、`root-native-job-signing-message-application.json`、`root-full-capacity-preflight-application.json`、`root-job-funding-continuation-application.json`、`successor-duty-keys-applied-20261210.json`。変更前backup・base/proposed SHA・差分を保持している。
+
+型検査は同一固定sourceの8package（consensus-core / consensus / kaspad / misaka-cli / palw-remote / palw-sdk / rpc-service / pq-validator-core）を、既存EVM・paid-devnet・private-integration-clock付きで直列実行する。回帰は1257歴史選択・108supplemental・旧追加140・ignored9を維持し、後発source testsをactual native --listから一意に解決する。public width180/10の既知5失敗は除外・xfail化しない。隔離Minimalの採択width10の適合性とは別に報告する。旧snapshotの合格を新候補へ流用しない。
+
+固定full commit、全input manifest、build.rsの実40桁commit照合、Cargoログ・resource/disk監視、native実行結果と最終node/CLI digestはcheckout外evidenceへ記録する。検査中のsource変更は停止理由とし、原因修正をまとめてから再固定する。具体的な隔離profile/有限運転値は新候補のunsigned meterと実native容量を照合して決める。元期限、自然target、実独立性、旧DB/鍵/journalを推測値や強制成功で置き換えない。
+
+
+## 2026-12-10 JST — check08のコンパイラ診断を修正
+
+固定a7107e629の8package check08は277.74秒・exit101で終了し、source/HEAD/native fixture不変とdisk guard未発動を記録した。実診断はRPCからcore-private Original取得関数を呼ぶE0624とCLIの大きなjson!によるマクロ再帰上限の2種類。旧結果を成功へ読み替えず、元ログとresultを保持する。
+
+既存checked Original locator/sourceから6 scalarだけを返すprivate-fieldの読取projectionを追加し、RPCをそのgetterへ接続した。元source/issuerの可視性、認証、EXEC slot/reservation照合、pending状態、JSON schemaは保持する。CLIは各値の小さいjson!とMapへ分け、既存出力・値の式・評価順・エラー伝播を保持し、crate-wide recursion limitや新しいunwrapを加えない。変更は3source fileとこの記録のみ。
+
+証跡はcheckout外root-check08-compile-fixes-application.json、patch/base/proposed SHA、before backup、cargo-integrated-check08-20261209T235324Z.*。新しいclean commitと全input freezeでcheck09を再実行する。型検査・native回帰・固定node/CLI・同じ4台の実世代越え/6時間Final/後続確認Workは、この修正の時点では未合格。
+
+
+## 2026-12-10 JST — check09の後続型診断を修正
+
+2ec51b2d1の8package check09は313.07秒・exit101。前batchのRPC visibility/JSON recursionは通過し、SignedStage.model_admissionの初期化漏れ3件とROLE reference keyのu64/u8不整合2件を検出した。source/HEAD/native fixture不変、disk guard未発動を記録した。
+
+GC2 PLAN/DEAL、P2 PanelEnrollmentV2、および既存EXEC public-input test fixtureはcanonical model admissionの3carrier groupではないため、当該3initializerだけにmodel_admission: Noneを明示した。既存serde default/None省略とsubmit_stageのcanonical/metadata一致検査を保持する。ROLEは既存RecoveryPurposeの0/1/2を一度だけchecked u8変換し、同じreference_keyをlookup/entryへ渡す。panic unwrap、wire/authority/768上限の変更はない。
+
+外部root-check09-compile-fixes-application.jsonにpatch/base/proposedとbefore backupを保存。新しいclean sourceをcheck10として固定し、8packageの再型検査、同一freezeの9target native試験、固定node/CLI、同4台の通常世代越えを続ける。これらのコンパイル修正自体を実運転合格には数えない。
+
+
+## 2026-12-10 JST — RDC残作業の継続、回帰fixture修正と4台所有者拒否照合
+
+利用者の「残作業完了まで進めて」を受け、ローカル統合ブランチ `codex/rdc-resident-setup-integration` の既存checkoutを再利用する。既存P2の稼働候補 `a614342e3e1f9f6b894407ab6ae8c76de5f4040a` と新Minimalを含む統合ソースを区別し、公開配備・pre pushは実施しない。必要な対象回帰の修正・再検証を本依頼の残作業として継続する。
+
+固定5b1a53df4の9対象回帰は1,571件中1,543 passed /19 failed /9 ignored。既知の公開180幅と共通10幅の不整合5件を除く14件について、試験fixtureだけを修正した。CCUの正規primitive ID、通常UTXOのstorage mass、複数inputへの実entry、V2予算期間、割当epochとモデル昇格、Courtのcovered-material行、履歴seed後のcensus導出、未採択fast workerの通常open条件を正規入口に合わせる。受理条件、経済値、署名検査、公開設定および元の安全assertは緩和しない。CCU不正graphと不一致policyはそれぞれnative decoderとmeterで拒否する。
+
+同じ過去1257件・追加候補を保持し、既知公開5失敗も通常実行に残す。新たな型検査相当のtest compilationと回帰を一括実行し、未実施を合格としない。checkout外の `../rdc-c462-completion-evidence-20261210/continuation-regression-20261210/` にmanifest、full commit、同じcache/toolchain/flags、native fixture、test artifactと結果を保存する。Python reader・GC2 controllerの独立作業は別のevidence stagingで行い、検証中checkoutを変更しない。
+
+実4台では元owner recoveryが3 childrenを生成後、観測中の `GC2 virtual chain changed during the read` により証跡処理だけ失敗した。元failureを保持し、同じread-only oracleを再実行した結果、blue5568/DAA2783、同一block344ec26f…で全4台PASS。3件のordinary carrier受付、P2状態・新規責任lotが0、既存責任UTXOとsource/liability行の不変を確認。証跡 `../rdc-same-claim-settlement-20261210/continuation-rejected-carrier-readonly-01/result.json` SHA256 d13ed5ce44c320beadcfc0bddbc7150116cb9e1dc05f37bd5e5fe0169d663522。これを元operationの成功へ書換えていない。新しいClaimのFinal/受賞/成熟/MOE3/POSITIONはまだ未確認。
+
+
+## 2026-12-10 JST — 固定a243のnative検証・候補資格を完了
+
+固定 `a243b386b100a4d3d029e5e0b0182f351bcaacff` の9対象no-run02、8package check11、Node/CLI buildがexit0。実回帰1,571件は1,557 passed /5 failed /9 ignoredで、fixture修正対象14件が通り、新規失敗なし。既知公開5失敗と元runnerの失敗フラグを保持した。元511資料のSHA一致、39Rustパッチの吸収/後続実装への置換を照合した。詳細・全失敗名・証跡hashは [RDC native検証結果](docs/devnet/RDC_NATIVE_QUALIFICATION_20261210.ja.md)。
+
+固定Node SHA256 `d149f44137d8092aa5bca05a377b6617183c5fe7e0e40c8bd83c32f54a332a74`、CLI `accb5a0b52c38921685967c9da66359cfe897ab57fc1591393c714a1e2c89e60`。実埋め込みfull commit、旧P2のidentity、独立inodeの固定copyを確認し、実CLIの所有者拒否12ケースを実行した。秘密/資金input指定0、署名成果物0、submitなし、4台状態不変でPASS。最終candidate.json SHA256 `1a8381e01d3024276825f116818e8f47dde4c79f594ec9e2748ba43c33314cbe`。公開資格・runtime activation・同じ4台の無人循環は未合格。以後のPython/文書変更にnativeバイナリのcommitを付け替えない。
+
+既存P2 a614では元3childrenを再実行せずread-only recoveryを完了し、新operation SHA256 `93a742b1f005a812400bb8fd3dde26815bd492823e550cc7fedff35807568985` を通常runtime readerへ接続した。actual Gen5、blue5568/selectedDAA2783/virtualDAA2784、ROLE準備blue5750/releaseDAA2957、既存61fee routes完備を4台照合。replacement config SHA256 `45bcc19049f455d5f57f6dbef0b2173c16370ff54a04ebd893281158b2cca328` を作成した。
+
+最初の退役手数料float100,000,000 sompi（native fee250,000）は正規walletで1回だけ送信し、4台pendingを保存した。submitted SHA256 `613dae691af57fc49091ea8d817d5c708d2e626d5f8a2921d230bea56d5720d8`。pacerのreviewがRPCのsnake_case `is_orphan`をcamelCase `isOrphan`で参照して停止したため、まだselected childは進めていない。元v6 helper・failure・送信済みtxを保持し、実4台応答 `continuation-float1-mempool-shape-01/readback.json` SHA256 `07275da928345d49d0cc8d81ed9b51cdc9b8ead78f70ec341cc890c0b91e1ef1` に基づく新versionの確認処理で再開する。再署名/再送は行わない。後続Work・Final・受賞・GC2・MOE3・POSITIONは引き続き実受理待ち。
+
+
+### setup readerの実import経路を統合（2026-12-10 JST）
+
+5つの通常reader API、native RPCのrate clock key、controllerの正規reader pathを接続した。実controller先行importで再現したmodule owner衝突を修正し、61既存境界と8実import順序/owner境界の計69件が独立検証を含めてPASS。process/networkを禁止した検証であり、lease/setupの実受理ではない。setup02のexact5ファイルを統合し、実checkoutのcontroller.readerからのimport smokeとSHA/diffを確認。staging manifest SHA256 `2a55fd1881e6f8020d94822b33ac7a831194200eac368c61423b90fb3bc6bdca`、repository integration receipt `41420b08e827359bb2a82106c538676a345f78156b3d946a833d22806ba133fd`。元setup01と固定native候補は保存し、追加nativeビルド・fleet切替は行っていない。
+
+### 2026-12-10 600秒先行作業の実行証跡
+
+証跡: /Users/wata/Downloads/palw-testnet-work/rdc-600s-parallel-execution-20261210T021647Z。[実行結果](../rdc-600s-parallel-execution-20261210T021647Z/RDC_600s_parallel_execution_20261210.ja.md)、RDC_600s_parallel_execution_20261210.json、source-integration/result.json。
+
+| 対象 | 通常入口・保持 | 確認 |
+|---|---|---|
+| 既存P2/Claim | native StateProof、CourtState、moe3-award、元Original | 4台一致、16proof確定位置、元期限/locked報酬/資料/署名journal保全。cold-open未実施 |
+| 5 reader | preparation.reader/load_input→setup/minimal_worker_setup_v1.py→native inspect | DutyKeysとACK依存を修正、外部strong owner/cache検査保持、23/61/8成功。source実配置確認 |
+| 候補 | 固定Rust a243b386bと既存build/regression receipts | 1557成功/5公開失敗/9除外、14修正、新規0。今回追加Cargoなし |
+| 計測/再開 | event-schema→timing_analysis_v2.py | 22成功、独立反例5件。実時計・合意時計分離、reorg alias/世代混在/境界欠落を修正 |
+| 役務・枠 | public controller記録、Bond/fee/UTXO/capacity views | 4ノード/Miner/Panel1管理者。169UTXO一致、自由資金扱いなし。採取時ROLE freeze/新resident予約欠如 |
+
+最終読取り12:01:11 JSTは4台同じblue5574/header DAA2786/virtual DAA2787、元PID/引数一致。詳細保全snapshotはblue5568時点なので、実切替前に再固定・再照合する。旧P2進行を600秒候補の実証に流用しない。元Ticket抽出は新しい署名/当選検証と区別する。serialization.rs非存在に関する互換性レビュー訂正別紙を優先する。
+
+正常lease/setup・実推論・G14/Gate C・Final・実世代引継ぎの測定は未実施。N/Tはnull、Final最大600秒保証は撤回済み。実署名/資金使用/公開配備を行っていない。source変更はPython reader1ファイルとこの進捗追記で、固定Rust/binaryを再生成していない。
+
+
+<a id="rfc-capacity-optimization-20261210-plans"></a>
+
+## 2026-12-10 — Court・共有搬送・保持容量の機能同値RFC追記
+
+利用者指示: Courtの並行反証搬送、TB1/GC2/Courtの共有枠、反証資料保持の3課題を、機能を維持したモジュール分離・オフチェーン分離等で最適化する規範を追記する。
+
+対象は既存RFC/ADR-0009・0010・0014・0018・0020と仕様監査表、GOALS/PLANSのみ。資料取得/証拠組立/搬送/裁定の責務、正規bytesを保つ直接配送とchunk再開、共通資源ベクトルと元期限への配置、ホスト別CAS/圧縮/一時領域/pin/GC、OPT01〜OPT14の同値・最大負荷・復旧条件を追記する。6時間は供給開始からの公開反証窓、600秒は開始周期と平均自然当選目標として維持する。
+
+読取り開始HEADはe18882bac1e87caf9a33a008bb740b8afa983bc9。併行作業によりHEADが進んだため、反映直前のHEADと全対象文書のSHA-256を再確認して追記する。原本文字列は保存し、他作業のGOALS/PLANSは現行内容へ追記する。署名済みP2/Minimalの予約・資料・責任、PLAN6の条件付き性、普通枠、元期限を保全し、旧640 MiBを新Minimalの採択値へ流用しない。
+
+静的確認: 既存本文を変更せず追記、相対リンク/明示anchor、OPT01〜OPT14の一意性、本文とADR・監査表の対応、空白差分、反映後SHA-256を照合する。詳細結果と反映時HEADは作業別の文書差分receiptへ記録する。Rust/バイナリ・profile・DB・起動中fleet・実鍵・契約・資金は変更しない。Cargo/実動/帯域測定/公開配備は本追記では未実施であり、容量問題解消済みとは判定しない。
+
+実装側の次の判定は、採択済みprofileの最大仕事・同時反証で、最適化後の自己完結証拠と全義務が元枠・元期限・物理供給へ収まること。独立operator・公開反証・実6時間・24時間/7日間無人運転はTestnetで別に判定し、計測と自動判定機能は開発段階で完成させる。
+
+### 解決判断のADR追記（2026-12-10、利用者追加指示）
+
+「何を満たせば解決と判断できるか」はADRへ記載する、という追加指示を反映した。ADR-0009に複数Claimの全搬送工程・残工程・適法な枠再利用・全許容開始位置、ADR-0014に候補内の一回計数・保護/条件付きの区分・全入口と復元、ADR-0018に旧640 MiBを維持した論理予約とホスト別物理予算・cold取得を、解決判断の根拠として追記した。ADR-0020に3課題の統合判断と、文書整理・設計上の容量成立・実装適合・対象構成での実証の区別を置いた。
+
+RFC-0009には既存carrier群への展開と未完了工程の追跡、RFC-0014には候補内の暫定消費の共有と非連続な適格位置、RFC-0018には保持集合の導出とローカル容量を新しい合意有効性条件にしない処理境界を補足した。RFC-0020と監査表から各ADRの判断条件を参照する。GOALSにも利用者指定の配置を記録した。今回追加した差分は11文書に限定し、既存の13文書の未commit差分を保持した。
+
+追記後の全文を読取り前の本文と予定差分に照合し、対象11文書の一致を確認した。共有ソースのHEADは別作業により進んでおり、静的検査時の観測値は568733c925a281b17ddaa347bb3275c2a4d4cc9aである。この文書編集によるcommit又はソース凍結を意味しない。
+
+静的検査ではgit diff --checkが成功、RFC/ADR各20本と現行参照エラー0件を確認した。check_design_docs.pyは既存のrfc配下ディレクトリ検出1件で変更前後とも失敗。check_docs.pyも既存の欠落参照875件（既知763件、既存baseline未収録112件）で変更前後とも失敗し、今回の増加は0件、正常参照は5400件から5414件へ増えた。全体検査を合格とは報告しない。既存の失敗や過去証跡を修正・削除して帳尻を合わせていない。
+
+文書の整合確認と分担レビューを完了した。最大負荷の数値確定、最適化の実装・型検査・帯域/保持の実測・OPT試験・実6時間/長期実証・公開発効は今回実行しておらず、3課題の実容量が解決済みとは判定していない。
+
+## 2026-12-10　RDC統合後の公開GC2 calendar V2とMac検証
+
+公開P2の幅180 DAA・4相の仕様を採択し、実装を `4df70f295`、復元時の同時予約上限の検査を `715006206` に統合した。新しいdescriptor、旧幅の予約、実親・容量、Court受付、条件付きPLAN6、undo/redo、CLIを対象とする。既存の公開回帰5件は同じ試験に残した。このソースのRust型検査・回帰はNOT_RUN。前任568733c92の既知5件の失敗は前任の記録として保持する。公開Minimalの導入・移行は別提案に記録した。
+
+Macでの回帰入口は `scripts/drills/mac_candidate_validation.py regress`、元資金修復の固定資料131件は `scripts/drills/isolated-resident-controller/verify_registration_repair.py` で再実行できる。Testnetで実測する5項目の採録・判定手順は [TestnetでのRFC実証](scripts/drills/testnet_rfc_qualification.md)、条項・試験の対応は[仕様照合表](docs/devnet/palw-testnet-spec-audit.md)に記した。
+
+隔離Macの同一管理者の4台を通常ランチャーで再起動し、blue 5698 / DAA 2848の元選択点、PALW・UTXO commitment、退役bond、元入金を照合した。退役producerを無効にした起動証跡のSHA-256は `378322162d298b7e4fc57a100ea3f57947dcc8e09afa48d4c74e87a26508a9cd`。owner0への通常補充100,000,000 sompi、手数料250,000 sompiの単一送信について、伝播後に同じtxidと署名済み取引を4台で照合した。pending記録のSHA-256は `6d507222f34273af3695dff63b49f044327ac40011f965a540e5c53a2cfbe2cb`。選択枝の受理、後続Work、元Claimの経済成熟・決済は各native証跡で別に判定する。
+
+### 公開Minimalの限定移行と有償登録の再開条件
+
+公開P2 V2に限り、指定親で既設のcycleとI17が一致する場合の限定移行を採択した。通常CLIのencode-minimal・prepare-minimal・inspectから、実親の照合、署名済みJobの受付と元契約の読戻し、RPC観測を接続した。現行の公開presetには必要な既設cycleがない。対象実網の値・発効日は未設定。PM01–PM06の候補回帰と両IBD・4台実証は実行証拠ごとに判定する。
+
+隔離の元owner0では補充をblue 5701 / DAA 2850、2入力による資金統合をblue 5704 / DAA 2851で各4台の選択枝に確認した。資金修復証跡SHA-256は `b01758d1d0351cd370a0a5ea36e42c4166cd36684d5dcfd227d569c4d79ad19f`。登録見積もりのSHA-256は `a052e5fbc5e0943676951fe1bf42c8bc9f155f6207e4949a510eabce60697d5e`。その後、旧CLIが自己資金の支払署名に同じstdinを再読し、所有者署名後に終了コード8で停止した。送信・署名済みファイルなし、4台のmempoolは空。CLIを単回読取りに修正し、同じ内容での1回限りの再署名と新規9操作は別の実行記録で確認する。
+
+### 2026-12-10 Mac固定版のRust回帰と復元fixture修正
+
+固定版 `0f3f2d652c23cd39593417f8dc18c8dd348ed350` で8パッケージの型検査と9ターゲットの試験ビルドが成功。実行対象1,594件のうち1,583成功、2失敗、9件ignored。前回失敗した公開GC2の5件と、自己資金登録のstdinを一度だけ読むCLI回帰は成功。Macの証跡は `mac-candidate-verification-bBMwdB1P/native-0f3f2d652-otkryyuw/verified-regression.json`。未実行の9件は合格数に含めない。
+
+失敗した2件の試験入力を修正する。Courtの旧・新予約それぞれに資料保全量を記録し、不足時の復元拒否も検査する。Job試験では同じ公開P2のOriginalを移行前に作り、公開Minimalの境界前後のJobとOriginalを復元後に照合する。修正後の固定コミットで対象回帰と全選択を再実行するまでこの2件は未合格。公開有効化と同一Claimの実決済も未実証。
+
+固定版 `4563a805d114a9ad46ee56c569c3416f9e84951c` のRust選択回帰は1,585成功・0失敗・9 ignored。旧公開GC2の5件、復元2件、owner0のstdinを含む。8パッケージ型検査とMac回帰455件、隔離CLI試験13件が成功。クリーンな同版から隔離ノードとCLIを生成した。証跡は `mac-candidate-verification-bBMwdB1P/native-4563a805d-vvouly5e/` の verified-regression.json、private-artifacts.json、pm-cli-results-02/report.json。通常ノードのEVM構成はrpc/serviceの観測処理が隔離機能内の再exportを参照しE0433。観測処理を同一SHA256関数の共通モジュールへ直接つなぐ。公開構成の受入コマンドは `cargo build --locked --offline -p kaspad --bin kaspad --features kaspad/evm`。修正コミットでの再検証と成果物照合が必要。
+
+### 2026-12-10 固定Mac候補の実P2Pヘッダー同期
+
+`08b3550d49d782afdf9c40b5475208793d7beb95` の通常kaspad（EVM）、隔離ノード、CLIのMac検証用成果物を作成し、埋込full commitとSHA256を照合。8パッケージ型検査、Mac回帰455件、CLIの隔離13件が成功。結果ディレクトリは `mac-candidate-verification-bBMwdB1P/native-08b3550d4-kc8Uucok`。
+
+旧a614送信側から08b受信側への実IBDはヘッダー間のGC2履歴が次の区間へ続くところで切断。さらにBlue 5565/DAA 2782の停止済みArchival台帳の独立複製を08bで開き、元のCourt 309行、PALW/UTXO、4台上の祖先を照合した。08b送信側と08bの空Pruned・Archival受信側でも同じ箇所で拒否した。受信後のオフライン再起動は未到達。両受信側のログとsnapshot/clock保全記録は `restore-readback-08b3550d4-Rfar0x/stopped-5565-summary.json`。同じ台帳の公開Minimal移行と最終公開認定は別項目。
+
+通常RequestHeadersの祖先照合では検証済み履歴の型付き継続だけを同じimport世代とpruning pointで再開する。1区間ずつ同期ロックを解放し、切断・既存応答期限・進捗停止・履歴欠落なら終了する。完了時は元の真偽を用いる。wireと署名済み契約は維持する。対象回帰はconsensusの型照合1件とp2p-flowsの範囲照合2件。修正後の固定版で型検査・全選択回帰と、同版donorから空Pruned/Archivalへの実IBD・オフライン再起動を再検証する。
+
+
+## 2026-12-10 MOE3のMEV抑止とPALW障害回復の受入追加
+
+[RFC-0020](docs/rfc/0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)へG14・G15を追加した。G14は実整数会計で対象範囲のMEV上限と必要Burn率を求め、G15は障害ごとの通常送金・PALW仕事の継続、保全停止時の正規再開と4台の収束を確認する。事後責任の抑止評価と合意安全性は別に判定する。GOALS、仕様監査表、更新手順の合格条件を同期した。必要率の実測・採択と隔離4台の試験は未実施。
+
+### G15 の通常送金・復旧観測
+
+`scripts/drills/g15_recovery_readback.py` は固定SHA-256付きのpacer前後記録と既受理の送金記録を照合する。`--check` は指定した個別観測について終了コードを返す。MacのBlue 5700から5701への移行で、同一profileの4台の選択枝・PALW/UTXO commitment、通常送金の2出力、Courtの309行の件数・digest、親子関係を確認した。結果は `mac-candidate-verification-bBMwdB1P/g15-transfer-control-5701.json`。指定した障害と元契約を含む前後記録は未取得で、G15の7種の障害は未実証。欠落・異なるtip・UTXOの相違を含む8件をMacのrestart-recovery回帰に追加した。
+
+### G14 の通常売買対照
+
+MOE3 の `MarketAmounts::buy_atoms` と `sell_atoms` を通す通常売買の整数会計対照を `consensus/core/tests/moe3_ordinary_trade_accounting.rs` に用意した。genesis・登録モデルで購入額19/20/21、99/100/101、10001 sompiを照合し、Burn・登録者分のfloorと還流先別の手取り、実準備金・POSITION残高を検査する。引出可能額0と1 sompiの売却境界も対象。実行入口は `cargo test --locked -p kaspa-consensus-core --test moe3_ordinary_trade_accounting`。固定版別の許可・実行を要する。対象市場入力の上限、同一取引の実支払とBurn累計の4台照合、G14の利益上限は未実証。通常売買のBurn率は現行5%。
+
+### 2026-12-11　Mac一括検証・停止台帳の実同期
+
+| 固定ソース | 型検査 | Rust選択回帰 | 実行ファイル |
+| --- | --- | --- | --- |
+| `08b3550d49d782afdf9c40b5475208793d7beb95` | 8パッケージ成功 | 1,585成功、0失敗、9 ignored | 通常・隔離ノード、CLI |
+| `ebe59c156cdd7f5175148e27c4fd34ee22d24eda` | 9パッケージ成功 | 1,588成功、0失敗、9 ignored | 通常・隔離ノード、CLI |
+
+両版で旧公開GC2回帰5件が成功し、修正版で追加の認証済み履歴・ヘッダー同期3件も成功した。Mac検証用ビルドの埋込full commitとSHA-256は各 `artifacts.json` に記録した。選択回帰は `mac-candidate-verification-bBMwdB1P/native-08b3550d4-kc8Uucok/verified-regression.json` と `native-ebe59c156-5AKPp8kw/verified-regression.json`。ignoredのモデル実行・長周期・計測等9件は合格数に含めていない。修正版のMac回帰455件、公開Minimal合成CLI13件、RFC/ADR各20本の構造・参照検査も成功した。
+
+修正版では元台帳の空Pruned・Archivalへの同期とオフライン再起動に成功。実測値は[Macでの停止台帳からの初回同期と復旧](docs/devnet/palw-release-readiness.md)に記録した。G15観測追加後の `9eb73e253` でMac回帰は463件成功。
+
+元の4台では、許可済みのowner0登録を同一内容で1回だけ再署名・送信した。2026-12-10 23時52分の再観測でBlue 5704 / DAA 2851、各mempoolに同じ署名済み取引が1件あり、全台の選択先端に変化はなく `isSynced=false`。手順は24,719,239,750 bytesの実空きと同期した選択先端を要する。送信証跡は `rdc-same-claim-settlement-20261210/mac-candidate-retired-owner0-register-send-02/submitted.json`、4台の再観測は `native-ebe59c156-5AKPp8kw/owner0-live-observation.json`。登録の選択枝受理、後続役務、元Claimの成熟・決済は未実証。
+
+固定版 `596a6db65a4d902f23448de097fa4fec5cf5b1e1` の上記G14通常売買対照は2件成功、0失敗、0 ignored。証跡は `mac-candidate-verification-bBMwdB1P/g14-596a6db65-9hmIApiO/result.json` と同じディレクトリの `g14.log`。元帳全体の利益上限および実受取人への還流とBurn累計の4台照合は未実証。
+
+### 2026-12-11　Testnet計測の判定とG15通常送金の選択枝照合
+
+Testnetの公開反証では元Claimの3当事者を特定し、承認と元Work・公開窓を照合する。7日・24時間の固定窓は各peerで選択先端・blue・DAA・native時計の進展を確認し、自然当選の発生時刻と集計範囲を照合する。経済循環の判定では同一のFinal・Work・元消費・発行元を要求する。停止状態、別の割当、別Claimの決済、当選の除外、境界時刻を含む判定器の回帰は10件成功。公開網での独立性・反証・連続運転・長期経済・最終認定は未実証。
+
+G15用の通常送金対照では4台のselected-chain履歴を追加照合し、同一の入金が一箇所で受理され、証跡のinclusion/acceptance/childに対応することをBlue 5701で確認した。操作別結果は `mac-candidate-verification-bBMwdB1P/g15-selected-acceptance-5701.json`。この送金はowner0の先行補充。登録取引の選択枝受理は未確認。
+
+固定版ebe59c156の通常回帰でignoredだった `measure_claim_growth_cost` を同一テスト実行ファイルで別途実行し、成功した。Mac debugの合成終端Claim 1万/10万/100万件のcarriageは6,521,167 / 65,201,167 / 652,001,167 bytes。100万件のstate rootは857.4 ms、serializationは302.0 ms。証跡は `native-ebe59c156-5AKPp8kw/manual-claim-growth/result.json`。実台帳の保存量・release性能はこの測定の対象外。
+
+通常のgenesis MOE3売買の保存記録は `scripts/drills/moe3_ordinary_trade_readback.py` で再検証できる。入力はprofile・ledger・model・owner・move indexと11証跡を指定するmanifest、別途照合したSHA-256、証跡ディレクトリ。旧隔離G05のBlue 5750–5756で2,092,000 sompiの投入について、売却受取1,888,011、最終reserve 20、取引Burn再構成203,969 sompiの保存則と、同一売却の支払queue key・受取outpoint・queue消費を照合した。支払記録は旧台帳の4peer集計を含む。通常取引Burn累計のnative読取、他の実支配先への還流、今回の元Claimの再投入は未観測。manifestと再検証結果は `g14-596a6db65-9hmIApiO/ordinary-market-readback/` に保存した。
+
+G15の先行補充について、元の4台に対するBlue 5704の決済読取はDAA 2850、全台available=true、settled=false、safe frontier DAA=0で一致した。結果は `g15-topup-settlement-read-5704.json`。3bb4e12bdではMac統合回帰466件成功。別のドリル41モジュールの371件も成功し、結果は `offline-native-drills-3bb4e12bd/result.json` に記録した。両方に含まれる試験は重複計数しない。
+
+### 2026-12-11 00:48 JST　元4台の復旧前読取
+
+元の4台はBlue 5704の選択枝と署名済みowner0登録を保持。全台のmempoolと次ブロック候補（Blue 5705 / DAA 2852）に同一登録が各1件あった。保存済みwire、受付時mass、手数料419,937 sompi、4DB、process、元時計、署名journal、peer graphを照合した。getInfo/getSyncStatusは4台ともfalse。先端経過時間の下限11,487,914 msは当該構成の閾値7,920,000 msを超えている。4台のgetBlockTemplateはisSynced=true。Node 1の既存heartbeatは親用permit待ちに達した。最終slot・送信・選択枝受理は未観測。実空き17,708,048,384 bytes、元運転下限24,719,239,750 bytes。復旧実行・permit発行・時計変更・再署名・再送は行っていない。
+
+証跡 `rdc-same-claim-settlement-20261210/mac-stale5704-readonly-AUbtpPPg/result.json` （SHA-256 `65ee4174abd68fa2fa31b4cd2407521db08c22655261a03bffd26de38cd227f9`）および同所の `freshness-reason.json`。次ブロック候補への掲載は受理を意味しない。容量回復後は元の選択点・pendingと通常のheartbeat条件を再照合して判定する。
+
+固定版567e4fc99のMac回帰は469件すべて成功。正本文書検査はRFC/ADR各20本、現行参照エラー0件。証跡は `mac-candidate-verification-bBMwdB1P/mac-fixed-567e4fc99/result.json` と `design-docs-567e4fc99.json`。
+
+### 無人運転の周期境界とG15の自然落選
+
+固定版 `2c186c6c0` のMac回帰は471件成功（`mac-candidate-verification-bBMwdB1P/mac-fixed-2c186c6c0/result.json`）。無人運転の判定器はstream交代をまたぐ実開始の間隔を調べる。24時間144周期・7日1,008周期への算入では窓の終端を除外し、観測時刻に幅がある場合は600秒を超え得る間隔を未実証とする。Macでの回帰は計測器の機能試験。公開Testnetでの24時間・7日間の実証は未実施。
+
+旧隔離genesis `c80022…` のG15自然落選を2件の署名済み登録、Ticket、予約journal、PANEL証明書から再計算した。元の閾値に両slotとも届かず、Blue 3706 / DAA 1851でOriginalは0件。後続の通常送金5,000,000,000 sompiをDAA 1975の4台で照合し、次世代の登録・Original・G14の後にDAA 2194で1人が受賞した。同時送金、両frontier、未決Bondと全credit、現候補での再現は未実証。原本digestと再計算器は `mac-candidate-verification-bBMwdB1P/g15-natural-miss-readback-01/`。再計算結果は保存JSONとバイト一致した。
+
+元のBlue 5704台帳は再観測でも全4台が同じ選択点・同じ署名済みowner0登録を保持した。2026-12-11 01:01 JSTの実空きは17,710,120,960 bytes、運転下限24,719,239,750 bytes。観測原本は `rdc-same-claim-settlement-20261210/mac-stale5704-readonly-11CYUYSC/result.json`。同ディレクトリの親にある `stale_heartbeat_5704_v1.py`（SHA-256 `db3abe09cfbc3b67bac2dc948449a64927426ad234920318063c75e48ef518c0`）と `stale_heartbeat_5704_tail_v1.py`（`cd05971f69819890bcb7374c8f4628709b7f6be4d504e1b6bed03d0d2ec00530`）の隔離回帰は合計17件成功。後者は先頭の復旧子を元の600秒・16子予算に含め、元署名・契約のまま既存のowner0受理判定へ接続する。実台帳での復旧子・登録受理・残9件は未実行。
+
+`2c186c6c0` のNative移行試験は6件成功・新規PM06 1件失敗。親のcarriage復元が `trailing aux212 value bytes` で終了した。通常writerはI17のV2カーソルを82 bytesで保存し、table 212の事前検査は旧8-byte slotだけを読んでいた。`25d4323c4` で旧8-byte形式とV2の読み取りを既存の状態デコーダに揃え、版・slot・bool・端数長の回帰を追加した。修正前の失敗原本は `pm06-2c186c6c0-azMlohJz/pm06.log`。
+
+修正版 `25d4323c4` の9パッケージ型検査は成功。Rustの選択回帰1,599件は1,590成功、0失敗、9 ignored。失敗していた資金付き旧契約の親・発効子・後続子のimport/undo/redoと、旧8-byte/V2 82-byteの読取回帰の両方が成功。Mac回帰は471件成功。証跡は `native-cursor-7kbE88CH/regression-status.json` と `mac-fixed-25d4323c4/result.json`。通常ノード・隔離ノード・CLIのMacビルドは埋込full commitとSHA-256を `native-cursor-7kbE88CH/artifacts.json` に記録した。
+
+同版で保存済みBlue 5565の複製から空のPruned/Archival DBへのnative P2P同期が42.8秒/43.8秒で成立した。peerを外した再起動でも選択点、PALW/UTXO commitment、Court 309行と元の9 UTXOが一致した。原本の保存照合、署名0件、採掘0件を含む `restore-cursor-25d4323c4/run-01/completed.json`。実網の公開P2 V2→Minimalの同期は未実証。
+
+元台帳に対する2026-12-11 02:52 JSTの復旧操作は、実空き31,161,008,128 bytes（運転下限24,719,239,750 bytes）と4台の保存済み登録を照合して開始。元のparentと取引IDに固定したheartbeatでBlue 5705の直子 `29e62497…` が生成された。4台目は時刻検査で一時切断し、時計や許容幅を変更せずnativeの再接続後に追いついた。全台が同じheader・選択先端・署名済み登録wireを持ち、同期済み、mempool 0件。Blue 5705時点で両出力は存在し、実selected履歴での受理0件。4台とも直近600ブロックにPALW仕事がない旨の警報を報告した。再署名・再送なし。照合原本は `rdc-same-claim-settlement-20261210/mac-owner0-stale-5704-reconcile-01/four-peer-inclusion.json` と `registration-observation.json`。通常MOE3の整数会計と準備金境界の2件も25d4323c4で成功。
+
+### Blue 5706でのowner0の受理
+
+元の登録取引 `51d4da56…` は選択ブロック `b33f40d5…`（Blue 5706）で4台の履歴に各1回だけ受理された。両出力の金額が一致し、全台のBond詳細はactive、登録DAA 2852、担保58,682,185,848,000 sompi、slash 0。元公開鍵から導くCLI validator IDとPALW operator IDは異なる。既存の受付ドリルはvalidator IDをoperator ID欄へ入れており、この比較をそのまま合格にできない。元の署名済み登録の変更は不要。Blue 5706のheaderに対応するbonds集合には登録の収録を確認できていない。後続ブロックの状態rootによる照合と、残り9件は未実施。
+
+この2番目のedgeではpacer終了時にDarwinがprocess groupへのsignalへEPERMを返し、後片付けが中断した。排他ロック、元親、提出済み子、保存済みpermitと同一inodeであることを確認し、当該permitを撤収した。guardian修正版を含めた隔離回帰38件は成功。旧操作は1回限りで、元600秒の期限は03:02 JSTで終了。4台の原本は `rdc-same-claim-settlement-20261210/mac-owner0-stale-5706-native-readback-01/four-native-observations.json`、部分判定は同所の `reconciled-operation.json`。
+
+次版の受付ドリルは元の公開鍵からCLI validator IDとPALW operator IDを個別に導出する。署名済みwireでowner/operatorの両公開鍵が元owner0と一致し、全4台のBond詳細にあるoperator ID `9e60375b…` はPALWのドメイン付き導出値、CLIのvalidator IDは `3d44c609…` と照合した。別鍵への変更・再登録は不要。既存の署名・旧版installerの原本digestを保った版付き入口、元の受理済み登録の比較、重複operator拒否は `mac-candidate-verification-bBMwdB1P/owner-operator-domain-01/` に記録した。
+
+### Mac 通常workerの一括検証（2026-12-11）
+
+実装版 `e5eb3a172`。通常producerの数値workerとdecoderは同じattemptで開始・終了を記録する。Mac一括検証の `run` は、同一ノード・session・attemptでjobと推論の両方に成功した計測があり、計測器の欠落診断がない場合に限り、このローカル計測項目を合格とする。部分ログも `measure` で診断できる。固定版のMacオフライン回帰484件成功、skip 0。証跡は `mac-candidate-verification-bBMwdB1P/mac-fixed-e5eb3a172/result.json`。通常ROLEでの実ジョブ、600秒間隔、台帳受付は別途実測が必要。
+
+### 元有償Claimの復元資料と実モデル再実行（2026-12-11）
+
+- Blue 5706の停止台帳にも残るClaim `dfdb2951…` について、Blue 3710で保全した元契約のjournalと343,216,384 Bのtilesを全件読み戻した。連続する98位置のoffset・2,038,400枚のtile・各position root・終端を含むTrace rootを再構築。登録descriptor・固定attemptからTicket `48f44f42…` を再構成し、選択枝の元Originalと一致。読取スクリプトと出力は `mac-candidate-verification-bBMwdB1P/original-tile-readback-VTX4YgOU/`。
+- 同じClaimの元契約4台の過去記録 `mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-four-node-settlement.json` にG14選出者のFinal receipt（DAA 1852）、受賞（Blue 3709 / DAA 1854）および320,084,650,080 sompiの未解放custody UTXOがある。元ClaimのFinalを未確認とする進捗報告を訂正。Courtはpending。経済的満期、役務別UTXOへの解放・資金循環、公開Testnet12のFinalは別の合格項目。
+- 独立した既存のMac CLIテスト実行ファイルで登録SmolLM2を再実行し、基準入力に対する出力・件数・4 root・Ticketを照合。inventoryと資料保存を含む132.926秒。これは固定参照入力での数値回帰で、通常ROLEの実ジョブ間隔に計上しない。証跡は `mac-candidate-verification-bBMwdB1P/registered-smol-replay-y4mlk_c4/`。
+
+### Blue 5706 の元有償Claimの成熟条件と役務出力の決済判定
+
+元4台の停止DBを別々に複製し、外部peerのない候補ノードで同じ選択先端の `moe3-award`、受賞DAAのsettlement、原資outpointを読んだ。4台とも元Claim `dfdb2951…` の元coinbase（320,084,650,080 sompi、DAA 1854）の額・script・outpointが受賞時の記録と一致。Courtの経済条件は成立し、適格後続アンカー0/30、safe frontier Blue/DAA 0/0。役務・市場の引落しはともに0、全額拘束中。原資の内訳6項目の整数和と未使用UTXOも一致した。4台の元DBのファイルdigestを終了後に再照合。証跡 `mac-candidate-verification-bBMwdB1P/four-original-custody-5706-2tovlepk/custody-comparison.json`（SHA256 7186b55448610f51dd14838ec0e1403fefa8aaf111fd0a71fc31959cf5062cc0）。
+
+Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に支払coinbaseを受理した選択ブロックのBlue位置にも照合する。同一DAAの一つ前でfrontierが止まる場合は観測を継続する。固定版 `4f2013f3f` のMac回帰485件成功、skip 0。証跡 `mac-candidate-verification-bBMwdB1P/mac-fixed-4f2013f3f/result.json`。
+
+### G15/TB1 初回復旧の全選択履歴と世代交代後の状態
+
+旧隔離genesis `c80022f4…` の停止Archival DBのコピーで、genesisからBlue 5756までの選択ブロック5,755件（genesisを除く）とmerge-set内の別枝1件を照会。genesisを含む5,757本体から全6,192受理取引を引き、元3席の署名に対応する `TB1RCV03` がBlue 82に入り、その直子で一度だけ受理されたことを確認した。復旧前後、世代2〜5の交代と再起動、最終点の計10ヘッダーから親状態のkernel-aux rootを再構成し、初回復旧行は挿入後すべて同一だった。全世代で元DBのデータを保全。世代3〜5では交代後に複数の選択ブロックを経てから再起動記録に達しており、直子と再起動時の両方を検査した。
+
+`scripts/drills/g15_tb1_recovery_readback.py` の `--archive-port`、`--history-tip`、`--max-history-blocks` で全選択履歴の検査を再実行できる。固定版 `33a390296` の通常入口でアーカイブを再検査し、Mac回帰486件成功、skip 0。証跡 `mac-candidate-verification-bBMwdB1P/g15-archive-command-CjG9BCaz/result.json` および `g15-recovery-commitments-HztnIDBM/commitments.json`。この系列の一回性を確認した。復旧ブロック自体のreorg時の動作、元roundの失敗終端・freeze/consume・署名履歴は別の未検証項目。
+
+### 新規Claimの連続自動運転（2026-12-11）
+
+固定版 `6863c10c1` で通常Minerの後継照会に台帳のauthority IDを使用し、Panelへの資料送信を元の期限内で再試行する。受領済み送信の再開と、Node側の一括送信で一部の取引だけが再試行回数を消費する問題を修正した。Mac回帰486件成功。隔離実走の基準は新規EXEC、Original、G14 Final、受賞・報酬拘束の4台照合を連続2件と、Job開始間隔の実測。過去の復元記録はこの合格条件に算入しない。
+
+#### 新規genesisからの短時間観測
+
+`fresh-normal-loop-O5aPzw48/short-wall-checkpoint.json` に実時計63.992秒の隔離実走を保存した。genesis `7273935491fb…` で4台のpeer ID、各3接続、17初期UTXO、採用モデルのinventory rootを照合。最初の通常heartbeatはBlue 1・DAA 0。新規Minerへの50 BILIは4台のmempoolに伝播し、ブロック収載前に停止した。資料保存用volumeがノードの空き下限を割り、4台を安全停止した。起動済みノードはソース版 `25d4323c4`。この短時間観測は候補の実動試験を代替しない。
+
+| 今回の合否判定対象 | 新しい4台の実走結果 |
+| --- | --- |
+| 採用モデルの取得と照合 | 台帳上のclassとinventory rootが一致。未配置のMinerによる取得と数値実行は未観測。 |
+| 新規Job・推論・四Root・TRACE・Ticket・Claim伝播 | EXEC窓に未到達。新規Claim 0件。 |
+| G14選出・完全再実行・承認・Final伝播 | 未到達。新規Final 0件。 |
+| PALW受賞・報酬拘束・次Jobへの移行 | 新規受賞0件。開始間隔の実測値なし。 |
+| 障害時の再試行・期限切れ・予約枠不足・資料取得失敗・Panel遅延・再起動 | 今回の新規Claimからは未確認。通常経路の修正と短時間回帰の結果を各障害の4台実証と区別する。 |
+
+個別の新規モデルbindingはDAA 12、初回ROLE回復はDAA 40、初回EXEC公開はDAA 1483、PANEL公開はDAA 1509。実装のheartbeatだけで最初のFinalまで進める場合の約50時間は元時間表に基づく見積もり。局所実走で周期・当選率・Finalの成立は認定しない。
+
+通常CLI、常駐Minimal producer、ownerおよびPanelの再実行を固定ソース `75d4486c3` の登録モデル取得に接続した。Mac回帰486件成功、skip 0。新規受賞検査14件と推論間隔照合3件も成功。新しい2件の実受賞や実行間隔は依然として未観測。
+
+停止後の容量監査では空き22,660,763,648 B、資料保存基準24,719,239,750 B。不足2,058,476,102 Bに対し、使用中のビルド領域外で確認した中間物は合計230,891,520 Bだった。削除・4台再起動は行っていない。RFC-0020 §4に基づく別genesis `0f42deac…` では、最初から隔離時計を固定し、起動前のnative IDと構成を照合した。実起動は保存基準で停止。再現手順は `mac-candidate-verification-bBMwdB1P/fresh-functional-clock-t5x76jjE/短窓試験の再現.md`。実時間の周期判定には通常時計を使用する。
+
+保存済みの隔離fleet 7組も照合した。期間内の新しい2件に使える認可と手数料が同時に揃ったものは確認できなかった。旧multi-claimの次世代には元CourtのDAA 2170の予約、short-courtにはDAA 2160の予約がある。rolling v7の保存点はBlue 5756・DAA 2875で、次世代の最早開始はDAA 2990。その後に正規のVSS・EXEC・PANELと新規資金認可が必要になる。
+
+固定版 `75d4486c3` の通常ノード・隔離ノード・CLIのビルドと埋め込みcommitの照合が成功した。通常CLIの有償処理70件、資料転送の再開1件、登録モデルの検査3件、実providerからのcold取得・異なるnetworkの拒否・取得後の再利用1件、推論時刻の帰属1件、Nodeの送信journal 6件、対象Rust回帰は計82件成功した。cold取得は試験用モデルによる実バイナリ・実providerの試験。最初のprovider filterで対象0件だった実行は計上せず、Rustが列挙した正しいモジュール名で実行した。証跡は `mac-candidate-verification-bBMwdB1P/resident-model-loop-iTYSp5aI/`。
+
+#### 固定版4台での新規機能試験
+
+旧テスト生成物19本の完了記録・digest・非使用を照合し、物理空きが約4.16 GB増加した。旧ビルド中間ライブラリ30本の透過圧縮では、論理内容のSHA-256・アクセス権・mtimeを照合して元のパスに保存した。圧縮後の実空き25,996,537,856 Bで、`75d4486c3` の4台を別の新規genesis `0f42deac…` 上で起動した。
+
+原資 :40・:41・:42 の4台一致、50 BILIの通常送金のUTXO収載、同一DB再起動後の共通tip・状態rootを確認。SmolLM2のコンテナ登録はDAA 16で全4台のcontainer rootが一致。同genesisの4台の観測値は authorized=false、miningAuthorized=false、effectiveAdmissionBlock=null、marketExists=false、selectedEpochAllocation=null。モデル採択・採掘許可は未成立。初回ROLE復旧は定められた3席の署名・通常の資金入力を使い、DAA 42で取引 `e2278460389e…` が収載され4台で照合された。署名前の古い見積は拒否され、新しい見積で進んだ。先行Blue・後継Greenの異なる入力と、各20,089,560 Bの資料予約見積を準備。証跡は `fresh-functional-clock-t5x76jjE/native-four-container-bound.json`、`four-node-funded-recovery.json`、`two-fresh-job-inputs.json`。
+
+隔離genesis `0f42deac…` の初回資金配賦は、Miner・Panel用40出力とholder用65出力の計105出力を4台で照合した。分割手数料実績は0.2625 BILI。停止直前の4台共通観測はvirtual DAA 205、最後の収載記録はDAA 206・Blue 413。保存した264個のDBファイルから引き継ぐ。証跡は `fresh-functional-clock-t5x76jjE/{worker-fee-outputs-confirmed,holder-fee-outputs-confirmed,stopped-75d-handoff}.json`。
+
+後継世代用には同じgenesisの既存bond 0〜3に限り、各26出力・計104出力、各0.1 BILIを追加承認。分割手数料は1件0.005 BILI・通算0.52 BILI以下、役務手数料は配賦額の内側で通算0.728 BILI以下。各世代の原契約・役割・期限を照合してから使用する。承認記録は `fresh-functional-clock-t5x76jjE/successor-104-authorized-scope.json`。この承認の時点で新規Job・Claim・G14 Final・受賞はいずれも0件、実時間の推論開始間隔は未観測。
+
+後継104出力の配賦が完了した。DAA 260・Blue 521の同一選択ブロック `e0b314f7…e8ee76b` で、4台それぞれのUTXOから各席26出力と初回105出力を照合した。合計209出力は非重複・未使用。後継配賦10.4 BILI、分割実費0.26 BILI、役務費支出0。中断後は署名済みの同一取引を再送した。全台正常停止。証跡は `fresh-functional-clock-t5x76jjE/successor-holder-fee-outputs-confirmed.json`。
+
+4台の全4モデル（BASE、Qwen 8K、Qwen 2M、SmolLM2）を同一tipで照合した。いずれも採掘許可・市場・選択epoch配分・委員登録が未成立。SmolLM2には実コンテナがある。既存契約で新規Jobに使える採択済みモデルはこの台帳で0件。証跡は `fresh-functional-clock-t5x76jjE/four-node-selected-class-inventory-1796947397729934000.json`。source要求はcoinbaseに記録し、source専用のlifecycle費用は0。
+
+通常経路の障害処理は、CLIが通信切断時に同一profileへ再接続し、署名済みjournalから同一packetを再送する。予約不足はselected parentで再見積りし、EXEC期限切れは記録後に次のJobへ進む。資料取得は認証済みoffsetで再開し、Panel遅延は元の期限まで待機する。未承認・未解決Court・原本不一致時は成功として進めない。今回の4台実走で確認した復元・再送は初期役務と資金配賦の段階まで。新規Claimの実行中に各障害を起こして次のJobまで進む検証は未完了。
+
+2026-12-11、追加の署名を行う前に `b7090dcf8` の隔離ノード・CLIでMAD2委員の元条件を実照合した。停止済み台帳を4台分複製し、各ノードが他の3台と接続し、全台同期・同じ選択tip・virtual DAA 261を確認。通常CLIの委員レビューで、直接指定とRPC接続後に渡す照合済みtipの出力が一致し、異なるtipは署名前に拒否された。slot 0〜3のbondは4〜7、各201.65333013 BILI、役務期限DAA 4136（排他）、証拠窓64 DAA。台帳への登録・投票は行っていない。4台を正常終了後、元DB292ファイルのSHA-256を照合した。証跡は `mac-candidate-verification-bBMwdB1P/four-peer-mad2-review-og2TVGRK/{mesh,public-review,observation}.json`。
+
+#### 通常workerの実モデル取得と登録入口
+
+固定版 `8a6e3f320` の隔離profileで使うSmolLM2（1,866,691,136 B）を、製品版の `palw-evidence` がloopback HTTPで配信した。通常workerと共通の登録モデル取得関数を空のキャッシュで起動し、HTTP 206、network・class・inventory、取得後のファイル全体のSHA-256、2回目のキャッシュヒットを照合。配信準備6.97秒、workerの初回取得とキャッシュ照合を合わせて38.69秒。証跡は `mac-candidate-verification-bBMwdB1P/ordinary-smol-cold-UVxlElOZ/result.json`。同版のholder回帰64件はすべて合格し、前回の試験readerに起因する3件を含む。ログは `v7-native-full-model-ol7f85vn/all-holder.log`。
+
+`bd905c37d` で通常Minerの登録要求からローカルモデルパスを省略できるようにした。採択、登録class、inventoryとgenesis由来のnetworkを照合して事前取得し、選択先端とEXEC窓を再確認して署名に進む。モデル取得時の登録と推論を計測で識別できる。`fe8500fe5` で配信用helperも完全なsource commitを表示する。両版のMacオフライン回帰は各490件成功、skip 0。空キャッシュからの実モデル試験は、取引・新規Claim・Final・受賞を生成しない。実台帳における新規2件の連続処理、選出Panelの再実行、4台Final、原契約の報酬拘束、600秒周期は未実証。
+
+#### 隔離devnetの委員登録と原資（2026-12-11）
+
+`03c6a519d` で通常ノード、隔離ノード、CLI、資料供給helperの4成果物を固定し、SHA-256を記録した。通常登録のモデル指定を省略する回帰と取得段階の識別、holder 64件、通常Miner 71件が成功した。同じ固定版のモデル1,866,691,136 Bを空のキャッシュへHTTP取得し、元ファイルのSHA-256と再利用を照合した（37.70秒）。証跡は `mac-candidate-verification-bBMwdB1P/registration-checked-XoDeOut2/` と `checked-registration-model/result.json`。
+
+同版でgenesis `0f42deac…` の元4台を再開し、承認された委員登録・資本・Panel用の8出力（各4.16625 BILI）を収載。分割料合計0.02 BILI、通常ROLEの初代4件のKEY登録を4台で確認した。MAD2委員4席の同意を署名・保存し、同意取引を作成した。続くモデル登録は、配賦先worker0の鍵がgenesisの指定registrantと異なり、署名前の照合で停止した。停止時DAA 276、Blue 553。同意取引は未送信で、委員登録・BFT投票・モデル資本配賦・現台帳の新規Finalは未成立。保存先は `fresh-functional-clock-t5x76jjE/{stopped-after-model-operations.json,model-bootstrap-preparation/execution}`。承認済みの元8本と原署名を保存し、登録料1本を指定registrantに移す訂正取引を別に扱う。
+
+### 全工程のPreflightと無人運転の判定（2026-12-11）
+
+以後の進捗は[統合試験計画・残件・段階別合格条件](docs/devnet/testnet12-integration-readiness.md)および[全体状態遷移・依存関係](docs/devnet/testnet12-lifecycle-contracts.md)で管理する。隔離台帳ではSmolLM2のBFT YES、採掘許可、市場生成、資本配賦のpendingまでを4台で確認した。元の選択枝での実効化はDAA 1452が必要。経済的成熟、次回Jobの成立、無人連続合格は各々の証跡で判定する。
+
+### 2026-12-11 通常Minerの容量検査と無人起動判定
+
+隔離v7の固定ソースは `1cda7eff514d55eec72b1e1e2cd63c6c384661bf`。通常CLIの2 Job見積もり、事前資金検査、選択親と元契約の確認を[統合試験計画](docs/devnet/testnet12-integration-readiness.md)に従って検査する。実行記録のディレクトリは `native-lifecycle-preflight-v5mhs3gh`。
+
+|段階|確認済みの証跡|判定|
+|---|---|---|
+|ビルド元の固定|commit-fixture 終了0、生成した40桁commitが固定値と一致|合格|
+|Pythonドリル回帰|固定checkoutの scripts/drills/tests を全件実行、639件、11.008秒、終了0。python-drill-regression.log|合格|
+|Rust候補と通常CLI→Pythonの接続|固定checkoutで一括ビルド開始。実出力の接続試験を同じ候補に含めた|結果待ち|
+|2件の新規Claimから自然受賞まで|資本発効、起動前検査、同一ランでの4台Final・報酬拘束を照合する|未実証|
+
+`1cda7eff5` の隔離ビルドは終了101。既存P2の登録見積もりの呼び出しが、変更後の引数型に未対応だった（isolated.log E0308）。候補を `06b1345c8` に更新し、P2の元署名資料を明示的に渡す変更1行で一括ビルドを再開した。記録先は `native-lifecycle-retry-aCDxVqvA`。旧版のPython回帰639件と修正版のRust結果は別の結果として扱う。
+
+修正版 `06b1345c8` の固定checkoutでもPythonドリル全639件を再実行し、終了0。証跡は新記録先の `python-drill-regression.log`。Rustと実台帳の判定は別に記録する。
+
+修正版の隔離ノード、CLI、証跡helperのビルドは終了0。遷移profile出力は埋め込みbuild情報を除き基準と一致した。成果物SHAは修正版記録先の `artifacts.json`。そのCLIで現時点の入力を先行検査した結果は7検査成功・エラー0・保留7。保留は選択枝に依存する登録・Miner・資料提供・seriesと後続役務の運転入力。証跡は `schema-preflight/fixed-06b-native-input-review/report.json`。Rust回帰、通常ノードのビルド、実台帳Preflightは未判定。
+
+公開条件をユーザー改訂に従って更新。固定版の一括検証、4台の起動条件照合、新規2件以上の無人Final・自然受賞・報酬拘束と次Jobの実証を公開前に完了する。障害復旧と経済処理の統合実証は公開Testnetで実施する。[段階別の合格条件](docs/devnet/testnet12-integration-readiness.md#合格の単位)
+
+隔離v7で元の発効DAA 1452を経過し、DAA 1453の同一選択枝を4台で照合した。登録bondはactive、モデル実効資本は20,165,333,013 sompi、pendingなし。証跡は `model-bootstrap-preparation/execution/four-node-effective-model-capital.json`。初回Job開始前に閉じたDBの証跡は `stopped-after-model-operations.json`。これはPreflightの資本条件の証跡であり、再開後の全資源・署名・原期限の照合と2件連続の実績は別途判定する。
+
+固定版 `06b1345c8` の一括検証runnerは終了0。通常ノードを含む4成果物のcommit/SHAを `native-lifecycle-retry-aCDxVqvA/completed.json` に記録。Rust回帰26グループが成功し、通常Minerの76件にRustの2 Job見積出力をPython Preflightへ直接渡す接続試験を含む。公開前条件1の証跡とする。4ノードの起動前検査と無人実走はこれに含めない。
+
+4台再起動の初回はnode 4がTB1 holderのbindでEADDRINUSEとなり、Job起動前に停止した。既存のRPC/P2Pに加え、実operator設定からVSSのroster別listenとsuccessorのlistenを列挙し、全ポートの重複と占有を起動前に検出する。今回の起動を無人運転の合格に含めない。
+
+競合元は同じ隔離runのモデルHTTPとnode 4のsuccessor（両者127.0.0.1:32253）。holderを維持し、モデルHTTPとそのクライアント設定を32280に変更した。旧台帳一覧388件と失敗起動後の一覧400件は `preflight-port-recovery/` に保全し、元の署名journalとJob未開始を確認。全待受の事前bindを通過したため、同じ06b固定候補で再起動後の元資本と40用途の現物を再検査する。
+
+再起動後のライフサイクルPreflightは `claim-worker-launch/preflight-1796968052681156000/lifecycle.json` で開始不可。元EXEC締切1482を経過し、4台照合中に選択点も移動したため、別の選択点で取得したMinerの見積や資金を合算しなかった。空き26,898,849,792 B、追加見積2,188,124,096 B、確保下限24,719,239,750 Bで8,514,054 B不足。署名・開始許可を発行せず、新規Jobの実績0。次回は正規の後続窓と資金権限、稼働前に残せる空き容量、同一選択点での再照合を確認する。
+
+旧候補 `v7-native-full-model-ol7f85vn` と `v7-reviewed-mad2-z6scc9_8` の使用中でない成果物6本を透過圧縮し、SHA・コード署名・属性を再照合した。実空き27,787,624,448 B、前回必要量との差880,260,602 B。証跡は `verified-retired-preflight-compression-BmRrGiYT/audit.json`。固定06bの実行ファイル、DB、鍵・署名journalは変更対象外。次回は実際の使用量を改めて判定する。
+
+ユーザーは隔離devnet `0f42deac…` の正規後続2枠（EXEC締切の候補DAA 1822・2162）について、既存の未使用資金を同じ用途で再利用し、実選出後の割当と元期限に担保責任を再設定することを承認した。担保合計上限71,533.22890026 BILI。次々世代holder向けは最大104出力・各0.1 BILI、配賦合計10.4 BILI、分割手数料各0.005 BILI・総計0.52 BILI以下、役務手数料は配賦額内で最大0.728 BILI。該当する実選出とPreflightの確認後に署名・送信する。元の失効枠を復活させず、新しい原資・宛先・用途への範囲拡張なし。
+
+### 後継2世代の通常holder接続
+
+`06b1345c8` は候補選出後のactivationを1回だけロードし、全体で単一の `duty_keys`、`Fees`、署名bundleを使用する。最初のactivation後に `deferred_duty` が空になるため、次々世代の承認追加を既存ファイルの上書きでは扱えない。元の世代の署名・資金・再送を復元できることを前提に、追加承認は実選択親と承認digestで区別し、世代ごとの独立journal・原資・one-time intentを保持する。後段の選出まで次々世代の署名を作らず、先行世代の未決役務は並行して処理する。
+
+受入確認は、元の単一世代設定と既署名journalを新実装で復元できること、後続承認を別の親・役務・資金へ転用できないこと、2世代の資金根が重複しないこと、両世代に未決状態があり再起動した場合も元の署名を再送できることを含む。固定候補の通常workerと台帳の実選出で検証してから運転に使う。
+
+世代番号は承認の実親に対する相対値として扱う。通常holderの `permitted_generation` は `initial_assignment` と `initial_authority` を起点に正規の子をたどるため、実ネットの第2世代も、実第1世代を親にした独立承認では相対世代1となる。したがって `maximum_successor_generations=1` と相対世代1の費用行制約を維持する。Minerは実第1世代をExact指定し、第2世代にはその実authorityの `successor_of` を利用できる。実行記録の名前空間を新しいシリーズにし、旧source-only契約の有効期間は延長しない。
+
+隔離v7の第1後継ROLE候補はDAA 1601で自然選出。元の席順はbond 0・7・3・4。現holder授権はbond 0〜3のため、選出された中で既存授権に該当するのは0と3。2席のローカルscope署名は台帳のKEY登録ではなく、原deadlineExclusive 1629経過後のDAA 1631でKEY 0/4・HCR 0。証跡 `next-window-recovery-review/selected-generations/{first-role-seats,end-1631}.json`。4台正常終了、新規Job・追加配賦0。DAA 1822/2162枠の起点である引き継ぎは不成立と記録し、現台帳の正規回復可否を確認する。
+
+次回隔離運転の準備条件に、正規ROLE候補全員の鍵・役務原資・通常workerが起動可能なことを追加する。元genesisのDAA1631の台帳・資産・履歴・署名は保全する。期限外の補充や再投票は採択済み経路として扱わない。次回案の費用は初回4席65本6.5 BILI、候補8人の後継役務208本20.8 BILI、Job40本349.985 BILI、モデル・資本・資料提供準備8本33.33 BILI。暫定上限321出力410.615 BILI、分割料1.605 BILI。配置と初期送付の要否を確定するまでは支払計画として使用しない。Preflightは4台の読み取りを並行化し、実選択点が動いた観測は全体を再取得する。同一接続上で同時問い合わせをせず、異なる選択点を合算しない。
+
+8候補構成の初回資源見積は8ノードのフルメッシュ28接続、各7ピア、ノード40待受＋holder 8＋provider 2。初代役務を持たない席には初代の原資を付けず、選出限定の専用承認を使う。旧手順でowner6に渡していた50 BILIは今回の40用途の原資ではなく、treasuryの既定入力を第1回のnative見積から使用できるため暫定配賦には含めない。既存4台のDB物理消費は231,871,168 Bで、8台分は試算段階。実起動時に8台の同一genesis・選択点・接続、物理空き、DB増加、RSS・メモリ圧力、候補全席の通常holder経路を確認する。同一Macの結果を独立operatorの実証に含めない。
+
+同一選択点の取得改善 `12cc0fb53` では、各ピアの接続は直列、独立4接続は並行で観測し、選択点不一致時は元のEXEC窓内で最大3回まで全体を再取得する。Pythonドリル全641件が終了0（10.874秒）、証跡 `native-successive-roles-0s2PYtix/python-regression-12cc0fb53.log`。同じディレクトリのRustビルド対象は別途固定した `a0a896583`。新8候補・後継専用holderの運転実績へ流用しない。
+
+新隔離devnetの署名なし準備試験を固定版 `06b1345c8` で実施した。8台すべて同一genesis・DAA 0、各7ピア、計28接続、全mempool空、全台終了0。79.54秒で最大合計RSS 1,327,087,616 B、メモリ圧力観測の空き指標は最小77%、停止後DBの物理量は計2,490,368 B。8候補の公開routingを4席の全70組で照合し、照合対象の用途・運用鍵に重複なし。署名・送金・採掘・Jobは0。連続2 Job用の見積もり26,907,363,846 Bに対し実空き最小26,352,431,104 Bで554,932,742 B不足。候補版の通常holder接続、資金配賦、連続運転は未判定。証跡 `fresh-eight-preparation-0KpJ9ybS/probe-1796969901095504000`。
+
+8ノードの停止後に新台帳176ファイルのSHA-256を封印し、旧台帳451ファイルを再照合して一致を確認した。証跡 `fresh-eight-preparation-0KpJ9ybS/passive-eight-closed.json`。旧試験の生成済み実行ファイル5点は、既存マニフェストのSHA-256・署名・属性を照合して同じパスでAPFS圧縮した。作業終了時に実空き28,215,992,320 Bを観測。証跡 `verified-retired-eight-node-reclaim-VxsDwv3W/audit.json`。次回実走直前に実空きを再計測する。
+
+
+### 2026-12-11 — Remote Desktopで公開前の残作業を再開
+
+対象は `docs/devnet/testnet12-release-remaining.md` の3条件。新genesis `07f13d25…` の既承認321出力・2 Jobの範囲を維持する。公開有効化・VPS配備・QF1解除と公開後の長期・独立実証は別判定。無人連続運転の合格件数は引き続き0件。
+
+8候補の静的・実動Preflightを拡張し、全候補のprofile、起動PID、完全接続、有限holder scope、channel routing、独立DB・custody・Court保存先・実空きを検査する。通常起動補助は4/8台を起動し、`observation_nodes`で固定した4台を同じ順序で選択状態・受賞照合に渡す。旧4台の構成を保全し、新8台は各7ピアと各1組のprimary/backupを要求する。
+
+全Python回帰はML-DSA-87対応OpenSSL 3.6.3を明示して650件成功、スキップ0、終了0（12.271秒）。証跡は `mac-candidate-verification-bBMwdB1P/eight-node-python-final-1796971661129076000/{result.json,regression.log,python-changes.diff}`。入力欠落、8番目の鍵・接続不足、4台保存組の部分欠落、外部IP、容量1 byte不足、非既定4観測台の照合拒否を含む。これは実台帳Preflightの合格ではない。
+
+通常holderの監査で、初代費用を持たない後継専用候補が `HolderService → has_funding → publish_funded → funded → Pending.activate` の入口に到達しない欠落を発見した。serviceとfundedのdispatch述語を共通化し、未署名のdeferred/additional scopeも既存の選出確認へ到達させる。実選出・元期限・原資・archive admission・非巻戻しjournalの検査は維持する。未選出、archive保留、古いcut、scopeなしを対象とする3件のRust回帰を追加。根拠はRFC-0006の候補資格・選出後義務、RFC-0019の認証済み後継待機、RFC-0020の通常経路による連続受賞。
+
+この修正前の `b846d4be8` 一括buildと追加core回帰は、どちらも子プロセス・compile未開始の待機状態で停止した。証跡は `native-eight-candidate-U6QrQO47/superseded-before-build.json`。先行 `a0a896583` は通常nodeまで終了0、4成果物を `native-successive-roles-0s2PYtix/completed.json` に保持。旧候補の成功を後継専用8候補の合格へ流用しない。次の固定候補で通常node・隔離node・CLI・helper、通常Miner/Preflight接続、holder、既知公開GC2と旧契約を一括検証する。Mac検証用dev profileと最終配布releaseは別に記録する。
+
+新runの初回setupでは、通常の初代復旧generatorに従いgenesis bond0〜3を新operatorのcanonical順 `[3,1,2,0]` に固定する。初回recovery previewは候補を抽選するのではなく、前任3/4が承認する4席の資格・計画・容量を検査する。承認plan原本を変更せず、この解釈と新authorityを `initial-setup/initial-cohort-interpretation.json` に記録した。後継は全8候補からの正規ROLE選出を維持する。新genesisの321用途・5本の元原資chain・元窓を無署名で具体化したが、固定候補と同一選択枝の実UTXO確認を終えるまで送金・署名・Job開始を許可しない。
+
+### 2026-12-11: isolated eight-candidate initial carrier durability
+
+- Before starting the approved new-genesis setup, added the existing durable signing journal to ordinary `palw submit-object`. A single exact-input lifecycle carrier now retains its intent and completed native bytes, supports a late reviewed-tip input, refuses incomplete-intent re-signing, and restores only the original packet for transport. Fee estimation no longer invokes the signer. Eight targeted Rust regressions were added; compilation and execution are still pending in the fixed batch.
+- The read-only lifecycle capacity review now includes the separate Panel-provider received-material directory and supports the approved fixed local model artifact. The complete Python suite passed again with explicit ML-DSA-capable OpenSSL: 650 tests, zero failures or skips. Evidence: `/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/eight-provider-python-1796972937358882000/result.json`.
+- The next fixed batch includes the successor-only holder dispatch correction, eight-candidate/four-observer checks, ordinary/private node, CLI and helper, normal holder/miner/material regression, the carrier journal regressions, and all 34 selected public-GC2/old-contract core cases. Existing prior runs, original windows, keys, ledgers and financial approval are retained. No new-genesis signature or submission has been performed yet; unattended successful fresh-Claim runs remain **0**.
+
+### 2026-12-11 21:24 JST — 引き継いだE9の停止判定とLinux通常版ビルド完了
+
+利用者の「ここから引き継いで」に基づき既存runner11930と既存Linuxビルドを追跡した。稼働中のE9のコード・設定・入力は変更せず、二重起動・二重ビルドを行っていない。固定候補はe8e76898e4161511c4fa43d4c128ee62d721629c、tree816ff02803b64e87700710b02ebf1f14ab0e2526。RのHEAD5262e95ee17374b18310115d6e678c88ef8b32a8との差分にRust/Cargo変更はない。
+
+- 固定Macバッチは通常/private node・CLI・helper、Rust28群、公開core34件、Python650件・skip0が完了済み。`native-eight-dispatch-ccuiaoiw/all-fixed-verification.json`（SHA256 4f160f01023bd2ee4c1397a64b73c7c21f29d52118090839a1b7386bc3ae2c68）を再利用する。
+- E9 `fresh-eight-preparation-0KpJ9ybS/runtime-eight-1796988475607379000` は通常holder8台で継続し、保存済み進捗21:22:37 JSTにDAA1452/blue2911を観測。初代EXEC1482までに通常worker準備と正式Preflightが完了せず、`lifecycle-preflight-1.json` はoriginal EXEC window elapsedで拒否した。8 passed/9 blocked/8 deferred、startAuthorized=false/signing=false/submission=false。Preflight SHA256 4f68a33787c2da0e311acc04133ad36ad617b9e70053786a518a217d2dace33b。
+- 21:24:44に停止、21:24:46 closureはerrors[]/remainingNativePids[]。停止時4台共通cut1498/blue3003、Claim候補0、ordinary-workers未開始。`stop-obligations.json`（SHA256 5374fbc526396399467504b38df30dc3b398c2efbb1278e0719a7cf2ec2bc2f2）はcollectionComplete/obligationInventoryComplete/allObligationsSettled=false、drain2034未到達、資料削除不許可。元DB・321配賦・4KEY・MAD2・資本収載・署名/曝露journal・資材を保持。collector自身の署名0/送信0を全履歴へ一般化しない。独立読み取り監査 `private-acceptance-readonly-1796992142293-e9-stop/audit.json` SHA256 eb49f4fc24bc3eb39702f3fa15b86a5466b0a9bdbc4e0741d5b0312e5d3310ea。
+- 利用者が承認済みの累積setup1800秒、全体停止2026-12-11 21:48:34.753913 JSTを維持。元のDAA/blue期限、100倍時計、資金/手数料、新規Job最大2件を変更していない。元計画の初代EXEC1482は停止cut1498より前であり、同じ2Job計画の再実行や壁時計延長だけでは合格にできない。次の実行契約は未承認・未実行。無人成功0件。
+- 通常Linux x86_64-musl node/CLIのL3は21:20:22にPASS、6723.828秒、private featureなし、release profile不変、offline/locked、一重Cargo。node206430488B/SHA256 841c2dfdf9a719f6f8d4cb042a78089b088e89b22a8a707d6ec68635bebd64ee、CLI132409496B/e263f9508251be27520c89cfdb2a50c2695d872c7cc79c983c3f426760627e4a。静的ELF64/x86_64、interpreter/NEEDEDなし、埋込みfull e8を実物で照合。`linux-musl-e8-build-resume-1796984817478940000/completed.json` SHA256 d6809f14a7a7f3100f8cc275014d7b3cbecf2ec0b56cdd79fa874e54c30551eb。
+- 完成物を既存の凍結V2検証一式と `public-linux-e8-execution-qitkacqm` に結び付け、全44ファイル339182473Bを独立照合。seal SHA256 2a22ae9a19ee44f3206d0372a1a7acfbcb7996b7bb81411a983a77977a6103f0。Macの既存容量下限+margin25256110662Bを維持し、実コピー時26観測の最小空き29042962432B。独立実物監査 `linux-namespace-controller-e8-vxmizymd/independent-actual-linux-binding-review-1796992055472.json` SHA256 2aa1f24c0d043cc652724d694c770e8ee1a6360ad48eb1a504b4dc3d8a277c39。
+- Seat5 root@5.104.81.23の新規/root/misaka-e8-public-smoke-1796991971173796000へ44ファイルを送る静的転送計画（SHA256 8d1ddc2cabb5503b2ce63bfaec6bfcc7332f7502a9c85e826c23c6eab3f01096）は、自動承認審査に具体的payload/宛先への利用者承認不足として拒否された。転送未実行、具体的転送と90秒上限の隔離起動確認を利用者へ承認依頼中。秘密鍵/DB/journalを送信対象にしない。公開配備・サービス再起動はこの承認依頼の対象外。
+- 凍結Linux smokeのRUST_MIN_STACK=67108864と実機RLIMIT_STACK/CORE・メモリを記録する最小入口を準備し静的レビューした。入口はHOME/env/limitsを変更せず既存controllerへexecする。Mac8台の16777216と区別し、未実行のLinux smokeを合格に数えない。公開候補の設定照合・実Linux実行・3段階合格・公開切替の適用承認は残る。
+
+証跡の共通親は `/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P`。最新の残件と操作境界は[公開までの残作業](docs/devnet/testnet12-release-remaining.md)・[次のCodexへの引き継ぎ](docs/devnet/testnet12-next-codex-handoff.md)へ反映した。公開4ノードの変更、tag/push/Releaseは行っていない。
+
+### 2026-12-11 21:55 JST — Linux実機起動PASS、資本の部分合格、Preflight重複除去
+
+利用者の明示承認 `call_59f882e0df654ecda41d82ddd337b744` を受け、指定44ファイルを既存Seat5の新規隔離ディレクトリへ転送した。自動承認審査による初回拒否は未実行として保持し、同じ固定計画への承認後に実行した。転送41.122秒、SSH exit0・強制終了なし。転送先/root/misaka-e8-public-smoke-1796991971173796000、READY manifest SHA53bf9ffeac713d081efdd990b298af81e2b2f2374e0e89b5fbfbffb8450d9365。
+
+固定controllerとOS入口でLinux隔離試験を実施し、59.830秒でSSH正常終了。controller/inner/outerはすべてPASS。nodeとCLI5用途の全6closureはexit0・PID消滅・fallbackなし、nodeの停止はSIGINTのみ。4使用ポート解放、元HOME/config/registry/mount namespaceを保持した。実OSはstack soft8388608/hard無制限、core soft0/hard無制限、native RUST_MIN_STACK67108864。Linux専用容量基準S=17740709888、A=339308544、runtime枠536870912を維持し、最終runtime688128/log368640B。最終Mac空き29100126208Bとstdout1510/stderr248Bも再確認した。
+
+実observationは公開genesis/params/schedule/fencesと一致し、CLIのfullVersionはmisaka1.1.0/full e8、必要34flagsと3 ALWAYS-ON DUTY表示を確認。署名/送信/公開接続/追加blockは0。終了後のSeat5公開サービスは元PID520675/startTicks446920014、元2b67実行パス/SHA145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a、active/runningを維持。公開サービス変更・再起動・配備は行っていない。
+
+証跡は `linux-namespace-controller-e8-vxmizymd/actual-linux-smoke-audit-1796993531566888000`。主監査SHA6ef76551221ea3f470f36153d3dc86b1237e19c7b4c89aa589ecabe7aeb19daf、inner f4232634c962018ed07c421f7afeebb09a7043c596785ef66ced124d064cbfad、outer9091b0c398bb0b396432a9de56cf3bc4fc62dfe9b8bdeba6d2d9b9ec00fae31e、実observation643eef4c1abf52dcdf6403552158efdbdb4a036b569f0e9229d2d59a1a4828cb、実観測照合d76d16b4880eb305288a026636eac53fcb87f752d949a4acb294a19834b930bc。独立reviewは同controller親の `independent-actual-linux-smoke-review-1796993998774662000.json`、SHA8122be585d62a227d096bb02e2452ea7fa2bc2d4f88ba84bf55ac776aabf5222。合格は通常Linuxの当該profile・当該stack設定・新規DBでの隔離起動に限定し、現行公開DB履歴、公開配備、新規Claim、経済成熟、長期無人運転を含めない。
+
+E9の追加確認では、`model-bootstrap-preparation/execution/four-node-effective-model-capital.json` SHA015496c64d4df13f747a22b3345cab7632932e510b8430ec67c095a4fe8fb8e4が21:22:35.949737、DAA1452/blue2911、同一4台cut・モデルeffective20165333013sompi・marketOpened=trueを記録していた。資本実効化の部分合格は成立している。正式Preflight・無人2Claimの未合格とは区別する。
+
+E9の資本確認からPreflight拒否まで128.799秒。通常権限検査はseal11+attach11+audit11+audit重複10でlive quote前43回だった。既存 `prepare` 内の検査結果を同じ呼出しの出力専用listへ返し、auditの重複10回だけ除く修正をRの2Pythonファイルと2試験に適用した。元の6要素API、全ledger/cut/UTXO/資本/容量/期限・retry条件は不変。33fixtureがPASS、subprocess/socket実行禁止イベント0。live quote前はなお33回であり、失効した1482窓が修復されたとは扱わない。V/F/Rust/既存候補配布物は変更していない。適用証跡 `late-preflight-repair-applied-1796993313332887000/applied.json` SHAcd3972828fff9ef3692da4f406c7d694f015f7b5c0b3d90f56ec910c6312266a。
+
+新しい07f13正規第1・第2後継案はまだ未承認・無署名で、元Job0を復活させない。未署名案 `unsigned-next-contract-e8-1796993526667/proposal.json` SHAe3cdd6ca891cd1b7d2833725fc35b7754c65c02a62cee134f70e3315e2b6ff4bと資金補足 `unsigned-next-contract-funding-e8-1796994376067/supplement.json` SHA2cc85f8bab05a55d3f69864560f8ed63530618d62a15e18794ca920f6ad0b075を用意した。208宛先・用途を元8候補から導出し、追加配賦20.8BILI+分割fee上限1.04BILI、元4roleFloat chainの記録上終端change372.0175BILI内に収まる。40Job根349.985BILIも同じ用途に対応付けたが、現在の未使用状態・journalはlive4cut確認待ち。2Claim責任71533.22890026BILIとROLE責任は別カテゴリであり、新gen2のROLE追加4BILIによる累計8→12BILIには別の明示承認を要する。次の起動・配賦・署名は行っていない。
+
+### 2026-12-11 22:29 JST 07f13 正規後継2 Jobの承認と排他管理
+
+新規の1〜5をユーザーが承認した。RDC側の実行担当は /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5 の series.py に一元化する。別の準備担当は実行前に競合の有無と、唯一の開始票 /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/new-series-01.started.json、/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-preparation-0KpJ9ybS/preparation.lock と選択状態を確認する。同じ対象を別の会期として二重起動しない。承認記録 /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5/approval.json SHA256 8488423300aef40cdf92b9d324f66ad3d8acb86a71d77d956c12bf5339857a52。署名・送信は各段階で照合後の既存native処理に限る。
+固定 e8e76898e、隔離07f13、旧321配賦・署名journal・時計・8 DB・元期限を保全。旧1482は失効。新規208本20.8 BILIと分割上限1.04、役務料は内数、追加ROLE責任4と2 Claim責任71533.22890026は別枠。旧4釣銭、40 Job、2 providerを元用途に限定。新launchから最長7200秒、setup残748秒、旧HCR<1629・追加scope起動blue<3330・EXEC1822・次HCR<1969・EXEC2162・drain2374を維持。
+[状態遷移](docs/devnet/testnet12-lifecycle-contracts.md) と [引継ぎ](docs/devnet/testnet12-next-codex-handoff.md) のRFC-0004/0006/0008/0011/0012/0015/0020対応を継承。資金は funding、正規継承は succession / second、同一cutは live_review、通常実行は workers、終了観測は series_obligations が担当。標準の署名・Native受付・責任・Mass・容量・再開条件を保ち、登録時の未来の値は実台帳で再検査する。準備時点で新しい合格数は0。
+
+
+## 2026-12-11 22:29 JST — 新契約の実行準備と公開設定への証跡接続
+
+- E9は元EXEC1482超過により停止したまま。新規2 Claimの同一無人ランの成功は0件。公開サービスの配備・切替は未実施。
+- 新案の追加208出力は8候補20.8 BILI、分割fee最大1.04 BILI、元ROLE釣銭4本からの合計送出上限21.84 BILI。2 Claim責任71,533.22890026 BILIとROLE責任は別枠で、ROLE累積上限8→12 BILIの追加4を承認対象として明記した。補足SHAは `2cc85f8bab05a55d3f69864560f8ed63530618d62a15e18794ca920f6ad0b075`。新契約の承認回答待ち。
+- `next-generation-execution-e8-b5mpaqwg` に未起動のdriver・配賦・worker/Preflightを準備中。旧consumed09や失効Job0を再利用しない。新setupは既消費1052＋残748秒を共有し、待機を含む壁時計経過で計上する。1原点7200秒、paid前1回の設定引継ぎ、blue3014／3330、HCR1629／1969、EXEC1822／2162、drain2374を維持する。
+- 実Job1 Exactは第1後継のduty assignment、Job2 successor_ofは同じ後継のauthorityを別々に束縛する。元Job40根とproviderCloseBlue／Greenの2根は同用途・元fee capの継続候補で、4台同一cutのUTXO、mempool、journal、alias確認を必須にする。元案のauthority表記は実装時にこの意味を明示し、世代・金額・期限は変更しない。
+- `public-update-linux-qualification-e8-1796995741460503000` で、固定済み4台向け差分案へ実Linux smokeと独立監査を接続した。元提案SHA `8e0b4ceace41ccb28a1c97fe90493d4ef57725f5d9d32870282ccb54ede53fc1` と各unit実bytesを照合し、同一e8・RUST_MIN_STACK=67108864条件の試験合格を記録。新しいnative/SSH/公開変更は0。正式4台Preflight・無人2 Claim・新e8公開切替承認は未完了。過去QF1／発効承認は維持する。
+
+## 2026-12-11 22:43 JST　07f13 新2 Jobの承認と、追加配賦前の停止
+
+ユーザーは隔離の1〜5を承認済み。以前の「未承認」は提案作成時の状態。承認は [next-series-07f13-1to5/approval.json](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5/approval.json) に保存した。新規208本の配賦と分割上限は合計21.84 BILI、追加ROLE責任4と2 Claim合計責任71,533.22890026は別枠。公開更新は対象外。
+
+- 開始票は [new-series-01.started.json](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/new-series-01.started.json) の1件。12月11日22時34分12.733590秒に起点を固定し、絶対終了は12月12日0時34分12.733590秒。旧1052秒を含む累積setup上限1800秒は起点後748秒、12月11日22時46分40.733590秒まで。承認待ちも経過に含む。別の開始票を生成しない。
+- 旧321件の配賦journal、署名前拒否15件、Job40本とprovider2本の未開始記録、4原資、追加宛先208本、追加8枠を照合した。最初の起動はメインスレッドのOSスタック不足で8台とも異常終了。旧ランのソフト上限65,520 KiBを親シェルで復元し、Rustワーカー16 MiBで復旧した。全8台の新しい時計応答・完全接続・4観測台の同一ブロックを確認した。
+- 資金処理が開始票の元プロセスIDを要求し、復旧プロセスを拒否。新規の資金署名・送信前に停止。選択点はDAA 1498／Blue 3003、元の選択親・状態root・UTXO commitmentと一致。時計の指示値も不変。8台ともexit 0、残存0。新配賦0、Claim 0。全債務清算や資料解放は判定していない。
+- [停止照合結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5/closed-01.json)、[4台の停止点](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/last-cut.json)、[全8台の接続](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/evidence/stack-recovery/live-ready.json)、[試験31件](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5/tests-closed-01.log)。復旧時に開始票・直前の終了記録・所有PID・排他ロックとコードのハッシュを連結する変更を準備。オフライン検査は合格、実運転の復旧確認は未了。
+- 次は累積setup枠の判断。延長は適用していない。元の時計・開始記録・期限を保全し、残時間が不足するときは送信を始めない。再開できた場合も4原資＋40 Job＋2 providerの未使用・競合を4台の同じ選択点で照合し、各段階の正規認可後にのみ進める。旧1482、E9、別の準備中の実行コードからの重複起動は禁止。実親のHCR・新権限、正式Preflight、2件の完全再実行・Final・自然受賞・報酬拘束と実間隔は未確認。
+
+## 2026-12-12 02:26 JST　隔離07f13で追加配賦を開始
+
+累積setup 3,000秒と新しい実行枠1回をユーザーが承認した。[時刻の変更記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-window-02/setup-authorization.json) と [開始票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/execution-02.started.json) を固定。前回は停止まで240秒、既消費合計1,292秒、今回のsetup残りは開始時点で1,708秒。開始は2026-12-12 02:25:04.911266000 JST、setup期限は2026-12-12 02:53:32.911266000 JST、絶対停止は2026-12-12 04:25:04.911266000 JST。旧開始票と署名履歴を保存し、元のDAA・Blue・資金上限を維持する。対象は同じ新規2 Jobまで。追加起動・再配賦は禁止。
+
+固定e8、8 DB、8候補、2入力、既存署名と未使用journalを照合し、オフライン31試験が成功。8台の新しい時計応答と完全接続、元の4台のDAA 1498／Blue 3003を照合。[原資4本・Job40本・provider2本の同一選択点](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/funding/initial-46.json) で競合なし。2時26分に追加配賦を開始した。[実行履歴](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/owned-events.ndjson) と [署名済み配賦の記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/funding) を確認してから次の判断を行う。
+
+## 2026-12-12 02:55 JST　旧HCR期限到達と登録競合の修正
+
+旧07f13の8台は停止。DAA 1629、3席のKEY未登録、追加208出力確認済み、新規Claim 0件。通常テンプレートの競合防止を修正した。新しい隔離eb73ca4eの作成は承認された1回を消費済み。再作成と旧台帳の再使用を禁止する。候補 2d2dd1379124 の検証と初期設定を進める。[経緯と証跡](docs/devnet/testnet12-next-codex-handoff.md)
+
+## 2026-12-12 03:31 JST　隔離eb73ca4eの初期KEY署名後に停止
+
+初期復旧とモデルコンテナ結合が成立。初期配賦は14件送信、12件出力確認。DAA 75で全8台停止。席0のKEYは署名後、送信・保存前に先端が変化した。支払いを重複させずに同一署名を復元できるかの判断が必要。CLI保存順序の修正は作業ツリー内で型検査と試験12件に合格した。公開判定、無人運転、推論間隔は未達。[停止状態と証跡](docs/devnet/testnet12-next-codex-handoff.md)
+
+## 2026-12-12 03:53 JST　隔離eb73ca4eの初期設定完了
+
+同一内容での署名再生成は席0だけに実施し、4席の登録、321件の配賦、モデル採択、資本の収録を確認した。後継208入力と初期未使用61入力を照合済み。実効化と無人運転の結果は[引き継ぎ](docs/devnet/testnet12-next-codex-handoff.md)の最新記録を参照する。
+
+## 2026-12-12 04:47 JST　初回EXECが原期限を通過、全台停止・再起動不可
+
+初期KEY4席と321件の配賦後、隔離genesis eb73ca4e… はDAA 1452で資本実効化を4台で確認した。[起動審査](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-role-singleton-01/runtime-eight-1797012303341330000/resume-02/lifecycle-preflight-1.json) は起動許可あり、合格16、条件付き1、実動確認待ち8。setupは2,903.037秒、実効化待ち3,219.337秒を除外。04:47:05に有償運転枠を使用した。初回EXECの唯一の受付ブロックBlue 2962（DAA 1475）を通過。04:47:33にDAA 1478、Blue 2968で4台一致、8プロセス終了。新規Job登録・Claim・推論開始は各0件、600秒間隔は未測定。
+
+[ワーカー0のエラー](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-role-singleton-01/runtime-eight-1797012303341330000/resume-02/ordinary-workers/worker-0.stderr)はPANELの支払先承認のgenesisまたは先端不一致。設定と権限上のgenesisは一致し、先端移動が有力。要求した親の記録がなく厳密な失効箇所は未特定。Miner登録のowner、funder、2つの資金入力の署名処理を通過したがパケット未保存。拒否を記録したPANEL子は署名前、並行する他2子は不明。初期KEYの限定許可を適用せず、署名再生成も期限延長もしない。4台の選択枝で運転前から停止まで23ブロックにJob用40入力の使用なし。[停止時の記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-role-singleton-01/runtime-eight-1797012303341330000/resume-02/stop-obligations.json)ではCourt・資料保持義務の全件解除は未確認。DB・署名記録・証拠を保全する。
+
+元の契約は第3世代への代替を許さない。残りのJob単独起動、既存枠の再使用、旧台帳の巻戻しは禁止。通常経路の修正と試験を進め、新しい隔離genesisの追加承認を得た場合だけ次の運転へ移る。既存2世代の日程・費目上限を守る。
+
+## 2026-12-12 05:12 JST　初回EXEC失効後の通常ワーカー修正とオフライン検証
+
+隔離genesis eb73ca4e… はBlue 2968、DAA 1478で停止中。初期KEY4件、資本実効化と起動審査は成立した。旧実行枠は使用済み。新規Job登録、Claim、推論開始はいずれも0件。推論開始間隔、2件の完全再実行、G14 Final、自然受賞、報酬拘束、次Jobを未確認。初回EXECの唯一の受付点はBlue 2962、DAA 1475。既存の署名や契約を巻き戻さない。
+
+[停止・差分・試験一覧](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/same-genesis-exec-stop-and-validation.json) と[4台の保存記録照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/exec-stop-four-wal.json)を再検証した。稼働版は 2d2dd1379124f7cb4ed71a446b173f2bbb27c83a、停止後の修正は作業ツリー 5262e95ee17374b18310115d6e678c88ef8b32a8 の未コミット差分。新規隔離genesisの追加1回を照会済み。明示承認と修正版の固定ビルド、実行ファイルの照合、新しい台帳上の事前審査が揃うまで起動・新規署名・送信を行わない。既存の公衆網、台帳、資金、署名journalと保持資料を保全する。
+
+### 実測と修正内容
+
+- 運転開始から全台停止まで6,150.605秒。setupは2,903.037秒。Blue 2961と2962のノード1のheartbeat出力間隔は407ミリ秒。実際に署名・搬送へ使用できた時間は未特定。推論開始間隔の判定には同一ランの実推論開始イベント2件の差を用いる。高速化したブロックの時刻やプロセス起動時刻で代用しない。
+- RFC-0014の元のEXEC受付、RFC-0007のモデル認可、RFC-0004/0015のTicket・受賞条件を維持。CLIはモデルのinventoryとtokenizerを先に検証する。同じハンドルと入力を使い、元の採択、枝、開示、クラス、ルート、葉数、変更検査を受付時にも行う。受付直前の4 Blueでは再照会を20ミリ秒にし、同一実体のネイティブPANEL署名者のRPC接続だけを先に準備する。
+- unsigned審査後、最初の署名前にMinerの意図を予約する。PANEL依頼前に登録結果を永続化する。各ネイティブ署名者も最終の先端確認前に署名結果を保持する。全応答の回収・検証と既存の手数料意図の確認が済むまで手数料署名を始めない。個々の資金署名・EXECの各送信直前に先端を照合する。未完了の署名意図は自動再署名させない。外部署名者の既存の単発入出力形式は維持する。
+- 通常のheartbeatは空候補のPoW中にpoolへの受理を検知した場合、通常のテンプレート選択・適応で同一親に収録可能な候補を確認すると再構築に進む。発見済みの解、元の採掘資格、既存の許可付き履歴再現経路を保全する。実際の収録は未実証。
+
+### 停止後の検証範囲
+
+Macでキャッシュ済みの依存関係を使ってCLI、Nodeを型検査。CLI本体408件、ライブラリ25件合格。本体初回は試験スタック不足で停止し、32 MiBで再実行。Qwenの指定モデルを要する1件は未実施。署名関連19件は本体と重複。テンプレート監視2件も合格。実SmolLM2の[参照データ再実行](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/panel-r2/model-offline.log)はinventory 6.027秒、保存を含む再実行135.243秒、343,216,384バイトで一致。[2入力のモデル測定](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/panel-r2/model-hot.json)の初回検査とトークン化は5.991秒と2.951秒、同じハンドルでの再照合各20回の中央値は0.169ミリ秒と0.167ミリ秒。これらの値はRPC、PANEL署名、実ブロック収録、今回の新規Claimを含まない。修正版の実走、配布用Linuxビルド、公開反映は未実施。
+
+## 2026-12-12 05:45 JST　EXEC修正版のMac隔離ビルド合格、追加実走は承認待ち
+
+**保存済みgenesis eb73ca4e… は終了。再起動不可。** 初期KEYは席0の同一本文の再生成を含め4席とも収録。DAA 1452で資本実効化を4台で確認し、初回起動審査は通過した。setupは2,903.037秒、全体は6,150.605秒で停止。初回EXECはBlue 2962、DAA 1475で収録なし。4台の最終点はBlue 2968、DAA 1478。署名後にPANELが拒否した登録の再署名・再送、次の世代への代替、旧入力の再使用を行わない。初期KEYの承認は別の署名に適用しない。登録・新規Claim・実推論開始は各0件。完全再実行、G14 Final、自然受賞、報酬拘束、次Jobと開始間隔600秒の実証は未達。[元ランの証跡](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/same-genesis-exec-stop-and-validation.json)と[4台の台帳](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/exec-stop-four-wal.json)を保全した。
+
+最終候補は独立した検証用checkoutの ead948754250f05a70be3263909ca36e5263e1a1。[ビルド結果とハッシュ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/offline-verification.json)、[運転状態](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/final-state.json)。元の作業ブランチは 5262e95ee17374b18310115d6e678c88ef8b32a8 のまま。候補の12ファイルが作業ツリーに一致した。元台帳を動かさず既存profile・genesisと8件の保管権限を再検査した。候補での初期設定、実動、署名・送信、公開操作、Linux配布版の検証は未実施。
+
+### 変更の範囲と試験
+
+- 前の実走版 2d2dd1379124f7cb4ed71a446b173f2bbb27c83a からの差分は [10ファイルの一覧](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/snapshot.json) を参照。通常CLIの初期KEYとMiner署名保存、モデルの事前検証、PANEL子の事前接続と証跡保全、EXECの支払先全件確認と各送信前の親照合、空候補の通常再選択を実装した。第一候補 50abef80fa6a のレビューで、MetalがCPU探索中に返した解を切替時に回収し損ねる可能性が判明した。最終候補で更新直前に同じ親と元ヘッダーを再確認し、有効な補助解を優先する。既存のPoW、取引選択、日程、費用、元の権限、確定条件を維持。5件の個別送信に部分受理の可能性が残る。署名または送信の結果が曖昧な場合は再作成せず照合を先に行う。
+- macOS devビルドは15分16秒。前候補の中間バイナリは圧縮し復元後のSHA-256を検証した。停止済み実走版と最終候補の実行ファイルは元の形式で保全。[運転スクリプト653件](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/openssl36-drills.log) と [更新監視3件](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/watch-regression.log) が合格。同一CLIソースで本体408件、ライブラリ25件と実SmolLM2の参照モデル試験に合格。実動の開始間隔は未測定。試験用Qwenモデルを必要とする1件は未実施。変更のない合意コア34件は既存証跡の照合。RFC-0004、0007、0014、0015の判定を変更していない。
+- 最終候補のSHA-256はNode 031c691245ca1673dd62b9fcb8995dfcc78dd95e8b0d5701e9e35312b9244010、CLI 86f221e786a30985c4f0b7bf594f579baf5d4994c1c7451909ca6c6196658d14、palw-evidence ce7722a25632a64f5eec9382dab9201fb8726dae0574d1d5e68dc269ac08068f。最終候補のディレクトリは /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02。過去の開始票・鍵・承認済みの署名を流用しない。
+
+### 次の実動条件
+
+追加の隔離genesis 1回と2 Jobの署名・送信はユーザーへ照会済みで回答待ち。元の1回分は使用済み。追加承認後も、既存のDB、証跡と保持義務はそのまま保全する。新規の独立した鍵・DB・テスト資金、元の2世代の日程と費目別上限で再検査する。確認時の空きは25,260,908,544バイト、既定下限24,719,239,750バイトとの差は541,668,794バイト。実行前に物理空き容量と増加見込みを確認し、既定下限は変更しない。署名上限と同一台帳の4台照合が成立してから通常運転に入る。2件の実推論開始イベントが揃うまで600秒目標の判定を保留する。
+
+固定候補の検証中に、ROLE V2実装を依存に持たず現候補では再利用できない旧ビルド中間物16件の利用状況を確認して整理した。実空きは26,612,920,320 Bから28,451,127,296 Bに増えた。[対象と空き容量の記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/retired-pre-role-v2-result.json)
+
+旧ROLE V2以前のcore fingerprintへの依存が確定し、現在のコンパイラに未使用の大きな旧中間物74件を整理。実空き27,446,697,984 Bから28,495,032,320 Bへ増加。[消去対象と実測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/obsolete-dependents-result.json)
+
+ROLE V2以前の依存関係を持つ再生成可能な中間物を追加整理した。Mac用652件の整理前後は28,370,690,048 Bから31,665,938,432 B、Linux musl用55件は30,420,353,024 Bから31,686,918,144 B。いずれも整理時点での実空きであり、正式会期の開始条件はビルド終了後に再計測する。[Macの記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/obsolete-transitive-result.json)・[Linuxの記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/obsolete-musl-result.json)
+
+### 2026-12-17 09:41 JST　公開前のPQ設定経路
+
+c066044e7を基準に[実装と回帰の対応](docs/maintenance/testnet12-pq-execution-1217.md)を固定。既存の隔離会期とWASM検証の終了を確認してMacの再利用targetで一括検査。Linuxは先行版の排他と資源下限を守る。両系統の既存成果物、旧台帳、試験ログを保全する。公開用の専用値、復旧名簿・緊急計画、全資産の目録は未確定。
+
+09:45 JST　fe8ab0da6にHub登録時の再照合を統合。P2Pは既存のfork再評価、登録直後の模擬拒否、重複時の生存接続維持を回帰に含める。Linux 72c77186eは09:44:26に型検査のメモリ待ち10秒平均13.75%を確認。検査unitのhigh/maxを8,128/8,320 MiBに変更。ホストRAM・swap各8 GiBと実空き64 GiBの下限を維持。
+
+### 2026-12-17 10:48 JST　旧市場監査用の履歴探索
+
+RFC-0020 §12.7、旧版2b67d21d6の4台、DAA 31,195の選択親と子を基準にする。testnet12_pq_archive_probeで選択ブロックの取引ID・保持状態を比較し、過去の記録のあるgenesis直後・DAA 6,089、6,349、7,391の本文行を停止済みのT12保存世代と照合する。DBを複製せず、停止済みDBだけを読み取り専用マウントで開き、既存のRocksDBと同じ10.4.2で固定キーの有無とSHA256を調べる。別genesis、混在世代、取込途中、ヘッダーのみは採用しない。完全判定にはt12-market-closeの同一親全履歴、受理・実行・差分・支払いの照合が必要。
+
+### 12月17日 12:31 JST　MAD2の4台分の事前検査
+
+通常更新後・MAD2発効前に限る。通常版の4サービスの観測 → 同一先端の4台分の履歴と処理後root → 各unitの後継起動設定の読取検査 → 通常版4サービスの再観測を照合する。入力は独立に固定した同一のnode・seeder・元設定・後継設定・ネイティブ検査結果・先端観測と各unitの記録。旧版・unit重複・peer取り違え・起動世代交代・選択点の不一致を模擬試験で拒否する。許可の発行、署名、設定の生成や設置は含まない。実機の合否は別途記録する。
+
+### 12月17日 13:56 JST　報酬要求の消費前に確認する条件
+
+plan34はslot 1で通常のOriginal、選出G14承認、公開Finalに到達。原資の3要求はnode 0のG14 BASE提出から120秒の待機内に生成された。対象親に対する読込のログはない。これを抽選の落選と判定しない。RFC-0015の報酬経路、RFC-0016のMOE3と原期限を維持する。
+
+次の隔離候補は初期準備でAwardだけを実際の原資producerのRPCへ結び、同じ時点のpeer IDを設定に保存する。ReplayとFinalの割当や署名者は不変。通常CLIのfollow-paid-claimで原資要求が必要な時に限り、該当peer・profile・待機状態と選択親をネイティブテンプレートの検査前後で確認する。交代や待機中に要求枠を消費しない。永続化済みの親は再利用しない。同一親が他Jobのものであれば競合を識別する。旧入力、同一要求の再開、別Job競合、3枠上限、待機中、peer交代、誤配線を回帰する。抽選の成否、選択、報酬の拘束と決済は実動でのみ判定。plan34と実行中のLinux基準版の入力・上限は変更しない。
+
+独立レビュー後に、署名前・保存済みパケット・再接続・各送信直前もpeerとprofileを再照合し、最後に選択先端を読むよう変更。原資確保済みならBASE待機を要求しない。旧パケットは従来の読取を維持する。peer指定はローカルの運用制約で、合意上の署名内容は不変。各予約の枠に加え、同じgenesis・ディレクトリ内の2 Jobで合計3要求の永続枠を共有。照合からファイル設置までの親変更は完全に排除できない。実読込と受賞は次の承認済み会期で別に観測する。
+
+Macのtest_testnet12_runtime_importsとtest_paid_autonomous_fourは計73件、終了0（ログSHA256 b30485037b7917d3011248754ab864bfc06bb21959f2496dcb5465be3e167a6a）。現行2テンプレートの変換・構文検査とRust 5ファイルの構文検査成功。Macの固定版でplan34の停止確認後にmisaka-cli / misaka、paid-devnet、source_grant_testsを含む回帰を実施する。初回公開に先立ち、統合候補との差分を確定する。
+
+### 12月17日 14:51 JST　Linuxの回帰対象を分割、Macの受賞テスト用入力を修正
+
+gate218の終了1。14:42:57に空きRAM 8,555,257,856 Bで保護停止（8 GiB未満）。OOM kill 0。resume219とdb221は両方終了42、DB未開封。846fca09eの104件すべての関数をGitの原本に対応付けた。gate224でcore以外の50件だけを別に実行する。EVM、private-integration-config、3件のP2P統合試験を維持し、異なる50件すべてと65頁の記録を必須にする。core 54件は保留し、104件の合格・配布許可・DB開封条件に代用しない。既存4台を読取確認したが余力の大きな代替機はない。公開サービスには変更なし。
+
+5e85d1a7d のgate223でMac型検査成功、対象テストのコンパイルで新規fixtureにE0502。テスト用の不一致profileを別の値に分離し、同じMac試験を再実行する。実装・起動ポリシーは変更しない。

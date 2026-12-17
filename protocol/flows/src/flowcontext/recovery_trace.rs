@@ -60,6 +60,8 @@ pub enum RecoveryStage {
     ParticipationReady,
     /// A stage refused. Carries why in `detail`, which is the field a diagnosis usually turns on.
     Rejected,
+    /// Context only. Neither progress nor a refusal (e.g. validation just started).
+    Observation,
 }
 
 impl RecoveryStage {
@@ -82,6 +84,7 @@ impl RecoveryStage {
             Self::CandidateCommitted => "CandidateCommitted",
             Self::ParticipationReady => "ParticipationReady",
             Self::Rejected => "Rejected",
+            Self::Observation => "Observation",
         }
     }
 }
@@ -107,7 +110,7 @@ fn trace() -> &'static Mutex<Vec<RecoveryTraceEvent>> {
 /// that can take the node down is worse than no diagnostic.
 pub fn record(event: RecoveryTraceEvent) {
     // Visible in the node's own log too, since an operator reading logs is the other consumer.
-    // `Rejected` is the interesting one, so it is louder.
+    // Keep the same visibility for observations previously logged as refusals.
     let line = format!(
         "recovery-trace stage={} attempt={:?} candidate={:?} peer={:?} participation={} {}",
         event.stage.as_str(),
@@ -117,7 +120,7 @@ pub fn record(event: RecoveryTraceEvent) {
         event.participation_state,
         event.detail
     );
-    if event.stage == RecoveryStage::Rejected {
+    if matches!(event.stage, RecoveryStage::Rejected | RecoveryStage::Observation) {
         info!("{line}");
     } else {
         debug!("{line}");
@@ -154,12 +157,16 @@ pub fn clear() {
     }
 }
 
-/// The furthest stage reached, ignoring rejections.
+/// The furthest stage reached, ignoring rejections and observations.
 ///
 /// "Furthest" rather than "last" because attempts interleave: a later attempt failing early must
 /// not make it look as though the sequence regressed.
 pub fn furthest_stage() -> Option<RecoveryStage> {
-    snapshot().iter().map(|e| e.stage).filter(|s| *s != RecoveryStage::Rejected).max()
+    furthest_in(&snapshot())
+}
+
+fn furthest_in(events: &[RecoveryTraceEvent]) -> Option<RecoveryStage> {
+    events.iter().map(|e| e.stage).filter(|s| !matches!(s, RecoveryStage::Rejected | RecoveryStage::Observation)).max()
 }
 
 /// Whether a stage was ever reached.
@@ -174,8 +181,11 @@ pub fn count(stage: RecoveryStage) -> usize {
 /// A report for a failing test: how far the sequence got, what should have come next, and every
 /// refusal along the way. This is the output that turns "it did not work" into one hypothesis.
 pub fn diagnosis(expected: RecoveryStage) -> String {
-    let events = snapshot();
-    let furthest = furthest_stage();
+    describe_events(expected, &snapshot())
+}
+
+fn describe_events(expected: RecoveryStage, events: &[RecoveryTraceEvent]) -> String {
+    let furthest = furthest_in(events);
     let mut out = format!("recovery sequence reached {:?}, expected to reach {}\n", furthest.map(|s| s.as_str()), expected.as_str());
     out.push_str("stage counts:\n");
     for stage in [
@@ -196,7 +206,18 @@ pub fn diagnosis(expected: RecoveryStage) -> String {
         RecoveryStage::CandidateCommitted,
         RecoveryStage::ParticipationReady,
     ] {
-        out.push_str(&format!("  {:<32} {}\n", stage.as_str(), count(stage)));
+        let total = events.iter().filter(|e| e.stage == stage).count();
+        out.push_str(&format!("  {:<32} {}\n", stage.as_str(), total));
+    }
+    out.push_str("observations:\n");
+    for e in events.iter().filter(|e| e.stage == RecoveryStage::Observation) {
+        out.push_str(&format!(
+            "  attempt={:?} candidate={:?} peer={:?} {}\n",
+            e.attempt_id,
+            e.candidate_id.map(|c| c.virtual_selected_parent),
+            e.peer,
+            e.detail
+        ));
     }
     out.push_str("rejections:\n");
     for e in events.iter().filter(|e| e.stage == RecoveryStage::Rejected) {
@@ -230,6 +251,32 @@ mod tests {
         assert!(RecoveryStage::ProofValidated < RecoveryStage::PreferredCandidateReserved);
         assert!(RecoveryStage::PreferredCandidateReserved < RecoveryStage::RecoveryPermitRequested);
         assert!(RecoveryStage::RecoveryPermitRequested < RecoveryStage::CandidateCommitted);
+    }
+
+    #[test]
+    fn observations_are_neither_progress_nor_refusals() {
+        let event = |stage, detail: &str| RecoveryTraceEvent {
+            stage,
+            attempt_id: Some(RecoveryAttemptId(7)),
+            candidate_id: None,
+            peer: None,
+            participation_state: "import-recovery",
+            detail: detail.into(),
+        };
+        let events = [
+            event(RecoveryStage::ProofReceived, ""),
+            event(RecoveryStage::Observation, "validating proof"),
+            event(RecoveryStage::Rejected, "invalid proof"),
+            event(RecoveryStage::Observation, "nothing to nominate"),
+        ];
+        assert_eq!(furthest_in(&events[1..]), None);
+        assert_eq!(furthest_in(&events), Some(RecoveryStage::ProofReceived));
+        let report = describe_events(RecoveryStage::ProofValidated, &events);
+        let (before, refusals) = report.split_once("rejections:\n").unwrap();
+        assert!(before.contains("validating proof") && before.contains("nothing to nominate"));
+        assert!(!before.contains("invalid proof"));
+        assert_eq!(refusals.lines().count(), 1);
+        assert!(refusals.contains("invalid proof"));
     }
 
     #[test]

@@ -109,8 +109,21 @@ impl BlockBodyProcessor {
                 // zero keeps every reader of the payload from having to know that.
                 let round = block.header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
                     && self.palw_round_lane.is_some_and(|fence| fence.is_active(block.header.daa_score));
-                let expected_subsidy =
-                    if heartbeat || round { 0 } else { self.coinbase_manager.calc_block_subsidy(block.header.daa_score) };
+                let minimal_source=self.palw_minimal_reward_profile.is_some_and(|p|
+                    p.validate_native_activation().is_ok()&&p.active_at(block.header.daa_score))
+                    && kaspa_consensus_core::palw_minimal_reward_v1::source_claim(&block.transactions[0].payload)
+                        .map_err(|e|RuleError::BadPalwCommitmentShape(e.to_string()))?.is_some();
+                if minimal_source&&(heartbeat||round||data.subsidy==0
+                    ||data.subsidy>kaspa_consensus_core::constants::MAX_SOMPI){
+                    return Err(RuleError::BadPalwCommitmentShape("minimal reward source has no payable native lane or exceeds the existing money bound".into()));
+                }
+                // A new source's exact amount is stateful: normal native
+                // validation checks the frozen model, actual CCU, fees, Court,
+                // confirmations and untouched reservation. No old body rule changes.
+                let recovery_base = self.tx_recovery_from.is_some_and(|start| block.header.daa_score >= start)
+                    && kaspa_consensus_core::palw_tx_profile::is_base(block.header.pow_algo_id);
+                let expected_subsidy = if minimal_source {data.subsidy}
+                    else if heartbeat || round || recovery_base { 0 } else { self.coinbase_manager.calc_block_subsidy(block.header.daa_score) };
 
                 if data.subsidy != expected_subsidy {
                     return Err(RuleError::WrongSubsidy(expected_subsidy, data.subsidy));
@@ -127,6 +140,9 @@ impl BlockBodyProcessor {
                 // active from genesis on every kaspa-pq network (`pq_activation_daa_score = 0`).
                 if self.transaction_validator.resolved_script_policy(block.header.daa_score).pq_only
                     && !ScriptClass::from_script(&data.miner_data.script_public_key).is_pq_standard()
+                    && !self.transaction_validator.deferred_award_script_active(
+                        block.header.daa_score, &data.miner_data.script_public_key,
+                    )
                 {
                     return Err(RuleError::NonPqCoinbasePayloadScript);
                 }

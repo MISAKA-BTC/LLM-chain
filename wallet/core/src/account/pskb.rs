@@ -488,6 +488,7 @@ pub async fn commit_reveal_batch_bundle(
     };
 
     // Generate commit transaction
+    account.utxo_context().processor().refresh_palw_locks().await?;
     let settings = GeneratorSettings::try_new_with_account(
         account.clone().as_dyn_arc(),
         conf.commit_destination.clone(),

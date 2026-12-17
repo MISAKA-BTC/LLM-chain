@@ -36,15 +36,15 @@ fn invalid(why: &'static str) -> io::Error {
 /// Holder-side pins. An isolated chain may inherit public activation parameters in its
 /// test configuration, but custody must always use the plan committed by its own genesis.
 pub fn holder_plan_at(params: &crate::config::params::Params, daa: u64) -> Option<Hash64> {
-    if public_holder_network(params) { params.palw_tb1_bootstrap_plan_at(daa) } else { params.private_tb1_bootstrap_plan() }
+    if uses_activated_holder_terms(params) { params.palw_tb1_bootstrap_plan_at(daa) } else { params.private_tb1_bootstrap_plan() }
 }
 
 pub fn holder_panel_policy_at(params: &crate::config::params::Params, daa: u64) -> Option<Hash64> {
-    if public_holder_network(params) { params.palw_tb1_panel_policy_at(daa) } else { params.private_tb1_panel_policy() }
+    if uses_activated_holder_terms(params) { params.palw_tb1_panel_policy_at(daa) } else { params.private_tb1_panel_policy() }
 }
 
 pub fn holder_public_material_at(params: &crate::config::params::Params, daa: u64) -> bool {
-    if public_holder_network(params) { params.palw_qf1_public_material_active_at(daa) } else { params.private_qf1_public_material() }
+    if uses_activated_holder_terms(params) { params.palw_qf1_public_material_active_at(daa) } else { params.private_qf1_public_material() }
 }
 
 /// A new shared End request must also be admissible to the block validator
@@ -53,9 +53,9 @@ pub fn holder_public_end_request_at(params: &crate::config::params::Params, daa:
     holder_public_material_at(params, daa) && params.palw_final_material_validation_at(daa)
 }
 
-fn public_holder_network(params: &crate::config::params::Params) -> bool {
+fn uses_activated_holder_terms(params: &crate::config::params::Params) -> bool {
     use crate::network::{NetworkId, NetworkType};
-    params.net.network_type() == NetworkType::Mainnet
+    params.is_paid_devnet() || params.net.network_type() == NetworkType::Mainnet
         || (params.net == NetworkId::with_suffix(NetworkType::Testnet, 12) && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash)
 }
 

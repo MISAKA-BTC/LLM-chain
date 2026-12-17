@@ -1,0 +1,51 @@
+{
+  "atJst": "2026-12-17 18:07",
+  "native": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "policy": "05853d2bc",
+  "macCapacity": {
+    "peakNodesBytes": 9328541696,
+    "largestDrawdownBytes": 3441618944,
+    "laneBytes": 2483027968,
+    "lanes": 4,
+    "requiredMemoryBytes": 27801159936,
+    "estimatedMemoryBytes": 27831388078,
+    "memoryMarginBytes": 30228142,
+    "requiredDiskBytes": 24719239750,
+    "freeDiskBytes": 29655932928,
+    "diskMarginBytes": 4936693178,
+    "projectedDiskBytes": 32177635910,
+    "projectedDiskDeficitBytes": 2521702982,
+    "belowMinimum": false
+  },
+  "probeExit": 0,
+  "tests": {
+    "capacityAndProfile": 14,
+    "control": 8,
+    "observerAndCapacity": 9
+  },
+  "stoppedByRequest": {
+    "ready35": 143,
+    "late35": 143,
+    "space248": 143
+  },
+  "automaticCleanup": false,
+  "filesRemoved": 0,
+  "started": false,
+  "sealedInputs": 138,
+  "wait": "gate230",
+  "priorSeal": "ebf240aef2a55a9ec215898ccd2c3a6372223d28081e21755f50d378f511ca1f",
+  "newSeal": "cd269fb1cb3b797e9bcfbcdebed328bd30a00f64a3cc695757a36fb3fef29e5d",
+  "sha256": {
+    "wait.py": "9adb6fdd1b5b220a584b38f1e73cf1556f4c03561c9b3049e34bc1cace3588d1",
+    "wait.sha256": "0c830dd6a8d86fa3afbfe8fc3d5b47f467c15c3167d7ab31fcf4f65a30fd391b",
+    "review.log": "4facf6b2800fe65b06b2174cd01c34381eb4b483873ae9a588a283319f1e0ebd",
+    "repo.log": "964af6d8037302c8ecbd3707885441c4db873abd89c9cb7c11ea5788395ec798",
+    "queue249.py": "c0cfd2ed472e306555925d1f222adc578428b4b4658f7065c4900d8e8048bca1",
+    "bootstrap.py": "6efeba42e3bcd2cab9071cc444881bc12215b258c46b7180b33bd933561c309a",
+    "capacity_check.py": "388cd0e82487466f1d418bc4eee7e7f9d9d32eb9d68ceffea6d6acd901bed355",
+    "collect_evidence.py": "98a5ff7be79a46a5abe44a23dc174d3e43d6a1d9febe17a55ef445b694a4cf50",
+    "control-regression249.log": "02b1534dfe410c3a6c3cc31153747939362166c3afc0cc9b664a5ab68b67d8a7",
+    "extra-control-regression249.log": "f1d3cbb20f163ae5e2fff4defbe5e5555b64befbe115d13f5522afb4216ccf1a",
+    "testnet12_session_capacity.py": "0129ab56427c9eca7519e33187f4cef32226ad214cef99a7b2ab8de944c2c2e7"
+  }
+}

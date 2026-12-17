@@ -1,0 +1,264 @@
+{
+  "schema": "capacity-retry-lineage-repository-provenance-v1",
+  "createdUtc": "2026-12-10T05:10:12.367726+00:00",
+  "previousHead": "e18882bac1e87caf9a33a008bb740b8afa983bc9",
+  "delivery": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/CAPACITY_RETRY_LINEAGE_DELIVERY.json",
+    "sha256": "49a7eb33da3bfa68c8c005ae298550f7c785a5380fabf74faa27e515d8085fea"
+  },
+  "copies": [
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/activate_same_claim_capacity_locks_v7.py",
+        "sha256": "c240ccda3542d5fcf5f9f3bc17541dc236e9958663ee9eadd73fd2ff9c41cecc"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/activate_same_claim_capacity_locks_v7.py",
+        "sha256": "c240ccda3542d5fcf5f9f3bc17541dc236e9958663ee9eadd73fd2ff9c41cecc"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/restart_same_claim_gc2_v2.py",
+        "sha256": "4b52ace4ae13fe763c98ddb1600d9a0cc63cd35fc1c59f50d89e193aa4f5c060"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/restart_same_claim_gc2_v2.py",
+        "sha256": "4b52ace4ae13fe763c98ddb1600d9a0cc63cd35fc1c59f50d89e193aa4f5c060"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_current_gc2_v2.py",
+        "sha256": "e6e0f8f0dd03c41e16b112a475b5dd53a1d75934147ef7b16eacba413a1325d8"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_current_gc2_v2.py",
+        "sha256": "e6e0f8f0dd03c41e16b112a475b5dd53a1d75934147ef7b16eacba413a1325d8"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_future_v3.py",
+        "sha256": "859bf66ac99373ebf167e2990d045791dd3519ba7150cefc36568404746f4648"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_native_worker_scope_future_v3.py",
+        "sha256": "859bf66ac99373ebf167e2990d045791dd3519ba7150cefc36568404746f4648"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_gc2_v2.py",
+        "sha256": "3c9ab4158ac0b94af6e122659b0d1d1a98f182497532c36dae66dbbdb04430eb"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_native_worker_scope_gc2_v2.py",
+        "sha256": "3c9ab4158ac0b94af6e122659b0d1d1a98f182497532c36dae66dbbdb04430eb"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_future_v5.py",
+        "sha256": "c92fec7d10a147be1ba479eac0e28ecd009711b90867501046116ed82be1061d"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_future_v5.py",
+        "sha256": "c92fec7d10a147be1ba479eac0e28ecd009711b90867501046116ed82be1061d"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_gc2_v4.py",
+        "sha256": "d8118b067a8d119dd08ae156f194b0d28330a0b5fa9ea7acacd2fc3cdf70fce8"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_gc2_v4.py",
+        "sha256": "d8118b067a8d119dd08ae156f194b0d28330a0b5fa9ea7acacd2fc3cdf70fce8"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_paid_observer_scope_v7.py",
+        "sha256": "ffe05f7f51b21c452548905dc51742ee19adb893f2d12c8b417a6b790481028a"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/native_paid_observer_scope_v7.py",
+        "sha256": "ffe05f7f51b21c452548905dc51742ee19adb893f2d12c8b417a6b790481028a"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_v6.py",
+        "sha256": "a4ada3abb15174dd64fc9f4ab6a253e5f40493295ea0a6e471608446d8a82386"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_paid_groups_v6.py",
+        "sha256": "a4ada3abb15174dd64fc9f4ab6a253e5f40493295ea0a6e471608446d8a82386"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_gc2_v4.py",
+        "sha256": "1b58c75607bc444e074c0daa37762b196ad57956ef92385475068ddc70e8b122"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_paid_groups_gc2_v4.py",
+        "sha256": "1b58c75607bc444e074c0daa37762b196ad57956ef92385475068ddc70e8b122"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_v5.py",
+        "sha256": "7c55ee6f1864ec1e4a967f7129efc4bde36547f489aadd150af48bfddd5a2466"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_native_paid_group_plan_v5.py",
+        "sha256": "7c55ee6f1864ec1e4a967f7129efc4bde36547f489aadd150af48bfddd5a2466"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_gc2_v4.py",
+        "sha256": "20489a8c41febaaafc8c58b533016edfcb16217002e1df5453d06b57b32e02bc"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_native_paid_group_plan_gc2_v4.py",
+        "sha256": "20489a8c41febaaafc8c58b533016edfcb16217002e1df5453d06b57b32e02bc"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_empty_plan_v4.py",
+        "sha256": "ee2fe2e276eccda233156e75f8031b591b63a1890517368172091c3ccaed693b"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_future_empty_plan_v4.py",
+        "sha256": "ee2fe2e276eccda233156e75f8031b591b63a1890517368172091c3ccaed693b"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_empty_plan_v4.py",
+        "sha256": "731b52dc9a547e88f9c175674826e265960a2a7bb415b5ef42ba73c0241eb95b"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_gc2_empty_plan_v4.py",
+        "sha256": "731b52dc9a547e88f9c175674826e265960a2a7bb415b5ef42ba73c0241eb95b"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_runtime_install_v2.py",
+        "sha256": "51848cd95052851e967a484921c9ed7e9ecd8da386fcbf4cd2ab46719ed1f020"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_gc2_runtime_install_v2.py",
+        "sha256": "51848cd95052851e967a484921c9ed7e9ecd8da386fcbf4cd2ab46719ed1f020"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_cohort_config_gc2_v2.py",
+        "sha256": "b82eba3b2f71d28113b00bd0391ea53866f71578ee3ab91a3b54aa8aef3c2382"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_future_cohort_config_gc2_v2.py",
+        "sha256": "b82eba3b2f71d28113b00bd0391ea53866f71578ee3ab91a3b54aa8aef3c2382"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/pace_to_native_read_retry_v2.py",
+        "sha256": "b14bcee2344cd440d56108b9bf6d2588fa9e7d99e1b0655ae54058fa297f9e19"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/pace_to_native_read_retry_v2.py",
+        "sha256": "b14bcee2344cd440d56108b9bf6d2588fa9e7d99e1b0655ae54058fa297f9e19"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/CAPACITY_RETRY_LINEAGE_DELIVERY.json",
+        "sha256": "49a7eb33da3bfa68c8c005ae298550f7c785a5380fabf74faa27e515d8085fea"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/CAPACITY_RETRY_LINEAGE_DELIVERY.json",
+        "sha256": "49a7eb33da3bfa68c8c005ae298550f7c785a5380fabf74faa27e515d8085fea"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/CAPACITY_RETRY_LINEAGE_MANIFEST.json",
+        "sha256": "beb6e2e9ad7038f656dac0b76bfab0804d18563587dd5996da646fe2b2544de5"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/CAPACITY_RETRY_LINEAGE_MANIFEST.json",
+        "sha256": "beb6e2e9ad7038f656dac0b76bfab0804d18563587dd5996da646fe2b2544de5"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/CAPACITY_RETRY_LINEAGE_V1.ja.md",
+        "sha256": "4fac8947acdd959ca7f9d379d0eb86a3022de69e1782df8d233839dc95b30607"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/CAPACITY_RETRY_LINEAGE_V1.ja.md",
+        "sha256": "4fac8947acdd959ca7f9d379d0eb86a3022de69e1782df8d233839dc95b30607"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-capacity-retry-lineage-source-01/gc2_audit/read_retry_future_01/capacity_lineage_01/INDEPENDENT_CAPACITY_RETRY_LINEAGE_REVIEW_01.ja.md",
+        "sha256": "5ed7cb60535bb75cb3ab318e386b4c35bdd7434a6f11162810d6003bd6a26b86"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/INDEPENDENT_CAPACITY_RETRY_LINEAGE_REVIEW_01.ja.md",
+        "sha256": "5ed7cb60535bb75cb3ab318e386b4c35bdd7434a6f11162810d6003bd6a26b86"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-capacity-retry-lineage-source-01/gc2_audit/read_retry_future_01/capacity_lineage_01/review_capacity_retry_lineage_v1.py",
+        "sha256": "53393bbfcbc8bd153fa5fbc11600a958853abbc2e3485814dd97a50effdca1da"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/review_capacity_retry_lineage_v1.py",
+        "sha256": "53393bbfcbc8bd153fa5fbc11600a958853abbc2e3485814dd97a50effdca1da"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-capacity-retry-lineage-source-01/gc2_audit/read_retry_future_01/capacity_lineage_01/independent-capacity-retry-lineage-review-01.json",
+        "sha256": "ad2a06d3c48f80160d78fc557df15af8d784cfd8665c9dc597417391270a4dc1"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/independent-capacity-retry-lineage-review-01.json",
+        "sha256": "ad2a06d3c48f80160d78fc557df15af8d784cfd8665c9dc597417391270a4dc1"
+      }
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-capacity-retry-lineage-source-01/gc2_audit/read_retry_future_01/INDEPENDENT_READ_RETRY_REVIEW_01.ja.md",
+        "sha256": "372e4f6367d4328bccf66678168c8bea89114e65c83edfced68e6bd095dba4ee"
+      },
+      "repository": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/INDEPENDENT_READ_RETRY_REVIEW_01.ja.md",
+        "sha256": "372e4f6367d4328bccf66678168c8bea89114e65c83edfced68e6bd095dba4ee"
+      }
+    }
+  ],
+  "readme": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/README.capacity-lineage-source-only.ja.md",
+    "sha256": "9de4410ba4e6a44d23f961695217cf3218204592c172f24b842ce868ddf6e168"
+  },
+  "nativeActionsDuringIntegration": 0,
+  "actualCapacityAdopted": false,
+  "futureGc2ProducerPolicyQualified": false,
+  "allKeysActualControlGroups": 1,
+  "publicPush": false,
+  "externalWorktreeFilesPreserved": {
+    "GOALS.md": "53d181a806d0e7a44534e7b95cab68a27a115397a593d3faaec90fe475696d05",
+    "PLANS.md": "6095db643762d70515ba233650bc954e103d8a2c21c56c14b404afa4fe8102e1"
+  }
+}

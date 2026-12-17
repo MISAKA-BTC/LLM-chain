@@ -65,7 +65,7 @@ use crate::tx::{
 };
 use crate::utxo::{NetworkParams, UtxoContext, UtxoEntryReference};
 use kaspa_consensus_client::UtxoEntry;
-use kaspa_consensus_core::config::params::{Params, PqEnforcementMode};
+use kaspa_consensus_core::config::params::{PqEnforcementMode, TransactionParams};
 use kaspa_consensus_core::constants::UNACCEPTED_DAA_SCORE;
 use kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE;
 use kaspa_consensus_core::tx::{ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput};
@@ -80,7 +80,7 @@ use std::collections::VecDeque;
 /// neither pay to nor change into a legacy address once PQ enforcement is
 /// active. On non-PQ networks it is the plain [`pay_to_address_script`].
 fn pq_aware_output_script(network_id: NetworkId, address: &Address) -> Result<ScriptPublicKey> {
-    if matches!(Params::from(network_id).pq_enforcement, PqEnforcementMode::Consensus) {
+    if matches!(TransactionParams::try_from(network_id)?.pq_enforcement, PqEnforcementMode::Consensus) {
         Ok(pay_to_address_script_pq(address)?)
     } else {
         Ok(pay_to_address_script(address))
@@ -382,8 +382,8 @@ impl Generator {
         } = settings;
 
         let network_type = NetworkType::from(network_id);
+        let mass_calculator = MassCalculator::for_network(network_id)?;
         let network_params = NetworkParams::from(network_id);
-        let mass_calculator = MassCalculator::new(&network_id.into());
 
         let (final_transaction_outputs, final_transaction_amount) = match final_transaction_destination {
             PaymentDestination::Change => {
@@ -527,6 +527,10 @@ impl Generator {
 
     /// The underlying [`UtxoContext`] (if available).
     #[inline(always)]
+    pub(crate) fn source_utxo_generation(&self) -> Option<u64> {
+        self.inner.source_utxo_generation
+    }
+
     pub fn source_utxo_context(&self) -> &Option<UtxoContext> {
         &self.inner.source_utxo_context
     }
@@ -626,7 +630,7 @@ impl Generator {
             // iterator. Recheck them too when generating from a live wallet.
             if self.inner.source_utxo_context.as_ref().is_none_or(|source| {
                 source.processor().network_id().ok() == Some(self.inner.network_id)
-                    && source.is_entry_spendable(&entry)
+                    && source.is_entry_spendable(&entry, false)
                     && Some(source.processor().utxo_observation_generation()) == self.inner.source_utxo_generation
             }) {
                 return Some(entry);
@@ -1069,8 +1073,20 @@ impl Generator {
             return Ok(None);
         }
 
-        let mut stage = context.stage.take().unwrap();
-        let (kind, data) = self.generate_transaction_data(&mut context, &mut stage)?;
+        // An error can follow partial input consumption or an intermediate
+        // transaction. Neither retry the depleted iterator nor report a
+        // successful partial estimate on a second call.
+        let result = self.generate_one(&mut context);
+        if result.is_err() {
+            context.stage = None;
+            context.is_done = false;
+        }
+        result
+    }
+
+    fn generate_one(&self, context: &mut Context) -> Result<Option<PendingTransaction>> {
+        let mut stage = context.stage.take().ok_or_else(|| Error::custom("generator failed; create a new generator"))?;
+        let (kind, data) = self.generate_transaction_data(context, &mut stage)?;
         context.stage.replace(stage);
 
         match (kind, data) {

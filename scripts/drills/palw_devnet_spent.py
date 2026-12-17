@@ -17,7 +17,8 @@ def pinned_carriage(client, block, output=None):
     digest = hashlib.sha256()
     while total is None or offset < total:
         page = client.call('getPalwStateCarriage', dict(blockHash=block, offset=offset, limitBytes=CARRIAGE_PAGE_BYTES))
-        require(page['available'] and page['offset'] == offset and page['header']['hash'] == block, 'state page moved')
+        require(page['available'] is True, f"state page unavailable at {block} offset {offset}: {page.get('reason')!r}")
+        require(page['offset'] == offset and page['header']['hash'] == block, 'state page moved')
         here = (hash64(page['parentHeader']['hash']), hash64(page['stateRoot']), page['totalBytes'])
         if total is None:
             identity, total = here, here[2]

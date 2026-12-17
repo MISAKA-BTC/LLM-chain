@@ -201,41 +201,63 @@ impl PendingTransaction {
         self.inner.signable_tx.lock().unwrap().tx.as_ref().into()
     }
 
-    /// Submit the transaction on the supplied rpc
-    pub async fn try_submit(&self, rpc: &Arc<DynRpcApi>) -> Result<RpcTransactionId> {
-        // sanity check to prevent multiple invocations (for API use)
-        self.inner.is_submitted.load(Ordering::SeqCst).then(|| {
-            panic!("PendingTransaction::try_submit() called multiple times");
-        });
-        self.inner.is_submitted.store(true, Ordering::SeqCst);
+    pub(crate) fn check_palw_inputs(&self, processor: &UtxoProcessor) -> Result<()> {
+        if processor.requires_palw_locks() {
+            let signable = self.inner.signable_tx.lock()?;
+            processor.check_palw_inputs(signable.tx.inputs.iter().map(|input| input.previous_outpoint))?;
+        }
+        Ok(())
+    }
 
+    fn check_context_palw_inputs(&self) -> Result<()> {
+        if let Some(context) = self.source_utxo_context() {
+            if !context.network_matches_processor() {
+                return Err(Error::UtxoContextNetworkMismatch);
+            }
+            let processor = context.processor();
+            if self.generator().source_utxo_generation() != Some(processor.utxo_observation_generation()) {
+                return Err(Error::StaleUtxoObservation);
+            }
+            self.check_palw_inputs(processor)?;
+        }
+        Ok(())
+    }
+
+    /// Submit the transaction on the supplied rpc.
+    pub async fn try_submit(&self, rpc: &Arc<DynRpcApi>) -> Result<RpcTransactionId> {
         let rpc_transaction: RpcTransaction = self.rpc_transaction();
 
         // if we are running under UtxoProcessor
         if let Some(utxo_context) = self.inner.generator.source_utxo_context() {
             // lock UtxoProcessor notification ingest
-            let _lock = utxo_context.processor().notification_lock().await;
-
-            // register pending UTXOs with UtxoProcessor
-            utxo_context.register_outgoing_transaction(self).await?;
-
-            // try to submit transaction
-            match rpc.submit_transaction(rpc_transaction, false).await {
-                Ok(id) => {
-                    // on successful submit, create a notification
-                    utxo_context.notify_outgoing_transaction(self).await?;
-                    Ok(id)
-                }
-                Err(error) => {
-                    // in case of failure, remove transaction UTXOs from the consumed list
-                    utxo_context.cancel_outgoing_transaction(self).await?;
-                    Err(error.into())
-                }
+            let processor = utxo_context.processor();
+            if processor.requires_palw_locks()
+                && !processor.try_rpc_api().is_some_and(|bound| Arc::ptr_eq(&bound, rpc))
+            {
+                return Err(Error::Custom("submit with the RPC bound to the PALW wallet".into()));
             }
+            processor.refresh_palw_locks().await?;
+            let _lock = processor.notification_lock().await;
+            self.check_context_palw_inputs()?;
+            let generation = self.generator().source_utxo_generation().ok_or(Error::StaleUtxoObservation)?;
+            self.mark_submitted()?;
+            let submission = utxo_context.register_outgoing_transaction(self, generation).inspect_err(|_| {
+                self.inner.is_submitted.store(false, Ordering::SeqCst);
+            })?;
+            let result = rpc.submit_transaction(rpc_transaction, false).await.map_err(Error::from);
+            utxo_context.finish_outgoing_transaction(submission, result).await
         } else {
             // No UtxoProcessor present (API etc)
+            self.mark_submitted()?;
             Ok(rpc.submit_transaction(rpc_transaction, false).await?)
         }
+    }
+
+    fn mark_submitted(&self) -> Result<()> {
+        if self.inner.is_submitted.swap(true, Ordering::SeqCst) {
+            return Err(Error::custom("transaction already submitted"));
+        }
+        Ok(())
     }
 
     pub async fn log(&self) -> Result<()> {
@@ -244,6 +266,7 @@ impl PendingTransaction {
     }
 
     pub fn try_sign(&self) -> Result<()> {
+        self.check_context_palw_inputs()?;
         let signer = self.inner.generator.signer().as_ref().expect("no signer in tx generator");
         let signed_tx = signer.try_sign(self.inner.signable_tx.lock()?.clone(), self.addresses())?;
         *self.inner.signable_tx.lock().unwrap() = signed_tx;
@@ -252,6 +275,7 @@ impl PendingTransaction {
 
     #[cfg(feature = "legacy-secp256k1")]
     pub fn create_input_signature(&self, input_index: usize, private_key: &[u8; 32], hash_type: SigHashType) -> Result<Vec<u8>> {
+        self.check_context_palw_inputs()?;
         let mutable_tx = self.inner.signable_tx.lock()?.clone();
         let verifiable_tx = mutable_tx.as_verifiable();
 
@@ -259,6 +283,7 @@ impl PendingTransaction {
     }
 
     pub fn fill_input(&self, input_index: usize, signature_script: Vec<u8>) -> Result<()> {
+        self.check_context_palw_inputs()?;
         let mut mutable_tx = self.inner.signable_tx.lock()?.clone();
         mutable_tx.tx.inputs[input_index].signature_script = signature_script;
         *self.inner.signable_tx.lock().unwrap() = mutable_tx;
@@ -268,6 +293,7 @@ impl PendingTransaction {
 
     #[cfg(feature = "legacy-secp256k1")]
     pub fn sign_input(&self, input_index: usize, private_key: &[u8; 32], hash_type: SigHashType) -> Result<()> {
+        self.check_context_palw_inputs()?;
         let mut mutable_tx = self.inner.signable_tx.lock()?.clone();
 
         let signature_script = {
@@ -283,6 +309,7 @@ impl PendingTransaction {
 
     #[cfg(feature = "legacy-secp256k1")]
     pub fn try_sign_with_keys(&self, privkeys: &[[u8; 32]], check_fully_signed: Option<bool>) -> Result<()> {
+        self.check_context_palw_inputs()?;
         let mutable_tx = self.inner.signable_tx.lock()?.clone();
         let signed = sign_with_multiple_v2(mutable_tx, privkeys);
 

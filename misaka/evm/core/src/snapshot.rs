@@ -171,7 +171,9 @@ pub fn execute_block_from_snapshot(
     // keccak-MPT root recompute and the snapshot extraction entirely. The header
     // is produced by the same derivation functions as the full path (byte-equal
     // commitment; see executor::empty_acceptance_result + its equivalence test).
-    if input.accepted_txs.is_empty() && input.payload.system_ops.is_empty() {
+    // A missing mandatory parent settlement is not an empty transition.
+    // Let the regular executor return its existing mismatch error.
+    if input.accepted_txs.is_empty() && input.payload.system_ops.is_empty() && input.market.expected_settlements.is_empty() {
         return Ok((crate::executor::empty_acceptance_result(input), parent_snapshot.clone()));
     }
     let db = seed_cachedb(parent_snapshot)?;

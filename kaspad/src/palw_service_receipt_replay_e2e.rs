@@ -115,6 +115,7 @@ pub(super) async fn read_archive(result: PathBuf) {
 // Resume from fee change actually present in the replayed UTXO set.
 fn reader_funding(chain: &Chain) -> Vec<Funding> {
     let scripts = (0..chain.bonds.len()).map(card_payout_spk).collect::<Vec<_>>();
+    let dedicated = (0..scripts.len()).map(|card| card_payout_spk(OUTSIDER + card)).collect::<Vec<_>>();
     let mut funds: Vec<Option<Funding>> = vec![None; scripts.len()];
     let mut cursor = None;
     loop {
@@ -122,11 +123,16 @@ fn reader_funding(chain: &Chain) -> Vec<Funding> {
         let Some((last, _)) = page.last() else { break };
         cursor = Some(*last);
         for (outpoint, entry) in page {
-            if !entry.is_coinbase
-                && let Some(card) = scripts.iter().position(|script| script == &entry.script_public_key)
-                && funds[card].as_ref().is_none_or(|(_, old)| old.amount < entry.amount)
-            {
-                funds[card] = Some((outpoint, entry));
+            if entry.is_coinbase || chain.bonds.iter().any(|bond| bond.0 == outpoint) {
+                continue;
+            }
+            // Prefer the isolated payer. Historical archives only have seat change.
+            let isolated = dedicated.iter().enumerate().skip(1).find(|(_, script)| **script == entry.script_public_key);
+            if let Some(card) = isolated.map(|(card, _)| card).or_else(|| scripts.iter().position(|s| *s == entry.script_public_key)) {
+                let rank = |coin: &UtxoEntry| (coin.script_public_key == dedicated[card], coin.amount);
+                if funds[card].as_ref().is_none_or(|(_, old)| rank(&entry) > rank(old)) {
+                    funds[card] = Some((outpoint, entry));
+                }
             }
         }
     }
@@ -142,11 +148,51 @@ pub(super) async fn settle_worker(chain: &mut Chain, fixture: &TirFixture, float
     let outpoint = TransactionOutpoint::new(child.transactions[0].id(), 0);
     let accepted = chain.tc.get_virtual_utxo_entry(outpoint).expect("accepted worker coinbase").block_daa_score;
     let claim = fixture.ir_attempt(chain, PROBER).await.expect("post-payout IR attempt admitted");
-    let slot = chain.view(claim).accepted_daa + chain.bundle.panel.anchor_delay();
-    fixture.refresh_readiness(chain, floats).await;
-    chain.advance(slot).await;
-    fixture.ir_attempt(chain, 7).await;
+    // The next executed attempt can advance the clock without binding a panel.
+    // Follow only the original claim. A rebased draw does not buy a new bind window.
+    let original = chain.view(claim);
+    let slot = original.accepted_daa + chain.bundle.panel.anchor_delay();
+    let bind_deadline = original.deadline_daa.expect("finite post-payout bind window");
+    loop {
+        let view = chain.view(claim);
+        match view.phase {
+            PalwClaimPhaseV2::PanelBound { bound_daa } => {
+                assert!((slot..=bind_deadline).contains(&bound_daa), "binding outside the original window at {bound_daa}");
+                break;
+            }
+            PalwClaimPhaseV2::Provisional => {}
+            other => panic!("post-payout claim {claim} left the bind phase without a panel: {other:?}"),
+        }
+        let mut base = None;
+        chain
+            .tc
+            .palw_tir_public_read_v1(&mut |state| {
+                base = state.claim(&claim).map(|row| row.bind_base_daa());
+                Ok(())
+            })
+            .unwrap();
+        let next = base.expect("original claim in the accepted state") + chain.bundle.panel.anchor_delay();
+        let before = chain.daa();
+        assert!(before <= bind_deadline && next <= bind_deadline, "post-payout claim {claim} still waiting at {before}, slot {next}, deadline {bind_deadline}");
+        if before < bind_deadline {
+            fixture.refresh_readiness(chain, floats).await;
+        }
+        chain.advance(next).await;
+        if !matches!(chain.view(claim).phase, PalwClaimPhaseV2::Provisional) {
+            continue;
+        }
+        assert!(chain.daa() <= bind_deadline, "post-payout claim {claim} missed its bind deadline {bind_deadline}");
+        let followup = fixture.ir_attempt(chain, 7).await;
+        let block = chain.history.last().expect("executed follow-up");
+        assert!((next..=bind_deadline).contains(&block.header.daa_score), "follow-up outside bind window");
+        eprintln!(
+            "[service-tir-frame] settlement {claim}, slot {next}, follow-up {followup:?}, block {} DAA {}, sink {}, phase {:?}",
+            block.hash(), block.header.daa_score, chain.tc.get_sink(), chain.view(claim).phase
+        );
+        assert!(chain.daa() > before, "post-payout settlement clock stalled at {before}");
+    }
     let duties = chain.tc.palw_seat_duties_v2(chain.bonds.clone()).into_iter().filter(|d| d.claim_id == claim).collect::<Vec<_>>();
+    assert!(!duties.is_empty(), "bound post-payout panel has no local duties: {claim}");
     for duty in &duties {
         assert_eq!((duty.class_id, duty.artifact_root), (fixture.class_id, fixture.root));
         let header = chain.tc.get_block(duty.accepted_block).unwrap().header;

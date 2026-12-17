@@ -32,7 +32,8 @@ use kaspa_consensus_core::{
     },
     coinbase::MinerData,
     errors::{block::RuleError as BlockRuleError, tx::TxRuleError},
-    subnets::SUBNETWORK_ID_STAKE_ATTESTATION_SHARD,
+    palw_tb1::panel_policy::PANEL_CLOSE_TAG,
+    subnets::{SUBNETWORK_ID_PALW_LIFECYCLE, SUBNETWORK_ID_STAKE_ATTESTATION_SHARD},
     tx::{MutableTransaction, Transaction, TransactionId, TransactionOutput},
 };
 use kaspa_consensusmanager::{ConsensusProxy, spawn_blocking};
@@ -71,6 +72,9 @@ pub(crate) struct PalwCarrierSweepV1 {
 }
 
 pub struct MiningManager {
+    // Node-local search cursor. Repeated template attempts must visit every
+    // page even when the selected DAA score stalls or advances by two.
+    original_turn: std::sync::atomic::AtomicU64,
     config: Arc<Config>,
     block_template_cache: BlockTemplateCache,
     mempool: RwLock<Mempool>,
@@ -104,6 +108,35 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
         native: Option<kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
     ) -> Box<dyn TemplateTransactionSelector> {
         self.manager.mempool.read().build_selector_with_native_carriage(latest_ready_epoch, native)
+    }
+
+    fn funded_original_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
+        // Drop the pool read lock before decoding bounded routing hints.
+        let rows = self.manager.mempool.read().funded_original_window();
+        let turn = self.manager.original_turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::shortlist_originals(rows, turn)
+    }
+
+    fn build_selector_with_funded_original(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        packet: &kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::FundedOriginalTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        self.manager.mempool.read().build_selector_with_funded_original(latest_ready_epoch, native, packet)
+    }
+
+    fn paid_exec_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
+        self.manager.mempool.read().paid_exec_candidates()
+    }
+
+    fn build_selector_with_paid_exec(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        packet: &kaspa_consensus_core::palw_tb1::exec_close_carrier::template_packet::PaidExecTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        self.manager.mempool.read().build_selector_with_paid_exec(latest_ready_epoch, native, packet)
     }
 }
 
@@ -212,7 +245,7 @@ impl MiningManager {
         // by `evm_tx_admission_receiver()`. Dropping the initial receiver is fine —
         // `send` with no receivers is a harmless `Err` we ignore at the fire site.
         let (evm_tx_admission_tx, _) = broadcast::channel(EVM_TX_ADMISSION_CHANNEL_CAP);
-        Self { config, block_template_cache, mempool, evm_mempool, evm_fee_recipient, counters, evm_tx_admission_tx }
+        Self { original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool, evm_fee_recipient, counters, evm_tx_admission_tx }
     }
 
     /// kaspa-pq EVM Lane v0.4 (§16): admit a raw EIP-2718 EVM transaction into
@@ -531,17 +564,25 @@ impl MiningManager {
 
         // We first try and use a cached template if not expired
         if let Some(immutable_template) = immutable_template {
-            drop(cache_lock);
             if immutable_template.miner_data == *miner_data {
+                drop(cache_lock);
                 return Ok(immutable_template.try_clone_v2().map_err(BuilderError::from)?);
             }
-            // Miner data is new -- make the minimum changes required
-            // Note the call returns a modified clone of the cached block template
-            let block_template = BlockTemplateBuilder::modify_block_template(consensus, miner_data, &immutable_template)?;
 
-            // No point in updating cache since we have no reason to believe this coinbase will be used more
-            // than the previous one, and we want to maintain the original template caching time
-            return Ok(block_template);
+            if !immutable_template
+                .block
+                .transactions
+                .iter()
+                .any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(PANEL_CLOSE_TAG))
+            {
+                drop(cache_lock);
+                return Ok(BlockTemplateBuilder::modify_block_template(consensus, miner_data, &immutable_template)?);
+            }
+
+            // A PANEL close can require a marker when consensus assembles the
+            // replacement coinbase. Retargeting a cached coinbase skips that step.
+            drop(immutable_template);
+            cache_lock.clear();
         }
 
         // Rust rewrite:
@@ -620,7 +661,6 @@ impl MiningManager {
                     // (which would otherwise be reconciled a second time on a cache hit).
                     block_template.dropped_attestation_shards.clear();
                     block_template.stale_evm_claims.clear();
-                    let block_template = cache_lock.set_immutable_cached_template(block_template);
                     match attempts {
                         1 => {
                             debug!(
@@ -645,6 +685,12 @@ impl MiningManager {
                             );
                         }
                     }
+                    // Consensus-generated miner data belongs to this build.
+                    // A cache hit may replace the entire coinbase extra data.
+                    if block_template.miner_data != *miner_data {
+                        return Ok(block_template);
+                    }
+                    let block_template = cache_lock.set_immutable_cached_template(block_template);
                     return Ok(block_template.try_clone_v2().map_err(BuilderError::from)?);
                 }
                 Err(BuilderError::ConsensusError(BlockRuleError::TemplateBuildFailedAfterAttestationDrops(source, dropped))) => {
@@ -1953,6 +1999,16 @@ impl MiningManagerProxy {
         self.inner.outpoint_is_spent_in_mempool(outpoint)
     }
 
+    /// Check the owner and the full transaction under a single read lock.
+    /// This is only for reusing an existing signature, never for funding a new spend.
+    pub fn conflicts_with_saved_spend(
+        &self,
+        outpoint: &kaspa_consensus_core::tx::TransactionOutpoint,
+        saved: &Transaction,
+    ) -> bool {
+        self.inner.mempool.read().conflicts_with_saved_spend(outpoint, saved)
+    }
+
     pub async fn transaction_count(self, query: TransactionQuery) -> usize {
         spawn_blocking(move || self.inner.transaction_count(query)).await.unwrap()
     }
@@ -2082,6 +2138,46 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::subnets;
     use std::iter::repeat_n;
+
+    #[test]
+    fn panel_close_cache_rebuilds_the_coinbase_for_a_different_request() {
+        use crate::testutils::consensus_mock::ConsensusMock;
+        use kaspa_consensus_core::tx::{ScriptPublicKey, scriptvec};
+
+        let marker = [0x5a; 64];
+        let consensus = ConsensusMock::new().with_panel_close_marker(marker);
+        let manager = MiningManager::new(1_000, false, 500_000, Some(u64::MAX), Arc::new(MiningCounters::default()));
+        let custom = MinerData::new(ScriptPublicKey::new(0, scriptvec![0x51]), vec![0x41, 0x42]);
+        let first = MinerData::new(custom.script_public_key.clone(), vec![]);
+        let second = MinerData::new(ScriptPublicKey::new(0, scriptvec![0x52]), vec![]);
+        assert_ne!(first.script_public_key, second.script_public_key);
+
+        // A caller with custom extra data may first cache a PANEL body without
+        // the generated marker. An empty request still needs consensus assembly.
+        let warmed = manager.get_block_template(&consensus, &custom).unwrap();
+        assert_eq!(warmed.miner_data, custom);
+        assert!(warmed.block.transactions[0].payload.ends_with(&custom.extra_data));
+
+        assert!(
+            manager.block_template_cache.lock(consensus.get_virtual_state_approx_id()).get_immutable_cached_template().is_some()
+        );
+
+        for request in [&first, &first, &second] {
+            let template = manager.get_block_template(&consensus, request).unwrap();
+            assert_eq!(template.miner_data.extra_data.as_slice(), marker);
+            assert_eq!(template.miner_data.script_public_key, request.script_public_key);
+            let coinbase = &template.block.transactions[0];
+            assert!(coinbase.payload.ends_with(&marker));
+            assert_eq!(coinbase.outputs[0].script_public_key, request.script_public_key);
+            assert!(coinbase.id_is_current());
+            assert!(
+                manager.block_template_cache.lock(consensus.get_virtual_state_approx_id()).get_immutable_cached_template().is_none()
+            );
+        }
+        let restored = manager.get_block_template(&consensus, &custom).unwrap();
+        assert_eq!(restored.miner_data, custom);
+        assert!(restored.block.transactions[0].payload.ends_with(&custom.extra_data));
+    }
 
     fn transactions(length: usize) -> Vec<Transaction> {
         let tx = || {

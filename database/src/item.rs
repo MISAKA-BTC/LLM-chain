@@ -33,6 +33,13 @@ impl<T> CachedDbItem<T> {
         *self.cached_item.write() = None;
     }
 
+    /// Publish the exact value of an externally committed write to all clones.
+    /// The caller must verify the durable value and hold the store writer
+    /// until its associated publication is complete.
+    pub fn cache_committed(&self, item: T) {
+        *self.cached_item.write() = Some(item);
+    }
+
     pub fn read(&self) -> Result<T, StoreError>
     where
         T: Clone + DeserializeOwned,

@@ -155,9 +155,38 @@ pub(super) fn publish_closed_source_v5(b: &mut TransitionBuilder<'_>, r: &Closed
         super::palw_claim_local_born_tir_source_v16::on_native_archive_ownership_changed_v19(b, r.claim, r.birth)
     })
 }
+/// A new closure always needs the writer's ruleset. A retained closure can
+/// outlive that ruleset. Only an exact S1/A5 replay or an existing conviction
+/// flipping its permission may carry the older bytes. DB/IBD admission checks
+/// both catalogues against the exact ruleset at their original closed_at.
+pub(super) fn authenticate_closed_writer_v5(
+    b: &TransitionBuilder<'_>, r: &Closed, deny: bool,
+) -> Result<bool, PalwStateV2Error> {
+    let Some(current) = b.extras.native_fact_ruleset else { return Ok(false) };
+    if current == r.ruleset {
+        return Ok(true);
+    }
+    if !b.extras.common_role_release_v2 || b.state.last_point().is_none_or(|p|
+        r.closed_at.daa_score > p.daa_score || r.closed_at.blue_score > p.blue_score)
+    {
+        return Ok(false);
+    }
+    let Some(row) = read_exact_closed_source_v5(&b.state, b.params, r.claim, &r.birth)? else {
+        return Ok(false);
+    };
+    let (mut retained, _lease) = row.into_parts_v1();
+    if deny {
+        if !retained.permitted || r.permitted {
+            return Ok(false);
+        }
+        retained.permitted = false;
+    }
+    Ok(&retained == r)
+}
+
 fn publish_inner_v5(b: &mut TransitionBuilder<'_>, r: &Closed, deny: bool) -> Result<(), PalwStateV2Error> {
     validate_body(r, r.claim, r.birth).map_err(state_error)?;
-    if !b.params.claim_local_settlement_active_at(r.birth.daa_score) || b.extras.native_fact_ruleset != Some(r.ruleset) {
+    if !b.params.claim_local_settlement_active_at(r.birth.daa_score) || !authenticate_closed_writer_v5(b, r, deny)? {
         return Err(state_error(bad("exact closed source actual rules/fence")));
     }
     let raw = encode(r).map_err(state_error)?;
@@ -375,7 +404,7 @@ pub(super) fn validate_network_context_v5(
         let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &global.palw_consensus_mode else {
             return Err(bad("exact closed source requires configured V2 network"));
         };
-        if r.ruleset != global.consensus_params_id() {
+        if r.ruleset != global.consensus_params_id_at_role_cut(r.closed_at.daa_score) {
             return Err(bad("exact closed source differs from configured native ruleset"));
         }
         verify_archive_v5(state, &bundle.state, &archive(&r, value)?)

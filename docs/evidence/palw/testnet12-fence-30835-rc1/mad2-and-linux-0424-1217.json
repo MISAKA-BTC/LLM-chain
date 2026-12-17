@@ -1,0 +1,209 @@
+{
+  "scope": "Read-only public diagnostic and measurement of an ongoing Linux check. No activation or signatures.",
+  "reader": "b0ce022a3a2f5bf5cdf250b5de2fa59c0834b09d",
+  "replay": {
+    "prior": "9749e03af",
+    "recordings": 26,
+    "valid": 24,
+    "invalid": 2,
+    "changedValidity": 0,
+    "preexistingMismatches": [
+      {
+        "daa": 30760,
+        "sha256": "d706420608c4f5933f579721ce0b230f89494000921178b1f8797a5947033d8b",
+        "reason": "mad2_summary_changed",
+        "fields": [
+          "originalTermExpired",
+          "originalTermExpiredAtSelectedDaa",
+          "originalTermExpiredAtNextDaa"
+        ]
+      },
+      {
+        "daa": 30948,
+        "sha256": "bac18968663bac60a8f39612cb36c2068461b76a608ce0ae6feabacdec9b7e3f",
+        "reason": "mad2_summary_changed",
+        "fields": [
+          "mad2Funding"
+        ]
+      }
+    ]
+  },
+  "mac": {
+    "exit": 0,
+    "tests": [
+      409,
+      424,
+      52
+    ],
+    "logSha256": "ff339050c74078ee6b7bd9712c1751a0946de0f997c56c6f6e0c8194038b8615",
+    "targetedLogs": {
+      "mad129before": {
+        "exit": 1,
+        "sha256": "cc830a7a91a6e879420261c813f3b666f62ebab5f225b9f917095dbfe92666b2"
+      },
+      "mad129after": {
+        "exit": 0,
+        "sha256": "b6ca2230b36583ba952d97f558981948fa5dd16ab7d1628f99fd66f6e26075ec"
+      },
+      "mad129b-before": {
+        "exit": 1,
+        "sha256": "073a84f6cbeef4d3fb50569c068984a597ad3e83d88fea979714c88587a45b2c"
+      },
+      "mad129b-after": {
+        "exit": 0,
+        "sha256": "0619b6a3ef6205597770b428d88b6ed0182edf8489336873fca99fe01d254a10"
+      },
+      "mad129c-before": {
+        "exit": 1,
+        "sha256": "d3da2c186671d6059d621e8ee97d172f8a31903677973d83a48d273263339b5c"
+      },
+      "mad129c-after": {
+        "exit": 0,
+        "sha256": "962edde154e5463050f4ee8b34c8918ee93f5f7c5b5cc4648c8bec6113affe39"
+      }
+    }
+  },
+  "linux": {
+    "archiveSha256": "10857a2c148fa5789d3229b42318a758a7bb38be2ef4532ad65cf524a1d46e00",
+    "cases": 60,
+    "initial": {
+      "exit": 1,
+      "skipped": 1,
+      "errors": 20,
+      "reason": "missing roster and epoch fixture",
+      "logSha256": "b027ccb84dc7e2ac5b8a99c0bce83ef2fffe166ba626466509f888a1a344103f"
+    },
+    "second": {
+      "exit": 1,
+      "skipped": 0,
+      "errors": 13,
+      "reason": "could not start new threads under 192 MiB virtual address limit",
+      "logSha256": "136335fe4ed66b8d7cf5cb453595646de2f42ee812ba2bc7817a24f03fe962cc"
+    },
+    "third": {
+      "exit": 0,
+      "passed": 60,
+      "skipped": 0,
+      "arenaLimit": 1,
+      "addressKiB": 196608,
+      "peakRssKiB": 32264,
+      "seconds": 0.892,
+      "logSha256": "994384195c410b5a9ae4f2237de2ea5e086fbebeee1895671d46c552280cd4ed"
+    }
+  },
+  "check123": {
+    "commit": "35fef09fc111c069d02cbef7bfe9892c65af059c",
+    "phase": "cargo check --tests",
+    "statusAtLastSample": "running",
+    "softThrottleChangedForThisJobOnly": true,
+    "hostAvailableFloorBytes": 8589934592,
+    "hostSwapFloorBytes": 8589934592,
+    "throughputImprovementEstablished": false,
+    "samples": [
+      {
+        "at": "2026-12-16T19:20:16+00:00",
+        "ticks": [
+          53082,
+          9109
+        ],
+        "ticksPerSecond": 100,
+        "highBytes": 6442450944,
+        "maxBytes": 7516192768,
+        "currentBytes": 6778200064,
+        "swapBytes": 3221225472,
+        "swapMaxBytes": 3221225472,
+        "events": {
+          "low": 0,
+          "high": 96746,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0
+        },
+        "pressure": "some avg10=73.71 avg60=66.93 avg300=44.39 total=231674763",
+        "publicProcessGroupPressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=259372387",
+        "hostAvailableKiB": 10255484,
+        "hostSwapFreeKiB": 9208860,
+        "sha256": "24f5c0c7e10b5e9777714d829dd38e60e3f02225bfe6ca6f85c24c7c08f57ded"
+      },
+      {
+        "at": "2026-12-16T19:20:16+00:00",
+        "ticks": [
+          53082,
+          9110
+        ],
+        "ticksPerSecond": 100,
+        "highBytes": 6979321856,
+        "maxBytes": 7516192768,
+        "currentBytes": 6778204160,
+        "swapBytes": 3221225472,
+        "swapMaxBytes": 3221225472,
+        "events": {
+          "low": 0,
+          "high": 96763,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0
+        },
+        "pressure": "some avg10=73.71 avg60=66.93 avg300=44.39 total=231729705",
+        "publicProcessGroupPressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=259372387",
+        "hostAvailableKiB": 10253328,
+        "hostSwapFreeKiB": 9208860,
+        "sha256": "4a27c320ee4d921e97736e28b99227ce16a2d88ef6f5b40bd96380a6b6867427"
+      },
+      {
+        "at": "2026-12-16T19:20:39+00:00",
+        "ticks": [
+          54286,
+          9495
+        ],
+        "ticksPerSecond": 100,
+        "highBytes": 6979321856,
+        "maxBytes": 7516192768,
+        "currentBytes": 6978359296,
+        "swapBytes": 3203915776,
+        "swapMaxBytes": 3221225472,
+        "events": {
+          "low": 0,
+          "high": 96908,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0
+        },
+        "pressure": "some avg10=10.48 avg60=46.51 avg300=41.29 total=232297718",
+        "publicProcessGroupPressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=259372387",
+        "hostAvailableKiB": 10049948,
+        "hostSwapFreeKiB": 9226524,
+        "sha256": "8bcfce725e5117a05591f4d5c47e910a9834e38dd8769e2e5cd4dd4c840bb786"
+      },
+      {
+        "at": "2026-12-16T19:24:03+00:00",
+        "ticks": [
+          56872,
+          10726
+        ],
+        "ticksPerSecond": 100,
+        "highBytes": 6979321856,
+        "maxBytes": 7516192768,
+        "currentBytes": 7272181760,
+        "swapBytes": 3221028864,
+        "swapMaxBytes": 3221225472,
+        "events": {
+          "low": 0,
+          "high": 159538,
+          "max": 0,
+          "oom": 0,
+          "oom_kill": 0,
+          "oom_group_kill": 0
+        },
+        "pressure": "some avg10=56.31 avg60=55.61 avg300=45.90 total=331637674",
+        "publicProcessGroupPressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=259372387",
+        "hostAvailableKiB": 9773664,
+        "hostSwapFreeKiB": 9209372,
+        "sha256": "4d69ead45b550904b5ff88e1d56a226c8162b3df1ffd00f2077a0a7e5c570a9f"
+      }
+    ]
+  }
+}

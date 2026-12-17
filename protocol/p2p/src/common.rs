@@ -40,6 +40,9 @@ pub enum ProtocolError {
     )]
     WrongConsensusParams(String, String, String),
 
+    #[error("isolated GC2 profile mismatch - local: {0}, remote: {1}")]
+    WrongIsolatedGc2Profile(String, String),
+
     /// **Same network, same genesis, same rules — a different position on the fence schedule**
     /// (ADR-0072 SA-2). The one case `WrongConsensusParams` structurally cannot catch: the identity
     /// id is computed with every fence normalised away, so two builds that disagree about a fence
@@ -160,6 +163,7 @@ impl ProtocolError {
         matches!(
             self,
             Self::RuleError(RuleError::ConsensusExiting)
+                | Self::PruningImportError(PruningImportError::PruningValidationInterrupted)
                 | Self::PruningImportError(PruningImportError::PruningImportRuleError(RuleError::ConsensusExiting))
         )
     }
@@ -328,6 +332,10 @@ mod reject_classification_tests {
         let wrapped = ProtocolError::PruningImportError(PruningImportError::PruningImportRuleError(RuleError::ConsensusExiting));
         assert!(wrapped.is_local_consensus_exiting());
         assert!(wrapped.is_connection_closed_error());
+        let interrupted = ProtocolError::PruningImportError(PruningImportError::PruningValidationInterrupted);
+        assert!(interrupted.is_local_consensus_exiting());
+        assert!(interrupted.is_connection_closed_error());
+        assert!(!interrupted.is_local_native_resource_unavailable());
         assert!(!ProtocolError::Other("invalid block").is_local_consensus_exiting());
     }
 

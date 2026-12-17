@@ -1,0 +1,446 @@
+{
+  "client_date": "2026-12-09",
+  "verification": "rustfmt parse-only --edition 2024 --emit stdout --config skip_children=true",
+  "build_executed": false,
+  "tests_executed": false,
+  "node_started": false,
+  "keys_or_utxo_operated": false,
+  "commit_or_push": false,
+  "file_count": 48,
+  "passed_count": 48,
+  "files": [
+    {
+      "path": "consensus/core/src/palw_fast_worker_v1.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "de14102eee6836d7373fc65c031a0a17ecec58488345085224f1c14ca173af1b",
+      "sha256_after": "de14102eee6836d7373fc65c031a0a17ecec58488345085224f1c14ca173af1b",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_fast_worker_v1/final_gap.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "08a1c9b2859cfc5956f7f5d12d3dbaa078402d434e8e4acc853060cae1c1c2c9",
+      "sha256_after": "08a1c9b2859cfc5956f7f5d12d3dbaa078402d434e8e4acc853060cae1c1c2c9",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_fast_worker_v1/minimal_review.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "feeb060dde3ea147b4d08d589daff89e0a0a76ba97c87feb7e5c30496e637c96",
+      "sha256_after": "feeb060dde3ea147b4d08d589daff89e0a0a76ba97c87feb7e5c30496e637c96",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_fast_worker_v1/producer.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "62a2c1630e056745361aba643f459101b527b0312a2c5c6f8dc9e69145f320aa",
+      "sha256_after": "62a2c1630e056745361aba643f459101b527b0312a2c5c6f8dc9e69145f320aa",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_fast_worker_v1/publication.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "11749aafdafd0268ab7174d6c6c6c3f23129dd2f3826bdc5a31410be129c6b13",
+      "sha256_after": "11749aafdafd0268ab7174d6c6c6c3f23129dd2f3826bdc5a31410be129c6b13",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_minimal_randomness_v1.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "072026435d7d9cf3551db60f4601c46eaea4663c3fb422bac399e18257e5e176",
+      "sha256_after": "072026435d7d9cf3551db60f4601c46eaea4663c3fb422bac399e18257e5e176",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_state_v2/fast_jobs/validation.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "6618225c96ee2f0105e8ab1e6c88f96980211723c5da92c98605bc7eb54ada39",
+      "sha256_after": "6618225c96ee2f0105e8ab1e6c88f96980211723c5da92c98605bc7eb54ada39",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_state_v2/fast_vss.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "5ba5c1dae0308f79ca6cf3c22183b10299e0bc6d529710cce7f493a0d292bade",
+      "sha256_after": "5ba5c1dae0308f79ca6cf3c22183b10299e0bc6d529710cce7f493a0d292bade",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_state_v2/fast_vss/review.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "4c6a0452efda54cde5262a761b669bf5dfc0ed02742328082797d003de257030",
+      "sha256_after": "4c6a0452efda54cde5262a761b669bf5dfc0ed02742328082797d003de257030",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_state_v2/fast_vss/release.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "92b3871439310809b518677371236ab56c7c63df3f15f05ca5b35921ffe2246e",
+      "sha256_after": "92b3871439310809b518677371236ab56c7c63df3f15f05ca5b35921ffe2246e",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_state_v2/fast_vss/transition.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "33181928ed18ae7b7aa077e788f2dba2caae165829d8b93f06baf8b3c3a38112",
+      "sha256_after": "33181928ed18ae7b7aa077e788f2dba2caae165829d8b93f06baf8b3c3a38112",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_state_v2/fast_vss/validation.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "987d860056415eb989a1fd18020060e8cb29d8f9f84b8a162d327f3d3ef20cce",
+      "sha256_after": "987d860056415eb989a1fd18020060e8cb29d8f9f84b8a162d327f3d3ef20cce",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_tb1/moe2_exec_close.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "fcaf09d77e7f8334521759dd335a21e1d1ae82f30dda6b42b8e4e2eac76ce446",
+      "sha256_after": "fcaf09d77e7f8334521759dd335a21e1d1ae82f30dda6b42b8e4e2eac76ce446",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/core/src/palw_tb1/qf1_terminal_carrier.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "d2b8b7433f3a3a4bc4f9a62e869731bfe03897a25247def849b1661586d55684",
+      "sha256_after": "d2b8b7433f3a3a4bc4f9a62e869731bfe03897a25247def849b1661586d55684",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_heartbeat_miner/local_mad2.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "1576323c1f73ef0f5ef6d60b9baeb9907640bc63eac692dbd79a2549438aeea2",
+      "sha256_after": "1576323c1f73ef0f5ef6d60b9baeb9907640bc63eac692dbd79a2549438aeea2",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_producer.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "50bc0d95d755fc56388bece1bb78083cbe0fa2553f7601e78d4ef3caed9f4e6f",
+      "sha256_after": "50bc0d95d755fc56388bece1bb78083cbe0fa2553f7601e78d4ef3caed9f4e6f",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "a7013d03ab71fe38b725a16e3c9085240097c2d98d0d72d20acb8d3f752ea7ad",
+      "sha256_after": "a7013d03ab71fe38b725a16e3c9085240097c2d98d0d72d20acb8d3f752ea7ad",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/minimal_miner_gateway.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "5dc1dec0f49a604c0e99e58bd6269659628552b76e603263b4e80d089ae00b7d",
+      "sha256_after": "5dc1dec0f49a604c0e99e58bd6269659628552b76e603263b4e80d089ae00b7d",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/minimal_review_gateway.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "563bac2e8c72a7610f098b0487883f3e97b39b4ceb3ec302f58869669ea8c391",
+      "sha256_after": "563bac2e8c72a7610f098b0487883f3e97b39b4ceb3ec302f58869669ea8c391",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/worker_authority.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "f81035ca04ed15216f738158ef41cd0800cca4fd01defcc4c6c173a08003ee89",
+      "sha256_after": "f81035ca04ed15216f738158ef41cd0800cca4fd01defcc4c6c173a08003ee89",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/successor_exchange.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "96472f28013ce8cf937654c98eb812dd09bc54264bb2629c12745977a9be1946",
+      "sha256_after": "96472f28013ce8cf937654c98eb812dd09bc54264bb2629c12745977a9be1946",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "ee875c0eaab8f4ba79797a6cbebb448a6db95c65ab418bfaa6fc79af857fce81",
+      "sha256_after": "ee875c0eaab8f4ba79797a6cbebb448a6db95c65ab418bfaa6fc79af857fce81",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/authority.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "c417fc366e0f702490fbc2d284c06a7d79fd21e27c7f75c5da7d7be68e0d29f2",
+      "sha256_after": "c417fc366e0f702490fbc2d284c06a7d79fd21e27c7f75c5da7d7be68e0d29f2",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/dispatch.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "bac3c17f093b59faa0641ad33f3e174487630e54085b9b656380cdc1ee30bc0b",
+      "sha256_after": "bac3c17f093b59faa0641ad33f3e174487630e54085b9b656380cdc1ee30bc0b",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/successor_exchange/fast_cycle/publication.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "b81299edfdeed926c8eadf15fb03604b333a8e48ac004fe150f19f11a81605cb",
+      "sha256_after": "b81299edfdeed926c8eadf15fb03604b333a8e48ac004fe150f19f11a81605cb",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/successor_exchange/funding.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "249c8d3dc97594d39dbd52adbb544e894c77a327a02044c0d14a8b5a96e7ee57",
+      "sha256_after": "249c8d3dc97594d39dbd52adbb544e894c77a327a02044c0d14a8b5a96e7ee57",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/successor_exchange/funding/autonomy_policy.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "f0b5102de8635d22f69ff30ded870f912930b5ee2088387d29c3bc2a15d6d411",
+      "sha256_after": "f0b5102de8635d22f69ff30ded870f912930b5ee2088387d29c3bc2a15d6d411",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/successor_exchange/funding/minimal_payment.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "8360431ed7ab01f5eece2de8de8de2fa31f927f7d8badb2421eb2789f87ddb3c",
+      "sha256_after": "8360431ed7ab01f5eece2de8de8de2fa31f927f7d8badb2421eb2789f87ddb3c",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/successor_exchange/minimal_review.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "d31b360072b13bb04efa48352e8eb0cfed1527b29ac049daaf808e47ec852ce8",
+      "sha256_after": "d31b360072b13bb04efa48352e8eb0cfed1527b29ac049daaf808e47ec852ce8",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "kaspad/src/palw_tb1_holder/successor_exchange/resident_mining.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "d8d1ccdcde5dc228f4ff79d6f321339d4180a6214056a5c91cc087944a696ccb",
+      "sha256_after": "d8d1ccdcde5dc228f4ff79d6f321339d4180a6214056a5c91cc087944a696ccb",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "21b1b8aea4169ced3b67b823182acb6e058b383552221f70f98b828115ea3452",
+      "sha256_after": "21b1b8aea4169ced3b67b823182acb6e058b383552221f70f98b828115ea3452",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure/exec_input/history_discovery.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "996378af9f573aa34a67a5becb71c8c8ebe4c7526a7136064d95c3add956fae9",
+      "sha256_after": "996378af9f573aa34a67a5becb71c8c8ebe4c7526a7136064d95c3add956fae9",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure/exec_input/history_discovery/canonical_trace.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "92b531963e00555edb7ef0bcdf0431989aef7fcc34c435f72dba0c50cbfb3247",
+      "sha256_after": "92b531963e00555edb7ef0bcdf0431989aef7fcc34c435f72dba0c50cbfb3247",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure/exec_input/registered_audit.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "a9544cff6e579237b4d05e9b18d8c599663743b61c6b41846776ce8cd30e8efb",
+      "sha256_after": "a9544cff6e579237b4d05e9b18d8c599663743b61c6b41846776ce8cd30e8efb",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure/exec_input/minimal_facts.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "769937eba3c23d38260db278f5aac39314f28de0ce1cf237620d4a34ec866b9b",
+      "sha256_after": "769937eba3c23d38260db278f5aac39314f28de0ce1cf237620d4a34ec866b9b",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure/minimal_miner_vote.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "3e35c5271131951dc9db94701c1b9a81e483eda8cf8cfde59e19581156d3d90e",
+      "sha256_after": "3e35c5271131951dc9db94701c1b9a81e483eda8cf8cfde59e19581156d3d90e",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure/minimal_review_vote.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "fe90475e07f6a29291988aa751852a5af0812a4990172dc9f8b970136bcd5c26",
+      "sha256_after": "fe90475e07f6a29291988aa751852a5af0812a4990172dc9f8b970136bcd5c26",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure/minimal_producer.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "c7a79645aa9a32392c65c4a34f3ff2573fb4741837478d2c9c365eea4a03f4c3",
+      "sha256_after": "c7a79645aa9a32392c65c4a34f3ff2573fb4741837478d2c9c365eea4a03f4c3",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure/minimal_producer/execution.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "fdc367b10fe6a1b9ea809ab05cf7d3582cd3205ac8bd6c506b077e3fbe766602",
+      "sha256_after": "fdc367b10fe6a1b9ea809ab05cf7d3582cd3205ac8bd6c506b077e3fbe766602",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure/successor_dealer/inbox/common/fast_cycle.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "1495fe40f25dc84d581eda436678ffe5b0f2c2f133738702936cbc86232a60db",
+      "sha256_after": "1495fe40f25dc84d581eda436678ffe5b0f2c2f133738702936cbc86232a60db",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/palw/remote/src/tb1_exposure/successor_dealer/inbox/common/fast_cycle/publication.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "0113b28270d233f2b5c461344dc4834c20558cb6c50df0f3d93264b93f564288",
+      "sha256_after": "0113b28270d233f2b5c461344dc4834c20558cb6c50df0f3d93264b93f564288",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "misaka/pq/validator-core/src/palw_carrier.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "c38b2524e108d409e7475051d24dfd0326d307d6d58ef97f9b8cd15265edc95e",
+      "sha256_after": "c38b2524e108d409e7475051d24dfd0326d307d6d58ef97f9b8cd15265edc95e",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/src/processes/coinbase.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "cf9549e2b4f271c465968cfc2bdbfadaef304c4a61fe9dd9d02d6439520bfc64",
+      "sha256_after": "cf9549e2b4f271c465968cfc2bdbfadaef304c4a61fe9dd9d02d6439520bfc64",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/src/processes/coinbase_minimal_sources_v1.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "c7c91e06c1f551ed068a3308fdbcf787ef22fb2d4f81e4e600b66ded59989b9c",
+      "sha256_after": "c7c91e06c1f551ed068a3308fdbcf787ef22fb2d4f81e4e600b66ded59989b9c",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/src/pipeline/virtual_processor/utxo_validation.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "406d0796c653d6d9c6a83273daca397bcb05653811bf972b19b8860ec6ee3115",
+      "sha256_after": "406d0796c653d6d9c6a83273daca397bcb05653811bf972b19b8860ec6ee3115",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/src/pipeline/virtual_processor/processor/template.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "efc29cbb17275fbfa06c19b0b1f4c40398072f46112ba68d530ea35c0c3d7384",
+      "sha256_after": "efc29cbb17275fbfa06c19b0b1f4c40398072f46112ba68d530ea35c0c3d7384",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/src/pipeline/virtual_processor/processor/template_projection_v1.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "9b0f28773d4a55b195af1e29652b1e0252c7868ca0425a05ec017b035281160e",
+      "sha256_after": "9b0f28773d4a55b195af1e29652b1e0252c7868ca0425a05ec017b035281160e",
+      "unchanged": true,
+      "stderr": ""
+    },
+    {
+      "path": "consensus/src/pipeline/virtual_processor/processor/receipt_template_v3.rs",
+      "exists": true,
+      "exit_code": 0,
+      "sha256_before": "fb9bfd81c3594bb8b1bcc43ab1ef954c66e2d0eb57b125c423dece013d58a5df",
+      "sha256_after": "fb9bfd81c3594bb8b1bcc43ab1ef954c66e2d0eb57b125c423dece013d58a5df",
+      "unchanged": true,
+      "stderr": ""
+    }
+  ],
+  "updated_jst": "2026-12-10"
+}

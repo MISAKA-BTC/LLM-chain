@@ -108,7 +108,7 @@ pub(super) fn judge(
     spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
     class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, mut wire: &[u8],
-) -> Result<bool, String> {
+) -> Result<bool, HistoryFailure> {
     if registration.split_filing_policy.is_none() || wire.len() > MAX_FILING_BYTES || take(&mut wire, 8)? != TAG {
         return Err("packed lane evidence requires local Court terms".into());
     }
@@ -131,7 +131,7 @@ pub(super) fn judge(
     let head = headers(&selected.counts, &selected.roots);
     let mut words = Words::default();
     let mut fields = 0;
-    let (computed, recorded) = check(&params, &q, &mut |_, tile| {
+    let (computed, recorded) = check_native_v1(&params, &q, &mut |_, tile| {
         fields += 1;
         if fields > MAX_TILES + 1 { return Err("excessive packed openings".into()); }
         let prefix = if tile == TOKEN_OPERAND { &[][..] } else { b"PALWTOP1".as_slice() };

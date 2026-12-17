@@ -17,21 +17,28 @@ fn pq_tx_limit() -> usize {
     MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK - EvmExecutionPayload::default().payload_bytes().len() - 4
 }
 
-fn check_pq_gas(request: &misaka_pq_auth::evm::EvmRequest<'_>) -> Result<(), TxDecodeError> {
+fn check_pq_request(request: &misaka_pq_auth::evm::EvmRequest<'_>) -> Result<Address, TxDecodeError> {
     use kaspa_consensus_core::evm::MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK;
-    let intrinsic = revm::interpreter::gas::validate_initial_tx_gas(
-        revm::primitives::SpecId::SHANGHAI, request.data, request.destination.is_none(), &[], 0,
-    );
+    // The initial profile has no constructor authorization. Reject top-level
+    // CREATE at admission, before revm delegates its nonce handling to CREATE.
+    let destination = request.destination.ok_or_else(|| TxDecodeError::Decode("unreviewed PQ constructor".into()))?;
+    let intrinsic = revm::interpreter::gas::validate_initial_tx_gas(revm::primitives::SpecId::SHANGHAI, request.data, false, &[], 0);
     if !(intrinsic..=MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).contains(&request.gas_limit) {
         return Err(TxDecodeError::Decode("invalid PQ transaction gas limit".into()));
     }
-    Ok(())
+    Ok(Address::from(destination))
 }
 
 pub fn check_pq_payload(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64) -> Result<(), String> {
+    checked_priority_fee(raw, genesis, daa).map(|_| ())
+}
+
+/// Preserve the authenticated cap for template policy without rechecking a
+/// signature or reading an unauthenticated offset from the raw envelope.
+pub fn checked_priority_fee(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64) -> Result<u128, String> {
     let request = misaka_pq_auth::evm::verify_payload(raw, genesis, kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, pq_tx_limit())
         .ok_or_else(|| "invalid PQ payload envelope or signature".to_owned())?;
-    check_pq_gas(&request).map_err(|e| e.to_string())
+    check_pq_request(&request).map(|_| request.priority_fee).map_err(|e| e.to_string())
 }
 
 /// Authenticate a launch-format request against the selected branch before
@@ -49,7 +56,7 @@ pub fn decode_pq_tx_to_env(
     let context = lookup(owner, sender).ok_or_else(|| TxDecodeError::Decode("missing branch owner binding".to_owned()))?;
     let request = misaka_pq_auth::evm::authorize(raw, &context, tx_limit)
         .ok_or_else(|| TxDecodeError::Decode("invalid PQ authorization or envelope".to_owned()))?;
-    check_pq_gas(&request)?;
+    let destination = check_pq_request(&request)?;
     Ok(TxEnv {
         caller: Address::from(context.sender),
         nonce: Some(request.nonce),
@@ -57,7 +64,7 @@ pub fn decode_pq_tx_to_env(
         gas_limit: request.gas_limit,
         gas_price: U256::from(request.max_fee),
         gas_priority_fee: Some(U256::from(request.priority_fee)),
-        transact_to: request.destination.map_or(revm::primitives::TxKind::Create, |a| revm::primitives::TxKind::Call(Address::from(a))),
+        transact_to: revm::primitives::TxKind::Call(destination),
         value: U256::from_be_bytes(request.value),
         data: request.data.to_vec().into(),
         ..Default::default()
@@ -356,6 +363,22 @@ fn lower_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pq_initial_profile_rejects_unreviewed_constructor_at_admission() {
+        let mut request = misaka_pq_auth::evm::EvmRequest {
+            nonce: 0,
+            destination: None,
+            value: [0; 32],
+            gas_limit: 100_000,
+            max_fee: 1,
+            priority_fee: 0,
+            data: &[],
+        };
+        assert!(check_pq_request(&request).is_err());
+        request.destination = Some([0x33; 20]);
+        assert_eq!(check_pq_request(&request).unwrap(), Address::from([0x33; 20]));
+    }
 
     /// The textbook vector (secret 1 → `0x7E5F…5Bdf`) and the refusals: zero and `n` are not keys.
     #[test]

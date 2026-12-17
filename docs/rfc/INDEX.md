@@ -4,7 +4,7 @@
 
 | 番号 | 文書 | 文書上の区分 |
 | --- | --- | --- |
-| RFC-0001 | [RFC-0001 — 設計原則・責務・適用範囲](0001-principles-and-governance.md) | DESIGN_SPECIFICATION |
+| RFC-0001 | [RFC-0001 — 設計原則・Testnet12耐量子認可・BFT暗号更新](0001-principles-and-governance.md) | DESIGN_SPECIFICATION |
 | RFC-0002 | [RFC-0002 — 共通PALWランタイム・実行契約・独自実装の責任](0002-tensor-ir-kernels-and-runtime.md) | DESIGN_SPECIFICATION |
 | RFC-0003 | [RFC-0003 — Job・tokenizer・決定論的生成](0003-jobs-tokenizers-and-generation.md) | DESIGN_SPECIFICATION |
 | RFC-0004 | [RFC-0004 — FOW1実行・Readout・Ticket・仕事の一回性](0004-fow1-execution-and-ticket.md) | DESIGN_SPECIFICATION |
@@ -23,4 +23,4 @@
 | RFC-0017 | [RFC-0017 — モデル停止・解除・BMR1恒久廃止](0017-model-stop-and-retirement.md) | ADOPTED_DESIGN_NOT_ACTIVATED |
 | RFC-0018 | [RFC-0018 — 状態保存・pruning・IBD](0018-storage-pruning-and-ibd.md) | DESIGN_SPECIFICATION |
 | RFC-0019 | [RFC-0019 — Studio・Miner・RPC・原因診断](0019-clients-rpc-and-diagnostics.md) | DESIGN_SPECIFICATION |
-| RFC-0020 | [RFC-0020 — ローカルdevnet・公開条件・移行](0020-devnet-release-and-migration.md) | DESIGN_SPECIFICATION |
+| RFC-0020 | [RFC-0020 — Testnet12 PQ発効・安定確認・Testnet13移行と旧経路整理](0020-devnet-release-and-migration.md) | DESIGN_SPECIFICATION |

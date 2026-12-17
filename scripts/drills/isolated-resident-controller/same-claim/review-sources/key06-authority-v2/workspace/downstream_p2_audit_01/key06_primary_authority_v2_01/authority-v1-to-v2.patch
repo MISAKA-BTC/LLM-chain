@@ -1,0 +1,51 @@
+--- native_key06_primary_authority_v1.py
++++ native_key06_primary_authority_v2.py
+@@ -22,6 +22,8 @@
+  'consensus/src/consensus/mod.rs':'4816399bb2013e1cc5058eb8ebbe18f5f8ad2ade114157d3cb20bf0bea3e91bd',
+  'consensus/src/pipeline/virtual_processor/private_tb1_close.rs':'0eb427a07ae0ea0f632d04436710fafc839bc53d64e5a42ac04aca913a9d8c84',
+  'rpc/service/src/service.rs':'cbb20f0846f018cd757b85d3a88424da45061b8f0037d1238a601e45b05448c1'}
++FIRST_PLANNER_SHA='39ec0762a14f815344587ab15c6b04d99aa457eb3b2832474554bde44b5b182b'
++FIRST_AUTHORITY_SHA='98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0'
+ CHECKPOINT9={'block','blue','daa','parent','genesis','params','schedule','palwCommitment','utxoCommitment'}
+ 
+ def need(ok,why):
+@@ -111,6 +113,27 @@
+   receipts.append(rref);outputs.append(command_output(result))
+  return receipts,outputs
+ 
++def producer_authority(pending):
++ """Keep the first proof's original owner; type new v3 proofs separately.
++
++ The v3 producer pins this verifier, so pinning the v3 digest here would be a
++ circular file hash. Its canonical immutable reference and the entire retained
++ command/funding/signed-packet graph are still checked; no producer is executed.
++ """
++ need(pending['schema']=='same-claim-native-key06-pending-v1',
++  'pending authority must name this exact independent verifier')
++ producer=checked(pending['helper'])
++ if producer==E/'prepare_native_key06_plan_v2.py':
++  original={'path':str(E/'native_key06_primary_authority_v1.py'),'sha256':FIRST_AUTHORITY_SHA}
++  need(pending['helper']=={'path':str(producer),'sha256':FIRST_PLANNER_SHA}
++   and pending['authorityVerifier']==original,
++   'first KEY06 proof must retain its exact planner and original independent verifier')
++  checked(original)
++ else:
++  need(producer==E/'prepare_native_key06_plan_v3.py','unreviewed KEY06 evidence producer path')
++  need(pending['authorityVerifier']==ref(Path(__file__).resolve()),
++   'pending authority must name this exact independent verifier')
++
+ def retained(c,intent,w):
+  need(type(intent) is dict and set(intent)=={'txid','kind','feeSompi','publicEvidence'}
+   and intent['kind']=='successor-key06','only exact typed KEY06 primary is accepted')
+@@ -118,10 +141,7 @@
+  need(type(evidence) is list and len(evidence)==8,'complete original KEY06 public evidence array required')
+  for item in evidence:checked(item)
+  pending=read(evidence[1]);scope=c['workerScope'];scope_ref=pending['workerScope']
+- need(pending['schema']=='same-claim-native-key06-pending-v1'
+-  and pending['authorityVerifier']==ref(Path(__file__).resolve()),'pending authority must name this exact independent verifier')
+- checked(pending['helper'])
+- need(checked(pending['helper'])==E/'prepare_native_key06_plan_v2.py','unreviewed KEY06 evidence producer path')
++ producer_authority(pending)
+  need(same(read(scope_ref),scope) and pending['candidate']==c['candidate'] and pending['source']==scope['source']
+   and scope['runtimeContext']==c['contextRef'],'pending proof belongs to another actual worker context')
+  validate_source(c['candidateValue'],w)

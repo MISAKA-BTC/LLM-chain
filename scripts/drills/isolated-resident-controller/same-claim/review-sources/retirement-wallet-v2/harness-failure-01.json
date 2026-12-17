@@ -1,0 +1,7 @@
+{
+  "schema": "source-test-harness-failure-v1",
+  "error": "NameError: token was not included in AST test namespace",
+  "productionHelperChanged": false,
+  "nativeActions": 0,
+  "harnessSha256": "bedae7f50d4a1080ba82f022497f137dd90c3355113cf43b5fdc457c3f8266c1"
+}

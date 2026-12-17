@@ -1,0 +1,87 @@
+{
+  "accountingBlock": "4649a8108d28ae1d316a5904307a74f501c36354ac38d464ca5e18ed0f3952790c2ca9a617c531d89749ea12736eeeb12d2015b98e6d10d8379053093413de3a",
+  "accountingBlue": 123089,
+  "accountingDaa": 30039,
+  "activationAllowed": false,
+  "captureSha256": "8d47129a6abede243e0c460f0c54e1953f08f38477ab5f1b837a751a0751a77b",
+  "carriage": {
+    "bytes": 671889,
+    "parent": "4649a8108d28ae1d316a5904307a74f501c36354ac38d464ca5e18ed0f3952790c2ca9a617c531d89749ea12736eeeb12d2015b98e6d10d8379053093413de3a",
+    "root": "5f963aaa740efab089c8d59f1851187b6179529be90e23db30e961861c22d57a2bc6f40aebe717f228fc0aa9b783e825d5ce5cbc8b0909bb3004fb6122a507ae",
+    "sha256": "3d3b93a0c0cfca73beea96f074034c45832f06152eb8cb32d5b56ca28c0af846"
+  },
+  "child": "c073625896d138128dff3148222eeb7c193b7e9ccebb4665a899c9c63e99c1040566f55df6432c0e0b85fabd31dc9816155aa004639d0a739f92b75f7121519f",
+  "childBlue": 123090,
+  "childDaa": 30039,
+  "distinctLegacyOwners": 1,
+  "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+  "ledgerWrites": false,
+  "legacyPositions": [
+    {
+      "atoms": "1000000000000",
+      "line": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01"
+    },
+    {
+      "atoms": "19800000000",
+      "line": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8"
+    }
+  ],
+  "liveNativeRows": 68,
+  "liveNativeSompi": "18852985889712",
+  "marketBinarySha256": "2c80c85d95314bb6360a45f5b8166f46872b61e0878d5535f979157dfc181bbc",
+  "marketSettlementVerified": false,
+  "marketSha256": "468b4f354129b070f311ca20c6901019d05307e2e8b91d571d04e44100149579",
+  "migrationVerified": false,
+  "modelLines": 7,
+  "nativeVesting": {
+    "amountsSompi": {
+      "producer": "16967687300778",
+      "reserve": "124",
+      "seat": "1885298588810"
+    },
+    "auditSource": "4b105812551bbbc2fbfae3ef1831d93bf53cded5",
+    "beneficiaryAuthorityVerified": false,
+    "coreArtifactSource": "e8dc118c64b74c27afbf547a015ceaeae45b2d36",
+    "distinctPositivePayoutPayloads": 11,
+    "exportSha256": "e98005335a87122028d1aee02c140284e77f02d9701b55fcf558b9c2d0548a01",
+    "individualPayeeLegs": 372,
+    "linuxAuditBinarySha256": "3dc9f88141ad14bbb2bbdba7ce5b3a9e7fbfedd82150927256a0c6d88f9a409c",
+    "marketOutputUnchanged": true,
+    "matchedExports": 2,
+    "positiveLegCounts": {
+      "producer": 62,
+      "reserve": 62,
+      "seat": 310
+    },
+    "wrongRootRejected": true,
+    "zeroRows": 6
+  },
+  "network": "testnet-12",
+  "observations": [
+    {
+      "end": "2026-12-14T21:49:09.459871+00:00",
+      "peerCount": 4,
+      "postSha256": "6cc01159b74d7ae7e77818872322bb49c7a1caeb985ef2734b7669b32f0433a4",
+      "start": "2026-12-14T21:49:00.743659+00:00"
+    },
+    {
+      "end": "2026-12-14T21:51:40.051181+00:00",
+      "peerCount": 4,
+      "postSha256": "9a8881b87ea67aa7bd971d6ea6ab1156d28abf2594830976d278e5b431cbe6b5",
+      "start": "2026-12-14T21:51:31.112494+00:00"
+    }
+  ],
+  "packetSha256": "97c4c0866ec1132a52af3e0a7d34305aada52d2ee68baafd8844a8c887fd7648",
+  "packetVersion": 3,
+  "previousPacketV2": {
+    "packetSha256": "164c48432ea62e58d7f6cfcba9cb607b238d7c2802e4ee6d09e4a0820806c560",
+    "templateMissingFields": 82,
+    "templateSha256": "014799b866665947bc4853b2b76ccec52675c16dd4ef753d5cccda3321934f2d"
+  },
+  "queuedNativePayouts": 0,
+  "retainedClaims": 83,
+  "scope": "historical_accounting_inventory_only",
+  "signaturesVerified": false,
+  "templateMissingFields": 1198,
+  "templateSha256": "09e762544cab7c6013b3ef3dff8bb22e6db29081931a07d46cfb5493c7b731e9"
+}

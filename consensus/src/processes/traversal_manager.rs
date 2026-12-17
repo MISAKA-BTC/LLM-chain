@@ -1,3 +1,5 @@
+mod visit;
+
 use std::{collections::VecDeque, sync::Arc};
 
 use crate::model::{
@@ -97,8 +99,9 @@ impl<T: GhostdagStoreReader, U: ReachabilityStoreReader, V: RelationsStoreReader
         let mut visited = BlockHashSet::from_iter(queue.iter().copied());
         let mut traversal_count = 0;
         while let Some(current) = queue.pop_front() {
-            // We reached a block in `past(block)` so we can terminate the BFS from this point on
-            if self.reachability_service.is_dag_ancestor_of(current, block) {
+            let action =
+                visit::classify(block, current, return_anticone_only, |a, b| self.reachability_service.is_dag_ancestor_of(a, b));
+            if action == visit::Visit::Stop {
                 continue;
             }
 
@@ -120,8 +123,7 @@ impl<T: GhostdagStoreReader, U: ReachabilityStoreReader, V: RelationsStoreReader
                     visited.len()
                 );
             }
-            // At this point, we know `current` is in antipast of `block`. The second condition is there to check if it's in the anticone
-            if !return_anticone_only || !self.reachability_service.is_dag_ancestor_of(block, current) {
+            if action == visit::Visit::EmitAndExpand {
                 output.push(current);
             }
 

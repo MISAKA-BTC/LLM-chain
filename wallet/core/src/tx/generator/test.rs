@@ -6,7 +6,7 @@
 
 use crate::error::Error;
 use crate::result::Result;
-use crate::tx::{Fees, MassCalculator, PaymentDestination};
+use crate::tx::{Fees, MAXIMUM_STANDARD_TRANSACTION_MASS, MassCalculator, PaymentDestination};
 use crate::utxo::UtxoEntryReference;
 use crate::{tx::PaymentOutputs, utils::kaspa_to_sompi};
 use kaspa_addresses::Address;
@@ -482,6 +482,298 @@ pub(crate) fn change_address(network_type: NetworkType) -> Address {
 
 pub(crate) fn output_address(network_type: NetworkType) -> Address {
     kaspa_wallet_keys::kaspa_pq::derive_keypair("simnet", 0, 0, 1, &[0xcd; 64]).address(network_type.into())
+}
+
+#[test]
+fn generator_rejects_unsupported_network_ids_before_wallet_lookup() {
+    use kaspa_consensus_core::network::NetworkIdError;
+
+    for network in [NetworkId::with_suffix(NetworkType::Testnet, 13), NetworkId::with_suffix(NetworkType::Mainnet, 12)] {
+        let result = make_generator(network, &[], &[], None, Fees::None, change_address, PaymentDestination::Change);
+        assert!(matches!(result, Err(Error::NetworkId(NetworkIdError::InvalidNetworkId(id))) if id == network.to_string()));
+    }
+
+    let missing_suffix = NetworkId { network_type: NetworkType::Testnet, suffix: None };
+    let result = make_generator(missing_suffix, &[], &[], None, Fees::None, change_address, PaymentDestination::Change);
+    assert!(matches!(result, Err(Error::NetworkId(NetworkIdError::MissingNetworkSuffix(_)))));
+}
+
+#[test]
+fn testnet_12_generator_constructs_pq_payment_from_network_defaults() -> Result<()> {
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let payment_amount = kaspa_to_sompi(20.0);
+    let generator = generator(
+        network,
+        &[50.0],
+        &[],
+        None,
+        Fees::sender(Kaspa(1.0)),
+        &[(output_address, Sompi(payment_amount))],
+    )?;
+
+    let pending = generator.generate_transaction()?.expect("payment funded by one simulated UTXO");
+    let tx = pending.transaction();
+    let payment_script = kaspa_txscript::pay_to_address_script_pq(&output_address(NetworkType::Testnet))?;
+    assert_eq!(tx.inputs.len(), 1);
+    assert!(tx.outputs.iter().any(|output| output.value == payment_amount && output.script_public_key == payment_script));
+    assert!((1..=MAXIMUM_STANDARD_TRANSACTION_MASS).contains(&pending.mass()));
+    assert!(pending.fees() > 0);
+    assert!(generator.generate_transaction()?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn palw_reserving_an_outgoing_input_cannot_debit_an_unrelated_utxo() -> Result<()> {
+    use crate::utxo::{OutgoingTransaction, UtxoContext, UtxoContextBinding, UtxoProcessor};
+
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let generator = generator(network, &[50.0], &[], None, Fees::sender(Kaspa(1.0)), &[(output_address, Kaspa(20.0))])?;
+    let pending = generator.generate_transaction()?.unwrap();
+    let consumed = pending.utxo_entries().values().next().unwrap().clone();
+    let processor = UtxoProcessor::new(None, Some(network), None, None);
+    processor.mock_set_connected(true);
+    let free = UtxoEntryReference::simulated(kaspa_to_sompi(7.0));
+    let context = UtxoContext::new_with_mature_entries(&processor, UtxoContextBinding::default(), vec![free.clone()]);
+    let outgoing = OutgoingTransaction::new(0, context.clone(), pending);
+    context.context().outgoing.insert(outgoing.id(), outgoing);
+    for locks in [vec![], vec![format!("{}:{}", consumed.transaction_id(), consumed.id().index)]] {
+        processor.mock_set_palw_locks(locks);
+        let balance = context.calculate_balance().await;
+        assert_eq!((balance.mature, balance.mature_restricted), (free.amount(), Some(0)));
+        assert_eq!(context.mature_utxo_size(), 1);
+    }
+    context.context().outgoing.clear();
+    Ok(())
+}
+
+#[tokio::test]
+async fn t12_wallet_025_local_change_survives_rollback_but_ordinary_readdition_waits_for_maturity() -> Result<()> {
+    use crate::events::Events;
+    use crate::storage::TransactionKind;
+    use crate::utxo::{UtxoContext, UtxoContextBinding, UtxoIterator, UtxoProcessor};
+    use kaspa_consensus_client::UtxoEntry;
+    use kaspa_consensus_core::tx::TransactionOutpoint;
+
+    const BORN: u64 = 30_623;
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let pending = generator(network, &[50.0], &[], None, Fees::sender(Kaspa(1.0)), &[(output_address, Kaspa(20.0))])?
+        .generate_transaction()?
+        .unwrap();
+    let id = pending.id();
+    let input = pending.utxo_entries().values().next().unwrap().clone();
+    let index = pending.change_output_index().expect("payment has change");
+    let tx = pending.transaction();
+    let output = &tx.outputs[index];
+    let address = change_address(NetworkType::Testnet);
+    assert_eq!(output.value, pending.change_value());
+    assert_eq!(output.script_public_key, kaspa_txscript::pay_to_address_script_pq(&address)?);
+    let change: UtxoEntryReference = UtxoEntry {
+        address: Some(address.clone()),
+        outpoint: TransactionOutpoint::new(id, index.try_into().unwrap()).into(),
+        amount: output.value,
+        script_public_key: output.script_public_key.clone(),
+        block_daa_score: BORN,
+        is_coinbase: false,
+    }
+    .into();
+
+    let processor = UtxoProcessor::new(None, Some(network), None, None);
+    let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+    context.register_addresses(&[address]).await?;
+    processor.mock_set_connected(true);
+    processor.handle_daa_score_change(BORN).await?;
+    processor.mock_set_palw_locks(vec![]);
+    context.insert(input.clone(), BORN, true).await?;
+    let submission = context.register_outgoing_transaction(&pending, processor.utxo_observation_generation())?;
+    context.finish_outgoing_transaction(submission, Ok(id)).await?;
+    context.handle_utxo_removed(vec![input.clone()], BORN).await?;
+    let events = processor.multiplexer().channel();
+    let maturities = || {
+        let mut kinds = Vec::new();
+        while let Ok(event) = events.receiver.try_recv() {
+            if let Events::Maturity { record } = &*event {
+                assert_eq!(record.id, id);
+                kinds.push(record.kind());
+            }
+        }
+        kinds
+    };
+    context.handle_utxo_added(vec![change.clone()], BORN).await?;
+    assert_eq!(maturities(), [TransactionKind::Change]);
+    assert_eq!(processor.outgoing().get(&id).unwrap().acceptance_daa_score(), BORN);
+    let spendable = || UtxoIterator::new(&context).map(|entry| entry.id()).collect::<Vec<_>>();
+    assert_eq!(spendable(), [change.id()]);
+    for age in [100, 99, 100] {
+        processor.handle_daa_score_change(BORN + age).await?;
+        assert!(context.context().outgoing.contains_key(&id));
+        assert!(processor.outgoing().contains_key(&id));
+        assert!(processor.pending().is_empty() && context.context().pending.is_empty());
+        processor.mock_set_palw_locks(vec![]);
+        assert_eq!(spendable(), [change.id()]);
+        let balance = context.balance().unwrap();
+        assert_eq!((balance.mature, balance.pending, balance.mature_utxo_count), (change.amount(), 0, 1));
+        assert!(maturities().is_empty(), "change must not also mature as incoming funds");
+    }
+
+    // Expire the local submission normally. Removing the output must clear
+    // its early-maturity exception even when the same outpoint returns.
+    context.insert(input.clone(), BORN + 100, true).await?;
+    assert_eq!(spendable(), [change.id()]);
+    assert_eq!(context.update_balance().await?.mature_total, Some(change.amount()));
+    let expiry = processor.multiplexer().channel();
+    processor.handle_daa_score_change(BORN + 101).await?;
+    let mut totals = Vec::new();
+    while let Ok(event) = expiry.receiver.try_recv() {
+        if let Events::Balance { balance: Some(balance), .. } = &*event {
+            totals.push(balance.mature_total);
+        }
+    }
+    assert_eq!(totals.last(), Some(&Some(change.amount() + input.amount())));
+    processor.mock_set_palw_locks(vec![]);
+    assert_eq!(spendable().len(), 2);
+    context.remove(vec![input]).await?;
+    assert!(!processor.outgoing().contains_key(&id));
+    assert!(!context.context().outgoing.contains_key(&id));
+    context.handle_utxo_removed(vec![change.clone()], BORN + 101).await?;
+    assert!(!context.context().map.contains_key(&change.id()));
+    assert_eq!(maturities(), [TransactionKind::External]);
+    processor.handle_daa_score_change(BORN + 99).await?;
+    processor.mock_set_palw_locks(vec![]);
+    context.handle_utxo_added(vec![change.clone()], BORN + 99).await?;
+    assert!(context.context().pending.contains_key(&change.id()));
+    assert!(processor.pending().contains_key(&change.id()));
+    assert!(spendable().is_empty());
+    let balance = context.balance().unwrap();
+    assert_eq!((balance.mature, balance.pending), (0, change.amount()));
+    assert!(maturities().is_empty());
+    processor.handle_daa_score_change(BORN + 100).await?;
+    processor.mock_set_palw_locks(vec![]);
+    assert_eq!(spendable(), [change.id()]);
+    assert_eq!(maturities(), [TransactionKind::Incoming]);
+    processor.mock_set_connected(false);
+    context.clear().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn palw_late_submission_replies_preserve_rpc_result_and_current_wallet() -> Result<()> {
+    use crate::utxo::{UtxoContext, UtxoContextBinding, UtxoProcessor};
+
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let generator = generator(network, &[50.0], &[], None, Fees::sender(Kaspa(1.0)), &[(output_address, Kaspa(20.0))])?;
+    let pending = generator.generate_transaction()?.unwrap();
+    let input = pending.utxo_entries().values().next().unwrap().clone();
+    let id = pending.id();
+    for accepted in [true, false] {
+        for rebind in [true, false] {
+            let processor = UtxoProcessor::new(None, Some(network), None, None);
+            processor.mock_set_connected(true);
+            let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+            context.insert(input.clone(), 0, true).await?;
+            let generation = processor.utxo_observation_generation();
+            let first = context.register_outgoing_transaction(&pending, generation)?;
+            assert!(context.context().mature.is_empty());
+
+            let second = if rebind {
+                processor.bind_rpc(None).await?;
+                processor.cleanup().await?;
+                processor.mock_set_connected(true);
+                assert!(matches!(context.register_outgoing_transaction(&pending, generation), Err(Error::StaleUtxoObservation)));
+                None
+            } else {
+                // Clear and re-import in the same generation. A txid is not a submission identity.
+                context.clear().await?;
+                context.insert(input.clone(), 0, true).await?;
+                Some(context.register_outgoing_transaction(&pending, generation)?)
+            };
+            let reply = if accepted { Ok(id) } else { Err(Error::custom("old rejection")) };
+            let result = context.finish_outgoing_transaction(first, reply).await;
+            if accepted {
+                assert_eq!(result?, id);
+            } else {
+                assert!(matches!(result, Err(Error::Custom(reason)) if reason == "old rejection"));
+            }
+            assert!(context.context().mature.is_empty());
+            if let Some(second) = second {
+                assert!(processor.outgoing().contains_key(&id));
+                let rejection = kaspa_rpc_core::RpcError::RejectedTransaction(id, "current rejection".into());
+                assert!(context.finish_outgoing_transaction(second, Err(rejection.into())).await.is_err());
+                assert_eq!(context.context().mature.len(), 1);
+            }
+            assert!(!processor.outgoing().contains_key(&id));
+            context.clear().await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn palw_transport_failure_retains_inputs_and_rejection_never_restores_missing_coins() -> Result<()> {
+    use crate::utxo::{UtxoContext, UtxoContextBinding, UtxoProcessor};
+    use kaspa_rpc_core::RpcError;
+
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let pending = generator(network, &[50.0], &[], None, Fees::sender(Kaspa(1.0)), &[(output_address, Kaspa(20.0))])?
+        .generate_transaction()?
+        .unwrap();
+    let input = pending.utxo_entries().values().next().unwrap().clone();
+    let id = pending.id();
+    let processor = UtxoProcessor::new(None, Some(network), None, None);
+    processor.mock_set_connected(true);
+    processor.mock_set_palw_locks(vec![]);
+    let generation = processor.utxo_observation_generation();
+    let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+    for removed in [false, true] {
+        context.insert(input.clone(), 0, true).await?;
+        let submission = context.register_outgoing_transaction(&pending, generation)?;
+        let error = if removed {
+            context.remove(vec![input.clone()]).await?;
+            RpcError::RejectedTransaction(id, "rejected".into())
+        } else {
+            RpcError::ClientRequestTimeout
+        };
+        assert!(context.finish_outgoing_transaction(submission, Err(error.into())).await.is_err());
+        assert_eq!(processor.outgoing().contains_key(&id), !removed);
+        assert!(context.context().mature.is_empty());
+        if !removed {
+            context.remove(vec![input.clone()]).await?;
+            context.insert(input.clone(), 0, true).await?;
+            for locks in [vec![], vec![format!("{}:{}", input.transaction_id(), input.id().index)]] {
+                processor.mock_set_palw_locks(locks);
+                let balance = context.calculate_balance().await;
+                assert_eq!((balance.mature, balance.mature_total, balance.mature_restricted), (0, Some(0), Some(0)));
+                assert_eq!((balance.mature_utxo_count, context.mature_utxo_size()), (0, 0));
+                assert!(context.spendable_range(0, 1).is_empty());
+                assert!(crate::utxo::UtxoIterator::new(&context).next().is_none());
+            }
+            processor.mock_set_palw_locks(vec![]);
+        }
+        context.clear().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_pq_payment_cannot_trap_or_become_a_partial_estimate_on_retry() -> Result<()> {
+    use futures::StreamExt;
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let make = || generator(network, &[500.0], &[], None, Fees::sender(Kaspa(0.0)), &[(output_address, Sompi(1_000_000))]);
+    let direct = make()?;
+    assert!(matches!(
+        direct.generate_transaction(),
+        Err(Error::StorageMassExceedsMaximumTransactionMass { storage_mass }) if storage_mass > MAXIMUM_STANDARD_TRANSACTION_MASS
+    ));
+    assert!(matches!(direct.generate_transaction(), Err(Error::Custom(reason)) if reason.contains("generator failed")));
+    let source = make()?;
+    let mut iter = source.iter();
+    assert!(matches!(iter.next(), Some(Err(Error::StorageMassExceedsMaximumTransactionMass { .. }))));
+    assert!(iter.next().is_none());
+    assert!(matches!(source.iter().next(), Some(Err(Error::Custom(_)))));
+    let stream_source = make()?;
+    let mut stream = stream_source.stream();
+    assert!(matches!(stream.next().await, Some(Err(Error::StorageMassExceedsMaximumTransactionMass { .. }))));
+    assert!(stream.next().await.is_none());
+    Ok(())
 }
 
 #[test]

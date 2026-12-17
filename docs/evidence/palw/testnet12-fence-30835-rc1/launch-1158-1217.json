@@ -1,0 +1,87 @@
+{
+  "activationAuthorized": false,
+  "asOfJst": "2026-12-17T11:58:10+09:00",
+  "diagnosticOnly": true,
+  "macRetest": {
+    "actualLibTargets": 4,
+    "additional": [
+      "config::params::public_court::tests::public_court_is_inert_and_preserves_original_preimage",
+      "palw_gc2::public_court_activation_v1::tests::court_wire_and_predecessor_are_independent_of_p2",
+      "palw_gc2::public_court_activation_v1::tests::p2_uses_pinned_supply_and_horizons_only_for_new_openings",
+      "palw_gc2::public_court_activation_v1::tests::refuses_unserviceable_or_repriced_terms_before_installation"
+    ],
+    "cargoExit": null,
+    "checkExit": 0,
+    "commit": "152beae6de75942442313a13cecb219c964b3271",
+    "elapsedSeconds": 2237.21,
+    "failed": 0,
+    "filters": [
+      "fork_id_v1::tests::",
+      "config::params::mad2_first::",
+      "config::params::public_court::",
+      "palw_gc2::public_court_activation_v1::"
+    ],
+    "logSha256": "538109fdc26b411732d91c78059db3129413daa4e073b66b5b9ebf537437f6c8",
+    "maximumResidentBytes": 14461747200,
+    "monitorExit": 1,
+    "monitorExpectedTargets": 5,
+    "originalFailureLogSha256": "098cbc48e1b0ca03f933b8286277f1644c9c03dd3dd0720d5fb7539c84e6e47c",
+    "passed": 26,
+    "rechecked": [
+      "fork_id_v1::tests::every_scheduled_palw_fence_moves_the_fingerprint_and_the_schedule_and_never_the_identity",
+      "fork_id_v1::tests::the_fork_id_gate_names_every_scheduled_palw_fence"
+    ],
+    "targets": [
+      "kaspa_consensus_core",
+      "kaspa_p2p_flows",
+      "kaspa_p2p_lib",
+      "misaka_cli"
+    ]
+  },
+  "mad2Launcher": {
+    "inputListSha256": "160f0c320bb17df1832424002ba07e8d960acd0d989f48267948e7e72f3270c5",
+    "linux": {
+      "exit": 0,
+      "logSha256": "d62767563ce9826d37957f253236d53ce1019644d45651a463cea10405c062de",
+      "passed": 44
+    },
+    "mac": {
+      "exit": 0,
+      "logSha256": "8a5eab59db16789a629d05d1460c2c38a091db195b99b8b31d3c277f286d4e8c",
+      "passed": 44
+    },
+    "probeCommit": "e640352cb0500587dc696ba88a9966f07227c57d"
+  },
+  "plan33": {
+    "approvedSessions": 1,
+    "freeBytes": 38844452864,
+    "genesis": "7cfe45a9ddb8f81d453da5a9202484045b765d74c1955d98f36a5f0ac2612d9d028db229ca72acc246ca8708f9d095deb5563e5f7cb4d243e1549b86886e91f5",
+    "launchEvidenceSha256": "eff678c9f0041ad8e92d60a7a18b52e5efac3dfa1046a1b005eadb0a10943adb",
+    "launchJst": "2026-12-17T11:57:42.661474+09:00",
+    "maxJobs": 2,
+    "maxSeconds": 7200,
+    "nodes": 8,
+    "nodesStartedJst": "2026-12-17T11:57:48.832510+09:00",
+    "observedJst": "2026-12-17T11:57:58.999208+09:00",
+    "observedProcesses": 8,
+    "publicActivity": false,
+    "remainingSessions": 0,
+    "runtimeDeadlineJst": "2026-12-17T13:57:44.685320+09:00",
+    "settlementPolicy": "two-job-v1",
+    "setupSeconds": 3000,
+    "sourceCommit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "sourcePinsSha256": "c518b8ed78d7fa1814ccdce0a99c41e65aa71390d088bc10d4d65bc2b95f922f",
+    "unattendedVerified": false
+  },
+  "stoppedDb": {
+    "checkpointDaa": 24338,
+    "copyMode": "overlay",
+    "historicalInputCheckExit": 0,
+    "phase": "waiting-for-release-and-resume181-exit",
+    "productionChanges": false,
+    "queueSha256": "a6224f4b7b7ae95290eb69b88c93aa1d398a0a91f09c48b0a0ce7739164aa95f",
+    "scope": "stopped-datadir-only",
+    "sourceCommit": "846fca09e88e2e9de623207d595047a1b255fb17",
+    "verified": false
+  }
+}

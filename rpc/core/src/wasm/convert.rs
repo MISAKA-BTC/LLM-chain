@@ -45,7 +45,7 @@ cfg_if::cfg_if! {
                     header.blue_work,
                     header.blue_score,
                     header.pruning_point,
-                )
+                ).with_gc2_extension(header.gc2_extension)
             }
         }
 
@@ -65,7 +65,7 @@ cfg_if::cfg_if! {
                     header.blue_work,
                     header.blue_score,
                     header.pruning_point,
-                )
+                ).with_gc2_extension(header.gc2_extension)
             }
         }
 

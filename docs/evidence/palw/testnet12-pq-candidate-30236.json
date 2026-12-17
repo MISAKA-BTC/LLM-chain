@@ -1,0 +1,68 @@
+{
+  "activationAllowed": false,
+  "activationDescriptor": null,
+  "activationParent": null,
+  "authorityObservation": {
+    "block": "b93e75a3057f09124e2b96a9713171d8d058fb3c03bc9bbafd0b3d87b8779a1f2852abd40f4c32af061c6e19d95873eaa5f5d1bf67e612f7ad9028db002e33ec",
+    "candidateCountsByExposureSompi": {
+      "1": 24,
+      "100000000": 24
+    },
+    "candidateSelectionProven": false,
+    "daa": 30036,
+    "enrolled": false,
+    "matchedProvisionalSeats": {
+      "1": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "100000000": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    "nextDaa": 30037,
+    "observedAt": "2026-12-14T20:27:36.952671+00:00",
+    "recovery": "absent",
+    "virtualDaa": 30036
+  },
+  "candidateDaa": 30236,
+  "diagnosticOnly": true,
+  "legacyFindings": [
+    "initial_recovery_not_authorized",
+    "current_handover_missing",
+    "selected_freeze_missing",
+    "unsigned_successor_unconfirmed",
+    "no_mad2_authority_before_original_expiry"
+  ],
+  "observedAt": "2026-12-14T20:27:36.952671+00:00",
+  "originVirtualDaa": 30036,
+  "reasons": [
+    "pq_activation_descriptor_unverified",
+    "pq_crossing_parent_unverified",
+    "pq_migration_and_order_drain_unverified",
+    "pq_recovery_and_capacity_unverified",
+    "pq_release_acceptance_unverified"
+  ],
+  "selectedCheckpoint": {
+    "block": "b93e75a3057f09124e2b96a9713171d8d058fb3c03bc9bbafd0b3d87b8779a1f2852abd40f4c32af061c6e19d95873eaa5f5d1bf67e612f7ad9028db002e33ec",
+    "blue": 123079,
+    "daa": 30036,
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "palwCommitment": "1bb640e8bd7a2f7ed613fbe9bcf99fa843b5c89d7ac6121f43c41892d256382c373fd9e33d506b2a2af4c3056e96de24336aaa9c315532aa7337740fe128ccd1",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "parent": "5c3b786f6350f5eec446ef92aade20c95b625be4223dd9ca7233e7bd594d502ef96456d089a9434f409c5b4b72ee2664fe926fe5805a165e34da566dfad6845a",
+    "parentStateRoot": "1bb640e8bd7a2f7ed613fbe9bcf99fa843b5c89d7ac6121f43c41892d256382c373fd9e33d506b2a2af4c3056e96de24336aaa9c315532aa7337740fe128ccd1",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "utxoCommitment": "c698b9447363b3fb339478dd9d5b08c557b9c10f900f4742dbc4097daa67d80007a1b882707bc82f3898bc1e652b6eec5f05c539bddc38825df912b77e0142c2"
+  },
+  "sha256": {
+    "live": "afc2154d7cbc47e36404065aeebac35e013131a28e96fc5064b10dc22d95c05e",
+    "profile": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+  },
+  "status": "blocked"
+}

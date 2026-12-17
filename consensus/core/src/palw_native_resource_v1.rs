@@ -66,6 +66,7 @@ mod aux_registry_tests;
 pub(crate) mod wire;
 mod wire_budget;
 mod wire_generated;
+mod wire_header;
 mod wire_jobs;
 mod wire_kernel_aux;
 #[cfg(test)]

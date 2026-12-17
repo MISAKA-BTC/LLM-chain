@@ -10,6 +10,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Pinned PALW carriage identity and HF3 retained-input checks.
+sha2.workspace = true
 serde_json.workspace = true
 # ML-DSA-87 SIGNING. A normal dependency rather than a dev one because `TestConsensus` compiles
 # into the lib and its V2 attempt carriage must sign what the chain verifies — a harness that
@@ -70,10 +72,10 @@ misaka-palw-kernel.workspace = true
 sha3.workspace = true
 
 [dev-dependencies]
+misaka-pq-auth.workspace = true
+fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-shake-256s"] }
 # Exercise the shipping holder loop with selected-chain fixtures and real TCP peers.
 kaspad = { path = "../kaspad", default-features = false, features = ["private-integration-config"] }
-# HF3 retained-input identity checks; never hashes a whole artifact in memory.
-sha2.workspace = true
 misaka-palw-tir-artifact = { path = "../misaka/palw/tir/artifact" }
 # Fresh pruned-import fixture reuses the shipped trusted-subdag conversion.
 kaspa-p2p-lib.workspace = true

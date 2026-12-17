@@ -83,7 +83,7 @@ impl ScheduleBatch<'_> {
             || point.daa_score < policy.activation_daa
             || freeze.policy_generation != policy.generation
             || freeze.carrier_network != policy.carrier_network
-            || policy.allocation_policy != super::allocation::rank_pair_policy_id()
+            || !super::allocation::supported(policy.allocation_policy)
             || freeze.allocation_policy != policy.allocation_policy
             || freeze.purpose_domain != policy.purpose_domain
             || crate::hashing::header::hash(&header) != certificate_block
@@ -120,7 +120,7 @@ impl PublishedSchedule {
             .ok_or_else(|| invalid("SCHEDULE reservation has no frozen calendar"))?;
         if inventory.credits.is_empty()
             || inventory.credits.len() > policy.max_reservation_changes as usize
-            || crate::palw_state_v2::exec_carrier::credit_set_root(&inventory.credits) != freeze.credit_set
+            || crate::palw_state_v2::exec_carrier::credit_set_for(freeze.allocation_policy, &inventory.credits) != freeze.credit_set
         {
             return Err(invalid("SCHEDULE credit inventory differs from the freeze"));
         }
@@ -129,13 +129,12 @@ impl PublishedSchedule {
                 .ok_or_else(|| invalid("invalid fixed SCHEDULE slots"))?;
         let opened = &seed.reconstructed;
         let (assigned, allocation_root) = slots
-            .allocate(opened.round, opened.freeze_id, &opened.bytes, &inventory.credits)
+            .allocate_for(policy.allocation_policy, opened.round, opened.freeze_id, &opened.bytes, &inventory.credits)
             .ok_or_else(|| invalid("SCHEDULE inventory exceeds eligible slots"))?;
         let mut assignments = BTreeMap::new();
         for (slot, (work, purpose)) in assigned {
-            let (award, _, _) =
-                freeze_state.winner_exec_credit(work).ok_or_else(|| invalid("SCHEDULE credit lacks its original award"))?;
-            assignments.insert(slot, (work, purpose, award.miner));
+            let miner = freeze_state.schedule_credit_owner(work, purpose, freeze.allocation_policy).ok_or_else(|| invalid("SCHEDULE credit lacks its original award"))?;
+            assignments.insert(slot, (work, purpose, miner));
         }
         Ok(PublishedSchedule {
             seed,

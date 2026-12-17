@@ -2394,6 +2394,7 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
     builder.bond_budget_op(PalwBudgetGrowthV1::rows(reporter_rows), |budget, _, j| {
         budget.release_reporter_income_v1(&mirror.policy, now, j)
     })?;
+    super::palw_court_capacity_fold_v1::expire_unassigned_winner_slots(builder, ctx.blue_score)?;
     let due_rows = builder.state.bond_budget.as_ref().map_or(0, |b| {
         b.releases
             .iter()
@@ -2401,7 +2402,11 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
             .count()
             .saturating_add(b.liability_releases.iter().take_while(|(at, _)| *at <= now).count())
     });
-    builder.bond_budget_op(PalwBudgetGrowthV1::rows(due_rows), |budget, _, j| budget.release_due(now, j))?;
+    // Deferred expiry runs before this clock. Its exact still-pinned Minimal
+    // reserves must also survive the generic EXEC and reuse release events.
+    let preserved = super::qf1_terminal_court::pinned_minimal_award_reservations(&builder.state, now)?;
+    builder.bond_budget_op(PalwBudgetGrowthV1::rows(due_rows), |budget, _, j|
+        budget.release_due_preserving(now, &preserved, j))?;
     super::palw_court_capacity_fold_v1::release_elapsed_winner_buckets(builder, now)?;
     super::palw_native_budget_binding_fold_v1::sweep_native_budget_bindings_v1(builder, now)?;
     // Funded court debt is redeemed only after the real queue drain and its

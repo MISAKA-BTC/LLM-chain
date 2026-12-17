@@ -36,6 +36,9 @@ pub struct Version {
     /// The lowest fence still ahead of the sender, or `u64::MAX` for none. Zero from peers
     /// predating the field, which `fork_id_fired` being empty already says.
     pub fork_id_next: u64,
+    /// Exact independently adopted isolated protocol, including its prospective cuts.
+    pub isolated_gc2_profile_id: Vec<u8>,
+    pub gc2_certificate_relay: bool,
 }
 
 impl Version {
@@ -77,6 +80,8 @@ impl Version {
             consensus_schedule_id,
             fork_id_fired,
             fork_id_next,
+            isolated_gc2_profile_id: Vec::new(),
+            gc2_certificate_relay: false,
         }
     }
 

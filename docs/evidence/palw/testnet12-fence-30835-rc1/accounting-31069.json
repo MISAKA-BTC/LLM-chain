@@ -1,0 +1,154 @@
+{
+  "scope": "Read-only legacy public four-node consistency and migration reader regression. No deployment, signing or new payout.",
+  "ready": false,
+  "source": "4276a299b05a0b2cf275a965bf91cc2fd5bcff1b",
+  "collectorSHA256": "9800330c1ca140d5887c56f83b7515f636871db91882d996cb88512b935c697b",
+  "captures": {
+    "06": {
+      "resultSHA256": "97e0c8484f69193517b2c02195feeb457c11abdc984a3d14ea7a31022e20c81f",
+      "before": "2026-12-16T18:28:45.430494+00:00",
+      "after": "2026-12-16T18:28:58.907547+00:00",
+      "daa": 31068,
+      "blue": 127225,
+      "block": "ac6107b658a250776327a6532dc4dc4911c23e94222481d27056dcf5bb7476dd60f739cd774a4c0ccdda945a28c3452d87e8b4d8e3f30b0ddf2ad5fc90ed44ae",
+      "utxoCommitment": "e1f2e3f01d096a11714a0c123b62978a8b7a5c6b69ea45924f8ddefbdf10a66a7f22f54fabbc35d7f3d012e314cd5a88c8b4ec90747a94291948173cc9d01b85",
+      "vestingStateRoot": "2b0b5c406395ac293c7ff61d33c4bd8cb9779a227a323e76f613e3fbdb87c5c2430b0a075779131d8365b522aa187751d44bdfe318756c4d783c5ce00c303d99"
+    },
+    "07": {
+      "resultSHA256": "20bdf407001a2ea1f6b54fc5390f1c6a76be49f57c22b29545546ef07049722b",
+      "before": "2026-12-16T18:30:53.542671+00:00",
+      "after": "2026-12-16T18:31:07.050332+00:00",
+      "daa": 31069,
+      "blue": 127228,
+      "block": "4f702cc072e59170c0a7a7bcc51e8c82ac7f699226550dc169d56838bc07ffed096ab9014276ce0f431ccd9dd7eb0121383e5decac9b0474ea39e09bd8cb2cb8",
+      "utxoCommitment": "e1f2e3f01d096a11714a0c123b62978a8b7a5c6b69ea45924f8ddefbdf10a66a7f22f54fabbc35d7f3d012e314cd5a88c8b4ec90747a94291948173cc9d01b85",
+      "vestingStateRoot": "76b0ffd93ecd2e76fbb685580aeda0f3d26e0d3bb2b961b033fcfa08dd9fb171f5442e4b4ef4c182eb2ebd0cf4614bbd1846968f76d6061ce281dd81a43d4033"
+    },
+    "08": {
+      "resultSHA256": "20bdf407001a2ea1f6b54fc5390f1c6a76be49f57c22b29545546ef07049722b",
+      "before": "2026-12-16T18:32:07.503055+00:00",
+      "after": "2026-12-16T18:32:21.800812+00:00",
+      "daa": 31069,
+      "blue": 127228,
+      "block": "4f702cc072e59170c0a7a7bcc51e8c82ac7f699226550dc169d56838bc07ffed096ab9014276ce0f431ccd9dd7eb0121383e5decac9b0474ea39e09bd8cb2cb8",
+      "utxoCommitment": "e1f2e3f01d096a11714a0c123b62978a8b7a5c6b69ea45924f8ddefbdf10a66a7f22f54fabbc35d7f3d012e314cd5a88c8b4ec90747a94291948173cc9d01b85",
+      "vestingStateRoot": "76b0ffd93ecd2e76fbb685580aeda0f3d26e0d3bb2b961b033fcfa08dd9fb171f5442e4b4ef4c182eb2ebd0cf4614bbd1846968f76d6061ce281dd81a43d4033"
+    }
+  },
+  "readers": {
+    "06": "009507818",
+    "07": "uncommitted intermediate cross-check only",
+    "08": "4276a299b05a0b2cf275a965bf91cc2fd5bcff1b"
+  },
+  "latest": {
+    "bmr": {
+      "block": "4f702cc072e59170c0a7a7bcc51e8c82ac7f699226550dc169d56838bc07ffed096ab9014276ce0f431ccd9dd7eb0121383e5decac9b0474ea39e09bd8cb2cb8",
+      "dutyPointers": 18,
+      "escrowOwners": 0,
+      "lots": 37,
+      "parent": "7afaf6d749fbdad5d72d9850842f7a90af0fbaf46978ec5f5d1e636b5a1f1a3d8ae4e27ee91cc56ea820c58e5d83b27d72b28aa0ae3c43430f08aa29fac0f31b",
+      "parentStateRoot": "adca424eca0ac18bdbfa3eba0c5127dda9744cb89ff1a8030bcff9308c525bcf53ed5e485ddb2e5dba7b07cadd897ba4b641f7e99b063c691c09ca82dd93bd3c",
+      "reservedSompi": 44538608332,
+      "sources": 10,
+      "sourcesWithoutCurrentBond": 0,
+      "status": "rows-checked"
+    },
+    "carriage": {
+      "bytes": 671889,
+      "parent": "7afaf6d749fbdad5d72d9850842f7a90af0fbaf46978ec5f5d1e636b5a1f1a3d8ae4e27ee91cc56ea820c58e5d83b27d72b28aa0ae3c43430f08aa29fac0f31b",
+      "root": "adca424eca0ac18bdbfa3eba0c5127dda9744cb89ff1a8030bcff9308c525bcf53ed5e485ddb2e5dba7b07cadd897ba4b641f7e99b063c691c09ca82dd93bd3c",
+      "sha256": "fef8c3fb71d186bbfd75328000494a725d59b46b6a04f11bc487be9c73c27bbf"
+    },
+    "checkpoint": {
+      "block": "4f702cc072e59170c0a7a7bcc51e8c82ac7f699226550dc169d56838bc07ffed096ab9014276ce0f431ccd9dd7eb0121383e5decac9b0474ea39e09bd8cb2cb8",
+      "blue": 127228,
+      "daa": 31069,
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "palwCommitment": "adca424eca0ac18bdbfa3eba0c5127dda9744cb89ff1a8030bcff9308c525bcf53ed5e485ddb2e5dba7b07cadd897ba4b641f7e99b063c691c09ca82dd93bd3c",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "parent": "7afaf6d749fbdad5d72d9850842f7a90af0fbaf46978ec5f5d1e636b5a1f1a3d8ae4e27ee91cc56ea820c58e5d83b27d72b28aa0ae3c43430f08aa29fac0f31b",
+      "parentStateRoot": "adca424eca0ac18bdbfa3eba0c5127dda9744cb89ff1a8030bcff9308c525bcf53ed5e485ddb2e5dba7b07cadd897ba4b641f7e99b063c691c09ca82dd93bd3c",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "utxoCommitment": "e1f2e3f01d096a11714a0c123b62978a8b7a5c6b69ea45924f8ddefbdf10a66a7f22f54fabbc35d7f3d012e314cd5a88c8b4ec90747a94291948173cc9d01b85"
+    },
+    "economic": {
+      "amounts": {
+        "burnedSompi": "0",
+        "createdSompi": "8075111556450744",
+        "execKernelFeeSompi": "0",
+        "execSliceSompi": "0",
+        "latchedSompi": "0",
+        "liveSompi": "18852985889712",
+        "movedSompi": "8056258570561032",
+        "outstandingSompi": "18852985889712",
+        "reporterAwardedSompiOfQuery": "0",
+        "reporterPendingSompiOfQuery": "0"
+      },
+      "counts": {
+        "execRowsTotal": 0,
+        "latchedRows": 0,
+        "liveRows": 68,
+        "lockedSources": 0,
+        "reporterAwardedRows": 0,
+        "reporterPendingRows": 0,
+        "tipDaa": 31069
+      },
+      "settlement": {
+        "depth": 0,
+        "depthIsLowerBound": true,
+        "pendingAnchors": 15,
+        "safeFrontierBlueScore": 60588,
+        "safeFrontierDaa": 18348,
+        "settled": true,
+        "uncertifiedFinalAnchors": 6
+      },
+      "vestingStateRoot": "76b0ffd93ecd2e76fbb685580aeda0f3d26e0d3bb2b961b033fcfa08dd9fb171f5442e4b4ef4c182eb2ebd0cf4614bbd1846968f76d6061ce281dd81a43d4033"
+    },
+    "obligations": {
+      "courtRows": 91,
+      "courtRowsSha256": "5627a46fd88b9f3f24696091908b7da4d3b2be8fffde8c6edaed50144a36af53",
+      "roleAssignments": {}
+    }
+  },
+  "settlementQueryDaa": 0,
+  "limits": [
+    "settled refers to DAA zero only. Existing pending and uncertified anchors remain.",
+    "Both ledger07 and ledger08 observed the same block. Not two independent settlement events.",
+    "Public EXEC rows were zero. Nonzero balances and changed readiness splits were tested with fixtures only."
+  ],
+  "regression": {
+    "mac": {
+      "account122red": {
+        "exit": 1,
+        "sha256": "2331ddc91c6d11729fe88c7e6b6ec0b58ddaba117c00d307f858d55c0270d6f3"
+      },
+      "account122g": {
+        "exit": 0,
+        "sha256": "df634eb472c49ff2e13b053d4a55801bcb30fc06e0eb6430803784f39bb63edb"
+      },
+      "account122red2": {
+        "exit": 1,
+        "sha256": "f74877db83953dfe6047adc248860bba468db874905f2214eba83417dd1a8bfb"
+      },
+      "account122green2": {
+        "exit": 0,
+        "sha256": "5252b523e269c8f2d040057c8568561c837ffa83af2e7f1bad60c2c759195dc2"
+      }
+    },
+    "firstMissedCases": 12,
+    "additionalReviewCases": 5,
+    "macOffline": {
+      "drills/isolated-resident-controller/timing": 52,
+      "drills/tests": 423,
+      "ops": 399
+    },
+    "macOfflineSha256": "8ac06ff19749bc35be58b9a62d7798a7512ec435e1fc8f9ec64d7a0a070c2295",
+    "linux": {
+      "tests": 27,
+      "exit": 0,
+      "fixtures": "pinned resume31, migration receipt and donor",
+      "archive": "e50bc686f8e4e34e0d7968d39abe8c6d80fe0bc9082b0180013cf63c8993ff4b",
+      "logSHA256": "ece897bccb0efa02c3d74d11fee8e64d2592c8cb5db938721305ba8fe3c49c0c"
+    }
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "scope": "T12-MAD-020 public read only, no signatures or activation",
+  "reader": "3c46d87347b651ff14a5b306d59892e9f0f6e1c3",
+  "captureSha256": "6c579848dafb1033b19340158d83de115370e629e23b16b02a3c85477eee42a2",
+  "reviewSha256": "0854613cd3c08d85fc24ca3bac0e3619d662f9e2f0dc02f8797a7254163382d1",
+  "captureExit": 0,
+  "reviewExit": 1,
+  "before": "2026-12-16T17:53:55.257205+00:00",
+  "after": "2026-12-16T17:54:03.658460+00:00",
+  "observers": [
+    "ae4a20cf-3d88-4177-842a-7732efd07c9c",
+    "7fcd13fd-e1af-498b-9567-4479fdec4854",
+    "73902aa0-6c19-44f1-93ba-6836dc7d150d",
+    "4e96478b-cb46-461b-9564-618ed11dabf2"
+  ],
+  "nodesAndCheckpointStable": true,
+  "matchingViews": 4,
+  "checkpoint": {
+    "block": "bb529b9ea73e2aca0e162e72eb7369ae22678f9699b57bcb3fb9e61fb92d0c827d3425978403b2ca2d6b58c9dc2aa1c10b763b5f41efe3c0cbbca27b15aff572",
+    "parent": "61dc067110073fe7a16ebdba808595eb2ab56f5d5dbd488a4e322fa4c166c1c099bced9e1abcfa462f6bfb75c2166250b3e1cb8c8044d7e0f4f3892e344a5b9c",
+    "daa": 31054,
+    "blue": 127169,
+    "palwCommitment": "529e68af6a34564aac4ec3b70b63e97efbca83d467b3f613976aa27cd94319a75245eaf153527644aeb2a96662f06c1b7331dd407134a34cb245a2b878b0b5b5",
+    "utxoCommitment": "cca2afeebd88c1ba4ea073a967c566712ae9a97f8e51ecc903a21c2523f51862c1aa98c7804c9a8ae74e9377a7781723ac7678064a97dfe3ee25b3d6073b9b23",
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "parentStateRoot": "529e68af6a34564aac4ec3b70b63e97efbca83d467b3f613976aa27cd94319a75245eaf153527644aeb2a96662f06c1b7331dd407134a34cb245a2b878b0b5b5"
+  },
+  "tb1": {
+    "nowDaa": 31054,
+    "selectedTip": "bb529b9ea73e2aca0e162e72eb7369ae22678f9699b57bcb3fb9e61fb92d0c827d3425978403b2ca2d6b58c9dc2aa1c10b763b5f41efe3c0cbbca27b15aff572",
+    "initialRecovery": {
+      "state": "absent"
+    },
+    "bootstrapPreparation": {
+      "block": null,
+      "state": "absent"
+    },
+    "timingInput": "verified_plan",
+    "commonRolesActivationDaa": 24618
+  },
+  "parentRowCount": 91,
+  "reasons": [
+    "no_mad2_authority_before_original_expiry"
+  ],
+  "models": {
+    "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    },
+    "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+      "effectiveAdmissionYes": null,
+      "miningAuthorized": false,
+      "status": "observed"
+    }
+  },
+  "activated": false,
+  "originalServiceUntilExclusive": 28714,
+  "recovery": "absent",
+  "enrolled": false,
+  "candidatesAtServiceBond": 24,
+  "candidateSelectionProven": false
+}

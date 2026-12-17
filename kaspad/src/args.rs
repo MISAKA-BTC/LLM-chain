@@ -785,6 +785,7 @@ pub struct Args {
     /// the node can say once that it is ignored; nothing reads it to decide whether the panel runs.
     pub palw_panel: Option<bool>,
     pub palw_fee_outpoint: Option<String>,
+    pub palw_strict_carrier_policy: Option<String>,
     /// kaspa-pq EVM Lane v0.4 (§8.2/§16): the miner's EVM coinbase (20-byte hex,
     /// optional 0x) — claims the priority fees of this node's own payload txs.
     pub evm_fee_recipient: Option<String>,
@@ -855,6 +856,9 @@ pub struct Args {
     #[serde(rename = "netsuffix")]
     pub testnet_suffix: u32,
     pub devnet: bool,
+    #[cfg(feature = "private-integration-config")]
+    #[serde(skip)]
+    pub paid_devnet_manifest_selected: bool,
     pub simnet: bool,
     pub archival: bool,
     pub sanity: bool,
@@ -936,6 +940,11 @@ pub struct Args {
     pub retention_period_days: Option<f64>,
 
     pub override_params_file: Option<String>,
+    /// Exact local four-source inventory for the configured public GC2 activation.
+    pub palw_gc2_bootstrap_inputs: Option<String>,
+    pub palw_gc2_bootstrap_inputs_sha256: Option<String>,
+    /// Audit and report all original obligations, then exit without installing proof.
+    pub palw_gc2_bootstrap_audit_only: bool,
     /// Pinned isolated native calibration34; command line only.
     #[serde(skip)]
     pub palw_native_calibration_snapshot: Option<String>,
@@ -1144,6 +1153,7 @@ impl Default for Args {
             palw_producer_pay_address: None,
             palw_panel: None,
             palw_fee_outpoint: None,
+            palw_strict_carrier_policy: None,
             evm_fee_recipient: None,
             compute_endpoint: None,
             palw_model_devnet_daa: None,
@@ -1168,6 +1178,8 @@ impl Default for Args {
             testnet: false,
             testnet_suffix: 10,
             devnet: false,
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet_manifest_selected: false,
             simnet: false,
             archival: false,
             sanity: false,
@@ -1223,6 +1235,9 @@ impl Default for Args {
             palw_host_pinner: false,
             retention_period_days: None,
             override_params_file: None,
+            palw_gc2_bootstrap_inputs: None,
+            palw_gc2_bootstrap_inputs_sha256: None,
+            palw_gc2_bootstrap_audit_only: false,
             palw_native_calibration_snapshot: None,
             palw_native_calibration_root: None,
             palw_native_calibration39_snapshot: None,
@@ -1866,6 +1881,8 @@ impl Args {
         match (self.testnet, self.devnet, self.simnet) {
             (false, false, false) => NetworkId::new(NetworkType::Mainnet),
             (true, false, false) => NetworkId::with_suffix(NetworkType::Testnet, self.testnet_suffix),
+            #[cfg(feature = "private-integration-config")]
+            (false, true, false) if self.paid_devnet_manifest_selected => kaspa_consensus_core::config::paid_devnet::NETWORK,
             (false, true, false) => NetworkId::new(NetworkType::Devnet),
             (false, false, true) => NetworkId::new(NetworkType::Simnet),
             _ => panic!("only a single net should be activated"),
@@ -3497,6 +3514,10 @@ pub fn cli() -> Command {
                      the duty off.",
                 ),
         )
+        .arg(Arg::new("palw-strict-carrier-policy").long("palw-strict-carrier-policy").value_name("JSON")
+            .requires_all(["palw-fee-outpoint", "palw-produce", "palw-producer-key", "palw-producer-bond"])
+            .conflicts_with_all(["palw-register-class", "palw-register-bond", "palw-drill-extra-seat"])
+            .help("Limit the producer lifecycle carrier to one authorized fee lineage, DAA window, count and fee caps; retain authorization in the panel state directory."))
         .arg(
             Arg::new("palw-fee-outpoint")
                 .long("palw-fee-outpoint")
@@ -4033,6 +4054,23 @@ a large RAM (~64GB) can set this value to ~3.0-4.0 and gain superior performance
                 .help("Path to a JSON file containing override parameters.")
         )
         .arg(
+            Arg::new("palw-gc2-bootstrap-inputs").long("palw-gc2-bootstrap-inputs")
+                .require_equals(true).value_parser(clap::value_parser!(String))
+                .requires("palw-gc2-bootstrap-inputs-sha256")
+                .help("Pinned four-native-DB, original journal and material inventory for an explicitly configured public testnet-12 GC2 activation."),
+        )
+        .arg(
+            Arg::new("palw-gc2-bootstrap-inputs-sha256").long("palw-gc2-bootstrap-inputs-sha256")
+                .require_equals(true).value_parser(clap::value_parser!(String))
+                .requires("palw-gc2-bootstrap-inputs")
+                .help("SHA256 of the exact public GC2 bootstrap input file; the actual four independent sources are reverified in this process."),
+        )
+        .arg(
+            Arg::new("palw-gc2-bootstrap-audit-only").long("palw-gc2-bootstrap-audit-only")
+                .action(clap::ArgAction::SetTrue).requires("palw-gc2-bootstrap-inputs")
+                .help("Read and compare the complete four-source public bootstrap inventory, report actual roots, then exit without installing activation proof."),
+        )
+        .arg(
             Arg::new("node-profile")
                 .long("node-profile")
                 .env("KASPAD_NODE_PROFILE")
@@ -4247,6 +4285,7 @@ impl Args {
             ),
             palw_produce: arg_match_unwrap_or::<bool>(&m, "palw-produce", defaults.palw_produce),
             palw_panel: arg_match_named_flag(&m, "palw-panel").or(defaults.palw_panel),
+            palw_strict_carrier_policy: m.get_one::<String>("palw-strict-carrier-policy").cloned(),
             palw_fee_outpoint: m.get_one::<String>("palw-fee-outpoint").cloned().or(defaults.palw_fee_outpoint),
             palw_producer_key: m.get_one::<String>("palw-producer-key").cloned().or(defaults.palw_producer_key),
             palw_public_claim: m
@@ -4501,6 +4540,8 @@ impl Args {
             utxoindex: arg_match_unwrap_or::<bool>(&m, "utxoindex", defaults.utxoindex),
             testnet: arg_match_unwrap_or::<bool>(&m, "testnet", defaults.testnet),
             testnet_suffix: arg_match_unwrap_or::<u32>(&m, "netsuffix", defaults.testnet_suffix),
+            #[cfg(feature = "private-integration-config")]
+            paid_devnet_manifest_selected: false,
             devnet: arg_match_unwrap_or::<bool>(&m, "devnet", defaults.devnet),
             simnet: arg_match_unwrap_or::<bool>(&m, "simnet", defaults.simnet),
             archival: arg_match_unwrap_or::<bool>(&m, "archival", defaults.archival),
@@ -4557,6 +4598,9 @@ impl Args {
             #[cfg(feature = "devnet-prealloc")]
             prealloc_amount: arg_match_unwrap_or::<u64>(&m, "prealloc-amount", defaults.prealloc_amount),
             override_params_file: m.get_one::<String>("override-params-file").cloned(),
+            palw_gc2_bootstrap_inputs: m.get_one::<String>("palw-gc2-bootstrap-inputs").cloned().or(defaults.palw_gc2_bootstrap_inputs),
+            palw_gc2_bootstrap_inputs_sha256: m.get_one::<String>("palw-gc2-bootstrap-inputs-sha256").cloned().or(defaults.palw_gc2_bootstrap_inputs_sha256),
+            palw_gc2_bootstrap_audit_only: arg_match_unwrap_or::<bool>(&m, "palw-gc2-bootstrap-audit-only", defaults.palw_gc2_bootstrap_audit_only),
             palw_native_calibration_snapshot: m.get_one::<String>("palw-native-calibration-snapshot").cloned(),
             palw_native_calibration_root: m.get_one::<String>("palw-native-calibration-root").cloned(),
             palw_native_calibration39_snapshot: m.get_one::<String>("palw-native-calibration39-snapshot").cloned(),
@@ -5475,5 +5519,21 @@ mod public_claim_target_tests {
         assert!(parse_palw_public_claims_v1(&["0".repeat(127)]).is_err());
         assert!(parse_palw_public_claims_v1(&["z".repeat(128)]).is_err());
         assert!(parse_palw_public_claims_v1(&[]).unwrap().is_empty());
+    }
+}
+
+
+#[cfg(test)]
+mod public_gc2_bootstrap_args_tests {
+    use super::Args;
+    #[test]
+    fn public_bootstrap_inputs_are_an_explicit_pair() {
+        assert!(Args::parse(["kaspad", "--palw-gc2-bootstrap-inputs=/tmp/input.json"]).is_err());
+        assert!(Args::parse(["kaspad", "--palw-gc2-bootstrap-inputs-sha256=aa"]).is_err());
+        assert!(Args::parse(["kaspad", "--palw-gc2-bootstrap-audit-only"]).is_err());
+        let parsed = Args::parse(["kaspad", "--palw-gc2-bootstrap-inputs=/tmp/input.json",
+            "--palw-gc2-bootstrap-inputs-sha256=aa", "--palw-gc2-bootstrap-audit-only"]).unwrap();
+        assert_eq!(parsed.palw_gc2_bootstrap_inputs.as_deref(), Some("/tmp/input.json"));
+        assert!(parsed.palw_gc2_bootstrap_audit_only);
     }
 }

@@ -92,7 +92,7 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(b"BMR1/retired-model/", model))
     }
 
-    fn retired_artifact(&self, root: Hash64) -> bool {
+    pub fn retired_artifact(&self, root: Hash64) -> bool {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, retirement_key(b"BMR1/retired-root/", root))))
     }
 
@@ -150,11 +150,39 @@ impl PalwChainStateV2 {
         self.bmr1_retirement(model).is_none() && self.model_authorized_at_cut(model, daa, cut) && !self.retirement_review(model).is_some_and(|r| r.active(daa))
     }
 
+    /// A worker may wait for another selected point under the same signed registration.
+    /// This neither authorizes work nor extends the intake window. Recheck all admission
+    /// conditions (including the producer bond) against the new candidate before mining.
+    pub fn model_mining_temporarily_paused_at_cut(
+        &self, model: Hash64, artifact: Hash64, accepted: Hash64, descriptor: Hash64, daa: u64, cut: Option<u64>,
+    ) -> bool {
+        if !cut.is_some_and(|at| daa >= at)
+            || !self.class(&model).is_some_and(|row| row.artifact_root == artifact && matches!(row.status, PalwClassStatusV2::Active))
+            || self.bmr1_retirement(model).is_some()
+            || self.retired_artifact(artifact)
+            || self.model_line(&model).is_some_and(|line| line.retired_daa.is_some())
+            || self.model_mining_authorized_at_cut(model, daa, cut)
+        {
+            return false;
+        }
+        let Some((block, vote)) = self.effective_admission_receipt_at_cut(model, daa, cut) else { return false };
+        if block != accepted || !vote.yes || vote.proposal.model != model || vote.proposal.artifact_root != artifact
+            || vote.proposal.descriptor != descriptor || self.common_admission_conflict(vote.anchor).is_some()
+        {
+            return false;
+        }
+        let safety: Option<(Hash64, u64, u64)> =
+            self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &key(b's', &model.as_bytes())));
+        safety.is_some_and(|(_, _, count)| count > 0)
+            || self.model_burn_receipt(model).is_some_and(|r| r.class() == model && r.paused())
+            || self.retirement_review(model).is_some_and(|r| r.terms.model == model && r.terms.artifact == artifact && r.active(daa))
+    }
+
     /// Resolve the immutable registration and active execution contract on this branch.
     /// The profile binds the full ruleset, including its activation schedule.
     pub fn model_safety_scope(&self, model: Hash64, params: &crate::config::params::Params, daa: u64) -> Option<(Hash64, Hash64)> {
         use sha3::{Digest, Sha3_512};
-        let rules = params.consensus_params_id();
+        let rules = params.consensus_params_id_at_role_cut(daa);
         let profile = Hash64::from_bytes(Sha3_512::digest(rules.as_bytes()).into());
         let kernel = mad2_admission::registration::active_kernel(params, daa)?;
         let artifact = self.class(&model)?.artifact_root;
@@ -183,6 +211,12 @@ impl PalwChainStateV2 {
             || point.daa_score >= control.deadline || control.deadline > profile.service_until_exclusive { return None; }
         self.safety_next(control)?;
         self.model_safety_scope(control.model, params, point.daa_score)
+    }
+
+    /// Read the same predecessor row as safety_next. Never guess the sequence after a release.
+    pub fn model_safety_predecessor(&self, model: Hash64) -> Option<(Option<Hash64>, u64)> {
+        let head: Option<(Hash64, u64, u64)> = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b's', &model.as_bytes()));
+        Some((head.map(|h| h.0), head.map_or(0, |h| h.1).checked_add(1)?))
     }
 
     fn safety_next(&self, control: &mad2_admission::control::Control) -> Option<u64> {
@@ -536,7 +570,7 @@ pub(super) fn apply_registration(
         || point.daa_score >= vote.proposal.deadline_exclusive
         || head != Some((vote.anchor, vote.proposal.generation))
         || builder.state.retired_artifact(vote.proposal.artifact_root)
-        || !vote.proposal.matches_registration(object, kernel)
+        || !builder.state.canonical_registration_matches(vote.anchor, &vote.proposal, object, kernel)?
     {
         return Err(refused("registration differs from the current approved execution contract"));
     }

@@ -17,6 +17,7 @@
 pub mod api;
 pub mod convert;
 pub mod error;
+pub mod market_payout;
 pub mod model;
 pub mod notify;
 pub mod wasm;

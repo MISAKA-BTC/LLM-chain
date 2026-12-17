@@ -555,6 +555,23 @@ impl PalwClaimLocalCheckpointV1 {
         expected: &BTreeMap<PalwClaimLocalWorkRefV1, PalwClaimLocalRecordV1>,
         expected_liability_state: &[u8],
     ) -> Result<PalwValidatedClaimCheckpointV1<'_>, PalwClaimCheckpointErrorV1> {
+        self.validate_image(point, expected, expected_liability_state, None)
+    }
+
+    pub(crate) fn validate_from_fold<'a>(
+        &'a self,
+        expected: &crate::palw_state_v2::FoldDerivedClaimCheckpointV1,
+    ) -> Result<PalwValidatedClaimCheckpointV1<'a>, PalwClaimCheckpointErrorV1> {
+        self.validate_image(&expected.point, &expected.records, &expected.liability_state, Some(expected))
+    }
+
+    fn validate_image(
+        &self,
+        point: &PalwBlockContextV2,
+        expected: &BTreeMap<PalwClaimLocalWorkRefV1, PalwClaimLocalRecordV1>,
+        expected_liability_state: &[u8],
+        fold: Option<&crate::palw_state_v2::FoldDerivedClaimCheckpointV1>,
+    ) -> Result<PalwValidatedClaimCheckpointV1<'_>, PalwClaimCheckpointErrorV1> {
         if self.point != *point || self.records != *expected || self.liability_state != expected_liability_state {
             return Err("checkpoint differs from the fold's liability state".into());
         }
@@ -620,7 +637,10 @@ impl PalwClaimLocalCheckpointV1 {
         if visited != self.records.len() {
             return Err("checkpoint input provenance contains a cycle".into());
         }
-        if !required.is_empty() && self.liability_state.is_empty() {
+        if !required.is_empty()
+            && self.liability_state.is_empty()
+            && !fold.is_some_and(|expected| expected.covers_native_material(self))
+        {
             return Err("open liabilities lost their policy, registry, randomness or court state".into());
         }
         if required != self.material.keys().copied().collect() {
@@ -1126,13 +1146,10 @@ pub struct PalwOwnedValidatedClaimCheckpointV1 {
 }
 impl PalwOwnedValidatedClaimCheckpointV1 {
     pub(crate) fn from_expected_native_v1(
-        checkpoint: crate::palw_native_resource_v1::NativeRetainedV1<PalwClaimLocalCheckpointV1>,
+        expected: crate::palw_state_v2::FoldDerivedClaimCheckpointV1,
     ) -> Result<Self, PalwClaimCheckpointErrorV1> {
-        let workspace = {
-            let checked = checkpoint.validate(&checkpoint.point, &checkpoint.records, &checkpoint.liability_state)?;
-            checked._workspace
-        };
-        Ok(Self { checkpoint, _workspace: workspace })
+        let workspace = expected.validate_from_fold(&expected)?._workspace;
+        Ok(Self { checkpoint: expected.into_owner(), _workspace: workspace })
     }
     pub fn contains_v1(&self, work: PalwClaimLocalWorkRefV1) -> bool {
         self.checkpoint.records.contains_key(&work)

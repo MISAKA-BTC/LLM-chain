@@ -20,6 +20,8 @@ artifact/root、program、tokenizer、入力adapter、数値profile、kernel、I
 
 ## 3. 実行からPanelまで
 
+有償slotの登録者は認可済み配分・支払元・費用上限と元roundを公開前に固定する。EXEC closeで全当選可能slotの予約が一括成立した場合に限り、認証した元certificateと元targetで規定実行し、四Rootと唯一のTicketを得る。Original締切に達したslotの未使用予約は元契約で一回解放する。未受賞のTicketに受賞消費を記録しない。次の登録には独立roundの公開前固定を要する。
+
 新規採掘登録の受付policyを `TicketQualifiedPanelV1` とする。network別有効化境界以降の登録に適用する。切替の単位はEXEC公開前の署名済み登録である。
 
 1. owner・beneficiary、有限のslot・nonce集合、model・descriptor・入力生成規則、target、期限、資金、受付policy、EXEC/PANEL RoundRefを束縛する。モデル別ルール更新を適用する新profileでは、正規に選択したrule hash/世代と実行descriptorを同じcontext Cへ束縛する。全slotが当選しても元期限を守れる処理量を登録時に確保する。
@@ -103,4 +105,109 @@ exportのcommitmentと生成元の正しい実行を別に検査する。生成�
 
 旧freeze集合・旧claimの有限drainと新規cutはRFC-0007に従う。新ruleで署名し直した旧結果を、新しい受付又は停止解除へ使わない。旧codecへ新fieldを暗黙追加せず、元の署名・hash・readerを保持した明示的な新profileで適用する。
 
-RFC-0009の事後Court契約では、G14の肯定承認と未解決異議等の検査を経たFinalを元Ticketに結び、通常の成熟・予算・未消費条件で受賞する。後日の反証で当選済みTicketを再生成・再利用しない。
+RFC-0009の事後Court契約では、G14の肯定承認と未解決異議等の検査を経たFinalを元Ticketに結び、受付版の成熟・予算・未消費条件で受賞する。2026-12-05採択版の受賞と決済の条件は[RFC-0015 §11](0015-dag-blocks-and-settlement.md#11-事後court付き有償g14の受賞と経済成熟2026-12-05-採択公開未有効化)に従う。後日の反証で当選済みTicketを再生成・再利用しない。
+
+## 12. 新規有償契約のTicket終端（2026-12-05 採択、公開未有効化）
+
+署名済み登録は受付版、元予算予約、受賞可能期間の外側期限と導出式を固定する。元Ticketの一回キーは実行後に導出し、OriginalとFinalで元登録・予約に結合する。正常Final後の受賞期限は[RFC-0015 §11.1](0015-dag-blocks-and-settlement.md#111-受賞の境界とdag安全性)で導出する。未Finalの外側期限は、同じ契約で有効な最終Finalと受賞を保証できる区間から導出し、遅くともquote期限で閉じる。無効な構成を受付時に拒否する。
+
+正規受賞でのみTicketを `Consumed` とする。最終包含DAAの次の選択点で、未受賞の権利は `Expired` に一度移り、元報酬予約の未使用額を正規の会計窓へ返す。期限を飛び越す選択ブロックでも同じ順序で処理する。そのブロックでは失効が受賞検査に先行する。失効はTicket消費・受賞・burnのいずれのreceiptも作らない。失効根拠と元予約への参照を保持し、同じ権利の再提出と予約の再解放を拒否する。親状態に戻るreorgでは期限索引と予約を共に戻す。
+
+失効で反証権、資料義務、回収、元Miner・Panel lotの期限を変更しない。旧契約にはこの状態を遡及適用しない。
+
+## GC2新規契約
+
+GC2は新規登録に適用する版付き契約である。以下は2026-12-07の指示に基づく隔離実装・検証の規範とする。公開パラメータと発効境界は未採択。既受理Claimは受付時の署名、期限、責任、会計に従う。
+
+### GC2 WorkContext
+
+~~~text
+WorkContext {
+    network_id, genesis_hash, protocol_profile,
+    original_contract_hash, registration_id, registration_slot_key,
+    execution_anchor_block, execution_anchor_state_root,
+    execution_anchor_order_root,
+    model_artifact_root, model_descriptor_hash,
+    rule_hash, decoder_hash, runtime_semantics_hash,
+    input_generator_hash, prompt_commitment,
+    exec_round, exec_slot, exec_entropy_commitment,
+    ticket_target, resource_envelope, expiry_policy_hash
+}
+~~~
+
+ExecutionAnchorは、実効取引順序と状態を決定論的に再構成できる既存ブロックを参照する。ここでの再構成可能性は、経済確定済みという意味ではない。対象仕事の将来のGate C認証を使って、その仕事自身の入力anchorを成立させる循環は禁止する。
+
+registration_slot_keyはEXEC前に確定する登録・有限slotの識別子であり、EXEC値を使って後から導出する既存QF1 attemptではない。WorkContextはこの欄を含め、表中の全項目を最初の正直EXEC share公開前に固定する。後でmodel・target・slot・anchor・runtimeを差し替えられない。解放済みEXEC値・最終AttemptContextKey・計算結果をWorkContextへ逆参照させない。
+
+ExecutionAnchorの実効履歴は、その仕事に使う登録、登録slot、凍結した入力契約、事前の元本・役務枠を既に含むことを要する。登録本文は自分を含む将来block hashを要求せず、登録を含むanchorが存在した後に上記WorkContextを固定する。この順序で自己参照を避ける。
+
+### GC2 計算への履歴結合
+
+規範入力の導出に、少なくとも以下のdomain分離を含める。
+
+~~~text
+ExecutionContextID = H(Encode(WorkContext))
+effective_seed = H(
+    domain_GC2_EXEC,
+    authenticated_EXEC_value,
+    ExecutionContextID
+)
+canonical_input = InputGenerator(
+    original_prompt, effective_seed, frozen_input_parameters
+)
+~~~
+
+effective_seedとanchor由来の文脈は、規範入力・初期状態と、計算結果へ至る実際のdata flowへ結合しなければならない。外側の署名、使われないmetadata、表示用promptにだけanchorを追加する方法では本条件を満たさない。contextを取り込む入力写像は全bitを正規入力/初期状態へ保持し、短い値への切詰めで多数の文脈を同じ計算へ落とさない。
+
+この条件は、異なるseedが全ての入力で必ず異なる最終回答・Readoutを作ることや、同じ物理計算費用を必ず要求することの証明ではない。計算上の同一性は次のComputationalWorkKeyでも検査する。
+
+InputGeneratorの具体的な演算、byte順、seed消費、token/数値への写像はモデルprofileの規範入力とする。既存の実行規則を変える場合は新ruleとして扱い、旧Claimには適用しない。
+
+### GC2 仕事・認証・搬送を別IDにする
+
+~~~text
+AttemptContextKey = H(
+    domain_GC2_ATTEMPT, ExecutionContextID, effective_seed
+)
+
+ComputationalWorkKey = H(
+    domain_GC2_COMPUTATION,
+    canonical_numerical_program_and_artifact,
+    actual_canonical_input_and_initial_state,
+    canonical_prefix_origin_and_positions,
+    generation_stop_and_readout_semantics
+)
+
+WorkKey = ComputationalWorkKey
+
+SubjectID = H(
+    domain_GC2_SUBJECT, AttemptContextKey, WorkKey, OriginalID,
+    four_roots_with_counts, canonical_ticket
+)
+
+CertificateID = H(
+    domain_GC2_CERT, SubjectID, frozen_selection_context
+)
+~~~
+
+署名の順序・有効subset・搬送取引・carrier block・申立者・再送回数は、WorkKeyや新しいcreditを作らない。AttemptContextKeyとComputationalWorkKeyの両方で一回性を検査する。計算が同じなのに外側のラベルだけが異なる別名登録から二重加点しない。
+
+生のseed、登録ID、modelの別名、rule番号は、実際の数値計算を変えない限りComputationalWorkKeyを増やさない。乱数が計算内部で消費される場合は、そのcanonical初期状態を含める。checker/TRACE包装だけを更新した版については、仕事同一性写像を更新契約に固定する。実行結果から決まるStop・positionは、Gate C完全再実行で正しさを照合した値だけを使う。
+
+完全に正しいprefix再利用や計算最適化を、実際の演算回数を理由としてSlashしない。共有部分があるときの仕事価値は、元profileの計量規則とG-COST評価の問題であり、署名数で解消しない。
+
+## 最小検証GC2との接続
+
+600秒周期の新規契約でも、登録、正規EXEC、期限、資金、有限の資源予約を検査する。登録時に元targetとsnapshotを束縛し、EXEC公開後は書き換えない。正規の推論と四Rootから元Ticketを一度だけ導出し、既存どおり unsigned 256 bitとしてtargetと比較する。Ticketがtarget未満の場合だけ当選候補Originalを提出でき、一致も落選とする。周期に当選0件や複数件があり得る。周期を埋めるためのClaim選出・再抽選・強制当選を行わない。
+
+Nodeは元登録、固定済みsnapshot、四Root、Ticket、資金・期限を通常入口で再検証する。受理した各Claimに対するG14・独立Gate Cと暫定承認は[RFC-0011](0011-gate-c-and-consensus-credit.md#最小検証gc2の新規契約2026-12-09採択)に従う。将来の登録に使うtargetは[RFC-0014](0014-exec-schedule-and-capacity.md#最小検証gc2の自然当選と難易度調整)に従い更新し、既受理契約の元Ticket・target・期限は受付時の規則で維持する。
+
+### モデル別targetのsnapshot
+
+[RFC-0013 §10](0013-model-work-accounting.md#10-最小検証gc2のモデル別targetとjob報酬)を有効にした新規契約では、当該モデルの認可済み基準CCUとグローバルsnapshotから `theta_m` を導出して登録時に固定する。個別JobのCCUを当選条件に掛けず、正規の1試行1Ticketと `Ticket < theta_m` を維持する。
+
+## 同時当選した独立仕事の取扱い（2026-12-13）
+
+同じ600秒の観測区間に適格なTicketが0件でも複数件でもよい。最初の1件を理由に同じExecutionAnchorの別の適格な試行を捨てない。各試行について元の登録、モデル、実行入力、四Root、唯一のTicket、割当時Target、期限と支払元を照合する。再包装、別carrierへの再掲、別の署名部分集合、到着順で同じ仕事を増やせない。
+
+候補ごとに原契約のWorkKeyとAttemptContextKeyを照合する。独立に実行できる検査は並行してよい。競合取引は [RFC-0015](0015-dag-blocks-and-settlement.md) の実効順序で排除する。同一認証の再観測は冪等、同一仕事・試行に矛盾する検証済み認証があれば当該集合からの選択を停止する。観測順で一方を採用しない。実行・検査の並列度は合意入力に含めない。

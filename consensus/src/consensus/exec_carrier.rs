@@ -80,7 +80,9 @@ impl NativeHistory<'_> {
         }
         // Also verify bytes omitted from the native transaction Merkle root.
         let h = &body.header;
-        if if h.version >= kaspa_consensus_core::constants::EVM_HEADER_VERSION {
+        if if h.version >= kaspa_consensus_core::constants::EVM_HEADER_VERSION
+            && (!c.config.params.isolated_gc2_profile_at(h.daa_score).is_some_and(|p| p.exec_annex_at(h.daa_score))
+                || h.daa_score >= c.config.params.evm_activation_daa_score) {
             h.evm_payload_hash != kaspa_consensus_core::evm::payload_hash_of_bytes(&body.evm_payload.payload_bytes())
         } else {
             !body.evm_payload.is_empty() || h.evm_payload_hash != Hash64::default() || h.evm_commitment_root != Hash64::default()
@@ -176,6 +178,12 @@ impl NativeCarrierAuthority for NativeHistory<'_> {
             POW_ALGO_ID_PALW_ROUND_V1 => Kind::ExecCarrier,
             _ => return Err(LookupError::Invalid("unsupported common carrier native lane")),
         };
+        if matches!(kind, Kind::Heartbeat | Kind::BaseBlock) {
+            let floor = c.virtual_processor.tx_recovery_earliest(parent, body.header.daa_score, policy, elapsed)?;
+            if body.header.timestamp < floor {
+                return Err(LookupError::Invalid("recovery carrier before authenticated idle or cooldown boundary"));
+            }
+        }
         let slot = if kind == Kind::ExecCarrier {
             let (_, round, index) = Self::signed(&c, &body, parent)?;
             let (slot, expected) = Self::coords(&c, round, policy)?;
@@ -220,7 +228,13 @@ impl NativeCarrierAuthority for NativeHistory<'_> {
 impl ScheduleSlotAuthority for NativeHistory<'_> {
     fn permit_coordinates(&self, parent: Hash64, anchor: Hash64, round: u64) -> Result<(u64, u16), LookupError> {
         let c = self.native()?;
-        if !c.services.reachability_service.try_is_chain_ancestor_of(anchor, parent).map_err(missing)? {
+        let daa = c.get_header(parent).map_err(missing)?.daa_score;
+        let ancestor = if c.config.params.isolated_gc2_profile_at(daa).is_some_and(|p| p.exec_annex_at(daa)) {
+            c.virtual_processor.gc2_is_chain_ancestor_checked_v1(anchor, parent).map_err(missing)?
+        } else {
+            c.services.reachability_service.try_is_chain_ancestor_of(anchor, parent).map_err(missing)?
+        };
+        if !ancestor {
             return Err(LookupError::Invalid("signed anchor outside selected prefix"));
         }
         let policy = c.config.params.palw_winner_schedule_policy().ok_or(LookupError::Invalid("absent common carrier policy"))?;
@@ -252,7 +266,12 @@ impl CarrierHistory for NativeHistory<'_> {
         if let Some((parent, _)) = self.1.filter(|(_, body)| body.hash() == hash) {
             return Ok(parent);
         }
-        self.native()?.storage.ghostdag_store.get_selected_parent(hash).map_err(missing)
+        let c = self.native()?;
+        let h = c.get_header(hash).map_err(missing)?;
+        if c.config.params.isolated_gc2_profile_at(h.daa_score).is_some_and(|p| p.exec_annex_at(h.daa_score)) {
+            return Ok(h.gc2_extension.security_parent);
+        }
+        c.storage.ghostdag_store.get_selected_parent(hash).map_err(missing)
     }
 
     fn assignment_publication(

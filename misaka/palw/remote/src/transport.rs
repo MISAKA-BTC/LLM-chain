@@ -1452,10 +1452,50 @@ pub mod server {
         let mut request = lines.next().unwrap_or("").split_whitespace();
         let (method, path) = (request.next().unwrap_or(""), request.next().unwrap_or(""));
         let content_length = lines
+            .clone()
             .filter_map(|l| l.split_once(':'))
             .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
             .and_then(|(_, v)| v.trim().parse::<usize>().ok())
             .unwrap_or(0);
+        #[cfg(unix)]
+        if let Some(relative) = path.strip_prefix("/containers/") {
+            let parts: Vec<_> = relative.split('/').collect();
+            let [network, class, inventory, name] = parts.as_slice() else { return respond(&mut stream, 404, b"not found") };
+            if ![network, class, inventory].into_iter().all(|value| is_hex128(value))
+                || !matches!(*name, "binding.json" | "model.palwtir")
+            {
+                return respond(&mut stream, 404, b"not found");
+            }
+            if !matches!(method, "GET" | "HEAD") {
+                return respond(&mut stream, 405, b"read only");
+            }
+            let cap = if *name == "binding.json" { 4096 } else { usize::try_from(cfg.max_store_bytes).unwrap_or(usize::MAX) };
+            let file = root.join("containers").join(relative);
+            let Ok((mut file, len)) = open_bounded_file(&file, cap) else { return respond(&mut stream, 404, b"not found") };
+            let range = lines.filter_map(|line| line.split_once(':')).find(|(k, _)| k.eq_ignore_ascii_case("range"));
+            let size = if let Some((_, range)) = range {
+                let bounds = range
+                    .trim()
+                    .strip_prefix("bytes=")
+                    .and_then(|r| r.split_once('-'))
+                    .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)));
+                let Some((first, last)) = bounds.filter(|(a, b)| a <= b && *b < len) else {
+                    return respond(&mut stream, 416, b"invalid container range");
+                };
+                use std::io::{Seek, SeekFrom};
+                file.seek(SeekFrom::Start(first))?;
+                write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{last}/{len}\r\n")?;
+                last - first + 1
+            } else {
+                write!(stream, "HTTP/1.1 200 OK\r\n")?;
+                len
+            };
+            write!(stream, "Accept-Ranges: bytes\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n")?;
+            if method == "GET" {
+                std::io::copy(&mut file.take(size), &mut stream)?;
+            }
+            return Ok(());
+        }
         let Some(target) = parse_target(path) else { return respond(&mut stream, 404, b"not a content-addressed path") };
         let file = match &target {
             Target::Manifest(claim) => crate::evidence::fs::manifest_path(root, claim),

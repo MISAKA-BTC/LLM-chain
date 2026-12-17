@@ -1,0 +1,18 @@
+{
+  "binary": "/usr/local/bin/misaka-dnsseeder",
+  "sourceCommit": "REPLACE_WITH_REVIEWED_40_HEX_COMMIT",
+  "binarySha256": "REPLACE_WITH_REVIEWED_LINUX_SHA256",
+  "profile": "/etc/misaka/testnet-12.json",
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "identity": {
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "identity": "5de80e64b63572de0cbf1a09679034e3a1765166e8249d3a88f8e29891215bb5",
+    "network": "testnet-12",
+    "p2pPort": 26311,
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669"
+  },
+  "listenIPv4": "REPLACE_WITH_LOCAL_IPV4",
+  "localBorshPort": null,
+  "anchors": []
+}

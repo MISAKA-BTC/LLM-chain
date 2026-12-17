@@ -1,0 +1,180 @@
+{
+  "snapshot": "2026-12-17T06:10+09:00",
+  "issue": "T12-IBD-001",
+  "verdict": "HOLD",
+  "source": {
+    "f358989ad": "f358989add5ddc97dbe0a78b9daeb44068e8cc0a",
+    "e34d09e6a": "e34d09e6a0f0e8a52d9b7971279a76778a68ac7c",
+    "baecdc196": "baecdc196203efed045ab35eb10234c40103aae8",
+    "ba2d13c64": "ba2d13c64ad09089b6a82c602684ded56f32e2bb",
+    "4f3de567e": "4f3de567ebe1abcf64c498f6987a8299824d2e8b",
+    "a78eeff31": "a78eeff31b8519a916eed5941291efec36a67d56",
+    "72c77186e": "72c77186e8f480af0c6e9c7693d5e3830a9fc9e5"
+  },
+  "scope": "Mac loopback, synthetic 64000 slots / 997 unique headers. Rust tests only. Linux rechecked recorded Mac output and existing Linux logs.",
+  "mac": {
+    "rustc": "rustc 1.93.0 (254b59607 2026-01-19)\nbinary: rustc\ncommit-hash: 254b59607d4417e9dffbc307138ae5c86280fe4c\ncommit-date: 2026-01-19\nhost: aarch64-apple-darwin\nrelease: 1.93.0\nLLVM version: 21.1.8\n",
+    "compiler": "rustc --edition=2024 -C debuginfo=0 -C opt-level=0 -C overflow-checks=yes",
+    "dependencyReuse": "Existing Mac native-target fingerprint cfd02522ba683797, 24 libraries and generated protowire. No node release build.",
+    "libSource": "e34d09e6a0f0e8a52d9b7971279a76778a68ac7c",
+    "librarySha256": "c83efede4aa0bfac5559e3359456b38c481144f033196c1129ee98f82cab61ba",
+    "inputsSha256": "761c9f7431abe54dd869538a76aa52a0dae9bc4c269a8892ad4ee8ac028d95f0",
+    "initialCompileError": {
+      "exit": 1,
+      "reason": "fixture usize nonce expected u64",
+      "sha256": "34569a9177a58cfb6563e5ed8b7116e5aaf6a422a7c7f63f3aacbf312a7647f0"
+    },
+    "initialHighlyCompressible": {
+      "source": "4f3de567ebe1abcf64c498f6987a8299824d2e8b",
+      "binarySha256": "85865252357ff6a664356e031bcb0da5917bf2419ecb0ae15e82e718d4b11c91",
+      "logSha256": "1603f1415b23c9681447db1790847f399215b12319d8d567be0277a438da9e2d",
+      "exit": 0,
+      "testSeconds": 14.7,
+      "maxRssBytes": 591003648,
+      "totals": "T12 loopback pages=65 response_protobuf_bytes=542265870 grpc_body_bytes=1196681"
+    },
+    "initialCompressedOver320MiB": false,
+    "restartAndInvalidOffset": {
+      "source": "a78eeff31b8519a916eed5941291efec36a67d56",
+      "binarySha256": "f6866afe5107a0aaa8608c0bf15240cf1cbc80d484763e19424098fc83ef64bc",
+      "logSha256": "17e3d8f8b834ab913b90349312e4e170d84a714d6337edccffb1db2ab38435ba",
+      "exit": 0,
+      "testSeconds": 2.3,
+      "maxRssBytes": 62783488,
+      "totals": "T12 proof pages=65 encoded_bytes=542266130 largest_frame=8379707"
+    },
+    "loopback": {
+      "source": "a78eeff31b8519a916eed5941291efec36a67d56",
+      "binarySha256": "2e28ea93772f5bcefee17da284256ac71c7bd45296695926f82ecc205b1b3d5a",
+      "logSha256": "9dfaf609af7e48a51c759071315dee423270dc2df8726bccc72fae6d7bbe7d66",
+      "exit": 0,
+      "testSeconds": 85.16,
+      "maxRssBytes": 90324992,
+      "totals": "T12 loopback pages=65 response_protobuf_bytes=542265870 grpc_body_bytes=507228536"
+    }
+  },
+  "receipt": {
+    "loopback": {
+      "scope": "synthetic-loopback-only",
+      "pages": 65,
+      "headerSlots": 64000,
+      "uniqueHeaders": 997,
+      "encodedBytes": 542265870,
+      "maximumFrameBytes": 8379703,
+      "maximumPerPageProcessReservationBytes": 33999837,
+      "releasedLeases": 260,
+      "maximumProofBytes": 8379694,
+      "totalProofBytes": 542265285,
+      "legacyOrdinaryMinBytes": 542263567,
+      "legacyOrdinaryMaxBytes": 542263571,
+      "legacyOrdinarySize": "over-limit",
+      "decodedPagesMatched": true,
+      "grpcBodyBytes": 507228536,
+      "allTransport": {
+        "scope": "synthetic-loopback-leases",
+        "leases": 544,
+        "chargedBytes": 4428703594,
+        "returnedBytes": 4428703594,
+        "lastReleaseSeqReservedPending": {
+          "5": [
+            680,
+            0,
+            0
+          ],
+          "3": [
+            340,
+            0,
+            0
+          ],
+          "1": [
+            340,
+            0,
+            0
+          ]
+        },
+        "logSha256": "9dfaf609af7e48a51c759071315dee423270dc2df8726bccc72fae6d7bbe7d66"
+      },
+      "fullSyncVerified": false,
+      "realHistoryVerified": false,
+      "publicJoinVerified": false
+    },
+    "negativeChecks": 10
+  },
+  "linuxReceiptSha256": "5928788c0916697ba166685509d75a8971bef1d1494c66549f3074a4fceeb157",
+  "linuxManifestSha256": "152601bf34bd98a126b30cd561edc51b409926eda4f6eb97bab8f2a4dcfe585c",
+  "linuxHistoricalRc1": {
+    "scope": "single-transfer-only",
+    "pages": 37,
+    "headerSlots": 49375,
+    "uniqueHeaders": 49150,
+    "encodedBytes": 302519649,
+    "maximumFrameBytes": 8378976,
+    "maximumPerPageProcessReservationBytes": 35017967,
+    "releasedLeases": 148,
+    "maximumProofBytes": 8378967,
+    "totalProofBytes": 302519317,
+    "legacyOrdinaryMinBytes": 302510582,
+    "legacyOrdinaryMaxBytes": 302511484,
+    "legacyOrdinarySize": "within-limit"
+  },
+  "rc1ReusedForTracedVerdict": false,
+  "python": {
+    "mixedOldReceiverFailure": "ec5d4dd9226a65249db3929f0489f1cb010b5fc8e0b0e429f85a8798378e59c0",
+    "mac": {
+      "passed": 58,
+      "exit": 0,
+      "logSha256": "fc4176a6e7a5d26ee7d1168d7d442ba1d00a6f673abc3195f1fe5f4afcb8d842"
+    },
+    "linux": {
+      "passed": 58,
+      "exit": 0,
+      "logSha256": "2394c715373cd24b695395b682923d6e6207cb93bbc7d3a9d6ae1f95ec86f250"
+    }
+  },
+  "publicActivation": false,
+  "performanceImprovementClaimed": false,
+  "macPreflight": {
+    "observed": "2026-12-16T21:10:13.683501+00:00",
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38774890496,
+      "diskMarginBytes": 6597254586,
+      "belowMinimum": true
+    },
+    "paidClaims": 0,
+    "sessionStarted": false
+  },
+  "macPriorMad2": {
+    "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "logSha256": "9527f22dd42bc6793f9112dcf8c58efef73affc7eabb1cf716d1334036ffeb29",
+    "testNames": [
+      "test palw_heartbeat_miner::local_mad2::tests::dag_final_mass_limit_preserves_calendar_floor_and_detects_overflow ... ok",
+      "test palw_heartbeat_miner::local_mad2::tests::dag_final_under_pressure_keeps_the_signed_group_and_only_independent_transfers ... ok",
+      "test palw_heartbeat_miner::local_mad2::tests::dag_local_publication_requires_exact_authority_epoch_and_parents ... ok",
+      "test palw_heartbeat_miner::local_mad2::tests::exec_stage_preserves_parent_freeze_and_requires_independent_funding ... ok",
+      "test palw_heartbeat_miner::local_mad2::tests::fallback_excludes_both_reserved_lineages_and_preserves_unrelated_court_in_order ... ok",
+      "test palw_heartbeat_miner::local_mad2::tests::final_packet_requires_its_exact_claim_and_work_disclosure ... ok",
+      "test palw_heartbeat_miner::local_mad2::tests::funded_enrollment_and_consent_travel_in_the_same_native_template ... ok",
+      "test palw_heartbeat_miner::local_mad2::tests::g14_packet_binds_the_one_seat_reply_to_its_claim ... ok",
+      "test palw_heartbeat_miner::local_mad2::tests::partial_duplicate_and_changed_signed_bytes_cannot_match ... ok",
+      "test palw_heartbeat_miner::local_mad2::tests::single_vote_packet_requires_exact_signed_carrier_and_open_deadline ... ok",
+      "test palw_heartbeat_miner::local_mad2::tests::stop_packet_cannot_retarget_or_relabel_release ... ok"
+    ],
+    "scope": "subset of 1890 prior tests; template framing only, no actual enrollment"
+  },
+  "linuxPrior": {
+    "source": "03e8bfcfe5eebb34cb34dd606b4b7a34edba1d09",
+    "status": "regression compiling"
+  },
+  "linuxNext": {
+    "source": "8dcf31d7674db756aa5687b943cba3ec39dc232c",
+    "status": "waiting"
+  }
+}

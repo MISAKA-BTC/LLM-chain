@@ -1,0 +1,65 @@
+{
+  "at": "2026-12-17 18:10 JST",
+  "native": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "linuxHost": "seat5",
+  "linuxDirectory": "gate231-7ad4e4638",
+  "partialBuild": {
+    "logPrefixBytes": 13160,
+    "logPrefixSha256": "c7be7a2a1a3e5f2f3ecfb1239c8f5576823baeb26f749714a626ec2b66ada4cd",
+    "metricsPrefixBytes": 813119,
+    "metricsPrefixSha256": "730ba5a49d394b888934a33d14b141de66075ef961c85e66fd13c9b00a20383f",
+    "samples": 1457,
+    "lastNs": 1797498618051662606,
+    "minimumAvailableBytes": 9282011136,
+    "minimumSwapFreeBytes": 8902111232,
+    "events": {
+      "low": "0",
+      "high": "13909",
+      "max": "0",
+      "oom": "0",
+      "oom_kill": "0",
+      "oom_group_kill": "0"
+    },
+    "features": [
+      "default",
+      "evm",
+      "pq-only"
+    ],
+    "libBytes": 688940976,
+    "libSha256": "5059d81e51cc8c5544e5b3a69ddcf2eb1dd7708b08b7fc8b30b4f809c52f05ff",
+    "metadataSha256": "800d804335e49d08fee088507ce681b745a94dd3923e88aec92272659f9feeff",
+    "lastModifiedNs": 1797498575777255317,
+    "releaseComplete": false
+  },
+  "macDirectory": "round35/post250",
+  "syntheticPostGenesis": {
+    "localBounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27831388078,
+      "memoryMarginBytes": 30228142,
+      "requiredDiskBytes": 24719239750,
+      "freeDiskBytes": 29654917120,
+      "diskMarginBytes": 4935677370,
+      "projectedDiskBytes": 32177635910,
+      "projectedDiskDeficitBytes": 2522718790,
+      "belowMinimum": false
+    },
+    "refusals": [
+      "occupied DB rejected nonfresh or moved DB destination",
+      "overlap rejected archive destination overlaps, escapes the session or uses another volume",
+      "insufficient memory rejected capacity blocked: current available RAM estimate cannot confirm the two-Job working-set budget",
+      "stop floor rejected capacity blocked: controlled volume is at or below the live stop floor"
+    ],
+    "exit": 0,
+    "sessionCreated": false
+  },
+  "sha256": {
+    "probe.py": "a5997519e8efb5a35f477bd8e20898cd6b905f598c91346faaddd083eca25f41",
+    "first.log": "ef17323b2a3be84326a0a1f798d5a9458c58e990baa6d40462155f4df74b2fb5",
+    "core2.json": "d4141908a441e2390405636e293d07cbc6db2b3da501a699a81496ea908ffc75"
+  }
+}

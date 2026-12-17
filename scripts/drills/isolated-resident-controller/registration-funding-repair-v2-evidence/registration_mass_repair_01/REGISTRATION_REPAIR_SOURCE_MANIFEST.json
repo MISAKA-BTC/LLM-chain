@@ -1,0 +1,88 @@
+{
+  "clockWrites": 0,
+  "finiteScope": {
+    "batchCompletedPrefix": 2,
+    "batchRemainingOperations": 9,
+    "beforeBlue": 5750,
+    "beforeDaa": 2957,
+    "completionGuaranteed": false,
+    "consolidationInputs": 2,
+    "consolidationOutputFloatSompi": 50000000,
+    "maximumChildrenPerCarrier": 16,
+    "maximumFeePerTransactionSompi": 5000000,
+    "minimumChildren": 3,
+    "nativeBlockMassMaximum": 500000,
+    "nativeStandardMassMaximum": 480000,
+    "remainingOwnerInitialFloatSompi": 100000000,
+    "repairRemainingOperations": [
+      12,
+      11,
+      10
+    ],
+    "topupSompi": 100000000
+  },
+  "guide": {
+    "archivePath": "registration_mass_repair_01/REGISTRATION_FUNDING_REPAIR_V2.ja.md",
+    "sha256": "9ca1c0da49d55b1c8723fac7df19c47b9af75a282f9edd6095f569f30ec419a5"
+  },
+  "independentFailed": 0,
+  "independentPassed": 131,
+  "independentReviews": [
+    {
+      "archivePath": "registration_mass_repair_01/independent-repair-graph-review-01.json",
+      "passed": 59,
+      "sha256": "0f3d41bd5c51bfe2af553a5bf92283d9159801e12bd35352cbd8a240545ab652"
+    },
+    {
+      "archivePath": "registration_mass_audit_01/independent-repair-quote-reserve-review-02.json",
+      "passed": 54,
+      "sha256": "c3c38346b85074ea359cf6740efce8913e8c2fa9044a2a1abac43f437e0ff5b0"
+    },
+    {
+      "archivePath": "registration_pacing_v2/independent-pacing-graph-review-02.json",
+      "passed": 18,
+      "sha256": "20aa62d419c953cf11139140db40efc0458d6e8392f71b135c6394f365b5a371"
+    }
+  ],
+  "nativeExecutions": 0,
+  "originalHelpersUnchanged": {
+    "normal_owner_replacement.py": "bad7c3b05fada8579693ad6f337b4e48b93d502a1ec2d0fdb37f70823f0078ce",
+    "normal_replacement_batch_locks_v10.py": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2",
+    "prepare_replacement_pacing_plan.py": "7fbfed357921907798960a1400142f9e824b99d8cf0c3b3feff90af176743e80"
+  },
+  "originalOwnerFundingAcceptanceSha256": "ccfd872e9208867b2ce8bdc0b942694ff5dbf7f4c14e40b4a0eef4444e9fd439",
+  "originalPlanSha256": "b6d12d89ba58c867ad829ba86618b2db5c08152440629940a74bccad4fc54ac0",
+  "pendingActualGates": [
+    "root current lock ownership and process/state preflight",
+    "new exact4 native topup and self-send quotes",
+    "ordinary once-only signing/submission and native selected acceptance of each carrier",
+    "fresh exact4 spent-input/UTXO/history proof after real consolidation",
+    "owner0 actual registration before batch prefix2",
+    "actual remaining9 source/reserve gates"
+  ],
+  "realSignatures": 0,
+  "realSubmissions": 0,
+  "schema": "registration-ordinary-funding-repair-source-manifest-v1",
+  "sources": [
+    {
+      "archivePath": "registration_mass_repair_01/normal_owner_replacement_v2.py",
+      "bytes": 81112,
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/normal_owner_replacement_v2.py",
+      "sha256": "e7c4a4582d2a67f8df29091cca19fabd97f20c7a9a21a54a6f6e6952def0a0c5"
+    },
+    {
+      "archivePath": "registration_pacing_v2/prepare_replacement_pacing_plan_v2.py",
+      "bytes": 8110,
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_replacement_pacing_plan_v2.py",
+      "sha256": "6dd6fc6c97888091ad805f49680686be14d3871ab98f70855080b2beb723e291"
+    },
+    {
+      "archivePath": "batch_registration_v11/normal_replacement_batch_locks_v11.py",
+      "bytes": 17293,
+      "operationalPath": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/normal_replacement_batch_locks_v11.py",
+      "sha256": "6a73c181b748d42042e2af3ed22c6de8ff2cee70403e0b2a8ef163c5674d87e2"
+    }
+  ],
+  "status": "INDEPENDENTLY_REVIEWED_SOURCE_ONLY",
+  "testLimits": "Later chain/process/quote transports synthetic; unchanged initial native runtime/Bond authentication is an explicit transport boundary. No current spent inputs or native admission claimed by offline tests."
+}

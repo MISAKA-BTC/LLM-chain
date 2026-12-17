@@ -7,7 +7,7 @@ use crate::{
     },
     flowcontext::ibd_candidates::{
         CHALLENGER_PROOF_TIMEOUT, CandidateId, CandidateRejectReason, CandidateValidation, ClaimedBlueWork, CommitInputs,
-        CommitVerdict, POST_IBD_CANDIDATE_REVIEW, decide_commit,
+        CommitVerdict, IbdCandidateRegistry, POST_IBD_CANDIDATE_REVIEW, decide_commit,
     },
     flowcontext::recovery_trace::{RecoveryAttemptId, RecoveryStage, describe_comparison, record_stage},
     flowcontext::verification_trace::{self, SkipReason, VerificationSkip},
@@ -36,13 +36,13 @@ use kaspa_p2p_lib::{
     convert::{
         header::{HeaderFormat, Versioned},
         model::trusted::TrustedDataPackage,
+        pruning::ProofReceiver,
     },
     dequeue_with_timeout, make_message, make_request,
     pb::{
         RequestAntipastMessage, RequestBlockBodiesMessage, RequestHeadersMessage, RequestIbdBlocksMessage,
         RequestPruningPointAndItsAnticoneMessage, RequestPruningPointEvmStateMessage, RequestPruningPointOverlaySnapshotMessage,
-        RequestPruningPointPalwStateMessage, RequestPruningPointProofMessage, RequestPruningPointUtxoSetMessage,
-        kaspad_message::Payload,
+        RequestPruningPointPalwStateMessage, RequestPruningPointUtxoSetMessage, kaspad_message::Payload,
     },
 };
 use kaspa_utils::channel::JobReceiver;
@@ -53,8 +53,13 @@ use std::{
 };
 use tokio::{sync::broadcast, time::sleep};
 
+use super::compact_headers::compact_headers;
 use super::{HeadersChunk, IBD_BATCH_SIZE, PruningPointUtxosetChunkStream, order::ParentFirstHeaders, progress::ProgressReporter};
 type BlockBody = Vec<Transaction>;
+
+async fn receive_pruning_trusted_data(route: &mut IncomingRoute) -> Result<kaspa_p2p_lib::pb::TrustedDataMessage, ProtocolError> {
+    dequeue_with_timeout!(route, Payload::TrustedData)
+}
 
 /// A missing header in the local import context cannot select a fence or a time baseline.
 async fn import_context_header(consensus: &ConsensusProxy, hash: BlockHash) -> Result<Arc<Header>, ProtocolError> {
@@ -299,7 +304,7 @@ impl IbdFlow {
                             // from "it was never delivered". Those need different fixes and the
                             // first E2E-B run could not distinguish them.
                             record_stage(
-                                RecoveryStage::Rejected,
+                                RecoveryStage::Observation,
                                 None,
                                 Some(id),
                                 Some(self.router.to_string()),
@@ -583,15 +588,20 @@ impl IbdFlow {
         // wrong because this step declining was invisible: the trace showed nominations rising and
         // proof requests not, and every explanation for the gap had to be inferred. A step that can
         // refuse silently will be blamed for someone else's bug, or excused for its own.
-        let (designated, sources, state_name) = {
+        let (designated, sources, validation, deadline) = {
             let registry = self.ctx.ibd_candidates().read();
-            (registry.designated_prover(&id), registry.sources_of(&id), registry.get(&id).map(|c| c.validation.name()))
+            (
+                registry.designated_prover(&id),
+                registry.sources_of(&id),
+                registry.get(&id).map(|c| c.validation),
+                registry.proof_request_deadline(&id),
+            )
         };
         // Captures only copies, so it stays usable alongside the `&mut self` fetch below.
         let (me, conn, state_name_or, source_count, participation) = (
             self.router.key(),
             self.connection_generation,
-            state_name.unwrap_or("<gone>"),
+            validation.map_or("<gone>", |v| v.name()),
             sources.len(),
             self.ctx.chain_participation().state().as_str(),
         );
@@ -607,10 +617,10 @@ impl IbdFlow {
                 participation_state: participation,
             })
         };
-        if state_name.is_none() {
+        let Some(validation) = validation else {
             skip(SkipReason::CandidateNotFound);
             return;
-        }
+        };
         if !sources.contains(&me) {
             skip(SkipReason::PeerNoLongerSource);
             return;
@@ -619,12 +629,10 @@ impl IbdFlow {
             skip(if designated.is_none() { SkipReason::NoEligibleProver } else { SkipReason::NotDesignatedProver });
             return;
         }
-        // The claim the peer must now back. Read here rather than inside the fetch so a candidate
-        // already settled by another source's flow is skipped instead of re-verified.
-        let validation = self.ctx.ibd_candidates().read().get(&id).map(|c| c.validation);
+        // The designated source, claim and lease all come from the same registry snapshot.
         let claimed_blue_work = match validation {
-            Some(CandidateValidation::ProofRequested { claimed_blue_work, .. })
-            | Some(CandidateValidation::SummaryReceived { claimed_blue_work }) => claimed_blue_work,
+            CandidateValidation::ProofRequested { claimed_blue_work, .. }
+            | CandidateValidation::SummaryReceived { claimed_blue_work } => claimed_blue_work,
             _ => {
                 skip(SkipReason::CandidateStateChanged);
                 return;
@@ -637,14 +645,8 @@ impl IbdFlow {
         //
         // The margin covers validating the proof after it arrives, which happens inside this same
         // flow and inside the same lease.
-        let (attempt_stamp, budget) = {
-            let registry = self.ctx.ibd_candidates().read();
-            let stamp = registry.proof_attempt_stamp(&id);
-            let budget = registry
-                .proof_request_deadline(&id)
-                .map(|deadline| deadline.saturating_duration_since(Instant::now()).saturating_sub(PROOF_VALIDATION_MARGIN));
-            (stamp, budget)
-        };
+        let budget =
+            deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()).saturating_sub(PROOF_VALIDATION_MARGIN));
         let budget = budget.unwrap_or(CHALLENGER_PROOF_TIMEOUT).min(CHALLENGER_PROOF_TIMEOUT);
         if budget < MIN_USEFUL_PROOF_BUDGET {
             skip(SkipReason::LeaseTooShortToStart);
@@ -653,13 +655,21 @@ impl IbdFlow {
 
         let attempt = RecoveryAttemptId::next();
         info!("Verifying chain candidate {} offered by {}", id.virtual_selected_parent, self.router);
-        match self.fetch_and_validate_challenger_proof(attempt, id, claimed_blue_work, budget, attempt_stamp).await {
+        // An incomplete or malformed transfer is a source failure. Only a complete
+        // proof that reached validation can yield a verdict on the candidate.
+        let outcome = match self.fetch_challenger_proof(attempt, id, budget, validation).await {
+            Ok(proof) => self.validate_challenger_proof(attempt, id, claimed_blue_work, proof).await.map_err(|e| (e, true)),
+            Err(e) => Err((e, false)),
+        };
+        match outcome {
             Ok((verified_blue_work, proof_hash)) => {
                 // The answer belongs to the attempt that asked for it. If this candidate has been
                 // re-nominated since — a new lease, most likely to a different source — then the
                 // peer whose reply this is was already judged too slow, and crediting the current
                 // attempt with it would undo that judgement.
-                if attempt_stamp.is_some() && self.ctx.ibd_candidates().read().proof_attempt_stamp(&id) != attempt_stamp {
+                if !Self::update_proof_attempt(&mut self.ctx.ibd_candidates().write(), id, validation, |registry| {
+                    registry.set_validated(id, verified_blue_work, proof_hash);
+                }) {
                     skip(SkipReason::StaleProofResponse);
                     return;
                 }
@@ -675,7 +685,6 @@ impl IbdFlow {
                     "Candidate {} from {} is backed by a valid pruning proof; verified blue work at its pruning point is {}",
                     id.virtual_selected_parent, self.router, verified_blue_work
                 );
-                self.ctx.ibd_candidates().write().set_validated(id, verified_blue_work, proof_hash);
                 // A proof-backed candidate is now in play. Hold the review open past its floor: going
                 // Ready while holding evidence that the chain might be wrong is the failure this
                 // whole path exists to avoid. Released when the candidate is settled either way.
@@ -701,7 +710,7 @@ impl IbdFlow {
                     self.ctx.chain_participation().end_decision();
                 }
             }
-            Err(e) => {
+            Err((e, reached_validation)) => {
                 // A chain is condemned only for producing a bad proof — never for a failure of the
                 // conversation that was supposed to carry one.
                 //
@@ -714,17 +723,32 @@ impl IbdFlow {
                 //
                 // Transport failures leave the candidate where it was, so the ordinary retry and
                 // source-rotation machinery gets its turn. The lease bounds how long that can go on.
-                if e.is_local_consensus_exiting() {
-                    self.ctx.chain_participation().end_decision();
-                    return;
-                }
                 let local_resource = e.is_local_native_resource_unavailable();
-                let proof_was_judged = !local_resource
+                let proof_was_judged = reached_validation
+                    && !local_resource
                     && !matches!(
                         e,
                         ProtocolError::ConnectionClosed | ProtocolError::Timeout(_) | ProtocolError::UnexpectedMessage(..)
                     )
                     && !matches!(&e, ProtocolError::Other(m) if m.contains("lease was revoked"));
+                if !Self::update_proof_attempt(&mut self.ctx.ibd_candidates().write(), id, validation, |registry| {
+                    if e.is_local_consensus_exiting() || local_resource {
+                        return;
+                    }
+                    if proof_was_judged {
+                        registry.set_validation(id, CandidateValidation::Rejected { reason: CandidateRejectReason::InvalidProof });
+                    } else {
+                        // Charge the retry only to the request that failed.
+                        registry.note_proof_transport_failure(&id);
+                    }
+                }) {
+                    skip(SkipReason::StaleProofResponse);
+                    return;
+                }
+                if e.is_local_consensus_exiting() {
+                    self.ctx.chain_participation().end_decision();
+                    return;
+                }
                 warn!(
                     "Candidate {} from {} could not be backed by a valid pruning proof: {} ({})",
                     id.virtual_selected_parent,
@@ -738,24 +762,25 @@ impl IbdFlow {
                         "transport failure — the chain keeps its turn"
                     }
                 );
-                if proof_was_judged {
-                    self.ctx.set_ibd_candidate_validation(
-                        id,
-                        CandidateValidation::Rejected { reason: CandidateRejectReason::InvalidProof },
-                    );
-                } else if !local_resource {
-                    // Transport failure, not a verdict on the chain. It stays retryable — but it is
-                    // charged an attempt so a source that keeps flapping cannot re-arm
-                    // `ProofRequested { since: now }` on every reconnect and pin the candidate at
-                    // `proof_attempts == 0`, which is the one state that blocks the commit barrier.
-                    // Without this, a ghost candidate from a flapping peer holds the barrier across
-                    // an entire recovery (observed live on testnet-10, 2026-08-10).
-                    self.ctx.note_ibd_candidate_transport_failure(id);
-                }
                 // A candidate that cannot back its claim has no hold on this node's time.
                 self.ctx.chain_participation().end_decision();
             }
         }
+    }
+
+    /// Compare and apply under the same registry write guard. A revoked pull
+    /// must never charge a new lease or replace a later validation decision.
+    fn update_proof_attempt(
+        registry: &mut IbdCandidateRegistry,
+        id: CandidateId,
+        expected: CandidateValidation,
+        apply: impl FnOnce(&mut IbdCandidateRegistry),
+    ) -> bool {
+        if registry.get(&id).map(|c| c.validation) != Some(expected) {
+            return false;
+        }
+        apply(registry);
+        true
     }
 
     /// A permit to cross this node's own pruning point for `syncer_pruning_point`, if one is due.
@@ -1089,66 +1114,90 @@ impl IbdFlow {
         }
     }
 
-    /// Wait for the proof, and stop waiting the moment waiting stops being useful.
-    ///
-    /// Three ways out, and the deadline is only one of them:
-    ///
-    /// - the peer sends it;
-    /// - the connection closes, which `recv` reports as `None` — no reason to sit out the rest of
-    ///   the budget for a peer that is gone;
-    /// - the lease is revoked, meaning this candidate has been re-nominated (usually to a different
-    ///   source) or settled by someone else. Continuing would hold a flow open for an answer that
-    ///   can no longer be used, and `StaleProofResponse` would discard it on arrival anyway.
-    ///
-    /// The revoke check is polled rather than signalled. A watch channel per attempt would be
-    /// tighter, but the registry is the authority on who owns the lease and polling it a few times
-    /// a lease costs one uncontended read lock — against a wait measured in tens of seconds.
-    async fn await_pruning_point_proof(
-        &mut self,
-        id: CandidateId,
+    /// Each pull has exactly one reply. Cancellation while waiting leaves the
+    /// flag set so a subsequent lease drains that reply, even for legacy peers
+    /// which cannot echo a transfer token. Never resume another lease's proof.
+    async fn receive_proof_reply(
+        route: &mut IncomingRoute,
+        pending: &mut bool,
+        deadline: Instant,
         budget: Duration,
-        attempt_stamp: Option<Instant>,
+        check_lease: &impl Fn() -> Result<(), ProtocolError>,
     ) -> Result<kaspa_p2p_lib::pb::PruningPointProofMessage, ProtocolError> {
-        let deadline = Instant::now() + budget;
         loop {
+            check_lease()?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(ProtocolError::Timeout(budget));
             }
             let slice = remaining.min(LEASE_REVOKE_CHECK_INTERVAL);
-            match tokio::time::timeout(slice, self.challenger_proof_route.recv()).await {
-                Ok(None) => return Err(ProtocolError::ConnectionClosed),
-                Ok(Some(msg)) => {
-                    let proof = kaspa_p2p_lib::unwrap_message!(Some(msg), Payload::PruningPointProof)?;
-                    self.challenger_proof_pending = false;
-                    return Ok(proof);
+            let Ok(reply) = tokio::time::timeout(slice, route.recv()).await else { continue };
+            let msg = reply.ok_or(ProtocolError::ConnectionClosed)?;
+            if msg.response_id != route.id() {
+                return Err(ProtocolError::UnexpectedMessage("pruning proof for this request", msg.payload.as_ref().map(Into::into)));
+            }
+            let page = kaspa_p2p_lib::unwrap_message!(Some(msg), Payload::PruningPointProof)?;
+            *pending = false;
+            return Ok(page);
+        }
+    }
+
+    /// Keep the original absolute deadline across all pulls and conversions.
+    /// No partial assembly survives a timeout, revoked lease or wire error.
+    async fn pull_pruning_proof(
+        router: &Router,
+        route: &mut IncomingRoute,
+        pending: &mut bool,
+        header_format: HeaderFormat,
+        deadline: Instant,
+        budget: Duration,
+        check_lease: impl Fn() -> Result<(), ProtocolError>,
+    ) -> Result<PruningPointProof, ProtocolError> {
+        let mut receiver = ProofReceiver::new(header_format);
+        loop {
+            check_lease()?;
+            if Instant::now() >= deadline {
+                return Err(ProtocolError::Timeout(budget));
+            }
+            router.enqueue(make_request!(Payload::RequestPruningPointProof, receiver.request(), route.id())).await?;
+            *pending = true;
+            let page = Self::receive_proof_reply(route, pending, deadline, budget, &check_lease).await?;
+            check_lease()?;
+            if let Some(proof) = receiver.feed(page)? {
+                check_lease()?;
+                if Instant::now() >= deadline {
+                    return Err(ProtocolError::Timeout(budget));
                 }
-                Err(_) => {
-                    // Nothing arrived in this slice. Still our lease?
-                    if attempt_stamp.is_some() && self.ctx.ibd_candidates().read().proof_attempt_stamp(&id) != attempt_stamp {
-                        return Err(ProtocolError::Other("the verification lease was revoked while waiting for the proof"));
-                    }
-                }
+                return Ok(proof);
             }
         }
     }
 
-    async fn fetch_and_validate_challenger_proof(
+    async fn fetch_challenger_proof(
         &mut self,
         attempt: RecoveryAttemptId,
         id: CandidateId,
-        claimed_blue_work: ClaimedBlueWork,
         budget: Duration,
-        attempt_stamp: Option<Instant>,
-    ) -> Result<(BlueWorkType, kaspa_hashes::Hash), ProtocolError> {
-        let started = Instant::now();
-        // There is no cancellation on the wire. Drain the old reply before issuing
-        // another request on this route so it cannot be credited to a new lease.
+        expected: CandidateValidation,
+    ) -> Result<PruningPointProof, ProtocolError> {
+        let deadline = Instant::now() + budget;
+        let check_lease = || {
+            if self.ctx.ibd_candidates().read().get(&id).map(|c| c.validation) != Some(expected) {
+                return Err(ProtocolError::Other("the verification lease was revoked while waiting for the proof"));
+            }
+            Ok(())
+        };
         if self.challenger_proof_pending {
-            self.await_pruning_point_proof(id, budget, attempt_stamp).await?;
+            Self::receive_proof_reply(
+                &mut self.challenger_proof_route,
+                &mut self.challenger_proof_pending,
+                deadline,
+                budget,
+                &check_lease,
+            )
+            .await?;
         }
-        let remaining = budget.saturating_sub(started.elapsed());
-        if remaining < MIN_USEFUL_PROOF_BUDGET {
+        if deadline.saturating_duration_since(Instant::now()) < MIN_USEFUL_PROOF_BUDGET {
             return Err(ProtocolError::Timeout(budget));
         }
         record_stage(
@@ -1159,15 +1208,16 @@ impl IbdFlow {
             self.ctx.chain_participation().state().as_str(),
             "",
         );
-        self.router
-            .enqueue(make_request!(
-                Payload::RequestPruningPointProof,
-                RequestPruningPointProofMessage {},
-                self.challenger_proof_route.id()
-            ))
-            .await?;
-        self.challenger_proof_pending = true;
-        let msg = self.await_pruning_point_proof(id, remaining, attempt_stamp).await?;
+        let proof = Self::pull_pruning_proof(
+            &self.router,
+            &mut self.challenger_proof_route,
+            &mut self.challenger_proof_pending,
+            self.header_format,
+            deadline,
+            budget,
+            check_lease,
+        )
+        .await?;
         record_stage(
             RecoveryStage::ProofReceived,
             Some(attempt),
@@ -1176,8 +1226,16 @@ impl IbdFlow {
             self.ctx.chain_participation().state().as_str(),
             "",
         );
-        let proof: PruningPointProof = Versioned(self.header_format, msg).try_into()?;
+        Ok(proof)
+    }
 
+    async fn validate_challenger_proof(
+        &self,
+        attempt: RecoveryAttemptId,
+        id: CandidateId,
+        claimed_blue_work: ClaimedBlueWork,
+        proof: PruningPointProof,
+    ) -> Result<(BlueWorkType, kaspa_hashes::Hash), ProtocolError> {
         // Validated against CURRENT consensus, exactly as a real IBD would: same rules, same
         // finality checks, no staging consensus spun up for a chain that may be refused anyway.
         //
@@ -1191,7 +1249,7 @@ impl IbdFlow {
         // recorded refusal. The previous E2E-B run showed exactly that shape (ProofReceived=1,
         // ProofValidated=0, zero rejections), so the attempt is announced before it starts.
         record_stage(
-            RecoveryStage::Rejected,
+            RecoveryStage::Observation,
             Some(attempt),
             Some(id),
             Some(self.router.to_string()),
@@ -1646,7 +1704,7 @@ impl IbdFlow {
             )
             .await?;
         record_stage(
-            RecoveryStage::Rejected,
+            RecoveryStage::Observation,
             None,
             None,
             Some(self.router.to_string()),
@@ -1719,19 +1777,14 @@ impl IbdFlow {
                     Ok(prepared_import) => {
                         // The commit barrier. Everything above this line is reversible by
                         // cancelling staging; nothing below it is.
-                        if let Err(e) = self.authorize_commit(&staging.session().await).await {
+                        // Drop the session read guard before cancellation joins
+                        // a pruning worker that can need the write side.
+                        let authorization = self.authorize_commit(&staging.session().await).await;
+                        if let Err(e) = authorization {
                             warn!("{}", e);
                             staging.cancel();
                             return Err(e);
                         }
-                        record_stage(
-                            RecoveryStage::CandidateCommitted,
-                            None,
-                            None,
-                            Some(self.router.to_string()),
-                            self.ctx.chain_participation().state().as_str(),
-                            "staging committed",
-                        );
                         // The swap, with the adoption decision re-checked against the defender
                         // under the same lock that performs it.
                         //
@@ -1783,6 +1836,14 @@ impl IbdFlow {
                         // From here the node runs the new chain regardless of what the rest of the
                         // IBD does, so a later failure must not be reported and forgotten.
                         self.ctx.mark_active_consensus_replaced();
+                        record_stage(
+                            RecoveryStage::CandidateCommitted,
+                            None,
+                            None,
+                            Some(self.router.to_string()),
+                            self.ctx.chain_participation().state().as_str(),
+                            "staging committed",
+                        );
                         info!(
                             "Header download stage of IBD with headers proof completed successfully from {}. Committed staging consensus.",
                             self.router
@@ -1865,6 +1926,25 @@ impl IbdFlow {
         highest_known_syncer_chain_hash: Option<BlockHash>,
         syncer_pruning_point: BlockHash,
     ) -> Result<IbdType, ProtocolError> {
+        if let Some(profile)=self.ctx.config.params.isolated_gc2_profile() {
+            let local_daa=consensus.async_get_sink_daa_score_timestamp().await.daa_score;
+            if profile.active_at(relay_header.daa_score) || profile.active_at(local_daa) {
+                // No post-activation pruned checkpoint is adopted by this profile.
+                // A locator only starts ordinary header/body downloads; every block
+                // and its SecurityParent/credit history still passes native execution.
+                let checkpoint=profile.manifest().bootstrap.block;
+                let stable=consensus.async_is_pruning_utxoset_stable().await;
+                let anticone=consensus.async_is_pruning_point_anticone_fully_synced().await;
+                if !stable || !anticone {
+                    return Err(PruningImportError::PruningPointImportContextUnavailable(checkpoint,
+                        "GC2 archival replay needs a complete local starting state".into()).into());
+                }
+                let locator=if let Some(shared)=highest_known_syncer_chain_hash {shared}
+                    else if consensus.async_get_block_status(checkpoint).await.is_some_and(|s|s.has_block_body()) {checkpoint}
+                    else {profile.manifest().genesis};
+                return Ok(IbdType::Sync{highest_known_syncer_chain_hash:locator,is_utxo_stable:stable,is_pp_anticone_synced:anticone});
+            }
+        }
         if let Some(highest_known_syncer_chain_hash) = highest_known_syncer_chain_hash {
             let pruning_point = consensus.async_pruning_point().await;
             let sink = consensus.async_get_sink().await;
@@ -2207,11 +2287,20 @@ impl IbdFlow {
         staging: &ConsensusProxy,
         relay_header: &Arc<Header>,
     ) -> Result<BlockHash, ProtocolError> {
-        self.router.enqueue(make_message!(Payload::RequestPruningPointProof, RequestPruningPointProofMessage {})).await?;
-
-        // Pruning proof generation and communication might take several minutes, so we allow a long 10 minute timeout
-        let msg = dequeue_with_timeout!(self.incoming_route, Payload::PruningPointProof, Duration::from_secs(600))?;
-        let proof: PruningPointProof = Versioned(self.header_format, msg).try_into()?;
+        // Normal IBD closes the connection on timeout. Its outstanding pull
+        // cannot survive into a retry, unlike a cancelled challenger request.
+        let budget = Duration::from_secs(600);
+        let mut pending = false;
+        let proof = Self::pull_pruning_proof(
+            &self.router,
+            &mut self.incoming_route,
+            &mut pending,
+            self.header_format,
+            Instant::now() + budget,
+            budget,
+            || Ok(()),
+        )
+        .await?;
         info!(
             "Received headers proof with overall {} headers ({} unique)",
             proof.iter().map(|l| l.len()).sum::<usize>(),
@@ -2269,6 +2358,7 @@ impl IbdFlow {
         // First, all pruning points up to the last are sent
         info!("IBD awaiting pruning point history");
         let msg = dequeue_with_timeout!(self.incoming_route, Payload::PruningPoints)?;
+        let history_received = Instant::now();
         info!("IBD received pruning point history");
         let pruning_points: PruningPointsList = Versioned(self.header_format, msg).try_into()?;
 
@@ -2317,9 +2407,18 @@ impl IbdFlow {
         // The latter, the trusted data entries, each represent a block (with daa) from the anticone of the pruning point
         // (including the PP itself), alongside indexing denoting the respective metadata headers or ghostdag data
         info!("IBD awaiting pruning trusted data");
-        let msg = dequeue_with_timeout!(self.incoming_route, Payload::TrustedData)?;
+        let receive_started = Instant::now();
+        let history_checks_ms = receive_started.duration_since(history_received).as_millis();
+        let received = receive_pruning_trusted_data(&mut self.incoming_route).await;
+        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_dequeue elapsed_ms={} history_checks_ms={history_checks_ms} ok={}",
+            self.router, receive_started.elapsed().as_millis(), received.is_ok());
+        let msg = received?;
         info!("IBD received pruning trusted data");
-        let pkg: TrustedDataPackage = Versioned(self.header_format, msg).try_into()?;
+        let decode_started = Instant::now();
+        let decoded = TrustedDataPackage::try_from(Versioned(self.header_format, msg));
+        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_convert elapsed_ms={} ok={}",
+            self.router, decode_started.elapsed().as_millis(), decoded.is_ok());
+        let pkg = decoded?;
         debug!("received trusted data with {} daa entries and {} ghostdag entries", pkg.daa_window.len(), pkg.ghostdag_window.len());
 
         let mut entry_stream = TrustedEntryStream::new(&self.router, &mut self.incoming_route, self.header_format);
@@ -2340,11 +2439,16 @@ impl IbdFlow {
         }
         // Create a topologically ordered vector of  trusted blocks - the pruning point and its anticone,
         // and their daa windows headers
-        let mut trusted_set = pkg.build_trusted_subdag(entries)?;
+        let validation_started = Instant::now();
+        let validated = pkg.build_trusted_subdag(entries);
+        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_subdag elapsed_ms={} ok={}",
+            self.router, validation_started.elapsed().as_millis(), validated.is_ok());
+        let trusted_set = validated?;
 
-        if self.ctx.config.enable_sanity_checks {
+        let apply_started = Instant::now();
+        let applied = if self.ctx.config.enable_sanity_checks {
             let con = self.ctx.consensus().unguarded_session_blocking();
-            trusted_set = staging
+            staging
                 .clone()
                 .spawn_blocking(move |c| {
                     let ref_proof = proof.clone();
@@ -2374,17 +2478,20 @@ impl IbdFlow {
                     }
                     Result::<_, ProtocolError>::Ok(trusted_set)
                 })
-                .await?;
+                .await
         } else {
-            trusted_set = staging
+            staging
                 .clone()
                 .spawn_blocking(move |c| {
                     c.apply_pruning_proof(proof, &trusted_set)?;
                     c.import_pruning_points(pruning_points)?;
                     Result::<_, ProtocolError>::Ok(trusted_set)
                 })
-                .await?;
-        }
+                .await
+        };
+        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_apply_import elapsed_ms={} ok={}",
+            self.router, apply_started.elapsed().as_millis(), applied.is_ok());
+        let trusted_set = applied?;
 
         // The proof is applied, so staging has level-0 GHOSTDAG data: every checkpoint the proof covers
         // (contained, per the pre-check) must be on the pruning point's selected chain.
@@ -3104,7 +3211,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 .await?;
             let mut jobs = Vec::with_capacity(chunk.len());
 
-            for &hash in chunk.iter() {
+            for (&hash, blk_header) in chunk.iter().zip(compact_headers(consensus, chunk, &[]).await?) {
                 let msg = dequeue_with_timeout!(self.incoming_route, Payload::BlockBody)?;
                 // kaspa-pq EVM Lane v0.4 (§3.1): the body response carries the
                 // block's own EVM payload — without it a reassembled v2 block
@@ -3113,12 +3220,6 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 // commits to the payload hash, so a tampered payload is caught
                 // by body validation.
                 let (blk_body, evm_payload): (BlockBody, kaspa_consensus_core::evm::EvmExecutionPayload) = msg.try_into()?;
-                // TODO (relaxed): make header queries in a batch.
-                let blk_header = consensus.async_get_header(hash).await.map_err(|err| {
-                    // Conceptually this indicates local inconsistency, since we received the expected hashes via a local
-                    // get_missing_block_body_hashes call. However for now we fail gracefully and only disconnect from this peer.
-                    ProtocolError::OtherOwned(format!("syncee inconsistency: missing block header for {}, err: {}", hash, err))
-                })?;
                 if blk_body.is_empty() {
                     return Err(ProtocolError::OtherOwned(format!("sent empty block body for block {}", hash)));
                 }
@@ -3144,11 +3245,12 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         loop {
             let (missing, next) = consensus.clone().spawn_blocking(move |c| c.palw_qf1_missing_original_page(tip, after)).await
                 .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original inventory: {error}")))?;
-            if !missing.is_empty() {
+            // Each retained Claim may need both its Original and its EXEC close.
+            for chunk in missing.chunks(IBD_BATCH_SIZE) {
                 self.router.enqueue(make_message!(Payload::RequestIbdBlocks, RequestIbdBlocksMessage {
-                    hashes: missing.iter().map(|(_, hash)| hash.into()).collect()
+                    hashes: chunk.iter().map(|(_, hash)| hash.into()).collect()
                 })).await?;
-                for (claim, expected) in missing {
+                for &(claim, expected) in chunk {
                     let msg = dequeue_with_timeout!(self.incoming_route, Payload::IbdBlock)?;
                     let block: Block = Versioned(self.header_format, msg).try_into()?;
                     if block.hash() != expected || block.is_header_only() {
@@ -3208,7 +3310,6 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         Ok(())
     }
     async fn sync_missing_block_bodies(&mut self, consensus: &ConsensusProxy, high: BlockHash) -> Result<(), ProtocolError> {
-        // TODO (relaxed): query consensus in batches
         let sleep_task = sleep(Duration::from_secs(2));
         let hashes_task = consensus.async_get_missing_block_body_hashes(high);
         tokio::pin!(sleep_task);
@@ -3236,7 +3337,11 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         // header phase and this body phase each have their OWN ProgressReporter (each starting at
         // 0% over its own DAA-score window), so a body percent below the header percent is normal.
         let low_header = consensus.async_get_header(*hashes.first().expect("hashes was non empty")).await?;
-        let high_header = consensus.async_get_header(*hashes.last().expect("hashes was non empty")).await?;
+        let high_header = if hashes.len() == 1 {
+            low_header.clone()
+        } else {
+            consensus.async_get_header(*hashes.last().expect("hashes was non empty")).await?
+        };
         info!(
             "IBD: {} missing block bodies to sync from peer {} (header sync complete; first {} DAA {}, last {} DAA {})",
             hashes.len(),
@@ -3248,13 +3353,14 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         );
         let mut progress_reporter = ProgressReporter::new(low_header.daa_score, high_header.daa_score, "block bodies");
 
+        let endpoints = [low_header, high_header];
         let mut iter = hashes.chunks(IBD_BATCH_SIZE);
         let QueueChunkOutput { jobs: mut prev_jobs, daa_score: mut prev_daa_score, timestamp: mut prev_timestamp } =
-            self.queue_block_processing_chunk(consensus, iter.next().expect("hashes was non empty")).await?;
+            self.queue_block_processing_chunk(consensus, iter.next().expect("hashes was non empty"), &endpoints).await?;
 
         for chunk in iter {
             let QueueChunkOutput { jobs: current_jobs, daa_score: current_daa_score, timestamp: current_timestamp } =
-                self.queue_block_processing_chunk(consensus, chunk).await?;
+                self.queue_block_processing_chunk(consensus, chunk, &endpoints).await?;
             let prev_chunk_len = prev_jobs.len();
             // Join the previous chunk so that we always concurrently process a chunk and receive another
             try_join_all(prev_jobs).await?;
@@ -3276,9 +3382,10 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         &mut self,
         consensus: &ConsensusProxy,
         chunk: &[BlockHash],
+        endpoints: &[Arc<Header>],
     ) -> Result<QueueChunkOutput, ProtocolError> {
         if self.body_only_ibd_permitted {
-            self.queue_block_processing_chunk_body_only(consensus, chunk).await
+            self.queue_block_processing_chunk_body_only(consensus, chunk, endpoints).await
         } else {
             self.queue_block_processing_chunk_full_block(consensus, chunk).await
         }
@@ -3324,6 +3431,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         &mut self,
         consensus: &ConsensusProxy,
         chunk: &[BlockHash],
+        endpoints: &[Arc<Header>],
     ) -> Result<QueueChunkOutput, ProtocolError> {
         storage_intake_open()?;
         let mut jobs = Vec::with_capacity(chunk.len());
@@ -3336,15 +3444,9 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 self.incoming_route.id()
             ))
             .await?;
-        for &expected_hash in chunk {
+        for (&expected_hash, blk_header) in chunk.iter().zip(compact_headers(consensus, chunk, endpoints).await?) {
             let msg = dequeue_with_timeout!(self.incoming_route, Payload::BlockBody).inspect_err(|e| {
                 warn!("IBD waiting for compact body {expected_hash} from {}: {e}", self.router);
-            })?;
-            // TODO (relaxed): make header queries in a batch.
-            let blk_header = consensus.async_get_header(expected_hash).await.map_err(|err| {
-                // Conceptually this indicates local inconsistency, since we received the expected hashes via a local
-                // get_missing_block_body_hashes call. However for now we fail gracefully and only disconnect from this peer.
-                ProtocolError::OtherOwned(format!("syncee inconsistency: missing block header for {}, err: {}", expected_hash, err))
             })?;
             // kaspa-pq EVM Lane v0.4 (§3.1): the body response carries the block's
             // own EVM payload (see sync_missing_trusted_bodies_no_headers).
@@ -3380,6 +3482,93 @@ fn storage_intake_open() -> Result<(), ProtocolError> {
 
 #[cfg(test)]
 mod switch_budget_tests {
+    #[tokio::test]
+    async fn trusted_data_receive_consumes_only_its_frame_and_preserves_order_errors() {
+        use super::{IncomingRoute, Payload, ProtocolError, receive_pruning_trusted_data};
+        use kaspa_p2p_lib::{make_message, pb::{DoneBlocksWithTrustedDataMessage, TrustedDataMessage}};
+
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let mut route = IncomingRoute::new(rx);
+        let done = make_message!(Payload::DoneBlocksWithTrustedData, DoneBlocksWithTrustedDataMessage {});
+        tx.try_send(make_message!(Payload::TrustedData, TrustedDataMessage::default())).unwrap();
+        tx.try_send(done.clone()).unwrap();
+
+        assert_eq!(receive_pruning_trusted_data(&mut route).await.unwrap(), TrustedDataMessage::default());
+        assert_eq!(route.recv().await.unwrap(), done);
+
+        tx.try_send(done).unwrap();
+        assert!(matches!(receive_pruning_trusted_data(&mut route).await, Err(ProtocolError::UnexpectedMessage(..))));
+        drop(tx);
+        assert!(matches!(receive_pruning_trusted_data(&mut route).await, Err(ProtocolError::ConnectionClosed)));
+    }
+
+    #[test]
+    fn stale_proof_outcomes_cannot_consume_or_overwrite_a_replacement_lease() {
+        use super::{BlockHash, CandidateRejectReason, CandidateValidation, Duration, Header, IbdCandidateRegistry, Instant};
+        use kaspa_p2p_lib::PeerKey;
+        use kaspa_utils::networking::{IpAddress, PeerId};
+        use std::net::IpAddr;
+
+        let mut registry = IbdCandidateRegistry::default();
+        let peer = PeerKey::new(PeerId::new(uuid::Uuid::from_u128(1)), IpAddress::new(IpAddr::from([10, 0, 0, 1])));
+        let now = Instant::now();
+        let header = Header::from_precomputed_hash(BlockHash::from_u64_word(1), vec![]);
+        let id = registry.observe_summary(peer, &header, BlockHash::from_u64_word(2), now);
+        let claimed_blue_work = registry.get(&id).unwrap().claimed_tip;
+        let old = CandidateValidation::ProofRequested { since: now, claimed_blue_work };
+        registry.set_validation(id, old);
+        let later = now + Duration::from_secs(1);
+        assert_eq!(registry.expire_proof_requests(later, Duration::from_secs(1)), vec![id]);
+        let current = CandidateValidation::ProofRequested { since: later, claimed_blue_work };
+        registry.set_validation(id, current);
+        let charge = |r: &mut IbdCandidateRegistry| r.note_proof_transport_failure(&id);
+        assert!(!IbdFlow::update_proof_attempt(&mut registry, id, old, charge));
+        assert_eq!(registry.get(&id).unwrap().validation, current);
+        assert_eq!(registry.get(&id).unwrap().proof_attempts, 1);
+        let accept = |r: &mut IbdCandidateRegistry| r.set_validated(id, header.blue_work, kaspa_hashes::Hash::default());
+        assert!(!IbdFlow::update_proof_attempt(&mut registry, id, old, accept));
+        assert!(IbdFlow::update_proof_attempt(&mut registry, id, current, accept));
+        assert!(!IbdFlow::update_proof_attempt(&mut registry, id, old, |r| {
+            r.set_validation(id, CandidateValidation::Rejected { reason: CandidateRejectReason::InvalidProof });
+        }));
+        assert!(matches!(registry.get(&id).unwrap().validation, CandidateValidation::ProofValidated { .. }));
+    }
+
+    #[tokio::test]
+    async fn cancelled_proof_pull_drains_only_the_matching_late_reply() {
+        use super::{Duration, IncomingRoute, Instant, Payload, ProtocolError};
+        use kaspa_p2p_lib::{make_response, pb::PruningPointProofMessage};
+
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let mut route = IncomingRoute::new(rx);
+        let budget = Duration::from_secs(10);
+        let deadline = Instant::now() + budget;
+        let mut pending = true;
+        let valid = || Ok(());
+        let revoked = || Err(ProtocolError::Other("lease revoked"));
+        tx.try_send(make_response!(Payload::PruningPointProof, PruningPointProofMessage::default(), 0)).unwrap();
+        tx.try_send(make_response!(Payload::PruningPointProof, PruningPointProofMessage::default(), route.id())).unwrap();
+
+        assert!(matches!(
+            IbdFlow::receive_proof_reply(&mut route, &mut pending, deadline, budget, &revoked).await,
+            Err(ProtocolError::Other("lease revoked"))
+        ));
+        assert!(pending);
+        assert!(matches!(
+            IbdFlow::receive_proof_reply(&mut route, &mut pending, Instant::now(), budget, &valid).await,
+            Err(ProtocolError::Timeout(_))
+        ));
+        assert!(pending);
+        assert!(matches!(
+            IbdFlow::receive_proof_reply(&mut route, &mut pending, deadline, budget, &valid).await,
+            Err(ProtocolError::UnexpectedMessage(..))
+        ));
+        assert!(pending);
+        IbdFlow::receive_proof_reply(&mut route, &mut pending, deadline, budget, &valid).await.unwrap();
+        assert!(!pending);
+        assert!(route.is_empty());
+    }
+
     #[tokio::test]
     async fn unavailable_local_import_header_preserves_the_point_and_defers_sync() {
         use super::{Arc, BlockHash, Header, ProtocolError, PruningImportError, import_context_header};

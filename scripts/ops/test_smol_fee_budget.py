@@ -2,9 +2,10 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
-from smol_fee_budget import LIMITS, TOTAL, heartbeat_packet, lookup, lookup_packet, reserve
+from smol_fee_budget import LIMITS, TOTAL, check_unreserved, fee_writer, heartbeat_packet, lookup, lookup_packet, reserve
 
 
 class FeeBudgetTests(unittest.TestCase):
@@ -27,8 +28,31 @@ class FeeBudgetTests(unittest.TestCase):
             reserve(self.db, [(*binding[:3], binding[3] - 1)])
         for stages in [('enrollment',), ('proposal', 'disclosure'), ('vote',)]:
             reserve(self.db, [self.rows[s] for s in stages])
-        with sqlite3.connect(self.db) as connection:
+        with closing(sqlite3.connect(self.db)) as connection:
             self.assertEqual(connection.execute('SELECT COUNT(*), SUM(fee) FROM reservations').fetchone(), (5, TOTAL))
+
+    def test_preparation_lock_and_conflict_checks_precede_new_signatures(self):
+        source = self.rows["binding"][2]
+        with fee_writer(self.db, preparing=True) as write:
+            check_unreserved(self.db, ["binding"], {source})
+            self.assertFalse(self.db.exists())
+            with self.assertRaises(BlockingIOError):
+                with fee_writer(self.db.parent / "." / self.db.name, preparing=True):
+                    self.fail("second fee writer acquired the same journal")
+            write([self.rows["binding"]])
+        with fee_writer(self.db, preparing=True):
+            for stages, inputs in ((["binding"], {self.rows["vote"][2]}), (["vote"], {source})):
+                with self.assertRaisesRegex(ValueError, "already reserved"):
+                    check_unreserved(self.db, stages, inputs)
+            check_unreserved(self.db, ["vote"], {self.rows["vote"][2]})
+        self.assertEqual(lookup(self.db, "binding")["outpoint"], source)
+
+    def test_preparation_never_replaces_an_unrecognized_journal(self):
+        self.db.touch()
+        with fee_writer(self.db, preparing=True):
+            with self.assertRaisesRegex(ValueError, "not a fee journal"):
+                check_unreserved(self.db, ["vote"], {self.rows["vote"][2]})
+        self.assertEqual(self.db.read_bytes(), b"")
 
     def test_resume_uses_existing_journal_only(self):
         with self.assertRaises(sqlite3.OperationalError):
@@ -67,6 +91,23 @@ class FeeBudgetTests(unittest.TestCase):
             reserve(self.db, entries, signed_transactions=bodies, packet=dict(packet, selectedParent="ef" * 64))
         self.assertEqual(lookup_packet(self.db, "proposal"), packet)
 
+    def test_registered_proposal_export_keeps_legacy_fields_and_rejects_unreviewed_extras(self):
+        entries = [self.rows[stage] for stage in ("proposal", "disclosure")]
+        ids = [entry[1] for entry in entries]
+        txs = [{"payload": stage} for stage in ("proposal", "disclosure")]
+        packet = dict(selectedParent="ab"*64, templateParent="ac"*64, proposalId="ad"*64,
+                      descriptor="ae"*64, generation=1, deadlineExclusive=20,
+                      commitment="af"*64, transactions=txs, transactionIds=ids)
+        for i, extra in enumerate(({}, {"modelAdmission": {}}, {"point": "ff"*64}, {"reviewDaa": 20})):
+            db = self.db.with_name(f"journal-{i}.db")
+            reserve(db, entries, signed_transactions=dict(zip(ids, txs)), packet=dict(packet, **extra))
+            if not extra:
+                self.assertEqual(heartbeat_packet(db, "proposal"), packet)
+            else:
+                with self.assertRaises(ValueError):
+                    heartbeat_packet(db, "proposal")
+            self.assertEqual(lookup_packet(db, "proposal"), dict(packet, **extra))
+
     def test_single_packet_and_legacy_journal(self):
         entry = self.rows["vote"]
         reserve(self.db, [entry])
@@ -103,7 +144,7 @@ class FeeBudgetTests(unittest.TestCase):
         reserve(self.db, [entry], signed_transactions={entry[1]:tx}, packet=packet)
         self.assertEqual(heartbeat_packet(self.db, "enrollment"), envelope)
         self.assertEqual(lookup(self.db, "enrollment")["fee"], entry[3])
-        with sqlite3.connect(self.db) as connection:
+        with closing(sqlite3.connect(self.db)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*), SUM(fee) FROM reservations").fetchone(), (1, entry[3]))
         with self.assertRaisesRegex(ValueError, "overlaps"):
             reserve(self.db, [("vote", self.rows["vote"][1], source+":0", 1)])
@@ -126,7 +167,7 @@ class FeeBudgetTests(unittest.TestCase):
         reserve(self.db, [self.rows['binding']])
         with self.assertRaises(sqlite3.IntegrityError):
             reserve(self.db, [proposal, (*disclosure[:2], self.rows['binding'][2], disclosure[3])])
-        with sqlite3.connect(self.db) as connection:
+        with closing(sqlite3.connect(self.db)) as connection:
             self.assertEqual(connection.execute('SELECT stage FROM reservations').fetchall(), [('binding',)])
         reserve(self.db, [proposal, disclosure])
 

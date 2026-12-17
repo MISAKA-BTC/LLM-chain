@@ -1,0 +1,254 @@
+{
+  "scope": "pre-release, separate candidates",
+  "plan32": {
+    "regressionSha256": "1651c60e0715b7e969ba5b5574ebd2113df9dd880a77c30f3df04a0d17c3dd92",
+    "nodeSuiteSha256": "2cf0f69a2415b79a9659b25d0bb88c40ad206ae80a1f5236bc0c495ebdcd2876",
+    "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "drillSource": "421c844e56da3f2b5666b865186fae06ca34d901",
+    "executable": "ff48531034bc58ed31977bda7417f777b767a8e82dbb7acef43a24d455af0c95",
+    "catalog": "38d80371c06cc78a0c62fae101034f247809e6b2b7be381b309a8010c74a4233",
+    "rustCounts": {
+      "kaspa_rpc_service": 39,
+      "kaspad_lib": 1350,
+      "misaka": 471,
+      "misaka_cli": 30
+    },
+    "rustPassed": 1890,
+    "ignored": [
+      "palw_panel::court_outbox::provider_da::tests::court_da_flight_benchmark",
+      "palw_panel::palw_service_public_e2e::tir_frame::recover_tn1_receipt_from_cold_native_db",
+      "palw_tb1_holder::successor_exchange::ready_pairs::tests::compare_ready_pair_latency"
+    ],
+    "first": {
+      "receiptSha256": "2d92d288ebcc31dd1080562ebd5c8a71ecfc663f17989cffd9e87ddd9f196582",
+      "logSha256": "e61b5c3c0b1cf5892f15b322a46f3acc674d48e1abed15ae0b937af3cd4daf49",
+      "exit": 101
+    },
+    "repeat": {
+      "receiptSha256": "960f9efad0559a3450bf80650f3af5a4cd6ba103aaac0361d855c121a35e29cb",
+      "logSha256": "9527f22dd42bc6793f9112dcf8c58efef73affc7eabb1cf716d1334036ffeb29",
+      "selected": 1314,
+      "passed": 1311
+    },
+    "nodeBatches": 15,
+    "pqCore": {
+      "exit": 0,
+      "log": "106253615-pqcheck-1797426419450832000-pq-core.log",
+      "logSha256": "84593890abf3985fe27d8ae1f7b3815e2293b8be547c4dc21d22e36ebd3be3ba",
+      "namedTests": [
+        "config::params::pq_fence::market::tests::market_close_deferred_refund_must_be_queued_once_for_the_original_payer",
+        "config::params::pq_fence::market::tests::market_close_matches_the_parent_evm_queue_and_committed_system_ops",
+        "config::params::pq_fence::market::tests::market_close_rejects_truncated_acceptance_and_detached_coinbase",
+        "config::params::pq_fence::market::tests::market_close_requires_the_complete_sale_and_fee_prefix_and_its_next_acceptance",
+        "config::params::pq_fence::precut::tests::precut_native_consent_and_frozen_balance",
+        "config::params::pq_fence::tests::compiled_cut_installs_both_fields_atomically_and_binds_the_exact_profile",
+        "config::params::pq_fence::tests::normal_t12_config_refuses_unpinned_pq_even_with_matching_params",
+        "config::params::pq_fence::tests::pq_fence_checks_the_restored_parent_and_never_relabels_unpaid_assets",
+        "config::params::pq_fence::tests::pq_fence_holds_on_missing_or_incomplete_order_reconciliation_even_when_pinned",
+        "config::params::pq_fence::tests::pq_fence_rechecks_parent_on_each_crossing_and_rejects_foreign_receipts",
+        "config::params::pq_fence::tests::pq_fence_rejects_cross_profile_changes_and_incomplete_inventory",
+        "config::params::pq_fence::tests::pq_fence_rejects_rosters_that_cannot_carry_one_block_of_v1_recovery_signatures",
+        "config::params::pq_fence::tests::pq_quorum_cost_uses_real_pair_sizes_and_fails_on_overflow"
+      ],
+      "probeSha256": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+      "recipeSha256": "edeff4b8102c0243cbf125abdcb6606599ab8553adb5b801a6db61ce65dc34f3",
+      "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "statsSha256": "cee5d27d33fa6b342fa7c73a83da49557d46bd102acda24cb367a705e1262f8e",
+      "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77"
+    },
+    "observedUtc": "2026-12-16T20:06:20.943738+00:00",
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38864596992,
+      "diskMarginBytes": 6686961082,
+      "belowMinimum": true
+    },
+    "claimsVerified": 0
+  },
+  "ibd": {
+    "source": "e3f28a87daafa89211e101c3cf7f7aca85452bbe",
+    "exits": {
+      "red.exit": 1,
+      "green.exit": 0,
+      "receipts/run.exit": 1,
+      "receipts/run2.exit": 0
+    },
+    "sha256": {
+      "red.log": "c114a069342056d3ccafbc515485b2575a4c828b4f6f96d4be14ba33b42bf68e",
+      "green.log": "c733938cf64cadb937b9db29bcdc4669bfa3525b2a141d138f4c3c11b7708965",
+      "input.tgz": "87241bad00a632f60fb94b66d37864cf59732e5f011ab7d2405b59652abdb800",
+      "extra.tgz": "19413c08341d93b1960af55c73a777d30f0bef2856c12bd03d5975b366153d38",
+      "receipts/run.log": "f037d693787b5450a065ad36a3f4b1ad2822643f38a6a1f80a5f398a644ed7be",
+      "receipts/run2.log": "f3692e8fd6fea260128aa25317aabf1d72629f64257227246e582bd63f4580a1",
+      "receipts/replay01.json": "9d3da05138e6f3d350978246e78a338156db829aafe207fee2c62991fde8f330"
+    },
+    "negativeExamplesMissedBefore": 5,
+    "macPassed": 45,
+    "linuxFirstErrors": 3,
+    "linuxPassed": 45,
+    "realCut": {
+      "body": {
+        "disconnectAfterStop": false,
+        "fewerMissingThanPrevious": true,
+        "ibdSuccess": false,
+        "localConsensusExitAfterStop": false,
+        "logBytes": 2683090,
+        "logSha256": "c2bb7dc53e1488658a664bc69635f236ddd718bbd174ca4fdbb446c307ce1a67",
+        "peer": "127.0.0.1:42911",
+        "preStopBytes": 2681667,
+        "previousLogSha256": "8f743030ac2bddb6932dbb036b121a123cf7870ef1a223097b1fe37a2cd1124c",
+        "requests": [
+          {
+            "finalCount": 0,
+            "finalPercent": 0,
+            "first": "7837b4e008e4dcdee6f0ff0cf1c430c86a068369287da041fd75021f2f4bfc8f57615ab81e370406c1e7869eda80ca413776c16451433d608dab15f634432921",
+            "firstDaa": 19153,
+            "last": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+            "lastDaa": 24338,
+            "missing": 23540,
+            "percent": 0,
+            "processed": 0
+          }
+        ],
+        "sameRangeAsPrevious": false,
+        "scope": "capacity-interrupted",
+        "sourceRefusal": {
+          "codecRequested": 196974,
+          "encodedBytes": 122,
+          "externalOtherPending": 1383635884,
+          "flowErrorAt": "2026-12-16T19:47:03.007000+01:00",
+          "localAvailable": 1316429824,
+          "logBytes": 2184269,
+          "logSha256": "1d1caa9a22689fb1d86c9162215f5e245248a06419807dd2f0611312e2586af5",
+          "preStopBytes": 2183613,
+          "receiverClosedAt": "2026-12-16T19:47:03.066000+01:00",
+          "receiverWaitingAt": "2026-12-16T19:47:03.066000+01:00",
+          "refusedAt": "2026-12-16T19:47:03.001000+01:00",
+          "send": 3093,
+          "waitingHash": "c35516645d6d2b81c2e2eb62b7bc9e28b36f0c317e8aed583cfbdd391ea3a1980839ebdd7ba9a95f78caa38b4dea9ec049d21c500d924d009fad2677af5d2c8d"
+        },
+        "target": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3"
+      },
+      "senderRejection": true,
+      "terminalMessages": 1
+    },
+    "inventoryRoot": "immediate and second level stopped-database.* under /root, directories with manifest",
+    "inventory": {
+      "seat5-02": [
+        {
+          "directory": "stopped-database.r2jrbi2l",
+          "manifestSha256": "d9effbb09120b4cf22cceb600870b822b63f8a941894e2d973146f223d2213cb"
+        }
+      ],
+      "seat7-02": [
+        {
+          "directory": "stopped-database.pnheokjh",
+          "manifestSha256": "1dc03f808d4c4af36990e349f6bdab444bc4326c79a2682bcebdc13874daa293"
+        }
+      ],
+      "ibm": [],
+      "relay-02": []
+    },
+    "realLargeTransferVerified": false
+  },
+  "sdk": {
+    "signatureCounts": "c62b7e2710310f5402594e407ab36c034e03b179",
+    "revisionCheck": "b89a9f09edb8451f857dcd931b7787822c8586b6",
+    "preflight": "rustc 1.93.0, wasm-bindgen 0.2.100",
+    "driverSha256": "9922551cb8691e98944f8f53559750a4b137b4d4ce4b58fe8f8b2e52c1111b07",
+    "candidateBuildVerified": false
+  },
+  "offline": {
+    "source": "b89a9f09edb8451f857dcd931b7787822c8586b6",
+    "reportSha256": "99a33f6941a8b591059c5a352cd9f0de5aacd065ecc934852330b15f9f8dc006",
+    "suites": {
+      "drills/isolated-resident-controller/timing": {
+        "complete": true,
+        "elapsedNs": 121672833,
+        "expectedFailures": [],
+        "failed": [],
+        "ran": 52,
+        "skipped": [],
+        "unexpectedSuccesses": []
+      },
+      "drills/tests": {
+        "complete": true,
+        "elapsedNs": 5792876625,
+        "expectedFailures": [],
+        "failed": [],
+        "ran": 430,
+        "skipped": [],
+        "unexpectedSuccesses": []
+      },
+      "ops": {
+        "complete": true,
+        "elapsedNs": 15949706125,
+        "expectedFailures": [],
+        "failed": [],
+        "ran": 409,
+        "skipped": [],
+        "unexpectedSuccesses": []
+      }
+    }
+  },
+  "linux": {
+    "typeCheckSnapshot": {
+      "directory": "gate126-03e8bfcfe",
+      "unit": "t12-check126-03e8bfcfe",
+      "service": [
+        "MainPID=2237139",
+        "Result=success",
+        "ExecMainStatus=0",
+        "MemoryHigh=8187281408",
+        "MemoryMax=8388608000",
+        "MemorySwapMax=3808428032",
+        "ActiveState=active"
+      ],
+      "startUtc": "2026-12-16T19:30:03Z",
+      "lastSampleUtc": "2026-12-16T20:05:43Z",
+      "sampleCount": 701,
+      "metricsBytes": 383773,
+      "metricsPrefixSha256": "9290f7a701dcf7f8c4583b663be7526b3b6cd44a3e0d84027adef16c9f771552",
+      "minimum": {
+        "available": 9120432128,
+        "swapFree": 9222778880,
+        "disk": 189197299712
+      },
+      "peakSampledBytes": {
+        "memory.current": 8187199488,
+        "memory.swap.current": 3429146624
+      },
+      "lastEventSample": [
+        "low 0",
+        "high 7469",
+        "max 0",
+        "oom 0",
+        "oom_kill 0",
+        "oom_group_kill 0"
+      ],
+      "pin": "03e8bfcfe5eebb34cb34dd606b4b7a34edba1d09",
+      "exit": null,
+      "regressionStarted": false,
+      "logs": {
+        "verify.probe.log": "f175599c0ec1b40b051a2531cb51d6f9e7926d9220d940cf908a4afdff0d7e95",
+        "files.sha256": "9a98e3cb46ab47c2d166890eb8cf1a1fa49e7baaf329b3cd63312b667eca43c9"
+      }
+    },
+    "typeCheckCompleted": false,
+    "allocationSamples": {
+      "pre": "ed6ec5f8d3ced1f82ab430eeb53976232209f0135135d33206f818390da34a3e",
+      "post": "75f1a81edf2f85efc9187517c4a6994ddcd3b7be1a41f629150257f81ef6f6ee",
+      "before2": "dc6d143eacb8f40fc9d07a74f22fd4ffc53e3a23c5de66fa63c8028564a1ad8e",
+      "before3": "9ac5a23c5cc5538ae2c301c95fd12ae2715bf785ebecae29464d6d2d8339a954",
+      "after3": "3f135a8403bf0dacb234a50248a9be1794cde185143ff593de550a3ad8dadade"
+    }
+  },
+  "publicQualification": false
+}

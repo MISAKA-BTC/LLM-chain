@@ -1,0 +1,45 @@
+{
+  "diagnosticOnly": true,
+  "activationAllowed": false,
+  "signingAuthorized": false,
+  "updatedNodesVerified": false,
+  "observedAt": "2026-12-17T07:31:25.551838+00:00",
+  "selectedDaa": 31361,
+  "block": "2a204502f13b0739f8cf8538cac49d39b2e94fb3808ae2945b6640c072ced7594a27f63a60b026f5dd9db1ce7aab95a80c87c4108a8d1f7aa1e5bc7e4c32f1a6",
+  "authorityEnrolled": false,
+  "originalServiceUntilExclusive": 28714,
+  "originalEnrollmentBlocker": "original_service_term_expired",
+  "matchedPeers": 4,
+  "modelCount": 7,
+  "miningAuthorized": 0,
+  "historyCounts": {
+    "activity": 0,
+    "authority": 0,
+    "boundary": 0,
+    "due": 0,
+    "generation": 0,
+    "opening": 0,
+    "registration": 0,
+    "seat": 0
+  },
+  "nativePostStateRoot": null,
+  "courtRows": 91,
+  "candidateSelectionProven": false,
+  "candidatesAtServiceBond": 24,
+  "sha256": {
+    "models.json": "01389cc16734d3c8a662990c1fef06ac31390ccaafff97d75c27f0d223ee63cd",
+    "legacy.json": "2b4db34ff99f81b347e56e64d240853be19bc50b67494e1f7a5bc543626b7e67",
+    "suite.sha256": "e80d733e0307080dc92ffe079de07b3697c2578d935dfefbccf4c2efab11f0ce",
+    "mac.log": "79f06df9ad8d11c8f790198d0cc6a0b47c22a2c6bd0ac2cd593d4c4570fff8a8",
+    "mac-roles.log": "846a01e8d99cec36127783d6a5631c58488423f08343b8b41004c2d38d0bbaa9"
+  },
+  "linuxLogSha256": "41909e80a47c3154d237b6865eb6e455ba6c1a73461aa5ec637a15c7d4561f4a",
+  "operationsTests": {
+    "macInitialPassed": 112,
+    "macInitialSkipped": 1,
+    "macRetryPassed": 1,
+    "linuxPassed": 113,
+    "linuxSkipped": 0
+  },
+  "launcherCandidate": "7ad4e4638f3aba175d4fbdded8594f1297669093"
+}

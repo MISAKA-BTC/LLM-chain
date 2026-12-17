@@ -13,9 +13,13 @@
 //! `verify_material` against the replay's roots, which is exactly the check a panel seat signs on.
 //!
 //! ```text
-//! palw-job-replay --network testnet-11 --artifact qwen25-1.5b-a16.palwart \
+//! palw-job-replay --network testnet-12 --block-daa 30278 --artifact qwen25-1.5b-a16-8k.palwart \
 //!                 --anchor <128-hex> [--material <claim>.material] [--label host-a]
 //! ```
+//!
+//! Use the original attempt block's DAA, including when its work was accepted in a merge.
+//! The tool replays anchor-derived attempts for shipped network presets and genesis-registered
+//! classes. The optional material is checked against the replay commitments.
 //!
 //! The class is not an input: the artifact resolves against the network's own genesis
 //! registrations, so the pairing under test is the one the chain pays for — a file that matches
@@ -26,10 +30,13 @@ use std::str::FromStr;
 
 use kaspa_consensus_core::config::params::Params;
 use kaspa_consensus_core::network::NetworkId;
+use kaspa_consensus_core::palw_attempt_rules_v1::{PalwAttemptRulesV1, palw_attempt_rules_of_params_v1};
+use kaspa_consensus_core::palw_attempt_v2::palw_attempt_job_v1;
 use kaspa_consensus_core::palw_backend::{PalwClaimRootsV1, PalwMaterialVerdictV1};
-use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
+use kaspa_consensus_core::palw_mode_v2::{PalwConsensusMode, PalwCourtParamsV2};
 use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
 use kaspa_hashes::Hash64;
+use misaka_palw_base0::produce::base0_material_decode_any_v1;
 use misaka_palw_base0::qwen25_a16_backend::qwen25_a16_material_decode_v1;
 use misaka_palw_base0::qwen36_backend::qwen36_material_decode_v1;
 use misaka_palw_sdk::PalwClassSdk;
@@ -42,7 +49,7 @@ fn die(message: String) -> ! {
 }
 
 fn hex_bytes(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) {
+    if !s.is_ascii() || !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()).collect()
@@ -59,10 +66,43 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", h.finalize())
 }
 
+fn attempt_draw(params: &Params, block_daa: Option<u64>) -> Result<bool, String> {
+    match block_daa {
+        Some(daa) => Ok(params.palw_prefill_draw_active_at(daa)),
+        None if params.palw_prefill_draw_fence().is_none() => Ok(false),
+        None => Err("--block-daa <original attempt block DAA> is required on this network".into()),
+    }
+}
+
+fn replay_sdk(params: &Params, network: NetworkId, court: PalwCourtParamsV2) -> PalwClassSdk {
+    PalwClassSdk::builtin_v1(court, params.palw_prompt_ids_form_v1(), network.to_string().into_bytes())
+        .with_attempt_rules_v1(palw_attempt_rules_of_params_v1(params))
+        .with_held_answerability_v1(params.palw_held_answerability_v1())
+}
+
+fn material_summary(bytes: &[u8]) -> Result<(Vec<u32>, usize, usize), &'static str> {
+    if let Ok(retained) = base0_material_decode_any_v1(bytes) {
+        let rows = retained.logits_rows();
+        Ok((retained.generated_token_ids().to_vec(), rows.len(), rows.first().map_or(0, Vec::len)))
+    } else if let Some(run) = qwen25_a16_material_decode_v1(bytes) {
+        let row_len = run.logits_rows.first().map_or(0, Vec::len);
+        Ok((run.generated, run.logits_rows.len(), row_len))
+    } else if let Some(run) = qwen36_material_decode_v1(bytes) {
+        Ok((run.generated, 0, 0))
+    } else {
+        Err("unknown or unreadable replay material format")
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let network = flag("--network").unwrap_or_else(|| "testnet-11".to_string());
+    let block_daa = args.iter().position(|a| a == "--block-daa").map(|i| {
+        args.get(i + 1)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or_else(|| die("--block-daa requires an unsigned DAA score".into()))
+    });
     let artifact_path = flag("--artifact").unwrap_or_else(|| die("--artifact <file> is required".into()));
     let anchor_hex = flag("--anchor").unwrap_or_else(|| die("--anchor <128-hex> is required".into()));
     let material_path = flag("--material");
@@ -77,7 +117,8 @@ fn main() {
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         die(format!("{network_id} has no PALW V2 bundle, so it has no classes to replay"));
     };
-    let sdk = PalwClassSdk::builtin_v1(bundle.court, params.palw_prompt_ids_form_v1(), network_id.to_string().into_bytes());
+    let prefill_draw = attempt_draw(&params, block_daa).unwrap_or_else(|e| die(e));
+    let sdk = replay_sdk(&params, network_id, bundle.court);
 
     let artifact_bytes = std::fs::read(&artifact_path).unwrap_or_else(|e| die(format!("{artifact_path}: {e}")));
     let artifact_sha256 = sha256_hex(&artifact_bytes);
@@ -113,20 +154,12 @@ fn main() {
     };
 
     let (job, prompt) = backend.job_for_anchor(anchor).unwrap_or_else(|e| die(format!("job_for_anchor: {e}")));
+    let job = palw_attempt_job_v1(job, prefill_draw);
     let started = std::time::Instant::now();
     let outcome = backend.execute(&job, &prompt).unwrap_or_else(|e| die(format!("execute: {e}")));
     let elapsed = started.elapsed();
 
-    // The generated tokens, read back from the material through the same decoder every consumer
-    // uses — never from a private field, so what is printed is what a seat would see.
-    let (generated, logits_rows, logits_row_len) = if let Some(run) = qwen25_a16_material_decode_v1(&outcome.material) {
-        let row_len = run.logits_rows.first().map(|r| r.len()).unwrap_or(0);
-        (run.generated, run.logits_rows.len(), row_len)
-    } else if let Some(run) = qwen36_material_decode_v1(&outcome.material) {
-        (run.generated, 0, 0)
-    } else {
-        (Vec::new(), 0, 0)
-    };
+    let (generated, logits_rows, logits_row_len) = material_summary(&outcome.material).unwrap_or_else(|e| die(e.into()));
 
     // `--material`: the producer's retained bytes for this claim, verified the way a seat verifies
     // them — against the replay's own roots and the block-derived anchor.
@@ -139,7 +172,7 @@ fn main() {
                 execution_root: outcome.execution_root,
                 trace_root: outcome.trace_root,
                 anchor,
-                attempt_draw: None,
+                attempt_draw: Some(prefill_draw),
                 output_root: Some(outcome.output_root),
                 job_pin: None,
             },
@@ -161,6 +194,15 @@ fn main() {
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "network": network_id.to_string(),
+        "block_daa": block_daa,
+        "attempt_rules": match sdk.attempt_rules_v1() {
+            PalwAttemptRulesV1::Legacy => "Legacy",
+            PalwAttemptRulesV1::CoreV1 => "CoreV1",
+        },
+        "prefill_draw": prefill_draw,
+        "job_context_hash": job.context_hash().to_string(),
+        "declared_prefill_tokens": job.declared_prefill_tokens,
+        "exact_decode_tokens": job.exact_decode_tokens,
         "model_id": backend.model_id(),
         "class_id": class_id.to_string(),
         "artifact_root": artifact_root.to_string(),
@@ -181,4 +223,60 @@ fn main() {
         "material_file": material_file,
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::palw_attempt_rules_v1::{palw_attempt_canonical_v1, palw_attempt_job_for_anchor_v1};
+    use kaspa_consensus_core::palw_context_ladder::palw_a16_context_row_profile_v7;
+
+    #[test]
+    fn unreadable_material_cannot_be_reported_as_an_empty_execution() {
+        for bytes in [b"".as_slice(), b"not a retained execution".as_slice()] {
+            assert_eq!(material_summary(bytes), Err("unknown or unreadable replay material format"));
+        }
+    }
+
+    #[test]
+    fn replay_uses_the_network_attempt_contract_and_inclusive_draw_fence() {
+        for (network, rules) in [("testnet-11", PalwAttemptRulesV1::Legacy), ("testnet-12", PalwAttemptRulesV1::CoreV1)] {
+            let id = NetworkId::from_str(network).unwrap();
+            let params: Params = id.into();
+            let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("{network} requires PALW V2") };
+            assert_eq!(replay_sdk(&params, id, bundle.court).attempt_rules_v1(), rules);
+
+            let activation = params.palw_prefill_draw_fence().unwrap().daa_score();
+            assert!(attempt_draw(&params, None).is_err());
+            if let Some(before) = activation.checked_sub(1) {
+                assert!(!attempt_draw(&params, Some(before)).unwrap());
+            }
+            assert!(attempt_draw(&params, Some(activation)).unwrap());
+        }
+    }
+
+    #[test]
+    fn testnet12_qwen_8k_replays_the_one_forward_attempt_at_30278() {
+        let params: Params = NetworkId::from_str("testnet-12").unwrap().into();
+        let profile = palw_a16_context_row_profile_v7(8192).unwrap();
+        // Public attempt f180d16b… at DAA 30278. The independent audit
+        // encoded its 1,023 prompt IDs as little-endian u32s.
+        let anchor = h64(concat!(
+            "b441c288efb2239499e4f1e08f3f5fdc783bdd8ad35a0afc7b2c5a16f2670a47",
+            "677e74b63aa17086059e5e436e1536ca26e8a69d36185217f93499e87739ed3b"
+        ))
+        .unwrap();
+        let canonical = palw_attempt_canonical_v1(&profile, false).unwrap();
+        let (job, prompt) =
+            palw_attempt_job_for_anchor_v1(&profile, &anchor, canonical, params.palw_prompt_ids_form_v1()).unwrap();
+        let draw = attempt_draw(&params, Some(30278)).unwrap();
+        let replay = palw_attempt_job_v1(job.clone(), draw);
+
+        let ids: Vec<u8> = prompt.iter().flat_map(|&id| u32::try_from(id).unwrap().to_le_bytes()).collect();
+        assert_eq!(sha256_hex(&ids), "c2b4830c008966975dd8671b4ed04ee1df2bb4516d15de411394e26a8b65e068");
+        assert_eq!((prompt.len(), job.exact_decode_tokens), (1023, 2));
+        assert_eq!((replay.declared_prefill_tokens, replay.exact_decode_tokens), (1023, 1));
+        assert_eq!(replay.prompt_token_ids_hash, job.prompt_token_ids_hash);
+        assert_ne!(replay.context_hash(), job.context_hash());
+    }
 }

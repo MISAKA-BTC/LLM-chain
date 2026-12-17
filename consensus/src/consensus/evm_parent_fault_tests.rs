@@ -77,16 +77,16 @@ fn root(id: u8) -> kaspa_hashes::EvmH256 {
 async fn evm_parent_native_retained_forks_keep_selected_parent_under_number_index_rebase() {
     let mut n = Native::new();
     let genesis = n.node.params().genesis.hash;
-    for (p, c) in [(block(11), block(12)), (block(21), block(22))] {
-        n.node.add_empty_utxo_valid_block_with_parents(p, vec![genesis]).await.unwrap();
-        n.node.add_empty_utxo_valid_block_with_parents(c, vec![p]).await.unwrap();
-    }
+    let left = n.node.add_finalized_empty_block(genesis, 11).await.unwrap();
+    let left_child = n.node.add_finalized_empty_block(left, 12).await.unwrap();
+    let right = n.node.add_finalized_empty_block(genesis, 21).await.unwrap();
+    let right_child = n.node.add_finalized_empty_block(right, 22).await.unwrap();
     n.stop();
     assert!(
-        !n.node.is_chain_block(block(12)).unwrap() || !n.node.is_chain_block(block(22)).unwrap(),
+        !n.node.is_chain_block(left_child).unwrap() || !n.node.is_chain_block(right_child).unwrap(),
         "real fork outside selected chain"
     );
-    for (p, c, id) in [(block(11), block(12), 1), (block(21), block(22), 2)] {
+    for (p, c, id) in [(left, left_child, 1), (right, right_child, 2)] {
         n.header(p, 1, EVM_GENESIS_STATE_ROOT, root(id));
         n.header(c, 2, root(id), root(id + 10));
         // Receipts and raw transactions are irrelevant to parent identity.
@@ -94,14 +94,14 @@ async fn evm_parent_native_retained_forks_keep_selected_parent_under_number_inde
     }
     let mut key = [0u8; 32];
     key[31] = 1;
-    for canonical in [block(11), block(21)] {
+    for canonical in [left, right] {
         n.db.put(DbKey::new(&Vec::<u8>::from(DatabaseStorePrefixes::EvmNumberIndex), key), bincode::serialize(&canonical).unwrap())
             .unwrap();
-        assert_eq!(n.node.get_evm_parent_l1_hash(block(12)).unwrap(), Some(block(11)));
-        assert_eq!(n.node.get_evm_parent_l1_hash(block(22)).unwrap(), Some(block(21)));
+        assert_eq!(n.node.get_evm_parent_l1_hash(left_child).unwrap(), Some(left));
+        assert_eq!(n.node.get_evm_parent_l1_hash(right_child).unwrap(), Some(right));
     }
     n.db.put(DbKey::new(&Vec::<u8>::from(DatabaseStorePrefixes::EvmNumberIndex), key), [0xff]).unwrap();
-    assert_eq!(n.node.get_evm_parent_l1_hash(block(12)).unwrap(), Some(block(11)));
+    assert_eq!(n.node.get_evm_parent_l1_hash(left_child).unwrap(), Some(left));
 }
 #[test]
 fn evm_parent_native_cold_codec_faults_never_become_zero_or_canonical_parent() {

@@ -93,11 +93,15 @@ impl PanelReplayCut<'_> {
 
     /// Draw from a seed already checked by the branch publication reader.
     pub fn draw(&self, certificate: Hash64, seed: Tb1BeaconSeed) -> io::Result<PanelReplayDuty> {
+        self.draw_with_capital(certificate, seed, false)
+    }
+
+    pub(super) fn draw_with_capital(&self, certificate: Hash64, seed: Tb1BeaconSeed, full_width: bool) -> io::Result<PanelReplayDuty> {
         let seats = self.seats as usize;
         if seats == 0
             || seats > self.candidates.len()
             || replay_policy_id(self.seats).as_bytes() != self.closure.policy_root
-            || self.candidates.iter().any(|(_, weight)| *weight == 0 || *weight > PALW_DRAW_WEIGHT_MAX_MSK_V1)
+            || self.candidates.iter().any(|(_, weight)| *weight == 0 || (!full_width && *weight > PALW_DRAW_WEIGHT_MAX_MSK_V1))
             || self.candidates.windows(2).any(|pair| pair[0].0 >= pair[1].0)
         {
             return Err(invalid("different PANEL policy or population"));
@@ -110,16 +114,31 @@ impl PanelReplayCut<'_> {
                 .finalize()
                 .into(),
         );
-        let mut ranked: Vec<_> = self
+        let tickets = self
             .candidates
             .iter()
             .map(|(id, weight)| {
                 let ticket = palw_panel_stake_ticket_v1(anchor, &self.original, id);
                 (palw_draw_neg_log2_q64_v1(palw_draw_ticket_u64_v1(&ticket)), *weight, *id)
-            })
-            .collect();
-        ranked.sort_unstable_by(|a, b| palw_draw_key_cmp_v1(a.0, a.1, &a.2, b.0, b.1, &b.2));
-        let selected = ranked.into_iter().take(seats).map(|(_, _, id)| id).collect();
+            });
+        let compare = |a: &(u128, u64, Hash64), b: &(u128, u64, Hash64)| {
+            if !full_width { return palw_draw_key_cmp_v1(a.0, a.1, &a.2, b.0, b.1, &b.2); }
+            // Compare exact positive ratios without overflowing a 128-bit cross product.
+            // Each integer remainder is smaller than its u64 divisor.
+            let (wa, wb) = (u128::from(a.1), u128::from(b.1));
+            (a.0 / wa).cmp(&(b.0 / wb))
+                .then_with(|| ((a.0 % wa) * wb).cmp(&((b.0 % wb) * wa)))
+                .then_with(|| a.2.cmp(&b.2))
+        };
+        // Actor IDs are unique and break ratio ties, so the minimum is
+        // exactly the first entry of the historical full ranking.
+        let selected = if seats == 1 {
+            vec![tickets.min_by(compare).expect("validated nonempty PANEL population").2]
+        } else {
+            let mut ranked: Vec<_> = tickets.collect();
+            ranked.sort_unstable_by(compare);
+            ranked.into_iter().take(seats).map(|(_, _, id)| id).collect()
+        };
         let duty = Sha3_512::new()
             .chain_update(REPLAY_SIGNATURE_DOMAIN)
             .chain_update(self.freeze_id)
@@ -331,4 +350,60 @@ fn panel_replies_from_transactions(transactions: &[crate::tx::Transaction], seat
         return Err(Multiple);
     }
     decode_panel_replies(&carrier.payload, seats)
+}
+
+#[cfg(test)]
+mod draw_tests {
+    use super::*;
+    use crate::palw_tb1::freeze::{Tb1MiningPurpose, Tb1MiningRound};
+
+    #[test]
+    fn panel_duty_bytes_match_full_ranking() {
+        let h = Hash64::from_u64_word;
+        let round = Tb1MiningRound {
+            chain_id: [1; 64], roster_root: [2; 64], role_epoch: 1, logical_round: 1,
+            purpose: Tb1MiningPurpose::Panel, schedule_id: [3; 64],
+            close_blue_score: 90, release_from_daa: 12, deadline_exclusive_daa: 20,
+        };
+        for (full_width, max) in [(false, PALW_DRAW_WEIGHT_MAX_MSK_V1), (true, u64::MAX)] {
+            let mut pool: Vec<_> = (1..=64).map(|i| (h(i), [1, max, max / 2, max - 1][i as usize % 4])).collect();
+            pool.sort_unstable_by_key(|pair| pair.0);
+            for (count, seats) in [(1, 1), (3, 1), (64, 1), (64, 3)] {
+                let closure = Tb1MiningClosure {
+                    round, qual_root: [4; 64], consumer_set_root: [5; 64], policy_root: replay_policy_id(seats).as_bytes(),
+                };
+                let cut = PanelReplayCut {
+                    closure: &closure, close: h(70), freeze_id: closure.commitment(h(71)), original: h(72),
+                    original_block: h(73), deadline: 19, candidates: &pool[..count], seats,
+                };
+                for byte in [0, 1, 127, 255] {
+                    let seed = Tb1BeaconSeed::from_retained([byte; 32]);
+                    let certificate = h(74);
+                    let actual = cut.draw_with_capital(certificate, seed, full_width).unwrap();
+                    let anchor = Hash64::from_bytes(Sha3_512::new()
+                        .chain_update(b"MISAKA/private/TB1/PANEL/draw-anchor/v1")
+                        .chain_update(cut.freeze_id).chain_update(seed.as_bytes()).finalize().into());
+                    let mut ranked: Vec<_> = cut.candidates.iter().map(|(id, weight)| {
+                        let ticket = palw_panel_stake_ticket_v1(anchor, &cut.original, id);
+                        (palw_draw_neg_log2_q64_v1(palw_draw_ticket_u64_v1(&ticket)), *weight, *id)
+                    }).collect();
+                    ranked.sort_unstable_by(|a, b| {
+                        if !full_width { return palw_draw_key_cmp_v1(a.0, a.1, &a.2, b.0, b.1, &b.2); }
+                        let (wa, wb) = (u128::from(a.1), u128::from(b.1));
+                        (a.0 / wa).cmp(&(b.0 / wb))
+                            .then_with(|| ((a.0 % wa) * wb).cmp(&((b.0 % wb) * wa)))
+                            .then_with(|| a.2.cmp(&b.2))
+                    });
+                    let expected = PanelReplayDuty {
+                        chain: round.chain_id, original: cut.original, original_block: cut.original_block, certificate,
+                        deadline: cut.deadline, selected: ranked.iter().take(seats as usize).map(|r| r.2).collect(),
+                        duty: Sha3_512::new().chain_update(REPLAY_SIGNATURE_DOMAIN).chain_update(cut.freeze_id)
+                            .chain_update(cut.original.as_bytes()).chain_update(cut.original_block.as_bytes())
+                            .chain_update(certificate.as_bytes()).chain_update(anchor.as_bytes()).finalize().into(),
+                    };
+                    assert_eq!(borsh::to_vec(&actual).unwrap(), borsh::to_vec(&expected).unwrap());
+                }
+            }
+        }
+    }
 }

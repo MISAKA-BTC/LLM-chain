@@ -50,6 +50,7 @@ pub(crate) struct ConsensusMock {
     /// answered by the sweep (`palw_market_carrier_refusals_v1`) and by admission, as the processor's
     /// one gate (`palw_mempool_market_refusal`) answers both.
     palw_market_refused: RwLock<HashMap<TransactionId, String>>,
+    panel_close_marker: Option<[u8; 64]>,
 }
 
 impl ConsensusMock {
@@ -63,7 +64,13 @@ impl ConsensusMock {
             palw_h1_refused: RwLock::new(Default::default()),
             spent: RwLock::new(Default::default()),
             palw_market_refused: RwLock::new(Default::default()),
+            panel_close_marker: None,
         }
+    }
+
+    pub(crate) fn with_panel_close_marker(mut self, marker: [u8; 64]) -> Self {
+        self.panel_close_marker = Some(marker);
+        self
     }
 
     /// The V01 review's LOW 3: whether the mock's tip market gate refuses the market carrier `id`.
@@ -144,11 +151,27 @@ impl ConsensusMock {
 impl ConsensusApi for ConsensusMock {
     fn build_block_template(
         &self,
-        miner_data: MinerData,
+        mut miner_data: MinerData,
         mut tx_selector: Box<dyn TemplateTransactionSelector>,
         _build_mode: TemplateBuildMode,
     ) -> Result<BlockTemplate, RuleError> {
         let mut txs = tx_selector.select_transactions();
+        if let Some(marker) = self.panel_close_marker {
+            // Model the result of consensus attaching a marker during a fresh build.
+            // The mock does not validate the carrier body or compute the marker.
+            txs.push(Transaction::new(
+                kaspa_consensus_core::constants::TX_VERSION,
+                vec![],
+                vec![],
+                0,
+                kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                0,
+                kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG.to_vec(),
+            ));
+            if miner_data.extra_data.is_empty() {
+                miner_data.extra_data.extend_from_slice(&marker);
+            }
+        }
         let coinbase_manager = CoinbaseManagerMock::new();
         let coinbase = coinbase_manager.expected_coinbase_transaction(miner_data.clone());
         txs.insert(0, coinbase.tx);

@@ -4,6 +4,7 @@
 //!
 
 use itertools::Itertools;
+use kaspa_consensus_core::BlockHash;
 use kaspa_p2p_lib::{
     IncomingRoute, Router,
     common::ProtocolError,
@@ -14,10 +15,21 @@ use kaspa_p2p_lib::{
         kaspad_message::Payload,
     },
 };
-use log::debug;
-use std::sync::Arc;
+use log::{debug, info, warn};
+use std::{sync::Arc, time::Instant};
 
 use crate::{flow_context::FlowContext, flow_trait::Flow, ibd::IBD_BATCH_SIZE};
+
+/// A pruning-point update can occur between these two reads even while
+/// the session keeps rows from being pruned. A fresh connection must start
+/// again at the proof so the recipient never combines the two points.
+fn check_response_pruning_point(history_point: Option<BlockHash>, trusted_point: Option<BlockHash>) -> Result<(), ProtocolError> {
+    if history_point.is_some() && history_point == trusted_point {
+        Ok(())
+    } else {
+        Err(ProtocolError::ConnectionClosed)
+    }
+}
 
 pub struct PruningPointAndItsAnticoneRequestsFlow {
     ctx: FlowContext,
@@ -50,7 +62,9 @@ impl PruningPointAndItsAnticoneRequestsFlow {
             let consensus = self.ctx.consensus();
             let mut session = consensus.session().await;
 
+            let history_started = Instant::now();
             let pp_headers = session.async_pruning_point_headers().await;
+            let point = pp_headers.last().map(|header| header.hash);
             self.router
                 .enqueue(make_response!(
                     Payload::PruningPoints,
@@ -61,21 +75,43 @@ impl PruningPointAndItsAnticoneRequestsFlow {
                 ))
                 .await?;
 
-            let trusted_data = session.async_get_pruning_point_anticone_and_trusted_data().await?;
-            self.router
+            info!("IBD trusted data peer={} point={point:?} stage=history_enqueued elapsed_ms={}", self.router, history_started.elapsed().as_millis());
+            let build_started = Instant::now();
+            let trusted_data = session.async_get_pruning_point_anticone_and_trusted_data().await;
+            info!("IBD trusted data peer={} point={point:?} stage=source_build elapsed_ms={} ok={}",
+                self.router, build_started.elapsed().as_millis(), trusted_data.is_ok());
+            let trusted_data = trusted_data?;
+            let trusted_point = trusted_data.anticone.first().copied();
+            check_response_pruning_point(point, trusted_point).inspect_err(|_| {
+                warn!(
+                    "IBD trusted data peer={} history_point={point:?} trusted_point={trusted_point:?}: closing the response so the peer can retry from its proof",
+                    self.router
+                );
+            })?;
+            let prepare_started = Instant::now();
+            let message = TrustedDataMessage {
+                daa_window: trusted_data
+                    .daa_window_blocks
+                    .iter()
+                    .map(|daa_block| (self.header_format, daa_block).into())
+                    .collect_vec(),
+                ghostdag_data: trusted_data.ghostdag_blocks.iter().map(|gd| gd.into()).collect_vec(),
+            };
+            let prepare_ms = prepare_started.elapsed().as_millis();
+            let enqueue_started = Instant::now();
+            let result = self.router
                 .enqueue(make_response!(
                     Payload::TrustedData,
-                    TrustedDataMessage {
-                        daa_window: trusted_data
-                            .daa_window_blocks
-                            .iter()
-                            .map(|daa_block| (self.header_format, daa_block).into())
-                            .collect_vec(),
-                        ghostdag_data: trusted_data.ghostdag_blocks.iter().map(|gd| gd.into()).collect_vec()
-                    },
+                    message,
                     request_id
                 ))
-                .await?;
+                .await;
+            // Enqueue includes local transport admission. It does not report when
+            // the codec or socket sent the message, or when the peer received it.
+            info!("IBD trusted data peer={} point={point:?} stage=source_enqueue prepare_ms={prepare_ms} elapsed_ms={} ok={} daa={} ghostdag={} anticone={}",
+                self.router, enqueue_started.elapsed().as_millis(), result.is_ok(),
+                trusted_data.daa_window_blocks.len(), trusted_data.ghostdag_blocks.len(), trusted_data.anticone.len());
+            result?;
 
             for hashes in trusted_data.anticone.chunks(IBD_BATCH_SIZE) {
                 for &hash in hashes {
@@ -104,5 +140,21 @@ impl PruningPointAndItsAnticoneRequestsFlow {
                 .await?;
             debug!("Finished sending pruning point anticone")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_response_requires_the_pruning_point_already_sent_in_history() {
+        let old = BlockHash::from_u64_word(1);
+        let advanced = BlockHash::from_u64_word(2);
+        assert!(check_response_pruning_point(Some(old), Some(old)).is_ok());
+        for (history, trusted) in [(Some(old), Some(advanced)), (Some(old), None), (None, Some(advanced)), (None, None)] {
+            assert!(matches!(check_response_pruning_point(history, trusted), Err(ProtocolError::ConnectionClosed)));
+        }
+        assert!(check_response_pruning_point(Some(advanced), Some(advanced)).is_ok());
     }
 }

@@ -1,0 +1,90 @@
+{
+  "capturedJst": "2026-12-17 17:29–17:30",
+  "cliProfile": "Mac debug",
+  "nodeProfile": "legacy 2b67d21d6",
+  "transport": "SSH loopback Borsh by unit, independent observations without atomic tip or process binding",
+  "checksPerUnit": 6,
+  "probeExit": 0,
+  "sharedResult": {
+    "activationAllowed": false,
+    "checks": {
+      "review-mad2-enrollment": {
+        "differentSchedule": {
+          "exit": 3,
+          "pinReady": false,
+          "stderrSha256": "2a564920ef4e4ed7422753e2bfc8204ab86fc2cce09a746ea0682a709ef85fad"
+        },
+        "ordinaryStalePin": {
+          "exit": 1,
+          "pinReady": true,
+          "stderrSha256": "7fc7ddf4c78ceb103b83c53af25964121ad21a5c16e848267653562e27292094"
+        },
+        "wrongPredecessor": {
+          "exit": 31,
+          "pinReady": false,
+          "stderrSha256": "335ed6206b85fb51b52765706a8c0cc9d60df758995ae53e56ebdf55a661b7d2"
+        }
+      },
+      "review-mad2-service-bonds": {
+        "differentSchedule": {
+          "exit": 3,
+          "pinReady": false,
+          "stderrSha256": "2a564920ef4e4ed7422753e2bfc8204ab86fc2cce09a746ea0682a709ef85fad"
+        },
+        "ordinaryStalePin": {
+          "exit": 1,
+          "pinReady": true,
+          "stderrSha256": "7fc7ddf4c78ceb103b83c53af25964121ad21a5c16e848267653562e27292094"
+        },
+        "wrongPredecessor": {
+          "exit": 31,
+          "pinReady": false,
+          "stderrSha256": "335ed6206b85fb51b52765706a8c0cc9d60df758995ae53e56ebdf55a661b7d2"
+        }
+      }
+    },
+    "cliSha256": "f16b3d7900e2eaee8745e18d82e95a8b9a82aa14704f6495a12a944c1c2b3ffe",
+    "enrollmentProven": false,
+    "ordinaryProfileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+    "signingAuthorized": false,
+    "source": "7ad4e4638f3aba175d4fbdded8594f1297669093"
+  },
+  "offlineRejections": [
+    [
+      "wrongDigest",
+      "wrong CLI digest"
+    ],
+    [
+      "wrongSource",
+      "missing candidate commit"
+    ],
+    [
+      "changedProfile",
+      "wrong ordinary profile"
+    ],
+    [
+      "portType",
+      "invalid local Borsh port"
+    ]
+  ],
+  "logs": "fence-1235/cli245.oJALIOZn",
+  "sha256": {
+    "kaspad-t12.service.json": "8e5aefad4e8475fd15e7e35f6679258d3837df65ad4aadd6bc29bbc8a8c74347",
+    "misaka-t12-node0.service.json": "8e5aefad4e8475fd15e7e35f6679258d3837df65ad4aadd6bc29bbc8a8c74347",
+    "misaka-t12-seat5.service.json": "8e5aefad4e8475fd15e7e35f6679258d3837df65ad4aadd6bc29bbc8a8c74347",
+    "misaka-t12-seat7.service.json": "8e5aefad4e8475fd15e7e35f6679258d3837df65ad4aadd6bc29bbc8a8c74347",
+    "read.py": "0a82d70582d89c60bff2af4ce831ca62d63b3ba7fa92460f72801eebd57a32d7",
+    "testnet12_mad2_cli_probe.py": "4be0748856dfa0d8a95f3b45fcfff496a0b64cd5a7e930b1c9c538deab76b05c",
+    "related.log": "d4f398f7965e6ee643855d14461b5ec636a063059adad8c210f99ff7358ef8a2"
+  },
+  "related": {
+    "tests": [
+      "test_testnet12_mad2_first_preflight",
+      "test_testnet12_mad2_handoff",
+      "test_smol_admission_carriers"
+    ],
+    "passed": 60,
+    "exit": 0
+  },
+  "probeAfterTrimmingBlankLineSha256": "ac77d6a4141bf7dfaa5ae3c6e79d15d10eaeb8c3b79d8fe9fff688a15caa22bd"
+}

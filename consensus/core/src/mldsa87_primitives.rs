@@ -75,7 +75,7 @@ pub fn mldsa87_key_id(pubkey: &[u8]) -> Hash64 {
     Hash64::from_bytes(out)
 }
 
-fn push_data2<const N: usize>(bytes: &[u8]) -> Option<(&[u8; N], &[u8])> {
+pub(crate) fn push_data2<const N: usize>(bytes: &[u8]) -> Option<(&[u8; N], &[u8])> {
     let tail = bytes.strip_prefix(&[0x4d, N as u8, (N >> 8) as u8])?;
     tail.split_first_chunk()
 }
@@ -86,11 +86,15 @@ pub(crate) fn authenticated_first_payer(tx: &impl crate::tx::VerifiableTransacti
 }
 
 pub(crate) fn authenticated_first_payer_key(tx: &impl crate::tx::VerifiableTransaction) -> Option<(Hash64, &[u8; MLDSA87_PUBKEY_LEN])> {
+    authenticated_payer_key_at(tx, 0)
+}
+
+pub(crate) fn authenticated_payer_key_at(tx: &impl crate::tx::VerifiableTransaction, index: usize) -> Option<(Hash64, &[u8; MLDSA87_PUBKEY_LEN])> {
     use crate::hashing::{sighash::{calc_mldsa87_signature_hash, Mldsa87SigHashReusedValuesUnsync}, sighash_type::SIG_HASH_ALL};
     use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
-    let entry = tx.utxo(0)?;
+    let entry = tx.utxo(index)?;
     let owner = p2pkh_mldsa87_payload(&entry.script_public_key)?;
-    let (signature, tail) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(&tx.inputs().first()?.signature_script)?;
+    let (signature, tail) = push_data2::<{ MLDSA87_SIGNATURE_LEN + 1 }>(&tx.inputs().get(index)?.signature_script)?;
     let (key, tail) = push_data2::<MLDSA87_PUBKEY_LEN>(tail)?;
     if !tail.is_empty()
         || signature[MLDSA87_SIGNATURE_LEN] != SIG_HASH_ALL.to_u8()
@@ -98,7 +102,7 @@ pub(crate) fn authenticated_first_payer_key(tx: &impl crate::tx::VerifiableTrans
     {
         return None;
     }
-    let hash = calc_mldsa87_signature_hash(tx, 0, SIG_HASH_ALL, &Mldsa87SigHashReusedValuesUnsync::new());
+    let hash = calc_mldsa87_signature_hash(tx, index, SIG_HASH_ALL, &Mldsa87SigHashReusedValuesUnsync::new());
     let verifier = MLDSA87VerificationKey::new(*key);
     let signature = MLDSA87Signature::new(signature[..MLDSA87_SIGNATURE_LEN].try_into().ok()?);
     ml_dsa_87::portable::verify(&verifier, hash.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", &signature).ok()?;

@@ -25,7 +25,32 @@
 //! Domain strings are `misaka-palw/remote/...`; none of them is a consensus rule.
 
 #![cfg_attr(test, allow(warnings))]
+/// Same-boot observation clock for local producers, CLI and Python monotonic_ns.
+/// On Darwin CLOCK_UPTIME_RAW uses mach_absolute_time and excludes sleep.
+/// Never use these samples as consensus time or compare them across hosts.
+#[cfg(unix)]
+pub fn host_monotonic_ns() -> Option<u64> {
+    #[cfg(target_vendor = "apple")]
+    let clock = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_vendor = "apple"))]
+    let clock = libc::CLOCK_MONOTONIC;
+    let mut now = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: now points to a writable timespec, read only on success.
+    if unsafe { libc::clock_gettime(clock, now.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: clock_gettime initialized both fields on success.
+    let now = unsafe { now.assume_init() };
+    u64::try_from(now.tv_sec).ok()?.checked_mul(1_000_000_000)?.checked_add(u64::try_from(now.tv_nsec).ok()?)
+}
+
+#[cfg(not(unix))]
+pub fn host_monotonic_ns() -> Option<u64> {
+    None
+}
+
 pub mod attempt;
+pub mod strict_carrier_policy;
 pub mod bondreg;
 pub mod bundle;
 pub mod checkpoint;
@@ -46,6 +71,10 @@ pub mod public_material;
 pub mod pursuit;
 pub mod register;
 pub mod relay;
+#[cfg(unix)]
+pub mod registered_artifact;
+#[cfg(unix)]
+pub mod registered_container;
 pub mod resubmit;
 pub mod template;
 #[cfg(unix)]

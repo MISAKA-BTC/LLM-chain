@@ -98,7 +98,8 @@ mod tests {
 
 /// Explicit original carrier contract. Input/output/script and contextual
 /// storage limits are part of the promise; a bare payload-byte limit is not.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NativeCarrierEnvelopeV22 {
     pub max_payload_bytes: u64,
     pub max_inputs: u32,

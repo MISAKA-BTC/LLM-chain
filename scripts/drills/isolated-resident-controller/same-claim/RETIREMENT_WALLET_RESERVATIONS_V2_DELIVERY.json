@@ -1,0 +1,28 @@
+{
+  "schema": "root-retirement-wallet-v2-delivery-v1",
+  "createdUtc": "2026-12-10T06:38:57.728363+00:00",
+  "archive": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retirement-wallet-v2-source-01",
+  "manifest": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retirement-wallet-v2-source-01/delivery-manifest.json",
+    "sha256": "7701b71cf2ef0d2f435029e68fa3d247d3ec01387babf34da2471491f2ba1825"
+  },
+  "exports": [
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/retirement_source_preflight_v2.py",
+      "sha256": "10a7b24825441e282fb1774aec5f47c6f1bf4ddf2483e3137835105409b7444b"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/RETIREMENT_WALLET_RESERVATIONS_V2.ja.md",
+      "sha256": "4ccfb8295a3f945284c18fc52ce8077155265e0bdbbb37c63c64b83c04af8e6a"
+    }
+  ],
+  "macSourceReview": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retirement-wallet-v2-source-01/mac-source-review.json",
+    "sha256": "cfd2242d5c5dcab6db5c46d73d697460e1171345dbc091f55c8e4a6f42c1f250"
+  },
+  "author36Pass": true,
+  "independent36Pass": true,
+  "nativeActionsByDelivery": 0,
+  "oldHelperChanged": false,
+  "retirementResumed": false
+}

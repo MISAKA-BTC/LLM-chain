@@ -245,7 +245,31 @@ def measure_readout(path, attempts, width):
                                "equal_readout_groups": duplicates}
 
 
-def check_report(path, description, jobs, rows, spec, fixed_target=None, observe=None, readout_hash=None):
+def worker_descriptor(description, artifact):
+    # --describe-decoder alone publishes the registration disclosure. Rebuild it
+    # from the actual PALWTIR1 layout and the independently checked frame.
+    key = "hex64_program_disclosure_hex"
+    if key not in description:
+        return description
+    require(artifact is not None, "HEX64 disclosure requires the original --artifact")
+    with artifact.open("rb") as source:
+        magic, version, size, inner, program_size = struct.unpack("<8sHIHI", source.read(20))
+        require(magic == b"PALWTIR1" and version == inner == 1 and program_size + 10 <= size <= 64 << 20,
+                "invalid disclosure artifact header")
+        program = source.read(program_size)
+        require(len(program) == program_size and hashlib.blake2b(program).hexdigest() == description["program_blake2b512"],
+                "disclosure program mismatch")
+        layout_size, = struct.unpack("<I", source.read(4))
+        require(0 < layout_size <= size - program_size - 10, "invalid disclosure layout length")
+        layout = source.read(layout_size)
+        require(len(layout) == layout_size, "short disclosure layout")
+    base = decoder_bytes(description)
+    wire = u32s([layout_size, len(base)]) + layout + base + bytes.fromhex(description["canonical_hex"])
+    require(description[key] == wire.hex(), "HEX64 program disclosure mismatch")
+    return {name: value for name, value in description.items() if name != key}
+
+
+def check_report(path, description, jobs, rows, spec, fixed_target=None, observe=None, readout_hash=None, *, artifact=None):
     if description is None:
         # Managed writers append the descriptor after the record stream. Read it
         # first so the verifier can start with the independently pinned digest.
@@ -265,12 +289,13 @@ def check_report(path, description, jobs, rows, spec, fixed_target=None, observe
         jobs = {"records": DecoderReport(jobs).records()}
     with rows.open("rb") as stream:
         decision_rows = check({"decoder_spec": description, "records": records()}, jobs, stream, spec, fixed_target, readout_hash)
-    require(same_json(reader.metadata["decoder_spec"], description), "reported decoder descriptor mismatch")
+    require(same_json(reader.metadata["decoder_spec"], worker_descriptor(description, artifact)),
+            "reported decoder descriptor mismatch")
     check_readout_metadata(reader.metadata.get("readout"), description, decision_rows)
     return reader.metadata
 
 
-def write_target_candidates(report, description, jobs, rows, spec, target, output, output_budget=None):
+def write_target_candidates(report, description, jobs, rows, spec, target, output, output_budget=None, *, artifact=None):
     require(target is not None, "candidate export requires an independent fixed target")
     if output_budget is not None:
         uint(output_budget, 64)
@@ -298,7 +323,7 @@ def write_target_candidates(report, description, jobs, rows, spec, target, outpu
                 require(needed <= output_budget, f"candidate export needs {needed} bytes, budget {output_budget}")
             pending.write(chunk)
 
-        check_report(report, description, jobs, rows, spec, target, observe=capture)
+        check_report(report, description, jobs, rows, spec, target, observe=capture, artifact=artifact)
         output.write(header())
         pending.seek(0)
         shutil.copyfileobj(pending, output)
@@ -312,6 +337,7 @@ if __name__ == "__main__":
     parser.add_argument("expected_spec")
     parser.add_argument("--fixed-target", help="independently pinned 33-byte big-endian EXEC threshold in hex")
     parser.add_argument("--descriptor", type=Path, help="separate --describe-decoder JSON for single-pass managed report verification")
+    parser.add_argument("--artifact", type=Path, help="PALWTIR1 artifact for checking an external HEX64 program disclosure")
     parser.add_argument("--output-budget-bytes", type=int, help="maximum complete candidate export size in bytes")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--target-candidates", action="store_true", help="export verified local work records with Ticket strictly below the fixed target")
@@ -327,10 +353,10 @@ if __name__ == "__main__":
 
         description = json.loads(a.descriptor.read_bytes()) if a.descriptor is not None else None
         if a.target_candidates:
-            write_target_candidates(a.report, description, a.jobs, a.readout, a.expected_spec, a.fixed_target, sys.stdout, a.output_budget_bytes)
+            write_target_candidates(a.report, description, a.jobs, a.readout, a.expected_spec, a.fixed_target, sys.stdout, a.output_budget_bytes, artifact=a.artifact)
             sys.exit(0)
         metadata = check_report(a.report, description, a.jobs, a.readout, a.expected_spec, a.fixed_target,
-                                capture if a.measure_readout else None, verified_hash)
+                                capture if a.measure_readout else None, verified_hash, artifact=a.artifact)
         if a.measure_readout:
             whole, sample = measure_readout(a.readout, attempts, metadata["decoder_spec"]["width"])
             require(whole == verified_hash.hexdigest(), "Readout changed after verification")

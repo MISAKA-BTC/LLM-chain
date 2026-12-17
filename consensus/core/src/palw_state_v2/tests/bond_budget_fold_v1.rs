@@ -814,6 +814,139 @@ fn a_capital_assignment_is_refused_below_its_fence_and_by_d3_and_counts_once_sea
     }
 }
 
+fn register_two_budget_models() -> Vec<PalwConsensusObjectV2> {
+    let mut objects = register_class_and_bond();
+    objects.push(PalwConsensusObjectV2::ClassRegistered {
+        class_id: h64(2),
+        artifact_root: h64(12),
+        slash_value_per_pwu: 5,
+        pwu_rule: PalwPwuRuleV2::MaxPerAttempt(160),
+        initial_target: u128::MAX / 2,
+        share_permille: 0,
+        activation_daa: 0,
+        admission: None,
+    });
+    objects
+}
+
+#[test]
+fn t12_clock45_rejects_a_discounted_second_model_before_allocation() {
+    let mut objects = register_class_and_bond();
+    objects.push(registration(h64(2), 0, None));
+    let result = apply_palw_transition_v2(&PalwChainStateV2::genesis(), &params(), &ctx(1, 27_760, 1), &objects, None);
+    assert!(matches!(result, Err(PalwStateV2Error::SlashValueNotTheNetworks { class, got: 1, want: 5 }) if class == h64(2)));
+}
+
+/// clock45: an empty allocation leaves room for BASE without authorizing it.
+/// Season capital before the common-admission cut, then hold that allocation
+/// fixed while checking the genesis enrollment writer. No BFT vote is simulated.
+#[test]
+fn t12_clock45_base_block_room_and_mining_authorization_are_independent() {
+    use crate::config::params::{PALW_OVERLAY_WORKER_CARVE_PERMILLE_V1, PALW_T12_G14_18400_DAA_V1};
+    use crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1;
+    use crate::palw_producer_v2::{PalwProducerClassHoldV1, palw_lead_model_opportunity_v1, palw_producer_class_hold_v1};
+
+    let mut budget = mirror(PALW_T12_G14_18400_DAA_V1, None);
+    budget.allocation = Some((budget.from_daa, palw_model_bond_allocation_estimate_v1()));
+    let p = params().with_worker_carve_permille(PALW_OVERLAY_WORKER_CARVE_PERMILLE_V1).unwrap().with_bond_budget(Some(budget));
+    let (base, artifact, other) = (h64(1), h64(11), h64(2));
+    let objects = register_two_budget_models();
+    let (registered, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 27_760, 1), &objects, None);
+    let candidate = ctx(5, 29_201, 5);
+    let daa = candidate.daa_score;
+    let extras = PalwTransitionExtrasV1 {
+        kernel_route: Some(PalwKernelRouteExtrasV1 { network_domain: h64(71), ruleset_digest: h64(72), ..Default::default() }),
+        private_common_admission: true,
+        current_protocol_cut: Some(daa),
+        ..Default::default()
+    };
+    for (funded, room) in [(None, true), (Some(other), false), (Some(base), true)] {
+        let assignments = funded.map(|model| assignment(bond_key(1), vec![(model, 700)], 1));
+        let (assigned, _) = apply(&registered, &p, &ctx(2, 27_761, 2), assignments.as_slice(), None);
+        let (seasoning, _) = apply(&assigned, &p, &ctx(3, 28_480, 3), &[], None);
+        let (parent, _) = apply(&seasoning, &p, &ctx(4, 29_200, 4), &[], None);
+        let allocation = parent.bond_budget().unwrap();
+        assert_eq!(allocation.header.allocation.unwrap().index, 15);
+        assert_eq!(allocation.allocation_bootstrapping_v1(), funded.is_none());
+        let expected_units = if funded == Some(base) { 2 * PALW_BUDGET_BLOCK_UNIT_V1 } else { 0 };
+        assert_eq!(allocation.model_blocks_available_v1(&base, daa), expected_units);
+
+        let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+        palw_kernel_route_fold_v1::ensure_route_header(&mut b, &candidate).unwrap();
+        let check = |state: &PalwChainStateV2, authorized: bool| {
+            let hold = palw_producer_class_hold_v1(state, base, daa, true, extras.current_protocol_cut);
+            let lead = palw_lead_model_opportunity_v1(state, &p, &base, &artifact, false, daa);
+            assert_eq!(hold, (!authorized).then_some(PalwProducerClassHoldV1::MiningAuthorityNotEnrolled));
+            assert_eq!(lead, if room { Ok(()) } else { Err(PalwBudgetRefusalV1::ModelBlockOpportunity) });
+        };
+        check(&b.state, false);
+        common_admission::install_genesis_market(&mut b, base, artifact).unwrap();
+        check(&b.state, true);
+    }
+}
+
+/// epoch25/past.json supplies the four amounts and prior count. The block IDs and
+/// capital are synthetic. The candidate's scheduled subsidy is a fold input even
+/// when a heartbeat's own coinbase subsidy is zero (epoch25/compare.json).
+#[test]
+fn t12_epoch25_same_daa_allocation_reverts_each_selected_child() {
+    use crate::config::params::{
+        PALW_OVERLAY_WORKER_CARVE_PERMILLE_V1, PALW_T12_G14_18400_DAA_V1, PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI,
+    };
+
+    let mut budget = mirror(PALW_T12_G14_18400_DAA_V1, None);
+    budget.allocation = Some((budget.from_daa, palw_model_bond_allocation_estimate_v1()));
+    let p = params().with_worker_carve_permille(PALW_OVERLAY_WORKER_CARVE_PERMILLE_V1).unwrap().with_bond_budget(Some(budget));
+    let (registered, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 27_760, 1), &register_class_and_bond(), None);
+    let assign = assignment(bond_key(1), vec![(h64(1), 700)], 1);
+    let (assigned, _) = apply(&registered, &p, &ctx(2, 27_761, 2), &[assign], None);
+    let (mut state, _) = apply(&assigned, &p, &ctx(3, 28_480, 3), &[], None);
+
+    // Season through epoch 14. Two distinct selected blocks per DAA give
+    // 1,440 accruals in epoch 15. No pre-filled allocation header or delta.
+    let step = |parent: &PalwChainStateV2, id, daa| {
+        let point = PalwBlockContextV2 { subsidy: PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI, ..ctx(id, daa, id) };
+        apply(parent, &p, &point, &[], None)
+    };
+    for i in 0..1_440 {
+        state = step(&state, 4 + i, 29_200 + i / 2).0;
+    }
+    let (first, d1) = step(&state, 1_444, 29_920);
+    let (second, d2) = step(&first, 1_445, 29_920);
+    let (next, d3) = step(&second, 1_446, 29_921);
+    // One then two samples of 700 in the seven-epoch average give weights
+    // floor(100^1.5) and floor(200^1.5). Accrual alone creates no payout.
+    let mut roots = std::collections::HashSet::new();
+    for (child, index, start_daa, average, weight, accrued_sompi) in [
+        (&state, 15, 29_200, 100, 1_000, 460_921_896_115_200),
+        (&first, 16, 29_920, 200, 2_828, 320_084_650_080),
+        (&second, 16, 29_920, 200, 2_828, 640_169_300_160),
+        (&next, 16, 29_920, 200, 2_828, 960_253_950_240),
+    ] {
+        let sum_a = PalwAllocationWeightV1::from_u64(weight);
+        let budget = child.bond_budget().unwrap();
+        assert_eq!(budget.assignment_row(&bond_key(1)).unwrap().effective, [(h64(1), 700)]);
+        let model = budget.model_row(&h64(1)).unwrap();
+        assert_eq!((model.epoch, model.capital, model.weight), (index, average, sum_a));
+        assert_eq!(budget.header.allocation, Some(PalwAllocationEpochV1 { index, start_daa, sum_a, accrued_sompi }));
+        assert!(child.pending_payouts_iter().next().is_none());
+        assert!(roots.insert(child.state_root()));
+    }
+    let mut restored = next.clone();
+    let steps = [(&state, &first, &d1), (&first, &second, &d2), (&second, &next, &d3)];
+    for (parent, _, delta) in steps.iter().copied().rev() {
+        restored = revert_delta_v2(&restored, delta, &p).unwrap();
+        assert_eq!(&restored, parent);
+        assert_eq!(restored.state_root(), parent.state_root());
+    }
+    assert!(apply_delta_v2(&restored, &d2, &p).is_err(), "the second 29920 needs the first 29920");
+    for (_, child, delta) in steps {
+        restored = apply_delta_v2(&restored, delta, &p).unwrap();
+        assert_eq!(&restored, child);
+        assert_eq!(restored.state_root(), child.state_root());
+    }
+}
+
 /// **Tail `0xEF` is the bond budget's and nobody else's** — disjoint from the tails the neighbouring lanes took.
 #[test]
 fn the_bond_budget_tail_is_0xef_and_disjoint() {
@@ -1098,17 +1231,7 @@ fn the_model_allocation_clips_reward_only_and_unassigned_budget_is_never_minted(
     let run = |allocation: Option<u64>, assign: Option<Vec<(Hash64, u64)>>| -> (u64, u128, bool) {
         let p = armed_with(test_policy(1), allocation);
         let genesis = PalwChainStateV2::genesis();
-        let mut objects = register_class_and_bond();
-        objects.push(PalwConsensusObjectV2::ClassRegistered {
-            class_id: h64(2),
-            artifact_root: h64(12),
-            slash_value_per_pwu: 5,
-            pwu_rule: PalwPwuRuleV2::MaxPerAttempt(160),
-            initial_target: u128::MAX / 2,
-            share_permille: 0,
-            activation_daa: 0,
-            admission: None,
-        });
+        let objects = register_two_budget_models();
         let (mut s, _) = apply(&genesis, &p, &ctx(1, 100, 1), &objects, None);
         if let Some(assignments) = assign {
             let (next, _) = apply(&s, &p, &ctx(2, 101, 2), &[assignment(bond_key(1), assignments, 1)], None);
@@ -1187,17 +1310,7 @@ fn alpha_two_divides_the_realized_carve_four_to_one_and_every_block_replays() {
         policy: test_policy(1),
         allocation: Some((100, allocation)),
     }));
-    let mut objects = register_class_and_bond();
-    objects.push(PalwConsensusObjectV2::ClassRegistered {
-        class_id: h64(2),
-        artifact_root: h64(12),
-        slash_value_per_pwu: 5,
-        pwu_rule: PalwPwuRuleV2::MaxPerAttempt(160),
-        initial_target: u128::MAX / 2,
-        share_permille: 0,
-        activation_daa: 0,
-        admission: None,
-    });
+    let objects = register_two_budget_models();
     let genesis = PalwChainStateV2::genesis();
     let mut chain = vec![apply(&genesis, &p, &ctx(1, 100, 1), &objects, None)];
     let mut halves = vec![(h64(1), 400), (h64(2), 200)];

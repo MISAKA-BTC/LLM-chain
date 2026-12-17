@@ -38,6 +38,7 @@ fn ctx_for(ctx: &crate::node::Ctx, profile: &Profile) -> crate::node::Ctx {
         quiet: ctx.quiet,
         override_params_file: ctx.override_params_file.clone(),
         palw_drill_genesis_salt: ctx.palw_drill_genesis_salt.clone(),
+        paid_devnet: ctx.paid_devnet.clone(),
     }
 }
 
@@ -106,10 +107,60 @@ fn context_json(context: &kaspa_rpc_core::RpcPalwClassContext) -> serde_json::Va
     })
 }
 
+/// A DAG sample beside the model reads. Neither Classes nor ModelRegistry
+/// reports a block hash, even when the two samples happen to agree.
+#[derive(serde::Serialize)]
+struct ModelDagSample {
+    selected_hash: String,
+    selected_daa: Option<u64>,
+    virtual_daa: u64,
+}
+
+async fn model_dag_sample(reader: &crate::palw_derived::Reader) -> Option<ModelDagSample> {
+    let dag = reader.client.get_block_dag_info().await.ok()?;
+    let selected_daa = reader.client.get_block(dag.sink, false).await.ok()
+        .filter(|block| block.header.hash == dag.sink)
+        .map(|block| block.header.daa_score);
+    Some(ModelDagSample { selected_hash: dag.sink.to_string(), selected_daa, virtual_daa: dag.virtual_daa_score })
+}
+
+#[derive(serde::Serialize)]
+struct ModelListReads {
+    before: Option<ModelDagSample>,
+    classes_virtual_daa: u64,
+    // Reported value only. A zero may also mean an unavailable header.
+    registry_tip_daa: Option<u64>,
+    after: Option<ModelDagSample>,
+}
+
+impl ModelListReads {
+    fn summary(&self) -> String {
+        let daa = |score: Option<u64>| score.map(|n| n.to_string()).unwrap_or_else(|| "unknown".into());
+        let sample = |point: &Option<ModelDagSample>| match point {
+            Some(p) => format!("selected {} · header DAA {} · virtual DAA {}", p.selected_hash, daa(p.selected_daa), p.virtual_daa),
+            None => "unknown".to_string(),
+        };
+        let registry = match self.registry_tip_daa {
+            Some(0) => "0 (genesis or missing header)".to_string(),
+            other => daa(other),
+        };
+        format!(
+            "Separate reads · classes virtual DAA {} · registry tip DAA {} · response hashes unreported\nBefore  {}\nAfter   {}",
+            self.classes_virtual_daa, registry, sample(&self.before), sample(&self.after)
+        )
+    }
+}
+
 /// `misaka model list`: every class with what an operator or a holder asks of it.
 pub(crate) async fn model_list(ctx: &crate::node::Ctx, profile: Profile) -> CliResult {
     let ctx = ctx_for(ctx, &profile);
-    let reader = crate::palw_derived::connect(&ctx).await?;
+    let mut reader = crate::palw_derived::connect(&ctx).await?;
+    let before = model_dag_sample(&reader).await;
+    // A diagnostic RPC can close an older connection. Do not send the
+    // required class lookup down a socket that failed either optional read.
+    if before.as_ref().is_none_or(|point| point.selected_daa.is_none()) {
+        reader = crate::palw_derived::connect(&ctx).await?;
+    }
     let classes =
         reader.client.get_palw_classes().await.map_err(|e| {
             CliError::new(exit::CONNECTION, format!("getPalwClasses: {e} (a node older than ADR-0122 does not serve it)"))
@@ -121,10 +172,15 @@ pub(crate) async fn model_list(ctx: &crate::node::Ctx, profile: Profile) -> CliR
         let market = reader.client.get_palw_model_market(c.class_id.clone()).await.ok().filter(|m| m.found);
         rows.push((c, founding.map(|l| l.name.clone()).unwrap_or_default(), lines.map(|l| l.lines.len()).unwrap_or(0), market));
     }
-    // The context each class runs at (`getPalwClassContexts`), as this connection's LAST read: a node
-    // built before the op closes the WebSocket on it, and then the list prints without the column.
+    // Older nodes may close the WebSocket on this op. Subsequent diagnostics are optional.
     let contexts = reader.client.get_palw_class_contexts().await.ok().map(|r| class_contexts_by_id(r.classes));
     let registry = reader.client.get_palw_model_registry().await.ok();
+    let observations = ModelListReads {
+        before,
+        classes_virtual_daa: classes.tip_daa,
+        registry_tip_daa: registry.as_ref().filter(|r| r.available).map(|r| r.tip_daa),
+        after: model_dag_sample(&reader).await,
+    };
     let lifecycle: std::collections::HashMap<String, String> =
         registry.as_ref().map(|r| r.classes.iter().map(|c| (c.class_id.clone(), c.state.clone())).collect()).unwrap_or_default();
     if ctx.output == OutputFormat::Json {
@@ -145,12 +201,15 @@ pub(crate) async fn model_list(ctx: &crate::node::Ctx, profile: Profile) -> CliR
             .collect();
         println!(
             "{}",
-            serde_json::to_string_pretty(&json!({ "schema": "misaka.model.list.v1", "tip_daa": classes.tip_daa, "classes": doc }))
+            serde_json::to_string_pretty(&json!({
+                "schema": "misaka.model.list.v1", "tip_daa": classes.tip_daa, "classes": doc, "observations": observations
+            }))
                 .expect("serializable")
         );
         return Ok(());
     }
     println!("{}", paint::bold(&format!("MODELS · {} · {} classes at DAA {}", profile.network, rows.len(), classes.tip_daa)));
+    println!("{}", paint::dim(&observations.summary()));
     let context_header = if contexts.is_some() { format!("{:<11}", "CONTEXT") } else { String::new() };
     println!(
         "{}",
@@ -310,6 +369,11 @@ pub(crate) async fn model_status(ctx: &crate::node::Ctx, profile: Profile, selec
             "epoch": facts.as_ref().map(|f| json!({ "index": f.epoch_index, "produced": f.epoch_produced_blocks, "budget": f.epoch_budget_blocks })),
             "market": market.as_ref().map(|m| json!({ "open": market_from_response(m).is_open(), "price_sompi_per_position": m.price_sompi_per_position, "reserve_sompi": m.msk_reserve, "seed_pledged_sompi": m.seed_pledged_sompi, "seed_min_sompi": m.seed_min_sompi })),
             "tip_daa": tip,
+            "observations": {
+                "connection_virtual_daa": tip,
+                "classes_virtual_daa": table.tip_daa,
+                "producer_facts": facts.as_ref().map(|f| json!({ "chain_point": f.chain_point, "daa_score": f.daa_score })),
+            },
         });
         println!("{}", serde_json::to_string_pretty(&doc).expect("serializable"));
         return Ok(());
@@ -317,6 +381,10 @@ pub(crate) async fn model_status(ctx: &crate::node::Ctx, profile: Profile, selec
     let group = crate::operator::status::group;
     println!("{}", paint::bold(&format!("MODEL · {name} · {}", profile.network)));
     println!("{}", paint::dim(&format!("class {} · registered at DAA {}", class.id, group(row.registered_daa))));
+    println!("Separate reads · connection virtual DAA {tip} · classes virtual DAA {}", table.tip_daa);
+    if let Some(f) = &facts {
+        println!("Producer facts · chain point {} · evaluation DAA {}", f.chain_point, f.daa_score);
+    }
     println!();
     let epoch = facts.as_ref().map(|f| {
         if f.is_base_class {
@@ -1042,6 +1110,45 @@ pub(crate) async fn position_sell(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn model_list_separates_dag_samples_and_registry_from_classes() {
+        use super::{ModelDagSample, ModelListReads};
+        let sample = |hash: &str, selected_daa, virtual_daa| {
+            Some(ModelDagSample { selected_hash: hash.repeat(64), selected_daa: Some(selected_daa), virtual_daa })
+        };
+        let mut reads = ModelListReads {
+            before: sample("60", 30720, 30721),
+            classes_virtual_daa: 30721,
+            registry_tip_daa: Some(30720),
+            after: sample("e3", 30721, 30721),
+        };
+        let doc = serde_json::to_value(&reads).unwrap();
+        assert_eq!(doc["before"]["selected_daa"], 30720);
+        assert_eq!(doc["before"]["virtual_daa"], 30721);
+        assert_eq!(doc["classes_virtual_daa"], 30721);
+        assert_eq!(doc["registry_tip_daa"], 30720);
+        assert_ne!(doc["before"]["selected_hash"], doc["after"]["selected_hash"]);
+        assert!(reads.summary().contains("classes virtual DAA 30721 · registry tip DAA 30720"));
+        for daa in [30722, 30723] {
+            reads.before = sample("52", daa, daa);
+            reads.after = sample("52", daa, daa);
+            reads.classes_virtual_daa = daa;
+            reads.registry_tip_daa = Some(daa);
+            assert!(reads.summary().contains("response hashes unreported"));
+        }
+        // Same DAA alone does not identify a branch.
+        reads.after = sample("43", 30723, 30723);
+        let doc = serde_json::to_value(&reads).unwrap();
+        assert_eq!(doc["before"]["selected_daa"], doc["after"]["selected_daa"]);
+        assert_ne!(doc["before"]["selected_hash"], doc["after"]["selected_hash"]);
+        reads.registry_tip_daa = Some(0);
+        assert!(reads.summary().contains("genesis or missing header"));
+        reads.after = None;
+        reads.registry_tip_daa = None;
+        assert!(reads.summary().contains("registry tip DAA unknown"));
+        assert!(serde_json::to_value(&reads).unwrap()["after"].is_null());
+    }
+
     /// **ADR-0162: past the virtual fence nothing is owed** — no `--seed` pays nothing (the market is
     /// open), a seed is depth that opens nothing, and one after the first trade is refused.
     #[test]

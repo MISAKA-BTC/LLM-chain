@@ -1,0 +1,78 @@
+{
+  "checkpoint": {
+    "block": "df89d648810acc5a543e66c34b268e6858b2a468a1c5bf69d3045599aa0622ec3e3b43af9852e06c16fe0ed9fd2180dffcb762783ba382822e033539b50ac923",
+    "blue": 126792,
+    "daa": 30961,
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "palwCommitment": "d61995673e32c7c23c7491f98f4c8bf956a7e5bccf20fa9496ad28eb61b486ca43a6a8706fac09db623cfd31617fa54ae53b83342f9d63d3f6bca8e1fc12a666",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "parent": "78261847f32eade6bf091701d6d06826bd6e04cb7bef637f085c1a9893fc1123a1120bf8502eafd3acc1f377b58d05d9384f86e2c6081e7dd1bd3a870a6e9127",
+    "parentDaa": 30960,
+    "parentStateRoot": "d61995673e32c7c23c7491f98f4c8bf956a7e5bccf20fa9496ad28eb61b486ca43a6a8706fac09db623cfd31617fa54ae53b83342f9d63d3f6bca8e1fc12a666",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "utxoCommitment": "5a1914f3a1c34da8b2cc55b1b17d80afe7822789edfa73af742fc9f09c363142b9dc52be75faf55af399afb7ef59e71930dc05a332ecaf05f9a2b8144910c1c7"
+  },
+  "coinbaseSpendMaturityDaa": 600,
+  "diagnosticOnly": true,
+  "enrollmentEligibilityProven": false,
+  "observedCandidates": [
+    {
+      "ageAtParent": 16693,
+      "amountSompi": 6081608351,
+      "blockDaa": 14267,
+      "coinbase": true,
+      "outpoint": "0004533d5d92d418be4c7b6a6af3f67d3be4f5953db704204793b3026f1c2aefb6aaa2a5b1bd0d2c86c53768f31ee3084433c6b9d1e6ee4fa88aae36fd798fc2:2",
+      "role": "registration_candidate"
+    },
+    {
+      "ageAtParent": 23218,
+      "amountSompi": 243264334061,
+      "blockDaa": 7742,
+      "coinbase": true,
+      "outpoint": "0002221002a2a41872867f86648d35e38bf3081a6e57b74081b4430b9f9c8d087fb9a025c8f2e79d0d0e774d4a9af94275dfccf46f6a23fc28d488222bcd1d55:1",
+      "role": "registration_candidate"
+    },
+    {
+      "ageAtParent": 11108,
+      "amountSompi": 6081608351,
+      "blockDaa": 19852,
+      "coinbase": true,
+      "outpoint": "001f1b7c467795292bcd846d5bfd48ca60fe4b4a2ac66ffa9185783866963915871771427de8985539804bdc144c9f56f0f99ab15a3997c2d9a990e715e8d705:1",
+      "role": "consent"
+    }
+  ],
+  "observedFrom": "2026-12-16T13:45:02.093731+00:00",
+  "observedUntil": "2026-12-16T13:45:12.660532+00:00",
+  "peers": 4,
+  "registrationInputSelected": false,
+  "reservationMadeByProbe": false,
+  "spendabilityProven": false,
+  "virtualDaa": 30961,
+  "scriptCommit": "1811a7172781191302db796fdd1677e0431c116d",
+  "scope": "Original registration roots and consent candidate only. Read-only legacy nodes. No change ancestry or signed journal accessed.",
+  "qualified": false,
+  "deployed": false,
+  "probeSha256": "2086f5edcc812203d9b4ba0b299c30d9fc3419eb73f2d127b71f4a230a0e63db",
+  "previousAttempt": {
+    "exit": 1,
+    "reason": "sink_mismatch on closing checkpoint",
+    "logSha256": "f937ce5c8de5ab7f5f8944ff57c42908e38b79941f51c26ac21dfb1c561746de",
+    "discarded": true
+  },
+  "offlineRegression": {
+    "sha256": "8b9838d3da89ca4c5c5a43725687ced433b25a897d9f915c2e28cc08e856592d",
+    "exit": 0,
+    "suites": {
+      "drills/isolated-resident-controller/timing": 52,
+      "drills/tests": 404,
+      "ops": 354
+    }
+  },
+  "addressIndexDuplicateFixture": {
+    "beforeExit": 1,
+    "beforeLogSha256": "ea807bf256fc02205ac63b7e333ada9aafa9f92dfb8391748b312331fd94045e",
+    "afterExit": 0,
+    "afterLogSha256": "78ad7579d4adc849a0a705372f5fe0310fafaa440d32cbade44f69e8cfe4e122",
+    "targetedTests": 52
+  }
+}

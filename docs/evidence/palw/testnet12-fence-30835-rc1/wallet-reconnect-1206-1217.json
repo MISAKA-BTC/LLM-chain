@@ -1,0 +1,103 @@
+{
+  "accountScan": false,
+  "after": {
+    "exit": 0,
+    "history": {
+      "activity": 0,
+      "authority": 0,
+      "boundary": 0,
+      "due": 0,
+      "generation": 0,
+      "opening": 0,
+      "registration": 0,
+      "seat": 0
+    },
+    "matchingPeers": 4,
+    "nativePostStateRoot": null,
+    "selected": {
+      "block": "e49808cd61cb23e1abdaa21438d421b7598924ec8bc99939f95ffba01f82e5552209616971ccebfa015d243fbb505a54982b861e8ab0974285f003d87996931e",
+      "blue": 128002,
+      "daa": 31262,
+      "parentStateRoot": "23db886a94e8e3f6252e104824886065fb05b15211aecaf2be0ca180b3796457e56cdb734dbc15818255bb44c5cb635592f37cfb8d64e6d4678c5ea84e97ef2a"
+    },
+    "tipSha256": "d0347b3c3ba8078718c834a6eff6d94a6a864cfde330f1b0f422f9afd8ecba95"
+  },
+  "clientCommit": "72c77186e8f480af0c6e9c7693d5e3830a9fc9e5",
+  "diagnosticOnly": true,
+  "nodeJs": "f2ad597e6cf45f3aa189e510ae8fc4b5697bdbfda75d4013583048d09959519a",
+  "nodeUnits": {
+    "exit": 0,
+    "passed": 3,
+    "sha256": "f36501c9bdac66e6da3129ec5e485e8f4994ae27efe70660221fa4cd5658a882"
+  },
+  "peerSamples": [
+    {
+      "atJst": "2026-12-17T12:04:10.512230+09:00",
+      "exit": 0,
+      "reportSha256": "a08d9ea7be2a38edebf318d2261f3612846a74fa4279af5ea19da7f2fede7025",
+      "virtualDaa": [
+        [
+          31261,
+          31261
+        ],
+        [
+          31261,
+          31261
+        ]
+      ]
+    },
+    {
+      "atJst": "2026-12-17T12:04:39.710462+09:00",
+      "exit": 0,
+      "reportSha256": "25c9d75689e7258737d139105c7fb5a7ed526f1342c9e227e956264c84ce9219",
+      "virtualDaa": [
+        [
+          31261,
+          31261
+        ],
+        [
+          31262,
+          31262
+        ]
+      ]
+    },
+    {
+      "atJst": "2026-12-17T12:04:41.177864+09:00",
+      "exit": 0,
+      "reportSha256": "939045cb67bc4083820d3d3ffddad0c2489c01efafe7e81594ade1aa4751b6bb",
+      "virtualDaa": [
+        [
+          31262,
+          31262
+        ],
+        [
+          31262,
+          31262
+        ]
+      ]
+    },
+    {
+      "atJst": "2026-12-17T12:04:57.582936+09:00",
+      "exit": 0,
+      "reportSha256": "6663c81cd8628b6ec55bd3f204a360d491fbd662fb530ed5afd636c0de1cf2d6",
+      "virtualDaa": [
+        [
+          31262,
+          31262
+        ],
+        [
+          31262,
+          31262
+        ]
+      ]
+    }
+  ],
+  "perEncodingConnections": 2,
+  "perPeerEncodings": [
+    "SerdeJson",
+    "Borsh"
+  ],
+  "rollbackObserved": false,
+  "source": "4fc9348ec6f31892dca57ba2bf9e4d8705966407",
+  "wasm": "68518d106f6947ce2f8b06cec1dd242f4258eb3aaabababb6fabaeff67abf24d"
+}

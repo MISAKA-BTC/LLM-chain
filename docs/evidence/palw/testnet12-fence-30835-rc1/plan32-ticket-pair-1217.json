@@ -1,0 +1,88 @@
+{
+  "acceptancePassed": false,
+  "assignmentCount": 2,
+  "claimTransactions": 0,
+  "clock": "accelerated",
+  "closedNodes": 8,
+  "closure": {
+    "errors": [],
+    "freeBytes": 44097904640,
+    "observedUnixNs": 1797470278164352000,
+    "remainingNativePids": []
+  },
+  "diagnosticOnly": true,
+  "genesis": "e4840605a501bdd26aed8d4b9c128b623dda643c3f1a74fa61fd9bea9044f517d1ed3bc721c61f281b91bd8942913fce8535383ea7d836df7015d2ca2ca25aaf",
+  "measuredStarts": 2,
+  "monotonicIntervalNs": 609143616000,
+  "obligations": {
+    "actualClaimObligations": "UNKNOWN_UNTIL_PUBLIC_NATIVE_OBSERVATION",
+    "allObligationsSettled": false,
+    "collectionComplete": false,
+    "materialDeletionAuthorized": false,
+    "originalHolderDrainState": "NOT_REACHED",
+    "originalHolderDrainUntilDaa": 2034
+  },
+  "pair": [
+    {
+      "job": "d413e0b9daf90e6ca0922379a98d241a37a82afb476accf52be1e780dc3e304c25ec921a8265bdfe91d5e742fe88399190cb9a2874ac12b9c67e83d25c8407ce",
+      "missSha256": "af00e2874238ba4bde8d4be9d4b49c4e3159a8993a43f0bba055ea09472da5b1",
+      "receipt": {
+        "attempt": "d3c1eb2dd5817100d312599907b350c45755cbb84c75647ed7774d766cd388d1",
+        "close": "fa7dcdd1b8bca6960cbb60adc3ebeb1bdb16c60e1454ec6cd9ec2c52bc2a079de3e841fc49de52a6fd3c7f8b766d6d20b12c6e866177dfbe7536f34396c2de08",
+        "descriptor": "daeaf10f59652bf9c8445483119fcb8cbebecd59568d6a7971c3769ac23b1dd6c38a03fbb9076b8f3d74ce778230d36264c5a7bd89040061feedd24c5fe94ec8",
+        "registrationKey": "e1aa2f4c397fd15d19b3d989cad237dc5b53219ded8a3389242c8f41c577f2ba89baa337d7805b383b9c5a3c2e6807f0f4d05c803feae8ee2ed05732806fa011",
+        "result": {
+          "outcome": "ticket_misses_target",
+          "target": "008000000000000000000000000000000000000000000000000000000000000000",
+          "ticket": "d4c2ad8fca4f5d13112ad9e90b8e683aa645f81f206152e4b6d788d1c637daea",
+          "transactions": []
+        },
+        "slot": 0,
+        "targetHex": "008000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "slot": 0,
+      "startNs": 938741346607000
+    },
+    {
+      "job": "7af0d1300fdc61b4ced6ec3a998f9ddf1ee91ed845f57b2b151a693618244b6ac69393800077a8c0c37b081a5e9907656097759e3c3514b6408561c2c9d801b9",
+      "missSha256": "54fc1f534ae74022bec2442c05fd22c24e0e08758e2e108c4d472bc943392b54",
+      "receipt": {
+        "attempt": "f6c2423526548402c0c162133fbe78f182d11429335a8c27a4214d57df0cafdd",
+        "close": "7d68ddf0a249bc3f399f38d53c307d3e7a3aa79a72791d062f9cdc8c7e0b8e8f67ade7fffa0f3ea322be52f57db7c2f52b2a85976ac7bc0ccc094982708af0d0",
+        "descriptor": "daeaf10f59652bf9c8445483119fcb8cbebecd59568d6a7971c3769ac23b1dd6c38a03fbb9076b8f3d74ce778230d36264c5a7bd89040061feedd24c5fe94ec8",
+        "registrationKey": "e47704c7f70791af9607980f45363eae48c9c1889a95c890440e06b8e75c373272351caf794ab56424d88f5dae966b6be20ffe274ad9d485045b6667a8b1c3ba",
+        "result": {
+          "outcome": "ticket_misses_target",
+          "target": "008000000000000000000000000000000000000000000000000000000000000000",
+          "ticket": "f34922a9678a9d99878fa5ce5758d99202b6ddf071fcb7a0086f059f817b3650",
+          "transactions": []
+        },
+        "slot": 1,
+        "targetHex": "008000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "slot": 1,
+      "startNs": 939350490223000
+    }
+  ],
+  "retainedDatabases": true,
+  "sameProcess": true,
+  "sha256": {
+    "../lifecycle-admitted.json": "46c5ab0d4337c86178f3d6ec18cd54652e13bc32b89bdd384906ebc623d4bada",
+    "../ordinary-workers.log": "6669989b08c8d2ec4978e9b4e41939b73d5d3f2890b368b367ac729c4149ee60",
+    "../setup-timing.json": "d233a83a093c4c4d846560d7ea37e14fc5cd36bfa447277b403690e979307193",
+    "../stages.ndjson": "b2aabd16137568558e8cf1d72db2dfb0eb8bef29d559e1850f0a2aa427208691",
+    "../stop-obligations.json": "512d1abf15e42ad9c2ba769088f870f1e6347d2a3d070f183a56a16c21b5c604",
+    "manifest.json": "210c6dfd602f694741c6cc38a8e5fada06a05f56caff0cf79a9eb5d19b402fe6",
+    "observed-starts-2.json": "55477a9bdf6fb8d7a4a64a80a037819989d3812f9a50696c9e5a75bf6a6fbf38",
+    "worker-0-started.json": "1ee00261ab2fb5573d5078f49108a344f33445e90efd093adde502f8f5c094bb"
+  },
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "stoppedDAA": 1842,
+  "verdict": {
+    "processCode": 1,
+    "publicQualification": false,
+    "verified": false
+  },
+  "within600Seconds": false,
+  "workerBinarySha256": "cdd6380423e4cd16bb4cefbd380eefb9770aeeddb2b9b4e186ac5926134c23be"
+}

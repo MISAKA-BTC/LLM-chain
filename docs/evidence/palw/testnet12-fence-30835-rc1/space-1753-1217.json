@@ -1,0 +1,66 @@
+{
+  "measurement": {
+    "at": "Thu Dec 17 17:48:09 2026",
+    "manifest": "4eae46ccd3aceffc0ff5cc4b795aa89a8654643a017d3498ed2d44397782a37b",
+    "files": 885,
+    "bySource": {
+      "106253615-duplicate": {
+        "files": 422,
+        "allocated": 732999680,
+        "private": 2060288,
+        "zero": 420
+      },
+      "106253615-superseded": {
+        "files": 315,
+        "allocated": 2178617344,
+        "private": 358924288,
+        "zero": 208
+      },
+      "4c762ba94-duplicate": {
+        "files": 130,
+        "allocated": 409321472,
+        "private": 0,
+        "zero": 130
+      },
+      "4c762ba94-superseded": {
+        "files": 18,
+        "allocated": 109445120,
+        "private": 17924096,
+        "zero": 9
+      }
+    },
+    "immediateBytes": 378908672,
+    "free": 29649481728,
+    "minimum": 32177635910,
+    "projectedMargin": -2149245510,
+    "deleted": 0
+  },
+  "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "logDir": "fence-1235/space248",
+  "reviewExit": 0,
+  "prematureCleanupExit": 1,
+  "waitingForGate230": true,
+  "removed": 0,
+  "additional": [
+    {
+      "gate": 225,
+      "files": 44,
+      "immediateBytes": 1174573056
+    },
+    {
+      "gate": 226,
+      "files": 66,
+      "immediateBytes": 1456795648
+    }
+  ],
+  "sha256": {
+    "measure.py": "aaf20802cf079a69f6e1bab311bb4251af6b7cffe279f7b5769441c80c53f60f",
+    "initial.json": "aabc44afe781fd6d73e2f399e85c6ff40833fce9d49859d166cf89d19ec5c360",
+    "inventory.json": "693de1e89c16c80bf767663c3918962d060a29ca9e2ea0bd810147f570cbdca0",
+    "project.py": "56115d475c2bee3cfae48487f378545c853447b99e84eb867f0e6aed4951f257",
+    "guard2.py": "7884e34b700f4ba79d508e76d154838464aa586a54fce75f23d11f8679353a58",
+    "review.log": "53afb91c545538bed90b476ce09671e8d576e9c6b0849eefe6d97aa0c7b03aca",
+    "early.log": "0f7a0e40ac17e5f84ff2455a94ec46964a00578ce6aee845fc0a46ffe462acae",
+    "standby.py": "6f7ad03f87a85d42a1bade5d31912997520a3ad48807614a6c5af7e3aad19433"
+  }
+}

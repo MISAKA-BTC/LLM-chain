@@ -1,0 +1,169 @@
+{
+  "scope": "Isolated test process measurements. Not live 8-node admission or a new working-set threshold.",
+  "test": "paid_hex64::retained_replay_test::shortest_registered_job_retains_authenticated_tiles",
+  "positions": 98,
+  "archivePerRunBytes": 343216384,
+  "vmPageBytes": 16384,
+  "single": {
+    "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "testSha256": "808ff030e71f47847d7ff8143e972c3934f38c924a717e4aeb5bc223fd10887b",
+    "modelSha256": "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f",
+    "sharedFile": true,
+    "summary": [
+      {
+        "sha256": "b180a6b4df97607f306b6c7f30327c3ef1a6040e42c65b37ee29efb252269964",
+        "rss": 2199257088,
+        "footprint": 319244784,
+        "seconds": 14.83
+      }
+    ],
+    "rawSha256": "e40e51f73850d8ace2bf896694758d2a186340cd2301e548055afe40a778127a",
+    "samples": 112,
+    "vmNearSeconds": 3.076,
+    "mappings": [
+      {
+        "index": 0,
+        "virtualPages": 113934,
+        "residentPages": 113932,
+        "dirtyPages": 0,
+        "swappedPages": 0
+      }
+    ],
+    "sampledPeakSumRssBytes": 2199011328,
+    "sampledPeakSumFootprintBytes": 318867952,
+    "freeBefore": 38780403712,
+    "freeAfter": 38780395520,
+    "sampledMinDiskBytes": 38508810240,
+    "swapins": 0,
+    "swapouts": 0
+  },
+  "concurrentFour": {
+    "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "testSha256": "808ff030e71f47847d7ff8143e972c3934f38c924a717e4aeb5bc223fd10887b",
+    "modelSha256": "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f",
+    "sharedFile": true,
+    "summary": [
+      {
+        "sha256": "5da5b4bb7588e4f90551a42c02c22f7d874a58d489d7abd1c4d74b1dfc3967a2",
+        "rss": 2198355968,
+        "footprint": 315443696,
+        "seconds": 30.13
+      },
+      {
+        "sha256": "5bdb16927383d3b59a01ce58032279ff101d3aa169e44c64085d5d96f20c4792",
+        "rss": 2199781376,
+        "footprint": 316148208,
+        "seconds": 30.13
+      },
+      {
+        "sha256": "5ae8c39f64eecb178d65f4c97c42397e9d5268a6f9b6781abdb2fb2b2939df09",
+        "rss": 2197602304,
+        "footprint": 314264048,
+        "seconds": 30.17
+      },
+      {
+        "sha256": "ce88921655d30341bf10b4159664fa8074540ca7c25571d3bd6ccd30e1792da8",
+        "rss": 2196291584,
+        "footprint": 312461784,
+        "seconds": 30.11
+      }
+    ],
+    "rawSha256": "6a35c53386ff64fd4ccf131f7afcdc148b6bac70e6df3a37b2489ac34f752ca0",
+    "samples": 221,
+    "vmNearSeconds": 11.8232,
+    "mappings": [
+      {
+        "index": 0,
+        "virtualPages": 113934,
+        "residentPages": 113932,
+        "dirtyPages": 0,
+        "swappedPages": 0
+      },
+      {
+        "index": 1,
+        "virtualPages": 113934,
+        "residentPages": 113932,
+        "dirtyPages": 0,
+        "swappedPages": 0
+      },
+      {
+        "index": 2,
+        "virtualPages": 113934,
+        "residentPages": 113932,
+        "dirtyPages": 0,
+        "swappedPages": 0
+      },
+      {
+        "index": 3,
+        "virtualPages": 113934,
+        "residentPages": 113932,
+        "dirtyPages": 0,
+        "swappedPages": 0
+      }
+    ],
+    "sampledPeakSumRssBytes": 8789147648,
+    "sampledPeakSumFootprintBytes": 1255106472,
+    "freeBefore": 38780252160,
+    "freeAfter": 38780198912,
+    "sampledMinDiskBytes": 37358948352,
+    "swapins": 0,
+    "swapouts": 0
+  },
+  "fixtureOutputBytes": 7925,
+  "fixtureFourSerialChildren": {
+    "logSha256": "10bf8a2ba769fa5c9126ecdc3528aef7f240c8439ee24056342264762907a2ce",
+    "exit": 0,
+    "rssBytes": [
+      39223296,
+      39239680,
+      39223296
+    ],
+    "medianRssBytes": 39223296
+  },
+  "overBudgetPipe": {
+    "bytes": 33554432,
+    "limit": 16777216,
+    "fixtureSha256": "2360aa097b7fe45d57fc966a56d83ad0dc7ea6a195dda6ef4c8777ec031b4c17",
+    "before": {
+      "source": "d27a808c8",
+      "result": "buffered",
+      "logSha256": "c39fb03a506ca55439a335d1212916c3e6e461bcb0d220c65b13209b709de8b1",
+      "exit": 0,
+      "rssBytes": [
+        121044992,
+        121159680,
+        121028608
+      ],
+      "medianRssBytes": 121044992
+    },
+    "after": {
+      "source": "7d3339ddf",
+      "result": "ReceiptTooLarge",
+      "logSha256": "0b76f580390fb22c3468c9fbd5d32fce1982db97b1c9607132fe9529386ce1ec",
+      "exit": 0,
+      "rssBytes": [
+        56639488,
+        55951360,
+        56000512
+      ],
+      "medianRssBytes": 56000512
+    }
+  },
+  "hostObservationUtc": "2026-12-16T10:15:59.496693+00:00",
+  "capacity": {
+    "peakNodesBytes": 9328541696,
+    "largestDrawdownBytes": 3441618944,
+    "laneBytes": 2483027968,
+    "lanes": 4,
+    "requiredMemoryBytes": 27801159936,
+    "estimatedMemoryBytes": 26113401159,
+    "memoryMarginBytes": -1687758777,
+    "requiredDiskBytes": 32177635910,
+    "freeDiskBytes": 38760636416,
+    "diskMarginBytes": 6583000506,
+    "belowMinimum": true
+  },
+  "capacityExit": 2,
+  "liveStateCarriageMemoryMeasured": false,
+  "launch": false
+}

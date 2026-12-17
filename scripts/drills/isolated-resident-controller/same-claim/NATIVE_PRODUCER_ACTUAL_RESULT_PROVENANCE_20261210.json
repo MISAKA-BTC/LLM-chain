@@ -1,0 +1,83 @@
+{
+  "schema": "root-native-producer-actual-result-source-provenance-v1",
+  "sources": [
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_locks_v9.py",
+        "sha256": "de26009d496b56076d970d58d8ea1305bd09e08148e419b06e752e72d2929845"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_locks_v9.py"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/ordinary_fee_coordinator_v4.py",
+        "sha256": "3d38825044a1ad128dd629807080c21ecd8a108ec2ebc13f45d17913413e9b6f"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/ordinary_fee_coordinator_v4.py"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/normal_replacement_batch_locks_v9.py",
+        "sha256": "3e302ff282c14cafde25ebff9ab4f61a017080f284dfe4a28d0a6bdf7404b484"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/normal_replacement_batch_locks_v9.py"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/NATIVE_PRODUCER_V9_MANIFEST.json",
+        "sha256": "40a9548abee404995cbdd32866be56d158a3a2d9f31d7d78c20e5e57f63e75e5"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/NATIVE_PRODUCER_V9_MANIFEST.json"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/NATIVE_PRODUCER_V9.ja.md",
+        "sha256": "bfc5f0b114e1e0712618eb1ddecccea083da1a073cfb85e925e522d9c7784eb6"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/NATIVE_PRODUCER_V9.ja.md"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continue_fee_prefix_v4_bounded.py",
+        "sha256": "216b07dab8667327abcc299dda520464e9f2e98eaa6868f5c6927f9b1b09e047"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/continue_fee_prefix_v4_bounded.py"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-fee-bounded-runner-review-01/BOUNDED_FEE_RUNNER_REVIEW_01.ja.md",
+        "sha256": "d8da7d91550707c1acf3ba78fafa1fa7c4d970a1857c0bd2f2caadb8d558b35b"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/BOUNDED_FEE_RUNNER_REVIEW_01.ja.md"
+    }
+  ],
+  "delivery": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/NATIVE_PRODUCER_V9_DELIVERY.json",
+    "sha256": "df23d670e241d08729ac6a5246457a7fcf22b2fe905c1f16ced90fa0ebd67c04"
+  },
+  "actualOperation": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-cohort6-fee-round010-v9-operation-01/operation.json",
+    "sha256": "7d74241fcef23ca44ed51038490d5fa5e3279fc83067ffe674027827e221ceea"
+  },
+  "actualAccepted": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/ordinary-fee-coins/runs/cohort-0006-prep-000/round-010/accepted.json",
+    "sha256": "914fa7ade29cac5230cdbb13dec1229b46a0fe88e9d7d20e69e5c4aa62f1187d"
+  },
+  "actualSelectedChildren": 4,
+  "actualBodyCounts": [
+    3,
+    1,
+    0,
+    0
+  ],
+  "firstProposalMatchedActualBody": false,
+  "newSignatures": 0,
+  "newSubmissions": 0,
+  "boundedRunnerSourceReview": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-fee-bounded-runner-review-01/review.json",
+    "sha256": "4344a780e300ac18f4157da93dd7607579e66466ef7cc07e9e4a0e8dca4d19be"
+  },
+  "fullPhysicalFeeSetCompleteAtThisSnapshot": false,
+  "sameClaimSettlementInferred": false,
+  "publicDeployment": false
+}

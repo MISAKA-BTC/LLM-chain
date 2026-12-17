@@ -408,6 +408,11 @@ pub struct StorageSnapshot {
 }
 
 impl StorageSnapshot {
+    /// Actual scanned bytes without outstanding reservations.
+    pub fn measured_bytes(&self) -> Option<u64> {
+        self.usage_known.then(|| sum_scanned_bytes(&self.scanned))
+    }
+
     pub fn summary_line(&self) -> String {
         let cats =
             StorageCategory::ALL.iter().map(|c| format!("{}={}", c.name(), self.charge[c.index()])).collect::<Vec<_>>().join(" ");
@@ -425,6 +430,9 @@ impl StorageSnapshot {
 
 #[derive(Default)]
 struct State {
+    // Included in PalwRetained reservations until a full scan started
+    // after publication succeeds. A scan racing publication cannot retire it.
+    retained_pending_scan: u64,
     usage_known: bool,
     scanned: [u64; STORAGE_CATEGORY_COUNT],
     reserved: [u64; STORAGE_CATEGORY_COUNT],
@@ -484,11 +492,7 @@ impl StorageBudget {
     /// Assign every byte under `path` to `category` (longest prefix wins). Replaces an earlier
     /// assignment of the same path.
     pub fn assign_path(&self, path: impl Into<PathBuf>, category: StorageCategory) {
-        let path = path.into();
-        let mut paths = self.paths.lock();
-        paths.retain(|(p, _)| *p != path);
-        paths.push((path, category));
-        paths.sort_by_key(|(p, _)| std::cmp::Reverse(p.as_os_str().len()));
+        assign_storage_path(&mut self.paths.lock(), path.into(), category);
     }
 
     /// Forget an assignment (its bytes fall back to the next-longest prefix).
@@ -707,12 +711,17 @@ impl StorageBudget {
     /// Scan and probe, without changing the pause state.
     pub fn refresh_measurement(&self) {
         let _measurement = self.measurement_lock.lock();
+        let published = self.state.lock().retained_pending_scan;
         let scanned = self.scan();
         let free = (self.probe)(&self.config.root);
         let mut state = self.state.lock();
         state.usage_known = scanned.is_ok();
         match scanned {
-            Ok(counts) => state.scanned = counts,
+            Ok(counts) => {
+                state.scanned = counts;
+                state.reserved[StorageCategory::PalwRetained.index()] -= published;
+                state.retained_pending_scan -= published;
+            }
             Err(error) => log::warn!("[storage] incomplete allocation scan: {error}"),
         }
         state.physical_free = free;
@@ -817,65 +826,137 @@ impl StorageBudget {
     /// Allocated bytes per category, from a walk of the root and every registered path.
     fn scan(&self) -> std::io::Result<[u64; STORAGE_CATEGORY_COUNT]> {
         let paths = self.paths.lock().clone();
-        let mut out = [0u64; STORAGE_CATEGORY_COUNT];
         #[cfg(unix)]
-        let disclosures =
-            scan_holder_disclosures(self.config.qf1_holder_dir.as_deref(), &mut out[StorageCategory::PalwRetained.index()])?;
-        // Aliases within a category share one allocation. Across categories each
-        // owner still needs headroom for its own reservation envelope.
-        #[cfg(unix)]
-        let mut category_links = std::collections::HashSet::new();
-        // An external assignment may itself contain other assignments or the managed root.
-        // Walk each outermost tree once, still attributing files by the longest prefix.
-        for (top, _) in &paths {
-            if paths.iter().any(|(other, _)| other != top && top.starts_with(other)) {
-                continue;
-            }
-            let mut charge = |file: &Path, meta: &std::fs::Metadata| {
-                #[cfg(unix)]
-                if !disclosures.is_empty() {
-                    use std::os::unix::fs::MetadataExt;
-                    if disclosures.contains(&(meta.dev(), meta.ino())) {
-                        return;
-                    }
-                }
-                let category = classify(&paths, file);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    if meta.nlink() > 1 && !category_links.insert((category.index(), meta.dev(), meta.ino())) {
-                        return;
-                    }
-                }
-                out[category.index()] = out[category.index()].saturating_add(allocated_bytes(meta));
-            };
-            if top != &self.config.root {
-                match std::fs::metadata(top) {
-                    Ok(meta) if meta.is_file() => {
-                        charge(top, &meta);
-                        continue;
-                    }
-                    Ok(_) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(err) => return Err(std::io::Error::new(err.kind(), format!("{}: {err}", top.display()))),
-                }
-            }
-            walk(top, &mut charge)?;
-        }
-        // Compaction may remove optional descendants during a walk. The managed
-        // root itself must still be readable, even if an outer assignment covered it.
-        std::fs::read_dir(&self.config.root)?;
-        Ok(out)
+        let holder_dir = self.config.qf1_holder_dir.as_deref();
+        #[cfg(not(unix))]
+        let holder_dir = None;
+        scan_managed_paths(&self.config.root, &paths, holder_dir, &|| false)
     }
+}
+
+/// Periodic storage telemetry for a node without a storage cap. The cache
+/// starts empty and a failed scan invalidates the current observation.
+pub struct StorageUsage {
+    root: PathBuf,
+    paths: Vec<(PathBuf, StorageCategory)>,
+    holder_dir: Option<PathBuf>,
+    measured_bytes: Mutex<Option<u64>>,
+}
+
+impl StorageUsage {
+    pub fn new(root: PathBuf, paths: impl IntoIterator<Item = (PathBuf, StorageCategory)>, holder_dir: Option<PathBuf>) -> Self {
+        let mut assigned = vec![(root.clone(), StorageCategory::Other)];
+        for (path, category) in paths {
+            assign_storage_path(&mut assigned, path, category);
+        }
+        Self { root, paths: assigned, holder_dir, measured_bytes: Mutex::new(None) }
+    }
+
+    pub fn refresh(&self) -> std::io::Result<()> {
+        self.refresh_until(|| false)
+    }
+
+    /// Only the optional telemetry walk may be cancelled. A partial scan
+    /// cannot replace a complete sample or influence storage enforcement.
+    pub fn refresh_until(&self, cancelled: impl Fn() -> bool) -> std::io::Result<()> {
+        let measured = scan_managed_paths(&self.root, &self.paths, self.holder_dir.as_deref(), &cancelled);
+        *self.measured_bytes.lock() = measured.as_ref().ok().map(|counts| sum_scanned_bytes(counts));
+        measured.map(|_| ())
+    }
+
+    pub fn measured_bytes(&self) -> Option<u64> {
+        *self.measured_bytes.lock()
+    }
+}
+
+fn assign_storage_path(paths: &mut Vec<(PathBuf, StorageCategory)>, path: PathBuf, category: StorageCategory) {
+    paths.retain(|(existing, _)| *existing != path);
+    paths.push((path, category));
+    paths.sort_by_key(|(path, _)| std::cmp::Reverse(path.as_os_str().len()));
+}
+
+fn sum_scanned_bytes(counts: &[u64; STORAGE_CATEGORY_COUNT]) -> u64 {
+    counts.iter().copied().fold(0, u64::saturating_add)
+}
+
+fn check_scan_cancelled(cancelled: &impl Fn() -> bool) -> std::io::Result<()> {
+    if cancelled() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
+fn scan_managed_paths(
+    root: &Path,
+    paths: &[(PathBuf, StorageCategory)],
+    _holder_dir: Option<&Path>,
+    cancelled: &impl Fn() -> bool,
+) -> std::io::Result<[u64; STORAGE_CATEGORY_COUNT]> {
+    check_scan_cancelled(cancelled)?;
+    let mut out = [0u64; STORAGE_CATEGORY_COUNT];
+    #[cfg(unix)]
+    let disclosures = scan_holder_disclosures(_holder_dir, &mut out[StorageCategory::PalwRetained.index()], cancelled)?;
+    // Aliases within a category share one allocation. Across categories each
+    // owner still needs headroom for its own reservation envelope.
+    #[cfg(unix)]
+    let mut category_links = std::collections::HashSet::new();
+    // An external assignment may itself contain other assignments or the managed root.
+    // Walk each outermost tree once, still attributing files by the longest prefix.
+    for (top, _) in paths {
+        check_scan_cancelled(cancelled)?;
+        if paths.iter().any(|(other, _)| other != top && top.starts_with(other)) {
+            continue;
+        }
+        let mut charge = |file: &Path, meta: &std::fs::Metadata| {
+            #[cfg(unix)]
+            if !disclosures.is_empty() {
+                use std::os::unix::fs::MetadataExt;
+                if disclosures.contains(&(meta.dev(), meta.ino())) {
+                    return;
+                }
+            }
+            let category = classify(paths, file);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.nlink() > 1 && !category_links.insert((category.index(), meta.dev(), meta.ino())) {
+                    return;
+                }
+            }
+            out[category.index()] = out[category.index()].saturating_add(allocated_bytes(meta));
+        };
+        if top.as_path() != root {
+            match std::fs::metadata(top) {
+                Ok(meta) if meta.is_file() => {
+                    charge(top, &meta);
+                    continue;
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(std::io::Error::new(err.kind(), format!("{}: {err}", top.display()))),
+            }
+        }
+        walk(top, &mut charge, cancelled)?;
+    }
+    // Compaction may remove optional descendants during a walk. The managed
+    // root itself must still be readable, even if an outer assignment covered it.
+    check_scan_cancelled(cancelled)?;
+    std::fs::read_dir(root)?;
+    Ok(out)
 }
 
 /// Account for durable End disclosures even when the configured holder is outside the managed tree.
 #[cfg(unix)]
-fn scan_holder_disclosures(directory: Option<&Path>, bytes: &mut u64) -> std::io::Result<std::collections::HashSet<(u64, u64)>> {
+fn scan_holder_disclosures(
+    directory: Option<&Path>,
+    bytes: &mut u64,
+    cancelled: &impl Fn() -> bool,
+) -> std::io::Result<std::collections::HashSet<(u64, u64)>> {
     use std::os::unix::fs::MetadataExt;
     let mut files = std::collections::HashSet::new();
     let Some(dir) = directory else { return Ok(files) };
     for entry in std::fs::read_dir(dir)? {
+        check_scan_cancelled(cancelled)?;
         let entry = entry?;
         let name = entry.file_name();
         let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".end")) else { continue };
@@ -909,16 +990,18 @@ fn classify(paths: &[(PathBuf, StorageCategory)], file: &Path) -> StorageCategor
 
 /// Do not follow descendant symlinks. A missing entry is normal during compaction,
 /// and optional assigned paths may not exist yet. Other errors invalidate the scan.
-fn walk(top: &Path, f: &mut impl FnMut(&Path, &std::fs::Metadata)) -> std::io::Result<()> {
+fn walk(top: &Path, f: &mut impl FnMut(&Path, &std::fs::Metadata), cancelled: &impl Fn() -> bool) -> std::io::Result<()> {
     use std::{fs, io::ErrorKind};
     let mut dirs = vec![top.to_path_buf()];
     while let Some(dir) = dirs.pop() {
+        check_scan_cancelled(cancelled)?;
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == ErrorKind::NotFound => continue,
             Err(err) => return Err(std::io::Error::new(err.kind(), format!("{}: {err}", dir.display()))),
         };
         for entry in entries {
+            check_scan_cancelled(cancelled)?;
             let path = entry?.path();
             let meta = match fs::symlink_metadata(&path) {
                 Ok(meta) => meta,
@@ -955,7 +1038,7 @@ pub fn disk_usage(path: &Path) -> u64 {
         return allocated_bytes(&meta);
     }
     let mut total = 0u64;
-    let _ = walk(path, &mut |_, meta| total = total.saturating_add(allocated_bytes(meta)));
+    let _ = walk(path, &mut |_, meta| total = total.saturating_add(allocated_bytes(meta)), &|| false);
     total
 }
 
@@ -1022,6 +1105,63 @@ pub struct StorageReservation {
 impl StorageReservation {
     pub fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    /// Minimum *fresh* free space for the outstanding writes. Published
+    /// material already affects a new volume probe even before the scanner
+    /// sees it. Snapshot first so a concurrent publication cannot be missed
+    /// both here and by the subsequent filesystem probe.
+    pub fn required_free_before_retained_write(&self) -> Option<u64> {
+        let state = self.budget.state.lock();
+        self.required_free(&state)
+    }
+
+    fn required_free(&self, state: &State) -> Option<u64> {
+        self.budget.pending(state).checked_sub(state.retained_pending_scan)?.checked_add(self.budget.config.physical_margin_bytes)
+    }
+
+    /// Check the target volume before creating an independent scratch directory.
+    /// A point-in-time check only. Do not scan, reclaim or hold the state lock during I/O.
+    pub fn check_fresh_allocation(&self, path: &Path) -> Result<(), StorageRefusal> {
+        let refused = |reason, available| StorageRefusal { category: self.category, requested: self.bytes, reason, available };
+        let required_now = || {
+            let state = self.budget.state.lock();
+            if state.paused {
+                return Err(refused(StorageRefusalReason::Paused, 0));
+            }
+            if !state.usage_known {
+                return Err(refused(StorageRefusalReason::UnknownUsage, 0));
+            }
+            // The last scan can belong to a deleted generation. No outstanding
+            // reservation in this envelope can rely on those bytes being written.
+            let extra = match self.category.reservation_mode() {
+                ReservationMode::Additive => 0,
+                ReservationMode::Envelope => {
+                    let i = self.category.index();
+                    state.reserved[i].min(state.scanned[i])
+                }
+            };
+            self.required_free(&state)
+                .and_then(|bytes| bytes.checked_add(extra))
+                .ok_or_else(|| refused(StorageRefusalReason::PhysicalVolume, 0))
+        };
+        let before = required_now()?;
+        let free = (self.budget.probe)(path).ok_or_else(|| refused(StorageRefusalReason::UnknownVolume, 0))?;
+        let required = before.max(required_now()?);
+        if free < required {
+            let other = required.saturating_sub(self.bytes);
+            return Err(refused(StorageRefusalReason::PhysicalVolume, free.saturating_sub(other)));
+        }
+        Ok(())
+    }
+
+    /// Keep the written part of a retained-material reservation charged until
+    /// a complete measurement. Drop releases only the unused estimate.
+    pub fn handoff_retained(&mut self, bytes: u64) {
+        assert_eq!(self.category, StorageCategory::PalwRetained);
+        assert!(bytes <= self.bytes);
+        self.budget.state.lock().retained_pending_scan += bytes;
+        self.bytes -= bytes;
     }
 
     pub fn category(&self) -> StorageCategory {
@@ -1123,6 +1263,57 @@ pub const STORAGE_TMP_DIR: &str = "storage-tmp";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uncapped_storage_usage_reports_only_a_complete_measurement() {
+        let temp = tempdir("uncapped-usage");
+        let root = temp.join("node");
+        let external = temp.join("logs");
+        std::fs::create_dir(&root).unwrap();
+        let usage = StorageUsage::new(root.clone(), [(external.clone(), StorageCategory::Logs)], None);
+        assert_eq!(usage.measured_bytes(), None);
+        usage.refresh().unwrap();
+        assert_eq!(usage.measured_bytes(), Some(0));
+
+        std::fs::create_dir(&external).unwrap();
+        let sst = root.join("000001.sst");
+        let log = external.join("kaspad.log");
+        std::fs::write(&sst, [1; 4_096]).unwrap();
+        std::fs::write(&log, [2; 4_096]).unwrap();
+        assert_eq!(usage.measured_bytes(), Some(0), "the read does not rescan");
+        usage.refresh().unwrap();
+        let actual = allocated_bytes(&std::fs::metadata(&sst).unwrap()) + allocated_bytes(&std::fs::metadata(&log).unwrap());
+        assert!(actual > 0);
+        assert_eq!(usage.measured_bytes(), Some(actual));
+
+        let checks = std::cell::Cell::new(0);
+        let cancelled = usage.refresh_until(|| {
+            checks.set(checks.get() + 1);
+            checks.get() > 3
+        });
+        assert_eq!(cancelled.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(usage.measured_bytes(), None);
+        usage.refresh().unwrap();
+        assert_eq!(usage.measured_bytes(), Some(actual));
+
+        std::fs::rename(&root, temp.join("missing")).unwrap();
+        assert!(usage.refresh().is_err());
+        assert_eq!(usage.measured_bytes(), None);
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn capped_storage_sample_excludes_reservations_and_stale_counts() {
+        let mut sample = StorageSnapshot::default();
+        sample.reserved[StorageCategory::ActiveDb.index()] = 1_024;
+        assert_eq!(sample.measured_bytes(), None);
+        sample.usage_known = true;
+        assert_eq!(sample.measured_bytes(), Some(0));
+        sample.scanned[StorageCategory::ActiveDb.index()] = 256;
+        assert_eq!(sample.measured_bytes(), Some(256));
+        sample.usage_known = false;
+        assert_eq!(sample.measured_bytes(), None);
+    }
     use std::sync::atomic::AtomicU64;
 
     const MB: u64 = 1_000_000;
@@ -1197,6 +1388,74 @@ mod tests {
         b.assign_path(root.join("logs"), StorageCategory::Logs);
         b.assign_path(root.join(STORAGE_TMP_DIR), StorageCategory::IbdSpill);
         b
+    }
+
+    #[test]
+    fn retained_handoff_holds_written_bytes_until_the_next_complete_scan() {
+        let root = tempdir("producer-handoff");
+        let budget = budget_50mb(&root, 100 * MB);
+        budget.refresh_measurement();
+        let category = StorageCategory::PalwRetained;
+        let mut hold = budget.reserve(category, 3 * MB).unwrap();
+        let path = root.join("palw-retention/attempt.partial");
+        write_file(&path, MB);
+        hold.handoff_retained(2 * MB);
+        drop(hold);
+        assert_eq!(budget.snapshot().reserved[category.index()], 2 * MB);
+        assert!(budget.reserve(category, 2 * MB).is_err());
+        let other = budget.reserve(category, MB).unwrap();
+        let competitor = budget.reserve(StorageCategory::Logs, MB).unwrap();
+        assert_eq!(other.required_free_before_retained_write(), Some(2 * MB));
+        drop(competitor);
+        assert_eq!(other.required_free_before_retained_write(), Some(MB));
+        budget.refresh_measurement();
+        assert_eq!(budget.snapshot().scanned[category.index()], allocated_bytes(&path.metadata().unwrap()));
+        assert_eq!(budget.snapshot().reserved[category.index()], MB);
+        drop(other);
+        budget.refresh_measurement();
+        assert_eq!(budget.snapshot().reserved[category.index()], 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retained_publication_during_a_scan_waits_for_the_following_scan() {
+        use std::sync::Barrier;
+        let root = tempdir("producer-race");
+        let gate = Arc::new(Barrier::new(2));
+        let armed = Arc::new(AtomicBool::new(false));
+        let probe = {
+            let gate = gate.clone();
+            let armed = armed.clone();
+            Arc::new(move |_: &Path| {
+                if armed.swap(false, Ordering::SeqCst) {
+                    gate.wait();
+                    gate.wait();
+                }
+                Some(100 * MB)
+            })
+        };
+        let mut config = StorageBudgetConfig::for_cap(root.clone(), 50 * MB);
+        config.safety_margin_bytes = MB;
+        config.physical_margin_bytes = 0;
+        let budget = StorageBudget::with_probe(config, probe);
+        let category = StorageCategory::PalwRetained;
+        let retained = root.join("palw-retention");
+        budget.assign_path(retained.clone(), category);
+        budget.refresh_measurement();
+        let mut hold = budget.reserve(category, MB).unwrap();
+        armed.store(true, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            scope.spawn(|| budget.refresh_measurement());
+            gate.wait();
+            write_file(&retained.join("capture"), MB);
+            hold.handoff_retained(MB);
+            gate.wait();
+        });
+        assert_eq!(budget.snapshot().reserved[category.index()], MB);
+        budget.refresh_measurement();
+        assert_eq!(budget.snapshot().reserved[category.index()], 0);
+        assert!(budget.snapshot().scanned[category.index()] > 0);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1307,6 +1566,9 @@ mod tests {
         let budget = budget_50mb(&root, 100 * MB);
         let normal = budget.refresh();
         assert!(normal.charge_total > 0);
+        let mut held = budget.reserve(StorageCategory::PalwRetained, MB).unwrap();
+        held.handoff_retained(MB);
+        drop(held);
         // A path component stopped being a directory. The volume itself is still measurable.
         let external = dir.join("external");
         std::fs::write(&external, b"file").unwrap();
@@ -1317,11 +1579,13 @@ mod tests {
         let failed = budget.refresh();
         assert!(!failed.usage_known && failed.paused && failed.physical_free.is_some());
         assert_eq!((failed.scanned, failed.headroom), (normal.scanned, 0));
+        assert_eq!(failed.reserved[StorageCategory::PalwRetained.index()], MB);
         std::fs::remove_file(&external).unwrap();
         std::fs::create_dir(&external).unwrap();
         let recovered = budget.refresh();
         assert!(recovered.usage_known && !recovered.paused);
         assert_eq!(recovered.scanned, normal.scanned);
+        assert_eq!(recovered.reserved[StorageCategory::PalwRetained.index()], 0);
         assert!(budget.reserve(StorageCategory::Logs, 1).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1375,6 +1639,35 @@ mod tests {
         assert!(small.iter().sum::<u64>() <= 50 * MB);
         assert_eq!(small[StorageCategory::ActiveDb.index()], small[StorageCategory::StagingDb.index()]);
         assert!(StorageBudgetConfig::for_cap(PathBuf::from("/x"), 50 * MB).warnings().is_empty());
+    }
+
+    #[test]
+    fn fresh_allocation_includes_a_reservation_grown_during_the_probe() {
+        let root = tempdir("fresh-inflight");
+        let config = StorageBudgetConfig::for_cap(root.clone(), 50 * MB);
+        let available = config.physical_margin_bytes + MB + 1;
+        let inflight = Arc::new(Mutex::new(None::<StorageReservation>));
+        let during_probe = Arc::downgrade(&inflight);
+        let budget = StorageBudget::with_probe(
+            config,
+            Arc::new(move |_| {
+                let inflight = during_probe.upgrade().unwrap();
+                let mut guard = inflight.lock();
+                if let Some(other) = guard.as_mut() {
+                    other.ensure(2).unwrap();
+                    return Some(available);
+                }
+                Some(1 << 40)
+            }),
+        );
+        let scratch = budget.reserve(StorageCategory::IbdSpill, MB).unwrap();
+        *inflight.lock() = Some(budget.reserve(StorageCategory::PalwRetained, 1).unwrap());
+        let refusal = scratch.check_fresh_allocation(&root).unwrap_err();
+        assert_eq!(refusal.reason, StorageRefusalReason::PhysicalVolume);
+        assert_eq!(refusal.available, MB - 1);
+        drop(inflight.lock().take());
+        scratch.check_fresh_allocation(&root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Deliverable 5a: two concurrent tasks cannot both count the same free bytes.

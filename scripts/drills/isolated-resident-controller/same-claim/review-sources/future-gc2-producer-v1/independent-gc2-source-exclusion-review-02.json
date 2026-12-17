@@ -1,0 +1,300 @@
+{
+  "cases": [
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "real_worker_route_source_journal_exclusion_and_actual_body",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "real_source_verifier_returns_no_payload_admission",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_reservation",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_slot",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_profile",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_acceptedPlan",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_planAcceptedAt",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_authorityAnchor",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_holderKeyHashes",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_funded",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_activated",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_nextEligibleStage",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_sharedCapacityAtCandidate",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_status",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_candidateBlue",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_candidateDaa",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_stateBlue",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_stateDaa",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_point",
+      "passed": true
+    },
+    {
+      "error": "GC2 native actual stage or authority differs",
+      "expectedError": "GC2 native actual stage or authority differs",
+      "name": "reject_current_native_version",
+      "passed": true
+    },
+    {
+      "error": "four native replies differ: getPalwFenceSchedule",
+      "expectedError": "four native replies differ",
+      "name": "reject_four_status_disagreement",
+      "passed": true
+    },
+    {
+      "error": "GC2 actual native status unavailable",
+      "expectedError": "GC2 actual native status unavailable",
+      "name": "reject_native_status_unavailable",
+      "passed": true
+    },
+    {
+      "error": "GC2 actual native status unavailable",
+      "expectedError": "GC2 actual native status unavailable",
+      "name": "reject_status_parent_daa_changed",
+      "passed": true
+    },
+    {
+      "error": "GC2 parsed packet changed",
+      "expectedError": "GC2 parsed packet changed",
+      "name": "reject_parsed_packet_round_changed",
+      "passed": true
+    },
+    {
+      "error": "GC2 parsed packet changed",
+      "expectedError": "GC2 parsed packet changed",
+      "name": "reject_parsed_packet_reservation_changed",
+      "passed": true
+    },
+    {
+      "error": "GC2 Ready framing/round differs",
+      "expectedError": "GC2 Ready framing/round differs",
+      "name": "reject_ready_raw_round_changed",
+      "passed": true
+    },
+    {
+      "error": "GC2 native status changes original window",
+      "expectedError": "GC2 native status changes original window",
+      "name": "reject_signed_native_stage_window_change",
+      "passed": true
+    },
+    {
+      "error": "four actual native candidate clocks differ",
+      "expectedError": "four actual native candidate clocks differ",
+      "name": "reject_four_candidate_clock_disagreement",
+      "passed": true
+    },
+    {
+      "error": "current original GC2 input is unavailable",
+      "expectedError": "current original GC2 input is unavailable",
+      "name": "reject_absent_current_sponsor_input",
+      "passed": true
+    },
+    {
+      "error": "four native replies differ: getUtxosByAddresses",
+      "expectedError": "four native replies differ",
+      "name": "reject_four_sponsor_utxo_disagreement",
+      "passed": true
+    },
+    {
+      "error": "native GC2 retained bytes differ: funded-action-6bd076a21e57bea3644b71557091c7bb44fb92edc613b66369bea8de800dc63fc52f0d007f9e0bb5f2e41d22dd6588ed0a35ff6d6685d267622b5bce2ab7bbca.intent",
+      "expectedError": "native GC2 retained bytes differ",
+      "name": "reject_changed_original_coin_amount_intent",
+      "passed": true
+    },
+    {
+      "error": "GC2 native mempool fee differs",
+      "expectedError": "GC2 native mempool fee differs",
+      "name": "reject_pool_fee_mismatch",
+      "passed": true
+    },
+    {
+      "error": "native GC2 retained bytes differ: gc2-fee-05050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505-gc2-ready-0-1.packet.signed",
+      "expectedError": "native GC2 retained bytes differ",
+      "name": "reject_changed_exact_legacy_signed_journal",
+      "passed": true
+    },
+    {
+      "error": "native GC2 record absent from exact current protected inventory: common-fee-0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a-0",
+      "expectedError": "native GC2 record absent",
+      "name": "reject_missing_protected_public_inventory",
+      "passed": true
+    },
+    {
+      "error": "GC2 Ready framing/round differs",
+      "expectedError": "GC2 Ready framing/round differs",
+      "name": "reject_changed_original_slot_contract",
+      "passed": true
+    },
+    {
+      "error": "native state proof root mismatch",
+      "expectedError": "native state proof root mismatch",
+      "name": "reject_unrooted_native_source_preimage",
+      "passed": true
+    },
+    {
+      "error": "four native replies differ: getPalwStateProof",
+      "expectedError": "four native replies differ",
+      "name": "reject_four_source_proof_disagreement",
+      "passed": true
+    },
+    {
+      "error": "actual body includes an unknown, repeated or previously included carrier",
+      "expectedError": "actual body includes an unknown, repeated or previously included carrier",
+      "name": "reject_excluded_carrier_in_actual_child",
+      "passed": true
+    },
+    {
+      "error": "actual native body omitted the exact required permit anchor",
+      "expectedError": "actual native body omitted the exact required permit anchor",
+      "name": "reject_actual_child_without_required_anchor",
+      "passed": true
+    },
+    {
+      "error": "deferred GC2 lacks current original source/fee or pinned native exclusion",
+      "expectedError": "deferred GC2 lacks current original source/fee or pinned native exclusion",
+      "name": "reject_conditional_status_relabelled_as_admission",
+      "passed": true
+    }
+  ],
+  "count": 40,
+  "crossCohortInstallationClaimed": false,
+  "failed": 0,
+  "fixtureScope": "Actual pinned source/profile/process framing; explicitly synthetic GC2 contract, Ready bodies, public signature shapes, journals, recomputed native proof root and RPC observations.",
+  "forbiddenAttempts": [],
+  "liveNativeActions": 0,
+  "nativeAdmissionClaimed": false,
+  "passed": 40,
+  "privateKeyReads": 0,
+  "realFunctions": [
+    "worker.gc2_route",
+    "worker.authorize",
+    "worker.gc2_authorize",
+    "worker.native_four",
+    "worker.public_rows",
+    "scope.authenticated_rows",
+    "reader.read_rows",
+    "gc2.source_contract",
+    "gc2.inspect",
+    "gc2.verify_source",
+    "gc2.verify",
+    "gc2.verify_journal",
+    "gc2.payer_coins",
+    "policy.collect",
+    "policy.current_gc2_profile",
+    "policy.gc2_exclusion",
+    "policy.allowed_body",
+    "policy.actual_body"
+  ],
+  "schema": "independent-native-gc2-source-exclusion-offline-review-v1",
+  "signaturesCreated": 0,
+  "sourcePins": {
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/advance_same_claim_current_locks_v6.py": "b1cc4021f515e9dbd8a1845334d580581e604be8dc9dfc75cbb5bdf485afc11e",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/FUTURE_GC2_PRODUCER_SOURCE_MANIFEST.json": "a717bac56c70a7a875e27bbacf31f57c92e6792633cc60784643232e3cc0ebe7",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/advance_same_claim_paid_groups_gc2_v5.py": "b7f874873dab8d4b74c4e082fb3ca80e6c82450a8ee951bdb2cf283b840ccc2e",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/advance_same_claim_paid_groups_v7.py": "10da21098cff82a7e3385a145070ef2e51751d9b258c02fb7652940f0384c60d",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/advance_same_claim_workers_future_v6.py": "2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/advance_same_claim_workers_gc2_v5.py": "8ddb181734ead6a0f1efd88cf29151482353ab6ddd8fab1a8291eaa4dd8ea36c",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/native_gc2_worker_packets_v2.py": "597afafaeb40e2f1bd62fcbc7118e148ef34a3d92a1675c6b19a6e31d269ab57",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/native_worker_eligibility_future_v2.py": "b214b601a996b64f30fe10dbd9a24065f651760f9429c1919a5378cee4a2f354",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/native_worker_producer_policy_v1.py": "ebcd7e15b920c361afc734504b436a9d79a8d98bb9e92a251c85dfe6c25472bc",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_future_empty_plan_v5.py": "d5b9e5abe8a029740f32a4683f30a121efd6f5b4e1dfb8c55cabbabf02469601",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_gc2_empty_plan_v5.py": "af7b5521c2bd727fa01865b8077ced283c2b071cb6ed550ca5bc6948b0f4faa2",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_native_paid_group_plan_gc2_v5.py": "fa5aec97da442740bff17553c1905926d3b982f27cf3b9b9287ed9e5a366dabf",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_native_paid_group_plan_v6.py": "0a31ae6d0063f57b7f79df4a47103053486e0b8df872812c2e31ac3688d3efcc",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_native_worker_scope_future_v4.py": "ecb8a5b2603e92c94ca4be9644a20f065a802aff6be49583c5b56b32a481d0cf",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_native_worker_scope_gc2_v3.py": "489ebf86ccd3afb464364d1f671fe3e942165d3d41b68b4fbfc384dff1cd3f55",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/saved_scope_fixture_01/02-native-source-proof.json": "a722fd065be5a6fff19a2d389c10e8c4641fe3bf3898f42a0ba7edcb57fcb0da",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/saved_scope_fixture_01/09-same_claim_orchestrator.py": "b657d89da8139ed1b88f4dc42df9e7c795297d33376c6e521e3aa654b6cb41e8",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/test_independent_native_producer_policy_v1.py": "d27dddb0209fa76a8e5f8d2ab54ba601bb46860e64e0743f3e54b6156bd027c0",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/test_native_gc2_source_exclusion_01.py": "4c00c518cd711baa9c4d1839c0182fb6a23df88372babdeb6fa6d772500f6de0",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/native_worker_wire.py": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/review_native_gc2_worker_v2.py": "7bca6dee05d4b559b65e3be36395a934c6ec0783127cc2ea6c26962af23bdfde"
+  },
+  "sourcePinsUnchanged": true,
+  "status": "PASS"
+}

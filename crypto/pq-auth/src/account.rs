@@ -5,6 +5,9 @@ use fips205::slh_dsa_shake_256s;
 use kaspa_hashes::{Hash64, blake2b_512_address_payload, blake2b_512_keyed};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 
+pub mod isolated_recovery;
+pub mod recovery_fee;
+
 pub const COMMAND_MAGIC: &[u8; 8] = b"LMCAUTH1";
 pub const KEY_PAIR_BYTES: usize = 2592 + slh_dsa_shake_256s::PK_LEN;
 pub const SIGNATURE_PAIR_BYTES: usize = 4627 + slh_dsa_shake_256s::SIG_LEN;

@@ -101,6 +101,17 @@ impl Mempool {
         self.transaction_pool.get_outpoint_owner_id(outpoint).is_some()
     }
 
+    /// A replay of an already signed local transaction can use the same pooled
+    /// bytes. A missing owner row or a different witness is still a conflict.
+    pub(crate) fn conflicts_with_saved_spend(
+        &self,
+        outpoint: &TransactionOutpoint,
+        saved: &kaspa_consensus_core::tx::Transaction,
+    ) -> bool {
+        let Some(owner) = self.transaction_pool.get_outpoint_owner_id(outpoint) else { return false };
+        *owner != saved.id() || self.transaction_pool.get(owner).is_none_or(|row| row.mtx.tx.as_ref() != saved)
+    }
+
     pub(crate) fn get_all_transactions(&self, query: TransactionQuery) -> (Vec<MutableTransaction>, Vec<MutableTransaction>) {
         let transactions = if query.include_transaction_pool() { self.transaction_pool.get_all_transactions() } else { vec![] };
         let orphans = if query.include_orphan_pool() { self.orphan_pool.get_all_transactions() } else { vec![] };
@@ -186,6 +197,33 @@ impl Mempool {
         native: Option<kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
     ) -> Box<dyn TemplateTransactionSelector> {
         self.transaction_pool.build_selector_with_native_carriage(latest_ready_epoch, native)
+    }
+
+    pub(crate) fn funded_original_window(&self) -> [Vec<Arc<kaspa_consensus_core::tx::Transaction>>; 4] {
+        self.transaction_pool.funded_original_window()
+    }
+
+    pub(crate) fn build_selector_with_funded_original(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        packet: &kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::FundedOriginalTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        self.transaction_pool.build_selector_with_funded_original(latest_ready_epoch, native, packet)
+    }
+
+
+    pub(crate) fn paid_exec_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
+        self.transaction_pool.paid_exec_candidates()
+    }
+
+    pub(crate) fn build_selector_with_paid_exec(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        packet: &kaspa_consensus_core::palw_tb1::exec_close_carrier::template_packet::PaidExecTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        self.transaction_pool.build_selector_with_paid_exec(latest_ready_epoch, native, packet)
     }
 
     pub(crate) fn refresh_native_carriers(&mut self, consensus: &dyn kaspa_consensus_core::api::ConsensusApi) {

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,10 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from smol_admission_carriers import CONSENT_FEE_INPUT, TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_assignment, verify_budget, verify_binding, verify_enrollment, verify_proposal, verify_vote
-from smol_fee_budget import reserve
+from smol_admission_carriers import CONSENT_INPUT_SOMPI, CONSENT_FEE_CAP, prepare
+from smol_fee_budget import heartbeat_packet, lookup, lookup_packet, reserve
 
 
 class FundingTests(unittest.TestCase):
+    LOCK_CLOCK = dict(expected_sink='a1'*64, expected_virtual_daa=102)
+
     def test_assignment_and_model_room_are_observed_independently_at_one_tip(self):
         tip = 'ab'*64
         args = SimpleNamespace(assignment_sompi=123)
@@ -317,6 +321,15 @@ class FundingTests(unittest.TestCase):
         self.assertEqual(snapshot(rpc, parent, root), 100)
         rpc.call.side_effect = [dict(isSynced=True), info, dict(block=child), dict(block=ancestry)]
         self.assertEqual(snapshot(rpc, parent, root, include_sink=True), (100, sink))
+        rpc.call.side_effect = [dict(isSynced=True), info, dict(block=child), dict(block=ancestry)]
+        self.assertEqual(snapshot(rpc, parent, root, include_fee_clock=True), (100, sink, 102))
+        for clock in (None, True, -1, 2**64, 102.0):
+            invalid = dict(network='testnet-12', sink=sink)
+            if clock is not None:
+                invalid['virtualDaaScore'] = clock
+            rpc.call.side_effect = [dict(isSynced=True), invalid, dict(block=child), dict(block=ancestry)]
+            with self.subTest(clock=clock), self.assertRaisesRegex(ValueError, 'invalid virtual DAA'):
+                snapshot(rpc, parent, root, include_fee_clock=True)
         rpc.call.side_effect = [dict(isSynced=True), info, dict(block=child)]
         with self.assertRaisesRegex(ValueError, 'commitment differs'):
             snapshot(rpc, parent, older)
@@ -412,21 +425,25 @@ class FundingTests(unittest.TestCase):
                 return json.dumps(review)
             entry = dict(amount=amount, scriptPublicKey=SCRIPT, blockDaaScore=10, isCoinbase=True)
             with (patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(manifest.read_bytes()).hexdigest(),)),
-                  patch('smol_admission_carriers.snapshot', return_value=(20, 'tip')) as snapshot,
-                  patch('smol_admission_carriers.spendable', return_value={source:entry}),
+                  patch('smol_admission_carriers.snapshot', return_value=(20, 'tip', 22)) as snapshot,
+                  patch('smol_admission_carriers.spendable', return_value={source:entry}) as funding,
                   patch('smol_admission_carriers.subprocess.check_output', side_effect=native) as builder):
-                self.assertEqual(binding_preflight(args, rpc)['feeOutpoint'], source)
+                binding = binding_preflight(args, rpc)
+                self.assertEqual(funding.call_args.kwargs, dict(expected_sink='tip', expected_virtual_daa=22))
+                self.assertEqual(binding['feeOutpoint'], source)
+                self.assertEqual(binding['reviewClockSource'], 'parent')
+                self.assertFalse(binding['enrollmentEligibilityProven'])
                 self.assertEqual(snapshot.call_count, 2)
                 review['bindingReview']['registeredHex64MarketEligible'] = False
                 with self.assertRaisesRegex(ValueError, 'paid vote market'):
                     binding_preflight(args, rpc)
                 review['bindingReview']['registeredHex64MarketEligible'] = True
                 self.assertEqual(snapshot.call_count, 3)
-                snapshot.return_value = (19, 'tip')
+                snapshot.return_value = (19, 'tip', 22)
                 with self.assertRaisesRegex(ValueError, 'reviewed DAA'):
                     binding_preflight(args, rpc)
-                snapshot.return_value = (20, 'tip')
-                snapshot.side_effect = [(20, 'tip'), (20, 'sibling')]
+                snapshot.return_value = (20, 'tip', 22)
+                snapshot.side_effect = [(20, 'tip', 22), (20, 'sibling', 22)]
                 with self.assertRaisesRegex(ValueError, 'selected tip changed'):
                     binding_preflight(args, rpc)
                 snapshot.side_effect = None
@@ -434,6 +451,73 @@ class FundingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'unexpected approved file'):
                     binding_preflight(args, rpc)
                 self.assertEqual(builder.call_count, 4)
+
+    def test_deployed_binding_preflight_does_not_authorize_expired_enrollment(self):
+        source, amount = next(iter(ROOTS.items()))
+        parent, tip = 'a2'*64, 'a1'*64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = SimpleNamespace(fee_outpoint=source, parent=parent, header='ab'*64, state_root='cc'*64,
+                                   carriage=root/'state', manifest=root/'manifest', cli=root/'cli', borsh_port=1,
+                                   override_params_file=root/'node.json')
+            args.carriage.write_bytes(b'selected')
+            args.manifest.write_bytes(b'original')
+            args.cli.write_bytes(b'cli')
+            args.override_params_file.write_bytes(b'profile')
+            profile = dict(genesisHash=TESTNET12_GENESIS, consensusParamsId='bc'*32, consensusScheduleId='cd'*32)
+            review = dict(profile, selectedParent=parent, daa=31025, reviewDaa=31026,
+                          migrationActivationDaa=24618, commonRolesActivationDaa=24618, initialRecoveryActivationDaa=24618,
+                          authorityEnrolled=False, committeeConsentTransactionPresent=False, serviceUntilExclusive=28714,
+                          enrollmentEligibilityError=None, marketAndAuthorityPreflightPassed=False,
+                          genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None,
+                                               migrationPending=False, migrationCompleted=False, moe3Exists=False)],
+                          coinbaseSpendMaturityDaa=600, bindingReview={'inventory':INVENTORY, 'class':CLASS,
+                          'registeredHex64MarketEligible':True, 'container':None,
+                          'activeRegistrant':dict(outpoint=REGISTRANT_BOND, address=ADDRESS)})
+
+            def native(command):
+                self.assertIn('review-mad2-enrollment', command)
+                self.assertNotIn('--funding', command)
+                self.assertEqual(command[command.index('--pinned-block') + 1], tip)
+                self.assertEqual(Path(command[command.index('--override-params-file') + 1]).read_bytes(), b'profile')
+                return json.dumps(review)
+
+            def call(method, params=None):
+                if method == 'getBlock':
+                    return dict(block=dict(header=dict(hash=tip, daaScore=31026)))
+                if method == 'getPalwStateCarriage':
+                    return dict(available=True, offset=0, totalBytes=8, header=dict(hash=tip),
+                                parentHeader=dict(hash=parent), stateRoot=args.state_root, bytes=b'selected'.hex())
+                if method == 'getPalwNodeStatus':
+                    return profile
+                self.fail(method)
+
+            rpc = Mock()
+            rpc.call.side_effect = call
+            entry = dict(amount=amount, scriptPublicKey=SCRIPT, blockDaaScore=14267, isCoinbase=True)
+            with (patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(b'original').hexdigest(),)),
+                  patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'cli').hexdigest()),
+                  patch('smol_admission_carriers.snapshot', return_value=(31025, tip, 31027)),
+                  patch('smol_admission_carriers.spendable', return_value={source:entry}),
+                  patch('smol_admission_carriers.subprocess.check_output', side_effect=native),
+                  patch('smol_admission_carriers.subprocess.run', side_effect=AssertionError('unexpected funding'))):
+                result = binding_preflight(args, rpc)
+                self.assertEqual(result['feeOutpoint'], source)
+                self.assertFalse(result['enrollmentEligibilityProven'])
+                self.assertEqual(result['reviewDaa'], 31026)
+                self.assertEqual(result['parentDaa'], 31025)
+                self.assertEqual(result['reviewClockSource'], 'selectedTip')
+                self.assertEqual(result['serviceUntilExclusive'], 28714)
+                for key, bad in [('reviewDaa',31025), ('daa',31024), ('selectedParent',tip),
+                                 ('committeeConsentTransactionPresent',True), ('consensusParamsId','dd'*32)]:
+                    original = review[key]
+                    review[key] = bad
+                    with self.subTest(key=key), self.assertRaises(ValueError):
+                        binding_preflight(args, rpc)
+                    review[key] = original
+                args.carriage.write_bytes(b'other')
+                with self.assertRaisesRegex(ValueError, 'carriage differs'):
+                    binding_preflight(args, rpc)
 
     def test_binding_acceptance_controls_each_admission_spend(self):
         row = {'class':CLASS, 'inventory':INVENTORY, 'container':None}
@@ -551,9 +635,10 @@ class FundingTests(unittest.TestCase):
         def check(locks, stake=False):
             rpc = Mock()
             rpc.call.side_effect = [dict(entries=[dict(outpoint=outpoint, utxoEntry=entry)]), dict(entries=[]),
-                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks),
+                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks,
+                                         chainPoint='a1'*64, daaScore=102),
                                     dict(available=stake)]
-            return spendable(rpc, fees)
+            return spendable(rpc, fees, **self.LOCK_CLOCK)
         self.assertEqual(check([REGISTRANT_BOND]), {source: entry})
         for status in (True, None):
             with self.subTest(stake=status), self.assertRaisesRegex(ValueError, 'stake bond'):
@@ -562,6 +647,20 @@ class FundingTests(unittest.TestCase):
             check([REGISTRANT_BOND, source])
         with self.assertRaisesRegex(ValueError, 'view unavailable'):
             check([])
+
+    def test_duplicate_fee_row_cannot_mask_a_conflicting_amount(self):
+        source = next(iter(ROOTS))
+        txid, index = source.split(':')
+        outpoint = dict(transactionId=txid, index=int(index))
+        for initial in (0, ROOTS[source]):
+            rpc = Mock()
+            rows = [dict(outpoint=outpoint, utxoEntry=dict(amount=n)) for n in (initial, ROOTS[source])]
+            rpc.call.side_effect = [dict(entries=rows), dict(entries=[]),
+                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=[REGISTRANT_BOND],
+                                         chainPoint='a1'*64, daaScore=102),
+                                    dict(available=False)]
+            with self.subTest(initial=initial), self.assertRaisesRegex(ValueError, 'duplicate fee UTXO'):
+                spendable(rpc, [dict(point=outpoint)], **self.LOCK_CLOCK)
 
     def test_enrollment_checks_the_separate_consent_fee_input_for_conflicts(self):
         txid, index = next(iter(ROOTS)).split(':')
@@ -572,12 +671,457 @@ class FundingTests(unittest.TestCase):
         rpc = Mock()
         rpc.call.side_effect = [dict(entries=[]), dict(entries=[pending])]
         with self.assertRaisesRegex(ValueError, 'already pending'):
-            spendable(rpc, fees, (CONSENT_FEE_INPUT,))
+            spendable(rpc, fees, (CONSENT_FEE_INPUT,), **self.LOCK_CLOCK)
         rpc.call.side_effect = [dict(entries=[]), dict(entries=[]),
                                 dict(available=True, bondKnown=True, classId=CLASS,
-                                     lockedBondOutpoints=[REGISTRANT_BOND, CONSENT_FEE_INPUT])]
+                                     lockedBondOutpoints=[REGISTRANT_BOND, CONSENT_FEE_INPUT], chainPoint='a1'*64,
+                                     daaScore=102)]
         with self.assertRaisesRegex(ValueError, 'locked or reserved'):
-            spendable(rpc, fees, (CONSENT_FEE_INPUT,))
+            spendable(rpc, fees, (CONSENT_FEE_INPUT,), **self.LOCK_CLOCK)
+
+    def prepare_enrollment(self, db, change=None, *, legacy=False, old_cli=False, replace_cli=False, profile=None,
+                           parent_change=None, tip_change=None, lock_before=None, consent_clock=None):
+        # No key, node or signer. Use the real funding checks, packet and journal.
+        def outpoint(source):
+            txid, index = source.split(':')
+            return dict(transactionId=txid, index=int(index))
+
+        source = next(iter(ROOTS))
+        primary, consent = outpoint(source), outpoint(CONSENT_FEE_INPUT)
+        tip, parent = 'a1'*64, 'a2'*64
+        args = SimpleNamespace(stage='enrollment', db=db, parent=parent, header='a3'*64, history=None,
+                               request=db.parent/'request', manifest=db.parent/'manifest', candidate=db.parent/'candidate',
+                               bond_consent_transaction=db.parent/'support', cli=db.parent/'cli', borsh_port=1)
+        if profile:
+            args.override_params_file = db.parent/'node.json'
+            args.override_params_file.write_bytes(b'{"test":1}')
+            args.carriage = db.parent/'state'
+            args.carriage.write_bytes(b'state')
+            args.state_root = 'fe'*64
+        args.request.write_text(json.dumps(dict(point=primary)))
+        args.cli.write_bytes(b'legacy' if old_cli else b'current')
+
+        def carrier(tag, point, value):
+            return dict(payload=tag.hex(), subnetworkId='4b' + '00'*19,
+                        inputs=[dict(previousOutpoint=point, signatureScript='01')],
+                        outputs=[dict(value=value, scriptPublicKey=SCRIPT)])
+
+        enrollment = carrier(b'MAD2AU01', primary, ROOTS[source] - 43)
+        support = carrier(b'MAD2BD01', consent, CONSENT_INPUT_SOMPI - 13)
+        args.bond_consent_transaction.write_text(json.dumps(support))
+        args.manifest.write_text(json.dumps(dict(mad2EnrollmentPayloadHex=enrollment['payload'])))
+        args.candidate.write_text('{}')
+        envelope = dict(source_parent=parent, pinned_block=tip, genesis=TESTNET12_GENESIS,
+                        transactions=[enrollment, support])
+        reviewed = dict(fundedGovernanceActive=True, daa=100, reviewDaa=100, coinbaseSpendMaturityDaa=2,
+                        policy=1, version=1, rosterMarker='b1'*64, plan='b2'*64, selectedParent=parent,
+                        migrationActivationDaa=90, commonAdmissionActive=True, marketMigrationActive=True,
+                        authorityEnrolled=False, serviceUntilExclusive=4186 if legacy else 102,
+                        committeeConsentTransactionPresent=False, marketAndAuthorityPreflightPassed=False,
+                        genesisHash=TESTNET12_GENESIS, consensusParamsId='ba'*32, consensusScheduleId='bb'*32,
+                        bindingReview={'inventory': INVENTORY, 'container': CONTAINER, 'class': CLASS,
+                                       'registeredHex64MarketEligible': True,
+                                       'activeRegistrant': dict(outpoint=REGISTRANT_BOND, address=ADDRESS)})
+        reviewed.update(commonRolesActivationDaa=90, initialRecoveryActivationDaa=90,
+                        genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None,
+                                             migrationPending=False, migrationCompleted=False, moe3Exists=False)])
+        if profile:
+            reviewed.update(reviewDaa=101)
+        if not legacy:
+            reviewed['enrollmentEligibilityError'] = None
+        reviewed.update(parent_change or {})
+        current = dict(reviewed, reviewDaa=101, committeeConsentTransactionPresent=True,
+                       marketAndAuthorityPreflightPassed=True)
+        current['enrollmentEligibilityError'] = None
+        current.update(tip_change or {})
+        issued = False
+
+        prefixes = []
+
+        def check_prefix(command):
+            if not profile:
+                self.assertNotIn('--override-params-file', command)
+                return
+            prefix = command[:command.index('mining')]
+            frozen = Path(prefix[prefix.index('--override-params-file') + 1])
+            self.assertNotEqual(frozen, args.override_params_file)
+            self.assertEqual(frozen.read_bytes(), b'{"test":1}')
+            prefixes.append(prefix)
+            self.assertEqual(prefix, prefixes[0])
+
+        def review(command):
+            check_prefix(command)
+            self.assertIn('review-mad2-enrollment', command)
+            self.assertNotIn('--funding', command)
+            self.assertEqual(command[command.index('--pinned-block') + 1], tip)
+            combined = Path(command[command.index('--manifest') + 1])
+            if profile and len(prefixes) == 1:
+                self.assertEqual(combined.read_bytes(), args.manifest.read_bytes())
+                args.override_params_file.write_bytes(b'changed')
+                return json.dumps(reviewed)
+            if profile == 'tamper':
+                Path(command[command.index('--override-params-file') + 1]).write_bytes(b'replaced')
+            self.assertEqual(json.loads(combined.read_bytes())['bondConsentTransaction'], support)
+            if replace_cli:
+                args.cli.write_bytes(b'replaced')
+            return json.dumps(current)
+
+        def builder(command, **options):
+            nonlocal issued
+            self.assertIsNone(consent_clock, 'signer reached with mismatched consent observation')
+            self.assertIsNone(lock_before, 'signer reached with mismatched lock observation')
+            self.assertFalse(old_cli or replace_cli or parent_change or tip_change, 'signer reached despite failed enrollment review')
+            check_prefix(command)
+            if profile:
+                self.assertEqual(profile, 'ok')
+                self.assertEqual(len(prefixes), 3)
+            self.assertIn('fund-mad2-enrollment', command)
+            self.assertFalse(issued)
+            issued = True
+            Path(command[-1]).write_text(json.dumps(envelope))
+            receipt = dict(pinnedBlock=tip, transactionId='c1'*64, committeeConsentTransactionId='c2'*64)
+            return SimpleNamespace(stdout=json.dumps(receipt))
+
+        def call(method, params=None):
+            fault = change if issued else None
+            if method == 'getServerInfo':
+                return dict(isSynced=True)
+            if method == 'getBlockDagInfo':
+                return dict(network='testnet-12', sink='a4'*64 if fault == 'branch' else tip,
+                            virtualDaaScore=103 if fault == 'clock' else 102)
+            if method == 'getPalwNodeStatus':
+                return {k:reviewed[k] for k in ('genesisHash', 'consensusParamsId', 'consensusScheduleId')}
+            if method == 'getPalwStateCarriage':
+                self.assertEqual(params['blockHash'], tip)
+                data = b'other' if profile == 'bad-state' else b'state'
+                return dict(available=True, offset=0, totalBytes=len(data), header=dict(hash=tip),
+                            parentHeader=dict(hash=parent), stateRoot='fa'*64 if profile == 'bad-root' else args.state_root,
+                            bytes=data.hex())
+            if method == 'getBlock':
+                digest = params['hash']
+                if digest == parent:
+                    return dict(block=dict(header=dict(hash=parent, daaScore=100)))
+                self.assertEqual(digest, 'a4'*64 if fault == 'branch' else tip)
+                return dict(block=dict(header=dict(hash=digest, daaScore=101, palwStateRoot=args.header),
+                                       verboseData=dict(selectedParentHash=parent)))
+            if method == 'getUtxosByAddresses':
+                def coin(point, value):
+                    return dict(outpoint=point, utxoEntry=dict(amount=value, scriptPublicKey=SCRIPT,
+                                                             blockDaaScore=11, isCoinbase=False))
+                entries = [coin(primary, ROOTS[source] - int(fault == 'primary'))]
+                if fault != 'missing':
+                    entries.append(coin(consent, CONSENT_INPUT_SOMPI - int(fault == 'amount')))
+                return dict(entries=entries)
+            if method == 'getMempoolEntriesByAddresses':
+                pending = dict(sending=[dict(transaction=support)], receiving=[])
+                return dict(entries=[pending] if fault == 'pending' else [])
+            if method == 'getPalwProducerFacts':
+                locks = [REGISTRANT_BOND] + ([CONSENT_FEE_INPUT] if fault == 'lock' else [])
+                clock = dict(chainPoint='a4'*64 if fault == 'lock-tip' else tip,
+                             daaScore=103 if fault == 'lock-clock' else 102)
+                if not issued and lock_before is not None:
+                    clock = lock_before
+                return dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks, **clock)
+            if method == 'getStakeBond':
+                return dict(available=fault == 'stake' and params['bondOutpoint'] == CONSENT_FEE_INPUT)
+            if method == 'getPalwAcceptanceReads':
+                clock = dict(virtualDaa=102) if consent_clock is None else consent_clock
+                return dict(available=True, sink=tip, **clock, outpoints=[dict(outpoint=CONSENT_FEE_INPUT, present=True,
+                            amount=CONSENT_INPUT_SOMPI, scriptVersion=0, scriptHex=SCRIPT[4:])])
+            self.fail(method)
+
+        rpc = Mock()
+        rpc.call.side_effect = call
+        with (patch('smol_admission_carriers.read_admission', return_value=reviewed),
+              patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(args.manifest.read_bytes()).hexdigest(),)),
+              patch('smol_admission_carriers.CANDIDATE', hashlib.sha256(args.candidate.read_bytes()).hexdigest()),
+              patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'current').hexdigest()),
+              patch('smol_admission_carriers.subprocess.check_output', side_effect=review),
+              patch('smol_admission_carriers.subprocess.run', side_effect=builder)):
+            result = prepare(args, rpc)
+        self.assertTrue(issued)
+        self.assertEqual(result['signedStage'], envelope)
+        self.assertEqual(heartbeat_packet(db, 'enrollment'), envelope)
+        self.assertEqual(lookup(db, 'enrollment'), dict(txid='c1'*64, outpoint=source, fee=43))
+
+    def prepare_followup(self, db, stage, fault=None):
+        # RC1 emits a report on stdout and a separate SignedStage on disk.
+        # Keep the actual preparation, profile pinning, reservation and recovery paths.
+        tip, parent, other = 'a1'*64, 'a2'*64, 'a4'*64
+        vote = stage == 'vote'
+        args = SimpleNamespace(stage=stage, db=db, parent=parent, header='a3'*64, history=None,
+                               request=db.parent/'request', manifest=db.parent/'manifest', candidate=db.parent/'candidate',
+                               cli=db.parent/'cli', borsh_port=1, override_params_file=db.parent/'node.json',
+                               carriage=db.parent/'state', state_root='fe'*64)
+        args.cli.write_bytes(b'current')
+        args.carriage.write_bytes(b'state')
+        args.override_params_file.write_bytes(b'{"test":1}')
+        args.manifest.write_text(json.dumps(dict(network='testnet-12', mad2TermsHex='01', mad2EnrollmentPayloadHex='02')))
+        descriptor, disclosure = 'd1'*64, b'\x11\x12'
+        args.candidate.write_text(json.dumps(dict(network='testnet-12', classId=CLASS, inventoryRoot=INVENTORY,
+                                                  descriptor=descriptor, programDisclosureHex=disclosure.hex())))
+        roster = dict(rosterMarker='b1'*64, policy='b2'*64, version=1)
+        opening = dict(selectedTip=tip, selectedDaa=101, proposalBlock='b3'*64, commitment='b4'*64,
+                       authority=dict(roster, version=2) if fault == 'roster' else roster,
+                       deadlineExclusive=120, generation=1, descriptor=descriptor)
+        review = dict(roster, selectedParent=other if fault == 'parent' else parent, daa=100, reviewDaa=101,
+                      migrationActivationDaa=90, commonRolesActivationDaa=90, initialRecoveryActivationDaa=90,
+                      genesisHash=TESTNET12_GENESIS, consensusParamsId='ba'*32, consensusScheduleId='bb'*32,
+                      coinbaseSpendMaturityDaa=2, commonAdmissionActive=True, marketMigrationActive=True,
+                      authorityEnrolled=fault != 'unenrolled', enrolledAuthorityMatchesManifest=not vote,
+                      committeeConsentTransactionPresent=False, enrollmentEligibilityError='already enrolled',
+                      fundedGovernanceActive=True, serviceUntilExclusive=4186,
+                      genesisMarkets=[dict(migrationPending=False, migrationCompleted=True, moe3Exists=True)],
+                      bindingReview=dict(inventory=INVENTORY, container=CONTAINER, **{'class': CLASS},
+                                         registeredHex64MarketEligible=True))
+        stages = ['vote'] if vote else ['proposal', 'disclosure']
+        payloads = [b'MAD2QC03'] if vote else [b'MAD2PR02', b'MAD2HX01' + disclosure]
+        ids, fees, txs, entries = [], [], [], []
+        for i, (source, payload) in enumerate(zip(ROOTS, payloads)):
+            txid, index = source.split(':')
+            point = dict(transactionId=txid, index=int(index))
+            ids.append(('c1' if i == 0 else 'c2')*64)
+            fees.append(dict(point=point, payer_seed='unused'))
+            entries.append(dict(outpoint=point, utxoEntry=dict(amount=ROOTS[source], scriptPublicKey=SCRIPT,
+                                                               blockDaaScore=11, isCoinbase=False)))
+            txs.append(dict(payload=payload.hex(), subnetworkId='4b' + '00'*19,
+                            inputs=[dict(previousOutpoint=point, signatureScript='01')],
+                            outputs=[dict(value=ROOTS[source] - 43 - i, scriptPublicKey=SCRIPT)]))
+        report = dict(point=parent, selectedParent=parent, reviewDaa=101, deadlineExclusive=120,
+                      commitment=opening['commitment'], transactions=txs)
+        if vote:
+            request = dict(yes=True, anchor=opening['proposalBlock'], expectedCommitment=opening['commitment'],
+                           operation=dict(action='assemble', funding=fees[0],
+                                          votes=[dict(slot=i, signatureHex='01') for i in range(3)]))
+            report.update(anchor=request['anchor'], yes=True, transactionId=ids[0], decisionMarker='d2'*64)
+        else:
+            request = dict(proposalId='d3'*64, deadlineExclusive=120, fees=fees)
+            report.update(proposalId=request['proposalId'], descriptor=descriptor, generation=1, transactionIds=ids)
+        if fault == 'expired':
+            opening['deadlineExclusive'] = 101
+            if not vote:
+                request['deadlineExclusive'] = 101
+        if fault == 'inactive':
+            review['commonAdmissionActive'] = False
+        if fault == 'reviewClock':
+            review['reviewDaa'] = 100
+        if fault == 'packetClock':
+            report['reviewDaa'] = 100
+        if fault == 'id':
+            if vote:
+                report['transactionId'] = '00'*64
+            else:
+                report['transactionIds'] = [ids[0], ids[0]]
+        if fault == 'count':
+            report['transactions'] = txs + [txs[0]]
+        if fault == 'deadline':
+            report['deadlineExclusive'] += 1
+        if fault == 'missingSig':
+            txs[0]['inputs'][0]['signatureScript'] = ''
+        if fault == 'disclosure':
+            txs[1]['payload'] = b'MAD2HX01other'.hex()
+        if fault == 'initialWindowClosed':
+            review.update(fundedGovernanceActive=False, serviceUntilExclusive=None)
+        args.request.write_text(json.dumps(request))
+        issued = False
+        prefixes = []
+
+        def check_command(command):
+            prefix = command[:command.index('mining')]
+            frozen = Path(prefix[prefix.index('--override-params-file') + 1])
+            self.assertNotEqual(frozen, args.override_params_file)
+            self.assertEqual(frozen.read_bytes(), b'{"test":1}')
+            prefixes.append(prefix)
+            self.assertEqual(prefixes[0], prefix)
+            self.assertEqual(command[command.index('--pinned-block') + 1], tip)
+
+        def observe(command):
+            check_command(command)
+            self.assertIn('review-mad2-enrollment', command)
+            args.override_params_file.write_bytes(b'changed')
+            return json.dumps(review)
+
+        def builder(command, **options):
+            nonlocal issued
+            self.assertNotIn(fault, ('unenrolled', 'parent', 'roster'))
+            self.assertFalse(issued)
+            self.assertTrue(prefixes)
+            check_command(command)
+            self.assertIn('prepare-mad2-model-quorum' if vote else 'prepare-mad2-model-proposal', command)
+            self.assertNotIn('--class', command)
+            checked = json.loads(Path(command[command.index('--request') + 1]).read_bytes())
+            if vote:
+                self.assertEqual(Path(command[command.index('--manifest') + 1]).read_bytes(), args.manifest.read_bytes())
+                self.assertEqual(checked['operation']['votes'], request['operation']['votes'])
+            candidate = checked['candidate'] if vote else command[command.index('--candidate') + 1]
+            self.assertEqual(Path(candidate).read_bytes(), args.candidate.read_bytes())
+            issued = True
+            saved = json.loads(json.dumps(report['transactions']))
+            if fault == 'packet':
+                saved[-1]['inputs'][0]['signatureScript'] = '02'
+            envelope = dict(genesis=TESTNET12_GENESIS, pinned_block=tip, source_parent=parent, transactions=saved)
+            if fault == 'pinned':
+                envelope['pinned_block'] = other
+            Path(command[command.index('--output-packet') + 1]).write_text(json.dumps(envelope))
+            return SimpleNamespace(stdout=json.dumps(report))
+
+        def call(method, params=None):
+            if method == 'getPalwNodeStatus':
+                return {k:review[k] for k in ('genesisHash', 'consensusParamsId', 'consensusScheduleId')}
+            if method == 'getPalwStateCarriage':
+                self.assertEqual(params['blockHash'], tip)
+                return dict(available=True, offset=0, totalBytes=5, header=dict(hash=tip),
+                            parentHeader=dict(hash=parent), stateRoot=args.state_root, bytes=b'state'.hex())
+            if method == 'getBlock':
+                self.assertEqual(params['hash'], tip)
+                return dict(block=dict(header=dict(hash=tip, daaScore=101)))
+            if method == 'getUtxosByAddresses':
+                return dict(entries=entries)
+            if method == 'getMempoolEntriesByAddresses':
+                return dict(entries=[])
+            if method == 'getPalwProducerFacts':
+                return dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=[REGISTRANT_BOND],
+                            chainPoint=tip, daaScore=102)
+            if method == 'getStakeBond':
+                return dict(available=False)
+            self.fail(method)
+
+        rpc = Mock()
+        rpc.call.side_effect = call
+        def current(*args, **kwargs):
+            return 100, other if issued and fault == 'tip' else tip, 102
+
+        with (patch('smol_admission_carriers.snapshot', side_effect=current),
+              patch('smol_admission_carriers.verify_proposal', return_value=opening) as audited,
+              patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(args.manifest.read_bytes()).hexdigest(),)),
+              patch('smol_admission_carriers.CANDIDATE', hashlib.sha256(args.candidate.read_bytes()).hexdigest()),
+              patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'current').hexdigest()),
+              patch('smol_admission_carriers.subprocess.check_output', side_effect=observe),
+              patch('smol_admission_carriers.subprocess.run', side_effect=builder)):
+            if fault and fault != 'initialWindowClosed':
+                with self.assertRaises(ValueError):
+                    prepare(args, rpc)
+                self.assertTrue(prefixes)
+                self.assertEqual(issued, fault not in ('unenrolled', 'parent', 'roster', 'expired', 'inactive', 'reviewClock'))
+                self.assertFalse(db.exists())
+                return
+            result = prepare(args, rpc)
+        self.assertTrue(issued)
+        self.assertEqual(audited.called, vote)
+        for i, name in enumerate(stages):
+            self.assertEqual(lookup(db, name, include_transaction=True),
+                             dict(txid=ids[i], outpoint=list(ROOTS)[i], fee=43+i, transaction=txs[i]))
+        if vote:
+            self.assertEqual(result['transaction'], txs[0])
+            expected = dict(stage='vote', selectedParent=parent, templateParent=tip, marker=report['decisionMarker'],
+                            transactionId=ids[0], transaction=txs[0], deadlineExclusive=120)
+        else:
+            self.assertEqual(lookup_packet(db, stage), dict(report, templateParent=tip))
+            # local_mad2::Packet denies unknown fields, including CLI audit fields.
+            expected = dict(selectedParent=parent, templateParent=tip, proposalId=request['proposalId'],
+                            descriptor=descriptor, generation=1, deadlineExclusive=120,
+                            commitment=opening['commitment'], transactionIds=ids, transactions=txs)
+        self.assertEqual(heartbeat_packet(db, stage), expected)
+        # Losing stdout must lead to recovery, never a second signature.
+        with patch('smol_admission_carriers.subprocess.run') as signer:
+            with self.assertRaisesRegex(ValueError, 'already reserved'):
+                prepare(args, Mock())
+            signer.assert_not_called()
+        self.assertEqual(heartbeat_packet(db, stage), expected)
+
+    def test_override_reserves_proposal_pair_and_rotated_roster_vote_for_heartbeat(self):
+        for stage in ('proposal', 'vote'):
+            for variant in (None, 'initialWindowClosed'):
+                with self.subTest(stage=stage, variant=variant), tempfile.TemporaryDirectory() as directory:
+                    self.prepare_followup(Path(directory)/'fees.db', stage, variant)
+
+    def test_override_followups_reject_unreviewed_authority_parent_and_changed_packet_or_tip(self):
+        for stage in ('proposal', 'vote'):
+            for fault in ('unenrolled', 'parent', 'packet', 'tip', 'expired', 'inactive', 'reviewClock',
+                          'packetClock', 'deadline', 'count', 'id', 'missingSig', 'pinned',
+                          'roster' if stage == 'vote' else 'disclosure'):
+                with self.subTest(stage=stage, fault=fault), tempfile.TemporaryDirectory() as directory:
+                    self.prepare_followup(Path(directory)/'fees.db', stage, fault)
+
+    def test_prepare_keeps_both_inputs_through_enrollment_and_recovery(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as tmp:
+                self.prepare_enrollment(Path(tmp)/'journal.db', legacy=legacy)
+
+    def test_enrollment_reviews_both_manifests_and_funds_with_one_frozen_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.prepare_enrollment(Path(tmp)/'journal.db', profile='ok')
+
+    def test_enrollment_profile_and_carriage_are_checked_before_funding(self):
+        for mode in ('bad-state', 'bad-root', 'tamper'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp)/'journal.db'
+                with self.assertRaisesRegex(ValueError, 'MAD2 frozen profile' if mode == 'tamper' else 'MAD2 selected carriage'):
+                    self.prepare_enrollment(db, profile=mode)
+                self.assertFalse(db.exists())
+
+    def test_enrollment_rejects_expiry_or_ineligibility_before_fee_signing(self):
+        for changes in (
+            dict(old_cli=True, legacy=True),
+            dict(replace_cli=True),
+            dict(parent_change=dict(serviceUntilExclusive=100)),
+            dict(parent_change=dict(serviceUntilExclusive=101)),  # parent open, selected header closed
+            dict(parent_change=dict(reviewDaa=101)),
+            dict(parent_change=dict(enrollmentEligibilityError='boundary not committed')),
+            dict(legacy=True, parent_change=dict(serviceUntilExclusive=102)),
+            dict(tip_change=dict(reviewDaa=100)),
+            dict(tip_change=dict(serviceUntilExclusive=True)),
+            dict(tip_change=dict(enrollmentEligibilityError='already used')),
+            dict(tip_change=dict(committeeConsentTransactionPresent=False)),
+            dict(tip_change=dict(marketAndAuthorityPreflightPassed=False)),
+            dict(tip_change=dict(authorityEnrolled=True)),
+            dict(tip_change=dict(bindingReview={'inventory': INVENTORY, 'class': CLASS, 'container': CONTAINER,
+                                                'registeredHex64MarketEligible': True, 'activeRegistrant': None})),
+            dict(tip_change=dict(selectedParent='ff'*64)),
+            dict(tip_change=dict(consensusScheduleId='cc'*32)),
+        ):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp)/'journal.db'
+                with self.assertRaisesRegex(ValueError, 'MAD2|consensusScheduleId'):
+                    self.prepare_enrollment(db, **changes)
+                self.assertFalse(db.exists())
+
+    def test_enrollment_requires_consent_at_same_virtual_clock_before_signing(self):
+        for clock in ({}, dict(virtualDaa=101), dict(virtualDaa=103), dict(virtualDaa=102.0), dict(virtualDaa=True)):
+            with self.subTest(clock=clock), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp)/'journal.db'
+                with self.assertRaisesRegex(ValueError, 'committee fee input unavailable'):
+                    self.prepare_enrollment(db, consent_clock=clock)
+                self.assertFalse(db.exists())
+
+    def test_enrollment_requires_lock_sink_and_virtual_daa_before_signing(self):
+        for clock in ({}, dict(chainPoint='a1'*64), dict(daaScore=102),
+                      dict(chainPoint='a4'*64, daaScore=102),
+                      dict(chainPoint='a1'*64, daaScore=100), dict(chainPoint='a1'*64, daaScore=101),
+                      dict(chainPoint='a1'*64, daaScore=102.0)):
+            with self.subTest(clock=clock), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp)/'journal.db'
+                with self.assertRaisesRegex(ValueError, 'lock observation'):
+                    self.prepare_enrollment(db, lock_before=clock)
+                self.assertFalse(db.exists())
+
+    def test_prepare_rechecks_consent_and_registration_before_reserving(self):
+        for change, reason in [('missing', 'funding changed'), ('amount', 'funding changed'),
+                               ('primary', 'funding changed'), ('pending', 'already pending'),
+                               ('lock', 'locked or reserved'), ('stake', 'stake bond'),
+                               ('branch', 'carriage child changed'), ('clock', 'virtual DAA changed'),
+                               ('lock-tip', 'lock observation'), ('lock-clock', 'lock observation')]:
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp)/'journal.db'
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.prepare_enrollment(db, change)
+                self.assertFalse(db.exists())
+                # Existing reservations must remain exactly as they were.
+                reserve(db, [('binding', 'd1'*64, list(ROOTS)[1], 51)])
+                original = db.read_bytes()
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.prepare_enrollment(db, change)
+                self.assertEqual(db.read_bytes(), original)
 
     def test_pending_conflicts_with_authorized_root(self):
         txid, index = next(iter(ROOTS)).split(':')
@@ -586,7 +1130,229 @@ class FundingTests(unittest.TestCase):
         rpc.call.side_effect = [{'entries':[]}, {'entries':[{'sending':[], 'receiving':[
             {'transaction':{'inputs':[{'previousOutpoint':point}]}}]}]}]
         with self.assertRaisesRegex(ValueError,'already pending'):
-            spendable(rpc,[{'point':point}])
+            spendable(rpc, [{'point':point}], **self.LOCK_CLOCK)
+
+
+class OverrideAuditTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.parent, self.accept, self.tip, self.coinbase, self.txid = [f'{i:0128x}' for i in range(1, 6)]
+        self.profile = dict(genesisHash=TESTNET12_GENESIS, consensusParamsId='a1'*32, consensusScheduleId='a2'*32)
+        self.args = SimpleNamespace(db=root/'fees', cli=root/'cli', borsh_port=2, override_params_file=root/'profile',
+                                    manifest=root/'manifest', carriage=root/'state', parent=self.accept,
+                                    carrier_block=self.parent, accepting_block=self.accept)
+        self.args.cli.write_bytes(b'cli')
+        self.args.override_params_file.write_bytes(b'override')
+        self.args.carriage.write_bytes(b'selected')
+        self.args.manifest.write_bytes(b'manifest')
+        self.review = dict(self.profile, selectedParent=self.accept, daa=32002, reviewDaa=32003,
+                           committeeConsentTransactionPresent=False, enrollmentEligibilityError='already enrolled',
+                           bindingReview={'class': CLASS, 'container': CONTAINER, 'inventory': INVENTORY})
+        self.live = dict(kind='palwMad2Admission', selectedBlock=self.tip, selectedDaa=32003, model=dict(
+            model=CLASS, registeredTirInventoryRoot=INVENTORY, containerBinding=dict(containerRoot=CONTAINER, boundDaa=32002)))
+        source, value = next(iter(ROOTS.items()))
+        prev, idx = source.split(':')
+        reserve(self.args.db, [('binding', self.txid, source, 10)])
+        self.txs = [dict(verboseData=dict(blockHash=self.parent, transactionId=self.coinbase, hash='da'*64),
+                         subnetworkId='01'+'00'*19),
+                    dict(verboseData=dict(blockHash=self.parent, transactionId=self.txid, hash='db'*64),
+                         subnetworkId='4b'+'00'*19, payload=FundingTests().binding_payload(),
+                         inputs=[dict(previousOutpoint=dict(transactionId=prev, index=int(idx)))],
+                         outputs=[dict(value=value-10, scriptPublicKey=SCRIPT)])]
+        self.proofs = {}
+        self.blocks = {self.parent:dict(header=dict(hash=self.parent, daaScore=32001), transactions=self.txs)}
+        for n, (block_id, parent) in enumerate(((self.accept, self.parent), (self.tip, self.accept))):
+            def field(raw):
+                return struct.pack('<Q', len(raw)) + raw
+            raw = field(b'classes') + struct.pack('<Q', 1) + field(bytes.fromhex(CLASS)) + field(bytes.fromhex(INVENTORY))
+            digest = hashlib.blake2b(raw, key=b'misaka-palw/state-v2/collection/v1').digest()
+            pre = b'\x16\x00' + bytes(128) + digest + b'staged_public_courts/v1' + bytes([n+1])*64
+            commitment = hashlib.blake2b(pre, key=b'misaka-palw/state-v2/state-root/v1').hexdigest()
+            header = dict(hash=block_id, daaScore=32002+n, palwStateRoot=commitment)
+            self.blocks[block_id] = dict(header=header, verboseData=dict(isChainBlock=True, selectedParentHash=parent,
+                                                                      mergeSetBluesHashes=[parent], mergeSetRedsHashes=[]))
+            self.proofs[block_id] = dict(available=True, blockHash=block_id, header=header, collection='classes',
+                                         statePreimage=pre.hex(), rows=[dict(key=CLASS, value=INVENTORY)])
+        self.args.header = self.args.state_root = commitment
+        self.sink = self.tip
+        self.rpc = Mock(call=self.call)
+        self.change = lambda frozen: None
+        for stub in (patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(b'manifest').hexdigest(),)),
+                     patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'cli').hexdigest()),
+                     patch('smol_admission_carriers.subprocess.check_output', side_effect=self.native),
+                     patch('smol_admission_carriers.subprocess.run', side_effect=AssertionError('unexpected funding')),
+                     patch('smol_admission_carriers.read_admission', side_effect=AssertionError('used fixture')),
+                     patch('smol_admission_carriers.binding_at_header', side_effect=AssertionError('used fixture'))):
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def native(self, command):
+        self.assertEqual(command[command.index('mining')+1], 'review-mad2-enrollment')
+        self.assertEqual(command[command.index('--pinned-block')+1], self.tip)
+        frozen = Path(command[command.index('--override-params-file')+1])
+        self.assertNotEqual(frozen, self.args.override_params_file)
+        self.assertEqual(frozen.read_bytes(), b'override')
+        self.change(frozen)
+        return json.dumps(self.review)
+
+    def call(self, method, params=None):
+        if method == 'getServerInfo':
+            return dict(isSynced=True)
+        if method == 'getBlockDagInfo':
+            return dict(network='testnet-12', sink=self.sink)
+        if method == 'getPalwNodeStatus':
+            return self.profile
+        if method == 'getBlock':
+            return dict(block=self.blocks[params['hash']])
+        if method == 'getPalwStateCarriage':
+            return dict(available=True, offset=0, totalBytes=8, header=dict(hash=self.tip),
+                        parentHeader=dict(hash=self.accept), stateRoot=self.args.state_root, bytes=b'selected'.hex())
+        if method == 'getPalwStateProof':
+            return self.proofs[params['blockHash']]
+        if method == 'getVirtualChainFromBlock':
+            return dict(removedChainBlockHashes=[], addedChainBlockHashes=[self.accept,self.tip],
+                        acceptedTransactionIds=[dict(acceptingBlockHash=self.accept,
+                                                     acceptedTransactionIds=[tx['verboseData']['transactionId'] for tx in self.txs])])
+        if method == 'getVirtualChainFromBlockV2':
+            return dict(removedChainBlockHashes=[], addedChainBlockHashes=[self.accept,self.tip],
+                        chainBlockAcceptedTransactions=[dict(chainBlockHeader=dict(hash=self.accept), acceptedTransactions=self.txs)])
+        if method == 'getPalwFenceSchedule':
+            return dict(available=True, found=True, viewJson=json.dumps(self.live))
+        self.fail(method)
+
+    def test_override_uses_current_cli_and_selected_history_without_reserving(self):
+        before = self.args.db.read_bytes()
+        result = verify_binding(self.args, self.rpc)
+        self.assertEqual(result['feeSompi'], 10)
+        self.assertEqual(result['profileReview']['sha256'], hashlib.sha256(b'override').hexdigest())
+        transition = result['profileReview']['transition']
+        self.assertTrue(transition['uniqueLifecycleOrigin'])
+        self.assertFalse(transition['historicalBindingRowsRead'])
+        self.assertEqual(transition['boundDaa'], 32002)
+        self.assertEqual(before, self.args.db.read_bytes())
+
+    def test_override_rejects_unrelated_inner_root_before_cli(self):
+        self.args.state_root = 'cc'*64
+        with self.assertRaisesRegex(ValueError, 'state root differs'):
+            verify_binding(self.args, self.rpc)
+
+    def test_override_budget_cross_checks_vote_and_enrollment(self):
+        vote = dict(yes=True, selectedTip=self.tip, selectedDaa=32003,
+                    containerBinding=dict(boundDaa=32002))
+        enrollment = dict(selectedTip=self.tip, selectedDaa=32003)
+        with patch('smol_admission_carriers.verify_vote', return_value=vote), \
+                patch('smol_admission_carriers.verify_enrollment', return_value=enrollment):
+            for row, change, msg in (
+                    (vote, dict(selectedDaa=32004), 'different selected DAA'),
+                    (enrollment, dict(selectedDaa=32002), 'different selected DAA'),
+                    (vote['containerBinding'], dict(boundDaa=32001), 'different binding acceptance')):
+                with self.subTest(change=change), patch.dict(row, change), self.assertRaisesRegex(ValueError, msg):
+                    verify_budget(self.args, self.rpc)
+
+    def test_override_refuses_profile_and_tip_switches(self):
+        for source in (False, True):
+            self.args.override_params_file.write_bytes(b'override')
+            self.change = lambda path: (self.args.override_params_file if source else path).write_bytes(b'replaced')
+            with self.assertRaisesRegex(ValueError, 'profile changed'):
+                verify_binding(self.args, self.rpc)
+        self.args.override_params_file.write_bytes(b'override')
+        self.change = lambda _: setattr(self, 'sink', self.accept)
+        with self.assertRaisesRegex(ValueError, 'sink'):
+            verify_binding(self.args, self.rpc)
+        self.sink = self.tip
+        self.change = lambda _: self.profile.update(consensusParamsId='e1'*32)
+        with self.assertRaisesRegex(ValueError, 'running node'):
+            verify_binding(self.args, self.rpc)
+
+    def test_ambiguous_duplicate_or_uncommitted_transition_is_held(self):
+        for data, change, why in (
+                (self.blocks[self.parent]['header'], dict(daaScore=32002), 'ambiguous'),
+                (self.blocks[self.tip]['header'], dict(daaScore=32002), 'clock'),
+                (self.proofs[self.accept]['rows'][0], dict(value='50'*64), 'inventory'),
+                (self.proofs[self.tip], dict(statePreimage='00'), 'commitment'),
+                (self.live['model']['containerBinding'], dict(boundDaa=32001), 'original binding'),
+                (self.live, dict(selectedBlock=self.parent), 'original binding')):
+            with self.subTest(change=change), patch.dict(data, change), self.assertRaisesRegex(ValueError, why):
+                verify_binding(self.args, self.rpc)
+        self.txs.append(dict(verboseData=dict(blockHash=self.parent, transactionId='61'*64, hash='62'*64),
+                             subnetworkId='4b'+'00'*19))
+        with self.assertRaisesRegex(ValueError, 'ambiguous binding lifecycle'):
+            verify_binding(self.args, self.rpc)
+
+    def funded_committee(self):
+        txid, n = CONSENT_FEE_INPUT.split(':')
+        pay = dict(inputs=[dict(previousOutpoint=dict(transactionId=txid, index=int(n)), signatureScript='01')],
+                   outputs=[dict(scriptPublicKey=SCRIPT, value=CONSENT_INPUT_SOMPI - 3)],
+                   subnetworkId='4b'+'00'*19, payload=b'MAD2BD01'.hex())
+        consent = dict(feeInput=CONSENT_FEE_INPUT, transactionId='aa'*64, inputSompi=CONSENT_INPUT_SOMPI, feeSompi=3)
+        terms = dict(rosterMarker='abc', policy='def', version=1)
+        packet = dict(terms, selectedParent=self.parent, templateParent=self.accept, transactionId='11'*64,
+                      transaction={}, committeeConsent=consent, signedStage=dict(source_parent=self.parent,
+                      pinned_block=self.accept, genesis=TESTNET12_GENESIS, transactions=[{}, pay]))
+        decision = dict(terms, block='12'*64)
+        report = dict(selectedDaa=32003, authority=decision, model=dict(effectiveAdmissionAuthority=decision))
+        for stub in (patch('smol_admission_carriers.lookup_packet', return_value=packet),
+                     patch('smol_admission_carriers.selected_admission', return_value=(self.tip,report)),
+                     patch('smol_admission_carriers.verify_inclusion', return_value=(32002,self.tip))):
+            stub.start()
+            self.addCleanup(stub.stop)
+        return packet, pay, consent
+
+    def test_override_requires_original_consent_input_amount_change_and_cap(self):
+        packet, pay, consent = self.funded_committee()
+        self.assertEqual(verify_enrollment(self.args,self.rpc)['separateCommitteeConsent'], consent)
+        with patch.dict(packet, committeeConsent=None), self.assertRaisesRegex(ValueError, 'missing separate'):
+            verify_enrollment(self.args,self.rpc)
+        with patch.dict(pay['outputs'][0], scriptPublicKey='dead'), self.assertRaisesRegex(ValueError, 'change'):
+            verify_enrollment(self.args,self.rpc)
+        for amount, fee in [(CONSENT_INPUT_SOMPI+1, 3), (CONSENT_INPUT_SOMPI, CONSENT_FEE_CAP+1)]:
+            with patch.dict(consent,inputSompi=amount,feeSompi=fee), patch.dict(pay['outputs'][0],value=amount-fee), \
+                    self.assertRaisesRegex(ValueError, 'committee consent funding'):
+                verify_enrollment(self.args,self.rpc)
+        with patch.dict(consent,feeInput='ce'*64+':1'), patch.dict(pay['inputs'][0]['previousOutpoint'],transactionId='ce'*64), \
+                self.assertRaisesRegex(ValueError, 'committee consent funding'):
+            verify_enrollment(self.args,self.rpc)
+
+    def test_override_budget_accounts_for_five_fees_and_separate_consent(self):
+        packet, _, consent = self.funded_committee()
+        ids = [self.txid,packet['transactionId'],'21'*64,'22'*64,'23'*64]
+        vote = dict(yes=True, selectedTip=self.tip, selectedDaa=32003, containerBinding=dict(boundDaa=32002),
+                    proposalBlock='p', decisionBlock='v', proposalTransactionIds=ids[2:4], voteTransactionId=ids[4])
+        receipts = {}
+        bodies = {}
+        source, value = next(iter(ROOTS.items()))
+        for txid, stage, digest in zip(ids, ['binding','enrollment','proposal','disclosure','vote'],
+                                       ['b','12'*64,'p','p','v']):
+            tx, index = source.split(':')
+            fee = 10 if stage == 'binding' else 1
+            value -= fee
+            receipts[stage] = dict(txid=txid,outpoint=source,fee=fee)
+            bodies.setdefault(digest,[]).append(dict(inputs=[dict(previousOutpoint=dict(transactionId=tx,index=int(index)))],
+                outputs=[dict(value=value,scriptPublicKey=SCRIPT)],subnetworkId='4b'+'00'*19,verboseData=dict(transactionId=txid)))
+            source = txid+':0'
+        from smol_admission_carriers import block as original
+        def read(rpc,digest,body=False):
+            if digest in bodies:
+                return dict(header=dict(hash=digest),transactions=bodies[digest])
+            return original(rpc,digest,body)
+        with patch('smol_admission_carriers.block',side_effect=read), \
+                patch('smol_admission_carriers.verify_vote',return_value=vote), \
+                patch('smol_admission_carriers.lookup',side_effect=lambda db,stage: receipts[stage]):
+            result = verify_budget(self.args,self.rpc)
+            self.assertEqual(result['totalFeeSompi'],14)
+            self.assertEqual(result['separateCommitteeConsent']['feeSompi'],3)
+            self.assertEqual(result['profileReview']['reviewDaa'],32003)
+            with patch.dict(consent,transactionId=ids[-1]), self.assertRaisesRegex(ValueError, 'overlaps'):
+                verify_budget(self.args,self.rpc)
+
+    def test_budget_rechecks_the_same_profile_after_vote(self):
+        def vote(*_):
+            self.profile.update(consensusScheduleId='af'*32)
+            return dict(yes=True)
+        with patch('smol_admission_carriers.verify_vote', side_effect=vote), self.assertRaisesRegex(ValueError, 'running node'):
+            verify_budget(self.args, self.rpc)
 
 
 if __name__ == '__main__':

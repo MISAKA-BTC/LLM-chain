@@ -576,7 +576,8 @@ impl VirtualStateProcessor {
         let gate = Arc::new(PalwMempoolBondGate {
             locked: self.palw_v2_locked_bond_outpoints(&state, now_daa)?,
             burns: self.palw_v2_bond_burn_obligations(&state, now_daa)?,
-            case_source_parent: (self.evm_pq_launch.is_some_and(|p| now_daa >= p.activation_daa)
+            case_source_parent: (self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p|p.manifest().version==2)
+                || self.evm_pq_launch.is_some_and(|p| now_daa >= p.activation_daa)
                 || positive_case.as_ref().is_ok_and(|locks| !locks.is_empty())
                 || assignment.as_ref().is_ok_and(|locks| !locks.is_empty()))
             .then(|| (tip, Arc::clone(&state))),
@@ -1040,6 +1041,23 @@ impl VirtualStateProcessor {
     /// committed roots are evidence, and pruning them would make a dispute unadjudicable by
     /// deletion. `true` on a network with no V2 bundle: there is no frontier to respect.
     pub(crate) fn palw_pruning_point_allowed_v2(&self, candidate_point: BlockHash) -> bool {
+        // Before the native store read guard: re-opening a publication can
+        // restore historical owners. A raw DAA/blue-score ceiling does not
+        // identify the retained SecurityParent branch.
+        let (generation, snapshot) = self.lkg_virtual_state.load_versioned();
+        if self.native_redemption_params_v33.palw_tx_profile_at(snapshot.daa_score).is_some() {
+            let protected = self.native_redemption_params_v33.isolated_gc2_profile_at(snapshot.daa_score)
+                .and_then(|gc2| self.gc2_checked_market_publication_v1(gc2).ok())
+                .is_some_and(|(_, confirmed, _)| {
+                    self.gc2_is_chain_ancestor_inner_checked_v1(candidate_point, confirmed).unwrap_or(false)
+                        && self.lkg_virtual_state.load_versioned().0 == generation
+                });
+            if !protected {
+                info!("PALW pruning held: candidate={candidate_point} reason=PROVISIONAL_MARKET_HISTORY");
+                return false;
+            }
+        }
+        drop(snapshot);
         let Some(state_params) = self.palw_state_params_v2.as_ref() else {
             return true;
         };
@@ -1079,6 +1097,16 @@ impl VirtualStateProcessor {
         if (self.private_moe2_registration_from.is_some() || public_winner_history)
             && let Some(budget) = state.bond_budget()
         {
+            for anchor in budget.fast_job_quote_anchors() {
+                let Ok(source) = self.headers_store.get_header(anchor) else {
+                    warn!("PALW pruning held: candidate={candidate_point} reason=FAST_JOB_QUOTE_UNREADABLE");
+                    return false;
+                };
+                if header.blue_score >= source.blue_score {
+                    info!("PALW pruning held: candidate={candidate_point} reason=FAST_JOB_QUOTE_ACTIVE");
+                    return false;
+                }
+            }
             let ceiling = budget.exec_reservation_pruning_ceiling(|close, slot, reservation| {
                 let tip = state.last_point().ok_or("missing EXEC ledger tip")?.block;
                 self.exec_reservation_anchor_score(&state, tip, close, slot, reservation)
@@ -5021,10 +5049,17 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext,
     ) -> std::collections::HashSet<TransactionOutpoint> {
         use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
-        let mut mergeset_txs: Vec<kaspa_consensus_core::tx::Transaction> = std::iter::once(ctx.selected_parent())
-            .chain(ctx.ghostdag_data.consensus_ordered_mergeset_without_selected_parent(self.ghostdag_store.deref()))
-            .flat_map(|b| (*self.block_transactions_store.get(b).unwrap()).clone())
-            .collect();
+        // Check every source whose ordinary inputs can be accepted on this
+        // SecurityParent, including principal declared by an effective GC2 sibling.
+        let blocks=if let Some(order)=ctx.gc2_order() {
+            order.blocks().to_vec()
+        } else {
+            std::iter::once(ctx.selected_parent())
+                .chain(ctx.ghostdag_data.consensus_ordered_mergeset_without_selected_parent(self.ghostdag_store.deref()))
+                .collect()
+        };
+        let mut mergeset_txs:Vec<_>=blocks.into_iter()
+            .flat_map(|block| (*self.block_transactions_store.get(block).unwrap()).clone()).collect();
         // Positive's reserved carrier can never be a legacy BondRegistered.
         // This raw mergeset scan has no admission clock; do not decode its body
         // even on a future private Positive branch just to find bond outputs.
@@ -5050,14 +5085,20 @@ impl VirtualStateProcessor {
     pub fn palw_locked_bond_outpoints_checked_v3_impl(
         &self,
     ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
-        self.palw_locked_bond_outpoints_checked_v3_at(self.lkg_virtual_state.load().daa_score)
+        self.palw_locked_bond_outpoints_with_point_v1_impl().map(|(_, _, outpoints)| outpoints)
     }
-    fn palw_locked_bond_outpoints_checked_v3_at(
+
+    pub fn palw_locked_bond_outpoints_with_point_v1_impl(
         &self,
-        now_daa: u64,
-    ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
-        let Some(params) = self.palw_state_params_v2.as_ref() else { return Ok(Vec::new()) };
-        let Some((_, state)) = self.palw_v2_reader_state(params).map_err(|e| bond_exit_store_error_v1(e).into_state_error_v1())?
+    ) -> Result<(BlockHash, u64, Vec<TransactionOutpoint>), kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+        let captured = self.lkg_virtual_state.load_full();
+        let now_daa = captured.daa_score;
+        let Some(params) = self.palw_state_params_v2.as_ref() else {
+            return Ok((captured.ghostdag_data.selected_parent, now_daa, Vec::new()));
+        };
+        let Some((point, state)) = self
+            .palw_v2_reader_state_with_activation_restore_v1(params, &captured, false)
+            .map_err(|e| bond_exit_store_error_v1(e).into_state_error_v1())?
         else {
             return Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeContextUnavailable(
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
@@ -5069,7 +5110,7 @@ impl VirtualStateProcessor {
             .into_iter()
             .collect();
         out.sort_by(|a, b| (a.transaction_id, a.index).cmp(&(b.transaction_id, b.index)));
-        Ok(out)
+        Ok((point, now_daa, out))
     }
     /// Historical diagnostic compatibility only. Funding and wallet callers
     /// must use the checked answer, which can represent unavailable own state.
@@ -5105,9 +5146,6 @@ impl VirtualStateProcessor {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         now_daa: u64,
     ) -> Result<std::collections::HashSet<TransactionOutpoint>, PalwLocalTransitionFaultV1> {
-        let Some(_bond_params) = self.palw_bond_params_v2.as_ref() else {
-            return Ok(Default::default());
-        };
         // Both clocks, after the liveness escape; past the fence the gate also reads what the bond
         // still stands behind — its reservations and its live slashable locks (2026-09-24 DoS
         // audit, fix #1). One predicate for the lock and the burn beside it.
@@ -5115,6 +5153,18 @@ impl VirtualStateProcessor {
         // liability horizon, its budget window to `d + W` and liability hold) hold its collateral even below the audit fence.
         let duty_gate = self.palw_audit_2026_09_23_at(now_daa) || self.palw_kernel_opv_fence().is_some();
         let mut out = std::collections::HashSet::new();
+        if self.native_redemption_params_v33.isolated_gc2_dealer_active_at(now_daa) {
+            out.extend(state.gc2_native_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+            ))?);
+        }
+        out.extend(state.fast_job_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
+            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+        ))?);
+        out.extend(state.minimal_review_fee_locked_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
+            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+        ))?);
+        if self.palw_bond_params_v2.is_none() {return Ok(out);}
         for (key, record) in state.bonds_iter() {
             if self.palw_v2_bond_is_locked(state, key, record, now_daa, duty_gate)? {
                 out.insert(key.0);
@@ -5247,6 +5297,72 @@ impl VirtualStateProcessor {
             "block {block}: an attempt's carve is withheld from its claim or as skipped, not both"
         );
         self.native_base_withheld_at(block, paying_daa, recorded.saturating_add(skipped))
+    }
+
+    pub(in crate::pipeline::virtual_processor) fn paid_devnet_moe3_source_reference(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        parent: BlockHash,
+        daa: u64,
+        body: &[Transaction],
+    ) -> Result<Option<kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference>, PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            palw_state_v2::moe3_award::paid_devnet_source_claim,
+        };
+        let params = &self.native_redemption_params_v33;
+        if !params.is_paid_devnet() || !params.palw_fow1_public_final_active_at(daa) {
+            return Ok(None);
+        }
+        let Some(coinbase) = body.first().filter(|tx| tx.is_coinbase()) else { return Ok(None) };
+        let Some(claim) = paid_devnet_source_claim(&coinbase.payload) else { return Ok(None) };
+        let Some((original, _)) = state.qf1_original_receipt(claim) else { return Ok(None) };
+        let original_body = self.qf1_source_block_at(state, original)
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+        let Ok(job) = Moe2AwardReference::from_transactions(original_body.transactions.iter()) else { return Ok(None) };
+        let Ok(data) = self.coinbase_manager.deserialize_coinbase_payload(&coinbase.payload) else { return Ok(None) };
+        let matches = job.claim == claim && state.last_point().is_some_and(|point| point.block == parent)
+            && state.moe3_template_original(job, daa, params.palw_current_protocol_cut()) == Ok(original)
+            && data.subsidy > 0 && data.miner_data.script_public_key == state.moe3_source_script(self.genesis.hash, job, params.moe3_market_burn_active(daa));
+        Ok(matches.then_some(job))
+    }
+
+    /// Only the immediate award may receive the marked source's worker share.
+    /// The source has no own escrow. A legacy source with a payable claim or
+    /// an unmarked block keeps its existing withholding rule.
+    pub(in crate::pipeline::virtual_processor) fn paid_devnet_moe3_award_withheld(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        source: BlockHash,
+        daa: u64,
+        txs: &[Transaction],
+        withheld: u64,
+    ) -> u64 {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+            palw_state_v2::moe3_award::{TAG, paid_devnet_source_claim},
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        };
+        let params = &self.native_redemption_params_v33;
+        if !params.is_paid_devnet() || !params.palw_fow1_public_final_active_at(daa)
+            || !txs.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == TAG)
+        {
+            return withheld;
+        }
+        let (Ok(job), Ok(body), Some(point)) = (Moe2AwardSource::from_transactions(txs.iter()), self.qf1_source_transactions(source), state.last_point()) else {
+            return withheld;
+        };
+        let Some(tx) = body.first().filter(|tx| tx.is_coinbase()) else { return withheld };
+        let Ok(coinbase) = self.coinbase_manager.deserialize_coinbase_payload(&tx.payload) else { return withheld };
+        if point.block != source || paid_devnet_source_claim(&tx.payload) != Some(job.reference.claim)
+            || coinbase.miner_data.script_public_key != state.moe3_source_script(self.genesis.hash, job.reference, params.moe3_market_burn_active(point.daa_score))
+            || state.moe3_template_original(job.reference, daa, params.palw_current_protocol_cut()).is_err()
+            || state.claims_iter().any(|(_, claim)| claim.accepted_block == source && claim.escrowed_reward != 0)
+        {
+            return withheld;
+        }
+        0
     }
 
     /// **RFC-0041:** the idle-floor BASE coinbase is payable on this header.
@@ -5384,6 +5500,17 @@ impl VirtualStateProcessor {
         point: &kaspa_consensus_core::palw_state_v2::PalwBlockContextV2,
     ) -> Result<BlockHashMap<u64>, PalwLocalTransitionFaultV1> {
         let mut withheld = BlockHashMap::default();
+        if self.native_redemption_params_v33.palw_fast_final600_at(point.daa_score).is_some(){
+            for block in ghostdag_data.unordered_mergeset_without_selected_parent(){
+                if mergeset_non_daa.contains(&block){continue}
+                if let Some((_,nominal))=self.minimal_declared_source_v1(block).map_err(|e|
+                    PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                        "minimal merged source",&e.to_string())))?{
+                    // A non-selected source has no immediate, unique award.
+                    withheld.insert(block,nominal);
+                }
+            }
+        }
         let Some(state_params) = self.palw_state_params_v2.as_ref() else {
             return Ok(withheld);
         };
@@ -5524,20 +5651,69 @@ impl VirtualStateProcessor {
     ) -> kaspa_database::prelude::StoreResult<
         Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
     > {
-        let sink = self.lkg_virtual_state.load().ghostdag_data.selected_parent;
-        if let Some((at, state)) = self.palw_reader_snapshot.lock().as_ref()
-            && *at == sink
-        {
-            return Ok(Some((sink, Arc::clone(state))));
+        self.palw_v2_reader_state_with_activation_restore_v1(params, &self.lkg_virtual_state.load_full(), false)
+    }
+
+    /// Startup-only reader; never used by a regular template or worker poll.
+    pub(crate) fn palw_v2_cold_reader_state_v1(
+        &self,
+        params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+    ) -> kaspa_database::prelude::StoreResult<
+        Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
+    > {
+        self.palw_v2_reader_state_with_activation_restore_v1(params, &self.lkg_virtual_state.load_full(), true)
+    }
+
+    fn palw_v2_reader_state_with_activation_restore_v1(
+        &self,
+        params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+        captured: &VirtualState,
+        restore_activation_history: bool,
+    ) -> kaspa_database::prelude::StoreResult<
+        Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
+    > {
+        // Only the lifecycle-specific cold reader drives authenticated slices.
+        // Ordinary reads preserve the existing one-slice pause behavior.
+        let restore_activation = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2|
+            -> kaspa_database::prelude::StoreResult<()> {
+            if !restore_activation_history { return Ok(()); }
+            self.restore_minimal_gc2_activation_history_v1(state).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::InvalidData {
+                    kaspa_database::prelude::StoreError::DataInconsistency(e.to_string())
+                } else {
+                    kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string())
+                }
+            })
+        };
+        let sink = self.gc2_virtual_ledger_tip_v1(captured)
+            .map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?;
+        // Release the local snapshot mutex before any native history read.
+        let cached = self.palw_reader_snapshot.lock().as_ref()
+            .filter(|(at, _)| *at == sink).map(|(_, state)| Arc::clone(state));
+        if let Some(state) = cached {
+            restore_activation(&state)?;
+            state.check_gc2_configured_state(&self.native_redemption_params_v33)
+                .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
+            self.check_minimal_gc2_activation_history_v1(&state).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::InvalidData {
+                    kaspa_database::prelude::StoreError::DataInconsistency(e.to_string())
+                } else {
+                    kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string())
+                }
+            })?;
+            return Ok(Some((sink, state)));
         }
         // Read the pruning boundary before taking the PALW store lock: pruning
         // writes acquire these locks in that order as well.
         let pruning = self.pruning_point_store.read().pruning_point()?;
         let boundary_blue = self.headers_store.get_blue_score(pruning)?;
-        let store = self.palw_state_v2_store.read();
+        let store = self.palw_state_v2_store.read().clone();
         let Some((tip_block, tip_state)) = store.load_tip_cached(params)? else { return Ok(None) };
+        restore_activation(&tip_state)?;
         self.validate_reader_native_checkpoint_v1(&tip_state, params, boundary_blue)?;
         if tip_block == sink {
+            tip_state.check_gc2_configured_state(&self.native_redemption_params_v33)
+                .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
             // The common case: the store's own cache holds it; keep no second copy.
             *self.palw_reader_snapshot.lock() = None;
             return Ok(Some((tip_block, tip_state)));
@@ -5547,17 +5723,20 @@ impl VirtualStateProcessor {
                 "native reader cannot authenticate sink {sink} from tip {tip_block}: reachability unavailable"
             )));
         }
-        let path = self.dag_traversal_manager.calculate_chain_path(tip_block, sink, None);
-        let (removed, added): (Vec<BlockHash>, Vec<BlockHash>) = (path.removed.to_vec(), path.added.to_vec());
+        let path = self.ledger_chain_path_v1(tip_block, sink)
+            .map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?;
         match crate::processes::palw_state_walk::walk_chain_path_retained_v1(
             &store,
             params,
             tip_state.try_clone_v1().map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?,
-            &removed,
-            &added,
+            &path.removed,
+            &path.added,
         ) {
             Ok(state) => {
+                restore_activation(&state)?;
                 self.validate_reader_native_checkpoint_v1(&state, params, boundary_blue)?;
+                state.check_gc2_configured_state(&self.native_redemption_params_v33)
+                    .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
                 let state = Arc::new(state);
                 *self.palw_reader_snapshot.lock() = Some((sink, Arc::clone(&state)));
                 Ok(Some((sink, state)))
@@ -5597,14 +5776,16 @@ impl VirtualStateProcessor {
         at: BlockHash,
     ) -> Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)> {
         let params = self.palw_state_params_v2.as_ref()?;
-        let store = self.palw_state_v2_store.read();
+        let store = self.palw_state_v2_store.read().clone();
         let (tip_block, tip_state) = store.load_tip_cached(params).ok().flatten()?;
         if tip_block == at {
+            tip_state.check_gc2_configured_state(&self.native_redemption_params_v33).ok()?;
+            self.check_minimal_gc2_activation_history_v1(&tip_state).ok()?;
             return Some((tip_block, tip_state));
         }
-        let path = self.dag_traversal_manager.calculate_chain_path(tip_block, at, None);
-        let removed: Vec<BlockHash> = path.removed.to_vec();
-        let added: Vec<BlockHash> = path.added.to_vec();
+        let path = self.ledger_chain_path_v1(tip_block, at).ok()?;
+        let removed = &path.removed;
+        let added = &path.added;
         match crate::processes::palw_state_walk::walk_chain_path_retained_v1(
             &store,
             params,
@@ -5618,13 +5799,15 @@ impl VirtualStateProcessor {
                     removed.len(),
                     added.len()
                 );
+                state.check_gc2_configured_state(&self.native_redemption_params_v33).ok()?;
+                self.check_minimal_gc2_activation_history_v1(&state).ok()?;
                 Some((at, Arc::new(state)))
             }
             Err(e) => match store.load_pruning_snapshot_retained_v1(params) {
                 Ok(Some((snap_block, snap_state))) => {
-                    let snap_path = self.dag_traversal_manager.calculate_chain_path(snap_block, at, None);
-                    let snap_removed: Vec<BlockHash> = snap_path.removed.to_vec();
-                    let snap_added: Vec<BlockHash> = snap_path.added.to_vec();
+                    let snap_path = self.ledger_chain_path_v1(snap_block, at).ok()?;
+                    let snap_removed = &snap_path.removed;
+                    let snap_added = &snap_path.added;
                     match crate::processes::palw_state_walk::walk_chain_path_retained_v1(
                         &store,
                         params,
@@ -5636,6 +5819,8 @@ impl VirtualStateProcessor {
                             warn!(
                                 "PALW V2 state tip stands at {tip_block}, template selected parent is {at}, and the path between them cannot be walked ({e}); rebuilt the parent state from the pruning snapshot at {snap_block}"
                             );
+                            state.check_gc2_configured_state(&self.native_redemption_params_v33).ok()?;
+                            self.check_minimal_gc2_activation_history_v1(&state).ok()?;
                             Some((at, Arc::new(state)))
                         }
                         Err(snap_err) => {
@@ -7303,48 +7488,13 @@ impl VirtualStateProcessor {
         // **RFC-0002 Phase F: an IR registration is signed over its own message**, which carries the
         // class (program, layout, tokenizer) in the profile's place, under its own context — so
         // neither form's signature can be lifted onto the other.
-        if let kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 {
-            class_id,
-            share_permille,
-            admission,
-            activation_daa,
-            artifact_root,
-            slash_value_per_pwu,
-            initial_target,
-            pwu_rule,
-        } = object
-        {
-            let registrant = state
-                .bond(&admission.registrant_bond)
-                .ok_or_else(|| format!("IR class {class_id} is registered under a bond this chain does not have"))?;
-            if !matches!(registrant.status, kaspa_consensus_core::palw_state_v2::PalwBondStatusV2::Active) {
-                return Err(format!("IR class {class_id} is registered under a bond that is not Active"));
-            }
-            let message = kaspa_consensus_core::palw_tir_class_v1::palw_tir_class_registration_message_v1(
-                kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-                    self.network_id_bytes.as_slice(),
-                    Some(self.genesis.hash),
-                ),
-                *class_id,
-                *share_permille,
-                *activation_daa,
-                &admission.registrant_bond,
-                *artifact_root,
-                *slash_value_per_pwu,
-                *initial_target,
-                pwu_rule,
-                &admission.canonical,
-                &admission.class,
+        if matches!(object, kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 { .. }) {
+            return kaspa_consensus_core::palw_tb1::mad2_admission::registration::verify_candidate_signature(
+                state,
+                object,
+                kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(self.network_id_bytes.as_slice(), Some(self.genesis.hash)),
+                Self::verify_mldsa87_with_context_bool,
             );
-            if !Self::verify_mldsa87_with_context_bool(
-                &registrant.pubkey,
-                message.as_byte_slice(),
-                &admission.signature,
-                kaspa_consensus_core::palw_tir_class_v1::PALW_TIR_CLASS_REGISTRATION_MLDSA87_CONTEXT_V1,
-            ) {
-                return Err(format!("IR class {class_id}'s registration is not signed by the bond it names"));
-            }
-            return Ok(());
         }
         // **RFC-0003: a generative registration is signed over its own message** (the pipeline class
         // in the profile's place, no canonical job), under its own context.
@@ -9817,6 +9967,7 @@ impl VirtualStateProcessor {
             evm_active: self.palw_model_evm_active_at(daa_score),
             leg_v2_active: self.palw_model_leg_v2_active_at(daa_score),
             seed_v2_active: self.palw_model_seed_v2_active_at(daa_score),
+            protected_market_exits: self.native_redemption_params_v33.palw_tx_profile_at(daa_score).is_some(),
             legacy_position_claim: self.palw_current_protocol_active_at(daa_score),
             audit_2026_09_23_active: self.palw_audit_2026_09_23_at(daa_score),
             virtual_v1_from: self.palw_model_virtual_v1_from_at(daa_score),
@@ -11721,6 +11872,14 @@ impl VirtualStateProcessor {
                     continue;
                 }
             };
+            if self.native_redemption_params_v33.palw_fast_final600_at(header.daa_score).is_some()
+                && self.minimal_declared_source_v1(*blue).map_err(|e|
+                    PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                        "minimal merged source",&e.to_string())))?.is_some(){
+                // Its dedicated monetary source is withheld in every anticone;
+                // it does not become another BASE claim or work credit.
+                continue;
+            }
             match self.palw_v2_check_attempt_admission(&header, state, state_params, point, None) {
                 Ok(Some(envelope)) => works.push(PalwMergedOwnedWorkV1::Attempt(
                     *blue,
@@ -12981,8 +13140,15 @@ impl VirtualStateProcessor {
         let receipt = source.candidate(tip,anchor,body,policy).map_err(error)?;
         if let Some(spend) = receipt.spend() {
             let window = source.inclusion_window(tip,None,body.header.daa_score,policy).map_err(error)?;
-            if !window.admits_merged_slot(spend.slot,policy) {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"signed permit outside accepting slot window"));
+            let admitted = if self.native_redemption_params_v33.isolated_gc2_profile_at(body.header.daa_score)
+                .is_some_and(|p| p.exec_annex_at(body.header.daa_score)) {
+                // A new EXEC is signed in its own slot. The later ordinary
+                // importer separately requires a strictly later control slot.
+                tip == anchor && body.header.direct_parents() == [anchor]
+                    && window.permits_signing_slot(spend.slot, policy.permit_lifetime_slots)
+            } else { window.admits_merged_slot(spend.slot, policy) };
+            if !admitted {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"signed permit outside carrier slot window"));
             }
         }
         Ok(())
@@ -12996,8 +13162,30 @@ impl VirtualStateProcessor {
     ) -> Result<u64, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError> {
         use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
         use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
+        use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1;
         let stamp = self.headers_store.get_timestamp(parent).map_err(|_| LookupError::Local(HistoryUnavailable))?;
-        policy.rate_clock.elapsed_ms(stamp).ok_or(LookupError::Invalid("SCHEDULE parent clock precedes profile origin"))
+        let previous = match policy.rate_clock {
+            NativeRateClockPolicy::SelectedParentTimestampV1 { .. } => None,
+            NativeRateClockPolicy::SelectedPrefixMonotonicV2 { .. } => {
+                let daa = self.headers_store.get_daa_score(parent).map_err(|_| LookupError::Local(HistoryUnavailable))?;
+                if daa < policy.activation_daa {
+                    None
+                } else {
+                    let state = self.palw_candidate_state_v2_checked(parent).map_err(|why| LookupError::Local(match why {
+                        PalwWeighFaultV2::NoOpinion => HistoryUnavailable,
+                        PalwWeighFaultV2::StoreUnreadable => PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                        PalwWeighFaultV2::NativeCapacityUnavailable => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
+                    }))?;
+                    if state.last_point().map(|point| point.block) != Some(parent) {
+                        return Err(LookupError::Local(HistoryUnavailable));
+                    }
+                    Some(state.selected_rate_clock_ms().map_err(|_| LookupError::Local(PalwSourceBootstrapContextFaultV1::StoreUnreadable))?
+                        .ok_or(LookupError::Local(HistoryUnavailable))?)
+                }
+            }
+        };
+        policy.rate_clock.fold_elapsed_ms(previous, stamp).ok_or(LookupError::Invalid("SCHEDULE parent clock precedes profile origin"))
     }
 
     pub(crate) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
@@ -13020,12 +13208,17 @@ impl VirtualStateProcessor {
         if !lane.activation.is_active(virtual_state.daa_score) {
             return None;
         }
-        let sink = virtual_state.ghostdag_data.selected_parent;
-        let anchor = self
-            .ghostdag_store
-            .get_selected_parent(sink)
-            .ok()
-            .filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))?;
+        let annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
+            .is_some_and(|p| p.exec_annex_at(virtual_state.daa_score));
+        let (sink, anchor) = if annex {
+            let parent = self.gc2_template_security_parent(&virtual_state).ok()?;
+            (parent, parent)
+        } else {
+            let sink = virtual_state.ghostdag_data.selected_parent;
+            let anchor = self.ghostdag_store.get_selected_parent(sink).ok()
+                .filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))?;
+            (sink, anchor)
+        };
         let span_daa = lane.schedule_span_daa_at(virtual_state.daa_score);
         let span = kaspa_consensus_core::palw_execution_lane_v1::palw_execution_span_v1(
             self.headers_store.get_daa_score(anchor).ok()?,

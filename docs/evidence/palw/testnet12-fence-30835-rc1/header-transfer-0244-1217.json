@@ -1,0 +1,213 @@
+{
+  "asOf": "2026-12-17T02:44:37+09:00",
+  "scope": "T12-IBD-001, T12-STOP-021. Re-read the original stopped peer02 source and fresh receiver logs. No live launch by the new drill.",
+  "releaseReady": false,
+  "refactor": "b11d56095e4737068b7effe8a4733ecf33ae092f",
+  "node": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "runs": [
+    {
+      "commit": "3cd49212170dee8bb0d2dc704a109b280f53da45",
+      "macPython": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 415,
+        "ops": 391
+      },
+      "macLogSha256": "9e0aeb9c79358b4afe64cda8b255dc6e394c7254eebbdc6a3610034c6186821d",
+      "linuxPython": {
+        "ops-repeat": {
+          "passed": 97,
+          "exit": 0,
+          "sha256": "e9018d8b38d0dffb81bf57ad851ce77014603f4b182b165f7c5ff55b77fe42cb"
+        },
+        "drills-repeat": {
+          "passed": 149,
+          "exit": 0,
+          "sha256": "0c0b4f4d11d56f3a8870c7a86aaec50f8cb38fb6689411353074f4ae2d38df66"
+        }
+      },
+      "linuxArchiveSha256": "7b88fbbc76a7d07e7c0ae1719dc8d5244f22af3bed1f2025d251f1e92a39e426",
+      "linuxProbeExit": 0,
+      "reReadExit": 0
+    },
+    {
+      "commit": "105ef4da543b613823562c0644525c550f12604f",
+      "macPython": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 415,
+        "ops": 393
+      },
+      "macLogSha256": "4f678dbb63a1ed187cbcd9abdd6845342eb8afd0555d5ed6e2eefabe41a00291",
+      "linuxPython": {
+        "ops-repeat": {
+          "passed": 99,
+          "exit": 0,
+          "sha256": "fe467a4e0956cc66b6ac154f1ebe9611c4ee1b0c38bc3dae2ce346a6b5700076"
+        },
+        "drills-repeat": {
+          "passed": 149,
+          "exit": 0,
+          "sha256": "b7e8593e80d456785fc5fd8a2603629890efd3d96df90c537ad16607eceb8eac"
+        }
+      },
+      "linuxArchiveSha256": "a57705b9f46a0e8dabcbd3c56ad747d43645912bf92b23720f6078a7c32c7fb2",
+      "linuxProbeExit": 0,
+      "reReadExit": 0
+    }
+  ],
+  "probe": {
+    "profile": "testnet12-palw-24618",
+    "oldDonorDaa": 24338,
+    "inputSha256": "8fb70051f18b166c9dfb871ce6c22c9f319ea587f37be9bd04199cf1677ece98",
+    "declarationsSha256": "b7614d9dfc8691cc203627ed5da219513c5ca0a0856ee95790a6a125fd835641",
+    "preflightSha256": "6e8a7a86a2880cdf0c1689beeef85e33db6273ca6d786f4edac3845a011b667c",
+    "readerScriptSha256": "014ba9573f5f8ab1ab1480436e00dfc90c7dc3e23ff65932bf36e862828357cf",
+    "originalResponseBytes": 502155152,
+    "limit": 335544320,
+    "realOverLimitProven": false
+  },
+  "audit": {
+    "scope": "initial-header-transfer-only",
+    "transfer": {
+      "scope": "single-transfer-only",
+      "pages": 37,
+      "headerSlots": 49375,
+      "uniqueHeaders": 49150,
+      "encodedBytes": 302519649,
+      "maximumFrameBytes": 8378976,
+      "maximumPerPageProcessReservationBytes": 35017967,
+      "releasedLeases": 148,
+      "maximumProofBytes": 8378967,
+      "totalProofBytes": 302519317,
+      "legacyOrdinaryMinBytes": 302510582,
+      "legacyOrdinaryMaxBytes": 302511484,
+      "legacyOrdinarySize": "within-limit"
+    },
+    "headers": 1015,
+    "daaPercent": 1,
+    "exceedsLegacyLimit": false,
+    "sender": {
+      "scope": "observed-leases-only",
+      "observedLeasesReleased": true,
+      "leases": 1349,
+      "events": {
+        "reserve": 1346,
+        "materialized": 676,
+        "split": 3,
+        "release": 1349,
+        "merge": 1
+      },
+      "chargedBytes": {
+        "Native": 216230202,
+        "Transport": 10647483886
+      },
+      "returnedBytes": {
+        "Native": 216230202,
+        "Transport": 10647483886
+      },
+      "logBytes": 1277755,
+      "shutdownOffset": 1277670,
+      "logSha256": "5404094bc37739855ac685e43d4686e44dd8b41d24a7cb6c66f615140ce0b867",
+      "lastReleaseSeqReservedPending": {
+        "1": [
+          1696,
+          0,
+          0
+        ],
+        "11": [
+          1660,
+          0,
+          0
+        ],
+        "37": [
+          15,
+          0,
+          0
+        ]
+      },
+      "log": "source.log",
+      "pid": 2130565,
+      "preStopLogBytes": 1277098,
+      "exitSha256": "7978b7be930f85595a2c1618a80c50de570aa2bf592f1d0a658f9790f8b867cb"
+    },
+    "receiver": {
+      "scope": "observed-leases-only",
+      "observedLeasesReleased": true,
+      "leases": 1244,
+      "events": {
+        "reserve": 1242,
+        "materialized": 622,
+        "split": 2,
+        "release": 1244
+      },
+      "chargedBytes": {
+        "Native": 19542356,
+        "Transport": 122272774
+      },
+      "returnedBytes": {
+        "Native": 19542356,
+        "Transport": 122272774
+      },
+      "logBytes": 1289575,
+      "shutdownOffset": 1289490,
+      "logSha256": "9fc147e3d4b55fe92105314a55fe9fb269f157134d2ae3063da632f08b3a7fb7",
+      "lastReleaseSeqReservedPending": {
+        "1": [
+          1558,
+          0,
+          0
+        ],
+        "6": [
+          1535,
+          0,
+          0
+        ],
+        "27": [
+          15,
+          0,
+          0
+        ]
+      },
+      "log": "fresh.log",
+      "pid": 2130934,
+      "preStopLogBytes": 1285154,
+      "exitSha256": "83926682b8fe2aa632be4f5aa903c4da0c02acb5caa843841f7ec5c263a2d4d0"
+    },
+    "fullSyncVerified": false,
+    "publicJoinVerified": false
+  },
+  "auditSha256": "498d2aab164fe052469541d1c171f8837322f3fd3f5178c8029b46f9bca88b31",
+  "linuxRetry": {
+    "archiveTest": "rfc23s2_paid_archive_genuine_selected_receipts_same_db_restart_and_reorg",
+    "testBinarySha256": "5268007f914a977c94dae426a6220b3f35647b5fd5635a8a167efb970ce99f76",
+    "targetSha256": "5f92d229cf7085e0a773046e939067a590408a2ba7014e80eb3e851066125771",
+    "runningAtUtc": "2026-12-16T17:44:17Z",
+    "pid": 2207802,
+    "exit": null,
+    "feeReplayStarted": false
+  },
+  "mac": {
+    "commit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "capacityUtc": "2026-12-16T17:41:46.906810+00:00",
+    "bounds": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38886985728,
+      "diskMarginBytes": 6709349818,
+      "belowMinimum": true
+    },
+    "batch": {
+      "passedInterim": 758,
+      "ignoredInterim": 1,
+      "total": 1314,
+      "exit": null
+    },
+    "sessionStarted": false,
+    "newClaims": 0
+  }
+}

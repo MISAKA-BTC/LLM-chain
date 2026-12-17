@@ -1,0 +1,185 @@
+{
+  "schema": "palw-successor-four-observer-v1",
+  "version": 1,
+  "network": {
+    "name": "devnet-1",
+    "genesis": "REQUIRED_NONZERO_128_HEX_ID",
+    "minimalActivation": "REQUIRED_NONZERO_128_HEX_ID",
+    "params": "REQUIRED_64_HEX_SHA256",
+    "schedule": "REQUIRED_64_HEX_SHA256"
+  },
+  "source": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge",
+    "fullCommit": "REQUIRED_FULL_40_HEX_COMMIT",
+    "wrpcClientSha256": "REQUIRED_64_HEX_SHA256",
+    "inputManifest": {
+      "path": "/REQUIRED_FINAL_ALL_INPUTS_MANIFEST.json",
+      "sha256": "REQUIRED_64_HEX_SHA256"
+    }
+  },
+  "nodes": [
+    {
+      "name": "node1",
+      "host": "127.0.0.1",
+      "port": 38120,
+      "p2pId": "REQUIRED_ACTUAL_P2P_ID",
+      "custodyRoot": "/Users/wata/Downloads/palw-testnet-work/mac-devnet-short-court-rolling-three/node-1/journal",
+      "binary": {
+        "path": "/REQUIRED_FINAL_NODE_BINARY",
+        "sha256": "REQUIRED_64_HEX_SHA256",
+        "fullCommit": "REQUIRED_FULL_40_HEX_COMMIT",
+        "receipt": {
+          "path": "/REQUIRED_FINAL_BUILD_RECEIPT.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        },
+        "commitPointer": "/head",
+        "sha256Pointer": "/binaries/node/sha256",
+        "manifestSha256Pointer": "/allInputManifestSha256"
+      },
+      "serverVersion": "REQUIRED_ACTUAL_SERVER_VERSION",
+      "databaseLockFile": "/REQUIRED_ACTUAL_ROCKSDB_LOCK",
+      "pid": "REQUIRED_ACTUAL_PID",
+      "configPins": [
+        {
+          "name": "fast-cycle-worker-policy-v1.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        },
+        {
+          "name": "resident-cycle-lease-policy-v1.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        },
+        {
+          "name": "resident-job-template-v2.borsh",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        },
+        {
+          "name": "minimal-original-producer-v2.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        }
+      ]
+    },
+    {
+      "name": "node2",
+      "host": "127.0.0.1",
+      "port": 38121,
+      "p2pId": "REQUIRED_ACTUAL_P2P_ID",
+      "custodyRoot": "/Users/wata/Downloads/palw-testnet-work/mac-devnet-short-court-rolling-three/node-2/journal",
+      "binary": {
+        "path": "/REQUIRED_FINAL_NODE_BINARY",
+        "sha256": "REQUIRED_64_HEX_SHA256",
+        "fullCommit": "REQUIRED_FULL_40_HEX_COMMIT",
+        "receipt": {
+          "path": "/REQUIRED_FINAL_BUILD_RECEIPT.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        },
+        "commitPointer": "/head",
+        "sha256Pointer": "/binaries/node/sha256",
+        "manifestSha256Pointer": "/allInputManifestSha256"
+      },
+      "serverVersion": "REQUIRED_ACTUAL_SERVER_VERSION",
+      "databaseLockFile": "/REQUIRED_ACTUAL_ROCKSDB_LOCK",
+      "pid": "REQUIRED_ACTUAL_PID",
+      "configPins": [
+        {
+          "name": "fast-cycle-worker-policy-v1.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        },
+        {
+          "name": "resident-cycle-lease-policy-v1.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        }
+      ]
+    },
+    {
+      "name": "node3",
+      "host": "127.0.0.1",
+      "port": 38122,
+      "p2pId": "REQUIRED_ACTUAL_P2P_ID",
+      "custodyRoot": "/Users/wata/Downloads/palw-testnet-work/mac-devnet-short-court-rolling-three/node-3/journal",
+      "binary": {
+        "path": "/REQUIRED_FINAL_NODE_BINARY",
+        "sha256": "REQUIRED_64_HEX_SHA256",
+        "fullCommit": "REQUIRED_FULL_40_HEX_COMMIT",
+        "receipt": {
+          "path": "/REQUIRED_FINAL_BUILD_RECEIPT.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        },
+        "commitPointer": "/head",
+        "sha256Pointer": "/binaries/node/sha256",
+        "manifestSha256Pointer": "/allInputManifestSha256"
+      },
+      "serverVersion": "REQUIRED_ACTUAL_SERVER_VERSION",
+      "databaseLockFile": "/REQUIRED_ACTUAL_ROCKSDB_LOCK",
+      "pid": "REQUIRED_ACTUAL_PID",
+      "configPins": [
+        {
+          "name": "fast-cycle-worker-policy-v1.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        },
+        {
+          "name": "resident-cycle-lease-policy-v1.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        }
+      ]
+    },
+    {
+      "name": "node4",
+      "host": "127.0.0.1",
+      "port": 38123,
+      "p2pId": "REQUIRED_ACTUAL_P2P_ID",
+      "custodyRoot": "/Users/wata/Downloads/palw-testnet-work/mac-devnet-short-court-rolling-three/node-4/journal",
+      "binary": {
+        "path": "/REQUIRED_FINAL_NODE_BINARY",
+        "sha256": "REQUIRED_64_HEX_SHA256",
+        "fullCommit": "REQUIRED_FULL_40_HEX_COMMIT",
+        "receipt": {
+          "path": "/REQUIRED_FINAL_BUILD_RECEIPT.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        },
+        "commitPointer": "/head",
+        "sha256Pointer": "/binaries/node/sha256",
+        "manifestSha256Pointer": "/allInputManifestSha256"
+      },
+      "serverVersion": "REQUIRED_ACTUAL_SERVER_VERSION",
+      "databaseLockFile": "/REQUIRED_ACTUAL_ROCKSDB_LOCK",
+      "pid": "REQUIRED_ACTUAL_PID",
+      "configPins": [
+        {
+          "name": "fast-cycle-worker-policy-v1.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        },
+        {
+          "name": "resident-cycle-lease-policy-v1.json",
+          "sha256": "REQUIRED_64_HEX_SHA256"
+        }
+      ]
+    }
+  ],
+  "singleJobSource": "node1",
+  "bounds": {
+    "durationSeconds": 86400,
+    "pollSeconds": 10,
+    "maxRounds": 8640,
+    "timeoutSeconds": 10,
+    "retries": 3,
+    "maxFrameBytes": 2097152,
+    "maxRoundCalls": 1024,
+    "maxStorageBytes": 1073741824,
+    "minFreeBytes": 24719239750,
+    "maxDirectoryEntries": 32768,
+    "maxJournalFiles": 16384,
+    "maxJournalFileBytes": 16777216,
+    "maxTrackedLeases": 64,
+    "maxTrackedCycles": 4096,
+    "maxTrackedClaims": 256,
+    "cyclesPerRound": 4,
+    "claimsPerRound": 4
+  },
+  "acceptance": {
+    "originClaim": null,
+    "minimumGenerationTransitions": 1,
+    "requireSynced": true,
+    "requireMatchingWorkerJournal": true
+  },
+  "plannedRestarts": []
+}

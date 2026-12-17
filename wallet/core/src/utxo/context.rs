@@ -10,6 +10,7 @@ use crate::imports::*;
 use crate::result::Result;
 use crate::storage::TransactionRecord;
 use crate::tx::PendingTransaction;
+use crate::utxo::palw_locks::PalwLocks;
 use crate::utxo::{
     Maturity, OutgoingTransaction, PendingUtxoEntryReference, UtxoContextBinding, UtxoEntryId, UtxoEntryReference,
     UtxoEntryReferenceExtension, UtxoProcessor,
@@ -80,9 +81,20 @@ pub enum UtxoEntryVariant {
     Stasis(UtxoEntryReference),
 }
 
+pub(crate) struct OutgoingSubmission {
+    generation: u64,
+    outgoing: OutgoingTransaction,
+    removed: Vec<UtxoEntryReference>,
+}
+
 pub struct Context {
     /// Mature (Confirmed) UTXOs
     pub(crate) mature: Vec<UtxoEntryReference>,
+    // Explicit local change already emitted its acceptance event. Keep
+    // that classification until removal or a non-forced outpoint update.
+    explicit_mature: AHashSet<UtxoEntryId>,
+    // A balance read can reconcile an output before the DAA handler runs.
+    demotion_unreported: bool,
     /// UTXOs that are pending confirmation
     pub(crate) pending: AHashMap<UtxoEntryId, UtxoEntryReference>,
     /// UTXOs that are in stasis (freshly minted coinbase transactions only)
@@ -103,6 +115,8 @@ impl Default for Context {
     fn default() -> Self {
         Self {
             mature: vec![],
+            explicit_mature: AHashSet::new(),
+            demotion_unreported: false,
             pending: AHashMap::default(),
             stasis: AHashMap::default(),
             map: AHashMap::default(),
@@ -114,13 +128,21 @@ impl Default for Context {
 }
 
 impl Context {
+    fn reserved_for_submission(&self, entry: &UtxoEntryReference) -> bool {
+        self.outgoing.values().any(|tx| tx.utxo_entries().contains_key(entry.id_as_ref()))
+    }
+
     fn new_with_mature(mature: Vec<UtxoEntryReference>) -> Self {
-        Self { mature, ..Default::default() }
+        let map = mature.iter().map(|entry| (entry.id(), entry.clone())).collect();
+        let explicit_mature = mature.iter().filter(|e| !e.is_coinbase()).map(|e| e.id()).collect();
+        Self { mature, map, explicit_mature, ..Default::default() }
     }
 
     pub fn clear(&mut self) {
         self.map.clear();
         self.mature.clear();
+        self.explicit_mature.clear();
+        self.demotion_unreported = false;
         self.stasis.clear();
         self.pending.clear();
         self.outgoing.clear();
@@ -186,6 +208,8 @@ impl UtxoContext {
         Self { inner: Arc::new(Inner::new(processor, binding)) }
     }
 
+    /// For caller-certified mature ordinary entries only. Scans must use
+    /// normal DAA classification. Coinbase authority is always rechecked.
     pub fn new_with_mature_entries(
         processor: &UtxoProcessor,
         binding: UtxoContextBinding,
@@ -240,26 +264,49 @@ impl UtxoContext {
         }
     }
 
-    /// Recheck coinbase authority at each input consumer. Non-coinbase change and
-    /// relay entries retain the existing explicit force-maturity behavior.
-    pub(crate) fn is_entry_spendable(&self, entry: &UtxoEntryReference) -> bool {
+    /// An iterator snapshot must still be present. Generator priority
+    /// inputs and intermediate batch outputs can be external to the context.
+    pub(crate) fn is_entry_spendable(&self, entry: &UtxoEntryReference, from_iterator: bool) -> bool {
         if !self.network_matches_processor() {
             return false;
         }
-        if !entry.is_coinbase() {
+        let Ok(locks) = self.processor().palw_locks() else { return false };
+        let context = self.context();
+        let id = entry.id_as_ref();
+        if let Some(current) = context.map.get(id) {
+            if current.block_daa_score() != entry.block_daa_score()
+                || current.is_coinbase() != entry.is_coinbase()
+                || context.pending.contains_key(id)
+                || context.stasis.contains_key(id)
+            {
+                return false;
+            }
+        } else if from_iterator {
+            return false;
+        }
+        self.spendable_with_locks(&context, entry, locks.as_deref())
+    }
+
+    fn spendable_with_locks(&self, context: &Context, entry: &UtxoEntryReference, locks: Option<&PalwLocks>) -> bool {
+        if context.reserved_for_submission(entry) || locks.is_some_and(|locks| locks.contains(&entry.outpoint().into())) {
+            return false;
+        }
+        if !entry.is_coinbase()
+            && (context.explicit_mature.contains(entry.id_as_ref())
+                || (entry.block_daa_score() == kaspa_consensus_core::constants::UNACCEPTED_DAA_SCORE
+                    && !context.map.contains_key(entry.id_as_ref())))
+        {
             return true;
         }
         match (self.processor().network_params(), self.processor().current_daa_score()) {
             (Ok(params), Some(daa)) => matches!(entry.maturity(&params, daa), Maturity::Confirmed),
-            _ => false,
+            _ => !entry.is_coinbase(),
         }
     }
 
-    /// A DNS shortcut can disappear after a coinbase was put in the mature list.
-    /// Move that existing entry back into the normal pending/stasis machinery;
-    /// keep the output and its money so a fresh confirmation or long maturity
-    /// can promote it again. No mutex is held across an RPC or notification.
-    pub(crate) fn refresh_mature_coinbases(&self) -> bool {
+    /// Selected DAA can regress for any output. Coinbase DNS authority
+    /// may also disappear independently. Keep both pending indexes in sync.
+    pub(crate) fn refresh_mature_entries(&self, for_notification: bool) -> bool {
         self.processor()
             .with_current_utxo_generation(|| {
                 if !self.network_matches_processor() {
@@ -269,12 +316,14 @@ impl UtxoContext {
                 let daa = self.processor().current_daa_score();
                 let mut context = self.context();
                 let mut demoted = Vec::new();
-                context.mature.retain(|entry| {
-                    if !entry.is_coinbase() {
+                let Context { mature, explicit_mature, .. } = &mut *context;
+                mature.retain(|entry| {
+                    if !entry.is_coinbase() && explicit_mature.contains(entry.id_as_ref()) {
                         return true;
                     }
                     let maturity = match (&params, daa) {
                         (Some(params), Some(daa)) => entry.maturity(params, daa),
+                        _ if !entry.is_coinbase() => return true,
                         _ => Maturity::Pending,
                     };
                     match maturity {
@@ -285,7 +334,7 @@ impl UtxoContext {
                         }
                     }
                 });
-                let changed = !demoted.is_empty();
+                context.demotion_unreported |= !demoted.is_empty();
                 for (entry, maturity) in demoted {
                     let pending = PendingUtxoEntryReference::new(entry.clone(), self.clone());
                     match maturity {
@@ -300,24 +349,55 @@ impl UtxoContext {
                         Maturity::Confirmed => unreachable!(),
                     }
                 }
-                Ok(changed)
+                Ok(for_notification && std::mem::take(&mut context.demotion_unreported))
             })
             .unwrap_or(false)
     }
 
-    pub fn mature_utxo_size(&self) -> usize {
-        if !self.network_matches_processor() {
-            return 0;
+    // A DAA or branch notification may invalidate the lock snapshot without
+    // changing the connection generation. Discard the whole page in that case.
+    fn read_mature<T: Default>(&self, read: impl FnOnce(&mut dyn Iterator<Item = &UtxoEntryReference>) -> T) -> T {
+        let processor = self.processor();
+        let generation = processor.utxo_observation_generation();
+        self.refresh_mature_entries(false);
+        processor
+            .with_utxo_observation_generation(generation, || {
+                if !self.network_matches_processor() {
+                    return Ok(T::default());
+                }
+                let locks = processor.palw_locks()?;
+                let result = {
+                    let context = self.context();
+                    let mut entries =
+                        context.mature.iter().filter(|entry| self.spendable_with_locks(&context, entry, locks.as_deref()));
+                    read(&mut entries)
+                };
+                if let Some(snapshot) = locks {
+                    if !processor.palw_locks()?.is_some_and(|current| Arc::ptr_eq(&current, &snapshot)) {
+                        return Ok(T::default());
+                    }
+                }
+                Ok(result)
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn spendable_range(&self, from: usize, to: usize) -> Vec<UtxoEntryReference> {
+        if from >= to {
+            return Vec::new();
         }
-        self.refresh_mature_coinbases();
-        self.context().mature.len()
+        self.read_mature(|entries| entries.skip(from).take(to - from).cloned().collect())
+    }
+
+    pub fn mature_utxo_size(&self) -> usize {
+        self.read_mature(|entries| entries.count())
     }
 
     pub fn pending_utxo_size(&self) -> usize {
         if !self.network_matches_processor() {
             return 0;
         }
-        self.refresh_mature_coinbases();
+        self.refresh_mature_entries(false);
         self.context().pending.len()
     }
 
@@ -326,7 +406,7 @@ impl UtxoContext {
             return None;
         }
         let previous = self.context().balance.clone()?;
-        self.refresh_mature_coinbases();
+        self.refresh_mature_entries(false);
         let mut current = self.calculate_balance_now();
         if (
             current.mature,
@@ -335,6 +415,9 @@ impl UtxoContext {
             current.mature_utxo_count,
             current.pending_utxo_count,
             current.stasis_utxo_count,
+            current.mature_total,
+            current.mature_restricted,
+            current.palw_locks_known,
         ) == (
             previous.mature,
             previous.pending,
@@ -342,6 +425,9 @@ impl UtxoContext {
             previous.mature_utxo_count,
             previous.pending_utxo_count,
             previous.stasis_utxo_count,
+            previous.mature_total,
+            previous.mature_restricted,
+            previous.palw_locks_known,
         ) {
             return Some(previous);
         }
@@ -376,11 +462,11 @@ impl UtxoContext {
     }
 
     pub async fn update_balance(&self) -> Result<Balance> {
-        {
-            let context = self.context();
-            self.require_context_network(&context)?;
-        }
-        let generation = self.processor().utxo_observation_generation();
+        self.update_balance_for_generation(self.processor().utxo_observation_generation()).await
+    }
+
+    pub(crate) async fn update_balance_for_generation(&self, generation: u64) -> Result<Balance> {
+        self.processor().with_utxo_observation_generation(generation, || self.require_context_network(&self.context()))?;
         let previous_balance = self.context().balance.clone();
         let mut balance = self.calculate_balance().await;
         balance.delta(&previous_balance);
@@ -388,63 +474,111 @@ impl UtxoContext {
             let mut context = self.context();
             self.require_context_network(&context)?;
             context.balance.replace(balance.clone());
-            Ok(())
+            drop(context);
+            self.processor().try_notify(Events::Balance { balance: Some(balance.clone()), id: self.id() })
         })?;
-        self.processor().notify(Events::Balance { balance: Some(balance.clone()), id: self.id() }).await?;
 
         Ok(balance)
     }
 
-    /// Process pending transaction. Remove mature UTXO entries and add them to the consumed set.
-    /// Produces a notification on the even multiplexer.
-    pub(crate) async fn register_outgoing_transaction(&self, pending_tx: &PendingTransaction) -> Result<()> {
-        self.processor().with_current_utxo_generation(|| {
-            {
-                let current_daa_score =
-                    self.processor().current_daa_score().ok_or(Error::MissingDaaScore("register_outgoing_transaction()"))?;
-
-                let mut context = self.context();
-                self.require_context_network(&context)?;
-                let pending_utxo_entries = pending_tx.utxo_entries();
-                context.mature.retain(|entry| !pending_utxo_entries.contains_key(&entry.id()));
-
-                let outgoing_transaction = OutgoingTransaction::new(current_daa_score, self.clone(), pending_tx.clone());
-                self.processor().register_outgoing_transaction(outgoing_transaction.clone());
-                context.outgoing.insert(outgoing_transaction.id(), outgoing_transaction);
-            }
-
-            Ok(())
-        })
-    }
-
-    pub(crate) async fn notify_outgoing_transaction(&self, pending_tx: &PendingTransaction) -> Result<()> {
-        let outgoing_tx =
-            self.processor().outgoing().get(&pending_tx.id()).expect("outgoing transaction for notification").value().clone();
-
-        if pending_tx.is_batch() {
-            let record = TransactionRecord::new_batch(self, &outgoing_tx, None)?;
-            self.processor().notify(Events::Pending { record }).await?;
-        } else {
-            let record = TransactionRecord::new_outgoing(self, &outgoing_tx, None)?;
-            self.processor().notify(Events::Pending { record }).await?;
-        }
-        self.update_balance().await?;
-        Ok(())
-    }
-
-    /// Cancel outgoing transaction in case of a submission error. Removes [`OutgoingTransaction`] from the
-    /// [`UtxoProcessor`] and returns UtxoEntries from the outgoing transaction back to the mature pool.
-    pub(crate) async fn cancel_outgoing_transaction(&self, pending_tx: &PendingTransaction) -> Result<()> {
-        self.processor().with_current_utxo_generation(|| {
+    /// Bind local accounting to the generation that selected and checked these inputs.
+    pub(crate) fn register_outgoing_transaction(
+        &self,
+        pending_tx: &PendingTransaction,
+        generation: u64,
+    ) -> Result<OutgoingSubmission> {
+        self.processor().with_utxo_observation_generation(generation, || {
+            let daa = self.processor().current_daa_score().ok_or(Error::MissingDaaScore("register_outgoing_transaction()"))?;
             let mut context = self.context();
             self.require_context_network(&context)?;
-            self.processor().cancel_outgoing_transaction(pending_tx.id());
-            let outgoing_transaction = context.outgoing.remove(&pending_tx.id()).expect("outgoing transaction");
-            outgoing_transaction.utxo_entries().iter().for_each(|(_, entry)| {
-                context.mature.push(entry.clone());
+            let outgoing = OutgoingTransaction::new(daa, self.clone(), pending_tx.clone());
+            // Two generators can have selected the same input before either submitted.
+            // Batch transactions may legitimately spend a pending *output*.
+            let conflicts =
+                |other: &OutgoingTransaction| other.utxo_entries().keys().any(|id| pending_tx.utxo_entries().contains_key(id));
+            if context.outgoing.contains_key(&outgoing.id())
+                || context.outgoing.values().any(conflicts)
+                || self.processor().outgoing().iter().any(|row| conflicts(row.value()))
+            {
+                return Err(Error::custom("transaction or input already pending"));
+            }
+            let dashmap::mapref::entry::Entry::Vacant(slot) = self.processor().outgoing().entry(outgoing.id()) else {
+                return Err(Error::custom("transaction already pending"));
+            };
+            slot.insert(outgoing.clone());
+            let mut removed = Vec::new();
+            context.mature.retain(|entry| {
+                if !pending_tx.utxo_entries().contains_key(&entry.id()) {
+                    return true;
+                }
+                removed.push(entry.clone());
+                false
             });
-            Ok(())
+            context.outgoing.insert(outgoing.id(), outgoing.clone());
+            Ok(OutgoingSubmission { generation, outgoing, removed })
         })
+    }
+
+    /// A late reply must neither publish against nor roll back another submission.
+    /// The RPC result remains authoritative even if local notification fails.
+    pub(crate) async fn finish_outgoing_transaction(
+        &self,
+        submission: OutgoingSubmission,
+        result: Result<TransactionId>,
+    ) -> Result<TransactionId> {
+        let OutgoingSubmission { generation, outgoing, removed } = submission;
+        let id = outgoing.id();
+        let processor = self.processor();
+        let applied = processor.with_utxo_observation_generation(generation, || {
+            let mut context = self.context();
+            if !context.outgoing.get(&id).is_some_and(|row| row.same_submission(&outgoing)) {
+                return Err(Error::StaleUtxoObservation);
+            }
+            if let Err(error) = &result {
+                // A transport failure can arrive after mempool admission. Keep the
+                // inputs reserved until normal ledger reconciliation in that case.
+                if processor.requires_palw_locks()
+                    && !matches!(error, Error::KaspaRpcClientResult(kaspa_rpc_core::RpcError::RejectedTransaction(tx, _)) if *tx == id)
+                {
+                    return Ok(());
+                }
+                if processor.outgoing().remove_if(&id, |_, row| row.same_submission(&outgoing)).is_none() {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                context.outgoing.remove(&id);
+                // Synthetic batch inputs never belonged to this context.
+                for entry in removed {
+                    let key = entry.id();
+                    if context.map.get(&key).is_some_and(|current| Arc::ptr_eq(&current.utxo, &entry.utxo))
+                        && !context.pending.contains_key(&key)
+                        && !context.stasis.contains_key(&key)
+                        && !context.mature.iter().any(|other| other.id() == key)
+                        && !context.outgoing.values().any(|other| other.utxo_entries().contains_key(&key))
+                    {
+                        context.mature.sorted_insert_binary_asc_by_key(entry, |entry| entry.amount_as_ref());
+                    }
+                }
+                return Ok(());
+            }
+            if !processor.outgoing().get(&id).is_some_and(|row| row.same_submission(&outgoing)) {
+                return Err(Error::StaleUtxoObservation);
+            }
+            drop(context);
+            let record = if outgoing.is_batch() {
+                TransactionRecord::new_batch(self, &outgoing, None)?
+            } else {
+                TransactionRecord::new_outgoing(self, &outgoing, None)?
+            };
+            processor.try_notify(Events::Pending { record })
+        });
+        if let Err(error) = applied {
+            log_warn!("Skipping local wallet update for transaction {id}: {error}");
+        } else {
+            if let Err(error) = self.update_balance_for_generation(generation).await {
+                log_warn!("Wallet balance update after transaction {id}: {error}");
+            }
+        }
+        result
     }
 
     /// Insert `utxo_entry` into the `UtxoSet`.
@@ -456,6 +590,9 @@ impl UtxoContext {
             if let std::collections::hash_map::Entry::Vacant(e) = context.map.entry(utxo_entry.id().clone()) {
                 e.insert(utxo_entry.clone());
                 if force_maturity {
+                    if !utxo_entry.is_coinbase() {
+                        context.explicit_mature.insert(utxo_entry.id());
+                    }
                     context.mature.sorted_insert_binary_asc_by_key(utxo_entry.clone(), |entry| entry.amount_as_ref());
                 } else {
                     let params = self.processor().network_params()?;
@@ -485,7 +622,7 @@ impl UtxoContext {
         })
     }
 
-    pub async fn update(&self, utxo_entry: UtxoEntryReference, _current_daa_score: u64, _force_maturity: bool) -> Result<bool> {
+    pub async fn update(&self, utxo_entry: UtxoEntryReference, _current_daa_score: u64, force_maturity: bool) -> Result<bool> {
         self.processor().with_current_utxo_generation(|| {
             let mut context = self.context();
             self.require_context_network(&context)?;
@@ -494,6 +631,9 @@ impl UtxoContext {
                 //     return Ok(false);
                 // }
                 let id = utxo_entry.id();
+                if !force_maturity || utxo_entry.is_coinbase() {
+                    context.explicit_mature.remove(&id);
+                }
                 let entry = PendingUtxoEntryReference::new(utxo_entry.clone(), self.clone());
 
                 context.stasis.entry(id.clone()).and_modify(|e| *e = utxo_entry.clone());
@@ -526,6 +666,7 @@ impl UtxoContext {
                 let id = utxo.id();
                 // remove from local map
                 if context.map.remove(&id).is_some() {
+                    context.explicit_mature.remove(&id);
                     if let Some(pending) = context.pending.remove(&id) {
                         removed.push(UtxoEntryVariant::Pending(pending));
                         if self.processor().pending().remove(&id).is_none() {
@@ -590,6 +731,58 @@ impl UtxoContext {
             }
         }
         Ok(())
+    }
+
+    /// A selected DAA rollback may put an unspent Pending coinbase back in Stasis.
+    pub(crate) async fn stow_pending_coinbases_for_generation(
+        &self,
+        utxos: Vec<UtxoEntryReference>,
+        current_daa_score: u64,
+        generation: u64,
+    ) -> Result<bool> {
+        let stowed = self.processor().with_utxo_observation_generation(generation, || {
+            let mut context = self.context();
+            self.require_context_network(&context)?;
+            let params = self.processor().network_params()?;
+            let mut stowed = Vec::new();
+            if self.processor().current_daa_score() != Some(current_daa_score) {
+                return Ok(stowed);
+            }
+            for observed in utxos {
+                let id = observed.id_as_ref();
+                let Some(entry) = context.pending.get(id) else { continue };
+                if !Arc::ptr_eq(&observed.utxo, &entry.utxo)
+                    || !entry.is_coinbase()
+                    || !matches!(entry.maturity(&params, current_daa_score), Maturity::Stasis)
+                    || context.stasis.contains_key(id)
+                    || self.processor().stasis().contains_key(id)
+                {
+                    continue;
+                }
+                // The outpoint's identity is stable, but its entry can have
+                // changed since selection or belong to another context.
+                {
+                    let Some(global) = self.processor().pending().get(id) else { continue };
+                    if !Arc::ptr_eq(&self.inner, &global.utxo_context().inner)
+                        || !Arc::ptr_eq(&entry.utxo, &global.entry().utxo)
+                    {
+                        continue;
+                    }
+                }
+                let entry = context.pending.remove(id).expect("pending entry is locked");
+                self.processor().pending().remove(id);
+                context.stasis.insert(entry.id(), entry.clone());
+                self.processor().stasis().insert(entry.id(), PendingUtxoEntryReference::new(entry.clone(), self.clone()));
+                stowed.push(entry);
+            }
+            Ok(stowed)
+        })?;
+        let changed = !stowed.is_empty();
+        for (txid, entries) in HashMap::group_from(stowed.into_iter().map(|entry| (entry.transaction_id(), entry))) {
+            let record = TransactionRecord::new_stasis(self, txid, &entries);
+            self.processor().notify(Events::Stasis { record }).await?;
+        }
+        Ok(changed)
     }
 
     /// This function handles `Stasis` to `Pending` transformation.
@@ -713,13 +906,35 @@ impl UtxoContext {
         if !self.network_matches_processor() {
             return Balance::default();
         }
-        self.refresh_mature_coinbases();
+        self.refresh_mature_entries(false);
         self.calculate_balance_now()
     }
 
     fn calculate_balance_now(&self) -> Balance {
+        let locks = self.processor().palw_locks();
         let context = self.context();
-        let mature: u64 = context.mature.iter().map(|e| e.as_ref().amount).sum();
+        // A selected-branch change can re-add an input after registration.
+        // Count it again only after reconciliation releases the submission.
+        let mut mature = 0u64;
+        let mut mature_count = 0usize;
+        let mut restricted = 0u64;
+        let mut restricted_mature_count = 0;
+        let mut restricted_points = AHashSet::new();
+        let restriction = locks.as_ref().ok().and_then(Option::as_ref);
+        for entry in &context.mature {
+            if context.reserved_for_submission(entry) {
+                continue;
+            }
+            mature += entry.amount();
+            mature_count += 1;
+            if let Some(locks) = restriction {
+                let point = entry.outpoint().into();
+                if locks.contains(&point) && restricted_points.insert(point) {
+                    restricted += entry.amount();
+                    restricted_mature_count += 1;
+                }
+            }
+        }
         let pending: u64 = context.pending.values().map(|e| e.as_ref().amount).sum();
 
         // this will aggregate only transactions containing
@@ -758,8 +973,22 @@ impl UtxoContext {
             );
         }
 
-        let mature = (mature + consumed).saturating_sub(outgoing);
-        Balance::new(mature, pending, outgoing_without_batch_tx, context.mature.len(), context.pending.len(), context.stasis.len())
+        // register_outgoing_transaction already removed the inputs from mature.
+        // A later PALW reservation of those inputs cannot debit unrelated entries.
+        // On PALW networks, change is selectable only once it enters the mature set.
+        let spendable = match &locks {
+            Ok(Some(_)) => mature.saturating_sub(restricted),
+            Ok(None) => (mature + consumed).saturating_sub(outgoing),
+            Err(_) => 0,
+        };
+        let spendable_count = if locks.is_ok() { mature_count.saturating_sub(restricted_mature_count) } else { 0 };
+        let mut balance = Balance::new(spendable, pending, outgoing_without_batch_tx, spendable_count, context.pending.len(), context.stasis.len());
+        if !matches!(&locks, Ok(None)) {
+            balance.mature_total = Some(mature);
+            balance.mature_restricted = restriction.map(|_| restricted);
+            balance.palw_locks_known = Some(locks.is_ok());
+        }
+        balance
     }
 
     pub(crate) async fn update_utxos(&self, utxos: Vec<UtxoEntryReference>, current_daa_score: u64) -> Result<()> {
@@ -980,7 +1209,7 @@ impl UtxoContext {
     }
 
     pub async fn get_utxos(&self, addresses: Option<Vec<Address>>, min_amount_sompi: Option<u64>) -> Result<Vec<UtxoEntry>> {
-        self.refresh_mature_coinbases();
+        self.refresh_mature_entries(false);
         let utxos: Vec<_> = crate::utxo::UtxoIterator::new(self).collect();
         let mut amount = 0;
         if let Some(addresses) = &addresses {

@@ -1,0 +1,415 @@
+source sha256 d11416f1b9d5f5c868cf30121ea8b8e832a65f62a5872ec1c1e6bbdaec6fc838
+140: /// (`config::drill::palw_chain_params_v1`). Every network domain the CLI signs under is
+141: /// `palw_network_domain_v2_for(params.net, params.genesis.hash)` of what this returns.
+142: pub(crate) fn chain_params(
+143:     ctx: &Ctx,
+144:     network: NetworkId,
+145: ) -> Result<(Params, Option<kaspa_consensus_core::config::drill::PalwDrillSaltV1>), CliError> {
+146:     if let Some(params) = &ctx.paid_devnet {
+147:         if !params.is_paid_devnet() || network != params.net || ctx.palw_drill_genesis_salt.is_some() || ctx.override_params_file.is_some() {
+148:             return Err(CliError::new(exit::NETWORK_MISMATCH, "isolated Devnet context differs from the selected network"));
+149:         }
+150:         return Ok((params.as_ref().clone(), None));
+151:     }
+152:     let salt = ctx
+153:         .palw_drill_genesis_salt
+154:         .as_deref()
+155:         .map(kaspa_consensus_core::config::drill::PalwDrillSaltV1::from_hex)
+156:         .transpose()
+157:         .map_err(|e| CliError::new(exit::CONFIG, format!("--palw-drill-genesis-salt: {e}")))?;
+158:     let params = kaspa_consensus_core::config::drill::palw_chain_params_v1(network, salt.as_ref())
+159:         .map_err(|e| CliError::new(exit::CONFIG, format!("--palw-drill-genesis-salt: {e}")))?;
+160:     let params = if let Some(path) = &ctx.override_params_file {
+161:         if network.is_mainnet() {
+162:             return Err(CliError::new(exit::CONFIG, "mainnet does not support --override-params-file".to_string()));
+163:         }
+164:         let file = std::fs::File::open(path).map_err(|e| CliError::new(exit::CONFIG, format!("opening {}: {e}", path.display())))?;
+165:         let overrides = serde_json::from_reader(file).map_err(|e| CliError::new(exit::CONFIG, format!("reading {}: {e}", path.display())))?;
+166:         let configured = params.override_params(overrides)
+167:             .map_err(|e| CliError::new(exit::CONFIG, format!("invalid consensus overrides: {e}")))?;
+168:         configured.validate_palw_v2().map_err(|e| CliError::new(exit::CONFIG, e.to_string()))?;
+169:         configured
+170:     } else { params };
+171:     Ok((params, salt))
+172: }
+173: 
+174: /// **Refuse to sign for a node whose genesis is not `params`'** (ADR-0152 §8.2; review finding 1).
+175: /// Asked of testnet-12 nodes — the only network with a drill — and of any node when a salt is
+176: /// given; the node's `getPalwNodeStatus` (version 4) says which genesis it runs and which drill,
+177: /// and `palw_node_genesis_verdict_v1` names the fix. Fail-closed on testnet-12: a node that cannot
+178: /// say which genesis it runs is not signed for, because the one mistake this guards against — a
+179: /// drill object signed under public testnet-12's domain — is valid on the public network.
+180: pub(crate) async fn check_node_genesis(
+181:     client: &KaspaRpcClient,
+182:     params: &Params,
+183:     salt: Option<&kaspa_consensus_core::config::drill::PalwDrillSaltV1>,
+184: ) -> Result<(), CliError> {
+185:     if !kaspa_consensus_core::config::drill::palw_node_genesis_check_applies_v1(params.net, salt)
+186:         && !native_import_status_required(params)
+187:     {
+188:         return Ok(());
+189:     }
+190:     let status = client.get_palw_node_status().await.map_err(|e| {
+191:         CliError::new(
+192:             exit::NETWORK_MISMATCH,
+193:             format!(
+194:                 "getPalwNodeStatus: {e} — cannot confirm which {} genesis the node runs, so nothing is signed for it (a drill and \
+195:                  public {} share the network name)",
+196:                 params.net, params.net
+197:             ),
+198:         )
+199:     })?;
+200:     node_genesis_verdict(params, salt, &status)?;
+201:     node_import_verdict(params, &status)
+202: }
+203: 
+204: pub(crate) fn native_import_status_required(params: &Params) -> bool {
+205:     params.palw_dns_retirement.as_ref().is_some_and(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
+206: }
+207: 
+208: /// A matching genesis cannot authorize choosing funds or signing over a
+209: /// partially installed ledger. Legacy non-retired nodes retain their ABI.
+210: pub(crate) fn node_import_verdict(params: &Params, status: &kaspa_rpc_core::GetPalwNodeStatusResponse) -> Result<(), CliError> {
+211:     if !status.import_session_available {
+212:         return if native_import_status_required(params) {
+213:             Err(CliError::new(exit::GENERIC, "the node does not report the durable import status required for native settlement"))
+214:         } else {
+215:             Ok(())
+216:         };
+217:     }
+218:     if !status.pruning_import_stable
+219:         || !status.import_session_point.is_empty()
+220:         || !matches!(status.import_session_phase.as_str(), "idle" | "legacy-stable")
+221:     {
+222:         return Err(CliError::new(
+223:             exit::GENERIC,
+224:             "the node is importing its pruning snapshot; wait for completion before choosing funds or signing",
+225:         ));
+226:     }
+227:     Ok(())
+228: }
+229: 
+230: /// [`check_node_genesis`]'s verdict on a status already read (the operator surface reads it once).
+231: pub(crate) fn node_genesis_verdict(
+232:     params: &Params,
+233:     salt: Option<&kaspa_consensus_core::config::drill::PalwDrillSaltV1>,
+234:     status: &kaspa_rpc_core::GetPalwNodeStatusResponse,
+235: ) -> Result<(), CliError> {
+236:     kaspa_consensus_core::config::drill::palw_node_genesis_verdict_v1(params, salt, &status.genesis_hash, &status.drill_salt_id)
+237:         .map_err(|why| CliError::new(exit::NETWORK_MISMATCH, why))
+238: }
+239: 
+240: impl NodeView {
+241:     /// A view over a connection someone else opened and checked — the operator surface
+242:     /// (ADR-0122), which reads a node whether or not it has `--utxoindex` and says which facts that
+243:     /// costs it, rather than refusing the whole screen the way a spender must. `params` is the
+244:     /// chain's ([`chain_params`]); a signer reaches here only through [`connect`], which has
+245:     /// checked them against the node's genesis.
+246:     pub(crate) fn from_parts(client: KaspaRpcClient, server: &kaspa_rpc_core::GetServerInfoResponse, params: Params) -> NodeView {
+247:         let coinbase_maturity = params.coinbase_maturity();
+248:         let settlement_long_maturity_daa = params.dns_params.as_ref().map_or(0, |d| d.coinbase_settlement_long_maturity_daa);
+249:         NodeView { client, params, virtual_daa: server.virtual_daa_score, coinbase_maturity, settlement_long_maturity_daa }
+250:     }
+251: 
+252:     /// The DAA a coinbase output needs before this node lets it be spent: the maturity floor or
+253:     /// the settlement maturity, whichever is longer (the two gates `page_all` applies).
+254:     pub(crate) fn coinbase_spendable_after(&self) -> u64 {
+255:         self.coinbase_maturity.max(self.settlement_long_maturity_daa)
+256:     }
+257: }
+258: 
+259: /// **What vests toward an address, and which of its bonded outputs B-3 holds** (ADR-0152, op 241).
+260: /// A vesting row is not a UTXO: nothing here is an output, nothing here is selectable, and no
+261: /// spender reads it — [`Funding::selectable`] is untouched. It exists so the one command operators
+262: /// are told to use for a balance says where the rest of their reward is.
+263: pub(crate) struct UtxoVesting {
+264:     /// `getPalwRewardVesting` for the address's payload.
+265:     pub(crate) by_address: kaspa_rpc_core::GetPalwRewardVestingResponse,
+266:     /// The address's bonded outputs B-3 holds: `(outpoint, the unmatured rows the bond is payee of
+267:     /// — every one the node matched, not a page of them — and the latest DAA clock among them)`.
+268:     pub(crate) held: Vec<(TransactionOutpoint, u64, Option<u64>)>,
+269: }
+270: 
+271: /// At most this many bonded outputs are asked about (an address holds one bond, rarely two).
+272: const VESTING_BONDS_ASKED: usize = 8;
+273: 
+274: impl UtxoVesting {
+275:     /// The lines `wallet utxo list` prints (`spend_after`: a minted output's coinbase maturity).
+276:     pub(crate) fn lines(&self, spend_after: u64) -> Vec<String> {
+277:         let all = &self.by_address;
+278:         let v = &all.native;
+279:         let sompi = |text: &str| text.parse::<u128>().unwrap_or(0);
+280:         let mut out = Vec::new();
+410: /// everything: `BondStatus` has no terminal "withdrawn" state (`dns_finality.rs:344-358`), so a
+411: /// bond that has completed its unbonding period keeps its record and keeps being returned here —
+412: /// while consensus positively ALLOWS the spend (`PalwSpendLocks::locks`,
+413: /// `utxo_validation.rs:238-250`, is false exactly when the bond is `Unbonding` and past its release
+414: /// height). The sidecar's `unbond` only files the request and refuses to touch output-0, so
+415: /// `wallet send` is the shipped way to reclaim it. Excluding it unconditionally stranded a
+416: /// mainnet validator's 20M KAS behind a hand-built transaction.
+417: ///
+418: /// So the predicate below is `locks`, read back: skip a bond that is releasable at the node's
+419: /// current DAA, exclude every other one.
+420: async fn locked_bond_outpoints(nv: &NodeView) -> Result<LockedOutpoints, CliError> {
+421:     let mut out = LockedOutpoints::default();
+422:     let mut cursor: Option<String> = None;
+423:     let mut pov = None;
+424:     let mut cursors = std::collections::HashSet::new();
+425:     let mut points = std::collections::HashSet::new();
+426:     loop {
+427:         let resp = nv
+428:             .client
+429:             .get_stake_bonds(kaspa_rpc_core::GetStakeBondsRequest {
+430:                 owner_pubkey_hash: None,
+431:                 status_in: None,
+432:                 cursor: cursor.clone(),
+433:                 limit: 1000,
+434:                 // `None` = the sink, which is what `effective_status` below is resolved against and
+435:                 // what `virtual_daa` is compared to. Asking at one height and judging at another is
+436:                 // how a released bond would read as locked again.
+437:                 pov_daa_score: pov,
+438:             })
+439:             .await
+440:             .map_err(|e| {
+441:                 CliError::new(
+442:                     exit::GENERIC,
+443:                     format!(
+444:                         "getStakeBonds: {e} — refusing to select inputs without knowing which outputs are bonded collateral \
+445:                          (spending a bond disqualifies the carrying block and can leave the bond record unbacked)"
+446:                     ),
+447:                 )
+448:             })?;
+449:         if pov.is_some_and(|expected| expected != resp.pov_daa_score) {
+450:             return Err(CliError::new(exit::GENERIC, "bond pagination changed its DAA view"));
+451:         }
+452:         pov = Some(resp.pov_daa_score);
+453:         let continuation = wallet_page_next(cursor.as_deref().unwrap_or(""),
+454:             resp.next_cursor.as_deref().unwrap_or(""), resp.bonds.len(), &mut cursors)?;
+455:         for b in resp.bonds {
+456:             // **A shape this wallet does not understand is an error, not a silent pass** (re-audit
+457:             // R-5). Dropping an unparseable entry left exactly the outpoint this function exists to
+458:             // exclude selectable, which is the opposite of the fail-closed contract above.
+459:             let outpoint = parse_outpoint_str(&b.bond_outpoint).ok_or_else(|| {
+460:                 CliError::new(
+461:                     exit::GENERIC,
+462:                     format!(
+463:                         "getStakeBonds returned bond outpoint '{}', which is not 'txid_hex:index' — refusing to select \
+464:                          inputs against a bond set this wallet cannot read",
+465:                         b.bond_outpoint
+466:                     ),
+467:                 )
+468:             })?;
+469:             if !points.insert(outpoint) {
+470:                 return Err(CliError::new(exit::GENERIC, "bond pagination repeated an outpoint"));
+471:             }
+472:             if bond_is_releasable(&b, nv.virtual_daa) {
+473:                 continue;
+474:             }
+475:             out.stake_bonds.insert(outpoint);
+476:         }
+477:         match continuation {
+478:             Some(next) => cursor = Some(next),
+479:             None => break,
+480:         }
+481:     }
+482: 
+483:     // **And the PALW half, which this function did not have** (audit3 H3).
+484:     //
+485:     // `getStakeBonds` reads the DNS overlay store and nothing else, so on a ConsensusV2 network —
+486:     // testnet-11 is one — a producer's bond collateral was structurally invisible here. The
+487:     // consensus `locks` predicate has two branches and this mirrored one of them. That collateral
+488:     // sits at the producer's own pay address by construction (the registration carrier requires
+489:     // output 0 to pay the producer's payout payload), it is usually the LARGEST output there, and
+490:     // the selector below sorts largest-first — so it went in at input 0 of the next `wallet send`,
+491:     // the block carrying it is disqualified, and the operator's send silently never lands.
+492:     //
+493:     // An empty class id asks only this question, which is what a wallet can answer with: it has no
+494:     // class id to offer.
+495:     let palw = nv
+496:         .client
+497:         .get_palw_producer_facts(String::new(), String::new(), 0, false)
+498:         .await
+499:         .map_err(|e| {
+500:             CliError::new(
+501:                 exit::GENERIC,
+502:                 format!(
+503:                     "getPalwProducerFacts: {e} — refusing to select inputs without knowing which outputs this node has reserved: PALW bond collateral (spending it disqualifies the carrying block) and the panel's own fee outpoint (spending it leaves the node unable to answer a court, which costs the bond)"
+504:                 ),
+505:             )
+506:         })?;
+507:     for outpoint in &palw.locked_bond_outpoints {
+508:         // Same fail-closed contract as the DNS half above: a shape this wallet cannot read is an
+509:         // error, never a silent pass.
+510:         let parsed = parse_outpoint_str(outpoint).ok_or_else(|| {
+511:             CliError::new(
+512:                 exit::GENERIC,
+513:                 format!(
+514:                     "getPalwProducerFacts returned locked bond outpoint '{outpoint}', which is not 'txid_hex:index' — \
+515:                      refusing to select inputs against a bond set this wallet cannot read"
+516:                 ),
+517:             )
+518:         })?;
+519:         out.palw.insert(parsed);
+520:     }
+521:     Ok(out)
+522: }
+523: 
+524: /// **The node's must-not-spend set, kept by where each outpoint came from** — because only one of
+525: /// the sources is a bond.
+526: #[derive(Default)]
+527: pub(crate) struct LockedOutpoints {
+528:     /// DNS StakeBonds whose collateral consensus still locks (`getStakeBonds`): bonds by construction.
+529:     stake_bonds: std::collections::HashSet<TransactionOutpoint>,
+530:     /// `getPalwProducerFacts.locked_bond_outpoints`, which is deliberately ONE list of two things
+531:     /// (`rpc/core` documents it): PALW collateral consensus locks, and the outpoints this node's
+532:     /// panel reserved to fund its carriers. The wire cannot say which is which; the registry can.
+533:     palw: std::collections::HashSet<TransactionOutpoint>,
+534: }
+535: 
+536: /// **`(bonded, reserved)` for one outpoint: only a registered bond outpoint is bonded.**
+537: ///
+538: /// `registered` is the PALW registry's answer for an outpoint in the PALW half — `Some(true)` a
+539: /// bond is registered there, `Some(false)` the registry answered and holds none (so the node listed
+540: /// it as its panel's reservation), `None` it could not be asked. Unanswered fails closed: a member
+541: /// of the must-not-spend list the wallet cannot classify stays bonded.
+542: ///
+543: /// What it replaces read every member of the union as bonded, and the union's reserved members are
+544: /// exactly one node's panel's fee change: output 0 of a lifecycle carrier, at the key that panel
+545: /// signs with. So the same output read "[bonded]" or "mature" depending on which node was asked.
+546: pub(crate) fn classify_locked(outpoint: &TransactionOutpoint, locks: &LockedOutpoints, registered: Option<bool>) -> (bool, bool) {
+547:     if locks.stake_bonds.contains(outpoint) {
+548:         return (true, false);
+549:     }
+550:     if !locks.palw.contains(outpoint) {
+551:         return (false, false);
+552:     }
+553:     match registered {
+554:         Some(false) => (false, true),
+555:         Some(true) | None => (true, false),
+556:     }
+557: }
+558: 
+559: /// Does the PALW registry hold a bond at `outpoint`? `None` when the node could not say — no PALW
+560: /// state, or the call failed.
+561: async fn palw_bond_registered(nv: &NodeView, outpoint: &TransactionOutpoint) -> Option<bool> {
+562:     let bond = format!("{}:{}", outpoint.transaction_id, outpoint.index);
+563:     let read = nv.client.get_palw_claims(bond, "seat".to_string(), false, 1).await.ok()?;
+564:     read.available.then_some(read.bond_known)
+565: }
+566: 
+567: /// `PalwSpendLocks::locks` read back: the collateral is free exactly when the bond is effectively
+568: /// `Unbonding` and the chain has passed `unbond_request_daa_score + unbonding_period_blocks`.
+569: ///
+570: /// An `Unbonding` bond with no recorded request height is NOT releasable — the release height is
+571: /// unknown, and "unknown" must read as locked.
+572: fn bond_is_releasable(bond: &kaspa_rpc_core::RpcStakeBondEntry, virtual_daa: u64) -> bool {
+573:     if bond.effective_status != "unbonding" {
+574:         return false;
+575:     }
+576:     bond.unbond_request_daa_score
+577:         .and_then(|requested| requested.checked_add(bond.unbonding_period_blocks))
+578:         .is_some_and(|release| virtual_daa >= release)
+579: }
+580: 
+581: /// "txid_hex:index", the shape every overlay RPC uses for an outpoint.
+582: fn parse_outpoint_str(s: &str) -> Option<TransactionOutpoint> {
+583:     let (tx, ix) = s.rsplit_once(':')?;
+584:     Some(TransactionOutpoint::new(tx.parse().ok()?, ix.parse().ok()?))
+585: }
+586: 
+587: /// Cursor tokens are opaque; progress means a nonempty page and a new token.
+588: /// Duplicate outpoints are checked across the entire enumeration separately.
+589: fn wallet_page_next(
+590:     current: &str, next: &str, rows: usize, seen: &mut std::collections::HashSet<String>,
+591: ) -> Result<Option<String>, CliError> {
+592:     if next.is_empty() { return Ok(None); }
+593:     if rows == 0 || next == current || !seen.insert(next.to_string()) {
+594:         return Err(CliError::new(exit::GENERIC, "wallet RPC pagination did not advance"));
+595:     }
+596:     Ok(Some(next.to_string()))
+597: }
+598: 
+599: pub(crate) async fn page_all(nv: &NodeView, address: &Address) -> Result<Vec<Funding>, CliError> {
+600:     let locks = locked_bond_outpoints(nv).await?;
+601:     let mut out = Vec::new();
+602:     let mut cursor = String::new();
+603:     let mut cursors = std::collections::HashSet::new();
+604:     let mut points = std::collections::HashSet::new();
+605:     loop {
+606:         let resp = nv
+607:             .client
+608:             .get_utxos_by_address_page(address.clone(), cursor.clone(), 1000)
+609:             .await
+610:             .map_err(|e| CliError::new(exit::GENERIC, format!("getUtxosByAddressPage: {e}")))?;
+697: pub async fn utxo_list(ctx: &Ctx, address: Option<&str>, ks: &KeySource, recent: usize) -> CliResult {
+698:     let nv = connect(ctx).await?;
+699:     let addr = resolve_address(ctx, address, ks, &nv)?;
+700:     let utxos = page_all(&nv, &addr).await?;
+701:     // ADR-0127 Decision 3: the newest outputs and their settlement depth, one read per distinct DAA
+702:     // score — the connection's LAST reads, because a node built before getPalwSettlement closes the
+703:     // WebSocket on it, and then the rows print without the column.
+704:     let newest = newest_outputs(&utxos, recent);
+705:     let depths = if newest.is_empty() {
+706:         None
+707:     } else {
+708:         crate::palw_settlement::settlement_by_daa(&nv.client, newest.iter().map(|u| u.entry.block_daa_score)).await
+709:     };
+710:     // ADR-0152 P2-11: what still vests toward this address, and which bonded outputs B-3 holds —
+711:     // asked only where this CLI's ruleset vests, and after every other read: a node built before
+712:     // op 241 drops the connection on it, and then only these lines are lost.
+713:     let vesting = if nv.params.palw_rcore_plus.is_some() { utxo_vesting(&nv, &addr, &utxos).await } else { None };
+714:     let (mut mature_n, mut mature_sum, mut imm_n, mut imm_sum) = (0u64, 0u64, 0u64, 0u64);
+715:     // **Bonded collateral is reported as bonded, not as spendable** (audit3, the wallet's low).
+716:     //
+717:     // `page_all` computes `bonded` for every entry and this loop was the only place that had it and
+718:     // discarded it, while BOTH spenders drop those outputs (`u.mature && !u.bonded`). So the
+719:     // command operators are told to use for a balance printed 20,000 BILI for an address whose only
+720:     // output is locked collateral, and `wallet send` on the same address answered "have
+721:     // 0.00000000 BILI across 0 UTXO(s)". Two shipped commands, one node, one address, two answers,
+722:     // and no line anywhere saying the gap is a bond.
+723:     let mut bonded_n = 0usize;
+724:     let mut bonded_sum = 0u64;
+725:     // And this node's panel's funding is reported as what it is: an ordinary output the panel will
+726:     // spend, not collateral (testnet-12, 2026-09-23 — see `Funding::reserved`).
+727:     let mut reserved_n = 0usize;
+728:     let mut reserved_sum = 0u64;
+729:     let mut imm_cb_daa: Option<(u64, u64)> = None; // (min, max) block daa of immature coinbase
+730:     for u in &utxos {
+731:         if u.bonded {
+732:             bonded_n += 1;
+733:             bonded_sum += u.amount;
+734:         } else if u.reserved {
+735:             reserved_n += 1;
+736:             reserved_sum += u.amount;
+737:         } else if u.mature {
+738:             mature_n += 1;
+739:             mature_sum += u.amount;
+740:         } else {
+741:             imm_n += 1;
+742:             imm_sum += u.amount;
+743:             if u.entry.is_coinbase {
+744:                 let d = u.entry.block_daa_score;
+745:                 imm_cb_daa = Some(imm_cb_daa.map_or((d, d), |(lo, hi)| (lo.min(d), hi.max(d))));
+746:             }
+747:         }
+748:     }
+749:     // A newest output's JSON row, marked when B-3 holds it (ADR-0152).
+750:     let recent_json = |u: &Funding| {
+751:         let mut row = recent_output_json(u, depths.as_ref());
+752:         if vesting.as_ref().is_some_and(|v| v.held_mark(&u.outpoint).is_some()) {
+753:             row["heldByVesting"] = json!(true);
+754:         }
+755:         row
+756:     };
+757:     match ctx.output {
+758:         OutputFormat::Json => println!(
+759:             "{}",
+760:             json!({ "ok": true, "address": addr.to_string(), "total": utxos.len(),
+761:                     "mature": { "count": mature_n, "sompi": mature_sum },
+762:                     "immature": { "count": imm_n, "sompi": imm_sum },
+763:                     "bonded": { "count": bonded_n, "sompi": bonded_sum },
+764:                     "reserved": { "count": reserved_n, "sompi": reserved_sum },
+765:                     "settlementAvailable": depths.is_some(),
+766:                     "vesting": vesting.as_ref().map(UtxoVesting::json),
+767:                     "recent": newest.iter().copied().map(&recent_json).collect::<Vec<_>>() })
+768:         ),

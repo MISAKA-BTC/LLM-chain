@@ -1,6 +1,8 @@
 //! RFC-0061 private profile for signed qualification, release and seed reconstruction.
 //! The native owner supplies the authenticated roster, VSS outcomes, original
 //! timing plan, branch positions and resource limits for the frozen purpose.
+pub mod split_windows;
+pub mod split_contract;
 pub mod stage_capacity;
 pub mod bootstrap;
 pub mod common_role;
@@ -10,12 +12,14 @@ pub mod common_rebootstrap;
 pub mod winner_capacity;
 pub mod winner_clock;
 pub mod material_supplier;
+pub mod fast_court_consent;
 pub mod split_filing;
 pub mod exec_close_carrier;
 pub mod exec_registration;
 pub mod freeze;
 pub mod mad2_admission;
 pub mod mad2_authority;
+pub mod mad2_first;
 pub mod mad2_profile;
 pub mod paid_profile;
 pub mod mad2_rotation;
@@ -286,3 +290,7 @@ mod tests {
         assert_eq!(check_dealer_polynomial(&roster, 2, &poly, &points), Err(Tb1PolynomialError::Support));
     }
 }
+
+pub mod fast_cycle_vss;
+
+pub mod fast_cycle_release;

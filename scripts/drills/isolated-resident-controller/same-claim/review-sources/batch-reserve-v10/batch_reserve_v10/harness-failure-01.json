@@ -1,0 +1,11 @@
+{
+  "schema": "batch-reserve-review-harness-failure-v1",
+  "status": "FAILED_FIXTURE_SETUP",
+  "exitCode": 1,
+  "error": "NameError: name __file__ is not defined",
+  "location": "execute() ref(Path(__file__).resolve()) in extracted function graph",
+  "sourceSha256": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2",
+  "harnessSha256": "6edb3a1513631977638e5cfed5fe4c44a0c432ae65aadec60dc55834c40074a3",
+  "nativeActions": 0,
+  "productionSourceChanged": false
+}

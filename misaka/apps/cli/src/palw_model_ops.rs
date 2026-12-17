@@ -168,6 +168,36 @@ pub(crate) async fn inspect(ctx: &Ctx, profile: Profile, artifact: PathBuf) -> C
 /// layout and canonical job — and the verdict of the registration gate a node would run
 /// (admission v10, `tir_class_admission_offline_v1`: at the fence's height, or as if `palw_tir_v1`
 /// were armed where it is still dormant, which the line says).
+/// The new-registration branch of MAD2 uses ReadoutBinding::from_step_space.
+/// Report necessary dimensions only. An existing registered HEX64 class has a
+/// different disclosure path and must keep its original eligibility.
+fn fresh_mad2_geometry(class: &kaspa_consensus_core::palw_tir_class_v1::PalwTirClassV1) -> serde_json::Value {
+    use kaspa_consensus_core::palw_qf1::{CONTEXT, ROLES, VOCAB};
+    let Ok(program) = class.decode_program() else {
+        return serde_json::json!({"status": "UNAVAILABLE", "reason": "cannot decode canonical TIR program"});
+    };
+    let depth = program.schedule.layers.len();
+    let lanes = class.layout.commit_tiles.iter().all(|&n| n == 64);
+    let shape = program.token_bound == VOCAB && class.layout.max_context == CONTEXT && depth == ROLES - 1 && lanes;
+    // The existing disclosure and paid decoder inspect the same final layer.
+    // Expose that conflict even during offline inspection, before any key use.
+    let carry = kaspa_consensus_core::palw_tir_step_v1::PalwTirStepSpaceV1::new(class)
+        .map_err(|err| err.to_string())
+        .and_then(|space| kaspa_consensus_core::palw_qf1::decoder_spec::DecoderSpec::check_final_carry(&space).map_err(str::to_owned));
+    serde_json::json!({
+        "status": if shape { "READOUT_CHECK_REQUIRED" } else { "INCOMPATIBLE_GEOMETRY" },
+        "paid_hex64": {
+            "status": "INCOMPATIBLE_MAD2CD01",
+            "registration_final_carry": "I16[4096]",
+            "decoder_final_carry": "I32",
+            "decoder_carry_error": carry.err(),
+        },
+        "route": "MAD2CD01",
+        "observed": {"vocabulary": program.token_bound, "context": class.layout.max_context, "depth": depth, "all_tiles_64": lanes},
+        "required": {"vocabulary": VOCAB, "context": CONTEXT, "depth": ROLES - 1, "commit_tile": 64}
+    })
+}
+
 fn inspect_tir(
     ctx: &Ctx,
     params: &kaspa_consensus_core::config::params::Params,
@@ -212,6 +242,7 @@ fn inspect_tir(
                     "admissible": verdict.is_ok(),
                     "admission": verdict.as_ref().err(),
                     "admission_at": gate.note(),
+                    "fresh_mad2_geometry": fresh_mad2_geometry(&entry.class),
                 })
             })
             .collect();
@@ -242,6 +273,7 @@ fn inspect_tir(
             "CanonicalWork    prefill {} / decode {} / max_context {}",
             canonical.declared_prefill_tokens, canonical.exact_decode_tokens, canonical.max_context_tokens
         );
+        println!("new MAD2 class   {}", fresh_mad2_geometry(&entry.class));
         for line in provenance_of(entry).lines {
             println!("{line}");
         }
@@ -603,6 +635,15 @@ pub(crate) async fn registration(ctx: &Ctx, profile: Profile, id: String) -> Cli
     Ok(())
 }
 
+fn registry_read_time(source: &str, daa: Option<u64>) -> String {
+    let value = match daa {
+        Some(0) => "0 (genesis or missing header)".to_string(),
+        Some(n) => n.to_string(),
+        None => "unknown".to_string(),
+    };
+    format!("{source} DAA {value} · selected hash unreported")
+}
+
 pub(crate) async fn status(ctx: &Ctx, profile: Profile, class_id: String) -> CliResult {
     let nv = connect(ctx).await?;
     let resp = nv
@@ -624,6 +665,7 @@ pub(crate) async fn status(ctx: &Ctx, profile: Profile, class_id: String) -> Cli
         ));
     }
     println!("class_id              {}", resp.class_id);
+    println!("Model request virtual DAA {} · selected hash unreported", resp.tip_daa);
     println!("model                 {}  ctx {}", resp.model_name, resp.n_ctx);
     println!("class status          {}", resp.class_status);
     println!("registry              {}", resp.registry_state);
@@ -647,6 +689,7 @@ pub(crate) async fn status(ctx: &Ctx, profile: Profile, class_id: String) -> Cli
             &registry.blocking
         };
         println!("Legacy registry diagnostics (current Claim eligibility is reported by getPalwProducerFacts)");
+        println!("{}", registry_read_time("Separate registry tip", registry.available.then_some(registry.tip_daa)));
         match blocking.iter().find(|b| b.class_id.eq_ignore_ascii_case(&resp.class_id)) {
             Some(b) => {
                 println!("stage                 {}", b.stage);
@@ -676,6 +719,10 @@ pub(crate) async fn readiness(ctx: &Ctx, _profile: Profile, class_id: String) ->
         return Ok(());
     }
     println!("class_id         {}", resp.class_id);
+    // A node without a registry snapshot can return available=true and
+    // default fields. An actual lookup echoes the class even when absent.
+    let tip = (resp.available && !resp.class_id.is_empty()).then_some(resp.tip_daa);
+    println!("{}", registry_read_time("Readiness registry tip", tip));
     println!("registry         {}", resp.registry_state);
     println!("legacy registry ready seats   {} / {}", resp.ready_seats, resp.required_ready_seats);
     if resp.ready_seats < resp.required_ready_seats {
@@ -800,6 +847,17 @@ pub(crate) async fn track_after_submit(
         reg.mempool_accepted = false;
     }
     reg
+}
+
+#[cfg(test)]
+mod model_read_tests {
+    use super::registry_read_time;
+
+    #[test]
+    fn registry_clock_distinguishes_zero_from_no_observation() {
+        assert_eq!(registry_read_time("Registry tip", Some(0)), "Registry tip DAA 0 (genesis or missing header) · selected hash unreported");
+        assert_eq!(registry_read_time("Registry tip", None), "Registry tip DAA unknown · selected hash unreported");
+    }
 }
 
 #[cfg(test)]

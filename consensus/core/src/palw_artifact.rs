@@ -75,6 +75,7 @@ pub fn artifact_leaf_parts_v1(tensor_name: &str, layer: Option<u16>, row_start: 
 /// carries the length before the bytes — then the bytes in any chunking, so a row larger than any
 /// buffer is still one leaf. [`Self::finish`] refuses a stream whose absorbed length is not the
 /// declared one, which is the only way a streamed leaf could differ from [`artifact_leaf_parts_v1`].
+#[derive(Clone)]
 pub struct PalwArtifactLeafHasherV1 {
     state: blake2b_simd::State,
     declared: u32,
@@ -493,7 +494,11 @@ impl PalwArtifactMultiproofStreamV1 {
             if self.wanted.contains(&(level, index)) {
                 self.kept.insert((level, index), hash);
             }
-            let Some(&width) = self.widths.get(level) else { return }; // the root
+            let Some(&width) = self.widths.get(level) else {
+                // The last slot has no parent and never holds a pending sibling.
+                self.pending[level] = Some(hash);
+                return;
+            };
             if index.is_multiple_of(2) {
                 if index == width - 1 {
                     level += 1; // promoted, not duplicated
@@ -508,6 +513,15 @@ impl PalwArtifactMultiproofStreamV1 {
             hash = node(&left, &hash);
             level += 1;
         }
+    }
+
+    /// Root of the complete stream, including odd-node promotion. A short or
+    /// overlong inventory cannot authenticate a retained position.
+    pub fn root(&self) -> Option<Hash64> {
+        if self.pushed != self.leaf_count {
+            return None;
+        }
+        *self.pending.last()?
     }
 
     /// Single-leaf path for callers with a domain-specific leaf hash and the same
@@ -1473,6 +1487,26 @@ mod streaming_tests {
             }
         }
         assert_eq!(frontier.leaf_count(), leaves.len() as u64);
+    }
+
+    #[test]
+    fn retained_tile_stream_root_requires_exact_inventory_and_preserves_paths() {
+        let leaves: Vec<_> = (0..65).map(Hash64::from_u64_word).collect();
+        for count in 1..=leaves.len() {
+            let index = (count - 1) as u32;
+            let mut stream = PalwArtifactMultiproofStreamV1::new(count as u32, &[index]).unwrap();
+            for &leaf in &leaves[..count] {
+                assert_eq!(stream.root(), None);
+                stream.push(leaf);
+            }
+            assert_eq!(stream.root(), artifact_root_v1(&leaves[..count]));
+            let leaf = leaves[count - 1];
+            assert!(stream.clone().single_hash_path(index, leaf).is_some());
+            assert!(stream.clone().single_hash_path(index, Hash64::from_u64_word(99)).is_none());
+            stream.push(leaf);
+            assert_eq!(stream.root(), None);
+            assert!(stream.single_hash_path(index, leaf).is_none());
+        }
     }
 
     /// **ADR-0106 W2: the digest inventory is the materialized one** — the same checks refuse the
