@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 17:23 JST　公開保留**　[Mac回帰の終了見込みと隔離開始条件](docs/maintenance/testnet12-sessions-1216.md#t12-1217-245)。Linuxは型検査合格、配布用ビルド中。公開までの作業枠は今回を含め最短3回、30〜60時間。
+
 **12月17日 17:03 JST　公開保留**　[4台の容量と停止時の復旧用保存](docs/maintenance/testnet12-sessions-1216.md#t12-1217-243)。全台で稼働中の保存を拒否。Mac・Linux模擬各19件成功。実際の停止、保存、復元、更新は未実施。
 
 **12月17日 16:56 JST　公開保留**　[Linux修正版8パッケージの型検査成功](docs/maintenance/testnet12-sessions-1216.md#t12-1217-241)。43分01秒、終了0。通常releaseを開始。修正版のLinux回帰・実履歴復旧は未完了。
