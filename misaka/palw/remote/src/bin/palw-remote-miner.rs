@@ -56,7 +56,7 @@ use misaka_palw_remote::attempt::{AttemptExecutor, AttemptParams, AttemptSigner,
 use misaka_palw_remote::checkpoint::Checkpoint;
 use misaka_palw_remote::miner::{
     BlockObservation, BlockState, BlockTracker, MinerConfig, MinerHalt, MinerState, NodeTemplate, RemoteNode, StepOutcome,
-    publish_block, step_with_custody_and_retention,
+    step_with_custody_and_retention,
 };
 use misaka_palw_remote::relay::Reply;
 use misaka_palw_remote::template::{TemplatePolicy, producer_facts_from_wire_v1};
@@ -871,7 +871,7 @@ fn main() {
             network_domain,
             bond: args.bond,
             operator_id: kaspa_consensus_core::palw_state_v2::palw_operator_id_v2(&pubkey),
-            // Read per template from the facts by the driver's policy; the class lottery bar is the facts' own (refreshed each step below).
+            // The driver replaces this with the accepted template's class target for each draw.
             class_target: u128::MAX,
             witness_chunks: 0,
             single_lottery: false,
@@ -955,12 +955,6 @@ fn main() {
             break;
         }
         n += 1;
-        // The class lottery bar comes from the facts of THIS template: refresh it from the first node that answers (the driver's quorum
-        // check has already insisted every node agrees on it).
-        let mut cfg_step = cfg.clone();
-        if let Some(t) = refs.iter().find_map(|r| r.fetch_template().ok()) {
-            cfg_step.attempt.class_target = t.facts.class_target;
-        }
         // RFC-0008 PAV3: where this build's compiled params put the native custody form in force, the provider exchange mounts the
         // PAV3 carriage; without configured providers this binary holds by name rather than drawing a PAV2 attempt every peer refuses.
         let custody_in_force = |daa: u64, class: &kaspa_hashes::Hash64| {
@@ -997,7 +991,7 @@ fn main() {
         let custody = native_exchange.as_mut().map(|x| x as &mut dyn misaka_palw_remote::attempt::NativeCustodyV3);
         let outcome = step_with_custody_and_retention(
             &refs,
-            &cfg_step,
+            &cfg,
             &mut state,
             &mut executor,
             &signer,
@@ -1077,10 +1071,9 @@ fn main() {
                 );
             }
             if after == BlockState::Lost
-                && let Some((_, block)) = state.published().find(|(_, b)| b.header.hash == tracker.block_hash)
+                && let Some(result) = state.retry_lost(&refs, &cfg, tracker.block_hash)
             {
-                let block = block.clone();
-                match publish_block(&refs, &cfg, &block) {
+                match result {
                     Ok(r) => say("resent", serde_json::json!({ "block": tracker.block_hash.to_string(), "accepted_by": r.successes })),
                     Err(e) => {
                         say("resend-failed", serde_json::json!({ "block": tracker.block_hash.to_string(), "reason": e.to_string() }))

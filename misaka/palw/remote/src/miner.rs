@@ -265,8 +265,8 @@ pub struct Published {
 #[derive(Default)]
 pub struct MinerState {
     cursor: Option<(Hash64, u64)>,
-    /// `challenge → (attempt id, block)`: one position, one attempt, one block.
-    positions: BTreeMap<Hash64, (Hash64, Block)>,
+    /// `challenge → (attempt id, block, original template)`: one position, one attempt, one block.
+    positions: BTreeMap<Hash64, (Hash64, Block, AcceptedTemplate)>,
     /// The security class the last step ran in — every output prints it.
     pub last_mode: Option<ModeLabelV1>,
     /// The L2 line printed beside the mode — what the fork choice rests on (the attestation's issuer, or the trusted checkpoint), or why
@@ -276,7 +276,13 @@ pub struct MinerState {
 
 impl MinerState {
     pub fn published(&self) -> impl Iterator<Item = (&Hash64, &Block)> {
-        self.positions.values().map(|(id, b)| (id, b))
+        self.positions.values().map(|(id, b, _)| (id, b))
+    }
+
+    /// A Lost report permits retrying the stored bytes only under the original work conditions.
+    pub fn retry_lost(&self, nodes: &[&dyn RemoteNode], cfg: &MinerConfig, hash: Hash64) -> Option<Result<RelayReport, MinerHalt>> {
+        let (_, block, original) = self.positions.values().find(|(_, b, _)| b.header.hash == hash)?;
+        Some(publish_checked(nodes, cfg, original, block))
     }
 }
 
@@ -383,6 +389,7 @@ pub fn step_with_custody_and_retention(
     // …and again RIGHT BEFORE the signature: the inference took time, so the view is re-verified and the template's parent must still be
     // the verified tip.
     let recheck = || -> Result<(), String> {
+        refresh_work(nodes, cfg, &accepted).map_err(|e| e.to_string())?;
         let again = remote_mode_v1(nodes, &cfg.trust, cfg.attempt.network_domain, template_header, &job).map_err(|e| e.to_string())?;
         signing_gate_v1(again.label, cfg.trust.accept_unverified).map_err(|e| e.to_string())
     };
@@ -390,11 +397,13 @@ pub fn step_with_custody_and_retention(
 
     // The BASE floor class is exempt (lead default 2026-10-15): the caller's predicate takes the template's class.
     let native = custody_in_force(template_header.daa_score, &accepted.observation.facts.class_id);
+    // Price both forms against the same observation that authorized this inference.
+    let params = AttemptParams { class_target: accepted.observation.facts.class_target, ..cfg.attempt.clone() };
     let mounted = match (native, custody) {
         (false, _) => mount_attempt(
             &accepted,
             template_header,
-            &cfg.attempt,
+            &params,
             accepted.observation.facts.pwu,
             accepted.observation.facts.min_trace_retention_daa,
             accepted.observation.facts.artifact_root,
@@ -408,7 +417,7 @@ pub fn step_with_custody_and_retention(
         (true, Some(custody)) => crate::attempt::mount_native_attempt_v3(
             &accepted,
             template_header,
-            &cfg.attempt,
+            &params,
             accepted.observation.facts.pwu,
             accepted.observation.facts.min_trace_retention_daa,
             accepted.observation.facts.artifact_root,
@@ -430,11 +439,11 @@ pub fn step_with_custody_and_retention(
 
     // One position, one attempt, one block. The same attempt again is a re-publication of the same bytes; another is refused.
     let challenge = mounted.attempt.challenge;
-    if let Some((earlier, block)) = state.positions.get(&challenge) {
+    if let Some((earlier, block, original)) = state.positions.get(&challenge) {
         if *earlier != mounted.attempt_id {
             return Err(MinerHalt::Equivocation { challenge, earlier: *earlier });
         }
-        let report = publish_block(nodes, cfg, block)?;
+        let report = publish_checked(nodes, cfg, original, block)?;
         return Ok(StepOutcome::Republished { block_hash: block.header.hash, report });
     }
 
@@ -442,15 +451,10 @@ pub fn step_with_custody_and_retention(
     // Keep its exact capture before any relay sees the signed block.
     retain_material(&mounted).map_err(|reason| MinerHalt::RetainMaterial { attempt_id: mounted.attempt_id, reason })?;
 
-    // The inference took time: a FRESH quorum must still stand on the same chain point, inside the freshness bound.
-    let fresh_view = agree(&view_refs, &cfg.quorum)?;
-    let (fresh_templates, _) = gather(nodes, &cfg.attempt.network_id);
-    ready_to_publish(&accepted, &observations(&fresh_templates, &cfg.attempt.network_id), &cfg.template, fresh_view.virtual_daa)?;
-
     let mut block = chosen.block.clone();
     block.header = std::sync::Arc::new(mounted.header.clone());
-    let report = publish_block(nodes, cfg, &block)?;
-    state.positions.insert(challenge, (mounted.attempt_id, block.clone()));
+    let report = publish_checked(nodes, cfg, &accepted, &block)?;
+    state.positions.insert(challenge, (mounted.attempt_id, block.clone(), accepted.clone()));
     Ok(StepOutcome::Published(Published {
         block_hash: block.header.hash,
         attempt_id: mounted.attempt_id,
@@ -738,8 +742,26 @@ fn rule_e_mode_v2(
     Ok(RemoteModeV1 { label: mode_label_v1(trust.own_full_node, true, true, &status), l2_line: Some(line) })
 }
 
-/// Give `block` to every node, idempotently: the hash is the miner's own, a node answering with another never counts, "already known" is
-/// success. The binary also calls this to re-send the SAME bytes of a block that went `Lost`.
+fn refresh_work(nodes: &[&dyn RemoteNode], cfg: &MinerConfig, original: &AcceptedTemplate) -> Result<(), MinerHalt> {
+    let views: Vec<_> = nodes.iter().map(|n| ViewAdapter(*n)).collect();
+    let refs: Vec<_> = views.iter().map(|v| v as &dyn ChainView).collect();
+    let view = agree(&refs, &cfg.quorum)?;
+    let (templates, _) = gather(nodes, &cfg.attempt.network_id);
+    ready_to_publish(original, &observations(&templates, &cfg.attempt.network_id), &cfg.template, view.virtual_daa)?;
+    Ok(())
+}
+
+fn publish_checked(
+    nodes: &[&dyn RemoteNode],
+    cfg: &MinerConfig,
+    original: &AcceptedTemplate,
+    block: &Block,
+) -> Result<RelayReport, MinerHalt> {
+    refresh_work(nodes, cfg, original)?;
+    Ok(publish_block(nodes, cfg, block)?)
+}
+
+/// Low-level idempotent relay of a previously checked block. Miner paths use publish_checked.
 pub fn publish_block(nodes: &[&dyn RemoteNode], cfg: &MinerConfig, block: &Block) -> Result<RelayReport, RelayFailure> {
     let expected = block.header.hash;
     let mut seen = std::collections::BTreeSet::new();
@@ -876,6 +898,7 @@ mod tests {
         artifact: u8,
         class: u8,
         template_parent: Cell<u8>,
+        ready_reads: Cell<usize>,
         reply: RefCell<Option<Reply>>,
         submitted: RefCell<Vec<Hash64>>,
         down: Cell<bool>,
@@ -893,6 +916,7 @@ mod tests {
                 artifact: 31,
                 class: 30,
                 template_parent: Cell::new(1),
+                ready_reads: Cell::new(usize::MAX),
                 reply: RefCell::new(None),
                 submitted: RefCell::new(vec![]),
                 down: Cell::new(false),
@@ -919,6 +943,8 @@ mod tests {
             if self.down.get() {
                 return Err("down".into());
             }
+            let remaining = self.ready_reads.get();
+            self.ready_reads.set(remaining.saturating_sub(1));
             Ok(NodeTemplate {
                 block: block(100, self.template_parent.get()),
                 facts: ProducerFactsSummary {
@@ -929,7 +955,7 @@ mod tests {
                     pwu: 7_708,
                     min_trace_retention_daa: 3_000,
                     bond_pubkey: self.bond_pubkey.clone(),
-                    not_ready_reason: String::new(),
+                    not_ready_reason: if remaining == 0 { "MAD2 not enrolled".into() } else { String::new() },
                 },
             })
         }
@@ -1070,7 +1096,7 @@ mod tests {
         let refs: Vec<&dyn RemoteNode> = vec![&ma, &mb];
         let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
         let r = step(&refs, &cfg(pk(&signer)), &mut state, &mut exec, &signer, &|_, _, _| true);
-        assert!(matches!(r, Err(MinerHalt::Attempt(AttemptError::Template(TemplateRefusal::ChainMoved)))), "{r:?}");
+        assert!(matches!(&r, Err(MinerHalt::Attempt(AttemptError::Signer(why))) if why.contains("chain point moved")), "{r:?}");
         assert!(a.submitted.borrow().is_empty() && b.submitted.borrow().is_empty(), "nothing leaves on a stale view");
         assert_eq!(state.published().count(), 0);
     }
@@ -1107,6 +1133,66 @@ mod tests {
             run(&[&a, &b, &evil], &cfg(pk(&signer)), &mut state, &mut exec, &signer),
             Err(MinerHalt::View(ViewHalt::CheckpointConflict { .. }))
         ));
+    }
+
+    #[test]
+    fn the_accepted_class_target_supersedes_a_stale_local_quote() {
+        let signer = keypair();
+        let mut c = cfg(pk(&signer));
+        c.attempt.class_target = 0;
+        let (a, b) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)));
+        let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+        assert!(matches!(run(&[&a, &b], &c, &mut state, &mut exec, &signer), Ok(StepOutcome::Published(_))));
+    }
+
+    #[test]
+    fn a_later_node_can_stop_work_before_inference_signing_or_first_publication() {
+        let signer = keypair();
+        let c = cfg(pk(&signer));
+        for reads in 0..=2 {
+            let (a, b) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)));
+            b.ready_reads.set(reads);
+            let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+            let err = run(&[&a, &b], &c, &mut state, &mut exec, &signer).unwrap_err();
+            assert!(err.to_string().contains("MAD2 not enrolled"), "{err:?}");
+            match reads {
+                0 => assert!(matches!(err, MinerHalt::Template(TemplateRefusal::NotReady(_)))),
+                1 => assert!(matches!(err, MinerHalt::Attempt(AttemptError::Signer(_)))),
+                _ => assert!(matches!(err, MinerHalt::Attempt(AttemptError::Template(TemplateRefusal::NotReady(_))))),
+            }
+            assert_eq!(exec.calls.get(), u32::from(reads > 0));
+            assert!(a.submitted.borrow().is_empty() && b.submitted.borrow().is_empty());
+            assert_eq!(state.published().count(), 0);
+        }
+    }
+
+    #[test]
+    fn both_retry_paths_hold_the_original_block_until_authority_returns() {
+        let signer = keypair();
+        let c = cfg(pk(&signer));
+        let (a, b) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)));
+        let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+        let StepOutcome::Published(first) = run(&[&a, &b], &c, &mut state, &mut exec, &signer).unwrap() else { panic!() };
+        let hash = first.block_hash;
+        state.cursor = None;
+        b.ready_reads.set(2);
+        let retry = run(&[&a, &b], &c, &mut state, &mut exec, &signer);
+        assert!(matches!(retry, Err(MinerHalt::Attempt(AttemptError::Template(TemplateRefusal::NotReady(_))))));
+        let nodes: [&dyn RemoteNode; 2] = [&a, &b];
+        let lost = || state.retry_lost(&nodes, &c, hash).unwrap();
+        assert!(matches!(lost(), Err(MinerHalt::Attempt(AttemptError::Template(TemplateRefusal::NotReady(_))))));
+        b.ready_reads.set(usize::MAX);
+        a.point.set(6);
+        b.point.set(6);
+        assert!(matches!(lost(), Err(MinerHalt::Attempt(AttemptError::Template(TemplateRefusal::ChainMoved)))));
+        assert_eq!(a.submitted.borrow().as_slice(), &[hash]);
+        assert_eq!(b.submitted.borrow().as_slice(), &[hash]);
+        a.point.set(5);
+        b.point.set(5);
+        assert_eq!(lost().unwrap().successes, 2);
+        assert_eq!(a.submitted.borrow().as_slice(), &[hash, hash]);
+        assert_eq!(b.submitted.borrow().as_slice(), &[hash, hash]);
+        assert_eq!(state.published().count(), 1);
     }
 
     #[test]

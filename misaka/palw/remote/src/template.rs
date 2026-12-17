@@ -170,6 +170,8 @@ pub enum TemplateRefusal {
     ArtifactMismatch,
     #[error("the chain point moved between the first check and the last: the attempt was mounted on a stale view")]
     ChainMoved,
+    #[error("the template network or producer facts changed during the attempt")]
+    FactsChanged,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,14 +219,18 @@ pub fn check_templates(
     if age > policy.max_template_age_daa {
         return Err(TemplateRefusal::Stale { age, max: policy.max_template_age_daa });
     }
-    if !obs.facts.not_ready_reason.is_empty() {
-        return Err(TemplateRefusal::NotReady(obs.facts.not_ready_reason.clone()));
-    }
-    if obs.facts.bond_pubkey != policy.held_pubkey {
-        return Err(TemplateRefusal::BondKeyMismatch);
-    }
-    if obs.facts.artifact_root != policy.held_artifact_root {
-        return Err(TemplateRefusal::ArtifactMismatch);
+    // Neither the local readiness verdict nor the bond key is in the v1 digest.
+    // A refusal from any distinct respondent must survive the grouping step.
+    for member in group {
+        if !member.facts.not_ready_reason.is_empty() {
+            return Err(TemplateRefusal::NotReady(member.facts.not_ready_reason.clone()));
+        }
+        if member.facts.bond_pubkey != policy.held_pubkey {
+            return Err(TemplateRefusal::BondKeyMismatch);
+        }
+        if member.facts.artifact_root != policy.held_artifact_root {
+            return Err(TemplateRefusal::ArtifactMismatch);
+        }
     }
     Ok(AcceptedTemplate {
         digest: *digest,
@@ -246,6 +252,9 @@ pub fn recheck_before_submit(
     let now = check_templates(fresh, policy, view_daa)?;
     if now.chain_point != accepted.chain_point {
         return Err(TemplateRefusal::ChainMoved);
+    }
+    if now.observation.network_id != accepted.observation.network_id || now.observation.facts != accepted.observation.facts {
+        return Err(TemplateRefusal::FactsChanged);
     }
     let age = view_daa.saturating_sub(accepted.daa_score);
     if age > policy.max_template_age_daa {
@@ -408,6 +417,25 @@ mod tests {
         assert!(matches!(check_templates(&[a, b], &policy(), 105), Err(TemplateRefusal::NotReady(_))));
         let ahead = check_templates(&[obs("a", 200), obs("b", 200)], &policy(), 105);
         assert!(matches!(ahead, Err(TemplateRefusal::AheadOfView { .. })));
+    }
+
+    #[test]
+    fn every_distinct_reply_must_authorize_the_original_work() {
+        let base = [obs("a", 100), obs("b", 100), obs("c", 100)];
+        let accepted = check_templates(&base, &policy(), 105).unwrap();
+        for i in 0..base.len() {
+            let mut replies = base.clone();
+            replies[i].facts.not_ready_reason = "MAD2 not enrolled".into();
+            assert!(matches!(check_templates(&replies, &policy(), 105), Err(TemplateRefusal::NotReady(_))));
+            replies[i].facts.not_ready_reason.clear();
+            replies[i].facts.bond_pubkey[0] ^= 1;
+            assert_eq!(check_templates(&replies, &policy(), 105).unwrap_err(), TemplateRefusal::BondKeyMismatch);
+        }
+        let mut other = base;
+        for reply in &mut other {
+            reply.facts.class_id = h(13);
+        }
+        assert_eq!(recheck_before_submit(&accepted, &other, &policy(), 105), Err(TemplateRefusal::FactsChanged));
     }
 
     struct Node(&'static str, fn(Hash64) -> Reply);
