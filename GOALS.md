@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 14:10 JST　公開保留**　[隔離34の4台Final、原資要求の失効と残り会期の見積もり](docs/maintenance/testnet12-sessions-1216.md#t12-1217-award)。1/2件がFinal、受賞・決済0/2、追加承認残0。Linux基準版の回帰と復旧は未完了。MAD2認可0/7。
+
 **12月17日 13:47 JST　公開保留**　[今回を含む残り4セッションの計画](docs/maintenance/testnet12-sessions-1216.md#t12-replan-1217)。plan34は1件目が自然落選。Linuxはメモリ下限で中断後、13:46に同じソース・既存キャッシュで再開。MAD2の起動前照合を含むMac・Linux回帰各50件成功。
 
 **12月17日 12:41 JST　公開保留**　plan34でDAA 41の切替後、48のTB1復旧を4台で照合。モデルと4席の紐付けを確認。無人合格0/2、承認残0。Linuxの対象回帰はビルド中。[隔離の検査記録](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1241)。

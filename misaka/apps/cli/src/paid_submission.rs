@@ -42,6 +42,8 @@ struct SignedStage {
     pinned_block: Hash64,
     source_parent: Hash64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_producer_peer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     common_panel_close: Option<Hash64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     g14_approval: Option<kaspa_consensus_core::palw_tb1::panel_reply_carrier::G14PacketTerms>,
@@ -179,7 +181,9 @@ pub fn save(path: &Path, pinned_block: Hash64, params: &kaspa_consensus_core::co
         let marker: Hash64 = serde_json::from_value(result["commitment"].clone()).map_err(error)?;
         if marker != terms.commitment { return Err(error("canonical model marker differs from reviewed native opening")); }
     }
-    let stage = SignedStage { genesis: params.genesis.hash, pinned_block, source_parent, common_panel_close,
+    let expected_producer_peer: Option<String> = result.get("expectedProducerPeer")
+        .cloned().map(serde_json::from_value).transpose().map_err(error)?.flatten();
+    let stage = SignedStage { genesis: params.genesis.hash, pinned_block, source_parent, common_panel_close, expected_producer_peer,
         g14_approval, public_final, model_admission, fresh_commitment, transactions };
     write_new_json(path, &stage)
 }
@@ -2930,10 +2934,23 @@ fn check_original_send_clock(
     Ok(())
 }
 
+async fn check_saved_producer(node: &wallet::NodeView, peer: Option<&str>, tip: Hash64) -> CliResult {
+    if let Some(peer) = peer {
+        misaka_cli::paid_hex64::SourceAuthority::verify_producer(&node.client, &node.params, peer, tip)
+            .await.map_err(|e| {
+                if misaka_cli::paid_hex64::SourceAuthority::temporarily_unavailable(&*e) {
+                    CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, e.to_string())
+                } else { error(e) }
+            })?;
+    }
+    Ok(())
+}
+
 async fn submit_connected(
     node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool, acceptance_pin: Hash64,
     panel_close: Option<u64>,
 ) -> Result<Submission, CliError> {
+    check_saved_producer(node, stage.expected_producer_peer.as_deref(), stage.pinned_block).await?;
     check_paid_profile(node).await?;
     if stage.genesis != node.params.genesis.hash {
         return Err(error("signed stage belongs to another genesis"));
@@ -3514,6 +3531,7 @@ async fn submit_connected(
             }
             check_original_send_clock(header.hash, *reviewed_clock, sink, clock)?;
         }
+        check_saved_producer(node, stage.expected_producer_peer.as_deref(), stage.pinned_block).await?;
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
             Ok(_) => return Err(error("node returned a different carrier ID")),

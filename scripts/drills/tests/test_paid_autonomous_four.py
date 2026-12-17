@@ -96,6 +96,20 @@ class PaidFourFixture(unittest.TestCase):
         with patch.object(launch.subprocess, 'check_output', side_effect=output):
             return launch.prepare(self.manifest, **options)
 
+    def test_pinned_builder_must_use_producer_rpc(self):
+        for i in (1, 4):
+            worker = self.manifest['workers'][i]
+            name = str(i) + '.json'
+            request = json.loads((self.root / name).read_text())
+            request['operation']['source_authority']['expected_producer_peer'] = 'producer-2'
+            worker['request'] = self.file(name, request)
+            with self.assertRaisesRegex(ValueError, 'source producer RPC'):
+                self.prepare()
+            worker['node'] = self.manifest['sourceProducer']
+        commands = self.prepare()[3]
+        for i in (1, 4):
+            self.assertEqual(commands[i][commands[i].index('--rpc')+1], '127.0.0.1:38023')
+
     def relative_series(self, selectors=None):
         selectors = selectors or ['4' * 128, {'successor_of_job': 0}]
         genesis = self.pin['genesis']

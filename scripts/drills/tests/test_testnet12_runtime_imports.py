@@ -395,3 +395,60 @@ class InitialRecoveryFence(unittest.TestCase):
         self.assertEqual(self.ctx.cut(), self.snap(200))
         self.snapshot.assert_called_once_with(timeout=20)
         self.connections.assert_not_called()
+
+
+class AwardProducerBinding(unittest.TestCase):
+    def test_attach_checks_both_fresh_approvals_against_live_peer(self):
+        from testnet12_supplier_authority import stage_authority
+        source = """def check(workers, facts, producers, read, need, save):
+    save('node-processes.json', facts)
+"""
+        filename = 'worker-attach/attach.py'
+        scope = {}
+        exec(stage_authority(source, filename), scope)
+
+        def require(ok, message):
+            if not ok:
+                raise ValueError(message)
+
+        def check(peer='current', seat=0, count=2, cap=3, total=3):
+            def read(name):
+                return {'operation': dict(stage=name, source_authority=dict(expected_producer_peer=peer, max_requests=cap, session_max_requests=total))}
+            workers = [{}, dict(request=dict(path='replay'), node=3)]
+            workers.extend(dict(request=dict(path='award'), node=seat) for _ in range(count))
+            scope['check'](workers, [dict(peerId='current')], [0], read, require, lambda *_: None)
+        check()
+        for changes in [dict(peer='old'), dict(seat=2), dict(count=1), dict(cap=4), dict(total=6)]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                check(**changes)
+        with self.assertRaises(ValueError):
+            stage_authority(source.replace('save(', 'log('), filename)
+
+    def test_award_peer_is_bound_after_the_producer_restart(self):
+        from testnet12_supplier_authority import stage_authority
+        filename = 'panel-worker-preparation/seal_from_miner.py'
+        source = """def seal(root, read, require):
+    out = dict(sourceDirectory='owned')
+    cfg = dict(genesis='g')
+    maximum = 3
+    for initial,entry,record in zip([0],[1],[2]):
+        for stage,node in [('final',1),('award',2)]:
+            if stage=='award':
+                return node,dict(directory=out['sourceDirectory'],max_requests=maximum)
+"""
+        scope = dict(Path=Path)
+        exec(stage_authority(source, filename), scope)
+        root = Path('/test/panel')
+        runtime = types.SimpleNamespace(__file__='/test/runtime_common.py',
+                                        rpc=lambda i,m: dict(p2pId=f'{i}-{m}', isSynced=True))
+        with patch.dict(sys.modules, {'runtime_common': runtime}):
+            def seal(node):
+                return scope['seal'](root, lambda _:dict(genesis='g',node=node), self.assertTrue)
+            self.assertEqual(seal(0), (0, dict(directory='owned', max_requests=3, session_max_requests=3, expected_producer_peer='0-getInfo')))
+            with self.assertRaises(AssertionError):
+                seal(2)
+            runtime.rpc = lambda *_: dict(p2pId='offline', isSynced=False)
+            with self.assertRaises(AssertionError):
+                seal(0)
+        with self.assertRaises(ValueError):
+            stage_authority(source.replace("('award',2)", "('award',3)"), filename)

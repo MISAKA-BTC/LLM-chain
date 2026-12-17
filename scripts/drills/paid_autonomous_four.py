@@ -422,6 +422,10 @@ def prepare(manifest, *, authority_inspections=None):
             if operation['stage'] == 'award':
                 award_jobs[len(workers)] = job
                 authority = operation['source_authority']
+                if 'expected_producer_peer' in authority:
+                    peer = authority['expected_producer_peer']
+                    require(isinstance(peer, str) and peer.strip() and seat == producer,
+                            'pinned award request must use the source producer RPC')
                 path = Path(authority['directory'])
                 require(path.is_absolute() and path.resolve(strict=True) == directory
                         and 0 < authority['max_requests'] <= 65535, 'award grant differs from producer source directory')

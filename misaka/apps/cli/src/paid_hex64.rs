@@ -1061,6 +1061,59 @@ pub async fn mine_selected_registration(
 pub struct SourceAuthority {
     pub directory: PathBuf,
     pub max_requests: u16,
+    /// New local grants bind the source producer's own RPC. Older grants
+    /// may watch another node and have no producer readiness information.
+    #[serde(default)]
+    pub expected_producer_peer: Option<String>,
+    /// Shared by all reservations in the same isolated genesis and directory.
+    #[serde(default)]
+    pub session_max_requests: Option<u16>,
+}
+
+#[derive(Debug)]
+struct ProducerSyncPending;
+impl std::fmt::Display for ProducerSyncPending {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { out.write_str("source producer is not synchronized") }
+}
+impl std::error::Error for ProducerSyncPending {}
+
+impl SourceAuthority {
+    pub fn temporarily_unavailable(e: &(dyn std::error::Error + 'static)) -> bool {
+        e.is::<ProducerSyncPending>() || e.downcast_ref::<kaspa_rpc_core::error::RpcError>()
+            .is_some_and(kaspa_wrpc_client::error::rpc_error_is_transient_transport)
+    }
+
+
+    /// Both pre-sign and each submission attempt must still use the approved
+    /// producer. An already funded award does not need another BASE draw.
+    pub async fn verify_producer(
+        client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, expected: &str, tip: Hash64,
+    ) -> Result<kaspa_rpc_core::GetPalwNodeStatusResponse, Box<dyn std::error::Error>> {
+        use kaspa_rpc_core::api::rpc::RpcApi;
+        let status = read_with_transport_retry(|| client.get_palw_node_status()).await?;
+        let info = read_with_transport_retry(|| client.get_info()).await?;
+        Self::check_producer(params, &status, expected, &info.p2p_id, info.is_synced)?;
+        // A failed final read must restart the complete identity check.
+        let sink = client.get_block_dag_info().await?.sink;
+        check_candidate_sink(tip, sink)?;
+        Ok(status)
+    }
+
+    pub fn check_producer(
+        params: &Params, status: &kaspa_rpc_core::GetPalwNodeStatusResponse, expected: &str, peer: &str, synced: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if expected.trim().is_empty() || expected != peer {
+            return Err("source producer peer changed".into());
+        }
+        if status.genesis_hash != params.genesis.hash.to_string()
+            || status.consensus_params_id != params.consensus_params_id().to_string()
+            || status.consensus_schedule_id != params.consensus_schedule_id().to_string()
+        {
+            return Err("source producer profile changed".into());
+        }
+        if !synced { return Err(ProducerSyncPending.into()); }
+        Ok(())
+    }
 }
 
 /// Initial role authority fixes local keys, fees and slot. Both block identities
@@ -1087,7 +1140,10 @@ impl AssignmentClaimAuthorization {
             }
             Operation::Final { original_block: SourceBody::Discover, .. } => None,
             Operation::Award { original_block: SourceBody::Discover, source_block: None, source_authority: authority, .. } => {
-                if authority.as_ref().is_some_and(|a| a.max_requests == 0) { return Err("empty source request allowance".into()); }
+                if authority.as_ref().is_some_and(|a| a.max_requests == 0 || a.session_max_requests == Some(0)) { return Err("empty source request allowance".into()); }
+                if authority.as_ref().and_then(|a| a.expected_producer_peer.as_ref()).is_some_and(|id| id.trim().is_empty()) {
+                    return Err("empty source producer peer".into());
+                }
                 source_authority = authority.clone();
                 None
             }
@@ -1605,7 +1661,7 @@ async fn prepare_with_tip(
     if ids.len() != registration.job_tokens as usize || prompt_token_ids_root_v1(&ids)? != registration.job {
         return Err("job tokens differ from the signed slot".into());
     }
-    if let Operation::Award { original_block, source_block, fees: [a, b, c], .. } = request.operation {
+    if let Operation::Award { original_block, source_block, fees: [a, b, c], source_authority, .. } = request.operation {
         use kaspa_consensus_core::palw_state_v2::moe3_award;
         use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{TAG, resolve_moe3_award_work};
         let original = original_block.open(state)?;
@@ -1627,6 +1683,11 @@ async fn prepare_with_tip(
         for token in &ids { disclosure.extend_from_slice(&token.to_le_bytes()); }
         let work = resolve_moe3_award_work(&chain, state, job, &close, &original, &disclosure[TAG.len()..])
             .map_err(|why| format!("invalid HEX64 award: {why:?}"))?.key();
+        let producer_peer = source_authority.as_ref().and_then(|a| a.expected_producer_peer.as_deref());
+        if let Some(peer) = producer_peer {
+            let (client, _) = online.ok_or("pinned award requires an online producer")?;
+            SourceAuthority::verify_producer(client, params, peer, source.hash()).await?;
+        }
         let txs = [
             fund(&config, a, moe3_award::TAG.to_vec())?,
             fund(&config, b, job.reference.encode_with_registration(context).map_err(|_| "invalid signed registration")?)?,
@@ -1635,7 +1696,7 @@ async fn prepare_with_tip(
         let txids = txs.iter().cloned().map(kaspa_consensus_core::tx::Transaction::try_from)
             .collect::<Result<Vec<_>, _>>()?.iter().map(|tx| tx.id()).collect::<Vec<_>>();
         return Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),
-            "slot":request.slot,"attempt":hex(&attempt),"descriptor":descriptor,"result":{"source":source.hash(),
+            "slot":request.slot,"attempt":hex(&attempt),"descriptor":descriptor,"result":{"source":source.hash(),"expectedProducerPeer":producer_peer,
             "sourceParent":point.block,"reviewDaa":award_daa,"claim":job.reference.claim,"work":work,"transactionIds":txids,"transactions":txs}}));
     }
     if let Operation::Final { original_block, fees: [a, b, c], .. } = request.operation {

@@ -564,7 +564,7 @@ async fn pay(
                 genesis: node.params.genesis.hash,
                 pinned_block: parent,
                 source_parent: view.parent,
-                common_panel_close: None,
+                expected_producer_peer: None, common_panel_close: None,
                 g14_approval: None,
                 public_final: None,
                 model_admission: None,

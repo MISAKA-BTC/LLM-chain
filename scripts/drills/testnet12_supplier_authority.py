@@ -72,7 +72,52 @@ def _stage_recovery(source):
     return source
 
 
+def _stage_source(source, filename):
+    # Only the award follower needs the source producer's own selected tip.
+    # The producer restarts after finite setup, so sample the current peer.
+    if filename == 'panel-worker-preparation/seal_from_miner.py':
+        changes = [
+            ("    for initial,entry,record in zip", '''    import sys
+    sys.path.insert(0, str(root.parent))
+    try:
+        import runtime_common as runtime
+    finally:
+        sys.path.pop(0)
+    require(Path(runtime.__file__).resolve()==root.parent/'runtime_common.py','unexpected runtime module')
+    source=read(root.parent/'claim-worker-launch/source-producer.json')
+    require(source['genesis']==cfg['genesis'] and type(source['node']) is int and source['node']==0,
+            'different source producer')
+    info=runtime.rpc(source['node'],'getInfo')
+    producer_peer=info['p2pId']
+    require(info['isSynced'] is True and isinstance(producer_peer,str) and producer_peer.strip(),
+            'source producer unavailable')
+    for initial,entry,record in zip'''),
+            ("('award',2)", "('award',source['node'])"),
+            ("directory=out['sourceDirectory'],max_requests=maximum",
+             "directory=out['sourceDirectory'],max_requests=maximum,session_max_requests=maximum,expected_producer_peer=producer_peer"),
+        ]
+    else:
+        changes = [("    save('node-processes.json', facts)", '''    grants = []
+    for follower in workers[1:]:
+        operation = read(follower['request']['path'])['operation']
+        if operation['stage'] == 'award':
+            grants.append(operation['source_authority'])
+            need(follower['node'] == producers[0] and
+                 grants[-1]['expected_producer_peer'] == facts[producers[0]]['peerId'] and
+                 grants[-1]['max_requests'] == grants[-1]['session_max_requests'] == 3, 'source producer or grant changed after preparation')
+    need(len(grants) == 2, 'missing source producer grants')
+    save('node-processes.json', facts)''')]
+    for old, new in changes:
+        if source.count(old) != 1:
+            raise ValueError("unexpected source producer template: " + filename)
+        source = source.replace(old, new)
+    compile(source, filename, 'exec')
+    return source
+
+
 def stage_authority(source, filename):
+    if filename in ('panel-worker-preparation/seal_from_miner.py', 'worker-attach/attach.py'):
+        return _stage_source(source, filename)
     if filename == 'initial-setup/setup_common.py':
         return _stage_recovery(source)
     if filename == 'initial-setup/test_recovery_wait.py':
