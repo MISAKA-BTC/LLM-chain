@@ -1,5 +1,11 @@
 # Testnet12 公開までの作業計画と実測
 
+<a id="t12-1217-252"></a>
+## 12月17日 18:29 JST　Mac候補のBorsh復元とJSON保存点の比較
+
+- [4台の実測と照合器](../evidence/palw/testnet12-fence-30835-rc1/carriage-1829-1217.json)。旧4サービスごとにプロセス、RPC接続先、取込世代、選択枝上の[DAA 31,401](../evidence/palw/testnet12-fence-30835-rc1/ledger-31401.json)を前後照合。7ad4e4638のMac debug CLIで model source carriage を実行し、Borsh経由で親DAA 31,400の状態を復元。全台でヘッダーの記録とJSON取得済み671,889 BのSHA256に一致。異なる状態rootを明示した再要求は全台終了1、出力なし。拒否のJSON全体を検査して再実行し同じ結果。履歴の読取互換を確認した範囲であり、DBの直接移行や全資産の検証は含まない。
+- [検査器](../../scripts/ops/testnet12_carriage_cli.py)の関連回帰はMac・Linux各19件終了0。Linuxのseat5/carriage252は入力35ファイルの照合に成功。cli247完了前は run.sh --read が終了1で拒否し未出力。gate231とcli247成功後、inputs.sha256の固定値を照合し、bash run.sh --read で通常releaseの実CLIと保存済みのMac出力を比較する。
+
 <a id="t12-1217-251"></a>
 ## 12月17日 18:20 JST　更新前後の同一ブロック照合
 
