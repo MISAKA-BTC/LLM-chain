@@ -91,3 +91,48 @@ class TestServices(unittest.TestCase):
             table.write_text("header\n"+row+row)
             with self.assertRaisesRegex(ValueError, "ambiguous"):
                 service.listener(root, 4097)
+
+    def test_wallet_reconnect_fleet_binding(self):
+        from hashlib import sha256
+        from testnet12_wallet_fleet import verify, nanos
+        from datetime import datetime
+
+        sdk = dict(revision="1"*40, js="2"*64, wasm="3"*64)
+        start = nanos(datetime.fromisoformat(self.report["before"]["observedAt"]))
+        self.report["after"]["observedAt"] = "2026-12-13T07:42:10+00:00"
+        probes = {}
+        for unit, row in self.rows.items():
+            peer = sha256(row["service"]["peer"].encode()).hexdigest()
+            probes[unit] = dict(sdk, peer=peer, started=start+1, finished=start+2,
+                                networkId="testnet-12", diagnosticOnly=True,
+                                reads=[dict(encoding=mode, transitions=["connect", "disconnect"]*2,
+                                            samples=[dict(sink="f"*128, virtualDaa="31201") for _ in range(2)])
+                                       for mode in ("SerdeJson", "Borsh")])
+
+        def check(data):
+            return verify(self.rows, deepcopy(self.rows), self.report, data,
+                          source=launch.CANDIDATE, binary="e"*64, sdk=sdk)
+
+        result = check(probes)
+        self.assertEqual(result["verifiedConnections"], 16)
+        self.assertFalse(result["activationAllowed"])
+        self.assertFalse(result["deploymentAuthorized"])
+        for key, value in (("started", start), ("finished", start+10**9), ("finished", start+1),
+                           ("peer", probes[launch.RELAY]["peer"]), ("revision", launch.ORIGINAL),
+                           ("js", "5"*64), ("wasm", "6"*64), ("networkId", "mainnet"),
+                           ("diagnosticOnly", 1), ("reads", [])):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                check(probes | {launch.IBM: probes[launch.IBM] | {key: value}})
+        with self.assertRaises(ValueError):
+            check({})
+        for key, value in (("encoding", "SerdeJson"), ("samples", []), ("transitions", ["connect"])):
+            bad = deepcopy(probes)
+            bad[launch.RELAY]["reads"][1][key] = value
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                check(bad)
+        for key, value in (("sink", "c"*128), ("virtualDaa", "31199"), ("virtualDaa", str(2**64)),
+                           ("virtualDaa", "031201"), ("virtualDaa", True)):
+            bad = deepcopy(probes)
+            bad[launch.IBM]["reads"][0]["samples"][1][key] = value
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                check(bad)

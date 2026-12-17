@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 16:39 JST　公開保留**　[Walletと4台の同時照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-238)。旧版の選択DAA 31,364で16接続成功。候補への更新後に再実施。
+
 **12月17日 16:35 JST　公開保留**　[Linux残り54件の試験準備](docs/maintenance/testnet12-sessions-1216.md#t12-1217-237)。先行回帰の合格後に実行。隔離35はMacのノード回帰待ち。
 
 **12月17日 16:31 JST　公開保留**　[復旧の待機と旧公開4台の再観測](docs/maintenance/testnet12-sessions-1216.md#t12-1217-236)。選択DAA 31,361でMAD2認可0/7。起動・同期・MAD2等の検査はMac・Linux各113件成功。配備未実施。
