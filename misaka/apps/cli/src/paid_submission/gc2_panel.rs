@@ -244,6 +244,7 @@ pub(crate) async fn run(ctx:&Ctx,cmd:Cmd)->CliResult{
                     super::check_spendable_fee_input(&node,&input).await?;
                     let tx=fund(&Config::new(node.params.clone()),input,packet).map_err(error)?;
                     let stage=super::SignedStage{genesis:node.params.genesis.hash,pinned_block:spec.pinned_block,source_parent:view.parent,
+                        expected_producer_peer:None,
                         common_panel_close:None,g14_approval:None,public_final:None,model_admission:None,fresh_commitment:None,transactions:vec![tx]};
                     intent.complete(&stage)?;stage
                 }

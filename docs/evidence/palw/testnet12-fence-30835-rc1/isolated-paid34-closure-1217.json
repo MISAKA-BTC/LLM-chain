@@ -1,0 +1,93 @@
+{
+  "additionalApprovalsRemaining": 0,
+  "closed": "2026-12-17T14:28:22.559391+09:00",
+  "controlCommit": "1fc8c024a",
+  "controllerExit": 1,
+  "eightNodeExitCodes": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "freeBytes": 36530814976,
+  "materialDeletionAuthorized": false,
+  "obligationInventoryComplete": false,
+  "observerExit": 0,
+  "originalDeadline": "2026-12-17T14:28:21.630280+09:00",
+  "originalDeadlineExtended": false,
+  "preStopObservations": [
+    {
+      "awardReceipt": null,
+      "block": "2cdfc3dd16f0ddb3a6071902432d4e6c4d3fd819dd5af48ff09537b71b7920fa4e9ea9772748a6074d34ecfe2c721ddd69de89f773dc99f9c6f9ca1bae60e9f9",
+      "claim": "ee5b989c955f5cb7b31eb1c3ca655e128080698af6e2b5167fef34b3b5f57309fa93b01682c0a49b51acb2fbeaeeed3cf915169604c7c21771513480992a4894",
+      "daa": 2647,
+      "fundingOutput": null,
+      "nodes": 4,
+      "observed": "2026-12-17T14:13:38.764860+09:00",
+      "settled": false,
+      "sha256": "07bc29210a5e1bca45a4e934a8f360ee7c7e643cee8156114b5b3d86254dd518"
+    },
+    {
+      "awardReceipt": null,
+      "block": "21d7976589c4e5e0e786c9e3a8d204a55a297981f84982ef6fcedfc8fc3805722a11439772da947929f7280157666d546d73aa8980c8805f45c43aa0bf12a741",
+      "claim": "ee5b989c955f5cb7b31eb1c3ca655e128080698af6e2b5167fef34b3b5f57309fa93b01682c0a49b51acb2fbeaeeed3cf915169604c7c21771513480992a4894",
+      "daa": 2942,
+      "fundingOutput": null,
+      "nodes": 4,
+      "observed": "2026-12-17T14:22:21.871825+09:00",
+      "settled": false,
+      "sha256": "77d5d55aa2d58b8d9501a38acf56569f256a1cbf217e4d034dd31d6796e3dc90"
+    },
+    {
+      "awardReceipt": null,
+      "block": "9bbc9d8fd34d11f39b4c4928b76b30fa950c86ebdb648c91433324a2dcae3868255c005a81cb0aaaa930dd0e2a27f5598428c28234cbcd9ffe2b48f31a000d93",
+      "claim": "ee5b989c955f5cb7b31eb1c3ca655e128080698af6e2b5167fef34b3b5f57309fa93b01682c0a49b51acb2fbeaeeed3cf915169604c7c21771513480992a4894",
+      "daa": 3112,
+      "fundingOutput": null,
+      "nodes": 4,
+      "observed": "2026-12-17T14:27:13.649677+09:00",
+      "settled": false,
+      "sha256": "8c47a3249242e59633d9718a600291218b978af0bfdbec70a930153afae69913"
+    }
+  ],
+  "processesGone": 20,
+  "publicActivity": false,
+  "publicQualification": false,
+  "queueExit": 1,
+  "remainingPids": [],
+  "retainedDatabases": true,
+  "session": 34,
+  "sha256": {
+    "closure-1797485302559388000.json": "179d966150048644de0149b8e02638e4734f46451cc7b48be4b11e6b9e1c3ace",
+    "exit.json": "8535007b8985f82b438ed7fd0c3588310bbc1066278e4dd2b72de82e0996a7c1",
+    "isolated-verdict.json": "8a1da31d047713bf1351eea738fa3280557974af59030e8dc7fffd81f6409dfa",
+    "native-close-1797485302558405000.json": "52f5933b71b64b65b2e6a8b45b0dea00d09afb64bc20560dfca3d3c8a01d666f",
+    "one-shot-output.log": "0e787d720de7fb495f633d3e5811f8040ab759e0804c1a23aac2be82f7c52f89",
+    "paid34.json": "664d98f51b6d1261b0f8c4486920c46897c8f918a0e56d8ea23e12c28999795f",
+    "stopped-1797485301545715000.json": "1ed8cdc113210d55e676723db0c52e5d2143791c181bd20425ce7837587e9f5c"
+  },
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "started": "2026-12-17T12:28:21.630280+09:00",
+  "stopType": "TimeoutError",
+  "stoppedAt": "preflight-and-unattended-two-fresh-claims",
+  "stoppedDiagnosis": {
+    "exit": 0,
+    "inferenceNs": [
+      12684938000,
+      12980915000
+    ],
+    "monotonicIntervalNs": 599736282000,
+    "peakSampledEightNodeRssBytes": 6156140544,
+    "sha256": "fb4987eec04f0d7b43093a2ed847652e0afd5f210a589aa8b07acd94b6d55db0",
+    "stages": [
+      "miss",
+      "qualified"
+    ]
+  },
+  "substituteFunding": false,
+  "verified": false
+}
