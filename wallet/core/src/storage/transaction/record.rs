@@ -413,7 +413,12 @@ impl TransactionRecord {
 
     pub fn is_coinbase(&self) -> bool {
         match &self.transaction_data {
-            TransactionData::Incoming { utxo_entries, .. } => utxo_entries.iter().any(|entry| entry.is_coinbase),
+            // These records describe the observed outputs. For outgoing records
+            // the entries describe inputs and must not classify the new transaction.
+            TransactionData::Incoming { utxo_entries, .. }
+            | TransactionData::Stasis { utxo_entries, .. }
+            | TransactionData::Reorg { utxo_entries, .. }
+            | TransactionData::External { utxo_entries, .. } => utxo_entries.iter().any(|entry| entry.is_coinbase),
             _ => false,
         }
     }
