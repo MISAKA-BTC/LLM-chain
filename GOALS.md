@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 10:07 JST　公開保留**　隔離8台の資本がDAA 1,452で有効化。事前検査通過、無人の通常workerを開始。公開旧版4台はDAA 31,217、採掘認可0/7。Linuxは72c77186eの回帰をコンパイル中、846fca09eは待機。[観測と検査順](docs/maintenance/testnet12-sessions-1216.md)。
+
 **12月17日 09:52 JST　公開保留**　72c77186e のLinux型検査は終了0、86件の回帰をコンパイル中。PQ設定・接続の修正は846fca09eで検査待ち。旧台帳の報酬68行を確認。[実測と対象版](docs/maintenance/testnet12-sessions-1216.md)。通常版、MAD2、PQの発効後4台確認はいずれも未了。
 
 **12月17日 09:34 JST　公開保留**　[通常版・MAD2・PQの実発効と4台確認](docs/maintenance/testnet12-pq-execution-1217.md)まで今回のGoal。公開4台はDAA 31,203で採掘認可0/7。隔離会期は配賦321/321を確認しDAA 1,452を待機、無人Claim 0/2。Linux統合版を検査中。[観測記録](docs/maintenance/testnet12-sessions-1216.md)。

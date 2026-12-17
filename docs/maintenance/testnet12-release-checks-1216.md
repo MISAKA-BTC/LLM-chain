@@ -92,7 +92,7 @@ DAA 30,851、Blue 126,352 の観測前後で peer・import 世代が変わらず
 |---|---|
 | 通常Linuxノードのビルド、関連回帰、通常MinerからPreflightへの接続 | [Linux node・CLIのハッシュと旧DB複製4試行](../evidence/palw/testnet12-fence-30835-rc1/linux-offline-1216.json)を確認。[同一候補のLinux対象回帰と型検査](../evidence/palw/testnet12-fence-30835-rc1/linux-light-1216.json)は成功。通常Minerの実動は未完 |
 | 4ノードの同一選択枝での起動条件 | 未完。旧公開版での4台一致報告と区別。認可、資金、期限、予約容量、同期、ROLE拘束と元の解放条件を再確認 |
-| 無人の同一ランで異なる新規有償Claim 2件 | 未達。推論開始から4台Final、自然受賞、報酬拘束、次Jobまでを2件とも照合。plan32の別承認を受領、未使用。起動前のメモリ不足と回帰を追跡 |
+| 無人の同一ランで異なる新規有償Claim 2件 | 未達。推論開始から4台Final、自然受賞、報酬拘束、次Jobまでを2件とも照合。plan32は別承認を使用し12月17日08:56 JST開始。原期限は10:56 JST |
 
 ## 優先監査4件と公開後の追跡
 

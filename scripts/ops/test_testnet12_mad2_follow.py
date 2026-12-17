@@ -61,13 +61,27 @@ class FirstFollow(unittest.TestCase):
         opening = gate.MAD2_PREFIX["opening"] + self.block
         generation = gate.MAD2_PREFIX["generation"] + self.block
         end = 30203 + 4096
+        role = [bytes([i])*2592 for i in range(1, 13)]
+        stamp = (9).to_bytes(8, "big") + (1).to_bytes(4, "big")
+        network = bytes.fromhex(self.stage["network"])
+        ballots = b"".join(role[:4])
+        marker = sha3_512(b"MISAKA/private/MAD2/MODEL_ADMISSION/authority/v1" + network + stamp + ballots).digest()
+        def assignment(i):
+            return sha3_512(b"MISAKA/private/MODEL_SAFETY/assignment/v1" + stamp + b"".join(role[i:i+4])).digest()
+        body = self.block + (1).to_bytes(8, "big") + stamp + ballots
+        body += b"".join(bytes([i])*68 + role[4+i] + role[8+i] + bytes(4627) for i in range(4))
+        gen = (9).to_bytes(8, "little") + assignment(4) + assignment(8) + end.to_bytes(8,"little")
+        auth = self.block + marker + self.block + (1).to_bytes(8, "little")
         self.rows.update({record: stage_id+self.block+(end-1).to_bytes(8,"little"),
-                          gate.MAD2_EXACT["authority"]: self.block*3 + (1).to_bytes(8, "little"), opening: b"\x01\0\0\0a",
-                          generation: bytes(136)+end.to_bytes(8,"little")})
+                          gate.MAD2_EXACT["authority"]: auth, opening: len(body).to_bytes(4,"little")+body,
+                          generation: gen})
         def read():
             return follow.history(self.rows, self.stage, end)
         self.assertEqual(read()["registrationDaa"], end-1)
         for k, v in [(record, stage_id+self.block+end.to_bytes(8,"little")),
+                     (generation, bytes(136) + gen[-8:]), (generation, gen[:72]+gen[8:72]+gen[-8:]),
+                     (gate.MAD2_EXACT["authority"], self.block*2 + auth[128:]),
+                     (opening, bytes([1,0,0,0,1])), (opening, self.rows[opening][:88]+role[1]+self.rows[opening][2680:]),
                      (record, bytes(136)), (gate.MAD2_EXACT["authority"], b"present"), (generation, bytes(144)), (opening, b"\0"*4)]:
             with self.subTest(k=k), patch.dict(self.rows, {k:v}), self.assertRaises(ValueError):
                 read()
@@ -109,7 +123,7 @@ class FirstFollow(unittest.TestCase):
                      nextAllocationBoundaryDaa=31000)
         def read():
             value = dict(kind="palwMad2Admission", selectedBlock=self.child["block"], selectedDaa=30204,
-                         nowDaa=30205, authorityEnrolled=True, model=model,
+                         nowDaa=30205, commonAdmissionActive=True, authorityEnrolled=True, model=model,
                          authority=dict(version=1,block=self.block.hex(),rosterMarker="04"*64,policy="05"*64))
             self.rpc.call.return_value = dict(available=True, found=True, nowDaa=30205, viewJson=json.dumps(value))
             return follow.model_status(self.rpc,key,self.child,30204)[1]
@@ -121,6 +135,51 @@ class FirstFollow(unittest.TestCase):
                        dict(selectedEpochAllocation=dict(epoch=6,epochStartDaa=30000,availableSompi=1,availableBlockUnits=1))):
             with patch.dict(model,change), self.assertRaises(ValueError):
                 read()
+
+    def test_old_clock_absence_is_unknown_for_original_profile_only(self):
+        cp = dict(self.child, **gate.IDENTITY)
+        key = "05"*64
+        model = dict(model=key, authorized=False, miningAuthorized=False, effectiveAdmissionYes=None,
+                     marketExists=True, marketMigrationPending=False, marketMigrationWaitingClaim=None,
+                     stopped=False, burnPaused=False, selectedEpochAllocation=None, selectedAllocationEpoch=None,
+                     nextAllocationBoundaryDaa=None)
+        def read(**attrs):
+            row = dict(kind="palwMad2Admission", selectedBlock=cp["block"], selectedDaa=30204,
+                       nowDaa=30205, authorityEnrolled=False, authority=None, model=model, **attrs)
+            self.rpc.call.return_value = dict(available=True, found=True, nowDaa=30205, viewJson=json.dumps(row))
+            return follow.model_status(self.rpc, key, cp, 30204)[1]
+        self.assertIsNone(read()["commonAdmissionActive"])
+        with self.assertRaises(ValueError):
+            read(commonAdmissionActive=None)
+        cp["schedule"] = "ff"*32
+        with self.assertRaises(ValueError):
+            read()
+        self.assertFalse(read(commonAdmissionActive=False)["commonAdmissionActive"])
+
+    def test_pinned_parent_cannot_be_passed(self):
+        def read(cp):
+            return follow.pending_anchor(cp, self.parent["block"], 30200, 60000)
+        self.assertTrue(read(self.parent))
+        self.assertFalse(read(dict(self.child, blue=59999, daa=30200)))
+        for cp in (dict(self.parent, blue=59999), dict(self.child, daa=30200),
+                   dict(self.child, blue=59999, daa=30201), dict(self.child, blue=60000, daa=30200)):
+            with self.assertRaises(ValueError):
+                read(cp)
+
+    def test_authority_origin_and_rotation(self):
+        old = dict(block="01"*64, rosterMarker="02"*64, policy="03"*64, version=1)
+        current = dict(old, block=self.child["block"], rosterMarker="04"*64)
+        rows = {gate.MAD2_EXACT["authority"]: bytes.fromhex("01"*64+"02"*64+"03"*64)+(1).to_bytes(8,"little")}
+        def check(state, receipt, daa=30204):
+            follow.authority_transition(state, receipt, dict(self.child, daa=daa), self.stage)
+        check(rows, old)
+        check(rows, current)
+        check({}, current, 30203)
+        for state, receipt, daa in (({}, current, 30202), ({}, current, 30203+4096), ({}, old, 30204),
+                                    (rows, dict(current, version=2), 30204), (rows, dict(old, rosterMarker="04"*64), 30204),
+                                    (rows, dict(current, policy="04"*64), 30204), (rows, dict(old, block="05"*64), 30204)):
+            with self.assertRaises(ValueError):
+                check(state, receipt, daa)
 
     def test_four_peer_stability(self):
         cp = dict(self.child, **gate.IDENTITY, parentDaa=30200, parentStateRoot=self.child["palwCommitment"])

@@ -54,6 +54,38 @@ def encoded(stage):
                      bytes.fromhex(stage["admission_plan"])])
 
 
+def pending_anchor(cp, block, daa, blue):
+    if cp["block"] == block:
+        require((cp["daa"], cp["blue"]) == (daa, blue), "wrong_anchor_scores")
+        return True
+    require(cp["blue"] < blue and cp["daa"] <= daa, "missed_or_detached_anchor")
+    return False
+
+
+def check_first_opening(opening, generation, authority, network, block):
+    # fund_terms stores assignment and bond consents without carrier tags.
+    # Check public commitments only. The node validates signatures and UTXOs.
+    key, seats = 2592, 4
+    stride = 68 + 2 * key + 4627
+    body = opening[4:]
+    require(len(body) == 84 + seats * (key + stride), "wrong_first_opening_size")
+    epoch, safety, resume, _ = struct.unpack("<Q64s64sQ", generation)
+    current, marker, policy, version = struct.unpack("<64s64s64sQ", authority)
+    require(body[:84] == policy + struct.pack(">QQI", version, epoch, 1), "wrong_first_terms")
+    keys = [body[i:i+key] for i in range(84, 84 + seats * key, key)]
+    consents = range(84 + seats * key, len(body), stride)
+    require(len({body[i:i+68] for i in consents}) == seats, "duplicate_first_bond")
+    if current == block:
+        prefix = b"MISAKA/private/MAD2/MODEL_ADMISSION/authority/v1" + bytes.fromhex(network)
+        require(sha3_512(prefix + body[72:84] + b"".join(keys)).digest() == marker, "wrong_first_marker")
+    for offset, expected in ((68, safety), (68 + key, resume)):
+        group = [body[i+offset:i+offset+key] for i in consents]
+        prefix = b"MISAKA/private/MODEL_SAFETY/assignment/v1"
+        require(sha3_512(prefix + body[72:84] + b"".join(group)).digest() == expected, "wrong_first_assignment")
+        keys.extend(group)
+    require(len(set(keys)) == 3 * seats, "reused_first_role_key")
+
+
 def history(rows, stage, parent_daa):
     counts = gate.history_counts(rows)
     if stage is None:
@@ -83,6 +115,7 @@ def history(rows, stage, parent_daa):
             and len(generation) == 144 and int.from_bytes(generation[-8:], "little") == end
             and len(opening) > 4 and int.from_bytes(opening[:4], "little") == len(opening)-4,
             "inconsistent_first_generation")
+    check_first_opening(opening, generation, authority, stage["network"], block)
     result.update(phase="registered", registrationBlock=block.hex(), registrationDaa=daa, serviceEnd=end)
     return result
 
@@ -129,12 +162,58 @@ def model_status(peer, model, cp, virtual):
         require(all(uint(alloc[k]) for k in ("epoch", "epochStartDaa", "availableSompi"))
                 and (alloc["availableBlockUnits"] is None or uint(alloc["availableBlockUnits"]))
                 and alloc["epoch"] == epoch and alloc["epochStartDaa"] <= cp["daa"], "wrong_allocation_epoch")
-    return row["authority"], {k: data[k] for k in (*flags, "marketMigrationWaitingClaim", "effectiveAdmissionYes",
+    # The original 2b67d21d6 RPC omitted this field. Preserve unknown explicitly.
+    active = row.get("commonAdmissionActive")
+    require(type(active) is bool or ("commonAdmissionActive" not in row
+            and all(cp.get(k) == v for k, v in gate.IDENTITY.items())), "missing_common_admission_clock")
+    status = {k: data[k] for k in (*flags, "marketMigrationWaitingClaim", "effectiveAdmissionYes",
                                                   "selectedEpochAllocation", "selectedAllocationEpoch",
                                                   "nextAllocationBoundaryDaa")}
+    return row["authority"], dict(status, nowDaa=now, commonAdmissionActive=active)
+
+
+def authority_transition(rows, current, cp, stage=None):
+    prior = rows.get(gate.MAD2_EXACT["authority"])
+    if prior is None:
+        if current is not None:
+            require(current["block"] == cp["block"], "wrong_new_authority")
+            if stage:
+                start = stage["activation_daa"]
+                require(start <= cp["daa"] < start + first.SERVICE_DURATION, "outside_first_term")
+        return
+    require(current is not None, "lost_authority")
+    require(len(prior) == 200, "malformed_parent_authority")
+    block, marker, policy, version = struct.unpack("<64s64s64sQ", prior)
+    require(current["policy"] == policy.hex() and current["version"] == version, "changed_authority_policy")
+    if current["block"] == block.hex():
+        require(current["rosterMarker"] == marker.hex(), "changed_authority_marker")
+    else:
+        require(current["block"] == cp["block"], "wrong_rotation_block")
 
 
 def collect(peers, identity, stage, models):
+    def inspect(peer, cp, parent, rows):
+        view = history(rows, stage, parent["daa"])
+        edge = crossing(peer, stage) if stage and cp["daa"] >= stage["activation_daa"] else None
+        if stage and edge is None:
+            a = stage["adoption_anchor"]
+            if pending_anchor(cp, a["block"], a["daa_score"], a["blue_score"]):
+                view["phase"] = "awaiting_child_of_anchor"
+        if edge and parent["daa"] < stage["activation_daa"]:
+            require(edge["block"] == cp["block"] and cp["parent"] == stage["adoption_anchor"]["block"],
+                    "unexpected_crossing_tip")
+            view["phase"] = "awaiting_child_of_crossing"
+        if view["phase"] == "registered":
+            receipt = selected(peer, view["registrationBlock"])
+            require(receipt["daa"] == view["registrationDaa"] and receipt["blue"] <= parent["blue"],
+                    "wrong_registration_block")
+        return dict(history=view, crossing=edge)
+
+    return collect_four(peers, identity, models, inspect, stage)
+
+
+def collect_four(peers, identity, models, inspect, stage=None):
+    """Read one committed parent per peer inside the same pair of stable snapshots."""
     gate.validate_model_ids(models)
     require(len(peers) == 4, "four_peers_required")
     block = peers[0].call("getBlockDagInfo")["sink"]
@@ -156,20 +235,13 @@ def collect(peers, identity, stage, models):
     def read(peer):
         parent = selected(peer, cp["parent"])
         require(parent["daa"] == cp["parentDaa"], "parent_daa_changed")
-        view = history(read_committed_court_rows(peer, cp), stage, parent["daa"])
-        edge = crossing(peer, stage) if stage and cp["daa"] >= stage["activation_daa"] else None
-        if edge and parent["daa"] < stage["activation_daa"]:
-            require(edge["block"] == block, "unexpected_crossing_tip")
-        if view["phase"] == "registered":
-            receipt = selected(peer, view["registrationBlock"])
-            require(receipt["daa"] == view["registrationDaa"] and receipt["blue"] <= parent["blue"],
-                    "wrong_registration_block")
+        rows = read_committed_court_rows(peer, cp)
+        evidence = inspect(peer, cp, parent, rows)
         readings = [model_status(peer, key, cp, virtual) for key in models]
         authority = readings[0][0]
         require(all(same == authority for same, _ in readings), "model_authorities_differ")
-        # A later rotation may change the authority block, but cannot erase the receipt.
-        require(not view["counts"]["authority"] or authority is not None, "lost_authority")
-        return dict(parent=parent, history=view, crossing=edge, currentAuthority=authority,
+        authority_transition(rows, authority, cp, stage)
+        return dict(parent=parent, **evidence, currentAuthority=authority,
                     models=dict(zip(models, (v for _, v in readings), strict=True)))
 
     with ThreadPoolExecutor(4) as pool:
