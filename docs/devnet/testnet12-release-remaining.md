@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 05:11 JST**　[公開6取引と確定3期間の照合](../maintenance/testnet12-public-cycles-1217.md#accrual279)。稼働3台の受理履歴一致。中継保存DBでは対象検証者0、判定時の出力0と整合。個別決済と4台復帰後の照合は未完。
+
 **12月18日 05:01 JST**　[資産保護・市場同期・廃止時の復元](../maintenance/testnet12-public-cycles-1217.md#assets278)。59e2243f3eのMac対象10件、市場とモデル廃止の隔離検査成功。公開支出・全資産の実証は未完。Linux回帰用ビルド中、未配備。
 
 **12月18日 04:56 JST**　[Linux型検査と公開3台の実測](../maintenance/testnet12-public-cycles-1217.md#linux276)。候補59e2243f3eは8パッケージ型検査成功、回帰用ビルド中、未配備。seat5計画停止。残り3台は連続17先端と履歴一致、全件Heartbeat。4台復帰と通常採掘は未確認。

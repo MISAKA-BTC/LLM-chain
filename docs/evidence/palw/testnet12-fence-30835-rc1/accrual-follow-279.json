@@ -1,0 +1,52 @@
+{
+  "receipts": 1237,
+  "acceptedIds": 1520,
+  "rootChecks": 44,
+  "pathSha256": "c59890d651644b67a1523b27efe186f2ca3ccf1392862e2c4cbc9deb261265ac",
+  "blockSha256": "d06bc44aafe8cc9d269e2375c13f49f1ca3a9b7622eb60892940eeaa3f34c42f",
+  "units": [
+    "kaspad-t12.service",
+    "misaka-t12-node0.service",
+    "misaka-t12-seat7.service"
+  ],
+  "sourceTransactions": 6,
+  "workerOutputs": 5,
+  "crossings": [
+    {
+      "daa": 31263,
+      "epoch": 15329,
+      "sources": 2,
+      "validatorFeeSompi": 165529,
+      "fullEpochQualitySompi": 133368653860,
+      "expectedStake": 0,
+      "included": 0,
+      "finalized": true,
+      "coinbaseOutputs": 0
+    },
+    {
+      "daa": 31265,
+      "epoch": 15330,
+      "sources": 1,
+      "validatorFeeSompi": 80980,
+      "fullEpochQualitySompi": 186716070174,
+      "expectedStake": 0,
+      "included": 0,
+      "finalized": true,
+      "coinbaseOutputs": 0
+    },
+    {
+      "daa": 31267,
+      "epoch": 15331,
+      "sources": 2,
+      "validatorFeeSompi": 240433,
+      "fullEpochQualitySompi": 133368676331,
+      "expectedStake": 0,
+      "included": 0,
+      "finalized": true,
+      "coinbaseOutputs": 0
+    }
+  ],
+  "settlementVerified": false,
+  "relayPointsSha256": "2ebdf30b87424068841a1c8d6bf3b99aa787f397bed1394e2413fa8e1b2cde13",
+  "relayOverlaySha256": "debccaa33f8ebf730da225ca4e0e4b186a54d72d3c0ff6ade22c3009a3bb096f"
+}
