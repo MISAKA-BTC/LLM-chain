@@ -1,0 +1,429 @@
+{
+  "source": "58496a119b7f378c9a650e26c7e6064d2699e3a3",
+  "publicNode": "7ad4e4638",
+  "artifacts": {
+    "web-core/kaspa.js": "dfda840db6c704fe853b5b9c1689b9ac82e12275133a5c6e24bed363664b6269",
+    "web-core/kaspa.d.ts": "52ba05dfa4447b30f8c39683e55461e56c763d9dfd2a99f0c3bb98336f939320",
+    "web-core/package.json": "6dc1b06d6b093e9cccb20bee06a93836eee0420ae26803ca2ce4065d82f070d1",
+    "web-core/kaspa_bg.wasm": "5cbe013524d743221bdc6fe2ba82f66b3838a32771713b9e64794fd59695d1e8",
+    "web-core/kaspa_bg.wasm.d.ts": "02c0d4a1c17b7c6d7c1576eda3418f1a029299e1dc8ed96f0ed8ecd26e84bf62",
+    "web-sdk/kaspa.js": "ca6fa200788c8793b427c4af6bf0b6808f07fceaf6f35b87003bd6f1dabf01c3",
+    "web-sdk/kaspa.d.ts": "7631d49aa577b5c5bd3b69802c711bf0eb90d214c08835ad400b12cc6c4fbfdc",
+    "web-sdk/package.json": "6dc1b06d6b093e9cccb20bee06a93836eee0420ae26803ca2ce4065d82f070d1",
+    "web-sdk/kaspa_bg.wasm": "d2daef9e83af21268a663d8d36580d92d6b50bb31221d63d351b9ef2dfb58fb8",
+    "web-sdk/kaspa_bg.wasm.d.ts": "bd97471f680b8749a4b82f00c3588601ea5dba32c9047633c23f1826fc846211",
+    "nodejs-sdk/kaspa.js": "681d44ad90b14a0983ae841b352074b81160d3e0dbe025840aa7a8d135eddd83",
+    "nodejs-sdk/kaspa.d.ts": "81088f970db143abdf260f743631b3793851a704ea453a45654c2699c5beca2c",
+    "nodejs-sdk/kaspa_bg.wasm": "39946345e9f47f094afd3e97f23042b7d5e800a05fbf76c014eaebe2a2bc2589",
+    "nodejs-sdk/kaspa_bg.wasm.d.ts": "bd97471f680b8749a4b82f00c3588601ea5dba32c9047633c23f1826fc846211"
+  },
+  "exitCodes": {
+    "progress-nodejs-sdk": 0,
+    "progress-web-sdk": 0,
+    "progress-web-core": 0,
+    "discovery-normal": 0,
+    "discovery-short": 0,
+    "discovery-long": 0,
+    "five": 0,
+    "epoch38": 0,
+    "rollback-coinbase": 0,
+    "wallet": 0,
+    "walletweb": 0,
+    "batch": 0,
+    "browser": 0
+  },
+  "native": {
+    "ordinaryPassed": 68,
+    "ignoredPassedSeparately": 2,
+    "walletLog": "e9f02c15fcb332a2da5a9e86d8fcd2e7d439b481744332afa6f242a761371df0",
+    "ignoredLog": "d96cc930efb8691391eaed8a388502f78fa89cbb9a882641411600218b355be2",
+    "unsignedReference": "3f9483e7a11914688a4690689b91e9b133d3cb4b46b82a42ad7d036b16e5b0fd"
+  },
+  "logSha256": {
+    "progress-nodejs-sdk": "c4dee60f061fe7f477cae47c0fe5fdc3d8886de5d7d32721a53201590a22a187",
+    "progress-web-sdk": "0a2641fbe8c4d369a6bddba582d80b296b25fa21af5e03d7ac7639529510a284",
+    "progress-web-core": "fe705d4dddd8915cde709f9150c337f048712be9553801a0f380be09d966881c",
+    "discovery-normal": "1f25d6812f0c613deb0d4cfcec091c877437642f9052ad8873b341d3c668dffd",
+    "discovery-short": "40b8713d21691d18ed58dc6ad4777bfdeaa99aaec068225710188ec29e3a8066",
+    "discovery-long": "d506a3d6cac6d101fbfc1f3082d27f8b86d906e00c526cd80af95046f2b06632",
+    "five": "9ad471f357c0f3899c9d134c877a92db49773098cc7f8da6248717eb0124ebd5",
+    "epoch38": "30bd2e9259edbb5df20f29f7bee169afd87c4951f07b839085285707d178887f",
+    "rollback-coinbase": "158b379c552619eeb89b3d7163e9a56eef6ff10edaa2fbb87086a4b8a5b91404",
+    "wallet": "3fe80e2eb4e0b4ae0d181dfe08fd1cca60d3c5a0326241c30dc9d1e815a7c97c",
+    "walletweb": "dcd4668a982fa708df2efc4b735aba29e88bac0ea04e5b781e7313aedd665219",
+    "batch": "a28a7216eea2d1c8a17be700b03e571d7e0d6bc5c877d6e890c97cb73f475cd4",
+    "browser": "ab045d8a0c487b239d12b75538f4d74850b094b909d4642074fb7c167345ca3e"
+  },
+  "replays": {
+    "progress-nodejs-sdk": {
+      "variant": "nodejs-sdk",
+      "commit": "58496a119b7f378c9a650e26c7e6064d2699e3a3",
+      "checks": 1114
+    },
+    "progress-web-sdk": {
+      "variant": "web-sdk",
+      "commit": "58496a119b7f378c9a650e26c7e6064d2699e3a3",
+      "checks": 1114
+    },
+    "progress-web-core": {
+      "variant": "web-core",
+      "commit": "58496a119b7f378c9a650e26c7e6064d2699e3a3",
+      "checks": 1114
+    },
+    "discovery-normal": {
+      "mode": "normal",
+      "count": 2005,
+      "calls": [
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        85
+      ],
+      "discovered": 2005,
+      "errors": 0
+    },
+    "discovery-short": {
+      "mode": "short",
+      "count": 5,
+      "calls": [
+        5
+      ],
+      "discovered": 0,
+      "errors": 1
+    },
+    "discovery-long": {
+      "mode": "long",
+      "count": 5,
+      "calls": [
+        5
+      ],
+      "discovered": 0,
+      "errors": 1
+    },
+    "five": {
+      "observed": [
+        [
+          31658,
+          0,
+          0
+        ],
+        [
+          31659,
+          1,
+          931568
+        ],
+        [
+          31660,
+          3,
+          2218591
+        ],
+        [
+          31661,
+          3,
+          2218591
+        ],
+        [
+          31662,
+          4,
+          2977269
+        ],
+        [
+          31663,
+          4,
+          2977269
+        ],
+        [
+          31664,
+          5,
+          4382495
+        ],
+        [
+          31665,
+          5,
+          4382495
+        ],
+        [
+          31664,
+          5,
+          4382495
+        ],
+        [
+          31663,
+          4,
+          2977269
+        ],
+        [
+          31662,
+          4,
+          2977269
+        ],
+        [
+          31661,
+          3,
+          2218591
+        ],
+        [
+          31660,
+          3,
+          2218591
+        ],
+        [
+          31659,
+          1,
+          931568
+        ],
+        [
+          31658,
+          0,
+          0
+        ],
+        [
+          30658,
+          0,
+          0
+        ],
+        [
+          31665,
+          5,
+          4382495
+        ]
+      ],
+      "events": 15,
+      "daaEvents": 16,
+      "scans": 1,
+      "addressSubscriptions": 1,
+      "addressRemovals": 0,
+      "factsReads": 17,
+      "sinkReads": 34
+    }
+  },
+  "probes": {
+    "early.py": "fb5ab1de4479556eab49c04618c0fd7734d5bffac1c3d46dfa9416a1e2f1b102",
+    "live.py": "37cd27bbbe3f51c9b129e8701f0026bf46cda72359e169308b9b957aa75dd1a0",
+    "live.cjs": "7b766dc30cfa0eb586c1319f8c2bb8b9ec844ad442fa1b82313e64a192b6e393",
+    "index.py": "7f6c12e100f25b4a7fea91ed350a8ebe25a35141b96ec9a8f46dd62a3de96e82"
+  },
+  "matched": [
+    {
+      "daa": 31659,
+      "sink": "16e85f7fca0f2c634ae5ffe3da2343732399c386f4b134dfbc956c69a95b3a40b60390bdb2343ebe6858c8295f82ae40c24981de1c76412303f8779f3b33ef3c",
+      "discovered": 1835,
+      "visibleMature": 1790,
+      "pending": 95,
+      "selectedRewards": 1,
+      "elapsedMs": {
+        "misaka-t12-node0.service": {
+          "SerdeJson": 4215
+        },
+        "misaka-t12-seat7.service": {
+          "SerdeJson": 4359
+        },
+        "kaspad-t12.service": {
+          "SerdeJson": 4480
+        }
+      },
+      "sampleSha256": "f09c7a5679db8a520791594758cda160fee628513f18689bc14a05fc8377fefe",
+      "matureSha256": "87ed8b3aafb0102da49a385409b7e5bd5ac61e061ce06f52ed9bb95f7105e0fa",
+      "pendingSha256": "72f0b2d6905b7efe3bfeea5c768f7906664b25f4cbb143b4fedca378c4977e96"
+    },
+    {
+      "daa": 31660,
+      "sink": "6b73c9358a507319786d1c5d8aed58f92669c517ad9bc949a69b6b75d60162f3f02172ccd965fb9a213265ce2bb805f55edf8dc78c73d8a7a9ca16cf94dbf684",
+      "discovered": 1835,
+      "visibleMature": 1792,
+      "pending": 93,
+      "selectedRewards": 3,
+      "elapsedMs": {
+        "misaka-t12-node0.service": {
+          "SerdeJson": 4489
+        },
+        "misaka-t12-seat7.service": {
+          "SerdeJson": 4708
+        },
+        "kaspad-t12.service": {
+          "SerdeJson": 4354
+        }
+      },
+      "sampleSha256": "523577d91f4a4178c9b696807a85b6aa60e57483d09d2372b39397acbfb3b255",
+      "matureSha256": "395a96041728af82759cf2ece25c8af6c03b334263335aa68cc86ddc0f123928",
+      "pendingSha256": "c88819e6c3c27da7e8673e883f1f7448af25b8afcbb3a03ab7a0caaaab11fdef"
+    },
+    {
+      "daa": 31661,
+      "sink": "7bce4bd2d9c5c86a7e05fd132aa3007a63403c118078d5b113da2199c76df35b6c5fa72c91b272540b04a021cd72f30beb14bd2746835f44d3e51088f4e40fb2",
+      "discovered": 1835,
+      "visibleMature": 1792,
+      "pending": 93,
+      "selectedRewards": 3,
+      "elapsedMs": {
+        "misaka-t12-node0.service": {
+          "SerdeJson": 4116
+        },
+        "misaka-t12-seat7.service": {
+          "SerdeJson": 6057
+        },
+        "kaspad-t12.service": {
+          "SerdeJson": 4167
+        }
+      },
+      "sampleSha256": "d6f3f6b85c89ce0bb5f033248f5e1eabbfe90cb8c6730217184d0b4482b88cec",
+      "matureSha256": "395a96041728af82759cf2ece25c8af6c03b334263335aa68cc86ddc0f123928",
+      "pendingSha256": "c88819e6c3c27da7e8673e883f1f7448af25b8afcbb3a03ab7a0caaaab11fdef"
+    },
+    {
+      "daa": 31662,
+      "sink": "eb4cb005bcf4c77db14bd7a30c40e6c475171d137c67326cf0b94e6bd9e68f15685f511ed953d16cd3f9e552b20a0f8936c1e3e32d267b0dc7ef79370e0d1b72",
+      "discovered": 1835,
+      "visibleMature": 1793,
+      "pending": 92,
+      "selectedRewards": 4,
+      "elapsedMs": {
+        "misaka-t12-node0.service": {
+          "SerdeJson": 4381
+        },
+        "misaka-t12-seat7.service": {
+          "SerdeJson": 4925
+        },
+        "kaspad-t12.service": {
+          "SerdeJson": 4092
+        }
+      },
+      "sampleSha256": "186249e7a78d2243a7e20a59231150fb691678316323df8b0f325695b25d4e27",
+      "matureSha256": "757ff1f05e03e86b46754aa0bb30f425c75c4bd9386492c31eeab1bd4109124a",
+      "pendingSha256": "4394312cbdc39a975cc78031d0ff775d8ed1bca657245ac37a874004f9482626"
+    },
+    {
+      "daa": 31663,
+      "sink": "f5d604e02139b47d81259af9a7ea4193f4c29bea991b7d06520e403fd415a506ec3a2f57fda662626b59698543459e4f509f3e2f86cec5a9e638609170901c6c",
+      "discovered": 1835,
+      "visibleMature": 1793,
+      "pending": 92,
+      "selectedRewards": 4,
+      "elapsedMs": {
+        "misaka-t12-node0.service": {
+          "SerdeJson": 4138
+        },
+        "misaka-t12-seat7.service": {
+          "SerdeJson": 4704
+        },
+        "kaspad-t12.service": {
+          "SerdeJson": 4223
+        }
+      },
+      "sampleSha256": "7e253579e63d44acdfbf22b8336ff3654e292d2ff1d297a356ee92fb5403baf2",
+      "matureSha256": "757ff1f05e03e86b46754aa0bb30f425c75c4bd9386492c31eeab1bd4109124a",
+      "pendingSha256": "4394312cbdc39a975cc78031d0ff775d8ed1bca657245ac37a874004f9482626"
+    },
+    {
+      "daa": 31664,
+      "sink": "1e05e875c9e45f1b63775db5260981d90162a883629726d845f6f2cfcfa91fbcad42c1d13c360b17314889ace4deac4a15cc55ccf46517dfdcbd679dc4f8dff2",
+      "discovered": 1835,
+      "visibleMature": 1794,
+      "pending": 91,
+      "selectedRewards": 5,
+      "elapsedMs": {
+        "misaka-t12-node0.service": {
+          "SerdeJson": 4949
+        },
+        "misaka-t12-seat7.service": {
+          "SerdeJson": 4951
+        },
+        "kaspad-t12.service": {
+          "SerdeJson": 4398
+        }
+      },
+      "sampleSha256": "6e553f6f510e4df5f04d7f1a181d23258c86e0e422caf0a6f534f1501512866a",
+      "matureSha256": "b6a42e7f879e10673e56c50872f2f0ac6ed87a077ba908de038f6cbe6df6a539",
+      "pendingSha256": "c7eab6befeabf6ffc8eb0d7019c4e7e27cfc761fa6fd14675488acd37628398f"
+    },
+    {
+      "daa": 31665,
+      "sink": "ef3dcd8a557724ed2abb2206839be25240eaf5fa0df4f9ae951fd74d04aa4963230d0c8b7257f630ec95e418fa0f21269485a54d22e59438c2479324ed95a836",
+      "discovered": 1836,
+      "visibleMature": 1794,
+      "pending": 92,
+      "selectedRewards": 5,
+      "elapsedMs": {
+        "misaka-t12-node0.service": {
+          "SerdeJson": 5770
+        },
+        "misaka-t12-seat7.service": {
+          "SerdeJson": 5330
+        },
+        "kaspad-t12.service": {
+          "SerdeJson": 4110
+        }
+      },
+      "sampleSha256": "9a6588ee00f69aa4f0cae1e3e7f7bafcaa8da1c05101c68aa7503e0b469abff0",
+      "matureSha256": "b6a42e7f879e10673e56c50872f2f0ac6ed87a077ba908de038f6cbe6df6a539",
+      "pendingSha256": "6109cbcd115f1bcd554259e403f6b78e4152f7cbf8dd13333c8b69827302d7f0"
+    },
+    {
+      "daa": 31660,
+      "sink": "6b73c9358a507319786d1c5d8aed58f92669c517ad9bc949a69b6b75d60162f3f02172ccd965fb9a213265ce2bb805f55edf8dc78c73d8a7a9ca16cf94dbf684",
+      "discovered": 1835,
+      "visibleMature": 1792,
+      "pending": 93,
+      "selectedRewards": 3,
+      "elapsedMs": {
+        "misaka-t12-node0.service": {
+          "SerdeJson": 4471,
+          "Borsh": 7229
+        },
+        "misaka-t12-seat7.service": {
+          "SerdeJson": 5224,
+          "Borsh": 7403
+        },
+        "kaspad-t12.service": {
+          "SerdeJson": 4591,
+          "Borsh": 5421
+        }
+      },
+      "sampleSha256": "73af11b06e6ba2cc35edf1f5fd95d1a8c26b68237589679e5dd1c1c24ae99c07",
+      "matureSha256": "395a96041728af82759cf2ece25c8af6c03b334263335aa68cc86ddc0f123928",
+      "pendingSha256": "c88819e6c3c27da7e8673e883f1f7448af25b8afcbb3a03ab7a0caaaab11fdef"
+    },
+    {
+      "daa": 31665,
+      "sink": "ef3dcd8a557724ed2abb2206839be25240eaf5fa0df4f9ae951fd74d04aa4963230d0c8b7257f630ec95e418fa0f21269485a54d22e59438c2479324ed95a836",
+      "discovered": 1836,
+      "visibleMature": 1794,
+      "pending": 92,
+      "selectedRewards": 5,
+      "elapsedMs": {
+        "misaka-t12-node0.service": {
+          "SerdeJson": 5395,
+          "Borsh": 5483
+        },
+        "misaka-t12-seat7.service": {
+          "SerdeJson": 4859,
+          "Borsh": 6048
+        },
+        "misaka-t12-seat5.service": {
+          "SerdeJson": 315,
+          "Borsh": 445
+        },
+        "kaspad-t12.service": {
+          "SerdeJson": 5554,
+          "Borsh": 6935
+        }
+      },
+      "sampleSha256": "0f57691e3174bb34d7763dd249d7bb87ee3c772a73936fde33b1192b21a13df0",
+      "matureSha256": "b6a42e7f879e10673e56c50872f2f0ac6ed87a077ba908de038f6cbe6df6a539",
+      "pendingSha256": "6109cbcd115f1bcd554259e403f6b78e4152f7cbf8dd13333c8b69827302d7f0"
+    }
+  ],
+  "publicSpend": false
+}

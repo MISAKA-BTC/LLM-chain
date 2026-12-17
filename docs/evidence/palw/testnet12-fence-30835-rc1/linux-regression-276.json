@@ -1,0 +1,47 @@
+{
+  "source": "59e2243f3ed4b47b9c6f4e4f3527a019285b33de",
+  "inputs": {
+    "scope50.sh": "5b349a6735c53836e15ce2077c565f28babf9b0ec84bb8aad20a3f658696b4b9",
+    "regression276.log": "0be178653898d6202d3ddf4de9b7e1ee4112a1719e5a47adfeeaef14abb5f412",
+    "regression276.metrics": "ee24944223411f1b6816911f93f1f10b513d7f94c474102e7a52eaee6d7ffe21",
+    "job276.log": "8fc95dd16ce237ce744030a0d334adc424de113d374d37750493ff4a9ed6f014"
+  },
+  "cargoExit": 0,
+  "wrapper": "failed_test_totals",
+  "primary": 92,
+  "childInvocations": 2,
+  "supplement": {
+    "source": "59e2243f3ed4b47b9c6f4e4f3527a019285b33de",
+    "binary": "kaspa_consensus-af8bfdce223c7863",
+    "digest": "398e9d0cc4131f1aff663329385e22bb2ab579ddb6c7ae8912758b5b39dd617e",
+    "tests": [
+      "model::stores::palw_state_v2::tests::moe3_tip_and_reservation_survive_reopen_and_rejected_batch",
+      "pipeline::virtual_processor::processor::utxo_commitment_v2::tests::utxo_commitment_v2_rehashes_old_unspent_rows_and_composed_reorg_views",
+      "pipeline::virtual_processor::tests::palw_v2_a_quantum_spent_twice_in_one_mergeset_is_paid_once",
+      "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::production_market_pipeline_v2::evm_market_production_actual_settlements_withdraw_once_and_cold_reopen",
+      "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::rfc12_x14_a_reorg_across_a_deposit_claim_and_the_fence_undoes_both_ledgers_together",
+      "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::rfc12_x1_a_zero_dns_chain_crosses_the_fence_with_deposit_withdrawal_and_market_orders",
+      "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::tb1_holder_finality::common_registration::common_model_registration_creates_one_market_with_measurement",
+      "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::tb1_holder_finality::common_registration::common_model_registration_creates_one_market_without_measurement",
+      "pipeline::virtual_processor::tests::rfc9_redemption_v4::rfc9_c5_v3_is_unchanged_and_a_v3_and_a_v4_spend_of_one_quantum_are_one_double_spend",
+      "pipeline::virtual_processor::utxo_validation::positive_native_context_v2::tests::duplicate_input_missing_entry_and_stale_transaction_are_refused",
+      "pipeline::virtual_processor::tests::pruning_snapshot_readiness_v1::periodic_prefix_gc_runs_while_the_node_is_idle"
+    ],
+    "log": "9b1eaa35d99ea5aa274d0938eb86c757857c2c8f694f6491f6db945ceebae9cf"
+  },
+  "overlap": [
+    "pipeline::virtual_processor::tests::rfc9_redemption_v4::rfc9_c5_v3_is_unchanged_and_a_v3_and_a_v4_spend_of_one_quantum_are_one_double_spend",
+    "pipeline::virtual_processor::utxo_validation::positive_native_context_v2::tests::duplicate_input_missing_entry_and_stale_transaction_are_refused"
+  ],
+  "distinct": 101,
+  "buildSeconds": 4294,
+  "maxMemoryBytes": 10737405952,
+  "minSwapFreeBytes": 9367678976,
+  "minAvailableBytes": 13550555136,
+  "rejoinedDaa": 31664,
+  "rejoinedUtc": "2026-12-17T21:11:46.065890+00:00",
+  "rejoinedSha256": "da17b1ffb4c174bea2ac238dab8b061daa77968677176cfd1396fc8a2d292f78",
+  "runningBinary": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+  "publicSource": "7ad4e4638",
+  "deployedCandidate": false
+}
