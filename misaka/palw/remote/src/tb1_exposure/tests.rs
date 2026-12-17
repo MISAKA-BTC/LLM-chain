@@ -408,7 +408,13 @@ fn three_holders_killed_before_signing_recover_only_the_original_release() {
     assert_eq!(set.verify(&cert).unwrap(), Q.map(|d| (d, field(10 + d as u8))));
     let seed = set.verify_seed(&cert).unwrap();
     eprintln!("qualification {}", faster_hex::hex_string(&qualified.root()));
-    assert_eq!(faster_hex::hex_string(seed.as_bytes()), "99df6ee58636a43cf174f09e4f60eac5c81ac8e5e7addcc21b7b00de72a06f4e");
+    // The ML-DSA-87 roster changes the qualification root relative to the archived ML-DSA-65 fixture.
+    // Pin both inputs and output. SHAKE256 uses the original round, freeze [31; 64] and slots 0..2 with constants 10..12.
+    assert_eq!(
+        faster_hex::hex_string(&qualified.root()),
+        "fc32fb0ab640963204a4b0ed3cc2d0851d8950819a1ec0c1abb2f93fb9dec9e97253ffa8e1606b9aa589a09aa02c8a5e83f68b8c581a8ef8864cb6b663ae09a9"
+    );
+    assert_eq!(faster_hex::hex_string(seed.as_bytes()), "f845ce5056e7483330468a70f229eeb95ab21f70fd1d5b31547c498fc76a9a47");
     eprintln!("recovered 3/3 original holder signatures, seed {}", faster_hex::hex_string(seed.as_bytes()));
 }
 
