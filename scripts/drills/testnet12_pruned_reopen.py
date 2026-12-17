@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 
 from palw_fleet_pin import selected
+from protected_claim_observation import hash64
 from testnet12_offline_db_migration import need, observe
 from testnet12_reopen import boundary, kernel_rows
 
@@ -127,3 +128,47 @@ def compare(state, source, trial, epoch):
                 bonds=len(state["getPalwAcceptanceReads"]["outpoints"]), supply=state["getCoinSupply"],
                 courtRows=state["obligations"]["courtRows"], settlement=state["economicSnapshot"]["settlement"],
                 publicJoinVerified=False)
+
+
+def resumed_interval(resume, received, pin, epoch, database):
+    """Bind the completed body retry to the same DB and the immediate selected child.
+
+    The caller verifies the transfer, build and stop file hashes. The second
+    body request can cover another range. Only the first names this sink.
+    """
+    need(resume["scope"] == "resumed" and resume["ibdSuccess"] is True
+         and resume["target"] == pin["block"], "no completed body retry")
+    batches = resume["requests"]
+    need(type(batches) is list and 1 <= len(batches) <= 2, "missing body range")
+    for batch in batches:
+        need(type(batch["missing"]) is int and type(batch["processed"]) is int
+             and 0 < batch["missing"] == batch["processed"] < 2**64
+             and type(batch["percent"]) is int and batch["percent"] == 100, "partial body range")
+    need(batches[0]["last"] == pin["block"] and type(batches[0]["lastDaa"]) is int
+         and batches[0]["lastDaa"] == pin["daa"], "different body endpoint")
+    need(type(epoch) is int and 0 < epoch < 2**64 and type(received["epoch"]) is int
+         and received["epoch"] == epoch, "different import generation")
+    identical(received["actual"], pin, "transfer checkpoint")
+    interval = received["accepted"]
+    need(interval["removedChainBlockHashes"] == [] and interval["addedChainBlockHashes"] == [pin["block"]]
+         and [row["acceptingBlockHash"] for row in interval["acceptedTransactionIds"]] == [pin["block"]],
+         "wrong parent-to-child interval")
+    ids = interval["acceptedTransactionIds"][0].get("acceptedTransactionIds")
+    need(type(ids) is list and len({hash64(txid) for txid in ids}) == len(ids),
+         "missing or duplicated accepted transaction IDs")
+    need(type(database) is list and len(database) == 2 and all(type(n) is int and n > 0 for n in database),
+         "missing DB identity")
+    return deepcopy(dict(accepted=interval, db=database, epoch=epoch, pin=pin))
+
+
+def compare_quarantined(state, source, trial, binding, observed):
+    """Compare a standalone candidate against the donor and the actual resumed receiver."""
+    for key in ("accepted", "pin", "db", "epoch"):
+        identical(observed[key], binding[key], "reopen " + key)
+    pin = binding["pin"]
+    cp = dict(trial["checkpoint"])
+    cp["parentState"] = cp.pop("parentStateRoot")
+    identical(pin, dict(cp, **{k: trial[k] for k in ("genesis", "params", "schedule")}), "migration pin")
+    result = compare(state, source, trial, binding["epoch"])
+    need(result["reportedSynced"] is False, "previously quarantined receiver reported synced")
+    return result

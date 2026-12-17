@@ -113,3 +113,67 @@ class ReceiverTests(unittest.TestCase):
              patch.object(check, "observe", return_value=observed):
             state = check.capture(rpc, cfg, source, 3)
         self.assertEqual(check.compare(state, source, self.trial, 3), self.compare())
+
+
+@unittest.skipUnless(os.getenv("T12_EPOCH_ROOT"), "requires DAA 24338 records")
+class ResumedCandidate(unittest.TestCase):
+    def setUp(self):
+        root = Path(os.environ["T12_EPOCH_ROOT"])
+        folder = root / "fence-1235/reopen95"
+        self.src, self.trial = check.references(root / "resume31/before.json", folder / "migration01.json",
+                                                folder / "donor01.json")
+        cp = dict(self.trial["checkpoint"])
+        cp["parentState"] = cp.pop("parentStateRoot")
+        self.pin = dict(cp, **{k: self.trial[k] for k in ("genesis", "params", "schedule")})
+        self.state = deepcopy(self.src)
+        self.state["info"]["isSynced"] = False
+        for key in ("start", "end"):
+            self.state[key]["importState"].update(importSessionEpoch=1, importSessionPhase="idle")
+        self.state.update(importEpoch=1, **{k:self.trial[k] for k in ("checkpoint","genesis","params","schedule","peers")})
+        block = cp["block"]
+        self.accepted = dict(removedChainBlockHashes=[], addedChainBlockHashes=[block],
+                             acceptedTransactionIds=[dict(acceptingBlockHash=block, acceptedTransactionIds=[])])
+        self.received = dict(epoch=1, actual=deepcopy(self.pin), accepted=self.accepted)
+        self.batch = dict(missing=23540, processed=23540, percent=100, last=block, lastDaa=cp["daa"])
+        self.body = dict(scope="resumed", ibdSuccess=True, target=block, requests=[self.batch])
+
+    def bind(self):
+        return check.resumed_interval(self.body, self.received, self.pin, 1, [15, 20])
+
+    def test_only_full_retry_at_original_child_and_import(self):
+        self.bind()
+        for item, change in ((self.body, dict(ibdSuccess=1)), (self.body, dict(requests=[])),
+                             (self.batch, dict(processed=23539)), (self.batch, dict(lastDaa=24339)),
+                             (self.received, dict(epoch=True)), (self.received["actual"], dict(blue=0)),
+                             (self.accepted, dict(removedChainBlockHashes=["a"*128])),
+                             (self.accepted, dict(acceptedTransactionIds=[]))):
+            with patch.dict(item, change), self.assertRaises(ValueError):
+                self.bind()
+        self.body["requests"].append(dict(self.batch, last="b"*128))
+        self.bind()
+        self.body["requests"][1]["percent"] = 99
+        with self.assertRaises(ValueError):
+            self.bind()
+
+    def test_acceptance_ids_are_required_unique_and_frozen(self):
+        group = self.accepted["acceptedTransactionIds"][0]
+        txid = "d" * 128
+        for ids in (None, [txid, txid], ["bad"]):
+            with patch.dict(group, acceptedTransactionIds=ids), self.assertRaises(ValueError):
+                self.bind()
+        binding = self.bind()
+        group["acceptedTransactionIds"].append(txid)
+        with self.assertRaises(ValueError):
+            check.compare_quarantined(self.state, self.src, self.trial, binding, self.bind())
+
+    def test_standalone_reopen_keeps_interval_and_unsynced_status(self):
+        binding = self.bind()
+        observed = deepcopy(binding)
+        def review():
+            return check.compare_quarantined(self.state, self.src, self.trial, binding, observed)
+        self.assertEqual(review()["kernelRows"], 125)
+        for key, value in (("accepted", {}), ("pin", {}), ("epoch", True), ("db", [15,21])):
+            with patch.dict(observed, {key:value}), self.assertRaises(ValueError):
+                review()
+        with patch.dict(self.state["info"], isSynced=True), self.assertRaises(ValueError):
+            review()
