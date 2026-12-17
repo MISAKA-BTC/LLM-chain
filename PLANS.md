@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 06:34 JST**　7c2c74e069のMac 70＋専用2件・Node保存成功。Chromeで同時刻の別ID追加が失敗。次候補ではIndexedDB v3で時刻だけ非一意化。新規とv1/v2からの移行、保存バイト、メモ、時刻、重複、一覧をwasm/tests/t12-history-storeで確認。旧SDKのv2指定ではv3を開けないため実口座への適用は保留。
+
 **12月18日 06:22 JST**　Walletの履歴保護。公開7ad4e4638は変更しない。走査世代→既存記録照会→時刻RPC→排他的追加→成功通知の順で確認。欠落と破損を分け、既存メモ、再読込、同時8書込をMac実ファイルで検査。固定版SDKでWASM、公開4台の読取、保存先別の未検証範囲を記録。
 
 **12月18日 06:15 JST**　[公開4台復帰、Linux回帰とWallet実測](docs/maintenance/testnet12-public-cycles-1217.md#recovery283)。7ad4e4638で4台一致。Linux 59e2243f3eは追加分込み101件、Wallet 58496a119bはMac 70件・WASM 13工程成功。4台で報酬5件がWalletの選択対象。次回統合候補は未配備、公開支出とMAD2は未実施。

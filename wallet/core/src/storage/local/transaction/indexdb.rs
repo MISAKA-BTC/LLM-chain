@@ -26,7 +26,7 @@ pub struct Inner {
 impl Inner {
     async fn open_db(&self, db_name: String) -> Result<IdbDatabase> {
         call_async_no_send!(async move {
-            let mut db_req: OpenDbRequest = IdbDatabase::open_u32(&db_name, 2)
+            let mut db_req: OpenDbRequest = IdbDatabase::open_u32(&db_name, 3)
                 .map_err(|err| Error::Custom(format!("Failed to open indexdb database {:?}", err)))?;
             let fix_timestamp = Arc::new(Mutex::new(false));
             let fix_timestamp_clone = fix_timestamp.clone();
@@ -41,25 +41,22 @@ impl Inner {
                         &IdbKeyPath::str(TRANSACTIONS_STORE_ID_INDEX),
                         &db_index_params,
                     )?;
-                    object_store.create_index_with_params(
-                        TRANSACTIONS_STORE_TIMESTAMP_INDEX,
-                        &IdbKeyPath::str(TRANSACTIONS_STORE_TIMESTAMP_INDEX),
-                        &db_index_params,
-                    )?;
+                    // Multiple transactions in a block can have the same timestamp.
+                    object_store.create_index(TRANSACTIONS_STORE_TIMESTAMP_INDEX, &IdbKeyPath::str(TRANSACTIONS_STORE_TIMESTAMP_INDEX))?;
                     object_store.create_index_with_params(
                         TRANSACTIONS_STORE_DATA_INDEX,
                         &IdbKeyPath::str(TRANSACTIONS_STORE_DATA_INDEX),
                         &db_index_params,
                     )?;
-
-                // these changes are not required for new db
-                } else if old_version < 2.0 {
-                    *fix_timestamp_clone.lock().unwrap() = true;
+                } else if old_version < 3.0 {
+                    // Version change is atomic. Preserve the primary keys, records,
+                    // ID and data indexes, and the v1 timestamp conversion below.
+                    let tx = evt.transaction();
+                    let store = tx.object_store(TRANSACTIONS_STORE_NAME)?;
+                    store.delete_index(TRANSACTIONS_STORE_TIMESTAMP_INDEX)?;
+                    store.create_index(TRANSACTIONS_STORE_TIMESTAMP_INDEX, &IdbKeyPath::str(TRANSACTIONS_STORE_TIMESTAMP_INDEX))?;
+                    *fix_timestamp_clone.lock().unwrap() = old_version < 2.0;
                 }
-                // // Check if the object store exists; create it if it doesn't
-                // if !evt.db().object_store_names().any(|n| n == TRANSACTIONS_STORE_NAME) {
-
-                // }
                 Ok(())
             };
 
@@ -425,6 +422,7 @@ impl TransactionRecordStore for TransactionStore {
                         .put_key_val_owned(item.id.as_str(), &item.js_value)
                         .map_err(|_err| Error::Custom("Failed to put transaction record in indexdb object store".to_string()))?;
                 }
+                idb_tx.await.into_result().map_err(|err| Error::Custom(format!("Transaction commit failed: {err:?}")))?;
             }
 
             Ok(())

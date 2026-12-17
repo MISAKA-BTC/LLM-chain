@@ -1177,7 +1177,12 @@ impl Wallet {
         // Drain only already queued discoveries. A lone discovery never waits
         // for another message and the event loop regains control each batch.
         let messages = std::iter::once(message).chain(std::iter::from_fn(|| self.wallet_bus().receiver.try_recv().ok()));
-        for message in messages.take(UtxoProcessor::DISCOVERY_BATCH) {
+        // Snapshot the queue before the first asynchronous read. A reconnect
+        // during that read must not drain discoveries from the new generation.
+        let messages = self.utxo_processor().with_utxo_observation_generation(generation, || {
+            Ok(messages.take(UtxoProcessor::DISCOVERY_BATCH).collect::<Vec<_>>())
+        })?;
+        for message in messages {
             let record = match message {
                 WalletBusMessage::Discovery { record } => record,
                 WalletBusMessage::ScanDiscovery { generation: observed, record } if observed == generation => record,
