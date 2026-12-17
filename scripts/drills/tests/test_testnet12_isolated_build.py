@@ -20,3 +20,13 @@ class BuildRecipe(unittest.TestCase):
                        dict(cmd=row["cmd"][:6]+["kaspad/evm"]+row["cmd"][7:])):
             with self.subTest(update=update), self.assertRaises(ValueError):
                 check_recipe(row | update, *expected)
+
+    def test_combined_resource_samples(self):
+        from testnet12_isolated_build import check_combined_history
+        first = dict(at=1, free=11)
+        last = dict(at=2, free=10)
+        self.assertEqual(check_combined_history([first, last], 10), 10)
+        for bad in ([], [last, first], [first, first], [first, dict(last, free=9)],
+                    [dict(last, at=False)], [dict(last, free=10.5)]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_combined_history(bad, 10)

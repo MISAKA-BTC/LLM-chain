@@ -58,3 +58,85 @@ def isolated_build(policy, inputs, expected_hash):
         tools[role] = record
     return dict(status="PASS", sourceCommit=policy.COMMIT, scope="ISOLATED_ONLY", tools=tools,
                 builds=data["builds"], inputManifest=policy.record(inputs), publicQualification=False)
+
+
+def check_combined_history(rows, floor):
+    if (not rows or any(type(r["free"]) is not int or r["free"] < floor
+                        or type(r["at"]) is not int or r["at"] <= 0 for r in rows)
+            or any(a["at"] >= b["at"] for a, b in zip(rows, rows[1:]))):
+        raise ValueError("invalid combined build resource history")
+    return min(r["free"] for r in rows)
+
+
+def reviewed_combined_build(policy, review_hash, history_hashes):
+    """Check a separately reviewed, isolated four-target build with a helper-only pin exception."""
+    base = policy.BUILD
+    review = base / "review226.json"
+    need = policy.need
+    need(policy.digest(review) == review_hash, "build review changed")
+    data = policy.read(review)
+    commit = policy.COMMIT
+    tree = policy.read(policy.VERIFICATION / "pin.json")["tree"]
+    need(data["gate"] == 226 and data["scope"] == "ISOLATED_ONLY"
+         and data["publicQualification"] is False and data["originalsUnchanged"] is True
+         and data["source"] == data["probeFullCommit"] == commit and data["tree"] == tree
+         and data["buildExit"] == data["checkExit"] == 0 and data["supervisorExit"] == 1
+         and policy.secure_file(base / "gate.exit").read_text().strip() == "1", "unexpected review")
+    need(set(data["sha256"]) == {"actual.log", "binaries.json", "build.log", "check.log",
+                                 "gate.log", "gate.py", "inputs.json"}, "incomplete build review")
+    for name, digest in data["sha256"].items():
+        need(policy.digest(base / name) == digest, "reviewed input changed: " + name)
+    probe = "cargo:rustc-env=RUSTY_KASPA_GIT_FULL_COMMIT_HASH=" + commit
+    need(probe in (base / "actual.log").read_text().splitlines(), "build probe mismatch")
+    log = (base / "gate.log").read_text().splitlines()
+    need(log[-1] == "AssertionError" and "assert all(r['embeddedCommit'] for r in out.values())"
+         in [line.strip() for line in log[-5:]], "unexpected supervisor failure")
+    recipe = policy.read(base / "inputs.json")
+    cmd = recipe["build"]
+    idx = cmd.index("build")
+    need(recipe["pin"] == commit and recipe["tree"] == tree and recipe["free"] >= policy.FREE_FLOOR
+         and cmd[1:] == data["build"] and recipe["check"] == cmd[:idx] + ["check"] + cmd[idx+1:],
+         "unexpected combined build recipe")
+    # The reviewed gate.py digest binds the environment assertions and the exact invocation.
+    roles = {"node": "misaka-rfc12-private-node", "cli": "misaka",
+             "provider": "palw-evidence", "metadataHelper": "examples/verify-paid-devnet"}
+    args = cmd[idx+1:]
+    targets = [(key, args[i+1]) for i, key in enumerate(args) if key in ("--bin", "--example")]
+    need(sorted(targets) == sorted(("--example" if "/" in v else "--bin", v.split("/")[-1])
+                                  for v in roles.values())
+         and {"--locked", "--offline", "--timings"} <= set(args) and args.count("--features") == 1
+         and set(args[args.index("--features")+1].split(",")) ==
+         {"misaka-cli/paid-devnet", "kaspad/private-integration-clock", "kaspad/evm"}, "wrong targets")
+    reports = {}
+    history = []
+    for stage in ("check", "build"):
+        stats = base / (stage + ".ndjson")
+        need(policy.digest(stats) == history_hashes[stage], "resource log changed")
+        rows = [json.loads(row) for row in stats.read_text().splitlines()]
+        need(len(rows) > 1, "missing samples")
+        history.extend(rows)
+        path = base / (stage + ".log")
+        lines = path.read_text().splitlines()
+        need(any(line.endswith(f" {stage} 0 " + data["sha256"][path.name]) for line in log)
+             and any(line.strip().startswith("Finished `dev` profile ") for line in lines)
+             and not any(line.startswith(("error:", "error[")) for line in lines), "incomplete " + stage)
+        reports[stage] = {k: policy.record(p) for k, p in dict(stats=stats, log=path,
+                          recipe=base / "inputs.json", probe=base / "actual.log").items()}
+    need(check_combined_history(history, policy.FREE_FLOOR) == data["minimumFreeBytes"],
+         "resource minimum changed")
+    inventory = policy.read(base / "binaries.json")
+    need(inventory == data["binaries"] and set(inventory) == set(roles.values()), "inventory mismatch")
+    tools = {}
+    for role, name in roles.items():
+        path = base / "out/debug" / name
+        record = policy.record(path)
+        item = inventory[name]
+        need(record["sha256"] == item["sha256"] and path.stat().st_size == item["bytes"]
+             and os.access(path, os.X_OK), "isolated executable changed: " + name)
+        with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as contents:
+            embedded = contents.find(commit.encode()) >= 0
+        need(embedded == item["embeddedCommit"] == (role != "metadataHelper"), "wrong embedded pin")
+        tools[role] = record
+    return dict(status="PASS", sourceCommit=commit, scope="ISOLATED_ONLY", tools=tools,
+                builds=reports, inputManifest=policy.record(review), publicQualification=False,
+                supervisorExit=1, separateReview=data["separateReview"])

@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 16:06 JST　公開保留**　[隔離35のビルド再照合とLinux保護停止](docs/maintenance/testnet12-sessions-1216.md#t12-1217-review35)。Mac隔離用4本を照合。Linux 50/104件、残り54件はコンパイル中に停止。
+
 **12月17日 15:59 JST　公開保留**　[隔離35の事前検査とLinux残件](docs/maintenance/testnet12-sessions-1216.md#t12-1217-pre35)。修正版の再接続模擬試験8件成功。実走前。
 
 **12月17日 15:53 JST　公開保留**　[継続承認と残り3回の作業見積もり](docs/maintenance/testnet12-sessions-1216.md#t12-1217-standing)。新規隔離会期の都度承認は不要。Linux基準版50/104件、Mac修正版の送信回帰138件成功。隔離前の新候補回帰を開始。MAD2 0/7。前回の隔離はFinal 1/2、受賞・決済0/2。
