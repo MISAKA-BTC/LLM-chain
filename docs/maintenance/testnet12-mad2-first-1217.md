@@ -85,3 +85,7 @@ Macの初回はテスト用RPCのインデント誤りで読込み不可、修�
 scripts/ops/testnet12_mad2_follow.py で旧版と単独の初回登録後継版を区別する。元のprofile、別に固定したネイティブの --check-profile 出力、後継時は差分とファイルSHA256も必要。読取前後の選択点・importEpoch、親状態から開いた境界・登録・世代、登録ブロックと現在の委員、7モデル別の認可・市場・資本を4台で比較する。ネイティブ検査の実行自体の証明、配備・署名の許可を出力しない。発効後の実台帳は未検証。
 
 [観測と入力のハッシュ](../evidence/palw/testnet12-fence-30835-rc1/follow-1217.json)。旧版31,203、登録・現任・採掘認可なし。epoch 17の配賦なし、次回境界31,360。この値に発効権限はない。
+
+## 12月17日 11:15 JST　初回登録に伴う同期用チェックポイントの再照合
+
+[実機検査](testnet12-sessions-1216.md#t12-1217-1115)により、IBMは引数、中継は環境変数でDAA 21,645の同一hashを使用する。現行の中継は旧paramsを参照。通常更新では現行paramsに揃える。初回登録の後継profileではidentityを維持しつつparamsとscheduleが変わる。[起動時のparams](../../protocol/flows/src/flow_context.rs)と[IBDの確定条件](../../protocol/flows/src/ibd/flow.rs)を再照合し、承認済み後継profile導入時は両方のcheckpointのDAA・hashを保存しparamsを後継の値に合わせる。未照合なら導入を保留。チェックポイントの削除・緩和は行わない。
