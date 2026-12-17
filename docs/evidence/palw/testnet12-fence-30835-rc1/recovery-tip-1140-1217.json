@@ -1,0 +1,123 @@
+{
+  "activationAuthorized": false,
+  "asOfJst": "2026-12-17T11:40:00+09:00",
+  "diagnosticOnly": true,
+  "firstMac": {
+    "cargoExit": 101,
+    "failed": 2,
+    "followUp": "152beae6de75942442313a13cecb219c964b3271",
+    "followUpStatus": "compiling",
+    "logSha256": "098cbc48e1b0ca03f933b8286277f1644c9c03dd3dd0720d5fb7539c84e6e47c",
+    "loopback": {
+      "grpcBodyBytes": 507228535,
+      "pages": 65,
+      "protobufBytes": 542265870
+    },
+    "passed": 50
+  },
+  "integratedSource": "846fca09e88e2e9de623207d595047a1b255fb17",
+  "mad2": {
+    "linux": {
+      "exit": 0,
+      "logSha256": "132130a96504fc1b182db8cc8c69c4700881635310c7ae677f24e08c52e193be"
+    },
+    "mac": {
+      "exit": 0,
+      "logSha256": "d3178bc378d09fc385c415e5e7037e1482e1d2add7125fa1ab25bc7ca77e3d0a"
+    },
+    "perHost": 25,
+    "source": "c39813b46c5e01eb585fe43340b7fe884b21464b"
+  },
+  "observation": {
+    "afterSha256": "5465a0316fb0fb54b6cb54411558ab461591f1a131b6e31bbc48ada32b0d6632",
+    "captureSha256": "1b58848ebd3e190c86568382611820d57b0ef18fef3b2d79202ccada64dac0b9",
+    "end": "2026-12-17T02:37:59.585652+00:00",
+    "kernel": {
+      "auxRoot": "7684731eb27b55170ca803d0dad6e98f4460cf4e1a1dcb8d180e8b4641f0cc858f45692d37cb0144c3a1f065ea9f5a99b07b09d4d428bae15ea42bfc50f7faef",
+      "ledgerRoot": "c8863309a83731eace88a513ce247c80eaad05e1feb074bb3e8939b83401418031a0d9e08058d2aa9f77a60c8dd72e95961c51e310e067e326c7660b032141ab",
+      "rowsSha256": "9800ca816852716edae548ec4286bfe27f4eb4591b9224bdaa6cf18fdcf87ece",
+      "totalRows": 125
+    },
+    "nativePostStateRoot": null,
+    "start": "2026-12-17T02:37:55.031535+00:00",
+    "subsequentRead": {
+      "activationAllowed": false,
+      "auxMatched": true,
+      "child": {
+        "block": "1aca5bae91e5ee7076523ffacdba3493486f18baab766cd0166e0f780610ab47fe9b3a4f5440bf0088b594a4de3e09d74c0eace4ccda2d6982a31d68fa35a2b1",
+        "blue": 127961,
+        "daa": 31251,
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "palwCommitment": "88d2b8776d04e2574382dc51d9004b6dd01fdeac16e1934581a85d7b2f50df8b2955fd399a24319ff1197f991c5265470cd7232447fc13e4cbecf0c3da7480e8",
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "parent": "9d83e3d08a946ff89957d692b614034df195315e8acaa080931d1b12e6499fbe2d96c78bf05e36c3cc20bf42b78c067ff7c27d14f653de6f60d65d319886ab74",
+        "parentDaa": 31251,
+        "parentStateRoot": "88d2b8776d04e2574382dc51d9004b6dd01fdeac16e1934581a85d7b2f50df8b2955fd399a24319ff1197f991c5265470cd7232447fc13e4cbecf0c3da7480e8",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+        "utxoCommitment": "0418039af7349e75831b4671d671b0547cc0c283164c52acd34818f0f4c7a4694ea58c7b728b1784eab747a807790ac143f53812b523b124c20bb72ff6dd39f9"
+      },
+      "courtRows": 91,
+      "diagnosticOnly": true,
+      "history": {
+        "activity": 0,
+        "authority": 0,
+        "boundary": 0,
+        "due": 0,
+        "generation": 0,
+        "opening": 0,
+        "registration": 0,
+        "seat": 0
+      },
+      "observedAt": "2026-12-17T02:39:42.312832+00:00",
+      "parent": {
+        "block": "9d83e3d08a946ff89957d692b614034df195315e8acaa080931d1b12e6499fbe2d96c78bf05e36c3cc20bf42b78c067ff7c27d14f653de6f60d65d319886ab74",
+        "blue": 127959,
+        "daa": 31251,
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "palwCommitment": "c43b042d8f7114a8845a969ac71c8f1291f7bef29293b5899d98d988740d4f9b0d089cce25bb08af02317916ac5bd909e9d585b4a7a295f1a873d7b14fefdf21",
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "parent": "556525607410a00cb180c35c34557476157e5f9860371da55c7ecaecad922e0c6bc1e733d87d731272a6a2be7c5ada7890c4c5af8e5bc5aff018da904ec9d43a",
+        "parentDaa": 31250,
+        "parentStateRoot": "c43b042d8f7114a8845a969ac71c8f1291f7bef29293b5899d98d988740d4f9b0d089cce25bb08af02317916ac5bd909e9d585b4a7a295f1a873d7b14fefdf21",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+        "utxoCommitment": "0418039af7349e75831b4671d671b0547cc0c283164c52acd34818f0f4c7a4694ea58c7b728b1784eab747a807790ac143f53812b523b124c20bb72ff6dd39f9"
+      },
+      "peerCount": 4
+    }
+  },
+  "plan33": {
+    "additionalLogSha256": "1bf24904b159d413034bd8244b40162eb73727ca872f4587564a9ba6b26675d8",
+    "additionalTests": 71,
+    "approvalLimit": 1,
+    "checks": {
+      "candidate-drill-regression03.log": "a0771ffb9897f88ca728dd4002e3707e2e0a5210a44a5908831ac906b831fad1",
+      "control/control-regression03.log": "88d6f78df946052b1215bc6e24c37d90fe3fd08b79cdd81fec4b81ba587ef252",
+      "control/extra-control-regression03.log": "f1d3cbb20f163ae5e2fff4defbe5e5555b64befbe115d13f5522afb4216ccf1a",
+      "control/offline-regression03.log": "ddbc5bf15c26bf2c15a86c04aa1c4eb9dbb31a4d245c800b95a5282be426a476"
+    },
+    "controllerSha256": "feb48b7d36eb05e3f6e09b552e235e36cdd90ef02b7ac518bb41a7dfb57b4d6a",
+    "drill": "a04417b14b6ae6ded247e54cca3abefb877e5fac",
+    "inputCount": 162,
+    "inputsSha256": "c518b8ed78d7fa1814ccdce0a99c41e65aa71390d088bc10d4d65bc2b95f922f",
+    "native": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "previousRustTestsRechecked": 1890,
+    "priorLedgers": 9,
+    "queueSha256": "0980233548eb3f8d64b8a019e87efcbec34419e244f3c26fe994732b83a3ddef",
+    "queueStartJst": "2026-12-17T11:31:41+09:00",
+    "status": "waiting-for-exclusive-mac"
+  },
+  "publicChanges": false,
+  "publicSource": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+  "recovery": {
+    "linux": {
+      "exit": 0,
+      "logSha256": "ad9111d0e3c8c932597f6ddd72901edd67415ec047f9d9af60225692db4fb62a"
+    },
+    "mac": {
+      "exit": 0,
+      "logSha256": "5c588c46e62b6216749a7f6db32a66901a57ff0a6b0f834a5d14c37f03d45760"
+    },
+    "perHost": 33,
+    "source": "2e0880fb73e18a3cd4ea087d76350c56b5df19cf"
+  }
+}

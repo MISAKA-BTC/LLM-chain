@@ -89,3 +89,11 @@ scripts/ops/testnet12_mad2_follow.py で旧版と単独の初回登録後継版�
 ## 12月17日 11:15 JST　初回登録に伴う同期用チェックポイントの再照合
 
 [実機検査](testnet12-sessions-1216.md#t12-1217-1115)により、IBMは引数、中継は環境変数でDAA 21,645の同一hashを使用する。現行の中継は旧paramsを参照。通常更新では現行paramsに揃える。初回登録の後継profileではidentityを維持しつつparamsとscheduleが変わる。[起動時のparams](../../protocol/flows/src/flow_context.rs)と[IBDの確定条件](../../protocol/flows/src/ibd/flow.rs)を再照合し、承認済み後継profile導入時は両方のcheckpointのDAA・hashを保存しparamsを後継の値に合わせる。未照合なら導入を保留。チェックポイントの削除・緩和は行わない。
+
+## 12月17日 11:40 JST　選択先端の履歴と事後照合
+
+[先端の読取検査](../../scripts/ops/testnet12_mad2_tip.py)は通常profileの4台に --ports で接続する。旧版限定の --legacy-kernel-only は処理後rootをnullで保存する。通常モードでは同じ選択block、DAA、Blue、genesis、params、schedule、importEpochで、Kernel読取前後の minimal-resident-state-v1 の nativePostStateRoot が一致することを要求する。取得不能時に旧版へ切り替えない。[Kernelの頁検査](../../scripts/drills/testnet12_reopen.py)は仮想DAA、全行の順序・件数、aux rootを再計算して照合し、table 212から履歴8分類を数える。4台の選択点、取込世代、頁の内容と集計を照合する。
+
+これらは複数RPCの観測であり、読取中に別の枝へ移って戻る可能性を排除できない。実親の選択と未登録条件は合意側で必ず再検査する。直後の選択子から復元した親状態との[実測比較](testnet12-sessions-1216.md#t12-1217-1140)は過去の点の確認に限る。通常更新、Aの指定、発効、登録は未実施。
+
+Smol用補助の EnrollmentCli は旧RC1のSHA256に固定されている。新CLIのdigestはLinuxの固定ビルド完了後に実行物・埋込commitと照合する。初回登録の資金付けには通常CLIで受理済みのcontainer紐付けを確認する。正規の登録と担保同意の2取引は、承認済みの場合のみ [ローカルheartbeat](../../kaspad/src/palw_heartbeat_miner/local_mad2.rs)の MISAKA_HEARTBEAT_MAD2_PACKET で同一テンプレートに渡し、選択枝の同一ブロックで対の受理を確認する。汎用の個別送信経路には一括収録の保証がない。委員成立、各モデルのYES、採掘認可、資本有効化を別々に追跡する。
