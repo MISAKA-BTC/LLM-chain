@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月17日 23:06 JST**　[VPSビルド時の正常停止と復帰手順](docs/maintenance/testnet12-sessions-1216.md#t12-1217-266)を追加。両OS各7件の模擬回帰成功。
+
 **12月17日 23:02 JST**　[停止DBの互換・再起動・復帰4件が成功](docs/maintenance/testnet12-sessions-1216.md#t12-1217-265)。通常版の選択DAA 31,560通過と切替直前の実機保存は未確認。
 
 **12月17日 22:58 JST**　[Linux通常版プレリリース](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc1)を公開。[ビルドと4台再同期の記録](docs/maintenance/testnet12-sessions-1216.md#t12-1217-264)。通常更新の目標31,560は未到達。配備とMAD2発効は未実施。
