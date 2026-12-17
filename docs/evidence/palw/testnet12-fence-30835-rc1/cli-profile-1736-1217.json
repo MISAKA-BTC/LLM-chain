@@ -1,0 +1,68 @@
+{
+  "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "profile": "Mac debug",
+  "macCli": "f16b3d7900e2eaee8745e18d82e95a8b9a82aa14704f6495a12a944c1c2b3ffe",
+  "output": {
+    "baseline": {
+      "ids": {
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669"
+      },
+      "localTerms": {
+        "24617": "763c8437c2be59c1f8f1a370611e86d0d7564cbbba5dea55771209ea0f19de58",
+        "24618": "0f72d68150c6b9883f516db021db50fecface3e39c4f0cdbe8865bf2b6dc166b",
+        "24619": "eb09f28e8bdd0bf0dafb516161af6415d1083f41142c250f104c426e6cc8de7c",
+        "28713": "c62d59be213ec57f2779c503cc213038d7e619ac50545ac760d0d0c1c423d99b",
+        "28714": "9a87f15d5bf9173ec3c6a89b7f4d56cbef595a48d6f5761acafeda17d392f053",
+        "28715": "374f38bf3676a04505089ecd222f68ebb20ff79cafbb386ac2c96949d816a5e2",
+        "28716": "cfbffeff3211048280362206edbeac61d478356995996222223f82124e2db27b",
+        "30834": "2e98ea0a49d03088106bab253bd3e19a90e67f40164774bfc0a0737a56281e16",
+        "30835": "4c7e3e5dc0d31c4c87988aa5e34b7fb759c4281bc1174e551acfb79227cc1d95",
+        "30836": "9cc110537e1fdd39113293855bd3b8d9fd8a1bd20ba5d622962804c7aedc5c10",
+        "31364": "2af8fbc124184199ec4ca1a8f4f216c5d2b50c5022ade041015aa4c7b3a6b8b5",
+        "32810": "a6a6d895878d7690ee45c1b66dfbd01c0483c8c4937cbdf7fcdc1606880488d7",
+        "32811": "1b85567f16133386416eab82238a6fd996fc0f9e5aa6e84e3ad1d2b3d76b377e"
+      },
+      "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+    },
+    "synthetic": {
+      "ids": {
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "params": "184652c65f726839442e70479b5b44acbbe6728daf80bd8863d30cf6d270520b",
+        "schedule": "b94385a773e1cd0ace18dc1ac695052211c1180e23bfcd94e145c1f75e6d0598"
+      },
+      "localTerms": {
+        "24617": "763c8437c2be59c1f8f1a370611e86d0d7564cbbba5dea55771209ea0f19de58",
+        "24618": "0f72d68150c6b9883f516db021db50fecface3e39c4f0cdbe8865bf2b6dc166b",
+        "24619": "eb09f28e8bdd0bf0dafb516161af6415d1083f41142c250f104c426e6cc8de7c",
+        "28713": "c62d59be213ec57f2779c503cc213038d7e619ac50545ac760d0d0c1c423d99b",
+        "28714": "9a87f15d5bf9173ec3c6a89b7f4d56cbef595a48d6f5761acafeda17d392f053",
+        "28715": "374f38bf3676a04505089ecd222f68ebb20ff79cafbb386ac2c96949d816a5e2",
+        "28716": "cfbffeff3211048280362206edbeac61d478356995996222223f82124e2db27b",
+        "30834": "2e98ea0a49d03088106bab253bd3e19a90e67f40164774bfc0a0737a56281e16",
+        "30835": "4c7e3e5dc0d31c4c87988aa5e34b7fb759c4281bc1174e551acfb79227cc1d95",
+        "30836": "9cc110537e1fdd39113293855bd3b8d9fd8a1bd20ba5d622962804c7aedc5c10",
+        "31364": "2af8fbc124184199ec4ca1a8f4f216c5d2b50c5022ade041015aa4c7b3a6b8b5",
+        "32810": "a6a6d895878d7690ee45c1b66dfbd01c0483c8c4937cbdf7fcdc1606880488d7",
+        "32811": "1b85567f16133386416eab82238a6fd996fc0f9e5aa6e84e3ad1d2b3d76b377e"
+      },
+      "profileSha256": "0cabf3e3a6c07b6a8c1c026ee1e5ee36a4c25bb45433a8415cdb667da67a7d33"
+    }
+  },
+  "macExit": 0,
+  "logDir": "fence-1235/cli247",
+  "target": "seat5",
+  "linuxUnit": "t12-cli247-7ad4e4638",
+  "invocation": "be150eac48824951a80c9c302a931acc",
+  "linuxInputsExit": 0,
+  "linuxExecution": "waiting for gate231",
+  "linuxQualified": false,
+  "realAnchor": false,
+  "sha256": {
+    "mac.json": "39f3329e9ff5527f25fe7615459eff490a80bf438bbc7e9fcfdc640e3fe723eb",
+    "files.sha256": "76b46a615b8bb0953ddb2c97acb7ffce5425ff84e08c6e300c28b5710ad0155b",
+    "profile247.py": "e7fbd12863aaece3e1fd4a98233930a9dc12ffc1ba1a31be8fd6f99be007fe0f",
+    "queue.sh": "477cfeb8bb7842007e4cbef8cc5b74862ff61e7016309016ce928ba7e989ee77"
+  }
+}

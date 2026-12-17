@@ -1,5 +1,12 @@
 # Testnet12 公開までの作業計画と実測
 
+<a id="t12-1217-247"></a>
+## 12月17日 17:36 JST　CLI設定と初回登録期限の扱い
+
+- [2設定各13点の比較とLinuxの待機条件](../evidence/palw/testnet12-fence-30835-rc1/cli-profile-1736-1217.json)。Macの固定候補7ad4e4638で現行overrideと、旧終端を親DAAに置いた架空のFirstEnrollmentを比較。旧発効の前後、合成境界とその終端、DAA 30,835前後を含む。genesisが一致、paramsとscheduleはそれぞれ変化、IDを除く同一DAAのローカル出力は全点で一致。合成の親と発効値を公開に流用しない。
+- config review-paid-profile の activeModelGovernance は public_model_profile_at の既存条件を示す。表示上の期限28,714は新しい勤務終端ではない。登録判断は実際の選択履歴と境界行を使う enrollment_profile、reviewed_enrollment_profile と担保同意の検査を通す。
+- seat5のcli247は27ファイル照合成功。通常release終了0、3実行物のSHA256・埋込commit・featureと生成ログの照合を条件に、CLIとDNSシーダーの両設定のID、Mac出力、模擬報酬の異常応答、旧seat5での読取専用MAD2拒否を検査する。実行前。サービス変更なし。
+
 <a id="t12-1217-246"></a>
 ## 12月17日 17:31 JST　初回登録と担保同意のCLI読取検査
 
