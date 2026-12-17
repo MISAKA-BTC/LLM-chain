@@ -1,5 +1,12 @@
 # Testnet12 公開までの作業計画と実測
 
+<a id="t12-1217-241"></a>
+## 12月17日 16:56 JST　Linux修正版の型検査完了と通常release開始
+
+- [型検査の実測、起動コマンドと各SHA256](../evidence/palw/testnet12-fence-30835-rc1/linux-types-1656-1217.json)。seat5のgate231で `7ad4e4638` の8パッケージを --tests、EVM、private-integration-config、並列度1で型検査。Cargo計測43分01秒、終了0。warning行の文面と出現回数はgate180の846fca09eと一致。851回の計測でホスト空き最小値はRAM 9,228,570,624 B、swap 9,119,952,896 B、disk 177,647,595,520 B。ビルド用cgroupの高負荷時にはメモリ回収が発生し、RAMとswapの同時使用最大11,592,785,920 B。OOM終了0件。
+- 16:56:21に通常版kaspad・misaka・misaka-dnsseederのreleaseを開始。ビルド直前のfull commit一致と通常版の依存関係にprivate-integration-config・private-integration-clock・paid-devnetがないことを確認。完了後の埋め込みcommitとバイナリSHA256、実履歴の同期・再起動・資産保存、Linuxの回帰は未確認。型検査を回帰合格の件数に算入しない。
+- Macのノード回帰は16:56:20時点の途中ログで、外側の738件がok、既定の除外1件。内側の35件は別途加算しない。終了コードと全件照合が得られるまで隔離35は開始しない。
+
 <a id="t12-1217-240"></a>
 ## 12月17日 16:48 JST　MAD2切替後の稼働プロセスとRPCの照合
 
