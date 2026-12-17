@@ -97,9 +97,38 @@ struct ApprovedCut {
 
 const APPROVED_T12_PQ_FENCE: Option<ApprovedCut> = None;
 
+impl Params {
+    /// One terminal step for the node and tools that report or sign for the
+    /// running network. Historical override construction remains independent.
+    pub fn validated_runtime_params(mut self) -> Result<Self, String> {
+        install_approved_cut(&mut self).map_err(|e| format!("invalid T12 PQ launch profile: {e}"))?;
+        self.validate_palw_v1().map_err(|e| format!("network {} installs a PALW fence that does not validate: {e}", self.net))?;
+        self.validate_palw_v2().map_err(|e| format!("network {} declares a PALW V2 mode that does not validate: {e}", self.net))?;
+        Ok(self)
+    }
+
+    /// PQ is the terminal public layer of this release. A fork ID covers
+    /// heights only, so the full runtime IDs must also agree from this cut.
+    pub fn t12_pq_params_mismatch_at(&self, different_params: bool) -> Option<u64> {
+        if !different_params || !self.is_palw_testnet12_genesis() || self.t12_pq_rules.is_none() {
+            return None;
+        }
+        self.evm_pq_launch.map(|profile| profile.activation_daa)
+    }
+
+    /// Only the last, compiled T12 layer may be removed. Both fields remain
+    /// part of the full parameters and are checked independently at startup.
+    pub(super) fn before_t12_pq(&self) -> Self {
+        let mut prior = self.clone();
+        prior.evm_pq_launch = None;
+        prior.t12_pq_rules = None;
+        prior
+    }
+}
+
 /// Called after all profile overrides, before ConfigBuilder exposes a network
 /// identity or opens storage. Local settings cannot supply a cut or waive it.
-pub(in crate::config) fn install_approved_cut(params: &mut Params) -> Result<(), &'static str> {
+fn install_approved_cut(params: &mut Params) -> Result<(), &'static str> {
     if !params.is_palw_testnet12_genesis() || params.is_paid_devnet() {
         return Ok(());
     }
@@ -119,9 +148,7 @@ impl ApprovedCut {
             (Some(launch), Some(rules)) if launch == self.launch && rules == pin => {}
             _ => return Err("T12 PQ settings differ from approved launch"),
         }
-        let mut prior = params.clone();
-        prior.evm_pq_launch = None;
-        prior.t12_pq_rules = None;
+        let prior = params.before_t12_pq();
         let mut target = prior.clone();
         target.evm_pq_launch = Some(self.launch);
         target.t12_pq_rules = Some(pin);
@@ -134,22 +161,27 @@ impl ApprovedCut {
 /// Resolve only the dedicated T12 cut. Isolated legacy launch rules on other
 /// networks are handled by their existing validator.
 pub fn checked_t12_fence(params: &Params) -> Result<Option<CheckedFence>, &'static str> {
+    resolve_runtime_fence(params, APPROVED_T12_PQ_FENCE)
+}
+
+fn resolve_runtime_fence(params: &Params, approved: Option<ApprovedCut>) -> Result<Option<CheckedFence>, &'static str> {
     if !params.is_palw_testnet12_genesis() {
         return if params.t12_pq_rules.is_none() { Ok(None) } else { Err("T12 PQ commitment on another network") };
     }
     if params.evm_pq_launch.is_none() && params.t12_pq_rules.is_none() {
+        if approved.is_some() && !params.is_paid_devnet() {
+            return Err("runtime configuration is missing the approved T12 PQ fence");
+        }
         return Ok(None);
     }
     if params.evm_pq_launch.is_none() || params.t12_pq_rules.is_none() {
         return Err("T12 requires a dedicated PQ fence; launch rules and the rules commitment are both required");
     }
-    let ApprovedCut { descriptor, approved_id, launch } = APPROVED_T12_PQ_FENCE.ok_or("T12 PQ fence has no independently approved descriptor")?;
+    let ApprovedCut { descriptor, approved_id, launch } = approved.ok_or("T12 PQ fence has no independently approved descriptor")?;
     if Some(launch) != params.evm_pq_launch {
         return Err("T12 PQ settings differ from approved launch");
     }
-    let mut prior = params.clone();
-    prior.evm_pq_launch = None;
-    prior.t12_pq_rules = None;
+    let prior = params.before_t12_pq();
     descriptor.check(&prior, params, approved_id).map(Some)
 }
 
@@ -269,8 +301,18 @@ impl PqFenceV1 {
         {
             return Err("wrong T12 PQ version, network or genesis");
         }
+        // The compiled cut is applied last. An anchor before any installed
+        // predecessor cannot attest that predecessor's selected state.
+        let earlier = [
+            prior.palw_mad2_first.map(|v| v.activation_daa),
+            prior.palw_public_court.map(|v| v.activation_daa),
+            prior.palw_public_gc2.map(|v| v.manifest().activation_daa),
+            prior.palw_public_gc2.and_then(|v| v.public_minimal_activation()).map(|v| v.activation_daa),
+            prior.palw_common_role_release_v2.map(|v| v.activation_daa),
+        ];
         if at == u64::MAX
             || a.daa_score >= at
+            || earlier.into_iter().flatten().any(|daa| daa > a.daa_score)
             || a.blue_score == u64::MAX
             || !prior.is_pq_active(a.daa_score)
             || !prior.is_evm_active(a.daa_score)
@@ -656,7 +698,10 @@ mod tests {
     }
 
     fn fixture_with_recovery_roster(recovery_roster: &'static [[u8; 64]]) -> (PqFenceV1, Params, Params) {
-        let prior = palw_t12_shipped_params();
+        fixture_after(palw_t12_shipped_params(), recovery_roster)
+    }
+
+    fn fixture_after(prior: Params, recovery_roster: &'static [[u8; 64]]) -> (PqFenceV1, Params, Params) {
         let at = 9_000_013;
         let mut next = prior.clone();
         next.evm_pq_launch = Some(LaunchRules {
@@ -732,6 +777,80 @@ mod tests {
         params.t12_pq_rules = Some(Hash64::default());
         assert!(cut.install(&mut params).is_err());
         assert_eq!(params.t12_pq_rules, Some(Hash64::default()));
+    }
+
+    #[test]
+    fn runtime_validation_preserves_unarmed_profiles_and_rejects_retired_rules() {
+        let t12 = palw_t12_shipped_params();
+        for params in [t12.clone(), Params::from(NetworkId::new(NetworkType::Mainnet))] {
+            let old = (params.consensus_params_id(), params.consensus_schedule_id(), params.consensus_identity_id());
+            let ready = params.validated_runtime_params().unwrap();
+            assert_eq!(old, (ready.consensus_params_id(), ready.consensus_schedule_id(), ready.consensus_identity_id()));
+            assert_eq!(ready.t12_pq_params_mismatch_at(true), None);
+        }
+        let mut retired = t12;
+        retired.palw_fork_choice = Some(crate::palw_chain_weight::PalwChainWeightParamsV1 {
+            penalty_sompi_per_pwu: 1,
+            immature_bound_permille: 10,
+        });
+        assert!(retired.validated_runtime_params().is_err());
+    }
+
+    #[test]
+    fn pq_after_mad2_keeps_historical_ids_and_rejects_stale_peers_only_at_the_cut() {
+        use crate::fork_id_v1::{evaluate_fork_id_v1, fork_id_gate_fences_v1, fork_id_v1};
+        let (original, first) = crate::palw_tb1::mad2_first::fixture();
+        let mut enrolled = original.clone();
+        enrolled.install_mad2_first_activation(first).unwrap();
+        let (stage, prior, next) = fixture_after(enrolled, &[[1; 64], [2; 64], [3; 64], [4; 64]]);
+        let at = stage.activation_daa;
+        let cut = ApprovedCut { descriptor: stage, approved_id: stage.id().unwrap(), launch: next.evm_pq_launch.unwrap() };
+        let mut installed = prior.clone();
+        assert!(resolve_runtime_fence(&installed, Some(cut)).is_err());
+        cut.install(&mut installed).unwrap();
+        assert!(resolve_runtime_fence(&installed, Some(cut)).unwrap().is_some());
+        installed.validate_public_predecessor_pins().unwrap();
+        assert_eq!(installed.consensus_params_id(), next.consensus_params_id());
+        assert_eq!(installed.consensus_identity_id(), original.consensus_identity_id());
+        assert_eq!(installed.consensus_params_id_at_role_cut(first.activation_daa - 1), original.consensus_params_id());
+        assert_eq!(installed.consensus_params_id_at_role_cut(first.activation_daa), prior.consensus_params_id());
+        assert_eq!(installed.consensus_params_id_at_role_cut(at - 1), prior.consensus_params_id());
+        assert_eq!(installed.consensus_params_id_at_role_cut(at), next.consensus_params_id());
+        assert!(fork_id_gate_fences_v1(&installed).contains(&at));
+        let refuses = |local: &Params, peer: &Params, daa| {
+            let remote = fork_id_v1(peer, daa);
+            evaluate_fork_id_v1(local, daa, remote.fired.as_bytes().as_slice(), remote.next).refuses()
+        };
+        assert!(!refuses(&installed, &prior, at - 1));
+        assert!(!refuses(&prior, &installed, at - 1));
+        assert!(refuses(&installed, &prior, at));
+        assert!(!refuses(&installed, &next, at));
+        let mut other = next.clone();
+        other.t12_pq_rules = Some(Hash64::from_u64_word(901));
+        assert_eq!(fork_id_v1(&other, at).fired, fork_id_v1(&installed, at).fired);
+        assert_ne!(other.consensus_params_id(), installed.consensus_params_id());
+        assert_eq!(installed.t12_pq_params_mismatch_at(true), Some(at));
+        assert_eq!(installed.t12_pq_params_mismatch_at(false), None);
+        assert_eq!(prior.t12_pq_params_mismatch_at(true), None);
+        assert!(resolve_runtime_fence(&other, Some(cut)).is_err());
+        // Fixture installation must never turn into a production approval.
+        assert!(installed.clone().validated_runtime_params().is_err());
+        installed.palw_mad2_first_predecessor = None;
+        assert!(installed.validate_public_predecessor_pins().is_err());
+    }
+
+    #[test]
+    fn pq_parent_must_have_crossed_each_installed_predecessor() {
+        let (mut prior, first) = crate::palw_tb1::mad2_first::fixture();
+        prior.install_mad2_first_activation(first).unwrap();
+        let (mut stage, prior, mut next) = fixture_after(prior, &[[1; 64], [2; 64], [3; 64], [4; 64]]);
+        stage.parent.anchor.daa_score = first.activation_daa - 1;
+        next.t12_pq_rules = Some(stage.rules_pin().unwrap());
+        stage.next_params = next.consensus_params_id();
+        assert!(matches!(
+            stage.check(&prior, &next, stage.id().unwrap()),
+            Err("invalid or overlapping T12 PQ boundary")
+        ));
     }
 
     #[test]

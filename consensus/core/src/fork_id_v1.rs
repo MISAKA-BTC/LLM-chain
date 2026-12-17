@@ -149,11 +149,14 @@ pub enum ForkIdMismatch {
     /// The peer's fork id was taken below a gate fence this node has since crossed, and it does not prove the peer carries
     /// that fence (`fork_id_crossing_rejudge_v1`): the connection is dropped and judged again on a fresh announcement.
     NotCarriedPastCrossedFence { fence: u64 },
+    /// Identical heights need not carry identical T12 PQ descriptors.
+    T12PqParamsDiffer,
 }
 
 impl std::fmt::Display for ForkIdMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::T12PqParamsDiffer => write!(f, "peer has different consensus parameters at the T12 PQ boundary"),
             Self::Absent => write!(f, "the peer sent no fork id (a build predating the fence)"),
             Self::UnknownFiredSet => {
                 write!(f, "the peer's fired-fence set is not this build's schedule seen from any height along it")

@@ -19,3 +19,11 @@
 72c77186e は承認済みPQ記述子が空。起動時の validation と境界の read_t12_pq_crossing_inventory がそれぞれ保留する。旧POSITIONの2行と事前移行V1の限定UTXOは全権利の一部。旧市場の精算は受理履歴、返金、売却代金、手数料、次の子の義務まで別に照合する。未決のClaim・Court・bond・報酬の各受益者、原期限、反証権、支払順と準備金を保存する。
 
 公開で必要な目録の対象・順序・正規化・版・欠落扱い、事前登録の資格と記録、復旧対象の世代、計画とpolicyの相互参照を避ける識別手順は確定が必要。現行の個人口座変更は発効後のみ。7席5票のV1は署名だけで595,840 transient Massとなり上限500,000を超える。定足数・上限は変更しない。隔離での[事前移行V1](../rfc/proposals/RFC-T12-PQ-Precut-Inventory-V1.ja.md)・[復旧搬送V2](../rfc/proposals/RFC-T12-PQ-Recovery-Transport-V2.ja.md)の成功を公開発効の証跡に流用しない。
+
+## 09:41 JST　未発効の設定経路の修正
+
+ConfigBuilder、wallet、DNSシーダー、GC2 Inspectで全入力の適用後に validated_runtime_params を通す。過去の前身構成の組立は別に保つ。公開T12の最終段階に専用規則を追加する形に限定し、MAD2初回、Court、GC2本体、Minimal、ROLE V2のうち既に設定した5種はPQの親までの発効を要求する。旧契約の発効時点や他の個別期限は変更しない。
+
+- Params・scheduleには完全な設定を維持。将来のPQ規則を接続用identityだけから外す。未発効の旧版および他ネットのIDを維持。直接起動時の承認済み設定の欠落は拒否。承認定数は空のまま。目録未接続時の二つの停止点は維持。
+- 独立レビューで、発効高さが同じ場合の規則差とREADY交換中の境界通過を追加確認。既存のfork IDと署名の形式を維持し、同高でも完全なParams IDの相違を専用境界で再判定する。接続時、READY受信直後、接続中の再判定はP2P用の仮想DAAを使い、合意発効は従来通り選択親と受理ヘッダーで判定する。将来PQより後の版を追加する際には末尾固定の比較も再設計が必要。
+- 試験入口は kaspa-consensus-core の config::params::pq_fence、mad2_first、fork_id_v1、kaspa-p2p-flows の接続再判定、misaka-cli の wallet と public_gc2、misaka-dnsseeder の public_t12_profile。両OSで実行、旧設定の照合、承認済み実親での境界・復元は別々に判定する。10ファイルの構文確認と静的レビューのみ。稼働中のLinux 72c77186eと隔離8台に差分は含まれない。

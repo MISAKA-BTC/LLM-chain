@@ -4526,3 +4526,7 @@ Macでキャッシュ済みの依存関係を使ってCLI、Nodeを型検査。C
 旧ROLE V2以前のcore fingerprintへの依存が確定し、現在のコンパイラに未使用の大きな旧中間物74件を整理。実空き27,446,697,984 Bから28,495,032,320 Bへ増加。[消去対象と実測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/obsolete-dependents-result.json)
 
 ROLE V2以前の依存関係を持つ再生成可能な中間物を追加整理した。Mac用652件の整理前後は28,370,690,048 Bから31,665,938,432 B、Linux musl用55件は30,420,353,024 Bから31,686,918,144 B。いずれも整理時点での実空きであり、正式会期の開始条件はビルド終了後に再計測する。[Macの記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/obsolete-transitive-result.json)・[Linuxの記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/obsolete-musl-result.json)
+
+### 2026-12-17 09:41 JST　公開前のPQ設定経路
+
+c066044e7を基準に[実装と回帰の対応](docs/maintenance/testnet12-pq-execution-1217.md)を固定。既存の隔離会期とWASM検証の終了を確認してMacの再利用targetで一括検査。Linuxは先行版の排他と資源下限を守る。両系統の既存成果物、旧台帳、試験ログを保全する。公開用の専用値、復旧名簿・緊急計画、全資産の目録は未確定。

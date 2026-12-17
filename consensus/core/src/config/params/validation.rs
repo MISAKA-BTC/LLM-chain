@@ -236,13 +236,12 @@ impl Params {
         Ok(())
     }
 
-    fn validate_palw_v2_inner(
-        &self,
-        private_rule_e: bool,
-        records: &[crate::palw_g14_gates_v1::PalwG14ArmingRecordV1],
-        cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
-        kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
-    ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+    // The runtime PQ descriptor is verified below against this same exact
+    // predecessor. Never mix a later pin into older capability hashes.
+    pub(super) fn validate_public_predecessor_pins(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some() {
+            return self.before_t12_pq().validate_public_predecessor_pins();
+        }
         if let Some(release) = self.palw_common_role_release_v2 {
             let mut prior = self.clone();
             prior.palw_common_role_release_v2 = None;
@@ -251,6 +250,17 @@ impl Params {
         } else {
             self.validate_gc2_predecessor_pins()?;
         }
+        Ok(())
+    }
+
+    fn validate_palw_v2_inner(
+        &self,
+        private_rule_e: bool,
+        records: &[crate::palw_g14_gates_v1::PalwG14ArmingRecordV1],
+        cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
+        kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
+    ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        self.validate_public_predecessor_pins()?;
         if let Some(profile) = self.palw_fast_final600 {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;
             use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;

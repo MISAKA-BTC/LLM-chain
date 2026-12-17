@@ -163,11 +163,10 @@ pub(crate) fn chain_params(
         }
         let file = std::fs::File::open(path).map_err(|e| CliError::new(exit::CONFIG, format!("opening {}: {e}", path.display())))?;
         let overrides = serde_json::from_reader(file).map_err(|e| CliError::new(exit::CONFIG, format!("reading {}: {e}", path.display())))?;
-        let configured = params.override_params(overrides)
-            .map_err(|e| CliError::new(exit::CONFIG, format!("invalid consensus overrides: {e}")))?;
-        configured.validate_palw_v2().map_err(|e| CliError::new(exit::CONFIG, e.to_string()))?;
-        configured
+        params.override_params(overrides)
+            .map_err(|e| CliError::new(exit::CONFIG, format!("invalid consensus overrides: {e}")))?
     } else { params };
+    let params = params.validated_runtime_params().map_err(|e| CliError::new(exit::CONFIG, e))?;
     Ok((params, salt))
 }
 
@@ -1264,6 +1263,40 @@ mod recent_output_tests {
         assert_eq!(json["settlement"]["depth"], 2);
         assert!(recent_output_json(newest[0], None).get("settlement").is_none());
     }
+}
+
+#[test]
+fn wallet_resolves_the_same_complete_runtime_profile_as_the_node() {
+    use kaspa_consensus_core::{config::ConfigBuilder, network::NetworkType};
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let mut ctx = Ctx {
+        output: crate::OutputFormat::Json,
+        network: network.to_string(),
+        rpc: None,
+        node_grpc: None,
+        evm_rpc: String::new(),
+        timeout_secs: 1,
+        quiet: true,
+        override_params_file: None,
+        palw_drill_genesis_salt: None,
+        paid_devnet: None,
+    };
+    let (bare, _) = chain_params(&ctx, network).unwrap();
+    assert_eq!(bare.consensus_params_id(), Params::from(network).consensus_params_id());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/testnet12-paid-review-only.json");
+    let overrides = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let node = ConfigBuilder::new(Params::from(network).override_params(overrides).unwrap()).build();
+    ctx.override_params_file = Some(path);
+    let (wallet, _) = chain_params(&ctx, network).unwrap();
+    assert_eq!(wallet.consensus_params_id(), node.params.consensus_params_id());
+    assert_eq!(wallet.consensus_schedule_id(), node.params.consensus_schedule_id());
+    assert_eq!(wallet.consensus_identity_id(), node.params.consensus_identity_id());
+    assert!(chain_params(&ctx, NetworkId::new(NetworkType::Mainnet)).is_err());
+    ctx.override_params_file = None;
+    ctx.palw_drill_genesis_salt = Some("ab".repeat(32));
+    let (drill, salt) = chain_params(&ctx, network).unwrap();
+    assert!(salt.is_some() && drill.genesis.hash != bare.genesis.hash);
+    assert!(drill.t12_pq_rules.is_none());
 }
 
 #[cfg(test)]

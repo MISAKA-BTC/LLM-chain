@@ -295,19 +295,16 @@ fn sha256(bytes: &[u8]) -> String {
     faster_hex::hex_string(&Sha256::digest(bytes))
 }
 
-fn normal_params(ctx: &Ctx) -> Result<(Params, Option<Value>), CliError> {
+fn historical_params(ctx: &Ctx) -> Result<(Params, Option<Value>), CliError> {
     let network = NetworkId::from_str(&ctx.network).map_err(error)?;
     if network != NetworkId::with_suffix(NetworkType::Testnet, 12)
         || ctx.paid_devnet.is_some() || ctx.palw_drill_genesis_salt.is_some()
     {
         return Err(error("public GC2 preparation requires ordinary testnet-12 without a drill or paid-devnet profile"));
     }
-    // Reuse the ordinary base constructor without its unbounded file reader.
-    // This command reads the exact historical file once under its own bound.
-    let mut base_ctx = ctx.clone();
-    base_ctx.override_params_file = None;
-    let (base, salt) = crate::wallet::chain_params(&base_ctx, network)?;
-    if salt.is_some() { return Err(error("public GC2 cannot use a drill genesis")); }
+    // This offline command reads an exact historical file under its own bound.
+    // Inspect resolves runtime rules only after applying the complete input.
+    let base = Params::from(network);
     let (params, source) = if let Some(path) = ctx.override_params_file.as_deref() {
         let (overrides, bytes) = read_json::<OverrideParams>(path, OVERRIDE_BYTES)?;
         (base.override_params(overrides).map_err(error)?,
@@ -381,7 +378,7 @@ fn assemble_court(ctx: &Ctx, input: &Path, carriage: &Path, out: &Path, encode: 
     if ctx.override_params_file.is_none() {
         return Err(error("public Court requires --override-params-file naming the exact historical T12 configuration"));
     }
-    let (mut prior, previous) = normal_params(ctx)?;
+    let (mut prior, previous) = historical_params(ctx)?;
     let raw = read_bounded(input, MAX_COURT_BYTES as u64)?;
     let stage = if encode {
         court_fields(&raw)?
@@ -532,7 +529,7 @@ fn print_report(ctx: &Ctx, report: Value) -> CliResult {
 pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
     match command {
         PublicGc2Cmd::MeasureCourt { input } => {
-            let (params, source) = normal_params(ctx)?;
+            let (params, source) = historical_params(ctx)?;
             let (case, bytes) = read_json::<CourtMeasurement>(&input, RULES_BYTES)?;
             let mut report = case.evaluate(&params)?;
             report["inputSha256"] = json!(sha256(&bytes));
@@ -545,7 +542,7 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
             if ctx.override_params_file.is_none() {
                 return Err(error("prepare requires global --override-params-file naming the exact historical T12 configuration"));
             }
-            let (prior, prior_input) = normal_params(ctx)?;
+            let (prior, prior_input) = historical_params(ctx)?;
             let manifest_bytes = read_bounded(&manifest, MAX_MANIFEST_BYTES as u64)?;
             let decoded = IsolatedGc2Manifest::from_bytes(&manifest_bytes).map_err(error)?;
             if decoded.to_bytes().map_err(error)? != manifest_bytes {
@@ -585,7 +582,7 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
             if ctx.override_params_file.is_none() {
                 return Err(error("prepare-minimal requires the exact public P2 V2 configuration via --override-params-file"));
             }
-            let (mut prior, prior_input) = normal_params(ctx)?;
+            let (mut prior, prior_input) = historical_params(ctx)?;
             let input = read_bounded(&descriptor, MAX_MINIMAL_BYTES as u64)?;
             let value = PublicMinimalActivationV1::from_bytes(&input).map_err(error)?;
             let parent = staged_parent(&prior, parent_carriage.as_deref(), Some(value.adoption_anchor),
@@ -602,15 +599,14 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
             print_report(ctx, output)
         }
         PublicGc2Cmd::Inspect { input, parent_carriage } => {
-            let (base, base_input) = normal_params(ctx)?;
+            let (base, base_input) = historical_params(ctx)?;
             let (overrides, bytes) = read_json::<OverrideParams>(&input, OVERRIDE_BYTES)?;
             let court_only = overrides.palw_public_court.is_some() && overrides.palw_public_gc2.is_none();
             if !court_only && (overrides.palw_public_gc2.is_none() || overrides.palw_public_gc2_predecessor.is_none()) {
                 return Err(error("inspect requires a complete public override with an explicit historical predecessor"));
             }
             let input_value = serde_json::from_slice::<Value>(&bytes).map_err(error)?;
-            let configured = base.override_params(overrides).map_err(error)?;
-            configured.validate_palw_v2().map_err(error)?;
+            let configured = base.override_params(overrides).map_err(error)?.validated_runtime_params().map_err(error)?;
             // Compare with the fully resolved export, so ignored keys or a
             // partial overlay cannot masquerade as the prepared complete file.
             if input_value != serde_json::to_value(OverrideParams::from(configured.clone())).map_err(error)? {

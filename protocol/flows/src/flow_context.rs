@@ -497,6 +497,12 @@ mod tests {
         assert_eq!(fork_id_rejudge_v1(&armed, FENCE + 500, &reconnected), None, "a peer that carries the fence is kept");
         // A peer already past the fence when this node meets it below it proves the fence in its announcement: kept.
         let ahead = fork_id_fields_v1(&armed, FENCE - 10, new_now.fired.as_bytes().as_slice(), new_now.next);
+        // Even an ahead peer with an identical fired-height digest can carry
+        // a different PQ descriptor. A pre-cut connection must be rechecked.
+        let mut different = ahead.clone();
+        different.t12_pq_params_mismatch_at = Some(FENCE);
+        assert_eq!(fork_id_rejudge_v1(&armed, FENCE - 1, &different), None);
+        assert_eq!(fork_id_rejudge_v1(&armed, FENCE, &different), Some((ForkIdMismatch::T12PqParamsDiffer, FENCE)));
         assert_eq!(fork_id_rejudge_v1(&armed, FENCE + 5, &ahead), None, "an announcement that proves the fence is not dropped");
         // A network whose gate is not armed never drops anyone on a crossing.
         let disarmed = Params::from(NetworkId::new(NetworkType::Mainnet));
@@ -2960,13 +2966,26 @@ impl ConnectionInitializer for FlowContext {
         // then the rules (`handshake_rules_verdict_v1`, whose doc carries the reasons). `Ok(true)`
         // is a peer that agrees on every rule in force now and schedules a future fence
         // differently — kept, and reported here.
-        if handshake_rule_ids_verdict_v1(
+        let different_params = handshake_rule_ids_verdict_v1(
             &network_name,
             self.config.genesis.hash,
             self.boot_consensus_ids().params,
             self.boot_consensus_ids().identity,
             &peer_version,
-        )? {
+        )?;
+        let pq_mismatch = self.config.params.t12_pq_params_mismatch_at(different_params);
+        let check_pq_peer = |daa| {
+            if pq_mismatch.is_some_and(|at| daa >= at) {
+                return Err(ProtocolError::WrongConsensusParams(
+                    network_name.clone(),
+                    self.boot_consensus_ids().params.to_string(),
+                    describe_fingerprint(&peer_version.consensus_params_id),
+                ));
+            }
+            Ok(())
+        };
+        check_pq_peer(local_daa_score)?;
+        if different_params {
             warn!(
                 "peer {} agrees on every rule in force now and schedules a FUTURE fence differently (local {}, \
                  peer {}); keeping the peer — the two builds agree on every block either can produce today and \
@@ -3094,12 +3113,17 @@ impl ConnectionInitializer for FlowContext {
             disable_relay_tx: peer_version.disable_relay_tx,
             subnetwork_id: peer_version.subnetwork_id.to_owned(),
             time_offset,
+            t12_pq_params_mismatch_at: pq_mismatch,
             ..fork_id_record
         });
         router.set_properties(peer_properties);
 
         // Send and receive the ready signal
         handshake.exchange_ready_messages().await?;
+        // This connection was not in the hub while READY was in flight.
+        if pq_mismatch.is_some() {
+            check_pq_peer(self.consensus().unguarded_session().get_virtual_daa_score())?;
+        }
 
         info!("Registering p2p flows for peer {} for protocol version {}", router, applied_protocol_version);
 
@@ -3265,6 +3289,9 @@ fn fork_id_rejudge_v1(
     local_daa_score: u64,
     properties: &PeerProperties,
 ) -> Option<(kaspa_consensus_core::fork_id_v1::ForkIdMismatch, u64)> {
+    if let Some(at) = properties.t12_pq_params_mismatch_at.filter(|at| *at <= local_daa_score) {
+        return Some((kaspa_consensus_core::fork_id_v1::ForkIdMismatch::T12PqParamsDiffer, at));
+    }
     // The named refusal first: a snapshot that already disagreed is refused for what it said.
     let named = if properties.fork_id_refusal_height.is_none_or(|height| height > local_daa_score) {
         None

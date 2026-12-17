@@ -9,10 +9,7 @@ impl Params {
     /// an unchecked prior_params_id can never authorize material on its own.
     pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
         if self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some_and(|p| write_daa < p.activation_daa) {
-            let mut prior = self.clone();
-            prior.evm_pq_launch = None;
-            prior.t12_pq_rules = None;
-            return prior.consensus_params_id_at_role_cut(write_daa);
+            return self.before_t12_pq().consensus_params_id_at_role_cut(write_daa);
         }
         // Rows keep the actual writer's exact preimage across all staged cuts.
         if let Some(stage) = self.palw_mad2_first {
@@ -77,6 +74,14 @@ impl Params {
         // The immutable public capability carries its schedule with it. Drop it
         // only from this identity-only clone; a future deployment must still peer
         // with its predecessor before activation. Full params/schedule retain it.
+        // The fence visitor has normalized every future activation to MAX.
+        // Leave isolated launches and genesis rules untouched.
+        if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some()
+            && self.evm_pq_launch.is_some_and(|p| p.activation_daa == u64::MAX)
+        {
+            self.evm_pq_launch = None;
+            self.t12_pq_rules = None;
+        }
         self.palw_mad2_first = None;
         self.palw_mad2_first_predecessor = None;
         if self.palw_public_court.take().is_some() {
@@ -1921,6 +1926,11 @@ impl Params {
         }
         if let Some(value) = palw_common_role_release_v2 {
             fences.push(("palw_common_role_release_v2", Some(ForkActivation::new(value.activation_daa))));
+        }
+        if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some()
+            && let Some(profile) = self.evm_pq_launch
+        {
+            fences.push(("t12_pq_rules", Some(ForkActivation::new(profile.activation_daa))));
         }
         fences
     }

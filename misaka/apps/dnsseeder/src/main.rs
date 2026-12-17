@@ -471,7 +471,7 @@ fn build_dns_response(query: &[u8], ips: &[Ipv4Addr], ttl: u32) -> Option<Vec<u8
 }
 
 fn discovery_params(network: NetworkId, profile: Option<&std::path::Path>) -> Result<Params, String> {
-    let Some(path) = profile else { return Ok(Params::from(network)) };
+    let Some(path) = profile else { return Params::from(network).validated_runtime_params() };
     if network != NetworkId::with_suffix(NetworkType::Testnet, 12) {
         return Err("--override-params-file is only supported on testnet-12".into());
     }
@@ -482,8 +482,7 @@ fn discovery_params(network: NetworkId, profile: Option<&std::path::Path>) -> Re
         return Err("public T12 profile requires palw_common_duty".into());
     }
     let params = Params::from(network).override_params(overrides)?;
-    params.validate_palw_v2().map_err(|e| format!("invalid T12 rules: {e}"))?;
-    Ok(params)
+    params.validated_runtime_params().map_err(|e| format!("invalid T12 rules: {e}"))
 }
 
 #[tokio::main]

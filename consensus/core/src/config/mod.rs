@@ -350,26 +350,8 @@ impl ConfigBuilder {
     /// No shipped preset can reach the panic: `palw_credit` is `None` on all of them, and
     /// [`Params::validate_palw_v1`] returns `Ok` for `None`.
     pub fn build(mut self) -> Config {
-        if let Err(e) = params::pq_fence::install_approved_cut(&mut self.config.params) {
-            panic!("invalid T12 PQ launch profile: {e}");
-        }
-        if let Err(e) = self.config.params.validate_palw_v1() {
-            panic!(
-                "network {} installs a PALW fence that does not validate: {e}. \
-                 Refusing to start rather than run rules this node cannot satisfy.",
-                self.config.params.net
-            );
-        }
-        // ADR-0042 Decision 1: the V2 mode's startup invariants, before a peer is dialed. The
-        // same fail-loud stance as the V1 gate above — a node that cannot hold the whole atomic
-        // ruleset does not get to hold part of it.
-        if let Err(e) = self.config.params.validate_palw_v2() {
-            panic!(
-                "network {} declares a PALW V2 mode that does not validate: {e}. \
-                 Refusing to start rather than run half a ruleset.",
-                self.config.params.net
-            );
-        }
+        self.config.params = self.config.params.validated_runtime_params()
+            .unwrap_or_else(|e| panic!("{e}. Refusing to start rather than run half a ruleset."));
         self.config
     }
 }
