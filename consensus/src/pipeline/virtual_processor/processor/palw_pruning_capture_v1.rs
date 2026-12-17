@@ -1,5 +1,6 @@
 //! A pruning caller must prove exact-point PALW serving readiness before deleting
 //! the delta history used to reconstruct it. Local faults never invalidate work.
+mod retry;
 use super::*;
 use crate::processes::palw_state_walk::PalwStateWalkError;
 use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
@@ -290,25 +291,19 @@ impl VirtualStateProcessor {
                 path.added.len()
             );
             let total = path.removed.len() + path.added.len();
+            // At most 31 seconds of local capacity waits per capture.
+            let mut delays = [10, 20, 40, 80, 160].into_iter();
             let mut completed = 0usize;
             let mut progress_at = std::time::Instant::now();
             for (blocks, revert) in [(&path.removed, true), (&path.added, false)] {
                 for block in blocks.iter() {
-                    checkpoint()?;
-                    let delta = detached
-                        .delta_of_retained_v1(*block)
-                        .map_err(|error| {
-                            let error = match error {
-                                StoreError::KeyNotFound(_) => PalwStateWalkError::MissingDelta(*block),
-                                other => PalwStateWalkError::Store(other),
-                            };
-                            PalwPruningCaptureFaultV1::walk(error)
-                        })?
-                        .1;
-                    state = state
-                        .try_delta_v1(&delta, params, revert)
-                        .map_err(PalwStateWalkError::from)
-                        .map_err(PalwPruningCaptureFaultV1::walk)?;
+                    state = retry::replay(&mut delays, &checkpoint, || {
+                        let (_, delta) = detached.delta_of_retained_v1(*block).map_err(|error| match error {
+                            StoreError::KeyNotFound(_) => PalwStateWalkError::MissingDelta(*block),
+                            other => PalwStateWalkError::Store(other),
+                        })?;
+                        state.try_delta_v1(&delta, params, revert).map_err(PalwStateWalkError::from)
+                    })?;
                     checkpoint()?;
                     completed += 1;
                     if progress_at.elapsed() >= std::time::Duration::from_secs(30) || completed == total {
