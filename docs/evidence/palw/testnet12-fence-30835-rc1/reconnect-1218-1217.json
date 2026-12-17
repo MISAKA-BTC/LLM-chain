@@ -1,0 +1,129 @@
+{
+  "asOfJst": "2026-12-17T12:18:21+09:00",
+  "plan33": {
+    "closeJst": "2026-12-17T12:07:40.701025+09:00",
+    "closedCleanly": 8,
+    "closureSha256": "f2f1ed14dbc138b9ee7f5fe38eacbdd1e1a5dc2f36cfbdd6bd89735a782feea5",
+    "databasesRetained": true,
+    "firstCut": {
+      "block": "e0b6fceac1d1b79c747ef3f3f4b8417b529cc66385afd36f49febe1046447ea4100a9f1eb46426821da69d24f8c446df5b2a7cd3c991d5beabf2a5d62411921d",
+      "blue": 81,
+      "daa": 40,
+      "parentDaa": 39
+    },
+    "forkIdMismatchLinesPerNode": [
+      7,
+      8,
+      4,
+      7,
+      7,
+      6,
+      7,
+      7
+    ],
+    "freeBytes": 38810484736,
+    "genesis": "7cfe45a9ddb8f81d453da5a9202484045b765d74c1955d98f36a5f0ac2612d9d028db229ca72acc246ca8708f9d095deb5563e5f7cb4d243e1549b86886e91f5",
+    "initialAuthorizationIntentAtJst": "2026-12-17T12:07:18.886421+09:00",
+    "initialRecoveryPacketPresent": false,
+    "intentSha256": "c90171fefd3ec19242ceb6aa632baf4a8eacff8af20c7a7f77b897baaecf2805",
+    "lastObservedCut": {
+      "block": "0ea3d6f1e4080cb5f344f5e1deb449c5d44d17d3cc59153d6ed3e5e2fd891fef28157813a8e5d8a175b0db6f6d94586fb96abc4961bc2a22d7651ea172b0c98b",
+      "blue": 83,
+      "daa": 41,
+      "virtualDaa": 41
+    },
+    "materialDeletionAuthorized": false,
+    "nativeAuthorizationInvoked": false,
+    "nativeCloseSha256": "eeb609d82768693530b8e5890df5758196e66ecaf10c354334d47d539aa0fc87",
+    "nativeCommit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "obligationInventoryComplete": false,
+    "obligationReportSha256": "edd96cd6aab4d77965318c0e5df1c1c333531ae8c5c9374f4f0702e8a0194c73",
+    "reason": "no coherent four-node state before bounded observation ended: four selected tips differ",
+    "registeredPaidClaims": 0,
+    "releaseScopeVerified": false,
+    "remainingPids": 0,
+    "setupLogSha256": "d402c93d52ca485fb3c8ee92d35139a94bf0035bcbcfd8eef7dd4c04393707ce",
+    "verdict": {
+      "processCode": 1,
+      "publicQualification": false,
+      "verified": false
+    }
+  },
+  "plan34": {
+    "approvalSha256": "bfdc166d88a412c95a1f2863a072e4fd5b58221d0094ab2221b26e6103e620a3",
+    "approvedSessions": 1,
+    "controlCommit": "1fc8c024af655cae939a1a832360977f51c46699",
+    "created": false,
+    "dedicatedFeesSompi": 5554025,
+    "fix": "135203692be452ca445ddda68d2b7221315ed4bc",
+    "maxAwardRequests": 3,
+    "maxJobs": 2,
+    "nativeTestsReused": 1890,
+    "oldIdentitySets": 10,
+    "preflightOnly": true,
+    "publicActivity": false,
+    "queueSha256": "ccf3a7e8b821b5f204dd8bb18becca3d7ef56056177435291f11dd49d8e7e5be",
+    "replaySha256": "695c936eeee11cafc3bcf3d8bdb14f1c682b7844c98da44b8e94294c30c13fd0",
+    "sameNativeBinary": true,
+    "setupSeconds": 3000,
+    "sourcePins": 162,
+    "sourcePinsSha256": "4b654b69ea4274b6b5f71d208bd95d7157fc5afa9c39b9309f406a5c717f947c",
+    "tests": [
+      {
+        "counts": [
+          53,
+          30,
+          19,
+          14,
+          16,
+          19
+        ],
+        "exit": 0,
+        "log": "candidate-drill-regression03.log",
+        "sha256": "a0ebcc2fa1752a99e7a5714a415c7df7814a86ef2c18ee59c9c1b8521d004009"
+      },
+      {
+        "counts": [
+          12
+        ],
+        "exit": 0,
+        "log": "offline-regression03.log",
+        "sha256": "ddbc5bf15c26bf2c15a86c04aa1c4eb9dbb31a4d245c800b95a5282be426a476"
+      },
+      {
+        "counts": [
+          8
+        ],
+        "exit": 0,
+        "log": "control-regression03.log",
+        "sha256": "143fe1955e115f45bc75623de5194ebc42b1d5cd0727081b8cd4b5d75bad4b17"
+      },
+      {
+        "counts": [
+          9
+        ],
+        "exit": 0,
+        "log": "extra-control-regression03.log",
+        "sha256": "88050142d098c1bb48c7c4bb4a4bee25438c30ee6aa52dc08919f658ca7e522a"
+      },
+      {
+        "counts": [
+          8,
+          71
+        ],
+        "exit": 0,
+        "log": "generated2.log",
+        "sha256": "335f3cf5c90b8c03319a5740572793dedceb08b0dab14b3f651c951e111f1c31"
+      },
+      {
+        "counts": [
+          54
+        ],
+        "exit": 0,
+        "log": "mac3.log",
+        "sha256": "c0f05d42d825f09182f48e9d6a8dfc340dce44e514d63f00fb5ba5dab512362c"
+      }
+    ],
+    "totalSeconds": 7200
+  }
+}
