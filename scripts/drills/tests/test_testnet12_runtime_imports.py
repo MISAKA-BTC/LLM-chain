@@ -274,3 +274,124 @@ class MinerStopInventory(unittest.TestCase):
         self.output.symlink_to(self.directory/'worker-0.stdout')
         with self.assertRaises(ValueError):
             miner_original_candidates(self.run_dir, self.cfg)
+
+
+class InitialRecoveryFence(unittest.TestCase):
+    """The TB1 window opens one DAA before ROLE reconnects all eight peers."""
+
+    TEMPLATE = """class Setup:
+    def cut(self, deadline=732, minimum=0):
+        if (minimum, deadline) == (40, 103):
+            snap = runtime.snapshot(timeout=120, deadline=deadline)
+            if stopped():
+                raise RuntimeError('stop')
+        else:
+            snap = runtime.snapshot(timeout=20)
+        h = snap['checkpoint']
+        require(h['daa'] < deadline, 'original deadline reached')
+        if h['daa'] < minimum:
+            return None
+        return snap
+
+    def wait_daa(self, minimum, deadline):
+        until = time.monotonic() + 3600
+        while time.monotonic() < until:
+            s = self.cut(deadline, minimum)
+            if s:
+                return s
+            time.sleep(0.3)
+        raise TimeoutError()
+"""
+
+    def setUp(self):
+        from contextlib import closing, ExitStack
+        from unittest.mock import Mock
+        from testnet12_supplier_authority import stage_authority
+
+        def require(condition, message):
+            if not condition:
+                raise ValueError(message)
+
+        self.mesh = dict(fullMesh=True, candidates=8, nodes=[
+            dict(peer=str(i), importEpoch=0, genesis='g', schedule='s', params='p') for i in range(8)])
+        self.connections = Mock(return_value=self.mesh)
+        self.snapshot = Mock()
+        self.stop = Mock(return_value=False)
+        lifecycle = types.SimpleNamespace(candidate_connections=self.connections)
+        modules = patch.dict(sys.modules, testnet12_lifecycle_preflight=lifecycle)
+        modules.start()
+        self.addCleanup(modules.stop)
+        runtime = types.SimpleNamespace(snapshot=self.snapshot, imports=lambda: (Mock, None, LookupError),
+                                        nodes=lambda: [dict(ports=dict(json=100+i)) for i in range(8)])
+        ns = dict(runtime=runtime, read=lambda _: dict(eightCandidateObservation=dict(mesh=self.mesh)),
+                  closing=closing, ExitStack=ExitStack, require=require, stopped=self.stop,
+                  time=types.SimpleNamespace(monotonic=lambda: 1, sleep=lambda _: None))
+        self.stage = lambda src: stage_authority(src, 'initial-setup/setup_common.py')
+        exec(self.stage(self.TEMPLATE), ns)
+        self.ctx = ns['Setup']()
+        self.ctx.cfg = {}
+        self.ctx.gate = 'gate'
+        self.ctx.g = 'g'
+        self.ctx.same_observers = Mock()
+        self.ctx.manifest = dict(commonRoleReleaseV2=dict(descriptor=dict(genesis='g', activation_daa=41)))
+
+    def snap(self, daa, parent=None):
+        return dict(checkpoint=dict(daa=daa, parentDaa=daa-1 if parent is None else parent))
+
+    def test_wait_on_reads_across_40_41_and_partial_mesh_then_resample(self):
+        self.snapshot.side_effect = [self.snap(40), self.snap(41), self.snap(43, 40), self.snap(43), self.snap(44), self.snap(45)]
+        self.connections.side_effect = [ValueError('eight-candidate full mesh is incomplete'), self.mesh]
+        self.assertEqual(self.ctx.wait_daa(40, 103), self.snap(45))
+        self.assertEqual(self.ctx.same_observers.call_count, 6)
+        self.assertEqual(self.connections.call_count, 2)
+        for call in self.connections.call_args_list:
+            self.assertEqual((len(call.args[0]), call.args[2]), (8, 103))
+        self.assertEqual([c.kwargs for c in self.snapshot.call_args_list],
+                         [dict(timeout=120, deadline=103)]*6)
+
+    def test_original_deadline_or_backward_reorg_during_handoff(self):
+        for last in [self.snap(103), self.snap(41), ValueError('original EXEC window elapsed')]:
+            self.snapshot.side_effect = [self.snap(42), last]
+            with self.subTest(last=last), self.assertRaises(ValueError):
+                self.ctx.wait_daa(40, 103)
+
+    def test_import_change_missing_peer_wrong_network_or_stopped(self):
+        from copy import deepcopy
+        changed = deepcopy(self.mesh)
+        changed['nodes'][7]['importEpoch'] += 1
+        self.snapshot.return_value = self.snap(42)
+        self.connections.side_effect = [changed, ValueError('candidate connects outside the isolated fleet'),
+                                        ValueError('candidate fleet profile mismatch')]
+        for reason in ('identities changed', 'outside', 'profile mismatch'):
+            with self.assertRaisesRegex(ValueError, reason):
+                self.ctx.wait_daa(40, 103)
+        self.stop.return_value = True
+        with self.assertRaisesRegex(RuntimeError, 'stop'):
+            self.ctx.cut(103)
+
+    def test_wrong_activation_and_changed_template_refused(self):
+        self.ctx.manifest['commonRoleReleaseV2']['descriptor']['activation_daa'] = 42
+        self.snapshot.return_value = self.snap(44)
+        with self.assertRaisesRegex(ValueError, 'boundary'):
+            self.ctx.wait_daa(40, 103)
+        with self.assertRaises(ValueError):
+            self.stage(self.TEMPLATE.replace('timeout=120', 'timeout=20'))
+        with self.assertRaises(ValueError):
+            self.stage(self.stage(self.TEMPLATE))
+
+    def test_retry_only_known_transport_closures(self):
+        self.snapshot.return_value = self.snap(43)
+        self.connections.side_effect = [RuntimeError('the server closed during the handshake'),
+                                        RuntimeError('the server closed the connection'),
+                                        RuntimeError('the server sent a close frame'), self.mesh,
+                                        RuntimeError('getConnectedPeerInfo: rejected')]
+        self.assertEqual(self.ctx.wait_daa(40, 103), self.snap(43))
+        self.assertEqual(self.connections.call_count, 4)
+        with self.assertRaisesRegex(RuntimeError, 'rejected'):
+            self.ctx.wait_daa(40, 103)
+
+    def test_later_funding_read_unchanged(self):
+        self.snapshot.return_value = self.snap(200)
+        self.assertEqual(self.ctx.cut(), self.snap(200))
+        self.snapshot.assert_called_once_with(timeout=20)
+        self.connections.assert_not_called()
