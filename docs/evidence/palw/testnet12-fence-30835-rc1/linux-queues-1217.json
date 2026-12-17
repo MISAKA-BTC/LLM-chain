@@ -1,0 +1,76 @@
+{
+    "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+    "host": "seat5",
+    "observed": "2026-12-17T16:28:15.084421+09:00",
+    "jobs": {
+        "check231": {
+            "MainPID": "2389173",
+            "ActiveState": "active",
+            "InvocationID": "4cd097e58987402e9ea725e899071b76",
+            "started": true,
+            "inputsSha256": "9dec0b1b25ffe517dd7dfbf9cb510f46784a550aca2fa057b286d86db5dbb4b2",
+            "preflightSha256": "4d8dc33a00608d7db3dcd78fc9f513783b1da98abb7bff5b766939599f84f761"
+        },
+        "resume232": {
+            "MainPID": "2392702",
+            "ActiveState": "active",
+            "InvocationID": "6267ffdf7e984223968690d6b805e159",
+            "started": false,
+            "inputsSha256": "673e08f610250d150eb1ceb34f58c2da0d14e3c76477682f165348c0688ab581",
+            "preflightSha256": "d19e2e26f30687c99b218ce1fc42d10adee4d0f0ec6f9d0bd8cc5ea93fd379ee"
+        },
+        "db234": {
+            "MainPID": "2392708",
+            "ActiveState": "active",
+            "InvocationID": "95d9184e577043728ba158c4586cf7b0",
+            "started": false,
+            "inputsSha256": "b4622ebe8f3c578aa14abb0bc751aa7999be48f046cab9de8b041ab51cfc2745",
+            "preflightSha256": "ae8e8c7db41cd4458d24ca9283c4f60b171f6db34fb421ea1b5d376ac388f6c3"
+        },
+        "check235": {
+            "MainPID": "2394003",
+            "ActiveState": "active",
+            "InvocationID": "9518e486ce8e482ab2f77d531b794ec4",
+            "started": false,
+            "inputsSha256": "f5ca05afe47d126f84c725771be2e6ab299a2c6a8077142cd40bc6c1ce1ed392",
+            "preflightSha256": "6c8f764b747837f8b9adaef96ed8239c2ad35f3fb39c21b3fccb2f0c11b00375"
+        }
+    },
+    "checks": [
+        {
+            "log": "resume232/regression.log",
+            "ok": 24,
+            "sha256": "ce46357db9f154757757bec680a4a76db71df14d8466a2681fa2454a8929e797"
+        },
+        {
+            "log": "resume232/reopen02.log",
+            "ok": 11,
+            "sha256": "184f768fc1ff9dc1f241105defb23184a96b11ea7cc88fbaf26d70dc0b65f45f"
+        },
+        {
+            "log": "quarantine233/regression.log",
+            "ok": 5,
+            "sha256": "173723c51405459d7776f373751eefb956edf91c4da71db14fd901bfc7e979b3"
+        },
+        {
+            "log": "db234/regression.log",
+            "ok": 11,
+            "sha256": "75d2965e9bdbafec3a7afc07c6b44d2efcc8c69835e0bc890edad7ce62bed2de"
+        }
+    ],
+    "initialReopenSkipped": 11,
+    "retriedWithCheckpointDaa": 24338,
+    "guardNegatives": 4,
+    "guardLogSha256": "13938f7cd8901ce21e8540018e109e2d207b2fd070b4d1497df6fafa8cc5369d",
+    "observerInputs": "a773fb161c9de1dd8493f23f49d32e9df32bb8ac733a71dbc32d8fb293de3cab",
+    "testsPlanned": {
+        "baseline": 50,
+        "paid": 138,
+        "overlap": 16,
+        "unique": 172,
+        "corePendingSeparate": 54
+    },
+    "dbOpened": false,
+    "publicDeployment": false,
+    "releaseQualified": false
+}

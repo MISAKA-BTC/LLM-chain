@@ -56,6 +56,22 @@ class Transfer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_page_evidence(commit, dict(transfer=receipt))
 
+    def test_current_transfer_requires_matching_helper_and_receiver_pages(self):
+        import testnet12_ibd_transfer as transfer
+
+        commit = "7ad4e4638f3aba175d4fbdded8594f1297669093"
+        self.assertEqual(transfer.INTEGRATED, commit)
+        node = dict(sourceCommit=commit, profileSha256="profile")
+        cfg = dict(candidateNode=node, helperCommit=commit, copyMode="overlay")
+        transfer.verify_candidate(cfg, "profile")
+        for helper in (transfer.BASELINE, transfer.PREVIOUS, transfer.RC1):
+            with self.assertRaises(ValueError):
+                transfer.verify_candidate(dict(cfg, helperCommit=helper), "profile")
+        for value in (None, 1, False):
+            with self.assertRaises(ValueError):
+                transfer.verify_page_evidence(commit, dict(transfer=dict(decodedPagesMatched=value)))
+        transfer.verify_page_evidence(commit, dict(transfer=dict(decodedPagesMatched=True)))
+
     def test_local_shutdown_only_after_stop(self):
         peer = b"IBD with peer 127.0.0.1:42911 completed with error: peer connection is closed\n"
         warning = b"IBD with headers proof from 127.0.0.1:42911 was unsuccessful (peer connection is closed)\n"

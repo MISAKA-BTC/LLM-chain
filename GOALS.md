@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 16:31 JST　公開保留**　[復旧の待機と旧公開4台の再観測](docs/maintenance/testnet12-sessions-1216.md#t12-1217-236)。選択DAA 31,361でMAD2認可0/7。起動・同期・MAD2等の検査はMac・Linux各113件成功。配備未実施。
+
 **12月17日 16:19 JST　公開保留**　[Linux修正版の型検査と隔離35の入力固定](docs/maintenance/testnet12-sessions-1216.md#t12-1217-231)。Linux未実行54件は別途追跡。Macは全体回帰の完了待ち。
 
 **12月17日 16:10 JST　公開保留**　[Mac修正版の実モデルと部分回帰](docs/maintenance/testnet12-sessions-1216.md#t12-1217-mac230)。実モデルを含む562件成功。ノード残件を実行中。Linuxは50/104件。

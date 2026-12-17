@@ -111,6 +111,18 @@ class OrdinaryLauncher(unittest.TestCase):
                 self.live.assert_called_with(unit, self.new)
                 (self.new / "start-candidate").unlink()
 
+    def test_matching_digest_does_not_make_the_baseline_the_current_build(self):
+        self.fixture(launch.RELAY)
+        baseline = "846fca09e88e2e9de623207d595047a1b255fb17"
+        self.assertEqual(launch.CANDIDATE, "7ad4e4638f3aba175d4fbdded8594f1297669093")
+        with self.assertRaisesRegex(ValueError, "unknown ordinary source"):
+            launch.inspect_running(launch.RELAY, baseline, self.sha)
+        data = b"old candidate " + baseline.encode()
+        (self.new / "kaspad").write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "embedded source commit"):
+            launch.stage(launch.RELAY, digest(data))
+        self.assertFalse((self.new / "start-candidate").exists())
+
     def test_old_candidate_and_mislabelled_binary_are_refused(self):
         self.fixture(launch.RELAY)
         with self.assertRaisesRegex(ValueError, "unknown ordinary source"):

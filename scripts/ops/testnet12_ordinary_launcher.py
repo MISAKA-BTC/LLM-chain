@@ -16,7 +16,7 @@ import testnet12_candidate_launcher as previous
 
 OLD = Path("/root/palw-node-candidate-2b67d21d6")
 ORIGINAL = "2b67d21d62e08d232139eed1afa4c9e1469e9e29"
-CANDIDATE = "846fca09e88e2e9de623207d595047a1b255fb17"
+CANDIDATE = "7ad4e4638f3aba175d4fbdded8594f1297669093"
 NEW = Path("/root") / ("palw-node-candidate-" + CANDIDATE[:9])
 IBM = "misaka-t12-node0.service"
 RELAY = "kaspad-t12.service"
