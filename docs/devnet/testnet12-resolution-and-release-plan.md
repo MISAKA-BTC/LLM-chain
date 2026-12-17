@@ -1,5 +1,7 @@
 # Testnet12 障害の解決と公開までの実行計画
 
+**12月17日 20:55 JST　初回公開の確認範囲を改訂**　[短時間確認と公開後の実測](../maintenance/testnet12-release-checks-1216.md#t12-quick-1217)。今回の公開判定から長時間実測待ちを外す。従来の記録・試験合否と合意規則を維持する。公開操作は未実施。
+
 ## 無人連続運転を妨げる要因
 
 公開候補の計画には、役務ごとの処理時間、期限別の共有枠、資金拘束・資料・配送待ちの流入と解放を含める。末尾の未決Courtによるpinは原契約の解除・裁定まで追う。 [状態遷移と依存](testnet12-cycle-dependencies.md)・[モデル別実測](testnet12-model-throughput.md)・[公開枠と累積義務](testnet12-public-capacity-evidence.md)

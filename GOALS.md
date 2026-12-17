@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 20:55 JST　初回公開の確認範囲を改訂**　[短時間確認と公開後の実測](docs/maintenance/testnet12-release-checks-1216.md#t12-quick-1217)。今回の公開判定から長時間実測待ちを外す。従来の記録・試験合否と合意規則を維持する。公開操作は未実施。
+
 **12月17日 20:02 JST　公開保留**　[TX-09の出金保護と選択履歴の照合を修正](docs/maintenance/testnet12-sessions-1216.md#t12-1217-255)。Mac・Linuxの合成回帰は各32件成功。実支払い・同時負荷は未測定。
 
 **12月17日 19:03 JST　公開保留**　[MacのT-N1支払権とFinalの検査が成功](docs/maintenance/testnet12-sessions-1216.md#t12-1217-253)。通常設定での支払い試験とLinux releaseを継続中。
