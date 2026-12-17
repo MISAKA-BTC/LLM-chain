@@ -1,0 +1,15 @@
+{
+  "first": "2026-12-17T16:45:03.289260+00:00",
+  "full24Hours": false,
+  "last": "2026-12-17T17:30:02.804456+00:00",
+  "matched": 9,
+  "maxOomKills": 0,
+  "maxRestarts": 0,
+  "mismatchRound": 5,
+  "recheck": "2026-12-17T17:24:54.324310+00:00",
+  "rounds": 10,
+  "sameHistory": 4,
+  "samplePrefixSha256": "8f8482bd26cfa86ae21b82008c4dfff97d4ee30ea1a04656f9c676a4ab78ea04",
+  "selectedChild": "b9312e8c27254f77bd01731c3fc3523be99bec2bd2fd4758f52ed13a06b67f5b829da5f320e3ee67ac188dd847de6c26235bd20515e4abb47fec538b06d6aa89",
+  "selectedParent": "e71c0449e43895d0b24c72e406c995dd44f5d51757f121823fdd4312df9ea8c776d992d5f70855b5c25bc9622ab1bd2c4f0fea8e3c0f765e9018547b2fa38d86"
+}
