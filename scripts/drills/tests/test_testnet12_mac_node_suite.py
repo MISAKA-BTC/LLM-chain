@@ -9,6 +9,21 @@ from testnet12_mac_node_suite import NOTIFY, PIN, SHA, TREE, check_log, failed_r
 
 
 class NodeSuiteTests(unittest.TestCase):
+    def test_zero_single_and_multiple_catalogs(self):
+        from testnet12_mac_node_suite import listing
+        for names, summary in (([], "0 tests"), (["a"], "1 test"), (["a", "b"], "2 tests")):
+            body = "".join(f"{name}: test\n" for name in names) + ("\n" if names else "")
+            data = (body + summary + ", 0 benchmarks\n").encode()
+            with patch("subprocess.check_output", return_value=data):
+                self.assertEqual(listing("test", [], hashlib.sha256(data).hexdigest()), names)
+                with self.assertRaises(ValueError):
+                    listing("test", [], "0"*64)
+        for data in (b"a: test\n\n1 tests, 0 benchmarks\n", b"a: test\na: test\n\n2 tests, 0 benchmarks\n",
+                     b"junk\n0 tests, 0 benchmarks\n", b"0 tests, 1 benchmarks\n"):
+            with patch("subprocess.check_output", return_value=data), self.assertRaises(ValueError):
+                listing("test", [])
+
+
     def test_short_private_socket_workspace_ignores_long_home(self):
         with tempfile.TemporaryDirectory(dir=Path("/tmp").resolve()) as root:
             base = Path(root).resolve()

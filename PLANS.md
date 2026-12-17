@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月17日 16:10 JST　公開保留**　[Mac修正版の実モデルと部分回帰](docs/maintenance/testnet12-sessions-1216.md#t12-1217-mac230)。実モデルを含む562件成功。ノード残件を実行中。Linuxは50/104件。
+
 **12月17日 16:06 JST　公開保留**　[隔離35のビルド再照合とLinux保護停止](docs/maintenance/testnet12-sessions-1216.md#t12-1217-review35)。Mac隔離用4本を照合。Linux 50/104件、残り54件はコンパイル中に停止。
 
 **12月17日 15:59 JST　公開保留**　[隔離35の事前検査とLinux残件](docs/maintenance/testnet12-sessions-1216.md#t12-1217-pre35)。修正版の再接続模擬試験8件成功。実走前。

@@ -46,9 +46,11 @@ def listing(executable, options, expected=None):
     data = subprocess.check_output([executable, "--list", *options], stdin=subprocess.DEVNULL, timeout=30)
     if expected:
         need(hashlib.sha256(data).hexdigest() == expected, "catalog changed")
-    names = re.findall(r"^([A-Za-z0-9_:]+): test$", data.decode(), re.M)
-    need(len(names) == len(set(names)) and data.decode().strip().endswith(f"\n{len(names)} tests, 0 benchmarks"),
-         "unexpected libtest catalog")
+    lines = data.decode().splitlines()
+    names = [line[:-6] for line in lines if re.fullmatch(r"[A-Za-z0-9_:]+: test", line)]
+    summary = f"{len(names)} test" + ("" if len(names) == 1 else "s") + ", 0 benchmarks"
+    expected_lines = [name + ": test" for name in names] + ([""] if names else []) + [summary]
+    need(len(names) == len(set(names)) and lines == expected_lines, "unexpected libtest catalog")
     return names
 
 
