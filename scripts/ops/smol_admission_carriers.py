@@ -293,13 +293,147 @@ def binding_at_header(args, rpc, header, expected_parent, manifest, directory):
     return read_admission(context, manifest, rpc, parent_header['daaScore'])['bindingReview']
 
 
-def verify_binding(args, rpc):
-    reservation = lookup(args.db, 'binding')
-    parent_daa, tip = snapshot(rpc, args.parent, args.header, include_sink=True)
+def binding_state_roots(rpc, header):
+    """Open the V22 classes commitment and locate the staged-court root in that same state."""
+    from paid_devnet_resume import wire_bytes
+    proof = rpc.call('getPalwStateProof', dict(blockHash=header['hash'], collection='classes'))
+    require(proof['available'] is True and proof['collection'] == 'classes'
+            and proof['blockHash'] == proof['header']['hash'] == header['hash'], 'missing historical class opening')
+    pre = wire_bytes(proof['statePreimage'])
+    require(pre[:2] == b'\x16\0' and hashlib.blake2b(pre, key=b'misaka-palw/state-v2/state-root/v1').hexdigest()
+            == proof['header']['palwStateRoot'] == header['palwStateRoot'], 'wrong binding parent commitment')
+    # See palw_state_v2::palw_collection_root_of_entries_v1 and PalwClassStateV2.
+    rows = proof['rows']
+    h = hashlib.blake2b(key=b'misaka-palw/state-v2/collection/v1')
+    h.update(struct.pack('<Q7sQ', 7, b'classes', len(rows)))
+    seen = set()
+    for row in rows:
+        key, value = wire_bytes(row['key']), wire_bytes(row['value'])
+        require(len(key) == 64 and key not in seen, 'invalid binding class opening')
+        seen.add(key)
+        for raw in (key, value):
+            h.update(struct.pack('<Q', len(raw)))
+            h.update(raw)
+        if key.hex() == CLASS:
+            require(value[:64].hex() == INVENTORY, 'historical binding inventory differs')
+    require(bytes.fromhex(CLASS) in seen and h.digest() == pre[130:194], 'wrong binding classes commitment')
+    tag = b'staged_public_courts/v1'
+    require(pre.count(tag) <= 1, 'ambiguous staged court commitment')
+    staged = pre.partition(tag)[2][:64] if tag in pre else None
+    require(staged is None or len(staged) == 64, 'truncated staged court commitment')
+    return dict(classes=h.hexdigest(), stagedCourts=staged.hex() if staged else None)
+
+
+def binding_transition(args, rpc, tip, review_daa, accepted, child, ids, body, transaction):
+    """The ordinary CLI refuses past sinks. Use selected acceptance and its two adjacent commitments.
+
+    TirClassContainerBoundV1 writes once, with the accepting DAA. A duplicate
+    is a no-op. Require a strictly isolated score and unique lifecycle origin.
+    """
+    from testnet12_dag_sources import source_groups
+    v = accepted['verboseData']
+    parent = v['selectedParentHash']
+    prior = block(rpc, parent)['header']
+    at = accepted['header']['daaScore']
+    scores = (prior['daaScore'], at, child['header']['daaScore'])
+    require(prior['hash'] == parent and child['verboseData']['isChainBlock'] is True
+            and all(type(n) is int and 0 <= n < 2**64 for n in scores)
+            and scores[0] < at < scores[2] <= review_daa, 'ambiguous binding acceptance DAA')
+    page = rpc.call('getVirtualChainFromBlockV2', dict(startHash=parent, dataVerbosityLevel='Low', minConfirmationCount=0))
+    require(page['removedChainBlockHashes'] == [] and page['addedChainBlockHashes'][:1] == [args.accepting_block]
+            and page['chainBlockAcceptedTransactions'], 'missing binding acceptance origins')
+    origins = page['chainBlockAcceptedTransactions'][0]
+    lifecycle = []
+    accepted_ids = set(ids)
+
+    def read(digest):
+        src = body if digest == args.carrier_block else block(rpc, digest, True)
+        require(src['header']['hash'] == digest, 'binding source moved')
+        for tx in src['transactions']:
+            txid = tx['verboseData']['transactionId']
+            if txid in accepted_ids and tx['subnetworkId'] == '4b' + '00'*19:
+                lifecycle.append((digest, txid))
+        return src
+
+    # The blue/red lists alone are not execution order. Use the accepted
+    # source order and check every source against the actual mergeset.
+    sources = list(dict.fromkeys(tx['verboseData']['blockHash'] for tx in origins['acceptedTransactions']))
+    require(sources[:1] == [parent] and set(sources[1:]) <= set(v['mergeSetBluesHashes'] + v['mergeSetRedsHashes']),
+            'binding acceptance outside mergeset')
+    step = dict(block=args.accepting_block, securityParent=parent, merged=sources[1:])
+    _, owners = source_groups(read, step, ids, origins)
+    txid = transaction['verboseData']['transactionId']
+    require(lifecycle == [(args.carrier_block, txid)]
+            and owners[txid] == (args.carrier_block, transaction['verboseData']['hash']),
+            'ambiguous binding lifecycle origin')
+    before = binding_state_roots(rpc, accepted['header'])
+    after = binding_state_roots(rpc, child['header'])
+    require(after['stagedCourts'] and before['stagedCourts'] != after['stagedCourts'],
+            'missing binding court transition')
+    response = rpc.call('getPalwFenceSchedule', dict(view='mad2-admission', key=CLASS))
+    require(response['available'] is True and response['found'] is True, 'missing selected binding')
+    status = json.loads(response['viewJson'])
+    model = status['model']
+    binding = model.get('containerBinding')
+    require(status['kind'] == 'palwMad2Admission' and status['selectedBlock'] == tip
+            and type(status['selectedDaa']) is int and status['selectedDaa'] == review_daa
+            and model['model'] == CLASS and model['registeredTirInventoryRoot'] == INVENTORY
+            and isinstance(binding, dict) and binding.get('containerRoot') == CONTAINER
+            and type(binding.get('boundDaa')) is int and binding['boundDaa'] == at,
+            'selected immutable container or original binding DAA differs')
+    return dict(before=before, after=after, boundDaa=at, acceptedTransactionHash=owners[txid][1],
+                uniqueLifecycleOrigin=True, historicalBindingRowsRead=False)
+
+
+def override_audit(args, rpc, *, budget):
     with TemporaryDirectory() as temp:
+        cli = EnrollmentCli(args, Path(temp))
         manifest = Path(temp) / 'manifest.json'
         freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
-        review = read_admission(args, manifest, rpc, parent_daa)
+        fields = ('genesisHash', 'consensusParamsId', 'consensusScheduleId')
+        start = rpc.call('getPalwNodeStatus')
+        status = {k: start[k] for k in fields}
+        point = snapshot(rpc, args.parent, args.header, include_sink=True)
+
+        def guard():
+            for path in (cli.profile, args.override_params_file):
+                require(hashlib.sha256(path.read_bytes()).digest() == cli.digest, 'binding audit profile changed')
+            check_live_profile(status, rpc)
+            require(snapshot(rpc, args.parent, args.header, include_sink=True) == point,
+                    'selected tip changed during profile audit')
+
+        guard()
+        parent_daa, tip = point
+        review = cli.review_parent(args, tip, manifest, rpc, parent_daa, stage='verify-binding')
+        require(all(review[k] == status[k] for k in fields), 'binding CLI differs from pinned profile')
+        guard()
+        binding = _verify_binding(args, rpc, review, point)
+        guard()
+        result = _verify_budget(args, rpc, binding, guard) if budget else binding
+        if budget:
+            guard()
+        result['profileReview'] = dict(sha256=cli.digest.hex(), consensusParamsId=status['consensusParamsId'],
+                                       consensusScheduleId=status['consensusScheduleId'], reviewDaa=review['reviewDaa'],
+                                       transition=binding.pop('bindingTransition'))
+        return result
+
+
+def verify_binding(args, rpc):
+    if getattr(args, 'override_params_file', None) is not None:
+        return override_audit(args, rpc, budget=False)
+    return _verify_binding(args, rpc)
+
+
+def _verify_binding(args, rpc, reviewed=None, point=None):
+    reservation = lookup(args.db, 'binding')
+    parent_daa, tip = point or snapshot(rpc, args.parent, args.header, include_sink=True)
+    review = reviewed
+    if review is None:
+        require(getattr(args, 'override_params_file', None) is None, 'missing override review')
+        with TemporaryDirectory() as temp:
+            manifest = Path(temp) / 'manifest.json'
+            freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
+            review = read_admission(args, manifest, rpc, parent_daa)
     check_binding(review, 'verify-binding')
     accepted = block(rpc, args.accepting_block)
     verbose = accepted['verboseData']
@@ -328,24 +462,29 @@ def verify_binding(args, rpc):
     child = block(rpc, added[1])
     require(child['header']['hash'] == added[1] and child['verboseData']['selectedParentHash'] == args.accepting_block,
             'wrong child for binding post-state')
-    with TemporaryDirectory() as temp:
-        directory = Path(temp)
-        manifest = directory / 'manifest.json'
-        freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
-        before = binding_at_header(args, rpc, accepted['header'], parent, manifest, directory)
-        after = (review['bindingReview'] if args.parent == args.accepting_block and tip == added[1]
-                 else binding_at_header(args, rpc, child['header'], args.accepting_block, manifest, directory))
-    require(before['class'] == CLASS and before['inventory'] == INVENTORY and before['container'] is None,
-            'class already bound or differs before the reserved transaction')
-    require(after['class'] == CLASS and after['inventory'] == INVENTORY and after['container'] == CONTAINER,
-            'binding did not take effect at the accepting block')
+    extra = {}
+    if reviewed is not None:
+        extra['bindingTransition'] = binding_transition(args, rpc, tip, review['reviewDaa'], accepted, child,
+                                                        ids, body, matches[0])
+    else:
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            manifest = directory / 'manifest.json'
+            freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
+            before = binding_at_header(args, rpc, accepted['header'], parent, manifest, directory)
+            after = (review['bindingReview'] if args.parent == args.accepting_block and tip == added[1]
+                     else binding_at_header(args, rpc, child['header'], args.accepting_block, manifest, directory))
+        require(before['class'] == CLASS and before['inventory'] == INVENTORY and before['container'] is None,
+                'class already bound or differs before the reserved transaction')
+        require(after['class'] == CLASS and after['inventory'] == INVENTORY and after['container'] == CONTAINER,
+                'binding did not take effect at the accepting block')
     require(snapshot(rpc, args.parent, args.header, include_sink=True) == (parent_daa, tip),
             'selected tip changed during binding audit')
     return dict(selectedTip=tip, selectedParent=args.parent, stateCommitment=args.header, model=CLASS,
                 container=CONTAINER, transactionId=txid, carrierBlock=args.carrier_block, acceptingBlock=args.accepting_block,
                 beforeCommitment=accepted['header']['palwStateRoot'], afterCommitment=child['header']['palwStateRoot'],
                 postStateHeader=added[1], acceptingDaa=accepted['header']['daaScore'], feeInput=source, feeSompi=reservation['fee'],
-                changeOutpoint=txid + ':0', changeSompi=change)
+                changeOutpoint=txid + ':0', changeSompi=change, **extra)
 
 
 def binding_preflight(args, rpc):
@@ -455,10 +594,10 @@ class EnrollmentCli:
         if stage == 'enrollment':
             review = self.review(tip, manifest, rpc)
         else:
-            require(stage in ('binding', 'proposal', 'vote'), 'unexpected MAD2 review stage')
+            require(stage in ('binding', 'verify-binding', 'proposal', 'vote'), 'unexpected MAD2 review stage')
             review, daa = self._observe(tip, manifest, rpc)
             check_review_clock(review, daa)
-            if stage != 'binding':
+            if stage not in ('binding', 'verify-binding'):
                 # The one-time enrollment window can already be closed. The
                 # enrolled committee and a pending ballot have their own terms.
                 require(review.get('commonAdmissionActive') is True and review.get('marketMigrationActive') is True,
@@ -467,6 +606,11 @@ class EnrollmentCli:
         require(review['daa'] == parent_daa and review['selectedParent'] == args.parent
                 and review.get('committeeConsentTransactionPresent') is False
                 and 'enrollmentEligibilityError' in review, 'MAD2 initial review differs')
+        # A historical binding audit does not authorize a new operation or
+        # depend on current enrollment eligibility or committee membership.
+        if stage == 'verify-binding':
+            check_binding(review, stage)
+            return review
         return validate_admission(review, args, stage, proposal_authority)
 
 
@@ -911,9 +1055,18 @@ def verify_assignment(args, rpc):
 
 def verify_budget(args, rpc):
     """Reconcile all five accepted fees and the permitted change ancestry at one selected tip."""
-    binding = verify_binding(args, rpc)
+    if getattr(args, 'override_params_file', None) is not None:
+        return override_audit(args, rpc, budget=True)
+    return _verify_budget(args, rpc, verify_binding(args, rpc))
+
+
+def _verify_budget(args, rpc, binding, guard=None):
     vote = verify_vote(args, rpc)
+    if guard:
+        guard()
     enrollment = verify_enrollment(args, rpc, decision_yes=vote['yes'])
+    if guard:
+        guard()
     tip = binding['selectedTip']
     require(tip == enrollment['selectedTip'] == vote['selectedTip'], 'different selected tips in fee audit')
     ids = [binding['transactionId'], enrollment['transactionId'], *vote['proposalTransactionIds'], vote['voteTransactionId']]
@@ -959,7 +1112,7 @@ def main():
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
     parser.add_argument('--cli', type=Path, help='reviewed Linux RC1 misaka CLI for public MAD2 carriers')
-    parser.add_argument('--override-params-file', type=Path, help='same JSON override as the running node for binding review or MAD2 preparation')
+    parser.add_argument('--override-params-file', type=Path, help='same JSON override as the running node for binding review, fee audit or MAD2 preparation')
     parser.add_argument('--borsh-port', type=int, help='loopback wRPC Borsh port for the same node')
     parser.add_argument('--bond-consent-transaction', type=Path, help='separately authorized, already signed committee carrier')
     parser.add_argument('--db', type=Path)
@@ -974,8 +1127,8 @@ def main():
         parser.add_argument('--'+flag)
     parser.add_argument('--rpc-port', type=int, default=26314)
     args = parser.parse_args()
-    if args.override_params_file is not None and args.stage not in ('review-binding', *COMMANDS):
-        parser.error('--override-params-file is only supported for review-binding and MAD2 preparation')
+    if args.override_params_file is not None and args.stage not in ('review-binding', 'verify-binding', 'verify-budget', *COMMANDS):
+        parser.error('--override-params-file is only supported for binding review, fee audit and MAD2 preparation')
     if args.stage in ('verify-enrollment', 'verify-proposal', 'verify-vote', 'verify-assignment'):
         if args.stage == 'verify-assignment' and not args.assignment_sompi:
             parser.error('verify-assignment requires the expected --assignment-sompi')
@@ -999,6 +1152,8 @@ def main():
     elif args.stage in ('verify-binding', 'verify-budget'):
         if not all((args.db, args.accepting_block, args.carrier_block)):
             parser.error(f'{args.stage} requires --db, --accepting-block and --carrier-block')
+        if args.override_params_file is not None and not (args.cli and args.borsh_port):
+            parser.error('override audit requires --cli and --borsh-port')
     elif not args.request or not args.db or args.fee_outpoint:
         parser.error('carrier preparation requires --request and --db')
     rpc = WsRpc(port=args.rpc_port)

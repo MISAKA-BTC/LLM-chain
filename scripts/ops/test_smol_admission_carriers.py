@@ -1,5 +1,6 @@
 import hashlib
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -1130,6 +1131,144 @@ class FundingTests(unittest.TestCase):
             {'transaction':{'inputs':[{'previousOutpoint':point}]}}]}]}]
         with self.assertRaisesRegex(ValueError,'already pending'):
             spendable(rpc, [{'point':point}], **self.LOCK_CLOCK)
+
+
+class OverrideAuditTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.parent, self.accept, self.tip, self.coinbase, self.txid = [f'{i:0128x}' for i in range(1, 6)]
+        self.profile = dict(genesisHash=TESTNET12_GENESIS, consensusParamsId='a1'*32, consensusScheduleId='a2'*32)
+        self.args = SimpleNamespace(db=root/'fees', cli=root/'cli', borsh_port=2, override_params_file=root/'profile',
+                                    manifest=root/'manifest', carriage=root/'state', parent=self.accept, state_root='cc'*64,
+                                    carrier_block=self.parent, accepting_block=self.accept)
+        self.args.cli.write_bytes(b'cli')
+        self.args.override_params_file.write_bytes(b'override')
+        self.args.carriage.write_bytes(b'selected')
+        self.args.manifest.write_bytes(b'manifest')
+        self.review = dict(self.profile, selectedParent=self.accept, daa=32002, reviewDaa=32003,
+                           committeeConsentTransactionPresent=False, enrollmentEligibilityError='already enrolled',
+                           bindingReview={'class': CLASS, 'container': CONTAINER, 'inventory': INVENTORY})
+        self.live = dict(kind='palwMad2Admission', selectedBlock=self.tip, selectedDaa=32003, model=dict(
+            model=CLASS, registeredTirInventoryRoot=INVENTORY, containerBinding=dict(containerRoot=CONTAINER, boundDaa=32002)))
+        source, value = next(iter(ROOTS.items()))
+        prev, idx = source.split(':')
+        reserve(self.args.db, [('binding', self.txid, source, 10)])
+        self.txs = [dict(verboseData=dict(blockHash=self.parent, transactionId=self.coinbase, hash='da'*64),
+                         subnetworkId='01'+'00'*19),
+                    dict(verboseData=dict(blockHash=self.parent, transactionId=self.txid, hash='db'*64),
+                         subnetworkId='4b'+'00'*19, payload=FundingTests().binding_payload(),
+                         inputs=[dict(previousOutpoint=dict(transactionId=prev, index=int(idx)))],
+                         outputs=[dict(value=value-10, scriptPublicKey=SCRIPT)])]
+        self.proofs = {}
+        self.blocks = {self.parent:dict(header=dict(hash=self.parent, daaScore=32001), transactions=self.txs)}
+        for n, (block_id, parent) in enumerate(((self.accept, self.parent), (self.tip, self.accept))):
+            def field(raw):
+                return struct.pack('<Q', len(raw)) + raw
+            raw = field(b'classes') + struct.pack('<Q', 1) + field(bytes.fromhex(CLASS)) + field(bytes.fromhex(INVENTORY))
+            digest = hashlib.blake2b(raw, key=b'misaka-palw/state-v2/collection/v1').digest()
+            pre = b'\x16\x00' + bytes(128) + digest + b'staged_public_courts/v1' + bytes([n+1])*64
+            commitment = hashlib.blake2b(pre, key=b'misaka-palw/state-v2/state-root/v1').hexdigest()
+            header = dict(hash=block_id, daaScore=32002+n, palwStateRoot=commitment)
+            self.blocks[block_id] = dict(header=header, verboseData=dict(isChainBlock=True, selectedParentHash=parent,
+                                                                      mergeSetBluesHashes=[parent], mergeSetRedsHashes=[]))
+            self.proofs[block_id] = dict(available=True, blockHash=block_id, header=header, collection='classes',
+                                         statePreimage=pre.hex(), rows=[dict(key=CLASS, value=INVENTORY)])
+        self.args.header = commitment
+        self.sink = self.tip
+        self.rpc = Mock(call=self.call)
+        self.change = lambda frozen: None
+        for stub in (patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(b'manifest').hexdigest(),)),
+                     patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'cli').hexdigest()),
+                     patch('smol_admission_carriers.subprocess.check_output', side_effect=self.native),
+                     patch('smol_admission_carriers.subprocess.run', side_effect=AssertionError('unexpected funding')),
+                     patch('smol_admission_carriers.read_admission', side_effect=AssertionError('used fixture')),
+                     patch('smol_admission_carriers.binding_at_header', side_effect=AssertionError('used fixture'))):
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def native(self, command):
+        self.assertEqual(command[command.index('mining')+1], 'review-mad2-enrollment')
+        self.assertEqual(command[command.index('--pinned-block')+1], self.tip)
+        frozen = Path(command[command.index('--override-params-file')+1])
+        self.assertNotEqual(frozen, self.args.override_params_file)
+        self.assertEqual(frozen.read_bytes(), b'override')
+        self.change(frozen)
+        return json.dumps(self.review)
+
+    def call(self, method, params=None):
+        if method == 'getServerInfo':
+            return dict(isSynced=True)
+        if method == 'getBlockDagInfo':
+            return dict(network='testnet-12', sink=self.sink)
+        if method == 'getPalwNodeStatus':
+            return self.profile
+        if method == 'getBlock':
+            return dict(block=self.blocks[params['hash']])
+        if method == 'getPalwStateCarriage':
+            return dict(available=True, offset=0, totalBytes=8, header=dict(hash=self.tip),
+                        parentHeader=dict(hash=self.accept), stateRoot=self.args.state_root, bytes=b'selected'.hex())
+        if method == 'getPalwStateProof':
+            return self.proofs[params['blockHash']]
+        if method == 'getVirtualChainFromBlock':
+            return dict(removedChainBlockHashes=[], addedChainBlockHashes=[self.accept,self.tip],
+                        acceptedTransactionIds=[dict(acceptingBlockHash=self.accept,
+                                                     acceptedTransactionIds=[tx['verboseData']['transactionId'] for tx in self.txs])])
+        if method == 'getVirtualChainFromBlockV2':
+            return dict(removedChainBlockHashes=[], addedChainBlockHashes=[self.accept,self.tip],
+                        chainBlockAcceptedTransactions=[dict(chainBlockHeader=dict(hash=self.accept), acceptedTransactions=self.txs)])
+        if method == 'getPalwFenceSchedule':
+            return dict(available=True, found=True, viewJson=json.dumps(self.live))
+        self.fail(method)
+
+    def test_override_uses_current_cli_and_selected_history_without_reserving(self):
+        before = self.args.db.read_bytes()
+        result = verify_binding(self.args, self.rpc)
+        self.assertEqual(result['feeSompi'], 10)
+        self.assertEqual(result['profileReview']['sha256'], hashlib.sha256(b'override').hexdigest())
+        transition = result['profileReview']['transition']
+        self.assertTrue(transition['uniqueLifecycleOrigin'])
+        self.assertFalse(transition['historicalBindingRowsRead'])
+        self.assertEqual(transition['boundDaa'], 32002)
+        self.assertEqual(before, self.args.db.read_bytes())
+
+    def test_override_refuses_profile_and_tip_switches(self):
+        for source in (False, True):
+            self.args.override_params_file.write_bytes(b'override')
+            self.change = lambda path: (self.args.override_params_file if source else path).write_bytes(b'replaced')
+            with self.assertRaisesRegex(ValueError, 'profile changed'):
+                verify_binding(self.args, self.rpc)
+        self.args.override_params_file.write_bytes(b'override')
+        self.change = lambda _: setattr(self, 'sink', self.accept)
+        with self.assertRaisesRegex(ValueError, 'sink'):
+            verify_binding(self.args, self.rpc)
+        self.sink = self.tip
+        self.change = lambda _: self.profile.update(consensusParamsId='e1'*32)
+        with self.assertRaisesRegex(ValueError, 'running node'):
+            verify_binding(self.args, self.rpc)
+
+    def test_ambiguous_duplicate_or_uncommitted_transition_is_held(self):
+        for data, change, why in (
+                (self.blocks[self.parent]['header'], dict(daaScore=32002), 'ambiguous'),
+                (self.blocks[self.tip]['header'], dict(daaScore=32002), 'clock'),
+                (self.proofs[self.accept]['rows'][0], dict(value='50'*64), 'inventory'),
+                (self.proofs[self.tip], dict(statePreimage='00'), 'commitment'),
+                (self.live['model']['containerBinding'], dict(boundDaa=32001), 'original binding'),
+                (self.live, dict(selectedBlock=self.parent), 'original binding')):
+            with self.subTest(change=change), patch.dict(data, change), self.assertRaisesRegex(ValueError, why):
+                verify_binding(self.args, self.rpc)
+        self.txs.append(dict(verboseData=dict(blockHash=self.parent, transactionId='61'*64, hash='62'*64),
+                             subnetworkId='4b'+'00'*19))
+        with self.assertRaisesRegex(ValueError, 'ambiguous binding lifecycle'):
+            verify_binding(self.args, self.rpc)
+
+    def test_budget_rechecks_the_same_profile_after_vote(self):
+        def vote(*_):
+            self.profile.update(consensusScheduleId='af'*32)
+            return dict(yes=True)
+        with patch('smol_admission_carriers.verify_vote', side_effect=vote), self.assertRaisesRegex(ValueError, 'running node'):
+            verify_budget(self.args, self.rpc)
 
 
 if __name__ == '__main__':
