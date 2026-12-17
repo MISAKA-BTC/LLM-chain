@@ -69,10 +69,12 @@ class TestFollow(unittest.TestCase):
     def test_exact_hit_and_unreached_despite_virtual(self):
         for p in self.peers:
             p.scores[4:] = [30100]
+            p.chain = list(range(len(p.scores)))
         self.assertTrue(self.read()["reached"])
         for end in (4, 1):
             for p in self.peers:
                 p.scores = p.scores[:end]
+                p.chain = list(range(len(p.scores)))
             report = self.read()
             self.assertFalse(report["reached"])
             self.assertIsNone(report["edge"])
