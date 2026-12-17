@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 10:19 JST　公開保留**　plan32は無人推論2回、開始間隔609.143616秒。両方落選しClaim 0/2、8台停止・DB保全。Linux回帰とMacのWASMをコンパイル中。公開4台の採掘認可0/7。[実測と残件](docs/maintenance/testnet12-sessions-1216.md)。
+
 **12月17日 10:12 JST　公開保留**　plan32は1件目で推論し抽選落選、Claim 0/2。後継Jobの準備に移行。2件限定のためこの会期だけで合格できない。公開の旧報酬68行は台帳から再出力して一致。[実測と対象版](docs/maintenance/testnet12-sessions-1216.md)。
 
 **12月17日 10:07 JST　公開保留**　隔離8台の資本がDAA 1,452で有効化。事前検査通過、無人の通常workerを開始。公開旧版4台はDAA 31,217、採掘認可0/7。Linuxは72c77186eの回帰をコンパイル中、846fca09eは待機。[観測と検査順](docs/maintenance/testnet12-sessions-1216.md)。
