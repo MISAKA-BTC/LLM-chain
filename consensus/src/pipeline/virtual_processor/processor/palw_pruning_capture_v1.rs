@@ -37,6 +37,19 @@ impl PalwPruningCaptureFaultV1 {
     }
 }
 
+/// A local capacity refusal on an optional earlier anchor may be recoverable:
+/// the live tip has a different wire shape. Never swallow corruption, a missing
+/// row, or an error on the mandatory tip. The caller independently checks the
+/// selected key, state root, and each delta before publishing the replacement.
+fn optional_checkpoint<T>(read: Result<Option<T>, StoreError>) -> Result<Option<T>, PalwPruningCaptureFaultV1> {
+    match read {
+        Ok(Some(value)) => Ok(Some(value)),
+        Ok(None) => Err(PalwPruningCaptureFaultV1::Context("chosen snapshot anchor disappeared")),
+        Err(StoreError::LocalResourceUnavailable(_)) => Ok(None),
+        Err(error) => Err(PalwPruningCaptureFaultV1::store(error)),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PruningCaptureContextV1 {
     pruning_point: BlockHash,
@@ -111,7 +124,9 @@ impl VirtualStateProcessor {
         drop(pruning);
         drop(_import);
         let drained = next.is_none_or(|until| until >= daa);
-        debug!("PALW prefix GC: point={point} checkpoint={checkpoint} checkpoint_daa={daa} rows={count} drained={drained} next_expiry={next:?}");
+        debug!(
+            "PALW prefix GC: point={point} checkpoint={checkpoint} checkpoint_daa={daa} rows={count} drained={drained} next_expiry={next:?}"
+        );
         debug!(
             "PALW GC RocksDB: checkpoint={checkpoint} live_sst_bytes={:?} pending_compaction_bytes={:?}",
             self.db.property_int_value("rocksdb.live-sst-files-size").ok().flatten(),
@@ -228,14 +243,33 @@ impl VirtualStateProcessor {
         } else {
             false
         };
-        let (anchor_key, path, from_checkpoint) = match prior_path {
-            Some((key, path)) if use_prior => (key, path, true),
-            _ => (tip_key, tip_path.unwrap_or_else(build_tip_path), false),
+        let prior_anchor = match prior_path {
+            Some((key, path)) if use_prior => {
+                let loaded = optional_checkpoint(detached.load_pruning_snapshot_retained_v1(params))?;
+                if loaded.is_none() {
+                    info!("PALW: pruning snapshot {point} checkpoint capacity refused; trying verified tip");
+                }
+                loaded.map(|state| (key, path, true, state))
+            }
+            _ => None,
         };
-        let (tip, mut state) =
-            if from_checkpoint { detached.load_pruning_snapshot_retained_v1(params) } else { detached.load_tip_retained_v1(params) }
-                .map_err(PalwPruningCaptureFaultV1::store)?
-                .ok_or(PalwPruningCaptureFaultV1::Context("active PALW tip is absent"))?;
+        let (anchor_key, path, from_checkpoint, (tip, mut state)) = match prior_anchor {
+            Some(anchor) => anchor,
+            None => {
+                checkpoint()?;
+                // Admit the alternative before allocating a potentially long
+                // rollback path. Reuse an exact path built for the cost check.
+                let loaded = detached
+                    .load_tip_retained_v1(params)
+                    .map_err(PalwPruningCaptureFaultV1::store)?
+                    .ok_or(PalwPruningCaptureFaultV1::Context("active PALW tip is absent"))?;
+                if loaded.0 != tip_key.0 {
+                    return Err(PalwPruningCaptureFaultV1::Context("chosen snapshot anchor identity changed"));
+                }
+                checkpoint()?;
+                (tip_key, tip_path.unwrap_or_else(build_tip_path), false, loaded)
+            }
+        };
         // The compact identity selects cost only. Its state must still decode,
         // rebuild and match its recorded root through the ordinary native loader.
         // A concurrent changed row is retry, not an unauthenticated new anchor.
@@ -404,5 +438,22 @@ impl VirtualStateProcessor {
             return Err(PalwPruningCaptureFaultV1::Context("pruning capture interrupted before deletion"));
         }
         Ok(delete())
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+
+    #[test]
+    fn pruning_capture_only_retries_capacity_on_optional_checkpoint() {
+        assert_eq!(optional_checkpoint(Ok(Some(42))).unwrap(), Some(42));
+        assert_eq!(optional_checkpoint::<u8>(Err(StoreError::LocalResourceUnavailable("capacity".into()))).unwrap(), None);
+        assert!(matches!(optional_checkpoint::<u8>(Ok(None)), Err(PalwPruningCaptureFaultV1::Context(_))));
+        let bad = StoreError::DataInconsistency("bad root".into());
+        assert!(matches!(
+            optional_checkpoint::<u8>(Err(bad)),
+            Err(PalwPruningCaptureFaultV1::Store(StoreError::DataInconsistency(_)))
+        ));
     }
 }
