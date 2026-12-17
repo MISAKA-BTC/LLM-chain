@@ -716,6 +716,23 @@ mod tests {
             carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
                 });
             }
+            "palw_public_court" => {
+                // Keep the same T12 parent and later cycle in both height probes.
+                // The cycle must follow the Court cut and all three clock bindings
+                // must refer to the rescheduled carrier. Only the Court cut varies.
+                let (prior, mut stage) = crate::palw_gc2::public_court_activation_v1::fixture();
+                stage.activation_daa = at.daa_score();
+                stage.court.from_daa = at.daa_score();
+                stage.schedule.activation_daa = 10_000_000;
+                stage.profile.activation_daa = stage.schedule.activation_daa;
+                let clock = Params::fast_final600_schedule_id(&stage.schedule);
+                stage.profile.carrier_policy = clock;
+                stage.profile.review.as_mut().unwrap().clock_policy = clock;
+                stage.profile.retarget.as_mut().unwrap().clock_policy = clock;
+                stage.validate_against_params(&prior).unwrap();
+                params.palw_public_court = Some(stage);
+                params.palw_public_court_predecessor = Some(Box::new(prior));
+            }
             "palw_public_gc2" | "palw_public_gc2_maturity" | "palw_public_gc2_forfeiture" => {
                 use crate::palw_gc2::profile::{ForfeitureRules, MaturityRules};
                 let (prior, fixture) = crate::palw_gc2::public_activation::fixture();
