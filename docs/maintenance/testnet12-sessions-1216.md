@@ -1,5 +1,13 @@
 # Testnet12 公開までの作業計画と実測
 
+<a id="t12-1217-231"></a>
+## 12月17日 16:19 JST　Linux修正版の型検査と隔離35の入力固定
+
+- 対象 `7ad4e4638f3aba175d4fbdded8594f1297669093`、tree `5913f647f711ab08b7c095b5660f68e0425adddc`。Linux seat5の `gate231-7ad4e4638` は既存の03e8bfcfeと検証キャッシュを読み取り専用の下層に用いた。転送した差分pack SHA256 `2d53dff63748b5e2dddab268cbe51583b77b402e172428a1d1dec435c1137e92`。Rust 1.93.0で事前probe・Git fixture・Cargo.lock・埋め込み対象を照合、入力一覧SHA256 `9dec0b1b25ffe517dd7dfbf9cb510f46784a550aca2fa057b286d86db5dbb4b2`。
+- 16:13:02からEVMとprivate-integration-configの8パッケージでcargo check --testsを実行。成功後にEVM通常版kaspad・misaka・misaka-dnsseederの配布候補を同一ソースで直列ビルドする。CPU上限140%、MemoryHigh 7,680 MiB、MemoryMax 8,192 MiB、SwapMax 3,584 MiB。空きRAM・swap各8 GiB、ディスク64 GiBを維持。成功時の出力はcandidate.sha256で、全回帰完了の証跡と区別する。以前のLinux基準版50件、[未実行の54件](../evidence/palw/testnet12-fence-30835-rc1/linux-core54-1217.json)、候補での変更部分を別途確認する。公開DB・配備には接続しない。
+- Macで[候補の試験結果を読む処理](../../scripts/drills/testnet12_mac_candidate_suite.py)を追加。監視側の対象回帰12件成功。従来の除外3件と失敗履歴13件を照合し、子プロセス・単独計測の重複を排除。gate230は1,910件の成功を必要とし、進行中のnode-restが未完なら拒否する。旧106253615のPQ互換13件は別の履歴とし今回の件数に含めない。
+- 旧11会期の識別子と前回8台の正常停止を確認。制御側の読込先を固定し、paired-clocks-v1を終了判定に明示した。制御8件・監視と証跡9件が再度成功。plan35の133入力を固定（source-pins.json SHA256 `ebf240aef2a55a9ec215898ccd2c3a6372223d28081e21755f50d378f511ca1f`）。不正な一覧5種類は拒否。16:19:13にround35/ready35.pyが待機開始。回帰終了0、全件再照合と旧会期の閉鎖確認後に容量不足時のみ一覧化済み中間物の使用状況を再調査し整理する。必要容量と全事前検査を満たした場合だけ隔離1会期を実行。待機開始時点で新規genesis未作成。
+
 <a id="t12-1217-mac230"></a>
 ## 12月17日 16:10 JST　Mac修正版の実モデルと部分回帰
 
