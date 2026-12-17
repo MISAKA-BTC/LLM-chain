@@ -153,3 +153,10 @@ PALW-BASE-0 は復旧専用。採掘認可の7登録と有償6モデルは別集
 - [開始時の状態と検査対象](../evidence/palw/testnet12-fence-30835-rc1/linux-start-286.json)。公開7ad4e4638、候補26398fcac8。停止直前の1回はseat7の観測失敗。07:05:03と07:05:22は4台で31,683一致。実行物のSHA256、起動世代とDB、停止・復帰の模擬7件、固定ソースとcommit埋込の事前検査に成功。seat5のみ通常停止とDB閉鎖を確認して型検査開始。07:06:03の稼働3台は31,684で選択枝と照合対象の報酬出力・準備金が一致。停止を連続運転と扱わない。
 - 9パッケージの型検査、前回の補足を含む101件、Wallet 72件、公開設定のkaspad・misaka・misaka-dnsseederのreleaseの順。上記は予定件数。t12-regression286.serviceで実行し、失敗・中断時も同じ公開版に戻す。復帰の判定は旧版ハッシュ・新プロセス、4台の選択点・UTXO・PALW、報酬出力・準備金で行う。配備と発効は未実施。
 - Chromeの一時プロファイルでSDKとCoreの各保存ライブラリを使い、各3件成功。旧DB接続はversionchange通知を受けて150 ms後に閉じ、v3で時刻の重なる2件を保存。旧バージョン指定での再接続はVersionError。移行前に読み取った合成記録を別名の元バージョンDBに復元し、再度開いて時刻と全バイトを照合。新DBも2件の全バイトを再確認。旧画面が閉じない場合や実口座の永続的なバックアップ・復元は未検証。試験用バインディングを再利用し本体変更なし。
+
+<a id="types286"></a>
+### 12月18日 07:34 JST Linux型検査と試験件数の照合
+
+- [Linux型検査の記録](../evidence/palw/testnet12-fence-30835-rc1/linux-types-286.json)。26398fcac8、rustc 1.93.0、9パッケージのcargo check --testsが25分08秒、終了0。496回の計測で最大10,737,385,472 B。memory.highのイベント628、oomとoom_killは0。回帰用のprivate-integration-configとevmを使用。公開設定の配布ビルド、実機試験、配備は未完。
+- 07:06〜07:30の9回とも稼働3台の同一先端、UTXO・PALWと照合対象の出力・準備金が一致。31,684から31,692。seat5計画停止中。選択点のサンプルであり、区間内の全ブロックの照合は別に行う。
+- [固定対象一覧](../evidence/palw/testnet12-fence-30835-rc1/linux-scope-286.json)のSHA256は開始時の指定と一致。scripts/ops/testnet12_linux_cases.py に一覧、regressionまたはwallet、実行ログの順で渡す。子プロセス2回と親試験を分け、個別の成功、集計、重複、除外、P2P転送量を照合。検査器の単体5件成功。旧LinuxのGC除外、Macの専用2件除外の両ログは単独では拒否。26398fcac8のMacで専用データを設定し --include-ignored --test-threads=1 で72件一括成功。Linux側の回帰はビルド中。

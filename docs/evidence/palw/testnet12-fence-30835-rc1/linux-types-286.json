@@ -1,0 +1,91 @@
+{
+  "source": "26398fcac8c839ce9d892dd6d7114d800e0df543",
+  "types": {
+    "exit": 0,
+    "seconds": 1508,
+    "packages": [
+      "kaspad",
+      "kaspa-wallet-core",
+      "misaka-cli",
+      "kaspa-rpc-service",
+      "kaspa-consensus",
+      "kaspa-consensus-core",
+      "kaspa-p2p-flows",
+      "kaspa-p2p-lib",
+      "misaka-dnsseeder"
+    ],
+    "features": "kaspad/evm,kaspa-consensus-core/private-integration-config",
+    "samples": 496,
+    "maxMemory": 10737385472,
+    "maxSwap": 508321792,
+    "minAvailable": 13516922880,
+    "minDisk": 161724219392,
+    "events": {
+      "low": 0,
+      "high": 628,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0
+    }
+  },
+  "threeNodeSamples": 9,
+  "matched": [
+    [
+      "2026-12-17T22:06:03.161604+00:00",
+      31684
+    ],
+    [
+      "2026-12-17T22:09:11.006396+00:00",
+      31685
+    ],
+    [
+      "2026-12-17T22:12:18.548306+00:00",
+      31686
+    ],
+    [
+      "2026-12-17T22:15:24.565739+00:00",
+      31687
+    ],
+    [
+      "2026-12-17T22:18:32.748093+00:00",
+      31688
+    ],
+    [
+      "2026-12-17T22:21:39.638315+00:00",
+      31689
+    ],
+    [
+      "2026-12-17T22:24:46.258900+00:00",
+      31690
+    ],
+    [
+      "2026-12-17T22:27:52.731501+00:00",
+      31691
+    ],
+    [
+      "2026-12-17T22:30:58.198546+00:00",
+      31692
+    ]
+  ],
+  "macOnly": {
+    "distinct": 72,
+    "subprocesses": 0,
+    "groups": 1,
+    "kind": "wallet",
+    "sha256": "ed897d3656c9e87e38f43b6c1c6f90429fd147fc4fdf36d5611f842b4cf57ce1"
+  },
+  "expectedRejections": {
+    "mac.log": "missing pass or skipped case at 346",
+    "regression276.log": "missing pass or skipped case at 608"
+  },
+  "linuxTestResults": null,
+  "sha256": {
+    "types286.metrics": "ae2c6019a4c0dfce719c7d4dc2009e9cd397ec7def2946e99d88a7f419ece989",
+    "start.log": "1e56adea2b487b8f02ce2f8a7243912054159077cbe2c6bbcb9f4fdbfe6f01ec",
+    "before286": "453cf95e135e8b1954ef90f0e2abab53ac54a104325fa52c40f8e18f0b219a75",
+    "preflight.probe.log": "b6502576728fbde3f7d812a42f60423b705ce534d5da60c45ff076ee7deaba6b",
+    "types286.log": "8e9742cc9bfc8f9104454357db529926ef462f4d66351fcf1628fd460833c061",
+    "tracked": "ee69b49a3f7501650cde770731aefebbe3e5e028f7726c6b1de2a0dc7d3849dd"
+  }
+}
