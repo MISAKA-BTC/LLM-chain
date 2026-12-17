@@ -75,10 +75,5 @@ pub fn get_transaction_maturity_progress(
     let maturity =
         if isCoinbase { params.coinbase_transaction_maturity_period_daa() } else { params.user_transaction_maturity_period_daa() };
 
-    if current_daa_score < block_daa_score + maturity {
-        let progress = (current_daa_score - block_daa_score) as f64 / maturity as f64;
-        Ok(format!("{}", (progress * 100.) as usize))
-    } else {
-        Ok("".to_string())
-    }
+    Ok(crate::utxo::reference::maturity_percent(block_daa_score, current_daa_score, maturity))
 }

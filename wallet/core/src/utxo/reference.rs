@@ -6,6 +6,19 @@ use crate::imports::*;
 pub use kaspa_consensus_client::{TryIntoUtxoEntryReferences, UtxoEntryReference};
 use kaspa_consensus_core::dns_finality::{DnsCoinbaseSettlement, coinbase_spend_settled};
 
+/// Display progress only. A rollback before the origin resets the display to
+/// zero. The spend selector separately checks stasis, settlement and locks.
+pub(crate) fn pending_age(origin: u64, current: u64, period: u64) -> Option<u64> {
+    let age = current.saturating_sub(origin);
+    (age < period).then_some(age)
+}
+
+pub(crate) fn maturity_percent(origin: u64, current: u64, period: u64) -> String {
+    pending_age(origin, current, period)
+        .map(|age| (u128::from(age) * 100 / u128::from(period)).to_string())
+        .unwrap_or_default()
+}
+
 pub enum Maturity {
     /// Coinbase UTXO that has not reached stasis period.
     Stasis,
@@ -46,9 +59,12 @@ pub trait UtxoEntryReferenceExtension {
 impl UtxoEntryReferenceExtension for UtxoEntryReference {
     fn maturity(&self, params: &NetworkParams, current_daa_score: u64) -> Maturity {
         if self.is_coinbase() {
-            if self.block_daa_score() + params.coinbase_transaction_stasis_period_daa() > current_daa_score {
+            let Some(age) = current_daa_score.checked_sub(self.block_daa_score()) else {
+                return Maturity::Stasis;
+            };
+            if age < params.coinbase_transaction_stasis_period_daa() {
                 Maturity::Stasis
-            } else if self.block_daa_score() + params.coinbase_transaction_maturity_period_daa() > current_daa_score {
+            } else if age < params.coinbase_transaction_maturity_period_daa() {
                 Maturity::Pending
             } else if !self.dns_settled(params, current_daa_score) {
                 // Past classical maturity but not yet DNS-settled: the node's mempool will not

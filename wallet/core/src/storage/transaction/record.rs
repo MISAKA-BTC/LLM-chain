@@ -346,9 +346,11 @@ impl TransactionRecord {
     #[wasm_bindgen(js_name = maturityProgress)]
     #[allow(non_snake_case)]
     pub fn maturity_progress_js(&self, currentDaaScore: BigInt) -> String {
-        self.maturity_progress(currentDaaScore.try_as_u64().unwrap_or_default())
-            .map(|progress| format!("{}", (progress * 100.) as usize))
-            .unwrap_or_default()
+        crate::utxo::reference::maturity_percent(
+            self.block_daa_score,
+            currentDaaScore.try_as_u64().unwrap_or_default(),
+            self.display_period(),
+        )
     }
 }
 
@@ -388,16 +390,17 @@ impl TransactionRecord {
         self.block_daa_score
     }
 
-    pub fn maturity(&self, current_daa_score: u64) -> Maturity {
+    fn display_period(&self) -> u64 {
         let params = NetworkParams::from(self.network_id);
+        if self.is_coinbase() { params.coinbase_transaction_maturity_period_daa() } else { params.user_transaction_maturity_period_daa() }
+    }
 
-        let maturity = if self.is_coinbase() {
-            params.coinbase_transaction_maturity_period_daa()
+    pub fn maturity(&self, current_daa_score: u64) -> Maturity {
+        if current_daa_score.checked_sub(self.block_daa_score).is_none_or(|age| age < self.display_period()) {
+            Maturity::Pending
         } else {
-            params.user_transaction_maturity_period_daa()
-        };
-
-        if current_daa_score < self.block_daa_score() + maturity { Maturity::Pending } else { Maturity::Confirmed }
+            Maturity::Confirmed
+        }
     }
 
     pub fn kind(&self) -> TransactionKind {
@@ -439,18 +442,9 @@ impl TransactionRecord {
     // a progress value based on the pending period. It is assumed
     // that transactions in stasis are not visible to the user.
     pub fn maturity_progress(&self, current_daa_score: u64) -> Option<f64> {
-        let params = NetworkParams::from(self.network_id);
-        let maturity = if self.is_coinbase() {
-            params.coinbase_transaction_maturity_period_daa()
-        } else {
-            params.user_transaction_maturity_period_daa()
-        };
-
-        if current_daa_score < self.block_daa_score + maturity {
-            Some((current_daa_score - self.block_daa_score) as f64 / maturity as f64)
-        } else {
-            None
-        }
+        let period = self.display_period();
+        crate::utxo::reference::pending_age(self.block_daa_score, current_daa_score, period)
+            .map(|age| age as f64 / period as f64)
     }
 
     pub fn aggregate_input_value(&self) -> u64 {
