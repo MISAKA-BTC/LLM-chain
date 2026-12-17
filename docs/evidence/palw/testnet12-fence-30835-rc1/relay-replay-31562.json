@@ -1,0 +1,42 @@
+{
+  "source": "47f5a1bea9225bec856b3cf06adfead6de0ae51b",
+  "target": "aarch64-apple-darwin",
+  "inputGzipSha256": "c9e987a90c68de450cab27bc0128e5c512ccc9bf5c4e78fe030e75bf879cc0e8",
+  "driverSha256": "eb1da97d723592b62567af8f89161f9c9249763ecddac85620e0a13cc8d25096",
+  "testsSha256": "742389de34ae192252d1ec0d7afbdb47d1f428a7e7bdefa90f188fd55bc0c13e",
+  "passed": {
+    "consensus": 30,
+    "core": 11
+  },
+  "relayLimitBytes": 8779016596,
+  "selectedIndices": [
+    114321,
+    47737
+  ],
+  "daa": [
+    31562,
+    15721
+  ],
+  "reverseSteps": 66584,
+  "publicDeployment": false,
+  "block": "5bb93c1c2ddfaa7cbdfff85450f584188cf62c3919e3c71a08785403aff042ee9344ff33ca54faeda67aafb0761d17c20ecf3f55f571fe4f7d061f324e40bfe6",
+  "root": "31aad642c801b0e854fc388fc04bb15288c67b44056b65154d7e335b36c9af29e5ccacf6fe4d143de8373c2a3f547a9ebdcaf877ce2c18e54d1ff866d19e74ee",
+  "referenceOwnedDefaultBudget": {
+    "logSha256": "f7ec3bb090e6dc8dad5cc59c160e9c2c7335d3931a7c1443da70b0ce5652c8c8",
+    "requestsAt53482": 10185182616,
+    "secondsToTarget": 1270.692528209,
+    "exit": [
+      0,
+      0
+    ]
+  },
+  "candidateBorrowedRelayBudget": {
+    "logSha256": "4d5bab9937def72344a40855ce1bc0829ab4d0f8057b5c2f117ce70436865874",
+    "requestsAt53482": 3819508504,
+    "secondsToTarget": 1527.657256041,
+    "exit": [
+      0,
+      0
+    ]
+  }
+}
