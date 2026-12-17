@@ -82,6 +82,7 @@ class TestMad2Tip(unittest.TestCase):
                 if mode == "equal":
                     report = tip.collect(peers)
                     self.assertEqual(report["matchingPeers"], 4)
+                    self.assertEqual(report["peerViews"], [dict(peer=str(i), importEpoch=0, **view) for i in range(4)])
                     for key in ("atomicSnapshot", "activationAllowed", "signingAuthorized", "crossingVerified"):
                         self.assertFalse(report[key])
                 else:

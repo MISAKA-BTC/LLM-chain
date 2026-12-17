@@ -1,5 +1,6 @@
 """Review one T12 MAD2 launcher in memory. No installation, signing or service changes."""
 import argparse
+from contextlib import closing
 from hashlib import sha256
 import json
 import re
@@ -8,6 +9,8 @@ import subprocess
 import sys
 
 import testnet12_ordinary_launcher as launch
+import testnet12_mad2_tip as tip_reader
+from testnet12_ordinary_service import PORTS
 from testnet12_mad2_follow import check_inputs, first, gate, require
 
 
@@ -30,6 +33,28 @@ def check_tip(report, stage):
     rows = report["history"]
     require(rows == gate.history_counts({}) and all(type(v) is int for v in rows.values()),
             "missing_or_used_history")
+
+
+def check_local_sample(unit, node_sha, report):
+    """Bracket a fresh local post-state and Kernel read with process and RPC ownership checks."""
+    local = launch.inspect_running(unit, launch.CANDIDATE, node_sha)
+    service = local["service"]
+    expected = {k: report[k] for k in ("nativePostStateRoot", "history", "courtRows", "kernel")}
+    nodes = report["before"]["nodes"]
+    wanted = [dict(peer=n["peer"], importEpoch=n["importEpoch"], **expected) for n in nodes]
+
+    def same(a, b):
+        return json.dumps(a, sort_keys=True, allow_nan=False) == json.dumps(b, sort_keys=True, allow_nan=False)
+
+    require(same(report["peerViews"], wanted), "individual_tip_views_differ")
+    matches = [n for n in nodes if n["peer"] == service["peer"] and n["importEpoch"] == service["importEpoch"]]
+    require(len(matches) == 1, "unknown_peer_or_changed_import")
+    with closing(tip_reader.WsRpc(port=PORTS[unit], timeout=120)) as rpc:
+        observed = tip_reader.sample(rpc, matches[0], report["before"]["checkpoint"], False)
+    require(same(observed, expected), "local_tip_view_changed")
+    require(same(local, launch.inspect_running(unit, launch.CANDIDATE, node_sha)), "local_service_changed")
+    return dict(peerSha256=sha256(service["peer"].encode()).hexdigest(),
+                generationSha256=service["generationSha256"], importEpoch=service["importEpoch"])
 
 
 def preview(unit, ordinary, args, profile, digest, params):
@@ -86,7 +111,8 @@ def review(unit, node_sha, seeder_sha, digest, native_sha, tip):
     script = preview(unit, ordinary, [a for a in args if a != b"--yes"], profile, digest, identity["params"])
     launch.check_file(profile, digest)
     launch.check_file(seeder, seeder_sha, launch.CANDIDATE)
-    return dict(unit=unit, sourceCommit=launch.CANDIDATE, binarySha256=node_sha, seederSha256=seeder_sha,
+    current = check_local_sample(unit, node_sha, tip)
+    return dict(unit=unit, localSample=current, sourceCommit=launch.CANDIDATE, binarySha256=node_sha, seederSha256=seeder_sha,
                 profileSha256=digest, nativeSha256=sha256(native).hexdigest(), **identity,
                 launcherPreviewSha256=sha256(script.encode()).hexdigest(), activationDaa=stage["activation_daa"],
                 diagnosticOnly=True, deploymentAuthorized=False, activationAllowed=False, crossingVerified=False)

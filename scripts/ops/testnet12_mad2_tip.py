@@ -67,7 +67,10 @@ def collect(peers, *, legacy=False):
         end, after = snapshot()
     require(start <= end and before["nodes"] == after["nodes"] and cp == after["checkpoint"], "fleet_changed")
     require(all(row == views[0] for row in views), "different_tip_views")
-    return dict(before=before, after=after, matchingPeers=4, diagnosticOnly=True, atomicSnapshot=False,
+    peer_views = [dict(peer=node["peer"], importEpoch=node["importEpoch"], **view)
+                  for node, view in zip(before["nodes"], views)]
+    return dict(before=before, after=after, peerViews=peer_views, matchingPeers=4,
+                diagnosticOnly=True, atomicSnapshot=False,
                 activationAllowed=False, signingAuthorized=False, crossingVerified=False,
                 originalTermExpired=cp["daa"] >= gate.ORIGINAL_SERVICE_END, **views[0])
 

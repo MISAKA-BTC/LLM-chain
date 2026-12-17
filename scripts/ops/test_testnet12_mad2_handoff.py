@@ -4,11 +4,11 @@ import json
 import os
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import test_testnet12_ordinary_launcher as fixtures
 from test_testnet12_public_fence_preflight import snapshot
-from testnet12_mad2_handoff import check_tip, first, gate, launch, review
+from testnet12_mad2_handoff import check_local_sample, check_tip, first, gate, launch, review, tip_reader
 
 
 class Handoff(unittest.TestCase):
@@ -22,6 +22,16 @@ class Handoff(unittest.TestCase):
         self.tip = dict(before=snap, after=deepcopy(snap), matchingPeers=4, history=gate.history_counts({}),
                         nativePostStateRoot="3"*128, diagnosticOnly=True, atomicSnapshot=False,
                         activationAllowed=False, crossingVerified=False, signingAuthorized=False)
+        self.view = dict(nativePostStateRoot=self.tip["nativePostStateRoot"], history=gate.history_counts({}),
+                         courtRows=91, kernel=dict(totalRows=125, rowsSha256="d"*64, ledgerRoot="b"*128, auxRoot="c"*128))
+        self.tip.update(deepcopy(self.view), peerViews=[dict(peer=str(i), importEpoch=0, **deepcopy(self.view))
+                                                      for i in range(4)])
+        self.local = dict(service=dict(peer="0", importEpoch=0, generationSha256="4"*64))
+        for obj, name, value in [(launch, "inspect_running", self.local), (tip_reader, "sample", self.view),
+                                 (tip_reader, "WsRpc", Mock())]:
+            mock = patch.object(obj, name, return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
         self.stage = dict(version=1, genesis=gate.IDENTITY["genesis"], network=first.network_domain(gate.IDENTITY["genesis"]),
                           prior_identity_id=first.PRIOR_IDENTITY, prior_params_id=gate.IDENTITY["params"],
                           prior_schedule_id=gate.IDENTITY["schedule"], activation_daa=31004, admission_plan="4"*128,
@@ -104,6 +114,28 @@ echo '{output.strip()}'
         self.tip["after"]["nodes"][0]["importEpoch"] += 1
         with self.assertRaises(ValueError):
             check_tip(self.tip, self.stage)
+
+    def test_refuse_mixed_or_detached_peer_views(self):
+        def read():
+            return check_local_sample(launch.IBM, self.fixture.sha, self.tip)
+        self.assertEqual(read()["generationSha256"], "4"*64)
+        for change in (dict(nativePostStateRoot="8"*128), dict(courtRows=92),
+                       dict(history=self.view["history"] | {"seat": False}), dict(kernel={})):
+            with patch.object(tip_reader, "sample", return_value=self.view | change), self.assertRaises(ValueError):
+                read()
+        self.tip["peerViews"][3]["history"]["authority"] = 1
+        with self.assertRaisesRegex(ValueError, "individual_tip"):
+            read()
+
+    def test_refuse_service_change_and_unknown_peer(self):
+        for change in (dict(peer="stranger"), dict(importEpoch=1), dict(generationSha256="7"*64)):
+            other = dict(service=self.local["service"] | change)
+            pairs = [[self.local, other]]
+            if "generationSha256" not in change:
+                pairs.append([other, other])
+            for pair in pairs:
+                with patch.object(launch, "inspect_running", side_effect=pair), self.assertRaises(ValueError):
+                    check_local_sample(launch.IBM, self.fixture.sha, self.tip)
 
     def test_reject_changed_pins_and_launcher(self):
         self.install_fixture(launch.IBM)
