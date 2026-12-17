@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from smol_admission_carriers import CONSENT_FEE_INPUT, TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_assignment, verify_budget, verify_binding, verify_enrollment, verify_proposal, verify_vote
-from smol_admission_carriers import CONSENT_INPUT_SOMPI, prepare
+from smol_admission_carriers import CONSENT_INPUT_SOMPI, CONSENT_FEE_CAP, prepare
 from smol_fee_budget import heartbeat_packet, lookup, lookup_packet, reserve
 
 
@@ -1141,7 +1141,7 @@ class OverrideAuditTests(unittest.TestCase):
         self.parent, self.accept, self.tip, self.coinbase, self.txid = [f'{i:0128x}' for i in range(1, 6)]
         self.profile = dict(genesisHash=TESTNET12_GENESIS, consensusParamsId='a1'*32, consensusScheduleId='a2'*32)
         self.args = SimpleNamespace(db=root/'fees', cli=root/'cli', borsh_port=2, override_params_file=root/'profile',
-                                    manifest=root/'manifest', carriage=root/'state', parent=self.accept, state_root='cc'*64,
+                                    manifest=root/'manifest', carriage=root/'state', parent=self.accept,
                                     carrier_block=self.parent, accepting_block=self.accept)
         self.args.cli.write_bytes(b'cli')
         self.args.override_params_file.write_bytes(b'override')
@@ -1175,7 +1175,7 @@ class OverrideAuditTests(unittest.TestCase):
                                                                       mergeSetBluesHashes=[parent], mergeSetRedsHashes=[]))
             self.proofs[block_id] = dict(available=True, blockHash=block_id, header=header, collection='classes',
                                          statePreimage=pre.hex(), rows=[dict(key=CLASS, value=INVENTORY)])
-        self.args.header = commitment
+        self.args.header = self.args.state_root = commitment
         self.sink = self.tip
         self.rpc = Mock(call=self.call)
         self.change = lambda frozen: None
@@ -1233,6 +1233,24 @@ class OverrideAuditTests(unittest.TestCase):
         self.assertEqual(transition['boundDaa'], 32002)
         self.assertEqual(before, self.args.db.read_bytes())
 
+    def test_override_rejects_unrelated_inner_root_before_cli(self):
+        self.args.state_root = 'cc'*64
+        with self.assertRaisesRegex(ValueError, 'state root differs'):
+            verify_binding(self.args, self.rpc)
+
+    def test_override_budget_cross_checks_vote_and_enrollment(self):
+        vote = dict(yes=True, selectedTip=self.tip, selectedDaa=32003,
+                    containerBinding=dict(boundDaa=32002))
+        enrollment = dict(selectedTip=self.tip, selectedDaa=32003)
+        with patch('smol_admission_carriers.verify_vote', return_value=vote), \
+                patch('smol_admission_carriers.verify_enrollment', return_value=enrollment):
+            for row, change, msg in (
+                    (vote, dict(selectedDaa=32004), 'different selected DAA'),
+                    (enrollment, dict(selectedDaa=32002), 'different selected DAA'),
+                    (vote['containerBinding'], dict(boundDaa=32001), 'different binding acceptance')):
+                with self.subTest(change=change), patch.dict(row, change), self.assertRaisesRegex(ValueError, msg):
+                    verify_budget(self.args, self.rpc)
+
     def test_override_refuses_profile_and_tip_switches(self):
         for source in (False, True):
             self.args.override_params_file.write_bytes(b'override')
@@ -1262,6 +1280,72 @@ class OverrideAuditTests(unittest.TestCase):
                              subnetworkId='4b'+'00'*19))
         with self.assertRaisesRegex(ValueError, 'ambiguous binding lifecycle'):
             verify_binding(self.args, self.rpc)
+
+    def funded_committee(self):
+        txid, n = CONSENT_FEE_INPUT.split(':')
+        pay = dict(inputs=[dict(previousOutpoint=dict(transactionId=txid, index=int(n)), signatureScript='01')],
+                   outputs=[dict(scriptPublicKey=SCRIPT, value=CONSENT_INPUT_SOMPI - 3)],
+                   subnetworkId='4b'+'00'*19, payload=b'MAD2BD01'.hex())
+        consent = dict(feeInput=CONSENT_FEE_INPUT, transactionId='aa'*64, inputSompi=CONSENT_INPUT_SOMPI, feeSompi=3)
+        terms = dict(rosterMarker='abc', policy='def', version=1)
+        packet = dict(terms, selectedParent=self.parent, templateParent=self.accept, transactionId='11'*64,
+                      transaction={}, committeeConsent=consent, signedStage=dict(source_parent=self.parent,
+                      pinned_block=self.accept, genesis=TESTNET12_GENESIS, transactions=[{}, pay]))
+        decision = dict(terms, block='12'*64)
+        report = dict(selectedDaa=32003, authority=decision, model=dict(effectiveAdmissionAuthority=decision))
+        for stub in (patch('smol_admission_carriers.lookup_packet', return_value=packet),
+                     patch('smol_admission_carriers.selected_admission', return_value=(self.tip,report)),
+                     patch('smol_admission_carriers.verify_inclusion', return_value=(32002,self.tip))):
+            stub.start()
+            self.addCleanup(stub.stop)
+        return packet, pay, consent
+
+    def test_override_requires_original_consent_input_amount_change_and_cap(self):
+        packet, pay, consent = self.funded_committee()
+        self.assertEqual(verify_enrollment(self.args,self.rpc)['separateCommitteeConsent'], consent)
+        with patch.dict(packet, committeeConsent=None), self.assertRaisesRegex(ValueError, 'missing separate'):
+            verify_enrollment(self.args,self.rpc)
+        with patch.dict(pay['outputs'][0], scriptPublicKey='dead'), self.assertRaisesRegex(ValueError, 'change'):
+            verify_enrollment(self.args,self.rpc)
+        for amount, fee in [(CONSENT_INPUT_SOMPI+1, 3), (CONSENT_INPUT_SOMPI, CONSENT_FEE_CAP+1)]:
+            with patch.dict(consent,inputSompi=amount,feeSompi=fee), patch.dict(pay['outputs'][0],value=amount-fee), \
+                    self.assertRaisesRegex(ValueError, 'committee consent funding'):
+                verify_enrollment(self.args,self.rpc)
+        with patch.dict(consent,feeInput='ce'*64+':1'), patch.dict(pay['inputs'][0]['previousOutpoint'],transactionId='ce'*64), \
+                self.assertRaisesRegex(ValueError, 'committee consent funding'):
+            verify_enrollment(self.args,self.rpc)
+
+    def test_override_budget_accounts_for_five_fees_and_separate_consent(self):
+        packet, _, consent = self.funded_committee()
+        ids = [self.txid,packet['transactionId'],'21'*64,'22'*64,'23'*64]
+        vote = dict(yes=True, selectedTip=self.tip, selectedDaa=32003, containerBinding=dict(boundDaa=32002),
+                    proposalBlock='p', decisionBlock='v', proposalTransactionIds=ids[2:4], voteTransactionId=ids[4])
+        receipts = {}
+        bodies = {}
+        source, value = next(iter(ROOTS.items()))
+        for txid, stage, digest in zip(ids, ['binding','enrollment','proposal','disclosure','vote'],
+                                       ['b','12'*64,'p','p','v']):
+            tx, index = source.split(':')
+            fee = 10 if stage == 'binding' else 1
+            value -= fee
+            receipts[stage] = dict(txid=txid,outpoint=source,fee=fee)
+            bodies.setdefault(digest,[]).append(dict(inputs=[dict(previousOutpoint=dict(transactionId=tx,index=int(index)))],
+                outputs=[dict(value=value,scriptPublicKey=SCRIPT)],subnetworkId='4b'+'00'*19,verboseData=dict(transactionId=txid)))
+            source = txid+':0'
+        from smol_admission_carriers import block as original
+        def read(rpc,digest,body=False):
+            if digest in bodies:
+                return dict(header=dict(hash=digest),transactions=bodies[digest])
+            return original(rpc,digest,body)
+        with patch('smol_admission_carriers.block',side_effect=read), \
+                patch('smol_admission_carriers.verify_vote',return_value=vote), \
+                patch('smol_admission_carriers.lookup',side_effect=lambda db,stage: receipts[stage]):
+            result = verify_budget(self.args,self.rpc)
+            self.assertEqual(result['totalFeeSompi'],14)
+            self.assertEqual(result['separateCommitteeConsent']['feeSompi'],3)
+            self.assertEqual(result['profileReview']['reviewDaa'],32003)
+            with patch.dict(consent,transactionId=ids[-1]), self.assertRaisesRegex(ValueError, 'overlaps'):
+                verify_budget(self.args,self.rpc)
 
     def test_budget_rechecks_the_same_profile_after_vote(self):
         def vote(*_):

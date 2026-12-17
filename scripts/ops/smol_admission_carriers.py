@@ -18,7 +18,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from smol_fee_budget import LIMITS, TOTAL, TXID, check_unreserved, fee_writer, lookup, lookup_packet
+from smol_fee_budget import LIMITS, TOTAL, TXID, check_funded_enrollment, check_unreserved, fee_writer, lookup, lookup_packet
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'drills'))
 from misaka_wrpc_json import WsRpc
@@ -404,12 +404,15 @@ def override_audit(args, rpc, *, budget):
 
         guard()
         parent_daa, tip = point
+        # This audit opens the flat V22 state (see binding_state_roots).
+        # A wrapped commitment needs its own opening and cannot be inferred.
+        require(args.state_root == args.header, 'flat binding audit state root differs from selected header')
         review = cli.review_parent(args, tip, manifest, rpc, parent_daa, stage='verify-binding')
         require(all(review[k] == status[k] for k in fields), 'binding CLI differs from pinned profile')
         guard()
         binding = _verify_binding(args, rpc, review, point)
         guard()
-        result = _verify_budget(args, rpc, binding, guard) if budget else binding
+        result = _verify_budget(args, rpc, binding, guard, review_daa=review['reviewDaa']) if budget else binding
         if budget:
             guard()
         result['profileReview'] = dict(sha256=cli.digest.hex(), consensusParamsId=status['consensusParamsId'],
@@ -896,6 +899,17 @@ def verify_enrollment(args, rpc, *, decision_yes=None):
     digest = authority['block']
     ids, transactions = [packet['transactionId']], [packet['transaction']]
     support = packet.get('committeeConsent')
+    if getattr(args, 'override_params_file', None) is not None:
+        # The deployed profile requires two carriers. Legacy audits without
+        # an override still support historical single-carrier enrollments.
+        envelope = check_funded_enrollment(packet)
+        companion = envelope['transactions'][1]
+        source, change = payment(companion)
+        require(source == CONSENT_FEE_INPUT and source not in ROOTS
+                and companion['inputs'][0].get('signatureScript')
+                and support['inputSompi'] == CONSENT_INPUT_SOMPI
+                and 0 < CONSENT_INPUT_SOMPI - change == support['feeSompi'] <= CONSENT_FEE_CAP,
+                'committee consent funding or change exceeds approved terms')
     if support is not None:
         envelope = packet['signedStage']
         ids.append(support['transactionId'])
@@ -1060,7 +1074,7 @@ def verify_budget(args, rpc):
     return _verify_budget(args, rpc, verify_binding(args, rpc))
 
 
-def _verify_budget(args, rpc, binding, guard=None):
+def _verify_budget(args, rpc, binding, guard=None, *, review_daa=None):
     vote = verify_vote(args, rpc)
     if guard:
         guard()
@@ -1069,7 +1083,17 @@ def _verify_budget(args, rpc, binding, guard=None):
         guard()
     tip = binding['selectedTip']
     require(tip == enrollment['selectedTip'] == vote['selectedTip'], 'different selected tips in fee audit')
+    if guard is not None:
+        require(type(review_daa) is int and all(type(row.get('selectedDaa')) is int
+                and row['selectedDaa'] == review_daa for row in (vote, enrollment)),
+                'different selected DAA in profile fee audit')
+        bound = vote['containerBinding']['boundDaa']
+        require(type(bound) is int and bound == binding['acceptingDaa'],
+                'different binding acceptance in profile fee audit')
     ids = [binding['transactionId'], enrollment['transactionId'], *vote['proposalTransactionIds'], vote['voteTransactionId']]
+    if guard is not None:
+        require(enrollment['separateCommitteeConsent']['transactionId'] not in ids,
+                'committee consent overlaps model fees')
     stages = ('binding', 'enrollment', 'proposal', 'disclosure', 'vote')
     require(len(ids) == len(stages) == len(set(ids)), 'expected five distinct accepted transactions')
     # The component audits matched these transactions against their mined bodies.
