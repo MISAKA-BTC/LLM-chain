@@ -56,26 +56,39 @@ def observation(unit, pid, args):
                 archivalFlag=b"--archival" in args, jsonAndBorshOwned=True)
 
 
-def match_services(before, after, report, *, source, binary):
+def match_services(before, after, report, *, source, binary, recovery_launchers=None):
     """Bind the two sets of local observations to both ends of a four-peer read."""
     from testnet12_ordinary_launcher import CANDIDATE, MANIFEST, ORIGINAL, TEMPLATES, previous
     gate.require(set(before) == set(after) == set(PORTS)
                  and json.dumps(before, sort_keys=True, allow_nan=False) == json.dumps(after, sort_keys=True, allow_nan=False), "service set changed")
     gate.require(source in (ORIGINAL, CANDIDATE) and re.fullmatch("[0-9a-f]{64}", binary) and int(binary, 16)
                  and (source == ORIGINAL) == (binary == previous.NODE), "wrong release pin")
+    recovered = recovery_launchers is not None
+    if recovered:
+        gate.require(source == ORIGINAL and isinstance(recovery_launchers, dict)
+                     and set(recovery_launchers) == set(PORTS)
+                     and all(isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin)
+                             and int(pin, 16) and pin not in TEMPLATES.values()
+                             for pin in recovery_launchers.values())
+                     and len(set(recovery_launchers.values())) == len(PORTS), "invalid recovery launcher pins")
     expected = {}
     mismatch = []
     for unit, row in before.items():
         gate.require(row["unit"] == unit and row["sourceCommit"] == source and row["binarySha256"] == binary
                      and row["profileSha256"] == gate.PROFILE_SHA256 and row["declarationsSha256"] == MANIFEST
                      and row["argumentsMatched"] is True and row["diagnosticOnly"] is True
-                     and (source != ORIGINAL or row["launcherSha256"] == TEMPLATES[unit]), "mixed service identity")
+                     and row.get("recoveredLauncher", False) is recovered, "mixed service identity")
+        if recovered:
+            gate.require(row["launcherSha256"] == recovery_launchers[unit]
+                         and row.get("snapshotVerified") is False, "wrong recovery launcher or snapshot claim")
+        elif source == ORIGINAL:
+            gate.require(row["launcherSha256"] == TEMPLATES[unit], "mixed service identity")
         svc = row["service"]
         gate.require(svc["jsonAndBorshOwned"] is True and svc["externalWalOverride"] is False
                      and gate.uint(svc["importEpoch"]) and type(svc["archivalFlag"]) is bool
                      and all(re.fullmatch("[0-9a-f]{64}", svc[k]) and int(svc[k], 16)
                              for k in ("generationSha256", "appdirSha256")), "invalid local service read")
-        gate.require(row["inheritedCheckpointMismatch"] is (unit == "kaspad-t12.service" and source == ORIGINAL), "missing checkpoint status")
+        gate.require(row["inheritedCheckpointMismatch"] is (unit == "kaspad-t12.service" and source == ORIGINAL and not recovered), "missing checkpoint status")
         if row["inheritedCheckpointMismatch"]:
             mismatch.append(unit)
         expected[svc["peer"]] = svc["importEpoch"]
@@ -83,5 +96,6 @@ def match_services(before, after, report, *, source, binary):
     t1, final, _ = gate.selected_snapshot(report["after"])
     gate.require(t0 <= t1 and peers == final == expected
                  and report["before"]["checkpoint"] == report["after"]["checkpoint"], "different selected fleet")
+    mode = {"recoveredLauncher": True, "snapshotVerified": False} if recovered else {}
     return dict(matchedUnits=len(before), checkpointMismatches=sorted(mismatch), sourceCommit=source,
-                binarySha256=binary, diagnosticOnly=True, activationAllowed=False, deploymentAuthorized=False)
+                binarySha256=binary, diagnosticOnly=True, activationAllowed=False, deploymentAuthorized=False, **mode)

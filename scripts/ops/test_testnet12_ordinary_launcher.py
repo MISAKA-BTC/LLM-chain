@@ -215,3 +215,30 @@ class OrdinaryLauncher(unittest.TestCase):
                 with patch.dict(os.environ, {var: "unexpected"}), self.assertRaises(subprocess.CalledProcessError):
                     launch.capture(script)
             output.unlink()
+
+    def test_explicit_recovery_inspection_on_all_units(self):
+        for unit in launch.TEMPLATES:
+            with self.subTest(unit=unit):
+                self.fixture(unit)
+                launch.stage(unit, self.sha, recovery=True)
+                output = self.new / "recover-v8"
+                pid, args = self.live.return_value
+                self.live.return_value = pid, [arg for arg in args if arg != b"--yes"]
+                outcome = launch.inspect_running(unit, launch.ORIGINAL, launch.previous.NODE, recovered=True)
+                self.live.assert_called_with(unit, self.old, recovered=True)
+                self.assertEqual(outcome["launcherSha256"], digest(output.read_bytes()))
+                self.assertEqual(outcome["sourceCommit"], launch.ORIGINAL)
+                self.assertEqual(outcome["binarySha256"], launch.previous.NODE)
+                self.assertTrue(outcome["recoveredLauncher"])
+                self.assertFalse(outcome["snapshotVerified"])
+                self.assertFalse(outcome["inheritedCheckpointMismatch"])
+                with self.assertRaisesRegex(ValueError, "running arguments differ"):
+                    launch.inspect_running(unit, launch.ORIGINAL, launch.previous.NODE)
+                with self.assertRaisesRegex(ValueError, "original source"):
+                    launch.inspect_running(unit, launch.CANDIDATE, self.sha, recovered=True)
+                with self.assertRaisesRegex(ValueError, "wrong original digest"):
+                    launch.inspect_running(unit, launch.ORIGINAL, self.sha, recovered=True)
+                output.write_bytes(output.read_bytes() + b"# drift\n")
+                with self.assertRaisesRegex(ValueError, "file digest mismatch"):
+                    launch.inspect_running(unit, launch.ORIGINAL, launch.previous.NODE, recovered=True)
+                output.unlink()

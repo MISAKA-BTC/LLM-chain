@@ -48,6 +48,34 @@ class TestServices(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_check(self.rows)
 
+    def test_recovery_requires_separate_pins_on_all_four_units(self):
+        pins = {unit: str(i + 1)*64 for i, unit in enumerate(service.PORTS)}
+        for unit, row in self.rows.items():
+            row.update(sourceCommit=launch.ORIGINAL, binarySha256=launch.previous.NODE,
+                       recoveredLauncher=True, snapshotVerified=False, launcherSha256=pins[unit])
+
+        def check(launchers):
+            return service.match_services(self.rows, deepcopy(self.rows), self.report, source=launch.ORIGINAL,
+                                          binary=launch.previous.NODE, recovery_launchers=launchers)
+
+        observed = check(pins)
+        self.assertEqual(observed["checkpointMismatches"], [])
+        self.assertFalse(observed["snapshotVerified"])
+        self.assertFalse(observed["deploymentAuthorized"])
+        for bad in (None, {}, launch.TEMPLATES, dict(pins, extra="a"*64),
+                    pins | {launch.RELAY: pins[launch.IBM]}, pins | {launch.IBM: "f"*64}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(bad)
+        for field, value in (("recoveredLauncher", False), ("inheritedCheckpointMismatch", True),
+                             ("snapshotVerified", True)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                before = self.rows[launch.RELAY][field]
+                self.rows[launch.RELAY][field] = value
+                try:
+                    check(pins)
+                finally:
+                    self.rows[launch.RELAY][field] = before
+
     def test_socket_must_belong_to_process_and_be_unique(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)

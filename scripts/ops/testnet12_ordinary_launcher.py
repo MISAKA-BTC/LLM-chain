@@ -76,18 +76,19 @@ def check_environment(unit, bundle, raw):
             "unrecognized effective node environment")
 
 
-def live_arguments(unit, bundle):
+def live_arguments(unit, bundle, *, recovered=False):
     def show(key):
         return subprocess.check_output(["systemctl", "show", unit, "-p", key, "--value"],
                                        stderr=subprocess.DEVNULL, text=True).strip()
 
     require(show("ActiveState") == "active", "service is not active")
     paths = re.findall(r"\bpath=([^ ;]+)", show("ExecStart"))
-    require(paths == [str(bundle / "start-candidate")], "wrong active launcher")
+    launcher = NEW / "recover-v8" if recovered else bundle / "start-candidate"
+    require(paths == [str(launcher)], "wrong active launcher")
     pid = int(show("MainPID"))
     proc = Path("/proc") / str(pid)
     require(pid > 1 and (proc / "exe").samefile(bundle / "kaspad"), "wrong running binary")
-    check_environment(unit, bundle, (proc / "environ").read_bytes())
+    check_environment(unit, NEW if recovered else bundle, (proc / "environ").read_bytes())
     argv = (proc / "cmdline").read_bytes()
     require(argv.endswith(b"\0") and int(show("MainPID")) == pid, "unit changed")
     return pid, argv[:-1].split(b"\0")[1:]
@@ -106,11 +107,12 @@ def capture(script):
         os.close(saved)
 
 
-def transform(unit, template, digest, live, inputs):
-    require(unit in TEMPLATES and re.fullmatch("[0-9a-f]{64}", digest) and digest != previous.NODE,
+def transform(unit, template, digest, live, inputs, *, recovered=False):
+    require(unit in TEMPLATES and re.fullmatch("[0-9a-f]{64}", digest) and (digest == previous.NODE) == recovered,
             "invalid candidate identity")
     require(template.rstrip().endswith(previous.FINAL_EXEC), "unexpected final exec")
-    new = previous.replace_once(template, f"BIN={OLD}/kaspad\n", f"BIN={NEW}/kaspad\n")
+    target = OLD if recovered else NEW
+    new = previous.replace_once(template, f"BIN={OLD}/kaspad\n", f"BIN={target}/kaspad\n")
     if unit == RELAY:
         guard = '[[ $(sha256sum "$BIN" | cut -d" " -f1) == ' + previous.NODE + ' ]] || exit 78'
     else:
@@ -148,13 +150,9 @@ def transform(unit, template, digest, live, inputs):
     return new
 
 
-def recovery_script(unit, template, digest, live, inputs):
+def recovery_script(unit, template, live, inputs):
     # Use this only with the verified pre-upgrade DB. Keep the safety guards on both paths.
-    candidate = transform(unit, template, digest, live, inputs)
-    old = previous.replace_once(candidate, f"BIN={NEW}/kaspad\n", f"BIN={OLD}/kaspad\n")
-    old = previous.replace_once(old, digest, previous.NODE)
-    require(capture(old) == [a for a in live if a != b"--yes"], "unexpected recovery arguments")
-    return old
+    return transform(unit, template, previous.NODE, live, inputs, recovered=True)
 
 
 def source_inputs(unit, commit, digest):
@@ -172,36 +170,41 @@ def source_inputs(unit, commit, digest):
     return template.decode(), pinned_inputs()
 
 
-def inspect_running(unit, commit, digest):
+def inspect_running(unit, commit, digest, *, recovered=False):
     """Check the effective executable, launcher and arguments. Never report private argv."""
+    require(not recovered or commit == ORIGINAL, "recovery inspection requires the original source")
     bundle = OLD if commit == ORIGINAL else NEW
     template, inputs = source_inputs(unit, commit, digest)
-    pid, live = live_arguments(unit, bundle)
+    live_mode = {"recovered": True} if recovered else {}
+    pid, live = live_arguments(unit, bundle, **live_mode)
     from testnet12_ordinary_service import observation
     first = observation(unit, pid, live)
     expected = template
     original = capture(template)
-    if commit == CANDIDATE:
+    if recovered:
+        expected = recovery_script(unit, template, original, inputs)
+    elif commit == CANDIDATE:
         expected = transform(unit, template, digest, original, inputs)
     launcher_sha = hashlib.sha256(expected.encode()).hexdigest()
-    check_file(bundle / "start-candidate", launcher_sha)
-    require(live == (original if commit == ORIGINAL else [a for a in original if a != b"--yes"]),
+    check_file(NEW / "recover-v8" if recovered else bundle / "start-candidate", launcher_sha)
+    require(live == (original if commit == ORIGINAL and not recovered else [a for a in original if a != b"--yes"]),
             "running arguments differ from launcher")
-    require(live_arguments(unit, bundle) == (pid, live), "running service changed")
+    require(live_arguments(unit, bundle, **live_mode) == (pid, live), "running service changed")
     last = observation(unit, pid, live)
     require(first == last, "service identity changed")
-    stale = unit == RELAY and commit == ORIGINAL
+    stale = unit == RELAY and commit == ORIGINAL and not recovered
+    mode = {"recoveredLauncher": True, "snapshotVerified": False} if recovered else {}
     return dict(unit=unit, sourceCommit=commit, binarySha256=digest, launcherSha256=launcher_sha,
                 service=first, inheritedCheckpointMismatch=stale,
                 profileSha256=previous.PROFILE, declarationsSha256=MANIFEST, argumentsMatched=True,
-                diagnosticOnly=True, deploymentAuthorized=False, activationAllowed=False)
+                diagnosticOnly=True, deploymentAuthorized=False, activationAllowed=False, **mode)
 
 
 def stage(unit, digest, recovery=False):
     template, inputs = source_inputs(unit, CANDIDATE, digest)
     pid, live = live_arguments(unit, OLD)
-    generator = recovery_script if recovery else transform
-    candidate = generator(unit, template, digest, live, inputs)
+    candidate = (recovery_script(unit, template, live, inputs) if recovery else
+                 transform(unit, template, digest, live, inputs))
     require(live_arguments(unit, OLD) == (pid, live), "running service changed")
     # Publish only a complete file. Linking fails if any destination already exists.
     with tempfile.NamedTemporaryFile(dir=NEW) as out:
@@ -219,12 +222,13 @@ def main():
     parser.add_argument("--commit", required=True, choices=(ORIGINAL, CANDIDATE))
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--inspect-running", action="store_true", help="check the live service without staging")
+    action.add_argument("--inspect-recovered", action="store_true", help="check a live recover-v8 service without attesting to the restored snapshot")
     action.add_argument("--stage", action="store_true", help="stage the ordinary candidate launcher")
     action.add_argument("--recovery", action="store_true", help="stage the guarded legacy launcher for restored v8 only")
     args = parser.parse_args()
     try:
-        if args.inspect_running:
-            report = inspect_running(args.unit, args.commit, args.sha256)
+        if args.inspect_running or args.inspect_recovered:
+            report = inspect_running(args.unit, args.commit, args.sha256, recovered=args.inspect_recovered)
             print(json.dumps(report, sort_keys=True))
             return int(report["inheritedCheckpointMismatch"])
         require(args.commit == CANDIDATE, "staging requires the integrated source")

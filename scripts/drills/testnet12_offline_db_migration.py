@@ -556,8 +556,15 @@ def run_in_namespace(cfg, run, parent, input_digest):
         trial(run, cfg, "legacy-open", cfg["baselineNode"], baseline, rpc_client, selected),
         trial(run, cfg, "candidate-open", cfg["candidateNode"], candidate, rpc_client, selected),
         trial(run, cfg, "candidate-restart", cfg["candidateNode"], candidate, rpc_client, selected),
-        trial(run, cfg, "legacy-recovery", cfg["baselineNode"], baseline, rpc_client, selected),
     ]
+    # The first legacy boot can write to its own store. Reconstruct the pinned
+    # stopped generation after candidate shutdown, with a new empty upper layer
+    # in overlay mode. Never open the migrated candidate with the old executable.
+    recovery, recovery_copy = make_copy(run, cfg, "recovery", prepare_copy)
+    need(recovery not in (baseline, candidate) and
+         all(recovery_copy[k] == baseline_copy[k] == candidate_copy[k]
+             for k in ("manifestSha256", "files", "bytes")), "recovery is not a fresh copy of the same generation")
+    trials.append(trial(run, cfg, "legacy-recovery", cfg["baselineNode"], recovery, rpc_client, selected))
     need(all(row["economicSnapshot"] == trials[0]["economicSnapshot"] for row in trials),
          "vesting amounts, obligation counts or settlement frontier changed across migration")
     need(all(row["obligations"] == trials[0]["obligations"] for row in trials),
@@ -572,11 +579,12 @@ def run_in_namespace(cfg, run, parent, input_digest):
         backup = Path(cfg["backup"])
         verify_tree(backup / "datadir", read(backup / "files.json"))
     save(run / "receipt.json", dict(
-        schema="misaka.offline-db-migration/v2", outcome="verified", runnerSha256=sha(__file__),
+        schema="misaka.offline-db-migration/v3", outcome="verified", runnerSha256=sha(__file__),
         observedAt=datetime.now(timezone.utc).isoformat(), inputSha256=input_digest,
         helperCommit=cfg["helperCommit"], genesis=cfg["genesis"], checkpoint=cfg["checkpoint"],
         namespace=applied, sourceBackup=cfg["backup"], sourceManifestSha256=saved_manifest,
-        copyMode=cfg["copyMode"], copies=dict(legacy=baseline_copy, candidate=candidate_copy), trials=trials,
+        copyMode=cfg["copyMode"], copies=dict(legacy=baseline_copy, candidate=candidate_copy, recovery=recovery_copy),
+        recoveryScope="stopped-datadir-only", trials=trials,
         freeBefore=free_before, freeAfter=check_space(run, cfg),
     ))
     sync_directory(run)

@@ -245,6 +245,43 @@ class OfflineMigration(unittest.TestCase):
             self.assertEqual((legacy / relative).read_bytes(), b"")
             self.assertEqual((backup / "datadir/consensus/consensus-001/LOCK").read_bytes(), b"")
 
+    def test_recovery_reconstructs_the_stopped_generation_after_candidate_shutdown(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            backup = run / "stopped-database.fixture"
+            files = {}
+            for store in ("consensus", "meta", "utxoindex"):
+                path = backup / "datadir" / store / "CURRENT"
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"stopped")
+                files[store + "/CURRENT"] = [7, migration.sha(path)]
+            manifest = backup / "files.json"
+            manifest.write_text(json.dumps(files))
+            cfg = dict(backup=str(backup), backupManifestSha256=migration.sha(manifest), minimumFreeBytes=0,
+                       copyMode="full", baselineNode="v8", candidateNode="v10", helperCommit="fixture",
+                       genesis="fixture", checkpoint={"daa": 42})
+            boots = []
+
+            def boot(work, config, tag, node, app, rpc, selected):
+                current = app / migration.DATA_DIRECTORY / "meta/CURRENT"
+                boots.append((tag, node, current.read_bytes()))
+                if tag != "legacy-recovery":
+                    self.assertFalse((work / "recovery").exists())
+                current.write_bytes(node.encode())
+                return dict(economicSnapshot={}, obligations={}, parentCarriage={}, checkpoint=config["checkpoint"])
+
+            with (patch.object(migration, "prepare_process_limits"), patch.object(migration, "isolated", return_value={}),
+                  patch.object(migration, "helpers", return_value=(prepare, None, None)),
+                  patch.object(migration, "trial", side_effect=boot)):
+                migration.run_in_namespace(cfg, run, None, "input")
+            self.assertEqual(boots, [("legacy-open", "v8", b"stopped"), ("candidate-open", "v10", b"stopped"),
+                                     ("candidate-restart", "v10", b"v10"), ("legacy-recovery", "v8", b"stopped")])
+            receipt = migration.read(run / "receipt.json")
+            self.assertEqual(receipt["recoveryScope"], "stopped-datadir-only")
+            self.assertEqual(len({row["datadir"] for row in receipt["copies"].values()}), 3)
+            self.assertEqual((backup / "datadir/meta/CURRENT").read_bytes(), b"stopped")
+
     def test_original_role_terms_and_opaque_court_rows_are_compared(self):
         assignment = bytes(range(64))
         key = b"TB1/common-service/v1/" + assignment
