@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import testnet12_public_fence_observe as probe
 import testnet12_mad2_funding as funding
+import smol_admission_carriers as smol
 from assemble_testnet12_paid_profile import assemble
 from test_testnet12_public_fence_preflight import snapshot
 
@@ -28,7 +29,19 @@ class Peer:
             self.cohort.reads += 1
             self.cohort.tip = OLD if self.cohort.reads == 1 else NEW
             return {"sink": self.cohort.tip}
+        if method == "getPalwProducerFacts":
+            assert args["withBond"] and args["classId"] == smol.CLASS
+            assert f'{args["bondTransactionId"]}:{args["bondIndex"]}' == smol.REGISTRANT_BOND
+            facts = dict(available=True, chainPoint=self.cohort.tip, daaScore=30639, classId=smol.CLASS,
+                         bondKnown=True, bondRegisteredPubkey="ab"*2592, lockedBondOutpoints=[smol.REGISTRANT_BOND])
+            facts.update(self.cohort.binding_facts)
+            return facts
         if method == "getPalwAcceptanceReads":
+            if args["outpoints"] == list(smol.ROOTS):
+                coins = [dict(outpoint=k, present=True, amount=v, scriptHex=smol.SCRIPT[4:],
+                              scriptVersion=0, blockDaaScore=29849, isCoinbase=False) for k, v in smol.ROOTS.items()]
+                coins[0].update(self.cohort.binding_coin)
+                return dict(available=True, sink=self.cohort.tip, virtualDaa=30639, reserveBalances=[], outpoints=coins)
             coins = [dict(outpoint=point, present=True, amount=AMOUNT) for point in args["outpoints"]]
             coins[-1].update(amount=funding.CONSENT_INPUT_SOMPI, scriptVersion=0, scriptHex=funding.SCRIPT[4:],
                              blockDaaScore=19852, isCoinbase=True)
@@ -49,6 +62,8 @@ class Peer:
                     return dict(available=False, found=False)
                 value["model"] = dict(model=key, effectiveAdmissionYes=None if key == OLD else False,
                                       miningAuthorized=False)
+                if key == smol.CLASS:
+                    value["model"].update(self.cohort.binding)
                 if tip == NEW:
                     value.update(self.cohort.admission_override)
         else:
@@ -68,9 +83,13 @@ class Peer:
 class CandidateObservations(unittest.TestCase):
     def setUp(self):
         self.cohort = SimpleNamespace(reads=0, error=probe.TB1_UNAVAILABLE, always=False, overrides={}, admission_override={})
+        self.cohort.binding = dict(containerBinding=None, registeredTirInventoryRoot=smol.INVENTORY,
+                                   activeContainerRegistrantBond=smol.REGISTRANT_BOND)
+        self.cohort.binding_facts = {}
+        self.cohort.binding_coin = {}
         self.peers = [Peer(self.cohort, i) for i in range(4)]
 
-    def collect(self, amount=AMOUNT, models=None):
+    def collect(self, amount=AMOUNT, models=None, *, binding=False):
         def observed(peers, tip, **kwargs):
             sample = snapshot(30639, 30639, tip)
             if kwargs.get("include_parent_daa"):
@@ -84,7 +103,81 @@ class CandidateObservations(unittest.TestCase):
             return dict(block=block, daa=30638, blue=30738)
         with patch.object(probe, "observe", observed), patch.object(probe, "selected", parent), \
                 patch.object(probe, "read_committed_court_rows", return_value={b"unrelated": b"record"}):
-            return probe.collect(self.peers, exposure_sompi=amount, model_ids=models)
+            return probe.collect(self.peers, exposure_sompi=amount, model_ids=models, smol_binding=binding)
+
+    def test_binding_opt_in_preserves_default_capture(self):
+        with self.assertRaisesRegex(ValueError, "smol_binding_needs_smol_model"):
+            self.collect(None, [OLD], binding=True)
+        self.assertEqual(self.cohort.reads, 0)
+        view = self.collect(None, [smol.CLASS])["views"][0]
+        self.assertNotIn("smolBinding", view)
+        self.assertNotIn("containerBinding", view["modelAdmissions"][smol.CLASS]["model"])
+
+    def test_binding_unbound_and_address_different(self):
+        self.assertEqual(probe.registrant_address(bytes.fromhex(smol.SCRIPT[10:-4])), smol.ADDRESS)
+        result = self.collect(None, [smol.CLASS], binding=True)
+        self.assertEqual(result["candidateReadAttempts"], 2)
+        self.assertEqual(result["reasons"], [
+            "no_mad2_authority_before_original_expiry", "mad2_service_bond_not_in_common_inventory"])
+        for view in result["views"]:
+            read = view["smolBinding"]
+            self.assertEqual(read["containerStatus"], "unbound")
+            self.assertTrue(read["inventoryMatches"] and read["activeBondMatches"])
+            self.assertIs(read["activeAddressMatches"], False)
+            self.assertEqual(len(read["feeCandidates"]), 2)
+            for coin in read["feeCandidates"]:
+                self.assertTrue(coin["expectedScriptMatches"] and coin["amountMatches"])
+                self.assertIs(coin["activeRegistrantScriptMatches"], False)
+            self.assertFalse(read["feeInputSelected"] or read["signingAuthorized"] or read["spendabilityProven"])
+
+    def test_matching_container_fee_and_key_do_not_authorize(self):
+        self.cohort.binding["containerBinding"] = dict(containerRoot=smol.CONTAINER, boundDaa=30639)
+        payload = probe.blake2b(bytes.fromhex("ab"*2592), key=b"kaspa-pq-v2/address/mldsa87").digest()
+        with patch.multiple(smol, ADDRESS=probe.registrant_address(payload), SCRIPT="000076c440"+payload.hex()+"88a6"):
+            report = self.collect(None, [smol.CLASS], binding=True)
+        row = report["views"][0]["smolBinding"]
+        self.assertEqual(row["containerStatus"], "matching")
+        self.assertTrue(row["activeAddressMatches"] and row["feeCandidates"][0]["activeRegistrantScriptMatches"])
+        self.assertFalse(row["enrollmentEligibilityProven"] or row["signingAuthorized"])
+
+    def test_binding_unobserved_foreign_and_conflicting(self):
+        self.cohort.binding.clear()
+        self.cohort.binding_facts["available"] = False
+        read = self.collect(None, [smol.CLASS], binding=True)["views"][0]["smolBinding"]
+        self.assertEqual(read["containerStatus"], "unobserved")
+        self.assertIsNone(read["activeAddressMatches"])
+        self.assertIsNone(read["inventoryMatches"])
+        self.cohort.binding_facts.clear()
+        self.cohort.binding.update(activeContainerRegistrantBond=OLD+":1", registeredTirInventoryRoot=OLD,
+                                   containerBinding=dict(containerRoot=NEW, boundDaa=30635))
+        self.cohort.binding_coin.update(amount=1, scriptHex="00")
+        read = self.collect(None, [smol.CLASS], binding=True)["views"][0]["smolBinding"]
+        self.assertEqual(read["containerStatus"], "conflicting")
+        self.assertFalse(read["inventoryMatches"] or read["activeBondMatches"])
+        self.assertIsNone(read["activeAddressMatches"])
+        first = read["feeCandidates"][0]
+        self.assertFalse(first["expectedScriptMatches"] or first["amountMatches"])
+        self.assertIsNone(first["activeRegistrantScriptMatches"])
+
+    def test_binding_refuses_wrong_points_types_and_peer_disagreement(self):
+        for row, change in ((self.cohort.binding, dict(containerBinding=dict(containerRoot=OLD, boundDaa=30640))),
+                            (self.cohort.binding, dict(containerBinding=dict(containerRoot=OLD, boundDaa=True))),
+                            (self.cohort.binding_facts, dict(chainPoint=OLD)),
+                            (self.cohort.binding_facts, dict(daaScore=30638)),
+                            (self.cohort.binding_facts, dict(bondRegisteredPubkey="aa")),
+                            (self.cohort.binding_coin, dict(scriptVersion=False)),
+                            (self.cohort.binding_coin, dict(outpoint=smol.CONSENT_FEE_INPUT))):
+            with self.subTest(change=change), patch.dict(row, change), self.assertRaises(ValueError):
+                self.cohort.reads = 1
+                self.collect(None, [smol.CLASS], binding=True)
+        original = self.peers[0].call
+        def other_peer(method, args=None):
+            data = original(method, args)
+            if method == "getPalwProducerFacts":
+                data["bondRegisteredPubkey"] = "13"*2592
+            return data
+        with patch.object(self.peers[0], "call", other_peer), self.assertRaisesRegex(ValueError, "authority_views_disagree"):
+            self.collect(None, [smol.CLASS], binding=True)
 
     def test_model_probes_retry_as_a_group_at_the_service_amount(self):
         ids = [OLD, NEW, "c" * 128]

@@ -45,3 +45,21 @@
 [旧公開版](testnet12-release-checks-1216.md) `2b67d21d6` に初回境界設定と `minimal-resident-state-v1` の入口はない。候補の [getPalwFenceSchedule](../../rpc/service/src/service.rs) には、選択先端の処理後の `nativePostStateRoot` を返す[読取処理](../../rpc/service/src/resident_observation.rs)がある。先端とimport epochが読取中に動けば再取得を要する。この応答にもMAD2履歴8分類はない。実親の全条件を発効前に確認するには、同一選択点の履歴を補う必要がある。
 
 主担当の初回回帰 `fence-1235/check145.log` は8件中1件で試験用のファイル読取が公開原票の取得まで置換した。置換を仮入力の2パスに限定し、`check145b.log`（SHA256 `c86f3ac709257edea6b0ceff866946998b5807e569c1328898a9b01d528edcfc`）は8件成功、終了0。上記v3と固定旧版だけを読んだ `check145.json`（SHA256 `039e0753a0eb13faa73df89a19e9b2d8d1fbd8269fa8721f577541966196af89`）は終了1。候補なし、ネイティブの前身identityと発効点、実親の状態・履歴、親子の境界通過は未確認。発効と登録はいずれも未承認。
+
+## SmolLM2 の登録前確認（12月17日 09:10 JST）
+
+**対象モデルの TIR container は未紐付け。** [SmolLM2 用の運用手順](../../scripts/ops/smol_admission_carriers.py) の `check_binding` は委員登録に進む前にこの紐付けを要求する。この順序は当該手順に固有で、[初回境界の合意条件](../../consensus/core/src/palw_state_v2/mad2_first.rs) にモデル固有の要件を追加しない。
+
+主担当が旧公開4台から09:10:22〜31に採取した `fence-1235/smol151.json`（SHA256 `a0203e83da19395194b243f3fa2131c6583489ad8b89fda53c29837545181592`、終了0）の4応答が一致。選択先端 `11e8ef41…` はDAA 31,197、Blue 127,744、仮想DAA 31,197。親DAA 31,196では旧任期の終端を経過し、8分類の履歴なし。次回評価31,198で指定7件の有効YESは全て `null`、採掘認可0件。
+
+| 読取先 | 一致した項目と保留事項 |
+|---|---|
+| [mad2-admission](../../consensus/core/src/palw_user_status_v1.rs) | class `f7e45711…`、登録inventory root `d1d5fad6…`、active registrantの担保 `5e0d5f1b…:1` は原票と一致。`containerBinding=null` のため、期待container root `2a8a0644…` と一致する受理済みの紐付けはない。 |
+| [getPalwProducerFacts](../../rpc/service/src/service.rs) | 指定担保は既知でPALWの拘束一覧に存在。登録公開鍵から[アドレス用ハッシュ](../../crypto/hashes/src/lib.rs)と[テストネットアドレス](../../crypto/addresses/src/bech32.rs)を再計算し、期待する登録者アドレスと一致。鍵の所持や署名の承認は未確認。 |
+| getPalwAcceptanceReads | 手数料候補は `0004533d…:2` 6,081,608,351 sompi（DAA 14,267）と `00022210…:1` 243,264,334,061 sompi（DAA 7,742）。双方ともcoinbaseで、金額とscriptが原票に一致。各scriptは登録公開鍵からの再計算にも一致し、両入力ともPALW拘束一覧に見当たらない。同意取引用の別出力 `001f1b7c…:1` と区別する。 |
+
+[観測](../../scripts/ops/testnet12_public_fence_observe.py)は従来のモデル指定に `--smol-binding` を追加した場合だけ、各 `views` の `modelAdmissions` に3項目を保存し、`smolBinding` に比較結果を残す。紐付け欄の欠測は `unobserved`、明示的なnullは `unbound`、既存rootは一致・不一致で `matching`・`conflicting` とする。登録者担保が欠測または異なる場合、指定担保の公開鍵から実際の登録者を推定しない。診断は同じ選択先端を挟んだ複数の読取であり、支出可能性や未予約を保証しない。従来のv3集計と発効判定には加えていない。
+
+次は[通常CLIの登録確認](../../misaka/apps/cli/src/mad2_enrollment.rs)で同じ選択ヘッダーが確定する親の `bindingReview`、登録者、対象市場、手数料入力を照合する。未紐付けなら[登録者による紐付け](../../misaka/apps/cli/src/paid_submission/binding.rs)に先立ち、発効済みの受付条件、PALWART3 openingから復元するcontainer・inventory・プログラム・tokenizer、実鍵との一致を確認する。登録者の同意・署名、入力選定、成熟、アドレス索引、mempool、stake、予約台帳、手数料上限、支出・送信の承認は別に必要。選択枝で期待rootの受理を再確認し、既に一致すれば再送せず、不一致なら上書きしない。今回の観測では入力選定・予約・署名・送信を行っていない。
+
+主担当の[観測回帰](../../scripts/ops/test_testnet12_public_fence_observe.py)は `public_fence_observe-153.log` 23件成功、旧identity固定と委員未成立理由の出力を含む `mad2_first_preflight-153.log` は10件成功、いずれも終了0。`smol151.json` を読んだ `first153.json` は終了1。発効設定なし、実親と境界の通過は未確認。
