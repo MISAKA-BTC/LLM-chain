@@ -1,0 +1,89 @@
+{
+  "elapsedSeconds": 3654.205772,
+  "estimatedHoursPer100Daa": 4.413,
+  "inputManifestSha256": "d1749f3173fab9cb164e70e2f96def3e807430c102a6749283d13b7810d340f7",
+  "jobs": {
+    "linux": {
+      "diagnosticExit": 1,
+      "diagnosticSha256": "4687ac1930f9fd4dff3cc77b6562404b3301d4bb85e2e9c5d391e0fa667c96d7",
+      "exitCode": 0,
+      "logSha256": "75cdcba5afe469163a26266db01194ad44af9ae2ba419b2013a92a0947d6ff27",
+      "skipped": 0,
+      "tests": 66
+    },
+    "mac": {
+      "diagnosticExit": 1,
+      "diagnosticSha256": "4687ac1930f9fd4dff3cc77b6562404b3301d4bb85e2e9c5d391e0fa667c96d7",
+      "exitCode": 0,
+      "logSha256": "d15186d117c3602e5f6e2024623efc0a8ed158f89b22e1c5e736ee01407306f7",
+      "skipped": 0,
+      "tests": 66
+    }
+  },
+  "mad2": {
+    "allocationEpoch": 17,
+    "authority": null,
+    "history": {
+      "counts": {
+        "activity": 0,
+        "authority": 0,
+        "boundary": 0,
+        "due": 0,
+        "generation": 0,
+        "opening": 0,
+        "registration": 0,
+        "seat": 0
+      },
+      "phase": "original"
+    },
+    "matchingPeers": 4,
+    "miningAuthorized": 0,
+    "models": 7,
+    "nextAllocationBoundary": 31360,
+    "parentDaa": 31236,
+    "sample": {
+      "block": "9d92eaff4d97154d894279c84c74b01795675e639be56a84989b3543e1920b51e9e39796c1c7933f14040bbc36398fd174385a4bccffd845b3d33ad44549a5d9",
+      "blue": 127900,
+      "daa": 31236,
+      "sha256": "bb6100fa0a8a86da46a99b39e8c27c115d285e27bc84871d2e872d3369312222",
+      "time": "2026-12-17T01:59:57.581474+00:00"
+    }
+  },
+  "ordinaryTargetOnly": true,
+  "publicProfileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "samples": [
+    {
+      "block": "b290f7d37f485dcf75ea6ee47d4bfb500e4e994ba62909aac7e1cac563b740fec36ae7cdac4b033955192634ae6ef26fa164e7c9bc0a71f3961089807a58d81c",
+      "blue": 127806,
+      "daa": 31213,
+      "sha256": "200fbb9f30cd2e219fa2c88db7596bd897652e94de8485ab9f9afade15af41fc",
+      "time": "2026-12-17T00:57:46.207541+00:00"
+    },
+    {
+      "block": "5a9399ed6d73fc58f91c9b398c0dd3e38840101e472b1c5eaf83fec707b4c85f79d096d119c9d3cc24c356a5e4b41b22af76a00879da98e6884671aa95f40755",
+      "blue": 127898,
+      "daa": 31236,
+      "sha256": "b689ae7ac00ced1f62c109f78ebb18a0cf67e1272f1cca2cb8c40d9c91b6efea",
+      "time": "2026-12-17T01:58:40.413313+00:00"
+    }
+  ],
+  "selectedDaaChange": 23,
+  "source": "183045b857486210607f7ceea4cef4372b3983dc",
+  "target": {
+    "activationAllowed": false,
+    "activationDescriptor": null,
+    "activationParent": null,
+    "candidateBasis": "selected_daa",
+    "candidateDaa": 31336,
+    "candidateOnly": true,
+    "deploymentAuthorized": false,
+    "leadDaa": 100,
+    "originSelectedDaa": 31236,
+    "reasons": [
+      "release_acceptance_unverified",
+      "deployment_approval_unverified"
+    ],
+    "scope": "ordinary_release",
+    "status": "blocked"
+  }
+}
