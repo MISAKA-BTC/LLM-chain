@@ -1,0 +1,281 @@
+{
+  "source": "59e2243f3ed4b47b9c6f4e4f3527a019285b33de",
+  "target": "aarch64-apple-darwin",
+  "publicNetwork": false,
+  "binarySha256": "d31ffc9731a05747a3c1688bf40c21c667c748588bd65d502d1565ef91ebd71d",
+  "tests": [
+    "model::stores::palw_state_v2::tests::moe3_tip_and_reservation_survive_reopen_and_rejected_batch",
+    "pipeline::virtual_processor::processor::utxo_commitment_v2::tests::utxo_commitment_v2_rehashes_old_unspent_rows_and_composed_reorg_views",
+    "pipeline::virtual_processor::tests::palw_v2_a_quantum_spent_twice_in_one_mergeset_is_paid_once",
+    "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::production_market_pipeline_v2::evm_market_production_actual_settlements_withdraw_once_and_cold_reopen",
+    "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::rfc12_x14_a_reorg_across_a_deposit_claim_and_the_fence_undoes_both_ledgers_together",
+    "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::rfc12_x1_a_zero_dns_chain_crosses_the_fence_with_deposit_withdrawal_and_market_orders",
+    "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::tb1_holder_finality::common_registration::common_model_registration_creates_one_market_with_measurement",
+    "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::tb1_holder_finality::common_registration::common_model_registration_creates_one_market_without_measurement",
+    "pipeline::virtual_processor::tests::rfc9_redemption_v4::rfc9_c5_v3_is_unchanged_and_a_v3_and_a_v4_spend_of_one_quantum_are_one_double_spend",
+    "pipeline::virtual_processor::utxo_validation::positive_native_context_v2::tests::duplicate_input_missing_entry_and_stale_transaction_are_refused"
+  ],
+  "passed": 10,
+  "sha256": {
+    "run.log": "daf32b588990964734956a45d6e7c1c259453dc39e096f9a227d93dd076aeff8",
+    "market.json": "e3f36ee494ebaafbb4f158c9546074a2c1838d8bf43bfa614d2541794d5e3d3d",
+    "cases.json": "9faa339314bf1754b817b669c818055f7df1bd36003af1b915533c960c7dfd1a",
+    "metrics": "7334fa598118251f8cf656f0443a1b29802f012aa17a132a17ce0ee9dc469ceb"
+  },
+  "market": {
+    "test": "registered_market_pruned_node_catches_up_over_tcp",
+    "durationSeconds": 1.4,
+    "exitCode": 0,
+    "measurementExitCode": 0,
+    "physicalReclaimObserved": true,
+    "fullEconomicInventory": false,
+    "missingEconomicAssets": {},
+    "minimumObservedFreeBytes": 23797866496,
+    "peakVolumeUsedIncreaseBytes": 6270976,
+    "checkpoints": [
+      {
+        "stage": "ibd",
+        "tip": "03e3c220a91811bce18d755caf82c78d63115518d6713414dbd6d95533616939960a766dd1c22d771227f8d0547221a196d8e49b93bf1ccc3d38fca9cb7dd552",
+        "stateRoot": "6282057b8af1e65aa423b8debf612cbbf55c789812866f3ae62a292c619a6aa404ad58eef758dd3be37be12d5f7ddeb7beb6b77ac165aa67f2c0b7ad8bcca39c",
+        "allUtxoRowsSha3_512": "197f6b2e81a103ff7570e18e17f747453951cae183df1293ebcb367b19d97e99eee5037fca43dc6c672e9444c093a4e9fc3ae78801d21c0e2943e78026a1f48b",
+        "utxoRows": 35
+      },
+      {
+        "stage": "branch-a",
+        "tip": "25bfd9a9e51a03e0d29296b0639a76c9bc51fe607806d34f5e90ee8d67ba2fbe5765bfcfececc6e3dc14bf00b2e2ab96d2cb552173d1b89fbcfc25deb00bb24d",
+        "stateRoot": "3cc12a4e45b6764a22d16431bdac826cc7d4b000ed47a696d3b0964bbd87833b53c25fa04688d4300bfad58b2bec555586f0f0f9b7709e95ed554f7f2b90f25d",
+        "allUtxoRowsSha3_512": "b4e66e45730b2931af23a2c53d4e6b71b8ed073f357c7725de7338542373bfda9c8237c286d7e1ec16752b754052fae110c4dfe568b337631e9533c93f3a2430",
+        "utxoRows": 36
+      },
+      {
+        "stage": "branch-b",
+        "tip": "eb2f2c03bf8dad6da8eb0f95deec5fdcc1f8dc02e9ffc22d9f79b3d5e37e733e13bc786908154d6443b46b8196421287ee85742cbb93407f40967284a4a38707",
+        "stateRoot": "486c148a481173439f2edf3204e427ae27f0396b85c5ee2b8a6a835682f6e96a120cc5014e39d21ccc39b0deb43169feffbebb2b2bf50f67b032bb777936fc53",
+        "allUtxoRowsSha3_512": "e175ed6ea57ce8bd4a8425242df4708205467eeb85263aa03d98c8db5d68645639461eba04a1285a5f7ff484a547ee2f42f6de71c7fdb33ead9e5b0623e220a0",
+        "utxoRows": 36
+      },
+      {
+        "stage": "branch-a-reapplied",
+        "tip": "e7d9872687fc2d8d926fd1bb4bd99f598686bf4ffccf65ccf66d937c604b76c93d8746767897e4f1817fd01756c9d86e77bd699a9181a8d0c25d407bd3b0e01b",
+        "stateRoot": "3dc2131498a3a32a4d85444e39237d89b6f827679af2df6aaee7b476e8e3560bb05c7c3c3ddb12f16c62915182cfe391e008b63f86e8a8a8a99b94088238e821",
+        "allUtxoRowsSha3_512": "b4e66e45730b2931af23a2c53d4e6b71b8ed073f357c7725de7338542373bfda9c8237c286d7e1ec16752b754052fae110c4dfe568b337631e9533c93f3a2430",
+        "utxoRows": 36
+      },
+      {
+        "stage": "cold-reopen",
+        "tip": "e7d9872687fc2d8d926fd1bb4bd99f598686bf4ffccf65ccf66d937c604b76c93d8746767897e4f1817fd01756c9d86e77bd699a9181a8d0c25d407bd3b0e01b",
+        "stateRoot": "3dc2131498a3a32a4d85444e39237d89b6f827679af2df6aaee7b476e8e3560bb05c7c3c3ddb12f16c62915182cfe391e008b63f86e8a8a8a99b94088238e821",
+        "allUtxoRowsSha3_512": "b4e66e45730b2931af23a2c53d4e6b71b8ed073f357c7725de7338542373bfda9c8237c286d7e1ec16752b754052fae110c4dfe568b337631e9533c93f3a2430",
+        "utxoRows": 36
+      }
+    ],
+    "gc": {
+      "volumeFreeChangeBytes": 1044480,
+      "peakVolumeUsedIncreaseBytes": 0,
+      "sampledPrunedPeakAllocatedBytes": 3756032,
+      "prunedAllocatedChangeBytes": -1048576,
+      "retainedMaterialAllocationReleasedBytes": 1048576,
+      "retainedMaterialPrivateReleasedBytes": 1048576
+    }
+  },
+  "retirement": {
+    "test": "common_model_registration_creates_one_market_without_measurement",
+    "durationSeconds": 23.259,
+    "exitCode": 0,
+    "measurementExitCode": 0,
+    "physicalReclaimObserved": null,
+    "fullEconomicInventory": false,
+    "missingEconomicAssets": {
+      "fresh-ibd": [
+        "courtCollection",
+        "gateCLot",
+        "legacyMarket",
+        "permanentLp"
+      ],
+      "cold-reopen": [
+        "courtCollection",
+        "gateCLot",
+        "legacyMarket",
+        "permanentLp"
+      ],
+      "reapply": [
+        "courtCollection",
+        "gateCLot",
+        "legacyMarket",
+        "permanentLp"
+      ]
+    },
+    "minimumObservedFreeBytes": 23779524608,
+    "peakVolumeUsedIncreaseBytes": 23105536,
+    "checkpoints": [
+      {
+        "stage": "fresh-ibd",
+        "tip": "ca30a9d51bb3f79565a4f8394ff7fb97adcff6d1ca8dbfce8f02ded744305d0a545bfd3643ea997ee5c38dea5ce10a86435d0ed07ca67413b44bb0daba80f00e",
+        "stateRoot": "f5398f90a42a725ada328d4a5fdfc58a34cd51c4d9d50f6d09dfcef5c7f1e6eaba9eb6480ab3c7f5829d4cccf036bcfe66ec64248bb3511135f77455187c717a",
+        "allUtxoRowsSha3_512": "234b416b2ca6eb0b00eb8b6062f0d7d3a76db3d4951ea8ac862e6441149f3bb52814059010436ddfc0a967b4bff1c39ab7c0ad29c28b985dd870422e2a74e1f3",
+        "utxoRows": 70,
+        "economic": {
+          "caseId": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002403000000000000",
+          "collateral": 93906220961040,
+          "deadline": 90,
+          "funding": {
+            "index": 2,
+            "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+          },
+          "genesisMarketUnchanged": true,
+          "liveRegisteredModel": "9fb66660b0c8d39855a84a73ea250187dc8f93b8a1b458438aa0028490ffbc0c4fb4aefe3354bc5f34ca445788fdc3c79be0b715ef24c11b2a4c5dc0740c98b8",
+          "model": "5a1c766b900b6eed4664eb66e9001ff7391bf829d2f561e981df910b7476f0cc8fb19873d83b2ef23fb1e74505228b3b8ae4272c1f3147a998470b67e4541e46",
+          "openingBlock": "00be37a17a00c80410d8d6feda1153fb9414bbd1d579aef5edd969e3430456a5b3fe46089188aa2bb49b2a52e7f33c59b4585b340f0d2b291296ca8abfa480a5",
+          "outstandingReceipt": "e96e0aac3a48f7b027d5489baba22c72917f344c73ba8cf96e138726bc52e62f733b1d7f92684fe550e3cd71434b4ccb3e8a7a9f1be876e348ea446e0d7422aa",
+          "positionAtoms": "474999",
+          "registrantLotIndex": 1,
+          "retirementBlock": "ca30a9d51bb3f79565a4f8394ff7fb97adcff6d1ca8dbfce8f02ded744305d0a545bfd3643ea997ee5c38dea5ce10a86435d0ed07ca67413b44bb0daba80f00e",
+          "retirementSelected": true,
+          "slashed": 100040000
+        },
+        "inventory": {
+          "commonServiceLot": 0,
+          "courtCollection": 0,
+          "gateCLot": 0,
+          "legacyMarket": 0,
+          "miningLot": 4,
+          "modelRetirement": 1,
+          "moe3Market": 4,
+          "outstandingReceipt": 1,
+          "panelLot": 5,
+          "permanentLp": 0,
+          "positionBalance": 2,
+          "registrantLot": 1,
+          "tb1HolderLot": 0
+        },
+        "prunedReplicaCount": 1
+      },
+      {
+        "stage": "cold-reopen",
+        "tip": "ca30a9d51bb3f79565a4f8394ff7fb97adcff6d1ca8dbfce8f02ded744305d0a545bfd3643ea997ee5c38dea5ce10a86435d0ed07ca67413b44bb0daba80f00e",
+        "stateRoot": "f5398f90a42a725ada328d4a5fdfc58a34cd51c4d9d50f6d09dfcef5c7f1e6eaba9eb6480ab3c7f5829d4cccf036bcfe66ec64248bb3511135f77455187c717a",
+        "allUtxoRowsSha3_512": "234b416b2ca6eb0b00eb8b6062f0d7d3a76db3d4951ea8ac862e6441149f3bb52814059010436ddfc0a967b4bff1c39ab7c0ad29c28b985dd870422e2a74e1f3",
+        "utxoRows": 70,
+        "economic": {
+          "caseId": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002403000000000000",
+          "collateral": 93906220961040,
+          "deadline": 90,
+          "funding": {
+            "index": 2,
+            "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+          },
+          "genesisMarketUnchanged": true,
+          "liveRegisteredModel": "9fb66660b0c8d39855a84a73ea250187dc8f93b8a1b458438aa0028490ffbc0c4fb4aefe3354bc5f34ca445788fdc3c79be0b715ef24c11b2a4c5dc0740c98b8",
+          "model": "5a1c766b900b6eed4664eb66e9001ff7391bf829d2f561e981df910b7476f0cc8fb19873d83b2ef23fb1e74505228b3b8ae4272c1f3147a998470b67e4541e46",
+          "openingBlock": "00be37a17a00c80410d8d6feda1153fb9414bbd1d579aef5edd969e3430456a5b3fe46089188aa2bb49b2a52e7f33c59b4585b340f0d2b291296ca8abfa480a5",
+          "outstandingReceipt": "e96e0aac3a48f7b027d5489baba22c72917f344c73ba8cf96e138726bc52e62f733b1d7f92684fe550e3cd71434b4ccb3e8a7a9f1be876e348ea446e0d7422aa",
+          "positionAtoms": "474999",
+          "registrantLotIndex": 1,
+          "retirementBlock": "ca30a9d51bb3f79565a4f8394ff7fb97adcff6d1ca8dbfce8f02ded744305d0a545bfd3643ea997ee5c38dea5ce10a86435d0ed07ca67413b44bb0daba80f00e",
+          "retirementSelected": true,
+          "slashed": 100040000
+        },
+        "inventory": {
+          "commonServiceLot": 0,
+          "courtCollection": 0,
+          "gateCLot": 0,
+          "legacyMarket": 0,
+          "miningLot": 4,
+          "modelRetirement": 1,
+          "moe3Market": 4,
+          "outstandingReceipt": 1,
+          "panelLot": 5,
+          "permanentLp": 0,
+          "positionBalance": 2,
+          "registrantLot": 1,
+          "tb1HolderLot": 0
+        },
+        "prunedReplicaCount": 1
+      },
+      {
+        "stage": "rollback",
+        "tip": "1a42492fdedd24e62fcd1fbd0d8fd31d8a324de88166a4b2cd452bbe1a67e06bf70a27f631af060575b7e296bb77a7c48685b48b9d95cb24ab9db5d926388a81",
+        "stateRoot": "a9a3ffdae14429152185a7e8dffe1f6f88468fe3025e47088ee98840d1f67b3478830da5c253a56c82a3731a3a24a3b4c8c8ac8460dd7ac20fb687f4b690db6c",
+        "allUtxoRowsSha3_512": "5725921687a23692408e0131d3145f8c2e47711921baac500d08beaf6a20ae71aa7eab6f39acf1e97239ad8cbbede3ac28154040bbc376ef79e4c40f5d9aabcd",
+        "utxoRows": 70,
+        "economic": {
+          "caseId": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002403000000000000",
+          "collateral": 93906221001040,
+          "deadline": 90,
+          "funding": {
+            "index": 2,
+            "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+          },
+          "genesisMarketUnchanged": true,
+          "liveRegisteredModel": "9fb66660b0c8d39855a84a73ea250187dc8f93b8a1b458438aa0028490ffbc0c4fb4aefe3354bc5f34ca445788fdc3c79be0b715ef24c11b2a4c5dc0740c98b8",
+          "model": "5a1c766b900b6eed4664eb66e9001ff7391bf829d2f561e981df910b7476f0cc8fb19873d83b2ef23fb1e74505228b3b8ae4272c1f3147a998470b67e4541e46",
+          "openingBlock": "00be37a17a00c80410d8d6feda1153fb9414bbd1d579aef5edd969e3430456a5b3fe46089188aa2bb49b2a52e7f33c59b4585b340f0d2b291296ca8abfa480a5",
+          "outstandingReceipt": "e96e0aac3a48f7b027d5489baba22c72917f344c73ba8cf96e138726bc52e62f733b1d7f92684fe550e3cd71434b4ccb3e8a7a9f1be876e348ea446e0d7422aa",
+          "positionAtoms": "474999",
+          "registrantLotIndex": 1,
+          "retirementBlock": "ca30a9d51bb3f79565a4f8394ff7fb97adcff6d1ca8dbfce8f02ded744305d0a545bfd3643ea997ee5c38dea5ce10a86435d0ed07ca67413b44bb0daba80f00e",
+          "retirementSelected": false,
+          "slashed": 100000000
+        },
+        "inventory": {
+          "commonServiceLot": 0,
+          "courtCollection": 0,
+          "gateCLot": 0,
+          "legacyMarket": 0,
+          "miningLot": 4,
+          "modelRetirement": 0,
+          "moe3Market": 5,
+          "outstandingReceipt": 1,
+          "panelLot": 5,
+          "permanentLp": 0,
+          "positionBalance": 2,
+          "registrantLot": 2,
+          "tb1HolderLot": 0
+        },
+        "prunedReplicaCount": 1
+      },
+      {
+        "stage": "reapply",
+        "tip": "639a7446a60933d7783f649f33f43bc7764c6ce04ca427de60c8fe88958b8599fbb793c045e81c6db8747053ce7401978b0df95a87f899c60c60d4a4808d8885",
+        "stateRoot": "fd85ecba1966df7903093a7775de199f00d71795526c504c4c6c9c8e9348febc3ad03ed22c261deff80e06361b5041219e846aca3f40408ddeb3e76ec7c594ca",
+        "allUtxoRowsSha3_512": "5cf4fce455e013898ab79dec566a0cc080707440ab1eb97e5acf6840ead84c96de3934da0bd8cb9ed1b660c4b1ff1d5daaa72bd2b506b68532eadb5b9fde5784",
+        "utxoRows": 71,
+        "economic": {
+          "caseId": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002403000000000000",
+          "collateral": 93906220961040,
+          "deadline": 90,
+          "funding": {
+            "index": 2,
+            "transactionId": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669"
+          },
+          "genesisMarketUnchanged": true,
+          "liveRegisteredModel": "9fb66660b0c8d39855a84a73ea250187dc8f93b8a1b458438aa0028490ffbc0c4fb4aefe3354bc5f34ca445788fdc3c79be0b715ef24c11b2a4c5dc0740c98b8",
+          "model": "5a1c766b900b6eed4664eb66e9001ff7391bf829d2f561e981df910b7476f0cc8fb19873d83b2ef23fb1e74505228b3b8ae4272c1f3147a998470b67e4541e46",
+          "openingBlock": "00be37a17a00c80410d8d6feda1153fb9414bbd1d579aef5edd969e3430456a5b3fe46089188aa2bb49b2a52e7f33c59b4585b340f0d2b291296ca8abfa480a5",
+          "outstandingReceipt": "e96e0aac3a48f7b027d5489baba22c72917f344c73ba8cf96e138726bc52e62f733b1d7f92684fe550e3cd71434b4ccb3e8a7a9f1be876e348ea446e0d7422aa",
+          "positionAtoms": "474999",
+          "registrantLotIndex": 1,
+          "retirementBlock": "ca30a9d51bb3f79565a4f8394ff7fb97adcff6d1ca8dbfce8f02ded744305d0a545bfd3643ea997ee5c38dea5ce10a86435d0ed07ca67413b44bb0daba80f00e",
+          "retirementSelected": true,
+          "slashed": 100040000
+        },
+        "inventory": {
+          "commonServiceLot": 0,
+          "courtCollection": 0,
+          "gateCLot": 0,
+          "legacyMarket": 0,
+          "miningLot": 4,
+          "modelRetirement": 1,
+          "moe3Market": 4,
+          "outstandingReceipt": 1,
+          "panelLot": 5,
+          "permanentLp": 0,
+          "positionBalance": 2,
+          "registrantLot": 1,
+          "tb1HolderLot": 0
+        },
+        "prunedReplicaCount": 1
+      }
+    ]
+  }
+}

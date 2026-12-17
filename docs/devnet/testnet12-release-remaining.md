@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 05:01 JST**　[資産保護・市場同期・廃止時の復元](../maintenance/testnet12-public-cycles-1217.md#assets278)。59e2243f3eのMac対象10件、市場とモデル廃止の隔離検査成功。公開支出・全資産の実証は未完。Linux回帰用ビルド中、未配備。
+
 **12月18日 04:56 JST**　[Linux型検査と公開3台の実測](../maintenance/testnet12-public-cycles-1217.md#linux276)。候補59e2243f3eは8パッケージ型検査成功、回帰用ビルド中、未配備。seat5計画停止。残り3台は連続17先端と履歴一致、全件Heartbeat。4台復帰と通常採掘は未確認。
 
 **12月18日 04:22 JST**　[中継で一時的に容量が不足した場合の再試行](../maintenance/testnet12-public-cycles-1217.md#pressure274)。59e2243f3e はMac回帰32件とLinux入力検査・停止復帰の模擬7件成功。Linux本体と公開負荷での復旧は未確認、未配備。
