@@ -90,6 +90,8 @@ python3 scripts/drills/testnet12_tx_latency.py events.json \
   --event-log "$PRODUCER_LOG" --event-log "$ORDER_STDERR"
 ```
 
+出金の選択履歴は拘束取引の受付より前から支払受付までを含める。4台の拘束受付ブロックを揃え、各台で拘束取引と支払いをそれぞれ1回だけ確認する。拘束受付から支払受付の直前までにある保護点を、その保護を報告した観測時の先端までの選択履歴で照合する。空の受付行も保存する。旧枝の出力や原資の保護は元資料で別途確認する。
+
 captured.json は4つの異なるノードIDと同一の会期・genesis・合意設定・開始位置を確認してから出力する。個別ファイルだけが残った場合は再判定用の完全な記録に含めない。単体観測では `--rpc` を1個、`--report-dir` を省略して標準出力を保存できる。
 
 [判定スクリプト](../../scripts/drills/testnet12_tx_latency.py) では境界値を含めて検査する。終了コード1は不足または違反。終了コード0の `WITHIN_LIMITS_PENDING_REVIEW` は入力の整合と数値条件を満たした観測に限る。運転者が任意に入力した数値や合成fixtureでは実動を認定できない。元ログ・試験計画と照合するまで `qualifyingRuns=0` を維持する。

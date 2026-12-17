@@ -1,5 +1,12 @@
 # Testnet12 公開までの作業計画と実測
 
+<a id="t12-1217-255"></a>
+## 12月17日 20:02 JST　TX-09の保護済みブロックと出金履歴
+
+- b9fa9adadの合成入力で、各台の拘束取引を同じ選択ブロックに置き、保護済みと申告した共通ブロックを履歴外に置いても WITHIN_LIMITS_PENDING_REVIEW になることを再現。分岐に含まれない保護点を根拠にできていた。
+- [出金判定](../../scripts/drills/testnet12_tx_latency.py)で、4台の全受付行を空行も含めて検査。拘束・支払い各1回、共通の拘束受付ブロック、各台の選択順で拘束受付≦保護点≦支払前の観測先端＜支払受付を要求する。旧枝、保護点の欠落、重複等[10通りの反例](../../scripts/drills/tests/test_testnet12_tx_latency.py)を追加。保護済み原資・確認Work・未解決のhold・旧枝の残高は実資料との照合が別途必要。
+- tx255/inputs.sha256 のSHA256は 1f276b5f76a4bbe583173d97fcdb2f240f65e9110a1533f1f3716f93f935af57。Mac mac.log は 1ac71a53d63a9fc2cdc0fb27d760942ebf0c2f1335a1ea97b109059a60d9af7c、seat5 linux.log は 537b2b8f1b24e0dc27721b59b1891660ce01cf4aa97d7dbff9793d7b63b277f3。各32件終了0。実測合格は0。隔離35の固定入力とLinux配布用ソースは変更なし。
+
 <a id="t12-1217-254"></a>
 ## 12月17日 19:39 JST　通常設定でのT-N1支払いと再読
 

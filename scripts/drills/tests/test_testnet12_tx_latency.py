@@ -27,11 +27,11 @@ def fixture():
                           dict(block=h(3), ns=120*S, algo=6, kind='palw')],
                orders=[dict(tx=h(7+i), side=side, owner=h(22), model=h(23), submittedNs=(100+10*i)*S,
                             filledAtoms=4, reserveDelta=9400) for i, side in enumerate(('buy', 'sell'))],
-               withdrawals=[dict(request=h(35), source=h(36), destination='dedicated', sompi=100, submittedNs=100*S,
-                                 protection={str(i): dict(prefix=h(37), sourceProtectedNs=99*S, requestProtectedNs=690*S,
+               withdrawals=[dict(request=h(35), source=h(36), lockTx=h(109), destination='dedicated', sompi=100, submittedNs=100*S,
+                                 protection={str(i): dict(prefix=h(82), sourceProtectedNs=99*S, requestProtectedNs=690*S,
                                                           safetyFault=False, openHolds=[]) for i in range(4)})],
                payments=[dict(payment=h(38), index=1, request=h(35), source=h(36), destination='dedicated', sompi=100,
-                              kind='lmcPaid', prefix=h(37), paidNs=699*S)],
+                              kind='lmcPaid', prefix=h(82), paidNs=699*S)],
                models=[dict(model=h(i), **common) for i in (23, 24)],
                duties=[dict(duty=h(40+i), kind=k, originalDeadlineDaa=17, completedDaa=17, **common)
                        for i, k in enumerate(('gc2', 'court'))],
@@ -56,7 +56,7 @@ def fixture():
     trace['history'].extend(dict(block=h(i), daa=i, algo=6, role='palw', blockKind='REAL') for i in (81, 82, 83))
     trace['history'].append(dict(block=h(87), daa=87, algo=6, role='palw', blockKind='REAL'))
     trace['accepted'].extend(dict(acceptingBlockHash=h(n), acceptedTransactionIds=ids) for n, ids in
-                             [(81, [h(65), h(68)]), (82, []), (83, []), (87, [h(38)])])
+                             [(81, [h(65), h(68)]), (82, [h(109)]), (83, []), (87, [h(38)])])
     trace['destinationOutputs'] = {'dedicated': [dict(tx=h(38), index=1, block=h(87), sompi=100)]}
     trace['branchChanges'] = {h(60): dict(removed=[h(60)], added=[h(82), h(83), h(87)])}
     trace['conflictInput'] = dict(transactionId=h(64), index=0)
@@ -78,7 +78,7 @@ def fixture():
             samples.append(dict(node=str(i), epoch=1, tip=h(block), daa=block, budgets={h(19): budget}, position=position,
                                 readStartedNs=at*S-1, observedMonotonicNs=at*S, missing={}, genesis=h(12), params=run['params'],
                                 destinations={'dedicated': [out] if at >= 700 else []},
-                                settlement=dict(profile=h(13), status='provisional', settled=dict(block=h(37), root=h(39)) if at >= 690 else None)))
+                                settlement=dict(profile=h(13), status='provisional', settled=dict(block=h(82), root=h(39)) if at >= 690 else None)))
         for sample in samples[:3]:
             sample['inventory'] = dict(point=sample['tip'], profile=h(13), claims=[h(19)])
         suffix = []
@@ -144,8 +144,6 @@ class LatencyTests(unittest.TestCase):
     def test_raw_producer_and_cli_logs_take_first_attempt(self):
         run, reports = fixture()
         lines = ['[INFO ] TX09_GENERATED ' + json.dumps(r) for r in run.pop('generated')]
-        for report in reports:
-            report['latency']['accepted'][3]['acceptedTransactionIds'].append(h(109))
         for phase, tx, ns in [('request', None, 100*S), ('lock', h(109), 101*S), ('payout', h(38), 699*S)]:
             lines.append('TX09_PAYOUT ' + json.dumps(dict(request=h(35), source=h(36), phase=phase, tx=tx, ns=ns,
                                                         genesis=run['genesis'], sompi='100')))
@@ -269,6 +267,37 @@ class LatencyTests(unittest.TestCase):
         self.assertEqual((result['errors'], result['exceeded']), ({}, ['withdrawal']))
         self.assertEqual(result['status'], 'BLOCKED')
         self.assertEqual(result['elapsedNs']['withdrawal'], 600*S+1)
+
+    def test_selected_payout_must_follow_a_protected_lock_on_every_node(self):
+        for case in ('absent', 'beforeLock', 'atPayment', 'futureTip', 'orphanTip', 'differentLock',
+                     'duplicateLock', 'duplicatePayment', 'missingAcceptance', 'missingLock'):
+            with self.subTest(case=case):
+                run, reports = fixture()
+                trace = reports[-1]['latency']
+                accepted = trace['accepted']
+                if case in ('absent', 'beforeLock', 'atPayment'):
+                    prefix = h(dict(absent=37, beforeLock=81, atPayment=87)[case])
+                    run['payments'][0]['prefix'] = prefix
+                    for proof in run['withdrawals'][0]['protection'].values():
+                        proof['prefix'] = prefix
+                    for report in reports:
+                        for sample in report['samples'][-3:]:
+                            sample['settlement']['settled']['block'] = prefix
+                elif case in ('futureTip', 'orphanTip'):
+                    reports[-1]['samples'][-3]['tip'] = h(87 if case == 'futureTip' else 60)
+                elif case == 'differentLock':
+                    accepted[2]['acceptedTransactionIds'].append(accepted[3]['acceptedTransactionIds'].pop())
+                elif case == 'duplicateLock':
+                    accepted[3]['acceptedTransactionIds'].append(h(109))
+                elif case == 'duplicatePayment':
+                    accepted[-1]['acceptedTransactionIds'].append(h(38))
+                elif case == 'missingAcceptance':
+                    accepted.pop(4)
+                else:
+                    del run['withdrawals'][0]['lockTx']
+                result = evaluate(run, reports)
+                self.assertIn('withdrawal', result['errors'])
+                self.assertEqual(result['tx09EvidenceStatus'], 'BLOCKED')
 
     def test_lost_protection_cannot_use_an_earlier_good_read(self):
         run, reports = fixture()

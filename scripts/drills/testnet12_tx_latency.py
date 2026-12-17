@@ -322,6 +322,21 @@ def trades(run, evidence, first_seen, last_seen):
     return maxima, quotes
 
 
+def payout_history(trace):
+    """Mirror the collector's ordered, unique acceptance rows including empty blocks."""
+    path = list(index(trace['history'], 'block'))
+    selected = index(trace['accepted'], 'acceptingBlockHash')
+    require(list(selected) == path[1:], 'incomplete selected payout history')
+    accepted = {}
+    for block, entry in selected.items():
+        ids = entry['acceptedTransactionIds']
+        require(isinstance(ids, list), 'missing accepted IDs')
+        for tx in ids:
+            require(hash64(tx) not in accepted, 'repeated selected acceptance')
+            accepted[tx] = block
+    return {block: i for i, block in enumerate(path)}, accepted
+
+
 def withdrawals(run, reports):
     nodes = {report['samples'][0]['node']: report['samples'] for report in reports}
     requests = index(run['withdrawals'], 'request')
@@ -335,6 +350,7 @@ def withdrawals(run, reports):
     outputs = reports[0]['latency']['destinationOutputs']
     require(set(outputs) == destinations and all(r['latency']['destinationOutputs'] == outputs for r in reports),
             'unreported or inconsistent destination outputs')
+    paths = {r['samples'][0]['node']: payout_history(r['latency']) for r in reports}
     for key, request in requests.items():
         source = hash64(request['source'])
         require(source not in sources, 'second use of withdrawal source')
@@ -349,16 +365,18 @@ def withdrawals(run, reports):
         require(len(rows) == 1 and rows[0]['tx'] == hash64(payment['payment'])
                 and unsigned(rows[0]['index'], 32) == unsigned(payment['index'], 32)
                 and unsigned(rows[0]['sompi']) == payment['sompi'], 'unexpected or repeated payout in selected history')
-        for report in reports:
-            trace = report['latency']
-            selected = index(trace['accepted'], 'acceptingBlockHash')
-            if 'lockTx' in request:
-                accepted = [block for block, entry in selected.items() if request['lockTx'] in entry['acceptedTransactionIds']]
-                order = {row['block']: i for i, row in enumerate(trace['history'])}
-                require(len(accepted) == 1 and order[accepted[0]] < order[rows[0]['block']],
-                        'missing, repeated or late source lock')
-            require(rows[0]['tx'] in selected[hash64(rows[0]['block'])]['acceptedTransactionIds'],
-                    'payment absent from selected acceptance')
+        # A common root alone does not put the lock under that prefix.
+        # Require both acceptances on the same retained branch on every reader.
+        lock, prefix = hash64(request['lockTx']), hash64(payment['prefix'])
+        payout_block = hash64(rows[0]['block'])
+        lock_blocks = set()
+        for heights, accepted in paths.values():
+            locked = accepted.get(lock)
+            lock_blocks.add(locked)
+            require(locked is not None and accepted.get(payment['payment']) == payout_block
+                    and prefix in heights and heights[locked] <= heights[prefix] < heights[payout_block],
+                    'lock not protected on selected branch before payment')
+        require(len(lock_blocks) == 1, 'different selected lock blocks')
         start, paid = unsigned(request['submittedNs']), unsigned(payment['paidNs'])
         require(run['startNs'] <= start <= run['endNs'] and start <= paid <= run['evidenceEndNs'], 'invalid LMC timestamps')
         require(set(request['protection']) == set(nodes), 'missing withdrawal observer')
@@ -370,6 +388,7 @@ def withdrawals(run, reports):
                     and proof['openHolds'] == [] and proof['safetyFault'] is False,
                     'unprotected or held LMC payout')
             protected_at.append(proof['requestProtectedNs'])
+            heights, _ = paths[node]
             address = request['destination']
             seen = None
             protected = {hash64(sample['settlement']['settled']['root']) for sample in nodes[node]
@@ -384,6 +403,8 @@ def withdrawals(run, reports):
                 require(sample['settlement']['status'] != 'safetyStop'
                         and sample['settlement']['profile'] == run['profile'], 'safety stop or profile change during payout')
                 if proof['requestProtectedNs'] <= when <= paid:
+                    require(heights[prefix] <= heights.get(sample['tip'], -1) < heights[payout_block],
+                            'protected observation outside selected pre-payment history')
                     require(sample['settlement']['status'] in ('provisional', 'settled')
                             and (sample['settlement'].get('settled') or {}).get('block') == proof['prefix'],
                             'protection lost before payment')
@@ -398,8 +419,6 @@ def withdrawals(run, reports):
                 if seen is None:
                     seen = when
             require(seen is not None and seen <= run['evidenceEndNs'], 'LMC output missing from selected state')
-            trace = next(r['latency'] for r in reports if r['samples'][0]['node'] == node)
-            heights = {row['block']: i for i, row in enumerate(trace['history'])}
             require(heights[next(s['tip'] for s in nodes[node] if s['observedMonotonicNs'] == seen)] >= heights[rows[0]['block']],
                     'output visible before its selected acceptance')
             completed.append(seen)
