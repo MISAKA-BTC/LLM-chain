@@ -1,6 +1,8 @@
 """Stage one ordinary T12 launcher locally. Never install a unit or start a node."""
 import argparse
 import hashlib
+import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -13,7 +15,9 @@ import testnet12_candidate_launcher as previous
 
 
 OLD = Path("/root/palw-node-candidate-2b67d21d6")
-NEW = Path("/root/palw-node-candidate-d423c70c4")
+ORIGINAL = "2b67d21d62e08d232139eed1afa4c9e1469e9e29"
+CANDIDATE = "846fca09e88e2e9de623207d595047a1b255fb17"
+NEW = Path("/root") / ("palw-node-candidate-" + CANDIDATE[:9])
 IBM = "misaka-t12-node0.service"
 RELAY = "kaspad-t12.service"
 TEMPLATES = {
@@ -30,11 +34,14 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def check_file(path, digest):
+def check_file(path, digest, commit=None):
     require(path.resolve(strict=True) == path and path.is_file(), "unexpected file path")
     with path.open("rb") as stream:
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
-    require(actual == digest, "file digest mismatch")
+        require(actual == digest, "file digest mismatch")
+        if commit is not None:
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+                require(binary.find(commit.encode("ascii")) != -1, "missing embedded source commit")
 
 
 def pinned_inputs():
@@ -55,16 +62,17 @@ def pinned_inputs():
     return inputs
 
 
-def live_arguments(unit):
+def live_arguments(unit, bundle):
     def show(key):
         return subprocess.check_output(["systemctl", "show", unit, "-p", key, "--value"],
                                        stderr=subprocess.DEVNULL, text=True).strip()
 
+    require(show("ActiveState") == "active", "service is not active")
     paths = re.findall(r"\bpath=([^ ;]+)", show("ExecStart"))
-    require(paths == [str(OLD / "start-candidate")], "wrong active launcher")
+    require(paths == [str(bundle / "start-candidate")], "wrong active launcher")
     pid = int(show("MainPID"))
     proc = Path("/proc") / str(pid)
-    require(pid > 1 and (proc / "exe").samefile(OLD / "kaspad"), "wrong running binary")
+    require(pid > 1 and (proc / "exe").samefile(bundle / "kaspad"), "wrong running binary")
     argv = (proc / "cmdline").read_bytes()
     require(argv.endswith(b"\0") and int(show("MainPID")) == pid, "unit changed")
     return pid, argv[:-1].split(b"\0")[1:]
@@ -123,18 +131,46 @@ def recovery_script(unit, template, digest, live, inputs):
     return old
 
 
-def stage(unit, digest, recovery=False):
+def source_inputs(unit, commit, digest):
     require(unit in TEMPLATES and re.fullmatch("[0-9a-f]{64}", digest), "invalid unit or digest")
-    check_file(OLD / "kaspad", previous.NODE)
-    check_file(NEW / "kaspad", digest)
-    require(os.access(NEW / "kaspad", os.X_OK), "candidate is not executable")
+    require(commit in (ORIGINAL, CANDIDATE), "unknown ordinary source")
+    check_file(OLD / "kaspad", previous.NODE, ORIGINAL)
+    if commit == ORIGINAL:
+        require(digest == previous.NODE, "wrong original digest")
+    else:
+        require(digest != previous.NODE, "original binary is not a candidate")
+        check_file(NEW / "kaspad", digest, CANDIDATE)
+        require(os.access(NEW / "kaspad", os.X_OK), "candidate is not executable")
     template = (OLD / "start-candidate").read_bytes()
     require(hashlib.sha256(template).hexdigest() == TEMPLATES[unit], "unknown installed launcher")
-    inputs = pinned_inputs()
-    pid, live = live_arguments(unit)
+    return template.decode(), pinned_inputs()
+
+
+def inspect_running(unit, commit, digest):
+    """Check the effective executable, launcher and arguments. Never report private argv."""
+    bundle = OLD if commit == ORIGINAL else NEW
+    template, inputs = source_inputs(unit, commit, digest)
+    pid, live = live_arguments(unit, bundle)
+    expected = template
+    original = capture(template)
+    if commit == CANDIDATE:
+        expected = transform(unit, template, digest, original, inputs)
+    launcher_sha = hashlib.sha256(expected.encode()).hexdigest()
+    check_file(bundle / "start-candidate", launcher_sha)
+    require(live == (original if commit == ORIGINAL else [a for a in original if a != b"--yes"]),
+            "running arguments differ from launcher")
+    require(live_arguments(unit, bundle) == (pid, live), "running service changed")
+    return dict(unit=unit, sourceCommit=commit, binarySha256=digest, launcherSha256=launcher_sha,
+                profileSha256=previous.PROFILE, declarationsSha256=MANIFEST, argumentsMatched=True,
+                diagnosticOnly=True, deploymentAuthorized=False, activationAllowed=False)
+
+
+def stage(unit, digest, recovery=False):
+    template, inputs = source_inputs(unit, CANDIDATE, digest)
+    pid, live = live_arguments(unit, OLD)
     generator = recovery_script if recovery else transform
-    candidate = generator(unit, template.decode(), digest, live, inputs)
-    require(live_arguments(unit) == (pid, live), "running service changed")
+    candidate = generator(unit, template, digest, live, inputs)
+    require(live_arguments(unit, OLD) == (pid, live), "running service changed")
     # Publish only a complete file. Linking fails if any destination already exists.
     with tempfile.NamedTemporaryFile(dir=NEW) as out:
         out.write(candidate.encode())
@@ -148,13 +184,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--unit", required=True, choices=sorted(TEMPLATES))
     parser.add_argument("--sha256", required=True)
-    parser.add_argument("--recovery", action="store_true", help="stage the guarded legacy launcher for restored v8 only")
+    parser.add_argument("--commit", required=True, choices=(ORIGINAL, CANDIDATE))
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--inspect-running", action="store_true", help="check the live service without staging")
+    action.add_argument("--stage", action="store_true", help="stage the ordinary candidate launcher")
+    action.add_argument("--recovery", action="store_true", help="stage the guarded legacy launcher for restored v8 only")
     args = parser.parse_args()
     try:
+        if args.inspect_running:
+            print(json.dumps(inspect_running(args.unit, args.commit, args.sha256), sort_keys=True))
+            return 0
+        require(args.commit == CANDIDATE, "staging requires the integrated source")
         stage(args.unit, args.sha256, args.recovery)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         reason = str(exc) if type(exc) is ValueError else type(exc).__name__
-        print("launcher staging refused:", reason, file=sys.stderr)
+        print("launcher check refused:", reason, file=sys.stderr)
         return 1
     print("Ordinary launcher staged, service unchanged.")
     return 0

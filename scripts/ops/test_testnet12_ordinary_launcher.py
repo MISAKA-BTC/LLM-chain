@@ -31,7 +31,8 @@ class OrdinaryLauncher(unittest.TestCase):
         stack.enter_context(patch.object(launch, "TEMPLATES", launch.TEMPLATES.copy()))
         for folder in (self.old, self.new):
             binary = folder / "kaspad"
-            binary.write_bytes(b"#!/bin/sh\nexit 99\n# " + folder.name.encode())
+            commit = launch.ORIGINAL if folder == self.old else launch.CANDIDATE
+            binary.write_bytes(b"#!/bin/sh\nexit 99\n# " + commit.encode())
             binary.chmod(0o700)
         stack.enter_context(patch.object(launch.previous, "NODE", digest((self.old / "kaspad").read_bytes())))
         self.sha = digest((self.new / "kaspad").read_bytes())
@@ -87,6 +88,54 @@ class OrdinaryLauncher(unittest.TestCase):
                 self.assertEqual(output.read_text(), result)
                 self.assertEqual((self.old / "start-candidate").read_text(), original)
                 output.unlink()
+
+    def test_inspect_original_and_candidate_on_all_units(self):
+        for unit in launch.TEMPLATES:
+            with self.subTest(unit=unit):
+                self.fixture(unit)
+                before = launch.inspect_running(unit, launch.ORIGINAL, launch.previous.NODE)
+                self.assertFalse((self.new / "start-candidate").exists())
+                self.assertEqual(before["launcherSha256"], launch.TEMPLATES[unit])
+                launch.stage(unit, self.sha)
+                pid, args = self.live.return_value
+                self.live.return_value = pid, [a for a in args if a != b"--yes"]
+                after = launch.inspect_running(unit, launch.CANDIDATE, self.sha)
+                self.assertEqual(after["sourceCommit"], launch.CANDIDATE)
+                self.assertEqual(after["binarySha256"], self.sha)
+                self.assertEqual(before["profileSha256"], after["profileSha256"])
+                self.assertEqual(before["declarationsSha256"], after["declarationsSha256"])
+                self.assertFalse(after["deploymentAuthorized"] or after["activationAllowed"])
+                self.assertNotIn("appdir", str(after))
+                self.live.assert_called_with(unit, self.new)
+                (self.new / "start-candidate").unlink()
+
+    def test_old_candidate_and_mislabelled_binary_are_refused(self):
+        self.fixture(launch.RELAY)
+        with self.assertRaisesRegex(ValueError, "unknown ordinary source"):
+            launch.inspect_running(launch.RELAY, "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2", self.sha)
+        with self.assertRaisesRegex(ValueError, "wrong original digest"):
+            launch.inspect_running(launch.RELAY, launch.ORIGINAL, self.sha)
+        data = b"wrong " + launch.CANDIDATE[:9].encode()
+        (self.new / "kaspad").write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "embedded source commit"):
+            launch.stage(launch.RELAY, digest(data))
+        self.live.assert_not_called()
+
+    def test_inspect_rejects_argument_launcher_and_pid_changes(self):
+        self.fixture(launch.RELAY)
+        launch.stage(launch.RELAY, self.sha)
+        with self.assertRaisesRegex(ValueError, "running arguments"):
+            launch.inspect_running(launch.RELAY, launch.CANDIDATE, self.sha)
+        pid, args = self.live.return_value
+        clean = [a for a in args if a != b"--yes"]
+        self.live.return_value = pid, clean
+        script = self.new / "start-candidate"
+        script.write_bytes(script.read_bytes() + b"# drift")
+        with self.assertRaisesRegex(ValueError, "file digest"):
+            launch.inspect_running(launch.RELAY, launch.CANDIDATE, self.sha)
+        self.live.side_effect = [(pid, args), (pid + 1, args)]
+        with self.assertRaisesRegex(ValueError, "service changed"):
+            launch.inspect_running(launch.RELAY, launch.ORIGINAL, launch.previous.NODE)
 
     def test_reset_checkpoint_duplicates_and_live_drift_refused(self):
         for bad in ("--configfile=/other", "-C", "-C/other", "-aC/other", "--reset-db", "--reset-db=true", "--yes", launch.previous.NEW_CHECKPOINT,
