@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+**12月17日 23:02 JST**　[停止DBの互換・再起動・復帰4件が成功](docs/maintenance/testnet12-sessions-1216.md#t12-1217-265)。通常版の選択DAA 31,560通過と切替直前の実機保存は未確認。
+
+**12月17日 22:58 JST**　[Linux通常版プレリリース](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc1)を公開。[ビルドと4台再同期の記録](docs/maintenance/testnet12-sessions-1216.md#t12-1217-264)。通常更新の目標31,560は未到達。配備とMAD2発効は未実施。
+
 **12月17日 21:03 JST　通常版4台の条件付き配備承認**　[対象・条件・旧版の起動先照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-258)。31,560通過、Linux候補・短時間検査・復元準備の合格待ち。未配備。MAD2発効・公開署名・支出は未承認。
 
 **12月17日 20:55 JST　初回公開の確認範囲を改訂**　[短時間確認と公開後の実測](docs/maintenance/testnet12-release-checks-1216.md#t12-quick-1217)。今回の公開判定から長時間実測待ちを外す。従来の記録・試験合否と合意規則を維持する。公開操作は未実施。

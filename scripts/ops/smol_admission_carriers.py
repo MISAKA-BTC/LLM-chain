@@ -28,9 +28,9 @@ CLASS = 'f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854
 INVENTORY = 'd1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81'
 CONTAINER = '2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be'
 ROLLOUT_MANIFEST = 'dc13a3c372ca5553f83ea5f891589bc0fa0b9a34eac0bcc92da92926c6b11405'
-# Linux RC1 d423c70c4 checks the candidate DAA and committee collateral
+# Linux 7ad4e4638 checks the candidate DAA and committee collateral
 # before fee signing. Older CLI reports cannot attest to that ordering.
-ENROLLMENT_CLI_SHA256 = '01f4bcd3e9030a18ef48048f894bbb754e91e45734f28e3bc5741312215a75a3'
+ENROLLMENT_CLI_SHA256 = '707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9'
 SERVICE_MANIFEST = 'd87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434'
 MANIFEST_DIGESTS = (ROLLOUT_MANIFEST, SERVICE_MANIFEST, '9c52ed50f8e91a00900770a48008693c7d85ff4b4e3b4845888ebe9d1d43ee87')
 CANDIDATE = '651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a'
@@ -542,7 +542,7 @@ def check_enrollment_window(review, daa):
 def check_enrollment_cli(path):
     with path.open('rb') as stream:
         require(hashlib.file_digest(stream, 'sha256').hexdigest() == ENROLLMENT_CLI_SHA256,
-                'MAD2 fee signing requires the reviewed Linux RC1 CLI')
+                'MAD2 fee signing requires the reviewed Linux 7ad4e4638 CLI')
 
 
 class EnrollmentCli:
@@ -1135,7 +1135,7 @@ def main():
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
-    parser.add_argument('--cli', type=Path, help='reviewed Linux RC1 misaka CLI for public MAD2 carriers')
+    parser.add_argument('--cli', type=Path, help='reviewed Linux 7ad4e4638 misaka CLI for public MAD2 carriers')
     parser.add_argument('--override-params-file', type=Path, help='same JSON override as the running node for binding review, fee audit or MAD2 preparation')
     parser.add_argument('--borsh-port', type=int, help='loopback wRPC Borsh port for the same node')
     parser.add_argument('--bond-consent-transaction', type=Path, help='separately authorized, already signed committee carrier')

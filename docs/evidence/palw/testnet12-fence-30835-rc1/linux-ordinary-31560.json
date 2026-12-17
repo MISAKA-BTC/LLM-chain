@@ -1,0 +1,104 @@
+{
+  "assets": {
+    "SHA256SUMS": {
+      "bytes": 479,
+      "digest": "sha256:c147b19e6f000807a9bec7579337bcb79694c7d649d81ab2daf4dc4ecbb20a9a"
+    },
+    "class-declarations.tar.gz": {
+      "bytes": 7519,
+      "digest": "sha256:1eba32c028ec2c07637b9867b8dad5dee208ca6853ef6830c3dceddc370159f3"
+    },
+    "kaspad": {
+      "bytes": 214124120,
+      "digest": "sha256:aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578"
+    },
+    "misaka": {
+      "bytes": 138199000,
+      "digest": "sha256:707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9"
+    },
+    "misaka-dnsseeder": {
+      "bytes": 73647160,
+      "digest": "sha256:571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38"
+    },
+    "profile.json": {
+      "bytes": 3260,
+      "digest": "sha256:39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+    },
+    "release.json": {
+      "bytes": 1268,
+      "digest": "sha256:08e6bd755ea53a5075bf69b9f877c62bad2f8b114499f22b39d3788a00bd0c24"
+    }
+  },
+  "capacityAudit": {
+    "clockRegressionsNs": [
+      -118062000,
+      -2035293000,
+      -1884176000
+    ],
+    "logSha256": "6fa49abdd64d49124a843a3a9dee22b22b8e341154c7b84a37f4a25eb63261d6",
+    "minimumFreeBytes": 28978212864,
+    "passed": false,
+    "sampleCount": 9873
+  },
+  "carriageChecksManifestSha256": "c31d74d69a340fbcd149d28b24345ef31ee950f7c8f33894c75a329442a7d0e0",
+  "cliChecksManifestSha256": "426b8cb89c8f6a9ab7901391a0082fa686579bb49e1d1e0ca819c4637dc37e6e",
+  "linuxCandidateManifestSha256": "5a5552eb604198838be4ab7f9b4d74dd066b33a85e81090872ca7a96e738d183",
+  "linuxCheckSeconds": 2581,
+  "linuxIdentity": {
+    "consensus_params_fingerprint": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "consensus_schedule_id": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "external_profile": {
+      "declarations_sha256": {
+        "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": "4ebc8f249632ef5a64893399c7c25cde260cb4b46418a51672f8b5c40f53394b",
+        "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": "806d26f2a7e1c5d31e1d649689814c7d3af0e72705bb3d7ce0cb8d540ada72f5",
+        "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": "516db5a3dad27337dc04a524d7fc17f2bdeaf0c423908603ef8393887eda388e"
+      },
+      "profile_sha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+    },
+    "fence_schedule": [
+      "750",
+      "1000",
+      "1300",
+      "1700",
+      "2000",
+      "3600",
+      "5300",
+      "5395",
+      "5490",
+      "5585",
+      "15500",
+      "18400",
+      "18640",
+      "22649",
+      "22760",
+      "22850",
+      "24618"
+    ],
+    "matches_release_json": true,
+    "network": "testnet-12",
+    "platform": "linux-x86_64",
+    "problems": []
+  },
+  "linuxReleaseSeconds": 21392,
+  "macRegression": {
+    "assetsChecked": true,
+    "ignored": [
+      "palw_panel::court_outbox::provider_da::tests::court_da_flight_benchmark",
+      "palw_panel::palw_service_public_e2e::tir_frame::recover_tn1_receipt_from_cold_native_db",
+      "palw_tb1_holder::successor_exchange::ready_pairs::tests::compare_ready_pair_latency"
+    ],
+    "passed": {
+      "kaspa_rpc_service": 42,
+      "kaspad_lib": 1350,
+      "misaka": 484,
+      "misaka_cli": 34
+    },
+    "publicQualification": false,
+    "source": "7ad4e4638f3aba175d4fbdded8594f1297669093"
+  },
+  "prerelease": true,
+  "publicDeploymentVerified": false,
+  "release": "https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc1",
+  "session35Started": false,
+  "source": "7ad4e4638f3aba175d4fbdded8594f1297669093"
+}
