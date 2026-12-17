@@ -46,12 +46,12 @@ impl Hub {
                                 continue;
                             }
                             info!("P2P Connected to outgoing peer {} (outbound: {})", new_router, self.peers_query(true) + 1);
-                            self.insert_new_router(new_router).await;
+                            self.insert_new_router(new_router, initializer.as_ref());
                         } else {
                             match initializer.initialize_connection(new_router.clone()).await {
                                 Ok(()) => {
                                     info!("P2P Connected to incoming peer {} (inbound: {})", new_router, self.peers_query(false) + 1);
-                                    self.insert_new_router(new_router).await;
+                                    self.insert_new_router(new_router, initializer.as_ref());
                                 }
                                 Err(err) => {
                                     new_router.try_sending_reject_message(&err).await;
@@ -89,12 +89,36 @@ impl Hub {
         });
     }
 
-    async fn insert_new_router(&self, new_router: Arc<Router>) {
-        let prev = self.peers.write().insert(new_router.key(), new_router);
-        if let Some(previous_router) = prev {
-            // This is not supposed to ever happen but can on rare race-conditions
-            previous_router.close().await;
-            warn!("P2P, Hub event loop, removing peer with duplicate key: {}", previous_router.key());
+    fn insert_new_router(&self, new_router: Arc<Router>, initializer: &dyn ConnectionInitializer) {
+        let key = new_router.key();
+        {
+            let mut peers = self.peers.write();
+            // Keep a live incumbent visible to boundary rechecks. A closed
+            // incumbent may be replaced before its PeerClosing is consumed.
+            if let Some(old) = peers.get(&key) {
+                if Arc::ptr_eq(old, &new_router) {
+                    return;
+                }
+                if !old.is_closed() {
+                    drop(peers);
+                    warn!("P2P, Hub event loop, refusing duplicate key: {}", key);
+                    tokio::spawn(async move { new_router.close().await; });
+                    return;
+                }
+            }
+            peers.insert(key, new_router.clone());
+        }
+        // A boundary crossed during initialization or outbound event delivery
+        // might have missed this peer. Later snapshots can already see it.
+        if let Err(err) = initializer.validate_registered_connection(&new_router) {
+            if let Occupied(entry) = self.peers.write().entry(key) {
+                if Arc::ptr_eq(entry.get(), &new_router) {
+                    entry.remove_entry();
+                }
+            }
+            warn!("P2P, registration rejected for {}: {}", new_router, err);
+            // close sends PeerClosing to this same loop, which might be full.
+            tokio::spawn(async move { new_router.close().await; });
         }
     }
 

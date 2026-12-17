@@ -17,6 +17,12 @@ use super::peer::PeerKey;
 #[tonic::async_trait]
 pub trait ConnectionInitializer: Sync + Send {
     async fn initialize_connection(&self, new_router: Arc<Router>) -> Result<(), ProtocolError>;
+
+    /// Recheck any time-sensitive conditions after the router is visible to
+    /// hub snapshots. No hub lock is held and the event loop must not block.
+    fn validate_registered_connection(&self, _router: &Router) -> Result<(), ProtocolError> {
+        Ok(())
+    }
 }
 
 /// The main object to create for managing a fully-fledged Kaspa P2P peer

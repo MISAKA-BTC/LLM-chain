@@ -2890,6 +2890,20 @@ impl FlowContext {
 
 #[async_trait]
 impl ConnectionInitializer for FlowContext {
+    fn validate_registered_connection(&self, router: &Router) -> Result<(), ProtocolError> {
+        let props = router.properties();
+        if let Some(at) = props.t12_pq_params_mismatch_at {
+            let daa = self.consensus().unguarded_session().get_virtual_daa_score();
+            if daa >= at {
+                return Err(ProtocolError::WrongForkId(
+                    self.config.network_name(), daa, at,
+                    kaspa_consensus_core::fork_id_v1::ForkIdMismatch::T12PqParamsDiffer.to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn initialize_connection(&self, router: Arc<Router>) -> Result<(), ProtocolError> {
         // Build the handshake object and subscribe to handshake messages
         let mut handshake = KaspadHandshake::new(&router);
