@@ -160,3 +160,11 @@ PALW-BASE-0 は復旧専用。採掘認可の7登録と有償6モデルは別集
 - [Linux型検査の記録](../evidence/palw/testnet12-fence-30835-rc1/linux-types-286.json)。26398fcac8、rustc 1.93.0、9パッケージのcargo check --testsが25分08秒、終了0。496回の計測で最大10,737,385,472 B。memory.highのイベント628、oomとoom_killは0。回帰用のprivate-integration-configとevmを使用。公開設定の配布ビルド、実機試験、配備は未完。
 - 07:06〜07:30の9回とも稼働3台の同一先端、UTXO・PALWと照合対象の出力・準備金が一致。31,684から31,692。seat5計画停止中。選択点のサンプルであり、区間内の全ブロックの照合は別に行う。
 - [固定対象一覧](../evidence/palw/testnet12-fence-30835-rc1/linux-scope-286.json)のSHA256は開始時の指定と一致。scripts/ops/testnet12_linux_cases.py に一覧、regressionまたはwallet、実行ログの順で渡す。子プロセス2回と親試験を分け、個別の成功、集計、重複、除外、P2P転送量を照合。検査器の単体5件成功。旧LinuxのGC除外、Macの専用2件除外の両ログは単独では拒否。26398fcac8のMacで専用データを設定し --include-ignored --test-threads=1 で72件一括成功。Linux側の回帰はビルド中。
+
+<a id="history287"></a>
+### 12月18日 07:42 JST ビルド中の公開3台とBASE候補の拒否
+
+- [実履歴と拒否の照合結果](../evidence/palw/testnet12-fence-30835-rc1/build-history-287.json)。公開版7ad4e4638のnode0、seat7、中継。停止前4台の31,683から07:33の31,693まで観測11点を接続し、選択20件と合流元16件の本文を照合。19区間の受理ID計24件はV1とV2で一致し、全区間で受理IDの連鎖rootを再計算。選択20件は全てLEGACY_HEARTBEAT。最大ヘッダー間隔153,175 msは31,690でDAA不変。通常採掘の性能、受信間隔、遅延の原因は未確定。
+- 選択親と合流元のライフサイクル取引5件で、入力の重複なし、区間内の前出力を次の入力と照合できたもの2件。合計手数料3,715,386 sompi。発生ブロック別の検証者分計算値371,537、採掘者5出力3,343,849。選択31,694、virtual 31,695で金額、出力ID、スクリプト、登録DAA、coinbase区分と準備金照会4件が3台一致。検証者分の個別決済、全資産保護、公開署名・支出は確認範囲外。
+- T12-MINER-002・MAD-020。07:05:20〜07:39の3台の候補ログを同じIDと親で照合。復旧用PALW-BASE-0のFALLBACK候補17件は3台とも選択外。明示的な凍結を表す証拠はなく、判定時はactive、共通の採掘認可がdenied。簡略ログのFrozenClassだけで判定しない。合流時の仕事拒否17件は直接拒否と発生元15件が重なる。上の履歴範囲で直接拒否された13候補が合流し、その中の非coinbase取引3件は全て受理IDに存在。仕事そのものの採用と混同しない。07:04〜07:40のID別受信記録では順に17・16・17件がvia relay。対象IDのvia submit blockは見つからず、作成元は特定できない。
+- 再検査はscripts/ops/testnet12_build_history.pyにroute287、rewardsファイル名、0 1 3を渡す。testnet12_work_refusals.pyは前2引数。履歴変更10例とログ・選択変更7例を拒否。seat5復帰後に同じ固定範囲を再取得する。過去の報酬観測時点と復帰後の先端は分ける。Linux候補26398fcac8は回帰用ビルド中、未配備。
