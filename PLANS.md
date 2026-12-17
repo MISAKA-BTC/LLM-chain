@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 04:56 JST**　[Linux型検査と公開3台の実測](docs/maintenance/testnet12-public-cycles-1217.md#linux276)。候補59e2243f3eは8パッケージ型検査成功、回帰用ビルド中、未配備。seat5計画停止。残り3台は連続17先端と履歴一致、全件Heartbeat。4台復帰と通常採掘は未確認。
+
 **12月18日 04:22 JST**　[中継で一時的に容量が不足した場合の再試行](docs/maintenance/testnet12-public-cycles-1217.md#pressure274)。59e2243f3e はMac回帰32件とLinux入力検査・停止復帰の模擬7件成功。Linux本体と公開負荷での復旧は未確認、未配備。
 
 **12月18日 03:56 JST**　T12-PRUNE-268。一時的な容量不足で長い再生を最初からやり直す問題に対応。[中継の観測とDAA 18,400の隔離試験](docs/evidence/palw/testnet12-fence-30835-rc1/relay-pressure-18400.json)。同一差分を再取得し、再生全体で最大31秒の待機、世代・中断を再照合。実差分と単体モジュールで2回目に親と一致。旧ライブラリと試験用エラー変換を利用。統合回帰・Linux・公開実機は未判定。

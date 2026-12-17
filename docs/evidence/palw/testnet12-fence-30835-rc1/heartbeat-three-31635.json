@@ -1,0 +1,729 @@
+{
+  "scope": "testnet-12 / 7ad4e4638 / seat5 offline / three observers via one polling host",
+  "samples": {
+    "node0": {
+      "sha256": "b15324e4ed0bc44036c5f730b20b6959258c9214c547b386e4c31a0b0af61b01",
+      "start": "2026-12-17T19:32:18.665035+00:00",
+      "end": "2026-12-17T19:52:17.293040+00:00",
+      "durationSeconds": 1198.8559155,
+      "polls": 524,
+      "maxPollGapMs": 3995.204667,
+      "detectionIntervalsMs": [
+        14311.873334,
+        134037.498166,
+        7532.097542,
+        137076.877875,
+        12058.676167,
+        129629.915291,
+        25616.476542,
+        132835.191833,
+        16561.537042,
+        129560.717708,
+        12059.196084,
+        166989.727625,
+        12157.174875,
+        136868.653791,
+        14333.667542
+      ],
+      "maxDetectionIntervalMs": 166989.727625
+    },
+    "seat7": {
+      "sha256": "677d1c116c4ff341b0434283daaea15324dbc228c65bd985415ebf62cdf04c5a",
+      "start": "2026-12-17T19:32:19.309177+00:00",
+      "end": "2026-12-17T19:52:17.082366+00:00",
+      "durationSeconds": 1198.007447417,
+      "polls": 520,
+      "maxPollGapMs": 3426.875125,
+      "detectionIntervalsMs": [
+        12162.79775,
+        135024.56525,
+        5309.927958,
+        139701.341167,
+        9869.70975,
+        131188.930125,
+        25931.239125,
+        131407.95175,
+        18933.484958,
+        128404.996917,
+        12499.707041,
+        165131.376792,
+        14548.741333,
+        135451.376417,
+        14426.296542
+      ],
+      "maxDetectionIntervalMs": 165131.376792
+    },
+    "relay": {
+      "sha256": "f73559d375e0b4380ddedcc4864b65c263308ce3791690eb36ed8f2fb8643d5f",
+      "start": "2026-12-17T19:32:18.768016+00:00",
+      "end": "2026-12-17T19:52:16.977399+00:00",
+      "durationSeconds": 1198.441887125,
+      "polls": 519,
+      "maxPollGapMs": 4435.501375,
+      "detectionIntervalsMs": [
+        12087.176333,
+        134224.284042,
+        6435.635333,
+        140030.966542,
+        9814.432083,
+        129108.464542,
+        26500.676541,
+        133354.12725,
+        17060.840667,
+        127460.789833,
+        12084.983875,
+        168210.215625,
+        12082.832709,
+        136898.067208,
+        14341.994417
+      ],
+      "maxDetectionIntervalMs": 168210.215625
+    }
+  },
+  "headerIntervalsMs": [
+    140009,
+    39490,
+    140013,
+    7567,
+    140012,
+    4365,
+    140013,
+    930,
+    140006,
+    18028,
+    140026,
+    6337,
+    140009,
+    39263,
+    140006,
+    17877
+  ],
+  "maxHeaderIntervalMs": 140026,
+  "detectionSpreadMs": [
+    1759.731834,
+    946.402875,
+    318.8435,
+    2181.505375,
+    1579.447167,
+    1746.0085,
+    1186.247666,
+    429.816584,
+    1516.358916,
+    1072.47675,
+    1383.7365,
+    1715.215625,
+    1501.083917,
+    1102.285416,
+    526.794833,
+    434.165833
+  ],
+  "selectedObservations": [
+    {
+      "tip": "103ebaf3af7eb08d710a272141986496305e0047eda0540be8f39dea06719917fd547c192c6c38639dcae2dd3328bece79b4e1d9ebe8b8cecd386138298b2093",
+      "parent": "e2bdc86b5b6768daf21bec3deab1cf5383cf02cc6869d9e9bda8a9c9ab874378196e0ade973227ea6323f66271beb0314006645af382ca82dba3a6abd1979f70",
+      "timestamp": 1797535821092,
+      "daa": 31627,
+      "blue": 129416,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "364ddc5250d0a544a958145fd672be65241ae112ac463fb86a643d05aa94d881cfbbe821cd69159d0b0cd7bd6140ba767fc88682a0b87d8653fa0e0614dd0d8f",
+      "parent": "103ebaf3af7eb08d710a272141986496305e0047eda0540be8f39dea06719917fd547c192c6c38639dcae2dd3328bece79b4e1d9ebe8b8cecd386138298b2093",
+      "timestamp": 1797535961101,
+      "daa": 31627,
+      "blue": 129417,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "f8babfb8b728a60273cf203530996fad9a5a9eb4a558cfad020ab69b120d78c818a518e3f16c8e91bb024b16a2c526230daf9c1c4d3d450ebe353615b55dd786",
+      "parent": "364ddc5250d0a544a958145fd672be65241ae112ac463fb86a643d05aa94d881cfbbe821cd69159d0b0cd7bd6140ba767fc88682a0b87d8653fa0e0614dd0d8f",
+      "timestamp": 1797536000591,
+      "daa": 31628,
+      "blue": 129419,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "36048d51621f98da6e199b6043e74292013e548f57bc06f4704802ccbaf729d7f50bfd50da8f53d18fb4339440432d2dd733161dc2f980422e2e875efc25377c",
+      "parent": "f8babfb8b728a60273cf203530996fad9a5a9eb4a558cfad020ab69b120d78c818a518e3f16c8e91bb024b16a2c526230daf9c1c4d3d450ebe353615b55dd786",
+      "timestamp": 1797536140604,
+      "daa": 31628,
+      "blue": 129421,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "c5ef63e8bf7c32348f40c224b76be57519cc17ee186641b817680c006a1a7ff7c7df4ed72eda1aee987bb523a0534a293d48af592878b6c4c4f5413542a64612",
+      "parent": "36048d51621f98da6e199b6043e74292013e548f57bc06f4704802ccbaf729d7f50bfd50da8f53d18fb4339440432d2dd733161dc2f980422e2e875efc25377c",
+      "timestamp": 1797536148171,
+      "daa": 31629,
+      "blue": 129422,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "afcaf2d306786c606de14797a039f54d89987e0c2be5032678919e69c59d0f7b979cf7ee1a77c6f38a16d8f3a27aaa44cec1a69d1aded3f38a8c086b539146ee",
+      "parent": "c5ef63e8bf7c32348f40c224b76be57519cc17ee186641b817680c006a1a7ff7c7df4ed72eda1aee987bb523a0534a293d48af592878b6c4c4f5413542a64612",
+      "timestamp": 1797536288183,
+      "daa": 31629,
+      "blue": 129424,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "826be825c77e90a79b9054c691d34c5cc3d969be74542bbab1c94e0fafc058e1bea98f73f6cacb99a4e9107712dcb7255ecc8bdc68bd15ad272f5363ba6df2a2",
+      "parent": "afcaf2d306786c606de14797a039f54d89987e0c2be5032678919e69c59d0f7b979cf7ee1a77c6f38a16d8f3a27aaa44cec1a69d1aded3f38a8c086b539146ee",
+      "timestamp": 1797536292548,
+      "daa": 31630,
+      "blue": 129426,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "94d0f319f72bc936060665ba024ba2657cd0e3fec7693f9ccdf5cb169d911b23b4d662bbece230229483bfd6fe43ade2ad3a4a4a103c6c19a684992069e1d465",
+      "parent": "826be825c77e90a79b9054c691d34c5cc3d969be74542bbab1c94e0fafc058e1bea98f73f6cacb99a4e9107712dcb7255ecc8bdc68bd15ad272f5363ba6df2a2",
+      "timestamp": 1797536432561,
+      "daa": 31630,
+      "blue": 129427,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "208dc2de7d535d86a5e84a067b3a2bc48cd96f3d8c9bc5da09d17326de32bf1819a931b0e109b1e0f5ffa9a31778db38f46db1e8ae0af9740118abcf3751b87c",
+      "parent": "94d0f319f72bc936060665ba024ba2657cd0e3fec7693f9ccdf5cb169d911b23b4d662bbece230229483bfd6fe43ade2ad3a4a4a103c6c19a684992069e1d465",
+      "timestamp": 1797536433491,
+      "daa": 31631,
+      "blue": 129428,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "bcb0024378cc3c61ea6b784b4fcc7ea5628e1cf72c6c941de1ad5aecb41c4c3d675becab5cff66653c1ae5630a3938ed2c91e894b74c3fb42a27735a58bbea9e",
+      "parent": "208dc2de7d535d86a5e84a067b3a2bc48cd96f3d8c9bc5da09d17326de32bf1819a931b0e109b1e0f5ffa9a31778db38f46db1e8ae0af9740118abcf3751b87c",
+      "timestamp": 1797536573497,
+      "daa": 31631,
+      "blue": 129430,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "b0e4098b4dbb3733eeba6e57a9b8e8aebac06b3b8e2328b7702881e058b6c74c2db2244405d86d9c873fd8245ba0d6115268edd6b7a6f6216bf946e81dafb187",
+      "parent": "bcb0024378cc3c61ea6b784b4fcc7ea5628e1cf72c6c941de1ad5aecb41c4c3d675becab5cff66653c1ae5630a3938ed2c91e894b74c3fb42a27735a58bbea9e",
+      "timestamp": 1797536591525,
+      "daa": 31632,
+      "blue": 129432,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "fb550b1b7c5a0d1ef8d19a38e6800b665016679720efccfc6d4c204fcb5c797dc3aa32a55f5cee8c933f5368bfeec009afe27c116d3834fe0e35cfefb973a17f",
+      "parent": "b0e4098b4dbb3733eeba6e57a9b8e8aebac06b3b8e2328b7702881e058b6c74c2db2244405d86d9c873fd8245ba0d6115268edd6b7a6f6216bf946e81dafb187",
+      "timestamp": 1797536731551,
+      "daa": 31632,
+      "blue": 129433,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "120a03caaf7213ac208a59fc957db0d08b1482bd2194a4d8e5045e378a45684a95dff94f9bc845192ecd43aa65ee623c614e96557fe072f834dfda87276bdf9e",
+      "parent": "fb550b1b7c5a0d1ef8d19a38e6800b665016679720efccfc6d4c204fcb5c797dc3aa32a55f5cee8c933f5368bfeec009afe27c116d3834fe0e35cfefb973a17f",
+      "timestamp": 1797536737888,
+      "daa": 31633,
+      "blue": 129436,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "13379f39c7d83ecfb6d71f997bc09d4ff2596eb4bdb6b72f98d785e0710d77a39f8e6358c1d13080b43f6558b2f2c288735e640358bcfae41a83446c5de2ab95",
+      "parent": "120a03caaf7213ac208a59fc957db0d08b1482bd2194a4d8e5045e378a45684a95dff94f9bc845192ecd43aa65ee623c614e96557fe072f834dfda87276bdf9e",
+      "timestamp": 1797536877897,
+      "daa": 31633,
+      "blue": 129437,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "e2caefdd59d136c5d1445a2b600f5f2ab254f7a4d3a900073c0d388f038698bcd3c07ad724cc209867b1794c039b1b41137305b91cac005d682e0472e687a9c0",
+      "parent": "13379f39c7d83ecfb6d71f997bc09d4ff2596eb4bdb6b72f98d785e0710d77a39f8e6358c1d13080b43f6558b2f2c288735e640358bcfae41a83446c5de2ab95",
+      "timestamp": 1797536917160,
+      "daa": 31634,
+      "blue": 129439,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "f5ec7fa64120439792fe51834190acfe7f807945a80367902c787f28d56f1308d5079e2ff05765bbaa26af21c056810c1eb4c4d714d6075757ea801f0a83f550",
+      "parent": "e2caefdd59d136c5d1445a2b600f5f2ab254f7a4d3a900073c0d388f038698bcd3c07ad724cc209867b1794c039b1b41137305b91cac005d682e0472e687a9c0",
+      "timestamp": 1797537057166,
+      "daa": 31634,
+      "blue": 129440,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    },
+    {
+      "tip": "d99bc729234a6d783e18c10f265f49349d2f45304041306ba4a08245809627b8b8eb899ccc41528771023621564d893e9e4cb4a29c406cd07a861db9d0833bee",
+      "parent": "f5ec7fa64120439792fe51834190acfe7f807945a80367902c787f28d56f1308d5079e2ff05765bbaa26af21c056810c1eb4c4d714d6075757ea801f0a83f550",
+      "timestamp": 1797537075043,
+      "daa": 31635,
+      "blue": 129441,
+      "algo": 8,
+      "kind": "LEGACY_HEARTBEAT"
+    }
+  ],
+  "earlierSample": {
+    "at": "2026-12-17T19:31:37.081906+00:00",
+    "sha256": "5b994feaffa7f80f16104cf06c7585b87cabe94bc5bfc7bf188e804f4d936ed6",
+    "units": [
+      "misaka-t12-node0.service",
+      "misaka-t12-seat7.service",
+      "kaspad-t12.service"
+    ],
+    "fields": [
+      "block",
+      "timestampMs",
+      "daa",
+      "blue",
+      "utxoCommitment",
+      "palwStateRoot",
+      "kind",
+      "lane",
+      "algorithm"
+    ],
+    "descending": [
+      [
+        "103ebaf3af7eb08d710a272141986496305e0047eda0540be8f39dea06719917fd547c192c6c38639dcae2dd3328bece79b4e1d9ebe8b8cecd386138298b2093",
+        1797535821092,
+        31627,
+        129416,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "d4d776471bfa472d5da52de591bb39c10e8f80875a1763b823e9f2aad3da69730eab081d7868cef0858e97f15111bc2e7e998c6651c44ed97b7e1a1d1f51c2b9",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "e2bdc86b5b6768daf21bec3deab1cf5383cf02cc6869d9e9bda8a9c9ab874378196e0ade973227ea6323f66271beb0314006645af382ca82dba3a6abd1979f70",
+        1797535790815,
+        31626,
+        129414,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "5c664bb0e4e3b3c023bba3da1c708abd53a182019c696e90dc1e96e12831ec381332e36a4c68767285b3efd93b8a64dbacf0aad4d764448ba0ea816f3b6cc441",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "47fabfca77cb0396b9f394267078ba6b90d8020556dc4df4dc318847e569774657c52712f7d2ff6d5ac997aa0c8b12ae8b95ce7e14273be81abad82c4c221717",
+        1797535650800,
+        31626,
+        129413,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "9d3e535a47c92b079adb91a8a47d10844d6a41d986cde8f72087ff0e722fafb3a5a57616233da49b4e78f8d24ec82c248886aa5d22d35526878d26a3f0be1b89",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "e1e74a284160e4ab872346a05601d52b3766156f761f8e581ea3db822632120b78bfb9538edd7cb4320faa67524b2cae894fb56034da8d9c0a77807cab1a2bff",
+        1797535638110,
+        31625,
+        129411,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "c408aededa4ac1192527eff405588e61ce29ace358efb8b592f05c9889b5309c98a7495678c7222fa490f04e5fca163e65cab07b0387ffe031ef07a681d195fd",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "86837f2ece242072e076c1c3cf5e9f5c09dfb9c635a5c9da2c47d04842007596bfb77a7451e6d6df84bd8ee24b64df512a003108bfa84c780c48833c7beb8274",
+        1797535498099,
+        31625,
+        129409,
+        "8f3f474efe7f44fb7d1c233eb29b3ad978bf3c6baf7861b73ee4942db4dfeeec596a64297b6bfdee6c6fcb2ea4f006e6d18d03733b8dfc1579033cb7634e4335",
+        "b415dc30f4dcf6c98681d08973ad152ff2b05324aaf3a41b0cfe97e583c86ea1ea4091535deca638a072ed933738c07856f6672a2fd9df59cdae114fa6fe711b",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "b151351a5c4ec4be131d989727afe9ecf184b0a60bdc0795ace8bd82cf4dfee29140cc094d9e451a3d82b4d53b6c9f844ceca7aae24f2a11b61ae08898c5983a",
+        1797535496707,
+        31624,
+        129407,
+        "9e6e0e01cbcf272e454f4f3cf2b88755ca7a7706b353f01b821d45bdf3f5d13f982e72846dee5b4c3581d4af8d51d1d2d33dfe6683e244b6a2ee37bb0c7a8794",
+        "8534b1ce28f334c8fc1b5632809a95cae290b2c05a9277d151c26168170a4412e80363ac4c332ee6587ecd6cf3a87362c16ddca40c0eaa41432d6fcc8f268f9f",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "ab2e68d16874cb62cd4cd1e137f1e932579e39194ba5a0739bd78d89507e382ecc96c06561c8021b1ec8fb2c3f531dbba8531347321400511a2bdd1f60b00919",
+        1797535292648,
+        31624,
+        129405,
+        "9e6e0e01cbcf272e454f4f3cf2b88755ca7a7706b353f01b821d45bdf3f5d13f982e72846dee5b4c3581d4af8d51d1d2d33dfe6683e244b6a2ee37bb0c7a8794",
+        "bb73ec386562e9d5ce114c8d7224414b64bf416fd37a3439d8679aeb204d95be584a6992f2173d110a52aed01be6550ba09b3a3969e36772942693efcbc1ce91",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "f647972c7702c8c88c218a789838605b25ff3f7af6b9c6280692f58caf22d4f2f3501897a26aef7b6bc6b43ad28b8f8dac67b108180b2b5af2d7f6ce013921c9",
+        1797535285152,
+        31623,
+        129403,
+        "24ae331a6fa701c7c3d53ccac475c3b1381d4e9552b9cb66253f79953fd4c4d38b158c66b699c876e90b287dd34136977e6e435331ec88292845fb49d81c80b5",
+        "56377a78a9500d9aa2506c083ff9e6fb11c23672126f301c102d5bc64cc1273deba3d80ab59c48310676eb88af7ba235b175c4cbe1e95c5ac0fb0134840e4115",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "2bd81fc550f553aa6958b37309357026f130ae01e7e4b120c2b3c5abc957833dd8c3733c79add6c27cff3c6cf21f39a5918cdabe04f7382c312fd5e1c30a91c1",
+        1797535076457,
+        31623,
+        129402,
+        "3a8ff3918178f4e33587e2fb2d32678c29ab4a5cabc79f29684df80a0317538ff8422c49bcdd6eeb0e893462199581675935767ecacb5bf92cd77c79516c1d9d",
+        "cc1e53f6c4d7f12f821ce004e9df4f118c05d3448f712a4b8bc835c31ac2abd2bacb140072e6158bf5e515f1b1d17c34496c40a13afdf0a42e2571ed8c0d6823",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "a6506c788609d8707866fe5953b6ec649c56637cda585413db68a94c65f2a78c818ac089387341e2a72ed03390cc22ed5e8ebb2b2c7dadf96d4106e50f2b631e",
+        1797535071836,
+        31622,
+        129400,
+        "3a8ff3918178f4e33587e2fb2d32678c29ab4a5cabc79f29684df80a0317538ff8422c49bcdd6eeb0e893462199581675935767ecacb5bf92cd77c79516c1d9d",
+        "fb1ebc5d41bdd2005617419fa6f01e73aebda0ffdcd2537045b4971601df562754e61bf01afa1aaafa8d9225dc8a5546045fc5977042d854a03950ef926483a6",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "550c2ab20ba3cc46bb38638afe18231eadb67b9f1d99ee547afb2350602066fd9de25684260967db1d65edc28bd370ebc6a722b21c32dff6b31f87c6e7b9f424",
+        1797534931828,
+        31622,
+        129398,
+        "3a8ff3918178f4e33587e2fb2d32678c29ab4a5cabc79f29684df80a0317538ff8422c49bcdd6eeb0e893462199581675935767ecacb5bf92cd77c79516c1d9d",
+        "d2cccdcef3a8bfa9a080328355e238f803cef9cc400f28b9f3677c50b73dcb6e03ffb8fc3301511b01501d4fa1216d54e7a81710bf6d4f718900156706b6bc41",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "5d2382e4300a713cdae5cd56191cf306b2128860e44fd4de123a45b13e6a1eb23ac5e1bbffa02a5d66e7b448c57ded8fc4d6c520e0d37cbff51449a8e01d5369",
+        1797534916889,
+        31621,
+        129397,
+        "33b6b964887534bd74406cd579930333438cd80f097af42db0e5f7466810ec17f2a26cd6ac4a05c558e785ed8c6cc2d51cb9015e8fcd7f1ae150a23b4f9b8caa",
+        "0bbcb81a2a71286664488e988dde3f3860c42095f934ee3e08dc0094c938f18096aa732dd2f9f0127938ab4767abf1b56f0526ad7be83b2d337e38ea10ce5373",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "a0d6e5d48473c547d6ccdfc72bf6eef798412a2a356a03c55859a93c7c351fdeef0668aa7cde78f3af4c3da5eaf1d9151507a1e5b58b2e22cea7b6275f36db24",
+        1797534776870,
+        31621,
+        129395,
+        "e92e701d39cd5436ab977cbb953942be2044401c969543cedfa50a96d554303af3a8870b9792455a8f9115f98c84cba7d2fc13ae7f1cac4c68ed12cc2e147cc7",
+        "12caffcf51395dbaba01613b3c14a330876dc5dbf7de0c472770a2872156b7d5596a7b8a75a96f7003f7da1135f329796a167f8c0bcc9987ba6d3a5ae99d1a15",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "d4565a793c060fbdb98ea7813e695dfe4c01d60d4fe2d37140e281167aeffa9b64ec9e223eeb43ce53f5415a64d581662a9cc1865826b69803a193b5a6f3a074",
+        1797534746407,
+        31620,
+        129393,
+        "1d1488a8851ef82b47ba8cdc2a74fd310edf3635a6f05fe3e8f5cf3fb69abbf2ef0c34d44fcae29579952725d9ef80c74311b1afef00b84852d5bbaa39790aa1",
+        "01ac10a138459428a40c2148c311d4ab3713b8493c1bc41c21b9e04a438cd9c2553dd0c38ab9ad429fbe4a2dd9414b3a0359b5c766c1075fd0ebe4de6e27c04a",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "4b886463c278d4036fece9b2cbc43c625c1b7fa1cd791bc860e5ce1a10ac078a9801dfc66feb6680e8fc97bdf9005dd491471037e3b4d00c2f291eaf4782c3d3",
+        1797534606377,
+        31620,
+        129391,
+        "1d1488a8851ef82b47ba8cdc2a74fd310edf3635a6f05fe3e8f5cf3fb69abbf2ef0c34d44fcae29579952725d9ef80c74311b1afef00b84852d5bbaa39790aa1",
+        "996e995d435fcb54b7caa67838eaa0040fd12cc19e043dad59e8c99e77fe1c6d219d2a9676013406525d80f7fb061433682dba98cf43dfb9ffa9ac45eaa02495",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "62f1aceee633801b531a60d9e776ba1c155e3d4b57151f7acecb1bb1d489ae9e0adbdef4376b73bc9c58658b9b84892e78cfcebab722b92d42c4e969ca05072c",
+        1797534540296,
+        31619,
+        129390,
+        "1d1488a8851ef82b47ba8cdc2a74fd310edf3635a6f05fe3e8f5cf3fb69abbf2ef0c34d44fcae29579952725d9ef80c74311b1afef00b84852d5bbaa39790aa1",
+        "f4851edaa6ac7cc8f765559515d74911ffd2e5eb80fa19c9ecd0512b582a441a7d9a0de80b12ca68daff988c301dee8ff1c0a78c257e5178fb4497b0db96e0fa",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "9e82b7df7b0e08421877bb9dcbfec6a1a68f120202e3a1dcc4300ccc845e41520296d8a21ca50f08351814098f09066218210c69a06fb9d2a928750e6465ca9c",
+        1797534400281,
+        31619,
+        129388,
+        "1d1488a8851ef82b47ba8cdc2a74fd310edf3635a6f05fe3e8f5cf3fb69abbf2ef0c34d44fcae29579952725d9ef80c74311b1afef00b84852d5bbaa39790aa1",
+        "e055e6dcf85fe7ec8722b5c7d93414401cfdb5d39bc7089792cba2617a6a82e3b34c01b37db65006911fbc03467ef062b7c65f3c9609b36ebc405fcbe07f27fe",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ]
+    ]
+  },
+  "recheck": {
+    "at": "2026-12-17T19:52:49.256827+00:00",
+    "sha256": "446ffac0892273f240460650bec16dc96bbf3223504f41b33a828183a617919d",
+    "units": [
+      "misaka-t12-node0.service",
+      "misaka-t12-seat7.service",
+      "kaspad-t12.service"
+    ],
+    "fields": [
+      "block",
+      "timestampMs",
+      "daa",
+      "blue",
+      "utxoCommitment",
+      "palwStateRoot",
+      "kind",
+      "lane",
+      "algorithm"
+    ],
+    "descending": [
+      [
+        "d99bc729234a6d783e18c10f265f49349d2f45304041306ba4a08245809627b8b8eb899ccc41528771023621564d893e9e4cb4a29c406cd07a861db9d0833bee",
+        1797537075043,
+        31635,
+        129441,
+        "0a5c0841d86eaeca6d98d9f83ab8bbc3c47d8efc10fa579194986c3bdb5143a6f92beebd85a475efbb8c8e4196fc97863111df704789d6ef13eb580bb399e272",
+        "ccaf2a7529319f81e1141aa1b07a0ee7799f2cf32505d69392c46338d563c9d8f7b65115382c634165f4989acd4b9aa29a6bc59bb61b1e8a7022d0e8d4e1bc52",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "f5ec7fa64120439792fe51834190acfe7f807945a80367902c787f28d56f1308d5079e2ff05765bbaa26af21c056810c1eb4c4d714d6075757ea801f0a83f550",
+        1797537057166,
+        31634,
+        129440,
+        "4931dd0899f94ecc75997d992578e062e99d067e23e3e7375ce2de9dbc74ad6e7bd70a09fbc5d8ac28e84e6f8ca4f56e8055458094d4170a1cfd03a8ef35be5f",
+        "5acd33628431c4d2e6e733f595483834eedf9f526eb54ef024d4a87d068d0a8092179748f8b7c3686aa919981c90c2a3457403f4a0f981da081adb7717c050e3",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "e2caefdd59d136c5d1445a2b600f5f2ab254f7a4d3a900073c0d388f038698bcd3c07ad724cc209867b1794c039b1b41137305b91cac005d682e0472e687a9c0",
+        1797536917160,
+        31634,
+        129439,
+        "1a37d7a1a95f25efd025cee29db0cf36774a9c4d75a8060738e3f9d57cc183b8f064e7c00cb6cdb1393a64e8f99588a4e0eb99edc9fe64b62fe29f9075239bdf",
+        "8c12d27f580ec4afae3ed92278796e0ce423aeb83d6294fe9f29a88f45ccaf50d9d15fbd3f412cbc747141140491de2e547354a9a091adcc1509f3f8015554e2",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "13379f39c7d83ecfb6d71f997bc09d4ff2596eb4bdb6b72f98d785e0710d77a39f8e6358c1d13080b43f6558b2f2c288735e640358bcfae41a83446c5de2ab95",
+        1797536877897,
+        31633,
+        129437,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "6cd746d7c9f14caa105351ea04c63d998a44ddad904649c8bd1f7aa0b947e88cc33ceb379d33c9357c9217d07e8c362cb206e8c8f1b4a6e882ce10cb23220176",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "120a03caaf7213ac208a59fc957db0d08b1482bd2194a4d8e5045e378a45684a95dff94f9bc845192ecd43aa65ee623c614e96557fe072f834dfda87276bdf9e",
+        1797536737888,
+        31633,
+        129436,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "103462c6beb5961aedbe833c739e0640c4e1043d234912738941160d88e16bb35d0a10685d5155c326d960671ff3d64094413f746e664b0f5a6c679ad06b6f9c",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "fb550b1b7c5a0d1ef8d19a38e6800b665016679720efccfc6d4c204fcb5c797dc3aa32a55f5cee8c933f5368bfeec009afe27c116d3834fe0e35cfefb973a17f",
+        1797536731551,
+        31632,
+        129433,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "3ef9262726162e73fe53089fca9b438d0e4e794c3e8af00df4414e6b636904a348271d00271f71463a06d72df0db5e39ed9a0aa377c8f9b278385468ea1b2de9",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "b0e4098b4dbb3733eeba6e57a9b8e8aebac06b3b8e2328b7702881e058b6c74c2db2244405d86d9c873fd8245ba0d6115268edd6b7a6f6216bf946e81dafb187",
+        1797536591525,
+        31632,
+        129432,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "3fe7e501e9e511070a037681417ec94c18c8e5634c9776cefda9b84cb9ee7ad264512c95f7247ed4c204811fd465401887681dacabc9ec7c9d1b21d99a8c478e",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "bcb0024378cc3c61ea6b784b4fcc7ea5628e1cf72c6c941de1ad5aecb41c4c3d675becab5cff66653c1ae5630a3938ed2c91e894b74c3fb42a27735a58bbea9e",
+        1797536573497,
+        31631,
+        129430,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "9de5cfa7a258cb3ef7593d90502925aa152ffd8f8aa672b3685adf3220d2bbd29f28c505f7b6327ce6bfeb90cbe0b08ea9f9a16149f2a5eb6341f0c7ef634a3d",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "208dc2de7d535d86a5e84a067b3a2bc48cd96f3d8c9bc5da09d17326de32bf1819a931b0e109b1e0f5ffa9a31778db38f46db1e8ae0af9740118abcf3751b87c",
+        1797536433491,
+        31631,
+        129428,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "e89f8a1597e9226dfa92c24e3c4bfef25ce839b2aa462a940291601ad05d5c36067c038b0d0678d15a7791ba9369359a72c225e2fe46659186163262636357d7",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "94d0f319f72bc936060665ba024ba2657cd0e3fec7693f9ccdf5cb169d911b23b4d662bbece230229483bfd6fe43ade2ad3a4a4a103c6c19a684992069e1d465",
+        1797536432561,
+        31630,
+        129427,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "882427926fad1ff9ea6c34d82fe7db71986cbffeaa1e14bce3d2a0e541eb1ea1845605ec573a84d6cfbac749ec497ddbedb1480642266b35e77b539f7ac90d57",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "826be825c77e90a79b9054c691d34c5cc3d969be74542bbab1c94e0fafc058e1bea98f73f6cacb99a4e9107712dcb7255ecc8bdc68bd15ad272f5363ba6df2a2",
+        1797536292548,
+        31630,
+        129426,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "43e9ef60f36b9cb536eb4956eedf3fbdf7857d8d95ac8478c1ec9d1f983fef4f333b0a8d5fae360d89b099a9c9d2ee2d9531f55385bc128921c60da8e717f2ca",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "afcaf2d306786c606de14797a039f54d89987e0c2be5032678919e69c59d0f7b979cf7ee1a77c6f38a16d8f3a27aaa44cec1a69d1aded3f38a8c086b539146ee",
+        1797536288183,
+        31629,
+        129424,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "8ade1aa7e55c9e429a8acd45ea34e415dafd349bcab11d7f60acd71ffb8c631809f360bdbb884474e8eaa512720fbfbaf6e25f30193233fb4811620ac5f12b06",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "c5ef63e8bf7c32348f40c224b76be57519cc17ee186641b817680c006a1a7ff7c7df4ed72eda1aee987bb523a0534a293d48af592878b6c4c4f5413542a64612",
+        1797536148171,
+        31629,
+        129422,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "493f3904f224803af987187630d27bcd96e21b251929f458a924fc06515d11153a2ae52bf46d8cbdf24e09056292f4c2c23655d26cbca6462551413d0dff39b6",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "36048d51621f98da6e199b6043e74292013e548f57bc06f4704802ccbaf729d7f50bfd50da8f53d18fb4339440432d2dd733161dc2f980422e2e875efc25377c",
+        1797536140604,
+        31628,
+        129421,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "96a2e1ff9ed5d94f06ad0acfe4a5807cdded9c002625e45c8aba449efab7f128033df9f52908060f407358f30bf248f8534dd5949c9b01ee0d0d0e56885e530e",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "f8babfb8b728a60273cf203530996fad9a5a9eb4a558cfad020ab69b120d78c818a518e3f16c8e91bb024b16a2c526230daf9c1c4d3d450ebe353615b55dd786",
+        1797536000591,
+        31628,
+        129419,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "7c51172102311d5de781d9c500f3a0252c8f8aecd0855c4cd6c0a50ca4705a2b3e328fbc12baa7c82adbef5453514ca245597c052fc4f7cab62e45f79d8d872b",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "364ddc5250d0a544a958145fd672be65241ae112ac463fb86a643d05aa94d881cfbbe821cd69159d0b0cd7bd6140ba767fc88682a0b87d8653fa0e0614dd0d8f",
+        1797535961101,
+        31627,
+        129417,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "ffdacf0c2bf9e1f552046965b0204fde673d94af4c762cbca3a4a9eff98e6dd57fe1e2e9449489afdf7826983f8c24350b10430872e1fb60f2c3ec06bf081ef1",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ],
+      [
+        "103ebaf3af7eb08d710a272141986496305e0047eda0540be8f39dea06719917fd547c192c6c38639dcae2dd3328bece79b4e1d9ebe8b8cecd386138298b2093",
+        1797535821092,
+        31627,
+        129416,
+        "30830d1b50e3b1f6ad40d53f024bc924e4d8f97954a46f9f18d3fdeaf9df4c877e6e686f850f7a0a2f2ed21db2ee4718b3c4664df803652ffa6059c69f480f9c",
+        "d4d776471bfa472d5da52de591bb39c10e8f80875a1763b823e9f2aad3da69730eab081d7868cef0858e97f15111bc2e7e998c6651c44ed97b7e1a1d1f51c2b9",
+        "LEGACY_HEARTBEAT",
+        "BLUE",
+        8
+      ]
+    ]
+  },
+  "beforeStop": {
+    "sha256": "9377200c90efe0cf40818b4498f310d949e89987cf85e44b23dbcd755d127d95",
+    "daa": 31625,
+    "matched": 4
+  },
+  "rewardSamples": {
+    "sha256": "7b7730080630de6f5061bf65c9f8eda8585d4fbd286ad3361fc81645d0ef47bd",
+    "start": "2026-12-17T19:23:56.525046+00:00",
+    "end": "2026-12-17T19:52:30.035307+00:00",
+    "attempts": 36,
+    "matching": 34,
+    "excluded": [
+      {
+        "at": "2026-12-17T19:40:56.970021+00:00",
+        "errors": [
+          {
+            "unit": "misaka-t12-node0.service",
+            "error": "RuntimeError",
+            "why": "SSH unavailable"
+          }
+        ]
+      },
+      {
+        "at": "2026-12-17T19:48:50.993968+00:00",
+        "errors": [
+          {
+            "unit": "misaka-t12-seat7.service",
+            "error": "AssertionError",
+            "why": ""
+          }
+        ]
+      }
+    ],
+    "outpoints": 4,
+    "reserves": 4
+  }
+}
