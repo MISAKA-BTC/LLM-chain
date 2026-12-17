@@ -24,6 +24,7 @@ let scanSize = 1;
 let addressSubscriptions = 0;
 let addressRemovals = 0;
 let lastMethod;
+let timestampReply;
 const networkId = 'testnet-12';
 const endpoint = 'ws://127.0.0.1:1';
 let branch = 0;
@@ -84,6 +85,7 @@ function response(method, params, inputs) {
             return {entries};
         }
         case 'getDaaScoreTimestampEstimate':
+            if (timestampReply) return {timestamps: timestampReply(params.daaScores)};
             return {timestamps: params.daaScores.map(s => 1700000000000 + s)};
         case 'getSink':
             sinkReads++;
@@ -205,7 +207,8 @@ function check(ctx, input, age) {
     }
 }
 
-async function connect(inputs, initialScore, onEvent = () => {}, entriesPerScan = 1) {
+async function connect(inputs, initialScore, onEvent = () => {}, entriesPerScan = 1, timestamps = undefined) {
+    timestampReply = timestamps;
     score = initialScore;
     scanSize = entriesPerScan;
     phase = 'load';

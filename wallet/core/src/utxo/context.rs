@@ -879,24 +879,20 @@ impl UtxoContext {
 
             Ok((pending, mature))
         };
-        let (pending, mature) = match generation {
-            Some(started) => self.processor().with_utxo_observation_generation(started, classify)?,
-            None => self.processor().with_current_utxo_generation(classify)?,
-        };
-
-        // cascade discovery to the processor
-        // for unixtime resolution
-
-        let pending = HashMap::group_from(pending.into_iter().map(|utxo| (utxo.transaction_id(), utxo)));
-        for (id, utxos) in pending.into_iter() {
-            let record = TransactionRecord::new_external(self, id, &utxos);
-            self.processor().handle_discovery(record).await?;
-        }
-
-        let mature = HashMap::group_from(mature.into_iter().map(|utxo| (utxo.transaction_id(), utxo)));
-        for (id, utxos) in mature.into_iter() {
-            let record = TransactionRecord::new_external(self, id, &utxos);
-            self.processor().handle_discovery(record).await?;
+        let generation = generation.unwrap_or_else(|| self.processor().utxo_observation_generation());
+        let (pending, mature) = self.processor().with_utxo_observation_generation(generation, classify)?;
+        // Preserve pending-before-mature delivery. Bound the number of records
+        // waiting for one timestamp response even for large address scans.
+        for entries in [pending, mature] {
+            let grouped = HashMap::group_from(entries.into_iter().map(|utxo| (utxo.transaction_id(), utxo)));
+            let mut records = grouped.into_iter().map(|(id, utxos)| TransactionRecord::new_external(self, id, &utxos));
+            loop {
+                let batch: Vec<_> = records.by_ref().take(UtxoProcessor::DISCOVERY_BATCH).collect();
+                if batch.is_empty() {
+                    break;
+                }
+                self.processor().handle_scan_batch(batch, generation).await?;
+            }
         }
 
         Ok(())

@@ -1,0 +1,157 @@
+{
+  "source": "361570f0b9f9fb4baf016ddcdaf14d79c10727fa",
+  "artifacts": {
+    "web-core/kaspa.js": "3a420291046a110dfd47dee4dd4ddaee41594018d843364dd889cdaef1011b18",
+    "web-core/kaspa.d.ts": "fa2e065b2fad65a30fd377888deef404791f2aff2e8967bee68de0fde4de9e54",
+    "web-core/package.json": "6dc1b06d6b093e9cccb20bee06a93836eee0420ae26803ca2ce4065d82f070d1",
+    "web-core/kaspa_bg.wasm": "4743e2189f8c1793b8d0b6d817f6fc0a593a1e55b6257cb5f560eb9dac69e6c1",
+    "web-core/kaspa_bg.wasm.d.ts": "6805a4dc70d8f1ee4224276a4531c38fdcb845840b1bc4917ba0a31111640834",
+    "web-sdk/kaspa.js": "6aa23782fc9840ba47e8ebad76759daa25163b619a3ca8fbcb5877b0f6deafd9",
+    "web-sdk/kaspa.d.ts": "59a997ae2f3d5b3c0df280f51572842a1d6967f1cb5c3829474fabc6f2babe70",
+    "web-sdk/package.json": "6dc1b06d6b093e9cccb20bee06a93836eee0420ae26803ca2ce4065d82f070d1",
+    "web-sdk/kaspa_bg.wasm": "c0a323942b5c3fb0a3734e6a535e581fbdfaf149afc4c76e4d74886230c505c0",
+    "web-sdk/kaspa_bg.wasm.d.ts": "b658816c0a03535b4447cc1fb7f3d074cee942491dcc2cabcbbe7d0e5b44ab20",
+    "nodejs-sdk/kaspa.js": "a6504651098ce669c188e071ce355ab6320d15b4aeb1da680b30578177a1e308",
+    "nodejs-sdk/kaspa.d.ts": "a0ad57729dd4e1cfcdeaa8aa5339f0d1efdc617844904415e0cdd778d4569e82",
+    "nodejs-sdk/kaspa_bg.wasm": "9a31149ece34a40d51cc5dd62a354b1b5af3ee79b5e740ee16aa7136d405c209",
+    "nodejs-sdk/kaspa_bg.wasm.d.ts": "b658816c0a03535b4447cc1fb7f3d074cee942491dcc2cabcbbe7d0e5b44ab20"
+  },
+  "exitCodes": {
+    "progress-nodejs-sdk": 0,
+    "progress-web-sdk": 0,
+    "progress-web-core": 0,
+    "five": 0,
+    "epoch38": 0,
+    "rollback-coinbase": 0,
+    "wallet": 0,
+    "walletweb": 0,
+    "batch": 0,
+    "browser": 0
+  },
+  "logs": {
+    "progress-nodejs-sdk": "ec55f2fc872d6ed7aacfbc5f0e5b6e035d6e5a4e1bbb91b7b0f1b63f460d07a1",
+    "progress-web-sdk": "fec51a173a89dfb45b150a3d3f8859c72d3856a44e1d52f708585f91956c5f5b",
+    "progress-web-core": "2a0d50045f98ce819825d6b3d4629128d1c38b31f2ba86d2d8f72abb061d3926",
+    "five": "9ad471f357c0f3899c9d134c877a92db49773098cc7f8da6248717eb0124ebd5",
+    "epoch38": "30bd2e9259edbb5df20f29f7bee169afd87c4951f07b839085285707d178887f",
+    "rollback-coinbase": "158b379c552619eeb89b3d7163e9a56eef6ff10edaa2fbb87086a4b8a5b91404",
+    "wallet": "3fe80e2eb4e0b4ae0d181dfe08fd1cca60d3c5a0326241c30dc9d1e815a7c97c",
+    "walletweb": "dcd4668a982fa708df2efc4b735aba29e88bac0ea04e5b781e7313aedd665219",
+    "batch": "06503862a5ee7cabea2c3d9473ccd2c3b361d117d575b81705780c36fc13104c",
+    "browser": "ab045d8a0c487b239d12b75538f4d74850b094b909d4642074fb7c167345ca3e"
+  },
+  "checks": {
+    "progress-nodejs-sdk": {
+      "variant": "nodejs-sdk",
+      "commit": "361570f0b9f9fb4baf016ddcdaf14d79c10727fa",
+      "checks": 1114
+    },
+    "progress-web-sdk": {
+      "variant": "web-sdk",
+      "commit": "361570f0b9f9fb4baf016ddcdaf14d79c10727fa",
+      "checks": 1114
+    },
+    "progress-web-core": {
+      "variant": "web-core",
+      "commit": "361570f0b9f9fb4baf016ddcdaf14d79c10727fa",
+      "checks": 1114
+    },
+    "five": {
+      "observed": [
+        [
+          31658,
+          0,
+          0
+        ],
+        [
+          31659,
+          1,
+          931568
+        ],
+        [
+          31660,
+          3,
+          2218591
+        ],
+        [
+          31661,
+          3,
+          2218591
+        ],
+        [
+          31662,
+          4,
+          2977269
+        ],
+        [
+          31663,
+          4,
+          2977269
+        ],
+        [
+          31664,
+          5,
+          4382495
+        ],
+        [
+          31665,
+          5,
+          4382495
+        ],
+        [
+          31664,
+          5,
+          4382495
+        ],
+        [
+          31663,
+          4,
+          2977269
+        ],
+        [
+          31662,
+          4,
+          2977269
+        ],
+        [
+          31661,
+          3,
+          2218591
+        ],
+        [
+          31660,
+          3,
+          2218591
+        ],
+        [
+          31659,
+          1,
+          931568
+        ],
+        [
+          31658,
+          0,
+          0
+        ],
+        [
+          30658,
+          0,
+          0
+        ],
+        [
+          31665,
+          5,
+          4382495
+        ]
+      ],
+      "events": 15,
+      "daaEvents": 16,
+      "scans": 1,
+      "addressSubscriptions": 1,
+      "addressRemovals": 0,
+      "factsReads": 17,
+      "sinkReads": 34
+    }
+  },
+  "publicSpend": false
+}

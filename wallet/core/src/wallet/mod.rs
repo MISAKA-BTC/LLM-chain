@@ -1168,43 +1168,32 @@ impl Wallet {
         self.utxo_processor().is_connected()
     }
 
-    pub(crate) async fn handle_discovery(&self, record: TransactionRecord) -> Result<()> {
+    async fn handle_wallet_bus(self: &Arc<Self>, message: WalletBusMessage) -> Result<()> {
         let transaction_store = self.store().as_transaction_record_store()?;
-
-        if let Err(_err) = transaction_store.load_single(record.binding(), &self.network_id()?, record.id()).await {
-            let transaction_daa_score = record.block_daa_score();
-            match self.rpc_api().get_daa_score_timestamp_estimate(vec![transaction_daa_score]).await {
-                Ok(timestamps) => {
-                    if let Some(timestamp) = timestamps.first() {
-                        let mut record = record.clone();
-                        record.set_unixtime(*timestamp);
-
-                        transaction_store.store(&[&record]).await?;
-
-                        self.notify(Events::Discovery { record }).await?;
-                    } else {
-                        self.notify(Events::Error {
-                            message: format!(
-                                "Unable to obtain DAA to unixtime for DAA {transaction_daa_score}, timestamp data is empty"
-                            ),
-                        })
-                        .await?;
-                    }
-                }
-                Err(err) => {
-                    self.notify(Events::Error { message: format!("Unable to resolve DAA to unixtime: {err}") }).await?;
-                }
+        let generation = self.utxo_processor().utxo_observation_generation();
+        let network = self.network_id()?;
+        let mut missing = Vec::new();
+        // Drain only already queued discoveries. A lone discovery never waits
+        // for another message and the event loop regains control each batch.
+        let messages = std::iter::once(message).chain(std::iter::from_fn(|| self.wallet_bus().receiver.try_recv().ok()));
+        for WalletBusMessage::Discovery { record } in messages.take(UtxoProcessor::DISCOVERY_BATCH) {
+            if record.network_id() == &network && transaction_store.load_single(record.binding(), &network, record.id()).await.is_err() {
+                missing.push(record);
             }
         }
-
-        Ok(())
-    }
-
-    async fn handle_wallet_bus(self: &Arc<Self>, message: WalletBusMessage) -> Result<()> {
-        match message {
-            WalletBusMessage::Discovery { record } => {
-                self.handle_discovery(record).await?;
+        let records = self.utxo_processor().resolve_discovery_times(missing, generation).await?;
+        for record in records {
+            // A repeated scan can queue the same record twice. Never overwrite
+            // an earlier discovery or metadata written while the RPC was in flight.
+            if transaction_store.load_single(record.binding(), &network, record.id()).await.is_ok() {
+                continue;
             }
+            self.utxo_processor().with_utxo_observation_generation(generation, || Ok(()))?;
+            if let Err(err) = transaction_store.store(&[&record]).await {
+                log_error!("Wallet discovery store error: {err}");
+                continue;
+            }
+            self.utxo_processor().with_utxo_observation_generation(generation, || self.utxo_processor().try_notify(Events::Discovery { record }))?;
         }
         Ok(())
     }

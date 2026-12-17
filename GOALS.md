@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月18日 05:41 JST**　[Walletの成熟度と履歴走査](docs/maintenance/testnet12-public-cycles-1217.md#wallet282)。361570f0b9のSDK3種類で表示修正確認。公開2,005件の走査は時間超過。履歴の時刻取得を128件単位にまとめ、件数不整合、通知、残高、再接続と実機走査を再検査する。
+
 **12月18日 05:15 JST**　[公開手数料の配分と保存額](docs/maintenance/testnet12-public-cycles-1217.md#pool280)。6取引の報酬出力5件と品質プールの計算が一致。3台観測、中継保存DB、Mac回帰5件。4台復帰後の再照合待ち。
 
 **12月18日 05:11 JST**　[公開6取引と確定3期間の照合](docs/maintenance/testnet12-public-cycles-1217.md#accrual279)。稼働3台の受理履歴一致。中継保存DBでは対象検証者0、判定時の出力0と整合。個別決済と4台復帰後の照合は未完。

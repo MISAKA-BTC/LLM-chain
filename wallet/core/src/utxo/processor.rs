@@ -660,38 +660,63 @@ impl UtxoProcessor {
         self.inner.outgoing.remove(&transaction_id);
     }
 
-    pub async fn handle_discovery(&self, record: TransactionRecord) -> Result<()> {
-        if let Some(wallet_bus) = self.wallet_bus() {
-            // if UtxoProcessor has an associated wallet_bus installed
-            // by the wallet, cascade the discovery to the wallet so that
-            // it can check if the record exists in its storage and handle
-            // it in accordance to its policies.
-            wallet_bus.sender.send(WalletBusMessage::Discovery { record }).await?;
-        } else {
-            // otherwise we fetch the unixtime and broadcast the discovery event
-            let transaction_daa_score = record.block_daa_score();
-            match self.try_rpc_api().ok_or(Error::NotConnected)?.get_daa_score_timestamp_estimate(vec![transaction_daa_score]).await {
-                Ok(timestamps) => {
-                    if let Some(timestamp) = timestamps.first() {
-                        let mut record = record.clone();
-                        record.set_unixtime(*timestamp);
-                        self.notify(Events::Discovery { record }).await?;
-                    } else {
-                        self.notify(Events::Error {
-                            message: format!(
-                                "Unable to obtain DAA to unixtime for DAA {transaction_daa_score}, timestamp data is empty"
-                            ),
-                        })
-                        .await?;
-                    }
-                }
-                Err(err) => {
-                    self.notify(Events::Error { message: format!("Unable to resolve DAA to unixtime: {err}") }).await?;
-                }
-            }
-        }
+    pub(crate) const DISCOVERY_BATCH: usize = 128;
 
+    pub async fn handle_discovery(&self, record: TransactionRecord) -> Result<()> {
+        self.handle_scan_batch(vec![record], self.utxo_observation_generation()).await
+    }
+
+    pub(crate) async fn handle_scan_batch(&self, records: Vec<TransactionRecord>, generation: u64) -> Result<()> {
+        if let Some(wallet_bus) = self.wallet_bus() {
+            // The wallet checks its store before querying timestamps.
+            for record in records {
+                self.with_utxo_observation_generation(generation, || Ok(()))?;
+                wallet_bus.sender.send(WalletBusMessage::Discovery { record }).await?;
+            }
+        } else {
+            let records = self.resolve_discovery_times(records, generation).await?;
+            self.with_utxo_observation_generation(generation, || {
+                for record in records {
+                    self.try_notify(Events::Discovery { record })?;
+                }
+                Ok(())
+            })?;
+        }
         Ok(())
+    }
+
+    pub(crate) async fn resolve_discovery_times(
+        &self,
+        mut records: Vec<TransactionRecord>,
+        generation: u64,
+    ) -> Result<Vec<TransactionRecord>> {
+        if records.is_empty() {
+            return Ok(records);
+        }
+        let network = self.network_id()?;
+        if records.len() > Self::DISCOVERY_BATCH || records.iter().any(|r| r.network_id() != &network) {
+            return Err(Error::StaleUtxoObservation);
+        }
+        let scores = records.iter().map(TransactionRecord::block_daa_score).collect();
+        let rpc = self.try_rpc_api().ok_or(Error::NotConnected)?;
+        self.with_utxo_observation_generation(generation, || Ok(()))?;
+        // The RPC returns a timestamp per input in request order, including
+        // duplicates. Reject the entire reply before assigning any partial zip.
+        let response = rpc.get_daa_score_timestamp_estimate(scores).await;
+        self.with_utxo_observation_generation(generation, || {
+            let message = match response {
+                Ok(times) if times.len() == records.len() => {
+                    for (record, time) in records.iter_mut().zip(times) {
+                        record.set_unixtime(time);
+                    }
+                    return Ok(records);
+                }
+                Ok(times) => format!("Expected {} discovery timestamps, received {}", records.len(), times.len()),
+                Err(err) => format!("Unable to resolve DAA to unixtime: {err}"),
+            };
+            self.try_notify(Events::Error { message })?;
+            Ok(Vec::new())
+        })
     }
 
     pub async fn handle_utxo_changed(&self, utxos: UtxosChangedNotification) -> Result<()> {
