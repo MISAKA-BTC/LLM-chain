@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 07:52 JST　リモート採掘の認可照合**　T12-MINER-002。基点dca6f88e0e。getPalwProducerFacts → remote/template.rs の全回答 → miner.rs の推論・署名・初回送信・同一位置再送 → palw-remote-miner のLost再送を対象にする。元の選択親・採掘条件と送信済みブロックをメモリ内で対応付け、異なる鍵、認可喪失、選択変更で停止、復旧時に同じバイト列だけ再送。Macのrpc機能付きライブラリとバイナリで検査する。公開17件の発生元は不明で、Linux候補26398fcac8には含めない。
+
 **12月18日 07:49 JST**　[BASE候補の親状態と署名](docs/maintenance/testnet12-public-cycles-1217.md#authority288)。公開3台で17件すべて採用履歴と親状態一致。署名有効、MAD2未登録。作成元は未特定。
 
 **12月18日 07:42 JST**　[公開3台の実履歴とBASE拒否](docs/maintenance/testnet12-public-cycles-1217.md#history287)。選択20件・合流元16件と報酬5出力一致。BASEの17候補は採掘認可不足。作成元未特定。Linux回帰用ビルド中。
