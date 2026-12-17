@@ -1,0 +1,72 @@
+{
+  "authorizations": 3,
+  "control": "1fc8c024af655cae939a1a832360977f51c46699",
+  "matchingReviews": 4,
+  "preSignature": {
+    "atJst": "2026-12-17T12:38:31.517106+09:00",
+    "blue": 84,
+    "daa": 41,
+    "parentDaa": 41
+  },
+  "publicActivity": false,
+  "recoveryDaa": 48,
+  "recoveryObservation": {
+    "atJst": "2026-12-17T12:38:54.608743+09:00",
+    "blue": 99,
+    "daa": 49,
+    "parentDaa": 48
+  },
+  "selectedBindings": [
+    {
+      "atJst": "2026-12-17T12:39:03.478899+09:00",
+      "blue": 105,
+      "daa": 52,
+      "kind": "model-binding",
+      "parentDaa": 51
+    },
+    {
+      "atJst": "2026-12-17T12:39:14.174469+09:00",
+      "blue": 112,
+      "daa": 55,
+      "kind": "tb1-key-binding-0",
+      "parentDaa": 55
+    },
+    {
+      "atJst": "2026-12-17T12:39:22.561629+09:00",
+      "blue": 119,
+      "daa": 59,
+      "kind": "tb1-key-binding-1",
+      "parentDaa": 58
+    },
+    {
+      "atJst": "2026-12-17T12:39:31.006369+09:00",
+      "blue": 124,
+      "daa": 61,
+      "kind": "tb1-key-binding-2",
+      "parentDaa": 61
+    },
+    {
+      "atJst": "2026-12-17T12:39:40.995233+09:00",
+      "blue": 130,
+      "daa": 64,
+      "kind": "tb1-key-binding-3",
+      "parentDaa": 64
+    }
+  ],
+  "session": 34,
+  "sha256": {
+    "authorize-0.json": "5f461d298c4c806feb45fdf4e7d127c558b0e263cff3af400d7447fd6e50be79",
+    "authorize-1.json": "16db220ec2c028113ae4a894c6274699d3d020e40148869e1d298b06f1decea1",
+    "authorize-2.json": "7597e2608d96a07c2316a8b53af119e8c4fe8cb592e7f870c603cb43eeea414f",
+    "fleet-boundary.json": "ae0206582f04dda10f57eddb400b16500321f965aabe932b6f2c11c06028287b",
+    "four-node-funded-recovery.json": "d04e41f2a905ba300bb4059f74cc1f5c5c59feaf5b95817a849e93a46744b57b",
+    "model-binding-selected.json": "d667bc2aee6169e17060373f8ea07f162d4aa8d51cd30e646e1b74322121b4cf",
+    "one-shot-start.json": "5cf84b39022d318017fab0fe8fb9b6c73a0fc33f7acde38461040022b1d052a1",
+    "tb1-key-binding-0-selected.json": "715676fdf9400d05579629391c5ba54be44757825149466472c37b22221e4dea",
+    "tb1-key-binding-1-selected.json": "bfa28f68c01d35ce032e075a3d1d3240deed874e6d8dcb5d41b9b5ab1f5a1e7d",
+    "tb1-key-binding-2-selected.json": "ef632c37a7c910e44a11c0245075e229e7489071e45544fa61391d3bc2731163",
+    "tb1-key-binding-3-selected.json": "2eedf58a30f69bf36110a8d17fea15108bc984adb822774d54c20bf792bae6bb"
+  },
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "unattendedQualification": false
+}
