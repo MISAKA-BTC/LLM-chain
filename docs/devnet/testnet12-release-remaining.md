@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 08:05 JST**　[公開採掘の認可とリモート採掘の修正](../maintenance/testnet12-public-cycles-1217.md#remote289)。公開3台で31,704一致。MAD2未登録、採掘認可0/7。リモート修正未配備。TB1の試験値修正後の再検査中。
+
 **12月18日 07:49 JST**　[BASE候補の親状態と署名](../maintenance/testnet12-public-cycles-1217.md#authority288)。公開3台で17件すべて採用履歴と親状態一致。署名有効、MAD2未登録。作成元は未特定。
 
 **12月18日 07:42 JST**　[公開3台の実履歴とBASE拒否](../maintenance/testnet12-public-cycles-1217.md#history287)。選択20件・合流元16件と報酬5出力一致。BASEの17候補は採掘認可不足。作成元未特定。Linux回帰用ビルド中。
