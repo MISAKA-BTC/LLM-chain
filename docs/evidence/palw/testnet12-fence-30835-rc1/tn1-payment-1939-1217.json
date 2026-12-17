@@ -1,0 +1,51 @@
+{
+  "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "scope": "Mac gate230 node-rest regression only",
+  "test": "test palw_panel::palw_service_public_e2e::tir_frame::tir_frame_node_tn1_default_semantics_spends_an_actual_honest_quantum",
+  "log": "gate230/node-rest.log",
+  "startByte": 3861123,
+  "endByteExclusive": 4433508,
+  "sha256": "9bbfc0bcb414a60c0050bc05c11941ccac19212c0a540792916778f92ab9fed4",
+  "elapsedSeconds": 2170.77,
+  "readerPids": [
+    44465,
+    44501
+  ],
+  "blocksPerReader": 8294,
+  "identicalObservation": {
+    "acceptedDaa": 1931,
+    "child": "1f25d8132e325a4d6a6fcfdff3cb06f8882b6a9b8e6f658116ef811daca5331f35a4605fbe05df2dcef110f6bb4a3ac29b5d95a0e7ee267126e9881c6be7a764",
+    "childDaa": 2932,
+    "claim": "a8d0272d453a5d63dc9b2433c0dbee341697a78e706a3dc230eca09efbe499bd5e4c6070297dc5e3a8b22381fea5c888b9c5358ca4833b4347c633abf3973dbc",
+    "coinbaseAmount": 320084650080,
+    "coinbaseTx": "40a5a70541e3d63aadfd07b77903ec119ba9b2c02a2ffb0283e0660c0e9aa5ae46fe52b89e9b9d8e7495510a7e80d5bcbb7f4acabbb56cae1238013f3caa87a0",
+    "finalDaa": 2530,
+    "gateCRequired": false,
+    "outputIndex": 0,
+    "quantum": 0,
+    "receipt": "2b9975772d29583561095636964973489579c743481603c544eace02812833c9de8b168180e46f6454eb31cdddbc222adace0b7cfec5222e9941fa4d54cfe45a",
+    "receiptDaa": 2932,
+    "settledThroughChild": true,
+    "settlementAnchor": {
+      "acceptedDaa": 2933,
+      "block": "364b323efab5b2d621fbea7bc86e6b2362bb5e7441f534d336ab7f1412d71bd59b49bffa057f74cecf27f96d2c2169575965c0b0118e25db55e258bffa5024f4",
+      "claim": "c8f2b1a866cc7aaa0c03b160c6153e02e255fb89f111eb9fde58a0e9a03fb37cd8ae1ac3258e8e8f1476962af1c1318e854a3c28d9b2d4cd5d9a02d6493ad314",
+      "finalDaa": 3057
+    },
+    "tip": "c3651f89cbc8a4c2f0c18ed0b8f33d158c2a085e676e8b0e20e8d6a87715fa2437fbd921598187a8b10ecc651166355dee5fc08fb54cdc3272608e5e025c1e3d",
+    "workerAcceptedDaa": 2933,
+    "workerAcceptingBlock": "133f1438be83d817694a48f3ef83a71e8468d44109b863ddeb5097ece718d253ecc6587d18309a64fe8276d4e13e24ff1aa8b0465a72054369ba514238a4b035",
+    "workerSettlement": {
+      "depth": 1,
+      "depthIsLowerBound": false,
+      "gateCInForce": false,
+      "pending": 0,
+      "safeFrontierBlock": "364b323efab5b2d621fbea7bc86e6b2362bb5e7441f534d336ab7f1412d71bd59b49bffa057f74cecf27f96d2c2169575965c0b0118e25db55e258bffa5024f4",
+      "safeFrontierBlueScore": 5889,
+      "safeFrontierDaa": 2933,
+      "settled": true,
+      "sinkDaa": 4135,
+      "uncertifiedFinal": 0
+    }
+  }
+}

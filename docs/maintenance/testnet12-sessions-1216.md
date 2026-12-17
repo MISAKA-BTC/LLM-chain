@@ -1,5 +1,10 @@
 # Testnet12 公開までの作業計画と実測
 
+<a id="t12-1217-254"></a>
+## 12月17日 19:39 JST　通常設定でのT-N1支払いと再読
+
+Mac 7ad4e4638 の [通常設定の試験](../../kaspad/src/palw_service_tir_frame_e2e.rs) は2,170.77秒で成功。[別プロセスの再読](../../kaspad/src/palw_service_receipt_replay_e2e.rs)は各8,294ブロックで[全出力が一致](../evidence/palw/testnet12-fence-30835-rc1/tn1-payment-1939-1217.json)。対象Claimの受付DAA 1,931、Final 2,530、receipt 2,932、worker受付2,933、決済済みでpending 0。末尾の4,135は観測時の先端。再読を別の合格件数として加算しない。隔離35と公開網の実績には含めない。LinuxはP2P・合意ライブラリを生成、通常release継続中。
+
 <a id="t12-1217-253"></a>
 ## 12月17日 19:03 JST　固定候補7ad4e4638でのT-N1途中結果
 
