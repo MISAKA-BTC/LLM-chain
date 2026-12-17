@@ -1,0 +1,93 @@
+{
+  "linuxHost": "seat5",
+  "linuxTestLogSha256": "b9fa2b19c6d8335ccda7dae570c554b35a7804abb85e10a4f3085fe13e9a1146",
+  "linuxTests": 16,
+  "logDirectory": "fence-1235/ledger251",
+  "macTests": 16,
+  "preDeploymentOnly": true,
+  "repeat": {
+    "atomicSnapshot": false,
+    "baselineSha256": "80ad9d88645e60b0110c8beea88186ab243724be3ab9d7771b163c3fada64f53",
+    "carriage": {
+      "bytes": 671889,
+      "parent": "37975fafc2109d6adc86996320d49e0ebb0fa9e6f736c53a4e80e93e49ba926c1d5bef3933422c0fc86c23d61c5bf8ff702890e887d1009d725a2e93e6a0226f",
+      "root": "cefed0aa6d5301f82da5755e697c61f3c906660892cab0e608074cde27d7f8eba76878714ccc1ba777798dd603f69abdbe8ce576c05f30164437a47fe560203f",
+      "sha256": "e89286087bf25bd4f9396419f591ee5842c1b251567dd9d40a3f64a3cea61770"
+    },
+    "checkpoint": {
+      "block": "8e343907bf813697118ac24f75a6ff8dbf9e74fe4d16a8cbfee014e85ad285fb9d3368b7d4edf0a3cc9bf3c067df83165a5bb7e7c9f4ce5f163e3a540b2265e7",
+      "blue": 128561,
+      "daa": 31401,
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "palwCommitment": "cefed0aa6d5301f82da5755e697c61f3c906660892cab0e608074cde27d7f8eba76878714ccc1ba777798dd603f69abdbe8ce576c05f30164437a47fe560203f",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "parent": "37975fafc2109d6adc86996320d49e0ebb0fa9e6f736c53a4e80e93e49ba926c1d5bef3933422c0fc86c23d61c5bf8ff702890e887d1009d725a2e93e6a0226f",
+      "parentStateRoot": "cefed0aa6d5301f82da5755e697c61f3c906660892cab0e608074cde27d7f8eba76878714ccc1ba777798dd603f69abdbe8ce576c05f30164437a47fe560203f",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "utxoCommitment": "900026c9ccfd528865dc6e41df6b9784ead96eae99ff86b8d633dd221d2f379ec80130f56e5a88b12a24aff6377b4a2b863cf8948a7af2ffba9803aaec5445c3"
+    },
+    "economic": {
+      "amounts": {
+        "burnedSompi": "0",
+        "createdSompi": "8075111556450744",
+        "execKernelFeeSompi": "0",
+        "execSliceSompi": "0",
+        "latchedSompi": "0",
+        "liveSompi": "18852985889712",
+        "movedSompi": "8056258570561032",
+        "outstandingSompi": "18852985889712",
+        "reporterAwardedSompiOfQuery": "0",
+        "reporterPendingSompiOfQuery": "0"
+      },
+      "counts": {
+        "execRowsTotal": 0,
+        "latchedRows": 0,
+        "liveRows": 68,
+        "lockedSources": 0,
+        "reporterAwardedRows": 0,
+        "reporterPendingRows": 0,
+        "tipDaa": 31401
+      },
+      "settlement": {
+        "depth": 0,
+        "depthIsLowerBound": true,
+        "pendingAnchors": 15,
+        "safeFrontierBlueScore": 60588,
+        "safeFrontierDaa": 18348,
+        "settled": true,
+        "uncertifiedFinalAnchors": 6
+      },
+      "vestingStateRoot": "d81aaa32abafeb2b7a0f5c770a76bcb464a65393f40b3fbaf1e186b4f4ad58dca2ef1175ad228aa888eb11150e9f640167b85952755f2d7f34188fb8f78792ee"
+    },
+    "finished": "2026-12-17T09:20:13.500654+00:00",
+    "fullAssetConservationVerified": false,
+    "result": {
+      "activationAllowed": false,
+      "binarySha256": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "checkpointMismatches": [
+        "kaspad-t12.service"
+      ],
+      "deploymentAuthorized": false,
+      "diagnosticOnly": true,
+      "matchedUnits": 4,
+      "sourceCommit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29"
+    },
+    "retainedBlock": "8e343907bf813697118ac24f75a6ff8dbf9e74fe4d16a8cbfee014e85ad285fb9d3368b7d4edf0a3cc9bf3c067df83165a5bb7e7c9f4ce5f163e3a540b2265e7",
+    "retainedDaa": 31401,
+    "retainedParentSha256": "e89286087bf25bd4f9396419f591ee5842c1b251567dd9d40a3f64a3cea61770",
+    "retainedUtxoCommitment": "900026c9ccfd528865dc6e41df6b9784ead96eae99ff86b8d633dd221d2f379ec80130f56e5a88b12a24aff6377b4a2b863cf8948a7af2ffba9803aaec5445c3",
+    "sameTipAccountingCompared": true,
+    "started": "2026-12-17T09:20:06.252688+00:00"
+  },
+  "sha256": {
+    "inputs.sha256": "f1e40c1507fa57f27dd7b062a98dc2d09e1b05421b43dcafc1801cf7fd793ef3",
+    "ledger-31401.json": "dbe5c9baa41659d61e3707d7f56b4d5ec5faaf8c9c5d49f622469a17cec13517",
+    "live2.json": "80ad9d88645e60b0110c8beea88186ab243724be3ab9d7771b163c3fada64f53",
+    "live3.json": "73e3bc1db9a0aa67d5781e606304bc1cde4dc6c7710b6fc2fba31f79b2a46660",
+    "mac.log": "bd9e2461e37898cf4f481acaaf410ff65a0bf36c5b89e6612c3005aa92aa351b",
+    "read.py": "59cf2c9f9db962c718753dae247f53342ee453477fda0088f4e2d9291c51c25e",
+    "test_testnet12_ledger_continuity.py": "b11d3f1fc9cfcd927fae76d5eb797962793ae5d58a3144f2ea1abc58463eb9bd",
+    "testnet12_ledger_continuity.py": "1c8035b431a7528cd6ec3b1a824e0cabdcba8ad6f5c78fae56557a31c6a02d05",
+    "testnet12_wallet_fleet.py": "54f14c57a85ca2572971660b585a8a08fc183208d00b4eb8e265da1c65f964e4"
+  }
+}
