@@ -24,7 +24,7 @@ class ColdBackup(unittest.TestCase):
             (root / 'LOCK').touch()
             (root / 'CURRENT').write_bytes(b'MANIFEST-1\n')
             (root / 'MANIFEST-1').write_bytes(b'contents')
-        self.state = dict(InactiveEnterTimestampMonotonic='1')
+        self.state = dict(InactiveEnterTimestampMonotonic='1', bootSha256='a'*64)
         self.space = self.enterContext(patch.object(backup.shutil, 'disk_usage', return_value=Mock(free=80 << 30)))
 
     def run_copy(self):
@@ -97,4 +97,5 @@ class ColdBackup(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'in use'):
                 backup.stopped(unit, self.db)
         lock.return_value = Mock(returncode=1, stderr=b'')
-        self.assertEqual(backup.stopped(unit, self.db)['InactiveEnterTimestampMonotonic'], '123')
+        with patch.object(backup, 'BOOT', self.parent/'before.json'):
+            self.assertEqual(backup.stopped(unit, self.db)['InactiveEnterTimestampMonotonic'], '123')

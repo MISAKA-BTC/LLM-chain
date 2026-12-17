@@ -13,6 +13,7 @@ import stat
 import subprocess
 import tempfile
 
+BOOT = Path('/proc/sys/kernel/random/boot_id')
 ROOT = Path('/root/bmr1-rollout-e4da2f2-20261202')
 DB = ROOT / 'active/misaka-testnet-12/datadir'
 UNITS = ('misaka-t12-node0.service', 'misaka-t12-seat5.service', 'misaka-t12-seat7.service', 'kaspad-t12.service')
@@ -58,6 +59,7 @@ def stopped(unit, db):
     locks = [db / k for k in inventory(db) if Path(k).name == 'LOCK']
     result = subprocess.run(['fuser', '-s', *locks], capture_output=True)
     require(result.returncode == 1 and not result.stderr, 'database in use or lock inspection failed')
+    state['bootSha256'] = hashlib.sha256(BOOT.read_bytes()).hexdigest()
     return state
 
 
@@ -123,7 +125,8 @@ def capture(unit, db, parent, floor):
             and s.st_ctime_ns == current[k].st_ctime_ns and s.st_size == current[k].st_size
             for k, s in files.items()), 'source changed')
     receipt = dict(unit=unit, source=str(db), files=len(rows), bytes=total, manifestSha256=pin,
-                   stoppedSince=state['InactiveEnterTimestampMonotonic'], databaseOnly=True, deploymentAuthorized=False)
+                   stoppedSince=state['InactiveEnterTimestampMonotonic'], bootSha256=state['bootSha256'],
+                   databaseOnly=True, deploymentAuthorized=False)
     save(dest / 'verified.json', json.dumps(receipt, sort_keys=True).encode())
     sync_dir(dest)
     sync_dir(parent)

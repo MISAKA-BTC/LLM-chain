@@ -25,6 +25,8 @@ class StoppedSeat(unittest.TestCase):
 shutil.copytree(sys.argv[1],sys.argv[2])
 """)
         self.script = (Path(__file__).resolve().parents[1] / 'testnet12_stopped_seat_backup.sh').read_text()
+        (self.tmp / 'boot').write_bytes(b'fixture-boot')
+        self.script = self.script.replace('/proc/sys/kernel/random/boot_id', str(self.tmp / 'boot'))
         self.script = (self.script.replace('/root/bmr1-rollout-e4da2f2-20261202', str(self.root))
                        .replace('/root/palw-update-2b67d21d6.prep', str(self.backups))
                        .replace('/run/misaka-palw', str(self.ledger))

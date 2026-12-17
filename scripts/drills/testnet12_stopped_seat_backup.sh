@@ -31,6 +31,7 @@ stopped() {
        $(systemctl show "$unit" -p ExecMainStatus --value) == 0 ]]
 }
 stopped || { echo "Seat must already be stopped" >&2; exit 1; }
+boot=$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)
 epoch=$(systemctl show "$unit" -p InactiveEnterTimestampMonotonic --value)
 [[ "$epoch" =~ ^[1-9][0-9]*$ ]] || exit 1
 ledger_state=$(ledger_check) || exit 1
@@ -64,6 +65,8 @@ fi
 stopped || exit 1
 [[ $(systemctl show "$unit" -p InactiveEnterTimestampMonotonic --value) == "$epoch" ]] || exit 1
 [[ $(ledger_check) == "$ledger_state" ]] || exit 1
+[[ $(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1) == "$boot" ]] || exit 1
+printf '%s\n' "$boot" > "$dest/boot-sha256"
 printf '%s\n' "$epoch" > "$dest/stopped-since"
 printf '%s\n' "$ledger_state" > "$dest/ledger-state"
 printf '%s\n' "$unit" > "$dest/seat-overlay-verified"
