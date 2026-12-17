@@ -1,5 +1,13 @@
 # Testnet12 公開までの作業計画と実測
 
+<a id="t12-1217-243"></a>
+## 12月17日 17:03 JST　4台の保存容量と停止時の検証
+
+- [実機のファイル統計と模擬試験](../evidence/palw/testnet12-fence-30835-rc1/storage-1703-1217.json)。旧版4台はx86_64、glibc 2.39。実行ファイル置場とアプリ領域は各ホストで同一ファイルシステム。DB約6.01〜6.78 GB、アプリ全体の割当約6.19〜6.99 GB、最小空き約108.21 GB。DBはmeta・consensus・utxoindex、各台3個のCURRENTとLOCK。4台とも稼働中のため停止要件で拒否。ファイル数と容量は時点の異なる読取値であり、空きの保証や資産一致の証跡には使わない。
+- 従来のローカルDB複製は2ホスト限定。公開操作承認後の正常停止時には各ホストで `scripts/drills/testnet12_stopped_db_backup.py UNIT PARENT --min-free-bytes BYTES` を使用できる。PARENTは稼働DB外の既存の保護された保存先。seat5は64 GiB、他は12 GiB以上の余裕を残し、独立inodeへの複製、SHA256、停止時刻、コピー元の不変性を照合。files.jsonのdigestを別途固定して既存の移行検査に渡す。既存の検証済みコピーに上書きしない。
+- DB以外は `scripts/drills/testnet12_stopped_seat_backup.sh UNIT`。中継以外の3台でhost-ledger-v1とロックを確認。台帳が消えた場合や保存用スクリプトの不一致を拒否。DB側verified.jsonのstoppedSinceと座席側stopped-sinceの一致を要確認。実行中の公開サービス、台帳、鍵、DBの内容を変更していない。
+- 初回は試験の座席選択誤りを修正し17件成功。座席試験で停止時刻の変化をMacのBashで取り逃がしたため、判定に明示的な失敗終了を追加。模擬DB・設定・台帳・移行の最終回帰はMac・Linux各19件終了0。公開4台の停止時点の実データと復旧の可否は未検証。
+
 <a id="t12-1217-241"></a>
 ## 12月17日 16:56 JST　Linux修正版の型検査完了と通常release開始
 
