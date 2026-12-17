@@ -1,0 +1,109 @@
+{
+  "version": "7ad4e4638",
+  "sampleTimes": [
+    "2026-12-17T21:15:08.115424+00:00",
+    "2026-12-17T21:20:02.373746+00:00",
+    "2026-12-17T21:25:02.761838+00:00",
+    "2026-12-17T21:30:03.195207+00:00",
+    "2026-12-17T21:35:01.679099+00:00",
+    "2026-12-17T21:40:02.777339+00:00"
+  ],
+  "selectedDaa": [
+    31665,
+    31667,
+    31669,
+    31670,
+    31673,
+    31674
+  ],
+  "resources": [
+    {
+      "unit": "misaka-t12-node0.service",
+      "peakSampleBytes": 12546953216,
+      "minFreeBytes": 172905492480
+    },
+    {
+      "unit": "misaka-t12-seat7.service",
+      "peakSampleBytes": 12718276608,
+      "minFreeBytes": 133894868992
+    },
+    {
+      "unit": "misaka-t12-seat5.service",
+      "peakSampleBytes": 15178870784,
+      "minFreeBytes": 160557957120
+    },
+    {
+      "unit": "kaspad-t12.service",
+      "peakSampleBytes": 7139581952,
+      "minFreeBytes": 100637712384
+    }
+  ],
+  "stablePids": true,
+  "oomEvents": 0,
+  "serviceRestarts": 0,
+  "continuousUptimeClaim": false,
+  "headers": {
+    "observed": "2026-12-17T21:43:20.983109+00:00",
+    "tip": "67b95249e8b50a7adaac9c1b2eb1354df8395f6cd90526c1455d1d771797073406a0f3d403f64111f170861427d59fe5500d905c09c38beb5bb59b7a03a45541",
+    "daa": [
+      31674,
+      31674,
+      31673,
+      31673,
+      31672,
+      31672,
+      31671,
+      31671,
+      31670,
+      31670,
+      31669,
+      31669,
+      31668,
+      31668,
+      31667,
+      31667,
+      31666
+    ],
+    "kind": "LEGACY_HEARTBEAT",
+    "intervalMs": [
+      140006,
+      32979,
+      140056,
+      22758,
+      140009,
+      6091,
+      140260,
+      11627,
+      140024,
+      13071,
+      140005,
+      6157,
+      140013,
+      17057,
+      140006,
+      30025
+    ],
+    "fourWayMatch": true
+  },
+  "mad2": {
+    "observedAt": "2026-12-17T21:43:51.451933+00:00",
+    "block": "5e8becaf19b04cfa3faa988fa1b7881049c83f7cf7706db34314b4d763943139f7bfa4e374e7cdba6be3566b7621ba7febfb9c98c6fb956d571386163f04ec18",
+    "daa": 31676,
+    "enrolled": false,
+    "originalServiceUntilExclusive": 28714,
+    "originalEnrollmentStatus": "original_term_closed_unenrolled",
+    "candidatesAtServiceBond": 24,
+    "authorized": 0,
+    "observedModels": 7,
+    "activeCovered": 4,
+    "freezeVerified": 0,
+    "feeCandidates": 3,
+    "signed": false
+  },
+  "sha256": {
+    "kinds1797543800983444000.json": "2bb05a232ecfc8a1b2391cfa7df57c0cb4ac72e9a24a2169df4515943c93641c",
+    "observations.json": "a8e09122ad7b356b0763b47d1f0ad76b6299a0bba04813454ce900057e46e277",
+    "bonds3.json": "97077454ca5fcad1fdb26fc9d9c5d576a5683192d3066c2339d6962381d87c91",
+    "small3.json": "c2c2f3be2e2b046315309764df5703802eebb504de704e1d4646d8b99ea9f85b"
+  }
+}

@@ -1,5 +1,7 @@
 # Testnet12 初回委員登録の復旧判定
 
+**12月18日 07:02 JST**　[履歴保存と公開4台の照合](testnet12-public-cycles-1217.md#storage285)。通常版7ad4e4638は配備済み。DAA 31,682で4台の読取一致。MAD2未登録・認可0/7。Wallet 26398fcac8はMac 72件、WASM 13工程、Node保存とChromeの履歴移行成功。実口座移行・次候補配備は未実施。
+
 **12月17日 22:58 JST**　[Linux通常版プレリリース](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc1)を公開。[ビルドと4台再同期の記録](testnet12-sessions-1216.md#t12-1217-264)。通常更新の目標31,560は未到達。配備とMAD2発効は未実施。
 
 **12月17日 17:36 JST　公開保留**　[現行設定と合成FirstEnrollmentのCLI照合](testnet12-sessions-1216.md#t12-1217-247)。Mac 26件成功。Linuxは入力照合済み、通常release待ち。オフラインの旧期限表示から登録可否を判定しない。
