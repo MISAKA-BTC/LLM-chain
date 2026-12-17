@@ -27,3 +27,21 @@
 `e089bd4a3` の [観測](../../scripts/ops/testnet12_public_fence_observe.py)はモデル指定時の記録をv3とし、4台で親ヘッダーのhash・DAA・Blueを取得。子の前後2回の状態取得から得る親DAAと照合し、親rootは子ヘッダーに結び付ける。[事前検査](../../scripts/ops/testnet12_public_fence_preflight.py)の `--mad2` では保存した履歴件数と再集計の型も照合する。v1・v2の記録に親DAAの推定値を加えず、親での期限判定は `null` とする。現時点の診断が正常に完了しても発効・登録を認可せず終了1、資料不整合は終了2。
 
 主担当のMac回帰は最初の42件で1件失敗。試験が集計と原票を同じ辞書で保持し、集計変更時に原票まで変更したため、先に4台不一致を検出した。保存済みJSONと同じく独立した辞書に直し、観測・事前検査・手数料の42件すべて成功、終了0。`mad139b.log` のSHA256は `5f97ec0e13281487a2a5cf21e01b46cfa0cc8803e4a62afc4f5d63fa9f5786a4`。旧版v2の親での期限判定は未確認のまま、v3の `mad2review34.json`（SHA256 `067e21a5e73a49adf32bbd0c84cb4d726d1bc87b0663e36712e773dd0811a563`）は親での期限経過を確認し、委員未登録のため終了1。将来の境界親・登録資格はいずれも未確定。
+
+## 旧profileからの単独設定と承認できる時点
+
+`49df254bc` の実装を静的に照合した。**単独設定を読む入口はある。保存資料だけで実際の発効入力を確定することはできない。** 出荷時には初回境界の指定がなく、今回も発効設定を作成していない。
+
+| 時点 | 正規の入口と検査 | 別途確定すること |
+|---|---|---|
+| 発効前の準備 | [kaspad](../../kaspad/src/daemon.rs) と [CLI](../../misaka/apps/cli/src/wallet.rs) の `--override-params-file` は [Params::override_params](../../consensus/core/src/config/params.rs) を共用する。公開testnet-12、通常genesis、旧ファイルの `palw_common_duty` 全体を維持し、トップレベルの追加は `palw_mad2_first` 一つに限る。旧設定を別ファイルから暗黙に合成しない。 | 旧profile SHA256 `39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9` と対象版の一致。隔離devnet、drill salt、他の新規発効やネイティブパラメータ変更は今回の範囲外。 |
+| 発効入力の照合 | [FirstEnrollmentV1::validate_against_params](../../consensus/core/src/palw_tb1/mad2_first.rs) が旧設定の3 ID・plan・期限・金額を照合する。既設境界の置換は不可。ネイティブ、年次カタログ、PALWの全発効点との衝突を検査し、Blue と A＋4,160 は u64 最大値未満とする。後で公開GC2を導入する場合も初回境界を正確な前身設定に含める。 | [config review-paid-profile](../../misaka/apps/cli/src/config.rs) はオフラインで設定を検証し、genesis、params、scheduleを返す。旧版の `consensus_identity_id()` はこの出力にもv3資料にもない。対象版のネイティブ処理で取得・照合が必要。`activeModelGovernance` は元の役務条件で、初回境界や新終端を確認する欄ではない。 |
+| 境界を跨ぐ前 | [設定の識別](../../consensus/core/src/config/params/identity.rs)では、新設定でparamsとscheduleが変わり、正規化したidentityは同じ。書込DAAが A 未満のROLE記録には旧設定を使用する。発効前後のfork ID、旧DB再開、再編・IBDの一致を対象版で検査する。 | 実親の処理後のrootと8分類の履歴を選択状態から取得できる手段、その親を保ったまま具体値の承認・配備・発効を完了できる手順が必要。親を固定後、A 未満の別の子が選択されて実親が変わると跨げない。運転中の停止・再開や更新の可否も個別に判断し、親の差替えや遡及適用をしない。 |
+| 境界を跨ぐ子とその後 | 合意は実親で `anchored` を検査し、子で境界行を記録する。[通常CLI](../../misaka/apps/cli/src/mad2_enrollment.rs) は選択ヘッダーに結び付いた**親**に境界行があるまで登録を保留する。従って境界を記録した子自身のヘッダーでは足りず、最短でもその子を親とした次の選択ヘッダーが必要。 | [有償操作の入口](../../misaka/apps/cli/src/paid_submission.rs) で同期、genesis・params・schedule、選択先端と親rootを再照合。CLIの `reviewDaa` は選択ヘッダーのDAAで、モデル観測の次回評価DAAとは異なる。役務終端までに登録できることを実際の収録時にも確認する。 |
+| 登録前後 | 所有者同意を得る前の委員確認では `enrollmentEligibilityError`、`fundedGovernanceActive`、期限、genesis市場を読む。同意取引がなければ `marketAndAuthorityPreflightPassed` は成立しない。4席の確認後に個別同意・手数料支出を承認し、対の取引を検査してから送信を判断する。 | 境界のみで失効しても再発効できない。登録後は境界ID、登録ブロック、世代と鍵、原期限の復元、各モデルの実効性を確認。これらの確認を先取りして署名・資金操作・公開を行わない。 |
+
+[単独設定の読取専用検査](../../scripts/ops/testnet12_mad2_first_preflight.py) は `--profile` に固定旧版、`--live` に保存済みv3を受け取る。任意の `--candidate` は既存の未署名ファイルを読むだけで、値を選定・作成・再出力しない。旧設定の厳密な保存、版、ネットワーク、plan、旧params・schedule、identityの形式、親の各型、原期限と上限を検査する。先端の座標が一致しても、その処理後のroot、未登録履歴、実際に境界を跨ぐ親子、ネイティブのidentityと全発効点は未確認とする。診断終了1、入力不整合は終了2。終了0で発効可能とする経路は設けていない。[回帰](../../scripts/ops/test_testnet12_mad2_first_preflight.py)は架空のgenesisと不完全な旧設定を使用する。
+
+[旧公開版](testnet12-release-checks-1216.md) `2b67d21d6` に初回境界設定と `minimal-resident-state-v1` の入口はない。候補の [getPalwFenceSchedule](../../rpc/service/src/service.rs) には、選択先端の処理後の `nativePostStateRoot` を返す[読取処理](../../rpc/service/src/resident_observation.rs)がある。先端とimport epochが読取中に動けば再取得を要する。この応答にもMAD2履歴8分類はない。実親の全条件を発効前に確認するには、同一選択点の履歴を補う必要がある。
+
+主担当の初回回帰 `fence-1235/check145.log` は8件中1件で試験用のファイル読取が公開原票の取得まで置換した。置換を仮入力の2パスに限定し、`check145b.log`（SHA256 `c86f3ac709257edea6b0ceff866946998b5807e569c1328898a9b01d528edcfc`）は8件成功、終了0。上記v3と固定旧版だけを読んだ `check145.json`（SHA256 `039e0753a0eb13faa73df89a19e9b2d8d1fbd8269fa8721f577541966196af89`）は終了1。候補なし、ネイティブの前身identityと発効点、実親の状態・履歴、親子の境界通過は未確認。発効と登録はいずれも未承認。
