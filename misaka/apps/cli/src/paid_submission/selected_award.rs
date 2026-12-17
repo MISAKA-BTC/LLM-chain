@@ -427,7 +427,7 @@ mod source_grant_tests {
     #[test]
     fn funded_award_requires_same_synced_producer_even_during_cooldown() {
         let params = &kaspa_consensus_core::config::params::MAINNET_PARAMS;
-        let mut status = kaspa_rpc_core::GetPalwNodeStatusResponse {
+        let status = kaspa_rpc_core::GetPalwNodeStatusResponse {
             genesis_hash: params.genesis.hash.to_string(),
             consensus_params_id: params.consensus_params_id().to_string(),
             consensus_schedule_id: params.consensus_schedule_id().to_string(),
@@ -442,8 +442,10 @@ mod source_grant_tests {
         assert!(SourceAuthority::temporarily_unavailable(&*check(&status, "node0", false).unwrap_err()));
         assert!(!SourceAuthority::temporarily_unavailable(&*check(&status, "node2", false).unwrap_err()));
         assert!(SourceAuthority::check_producer(params, &status, "", "", true).is_err());
-        status.consensus_schedule_id.clear();
-        assert!(check(&status, "node0", true).is_err());
+        let changed = kaspa_rpc_core::GetPalwNodeStatusResponse {
+            consensus_schedule_id: String::new(), ..status.clone()
+        };
+        assert!(check(&changed, "node0", true).is_err());
     }
 
     #[test]
