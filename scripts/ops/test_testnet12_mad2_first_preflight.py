@@ -36,7 +36,7 @@ class FirstEnrollmentPreflight(unittest.TestCase):
         self.stage = dict(version=1, genesis=identity["genesis"], network=check.network_domain(identity["genesis"]),
                           admission_plan=governance["admission_plan"], activation_daa=self.tip["daa"] + 9,
                           adoption_anchor=self.anchor, prior_params_id=identity["params"],
-                          prior_schedule_id=identity["schedule"], prior_identity_id="6"*64)
+                          prior_schedule_id=identity["schedule"], prior_identity_id=check.PRIOR_IDENTITY)
         self.candidate = dict(deepcopy(self.prior), palw_mad2_first=self.stage)
 
     def review(self):
@@ -60,7 +60,7 @@ class FirstEnrollmentPreflight(unittest.TestCase):
         self.assertEqual(report["anchorComparison"], "tip_coordinates_only")
         self.assertFalse(report["activationAuthorized"] or report["enrollmentAuthorized"])
         self.assertFalse(report["firstEnrollment"]["crossingParentVerified"])
-        self.assertIn("native_predecessor_identity_and_fences_unverified", report["blockers"])
+        self.assertIn("native_overlay_and_fences_unverified", report["blockers"])
         self.assertIn("prospective_parent_state_and_history_unverified", report["blockers"])
         self.assertNotIn("activation_daa", json.dumps(report))
 
@@ -96,6 +96,16 @@ class FirstEnrollmentPreflight(unittest.TestCase):
         del self.stage["prior_params_id"]
         with self.assertRaisesRegex(ValueError, "fields"):
             self.review()
+
+    def test_well_formed_but_different_predecessor_identity(self):
+        self.stage["prior_identity_id"] = "6" * 64
+        with self.assertRaisesRegex(ValueError, "wrong_predecessor_identity"):
+            self.review()
+
+    def test_diagnostic_preserves_authority_reasons(self):
+        result = self.review()
+        self.assertEqual(result["authorityReasons"], self.live["reasons"])
+        self.assertEqual(result["predecessorIdentity"], check.PRIOR_IDENTITY)
 
     def test_descriptor_types_domains_and_bounds(self):
         for row, changes in (

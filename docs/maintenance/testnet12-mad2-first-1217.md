@@ -40,7 +40,7 @@
 | 境界を跨ぐ子とその後 | 合意は実親で `anchored` を検査し、子で境界行を記録する。[通常CLI](../../misaka/apps/cli/src/mad2_enrollment.rs) は選択ヘッダーに結び付いた**親**に境界行があるまで登録を保留する。従って境界を記録した子自身のヘッダーでは足りず、最短でもその子を親とした次の選択ヘッダーが必要。 | [有償操作の入口](../../misaka/apps/cli/src/paid_submission.rs) で同期、genesis・params・schedule、選択先端と親rootを再照合。CLIの `reviewDaa` は選択ヘッダーのDAAで、モデル観測の次回評価DAAとは異なる。役務終端までに登録できることを実際の収録時にも確認する。 |
 | 登録前後 | 所有者同意を得る前の委員確認では `enrollmentEligibilityError`、`fundedGovernanceActive`、期限、genesis市場を読む。同意取引がなければ `marketAndAuthorityPreflightPassed` は成立しない。4席の確認後に個別同意・手数料支出を承認し、対の取引を検査してから送信を判断する。 | 境界のみで失効しても再発効できない。登録後は境界ID、登録ブロック、世代と鍵、原期限の復元、各モデルの実効性を確認。これらの確認を先取りして署名・資金操作・公開を行わない。 |
 
-[単独設定の読取専用検査](../../scripts/ops/testnet12_mad2_first_preflight.py) は `--profile` に固定旧版、`--live` に保存済みv3を受け取る。任意の `--candidate` は既存の未署名ファイルを読むだけで、値を選定・作成・再出力しない。旧設定の厳密な保存、版、ネットワーク、plan、旧params・schedule、identityの形式、親の各型、原期限と上限を検査する。先端の座標が一致しても、その処理後のroot、未登録履歴、実際に境界を跨ぐ親子、ネイティブのidentityと全発効点は未確認とする。診断終了1、入力不整合は終了2。終了0で発効可能とする経路は設けていない。[回帰](../../scripts/ops/test_testnet12_mad2_first_preflight.py)は架空のgenesisと不完全な旧設定を使用する。
+[単独設定の読取専用検査](../../scripts/ops/testnet12_mad2_first_preflight.py) は `--profile` に固定旧版、`--live` に保存済みv3を受け取る。任意の `--candidate` は既存の未署名ファイルを読むだけで、値を選定・作成・再出力しない。旧設定の厳密な保存、版、ネットワーク、plan、旧params・schedule、固定旧identityとの一致、親の各型、原期限と上限を検査する。先端の座標が一致しても、その処理後のroot、未登録履歴、実際に境界を跨ぐ親子、候補のネイティブ設定検査と全発効点は未確認とする。診断終了1、入力不整合は終了2。終了0で発効可能とする経路は設けていない。[回帰](../../scripts/ops/test_testnet12_mad2_first_preflight.py)は架空のgenesisと不完全な旧設定を使用する。
 
 [旧公開版](testnet12-release-checks-1216.md) `2b67d21d6` に初回境界設定と `minimal-resident-state-v1` の入口はない。候補の [getPalwFenceSchedule](../../rpc/service/src/service.rs) には、選択先端の処理後の `nativePostStateRoot` を返す[読取処理](../../rpc/service/src/resident_observation.rs)がある。先端とimport epochが読取中に動けば再取得を要する。この応答にもMAD2履歴8分類はない。実親の全条件を発効前に確認するには、同一選択点の履歴を補う必要がある。
 
@@ -63,3 +63,9 @@
 次は[通常CLIの登録確認](../../misaka/apps/cli/src/mad2_enrollment.rs)で同じ選択ヘッダーが確定する親の `bindingReview`、登録者、対象市場、手数料入力を照合する。未紐付けなら[登録者による紐付け](../../misaka/apps/cli/src/paid_submission/binding.rs)に先立ち、発効済みの受付条件、PALWART3 openingから復元するcontainer・inventory・プログラム・tokenizer、実鍵との一致を確認する。登録者の同意・署名、入力選定、成熟、アドレス索引、mempool、stake、予約台帳、手数料上限、支出・送信の承認は別に必要。選択枝で期待rootの受理を再確認し、既に一致すれば再送せず、不一致なら上書きしない。今回の観測では入力選定・予約・署名・送信を行っていない。
 
 主担当の[観測回帰](../../scripts/ops/test_testnet12_public_fence_observe.py)は `public_fence_observe-153.log` 23件成功、旧identity固定と委員未成立理由の出力を含む `mad2_first_preflight-153.log` は10件成功、いずれも終了0。`smol151.json` を読んだ `first153.json` は終了1。発効設定なし、実親と境界の通過は未確認。
+
+## 固定旧版の識別子の実測
+
+09:07 JST、seat5の b6abeac4e の `misaka-dnsseeder` で、固定旧設定（SHA256 `39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9`）をネットワークから隔離し、`--network-id testnet-12 --override-params-file … --check-profile` を実行した。終了0、標準エラー0 B。DAA 31,195の4台が返したgenesis・params・scheduleと一致した。旧identityは `5de80e64b63572de0cbf1a09679034e3a1765166e8249d3a88f8e29891215bb5`。[バイナリ、入力、出力、照合結果](../evidence/palw/testnet12-fence-30835-rc1/ledger-1217.json)。
+
+事前検査は形式が正しくてもこの値と違えば拒否する。委員・担保の診断理由も保存する。新設定のネイティブ検査、他の境界との衝突、署名前の同一選択点での各担保の未使用・原額・登録時点・凍結状態と市場の適格性は別途照合する。今回の資料は署名同意や発効入力に使えない。

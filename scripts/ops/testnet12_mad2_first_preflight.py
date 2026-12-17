@@ -11,6 +11,10 @@ import testnet12_public_fence_preflight as gate
 
 MAX = 2**64 - 1
 STAGE = "palw_mad2_first"
+# Offline --check-profile with the pinned original override. See identity147
+# in the Dec 17 four-peer evidence. Native validation of the new overlay
+# and its other activation points is still required.
+PRIOR_IDENTITY = "5de80e64b63572de0cbf1a09679034e3a1765166e8249d3a88f8e29891215bb5"
 
 
 def document(raw):
@@ -45,9 +49,9 @@ def check_overlay(prior, candidate, tip):
     gate.require(stage["prior_params_id"] == gate.IDENTITY["params"]
                  and stage["prior_schedule_id"] == gate.IDENTITY["schedule"], "wrong_predecessor_ids")
     identity = stage["prior_identity_id"]
-    # Neither review-paid-profile nor the saved RPC capture exposes this ID.
     gate.require(isinstance(identity, str) and re.fullmatch("[0-9a-f]{64}", identity)
                  and int(identity, 16), "invalid_identity_encoding")
+    gate.require(identity == PRIOR_IDENTITY, "wrong_predecessor_identity")
     anchor = stage["adoption_anchor"]
     gate.require(isinstance(anchor, dict) and set(anchor) == {"block", "daa_score", "blue_score", "palw_state"}
                  and gate.digest64(anchor["block"]) and gate.digest64(anchor["palw_state"])
@@ -83,12 +87,13 @@ def review(profile_raw, live_raw, candidate_raw=None):
         blockers.append("missing_or_used_first_enrollment_history")
     if status != "tip_coordinates_only":
         blockers.append(status)
-    blockers.extend(["native_predecessor_identity_and_fences_unverified",
+    blockers.extend(["native_overlay_and_fences_unverified",
                      "prospective_parent_state_and_history_unverified", "crossing_edge_unverified"])
     return dict(diagnosticOnly=True, activationAuthorized=False, enrollmentAuthorized=False,
                 captureSha256=sha256(live_raw).hexdigest(), observedAt=result["authorityObservation"]["observedAt"],
                 candidateSha256=sha256(candidate_raw).hexdigest() if candidate_raw is not None else None,
-                anchorComparison=status, firstEnrollment=first, blockers=blockers)
+                anchorComparison=status, firstEnrollment=first, blockers=blockers,
+                predecessorIdentity=PRIOR_IDENTITY, authorityReasons=result["reasons"])
 
 
 def main(argv=None):
