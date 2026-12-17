@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月17日 10:53 JST　公開保留**　877a7e60fの履歴検査をMac・Linux各27件通過。連続アーカイブの所在確認と、既存の選択状態によるPOSITION成分の独立照合を分けて進める。隔離Claim 0/2、直近の公開認可0/7。統合版846fca09eを検査中。[履歴の照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1053)。
+
 **12月17日 10:36 JST　公開保留**　旧版4台はDAA 31,228で一致、認可0/7。隔離のClaim 0/2。Linuxは846fca09eの型検査、104件、通常release、既存受信DBの順。5b9f0da26で世代1と受理IDを固定し、再起動後に旧会計を比較する。[記録と見通し](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1036)。
 
 **12月17日 10:19 JST　公開保留**　plan32は無人推論2回、開始間隔609.143616秒。両方落選しClaim 0/2、8台停止・DB保全。Linux回帰とMacのWASMをコンパイル中。公開4台の採掘認可0/7。[実測と残件](docs/maintenance/testnet12-sessions-1216.md)。

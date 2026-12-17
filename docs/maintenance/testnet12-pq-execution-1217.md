@@ -61,3 +61,7 @@ fe8ab0da6 の再確認で、READY交換後からHubへの登録までの間に�
 `scripts/ops/testnet12_pq_follow.py` は署名・送信を行わない。旧profileの確認には元のDNS検査出力と独立して固定したSHA256を使用。PQ発効追跡には追加で正規Borsh descriptorと承認済みID、直前のprofile検査出力とそのSHA256を指定する。MAD2導入後の直前params・scheduleも照合する。ファイルのハッシュだけでは検査の実行元を保証できない。
 
 MAD2とPQの各親について固定親の通過・競合を拒否し、親に到着した段階、境界を越えた最初の子、その次の子以降を区別する。親のPALW状態は子が認証する。PQでは親のUTXO・EVMヘッダーと子のPALW、親に遡った発効記録の不在、境界後のtable 212の記録を照合する。MAD2は当初の登録期限、初代の4席・割当・役割鍵・委員会交代時のpolicyとversionも照合する。観測が一致しても全資産・署名・実行状態の確認と配備判断は別に必要。[公開前観測](../evidence/palw/testnet12-fence-30835-rc1/pq-follow-1217.json)は旧版のみ。
+
+### 12月17日 10:53 JST　旧市場監査の起点
+
+[履歴の照合](testnet12-sessions-1216.md#t12-1217-1053)で、現時点の保存先からはgenesis直後の本文・差分・受理履歴の連続性を確認できなかった。別の保存先が判明したら、同じgenesisと選択枝、各merge setの受理元、PALW差分、支払とEVMの順序・手数料を照合し、t12-market-closeで再生する。単一時点のPOSITION・権利確定待ち報酬の照合だけでは旧市場の決済完了と全資産目録の成立を判定しない。
