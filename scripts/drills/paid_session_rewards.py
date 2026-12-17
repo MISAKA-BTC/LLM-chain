@@ -84,6 +84,10 @@ def attach_observer(directory, manifest, profile, nodes, commands, review, block
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=nodes[i]['ports']['json'], timeout=3)))
                  for i in profile['observationNodes']]
+        for peer in peers:
+            info = peer.call('getServerInfo')
+            require(info['networkId'] == profile['network'] and info['hasUtxoIndex'] is True
+                    and info['isSynced'] is True, 'reward observer needs matching network, sync and UTXO index')
         try:
             admission = confirm_decisions(peers, block, profile)
         except TipMoved:
@@ -169,7 +173,7 @@ class RewardWatch:
         with self.lock:
             require(not self.closed and self.child is None, 'inactive or overlapping observer')
             self.child = proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                               stderr=subprocess.DEVNULL)
+                                               stderr=subprocess.PIPE)
         try:
             return receipt_bytes(proc)
         finally:
@@ -178,16 +182,17 @@ class RewardWatch:
 
     def _sample(self, future, report):
         try:
-            sinks = {hash64(rpc(self.nodes[i], 'getBlockDagInfo')['sink']) for i in self.profile['observationNodes']}
-            if len(sinks) != 1:
-                raise TipMoved('observers not at common tip')
-            block, = sinks
+            # Hash the large executable before opening the short four-peer read.
             try:
                 executable = checked_file(self.manifest['workerBinary'])
             except (ValueError, OSError):
                 raise WorkerBinaryChanged('worker binary changed') from None
             if executable != self.binary:
                 raise WorkerBinaryChanged('worker binary changed')
+            sinks = {hash64(rpc(self.nodes[i], 'getBlockDagInfo')['sink']) for i in self.profile['observationNodes']}
+            if len(sinks) != 1:
+                raise TipMoved('observers not at common tip')
+            block, = sinks
             row = inspect_prepared(self.manifest, report, block, self.profile, self.nodes, self.commands, session=self)
             require(len(row['nativeReadings']) == 1 and row['nativeReadings'][0]['series'] == self.series_digest,
                     'reward manifest differs from the series admitted at launch')

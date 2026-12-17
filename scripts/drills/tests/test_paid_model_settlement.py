@@ -217,6 +217,13 @@ class Settlement(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'award source'):
                 reader.inspect_prepared(*args)
             headers[first['award']]['parent'] = first['source']
+            with patch.object(reader, 'inspect_bytes', return_value=json.dumps(dict(self.q, sink=h(22)))) as changed:
+                with self.assertRaisesRegex(ValueError, 'pinned state'):
+                    reader.inspect_prepared(manifest, None, h(2), profile, nodes, commands)
+                changed.assert_called_once()
+                with patch.object(reader, 'pin', side_effect=[self.view, reader.TipMoved()]):
+                    with self.assertRaises(reader.TipMoved):
+                        reader.inspect_prepared(manifest, None, h(2), profile, nodes, commands)
             diagnostic = reader.inspect_prepared(manifest, None, h(2), profile, nodes, commands)
             self.assertEqual(diagnostic['settlement'], 'NOT_CHECKED')
             review['peers'][0]['node'] = 'old-session'
@@ -532,12 +539,40 @@ class NativeOutput(unittest.TestCase):
     def child(self, code):
         import subprocess
         proc = subprocess.Popen([sys.executable, '-B', '-c', code], stdout=subprocess.PIPE,
-                                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
         def closed():
             self.assertIsNotNone(proc.poll())
             self.assertTrue(proc.stdout.closed)
+            self.assertTrue(proc.stderr.closed)
         self.addCleanup(closed)
         return proc
+
+    def test_only_exact_tip_failure_with_empty_stdout_is_retryable(self):
+        message = 'selected tip changed during paid reward confirmation'
+        text = 'error: ' + message + '\n'
+        doc = json.dumps(dict(ok=False, error=message, exitCode=1), sort_keys=True, separators=(',', ':')) + '\n'
+        for err, status, partial, expected in (
+                (text, 1, '', reader.RewardTipMoved), (doc, 1, '', reader.RewardTipMoved),
+                ('error: paid reward endpoint differs from the reviewed observer\n', 1, '', reader.RewardPeerMismatch),
+                ('error: reward inspection differs from the retained miner series authority\n', 1, '',
+                 reader.RewardAuthorityMismatch),
+                ('error: paid reward view differs from the authorized genesis\n', 1, '', reader.RewardProfileMismatch),
+                (text, 2, '', reader.NativeReadFailed), (text, 1, '{}', reader.NativeReadFailed),
+                (text + 'private-input', 1, '', reader.NativeReadFailed)):
+            with self.subTest(expected=expected, status=status):
+                proc = self.child(f'import sys; sys.stderr.write({err!r}); sys.stdout.write({partial!r}); sys.exit({status})')
+                with self.assertRaises((reader.NativeReadFailed, reader.TipMoved)) as caught:
+                    reader.receipt_bytes(proc)
+                self.assertIs(type(caught.exception), expected)
+                self.assertNotIn('private-input', str(caught.exception))
+
+    def test_noisy_child_does_not_block_or_forge_retry(self):
+        noisy = 'import sys;sys.stderr.buffer.write(b"x" * (1<<20));'
+        proc = self.child(noisy + 'print("{}")')
+        self.assertEqual(reader.receipt_bytes(proc, timeout=5), b'{}\n')
+        proc = self.child(noisy + 'print("error: selected tip changed during paid reward confirmation",file=sys.stderr);sys.exit(1)')
+        with self.assertRaises(reader.NativeReadFailed):
+            reader.receipt_bytes(proc, timeout=5)
 
     def test_exact_budget_and_excess(self):
         proc = self.child("import sys;sys.stdout.buffer.write(b'x'*65536)")

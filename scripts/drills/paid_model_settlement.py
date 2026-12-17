@@ -5,6 +5,7 @@ signed jobs and selected receipts. The award report nominates claim IDs only.
 A matched settlement cannot attest to other jobs or to unattended operation.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 import json
 import os
@@ -15,7 +16,7 @@ import subprocess
 
 from misaka_wrpc_json import PaidPeerRpc
 from paid_autonomous_four import checked_file, journal_digest, prepare, publish_review, read, required_pairs
-from paid_model_admission_fleet import BASE, pin
+from paid_model_admission_fleet import BASE, TipMoved, pin
 from palw_fleet_pin import selected
 from protected_claim_observation import hash64, require, unsigned
 
@@ -32,40 +33,96 @@ class NativeReadFailed(ValueError):
     pass
 
 
+class RewardTipMoved(TipMoved):
+    """Only the native final selected-tip check may trigger the existing short retry."""
+
+
+class RewardProfileMismatch(NativeReadFailed):
+    pass
+
+
+class RewardAuthorityMismatch(NativeReadFailed):
+    pass
+
+
+class RewardPeerMismatch(NativeReadFailed):
+    pass
+
+
+# Exact CLI errors only. Never return or record stderr, command lines or arbitrary
+# exception text. Mixed/oversized diagnostics and other exit codes stay generic.
+def native_failure(status, diagnostic):
+    if status == 1:
+        for message, category in (
+            ('selected tip changed during paid reward confirmation', RewardTipMoved),
+            ('paid reward endpoint differs from the reviewed observer', RewardPeerMismatch),
+            ('node has no UTXO index (start it with --utxoindex)', RewardProfileMismatch),
+            ('paid operation requires a synchronized node', RewardProfileMismatch),
+            ('reward inspection differs from the retained miner series authority', RewardAuthorityMismatch),
+            ('paid reward view differs from the authorized genesis', RewardProfileMismatch),
+            ('running node and paid operation use different consensus profiles; check --override-params-file',
+             RewardProfileMismatch),
+            ('running node and paid operation use different isolated GC2 profiles; check --gc2-isolated-profile',
+             RewardProfileMismatch),
+        ):
+            doc = dict(ok=False, error=message, exitCode=1)
+            if diagnostic == f'error: {message}\n'.encode():
+                return category
+            for sort in (False, True):
+                if diagnostic == (json.dumps(doc, sort_keys=sort, separators=(',', ':')) + '\n').encode():
+                    return category
+    return NativeReadFailed
+
+
 def receipt_bytes(proc, *, limit=OBSERVATION_LIMIT, timeout=120):
     """Read a child pipe without buffering unlimited output or waiting past EOF forever."""
     end = time.monotonic() + timeout
     result = bytearray()
+    diagnostic = bytearray()
     try:
         with selectors.DefaultSelector() as ready:
             ready.register(proc.stdout, selectors.EVENT_READ)
-            while True:
+            if proc.stderr is not None:
+                ready.register(proc.stderr, selectors.EVENT_READ)
+            while ready.get_map():
                 remaining = end - time.monotonic()
-                if remaining <= 0 or not ready.select(remaining):
+                if remaining <= 0 or not (events := ready.select(remaining)):
                     raise TimeoutError('reward observation timed out')
-                chunk = os.read(proc.stdout.fileno(), min(65536, limit + 1 - len(result)))
-                if not chunk:
-                    break
-                if len(result) + len(chunk) > limit:
-                    raise ReceiptTooLarge('reward observation exceeds recording budget')
-                result.extend(chunk)
+                for key, _ in events:
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        ready.unregister(key.fd)
+                    elif key.fileobj is proc.stderr:
+                        # Drain even after overflow so a noisy child cannot block stdout.
+                        if diagnostic is not None:
+                            if len(diagnostic) + len(chunk) > 4096:
+                                diagnostic = None
+                            else:
+                                diagnostic.extend(chunk)
+                    elif len(result) + len(chunk) > limit:
+                        raise ReceiptTooLarge('reward observation exceeds recording budget')
+                    else:
+                        result.extend(chunk)
         try:
             status = proc.wait(timeout=max(0, end-time.monotonic()))
         except subprocess.TimeoutExpired:
             raise TimeoutError('reward observation timed out') from None
         if status != 0:
-            raise NativeReadFailed('native reward inspection failed')
+            failure = native_failure(status, diagnostic) if not result else NativeReadFailed
+            raise failure('native reward inspection failed')
         return result
     finally:
         if proc.poll() is None:
             proc.kill()
         proc.wait()
         proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
 
 
 def inspect_bytes(argv):
     return receipt_bytes(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                          stderr=subprocess.DEVNULL))
+                                          stderr=subprocess.PIPE))
 
 
 def amount(raw, bits=128):
@@ -298,7 +355,10 @@ def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_
     observers = [nodes[i] for i in profile['observationNodes']]
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(PaidPeerRpc('127.0.0.1', n['ports']['json'], timeout=10))) for n in observers]
-        before = pin(peers, block, profile, include_parent_daa=True)
+        # Only parallelize independent JSON sockets. Keep one native child,
+        # its output budget and the common tip and import checks on both sides.
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=4))
+        before = pin(peers, block, profile, include_parent_daa=True, map_peers=pool.map)
         if session is not None:
             require(same_session, 'live reviews require matching observers')
             session.check_start(peers, before, report)
@@ -328,15 +388,21 @@ def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_
                 argv += ['--inspect-rewards', '--expected-reward-peer', node['peer'], '--checkpoint', checkpoint]
                 raw = (session.read_only(argv) if session is not None else
                        inspect_bytes(argv))
-                quotes.append(json.loads(raw))
+                quote = json.loads(raw)
                 del raw
+                if quote['sink'] != block:
+                    # A new sink is not evidence of a move by itself. Only a
+                    # fresh four-peer pin may classify this as TipMoved.
+                    pin(peers, block, profile, include_parent_daa=True, map_peers=pool.map)
+                    raise ValueError('reward read differs from pinned state or series')
+                quotes.append(quote)
             if same_session and report is not None:
                 # Use only the launch-pinned manifest checked against all
                 # four series digests below. Historical diagnostics do not
                 # assert that the carrier itself was individually signed.
                 individual_jobs.update(individual_assignments(series, quotes[0]['seriesJobs']))
             runs.append((digest, worker['modelIds'], quotes))
-        after = pin(peers, block, profile, include_parent_daa=True)
+        after = pin(peers, block, profile, include_parent_daa=True, map_peers=pool.map)
         require(before['nodes'] == after['nodes'] and before['checkpoint'] == after['checkpoint'],
                 'selected point changed during settlement review')
         result = (observe_series(before, runs) if report is None else

@@ -35,9 +35,10 @@ class TipMoved(ValueError):
     """A read-only admission may restart on a new common point before launch."""
 
 
-def pin(peers, block, manifest, *, include_parent_daa=False):
+def pin(peers, block, manifest, *, include_parent_daa=False, map_peers=map):
     try:
-        report = observe(peers, block, include_selected_daa=True, include_parent_daa=include_parent_daa)
+        report = observe(peers, block, map_peers=map_peers, include_selected_daa=True,
+                         include_parent_daa=include_parent_daa)
     except SelectionLost as exc:
         raise TipMoved("Devnet checkpoint left the selected chain") from exc
     cp = report["checkpoint"]
@@ -45,8 +46,8 @@ def pin(peers, block, manifest, *, include_parent_daa=False):
             and cp["params"] == manifest["consensusParamsId"] and cp["schedule"] == manifest["consensusScheduleId"],
             "paid Devnet profile mismatch")
     score(cp["daa"])
-    for peer, node in zip(peers, report["nodes"]):
-        dag = peer.call("getBlockDagInfo")
+    dags = map_peers(lambda peer: peer.call("getBlockDagInfo"), peers)
+    for dag, node in zip(dags, report["nodes"], strict=True):
         require(dag["network"] == manifest["network"], "different Devnet network")
         if hash64(dag["sink"]) != block or node["sink"] != block or score(dag["virtualDaaScore"]) != score(node["virtualDaa"]):
             raise TipMoved("Devnet tip moved")

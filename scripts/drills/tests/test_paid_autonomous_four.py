@@ -912,14 +912,14 @@ class PaidFourFixture(unittest.TestCase):
 
     def test_reviewed_tip_move_retries_once_without_shifting_regular_reads(self):
         from paid_session_rewards import TipMoved
-        from paid_model_settlement import NativeReadFailed
+        from paid_model_settlement import NativeReadFailed, RewardTipMoved
         watch, _ = self.start_watch()
         watch.external_review = True
         report = dict(workerStartBlock=watch.start, outcome='four_node_award_overlap', evidence={}, peers=[])
         with (patch('paid_session_rewards.time.monotonic', return_value=100) as now,
               patch('paid_session_rewards.rpc', return_value=dict(sink='b'*128)),
               patch('paid_session_rewards.inspect_prepared',
-                    side_effect=[TipMoved(), TipMoved(), TipMoved(), NativeReadFailed(), TipMoved()]) as inspect):
+                    side_effect=[TipMoved(), RewardTipMoved(), TipMoved(), NativeReadFailed(), TipMoved()]) as inspect):
             watch.tick()
             watch.pending.result(timeout=3)
             now.return_value = 101
@@ -1019,8 +1019,16 @@ class PaidFourFixture(unittest.TestCase):
         facts = [dict(peerId=n['peer']) for n in start['nodes']]
         block = start['point']['block']
         args = (root, manifest, profile, nodes, commands, review, block, facts)
-        with (patch('paid_session_rewards.WsRpc'),
+        with (patch('paid_session_rewards.WsRpc') as rpc,
               patch('paid_session_rewards.confirm_decisions', side_effect=TipMoved('moved')) as check):
+            valid = dict(networkId='devnet-1', isSynced=True, hasUtxoIndex=True)
+            for fields in (dict(isSynced=False), dict(hasUtxoIndex=1), dict(networkId='testnet-12')):
+                rpc.return_value.call.side_effect = [valid, valid, valid, dict(valid, **fields)]
+                with self.assertRaisesRegex(ValueError, 'UTXO index'):
+                    attach_observer(*args, common_tip=lambda: block)
+            check.assert_not_called()
+            rpc.return_value.call.side_effect = None
+            rpc.return_value.call.return_value = valid
             self.assertIsNone(attach_observer(*args, common_tip=lambda: 'a'*128))
             with self.assertRaises(TipMoved):
                 attach_observer(*args, common_tip=lambda: block)
@@ -1038,8 +1046,9 @@ class PaidFourFixture(unittest.TestCase):
     def test_attached_observer_rejects_replaced_node_before_any_worker(self):
         from paid_session_rewards import attach_observer
         root, manifest, profile, nodes, commands, review, start = self.watch_args()
-        with (patch('paid_session_rewards.WsRpc'),
+        with (patch('paid_session_rewards.WsRpc') as rpc,
               patch('paid_session_rewards.confirm_decisions', return_value=start)):
+            rpc.return_value.call.return_value = dict(networkId='devnet-1', isSynced=True, hasUtxoIndex=True)
             facts = [dict(peerId=n['peer']) for n in start['nodes']]
             facts[1]['peerId'] = 'different'
             with self.assertRaisesRegex(ValueError, 'different live peers'):

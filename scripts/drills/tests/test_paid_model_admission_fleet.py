@@ -81,6 +81,24 @@ class Peer:
 
 
 class FleetTests(unittest.TestCase):
+    def test_parallel_pin_matches_serial_and_rejects_peer_drift(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from paid_model_admission_fleet import pin, TipMoved
+        peers = [Peer(i) for i in range(4)]
+        expected = pin(peers, h(2), MANIFEST)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            result = pin(peers, h(2), MANIFEST, map_peers=pool.map)
+            for key in ('nodes', 'checkpoint'):
+                self.assertEqual(result[key], expected[key])
+            call = peers[3].call
+            responses = iter([h(2), h(8)])
+            def moving(method, params=None):
+                row = call(method, params)
+                return dict(row, sink=next(responses)) if method == 'getBlockDagInfo' else row
+            peers[3].call = moving
+            with self.assertRaises(TipMoved):
+                pin(peers, h(2), MANIFEST, map_peers=pool.map)
+
     def setUp(self):
         self.peers = [Peer(i) for i in range(4)]
 
