@@ -432,24 +432,35 @@ def pq_candidate(profile, live):
                          "pq_release_acceptance_unverified"])
 
 
-def pq_selected_candidate(profile, live):
-    """Report the selected DAA +100 candidate from a stable four-node observation."""
+def _selected_target(profile, live, scope):
+    """Compute a target only. A selected checkpoint is not an activation anchor."""
     duty = profile["palw_common_duty"]
     require(duty["recovery_daa"] == duty["winner_registration_daa"] == OLD_CUT, "wrong_old_cut")
     start, peers, virtual_before = selected_snapshot(live["before"])
     end, final_peers, virtual_after = selected_snapshot(live["after"])
     cp = live["before"]["checkpoint"]
     require(live["diagnosticOnly"] is True and start <= end and cp == live["after"]["checkpoint"]
-            and peers == final_peers, "pq_selected_observation_changed")
+            and peers == final_peers, f"{scope}_selected_observation_changed")
     candidate = cp["daa"] + SELECTED_CANDIDATE_LEAD_DAA
-    require(OLD_CUT <= cp["daa"] and candidate < 2**64 - 1, "invalid_pq_candidate_height")
-    reasons = ["pq_activation_descriptor_unverified", "pq_crossing_parent_unverified",
-               "pq_migration_and_order_drain_unverified", "pq_recovery_and_capacity_unverified",
-               "pq_release_acceptance_unverified"]
+    require(OLD_CUT <= cp["daa"] and candidate < 2**64 - 1, f"invalid_{scope}_candidate_height")
     return dict(candidateDaa=candidate, originSelectedDaa=cp["daa"], leadDaa=SELECTED_CANDIDATE_LEAD_DAA,
                 candidateBasis="selected_daa", candidateOnly=True, observedAt=end.isoformat(),
                 selectedCheckpoint=cp, virtualDaaBeforeByPeer=virtual_before, virtualDaaAfterByPeer=virtual_after,
-                activationParent=None, activationDescriptor=None, reasons=reasons)
+                activationParent=None, activationDescriptor=None)
+
+
+def release_selected_candidate(profile, live):
+    """Ordinary binary cutover only. Do not select any consensus rule."""
+    return dict(_selected_target(profile, live, "release"), scope="ordinary_release",
+                deploymentAuthorized=False, activationAllowed=False,
+                reasons=["release_acceptance_unverified", "deployment_approval_unverified"])
+
+
+def pq_selected_candidate(profile, live):
+    return dict(_selected_target(profile, live, "pq"),
+                reasons=["pq_activation_descriptor_unverified", "pq_crossing_parent_unverified",
+                         "pq_migration_and_order_drain_unverified", "pq_recovery_and_capacity_unverified",
+                         "pq_release_acceptance_unverified"])
 
 
 def main():
@@ -458,13 +469,16 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--before", type=Path)
     mode.add_argument("--pq-200", action="store_true", help="Review the historical virtual-DAA +200 observation")
-    mode.add_argument("--pq-100", action="store_true", help="Report selected DAA +100 from a four-node selected-only capture")
+    mode.add_argument("--release-100", action="store_true", help="Ordinary update target from four peers, selected DAA +100")
+    mode.add_argument("--pq-100", action="store_true", help="Separate PQ diagnostic, selected DAA +100")
     mode.add_argument("--mad2", action="store_true", help="Inspect a four-node --model-id capture only")
     parser.add_argument("--live", type=Path, required=True)
     parser.add_argument("--authority", type=Path)
     args = parser.parse_args()
     if args.pq_200 and args.authority is not None:
         parser.error("--pq-200 requires authority data from the same capture")
+    if args.release_100 and args.authority is not None:
+        parser.error("--release-100 uses only the original profile and four-peer observation")
     if args.pq_100 and args.authority is not None:
         parser.error("--pq-100 requires the four-node selected-only capture")
     if args.mad2 and args.authority is not None:
@@ -483,6 +497,8 @@ def main():
         diagnostic = diagnose
         if args.pq_200:
             diagnostic = pq_candidate
+        if args.release_100:
+            diagnostic = release_selected_candidate
         if args.pq_100:
             diagnostic = pq_selected_candidate
         if args.mad2:

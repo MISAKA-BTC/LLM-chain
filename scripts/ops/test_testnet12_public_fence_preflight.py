@@ -325,6 +325,40 @@ class PublicFenceTests(unittest.TestCase):
         after["nodes"][0]["virtualDaa"] = daa + 100
         return dict(diagnosticOnly=True, before=before, after=after)
 
+    def test_ordinary_release_target_does_not_select_consensus_rules(self):
+        live = self.selected_capture()
+        live["after"]["nodes"][1]["virtualDaa"] += 200
+        profile = (json.dumps(self.profile, indent=2) + "\n").encode()
+        out = StringIO()
+        argv = ["gate", "--profile", "profile", "--release-100", "--live", "live"]
+        with patch("sys.argv", argv), patch.object(Path, "read_bytes", side_effect=[
+                profile, json.dumps(live).encode()]), redirect_stdout(out):
+            self.assertEqual(gate.main(), 1)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["scope"], "ordinary_release")
+        self.assertEqual(report["candidateDaa"], 29314)
+        self.assertEqual(report["originSelectedDaa"], 29214)
+        self.assertIs(report["deploymentAuthorized"], False)
+        self.assertIs(report["activationAllowed"], False)
+        self.assertIsNone(report["activationDescriptor"])
+        self.assertIsNone(report["activationParent"])
+        self.assertEqual(report["reasons"], ["release_acceptance_unverified", "deployment_approval_unverified"])
+
+    def test_ordinary_release_requires_stable_import_and_selected_branch(self):
+        for field, value in (("importEpoch", 1), ("selectedDaa", 29215), ("peer", "3")):
+            live = self.selected_capture()
+            live["after"]["nodes"][0][field] = value
+            with self.assertRaises(ValueError):
+                gate.release_selected_candidate(self.profile, live)
+        live = self.selected_capture()
+        live["after"]["checkpoint"]["block"] = "f" * 128
+        for node in live["after"]["nodes"]:
+            node["sink"] = "f" * 128
+        with self.assertRaisesRegex(ValueError, "release_selected_observation_changed"):
+            gate.release_selected_candidate(self.profile, live)
+        with self.assertRaisesRegex(ValueError, "invalid_release_candidate_height"):
+            gate.release_selected_candidate(self.profile, self.selected_capture(2**64 - 101))
+
     def test_pq_selected_candidate_uses_same_selected_daa_and_allows_distinct_virtual_daa(self):
         report = gate.pq_selected_candidate(self.profile, self.selected_capture())
         self.assertEqual(report["originSelectedDaa"], 29214)
