@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 05:15 JST**　[公開手数料の配分と保存額](../maintenance/testnet12-public-cycles-1217.md#pool280)。6取引の報酬出力5件と品質プールの計算が一致。3台観測、中継保存DB、Mac回帰5件。4台復帰後の再照合待ち。
+
 **12月18日 05:11 JST**　[公開6取引と確定3期間の照合](../maintenance/testnet12-public-cycles-1217.md#accrual279)。稼働3台の受理履歴一致。中継保存DBでは対象検証者0、判定時の出力0と整合。個別決済と4台復帰後の照合は未完。
 
 **12月18日 05:01 JST**　[資産保護・市場同期・廃止時の復元](../maintenance/testnet12-public-cycles-1217.md#assets278)。59e2243f3eのMac対象10件、市場とモデル廃止の隔離検査成功。公開支出・全資産の実証は未完。Linux回帰用ビルド中、未配備。

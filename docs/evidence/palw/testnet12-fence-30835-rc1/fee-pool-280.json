@@ -1,0 +1,75 @@
+{
+  "units": [
+    "kaspad-t12.service",
+    "misaka-t12-node0.service",
+    "misaka-t12-seat7.service"
+  ],
+  "mergeSha256": "e6e50bcf26721b34349fc5c13c925e966cb2b0d9275f5ce9438b91384cc4b61f",
+  "nonDaaSha256": "f6f53e79c2fc7f6b4fe2d184be7e4aed5550a60c106356b170ec53160d7528c2",
+  "pathSha256": "c59890d651644b67a1523b27efe186f2ca3ccf1392862e2c4cbc9deb261265ac",
+  "rows": [
+    {
+      "daa": 30658,
+      "sourceClass": "blue",
+      "gross": 1035075,
+      "worker": 931568,
+      "validator": 103507,
+      "participationDelta": 72454,
+      "qualityDelta": 31053,
+      "qualityBaseline": 53347441680,
+      "qualityStored": 53347472733
+    },
+    {
+      "daa": 30659,
+      "sourceClass": "genuineRed",
+      "gross": 620225,
+      "worker": 558203,
+      "validator": 62022,
+      "participationDelta": 43415,
+      "qualityDelta": 18607,
+      "qualityBaseline": 53347441680,
+      "qualityStored": 53347460287
+    },
+    {
+      "daa": 30660,
+      "sourceClass": "blue",
+      "gross": 809800,
+      "worker": 728820,
+      "validator": 80980,
+      "participationDelta": 56686,
+      "qualityDelta": 24294,
+      "qualityBaseline": 53347441680,
+      "qualityStored": 53347465974
+    },
+    {
+      "daa": 30662,
+      "sourceClass": "blue",
+      "gross": 842975,
+      "worker": 758678,
+      "validator": 84297,
+      "participationDelta": 59007,
+      "qualityDelta": 25290,
+      "qualityBaseline": 53347441680,
+      "qualityStored": 53347466970
+    },
+    {
+      "daa": 30663,
+      "sourceClass": "blue",
+      "gross": 1561362,
+      "worker": 1405226,
+      "validator": 156136,
+      "participationDelta": 109295,
+      "qualityDelta": 46841,
+      "qualityBaseline": 53347441680,
+      "qualityStored": 53347488521
+    }
+  ],
+  "totalsSompi": {
+    "gross": 4869437,
+    "worker": 4382495,
+    "validator": 486942,
+    "participationDelta": 340857,
+    "qualityDelta": 146085
+  },
+  "settlementVerified": false
+}

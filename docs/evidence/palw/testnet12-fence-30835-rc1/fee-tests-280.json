@@ -1,0 +1,11 @@
+{
+  "sha256": "d31ffc9731a05747a3c1688bf40c21c667c748588bd65d502d1565ef91ebd71d",
+  "passed": [
+    "model::stores::epoch_accumulator::tests::block_quality_pool_insert_get_delete",
+    "model::stores::epoch_accumulator::tests::block_quality_pool_pending_batch_and_same_hash_restore",
+    "model::stores::epoch_accumulator::tests::quality_tracked_reverse_commit_releases_only_its_ticket",
+    "processes::coinbase::minimal_source_tests::t12_fallback_normal_fees_round_per_source_and_reorg_restores_each_payee_once",
+    "processes::coinbase::tests::adr0125_round_block_fees_go_to_their_payouts_and_never_the_lump_or_the_pool"
+  ],
+  "logSha256": "97125f568d1a4f1fb619e1c107dfd1b5cbfc9744f63cbfdc88546f98a2dcb8da"
+}
