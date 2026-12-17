@@ -1,0 +1,96 @@
+{
+  "source": "26398fcac8c839ce9d892dd6d7114d800e0df543",
+  "exitCodes": [
+    0,
+    0,
+    0
+  ],
+  "testBuildTime": "66m 35s",
+  "regression": {
+    "distinct": 101,
+    "subprocesses": 2,
+    "groups": 13,
+    "pages": 65,
+    "responseProtobufBytes": 542265870,
+    "grpcBodyBytes": 507228536,
+    "kind": "regression",
+    "sha256": "1d1da2b3ea5c841cfcb4f62ebf446fe2530d48419d1ffe182a1b49392565b31c",
+    "metricsSha256": "26a41b8e2ba6f3d15e21e982257417dacf80d26db30544dc34a9c98e6318b7e5",
+    "samples": 1438,
+    "spanSeconds": 4397.654064156,
+    "peakSampleMemory": 10737389568,
+    "peakSampleSwap": 3182055424,
+    "minAvailable": 13555134464,
+    "minDisk": 155851980800,
+    "events": {
+      "low": 0,
+      "high": 5774,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0
+    }
+  },
+  "wallet": {
+    "distinct": 72,
+    "subprocesses": 0,
+    "groups": 1,
+    "kind": "wallet",
+    "sha256": "9411ed0ec5df86ff63c1628e7ddf028b8e3e338bade17a476919ed6145ac1096",
+    "metricsSha256": "802f313cd2a469d67742776a4b153cd2ebed941147eec4df8dfbfbecb229915b",
+    "samples": 10,
+    "spanSeconds": 27.534447866,
+    "peakSampleMemory": 5973372928,
+    "peakSampleSwap": 9588736,
+    "minAvailable": 23795601408,
+    "minDisk": 155857137664,
+    "events": {
+      "low": 0,
+      "high": 5774,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0
+    }
+  },
+  "releaseCommand": [
+    "cargo",
+    "build",
+    "--offline",
+    "--locked",
+    "--release",
+    "--timings",
+    "-j1",
+    "-p",
+    "kaspad",
+    "-p",
+    "misaka-cli",
+    "-p",
+    "misaka-dnsseeder",
+    "--bin",
+    "kaspad",
+    "--bin",
+    "misaka",
+    "--bin",
+    "misaka-dnsseeder",
+    "--features",
+    "kaspad/evm"
+  ],
+  "releaseVerified": false,
+  "deployed": false,
+  "sha256": {
+    "release.probe.log": "b6502576728fbde3f7d812a42f60423b705ce534d5da60c45ff076ee7deaba6b",
+    "features": "71801221cb369ef781340cbc440a227ffd675ec791d37080adf24cb016b946b2",
+    "job-after-test.log": "efd90e23d0f8faa55db667a4a36c480e3b6884febbac2b5e10e2fc081d25ba50"
+  },
+  "previousRunComparison": {
+    "samePagesExceptStreamAndTime": 65,
+    "oldGrpcBodyBytes": 507228535,
+    "streamChanged": true
+  },
+  "exitsInOrder": [
+    "types",
+    "regression",
+    "wallet"
+  ]
+}

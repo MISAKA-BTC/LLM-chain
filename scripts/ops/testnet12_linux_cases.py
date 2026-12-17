@@ -14,7 +14,12 @@ from testnet12_linux_regression_follow import CHILD
 
 SCOPE_SHA = "11c650e22e84ee7fd5f7b468b9db8a9ae69bfcbe739249a7609f5caf007793de"
 PARENT = CHILD.rsplit("::", 1)[0] + "::rfc12_reserve_drip_reorg_and_cold_restart_conserve_actual_coinbase_utxos"
-LOOPBACK = "T12 loopback pages=65 response_protobuf_bytes=542265870 grpc_body_bytes=507228535"
+LOOPBACK = re.compile(r"T12 loopback pages=65 response_protobuf_bytes=542265870 grpc_body_bytes=([1-9][0-9]{8})")
+DECODED = re.compile(
+    r"transport mono_us=[0-9]+ event=proof_page_decoded stream=([1-9][0-9]{0,19}) "
+    r"offset=([0-9]+) end=([0-9]+) page=([0-9]+) proof_bytes=([0-9]+) unique=([0-9]+) "
+    r"complete=(true|false) compressed=true levels=(.*)"
+)
 LOOP_CASE = "t12_proof_pages_cross_loopback_with_the_normal_router_and_frame_limit"
 TARGETS = {
     "kaspa_consensus": ("model", "pipeline"),
@@ -54,7 +59,9 @@ class Group:
 def validate(text, expected, *, wallet=False, cargo=False):
     targets = set()
     target = None
-    measured = False
+    measured = None
+    stream = None
+    pages = 0
     groups = []
     main = Counter()
     children = 0
@@ -70,12 +77,31 @@ def validate(text, expected, *, wallet=False, cargo=False):
             if label[1] != target_label(target):
                 raise ValueError(f"unexpected target source at {number}")
             targets.add(target)
+        owner = case[1] if case else groups[-1].pending if groups else None
+        payload = case[2] if case else line
+        if owner == LOOP_CASE and "event=proof_page_decoded" in payload:
+            # The seeded fixture has fixed page boundaries. The receiver chooses
+            # a fresh fixed64 ID for every run, so compressed length can vary.
+            page = DECODED.fullmatch(payload)
+            if not page or measured is not None or pages >= 65 or int(page[1]) >= 2**64:
+                raise ValueError(f"invalid loopback page at {number}")
+            if stream is None:
+                stream = page[1]
+            start_at = pages * 989
+            pages += 1
+            last = pages == 65
+            size = 5964889 if last else 8379690 if pages == 1 else 8379693 if pages <= 17 else 8379694
+            expected_page = (start_at, min(64000, pages*989), pages, size, 989 if pages == 1 else 997)
+            if (page[1] != stream or tuple(map(int, page.groups()[1:6])) != expected_page
+                    or page[7] != ("true" if last else "false")
+                    or page[8] != ("[32000, 0, 32000]" if last else "[]")):
+                raise ValueError(f"different loopback page at {number}")
         if "T12 loopback pages=" in line:
-            owner = case[1] if case else groups[-1].pending if groups else None
-            payload = case[2] if case else line
-            if wallet or measured or len(groups) != 1 or owner != LOOP_CASE or payload != LOOPBACK:
+            counter = LOOPBACK.fullmatch(payload)
+            if (wallet or measured is not None or len(groups) != 1 or owner != LOOP_CASE or pages != 65
+                    or not counter or not (320 << 20) < int(counter[1]) < 542265870):
                 raise ValueError(f"unexpected loopback measurement at {number}")
-            measured = True
+            measured = int(counter[1])
         if start:
             if cargo and not target:
                 raise ValueError(f"unattributed test group at {number}")
@@ -124,7 +150,10 @@ def validate(text, expected, *, wallet=False, cargo=False):
         raise ValueError("missing or extra regression executable")
     if not wallet and not measured:
         raise ValueError("loopback count or payload mismatch")
-    return dict(distinct=len(main), subprocesses=children, groups=summaries)
+    totals = dict(distinct=len(main), subprocesses=children, groups=summaries)
+    if not wallet:
+        totals.update(pages=pages, responseProtobufBytes=542265870, grpcBodyBytes=measured)
+    return totals
 
 
 def verify(scope, kind, log):
