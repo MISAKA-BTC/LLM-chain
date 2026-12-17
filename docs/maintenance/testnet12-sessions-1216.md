@@ -516,3 +516,9 @@ ae5f127e5で `verify-binding` と `verify-budget` の指定profileを保持す�
 ### 12月17日 09:34 JST　通常版と二つの合意発効
 
 [今回の範囲と順序](testnet12-pq-execution-1217.md)。[4台の読取証跡](../evidence/palw/testnet12-fence-30835-rc1/follow-1217.json)。DAA 31,195の2ブロックのclassesとstagedCourtsを4台で再照合。09:24の公開旧版4台の実行ファイル・起動宣言・DB論理量と実空きを確認。想定退避量と余裕を引いた最小残は87,591,661,534 B。実際の停止・退避は未実施。09:30:32〜38の選択点31,203は前後一致。旧版は初回登録なし、採掘認可0/7。観測スクリプトの初回試験の構文誤りを修正し、nullableな配賦と委員行・importEpochを追加確認してMac・Linux各17件成功。隔離は321/321、予定再起動後に8台復帰、09:32のDAA 776、無人Claim 0/2。Linuxは72c77186eの型検査継続。未配備。
+
+### 12月17日 09:52 JST　公開保留、型検査完了と実履歴の報酬内訳
+
+- [Linuxの型検査](../evidence/palw/testnet12-fence-30835-rc1/linux-types-0950-1217.json)。72c77186e の7 package、EVM、private-integration-config、--tests は09:50:26に終了0。Cargo 41分20秒、warning 78行。検査専用unitのメモリ待ち10秒平均が09:46:54に16.95%のため、high/max/swapを8,384/8,576/3,712 MiBへ調整。817標本のホスト最小空きはRAM 9,063,235,584 B、swap 9,638,137,856 B、ディスク185,014,145,024 B。OOMなし。09:50:28に回帰コンパイル開始。86件の試験結果、通常release、復旧、再起動は未判定。
+- [DAA 31,195での報酬内訳](../evidence/palw/testnet12-fence-30835-rc1/native-vesting-1217.json)。pq144の旧履歴を再利用し、支払先キーをproducerはClaim、seatは支払先payloadから再計算。0額を含む378件一致。正額372件、対応キー72、0額6行、旧支払待ち0件。採掘者16,967,687,300,778、席1,885,298,588,810、準備金124の計18,852,985,889,712 sompiは未移動額と一致。Mac・Linux各31件成功。保有者の移行同意、署名、全資産の認証、旧注文の精算完了を意味しない。
+- 846fca09e のMac用にソースだけを独立したdetached HEADに固定し、既存のround14 targetを再利用。ビルド用Git fixtureと実行環境の40桁一致を確認。gate166は起動済みの会期終了とWASM処理終了の両方を待機。09:51 JSTの会期はDAA 1,153で資本有効化待ち。新規無人Claim 0/2、公開操作なし。

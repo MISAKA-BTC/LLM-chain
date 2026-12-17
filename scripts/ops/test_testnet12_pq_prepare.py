@@ -190,6 +190,7 @@ class PreparationTests(unittest.TestCase):
             self.assertFalse(result["inventoryComplete"])
             self.assertFalse(result["component"]["activationAllowed"])
             self.assertFalse(result["componentReceiptMatched"])
+            self.assertIsNone(result["nativeVestingReview"])
             self.assertEqual(result["positions"][0]["recipient"], digest(2))
             self.assertEqual(result["positions"][0]["disposition"], "freeze")
             receipt = directory / "post-frozen-positions.json"
@@ -407,12 +408,14 @@ class PreparationTests(unittest.TestCase):
     def test_verified_native_legs_exclude_reserve_and_preserve_zero_rows(self):
         origin, packet = setup_packet()
         origin.update(vestingRoot=digest(31), liveRows=2, liveSompi="202")
-        producer = dict(kind="producer", sompi="200", bond=digest(36) + ":1", payout=digest(33), queueKey=digest(34))
+        producer = dict(kind="producer", sompi="200", bond=digest(36) + ":1", payout=digest(33),
+                        queueKey=prep.vesting_queue_key("producer", digest(32), digest(33)))
         reserve = dict(kind="reserve", sompi="2", bond=None, payout=None, queueKey=None)
         row = {"class": digest(30), "claim": digest(32), "expiryDaa": 29999, "finalDaa": 23000,
                "maturedAt": None, "sompi": "202", "legs": [producer, reserve]}
         zero = dict(row, claim=digest(35), expiryDaa=30000, sompi="0",
-                    legs=[dict(producer, sompi="0"), dict(reserve, sompi="0")])
+                    legs=[dict(producer, sompi="0", queueKey=prep.vesting_queue_key("producer", digest(35), digest(33))),
+                          dict(reserve, sompi="0")])
         report = dict(version=1, selectedBlock=origin["checkpoint"]["block"], daa=origin["checkpoint"]["daa"],
                       palwRoot=origin["vestingRoot"], liveSompi="202", nativeVesting=[row, zero])
         with TemporaryDirectory() as tmp:
@@ -430,9 +433,23 @@ class PreparationTests(unittest.TestCase):
                           dict(report, nativeVesting=[dict(row, legs=[producer, dict(reserve, sompi="3")]), zero])):
                 with self.assertRaises(ValueError):
                     attach(wrong)
-            seats = dict(row, legs=[dict(producer, sompi="0"), *[dict(producer, kind="seat", sompi="100")] * 2, reserve])
+            for bad in [dict(row, expiryDaa=22999), dict(row, maturedAt=30040), dict(row, maturedAt=22999),
+                        dict(row, legs=[dict(producer, queueKey=digest(34)), reserve]),
+                        dict(row, legs=[dict(producer, bond=digest(36) + ":4294967296"), reserve])]:
+                with self.assertRaises(ValueError):
+                    attach(dict(report, nativeVesting=[bad, zero]))
+            seat = dict(producer, kind="seat", sompi="100", queueKey=prep.vesting_queue_key("seat", digest(32), digest(33)))
+            seats = dict(row, legs=[dict(producer, sompi="0"), seat, seat, reserve])
             split = attach(dict(report, nativeVesting=[seats, zero]))
             self.assertEqual([item["legIndex"] for item in split["nativeVesting"]["payees"]], [1, 2])
+            summary = prep.vesting_summary(split)
+            self.assertEqual((summary["producerSompi"], summary["seatSompi"], summary["reserveSompi"]), ("0", "200", "2"))
+            self.assertEqual((summary["positivePayeeLegs"], summary["distinctPositiveQueueKeys"]), (2, 1))
+            self.assertFalse(summary["settlementVerified"] or summary["ownershipVerified"])
+            with self.assertRaisesRegex(ValueError, "queue key"):
+                attach(dict(report, nativeVesting=[dict(seats, legs=[*seats["legs"][:2], dict(seat, payout=digest(75)), reserve]), zero]))
+            with self.assertRaisesRegex(ValueError, "queue key"):
+                attach(dict(report, nativeVesting=[row, dict(zero, legs=[dict(producer, sompi="0"), zero["legs"][1]])]))
         form = prep.blank(full)
         self.assertEqual(form["format"], "t12-offline-inventory-3")
         self.assertEqual(prep.gaps(full, form)["expectedNativeRewards"], 1)

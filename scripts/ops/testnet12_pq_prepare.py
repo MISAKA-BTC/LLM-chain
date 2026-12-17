@@ -335,6 +335,33 @@ def parent_inventory_audit(pin, packet, digests, manifest_sha, archive):
     }
 
 
+def vesting_queue_key(kind, claim, payout):
+    """Mirror palw_vesting_payout_key_v1 and palw_panel_payout_key_v1."""
+    if kind == "producer":
+        domain, prefix, source = b"misaka-palw/state-v2/vesting-payout/v1", "00", claim
+    else:
+        gate.require(kind == "seat", "invalid vesting queue kind")
+        domain, prefix, source = b"misaka-palw/state-v2/panel-payout/v1", "fe", payout
+    return prefix + hashlib.blake2b(bytes.fromhex(source), key=domain).hexdigest()[2:]
+
+
+def vesting_summary(origin):
+    """Separate amounts still in vesting from entries already moved to a payout queue."""
+    view = origin.get("nativeVesting")
+    if view is None:
+        return None
+    legs = view["payees"]
+    totals = {kind: sum(int(leg["sompi"]) for leg in legs if leg["kind"] == kind)
+              for kind in ("producer", "seat")}
+    gate.require(sum(totals.values()) + int(view["reserveSompi"]) == int(origin["liveSompi"]),
+                 "vesting recipients and reserve differ from outstanding amount")
+    return dict(reportSha256=view["reportSha256"], liveRows=origin["liveRows"], zeroRows=view["zeroRows"],
+                liveSompi=origin["liveSompi"], producerSompi=str(totals["producer"]), seatSompi=str(totals["seat"]),
+                reserveSompi=view["reserveSompi"], positivePayeeLegs=len(legs),
+                distinctPositiveQueueKeys=len({vesting_queue_key(leg["kind"], leg["claim"], leg["payout"]) for leg in legs}),
+                ownershipVerified=False, settlementVerified=False)
+
+
 def attach_vesting(origin, directory):
     """Join separately authenticated native legs, keeping zero rows and reserves out of owner rights."""
     report, digest = load(directory / "post-vesting.json")
@@ -353,7 +380,9 @@ def attach_vesting(origin, directory):
         key = row["expiryDaa"], claim
         gate.require(gate.digest64(claim) and claim not in seen and gate.digest64(row["class"])
                      and gate.uint(row["expiryDaa"]) and gate.uint(row["finalDaa"]) and row["finalDaa"] <= cp["daa"]
-                     and (row["maturedAt"] is None or gate.uint(row["maturedAt"]))
+                     and row["finalDaa"] <= row["expiryDaa"]
+                     and (row["maturedAt"] is None or gate.uint(row["maturedAt"])
+                          and row["finalDaa"] <= row["maturedAt"] <= cp["daa"])
                      and (previous is None or previous < key), "invalid vesting order or claim")
         previous = key
         seen.add(claim)
@@ -371,8 +400,10 @@ def attach_vesting(origin, directory):
                 gate.require(leg["bond"] is leg["payout"] is leg["queueKey"] is None, "reserve has a payee")
                 reserve += value
             else:
-                gate.require(re.fullmatch(r"[a-f0-9]{128}:(0|[1-9][0-9]*)", leg["bond"])
-                             and gate.digest64(leg["queueKey"]) and gate.digest64(leg["payout"]), "invalid vesting payee")
+                gate.require(isinstance(leg["bond"], str) and re.fullmatch(r"[a-f0-9]{128}:(0|[1-9][0-9]{0,9})", leg["bond"])
+                             and int(leg["bond"].split(":")[1]) < 2**32 and gate.digest64(leg["payout"]),
+                             "invalid vesting payee")
+                gate.require(leg["queueKey"] == vesting_queue_key(kind, claim, leg["payout"]), "wrong vesting queue key")
                 if value:
                     positive.append(dict(claim=claim, legIndex=i, **{k: leg[k] for k in ("kind", "bond", "payout", "sompi")}))
         gate.require(str(amount) == row["sompi"], "wrong vesting subtotal")
@@ -628,7 +659,10 @@ def ledger_preparation(origin, directory):
     return dict(scope="selected_legacy_positions_only", manualSubmissionRequired=False,
                 recoveryEnrollmentVerified=False, emergencyPlanVerified=False,
                 inventoryComplete=False, componentReceiptMatched=compared,
-                component=summary, positions=projected, captureSha256=origin["captureSha256"])
+                component=summary, positions=projected, captureSha256=origin["captureSha256"],
+                nativeVestingReview=vesting_summary(origin),
+                queuedNativePayouts=len(report["queuedNativePayouts"]),
+                queuedSompi=str(sum(int(row["sompi"]) for row in report["queuedNativePayouts"])))
 
 
 def safe_reason(error):
@@ -656,7 +690,7 @@ def main():
     mode.add_argument("--capture", nargs=4, type=int, metavar="PORT")
     mode.add_argument("--capture-post", nargs=4, type=int, metavar="PORT")
     mode.add_argument("--from-ledger", action="store_true",
-                      help="derive legacy POSITION freeze rows from the selected export without submission forms")
+                      help="review selected legacy POSITION rows, native payout queues and available vesting legs")
     mode.add_argument("--template", action="store_true")
     mode.add_argument("--commitments", type=Path)
     mode.add_argument("--check-enrollment", type=Path, help="check only recovery roster, plan and declared capacity")

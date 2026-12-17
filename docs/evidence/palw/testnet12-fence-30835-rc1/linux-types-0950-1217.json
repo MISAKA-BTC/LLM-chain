@@ -1,0 +1,61 @@
+{
+  "source": "72c77186e8f480af0c6e9c7693d5e3830a9fc9e5",
+  "typeCheckExit": 0,
+  "finishedJst": "2026-12-17T09:50:26+09:00",
+  "cargoDurationSeconds": 2480,
+  "command": [
+    "cargo",
+    "check",
+    "--locked",
+    "--offline",
+    "-j1",
+    "--timings",
+    "-p",
+    "kaspad",
+    "-p",
+    "misaka-cli",
+    "-p",
+    "kaspa-rpc-service",
+    "-p",
+    "kaspa-consensus",
+    "-p",
+    "kaspa-consensus-core",
+    "-p",
+    "kaspa-p2p-flows",
+    "-p",
+    "kaspa-p2p-lib",
+    "--features",
+    "kaspad/evm,kaspa-consensus-core/private-integration-config",
+    "--tests"
+  ],
+  "warningLines": 78,
+  "logs": {
+    "queue148.sh": "ec7f0281c2243394ed5f8c3eba90ded990081ebfa0f992e64558098556553bc9",
+    "types.metrics": "650effab9a963d1366498db7afe73d54a9d7a42dd324f8d73e6b84a5b43c4f9a",
+    "types.log": "8b0d6d4d0af4a1461c8c8297c51a1110f76753ec71cfd9a752058c42e7411e76",
+    "verify.probe.log": "27cf78582ee58eb0efbb23e555fc7f002a275b9996a3a7a714ad5e805daf5190",
+    "inputs148.sha256": "96235afe365587defec489fee6fd49488ba922239a8377452bdfae2473114acc",
+    "cases.sh": "1087fa140e5ab7a1e6cbf58fbb3f477a233c9ccc3ea9e106cac351d76a106c4f",
+    "watch.py": "779453cca006c98f41fdfbc14e92368e22cf3f671831021c2b1d82030d98ae34",
+    "tracked": "1fcf441085b0d80a711779522b97e492187c75bea0258bfacab0aa7c6252a594"
+  },
+  "sampledMinBytes": {
+    "available": 9063235584,
+    "swapFree": 9638137856,
+    "disk": 185014145024
+  },
+  "sampledGroupPeakBytes": {
+    "memory.current": 8791236608,
+    "memory.swap.current": 3011436544
+  },
+  "lastStats": {
+    "cpu.stat": "usage_usec 2353148628\nuser_usec 1965749507\nsystem_usec 387399120\ncore_sched.force_idle_usec 0\nnr_periods 0\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0",
+    "io.stat": "8:0 rbytes=6455955456 wbytes=6237396992 rios=1291265 wios=1463865 dbytes=0 dios=0",
+    "memory.current": "359510016",
+    "memory.events": "low 0\nhigh 6962\nmax 0\noom 0\noom_kill 0\noom_group_kill 0",
+    "memory.swap.current": "270675968"
+  },
+  "sampleCount": 817,
+  "regressionStartedJst": "2026-12-17T09:50:28+09:00",
+  "regressionExit": null
+}

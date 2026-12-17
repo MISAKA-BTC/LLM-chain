@@ -139,3 +139,7 @@ python3 -B testnet12_pq_prepare.py --directory data1 --post-directory post \
 `--check-independent` が一致すると、`parentInventoryAudit` に会計点・UTXO、復旧登録資料から読み取った暗号方針と世代・名簿・計画、資料のSHA-256、市場の照合範囲を出力する。履歴上の会計点で資料間の差を見つける用途に限る。`parentInventoryReady` は常に `false`。
 
 `missingParentInventoryFields` の各項目は境界直前の正規選択親で再取得が必要。EVM、所有者、鍵世代、移行、凍結、残存契約、市場精算、監査済みコードを照合する。署名者の権限・鍵の所持・署名原文の検証も残る。入力票のハッシュや空値で不足欄を補ってはならない。
+
+## 12月17日　旧報酬の照合
+
+`--from-ledger` は `post-vesting.json` がある場合に各行の原順序と全支払先キーを検査し、`nativeVestingReview` に内訳を返す。欠落時はnull。支払キーはPALWの現行実装に合わせ、producerはClaim ID、seatは支払先payloadを各専用domainでBLAKE2b-512に入力し、先頭バイトをそれぞれ00・feとする。同じ受取先への複数席を別々に数え、キーの種類数と区別する。0額の履歴と受取人のない準備金も照合する。既に移動したキューは別集計。エクスポート自体の真正性・所有者の確認・精算・全目録の確定は別途必要。[実履歴の照合結果](../evidence/palw/testnet12-fence-30835-rc1/native-vesting-1217.json)
