@@ -1,0 +1,69 @@
+{
+  "observed": "2026-12-17T23:54:29.598181+00:00",
+  "peers": 3,
+  "source": "read1797551530119698000.json",
+  "sourceSha256": "2c4f16eca37ecab8a9a8cb6cdd003572dc202252dcc5da8b5b875b22e3896ef8",
+  "registrationPairObserved": false,
+  "publicActivation": false,
+  "parent": {
+    "block": "027874c4d8bf25b7bcb3b934bdba01f1b4f72bd8befce63937d1aaeccd1dc99b3c443de92589c9972da65ff55f2eee7a0e79c6b42586809764eb189b5155d38d",
+    "parent": "2de6bf8885bdf0c67274d830fb905348e94df47aa3dbe7fdd589541451eecad2079710fe49eba80776dd518ff6f19419ad1038d1eb000ac618cb3bfeb1414c23",
+    "daa": 31721,
+    "blue": 129731,
+    "palwCommitment": "a2b017c0bcd7402614b936fa170f0a0773c6e91b918a6efe8a51b769d5f2e4c5d9727fafd0a2485ac1b11ec89e004201195818f4bd38c0e2c2621586a618ada0",
+    "utxoCommitment": "27c209d16289549cc315453289efa72937b969d93ad1af6b3bcfe3f50dd5632df817650b7df26c1faf1ca9117fc7f0f785fca45862c8edd9e9f3437e567b64eb"
+  },
+  "child": {
+    "block": "e2086abe50f31a90aef84a7f7b8cbc56c0a21fb286119ad436efed82dbffeba94047e7f2be6f8c585b6dc526a39290bf52249f47857ef94d32f20a3c9be946f3",
+    "parent": "027874c4d8bf25b7bcb3b934bdba01f1b4f72bd8befce63937d1aaeccd1dc99b3c443de92589c9972da65ff55f2eee7a0e79c6b42586809764eb189b5155d38d",
+    "daa": 31721,
+    "blue": 129732,
+    "palwCommitment": "3e45a110a3f89a61acbd1ef43cacc3a6932c1682621195365658107d4da455002c1f5b65b68860f2f31bc682c71eafc52c6afd07dbf8a99682d7a3a3988ddc31",
+    "utxoCommitment": "27c209d16289549cc315453289efa72937b969d93ad1af6b3bcfe3f50dd5632df817650b7df26c1faf1ca9117fc7f0f785fca45862c8edd9e9f3437e567b64eb"
+  },
+  "coinbaseOnly": true,
+  "acceptedAtChild": [
+    "c05c2d3ae301c230893f04e28aeaf7978abfcd235c74ef38c33721f41a53b01a22d0c2b8d5ae3a5b195639ea721c2aa89ee1a136ae34e58dad6a096a0be2faf2"
+  ],
+  "history": {
+    "counts": {
+      "authority": 0,
+      "registration": 0,
+      "boundary": 0,
+      "generation": 0,
+      "opening": 0,
+      "seat": 0,
+      "due": 0,
+      "activity": 0
+    },
+    "phase": "original"
+  },
+  "courtRows": 91,
+  "laterSample": {
+    "point": {
+      "block": "4ca5a21185b9b8c308f5eeee2c4d2fd05ed395bb82186af12f30c2154afa817adeb50292eaf6cce7cf1fdfb74af6ea6012759872c80d03a26fc767288df34dd9",
+      "parent": "86c72ce6c11d19ebe1c8e29355532380bc98aebbef9fc30937a1deb73852572db2bb19691292379ae1472ea08a431e3f43f8c1c171f448494c05f33941fef7f7",
+      "daa": 31723,
+      "blue": 129737,
+      "palwCommitment": "e3ca1f62790512f54805a1f2aa267c22a386c165d9635daf8bbf51dbf01beed34264a715549a91aa417270b5c5c8056f782c6c6eff8150f7809ec398a7fcc2a5",
+      "utxoCommitment": "27c209d16289549cc315453289efa72937b969d93ad1af6b3bcfe3f50dd5632df817650b7df26c1faf1ca9117fc7f0f785fca45862c8edd9e9f3437e567b64eb",
+      "virtualDaa": 31723,
+      "nowDaa": 31724
+    },
+    "peers": 3,
+    "observedFrom": "2026-12-17T23:55:40.039900+00:00",
+    "observedUntil": "2026-12-17T23:55:52.197802+00:00",
+    "authorityEnrolled": false,
+    "commonAdmissionActive": true,
+    "captureSha256": "c180ae73ace3c9b25a6303ff8a4b5685f328c58aaa203e0a39bc76719a76f7d0",
+    "signingAuthorized": false,
+    "diagnosticOnly": true,
+    "spendabilityProven": false,
+    "enrollmentEligibilityProven": false,
+    "source": "fleet1797551752206504000.json",
+    "matchingModelAndRegistrantRows": "registrant-291.json",
+    "miningAuthorized": 0,
+    "modelCount": 7,
+    "markets": 0
+  }
+}
