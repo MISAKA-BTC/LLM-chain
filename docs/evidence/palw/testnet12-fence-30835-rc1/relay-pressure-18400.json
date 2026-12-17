@@ -2,7 +2,6 @@
   "first": "2026-12-17 17:37:35.409+01:00",
   "last": "2026-12-17 19:52:57.545+01:00",
   "deferred": 181,
-  "observedCheckpointRefusals": 179,
   "belowReplayDemand": 5,
   "replayDemandIncludingRetainedBytes": 5076559144,
   "availableBytesSorted": [
@@ -197,7 +196,13 @@
     "events": "91e2c7f61abf30d014fcf7e273e380417a88762762f2818cf9bc344b86778d13",
     "automatic.rs": "9bc646d0a8203a9788db61a4aedaaf779ebfc01b6ce86901934f04121a783050",
     "retry.rs": "ad14f07cfe5b6a4b93f7dd06774aff4e21b4bef820afebbe7b7966cabae555f3",
-    "automatic.log": "8f67cbd631c634f675572ca01ac2e1d1584eb5246ea430f7bf33e46bdc587922"
+    "automatic.log": "8f67cbd631c634f675572ca01ac2e1d1584eb5246ea430f7bf33e46bdc587922",
+    "logicalReasons": "7391111d088027d44ed03afcede2efbe9a00e4930210b6345137134af26634a4"
   },
-  "integrated": false
+  "logicalAvailableBytes": [
+    7470647602,
+    7455842224
+  ],
+  "observedProcessRefusals": 179,
+  "standaloneHarnessIntegrated": false
 }

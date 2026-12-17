@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 04:22 JST**　[中継で一時的に容量が不足した場合の再試行](../maintenance/testnet12-public-cycles-1217.md#pressure274)。59e2243f3e はMac回帰32件とLinux入力検査・停止復帰の模擬7件成功。Linux本体と公開負荷での復旧は未確認、未配備。
+
 **12月18日 03:52 JST**　[中継の実履歴66,584件と再読込をMacで確認](../maintenance/testnet12-public-cycles-1217.md#replay273)。47f5a1bea9 は中継と同じ論理上限で成功、回帰41件成功。Linux・他処理と同時の復元・公開実機の履歴整理は未確認、未配備。
 
 **12月18日 03:04 JST**　[中継の実履歴で先端から60,839件を復元後、DAA 18,400で容量不足](../maintenance/testnet12-public-cycles-1217.md#replay271)。96b0b3f67cは未配備、T12-PRUNE-268は未解決。MAD2の候補4席と手数料候補3件を同じ選択点で再確認。

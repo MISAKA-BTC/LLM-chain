@@ -1,0 +1,53 @@
+{
+  "source": "59e2243f3ed4b47b9c6f4e4f3527a019285b33de",
+  "macConsensusTests": 32,
+  "linuxVpsMockTests": 7,
+  "linuxTarget": "x86_64-unknown-linux-gnu",
+  "linuxRustBuild": false,
+  "trackedManifest": "8501258439cb378eb5ffd55535be18e91a53703d6392fe2585e84b95168c9ad4",
+  "logs": {
+    "pressure274/run.log": "7e180248ead93eba050de16e43c56adb6fcd63efdd8854bd9bd6e29ade6c631c",
+    "gate275b/preflight.log": "71ff1e1422969e054b6f1af61e0509dfa4686b7faf448341b8cbdf96fbd9e856"
+  },
+  "public": {
+    "version": "7ad4e4638",
+    "start": "2026-12-17T16:45:03.289260+00:00",
+    "end": "2026-12-17T19:15:03.231889+00:00",
+    "matched": 30,
+    "mismatchedRounds": [
+      5
+    ],
+    "lastDaa": 31621,
+    "units": {
+      "misaka-t12-node0.service": {
+        "samples": 31,
+        "samePid": true,
+        "restarts": 0,
+        "oomKills": 0,
+        "maxSampledMemoryCurrent": 4956295168
+      },
+      "misaka-t12-seat7.service": {
+        "samples": 31,
+        "samePid": true,
+        "restarts": 0,
+        "oomKills": 0,
+        "maxSampledMemoryCurrent": 6682972160
+      },
+      "misaka-t12-seat5.service": {
+        "samples": 31,
+        "samePid": true,
+        "restarts": 0,
+        "oomKills": 0,
+        "maxSampledMemoryCurrent": 5426008064
+      },
+      "kaspad-t12.service": {
+        "samples": 31,
+        "samePid": true,
+        "restarts": 0,
+        "oomKills": 0,
+        "maxSampledMemoryCurrent": 9297747968
+      }
+    },
+    "samplesDigest": "1e3a2226f4530d73f0c63e4c072a7aaaa6da9c8a03f445f2e1a74060c2196c27"
+  }
+}
