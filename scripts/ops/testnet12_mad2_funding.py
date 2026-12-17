@@ -21,10 +21,23 @@ def service_points(cut):
     return bonds
 
 
-def capture(peer, pool, cut):
+def capture(peer, pool, cut, *, details=False):
     reply = peer.call('getPalwAcceptanceReads',
                       dict(reserveBlocks=[], outpoints=service_points(cut) + [CONSENT_FEE_INPUT]))
-    return dict(pool=pool, reads=reply)
+    result = dict(pool=pool, reads=reply)
+    if details:
+        # This view has a next-block clock but no authenticated sink field.
+        # Retain the clock and compare all four peers inside the tip bracket.
+        from testnet12_public_fence_preflight import unique_object
+        result["bondDetails"] = []
+        for bond in service_points(cut):
+            row = peer.call("getPalwBondDetail", dict(bond=bond))
+            require(row["available"] is True and row["found"] is True, "missing_service_bond_detail")
+            view = json.loads(row["viewJson"], object_pairs_hook=unique_object)
+            require(uint(row["nowDaa"]) and row["nowDaa"] == view["nowDaa"], "wrong_service_detail_clock")
+            result["bondDetails"].append({k: view[k] for k in (
+                "version", "kind", "nowDaa", "bond", "operatorId", "status", "registeredDaa", "collateralSompi")})
+    return result
 
 
 def uint(n, bits=64):
@@ -65,6 +78,30 @@ def review(inputs, entry, cp, virtual, cut, reasons):
         reasons.append('mad2_service_bond_not_in_common_inventory')
     if any(not coin['present'] or coin['amount'] < SEAT_PRINCIPAL for coin in coins[:-1]):
         reasons.append('mad2_service_utxo_absent_or_below_principal')
+
+    if "bondDetails" in inputs:
+        details = inputs["bondDetails"]
+        require(isinstance(details, list) and len(details) == len(slots), "incomplete_service_bond_details")
+        next_daa = max(virtual, min(cp["daa"] + 1, (1 << 64) - 1))
+        for slot, detail in zip(slots, details):
+            operator = detail["operatorId"]
+            require(uint(detail["version"]) and detail["version"] == 1 and detail["kind"] == "palwBondDetail"
+                    and uint(detail["nowDaa"]) and detail["nowDaa"] == next_daa and detail["bond"] == slot["outpoint"]
+                    and isinstance(operator, str) and re.fullmatch("[0-9a-f]{128}", operator) and int(operator, 16)
+                    and slot["commonCandidateOperator"] in (None, operator)
+                    and detail["status"] in ("active", "retiring")
+                    and uint(detail["registeredDaa"]) and uint(detail["collateralSompi"]),
+                    "wrong_service_bond_detail")
+            slot.update(operator=operator, registeredDaa=detail["registeredDaa"], status=detail["status"],
+                        collateralSompi=detail["collateralSompi"], freezeVerified=False,
+                        coversCollateral=slot["present"] and slot["amountSompi"] >= detail["collateralSompi"])
+        if len({s["operator"] for s in slots}) != len(slots):
+            reasons.append("mad2_service_repeated_operator")
+        if any(s["status"] != "active" or s["registeredDaa"] > cp["daa"] or
+               s["collateralSompi"] < SEAT_PRINCIPAL for s in slots):
+            reasons.append("mad2_service_status_or_collateral")
+        if not all(s["coversCollateral"] for s in slots):
+            reasons.append("mad2_service_utxo_below_collateral")
 
     fee = coins[-1]
     require(uint(fee['blockDaaScore']) and type(fee['isCoinbase']) is bool

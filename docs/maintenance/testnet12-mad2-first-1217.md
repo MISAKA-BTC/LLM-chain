@@ -69,3 +69,11 @@
 09:07 JST、seat5の b6abeac4e の `misaka-dnsseeder` で、固定旧設定（SHA256 `39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9`）をネットワークから隔離し、`--network-id testnet-12 --override-params-file … --check-profile` を実行した。終了0、標準エラー0 B。DAA 31,195の4台が返したgenesis・params・scheduleと一致した。旧identityは `5de80e64b63572de0cbf1a09679034e3a1765166e8249d3a88f8e29891215bb5`。[バイナリ、入力、出力、照合結果](../evidence/palw/testnet12-fence-30835-rc1/ledger-1217.json)。
 
 事前検査は形式が正しくてもこの値と違えば拒否する。委員・担保の診断理由も保存する。新設定のネイティブ検査、他の境界との衝突、署名前の同一選択点での各担保の未使用・原額・登録時点・凍結状態と市場の適格性は別途照合する。今回の資料は署名同意や発効入力に使えない。
+
+## 4件の担保額と現存UTXO
+
+09:16:04〜13 JST、[4台の照合と試験記録](../evidence/palw/testnet12-fence-30835-rc1/services-1217.json)。選択DAA 31,199、Blue 127,752、親31,198。委員未登録、採掘認可0/7。公開原票の席順0・5・7・6で、4件とも登録DAA 0、active、共通候補のoperatorと一致した。UTXOは各93,906,321,001,040 sompi、台帳の担保全額との差は順に100,000,000・0・0・0 sompi。差額を使用可能額とは扱わない。
+
+`--smol-binding` を指定すると、役務元本との比較に加え、4件の `getPalwBondDetail` の登録DAA・状態・operator・担保額を照合する。旧版の [共通候補選定](../../consensus/core/src/palw_tb1/common_role.rs) は凍結中の担保を除外する。詳細RPC単独には凍結行・sinkがなく、前後の選択点と次ブロック時計を照合しても署名時の状態は保証できない。所有者の同意、独立性、利用枠と凍結状態の最終確認、実拘束は未確認。
+
+Macの初回はテスト用RPCのインデント誤りで読込み不可、修正後26件成功。Linuxの初回は検査用ディレクトリの証跡ファイル不足。既存固定資料を補い、観測26件と事前検査10件成功。両OSの事前診断は終了1、出力SHA256一致。ae5f127e5のprofile指定時の紐付けと予算の照合はMac 36件成功。実際の登録・受理は未実証。

@@ -263,7 +263,7 @@ def _collect_once(peers, exposures, model_ids=None, smol_binding=False):
                                       exposureSompi=candidates["exposureSompi"])
                 if int(exposure) == gate.SERVICE_BOND_SOMPI:
                     from testnet12_mad2_funding import capture
-                    view["mad2Funding"] = capture(peer, candidates, gate.OLD_CUT)
+                    view["mad2Funding"] = capture(peer, candidates, gate.OLD_CUT, details=smol_binding)
         if smol_binding:
             view["smolBinding"] = smol_binding_read(peer, view["modelAdmissions"][smol.CLASS],
                                                     before["checkpoint"], origin[2])
@@ -302,7 +302,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ports", type=int, nargs=4, required=True)
     parser.add_argument("--model-id", action="append", help="repeat for each model; probes the original service bond")
-    parser.add_argument("--smol-binding", action="store_true", help="also compare SmolLM2 binding, registrant and fee candidates")
+    parser.add_argument("--smol-binding", action="store_true", help="also compare SmolLM2 binding, registrant, fee candidates and service bond collateral")
     probes = parser.add_mutually_exclusive_group()
     probes.add_argument("--candidate-exposure-sompi", type=int,
                         help="additional read-only TB1 candidate probe at the requested exposure")

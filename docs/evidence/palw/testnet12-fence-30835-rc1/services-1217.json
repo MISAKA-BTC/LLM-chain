@@ -1,0 +1,179 @@
+{
+  "diagnosticOnly": true,
+  "isolated": {
+    "active": 8,
+    "auxiliaryGap": {
+      "stopped": "unregistered node",
+      "unixNs": 1797466508561971000
+    },
+    "chain": {
+      "block": "a476705ca6470348291f223463583008bb9ba90cceb215b896a8100d68373c43c0cc7d9b51716660d9ebabf3064546acade42d9c3b2f61fb538c111104b503bb",
+      "blue": 690,
+      "daa": 344,
+      "virtualDaa": 344
+    },
+    "closeExitCodes": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "confirmed": 321,
+    "confirmedManifest": "06250752134cf44f5c3c7188fdc8f60ee20bed442808242bd81d0bd6128e3fad",
+    "elapsedSeconds": 1388.3795344999526,
+    "freeBytes": 45002817536,
+    "initialReady": true,
+    "resumedTelemetryFirstLineSha256": "952e91a68e26335df293e58fd36f358ce0199739b20001d08ab4d7376e70f48a",
+    "retainedDatabases": true,
+    "runtimeReceipts": {
+      "active-fresh-eight-ack.json": "c770235f19e7309c62e30a4606a6c5b173336b43501ad0b546468b4136b9920f",
+      "active-processes.json": "2b82e6e53423c446bfad6f5ac2e4d91b0d83f3084ea407f7f17611e655deb33c",
+      "early-clock.json": "ee2ad2af8ca084be2b70c503f65b0c83f267b849f98bd641e4dd4b6fc8ee5203",
+      "eight-holder-services-ready.json": "4c4af0398d8e9dac4300de4dbed56cd416bdcd729f5b508186fe1edb6ba980f9",
+      "initial-ready-gate.json": "65c16052af9a43570d59ff1577727e1feb7efa93809a355742c26ad4988fce0a",
+      "native-close-1797466417871418000.json": "c3283e3ba950db6d0b154101054394a4267bd2f560224742f2770845c13636cc",
+      "seasoning-start.json": "6b3100b8fc661801e80bd29ec1d5213304794615279a07ef4e85d792bd5a5e44"
+    },
+    "stage": {
+      "setupUsedSeconds": 1155.2550188750029,
+      "stage": "post-setup-native-epoch-wait",
+      "unixNs": 1797466535696738000
+    }
+  },
+  "observedAt": "2026-12-17T09:19:31.880278+09:00",
+  "public": {
+    "after": "2026-12-17T00:16:13.505036+00:00",
+    "before": "2026-12-17T00:16:04.172816+00:00",
+    "checkpoint": {
+      "block": "574dcd8010a7f74c98ec46cd90c3661374ea05f3c40cc5556e46c15e575df6aded3a050ec4c1cee55550d288aaaf67ac713b1a9a1451fd373a93bae3b30371e2",
+      "blue": 127752,
+      "daa": 31199,
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "palwCommitment": "6da4eeb60c548ad8229ab2e38f3c0c7c8cac38eb1f4ee72705270168a86b452d5537699193164ad22ce69b269fb83d98d138554ec6fe0f4a57ccd02cb42d06a8",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "parent": "de6f3cff94c1e58492d245a066dba56410ea9d35140fb945ed491a99277195337afc023057d4891b638311c08713ed72c32a954ac98fc9cea3325acaa352b8a5",
+      "parentDaa": 31198,
+      "parentStateRoot": "6da4eeb60c548ad8229ab2e38f3c0c7c8cac38eb1f4ee72705270168a86b452d5537699193164ad22ce69b269fb83d98d138554ec6fe0f4a57ccd02cb42d06a8",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "utxoCommitment": "e8b16bee954eef4b9c95b616b7ec98914af28721812b4bcf2d821ef5e3f04d73ef04f58894094fa60c9d2714d7c26a65d32d1bccd620bc0ebb9c9ca0abec21a4"
+    },
+    "firstEnrollment": {
+      "activationAuthorized": false,
+      "anchorComparison": "no_candidate",
+      "authorityReasons": [
+        "no_mad2_authority_before_original_expiry"
+      ],
+      "blockers": [
+        "no_candidate",
+        "native_overlay_and_fences_unverified",
+        "prospective_parent_state_and_history_unverified",
+        "crossing_edge_unverified"
+      ],
+      "candidateSha256": null,
+      "captureSha256": "9529b22e64e8de29094552e1b7bb898e42756e1ba5d19d5750d055653811b24c",
+      "diagnosticOnly": true,
+      "enrollmentAuthorized": false,
+      "firstEnrollment": {
+        "crossingParentVerified": false,
+        "enrollmentEligibilityProven": false,
+        "originalTermExpiredAtCommittedParent": true,
+        "parentHistoryMarkersPresent": false
+      },
+      "observedAt": "2026-12-17T00:16:13.505036+00:00",
+      "predecessorIdentity": "5de80e64b63572de0cbf1a09679034e3a1765166e8249d3a88f8e29891215bb5"
+    },
+    "funding": {
+      "commonInventorySha256": "5fcc86d498fe2c58f0c57b05e3aa81b66e2a0797ae3ac2d0a1116f4e5a7ed44b",
+      "consentFeeAmountScriptAndPriorDaaMatch": true,
+      "consentFeeAmountSompi": 6081608351,
+      "consentFeeBlockDaa": 19852,
+      "consentFeeCoinbase": true,
+      "consentFeeOutpoint": "001f1b7c467795292bcd846d5bfd48ca60fe4b4a2ac66ffa9185783866963915871771427de8985539804bdc144c9f56f0f99ab15a3997c2d9a990e715e8d705:1",
+      "consentFeeSpendabilityProven": false,
+      "enrollmentEligibilityProven": false,
+      "manifestSha256": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+      "ownerIndependenceProven": false,
+      "requiredTotalSompi": 80661332052,
+      "reservationMadeByProbe": false,
+      "seats": [
+        {
+          "amountSompi": 93906321001040,
+          "collateralSompi": 93906221001040,
+          "commonCandidateOperator": "0f00d433a4007afacf897c5320cc47471567933babb0ab48194f1b526fb79bfd60731de49bef3c8d219803c957284c8c26c5fa0fdad2a14d6e23394805a1a98f",
+          "coversCollateral": true,
+          "freezeVerified": false,
+          "operator": "0f00d433a4007afacf897c5320cc47471567933babb0ab48194f1b526fb79bfd60731de49bef3c8d219803c957284c8c26c5fa0fdad2a14d6e23394805a1a98f",
+          "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+          "present": true,
+          "registeredDaa": 0,
+          "slot": 0,
+          "status": "active"
+        },
+        {
+          "amountSompi": 93906321001040,
+          "collateralSompi": 93906321001040,
+          "commonCandidateOperator": "516ebdda19e09cf79a79472bd781918e80c8dbdf5c7d7dc2813af01633df1e0501242f0ab1f72571751dc996951dd710198341dfd6bac8d517b39f025088a8a3",
+          "coversCollateral": true,
+          "freezeVerified": false,
+          "operator": "516ebdda19e09cf79a79472bd781918e80c8dbdf5c7d7dc2813af01633df1e0501242f0ab1f72571751dc996951dd710198341dfd6bac8d517b39f025088a8a3",
+          "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+          "present": true,
+          "registeredDaa": 0,
+          "slot": 1,
+          "status": "active"
+        },
+        {
+          "amountSompi": 93906321001040,
+          "collateralSompi": 93906321001040,
+          "commonCandidateOperator": "0735c5fb617f66e19e2c5715e005f95579dbd8a6918d89ab03fde43dd2cee96e10af6b88e0234e84ab39e22b4719f1b82466d3a2ea0fcfc9902c9b80b437cb93",
+          "coversCollateral": true,
+          "freezeVerified": false,
+          "operator": "0735c5fb617f66e19e2c5715e005f95579dbd8a6918d89ab03fde43dd2cee96e10af6b88e0234e84ab39e22b4719f1b82466d3a2ea0fcfc9902c9b80b437cb93",
+          "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:7",
+          "present": true,
+          "registeredDaa": 0,
+          "slot": 2,
+          "status": "active"
+        },
+        {
+          "amountSompi": 93906321001040,
+          "collateralSompi": 93906321001040,
+          "commonCandidateOperator": "a38bb2ef8ec4ba41a9a4ff17ca50cafd9d31608206ddc777058e70a379f07809b958483bd06a10101a00bafa88ac4062eab404a5560d122d10c8511103a21afb",
+          "coversCollateral": true,
+          "freezeVerified": false,
+          "operator": "a38bb2ef8ec4ba41a9a4ff17ca50cafd9d31608206ddc777058e70a379f07809b958483bd06a10101a00bafa88ac4062eab404a5560d122d10c8511103a21afb",
+          "outpoint": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:6",
+          "present": true,
+          "registeredDaa": 0,
+          "slot": 3,
+          "status": "active"
+        }
+      ]
+    },
+    "readers": 4,
+    "reasons": [
+      "no_mad2_authority_before_original_expiry"
+    ]
+  },
+  "publicActivation": false,
+  "sha256": {
+    "check156.log": "6b75e718560881dd95cd09ff437540c4b2771d2a9ce7ffa35700ad61a079515e",
+    "check156b.log": "1e1298bb1a4a00d9039f56e6057bdce7790e04a8aa25218ecf81446e3bdd960c",
+    "check158/first.json": "76562c9e1aee786b0f8950644de9bbc4908d8a1368b8f415e219bd6f4478c1ef",
+    "check158/linux.log": "7df1eff794290ebda78dafbc1f7b2841c85e6e6b9f242d9dc9c04156ff914e25",
+    "check158/linux2.log": "73e33861d1239e066e95e044814e6ca9b197f13a3dacdf33050baea774815248",
+    "check159.log": "72b798b53d8674e2cb04a285d8d0e265abeadfa3abdb408d58e4f3c85b003f53",
+    "smol156b.json": "9529b22e64e8de29094552e1b7bb898e42756e1ba5d19d5750d055653811b24c"
+  },
+  "sourceFiles": {
+    "test_testnet12_mad2_first_preflight.py": "29661cef95664fbf33641c345427e1cd3bc1a834ee0e0623b35ab51002630b8e",
+    "test_testnet12_public_fence_observe.py": "e246133d314a1ea1b93a261179267be77d8dc6a954e38e27106d60dcf0f1671c",
+    "testnet12_mad2_first_preflight.py": "dbf84106c258764d4ebbe337b882a71a9f8ee32e564c2a3c274fab7e5bb356a6",
+    "testnet12_mad2_funding.py": "c6240eea49a1bb00dbaa144f7e541abcb736dcd7aa031af476365516a34b9abc",
+    "testnet12_public_fence_observe.py": "75c82464b6dfb83a370471592f5b35e415a990ac8b94cf7391314be0c84af9be"
+  }
+}

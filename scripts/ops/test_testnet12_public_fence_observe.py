@@ -29,6 +29,13 @@ class Peer:
             self.cohort.reads += 1
             self.cohort.tip = OLD if self.cohort.reads == 1 else NEW
             return {"sink": self.cohort.tip}
+        if method == "getPalwBondDetail":
+            i = funding.service_points(probe.gate.OLD_CUT).index(args["bond"])
+            row = dict(version=1, kind="palwBondDetail", bond=args["bond"], nowDaa=30640,
+                       operatorId=str(i+1)*128, status="active", registeredDaa=0, collateralSompi=AMOUNT)
+            if i == 0:
+                row.update(self.cohort.detail)
+            return dict(available=True, found=True, nowDaa=30640, viewJson=json.dumps(row))
         if method == "getPalwProducerFacts":
             assert args["withBond"] and args["classId"] == smol.CLASS
             assert f'{args["bondTransactionId"]}:{args["bondIndex"]}' == smol.REGISTRANT_BOND
@@ -87,6 +94,7 @@ class CandidateObservations(unittest.TestCase):
                                    activeContainerRegistrantBond=smol.REGISTRANT_BOND)
         self.cohort.binding_facts = {}
         self.cohort.binding_coin = {}
+        self.cohort.detail = {}
         self.peers = [Peer(self.cohort, i) for i in range(4)]
 
     def collect(self, amount=AMOUNT, models=None, *, binding=False):
@@ -139,6 +147,28 @@ class CandidateObservations(unittest.TestCase):
         self.assertEqual(row["containerStatus"], "matching")
         self.assertTrue(row["activeAddressMatches"] and row["feeCandidates"][0]["activeRegistrantScriptMatches"])
         self.assertFalse(row["enrollmentEligibilityProven"] or row["signingAuthorized"])
+
+    def test_binding_requires_full_collateral_even_above_service_principal(self):
+        self.cohort.detail["collateralSompi"] = AMOUNT + 1
+        report = self.collect(None, [smol.CLASS], binding=True)
+        self.assertIn("mad2_service_utxo_below_collateral", report["reasons"])
+        self.assertNotIn("mad2_service_utxo_absent_or_below_principal", report["reasons"])
+        rows = report["authorityObservation"]["mad2Funding"]["seats"]
+        self.assertFalse(rows[0]["coversCollateral"])
+        self.assertTrue(rows[1]["coversCollateral"])
+        self.assertFalse(any(row["freezeVerified"] for row in rows))
+
+    def test_service_details_validate_identity_clock_and_integer_fields(self):
+        for k, v in (("bond", OLD+":0"), ("nowDaa", 30639), ("operatorId", "0"*128),
+                     ("version", True), ("collateralSompi", True), ("registeredDaa", False)):
+            with self.subTest(k=k), patch.dict(self.cohort.detail, {k:v}), self.assertRaises(ValueError):
+                self.collect(None, [smol.CLASS], binding=True)
+
+    def test_service_bond_status_registration_and_distinct_operators(self):
+        self.cohort.detail.update(operatorId="2"*128, status="retiring", registeredDaa=30640)
+        report = self.collect(None, [smol.CLASS], binding=True)
+        self.assertIn("mad2_service_repeated_operator", report["reasons"])
+        self.assertIn("mad2_service_status_or_collateral", report["reasons"])
 
     def test_binding_unobserved_foreign_and_conflicting(self):
         self.cohort.binding.clear()
