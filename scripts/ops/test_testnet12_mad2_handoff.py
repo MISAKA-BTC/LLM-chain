@@ -1,0 +1,115 @@
+"""Synthetic review. Never touches a system unit, public DB or real profile."""
+from copy import deepcopy
+import json
+import os
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import test_testnet12_ordinary_launcher as fixtures
+from test_testnet12_public_fence_preflight import snapshot
+from testnet12_mad2_handoff import check_tip, first, gate, launch, review
+
+
+class Handoff(unittest.TestCase):
+    def setUp(self):
+        fixture = self.fixture = fixtures.OrdinaryLauncher()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        snap = snapshot(31000, 31001, "1"*128)
+        for n in snap["nodes"]:
+            n["selectedDaa"] = 31000
+        self.tip = dict(before=snap, after=deepcopy(snap), matchingPeers=4, history=gate.history_counts({}),
+                        nativePostStateRoot="3"*128, diagnosticOnly=True, atomicSnapshot=False,
+                        activationAllowed=False, crossingVerified=False, signingAuthorized=False)
+        self.stage = dict(version=1, genesis=gate.IDENTITY["genesis"], network=first.network_domain(gate.IDENTITY["genesis"]),
+                          prior_identity_id=first.PRIOR_IDENTITY, prior_params_id=gate.IDENTITY["params"],
+                          prior_schedule_id=gate.IDENTITY["schedule"], activation_daa=31004, admission_plan="4"*128,
+                          adoption_anchor=dict(block="1"*128, daa_score=31000, blue_score=31100, palw_state="3"*128))
+        governance = dict(service_until_exclusive=28714, admission_plan=self.stage["admission_plan"])
+        old = dict(palw_common_duty=dict(model_governance=governance))
+        original = json.dumps(old).encode()
+        self.prior = launch.OLD / "profile.json"
+        self.prior.write_bytes(original)
+        gate_patch = patch.object(gate, "PROFILE_SHA256", fixtures.digest(original))
+        gate_patch.start()
+        self.addCleanup(gate_patch.stop)
+        launch.previous.PROFILE = gate.PROFILE_SHA256
+        raw = json.dumps(dict(old, palw_mad2_first=self.stage)).encode()
+        self.digest = fixtures.digest(raw)
+        self.path = launch.NEW / f"mad2-{self.digest}.json"
+        self.path.write_bytes(raw)
+        self.native = dict(gate.IDENTITY, params="5"*64, schedule="6"*64,
+                           network="testnet-12", identity=first.PRIOR_IDENTITY)
+        output = json.dumps(self.native) + "\n"
+        self.receipt = fixtures.digest(output.encode())
+        seeder = launch.NEW / "misaka-dnsseeder"
+        seeder.write_text(f"""#!/bin/bash
+# {launch.CANDIDATE}
+[[ "$*" == '--network-id testnet-12 --check-profile --override-params-file {self.path}' ]] || exit 2
+echo '{output.strip()}'
+""")
+        seeder.chmod(0o700)
+        self.seeder = fixtures.digest(seeder.read_bytes())
+
+    def install_fixture(self, unit):
+        guard = f'[[ $(sha256sum "{self.prior}" | cut -d" " -f1) == {gate.PROFILE_SHA256} ]] || exit 78\n'
+        script = self.fixture.fixture(unit).replace("ARGS=(", guard + "ARGS=(")
+        launch.TEMPLATES[unit] = fixtures.digest(script.encode())
+        (launch.OLD / "start-candidate").write_text(script)
+        launch.stage(unit, self.fixture.sha)
+
+    def inspect(self, unit, **changes):
+        params = dict(node_sha=self.fixture.sha, seeder_sha=self.seeder, digest=self.digest,
+                      native_sha=self.receipt, tip=self.tip)
+        return review(unit, **(params | changes))
+
+    def test_preview_four_units_without_installing(self):
+        for unit in launch.TEMPLATES:
+            with self.subTest(unit=unit):
+                self.install_fixture(unit)
+                path = launch.NEW / "start-candidate"
+                original = path.read_bytes()
+                with patch.object(launch, "capture", wraps=launch.capture) as capture:
+                    result = self.inspect(unit)
+                script = capture.call_args.args[0]
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(result["launcherPreviewSha256"], fixtures.digest(script.encode()))
+                self.assertFalse(result["deploymentAuthorized"] or result["activationAllowed"])
+                self.assertEqual(script.count(str(self.path)), 2)
+                self.assertNotIn(str(self.prior), script)
+                cp = launch.previous.CHECKPOINT + self.native["params"]
+                self.assertEqual(cp in script, unit == launch.IBM)
+                self.assertNotIn(launch.previous.NEW_CHECKPOINT, script)
+                self.assertEqual(("export " + launch.ENV_CHECKPOINT + "=" + cp.split("=")[1]) in script,
+                                 unit == launch.RELAY)
+                if unit == launch.RELAY:
+                    body = script.replace(launch.previous.FINAL_EXEC, 'echo "$KASPAD_TRUSTED_CHECKPOINT"')
+                    for inherited in [launch.STALE_CHECKPOINT, launch.CURRENT_CHECKPOINT, "unexpected"]:
+                        proc = subprocess.run(["bash", "-s"], input=body, capture_output=True, text=True,
+                                              env=dict(os.environ, KASPAD_TRUSTED_CHECKPOINT=inherited))
+                        if inherited == "unexpected":
+                            self.assertEqual(proc.returncode, 78)
+                        else:
+                            self.assertEqual(proc.stdout.strip(), cp.split("=")[1])
+                path.unlink()
+
+    def test_reject_detached_or_legacy_sample(self):
+        for changes in [dict(nativePostStateRoot=None), dict(nativePostStateRoot="c"*128),
+                        dict(history={}), dict(history=self.tip["history"] | {"authority": False}),
+                        dict(history=self.tip["history"] | {"boundary": 1}), dict(matchingPeers=3),
+                        dict(activationAllowed=True), dict(atomicSnapshot=True)]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                check_tip(self.tip | changes, self.stage)
+        self.tip["after"]["nodes"][0]["importEpoch"] += 1
+        with self.assertRaises(ValueError):
+            check_tip(self.tip, self.stage)
+
+    def test_reject_changed_pins_and_launcher(self):
+        self.install_fixture(launch.IBM)
+        for field in ("node_sha", "seeder_sha", "digest", "native_sha"):
+            with self.subTest(field=field), self.assertRaises((ValueError, FileNotFoundError)):
+                self.inspect(launch.IBM, **{field: "7"*64})
+        (launch.NEW / "start-candidate").write_bytes(b"exit 0")
+        with self.assertRaises(ValueError):
+            self.inspect(launch.IBM)
