@@ -1,0 +1,87 @@
+{
+  "parent": {
+    "block": "81ea26c5f99a4e75fa03254019c551a076124a13135114d4d9947c9800b5acb16760ef7ae85cdda1c3f522fde5b42bdcdb0e57de323bbc7cd249f4f4a2cbb70c",
+    "parent": "e9b200868dc6876a2ad8723fce84aa64c15ba1c018e3914540358be37382c17ed6b6d4c9c04af401be6ffab8c243595e61ca2b30fc33ef05501bcbfa966a3026",
+    "daa": 31711,
+    "blue": 129697,
+    "palwCommitment": "ab21b1aee837ed8757e83df7d2b34a20ba877ac147029dfac5bca6762879e21562934b1e71dd32535ec9fd3a9b35d5a60eb2c1422b451b2e1aabbc8de1e14f7e",
+    "utxoCommitment": "edf3c127d4a939c16544ffbbcc18002c4c6494eb72fd989e3032d5bde60bfac38f7789df81b1e310333ca2c6cc830e86839bd5329b806ab05bd07d992a31beac"
+  },
+  "child": {
+    "block": "8a2f3ed9e2724a8ce068648c26f20726a53f785d19505d1b2ba9dbcbb963e1acd73a58baddb8a0c830f409c9c0e8b3a2110bd462297221f29dc0977541d3af3b",
+    "parent": "81ea26c5f99a4e75fa03254019c551a076124a13135114d4d9947c9800b5acb16760ef7ae85cdda1c3f522fde5b42bdcdb0e57de323bbc7cd249f4f4a2cbb70c",
+    "daa": 31711,
+    "blue": 129699,
+    "palwCommitment": "3405ea819559deb079b64fc8d0057f3c781bfe5d5ddd5fe8a23e6ab4db40ced2d79bb692fc2231a3c8637e20e3a2c83ab21f6ad4dff767be105e647e743ed4a0",
+    "utxoCommitment": "edf3c127d4a939c16544ffbbcc18002c4c6494eb72fd989e3032d5bde60bfac38f7789df81b1e310333ca2c6cc830e86839bd5329b806ab05bd07d992a31beac"
+  },
+  "peers": 3,
+  "observationSha256": "ce24caa6c1e279e55becda77f6fc1bb4e489fc8f601d1ae18a972fdacde9af20",
+  "classes": [
+    {
+      "name": "Qwen2.5-1.5B A16 2M",
+      "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+      "registeredDaa": 0,
+      "genesis": true,
+      "registeredBond": false,
+      "separateDecisionRequired": false
+    },
+    {
+      "name": "SmolLM2-135M",
+      "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "registeredDaa": 20946,
+      "genesis": false,
+      "registeredBond": true,
+      "separateDecisionRequired": true
+    },
+    {
+      "name": "Qwen2.5-1.5B family A16 2K",
+      "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+      "registeredDaa": 508,
+      "genesis": false,
+      "registeredBond": true,
+      "separateDecisionRequired": true
+    },
+    {
+      "name": "Llama-3.2-3B-Instruct Uncensored",
+      "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+      "registeredDaa": 5806,
+      "genesis": false,
+      "registeredBond": true,
+      "separateDecisionRequired": true
+    },
+    {
+      "name": "Qwen2.5-1.5B A16 8K",
+      "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+      "registeredDaa": 0,
+      "genesis": true,
+      "registeredBond": false,
+      "separateDecisionRequired": false
+    },
+    {
+      "name": "PALW-BASE-0",
+      "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+      "registeredDaa": 0,
+      "genesis": true,
+      "registeredBond": false,
+      "separateDecisionRequired": false
+    },
+    {
+      "name": "SmolLM2-1.7B-Instruct",
+      "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "registeredDaa": 2002,
+      "genesis": false,
+      "registeredBond": true,
+      "separateDecisionRequired": true
+    }
+  ],
+  "collectionSizes": {
+    "classes": 7,
+    "kernel-aux-v32": 125,
+    "bonds": 26
+  },
+  "registrantBondAndKeyMatched": true,
+  "noMarketOrMigrationRows": true,
+  "enrollmentEligibilityProven": false,
+  "activationAuthorized": false
+}
