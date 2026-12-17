@@ -1,0 +1,288 @@
+{
+  "at": "2026-12-17T10:36:03+09:00",
+  "candidateLinux": {
+    "commit": "846fca09e88e2e9de623207d595047a1b255fb17",
+    "gate": 180,
+    "inputsSha256": "e17a00703bcf20f72859d468c5ab13164deadbfbfa9dd0f71504a2e6121b4cdd",
+    "plannedTests": 104,
+    "releaseReady": false,
+    "testLinkOnly": "cc -nodefaultlibs ... -lstdc++",
+    "typeCheckStarted": "2026-12-17T10:32:06+09:00"
+  },
+  "hoursFor100AtObservedRate": 4.53,
+  "isolatedRecovery": {
+    "commit": "5b9f0da2600509a3f1480e72faeca8539c2a1d6b",
+    "epoch": 1,
+    "launched": false,
+    "linux": {
+      "logSha256": "6f3d11b7adc0bc4b8ae69941b0c620946224b00b631e355ae6475eb2f5fd87c3",
+      "tests": 11
+    },
+    "mac": {
+      "logSha256": "1994289d9ada87c20a9abce198307a930b78979ef351fc38887094f9f403b7c4",
+      "tests": 11
+    },
+    "preflightExit": 0,
+    "preflightSha256": "5ebbb9a2d5d33850c30b1419acc88ca18411fb1c08d120e2e7a92ba095f3bc21",
+    "publicJoinVerified": false,
+    "quarantine182": "e05bf7638900f4aa0a5a7eb01a8230fc5a915e3dd3ceffc6130e67b33eff734d",
+    "resume181": "25df69505bc072ca53f67dc339c23f5bf8a2ebeb7aefc5cc2f95552d176401be",
+    "targetDaa": 24338
+  },
+  "macFollowUp": {
+    "commit": "72c77186e8f480af0c6e9c7693d5e3830a9fc9e5",
+    "ended": "2026-12-17T10:36:49+09:00",
+    "integratedCommit": "846fca09e88e2e9de623207d595047a1b255fb17",
+    "integratedTestsStarted": "2026-12-17T10:37:08+09:00",
+    "isolated": true,
+    "results": {
+      "batch": {
+        "exit": 0,
+        "sha256": "68dd4c8f2f35faa6216310848c1250406b8ddd527aefdd632b4d7412d2060b3a"
+      },
+      "browser": {
+        "exit": 0,
+        "results": [
+          {
+            "eligible": 73,
+            "massRefusals": 18,
+            "status": "pass",
+            "target": "web-core",
+            "terminalRefusals": 12,
+            "tested": 6,
+            "unsigned": true
+          },
+          {
+            "eligible": 73,
+            "massRefusals": 18,
+            "status": "pass",
+            "target": "web-sdk",
+            "terminalRefusals": 12,
+            "tested": 6,
+            "unsigned": true
+          }
+        ],
+        "sha256": "ab045d8a0c487b239d12b75538f4d74850b094b909d4642074fb7c167345ca3e"
+      },
+      "build": {
+        "exit": 0,
+        "sha256": "8f1bb5c70bccaa71593a804afe1b609bbc5169517a2ba5446abbe8c0e8c3c027"
+      },
+      "epoch38": {
+        "addressRemovals": 2,
+        "addressSubscriptions": 4,
+        "addresses": 2,
+        "daaEvents": 12,
+        "exit": 0,
+        "liveReconnectTested": false,
+        "matureSompi": 2131313,
+        "maturityEvents": 4,
+        "publicRollbackObserved": false,
+        "scans": 4,
+        "separatePendingSompi": 639214,
+        "sha256": "30bd2e9259edbb5df20f29f7bee169afd87c4951f07b839085285707d178887f"
+      },
+      "queue143": {
+        "exit": 0,
+        "sha256": "37efb3e67dbc47fc4906f27d19df76224740f344f00c7390851b64e9f86d0a35"
+      },
+      "rollback-coinbase": {
+        "addressRemovals": 2,
+        "addressSubscriptions": 3,
+        "daaEvents": 10,
+        "exit": 0,
+        "liveReconnectTested": false,
+        "outputs": 2,
+        "pendingSompi": 1343768,
+        "publicRollbackObserved": false,
+        "scans": 3,
+        "sha256": "158b379c552619eeb89b3d7163e9a56eef6ff10edaa2fbb87086a4b8a5b91404",
+        "transitions": 6
+      },
+      "wallet": {
+        "exit": 0,
+        "factsReads": 35,
+        "invalidated": 21,
+        "legacy": false,
+        "modes": [
+          "clear",
+          "unknown",
+          "reserved",
+          "clear"
+        ],
+        "notifications": 34,
+        "outputs": 3,
+        "sha256": "3fe80e2eb4e0b4ae0d181dfe08fd1cca60d3c5a0326241c30dc9d1e815a7c97c"
+      },
+      "walletweb": {
+        "exit": 0,
+        "results": [
+          {
+            "invalidated": 21,
+            "lockModes": [
+              "clear",
+              "unknown",
+              "reserved",
+              "clear"
+            ],
+            "notifications": 34,
+            "outputs": 3,
+            "status": "pass",
+            "target": "web-core"
+          },
+          {
+            "invalidated": 21,
+            "lockModes": [
+              "clear",
+              "unknown",
+              "reserved",
+              "clear"
+            ],
+            "notifications": 34,
+            "outputs": 3,
+            "status": "pass",
+            "target": "web-sdk"
+          }
+        ],
+        "sha256": "dcd4668a982fa708df2efc4b735aba29e88bac0ea04e5b781e7313aedd665219"
+      }
+    }
+  },
+  "macWasm": {
+    "commit": "72c77186e8f480af0c6e9c7693d5e3830a9fc9e5",
+    "nodejsSdkExit": 0,
+    "sdkLogSha256": "89f87f408f282b2976b08631c6f06559512f7a2efa747f53e42dd5d82002633b",
+    "sdkSeconds": 820,
+    "suiteComplete": false,
+    "webSdkExit": 0
+  },
+  "priorLinux": {
+    "commit": "72c77186e8f480af0c6e9c7693d5e3830a9fc9e5",
+    "logSha256": "b9ec3e0b1ac75ec703053950d89adee9ade97f798773d40d140071e11cdb1bba",
+    "reason": "Missing C++ runtime while linking the consensus test with prebuilt static RocksDB",
+    "receiverStarted": false,
+    "testBuildExit": 101,
+    "testBuildSeconds": 2396,
+    "typeCheckSeconds": 2480,
+    "typesSha256": "8b0d6d4d0af4a1461c8c8297c51a1110f76753ec71cfd9a752058c42e7411e76"
+  },
+  "publicReadOnly": [
+    {
+      "activationAllowed": false,
+      "crossing": null,
+      "currentAuthority": null,
+      "end": "2026-12-17T01:05:45.230938+00:00",
+      "executionVerified": false,
+      "inventoryVerified": false,
+      "matchingPeers": 4,
+      "miningAuthorized": 0,
+      "parentMad2": {
+        "activity": 0,
+        "authority": 0,
+        "boundary": 0,
+        "due": 0,
+        "generation": 0,
+        "opening": 0,
+        "registration": 0,
+        "seat": 0
+      },
+      "phase": "original",
+      "receiptMatched": false,
+      "registrations": 7,
+      "selected": {
+        "block": "c007cf2cd1c2d48c79114811b039dee22cf38559ff2408e3a9ee0b5b8801646d0626022494575ac21dcfca35f27fbb668adbcef39110825d4107ff4879771834",
+        "blue": 127823,
+        "daa": 31217,
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "palwCommitment": "03164a94198ddbcaa6ff0e28ed9f21c4ade78c922caac62e76bca072beefb69795f8453003c51125694270f80b34d868e65e56c4839e1d52dd93ee75a7f65d5d",
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "parent": "e9f56eb7cd3a1ab489a2672d1a4fd52090d384daf6596276e5b39eb5a29554312543ed7b7af02076576fa2257349a0596f1ec09e216a4171da6a3eb5c2d7bb60",
+        "parentDaa": 31216,
+        "parentStateRoot": "03164a94198ddbcaa6ff0e28ed9f21c4ade78c922caac62e76bca072beefb69795f8453003c51125694270f80b34d868e65e56c4839e1d52dd93ee75a7f65d5d",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+        "utxoCommitment": "de1f0135de83ada828984a826b64d477fbd262909763583bb7d56d0b3d24db6e98478f44e8309ebcd25ba923cca11ddb811298789671017f687d0b13c22bb1b6"
+      },
+      "sha256": "8a051176337cd2f07aa59231f16c840df414e78b047436a8a52a2a1c34dd9b30",
+      "signingAuthorized": false,
+      "start": "2026-12-17T01:05:38.678756+00:00"
+    },
+    {
+      "activationAllowed": false,
+      "crossing": null,
+      "currentAuthority": null,
+      "end": "2026-12-17T01:35:38.286389+00:00",
+      "executionVerified": false,
+      "inventoryVerified": false,
+      "matchingPeers": 4,
+      "miningAuthorized": 0,
+      "parentMad2": {
+        "activity": 0,
+        "authority": 0,
+        "boundary": 0,
+        "due": 0,
+        "generation": 0,
+        "opening": 0,
+        "registration": 0,
+        "seat": 0
+      },
+      "phase": "original",
+      "receiptMatched": false,
+      "registrations": 7,
+      "selected": {
+        "block": "fb699591294f110699bc7aac8c18a6a8ebbc48e8b00b285160e01540aee6561b6898424061027f745a6f5fdda4d0cb0ffa9ab0b2a6cb0765cf0b02ab9903755f",
+        "blue": 127865,
+        "daa": 31228,
+        "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+        "palwCommitment": "e71a1adf9634c0484403b61432320c6c9927f8f38fed665115767cf4cffbbda194a6c22aa808fe8b503f781c85a83b743e13e97d3d24be927c8ff82de2c6ddc6",
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "parent": "1dba0df6768cca49ef04a1ba30964cc99b17e8f6083baab957020190701a563d500146cbda879b9cd63f67d4017883c759672a912807e71e3b79a024fcdad798",
+        "parentDaa": 31227,
+        "parentStateRoot": "e71a1adf9634c0484403b61432320c6c9927f8f38fed665115767cf4cffbbda194a6c22aa808fe8b503f781c85a83b743e13e97d3d24be927c8ff82de2c6ddc6",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+        "utxoCommitment": "03b20172cee8cb0df1db57ca23164539423d119b3d55c8dcb9aff31655961575fd4dbf475a124eea1c878d4fc981fdd8d8952a987d8495750f7854a9bfaa54ff"
+      },
+      "sha256": "f3febaed5b1ed0948c3303558d939685c3acc4c2fa7e268ec2a8b23172db99c4",
+      "signingAuthorized": false,
+      "start": "2026-12-17T01:35:31.187298+00:00"
+    }
+  ],
+  "release": "HOLD",
+  "rewardReadback": {
+    "commit": "1b3aeaf0267915fda7f3eff0228a37964e6dbd2e",
+    "inputsSha256": "5d2d0f8bf4c0fab9a2c03e3eb8c28cc7eb5df52bf6bb493024b1fcf7d66e070c",
+    "linux": {
+      "logSha256": "b3475f05f81c302ce83e50854e3ef4e3740b3051ce52e8e49b369b2ef89c07f2",
+      "tests": 138
+    },
+    "mac": {
+      "logSha256": "7363742a7405e948b242fcd73cc961bf825ffdc1eb7aa12f120e274cac24d8a1",
+      "tests": 138
+    }
+  },
+  "scheduledCut": null,
+  "seconds": 1793.055451,
+  "selectedDaaDelta": 11,
+  "unsigned": {
+    "commit": "b04aa2bb19141dd93c792269ea528e40154f802f",
+    "inputs": {
+      "control": "de750e812e4492aef9ad93a0f5a60d5566f29c48",
+      "createdGenesis": false,
+      "historicalCounts": {
+        "genesis": 8,
+        "manifestSha256": 8,
+        "premineTxid": 8
+      },
+      "launchAuthorized": false,
+      "ledgerWrites": false,
+      "native": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "session32Separate": true,
+      "signature": false,
+      "sourceFiles": 31,
+      "stackKiB": 65520
+    },
+    "mac": {
+      "logSha256": "9064c17870b435202d1ad675a1e4793973da0084e2c0798c1c81c68215bf7d1a",
+      "tests": 235
+    }
+  }
+}

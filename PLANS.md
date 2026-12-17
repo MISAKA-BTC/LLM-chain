@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月17日 10:36 JST　公開保留**　旧版4台はDAA 31,228で一致、認可0/7。隔離のClaim 0/2。Linuxは846fca09eの型検査、104件、通常release、既存受信DBの順。5b9f0da26で世代1と受理IDを固定し、再起動後に旧会計を比較する。[記録と見通し](docs/maintenance/testnet12-sessions-1216.md#t12-1217-1036)。
+
 **12月17日 10:19 JST　公開保留**　plan32は無人推論2回、開始間隔609.143616秒。両方落選しClaim 0/2、8台停止・DB保全。Linux回帰とMacのWASMをコンパイル中。公開4台の採掘認可0/7。[実測と残件](docs/maintenance/testnet12-sessions-1216.md)。
 
 **12月17日 10:12 JST　公開保留**　plan32は1件目で推論し抽選落選、Claim 0/2。後継Jobの準備に移行。2件限定のためこの会期だけで合格できない。公開の旧報酬68行は台帳から再出力して一致。[実測と対象版](docs/maintenance/testnet12-sessions-1216.md)。
