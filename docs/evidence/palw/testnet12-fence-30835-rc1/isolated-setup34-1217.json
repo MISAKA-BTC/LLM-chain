@@ -1,0 +1,30 @@
+{
+  "all321Allocated": true,
+  "blue": 384,
+  "capitalEffective": false,
+  "capitalIncludedEpochZero": true,
+  "daa": 191,
+  "initialFourKeysSelected": true,
+  "initialRecoverySelected": true,
+  "matchingPeers": 4,
+  "maxSetupSeconds": 3000,
+  "modelYesSelected": true,
+  "normalWorkersStarted": false,
+  "originalEffectiveDaa": 1452,
+  "originalExecDeadlines": [
+    1482,
+    1822
+  ],
+  "publicActivity": false,
+  "session": 34,
+  "setupObservedAt": "2026-12-17T03:45:52.556157+00:00",
+  "setupSha256": "ec5962796d9223137638331934f300dd9427f03a924d8c29adf4b77ff9f1713c",
+  "sourceCommit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "status": "INITIAL_SETUP_SELECTED",
+  "unassistedSuccesses": 0,
+  "workerPreparationHandoff": {
+    "setupUsedSeconds": 1172.7082536249654,
+    "stage": "post-setup-native-epoch-wait",
+    "unixNs": 1797479274362200000
+  }
+}
