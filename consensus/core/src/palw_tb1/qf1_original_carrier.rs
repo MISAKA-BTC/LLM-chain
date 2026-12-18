@@ -22,6 +22,8 @@ use sha3::{Digest, Sha3_512};
 
 pub mod template_packet;
 mod owned;
+mod horizons;
+pub use horizons::check_winner_horizons;
 use crate::palw_gc2::original::{OriginalAnnex, VerifiedOriginalInput, VerifiedOriginalPacket};
 
 pub const TAG: &[u8; 8] = b"TB1ORG01";
@@ -325,16 +327,7 @@ impl Qf1OriginalAdmission {
             if super::winner_clock::source_body_size(block)? > policy.source_body_bytes { return None; }
             policy.deadlines(block.header.daa_score, registration.deadline_exclusive_daa, registration.quote?.deadline)
         }).map(|window| window.ok_or("Original too late for signed Court horizons")).transpose()?;
-        if let Some(terms) = registration.post_final {
-            let clock = clocks.ok_or("post-Final Original lacks Court funding")?;
-            let last = terms.latest_adjudication_daa(storage_policy.ok_or("missing post-Final Court policy")?)
-                .ok_or("post-Final adjudication deadline overflow")?;
-            if block.header.daa_score > terms.last_final_daa
-                || terms.notice_until(terms.last_final_daa).is_none_or(|end| end > clock.notice_until)
-                || clock.hard_until < last || clock.liability_until < last || clock.material_until < last {
-                return Err("post-Final responsibilities exceed the Original reservation".into());
-            }
-        }
+        horizons::check_post_final(registration.post_final, storage_policy, clocks)?;
         let supplier = match (registration.court_policy, clocks) {
             (Some(policy), Some(ends)) => super::material_supplier::consent(parent, &block.transactions, chain, &reference,
                 &registration.key, original.body, policy, ends.liability_until)?,
@@ -678,10 +671,8 @@ fn check_original_submission_with_packet(
     let mut funded_local = None;
     let mut supplier_owner = None;
     let mut producer_owner = None;
-    if let Some(policy) = registration.court_policy {
-        let funded_until = registration.quote.ok_or("missing Court funding quote")?.deadline;
-        let clocks = policy.deadlines(daa, registration.deadline_exclusive_daa, funded_until)
-            .ok_or("Original too late for signed Court horizons")?;
+    let clocks = check_winner_horizons(&registration, daa)?;
+    if let (Some(policy), Some(clocks)) = (registration.court_policy, clocks) {
         let supplier = super::material_supplier::consent(parent, txs, &chain, &reference, &registration.key,
             original.body, policy, clocks.liability_until)?;
         supplier_owner = supplier.map(|(terms, _)| terms);

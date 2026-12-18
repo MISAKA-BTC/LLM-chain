@@ -755,15 +755,6 @@ pub fn paused_winner(
     Ok(true)
 }
 
-fn check_winner_horizons(registration: &ExecRegistration<'_>, daa: u64) -> Result<(), &'static str> {
-    if let Some(policy) = registration.court_policy {
-        let quote = registration.quote.ok_or("missing winner funding quote")?;
-        policy.deadlines(daa, registration.deadline_exclusive_daa, quote.deadline)
-            .ok_or("Original too late for signed Court horizons")?;
-    }
-    Ok(())
-}
-
 fn original_signing_bond<'a>(
     state: &'a PalwChainStateV2, registration: &ExecRegistration<'_>, key: PalwBondKeyV2,
     owner: &ml_dsa_87::MLDSA87KeyPair, producer: &ml_dsa_87::MLDSA87KeyPair,
@@ -1398,7 +1389,7 @@ async fn prepare_with_tip(
             _ => unreachable!("preparing Original was excluded"),
         })
     } else { None };
-    if preparing_original {
+    let court = if preparing_original {
         if let Some(tip) = tip_body
             && (Qf1OriginalAdmission::tip_carries_slot(&chain, state, &close, request.slot, tip)
                 || (gc2_profile.is_some() && gc2_tip_mentions_slot(tip, close.hash(), request.slot)))
@@ -1436,7 +1427,8 @@ async fn prepare_with_tip(
             }
             return Err("Original intake closed".into());
         }
-    }
+        registration.court_policy.zip(check_winner_horizons(&registration, intake_daa)?)
+    } else { None };
     let attempt = if gc2_profile.is_some() {
         if preparing_original {
             let proposal = gc2_proposal.ok_or("new GC2 work requires an online native proposal pinned to the selected context")?;
@@ -1798,10 +1790,6 @@ async fn prepare_with_tip(
             if supplier.is_some() != attribution.is_some() || (registration.local_evidence_policy.is_some() && supplier.is_none()) {
                 return Err("funded supplier offer differs from the registered Court policy".into());
             }
-            let court = registration.court_policy.map(|policy| {
-                policy.deadlines(intake_daa, registration.deadline_exclusive_daa, slot.quote.deadline)
-                    .map(|clocks| (policy, clocks)).ok_or("Original too late for signed Court horizons")
-            }).transpose()?;
             let supplier = if let (Some(offer), Some(attribution), Some((policy, clocks))) = (supplier, attribution, court) {
                 use kaspa_consensus_core::palw_tb1::material_supplier::{SupplierFunding, SupplierTerms};
                 check_fee_inputs(state, std::slice::from_ref(&offer.publication_fee))?;
