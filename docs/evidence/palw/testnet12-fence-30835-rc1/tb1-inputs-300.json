@@ -1,0 +1,151 @@
+{
+  "observedFrom": "2026-12-18T01:37:11.724112+00:00",
+  "observedUntil": "2026-12-18T01:38:29.371381+00:00",
+  "captureSha256": "dd70c8f30c47009e5b20c5799a569780b3ac1426622207a39a747251e9fc368e",
+  "peers": 3,
+  "point": {
+    "block": "e35971e39c70c33a30b2bdfc0a37112c235ac11c3f63dd798ec491f0fb7641c2edbaf957f297baf2fce56da0453f7f259ea7b65e58ced1a1ee38b1f8b9af2d59",
+    "parent": "4aca76b395ef9662ad46dd48d39c8648ce6ddb44040cffff09359c6a3f93a184bb76f7f94294a36c0fc2fe2cb6570052e860e3c8049f7ff8200c198d6047fa4a",
+    "daa": 31762,
+    "blue": 129863,
+    "palwCommitment": "ac2d529ccf4ee7448b68e290fd83f16b1865891b2ed89fc920a16ba1a56d18db2aced292b5dbaa6a84b28f91a8db9d8eda5373ef439223c48c6a141acec6e72f",
+    "utxoCommitment": "9d150f9e96e150a5374ec3dacf8215552851997706d1d08ada7d16a49d3c0c5576b3b1183ecdab0f6b3bf8a1fedda25262bc3a1ea489dd4d31315627d53739cf",
+    "virtualDaa": 31762,
+    "nowDaa": 31763
+  },
+  "committee": {
+    "bootstrapPreparation": {
+      "block": null,
+      "state": "absent"
+    },
+    "committeeSize": 4,
+    "commonAdmissionActiveNow": true,
+    "commonAdmissionFenceDaa": 22760,
+    "commonRolesActivationDaa": 24618,
+    "faultToleranceF": 1,
+    "fullProtocolFenceDaa": 22850,
+    "holderSelectionPolicy": "allEligibleBondOwners",
+    "initialRecovery": {
+      "state": "absent"
+    },
+    "kind": "palwTb1Committee",
+    "mad2PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+    "modelAdmissionBft": {
+      "authorityView": "mad2-admission",
+      "quorumRule": "2f+1",
+      "rosterSizeRule": "3f+1"
+    },
+    "network": "testnet-12",
+    "newFow1Panel": {
+      "claimRouteFromDaa": 22850,
+      "currentProtocolActive": true,
+      "policyId": "ea8f2bbbc51033cf42f5538b6d27b10b21f4ccf1c91a2a1fff13572ad7a2e8ed0089b0e00ac090736cb71b567ab23f2101808c5c8d230581bc4e204c2441fd81",
+      "rfc0008RequiredReplaySeats": 1,
+      "usesLegacyRegistryReadyThreshold": false
+    },
+    "nowDaa": 31762,
+    "qf1ActiveNow": true,
+    "qf1ReviewHoldLifted": true,
+    "scheduledPanelPolicyId": "45c05435508e0edc0a8802702eb0f7b5a8c07940119f3dc5b4468e61b763f853656b1a94e2afa530850858596f106df331a013801879e78f9dede94add40b759",
+    "scheduledTb1PlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+    "selectedTip": "e35971e39c70c33a30b2bdfc0a37112c235ac11c3f63dd798ec491f0fb7641c2edbaf957f297baf2fce56da0453f7f259ea7b65e58ced1a1ee38b1f8b9af2d59",
+    "selectedTipBlueScore": 129863,
+    "signatureAlgorithm": "ML-DSA-87",
+    "tb1BootstrapPlanId": "d352aa5b91b37314bc090e4eae41d2e40c346a1223af980df986cd4cb5d5b5fa7393f018c7b0e4d6c87b5c05a80accc16da30b84abe4f15c85b18924b0e0999f",
+    "tb1PanelPolicyId": "ea8f2bbbc51033cf42f5538b6d27b10b21f4ccf1c91a2a1fff13572ad7a2e8ed0089b0e00ac090736cb71b567ab23f2101808c5c8d230581bc4e204c2441fd81",
+    "timing": {
+      "execReleaseDeadlineExclusiveDaa": 23500,
+      "execReleaseFromDaa": 22950,
+      "execReleaseWindowAtTip": "expired",
+      "preparationCandidateBlue": 107017,
+      "preparationWindowAtTip": "expired",
+      "readyParentBlue": 107016,
+      "selectedTipBeforePreparationDaaCut": false,
+      "selectedTipIsReadyParent": false
+    },
+    "timingInput": "verified_plan",
+    "version": 1
+  },
+  "pool": {
+    "seats": 24,
+    "active": true,
+    "matchingProvisionalSeats": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "digest": "fff0643676d0723fd68cb6bd14e2fb67f83e086c26d245105f71c6a657a7b2c4"
+  },
+  "exposureSompi": 100000000,
+  "sameProvisionalBondsAsMad2": true,
+  "feeChecks": [
+    {
+      "stage": "bond-7",
+      "matches": true,
+      "feeCapSompi": 652062,
+      "palwLocked": false,
+      "stake": false,
+      "memPool": false,
+      "mature": true
+    },
+    {
+      "stage": "recovery",
+      "matches": true,
+      "feeCapSompi": 554025,
+      "palwLocked": false,
+      "stake": false,
+      "memPool": false,
+      "mature": true
+    },
+    {
+      "stage": "bond-0",
+      "matches": true,
+      "feeCapSompi": 652062,
+      "palwLocked": false,
+      "stake": false,
+      "memPool": false,
+      "mature": true
+    },
+    {
+      "stage": "bond-5",
+      "matches": true,
+      "feeCapSompi": 652062,
+      "palwLocked": false,
+      "stake": false,
+      "memPool": false,
+      "mature": true
+    },
+    {
+      "stage": "bond-6",
+      "matches": true,
+      "feeCapSompi": 652062,
+      "palwLocked": false,
+      "stake": false,
+      "memPool": false,
+      "mature": true
+    }
+  ],
+  "priorTotalFeeCapSompi": 3162273,
+  "distinctFromConsentInput": true,
+  "distinctFromEarlier135MOwnerScript": true,
+  "diagnosticOnly": true,
+  "spendingAuthorized": false,
+  "reservationMade": false,
+  "signingAuthorized": false,
+  "recoveryVerified": false,
+  "rejected": [
+    "who.peer",
+    "end",
+    "data.view.initialRecovery.state",
+    "data.view.bootstrapPreparation.block",
+    "data.view.selectedTipBlueScore",
+    "data.view.timingInput",
+    "data.pool.matchingProvisionalSeats",
+    "data.fees.0.memPool",
+    "data.fees.1.palwLocked",
+    "data.fees.2.matches",
+    "data.fees.3.stake",
+    "data.fees.4.mature"
+  ]
+}

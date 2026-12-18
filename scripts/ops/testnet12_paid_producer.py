@@ -165,3 +165,49 @@ def summarize(rows):
                 allocationEpoch=a["epoch"]["index"], nextEpochDaa=a["nextAllocationEpochDaa"],
                 activeAssignmentsAmongObserved=0, pendingAssignmentsAmongObserved=0, readyNow=0,
                 diagnosticOnly=True, signingAuthorized=False, operatorIndependenceVerified=False)
+
+
+def confirm(peers, rows, out):
+    """Open the exact earlier sink using the next selected child. Retry if the child is pending."""
+    from palw_devnet_spent import pinned_carriage
+    summarize(rows)
+    require(len(peers) == len(rows), "observer count mismatch")
+    cp = rows[0]["data"]["cp"]
+
+    def one(pair):
+        i, peer = pair
+        who = identity(peer)
+        require(who == rows[i]["who"], "observer or import epoch changed")
+        parent = selected(peer, cp["block"])
+        require(all(cp[k] == v for k, v in parent.items()), "pinned point changed")
+        tip = peer.call("getBlockDagInfo")["sink"]
+        if tip == cp["block"]:
+            return None
+        for _ in range(64):
+            child = selected(peer, tip)
+            if child["parent"] == cp["block"]:
+                break
+            tip = child["parent"]
+        else:
+            raise ValueError("selected point outside confirmation range")
+
+        def header(x):
+            return peer.call("getBlock", dict(hash=x["block"], includeTransactions=False))["block"]["header"]
+
+        filename = f"car{i}-{time.time_ns()}.bin"
+        with (out / filename).open("xb") as f:
+            car = pinned_carriage(peer, child["block"], f)
+        pair = dict(header=header(parent), child=header(child), carriage=car)
+        require(car["parent"] == cp["block"] and car["root"] == child["palwCommitment"]
+                and selected(peer, child["block"]) == child and identity(peer) == who,
+                "changed selection or imported state")
+        return pair, filename
+
+    with ThreadPoolExecutor(len(peers)) as pool:
+        captures = list(pool.map(one, enumerate(peers)))
+    if not all(captures):
+        return False
+    require(len({digest(c[0]) for c in captures}) == 1, "different confirmation points")
+    with (out / "native.json").open("x") as f:
+        json.dump(dict(captures[0][0], sample=rows[0]["data"], files=[c[1] for c in captures]), f, allow_nan=False)
+    return True

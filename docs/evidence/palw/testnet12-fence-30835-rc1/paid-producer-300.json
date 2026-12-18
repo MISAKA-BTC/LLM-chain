@@ -1,0 +1,355 @@
+{
+  "source": "196ecd60dfb7b603ee8c6babd4a288ea591493ec",
+  "probeSha256": "6ec6e73cde1be05ad4510f3e77173e0c82f93a43db497b894c2c6484cae87d32",
+  "watcherSha256": "fe281f80e97f6c082822d074e09457e7ef0c91cfda02c20c6e00398a4891ada7",
+  "selectedPace": {
+    "first": {
+      "time": "2026-12-17T22:06:03.161604+00:00",
+      "daa": 31684,
+      "blue": 129605
+    },
+    "last": {
+      "time": "2026-12-18T01:31:54.478853+00:00",
+      "daa": 31759,
+      "blue": 129855
+    },
+    "matches": 66,
+    "seconds": 12351.317249,
+    "secondsPerDaa": 164.68422998666665,
+    "hoursFromLastAtSameRate": {
+      "32080": 14.68,
+      "32800": 47.62,
+      "33520": 80.56
+    }
+  },
+  "replays": [
+    {
+      "directory": "current1797557199635780000",
+      "observation": {
+        "observedFrom": "2026-12-18T01:26:21.973464+00:00",
+        "observedUntil": "2026-12-18T01:26:39.628728+00:00",
+        "peers": 3,
+        "captureSha256": "9cf77b55f95548470a8d819d0f6f8de805c10b6f930205a325cc76610d84cb43",
+        "point": {
+          "block": "4fc46a458c7bf9618faebe1c6607642961849e2f7dbfa968b6539ba3b1cbd388f105f5c28120a4827e45fdab85e1a280b38e15c38eb41f2d6d680bf9651bc7d0",
+          "parent": "906347127a59dc54b61aee5b7755590bc5379645b94c74f4c2520b0cc4571b1b9f599fbb90c6abcc73614927630e493e7ea6285316e3e8e3df9b05f127ce8363",
+          "daa": 31758,
+          "blue": 129851,
+          "palwCommitment": "9f5c4dc6a37e4dca5c65401c9cb7d7d514d52a3f5d6e3c05ebf60b7de6b7c2280d17c4389de153f4f732a2b2cb478814b1c9742a61de37b11fe20efeec3a52e1",
+          "utxoCommitment": "9d150f9e96e150a5374ec3dacf8215552851997706d1d08ada7d16a49d3c0c5576b3b1183ecdab0f6b3bf8a1fedda25262bc3a1ea489dd4d31315627d53739cf",
+          "virtualDaa": 31758,
+          "nowDaa": 31759
+        },
+        "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "registeredTir": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+        "directAttemptExposureSompi": 320085221019,
+        "commonCandidatesAtExposure": 24,
+        "unspentCoveringCollateral": 25,
+        "registeredOwnerShortfallSompi": 100000000,
+        "waitingForAuthority": 24,
+        "committeeBondsInPool": 4,
+        "otherBonds": 20,
+        "otherBondsWithSeparateOwnerAndOperator": 20,
+        "distinctOtherOwnerKeys": 20,
+        "allocationEpoch": 18,
+        "nextEpochDaa": 32080,
+        "activeAssignmentsAmongObserved": 0,
+        "pendingAssignmentsAmongObserved": 0,
+        "readyNow": 0,
+        "diagnosticOnly": true,
+        "signingAuthorized": false,
+        "operatorIndependenceVerified": false
+      },
+      "native": {
+        "activationVerified": false,
+        "averageEpochs": 7,
+        "budgetOnlyReservations": 23,
+        "carriage": {
+          "bytes": 671889,
+          "parent": "4fc46a458c7bf9618faebe1c6607642961849e2f7dbfa968b6539ba3b1cbd388f105f5c28120a4827e45fdab85e1a280b38e15c38eb41f2d6d680bf9651bc7d0",
+          "root": "c603eb2737557adc04a99482b04faac9840189826399fd6cb09cfc5878f3419c6b504042e11096b6e65445fed1e49fddbe4960d271ecf307880a2f6aeadcdac5",
+          "sha256": "d9e68a7053a4da9e4b3afb7a49bb4e3a826a93a2d84b0e963c03c462127f2f86"
+        },
+        "child": "45631cc754bc122f4a5c0ef7fad65d6ebe2ea46136687a605debcc9f1e028219d6951f7dddc2ae7985c984104b51b42e39c447410887f2a4a71f4e6528dd2c5d",
+        "childBlue": 129852,
+        "childDaa": 31758,
+        "copies": 3,
+        "emptyAllocationBootstrap": true,
+        "epochDaa": 720,
+        "maxFullRewardSompiHistogram": {
+          "0": 1,
+          "10003611412063": 1,
+          "1300000000000": 1,
+          "1305903739613": 1,
+          "130902777778": 1,
+          "199990000000": 1,
+          "2000903342367": 1,
+          "312821327141": 7,
+          "501711956522": 1,
+          "9390622100104": 2,
+          "9390632100104": 6,
+          "9903611161773": 1
+        },
+        "operatingConditions": {
+          "fastJobProfile": false,
+          "gc2Manifest": false,
+          "gc2PublicActivation": false,
+          "leases": 0,
+          "nonCommitteeChecked": 20,
+          "nonCommitteePositive": 19,
+          "nonCommitteeSampleFull": 19,
+          "paidRegistrationTarget": true,
+          "pendingFastJobs": 0,
+          "postFinalPolicy": true,
+          "roleLeasesAtNextDaa": 0,
+          "tb1BootstrapPlan": true,
+          "tb1CommonRoles": true,
+          "tb1InitialRecoveryRecorded": false,
+          "tb1PanelPolicy": true,
+          "tb1RecoveryEnabled": true,
+          "winnerServiceCapacity": true
+        },
+        "parent": "4fc46a458c7bf9618faebe1c6607642961849e2f7dbfa968b6539ba3b1cbd388f105f5c28120a4827e45fdab85e1a280b38e15c38eb41f2d6d680bf9651bc7d0",
+        "parentBlue": 129851,
+        "poolsOnObservedCoins": [
+          {
+            "exposureSompi": 1,
+            "matches": 24
+          },
+          {
+            "exposureSompi": 320085221019,
+            "matches": 24
+          }
+        ],
+        "publicSigning": false,
+        "quoteHolds": {
+          "UnknownRegistration": 24
+        },
+        "registrantCases": 2,
+        "seasoningEpochs": 1,
+        "simulatedSompi": 100000000,
+        "testAmountResults": {
+          "Exhausted { dim: Reward }": 1,
+          "full": 23
+        },
+        "timelines": [
+          {
+            "exclusiveSubmissionEndDaa": 32080,
+            "promotionDaa": 32800,
+            "promotionEpoch": 20,
+            "submittedEpoch": 18
+          },
+          {
+            "exclusiveSubmissionEndDaa": 32800,
+            "promotionDaa": 33520,
+            "promotionEpoch": 21,
+            "submittedEpoch": 19
+          }
+        ],
+        "unattributedIncome": false,
+        "unauthorizedModelRow": false,
+        "unsignedBudgetCases": 50,
+        "verifiedBonds": 25
+      },
+      "rejectedViews": [
+        "who.peer",
+        "who.params",
+        "end",
+        "data.coins.sink",
+        "data.coins.virtualDaa",
+        "data.coins.outpoints.0.present",
+        "data.coins.outpoints.1.amount",
+        "data.probes.0.exposureSompi",
+        "data.pool.seats.0.operator",
+        "data.facts.0.capital.assigned",
+        "data.facts.1.capital.pending",
+        "data.facts.2.capital.sequence",
+        "data.facts.0.notReadyReason",
+        "data.facts.1.locked",
+        "data.facts.0.bondClaimExposure",
+        "data.admission.model.miningAuthorized",
+        "data.admission.authorityEnrolled",
+        "data.allocation.truncated",
+        "data.allocation.epoch.sumA"
+      ],
+      "rejectedNative": [
+        "header.blueScore",
+        "child.daaScore",
+        "carriage.root",
+        "sample.facts.0.keyDigest",
+        "sample.facts.0.bondCollateral",
+        "sample.facts.1.bondOperatorId",
+        "sample.facts.1.capital.pending",
+        "sample.coins.outpoints.0.amount",
+        "sample.allocation.nextAllocationEpochDaa"
+      ],
+      "auditSha256": "6a74832f69c19b4553a7647f93da9c472892149181cc1198073d972a361ee118",
+      "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+      "nativeInputSha256": "1b612e37ffc1182628075f69aa2da8b3b504c4cf3bf40de9776f0d5db1982619"
+    },
+    {
+      "directory": "repeat1797557781544840000",
+      "observation": {
+        "observedFrom": "2026-12-18T01:36:04.979806+00:00",
+        "observedUntil": "2026-12-18T01:36:21.536390+00:00",
+        "peers": 3,
+        "captureSha256": "8e1e3faa66fb575a6c82168a3fa7d70a8d63a777b592805c8e0662ca46be7e0b",
+        "point": {
+          "block": "08d0521f9f74368b3ebaaa22f14cd006c0a50936868fa86d05726aaaddfe8341d11040af7c9d1b49fc4e4c37bc1858ae0da5fd9983ea4b4fe6fb85ae6ee5164d",
+          "parent": "ea6ba8085b28ebcd51e894e03f8c39579a6bdb28906e8f98aa76e879ddf5f0f6471201ba33cf4f7619ecfa9cec4b2e51e1e91b1fdf803cbffd55a12fff34c383",
+          "daa": 31761,
+          "blue": 129861,
+          "palwCommitment": "869a01fd9cb542a726d80e6d3021a24e4e5edb3661da9ef7aa94eae66649c9b045d33e1f3b19db37f3bf7dc34f9c6fbedb126aca05b5e646be6b4ad5c3701df3",
+          "utxoCommitment": "9d150f9e96e150a5374ec3dacf8215552851997706d1d08ada7d16a49d3c0c5576b3b1183ecdab0f6b3bf8a1fedda25262bc3a1ea489dd4d31315627d53739cf",
+          "virtualDaa": 31761,
+          "nowDaa": 31762
+        },
+        "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "registeredTir": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+        "directAttemptExposureSompi": 320085221019,
+        "commonCandidatesAtExposure": 24,
+        "unspentCoveringCollateral": 25,
+        "registeredOwnerShortfallSompi": 100000000,
+        "waitingForAuthority": 24,
+        "committeeBondsInPool": 4,
+        "otherBonds": 20,
+        "otherBondsWithSeparateOwnerAndOperator": 20,
+        "distinctOtherOwnerKeys": 20,
+        "allocationEpoch": 18,
+        "nextEpochDaa": 32080,
+        "activeAssignmentsAmongObserved": 0,
+        "pendingAssignmentsAmongObserved": 0,
+        "readyNow": 0,
+        "diagnosticOnly": true,
+        "signingAuthorized": false,
+        "operatorIndependenceVerified": false
+      },
+      "native": {
+        "activationVerified": false,
+        "averageEpochs": 7,
+        "budgetOnlyReservations": 23,
+        "carriage": {
+          "bytes": 671889,
+          "parent": "08d0521f9f74368b3ebaaa22f14cd006c0a50936868fa86d05726aaaddfe8341d11040af7c9d1b49fc4e4c37bc1858ae0da5fd9983ea4b4fe6fb85ae6ee5164d",
+          "root": "bc7e0e951bfb2ad7f7fd7ea19c5eedca82424ff81864a8c1f17c54a25f682ef99f44f741849a86f155b6b3961c1c38ead254cb9812871083f748201a1e0ac36e",
+          "sha256": "25b42b111fbf9c39c2d761db6e252a354e9a9b6839c4380243afde890c50229a"
+        },
+        "child": "4aca76b395ef9662ad46dd48d39c8648ce6ddb44040cffff09359c6a3f93a184bb76f7f94294a36c0fc2fe2cb6570052e860e3c8049f7ff8200c198d6047fa4a",
+        "childBlue": 129862,
+        "childDaa": 31761,
+        "copies": 3,
+        "emptyAllocationBootstrap": true,
+        "epochDaa": 720,
+        "maxFullRewardSompiHistogram": {
+          "0": 1,
+          "10003611412063": 1,
+          "1300000000000": 1,
+          "1305903739613": 1,
+          "130902777778": 1,
+          "199990000000": 1,
+          "2000903342367": 1,
+          "312821327141": 7,
+          "501711956522": 1,
+          "9390622100104": 2,
+          "9390632100104": 6,
+          "9903611161773": 1
+        },
+        "operatingConditions": {
+          "fastJobProfile": false,
+          "gc2Manifest": false,
+          "gc2PublicActivation": false,
+          "leases": 0,
+          "nonCommitteeChecked": 20,
+          "nonCommitteePositive": 19,
+          "nonCommitteeSampleFull": 19,
+          "paidRegistrationTarget": true,
+          "pendingFastJobs": 0,
+          "postFinalPolicy": true,
+          "roleLeasesAtNextDaa": 0,
+          "tb1BootstrapPlan": true,
+          "tb1CommonRoles": true,
+          "tb1InitialRecoveryRecorded": false,
+          "tb1PanelPolicy": true,
+          "tb1RecoveryEnabled": true,
+          "winnerServiceCapacity": true
+        },
+        "parent": "08d0521f9f74368b3ebaaa22f14cd006c0a50936868fa86d05726aaaddfe8341d11040af7c9d1b49fc4e4c37bc1858ae0da5fd9983ea4b4fe6fb85ae6ee5164d",
+        "parentBlue": 129861,
+        "poolsOnObservedCoins": [
+          {
+            "exposureSompi": 1,
+            "matches": 24
+          },
+          {
+            "exposureSompi": 320085221019,
+            "matches": 24
+          }
+        ],
+        "publicSigning": false,
+        "quoteHolds": {
+          "UnknownRegistration": 24
+        },
+        "registrantCases": 2,
+        "seasoningEpochs": 1,
+        "simulatedSompi": 100000000,
+        "testAmountResults": {
+          "Exhausted { dim: Reward }": 1,
+          "full": 23
+        },
+        "timelines": [
+          {
+            "exclusiveSubmissionEndDaa": 32080,
+            "promotionDaa": 32800,
+            "promotionEpoch": 20,
+            "submittedEpoch": 18
+          },
+          {
+            "exclusiveSubmissionEndDaa": 32800,
+            "promotionDaa": 33520,
+            "promotionEpoch": 21,
+            "submittedEpoch": 19
+          }
+        ],
+        "unattributedIncome": false,
+        "unauthorizedModelRow": false,
+        "unsignedBudgetCases": 50,
+        "verifiedBonds": 25
+      },
+      "rejectedViews": [
+        "who.peer",
+        "who.params",
+        "end",
+        "data.coins.sink",
+        "data.coins.virtualDaa",
+        "data.coins.outpoints.0.present",
+        "data.coins.outpoints.1.amount",
+        "data.probes.0.exposureSompi",
+        "data.pool.seats.0.operator",
+        "data.facts.0.capital.assigned",
+        "data.facts.1.capital.pending",
+        "data.facts.2.capital.sequence",
+        "data.facts.0.notReadyReason",
+        "data.facts.1.locked",
+        "data.facts.0.bondClaimExposure",
+        "data.admission.model.miningAuthorized",
+        "data.admission.authorityEnrolled",
+        "data.allocation.truncated",
+        "data.allocation.epoch.sumA"
+      ],
+      "rejectedNative": [
+        "header.blueScore",
+        "child.daaScore",
+        "carriage.root",
+        "sample.facts.0.keyDigest",
+        "sample.facts.0.bondCollateral",
+        "sample.facts.1.bondOperatorId",
+        "sample.facts.1.capital.pending",
+        "sample.coins.outpoints.0.amount",
+        "sample.allocation.nextAllocationEpochDaa"
+      ],
+      "auditSha256": "6a74832f69c19b4553a7647f93da9c472892149181cc1198073d972a361ee118",
+      "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+      "nativeInputSha256": "ea334dce3a9c2f0dafc6b01142d52e992fa67c9ef2135fc3f2e5ea83711b72ab"
+    }
+  ]
+}
