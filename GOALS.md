@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 02:05 JST**　[第1回配備の照合記録](docs/evidence/palw/testnet12-fence-30835-rc1/cutover-420.json)。選択DAA 32,100で4台を停止。旧版で保存DBを隔離起動しチェックポイント一致を確認。MAD2境界32,101のRC3（d5390e9316）を4台に配備、起動済み。Host95は履歴再構築中（242秒で877/18,803件）。4台の発効一致・委員登録・モデル認可・有償Claimは未確認。再起動や旧版復帰は行わず、再構築後に4台の同一選択枝と境界の子を確認してから登録判定へ進む。
+
 **12月19日 00:49 JST**　[Linux RC3公開](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3)。main `155afc95fe`、ビルド元 `d5390e9316`。[全7ファイルを公開後に取得しサイズ・SHA256確認](docs/evidence/palw/testnet12-fence-30835-rc1/rc3-public-399.json)。通常設定でのノード参加用。公開4台の稼働版は7ad4e4638。空DBからの全履歴同期、MAD2初回登録、通常LLM採掘と有償Claimは未実証。
 
 [12月18日 23:40 JST　旧監査の役務照合](docs/maintenance/testnet12-palw-sessions-1218.md#roles370)　[3台の観測](docs/maintenance/../evidence/palw/testnet12-fence-30835-rc1/audit-roles-370.json)で追加候補5件、該当役務の稼働0件。
