@@ -195,9 +195,9 @@ impl Exchange {
         for index in order {
             worker.role_cursor = index + 1;
             let name = &candidates[index];
-            let generation = native.palw_producer_read_generation_v1();
+            let publication_generation = native.palw_producer_read_generation_v1();
             let Some(packet) = self.role_packet(worker, native, tip, import, &epoch, blue, seat, name)? else { continue; };
-            let clock = CandidateGuard::for_packet(&packet, generation)?;
+            let clock = CandidateGuard::for_packet(&packet, publication_generation)?;
             clock.check(native)?;
             let sources = if v7 {
                 let Some(pool) = fees.v7_role_sources.get(&(worker_policy, generation)) else { return Ok(None); };
