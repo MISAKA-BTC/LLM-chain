@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+**12月19日 05:45 JST**　d2bf7485b7で隔離定足数8通りを確認。abeadc9ec4で資本配賦前に市場移行を照合。Mac回帰453件合格、未配備。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit507)と[定足数・市場移行の検査](docs/maintenance/testnet12-palw-sessions-1218.md#quorum506)。
+
+Macで同じ4台分の保存入力を使い、新旧のモデル診断の出力がバイト一致したため旧registry469/auditを整理。新しいlimits473/auditを維持。今回の単体診断quorum506/auditも結果とハッシュを保存後に整理。2件とも通常ファイル、リンク数1、未使用を確認。実空きはそれぞれ12,672,900→12,713,832 KiB、12,615,852→12,711,388 KiB。ノード、DB、鍵、ビルドキャッシュは保全。
+
 **12月19日 05:36 JST**　e80a3c0aa8のMac診断で登録直後の未署名提案と投票期限を検査。既存依存を使用し、コミット検査と診断用のシンボル除去を維持。使用済みの単体診断バイナリのみハッシュ、リンク数、未使用を確認して整理。実空きはKiBで12,616,368→12,711,328、12,600,468→12,695,776。Linux配布版のビルド・配備なし。[4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit505)と[登録後の提案検査](docs/maintenance/testnet12-palw-sessions-1218.md#opening504)。
 
 **12月19日 05:29 JST**　d9c44c3645でモデル提案・投票の手数料署名前と送信依頼前に再確認を追加。公開側はRC3。[初回登録の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit501)と[後続の費用検査](docs/maintenance/testnet12-palw-sessions-1218.md#model503)。

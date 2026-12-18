@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 05:45 JST**　RC3の公開4台は選択DAA 32,180で一致。委員未登録、採掘認可0/7。第2回は候補固定前。残り2回を目標に予備込み2〜4回。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit507)と[定足数・市場移行の検査](docs/maintenance/testnet12-palw-sessions-1218.md#quorum506)。
+
 **12月19日 05:36 JST**　選択DAA 32,178で公開4台が一致。初回委員未登録、認可0/7。[4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit505)と[登録後の提案検査](docs/maintenance/testnet12-palw-sessions-1218.md#opening504)。
 
 **12月19日 05:29 JST**　公開4台は選択DAA 32,174で委員未登録、認可0/7。[初回登録の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit501)と[後続の費用検査](docs/maintenance/testnet12-palw-sessions-1218.md#model503)。
