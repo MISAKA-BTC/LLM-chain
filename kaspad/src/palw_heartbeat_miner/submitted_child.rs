@@ -1,35 +1,96 @@
 //! Last solved child for a local operator packet or historical permit.
 //! The journal is only a pointer. The native block store determines whether a retry is needed.
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::Path,
 };
 
-pub(super) fn read(permit: &Path, parent: [u8; 64]) -> io::Result<Option<[u8; 64]>> {
-    let mut file = match fs::File::open(permit.with_extension("submitted-child")) {
-        Ok(file) => file,
+fn invalid_record() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid or changed submitted-child record")
+}
+
+fn check_record(meta: &fs::Metadata) -> io::Result<()> {
+    if !meta.is_file() || meta.len() != 128 {
+        return Err(invalid_record());
+    }
+    #[cfg(unix)]
+    if meta.nlink() != 1 {
+        return Err(invalid_record());
+    }
+    Ok(())
+}
+
+fn read_pointer(path: &Path) -> io::Result<Option<[u8; 128]>> {
+    let before = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
-    if file.metadata()?.len() != 128 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid submitted-child record"));
+    check_record(&before)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let mut file = options.open(path)?;
+    let opened = file.metadata()?;
+    check_record(&opened)?;
+    let mut bytes = [0; 128];
+    file.read_exact(&mut bytes)?;
+    let after = fs::symlink_metadata(path)?;
+    check_record(&after)?;
+    #[cfg(unix)]
+    {
+        let identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec());
+        if identity(&before) != identity(&opened) || identity(&opened) != identity(&after) {
+            return Err(invalid_record());
+        }
     }
-    let mut recorded_parent = [0; 64];
-    let mut child = [0; 64];
-    file.read_exact(&mut recorded_parent)?;
-    file.read_exact(&mut child)?;
-    Ok((recorded_parent == parent).then_some(child))
+    Ok(Some(bytes))
+}
+
+fn require_idle(permit: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(permit.with_extension("submitted-child.tmp")) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+        Ok(_) => Err(io::Error::other("pending submitted-child record; reconcile before submission")),
+    }
+}
+
+pub(super) fn read(permit: &Path, parent: [u8; 64]) -> io::Result<Option<[u8; 64]>> {
+    require_idle(permit)?;
+    let record = read_pointer(&permit.with_extension("submitted-child"))?;
+    require_idle(permit)?;
+    let Some(bytes) = record else { return Ok(None) };
+    Ok((bytes[..64] == parent).then(|| bytes[64..].try_into().expect("fixed child length")))
 }
 
 pub(super) fn write(permit: &Path, parent: [u8; 64], child: [u8; 64]) -> io::Result<()> {
     let destination = permit.with_extension("submitted-child");
     let temporary = permit.with_extension("submitted-child.tmp");
+    let previous = read_pointer(&destination)?;
     let mut bytes = [0; 128];
     bytes[..64].copy_from_slice(&parent);
     bytes[64..].copy_from_slice(&child);
-    fs::write(&temporary, bytes)?;
-    fs::rename(temporary, destination)
+
+    // A partial write or an interrupted rename is evidence, even if it
+    // belongs to a different parent. Never truncate it on a later pass.
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temporary)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    if read_pointer(&temporary)? != Some(bytes) || read_pointer(&destination)? != previous {
+        return Err(invalid_record());
+    }
+    fs::rename(temporary, &destination)?;
+    #[cfg(unix)]
+    fs::File::open(destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.sync_all()?;
+    Ok(())
 }
 
 /// Bracket the journal write with the same authorization check for every
@@ -74,6 +135,56 @@ mod tests {
         fs::write(permit.with_extension("submitted-child"), [0; 5]).unwrap();
         assert_eq!(read(&permit, [2; 64]).unwrap_err().kind(), io::ErrorKind::InvalidData);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_write_blocks_reopen_and_preserves_both_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let permit = dir.path().join("vote.json");
+        let pointer = permit.with_extension("submitted-child");
+        let temporary = permit.with_extension("submitted-child.tmp");
+        write(&permit, [1; 64], [2; 64]).unwrap();
+        let old = fs::read(&pointer).unwrap();
+        for pending in [vec![], vec![7; 9], vec![8; 128]] {
+            fs::write(&temporary, &pending).unwrap();
+            assert!(read(&permit, [1; 64]).is_err());
+            assert!(read(&permit, [3; 64]).is_err());
+            assert!(write(&permit, [3; 64], [4; 64]).is_err());
+            assert_eq!(fs::read(&temporary).unwrap(), pending);
+            assert_eq!(fs::read(&pointer).unwrap(), old);
+            fs::remove_file(&temporary).unwrap();
+        }
+        fs::write(&pointer, b"incomplete").unwrap();
+        assert!(write(&permit, [3; 64], [4; 64]).is_err());
+        assert_eq!(fs::read(pointer).unwrap(), b"incomplete");
+        assert!(!temporary.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_pointer_or_temporary_is_never_used_or_replaced() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let permit = dir.path().join("proposal.json");
+        let saved = dir.path().join("prior");
+        fs::write(&saved, [9; 128]).unwrap();
+        for ext in ["submitted-child", "submitted-child.tmp"] {
+            let path = permit.with_extension(ext);
+            for kind in ["regular link", "dangling link", "hard link"] {
+                match kind {
+                    "regular link" => symlink(&saved, &path).unwrap(),
+                    "dangling link" => symlink(dir.path().join("absent"), &path).unwrap(),
+                    _ => fs::hard_link(&saved, &path).unwrap(),
+                }
+                let prior = fs::symlink_metadata(&path).unwrap().ino();
+                assert!(read(&permit, [9; 64]).is_err());
+                assert!(write(&permit, [3; 64], [4; 64]).is_err());
+                assert_eq!(fs::symlink_metadata(&path).unwrap().ino(), prior);
+                assert_eq!(fs::read(&saved).unwrap(), [9; 128]);
+                assert!(!dir.path().join("absent").exists());
+                fs::remove_file(path).unwrap();
+            }
+        }
     }
 
     fn run_ready<T>(future: impl std::future::Future<Output = T>) -> T {
