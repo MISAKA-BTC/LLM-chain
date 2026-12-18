@@ -384,25 +384,7 @@ def collect(peers, identity, stage, models, *, owner_stage_id=None, submission=N
                 "missing or changed first submission boundary")
 
     def inspect(peer, cp, parent, rows):
-        view = history(rows, stage, parent["daa"])
-        edge = crossing(peer, stage) if stage and cp["daa"] >= stage["activation_daa"] else None
-        if stage and edge is None:
-            a = stage["adoption_anchor"]
-            if pending_anchor(cp, a["block"], a["daa_score"], a["blue_score"]):
-                view["phase"] = "awaiting_child_of_anchor"
-        if edge and parent["daa"] < stage["activation_daa"]:
-            require(edge["block"] == cp["block"] and cp["parent"] == stage["adoption_anchor"]["block"],
-                    "unexpected_crossing_tip")
-            view["phase"] = "awaiting_child_of_crossing"
-        if submission is not None:
-            require(view["phase"] == "registered", "first submission unresolved; preserve inputs and do not retry")
-        if view["phase"] == "registered":
-            receipt = selected(peer, view["registrationBlock"])
-            require(receipt["daa"] == view["registrationDaa"] and receipt["blue"] <= parent["blue"],
-                    "wrong_registration_block")
-            view["pair"] = registration_evidence(peer, receipt, rows, stage, cp, owner_stage_id=owner_stage_id,
-                                                  submission=submission)
-        return dict(history=view, crossing=edge)
+        return inspect_history(peer, cp, parent, rows, stage, owner_stage_id=owner_stage_id, submission=submission)
 
     report = collect_four(peers, identity, models, inspect, stage)
     if submission is not None:
@@ -411,14 +393,59 @@ def collect(peers, identity, stage, models, *, owner_stage_id=None, submission=N
     return report
 
 
+def inspect_history(peer, cp, parent, rows, stage, *, owner_stage_id=None, submission=None):
+    view = history(rows, stage, parent["daa"])
+    edge = crossing(peer, stage) if stage and cp["daa"] >= stage["activation_daa"] else None
+    if stage and edge is None:
+        a = stage["adoption_anchor"]
+        if pending_anchor(cp, a["block"], a["daa_score"], a["blue_score"]):
+            view["phase"] = "awaiting_child_of_anchor"
+    if edge and parent["daa"] < stage["activation_daa"]:
+        require(edge["block"] == cp["block"] and cp["parent"] == stage["adoption_anchor"]["block"],
+                "unexpected_crossing_tip")
+        view["phase"] = "awaiting_child_of_crossing"
+    if submission is not None:
+        require(view["phase"] == "registered", "first submission unresolved; preserve inputs and do not retry")
+    if view["phase"] == "registered":
+        receipt = selected(peer, view["registrationBlock"])
+        require(receipt["daa"] == view["registrationDaa"] and receipt["blue"] <= parent["blue"],
+                "wrong_registration_block")
+        view["pair"] = registration_evidence(peer, receipt, rows, stage, cp, owner_stage_id=owner_stage_id,
+                                              submission=submission)
+    return dict(history=view, crossing=edge)
+
+
+def read_peer(peer, cp, virtual, models, inspect, stage):
+    parent = selected(peer, cp["parent"])
+    require(parent["daa"] == cp["parentDaa"], "parent_daa_changed")
+    rows = read_committed_court_rows(peer, cp)
+    evidence = inspect(peer, cp, parent, rows)
+    readings = [model_status(peer, key, cp, virtual) for key in models]
+    authority = readings[0][0]
+    require(all(same == authority for same, _ in readings), "model_authorities_differ")
+    authority_transition(rows, authority, cp, stage)
+    return dict(parent=parent, **evidence, currentAuthority=authority,
+                models=dict(zip(models, (v for _, v in readings), strict=True)))
+
+
 def collect_four(peers, identity, models, inspect, stage=None):
     """Read one committed parent per peer inside the same pair of stable snapshots."""
     gate.validate_model_ids(models)
     require(len(peers) == 4, "four_peers_required")
     block = peers[0].call("getBlockDagInfo")["sink"]
 
+    def read(peer, cp, virtual):
+        return read_peer(peer, cp, virtual, models, inspect, stage)
+
+    return collect_phases(peers, identity, block, observe, read)
+
+
+def collect_phases(peers, identity, block, read_fleet, read):
+    """Two complete, matched fleet snapshots enclosing every per-peer read."""
+    require(len(peers) == 4, "four_peers_required")
+
     def snapshot(pool):
-        report = observe(peers, block, map_peers=pool.map, include_selected_daa=True, include_parent_daa=True)
+        report = read_fleet(peers, block, map_peers=pool.map, include_selected_daa=True, include_parent_daa=True)
         cp = report["checkpoint"]
         for item in [cp, *report["nodes"]]:
             require(all(item[k] == identity[k] for k in gate.IDENTITY), "wrong_live_profile")
@@ -431,22 +458,10 @@ def collect_four(peers, identity, models, inspect, stage=None):
                 and len({n["virtualDaa"] for n in nodes}) == 1, "tip_changed")
         return report
 
-    def read(peer):
-        parent = selected(peer, cp["parent"])
-        require(parent["daa"] == cp["parentDaa"], "parent_daa_changed")
-        rows = read_committed_court_rows(peer, cp)
-        evidence = inspect(peer, cp, parent, rows)
-        readings = [model_status(peer, key, cp, virtual) for key in models]
-        authority = readings[0][0]
-        require(all(same == authority for same, _ in readings), "model_authorities_differ")
-        authority_transition(rows, authority, cp, stage)
-        return dict(parent=parent, **evidence, currentAuthority=authority,
-                    models=dict(zip(models, (v for _, v in readings), strict=True)))
-
     with ThreadPoolExecutor(4) as pool:
         before = snapshot(pool)
         cp, virtual = before["checkpoint"], before["nodes"][0]["virtualDaa"]
-        results = list(pool.map(read, peers))
+        results = list(pool.map(lambda peer: read(peer, cp, virtual), peers))
         after = snapshot(pool)
     require(before["nodes"] == after["nodes"] and before["checkpoint"] == after["checkpoint"], "import_or_tip_changed")
     require(len({json.dumps(v, sort_keys=True, allow_nan=False) for v in results}) == 1, "peer_views_differ")

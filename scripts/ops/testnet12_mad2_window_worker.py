@@ -38,6 +38,8 @@ def reply(reader, sequence, request):
 
 
 class Reader:
+    consensus = IDENTITY
+
     def __init__(self, rpc, expected, *, tracked=None):
         require(tracked is None or balances.digest(tracked) == balances.QUERY, "unexpected reward query")
         self.tracked = tracked
@@ -45,7 +47,7 @@ class Reader:
         self.who = identity(rpc)
         self.opened = self.confirmed = None
         require(sha256(self.who["peer"].encode()).hexdigest() == expected
-                and all(self.who[k] == v for k, v in IDENTITY.items()), "wrong ordinary reader")
+                and all(self.who[k] == v for k, v in self.consensus.items()), "wrong reader profile")
 
     def read(self, action, block):
         if action == "scan":

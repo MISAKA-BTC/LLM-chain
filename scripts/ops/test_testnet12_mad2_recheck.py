@@ -1,0 +1,114 @@
+"""Model the installed successor, selected crossing child and following header on four hosts."""
+from copy import deepcopy
+from hashlib import sha256, sha3_512
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import test_testnet12_mad2_cutover as fixture
+import testnet12_mad2_recheck as op
+import testnet12_mad2_recheck_worker as worker
+import testnet12_mad2_running as running
+from testnet12_mad2_owners import signing_point
+from testnet12_mad2_bundle import SOURCE
+
+scan = op.window.scan
+
+
+def sha(raw):
+    return sha256(raw.encode()).hexdigest()
+
+
+class Recheck(TestCase):
+    def setUp(self):
+        f = fixture.Cutover()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.inputs = data = f.run_capture()
+        self.enterContext(patch.object(op.window, "scan", scan))
+        prior, release = data["pins"], data["release"]
+        identity, stage = op.follow.check_inputs(data["original"], data["native"], prior["native"],
+                                                data["profile"], prior["profile"])
+        self.identity, self.stage = identity, stage
+        self.models = [f"{i:0128x}" for i in range(1, 8)]
+        anchor = stage["adoption_anchor"]
+        child = dict(block="b"*128, parent=anchor["block"], palwCommitment=anchor["palw_state"],
+                     daa=31002, blue=anchor["blue_score"]+1)
+        self.cp = dict(identity, block="c"*128, parent=child["block"], parentDaa=child["daa"],
+                       blue=child["blue"]+1, daa=31002, parentStateRoot="e"*128, palwCommitment="e"*128)
+        history = dict(counts=dict(op.follow.gate.history_counts({}), boundary=1), phase="boundary_only",
+                       stageId=sha3_512(op.follow.DOMAIN + op.follow.encoded(stage)).hexdigest())
+        view = dict(history=history, parent=child, crossing=child, currentAuthority=None,
+                    models={k: dict(miningAuthorized=False) for k in self.models})
+        self.rows, self.services, self.channels = {}, {}, {}
+        for u, port in op.PORTS.items():
+            svc = deepcopy(data["ordinary_after"][u]["service"])
+            svc["generationSha256"] = sha("new"+u)
+            self.services[u] = dict(identity, unit=u, service=svc, activationDaa=stage["activation_daa"],
+                                    sourceCommit=SOURCE, launcherSha256=data["launchers"][u],
+                                    diagnosticOnly=True, activationAllowed=False, signingAuthorized=False,
+                                    deploymentAuthorized=False, binarySha256=release["kaspad"],
+                                    cliSha256=release["misaka"], seederSha256=release["misaka-dnsseeder"],
+                                    nativeSha256=prior["native"], profileSha256=prior["profile"])
+            peer = sha(svc["peer"])
+            node = dict(identity, peer=svc["peer"], importEpoch=svc["importEpoch"])
+            self.rows[u] = dict(scan=dict(block=self.cp["block"], daa=31002, virtual=31003, parents=[self.cp["block"]]),
+                                open=[node, self.cp], confirm=dict(node, selectedDaa=31002, sink=self.cp["block"],
+                                                                  virtualDaa=31003),
+                                follow=dict(view=deepcopy(view), block=self.cp["block"], virtual=31003,
+                                            epoch=svc["importEpoch"], peer=peer))
+            channel = Mock(policy=op.digest(op.config(peer, port, identity, stage, self.models)), commit=f.operations)
+            channel.read.side_effect = lambda action, block=None, unit=u: deepcopy(self.rows[unit][action])
+            self.channels[u] = channel
+        self.unit = f.first
+
+    def collect(self, **opts):
+        return running.collect(self.channels, self.models, lambda: deepcopy(self.services),
+                               preconnected=True, **self.inputs, **opts)
+
+    def test_all_observations_are_fresh(self):
+        for _ in range(2):
+            report = self.collect()
+            self.assertEqual(signing_point(self.stage, report)["tip"], self.cp["block"])
+        for c in self.channels.values():
+            self.assertEqual([call.args[0] for call in c.read.call_args_list],
+                             ["scan","open","confirm","follow","open","confirm"] * 2)
+
+    def test_no_registration_or_different_model(self):
+        view = self.rows[self.unit]["follow"]["view"]
+        for change in (dict(currentAuthority={}), dict(history=dict(view["history"], phase="registered")),
+                       dict(models={}), dict(models={k: dict(miningAuthorized=True) for k in self.models})):
+            with patch.dict(view, change), self.assertRaises(ValueError):
+                self.collect()
+        with self.assertRaises(ValueError):
+            self.collect(submission=dict(importEpoch=0))
+
+    def test_stale_host_or_stage_or_mixed_code(self):
+        row = self.rows[self.unit]["follow"]
+        for change in (dict(epoch=99), dict(peer="0"*64), dict(virtual=31004), dict(block="f"*128)):
+            with patch.dict(row, change), self.assertRaises(ValueError):
+                self.collect()
+        for change in (dict(policy="a"*64), dict(commit="f"*40)):
+            with patch.multiple(self.channels[self.unit], **change), self.assertRaises(ValueError):
+                self.collect()
+
+    def test_disagreeing_parent_between_hosts(self):
+        self.rows[self.unit]["follow"]["view"]["parent"]["block"] = "d"*128
+        with self.assertRaisesRegex(ValueError, "peer_views_differ"):
+            self.collect()
+
+    def test_controlled_reader_and_no_reuse(self):
+        svc = self.services[self.unit]["service"]
+        who = dict(self.identity, peer=svc["peer"], importEpoch=svc["importEpoch"])
+        policy = op.config(sha(svc["peer"]), op.PORTS[self.unit], self.identity, self.stage, self.models)
+        with patch.object(worker.window, "identity", return_value=who):
+            reader = worker.Reader(Mock(), policy)
+        row = self.rows[self.unit]
+        reader.confirmed = (row["confirm"], self.cp)
+        with patch.object(op.follow, "read_peer", return_value=row["follow"]["view"]):
+            self.assertEqual(reader.read("follow", self.cp["block"]), row["follow"])
+            with self.assertRaises(ValueError):
+                reader.read("follow", self.cp["block"])
+        with self.assertRaises(ValueError):
+            op.config(sha(svc["peer"]), op.PORTS[self.unit], self.identity, None, self.models)
+        with self.assertRaises(ValueError):
+            op.transport.pack({}, {}, install=True, recheck=True)

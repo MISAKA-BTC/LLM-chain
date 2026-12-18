@@ -36,7 +36,7 @@ def inspect(unit, node, seeder, profile, native, launcher):
 
 
 def collect(peers, models, services, previews, *, ordinary_before, ordinary_after, tip, pins, original, profile, native,
-            release=None, launchers=None, submission=None):
+            release=None, launchers=None, submission=None, preconnected=False):
     """Bracket the live follow reader with local inspections using the pre-reviewed four previews."""
     compare(ordinary_before, previews, ordinary_after, pins=pins, original=original, profile=profile,
             native=native, tip=tip)
@@ -82,7 +82,13 @@ def collect(peers, models, services, previews, *, ordinary_before, ordinary_afte
         require(release is not None and follow.uint(submission["importEpoch"])
                 and submission["importEpoch"] == before[launch.IBM]["service"]["importEpoch"],
                 "first submission requires the original integrated issuer epoch")
-    report = follow.collect(peers, identity, stage, models, owner_stage_id=stage_id, submission=submission)
+    if preconnected:
+        import testnet12_mad2_recheck as recheck
+        require(preconnected is True and submission is None and release is not None, "pre-enrollment only")
+        report = recheck.collect(peers, identity, stage, models, before)
+        require(report["history"]["stageId"] == stage_id, "wrong committed stage")
+    else:
+        report = follow.collect(peers, identity, stage, models, owner_stage_id=stage_id, submission=submission)
     require(same(before, services()), "successor changed during RPC reads")
     for side in ("before", "after"):
         nodes = report[side]["nodes"]

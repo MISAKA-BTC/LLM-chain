@@ -20,7 +20,14 @@ ROOT = Path(__file__).resolve().parents[2]
 ENTRY = b"from testnet12_mad2_endpoint import main\nmain()\n"
 
 
-def sources(commit, *, artifacts=False, window=False, native=False, stopped=False, install=False):
+def _entry(artifacts, window, native, stopped, install, recheck):
+    flags = (artifacts, window, native, stopped, install, recheck)
+    require(all(type(v) is bool for v in flags) and sum(flags) <= 1, "ambiguous entry")
+    options = ("artifacts", "window_worker", "native_worker", "stopped", "install", "recheck_worker")
+    return "testnet12_mad2_" + (options[flags.index(True)] if any(flags) else "endpoint")
+
+
+def sources(commit, *, artifacts=False, window=False, native=False, stopped=False, install=False, recheck=False):
     """Collect only tracked local Python dependencies, including function-local imports."""
     require(len(commit) == 40 and all(c in "0123456789abcdef" for c in commit), "expected full operations commit")
     tree = subprocess.check_output(["git", "ls-tree", "-rz", commit, "--", "scripts/ops", "scripts/drills"], cwd=ROOT)
@@ -33,19 +40,7 @@ def sources(commit, *, artifacts=False, window=False, native=False, stopped=Fals
         if kind == "blob" and mode in ("100644", "100755"):
             blobs[path] = oid
     files = {}
-    entry = "testnet12_mad2_artifacts" if artifacts else "testnet12_mad2_endpoint"
-    if window:
-        require(not artifacts, "ambiguous entry")
-        entry = "testnet12_mad2_window_worker"
-    if native:
-        require(not artifacts and not window, "ambiguous entry")
-        entry = "testnet12_mad2_native_worker"
-    if stopped:
-        require(not artifacts and not window and not native, "ambiguous entry")
-        entry = "testnet12_mad2_stopped"
-    if install:
-        require(not artifacts and not window and not native and not stopped, "ambiguous entry")
-        entry = "testnet12_mad2_install"
+    entry = _entry(artifacts, window, native, stopped, install, recheck)
     queue = [entry]
     while queue:
         name = queue.pop()
@@ -71,27 +66,15 @@ def sources(commit, *, artifacts=False, window=False, native=False, stopped=Fals
     return files
 
 
-def pack(files, policy, *, artifacts=False, window=False, native=False, stopped=False, install=False):
+def pack(files, policy, *, artifacts=False, window=False, native=False, stopped=False, install=False, recheck=False):
     output = BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
         def write(name, content):
             archive.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
         for name, data in sorted(files.items()):
             write(name+".py", data)
-        entry = b"from testnet12_mad2_artifacts import main\nmain()\n" if artifacts else ENTRY
-        if window:
-            require(not artifacts, "ambiguous entry")
-            entry = b"from testnet12_mad2_window_worker import main\nmain()\n"
-        if native:
-            require(not artifacts and not window, "ambiguous entry")
-            entry = b"from testnet12_mad2_native_worker import main\nmain()\n"
-        if stopped:
-            require(not artifacts and not window and not native, "ambiguous entry")
-            entry = b"from testnet12_mad2_stopped import main\nmain()\n"
-        if install:
-            require(not artifacts and not window and not native and not stopped, "ambiguous entry")
-            entry = b"from testnet12_mad2_install import main\nmain()\n"
-        write("__main__.py", entry)
+        module = _entry(artifacts, window, native, stopped, install, recheck)
+        write("__main__.py", f"from {module} import main\nmain()\n".encode())
         write("policy.json", canonical(policy))
     return output.getvalue()
 
