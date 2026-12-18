@@ -152,6 +152,62 @@ mod tests {
         Publication { first: Some(first), epoch: 3, digest: blake2b_simd::blake2b(b"first") }
     }
 
+    // The callback models the result of the native template checks, not
+    // consent verification. Exercise the actual file watch, nonce window,
+    // cancellation signal and crash journal together without a live node.
+    #[tokio::test]
+    async fn install_during_empty_grind_never_creates_a_first_submission() {
+        use crate::palw_heartbeat_miner::{GrindOutcomeV1, grind_nonce_windows_v1, template_refresh};
+        use std::time::{Duration, Instant};
+        for solved in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("packet.json");
+            let mailbox = template_refresh::Mailbox::before_read(&path);
+            let refresh = template_refresh::Refresh::default();
+            let signal = refresh.clone();
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let grind = tokio::task::spawn_blocking(move || {
+                let mut first = Some(started);
+                grind_nonce_windows_v1(
+                    8, 4,
+                    |window| {
+                        assert_eq!(window, 0..4);
+                        first.take().unwrap().send(()).unwrap();
+                        let deadline = Instant::now() + Duration::from_secs(5);
+                        while !signal.requested() {
+                            assert!(Instant::now() < deadline);
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        solved.then_some(3)
+                    },
+                    || false,
+                    || signal.requested(),
+                )
+            });
+            ready.await.unwrap();
+            let pending = dir.path().join("pending");
+            fs::write(&pending, b"first").unwrap();
+            fs::rename(pending, &path).unwrap();
+            let packet = intent(h(3));
+            let installed = mailbox.on_install(|| {
+                let valid = packet.first.as_ref().unwrap().available(&path).is_ok()
+                    && blake2b_simd::blake2b(&fs::read(&path).unwrap()) == packet.digest;
+                std::future::ready(valid)
+            });
+            let better = template_refresh::on_admission((0, 0), || (0, 0), || async { panic!("no pool activity") });
+            let replacement = async { tokio::select! { () = better => (), () = installed => () } };
+            let outcome = refresh.join(grind, true, replacement).await.unwrap();
+            assert_eq!(outcome, if solved { GrindOutcomeV1::Found(3) } else { GrindOutcomeV1::Superseded });
+            packet.first.as_ref().unwrap().available(&path).unwrap();
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+            // A later ordinary pass still has to reserve the exact parent.
+            assert!(packet.reserve_first(&path, h(8), h(20)).is_err());
+            packet.reserve_first(&path, h(3), h(20)).unwrap();
+            assert!(packet.first.as_ref().unwrap().available(&path).is_err());
+            assert!(packet.reserve_first(&path, h(3), h(21)).is_err());
+        }
+    }
+
     #[test]
     fn crash_before_child_pointer_and_parent_return_cannot_replace_intent() {
         let tmp = tempfile::tempdir().unwrap();
