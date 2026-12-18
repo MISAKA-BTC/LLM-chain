@@ -1,6 +1,7 @@
 """Preconnected ordinary service guard. Explicit stop mode only, no start or retry."""
 from contextlib import closing
 from hashlib import sha256
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -51,6 +52,7 @@ def guard(unit, state, before, reader, mode):
     require(mode == "stop" and receive() == dict(stop=token), "missing stop acknowledgement")
     check(unit, state, before, reader, point)
     require(time.monotonic()-start < 5, "expired stop acknowledgement")
+    boot = sha256(Path("/proc/sys/kernel/random/boot_id").read_bytes()).hexdigest()
     subprocess.run(["systemctl", "stop", unit], check=True, stdin=subprocess.DEVNULL, timeout=300)
     props = subprocess.check_output(["systemctl", "show", unit,
                                     "--property=ActiveState,MainPID,ExecMainStatus,Result,InactiveEnterTimestampMonotonic"],
@@ -59,7 +61,7 @@ def guard(unit, state, before, reader, mode):
     require([row[k] for k in ("ActiveState", "MainPID", "ExecMainStatus", "Result")] ==
             ["inactive", "0", "0", "success"] and int(row["InactiveEnterTimestampMonotonic"]) > 0,
             "normal stop unconfirmed")
-    emit(dict(unit=unit, token=token, stoppedSince=row["InactiveEnterTimestampMonotonic"]))
+    emit(dict(unit=unit, token=token, bootSha256=boot, stoppedSince=row["InactiveEnterTimestampMonotonic"]))
 
 
 def main():

@@ -82,7 +82,7 @@ def run(sessions, operations, records, *, action="inspect", previous=None, expec
     return rows
 
 
-def prepare(sessions, operations, records, *, root, receipt, release, tracked):
+def prepare(sessions, operations, records, *, root, receipt, release, tracked, stops):
     """Only after normal stop. Save independent receipts and plans without installing."""
     import testnet12_mad2_install as install
     import testnet12_mad2_isolation as isolation
@@ -91,12 +91,18 @@ def prepare(sessions, operations, records, *, root, receipt, release, tracked):
 
     private_directory(records)
     require(not any(records.iterdir()) and query_digest(tracked) == QUERY, "wrong records or query")
+    require(set(stops) == set(sessions) and all(r["unit"] == u and r["receipt"] == receipt
+            and re.fullmatch("[1-9][0-9]*", r["stoppedSince"])
+            and re.fullmatch("[0-9a-f]{64}", r["bootSha256"]) for u, r in stops.items()),
+            "wrong stop receipts")
     source = install.frozen.capture.restore(root, receipt, operations=operations, release=release)
     require(source["pins"]["node"] == install.frozen.NODE, "different ordinary binary")
     for name in ("capture", "openings", "recheck", "plans"):
         (records / name).mkdir(mode=0o700)
     store(records, "source.json", dict(operations=operations, receipt=receipt, release=release))
     previous = run(sessions, operations, records / "capture", action="capture")
+    require(all(row["pair"][k] == stops[u][k] for u, row in previous.items()
+                for k in ("bootSha256", "stoppedSince")), "different stopped service generation")
     expected = {u: digest(row) for u, row in previous.items()}
     pins = {u: row["pin"] for u, row in previous.items()}
     store(records, "pins.json", dict(pairs=pins, captures=expected))

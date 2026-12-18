@@ -56,11 +56,16 @@ class Fleet(TestCase):
         def read(session, operations, unit, **kwargs):
             self.assertEqual(kwargs["pin"], f.pins[unit])
             return f.openings[unit]
-        opts = dict(root=f.root, receipt=f.expected, release=f.opts["release"], tracked={})
+        opts = dict(root=f.root, receipt=f.expected, release=f.opts["release"], tracked={},
+                    stops={u: dict(unit=u, receipt=f.expected, bootSha256=p["bootSha256"], stoppedSince="123")
+                           for u, p in f.pairs.items()})
         with patch.object(balances, "QUERY", balances.digest({})), patch.object(isolation, "inspect", read):
             result = fleet.prepare(self.sessions, f.opts["operations"], self.folder(), **opts)
             self.assertEqual(set(result["plans"]), set(self.sessions))
             self.assertEqual(self.remote.call_count, 8)
+            with patch.dict(opts["stops"][self.unit], stoppedSince="124"):
+                with self.assertRaisesRegex(ValueError, "different stopped"):
+                    fleet.prepare(self.sessions, f.opts["operations"], self.folder(), **opts)
             f.openings[self.unit]["state"]["virtual"] += 1
             dest = self.folder()
             with self.assertRaisesRegex(ValueError, "frozen state differs"):
