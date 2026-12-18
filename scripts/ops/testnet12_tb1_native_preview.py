@@ -1,0 +1,153 @@
+"""Read-only T12 common recovery preview at an actual template, without signature or packet export."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+import struct
+from pathlib import Path
+import sys
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "drills"))
+
+import tb1_common_recovery_request as recovery
+from testnet12_tb1_initial_review import sources
+from testnet12_tb1_full_room import E, read
+from testnet12_mad2_handoff import same
+from testnet12_mad2_tip import ADDRESS, boundary, check_candidate, post_root, read_candidate, gate, require
+from testnet12_paid_producer import _pin
+
+RULES = dict(baseConsensusParamsId="4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e",
+             initialRecoveryActivationDaa=24618, commonRolesActivationDaa=24618, stagePolicyId=recovery.ADOPTED_STAGE_POLICY_ID)
+MODES = ("dense", "lead")
+# Deliberately diagnostic domain. No committee has adopted these identifiers.
+SUITE = recovery.hash_bytes("MISAKA/testnet-12/TB1/preview-only/suite/v1",
+    b"AL-VSS/p521/4/1/ML-DSA-87/ML-KEM-768/AES-256-GCM/SHA3-512/SHAKE256").hex()
+EXEC = recovery.hash_bytes("MISAKA/testnet-12/TB1/preview-only/EXEC/v1", bytes.fromhex(recovery.PUBLIC_T12_RECOVERY)).hex()
+PANEL = recovery.hash_bytes("MISAKA/private/TB1/PANEL/stake-ticket/full-replay/v1", bytes([0, 0, 0, 1])).hex()
+MAXIMUM = 3352
+EXPOSURE = 100_000_000
+
+
+def inputs():
+    manifest, roster, _, _ = sources()
+    data = bytes.fromhex(manifest["planBorshHex"])
+    require(len(data) == 10520 and recovery.hash_bytes("MISAKA/private/TB1/isolated-bootstrap/v1", data).hex()
+            == manifest["planId"] == roster["predecessor"] == recovery.PREDECESSOR
+            and roster["genesis"] == recovery.GENESIS and roster["generation"] == 1
+            and recovery.recovery_ruleset(RULES).hex() == recovery.PUBLIC_T12_RECOVERY, "wrong TB1 predecessor")
+    seats = [{k: row[k] for k in ("operator", "transactionId", "index")} for row in roster["seats"]]
+    keys = [read(E.parent / "testnet12-tb1-successor-public" / f"bond-{r['index']}.json") for r in seats]
+    bindings = recovery.successor_key_bindings(seats, keys)
+    require(same(bindings, roster["seats"]), "different public TB1 keys or operator order")
+    profile = read(E.parent / "testnet12-tb1-stage-policy-ready-replay-candidate.json")
+    recovery.reviewed_stage_policy(profile, RULES["stagePolicyId"], MAXIMUM)
+    raw = (E/"tb1-full-room-317.json").read_bytes()
+    require(sha256(raw).hexdigest() == "ed994dfeaf6c89746967b13b40c120704d2dcde6c08cf5a85c20165d403387de",
+            "different TB1 schedule trials")
+    return data, bindings, profile, json.loads(raw)["trials"]
+
+
+def schedule(mode, anchor, candidate, bindings, trials):
+    require(mode in MODES and gate.digest64(anchor) and gate.uint(candidate["daa"])
+            and gate.uint(candidate["blue"]), "invalid preview inputs")
+    d, b = candidate["daa"], candidate["blue"]
+    rounds = {}
+    opening = bytearray()
+    for name, policy in (("EXEC", EXEC), ("PANEL", PANEL), ("ROLE", "00"*64)):
+        relative = trials[mode]["rounds"][name]
+        cuts = [b + n for n in relative["vssAndFreezeBlue"]]
+        begin, end = d+relative["releaseFromDaa"], d+relative["deadlineExclusiveDaa"]
+        rounds[name] = dict(vssAndFreezeBlue=cuts, releaseFromDaa=begin, deadlineExclusiveDaa=end, freezePolicy=policy)
+        opening.extend(struct.pack("<8Q", *(x+1218 for x in cuts), begin+368, end+368))
+        opening.extend(bytes.fromhex(policy))
+    opening.extend(struct.pack("<QQ", 1218, 368))
+    commitment = recovery.hash_bytes("MISAKA/TB1/common-role/rolling-schedule/v1", opening)
+    terms = dict(next_suite=SUITE, next_schedule=commitment.hex(), service_from_daa=d+368,
+                 service_until_exclusive=d+736, evidence_until_exclusive=d+880, exposure_sompi=EXPOSURE,
+                 max_candidates=MAXIMUM)
+    policy = bytes.fromhex(SUITE)+commitment+struct.pack("<4QI", d+368, d+736, d+880, EXPOSURE, MAXIMUM)
+    rounds["ROLE"]["freezePolicy"] = recovery.hash_bytes("MISAKA/TB1/common-role/terms/v1", policy).hex()
+    seats = [{k: r[k] for k in ("operator", "transactionId", "index")} for r in bindings]
+    proposal = dict(ruleset=dict(RULES), stableAnchor=anchor, validFromDaa=d, deadlineExclusiveDaa=d+16,
+                    suite=SUITE, seats=seats, rounds=rounds, serviceFromDaa=d+16, serviceUntilExclusive=d+368,
+                    evidenceUntilExclusive=d+512, exposureSompi=EXPOSURE, maxCandidates=MAXIMUM)
+    return proposal, terms, bytes(opening)
+
+
+def preview(rpc, mode, point, candidate, anchor, resources):
+    check_candidate(candidate, point, candidate["palwStateRoot"], point["virtualDaa"])
+    manifest, bindings, profile, trials = resources
+    proposal, terms, opening = schedule(mode, anchor, candidate, bindings, trials)
+    release = struct.unpack_from("<Q", manifest, 64+4*2592+6*8)[0]
+    body = recovery.body_for(proposal, release) + b"".join(bytes.fromhex(r["keyCommitment"]) for r in bindings)
+    require(len(body) == 1708, "wrong key-bound recovery size")
+    recovery.check_public_carriers(profile, proposal)
+    single = recovery.single_assignment_capacity(profile, proposal)
+    duty = recovery.public_paid_duty(RULES)
+    initial = recovery.paid_final_window(proposal["rounds"], duty)
+    calendars = {}
+    for label, bounded in (("general", False), ("validated", True)):
+        report = recovery.review_role_continuation(proposal, terms, opening, profile,
+                                                   paid_duty=duty, validated_t12=bounded)
+        require(report["paidOriginalWindow"]["fitsEarliestOriginal"], "missing successor intake")
+        calendars[label] = report["projectedReplayCalendar"]
+    capacity = recovery.capacity_review(proposal, short_freeze=True, authenticated_handover=True)
+    require(capacity["paidOriginalWindow"]["fitsEarliestOriginal"],
+            "missing initial paid intake")
+    answer = recovery.review_selected_assignment(rpc, body, manifest, b"", pay_address=ADDRESS,
+                                                 expected_candidate=candidate)
+    require(answer["point"] == point["block"] and answer["daa"] == point["daa"]
+            and same(answer["candidateClock"], [candidate["daa"], candidate["blue"]])
+            and answer["committedRoot"] == candidate["palwStateRoot"], "different TB1 preview parent or clock")
+    return dict(mode=mode, native=answer, bodySha256=sha256(body).hexdigest(), firstSuccessor=terms["next_schedule"],
+                initial=initial, single=single, calendars=calendars, original=capacity["paidOriginalWindow"],
+                packingLowerBound=capacity["initialCarrierPacking"]["minimumBlocks"],
+                externalMass=recovery.external_mass_review(profile, None))
+
+
+def stable_anchor(rpc, point):
+    tip = point["block"]
+
+    def query(anchor):
+        reply = rpc.call("getPalwFenceSchedule", dict(view="tb1-recovery-anchor", key=tip+"/"+anchor))
+        require(reply["available"] is True and reply["found"] is True and gate.uint(reply["nowDaa"])
+                and reply["nowDaa"] == point["daa"], "unavailable or stale TB1 anchor")
+        value = json.loads(reply["viewJson"], object_pairs_hook=gate.unique_object)
+        require(value["point"] == tip and value["anchor"] == anchor and gate.digest64(value["parentFinalityPoint"]),
+                "different TB1 anchor query")
+        return value
+
+    root = query(tip)["parentFinalityPoint"]
+    status = query(root)
+    require(root != tip and status["parentFinalityPoint"] == root and status["stable"] is True, "unstable TB1 anchor")
+    return root
+
+
+def sample(rpc, resources):
+    who, cp, parents = _pin(rpc)
+    point = dict(cp, **gate.IDENTITY)
+    cut = boundary(rpc)
+    epoch = who["importEpoch"]
+    require(cut["sink"] == cp["block"] and cut["virtualDaa"] == cp["virtualDaa"]
+            and cut["importState"]["importSessionEpoch"] == epoch, "different selected parent")
+    root = post_root(rpc, point, epoch)
+    candidate = read_candidate(rpc, point, root, cut)
+    anchor = stable_anchor(rpc, point)
+    trials = [preview(rpc, name, point, candidate, anchor, resources) for name in MODES]
+    require(len({t["native"]["assignment"] for t in trials}) == len(MODES), "trial assignment collision")
+    require(same(read_candidate(rpc, point, root, cut), candidate) and post_root(rpc, point, epoch) == root
+            and same(boundary(rpc), cut) and same(_pin(rpc), (who, cp, parents)), "changed TB1 preview")
+    return who, dict(point=point, candidate=candidate, stableAnchor=anchor, trials=trials)
+
+
+def collect(peers):
+    require(len(peers) in (3, 4), "expected three or four ordinary peers")
+    resources = inputs()
+    with ThreadPoolExecutor(len(peers)) as pool:
+        observations = list(pool.map(lambda rpc: sample(rpc, resources), peers))
+    first = observations[0][1]
+    require(len({who["peer"] for who, _ in observations}) == len(peers)
+            and all(same(first, row) for _, row in observations), "different TB1 preview peers or evidence")
+    return dict(**first, network="testnet-12", matchingPeers=len(peers), reviewedBindings=len(resources[1]),
+                bodyBytes=1708, manifestBytes=len(resources[0]), previewOnly=True, adopted=False,
+                suite=SUITE, execPolicy=EXEC, illustrativeExposureSompi=EXPOSURE, maxCandidates=MAXIMUM,
+                signingAuthorized=False, submitted=False, protectedMassConfirmed=False)

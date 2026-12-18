@@ -1,0 +1,99 @@
+import json
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import testnet12_tb1_native_preview as p
+
+
+TIP, SIDE, ANCHOR, ROOT = [c * 128 for c in "1234"]
+POINT = dict(block=TIP, daa=32027, blue=130731, virtualDaa=32027)
+CANDIDATE = dict(daa=32027, blue=130733, palwStateRoot=ROOT, parents=[TIP, SIDE])
+
+
+class Native(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.resources = p.inputs()
+
+    def rpc(self, change=None, reply=None):
+        def call(name, args=None):
+            if name == "getBlockDagInfo":
+                return dict(network="testnet-12", sink=TIP)
+            if name == "getPalwNodeStatus":
+                return dict(genesisHash=p.recovery.GENESIS)
+            if name == "getServerInfo":
+                return dict(isSynced=True)
+            if name == "getBlock":
+                return dict(block=dict(header=dict(hash=TIP, daaScore=32027, blueScore=130731)))
+            if name == "getBlockTemplate":
+                header = dict(daaScore=32027, blueScore=130733, parentsByLevel=[[SIDE, TIP]], palwStateRoot=ROOT)
+                return dict(isSynced=True, block=dict(header=header | (change or {})))
+            self.assertEqual(name, "getPalwFenceSchedule")
+            self.assertEqual(args["view"], "tb1-common-recovery-preview")
+            tip, packet, daa, blue = args["key"].split("/")
+            self.assertEqual((tip, daa, blue), (TIP, "32027", "130733"))
+            body = bytes.fromhex(packet)[:1708]
+            self.assertTrue(bytes.fromhex(packet)[1708:] == self.resources[0])
+            assignment = p.recovery.hash_bytes(p.recovery.KEY_BOUND_RECOVERY_CONTEXT, body).hex()
+            result = dict(point=TIP, candidateClock=[32027, 130733], committedRoot=ROOT,
+                          assignment=assignment, commonRecoveryRuleset=body[64:96].hex())
+            return dict(available=True, found=True, nowDaa=32027, viewJson=json.dumps(result | (reply or {})))
+        return Mock(call=Mock(side_effect=call))
+
+    def test_actual_roster_and_two_different_unsigned_schedules(self):
+        trials = [p.preview(self.rpc(), n, POINT, CANDIDATE, ANCHOR, self.resources) for n in p.MODES]
+        for field in ("firstSuccessor", "bodySha256"):
+            self.assertEqual(len({r[field] for r in trials}), 2)
+        for result in trials:
+            self.assertEqual(result["packingLowerBound"]["threeSignatures"], 5)
+            self.assertTrue(result["original"]["fitsEarliestOriginal"])
+            self.assertIsNone(result["externalMass"]["protectedRequirements"])
+            self.assertEqual(result["initial"]["latestPossibleFinalDaa"], 32240)
+            for kind, report in result["calendars"].items():
+                self.assertEqual(report["additionalPartitionBytes"], 0)
+                self.assertEqual(any(s["additionalReadBytes"] for s in report["stages"].values()), kind == "general")
+
+    def test_template_changed_between_trials(self):
+        for delta in (dict(parentsByLevel=[[TIP]]), dict(parentsByLevel=[[TIP, SIDE, SIDE]]),
+                      dict(blueScore=130734), dict(daaScore="32027"), dict(palwStateRoot=TIP)):
+            rpc = self.rpc(change=delta)
+            with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "pinned candidate"):
+                p.preview(rpc, "dense", POINT, CANDIDATE, ANCHOR, self.resources)
+            self.assertFalse(any(c.args[0] == "getPalwFenceSchedule" for c in rpc.call.call_args_list))
+
+    def test_native_reply_must_bind_request(self):
+        for delta in (dict(assignment=ROOT), dict(commonRecoveryRuleset=ROOT), dict(point=SIDE),
+                      dict(candidateClock=[32028, 130733])):
+            with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "differs"):
+                p.preview(self.rpc(reply=delta), "lead", POINT, CANDIDATE, ANCHOR, self.resources)
+
+    def test_anchor_rechecked_at_finality_point(self):
+        def response(anchor, stable, daa=32027):
+            row = dict(point=TIP, anchor=anchor, stable=stable, parentFinalityPoint=ANCHOR)
+            return dict(available=True, found=True, nowDaa=daa, viewJson=json.dumps(row))
+        for answer in (response(ANCHOR, False), response(SIDE, True), response(ANCHOR, True, 32028),
+                       dict(available=False)):
+            with self.assertRaises(ValueError):
+                p.stable_anchor(Mock(call=Mock(side_effect=[response(TIP, False), answer])), POINT)
+        rpc = Mock(call=Mock(side_effect=[response(TIP, False), response(ANCHOR, True)]))
+        self.assertEqual(p.stable_anchor(rpc, POINT), ANCHOR)
+        self.assertEqual(rpc.call.call_args.args[1]["key"], TIP+"/"+ANCHOR)
+
+    def test_key_binding_mutation(self):
+        manifest, roster, a, b = p.sources()
+        seats = [dict(row) for row in roster["seats"]]
+        seats[0]["keyCommitment"] = ROOT
+        with patch.object(p, "sources", return_value=(manifest, dict(roster, seats=seats), a, b)):
+            with self.assertRaisesRegex(ValueError, "different public"):
+                p.inputs()
+
+    def test_distinct_peers_and_matching_reports(self):
+        def sample(peer, resources):
+            return dict(peer=peer), dict(test=peer != "d")
+        with patch.object(p, "sample", sample):
+            for peers in ("ab", "aba", "abcd"):
+                with self.assertRaises(ValueError):
+                    p.collect(list(peers))
+            report = p.collect(list("abc"))
+            self.assertTrue(report["previewOnly"])
+            self.assertFalse(report["adopted"] or report["signingAuthorized"] or report["submitted"])

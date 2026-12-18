@@ -1441,7 +1441,10 @@ def review_packet(body, manifest, witness):
     return body + manifest + witness
 
 
-def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *, network="testnet-12", genesis=GENESIS):
+def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *, network="testnet-12",
+                               genesis=GENESIS, expected_candidate=None):
+    if expected_candidate is not None and pay_address is None:
+        raise ValueError('pinned common recovery preview requires a template')
     packet = review_packet(body, manifest, witness)
     dag = rpc.call('getBlockDagInfo')
     if dag['network'] != network or rpc.call('getPalwNodeStatus')['genesisHash'] != genesis:
@@ -1466,6 +1469,13 @@ def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *
         clock = [uint(int(candidate[name])) for name in ('daaScore', 'blueScore')]
         template_root = candidate['palwStateRoot']
         digest(template_root, 64)
+        if expected_candidate is not None:
+            # Re-read for every proposal. The same clock and root can span a side-parent change.
+            if (not isinstance(parents[0], list) or type(candidate['daaScore']) is not int
+                    or type(candidate['blueScore']) is not int
+                    or dict(daa=clock[0], blue=clock[1], parents=sorted(parents[0]),
+                            palwStateRoot=template_root) != expected_candidate):
+                raise ValueError('recovery template differs from the pinned candidate')
         key += f'/{clock[0]}/{clock[1]}'
     response = rpc.call('getPalwFenceSchedule', {
         'view': 'tb1-common-recovery-preview', 'key': key,
