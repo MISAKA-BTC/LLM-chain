@@ -18,7 +18,8 @@ FEE_INPUTS = "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe"
 
 
 # Do not return exception text, response data, identifiers or traceback frames over SSH.
-FAILURES = frozenset(("observation", "clock", "balances", "fees", "candidate", "closing", "moved"))
+FAILURES = frozenset(("observation", "clock", "balances", "fees", "candidate", "closing", "moved",
+                      "post_root", "kernel", "post_recheck", "history"))
 MOVED = frozenset(("expired before final reads", "changed during final reads",
                    "PALW lock observation differs from selected sink or virtual DAA",
                    "first fee point moved", "selected_tip_moved", "virtual_daa_moved",
@@ -77,7 +78,9 @@ class Reader:
         node, cp = self.confirmed
         self.confirmed = None
         if action == "view":
-            return tip.sample(self.rpc, node, cp, False)
+            def mark(name):
+                self.phase = name
+            return tip.sample(self.rpc, node, cp, False, phase=mark)
         require(self.tracked is not None, "missing final reward query")
         self.phase = "clock"
         clock = tip.boundary(self.rpc)

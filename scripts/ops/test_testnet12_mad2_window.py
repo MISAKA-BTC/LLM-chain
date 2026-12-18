@@ -86,7 +86,9 @@ class Window(TestCase):
             self.assertEqual(reader.read("view", key), self.one.view)
             self.assertRaises(ValueError, reader.read, "view", key)
             self.assertRaises(ValueError, reader.read, "submit", key)
-            sample.assert_called_once_with(rpc, self.one.node, cp, False)
+            self.assertEqual(sample.call_count, 1)
+            self.assertEqual(sample.call_args.args, (rpc, self.one.node, cp, False))
+            self.assertTrue(callable(sample.call_args.kwargs["phase"]))
 
     def final_reader(self):
         who, cp = self.one.read("open", self.one.cp["block"])
@@ -156,6 +158,14 @@ class Window(TestCase):
         row = worker.reply(reader, 8, dict(action="final", block=block))
         self.assertEqual(row, dict(seq=8, rejected="fees"))
         self.assertIsNone(reader.confirmed)
+
+    def test_view_failure_reports_stage_only(self):
+        reader, block = self.final_reader()
+        def reject(*args, phase):
+            phase("kernel")
+            raise RuntimeError("sensitive RPC data")
+        worker.tip.sample.side_effect = reject
+        self.assertEqual(worker.reply(reader, 1, dict(action="view", block=block)), dict(seq=1, rejected="kernel"))
 
     def test_only_known_clock_failures_are_reported_as_movement(self):
         reader, block = self.final_reader()
