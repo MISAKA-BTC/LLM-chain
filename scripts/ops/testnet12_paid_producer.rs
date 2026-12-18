@@ -5,7 +5,9 @@ mod testnet12_mad2_native;
 use kaspa_consensus_core::{
     Hash64,
     config::params::palw_t12_shipped_params,
+    palw_bond_budget_v1::{PalwBudgetAskV1, PalwBudgetOriginV1, palw_bond_budget_export_cap_v1},
     palw_mode_v2::PalwConsensusMode,
+    palw_model_market_v1::moe2::{Moe2PriceLimits, Moe2QuantityLimits, Moe2WorkerPlan, settlement::Moe2PreDrawQuote},
     palw_producer_v2::{PalwProducerClassHoldV1, palw_producer_class_hold_v1},
     palw_state_v2::{PalwBondStatusV2, palw_bond_producer_floor_shortfall_v1},
     palw_tb1::common_role::funded_common_candidates,
@@ -132,13 +134,70 @@ fn main() {
     let mut timelines = BTreeSet::new();
     let mut count = 0;
     let amount = 100_000_000;
-    // One independent unsigned test assignment per observed non-registrant, on a fresh copy each time.
+    // Exercise the funding-only budget on a separate clone, including when
+    // the real quote is blocked. No valid Job, signature or receipt is synthesized.
+    let mut holds = BTreeMap::<String, usize>::new();
+    let mut accepted = 0;
+    let rate = u128::from(palw_bond_budget_export_cap_v1(&mirror.policy, 1000));
+    assert!(rate > 0);
+    assert!(base.allocation_bootstrapping_v1());
+    let mut owner_cases = 0;
     for (bond, (key, row)) in &table {
-        if **key == owner || !known.contains(bond.as_str()) {
+        if !known.contains(bond.as_str()) {
             continue;
         }
         assert!(matches!(row.status, PalwBondStatusV2::Active) && base.assignment_row(key).is_none());
+        if **key != owner {
+            let quote = Moe2PreDrawQuote {
+                funding_bond: **key,
+                model: id,
+                artifact_root: class.artifact_root,
+                policy: mirror.policy.digest(),
+                quote_anchor: parent.hash,
+                valid_from: now,
+                deadline: now + 1,
+                limits: Moe2QuantityLimits {
+                    max_reward: amount,
+                    max_purchase_sompi: 0,
+                    min_out: 0,
+                    max_purchase_units: 0,
+                    max_lp_sompi: 0,
+                    max_lp_units: 0,
+                },
+                plan: Moe2WorkerPlan::Moe3Atoms,
+                price_limits: Moe2PriceLimits { max_output_slippage_bps: 0, max_purchase_impact_bps: 0 },
+            };
+            let err = quote.budget_ask_at(&p, &state, now).expect_err("no effective authorization");
+            *holds.entry(format!("{err:?}")).or_default() += 1;
+            let ask = PalwBudgetAskV1 {
+                block_units: 0,
+                final_weight: 0,
+                reward_sompi: amount,
+                liability_sompi: (u128::from(amount) * 1000).div_ceil(rate),
+            };
+            let mut scratch = base.clone();
+            let mut writes = vec![];
+            let offer = child.hash;
+            let origin = PalwBudgetOriginV1::FastJobOffer { expires_at: quote.deadline + 1, offer, source_anchor: parent.hash };
+            let granted = scratch
+                .reserve_claim_v1(&mirror.policy, row.collateral, offer, **key, Some(id), now, ask, origin, &mut writes)
+                .unwrap();
+            assert_eq!(granted.reward_sompi, amount);
+            assert_eq!(scratch.claim_row(&offer).unwrap().model, Some((id, epoch)));
+            assert!(
+                scratch
+                    .reserve_claim_v1(&mirror.policy, row.collateral, offer, **key, Some(id), now, ask, origin, &mut writes)
+                    .is_err()
+            );
+            assert!(base.claim_row(&offer).is_none());
+            accepted += 1;
+        }
+        // The public first-assignment funding CLI uses only the registered
+        // owner. The other cases test the generic budget engine exclusively.
         for submitted in [epoch, epoch + 1] {
+            if **key == owner {
+                owner_cases += 1;
+            }
             let mut budget = base.clone();
             let mut journal = vec![];
             let capital_of =
@@ -185,7 +244,8 @@ fn main() {
             count += 1;
         }
     }
-    assert_eq!(count, 2 * (facts.len() - 1));
+    assert_eq!(count, 2 * facts.len());
+    assert_eq!(owner_cases, 2);
     assert_eq!(state.state_root(), child.palw_state_root);
     let runs: Vec<_> = timelines
         .into_iter()
@@ -197,7 +257,14 @@ fn main() {
     let result = json!({"parent":pt.block,"parentBlue":pt.blue_score,"child":child.hash,"childBlue":child.blue_score,
     "childDaa":child.daa_score,"carriage":car,"copies":copies,"verifiedBonds":known.len(),"poolsOnObservedCoins":pool_sizes,
     "epochDaa":policy.epoch_daa,"seasoningEpochs":policy.seasoning_epochs,"averageEpochs":policy.average_epochs(),
-    "unsignedBudgetCases":count,"simulatedSompi":amount,"timelines":runs,"unauthorizedModelRow":false,
+    "unsignedBudgetCases":count,"registrantCases":owner_cases,
+    "fastJobProfile":p.palw_fast_final600_at(now).is_some(),"postFinalPolicy":p.palw_post_final_policy_at(now).is_some(),
+    "winnerServiceCapacity":p.palw_winner_service_capacity_at(now).is_some(),
+    "gc2Manifest":state.gc2_protocol_manifest().unwrap().is_some(),
+    "gc2PublicActivation":state.gc2_public_activation().unwrap().is_some(),
+    "leases":state.fast_cycle_leases().unwrap().len(),
+    "pendingFastJobs":state.fast_cycle_pending_jobs().unwrap().len(),
+    "quoteHolds":holds,"budgetOnlyReservations":accepted,"emptyAllocationBootstrap":base.allocation_bootstrapping_v1(),"simulatedSompi":amount,"timelines":runs,"unauthorizedModelRow":false,
     "publicSigning":false,"activationVerified":false});
     println!("{}", serde_json::to_string_pretty(&result).unwrap());
 }
