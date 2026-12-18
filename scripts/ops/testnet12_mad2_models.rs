@@ -1,11 +1,12 @@
 //! Read-only audit of the ordinary or RC3 Testnet12 registry before first enrollment.
-//! Usage: audit [--smol-limits | --paid-review] profile.json data.json car0.bin car1.bin [car2.bin] car3.bin
+//! Usage: audit [--smol-limits | --paid-review | --paid-materials declarations/] profile.json data.json car0.bin car1.bin [car2.bin] car3.bin
 //! RPC observations at the child are reported separately from its authenticated parent.
 //! Never infers worker readiness, possession of a key, or an effective vote.
 #[path = "../../misaka/apps/cli/src/paid_submission/model_review.rs"]
 mod model_review;
 mod testnet12_mad2_native;
 mod testnet12_smol_limits;
+mod testnet12_paid_materials;
 use kaspa_consensus_core::{
     Hash64,
     config::params::palw_t12_shipped_params,
@@ -26,7 +27,8 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next().unwrap();
     let limits = first == "--smol-limits";
-    let paid = first == "--paid-review";
+    let materials = (first == "--paid-materials").then(|| std::path::PathBuf::from(args.next().unwrap()));
+    let paid = first == "--paid-review" || materials.is_some();
     let profile = std::fs::read(if limits || paid { args.next().unwrap() } else { first }).unwrap();
     let overlay: Value = serde_json::from_slice(&profile).unwrap();
     let rc3 = overlay.get("palw_mad2_first").is_some();
@@ -265,6 +267,9 @@ fn main() {
             reviews.push(inputs);
         }
         report["paidReviews"] = json!(reviews);
+    }
+    if let Some(folder) = materials {
+        report["materials"] = testnet12_paid_materials::check_materials(&state, &folder);
     }
     if limits {
         assert!(rc3);
