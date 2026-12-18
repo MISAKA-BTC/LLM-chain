@@ -672,6 +672,14 @@ impl PalwHeartbeatMinerService {
         };
         #[cfg(not(feature = "private-integration-clock"))]
         let allow_local_packet = true;
+        // A T12 operator can install the first pair or a paid carrier while
+        // an empty template is grinding. This does not change pool counters.
+        // Sample before the initial load to avoid missing a concurrent rename.
+        let mailbox = self.local_mad2_path.as_deref()
+            .filter(|_| ordinary && allow_local_packet
+                && self.config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
+                && self.flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash)
+            .map(template_refresh::Mailbox::before_read);
         let local_candidate = if allow_local_packet {
             self.local_mad2_heartbeat(session, &template, miner_data.clone()).await?
         } else {
@@ -900,7 +908,29 @@ impl PalwHeartbeatMinerService {
             }
             grind_nonces_v1(NONCES_PER_TEMPLATE, NONCES_PER_CHECK, solves, shutting_down, superseded)
         });
-        let outcome = refresh.join(grind, watch_empty, better).await
+        let replacement = async {
+            let Some(mailbox) = mailbox else { return better.await };
+            let installed = mailbox.on_install(|| async {
+                // Rebuild from current pool contents. A stale, refused or
+                // reserved-only fallback must not interrupt the nonce search.
+                mining.clear_cached_template();
+                let Ok(fresh) = mining.clone().get_block_template(session, miner_data.clone()).await else { return false };
+                if fresh.selected_parent_hash != parent { return false; }
+                let Ok(Some((candidate, ready, Some(packet)))) =
+                    self.local_mad2_heartbeat(session, &fresh, miner_data.clone()).await else { return false };
+                if ready > kaspa_core::time::unix_now() || candidate.selected_parent_hash != parent
+                    || !publication::root_preserved(v2, original_root, candidate.block.header.palw_state_root)
+                {
+                    return false;
+                }
+                let Some(path) = self.local_mad2_path.as_deref() else { return false };
+                packet.current(session, path, &self.flow_context.config.params, parent, &candidate.block).await.unwrap_or(false)
+            });
+            // Only request a fresh pass. The normal pass rereads and verifies
+            // the packet and still owns all submission and journaling decisions.
+            tokio::select! { () = better => (), () = installed => () }
+        };
+        let outcome = refresh.join(grind, watch_empty, replacement).await
             .map_err(|e| format!("the nonce search task did not finish: {e}"))?;
         let nonce = match outcome {
             GrindOutcomeV1::Found(nonce) => nonce,

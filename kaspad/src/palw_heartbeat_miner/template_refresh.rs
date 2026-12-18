@@ -68,6 +68,51 @@ pub(super) async fn on_admission<F: Future<Output = bool>>(
     }
 }
 
+/// An operator installs the packet by atomic rename. File metadata is only a
+/// wake-up hint. Never authorize or publish anything based on a change here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Install {
+    device: u64,
+    inode: u64,
+    changed: (i64, i64),
+}
+
+pub(super) struct Mailbox<'a> {
+    path: &'a std::path::Path,
+    seen: Option<Install>,
+}
+
+impl<'a> Mailbox<'a> {
+    fn stamp(path: &std::path::Path) -> Option<Install> {
+        use std::os::unix::fs::MetadataExt;
+        let entry = std::fs::symlink_metadata(path).ok()?;
+        entry.is_file().then(|| Install {
+            device: entry.dev(),
+            inode: entry.ino(),
+            changed: (entry.ctime(), entry.ctime_nsec()),
+        })
+    }
+
+    pub(super) fn before_read(path: &'a std::path::Path) -> Self {
+        Self { path, seen: Self::stamp(path) }
+    }
+
+    fn installed(&mut self) -> bool {
+        let now = Self::stamp(self.path);
+        let previous = std::mem::replace(&mut self.seen, now);
+        now.is_some() && previous != now
+    }
+
+    pub(super) async fn on_install<F: Future<Output = bool>>(mut self, mut eligible: impl FnMut() -> F) {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if self.installed() && eligible().await {
+                return;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +179,81 @@ mod tests {
         assert_eq!(answer, 9);
         assert!(refresh.requested());
         assert_eq!(probes.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn existing_mailbox_removal_and_links_do_not_request_rebuilds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packet.json");
+        std::fs::write(&path, b"old").unwrap();
+        let mut watch = Mailbox::before_read(&path);
+        assert!(!watch.installed());
+        std::fs::remove_file(&path).unwrap();
+        assert!(!watch.installed());
+        let source = dir.path().join("pending");
+        std::fs::write(&source, b"new").unwrap();
+        std::os::unix::fs::symlink(&source, &path).unwrap();
+        assert!(!watch.installed());
+        std::fs::rename(&source, &path).unwrap();
+        assert!(watch.installed());
+        assert!(!watch.installed());
+        std::fs::write(&source, b"two").unwrap();
+        std::fs::rename(&source, &path).unwrap();
+        assert!(watch.installed(), "same-length atomic replacement must be visible");
+        assert!(!watch.installed());
+    }
+
+    #[tokio::test]
+    async fn late_packet_requires_eligible_rebuild_even_without_pool_activity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packet.json");
+        let watch = Mailbox::before_read(&path);
+        let refresh = Refresh::default();
+        let signal = refresh.clone();
+        let grind = tokio::spawn(async move {
+            while !signal.requested() {
+                tokio::task::yield_now().await;
+            }
+            19
+        });
+        let next = dir.path().join("pending");
+        let probes = AtomicUsize::new(0);
+        std::fs::write(&path, b"stale").unwrap();
+        let check = watch.on_install(|| {
+            let n = probes.fetch_add(1, Ordering::SeqCst);
+            assert!(!refresh.requested());
+            if n == 0 {
+                std::fs::write(&next, b"ready").unwrap();
+                std::fs::rename(&next, &path).unwrap();
+            }
+            std::future::ready(n == 1 && std::fs::read(&path).unwrap() == b"ready")
+        });
+        let result = tokio::time::timeout(Duration::from_secs(5), refresh.join(grind, true, check)).await.unwrap().unwrap();
+        assert_eq!(result, 19);
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        assert!(refresh.requested());
+    }
+
+    #[tokio::test]
+    async fn refused_packet_is_not_retried_without_another_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packet.json");
+        let watch = Mailbox::before_read(&path);
+        std::fs::write(&path, b"denied").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let grind = tokio::spawn(async move {
+            rx.recv().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            assert!(rx.try_recv().is_err());
+            29
+        });
+        let refresh = Refresh::default();
+        let check = watch.on_install(|| {
+            tx.send(()).unwrap();
+            std::future::ready(false)
+        });
+        let result = tokio::time::timeout(Duration::from_secs(5), refresh.join(grind, true, check)).await.unwrap().unwrap();
+        assert_eq!(result, 29);
+        assert!(!refresh.requested());
     }
 }
