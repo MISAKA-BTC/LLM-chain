@@ -1,0 +1,30 @@
+{
+  "host": "seat5",
+  "running": "7ad4e4638",
+  "journalFilter": "17:05\u201317:13 CET",
+  "firstObservedTraversal": "2026-12-18 17:05:00.654+01:00 [INFO ] Header and Block pruning: traversed: 104000, pruned 0...",
+  "traversalCompleted": "2026-12-18 17:09:43.324+01:00 [INFO ] Header and Block pruning completed: traversed: 181153, pruned 0",
+  "historyUnavailable": [
+    "2026-12-18 17:05:54.978+01:00",
+    "2026-12-18 17:07:24.725+01:00",
+    "2026-12-18 17:08:51.341+01:00",
+    "2026-12-18 17:09:11.440+01:00",
+    "2026-12-18 17:09:28.784+01:00",
+    "2026-12-18 17:09:29.931+01:00",
+    "2026-12-18 17:09:31.159+01:00",
+    "2026-12-18 17:09:32.314+01:00",
+    "2026-12-18 17:09:34.817+01:00"
+  ],
+  "filteredLogSha256": "3e0a3031f1c5738422643cf3b88fe86617d95e2525213156050f67abbefffc03",
+  "after": {
+    "block": "1ada963c76097a84e09223ae6298bf2d1d5a133c90336ad973c35cb9c7c56069588924bc38569933abd25cd32ae413e88bbcb26eab4916ce47eef2b1c4794dcf",
+    "selectedDaa": 32089,
+    "templateChecks": 6,
+    "passed": 6
+  },
+  "candidate": "d5390e9316",
+  "fix": "028f065004",
+  "linuxRegression": "test pipeline::virtual_processor::tests::template_parent_snapshot_v1::template_parent_snapshot_waits_for_pruning_row_before_building ... ok",
+  "linuxLogSha256": "35882539f4bb739ca7768e5c49c6472d83a8b125fa397f4850f7eadac574cd93",
+  "candidateLiveVerified": false
+}
