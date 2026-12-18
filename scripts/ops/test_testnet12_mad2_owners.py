@@ -1,6 +1,15 @@
 """No live material. Every test signature uses fresh keys and an isolated genesis."""
 from copy import deepcopy
 from hashlib import sha3_512
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import json
+
+import smol_admission_carriers as c
+import smol_fee_budget as budget
+import testnet12_mad2_reservation as bridge
+import testnet12_mad2_payments as fees
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -94,3 +103,105 @@ class Owners(TestCase):
             row = self.sign(host, tip, i, msg)
             return dict(row, signatureHex="00"*4627) if i == 2 else row
         self.assertRaisesRegex(ValueError, "wrong owner signature", self.collect, sign=sign)
+
+    def test_controller_reserves_exact_issuer_pair_once(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        db = root / "controller.db"
+        budget.reserve(db, [("binding", bridge.BINDING, bridge.BINDING_INPUT, budget.LIMITS["binding"])])
+        cp = self.live["before"]["checkpoint"]
+        tip, parent = cp["block"], cp["parent"]
+        keys = self.public
+        rows = self.collect()
+        manifest = json.loads(op.SERVICE_SEATS.read_bytes())
+        body = op.verify_replies(keys, self.review["seats"], manifest, rows)
+        self.enterContext(patch.object(bridge, "read_owners", return_value=(None, keys, [])))
+        self.enterContext(patch.object(fees, "BASE", root))
+        self.enterContext(patch.object(fees, "PACKET", root/"first"/"heartbeat.json"))
+        self.enterContext(patch.object(fees, "check_cli"))
+        self.enterContext(patch.object(fees, "check_profile", return_value=self.stage))
+        args = SimpleNamespace(stage="enrollment", parent=parent, header=cp["palwCommitment"], cli=root/"cli",
+                               db=None, bond_consent_transaction=None, manifest=op.SERVICE_SEATS, borsh_port=1,
+                               candidate=root/"candidate", override_params_file=root/"profile", mad2_release=root/"pins")
+        args.cli.touch()
+        args.mad2_release.write_text("{}")
+        args.override_params_file.write_bytes(fees.canonical({fees.STAGE: self.stage}))
+        args.candidate.write_text("{}")
+        self.enterContext(patch.object(c, "CANDIDATE", fees.sha256(b"{}").hexdigest()))
+        self.enterContext(patch.object(c, "snapshot", return_value=(32001, tip, 32002)))
+        primary, other = bridge.ENROLLMENT_INPUT, c.CONSENT_FEE_INPUT
+        coins = {source: dict(amount=value, scriptPublicKey=c.SCRIPT, blockDaaScore=22, isCoinbase=False)
+                 for source, value in [(primary, c.ROOTS[primary]), (other, c.CONSENT_INPUT_SOMPI)]}
+        self.enterContext(patch.object(c, "spendable", return_value=coins))
+        review = dict(daa=32001, reviewDaa=32001, coinbaseSpendMaturityDaa=2, selectedParent=parent,
+                      plan=manifest["planId"], version=1, policy=1, rosterMarker="14"*64,
+                      genesisHash=c.TESTNET12_GENESIS, consensusParamsId="16"*32, consensusScheduleId="17"*32,
+                      serviceUntilExclusive=36096, enrollmentEligibilityError=None,
+                      bindingReview=dict(inventory=c.INVENTORY, container=c.CONTAINER, **{"class": c.CLASS},
+                                         activeRegistrant=dict(outpoint=c.REGISTRANT_BOND, address=c.ADDRESS),
+                                         registeredHex64MarketEligible=True))
+        self.enterContext(patch.object(c.EnrollmentCli, "review_parent", return_value=review))
+        self.enterContext(patch.object(c.EnrollmentCli, "review", return_value=dict(
+            review, committeeConsentTransactionPresent=True, marketAndAuthorityPreflightPassed=True)))
+        self.enterContext(patch.object(c.subprocess, "check_output", return_value=fees.canonical(self.review)))
+        coin = dict(outpoint=other, present=True, amount=c.CONSENT_INPUT_SOMPI, scriptVersion=0, scriptHex=c.SCRIPT[4:])
+        rpc = SimpleNamespace(call=lambda *_: dict(available=True, sink=tip, virtualDaa=32002, outpoints=[coin]))
+        issued = []
+
+        def native(command, **kw):
+            grant = json.loads(Path(command[-3]).read_bytes())
+            pair = "fund-mad2-enrollment" in command
+            role = "enrollment" if pair else "consent"
+            self.assertEqual(c.point(grant["point"]), primary if pair else other)
+            if not pair:
+                self.assertEqual(json.loads(Path(command[command.index("--signatures")+1]).read_bytes()), rows)
+            tx = dict(inputs=[dict(previousOutpoint=grant["point"], signatureScript="01")],
+                      outputs=[dict(value=grant["output"]["value"]-grant["fee_cap"], scriptPublicKey=c.SCRIPT)],
+                      subnetworkId="4b"+"00"*19, payload=manifest["mad2EnrollmentPayloadHex"] if pair else body.hex())
+            directory = root / (".testnet12-mad2-first-"+role)
+            if not directory.exists():
+                issued.append(role)
+                directory.mkdir(mode=0o700)
+            fees.retained(directory/"signature.completed.json", fees.canonical(dict(version=1, payload=tx)))
+            result = dict(transactionId=("11" if pair else "12")*64, feeSompi=grant["fee_cap"])
+            if pair:
+                result.update(committeeConsentTransactionId="12"*64, pinnedBlock=tip)
+                handoff = dict(id="11"*64, origin=dict(block=tip, parent=parent), companion=dict(consentId="12"*64))
+                fees.retained(directory/"handoff.json", fees.canonical(handoff))
+                support = json.loads((root/"first-consent-transaction.json").read_bytes())
+                tx = dict(pinned_block=tip, source_parent=parent, genesis=c.TESTNET12_GENESIS, transactions=[tx, support])
+            Path(command[-1]).write_bytes(fees.canonical(tx))
+            return SimpleNamespace(stdout=fees.canonical(result))
+
+        self.enterContext(patch.object(c.subprocess, "run", side_effect=native))
+        fault = "timeout"
+
+        def invoke(raw):
+            with self.assertRaises(BlockingIOError), budget.fee_writer(db, preparing=True):
+                self.fail("second fee writer")
+            reply = bridge.issue(args, rpc, raw)
+            if fault == "timeout":
+                raise TimeoutError
+            if fault == "tamper":
+                packet = fees.document(reply)
+                packet["signedStage"]["transactions"][1]["payload"] += "01"
+                return fees.canonical(packet)
+            if fault == "move":
+                self.live["serviceObservations"]["seat7"]["generation"] = 2
+            return reply
+
+        def reserve():
+            return bridge.reserve(db, self.stage, rows, peer=None, observe=lambda: self.live, invoke=invoke)
+
+        self.assertRaises(TimeoutError, reserve)
+        fault = "tamper"
+        self.assertRaisesRegex(ValueError, "wrong first enrollment pair", reserve)
+        fault = "move"
+        self.assertRaisesRegex(ValueError, "changed during issuer", reserve)
+        self.assertRaises(ValueError, budget.lookup, db, "enrollment")
+        self.live["serviceObservations"]["seat7"].pop("generation")
+        fault = None
+        packet = reserve()
+        self.assertEqual(budget.heartbeat_packet(db, "enrollment"), packet["signedStage"])
+        self.assertRaisesRegex(ValueError, "already reserved", reserve)
+        self.assertEqual(issued, ["consent", "enrollment"])
+        self.assertFalse(fees.PACKET.exists())

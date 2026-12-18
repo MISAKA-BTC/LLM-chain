@@ -572,17 +572,33 @@ class EnrollmentCli:
         self.binary = args.cli.resolve(strict=True)
         self.prefix = [str(self.binary), '--network', 'testnet-12', '--rpc', f'127.0.0.1:{args.borsh_port}']
         self.profile = None
+        self.first = None
+        self.release = None
         source = getattr(args, 'override_params_file', None)
         if source is not None:
             self.profile = directory / 'node-profile.json'
             data = source.read_bytes()
             self.digest = hashlib.sha256(data).digest()
+            release = getattr(args, 'mad2_release', None)
+            if release is not None or getattr(args, 'stage', None) == 'enrollment':
+                from testnet12_mad2_first_preflight import document, STAGE
+                if STAGE in document(data):
+                    from testnet12_mad2_payments import check_profile
+                    require(release is not None, 'first enrollment requires the journal-capable release pins')
+                    self.first = check_profile(data)
+                    self.release = document(release.read_bytes())
+                else:
+                    require(release is None, 'journal release requires FirstEnrollmentV1')
             with self.profile.open('xb') as stream:
                 stream.write(data)
             self.prefix.extend(['--override-params-file', str(self.profile)])
 
     def pinned_command(self, action, tip):
-        check_enrollment_cli(self.binary)
+        if self.release is not None:
+            from testnet12_mad2_payments import check_cli
+            check_cli(self.binary, self.release)
+        else:
+            check_enrollment_cli(self.binary)
         if self.profile is not None:
             require(hashlib.sha256(self.profile.read_bytes()).digest() == self.digest, 'MAD2 frozen profile changed')
         return self.prefix + ['mining', action, '--pinned-block', tip]
@@ -636,7 +652,7 @@ class EnrollmentCli:
 
 
 def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cli, *, expected_virtual_daa):
-    require(args.bond_consent_transaction, 'funded enrollment requires separately signed --bond-consent-transaction')
+    require(args.bond_consent_transaction, 'funded enrollment requires a signed committee companion')
     base = json.loads(manifest.read_bytes())  # freeze_file already verified the complete approved bytes.
     require('bondConsentTransaction' not in base, 'approved base manifest unexpectedly includes a consent carrier')
     support = json.loads(args.bond_consent_transaction.read_bytes())
@@ -678,8 +694,14 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cl
             and current['bindingReview'].get('activeRegistrant') == dict(outpoint=REGISTRANT_BOND, address=ADDRESS),
             'MAD2 enrollment requires the approved active SmolLM2 registrant')
     cmd = cli.command('fund-mad2-enrollment', tip, combined) + [
-        '--expected-container-root', CONTAINER, '--funding', str(funding), '--output-packet', str(output)]
-    receipt = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
+        '--expected-container-root', CONTAINER]
+    if cli.first is not None:
+        from testnet12_mad2_payments import fund
+        receipt = fund('enrollment', json.loads(funding.read_bytes()), cmd, output, '--output-packet')
+        require(receipt['committeeConsentTransactionId'] == args.consent_id, 'native consent transaction changed')
+    else:
+        cmd.extend(['--funding', str(funding), '--output-packet', str(output)])
+        receipt = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
     envelope = json.loads(output.read_bytes())
     signed = envelope['transactions']
     require(receipt['pinnedBlock'] == envelope['pinned_block'] == tip
@@ -767,7 +789,7 @@ def prepare(args, rpc):
         return prepare_unreserved(args, rpc, request, history, stages, fees, write)
 
 
-def prepare_unreserved(args, rpc, request, history, stages, fees, write):
+def prepare_unreserved(args, rpc, request, history, stages, fees, write, *, first_request=None):
     daa, template_parent, virtual = snapshot(rpc, args.parent, args.header, include_fee_clock=True)
     opening = proposal_authority = None
     if args.stage == 'vote':
@@ -795,7 +817,7 @@ def prepare_unreserved(args, rpc, request, history, stages, fees, write):
         fund.update(output={'value':entry['amount'], 'scriptPublicKey':SCRIPT},
                     accepting_daa=entry['blockDaaScore'], fee_cap=min(cap, LIMITS[stage]))
     with TemporaryDirectory() as temp:
-        directory = Path(temp)
+        directory = Path(temp).resolve(strict=True)
         manifest, candidate, checked = (directory/name for name in ('manifest.json','candidate.json','request.json'))
         freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
         freeze_file(args.candidate, (CANDIDATE,), candidate)
@@ -814,6 +836,20 @@ def prepare_unreserved(args, rpc, request, history, stages, fees, write):
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
         if args.stage == 'enrollment':
+            if first_request is not None:
+                require(cli.first == first_request['stage'] and template_parent == first_request['tip']
+                        and virtual == first_request['virtual'] and args.parent == first_request['parent']
+                        and args.header == first_request['commitment'], 'issuer differs from four-peer review')
+            if cli.first is not None:
+                from copy import copy
+                from testnet12_mad2_payments import PAYER, consent as sign_consent
+                require(first_request is not None and not args.bond_consent_transaction
+                        and request.get('payer_seed') == PAYER and request['fee_cap'] == LIMITS['enrollment']
+                        and set(request) == {'point', 'output', 'accepting_daa', 'payer_seed', 'fee_cap'},
+                        'first enrollment requires owner consents and the approved registrant fee grant')
+                args = copy(args)
+                args.bond_consent_transaction, args.consent_id = sign_consent(
+                    cli, template_parent, manifest, first_request['owners'], coins[CONSENT_FEE_INPUT], reviewed, virtual, directory)
             result = funded_enrollment(args, rpc, template_parent, manifest, checked, reviewed, directory, cli,
                                        expected_virtual_daa=virtual)
         elif override:
@@ -1153,10 +1189,11 @@ def main():
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
-    parser.add_argument('--cli', type=Path, help='reviewed Linux 7ad4e4638 misaka CLI for public MAD2 carriers')
+    parser.add_argument('--cli', type=Path, help='reviewed Linux misaka CLI for public MAD2 carriers')
     parser.add_argument('--override-params-file', type=Path, help='same JSON override as the running node for binding review, fee audit or MAD2 preparation')
     parser.add_argument('--borsh-port', type=int, help='loopback wRPC Borsh port for the same node')
     parser.add_argument('--bond-consent-transaction', type=Path, help='separately authorized, already signed committee carrier')
+    parser.add_argument('--mad2-release', type=Path, help='independently verified JSON SHA256 pins for the integrated Testnet12 executables')
     parser.add_argument('--db', type=Path)
     parser.add_argument('--assignment-sompi', type=int)
     parser.add_argument('--fee-outpoint')
@@ -1186,6 +1223,8 @@ def main():
         return
     if not all((args.carriage, args.manifest, args.parent, args.state_root, args.header)):
         parser.error('preparation requires carriage, manifest, parent, state-root and header')
+    if args.mad2_release and not args.override_params_file:
+        parser.error('--mad2-release requires a reviewed FirstEnrollmentV1 profile')
     if args.override_params_file is None and not (args.builder and args.config):
         parser.error('fixture review requires builder and config')
     if args.stage == 'review-binding':

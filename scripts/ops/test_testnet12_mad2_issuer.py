@@ -1,0 +1,71 @@
+"""No network, custody access or private material."""
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+import testnet12_mad2_issuer as op
+from testnet12_mad2_follow import SERVICE_SEATS
+from review_smol_committee_terms import consent_messages, EVIDENCE_WINDOW, SEAT_PRINCIPAL, SERVICE_DURATION
+
+
+class Issuer(TestCase):
+    def setUp(self):
+        self.tip = "01"*64
+        self.pins = dict(prior={}, release={}, preview="", launcher="")
+        self.expected = dict(unit=op.UNITS["IBM"], profileSha256="02"*32, activationDaa=32000)
+        self.verify = self.enterContext(patch.object(op.bundle, "inspect", return_value=self.expected))
+        self.enterContext(patch.object(op.bundle.launch, "check_file"))
+        self.enterContext(patch.object(op, "MANIFEST", SERVICE_SEATS))
+        self.custody = self.enterContext(patch.object(op, "custody"))
+        self.rpc = self.enterContext(patch.object(op.carriers, "WsRpc")).return_value
+        self.dag = dict(sink=self.tip, network="testnet-12", virtualDaaScore=32001)
+        self.read = self.enterContext(patch.object(op.carriers, "synced_dag_info", return_value=self.dag))
+        self.native = self.enterContext(patch.object(op.subprocess, "check_output"))
+        self.enterContext(patch.object(op.carriers, "EnrollmentCli", return_value=SimpleNamespace(
+            first={"activation_daa": 32000}, pinned_command=lambda action, tip: [action, tip])))
+        seats = consent_messages(32000, SERVICE_SEATS.read_bytes())
+        self.review = dict(serviceBondSompi=SEAT_PRINCIPAL, serviceUntilExclusive=32000+SERVICE_DURATION,
+                           evidenceWindowDaa=EVIDENCE_WINDOW, seats=seats,
+                           admissionPlan=op.document(SERVICE_SEATS.read_bytes())["planId"])
+        self.row = dict(slot=0, message=seats[0]["message"])
+        self.native.side_effect = [op.canonical(self.review), op.canonical(dict(self.row, signatureHex="01"*4627))]
+
+    def execute(self, action, **data):
+        return op.execute("IBM", self.pins, self.expected, action, op.canonical(dict(tip=self.tip, **data)))
+
+    def test_owner_command_and_review_are_pinned(self):
+        self.assertEqual(op.document(self.execute("owner", **self.row))["slot"], 0)
+        self.custody.assert_called_once_with(op.owner_path("IBM", 0))
+        command = self.native.call_args.args[0]
+        self.assertEqual(command[:2], ["sign-mad2-service-bond", self.tip])
+        self.assertEqual(command[-1], str(op.owner_path("IBM", 0)))
+        self.assertEqual(self.verify.call_count, 2)
+
+    def test_wrong_host_message_or_unsupported_operation(self):
+        for slot in (True, -1, 1, 2, 3, 4):
+            self.assertRaises(ValueError, self.execute, "owner", slot=slot, message=self.row["message"])
+        for action in ("submit", "vote", "release"):
+            self.assertRaises(ValueError, self.execute, action)
+        self.native.assert_not_called()
+        self.assertRaisesRegex(ValueError, "wrong approved", self.execute, "owner", slot=0, message="ff"*64)
+        self.custody.assert_not_called()
+        self.assertEqual(self.native.call_count, 1)
+
+    def test_after_signature_no_export_if_clock_changes(self):
+        self.read.side_effect = [self.dag, dict(self.dag, virtualDaaScore=32002)]
+        self.assertRaisesRegex(ValueError, "tip moved", self.execute, "owner", **self.row)
+        self.assertEqual(self.native.call_count, 2)
+
+    def test_issuer_only_on_one_host_and_matching_carriage(self):
+        self.assertRaisesRegex(ValueError, "wrong fee host", op.execute, "Host95", self.pins,
+                               dict(self.expected, unit=op.UNITS["Host95"]), "issue", op.canonical(dict(tip=self.tip)))
+        self.enterContext(patch.object(op, "pinned_carriage", return_value=dict(parent="03"*64, root="04"*64)))
+        self.enterContext(patch.object(op.carriers, "block", return_value=dict(header=dict(palwStateRoot="04"*64))))
+        issue = self.enterContext(patch.object(op, "issue", return_value=b"test"))
+        self.assertEqual(self.execute("issue"), b"test")
+        args = issue.call_args.args[0]
+        self.assertIsNone(args.db)
+        self.assertEqual(args.borsh_port, 26313)
+        self.assertEqual(args.cli, op.bundle.ROOT / "misaka")
+        self.custody.assert_called_once_with(Path(op.PAYER))

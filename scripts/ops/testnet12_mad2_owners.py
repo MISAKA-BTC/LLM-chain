@@ -5,6 +5,7 @@ reader. A callback failure may follow a durable signature. Preserve that host's
 original CLI journal. This module never reads seeds, spends or submits.
 """
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from hashlib import sha3_512
 import re
 
@@ -53,7 +54,7 @@ def signing_point(stage, live):
             "expired or different candidate clock")
     return dict(tip=cp["block"], virtual=clock, stage=report["stageId"],
                 peers=sorted((n["peer"], n["importEpoch"]) for n in nodes),
-                services=live["serviceObservations"])
+                services=deepcopy(live["serviceObservations"]))
 
 
 def collect(stage, owners, seats, *, observe, review, sign):
@@ -81,6 +82,13 @@ def collect(stage, owners, seats, *, observe, review, sign):
                     if CUSTODY[i] == host_index]
 
         replies = [r for group in pool.map(request, sorted(set(CUSTODY))) for r in group]
+    verify_replies(owners, messages, descriptor, replies)
+    require(same(point, signing_point(stage, observe())), "tip moved after consent; retain original journals")
+    return replies
+
+
+def verify_replies(owners, messages, descriptor, replies):
+    """Verify all original owners and return the ordered consent payload."""
     body = bytearray()
     for row, msg, seat in zip(replies, messages, descriptor["serviceSeats"], strict=True):
         require(set(row) == {"message", "slot", "signatureHex"} and type(row["slot"]) is int
@@ -88,5 +96,4 @@ def collect(stage, owners, seats, *, observe, review, sign):
                 and re.fullmatch(r"[0-9a-f]{9254}", row["signatureHex"]), "wrong consent response")
         body.extend(outpoint(seat) + bytes.fromhex(seat["stopKeyHex"] + seat["resumeKeyHex"] + row["signatureHex"]))
     check_signatures(owners, messages, bytes(body))
-    require(same(point, signing_point(stage, observe())), "tip moved after consent; retain original journals")
-    return replies
+    return b"MAD2BD01" + body
