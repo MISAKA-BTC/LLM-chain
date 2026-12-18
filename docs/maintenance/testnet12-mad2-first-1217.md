@@ -154,3 +154,9 @@ SmolLM2-1.7Bのinventory・登録担保は一致、containerは4台すべてunbo
 - 4台復帰と独立境界の承認・発効、手数料支払権限、4所有者の同意などを揃えてから、登録と同意を同じ[heartbeatの登録経路](../../kaspad/src/palw_heartbeat_miner/local_mad2.rs#L120)で扱う。汎用の逐次送信では2件の同時収録を保証できない。旧1.7B用手数料の予約や署名は135Mの権限を示さない。
 - [第5回の照合](testnet12-palw-sessions-1218.md#receipt292)で4台の history.pair と保存行、現在の委員、モデル別市場・採掘認可を確認する。承認済みの記録にある両取引IDと手数料入力にも別途照合する。登録だけでモデル承認を推定しない。
 - [送信済みの子](../../kaspad/src/palw_heartbeat_miner/local_mad2.rs#L640)がUTXO-validまたはpendingの間は再試行が抑止される。再編で旧子が側枝に残り、元の親に戻った場合に未登録のまま抑止される可能性がある。実際の発生は未確認。送信済みの印を消したり再署名したりせず、元の記録を保存し、選択親・受理ID・期限・担保・両入力・予約を再照合する。再起動と再編の実証は残件。
+
+### 初回登録後の所有者・拘束検査　12月18日 09:17 JST
+
+[実行中の4台検査](../../scripts/ops/testnet12_mad2_running.py)は事前に固定した後継profileのSHA256を照合し、その実体から境界IDを復元する。単独の[追跡ツール](../../scripts/ops/testnet12_mad2_follow.py)では --owner-stage-id に承認時の境界IDを渡す。指定のない単独診断では所有者署名の独立検査を実施済みとしない。署名照合にはML-DSA-87対応のcryptographyを使用する。
+
+登録ブロックの指定でその選択親のbonds全行を読み、初期設定の4組と照合。登録直後の選択子の指定で登録後の開示・委員・4席・活動・解放予定を取得する。登録と担保同意の2件が共に受理され、ownerSignaturesIndependentlyVerifiedがtrueで、原資行・用途別の参照・4件の独立した拘束・保有残高が一致することを確認する。登録時の履歴が読めるうちに検査する。過去の資金適格性を再現する際は当時のmerge-set差分を含むUTXOも必要。現在の残高で代用しない。詳細は[実測と隔離試験](testnet12-palw-sessions-1218.md#consent295)を参照。

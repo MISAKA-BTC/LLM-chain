@@ -44,7 +44,7 @@ def initial_profile(cut, manifest_bytes, service_grant):
                 service_grant=service_grant, retirement_review_grant=True, retirement_grant=True)
 
 
-def verify_review(cut, manifest_bytes, review):
+def consent_messages(cut, manifest_bytes):
     manifest = read_manifest(cut, manifest_bytes)
     # FirstEnrollmentV1::validate also excludes the u64::MAX sentinel.
     require(cut + SERVICE_DURATION + EVIDENCE_WINDOW < 2**64 - 1,
@@ -52,11 +52,6 @@ def verify_review(cut, manifest_bytes, review):
     terms = bytes.fromhex(manifest['mad2TermsHex'])
     plan = bytes.fromhex(manifest['planId'])
     until = cut + SERVICE_DURATION
-    require(isinstance(review, dict) and all(type(review.get(field)) is int for field in
-            ('serviceBondSompi', 'serviceUntilExclusive', 'evidenceWindowDaa')), 'expected integer service terms')
-    require(review.get('serviceBondSompi') == SEAT_PRINCIPAL and review.get('serviceUntilExclusive') == until
-            and review.get('evidenceWindowDaa') == EVIDENCE_WINDOW and review.get('admissionPlan') == plan.hex(),
-            'review differs from the adopted principal, service term, evidence window or plan')
     name = b'testnet-12'
     network = hashlib.blake2b(len(name).to_bytes(8, 'little') + name + bytes.fromhex(TESTNET12_GENESIS),
                               key=b'misaka-palw/attempt-v2/network-domain/v1').digest()
@@ -70,6 +65,18 @@ def verify_review(cut, manifest_bytes, review):
                 + ballot_key + bytes.fromhex(row['stopKeyHex']) + bytes.fromhex(row['resumeKeyHex']) + outpoint
                 + SEAT_PRINCIPAL.to_bytes(8, 'big') + until.to_bytes(8, 'big') + EVIDENCE_WINDOW.to_bytes(8, 'big'))
         expected.append(dict(slot=slot, bond=bond, message=hashlib.sha3_512(body).hexdigest()))
+    return expected
+
+
+def verify_review(cut, manifest_bytes, review):
+    expected = consent_messages(cut, manifest_bytes)
+    plan = bytes.fromhex(read_manifest(cut, manifest_bytes)['planId'])
+    until = cut + SERVICE_DURATION
+    require(isinstance(review, dict) and all(type(review.get(field)) is int for field in
+            ('serviceBondSompi', 'serviceUntilExclusive', 'evidenceWindowDaa')), 'expected integer service terms')
+    require(review.get('serviceBondSompi') == SEAT_PRINCIPAL and review.get('serviceUntilExclusive') == until
+            and review.get('evidenceWindowDaa') == EVIDENCE_WINDOW and review.get('admissionPlan') == plan.hex(),
+            'review differs from the adopted principal, service term, evidence window or plan')
     # JSON booleans and floats compare equal to some integer slots in Python.
     require(json.dumps(review.get('seats'), sort_keys=True) == json.dumps(expected, sort_keys=True),
             'seat order, bond or consent digest differs from the adopted contract')

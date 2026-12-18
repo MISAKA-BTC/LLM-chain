@@ -1,6 +1,6 @@
 """Read-only check of a standalone MAD2 successor after its reviewed launcher is installed."""
 import argparse
-from hashlib import sha256
+from hashlib import sha256, sha3_512
 import json
 import re
 import subprocess
@@ -64,7 +64,10 @@ def collect(peers, models, services, previews, *, ordinary_before, ordinary_afte
         observations[svc["peer"]] = svc["importEpoch"]
     require(len(observations) == 4 and len({r["service"]["generationSha256"] for r in before.values()}) == 4,
             "duplicate successor service")
-    report = follow.collect(peers, identity, stage, models)
+    # check_inputs matched the exact successor bytes to the predeployment
+    # profile pin. Bind the owner audit to that descriptor, not an RPC claim.
+    stage_id = sha3_512(follow.DOMAIN + follow.encoded(stage)).hexdigest()
+    report = follow.collect(peers, identity, stage, models, owner_stage_id=stage_id)
     require(same(before, services()), "successor changed during RPC reads")
     for side in ("before", "after"):
         nodes = report[side]["nodes"]

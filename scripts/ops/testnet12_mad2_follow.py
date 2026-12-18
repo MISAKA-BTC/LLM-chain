@@ -277,7 +277,7 @@ def registration_pair(peer, receipt, accepted, stage, opening, manifest):
                 matchedSeats=len(bonds), ownerSignaturesIndependentlyVerified=False)
 
 
-def registration_evidence(peer, receipt, rows, stage, cp):
+def registration_evidence(peer, receipt, rows, stage, cp, *, owner_stage_id=None):
     child, accepted = accepted_child(peer, receipt)
     require(child["blue"] < cp["blue"] or child["block"] == cp["block"], "acceptance_beyond_observation")
     committed = read_committed_court_rows(peer, dict(child, parentStateRoot=child["palwCommitment"]))
@@ -289,15 +289,24 @@ def registration_evidence(peer, receipt, rows, stage, cp):
     # A later rotation may replace the current authority, never the first opening.
     for key in (gate.MAD2_EXACT["registration"], gate.MAD2_PREFIX["generation"] + block, opening):
         require(committed[key] == rows[key], "changed_first_registration_history")
-    manifest = read_manifest(stage["activation_daa"], SERVICE_SEATS.read_bytes())
+    manifest_bytes = SERVICE_SEATS.read_bytes()
+    manifest = read_manifest(stage["activation_daa"], manifest_bytes)
     pair = registration_pair(peer, receipt, accepted, stage, committed[opening], manifest)
     release = first_view["serviceEnd"] + first.EVIDENCE_WINDOW
     operators = check_service_rows(committed, rows, receipt, release, manifest["serviceSeats"])
+    if owner_stage_id is not None:
+        from testnet12_mad2_consent import audit
+        require(owner_stage_id == first_view["stageId"], "different original boundary")
+        pair.update(audit(peer, receipt, stage, manifest_bytes, manifest, committed[opening], operators, committed))
     return dict(serviceOperators=operators, releaseDaa=release, acceptedAt=child["block"],
                 registrationRoot=child["palwCommitment"], **pair)
 
 
-def collect(peers, identity, stage, models):
+def collect(peers, identity, stage, models, *, owner_stage_id=None):
+    if owner_stage_id is not None:
+        require(stage is not None and sha3_512(DOMAIN + encoded(stage)).hexdigest() == owner_stage_id,
+                "wrong owner review boundary")
+
     def inspect(peer, cp, parent, rows):
         view = history(rows, stage, parent["daa"])
         edge = crossing(peer, stage) if stage and cp["daa"] >= stage["activation_daa"] else None
@@ -313,7 +322,7 @@ def collect(peers, identity, stage, models):
             receipt = selected(peer, view["registrationBlock"])
             require(receipt["daa"] == view["registrationDaa"] and receipt["blue"] <= parent["blue"],
                     "wrong_registration_block")
-            view["pair"] = registration_evidence(peer, receipt, rows, stage, cp)
+            view["pair"] = registration_evidence(peer, receipt, rows, stage, cp, owner_stage_id=owner_stage_id)
         return dict(history=view, crossing=edge)
 
     return collect_four(peers, identity, models, inspect, stage)
@@ -371,6 +380,7 @@ def main():
     parser.add_argument("--native-sha256", required=True)
     parser.add_argument("--successor", type=Path)
     parser.add_argument("--successor-sha256")
+    parser.add_argument("--owner-stage-id", help="independent FirstEnrollmentV1 ID for signature and lot checks")
     parser.add_argument("--model-id", action="append", required=True)
     parser.add_argument("--ports", type=int, nargs=4, required=True)
     args = parser.parse_args()
@@ -379,7 +389,7 @@ def main():
                                    args.successor.read_bytes() if args.successor else None, args.successor_sha256)
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=p, timeout=120))) for p in args.ports]
-        report = collect(peers, identity, stage, args.model_id)
+        report = collect(peers, identity, stage, args.model_id, owner_stage_id=args.owner_stage_id)
     print(json.dumps(dict(report, nativeSha256=args.native_sha256, successorSha256=args.successor_sha256),
                      sort_keys=True, allow_nan=False))
 

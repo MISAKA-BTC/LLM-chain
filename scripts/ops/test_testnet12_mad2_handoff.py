@@ -284,9 +284,13 @@ echo '{output.strip()}'
                       diagnosticOnly=True, activationAllowed=False)
 
         def collect(first, last):
-            with patch.object(running.follow, "collect", return_value=report):
-                return running.collect([], [], Mock(side_effect=[first, last]), previews,
-                                       ordinary_before=ordinary, ordinary_after=deepcopy(ordinary), **inputs)
+            with patch.object(running.follow, "collect", return_value=report) as reader:
+                result = running.collect([], [], Mock(side_effect=[first, last]), previews,
+                                         ordinary_before=ordinary, ordinary_after=deepcopy(ordinary), **inputs)
+                reviewed = json.loads(inputs["profile"])["palw_mad2_first"]
+                expected = running.sha3_512(running.follow.DOMAIN + running.follow.encoded(reviewed)).hexdigest()
+                self.assertEqual(reader.call_args.kwargs["owner_stage_id"], expected)
+                return result
 
         result = collect(live, deepcopy(live))
         self.assertEqual(result["matchedServices"], 4)
