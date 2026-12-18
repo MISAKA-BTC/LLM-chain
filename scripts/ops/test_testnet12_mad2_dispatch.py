@@ -370,6 +370,27 @@ class Dispatch(TestCase):
         self.assertRaisesRegex(ValueError, "signed pair", d.recover, self.db, fetch=d.read_native)
         self.assertFalse(self.db.with_name(self.db.name+".first-native.json").exists())
 
+    def test_recovery_rechecks_signed_bytes_even_if_issuer_records_agree(self):
+        self.publish()
+        dispatch = self.base/d.DISPATCH
+        saved = d.read_record(dispatch)
+        for i, original in enumerate(self.envelope["transactions"]):
+            changed = deepcopy(original)
+            changed["inputs"][0]["signatureScript"] = "02"
+            self.assertEqual(d.transaction_hash(changed, identifier=True), self.ids[i])
+            self.assertNotEqual(d.transaction_hash(changed), self.hashes[i])
+            hashes = self.hashes.copy()
+            hashes[i] = d.transaction_hash(changed)
+            dispatch.write_bytes(d.canonical(dict(saved, transactionHashes=hashes)))
+            intent = self.native_intent()
+            intent["enrollment"]["transactionHashes"] = hashes
+            (d.PACKET.parent/d.SUBMIT).write_bytes(d.canonical(intent))
+            (d.PACKET.parent/d.SUBMIT).chmod(0o600)
+            with self.assertRaisesRegex(ValueError, "signed pair"):
+                d.recover(self.db, fetch=d.read_native)
+            self.assertFalse(self.db.with_name(self.db.name+".first-native.json").exists())
+        self.assertEqual(len(self.calls), 1)
+
     def test_interruption_after_intent_requires_reconciliation(self):
         with patch.object(d.os,"link",side_effect=OSError("interrupted")):
             self.assertRaises(OSError, self.publish)

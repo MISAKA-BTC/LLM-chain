@@ -49,7 +49,6 @@ class ModelPayments(TestCase):
         self.authority = m.roster(self.manifest.read_bytes())[0]
         self.candidate = Path(__file__).resolve().parents[2]/"docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json"
         self.parent, self.tip, self.reg, self.binding_block = ("11"*64, "12"*64, "13"*64, "14"*64)
-        self.eid, self.cid = "33"*64, "34"*64
         self.terms = dict(proposalId="25"*64, deadlineExclusive=32120)
         self.frozen = dict(self.authority, block=self.reg)
         self.model = dict(model=c.CLASS, stopped=False, pendingAdmissionOpening=None)
@@ -104,6 +103,7 @@ class ModelPayments(TestCase):
         consent = tx(c.CONSENT_FEE_INPUT, c.CONSENT_INPUT_SOMPI-c.CONSENT_FEE_CAP, b"MAD2BD01")
         envelope = dict(genesis=c.TESTNET12_GENESIS, source_parent="09"*64, pinned_block="10"*64,
                         transactions=[enrollment, consent])
+        self.eid, self.cid = [m.transaction_hash(t, identifier=True) for t in envelope["transactions"]]
         companion = dict(transactionId=self.cid, feeInput=c.CONSENT_FEE_INPUT, inputSompi=c.CONSENT_INPUT_SOMPI,
                          feeSompi=c.CONSENT_FEE_CAP)
         packet = dict(self.authority, transactionId=self.eid, selectedParent=envelope["source_parent"],

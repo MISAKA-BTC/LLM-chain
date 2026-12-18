@@ -50,8 +50,8 @@ def registration(db, live, point, enrollment):
     original = heartbeat_packet(db, "enrollment")
     native = load_intent(db.with_name(db.name+".first-native.json"), proof["intentSha256"],
                          blake2b(canonical(original)).hexdigest(), epoch)
-    require(native["child"] == point["registration"] and native["enrollment"]["transactionIds"]
-            == [enrollment["transactionId"], enrollment["committeeConsent"]["transactionId"]]
+    first.check_signed_pair(native, original, enrollment)
+    require(native["child"] == point["registration"]
             and native["enrollment"]["transactionHashes"] == pair["transactionHashes"], "different registered issuer")
     return native
 

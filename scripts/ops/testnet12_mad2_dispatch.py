@@ -342,6 +342,25 @@ def read_native(host, request):
     return raw
 
 
+def check_signed_pair(submission, envelope, packet):
+    """Verify the controller's original bytes even when both issuer journals agree.
+
+    Transaction IDs alone omit ordinary witnesses and mass. The native record
+    must name the same two signed transactions, in order, as the reservation.
+    """
+    item = submission["enrollment"]
+    txs = envelope["transactions"]
+    ids = [transaction_hash(tx, identifier=True) for tx in txs]
+    require(same(envelope, check_funded_enrollment(packet))
+            and submission["packetBlake2b"] == blake2b(canonical(envelope)).hexdigest()
+            and item["parent"] == envelope["pinned_block"] and item["reviewedParent"] == envelope["source_parent"]
+            and item["marker"] == packet["rosterMarker"]
+            and item["transactionIds"] == ids == [packet["transactionId"], packet["committeeConsent"]["transactionId"]]
+            and item["transactionHashes"] == [transaction_hash(tx) for tx in txs]
+            and same(item["feeInputs"], [tx["inputs"][0]["previousOutpoint"] for tx in txs]),
+            "first submission does not match the signed pair")
+
+
 def recover(db, *, fetch):
     """Return a native intent for running.collect. A missing intent must never trigger another publish."""
     db = Path(db).resolve(strict=True)
@@ -355,11 +374,9 @@ def recover(db, *, fetch):
         raw = fetch("IBM", canonical(req))
         digest = sha256(raw).hexdigest()
         submission = read_intent(raw, digest, req["packetBlake2b"], req["importEpoch"])
+        check_signed_pair(submission, envelope, packet)
         item = submission["enrollment"]
-        require(item["stageId"] == req["stageId"] and item["deadlineExclusive"] == req["deadlineExclusive"]
-                and item["parent"] == envelope["pinned_block"] and item["reviewedParent"] == envelope["source_parent"]
-                and item["marker"] == packet["rosterMarker"] and item["transactionIds"] == ids
-                and same(item["feeInputs"], [tx["inputs"][0]["previousOutpoint"] for tx in envelope["transactions"]]),
-                "first submission does not match the signed pair")
+        require(item["stageId"] == req["stageId"] and item["deadlineExclusive"] == req["deadlineExclusive"],
+                "first submission does not match the signed pair term")
         retained(db.with_name(db.name+".first-native.json"), raw)
         return submission

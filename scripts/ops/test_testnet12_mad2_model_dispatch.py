@@ -26,7 +26,7 @@ class ModelDispatch(TestCase):
         first.exclusive(self.packet, self.enrollment)
         self.pointer = self.packet.with_suffix(".submitted-child")
         self.pointer.write_bytes(bytes.fromhex(self.enrollment["pinned_block"]+f.reg))
-        self.hashes = ["33"*64, "34"*64]
+        self.hashes = [first.transaction_hash(t) for t in self.enrollment["transactions"]]
         intent = dict(version=1, importEpoch=1, child=f.reg,
                       packetBlake2b=d.blake2b(self.packet.read_bytes()).hexdigest(),
                       enrollment=dict(transactionIds=[f.eid, f.cid], transactionHashes=self.hashes,
@@ -353,6 +353,22 @@ class ModelDispatch(TestCase):
         self.assertRaisesRegex(ValueError, "unconfirmed", self.vote)
         self.assertFalse(self.voted or self.choice.exists())
         self.assertEqual(len(self.calls), 2)
+
+    def test_registered_hashes_must_match_reserved_bytes_before_proposal(self):
+        # Even agreeing history and intent rows cannot replace the signed pair.
+        db = self.f.db
+        path = db.with_name(db.name+".first-native.json")
+        changed = document(path.read_bytes())
+        self.hashes = ["ab"*64, "cd"*64]
+        changed["enrollment"]["transactionHashes"] = self.hashes
+        path.write_bytes(canonical(changed))
+        self.intent = d.digest(changed)
+        live = self.observe()
+        enrolled = budget.lookup_packet(db, "enrollment")
+        point = m.registered_point(live, self.f.manifest.read_bytes(), enrolled)
+        with self.assertRaisesRegex(ValueError, "signed pair"):
+            d.registration(db, live, point, enrolled)
+        self.assertFalse(self.calls or self.f.native_calls)
 
     def test_no_payment_without_verified_original_registration(self):
         self.setup_controller()
