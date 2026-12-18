@@ -1,0 +1,61 @@
+{
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "activationDaa": 32101,
+  "anchorDaa": 32100,
+  "crossingDaa": 32101,
+  "selectedDaa": 32114,
+  "virtualDaa": 32114,
+  "selectedBlock": "33a7d0d126ca224fe82321fb2ac7d5f1febf168e4818b5cea0ce8ef298174510cb13e64f333e18b4182584648f6a87d620d68cc05585406e7d732b1b36b4d822",
+  "phase": "boundary_only",
+  "models": 7,
+  "watchersMatchedOnce": 4,
+  "services": 4,
+  "peers": 4,
+  "enrolled": false,
+  "authorizedCount": 0,
+  "relayFirstTraversal": {
+    "traversed": 175741,
+    "pruned": 55,
+    "status": "completed"
+  },
+  "sha256": {
+    "watch.json": "a39c0c9cbab824e807e120e2daf6b475a8abd366328a4c8ad520c94fbff7379f",
+    "live-0.json": "019119b7e66ea3eb7ce9be1ec2f7bf6efe0e5b1769210990b35a4001dedb01cc",
+    "live-1.json": "443b5e958a01d4faf3cd64276772944f5b8b80f5b2311e225c2085c6dbc419c5",
+    "release.json": "706af6a39ed4db5d5d5843407142670c78d873bf0d93cc9ed4090aad91cf50eb",
+    "profile.json": "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed"
+  },
+  "watchHandoff": {
+    "beforeAndAfterOldWatchRetirement": 32115,
+    "sha256": "8e714203bbe9b7ec073267ee5f20830c72968bc8da351c33e17a7d0439897c40",
+    "active": 4,
+    "readOnly": true
+  },
+  "participantRelease": {
+    "main": "0ab3bb21f9eca57f3dec72662baa2879416084bc",
+    "url": "https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc3",
+    "downloadedChecked": [
+      "SHA256SUMS",
+      "class-declarations.tar.gz",
+      "kaspad",
+      "misaka",
+      "misaka-dnsseeder",
+      "profile.json",
+      "release.json"
+    ],
+    "published": "2026-12-18T17:39:44Z",
+    "sha256sums": "13e0dd383e732eb9aa916ef0f08dcb02654187b5b337f85cf5d0142db0c78012",
+    "binaryRebuild": false
+  },
+  "feePrecheck": {
+    "rejectedPhase": "fees",
+    "firstVirtualDaa": 32115,
+    "firstSelectedDaa": 32114,
+    "subsequentIBMReads": 29,
+    "subsequentSelectedDaa": 32115,
+    "fleetRecheckPassed": true,
+    "stableSelectedDaa": 32115,
+    "stableVirtualDaa": 32115,
+    "signaturesRequested": false
+  }
+}
