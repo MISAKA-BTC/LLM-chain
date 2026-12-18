@@ -2,7 +2,7 @@
 from bisect import bisect_left
 from collections import Counter
 import gzip
-from itertools import pairwise
+from itertools import groupby, pairwise
 import json
 from pathlib import Path
 import sys
@@ -32,6 +32,14 @@ def distribution(values):
         return None
     ordered = sorted(values)
     return dict(min=ordered[0], median=ordered[len(values)//2], max=ordered[-1])
+
+
+def increments(rows):
+    changes = [(b[2]-a[2], b[1]-a[1]) for a, b in pairwise(rows)]
+    return dict(byDaaAndBlue=[dict(daa=daa, blue=blue, count=n)
+                              for (daa, blue), n in sorted(Counter(changes).items())],
+                longestUnitBlueRun=max((sum(1 for _ in group) for unit, group in
+                                        groupby(changes, key=lambda x: x[1] == 1) if unit), default=0))
 
 
 def project(report, inputs, *, stretch_percent=100):
@@ -96,7 +104,7 @@ def project(report, inputs, *, stretch_percent=100):
     require(intervals and sum(results.values()) == len(intervals), "no complete timing window")
     return dict(stretchPercent=stretch_percent, matchesNativeTestWindows=stretch_percent == 100,
                 peers=len(inputs), selectedHeaders=len(rows), traceSha256=digest(recent),
-                first=rows[0], last=rows[-1], skippedBlue=rows[-1][1]-rows[0][1]-len(rows)+1,
+                first=rows[0], last=rows[-1], increments=increments(rows), skippedBlue=rows[-1][1]-rows[0][1]-len(rows)+1,
                 horizonDaa=horizon, complete=len(intervals), incomplete=len(rows)-len(intervals),
                 firstHold=dict(results), horizonHeaderMs=distribution(intervals), vss=vss, jointReady=joint,
                 actualDuties=False, actualTransactions=False)

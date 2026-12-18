@@ -16,6 +16,46 @@
     31765,
     1797558244802
   ],
+  "increments": {
+    "byDaaAndBlue": [
+      {
+        "daa": 0,
+        "blue": 1,
+        "count": 203
+      },
+      {
+        "daa": 0,
+        "blue": 2,
+        "count": 182
+      },
+      {
+        "daa": 0,
+        "blue": 3,
+        "count": 95
+      },
+      {
+        "daa": 1,
+        "blue": 1,
+        "count": 164
+      },
+      {
+        "daa": 1,
+        "blue": 2,
+        "count": 189
+      },
+      {
+        "daa": 1,
+        "blue": 3,
+        "count": 125
+      },
+      {
+        "daa": 1,
+        "blue": 4,
+        "count": 2
+      }
+    ],
+    "longestUnitBlueRun": 2
+  },
   "skippedBlue": 817,
   "horizonDaa": 264,
   "complete": 434,

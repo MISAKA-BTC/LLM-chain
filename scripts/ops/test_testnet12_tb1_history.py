@@ -21,6 +21,7 @@ class RelativeHistoryTests(unittest.TestCase):
         a = project(self.report, self.peers)
         self.assertEqual(a["firstHold"], {"timingOnly": 169})
         self.assertEqual(a["incomplete"], 792)
+        self.assertEqual(a["increments"]["longestUnitBlueRun"], 960)
         self.assertFalse(a["actualDuties"])
         self.assertEqual(a["vss"]["both"], 393)
 
