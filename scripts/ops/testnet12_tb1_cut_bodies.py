@@ -137,6 +137,7 @@ class ClockReplay:
         self.trace = trace
         self.cases = {}
         self.groups = []
+        self.unchanged = []
         self.sides = []
         self.prefix = []
         self.beats = {k for k, v in checked.items() if v["heartbeat"]}
@@ -187,6 +188,8 @@ class ClockReplay:
             # Check the remaining observed suffix too. A moved step might
             # still be the reference even after every side block rejoined.
             self.groups.append((result, self.path(min(deferred), len(self.sides), deferred), start, deferred, plan))
+        elif plan is not None:
+            self.unchanged.append((result, start, plan))
 
     def run(self, binary, profile, rates, final_width):
         require(sha256(profile.read_bytes()).hexdigest() == "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
@@ -204,6 +207,9 @@ class ClockReplay:
 
         usable = [(j, full) for j, full, _ in self.baseline if self.trace[j][2] != score]
         require(usable and all(matches(j, full) for j, full in usable), "observed DAA or stamp disagrees with replay")
+        for result, start, plan in self.unchanged:
+            bucket = result.setdefault("observedIntake", Counter())
+            bucket[intake(self.trace, start, {}, plan, bucket, rates, final_width)] += 1
         for result, steps, start, deferred, plan in self.groups:
             for j, full, chosen in steps:
                 if answers[full] != answers[chosen]:
@@ -278,22 +284,70 @@ def project(trace, merges, cuts, release, clocks=None, offset=0, plan=None):
     return result
 
 
-def review(root, binary, capture, profile, audit):
+def check_overlap(trace, history, first_fit_daa):
+    require(trace and history and trace[-1][2] < first_fit_daa, "overlap with fitted interval")
+    overlap = [r for r in trace if r[1] >= history[-1][1]]
+    expected = [r for r in reversed(history) if r[1] <= trace[-1][1]]
+    require(len(expected) > 1 and expected == overlap, "different preceding selected chain")
+
+
+def check_preview(source, binary, pin):
+    last = pin["observations"][-1]
+    require(source["observation"]["point"]["block"] == last["block"]
+            and source["nativeInputSha256"] == last["inputsSha256"]
+            and source["auditSha256"] == pin["nativePreviewSha256"]
+            and source["profileSha256"] == pin["profileSha256"]
+            and sha256(binary.read_bytes()).hexdigest() == pin["nativeSha256"], "unrelated prior comparison")
+    for name in ("sampled", "ready"):
+        require(source["native"]["sharedSeats"][name + "Preview"]["relativeRounds"] == pin[name],
+                "calendar changed after fitting")
+
+
+def review(root, binary, capture, profile, audit, prior_history=None):
     origin = read(E/"ordinary-deployed-31560.json")["afterBlock"]
     stop = read(E/"linux-start-286.json")["after3"]
     endpoint = read(E/"remote-restart-310.json")["observations"][-1]["point"]
+    previous = prior_history is not None
+    if previous:
+        history = read(prior_history)["data"]
+        require(digest(history) == read(E/"tb1-paid-clock-304.json")["traceSha256"], "wrong preceding history")
+        origin = read(E/"selected-30835.json")["after"]["checkpoint"]["block"]
+        stop = read(E/"preflight-30997.json")["checkpoint"]
+        prior_daa = read(E/"ordinary-deployed-31560.json")["origin"]
+        block, blue, daa, _ = next(r for r in history if r[2] == prior_daa)
+        endpoint = dict(block=block, blue=blue, daa=daa)
     trace, blocks, bodies = collect(root, endpoint, origin, stop["block"])
+    if previous:
+        check_overlap(trace, history, read(E/"tb1-template-cuts-311.json")["firstDaa"])
     views = read(capture)
     require(digest(views) == read(E/"shared-301.json")["captures"][-1]["rpcSha256"], "wrong key reference")
     facts = {row["bond"]:row for row in views[0]["data"]["facts"]}
     models = {m["classId"]:m for m in read(ROOT/"devnet-seven-1216/registry.json")["classes"]}
-    proof = classify(blocks, trace, facts, models, stop["blue"])
     checked = verify_bodies(binary, bodies)
+    quarantine = {}
+    if previous:
+        for key, block in blocks.items():
+            h = block["header"]
+            if h["palwStateRoot"] != "0"*128:
+                continue
+            row = checked[key]
+            require(row["heartbeat"] and not row["eligible"] and row["count"] == 1
+                    and not block["isChainBlock"], "uncommitted block is not an inert red heartbeat")
+            quarantine[key] = dict(daa=h["daaScore"], selectedParent=block["selectedParentHash"],
+                                   mergedBy=[k for k, *_ in trace[1:] if key in blocks[k]["mergeSetRedsHashes"]])
+    proof = classify(blocks, trace, facts, models, stop["blue"], quarantined_red=set(quarantine))
+    if previous:
+        proof["quarantinedRed"] = quarantine
     merged = edges(trace, blocks, checked)
     clocks = ClockReplay(trace, blocks, checked)
     source = read(audit)
+    if previous:
+        # The preview was computed later. Only its relative offsets and
+        # resource ceilings are reused; no historical authority is inferred.
+        check_preview(source, binary, read(E/"tb1-template-cuts-311.json"))
+    else:
+        require(source["observation"]["point"]["block"] in {h[0] for h in trace}, "unrelated preview parent")
     require(source["profileSha256"] == sha256(profile.read_bytes()).hexdigest()
-            and source["observation"]["point"]["block"] in {h[0] for h in trace}
             and source["native"]["copies"] == 3, "unrelated preview")
     shared = source["native"]["sharedSeats"]
     trial = shared["sampledPreview"]
@@ -306,7 +360,17 @@ def review(root, binary, capture, profile, audit):
                   compact=read(E/"tb1-rolling-308.json")["relativeRounds"],
                   double=read(E/"tb1-close-diagnostics-306.json")["wide"])
     results = {}
-    for label, start in (("update",0),("stop",next(i for i,r in enumerate(trace) if r[0]==stop["block"]))):
+    split = next(i for i, row in enumerate(trace) if row[0] == stop["block"])
+    sections = (("prior", 0),) if previous else (("update", 0), ("stop", split))
+    if previous:
+        # The classifier's historical split was the Linux stop. This time
+        # the second page range starts at a pre-upgrade checkpoint instead.
+        proof["segments"] = {"prior": proof["segments"]["earlier"],
+                             "from30997": proof["segments"]["fromStopObservation"]}
+        for group in proof["groups"]:
+            group["byPeriod"] = {k.replace("fromStopObservation", "from30997").replace("earlier", "prior"): v
+                                 for k, v in group["byPeriod"].items()}
+    for label, start in sections:
         rows = trace[start:]
         section = merged[start:]
         study = {}
@@ -333,9 +397,12 @@ def review(root, binary, capture, profile, audit):
         for groups in section["trials"].values():
             for case in ("closes", "triple"):
                 g = groups[case]
-                require(sum(g[k] for k in ("lateClose", "panelBeforeExecRelease", "tooFewChildren", "noIntakeRoom",
-                                           "noJointReady", "noPanelPublication", "incompleteTail", "lateFinal", "timingOnly"))
-                        == g["clockConsistentWithDeferral"], "missing paid timeline")
+                outcomes = ("lateClose", "panelBeforeExecRelease", "tooFewChildren", "noIntakeRoom",
+                            "noJointReady", "noPanelPublication", "incompleteTail", "lateFinal", "timingOnly")
+                require(sum(g[k] for k in outcomes) == g["clockConsistentWithDeferral"], "missing paid timeline")
+                actual = g.setdefault("observedIntake", Counter())
+                require(sum(actual[k] for k in outcomes) == g["exactObserved"]
+                        == g["projectedExact"] - g["projectedWithDeferral"], "missing unmodified timeline")
                 for label in LOADS:
                     g.setdefault("fits_" + label, 0)
                 g.setdefault("timingOnly", 0)

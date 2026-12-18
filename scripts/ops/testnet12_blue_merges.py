@@ -82,7 +82,11 @@ def validate_header(k, b, facts, models):
     return row["label"], bond, claim
 
 
-def classify(blocks, trace, facts, models, boundary):
+def classify(blocks, trace, facts, models, boundary, *, quarantined_red=frozenset()):
+    # A wire-verified red heartbeat can lack a PALW commitment. Record
+    # its position only. Never let it stand for a valid parent, attempt
+    # or opening. The normal header-only classifier stays strict.
+    seen_quarantine = set()
     used = set()
     selected = {x[0] for x in trace}
     segments = defaultdict(Counter)
@@ -115,7 +119,13 @@ def classify(blocks, trace, facts, models, boundary):
                 require(key not in used and key not in selected and blocks[key]["isChainBlock"] is False, "reused side block")
                 used.add(key)
                 b = blocks[key]
-                name, bond, claim = validate_header(key, b, facts, models)
+                if key in quarantined_red:
+                    require(color == "red" and b["blockKind"] == BEAT and b["header"]["palwStateRoot"] == "0"*128
+                            and b["header"]["palwCommitment"] == [], "unexpected quarantined side")
+                    seen_quarantine.add(key)
+                    name, bond, claim = "UNCOMMITTED_RED_HEARTBEAT", None, None
+                else:
+                    name, bond, claim = validate_header(key, b, facts, models)
                 if claim is not None:
                     require(claim not in claims, "repeated attempt")
                     claims.add(claim)
@@ -127,6 +137,7 @@ def classify(blocks, trace, facts, models, boundary):
                     counts[color + "SharesParentWithSelectedParent"] += 1
                 if key in selected_child["header"]["parentsByLevel"][0]:
                     counts[color + "DirectParent"] += 1
+    require(seen_quarantine == quarantined_red, "unused or selected quarantine")
     require(sum(s["blueDelta"] - s["edges"] for s in segments.values())
             == sum(c["blue"] for c in by_owner.values()) == trace[-1][1]-trace[0][1]-len(trace)+1, "unexplained gaps")
     return dict(sideBlocks=len(used), signedAttempts=len(claims), attemptsSha256=digest(sorted(claims)),
