@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 03:07 JST**　[4台の初回登録照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-dispatch-438.json)。RC3、選択DAA 32,124で委員未登録、採掘認可0/7。担保所有者4件の同意を確認。登録・同意取引をIBMに一度配置した後、別ノードが先に子を生成。両入力は未使用。再署名・再配置・再送なし。 最初の有償モデルの投票・採掘・決済・無人継続は未実証。
+
 **12月19日 02:51 JST**　[初回登録と専用取引の競合](docs/evidence/palw/testnet12-fence-30835-rc1/heartbeat-room-434.json)。4台の選択・仮想DAA 32,119が2回一致。IBMの同じ先端で02:50:45は空き、02:51:00には別の専用取引1件、02:51:15に種別50（SeatReadinessProvedV2）を確認。登録時の入力検査は拒否。署名依頼・予約・送信なし。委員未登録、採掘認可0/7。
 
 **12月19日 02:42 JST**　[第1回の発効・4台照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-boundary-431.json)。RC3の4台で選択DAA 32,114の同一ブロックとMAD2初回登録境界32,101、その前後のヘッダー、7件の照会が一致。新監視への移行前後は32,115で一致。[参加用MAD2 RC3](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc3)を同じ実行ファイルで公開し、7ファイルを再取得し照合。main 0ab3bb21f9。初回の手数料検査は拒否。原因未確定。32,115でIBMの29照会と4台の登録前検査に合格。委員未登録、認可0/7。

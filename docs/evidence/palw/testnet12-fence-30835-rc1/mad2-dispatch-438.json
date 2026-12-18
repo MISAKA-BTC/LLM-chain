@@ -1,0 +1,93 @@
+{
+  "auditorCommit": "523bd210347537c4ad4f63b4ad1620337ebeca2f",
+  "auditorSha256": "2353f2f5480e89011e7e2950150c41590dff4a0ffeed944d0ddca9dcee40e0f9",
+  "bindingResubmitted": false,
+  "competingHeartbeat": {
+    "childPrefix": "50c594ee",
+    "host": "seat7",
+    "logsSha256": {
+      "IBM": "c48da6bb4986e1471a6a11855a1749095efdfa62712a0c69aa7b421e5bd6f0f5",
+      "seat7": "ae9ebf6a59592b65854885bfd63c5a8f9692a9fceeab546b44682bb3ab5fa333"
+    }
+  },
+  "deadlineExclusive": 36197,
+  "dispatchConfirmed": true,
+  "feesSompi": [
+    489762,
+    721562
+  ],
+  "firstActivationDaa": 32101,
+  "issuerReadOnlyReview": {
+    "companionPresent": true,
+    "marketAndAuthorityPreflightPassed": true,
+    "measuredAtJST": "2026-12-19T03:07:58.343527",
+    "originalParentCurrent": false,
+    "parentDaa": 32124,
+    "resendAuthorized": false,
+    "reviewSha256": "2c10888b83e20afc2267fc629f3e821d6d68b94263b080b780ac84ed873883f7",
+    "selectedDaa": 32124,
+    "serviceUntilExclusive": 36197,
+    "tip": "4fbbe871baf24133808e1a790c0c0ca82984638bc07d29611220b0a8c30980ffb8c7fa88fd1dfe01e1a1532c35572b2c23be89ad1b4bb26f5de4423e891001ee"
+  },
+  "measuredAtJST": "2026-12-19T03:07:10.676078",
+  "modelCount": 7,
+  "operationsCommit": "17451387c3b406c8bf57a61fbd40ab2d0d8db28d",
+  "originalDaa": 32121,
+  "ownersVerified": 4,
+  "previousMeasuredAtJST": "2026-12-19T03:03:07.490120",
+  "previousRead": {
+    "authorized": 0,
+    "inputSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+    "inputs": 2,
+    "ownerCount": 4,
+    "phase": "boundary_only",
+    "selectedDaa": 32122,
+    "tip": "0ca94173b429910a637f44a2e7cc576d061c4487e2d5dd706027103021acae3990690d85ac463c72ee129f6dd72be079640df694a417eb308582208243827638",
+    "trail": {
+      "acceptedIdsChecked": 3,
+      "bodies": 4,
+      "edges": 3,
+      "matchedTransactions": 0,
+      "origin": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "resendAuthorized": false,
+      "tip": "0ca94173b429910a637f44a2e7cc576d061c4487e2d5dd706027103021acae3990690d85ac463c72ee129f6dd72be079640df694a417eb308582208243827638"
+    },
+    "viewSha256": "c573c1f51ffe207cfaa6669214a38f0effbf3fc1fe0895e9f323737c4c8f2750",
+    "virtualDaa": 32123
+  },
+  "receiptDigests": {
+    "current": "a4a1417b7ed5af38f733bb574c30b2a905f90ea5df1c2c65cb6168328087c132",
+    "previous": "f8f2919e0ff89bb07ee0236494cc514fc89d11220a385f2ad7c11f42d71c24bd",
+    "review": "77c6bc44b774e59f63c3f125bc1d123e7be31af0e3d3d5f961228ff031aeb545"
+  },
+  "reservationConfirmed": true,
+  "result": {
+    "authorized": 0,
+    "inputSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+    "inputs": 2,
+    "ownerCount": 4,
+    "phase": "boundary_only",
+    "selectedDaa": 32124,
+    "tip": "572a3705482a331b493582130db72650ab2b11f22040f54cc463efe684dc0bbafd5cc6593d181af6bca05b58f28c0d4de00385001a7d03b5e84fb475ad8a7741",
+    "trail": {
+      "acceptedIdsChecked": 6,
+      "bodies": 7,
+      "edges": 6,
+      "matchedTransactions": 0,
+      "origin": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "resendAuthorized": false,
+      "tip": "572a3705482a331b493582130db72650ab2b11f22040f54cc463efe684dc0bbafd5cc6593d181af6bca05b58f28c0d4de00385001a7d03b5e84fb475ad8a7741"
+    },
+    "viewSha256": "f5e8af194e3045adf2bf6d5e876cb6ad4df2daa6218c5c7141b1ce17dc7c6f1e",
+    "virtualDaa": 32124
+  },
+  "scope": "Selected path including its merged bodies and acceptance groups. No clearance to reissue or resend.",
+  "seal": {
+    "childPointerObserved": false,
+    "mailboxSha256": "a858d1958684fb2e1b4ac550109dcbc4372098bd338feb668305788cc7991cc1",
+    "nativeIntentObserved": false,
+    "resendAuthorized": false
+  },
+  "services": 4,
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf"
+}
