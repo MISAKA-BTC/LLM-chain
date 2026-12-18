@@ -1,0 +1,104 @@
+{
+  "observedJST": "2026-12-18 09:20–09:32",
+  "running": "7ad4e4638",
+  "nativeLibraryCommit": "4b70d3e0701e436c7171d99fb2ebcc18b63bfb95",
+  "selection": {
+    "nodes": 3,
+    "carriagesCompared": 12,
+    "points": 4,
+    "acceptedGroups": 3,
+    "readinessMergedBlock": "617976c1473d53e51be1d798b15b1e0498dc73fc43c40055cb973b7b6c10b0dbe04ff8879b7bb6ea944a81f31b651ff68e114a227cdb0c7317266ef630a76328",
+    "readinessId": "79f0c14c5beb2e1f2576d472e73357f3e1600e2b24de44c29ad5f920a4d63d45e401fe54c27a16ac3f8d0cc9c675d635ab9543920c3680c5bfacd46435ac07a4",
+    "readinessBytes": 46447,
+    "readinessAcceptedBy": "9daf59c1dcd54261ffe3d8834fba6c2246789f7a92dd9bbe3d9adc5a4d9e45f2ae3e872a253d5a279fec2234e11d7093c6da8cbfc7ba5fd1675eab6c677654f9",
+    "readinessSignatureVerified": true,
+    "alteredReadinessSignatureRejected": true,
+    "readinessIsEnrollment": false
+  },
+  "captureSha256": {
+    "profile.json": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+    "history.json": "0e73dadf07d7231cf82edea82eccbe71d5dded72dd3b81f4ee596a5b5970b63f",
+    "car-0-0.bin": "a76f5e214e8508629e669619f17263012d1ecc4e1156d5fb6b478c8d8bf5f18f",
+    "car-0-1.bin": "2e2329279777f71791116c06789e3a67e23335680f3be0e9f6256724fcfc5f18",
+    "car-0-2.bin": "2e5299bd995aa58e6761546ad9a1440fa196cdb61d91b5eee8b3cb14c28121a8",
+    "car-0-3.bin": "6fb36d6abe264b142a7174234248b65dfb7f5e3cb5e5e9757bce046268b6fa87",
+    "acceptance.json": "fc7fdd9c48bed0afb29be892ee6b79a79fbd37687a6208cdfd4375122bbddc19",
+    "parent.json": "0bc10e217be64cfc6a8c3e7dc6f60cfb94dbdb0e2706ced3ad9389b335a364b4",
+    "readiness.bin": "dc728a1867e4ce24d830e3b145277ec2f1b0f567cfe90dbbe47c4f4116422cba"
+  },
+  "replaySourceSha256": "7b73262bd072a440086f02c27d7db3fbe2668999ac0a58bd68afd4102f7336c2",
+  "diagnosticExecutableSha256": "859ce843ae98593b298b3a9a520effdbf35c5c79f1167bab6ccc3afeeccfa4ab",
+  "matchingReplayResults": 3,
+  "outputSha256": "7397a0a98a65132f85bc434e3dc608b702941c810e0147305f0b4f363ac695a6",
+  "tamperedInputsRejected": [
+    "profile.json",
+    "history.json",
+    "car-0-0.bin",
+    "car-0-1.bin",
+    "car-0-2.bin",
+    "car-0-3.bin",
+    "acceptance.json",
+    "parent.json",
+    "readiness.bin"
+  ],
+  "scope": "Pinned PALW transitions and typed state restore. No full block, PoW, UTXO, DB restart, reorg or IBD acceptance. Only the ordinary path is observed.",
+  "replay": {
+    "completeRewindAndRedo": true,
+    "fullBlockValidation": false,
+    "headerRecommittedAfterBoundary": true,
+    "historicalReplayOnly": true,
+    "publicActivation": false,
+    "registration": false,
+    "registrationWindowEndExcluded": 35808,
+    "signedReadinessClass": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+    "span": 31711,
+    "transitions": [
+      {
+        "baselineFoldEntries": 2,
+        "blue": 129699,
+        "daa": 31711,
+        "journalSha256": "41d9e7eb78138624d14a37dc465c38fe3e0da053b88bdcf4c915197ba31f732a",
+        "observedBlock": "8a2f3ed9e2724a8ce068648c26f20726a53f785d19505d1b2ba9dbcbb963e1acd73a58baddb8a0c830f409c9c0e8b3a2110bd462297221f29dc0977541d3af3b",
+        "observedRoot": "14aa85cffd44841f7521a157488aa304ce437ccfd77a7abb5f2e79afe5caf6a872081805b51ffab754432fedcf136090d952eaeed4739c937c918000111a2365",
+        "offlineBlock": "8a2f3ed9e2724a8ce068648c26f20726a53f785d19505d1b2ba9dbcbb963e1acd73a58baddb8a0c830f409c9c0e8b3a2110bd462297221f29dc0977541d3af3b",
+        "offlineEntries": 2,
+        "offlineRoot": "14aa85cffd44841f7521a157488aa304ce437ccfd77a7abb5f2e79afe5caf6a872081805b51ffab754432fedcf136090d952eaeed4739c937c918000111a2365",
+        "selectedParent": "81ea26c5f99a4e75fa03254019c551a076124a13135114d4d9947c9800b5acb16760ef7ae85cdda1c3f522fde5b42bdcdb0e57de323bbc7cd249f4f4a2cbb70c"
+      },
+      {
+        "baselineFoldEntries": 3,
+        "blue": 129701,
+        "daa": 31712,
+        "journalSha256": "04d97799ddb07e28e1e03ff70240febb7e82b75f673a675382c2ae3e3c3e8fb9",
+        "observedBlock": "9daf59c1dcd54261ffe3d8834fba6c2246789f7a92dd9bbe3d9adc5a4d9e45f2ae3e872a253d5a279fec2234e11d7093c6da8cbfc7ba5fd1675eab6c677654f9",
+        "observedRoot": "59a9d3c6eaa74dad4fb33e7fb4cdc1726bb65fc14a55d99b8eb1d9535d40908d1552a176651a54e9cec76b8336e67977541f6555f0e540621843b0da25250baa",
+        "offlineBlock": "9daf59c1dcd54261ffe3d8834fba6c2246789f7a92dd9bbe3d9adc5a4d9e45f2ae3e872a253d5a279fec2234e11d7093c6da8cbfc7ba5fd1675eab6c677654f9",
+        "offlineEntries": 4,
+        "offlineRoot": "a83f80480fa3ab38df278819733baf65dd27e3974ef50cdb664fe7ecf45184c98c61e8b12fe1320bde32409323ec35ab1cd6788721f8f62b0df37afdc805c216",
+        "selectedParent": "8a2f3ed9e2724a8ce068648c26f20726a53f785d19505d1b2ba9dbcbb963e1acd73a58baddb8a0c830f409c9c0e8b3a2110bd462297221f29dc0977541d3af3b"
+      },
+      {
+        "baselineFoldEntries": 2,
+        "blue": 129702,
+        "daa": 31712,
+        "journalSha256": "2961bdac56490c03b072aa2c08b00a8c0bf5abfa7ea5e218e47c9a1146e3002c",
+        "observedBlock": "983b3dfac616a49e4dec582a448f3cd6ac01b7a970f0d030be4c413ef7525983e2df402e3332fd766cf323be703f026a37797aa40978377ab1afe484cfa025b7",
+        "observedRoot": "b97e0eeef4bda6be737862c63c9eaae7dc62b3d655c81400d1a63c8e78dcdedcf004e37dc5f648cdcde78f168f8df9748afaff43279ce1b6a12734065e5cd3d2",
+        "offlineBlock": "2281e09e5a18656e30a7daf3cdd6d38bc0de18cc27dc0eb62c53290c95e685c2d528f49d0470cbe0d572414a32d4d03ab481462c9331bee6dbae6aade7cb9be0",
+        "offlineEntries": 2,
+        "offlineRoot": "c2b4a68b095baf2202605ae8f5b7a56e47f0ab9880a75068c9b386a79e392354b9f6aa19690444c5a4f69c57080d14133c908eeb11e898827a23e09421369ad8",
+        "selectedParent": "9daf59c1dcd54261ffe3d8834fba6c2246789f7a92dd9bbe3d9adc5a4d9e45f2ae3e872a253d5a279fec2234e11d7093c6da8cbfc7ba5fd1675eab6c677654f9"
+      }
+    ],
+    "wrongAnchorsRejected": 4
+  },
+  "live": {
+    "nodes": 3,
+    "daa": 31737,
+    "kind": "LEGACY_HEARTBEAT",
+    "enrolled": false,
+    "authorized": 0,
+    "total": 7,
+    "sha256": "0287f777d917bf7718eeac9163bc40b683784160c35fa5f508741295774401e4"
+  }
+}
