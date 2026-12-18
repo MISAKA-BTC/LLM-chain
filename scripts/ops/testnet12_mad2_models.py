@@ -10,7 +10,8 @@ from hashlib import sha256
 from palw_devnet_spent import pinned_carriage
 from palw_fleet_pin import identity, selected
 from testnet12_public_fence_observe import admission_read
-from testnet12_public_fence_preflight import IDENTITY, require
+from testnet12_public_fence_preflight import IDENTITY, require, uint
+from testnet12_mad2_handoff import same
 
 REFERENCE = Path(__file__).resolve().parents[2] / "docs/evidence/palw/devnet-seven-1216/registry.json"
 
@@ -18,6 +19,20 @@ REFERENCE = Path(__file__).resolve().parents[2] / "docs/evidence/palw/devnet-sev
 def capture(clients, out):
     """Use a new private directory for each attempt. Preserve incomplete captures."""
     require(len(clients) in (3, 4), "expected three or four observers")
+    return _capture(clients, out, IDENTITY, None, None)
+
+
+def capture_rc3(clients, out, expected, original, profile, release):
+    """Require all four deployment generations and the dedicated first-registration crossing."""
+    from testnet12_tb1_rc3 import pins
+    network, stage = pins(original, profile, release)
+    require(len(clients) == len(expected) == 4 and len({r["peer"] for r in expected}) == 4
+            and all(r["peer"] and uint(r["importEpoch"]) and all(r[k] == v for k, v in network.items())
+                    for r in expected), "expected four RC3 service generations")
+    return _capture(clients, out, network, expected, stage)
+
+
+def _capture(clients, out, network, expected, stage):
     out.mkdir(mode=0o700)
     models = sorted(c["classId"] for c in json.loads(REFERENCE.read_bytes())["classes"])
     require(len(set(models)) == len(models) == 7, "invalid reference")
@@ -25,10 +40,14 @@ def capture(clients, out):
     def sample(pair):
         i, rpc = pair
         who = identity(rpc)
-        require(all(who[k] == v for k, v in IDENTITY.items()), "different profile")
+        require(all(who[k] == v for k, v in network.items()), "different profile")
+        if expected is not None:
+            from testnet12_mad2_follow import crossing
+            require(same(who, expected[i]), "changed RC3 service")
+            crossed = crossing(rpc, stage)
         root = admission_read(rpc, "")
-        rows = [admission_read(rpc, model) for model in models]
-        require(all(all(row[k] == v for k, v in root.items()) for row in rows), "moved model view")
+        rows = [admission_read(rpc, model, binding=stage is not None) for model in models]
+        require(all(same({k: row[k] for k in root}, root) for row in rows), "moved model view")
         child = selected(rpc, root["selectedBlock"])
         parent = selected(rpc, child["parent"])
         headers = [rpc.call("getBlock", dict(hash=x["block"], includeTransactions=False))["block"]["header"]
@@ -37,15 +56,18 @@ def capture(clients, out):
             car = pinned_carriage(rpc, child["block"], stream)
         require(car["parent"] == parent["block"] and car["root"] == child["palwCommitment"],
                 "carriage does not match selected pair")
-        require(selected(rpc, child["block"]) == child and admission_read(rpc, "") == root
-                and identity(rpc) == who, "changed identity, import or selected point")
+        if stage is not None:
+            require(same(crossed, crossing(rpc, stage)) and parent["daa"] >= crossed["daa"]
+                    and parent["blue"] >= crossed["blue"], "changed RC3 crossing or pre-crossing parent")
+        require(selected(rpc, child["block"]) == child and same(admission_read(rpc, ""), root)
+                and same(identity(rpc), who), "changed identity, import or selected point")
         return who, dict(parent=parent, child=child, headers=headers, carriage=car, root=root,
                          models=[r["model"] for r in rows])
 
     with ThreadPoolExecutor(len(clients)) as pool:
         pairs = list(pool.map(sample, enumerate(clients)))
     require(len({who["peer"] for who, _ in pairs}) == len(clients), "duplicate peer")
-    require(all(row == pairs[0][1] for _, row in pairs), "inconsistent observers")
+    require(all(same(row, pairs[0][1]) for _, row in pairs), "inconsistent observers")
     data = dict(pairs[0][1], identities=[who for who, _ in pairs], time=datetime.now(timezone.utc).isoformat())
     with (out / "data.json").open("x") as f:
         json.dump(data, f, allow_nan=False)
@@ -70,14 +92,23 @@ def verify(binary, profile, out, *, negatives=False):
             require(p.returncode == 101 and b"panicked at" in p.stderr and not p.stdout, name)
             failures.append(name)
 
-        for path, value in [
+        mutations = [
             (("headers", 1, "daaScore"), 0), (("parent", "block"), "00"*64),
             (("child", "parent"), "00"*64), (("carriage", "root"), "00"*64),
             (("carriage", "bytes"), 1), (("identities", 0, "params"), "00"*32),
             (("identities", 0, "peer"), json.loads(data.read_bytes())["identities"][1]["peer"]),
             (("models", 0, "miningAuthorized"), True), (("models", 1, "model"), "00"*64),
             (("root", "authorityEnrolled"), True), (("root", "selectedDaa"), 0),
-        ]:
+        ]
+        if "firstEnrollment" in result:
+            mutations += [(("models", 0, key), "invalid") for key in (
+                "registeredTirInventoryRoot", "activeContainerRegistrantBond", "containerBinding")]
+            short = json.loads(data.read_bytes())
+            short["identities"].pop()
+            meta = tmp / "three.json"
+            meta.write_text(json.dumps(short))
+            reject("three RC3 peers", [binary, profile, meta, *cars[:-1]])
+        for path, value in mutations:
             changed = json.loads(data.read_bytes())
             obj = changed
             for key in path[:-1]:

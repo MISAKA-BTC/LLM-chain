@@ -1,4 +1,4 @@
-//! Read-only audit of the ordinary Testnet12 registry before first enrollment.
+//! Read-only audit of the ordinary or RC3 Testnet12 registry before first enrollment.
 //! Usage: audit profile.json data.json car0.bin car1.bin [car2.bin] car3.bin
 //! RPC observations at the child are reported separately from its authenticated parent.
 //! Never infers worker readiness, possession of a key, or a complete decoder opening.
@@ -22,7 +22,14 @@ use testnet12_mad2_native::{check, cold, native_header};
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let profile = std::fs::read(args.next().unwrap()).unwrap();
-    check(&profile, "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9");
+    let overlay: Value = serde_json::from_slice(&profile).unwrap();
+    let rc3 = overlay.get("palw_mad2_first").is_some();
+    let pin = if rc3 {
+        "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed"
+    } else {
+        "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+    };
+    check(&profile, pin);
     let p = palw_t12_shipped_params().override_params(serde_json::from_slice(&profile).unwrap()).unwrap();
     let PalwConsensusMode::ConsensusV2(b) = &p.palw_consensus_mode else { panic!() };
     let reference: Value = serde_json::from_str(include_str!("../../docs/evidence/palw/devnet-seven-1216/registry.json")).unwrap();
@@ -30,10 +37,17 @@ fn main() {
     let data: Value = serde_json::from_slice(&raw).unwrap();
     let peers = data["identities"].as_array().unwrap();
     let mut seen = BTreeSet::new();
-    assert!(matches!(peers.len(), 3 | 4));
+    assert_eq!(p.palw_mad2_first.is_some(), rc3);
+    assert!(peers.len() == 4 || (!rc3 && peers.len() == 3));
+    let network = if rc3 {
+        json!({"genesis":p.genesis.hash.to_string(), "params":p.consensus_params_id().to_string(),
+               "schedule":p.consensus_schedule_id().to_string()})
+    } else {
+        reference["checkpoint"].clone()
+    };
     for who in peers {
         for k in ["params", "schedule", "genesis"] {
-            assert_eq!(who[k], reference["checkpoint"][k]);
+            assert_eq!(who[k], network[k]);
         }
         let peer = who["peer"].as_str().unwrap();
         assert!(!peer.is_empty() && seen.insert(peer));
@@ -80,6 +94,14 @@ fn main() {
     assert_eq!(rpc["kind"], "palwMad2Admission");
     assert!(rpc["nowDaa"].as_u64().unwrap() > child.daa_score);
     let daa = child.daa_score;
+    state.check_mad2_first(p.palw_mad2_first).unwrap();
+    if let Some(stage) = p.palw_mad2_first {
+        assert_eq!(stage.activation_daa, 32101);
+        assert!(parent.daa_score >= stage.activation_daa && stage.accepts(daa));
+        assert_eq!(state.mad2_first_boundary().unwrap(), Some(stage));
+        let admission = kaspa_consensus_core::palw_tb1::mad2_first::enrollment_profile(&p, &state, daa).unwrap().unwrap();
+        assert_eq!(Some(admission.service_until_exclusive), stage.end());
+    }
     let genesis: BTreeMap<_, _> = b
         .genesis_objects
         .iter()
@@ -162,6 +184,26 @@ fn main() {
         let tir = state.tir_class_v1(&id);
         let bound = palw_tir_bound_container_v1(&state, id);
         let active = palw_tir_container_registrant_v1(&state, &id).unwrap();
+        if rc3 {
+            // The RPC view names the child. Count a binding only when the
+            // restored parent already has the same inventory, owner and container.
+            let inventory = kaspa_consensus_core::palw_artifact_identity_v1::palw_registered_inventory_root_v1(&state, &id);
+            let registrant = active.map(|(key, _)| kaspa_consensus_core::palw_user_views_v1::palw_bond_key_text_v1(key));
+            let binding = bound.as_ref().map(|v| json!({"containerRoot":v.container_root, "boundDaa":v.bound_daa}));
+            assert_eq!(r.get("registeredTirInventoryRoot"), Some(&json!(inventory.map(|v| v.hash()))));
+            assert_eq!(r.get("activeContainerRegistrantBond"), Some(&json!(registrant)));
+            assert_eq!(r.get("containerBinding"), Some(&json!(binding)));
+            assert!(matches!(
+                kaspa_consensus_core::palw_producer_v2::palw_producer_class_hold_v1(
+                    &state,
+                    id,
+                    daa,
+                    p.palw_common_admission_active_at(daa),
+                    cut
+                ),
+                Some(kaspa_consensus_core::palw_producer_v2::PalwProducerClassHoldV1::MiningAuthorityNotEnrolled)
+            ));
+        }
         let bond = active.map(|(key, owner)| {
             json!({
             "meetsWorkFloor":palw_bond_may_take_work_v2(owner,floor),
@@ -188,7 +230,7 @@ fn main() {
     assert_eq!(ids.len(), 7);
     assert_eq!(ids, state.class_ids().into_iter().collect());
     assert!(genesis.keys().all(|id| ids.contains(id)));
-    let report = json!({
+    let mut report = json!({
     "time":data["time"],"peers":inputs,"parent":data["parent"],"child":data["child"],"carriage":car,
     "childRpc":{"enrolled":false,"authorized":0,"models":7},
     "parentStateAtChildDaa":{"enrolled":false,"commonActive":p.palw_common_admission_active_at(daa),"currentProtocol":p.palw_current_protocol_active_at(daa),
@@ -196,5 +238,10 @@ fn main() {
     "totalBonds":state.bonds_iter().count(),"workFloorAndRoomBonds":bonds.len(),"workFloorAndRoomOperatorIds":operators.len(),
     "models":models}
     });
+    if let Some(stage) = p.palw_mad2_first {
+        report["firstEnrollment"] = json!({"profileSha256":pin,"stageId":stage.id().unwrap(),
+            "activationDaa":stage.activation_daa,"deadlineExclusive":stage.end().unwrap(),
+            "eligibleAtChildDaa":true,"matchingBindingViews":7,"producerHold":"MiningAuthorityNotEnrolled"});
+    }
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
 }
