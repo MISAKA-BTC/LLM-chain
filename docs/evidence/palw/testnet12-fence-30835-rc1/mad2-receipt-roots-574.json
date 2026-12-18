@@ -1,0 +1,64 @@
+{
+  "commit": "3b10f879831fe8b4f3247d3b358223445ae390d0",
+  "discarded": "Initial query assumed a sibling was the selected parent of the merge; discarded, then selected the parent from the authenticated peer response.",
+  "matchingReplySha256": "f7921a45110fdbde07cfac819dcc4f426aa60c11890e2cc77b7b5e8315db96cd",
+  "observedTransitions": [
+    {
+      "accepted": 1,
+      "block": "d3616157359e2c847fbcdf0cf1a70dce47ab90b49d7cc3f6e4249a89ca759b7f12d1408d1703b3e475d7d26fa638af01c047a0fcb36880c84c76e615497948f1",
+      "blue": 130889,
+      "child": "17c4e7f2d01de81a1345206a73e80b34885e6fefe6362086af167dd60e23c19173541a4c760865100783d9897bc64275e2a999d98bac95a3a5ba7f4e79ca05e0",
+      "childBlue": 130891,
+      "childDaa": 32075,
+      "daa": 32074,
+      "directParents": 3,
+      "extraAccepted": 0,
+      "txs": 1
+    },
+    {
+      "accepted": 1,
+      "block": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "blue": 131018,
+      "child": "50c594ee7cbf9753c346c437f369454b48a47ee69b486ddb09416691fe0087c9432158b71379d7cdee96c5063c5bb74ce4c2016e2331db42803618b942fc7618",
+      "childBlue": 131019,
+      "childDaa": 32121,
+      "daa": 32121,
+      "directParents": 1,
+      "extraAccepted": 0,
+      "txs": 1
+    }
+  ],
+  "peers": 4,
+  "priorAcceptedSha256": "c463d0d4670235da08f7361126919eb0b53fc18abf67859d0fdda9cffd030898",
+  "priorCaptureSha256": "6364a302a958f3dd1bdf11f1a70cdc34ac5c8c0e4aff706474f18484503b540b",
+  "savedTransitions": [
+    {
+      "accepted": 2,
+      "blue": 131195,
+      "childDaa": 32209,
+      "daa": 32208,
+      "rejected": 5,
+      "transactions": 2
+    },
+    {
+      "accepted": 1,
+      "blue": 131196,
+      "childDaa": 32209,
+      "daa": 32209,
+      "rejected": 3,
+      "transactions": 1
+    },
+    {
+      "accepted": 3,
+      "blue": 131197,
+      "childDaa": 32210,
+      "daa": 32209,
+      "rejected": 5,
+      "transactions": 3
+    }
+  ],
+  "scope": "Read only. Recomputed header hashes, transaction IDs and full hashes, body roots and complete first child acceptance roots. Historical transitions only. No actual MAD2 enrollment in these blocks.",
+  "selectedDaaAtCapture": 32229,
+  "tests": 460,
+  "testsSha256": "739bb773968eec4bdb21acaeea5d5649e9f87e822434596ff39581b7644adc7f"
+}

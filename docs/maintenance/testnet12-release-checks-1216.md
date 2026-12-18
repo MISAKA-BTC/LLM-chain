@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 07:56 JST**　[初回登録の検査](testnet12-mad2-first-1217.md#roots574)に本文と受理rootの再計算を追加。MAD2関連460件成功。4台で過去の合流と先着の2区間を照合。公開での登録実績には含めない。
+
 **12月19日 07:48 JST**　選択DAA 32,225で7モデル×4台の個別CLI検査28件が台帳復元結果と一致。先端変更の初回は除外。[初回登録の追跡](testnet12-mad2-first-1217.md#audit571)と[残りの配備と分割条件](testnet12-palw-sessions-1218.md#rollout571)。
 
 **12月19日 07:37 JST**　[公開4台の照合](testnet12-mad2-first-1217.md#audit563)はDAA 32,222で一致、認可0/7。[MacのCLI](testnet12-palw-sessions-1218.md#materials560)は通常524件、追加2件成功。旧Testnet11試験で入力違いの初回失敗を別記。
