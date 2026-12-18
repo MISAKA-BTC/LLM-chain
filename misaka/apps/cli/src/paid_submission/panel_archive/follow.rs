@@ -4,7 +4,7 @@
 use super::super::{
     SignedStage, assignment::Assignment, check_paid_profile, contains_signed_group, error,
     fund_panel_close, qf1_source_body, read_with_transport_retry, selected_carriage, selected_panel_intake, selected_replay,
-    PanelMaterial, sign_panel_assignments, signing_journal, submit_saved_stage, validate_panel_archive, worker_dag, worker_sink,
+    PanelMaterial, sign_panel_assignments, signing_journal, submit_saved_stage, validate_panel_archive, fee_template, worker_sink, worker_view,
     write_new_json,
 };
 use crate::{CliError, CliResult, node::Ctx, wallet};
@@ -148,13 +148,6 @@ enum Window {
     Before,
     Due,
     Expired(Deadline),
-}
-
-// The sink can stay fixed while an additional parent changes the next Blue.
-// Parent order from the RPC is not significant. This only wakes the reader.
-fn provider_view(tip: Hash64, daa: u64, mut parents: Vec<Hash64>) -> (Hash64, u64, Vec<Hash64>) {
-    parents.sort_unstable();
-    (tip, daa, parents)
 }
 
 fn candidate_due(parent: (u64, u64), next: (u64, u64), close: u64, release: u64, until: u64) -> bool {
@@ -431,8 +424,8 @@ impl Worker {
                 repoll = true;
             }
             immediate = false;
-            let dag = match worker_dag(&node).await {
-                Ok(dag) => dag,
+            let observed = match worker_view(&node).await {
+                Ok(observed) => observed,
                 Err(why) if why.code == crate::exit::CONNECTION => {
                     node = selected_replay::reconnect_follower(ctx, &node).await?;
                     last_view = None;
@@ -440,8 +433,7 @@ impl Worker {
                 }
                 Err(why) => return Err(why),
             };
-            let tip = dag.sink;
-            let observed = provider_view(tip, dag.virtual_daa_score, dag.virtual_parent_hashes);
+            let tip = observed.tip;
             if last_view.as_ref() == Some(&observed) && !repoll { continue; }
             let mut last_probe = Instant::now();
             let result = async {
@@ -526,16 +518,13 @@ impl Row {
     ) -> Result<Option<kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake>, CliError> {
         let bytes = unchanged_fee(&self.funding, self.funding_digest)?;
         let fee: Funding = serde_json::from_slice(&bytes).map_err(error)?;
-        let address = kaspa_txscript::extract_script_pub_key_address(&fee.output.script_public_key, node.params.prefix()).map_err(error)?;
-        let template = read_with_transport_retry(|| node.client.get_block_template(address.clone(), Vec::new())).await.map_err(error)?;
-        if !template.is_synced { return Err(error("PANEL provider requires a synchronized template")); }
-        let block = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
-        let next = (block.header.blue_score, block.header.daa_score);
+        let header = fee_template(node, &fee).await?;
+        let next = (header.blue_score, header.daa_score);
         if !candidate_due((head.blue_score, head.daa_score), next, blue, release, self.until) {
             return Ok(None);
         }
         let review = selected_panel_intake(node, &view.state, head, close, next.1, signed).await?;
-        review.check_close_template(&block.header).map_err(error)?;
+        review.check_close_template(&header).map_err(error)?;
         Ok(Some(review))
     }
 
@@ -1025,15 +1014,6 @@ mod tests {
         assert!(sealed(&path, 128).is_err());
         fs::remove_file(&path).unwrap();
         assert!(sealed(&path, 128).is_err());
-    }
-
-    #[test]
-    fn panel_wakes_on_a_same_sink_merge_but_not_parent_reordering() {
-        let [tip, side] = [1, 2].map(Hash64::from_u64_word);
-        let merged = provider_view(tip, 10, vec![tip, side]);
-        assert_ne!(provider_view(tip, 10, vec![tip]), merged);
-        assert_ne!(provider_view(tip, 11, vec![tip, side]), merged);
-        assert_eq!(provider_view(tip, 10, vec![side, tip]), merged);
     }
 
     #[test]

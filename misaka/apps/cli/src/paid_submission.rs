@@ -16,6 +16,7 @@ mod selected_award;
 pub(crate) mod continuous_awards;
 mod registration_resume;
 mod miner_signing;
+mod candidate_view;
 pub(crate) mod signing_journal;
 pub(crate) mod producer_exec;
 pub(crate) mod assignment;
@@ -1966,6 +1967,33 @@ async fn worker_sink(node: &wallet::NodeView) -> Result<Hash64, CliError> {
     Ok(worker_dag(node).await?.sink)
 }
 
+async fn worker_view(node: &wallet::NodeView) -> Result<candidate_view::View, CliError> {
+    let dag = worker_dag(node).await?;
+    Ok(candidate_view::View::new(dag.sink, dag.virtual_daa_score, dag.virtual_parent_hashes))
+}
+
+async fn fee_template(
+    node: &wallet::NodeView, fee: &misaka_cli::paid_hex64::Funding,
+) -> Result<std::sync::Arc<kaspa_consensus_core::header::Header>, CliError> {
+    let address = kaspa_txscript::extract_script_pub_key_address(&fee.output.script_public_key, node.params.prefix()).map_err(error)?;
+    let template = read_with_transport_retry(|| node.client.get_block_template(address.clone(), Vec::new())).await.map_err(error)?;
+    if !template.is_synced { return Err(error("paid close requires a synchronized template")); }
+    Ok(kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?.header)
+}
+
+async fn exec_candidate(
+    node: &wallet::NodeView, head: &kaspa_rpc_core::RpcHeader, fee: &misaka_cli::paid_hex64::Funding,
+    observed: &candidate_view::View,
+) -> Result<Option<candidate_view::Exec>, CliError> {
+    let header = match fee_template(node, fee).await {
+        Ok(header) => header,
+        Err(_) if worker_view(node).await? != *observed => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let current = worker_view(node).await?;
+    Ok(observed.exec((head.hash, head.blue_score, head.daa_score), &header, &current))
+}
+
 /// A selected state opening authenticated against the operator's checkpoint hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PaidCheckpointPin {
@@ -2019,7 +2047,6 @@ async fn mine_authorized_assignment(
     ctx: &Ctx, selector: assignment::Assignment, mine_request: &Path, registration_output: &Path, original_output: &Path, inputs: MinerInputs, series: Option<(Hash64, &mut std::collections::HashSet<Hash64>, Option<PaidCheckpointPin>)>,
     guard: Option<&follow_on::JobGuard>,
 ) -> CliResult {
-    use misaka_cli::paid_hex64::candidate_clock;
     if registration_output == original_output { return Err(error("registration and Original require distinct packet paths")); }
     let MinerInputs { registration_bytes, miner_bytes, signer_bytes, intent, miner, mut signers, route } = inputs;
     let shared_exec = route.shared();
@@ -2036,12 +2063,13 @@ async fn mine_authorized_assignment(
     let started = std::time::Instant::now();
     let mut journal = None;
     let mut inputs_checked = false;
-    let mut last_tip = None;
+    let mut last_view = None;
     let mut prepared = None;
     let mut reserved_parent = None;
     loop {
-        let tip = worker_sink(&node).await?;
-        if last_tip == Some(tip) {
+        let observed = worker_view(&node).await?;
+        let tip = observed.tip;
+        if last_view.as_ref() == Some(&observed) {
             tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
             continue;
         }
@@ -2050,7 +2078,7 @@ async fn mine_authorized_assignment(
             anchor.check(&node).await?;
             if worker_sink(&node).await? != tip { continue; }
         }
-        last_tip = Some(tip);
+        last_view = Some(observed.clone());
         let Some(assignment) = selector.resolve(&view.state, node.params.genesis.hash, registration_output)? else {
             if let Some(saved) = selector.recorded_successor(node.params.genesis.hash, registration_output)? {
                 let path = registration_resume::journal_path(registration_output, node.params.genesis.hash, saved,
@@ -2157,7 +2185,7 @@ async fn mine_authorized_assignment(
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                     eprintln!("{e}");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    last_tip = None;
+                    last_view = None;
                     continue;
                 }
                 Err(e) => return Err(error(e)),
@@ -2184,11 +2212,14 @@ async fn mine_authorized_assignment(
             if snapshot.parent != ready.parent { return Err(error("joint Ready parent differs from PREPARED ledger")); }
             prepared = Some((ready.block, (snapshot.state, header.daa_score)));
         }
-        let (blue, daa) = match candidate_clock(&node.client, &node.params, &head, intent.close_fee()).await {
-            Ok(clock) => clock,
-            Err(_) if worker_sink(&node).await? != tip => continue,
-            Err(e) => return Err(error(e)),
+        let Some(candidate) = exec_candidate(&node, &head, intent.close_fee(), &observed).await? else {
+            // A cached template can lag the new virtual parents. Retry at
+            // the normal cadence even if the next DAG sample is identical.
+            last_view = None;
+            tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
+            continue;
         };
+        let (blue, daa) = candidate.clock;
         if !rounds.exec().accepts_exec_close_at(blue, daa) { continue; }
         if let Some(anchor) = checkpoint {
             anchor.check(&node).await?;
@@ -2211,7 +2242,7 @@ async fn mine_authorized_assignment(
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                     eprintln!("{e}");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    last_tip = None;
+                    last_view = None;
                     continue;
                 }
                 Err(refusal) => {
@@ -2241,7 +2272,13 @@ async fn mine_authorized_assignment(
         let pin = serde_json::json!({"genesis":node.params.genesis.hash, "assignment":assignment, "preparation":ready.block,
             "parent":tip, "stateAt":view.parent, "root":view.committed_root, "blue":blue, "daa":daa,
             "slot":intent.slot(), "opening":signing_journal::digest(&opening)?});
-        if worker_sink(&node).await? != tip { continue; }
+        // Opening lookup and follow-on review can span a merge. Do not
+        // consume a reservation for a candidate that already disappeared.
+        if exec_candidate(&node, &head, intent.close_fee(), &observed).await? != Some(candidate) {
+            last_view = None;
+            tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
+            continue;
+        }
         let mut reserved = None;
         let mut packet = match request.sign_reserved(&node.params, &view.state, ready.block, &rounds, tip, blue, daa,
             snapshot, opening.as_ref(), model.as_ref(), |report| {
@@ -2253,7 +2290,7 @@ async fn mine_authorized_assignment(
             Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                 eprintln!("{e}");
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                last_tip = None;
+                last_view = None;
                 continue;
             }
             Err(refusal) => {
@@ -2276,7 +2313,7 @@ async fn mine_authorized_assignment(
         eprintln!("EXEC registration retained {} ms after candidate", accepted_clock.elapsed().as_millis());
         reserved_parent = Some(tip);
         if signers.is_some() && worker_sink(&node).await? != tip {
-            last_tip = None;
+            last_view = None;
             continue;
         }
         if let Some(group) = signers.take() {
@@ -2286,7 +2323,7 @@ async fn mine_authorized_assignment(
                 eprintln!("{}", why.msg);
                 signers = signer_bytes.as_deref().map(panel_directions::from_bytes).transpose()?;
                 inputs_checked = false;
-                last_tip = None;
+                last_view = None;
                 continue;
             }
             eprintln!("EXEC payee group retained {} ms after candidate", accepted_clock.elapsed().as_millis());
