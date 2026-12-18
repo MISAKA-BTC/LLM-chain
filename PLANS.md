@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 23:40 JST　旧監査の役務照合](docs/maintenance/testnet12-palw-sessions-1218.md#roles370)　[3台の観測](docs/maintenance/../evidence/palw/testnet12-fence-30835-rc1/audit-roles-370.json)で追加候補5件、該当役務の稼働0件。
+
 [12月18日 23:37 JST　旧BASEの再実行](docs/maintenance/testnet12-palw-sessions-1218.md#base369)　[Macの結果](docs/maintenance/../evidence/palw/testnet12-fence-30835-rc1/base-replay-369.json)で15件とも3種類のrootが一致。追加監査の公開受領は未確認。
 
 [12月18日 23:34 JST　即時受賞の時計と旧BASE監査](docs/maintenance/testnet12-palw-sessions-1218.md#award368)　[第2回](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)で署名前の時計表示を統合。成熟停止中の即時受賞と後続認証を区別する。
