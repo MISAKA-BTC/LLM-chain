@@ -1,0 +1,292 @@
+{
+  "diagnosticOnly": true,
+  "publicActivation": false,
+  "source": "4cf289fe8a2234443d69d63bff110c78f4897c92",
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "auditSha256": "e55aa8618da7b9907278c97e694a0b01d8a7d50101f683499f4d62b7c70b5f7c",
+  "watcherSha256": "6e8beb792e96519b6c1a6b886309b52aeff56533a0fb172465a347b3aa875a0e",
+  "observations": [
+    {
+      "carriage": {
+        "bytes": 671889,
+        "parent": "f7688ae1fffc5d9daa9f5f8c200c32275266c09a52c9d962bc9ec5f09c09bc343243d9154cd8ea852bd26b3f0012be1ae10e4c482d43a15f20ad87435115d135",
+        "root": "fc0ac78183ea02ab61bb636334a860005029b2fafc18d4dff6ff26f3d818512f08ebd887c802fa517f1365eb3e9b970b7e3f4dd672ae8746d24f4d3574ad918a",
+        "sha256": "0aca5709e8ba0cf307ad918aa5c04b10c5eac4e6f4dba202496deeb95c53d333"
+      },
+      "child": {
+        "block": "d8de667a0d7d1ac4252a9c62714c1e9857bc64186afb4690ddc0ef1f183a0b108b186c45fe312a18214fc74e878c95e89fa91153eeba40c4311fcc71511ce5ad",
+        "blue": 129838,
+        "daa": 31754,
+        "palwCommitment": "fc0ac78183ea02ab61bb636334a860005029b2fafc18d4dff6ff26f3d818512f08ebd887c802fa517f1365eb3e9b970b7e3f4dd672ae8746d24f4d3574ad918a",
+        "parent": "f7688ae1fffc5d9daa9f5f8c200c32275266c09a52c9d962bc9ec5f09c09bc343243d9154cd8ea852bd26b3f0012be1ae10e4c482d43a15f20ad87435115d135",
+        "utxoCommitment": "0faad20002115f1de3ac4b6dee939a82eec2866695587529745f4c32793b340a0c41d6a6d8bb5fa32157b18dfb6ecee2c49707c0aa72b9c7a96d0b24086d33e4"
+      },
+      "childRpc": {
+        "authorized": 0,
+        "enrolled": false,
+        "models": 7
+      },
+      "parent": {
+        "block": "f7688ae1fffc5d9daa9f5f8c200c32275266c09a52c9d962bc9ec5f09c09bc343243d9154cd8ea852bd26b3f0012be1ae10e4c482d43a15f20ad87435115d135",
+        "blue": 129835,
+        "daa": 31753,
+        "palwCommitment": "f1299658a3f3156638af59afa01dc079603e7d6ed3e72526ab1830b687d8353d288b5600516cec8cbac49c93e433c5b7d2651eb70b1fec1228d7519315cdd509",
+        "parent": "0e6b778dc5be25d420e086139ca300bf0c9d11ead848963e07b494d316ce442d87a76866e42e532a3498fd3b3711a9845aa1ee7f31f68e9489834606c604cc2b",
+        "utxoCommitment": "0faad20002115f1de3ac4b6dee939a82eec2866695587529745f4c32793b340a0c41d6a6d8bb5fa32157b18dfb6ecee2c49707c0aa72b9c7a96d0b24086d33e4"
+      },
+      "peers": 3,
+      "time": "2026-12-18T01:16:48.626298+00:00",
+      "localCapture": "1797556596875601000",
+      "captureSha256": "a16b16ad52e2124e1cb2d0ee6272998c4806c0822a4b0f2f373efd209d845465"
+    },
+    {
+      "carriage": {
+        "bytes": 671889,
+        "parent": "6fb321da4c40be5e77534704db1164921ba017f8971b65107f33c8878405bcf1872155dd0308079dd3d996caf760534b68461db343eacdd4ae8372c4eb904d91",
+        "root": "54050a2bdafb42e9c8bfd66b63ad6e055a842539d25a56487e7124e5ab32b05ed4026f8eebcb4987f1621132f84be6817f2e5b5f516137d0770d4a9589874e88",
+        "sha256": "e885b08c2f73ca21a28b4752c815bf6e42a40ebad1f4ae4cc31ae1004b65d657"
+      },
+      "child": {
+        "block": "ad9018c6ef6f9a278dcacb3c5973c5762f92dee7448ed230575c678e1f54b4b000523284170f4bc31ccbb57c58e7bc218981680e831dd62eac244242d069031f",
+        "blue": 129844,
+        "daa": 31756,
+        "palwCommitment": "54050a2bdafb42e9c8bfd66b63ad6e055a842539d25a56487e7124e5ab32b05ed4026f8eebcb4987f1621132f84be6817f2e5b5f516137d0770d4a9589874e88",
+        "parent": "6fb321da4c40be5e77534704db1164921ba017f8971b65107f33c8878405bcf1872155dd0308079dd3d996caf760534b68461db343eacdd4ae8372c4eb904d91",
+        "utxoCommitment": "9d150f9e96e150a5374ec3dacf8215552851997706d1d08ada7d16a49d3c0c5576b3b1183ecdab0f6b3bf8a1fedda25262bc3a1ea489dd4d31315627d53739cf"
+      },
+      "childRpc": {
+        "authorized": 0,
+        "enrolled": false,
+        "models": 7
+      },
+      "parent": {
+        "block": "6fb321da4c40be5e77534704db1164921ba017f8971b65107f33c8878405bcf1872155dd0308079dd3d996caf760534b68461db343eacdd4ae8372c4eb904d91",
+        "blue": 129842,
+        "daa": 31755,
+        "palwCommitment": "4ff1e4b34d1d11feb0501bde58e4dbf3e73b11f2022aa9792762f6a264465171ebcab782044b151cc60fc57a7dd5b1669277e68a184df00cfbfcc1c861dc426c",
+        "parent": "55d1fad8bfb9e117379f2b2d66ea08f0a5190a537900e1f3fe28a9a255d446161ba8ec6a1ce4e97401f5e5fc889b25d897250def21cf0b6cb5940ddc0748f280",
+        "utxoCommitment": "55fedee7822d0e08fdb438dac4a0ab0fd1b5872fb80f2748d2210779c6135d0b38c61f22554ec7444831cc887a473e036caa39ac9995f0ea67685b3ba38d797d"
+      },
+      "peers": 3,
+      "time": "2026-12-18T01:22:13.949858+00:00",
+      "localCapture": "1797556912554998000",
+      "captureSha256": "e6763c7a051e2f354bf0a33182c84a89a3d692fa2d443476ebe1bde2381d7882"
+    }
+  ],
+  "identicalParentChecksAtEachChildDaa": {
+    "activeKernel": true,
+    "commonActive": true,
+    "currentProtocol": true,
+    "enrolled": false,
+    "models": [
+      {
+        "activePrimSetMatches": null,
+        "activeRegistrant": null,
+        "containerBoundDaa": null,
+        "declaredCapableOperatorIds": 8,
+        "directDormantRejections": 0,
+        "directEntitlementOperatorIds": 24,
+        "effectiveYes": null,
+        "genesisMarketEligible": true,
+        "hasRegistrantBond": false,
+        "migrationCompleted": false,
+        "migrationPending": false,
+        "migrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+        "moe3Exists": false,
+        "name": "Qwen2.5-1.5B A16 2M",
+        "programValid": null,
+        "registeredDaa": 0,
+        "registeredMarketCheck": null,
+        "status": "Active",
+        "stopped": false
+      },
+      {
+        "activePrimSetMatches": true,
+        "activeRegistrant": {
+          "meetsWorkFloor": false,
+          "producerFloorShortfall": 100000000,
+          "workHeadroom": "649949960000"
+        },
+        "containerBoundDaa": 20999,
+        "declaredCapableOperatorIds": 0,
+        "directDormantRejections": 0,
+        "directEntitlementOperatorIds": 24,
+        "effectiveYes": null,
+        "genesisMarketEligible": null,
+        "hasRegistrantBond": true,
+        "migrationCompleted": false,
+        "migrationPending": false,
+        "migrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "moe3Exists": false,
+        "name": "SmolLM2-135M",
+        "programValid": true,
+        "registeredDaa": 20946,
+        "registeredMarketCheck": true,
+        "status": "Active",
+        "stopped": false
+      },
+      {
+        "activePrimSetMatches": null,
+        "activeRegistrant": {
+          "meetsWorkFloor": true,
+          "producerFloorShortfall": null,
+          "workHeadroom": "999949960000"
+        },
+        "containerBoundDaa": null,
+        "declaredCapableOperatorIds": 0,
+        "directDormantRejections": 0,
+        "directEntitlementOperatorIds": 24,
+        "effectiveYes": null,
+        "genesisMarketEligible": null,
+        "hasRegistrantBond": true,
+        "migrationCompleted": false,
+        "migrationPending": false,
+        "migrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+        "moe3Exists": false,
+        "name": "Qwen2.5-1.5B family A16 2K",
+        "programValid": null,
+        "registeredDaa": 508,
+        "registeredMarketCheck": null,
+        "status": "Active",
+        "stopped": false
+      },
+      {
+        "activePrimSetMatches": true,
+        "activeRegistrant": {
+          "meetsWorkFloor": true,
+          "producerFloorShortfall": null,
+          "workHeadroom": "46916519320151"
+        },
+        "containerBoundDaa": null,
+        "declaredCapableOperatorIds": 0,
+        "directDormantRejections": 0,
+        "directEntitlementOperatorIds": 24,
+        "effectiveYes": null,
+        "genesisMarketEligible": null,
+        "hasRegistrantBond": true,
+        "migrationCompleted": false,
+        "migrationPending": false,
+        "migrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+        "moe3Exists": false,
+        "name": "Llama-3.2-3B-Instruct Uncensored",
+        "programValid": true,
+        "registeredDaa": 5806,
+        "registeredMarketCheck": true,
+        "status": "Active",
+        "stopped": false
+      },
+      {
+        "activePrimSetMatches": null,
+        "activeRegistrant": null,
+        "containerBoundDaa": null,
+        "declaredCapableOperatorIds": 9,
+        "directDormantRejections": 0,
+        "directEntitlementOperatorIds": 24,
+        "effectiveYes": null,
+        "genesisMarketEligible": true,
+        "hasRegistrantBond": false,
+        "migrationCompleted": false,
+        "migrationPending": false,
+        "migrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+        "moe3Exists": false,
+        "name": "Qwen2.5-1.5B A16 8K",
+        "programValid": null,
+        "registeredDaa": 0,
+        "registeredMarketCheck": null,
+        "status": "Active",
+        "stopped": false
+      },
+      {
+        "activePrimSetMatches": null,
+        "activeRegistrant": null,
+        "containerBoundDaa": null,
+        "declaredCapableOperatorIds": 15,
+        "directDormantRejections": 0,
+        "directEntitlementOperatorIds": 24,
+        "effectiveYes": null,
+        "genesisMarketEligible": true,
+        "hasRegistrantBond": false,
+        "migrationCompleted": false,
+        "migrationPending": false,
+        "migrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "moe3Exists": false,
+        "name": "PALW-BASE-0",
+        "programValid": null,
+        "registeredDaa": 0,
+        "registeredMarketCheck": null,
+        "status": "Active",
+        "stopped": false
+      },
+      {
+        "activePrimSetMatches": true,
+        "activeRegistrant": {
+          "meetsWorkFloor": true,
+          "producerFloorShortfall": null,
+          "workHeadroom": "46953110500520"
+        },
+        "containerBoundDaa": null,
+        "declaredCapableOperatorIds": 0,
+        "directDormantRejections": 24,
+        "directEntitlementOperatorIds": 0,
+        "effectiveYes": null,
+        "genesisMarketEligible": null,
+        "hasRegistrantBond": true,
+        "migrationCompleted": false,
+        "migrationPending": false,
+        "migrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+        "moe3Exists": false,
+        "name": "SmolLM2-1.7B-Instruct",
+        "programValid": true,
+        "registeredDaa": 2002,
+        "registeredMarketCheck": true,
+        "status": "Dormant { since_daa: 15000 }",
+        "stopped": false
+      }
+    ],
+    "registeredHex64": true,
+    "totalBonds": 26,
+    "workFloor": 1300000000000,
+    "workFloorAndRoomBonds": 24,
+    "workFloorAndRoomOperatorIds": 24
+  },
+  "rejectedPerCapture": [
+    "headers.1.daaScore",
+    "parent.block",
+    "child.parent",
+    "carriage.root",
+    "carriage.bytes",
+    "identities.0.params",
+    "identities.0.peer",
+    "models.0.miningAuthorized",
+    "models.1.model",
+    "root.authorityEnrolled",
+    "root.selectedDaa",
+    "missing carriage",
+    "profile",
+    "short body",
+    "damaged body with matching digest"
+  ],
+  "cliCoverage": {
+    "inventorySha256": "0fbeacc3d6775c4a0d58921e801adada5471fc244372a492a30d935bc6d9fadb",
+    "logSha256": "81534f871a96ed5c6f61a781bd56b4b4c7c36bb28f5c90c03ea4336aa3da3f16",
+    "passedByTarget": {
+      "misaka_cli": 4,
+      "misaka": 43
+    },
+    "coverageOnly": true
+  }
+}
