@@ -19,8 +19,8 @@ def check_tip(report, stage):
     before, after = report["before"], report["after"]
     start, _, scores = gate.selected_snapshot(before)
     finish, _, _ = gate.selected_snapshot(after)
-    require(start <= finish and len(set(scores.values())) == 1 and before["nodes"] == after["nodes"]
-            and before["checkpoint"] == after["checkpoint"] and type(report["matchingPeers"]) is int
+    require(start <= finish and len(set(scores.values())) == 1 and same(before["nodes"], after["nodes"])
+            and same(before["checkpoint"], after["checkpoint"]) and type(report["matchingPeers"]) is int
             and report["matchingPeers"] == 4
             and report["diagnosticOnly"] is True and report["atomicSnapshot"] is False
             and report["crossingVerified"] is report["activationAllowed"] is report["signingAuthorized"] is False,
@@ -30,6 +30,14 @@ def check_tip(report, stage):
     require(gate.digest64(root) and stage["adoption_anchor"] == dict(
         block=cp["block"], daa_score=cp["daa"], blue_score=cp["blue"], palw_state=root),
         "wrong_selected_post_state_or_parent")
+    # A later child cannot reuse this anchor once a non-crossing child is selected.
+    # Recheck the actual template, even if the selected block has not moved.
+    candidate = report.get("candidate")
+    tip_reader.check_candidate(candidate, cp, root, next(iter(scores.values())))
+    activation = stage["activation_daa"]
+    require(gate.uint(activation) and gate.ORIGINAL_SERVICE_END <= cp["daa"] < activation
+            and activation <= candidate["daa"] < activation + first.SERVICE_DURATION,
+            "template_does_not_cross_mad2_boundary")
     rows = report["history"]
     require(rows == gate.history_counts({}) and all(type(v) is int for v in rows.values()),
             "missing_or_used_history")
@@ -40,7 +48,7 @@ def same(a, b):
 
 
 def check_views(report):
-    expected = {k: report[k] for k in ("nativePostStateRoot", "history", "courtRows", "kernel")}
+    expected = {k: report[k] for k in ("nativePostStateRoot", "candidate", "history", "courtRows", "kernel")}
     nodes = report["before"]["nodes"]
     wanted = [dict(peer=n["peer"], importEpoch=n["importEpoch"], **expected) for n in nodes]
     require(same(report["peerViews"], wanted), "individual_tip_views_differ")

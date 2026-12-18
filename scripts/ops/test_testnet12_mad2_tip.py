@@ -15,7 +15,9 @@ class TestMad2Tip(unittest.TestCase):
         self.point = self.before["checkpoint"]
         self.node = self.before["nodes"][0]
         self.cut = dict(sink=self.point["block"], virtualDaa=31201,
-                        importState=dict(importSessionEpoch=0), parents=["b"*128])
+                        importState=dict(importSessionEpoch=0), parents=["a"*128, "b"*128])
+        self.header = dict(blueScore=31303, daaScore=31201, palwStateRoot="1"*128,
+                           parentsByLevel=[list(reversed(self.cut["parents"]))])
         self.kernel = dict(totalRows=1, rowsSha256="f"*64, ledgerRoot="e"*128, auxRoot="9"*128,
                            rows=[dict(table=212, key=b"MAD2/member-activity/x".hex(), row="")])
         self.row = dict(kind=tip.VIEW, version=1, readOnly=True, found=True, selectedBlock="a"*128,
@@ -29,11 +31,12 @@ class TestMad2Tip(unittest.TestCase):
 
     def read(self, legacy=False, last=None):
         peer = Mock()
-        peer.call.side_effect = [self.reply(), self.reply() if last is None else last]
+        template = dict(isSynced=True, block=dict(header=self.header))
+        peer.call.side_effect = [self.reply(), template, self.reply() if last is None else last]
         with (patch.object(tip, "boundary", return_value=self.cut),
               patch.object(tip, "kernel_rows", return_value=self.kernel)):
             report = tip.sample(peer, self.node, self.point, legacy)
-        self.assertEqual(peer.call.call_count, 0 if legacy else 2)
+        self.assertEqual(peer.call.call_count, 0 if legacy else 3)
         return report
 
     def test_distinguish_tip_root_and_parent_commitment(self):
@@ -60,6 +63,26 @@ class TestMad2Tip(unittest.TestCase):
                 self.read(last=self.reply(**change))
         with self.assertRaises(ValueError):
             self.read(last={"available": False})
+
+    def test_read_candidate_with_blue_jump_and_flat_daa(self):
+        self.cut["virtualDaa"] = self.node["virtualDaa"] = self.header["daaScore"] = 31200
+        self.assertEqual(self.read()["candidate"], dict(blue=31303, daa=31200,
+                         parents=self.cut["parents"], palwStateRoot="1"*128))
+        self.assertIsNone(self.read(legacy=True)["candidate"])
+
+    def test_candidate_requires_synced_direct_parents_and_post_state(self):
+        for change in (dict(blueScore=31300), dict(daaScore=31202), dict(daaScore=True),
+                       dict(palwStateRoot=self.point["palwCommitment"]), dict(parentsByLevel=[]),
+                       dict(parentsByLevel=[["a"*128]*2]), dict(parentsByLevel=[["b"*128]]),
+                       dict(parentsByLevel=[["a"*128, "c"*128]])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                peer = Mock()
+                peer.call.return_value = dict(isSynced=True, block=dict(header=self.header | change))
+                tip.read_candidate(peer, self.point, "1"*128, self.cut)
+        with self.assertRaisesRegex(ValueError, "unsynced"):
+            peer = Mock()
+            peer.call.return_value = dict(isSynced=False, block=dict(header=self.header))
+            tip.read_candidate(peer, self.point, "1"*128, self.cut)
 
     def test_require_same_kernel_owner(self):
         with (patch.object(tip, "boundary", side_effect=[self.cut, self.cut | dict(parents=["e"*128])]),
