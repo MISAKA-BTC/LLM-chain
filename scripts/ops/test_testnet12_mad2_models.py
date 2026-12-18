@@ -1,0 +1,106 @@
+"""Regression tests for four-observer RC3 model capture, without a live RPC."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+import testnet12_mad2_models as models
+import testnet12_mad2_follow as follow
+import testnet12_tb1_rc3 as rc3
+
+
+class Observer:
+    def __init__(self, i):
+        self.who = dict(params="rc3", peer=str(i), importEpoch=7)
+        self.reads = 0
+        self.crossings = 0
+        self.change = None
+
+    def call(self, method, params):
+        assert method == "getBlock" and params["includeTransactions"] is False
+        return {"block": {"header": params["hash"]}}
+
+    def admission(self, model, binding=False):
+        self.reads += 1
+        row = dict(selectedBlock="child", selectedDaa=32140)
+        if model:
+            assert binding
+            row["model"] = dict(model=model, containerBinding=self.change == "different")
+        if self.change == "view" and self.reads == 5:
+            row["selectedDaa"] += 1
+        if self.change == "generation" and self.reads == 9:
+            self.who = dict(self.who, importEpoch=8)
+        return row
+
+    def crossing(self, stage):
+        assert stage == "first"
+        self.crossings += 1
+        return dict(daa=32101, blue=130990, block=self.crossings if self.change == "boundary" else 1)
+
+    def selected(self, block):
+        if block == "child":
+            return dict(block=block, parent="parent", palwCommitment="root")
+        assert block == "parent"
+        return dict(block=block, daa=32100 if self.change == "early" else 32139, blue=131056)
+
+    def carriage(self, block, stream):
+        assert block == "child"
+        stream.write(b"state")
+        return dict(parent="other" if self.change == "parent" else "parent", root="root")
+
+
+class TestRegistryCapture(TestCase):
+    def setUp(self):
+        self.peers = [Observer(i) for i in range(4)]
+        self.expected = [dict(rpc.who) for rpc in self.peers]
+        self.out = Path(self.enterContext(TemporaryDirectory())) / "snapshot"
+        self.enterContext(patch.object(rc3, "pins", return_value=({"params": "rc3"}, "first")))
+        self.enterContext(patch.object(follow, "crossing", Observer.crossing))
+        self.enterContext(patch.multiple(models, identity=lambda rpc: rpc.who, admission_read=Observer.admission,
+                                         selected=Observer.selected, pinned_carriage=Observer.carriage))
+
+    def capture(self):
+        models.capture_rc3(self.peers, self.out, self.expected, None, None, None)
+
+    def reject(self, change, reason):
+        self.peers[3].change = change
+        with self.assertRaisesRegex(ValueError, reason):
+            self.capture()
+        self.assertFalse((self.out / "data.json").exists())
+
+    def test_complete(self):
+        self.capture()
+        data = json.loads((self.out / "data.json").read_bytes())
+        self.assertEqual(data["identities"], self.expected)
+        self.assertEqual(len({r["model"] for r in data["models"]}), 7)
+        self.assertEqual(len(list(self.out.glob("car*.bin"))), 4)
+        self.assertEqual([(p.reads, p.crossings) for p in self.peers], [(9, 2)] * 4)
+        with self.assertRaises(FileExistsError):
+            self.capture()
+
+    def test_duplicate_expected(self):
+        self.expected[3] = self.expected[0]
+        self.reject(None, "four RC3")
+
+    def test_wrong_service(self):
+        self.expected[0]["importEpoch"] += 1
+        self.reject(None, "changed RC3 service")
+
+    def test_moved_generation(self):
+        self.reject("generation", "changed identity")
+
+    def test_moved_crossing(self):
+        self.reject("boundary", "changed RC3 crossing")
+
+    def test_early_parent(self):
+        self.reject("early", "pre-crossing parent")
+
+    def test_carriage_mismatch(self):
+        self.reject("parent", "carriage")
+
+    def test_moved_view(self):
+        self.reject("view", "moved model view")
+
+    def test_different_binding(self):
+        self.reject("different", "inconsistent observers")
