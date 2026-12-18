@@ -1,4 +1,5 @@
 """Synthetic selected chain and sealed first-enrollment records only."""
+from copy import deepcopy
 from unittest import TestCase
 
 import test_testnet12_mad2_dispatch as fixture
@@ -13,6 +14,10 @@ class Audit(TestCase):
         fixture.setUp()
         for key, block in fixture.blocks.items():
             block["verboseData"]["hash"] = key
+            block["header"]["parentsByLevel"] = [[block["verboseData"]["selectedParentHash"]]]
+        self.dag = dict(sink=h(4), virtualDaaScore=31904, tipHashes=[h(4)], virtualParentHashes=[h(4)])
+        fixture.peer.call.side_effect = lambda m, *args: (
+            self.dag if m == "getBlockDagInfo" else fixture.rpc(m, *args))
         for i in (1, 2, 3):
             ids = fixture.pages[h(i)]["acceptedTransactionIds"][0]["acceptedTransactionIds"]
             parent = fixture.blocks[h(i)]["header"]["acceptedIdMerkleRoot"]
@@ -55,6 +60,57 @@ class Audit(TestCase):
         self.chain.blocks[h(5)]["transactions"][0]["mass"] = 77
         self.assertRaisesRegex(ValueError, "transaction data", self.scan)
 
+    def add_side(self):
+        for key, parent in [(6, 2), (7, 6), (8, 6)]:
+            b = self.chain.blocks[h(key)] = deepcopy(self.chain.blocks[h(5)])
+            b["verboseData"].update(hash=h(key), selectedParentHash=h(parent))
+            b["header"].update(hash=h(key), parentsByLevel=[[h(parent)]])
+            b["transactions"][0]["verboseData"]["blockHash"] = h(key)
+        self.dag["tipHashes"] += [h(7), h(8)]
+
+    def test_unmerged_branch_with_shared_parent_and_concealed_transaction(self):
+        self.add_side()
+        row = self.scan()
+        self.assertEqual((row["sideBodies"], row["bodyTips"], row["bodies"]), (3, 3, 8))
+        tx = self.chain.blocks[h(6)]["transactions"][0]
+        tx["inputs"][0]["sequence"] += 1
+        digest = audit.transaction_hash(tx)
+        tx["verboseData"].update(transactionId=audit.transaction_hash(tx, identifier=True), hash=digest)
+        self.chain.blocks[h(6)]["header"]["hashMerkleRoot"] = digest
+        self.assertRaisesRegex(ValueError, "possible inclusion", self.scan, signed=digest)
+
+    def test_different_transaction_using_reserved_input_or_committee(self):
+        self.add_side()
+        tx = self.chain.blocks[h(6)]["transactions"][0]
+        for variant in ("committee", "fee"):
+            if variant == "committee":
+                tx["payload"] = b"MAD2AU01".hex()
+            else:
+                tx["payload"] = "cd"
+                key, i = audit.c.CONSENT_FEE_INPUT.split(":")
+                tx["inputs"][0]["previousOutpoint"] = dict(transactionId=key, index=int(i))
+            digest = audit.transaction_hash(tx)
+            tx["verboseData"].update(transactionId=audit.transaction_hash(tx, identifier=True), hash=digest)
+            self.chain.blocks[h(6)]["header"]["hashMerkleRoot"] = digest
+            self.assertRaisesRegex(ValueError, "other enrollment|conflicting fee", self.scan)
+
+    def test_cycle_or_unlinked_side_view(self):
+        self.add_side()
+        branch = self.chain.blocks[h(6)]
+        branch["header"]["parentsByLevel"] = [[h(8)]]
+        self.assertRaisesRegex(ValueError, "unresolved side", self.scan)
+        branch["verboseData"]["selectedParentHash"] = h(8)
+        self.assertRaisesRegex(ValueError, "cycle", self.scan)
+
+    def test_partial_or_changing_side_view(self):
+        self.add_side()
+        observed = iter((self.dag, dict(self.dag, tipHashes=[h(4)])))
+        self.chain.peer.call.side_effect = lambda m, *args: (
+            next(observed) if m == "getBlockDagInfo" else self.chain.rpc(m, *args))
+        self.assertRaisesRegex(ValueError, "changed audit frontier", self.scan)
+        observed = iter((dict(self.dag, tipHashes=[]),))
+        self.assertRaisesRegex(ValueError, "invalid frontier", self.scan)
+
     def test_incomplete_or_removed_history(self):
         self.chain.pages[h(2)]["removedChainBlockHashes"] = [h(11)]
         self.assertRaisesRegex(ValueError, "incomplete", self.scan)
@@ -75,11 +131,16 @@ class Audit(TestCase):
                 path.symlink_to("nothing")
                 self.assertRaisesRegex(ValueError, "submission evidence", read)
                 path.unlink()
+            extra = d.PACKET.parent / ".partial"
+            extra.touch()
+            self.assertRaisesRegex(ValueError, "unexpected file", read)
+            extra.unlink()
+            d.PACKET.write_bytes(d.PACKET.read_bytes() + b"\n")
+            self.assertRaisesRegex(ValueError, "inconsistent", read)
             d.PACKET.write_bytes(b"{}")
             self.assertRaisesRegex(ValueError, "inconsistent", read)
 
     def test_require_four_consistent_reads_and_only_ibm_seal(self):
-        from copy import deepcopy
         from testnet12_mad2_issuer import HOSTS
         result = dict(trail=self.scan(), inputs=2, ownerCount=4, authorized=0, phase="boundary_only")
         rows = {host: dict(result=deepcopy(result), seal=None) for host in HOSTS}

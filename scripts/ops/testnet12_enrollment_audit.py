@@ -3,14 +3,29 @@
 This reports only the examined selected history and local intent at read time.
 No result authorizes a new parent, signature, withdrawal or resend.
 """
+from graphlib import TopologicalSorter
 from hashlib import blake2b, sha256
 import os
+import stat
 
 import testnet12_mad2_dispatch as dispatch
 from testnet12_mad2_model_fees import read_record
 from testnet12_mad2_payments import canonical, private_directory, require
 from testnet12_mad2_handoff import same
 from testnet12_selected_carrier import BODY, c, chained, digest64, root, transaction_hash
+
+
+def mailbox_bytes(path):
+    # The miner hashes exact file bytes. Parsing and then re-encoding loses whitespace and ordering.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        before = os.fstat(stream.fileno())
+        require(stat.S_ISREG(before.st_mode) and before.st_uid == os.geteuid() and before.st_nlink == 1
+                and not before.st_mode & 0o077 and 0 < before.st_size <= 1 << 20, "unsafe heartbeat file")
+        raw = stream.read(before.st_size + 1)
+        after = path.lstat()
+        require(len(raw) == before.st_size == after.st_size and os.path.samestat(before, after)
+                and before.st_ctime_ns == after.st_ctime_ns, "changed heartbeat file")
+        return raw
 
 
 def installed(stage, expected, req):
@@ -20,7 +35,7 @@ def installed(stage, expected, req):
     original, hashes = dispatch.original(stage, expected, req)
     saved = read_record(packet.parent.parent / dispatch.DISPATCH)
     require(same(saved, dict(request=req, transactionHashes=hashes))
-            and canonical(read_record(packet)) == original
+            and mailbox_bytes(packet) == original
             and blake2b(original).hexdigest() == req["packetBlake2b"], "inconsistent original dispatch")
     for path in (packet.parent / dispatch.SUBMIT, packet.with_suffix(".submitted-child"),
                  packet.with_suffix(".submitted-child.tmp")):
@@ -29,14 +44,29 @@ def installed(stage, expected, req):
         except FileNotFoundError:
             continue
         raise ValueError("submission evidence present, inspect original")
+    require(set(packet.parent.iterdir()) == {packet}, "unexpected file in first heartbeat directory")
     return dict(hashes=hashes, mailboxSha256=sha256(original).hexdigest(), nativeIntentObserved=False,
                 childPointerObserved=False, resendAuthorized=False)
+
+
+def frontier(peer, sink):
+    # getBlockDagInfo exposes the body tips as well as the selected virtual parents.
+    # A valid side block need not be a virtual parent.
+    info = peer.call("getBlockDagInfo")
+    require(info["sink"] == sink, "changed audit tip")
+    tips, parents = info["tipHashes"], info["virtualParentHashes"]
+    for group in (tips, parents):
+        require(isinstance(group, list) and 0 < len(group) <= 512 and all(map(digest64, group))
+                and len(set(group)) == len(group), "invalid frontier")
+    require(sink in parents and dispatch.gate.uint(info["virtualDaaScore"]), "wrong virtual parents or clock")
+    return dict(tips=sorted(tips), parents=sorted(parents), virtual=info["virtualDaaScore"])
 
 
 def history(peer, start, sink, ids, hashes):
     """Verify every acceptance root and body, including merges and the unaccepted tip."""
     require(len(ids) == len(hashes) == len(set(ids)) == len(set(hashes)) == 2
             and all(digest64(h) for h in [start, sink, *ids, *hashes]) and start != sink, "invalid scope")
+    cut = frontier(peer, sink)
     bodies = {}
 
     def body(key):
@@ -52,13 +82,18 @@ def history(peer, start, sink, ids, hashes):
                 require((meta["transactionId"], meta["hash"], meta["blockHash"]) == (txid, signed, key),
                         "different transaction data")
                 require(txid not in ids and signed not in hashes, "possible inclusion, inspect original")
+                require(all(c.point(i["previousOutpoint"]) not in (c.ENROLLMENT_INPUT, c.CONSENT_FEE_INPUT)
+                            for i in tx["inputs"]), "conflicting fee input")
+                require(tx["subnetworkId"] != "4b" + "00"*19 or not bytes.fromhex(tx["payload"]).startswith(
+                        (b"MAD2AU01", b"MAD2BD01")), "other enrollment in examined history")
                 leaves.append(bytes.fromhex(signed))
             require(root(leaves, BODY).hex() == block["header"]["hashMerkleRoot"], "body commitment")
             # Drop transaction bodies after verifying them, including large merged blocks.
-            bodies[key] = (block["header"]["acceptedIdMerkleRoot"], block["verboseData"])
+            bodies[key] = (block["header"]["acceptedIdMerkleRoot"], block["verboseData"],
+                           block["header"]["parentsByLevel"][0])
         return bodies[key]
 
-    prior, origin = body(start)
+    prior, origin, _ = body(start)
     require(origin["isChainBlock"] is True, "origin is off chain")
     cursor, seen, count = start, {start}, 0
     while cursor != sink:
@@ -69,8 +104,9 @@ def history(peer, start, sink, ids, hashes):
         for key, group in zip(added, groups, strict=True):
             require(cursor != sink and key not in seen and key == group["acceptingBlockHash"], "moved or repeated tip")
             seen.add(key)
-            current, view = body(key)
-            require(view["isChainBlock"] is True and view["selectedParentHash"] == cursor, "broken selected path")
+            current, view, parents = body(key)
+            require(view["isChainBlock"] is True and view["selectedParentHash"] == cursor and cursor in parents,
+                    "broken selected path")
             accepted = group["acceptedTransactionIds"]
             require(isinstance(accepted, list) and set(ids).isdisjoint(accepted), "possible acceptance, inspect original")
             require(chained(prior, accepted) == current, "acceptance commitment")
@@ -78,9 +114,26 @@ def history(peer, start, sink, ids, hashes):
                 body(source)
             prior, cursor = current, key
             count += len(accepted)
-    require(peer.call("getBlockDagInfo")["sink"] == sink, "changed audit tip")
+    # Walk all local body tips down to the verified past. A side tip can have
+    # several layers or share parents with another tip. Never drop a missing body.
+    pending = set(cut["tips"] + cut["parents"])
+    side = set()
+    while pending:
+        key = pending.pop()
+        if key in bodies:
+            continue
+        _, view, parents = body(key)
+        require(view["isChainBlock"] is False and isinstance(parents, list) and parents
+                and all(map(digest64, parents)) and len(parents) == len(set(parents)) and key not in parents
+                and view["selectedParentHash"] in parents, "unresolved side branch")
+        side.add(key)
+        pending.update(p for p in parents if p not in bodies)
+    # Reject circular side ancestry even if every named body was returned.
+    TopologicalSorter({key: bodies[key][2] for key in side}).prepare()
+    require(frontier(peer, sink) == cut, "changed audit frontier")
     return dict(origin=start, tip=sink, edges=len(seen)-1, bodies=len(bodies), acceptedIdsChecked=count,
-                matchedTransactions=0, resendAuthorized=False)
+                matchedTransactions=0, resendAuthorized=False, sideBodies=len(side), bodyTips=len(cut["tips"]),
+                frontierSha256=sha256(canonical(cut)).hexdigest(), sideSha256=sha256(canonical(sorted(side))).hexdigest())
 
 
 def check_peer(host, stage, req, hashes, expected, policy, models):
