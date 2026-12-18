@@ -54,7 +54,7 @@ def index(peer, address, script):
     return coins, used
 
 
-def inspect_outputs(peer, address, script, locks, cp):
+def inspect_outputs(peer, address, script, locks, cp, *, pricing=None):
     coins, used = index(peer, address, script)
     observed = sorted(k for k, v in coins.items() if k not in locks and k not in used and k != CONSENT_FEE_INPUT
                       and 0 < v["amount"] and v["blockDaaScore"] < cp["daa"]
@@ -75,12 +75,16 @@ def inspect_outputs(peer, address, script, locks, cp):
                     and format(r["scriptVersion"], "04x") + r["scriptHex"] == script, "different ledger output")
     again, pending = index(peer, address, script)
     require(digest(coins) == digest(again) and used == pending, "address or mempool changed")
-    return dict(indexed=len(coins), indexSha256=digest(coins), held=len(locks.intersection(coins)),
+    pricing_result = {}
+    if pricing is not None:
+        amounts = [coins[k]["amount"] for k, held in zip(observed, stake, strict=True) if not held]
+        pricing_result["unsignedPricing"] = pricing(peer, cp, amounts, locks)
+    return dict(**pricing_result, indexed=len(coins), indexSha256=digest(coins), held=len(locks.intersection(coins)),
                 pending=len(used.intersection(coins)), checked=len(observed), stake=sum(stake),
                 unexcluded=len(observed)-sum(stake), checksSha256=digest(list(zip(observed, stake))))
 
 
-def registrant(peer, cp, ref):
+def registrant(peer, cp, ref, *, pricing=None):
     def facts():
         status = admission_read(peer, ref["classId"], binding=True)
         model = status["model"]
@@ -104,14 +108,14 @@ def registrant(peer, cp, ref):
         require(len(key) == 2592 and key.hex() == f["bondRegisteredPubkey"], "invalid registered public key")
         return status, blake2b(key, key=b"kaspa-pq-v2/address/mldsa87").digest(), set(locks)
     status, payload, locks = facts()
-    summary = inspect_outputs(peer, registrant_address(payload), "000076c440"+payload.hex()+"88a6", locks, cp)
+    summary = inspect_outputs(peer, registrant_address(payload), "000076c440"+payload.hex()+"88a6", locks, cp, pricing=pricing)
     require((status, payload, locks) == facts(), "changed registrant facts")
     return dict(summary, model=ref["classId"], binding=status["model"]["containerBinding"],
                 activeBondSha256=digest(status["model"]["activeContainerRegistrantBond"]),
                 publicKeyDigestSha256=digest(payload.hex()))
 
 
-def sample(peer, refs):
+def sample(peer, refs, *, pricing=None):
     def pin():
         who = identity(peer)
         require(all(who[k] == v for k, v in IDENTITY.items()), "different public profile")
@@ -143,7 +147,7 @@ def sample(peer, refs):
                          allocationEpoch=m["selectedAllocationEpoch"], bound=m["containerBinding"] is not None,
                          hasTir=m["registeredTirInventoryRoot"] is not None))
     ref, = (r for r in refs if r["label"] == "SmolLM2-135M")
-    diagnostic = registrant(peer, cp, ref)
+    diagnostic = registrant(peer, cp, ref, pricing=pricing)
     require(committee == read_admission(peer, "", cp) and (who, cp) == pin(), "moved observation")
     return dict(start=start, end=time.time_ns(), who=who, result=dict(point=cp, models=rows, registrant=diagnostic,
                  commonAdmissionActive=committee["commonAdmissionActive"], authorityEnrolled=committee["authorityEnrolled"]))

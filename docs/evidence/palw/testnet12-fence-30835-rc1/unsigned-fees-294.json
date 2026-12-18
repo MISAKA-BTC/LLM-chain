@@ -1,0 +1,97 @@
+{
+  "profile": "testnet-12 ordinary",
+  "publicBinary": "7ad4e4638",
+  "cachedMacSource": "4b70d3e0701e436c7171d99fb2ebcc18b63bfb95",
+  "quoteSourceSha256": "4ec87a2ecb2d070053ccbef4e783eea48b79eb4453871a8a4b02ed38dac52dff",
+  "rlibSha256": {
+    "kaspa_consensus_core-736268861404f583": "edeaf683fd422d66704e09eba2e2fe53bdaa1f774e1cb9b2978c0f6b51eb73b2",
+    "kaspa_pq_validator_core-fd0f0cd553726f49": "c642fcdb765739f9b0140d360d761d99076003f5508c92f710b4c0349da0d935",
+    "serde_json-b456da44e5805519": "597967639859f6302b1b39c1c976e21a10473f899e2bd322918c27819111b74e"
+  },
+  "samples": [
+    {
+      "source": "check1797552425583582000.json",
+      "captureSha256": "3bceaf99b1b7569018d29289f8f5a437291e42b6612ff4db815f48403c88b3d4",
+      "point": {
+        "block": "cbd250fe8691b0bc37545a3359ee5796007a89fb1a59b7e273147747208b34a27c9e43ea2284e60a950431e734c71ba442cc7368e795b185a535e4f6c74faeb7",
+        "parent": "bf4829a84500082f0278d30eaa35fceb4a7b397c8afc1044b6939fdb1de0c304bd6a4c5a4d6cdf04fa855809fe8f34e5289684a9f1da2032bf104658b48d9d8d",
+        "daa": 31727,
+        "blue": 129749,
+        "palwCommitment": "f677d381a11da4a3d7c6c12b5f4e7889a8de0d6b40a8e8017eba4dc969799025962ff033669a33707fc1440331037a76b9cf27039df0ea87814f38dd3f6eb303",
+        "utxoCommitment": "81b5dc90f4c232f223ab355cb19182ab9de33911965be955cb49e04106ab93c50692a9e345b35543b154dc40434b48f26ed09b98c866edd4a71de6967a596166",
+        "virtualDaa": 31727,
+        "nowDaa": 31728
+      },
+      "observedFrom": "2026-12-18T00:06:54.333945+00:00",
+      "observedUntil": "2026-12-18T00:07:05.574802+00:00",
+      "peers": 3
+    },
+    {
+      "source": "check1797552516292118000.json",
+      "captureSha256": "b7a5d0ab90f0ad5c2825bf81b379cdb5d300a0e13a2c6f451a079eb2154e1438",
+      "point": {
+        "block": "cdf5ae476573285bb65bdab2221a4160a2dbb16f773001e19a5b56030078a9aa26405ee5b834df86ccc3e4a0a30d22c2167b2cb63a3c6bc08ee1de5c639f4ec8",
+        "parent": "2dabde0738e4ef075dca3e0d9208fc3cd2470c0ab05e92e5c279344262a1565de515bed27d3a8c56e6febcc9eb3a3b23a90a67570b79b9dd091b271861c1cc22",
+        "daa": 31728,
+        "blue": 129753,
+        "palwCommitment": "0fdcf6fd2270e4588247db593f3934e2cafb50c45e8053d5045ef8c9a7ec08f2fda43900b7d59da464a3def4a812776e8dccbcf9c256e01bb51fb687865c2d3a",
+        "utxoCommitment": "734eeeee59f10074d17fbc87b67ec41bdb12f5ed566dcc1ddfc0d492df6f1581ed8062e07576fdcd2851e422f3a3e1225958b54b2b570dc5ca301aafd0f4a3ab",
+        "virtualDaa": 31728,
+        "nowDaa": 31729
+      },
+      "observedFrom": "2026-12-18T00:08:23.005108+00:00",
+      "observedUntil": "2026-12-18T00:08:36.289696+00:00",
+      "peers": 3
+    }
+  ],
+  "sameRegistrantObservation": true,
+  "unexcludedEnrollmentCandidates": 1,
+  "pricing": {
+    "quotes": [
+      {
+        "enrollment": {
+          "bytes": 20980,
+          "computeMass": 39181,
+          "feeSompi": 489762,
+          "minimumChangeSompi": 221910,
+          "minimumRelaySompi": 391810,
+          "nonDustChange": true,
+          "positiveChange": true,
+          "storageMass": 0,
+          "transientMass": 113884
+        },
+        "consent": {
+          "bytes": 39524,
+          "computeMass": 57725,
+          "feeSompi": 721562,
+          "minimumChangeSompi": 221910,
+          "minimumRelaySompi": 577250,
+          "nonDustChange": true,
+          "positiveChange": true,
+          "storageMass": 0,
+          "transientMass": 188060
+        },
+        "combinedFeeSompi": 1211324,
+        "combinedMass": {
+          "computeMass": 96906,
+          "transientMass": 301944,
+          "storageMass": 0
+        },
+        "bothNonDust": true,
+        "pairAloneWithinMass": true
+      }
+    ],
+    "fundingSelected": false,
+    "templateFitProven": false,
+    "nativeQuoteSha256": "6b8a2807d545ed6a4953135a016ea30f6cbdc28db681e134d9cc1bc2f42fb3ee",
+    "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+  },
+  "authorityEnrolled": false,
+  "miningAuthorized": 0,
+  "modelCount": 7,
+  "signingAuthorized": false,
+  "reservationMadeByProbe": false,
+  "spendabilityProven": false,
+  "ownerConsentConfirmed": false,
+  "eligibleAtEnrollmentProven": false
+}
