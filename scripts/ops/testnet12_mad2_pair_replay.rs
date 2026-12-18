@@ -3,6 +3,7 @@
 //! transition at the original parent, not validation of a publishable block.
 mod testnet12_mad2_fold;
 mod testnet12_mad2_native;
+mod testnet12_mad2_opening;
 use kaspa_consensus_core::{
     Hash64,
     config::params::palw_t12_shipped_params,
@@ -194,6 +195,7 @@ fn main() {
         let reserved = |s: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| s.bmr1_source(bond).map_or(0, |b| b.reserved);
         assert_eq!(reserved(&restored), reserved(&state) + exposure);
     }
+    let opening = testnet12_mad2_opening::probe(&params, &state, &restored, &data["headers"][1]);
     let reference: Value = serde_json::from_str(include_str!("../../docs/evidence/palw/devnet-seven-1216/registry.json")).unwrap();
     let mut seen = BTreeSet::new();
     let mut classes = vec![];
@@ -325,7 +327,7 @@ fn main() {
     assert!(revert_delta_v2(&observed, &delta, &bundle.state).is_err());
     println!(
         "{}",
-        json!({"offlineOnly":true,"fullBlockValidation":false,"broadcast":false,
+        json!({"offlineOnly":true,"unsignedOpening":opening,"fullBlockValidation":false,"broadcast":false,
         "parentDaa":state.last_point().unwrap().daa_score,"fundingReadDaa":data["coins"]["virtualDaa"],
         "peers":4,"baselineExact":true,"feeSignatures":2,"feesSompi":[489762,721562],
         "owners":4,"exposureEach":profile.service_bond_sompi,"releaseDaa":36197+profile.evidence_window_daa,
