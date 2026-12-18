@@ -24,7 +24,7 @@ ROLE_SHA = "d57e0736acea11640d971bfd5f88ff8e71747129fe379d6ad299eaac72852d70"
 QUORUM = INVENTORY.with_name("quorum-scope-309.json")
 QUORUM_SHA = "0c09755937f2008f664c27c04e9f90be29358452879d373bfcaf57b4f332daa6"
 RESTART = INVENTORY.with_name("restart-scope-310.json")
-RESTART_SHA = "b4b304d805039d65f0165633f0adb3ea487bf4e52b4c0b75b64bf70504aaea78"
+RESTART_SHA = "a16b1c49d2a529a12fa27c5e5b5645841cc51a4169a2a3929249578efa43956e"
 TARGETS = {"node": ("kaspad_lib",), "cli": ("misaka_cli", "misaka")}
 # resume-* is the independent change regression. delta-* runs only new
 # names when the two older suites run on the exact same integrated source.

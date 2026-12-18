@@ -73,7 +73,7 @@ class EnrollmentCoverage(unittest.TestCase):
         library = sample("misaka_palw_remote", cases["misaka_palw_remote"])
         binary = sample("palw_remote_miner", cases["palw_remote_miner"])
         self.assertEqual(verify("combined-remote", (library+binary).encode())["passedByTarget"],
-                         dict(misaka_palw_remote=27, palw_remote_miner=4))
+                         dict(misaka_palw_remote=28, palw_remote_miner=4))
         for log in (library, binary, library+binary.replace("bin/palw-remote-miner.rs", "lib.rs"),
                     library+binary+binary, library+binary.replace("producer_authorization", "other")):
             with self.assertRaises(ValueError):
@@ -105,5 +105,5 @@ class EnrollmentCoverage(unittest.TestCase):
             self.assertTrue(set(cases) <= combined)
         for name, cases in pinned(QUORUM, QUORUM_SHA)["targets"].items():
             self.assertTrue(set(cases) <= combined)
-        self.assertEqual(len(combined), 302)
+        self.assertEqual(len(combined), 303)
         self.assertTrue(prior_names() < combined)

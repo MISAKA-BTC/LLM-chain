@@ -1,5 +1,5 @@
 {
-  "inventorySource": "59a001f6de480a34b2a7eb19165e5c2a0a000e1b",
+  "inventorySource": "9dbc44d508aab4c96dc879772eae61cb99478061",
   "targets": {
     "kaspa_consensus_core": [
       "palw_tb1::common_role::handover::tests::later_terms_advance_only_the_precommitted_intervals",
@@ -123,6 +123,7 @@
       "miner::tests::explicit_rejections_do_not_schedule_automatic_relay",
       "miner::tests::impossible_ack_threshold_holds_before_work_and_after_inference",
       "miner::tests::incomplete_ack_retries_the_same_block_only_after_fresh_authorization",
+      "miner::tests::recovery::a_matching_pay_script_does_not_authorize_a_different_transaction_or_evm_body",
       "miner::tests::recovery::explicit_refusal_retires_intent_without_removing_evidence",
       "miner::tests::recovery::interrupted_or_acknowledged_submissions_restart_as_unconfirmed_and_retry_exact_bytes",
       "miner::tests::recovery::loss_or_partial_claim_observations_never_retire_a_submission",
@@ -152,6 +153,6 @@
     "0c09755937f2008f664c27c04e9f90be29358452879d373bfcaf57b4f332daa6"
   ],
   "baseDistinct": 173,
-  "combinedDistinct": 302,
+  "combinedDistinct": 303,
   "plannedOnly": true
 }
