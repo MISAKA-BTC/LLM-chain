@@ -101,7 +101,7 @@ class FirstFees(TestCase):
         self.assertEqual(self.called, 1)
 
     def test_packet_or_submission_prevents_funding(self):
-        for path in (self.inbox, self.inbox.parent / "testnet12-mad2-first-submit.json"):
+        for path in (self.base / "first-dispatch.json", self.inbox, self.inbox.parent / "testnet12-mad2-first-submit.json"):
             path.symlink_to("missing")
             self.assertRaisesRegex(ValueError, "already staged", self.run_fee)
             path.unlink()

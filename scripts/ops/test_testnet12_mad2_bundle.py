@@ -55,12 +55,17 @@ class Bundle(unittest.TestCase):
         for row in [snap["checkpoint"], *snap["nodes"]]:
             row.update(identity)
         report = dict(before=snap, after=deepcopy(snap))
-        with patch.object(running.follow, "collect", return_value=report):
+        with patch.object(running.follow, "collect", return_value=report) as reader:
             def collect(**changes):
                 pins = dict(release=self.pins, launchers=launchers) | changes
                 return running.collect([], [], lambda: deepcopy(live), previews, ordinary_before=ordinary,
                                        ordinary_after=ordinary, **inputs, **pins)
             self.assertEqual(collect()["matchedServices"], 4)
+            submission = dict(importEpoch=live[launch.IBM]["service"]["importEpoch"])
+            self.assertEqual(collect(submission=submission)["matchedServices"], 4)
+            self.assertIs(reader.call_args.kwargs["submission"], submission)
+            self.assertRaisesRegex(ValueError, "issuer epoch", collect,
+                                   submission=dict(importEpoch=submission["importEpoch"]+1))
             self.assertRaises(ValueError, collect, release=None)
             self.assertRaises(ValueError, collect, release=dict(self.pins, misaka="1"*64))
             self.assertRaises(ValueError, collect, launchers=dict.fromkeys(launchers, "1"*64))

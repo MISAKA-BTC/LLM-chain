@@ -20,6 +20,7 @@ from testnet12_mad2_bundle import PACKET, ROOT, check_release, launch
 from testnet12_mad2_first_preflight import STAGE, document, gate, validate_overlay
 
 require = gate.require
+FIRST_DISPATCH = "first-dispatch.json"
 PAYER = "/etc/misaka/t12/t12-bond-1.key"
 BASE = PACKET.parent.parent
 
@@ -95,7 +96,8 @@ def fund(role, grant, command, output, option):
         require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == os.geteuid()
                 and not meta.st_mode & 0o077, "unsafe MAD2 payment lock")
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(not os.path.lexists(PACKET) and not os.path.lexists(PACKET.parent / "testnet12-mad2-first-submit.json"),
+        require(not any(os.path.lexists(p) for p in (BASE / FIRST_DISPATCH, PACKET,
+                                                       PACKET.parent / "testnet12-mad2-first-submit.json")),
                 "packet already staged or submitted; reconcile original attempt")
         existing = os.path.lexists(path)
         if existing:

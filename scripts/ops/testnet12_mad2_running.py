@@ -36,7 +36,7 @@ def inspect(unit, node, seeder, profile, native, launcher):
 
 
 def collect(peers, models, services, previews, *, ordinary_before, ordinary_after, tip, pins, original, profile, native,
-            release=None, launchers=None):
+            release=None, launchers=None, submission=None):
     """Bracket the live follow reader with local inspections using the pre-reviewed four previews."""
     compare(ordinary_before, previews, ordinary_after, pins=pins, original=original, profile=profile,
             native=native, tip=tip)
@@ -78,7 +78,11 @@ def collect(peers, models, services, previews, *, ordinary_before, ordinary_afte
     # check_inputs matched the exact successor bytes to the predeployment
     # profile pin. Bind the owner audit to that descriptor, not an RPC claim.
     stage_id = sha3_512(follow.DOMAIN + follow.encoded(stage)).hexdigest()
-    report = follow.collect(peers, identity, stage, models, owner_stage_id=stage_id)
+    if submission is not None:
+        require(release is not None and follow.uint(submission["importEpoch"])
+                and submission["importEpoch"] == before[launch.IBM]["service"]["importEpoch"],
+                "first submission requires the original integrated issuer epoch")
+    report = follow.collect(peers, identity, stage, models, owner_stage_id=stage_id, submission=submission)
     require(same(before, services()), "successor changed during RPC reads")
     for side in ("before", "after"):
         nodes = report[side]["nodes"]

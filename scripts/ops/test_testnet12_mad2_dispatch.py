@@ -1,0 +1,209 @@
+"""An isolated controller DB and issuer directory. The heartbeat and RPC are simulated."""
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipUnless
+from unittest.mock import Mock, patch
+
+import smol_fee_budget as budget
+import testnet12_mad2_dispatch as d
+import test_testnet12_mad2_owners as owners
+
+
+def tx(source, value, payload):
+    key, idx = source.split(":")
+    return dict(inputs=[dict(previousOutpoint=dict(transactionId=key, index=int(idx)), signatureScript="01")],
+                outputs=[dict(value=value, scriptPublicKey=d.c.SCRIPT)], payload=payload, subnetworkId="4b"+"00"*19)
+
+
+@skipUnless(owners.MLDSA87PrivateKey, "requires isolated ML-DSA-87 signing")
+class Dispatch(TestCase):
+    def setUp(self):
+        fixture = owners.Owners()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.base = self.root/"issuer"
+        self.base.mkdir(mode=0o700)
+        self.db = self.root/"controller.db"
+        self.enterContext(patch.object(d, "PACKET", self.base/"first"/"heartbeat.json"))
+        self.assertTrue(d.prepare_empty()["created"])
+        self.assertFalse(d.prepare_empty()["created"])
+        self.live, self.stage, self.replies = fixture.live, fixture.stage, fixture.collect()
+        self.live["serviceObservations"] = {
+            d.UNITS[h]:dict(v, unit=d.UNITS[h], service=dict(v["service"], importEpoch=1),
+                            sourceCommit=d.bundle.SOURCE, genesis=d.c.TESTNET12_GENESIS,
+                            params="36"*32, schedule="37"*32, profileSha256="30"*32)
+            for h,v in self.live["serviceObservations"].items()}
+        self.expected = self.live["serviceObservations"][d.UNITS["IBM"]]
+        self.cp = self.live["before"]["checkpoint"]
+        self.tip, self.parent = self.cp["block"], self.cp["parent"]
+        manifest = d.document(d.SERVICE_SEATS.read_bytes())
+        authority = d.roster(d.SERVICE_SEATS.read_bytes())[0]
+        self.enterContext(patch.object(d, "MANIFEST", d.SERVICE_SEATS))
+        self.enterContext(patch.object(d, "read_owners", return_value=(None, fixture.public, [])))
+        consent = d.verify_replies(fixture.public, fixture.review["seats"], manifest, self.replies)
+        primary = tx(d.ENROLLMENT_INPUT, d.c.ROOTS[d.ENROLLMENT_INPUT]-d.LIMITS["enrollment"],
+                     manifest["mad2EnrollmentPayloadHex"])
+        companion = tx(d.c.CONSENT_FEE_INPUT, d.c.CONSENT_INPUT_SOMPI-d.c.CONSENT_FEE_CAP, consent.hex())
+        self.ids = ["11"*64, "12"*64]
+        self.hashes = ["13"*64, "14"*64]
+        self.envelope = dict(pinned_block=self.tip, source_parent=self.parent, genesis=d.c.TESTNET12_GENESIS,
+                             transactions=[primary, companion])
+        self.packet = dict(**authority, templateParent=self.tip, selectedParent=self.parent, signedStage=self.envelope,
+                           transactionId=self.ids[0], transaction=primary, committeeConsent=dict(transactionId=self.ids[1],
+                           feeInput=d.c.CONSENT_FEE_INPUT, inputSompi=d.c.CONSENT_INPUT_SOMPI, feeSompi=d.c.CONSENT_FEE_CAP))
+        budget.reserve(self.db, [("binding", d.BINDING, d.BINDING_INPUT, d.LIMITS["binding"])])
+        budget.reserve(self.db, [("enrollment", self.ids[0], d.ENROLLMENT_INPUT, d.LIMITS["enrollment"])],
+                       signed_transactions={self.ids[0]:primary}, packet=self.packet)
+        d.exclusive(self.base/".first-fee.lock", {})
+        for role, signed in zip(("enrollment","consent"), self.envelope["transactions"]):
+            directory = self.base/(".testnet12-mad2-first-"+role)
+            directory.mkdir(mode=0o700)
+            d.exclusive(directory/"signature.completed.json", dict(version=1, payload=signed))
+            d.exclusive(self.base/f"first-{role}-transaction.json", signed)
+        self.seal = dict(stage=self.live["history"]["stageId"], id=self.ids[0], hash=self.hashes[0],
+                         origin=dict(block=self.tip, parent=self.parent, daa=32001),
+                         companion=dict(consentId=self.ids[1], consentHash=self.hashes[1], **{"class":d.c.CLASS},
+                                        container=d.c.CONTAINER))
+        d.exclusive(self.base/".testnet12-mad2-first-enrollment"/"handoff.json", self.seal)
+        receipt = dict(transactionId=self.ids[0], committeeConsentTransactionId=self.ids[1],
+                       feeSompi=d.LIMITS["enrollment"], payer=d.c.ADDRESS, pinnedBlock=self.tip,
+                       containerRoot=d.c.CONTAINER, **{"class":d.c.CLASS})
+        d.exclusive(self.base/"first-signed-pair.json", dict(receipt=receipt, envelope=self.envelope))
+        self.pins = dict(prior={}, release={}, preview="20"*32, launcher="21"*32)
+        self.enterContext(patch.object(d.bundle.launch, "NEW", self.root))
+        (self.root/("mad2-"+self.expected["profileSha256"]+".json")).write_bytes(b"{}")
+        self.enterContext(patch.object(d.bundle.launch, "check_file"))
+        self.enterContext(patch.object(d, "check_profile", return_value=self.stage))
+        self.inspect = self.enterContext(patch.object(d.bundle, "inspect", return_value=self.expected))
+        self.rpc = self.enterContext(patch.object(d.c, "WsRpc")).return_value
+        self.rpc.call.return_value = dict(p2pId="IBM")
+        self.enterContext(patch.object(d, "identity", return_value=dict(peer="IBM", importEpoch=1,
+                          **{k:self.expected[k] for k in d.gate.IDENTITY})))
+        self.enterContext(patch.object(d, "selected", return_value=self.cp))
+        self.enterContext(patch.object(d.c, "check_live_profile"))
+        review = dict(authority, reviewDaa=32001, daa=32001, commonAdmissionActive=True, marketMigrationActive=True,
+                      fundedGovernanceActive=True, authorityEnrolled=False, enrollmentEligibilityError=None,
+                      serviceUntilExclusive=36096, selectedParent=self.parent, coinbaseSpendMaturityDaa=600,
+                      marketAndAuthorityPreflightPassed=True, committeeConsentTransactionPresent=True,
+                      bindingReview=dict(registeredHex64MarketEligible=True, inventory=d.c.INVENTORY, container=d.c.CONTAINER,
+                        **{"class":d.c.CLASS}, activeRegistrant=dict(outpoint=d.c.REGISTRANT_BOND,address=d.c.ADDRESS)))
+        self.cli = self.enterContext(patch.object(d.subprocess, "check_output", return_value=d.canonical(review)))
+        self.inputs = self.enterContext(patch.object(d, "check_inputs", return_value=dict(primary=True, companion=True)))
+        self.template = self.enterContext(patch.object(d, "template", return_value=dict(daa=32002)))
+        self.calls = []
+
+    def invoke(self, host, expected, raw):
+        self.calls.append(raw)
+        with self.assertRaises(BlockingIOError), budget.fee_writer(self.db, preparing=True):
+            self.fail("controller lock released before handoff")
+        return d.execute(host, self.pins, expected, raw)
+
+    def publish(self, **kwargs):
+        return d.publish(self.db, self.stage, self.replies, peer=self.rpc, observe=kwargs.get("observe",lambda:self.live),
+                         invoke=kwargs.get("invoke",self.invoke))
+
+    def native_intent(self):
+        item = dict(stageId=self.seal["stage"], parent=self.tip, reviewedParent=self.parent,
+                    marker=self.packet["rosterMarker"], deadlineExclusive=36096, transactionIds=self.ids,
+                    transactionHashes=self.hashes, feeInputs=[t["inputs"][0]["previousOutpoint"] for t in self.envelope["transactions"]])
+        return dict(version=1, child="55"*64, packetBlake2b=d.blake2b(d.canonical(self.envelope)).hexdigest(),
+                    enrollment=item, importEpoch=1)
+
+    def test_lost_reply_recovers_exact_native_intent_without_reinstalling(self):
+        def disconnect(*args):
+            reply = d.document(self.invoke(*args))
+            self.assertTrue(reply["inboxInstalled"])
+            self.assertFalse(reply["submissionConfirmed"] or reply["acceptanceConfirmed"] or reply["resendAuthorized"])
+            raise TimeoutError
+        self.assertRaises(TimeoutError, self.publish, invoke=disconnect)
+        self.assertEqual(d.PACKET.read_bytes(), d.canonical(self.envelope))
+        self.assertRaises(FileNotFoundError, d.recover, self.db, fetch=d.read_native)
+        self.assertRaisesRegex(ValueError, "dispatch attempted", self.publish)
+        d.exclusive(d.PACKET.parent/d.SUBMIT, self.native_intent())
+        result = d.recover(self.db, fetch=d.read_native)
+        self.assertEqual(result["child"], "55"*64)
+        self.assertEqual(result, d.recover(self.db, fetch=d.read_native))
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.cli.call_count, 1)
+        self.assertIn("review-mad2-enrollment", self.cli.call_args.args[0])
+
+    def test_wrong_native_hash_or_marker_rejected(self):
+        self.publish()
+        record = self.native_intent()
+        record["enrollment"]["transactionHashes"] = self.hashes[::-1]
+        path = d.PACKET.parent/d.SUBMIT
+        d.exclusive(path, record)
+        self.assertRaisesRegex(ValueError, "native handoff", d.recover, self.db, fetch=d.read_native)
+        record = self.native_intent()
+        record["enrollment"]["marker"] = "45"*64
+        path.write_bytes(d.canonical(record))
+        self.assertRaisesRegex(ValueError, "signed pair", d.recover, self.db, fetch=d.read_native)
+        self.assertFalse(self.db.with_name(self.db.name+".first-native.json").exists())
+
+    def test_interruption_after_intent_requires_reconciliation(self):
+        with patch.object(d.os,"link",side_effect=OSError("interrupted")):
+            self.assertRaises(OSError, self.publish)
+        self.assertFalse(d.PACKET.exists())
+        self.assertTrue((self.base/d.DISPATCH).is_file())
+        self.assertRaisesRegex(ValueError, "dispatch exists", d.execute, "IBM",self.pins,self.expected,self.calls[0])
+        self.assertRaisesRegex(ValueError, "dispatch attempted", self.publish)
+
+    def test_do_not_clobber_competing_writer(self):
+        def other_writer():
+            d.exclusive(d.PACKET,{"other":True})
+        packet = d.canonical(self.envelope)
+        req = dict(packetBlake2b=d.blake2b(packet).hexdigest())
+        self.assertRaisesRegex(ValueError, "nonempty",d._install,req,packet,self.hashes,other_writer,Mock())
+        self.assertEqual(d.read_record(d.PACKET),{"other":True})
+        self.assertFalse((self.base/d.DISPATCH).exists())
+
+    def test_changed_coin_before_link(self):
+        self.inputs.side_effect = [dict(primary=True),dict(primary=False)]
+        self.assertRaisesRegex(ValueError,"changed before installation",self.publish)
+        self.assertFalse(d.PACKET.exists() or (self.base/d.DISPATCH).exists())
+
+    def test_stale_template_or_process(self):
+        self.template.side_effect = [dict(daa=32002),dict(daa=32003)]
+        self.assertRaisesRegex(ValueError,"changed before installation",self.publish)
+        self.assertFalse(d.PACKET.exists())
+        self.inspect.side_effect = [dict(self.expected, service={})]
+        self.assertRaisesRegex(ValueError,"different installed",d.execute,"IBM",self.pins,self.expected,self.calls[0])
+        self.assertFalse(d.PACKET.exists())
+
+    def test_tip_changed_after_intent_keeps_both_locks(self):
+        self.template.side_effect = [dict(daa=32002), dict(daa=32002), dict(daa=32003)]
+        self.assertRaisesRegex(ValueError, "after durable intent", self.publish)
+        self.assertFalse(d.PACKET.exists())
+        self.assertTrue((self.base/d.DISPATCH).is_file())
+        self.assertRaisesRegex(ValueError, "dispatch attempted", self.publish)
+        self.assertRaisesRegex(ValueError, "dispatch exists", d.execute, "IBM", self.pins, self.expected, self.calls[0])
+
+    def test_invalid_journal_prevents_installation(self):
+        (self.base/"first-consent-transaction.json").write_bytes(b"{}")
+        self.assertRaisesRegex(ValueError,"native signature",self.publish)
+        self.assertFalse(d.PACKET.exists())
+        self.cli.assert_not_called()
+
+    def test_unsigned_stale_or_incomplete_controller_not_sent(self):
+        moved = deepcopy(self.live)
+        moved["serviceObservations"][d.UNITS["IBM"]]["service"]["importEpoch"] = 2
+        self.assertRaisesRegex(ValueError,"changed before",self.publish, observe=iter([self.live,moved]).__next__)
+        with patch.dict(self.replies[0], signatureHex="00"*4627):
+            self.assertRaisesRegex(ValueError,"owner signature",self.publish)
+        with patch.dict(self.live["history"], phase="registered"):
+            self.assertRaises(ValueError,self.publish)
+        self.assertFalse(self.calls)
+
+    def test_no_overwrite_when_prior_pointer_or_symlink_exists(self):
+        d.PACKET.with_suffix(".submitted-child").symlink_to(self.root/"missing")
+        self.assertRaisesRegex(ValueError,"nonempty",self.publish)
+        self.assertFalse(d.PACKET.exists())
+
+    def test_no_publication_for_changed_pin_or_wrong_host(self):
+        self.assertRaises(ValueError,d.execute,"seat5",self.pins,self.expected,b"{}")
+        def substitute(host, expected, raw):
+            return self.invoke(host,expected,d.canonical(dict(d.document(raw), transactionIds=self.ids[::-1])))
+        self.assertRaisesRegex(ValueError,"changed first payment",self.publish,invoke=substitute)
+        self.assertFalse(d.PACKET.exists())
