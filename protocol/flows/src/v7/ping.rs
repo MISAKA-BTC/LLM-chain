@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod admission;
+use super::control_admission as admission;
 
 /// Flow for managing a loop receiving pings and responding with pongs
 pub struct ReceivePingsFlow {
