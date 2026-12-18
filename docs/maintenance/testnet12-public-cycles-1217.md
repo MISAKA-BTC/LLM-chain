@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月18日 12:29 JST**　[TB1の候補BlueとROLE交代](testnet12-palw-sessions-1218.md#role307)。旧workerが正しい位置を見送る条件を確認。従来の試験案の時刻判定で88件。3台一致、公開変更なし。
+
 **12月18日 12:12 JST**　[TB1の必須位置とBASE合流](testnet12-palw-sessions-1218.md#cuts306)。追加のBASE 37件すべて3台で仕事拒否、36件はBlueに加算。送信元は未特定。
 
 **12月18日 12:00 JST**　[TB1日程と有償Jobの復旧](testnet12-palw-sessions-1218.md#resume306)。3台の履歴で日程は2案とも0/274。修正476b5e67ef・a443655a7fは未配備。現在のLinux版には含めない。
