@@ -138,6 +138,8 @@ fn main() {
     // the real quote is blocked. No valid Job, signature or receipt is synthesized.
     let mut holds = BTreeMap::<String, usize>::new();
     let mut accepted = 0;
+    let mut limits = BTreeMap::<u64, usize>::new();
+    let mut full_results = BTreeMap::<String, usize>::new();
     let rate = u128::from(palw_bond_budget_export_cap_v1(&mirror.policy, 1000));
     assert!(rate > 0);
     assert!(base.allocation_bootstrapping_v1());
@@ -169,28 +171,67 @@ fn main() {
             };
             let err = quote.budget_ask_at(&p, &state, now).expect_err("no effective authorization");
             *holds.entry(format!("{err:?}")).or_default() += 1;
-            let ask = PalwBudgetAskV1 {
-                block_units: 0,
-                final_weight: 0,
-                reward_sompi: amount,
-                liability_sompi: (u128::from(amount) * 1000).div_ceil(rate),
-            };
-            let mut scratch = base.clone();
-            let mut writes = vec![];
             let offer = child.hash;
             let origin = PalwBudgetOriginV1::FastJobOffer { expires_at: quote.deadline + 1, offer, source_anchor: parent.hash };
-            let granted = scratch
-                .reserve_claim_v1(&mirror.policy, row.collateral, offer, **key, Some(id), now, ask, origin, &mut writes)
-                .unwrap();
-            assert_eq!(granted.reward_sompi, amount);
-            assert_eq!(scratch.claim_row(&offer).unwrap().model, Some((id, epoch)));
-            assert!(
-                scratch
-                    .reserve_claim_v1(&mirror.policy, row.collateral, offer, **key, Some(id), now, ask, origin, &mut writes)
-                    .is_err()
-            );
-            assert!(base.claim_row(&offer).is_none());
-            accepted += 1;
+            let ask = |value: u64| PalwBudgetAskV1 {
+                block_units: 0,
+                final_weight: 0,
+                reward_sompi: value,
+                liability_sompi: (u128::from(value) * 1000).div_ceil(rate),
+            };
+            // Hold demand increases with value. Require the whole reward, as bind() does.
+            let preview = |value| {
+                base.preview_claim_for_origin_v1(&mirror.policy, row.collateral, **key, Some(id), ask(value), origin)
+                    .is_ok_and(|v| v.reward_sompi == value)
+            };
+            let mut low = 0u64;
+            let mut high = u64::MAX;
+            while low < high {
+                let mid = low + (high - low).div_ceil(2);
+                if preview(mid) {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            *limits.entry(low).or_default() += 1;
+            for value in BTreeSet::from([amount, low, low.checked_add(1).unwrap()]) {
+                if value == 0 {
+                    continue;
+                }
+                let mut scratch = base.clone();
+                let mut writes = vec![];
+                let mut reserve = || {
+                    scratch.reserve_claim_v1(
+                        &mirror.policy,
+                        row.collateral,
+                        offer,
+                        **key,
+                        Some(id),
+                        now,
+                        ask(value),
+                        origin,
+                        &mut writes,
+                    )
+                };
+                let outcome = match reserve() {
+                    Ok(grant) if grant.reward_sompi == value => {
+                        assert!(reserve().is_err());
+                        assert_eq!(scratch.claim_row(&offer).unwrap().model, Some((id, epoch)));
+                        "full".to_string()
+                    }
+                    Ok(_) => "clipped".to_string(),
+                    Err(e) => format!("{e:?}"),
+                };
+                assert_eq!(outcome == "full", value <= low);
+                if value == amount {
+                    *full_results.entry(outcome).or_default() += 1;
+                }
+                assert!(base.claim_row(&offer).is_none());
+            }
+            if low >= amount {
+                accepted += 1;
+            }
         }
         // The public first-assignment funding CLI uses only the registered
         // owner. The other cases test the generic budget engine exclusively.
@@ -264,7 +305,8 @@ fn main() {
     "gc2PublicActivation":state.gc2_public_activation().unwrap().is_some(),
     "leases":state.fast_cycle_leases().unwrap().len(),
     "pendingFastJobs":state.fast_cycle_pending_jobs().unwrap().len(),
-    "quoteHolds":holds,"budgetOnlyReservations":accepted,"emptyAllocationBootstrap":base.allocation_bootstrapping_v1(),"simulatedSompi":amount,"timelines":runs,"unauthorizedModelRow":false,
+    "maxFullRewardSompiHistogram":limits,"testAmountResults":full_results,
+    "unattributedIncome":base.has_unattributed_income_v1(),"quoteHolds":holds,"budgetOnlyReservations":accepted,"emptyAllocationBootstrap":base.allocation_bootstrapping_v1(),"simulatedSompi":amount,"timelines":runs,"unauthorizedModelRow":false,
     "publicSigning":false,"activationVerified":false});
     println!("{}", serde_json::to_string_pretty(&result).unwrap());
 }
