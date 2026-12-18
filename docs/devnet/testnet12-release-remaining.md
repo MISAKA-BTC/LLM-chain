@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 22:10 JST　提案・投票の接続準備と変更出力](../maintenance/testnet12-palw-sessions-1218.md#channels360)　既存の紐付けによる変更出力のみ実測。登録・提案の実収録後にそれぞれの変更出力を再照合する。
+
 [12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](../maintenance/testnet12-palw-sessions-1218.md#resolve359)　子の記録は送信前に作られる。提案・投票の公開実証とその後の実効認可を引き続き確認する。
 
 [12月18日 21:56 JST　初回提案と署名依頼の保全](../maintenance/testnet12-palw-sessions-1218.md#terms358)　提案の条件と費用依頼の復旧を隔離環境で検査。初回登録、提案、正規投票、実効認可の実証は残る。

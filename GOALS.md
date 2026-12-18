@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 22:10 JST　提案・投票の接続準備と変更出力](docs/maintenance/testnet12-palw-sessions-1218.md#channels360)　4席監視中。公開3台で委員未登録、採掘認可0/7。IBMの既存変更出力を2回確認した。
+
 [12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](docs/maintenance/testnet12-palw-sessions-1218.md#resolve359)　公開3台で選択DAA 32,019一致。4席監視中。初回登録未成立、採掘認可0/7。
 
 [12月18日 21:56 JST　初回提案と署名依頼の保全](docs/maintenance/testnet12-palw-sessions-1218.md#terms358)　公開3台で選択DAA 32,017一致。初回登録と投票は未実施。採掘認可0/7。

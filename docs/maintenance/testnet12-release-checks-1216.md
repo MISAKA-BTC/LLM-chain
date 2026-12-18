@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 22:10 JST　提案・投票の接続準備と変更出力](testnet12-palw-sessions-1218.md#channels360)　提案と投票の事前接続、変更出力の限定照合を含むMac回帰372件合格。
+
 [12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](testnet12-palw-sessions-1218.md#resolve359)　[受け渡し後の照合](testnet12-mad2-first-1217.md#resolve359)を含むMac回帰364件合格。
 
 [12月18日 21:56 JST　初回提案と署名依頼の保全](testnet12-palw-sessions-1218.md#terms358)　[手数料の署名依頼と原本](testnet12-mad2-first-1217.md#terms358)の検査を含むMac回帰360件合格。

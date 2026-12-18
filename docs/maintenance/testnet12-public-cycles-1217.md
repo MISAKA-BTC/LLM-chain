@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 22:10 JST　提案・投票の接続準備と変更出力](testnet12-palw-sessions-1218.md#channels360)　[配備計画](testnet12-palw-sessions-1218.md#rollout354)を維持。接続準備の実測に署名・支払いは含まない。
+
 [12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](testnet12-palw-sessions-1218.md#resolve359)　IBMの応答がなくても元の取引を再送せず照合できる。公開網での受理は別途4台で確認する。
 
 [12月18日 21:56 JST　初回提案と署名依頼の保全](testnet12-palw-sessions-1218.md#terms358)　既存の2出力を照合。開示と投票の支払元は各先行取引が収録されてから確認する。

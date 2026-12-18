@@ -4,6 +4,14 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="channels360"></a>
+### 登録済み委員による提案・投票の接続手順
+
+1. [初回登録の4台照合](#receipts357)後、[初回提案の条件](#terms358)を確認する。[model_dispatch.first_terms](../../scripts/ops/testnet12_mad2_model_dispatch.py)で取得した proposalId と deadlineExclusive、登録ブロックから、stage="proposal"、registration、proposalId、deadline を指定する。投票は提案と開示の受理後に新しい接続で行う。stage="vote"、registration、anchor、commitment、generation、deadline、yes、slots を指定する。slots は承認対象の異なる3席を昇順にした配列。担保所有者の所在と委員の席を区別する。
+2. 同版の[once_fleet.connect](../../scripts/ops/testnet12_mad2_once_fleet.py)に model として上の指定を渡す。先端を固定する前に[各VPSの一度限りの接続](../../scripts/ops/testnet12_mad2_once.py)を準備する。提案はIBMの手数料と受け渡し用、投票はこれに3席の投票用を加える。接続準備では署名しない。受け渡しまで同じ先端と支払依頼を保持する。
+3. [recheck.connect](../../scripts/ops/testnet12_mad2_recheck.py) は registered=True、model_points=recheck.model_points(db, operation) で開く。operation は proposal または vote。model_peer(channels[IBM], direct_rpc) を advance の rpc に渡し、同じ channels を使用する running.collect の結果を observe で返す。invoke は準備した接続の attempt.invoke とする。投票では4台の検査用 peers と同じ賛否・対象席を明示する。手数料依頼にはこの3席から戻った票をそのまま使い、通常の署名検査を通す。
+4. [IBMの索引照合](../../scripts/ops/testnet12_mad2_recheck_worker.py)は照合済み先端ごとに2回まで。手数料確認のたびに読み直し、[別経路の仮想UTXO等](../../scripts/ops/testnet12_mad2_index.py)と突き合わせる。通常版の診断は既存の紐付けによる変更出力だけに限る。先端変更・応答不明時は[保存済みの原本を照合](#resolve359)し、同じ接続で再試行しない。
+
 <a id="resolve359"></a>
 ### モデルの受け渡し後に応答が途絶えた場合
 

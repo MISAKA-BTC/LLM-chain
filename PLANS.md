@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 22:10 JST　提案・投票の接続準備と変更出力](docs/maintenance/testnet12-palw-sessions-1218.md#channels360)　[初回モデルの接続手順](docs/maintenance/testnet12-mad2-first-1217.md#channels360)を更新。投票する3席と賛否は提案の実収録後に別途固定する。
+
 [12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](docs/maintenance/testnet12-palw-sessions-1218.md#resolve359)　[配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)は進行中の1回を含めて3回が目標。今回の運用変更による追加ビルドは不要。
 
 [12月18日 21:56 JST　初回提案と署名依頼の保全](docs/maintenance/testnet12-palw-sessions-1218.md#terms358)　[初回の投票期限と支払元](docs/maintenance/testnet12-mad2-first-1217.md#terms358)を明記した。実登録後の初回提案に適用する。
