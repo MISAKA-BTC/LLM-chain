@@ -1,4 +1,5 @@
 //! Offline only. Arguments: RC3 profile, capture directory, original issuer result, later capture directory.
+//! --isolated-decisions and --isolated-capital use new test bonds and private committee assignments.
 //! Optional --isolated-ballots uses disjoint fixture keys and a private test domain.
 //! Never rewrap or sign the public pair or write a mining candidate. The trial is a PALW
 //! transition at the original parent, not validation of a publishable block.
@@ -59,7 +60,8 @@ fn fee(tx: &Transaction, row: &Value) -> Result<u64, String> {
 
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
-    let decisions = args.next_if(|s| s == "--isolated-decisions").is_some();
+    let capital = args.next_if(|s| s == "--isolated-capital").is_some();
+    let decisions = capital || args.next_if(|s| s == "--isolated-decisions").is_some();
     let isolated = !decisions && args.next_if(|s| s == "--isolated-ballots").is_some();
     let [profile, directory, issue, later]: [PathBuf; 4] = args.map(PathBuf::from).collect::<Vec<_>>().try_into().unwrap();
     let profile = read(profile).unwrap();
@@ -202,7 +204,7 @@ fn main() {
     }
     let opening = testnet12_mad2_opening::probe(&params, &state, &restored, &data["headers"][1], isolated);
     if decisions {
-        let result = testnet12_mad2_decision_replay::run(&params, &data["headers"][1], &state, &opening, &models);
+        let result = testnet12_mad2_decision_replay::run(&params, &data["headers"][1], &state, &opening, &models, capital);
         println!("{result}");
         return;
     }

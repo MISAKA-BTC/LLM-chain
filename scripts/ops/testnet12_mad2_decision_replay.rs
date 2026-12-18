@@ -1,6 +1,8 @@
 //! Offline decision-to-market exercise. The four new fixture bonds are
 //! transition inputs, not accepted UTXOs. Test roles and signatures never
 //! leave the process. This does not modify a public handoff or sign for it.
+#[path = "testnet12_mad2_capital_replay.rs"]
+mod allocation;
 use super::{
     testnet12_mad2_fold::fold,
     testnet12_mad2_native::{cold, encode},
@@ -47,7 +49,14 @@ fn step(params: &Params, header: &Value, state: &State, point: &Point, objects: 
     restored
 }
 
-pub(super) fn run(params: &Params, header: &Value, state: &State, opening: &Value, genesis: &[(Hash64, Hash64)]) -> Value {
+pub(super) fn run(
+    params: &Params,
+    header: &Value,
+    state: &State,
+    opening: &Value,
+    genesis: &[(Hash64, Hash64)],
+    capital: bool,
+) -> Value {
     let public = palw_network_domain_v2_for(b"testnet-12", Some(params.genesis.hash)).as_bytes();
     assert!(state.mad2_admission_authority().is_none());
     let root = state.state_root();
@@ -197,9 +206,17 @@ pub(super) fn run(params: &Params, header: &Value, state: &State, opening: &Valu
         let tip = step(params, header, &resolved, &follow, &[], None);
         assert_eq!(tip.moe3_market(model), resolved.moe3_market(model));
         assert_eq!(tip.model_mining_authorized_at_cut(model, follow.daa_score, cut), yes);
+        let view = allocation::status(params, &tip, model);
+        assert_eq!(view["model"]["miningAuthorized"], yes);
+        assert_eq!(view["model"]["marketExists"], yes);
+        assert_eq!(view["model"]["latestDecision"]["yes"], yes);
+        assert_eq!(view["model"]["latestDecision"]["block"], json!(point.block));
+        assert_eq!(view["model"]["effectiveAdmissionYes"], if yes { json!(true) } else { Value::Null });
+        let projection =
+            if yes && capital { allocation::exercise(params, header, &tip, model, Hash64::from_bytes(network)) } else { Value::Null };
         cases.push(json!({"yes":yes,"ballots":3,"seats":4,"decisionDaa":daa,"firstChildDaa":follow.daa_score,
             "authorized":tip.model_mining_authorized_at_cut(model,follow.daa_score,cut),
-            "market":tip.moe3_market(model).is_some(),"stateRoot":tip.state_root(),
+            "status":view,"capital":projection,"market":tip.moe3_market(model).is_some(),"stateRoot":tip.state_root(),
             "retainedSignatures":3,"deadlineExclusive":offer.deadline_exclusive,"evidenceUntil":tip.model_evidence_deadline(anchor)}));
     }
     assert_eq!(state.state_root(), root);
