@@ -103,6 +103,21 @@ echo '{output.strip()}'
         with self.assertRaisesRegex(ValueError, "local_tip_view_changed"):
             check_local_sample(next(iter(launch.TEMPLATES)), self.fixture.sha, self.tip)
 
+    def test_reject_previous_parent_at_same_selected_daa(self):
+        # T12 observed a direct child at unchanged DAA and blue score +2.
+        report = deepcopy(self.tip)
+        for side in ("before", "after"):
+            cp = report[side]["checkpoint"]
+            cp.update(parent=cp["block"], block="2"*128, blue=cp["blue"]+2)
+            for node in report[side]["nodes"]:
+                node["sink"] = cp["block"]
+        report["candidate"]["parents"] = [cp["block"]]
+        with self.assertRaisesRegex(ValueError, "wrong_selected_post_state_or_parent"):
+            check_tip(report, self.stage)
+        stage = deepcopy(self.stage)
+        stage["adoption_anchor"].update(block=cp["block"], blue_score=cp["blue"])
+        check_tip(report, stage)
+
     def test_preview_four_units_without_installing(self):
         for unit in launch.TEMPLATES:
             with self.subTest(unit=unit):
