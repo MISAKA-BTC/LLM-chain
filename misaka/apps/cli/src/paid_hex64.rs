@@ -5,6 +5,7 @@ use std::io::Read;
 #[path = "paid_hex64_packet_journal.rs"]
 mod packet_journal;
 mod canonical_work;
+pub mod original_window;
 mod fresh;
 pub(crate) use fresh::{FreshCandidate, check_fresh_candidate_disclosure, parse_fresh_candidate};
 use misaka_palw_remote::registered_artifact;
@@ -1267,6 +1268,14 @@ async fn prepare_online_request(
         let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("missing selected EXEC close")?;
         let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot)
             .map_err(|_| "invalid selected EXEC registration")?;
+        // No inference, signatures or proposal for a late candidate. The
+        // follower rechecks the selected slot and clock without a fresh draw.
+        if matches!(&request.operation, Operation::Mine { .. }) && registration.ticket_qualified_panel
+            && original_window::FinalClockWait::needed(header.daa_score, clock.daa, registration.post_final.map(|terms| terms.last_final_daa))
+        {
+            Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, header.blue_score.saturating_add(1))?;
+            return Err(original_window::FinalClockWait.into());
+        }
         // Check before requesting a GC2 proposal, which may already be
         // unavailable for this template. Never defer a consumed slot.
         if matches!(&request.operation, Operation::Mine { .. }) && registration.ticket_qualified_panel
