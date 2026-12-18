@@ -101,7 +101,42 @@ pub(super) fn probe(params: &Params, before: &State, enrolled: &State, header: &
     assert!(saved.mad2_ballot_duty(anchor, 4).is_none());
     assert!(saved.effective_admission_at_cut(model, daa, cut).is_none());
     assert!(!saved.model_mining_authorized_at_cut(model, daa, cut));
-    json!({"model":model,"daa":daa,"generation":1,"registeredHex64":true,"deadlineExclusive":end,
+    // Same view constructor and clock field as the consensus RPC. The last
+    // two queries vary only the read clock, not the underlying saved state.
+    use kaspa_consensus_core::{
+        palw_user_status_v1::{PalwStatusViewV1, palw_status_view_checked_with_cut_v1},
+        palw_user_views_v1::PalwUserViewClockV1,
+    };
+    let view = |state: &State, next_daa| {
+        let clock = PalwUserViewClockV1 { next_daa, raw_depth: None, objective_offence: false };
+        let key = PalwStatusViewV1::Mad2Admission(Some(model));
+        let mut doc = palw_status_view_checked_with_cut_v1(state, &bundle.state, key, &clock, cut).unwrap().unwrap();
+        doc["commonAdmissionActive"] = params.palw_common_admission_active_at(next_daa).into();
+        doc
+    };
+    let initial = view(enrolled, daa);
+    let voting = view(&saved, daa + 1);
+    let last_vote = view(&saved, end - 1);
+    let expired = view(&saved, end);
+    assert!(initial["model"]["latestProposal"].is_null());
+    assert_eq!(voting["model"]["pendingAdmissionAuthority"], initial["authority"]);
+    for doc in [&voting, &last_vote] {
+        assert_eq!(doc["model"]["latestProposal"]["state"], "VOTING");
+        assert_eq!(doc["model"]["latestProposal"]["anchor"], json!(anchor));
+        assert_eq!(doc["model"]["latestProposal"]["deadlineExclusive"], end);
+        assert_eq!(doc["model"]["latestEvidenceUntilExclusive"], end + 64);
+    }
+    assert_eq!(expired["model"]["latestProposal"]["state"], "EXPIRED_UNDECIDED");
+    assert!(expired["model"]["pendingAdmissionAuthority"].is_null());
+    assert!(expired["model"]["pendingAdmissionOpening"].is_null());
+    for doc in [&initial, &voting, &last_vote, &expired] {
+        assert_eq!(doc["model"]["miningAuthorized"], false);
+        assert!(doc["model"]["effectiveAdmissionYes"].is_null());
+    }
+    json!({"views":[initial,voting,last_vote,expired],
+        "diagnosticId":proposal.proposal_id,"commitment":Hash64::from_bytes(marker),
+        "payloads":pair.iter().map(|tx|faster_hex::hex_string(&tx.payload)).collect::<Vec<_>>(),
+        "model":model,"daa":daa,"generation":1,"registeredHex64":true,"deadlineExclusive":end,
         "evidenceUntilExclusive":end+64,"seats":4,"votes":0,"authorized":false,
         "signed":false,"funded":false,"coldUndoRedo":true,"stateRoot":saved.state_root()})
 }
