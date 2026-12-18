@@ -5,12 +5,12 @@
 //!
 //! ```text
 //!   view::agree            several nodes on one network, one pruning point, within a DAA skew, none contradicting the pinned checkpoint
-//!   fetch_template × N     getBlockTemplate (+ producer facts) from every node → TemplateObservation
+//!   fetch_template × N     getBlockTemplate (+ producer facts) from nodes in this checkpoint view → TemplateObservation
 //!   check_templates        the SAME digest everywhere, fresh, the held key is the bond's key, the held artifact is the class's  ── else STOP
 //!   class / bond identity  the facts name OUR class and OUR key; a stale or foreign work identity is refused before any inference
 //!   mount_attempt          execute (the miner's machine) → class lottery → network lottery → sign ONCE, only on a win
 //!   ready_to_publish       a FRESH quorum still stands on the same chain point and inside the freshness bound
-//!   publish                the finished block to every node, idempotently; one position, one attempt (no second block at a position)
+//!   publish                the finished block to the fresh template respondents, idempotently; one position, one attempt (no second block at a position)
 //!   BlockTracker           known → selected chain → settled; a reorg walks it backwards; nothing is re-signed or re-published as another block
 //! ```
 //!
@@ -286,18 +286,36 @@ impl MinerState {
     }
 }
 
-fn gather(nodes: &[&dyn RemoteNode], network_id: &str) -> (Vec<(String, NodeTemplate)>, Vec<(String, String)>) {
+// A second, disjoint quorum is not evidence for work on the first
+// quorum's network. Use the same distinct respondents for both reads.
+fn work_view(nodes: &[&dyn RemoteNode], cfg: &MinerConfig) -> Result<AgreedView, MinerHalt> {
+    let views: Vec<_> = nodes.iter().map(|n| ViewAdapter(*n)).collect();
+    let refs: Vec<_> = views.iter().map(|v| v as &dyn ChainView).collect();
+    let view = agree(&refs, &cfg.quorum)?;
+    if view.network_id != cfg.attempt.network_id {
+        return Err(TemplateRefusal::FactsChanged.into());
+    }
+    Ok(view)
+}
+
+fn gather(nodes: &[&dyn RemoteNode], view: &AgreedView) -> Result<Vec<(String, NodeTemplate)>, MinerHalt> {
     let mut ok = Vec::new();
     let mut silent = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for node in nodes.iter().filter(|n| seen.insert(n.node_id().to_string())) {
+        let Some((id, sink)) = view.sinks.iter().find(|(id, _)| id == node.node_id()) else {
+            continue;
+        };
         match node.fetch_template() {
-            Ok(t) => ok.push((node.node_id().to_string(), t)),
-            Err(e) => silent.push((node.node_id().to_string(), e)),
+            Ok(t) if t.facts.chain_point != *sink => return Err(TemplateRefusal::ChainMoved.into()),
+            Ok(t) => ok.push((id.clone(), t)),
+            Err(e) => silent.push((id.clone(), e)),
         }
     }
-    let _ = network_id;
-    (ok, silent)
+    if ok.is_empty() {
+        return Err(MinerHalt::NoTemplates(silent));
+    }
+    Ok(ok)
 }
 
 fn observations(templates: &[(String, NodeTemplate)], network_id: &str) -> Vec<crate::template::TemplateObservation> {
@@ -345,16 +363,10 @@ pub fn step_with_custody_and_retention(
     custody: Option<&mut dyn crate::attempt::NativeCustodyV3>,
     retain_material: &dyn Fn(&MountedAttempt) -> Result<(), String>,
 ) -> Result<StepOutcome, MinerHalt> {
-    let views: Vec<ViewAdapter<'_>> = nodes.iter().map(|n| ViewAdapter(*n)).collect();
-    let view_refs: Vec<&dyn ChainView> = views.iter().map(|v| v as &dyn ChainView).collect();
-    let view: AgreedView = agree(&view_refs, &cfg.quorum)?;
-
-    let (templates, silent) = gather(nodes, &cfg.attempt.network_id);
-    if templates.is_empty() {
-        return Err(MinerHalt::NoTemplates(silent));
-    }
+    let view = work_view(nodes, cfg)?;
+    let templates = gather(nodes, &view)?;
     let accepted: AcceptedTemplate =
-        check_templates(&observations(&templates, &cfg.attempt.network_id), &cfg.template, view.virtual_daa)?;
+        check_templates(&observations(&templates, &view.network_id), &cfg.template, view.virtual_daa)?;
     // The work identity: the facts must name OUR class. (The held key and artifact were checked against the same facts by the policy.)
     if accepted.observation.facts.class_id != cfg.class_id {
         return Err(MinerHalt::WrongClass { got: accepted.observation.facts.class_id, want: cfg.class_id });
@@ -742,13 +754,11 @@ fn rule_e_mode_v2(
     Ok(RemoteModeV1 { label: mode_label_v1(trust.own_full_node, true, true, &status), l2_line: Some(line) })
 }
 
-fn refresh_work(nodes: &[&dyn RemoteNode], cfg: &MinerConfig, original: &AcceptedTemplate) -> Result<(), MinerHalt> {
-    let views: Vec<_> = nodes.iter().map(|n| ViewAdapter(*n)).collect();
-    let refs: Vec<_> = views.iter().map(|v| v as &dyn ChainView).collect();
-    let view = agree(&refs, &cfg.quorum)?;
-    let (templates, _) = gather(nodes, &cfg.attempt.network_id);
-    ready_to_publish(original, &observations(&templates, &cfg.attempt.network_id), &cfg.template, view.virtual_daa)?;
-    Ok(())
+fn refresh_work(nodes: &[&dyn RemoteNode], cfg: &MinerConfig, original: &AcceptedTemplate) -> Result<Vec<String>, MinerHalt> {
+    let view = work_view(nodes, cfg)?;
+    let templates = gather(nodes, &view)?;
+    ready_to_publish(original, &observations(&templates, &view.network_id), &cfg.template, view.virtual_daa)?;
+    Ok(templates.into_iter().map(|(id, _)| id).collect())
 }
 
 fn publish_checked(
@@ -757,8 +767,9 @@ fn publish_checked(
     original: &AcceptedTemplate,
     block: &Block,
 ) -> Result<RelayReport, MinerHalt> {
-    refresh_work(nodes, cfg, original)?;
-    Ok(publish_block(nodes, cfg, block)?)
+    let voters = refresh_work(nodes, cfg, original)?;
+    let peers: Vec<_> = nodes.iter().copied().filter(|n| voters.iter().any(|id| id == n.node_id())).collect();
+    Ok(publish_block(&peers, cfg, block)?)
 }
 
 /// Low-level idempotent relay of a previously checked block. Miner paths use publish_checked.
@@ -898,6 +909,7 @@ mod tests {
         artifact: u8,
         class: u8,
         template_parent: Cell<u8>,
+        template_reads: Cell<usize>,
         ready_reads: Cell<usize>,
         reply: RefCell<Option<Reply>>,
         submitted: RefCell<Vec<Hash64>>,
@@ -916,6 +928,7 @@ mod tests {
                 artifact: 31,
                 class: 30,
                 template_parent: Cell::new(1),
+                template_reads: Cell::new(usize::MAX),
                 ready_reads: Cell::new(usize::MAX),
                 reply: RefCell::new(None),
                 submitted: RefCell::new(vec![]),
@@ -934,7 +947,7 @@ mod tests {
             if self.down.get() {
                 return Err(ViewError("down".into()));
             }
-            Ok(NodeFacts { network_id: "testnet-12".into(), sink: h(9), virtual_daa: self.daa.get(), pruning_point: h(1) })
+            Ok(NodeFacts { network_id: "testnet-12".into(), sink: h(self.point.get()), virtual_daa: self.daa.get(), pruning_point: h(1) })
         }
         fn checkpoint_status(&self, _: &Checkpoint) -> Result<CheckpointStatus, ViewError> {
             Ok(self.checkpoint)
@@ -943,6 +956,11 @@ mod tests {
             if self.down.get() {
                 return Err("down".into());
             }
+            let reads = self.template_reads.get();
+            if reads == 0 {
+                return Err("template unavailable".into());
+            }
+            self.template_reads.set(reads - 1);
             let remaining = self.ready_reads.get();
             self.ready_reads.set(remaining.saturating_sub(1));
             Ok(NodeTemplate {
@@ -1133,6 +1151,68 @@ mod tests {
             run(&[&a, &b, &evil], &cfg(pk(&signer)), &mut state, &mut exec, &signer),
             Err(MinerHalt::View(ViewHalt::CheckpointConflict { .. }))
         ));
+    }
+
+    #[test]
+    fn template_votes_require_the_same_checkpoint_view_at_every_gate() {
+        let signer = keypair();
+        let c = cfg(pk(&signer));
+        for reads in 0..=2 {
+            let (a, b) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)));
+            let mut outsider = Fake::new("unknown", &pk(&signer));
+            outsider.checkpoint = CheckpointStatus::Unknown;
+            b.template_reads.set(reads);
+            let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+            let err = run(&[&outsider, &a, &b], &c, &mut state, &mut exec, &signer).unwrap_err();
+            assert!(err.to_string().contains("only 1 node template"), "{err:?}");
+            assert_eq!(exec.calls.get(), u32::from(reads > 0));
+            assert!(a.submitted.borrow().is_empty() && b.submitted.borrow().is_empty() && outsider.submitted.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn unknown_checkpoint_does_not_supply_a_job_or_receive_a_retry() {
+        let signer = keypair();
+        let c = cfg(pk(&signer));
+        let (a, b) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)));
+        let mut outsider = Fake::new("unknown", &pk(&signer));
+        outsider.checkpoint = CheckpointStatus::Unknown;
+        let nodes: [&dyn RemoteNode; 3] = [&outsider, &a, &b];
+        let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+        let StepOutcome::Published(p) = run(&nodes, &c, &mut state, &mut exec, &signer).unwrap() else { panic!() };
+        b.template_reads.set(0);
+        assert!(state.retry_lost(&nodes, &c, p.block_hash).unwrap().is_err());
+        assert_eq!(a.submitted.borrow().as_slice(), &[p.block_hash]);
+        b.template_reads.set(1);
+        state.retry_lost(&nodes, &c, p.block_hash).unwrap().unwrap();
+        assert_eq!(a.submitted.borrow().as_slice(), &[p.block_hash, p.block_hash]);
+        assert_eq!(outsider.template_reads.get(), usize::MAX);
+        assert!(outsider.submitted.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_checkpoint_peer_without_a_fresh_template_is_not_a_submission_target() {
+        let signer = keypair();
+        let c = cfg(pk(&signer));
+        let (a, b, lagging) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)), Fake::new("c", &pk(&signer)));
+        lagging.template_reads.set(2);
+        let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+        let StepOutcome::Published(p) = run(&[&a, &lagging, &b], &c, &mut state, &mut exec, &signer).unwrap() else { panic!() };
+        assert_eq!(a.submitted.borrow().as_slice(), &[p.block_hash]);
+        assert_eq!(b.submitted.borrow().as_slice(), &[p.block_hash]);
+        assert!(lagging.submitted.borrow().is_empty());
+    }
+
+    #[test]
+    fn attempt_network_must_match_the_nodes_and_checkpoint() {
+        let signer = keypair();
+        let mut c = cfg(pk(&signer));
+        c.attempt.network_id = "other".into();
+        let (a, b) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)));
+        let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+        let err = run(&[&a, &b], &c, &mut state, &mut exec, &signer).unwrap_err();
+        assert!(matches!(err, MinerHalt::Template(TemplateRefusal::FactsChanged)));
+        assert_eq!(exec.calls.get(), 0);
     }
 
     #[test]

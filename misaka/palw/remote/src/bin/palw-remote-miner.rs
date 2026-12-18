@@ -83,6 +83,7 @@ fn outpoint(text: &str) -> TransactionOutpoint {
 struct WrpcNode<'a> {
     endpoint: String,
     p2p_id: String,
+    network: String,
     runtime: &'a tokio::runtime::Runtime,
     client: KaspaRpcClient,
     pay_address: kaspa_addresses::Address,
@@ -132,6 +133,30 @@ impl WrpcNode<'_> {
         };
         Ok(ChainObservation { sink: info.sink, virtual_daa: info.virtual_daa_score, tx_in_mempool: false, claim })
     }
+}
+
+// The template and producer facts are separate RPCs. A positive response
+// for another candidate must veto the step even if two peers still agree.
+// Keep the node's original refusal when one was supplied.
+fn candidate_hold(
+    reason: &str,
+    template_daa: u64,
+    facts_daa: u64,
+    point: Hash64,
+    network: &str,
+    read: impl FnOnce() -> Result<NodeFacts, ViewError>,
+) -> Result<String, String> {
+    if !reason.is_empty() {
+        return Ok(reason.to_owned());
+    }
+    if template_daa != facts_daa {
+        return Ok(format!("template DAA {template_daa} differs from producer facts DAA {facts_daa}"));
+    }
+    let after = read().map_err(|e| e.0)?;
+    if after.network_id != network || facts_daa != after.virtual_daa || point != after.sink {
+        return Ok("network, selected parent or candidate DAA changed while obtaining producer facts".into());
+    }
+    Ok(String::new())
 }
 
 impl RemoteNode for WrpcNode<'_> {
@@ -186,7 +211,7 @@ impl RemoteNode for WrpcNode<'_> {
         if !f.available {
             return Err("the node has no PALW producer facts (not a ConsensusV2 network, or no state yet)".into());
         }
-        let facts = producer_facts_from_wire_v1(
+        let mut facts = producer_facts_from_wire_v1(
             &f.chain_point,
             &f.class_id,
             &f.artifact_root,
@@ -195,6 +220,16 @@ impl RemoteNode for WrpcNode<'_> {
             f.min_trace_retention_daa,
             &f.bond_registered_pubkey,
             &f.not_ready_reason,
+        )?;
+        // A transport error is silence. Never convert an explicit denial
+        // into silence because a subsequent status read failed.
+        facts.not_ready_reason = candidate_hold(
+            &facts.not_ready_reason,
+            block.header.daa_score,
+            f.daa_score,
+            facts.chain_point,
+            &self.network,
+            || self.chain_facts(),
         )?;
         Ok(NodeTemplate { block, facts })
     }
@@ -741,6 +776,7 @@ fn main() {
         .map(|(endpoint, p2p_id, client)| WrpcNode {
             endpoint,
             p2p_id,
+            network: args.network.clone(),
             runtime: &runtime,
             client,
             pay_address: pay_address.clone(),
@@ -1110,6 +1146,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn producer_authorization_is_for_the_same_candidate_as_the_template() {
+        let point = Hash64::from_u64_word(1);
+        let other = Hash64::from_u64_word(2);
+        let after = NodeFacts { network_id: "testnet-12".into(), sink: point, virtual_daa: 41, pruning_point: other };
+        let check = |template, facts, parent| candidate_hold("", template, facts, parent, "testnet-12", || Ok(after.clone()));
+        assert!(check(41, 41, point).unwrap().is_empty());
+        for (template, facts, parent) in [(40, 41, point), (41, 42, point), (40, 40, point), (41, 41, other)] {
+            assert!(!check(template, facts, parent).unwrap().is_empty());
+        }
+        assert!(!candidate_hold("", 41, 41, point, "other", || Ok(after.clone())).unwrap().is_empty());
+        let absent = || Err(ViewError("unreachable".into()));
+        assert!(candidate_hold("", 41, 41, point, "testnet-12", absent).is_err());
+        assert!(!candidate_hold("", 40, 41, point, "testnet-12", absent).unwrap().is_empty());
+        assert_eq!(candidate_hold("MAD2 not enrolled", 41, 41, point, "testnet-12", absent).unwrap(), "MAD2 not enrolled");
+    }
 
     #[test]
     fn retained_capture_is_idempotent_and_immutable() {
