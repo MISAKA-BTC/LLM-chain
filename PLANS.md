@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 02:51 JST**　[初回登録と専用取引の競合](docs/evidence/palw/testnet12-fence-30835-rc1/heartbeat-room-434.json)。4台の選択・仮想DAA 32,119が2回一致。IBMの同じ先端で02:50:45は空き、02:51:00には別の専用取引1件、02:51:15に種別50（SeatReadinessProvedV2）を確認。登録時の入力検査は拒否。署名依頼・予約・送信なし。委員未登録、採掘認可0/7。
+
 **12月19日 02:42 JST**　[第1回の発効・4台照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-boundary-431.json)。RC3の4台で選択DAA 32,114の同一ブロックとMAD2初回登録境界32,101、その前後のヘッダー、7件の照会が一致。新監視への移行前後は32,115で一致。[参加用MAD2 RC3](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc3)を同じ実行ファイルで公開し、7ファイルを再取得し照合。main 0ab3bb21f9。初回の手数料検査は拒否。原因未確定。32,115でIBMの29照会と4台の登録前検査に合格。委員未登録、認可0/7。
 
 **12月19日 02:35 JST**　[中継の再生完了と整理状況](docs/evidence/palw/testnet12-fence-30835-rc1/relay-429.json)。履歴18,803件の再生と保存内容の検証が完了。同じ起動世代でヘッダー・ブロックを121,000件走査中。走査総数は未確定。4台の発効一致は未確認。DAA 32,110で3台の担保記録と16公開鍵を照合。初回委員の登録、モデル別投票・採掘認可の実証は未完。 [第1回を配備済みとした残り2〜4回の計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)。次回は同期、TB1復旧、有償運転に必要な修正を統合する。
