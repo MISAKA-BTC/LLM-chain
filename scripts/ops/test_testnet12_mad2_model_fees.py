@@ -27,8 +27,8 @@ def point(key):
 
 
 def tx(key, amount, payload):
-    return dict(subnetworkId="4b"+"00"*19, payload=payload.hex(),
-                inputs=[dict(previousOutpoint=point(key), signatureScript="01")],
+    return dict(version=0, lockTime=0, gas=0, mass=1, subnetworkId="4b"+"00"*19, payload=payload.hex(),
+                inputs=[dict(previousOutpoint=point(key), signatureScript="01", sequence=1, sigOpCount=1)],
                 outputs=[dict(value=amount, scriptPublicKey=c.SCRIPT)])
 
 
@@ -49,7 +49,7 @@ class ModelPayments(TestCase):
         self.authority = m.roster(self.manifest.read_bytes())[0]
         self.candidate = Path(__file__).resolve().parents[2]/"docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json"
         self.parent, self.tip, self.reg, self.binding_block = ("11"*64, "12"*64, "13"*64, "14"*64)
-        self.eid, self.cid, self.pid, self.did, self.vid = [f"{i:02x}"*64 for i in range(51, 56)]
+        self.eid, self.cid = "33"*64, "34"*64
         self.terms = dict(proposalId="25"*64, deadlineExclusive=32120)
         self.frozen = dict(self.authority, block=self.reg)
         self.model = dict(model=c.CLASS, stopped=False, pendingAdmissionOpening=None)
@@ -155,16 +155,23 @@ class ModelPayments(TestCase):
             payloads = [c.TAGS["proposal"]+terms, c.TAGS["disclosure"]+disclosure]
             fees = request["fees"]
             result.update(proposalId=request["proposalId"], descriptor=candidate["descriptor"], generation=1,
-                          commitment=commitment, transactionIds=[self.pid, self.did])
+                          commitment=commitment)
         else:
             marker, payload = m.verify_quorum(self.manifest.read_bytes(), request)
             payloads = [bytes.fromhex(payload)]
             fees = [request["operation"]["funding"]]
             result.update(anchor=request["anchor"], commitment=request["expectedCommitment"], yes=request["yes"],
-                          decisionMarker=marker, transactionId=self.vid)
+                          decisionMarker=marker)
         self.seeds.extend(f["payer_seed"] for f in fees)
         result["transactions"] = [tx(c.point(f["point"]), f["output"]["value"]-f["fee_cap"], p)
                                   for f, p in zip(fees, payloads, strict=True)]
+        ids = [m.transaction_hash(t, identifier=True) for t in result["transactions"]]
+        if "fees" in request:
+            self.pid, self.did = result["transactionIds"] = ids
+            if self.fault == "bad-native-id":
+                result["transactionIds"][0] = "fe"*64
+        else:
+            result["transactionId"], = ids
         dest = Path(command[-1])
         m.retained(dest, m.canonical(dict(genesis=c.TESTNET12_GENESIS, pinned_block=self.tip,
                                          source_parent=self.parent, transactions=result["transactions"])))
@@ -181,15 +188,51 @@ class ModelPayments(TestCase):
             reply = m.issue(args, self.rpc, m.document(raw), Path(work))
         if self.fault == "lost":
             raise TimeoutError
-        if self.fault == "modified":
-            result = m.document(reply)
-            result["transactions"][0]["payload"] += "00"
-            return m.canonical(result)
+        if self.fault in ("modified", "signature", "mass", "ids", "unsigned"):
+            data = m.document(reply)
+            result = data["packet"]
+            if self.fault == "unsigned":
+                return m.canonical(result)
+            tx = result["transactions"][-1] if "transactions" in result else result["transaction"]
+            if self.fault == "modified":
+                tx["payload"] += "00"
+            elif self.fault == "signature":
+                tx["inputs"][0]["signatureScript"] = "02"
+            elif self.fault == "mass":
+                tx["mass"] += 1
+            elif "transactionIds" in result:
+                result["transactionIds"].reverse()
+            else:
+                result["transactionId"] = "fe"*64
+            return m.canonical(data)
         return reply
 
     def reserve(self, stage="proposal"):
         return m.reserve(SimpleNamespace(db=self.db, candidate=self.candidate), stage, self.terms, self.binding_block, self.accepting,
                          rpc=self.rpc, observe=self.observe, invoke=self.transport)
+
+    def test_wrong_cli_id_is_not_verified_or_reserved(self):
+        self.fault = "bad-native-id"
+        self.assertRaisesRegex(ValueError, "different model transaction ID", self.reserve)
+        self.assertFalse((self.base/"first-model-proposal"/"verified.json").exists())
+        for name in ("proposal", "disclosure"):
+            self.assertRaises(ValueError, budget.lookup, self.db, name)
+
+    def test_controller_checks_order_and_signed_bytes_before_reserving(self):
+        for stage in ("proposal", "vote"):
+            for fault, reason in (("ids", "transaction ID"), ("mass", "changed in transit"),
+                                  ("signature", "changed in transit"), ("unsigned", "invalid model fee reply")):
+                with self.subTest(stage=stage, fault=fault):
+                    self.fault = fault
+                    self.assertRaisesRegex(ValueError, reason, self.reserve, stage)
+                    self.assertRaises(ValueError, budget.lookup, self.db, stage)
+                    if stage == "proposal":
+                        self.assertRaises(ValueError, budget.lookup, self.db, "disclosure")
+            self.fault = None
+            packet = self.reserve(stage)
+            if stage == "proposal":
+                self.open_vote(packet)
+        self.assertEqual(len(self.native_calls), 2)
 
     def test_full_assembly_with_two_lost_responses(self):
         self.fault = "lost"

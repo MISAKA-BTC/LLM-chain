@@ -20,6 +20,7 @@ from testnet12_mad2_handoff import same
 from testnet12_mad2_payments import (BASE, PAYER, canonical, document, gate, private_directory, require,
                                     retained, sync_directory)
 from testnet12_mad2_reservation import BINDING, BINDING_INPUT, ENROLLMENT_INPUT
+from testnet12_selected_carrier import transaction_hash
 
 
 def read_record(path):
@@ -132,6 +133,7 @@ def verify_packet(req, result, candidate, manifest, fees, stages):
                 and (result["decisionMarker"], txs[0]["payload"]) == expected_wire(manifest, terms),
                 "different signed decision")
     require(len(set(ids)) == len(ids) and all(gate.digest64(txid) for txid in ids), "invalid signed IDs")
+    require(ids == [transaction_hash(tx, identifier=True) for tx in txs], "different model transaction ID")
     entries = []
     for stage, txid, tx, fund in zip(stages, ids, txs, fees, strict=True):
         source, change = c.payment(tx)
@@ -246,7 +248,7 @@ def issue(args, rpc, req, directory, *, reopen_only=False):
     result = c.funded_model_packet(cli, stage, original["tip"], manifest, candidate, checked, reviewed,
                                    request, opening, journal=partial(run_once, recover=recover))
     result["templateParent"] = original["tip"]
-    verify_packet(original, result, candidate, manifest.read_bytes(), fees, stages)
+    _, signed = verify_packet(original, result, candidate, manifest.read_bytes(), fees, stages)
     require(same(coins, confirm(req, rpc, fees, amounts, maturity)), "model inputs changed during signing")
     if reopen_only:
         require(same(req, original) and same(read_record(root/"verified.json"), result),
@@ -256,7 +258,9 @@ def issue(args, rpc, req, directory, *, reopen_only=False):
 
         return result, recheck_inputs
     retained(root/"verified.json", canonical(result))
-    return canonical(result)
+    # Bind signatures and mass on the authenticated issuer channel. These
+    # hashes stay outside the native packet and the existing fee DB schema.
+    return canonical(dict(packet=result, transactionHashes=[transaction_hash(t) for t in signed.values()]))
 
 
 def review(args, stage, terms, binding_block, accepting_block, *, rpc, observe, reserved):
@@ -305,9 +309,13 @@ def reserve(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
         req, expected, _, point, enrollment, fees, stages, amounts, coins = review(
             args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=observe, reserved=False)
         raw = SERVICE_SEATS.read_bytes()
-        result = document(invoke("IBM", expected, "model-fees", canonical(req)))
+        reply = document(invoke("IBM", expected, "model-fees", canonical(req)))
+        require(set(reply) == {"packet", "transactionHashes"}, "invalid model fee reply")
+        result = reply["packet"]
         original = original_point(rpc, req, result["templateParent"], result["selectedParent"], result["reviewDaa"])
         entries, signed = verify_packet(original, result, args.candidate, raw, fees, stages)
+        require(reply["transactionHashes"] == [transaction_hash(t) for t in signed.values()],
+                "signed model transaction changed in transit")
         require(same(coins, confirm(req, rpc, fees, amounts, 0)), "model payments changed before reservation")
         require(same(point, registered_point(observe(), raw, enrollment)), "service changed; keep original fee files")
         write(entries, signed_transactions=signed, packet=result)
