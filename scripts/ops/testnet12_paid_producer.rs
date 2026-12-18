@@ -10,8 +10,12 @@ use kaspa_consensus_core::{
     palw_mode_v2::PalwConsensusMode,
     palw_model_market_v1::moe2::{Moe2PriceLimits, Moe2QuantityLimits, Moe2WorkerPlan, settlement::Moe2PreDrawQuote},
     palw_producer_v2::{PalwProducerClassHoldV1, palw_producer_class_hold_v1},
-    palw_state_v2::{PalwBondStatusV2, palw_bond_producer_floor_shortfall_v1},
+    palw_state_v2::{
+        PalwBondStatusV2, PalwRcoreGateV1::Work, palw_bond_committed_raw_v1, palw_bond_producer_floor_shortfall_v1,
+        palw_rcore_gate_room_v1,
+    },
     palw_tb1::common_role::funded_common_candidates,
+    palw_tir_container_v1::palw_tir_bound_container_v1,
     palw_user_status_v1::{palw_capital_assignment_json_v1, palw_model_allocation_with_network_v1},
     palw_user_views_v1::palw_bond_key_text_v1 as name,
 };
@@ -57,10 +61,28 @@ fn main() {
     let pt = state.last_point().unwrap();
     assert_eq!((pt.block, pt.daa_score, pt.blue_score), (parent.hash, parent.daa_score, parent.blue_score));
     let reference: Value = serde_json::from_str(include_str!("../../docs/evidence/palw/devnet-seven-1216/registry.json")).unwrap();
-    let item = reference["classes"].as_array().unwrap().iter().find(|r| r["label"] == "SmolLM2-135M").unwrap();
+    let model = &s["admission"]["model"];
+    let item = reference["classes"].as_array().unwrap().iter().find(|r| r["classId"] == model["model"]).unwrap();
+    let large = item["label"] == "SmolLM2-1.7B-Instruct";
+    assert!(large || item["label"] == "SmolLM2-135M");
     let id: Hash64 = serde_json::from_value(item["classId"].clone()).unwrap();
     let class = state.class(&id).unwrap();
     assert_eq!(json!(class.artifact_root), item["artifactRoot"]);
+    assert_eq!(model["registeredTirInventoryRoot"], item["artifactRoot"]);
+    let binding = palw_tir_bound_container_v1(&state, id).unwrap();
+    let observed = json!({"containerRoot":binding.container_root,"boundDaa":binding.bound_daa});
+    assert_eq!(observed, model["containerBinding"]);
+    if large {
+        let record: Value =
+            serde_json::from_str(include_str!("../../docs/evidence/palw/testnet12-fence-30835-rc1/mad2-seats-binding-321.json"))
+                .unwrap();
+        let receipt = &record["bindingReceipt"];
+        assert_eq!(receipt["model"], item["classId"]);
+        assert_eq!(receipt["container"], observed["containerRoot"]);
+        assert_eq!(receipt["acceptingDaa"], binding.bound_daa);
+    } else {
+        assert_eq!(item["containerBinding"], observed);
+    }
     let owner = class.registrant_bond.unwrap();
     assert_eq!(s["admission"]["model"]["activeContainerRegistrantBond"], name(&owner));
     let virtual_daa = cp["virtualDaa"].as_u64().unwrap();
@@ -88,12 +110,28 @@ fn main() {
     assert_eq!(balances.len(), facts.len());
     let table: BTreeMap<_, _> = state.bonds_iter().map(|(key, row)| (name(key), (key, row))).collect();
     let mut known = BTreeSet::new();
+    let mut owner_room = None;
+    let mut room_count = 0;
+    let exposure = s["probes"][0]["exposureSompi"].as_u64().unwrap();
+    assert!(exposure > 0 && b.state.rcore_plus_active_at(virtual_daa));
     for f in facts {
         let bond = f["bond"].as_str().unwrap();
         assert!(known.insert(bond));
         let (k, row) = table[bond];
         assert_eq!(json!(row.operator_id), f["bondOperatorId"]);
         assert_eq!(row.collateral, f["bondCollateral"]);
+        assert_eq!(json!(id), f["classId"]);
+        assert_eq!(json!(class.artifact_root), f["artifactRoot"]);
+        let committed = palw_bond_committed_raw_v1(&state, &b.state, k, virtual_daa, p.palw_settled_anchor_depth);
+        let room = palw_rcore_gate_room_v1(&state, &b.state, k, virtual_daa, p.palw_settled_anchor_depth, Work);
+        assert_eq!(f["bondCommitted"], committed.to_string());
+        assert_eq!(f["bondClaimExposure"], exposure.to_string());
+        if room >= u128::from(exposure) && f["bondProducerFloorShortfall"] == 0 {
+            room_count += 1;
+        }
+        if *k == owner {
+            owner_room = Some(room.to_string());
+        }
         assert!(balances[bond] >= row.collateral);
         let key_hex: String = row.pubkey.iter().map(|b| format!("{b:02x}")).collect();
         check(&serde_json::to_vec(&key_hex).unwrap(), f["keyDigest"].as_str().unwrap());
@@ -119,8 +157,8 @@ fn main() {
             .collect();
         assert_eq!(expected.len(), pool["seats"].as_array().unwrap().len());
         assert_eq!(actual, expected);
-        assert_eq!(actual.len() + 1, facts.len());
-        assert!(!actual.contains_key(&name(&owner)));
+        assert_eq!(actual.len() + usize::from(!large), facts.len());
+        assert_eq!(actual.contains_key(&name(&owner)), large);
         pool_sizes.push(json!({"exposureSompi":exposure,"matches":actual.len()}));
     }
     let mirror = b.state.bond_budget().unwrap();
@@ -172,7 +210,7 @@ fn main() {
             continue;
         }
         assert!(matches!(row.status, PalwBondStatusV2::Active) && base.assignment_row(key).is_none());
-        if **key != owner {
+        if **key != owner || large {
             let quote = Moe2PreDrawQuote {
                 funding_bond: **key,
                 model: id,
@@ -218,7 +256,7 @@ fn main() {
                 }
             }
             *limits.entry(low).or_default() += 1;
-            if !committee.contains(bond) {
+            if **key != owner && !committee.contains(bond) {
                 other_limits.push(low);
             }
             for value in BTreeSet::from([amount, low, low.checked_add(1).unwrap()]) {
@@ -340,6 +378,7 @@ fn main() {
     });
     let result = json!({"parent":pt.block,"parentBlue":pt.blue_score,"child":child.hash,"childBlue":child.blue_score,
     "childDaa":child.daa_score,"carriage":car,"copies":copies,"verifiedBonds":known.len(),"poolsOnObservedCoins":pool_sizes,
+    "model":id,"containerBinding":observed,"ownerWorkRoomSompi":owner_room.unwrap(),"floorAndRoomAtVirtualDaa":room_count,
     "epochDaa":policy.epoch_daa,"seasoningEpochs":policy.seasoning_epochs,"averageEpochs":policy.average_epochs(),
     "unsignedBudgetCases":count,"registrantCases":owner_cases,
     "operatingConditions":conditions,"sharedSeats":shared,

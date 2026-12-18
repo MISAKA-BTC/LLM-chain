@@ -1,15 +1,15 @@
-"""Reproduce a pinned 135M capture, including negative cases against the real inventory."""
+"""Reproduce a pinned SmolLM2 capture, including negative cases against the real inventory."""
 from copy import deepcopy
 from hashlib import sha256
+import argparse
 import gzip
 import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 
-from testnet12_paid_producer import summarize, digest, require, unique_object
+from testnet12_paid_producer import SMALL, LARGE, summarize, digest, require, unique_object
 
 
 def modify(row, path, new):
@@ -19,10 +19,10 @@ def modify(row, path, new):
     row[keys[-1]] = new
 
 
-def verify(binary, profile, capture, folder):
+def verify(binary, profile, capture, folder, *, label=SMALL):
     with gzip.open(capture, "rt") as f:
         rows = json.load(f, object_pairs_hook=unique_object)
-    obs = summarize(rows)
+    obs = summarize(rows, label=label)
     native = folder / "native.json"
     data = json.loads(native.read_bytes(), object_pairs_hook=unique_object)
     require(digest(data["sample"]) == digest(rows[0]["data"]), "different sample in native inputs")
@@ -32,6 +32,8 @@ def verify(binary, profile, capture, folder):
     cmd = [binary, profile, native, *(folder / f for f in files)]
     active = json.loads(subprocess.check_output(cmd, timeout=90), object_pairs_hook=unique_object)
     require(active["copies"] == len(rows) and active["parent"] == obs["point"]["block"]
+            and active["model"] == obs["model"] and active["containerBinding"] == data["sample"]["admission"]["model"]["containerBinding"]
+            and active["floorAndRoomAtVirtualDaa"] == obs["commonCandidatesAtExposure"]
             and active["verifiedBonds"] == obs["unspentCoveringCollateral"]
             and active["operatingConditions"]["nonCommitteeChecked"] == obs["otherBonds"]
             and active["poolsOnObservedCoins"] == [dict(exposureSompi=n, matches=obs["commonCandidatesAtExposure"])
@@ -46,6 +48,8 @@ def verify(binary, profile, capture, folder):
         ("data.facts.2.capital.sequence", 0), ("data.facts.0.notReadyReason", ""),
         ("data.facts.1.locked", False), ("data.facts.0.bondClaimExposure", "01"),
         ("data.admission.model.miningAuthorized", True), ("data.admission.authorityEnrolled", True),
+        ("data.admission.model.containerBinding.boundDaa", 0), ("data.admission.model.containerBinding.containerRoot", "00"*64),
+        ("data.admission.model.activeContainerRegistrantBond", "01"*64+":1"),
         ("data.allocation.truncated", True), ("data.allocation.epoch.sumA", "1"),
     ]:
         changed = deepcopy(rows)
@@ -53,7 +57,7 @@ def verify(binary, profile, capture, folder):
         for row in changed:
             modify(row, path, value)
         try:
-            summarize(changed)
+            summarize(changed, label=label)
         except ValueError:
             failed.append(path)
         else:
@@ -65,6 +69,9 @@ def verify(binary, profile, capture, folder):
             ("header.blueScore", 0), ("child.daaScore", 0), ("carriage.root", "00"*64),
             ("sample.facts.0.keyDigest", "00"*32), ("sample.facts.0.bondCollateral", 1),
             ("sample.facts.1.bondOperatorId", "00"*64), ("sample.facts.1.capital.pending", []),
+            ("sample.admission.model.containerBinding.containerRoot", "00"*64),
+            ("sample.admission.model.containerBinding.boundDaa", 0), ("sample.facts.0.bondCommitted", "1"),
+            ("sample.facts.1.bondClaimExposure", "0"), ("sample.facts.1.classId", "00"*64),
             ("sample.coins.outpoints.0.amount", 0), ("sample.allocation.nextAllocationEpochDaa", 1),
         ]:
             changed = deepcopy(data)
@@ -79,4 +86,9 @@ def verify(binary, profile, capture, folder):
 
 
 if __name__ == "__main__":
-    print(json.dumps(verify(*map(Path, sys.argv[1:])), indent=2, allow_nan=False))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", choices=[SMALL, LARGE], default=SMALL)
+    for key in ("binary", "profile", "capture", "folder"):
+        parser.add_argument(key, type=Path)
+    args = parser.parse_args()
+    print(json.dumps(verify(args.binary, args.profile, args.capture, args.folder, label=args.model), indent=2, allow_nan=False))
