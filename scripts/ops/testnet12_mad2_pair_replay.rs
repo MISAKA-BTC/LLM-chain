@@ -231,8 +231,10 @@ fn main() {
         }
         assert!(authorized.iter().all(|m| active.contains(m)));
         authorized = active;
-        steps.push(json!({"step":step,"pending":pending.len(),"authorized":authorized.len()}));
-        if pending.is_empty() {
+        if step == 0 || step == 64 || steps.last().is_none_or(|v: &Value| v["authorized"] != authorized.len()) {
+            steps.push(json!({"step":step,"pending":pending.len(),"authorized":authorized.len()}));
+        }
+        if pending.is_empty() || step == 64 {
             break;
         }
         let block = Hash64::from_bytes(sha2::Sha512::digest(format!("MISAKA/offline/market/{step}")).into());
@@ -245,7 +247,25 @@ fn main() {
         assert!(encode(&apply_delta_v2(&undo, &diff, &bundle.state).unwrap()) == encode(&reloaded));
         current = reloaded;
     }
-    assert_eq!(authorized.len(), 3);
+    let mut blocked = vec![];
+    for &(id, label, genesis) in &classes {
+        if !genesis || authorized.contains(&label) {
+            continue;
+        }
+        assert!(current.moe3_legacy_market_pending(id));
+        let mut claims = vec![];
+        for (key, c) in current.claims_iter().filter(|(_, c)| c.can_change_legacy_reserve(id)) {
+            let original = state.claim(key).unwrap();
+            assert!(original.can_change_legacy_reserve(id));
+            assert_eq!(original.escrowed_reward, c.escrowed_reward);
+            let phase = format!("{:?}", c.phase);
+            claims.push(json!({"claim":key,"acceptedDaa":c.accepted_daa,"escrowSompi":c.escrowed_reward,
+                "phase":phase.split_whitespace().next().unwrap()}));
+        }
+        assert!(!claims.is_empty(), "pending without legacy liability on {label}");
+        blocked.push(json!({"label":label,"claims":claims}));
+    }
+    assert_eq!(authorized.len() + blocked.len(), 3);
     let bytes = borsh::to_vec(&delta).unwrap();
     let delta: PalwStateDeltaV2 = borsh::from_slice(&bytes).unwrap();
     let back = revert_delta_v2(&restored, &delta, &bundle.state).unwrap();
@@ -260,7 +280,7 @@ fn main() {
         "parentDaa":state.last_point().unwrap().daa_score,"fundingReadDaa":data["coins"]["virtualDaa"],
         "peers":4,"baselineExact":true,"feeSignatures":2,"feesSompi":[489762,721562],
         "owners":4,"exposureEach":profile.service_bond_sompi,"releaseDaa":36197+profile.evidence_window_daa,
-        "deadlineExclusive":36197,"before":0,"migrationSteps":steps,"trialAuthorizedAfterMigration":authorized,"models":7,
+        "deadlineExclusive":36197,"before":0,"blocked":blocked,"migrationSteps":steps,"trialAuthorizedAfterMigration":authorized,"models":7,
         "trialRoot":restored.state_root(),"deltaEntries":delta.entries.len(),"deltaSha256":format!("{:x}",Sha256::digest(&bytes)),
         "coldUndoRedo":true,"resendAuthorized":false})
     );
