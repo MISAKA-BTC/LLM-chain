@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 04:54 JST**　[04:48の公開4台](testnet12-mad2-first-1217.md#audit492)は選択DAA 32,160で一致。初回委員未登録、採掘認可0/7。[TB1の後継側による世代開始と署名再開](testnet12-palw-sessions-1218.md#incoming494)を第2回の候補に追加。Macの対象14件合格。Linux未ビルド・未配備。
+
 **12月19日 04:40 JST**　[公開4台](testnet12-mad2-first-1217.md#audit490)は選択DAA 32,157で一致。初回委員未登録、採掘認可0/7。RC3発効済み。[残りの更新計画とTB1後継鍵の検査](testnet12-palw-sessions-1218.md#ordinary489)を更新。次のLinux配布版は未ビルド。
 
 **12月19日 04:28 JST**　[初回登録の差分・全件照合](testnet12-mad2-first-1217.md#audit486)は公開4台で選択DAA 32,153まで一致。委員未登録、認可0/7。 [TB1の未署名検査](testnet12-palw-sessions-1218.md#window485)は4台で成立。後継の時刻条件は未解決。既存RC3で観測し、配備・発効・署名・再送なし。

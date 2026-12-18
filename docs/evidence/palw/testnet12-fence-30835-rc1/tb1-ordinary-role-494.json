@@ -1,0 +1,75 @@
+{
+  "deployed": false,
+  "features": {
+    "node": [
+      "default",
+      "evm"
+    ],
+    "remote": [
+      "private-tb1-tir",
+      "qf1-archive",
+      "tb1-recovery-rpc"
+    ]
+  },
+  "linuxVerified": false,
+  "liveHandover": false,
+  "platform": "Mac",
+  "publicEnrollmentSubmittedByTheseTests": false,
+  "revisions": [
+    {
+      "executableSha256": "88c0968bc2b9fa9c26b7bed91d06bba8bf919e2339ff7474f8afd65f3ce3da44",
+      "metadataSha256": {
+        "libkaspad_lib.rmeta": "b9324fc9094c88ae47ad26d56e2982c5767aae286de26c198fb856b28dda869f",
+        "libmisaka_palw_remote.rmeta": "ad9759dd92932b1c3adcd005c4c8911cbc44172174e1a3935b580200ca3efe3d"
+      },
+      "nodeCheckLogSha256": "45fba3297cdae38edc367a9a0ff4ff6d41efca8dd0dc69c56b9a4a9673eb111c",
+      "source": "be4a025c555d418367f3317a4eda306aacbce4aa",
+      "testLogSha256": "12285ffe0b060bd76e5eaefdafa4fb5a8e0493bbeee3bbfbd1da270f0cf6b3bc",
+      "tests": 10
+    },
+    {
+      "executableSha256": "bf09582fff9b12a893b6bf7cbb95345f63099005c6b392d742804e98d63e3f75",
+      "metadataSha256": {
+        "libkaspad_lib.rmeta": "9aac8dd0b63864cf5f11ba975ecc56779ccc0549ddb004acf204ce1b5097fdee",
+        "libmisaka_palw_remote.rmeta": "439ebeb35d4db5f48027590ae0001777e726621c24e0ab56670b15b60563f07b"
+      },
+      "nodeCheckLogSha256": "45fba3297cdae38edc367a9a0ff4ff6d41efca8dd0dc69c56b9a4a9673eb111c",
+      "source": "ba698cfefd9835eb49b4e93e3aac108ba0721327",
+      "testLogSha256": "ec5e2e7d1f17efd8fd7f2fca4f608ce4fff6ce79a0264b1e64492446c5020dfd",
+      "tests": 12
+    },
+    {
+      "executableSha256": "440a224153f0dbc5dc66350101cc48d7c55b44059131fa19c8d5acfb02840d98",
+      "metadataSha256": {
+        "libkaspad_lib.rmeta": "a545e16c9e9d5db1e84da03926890aa9fe43f3050759f42cdecebe244502af91",
+        "libmisaka_palw_remote.rmeta": "529bb24ac89521095a0198380e42819ae2c1a78a52ae313712a36cb08048239d"
+      },
+      "nodeCheckLogSha256": "45fba3297cdae38edc367a9a0ff4ff6d41efca8dd0dc69c56b9a4a9673eb111c",
+      "source": "28df857fe3d1d6cd066c8f6fab99a7b0fa91f4be",
+      "testLogSha256": "716edbe99e8b8c7acf3ba33c73dcae581580d1a28a0ea0776e232ebafb419df2",
+      "tests": 14
+    }
+  ],
+  "rustc": "rustc 1.93.0 (254b59607 2026-01-19)",
+  "scope": "Direct rustc metadata checks with cached dependencies. Targeted Rust harness includes duty_keys.rs, its tests and selected supporting code including the clock guard. Counts overlap. Key and packet fixtures, no live funds. No positive native epoch transaction, full node test, Linux build or deployment.",
+  "testsInFinalRun": [
+    "palw_tb1_holder::duty_keys::tests::duty_key_recovery_refuses_gap_duplicate_predecessor_and_packet_without_intent",
+    "palw_tb1_holder::duty_keys::tests::duty_key_restart_replays_the_original_intent_without_replenishing_its_allowance",
+    "palw_tb1_holder::duty_keys::tests::duty_key_runtime_checks_existing_owner_worker_and_every_channel_before_signing",
+    "palw_tb1_holder::duty_keys::tests::duty_key_scope_rejects_unknown_native_authority_and_out_of_range_intents",
+    "palw_tb1_holder::duty_keys::tests::ordinary_t12_activation_waits_for_all_predecessor_windows_without_extending_them",
+    "palw_tb1_holder::duty_keys::tests::ordinary_t12_changed_candidate_cannot_create_a_binding_intent",
+    "palw_tb1_holder::duty_keys::tests::ordinary_t12_incoming_authority_is_bound_to_one_enrolled_successor_seat",
+    "palw_tb1_holder::duty_keys::tests::ordinary_t12_payer_must_name_this_worker_and_share_a_fresh_daa",
+    "palw_tb1_holder::duty_keys::tests::ordinary_t12_policy_binds_both_signatures_to_its_public_scope",
+    "palw_tb1_holder::duty_keys::tests::ordinary_t12_rejects_other_networks_profiles_and_reused_keys",
+    "palw_tb1_holder::duty_keys::tests::ordinary_t12_resumes_same_key02_only_without_using_isolated_pools",
+    "palw_tb1_holder::duty_keys::tests::ordinary_t12_unsigned_intent_cannot_reopen_intake_after_restart",
+    "palw_tb1_holder::duty_keys::tests::original_v7_and_schedule_intents_are_disjoint_after_restart",
+    "palw_tb1_holder::funding::clock_bound_fee_needs_publication_generation"
+  ],
+  "warnings": {
+    "node": 24,
+    "remote": 1
+  }
+}

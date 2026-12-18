@@ -183,6 +183,14 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
 
 初回認可の搬送では `approved-{assignment}/recovery-{approvalId}.packet` に旧席の署名を集約したTB1RCV03を置き、そのファイル名を `packet` に指定する。workerは署名済み本文、approval ID、全席の共通Bond、容量、選択枝のanchor、予定受付時計を再照合する。後継席の鍵登録では同じディレクトリに所有者と運用者が署名したTB1KEY02を `duty-key-{seat}.packet` として置く。鍵登録の資金指定は入力ごとに分ける。
 
+### 通常Testnet12の常駐処理による後継鍵登録と世代開始（第2回候補・未配備）
+
+通常版では `resident-duty-key-policy-v1.json` の terms.version 3 に所有者と運用者がそれぞれ署名する。genesis、設定ID、日程ID、初期割当と認証ID、通常版の容量設定、世代数・件数・担保拘束額・期間の上限を照合する。既存の所有者鍵・運用鍵・3通信鍵・保存鍵は各保管先で照合する。署名済みの委任や鍵を他の機器へ移さない。
+
+`common-fees.json` の対象行は assignment に上記の委任ID、packet に `resident-role-publication-v1.packet`、outpoint に `ordinary-policy` を指定する。支払者がこの計画に署名した `autonomous-operation-policy-v1.json` の有効期間と新規受付期間の重なりが必要。隔離v7の世代別入力は使用しない。管理対象アーカイブの受付停止中は署名予定が残っていても新しい鍵登録は進めない。保存済みの署名は原期限・選択状態を再照合する。
+
+前任の3用途の公開期限がすべて過ぎてから、後継の選出済み所有者に対応するworkerだけが、認証済みの世代開始取引を通常の支払い経路へ渡す。前任割当の `epoch-start.packet` に個別の手数料行があればそちらを使う。個別指定、常駐処理のどちらでも[公開網での世代開始確認](../../docs/maintenance/testnet12-palw-sessions-1218.md#incoming494)を別途記録する。
+
 ### 隔離v7の通常holderによる有限の世代継続
 
 MSKPDV07の元契約で任意の後継者が常駐するには、各管理者が通常CLIの
