@@ -10,6 +10,7 @@ use kaspa_consensus_core::{
     config::params::{Params, palw_t12_shipped_params},
     palw_gc2::capacity_v1::CapacityAnchorV1,
     palw_mode_v2::PalwConsensusMode,
+    palw_model_registry_v1::{PALW_SEAT_READINESS_V2_MLDSA87_CONTEXT, palw_seat_readiness_message_v2},
     palw_state_v2::{
         PalwBlockContextV2 as Point, PalwChainStateV2 as State, PalwStateDeltaV2 as Delta, apply_delta_v2, revert_delta_v2,
     },
