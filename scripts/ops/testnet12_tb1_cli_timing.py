@@ -1,0 +1,85 @@
+"""Replay the pinned RC3 observations under the ordinary parent-carriage CLI.
+
+Keep the old three-child projections in the evidence directory unmodified.
+The actual scores and occupied child slots are inputs, not outcomes.
+"""
+import json
+
+from tb1_common_recovery_request import PAID_FINAL_CHILDREN
+from testnet12_public_fence_preflight import require
+from testnet12_registrant_observation import digest
+from testnet12_tb1_native_preview import E, read, compact_rounds, late_exec_rounds, COMPACT, LATE_EXEC
+from testnet12_tb1_rc3_cadence import review, rolling_closes
+from testnet12_tb1_rc3_room import cycle, prefix_once
+
+
+def replay():
+    inputs = {}
+
+    def saved(name):
+        row = read(E / name)
+        inputs[name] = digest(row)
+        return row
+
+    cadence = review(saved("tb1-rc3-history-478.json"))
+    worker = saved("tb1-worker-traffic-512.json")
+    early = saved(worker["history"])
+    middle = saved("tb1-rc3-room-517.json")
+    latest = saved("tb1-rc3-room-550.json")
+    require(worker["historyDigest"] == digest(early)
+            and middle["previous"] == digest(early) and middle["priorOccupancy"] == digest(worker)
+            and latest["previous"] == digest(middle) and latest["priorOccupancy"] == digest(middle["occupied"]),
+            "different RC3 ancestry")
+    history = [(early, worker["occupied"]), (middle, middle["occupied"]), (latest, latest["occupied"])]
+    for (snapshot, flags), size in zip(history, (165, 179, 225), strict=True):
+        require(snapshot["selectedScores"] == latest["selectedScores"][:size]
+                and flags == latest["occupied"][:size] and len(flags) == size
+                and snapshot["phases"] == latest["phases"] and snapshot["finalWidth"] == 16,
+                "changed scores, occupancy or stage capacity")
+
+    def run(snapshot, flags, plan, i, local=False):
+        return cycle(snapshot["selectedScores"][i:], plan, (736, 368), snapshot["phases"], 16,
+                     generations=4, lifecycle=flags[i+1:], local_packets=local)
+
+    def once(snapshot, plan, local=False):
+        return prefix_once(snapshot["selectedScores"][2:], 92, snapshot["occupied"][2:],
+                           plan, (736, 368), snapshot["phases"], 16, local_packets=local)
+
+    def shared(snapshot, flags, local=False):
+        bounds = [rolling_closes(snapshot["selectedScores"][i:], compact_rounds(), 16, 368, generations=4,
+                                 lifecycle=None if flags is None else flags[i+1:], local_packets=local)
+                  for i in (2, 94)]
+        return [len(set(a) & set(b)) for a, b in zip(*bounds, strict=True)]
+
+    windows = {k: run(early, worker["occupied"], compact_rounds(), i)
+               for k, i in (("full", 2), ("recent", 94), ("additional", 142))}
+    shift = saved("tb1-shift-519.json")
+    require(shift["historyDigest"] == digest(middle) and shift["windowStartIndices"] ==
+            dict(recurring=2, recent=94, increment=164), "wrong trial history")
+    shifted = {}
+    plans = {COMPACT: compact_rounds(), LATE_EXEC: late_exec_rounds()}
+    for key, plan in plans.items():
+        require(shift["cases"][key]["plan"] == plan, "changed trial")
+        shifted[key] = dict(afterOnePass=once(middle, plan),
+                            repeated={k: run(middle, middle["occupied"], plan, i)
+                                      for k, i in shift["windowStartIndices"].items()})
+    cases = {}
+    flags = latest["occupied"]
+    for label, local in (("upper", False), ("local", True)):
+        case = dict(shared=shared(latest, flags, local))
+        for plan in plans.values():
+            close = str(plan["EXEC"]["vssAndFreezeBlue"][-1])
+            case[close] = {str(i): run(latest, flags, plan, i, local)["generations"] for i in (2, 94)}
+            case[close]["once"] = once(latest, plan, local)
+        cases[label] = case
+    return dict(inputs=inputs, children=PAID_FINAL_CHILDREN, cadence=cadence, windows=windows,
+                shifted=shifted, shared={key: shared(middle, mask) for key, mask in
+                                         (("noConflicts", None), ("observedLifecycle", middle["occupied"]))},
+                cases=cases, stride=[736, 368], width=16, historyDigest=digest(latest), adopted=False,
+                signingInput=False, scope="RC3 observed increments repeated at fixed origin. CLI observes PANEL and "
+                "approval on separate children. Local packet slots also exclude occupied G14 and Final blocks. "
+                "No reserved mass, future timing, eligibility or successful execution inferred.")
+
+
+if __name__ == "__main__":
+    print(json.dumps(replay(), indent=2, sort_keys=True))

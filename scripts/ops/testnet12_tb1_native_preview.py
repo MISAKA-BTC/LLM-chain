@@ -55,6 +55,9 @@ COMPACT = "compact"
 # Diagnostic only. On the observed two-edges/DAA suffix, 394 is
 # the latest EXEC close strictly before release 198 in both phases.
 LATE_EXEC = "rc3-exec-394"
+# Diagnostic counterexample to the no-merge cadence. Keep the same initial
+# rounds and DAA windows. The successor stride changes the ROLE commitment.
+MERGE_EXEC = "rc3-exec-394-stride-744"
 # Offline and read-only RPC review only. The 32,102..32,148 interval
 # spans 94 Blue per 46 DAA. Eight such intervals fit a service.
 WINDOW = "rc3-94-46"
@@ -94,15 +97,15 @@ def pace_rounds(trials):
 
 
 def schedule(mode, anchor, candidate, bindings, trials):
-    require(mode in (*MODES, PACE, COMPACT, WINDOW, LATE_EXEC) and gate.digest64(anchor) and gate.uint(candidate["daa"])
+    require(mode in (*MODES, PACE, COMPACT, WINDOW, LATE_EXEC, MERGE_EXEC) and gate.digest64(anchor) and gate.uint(candidate["daa"])
             and gate.uint(candidate["blue"]), "invalid preview inputs")
     d, b = candidate["daa"], candidate["blue"]
     if mode == PACE:
         stride, plan = PACE_STRIDE, pace_rounds(trials)
     elif mode == WINDOW:
         stride, plan = WINDOW_STRIDE, window_rounds()
-    elif mode == LATE_EXEC:
-        stride, plan = 736, late_exec_rounds()
+    elif mode in (LATE_EXEC, MERGE_EXEC):
+        stride, plan = (744 if mode == MERGE_EXEC else 736), late_exec_rounds()
     elif mode == COMPACT:
         stride, plan = 736, compact_rounds()
     else:
@@ -191,7 +194,7 @@ def sample(rpc, resources):
 
 
 def _sample(rpc, resources, identity, modes=MODES):
-    require(modes in (MODES, (PACE,), (COMPACT,), (WINDOW,), (LATE_EXEC,)), "unknown TB1 preview group")
+    require(modes in (MODES, (PACE,), (COMPACT,), (WINDOW,), (LATE_EXEC,), (MERGE_EXEC,)), "unknown TB1 preview group")
     who, cp, parents = _pin(rpc, identity)
     point = dict(cp, **identity)
     cut = boundary(rpc)

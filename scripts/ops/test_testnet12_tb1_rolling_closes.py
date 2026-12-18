@@ -43,7 +43,7 @@ class RollingCloses(TestCase):
             for g, bound in enumerate(bounds):
                 self.assertLessEqual(run["generations"][g]["continuing"], bound)
             if start == 2:
-                self.assertEqual(bounds, [65, 0, 0, 0])
+                self.assertEqual(bounds, [52, 0, 0, 0])
             if start == 94:
                 self.assertEqual(bounds, [55]*4)
 
@@ -85,6 +85,7 @@ class RollingCloses(TestCase):
         from testnet12_tb1_native_preview import late_exec_rounds, COMPACT, LATE_EXEC
         from testnet12_registrant_observation import digest
         history = read(E/"tb1-rc3-room-517.json")
+        corrected = read(E/"tb1-cli-timing-578.json")
         comparison = read(E/"tb1-shift-519.json")
         self.assertEqual(comparison["historyDigest"], digest(history))
         rows = history["selectedScores"]
@@ -99,15 +100,15 @@ class RollingCloses(TestCase):
             self.assertEqual(case["previewDigest"], digest(read(E/f"tb1-native-preview-{label}.json")))
             self.assertEqual(plan, case["plan"])
             args = (plan, (736, 368), history["phases"], 16)
-            self.assertEqual(prefix_once(rows[2:], 92, flags[2:], *args), case["afterOnePass"])
+            self.assertEqual(prefix_once(rows[2:], 92, flags[2:], *args), corrected["shifted"][mode]["afterOnePass"])
             for name, i in comparison["windowStartIndices"].items():
                 trial = cycle(rows[i:], *args, generations=4, lifecycle=flags[i+1:])
-                self.assertEqual(trial, case["repeated"][name])
+                self.assertEqual(trial, corrected["shifted"][mode]["repeated"][name])
         for label, busy in (("noConflicts", False), ("observedLifecycle", True)):
             choices = [rolling_closes(rows[i:], self.plan, 16, 368, generations=4,
                                       lifecycle=flags[i+1:] if busy else None) for i in (2, 94)]
             shared = [len(set(a) & set(b)) for a, b in zip(*choices, strict=True)]
-            self.assertEqual(shared, comparison["pairedCloseBounds"][label]["recurringAndRecent"])
+            self.assertEqual(shared, corrected["shared"][label])
             self.assertEqual(shared, [45, 0, 0, 0])
 
     def test_four_node_local_packet_conflicts_follow_the_selected_child(self):
@@ -116,7 +117,7 @@ class RollingCloses(TestCase):
 
         history = read(E/"tb1-rc3-room-550.json")
         previous = read(E/"tb1-rc3-room-517.json")
-        result = read(E/"tb1-local-packets-551.json")
+        result = read(E/"tb1-cli-timing-578.json")
         self.assertEqual(history["previous"], digest(previous))
         self.assertEqual(history["priorOccupancy"], digest(previous["occupied"]))
         self.assertEqual(result["historyDigest"], digest(history))
@@ -142,5 +143,5 @@ class RollingCloses(TestCase):
                     for g, actual in enumerate(trial["generations"]):
                         key = (ex, 410, 736) if g else (ex, 410)
                         self.assertLessEqual(actual["continuing"], limits[g][key])
-        self.assertEqual([g["continuing"] for g in result["cases"]["local"]["392"]["94"]], [83, 63, 53, 53])
+        self.assertEqual([g["continuing"] for g in result["cases"]["local"]["392"]["94"]], [82, 60, 48, 47])
         self.assertEqual([g["continuing"] for g in result["cases"]["local"]["394"]["94"]], [77, 57, 47, 41])

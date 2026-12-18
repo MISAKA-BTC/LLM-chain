@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 from tb1_common_recovery_request import (ADOPTED_STAGE_POLICY_ID, COMMON_SIGNATURE_BYTES,
-                                         earliest_publication, joint_ready_projection,
+                                         PAID_FINAL_CHILDREN, earliest_paid_final, earliest_publication, joint_ready_projection,
                                          public_vss_shapes, reviewed_stage_policy,
                                          original_intake_room, vss_inclusion_windows)
 from testnet12_public_fence_preflight import IDENTITY, digest64, require, uint, unique_object
@@ -110,11 +110,11 @@ def paid_closes(preview, recent, complete, *, locate=False):
                 or original_intake_room(rows, a, p, daa + release, daa + expiry) is None):
             continue
         room += 1
-        # Keep the same optimistic three children as replay_clock: PANEL
-        # observation, approval, Final. A missing suffix is not a success.
+        # Require separate CLI observations for PANEL and G14 approval.
         pub = earliest_publication(rows, p, daa + panel["releaseFromDaa"], daa + panel["deadlineExclusiveDaa"],
                                    bisect_left(daas, daa + panel["deadlineExclusiveDaa"]))
-        if pub is None or pub + 3 >= len(rows) or daas[pub+3] > daas[a] + final_width:
+        earliest = earliest_paid_final(rows, pub)
+        if earliest is None or daas[earliest] > daas[a] + final_width:
             continue
         final += 1
         if locate:
@@ -162,8 +162,9 @@ def paired_after_cut(inputs, point, cut, previews):
                 and uint(plan["paidLimits"]["finalDaa"]) and plan["paidLimits"]["finalDaa"] > 0,
                 "invalid paid windows")
         # The certificate may use the final header before expiry. Require
-        # three actual successors even then, plus the full Blue horizon.
-        complete = sum(daa + expiry <= rows[-3][2] and blue + cuts[1][-1] <= rows[-1][1]
+        # four actual successors even then, plus the full Blue horizon.
+        complete = sum(len(rows) >= PAID_FINAL_CHILDREN and daa + expiry <= rows[-PAID_FINAL_CHILDREN][2]
+                       and blue + cuts[1][-1] <= rows[-1][1]
                        for _, blue, daa, _ in rows)
         if not complete:
             result[name] = {"origins": 0}
@@ -253,15 +254,15 @@ def replay_clock(preview, recent, stretch_percent=100):
                 results["noPublication"] += 1
                 continue
             results["timingOnly"] += 1
-            if limits and pub + 3 < len(rows):
-                # Optimistic ordering. One PANEL observation, one approval, one Final.
-                final_lags.append(daas[pub+3] - daas[a])
+            earliest = earliest_paid_final(rows, pub)
+            if limits and earliest is not None:
+                final_lags.append(daas[earliest] - daas[a])
                 paid_rooms.append(room)
                 # Ordinary CLI opens at EXEC close. Measure until the last
-                # approval with a distinct following Final inside the funding.
+                # approval leaving both its observing child and Final inside the funding.
                 last = bisect_right(daas, daas[a] + limits["finalDaa"]) - 1
-                if last >= pub + 3:
-                    replay_rooms.append(rows[last-1][3] - rows[pub+1][3])
+                if last >= earliest:
+                    replay_rooms.append(rows[last-2][3] - rows[pub+1][3])
     require(intervals and sum(results.values()) == len(intervals), "no complete timing window")
     paid_view = None
     if limits:
@@ -273,7 +274,7 @@ def replay_clock(preview, recent, stretch_percent=100):
                          panelReplayHeaderRoomMs=distribution(replay_rooms),
                          withinWidthIfOpenAtClose=sum(n <= width for n in final_lags),
                          finalSuffixMissing=results["timingOnly"]-len(final_lags),
-                         assumption="One PANEL observation, approval, Final on successive children. "
+                         assumption="PANEL observation, approval, approval observation, Final on successive children. "
                                     "No funding, selection, duty delivery or execution verified.")
     return dict(stretchPercent=stretch_percent, matchesNativeTestWindows=stretch_percent == 100,
                 selectedHeaders=len(rows), paidTiming=paid_view,

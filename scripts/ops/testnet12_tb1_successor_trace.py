@@ -15,7 +15,7 @@ import sys
 from testnet12_tb1_full_room import (ClockReplay, E, LOADS, OUTCOMES, activation_lead, assess, check_windows,
     digest, edges, load_section, project, read, require, stage_rates, validate_trial, verify_bodies)
 from testnet12_tb1_history import distribution, samples
-from tb1_common_recovery_request import earliest_publication, original_intake_room
+from tb1_common_recovery_request import earliest_paid_final, earliest_publication, original_intake_room
 
 
 def capture(pages, extension, binary, *, observe=None):
@@ -106,10 +106,11 @@ def paid_margins(trace, start, deferred, rounds, pos, width):
     room = original_intake_room(rows, a, p, base+ex["releaseFromDaa"], base+ex["deadlineExclusiveDaa"])
     pub = earliest_publication(rows, p, base+panel["releaseFromDaa"], base+panel["deadlineExclusiveDaa"], len(rows))
     last = bisect_right([r[2] for r in rows], rows[a][2]+width)-1
-    require(room is not None and pub is not None and last >= pub+3 and last+1 < len(rows),
+    final = earliest_paid_final(rows, pub)
+    require(room is not None and final is not None and last >= final and last+1 < len(rows),
             "unconfirmed paid tail")
-    return dict(originIndex=start, originalMs=room, approvalMs=rows[last-1][3]-rows[pub+1][3],
-                finalDaaSpare=rows[a][2]+width-rows[pub+3][2])
+    return dict(originIndex=start, originalMs=room, approvalMs=rows[last-2][3]-rows[pub+1][3],
+                finalDaaSpare=rows[a][2]+width-rows[final][2])
 
 
 def evaluate(trace, start, deferred, trial, result, rates, width, *, record_slots):

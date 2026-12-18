@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from tb1_common_recovery_request import earliest_publication, handover_offsets, original_intake_room
+from tb1_common_recovery_request import earliest_paid_final, earliest_publication, handover_offsets, original_intake_room
 from testnet12_tb1_rolling_review import validate_trial
 from testnet12_tb1_ready_room import LOADS, stage_rates
 from testnet12_blue_merges import E, ROOT, classify, page_data, read
@@ -116,9 +116,10 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
     pub = earliest_publication(rows, p, base + panel["releaseFromDaa"], base + panel["deadlineExclusiveDaa"], len(rows), occupied=occupied)
     if pub is None and rows[-1][2] >= base + panel["deadlineExclusiveDaa"]:
         return "noPanelPublication"
-    if pub is None or pub + 3 >= len(rows):
+    final = earliest_paid_final(rows, pub, occupied=occupied if local_packets else ())
+    if final is None:
         return "incompleteTail"
-    if rows[pub + 3][2] > rows[a][2] + final_width:
+    if rows[final][2] > rows[a][2] + final_width:
         return "lateFinal"
     # Necessary record limits only. No inference about signatures,
     # available seats or actual block space under concurrent load.

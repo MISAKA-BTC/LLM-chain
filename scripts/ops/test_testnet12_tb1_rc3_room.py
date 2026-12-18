@@ -75,8 +75,8 @@ class Room(TestCase):
             baseline = report["cycleSensitivity"]["465"][key]
             self.assertEqual(receipt["windows"][key]["empty"], baseline)
             trial = room.cycle(rows[start:], plan, stride, self.rates, 16, generations=4, lifecycle=busy[start+1:])
-            self.assertEqual(trial, receipt["windows"][key]["observed"])
-        recent = receipt["windows"]["recent"]["observed"]["generations"]
+            self.assertEqual(trial, read(E/"tb1-cli-timing-578.json")["windows"][key])
+        recent = read(E/"tb1-cli-timing-578.json")["windows"]["recent"]["generations"]
         self.assertEqual([g["continuing"] for g in recent], [55, 55, 55, 55])
         self.assertEqual(recent[0]["outcomes"]["occupiedRecovery"], 15)
         for bad in ([], [False]*5, [False]*3+[1]):

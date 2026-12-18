@@ -7,7 +7,7 @@ from testnet12_tb1_rc3_room import cycle, observed_cuts, repeat_scores
 from testnet12_tb1_native_preview import E, read
 from testnet12_registrant_observation import digest
 from testnet12_public_fence_preflight import require, uint
-from tb1_common_recovery_request import earliest_publication, original_intake_room
+from tb1_common_recovery_request import PAID_FINAL_CHILDREN, earliest_paid_final, earliest_publication, original_intake_room
 
 
 def rolling_closes(rows, rounds, width, service, *, generations, lifecycle=None, local_packets=False):
@@ -24,8 +24,8 @@ def rolling_closes(rows, rounds, width, service, *, generations, lifecycle=None,
     require(all(uint(v) for v in (first, second, width, end, service, ex["deadlineExclusiveDaa"]))
             and 0 < second-width < first < ex["deadlineExclusiveDaa"] <= second < end <= service == 368,
             "invalid paid windows")
-    # Allow three full DAA advances beyond the final possible certificate.
-    trace, steps, _ = repeat_scores(rows, (generations-1)*service+end+3, 1)
+    # Allow one DAA advance per required child beyond the final possible certificate.
+    trace, steps, _ = repeat_scores(rows, (generations-1)*service+end+PAID_FINAL_CHILDREN, 1)
     daa = [r[2] for r in trace]
 
     occupied = set()
@@ -39,11 +39,12 @@ def rolling_closes(rows, rounds, width, service, *, generations, lifecycle=None,
         lo, split, hi = (bisect_left(daa, base+n) for n in (second-width, first, second))
         for p in range(split, hi):
             pub = earliest_publication(trace, p, base+second, base+end, len(trace), occupied=occupied)
-            if pub is None:
+            final = earliest_paid_final(trace, pub, occupied=occupied if local_packets else ())
+            if final is None:
                 continue
-            # Final takes at least three more children. Equality at the Final bound is valid.
+            # The signed Final DAA bound is inclusive.
             for a in range(lo, min(split, p-8)):
-                if daa[pub+3] > daa[a]+width:
+                if daa[final] > daa[a]+width:
                     continue
                 if original_intake_room(trace, a, p, base+first, base+ex["deadlineExclusiveDaa"],
                                         occupied=occupied, local_packets=local_packets) is not None:

@@ -78,16 +78,23 @@ class ProjectionTests(unittest.TestCase):
                     PANEL=dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 19], releaseFromDaa=22, deadlineExclusiveDaa=29))
         def run(n, width):
             return intake(trace(*range(n)), 0, {}, plan, Counter(), {k: [1]*4 for k in plan}, width)
-        self.assertEqual(run(29, 18), "timingOnly")
-        self.assertEqual(run(28, 18), "incompleteTail")
-        self.assertEqual(run(29, 17), "lateFinal")
+        self.assertEqual(run(30, 19), "timingOnly")
+        self.assertEqual(run(29, 19), "incompleteTail")
+        self.assertEqual(run(30, 18), "lateFinal")
         def busy(*occupied):
-            return intake(trace(*range(31)), 0, {}, plan, Counter(), {k: [1]*4 for k in plan}, 18,
+            return intake(trace(*range(31)), 0, {}, plan, Counter(), {k: [1]*4 for k in plan}, 19,
                           occupied=set(occupied))
         self.assertEqual(busy(6, 7, 8, 9), "noJointReady")
         self.assertEqual(busy(14), "noIntakeRoom")
         self.assertEqual(busy(23), "lateFinal")
         self.assertEqual(busy(6, 7, 8, 15, 16, 24, 25), "timingOnly")
+        # Publication 25, selected observations 26 and 28, packet slots 27 and 29.
+        for occupied, expected in [({26, 28}, "timingOnly"), ({27}, "lateFinal"), ({29}, "lateFinal"),
+                                   ({27, 30}, "incompleteTail")]:
+            with self.subTest(occupied=occupied):
+                self.assertEqual(intake(trace(*range(31)), 0, {}, plan, Counter(), {k: [1]*4 for k in plan},
+                                        19, occupied=occupied, local_packets=True), expected)
+                self.assertEqual(busy(*occupied), "timingOnly")
         plan["EXEC"]["releaseFromDaa"] = 14
         self.assertEqual(run(29, 18), "noIntakeRoom")
         plan["EXEC"]["releaseFromDaa"] = 20

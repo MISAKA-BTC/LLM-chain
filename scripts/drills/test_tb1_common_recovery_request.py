@@ -653,6 +653,31 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertIsNone(room(8, 9))
         self.assertEqual(r.original_intake_room(rows, 0, 10, 1, 7, occupied=(0, 8, 9)), 2000)
 
+    def test_cli_final_waits_for_both_observing_children(self):
+        rows = [(None, i, 32, 100*i) for i in range(10)]
+        self.assertIsNone(r.earliest_paid_final(rows[:6], 2))
+        self.assertEqual(r.earliest_paid_final(rows[:7], 2), 6)
+        self.assertEqual(r.earliest_paid_final(rows, 2, occupied={3, 5}), 6)
+        self.assertEqual(r.earliest_paid_final(rows, 2, occupied={4, 7}), 8)
+        self.assertEqual(r.earliest_paid_final(rows, 2, replay_ms=101), 7)
+        self.assertIsNone(r.earliest_paid_final(rows, 2, occupied={6, 7, 8, 9}))
+        self.assertIsNone(r.earliest_paid_final(rows, None))
+        with self.assertRaises(ValueError):
+            r.earliest_paid_final(rows, 2, replay_ms=-1)
+
+    def test_cli_final_matches_exhaustive_packet_schedules(self):
+        # Enumerate both choices independently, including repeated DAA and
+        # occupancy at the two observing headers. No time credit before read.
+        rows = [(None, i, i // 2, 10*i) for i in range(10)]
+        for mask in range(1 << 8):
+            busy = {i for i in range(2, 10) if mask & (1 << (i - 2))}
+            for replay in (0, 10, 11, 31):
+                feasible = [final for approval in range(3, 10) for final in range(approval+2, 10)
+                            if approval not in busy and final not in busy
+                            and rows[approval][3] - rows[2][3] >= replay]
+                self.assertEqual(r.earliest_paid_final(rows, 1, occupied=busy, replay_ms=replay),
+                                 min(feasible, default=None))
+
     def test_panel_publication_after_original_slot(self):
         rows = [(None, i, i // 2, 1000 * i) for i in range(23)]
         rounds = dict(EXEC=dict(vssAndFreezeBlue=[0, 0, 0, 0, 2, 4], releaseFromDaa=3, deadlineExclusiveDaa=8),
@@ -660,15 +685,15 @@ class CommonRecoveryTest(unittest.TestCase):
         def review():
             return r.joint_ready_projection(rounds, 0, 0, rows[::-1])['panelAfterIntakeSlot']
         self.assertEqual(review()['publishedInWindow'], 1)
-        # Publication is row 22; approval needs two seconds and Final a distinct child.
+        # PANEL at 22, visible at 23. Two seconds to approval 25, observed at 26, Final at 27.
         def project(count):
             history = [(None, i, i // 2, 1000 * i) for i in reversed(range(count))]
             return r.joint_ready_projection(rounds, 0, 0, history, panel_replay_ms=2000)['postFinalTiming']
-        self.assertEqual(project(25)['complete'], 0)
-        self.assertEqual(project(26)['minExecCloseToFinalDaa'], 25 // 2 - 4 // 2)
+        self.assertEqual(project(27)['complete'], 0)
+        self.assertEqual(project(28)['minExecCloseToFinalDaa'], 27 // 2 - 4 // 2)
         self.assertGreater(review()['insufficientSuffix'], 0)
         # EXEC certificate at 10, observation at 11, last Original at 15.
-        history = [(None, i, i // 2, 1000 * i) for i in reversed(range(26))]
+        history = [(None, i, i // 2, 1000 * i) for i in reversed(range(28))]
         def with_miner(ms):
             return r.joint_ready_projection(rounds, 0, 0, history, panel_replay_ms=2000,
                                             miner_execution_ms=ms)['postFinalTiming']

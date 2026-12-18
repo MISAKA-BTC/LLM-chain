@@ -1025,11 +1025,9 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                                 if room < miner_execution_ms:
                                     miner_too_late += 1
                                 elif panel_replay_ms is not None:
-                                    # A Final reads an approval already visible on its parent.
-                                    approve = next((j for j in range(pub + 1, len(rows) - 1)
-                                                    if rows[j][3] - rows[pub][3] >= panel_replay_ms), None)
-                                    if approve is not None:
-                                        final = rows[approve + 1]
+                                    index = earliest_paid_final(rows, pub, replay_ms=panel_replay_ms)
+                                    if index is not None:
+                                        final = rows[index]
                                         final_offsets.append(final[2] - close_daa)
                                         final_elapsed.append(final[3] - rows[panel_ix][3])
                                         exec_to_final_ms.append(final[3] - rows[bisect_right(blues, base + close) - 1][3])
@@ -1053,8 +1051,8 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                     maxPanelCloseToFinalHeaderMs=max(final_elapsed, default=None),
                     minExecCloseToFinalHeaderMs=min(exec_to_final_ms, default=None),
                     withinTenMinutesOfExecClose=sum(ms <= 600_000 for ms in exec_to_final_ms),
-                    assumptions='An eligible Original and G14 seat, replay starts at publication, first eligible approval block, '
-                                'Final in its child. No traffic, propagation, fee or execution guarantee.'),
+                    assumptions='An eligible Original and G14 seat, replay starts at the child committing PANEL, '
+                                'Final follows the child committing approval. No traffic, propagation, fee or execution guarantee.'),
                 panelAfterIntakeSlot=dict(closeReachedReleaseDaa=late_panel, publishedInWindow=published_panel,
                                           insufficientSuffix=incomplete_panel, expired=expired_panel,
                                           maxCloseToPublicationHeaderMs=max(publication_ms, default=None)),
@@ -1064,6 +1062,34 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                 minimumReleaseDaaOffsetCoveringEligibleSample=max(minimum_leads, default=None),
                 scope='Both Ready cutoff headers and a prospective joint receipt. Excludes votes, '
                       'funding, actual inclusion, EXEC publication and prior VSS phase success.')
+
+
+# A selected header authenticates its parent's state. The ordinary CLI
+# sees the PANEL draw at publication+1 and the approval at approval+1.
+# Neither observation can carry a response to itself. Equal DAA is legal.
+PAID_FINAL_CHILDREN = 4
+
+
+def earliest_paid_final(rows, publication, *, replay_ms=None, occupied=()):
+    """Earliest ordinary CLI Final index, before applying the signed DAA cap.
+
+    A local G14 or Final packet cannot displace an existing specialized
+    transaction. Observation headers need no reserved packet slot. With
+    replay_ms=None use only selected order, never synthetic timestamps.
+    """
+    if replay_ms is not None and replay_ms < 0:
+        raise ValueError("negative Panel replay duration")
+    if publication is None or publication + PAID_FINAL_CHILDREN >= len(rows):
+        return None
+    observed = publication + 1
+    for approval in range(observed + 1, len(rows) - 2):
+        if approval in occupied:
+            continue
+        if replay_ms is not None and rows[approval][3] - rows[observed][3] < replay_ms:
+            continue
+        # Delaying approval cannot produce an earlier free Final slot.
+        return next((i for i in range(approval + 2, len(rows)) if i not in occupied), None)
+    return None
 
 
 def original_intake_room(rows, close, panel, release, expiry, *, occupied=(), local_packets=False):

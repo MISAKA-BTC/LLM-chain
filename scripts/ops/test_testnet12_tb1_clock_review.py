@@ -26,7 +26,7 @@ class ClockReview(unittest.TestCase):
 
     def test_inclusive_final_needs_separate_approval(self):
         # EXEC close at row 392, PANEL close at 410, release at 414, freeze at 415, publication
-        # at 417. Observation at 418, vote at 419, Final at 420 (DAA 210).
+        # at 417. Observation at 418, vote at 419, approval observed at 420, Final at 421 (DAA 210).
         for width, fits in ((13, 0), (14, 1), (16, 1)):
             self.preview["paidLimits"]["finalDaa"] = width
             result = replay_clock(self.preview, self.rows)
@@ -35,7 +35,7 @@ class ClockReview(unittest.TestCase):
             self.assertEqual(paid["withinWidthIfOpenAtClose"], fits)
             self.assertEqual(paid["minerHeaderRoomMs"]["min"], 9000)
             if fits:
-                self.assertEqual(paid["panelReplayHeaderRoomMs"]["min"], 1000*(2+2*(width-14)))
+                self.assertEqual(paid["panelReplayHeaderRoomMs"]["min"], 1000*(1+2*(width-14)))
             else:
                 self.assertIsNone(paid["panelReplayHeaderRoomMs"])
             self.assertNotIn("traceSha256", result)

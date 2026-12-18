@@ -36,7 +36,7 @@ class Cadence(TestCase):
     def test_public_snapshot(self):
         history = read(E/"tb1-rc3-history-478.json")
         result = cadence.review(history)
-        self.assertEqual(result, read(E/"tb1-worker-clock-509.json")["cadence"])
+        self.assertEqual(result, read(E/"tb1-cli-timing-578.json")["cadence"])
         self.assertEqual(result["commonPairAndStrideCounts"]["following"]["recent"], 0)
         self.assertEqual(result["commonPairAndStrideCounts"]["earlier"]["following"], 0)
         history["selectedScores"][7][1] += 1
