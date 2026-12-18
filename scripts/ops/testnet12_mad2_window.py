@@ -38,6 +38,7 @@ systemd-run --wait --pipe --quiet --collect -p RuntimeMaxSec=900 -p DynamicUser=
 
 
 class Channel:
+    response_limit = LIMIT
     tracked = False
     command = staticmethod(_command)
 
@@ -59,8 +60,8 @@ class Channel:
         fd = self.process.stdout.fileno()
         while not data.endswith(b"\n"):
             require(select.select([fd], [], [], max(0, until-time.monotonic()))[0], "window reader timeout")
-            block = os.read(fd, LIMIT)
-            require(block and len(data)+len(block) <= LIMIT, "truncated or oversized window reply")
+            block = os.read(fd, self.response_limit)
+            require(block and len(data)+len(block) <= self.response_limit, "truncated or oversized window reply")
             data.extend(block)
         return document(bytes(data))
 

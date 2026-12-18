@@ -30,7 +30,7 @@ from testnet12_mad2_payments import FIRST_DISPATCH as DISPATCH
 from testnet12_mad2_payments import canonical, check_profile, document, gate, private_directory, require, retained, sync_directory
 from testnet12_mad2_reservation import BINDING, BINDING_INPUT, ENROLLMENT_INPUT
 from palw_fleet_pin import identity, selected
-from testnet12_mad2_tip import boundary, post_root, read_candidate
+from testnet12_mad2_inputs import template
 
 PACKET = bundle.PACKET
 SUBMIT = "testnet12-mad2-first-submit.json"
@@ -142,17 +142,6 @@ def publish(db, stage, replies, *, peer, observe, invoke):
         result = document(invoke("IBM", expected, canonical(req)))
         require(same(result, acknowledgement(req)), "uncertain first dispatch; inspect both original records")
         return result
-
-
-def template(rpc, point, virtual, epoch):
-    """Check actual template DAA, including flat edges, against the selected post-state."""
-    before = boundary(rpc)
-    require(before["sink"] == point["block"] and before["virtualDaa"] == virtual
-            and before["importState"]["importSessionEpoch"] == epoch, "moved enrollment template")
-    root = post_root(rpc, point, epoch)
-    candidate = read_candidate(rpc, point, root, before)
-    require(same(before, boundary(rpc)), "changed parents or import during template read")
-    return candidate
 
 
 def original(stage, expected, req):

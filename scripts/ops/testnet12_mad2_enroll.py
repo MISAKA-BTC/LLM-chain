@@ -18,7 +18,7 @@ from testnet12_mad2_issuer import UNITS
 from testnet12_mad2_payments import canonical, document, require
 
 
-def enroll(db, stage, *, peer, seats, observe, invoke, install):
+def enroll(db, stage, *, peer, seats, observe, invoke, install, inputs_channel=None):
     """Collect the original owners, reserve both fees, then hand off once.
 
     A successful return only confirms mailbox installation. Verify the actual
@@ -60,8 +60,12 @@ def enroll(db, stage, *, peer, seats, observe, invoke, install):
     replies = []
 
     def collect(keys):
-        check_inputs(peer, cp, point["virtual"], MATURITY_DAA)
-        dispatch.template(peer, cp, point["virtual"], ibm["service"]["importEpoch"])
+        if inputs_channel is None:
+            check_inputs(peer, cp, point["virtual"], MATURITY_DAA)
+            dispatch.template(peer, cp, point["virtual"], ibm["service"]["importEpoch"])
+        else:
+            from testnet12_mad2_inputs import confirm
+            confirm(inputs_channel, peer, cp, point["virtual"], ibm["service"])
         replies.extend(owners.collect(stage, keys, seats, observe=fixed, review=review, sign=sign))
         return replies
 

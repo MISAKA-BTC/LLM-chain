@@ -8,6 +8,8 @@ import testnet12_mad2_follow as follow
 import testnet12_mad2_window_worker as window
 from testnet12_mad2_payments import canonical, document, require
 from testnet12_ordinary_service import PORTS
+from testnet12_ordinary_launcher import IBM
+import testnet12_mad2_inputs as inputs
 
 
 def config(peer, port, identity, stage, models):
@@ -25,6 +27,7 @@ def config(peer, port, identity, stage, models):
 
 class Reader(window.Reader):
     def __init__(self, rpc, policy):
+        self.issuer = policy["port"] == PORTS[IBM]
         self.consensus = policy["identity"]
         self.models, self.stage = policy["models"], policy["stage"]
         super().__init__(rpc, policy["peer"])
@@ -32,10 +35,14 @@ class Reader(window.Reader):
     def read(self, action, block):
         if action in ("scan", "open", "confirm"):
             return super().read(action, block)
-        require(action == "follow" and self.confirmed is not None, "unconfirmed recheck")
+        require((action == "follow" or (self.issuer and action == "inputs")) and self.confirmed is not None, "unconfirmed recheck")
         node, cp = self.confirmed
         self.confirmed = None
         require(block == cp["block"], "different block")
+
+        if action == "inputs":
+            self.phase = "fees"
+            return inputs.capture(self.rpc, cp, node["virtualDaa"], self.who)
 
         def inspect(peer, cp, parent, rows):
             require(not follow.gate.history_counts(rows)["registration"], "first registration already observed")

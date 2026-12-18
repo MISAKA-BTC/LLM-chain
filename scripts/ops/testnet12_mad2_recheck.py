@@ -8,11 +8,17 @@ from contextlib import contextmanager
 from hashlib import sha256
 
 import testnet12_mad2_follow as follow
+import testnet12_mad2_inputs as inputs
+from testnet12_ordinary_launcher import IBM
 import testnet12_mad2_transport as transport
 import testnet12_mad2_window as window
 from testnet12_mad2_handoff import same
 from testnet12_mad2_payments import canonical, require
 from testnet12_mad2_recheck_worker import PORTS, config
+
+
+class IssuerChannel(window.TrackedChannel):
+    response_limit = inputs.LIMIT
 
 
 def digest(policy):
@@ -30,7 +36,8 @@ def connect(commit, sessions, peers, identity, stage, models):
     def start(unit):
         policy = config(peers[unit], PORTS[unit], identity, stage, models)
         blob = transport.pack(files, policy, recheck=True)
-        channel = window.Channel(sessions[unit], blob, digest(policy))
+        reader = IssuerChannel if unit == IBM else window.Channel
+        channel = reader(sessions[unit], blob, digest(policy))
         channel.policy = digest(policy)
         channel.commit = commit
         return channel
