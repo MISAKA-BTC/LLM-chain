@@ -87,6 +87,39 @@ def prior_tips(raw):
     return tips
 
 
+def check_merge_sources(key, parents, selected, blues, reds, body):
+    """Cross-check the node's merge listing against the direct parent edges.
+
+    Acceptance roots only bind accepted IDs. A losing sibling carrying an
+    unaccepted transaction may already have disappeared from the tip list.
+    Its body still needs inspection. This is a consistency check on the
+    authenticated peer, not independent recomputation of GHOSTDAG colors.
+    """
+    require(all(isinstance(v, list) and all(map(digest64, v)) for v in (parents, blues, reds))
+            and len(parents) == len(set(parents)) and selected in parents
+            and blues and blues[0] == selected, "invalid merge parents")
+    sources = set(blues + reds)
+    require(len(sources) == len(blues) + len(reds) and key not in sources
+            and sources.issuperset(parents), "incomplete or repeated merge sources")
+    # Every non-selected member is reachable through another parent, possibly
+    # through intermediate members of this merge. Never rely on RPC ordering.
+    remaining = sources - {selected}
+    pending = set(parents) & remaining
+    graph = {}
+    while pending:
+        member = pending.pop()
+        remaining.remove(member)
+        _, view, direct = body(member)
+        require(view["isChainBlock"] is False and isinstance(direct, list) and direct
+                and all(map(digest64, direct)) and len(direct) == len(set(direct))
+                and view["selectedParentHash"] in direct and member not in direct and key not in direct,
+                "invalid merged ancestry")
+        graph[member] = direct
+        pending.update(remaining.intersection(direct))
+    require(not remaining, "disconnected merge source")
+    TopologicalSorter(graph).prepare()
+
+
 def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
     """Verify every acceptance root and body, including merges and the unaccepted tip."""
     require(len(ids) == len(hashes) == len(set(ids)) == len(set(hashes)) == 2
@@ -157,8 +190,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
             require(isinstance(accepted, list) and set(ids).isdisjoint(accepted), "possible acceptance, inspect original")
             require(chained(prior, accepted) == current, "acceptance commitment")
             blues, reds = view["mergeSetBluesHashes"], view["mergeSetRedsHashes"]
-            for source in [*blues, *reds]:
-                body(source)
+            check_merge_sources(key, parents, cursor, blues, reds, body)
             chain = sha256(canonical([chain, commitments[key], accepted,
                                       [commitments[h] for h in blues], [commitments[h] for h in reds]])).hexdigest()
             prior, cursor = current, key

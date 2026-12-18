@@ -16,6 +16,11 @@ class Audit(TestCase):
         for key, block in fixture.blocks.items():
             block["verboseData"]["hash"] = key
             block["header"]["parentsByLevel"] = [[block["verboseData"]["selectedParentHash"]]]
+            block["verboseData"]["mergeSetBluesHashes"] = [block["verboseData"]["selectedParentHash"]]
+        # Block 5 is a losing sibling of 2, merged by 3.
+        fixture.blocks[h(5)]["verboseData"]["selectedParentHash"] = h(1)
+        fixture.blocks[h(5)]["header"]["parentsByLevel"] = [[h(1)]]
+        fixture.blocks[h(3)]["header"]["parentsByLevel"][0].append(h(5))
         self.dag = dict(sink=h(4), virtualDaaScore=31904, tipHashes=[h(4)], virtualParentHashes=[h(4)])
         fixture.peer.call.side_effect = lambda m, *args: (
             self.dag if m == "getBlockDagInfo" else fixture.rpc(m, *args))
@@ -112,6 +117,30 @@ class Audit(TestCase):
         self.chain.peer.call.side_effect = lambda m, *args: (
             dict(sink=h(9)) if m == "getBlockDagInfo" else self.chain.rpc(m, *args))
         self.assertRaisesRegex(ValueError, "changed audit tip", self.scan)
+
+    def test_unaccepted_direct_parent_cannot_disappear_from_both_merge_lists(self):
+        anchor = self.segment(h(2))
+        view = self.chain.blocks[h(3)]["verboseData"]
+        for blue, red in (([2], []), ([2, 5], [5]), ([2], [5, 5]), ([2], [3, 5]), ([5, 2], [])):
+            view.update(mergeSetBluesHashes=list(map(h, blue)), mergeSetRedsHashes=list(map(h, red)))
+            self.assertRaisesRegex(ValueError, "merge", self.segment, h(4), anchor)
+
+    def test_merged_ancestry_is_connected_and_every_body_is_examined(self):
+        block = self.chain.blocks[h(3)]
+        block["verboseData"]["mergeSetBluesHashes"].append(h(6))
+        self.assertRaisesRegex(ValueError, "disconnected merge", self.scan)
+        child = self.chain.blocks[h(6)] = deepcopy(self.chain.blocks[h(5)])
+        child["header"].update(hash=h(6), parentsByLevel=[[h(5)]])
+        child["verboseData"].update(hash=h(6), selectedParentHash=h(5))
+        child["transactions"][0]["verboseData"]["blockHash"] = h(6)
+        block["header"]["parentsByLevel"] = [[h(6), h(2)]]
+        self.assertEqual(self.scan()["bodies"], 6)
+        self.chain.blocks[h(5)]["transactions"][0]["mass"] += 1
+        self.assertRaisesRegex(ValueError, "transaction data", self.scan)
+        self.chain.blocks[h(5)]["transactions"][0]["mass"] -= 1
+        self.chain.blocks[h(5)]["header"]["parentsByLevel"] = [[h(6)]]
+        self.chain.blocks[h(5)]["verboseData"]["selectedParentHash"] = h(6)
+        self.assertRaisesRegex(ValueError, "cycle", self.scan)
 
     def test_corrupted_merge_body(self):
         self.chain.blocks[h(5)]["transactions"][0]["mass"] = 77
