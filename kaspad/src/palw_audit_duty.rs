@@ -45,17 +45,17 @@ pub(super) fn palw_audit_queued_v1(round: u32, responder: bool, object: &PalwCon
     matches!(object, PalwConsensusObjectV2::AuditReceiptBatchV1 { .. }) && (round, responder) == (PALW_AUDIT_QUEUE_ROUND_V1, false)
 }
 
-/// **The audit duty's book** — the chain's candidates for this bond (read once a DAA), the one replay in
+/// **The audit duty's book** — the chain's candidates for this bond (cached per published view), the one replay in
 /// flight, this node's verdicts, and the entries it reproduced and has not seen on chain.
 pub(super) struct PalwAuditDutyV1 {
     candidates: Vec<PalwAuditCandidateV1>,
-    read_at: Option<u64>,
+    read_at: Option<audit_view::AuditView>,
     /// Claims this node judged (receipt owed until the chain shows it for a reproduced one).
     verdicts: BTreeMap<Hash64, PalwAuditVerdictV1>,
     /// claim → (the reproduced root, the DAA its batch was last queued; `None` not yet queued).
     owed: BTreeMap<Hash64, (Hash64, Option<u64>)>,
     pub(super) replays: PalwSeatReplaysV1,
-    pub(super) replaying: Option<(Hash64, PalwSeatReplayKeyV1)>,
+    replaying: Option<(PalwAuditCandidateV1, PalwSeatReplayKeyV1)>,
     routing_owner: Option<Arc<kaspa_consensus_core::palw_reader_router_v2::PalwNativeRoutingClaimAuthorityV2>>,
 }
 
@@ -98,12 +98,14 @@ impl PalwAuditDutyV1 {
 
     /// The chain's read: keep verdicts and owed entries only for claims still offered (a claim that left —
     /// audited, receipted by this node, gone — owes nothing more).
-    fn refresh(&mut self, candidates: Vec<PalwAuditCandidateV1>, now_daa: u64) {
-        let offered: std::collections::BTreeSet<Hash64> = candidates.iter().map(|c| c.claim_id).collect();
+    fn refresh(&mut self, candidates: Vec<PalwAuditCandidateV1>) {
+        let previous: BTreeMap<_, _> = self.candidates.iter().map(|c| (c.claim_id, c)).collect();
+        let offered: std::collections::BTreeSet<Hash64> =
+            candidates.iter().filter(|c| previous.get(&c.claim_id).copied() == Some(*c)).map(|c| c.claim_id).collect();
         self.verdicts.retain(|claim, _| offered.contains(claim));
         self.owed.retain(|claim, _| offered.contains(claim));
         self.candidates = candidates;
-        self.read_at = Some(now_daa);
+        self.read_at = None;
     }
 
     /// The next claim to replay: on turn for `me`, not yet judged here.
@@ -116,6 +118,11 @@ impl PalwAuditDutyV1 {
             };
             open && palw_audit_on_turn_v1(c, me, now_daa)
         })
+    }
+
+    fn still_owed(&self, entries: &[PalwAuditEntryV1], bond: &PalwBondKeyV2, daa: u64) -> bool {
+        audit_view::offered(entries, &self.candidates, bond, daa)
+            && entries.iter().all(|e| self.owed.get(&e.claim_id).is_some_and(|(root, _)| *root == e.reproduced_root))
     }
 
     /// The entries due in a batch now: owed, never queued or queued more than the resend delay ago, in
@@ -131,6 +138,40 @@ impl PalwAuditDutyV1 {
 }
 
 impl PalwPanelService {
+    pub(super) fn audit_view_current(
+        &self,
+        session: &kaspa_consensusmanager::ConsensusProxy,
+        view: &audit_view::AuditView,
+        daa: u64,
+    ) -> bool {
+        view.at(daa)
+            && session.with_consensus_api_v1(|c| {
+                self.consensus_manager.is_current_consensus_v1(c)
+                    && view.current(c)
+                    && self.consensus_manager.is_current_consensus_v1(c)
+            })
+    }
+
+    pub(super) fn audit_submission_guard(
+        &self,
+        view: audit_view::AuditView,
+    ) -> kaspa_mining::manager::LocalTransactionSubmissionGuard {
+        let manager = self.consensus_manager.clone();
+        Box::new(move |c| {
+            if !manager.is_current_consensus_v1(c) || !view.current(c) {
+                return Err("audit view changed before submission".into());
+            }
+            let manager = manager.clone();
+            let view = view.clone();
+            Ok(Box::new(move |c| {
+                if !manager.is_current_consensus_v1(c) || !view.current(c) || !manager.is_current_consensus_v1(c) {
+                    return Err("audit view changed before insertion".into());
+                }
+                Ok(())
+            }))
+        })
+    }
+
     /// **One tick of the audit duty** — read the chain's candidates once a DAA, poll the replay in flight
     /// (a verdict: reproduced → owed; refuted → said), start the next replay on turn, and queue one signed
     /// batch of the owed entries on the court queue.
@@ -148,22 +189,57 @@ impl PalwPanelService {
         if self.config.fee_outpoint.is_none() {
             return;
         }
-        if duty.read_at != Some(current_daa) {
-            let candidates = session.clone().spawn_blocking(move |c| c.palw_capacity_audit_candidates_v1(bond_key)).await;
-            duty.refresh(candidates, current_daa);
+        if !duty.read_at.as_ref().is_some_and(|v| self.audit_view_current(session, v, current_daa)) {
+            let instance = session.weak_consensus_api_v1();
+            let snapshot =
+                session.clone().spawn_blocking(move |c| audit_view::AuditView::read(c, instance, current_daa, bond_key)).await;
+            let Some((view, candidates)) = snapshot else { return };
+            if !self.audit_view_current(session, &view, current_daa) {
+                return;
+            }
+            duty.refresh(candidates);
+            duty.read_at = Some(view);
+        }
+        let view = duty.read_at.clone().expect("validated audit read");
+        // The old signature may be carried only if every reproduced entry is unchanged.
+        if let Some((message, _)) = court_outbox.audit.take() {
+            let mut keep = false;
+            court_outbox.retain_pending(|(id, round, responder, object)| {
+                if !palw_audit_queued_v1(*round, *responder, object) {
+                    return true;
+                }
+                let PalwConsensusObjectV2::AuditReceiptBatchV1 { auditor, entries, .. } = object else { return false };
+                keep = *auditor == bond_key
+                    && *id == message
+                    && palw_audit_receipt_batch_message_v1(network_domain, auditor, entries) == message
+                    && duty.still_owed(entries, auditor, current_daa);
+                keep
+            });
+            if keep {
+                court_outbox.audit = Some((message, view.clone()));
+            } else {
+                court_outbox.forget_due(&(message, PALW_AUDIT_QUEUE_ROUND_V1, false));
+            }
         }
         if duty.candidates.is_empty() && duty.replaying.is_none() {
-            court_outbox.retain_pending(|(_, round, responder, object)| !palw_audit_queued_v1(*round, *responder, object));
             return;
         }
         // The replay in flight, polled every tick until it returns.
-        if let Some((claim, key)) = duty.replaying {
-            match duty.replays.poll(&key, current_daa).await {
+        if let Some((started, key)) = &duty.replaying {
+            let claim = started.claim_id;
+            match duty.replays.poll(key, current_daa).await {
                 PalwSeatReplayPollV1::Running => {}
-                PalwSeatReplayPollV1::Absent => duty.replaying = None,
+                PalwSeatReplayPollV1::Absent => {
+                    duty.replaying = None;
+                    duty.routing_owner = None;
+                }
                 PalwSeatReplayPollV1::Done { result, .. } => {
+                    let matches = duty.candidates.contains(started);
                     duty.replaying = None;
                     let routing_owner = duty.routing_owner.take();
+                    if !matches {
+                        return;
+                    }
                     if let Err(why) = self.refresh_native_routing_replay_v2(session, routing_owner.as_ref()) {
                         warn!("[{PALW_PANEL}] claim {claim}: audit native routing context changed: {why}");
                         return;
@@ -220,7 +296,7 @@ impl PalwPanelService {
         let queued =
             court_outbox.pending().iter().any(|(_, round, responder, object)| palw_audit_queued_v1(*round, *responder, object));
         let entries = duty.due_entries(current_daa);
-        if queued || entries.is_empty() {
+        if queued || !duty.still_owed(&entries, &bond_key, current_daa) || !self.audit_view_current(session, &view, current_daa) {
             return;
         }
         let message = palw_audit_receipt_batch_message_v1(network_domain, &bond_key, &entries);
@@ -235,6 +311,7 @@ impl PalwPanelService {
                 *queued = Some(current_daa);
             }
         }
+        court_outbox.audit = Some((message, view));
         court_outbox.set_due(key, current_daa);
         court_outbox.push_pending((
             key.0,
@@ -313,7 +390,7 @@ impl PalwPanelService {
         );
         duty.replays
             .start(key, job.class_id, false, current_daa, Some(reserved), backend, move |b| b.execute_for_verdict(&ctx, &prompt));
-        duty.replaying = Some((claim, key));
+        duty.replaying = Some((candidate.clone(), key));
         duty.routing_owner = routing_owner;
     }
 }
@@ -367,7 +444,7 @@ mod tests {
     #[test]
     fn the_book_batches_owed_receipts_and_forgets_what_left() {
         let mut duty = PalwAuditDutyV1::new();
-        duty.refresh(vec![candidate(1, 1_000, vec![bond(1)], 1), candidate(2, 1_000, vec![bond(1)], 1)], 1_001);
+        duty.refresh(vec![candidate(1, 1_000, vec![bond(1)], 1), candidate(2, 1_000, vec![bond(1)], 1)]);
         duty.owed.insert(Hash64::from_u64_word(2), (Hash64::from_u64_word(0xE2), None));
         duty.owed.insert(Hash64::from_u64_word(1), (Hash64::from_u64_word(0xE1), None));
         let entries = duty.due_entries(1_001);
@@ -377,7 +454,7 @@ mod tests {
         }
         assert!(duty.due_entries(1_002).is_empty(), "not resent within the delay");
         assert_eq!(duty.due_entries(1_004).len(), 2, "resent after it");
-        duty.refresh(vec![candidate(2, 1_000, vec![bond(1)], 1)], 1_005);
+        duty.refresh(vec![candidate(2, 1_000, vec![bond(1)], 1)]);
         assert_eq!(duty.owed.len(), 1, "claim 1 left the candidates (audited): nothing owed for it");
         assert!(duty.next_replay(&bond(1), 1_005).is_some_and(|c| c.claim_id == Hash64::from_u64_word(2)));
     }
@@ -387,7 +464,7 @@ mod tests {
     #[test]
     fn an_unjudged_candidate_is_retried_and_a_judged_one_is_not() {
         let mut duty = PalwAuditDutyV1::new();
-        duty.refresh(vec![candidate(1, 1_000, vec![bond(1)], 1)], 1_000);
+        duty.refresh(vec![candidate(1, 1_000, vec![bond(1)], 1)]);
         let id = Hash64::from_u64_word(1);
         duty.verdicts.insert(id, PalwAuditVerdictV1::Unjudged { retry_at: 1_000 + PALW_AUDIT_RETRY_DAA_V1 });
         assert!(duty.next_replay(&bond(1), 1_001).is_none(), "not within the retry delay");
@@ -404,5 +481,55 @@ mod tests {
         let c = candidate(1, 1_000, vec![bond(1)], 1);
         assert!(!palw_audit_starved_v1(&c, 1_000 + PALW_AUDIT_STARVED_DAA_V1 - 1));
         assert!(palw_audit_starved_v1(&c, 1_000 + PALW_AUDIT_STARVED_DAA_V1));
+    }
+
+    #[test]
+    fn one_settled_claim_rejects_the_batch_but_preserves_other_work() {
+        let mut duty = PalwAuditDutyV1::new();
+        let a = candidate(1, 1000, vec![bond(1)], 1);
+        let b = candidate(2, 1000, vec![bond(1)], 1);
+        duty.refresh(vec![a.clone(), b.clone()]);
+        for row in [&a, &b] {
+            duty.owed.insert(row.claim_id, (row.job.execution_root, None));
+        }
+        let batch = duty.due_entries(1001);
+        assert!(duty.still_owed(&batch, &bond(1), 1001));
+        assert!(!duty.still_owed(&batch, &bond(2), 1001));
+        assert!(!duty.still_owed(&batch, &bond(1), 999));
+        duty.refresh(vec![b]);
+        assert!(!duty.still_owed(&batch, &bond(1), 1001));
+        assert!(duty.still_owed(&duty.due_entries(1001), &bond(1), 1001));
+    }
+    #[test]
+    fn same_claim_id_and_execution_root_do_not_retain_a_changed_job() {
+        let mut duty = PalwAuditDutyV1::new();
+        let a = candidate(1, 1000, vec![bond(1)], 1);
+        duty.refresh(vec![a.clone()]);
+        duty.owed.insert(a.claim_id, (a.job.execution_root, None));
+        duty.verdicts.insert(a.claim_id, PalwAuditVerdictV1::Reproduced);
+        let mut replacement = a.clone();
+        replacement.job.accepted_block = Hash64::from_u64_word(55);
+        duty.refresh(vec![replacement]);
+        assert!(!duty.candidates.contains(&a));
+        assert!(duty.owed.is_empty() && duty.verdicts.is_empty());
+        assert!(duty.next_replay(&bond(1), 1001).is_some());
+    }
+    #[test]
+    fn a_receipt_requires_the_right_root_and_remaining_turn() {
+        let mut a = candidate(1, 1000, vec![bond(2), bond(1)], 1);
+        let mut entry = PalwAuditEntryV1 { claim_id: a.claim_id, reproduced_root: a.job.execution_root };
+        let offered = |row: &PalwAuditCandidateV1, entry: &PalwAuditEntryV1, d| {
+            audit_view::offered(std::slice::from_ref(entry), std::slice::from_ref(row), &bond(1), d)
+        };
+        assert!(!offered(&a, &entry, 1029));
+        assert!(offered(&a, &entry, 1030));
+        a.receipted.push(bond(2));
+        assert!(!offered(&a, &entry, 1030));
+        a.k_aud = 2;
+        a.receipted[0] = bond(1);
+        assert!(!offered(&a, &entry, 1030));
+        a.receipted.clear();
+        entry.reproduced_root = Hash64::default();
+        assert!(!offered(&a, &entry, 1030));
     }
 }

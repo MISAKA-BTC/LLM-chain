@@ -77,6 +77,7 @@ pub(crate) mod source_support;
 
 mod answer_accounting;
 mod attempt_answer;
+mod audit_view;
 mod collector;
 mod court_progress;
 mod ingress;
@@ -7474,6 +7475,20 @@ impl PalwPanelService {
                     continue;
                 }
             };
+            let audit_view = if matches!(object, PalwConsensusObjectV2::AuditReceiptBatchV1 { .. }) {
+                let Some((message, view)) = &court_outbox.audit else { continue };
+                if *message != session_id || !palw_audit_duty::palw_audit_queued_v1(round, mine_is_responder, &object) {
+                    continue;
+                }
+                Some(view.clone())
+            } else {
+                None
+            };
+            let audit_current = || audit_view.as_ref().is_none_or(|view| self.audit_view_current(session, view, current_daa));
+            if !audit_current() {
+                unsent.push((session_id, round, mine_is_responder, object));
+                continue;
+            }
             let provider = match stamp {
                 None => None,
                 Some(stamp) => {
@@ -7541,6 +7556,10 @@ impl PalwPanelService {
                 continue;
             };
             // Funding may await RPC work. Revalidate before the carrier signer.
+            if !audit_current() {
+                unsent.push((session_id, round, mine_is_responder, object));
+                continue;
+            }
             if let Err(why) = court_outbox.refresh_rider(&object, &self.consensus_config.params, session) {
                 warn!("[{PALW_PANEL}] rider native work withheld before carrier signing: {why}");
                 if court_outbox::rider_refusal_should_retry_v2(&why) {
@@ -7577,7 +7596,12 @@ impl PalwPanelService {
                     let Ok(provider_session) = provider_check() else { continue };
                     let (submit_session, submit_daa) =
                         provider_session.as_ref().map_or((session, current_daa), |(active, daa)| (active, *daa));
-                    let guard = provider.map(|(stamp, stage)| self.provider_da_submission_guard(stamp.clone(), stage));
+                    let guard = match (provider, audit_view) {
+                        (Some((stamp, stage)), None) => Some(self.provider_da_submission_guard(stamp.clone(), stage)),
+                        (None, Some(view)) => Some(self.audit_submission_guard(view)),
+                        (None, None) => None,
+                        (Some(_), Some(_)) => continue,
+                    };
                     let submission = match court_outbox.current_source_then(&object, session, || {
                         self.submit_prepared_carrier_with_guard_v1(submit_session, prepared_carrier, guard)
                     }) {
