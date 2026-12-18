@@ -116,6 +116,8 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
 1. `proposal` の条件は `proposalId` と `deadlineExclusive`。提案には紐付けの釣銭、開示には登録の釣銭を使い、一括で予約する。紐付け取引がマージされた場合も、選択枝での受理とその子を照合する。専用の同意資金は転用しない。
 2. 提案と開示の受理後、[投票処理](../../../scripts/ops/testnet12_mad2_ballots.py)で4台の提案を照合し、3席の署名を検証する。`vote` には返却された `assembly` をそのまま渡し、提案の釣銭を使用する。支出先の指定や署名の差し替えを許可しない。
 3. [発行先](../../../scripts/ops/testnet12_mad2_issuer.py)の `model-fees` は送信しない。応答を失った場合は元の案件・期限、署名時の先端が選択履歴にあること、未使用の入力を再確認し、完了記録と一致する原本だけを回収する。記録が途中で切れた場合は保全し、自動で再署名しない。予約済みなら既存DBから復元する。送信の前に先端、mempoolと受理済み取引を確認する。
+4. 案件の投票期限を初回の役務終端以下とし、投票前に選択枝の証拠期限が元の投票期限＋64 DAAであることを確認する。応答消失からの復旧で署名済み原本を取得できても、heartbeatの指定親が既に変わっていればそのまま公開できない。指定親を書き換えず、収録・受理と入力の使用状況を調べる。
+5. 集約票の受理を確認したら、[決定確認](../../../scripts/ops/testnet12_mad2_decision.py)の `collect(args, peers, observe=observe)` に同じ予算DB・候補、4台のRPC、[稼働状態を照合する処理](../../../scripts/ops/testnet12_mad2_running.py)を渡す。`yes` はその案件への決定、`candidateMiningAuthorized` は同じ候補の賛成決定が有効で、採掘許可も確認できた場合に限る。既存の別世代の認可を新規案件へ流用しない。資本配賦、Job、Claim、受賞・決済は別に実測する。
 
 ### 5取引の署名前入力
 

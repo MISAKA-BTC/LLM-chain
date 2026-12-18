@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 17:46 JST**　[初回委員の任期と決定後の4台照合](docs/maintenance/testnet12-palw-sessions-1218.md#decision326)。4台復帰後に登録・同意、提案と集約票の受理経路を確認し、案件ごとに投票結果と採掘認可を照合する。
+
 **12月18日 17:36 JST**　[1.7Bの提案・開示・集約票の費用と紐付け受理の確認](docs/maintenance/testnet12-palw-sessions-1218.md#fees325)。Linux回帰用ビルド中。4台復帰・実親の確認後に登録、提案と開示、正規3票の受理、認可を順に確認する。
 
 **12月18日 17:21 JST**　[4台に1.7Bの投票資料を配置、隔離鍵の3席全4通りを検証](docs/maintenance/testnet12-palw-sessions-1218.md#ballots324)。Linux型検査成功、回帰用ビルド中。公開稼働3台で選択DAA 31,913一致。MAD2未登録、投票0件、採掘認可0/7。

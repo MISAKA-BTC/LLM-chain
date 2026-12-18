@@ -1,0 +1,234 @@
+{
+  "build": {
+    "nodeStopped": true,
+    "observed": "2026-12-18T17:45:33+09:00",
+    "phase": "compiling kaspad regression tests",
+    "releaseReady": false,
+    "source": "d5390e9316250a653c6dcc225e08e7c2f62485cf"
+  },
+  "isolated": {
+    "acceptedMaxVotingOffsetDaa": 4096,
+    "evidenceOffsetFromVotingDeadlineDaa": 64,
+    "logSha256": "c4da24043519483b3e71af5acce58e2a9ce55143baf917993752f11e69c23c13",
+    "mutations": [
+      "commitment",
+      "anchor",
+      "decision",
+      "decision marker",
+      "truncated",
+      "duplicate slot"
+    ],
+    "newSignaturesForPublicNetwork": false,
+    "regressions": 202,
+    "rustFixtureSha256": "a927d0ee38ebeb11492cad0796d1168d2e90b4e70bfea87f3d3e3835be87673d",
+    "syntheticPeers": [
+      "approved",
+      "rejected",
+      "approved with mining paused",
+      "stopped",
+      "different peer or import",
+      "altered accepted bytes",
+      "opposing quorums",
+      "changed decision branch",
+      "changed evidence end"
+    ],
+    "threeOfFour": [
+      {
+        "bytes": 24346,
+        "changedRejected": 6,
+        "originalRustMarker": true,
+        "slots": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "bytes": 24346,
+        "changedRejected": 6,
+        "originalRustMarker": true,
+        "slots": [
+          0,
+          2,
+          3
+        ]
+      },
+      {
+        "bytes": 24346,
+        "changedRejected": 6,
+        "originalRustMarker": true,
+        "slots": [
+          0,
+          1,
+          3
+        ]
+      },
+      {
+        "bytes": 24346,
+        "changedRejected": 6,
+        "originalRustMarker": true,
+        "slots": [
+          0,
+          1,
+          2
+        ]
+      }
+    ]
+  },
+  "network": "testnet-12",
+  "opsCommit": "93cc9e359534f919e82df0eedca84531505b07df",
+  "pending": [
+    "integrated release",
+    "four running nodes",
+    "FirstEnrollmentV1 and owner consents",
+    "live proposal and three-seat decision",
+    "mining authorization and operation"
+  ],
+  "public": {
+    "additionalSignatures": 0,
+    "additionalSpendSompi": 0,
+    "authorized": 0,
+    "decisionCount": 0,
+    "first": {
+      "block": "fd69e3586a606fba57e6603eac7ad8803eeb2c1f5b3d6dbbd9d1532fc1828f221959b9cc69502c648c6718c7c89f39917d3dc9e53cc82e90bffe148b26a92b4b",
+      "observed": "2026-12-18T17:41:38+09:00",
+      "selectedDaa": 31921,
+      "virtualDaa": 31921
+    },
+    "fullModelViewsEqual": true,
+    "ignoredMovingObservation": true,
+    "liveFourPeerDecisionVerified": false,
+    "matchingPeers": 3,
+    "miningAuthorized": 0,
+    "modelViews": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "authorized": false,
+        "burnPaused": false,
+        "commonAdmissionActive": true,
+        "effectiveAdmissionYes": null,
+        "marketExists": false,
+        "marketMigrationPending": false,
+        "marketMigrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "modelViewSha256": "d6ff690a0ceb4f3e577fb7c0b564b2887a46f69a67bc9d76f6ad523f7193a6e4",
+        "nextAllocationBoundaryDaa": 32080,
+        "nowDaa": 31923,
+        "selectedAllocationEpoch": 18,
+        "selectedEpochAllocation": null,
+        "stopped": false
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "authorized": false,
+        "burnPaused": false,
+        "commonAdmissionActive": true,
+        "effectiveAdmissionYes": null,
+        "marketExists": false,
+        "marketMigrationPending": false,
+        "marketMigrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "modelViewSha256": "463822b4df94e1b17d8515a34a97e9ace1ffbbf3de0e76ac6debaed1d683179b",
+        "nextAllocationBoundaryDaa": 32080,
+        "nowDaa": 31923,
+        "selectedAllocationEpoch": 18,
+        "selectedEpochAllocation": null,
+        "stopped": false
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "authorized": false,
+        "burnPaused": false,
+        "commonAdmissionActive": true,
+        "effectiveAdmissionYes": null,
+        "marketExists": false,
+        "marketMigrationPending": false,
+        "marketMigrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "modelViewSha256": "3e50d3aba9c62481b61a7d7d5710c431ffdab26cc8ce63b3ff20db713dd2ff8f",
+        "nextAllocationBoundaryDaa": 32080,
+        "nowDaa": 31923,
+        "selectedAllocationEpoch": 18,
+        "selectedEpochAllocation": null,
+        "stopped": false
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "authorized": false,
+        "burnPaused": false,
+        "commonAdmissionActive": true,
+        "effectiveAdmissionYes": null,
+        "marketExists": false,
+        "marketMigrationPending": false,
+        "marketMigrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "modelViewSha256": "f8d2c818ba34fd5ba9c7f7036409ac12e958dfea7101f846d5e11b61e417fcb3",
+        "nextAllocationBoundaryDaa": 32080,
+        "nowDaa": 31923,
+        "selectedAllocationEpoch": 18,
+        "selectedEpochAllocation": null,
+        "stopped": false
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "authorized": false,
+        "burnPaused": false,
+        "commonAdmissionActive": true,
+        "effectiveAdmissionYes": null,
+        "marketExists": false,
+        "marketMigrationPending": false,
+        "marketMigrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "modelViewSha256": "2ec324b7333d8b817d15b486f158fc327950202126b01896a941d4d8da13bf1e",
+        "nextAllocationBoundaryDaa": 32080,
+        "nowDaa": 31923,
+        "selectedAllocationEpoch": 18,
+        "selectedEpochAllocation": null,
+        "stopped": false
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "authorized": false,
+        "burnPaused": false,
+        "commonAdmissionActive": true,
+        "effectiveAdmissionYes": null,
+        "marketExists": false,
+        "marketMigrationPending": false,
+        "marketMigrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "modelViewSha256": "fb416fcede713b5b20a6f812eaa276f2ebe8fb19d2088193411af88a2c4467f6",
+        "nextAllocationBoundaryDaa": 32080,
+        "nowDaa": 31923,
+        "selectedAllocationEpoch": 18,
+        "selectedEpochAllocation": null,
+        "stopped": false
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "authorized": false,
+        "burnPaused": false,
+        "commonAdmissionActive": true,
+        "effectiveAdmissionYes": null,
+        "marketExists": false,
+        "marketMigrationPending": false,
+        "marketMigrationWaitingClaim": null,
+        "miningAuthorized": false,
+        "modelViewSha256": "4db4ff42abba7870a43095ea3d83c6a637cf3d6eb92b0aaaa0edde756196968c",
+        "nextAllocationBoundaryDaa": 32080,
+        "nowDaa": 31923,
+        "selectedAllocationEpoch": 18,
+        "selectedEpochAllocation": null,
+        "stopped": false
+      }
+    },
+    "models": 7,
+    "proposalCount": 0,
+    "registered": false,
+    "second": {
+      "block": "3226ffb26af47ec6a2ca894366f20573693a7a1784c7ce252d53e8b335818f45d84151864abf12faf0506c0dcddee95e9e6f9fb3e304d718a5618894bdfeea7f",
+      "observed": "2026-12-18T17:44:20+09:00",
+      "selectedDaa": 31922,
+      "virtualDaa": 31922
+    },
+    "smol17": {
+      "bindingConfirmed": true,
+      "inventoryMatches": true,
+      "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "registrantMatches": true
+    },
+    "trackedUtxosAndReservesUnchanged": true
+  }
+}
