@@ -1,7 +1,8 @@
-"""Attribute the first skipped preparation point only at timing-compatible paid closes.
+"""Compare TB1 paired preparation and close windows after the deployed checkpoint.
 
-Use four peers' selected headers and their overlap with previously verified
-three-peer bodies. Replay one immediate deferral only, never change the plan.
+Match four peers' selected headers to three peers' verified bodies. Separate
+the first skipped point with immediate rejoin from the multi-step projection.
+Neither changes any signed schedule or supplies input to a signer.
 """
 from bisect import bisect_left
 from collections import Counter
@@ -11,8 +12,8 @@ import json
 import sys
 
 from testnet12_tb1_cut_bodies import ClockReplay, E, collect, digest, edges, load_section, project, read, require, verify_bodies
-from testnet12_tb1_ready_room import stage_rates
-from testnet12_tb1_history import paid_closes, paired_after_cut
+from testnet12_tb1_ready_room import LOADS, stage_rates
+from testnet12_tb1_history import distribution, paid_closes, paired_after_cut
 
 
 def first_gap(rows, merges, clocks, origin, cuts, result):
@@ -61,6 +62,21 @@ def extend(root, suffix, rows, blocks, bodies):
     for key in blocks.keys() & extra.keys():
         require(blocks[key] == extra[key] and bodies[key] == raw[key], "changed body across boundary")
     return blocks | extra, bodies | raw
+
+
+def capacity_limits(samples):
+    """Optimistic pooled bounds within each purpose, never transfer real reservations."""
+    names = ("complaint", "correction", "consistency", "ready")
+    require(samples and all(set(row) == {"EXEC", "PANEL"} and
+                            all(len(values) == 4 and all(type(n) is int and n > 0 for n in values)
+                                for values in row.values()) for row in samples), "invalid stage capacity")
+    totals = [min(sum(row[p]) for p in ("EXEC", "PANEL")) for row in samples]
+    common = [[min(a, b) for a, b in zip(row["EXEC"], row["PANEL"], strict=True)] for row in samples]
+    return dict(samples=len(samples),
+                commonByStage={key: distribution([row[i] for row in common]) for i, key in enumerate(names)},
+                smallerPurposeTotal=distribution(totals),
+                pooledUpperBound={label: sum(k >= sum(LOADS[label]) for k in totals)
+                                  for label in ("fourContestedDealers", "independentMaxima")})
 
 
 def review(history, root, profile, suffix):
@@ -125,8 +141,12 @@ def review(history, root, profile, suffix):
         offsets = sorted(deadlines)
         projections[name] = project(rows, merges, offsets, [deadlines[n] for n in offsets],
                                     clocks, plan=rounds, origins=outcome["trials"][name]["origins"])
-    replay = clocks.run(binary, profile, rates, width)
+    replay = clocks.run(binary, profile, rates, width, record_slots=True)
     for name, g in projections.items():
+        slots = g.pop("stageCapacity", [])
+        require(len(slots) == g["timingOnly"], "missing stage samples")
+        if slots:
+            g["capacityLimits"] = capacity_limits(slots)
         require(g["exactObserved"] == outcome["trials"][name]["exactTwelve"]
                 and g["clockConsistentWithDeferral"] + g["clockChanged"] + g["traceUnsupported"]
                 == g["projectedWithDeferral"], "unaccounted clock replay")

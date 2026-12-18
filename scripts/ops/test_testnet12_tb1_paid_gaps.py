@@ -52,3 +52,17 @@ class SuffixTests(TestCase):
                     else:
                         with self.assertRaises(ValueError):
                             extend(*args)
+
+
+class PaidStageBounds(TestCase):
+    def test_total_uses_the_smaller_purpose_without_mixing_stages(self):
+        from testnet12_tb1_paid_gaps import capacity_limits
+
+        row = dict(EXEC=[40, 20, 20, 16], PANEL=[48, 4, 12, 16])
+        result = capacity_limits([row])
+        self.assertEqual(result["smallerPurposeTotal"]["max"], 80)
+        self.assertEqual(result["commonByStage"]["complaint"]["max"], 40)
+        self.assertEqual(result["pooledUpperBound"], dict(fourContestedDealers=1, independentMaxima=0))
+        for invalid in ([], [dict(row, PANEL=[48, 4, 12])], [dict(row, EXEC=[True, 4, 12, 16])]):
+            with self.assertRaises(ValueError):
+                capacity_limits(invalid)

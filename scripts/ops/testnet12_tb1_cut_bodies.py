@@ -88,7 +88,7 @@ def edges(trace, blocks, checked):
     return result
 
 
-def intake(trace, start, deferred, plan, result, rates, final_width):
+def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False):
     """Test EXEC publication and Original intake at exact projected closes."""
     rows = [(None, blue - deferred.get(i - 1, 0), daa, stamp)
             for i, (_, blue, daa, stamp) in enumerate(trace) if i >= start]
@@ -118,8 +118,14 @@ def intake(trace, start, deferred, plan, result, rates, final_width):
         return "lateFinal"
     # Necessary record limits only. No inference about signatures,
     # available seats or actual block space under concurrent load.
-    slots = [min((by_score[row["vssAndFreezeBlue"][i+1]] - by_score[row["vssAndFreezeBlue"][i]]) * rates[name][i]
-                 for name, row in (("EXEC", ex), ("PANEL", panel))) for i in range(4)]
+    capacity = {}
+    for name, row in (("EXEC", ex), ("PANEL", panel)):
+        cuts = row["vssAndFreezeBlue"][:5]
+        capacity[name] = [(by_score[b] - by_score[a]) * rate
+                          for (a, b), rate in zip(pairwise(cuts), rates[name], strict=True)]
+    slots = [min(a, b) for a, b in zip(capacity["EXEC"], capacity["PANEL"], strict=True)]
+    if record_slots:
+        result.setdefault("stageCapacity", []).append(capacity)
     for label, need in LOADS.items():
         if all(n >= m for n, m in zip(slots, need, strict=True)):
             result["fits_" + label] += 1
@@ -191,7 +197,7 @@ class ClockReplay:
         elif plan is not None:
             self.unchanged.append((result, start, plan))
 
-    def run(self, binary, profile, rates, final_width):
+    def run(self, binary, profile, rates, final_width, *, record_slots=False):
         require(sha256(profile.read_bytes()).hexdigest() == "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
                 "wrong public parameters")
         data = b"".join(json.dumps(k).encode() + b"\n" for k in self.cases)
@@ -221,7 +227,8 @@ class ClockReplay:
             else:
                 result["clockConsistentWithDeferral"] += 1
                 if plan is not None:
-                    result[intake(self.trace, start, deferred, plan, result, rates, final_width)] += 1
+                    result[intake(self.trace, start, deferred, plan, result, rates, final_width,
+                                  record_slots=record_slots)] += 1
         return dict(historicalMatches=len(usable), excludedFirstScore=len(self.baseline) - len(usable),
                     distinctInputs=len(answers), attemptTicks=sorted({a[2] for a in answers}),
                     assumesAllRecentMembersInWindow=True, answersSha256=digest(answers))
