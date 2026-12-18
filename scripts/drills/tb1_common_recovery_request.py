@@ -1229,6 +1229,40 @@ def review_public_timing(proposal, samples, depths):
     return review
 
 
+def replay_calendar_peak(modeled, proposal, successor, rolling):
+    calendars = [calendar_capacity(modeled, *assignment_windows(modeled, p, 0, p['validFromDaa']),
+                                   require_fit=False)['required'] for p in (proposal, successor)]
+    for previous, following, oldest in ((proposal, successor, None), (successor, rolling, proposal)):
+        report = certificate_overlap_capacity(modeled, previous, following, initial=oldest, require_fit=False)
+        calendars.extend((report['required'], report['withPredecessorCaseStillOpen']['required']))
+        if oldest is not None:
+            calendars.append(report['withInitialAndPredecessorCasesStillOpen']['required'])
+    return [max(column) for column in zip(*calendars, strict=True)]
+
+
+def projected_replay_calendar(profile, proposal, successor, rolling, initial_bounds, successor_bounds):
+    """Conservative per-replay projections, not measured costs or new admission rules."""
+    # Each phase must cover either generation. Keep the adopted reservations
+    # as floors. Only the local diagnostic copy is changed.
+    phases = {p: [list(row) for row in rows] for p, rows in profile['phases'].items()}
+    stages = {}
+    for purpose, phase, key in (('EXEC', 5, 'jointReadyReservation'), ('ROLE', 5, 'roleReadyReplay'),
+                                ('ROLE', 7, 'rolePublicationReplay')):
+        def bounds(replay):
+            return joint_ready_reservation(profile, replay) if purpose == 'EXEC' else replay[key]
+        row = phases[purpose][phase]
+        work, io = row[2:4]
+        a, b = bounds(initial_bounds), bounds(successor_bounds)
+        row[2] = max(work, a['signatureChecksUpperBound'], b['signatureChecksUpperBound'])
+        row[3] = max(io, a['projectedReadBytes'], b['projectedReadBytes'])
+        stages[key] = dict(purpose=purpose, phase=phase, reservedWorkUnits=work, reservedReadBytes=io,
+                           additionalSignatureChecks=row[2]-work, additionalReadBytes=row[3]-io)
+    work, io = replay_calendar_peak(dict(profile, phases=phases), proposal, successor, rolling)[2:4]
+    return dict(stages=stages, peakWorkUnits=work, peakReadBytes=io,
+                additionalPartitionWork=max(0, work-profile['partition'][2]),
+                additionalPartitionBytes=max(0, io-profile['partition'][3]))
+
+
 def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None):
     """Open CommonRoleTerms and the fixed Borsh ScheduleOpening for the first ordinary handover."""
     fields(terms, 'next_suite next_schedule service_from_daa service_until_exclusive evidence_until_exclusive exposure_sompi max_candidates')
@@ -1320,15 +1354,12 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
             stages[5] = list(stages[5])
             stages[5][3] = needed
             modeled = dict(profile, phases=dict(profile['phases'], EXEC=stages))
-            peak = max(calendar_capacity(modeled, *assignment_windows(modeled, p, 0, p['validFromDaa']),
-                                         require_fit=False)['required'][3] for p in (proposal, successor))
-            for previous, following, oldest in ((proposal, successor, None), (successor, rolling, proposal)):
-                overlap = certificate_overlap_capacity(modeled, previous, following, initial=oldest, require_fit=False)
-                peak = max(peak, overlap['required'][3], overlap['withPredecessorCaseStillOpen']['required'][3])
-                if oldest is not None:
-                    peak = max(peak, overlap['withInitialAndPredecessorCasesStillOpen']['required'][3])
+            # Preserve the historical EXEC-only comparison alongside the combined estimate.
+            peak = replay_calendar_peak(modeled, proposal, successor, rolling)[3]
             review['projectedIoCalendar'] = dict(execPhase5Bytes=needed, peakReservedReadBytes=peak,
                                                 additionalPartitionBytes=max(0, peak - profile['partition'][3]))
+            review['projectedReplayCalendar'] = projected_replay_calendar(
+                profile, proposal, successor, rolling, initial_replay, replay)
             review['rollingRetentionFloor'] = rolling_retention_floor(profile, rounds, evidence, daa_stride, blue_stride)
     return review
 

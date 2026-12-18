@@ -452,6 +452,19 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertEqual(calendar['execPhase5Bytes'], initial['projectedReadBytes'])
             self.assertGreater(calendar['peakReservedReadBytes'], calendar['execPhase5Bytes'])
             self.assertEqual(calendar['additionalPartitionBytes'], calendar['peakReservedReadBytes'] - profile['partition'][3])
+            combined = report['roleContinuation']['projectedReplayCalendar']
+            self.assertGreaterEqual(combined['peakReadBytes'], calendar['peakReservedReadBytes'])
+            self.assertEqual(combined['additionalPartitionBytes'], combined['peakReadBytes'] - profile['partition'][3])
+            stages = combined['stages']
+            self.assertEqual(stages['jointReadyReservation']['additionalReadBytes'], initial['additionalBytesForProjectedBound'])
+            for key, phase in (('roleReadyReplay', 5), ('rolePublicationReplay', 7)):
+                stage = stages[key]
+                work, io = profile['phases']['ROLE'][phase][2:4]
+                self.assertEqual((stage['phase'], stage['reservedWorkUnits'], stage['reservedReadBytes']), (phase, work, io))
+                bounds = [r.joint_ready_replay_bounds(plan['rounds'], r.public_capacity_review(
+                    plan['rounds'], signature_bytes=r.COMMON_SIGNATURE_BYTES))[key], report['roleContinuation'][key]]
+                self.assertEqual(stage['additionalReadBytes'], max(io, *(x['projectedReadBytes'] for x in bounds))-io)
+                self.assertEqual(stage['additionalSignatureChecks'], max(work, *(x['signatureChecksUpperBound'] for x in bounds))-work)
             self.assertGreater(initial['projectedReadBytes'], rolling['projectedReadBytes'])
             self.assertGreater(initial['signatureChecksUpperBound'], rolling['signatureChecksUpperBound'])
             self.assertIn('required', report['roleContinuation']['singleAssignmentCapacity'])
