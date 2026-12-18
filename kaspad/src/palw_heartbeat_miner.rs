@@ -970,8 +970,14 @@ impl PalwHeartbeatMinerService {
         };
         // Peer blocks do not participate in the local turn. Recheck the
         // immutable ordinary heartbeat after native preflight as well.
+        // Identical parents in an old consensus instance are insufficient.
+        let same_consensus = || {
+            let active = self.consensus_manager.consensus().unguarded_session();
+            session.with_consensus_api_v1(|old| active.with_consensus_api_v1(|new| std::ptr::eq(old, new)))
+        };
         if local_turn.is_some() && ordinary && !local_packet
-            && !crate::palw_producer::local_template_current(session, carrier_parent, block.header.direct_parents()).await
+            && (!crate::palw_producer::local_template_current(session, carrier_parent, block.header.direct_parents()).await
+                || !same_consensus())
         {
             return Ok(PassOutcomeV1::Superseded);
         }
@@ -979,35 +985,24 @@ impl PalwHeartbeatMinerService {
         // replacement. A superseded attempt must leave both journals untouched.
         if let Some(publication) = publication {
             let path = self.local_mad2_path.as_deref().expect("operator packet path");
-            if !publication.current(session, path, &self.flow_context.config.params, carrier_parent, &block)
-                .await.map_err(|e| e.to_string())?
-            {
-                return Ok(PassOutcomeV1::Superseded);
-            }
-            let current = self.consensus_manager.consensus().unguarded_session();
-            if !session.with_consensus_api_v1(|observed| current.with_consensus_api_v1(|active| std::ptr::eq(observed, active))) {
-                return Ok(PassOutcomeV1::Superseded);
-            }
-            #[cfg(feature = "private-integration-clock")]
-            if let (Some(permit_path), Some(permit)) = (&self.historical_permit_path, permit)
-                && read_historical_heartbeat_permit(permit_path).ok() != Some(permit)
-            {
-                return Ok(PassOutcomeV1::Superseded);
-            }
-            publication.record_child(path, carrier_parent, hash)
-                .map_err(|e| format!("local MAD2 submission journal unavailable: {e}"))?;
-            // The durable intent and directory flush can race a packet withdrawal,
-            // parent change or import. Never publish stale work after that wait.
-            if publication.is_first() {
-                if !publication.current(session, path, &self.flow_context.config.params, carrier_parent, &block)
-                    .await.map_err(|e| e.to_string())?
+            // Any local carrier can be withdrawn while the child pointer is
+            // written. Check the same packet, import and parents on both sides.
+            let current = || async {
+                if !publication.current(session, path, &self.flow_context.config.params, carrier_parent, &block).await? {
+                    return Ok(false);
+                }
+                #[cfg(feature = "private-integration-clock")]
+                if let (Some(permit_path), Some(permit)) = (&self.historical_permit_path, permit)
+                    && read_historical_heartbeat_permit(permit_path).ok() != Some(permit)
                 {
-                    return Ok(PassOutcomeV1::Superseded);
+                    return Ok(false);
                 }
-                let current = self.consensus_manager.consensus().unguarded_session();
-                if !session.with_consensus_api_v1(|observed| current.with_consensus_api_v1(|active| std::ptr::eq(observed, active))) {
-                    return Ok(PassOutcomeV1::Superseded);
-                }
+                Ok(same_consensus())
+            };
+            if !submitted_child::record_current(path, carrier_parent.as_bytes(), hash.as_bytes(), current, || {
+                publication.record_child(path, carrier_parent, hash)
+            }).await.map_err(|e| format!("local MAD2 submission journal or authorization unavailable: {e}"))? {
+                return Ok(PassOutcomeV1::Superseded);
             }
         }
         // Journal before submission so reopening the same private clock after a process exit
