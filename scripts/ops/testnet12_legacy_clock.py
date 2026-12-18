@@ -12,7 +12,53 @@ from testnet12_income_window import digest64, require, same, uint, unique_object
 from testnet12_mad2_seats import OWNERS
 
 
-def coverage(audit, copies, services):
+def replay_inputs(audit, views, details):
+    """Match immutable job data to the native duty loop and the earlier RPC.
+    The second detail sample can be later. It must agree on all original terms.
+    """
+    jobs = audit["legacyDuties"]["jobs"]
+    operators = audit["legacyDuties"]["operators"]
+    require(audit["legacyDuties"]["replayed"] is False and len(details) == audit["copies"]
+            and all(same(row, details[0]) for row in details), "inconsistent detail readers")
+    cp, observations = details[0]["cp"], details[0]["views"]
+    ids = {key for key, row in views.items() if row["phase"] == "receipt_licensed"}
+    require(uint(cp["daa"]) and cp["daa"] >= audit["daa"] and digest64(cp["block"])
+            and len(observations) == len(ids) and ids == set(jobs) == {r["claim"]["claimId"] for r in observations},
+            "missing legacy duty or duplicate claim")
+    tx, = {r["bondTransactionId"] for r in json.loads(OWNERS.read_bytes())["candidates"]}
+    require(set(operators) == {tx+":"+str(i) for i in range(8)}
+            and all(set(rows) <= ids for rows in operators.values()), "wrong audit operator inventory")
+    seats, lags = Counter(), Counter()
+    for doc in observations:
+        row = doc["claim"]
+        key = row["claimId"]
+        job, view = jobs[key], views[key]
+        require(doc["tipBlock"] == cp["block"] and doc["tipDaa"] == cp["daa"] and doc["nowDaa"] == cp["nowDaa"]
+                and doc["awaitsCapacityAudit"] is True and doc["gateCGoverns"] is True
+                and job["header"] == row["acceptedBlock"] and job["acceptedDaa"] == row["acceptedDaa"]
+                and job["acceptedBlue"] == row["acceptedBlueScore"] and job["licensed"] == row["phaseDaa"] == view["phaseDaa"]
+                and job["producer"] == row["executorBond"] == view["bond"] and job["class"] == row["classId"] == view["classId"]
+                and job["retainedUntil"] == doc["courtClocks"]["traceRetentionDaa"] >= cp["nowDaa"]
+                and row["phase"] == view["phase"] and job["freePrompt"] is row["freePrompt"] is job["heldToFinal"] is False
+                and job["prefillDraw"] is True and all(digest64(job[k]) for k in ("header","baseAnchor","execution","trace","output","artifact")),
+                "changed original terms or no replay input")
+        eligible = {bond for bond, rows in operators.items() if key in rows and rows[key] is True}
+        require(eligible == set(view["capacityAudit"]["additionalEligibleBonds"])
+                and job["required"] == 2 and len(job["received"]) == len(row["seats"]) == 1
+                and {job["received"][0], row["seats"][0]} == {tx+":0", tx+":7"},
+                "inconsistent audit turn, Panel seat or first receipt")
+        seats[row["seats"][0].split(":")[1]] += 1
+        lags[(job["acceptedDaa"]-job["sourceDaa"], job["acceptedBlue"]-job["sourceBlue"])] += 1
+    require(len({job["artifact"] for job in jobs.values()}) == 1
+            and all(len({job[k] for job in jobs.values()}) == len(ids) for k in ("header", "baseAnchor")),
+            "different artifact or repeated original block")
+    return dict(detailDaa=cp["daa"], detailBlock=cp["block"], panelSeats=dict(seats),
+                distinctHeaders=len(ids), distinctBaseAnchors=len(ids),
+                acceptanceOffsets=[dict(daa=d, blue=b, count=n) for (d, b), n in sorted(lags.items())],
+                artifact=next(iter(jobs.values()))["artifact"], replayVerified=False)
+
+
+def coverage(audit, copies, services, details):
     require(len(copies) == audit["copies"] in (3, 4) and all(same(copies[0], r) for r in copies),
             "different lifecycle observations")
     cp, views = copies[0]["cp"], copies[0]["views"]
@@ -73,7 +119,8 @@ def coverage(audit, copies, services):
             final_votes.append(cert["approvals"])
         counts[view["phase"]] += 1
     require(counts["receipt_licensed"] and final_votes, "missing legacy cohort")
-    return dict(block=cp["block"], daa=cp["daa"], copies=len(copies), licensed=counts["receipt_licensed"],
+    inputs = replay_inputs(audit, {row["claimId"]: row for row in views}, details)
+    return dict(block=cp["block"], daa=cp["daa"], copies=len(copies), replayInputs=inputs, licensed=counts["receipt_licensed"],
                 notCertified=len(final_votes), approvals=sorted(final_votes), threshold=41,
                 configuredCarrierCount=len(running), insufficientUnderConfiguration=shortfalls,
                 additionalByBondIndex=dict(sorted(positions.items())), executionVerified=False)
