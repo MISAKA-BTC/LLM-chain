@@ -980,8 +980,23 @@ impl PalwHeartbeatMinerService {
             {
                 return Ok(PassOutcomeV1::Superseded);
             }
+            publication.reserve_first(path, carrier_parent, hash)
+                .map_err(|e| format!("local first enrollment journal unavailable: {e}"))?;
             submitted_child::write(path, carrier_parent.as_bytes(), hash.as_bytes())
                 .map_err(|e| format!("local MAD2 child journal unavailable: {e}"))?;
+            // The durable intent and directory flush can race a packet withdrawal,
+            // parent change or import. Never publish stale work after that wait.
+            if publication.is_first() {
+                if !publication.current(session, path, &self.flow_context.config.params, carrier_parent, &block)
+                    .await.map_err(|e| e.to_string())?
+                {
+                    return Ok(PassOutcomeV1::Superseded);
+                }
+                let current = self.consensus_manager.consensus().unguarded_session();
+                if !session.with_consensus_api_v1(|observed| current.with_consensus_api_v1(|active| std::ptr::eq(observed, active))) {
+                    return Ok(PassOutcomeV1::Superseded);
+                }
+            }
         }
         // Journal before submission so reopening the same private clock after a process exit
         // can distinguish a retained body awaiting virtual resolution from a failed submission.

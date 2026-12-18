@@ -4,6 +4,10 @@
 //! at the named parent. Remove it to withdraw the request. Replacing a stale request
 //! requires a fresh, authorized packet. The adjacent .submitted-child file tracks the
 //! mined child across restarts; its acceptance is checked against the native store.
+//! A first committee submission additionally reserves the one-time intent in
+//! testnet12-mad2-first-submit.json in the same operator directory.
+mod first_submission;
+use first_submission::Enrollment;
 use borsh::BorshDeserialize;
 use kaspa_consensus_core::{
     BlockHash, Hash64,
@@ -323,6 +327,7 @@ fn check_stop(payload: &[u8], parent: Hash64, deadline: u64) -> io::Result<()> {
 // Keep the full authorization identity through PoW. Transaction matching alone
 // does not bind packet-only fields such as payerPolicy or deadlineExclusive.
 pub(super) struct Publication {
+    first: Option<Enrollment>,
     digest: blake2b_simd::Hash,
     epoch: u64,
 }
@@ -601,10 +606,21 @@ impl super::PalwHeartbeatMinerService {
             }
         };
         let epoch = stable_epoch(session).await;
-        match self.local_mad2_candidate(session, ordinary, miner_data.clone(), path, &packet).await {
-            Ok(Some((candidate, earliest))) => {
+        let attempt = async {
+            if packet.parent != ordinary.selected_parent_hash || daa >= packet.deadline {
+                return Ok(None);
+            }
+            let first = Enrollment::for_packet(params, daa, &packet).map_err(|e| e.to_string())?;
+            if let Some(info) = &first {
+                info.available(path).map_err(|e| e.to_string())?;
+            }
+            let candidate = self.local_mad2_candidate(session, ordinary, miner_data.clone(), path, &packet).await?;
+            Ok::<_, String>(candidate.map(|(block, earliest)| (block, earliest, first)))
+        };
+        match attempt.await {
+            Ok(Some((candidate, earliest, first))) => {
                 let epoch = epoch.ok_or("local packet import view is unstable")?;
-                return Ok(Some((candidate, earliest, Some(Publication { digest, epoch }))));
+                return Ok(Some((candidate, earliest, Some(Publication { digest, epoch, first }))));
             }
             Ok(None) => {}
             Err(reason) => kaspa_core::warn!("[{}] local MAD2 packet deferred: {reason}", super::PALW_HEARTBEAT),
@@ -624,9 +640,6 @@ impl super::PalwHeartbeatMinerService {
         path: &Path,
         packet: &LocalMad2,
     ) -> Result<Option<(BlockTemplate, u64)>, String> {
-        if packet.parent != ordinary.selected_parent_hash || ordinary.block.header.daa_score >= packet.deadline {
-            return Ok(None);
-        }
         if packet.reviewed_parent != packet.parent {
             // The reviewed carriage commits the semantic SecurityParent under
             // GC2, which can differ from the raw GHOSTDAG selected parent.
@@ -749,7 +762,7 @@ mod tests {
     fn dag_local_publication_requires_exact_authority_epoch_and_parents() {
         let digest = blake2b_simd::blake2b;
         let bytes = br#"{"payerPolicy":1,"deadlineExclusive":42,"transactions":[1]}"#;
-        let publication = Publication { digest: digest(bytes), epoch: 7 };
+        let publication = Publication { digest: digest(bytes), epoch: 7, first: None };
         assert!(publication.matches(Some(digest(bytes)), Some(7), true));
         assert!(!publication.matches(None, Some(7), true));
         let changed_policy = br#"{"payerPolicy":2,"deadlineExclusive":42,"transactions":[1]}"#;
@@ -883,6 +896,25 @@ mod tests {
         assert!(stage(body.clone()).into_local(&params, activation_daa - 1).is_err());
         let packet = stage(body.clone()).into_local(&params, activation_daa).unwrap();
         assert_eq!(packet.deadline, activation_daa + 4_096);
+        let intent = Enrollment::for_packet(&params, activation_daa, &packet).unwrap().unwrap();
+        assert!(Enrollment::for_packet(&params, packet.deadline, &packet).is_err());
+        assert!(Enrollment::for_packet(&params, activation_daa - 1, &packet).unwrap().is_none());
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("packet.json");
+        let sent = Publication { first: Some(intent), digest: blake2b_simd::blake2b(b"reviewed"), epoch: 5 };
+        sent.reserve_first(&path, parent, Hash64::from_u64_word(99)).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(
+            &fs::read(tmp.path().join("testnet12-mad2-first-submit.json")).unwrap()
+        ).unwrap();
+        assert_eq!(record["enrollment"]["stageId"], serde_json::json!(first.id().unwrap()));
+        for (i, tx) in packet.transactions.iter().enumerate() {
+            assert_eq!(record["enrollment"]["transactionIds"][i], serde_json::json!(tx.id()));
+            assert_eq!(record["enrollment"]["transactionHashes"][i], serde_json::json!(hash(tx)));
+            assert_eq!(record["enrollment"]["feeInputs"][i], serde_json::json!(tx.inputs[0].previous_outpoint));
+        }
+        let mut partial = stage(body.clone()).into_local(&params, activation_daa).unwrap();
+        partial.transactions.pop();
+        assert!(Enrollment::for_packet(&params, activation_daa, &partial).is_err());
         assert_eq!(packet.transactions.len(), 2);
         assert!(!packet.exact_carriers(&packet.transactions[..1]));
         assert!(stage(body.clone()).into_local(&params, activation_daa + 4_096).is_err());

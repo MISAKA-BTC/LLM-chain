@@ -1,0 +1,217 @@
+//! One local intent for the one-time public T12 enrollment. This cannot be
+//! inferred from the last mined child: a later packet can overwrite that
+//! pointer and a side branch can still contribute accepted transactions.
+//! A record is not proof of delivery. Preserve it for selected-chain, input
+//! and owner-consent reconciliation even if the node never saw the child.
+use super::{LocalMad2, Publication};
+use kaspa_consensus_core::{Hash64, config::params::Params, hashing::tx::hash, palw_tb1::mad2_authority, tx::TransactionOutpoint};
+use serde::Serialize;
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
+
+const FILE: &str = "testnet12-mad2-first-submit.json";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Enrollment {
+    stage_id: Hash64,
+    reviewed_parent: Hash64,
+    parent: Hash64,
+    deadline_exclusive: u64,
+    marker: Hash64,
+    transaction_ids: [Hash64; 2],
+    transaction_hashes: [Hash64; 2],
+    fee_inputs: [TransactionOutpoint; 2],
+}
+
+impl Enrollment {
+    pub(super) fn for_packet(params: &Params, daa: u64, packet: &LocalMad2) -> io::Result<Option<Self>> {
+        let Some(stage) = params.palw_mad2_first.filter(|s| daa >= s.activation_daa) else { return Ok(None) };
+        if !packet
+            .transactions
+            .iter()
+            .any(|t| t.payload.starts_with(mad2_authority::TAG) || t.payload.starts_with(mad2_authority::BOND_CONSENT_TAG))
+        {
+            return Ok(None);
+        }
+        let invalid = || io::Error::other("first enrollment requires the reviewed, funded pair at its original boundary");
+        let [register, consent] = packet.transactions.as_slice() else { return Err(invalid()) };
+        if !stage.accepts(daa)
+            || stage.end() != Some(packet.deadline)
+            || stage.genesis != params.genesis.hash
+            || packet.parent == Hash64::default()
+            || packet.reviewed_parent == Hash64::default()
+            || !register.payload.starts_with(mad2_authority::TAG)
+            || !consent.payload.starts_with(mad2_authority::BOND_CONSENT_TAG)
+            || register.inputs.len() != 1
+            || consent.inputs.len() != 1
+            || register.inputs[0].previous_outpoint == consent.inputs[0].previous_outpoint
+        {
+            return Err(invalid());
+        }
+        Ok(Some(Self {
+            stage_id: stage.id()?,
+            reviewed_parent: packet.reviewed_parent,
+            parent: packet.parent,
+            deadline_exclusive: packet.deadline,
+            marker: packet.commitment,
+            transaction_ids: [register.id(), consent.id()],
+            transaction_hashes: [hash(register), hash(consent)],
+            fee_inputs: [register.inputs[0].previous_outpoint, consent.inputs[0].previous_outpoint],
+        }))
+    }
+
+    // Use the operator's directory, not the replaceable packet filename.
+    // Also respect a pre-upgrade pointer for this exact parent irrespective
+    // of local block status, including None, HeaderOnly or a disqualified tip.
+    pub(super) fn available(&self, path: &Path) -> io::Result<()> {
+        let record = path.with_file_name(FILE);
+        match fs::symlink_metadata(&record) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+            Ok(_) => {
+                return Err(io::Error::other("first enrollment already reserved; reconcile selected transactions and fee inputs"));
+            }
+        }
+        if super::super::submitted_child::read(path, self.parent.as_bytes())?.is_some() {
+            return Err(io::Error::other("existing child for this parent; reconcile before first enrollment"));
+        }
+        Ok(())
+    }
+}
+
+impl Publication {
+    pub(in crate::palw_heartbeat_miner) fn is_first(&self) -> bool {
+        self.first.is_some()
+    }
+
+    pub(in crate::palw_heartbeat_miner) fn reserve_first(&self, path: &Path, parent: Hash64, child: Hash64) -> io::Result<()> {
+        let Some(enrollment) = &self.first else { return Ok(()) };
+        if enrollment.parent != parent || child == parent || child == Hash64::default() {
+            return Err(io::Error::other("wrong first enrollment parent or child"));
+        }
+        enrollment.available(path)?;
+        let record = path.with_file_name(FILE);
+        let dir = record.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        let receipt = serde_json::json!({
+            "version":1, "enrollment":enrollment, "child":child, "importEpoch":self.epoch,
+            "packetBlake2b":self.digest.to_hex().as_str(),
+        });
+        serde_json::to_writer(&mut tmp, &receipt)?;
+        tmp.write_all(b"\n")?;
+        tmp.as_file().sync_all()?;
+        // No replacing another publication after both observed an empty path.
+        tmp.persist_noclobber(record).map_err(|e| e.error)?;
+        fs::File::open(dir)?.sync_all()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_heartbeat_miner::submitted_child;
+
+    fn h(i: u64) -> Hash64 {
+        Hash64::from_u64_word(i)
+    }
+    fn intent(parent: Hash64) -> Publication {
+        let first = Enrollment {
+            stage_id: h(1),
+            reviewed_parent: h(2),
+            parent,
+            deadline_exclusive: 9999,
+            marker: h(4),
+            transaction_ids: [h(5), h(6)],
+            transaction_hashes: [h(7), h(8)],
+            fee_inputs: [TransactionOutpoint::new(h(9), 0), TransactionOutpoint::new(h(9), 1)],
+        };
+        Publication { first: Some(first), epoch: 3, digest: blake2b_simd::blake2b(b"first") }
+    }
+
+    #[test]
+    fn crash_before_child_pointer_and_parent_return_cannot_replace_intent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("mad2.json");
+        let record = tmp.path().join(FILE);
+        let first = intent(h(3));
+        assert!(first.reserve_first(&path, h(8), h(20)).is_err());
+        assert!(first.reserve_first(&path, h(3), h(3)).is_err());
+        assert!(!record.exists());
+        first.reserve_first(&path, h(3), h(20)).unwrap();
+        let original = fs::read(&record).unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        assert_eq!(receipt["child"], serde_json::json!(h(20)));
+        assert_eq!(receipt["importEpoch"], 3);
+        assert_eq!(receipt["packetBlake2b"], first.digest.to_hex().as_str());
+        assert_eq!(submitted_child::read(&path, h(3).as_bytes()).unwrap(), None);
+        assert!(intent(h(3)).reserve_first(&path, h(3), h(21)).is_err());
+        submitted_child::write(&path, h(11).as_bytes(), h(22).as_bytes()).unwrap();
+        assert!(intent(h(11)).reserve_first(&path, h(11), h(23)).is_err());
+        let mut reopened = intent(h(3));
+        reopened.epoch += 1;
+        reopened.digest = blake2b_simd::blake2b(b"replacement");
+        assert!(reopened.reserve_first(&tmp.path().join("new.json"), h(3), h(24)).is_err());
+        assert_eq!(fs::read(&record).unwrap(), original);
+        reopened.first = None;
+        reopened.reserve_first(&path, h(3), h(25)).unwrap();
+        assert_eq!(fs::read(&record).unwrap(), original);
+    }
+
+    #[test]
+    fn pre_upgrade_pointer_holds_without_relying_on_local_body_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("mad2.json");
+        let first = intent(h(3));
+        first.first.as_ref().unwrap().available(&path).unwrap();
+        submitted_child::write(&path, h(3).as_bytes(), h(4).as_bytes()).unwrap();
+        assert!(first.reserve_first(&path, h(3), h(5)).is_err());
+        assert!(!tmp.path().join(FILE).exists());
+        fs::write(path.with_extension("submitted-child"), b"incomplete").unwrap();
+        assert!(first.reserve_first(&path, h(3), h(5)).is_err());
+        assert!(!tmp.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn two_publishers_cannot_both_reserve_even_with_distinct_packet_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let won = std::thread::scope(|scope| {
+            let run = |index| {
+                let path = tmp.path().join(format!("packet-{index}.json"));
+                let publication = intent(h(3));
+                publication.first.as_ref().unwrap().available(&path).unwrap();
+                barrier.wait();
+                publication.reserve_first(&path, h(3), h(index)).is_ok()
+            };
+            let a = scope.spawn(move || run(10));
+            let b = scope.spawn(move || run(11));
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_ne!(won[0], won[1]);
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(tmp.path().join(FILE)).unwrap()).unwrap();
+        assert_eq!(record["child"], serde_json::json!(h(if won[0] { 10 } else { 11 })));
+    }
+
+    #[test]
+    fn partial_intent_or_dangling_link_is_never_a_fresh_permission() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("mad2.json");
+        let record = tmp.path().join(FILE);
+        let first = intent(h(3));
+        fs::write(&record, b"{").unwrap();
+        assert!(first.reserve_first(&path, h(3), h(4)).is_err());
+        assert_eq!(fs::read(&record).unwrap(), b"{");
+        #[cfg(unix)]
+        {
+            fs::remove_file(&record).unwrap();
+            let target = tmp.path().join("missing");
+            std::os::unix::fs::symlink(&target, &record).unwrap();
+            assert!(first.reserve_first(&path, h(3), h(4)).is_err());
+            assert!(!target.exists());
+        }
+    }
+}
