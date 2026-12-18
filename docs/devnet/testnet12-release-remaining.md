@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 22:17 JST　TB1の後継準備と有償承認の時間](../maintenance/testnet12-palw-sessions-1218.md#successor361)　[受付枠の比較](../maintenance/testnet12-palw-sessions-1218.md#room317)を延長。実日程と受賞、4台の収録・交代は未実証。
+
 [12月18日 22:10 JST　提案・投票の接続準備と変更出力](../maintenance/testnet12-palw-sessions-1218.md#channels360)　既存の紐付けによる変更出力のみ実測。登録・提案の実収録後にそれぞれの変更出力を再照合する。
 
 [12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](../maintenance/testnet12-palw-sessions-1218.md#resolve359)　子の記録は送信前に作られる。提案・投票の公開実証とその後の実効認可を引き続き確認する。

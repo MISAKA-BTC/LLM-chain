@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 22:17 JST　TB1の後継準備と有償承認の時間](docs/maintenance/testnet12-palw-sessions-1218.md#successor361)　通常版234起点で実際に18位置が揃ったものは0。条件付きの比較で後継準備まで枠がある例を確認。実復旧は未成立。
+
 [12月18日 22:10 JST　提案・投票の接続準備と変更出力](docs/maintenance/testnet12-palw-sessions-1218.md#channels360)　4席監視中。公開3台で委員未登録、採掘認可0/7。IBMの既存変更出力を2回確認した。
 
 [12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](docs/maintenance/testnet12-palw-sessions-1218.md#resolve359)　公開3台で選択DAA 32,019一致。4席監視中。初回登録未成立、採掘認可0/7。

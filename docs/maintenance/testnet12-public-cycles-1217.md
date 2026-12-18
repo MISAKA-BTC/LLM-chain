@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 22:17 JST　TB1の後継準備と有償承認の時間](testnet12-palw-sessions-1218.md#successor361)　[TB1の合流制御](testnet12-palw-sessions-1218.md#cuts311)は未配備。3台で選択DAA 32,023一致、採掘認可0/7。
+
 [12月18日 22:10 JST　提案・投票の接続準備と変更出力](testnet12-palw-sessions-1218.md#channels360)　[配備計画](testnet12-palw-sessions-1218.md#rollout354)を維持。接続準備の実測に署名・支払いは含まない。
 
 [12月18日 22:02 JST　モデル提案・投票の応答消失時の照合](testnet12-palw-sessions-1218.md#resolve359)　IBMの応答がなくても元の取引を再送せず照合できる。公開網での受理は別途4台で確認する。
