@@ -1,7 +1,9 @@
 //! Read-only audit of the ordinary or RC3 Testnet12 registry before first enrollment.
-//! Usage: audit [--smol-limits] profile.json data.json car0.bin car1.bin [car2.bin] car3.bin
+//! Usage: audit [--smol-limits | --paid-review] profile.json data.json car0.bin car1.bin [car2.bin] car3.bin
 //! RPC observations at the child are reported separately from its authenticated parent.
 //! Never infers worker readiness, possession of a key, or an effective vote.
+#[path = "../../misaka/apps/cli/src/paid_submission/model_review.rs"]
+mod model_review;
 mod testnet12_mad2_native;
 mod testnet12_smol_limits;
 use kaspa_consensus_core::{
@@ -24,7 +26,8 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next().unwrap();
     let limits = first == "--smol-limits";
-    let profile = std::fs::read(if limits { args.next().unwrap() } else { first }).unwrap();
+    let paid = first == "--paid-review";
+    let profile = std::fs::read(if limits || paid { args.next().unwrap() } else { first }).unwrap();
     let overlay: Value = serde_json::from_slice(&profile).unwrap();
     let rc3 = overlay.get("palw_mad2_first").is_some();
     let pin = if rc3 {
@@ -245,6 +248,23 @@ fn main() {
         report["firstEnrollment"] = json!({"profileSha256":pin,"stageId":stage.id().unwrap(),
             "activationDaa":stage.activation_daa,"deadlineExclusive":stage.end().unwrap(),
             "eligibleAtChildDaa":true,"matchingBindingViews":7,"producerHold":"MiningAuthorityNotEnrolled"});
+    }
+    if paid {
+        assert!(rc3);
+        let mut reviews = Vec::new();
+        for id in ids {
+            let inputs = model_review::inspect(&p, &state, id, daa, None).unwrap();
+            let rpc = rpc_models.iter().find(|r| r["model"] == json!(id)).unwrap();
+            assert_eq!(inputs["registeredTir"], !rpc["registeredTirInventoryRoot"].is_null());
+            assert_eq!(inputs["activeContainerRegistrant"], !rpc["activeContainerRegistrantBond"].is_null());
+            assert_eq!(inputs["containerBoundDaa"], rpc["containerBinding"]["boundDaa"]);
+            assert_eq!(inputs["miningAuthorized"], rpc["miningAuthorized"]);
+            assert_eq!(inputs["marketExists"], state.moe3_market(id).is_some());
+            assert!(inputs["effectiveYesBlock"].is_null() && inputs["disclosureMatches"].is_null());
+            assert!(inputs["blockers"].as_array().unwrap().contains(&json!("NO_EFFECTIVE_MODEL_YES")));
+            reviews.push(inputs);
+        }
+        report["paidReviews"] = json!(reviews);
     }
     if limits {
         assert!(rc3);
