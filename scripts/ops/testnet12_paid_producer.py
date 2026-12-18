@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import time
 
+from misaka_wrpc_json import WsRpcError
 from palw_fleet_pin import identity, selected
 from testnet12_mad2_capacity import amount, inventory, point, reference
 from testnet12_mad2_funding import service_points
@@ -63,8 +64,27 @@ def sample(peer):
 
 def collect(peers):
     require(len(peers) in (3, 4), "expected three or four observers")
+    # A publication between bond reads invalidates the entire observation.
+    # Retry only a complete response explicitly requesting a new snapshot.
+    # Drain all peers first so a concurrent permanent failure is never masked.
     with ThreadPoolExecutor(len(peers)) as pool:
-        return list(pool.map(sample, peers))
+        for attempt in range(3):
+            futures = [pool.submit(sample, peer) for peer in peers]
+            retry = None
+            rows = []
+            for future in futures:
+                try:
+                    rows.append(future.result())
+                except WsRpcError as exc:
+                    if (exc.method != "getPalwProducerFacts" or not isinstance(exc.error, dict)
+                            or exc.error.get("message") != "inconsistent PALW producer snapshot, retry the request"):
+                        raise
+                    retry = exc
+            if retry is None:
+                return rows
+            if attempt == 2:
+                raise retry
+            time.sleep(0.25 * (attempt + 1))
 
 
 def _seats(pool, cp, exposure):

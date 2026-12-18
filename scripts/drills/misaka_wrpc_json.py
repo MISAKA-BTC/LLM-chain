@@ -9,6 +9,15 @@ frames masked as RFC 6455 requires, no continuation or compression.
 import base64, json, os, socket, struct, sys
 
 
+class WsRpcError(RuntimeError):
+    """A complete error reply, distinct from a broken connection or partial frame."""
+
+    def __init__(self, method, error):
+        super().__init__(f"{method}: {error}")
+        self.method = method
+        self.error = error
+
+
 class WsRpc:
     def __init__(self, host="127.0.0.1", port=26314, path="/", timeout=20.0):
         self.sock = socket.create_connection((host, port), timeout=timeout)
@@ -78,7 +87,7 @@ class WsRpc:
             if msg.get("id") != rid:
                 continue  # a notification, or an answer to somebody else
             if "error" in msg and msg["error"] is not None:
-                raise RuntimeError(f"{method}: {msg['error']}")
+                raise WsRpcError(method, msg["error"])
             return msg.get("params", msg.get("result"))
 
     def close(self):
