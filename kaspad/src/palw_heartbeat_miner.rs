@@ -47,7 +47,6 @@ mod private_heartbeat;
 mod historical_permit;
 mod submitted_child;
 mod local_mad2;
-#[cfg(feature = "private-integration-clock")]
 mod exec_close_wait;
 mod template_refresh;
 mod ordinary;
@@ -817,6 +816,12 @@ impl PalwHeartbeatMinerService {
         let watch_empty = plain && template.block.transactions.len() == 1;
         let watch_mail = plain && mailbox.is_some()
             && (watch_empty || (ordinary_t12 && template.block.transactions.get(1..).is_some_and(ordinary::native_prefix)));
+        // A transfer-only body can still gain a time-critical TB1 close from
+        // the pool, including on a recovery miner without a local mailbox.
+        let watch_close = ordinary_t12 && plain && template.block.transactions.get(1..).is_some_and(|txs| {
+            !txs.is_empty() && ordinary::native_prefix(txs)
+        });
+        let watch_pool = watch_empty || watch_close;
         let parent = template.selected_parent_hash;
         // A remote holder can deliver the exact close through the pool.
         // A native transfer alone must neither bypass nor end the single wait.
@@ -840,7 +845,20 @@ impl PalwHeartbeatMinerService {
         } else {
             None
         };
+        // Probe only on a pool change, at most once per transfer template.
+        // Do not extend the private close wait to public mining.
+        let close_at_parent = tokio::sync::OnceCell::new();
         let better = template_refresh::on_admission(admitted, sample, || async {
+            let purpose = if watch_close {
+                let target = close_at_parent.get_or_init(|| async {
+                    let (blue, daa) = (template.block.header.blue_score, template.block.header.daa_score);
+                    session.clone().spawn_blocking(move |api| exec_close_wait::prepared_close(api, parent, blue, daa)).await
+                }).await;
+                let Some(purpose) = *target else { return false };
+                Some(purpose)
+            } else {
+                None
+            };
             mining.clear_cached_template();
             let Ok(fresh) = mining.clone().get_block_template(session, miner_data.clone()).await else { return false };
             if fresh.selected_parent_hash != parent { return false; }
@@ -856,6 +874,24 @@ impl PalwHeartbeatMinerService {
                     return true;
                 }
                 return exec_close_wait::traffic(&adapted.block.transactions[1..]).ends_wait(purpose);
+            }
+            if let Some(purpose) = purpose {
+                let Some(epoch) = ordinary_epoch else { return false };
+                let old = &template.block.header;
+                let new = &adapted.block.header;
+                if old.blue_score != new.blue_score || old.daa_score != new.daa_score
+                    || old.direct_parents() != new.direct_parents()
+                    || !adapted.block.evm_payload.transactions.is_empty() || !adapted.block.evm_payload.system_ops.is_empty()
+                    || !adapted.block.transactions.get(1..).is_some_and(|body| {
+                        ordinary::close_extension(&template.block.transactions[1..], body, purpose)
+                    })
+                {
+                    return false;
+                }
+                return session.with_consensus_api_v1(|api| {
+                    ordinary::current(api, parent, old.direct_parents(), old.daa_score, epoch,
+                        || self.consensus_manager.is_current_consensus_v1(api))
+                });
             }
             adapted.block.transactions.len() > 1
         });
@@ -950,9 +986,9 @@ impl PalwHeartbeatMinerService {
             });
             // Only request a fresh pass. The normal pass rereads and verifies
             // the packet and still owns all submission and journaling decisions.
-            tokio::select! { () = better, if watch_empty => (), () = installed => () }
+            tokio::select! { () = better, if watch_pool => (), () = installed => () }
         };
-        let outcome = refresh.join(grind, watch_empty || watch_mail, replacement).await
+        let outcome = refresh.join(grind, watch_pool || watch_mail, replacement).await
             .map_err(|e| format!("the nonce search task did not finish: {e}"))?;
         let nonce = match outcome {
             GrindOutcomeV1::Found(nonce) => nonce,

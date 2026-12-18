@@ -34,6 +34,26 @@ pub(super) fn retains_transfers(original: &[Transaction], replacement: &[Transac
         && replacement.iter().zip(original).all(|(new, old)| new.id() == old.id() && hash(new) == hash(old))
 }
 
+/// The normal pool builder may put a carrier lane before native payments.
+/// Only refresh for the prepared close if the old signed transfers still
+/// appear in order. A new ordinary payment alone cannot interrupt mining.
+pub(super) fn close_extension(
+    original: &[Transaction],
+    replacement: &[Transaction],
+    purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+) -> bool {
+    use super::exec_close_wait::{Traffic, traffic};
+    if original.is_empty()
+        || !native_prefix(original)
+        || replacement.len() <= original.len()
+        || traffic(replacement) != Traffic::Close(purpose)
+    {
+        return false;
+    }
+    let mut remaining = replacement.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_NATIVE);
+    original.iter().all(|old| remaining.find(|new| new.id() == old.id()).is_some_and(|new| hash(new) == hash(old)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,7 +140,41 @@ mod tests {
         let packet = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![3]);
         assert_eq!(original.id(), changed.id());
         assert_ne!(hash(&original), hash(&changed));
+        let role = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, b"TB1CRF01".to_vec());
+        assert!(!close_extension(
+            std::slice::from_ref(&original),
+            &[role, changed.clone()],
+            kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose::Role
+        ));
         assert!(!retains_transfers(&[original], &[changed, packet]));
+    }
+
+    #[test]
+    fn only_the_prepared_pool_close_with_intact_payments_can_interrupt_a_transfer_body() {
+        use kaspa_consensus_core::palw_tb1::{
+            exec_close_carrier::EXEC_CLOSE_CARRIER_TAG, panel_policy::PANEL_CLOSE_TAG, rebootstrap::RecoveryPurpose,
+        };
+        let tx = |net, data: &[u8]| Transaction::new(0, vec![], vec![], 0, net, 0, data.to_vec());
+        let [a, b, c] = [1, 2, 3].map(|n| tx(SUBNETWORK_ID_NATIVE, &[n]));
+        let original = [a.clone(), b.clone()];
+        for (tag, purpose) in [
+            (EXEC_CLOSE_CARRIER_TAG, RecoveryPurpose::Exec),
+            (PANEL_CLOSE_TAG, RecoveryPurpose::Panel),
+            (b"TB1CRF01", RecoveryPurpose::Role),
+        ] {
+            let close = tx(SUBNETWORK_ID_PALW_LIFECYCLE, tag);
+            let first = [close.clone(), a.clone(), b.clone()];
+            for requested in RecoveryPurpose::ORDERED {
+                assert_eq!(close_extension(&original, &first, requested), purpose == requested);
+            }
+            assert!(close_extension(&original, &[a.clone(), close.clone(), c.clone(), b.clone()], purpose));
+            assert!(close_extension(&original, &[a.clone(), b.clone(), close.clone()], purpose));
+            assert!(!close_extension(&original, &[a.clone(), c.clone(), close.clone()], purpose));
+            assert!(!close_extension(&original, &[b.clone(), a.clone(), close.clone()], purpose));
+            assert!(!close_extension(&original, &[a.clone(), b.clone(), tx(SUBNETWORK_ID_NATIVE, tag)], purpose));
+            assert!(!close_extension(&[close], &first, purpose));
+            assert!(!close_extension(&[], &first, purpose));
+        }
     }
 
     #[test]

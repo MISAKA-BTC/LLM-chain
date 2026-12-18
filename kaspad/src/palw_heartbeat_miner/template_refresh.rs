@@ -1,5 +1,5 @@
 //! New pool arrivals do not change the selected parent. Keep doing PoW while
-//! checking for an eligible nonempty replacement of a coinbase-only template.
+//! checking for a nonempty body or a prepared close retaining all transfers.
 //! The normal builder and heartbeat adapter are the only transaction selectors.
 use std::{
     future::Future,

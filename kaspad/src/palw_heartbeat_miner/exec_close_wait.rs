@@ -1,11 +1,14 @@
 //! One local wait for an authorized duty at its exact selected close. There is
 //! no on-chain reservation, and peer arrivals can still win this position.
+#[cfg(any(test, feature = "private-integration-clock"))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(test, feature = "private-integration-clock"))]
 use std::time::Duration;
 
 // The paid miner retained three directions and funded the group in 786 ms
 // in the first round. The group was included 3.559 s after the parent.
 // Return early on a better template or a change of virtual parents.
+#[cfg(any(test, feature = "private-integration-clock"))]
 pub(super) const MAX_WAIT: Duration = Duration::from_secs(4);
 
 use kaspa_consensus_core::{
@@ -32,6 +35,7 @@ pub(super) enum Traffic {
     OtherService,
 }
 
+#[cfg(any(test, feature = "private-integration-clock"))]
 impl Traffic {
     pub(super) fn ends_wait(self, purpose: RecoveryPurpose) -> bool {
         match self {
@@ -108,9 +112,11 @@ pub(super) fn prepared_close(api: &dyn ConsensusApi, tip: Hash64, blue: u64, daa
     Some(purpose)
 }
 
+#[cfg(any(test, feature = "private-integration-clock"))]
 #[derive(Default)]
 pub(super) struct CloseWait(AtomicU64);
 
+#[cfg(any(test, feature = "private-integration-clock"))]
 impl CloseWait {
     /// Never keep a position open across retries or a reorg. The high-water
     /// mark affects only whether this worker sleeps, never block eligibility.
