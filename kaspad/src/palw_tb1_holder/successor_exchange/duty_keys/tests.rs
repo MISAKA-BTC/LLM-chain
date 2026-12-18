@@ -233,3 +233,62 @@ fn ordinary_t12_resumes_same_key02_only_without_using_isolated_pools() {
     assert!(ordinary.reserve_intent(&Intent { assignment: h(55), ..original.clone() }, 32_102).is_err());
     assert!(ordinary.reserve_intent(&original, 33_100).is_err());
 }
+
+fn ordinary_worker(root: &Path) -> Worker {
+    let mut source = worker(root);
+    source.params = ordinary_params();
+    source.terms = ordinary_terms();
+    source.id = source.terms.id().unwrap();
+    source
+}
+
+#[test]
+fn ordinary_t12_payer_must_name_this_worker_and_share_a_fresh_daa() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = ordinary_worker(dir.path());
+    let ids = std::collections::HashSet::from([source.id()]);
+    let check = |window| source.check_public_funding(&ids, false, window);
+    assert!(check(None).is_err());
+    assert!(check(Some(32_000..32_101)).is_err());
+    assert!(check(Some(33_000..33_100)).is_err());
+    check(Some(32_100..32_102)).unwrap();
+    check(Some(32_999..33_100)).unwrap();
+    let window = Some(32_101..33_000);
+    assert!(source.check_public_funding(&ids, true, window.clone()).is_err());
+    assert!(source.check_public_funding(&std::collections::HashSet::from([h(9)]), false, window).is_err());
+}
+
+#[test]
+fn ordinary_t12_unsigned_intent_cannot_reopen_intake_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ordinary_worker(dir.path());
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let path = dir.path().join(source.name(0, "intent"));
+    assert_eq!(source.signing_record(&original, 32_101, false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert!(source.signing_record(&original, 32_101, true).is_err(), "missing keys");
+    assert!(!path.exists());
+    std::fs::create_dir(dir.path().join("common-87-keys")).unwrap();
+    for (i, name) in ["resident-duty-owner-87.seed", "common-87-keys/common-signing-87.seed",
+        "common-87-keys/common-channel-EXEC-87.seed", "common-87-keys/common-channel-PANEL-87.seed",
+        "common-87-keys/common-channel-ROLE-87.seed"].iter().enumerate() {
+        seed(&dir.path().join(name), 41 + i as u8);
+    }
+    assert!(source.signing_record(&original, 32_101, true).is_err(), "missing storage key");
+    assert!(!path.exists());
+    seed(&dir.path().join("common-87-keys/storage.key"), 49);
+    assert_eq!(source.signing_record(&original, 32_101, true).unwrap(), (0, None));
+    let mut restarted = ordinary_worker(dir.path());
+    restarted.restore_intents().unwrap();
+    assert_eq!(restarted.signing_record(&original, 32_999, false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(restarted.signing_record(&original, 32_999, true).unwrap(), (0, None));
+    assert!(restarted.signing_record(&original, 33_000, true).is_err());
+    assert_eq!(restarted.intents, vec![original.clone()]);
+    // Only reopen the recorded bytes here. Native verification still runs in sign().
+    let saved = original.quote_packet();
+    retain_once(dir.path(), &restarted.name(0, "packet"), &saved).unwrap();
+    assert_eq!(restarted.signing_record(&original, 33_099, false).unwrap(), (0, Some(saved)));
+    assert!(restarted.signing_record(&original, 33_100, false).is_err());
+    std::fs::remove_file(&path).unwrap();
+    assert!(restarted.signing_record(&original, 32_999, true).is_err());
+    assert!(!path.exists(), "missing journal must not be regenerated");
+}

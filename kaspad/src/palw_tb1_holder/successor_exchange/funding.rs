@@ -984,8 +984,21 @@ impl Exchange {
     pub(in crate::palw_tb1_holder) fn require_operation_policy(
         &self,
         params: &kaspa_consensus_core::config::params::Params,
+        has_archive: bool,
     ) -> io::Result<()> {
         let policy = self.fees.as_ref().and_then(|fees| fees.policy.as_ref());
+        if let Some(worker) = self.duty_keys.as_ref().filter(|w| w.public_duty()) {
+            let fees = self.fees.as_ref().ok_or_else(|| invalid("ordinary Testnet12 duty lacks common-fees.json"))?;
+            worker.check_public_funding(&fees.role_publication_policies, !fees.v7_role_sources.is_empty(),
+                policy.map(|p| p.admission_window()))?;
+            // Do not strand signed packets or earlier obligations if fresh intake is unavailable.
+            if !has_archive {
+                kaspa_core::warn!("[palw-tb1-holder] no managed archive configured, new Testnet12 duty bindings disabled");
+            }
+            if let Err(error) = worker.check_public_custody() {
+                kaspa_core::warn!("[palw-tb1-holder] new Testnet12 duty bindings require existing custody keys: {error}");
+            }
+        }
         if params.palw_fast_final600.is_some() && policy.is_none() {
             return Err(invalid("FastFinal600 requires a verified signed autonomous operation policy before activation"));
         }

@@ -120,7 +120,7 @@ impl Exchange {
             policy.check_unsigned_cost(&autonomy_policy::reservation(action, &[], &[(point, entry.clone())],
                 source_class, &placeholder, tip, import, native.get_virtual_daa_score())?)?;
         }
-        let payload = worker.sign(native, tip, import, &intent)?;
+        let payload = worker.sign(native, tip, import, &intent, new_payload_admission)?;
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config, &fees.payer.verification_key, point, &entry, payload.clone(), fees.cap).map_err(io::Error::other)?;
         if payload.len() != intent.wire_format().1 || !payload.starts_with(intent.wire_format().0)

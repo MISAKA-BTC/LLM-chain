@@ -134,6 +134,35 @@ impl Worker {
         }
         Ok(())
     }
+    pub(super) fn check_public_funding(&self, mandates: &std::collections::HashSet<Hash64>,
+        isolated_pools: bool, payer_window: Option<std::ops::Range<u64>>) -> io::Result<()> {
+        if self.terms.version != 3 { return Ok(()); }
+        if isolated_pools || self.activation.is_some() || !mandates.contains(&self.id) {
+            return Err(invalid("ordinary Testnet12 duty requires its own payer mandate without isolated ROLE reserves"));
+        }
+        if payer_window.is_none_or(|window| {
+            window.start.max(self.terms.not_before_daa) >= window.end.min(self.terms.expires_daa)
+        }) {
+            return Err(invalid("ordinary Testnet12 duty and payer have no shared admission interval"));
+        }
+        Ok(())
+    }
+    /// The archive gate applies to new signatures, including interrupted intents.
+    /// A saved payload may drain, but is still verified against the selected state.
+    fn check_signing_window(&self, daa: u64, admission: bool, saved: bool) -> io::Result<()> {
+        if self.terms.version == 3 && !saved && !admission {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.time(daa, self.original_binding() && !saved)
+    }
+    pub(super) fn check_public_custody(&self) -> io::Result<()> {
+        if self.terms.version == 3 {
+            super::read_key(&self.root.join("common-87-keys/storage.key"))?;
+            self.check_local_keys()?;
+        }
+        Ok(())
+    }
+    pub(super) fn public_duty(&self) -> bool { self.terms.version == 3 }
     fn check_local_keys(&self) -> io::Result<()> {
         use libcrux_ml_dsa::ml_dsa_87;
         let owner = ml_dsa_87::generate_key_pair(local_keys::read_operator_seed(&self.root.join("resident-duty-owner-87.seed"))?);
@@ -231,12 +260,18 @@ impl Worker {
                 }
                 return Ok(());
             }
-            if let Some(old) = self.intents.iter().find(|i| i.parent_authority == parent_authority) {
+            if let Some((index, old)) = self.intents.iter().enumerate().find(|(_, i)| i.parent_authority == parent_authority) {
                 if old.assignment != assignment || old.seat != seat as u8 || old.parent_assignment != epoch.assignment
                     || old.generation != generation + 1 {
                     return Err(invalid("SigningStateUncertain: native successor differs from its original key intent"));
                 }
-                self.time(native.get_virtual_daa_score(), false)?;
+                let daa = native.get_virtual_daa_score();
+                self.time(daa, false)?;
+                if self.public_duty() && (!new_payload_allowed || daa >= self.terms.expires_daa) {
+                    if bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::PAYLOAD_LEN)?.is_none() {
+                        return Ok(());
+                    }
+                }
                 found = Some(old.clone());
                 return Ok(());
             }
@@ -336,17 +371,28 @@ impl Worker {
         self.intents.push(intent.clone());
         Ok(index)
     }
+    fn signing_record(&mut self, intent: &Intent, daa: u64, admission: bool) -> io::Result<(usize, Option<Vec<u8>>)> {
+        if self.public_duty() && !self.intents.contains(intent) {
+            self.check_signing_window(daa, admission, false)?;
+            self.check_public_custody()?;
+        }
+        let index = self.reserve_intent(intent, daa)?;
+        if self.public_duty() && bounded_packet(&self.journal.join(self.name(index, "intent")), 2048)?
+            != Some(borsh::to_vec(intent)?) {
+            return Err(invalid("SigningStateUncertain: original duty intent missing or changed"));
+        }
+        let saved = bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?;
+        self.check_signing_window(daa, admission, saved.is_some())?;
+        Ok((index, saved))
+    }
     /// The caller prices an actual spendable fee input before this method.
     /// A saved intent owns its proposal after restart or a moving selected tip.
-    pub(super) fn sign(&mut self, native: &dyn ConsensusApi, tip: Hash64, import: u64, intent: &Intent) -> io::Result<Vec<u8>> {
-        let index = self.reserve_intent(intent, native.get_virtual_daa_score())?;
+    pub(super) fn sign(&mut self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
+        intent: &Intent, admission: bool) -> io::Result<Vec<u8>> {
+        let (index, saved) = self.signing_record(intent, native.get_virtual_daa_score(), admission)?;
         let proposal: Option<DefaultScheduleProposal> = if intent.proposal.is_empty() { None }
             else { Some(borsh::from_slice(&intent.proposal)?) };
         let expected = proposal.as_ref().map(|_| intent.terms);
-        let saved = bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?;
-        if self.original_binding() && saved.is_none() {
-            self.time(native.get_virtual_daa_score(), true)?;
-        }
         let mut result = None;
         let mut sign_at = |state: &PalwChainStateV2, source: &PalwChainStateV2| {
             if result.is_some() { return Err(invalid("duplicate duty signing source")); }
@@ -363,8 +409,9 @@ impl Worker {
                 { return Err(invalid("saved duty key packet changes its signed intent")); }
                 payload.clone()
             } else {
-                self.check_local_keys()?;
+                if self.public_duty() { self.check_public_custody()?; } else { self.check_local_keys()?; }
                 handover_votes::current(native, tip, import)?;
+                self.check_signing_window(native.get_virtual_daa_score(), admission, false)?;
                 let payload = local_keys::sign_common_role_keys_with_proposal(
                     &self.params, state, intent.assignment, intent.seat, &self.root.join("resident-duty-owner-87.seed"),
                     &self.root, expected, proposal.as_ref(), proposal.as_ref().map(|_|source)).map_err(invalid)?;

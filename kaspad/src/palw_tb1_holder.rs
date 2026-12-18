@@ -391,7 +391,7 @@ impl ConfiguredHolder {
             fees.bind_operation_policy(params)?;
         }
         if let Some(exchange) = successor_exchange::Exchange::open(root, params)? {
-            exchange.require_operation_policy(params)?;
+            exchange.require_operation_policy(params, managed_gc.is_some())?;
             if fees.is_some() {
                 return Err(io::Error::other("successor exchange requires a separate holder directory"));
             }
@@ -700,6 +700,7 @@ impl HolderService {
             let holder = self.holder.clone();
             let config = self.config.clone();
             let flow = self.flow.clone();
+            let managed_gc = self.managed_gc.clone();
             let prepared = session
                 .clone()
                 .spawn_blocking(move |api| {
@@ -708,6 +709,12 @@ impl HolderService {
                     if api.is_consensus_in_transitional_ibd_state() {
                         return Ok(None);
                     }
+                    // Funding runs in a different session from the poll that observed admission.
+                    // A busy controller may still drain signed obligations.
+                    let admission = managed_gc.as_ref().and_then(|gc| {
+                        gc.try_lock().ok().map(|gc| gc.admission_available())
+                    }).unwrap_or(false);
+                    exchange.set_new_payload_admission(admission);
                     let generation = api.palw_producer_read_generation_v1();
                     let Some((tip, epoch, tx)) = exchange.funded(api, &config, |point, saved| match saved {
                         Some(tx) => flow.mining_manager().conflicts_with_saved_spend(&point, tx),

@@ -269,6 +269,10 @@ impl Policy {
         Ok(())
     }
 
+    pub(super) fn admission_window(&self) -> std::ops::Range<u64> {
+        self.terms.not_before_daa..self.terms.expires_daa
+    }
+
     pub(super) fn has_reservation(&self, action: Hash64) -> bool {
         self.reservations.contains_key(&action)
     }
