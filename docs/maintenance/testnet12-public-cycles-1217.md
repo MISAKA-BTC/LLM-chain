@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 21:35 JST　初回登録の接続準備](testnet12-palw-sessions-1218.md#once355)　統合版ビルド中。起動後に同一先端での照合・署名・受け渡しにかかる時間を計測する。
+
 [12月18日 21:28 JST　VPSビルドと4台配備の見通し](testnet12-palw-sessions-1218.md#rollout354)　今回を含め3回目標、予備を含め3〜5回。差分がなければ配備を省略する。
 
 [12月18日 21:18 JST　初回登録前の照合](testnet12-palw-sessions-1218.md#recheck353)　[反復照合](testnet12-mad2-first-1217.md#recheck353)は通常版3台で9回成功。統合版4台と登録は未実施。

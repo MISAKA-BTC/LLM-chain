@@ -1,0 +1,139 @@
+{
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "live": {
+    "at": "2026-12-18T21:35:47+09:00",
+    "block": "1acf337e41ae3dcd43f80cd8a0e0db0609d0b119349d66b39d0460d75920faebf1bdc72f5ad24dbd19968e9eb4d278290e55022a66dd6d3bde501c7913242d96",
+    "matched": 3,
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "modelViewSha256": "d6ff690a0ceb4f3e577fb7c0b564b2887a46f69a67bc9d76f6ad523f7193a6e4",
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "modelViewSha256": "463822b4df94e1b17d8515a34a97e9ace1ffbbf3de0e76ac6debaed1d683179b",
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "modelViewSha256": "3e50d3aba9c62481b61a7d7d5710c431ffdab26cc8ce63b3ff20db713dd2ff8f",
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "modelViewSha256": "f8d2c818ba34fd5ba9c7f7036409ac12e958dfea7101f846d5e11b61e417fcb3",
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "modelViewSha256": "2ec324b7333d8b817d15b486f158fc327950202126b01896a941d4d8da13bf1e",
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "modelViewSha256": "fb416fcede713b5b20a6f812eaa276f2ebe8fb19d2088193411af88a2c4467f6",
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "modelViewSha256": "4db4ff42abba7870a43095ea3d83c6a637cf3d6eb92b0aaaa0edde756196968c",
+        "voting": null
+      }
+    },
+    "registration": null,
+    "selectedDaa": 32010,
+    "trackedBalancesUnchanged": true
+  },
+  "localPipes": {
+    "checked": "2026-12-18T21:35:28+09:00",
+    "localOnly": true,
+    "modules": 102,
+    "openMs": 1280,
+    "routes": 10,
+    "sendMs": 137,
+    "stubbed": [
+      "service",
+      "issuer",
+      "install"
+    ]
+  },
+  "macRegression": 341,
+  "network": "testnet-12",
+  "newTestsIncluded": 7,
+  "operations": "3cb758880d1ecf4c9d535184a9ba0a941fe498b2",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "ordinaryCarriageFirstKiB": {
+    "checked": "2026-12-18T21:32:13+09:00",
+    "rows": [
+      {
+        "block": "006a1512c831aee0afa3b9b804b5de67f314c8f74f7337749d52d2799265791da288f0b82162dcaeac5d311b361ab8197bc732ef66816cfbe116e3fa2ed17aef",
+        "daa": 32009,
+        "ms": 281,
+        "root": "500939fc6bc9ab84c7c1b299907b2ba8e5a4bf417ae126b88a6a222d91a576114f2ce1a10bd4adbf52ca7b0e134ca7319dc02bdd77b337884edc3d4af7332bd9",
+        "size": 672101
+      },
+      {
+        "block": "006a1512c831aee0afa3b9b804b5de67f314c8f74f7337749d52d2799265791da288f0b82162dcaeac5d311b361ab8197bc732ef66816cfbe116e3fa2ed17aef",
+        "daa": 32009,
+        "ms": 280,
+        "root": "500939fc6bc9ab84c7c1b299907b2ba8e5a4bf417ae126b88a6a222d91a576114f2ce1a10bd4adbf52ca7b0e134ca7319dc02bdd77b337884edc3d4af7332bd9",
+        "size": 672101
+      },
+      {
+        "block": "006a1512c831aee0afa3b9b804b5de67f314c8f74f7337749d52d2799265791da288f0b82162dcaeac5d311b361ab8197bc732ef66816cfbe116e3fa2ed17aef",
+        "daa": 32009,
+        "ms": 612,
+        "root": "500939fc6bc9ab84c7c1b299907b2ba8e5a4bf417ae126b88a6a222d91a576114f2ce1a10bd4adbf52ca7b0e134ca7319dc02bdd77b337884edc3d4af7332bd9",
+        "size": 672101
+      }
+    ]
+  },
+  "postCandidateRustDiff": [
+    "consensus/src/processes/pruning_proof/validate.rs",
+    "scripts/ops/testnet12_mad2_quote.rs",
+    "scripts/ops/testnet12_paid_producer.rs"
+  ],
+  "scope": "Ordinary RPC first 1024 bytes and reported total, not complete retrieval. Local fixture exercised nine observations and ten actions, no VPS signing, fee use, or submission. Separate Mac pipe test with temporary paths, macOS checksum syntax and simulated service/issuer/installation. No integrated timing yet.",
+  "watch": {
+    "checked": "2026-12-18T21:35:37+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 32010,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "1acf337e41ae3dcd43f80cd8a0e0db0609d0b119349d66b39d0460d75920faebf1bdc72f5ad24dbd19968e9eb4d278290e55022a66dd6d3bde501c7913242d96"
+      },
+      {
+        "daa": 32010,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "1acf337e41ae3dcd43f80cd8a0e0db0609d0b119349d66b39d0460d75920faebf1bdc72f5ad24dbd19968e9eb4d278290e55022a66dd6d3bde501c7913242d96"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 32010,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "1acf337e41ae3dcd43f80cd8a0e0db0609d0b119349d66b39d0460d75920faebf1bdc72f5ad24dbd19968e9eb4d278290e55022a66dd6d3bde501c7913242d96"
+      }
+    ]
+  }
+}

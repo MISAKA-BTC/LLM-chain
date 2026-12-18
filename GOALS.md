@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 21:35 JST　初回登録の接続準備](docs/maintenance/testnet12-palw-sessions-1218.md#once355)　公開3台でDAA 32,010一致。初回委員未登録、採掘認可0/7。公開4台での実証を継続。
+
 [12月18日 21:28 JST　VPSビルドと4台配備の見通し](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)　稼働3台は選択DAA 32,007で一致。委員未登録、認可0/7。全有償6件と全7モデル、資産・復旧・配布の実証を継続。
 
 [12月18日 21:18 JST　初回登録前の照合](docs/maintenance/testnet12-palw-sessions-1218.md#recheck353)　稼働3台は選択DAA 32,003で一致。委員未登録、認可0/7。7モデルの反復照会を実測。

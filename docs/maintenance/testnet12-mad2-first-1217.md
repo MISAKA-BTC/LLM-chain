@@ -4,6 +4,13 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="once355"></a>
+### 初回登録1回分の事前接続
+
+1. 統合版への切替と専用境界を確認し、[4台の通常照会](#recheck353)の結果で [owners.signing_point](../../scripts/ops/testnet12_mad2_owners.py) を検査する。起動設定と稼働世代を保持する。先端・残高・承認にこのときの照会結果を流用しない。
+2. [once_fleet.connect](../../scripts/ops/testnet12_mad2_once_fleet.py) に固定した運用コミット、HOSTS別の認証済みSSH接続と設定（[service_fleet.policies](../../scripts/ops/testnet12_mad2_service_fleet.py) の結果を UNITS で引く）、unit別の serviceObservations を渡す。各ホスト内は順に準備する。[VPS側](../../scripts/ops/testnet12_mad2_once.py)で1接続に1用途を固定し、担当機、所有者番号、起動設定、稼働世代を照合する。上限900秒で終了する。未使用接続は入力を閉じて破棄する。
+3. 接続中に [enroll](../../scripts/ops/testnet12_mad2_enroll.py) へ invoke と install を渡し、新たに同一先端で4台照合を開始する。署名の前に4台の担保確認を完了し、同一機の所有者2と3は順に扱う。手数料付き取引ペアの作成と受け渡しはIBMに限定する。同じ接続から再試行しない。処理途中の変更・失敗・応答不明では全接続を閉じ、[原本](#resume337)を検査する。受け渡し成功後は直接照会で実際の収録と委員登録を確認する。
+
 <a id="service354"></a>
 ### 反復照合用のサービス接続
 
