@@ -4,6 +4,14 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="terms358"></a>
+### 初回提案のID・期限と手数料の原本
+
+1. [4台で実収録を照合](#receipts357)し、初回の登録済み委員が現在も有効であることを確かめる。最初のSmolLM2-1.7B提案では [model_dispatch.advance](../../scripts/ops/testnet12_mad2_model_dispatch.py) に stage="proposal" と proposal_terms=FIRST_PROPOSAL を明示する。7件のうち対象のモデル状態とIBMの直接照会が一致し、停止・認可・過去の提案・係争中の開示がないことを確認する。提案処理では投票しない。
+2. 運用上の選択として、[初回委員の任期](../rfc/0007-bft-model-admission.md)の排他的終端（発効DAA＋4,096）を最初の投票期限に使う。証拠期限はそこから64 DAA後。委員・登録ブロック・境界・モデル・登録資料・世代・期限を含む固定の入力から提案IDを計算する。先端移動でIDや期限を変えない。別途確定済みの案件がある場合はその原本の指定を保つ。[合意実装](../../consensus/core/src/palw_state_v2/common_admission.rs)による重複・世代・期限の検査を維持する。
+3. 手数料の支払元は提案が既存のbindingの変更出力、開示が初回登録の変更出力、投票が提案の変更出力。各手数料の上限は順に263,950、250,000、531,837 sompi。[手数料台帳](../../scripts/ops/smol_fee_budget.py)をロックし、各出力の履歴・金額・未使用・担保拘束・支払先を確認する。台帳に隣接する .first-model-proposal.payment.json と .first-model-vote.payment.json を費用の署名依頼前にそれぞれ保全する。
+4. [支払応答の復旧](../../scripts/ops/testnet12_mad2_model_fees.py)は controller と IBM の両方を 675a4e8512 以降の同版に揃える。既存の依頼があれば recoverOnly で完成済みの原本だけを読む。原本なし、部分記録、依頼の変更、未解決の送信がある場合は保全して照合する。別の親への付け替え・再署名・再送をしない。
+
 <a id="receipts357"></a>
 ### 委員登録の確認後にモデル提案・投票の照合を繰り返す
 
@@ -112,7 +120,7 @@
 
 1. [Transport](../../scripts/ops/testnet12_mad2_transport.py) に運用コードの完全なコミット、認証済みのSSH引数と宛先、審査済みの機別設定を渡す。配布版のコミットと運用コードのコミットを区別する。接続順から席番号を推定しない。通常版の検査には node と release=None を指定し services("ordinary", tracked=q) を使う。4台の復帰後は独立に照合した配布物3点を release に指定し services("compare", tracked=q) で4台の successorCompared と審査結果・先端を確認する。
 2. 切替後の[起動確認](../../scripts/ops/testnet12_mad2_running.py)には prior、release、preview、launcher を固定した別の Transport を使用し、services() を渡す。発効境界を照合後、[初回登録](#enroll338)の invoke と install に同名のメソッドを接続。通信断時は[処理段階別の再開手順](#resume337)に従い、予約復旧には sealed、送信確認には native を使用する。応答が不明な操作を自動でやり直さない。
-3. [advance](../../scripts/ops/testnet12_mad2_model_dispatch.py) の observe は元の初回送信記録を含む running.collect。提案時だけ proposal_terms に proposalId と deadlineExclusive を指定する。提案・開示が受理された後に、投票用の4台の peers、審査した3席の slots と賛否 yes を明示して別に呼ぶ。手数料台帳と同じ場所の first-model-ballot と first-model-quorum を保存する。席の変更、賛否の反転、期限の延長は禁止。収録依頼後は[判定照合](../../scripts/ops/testnet12_mad2_decision.py)で4台の採択結果と実効採掘認可を別々に確認する。
+3. [advance](../../scripts/ops/testnet12_mad2_model_dispatch.py) の observe は元の初回送信記録を含む running.collect。提案時だけ proposal_terms に[初回指定](#terms358)または確定済みの proposalId と deadlineExclusive を渡す。提案・開示が受理された後に、投票用の4台の peers、審査した3席の slots と賛否 yes を明示して別に呼ぶ。手数料台帳と同じ場所の first-model-ballot と first-model-quorum を保存する。席の変更、賛否の反転、期限の延長は禁止。収録依頼後は[判定照合](../../scripts/ops/testnet12_mad2_decision.py)で4台の採択結果と実効採掘認可を別々に確認する。
 
 [12月18日 19:39 JST　初回登録と提案の手数料照合](testnet12-palw-sessions-1218.md#index340)　通常版3台で選択DAA 31,966が一致した。公開網では委員未登録、認可0/7。
 

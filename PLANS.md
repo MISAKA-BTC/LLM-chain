@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 21:56 JST　初回提案と署名依頼の保全](docs/maintenance/testnet12-palw-sessions-1218.md#terms358)　[初回の投票期限と支払元](docs/maintenance/testnet12-mad2-first-1217.md#terms358)を明記した。実登録後の初回提案に適用する。
+
 [12月18日 21:48 JST　モデル操作に向けた登録履歴の再確認](docs/maintenance/testnet12-palw-sessions-1218.md#receipts357)　[配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)の初回委員登録後に提案と投票を別々に照合。配布版の追加ビルドなし。
 
 [12月18日 21:42 JST　初回登録前の照会](docs/maintenance/testnet12-palw-sessions-1218.md#inputs356)　[配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)の1回目に組み込む。初回登録の手数料と候補を署名前に再確認する。

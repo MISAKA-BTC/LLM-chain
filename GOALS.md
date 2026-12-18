@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 21:56 JST　初回提案と署名依頼の保全](docs/maintenance/testnet12-palw-sessions-1218.md#terms358)　公開3台で選択DAA 32,017一致。初回登録と投票は未実施。採掘認可0/7。
+
 [12月18日 21:48 JST　モデル操作に向けた登録履歴の再確認](docs/maintenance/testnet12-palw-sessions-1218.md#receipts357)　旧版の公開3台で選択DAA 32,014一致。委員未登録、投票なし、採掘認可0/7。
 
 [12月18日 21:42 JST　初回登録前の照会](docs/maintenance/testnet12-palw-sessions-1218.md#inputs356)　公開3台でDAA 32,012一致。委員未登録、採掘認可0/7。統合版での初回登録を継続。

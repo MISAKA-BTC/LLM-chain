@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 21:56 JST　初回提案と署名依頼の保全](../maintenance/testnet12-palw-sessions-1218.md#terms358)　提案の条件と費用依頼の復旧を隔離環境で検査。初回登録、提案、正規投票、実効認可の実証は残る。
+
 [12月18日 21:48 JST　モデル操作に向けた登録履歴の再確認](../maintenance/testnet12-palw-sessions-1218.md#receipts357)　登録後の全件照会を隔離検査。4台での実収録、投票、採掘認可は未確認。
 
 [12月18日 21:42 JST　初回登録前の照会](../maintenance/testnet12-palw-sessions-1218.md#inputs356)　旧版での測定を記録。初回委員登録とモデル別の実効認可は引き続き公開4台で確認する。
