@@ -298,7 +298,7 @@ fn main() {
             assert_eq!(actual.escrowed_reward, c.escrowed_reward);
             let on_turn = eligible.get(key).map_or(&[][..], Vec::as_slice);
             let overlap = on_turn.iter().filter(|out| bonds.contains(out)).count();
-            assert_eq!(on_turn.iter().collect::<BTreeSet<_>>().len(), on_turn.len());
+            assert_eq!(on_turn.iter().map(|o| (o.transaction_id, o.index)).collect::<BTreeSet<_>>().len(), on_turn.len());
             let phase = format!("{:?}", actual.phase);
             use kaspa_consensus_core::palw_audit_door_v1::{palw_capacity_awaits_audit_v1, palw_capacity_claim_k_aud_v1};
             let audit = live.audit_status_of_v1(key);
