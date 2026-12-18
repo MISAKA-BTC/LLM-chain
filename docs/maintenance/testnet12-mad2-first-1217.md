@@ -1,5 +1,14 @@
 # Testnet12 初回委員登録の復旧判定
 
+[12月18日 19:39 JST　初回登録と提案の手数料照合](testnet12-palw-sessions-1218.md#index340)　通常版3台で選択DAA 31,966が一致した。公開網では委員未登録、認可0/7。
+
+<a id="index340"></a>
+### 手数料検査時の転送量削減
+
+手元の直接RPCを [FeeIndexPeer](../../scripts/ops/smol_admission_carriers.py) で包み、fetch を同じノードの認証済みVPSで動く [project](../../scripts/ops/testnet12_mad2_index.py) に接続できる。ホストとポートは事前に照合した起動設定に固定し、同じサービスであることを前後で確認する。全件転送の通常経路も維持。差異があればその試行を止める。署名後に先端が変わった場合は[復旧手順](#resume337)に従う。
+
+[提案と集約票](testnet12-palw-sessions-1218.md#carriers339)の model-fees 応答は両端で e808165e7e 以降の同じ版を使う。署名済み取引と transactionHashes の両方を受け取り、順序・ID・ハッシュが一致してから台帳を予約する。
+
 [12月18日 19:29 JST　4席の同意と初回登録依頼](testnet12-palw-sessions-1218.md#enroll338)　稼働3台で選択DAA 31,962一致。委員未登録、認可0/7。
 
 <a id="enroll338"></a>

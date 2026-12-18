@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 19:39 JST　初回登録と提案の手数料照合](docs/maintenance/testnet12-palw-sessions-1218.md#index340)　[モデル取引の照合](docs/maintenance/testnet12-palw-sessions-1218.md#carriers339)と[VPS内での索引読取手順](docs/maintenance/testnet12-mad2-first-1217.md#index340)を追加。統合版の4台で改めて照合する。
+
 [12月18日 19:29 JST　4席の同意と初回登録依頼](docs/maintenance/testnet12-palw-sessions-1218.md#enroll338)　4台の復帰と統合版の切替確認後、新任期の発効と次のヘッダーを確認してから[初回登録手順](docs/maintenance/testnet12-mad2-first-1217.md#enroll338)を使う。
 
 [12月18日 19:24 JST　初回署名後の復旧](docs/maintenance/testnet12-palw-sessions-1218.md#resume337)　署名依頼を保存し、応答消失時は原本と4席の同意を再照合する。[段階別の再開手順](docs/maintenance/testnet12-mad2-first-1217.md#resume337)を参照。Linux配布版完成後に4台復帰と統合版比較を行う。
