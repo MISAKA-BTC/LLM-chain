@@ -71,6 +71,10 @@ def inspect(unit, prior, pins, preview, approved_launcher):
     checkpoint = (launch.previous.CHECKPOINT + identity["params"]).partition("=")[2]
     expected = launch.capture(script)
 
+    return _observe(unit, prior, pins, approved_launcher, identity, stage, expected, checkpoint, path)
+
+
+def _observe(unit, prior, pins, approved_launcher, identity, stage, expected, checkpoint, path):
     def read():
         state = service_unit.observe(unit, integrated=True)
         launch.check_file(path, approved_launcher)
