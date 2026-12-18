@@ -924,7 +924,8 @@ impl PalwHeartbeatMinerService {
                     return false;
                 }
                 let Some(path) = self.local_mad2_path.as_deref() else { return false };
-                packet.current(session, path, &self.flow_context.config.params, parent, &candidate.block).await.unwrap_or(false)
+                let Ok(block) = candidate.into_immutable_v3() else { return false };
+                packet.current(session, path, &self.flow_context.config.params, parent, &block).await.unwrap_or(false)
             });
             // Only request a fresh pass. The normal pass rereads and verifies
             // the packet and still owns all submission and journaling decisions.
