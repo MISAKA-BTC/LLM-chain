@@ -10,6 +10,41 @@ from testnet12_public_fence_preflight import IDENTITY, digest64, require, uint, 
 from testnet12_registrant_observation import digest
 
 
+def collect_aligned(peers, bond, pay_address):
+    """Start the read-only template survey only after every peer is pinned.
+
+    Actual start/end times are retained. A slow RPC, publication, or missing
+    template must not turn into a synthetic overlapping observation.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    from testnet12_paid_producer import _pin
+    from testnet12_public_fence_observe import admission_read
+
+    require(len(peers) in (3, 4) and len({id(peer) for peer in peers}) == len(peers), "distinct clients required")
+    tx, index = bond.split(":")
+    models = read(ROOT/"devnet-seven-1216/registry.json")["classes"]
+    keys = [m["classId"] for m in sorted(models, key=lambda m: m["label"] != "PALW-BASE-0")]
+
+    def sample(peer, before):
+        who, cp, parents = before
+        start = time.time_ns()
+        template = peer.call("getBlockTemplate", dict(payAddress=pay_address, extraData=[]))
+        data = []
+        for key in keys:
+            facts = peer.call("getPalwProducerFacts", dict(withBond=True, bondTransactionId=tx,
+                                                           bondIndex=int(index), classId=key))
+            facts = {k: v for k, v in facts.items() if k not in ("palwRetentionDir", "lockedBondOutpoints")}
+            data.append(dict(model=key, facts=facts, admission=admission_read(peer, key)))
+        end = time.time_ns()
+        return dict(who=who, cp=cp, parents=parents, start=start, end=end, data=data,
+                    stable=_pin(peer) == before, synced=template["isSynced"], header=template["block"]["header"], bond=bond)
+
+    with ThreadPoolExecutor(len(peers)) as pool:
+        initial = list(pool.map(_pin, peers))
+        return list(pool.map(sample, peers, initial))
+
+
 def check(rows):
     require(len(rows) in (3, 4) and len(set(r["who"]["peer"] for r in rows)) == len(rows)
             and max(r["start"] for r in rows) < min(r["end"] for r in rows), "missing overlapping peer observations")

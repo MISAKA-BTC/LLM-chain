@@ -56,3 +56,47 @@ class CandidateCapture(unittest.TestCase):
                 alter(row)
             with self.assertRaises(ValueError):
                 check(rows)
+
+    def test_capture_pins_all_peers_before_query_and_rechecks_each(self):
+        from threading import Barrier
+        from unittest.mock import patch
+        from testnet12_remote_candidate import collect_aligned
+
+        pins = [0] * 4
+        meeting = Barrier(4, timeout=5)
+
+        class Client:
+            def __init__(self, i, row):
+                self.i = i
+                self.row = row
+                self.data = {d["model"]: d for d in row["data"]}
+
+            def call(self, method, args):
+                if method == "getBlockTemplate":
+                    if not all(pins):
+                        raise AssertionError("template requested before every peer was pinned")
+                    meeting.wait()
+                    return dict(isSynced=True, block=dict(header=self.row["header"]))
+                if method != "getPalwProducerFacts":
+                    raise AssertionError(method)
+                return dict(self.data[args["classId"]]["facts"], palwRetentionDir="private", lockedBondOutpoints=[])
+
+        def pin(peer):
+            pins[peer.i] += 1
+            row = peer.row
+            return row["who"], row["cp"], row["parents"]
+
+        clients = [Client(i, r) for i, r in enumerate(self.rows)]
+        with patch("testnet12_paid_producer._pin", pin), patch("testnet12_public_fence_observe.admission_read",
+                                                               lambda c, k: c.data[k]["admission"]):
+            captured = collect_aligned(clients, self.rows[0]["bond"], "read-only")
+        self.assertEqual(pins, [2] * 4)
+        self.assertEqual(check(captured)["responses"], 28)
+        self.assertTrue(all(set(d["facts"]).isdisjoint({"palwRetentionDir", "lockedBondOutpoints"})
+                            for row in captured for d in row["data"]))
+
+    def test_capture_cannot_share_a_client(self):
+        from testnet12_remote_candidate import collect_aligned
+
+        with self.assertRaises(ValueError):
+            collect_aligned([object()] * 4, self.rows[0]["bond"], "read-only")
