@@ -529,19 +529,28 @@ def public_transport_calendar(rounds, floors, protected):
     return result
 
 
-def ready_signature_bounds(report):
+def ready_signature_bounds(report, *, minimum_frame=0):
     # One read_epoch_cut per purpose. A matching transaction can reach one
     # ML-DSA verification. Payload bytes alone cost at least 4 transient Mass each.
     checks = dict(EXEC=0, PANEL=0, ROLE=0)
     for stage in report['publicVssStageEnvelopes']:
         width = stage['throughBlue'] - stage['afterBlue']
-        per_block = TESTNET12_BLOCK_MASS // (4 * stage['payloadBytesPerRecord'])
+        per_block = TESTNET12_BLOCK_MASS // (4 * (minimum_frame + stage['payloadBytesPerRecord']))
         checks[stage['purpose']] += width * per_block
     return checks
 
 
-def joint_ready_replay_bounds(rounds, report):
-    checks = ready_signature_bounds(report)
+def joint_ready_replay_bounds(rounds, report, *, validated_t12=False):
+    # Optional read-only comparison for the shipped public T12 profile.
+    # Never apply the narrower envelope to an unsigned/unchecked input body.
+    fixed_tx = 2 + 5 * 8 + 20 + 32
+    # tx_validation_in_isolation requires an input on each non-coinbase.
+    # Outpoint Hash64 + index, script length and sequence (mass/mod.rs).
+    min_input = 64 + 4 + 8 + 8
+    minimum = fixed_tx + min_input if validated_t12 else fixed_tx
+    if validated_t12 and report != public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES):
+        raise ValueError('validated T12 bounds require exact common-duty carrier sizes')
+    checks = ready_signature_bounds(report, minimum_frame=minimum if validated_t12 else 0)
     joint_checks = {purpose: checks[purpose] for purpose in ('EXEC', 'PANEL')}
     # read_epoch_cut loads each selected body in (exchange_cut, ready_cut].
     # EXEC and PANEL are separate scans even when their windows overlap.
@@ -566,16 +575,20 @@ def joint_ready_replay_bounds(rounds, report):
     coinbase_outputs = mergeset + 1 + extra_payouts + 64 + mergeset
     coinbase_payload = 204 + (1 + 1 + 4 + 64 + 8 * 64 + 2 + 4)
     # Same size convention as transaction_estimated_serialized_size in mass/mod.rs.
-    fixed_tx = 2 + 5 * 8 + 20 + 32
-    coinbase_bytes = fixed_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 8 + 150)
+    # check_transaction_pq_output_classes applies to coinbase too. T12
+    # permits ML-DSA P2PKH (69), the three sink forms (75), deferred
+    # custody (77) and EvmDepositLock (108). Keep every output slot.
+    script_limit = 108 if validated_t12 else 150
+    coinbase_bytes = fixed_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 8 + script_limit)
 
     # Logical encoding of Vec<Transaction> in Borsh. Transaction includes
     # mass and the cached 64-byte id. Each input costs three bytes less than
     # the Mass estimate, and each output costs four bytes less.
     fixed_borsh_tx = 2 + 3 * 4 + 8 + 20 + 8 + 8 + 64
-    max_non_coinbase_count = non_coinbase_bytes_per_block // fixed_tx
-    non_coinbase_borsh = non_coinbase_bytes_per_block + max_non_coinbase_count * (fixed_borsh_tx - fixed_tx)
-    coinbase_borsh = fixed_borsh_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 4 + 150)
+    max_non_coinbase_count = non_coinbase_bytes_per_block // minimum
+    overhead = fixed_borsh_tx - fixed_tx - (3 if validated_t12 else 0)
+    non_coinbase_borsh = non_coinbase_bytes_per_block + max_non_coinbase_count * overhead
+    coinbase_borsh = fixed_borsh_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 4 + script_limit)
     tx_vector_borsh = 4 + non_coinbase_borsh + coinbase_borsh
 
     role = rounds['ROLE']['vssAndFreezeBlue']
@@ -1263,7 +1276,7 @@ def projected_replay_calendar(profile, proposal, successor, rolling, initial_bou
                 additionalPartitionBytes=max(0, io-profile['partition'][3]))
 
 
-def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None):
+def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None, validated_t12=False):
     """Open CommonRoleTerms and the fixed Borsh ScheduleOpening for the first ordinary handover."""
     fields(terms, 'next_suite next_schedule service_from_daa service_until_exclusive evidence_until_exclusive exposure_sompi max_candidates')
     suite = digest(terms['next_suite'], 64)
@@ -1271,6 +1284,10 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
     start, end, evidence, exposure = (uint(terms[k]) for k in (
         'service_from_daa', 'service_until_exclusive', 'evidence_until_exclusive', 'exposure_sompi'))
     maximum = uint(terms['max_candidates'], 32)
+    if validated_t12:
+        if recovery_ruleset(proposal.get('ruleset')).hex() != PUBLIC_T12_RECOVERY:
+            raise ValueError('validated T12 body estimate requires the public recovery ruleset')
+        reviewed_stage_policy(profile, ADOPTED_STAGE_POLICY_ID, maximum)
     body = suite + schedule + struct.pack('<QQQQI', start, end, evidence, exposure, maximum)
     policy = hash_bytes('MISAKA/TB1/common-role/terms/v1', body).hex()
     old = proposal['rounds']
@@ -1327,7 +1344,8 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
                 if gap < minimum_gap:
                     raise ValueError(f'{transition} ROLE handover needs at least {minimum_gap} blue positions '
                                      f'from ROLE freeze to successor preparation; got {gap}')
-            replay = joint_ready_replay_bounds(rounds, public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES))
+            replay = joint_ready_replay_bounds(rounds, public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES),
+                                               validated_t12=validated_t12)
             review['jointReadyReservation'] = joint_ready_reservation(profile, replay)
             review['roleReadyReplay'] = replay['roleReadyReplay']
             review['rolePublicationReplay'] = replay['rolePublicationReplay']
@@ -1346,7 +1364,8 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
             review['rollingCertificateOverlapLowerBound'] = certificate_overlap_capacity(profile, successor, rolling, initial=proposal)
             # Both schedules commit to the same stage profile. Size its one EXEC
             # reservation for the larger replay, then check overlap on both axes.
-            initial_replay = joint_ready_replay_bounds(old, public_capacity_review(old, signature_bytes=COMMON_SIGNATURE_BYTES))
+            initial_replay = joint_ready_replay_bounds(old, public_capacity_review(old, signature_bytes=COMMON_SIGNATURE_BYTES),
+                                                       validated_t12=validated_t12)
             needed = max(review['jointReadyReservation']['projectedReadBytes'],
                          joint_ready_reservation(profile, initial_replay)['projectedReadBytes'],
                          profile['phases']['EXEC'][5][3])

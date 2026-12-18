@@ -25,7 +25,7 @@ def validate_trial(shared, point, *, mode="compact"):
     original = read(E/"tb1-paid-clock-304.json")["results"]["paidPreview"]
     require(base["relativeRounds"] == original["rounds"] and base["paidLimits"] == original["nativeLimits"]
             and base["serviceUntilExclusive"] == original["serviceUntilExclusive"], "different paid baseline")
-    require(mode in ("compact", "sampled", "ready"), "unknown diagnostic schedule")
+    require(mode in ("compact", "sampled", "ready", "dense", "lead"), "unknown diagnostic schedule")
     sampled = mode != "compact"
     compact = shared[mode + "Preview"]
     stride = 1218 if sampled else 736
@@ -38,6 +38,10 @@ def validate_trial(shared, point, *, mode="compact"):
         elif sampled:
             freeze = 204 * 331 // 100
         spans = (56, 24, 24, 32) if mode == "ready" else (64, 24, 24, 24)
+        if mode in ("dense", "lead"):
+            spans = (80, 28, 28, 28)
+            if name == "PANEL" and mode == "lead":
+                ready = 136 + sum(spans)
         cuts = [ready - sum(spans[i:]) for i in range(5)]
         expected[name] = dict(row, vssAndFreezeBlue=cuts + [freeze])
     c = compact["continuation"]
@@ -69,7 +73,15 @@ def validate_trial(shared, point, *, mode="compact"):
             and opening[i*128+64:(i+1)*128] == (bytes(64) if name == "ROLE" else bytes.fromhex(row["freezePolicy"])),
             "different first successor")
     require(opening[384:] == struct.pack("<QQ", stride, 368), "different stride")
-    return review_role_continuation(plan, terms, opening, profile)
+    review = review_role_continuation(plan, terms, opening, profile)
+    if mode in ("dense", "lead"):
+        require(shared.get("selectedBodyBounds") == dict(
+            minimumEstimatedNonCoinbase=178, maxNonCoinbaseCount=702, maxOutputScript=108,
+            coinbaseOutputs=482, coinbasePayload=792, vectorBorsh=202272), "different native body bounds")
+        # Preserve the general estimate including any excess. This extra
+        # projection is scoped to the pinned public profile, not a signing input.
+        review["validatedBodies"] = review_role_continuation(plan, terms, opening, profile, validated_t12=True)
+    return review
 
 
 def bounds(rounds):

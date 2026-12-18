@@ -40,6 +40,35 @@ def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(6
 
 
 class CommonRecoveryTest(unittest.TestCase):
+    def test_selected_t12_dense_bounds_preserve_general_projection(self):
+        rounds = proposal()['rounds']
+        for name, start in (('EXEC', 457), ('PANEL', 136), ('ROLE', 818)):
+            rounds[name]['vssAndFreezeBlue'] = [start + x for x in (0, 80, 108, 136, 164)] + [675 if name == 'PANEL' else start+188]
+        report = r.public_capacity_review(rounds, signature_bytes=r.COMMON_SIGNATURE_BYTES)
+        selected = r.joint_ready_replay_bounds(rounds, report, validated_t12=True)
+        original = r.joint_ready_replay_bounds(rounds, report)
+        self.assertEqual(original['jointReadyHistoryReadBounds']['transactionVectorBorshBytesPerBody'], 242178)
+        self.assertEqual(original['jointReadySignatureChecksPerHistoryReplay']['upperBound'], 8200)
+        history = selected['jointReadyHistoryReadBounds']
+        self.assertEqual(history['transactionVectorBorshBytesPerBody'], 202272)
+        self.assertEqual(history['totalSelectedBodies'], 328)
+        self.assertEqual(history['coinbaseOutputLimit'], 482)
+        self.assertEqual(selected['jointReadySignatureChecksPerHistoryReplay']['upperBound'], 7872)
+        self.assertEqual(selected['rolePublicationReplay']['signatureChecksUpperBound'], 3940)
+        self.assertEqual(selected['rolePublicationReplay']['projectedReadBytes'], 33388072)
+        rounds['ROLE']['vssAndFreezeBlue'][0] -= 1
+        with self.assertRaisesRegex(ValueError, 'exact common-duty'):
+            r.joint_ready_replay_bounds(rounds, report, validated_t12=True)
+        report = r.public_capacity_review(rounds, signature_bytes=r.COMMON_SIGNATURE_BYTES)
+        over = r.joint_ready_replay_bounds(rounds, report, validated_t12=True)
+        self.assertGreater(over['rolePublicationReplay']['projectedReadBytes'], 32 * 1024**2)
+
+    def test_other_ruleset_cannot_claim_public_body_limits(self):
+        plan = proposal()
+        terms, opening = continuation(plan)
+        with self.assertRaisesRegex(ValueError, 'public recovery ruleset'):
+            r.review_role_continuation(plan, terms, opening, validated_t12=True)
+
     def test_paid_final_window_includes_last_funded_daa(self):
         duty = dict(court_clock=dict(notice=3799), post_final=dict(notice_width_daa=3783))
         rounds = dict(EXEC=dict(releaseFromDaa=252), PANEL=dict(releaseFromDaa=267))

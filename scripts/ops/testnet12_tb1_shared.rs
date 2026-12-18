@@ -127,7 +127,9 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, s: &Value, committee:
     let compact = preview(p, state, &coins, seats4, keys4, TestClock::Compact);
     let sampled = preview(p, state, &coins, seats4, keys4, TestClock::Sampled);
     let ready = preview(p, state, &coins, seats4, keys4, TestClock::Ready);
-    json!({"readyPreview":ready,"sampledPreview":sampled,"compactPreview":compact,"preview":baseline,"paidPreview":paid,"doubleBluePreview":wide,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
+    let dense = preview(p, state, &coins, seats4, keys4, TestClock::Dense);
+    let lead = preview(p, state, &coins, seats4, keys4, TestClock::Lead);
+    json!({"leadPreview":lead,"densePreview":dense,"selectedBodyBounds":body_bounds(p),"readyPreview":ready,"sampledPreview":sampled,"compactPreview":compact,"preview":baseline,"paidPreview":paid,"doubleBluePreview":wide,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
         "ordersPerClock":2,"seats":seats,"actualReservations":0})
 }
 
@@ -139,6 +141,46 @@ enum TestClock {
     Compact,
     Sampled,
     Ready,
+    Dense,
+    Lead,
+}
+
+/// Serialization envelopes, not admissible transactions. The body validator
+/// requires one coinbase and >= 1 input on each other transaction. With the
+/// shipped output-class check even the EVM lock is only 108 bytes.
+fn body_bounds(p: &Params) -> Value {
+    use kaspa_consensus_core::{
+        config::params::PqEnforcementMode,
+        constants::TRANSIENT_BYTE_TO_MASS_FACTOR,
+        mass::transaction_estimated_serialized_size,
+        palw_exec_v2_anchor::PALW_EXEC_V2_ANCHOR_MAX_TRAILER_BYTES,
+        palw_execution_lane_v1::PALW_EXEC_MAX_BONDS_PER_MERGESET_V1,
+        palw_state_v2::PALW_V2_COINBASE_EXTRA_OUTPUTS_BOUNDED,
+        subnets::SUBNETWORK_ID_COINBASE,
+        tx::{ScriptPublicKey, Transaction, TransactionInput, TransactionOutput},
+    };
+    assert!(matches!(p.pq_enforcement, PqEnforcementMode::Consensus));
+    assert!(p.palw_validator_payout_bounds_declared());
+    assert_eq!((p.max_block_mass, TRANSIENT_BYTE_TO_MASS_FACTOR), (500_000, 4));
+    let merges = p.mergeset_size_limit_history().upper_bound();
+    let outputs = (2 * merges + 1 + PALW_V2_COINBASE_EXTRA_OUTPUTS_BOUNDED) as usize + PALW_EXEC_MAX_BONDS_PER_MERGESET_V1;
+    let payload = p.max_coinbase_payload_len + PALW_EXEC_V2_ANCHOR_MAX_TRAILER_BYTES;
+    assert_eq!((merges, outputs, payload), (180, 482, 792));
+    let outputs_vec = vec![TransactionOutput::new(1, ScriptPublicKey::from_vec(0, vec![0; 108])); outputs];
+    let coin = Transaction::new(0, vec![], outputs_vec, 0, SUBNETWORK_ID_COINBASE, 0, vec![0; payload]);
+    let mut tx = Transaction::default();
+    tx.inputs.push(TransactionInput::new(Default::default(), vec![], 0, 0));
+    assert!(!tx.is_coinbase());
+    let base = transaction_estimated_serialized_size(&tx);
+    let limit = p.max_block_mass / TRANSIENT_BYTE_TO_MASS_FACTOR;
+    let count = (limit / base) as usize;
+    let mut body = vec![tx; count + 1];
+    body[0] = coin;
+    body[1].payload.resize((limit % base) as usize, 0);
+    let bytes = borsh::to_vec(&body).unwrap().len();
+    assert_eq!((base, count, bytes), (178, 702, 202_272));
+    json!({"minimumEstimatedNonCoinbase":base,"maxNonCoinbaseCount":count,"maxOutputScript":108,
+        "coinbaseOutputs":outputs,"coinbasePayload":payload,"vectorBorsh":bytes})
 }
 
 // Unsigned historical preview only. The synthetic anchor, suite and non-PANEL
@@ -204,7 +246,7 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     // DAA suggests about 3.31 Blue per DAA. Place closes at the floors
     // of 195, 204 and 304 times that rate. Do not move release, expiry,
     // Final, funding, complaint or handover DAA bounds.
-    let sampled = matches!(test_clock, TestClock::Sampled | TestClock::Ready);
+    let sampled = matches!(test_clock, TestClock::Sampled | TestClock::Ready | TestClock::Dense | TestClock::Lead);
     let schedule = if sampled {
         [
             ([485, 549, 573, 597, 621, 645], 198, 205),
@@ -228,7 +270,7 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
         ([32, 96, 128, 160, 192, 544], 184, 216),
         ([408, 472, 504, 536, 568, 592], 232, 264),
     ] };
-    for (round, (offsets, begin, end)) in plan.rounds.iter_mut().zip(schedule) {
+    for (i, (round, (offsets, begin, end))) in plan.rounds.iter_mut().zip(schedule).enumerate() {
         // Same total scan bound. Compare 56/24/24/32 with 64/24/24/24
         // for a full Ready broadcast. Neither case guarantees that all
         // complaint paths fit on a future selected chain.
@@ -237,6 +279,18 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
             for cut in &mut offsets[1..4] {
                 *cut -= 8;
             }
+        }
+        if matches!(test_clock, TestClock::Dense | TestClock::Lead) {
+            // Keep Ready, freeze and all DAA terms fixed. Allow 80/28/28/28
+            // Blue for 48/16/16/16 distinct records, still one per child.
+            // The first successor can only activate at DAA +368. Of the
+            // observed 368-DAA spans, the largest used 1347 Blue. Keep
+            // two positions after activation, rounding 1347+2-1218 up to 136.
+            if test_clock == TestClock::Lead && i == 1 {
+                offsets[4] = 136 + 164;
+            }
+            let end = offsets[4];
+            offsets[..4].copy_from_slice(&[end - 164, end - 84, end - 56, end - 28]);
         }
         round.vss_and_freeze_blue = offsets.map(|n| b + n * scale);
         round.release_from_daa = d + begin;

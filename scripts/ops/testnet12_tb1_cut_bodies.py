@@ -88,7 +88,7 @@ def edges(trace, blocks, checked):
     return result
 
 
-def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False):
+def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None):
     """Test EXEC publication and Original intake at exact projected closes."""
     rows = [(None, blue - deferred.get(i - 1, 0), daa, stamp)
             for i, (_, blue, daa, stamp) in enumerate(trace) if i >= start]
@@ -123,13 +123,51 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
         cuts = row["vssAndFreezeBlue"][:5]
         capacity[name] = [(by_score[b] - by_score[a]) * rate
                           for (a, b), rate in zip(pairwise(cuts), rates[name], strict=True)]
-    slots = [min(a, b) for a, b in zip(capacity["EXEC"], capacity["PANEL"], strict=True)]
+    if handover is not None:
+        status = role_room(rows, by_score, plan, rates, capacity, handover)
+        if status:
+            return status
+    slots = [min(values) for values in zip(*capacity.values(), strict=True)]
     if record_slots:
         result.setdefault("stageCapacity", []).append(capacity)
     for label, need in LOADS.items():
         if all(n >= m for n, m in zip(slots, need, strict=True)):
             result["fits_" + label] += 1
     return "timingOnly"
+
+
+def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=False):
+    """Necessary selected edges through the first successor. All indices share one origin."""
+    first = min(r["vssAndFreezeBlue"][0] for r in plan.values())
+    if not role_only and by_score[first] <= 5:  # one observing child, then four binding children
+        return "noBindingRoom"
+    role = plan["ROLE"]
+    cuts = role["vssAndFreezeBlue"]
+    close = by_score[cuts[-1]]
+    base = rows[0][2]
+    release, expiry = (base + role[k] for k in ("releaseFromDaa", "deadlineExclusiveDaa"))
+    if rows[close][2] >= release:
+        return "lateRoleClose"
+    pub = earliest_publication(rows, close, release, expiry, len(rows))
+    if pub is None:
+        return "noRolePublication"
+    # Four fresh successor bindings followed by the predecessor certificate.
+    if pub + 5 >= len(rows) or rows[pub + 5][2] >= expiry:
+        return "noSuccessorCertificate"
+    capacity["ROLE"] = [(by_score[b] - by_score[a]) * rate
+                        for (a, b), rate in zip(pairwise(cuts[:5]), rates["ROLE"], strict=True)]
+    # Handover::open: old duties must have expired and the successor's
+    # service must have started. A later child cannot restore lost Blue lead.
+    stride, service = handover
+    start = max(service, *(r["deadlineExclusiveDaa"] for r in plan.values()))
+    active = next((r for r in rows[pub + 6:] if r[2] >= base + start), None)
+    if active is None:
+        return "unobservedActivation"
+    if active[2] >= base + service + min(r["releaseFromDaa"] for r in plan.values()):
+        return "lateActivation"
+    if active[1] - rows[0][1] + 2 > stride + first:
+        return "noActivationLead"
+    return None
 
 
 class ClockReplay:
@@ -197,7 +235,7 @@ class ClockReplay:
         elif plan is not None:
             self.unchanged.append((result, start, plan))
 
-    def run(self, binary, profile, rates, final_width, *, record_slots=False):
+    def run(self, binary, profile, rates, final_width, *, record_slots=False, assess=intake):
         require(sha256(profile.read_bytes()).hexdigest() == "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
                 "wrong public parameters")
         data = b"".join(json.dumps(k).encode() + b"\n" for k in self.cases)
@@ -215,7 +253,7 @@ class ClockReplay:
         require(usable and all(matches(j, full) for j, full in usable), "observed DAA or stamp disagrees with replay")
         for result, start, plan in self.unchanged:
             bucket = result.setdefault("observedIntake", Counter())
-            bucket[intake(self.trace, start, {}, plan, bucket, rates, final_width)] += 1
+            bucket[assess(self.trace, start, {}, plan, bucket, rates, final_width, record_slots=record_slots)] += 1
         for result, steps, start, deferred, plan in self.groups:
             for j, full, chosen in steps:
                 if answers[full] != answers[chosen]:
@@ -227,7 +265,7 @@ class ClockReplay:
             else:
                 result["clockConsistentWithDeferral"] += 1
                 if plan is not None:
-                    result[intake(self.trace, start, deferred, plan, result, rates, final_width,
+                    result[assess(self.trace, start, deferred, plan, result, rates, final_width,
                                   record_slots=record_slots)] += 1
         return dict(historicalMatches=len(usable), excludedFirstScore=len(self.baseline) - len(usable),
                     distinctInputs=len(answers), attemptTicks=sorted({a[2] for a in answers}),
