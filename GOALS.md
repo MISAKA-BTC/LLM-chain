@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月18日 17:36 JST**　[1.7Bの提案・開示・集約票の費用と紐付け受理の確認](docs/maintenance/testnet12-palw-sessions-1218.md#fees325)。委員監視4台が稼働。公開3台は選択DAA 31,918で一致、委員未登録、採掘認可0/7。
+
 **12月18日 17:21 JST**　[4台に1.7Bの投票資料を配置、隔離鍵の3席全4通りを検証](docs/maintenance/testnet12-palw-sessions-1218.md#ballots324)。Linux型検査成功、回帰用ビルド中。公開稼働3台で選択DAA 31,913一致。MAD2未登録、投票0件、採掘認可0/7。
 
 **12月18日 17:09 JST**　[初回登録の署名保存と手数料予約](docs/maintenance/testnet12-palw-sessions-1218.md#fees323)。監視4台、稼働ノード3台で選択DAA 31,909一致。委員未登録、認可0/7。運用側8d2e3b224cは隔離検査済み、公開署名と送信は未実施。

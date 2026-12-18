@@ -109,6 +109,14 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
 
 受理ブロックの直前・直後の状態を、各ヘッダーのcommitmentに照合する。同じclassとinventoryが直前は未binding、直後は指定rootであることを要求する。同じrootを再提出しても初回bindingの成功には数えない。出力には両commitment、取引ID、元UTXO・実費・釣銭が残る。この照合はブロック単位の状態変化を確認する。釣銭の現在の未使用状態は、次回支払時の照合対象である。
 
+### FirstEnrollmentV1での登録後の費用処理
+
+[初回登録用の運用手順](../../maintenance/testnet12-palw-sessions-1218.md#fees325)では、登録・同意の原本を4台の選択履歴で確認後、[コントローラ](../../../scripts/ops/testnet12_mad2_model_fees.py)の `reserve` を使う。引数は元の予算DBと候補、段階、案件の条件、紐付けの `carrierBlock` と `acceptingBlock`。IBMへのRPC、4台の状態照合、認証済みの遠隔実行を渡す。署名するのは元の発行先のIBMだけで、予算DBの複製は作らない。以下の旧CLI入力例だけで初回登録用の署名を実行しない。
+
+1. `proposal` の条件は `proposalId` と `deadlineExclusive`。提案には紐付けの釣銭、開示には登録の釣銭を使い、一括で予約する。紐付け取引がマージされた場合も、選択枝での受理とその子を照合する。専用の同意資金は転用しない。
+2. 提案と開示の受理後、[投票処理](../../../scripts/ops/testnet12_mad2_ballots.py)で4台の提案を照合し、3席の署名を検証する。`vote` には返却された `assembly` をそのまま渡し、提案の釣銭を使用する。支出先の指定や署名の差し替えを許可しない。
+3. [発行先](../../../scripts/ops/testnet12_mad2_issuer.py)の `model-fees` は送信しない。応答を失った場合は元の案件・期限、署名時の先端が選択履歴にあること、未使用の入力を再確認し、完了記録と一致する原本だけを回収する。記録が途中で切れた場合は保全し、自動で再署名しない。予約済みなら既存DBから復元する。送信の前に先端、mempoolと受理済み取引を確認する。
+
 ### 5取引の署名前入力
 
 次のテンプレートは `scripts/ops/smol_admission_carriers.py` 用。署名・送信は別工程。bindingでは上記の未署名Borshと `review-binding --fee-outpoint` を使う。後続の `enrollment`、`proposal`、`vote` は各々のJSONを `--request` で渡す。提案と技術開示は `proposal` 1回で別々の2取引になる。
