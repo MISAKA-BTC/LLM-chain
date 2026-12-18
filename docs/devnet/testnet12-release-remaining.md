@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 21:48 JST　モデル操作に向けた登録履歴の再確認](../maintenance/testnet12-palw-sessions-1218.md#receipts357)　登録後の全件照会を隔離検査。4台での実収録、投票、採掘認可は未確認。
+
 [12月18日 21:42 JST　初回登録前の照会](../maintenance/testnet12-palw-sessions-1218.md#inputs356)　旧版での測定を記録。初回委員登録とモデル別の実効認可は引き続き公開4台で確認する。
 
 [12月18日 21:35 JST　初回登録の接続準備](../maintenance/testnet12-palw-sessions-1218.md#once355)　登録に必要な10操作の事前接続を模擬検査。初回登録、採択・発効、各モデルの採掘認可を実機で確認する。

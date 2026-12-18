@@ -4,6 +4,13 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="receipts357"></a>
+### 委員登録の確認後にモデル提案・投票の照合を繰り返す
+
+1. [初回登録](#once355)の送信後は元の送信記録を復元し、直接照会で4台の登録を確認する。登録前の接続を閉じ、同じ運用コミットと4台のピア、設定識別子、stage、全7モデルを使い [recheck.connect](../../scripts/ops/testnet12_mad2_recheck.py) を registered=True で新しく開く。使う場面は初回登録後の[モデル操作](#transport342)。
+2. [running.collect](../../scripts/ops/testnet12_mad2_running.py) にこの4接続、元の submission と preconnected=True を渡し、実機の稼働確認も毎回行う。[各台で再取得した応答](../../scripts/ops/testnet12_mad2_receipt_reads.py)のうち直前の照会と同一のものは、RPC名、引数、応答全体のSHA256に対応する前回分を手元で復元する。再利用は同じホストの同一接続内に限る。[初回の収録・受理と登録履歴](../../scripts/ops/testnet12_mad2_follow.py)、[所有者署名と担保拘束](../../scripts/ops/testnet12_mad2_consent.py)、手数料入力の消費、各モデルの状態を手元で毎回再検査する。
+3. 先端移動、応答不一致、容量超過、通信途絶があればその試行は中止し、接続を閉じる。署名や支出の有無は元の記録で確認する。照会結果だけでは再送しない。
+
 <a id="inputs356"></a>
 ### 署名依頼前の手数料とブロック候補
 
@@ -30,7 +37,7 @@
 
 1. [起動設定の反映](#install352)と再起動後に、保存した引数で [running.collect](../../scripts/ops/testnet12_mad2_running.py) の通常の4台照会を実行する。実際の発効子とその次のヘッダー、未使用の初回境界を確認する。モデルは7件、識別子とstageは[署名前に照合した設定](../../scripts/ops/testnet12_mad2_follow.py)を使う。
 2. [recheck.connect](../../scripts/ops/testnet12_mad2_recheck.py) に運用コミット、unit別の認証済みSSH接続とピアIDのSHA256、識別子、stage、モデルID一覧を渡す。返る接続を peers とし、同じ検査引数で running.collect に preconnected=True を指定する。サービス実機検査は各回の前後に必要。最初と最後の全台確認の間に各機で選択親、保存済み委員履歴、発効子、モデルをすべて再照会する。各機の[一時読取処理](../../scripts/ops/testnet12_mad2_recheck_worker.py)は鍵にアクセスしない。
-3. [初回登録](../../scripts/ops/testnet12_mad2_enroll.py)の途中で親やサービスが変われば中断して記録を保全する。登録済み、送信後、登録履歴の調査は直接照会に戻す。stageを指定しない旧版予行は登録に使用できない。
+3. [初回登録](../../scripts/ops/testnet12_mad2_enroll.py)の途中で親やサービスが変われば中断して記録を保全する。送信後の初回確認は直接照会に戻す。登録確認後に[モデル操作用の新しい接続](#receipts357)を使用できる。stageを指定しない旧版予行は登録に使用できない。
 
 <a id="install352"></a>
 ### 停止した4台への起動設定反映

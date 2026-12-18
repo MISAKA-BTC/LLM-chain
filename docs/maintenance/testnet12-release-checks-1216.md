@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 21:48 JST　モデル操作に向けた登録履歴の再確認](testnet12-palw-sessions-1218.md#receipts357)　[登録後の照合手順](testnet12-mad2-first-1217.md#receipts357)を追加し、Mac回帰353件に合格。
+
 [12月18日 21:42 JST　初回登録前の照会](testnet12-palw-sessions-1218.md#inputs356)　[手数料の照合手順](testnet12-mad2-first-1217.md#inputs356)を追加。Mac関連348件合格。
 
 [12月18日 21:35 JST　初回登録の接続準備](testnet12-palw-sessions-1218.md#once355)　[接続手順](testnet12-mad2-first-1217.md#once355)の模擬試験を含むMac回帰341件成功。公開実機の合格判定は保留。

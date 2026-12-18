@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 21:48 JST　モデル操作に向けた登録履歴の再確認](docs/maintenance/testnet12-palw-sessions-1218.md#receipts357)　旧版の公開3台で選択DAA 32,014一致。委員未登録、投票なし、採掘認可0/7。
+
 [12月18日 21:42 JST　初回登録前の照会](docs/maintenance/testnet12-palw-sessions-1218.md#inputs356)　公開3台でDAA 32,012一致。委員未登録、採掘認可0/7。統合版での初回登録を継続。
 
 [12月18日 21:35 JST　初回登録の接続準備](docs/maintenance/testnet12-palw-sessions-1218.md#once355)　公開3台でDAA 32,010一致。初回委員未登録、採掘認可0/7。公開4台での実証を継続。

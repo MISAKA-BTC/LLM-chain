@@ -1,0 +1,198 @@
+{
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "live": {
+    "at": "2026-12-18T21:48:35+09:00",
+    "block": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3",
+    "matched": 3,
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "modelViewSha256": "d6ff690a0ceb4f3e577fb7c0b564b2887a46f69a67bc9d76f6ad523f7193a6e4",
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "modelViewSha256": "463822b4df94e1b17d8515a34a97e9ace1ffbbf3de0e76ac6debaed1d683179b",
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "modelViewSha256": "3e50d3aba9c62481b61a7d7d5710c431ffdab26cc8ce63b3ff20db713dd2ff8f",
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "modelViewSha256": "f8d2c818ba34fd5ba9c7f7036409ac12e958dfea7101f846d5e11b61e417fcb3",
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "modelViewSha256": "2ec324b7333d8b817d15b486f158fc327950202126b01896a941d4d8da13bf1e",
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "modelViewSha256": "fb416fcede713b5b20a6f812eaa276f2ebe8fb19d2088193411af88a2c4467f6",
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "modelViewSha256": "4db4ff42abba7870a43095ea3d83c6a637cf3d6eb92b0aaaa0edde756196968c",
+        "voting": null
+      }
+    },
+    "registration": null,
+    "selectedDaa": 32014,
+    "trackedBalancesUnchanged": true
+  },
+  "macRegression": 353,
+  "network": "testnet-12",
+  "newTestsIncluded": 5,
+  "operations": "0ae1672da4df5d4be7dbdf18e224dd753ae60ba4",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "ordinaryReadback": {
+    "checked": "2026-12-18T21:47:07+09:00",
+    "directMs": 7300,
+    "openMs": 6848,
+    "rows": [
+      [
+        {
+          "block": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3",
+          "bracketedMs": 2752,
+          "daa": 32014,
+          "digest": "a0d0fbfa84eca0cda9bc7f18b8ae759773d190ac75c7964e1a6e944efffc292d",
+          "elapsedMs": 2200,
+          "rows": 9,
+          "same": 0,
+          "size": 263242
+        },
+        {
+          "block": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3",
+          "bracketedMs": 1676,
+          "daa": 32014,
+          "digest": "a0d0fbfa84eca0cda9bc7f18b8ae759773d190ac75c7964e1a6e944efffc292d",
+          "elapsedMs": 1141,
+          "rows": 9,
+          "same": 9,
+          "size": 870
+        },
+        {
+          "block": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3",
+          "bracketedMs": 1703,
+          "daa": 32014,
+          "digest": "a0d0fbfa84eca0cda9bc7f18b8ae759773d190ac75c7964e1a6e944efffc292d",
+          "elapsedMs": 1158,
+          "rows": 9,
+          "same": 9,
+          "size": 870
+        }
+      ],
+      [
+        {
+          "block": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3",
+          "bracketedMs": 2952,
+          "daa": 32014,
+          "digest": "a0d0fbfa84eca0cda9bc7f18b8ae759773d190ac75c7964e1a6e944efffc292d",
+          "elapsedMs": 2445,
+          "rows": 9,
+          "same": 0,
+          "size": 263242
+        },
+        {
+          "block": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3",
+          "bracketedMs": 1618,
+          "daa": 32014,
+          "digest": "a0d0fbfa84eca0cda9bc7f18b8ae759773d190ac75c7964e1a6e944efffc292d",
+          "elapsedMs": 1104,
+          "rows": 9,
+          "same": 9,
+          "size": 870
+        },
+        {
+          "block": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3",
+          "bracketedMs": 1598,
+          "daa": 32014,
+          "digest": "a0d0fbfa84eca0cda9bc7f18b8ae759773d190ac75c7964e1a6e944efffc292d",
+          "elapsedMs": 1061,
+          "rows": 9,
+          "same": 9,
+          "size": 870
+        }
+      ],
+      [
+        {
+          "block": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3",
+          "bracketedMs": 6367,
+          "daa": 32014,
+          "digest": "a0d0fbfa84eca0cda9bc7f18b8ae759773d190ac75c7964e1a6e944efffc292d",
+          "elapsedMs": 5837,
+          "rows": 9,
+          "same": 0,
+          "size": 263242
+        },
+        {
+          "block": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3",
+          "bracketedMs": 1999,
+          "daa": 32014,
+          "digest": "a0d0fbfa84eca0cda9bc7f18b8ae759773d190ac75c7964e1a6e944efffc292d",
+          "elapsedMs": 1476,
+          "rows": 9,
+          "same": 9,
+          "size": 870
+        },
+        {
+          "block": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3",
+          "bracketedMs": 1578,
+          "daa": 32014,
+          "digest": "a0d0fbfa84eca0cda9bc7f18b8ae759773d190ac75c7964e1a6e944efffc292d",
+          "elapsedMs": 1071,
+          "rows": 9,
+          "same": 9,
+          "size": 870
+        }
+      ]
+    ]
+  },
+  "scope": "Three ordinary peers before activation. Each performed nine fresh RPCs per sample. Bytes are canonical JSON results, not network traffic. All nine sample digests matched a separate direct IBM read at the same block. Controller signature, registration, fee and lot checks tested only with an isolated fixture. No live signatures, funding, submission or voting.",
+  "watch": {
+    "checked": "2026-12-18T21:48:24+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 32014,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3"
+      },
+      {
+        "daa": 32014,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 32014,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "c0f964b29c98cd1ceb1afe80d4de8017098a7ee031bd6f85a5d2b28d9bcc322cdf368039c58a000590ad4141784cf713ebd1c193acc4ea0f9080f45bc47717b3"
+      }
+    ]
+  }
+}
