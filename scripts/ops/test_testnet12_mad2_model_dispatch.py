@@ -77,7 +77,7 @@ class ModelDispatch(TestCase):
         self.calls.append((host, expected, action, raw))
         with self.assertRaises(BlockingIOError), budget.fee_writer(self.f.db, preparing=True):
             self.fail("lost controller lock")
-        return self.execute(*self.calls[-1])
+        return self.execute(host, expected, action, raw)
 
     def execute(self, host, expected, action, raw):
         pins = dict(prior={}, release={}, launcher="", preview="")
@@ -89,6 +89,167 @@ class ModelDispatch(TestCase):
         return d.publish(SimpleNamespace(db=f.db, candidate=f.candidate), stage, f.terms, f.binding_block,
                          f.accepting, rpc=f.rpc, observe=overrides.get("observe", self.observe),
                          invoke=overrides.get("invoke", self.invoke))
+
+    def setup_controller(self):
+        f = self.f
+        self.args = SimpleNamespace(db=f.db, candidate=f.candidate)
+        self.choice = f.db.with_name(f.db.name+".first-model-ballot.json")
+        self.enterContext(patch.object(d.ballots, "SERVICE_SEATS", f.manifest))
+        self.enterContext(patch.object(d.ballots, "ROOT", f.root))
+        self.voted = []
+        self.fail_slot = None
+        self.readers = []
+        for i, host in enumerate(issuer.HOSTS):
+            key = f.root/f"seat{i}-fixture.secret.json"
+            key.write_bytes(b"fixture")
+            key.chmod(0o600)
+            def call(name, args=None, who=host):
+                if name == "getInfo":
+                    return dict(p2pId=who)
+                return f.call(name, args)
+            self.readers.append(SimpleNamespace(call=call))
+
+        def native(cmd, **kwargs):
+            slot = int(cmd[cmd.index("--slot")+1])
+            anchor = cmd[cmd.index("--anchor")+1]
+            commit = cmd[cmd.index("--commitment")+1]
+            yes = cmd[cmd.index("--decision")+1] == "yes"
+            intent = m.read_record(self.choice)
+            self.assertIn(slot, intent["slots"])
+            self.assertEqual((anchor, commit, yes), (intent["anchor"], intent["commitment"], intent["yes"]))
+            journal = d.ballots.journal_path(f.authority["rosterMarker"], 1, slot)
+            signature = journal.with_suffix(".sig")
+            message = d.ballots.message(commit, anchor, yes)
+            if not journal.exists():
+                self.voted.append(slot)
+                m.retained(journal, message)
+                m.retained(signature, f.keys[slot].sign(message, d.ballots.SIGN))
+            if self.fail_slot == slot:
+                raise TimeoutError
+            return canonical(dict(slot=slot, signatureHex=signature.read_bytes().hex()))
+
+        self.enterContext(patch.object(d.ballots.subprocess, "check_output", side_effect=native))
+        self.enterContext(patch.object(issuer.bundle, "inspect", side_effect=lambda unit, *args:
+                                      self.full_view()["serviceObservations"][unit]))
+
+    def full_view(self):
+        row = self.observe()
+        for service in row["serviceObservations"].values():
+            service["sourceCommit"] = first.bundle.SOURCE
+            service["service"]["importEpoch"] = 1
+            service["profileSha256"] = "32"*32
+        for node in row["before"]["nodes"] + row["after"]["nodes"]:
+            node["importEpoch"] = 1
+        return row
+
+    def advance(self, stage, **kwargs):
+        f = self.f
+        f.blocks[f.tip] = dict(header=dict(palwStateRoot="66"*64))
+        return d.advance(self.args, stage, f.binding_block, f.accepting, rpc=f.rpc, invoke=self.invoke,
+                         observe=kwargs.pop("observe", self.full_view), **kwargs)
+
+    def pending(self):
+        self.setup_controller()
+        f = self.f
+        result = self.advance("proposal", proposal_terms=f.terms)
+        self.assertTrue(result["inboxInstalled"])
+        self.assertFalse(result["submissionConfirmed"] or result["acceptanceConfirmed"])
+        self.assertFalse(self.choice.exists() or self.voted)
+        self.proposal = budget.lookup_packet(f.db, "proposal")
+        f.accept_proposal(self.proposal)
+        self.pointer.write_bytes(bytes.fromhex(self.proposal["templateParent"]+f.parent))
+
+    def vote(self, yes=True, slots=(0, 2, 3), **kwargs):
+        return self.advance("vote", peers=self.readers, slots=slots, yes=yes, **kwargs)
+
+    def test_controller_from_registered_to_decision(self):
+        self.pending()
+        result = self.vote()
+        self.assertTrue(result["inboxInstalled"])
+        self.assertFalse(result["acceptanceConfirmed"])
+        self.assertEqual(sorted(self.voted), [0, 2, 3])
+        vote = budget.lookup_packet(self.f.db, "vote")
+        self.assertEqual(m.read_record(self.packet), budget.heartbeat_packet(self.f.db, "vote"))
+        self.assertRaisesRegex(ValueError, "dispatch attempted", self.vote)
+        self.assertEqual(len(self.f.native_calls), 2)
+        self.f.accept_decision(self.proposal, vote, True)
+        receipt = self.f.audit()
+        self.assertTrue(receipt["candidateMiningAuthorized"])
+        self.assertEqual(receipt["matchingPeers"], 4)
+        self.assertEqual(receipt["slots"], [0, 2, 3])
+
+    def test_explicit_no_uses_only_selected_seats(self):
+        self.pending()
+        self.assertTrue(self.vote(False, (0, 1, 3))["inboxInstalled"])
+        self.assertEqual(sorted(self.voted), [0, 1, 3])
+        vote = budget.lookup_packet(self.f.db, "vote")
+        self.assertIs(vote["yes"], False)
+        self.f.accept_decision(self.proposal, vote, False)
+        self.assertFalse(self.f.audit()["candidateMiningAuthorized"])
+
+    def test_no_implicit_vote_or_changed_signing_point(self):
+        self.pending()
+        self.assertRaisesRegex(ValueError, "ambiguous", self.advance, "vote", peers=self.readers, slots=(0, 2, 3))
+
+        def moved():
+            live = self.full_view()
+            if self.voted:
+                live["serviceObservations"][issuer.UNITS["seat5"]]["launcherSha256"] = "aa"*32
+            return live
+
+        self.assertRaisesRegex(ValueError, "model point changed", self.vote, observe=moved)
+        self.assertEqual(sorted(self.voted), [0, 2, 3])
+        self.assertEqual(len(self.f.native_calls), 1)
+        self.assertRaises(ValueError, budget.lookup, self.f.db, "vote")
+        self.assertFalse(d.record(self.f.db, "vote").exists())
+
+    def test_edited_choice_before_payment_never_funds(self):
+        self.pending()
+        def changed():
+            live = self.full_view()
+            if len(self.voted) == 3:
+                self.choice.write_bytes(canonical(dict(yes=False)))
+            return live
+
+        self.assertRaisesRegex(ValueError, "ballot intent", self.vote, observe=changed)
+        self.assertEqual(len(self.f.native_calls), 1)
+        self.assertFalse(d.record(self.f.db, "vote").exists())
+
+    def test_partial_ballot_no_new_decision_or_replacement(self):
+        self.pending()
+        self.fail_slot = 2
+        self.assertRaises(TimeoutError, self.vote)
+        self.assertEqual(len(self.f.native_calls), 1)
+        self.assertRaises(ValueError, budget.lookup, self.f.db, "vote")
+        self.fail_slot = None
+        requests = len(self.calls)
+        self.assertRaisesRegex(ValueError, "changed MAD2", self.vote, False)
+        self.assertRaisesRegex(ValueError, "changed MAD2", self.vote, slots=(0, 1, 3))
+        self.assertEqual(len(self.calls), requests)
+        self.assertTrue(self.vote()["inboxInstalled"])
+        self.assertEqual(sorted(self.voted), [0, 2, 3])
+
+    def test_missing_host_view_or_spent_change_before_first_vote(self):
+        self.pending()
+        reader = self.readers[3]
+        self.readers[3] = self.readers[0]
+        self.assertRaisesRegex(ValueError, "different proposal views", self.vote)
+        self.readers[3] = reader
+        self.f.coins.pop(self.proposal["transactionIds"][0]+":0")
+        self.assertRaisesRegex(ValueError, "unconfirmed", self.vote)
+        self.assertFalse(self.voted or self.choice.exists())
+        self.assertEqual(len(self.calls), 2)
+
+    def test_no_payment_without_verified_original_registration(self):
+        self.setup_controller()
+
+        def invalid():
+            row = self.full_view()
+            row["history"]["pair"]["submission"]["feeInputsAbsent"] = False
+            return row
+        self.assertRaisesRegex(ValueError, "unresolved native", self.advance, "proposal",
+                               proposal_terms=self.f.terms, observe=invalid)
+        self.assertFalse(self.calls or self.f.native_calls)
 
     def test_two_successors_and_lost_response(self):
         f = self.f

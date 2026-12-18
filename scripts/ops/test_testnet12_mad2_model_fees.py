@@ -345,21 +345,27 @@ class ModelPayments(TestCase):
         self.assertFalse((self.base/"first-model-proposal").exists())
         self.assertFalse(self.native_calls)
 
-    def open_vote(self, proposal, yes=True):
+    def accept_proposal(self, proposal):
         self.add_block("b1"*64, self.tip, proposal["transactionIds"], proposal["transactions"])
         self.parent, self.tip = "b1"*64, "b2"*64
         self.model.update(latestEvidenceUntilExclusive=32184, pendingAdmissionAuthority=self.frozen, pendingAdmissionOpening=self.opening,
                           latestProposal=dict(state="VOTING", anchor=self.parent, generation=1, deadlineExclusive=32120))
+
+    def open_vote(self, proposal, yes=True):
+        self.accept_proposal(proposal)
         digest = message(proposal["commitment"], self.parent, yes)
         votes = [dict(slot=i, signatureHex=self.keys[i].sign(digest, SIGN).hex()) for i in (0, 2, 3)]
         self.terms = dict(anchor=self.parent, expectedCommitment=proposal["commitment"], yes=yes,
                           operation=dict(action="assemble", votes=votes))
 
     def simulate_decision(self, yes=True):
-        self.enterContext(patch.object(decision, "SERVICE_SEATS", self.manifest))
         proposal = self.reserve()
         self.open_vote(proposal, yes)
         vote = self.reserve("vote")
+        self.accept_decision(proposal, vote, yes)
+
+    def accept_decision(self, proposal, vote, yes):
+        self.enterContext(patch.object(decision, "SERVICE_SEATS", self.manifest))
         anchor, child = self.parent, self.tip
         self.parent, self.tip = "b3"*64, "b4"*64
         self.add_block(self.parent, child, [vote["transactionId"]], [vote["transaction"]])

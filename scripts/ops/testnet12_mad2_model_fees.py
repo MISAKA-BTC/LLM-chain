@@ -306,17 +306,23 @@ def review(args, stage, terms, binding_block, accepting_block, *, rpc, observe, 
 def reserve(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke):
     """Run the four-peer reader before and after issuance. Bind one fee writer through the whole operation."""
     with fee_writer(args.db, preparing=True) as write:
-        req, expected, _, point, enrollment, fees, stages, amounts, coins = review(
-            args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=observe, reserved=False)
-        raw = SERVICE_SEATS.read_bytes()
-        reply = document(invoke("IBM", expected, "model-fees", canonical(req)))
-        require(set(reply) == {"packet", "transactionHashes"}, "invalid model fee reply")
-        result = reply["packet"]
-        original = original_point(rpc, req, result["templateParent"], result["selectedParent"], result["reviewDaa"])
-        entries, signed = verify_packet(original, result, args.candidate, raw, fees, stages)
-        require(reply["transactionHashes"] == [transaction_hash(t) for t in signed.values()],
-                "signed model transaction changed in transit")
-        require(same(coins, confirm(req, rpc, fees, amounts, 0)), "model payments changed before reservation")
-        require(same(point, registered_point(observe(), raw, enrollment)), "service changed; keep original fee files")
-        write(entries, signed_transactions=signed, packet=result)
-        return result
+        return reserve_locked(args, stage, terms, binding_block, accepting_block,
+                              rpc=rpc, observe=observe, invoke=invoke, write=write)
+
+
+def reserve_locked(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke, write):
+    """Share the ballot controller's fee writer without unlocking between signatures and payment."""
+    req, expected, _, point, enrollment, fees, stages, amounts, coins = review(
+        args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=observe, reserved=False)
+    raw = SERVICE_SEATS.read_bytes()
+    reply = document(invoke("IBM", expected, "model-fees", canonical(req)))
+    require(set(reply) == {"packet", "transactionHashes"}, "invalid model fee reply")
+    result = reply["packet"]
+    original = original_point(rpc, req, result["templateParent"], result["selectedParent"], result["reviewDaa"])
+    entries, signed = verify_packet(original, result, args.candidate, raw, fees, stages)
+    require(reply["transactionHashes"] == [transaction_hash(t) for t in signed.values()],
+            "signed model transaction changed in transit")
+    require(same(coins, confirm(req, rpc, fees, amounts, 0)), "model payments changed before reservation")
+    require(same(point, registered_point(observe(), raw, enrollment)), "service changed; keep original fee files")
+    write(entries, signed_transactions=signed, packet=result)
+    return result

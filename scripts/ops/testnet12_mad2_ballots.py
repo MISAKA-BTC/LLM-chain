@@ -206,7 +206,7 @@ def registered_point(live, manifest, enrollment):
                                    activation=activation, registrationDaa=history["registrationDaa"])))
 
 
-def collect(args, peers, *, observe, invoke, slots, yes):
+def collect(args, peers, *, observe, invoke, slots, yes, before_sign=None):
     """Collect only the requested quorum. Never replace a missing seat or change a decision."""
     from testnet12_mad2_issuer import UNITS
     require(type(yes) is bool and len(slots) == 3 and all(type(i) is int and 0 <= i < 4 for i in slots)
@@ -234,6 +234,8 @@ def collect(args, peers, *, observe, invoke, slots, yes):
         proposal = views[0][1]
         require({peer for peer, _ in views} == {v["service"]["peer"] for v in point["services"].values()}
                 and all(same(p, proposal) for _, p in views), "different proposal views")
+        if before_sign is not None:
+            before_sign(proposal)
         require(same(point, registered_point(observe(), manifest, enrollment)), "changed before vote")
         request = dict(tip=point["tip"], anchor=proposal["proposalBlock"], commitment=proposal["commitment"],
                        generation=proposal["generation"], deadline=proposal["deadlineExclusive"],

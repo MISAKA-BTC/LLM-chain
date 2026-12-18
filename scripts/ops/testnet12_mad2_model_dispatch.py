@@ -3,14 +3,16 @@
 The controller pins the reserved bytes and the original first submission.
 The issuer can only reopen completed payments. No retries or parent rewrites.
 """
+from copy import deepcopy
 from hashlib import blake2b, sha256
 import os
 from pathlib import Path
 import stat
 from tempfile import NamedTemporaryFile
 
-from smol_fee_budget import fee_writer, heartbeat_packet, lookup, lookup_packet, render_heartbeat
+from smol_fee_budget import check_unreserved, fee_writer, heartbeat_packet, lookup, lookup_packet, render_heartbeat
 import testnet12_mad2_dispatch as first
+import testnet12_mad2_ballots as ballots
 from testnet12_mad2_follow import load_intent
 from testnet12_mad2_handoff import same
 import testnet12_mad2_model_fees as m
@@ -37,6 +39,118 @@ def record(db, stage):
     return db.with_name(db.name + ".first-model-" + stage + ".dispatch.json")
 
 
+def registration(db, live, point, enrollment):
+    expected = point["services"][first.UNITS["IBM"]]
+    pair = live["history"]["pair"]
+    proof = pair["submission"]
+    epoch = expected["service"]["importEpoch"]
+    require(expected["sourceCommit"] == first.bundle.SOURCE and proof["feeInputsAbsent"] is True
+            and proof["resendAuthorized"] is False and proof["virtualDaa"] == point["virtual"],
+            "unresolved native registration")
+    original = heartbeat_packet(db, "enrollment")
+    native = load_intent(db.with_name(db.name+".first-native.json"), proof["intentSha256"],
+                         blake2b(canonical(original)).hexdigest(), epoch)
+    require(native["child"] == point["registration"] and native["enrollment"]["transactionIds"]
+            == [enrollment["transactionId"], enrollment["committeeConsent"]["transactionId"]]
+            and native["enrollment"]["transactionHashes"] == pair["transactionHashes"], "different registered issuer")
+    return native
+
+
+def advance(args, stage, binding_block, accepting_block, *, rpc, observe, invoke,
+            proposal_terms=None, peers=None, slots=None, yes=None):
+    """One operator-approved stage, never a vote inferred from proposing a model.
+
+    Use running.collect with the recovered first submission for observe. Call
+    separately for proposal and vote, supplying the exact seats and decision
+    only after the proposal has been accepted. A response is a mailbox receipt.
+    """
+    proposal = stage == "proposal"
+    require((proposal and isinstance(proposal_terms, dict) and peers is slots is yes is None)
+            or (stage == "vote" and proposal_terms is None and type(yes) is bool
+                and peers is not None and slots is not None), "ambiguous model authorization")
+    require(gate.digest64(binding_block) and gate.digest64(accepting_block)
+            and callable(invoke), "invalid binding or transport")
+    db = Path(args.db).resolve(strict=True)
+    private_directory(db.parent)
+    with fee_writer(db, preparing=True) as write:
+        require(not os.path.lexists(record(db, stage)), "model dispatch attempted; reconcile original")
+        enrollment = lookup_packet(db, "enrollment")
+        manifest = m.SERVICE_SEATS.read_bytes()
+        initial = deepcopy(observe())
+        point = m.registered_point(initial, manifest, enrollment)
+        services = point["services"]
+        expected = services[first.UNITS["IBM"]]
+        nodes = {r["peer"]: r["importEpoch"] for r in initial["before"]["nodes"]}
+        require(all(row["sourceCommit"] == first.bundle.SOURCE
+                    and nodes[row["service"]["peer"]] == row["service"]["importEpoch"]
+                    for row in services.values()) and rpc.call("getInfo")["p2pId"] == expected["service"]["peer"],
+                "wrong integrated service for model operation")
+        native = registration(db, initial, point, enrollment)
+        cp = initial["before"]["checkpoint"]
+
+        def fixed():
+            live = observe()
+            require(same(point, m.registered_point(live, manifest, enrollment))
+                    and same(cp, live["before"]["checkpoint"]) and same(initial["history"], live["history"])
+                    and same(initial["models"], live["models"]), "model point changed, preserve original records")
+            return live
+
+        if proposal:
+            terms = deepcopy(proposal_terms)
+        else:
+            terms = collect_vote(args, db, native, point, cp, binding_block, accepting_block,
+                                 rpc=rpc, observe=fixed, invoke=invoke, peers=tuple(peers), slots=tuple(slots), yes=yes)
+        m.reserve_locked(args, stage, terms, binding_block, accepting_block,
+                         rpc=rpc, observe=fixed, invoke=invoke, write=write)
+    return publish(args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=fixed, invoke=invoke)
+
+
+def collect_vote(args, db, native, point, cp, binding_block, accepting_block, *, rpc, observe, invoke, peers, slots, yes):
+    """Under the original fee writer. Pin the choice before the first signer is contacted."""
+    proposal = heartbeat_packet(db, "proposal")
+    prior = m.read_record(record(db, "proposal"))
+    require(prior["packetSha256"] == digest(proposal) and prior["intentSha256"] == native["sha256"]
+            and prior["payment"]["stage"] == "proposal" and prior["payment"]["registration"] == point["registration"]
+            and prior["payment"]["bindingBlock"] == binding_block
+            and prior["payment"]["bindingAcceptance"] == accepting_block, "different original proposal dispatch")
+    txid = proposal["transactionIds"][0]
+    source = txid + ":0"
+    check_unreserved(db, ["vote"], [source])
+    binding = lookup(db, "binding")
+    require(binding == dict(txid=m.BINDING, outpoint=m.BINDING_INPUT, fee=m.LIMITS["binding"]),
+            "wrong original binding reservation")
+    choice = db.with_name(db.name+".first-model-ballot.json")
+
+    quorum = db.with_name(db.name+".first-model-quorum.json")
+    require(not os.path.lexists(quorum) or os.path.lexists(choice), "missing original ballot intent")
+    decision = {}
+
+    def authorize(review):
+        require(review["proposalTransactionIds"] == proposal["transactionIds"]
+                and review["commitment"] == proposal["commitment"] and review["generation"] == proposal["generation"]
+                and review["deadlineExclusive"] == proposal["deadlineExclusive"]
+                and gate.digest64(review["proposalAcceptingBlock"]), "different accepted proposal")
+        m.c.binding_acceptance(rpc, binding_block, accepting_block, point["tip"], binding)
+        history = {m.BINDING: binding_block, txid: review["proposalBlock"]}
+        amount = m.c.authorized_value(source, rpc, history, db)
+        req = dict(tip=point["tip"], parent=cp["parent"], header=cp["palwCommitment"],
+                   parentDaa=cp["parentDaa"], virtual=point["virtual"])
+        m.confirm(req, rpc, [m.grant(txid, "vote")], {source: amount}, 0)
+        # Deliberately exclude the transient observing tip. The anchor,
+        # original proposal, generation, deadline, seats and choice cannot move.
+        decision.update(registration=point["registration"], intentSha256=native["sha256"],
+                        proposalSha256=prior["packetSha256"], anchor=review["proposalBlock"],
+                        generation=review["generation"], commitment=review["commitment"],
+                        deadline=review["deadlineExclusive"], yes=yes, slots=list(slots))
+        m.retained(choice, canonical(decision))
+
+    result = ballots.collect(args, peers, observe=observe, invoke=invoke, slots=slots, yes=yes, before_sign=authorize)
+    assembly = result["assembly"]
+    require(same(m.read_record(choice), decision), "ballot intent changed during voting")
+    m.retained(quorum, canonical(assembly))
+    return assembly
+
+
 def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke):
     """Pass running.collect with the recovered native first intent as observe."""
     db = Path(args.db).resolve(strict=True)
@@ -47,18 +161,7 @@ def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
         require(not os.path.lexists(path), "model dispatch attempted; reconcile before any further action")
         req, expected, live, point, enrollment, fees, stages, amounts, coins = m.review(
             args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=observe, reserved=True)
-        pair = live["history"]["pair"]
-        proof = pair["submission"]
-        epoch = expected["service"]["importEpoch"]
-        require(expected["sourceCommit"] == first.bundle.SOURCE and proof["feeInputsAbsent"] is True
-                and proof["resendAuthorized"] is False and proof["virtualDaa"] == req["virtual"],
-                "unresolved native registration")
-        original = heartbeat_packet(db, "enrollment")
-        native = load_intent(db.with_name(db.name+".first-native.json"), proof["intentSha256"],
-                             blake2b(canonical(original)).hexdigest(), epoch)
-        require(native["child"] == req["registration"] and native["enrollment"]["transactionIds"]
-                == [req["enrollmentId"], req["consentId"]] and native["enrollment"]["transactionHashes"]
-                == pair["transactionHashes"], "different registered issuer")
+        native = registration(db, live, point, enrollment)
         saved = lookup_packet(db, stage)
         manifest = m.SERVICE_SEATS.read_bytes()
         entries, signed = m.verify_packet(req, saved, args.candidate, manifest, fees, stages)
