@@ -4,6 +4,9 @@
 use super::{FIELD_BYTES, FIXED_BYTES, PublicRoster, SIGNATURE_BYTES, Tb1Field, decode_frame, successor_ready::CommonVssEpoch};
 use crate::{Hash64, palw_tb1::rebootstrap::RecoveryPurpose};
 
+mod clock;
+pub use clock::can_fund_public_phase;
+
 pub const MAX_PACKET_BYTES: usize = FIXED_BYTES + 4 + 4 * FIELD_BYTES + SIGNATURE_BYTES;
 
 fn valid_body(phase: u8, dealer: usize, sender: usize, body: &[u8]) -> bool {

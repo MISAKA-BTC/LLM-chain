@@ -1063,8 +1063,10 @@ impl Exchange {
                     else {
                         return Ok(None);
                     };
-                    let (next, _) = native.palw_tb1_candidate_clock(tip)?;
-                    if !in_phase(blue, next, times[4]) { return Ok(None); }
+                    let (next, daa) = native.palw_tb1_candidate_clock(tip)?;
+                    if next <= blue || !funding::can_fund_public_phase(&epoch.plan, purpose, 3, (next, daa)) {
+                        return Ok(None);
+                    }
                     if ready_carrier::check_common_ready_packet_at(&raw, epoch, purpose, next) != Some((dealer, seat)) {
                         return Err(invalid("selected common Ready packet differs"));
                     }
@@ -1075,8 +1077,10 @@ impl Exchange {
                     if name != format!("vss-{round}-{dealer}-{seat}-{phase}-{index}.packet") {
                         continue;
                     }
-                    let (next, _) = native.palw_tb1_candidate_clock(tip)?;
-                    if !in_phase(blue, next, times[phase + 1]) { return Ok(None); }
+                    let (next, daa) = native.palw_tb1_candidate_clock(tip)?;
+                    if next <= blue || !funding::can_fund_public_phase(&epoch.plan, purpose, phase, (next, daa)) {
+                        return Ok(None);
+                    }
                     if !on_branch(self.common_public_cuts[i][phase][dealer])? {
                         return Ok(None);
                     }

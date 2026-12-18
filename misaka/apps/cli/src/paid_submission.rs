@@ -896,7 +896,7 @@ pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: Option<&Path
 
 fn check_tb1_fee_clock(pinned: Hash64, header: Hash64, reviewed: (u64, u64), current: (u64, u64)) -> CliResult {
     if header != pinned || current != reviewed {
-        return Err(error("TB1 candidate changed before fee signature"));
+        return Err(error("TB1 candidate changed before fee signature or transmission"));
     }
     Ok(())
 }
@@ -1000,6 +1000,15 @@ pub async fn fund_tb1_joint_ready(ctx: &Ctx, pinned: Hash64, assignment: Hash64,
     Ok(())
 }
 
+async fn check_selected_vss_cut(node: &wallet::NodeView, preceding_cut: Hash64, expected_blue: u64) -> CliResult {
+    let cut = node.client.get_block(preceding_cut, false).await.map_err(error)?;
+    if cut.header.hash != preceding_cut || cut.header.blue_score != expected_blue
+        || !cut.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == preceding_cut) {
+        return Err(error("VSS packet names a different selected phase boundary"));
+    }
+    Ok(())
+}
+
 pub async fn fund_tb1_vss(
     ctx: &Ctx, pinned: Hash64, purpose: &str, preceding_cut: Hash64, signed_vss: &Path, funding: &Path, output: &Path,
 ) -> CliResult {
@@ -1016,19 +1025,17 @@ pub async fn fund_tb1_vss(
     let payload = misaka_cli::paid_hex64::read(signed_vss, MAX_PACKET_BYTES).map_err(error)?;
     let (dealer, sender, phase) = check_packet(&payload, &epoch, purpose, head.blue_score, pinned, preceding_cut)
         .ok_or_else(|| error("invalid common VSS packet, phase window, signer or preceding cut"))?;
-    let cut = node.client.get_block(preceding_cut, false).await.map_err(error)?;
     let expected_blue = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[usize::from(phase)];
-    if cut.header.hash != preceding_cut || cut.header.blue_score != expected_blue
-        || !cut.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == preceding_cut) {
-        return Err(error("VSS packet names a different selected phase boundary"));
-    }
+    check_selected_vss_cut(&node, preceding_cut, expected_blue).await?;
     let input = spendable_fee_input(&node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("fee output is a registered bond or the selected tip changed"));
     }
-    let (blue, _) = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &head, &input).await.map_err(error)?;
-    if blue > epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[usize::from(phase) + 1] {
-        return Err(error("VSS candidate exceeds the signed phase deadline"));
+    let clock = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &head, &input).await.map_err(error)?;
+    if !node.params.palw_tb1_common_roles_active_at(clock.1)
+        || !kaspa_consensus_core::palw_tb1::vss_public::funding::can_fund_public_phase(&epoch.plan, purpose, phase.into(), clock)
+        || worker_sink(&node).await? != pinned {
+        return Err(error("VSS candidate or selected tip changed outside the preparation window"));
     }
     let amount = input.output.value;
     let tx = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
@@ -3076,6 +3083,55 @@ async fn check_saved_producer(node: &wallet::NodeView, peer: Option<&str>, tip: 
     Ok(())
 }
 
+fn public_phase_packet(tx: &Transaction) -> bool {
+    use kaspa_consensus_core::palw_tb1::{ready_carrier::COMMON_READY_TAG, vss_public::COMMON_TAG};
+    tx.payload.starts_with(COMMON_READY_TAG) || tx.payload.starts_with(COMMON_TAG)
+}
+
+// Check the entire pending group before the first RPC send. A saved packet
+// may outlive its original selected cut or the joint preparation deadline.
+async fn review_public_phases(
+    node: &wallet::NodeView, tip: Hash64, pending: &[&Transaction],
+) -> Result<Option<(kaspa_rpc_core::RpcHeader, (u64, u64))>, CliError> {
+    use kaspa_consensus_core::palw_tb1::{
+        ready_carrier::{COMMON_READY_TAG, check_common_ready_packet_at},
+        rebootstrap::RecoveryPurpose,
+        vss_public::successor_ready::CommonVssEpoch,
+    };
+    use kaspa_consensus_core::palw_tb1::vss_public::funding::{can_fund_public_phase, check_packet};
+    let Some(first) = pending.first() else { return Ok(None) };
+    let (live, header) = selected_carriage(node, tip).await?;
+    let clock = lifecycle_inclusion_clock(node, &header, first).await?;
+    if !node.params.palw_tb1_common_roles_active_at(clock.1) {
+        return Err(error("common TB1 duties are inactive at submission"));
+    }
+    let epoch = CommonVssEpoch::from_state(&live.state).map_err(error)?
+        .ok_or_else(|| error("missing selected common TB1 keys for public phase submission"))?;
+    for tx in pending {
+        if tx.payload.starts_with(COMMON_READY_TAG) {
+            if !RecoveryPurpose::ORDERED.into_iter().any(|purpose| {
+                can_fund_public_phase(&epoch.plan, purpose, 3, clock)
+                    && check_common_ready_packet_at(&tx.payload, &epoch, purpose, clock.0).is_some()
+            }) {
+                return Err(error("signed Ready differs from the selected round, signer or preparation window"));
+            }
+        } else {
+            let cut = tx.payload.get(72..136).and_then(|v| v.try_into().ok()).map(Hash64::from_bytes)
+                .ok_or_else(|| error("missing signed VSS phase cut"))?;
+            let expected = RecoveryPurpose::ORDERED.into_iter().find_map(|purpose| {
+                let (_, _, phase) = check_packet(&tx.payload, &epoch, purpose, header.blue_score, tip, cut)?;
+                can_fund_public_phase(&epoch.plan, purpose, phase.into(), clock)
+                    .then(|| epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[usize::from(phase)])
+            }).ok_or_else(|| error("signed VSS differs from the selected round, signer or preparation window"))?;
+            check_selected_vss_cut(node, cut, expected).await?;
+        }
+    }
+    if worker_sink(node).await? != tip {
+        return Err(error("selected tip changed during public phase review"));
+    }
+    Ok(Some((header, clock)))
+}
+
 async fn submit_connected(
     node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool, acceptance_pin: Hash64,
     panel_close: Option<u64>,
@@ -3109,11 +3165,6 @@ async fn submit_connected(
             return Err(error("capital assignment requires its reviewed sink and a single carrier"));
         }
     }
-    use kaspa_consensus_core::palw_tb1::{
-        ready_carrier::{COMMON_READY_TAG, check_common_ready_packet_at},
-        rebootstrap::RecoveryPurpose,
-        vss_public::successor_ready::CommonVssEpoch,
-    };
     use kaspa_consensus_core::palw_tb1::common_keys;
     if let Some(tx) = native.iter().find(|tx| common_keys::is_binding(&tx.payload)) {
         let expected_len = if tx.payload.starts_with(common_keys::SCHEDULE_TAG) {
@@ -3135,27 +3186,6 @@ async fn submit_connected(
             || review["candidateDaa"].as_u64() != Some(daa) || review["committedRoot"] != block.header.palw_state_root.to_string()
             || worker_sink(&node).await? != tip {
             return Err(error("signed TB1 key registration differs from the current template state"));
-        }
-    }
-    let mut ready = native.iter().filter(|tx| tx.payload.starts_with(COMMON_READY_TAG)).peekable();
-    if let Some(&first_ready) = ready.peek() {
-        let tip = worker_sink(&node).await?;
-        let (live, header) = selected_carriage(&node, tip).await?;
-        let (blue, daa) = lifecycle_inclusion_clock(&node, &header, first_ready).await?;
-        if !node.params.palw_tb1_common_roles_active_at(daa) {
-            return Err(error("common TB1 duties are inactive at Ready submission"));
-        }
-        let epoch = CommonVssEpoch::from_state(&live.state).map_err(error)?
-            .ok_or_else(|| error("missing selected common TB1 keys for Ready submission"))?;
-        for tx in ready {
-            if !RecoveryPurpose::ORDERED.into_iter().any(|purpose| {
-                check_common_ready_packet_at(&tx.payload, &epoch, purpose, blue).is_some()
-            }) {
-                return Err(error("signed Ready differs from the selected round, signer or next inclusion window"));
-            }
-        }
-        if worker_sink(&node).await? != tip {
-            return Err(error("selected tip changed during Ready review; retry the signed packet"));
         }
     }
     use kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG;
@@ -3640,6 +3670,15 @@ async fn submit_connected(
             return Err(error("selected tip changed during claim group reconciliation"));
         }
     }
+    let mut pending = Vec::new();
+    for tx in native.iter().filter(|tx| public_phase_packet(tx)) {
+        if !atomic_group && acceptance_pin != stage.pinned_block
+            && selected_carrier_accepted(node, acceptance_pin, std::slice::from_ref(tx)).await? {
+            continue;
+        }
+        pending.push(tx);
+    }
+    let phase_review = review_public_phases(node, tip, &pending).await?;
     for (wire, expected) in stage.transactions.into_iter().zip(&native) {
         let id = expected.id();
         // A watcher may be one selected header ahead of its PALW receipt.
@@ -3670,6 +3709,14 @@ async fn submit_connected(
             check_original_send_clock(header.hash, *reviewed_clock, sink, clock)?;
         }
         check_saved_producer(node, stage.expected_producer_peer.as_deref(), stage.pinned_block).await?;
+        if public_phase_packet(expected) {
+            let (header, reviewed) = phase_review.as_ref().ok_or_else(|| error("previous public packet acceptance changed"))?;
+            if !pending.iter().any(|tx| std::ptr::eq(*tx, expected)) {
+                return Err(error("public packet acceptance changed during reconciliation"));
+            }
+            let clock = lifecycle_inclusion_clock(node, header, expected).await?;
+            check_tb1_fee_clock(header.hash, worker_sink(node).await?, *reviewed, clock)?;
+        }
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
             Ok(_) => return Err(error("node returned a different carrier ID")),

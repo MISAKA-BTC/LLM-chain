@@ -2415,6 +2415,9 @@ pub fn prepare_tb1_ready_at(
     }
     let epoch = CommonVssEpoch::from_state(state)?.ok_or("missing common operational keys")?;
     let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
+    if !kaspa_consensus_core::palw_tb1::vss_public::funding::can_fund_public_phase(&epoch.plan, purpose, 3, (blue, daa)) {
+        return Err("Ready candidate exceeds the common preparation window".into());
+    }
     let payload = read(signed_ready, COMMON_READY_PACKET_BYTES)?;
     let (dealer, holder) = check_common_ready_packet_at(&payload, &epoch, purpose, blue)
         .ok_or("invalid common Ready packet, signer or inclusion window")?;
