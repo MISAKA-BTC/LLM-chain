@@ -84,8 +84,8 @@ def collect(peers, models, services, previews, *, ordinary_before, ordinary_afte
                 "first submission requires the original integrated issuer epoch")
     if preconnected:
         import testnet12_mad2_recheck as recheck
-        require(preconnected is True and submission is None and release is not None, "pre-enrollment only")
-        report = recheck.collect(peers, identity, stage, models, before)
+        require(preconnected is True and release is not None, "need integrated services")
+        report = recheck.collect(peers, identity, stage, models, before, submission=submission)
         require(report["history"]["stageId"] == stage_id, "wrong committed stage")
     else:
         report = follow.collect(peers, identity, stage, models, owner_stage_id=stage_id, submission=submission)

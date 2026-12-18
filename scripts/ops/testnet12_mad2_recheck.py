@@ -1,7 +1,7 @@
-"""Fresh local RPC phases for repeated running.collect calls before enrollment.
+"""Fresh local RPC phases for repeated running.collect calls before and after enrollment.
 
-Never use after a submission. The ordinary profile supports timing diagnostics
-on a subset only. The enrollment path requires four verified live services.
+Use fresh registered=True sessions after the first submission. The ordinary
+profile supports diagnostics only. Four verified services are required for operations.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -9,12 +9,17 @@ from hashlib import sha256
 
 import testnet12_mad2_follow as follow
 import testnet12_mad2_inputs as inputs
+import testnet12_mad2_receipt_reads as receipts
 from testnet12_ordinary_launcher import IBM
 import testnet12_mad2_transport as transport
 import testnet12_mad2_window as window
 from testnet12_mad2_handoff import same
 from testnet12_mad2_payments import canonical, require
 from testnet12_mad2_recheck_worker import PORTS, config
+
+
+class ReceiptChannel(window.TrackedChannel):
+    response_limit = receipts.LIMIT
 
 
 class IssuerChannel(window.TrackedChannel):
@@ -26,7 +31,7 @@ def digest(policy):
 
 
 @contextmanager
-def connect(commit, sessions, peers, identity, stage, models):
+def connect(commit, sessions, peers, identity, stage, models, *, registered=False):
     require(sessions and set(sessions) == set(peers) and set(peers) <= set(PORTS)
             and (stage is None or set(peers) == set(PORTS))
             and len({s[-1] for s in sessions.values()}) == len(set(peers.values())) == len(peers),
@@ -34,10 +39,14 @@ def connect(commit, sessions, peers, identity, stage, models):
     files = transport.sources(commit, recheck=True)
 
     def start(unit):
-        policy = config(peers[unit], PORTS[unit], identity, stage, models)
+        policy = config(peers[unit], PORTS[unit], identity, stage, models, registered=registered)
         blob = transport.pack(files, policy, recheck=True)
         reader = IssuerChannel if unit == IBM else window.Channel
+        if registered:
+            reader = ReceiptChannel
         channel = reader(sessions[unit], blob, digest(policy))
+        if registered:
+            channel.replay = receipts.Replay()
         channel.policy = digest(policy)
         channel.commit = commit
         return channel
@@ -52,14 +61,15 @@ def connect(commit, sessions, peers, identity, stage, models):
                     pool.submit(job.result().close)
 
 
-def collect(channels, identity, stage, models, services):
+def collect(channels, identity, stage, models, services, *, submission=None):
+    registered = submission is not None
     require(stage is not None and set(channels) == set(services) == set(PORTS)
             and len({c.commit for c in channels.values()}) == 1, "need four successor readers")
     readers = {}
     for unit, channel in channels.items():
         svc = services[unit]["service"]
         peer = sha256(svc["peer"].encode()).hexdigest()
-        require(channel.policy == digest(config(peer, PORTS[unit], identity, stage, models)),
+        require(channel.policy == digest(config(peer, PORTS[unit], identity, stage, models, registered=registered)),
                 "different successor policy")
         readers[channel] = (peer, svc["importEpoch"])
     require(len(readers) == 4, "duplicate reader")
@@ -68,11 +78,13 @@ def collect(channels, identity, stage, models, services):
     block = scans[0]["block"]
 
     def read(channel, cp, virtual):
-        row = channel.read("follow", block)
+        row = channel.read("receipts" if registered else "follow", block)
         peer, epoch = readers[channel]
         require(row["peer"] == peer and same(row["epoch"], epoch) and row["block"] == block
                 and same(row["virtual"], virtual) and virtual == scans[0]["virtual"]
                 and cp["daa"] == scans[0]["daa"], "different successor snapshot")
+        if registered:
+            return channel.replay.read(row["rows"], cp, virtual, sorted(models), stage, submission)
         view = row["view"]
         require(set(view) == {"history", "crossing", "models", "parent", "currentAuthority"}
                 and view["history"]["phase"] == "boundary_only" and view["currentAuthority"] is None

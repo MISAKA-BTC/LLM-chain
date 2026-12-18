@@ -108,7 +108,7 @@ class Inputs(TestCase):
 
     def test_one_consumption_only_at_issuer(self):
         for unit,port in worker.PORTS.items():
-            reader = worker.Reader(self,dict(port=port,identity=op.gate.IDENTITY,models=[],stage=None,
+            reader = worker.Reader(self,dict(port=port,identity=op.gate.IDENTITY,models=[],stage=None,registered=False,
                                             peer=sha256(b"issuer").hexdigest()))
             reader.confirmed=(dict(self.who,virtualDaa=31201),self.cp)
             if unit == worker.IBM:

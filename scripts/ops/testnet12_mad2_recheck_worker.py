@@ -10,9 +10,11 @@ from testnet12_mad2_payments import canonical, document, require
 from testnet12_ordinary_service import PORTS
 from testnet12_ordinary_launcher import IBM
 import testnet12_mad2_inputs as inputs
+import testnet12_mad2_receipt_reads as receipts
 
 
-def config(peer, port, identity, stage, models):
+def config(peer, port, identity, stage, models, *, registered=False):
+    require(type(registered) is bool, "invalid reader mode")
     gate = follow.gate
     gate.validate_model_ids(models)
     require(len(models) == 7 and port in PORTS.values() and set(identity) == set(gate.IDENTITY)
@@ -22,12 +24,13 @@ def config(peer, port, identity, stage, models):
     else:
         require(stage["genesis"] == identity["genesis"]
                 and all(identity[k] != gate.IDENTITY[k] for k in ("params", "schedule")), "missing successor")
-    return dict(peer=peer, port=port, identity=identity, stage=stage, models=sorted(models))
+    return dict(peer=peer, port=port, identity=identity, stage=stage, models=sorted(models), registered=registered)
 
 
 class Reader(window.Reader):
     def __init__(self, rpc, policy):
         self.issuer = policy["port"] == PORTS[IBM]
+        self.capture = receipts.Capture(rpc) if policy["registered"] else None
         self.consensus = policy["identity"]
         self.models, self.stage = policy["models"], policy["stage"]
         super().__init__(rpc, policy["peer"])
@@ -35,11 +38,16 @@ class Reader(window.Reader):
     def read(self, action, block):
         if action in ("scan", "open", "confirm"):
             return super().read(action, block)
-        require((action == "follow" or (self.issuer and action == "inputs")) and self.confirmed is not None, "unconfirmed recheck")
+        allowed = ("receipts",) if self.capture else (("follow", "inputs") if self.issuer else ("follow",))
+        require(action in allowed and self.confirmed is not None, "unconfirmed recheck")
         node, cp = self.confirmed
         self.confirmed = None
         require(block == cp["block"], "different block")
 
+        if action == "receipts":
+            rows = self.capture.read(cp, node["virtualDaa"], self.models, self.stage)
+            return dict(block=block, virtual=node["virtualDaa"], epoch=node["importEpoch"],
+                        peer=sha256(node["peer"].encode()).hexdigest(), rows=rows)
         if action == "inputs":
             self.phase = "fees"
             return inputs.capture(self.rpc, cp, node["virtualDaa"], self.who)
