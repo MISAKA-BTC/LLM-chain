@@ -292,3 +292,50 @@ fn ordinary_t12_unsigned_intent_cannot_reopen_intake_after_restart() {
     assert!(restarted.signing_record(&original, 32_999, true).is_err());
     assert!(!path.exists(), "missing journal must not be regenerated");
 }
+
+#[test]
+fn ordinary_t12_activation_waits_for_all_predecessor_windows_without_extending_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ordinary_worker(dir.path());
+    let deadlines = [32_302, 32_310, 32_460];
+    assert!(!source.incoming_phase(deadlines, 32_459));
+    assert!(source.incoming_phase(deadlines, 32_460));
+    assert!(!source.incoming_phase([32_461, 32_310, 32_460], 32_460));
+    // Only a native builder can authorize the service start and Blue lead.
+    assert!(source.incoming_phase(deadlines, 32_469));
+    for version in [1, 2] {
+        source.terms.version = version;
+        assert!(!source.incoming_phase(deadlines, 32_469));
+    }
+}
+
+#[test]
+fn ordinary_t12_incoming_authority_is_bound_to_one_enrolled_successor_seat() {
+    use kaspa_consensus_core::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+    let dir = tempfile::tempdir().unwrap();
+    let source = ordinary_worker(dir.path());
+    let next = h(9);
+    let mut roster: Vec<_> = (0u8..4).map(|seat| CommonDutyKeyBinding {
+        network: h(1), assignment: next, seat, operator: h(10 + u64::from(seat)),
+        bond: PalwBondKeyV2(TransactionOutpoint::new(h(30), u32::from(seat))),
+        signing_key: [seat; 2592], channels: source.terms.channels,
+    }).collect();
+    assert_eq!(source.incoming_seat(Some(1), next, &roster).unwrap(), None);
+    roster[2].signing_key = source.keys[1];
+    assert_eq!(source.incoming_seat(Some(1), next, &roster).unwrap(), Some(2));
+    assert_eq!(source.incoming_seat(Some(2), next, &roster).unwrap(), Some(2));
+    assert_eq!(source.incoming_seat(None, next, &roster).unwrap(), None);
+    for generation in [0, 3, u16::MAX] {
+        assert!(source.incoming_seat(Some(generation), next, &roster).is_err());
+    }
+    assert!(source.incoming_seat(Some(1), h(10), &roster).is_err());
+    assert!(source.incoming_seat(Some(1), next, &roster[..3]).is_err());
+    roster[2].channels.swap(0, 1);
+    assert!(source.incoming_seat(Some(1), next, &roster).is_err());
+    roster[2].channels = source.terms.channels;
+    roster[3].signing_key = source.keys[1];
+    assert!(source.incoming_seat(Some(1), next, &roster).is_err());
+    roster[3].signing_key = [3; 2592];
+    roster.swap(0, 1);
+    assert!(source.incoming_seat(Some(1), next, &roster).is_err());
+}

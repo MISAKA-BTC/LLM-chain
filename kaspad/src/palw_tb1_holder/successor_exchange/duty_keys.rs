@@ -217,6 +217,75 @@ impl Worker {
         { return Err(invalid("successor owner, exposure or original duty horizon exceeds its signed authority")); }
         Ok(())
     }
+    /// After the last predecessor window, only the certified incoming duty can
+    /// authorize an ordinary holder's epoch-start fee. Never extend the old duty.
+    pub(super) fn incoming_phase(&self, deadlines: [u64; 3], daa: u64) -> bool {
+        self.public_duty() && deadlines.into_iter().all(|end| daa >= end)
+    }
+    fn incoming_seat(&self, generation: Option<u16>, assignment: Hash64,
+        bindings: &[CommonDutyKeyBinding]) -> io::Result<Option<usize>> {
+        let Some(generation) = generation else { return Ok(None); };
+        if !self.public_duty() || generation == 0 || generation > self.terms.maximum_successor_generations
+            || bindings.len() != 4 || assignment == Hash64::default() {
+            return Err(invalid("incoming epoch outside the ordinary successor authority"));
+        }
+        let mut seat = None;
+        for (index, binding) in bindings.iter().enumerate() {
+            if binding.assignment != assignment || usize::from(binding.seat) != index {
+                return Err(invalid("incoming key roster changed assignment or seat"));
+            }
+            if binding.signing_key != self.keys[1] { continue; }
+            if binding.channels != self.terms.channels || seat.replace(index).is_some() {
+                return Err(invalid("incoming worker has conflicting channels or multiple seats"));
+            }
+        }
+        Ok(seat)
+    }
+    pub(super) fn incoming_epoch_start(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
+        epoch: &CommonVssEpoch, daa: u64) -> io::Result<Option<Vec<u8>>> {
+        use kaspa_consensus_core::palw_tb1::common_role::handover;
+        handover_votes::current(native, tip, import)?;
+        self.time(daa, false)?;
+        if !ordinary_scope(&self.params, self.terms.profile, daa)
+            || !self.incoming_phase(epoch.plan.rounds.each_ref().map(|r| r.deadline_exclusive_daa), daa) {
+            return Ok(None);
+        }
+        let Some(parent) = epoch.authority_id else { return Ok(None); };
+        // The native builder verifies the retained certificate, full signed
+        // opening, service start, Blue lead, all four bindings and allocation.
+        let Some(packet) = native.palw_tb1_epoch_start_payload(tip, epoch.assignment)? else { return Ok(None); };
+        let round = epoch.round_ref(RecoveryPurpose::Role);
+        if packet.len() != 8 + 64 + handover::authorization::OPENING_BYTES
+            || !packet.starts_with(handover::TAG) || &packet[8..72] != round.as_byte_slice() {
+            return Err(invalid("incoming epoch packet differs from the selected ROLE round"));
+        }
+        let mut checked = None;
+        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            if checked.is_some() || state.last_point().is_none_or(|p| p.block != tip)
+                || state.tb1_cohort_authority(epoch.assignment)? != Some(parent) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let [next, authority, _] = state.tb1_cohort_successor(parent)?.ok_or(io::ErrorKind::WouldBlock)?;
+            if state.tb1_cohort_authority(next)? != Some(authority)
+                || state.tb1_common_role_assignment(round)?.is_none_or(|a| a.round != round || a.freeze != next) {
+                return Err(invalid("incoming activation lost its certified parent or ROLE selection"));
+            }
+            let generation = self.permitted_generation(state, next)?;
+            let mut bindings = Vec::with_capacity(4);
+            for i in 0..4 {
+                bindings.push(state.tb1_common_duty_keys(next, i)?.ok_or(io::ErrorKind::WouldBlock)?);
+            }
+            checked = Some(false);
+            let Some(seat) = self.incoming_seat(generation, next, &bindings)? else { return Ok(()); };
+            self.check_duty(state, next, seat, daa)?;
+            checked = Some(state.tb1_mining_duty_backed(next, seat, daa,
+                |p| native.get_virtual_utxo_entry(*p).map(|u| u.amount)).map_err(invalid)?);
+            Ok(())
+        })?;
+        handover_votes::current(native, tip, import)?;
+        if native.get_virtual_daa_score() != daa { return Err(io::ErrorKind::WouldBlock.into()); }
+        Ok(checked.ok_or(io::ErrorKind::WouldBlock)?.then_some(packet))
+    }
     pub(super) fn current_generation(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
         epoch: &CommonVssEpoch) -> io::Result<Option<u16>> {
         handover_votes::current(native, tip, import)?;
