@@ -1,5 +1,14 @@
 # Testnet12 初回委員登録の復旧判定
 
+[12月18日 20:11 JST　監視設定と7モデルの照合](testnet12-palw-sessions-1218.md#watch345)　通常版の3台照合済み。4台の新設定での観測は初回発効後。
+
+<a id="watch345"></a>
+### 発効後の監視設定
+
+1. [稼働検査](../../scripts/ops/testnet12_mad2_running.py)の collect に統合版の配布物、起動スクリプト、7モデルを渡し、発効した子と次のヘッダー、未使用の初回登録境界、4台のサービスを確認する。通常版の監視設定は各機で起動時の引数と照合し、ホスト名をキーとする prior に保つ。
+2. [check](../../scripts/ops/testnet12_mad2_watch_probe.py) に stage、prior、上記の collect を使う observe、認証済み4接続 sessions、運用コミット commit を渡す。[設定生成](../../scripts/ops/testnet12_mad2_watch_handoff.py)は旧設定のピアと席を固定し、変更後の合意設定ID、日程ID、取込世代、発効DAAを照合する。前後の起動世代・選択点や7モデルの状態が異なる場合は観測を破棄する。
+3. 成功時の configs と packageSha256 は[監視](../../scripts/ops/testnet12_mad2_watch.py)の起動用。check は常駐化しない。新設定で各機の監視を起動して確認する。旧設定での読み取りエラーを認可の失効と判断しない。初回登録には[所有者4件の同意](#enroll338)と新たな選択状態の照合を必要とする。
+
 [12月18日 20:05 JST　CLI検査前後の資産照合](testnet12-palw-sessions-1218.md#balances344)　配布前と新旧CLI比較時の照合手順を更新。
 
 <a id="balances344"></a>

@@ -1,0 +1,233 @@
+{
+  "comparedModelDigests": 21,
+  "crossCheckAt": "2026-12-18T20:10:50+09:00",
+  "discardedFirstRead": {
+    "Host95": 31976,
+    "IBM": 31977,
+    "seat5": null,
+    "seat7": 31976
+  },
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "macRegression": 349,
+  "network": "testnet-12",
+  "operations": "f0740c584749ec4d0afb0a16d6c6af51615e85d5",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "originalWatch": {
+    "checked": "2026-12-18T20:11:35+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31977,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "ba437b7ade77db364bd018167f808f7e9704720be80dad895951a3c89411114074f965550ad9a06bfcc0a612376230a23caaf54b45abf77c730975ae0b35b44d"
+      },
+      {
+        "daa": 31977,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "ba437b7ade77db364bd018167f808f7e9704720be80dad895951a3c89411114074f965550ad9a06bfcc0a612376230a23caaf54b45abf77c730975ae0b35b44d"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31977,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "ba437b7ade77db364bd018167f808f7e9704720be80dad895951a3c89411114074f965550ad9a06bfcc0a612376230a23caaf54b45abf77c730975ae0b35b44d"
+      }
+    ]
+  },
+  "scope": "Transient unprivileged reads on four ordinary VPSs. One stopped node unavailable. Three common tips compared with independent reads of both selected headers and seven model views per host. Four successor watchers simulated only. No persistent service changes, public enrollment, votes or mining permission.",
+  "selectedHistory": [
+    {
+      "block": "ba437b7ade77db364bd018167f808f7e9704720be80dad895951a3c89411114074f965550ad9a06bfcc0a612376230a23caaf54b45abf77c730975ae0b35b44d",
+      "blue": 130569,
+      "daa": 31977,
+      "palwCommitment": "e658db789b183eb3c834cad8cb50212c822be5017ed24a747abc967585d3b7be1ae60d76f5aff832aba1275b8c5f52a8f53928bd3f2ac65fcd1b20773da8e3ba",
+      "parent": "702f14f93b64e9f6cbd52671f3ba0af6332973336a0b7064dcf36ce7f9a9ca7c809429bd29817efdb048bfebcd27911cbc426f338003f648f44a71d628e2f766",
+      "utxoCommitment": "8a173d122a57a8bfab1536b56c53741d03082f45e1bcd29eabca27732d8753e28abd95f03c1a4b097187e6fad1c17cd810b1867a2ef8c81697125f5a9d768575"
+    },
+    {
+      "block": "702f14f93b64e9f6cbd52671f3ba0af6332973336a0b7064dcf36ce7f9a9ca7c809429bd29817efdb048bfebcd27911cbc426f338003f648f44a71d628e2f766",
+      "blue": 130567,
+      "daa": 31976,
+      "palwCommitment": "3d334aee0e42113db8a1c8e6a4e4fba991886cfd41a86cc8b351c6a954a3b16abcc40b39745e7c1f0d46f75b2b684bcc7b7113b61fc4657be111474db8109f00",
+      "parent": "883f710bd95ad4bf0d5d1d8efc115b3344d6ba967514f5f8a49d8f5529e67871154bba9bfd993160629be3898b20726e6e40101bdd52f5f61d5f51a93b97e0c7",
+      "utxoCommitment": "598a550bf16d8337aa11987a33627921b86bd6601de885e260454c63991b9226c26c7b7de1ccb3dd648447eb69717341d447ac5ea37b6838a9fad158735816e1"
+    }
+  ],
+  "subset": 15,
+  "temporaryPackage": {
+    "checked": "2026-12-18T20:10:40+09:00",
+    "durationMs": 18376,
+    "packageSha256": "7e62c1174fc6e09c1a99c5efb7d441a5e5f807234bf91610466b7b562a59d6f2",
+    "results": {
+      "Host95": {
+        "authority": null,
+        "block": "ba437b7ade77db364bd018167f808f7e9704720be80dad895951a3c89411114074f965550ad9a06bfcc0a612376230a23caaf54b45abf77c730975ae0b35b44d",
+        "daa": 31977,
+        "epoch": 0,
+        "models": {
+          "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+            "miningAuthorized": false,
+            "modelViewSha256": "d6ff690a0ceb4f3e577fb7c0b564b2887a46f69a67bc9d76f6ad523f7193a6e4",
+            "voting": null
+          },
+          "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+            "miningAuthorized": false,
+            "modelViewSha256": "463822b4df94e1b17d8515a34a97e9ace1ffbbf3de0e76ac6debaed1d683179b",
+            "voting": null
+          },
+          "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+            "miningAuthorized": false,
+            "modelViewSha256": "3e50d3aba9c62481b61a7d7d5710c431ffdab26cc8ce63b3ff20db713dd2ff8f",
+            "voting": null
+          },
+          "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+            "miningAuthorized": false,
+            "modelViewSha256": "f8d2c818ba34fd5ba9c7f7036409ac12e958dfea7101f846d5e11b61e417fcb3",
+            "voting": null
+          },
+          "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+            "miningAuthorized": false,
+            "modelViewSha256": "2ec324b7333d8b817d15b486f158fc327950202126b01896a941d4d8da13bf1e",
+            "voting": null
+          },
+          "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+            "miningAuthorized": false,
+            "modelViewSha256": "fb416fcede713b5b20a6f812eaa276f2ebe8fb19d2088193411af88a2c4467f6",
+            "voting": null
+          },
+          "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+            "miningAuthorized": false,
+            "modelViewSha256": "4db4ff42abba7870a43095ea3d83c6a637cf3d6eb92b0aaaa0edde756196968c",
+            "voting": null
+          }
+        },
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "peer": "b1d4ecef64f20f721287d11e367497493db09625f4a4412d98744ef018b65108",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+        "slot": 3,
+        "virtual": 31977
+      },
+      "IBM": {
+        "authority": null,
+        "block": "ba437b7ade77db364bd018167f808f7e9704720be80dad895951a3c89411114074f965550ad9a06bfcc0a612376230a23caaf54b45abf77c730975ae0b35b44d",
+        "daa": 31977,
+        "epoch": 0,
+        "models": {
+          "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+            "miningAuthorized": false,
+            "modelViewSha256": "d6ff690a0ceb4f3e577fb7c0b564b2887a46f69a67bc9d76f6ad523f7193a6e4",
+            "voting": null
+          },
+          "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+            "miningAuthorized": false,
+            "modelViewSha256": "463822b4df94e1b17d8515a34a97e9ace1ffbbf3de0e76ac6debaed1d683179b",
+            "voting": null
+          },
+          "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+            "miningAuthorized": false,
+            "modelViewSha256": "3e50d3aba9c62481b61a7d7d5710c431ffdab26cc8ce63b3ff20db713dd2ff8f",
+            "voting": null
+          },
+          "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+            "miningAuthorized": false,
+            "modelViewSha256": "f8d2c818ba34fd5ba9c7f7036409ac12e958dfea7101f846d5e11b61e417fcb3",
+            "voting": null
+          },
+          "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+            "miningAuthorized": false,
+            "modelViewSha256": "2ec324b7333d8b817d15b486f158fc327950202126b01896a941d4d8da13bf1e",
+            "voting": null
+          },
+          "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+            "miningAuthorized": false,
+            "modelViewSha256": "fb416fcede713b5b20a6f812eaa276f2ebe8fb19d2088193411af88a2c4467f6",
+            "voting": null
+          },
+          "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+            "miningAuthorized": false,
+            "modelViewSha256": "4db4ff42abba7870a43095ea3d83c6a637cf3d6eb92b0aaaa0edde756196968c",
+            "voting": null
+          }
+        },
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "peer": "08cfd95b9fd3c04edd6e5c21f94f4dc6c5ed7e345e0ecdc6aad542f4ad9e5d34",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+        "slot": 0,
+        "virtual": 31977
+      },
+      "seat5": {
+        "slot": 1,
+        "unavailable": "ConnectionRefusedError"
+      },
+      "seat7": {
+        "authority": null,
+        "block": "ba437b7ade77db364bd018167f808f7e9704720be80dad895951a3c89411114074f965550ad9a06bfcc0a612376230a23caaf54b45abf77c730975ae0b35b44d",
+        "daa": 31977,
+        "epoch": 0,
+        "models": {
+          "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+            "miningAuthorized": false,
+            "modelViewSha256": "d6ff690a0ceb4f3e577fb7c0b564b2887a46f69a67bc9d76f6ad523f7193a6e4",
+            "voting": null
+          },
+          "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+            "miningAuthorized": false,
+            "modelViewSha256": "463822b4df94e1b17d8515a34a97e9ace1ffbbf3de0e76ac6debaed1d683179b",
+            "voting": null
+          },
+          "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+            "miningAuthorized": false,
+            "modelViewSha256": "3e50d3aba9c62481b61a7d7d5710c431ffdab26cc8ce63b3ff20db713dd2ff8f",
+            "voting": null
+          },
+          "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+            "miningAuthorized": false,
+            "modelViewSha256": "f8d2c818ba34fd5ba9c7f7036409ac12e958dfea7101f846d5e11b61e417fcb3",
+            "voting": null
+          },
+          "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+            "miningAuthorized": false,
+            "modelViewSha256": "2ec324b7333d8b817d15b486f158fc327950202126b01896a941d4d8da13bf1e",
+            "voting": null
+          },
+          "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+            "miningAuthorized": false,
+            "modelViewSha256": "fb416fcede713b5b20a6f812eaa276f2ebe8fb19d2088193411af88a2c4467f6",
+            "voting": null
+          },
+          "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+            "miningAuthorized": false,
+            "modelViewSha256": "4db4ff42abba7870a43095ea3d83c6a637cf3d6eb92b0aaaa0edde756196968c",
+            "voting": null
+          }
+        },
+        "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+        "peer": "14288f2c122ed9b4db01ed2d39971308731ea331860871de26ea79b77c2637d7",
+        "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+        "slot": 2,
+        "virtual": 31977
+      }
+    },
+    "stagedGitTree": "69c07e34aae9c78aca45d66cffc2c162d7ec7901"
+  },
+  "trackedUnchanged": true
+}

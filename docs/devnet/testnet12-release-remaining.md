@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 20:11 JST　監視設定と7モデルの照合](../maintenance/testnet12-palw-sessions-1218.md#watch345)　[監視引き継ぎ](../maintenance/testnet12-mad2-first-1217.md#watch345)の模擬試験済み。公開4台の統合版への移行、登録、投票、モデルごとの認可を追跡。
+
 [12月18日 20:05 JST　CLI検査前後の資産照合](../maintenance/testnet12-palw-sessions-1218.md#balances344)　通常版3台の追跡資産を照合。残る[新旧比較と配布](../maintenance/testnet12-mad2-first-1217.md#balances344)は4台復帰後。
 
 [12月18日 19:58 JST　通常版の4台照合と配布の予行](../maintenance/testnet12-palw-sessions-1218.md#artifacts343)　[配布と再検査](../maintenance/testnet12-mad2-first-1217.md#artifacts343)の準備済み。統合版の実機検査・登録・認可が残る。

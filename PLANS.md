@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 20:11 JST　監視設定と7モデルの照合](docs/maintenance/testnet12-palw-sessions-1218.md#watch345)　統合版発効後、[新しい監視設定](docs/maintenance/testnet12-mad2-first-1217.md#watch345)を各機で照合する。委員登録とモデル投票の入力はその都度取り直す。
+
 [12月18日 20:05 JST　CLI検査前後の資産照合](docs/maintenance/testnet12-palw-sessions-1218.md#balances344)　[4台の資産照合](docs/maintenance/testnet12-mad2-first-1217.md#balances344)を配布前と新旧CLI比較時に行う。稼働3台での診断は切替に使わない。
 
 [12月18日 19:58 JST　通常版の4台照合と配布の予行](docs/maintenance/testnet12-palw-sessions-1218.md#artifacts343)　ビルド終了後は[配布手順](docs/maintenance/testnet12-mad2-first-1217.md#artifacts343)から[4台の比較](docs/maintenance/testnet12-mad2-first-1217.md#transport342)に進む。発効・初回登録・投票を個別に判定する。

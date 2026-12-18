@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 20:11 JST　監視設定と7モデルの照合](testnet12-palw-sessions-1218.md#watch345)　Mac回帰349件、対象15件。通常版3台の一致と1台の停止を確認。統合版の4台照合は未実施。
+
 [12月18日 20:05 JST　CLI検査前後の資産照合](testnet12-palw-sessions-1218.md#balances344)　Mac回帰340件中、対象33件。3台の報酬出力4件と準備金4件が一致し、4台での配布判定は不合格。
 
 [12月18日 19:58 JST　通常版の4台照合と配布の予行](testnet12-palw-sessions-1218.md#artifacts343)　Mac回帰329件合格。通常版の4台照合・上書き拒否を確認。[統合版の比較](testnet12-mad2-first-1217.md#transport342)は4台復帰後。
