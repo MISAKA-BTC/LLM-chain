@@ -6,7 +6,7 @@ use kaspa_consensus_core::{
     config::genesis::PALW_T12_GENESIS,
     constants::EVM_HEADER_VERSION,
     evm::EvmExecutionPayload,
-    palw_state_v2::PalwChainStateV2,
+    palw_state_v2::{PalwBlockContextV2, PalwChainStateV2},
     pow_layer0::{POW_ALGO_ID_HEARTBEAT_V1, is_palw_attempt_algo_id},
 };
 
@@ -17,7 +17,7 @@ impl VirtualStateProcessor {
     /// A singleton parent is already bounded and introduces no side merge.
     /// The ordinary virtual UTXO, PALW, EVM, bits and median-time calculations
     /// must all run on the chosen parents. No tip is removed from the DAG.
-    pub(super) fn tb1_cut_template(
+    pub(in crate::pipeline::virtual_processor) fn tb1_cut_template(
         &self,
         state: &PalwChainStateV2,
         full: &GhostdagData,
@@ -31,12 +31,28 @@ impl VirtualStateProcessor {
         {
             return None;
         }
-        let sink = full.selected_parent;
         let point = state.last_point()?;
-        if point.block != sink || point.blue_score.checked_add(1)? >= full.blue_score {
+        if point.block != full.selected_parent || point.blue_score.checked_add(1)? >= full.blue_score {
             return None;
         }
         let cut = skipped_cut(&selected_plan(state)?, point.blue_score, full.blue_score, window.daa_score)?;
+        self.tb1_parents_at_cut(point, full, window, cut)
+    }
+
+    /// The schedule is resolved above, exclusively from selected state. Keep
+    /// the DAG/body/clock calculation separate so a harness with a different
+    /// genesis can exercise it without installing a fictitious receipt.
+    pub(in crate::pipeline::virtual_processor) fn tb1_parents_at_cut(
+        &self,
+        point: &PalwBlockContextV2,
+        full: &GhostdagData,
+        window: &DaaWindow,
+        cut: u64,
+    ) -> Option<(Vec<BlockHash>, GhostdagData, DaaWindow)> {
+        let sink = full.selected_parent;
+        if point.block != sink || !(point.blue_score < cut && cut < full.blue_score) {
+            return None;
+        }
         let parent = self.headers_store.get_header(sink).ok()?;
         if parent.hash != sink
             || parent.blue_score != point.blue_score
