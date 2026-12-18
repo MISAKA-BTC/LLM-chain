@@ -17,6 +17,7 @@ import smol_admission_carriers as carriers
 import testnet12_mad2_bundle as bundle
 from testnet12_mad2_payments import canonical, document, gate, private_directory, require, PAYER, sync_directory
 from testnet12_mad2_reservation import issue
+from testnet12_mad2_fee_probe import check_tip_fees
 from testnet12_mad2_seats import BONDS, CUSTODY, HOSTS
 from testnet12_ordinary_service import PORTS
 from palw_devnet_spent import pinned_carriage
@@ -110,6 +111,8 @@ def execute(host, pins, expected, action, raw):
                                bond_consent_transaction=None)
         dag = carriers.synced_dag_info(rpc)
         require(dag["sink"] == tip and dag["network"] == "testnet-12", "stale committee request")
+        if action in ("review", "owner", "issue"):
+            check_tip_fees(rpc, tip, dag["virtualDaaScore"])
         if action == "ballot":
             from testnet12_mad2_ballots import sign_local
             cli = carriers.EnrollmentCli(args, directory)

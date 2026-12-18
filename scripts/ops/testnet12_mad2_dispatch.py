@@ -20,6 +20,7 @@ import testnet12_mad2_bundle as bundle
 from testnet12_mad2_consent import read_owners
 from testnet12_mad2_follow import DOMAIN, SERVICE_SEATS, encoded, read_intent
 from testnet12_mad2_handoff import same
+from testnet12_mad2_fee_probe import check_inputs
 from testnet12_mad2_issuer import MANIFEST, UNITS, PORTS
 from testnet12_mad2_model_fees import read_record
 from testnet12_mad2_owners import signing_point, verify_replies
@@ -56,28 +57,6 @@ def prepare_empty():
         created = True
     empty_inbox()
     return dict(created=created, empty=True, packetInstalled=False)
-
-
-def check_inputs(rpc, cp, virtual, maturity):
-    """Check both original fees at the same selected tip and virtual clock, without signing."""
-    sources = {ENROLLMENT_INPUT: c.ROOTS[ENROLLMENT_INPUT], c.CONSENT_FEE_INPUT: c.CONSENT_INPUT_SOMPI}
-    inputs = [dict(point=dict(transactionId=txid, index=int(i))) for txid, i in (key.split(":") for key in sources)]
-    coins = c.spendable(rpc, inputs, expected_sink=cp["block"], expected_virtual_daa=virtual)
-    reply = rpc.call("getPalwAcceptanceReads", dict(reserveBlocks=[], outpoints=list(sources)))
-    require(reply["available"] is True and reply["sink"] == cp["block"] and gate.uint(reply["virtualDaa"])
-            and reply["virtualDaa"] == virtual and reply["reserveBalances"] == []
-            and [row["outpoint"] for row in reply["outpoints"]] == list(sources), "different first fee clock or inputs")
-    for row in reply["outpoints"]:
-        key = row["outpoint"]
-        coin = coins.get(key)
-        require(coin and row["present"] is True and gate.uint(row["amount"]) and gate.uint(coin["amount"])
-                and row["amount"] == coin["amount"] == sources[key] and coin["scriptPublicKey"] == c.SCRIPT
-                and gate.uint(row["scriptVersion"]) and row["scriptVersion"] == 0 and row["scriptHex"] == c.SCRIPT[4:],
-                "missing or changed first fee input")
-        c.check_coin_maturity(coin, cp["parentDaa"], maturity)
-    require(c.snapshot(rpc, cp["parent"], cp["palwCommitment"], include_fee_clock=True)
-            == (cp["parentDaa"], cp["block"], virtual), "first fee point moved")
-    return coins
 
 
 def packet_request(stage, cp, virtual, expected, envelope, ids):

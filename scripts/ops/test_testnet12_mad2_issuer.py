@@ -17,6 +17,7 @@ class Issuer(TestCase):
         self.verify = self.enterContext(patch.object(op.bundle, "inspect", return_value=self.expected))
         self.enterContext(patch.object(op.bundle.launch, "check_file"))
         self.enterContext(patch.object(op, "MANIFEST", SERVICE_SEATS))
+        self.fees = self.enterContext(patch.object(op, "check_tip_fees"))
         self.custody = self.enterContext(patch.object(op, "custody"))
         self.rpc = self.enterContext(patch.object(op.carriers, "WsRpc")).return_value
         self.dag = dict(sink=self.tip, network="testnet-12", virtualDaaScore=32001)
@@ -33,6 +34,16 @@ class Issuer(TestCase):
 
     def execute(self, action, **data):
         return op.execute("IBM", self.pins, self.expected, action, op.canonical(dict(tip=self.tip, **data)))
+
+    def test_stop_before_owner_or_issuer_signing_if_first_inputs_changed(self):
+        self.fees.side_effect = ValueError("changed grant")
+        for action, data in (("owner", self.row), ("review", {}), ("issue", {})):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "changed grant"):
+                self.execute(action, **data)
+        self.assertEqual(self.fees.call_count, 3)
+        self.fees.assert_called_with(self.rpc, self.tip, self.dag["virtualDaaScore"])
+        self.native.assert_not_called()
+        self.custody.assert_not_called()
 
     def test_owner_command_and_review_are_pinned(self):
         self.assertEqual(op.document(self.execute("owner", **self.row))["slot"], 0)
@@ -103,6 +114,7 @@ class Issuer(TestCase):
         prepare.assert_not_called()
         head.return_value["header"]["palwStateRoot"] = "04"*64
         self.assertEqual(self.execute("assignment"), b"checked")
+        self.fees.assert_not_called()
         self.assertEqual(prepare.call_args.args[0].parent, "03"*64)
         self.assertEqual(prepare.call_args.args[4], self.expected)
 

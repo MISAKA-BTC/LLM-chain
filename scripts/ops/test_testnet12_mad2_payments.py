@@ -70,6 +70,20 @@ class FirstFees(TestCase):
             return fees.fund(role, grant or self.grant(role), ["misaka", "mining", command],
                              Path(tmp).resolve()/"out.json", "--output-transaction" if role == "consent" else "--output-packet")
 
+    def test_grants_cannot_use_spent_binding_or_another_amount(self):
+        txid, index = cli.BINDING_INPUT.split(":")
+        for role in ("consent", "enrollment"):
+            grant = self.grant(role)
+            for bad in (dict(point=dict(transactionId=txid, index=int(index))),
+                        dict(point=dict(grant["point"], index=1.0)),
+                        dict(output=dict(grant["output"], value=grant["output"]["value"]+1)),
+                        dict(output=dict(grant["output"], value=float(grant["output"]["value"]))),
+                        dict(accepting_daa=True), dict(accepting_daa=-1), dict(unreviewed=True)):
+                with self.subTest(role=role,fields=list(bad)):
+                    self.assertRaises(ValueError, self.run_fee, role, grant | bad)
+            self.assertFalse((self.base/f"first-{role}.json").exists())
+        self.assertEqual(self.called, 0)
+
     def test_restart_reuses_both_results_across_temporary_directories(self):
         for role in ("consent", "enrollment"):
             self.fault = "lost response"

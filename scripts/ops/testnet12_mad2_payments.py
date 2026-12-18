@@ -78,8 +78,14 @@ def fund(role, grant, command, output, option):
     """Use the native journal on retry, never a new role directory or a second payer."""
     require(role in ("consent", "enrollment") and grant["payer_seed"] == PAYER, "wrong MAD2 fee role or payer")
     cap = carriers.CONSENT_FEE_CAP if role == "consent" else LIMITS["enrollment"]
-    require(type(grant["fee_cap"]) is int and grant["fee_cap"] == cap and grant["output"]["scriptPublicKey"] == carriers.SCRIPT
-            and (carriers.point(grant["point"]) == carriers.CONSENT_FEE_INPUT) == (role == "consent"),
+    source, value = ((carriers.CONSENT_FEE_INPUT, carriers.CONSENT_INPUT_SOMPI) if role == "consent"
+                     else (carriers.ENROLLMENT_INPUT, carriers.ROOTS[carriers.ENROLLMENT_INPUT]))
+    require(set(grant) == {"point", "output", "payer_seed", "fee_cap", "accepting_daa"}
+            and set(grant["point"]) == {"transactionId", "index"}
+            and set(grant["output"]) == {"value", "scriptPublicKey"}
+            and gate.uint(grant["accepting_daa"]) and gate.uint(grant["output"]["value"])
+            and grant["output"]["value"] == value and carriers.point(grant["point"]) == source
+            and type(grant["fee_cap"]) is int and grant["fee_cap"] == cap and grant["output"]["scriptPublicKey"] == carriers.SCRIPT,
             "wrong MAD2 funding limit, source or script")
     require(command.count("fund-mad2-" + ("service-bonds" if role == "consent" else "enrollment")) == 1
             and "--funding" not in command and option not in command, "unexpected fee command")

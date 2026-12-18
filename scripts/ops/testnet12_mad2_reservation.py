@@ -6,6 +6,7 @@ A lost response leaves both native journals in place for explicit reconciliation
 """
 from review_smol_committee_terms import consent_messages, read_manifest
 import smol_admission_carriers as carriers
+from smol_admission_carriers import BINDING_INPUT, ENROLLMENT_INPUT
 from smol_fee_budget import LIMITS, check_funded_enrollment, check_unreserved, fee_writer, lookup
 from testnet12_mad2_consent import read_owners
 from testnet12_mad2_owners import SERVICE_SEATS, signing_point, verify_replies, same
@@ -13,7 +14,6 @@ from testnet12_mad2_payments import PAYER, canonical, document, gate, require
 
 BINDING = ("40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7"
            "fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d")
-BINDING_INPUT, ENROLLMENT_INPUT = sorted(carriers.ROOTS, key=carriers.ROOTS.get)
 
 
 def issue(args, rpc, raw):
