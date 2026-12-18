@@ -3,7 +3,7 @@
 Only publish() and its dedicated execute() endpoint can install the local
 authorization. A mailbox entry is not proof of a sent or accepted block.
 """
-from contextlib import closing
+from contextlib import closing, contextmanager
 import fcntl
 from hashlib import blake2b, sha256, sha3_512
 import os
@@ -226,13 +226,8 @@ def _install(req, packet, hashes, recheck, final_check):
     return canonical(acknowledgement(req))
 
 
-def execute(host, pins, expected, raw):
-    """Dedicated IBM action. Use authenticated local pins from running.collect, never from the request."""
-    require(host == "IBM" and expected["unit"] == UNITS["IBM"], "first dispatch requires the IBM service")
-    req = document(raw)
-    require(raw == canonical(req), "noncanonical dispatch request")
-    cp, epoch = req["point"], req["importEpoch"]
-    require(gate.uint(epoch), "missing import epoch")
+@contextmanager
+def issuer_lock():
     base = PACKET.parent.parent
     private_directory(base)
     with os.fdopen(os.open(base/".first-fee.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), "r+b") as lock:
@@ -240,6 +235,17 @@ def execute(host, pins, expected, raw):
         require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == os.geteuid()
                 and not meta.st_mode & 0o077, "unsafe first fee lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield base
+
+
+def execute(host, pins, expected, raw):
+    """Dedicated IBM action. Use authenticated local pins from running.collect, never from the request."""
+    require(host == "IBM" and expected["unit"] == UNITS["IBM"], "first dispatch requires the IBM service")
+    req = document(raw)
+    require(raw == canonical(req), "noncanonical dispatch request")
+    cp, epoch = req["point"], req["importEpoch"]
+    require(gate.uint(epoch), "missing import epoch")
+    with issuer_lock() as base:
         empty_inbox()
         require(not os.path.lexists(base/DISPATCH), "original dispatch exists; reconcile")
         profile = bundle.launch.NEW / f"mad2-{expected['profileSha256']}.json"

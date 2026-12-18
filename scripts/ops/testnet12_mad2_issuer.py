@@ -1,6 +1,6 @@
 """One-shot handlers for authenticated local execution on controlled T12 hosts.
 
-No listener, packet installation, broadcast or fee database. The operator
+Only model-dispatch may stage a verified successor. No listener, direct broadcast or fee database. The operator
 supplies deployment pins separately from requests, via the existing authenticated
 session. Use owners.collect and reservation.reserve on the controller.
 """
@@ -88,7 +88,7 @@ def execute(host, pins, expected, action, raw):
         owner = owner_path(host, req["slot"])
     elif action == "ballot":
         require(type(req["slot"]) is int and HOSTS.index(host) == req["slot"], "wrong model ballot seat")
-    elif action in ("issue", "model-fees"):
+    elif action in ("issue", "model-fees", "model-dispatch"):
         require(unit == bundle.launch.IBM, "wrong fee host")
     else:
         require(action == "review" and set(req) == {"tip"}, "unknown committee operation")
@@ -118,8 +118,9 @@ def execute(host, pins, expected, action, raw):
             carriers.freeze_file(MANIFEST, (carriers.SERVICE_MANIFEST,), manifest)
             carriers.freeze_file(CANDIDATE, (carriers.CANDIDATE,), candidate)
             reply = sign_local(host, rpc, cli, req, manifest, candidate)
-        elif action in ("issue", "model-fees"):
-            custody(Path(PAYER))
+        elif action in ("issue", "model-fees", "model-dispatch"):
+            if action != "model-dispatch":
+                custody(Path(PAYER))
             args.carriage = directory / "carriage"
             with args.carriage.open("xb") as stream:
                 page = pinned_carriage(rpc, tip, stream)
@@ -128,6 +129,9 @@ def execute(host, pins, expected, action, raw):
             require(args.header == args.state_root, "wrong committed parent")
             args.candidate = CANDIDATE
             bundle.launch.check_file(args.candidate, carriers.CANDIDATE)
+            if action == "model-dispatch":
+                from testnet12_mad2_model_dispatch import install
+                return install(host, expected, args, rpc, req, directory, verify=verify)
             if action == "model-fees":
                 from testnet12_mad2_model_fees import issue as issue_model
                 reply = issue_model(args, rpc, req, directory)

@@ -196,7 +196,8 @@ def review_opening(args, rpc, req, proposal, activation):
             and req["terms"]["deadlineExclusive"] == req["deadline"], "wrong model or active authority")
 
 
-def issue(args, rpc, req, directory):
+def issue(args, rpc, req, directory, *, reopen_only=False):
+    """Issue once or reopen for dispatch, returning the original and a live input check in the latter case."""
     stage = req["stage"]
     require(set(req) == {"stage", "terms", "tip", "parent", "header", "parentDaa", "daa", "virtual",
                          "registration", "authority", "enrollmentId", "consentId", "bindingBlock", "bindingAcceptance", "deadline"}
@@ -234,6 +235,8 @@ def issue(args, rpc, req, directory):
     checked.write_bytes(canonical(request))
     root = BASE/("first-model-"+stage)
     recover = os.path.lexists(root)
+    if reopen_only:
+        require(recover, "missing original model payment; no signing on dispatch")
     original = req
     if recover:
         private_directory(root)
@@ -245,47 +248,63 @@ def issue(args, rpc, req, directory):
     result["templateParent"] = original["tip"]
     verify_packet(original, result, candidate, manifest.read_bytes(), fees, stages)
     require(same(coins, confirm(req, rpc, fees, amounts, maturity)), "model inputs changed during signing")
+    if reopen_only:
+        require(same(req, original) and same(read_record(root/"verified.json"), result),
+                "different or stale verified model packet")
+        def recheck_inputs():
+            require(same(coins, confirm(req, rpc, fees, amounts, maturity)), "model inputs changed before installation")
+
+        return result, recheck_inputs
     retained(root/"verified.json", canonical(result))
     return canonical(result)
 
 
-def reserve(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke):
-    """Run the four-peer reader before and after issuance. Bind one fee writer through the whole operation."""
+def review(args, stage, terms, binding_block, accepting_block, *, rpc, observe, reserved):
+    """Use under the single fee writer, both before issuance and before staging the originals."""
     from testnet12_mad2_issuer import UNITS
     require(gate.digest64(binding_block) and gate.digest64(accepting_block)
             and stage in ("proposal", "vote"), "invalid model operation")
     c.pinned_candidate(args.candidate)
     raw = SERVICE_SEATS.read_bytes()
-    with fee_writer(args.db, preparing=True) as write:
-        require(lookup(args.db, "binding") == dict(txid=BINDING, outpoint=BINDING_INPUT, fee=LIMITS["binding"]),
-                "wrong original binding reservation")
-        enrollment = lookup_packet(args.db, "enrollment")
-        c.check_funded_enrollment(enrollment)
-        proposal = lookup_packet(args.db, "proposal") if stage == "vote" else None
-        _, fees, stages = plan(stage, terms, enrollment["transactionId"], proposal)
-        sources = [c.point(fee["point"]) for fee in fees]
+    require(lookup(args.db, "binding") == dict(txid=BINDING, outpoint=BINDING_INPUT, fee=LIMITS["binding"]),
+            "wrong original binding reservation")
+    enrollment = lookup_packet(args.db, "enrollment")
+    c.check_funded_enrollment(enrollment)
+    proposal = lookup_packet(args.db, "proposal") if stage == "vote" else None
+    _, fees, stages = plan(stage, terms, enrollment["transactionId"], proposal)
+    sources = [c.point(fee["point"]) for fee in fees]
+    if not reserved:
         check_unreserved(args.db, stages, sources)
-        if proposal:
-            verify_quorum(raw, terms)
-        live = observe()
-        point = registered_point(live, raw, enrollment)
-        cp = live["before"]["checkpoint"]
-        expected = point["services"][UNITS["IBM"]]
-        require(rpc.call("getInfo")["p2pId"] == expected["service"]["peer"], "unexpected issuer peer")
-        req = dict(stage=stage, terms=terms, tip=point["tip"], parent=cp["parent"], header=cp["palwCommitment"],
-                   parentDaa=cp["parentDaa"], daa=point["daa"], virtual=point["virtual"],
-                   registration=point["registration"], authority=dict(point["authority"], block=point["registration"]),
-                   enrollmentId=enrollment["transactionId"], consentId=enrollment["committeeConsent"]["transactionId"],
-                   bindingBlock=binding_block, bindingAcceptance=accepting_block,
-                   deadline=(proposal or terms)["deadlineExclusive"])
-        require(max(point["virtual"], point["daa"]+1) < req["deadline"], "expired model request")
-        review_opening(args, rpc, req, proposal, point["activation"])
-        c.binding_acceptance(rpc, binding_block, accepting_block, point["tip"], lookup(args.db, "binding"))
-        history = {BINDING: binding_block, req["enrollmentId"]: point["registration"]}
-        if proposal:
-            history[proposal["transactionIds"][0]] = terms["anchor"]
-        amounts = {k: c.authorized_value(k, rpc, history, args.db) for k in sources}
-        coins = confirm(req, rpc, fees, amounts, 0)  # Only confirmed non-coinbase change is accepted here.
+    if proposal:
+        verify_quorum(raw, terms)
+    live = observe()
+    point = registered_point(live, raw, enrollment)
+    cp = live["before"]["checkpoint"]
+    expected = point["services"][UNITS["IBM"]]
+    require(rpc.call("getInfo")["p2pId"] == expected["service"]["peer"], "unexpected issuer peer")
+    req = dict(stage=stage, terms=terms, tip=point["tip"], parent=cp["parent"], header=cp["palwCommitment"],
+               parentDaa=cp["parentDaa"], daa=point["daa"], virtual=point["virtual"],
+               registration=point["registration"], authority=dict(point["authority"], block=point["registration"]),
+               enrollmentId=enrollment["transactionId"], consentId=enrollment["committeeConsent"]["transactionId"],
+               bindingBlock=binding_block, bindingAcceptance=accepting_block,
+               deadline=(proposal or terms)["deadlineExclusive"])
+    require(max(point["virtual"], point["daa"]+1) < req["deadline"], "expired model request")
+    review_opening(args, rpc, req, proposal, point["activation"])
+    c.binding_acceptance(rpc, binding_block, accepting_block, point["tip"], lookup(args.db, "binding"))
+    history = {BINDING: binding_block, req["enrollmentId"]: point["registration"]}
+    if proposal:
+        history[proposal["transactionIds"][0]] = terms["anchor"]
+    amounts = {k: c.authorized_value(k, rpc, history, args.db) for k in sources}
+    coins = confirm(req, rpc, fees, amounts, 0)  # Only confirmed non-coinbase change is accepted here.
+    return req, expected, live, point, enrollment, fees, stages, amounts, coins
+
+
+def reserve(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke):
+    """Run the four-peer reader before and after issuance. Bind one fee writer through the whole operation."""
+    with fee_writer(args.db, preparing=True) as write:
+        req, expected, _, point, enrollment, fees, stages, amounts, coins = review(
+            args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=observe, reserved=False)
+        raw = SERVICE_SEATS.read_bytes()
         result = document(invoke("IBM", expected, "model-fees", canonical(req)))
         original = original_point(rpc, req, result["templateParent"], result["selectedParent"], result["reviewDaa"])
         entries, signed = verify_packet(original, result, args.candidate, raw, fees, stages)
