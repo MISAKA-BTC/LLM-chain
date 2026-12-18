@@ -35,8 +35,36 @@ def inspect(unit, node, seeder, profile, native, launcher):
                 activationAllowed=False, deploymentAuthorized=False, signingAuthorized=False)
 
 
+def successor_peers(ordinary, observed, launchers, release):
+    """Use the authenticated per-host bundle.inspect results before opening new RPC readers."""
+    from testnet12_mad2_bundle import SOURCE
+    require(set(ordinary) == set(observed) == set(launchers) == set(PORTS), "incomplete restart mapping")
+    old_peers = {r["service"]["peer"] for r in ordinary.values()}
+    old_generations = {r["service"]["generationSha256"] for r in ordinary.values()}
+    require(len(old_peers) == len(old_generations) == 4, "ambiguous original service")
+    result = {}
+    for unit, row in observed.items():
+        old, svc = ordinary[unit]["service"], row["service"]
+        require(row["unit"] == unit and row["sourceCommit"] == SOURCE
+                and row["launcherSha256"] == launchers[unit]
+                and row["binarySha256"] == release["kaspad"] and row["cliSha256"] == release["misaka"]
+                and row["seederSha256"] == release["misaka-dnsseeder"]
+                and row["diagnosticOnly"] is True and row["activationAllowed"] is False
+                and row["deploymentAuthorized"] is row["signingAuthorized"] is False, "different restart unit")
+        require(svc["peer"] and svc["peer"] not in old_peers and svc["generationSha256"] not in old_generations
+                and re.fullmatch("[0-9a-f]{64}", svc["generationSha256"])
+                and svc["appdirSha256"] == old["appdirSha256"] and svc["archivalFlag"] is old["archivalFlag"]
+                and svc["jsonAndBorshOwned"] is True and svc["externalWalOverride"] is False
+                and follow.uint(svc["importEpoch"]) and same(svc["importEpoch"], old["importEpoch"]),
+                "different storage, import or stale process")
+        result[unit] = sha256(svc["peer"].encode()).hexdigest()
+    require(len(set(result.values())) == len({r["service"]["generationSha256"] for r in observed.values()}) == 4,
+            "duplicate restart identity")
+    return result
+
+
 def collect(peers, models, services, previews, *, ordinary_before, ordinary_after, tip, pins, original, profile, native,
-            release=None, launchers=None, submission=None, preconnected=False):
+            release=None, launchers=None, submission=None, preconnected=False, restart_observations=None):
     """Bracket the live follow reader with local inspections using the pre-reviewed four previews."""
     compare(ordinary_before, previews, ordinary_after, pins=pins, original=original, profile=profile,
             native=native, tip=tip)
@@ -54,7 +82,13 @@ def collect(peers, models, services, previews, *, ordinary_before, ordinary_afte
                         for h in [*release.values(), *launchers.values()]), "wrong integrated release or launcher set")
         common.update(sourceCommit=SOURCE, binarySha256=release["kaspad"], cliSha256=release["misaka"],
                       seederSha256=release["misaka-dnsseeder"])
+    restarted = None
+    if restart_observations is not None:
+        require(release is not None and preconnected is True, "need authenticated integrated readers")
+        restarted = successor_peers(ordinary_after, restart_observations, launchers, release)
     before = services()
+    if restarted is not None:
+        require(same(before, restart_observations), "changed since restart inspection")
     require(set(before) == set(PORTS), "missing successor service")
     observations = {}
     for row in previews:
@@ -69,7 +103,7 @@ def collect(peers, models, services, previews, *, ordinary_before, ordinary_afte
                                         service=svc, signingAuthorized=False)), "different successor")
         require(svc["jsonAndBorshOwned"] is True and svc["externalWalOverride"] is False
                 and follow.uint(svc["importEpoch"]) and svc["importEpoch"] == prior["importEpoch"]
-                and sha256(svc["peer"].encode()).hexdigest() == prior["peerSha256"]
+                and sha256(svc["peer"].encode()).hexdigest() == (prior["peerSha256"] if restarted is None else restarted[unit])
                 and re.fullmatch("[0-9a-f]{64}", svc["generationSha256"])
                 and svc["generationSha256"] != prior["generationSha256"], "wrong successor service")
         observations[svc["peer"]] = svc["importEpoch"]

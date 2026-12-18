@@ -65,6 +65,43 @@ class Recheck(TestCase):
         return running.collect(self.channels, self.models, lambda: deepcopy(self.services),
                                preconnected=True, **self.inputs, **opts)
 
+    def rotate(self):
+        for unit, row in self.services.items():
+            peer = "restart-" + unit
+            row["service"]["peer"] = peer
+            self.rows[unit]["open"][0]["peer"] = peer
+            self.rows[unit]["confirm"]["peer"] = peer
+            self.rows[unit]["follow"]["peer"] = sha(peer)
+            self.channels[unit].policy = op.digest(op.config(sha(peer), op.PORTS[unit], self.identity,
+                                                              self.stage, self.models))
+        return deepcopy(self.services)
+
+    def test_restart_pins_fresh_service_and_both_rpc_reads(self):
+        observed = self.rotate()
+        with self.assertRaisesRegex(ValueError, "wrong successor"):
+            self.collect()
+        result = self.collect(restart_observations=observed)
+        self.assertEqual(result["matchedServices"], 4)
+        self.assertEqual(signing_point(self.stage, result)["tip"], self.cp["block"])
+        self.rows[self.unit]["follow"]["peer"] = "0"*64
+        with self.assertRaisesRegex(ValueError, "different successor snapshot"):
+            self.collect(restart_observations=observed)
+
+    def test_restart_rejects_mixed_readers_and_changes(self):
+        observed = self.rotate()
+        other = next(u for u in observed if u != self.unit)
+        svc = observed[self.unit]["service"]
+        for change in (dict(peer=observed[other]["service"]["peer"]),
+                       dict(peer=self.inputs["ordinary_after"][other]["service"]["peer"]),
+                       dict(generationSha256=self.inputs["ordinary_after"][other]["service"]["generationSha256"]),
+                       dict(jsonAndBorshOwned=False), dict(importEpoch=svc["importEpoch"]+1),
+                       dict(appdirSha256="1"*64), dict(peer="later")):
+            with patch.dict(svc, change), self.assertRaises(ValueError):
+                self.collect(restart_observations=observed)
+        self.channels[self.unit].policy = self.channels[other].policy
+        with self.assertRaisesRegex(ValueError, "different successor policy"):
+            self.collect(restart_observations=observed)
+
     def test_all_observations_are_fresh(self):
         for _ in range(2):
             report = self.collect()

@@ -14,7 +14,7 @@ from testnet12_mad2_watch import PORTS
 from testnet12_ordinary_service import PORTS as LOCAL
 
 
-def successor(stage, live, prior):
+def successor(stage, live, prior, *, restart=None):
     """Only an unused committed boundary can start a first committee handoff."""
     point = signing_point(stage, live)
     manifest = SERVICE_SEATS.read_bytes()
@@ -32,6 +32,9 @@ def successor(stage, live, prior):
     gate.validate_model_ids(models)
     require(len(models) == 7, "incomplete admission set")
     epochs = dict(point["peers"])
+    if restart is not None:
+        from testnet12_mad2_running import successor_peers
+        successor_peers(observed=services, **restart)
     configs = {}
     for slot, host in enumerate(HOSTS):
         unit = UNITS[host]
@@ -41,16 +44,17 @@ def successor(stage, live, prior):
         require(row["unit"] == unit and LOCAL[unit] == PORTS[slot] and row["sourceCommit"] == SOURCE
                 and row["signingAuthorized"] is False and gate.uint(epoch) and epochs[peer] == epoch
                 and all(row[k] == cp[k] for k in gate.IDENTITY), "wrong successor seat")
-        original = dict(slot=slot, peer=sha256(peer.encode()).hexdigest(), models=models,
+        previous = peer if restart is None else restart["ordinary"][unit]["service"]["peer"]
+        original = dict(slot=slot, peer=sha256(previous.encode()).hexdigest(), models=models,
                         params=gate.IDENTITY["params"], schedule=gate.IDENTITY["schedule"], **authority)
         require(same(original, prior[host]), "changed seat, peer, model list or committee")
-        configs[host] = dict(original, **identity, importEpoch=epoch, activationDaa=stage["activation_daa"])
+        configs[host] = dict(original, peer=sha256(peer.encode()).hexdigest(), **identity, importEpoch=epoch, activationDaa=stage["activation_daa"])
     return configs
 
 
-def verify(stage, live, prior, readings):
+def verify(stage, live, prior, readings, *, restart=None):
     """Check all four fresh --once results against the complete admission views."""
-    configs = successor(stage, live, prior)
+    configs = successor(stage, live, prior, restart=restart)
     require(set(readings) == set(configs), "missing local observation")
     tip = live["before"]["checkpoint"]
     virtual = live["before"]["nodes"][0]["virtualDaa"]

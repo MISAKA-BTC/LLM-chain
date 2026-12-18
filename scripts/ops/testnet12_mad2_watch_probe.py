@@ -72,14 +72,14 @@ def probe(sessions, configs, blob):
         return dict(zip(HOSTS, pool.map(run, HOSTS), strict=True))
 
 
-def check(stage, prior, *, observe, sessions, commit):
+def check(stage, prior, *, observe, sessions, commit, restart=None):
     """Require the same selected state and services on both sides of the four probes."""
     blob = package(commit)
     before = observe()
-    configs = successor(stage, before, prior)
+    configs = successor(stage, before, prior, restart=restart)
     reports = probe(sessions, configs, blob)
-    receipt = verify(stage, before, prior, reports)
+    receipt = verify(stage, before, prior, reports, restart=restart)
     after = observe()
     require(same(before["serviceObservations"], after["serviceObservations"])
-            and same(receipt, verify(stage, after, prior, reports)), "watch handoff moved")
+            and same(receipt, verify(stage, after, prior, reports, restart=restart)), "watch handoff moved")
     return dict(receipt, packageSha256=sha256(blob).hexdigest(), configs=configs, persistent=False)

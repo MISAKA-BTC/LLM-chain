@@ -467,3 +467,13 @@ SmolLM2-1.7Bのinventory・登録担保は一致、containerは4台すべてunbo
 - 4台の停止が確認できない場合は設定反映を中断する。個別の記録と現在の状態、他の3台の状態を調べ、旧版で再開する場合は設定変更やDB移行が始まっていないことを確認する。再起動後はピアとRPCの対応を取り直し、元の切替記録を流用しない。
 
 12月19日 00:52〜00:53 JST、DAA 32,082で4台の検査のみを実施。事前接続26.243秒、照合1.350秒。別接続の再照会でも4台が同じ起動世代で稼働。停止・再起動なし。停止制御と再照会の単体15件合格。実際の部分停止からの復帰は未実証。
+
+### 再起動後の監視引き継ぎ（12月19日）
+
+起動ごとにピアIDが変わる。停止直前の ordinary_after と4台の起動スクリプト・配布物のハッシュを保存する。
+再起動後、認証済みの各ホストから Transport.services("inspect") を取得し、unit別に
+running.successor_peers(ordinary_after, observed, launchers, release) で新しい接続先を固定する。
+running.collect に preconnected=True と restart_observations=observed を渡し、再観測と照合する。
+watch_probe.check の restart には ordinary=ordinary_after、launchers、release の3項目を渡す。
+旧監視設定は停止直前のピアに照合し、新設定を4台の観測に照合する。監視一致は投票や署名を意味しない。
+対象回帰 watch_handoff、recheck、bundle、handoff、transport は39件成功。公開切替後の実測は未完了。

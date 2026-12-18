@@ -56,6 +56,31 @@ class Handoff(TestCase):
         row["modelViewSha256"] = "b3"*32
         self.assertRaisesRegex(ValueError, "inconsistent", self.verify)
 
+    def test_rebind_authenticated_restart(self):
+        ordinary, launchers = {}, {}
+        release = dict(kaspad="aa"*32, misaka="bb"*32, **{"misaka-dnsseeder": "cc"*32})
+        for slot, host in enumerate(h.HOSTS):
+            unit = h.UNITS[host]
+            row = self.live["serviceObservations"][unit]
+            launchers[unit] = "dd"*32
+            row.update(launcherSha256=launchers[unit], binarySha256="aa"*32, cliSha256="bb"*32,
+                       seederSha256="cc"*32, diagnosticOnly=True, activationAllowed=False, deploymentAuthorized=False)
+            svc = row["service"]
+            svc.update(appdirSha256=sha256(host.encode()).hexdigest(), archivalFlag=False, jsonAndBorshOwned=True,
+                       externalWalOverride=False, generationSha256=f"{slot+1:064x}")
+            old = "old-" + host
+            ordinary[unit] = dict(service=dict(svc, peer=old, generationSha256=f"{slot+11:064x}"))
+            self.prior[host]["peer"] = sha256(old.encode()).hexdigest()
+        restart = dict(ordinary=ordinary, launchers=launchers, release=release)
+        self.assertRaises(ValueError, self.verify)
+        def verify():
+            return h.verify(self.stage, self.live, self.prior, self.samples, restart=restart)
+        self.assertEqual(verify()["matchedWatchers"], 4)
+        with patch.dict(svc, appdirSha256="ff"*32):
+            self.assertRaises(ValueError, verify)
+        with patch.dict(self.prior[host], peer=self.samples[host]["peer"]):
+            self.assertRaises(ValueError, verify)
+
     def test_refuse_changed_plan_seat_or_profile(self):
         with patch.dict(self.live["history"], phase="awaiting_child_of_crossing"):
             self.assertRaises(ValueError, self.verify)
