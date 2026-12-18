@@ -1,0 +1,57 @@
+{
+  "archiveSha256": "893694b738cace97c7863e9ce4ae4faa79045f9814ae6f92f8aba9699bd77cd6",
+  "auditorCommit": "94dd5c51f3e1f0559c66017c8570f31ad5897f6d",
+  "deadlineExclusive": 36197,
+  "feesSompi": [
+    489762,
+    721562
+  ],
+  "measuredAtJST": "2026-12-19T06:24:41.512161",
+  "operationsCommit": "17451387c3b406c8bf57a61fbd40ab2d0d8db28d",
+  "originalDaa": 32121,
+  "ownersVerified": 4,
+  "previous": "mad2-frontier-522.json",
+  "priorReceiptSha256": "2097b6f99199a949ed14c28d2d33c9f34ad9d97df4c6d97c80bdfe65c89200ea",
+  "receiptSha256": "227dd44d0444dfcfad08a5aaf548727a851f70b4bbd0f257eb4bab6416c49a4e",
+  "resendAuthorized": false,
+  "result": {
+    "authorized": 0,
+    "inputSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+    "inputs": 2,
+    "ownerCount": 4,
+    "phase": "boundary_only",
+    "selectedDaa": 32195,
+    "tip": "678bb76ffe00afaa65dfb93c7ea2f9577caa081325c53dcba29e613478aeb6d61ab337fe3879b2e7ef2bdb32f4755d4ef0fad0eeda34e48ce917713a6832e964",
+    "trail": {
+      "acceptedIdsChecked": 186,
+      "bodies": 153,
+      "bodyTips": 1,
+      "chainSha256": "8fef0f158dadd767827587fbb90c920a4c6d5734f148aea90e49a3b87d3e3d82",
+      "edges": 149,
+      "frontierSha256": "542665ceed1264668a9c5e23a84245cf988428ffc52c1f90d11bb576612c3bf0",
+      "matchedTransactions": 0,
+      "origin": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "priorJunctions": 0,
+      "resendAuthorized": false,
+      "segmentBodies": 9,
+      "segmentEdges": 7,
+      "segmentStart": "0eaf9c1a02a00237bd8f0c5833e4b36f0da2d3b0aa41803513232a4f0d138a89fff6c6b0cd7db6288a2630faae7d84ff163af1dad23b06c0c448797e049d0f5f",
+      "sideBodies": 0,
+      "sideSha256": "643d5437104296e21d906ecb15b2c96ad278f20cfc4af53b12bb6069bd853726",
+      "tip": "678bb76ffe00afaa65dfb93c7ea2f9577caa081325c53dcba29e613478aeb6d61ab337fe3879b2e7ef2bdb32f4755d4ef0fad0eeda34e48ce917713a6832e964",
+      "tipCommitment": "5851a8ec4a24221524b4693cde29fae8ae2ac3382cebb7504ccdd0ac4f8838df"
+    },
+    "viewSha256": "5892e630366551455b4f236a12282d0b6f29d0cafbc718c691ab0ebba9e511b9",
+    "virtualDaa": 32196
+  },
+  "scope": "Read-only four-service audit from the original parent. No proof about unobserved peers or future merges. No new grant or dispatch. Private receipt required to resume.",
+  "scopeSha256": "a0cd5129f04ff3b73e1c041640ce35da7672bc3ec91002cc0551d3c8e2d9f5a5",
+  "seal": {
+    "childPointerObserved": false,
+    "mailboxSha256": "a858d1958684fb2e1b4ac550109dcbc4372098bd338feb668305788cc7991cc1",
+    "nativeIntentObserved": false,
+    "resendAuthorized": false
+  },
+  "services": 4,
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf"
+}

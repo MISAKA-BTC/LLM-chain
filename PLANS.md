@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 06:29 JST**　RC3配備済み。残りLinuxビルドと4台配備は各2回を目標、予備込み各2〜4回。次回は初回登録の収録条件とTB1日程の確認後に固定。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit526)と[配備計画と隔離結果](docs/maintenance/testnet12-palw-sessions-1218.md#capital527)。
+
 **12月19日 06:15 JST**　第2回の固定前。f985270bbaで一度限りの合流と反復を分け、0962b507d5で合流一覧からの親の欠落を検出。Linux追加ビルド・配備なし。[初回委員の再照合](docs/maintenance/testnet12-mad2-first-1217.md#audit522)と[TB1の4世代試算](docs/maintenance/testnet12-palw-sessions-1218.md#shift519)。
 
 **12月19日 06:05 JST**　第1回発効済み。残り各2回が目標、予備込み各2〜4回。第2回には通常のHeartbeat送信前の親再確認を追加。Linuxビルド未開始。[初回登録](docs/maintenance/testnet12-mad2-first-1217.md#audit516)と[残りの配備計画・競合検査](docs/maintenance/testnet12-palw-sessions-1218.md#siblings515)。

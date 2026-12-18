@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 06:29 JST**　MAD2回帰455件成功。隔離でBFTの2分岐と資本配賦6点を照合し、改変10例を拒否。公開の委員登録・Jobは未実証。[公開4台の照合](testnet12-mad2-first-1217.md#audit526)と[配備計画と隔離結果](testnet12-palw-sessions-1218.md#capital527)。
+
 **12月19日 06:15 JST**　合流元を含む履歴検査56件、TB1回帰107件と追加の証跡再現が成功。新日程は4台で未署名検査のみ。実登録・採掘・後継移行は未確認。[初回委員の再照合](testnet12-mad2-first-1217.md#audit522)と[TB1の4世代試算](testnet12-palw-sessions-1218.md#shift519)。
 
 **12月19日 06:05 JST**　Macの型検査2構成と対象24件が成功。Linux未ビルド・未配備。同時生成時の登録成立は未実証。[初回登録](testnet12-mad2-first-1217.md#audit516)と[残りの配備計画・競合検査](testnet12-palw-sessions-1218.md#siblings515)。

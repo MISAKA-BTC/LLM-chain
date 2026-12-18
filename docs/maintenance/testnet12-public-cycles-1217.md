@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 06:29 JST**　第1回完了。第2回は候補固定前。運用側の配賦検査を修正し、Linux追加ビルド・配備なし。[公開4台の照合](testnet12-mad2-first-1217.md#audit526)と[配備計画と隔離結果](testnet12-palw-sessions-1218.md#capital527)。
+
 **12月19日 06:15 JST**　RC3の4台でDAA 32,192まで初回登録なし。署名済みの元の親と現先端は不一致。第2回の配備のみでは初回登録を復旧できない。[初回委員の再照合](testnet12-mad2-first-1217.md#audit522)と[TB1の4世代試算](testnet12-palw-sessions-1218.md#shift519)。
 
 **12月19日 06:05 JST**　選択DAA 32,188で4台一致。第2回の候補固定前。初回登録の収録条件が未確定。[初回登録](testnet12-mad2-first-1217.md#audit516)と[残りの配備計画・競合検査](testnet12-palw-sessions-1218.md#siblings515)。
