@@ -2,7 +2,7 @@
 //! This introduces no consensus rule or deadline. Every action is bounded by
 //! the selected PREPARED, original PANEL close and unchanged signed outbox.
 use super::super::{
-    SignedStage, assignment::Assignment, check_paid_profile, contains_signed_group, error,
+    SignedStage, assignment::Assignment, candidate_view::View, check_paid_profile, contains_signed_group, error,
     fund_panel_close, qf1_source_body, read_with_transport_retry, selected_carriage, selected_panel_intake, selected_replay,
     PanelMaterial, sign_panel_assignments, signing_journal, submit_saved_stage, validate_panel_archive, fee_template, worker_sink, worker_view,
     write_new_json,
@@ -152,6 +152,18 @@ enum Window {
 
 fn candidate_due(parent: (u64, u64), next: (u64, u64), close: u64, release: u64, until: u64) -> bool {
     next.0 > parent.0 && next.1 >= parent.1 && next.0 == close && next.1 < release && next.1 < until
+}
+
+// An old cached template after a same-sink merge is a retryable read
+// failure. AwaitingPanelWindow would sleep until another DAG change.
+fn panel_window(
+    observed: &View, selected: (Hash64, u64, u64), header: &kaspa_consensus_core::header::Header,
+    close: u64, release: u64, until: u64,
+) -> Result<bool, CliError> {
+    if !observed.matches_template(selected, header) {
+        return Err(error("PANEL template does not follow the observed virtual parents and clock"));
+    }
+    Ok(candidate_due((selected.1, selected.2), (header.blue_score, header.daa_score), close, release, until))
 }
 
 // Only expiration is final here. Parent + 1 is a sorting hint, never
@@ -464,7 +476,7 @@ impl Worker {
                 });
                 repoll = false;
                 for (row, assignment) in schedule {
-                    let progress = match row.step(ctx, &node, &view, &head, assignment, root, provider_seed).await {
+                    let progress = match row.step(ctx, &node, &view, &head, &observed, assignment, root, provider_seed).await {
                         Ok(progress) => progress,
                         Err(why) => Progress::Blocked { reason: why.msg },
                     };
@@ -514,23 +526,26 @@ impl Row {
     // A transient miss on the current template does not expire the parent.
     async fn due_review(
         &self, node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1, head: &RpcHeader,
-        close: Hash64, blue: u64, release: u64, signed: Option<&[u8]>,
+        observed: &View, close: Hash64, blue: u64, release: u64, signed: Option<&[u8]>,
     ) -> Result<Option<kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake>, CliError> {
         let bytes = unchanged_fee(&self.funding, self.funding_digest)?;
         let fee: Funding = serde_json::from_slice(&bytes).map_err(error)?;
         let header = fee_template(node, &fee).await?;
-        let next = (header.blue_score, header.daa_score);
-        if !candidate_due((head.blue_score, head.daa_score), next, blue, release, self.until) {
+        let selected = (head.hash, head.blue_score, head.daa_score);
+        if !panel_window(observed, selected, &header, blue, release, self.until)? {
             return Ok(None);
         }
-        let review = selected_panel_intake(node, &view.state, head, close, next.1, signed).await?;
+        let review = selected_panel_intake(node, &view.state, head, close, header.daa_score, signed).await?;
         review.check_close_template(&header).map_err(error)?;
+        if worker_view(node).await? != *observed {
+            return Err(error("PANEL virtual parents or clock changed during intake review"));
+        }
         Ok(Some(review))
     }
 
     async fn step(
         &mut self, ctx: &Ctx, node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1,
-        head: &RpcHeader, assignment: Option<Hash64>, archives: &Path, provider_seed: &Path,
+        head: &RpcHeader, observed: &View, assignment: Option<Hash64>, archives: &Path, provider_seed: &Path,
     ) -> Result<Progress, CliError> {
         unchanged_fee(&self.funding, self.funding_digest)?;
         let packet_path = self.directory.join("packet.json");
@@ -561,7 +576,7 @@ impl Row {
                         Window::Expired(deadline) => return Ok(Progress::DeadlineExpired { deadline }),
                         Window::Before | Window::Due => (),
                     }
-                    if self.due_review(node, view, head, binding.exec_close, binding.panel_blue, binding.release_daa, Some(signed)).await?.is_none() {
+                    if self.due_review(node, view, head, observed, binding.exec_close, binding.panel_blue, binding.release_daa, Some(signed)).await?.is_none() {
                         return Ok(Progress::AwaitingPanelWindow { close_blue: binding.panel_blue });
                     }
                     if worker_sink(node).await? != head.hash {
@@ -673,7 +688,7 @@ impl Row {
             supplied.push(material);
         }
         if missing != 0 { return Ok(Progress::MaterialIncomplete { missing_archives: missing }); }
-        let Some(candidate) = self.due_review(node, view, head, close, panel.close_blue_score, panel.release_from_daa, None).await? else {
+        let Some(candidate) = self.due_review(node, view, head, observed, close, panel.close_blue_score, panel.release_from_daa, None).await? else {
             return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
         };
         if candidate.policy != review.policy || candidate.rows != review.rows || candidate.committed_root != review.committed_root {
@@ -727,7 +742,7 @@ impl Row {
         }
         let signed = sealed(&signed_path, 128 << 10)?.ok_or_else(|| error("missing prepared PANEL assignments"))?;
         if sealed(&packet_path, 512 << 10)?.is_none() {
-            let Some(funding_review) = self.due_review(node, view, head, close, panel.close_blue_score, panel.release_from_daa, Some(&signed)).await? else {
+            let Some(funding_review) = self.due_review(node, view, head, observed, close, panel.close_blue_score, panel.release_from_daa, Some(&signed)).await? else {
                 return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
             };
             if funding_review.review_daa != candidate.review_daa || funding_review.committed_root != candidate.committed_root
@@ -1014,6 +1029,27 @@ mod tests {
         assert!(sealed(&path, 128).is_err());
         fs::remove_file(&path).unwrap();
         assert!(sealed(&path, 128).is_err());
+    }
+
+    #[test]
+    fn stale_panel_template_after_same_sink_merge_requires_a_retry() {
+        use kaspa_consensus_core::header::Header;
+        let [tip, side] = [1, 2].map(Hash64::from_u64_word);
+        let head = (tip, 18, 10);
+        let before = View::new(tip, 10, vec![tip]);
+        let after = View::new(tip, 10, vec![side, tip]);
+        let mut cached = Header::from_precomputed_hash(Hash64::default(), vec![tip]);
+        cached.blue_score = 19;
+        cached.daa_score = 10;
+        assert!(!panel_window(&before, head, &cached, 20, 15, 30).unwrap());
+        let failure = panel_window(&after, head, &cached, 20, 15, 30).unwrap_err();
+        assert!(Progress::Blocked { reason: failure.msg }.repoll());
+        assert!(panel_window(&after, head, &cached, 19, 15, 30).is_err());
+        let mut fresh = Header::from_precomputed_hash(Hash64::default(), vec![tip, side]);
+        fresh.blue_score = 20;
+        fresh.daa_score = 10;
+        assert!(panel_window(&after, head, &fresh, 20, 15, 30).unwrap());
+        assert!(!panel_window(&after, head, &fresh, 19, 15, 30).unwrap());
     }
 
     #[test]

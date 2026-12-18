@@ -22,11 +22,15 @@ impl View {
             && *self == Self::new(tip, next.1, parents.to_vec())
     }
 
+    pub fn matches_template(&self, selected: (Hash64, u64, u64), header: &Header) -> bool {
+        self.follows(selected, header.direct_parents(), (header.blue_score, header.daa_score))
+    }
+
     // A wake-up is never a signing grant. Check the synchronized template
     // against both observations and compare the state root again after I/O.
     pub fn exec(&self, selected: (Hash64, u64, u64), header: &Header, current: &Self) -> Option<Exec> {
         let next = (header.blue_score, header.daa_score);
-        (self == current && self.follows(selected, header.direct_parents(), next))
+        (self == current && self.matches_template(selected, header))
             .then_some(Exec { clock: next, root: header.palw_state_root })
     }
 }
