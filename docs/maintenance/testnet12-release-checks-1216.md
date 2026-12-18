@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　MacのMAD2関連287件、周辺136件が成功。実4台の新旧比較は未了。
+
 [12月18日 20:20 JST　初回発効候補の観測](testnet12-palw-sessions-1218.md#window346)　Mac回帰355件、共通観測64件成功。停止機を含めた4台照合と最終切替は未実施。
 
 [12月18日 20:11 JST　監視設定と7モデルの照合](testnet12-palw-sessions-1218.md#watch345)　Mac回帰349件、対象15件。通常版3台の一致と1台の停止を確認。統合版の4台照合は未実施。

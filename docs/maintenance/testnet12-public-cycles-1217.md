@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　[初回設定の再構成](testnet12-mad2-first-1217.md#native347)は3台で過去の候補を使った予行まで。配備・登録は未実施。
+
 [12月18日 20:20 JST　初回発効候補の観測](testnet12-palw-sessions-1218.md#window346)　3台の準備に20.018秒、接続後の候補照合に2.852秒。[実親を固定する手順](testnet12-mad2-first-1217.md#window346)を更新。
 
 [12月18日 20:11 JST　監視設定と7モデルの照合](testnet12-palw-sessions-1218.md#watch345)　発効後は[監視の引き継ぎ](testnet12-mad2-first-1217.md#watch345)を確認。7モデルの詳細を各機で照合する。
