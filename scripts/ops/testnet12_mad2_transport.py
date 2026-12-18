@@ -20,14 +20,14 @@ ROOT = Path(__file__).resolve().parents[2]
 ENTRY = b"from testnet12_mad2_endpoint import main\nmain()\n"
 
 
-def _entry(artifacts, window, native, stopped, install, recheck, services):
-    flags = (artifacts, window, native, stopped, install, recheck, services)
+def _entry(artifacts, window, native, stopped, install, recheck, services, once):
+    flags = (artifacts, window, native, stopped, install, recheck, services, once)
     require(all(type(v) is bool for v in flags) and sum(flags) <= 1, "ambiguous entry")
-    options = ("artifacts", "window_worker", "native_worker", "stopped", "install", "recheck_worker", "service_reader")
+    options = ("artifacts", "window_worker", "native_worker", "stopped", "install", "recheck_worker", "service_reader", "once")
     return "testnet12_mad2_" + (options[flags.index(True)] if any(flags) else "endpoint")
 
 
-def sources(commit, *, artifacts=False, window=False, native=False, stopped=False, install=False, recheck=False, services=False):
+def sources(commit, *, artifacts=False, window=False, native=False, stopped=False, install=False, recheck=False, services=False, once=False):
     """Collect only tracked local Python dependencies, including function-local imports."""
     require(len(commit) == 40 and all(c in "0123456789abcdef" for c in commit), "expected full operations commit")
     tree = subprocess.check_output(["git", "ls-tree", "-rz", commit, "--", "scripts/ops", "scripts/drills"], cwd=ROOT)
@@ -40,7 +40,7 @@ def sources(commit, *, artifacts=False, window=False, native=False, stopped=Fals
         if kind == "blob" and mode in ("100644", "100755"):
             blobs[path] = oid
     files = {}
-    entry = _entry(artifacts, window, native, stopped, install, recheck, services)
+    entry = _entry(artifacts, window, native, stopped, install, recheck, services, once)
     queue = [entry]
     while queue:
         name = queue.pop()
@@ -66,14 +66,14 @@ def sources(commit, *, artifacts=False, window=False, native=False, stopped=Fals
     return files
 
 
-def pack(files, policy, *, artifacts=False, window=False, native=False, stopped=False, install=False, recheck=False, services=False):
+def pack(files, policy, *, artifacts=False, window=False, native=False, stopped=False, install=False, recheck=False, services=False, once=False):
     output = BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
         def write(name, content):
             archive.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
         for name, data in sorted(files.items()):
             write(name+".py", data)
-        module = _entry(artifacts, window, native, stopped, install, recheck, services)
+        module = _entry(artifacts, window, native, stopped, install, recheck, services, once)
         write("__main__.py", f"from {module} import main\nmain()\n".encode())
         write("policy.json", canonical(policy))
     return output.getvalue()

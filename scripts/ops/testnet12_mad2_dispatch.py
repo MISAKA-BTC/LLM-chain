@@ -17,6 +17,7 @@ from smol_fee_budget import LIMITS, check_funded_enrollment, fee_writer, lookup,
 from review_smol_committee_terms import SERVICE_DURATION, consent_messages, read_manifest
 from testnet12_mad2_ballots import roster
 import testnet12_mad2_bundle as bundle
+from testnet12_mad2_service_reader import inspect_service
 from testnet12_mad2_consent import read_owners
 from testnet12_mad2_follow import DOMAIN, SERVICE_SEATS, encoded, read_intent
 from testnet12_mad2_handoff import same
@@ -266,7 +267,7 @@ def read_signed(host, pins, expected, raw):
         return canonical(dict(packet=packet, transactionHashes=hashes))
 
 
-def execute(host, pins, expected, raw):
+def execute(host, pins, expected, raw, *, prepared=None):
     """Dedicated IBM action. Use authenticated local pins from running.collect, never from the request."""
     require(host == "IBM" and expected["unit"] == UNITS["IBM"], "first dispatch requires the IBM service")
     req = document(raw)
@@ -284,7 +285,7 @@ def execute(host, pins, expected, raw):
         unit = UNITS["IBM"]
         with closing(c.WsRpc(port=PORTS[unit], timeout=45)) as rpc:
             def check_service():
-                current = bundle.inspect(unit, pins["prior"], pins["release"], pins["preview"], pins["launcher"])
+                current = inspect_service(unit, pins, expected, prepared)
                 require(same(current, expected), "different installed committee service")
                 node = identity(rpc)
                 require(node["peer"] == expected["service"]["peer"] and node["importEpoch"] == epoch

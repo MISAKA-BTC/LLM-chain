@@ -14,6 +14,7 @@ class IntegratedReview:
     def __init__(self, unit, prior, release, preview, launcher):
         script, identity, stage = bundle.prepare(unit, prior, release, preview)
         require(sha256(script.encode()).hexdigest() == launcher, "different integrated launcher")
+        self.config = canonical(dict(prior=prior, release=release, preview=preview, launcher=launcher))
         self.unit, self.prior = unit, prior
         self.args = (unit, prior, release, launcher, identity, stage, launch.capture(script),
                      (launch.previous.CHECKPOINT + identity["params"]).partition("=")[2],
@@ -32,6 +33,15 @@ class IntegratedReview:
         row = self._read()
         require(same(row, self.first), "integrated generation changed")
         return row
+
+
+def inspect_service(unit, pins, expected, prepared):
+    if prepared is None:
+        return bundle.inspect(unit, pins["prior"], pins["release"], pins["preview"], pins["launcher"])
+    require(type(prepared) is IntegratedReview and prepared.unit == unit
+            and canonical(pins) == prepared.config and same(prepared.first, expected),
+            "different prepared service")
+    return prepared.verify()
 
 
 def initialize(unit, peer, pins):

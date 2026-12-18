@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from review_smol_committee_terms import verify_review
 import smol_admission_carriers as carriers
 import testnet12_mad2_bundle as bundle
+from testnet12_mad2_service_reader import inspect_service
 from testnet12_mad2_payments import canonical, document, gate, private_directory, require, PAYER, sync_directory
 from testnet12_mad2_reservation import issue
 from testnet12_mad2_fee_probe import check_tip_fees
@@ -78,7 +79,7 @@ def custody(path):
             and meta.st_uid == 0 and not meta.st_mode & 0o077 and meta.st_size in (32, 64, 65, 66), "unexpected key metadata")
 
 
-def execute(host, pins, expected, action, raw):
+def execute(host, pins, expected, action, raw, *, prepared=None):
     """expected is the host's observation from the four-service signing point."""
     req = document(raw)
     unit = UNITS[host]
@@ -95,7 +96,7 @@ def execute(host, pins, expected, action, raw):
         require(action == "review" and set(req) == {"tip"}, "unknown committee operation")
 
     def verify():
-        current = bundle.inspect(unit, pins["prior"], pins["release"], pins["preview"], pins["launcher"])
+        current = inspect_service(unit, pins, expected, prepared)
         require(bundle.same(current, expected), "changed service or release")
         bundle.launch.check_file(MANIFEST, carriers.SERVICE_MANIFEST)
 
