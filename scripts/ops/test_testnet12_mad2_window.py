@@ -1,0 +1,89 @@
+"""Run the fast T12 read path against synthetic peers, including parent drift."""
+from copy import deepcopy
+from hashlib import sha256
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import test_testnet12_mad2_prepare as fixture
+import testnet12_mad2_window as w
+import testnet12_mad2_window_worker as worker
+
+
+class Peer:
+    def __init__(self, report, index):
+        self.calls = []
+        self.node = deepcopy(report["before"]["nodes"][index])
+        self.cp = deepcopy(report["before"]["checkpoint"])
+        self.view = {k: deepcopy(report[k]) for k in ("candidate", "nativePostStateRoot", "kernel", "courtRows", "history")}
+        self.scan = dict(daa=self.cp["daa"], virtual=self.node["virtualDaa"], block=self.cp["block"],
+                         parents=self.view["candidate"]["parents"])
+        self.last = deepcopy(self.scan)
+
+    def read(self, action, block=None):
+        self.calls.append(action)
+        if action == "scan":
+            return self.scan if len(self.calls) == 1 else self.last
+        assert block == self.cp["block"]
+        if action == "open":
+            return {k:v for k,v in self.node.items() if k not in ("sink","virtualDaa","selectedDaa")}, self.cp
+        if action == "confirm":
+            return self.node
+        assert action == "view"
+        return self.view
+
+
+class Window(TestCase):
+    def setUp(self):
+        self.f = fixture.Standalone()
+        self.f.setUp()
+        self.original = w.canonical(self.f.old)
+        self.enterContext(patch.object(w.tip.gate, "PROFILE_SHA256", sha256(self.original).hexdigest()))
+        self.peers = {u: Peer(self.f.tip, i) for i, u in enumerate(w.PORTS)}
+        self.one = next(iter(self.peers.values()))
+
+    def test_same_profile_and_terms_as_existing_path(self):
+        result = w.capture(self.peers, self.original, 31001)
+        profile, review = self.f.prepare()
+        self.assertEqual(result["profile"], profile)
+        self.assertEqual(result["review"] | {"tipSha256": review["tipSha256"]}, review)
+        for peer in self.peers.values():
+            self.assertEqual(peer.calls, ["scan", "open", "confirm", "view", "open", "confirm", "scan"])
+
+    def test_three_peers_never_qualify(self):
+        self.peers.popitem()
+        self.assertRaisesRegex(ValueError, "four live", w.capture, self.peers, self.original, 31001)
+        self.assertEqual(self.one.calls, [])
+
+    def test_disagreement_in_scan_does_not_fetch_views(self):
+        self.one.scan["virtual"] = 31001
+        self.assertIsNone(w.capture(self.peers, self.original, 31001))
+        self.assertEqual(self.one.calls, ["scan"])
+
+    def test_unchanged_score_does_not_keep_the_window_open(self):
+        self.one.last["block"] = "f"*128
+        self.assertRaisesRegex(ValueError, "window moved", w.capture, self.peers, self.original, 31001)
+
+    def test_mixed_kernel_or_peer_rejected(self):
+        with patch.dict(self.one.node, peer="1"):
+            self.assertRaisesRegex(ValueError, "duplicate node", w.capture, self.peers, self.original, 31001)
+        self.one.view["kernel"]["rowsSha256"] = "3"*64
+        self.assertRaisesRegex(ValueError, "different_tip_views", w.capture, self.peers, self.original, 31001)
+
+    def test_no_sample_before_confirmation_and_no_reuse(self):
+        rpc = Mock()
+        who, cp = self.one.read("open", self.one.cp["block"])
+        key = cp["block"]
+        with patch.object(worker, "identity", return_value=who), \
+             patch.object(worker, "read_checkpoint", return_value=(who, cp)), \
+             patch.object(worker, "confirm_checkpoint", return_value=self.one.node), \
+             patch.object(worker.tip, "sample", return_value=self.one.view) as sample:
+            reader = worker.Reader(rpc, sha256(who["peer"].encode()).hexdigest())
+            self.assertRaises(ValueError, reader.read, "confirm", key)
+            reader.read("open", key)
+            self.assertRaises(ValueError, reader.read, "view", key)
+            self.assertRaises(ValueError, reader.read, "confirm", "9"*128)
+            reader.read("confirm", key)
+            self.assertEqual(reader.read("view", key), self.one.view)
+            self.assertRaises(ValueError, reader.read, "view", key)
+            self.assertRaises(ValueError, reader.read, "submit", key)
+            sample.assert_called_once_with(rpc, self.one.node, cp, False)

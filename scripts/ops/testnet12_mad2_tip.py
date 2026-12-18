@@ -82,16 +82,22 @@ def sample(peer, node, point, legacy):
 def collect(peers, *, legacy=False):
     require(len(peers) == 4 and type(legacy) is bool, "four_peers_required")
     block = peers[0].call("getBlockDagInfo")["sink"]
+    return collect_phases(peers, block, observe, sample, legacy=legacy)
+
+
+def collect_phases(peers, block, read_fleet, read_view, *, legacy=False):
+    """All four confirmations must finish before sampling and again after sampling."""
+    require(len(peers) == 4 and type(legacy) is bool, "four_peers_required")
     with ThreadPoolExecutor(4) as pool:
         def snapshot():
-            report = observe(peers, block, map_peers=pool.map, include_selected_daa=True, include_parent_daa=True)
+            report = read_fleet(peers, block, map_peers=pool.map, include_selected_daa=True, include_parent_daa=True)
             at, _, scores = gate.selected_snapshot(report)
             require(len(set(scores.values())) == 1, "different_virtual_daa")
             return at, report
 
         start, before = snapshot()
         cp = before["checkpoint"]
-        views = list(pool.map(lambda peer, node: sample(peer, node, cp, legacy), peers, before["nodes"]))
+        views = list(pool.map(lambda peer, node: read_view(peer, node, cp, legacy), peers, before["nodes"]))
         end, after = snapshot()
     require(start <= end and before["nodes"] == after["nodes"] and cp == after["checkpoint"], "fleet_changed")
     require(all(row == views[0] for row in views), "different_tip_views")

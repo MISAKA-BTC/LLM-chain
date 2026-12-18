@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ENTRY = b"from testnet12_mad2_endpoint import main\nmain()\n"
 
 
-def sources(commit, *, artifacts=False):
+def sources(commit, *, artifacts=False, window=False):
     """Collect only tracked local Python dependencies, including function-local imports."""
     require(len(commit) == 40 and all(c in "0123456789abcdef" for c in commit), "expected full operations commit")
     tree = subprocess.check_output(["git", "ls-tree", "-rz", commit, "--", "scripts/ops", "scripts/drills"], cwd=ROOT)
@@ -34,6 +34,9 @@ def sources(commit, *, artifacts=False):
             blobs[path] = oid
     files = {}
     entry = "testnet12_mad2_artifacts" if artifacts else "testnet12_mad2_endpoint"
+    if window:
+        require(not artifacts, "ambiguous entry")
+        entry = "testnet12_mad2_window_worker"
     queue = [entry]
     while queue:
         name = queue.pop()
@@ -59,14 +62,18 @@ def sources(commit, *, artifacts=False):
     return files
 
 
-def pack(files, policy, *, artifacts=False):
+def pack(files, policy, *, artifacts=False, window=False):
     output = BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
         def write(name, content):
             archive.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
         for name, data in sorted(files.items()):
             write(name+".py", data)
-        write("__main__.py", b"from testnet12_mad2_artifacts import main\nmain()\n" if artifacts else ENTRY)
+        entry = b"from testnet12_mad2_artifacts import main\nmain()\n" if artifacts else ENTRY
+        if window:
+            require(not artifacts, "ambiguous entry")
+            entry = b"from testnet12_mad2_window_worker import main\nmain()\n"
+        write("__main__.py", entry)
         write("policy.json", canonical(policy))
     return output.getvalue()
 
