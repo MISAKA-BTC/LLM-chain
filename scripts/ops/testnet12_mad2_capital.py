@@ -1,6 +1,6 @@
 """Check the original SmolLM2 1.7B capital terms, selected owner and fee. No signatures or spending."""
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import sha256
+from hashlib import blake2b, sha256
 
 import smol_admission_carriers as c
 from testnet12_mad2_decision import collect as decision
@@ -15,8 +15,9 @@ TERMS = REFERENCE.parent.parent / "testnet12-smol-assignment-funding-23792.json"
 DIGEST = "8324a0d366177cf2e6a98c229ec636134bda69e161c301e4f48a0f49056a8f0a"
 
 
-def terms():
-    raw = TERMS.read_bytes()
+def terms(raw=None):
+    if raw is None:
+        raw = TERMS.read_bytes()
     require(sha256(raw).hexdigest() == DIGEST, "changed capital terms")
     row = document(raw)
     require(row["network"] == "testnet-12" and row["modelClass"] == c.CLASS and row["registrantBond"] == c.REGISTRANT_BOND
@@ -26,8 +27,8 @@ def terms():
     return row
 
 
-def check_quote(quote, profile):
-    term = terms()
+def check_quote(quote, profile, *, raw=None):
+    term = terms(raw)
     require(set(profile) == set(gate.IDENTITY) and profile["genesis"] == c.TESTNET12_GENESIS
             and all(quote[k] == v for k, v in profile.items())
             and quote["unsignedOnly"] is True and quote["blockMassLimit"] == 500000
@@ -46,8 +47,16 @@ def check_quote(quote, profile):
     return q["feeSompi"]
 
 
-def sample(peer, profile):
-    term = terms()
+def registrant_key(facts):
+    key = bytes.fromhex(facts["bondRegisteredPubkey"])
+    address = blake2b(key, key=b"kaspa-pq-v2/address/mldsa87").hexdigest()
+    require(len(key) == 2592 and facts["bondRegisteredPubkey"] == key.hex()
+            and "000076c440"+address+"88a6" == c.SCRIPT, "assignment payer is not the registered owner")
+    return key.hex()
+
+
+def sample(peer, profile, *, raw=None):
+    term = terms(raw)
     who, cp, parents = _pin(peer, profile)
     bond, key = c.REGISTRANT_BOND, term["input"]
     txid, n = key.split(":")
@@ -85,12 +94,14 @@ def sample(peer, profile):
                 "pendingSinceEpoch","pendingPromotionEpoch","pendingPromotionDaa"))
             and a["fence"]["status"] == "active" and gate.uint(a["fence"]["allocationEpoch"]),
             "capital assignment occupied or inactive")
+    binding = (producer_reference(LARGE)["containerBinding"] if raw is None else
+               dict(containerRoot=c.CONTAINER, boundDaa=31891))
     require(model["model"] == c.CLASS and model["activeContainerRegistrantBond"] == bond
             and model["registeredTirInventoryRoot"] == c.INVENTORY
-            and same(model["containerBinding"], producer_reference(LARGE)["containerBinding"])
+            and same(model["containerBinding"], binding)
             and _pin(peer, profile) == (who, cp, parents), "capital owner, model or tip changed")
     return who, dict(cp=cp, parents=parents, assignment=a, admission=r, collateral=facts["bondCollateral"],
-                     feeInput=coin, ownerAmount=owner["amount"])
+                     feeInput=coin, ownerAmount=owner["amount"], ownerPublic=registrant_key(facts))
 
 
 def observation_point(live):
@@ -137,7 +148,10 @@ def collect(peers, quote, *, args=None, observe=None):
                 and model["effectiveAdmissionMarker"] == current["decisionMarker"],
                 "different registered decision, service or capital point")
         checked()
-    return dict(matchingPeers=len(rows), selectedBlock=cp["block"], selectedDaa=cp["daa"], virtualDaa=cp["virtualDaa"],
+    return dict(matchingPeers=len(rows), ownerPublic=data["ownerPublic"], selectedParent=cp["parent"],
+                decisionBlock=model.get("effectiveAdmissionBlock"), decisionMarker=model.get("effectiveAdmissionMarker"),
+                descriptor=current["descriptor"] if current is not None else None, modelViewSha256=model_digest(model),
+                selectedBlock=cp["block"], selectedDaa=cp["daa"], virtualDaa=cp["virtualDaa"],
                 assigned=False, epoch=a["fence"]["allocationEpoch"], authorityEnrolled=r["authorityEnrolled"],
                 marketExists=model["marketExists"], miningAuthorized=model["miningAuthorized"],
                 feeInputSompi=data["feeInput"]["amount"], feeSompi=cost, changeSompi=data["feeInput"]["amount"]-cost,

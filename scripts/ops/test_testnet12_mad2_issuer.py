@@ -92,3 +92,16 @@ class Issuer(TestCase):
         self.assertEqual(freeze.call_args.args[:2], (op.CANDIDATE, (op.carriers.CANDIDATE,)))
         self.assertEqual(self.verify.call_count, 2)
         self.custody.assert_not_called()
+
+    def test_first_assignment_uses_only_ibm_and_its_selected_carriage(self):
+        prepare = self.enterContext(patch("testnet12_mad2_assignment.issue", return_value=b"checked"))
+        self.assertRaisesRegex(ValueError, "wrong fee host", op.execute, "seat7", self.pins,
+                               dict(self.expected, unit=op.UNITS["seat7"]), "assignment", op.canonical(dict(tip=self.tip)))
+        self.enterContext(patch.object(op, "pinned_carriage", return_value=dict(parent="03"*64, root="04"*64)))
+        head = self.enterContext(patch.object(op.carriers, "block", return_value=dict(header=dict(palwStateRoot="05"*64))))
+        self.assertRaisesRegex(ValueError, "wrong committed parent", self.execute, "assignment")
+        prepare.assert_not_called()
+        head.return_value["header"]["palwStateRoot"] = "04"*64
+        self.assertEqual(self.execute("assignment"), b"checked")
+        self.assertEqual(prepare.call_args.args[0].parent, "03"*64)
+        self.assertEqual(prepare.call_args.args[4], self.expected)

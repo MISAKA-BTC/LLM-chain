@@ -88,7 +88,7 @@ def execute(host, pins, expected, action, raw):
         owner = owner_path(host, req["slot"])
     elif action == "ballot":
         require(type(req["slot"]) is int and HOSTS.index(host) == req["slot"], "wrong model ballot seat")
-    elif action in ("issue", "model-fees", "model-dispatch"):
+    elif action in ("issue", "model-fees", "model-dispatch", "assignment"):
         require(unit == bundle.launch.IBM, "wrong fee host")
     else:
         require(action == "review" and set(req) == {"tip"}, "unknown committee operation")
@@ -118,7 +118,7 @@ def execute(host, pins, expected, action, raw):
             carriers.freeze_file(MANIFEST, (carriers.SERVICE_MANIFEST,), manifest)
             carriers.freeze_file(CANDIDATE, (carriers.CANDIDATE,), candidate)
             reply = sign_local(host, rpc, cli, req, manifest, candidate)
-        elif action in ("issue", "model-fees", "model-dispatch"):
+        elif action in ("issue", "model-fees", "model-dispatch", "assignment"):
             if action != "model-dispatch":
                 custody(Path(PAYER))
             args.carriage = directory / "carriage"
@@ -132,7 +132,10 @@ def execute(host, pins, expected, action, raw):
             if action == "model-dispatch":
                 from testnet12_mad2_model_dispatch import install
                 return install(host, expected, args, rpc, req, directory, verify=verify)
-            if action == "model-fees":
+            if action == "assignment":
+                from testnet12_mad2_assignment import issue as issue_assignment
+                reply = issue_assignment(args, rpc, req, directory, expected, verify)
+            elif action == "model-fees":
                 from testnet12_mad2_model_fees import issue as issue_model
                 reply = issue_model(args, rpc, req, directory)
             else:

@@ -12,7 +12,7 @@ class Capital(TestCase):
                           assignment=dict(bytes=4786, computeMass=22987, transientMass=49108, storageMass=0,
                                           minimumChangeSompi=221910, minimumRelaySompi=229870, feeSompi=287337,
                                           nonDustChange=True, positiveChange=True))
-        self.cp = dict(block="11"*64, daa=32000, virtualDaa=32001)
+        self.cp = dict(parent="24"*64, block="11"*64, daa=32000, virtualDaa=32001)
         self.model = dict(miningAuthorized=True, marketExists=True, effectiveAdmissionYes=True, stopped=False,
                           burnPaused=False, effectiveAdmissionOpening=dict(descriptor="13"*64),
                           effectiveAdmissionBlock="17"*64, effectiveAdmissionMarker="18"*64)
@@ -27,7 +27,7 @@ class Capital(TestCase):
         return report
 
     def sample(self, peer, profile):
-        return dict(peer=peer, importEpoch=3), dict(cp=self.cp, assignment=dict(fence=dict(allocationEpoch=18)),
+        return dict(peer=peer, importEpoch=3), dict(cp=self.cp, ownerPublic="77"*2592, assignment=dict(fence=dict(allocationEpoch=18)),
             admission=dict(authorityEnrolled=True, model=self.model), collateral=93906221001040, feeInput=dict(amount=2776218151))
 
     def decide(self, args, peers, *, observe):
