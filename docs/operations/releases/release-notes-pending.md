@@ -1,5 +1,11 @@
 # Testnet12 更新記録と次回リリース案
 
+## 12月19日　Testnet-12 MAD2 RC3
+
+[配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc3) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
+
+公開4台でDAA 32,101の境界と後続ヘッダーを照合。実行ファイルは d5390e9316250a653c6dcc225e08e7c2f62485cf を継続使用します。新しい設定でLinux隔離起動を確認しました。委員登録、案件ごとのBFT投票、採掘認可は別に確認します。
+
 ## 12月19日　Linux x86-64 参加用 RC3
 
 [配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)

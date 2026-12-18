@@ -1,10 +1,10 @@
 # Testnet-12 公開ノードの起動と照合
 
-[Linux x86-64 参加用 RC3](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3) は [`d5390e9316`](https://github.com/MISAKA-BTC/LLM-chain/commit/d5390e9316250a653c6dcc225e08e7c2f62485cf) から作成しました。Pre-release を指定してください。[配布物一覧とSHA256](../operations/releases/testnet12-linux-x86_64.json) からも取得できます。
+[Linux x86-64 参加用 MAD2 RC3](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc3) は [`d5390e9316`](https://github.com/MISAKA-BTC/LLM-chain/commit/d5390e9316250a653c6dcc225e08e7c2f62485cf) から作成しました。Pre-release を指定してください。[配布物一覧とSHA256](../operations/releases/testnet12-linux-x86_64.json) からも取得できます。
 
 **RC3の動作環境**　参加用ノード `kaspad` とCLI `misaka` はLinux x86-64、glibc 2.39以上が必要です。ダウンロード前に `uname -m` と `getconf GNU_LIBC_VERSION` で確認してください。古いglibcやmuslの環境では、対応する環境を用意するか、[ソースからのビルド手順](build.md)を参照してください。
 
-**12月19日 02:05 JST　新規接続は一時保留中です。** 公開4台はRC3で再起動し、MAD2の発効境界をDAA 32,101に設定しました。中継ノードが履歴を再構築中で、4台の一致は未確認です。配布中の通常版プロファイルにはこの変更が含まれません。検証済みの新設定が公開されるまで起動・署名・送金を控え、既存DBと鍵を保管してください。通常のLLM採掘と有償Claimはまだ利用できません。
+**MAD2の発効境界はDAA 32,101です。** 公開4台で同じRC3の設定を使い、選択DAA 32,114で境界通過を確認しました。旧通常版の設定では接続できません。RC3の実行ファイル3点は同一ですが、profile.json・release.json・SHA256SUMS が変わりました。既存のDBと鍵を保管し、新規参加は以下の7ファイルを同じリリースから取得してください。空DBからの全履歴同期と通常のLLM採掘・有償Claimは検証中です。同期と状態の照合が済むまで署名や送金を控えてください。
 
 12月18日のRC2空DB試験で、下記の公開ピア2台への接続と初回同期の開始を確認しました。起動直後には、未同期の台帳に Qwen2.5-1.5B 2K（`7d7e3d05…`）の登録が見つからず宣言が拒否されました。同期後に対象IDと宣言の受理を確認するまで、このモデルの採掘を開始しないでください。
 
@@ -14,10 +14,10 @@ GitHub CLI、Bash、GNU coreutils と tar がある環境で実行します。�
 
 ```bash
 set -euo pipefail
-mkdir testnet12-ordinary-31560-rc3
-cd testnet12-ordinary-31560-rc3
-gh release download testnet12-ordinary-31560-rc3 --repo MISAKA-BTC/LLM-chain
-echo '70e2052dea3abdfc9e3ac157b2bf18c73a5db58b1497078d31856839d7b2c3b5  SHA256SUMS' | sha256sum -c -
+mkdir testnet12-mad2-32101-rc3
+cd testnet12-mad2-32101-rc3
+gh release download testnet12-mad2-32101-rc3 --repo MISAKA-BTC/LLM-chain
+echo '13e0dd383e732eb9aa916ef0f08dcb02654187b5b337f85cf5d0142db0c78012  SHA256SUMS' | sha256sum -c -
 sha256sum -c SHA256SUMS
 tar -xzf class-declarations.tar.gz
 (cd declarations && sha256sum -c SHA256SUMS)
@@ -26,15 +26,15 @@ chmod u+x kaspad misaka misaka-dnsseeder
 
 | ファイル | SHA-256 |
 | --- | --- |
-| `SHA256SUMS` | `70e2052dea3abdfc9e3ac157b2bf18c73a5db58b1497078d31856839d7b2c3b5` |
+| `SHA256SUMS` | `13e0dd383e732eb9aa916ef0f08dcb02654187b5b337f85cf5d0142db0c78012` |
 | `class-declarations.tar.gz` | `1eba32c028ec2c07637b9867b8dad5dee208ca6853ef6830c3dceddc370159f3` |
 | `kaspad` | `9404b82b9a66935441be6f0829adb6f0311486d1808d5bde588654c0050031b9` |
 | `misaka` | `55b1fb79a579ca15d85da555faebd41939b55f797a1d3fb13d0f725765c7c441` |
 | `misaka-dnsseeder` | `008ef51cbc4cc1c025ee18d574afddf3653dfebec12b404085b1793d2112fd6e` |
-| `profile.json` | `39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9` |
-| `release.json` | `e9f6a9057378ccc4b22c377cc8d5db055a134fcf77a98214135e61ed6505319a` |
+| `profile.json` | `4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed` |
+| `release.json` | `706af6a39ed4db5d5d5843407142670c78d873bf0d93cc9ed4090aad91cf50eb` |
 
-## 2. 旧設定の起動例（現在は実行しないでください）
+## 2. 新規ノードを起動する
 
 同じディレクトリで実行します。この例は未使用の保存先を作ります。既存の運用ノードの更新には[移行・復元手順](../operations/releases/release-process.md)を使ってください。
 
@@ -68,8 +68,9 @@ done
 | --- | --- |
 | Network | `testnet-12` |
 | Genesis | `a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23` |
-| Consensus params | `448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d` |
-| Consensus schedule | `771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669` |
+| Consensus params | `16c4e75434e577f7668aea6c1a14b3e974b1c02d523a34d5728c12c2567afa5c` |
+| Consensus schedule | `dc53cf7b750edc2a8a871fd59fdc00bfd572d06a567f5b3a72e6e9ef1d264bcd` |
 | 既存の役務・受付の発効 | DAA 24,618 |
+| MAD2 初回登録の発効境界 | DAA 32,101 |
 
 識別子が異なる場合や同期未完了の場合は署名・送信を開始しません。同じ選択ブロックを固定して親、DAA、Blue、PALWとUTXOのcommitmentを照合します。[切替時の4台記録](../evidence/palw/testnet12-candidate-2b67d21/public-fleet-after-cutover.json)と[12月13日の再観測](../evidence/palw/testnet12-staged-preflight-29226.json)は過去の観測点です。現在の先端や将来の発効親に指定しないでください。

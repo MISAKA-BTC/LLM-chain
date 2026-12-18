@@ -12,11 +12,11 @@ Addresses keep the `misaka` technical prefix (`misaka鈥 mainnet, `misakatest鈥
 
 ## Testnet-12
 
-**[Download RC3 for Linux x86-64](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3)** 路 [Check participation status](docs/getting-started/run-node.md) 路 [Files and SHA-256 hashes](docs/operations/releases/testnet12-linux-x86_64.json)
+**[Download MAD2 RC3 for Linux x86-64](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc3)** 路 [Start a node](docs/getting-started/run-node.md) 路 [Files and SHA-256 hashes](docs/operations/releases/testnet12-linux-x86_64.json)
 
-Use all seven files from the same release. RC3 was built from [`d5390e9316`](https://github.com/MISAKA-BTC/LLM-chain/commit/d5390e9316250a653c6dcc225e08e7c2f62485cf). It checks heartbeat selection before counting a block, binds remote miner payouts to block contents, and preserves submissions across restarts. The bundled profile is for the previous configuration. The root `release.json` describes an older network configuration.
+All four public nodes run MAD2 RC3. At selected DAA 32,114, all four confirmed the boundary at DAA 32,101. The ordinary RC3 profile is obsolete. Use all seven files from the MAD2 release, including its updated profile.json, release.json and SHA256SUMS. The three binaries are unchanged from [RC3](https://github.com/MISAKA-BTC/LLM-chain/commit/d5390e9316250a653c6dcc225e08e7c2f62485cf). Linux x86-64 requires glibc 2.39 or later.
 
-**Pause new joins pending a verified network profile.** As of December 19, 2026 at 02:05 JST, all four public nodes restarted on RC3 with MAD2 configured for DAA 32,101. The relay is rebuilding history. Agreement across all four nodes remains unverified. The ordinary RC3 profile predates this change. Preserve your database and keys and wait for updated instructions before starting, signing or transferring funds. Ordinary LLM mining and paid claims remain unavailable.
+Preserve existing databases and keys. Verify sync and the selected chain before signing or sending funds. Full sync from an empty database, ordinary LLM mining and paid claims remain under test.
 
 [Build from source](docs/getting-started/build.md) 路 [Release history](docs/operations/releases/release-notes-pending.md)
 
