@@ -125,7 +125,8 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, s: &Value, committee:
     let paid = preview(p, state, &coins, seats4, keys4, TestClock::Paid);
     let wide = preview(p, state, &coins, seats4, keys4, TestClock::DoubleBlue);
     let compact = preview(p, state, &coins, seats4, keys4, TestClock::Compact);
-    json!({"compactPreview":compact,"preview":baseline,"paidPreview":paid,"doubleBluePreview":wide,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
+    let sampled = preview(p, state, &coins, seats4, keys4, TestClock::Sampled);
+    json!({"sampledPreview":sampled,"compactPreview":compact,"preview":baseline,"paidPreview":paid,"doubleBluePreview":wide,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
         "ordersPerClock":2,"seats":seats,"actualReservations":0})
 }
 
@@ -135,6 +136,7 @@ enum TestClock {
     Paid,
     DoubleBlue,
     Compact,
+    Sampled,
 }
 
 // Unsigned historical preview only. The synthetic anchor, suite and non-PANEL
@@ -196,7 +198,18 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     let scale = if test_clock == TestClock::DoubleBlue { 2 } else { 1 };
     // Shorten only VSS preparation to 64+24+24+24 Blue. Keep every
     // Ready, freeze, DAA, carrier and funding constraint of Paid unchanged.
-    let schedule = if test_clock == TestClock::Compact {
+    // Diagnostic only. On the 31563..31822 trace, 858 Blue per 259
+    // DAA suggests about 3.31 Blue per DAA. Place closes at the floors
+    // of 195, 204 and 304 times that rate. Do not move release, expiry,
+    // Final, funding, complaint or handover DAA bounds.
+    let sampled = test_clock == TestClock::Sampled;
+    let schedule = if sampled {
+        [
+            ([485, 549, 573, 597, 621, 645], 198, 205),
+            ([56, 120, 144, 168, 192, 675], 207, 215),
+            ([846, 910, 934, 958, 982, 1006], 312, 344),
+        ]
+    } else if test_clock == TestClock::Compact {
         [
             ([232, 296, 320, 344, 368, 392], 198, 205),
             ([56, 120, 144, 168, 192, 410], 207, 215),
@@ -243,9 +256,9 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     }
     terms.max_candidates = lo;
     let mut continuation = Value::Null;
-    if test_clock == TestClock::Compact {
+    if sampled || test_clock == TestClock::Compact {
         use kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening;
-        let mut template = ScheduleOpening { rounds: plan.rounds.clone(), blue_stride: 736, daa_stride: 368 };
+        let mut template = ScheduleOpening { rounds: plan.rounds.clone(), blue_stride: if sampled { 1218 } else { 736 }, daa_stride: 368 };
         template.rounds[2].freeze_policy = Hash64::default();
         let opening = template.next().unwrap();
         let successor = CommonRoleTerms {
