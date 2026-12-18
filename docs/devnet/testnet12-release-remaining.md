@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 12:00 JST**　[TB1日程と有償Jobの復旧](../maintenance/testnet12-palw-sessions-1218.md#resume306)。有償日程は実履歴で不成立。後継Jobの再開と期限待機は修正済み、実運転未検証。
+
 **12月18日 11:43 JST**　[未配備の統合候補](../maintenance/testnet12-palw-sessions-1218.md#candidate305)。TB1復旧、MAD2、認可0/7と有償実証が残る。BASE担保・有償期限の修正は進行中のLinux 26398fcac8には含まれない。
 
 **12月18日 11:28 JST 方針更新**　[依存関係と達成条件](../maintenance/testnet12-palw-sessions-1218.md#dependencies)で管理する。以下の固定回数は旧計画の記録。単独でP0のTB1・MAD2・全7モデルの認可とP1の有償経路を先行調査し、修正を集約する。進行中のLinux成果物を再利用し、次の配布版は統合候補の確定後に一括作成する。MAD2限定初回の発効点は独立。
