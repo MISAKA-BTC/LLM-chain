@@ -267,6 +267,9 @@ pub struct MinerState {
     cursor: Option<(Hash64, u64)>,
     /// `challenge → (attempt id, block, original template)`: one position, one attempt, one block.
     positions: BTreeMap<Hash64, (Hash64, Block, AcceptedTemplate)>,
+    // The relay was called, but its ACK threshold was not met. Preserve the
+    // position for observation and byte-identical retry without counting it.
+    unconfirmed: std::collections::BTreeSet<Hash64>,
     /// The security class the last step ran in — every output prints it.
     pub last_mode: Option<ModeLabelV1>,
     /// The L2 line printed beside the mode — what the fork choice rests on (the attestation's issuer, or the trusted checkpoint), or why
@@ -276,7 +279,27 @@ pub struct MinerState {
 
 impl MinerState {
     pub fn published(&self) -> impl Iterator<Item = (&Hash64, &Block)> {
-        self.positions.values().map(|(id, b, _)| (id, b))
+        self.positions.values().filter(|(_, b, _)| !self.unconfirmed.contains(&b.header.hash)).map(|(id, b, _)| (id, b))
+    }
+
+    pub fn pending_attempt(&self, hash: Hash64) -> Option<Hash64> {
+        if !self.unconfirmed.contains(&hash) {
+            return None;
+        }
+        self.positions.values().find(|(_, b, _)| b.header.hash == hash).map(|(id, _, _)| *id)
+    }
+
+    /// The CLI tracks ambiguous submissions even before a quorum of ACKs.
+    pub fn retry_tracked(&mut self, nodes: &[&dyn RemoteNode], cfg: &MinerConfig, hash: Hash64) -> Option<Result<RelayReport, MinerHalt>> {
+        let result = self.retry_lost(nodes, cfg, hash)?;
+        if result.is_ok() {
+            self.unconfirmed.remove(&hash);
+        }
+        Some(result)
+    }
+
+    pub fn submission_daa(&self, hash: Hash64) -> Option<u64> {
+        self.positions.values().find(|(_, b, _)| b.header.hash == hash).map(|(_, b, _)| b.header.daa_score)
     }
 
     /// A Lost report permits retrying the stored bytes only under the original work conditions.
@@ -298,7 +321,7 @@ fn work_view(nodes: &[&dyn RemoteNode], cfg: &MinerConfig) -> Result<AgreedView,
     Ok(view)
 }
 
-fn gather(nodes: &[&dyn RemoteNode], view: &AgreedView) -> Result<Vec<(String, NodeTemplate)>, MinerHalt> {
+fn gather(nodes: &[&dyn RemoteNode], view: &AgreedView, min_submit: usize) -> Result<Vec<(String, NodeTemplate)>, MinerHalt> {
     let mut ok = Vec::new();
     let mut silent = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -314,6 +337,11 @@ fn gather(nodes: &[&dyn RemoteNode], view: &AgreedView) -> Result<Vec<(String, N
     }
     if ok.is_empty() {
         return Err(MinerHalt::NoTemplates(silent));
+    }
+    // Leave a missing template quorum to check_templates for its distinct
+    // diagnostics. Extra ACK requirements must also fit before doing work.
+    if ok.len() >= 2 && ok.len() < min_submit {
+        return Err(RelayFailure::Preflight(format!("only {} eligible submission targets, need {min_submit}", ok.len())).into());
     }
     Ok(ok)
 }
@@ -364,7 +392,7 @@ pub fn step_with_custody_and_retention(
     retain_material: &dyn Fn(&MountedAttempt) -> Result<(), String>,
 ) -> Result<StepOutcome, MinerHalt> {
     let view = work_view(nodes, cfg)?;
-    let templates = gather(nodes, &view)?;
+    let templates = gather(nodes, &view, cfg.min_submit)?;
     let accepted: AcceptedTemplate =
         check_templates(&observations(&templates, &view.network_id), &cfg.template, view.virtual_daa)?;
     // The work identity: the facts must name OUR class. (The held key and artifact were checked against the same facts by the policy.)
@@ -456,6 +484,7 @@ pub fn step_with_custody_and_retention(
             return Err(MinerHalt::Equivocation { challenge, earlier: *earlier });
         }
         let report = publish_checked(nodes, cfg, original, block)?;
+        state.unconfirmed.remove(&block.header.hash);
         return Ok(StepOutcome::Republished { block_hash: block.header.hash, report });
     }
 
@@ -465,8 +494,24 @@ pub fn step_with_custody_and_retention(
 
     let mut block = chosen.block.clone();
     block.header = std::sync::Arc::new(mounted.header.clone());
-    let report = publish_checked(nodes, cfg, &accepted, &block)?;
-    state.positions.insert(challenge, (mounted.attempt_id, block.clone(), accepted.clone()));
+    let report = match publish_checked(nodes, cfg, &accepted, &block) {
+        Ok(report) => report,
+        Err(MinerHalt::Publish(failure)) => {
+            let ambiguous = match &failure {
+                RelayFailure::TooFew { .. } => true,
+                RelayFailure::NoneAccepted(r) => r.per_node.iter().any(|(_, o)| matches!(o, crate::relay::NodeOutcome::Unreachable(_))),
+                RelayFailure::Preflight(_) => false,
+            };
+            if !ambiguous {
+                return Err(failure.into());
+            }
+            state.unconfirmed.insert(block.header.hash);
+            state.positions.insert(challenge, (mounted.attempt_id, block, accepted));
+            return Err(failure.into());
+        }
+        Err(e) => return Err(e),
+    };
+    state.positions.insert(challenge, (mounted.attempt_id, block, accepted.clone()));
     Ok(StepOutcome::Published(Published {
         block_hash: block.header.hash,
         attempt_id: mounted.attempt_id,
@@ -756,7 +801,7 @@ fn rule_e_mode_v2(
 
 fn refresh_work(nodes: &[&dyn RemoteNode], cfg: &MinerConfig, original: &AcceptedTemplate) -> Result<Vec<String>, MinerHalt> {
     let view = work_view(nodes, cfg)?;
-    let templates = gather(nodes, &view)?;
+    let templates = gather(nodes, &view, cfg.min_submit)?;
     ready_to_publish(original, &observations(&templates, &view.network_id), &cfg.template, view.virtual_daa)?;
     Ok(templates.into_iter().map(|(id, _)| id).collect())
 }
@@ -844,6 +889,10 @@ impl BlockTracker {
 
     /// Fold one round of per-node observations (a node that could not answer is simply absent).
     pub fn observe(&mut self, round: &[BlockObservation]) -> &BlockState {
+        // Silence cannot establish loss or a reorg.
+        if round.len() < self.min_agree {
+            return &self.state;
+        }
         let know = round.iter().filter(|o| o.known).count();
         let chain = round.iter().filter(|o| o.known && o.is_chain_block).count();
         let now = round.iter().map(|o| o.virtual_daa).min().unwrap_or(self.published_at_daa);
@@ -1326,8 +1375,73 @@ mod tests {
         let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
         let r = run(&[&a, &b], &cfg(pk(&signer)), &mut state, &mut exec, &signer);
         assert!(matches!(r, Err(MinerHalt::Publish(RelayFailure::TooFew { got: 1, need: 2, .. }))), "{r:?}");
-        // The block was NOT recorded as published: a retry re-makes the same bytes.
+        // No ACK quorum. The exact block is retained separately for retry.
         assert_eq!(state.published().count(), 0);
+    }
+
+    #[test]
+    fn impossible_ack_threshold_holds_before_work_and_after_inference() {
+        let signer = keypair();
+        let mut c = cfg(pk(&signer));
+        c.min_submit = 3;
+        for reads in 0..=2 {
+            let (a, b, d) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)), Fake::new("d", &pk(&signer)));
+            d.template_reads.set(reads);
+            let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+            let err = run(&[&a, &b, &d], &c, &mut state, &mut exec, &signer).unwrap_err();
+            assert!(err.to_string().contains("only 2 eligible submission targets"), "{err:?}");
+            assert_eq!(exec.calls.get(), u32::from(reads > 0));
+            assert!(a.submitted.borrow().is_empty() && b.submitted.borrow().is_empty() && d.submitted.borrow().is_empty());
+            assert!(state.positions.is_empty());
+        }
+    }
+
+    #[test]
+    fn incomplete_ack_retries_the_same_block_only_after_fresh_authorization() {
+        let signer = keypair();
+        let c = cfg(pk(&signer));
+        for all_silent in [false, true] {
+            let (a, b) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)));
+            if all_silent {
+                *a.reply.borrow_mut() = Some(Reply::Unreachable("timeout".into()));
+            }
+            *b.reply.borrow_mut() = Some(Reply::Unreachable("timeout".into()));
+            let nodes: [&dyn RemoteNode; 2] = [&a, &b];
+            let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+            let err = run(&nodes, &c, &mut state, &mut exec, &signer).unwrap_err();
+            let MinerHalt::Publish(failure) = err else { panic!() };
+            assert_eq!(matches!(failure, RelayFailure::NoneAccepted(_)), all_silent);
+            let hash = a.submitted.borrow()[0];
+            let id = state.pending_attempt(hash).unwrap();
+            assert_eq!(state.submission_daa(hash), Some(100));
+            assert_eq!(state.published().count(), 0);
+            b.ready_reads.set(0);
+            assert!(state.retry_tracked(&nodes, &c, hash).unwrap().is_err());
+            assert_eq!(state.pending_attempt(hash), Some(id));
+            assert_eq!(a.submitted.borrow().as_slice(), &[hash]);
+            *a.reply.borrow_mut() = Some(Reply::AlreadyKnown(hash));
+            *b.reply.borrow_mut() = None;
+            b.ready_reads.set(1);
+            let report = state.retry_tracked(&nodes, &c, hash).unwrap().unwrap();
+            assert_eq!(report.id, hash);
+            assert_eq!(state.pending_attempt(hash), None);
+            assert_eq!(state.published().next().map(|(k, b)| (*k, b.header.hash)), Some((id, hash)));
+            assert_eq!(b.submitted.borrow().as_slice(), &[hash, hash]);
+            assert_eq!(exec.calls.get(), 1);
+        }
+    }
+
+    #[test]
+    fn explicit_rejections_do_not_schedule_automatic_relay() {
+        let signer = keypair();
+        let (a, b) = (Fake::new("a", &pk(&signer)), Fake::new("b", &pk(&signer)));
+        for node in [&a, &b] {
+            *node.reply.borrow_mut() = Some(Reply::Refused("invalid block".into()));
+        }
+        let (mut state, mut exec) = (MinerState::default(), Exec { calls: Cell::new(0) });
+        let result = run(&[&a, &b], &cfg(pk(&signer)), &mut state, &mut exec, &signer);
+        assert!(matches!(result, Err(MinerHalt::Publish(RelayFailure::NoneAccepted(_)))));
+        assert!(state.unconfirmed.is_empty() && state.positions.is_empty());
     }
 
     #[test]
@@ -1412,9 +1526,11 @@ mod tests {
             daa_score: daa,
         };
         let mut t = BlockTracker::new(h(9), 100, 2, 60, 60);
+        assert_eq!(t.observe(&[obs(false, false, 0, 170)]), &BlockState::Submitted);
         assert_eq!(t.observe(&[obs(false, false, 0, 105), obs(false, false, 0, 105)]), &BlockState::Submitted);
         assert_eq!(t.observe(&[obs(true, false, 101, 110), obs(true, false, 101, 110)]), &BlockState::Known);
         assert_eq!(t.observe(&[obs(true, true, 101, 120), obs(true, true, 101, 120)]), &BlockState::OnChain { daa: 101 });
+        assert_eq!(t.observe(&[]), &BlockState::OnChain { daa: 101 });
         // One node alone claiming a chain block is not believed.
         assert_eq!(t.observe(&[obs(true, true, 101, 125), obs(true, false, 101, 125)]), &BlockState::ReorgedOut);
         assert_eq!(t.observe(&[obs(true, true, 101, 130), obs(true, true, 101, 130)]), &BlockState::OnChain { daa: 101 });
