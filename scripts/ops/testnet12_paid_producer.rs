@@ -132,6 +132,27 @@ fn main() {
     assert!(policy.average.is_some() && p.palw_common_admission_active_at(now));
     let base = state.bond_budget().unwrap();
     let mut timelines = BTreeSet::new();
+    let manifest: Value =
+        serde_json::from_str(include_str!("../../docs/evidence/palw/testnet12-mad2-service-seats-public.json")).unwrap();
+    let committee: BTreeSet<_> = manifest["serviceSeats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|seat| {
+            let x = &seat["bond"];
+            format!("{}:{}", x["transactionId"].as_str().unwrap(), x["index"].as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(committee.len(), 4);
+    assert!(committee.iter().all(|k| known.contains(k.as_str())));
+    let mut other_limits = Vec::new();
+    let mut role_leases = 0;
+    state
+        .visit_tb1_role_leases(now, now + 1, |_, _, _| {
+            role_leases += 1;
+            Ok(())
+        })
+        .unwrap();
     let mut count = 0;
     let amount = 100_000_000;
     // Exercise the funding-only budget on a separate clone, including when
@@ -195,6 +216,9 @@ fn main() {
                 }
             }
             *limits.entry(low).or_default() += 1;
+            if !committee.contains(bond) {
+                other_limits.push(low);
+            }
             for value in BTreeSet::from([amount, low, low.checked_add(1).unwrap()]) {
                 if value == 0 {
                     continue;
@@ -299,6 +323,15 @@ fn main() {
     "childDaa":child.daa_score,"carriage":car,"copies":copies,"verifiedBonds":known.len(),"poolsOnObservedCoins":pool_sizes,
     "epochDaa":policy.epoch_daa,"seasoningEpochs":policy.seasoning_epochs,"averageEpochs":policy.average_epochs(),
     "unsignedBudgetCases":count,"registrantCases":owner_cases,
+    "nonCommitteeSampleFull":other_limits.iter().filter(|x|**x>=amount).count(),
+    "nonCommitteePositive":other_limits.iter().filter(|x|**x>0).count(),
+    "nonCommitteeChecked":other_limits.len(),
+    "roleLeasesAtNextDaa":role_leases,"tb1CommonRoles":p.palw_tb1_common_roles_active_at(now),
+    "tb1RecoveryEnabled":p.palw_common_recovery_active_at(now),
+    "tb1InitialRecoveryRecorded":state.tb1_common_initial_recovery().unwrap().is_some(),
+    "tb1BootstrapPlan":p.palw_tb1_bootstrap_plan_at(now).is_some(),
+    "tb1PanelPolicy":p.palw_tb1_panel_policy_at(now).is_some(),
+    "paidRegistrationTarget":p.palw_paid_registration_target(now).is_some(),
     "fastJobProfile":p.palw_fast_final600_at(now).is_some(),"postFinalPolicy":p.palw_post_final_policy_at(now).is_some(),
     "winnerServiceCapacity":p.palw_winner_service_capacity_at(now).is_some(),
     "gc2Manifest":state.gc2_protocol_manifest().unwrap().is_some(),
