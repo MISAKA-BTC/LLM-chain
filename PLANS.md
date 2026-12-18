@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 13:42 JST**　[TB1のBlue通過と有償受付](docs/maintenance/testnet12-palw-sessions-1218.md#cuts311)。親選択2440a0db4dを統合候補に追加。4台復帰後に同一履歴で既存3案と追加2案を比較し、未使用期間での再現性、実際の再合流、資産保護を確認する。
+
 **12月18日 13:18 JST**　[外部採掘の復旧とTB1の必要位置](docs/maintenance/testnet12-palw-sessions-1218.md#restart310)。9dbc44d508までを未配備の候補に追加。4台復帰後、同じ取得履歴で3案の必要位置とReady収容量を再判定する。
 
 **12月18日 13:01 JST**　[外部採掘の認可と再送](docs/maintenance/testnet12-palw-sessions-1218.md#quorum309)。3f18220185を統合候補に追加。実際の外部送信元は未特定。4台復帰時の照合と未確認ブロックの再起動復旧を継続。

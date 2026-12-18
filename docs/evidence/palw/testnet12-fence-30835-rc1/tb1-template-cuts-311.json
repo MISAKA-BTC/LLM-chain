@@ -1,0 +1,1637 @@
+{
+  "sampled": {
+    "EXEC": {
+      "deadlineExclusiveDaa": 205,
+      "releaseFromDaa": 198,
+      "vssAndFreezeBlue": [
+        485,
+        549,
+        573,
+        597,
+        621,
+        645
+      ]
+    },
+    "PANEL": {
+      "deadlineExclusiveDaa": 215,
+      "releaseFromDaa": 207,
+      "vssAndFreezeBlue": [
+        56,
+        120,
+        144,
+        168,
+        192,
+        675
+      ]
+    },
+    "ROLE": {
+      "deadlineExclusiveDaa": 344,
+      "releaseFromDaa": 312,
+      "vssAndFreezeBlue": [
+        846,
+        910,
+        934,
+        958,
+        982,
+        1006
+      ]
+    }
+  },
+  "ready": {
+    "EXEC": {
+      "deadlineExclusiveDaa": 205,
+      "releaseFromDaa": 198,
+      "vssAndFreezeBlue": [
+        485,
+        541,
+        565,
+        589,
+        621,
+        645
+      ]
+    },
+    "PANEL": {
+      "deadlineExclusiveDaa": 215,
+      "releaseFromDaa": 207,
+      "vssAndFreezeBlue": [
+        56,
+        112,
+        136,
+        160,
+        192,
+        675
+      ]
+    },
+    "ROLE": {
+      "deadlineExclusiveDaa": 344,
+      "releaseFromDaa": 312,
+      "vssAndFreezeBlue": [
+        846,
+        902,
+        926,
+        950,
+        982,
+        1006
+      ]
+    }
+  },
+  "readyContinuation": {
+    "rolePolicy": "889e66b84cb0f9053f6b7c1fa2918cd6939d469bdaaf9f57f0a98f6e6f29ec0f6a01fbe8cb93ea1bb67274c596bbe69a8cac28b8235523c293c4cf8359b33b5f",
+    "scheduleCommitment": "1527b2843597fcdce841541b866ff9b0a8de8b5aa67a5028978d6fa1debc5a74862b854a2d6c8a20f42713e61ea5866a25fbf115f652b179e04b619a83774048",
+    "earliestHandoverDaa": 32134,
+    "lastHandoverBlue": 131147,
+    "initialFinalWindow": {
+      "latestExecCloseDaa": 31963,
+      "latestPossibleFinalDaa": 31979,
+      "panelReleaseDaa": 31973
+    },
+    "rollingFinalWindow": {
+      "latestExecCloseDaa": 32331,
+      "latestPossibleFinalDaa": 32347,
+      "panelReleaseDaa": 32341
+    },
+    "paidOriginalWindow": {
+      "closeBlueGap": 30,
+      "minimumBlueGap": 9,
+      "fitsEarliestOriginal": true
+    },
+    "singleAssignmentCapacity": {
+      "bluePeak": [
+        23241,
+        50124,
+        8448,
+        69206016,
+        3145728,
+        0
+      ],
+      "daaPeak": [
+        71166,
+        198984,
+        4224,
+        34603008,
+        131072,
+        3145728
+      ],
+      "required": [
+        94407,
+        249108,
+        12672,
+        103809024,
+        3276800,
+        3145728
+      ],
+      "partitionRemaining": [
+        5593,
+        10892,
+        3712,
+        30408704,
+        917504,
+        6291456
+      ]
+    },
+    "jointReadyReservation": {
+      "projectedReadBytes": 65926672,
+      "reservedReadBytes": 67108864,
+      "additionalBytesForProjectedBound": 0,
+      "signatureChecksUpperBound": 6800,
+      "reservedWorkUnits": 8192
+    },
+    "roleReadyReplay": {
+      "selectedBodies": 136,
+      "projectedReadBytes": 32947096,
+      "signatureChecksUpperBound": 3400
+    },
+    "rolePublicationReplay": {
+      "selectedBodies": 137,
+      "projectedReadBytes": 33189338,
+      "signatureChecksUpperBound": 3404,
+      "maxReleaseBatchBytes": 20472,
+      "maxRecoveryMatrixCells": 80,
+      "maxFieldMulAddCalls": 360,
+      "maxFieldInverseCalls": 16
+    },
+    "roleHandoverBlueGaps": {
+      "initial": 268,
+      "rolling": 268,
+      "minimum": 14
+    },
+    "certificateOverlapLowerBound": {
+      "bluePeak": [
+        23241,
+        50124,
+        8448,
+        69206016,
+        3145728,
+        0
+      ],
+      "daaPeak": [
+        71166,
+        198984,
+        4224,
+        34603008,
+        131072,
+        6291456
+      ],
+      "required": [
+        94407,
+        249108,
+        12672,
+        103809024,
+        3276800,
+        6291456
+      ],
+      "partitionRemaining": [
+        5593,
+        10892,
+        3712,
+        30408704,
+        917504,
+        3145728
+      ],
+      "minimumOpenAssignments": 2,
+      "withPredecessorCaseStillOpen": {
+        "required": [
+          94407,
+          249108,
+          12672,
+          103809024,
+          3276800,
+          6291456
+        ],
+        "minimumOpenAssignments": 2,
+        "additionalPartitionNeeded": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "fits": true
+      }
+    },
+    "rollingCertificateOverlapLowerBound": {
+      "bluePeak": [
+        23241,
+        50124,
+        8448,
+        69206016,
+        3145728,
+        0
+      ],
+      "daaPeak": [
+        71166,
+        198984,
+        4224,
+        34603008,
+        131072,
+        6291456
+      ],
+      "required": [
+        94407,
+        249108,
+        12672,
+        103809024,
+        3276800,
+        6291456
+      ],
+      "partitionRemaining": [
+        5593,
+        10892,
+        3712,
+        30408704,
+        917504,
+        3145728
+      ],
+      "minimumOpenAssignments": 2,
+      "withPredecessorCaseStillOpen": {
+        "required": [
+          94407,
+          249108,
+          12672,
+          103809024,
+          3276800,
+          6291456
+        ],
+        "minimumOpenAssignments": 2,
+        "additionalPartitionNeeded": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "fits": true
+      },
+      "withInitialAndPredecessorCasesStillOpen": {
+        "required": [
+          94407,
+          249108,
+          12672,
+          103809024,
+          3276800,
+          9437184
+        ],
+        "minimumOpenAssignments": 3,
+        "additionalPartitionNeeded": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "fits": true
+      }
+    },
+    "projectedIoCalendar": {
+      "execPhase5Bytes": 67108864,
+      "peakReservedReadBytes": 103809024,
+      "additionalPartitionBytes": 0
+    },
+    "projectedReplayCalendar": {
+      "stages": {
+        "jointReadyReservation": {
+          "purpose": "EXEC",
+          "phase": 5,
+          "reservedWorkUnits": 8192,
+          "reservedReadBytes": 67108864,
+          "additionalSignatureChecks": 0,
+          "additionalReadBytes": 0
+        },
+        "roleReadyReplay": {
+          "purpose": "ROLE",
+          "phase": 5,
+          "reservedWorkUnits": 4096,
+          "reservedReadBytes": 33554432,
+          "additionalSignatureChecks": 0,
+          "additionalReadBytes": 0
+        },
+        "rolePublicationReplay": {
+          "purpose": "ROLE",
+          "phase": 7,
+          "reservedWorkUnits": 4096,
+          "reservedReadBytes": 33554432,
+          "additionalSignatureChecks": 0,
+          "additionalReadBytes": 0
+        }
+      },
+      "peakWorkUnits": 12672,
+      "peakReadBytes": 103809024,
+      "additionalPartitionWork": 0,
+      "additionalPartitionBytes": 0
+    },
+    "rollingRetentionFloor": {
+      "minimumOpenAssignments": 2,
+      "minimumPhase8Resources": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        6291456
+      ],
+      "expiredAssignmentsWithOpenCases": {
+        "perAssignmentResources": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          3145728
+        ],
+        "upperBoundAdditionalAssignments": 1,
+        "limiting": [
+          "openAssignments",
+          "retainedBytes"
+        ],
+        "assumption": "Same signed phase table, expired on both axes. Other live work can reduce this upper bound."
+      },
+      "incomingBluePeak": [
+        23241,
+        50124,
+        8448,
+        69206016,
+        3145728,
+        0
+      ],
+      "minimumCombinedResources": [
+        94407,
+        249108,
+        12672,
+        103809024,
+        3276800,
+        6291456
+      ]
+    }
+  },
+  "continuation": {
+    "rolePolicy": "88e56fc375acf0ada0fa2a80b8259382a13cf2a5348e9dc0d0b7851aeb588803c725a581fb19c087ecd09e7ca9cf863aa021d8bbbb19b4c3592de8c1215fa8b8",
+    "scheduleCommitment": "07ceb917f233f5e15bf4b3f29355f5d608e41839499c2437d5ed68d14a84fc33efc1d7bdc67da901c3566ebaa0edbcfcb72ae2b25aa4ed84b7e10d1219edbbd7",
+    "earliestHandoverDaa": 32134,
+    "lastHandoverBlue": 131147,
+    "initialFinalWindow": {
+      "latestExecCloseDaa": 31963,
+      "latestPossibleFinalDaa": 31979,
+      "panelReleaseDaa": 31973
+    },
+    "rollingFinalWindow": {
+      "latestExecCloseDaa": 32331,
+      "latestPossibleFinalDaa": 32347,
+      "panelReleaseDaa": 32341
+    },
+    "paidOriginalWindow": {
+      "closeBlueGap": 30,
+      "minimumBlueGap": 9,
+      "fitsEarliestOriginal": true
+    },
+    "singleAssignmentCapacity": {
+      "bluePeak": [
+        23241,
+        50124,
+        8448,
+        69206016,
+        3145728,
+        0
+      ],
+      "daaPeak": [
+        71166,
+        198984,
+        4224,
+        34603008,
+        131072,
+        3145728
+      ],
+      "required": [
+        94407,
+        249108,
+        12672,
+        103809024,
+        3276800,
+        3145728
+      ],
+      "partitionRemaining": [
+        5593,
+        10892,
+        3712,
+        30408704,
+        917504,
+        6291456
+      ]
+    },
+    "jointReadyReservation": {
+      "projectedReadBytes": 65926672,
+      "reservedReadBytes": 67108864,
+      "additionalBytesForProjectedBound": 0,
+      "signatureChecksUpperBound": 6800,
+      "reservedWorkUnits": 8192
+    },
+    "roleReadyReplay": {
+      "selectedBodies": 136,
+      "projectedReadBytes": 32947096,
+      "signatureChecksUpperBound": 3400
+    },
+    "rolePublicationReplay": {
+      "selectedBodies": 137,
+      "projectedReadBytes": 33189338,
+      "signatureChecksUpperBound": 3404,
+      "maxReleaseBatchBytes": 20472,
+      "maxRecoveryMatrixCells": 80,
+      "maxFieldMulAddCalls": 360,
+      "maxFieldInverseCalls": 16
+    },
+    "roleHandoverBlueGaps": {
+      "initial": 268,
+      "rolling": 268,
+      "minimum": 14
+    },
+    "certificateOverlapLowerBound": {
+      "bluePeak": [
+        23241,
+        50124,
+        8448,
+        69206016,
+        3145728,
+        0
+      ],
+      "daaPeak": [
+        71166,
+        198984,
+        4224,
+        34603008,
+        131072,
+        6291456
+      ],
+      "required": [
+        94407,
+        249108,
+        12672,
+        103809024,
+        3276800,
+        6291456
+      ],
+      "partitionRemaining": [
+        5593,
+        10892,
+        3712,
+        30408704,
+        917504,
+        3145728
+      ],
+      "minimumOpenAssignments": 2,
+      "withPredecessorCaseStillOpen": {
+        "required": [
+          94407,
+          249108,
+          12672,
+          103809024,
+          3276800,
+          6291456
+        ],
+        "minimumOpenAssignments": 2,
+        "additionalPartitionNeeded": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "fits": true
+      }
+    },
+    "rollingCertificateOverlapLowerBound": {
+      "bluePeak": [
+        23241,
+        50124,
+        8448,
+        69206016,
+        3145728,
+        0
+      ],
+      "daaPeak": [
+        71166,
+        198984,
+        4224,
+        34603008,
+        131072,
+        6291456
+      ],
+      "required": [
+        94407,
+        249108,
+        12672,
+        103809024,
+        3276800,
+        6291456
+      ],
+      "partitionRemaining": [
+        5593,
+        10892,
+        3712,
+        30408704,
+        917504,
+        3145728
+      ],
+      "minimumOpenAssignments": 2,
+      "withPredecessorCaseStillOpen": {
+        "required": [
+          94407,
+          249108,
+          12672,
+          103809024,
+          3276800,
+          6291456
+        ],
+        "minimumOpenAssignments": 2,
+        "additionalPartitionNeeded": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "fits": true
+      },
+      "withInitialAndPredecessorCasesStillOpen": {
+        "required": [
+          94407,
+          249108,
+          12672,
+          103809024,
+          3276800,
+          9437184
+        ],
+        "minimumOpenAssignments": 3,
+        "additionalPartitionNeeded": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "fits": true
+      }
+    },
+    "projectedIoCalendar": {
+      "execPhase5Bytes": 67108864,
+      "peakReservedReadBytes": 103809024,
+      "additionalPartitionBytes": 0
+    },
+    "projectedReplayCalendar": {
+      "stages": {
+        "jointReadyReservation": {
+          "purpose": "EXEC",
+          "phase": 5,
+          "reservedWorkUnits": 8192,
+          "reservedReadBytes": 67108864,
+          "additionalSignatureChecks": 0,
+          "additionalReadBytes": 0
+        },
+        "roleReadyReplay": {
+          "purpose": "ROLE",
+          "phase": 5,
+          "reservedWorkUnits": 4096,
+          "reservedReadBytes": 33554432,
+          "additionalSignatureChecks": 0,
+          "additionalReadBytes": 0
+        },
+        "rolePublicationReplay": {
+          "purpose": "ROLE",
+          "phase": 7,
+          "reservedWorkUnits": 4096,
+          "reservedReadBytes": 33554432,
+          "additionalSignatureChecks": 0,
+          "additionalReadBytes": 0
+        }
+      },
+      "peakWorkUnits": 12672,
+      "peakReadBytes": 103809024,
+      "additionalPartitionWork": 0,
+      "additionalPartitionBytes": 0
+    },
+    "rollingRetentionFloor": {
+      "minimumOpenAssignments": 2,
+      "minimumPhase8Resources": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        6291456
+      ],
+      "expiredAssignmentsWithOpenCases": {
+        "perAssignmentResources": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          3145728
+        ],
+        "upperBoundAdditionalAssignments": 1,
+        "limiting": [
+          "openAssignments",
+          "retainedBytes"
+        ],
+        "assumption": "Same signed phase table, expired on both axes. Other live work can reduce this upper bound."
+      },
+      "incomingBluePeak": [
+        23241,
+        50124,
+        8448,
+        69206016,
+        3145728,
+        0
+      ],
+      "minimumCombinedResources": [
+        94407,
+        249108,
+        12672,
+        103809024,
+        3276800,
+        6291456
+      ]
+    }
+  },
+  "rates": {
+    "EXEC": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "PANEL": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "ROLE": [
+      1,
+      1,
+      1,
+      1
+    ]
+  },
+  "clockReplay": {
+    "historicalMatches": 516,
+    "excludedFirstScore": 2,
+    "distinctInputs": 1102,
+    "attemptTicks": [
+      true
+    ],
+    "assumesAllRecentMembersInWindow": true,
+    "answersSha256": "4f6f177b3d5fee40dbeec16f2607412d16da0f92a49856f704b1717d96fe1f14"
+  },
+  "firstDaa": 31563,
+  "lastDaa": 31822,
+  "peers": 3,
+  "traceSha256": "b4fa0f7f170bab1b56f3c69d17991188d1a896b8e28fa22b7c248eadf610938f",
+  "bodies": 879,
+  "nativeSha256": "0ff9cc367a11f3ca2089f3c3cfc485a85abf83dda20a2ff67981b9e283f9dce2",
+  "checkedSha256": "1596b846cd09af10bde0a5520bdfabe42e12c3e055b758131bc650163e7a7b26",
+  "proof": {
+    "sideBlocks": 360,
+    "signedAttempts": 351,
+    "attemptsSha256": "b7adab5fbc84c10aca46954489862649aa8d5b69b5558f0f52f5d4baebdab3d4",
+    "mergeSetsSha256": "02c74d7b592121ca650de786817ce2cd13be4921dae445eb12e5ce3660d727d0",
+    "segments": {
+      "earlier": {
+        "edges": 242,
+        "blueDelta": 403,
+        "blue.FALLBACK": 161,
+        "red.FALLBACK": 7,
+        "red.LEGACY_HEARTBEAT": 3
+      },
+      "fromStopObservation": {
+        "edges": 276,
+        "blueDelta": 455,
+        "blue.FALLBACK": 177,
+        "blue.LEGACY_HEARTBEAT": 2,
+        "red.LEGACY_HEARTBEAT": 4,
+        "red.FALLBACK": 6
+      }
+    },
+    "groups": [
+      {
+        "model": "LEGACY_HEARTBEAT",
+        "bond": null,
+        "byPeriod": {
+          "earlier.red": 3,
+          "fromStopObservation.blue": 2,
+          "fromStopObservation.red": 4
+        },
+        "red": 7,
+        "redDirectParent": 7,
+        "blue": 2,
+        "blueSharesParentWithSelectedParent": 2,
+        "blueDirectParent": 2,
+        "redSharesParentWithSelectedParent": 3
+      },
+      {
+        "model": "PALW-BASE-0",
+        "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+        "byPeriod": {
+          "earlier.blue": 161,
+          "earlier.red": 7,
+          "fromStopObservation.blue": 177,
+          "fromStopObservation.red": 6
+        },
+        "blue": 338,
+        "blueDirectParent": 338,
+        "red": 13,
+        "redDirectParent": 13,
+        "blueSharesParentWithSelectedParent": 176,
+        "redSharesParentWithSelectedParent": 4
+      }
+    ]
+  },
+  "results": {
+    "update": {
+      "edges": 518,
+      "jumps": 291,
+      "bodyEligible": 221,
+      "trials": {
+        "ready": {
+          "panel": {
+            "complete": 402,
+            "mixedOrIneligible": 169,
+            "projectedExact": 233,
+            "projectedWithDeferral": 189,
+            "exactObserved": 44,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 11,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 178
+          },
+          "pair": {
+            "complete": 143,
+            "mixedOrIneligible": 96,
+            "projectedExact": 47,
+            "projectedWithDeferral": 47,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 4,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 43
+          },
+          "closes": {
+            "complete": 111,
+            "mixedOrIneligible": 80,
+            "projectedExact": 31,
+            "projectedWithDeferral": 31,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 4,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 27,
+            "fits_minimum": 24,
+            "fits_allReady": 24,
+            "fits_oneContestedDealer": 24,
+            "timingOnly": 24,
+            "incompleteTail": 3,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0
+          },
+          "triple": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          }
+        },
+        "sampled": {
+          "panel": {
+            "complete": 402,
+            "mixedOrIneligible": 185,
+            "projectedExact": 217,
+            "projectedWithDeferral": 184,
+            "exactObserved": 33,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 9,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 175
+          },
+          "pair": {
+            "complete": 143,
+            "mixedOrIneligible": 102,
+            "projectedExact": 41,
+            "projectedWithDeferral": 41,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 4,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 37
+          },
+          "closes": {
+            "complete": 111,
+            "mixedOrIneligible": 84,
+            "projectedExact": 27,
+            "projectedWithDeferral": 27,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 3,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 24,
+            "fits_minimum": 23,
+            "timingOnly": 23,
+            "incompleteTail": 1,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0
+          },
+          "triple": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          }
+        },
+        "paid": {
+          "panel": {
+            "complete": 402,
+            "mixedOrIneligible": 186,
+            "projectedExact": 216,
+            "projectedWithDeferral": 184,
+            "exactObserved": 32,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 10,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 174
+          },
+          "pair": {
+            "complete": 294,
+            "mixedOrIneligible": 197,
+            "projectedExact": 97,
+            "projectedWithDeferral": 97,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 9,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 88
+          },
+          "closes": {
+            "complete": 269,
+            "mixedOrIneligible": 195,
+            "projectedExact": 74,
+            "projectedWithDeferral": 74,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 7,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 67,
+            "panelBeforeExecRelease": 67,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          },
+          "triple": {
+            "complete": 151,
+            "mixedOrIneligible": 129,
+            "projectedExact": 22,
+            "projectedWithDeferral": 22,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 4,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 18,
+            "panelBeforeExecRelease": 18,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          }
+        },
+        "compact": {
+          "panel": {
+            "complete": 402,
+            "mixedOrIneligible": 185,
+            "projectedExact": 217,
+            "projectedWithDeferral": 184,
+            "exactObserved": 33,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 9,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 175
+          },
+          "pair": {
+            "complete": 294,
+            "mixedOrIneligible": 200,
+            "projectedExact": 94,
+            "projectedWithDeferral": 93,
+            "exactObserved": 1,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 10,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 83
+          },
+          "closes": {
+            "complete": 269,
+            "mixedOrIneligible": 202,
+            "projectedExact": 67,
+            "projectedWithDeferral": 67,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 7,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 60,
+            "panelBeforeExecRelease": 60,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          },
+          "triple": {
+            "complete": 151,
+            "mixedOrIneligible": 129,
+            "projectedExact": 22,
+            "projectedWithDeferral": 22,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 4,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 18,
+            "panelBeforeExecRelease": 18,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          }
+        },
+        "double": {
+          "panel": {
+            "complete": 284,
+            "mixedOrIneligible": 135,
+            "projectedExact": 149,
+            "projectedWithDeferral": 137,
+            "exactObserved": 12,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 7,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 130
+          },
+          "pair": {
+            "complete": 74,
+            "mixedOrIneligible": 50,
+            "projectedExact": 9,
+            "projectedWithDeferral": 9,
+            "releaseReached": 15,
+            "exactObserved": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 9
+          },
+          "closes": {
+            "complete": 22,
+            "mixedOrIneligible": 14,
+            "projectedExact": 2,
+            "projectedWithDeferral": 2,
+            "releaseReached": 6,
+            "exactObserved": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 2,
+            "lateClose": 2,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          },
+          "triple": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          }
+        }
+      }
+    },
+    "stop": {
+      "edges": 276,
+      "jumps": 153,
+      "bodyEligible": 117,
+      "trials": {
+        "ready": {
+          "panel": {
+            "complete": 160,
+            "mixedOrIneligible": 62,
+            "projectedExact": 98,
+            "projectedWithDeferral": 80,
+            "exactObserved": 18,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 4,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 76
+          },
+          "pair": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0
+          },
+          "closes": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          },
+          "triple": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          }
+        },
+        "sampled": {
+          "panel": {
+            "complete": 160,
+            "mixedOrIneligible": 68,
+            "projectedExact": 92,
+            "projectedWithDeferral": 81,
+            "exactObserved": 11,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 1,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 80
+          },
+          "pair": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0
+          },
+          "closes": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          },
+          "triple": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          }
+        },
+        "paid": {
+          "panel": {
+            "complete": 160,
+            "projectedExact": 92,
+            "projectedWithDeferral": 81,
+            "mixedOrIneligible": 68,
+            "exactObserved": 11,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 1,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 80
+          },
+          "pair": {
+            "complete": 52,
+            "projectedExact": 20,
+            "projectedWithDeferral": 20,
+            "mixedOrIneligible": 32,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 1,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 19
+          },
+          "closes": {
+            "complete": 27,
+            "mixedOrIneligible": 19,
+            "projectedExact": 8,
+            "projectedWithDeferral": 8,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 1,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 7,
+            "panelBeforeExecRelease": 7,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          },
+          "triple": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          }
+        },
+        "compact": {
+          "panel": {
+            "complete": 160,
+            "mixedOrIneligible": 68,
+            "projectedExact": 92,
+            "projectedWithDeferral": 81,
+            "exactObserved": 11,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 1,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 80
+          },
+          "pair": {
+            "complete": 52,
+            "mixedOrIneligible": 32,
+            "projectedExact": 20,
+            "projectedWithDeferral": 19,
+            "exactObserved": 1,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 19
+          },
+          "closes": {
+            "complete": 27,
+            "mixedOrIneligible": 16,
+            "projectedExact": 11,
+            "projectedWithDeferral": 11,
+            "exactObserved": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 11,
+            "panelBeforeExecRelease": 11,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          },
+          "triple": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          }
+        },
+        "double": {
+          "panel": {
+            "complete": 42,
+            "exactObserved": 5,
+            "projectedExact": 25,
+            "projectedWithDeferral": 20,
+            "mixedOrIneligible": 17,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 20
+          },
+          "pair": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0
+          },
+          "closes": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          },
+          "triple": {
+            "complete": 0,
+            "exactObserved": 0,
+            "projectedExact": 0,
+            "projectedWithDeferral": 0,
+            "mixedOrIneligible": 0,
+            "releaseReached": 0,
+            "suffixPending": 0,
+            "clockChanged": 0,
+            "traceUnsupported": 0,
+            "clockConsistentWithDeferral": 0,
+            "fits_minimum": 0,
+            "fits_allReady": 0,
+            "fits_oneContestedDealer": 0,
+            "fits_fourContestedDealers": 0,
+            "fits_independentMaxima": 0,
+            "timingOnly": 0
+          }
+        }
+      }
+    }
+  },
+  "assumesFixedDaaOrderAndColors": true,
+  "actualClockChecked": false,
+  "actualPlan": false,
+  "activated": false,
+  "localTemplate": "2440a0db4d776f92d1a911e18d6a7ac3030514d9",
+  "nativePreviewSource": "2126951a3783afd4b7a1f6076231d6f084ffb763",
+  "analysisSource": "cd549a4073bac80748777efb9d92e3014282375c",
+  "cachedConsensusCore": "4b70d3e0701e436c7171d99fb2ebcc18b63bfb95",
+  "priorLinuxSource": "26398fcac8c839ce9d892dd6d7114d800e0df543",
+  "cargoLockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+  "nativePreviewSha256": "ad034617e497d3f13e8fa4c7f17f67bc21515b5dc0d16ad119c302d10be4fe41",
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "combinedScopeSha256": "9603b40b911f57c9c878e49fc2e223f4fa2d1b34de181ac46ecb96d28c9ec014",
+  "combinedPlanned": 306,
+  "combinedExecuted": false,
+  "tests": {
+    "cargoCheck": [
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "check",
+      "--locked",
+      "--offline",
+      "-j2",
+      "-p",
+      "kaspa-consensus-core",
+      "-p",
+      "kaspa-consensus",
+      "--lib",
+      "--bins",
+      "--tests"
+    ],
+    "elapsedSeconds": 273,
+    "typesLogSha256": "6254496e8a34044073a7fee1b3045e0ad432b456e62af0ac2b39cfad15c4eb2d",
+    "macCheckExit": 0,
+    "isolatedDecisionTests": 3,
+    "decisionLogSha256": "18937a054cc382779e12de8688397db808294dbd746c5eeef4558baa6e8adafb",
+    "python": 59,
+    "pythonLogSha256": "c21f48a9d4ca6cdbe62b10d54018e428d9eba52f8e649a85756401af5ee8529f",
+    "rejectedTamper": [
+      "header",
+      "body",
+      "ids",
+      "evm"
+    ],
+    "fullProcessorTested": false
+  },
+  "usedFittingIntervalForEvaluation": true,
+  "originalTimestamps": true,
+  "simulatesGhostdag": false,
+  "actualRecovery": false,
+  "actualJob": false,
+  "actualReady": false,
+  "actualFinal": false,
+  "observations": [
+    {
+      "daa": 31758,
+      "block": "4fc46a458c7bf9618faebe1c6607642961849e2f7dbfa968b6539ba3b1cbd388f105f5c28120a4827e45fdab85e1a280b38e15c38eb41f2d6d680bf9651bc7d0",
+      "inputsSha256": "1b612e37ffc1182628075f69aa2da8b3b504c4cf3bf40de9776f0d5db1982619",
+      "negativesByViews": 19,
+      "negativesNative": 9,
+      "positivePerPreview": 4,
+      "negativePerPreview": 24
+    },
+    {
+      "daa": 31761,
+      "block": "08d0521f9f74368b3ebaaa22f14cd006c0a50936868fa86d05726aaaddfe8341d11040af7c9d1b49fc4e4c37bc1858ae0da5fd9983ea4b4fe6fb85ae6ee5164d",
+      "inputsSha256": "ea334dce3a9c2f0dafc6b01142d52e992fa67c9ef2135fc3f2e5ea83711b72ab",
+      "negativesByViews": 19,
+      "negativesNative": 9,
+      "positivePerPreview": 4,
+      "negativePerPreview": 24
+    },
+    {
+      "daa": 31765,
+      "block": "7dc6623a18267469beb2b54532fa8298d0c774f23a9db9dbae8ffbdaaf346a9a09767c1f37c1c4600ed1b39e1b42b0a9fc7c6f3110b414dac8841f51a363af0f",
+      "inputsSha256": "e35884fd8df288794ff6369f1f5781f85b00a374bef401e6238ee28e82b25b40",
+      "negativesByViews": 19,
+      "negativesNative": 9,
+      "positivePerPreview": 4,
+      "negativePerPreview": 24
+    }
+  ],
+  "latest": {
+    "peers": 3,
+    "point": {
+      "block": "69dd2774c8af7fd3158c793595d838f9556a3e05ab6576dae78ac935c1fd002f55dcf595290a4e021872ecb6612be00a30bfa9a28928b3124cf8099a2ce30bd4",
+      "parent": "6cda22f565d5c5f6e658181ccb90d2d02d4636a7b6539a08db78f2d9174dedd67543ff991dc9f3fe92fe851cf83e60091bfd88417493dcc141fe651ea94bfe78",
+      "daa": 31830,
+      "blue": 130087,
+      "palwCommitment": "3a91393feedc210cd47de7ce2aa2bf4e006ac71ee291c1a1231449f066ea58bf570cdd60758f7412c7ac97dec932afe34dca080b51663d9cee74d555b08aaf9e",
+      "utxoCommitment": "fac5d453a762612aeb3a5be59095ca5b558bf332f9df33cec1634716ceedabf59afc0042114946e92afb62f29dd7777a6fc84bc8ff26f0c4f314df55b3f2e9a0",
+      "virtualDaa": 31830,
+      "nowDaa": 31831
+    },
+    "candidateBlue": 130088,
+    "candidateDaa": 31830,
+    "directParents": 2,
+    "parentsSha256": "057ce9a81a0cfa79476e3f67713ce637f8e98273f5823d7a399879c8a1bc4a58",
+    "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+    "responses": 21,
+    "enrolled": false,
+    "miningAuthorized": 0,
+    "checks": [
+      {
+        "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "observedHold": true,
+        "singleDenialControls": 3,
+        "templateDigest": "7625827529ef717641515b900569c13385f7091c4a569a285eb89b754b74dc06debf44e5ea85bf1e75af3e08f23f7ca1f5c63b2cef937e0b820acca0c8f4fb1b"
+      },
+      {
+        "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+        "observedHold": true,
+        "singleDenialControls": 3,
+        "templateDigest": "e14c8d55da95d9d14727773827ccca821cc028dd1e83b189c4fa94cb063712bc79685af9126855aa3ee1194aacadf6707f0f39400c7256a7f4f49469b4e4171f"
+      },
+      {
+        "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "observedHold": true,
+        "singleDenialControls": 3,
+        "templateDigest": "c3ec848b623af314f34502ef1544bbf706e0a44d6261e85a78e740913c0d81f1213f921ba2a1c333d0d2f54d9ed670a719a76c0d55f4d38c466fe3f21aa28201"
+      },
+      {
+        "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+        "observedHold": true,
+        "singleDenialControls": 3,
+        "templateDigest": "4b5b19f784d327cce1d17d9e8659194c13f0cfac648a9b0237a28e689c01f7995fc46d65034ae2ba29d7069113d7c9bdf2c90008e6d7023056bfac04fcc52500"
+      },
+      {
+        "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+        "observedHold": true,
+        "singleDenialControls": 3,
+        "templateDigest": "fd2385605a7d8bcd37e65f6197e10a053a5dc28a49aa8de542df86244dd142e723c671af782bb1833986ba9f10b04755b3dd43c0c10c55bf4f46f50bdfee4add"
+      },
+      {
+        "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+        "observedHold": true,
+        "singleDenialControls": 3,
+        "templateDigest": "d4058c0ec3d30290f1fd271e9ed6823f84d2d7459abcb6ea8d143a4edb365b182fd953778b9e891e6e6c8fd5cf900ed53174f50abc6835ce0e2181de6c2dcc21"
+      },
+      {
+        "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+        "observedHold": true,
+        "singleDenialControls": 3,
+        "templateDigest": "707d23e3e6451ad73368dd735bd843669cf71cd13b8c9ff0dd937c0c13b32365032a185d6ecf8b2c89d7ec17b5030e103ceeeb25c8582750c394c0b40a1a87c3"
+      }
+    ],
+    "captureSha256": "5ac52cb457664c34555deda61b63965fbaf7c76bf1c2057386758d5199d0a2c1",
+    "auditSha256": "6c6e64b7586ae49d5cede515b3b1061641220b952e080fd079e0259999397282",
+    "submitted": false,
+    "producerHostIdentified": false
+  },
+  "ledgerSamples": [
+    {
+      "utc": "2026-12-18T04:32:40.124274+00:00",
+      "matched": false,
+      "selected": [
+        31827,
+        null,
+        null
+      ],
+      "trackedUnchanged": [
+        true,
+        null,
+        null
+      ],
+      "errors": [
+        null,
+        "AssertionError",
+        "AssertionError"
+      ],
+      "sha256": "dc6b7f02bcf0f8bdfcea03195c31311db72793fcba688b4c19b22116dc9a2cf0"
+    },
+    {
+      "utc": "2026-12-18T04:33:19.995313+00:00",
+      "matched": true,
+      "selected": [
+        31828,
+        31828,
+        31828
+      ],
+      "trackedUnchanged": [
+        true,
+        true,
+        true
+      ],
+      "errors": [
+        null,
+        null,
+        null
+      ],
+      "sha256": "5e7ff167a0b509017838447c1d9d7d22e41fc8d4903cceb81ed962be01b0c117"
+    },
+    {
+      "utc": "2026-12-18T04:35:45.963365+00:00",
+      "matched": true,
+      "selected": [
+        31829,
+        31829,
+        31829
+      ],
+      "trackedUnchanged": [
+        true,
+        true,
+        true
+      ],
+      "errors": [
+        null,
+        null,
+        null
+      ],
+      "sha256": "340ff1664037838396727555fe9a0ee81b3f76cce89275022dd2229701d636aa"
+    },
+    {
+      "utc": "2026-12-18T04:38:54.039828+00:00",
+      "matched": true,
+      "selected": [
+        31830,
+        31830,
+        31830
+      ],
+      "trackedUnchanged": [
+        true,
+        true,
+        true
+      ],
+      "errors": [
+        null,
+        null,
+        null
+      ],
+      "sha256": "6236e76171ab185660a2945bc81f067935d9073cc04ae8d5fc6e6006dc8e9633"
+    }
+  ]
+}
