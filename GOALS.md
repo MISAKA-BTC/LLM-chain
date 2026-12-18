@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 07:48 JST**　委員未登録、採掘認可0/7。最初の公開実証はSmolLM2 1.7Bから次Jobの無人開始まで。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit571)と[残りの配備と分割条件](docs/maintenance/testnet12-palw-sessions-1218.md#rollout571)。
+
 **12月19日 07:29 JST**　4台で採掘認可0/7。登録宣言の受理と有償実行を分け、旧Qwenの3件に必要な移行条件を確認。[委員登録](docs/maintenance/testnet12-mad2-first-1217.md#audit561)と[有償Jobのモデル条件](docs/maintenance/testnet12-palw-sessions-1218.md#materials560)。
 
 **12月19日 07:17 JST**　公開4台で選択DAA 32,215が一致。委員未登録、採掘認可0/7。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit553)と[残りの配備とTB1検査](docs/maintenance/testnet12-palw-sessions-1218.md#rollout553)。
