@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 20:37 JST　起動検査の短縮](docs/maintenance/testnet12-palw-sessions-1218.md#native348)　通常版3台で選択子31,987が候補に一致。BFT委員は未登録、採掘認可0/7。
+
 [12月18日　初回設定のVPS検査](docs/maintenance/testnet12-palw-sessions-1218.md#native347)　VPSの公開名簿の参照を修正。通常版稼働3台で設定検査が一致。委員未登録、認可0/7。
 
 [12月18日 20:20 JST　初回発効候補の観測](docs/maintenance/testnet12-palw-sessions-1218.md#window346)　通常版稼働3台で31,981の事前候補と選択子が一致。委員未登録、認可0/7。4台での実切替は未実施。

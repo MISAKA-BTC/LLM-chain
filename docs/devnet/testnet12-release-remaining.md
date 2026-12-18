@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 20:37 JST　起動検査の短縮](../maintenance/testnet12-palw-sessions-1218.md#native348)　[VPS 3台での予行](../maintenance/testnet12-mad2-first-1217.md#native347)は同じ親で完了。配布と4席の実登録は未実施。
+
 [12月18日　初回設定のVPS検査](../maintenance/testnet12-palw-sessions-1218.md#native347)　[3台の予行](../maintenance/testnet12-mad2-first-1217.md#native347)完了。4台の停止保存と初回発効は未了。
 
 [12月18日 20:20 JST　初回発効候補の観測](../maintenance/testnet12-palw-sessions-1218.md#window346)　[通過候補](../maintenance/testnet12-mad2-first-1217.md#window346)の条件を稼働3台で確認。統合版4台の設定照合・実切替・初回登録を追跡する。

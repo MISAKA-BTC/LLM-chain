@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 20:37 JST　起動検査の短縮](testnet12-palw-sessions-1218.md#native348)　[変更箇所の回帰](../../scripts/ops/test_testnet12_mad2_native_fleet.py)を含む288件成功。実4台・統合版の検査は未了。
+
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　MacのMAD2関連287件、周辺136件が成功。実4台の新旧比較は未了。
 
 [12月18日 20:20 JST　初回発効候補の観測](testnet12-palw-sessions-1218.md#window346)　Mac回帰355件、共通観測64件成功。停止機を含めた4台照合と最終切替は未実施。

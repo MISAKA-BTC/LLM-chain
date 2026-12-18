@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 20:37 JST　起動検査の短縮](docs/maintenance/testnet12-palw-sessions-1218.md#native348)　[初回設定の検査](docs/maintenance/testnet12-mad2-first-1217.md#native347)の接続を前倒し。停止保存前後の実親の再照合が必要。
+
 [12月18日　初回設定のVPS検査](docs/maintenance/testnet12-palw-sessions-1218.md#native347)　[設定照合](docs/maintenance/testnet12-mad2-first-1217.md#native347)を実4台・新旧両版で行い、停止前後の選択親を照合する。
 
 [12月18日 20:20 JST　初回発効候補の観測](docs/maintenance/testnet12-palw-sessions-1218.md#window346)　発効候補の出現前に[4台の読取接続](docs/maintenance/testnet12-mad2-first-1217.md#window346)を済ませ、両版の設定確認と最終観測を同じ親で行う。短い時間内での完了は未実証。
