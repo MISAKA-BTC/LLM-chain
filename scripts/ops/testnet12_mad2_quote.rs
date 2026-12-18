@@ -1,6 +1,7 @@
 //! Standalone, unsigned size and funding check using the existing CLI libraries.
 //! Input is a JSON pair of public output amounts. With --model use the
-//! binding and enrollment changes. No real outpoint, key or transaction output.
+//! binding and enrollment changes. With --assignment pass just the fee input
+//! amount. No real outpoint, key or transaction output. Also link borsh.
 use kaspa_consensus_core::{
     Hash64,
     config::{Config, params::palw_t12_shipped_params},
@@ -84,6 +85,31 @@ fn main() {
     let manifest: Value =
         serde_json::from_str(include_str!("../../docs/evidence/palw/testnet12-mad2-service-seats-public.json")).unwrap();
     if let Some(mode) = std::env::args().nth(2) {
+        if mode == "--assignment" {
+            use kaspa_consensus_core::{
+                palw_lifecycle_objects_v2::{PALW_LIFECYCLE_TX_VERSION_V2, PalwLifecycleTxPayloadV2},
+                palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2},
+            };
+            let amount: u64 = serde_json::from_reader(std::io::stdin().lock()).unwrap();
+            let object = PalwConsensusObjectV2::BondCapitalAssignedV1 {
+                bond: PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_u64_word(2), 1)),
+                assignments: vec![(Hash64::from_u64_word(3), 20_165_333_013)],
+                sequence: 1,
+                signature: vec![0; 4627],
+            };
+            let payload = borsh::to_vec(&PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object }).unwrap();
+            assert_eq!(payload[2], 140);
+            println!(
+                "{}",
+                json!({
+                    "genesis":config.params.genesis.hash.to_string(), "params":config.params.consensus_params_id().to_string(),
+                    "schedule":config.params.consensus_schedule_id().to_string(),
+                    "assignment":measure(&config,&payload,amount), "inputSompi":amount,
+                    "blockMassLimit":config.params.max_block_mass, "unsignedOnly":true
+                })
+            );
+            return;
+        }
         assert_eq!(mode, "--model");
         let amounts = serde_json::from_reader(std::io::stdin().lock()).unwrap();
         println!(
