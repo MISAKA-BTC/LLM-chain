@@ -30,6 +30,14 @@ def descriptor(previous, previous_sha, original, profile, native, pins, release,
             and edge and edge["parent"] == anchor["block"] and edge["palwCommitment"] == anchor["palw_state"]
             and anchor["daa_score"] < cut <= edge["daa"] <= cp["parentDaa"] <= cp["daa"]
             and edge["daa"] < cut + first.SERVICE_DURATION and anchor["blue_score"] < edge["blue"] < cp["blue"], "unconfirmed first boundary")
+    parent = live["parent"]
+    require(all(gate.digest64(h["block"]) and h["block"] != anchor["block"] for h in (cp, parent, edge))
+            and cp["parent"] == parent["block"] and cp["parentDaa"] == parent["daa"]
+            and cp["block"] not in (parent["block"], edge["block"])
+            and cp["palwCommitment"] == cp["parentStateRoot"] and gate.digest64(cp["parentStateRoot"])
+            and parent["blue"] < cp["blue"]
+            and (same(parent, edge) or (edge["block"] != parent["block"] and edge["blue"] < parent["blue"])),
+            "wrong committed parent or crossing")
     services = live["serviceObservations"]
     require(live["matchingPeers"] == live["matchedServices"] == len(nodes) == len(services) == 4
             and set(services) == set(PINS) and same(cp, live["after"]["checkpoint"])

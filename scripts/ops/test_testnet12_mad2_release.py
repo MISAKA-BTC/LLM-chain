@@ -18,15 +18,18 @@ class ParticipantRelease(TestCase):
         self.release = dict(zip(("kaspad", "misaka", "misaka-dnsseeder"), ["a"*64, "b"*64, "c"*64]))
         ids = {k: f.native[k] for k in r.gate.IDENTITY}
         cp = dict(ids, block="aa"*64, daa=31005, parentDaa=31004, blue=31104)
+        cp.update(parent="ff"*64, palwCommitment="ee"*64, parentStateRoot="ee"*64)
         nodes = [dict(sink=cp["block"], selectedDaa=31005, importEpoch=i, peer=str(i)) for i in range(4)]
         snap = dict(nodes=nodes, checkpoint=cp)
         services = {u: dict(ids, unit=u, service=dict(peer=str(i), importEpoch=i), activationDaa=31004,
                             sourceCommit=r.SOURCE, binarySha256="a"*64, cliSha256="b"*64, seederSha256="c"*64,
                             nativeSha256=f.receipt, profileSha256=f.digest) for i, u in enumerate(r.PINS)}
         self.live = dict(before=dict(snap, observedAt="t1"), after=dict(deepcopy(snap), observedAt="t2"), matchingPeers=4, matchedServices=4,
-                         crossing=dict(parent="1"*128, palwCommitment="3"*128, daa=31004, blue=31103),
+                         crossing=dict(block="ff"*64, parent="1"*128, palwCommitment="3"*128, daa=31004, blue=31103),
                          history=dict(phase="boundary_only", stageId=r.sha3_512(r.DOMAIN+r.encoded(f.stage)).hexdigest()),
                          serviceObservations=services)
+
+        self.live["parent"] = deepcopy(self.live["crossing"])
 
     def render(self):
         f = self.f
@@ -44,7 +47,10 @@ class ParticipantRelease(TestCase):
 
     def test_refuse_stale_or_mixed_observations(self):
         row = next(iter(self.live["serviceObservations"].values()))
-        for target, change in [(row, dict(cliSha256="0"*64)), (row["service"], dict(importEpoch=9)),
+        for target, change in [(self.live["parent"], dict(block="88"*64)),
+                               (self.live["crossing"], dict(block="1"*128)),
+                               (self.live["crossing"], dict(blue=31102)),
+                               (row, dict(cliSha256="0"*64)), (row["service"], dict(importEpoch=9)),
                                (self.live["history"], dict(phase="awaiting_child_of_crossing")),
                                (self.live["history"], dict(stageId="e"*128)), (self.live, dict(matchedServices=3)),
                                (self.live["after"]["checkpoint"], dict(daa=31006))]:
