@@ -4,6 +4,13 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="inputs356"></a>
+### 署名依頼前の手数料とブロック候補
+
+[4台照合](#recheck353)の接続を維持し、[初回登録](../../scripts/ops/testnet12_mad2_enroll.py)の inputs_channel には同じ [recheck.connect](../../scripts/ops/testnet12_mad2_recheck.py) が返したIBMの接続を渡す。peer は従来の直接照会用IBM RPCを使う。接続を[10件の操作](#once355)と共用しない。
+
+[読取処理](../../scripts/ops/testnet12_mad2_recheck_worker.py)は直前の確認済みブロックで1回だけ inputs に応答する。[手数料の検査](../../scripts/ops/testnet12_mad2_fee_probe.py)は使用済みの登録用出力、残る2件の金額・成熟・仮想UTXO・未決済取引・担保とロックを確認する。照会順と引数を含めて手元で再検査し、[候補の照合](../../scripts/ops/testnet12_mad2_inputs.py)後に別の直接接続でピア・親集合・先端・時計・取込世代を再確認する。担保所有者の直接照会は維持する。照会不成立時は同意依頼前に中断する。古い応答の再利用や同じ試行内での別経路への切替は行わない。
+
 <a id="once355"></a>
 ### 初回登録1回分の事前接続
 

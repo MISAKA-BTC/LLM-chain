@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 21:42 JST　初回登録前の照会](docs/maintenance/testnet12-palw-sessions-1218.md#inputs356)　[配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)の1回目に組み込む。初回登録の手数料と候補を署名前に再確認する。
+
 [12月18日 21:35 JST　初回登録の接続準備](docs/maintenance/testnet12-palw-sessions-1218.md#once355)　[配備回数の見通し](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)は今回込み3回が目標。初回登録の運用変更による追加ビルドは不要。
 
 [12月18日 21:28 JST　VPSビルドと4台配備の見通し](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)　今回を含め3回が目標。現候補と一時DB修正の次候補を確認。以後は実測による本体差分をまとめて判断する。
