@@ -1066,17 +1066,17 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                       'funding, actual inclusion, EXEC publication and prior VSS phase success.')
 
 
-def original_intake_room(rows, close, panel, release, expiry):
+def original_intake_room(rows, close, panel, release, expiry, *, occupied=()):
     """RFC-0006 §6.1: a child authenticates EXEC before a later Original."""
     # A certificate at panel-2 leaves only its observing child before close.
     # That child cannot also carry the miner's response to its own header.
-    publication = earliest_publication(rows, close, release, expiry, panel - 2)
+    publication = earliest_publication(rows, close, release, expiry, panel - 2, occupied=occupied)
     if publication is None:
         return None
     return rows[panel - 1][3] - rows[publication + 1][3]
 
 
-def earliest_publication(rows, close, release, expiry, end):
+def earliest_publication(rows, close, release, expiry, end, *, occupied=()):
     """Earliest ordinary TB1 worker publication, with an exclusive end index.
 
     The short-freeze carrier is checked at inclusion, but non-event holders
@@ -1085,6 +1085,10 @@ def earliest_publication(rows, close, release, expiry, end):
     resulting votes yet. Keep this separate from GC2 event-linked service.
     """
     for freeze in range(close + 4, end - 2):
+        # Short-freeze is a singleton lifecycle carrier. The batch and
+        # certificate are not singletons under the ordinary ROLE selector.
+        if freeze in occupied:
+            continue
         parent = rows[freeze - 1]
         if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or parent[2] < release:
             continue

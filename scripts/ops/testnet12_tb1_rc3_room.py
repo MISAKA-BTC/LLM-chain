@@ -61,10 +61,15 @@ def repeat_scores(rows, service, generations):
     return trace, deltas, span
 
 
-def cycle(rows, rounds, handover, rates, width, *, generations=2, parent_carriage=True):
+def cycle(rows, rounds, handover, rates, width, *, generations=2, parent_carriage=True, lifecycle=None):
     """Score-only sensitivity without side deferrals. Never reset the signed origins on rollover."""
     stride, service = handover
     trace, deltas, span = repeat_scores(rows, service, generations)
+    # Tie occupancy to the same repeating steps as the score history. Each
+    # element describes the CHILD ending a step, including the wrap to zero.
+    if lifecycle is not None:
+        require(len(lifecycle) == len(deltas) and all(type(v) is bool for v in lifecycle),
+                "one lifecycle flag per selected edge required")
     alive = set(range(len(deltas)))
     results = []
     for g in range(generations):
@@ -80,9 +85,11 @@ def cycle(rows, rounds, handover, rates, width, *, generations=2, parent_carriag
             if not cuts <= available:
                 outcome["missingCutByServiceEnd"] += 1
                 continue
+            occupied = ({j for j in range(len(trace)-i) if lifecycle[(i+j-1) % len(deltas)]}
+                        if lifecycle is not None else ())
             stats = Counter()
             status = intake(trace, i, {}, shifted, stats, rates, width, handover=handover, generation=g,
-                            parent_carriage=parent_carriage)
+                            parent_carriage=parent_carriage, occupied=occupied)
             if status == "timingOnly":
                 status = "timingAndSlots" if stats["fits_independentMaxima"] else "insufficientStageSlots"
             outcome[status] += 1

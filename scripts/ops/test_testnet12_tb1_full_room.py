@@ -74,6 +74,20 @@ class RoomTests(TestCase):
         self.rounds["ROLE"]["deadlineExclusiveDaa"] = 154
         self.assertIsNone(self.room())
 
+    def test_occupied_slots_do_not_count_as_exclusive_carriers(self):
+        def run(*blocked):
+            return role_room(rows(162), {i: i for i in range(162)}, self.rounds, self.rates, {},
+                             (156, 160), occupied=set(blocked))
+        self.assertIsNone(run(1, 145, 146, 147, 153))  # observation, batch, reference, observation, after HCR
+        self.assertEqual(run(0), "occupiedRecovery")
+        self.assertEqual(run(2), "noBindingRoom")
+        for slot in (144, 148, 149, 150, 151, 152):
+            self.assertEqual(run(slot), "noSuccessorCertificate")
+        self.assertEqual(run(160), "noActivationLead")
+        self.rounds["ROLE"]["deadlineExclusiveDaa"] = 155
+        self.assertIsNone(run(148, 150))
+        self.assertEqual(run(148, 150, 154), "noSuccessorCertificate")
+
     def test_all_bindings_then_certificate_before_expiry(self):
         self.rounds["ROLE"]["deadlineExclusiveDaa"] = 151
         self.assertEqual(self.room(), "noSuccessorCertificate")

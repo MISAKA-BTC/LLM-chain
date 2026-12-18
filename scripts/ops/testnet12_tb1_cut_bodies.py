@@ -89,7 +89,7 @@ def edges(trace, blocks, checked):
 
 
 def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None,
-           generation=0, parent_carriage=True):
+           generation=0, parent_carriage=True, occupied=()):
     """Test EXEC publication and Original intake at exact projected closes."""
     rows = [(None, blue - deferred.get(i - 1, 0), daa, stamp)
             for i, (_, blue, daa, stamp) in enumerate(trace) if i >= start]
@@ -105,12 +105,12 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
         return "panelBeforeExecRelease"
     if p - a < 9:
         return "tooFewChildren"
-    if original_intake_room(rows, a, p, release, base + ex["deadlineExclusiveDaa"]) is None:
+    if original_intake_room(rows, a, p, release, base + ex["deadlineExclusiveDaa"], occupied=occupied) is None:
         return "noIntakeRoom"
     ready = max(by_score[x["vssAndFreezeBlue"][4]] for x in (ex, panel))
-    if ready + 1 >= a or rows[ready + 1][2] >= release:
+    if not any(i not in occupied and rows[i][2] < release for i in range(ready + 1, a)):
         return "noJointReady"
-    pub = earliest_publication(rows, p, base + panel["releaseFromDaa"], base + panel["deadlineExclusiveDaa"], len(rows))
+    pub = earliest_publication(rows, p, base + panel["releaseFromDaa"], base + panel["deadlineExclusiveDaa"], len(rows), occupied=occupied)
     if pub is None and rows[-1][2] >= base + panel["deadlineExclusiveDaa"]:
         return "noPanelPublication"
     if pub is None or pub + 3 >= len(rows):
@@ -126,7 +126,7 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
                           for (a, b), rate in zip(pairwise(cuts), rates[name], strict=True)]
     if handover is not None:
         status = role_room(rows, by_score, plan, rates, capacity, handover, generation=generation,
-                           parent_carriage=parent_carriage)
+                           parent_carriage=parent_carriage, occupied=occupied)
         if status:
             return status
     slots = [min(values) for values in zip(*capacity.values(), strict=True)]
@@ -148,11 +148,16 @@ def activation_window(plan, service, generation):
 
 
 def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=False, generation=0,
-              parent_carriage=True):
+              parent_carriage=True, occupied=()):
     """Necessary selected edges through the first successor. All indices share one origin."""
     first = min(r["vssAndFreezeBlue"][0] for r in plan.values())
-    if not role_only and by_score[first] <= 5:  # one observing child, then four binding children
-        return "noBindingRoom"
+    if not role_only and generation == 0:
+        # Index zero is the proposed recovery itself. As in initial(), its
+        # selected child exposes the assignment before four CLI bindings.
+        if 0 in occupied:
+            return "occupiedRecovery"
+        if sum(i not in occupied for i in range(2, by_score[first])) < 4:
+            return "noBindingRoom"
     role = plan["ROLE"]
     cuts = role["vssAndFreezeBlue"]
     close = by_score[cuts[-1]]
@@ -160,20 +165,27 @@ def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=Fals
     release, expiry = (base + role[k] for k in ("releaseFromDaa", "deadlineExclusiveDaa"))
     if rows[close][2] >= release:
         return "lateRoleClose"
-    pub = earliest_publication(rows, close, release, expiry, len(rows))
+    pub = earliest_publication(rows, close, release, expiry, len(rows), occupied=occupied)
     if pub is None:
         return "noRolePublication"
     # Four fresh successor bindings followed by the predecessor certificate.
     certificate, activation = handover_offsets(parent_carriage=parent_carriage)
-    if pub + certificate >= len(rows) or rows[pub + certificate][2] >= expiry:
-        return "noSuccessorCertificate"
+    # One free lifecycle slot per binding and one for the certificate.
+    # Advance both offsets together so CLI observation still follows HCR.
+    delay = 0
+    for slot in range(pub + certificate - 4, pub + certificate + 1):
+        while slot + delay < len(rows) and slot + delay in occupied:
+            delay += 1
+        if slot + delay >= len(rows) or rows[slot + delay][2] >= expiry:
+            return "noSuccessorCertificate"
     capacity["ROLE"] = [(by_score[b] - by_score[a]) * rate
                         for (a, b), rate in zip(pairwise(cuts[:5]), rates["ROLE"], strict=True)]
     # Handover::open: old duties must have expired and the successor's
     # service must have started. A later child cannot restore lost Blue lead.
     stride, service = handover
     start, end = activation_window(plan, service, generation)
-    active = next((r for r in rows[pub + activation:] if r[2] >= base + start), None)
+    active = next((rows[i] for i in range(pub + activation + delay, len(rows))
+                   if i not in occupied and rows[i][2] >= base + start), None)
     if active is None:
         return "unobservedActivation"
     if active[2] >= base + end:

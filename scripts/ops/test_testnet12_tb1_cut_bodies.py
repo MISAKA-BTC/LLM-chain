@@ -81,6 +81,13 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(run(29, 18), "timingOnly")
         self.assertEqual(run(28, 18), "incompleteTail")
         self.assertEqual(run(29, 17), "lateFinal")
+        def busy(*occupied):
+            return intake(trace(*range(31)), 0, {}, plan, Counter(), {k: [1]*4 for k in plan}, 18,
+                          occupied=set(occupied))
+        self.assertEqual(busy(6, 7, 8, 9), "noJointReady")
+        self.assertEqual(busy(14), "noIntakeRoom")
+        self.assertEqual(busy(23), "lateFinal")
+        self.assertEqual(busy(6, 7, 8, 15, 16, 24, 25), "timingOnly")
         plan["EXEC"]["releaseFromDaa"] = 14
         self.assertEqual(run(29, 18), "noIntakeRoom")
         plan["EXEC"]["releaseFromDaa"] = 20

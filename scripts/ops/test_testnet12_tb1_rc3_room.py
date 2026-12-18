@@ -60,6 +60,29 @@ class Room(TestCase):
             self.assertEqual(run["generations"][1]["continuing"], 0)
         self.assertFalse(report["adopted"] or report["signingInput"])
 
+    def test_ordinary_lifecycle_occupancy_stays_with_its_selected_edge(self):
+        receipt = read(E/"tb1-worker-traffic-512.json")
+        report = read(E/receipt["history"])
+        preview = read(E/receipt["preview"])
+        self.assertEqual((digest(report), digest(preview)), (receipt["historyDigest"], receipt["previewDigest"]))
+        identity = read(E/"tb1-rc3-trace-456.json")["rc3"]
+        with patch.object(room.rc3, "check_assets") as check:
+            plan, stride, _ = room.fixed_preview(preview, receipt["observation"], report["first"], None, identity, COMPACT)
+            check.assert_called_once_with(preview, None)
+        rows, busy = report["selectedScores"], receipt["occupied"]
+        self.assertEqual((len(rows), len(busy), sum(busy)), (165, 165, 38))
+        for key, start in (("full", 2), ("recent", 94), ("additional", 142)):
+            baseline = report["cycleSensitivity"]["465"][key]
+            self.assertEqual(receipt["windows"][key]["empty"], baseline)
+            trial = room.cycle(rows[start:], plan, stride, self.rates, 16, generations=4, lifecycle=busy[start+1:])
+            self.assertEqual(trial, receipt["windows"][key]["observed"])
+        recent = receipt["windows"]["recent"]["observed"]["generations"]
+        self.assertEqual([g["continuing"] for g in recent], [55, 55, 55, 55])
+        self.assertEqual(recent[0]["outcomes"]["occupiedRecovery"], 15)
+        for bad in ([], [False]*5, [False]*3+[1]):
+            with self.assertRaisesRegex(ValueError, "lifecycle flag"):
+                room.cycle(self.flat, plan, stride, self.rates, 16, lifecycle=bad)
+
     def test_keep_first_origin_for_rollover(self):
         def counts(stride):
             report = room.cycle(self.flat, compact_rounds(), (stride, 368), self.rates, 16)
