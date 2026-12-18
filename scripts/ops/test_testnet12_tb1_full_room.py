@@ -1,6 +1,7 @@
 from collections import Counter
 from unittest import TestCase
 
+from testnet12_tb1_cut_bodies import activation_window
 from testnet12_tb1_full_room import activation_lead, assess, role_room
 
 
@@ -21,6 +22,26 @@ class RoomTests(TestCase):
     def room(self, count=161, stride=156):
         trace = rows(count)
         return role_room(trace, {i: i for i in range(count)}, self.rounds, self.rates, self.capacity, (stride, 160))
+
+    def test_successor_release_advances_once_per_generation(self):
+        for generation in range(4):
+            offset = generation * 160
+            plan = {name: dict(releaseFromDaa=r["releaseFromDaa"] + offset,
+                               deadlineExclusiveDaa=r["deadlineExclusiveDaa"] + offset)
+                    for name, r in self.rounds.items()}
+            self.assertEqual(activation_window(plan, 160, generation), (160 + offset, 182 + offset))
+
+    def test_successor_cannot_activate_on_first_release(self):
+        # Isolate activation from certificate timing by considering a sparse tail.
+        trace = rows(320)
+        indices = {i: i for i in range(320)}
+        plan = {name: dict(vssAndFreezeBlue=[x + 160 for x in r["vssAndFreezeBlue"]],
+                           releaseFromDaa=r["releaseFromDaa"] + 160,
+                           deadlineExclusiveDaa=r["deadlineExclusiveDaa"] + 160)
+                for name, r in self.rounds.items()}
+        for daa, status in [(319, "unobservedActivation"), (320, None), (341, None), (342, "lateActivation")]:
+            tail = trace + [("tail", 420, 10 + daa, 120000 * 320)]
+            self.assertEqual(role_room(tail, indices, plan, self.rates, {}, (160, 160), generation=1), status)
 
     def test_activation_requires_two_blue_and_a_real_observation(self):
         self.assertIsNone(self.room())

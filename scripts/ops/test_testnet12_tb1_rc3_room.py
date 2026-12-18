@@ -43,6 +43,23 @@ class Room(TestCase):
                 self.assertEqual(run, report["cycleSensitivity"][name])
         self.assertFalse(report["adopted"] or report["signingInput"])
 
+    def test_extended_history_does_not_establish_successor_readiness(self):
+        old = read(E/"tb1-rc3-room-485.json")
+        report = read(E/"tb1-rc3-room-500.json")
+        rows = report["selectedScores"]
+        n = len(old["selectedScores"])
+        self.assertEqual(rows[:n], old["selectedScores"])
+        self.assertEqual(report["previewSha256"], old["previewSha256"])
+        self.assertEqual(rows[-1][1:3], [131122, 32172])
+        self.assertEqual(report["observation"]["point"]["block"], rows[-1][0])
+        self.assertEqual(room.observed_cuts(rows, window_rounds()), report["observed"])
+        self.assertEqual(report["observed"]["firstUncovered"], 152)
+        for name, window in dict(extended=rows[2:], increment=rows[n-1:]).items():
+            run = room.cycle(window, window_rounds(), (752, 368), old["phases"], old["finalWidth"], generations=4)
+            self.assertEqual(run, report["cycleSensitivity"][name])
+            self.assertEqual(run["generations"][1]["continuing"], 0)
+        self.assertFalse(report["adopted"] or report["signingInput"])
+
     def test_keep_first_origin_for_rollover(self):
         def counts(stride):
             report = room.cycle(self.flat, compact_rounds(), (stride, 368), self.rates, 16)
