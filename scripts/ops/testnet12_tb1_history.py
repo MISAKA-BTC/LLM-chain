@@ -1,5 +1,5 @@
 """Replay relative test windows on agreed selected headers. Never construct a certificate."""
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 import gzip
 from itertools import groupby, pairwise
@@ -42,13 +42,19 @@ def increments(rows):
                                         groupby(changes, key=lambda x: x[1] == 1) if unit), default=0))
 
 
-def project(report, inputs, *, stretch_percent=100):
+def project(report, inputs, *, stretch_percent=100, paid=False):
     native = report["native"]
-    preview = native["sharedSeats"]["preview"]
+    preview = native["sharedSeats"]["paidPreview" if paid else "preview"]
     point = report["observation"]["point"]
     require(preview["syntheticSchedule"] is True and native["parent"] == point["block"]
             and native["copies"] == len(inputs), "different preview parent or peers")
     recent = samples(inputs, point)
+    result = replay_clock(preview, recent, stretch_percent)
+    return dict(result, peers=len(inputs), traceSha256=digest(recent), first=recent[-1], last=recent[0])
+
+
+def replay_clock(preview, recent, stretch_percent=100):
+    """Clock projection only. Synthetic inputs have no block IDs or peer evidence."""
     rounds = preview["relativeRounds"]
     require(preview["stagePolicy"] == ADOPTED_STAGE_POLICY_ID, "unexpected stage policy")
     reviewed_stage_policy(dict(publicationPolicy="TB1HCR01", maxOpenAssignments=3,
@@ -73,6 +79,8 @@ def project(report, inputs, *, stretch_percent=100):
     require(min(offsets) > 5 and horizon > 0, "invalid relative cuts")
     results = Counter()
     intervals = []
+    paid_rooms, final_lags, replay_rooms = [], [], []
+    limits = preview.get("paidLimits") if stretch_percent == 100 else None
     for origin, (_, blue, daa, start) in enumerate(rows):
         if daa + horizon > daas[-1] or blue + max(offsets) > rows[-1][1]:
             break
@@ -94,17 +102,42 @@ def project(report, inputs, *, stretch_percent=100):
             results["noJointReady"] += 1
         elif any(daas[i] >= daa + x["releaseFromDaa"] for i, x in ((a, ex), (p, panel), (r, role))):
             results["lateFreeze"] += 1
-        elif original_intake_room(rows, a, p, daa + ex["releaseFromDaa"], daa + ex["deadlineExclusiveDaa"]) is None:
-            results["noOriginal"] += 1
-        elif any(earliest_publication(rows, i, daa + x["releaseFromDaa"], daa + x["deadlineExclusiveDaa"], end)
-                 is None for i, x in ((p, panel), (r, role))):
-            results["noPublication"] += 1
         else:
+            room = original_intake_room(rows, a, p, daa + ex["releaseFromDaa"], daa + ex["deadlineExclusiveDaa"])
+            if room is None:
+                results["noOriginal"] += 1
+                continue
+            pub, role_pub = (earliest_publication(rows, i, daa + x["releaseFromDaa"], daa + x["deadlineExclusiveDaa"], end)
+                             for i, x in ((p, panel), (r, role)))
+            if pub is None or role_pub is None:
+                results["noPublication"] += 1
+                continue
             results["timingOnly"] += 1
+            if limits and pub + 3 < len(rows):
+                # Optimistic ordering. One PANEL observation, one approval, one Final.
+                final_lags.append(daas[pub+3] - daas[a])
+                paid_rooms.append(room)
+                # Ordinary CLI opens at EXEC close. Measure until the last
+                # approval with a distinct following Final inside the funding.
+                last = bisect_right(daas, daas[a] + limits["finalDaa"]) - 1
+                if last >= pub + 3:
+                    replay_rooms.append(rows[last-1][3] - rows[pub+1][3])
     require(intervals and sum(results.values()) == len(intervals), "no complete timing window")
+    paid_view = None
+    if limits:
+        width = limits["finalDaa"]
+        require(uint(width) and width > 0 and limits["panelCanOpenByLatestFinal"] is
+                (panel["releaseFromDaa"] <= ex["releaseFromDaa"] - 1 + width), "different funding bounds")
+        paid_view = dict(widthDaa=width, panelCanOpenByLatestFinal=limits["panelCanOpenByLatestFinal"],
+                         minerHeaderRoomMs=distribution(paid_rooms), finalFromCloseDaa=distribution(final_lags),
+                         panelReplayHeaderRoomMs=distribution(replay_rooms),
+                         withinWidthIfOpenAtClose=sum(n <= width for n in final_lags),
+                         finalSuffixMissing=results["timingOnly"]-len(final_lags),
+                         assumption="One PANEL observation, approval, Final on successive children. "
+                                    "No funding, selection, duty delivery or execution verified.")
     return dict(stretchPercent=stretch_percent, matchesNativeTestWindows=stretch_percent == 100,
-                peers=len(inputs), selectedHeaders=len(rows), traceSha256=digest(recent),
-                first=rows[0], last=rows[-1], increments=increments(rows), skippedBlue=rows[-1][1]-rows[0][1]-len(rows)+1,
+                selectedHeaders=len(rows), paidTiming=paid_view,
+                increments=increments(rows), skippedBlue=rows[-1][1]-rows[0][1]-len(rows)+1,
                 horizonDaa=horizon, complete=len(intervals), incomplete=len(rows)-len(intervals),
                 firstHold=dict(results), horizonHeaderMs=distribution(intervals), vss=vss, jointReady=joint,
                 actualDuties=False, actualTransactions=False)

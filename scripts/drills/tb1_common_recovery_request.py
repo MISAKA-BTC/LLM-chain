@@ -453,6 +453,17 @@ def paid_original_window(rounds, short_freeze):
     return dict(closeBlueGap=gap, minimumBlueGap=minimum_gap, fitsEarliestOriginal=gap >= minimum_gap)
 
 
+# Testnet-12 common duties at 24618, profile SHA256 39f25c9b…6522f9.
+# Cross-checked against both native parameter sets in testnet12_tb1_shared.rs.
+PUBLIC_T12_RECOVERY = '161f7c1b5b751f0fc0d71a5adbea46e3470aedd87c522c35c6bbcc6bee9bcb5e'
+
+
+def public_paid_duty(ruleset):
+    if recovery_ruleset(ruleset).hex() == PUBLIC_T12_RECOVERY:
+        return dict(court_clock=dict(notice=3799), post_final=dict(notice_width_daa=3783))
+    return None
+
+
 def paid_final_window(rounds, duty):
     """Necessary funding bound, using the latest legal EXEC close (strictly before release)."""
     latest_close = uint(rounds['EXEC']['releaseFromDaa']) - 1
@@ -1259,6 +1270,8 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
         raise ValueError('no prospective handover before successor preparation')
     review = dict(rolePolicy=policy, scheduleCommitment=schedule.hex(), earliestHandoverDaa=first,
                   lastHandoverBlue=min(c[0] for c in cuts)-2)
+    if paid_duty is None:
+        paid_duty = public_paid_duty(proposal['ruleset'])
     if paid_duty is not None:
         review['initialFinalWindow'] = paid_final_window(old, paid_duty)
         review['rollingFinalWindow'] = paid_final_window(rounds, paid_duty)
@@ -1470,9 +1483,9 @@ def main():
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
     p.add_argument('--preview-rpc-port', type=int, help='ask the testnet-12 node to preview this exact unsigned TB1RCV03 request before exporting it')
     p.add_argument('--preview-pay-address', help='also verify immediate inclusion against a synchronized template for this testnet payout address')
-    p.add_argument('--miner-execution-ms', type=int, default=0, help='minimum time between EXEC publication and Original inclusion for the conditional Final projection')
+    p.add_argument('--miner-execution-ms', type=int, default=0, help='minimum time between the header authenticating EXEC publication and Original inclusion for the conditional Final projection')
     p.add_argument('--panel-replay-ms', type=int, help='include a conditional earliest G14 approval and Final in the timing review using this replay duration')
-    p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with selected testnet-12 history (512 headers for authenticated handover, otherwise 193)')
+    p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with selected testnet-12 history (961 headers for the active public TB1 profile, 512 for other authenticated handovers, otherwise 193)')
     p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
     p.add_argument('--protected-block-mass', type=int, nargs=2, metavar=('COMPUTE', 'TRANSIENT'),
                    help='check guaranteed simultaneous Court and ordinary Mass alongside the full TB1 partition; this does not predict template inclusion time')
@@ -1604,7 +1617,11 @@ def main():
             with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
                 if local and rpc.call('getPalwNodeStatus')['genesisHash'] != genesis:
                     raise ValueError('timing node differs from the selected Devnet genesis')
-                samples = observe_timing(rpc, headers=512 if key_bound else 193, network=network)
+                headers = 512 if key_bound else 193
+                if key_bound and not local and public_paid_duty(proposal['ruleset']) is not None:
+                    # The paid T12 trial has 584 Blue to Ready and 344 DAA through ROLE.
+                    headers = 961
+                samples = observe_timing(rpc, headers=headers, network=network)
                 if not key_bound:
                     depths = publication_depths(rpc, samples[0])
                 if key_bound:

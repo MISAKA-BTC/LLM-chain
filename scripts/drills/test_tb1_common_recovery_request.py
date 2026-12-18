@@ -25,11 +25,11 @@ def proposal():
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
 
 
-def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10, common_expiry=None):
+def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10, common_expiry=None, release_gap=5):
     opening = bytearray()
     for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
         freeze = role_placeholder if purpose == 'ROLE' else bytes.fromhex(plan['rounds'][purpose]['freezePolicy'])
-        opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + close_gap*i, 350 + 5*i, common_expiry or 355 + 5*i) + freeze)
+        opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + close_gap*i, 350 + release_gap*i, common_expiry or 355 + release_gap*i) + freeze)
     opening.extend(struct.pack('<QQ', blue_stride, daa_stride))
     schedule = r.hash_bytes('MISAKA/TB1/common-role/rolling-schedule/v1', opening)
     terms = dict(next_suite='dc'*64, next_schedule=schedule.hex(), service_from_daa=300,
@@ -47,6 +47,25 @@ class CommonRecoveryTest(unittest.TestCase):
         for release in (268, 295):
             with self.subTest(release=release), self.assertRaisesRegex(ValueError, 'precedes PANEL release'):
                 r.paid_final_window(dict(rounds, PANEL=dict(releaseFromDaa=release)), duty)
+
+    def test_public_initial_and_rolling_funded_final(self):
+        plan = proposal()
+        rules = dict(baseConsensusParamsId='4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e',
+                     initialRecoveryActivationDaa=24618, commonRolesActivationDaa=24618,
+                     stagePolicyId=r.ADOPTED_STAGE_POLICY_ID)
+        self.assertIsNone(r.public_paid_duty(plan['ruleset']))
+        plan['ruleset'] = rules
+        terms, opening = continuation(plan)
+        review = r.review_role_continuation(plan, terms, opening)
+        self.assertEqual(review['initialFinalWindow']['latestPossibleFinalDaa'], 265)
+        self.assertEqual(review['rollingFinalWindow']['latestPossibleFinalDaa'], 365)
+        plan['rounds']['PANEL']['releaseFromDaa'] = 266
+        with self.assertRaisesRegex(ValueError, 'precedes PANEL release'):
+            r.review_role_continuation(plan, terms, opening)
+        plan['rounds']['PANEL']['releaseFromDaa'] = 265
+        terms, opening = continuation(plan, release_gap=16)
+        with self.assertRaisesRegex(ValueError, 'precedes PANEL release'):
+            r.review_role_continuation(plan, terms, opening)
 
     def test_native_preview_binds_exact_packet_assignment_ruleset_and_tip(self):
         from unittest.mock import Mock
