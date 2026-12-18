@@ -98,6 +98,43 @@ class Recheck(TestCase):
         rpc.assert_called_once()
         service.assert_called_once()
 
+    def test_restart_issuer_mode_and_evidence_pinned_before_connect(self):
+        from contextlib import nullcontext
+        import testnet12_mad2_restart_reader as reader
+        observed = self.rotate()
+        sessions = {unit: ("ssh", unit) for unit in self.services}
+        args = sessions, self.channels[self.unit].commit, "archive", "pin", self.inputs["release"], self.models
+        self.enterContext(patch.object(reader, "restore", return_value=self.inputs))
+        client = self.enterContext(patch.object(reader.transport, "Transport"))
+        client.return_value.services.return_value = observed
+        rpc = self.enterContext(patch.object(reader.rpc, "connect", return_value=nullcontext(self.channels)))
+        self.enterContext(patch.object(reader.service, "connect", return_value=nullcontext(lambda: deepcopy(self.services))))
+        with self.assertRaisesRegex(ValueError, "require submission"), reader.connect_issuer(*args, model_change=("db", "vote")):
+            pass
+        rpc.assert_not_called()
+        with reader.connect_issuer(*args) as (stage, observe, issuer):
+            self.assertIs(issuer, self.channels[op.IBM])
+            self.assertEqual(signing_point(stage, observe())["tip"], self.cp["block"])
+            self.assertRaisesRegex(ValueError, "different enrollment", observe, submission={"other": True})
+        self.assertEqual(rpc.call_args.kwargs, dict(registered=False, model_points=None))
+        proof = dict(importEpoch=7, nested=dict(value=1))
+        original = deepcopy(proof)
+        points = self.enterContext(patch.object(reader.rpc, "model_points", return_value=["a"*128+":0"]))
+        collect = self.enterContext(patch.object(reader.running, "collect"))
+        with reader.connect_issuer(*args, submission=proof, model_change=("db", "vote")) as (_, observe, issuer):
+            self.assertIs(issuer, self.channels[op.IBM])
+            proof["nested"]["value"] = 2
+            self.assertRaisesRegex(ValueError, "different enrollment", observe, submission=proof)
+            self.assertRaisesRegex(ValueError, "different enrollment", observe, submission=None)
+            collect.assert_not_called()
+            observe()
+            self.assertEqual(collect.call_args.kwargs["submission"], original)
+            collect.call_args.kwargs["submission"]["nested"]["value"] = 3
+            observe()
+            self.assertEqual(collect.call_args.kwargs["submission"], original)
+        points.assert_called_once_with("db", "vote")
+        self.assertEqual(rpc.call_args.kwargs, dict(registered=True, model_points=points.return_value))
+
     def test_restart_pins_fresh_service_and_both_rpc_reads(self):
         observed = self.rotate()
         with self.assertRaisesRegex(ValueError, "wrong successor"):
