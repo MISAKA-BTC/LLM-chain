@@ -93,6 +93,7 @@ class Cutover(TestCase):
     def test_interrupted_native_reads_preserve_only_returned_hosts(self):
         self.channels[self.first].evaluate.side_effect = TimeoutError
         self.assertRaises(TimeoutError, self.run_capture)
+        self.assertTrue((self.archive.path / "rejections.json").is_file())
         self.assertTrue((self.archive.path / "intent.json").is_file())
         for unit in self.channels:
             self.assertEqual((self.archive.path / (unit+".json")).is_file(), unit != self.first)

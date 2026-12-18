@@ -78,11 +78,13 @@ class Native:
     def evaluate(self, raw_tip, activation):
         require(not self.used, "request already consumed")
         self.used = True
+        self.phase = "prepare"
         start = time.monotonic()
         profile, review = setup.prepare(self.original, raw_tip, digest(raw_tip), activation,
                                         manifest=self.manifest)
         live = self.release is not None
         if live:
+            self.phase = "sample"
             # No writes until this service still sees the reviewed tip and candidate.
             report = document(raw_tip)
             svc = self.before["service"]
@@ -92,13 +94,16 @@ class Native:
             with closing(handoff.tip_reader.WsRpc(port=PORTS[self.unit], timeout=30)) as rpc:
                 view = handoff.tip_reader.sample(rpc, matches[0], report["before"]["checkpoint"], False)
             require(same(view, handoff.check_views(report)), "expired local candidate")
+        self.phase = "profile"
         with TemporaryDirectory(dir=launch.NEW) as tmp:
             target = profile_file(launch.NEW if live else Path(tmp), profile)
+            self.phase = "decode"
             native = decode(target, self.seeder)
             pins = dict(node=self.node, seeder=self.seeder, native=digest(native),
                         profile=digest(profile), tip=digest(raw_tip))
             identity, boundary = handoff.check_inputs(self.original, native, pins["native"], profile, pins["profile"])
             handoff.check_tip(document(raw_tip), boundary)
+            self.phase = "preview"
             candidate = handoff.preview(self.unit, self.prepared.script, self.prepared.args, target,
                                         pins["profile"], identity["params"])
             launch.check_file(target, pins["profile"])
@@ -111,7 +116,9 @@ class Native:
                                tipSha256=pins["tip"], **identity, launcherPreviewSha256=digest(candidate.encode()),
                                activationDaa=activation, diagnosticOnly=True, deploymentAuthorized=False,
                                activationAllowed=False, crossingVerified=False)
+                self.phase = "stage"
                 staged = stage(self.unit, pins, self.release, preview, raw_tip, prepared=self.prepared)
+        self.phase = "service"
         after = self.prepared.verify(self.unit, self.node)
         require(same(after, self.before) and same(self.state, bundle.service_unit.observe(self.unit, integrated=False)),
                 "ordinary service changed")
@@ -119,6 +126,22 @@ class Native:
                     activationDaa=activation, stageId=review["stageId"], decodeAndPreviewMs=elapsed,
                     elapsedMs=round(1000 * (time.monotonic()-start)), diagnosticOnly=True,
                     activationAllowed=False, signingAuthorized=False, deploymentAuthorized=False)
+
+
+FAILURES = frozenset(("prepare", "sample", "profile", "decode", "preview", "stage", "service", "moved", "unknown"))
+
+
+def evaluate_once(worker, request):
+    try:
+        return worker.evaluate(bytes.fromhex(request["tip"]), request["activation"])
+    except Exception as exc:
+        phase = getattr(worker, "phase", None)
+        if isinstance(exc, ValueError) and str(exc) in (
+            "different_kernel_owner", "kernel_owner_changed", "expired local candidate",
+            "local_tip_view_changed", "changed_mad2_virtual_parents", "post_state_changed",
+        ):
+            phase = "moved"
+        return dict(rejected=phase if phase in FAILURES else "unknown")
 
 
 def main():
@@ -133,5 +156,5 @@ def main():
     require(len(line) <= 65536 and line.endswith(b"\n"), "wrong request size")
     request = document(line)
     require(set(request) == {"activation", "tip"}, "unexpected operation")
-    result = worker.evaluate(bytes.fromhex(request["tip"]), request["activation"])
+    result = evaluate_once(worker, request)
     print(canonical(result).decode(), flush=True)

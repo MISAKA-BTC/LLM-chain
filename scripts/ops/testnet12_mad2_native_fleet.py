@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 
 import testnet12_mad2_stage as staging
+from testnet12_mad2_native_worker import FAILURES
 import testnet12_mad2_transport as transport
 import testnet12_mad2_window as window
 from testnet12_mad2_balances import verify_four
@@ -78,12 +79,28 @@ def connect(commit, sessions, peers, node, seeder, *, release=None, comparison=N
 def read(channels, tip, activation, *, archive=None):
     def request(unit):
         result = channels[unit].evaluate(tip, activation)
-        if archive is not None:
+        if archive is not None and "rejected" not in result:
             archive.host(unit, result)
         return result
 
     with ThreadPoolExecutor(4) as pool:
-        rows = dict(zip(channels, pool.map(request, channels), strict=True))
+        jobs = {unit: pool.submit(request, unit) for unit in channels}
+    rows, failures = {}, {}
+    for unit, job in jobs.items():
+        if job.exception() is not None:
+            failures[unit] = "unconfirmed"
+            continue
+        row = job.result()
+        if isinstance(row, dict) and "rejected" in row:
+            phase = row["rejected"]
+            failures[unit] = phase if set(row) == {"rejected"} and isinstance(phase, str) and phase in FAILURES else "unknown"
+        else:
+            rows[unit] = row
+    if failures and archive is not None:
+        archive.rejections(failures)
+    if any(isinstance(job.exception(), TimeoutError) for job in jobs.values()):
+        raise TimeoutError("native preflight timed out on " + ", ".join(failures))
+    require(not failures, "native preflight rejected: " + ", ".join(f"{u} {v}" for u, v in failures.items()))
     check_results(rows, activation)
     return rows
 

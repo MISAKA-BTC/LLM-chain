@@ -144,3 +144,25 @@ class NativeFleet(TestCase):
             with fleet.connect("a"*40, {self.unit:["ssh","mock"]}, {self.unit:"b"*64},
                                "c"*64, "d"*64, release=self.f.release):
                 self.fail("unexpected connection")
+
+
+class FailureReport(TestCase):
+    def test_only_fixed_reasons(self):
+        host = Mock(phase="stage")
+        for error, code in [(ValueError("different_kernel_owner"), "moved"), (OSError("private"), "stage")]:
+            host.evaluate.side_effect = error
+            self.assertEqual(worker.evaluate_once(host, dict(tip="ab", activation=1)), dict(rejected=code))
+
+    def test_all_results_retained_on_partial_failure(self):
+        hosts = {u: Mock() for u in "abcd"}
+        hosts["a"].evaluate.side_effect = ValueError("private")
+        hosts["b"].evaluate.return_value = dict(rejected="moved")
+        hosts["c"].evaluate.return_value = dict(rejected="private")
+        hosts["d"].evaluate.return_value = dict(unit="d")
+        archive = Mock()
+        with self.assertRaisesRegex(ValueError, "a unconfirmed, b moved, c unknown"):
+            fleet.read(hosts, b"tip", 1, archive=archive)
+        archive.host.assert_called_once_with("d", dict(unit="d"))
+        archive.rejections.assert_called_once_with(dict(a="unconfirmed", b="moved", c="unknown"))
+        for host in hosts.values():
+            host.evaluate.assert_called_once()

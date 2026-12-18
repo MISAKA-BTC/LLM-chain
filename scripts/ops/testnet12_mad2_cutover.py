@@ -87,7 +87,14 @@ class Archive:
         require(unit in PORTS and result["unit"] == unit and self.receipt is None, "wrong archive service")
         store(self.path, unit + ".json", result)
 
+    def rejections(self, reasons):
+        require(reasons and set(reasons) <= set(PORTS) and self.receipt is None
+                and all(code in fleet.FAILURES or code == "unconfirmed" for code in reasons.values()),
+                "invalid rejection record")
+        store(self.path, "rejections.json", reasons)
+
     def finish(self, final, closing, results, inputs):
+        require(not (self.path / "rejections.json").exists(), "rejected attempt")
         require(self.receipt is None and set(results) == set(PORTS), "wrong or completed archive")
         receipt = dict(**FLAGS, intent=self.pending, hosts={u: digest(row) for u, row in results.items()},
                        final=final, closing=closing)
