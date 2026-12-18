@@ -1082,14 +1082,13 @@ mod tests {
     }
 
     fn run(
-        nodes: &[&Fake],
+        nodes: &[&dyn RemoteNode],
         cfg: &MinerConfig,
         state: &mut MinerState,
         exec: &mut Exec,
         signer: &MlDsaAttemptSigner,
     ) -> Result<StepOutcome, MinerHalt> {
-        let refs: Vec<&dyn RemoteNode> = nodes.iter().map(|n| *n as &dyn RemoteNode).collect();
-        step(&refs, cfg, state, exec, signer, &|_, _, _| true)
+        step(nodes, cfg, state, exec, signer, &|_, _, _| true)
     }
 
     fn pk(s: &MlDsaAttemptSigner) -> Vec<u8> {
@@ -1860,8 +1859,7 @@ mod tests {
         exec: &mut Exec,
         signer: &MlDsaAttemptSigner,
     ) -> Result<StepOutcome, MinerHalt> {
-        let refs: Vec<&dyn RemoteNode> = nodes.iter().map(|n| *n as &dyn RemoteNode).collect();
-        step(&refs, cfg, state, exec, signer, &|_, _, _| true)
+        step(nodes, cfg, state, exec, signer, &|_, _, _| true)
     }
 
     /// The toy signature of these tests: the digest's first three bytes, under the key `pk`.
