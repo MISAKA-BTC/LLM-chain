@@ -5,6 +5,7 @@ No result authorizes a new parent, signature, withdrawal or resend.
 """
 from graphlib import TopologicalSorter
 from hashlib import blake2b, sha256
+import json
 import os
 import stat
 
@@ -62,12 +63,37 @@ def frontier(peer, sink):
     return dict(tips=sorted(tips), parents=sorted(parents), virtual=info["virtualDaaScore"])
 
 
-def history(peer, start, sink, ids, hashes):
+# Four pre-issuance tip inventories from the 1.7B binding observation at DAA 31,890.
+# A tip hash commits its entire past. Only an exact match to this earlier receipt
+# can terminate the side walk before it reaches a selected-chain junction.
+PRE_ISSUE_SHA256 = "c249ccf93f8efc5d09dab6682c7a05e42788071a8c521185fb14b1d9eb44ca6b"
+
+
+def prior_tips(raw):
+    if raw is None:
+        return {}
+    require(sha256(raw).hexdigest() == PRE_ISSUE_SHA256, "wrong pre-issuance receipt")
+    inventories = json.loads(raw, object_pairs_hook=dispatch.gate.unique_object)
+    require(len(inventories) == 4, "incomplete pre-issuance receipt")
+    tips = {}
+    for rows in inventories:
+        for row in rows:
+            key = row["block"]
+            require(digest64(key) and digest64(row["parent"]) and dispatch.gate.uint(row["daa"])
+                    and row["daa"] <= 31890 and dispatch.gate.uint(row["blue"])
+                    and dispatch.gate.uint(row["txs"]) and row["txs"] > 0, "bad pre-issuance tip")
+            if row["chain"] is False:
+                require(same(row, tips.setdefault(key, row)), "inconsistent pre-issuance tip")
+    return tips
+
+
+def history(peer, start, sink, ids, hashes, *, before=None):
     """Verify every acceptance root and body, including merges and the unaccepted tip."""
     require(len(ids) == len(hashes) == len(set(ids)) == len(set(hashes)) == 2
             and all(digest64(h) for h in [start, sink, *ids, *hashes]) and start != sink, "invalid scope")
+    prior_inventory = prior_tips(before)
     cut = frontier(peer, sink)
-    bodies = {}
+    bodies, known = {}, set()
 
     def body(key):
         require(digest64(key), "invalid block")
@@ -88,6 +114,12 @@ def history(peer, start, sink, ids, hashes):
                         (b"MAD2AU01", b"MAD2BD01")), "other enrollment in examined history")
                 leaves.append(bytes.fromhex(signed))
             require(root(leaves, BODY).hex() == block["header"]["hashMerkleRoot"], "body commitment")
+            if key in prior_inventory:
+                prior_row = prior_inventory[key]
+                require(block["verboseData"]["selectedParentHash"] == prior_row["parent"]
+                        and block["header"]["daaScore"] == prior_row["daa"]
+                        and block["header"]["blueScore"] == prior_row["blue"]
+                        and len(leaves) == prior_row["txs"], "changed pre-issuance tip")
             # Drop transaction bodies after verifying them, including large merged blocks.
             bodies[key] = (block["header"]["acceptedIdMerkleRoot"], block["verboseData"],
                            block["header"]["parentsByLevel"][0])
@@ -134,17 +166,24 @@ def history(peer, start, sink, ids, hashes):
         require(view["isChainBlock"] is False and isinstance(parents, list) and parents
                 and all(map(digest64, parents)) and len(parents) == len(set(parents)) and key not in parents
                 and view["selectedParentHash"] in parents, "unresolved side branch")
+        if key in prior_inventory:
+            known.add(key)
+            continue
         side.add(key)
         pending.update(p for p in parents if p not in bodies)
     # Reject circular side ancestry even if every named body was returned.
     TopologicalSorter({key: bodies[key][2] for key in side}).prepare()
     require(frontier(peer, sink) == cut, "changed audit frontier")
-    return dict(origin=start, tip=sink, edges=len(seen)-1, bodies=len(bodies), acceptedIdsChecked=count,
-                matchedTransactions=0, resendAuthorized=False, sideBodies=len(side), priorJunctions=len(anchors), bodyTips=len(cut["tips"]),
-                frontierSha256=sha256(canonical(cut)).hexdigest(), sideSha256=sha256(canonical([sorted(side), sorted(anchors)])).hexdigest())
+    current = dict(cut, tips=sorted(set(cut["tips"]) - known))
+    # Preserve the local inventory separately. Nodes can retain different
+    # historical branches, but must agree on the whole post-issuance view.
+    return dict(origin=start, tip=sink, edges=len(seen)-1, bodies=len(bodies)-len(known), acceptedIdsChecked=count,
+                priorTips=sorted(known),
+                matchedTransactions=0, resendAuthorized=False, sideBodies=len(side), priorJunctions=len(anchors), bodyTips=len(current["tips"]),
+                frontierSha256=sha256(canonical(current)).hexdigest(), sideSha256=sha256(canonical([sorted(side), sorted(anchors)])).hexdigest())
 
 
-def check_peer(host, stage, req, hashes, expected, policy, models):
+def check_peer(host, stage, req, hashes, expected, policy, models, before=None):
     """Run locally on one pinned service. The IBM mailbox is examined twice under the issuer lock."""
     from contextlib import closing, nullcontext
     from palw_fleet_pin import identity, read_checkpoint
@@ -179,7 +218,8 @@ def check_peer(host, stage, req, hashes, expected, policy, models):
                     and all(node[k] == expected[k] for k in follow.gate.IDENTITY)
                     and cp["parentStateRoot"] == cp["palwCommitment"], "unexpected checkpoint")
             tip = cp["block"]
-            trail = history(peer, origin, tip, req["transactionIds"], hashes)
+            trail = history(peer, origin, tip, req["transactionIds"], hashes, before=before)
+            prior = trail.pop("priorTips")
             original = follow.selected(peer, origin)
             require(all(original[k] == req["point"][k] for k in ("parent", "daa", "palwCommitment", "block"))
                     and follow.selected(peer, original["parent"])["daa"] == req["point"]["parentDaa"],
@@ -199,13 +239,14 @@ def check_peer(host, stage, req, hashes, expected, policy, models):
         if host == "IBM":
             require(same(seal, installed(stage, expected, req)), "issuer records changed")
         require(same(service.verify(), expected), "service changed")
-        return dict(seal=seal, result=result)
+        return dict(seal=seal, result=result, priorTips=prior)
 
 
-def reconcile(rows, hashes, mailbox_sha256):
+def reconcile(rows, hashes, mailbox_sha256, *, before=None):
     """Require four identical successful observations and exactly one matching issuer seal."""
     from testnet12_mad2_issuer import HOSTS
     require(set(rows) == set(HOSTS) and all(rows.values()), "need all four services")
+    prior = prior_tips(before)
     expected = dict(hashes=hashes, mailboxSha256=mailbox_sha256, nativeIntentObserved=False,
                     childPointerObserved=False, resendAuthorized=False)
     result = rows["IBM"]["result"]
@@ -213,6 +254,8 @@ def reconcile(rows, hashes, mailbox_sha256):
             and result["inputs"] == 2 and result["ownerCount"] == 4 and result["authorized"] == 0
             and result["phase"] == "boundary_only", "unresolved enrollment")
     for host, row in rows.items():
+        require(isinstance(row["priorTips"], list) and row["priorTips"] == sorted(set(row["priorTips"]))
+                and set(row["priorTips"]) <= prior.keys(), "unrecognized historical tip")
         require(same(row["result"], result) and same(row["seal"], expected if host == "IBM" else None),
                 "inconsistent fleet or issuer evidence")
-    return rows["IBM"]
+    return dict(seal=expected, result=result, priorTipsByHost={host: row["priorTips"] for host, row in rows.items()})

@@ -1,6 +1,7 @@
 """Synthetic selected chain and sealed first-enrollment records only."""
 from copy import deepcopy
 from unittest import TestCase
+from unittest.mock import patch
 
 import test_testnet12_mad2_dispatch as fixture
 import test_testnet12_selected_carrier as carrier
@@ -110,6 +111,24 @@ class Audit(TestCase):
         anchor["header"]["hashMerkleRoot"] = h(10)
         self.assertRaisesRegex(ValueError, "body commitment", self.scan)
 
+    def test_earlier_inventory_is_exact_and_does_not_hide_subsequent_blocks(self):
+        self.add_side()
+        b = self.chain.blocks[h(6)]
+        b["header"].update(daaScore=31888, blueScore=20)
+        row = dict(chain=False, block=h(6), parent=h(2), daa=31888, blue=20, txs=1)
+        before = audit.canonical([[row]] * 4)
+        def read():
+            return audit.history(self.chain.peer, h(1), h(4), [h(31), h(32)], [h(33), h(34)], before=before)
+        self.assertRaisesRegex(ValueError, "wrong pre-issuance", read)
+        with patch.object(audit, "PRE_ISSUE_SHA256", audit.sha256(before).hexdigest()):
+            result = read()
+            self.assertEqual((result["priorTips"], result["sideBodies"]), ([h(6)], 2))
+            b["header"]["daaScore"] -= 1
+            self.assertRaisesRegex(ValueError, "changed pre-issuance", read)
+            b["header"]["daaScore"] += 1
+            b["transactions"][0]["mass"] += 1
+            self.assertRaisesRegex(ValueError, "transaction data", read)
+
     def test_cycle_or_unlinked_side_view(self):
         self.add_side()
         branch = self.chain.blocks[h(6)]
@@ -159,11 +178,14 @@ class Audit(TestCase):
     def test_require_four_consistent_reads_and_only_ibm_seal(self):
         from testnet12_mad2_issuer import HOSTS
         result = dict(trail=self.scan(), inputs=2, ownerCount=4, authorized=0, phase="boundary_only")
-        rows = {host: dict(result=deepcopy(result), seal=None) for host in HOSTS}
+        rows = {host: dict(result=deepcopy(result), seal=None, priorTips=[]) for host in HOSTS}
         hashes, mailbox = [h(33), h(34)], "51"*32
         rows["IBM"]["seal"] = dict(hashes=hashes, mailboxSha256=mailbox, nativeIntentObserved=False,
                                    childPointerObserved=False, resendAuthorized=False)
-        self.assertEqual(audit.reconcile(rows, hashes, mailbox), rows["IBM"])
+        self.assertEqual(audit.reconcile(rows, hashes, mailbox)["result"], result)
+        rows["IBM"]["priorTips"] = [h(11)]
+        self.assertRaisesRegex(ValueError, "unrecognized", audit.reconcile, rows, hashes, mailbox)
+        rows["IBM"]["priorTips"] = []
         self.assertRaises(ValueError, audit.reconcile, {"IBM": rows["IBM"]}, hashes, mailbox)
         self.assertRaises(ValueError, audit.reconcile, rows, hashes[::-1], mailbox)
         rows["seat5"]["result"]["inputs"] = 1
