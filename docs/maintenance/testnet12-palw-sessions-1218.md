@@ -45,6 +45,13 @@
 - 修正範囲、受入試験、起動設定、互換性と復旧手順が揃ったところでソースを固定する。能力のある既存環境とキャッシュを使い、対象をまとめて一括ビルド。埋込commit・SHA256、回帰、合意・資産・二重払い防止・DB互換と復帰手順の確認後、承認範囲で公開する。
 - 更新不要、Fence不要のツール・配布物、合意の発効を分ける。関連する合意変更は互換なものを原則selected DAA＋100に集約する。[RFC-0007 §16.1](../rfc/0007-bft-model-admission.md)の限定初回発効点は独立させ、直前の実親が確定するまで仮日程を発効入力にしない。自然受賞・長期観測は個々の更新と並行する。
 
+<a id="base369"></a>
+## 旧BASE 15件の実行結果を再現　12月18日 23:37 JST
+
+[実行記録](../evidence/palw/testnet12-fence-30835-rc1/base-replay-369.json)。[32,050の状態と元ヘッダー](#award368)を復元した legacy.json のSHA256を[前回記録](../evidence/palw/testnet12-fence-30835-rc1/award-clock-368.json)と照合。[再実行ツール](../../scripts/ops/testnet12_base_replay.rs) 798edbb19e に標準入力で渡した。Macの既存ライブラリで型の合う組を選び、[内蔵BASE-0](../../misaka/palw/base0/src/backend.rs)で標準のJobアンカーと元ヘッダー時点のprefill設定から15個の異なるJobを再構成。execute_for_verdict の実行、トレース、出力の各rootが全15件で台帳と一致した。3種類のroot、アンカー、artifact、class、prefillの改変をそれぞれ拒否。
+
+[監査worker](../../kaspad/src/palw_audit_duty.rs)の役務と独立したオフライン再実行。公開15件の追加監査には適格な独立運用者の通常再実行、署名・手数料・台帳受理が必要。その後に元契約のFinalと認証、時計の加算、個別支払を追う。現時点で追加受領、署名、送信、公開設定変更なし。
+
 <a id="award368"></a>
 ## 即時受賞の時計と旧BASEの監査役務　12月18日 23:34 JST
 

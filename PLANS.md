@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 23:37 JST　旧BASEの再実行](docs/maintenance/testnet12-palw-sessions-1218.md#base369)　[Macの結果](docs/maintenance/../evidence/palw/testnet12-fence-30835-rc1/base-replay-369.json)で15件とも3種類のrootが一致。追加監査の公開受領は未確認。
+
 [12月18日 23:34 JST　即時受賞の時計と旧BASE監査](docs/maintenance/testnet12-palw-sessions-1218.md#award368)　[第2回](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)で署名前の時計表示を統合。成熟停止中の即時受賞と後続認証を区別する。
 
 [12月18日 23:17 JST　旧Panel報酬と担保](docs/maintenance/testnet12-palw-sessions-1218.md#income367)　[第2回の検査](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)で旧契約の成熟再開と新規決済を別に確認する。
