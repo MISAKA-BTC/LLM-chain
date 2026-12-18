@@ -7,6 +7,8 @@
 
 12月19日 00:36 JST、[第1回Linux配布物3点](../evidence/palw/testnet12-fence-30835-rc1/linux-release-398.json)の作成に成功。release 5時間34分05秒。実ファイルのSHA256、埋込コミット、ビルド記録を照合。ノードとCLIの最大参照GLIBCは2.39、DNSシーダーは2.34。ビルド機は旧版7ad4e4638で再起動し、実行ファイルのSHA256を照合した。[旧版4台の再合流](../evidence/palw/testnet12-fence-30835-rc1/ordinary-rejoin-398.json)を確認。[DB互換性検査](../evidence/palw/testnet12-fence-30835-rc1/linux-db-399.json)に合格。公開切替は未実施。
 
+**12月19日 00:49 JST**　[Linux RC3公開](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3)。main `155afc95fe`、ビルド元 `d5390e9316`。[全7ファイルを公開後に取得しサイズ・SHA256確認](../evidence/palw/testnet12-fence-30835-rc1/rc3-public-399.json)。通常設定でのノード参加用。公開4台の稼働版は7ad4e4638。空DBからの全履歴同期、MAD2初回登録、通常LLM採掘と有償Claimは未実証。
+
 12月19日 00:18 JST、初回のノードとCLIは生成済み。DNSシーダーのビルド中。通常版3台の選択DAA・仮想DAAは32,069で一致し、追跡残高も基準値に一致。ビルド用の1台が停止中のため4台検査が配布を拒否することも確認した。復帰後に4台で再測定する。観測JSONのSHA256は `c7c4da46598e36669df928320bc086e2db5752f84e719fd60b0104ae0b8bec18`。同期時の送信容量不足への対応（45e4389c03、102b79e32a、8a6fb8872a）は第2回の統合対象。
 
 | 配備の目安 | まとめる作業 | 公開網での判定と次の判断 |
