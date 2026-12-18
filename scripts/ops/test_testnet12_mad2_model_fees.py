@@ -1,0 +1,301 @@
+"""Exercise a synthetic Mac budget and a separate issuer directory. Never signs a network request."""
+from copy import deepcopy
+from hashlib import sha256, sha3_512
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
+from unittest.mock import Mock, patch
+
+import smol_admission_carriers as c
+import smol_fee_budget as budget
+import testnet12_mad2_model_fees as m
+from testnet12_mad2_issuer import UNITS
+from testnet12_mad2_ballots import message, SIGN
+try:
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
+except ImportError:
+    MLDSA87PrivateKey = None
+
+
+def point(key):
+    tx, i = key.split(":")
+    return dict(transactionId=tx, index=int(i))
+
+
+def tx(key, amount, payload):
+    return dict(subnetworkId="4b"+"00"*19, payload=payload.hex(),
+                inputs=[dict(previousOutpoint=point(key), signatureScript="01")],
+                outputs=[dict(value=amount, scriptPublicKey=c.SCRIPT)])
+
+
+@skipUnless(MLDSA87PrivateKey, "requires isolated ML-DSA-87 keys")
+class ModelPayments(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.db = self.root / "controller.sqlite"
+        self.base = self.root / "issuer"
+        self.base.mkdir(mode=0o700)
+        self.enterContext(patch.object(m, "BASE", self.base))
+        self.keys = [MLDSA87PrivateKey.generate() for _ in range(4)]
+        self.manifest = self.root / "roster"
+        self.manifest.write_bytes(m.canonical(dict(mad2TermsHex="21"*64+"00"*7+"01"+"23"*8+"00000001"+"".join(
+            k.public_key().public_bytes_raw().hex() for k in self.keys))))
+        self.enterContext(patch.object(c, "SERVICE_MANIFEST", sha256(self.manifest.read_bytes()).hexdigest()))
+        self.enterContext(patch.object(m, "SERVICE_SEATS", self.manifest))
+        self.authority = m.roster(self.manifest.read_bytes())[0]
+        self.candidate = Path(__file__).resolve().parents[2]/"docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json"
+        self.parent, self.tip, self.reg, self.binding_block = ("11"*64, "12"*64, "13"*64, "14"*64)
+        self.eid, self.cid, self.pid, self.did, self.vid = [f"{i:02x}"*64 for i in range(51, 56)]
+        self.terms = dict(proposalId="25"*64, deadlineExclusive=32120)
+        self.frozen = dict(self.authority, block=self.reg)
+        self.model = dict(model=c.CLASS, stopped=False, pendingAdmissionOpening=None)
+        self.blocks = {}
+        self.coins = {}
+        self.seeds = []
+        self.fault = None
+        self.native_calls = []
+        self.rpc = SimpleNamespace(call=self.call)
+        self.install_originals()
+        self.enterContext(patch.object(c, "selected_admission", side_effect=lambda rpc: (self.tip,
+            dict(authority=self.frozen, model=self.model, selectedDaa=32101, nowDaa=32102))))
+        self.enterContext(patch.object(c, "snapshot", side_effect=lambda *a, **k: (32100, self.tip, 32102)))
+        self.enterContext(patch.object(c, "spendable", side_effect=lambda rpc, fees, **kwargs:
+            {c.point(f["point"]): deepcopy(self.coins[c.point(f["point"])]) for f in fees if c.point(f["point"]) in self.coins}))
+        self.cli = Mock()
+        self.cli.first = dict(activation_daa=32000)
+        self.cli.pinned_command.side_effect = lambda name, tip: ["test", name, tip]
+        self.cli.review_parent.side_effect = lambda *a, **kw: dict(self.authority, reviewDaa=32101,
+            selectedParent=self.parent, consensusParamsId="a1"*32, consensusScheduleId="a2"*32,
+            coinbaseSpendMaturityDaa=600, bindingReview=dict(activeRegistrant=dict(outpoint=c.REGISTRANT_BOND, address=c.ADDRESS)))
+        self.enterContext(patch.object(c, "EnrollmentCli", return_value=self.cli))
+        self.enterContext(patch.object(m.subprocess, "run", side_effect=self.native))
+
+    def add_block(self, block, parent, ids, transactions):
+        self.blocks[block] = dict(header=dict(hash=block, daaScore=32069), verboseData=dict(
+            isChainBlock=True, selectedParentHash=parent), transactions=[dict(deepcopy(t), verboseData=dict(transactionId=i))
+            for i, t in zip(ids, transactions, strict=True)])
+        for i, t in zip(ids, transactions, strict=True):
+            self.coins[i+":0"] = dict(amount=t["outputs"][0]["value"], blockDaaScore=32070,
+                                      scriptPublicKey=c.SCRIPT, isCoinbase=False)
+
+    def install_originals(self):
+        data = self.candidate.with_name("testnet12-smollm2-initial-binding.borsh").read_bytes()
+        payload = bytes.fromhex("0100af")+data+struct.pack("<I", 4627)+bytes(4627)
+        binding = tx(m.BINDING_INPUT, c.ROOTS[m.BINDING_INPUT]-m.LIMITS["binding"], payload)
+        self.add_block(self.binding_block, "08"*64, [m.BINDING], [binding])
+        self.blocks[self.binding_block]["verboseData"]["isChainBlock"] = False
+        self.accepting, self.before, self.child = "15"*64, "16"*64, "17"*64
+        self.add_block(self.accepting, self.before, [], [])
+        self.add_block(self.child, self.accepting, [], [])
+        self.blocks[self.accepting]["verboseData"].update(mergeSetBluesHashes=[], mergeSetRedsHashes=[self.binding_block])
+        self.accepted_ids = [m.BINDING]
+        budget.reserve(self.db, [("binding", m.BINDING, m.BINDING_INPUT, m.LIMITS["binding"])])
+        enrollment = tx(m.ENROLLMENT_INPUT, c.ROOTS[m.ENROLLMENT_INPUT]-m.LIMITS["enrollment"], c.TAGS["enrollment"])
+        consent = tx(c.CONSENT_FEE_INPUT, c.CONSENT_INPUT_SOMPI-c.CONSENT_FEE_CAP, b"MAD2BD01")
+        envelope = dict(genesis=c.TESTNET12_GENESIS, source_parent="09"*64, pinned_block="10"*64,
+                        transactions=[enrollment, consent])
+        companion = dict(transactionId=self.cid, feeInput=c.CONSENT_FEE_INPUT, inputSompi=c.CONSENT_INPUT_SOMPI,
+                         feeSompi=c.CONSENT_FEE_CAP)
+        packet = dict(self.authority, transactionId=self.eid, selectedParent=envelope["source_parent"],
+                      templateParent=envelope["pinned_block"], transaction=enrollment, signedStage=envelope,
+                      committeeConsent=companion)
+        budget.reserve(self.db, [("enrollment", self.eid, m.ENROLLMENT_INPUT, m.LIMITS["enrollment"])],
+                       signed_transactions={self.eid: enrollment}, packet=packet)
+        self.add_block(self.reg, envelope["pinned_block"], [self.eid, self.cid], envelope["transactions"])
+        pair = dict(receipt=dict(transactionId=self.eid, committeeConsentTransactionId=self.cid), envelope=envelope)
+        m.retained(self.base/"first-signed-pair.json", m.canonical(pair))
+
+    def call(self, name, args=None):
+        if name == "getInfo":
+            return dict(p2pId="IBM")
+        if name == "getBlock":
+            return dict(block=self.blocks[args["hash"]])
+        if name == "getBlockDagInfo":
+            return dict(sink=self.tip)
+        if name == "getVirtualChainFromBlock":
+            if args["startHash"] == self.before:
+                return dict(addedChainBlockHashes=[self.accepting, self.child, self.tip], removedChainBlockHashes=[],
+                            acceptedTransactionIds=[dict(acceptingBlockHash=self.accepting,
+                                                         acceptedTransactionIds=self.accepted_ids)])
+            ids = [t["verboseData"]["transactionId"] for t in self.blocks[args["startHash"]]["transactions"]]
+            return dict(addedChainBlockHashes=[self.tip], removedChainBlockHashes=[],
+                        acceptedTransactionIds=[dict(acceptingBlockHash=self.tip, acceptedTransactionIds=ids)])
+        self.fail(name)
+
+    def observe(self):
+        sample = dict(checkpoint=dict(block=self.tip, parent=self.parent, parentDaa=32100,
+                                      palwCommitment="66"*64, daa=32101),
+                      nodes=[dict(peer=h, sink=self.tip, virtualDaa=32102) for h in UNITS])
+        pair = dict(ownerSignaturesIndependentlyVerified=True, matchedSeats=4, enrollmentId=self.eid,
+                    consentId=self.cid, manifestSha256=c.SERVICE_MANIFEST)
+        return dict(before=sample, after=deepcopy(sample), matchingPeers=4, matchedServices=4,
+                    history=dict(phase="registered", pair=pair, registrationBlock=self.reg),
+                    serviceObservations={u: dict(unit=u, service=dict(peer=h)) for h, u in UNITS.items()})
+
+    def native(self, command, *, stdin, check, stdout):
+        request = m.document(Path(command[-3]).read_bytes())
+        self.native_calls.append(command[1])
+        if self.fault == "partial":
+            raise OSError("interrupted")
+        result = dict(point=self.parent, selectedParent=self.parent, reviewDaa=32101, deadlineExclusive=32120)
+        if "fees" in request:
+            candidate = c.pinned_candidate(self.candidate)
+            disclosure = bytes.fromhex(candidate["programDisclosureHex"])
+            ref = sha3_512(b"MISAKA/MAD2/registered-hex64/v1"+bytes.fromhex(c.CLASS+c.INVENTORY+c.CONTAINER)+disclosure).hexdigest()
+            self.opening = dict(artifactRoot=c.INVENTORY, registrationRef=ref, descriptor=candidate["descriptor"],
+                                kernelContract="75"*64, generation=1)
+            terms = bytes.fromhex(request["proposalId"]+c.CLASS+c.INVENTORY+ref+c.CONTAINER+"ffff"+"00"*(37*64)
+                                  +candidate["descriptor"]+"75"*64+"00"+self.authority["policy"])+struct.pack("<QQQ", 1, 1, 32120)
+            commitment = sha3_512(b"MISAKA/private/MAD2/MODEL_ADMISSION/proposal/v2"+bytes.fromhex(
+                self.reg+self.authority["rosterMarker"])+terms).hexdigest()
+            payloads = [c.TAGS["proposal"]+terms, c.TAGS["disclosure"]+disclosure]
+            fees = request["fees"]
+            result.update(proposalId=request["proposalId"], descriptor=candidate["descriptor"], generation=1,
+                          commitment=commitment, transactionIds=[self.pid, self.did])
+        else:
+            marker, payload = m.verify_quorum(self.manifest.read_bytes(), request)
+            payloads = [bytes.fromhex(payload)]
+            fees = [request["operation"]["funding"]]
+            result.update(anchor=request["anchor"], commitment=request["expectedCommitment"], yes=True,
+                          decisionMarker=marker, transactionId=self.vid)
+        self.seeds.extend(f["payer_seed"] for f in fees)
+        result["transactions"] = [tx(c.point(f["point"]), f["output"]["value"]-f["fee_cap"], p)
+                                  for f, p in zip(fees, payloads, strict=True)]
+        dest = Path(command[-1])
+        m.retained(dest, m.canonical(dict(genesis=c.TESTNET12_GENESIS, pinned_block=self.tip,
+                                         source_parent=self.parent, transactions=result["transactions"])))
+        stdout.write(m.canonical(result))
+        if self.fault == "spent":
+            self.coins.pop(m.BINDING+":0")
+
+    def transport(self, host, service, action, raw):
+        self.assertEqual((host, action), ("IBM", "model-fees"))
+        with self.assertRaises(BlockingIOError), budget.fee_writer(self.db, preparing=True):
+            self.fail("second writer")
+        args = SimpleNamespace(db=None, parent=self.parent, header="66"*64, manifest=self.manifest, candidate=self.candidate)
+        with TemporaryDirectory(dir=self.root) as work:
+            reply = m.issue(args, self.rpc, m.document(raw), Path(work))
+        if self.fault == "lost":
+            raise TimeoutError
+        if self.fault == "modified":
+            result = m.document(reply)
+            result["transactions"][0]["payload"] += "00"
+            return m.canonical(result)
+        return reply
+
+    def reserve(self, stage="proposal"):
+        return m.reserve(SimpleNamespace(db=self.db, candidate=self.candidate), stage, self.terms, self.binding_block, self.accepting,
+                         rpc=self.rpc, observe=self.observe, invoke=self.transport)
+
+    def test_full_assembly_with_two_lost_responses(self):
+        self.fault = "lost"
+        self.assertRaises(TimeoutError, self.reserve)
+        self.fault = "modified"
+        self.assertRaises(ValueError, self.reserve)
+        self.assertRaises(ValueError, budget.lookup, self.db, "proposal")
+        self.fault = None
+        proposal = self.reserve()
+        self.assertRaisesRegex(ValueError, "already reserved", self.reserve)
+        self.assertEqual(budget.heartbeat_packet(self.db, "proposal")["transactions"], proposal["transactions"])
+        self.add_block("b1"*64, self.tip, proposal["transactionIds"], proposal["transactions"])
+        self.parent, self.tip = "b1"*64, "b2"*64
+        self.model.update(pendingAdmissionAuthority=self.frozen, pendingAdmissionOpening=self.opening,
+                          latestProposal=dict(state="VOTING", anchor=self.parent, generation=1, deadlineExclusive=32120))
+        digest = message(proposal["commitment"], self.parent, True)
+        votes = [dict(slot=i, signatureHex=self.keys[i].sign(digest, SIGN).hex()) for i in (0, 2, 3)]
+        self.terms = dict(anchor=self.parent, expectedCommitment=proposal["commitment"], yes=True,
+                          operation=dict(action="assemble", votes=votes))
+        self.fault = "lost"
+        self.assertRaises(TimeoutError, self.reserve, "vote")
+        self.fault = None
+        vote = self.reserve("vote")
+        self.assertEqual(len(self.native_calls), 2)
+        self.assertEqual(self.seeds, [m.PAYER]*3)
+        self.assertEqual(budget.heartbeat_packet(self.db, "vote")["transaction"], vote["transaction"])
+        self.assertEqual(sum(budget.lookup(self.db, stage)["fee"] for stage in m.LIMITS), budget.TOTAL)
+        self.assertEqual([budget.lookup(self.db, stage)["outpoint"] for stage in ("proposal", "disclosure", "vote")],
+                         [v+":0" for v in (m.BINDING, self.eid, self.pid)])
+
+    def test_no_resigning_after_interruption(self):
+        self.fault = "partial"
+        self.assertRaises(OSError, self.reserve)
+        self.fault = None
+        self.assertRaises(FileNotFoundError, self.reserve)
+        self.assertEqual(len(self.native_calls), 1)
+
+    def test_unspent_change_required_through_completion(self):
+        self.fault = "spent"
+        self.assertRaises(ValueError, self.reserve)
+        self.assertRaises(ValueError, budget.lookup, self.db, "proposal")
+        self.assertRaises(ValueError, self.reserve)
+        self.assertEqual(len(self.native_calls), 1)
+
+    def test_original_intent_and_outputs_cannot_be_replaced(self):
+        self.fault = "lost"
+        self.assertRaises(TimeoutError, self.reserve)
+        self.fault = None
+        with patch.dict(self.terms, proposalId="54"*64):
+            self.assertRaisesRegex(ValueError, "different model signing intent", self.reserve)
+        (self.base/"first-model-proposal"/"packet.json").write_bytes(b"{}")
+        self.assertRaisesRegex(ValueError, "changed after signing", self.reserve)
+        self.assertEqual(len(self.native_calls), 1)
+
+    def test_no_unauthorized_terms_or_wrong_ancestry(self):
+        with patch.dict(self.terms, fees=[]):
+            self.assertRaises(ValueError, self.reserve)
+        with patch.dict(self.terms, deadlineExclusive=32102):
+            self.assertRaises(ValueError, self.reserve)
+        self.blocks[self.binding_block]["transactions"][0]["outputs"][0]["value"] += 1
+        self.assertRaises(ValueError, self.reserve)
+        self.assertFalse(self.native_calls)
+
+    def test_changed_tip_preserves_original_point_and_rejects_reorg(self):
+        self.fault = "lost"
+        self.assertRaises(TimeoutError, self.reserve)
+        self.fault = None
+        original, parent = self.tip, self.parent
+        self.add_block(original, parent, [], [])
+        self.blocks[original]["header"]["daaScore"] = 32101
+        self.parent, self.tip = original, "36"*64
+        with patch.dict(self.blocks[original]["verboseData"], isChainBlock=False):
+            self.assertRaisesRegex(ValueError, "no longer selected", self.reserve)
+        proposal = self.reserve()
+        self.assertEqual((proposal["templateParent"], proposal["selectedParent"]), (original, parent))
+        self.assertEqual(len(self.native_calls), 1)
+
+    def test_merge_carrier_requires_unique_selected_acceptance(self):
+        selected = self.blocks[self.accepting]["verboseData"]
+        with patch.dict(selected, isChainBlock=False):
+            self.assertRaisesRegex(ValueError, "binding acceptance", self.reserve)
+        with patch.dict(selected, mergeSetRedsHashes=[]):
+            self.assertRaisesRegex(ValueError, "mergeset", self.reserve)
+        for ids in ([], [m.BINDING, m.BINDING]):
+            with patch.object(self, "accepted_ids", ids):
+                self.assertRaisesRegex(ValueError, "accepted exactly once", self.reserve)
+        with patch.dict(self.blocks[self.child]["verboseData"], selectedParentHash=self.before):
+            self.assertRaisesRegex(ValueError, "wrong child", self.reserve)
+        self.assertFalse(self.native_calls)
+
+    def test_recovery_rejects_a_substituted_journal_directory(self):
+        self.fault = "lost"
+        self.assertRaises(TimeoutError, self.reserve)
+        self.fault = None
+        root = self.base/"first-model-proposal"
+        root.rename(self.root/"outside")
+        root.symlink_to(self.root/"outside", target_is_directory=True)
+        self.assertRaisesRegex(ValueError, "unsafe MAD2 custody", self.reserve)
+        self.assertEqual(len(self.native_calls), 1)
+
+    def test_no_signing_for_another_candidate_or_unconfirmed_change(self):
+        wrong = self.root/"candidate.json"
+        wrong.write_bytes(self.candidate.read_bytes()+b" ")
+        with patch.object(self, "candidate", wrong):
+            self.assertRaisesRegex(ValueError, "different approved", self.reserve)
+        for key in (m.BINDING+":0", self.eid+":0"):
+            with patch.dict(self.coins[key], isCoinbase=True):
+                self.assertRaisesRegex(ValueError, "incorrect model change", self.reserve)
+            with patch.dict(self.coins[key], blockDaaScore=32100):
+                self.assertRaisesRegex(ValueError, "fee input confirmation", self.reserve)
+        self.assertFalse(self.native_calls)

@@ -70,6 +70,17 @@ class Issuer(TestCase):
         self.assertEqual(args.cli, op.bundle.ROOT / "misaka")
         self.custody.assert_called_once_with(Path(op.PAYER))
 
+    def test_only_ibm_can_prepare_model_fees(self):
+        prepare = self.enterContext(patch("testnet12_mad2_model_fees.issue", return_value=b"model"))
+        self.assertRaisesRegex(ValueError, "wrong fee host", op.execute, "Host95", self.pins,
+                               dict(self.expected, unit=op.UNITS["Host95"]), "model-fees", op.canonical(dict(tip=self.tip)))
+        prepare.assert_not_called()
+        self.enterContext(patch.object(op, "pinned_carriage", return_value=dict(parent="03"*64, root="04"*64)))
+        self.enterContext(patch.object(op.carriers, "block", return_value=dict(header=dict(palwStateRoot="04"*64))))
+        self.assertEqual(self.execute("model-fees"), b"model")
+        self.assertIsNone(prepare.call_args.args[0].db)
+        self.custody.assert_called_once_with(Path(op.PAYER))
+
     def test_ballot_action_routes_only_the_local_slot(self):
         import testnet12_mad2_ballots as ballots
         freeze = self.enterContext(patch.object(op.carriers, "freeze_file"))

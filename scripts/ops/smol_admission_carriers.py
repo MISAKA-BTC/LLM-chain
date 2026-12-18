@@ -456,44 +456,21 @@ def _verify_binding(args, rpc, reviewed=None, point=None):
             freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
             review = read_admission(args, manifest, rpc, parent_daa)
     check_binding(review, 'verify-binding')
-    accepted = block(rpc, args.accepting_block)
-    verbose = accepted['verboseData']
-    require(accepted['header']['hash'] == args.accepting_block and verbose['isChainBlock'] is True
-            and args.accepting_block != tip, 'binding acceptance must be in the reviewed parent history')
-    parent = verbose['selectedParentHash']
-    require(args.carrier_block in [parent, *verbose['mergeSetBluesHashes'], *verbose['mergeSetRedsHashes']],
-            'binding carrier is outside the accepting mergeset')
-    chain = rpc.call('getVirtualChainFromBlock', dict(startHash=parent, includeAcceptedTransactionIds=True,
-                                                      minConfirmationCount=None))
-    require(not chain['removedChainBlockHashes'] and chain['addedChainBlockHashes'][:1] == [args.accepting_block],
-            'binding acceptance left the selected chain')
-    ids = [txid for row in chain['acceptedTransactionIds'] if row['acceptingBlockHash'] == args.accepting_block
-           for txid in row['acceptedTransactionIds']]
-    txid = reservation['txid']
-    require(ids.count(txid) == 1, 'reserved binding transaction was not accepted exactly once')
-    body = block(rpc, args.carrier_block, True)
-    matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
-    require(body['header']['hash'] == args.carrier_block and len(matches) == 1
-            and matches_binding(bytes.fromhex(matches[0]['payload'])), 'reserved binding carrier differs')
-    source, change = payment(matches[0])
-    require(source == reservation['outpoint'] and source in ROOTS and
-            0 < ROOTS[source] - change == reservation['fee'] <= LIMITS['binding'], 'binding source or actual fee differs')
-    added = chain['addedChainBlockHashes']
-    require(len(added) >= 2, 'missing child commitment for the binding post-state')
-    child = block(rpc, added[1])
-    require(child['header']['hash'] == added[1] and child['verboseData']['selectedParentHash'] == args.accepting_block,
-            'wrong child for binding post-state')
+    accepted, child, ids, body, match, change = binding_acceptance(
+        rpc, args.carrier_block, args.accepting_block, tip, reservation)
+    parent = accepted['verboseData']['selectedParentHash']
+    txid, source = reservation['txid'], reservation['outpoint']
     extra = {}
     if reviewed is not None:
         extra['bindingTransition'] = binding_transition(args, rpc, tip, review['reviewDaa'], accepted, child,
-                                                        ids, body, matches[0])
+                                                        ids, body, match)
     else:
         with TemporaryDirectory() as temp:
             directory = Path(temp)
             manifest = directory / 'manifest.json'
             freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
             before = binding_at_header(args, rpc, accepted['header'], parent, manifest, directory)
-            after = (review['bindingReview'] if args.parent == args.accepting_block and tip == added[1]
+            after = (review['bindingReview'] if args.parent == args.accepting_block and tip == child['header']['hash']
                      else binding_at_header(args, rpc, child['header'], args.accepting_block, manifest, directory))
         require(before['class'] == CLASS and before['inventory'] == INVENTORY and before['container'] is None,
                 'class already bound or differs before the reserved transaction')
@@ -504,8 +481,40 @@ def _verify_binding(args, rpc, reviewed=None, point=None):
     return dict(selectedTip=tip, selectedParent=args.parent, stateCommitment=args.header, model=CLASS,
                 container=CONTAINER, transactionId=txid, carrierBlock=args.carrier_block, acceptingBlock=args.accepting_block,
                 beforeCommitment=accepted['header']['palwStateRoot'], afterCommitment=child['header']['palwStateRoot'],
-                postStateHeader=added[1], acceptingDaa=accepted['header']['daaScore'], feeInput=source, feeSompi=reservation['fee'],
+                postStateHeader=child['header']['hash'], acceptingDaa=accepted['header']['daaScore'], feeInput=source, feeSompi=reservation['fee'],
                 changeOutpoint=txid + ':0', changeSompi=change, **extra)
+
+
+def binding_acceptance(rpc, carrier, accepting, tip, reservation):
+    """The carrier may be a merge block. Its acceptance must be selected and committed."""
+    accepted = block(rpc, accepting)
+    verbose = accepted['verboseData']
+    require(accepted['header']['hash'] == accepting and verbose['isChainBlock'] is True
+            and accepting != tip, 'binding acceptance must be in the reviewed parent history')
+    parent = verbose['selectedParentHash']
+    require(carrier in [parent, *verbose['mergeSetBluesHashes'], *verbose['mergeSetRedsHashes']],
+            'binding carrier is outside the accepting mergeset')
+    chain = rpc.call('getVirtualChainFromBlock', dict(startHash=parent, includeAcceptedTransactionIds=True,
+                                                      minConfirmationCount=None))
+    require(not chain['removedChainBlockHashes'] and chain['addedChainBlockHashes'][:1] == [accepting],
+            'binding acceptance left the selected chain')
+    ids = [txid for row in chain['acceptedTransactionIds'] if row['acceptingBlockHash'] == accepting
+           for txid in row['acceptedTransactionIds']]
+    txid = reservation['txid']
+    require(ids.count(txid) == 1, 'reserved binding transaction was not accepted exactly once')
+    body = block(rpc, carrier, True)
+    matches = [tx for tx in body['transactions'] if tx['verboseData']['transactionId'] == txid]
+    require(body['header']['hash'] == carrier and len(matches) == 1
+            and matches_binding(bytes.fromhex(matches[0]['payload'])), 'reserved binding carrier differs')
+    source, change = payment(matches[0])
+    require(source == reservation['outpoint'] and source in ROOTS and
+            0 < ROOTS[source] - change == reservation['fee'] <= LIMITS['binding'], 'binding source or actual fee differs')
+    added = chain['addedChainBlockHashes']
+    require(len(added) >= 2, 'missing child commitment for the binding post-state')
+    child = block(rpc, added[1])
+    require(child['header']['hash'] == added[1] and child['verboseData']['selectedParentHash'] == accepting,
+            'wrong child for binding post-state')
+    return accepted, child, ids, body, matches[0], change
 
 
 def binding_preflight(args, rpc):
@@ -718,7 +727,7 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cl
                                       feeSompi=coin['amount'] - change['value']))
 
 
-def funded_model_packet(cli, stage, tip, manifest, candidate, checked, reviewed, request, opening):
+def funded_model_packet(cli, stage, tip, manifest, candidate, checked, reviewed, request, opening, *, journal=None):
     # Only package an already signed ballot. The CLI never opens a member
     # key in prepare-mad2-model-quorum. Both commands sign registrant fees.
     proposal = stage == 'proposal'
@@ -735,7 +744,11 @@ def funded_model_packet(cli, stage, tip, manifest, candidate, checked, reviewed,
     else:
         cmd = cli.pinned_command('prepare-mad2-model-quorum', tip) + ['--manifest', str(manifest)]
     cmd += ['--request', str(checked), '--output-packet', str(output)]
-    result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
+    if journal is not None:
+        result = journal(stage, cmd, request, tip, reviewed, output)
+    else:
+        require(getattr(cli, 'release', None) is None, 'first model payments require the original issuer journal')
+        result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
     envelope = json.loads(output.read_bytes())
     txs = result.get('transactions')
     count = 2 if proposal else 1
@@ -1028,6 +1041,12 @@ def verify_candidate_opening(args, proposal, authority, opening):
 def verify_proposal(args, rpc):
     packet = lookup_packet(args.db, 'proposal')
     enrollment = lookup_packet(args.db, 'enrollment')
+    return verify_proposal_packets(args, rpc, packet, enrollment)
+
+
+def verify_proposal_packets(args, rpc, packet, enrollment):
+    # The controller reads its original database. The remote issuer uses
+    # its own retained signed output and the authenticated first authority.
     tip, report = selected_admission(rpc)
     authority = report['model'].get('pendingAdmissionAuthority')
     require(isinstance(authority, dict), 'missing frozen proposal authority')
