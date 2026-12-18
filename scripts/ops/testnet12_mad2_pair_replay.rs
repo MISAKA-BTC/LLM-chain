@@ -196,21 +196,56 @@ fn main() {
     }
     let reference: Value = serde_json::from_str(include_str!("../../docs/evidence/palw/devnet-seven-1216/registry.json")).unwrap();
     let mut seen = BTreeSet::new();
-    let mut authorized = vec![];
+    let mut classes = vec![];
+    let cut = params.palw_current_protocol_cut();
     for row in reference["classes"].as_array().unwrap() {
         let id: Hash64 = serde_json::from_value(row["classId"].clone()).unwrap();
         assert!(seen.insert(id));
         assert_eq!(row["artifactRoot"], json!(state.class(&id).unwrap().artifact_root));
-        let genesis = models.iter().any(|m| m.0 == id);
-        for d in [daa, daa + 1] {
-            assert!(!state.model_mining_authorized_at_cut(id, d, params.palw_current_protocol_cut()));
-            assert_eq!(restored.model_mining_authorized_at_cut(id, d, params.palw_current_protocol_cut()), genesis);
-        }
-        if genesis {
-            authorized.push(row["label"].clone());
-        }
+        assert!(!state.model_mining_authorized_at_cut(id, daa, cut));
+        classes.push((id, row["label"].as_str().unwrap(), models.iter().any(|m| m.0 == id)));
     }
-    assert_eq!((seen.len(), authorized.len()), (7, 3));
+    assert_eq!((seen.len(), classes.iter().filter(|m| m.2).count()), (7, 3));
+    // A historical market needs holder and claim pages before genesis authorization.
+    // Exercise the real scheduler on synthetic empty successors. Hold the observed
+    // timestamp, bits and subsidy fixed. No chain timing or block validity is inferred.
+    let mut current = restored.clone();
+    let mut steps = vec![];
+    let mut authorized = vec![];
+    for step in 0..=64u64 {
+        let at = daa + step;
+        let mut pending = vec![];
+        let mut active = vec![];
+        for &(id, label, genesis) in &classes {
+            let waiting = current.moe3_legacy_market_pending(id);
+            let ready = current.moe3_legacy_market_migrated(id);
+            assert_eq!((waiting as u8) + (ready as u8), genesis as u8);
+            assert_eq!(current.moe3_market(id).is_some(), ready);
+            assert_eq!(current.model_mining_authorized_at_cut(id, at, cut), ready);
+            if waiting {
+                pending.push(label);
+            }
+            if ready {
+                active.push(label);
+            }
+        }
+        assert!(authorized.iter().all(|m| active.contains(m)));
+        authorized = active;
+        steps.push(json!({"step":step,"pending":pending.len(),"authorized":authorized.len()}));
+        if pending.is_empty() {
+            break;
+        }
+        let block = Hash64::from_bytes(sha2::Sha512::digest(format!("MISAKA/offline/market/{step}")).into());
+        let next = PalwBlockContextV2 { block, daa_score: at + 1, blue_score: point.blue_score + step + 1, ..point };
+        let (after, diff) = testnet12_mad2_fold::fold(&params, &current, &next, &data["headers"][1], &[], None).unwrap();
+        let reloaded = cold(&params, &encode(&after), after.state_root());
+        assert_eq!(reloaded.mad2_admission_authority(), Some(receipt));
+        let undo = revert_delta_v2(&reloaded, &diff, &bundle.state).unwrap();
+        assert!(encode(&undo) == encode(&current));
+        assert!(encode(&apply_delta_v2(&undo, &diff, &bundle.state).unwrap()) == encode(&reloaded));
+        current = reloaded;
+    }
+    assert_eq!(authorized.len(), 3);
     let bytes = borsh::to_vec(&delta).unwrap();
     let delta: PalwStateDeltaV2 = borsh::from_slice(&bytes).unwrap();
     let back = revert_delta_v2(&restored, &delta, &bundle.state).unwrap();
@@ -225,7 +260,7 @@ fn main() {
         "parentDaa":state.last_point().unwrap().daa_score,"fundingReadDaa":data["coins"]["virtualDaa"],
         "peers":4,"baselineExact":true,"feeSignatures":2,"feesSompi":[489762,721562],
         "owners":4,"exposureEach":profile.service_bond_sompi,"releaseDaa":36197+profile.evidence_window_daa,
-        "deadlineExclusive":36197,"before":0,"trialAuthorized":authorized,"models":7,
+        "deadlineExclusive":36197,"before":0,"migrationSteps":steps,"trialAuthorizedAfterMigration":authorized,"models":7,
         "trialRoot":restored.state_root(),"deltaEntries":delta.entries.len(),"deltaSha256":format!("{:x}",Sha256::digest(&bytes)),
         "coldUndoRedo":true,"resendAuthorized":false})
     );
