@@ -143,14 +143,26 @@ def snapshot(rpc, parent, header, *, include_sink=False, include_fee_clock=False
     return (parent_header['daaScore'], sink) if include_sink else parent_header['daaScore']
 
 
+class FeeIndexPeer:
+    """Optional controller adapter. fetch uses the authenticated VPS project handler."""
+
+    def __init__(self, rpc, fetch):
+        self.call = rpc.call
+        self.fetch = fetch
+
+
 def spendable(rpc, fees, additional_outpoints=(), *, expected_sink, expected_virtual_daa):
     require(isinstance(expected_sink, str) and TXID.fullmatch(expected_sink) and int(expected_sink, 16)
             and type(expected_virtual_daa) is int and 0 <= expected_virtual_daa < 2**64,
             'invalid expected PALW lock observation')
-    coins = rpc.call('getUtxosByAddresses', {'addresses':[ADDRESS]})['entries']
     expected = {point(f['point']) for f in fees}
     require(len(expected) == len(fees) and expected.isdisjoint(additional_outpoints), 'duplicate carrier fee input')
     expected.update(additional_outpoints)
+    if isinstance(rpc, FeeIndexPeer):
+        from testnet12_mad2_index import read
+        coins = read(rpc, expected, expected_sink, expected_virtual_daa)
+    else:
+        coins = rpc.call('getUtxosByAddresses', {'addresses':[ADDRESS]})['entries']
     pending = rpc.call('getMempoolEntriesByAddresses', {
         'addresses':[ADDRESS], 'includeOrphanPool':True, 'filterTransactionPool':False})['entries']
     for group in pending:
