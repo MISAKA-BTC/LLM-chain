@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 08:41 JST**　公開4台は選択DAA 32,244で初回委員未登録、認可0/7。全7件の認可、6有償モデルの実証と横断検査が残る。[次回候補と残りの配備](docs/maintenance/testnet12-palw-sessions-1218.md#close590)と[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit588)。
+
 **12月19日 08:28 JST**　公開4台は選択DAA 32,241で初回委員未登録、採掘認可0/7。提案・投票に進む前の収録記録の照合を修正。[登録の追跡とモデル署名前の照合](docs/maintenance/testnet12-mad2-first-1217.md#prior585)。
 
 **12月19日 08:17 JST**　RC3の4台で初回委員未登録、認可0/7。TB1のBlue幅744は未採用。[登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit582)と[配備計画・TB1の試算](docs/maintenance/testnet12-palw-sessions-1218.md#timing581)。

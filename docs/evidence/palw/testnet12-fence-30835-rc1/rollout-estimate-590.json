@@ -1,0 +1,24 @@
+{
+  "baseline": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "comparison": "e06ce39748cb1616d24632d8ad06affb7be518ec",
+  "elapsedSeconds": 19007.528838,
+  "first": "mad2-frontier-448.json",
+  "last": "mad2-frontier-588.json",
+  "linuxBaseline": "linux-release-398.json",
+  "linuxBuildSecondsByCount": {
+    "1": 20045,
+    "2": 40090,
+    "3": 60135,
+    "4": 80180
+  },
+  "projectedSecondsPer100Daa": 16528,
+  "rustPathsExcludingOps": {
+    "consensus": 2,
+    "core": 1,
+    "kaspad": 17,
+    "misaka": 11,
+    "protocol": 4
+  },
+  "scope": "Target two shared Linux builds and two four-node deployments. Omit redundant rebuild, split for compatibility or new node defects. Not an upper bound. Conditional Fence timing separate from build. Excludes public verification, approval, fixes, tests and deployment.",
+  "selectedDaaIncrease": 115
+}

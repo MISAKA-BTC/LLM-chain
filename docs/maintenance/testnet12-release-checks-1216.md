@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 08:41 JST**　Macでノード関連34件と締切関連4件、ノード2構成・CLIの型検査に成功。新候補のCLI全回帰、Linux、公開収録は未検証。[次回候補と残りの配備](testnet12-palw-sessions-1218.md#close590)と[初回登録の追跡](testnet12-mad2-first-1217.md#audit588)。
+
 **12月19日 08:28 JST**　MacでEVM付きノード2構成の型検査、Heartbeat関連19件とMAD2回帰468件が成功。Linux未検証・未配備。[登録の追跡とモデル署名前の照合](testnet12-mad2-first-1217.md#prior585)。
 
 **12月19日 08:17 JST**　通常CLIのPANEL公開後に必要な子を最短4個に訂正。関連180件成功。4世代の反復2条件に共通する固定幅なし。[登録の追跡](testnet12-mad2-first-1217.md#audit582)と[配備計画・TB1の試算](testnet12-palw-sessions-1218.md#timing581)。

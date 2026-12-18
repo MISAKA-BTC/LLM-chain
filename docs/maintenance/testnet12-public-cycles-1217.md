@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 08:41 JST**　RC3の公開4台で選択DAA 32,244が一致。認可0/7。ROLE・PANELの修正は未配備、追加Linuxビルド・配備なし。[次回候補と残りの配備](testnet12-palw-sessions-1218.md#close590)と[初回登録の追跡](testnet12-mad2-first-1217.md#audit588)。
+
 **12月19日 08:28 JST**　公開4台が選択DAA 32,241で一致。初回登録なし、認可0/7。追加Linuxビルド・配備なし。[登録の追跡とモデル署名前の照合](testnet12-mad2-first-1217.md#prior585)。
 
 **12月19日 08:17 JST**　公開4台で選択DAA 32,237が一致、委員未登録、認可0/7。追加ビルド・配備なし。[登録の追跡](testnet12-mad2-first-1217.md#audit582)と[配備計画・TB1の試算](testnet12-palw-sessions-1218.md#timing581)。

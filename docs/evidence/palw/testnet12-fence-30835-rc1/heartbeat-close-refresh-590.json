@@ -1,0 +1,134 @@
+{
+  "cli": {
+    "metadata": {
+      "checked": [
+        "cli OK"
+      ],
+      "logSha256": "5d940d9af607d52f2d2c41c687ea88bb6c95b467b660968d16d400b1846f6239"
+    },
+    "pin": "e06ce39748cb1616d24632d8ad06affb7be518ec",
+    "scope": "Three extracted CLI tests and a joint clock replay using actual role_ready_span and candidate_due. CLI test target type checked, no complete CLI suite run.",
+    "tests": {
+      "failed": 0,
+      "logSha256": "9068f101e57b235c5457e84600dfa0d11fdf8d012d995c3c783cea18e7f2aa3c",
+      "passed": 4,
+      "tests": [
+        "operator_watch_limit_never_extends_the_selected_panel_contract",
+        "panel_wakes_on_a_same_sink_merge_but_not_parent_reordering",
+        "panel_checks_the_actual_merge_clock_before_signing_funding_or_retry",
+        "public_clocks_synthetic_signed_close"
+      ]
+    }
+  },
+  "history": {
+    "adjacentPairs": 268,
+    "file": "tb1-rc3-room-580.json",
+    "mergedBlueDaaPairs": [
+      [
+        [
+          130976,
+          32101
+        ],
+        [
+          130978,
+          32101
+        ]
+      ],
+      [
+        [
+          130978,
+          32101
+        ],
+        [
+          130980,
+          32102
+        ]
+      ],
+      [
+        [
+          131035,
+          32129
+        ],
+        [
+          131037,
+          32130
+        ]
+      ],
+      [
+        [
+          131059,
+          32141
+        ],
+        [
+          131061,
+          32141
+        ]
+      ]
+    ],
+    "scope": "Synthetic close on each child, Ready two Blue before parent, release one DAA after child. No inference about real assignments or service receipt."
+  },
+  "node": {
+    "changes": [
+      "fd609092dce2a8fc31cdf0e4a9cbb0bf13e0b414",
+      "9f1b6d6635879a9f633f891187afe68b325d1729",
+      "6c389d48c871e7cdc59bd15a2fb3b9a10fac43e1"
+    ],
+    "defaultEvm": {
+      "checked": [
+        "remote OK",
+        "node OK"
+      ],
+      "logSha256": "45fba3297cdae38edc367a9a0ff4ff6d41efca8dd0dc69c56b9a4a9673eb111c"
+    },
+    "pin": "ea0c2f681bc3fd2da9ea0e7a9bff3134963212bf",
+    "privateIntegrationConfigEvm": {
+      "checked": [
+        "remote OK",
+        "node OK"
+      ],
+      "logSha256": "105701f243efd5c34254b10fc95d8f02bec8551d3d609078971cc58e591f80e7"
+    },
+    "tests": {
+      "failed": 0,
+      "logSha256": "ab9730c9718314f5b09beea8fa932558c58d8609060136b578d9218d112e0f55",
+      "passed": 34,
+      "tests": [
+        "palw_heartbeat_miner::exec_close_wait::tests::bounded_once_across_rebuilds_and_forks",
+        "palw_heartbeat_miner::exec_close_wait::tests::only_at_the_prepared_exec_position_before_release",
+        "palw_heartbeat_miner::exec_close_wait::tests::only_the_selected_role_round_with_qualified_dealers_can_yield",
+        "palw_heartbeat_miner::exec_close_wait::tests::ordinary_admissions_cannot_end_a_close_wait_or_spoof_a_service_marker",
+        "palw_heartbeat_miner::exec_close_wait::tests::role_and_panel_only_use_their_own_original_marker",
+        "palw_heartbeat_miner::exec_close_wait::tests::role_merge_may_land_on_the_signed_close_but_cannot_skip_ready_or_the_close",
+        "palw_heartbeat_miner::local_mad2::first_submission::tests::child_appearing_during_intent_flush_is_preserved",
+        "palw_heartbeat_miner::local_mad2::first_submission::tests::crash_before_child_pointer_and_parent_return_cannot_replace_intent",
+        "palw_heartbeat_miner::local_mad2::first_submission::tests::different_parent_temporary_or_dangling_pointer_blocks_first_publication",
+        "palw_heartbeat_miner::local_mad2::first_submission::tests::first_child_retains_pointer_format_and_ordinary_updates_still_work",
+        "palw_heartbeat_miner::local_mad2::first_submission::tests::install_during_empty_grind_never_creates_a_first_submission",
+        "palw_heartbeat_miner::local_mad2::first_submission::tests::partial_intent_or_dangling_link_is_never_a_fresh_permission",
+        "palw_heartbeat_miner::local_mad2::first_submission::tests::pre_upgrade_pointer_holds_without_relying_on_local_body_status",
+        "palw_heartbeat_miner::local_mad2::first_submission::tests::two_publishers_cannot_both_reserve_even_with_distinct_packet_names",
+        "palw_heartbeat_miner::ordinary::tests::final_window_requires_the_same_live_parent_set_clock_and_import",
+        "palw_heartbeat_miner::ordinary::tests::late_mail_cannot_interrupt_specialized_work_or_displace_a_payment",
+        "palw_heartbeat_miner::ordinary::tests::only_the_prepared_pool_close_with_intact_payments_can_interrupt_a_transfer_body",
+        "palw_heartbeat_miner::ordinary::tests::pool_refresh_waits_for_the_matching_close_and_the_live_parent_view",
+        "palw_heartbeat_miner::ordinary::tests::same_id_with_a_different_signature_cannot_replace_a_transfer",
+        "palw_heartbeat_miner::ordinary::tests::side_parent_arriving_in_the_winning_window_escapes_periodic_polling",
+        "palw_heartbeat_miner::publication::tests::submitted_disqualified_or_unverified_body_does_not_count_as_a_beat",
+        "palw_heartbeat_miner::publication::tests::utxo_valid_requires_explicit_selected_membership_at_observation",
+        "palw_heartbeat_miner::publication::tests::v2_requires_a_nonzero_unchanged_parent_commitment",
+        "palw_heartbeat_miner::submitted_child::tests::failed_write_never_reaches_the_submission_check",
+        "palw_heartbeat_miner::submitted_child::tests::interrupted_write_blocks_reopen_and_preserves_both_records",
+        "palw_heartbeat_miner::submitted_child::tests::linked_pointer_or_temporary_is_never_used_or_replaced",
+        "palw_heartbeat_miner::submitted_child::tests::retain_record_but_reject_withdrawal_or_pointer_change",
+        "palw_heartbeat_miner::submitted_child::tests::rewritten_permit_at_same_parent_retains_child_across_reopen",
+        "palw_heartbeat_miner::submitted_child::tests::superseded_before_record_does_not_write",
+        "palw_heartbeat_miner::template_refresh::tests::completed_solution_and_disabled_watch_never_discard_a_nonce",
+        "palw_heartbeat_miner::template_refresh::tests::existing_mailbox_removal_and_links_do_not_request_rebuilds",
+        "palw_heartbeat_miner::template_refresh::tests::late_packet_requires_eligible_rebuild_even_without_pool_activity",
+        "palw_heartbeat_miner::template_refresh::tests::later_eligible_body_signals_only_at_a_window_boundary",
+        "palw_heartbeat_miner::template_refresh::tests::refused_packet_is_not_retried_without_another_install"
+      ]
+    }
+  },
+  "scope": "Mac, cached Rust dependencies. Targeted source harnesses and metadata checks only. No signed messages, admission, Linux build or public deployment."
+}
