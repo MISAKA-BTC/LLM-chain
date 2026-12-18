@@ -43,12 +43,11 @@ def fixed_preview(receipt, point, boundary, baseline, identity, mode):
     return rounds, struct.unpack_from("<QQ", opening, 384), resources[2]
 
 
-def cycle(rows, rounds, handover, rates, width, *, generations=2):
-    """Score-only sensitivity without side deferrals. Never reset the signed origins on rollover."""
+def repeat_scores(rows, service, generations):
     deltas = [(b[1]-a[1], b[2]-a[2]) for a, b in pairwise(rows)]
     span = sum(y for _, y in deltas)
-    stride, service = handover
-    require(uint(generations) and 1 <= generations <= 4 and span > 0
+    require(uint(generations) and 1 <= generations <= 4 and uint(service) and service > 0 and span > 0
+            and all(uint(r[1]) and uint(r[2]) for r in rows)
             and all(x > 0 and y in (0, 1) for x, y in deltas), "invalid score cycle")
     trace = [(None, 0, 0, 0)]
     # The last coordinate is a position, not a time. Only presence of a
@@ -56,6 +55,13 @@ def cycle(rows, rounds, handover, rates, width, *, generations=2):
     for _ in range(1 + (generations*service+span-1)//span):
         for b, d in deltas:
             trace.append((None, trace[-1][1]+b, trace[-1][2]+d, len(trace)))
+    return trace, deltas, span
+
+
+def cycle(rows, rounds, handover, rates, width, *, generations=2):
+    """Score-only sensitivity without side deferrals. Never reset the signed origins on rollover."""
+    stride, service = handover
+    trace, deltas, span = repeat_scores(rows, service, generations)
     alive = set(range(len(deltas)))
     results = []
     for g in range(generations):

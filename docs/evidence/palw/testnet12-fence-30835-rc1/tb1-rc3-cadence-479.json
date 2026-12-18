@@ -1,0 +1,380 @@
+{
+  "adopted": false,
+  "commonPairAndStrideCounts": {
+    "afterAttempts": {
+      "earlier": 783,
+      "following": 503,
+      "recent": 0
+    },
+    "earlier": {
+      "following": 35,
+      "recent": 0
+    },
+    "following": {
+      "recent": 0
+    },
+    "fromBoundary": {
+      "afterAttempts": 0,
+      "earlier": 0,
+      "following": 0,
+      "recent": 0
+    }
+  },
+  "commonPairs": 0,
+  "scope": "Repeated score increments without deferral. Counts are overlapping rotations. Paired closes exclude preparation, seats and mass. No live success or probability.",
+  "signingInput": false,
+  "windows": {
+    "afterAttempts": {
+      "blue": 94,
+      "cases": {
+        "464": {
+          "pair": [
+            410,
+            430
+          ],
+          "throughTwo": [
+            0,
+            0
+          ],
+          "timingOnlyOrigins": [
+            0,
+            0
+          ]
+        },
+        "465": {
+          "pair": [
+            392,
+            410
+          ],
+          "throughTwo": [
+            0,
+            0
+          ],
+          "timingOnlyOrigins": [
+            0,
+            0
+          ]
+        }
+      },
+      "endDaa": 32148,
+      "pairAndStrideCount": 1693,
+      "pairs": 171,
+      "ranges": {
+        "EXEC": [
+          393,
+          405
+        ],
+        "PANEL": [
+          408,
+          423
+        ]
+      },
+      "rotations": 92,
+      "startDaa": 32102,
+      "strides": [
+        742,
+        743,
+        744,
+        745,
+        746,
+        747,
+        748,
+        749,
+        750,
+        751,
+        752,
+        753,
+        754,
+        755,
+        756,
+        757,
+        758,
+        759,
+        760,
+        761,
+        762
+      ]
+    },
+    "earlier": {
+      "blue": 57,
+      "cases": {
+        "464": {
+          "pair": [
+            410,
+            430
+          ],
+          "throughTwo": [
+            0,
+            0
+          ],
+          "timingOnlyOrigins": [
+            0,
+            0
+          ]
+        },
+        "465": {
+          "pair": [
+            392,
+            410
+          ],
+          "throughTwo": [
+            23,
+            0
+          ],
+          "timingOnlyOrigins": [
+            30,
+            0
+          ]
+        }
+      },
+      "endDaa": 32130,
+      "pairAndStrideCount": 1499,
+      "pairs": 164,
+      "ranges": {
+        "EXEC": [
+          391,
+          403
+        ],
+        "PANEL": [
+          407,
+          421
+        ]
+      },
+      "rotations": 56,
+      "startDaa": 32102,
+      "strides": [
+        740,
+        741,
+        742,
+        743,
+        744,
+        745,
+        746,
+        747,
+        748,
+        749,
+        750,
+        751,
+        752,
+        753,
+        754,
+        755,
+        756,
+        757,
+        758,
+        759
+      ]
+    },
+    "following": {
+      "blue": 37,
+      "cases": {
+        "464": {
+          "pair": [
+            410,
+            430
+          ],
+          "throughTwo": [
+            0,
+            0
+          ],
+          "timingOnlyOrigins": [
+            0,
+            0
+          ]
+        },
+        "465": {
+          "pair": [
+            392,
+            410
+          ],
+          "throughTwo": [
+            0,
+            0
+          ],
+          "timingOnlyOrigins": [
+            0,
+            0
+          ]
+        }
+      },
+      "endDaa": 32148,
+      "pairAndStrideCount": 1444,
+      "pairs": 154,
+      "ranges": {
+        "EXEC": [
+          395,
+          406
+        ],
+        "PANEL": [
+          411,
+          425
+        ]
+      },
+      "rotations": 36,
+      "startDaa": 32130,
+      "strides": [
+        747,
+        748,
+        749,
+        750,
+        751,
+        752,
+        753,
+        754,
+        755,
+        756,
+        757,
+        758,
+        759,
+        760,
+        761,
+        762,
+        763,
+        764,
+        765,
+        766
+      ]
+    },
+    "fromBoundary": {
+      "blue": 98,
+      "cases": {
+        "464": {
+          "pair": [
+            410,
+            430
+          ],
+          "throughTwo": [
+            21,
+            0
+          ],
+          "timingOnlyOrigins": [
+            55,
+            0
+          ]
+        },
+        "465": {
+          "pair": [
+            392,
+            410
+          ],
+          "throughTwo": [
+            0,
+            0
+          ],
+          "timingOnlyOrigins": [
+            0,
+            0
+          ]
+        }
+      },
+      "endDaa": 32148,
+      "pairAndStrideCount": 2109,
+      "pairs": 199,
+      "ranges": {
+        "EXEC": [
+          401,
+          414
+        ],
+        "PANEL": [
+          416,
+          432
+        ]
+      },
+      "rotations": 94,
+      "startDaa": 32101,
+      "strides": [
+        756,
+        757,
+        758,
+        759,
+        760,
+        761,
+        762,
+        763,
+        764,
+        765,
+        766,
+        767,
+        768,
+        769,
+        770,
+        771,
+        772,
+        773,
+        774,
+        775,
+        776,
+        777
+      ]
+    },
+    "recent": {
+      "blue": 12,
+      "cases": {
+        "464": {
+          "pair": [
+            410,
+            430
+          ],
+          "throughTwo": [
+            0,
+            0
+          ],
+          "timingOnlyOrigins": [
+            0,
+            0
+          ]
+        },
+        "465": {
+          "pair": [
+            392,
+            410
+          ],
+          "throughTwo": [
+            12,
+            12
+          ],
+          "timingOnlyOrigins": [
+            12,
+            12
+          ]
+        }
+      },
+      "endDaa": 32148,
+      "pairAndStrideCount": 1147,
+      "pairs": 133,
+      "ranges": {
+        "EXEC": [
+          385,
+          395
+        ],
+        "PANEL": [
+          400,
+          413
+        ]
+      },
+      "rotations": 12,
+      "startDaa": 32142,
+      "strides": [
+        727,
+        728,
+        729,
+        730,
+        731,
+        732,
+        733,
+        734,
+        735,
+        736,
+        737,
+        738,
+        739,
+        740,
+        741,
+        742,
+        743,
+        744,
+        745
+      ]
+    }
+  }
+}
