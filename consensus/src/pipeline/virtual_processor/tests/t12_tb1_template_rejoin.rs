@@ -14,7 +14,8 @@ use kaspa_consensus_core::{
     api::ConsensusApi,
     block::Block,
     blockstatus::BlockStatus,
-    config::{ConfigBuilder, params::ForkActivation},
+    config::{Config, ConfigBuilder, params::ForkActivation},
+    errors::block::RuleError,
     palw_mode_v2::PalwConsensusMode,
     palw_real_share_v1::PALW_T12_USEFUL_WORK_FENCES_V1,
     tx::{Transaction, TransactionInput, TransactionOutput},
@@ -45,16 +46,94 @@ fn assert_same_tip(a: &T12Chain, b: &T12Chain, last: &Block) {
     assert_eq!(x.accepted_tx_ids, y.accepted_tx_ids);
 }
 
-#[tokio::test]
-async fn empty_attempt_rejoins_once_with_equal_state_after_restart() {
-    kaspa_core::log::try_init_logger("warn");
-    let (initial, _, premine, floats) = t12_with_harness_cards_and_evm(true);
+fn with_attempt_clock(initial: &Config) -> Config {
     let mut params = initial.params.clone();
     for fence in PALW_T12_USEFUL_WORK_FENCES_V1 {
         (fence.set)(&mut params, Some(ForkActivation::always()));
     }
     params.validate_palw_v2().unwrap();
-    let config = ConfigBuilder::new(params).skip_proof_of_work().build();
+    ConfigBuilder::new(params).skip_proof_of_work().build()
+}
+
+async fn check_clock_boundary(steps: usize) {
+    kaspa_core::log::try_init_logger("warn");
+    let (initial, _, premine, floats) = t12_with_harness_cards_and_evm(true);
+    let config = with_attempt_clock(&initial);
+    let PalwConsensusMode::ConsensusV2(bundle) = &config.params.palw_consensus_mode else { unreachable!() };
+    let mut early = t12_genesis_chain(&config, bundle, &premine, &floats);
+    let late = t12_genesis_chain(&config, bundle, &premine, &floats);
+    for _ in 0..8 {
+        let beat = early.heartbeat(1_000, vec![]).await;
+        deliver(&late, &beat).await;
+    }
+    let side = early.build_attempt(0, 1, vec![], &|_| true).0.to_immutable();
+    for _ in 0..steps {
+        let beat = early.heartbeat(1_000, vec![]).await;
+        deliver(&late, &beat).await;
+    }
+    let sink = early.sink();
+    deliver(&early, &side).await;
+    let vp = early.vp();
+    let full = vp.virtual_stores.read().state.get().unwrap();
+    let dag = &full.ghostdag_data;
+    let window = vp.window_manager.block_daa_window(dag).unwrap();
+    let next = vp.ghostdag_manager.ghostdag(&[sink]);
+    let fresh = vp.window_manager.block_daa_window(&next).unwrap();
+    let (_, state) = early.tip_state();
+    let point = state.last_point().unwrap();
+    let cut = point.blue_score + 1;
+    assert!(window.clock.attempt_ticks && full.parents.contains(&side.hash()));
+    assert_eq!(dag.blue_score, cut + 1);
+    assert_eq!((fresh.daa_score, fresh.clock.granted), (window.daa_score, window.clock.granted));
+    let choice = vp.tb1_parents_at_cut(point, dag, &window, cut);
+    if steps == 2 {
+        // Both views grant the same DAA but dropping the attempt changes
+        // the next slot. This was the original negative observation.
+        assert_ne!(window.clock.cursor, fresh.clock.cursor);
+        assert!(choice.is_none());
+        return;
+    }
+    assert_eq!(steps, 3);
+    assert_eq!(window.clock, fresh.clock);
+    let (parents, _, _) = choice.expect("same clock");
+    let template = TestBlockBuilder::new(vp.clone()).build_block_template_with_parents(parents, new_miner_data(), vec![]).unwrap();
+    // A restamp would execute EVM against another parent set on this
+    // peer. Only the peer whose current virtual matches can do it here.
+    assert!(matches!(vp.heartbeat_adapt_block_template(template), Err(RuleError::EvmTemplateExecutionFailed(reason))
+        if reason.contains("build a fresh template")));
+    assert_eq!(early.sink(), sink);
+    assert_eq!(late.sink(), sink);
+    let other = late.vp();
+    // The receiver has only imported blocks so far. Its first template
+    // must use the same harness clock, not the host wall clock.
+    other.set_template_time_for_test(vp.template_clock.load(std::sync::atomic::Ordering::Relaxed));
+    let template =
+        TestBlockBuilder::new(other.clone()).build_block_template_with_parents(vec![sink], new_miner_data(), vec![]).unwrap();
+    let before = template.block.header.timestamp;
+    let (adapted, _) = other.heartbeat_adapt_block_template(template).unwrap();
+    assert!(adapted.block.header.timestamp > before);
+    let beat = adapted.block.to_immutable();
+    deliver(&early, &beat).await;
+    deliver(&late, &beat).await;
+    deliver(&late, &side).await;
+    assert_same_tip(&early, &late, &beat);
+}
+
+#[tokio::test]
+async fn equal_daa_and_grant_cannot_hide_a_different_cursor() {
+    check_clock_boundary(2).await;
+}
+
+#[tokio::test]
+async fn evm_restamp_needs_the_matching_virtual_parent_set() {
+    check_clock_boundary(3).await;
+}
+
+#[tokio::test]
+async fn empty_attempt_rejoins_once_with_equal_state_after_restart() {
+    kaspa_core::log::try_init_logger("warn");
+    let (initial, _, premine, floats) = t12_with_harness_cards_and_evm(true);
+    let config = with_attempt_clock(&initial);
     let PalwConsensusMode::ConsensusV2(bundle) = &config.params.palw_consensus_mode else { unreachable!() };
     let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
     let (sender, _rx) = async_channel::unbounded();
@@ -68,8 +147,10 @@ async fn empty_attempt_rejoins_once_with_equal_state_after_restart() {
     assert_eq!(side.transactions.len(), 1);
     assert!(side.evm_payload.is_empty());
     // Build a longer heartbeat branch so no tie-break depends on the
-    // randomized signature or coinbase of the sibling attempt.
-    for _ in 0..2 {
+    // randomized signature or coinbase of the sibling attempt. Four
+    // children also leave the side outside the current clock reference
+    // and put this template on a step that needs no EVM restamping.
+    for _ in 0..4 {
         let beat = early.heartbeat(1_000, vec![]).await;
         deliver(&late, &beat).await;
     }
@@ -141,8 +222,10 @@ async fn empty_attempt_rejoins_once_with_equal_state_after_restart() {
 #[tokio::test]
 async fn a_side_attempt_with_a_payment_cannot_be_deferred() {
     kaspa_core::log::try_init_logger("warn");
-    let (config, bundle, premine, floats) = t12_with_harness_cards_and_evm(true);
-    let mut chain = t12_genesis_chain(&config, &bundle, &premine, &floats);
+    let (initial, _, premine, floats) = t12_with_harness_cards_and_evm(true);
+    let config = with_attempt_clock(&initial);
+    let PalwConsensusMode::ConsensusV2(bundle) = &config.params.palw_consensus_mode else { unreachable!() };
+    let mut chain = t12_genesis_chain(&config, bundle, &premine, &floats);
     for _ in 0..8 {
         chain.heartbeat(1_000, vec![]).await;
     }
@@ -159,7 +242,7 @@ async fn a_side_attempt_with_a_payment_cannot_be_deferred() {
     sign_spend(&mut payment, entry, 1, config.params.storage_mass_parameter);
     let side = chain.build_attempt(0, 1, vec![payment.clone()], &|_| true).0.to_immutable();
     assert_eq!(side.transactions.len(), 2);
-    for _ in 0..2 {
+    for _ in 0..4 {
         chain.heartbeat(1_000, vec![]).await;
     }
     let sink = chain.sink();
@@ -173,6 +256,12 @@ async fn a_side_attempt_with_a_payment_cannot_be_deferred() {
     let (_, state) = chain.tip_state();
     let point = state.last_point().unwrap();
     assert_eq!(dag.blue_score, point.blue_score + 2);
+    // Same clock and branch depth as the inert case. A change to the
+    // grant or cursor must not be what prevents delaying this payment.
+    let next = vp.ghostdag_manager.ghostdag(&[sink]);
+    let fresh = vp.window_manager.block_daa_window(&next).unwrap();
+    assert!(window.clock.attempt_ticks);
+    assert_eq!((fresh.daa_score, fresh.clock), (window.daa_score, window.clock));
     assert!(vp.tb1_parents_at_cut(point, dag, &window, point.blue_score + 1).is_none());
     let merge = chain.heartbeat(1_000, vec![]).await;
     assert!(merge.header.direct_parents().contains(&side.hash()));
