@@ -1,6 +1,7 @@
 import unittest
+from copy import deepcopy
 
-from testnet12_tb1_history import paid_closes
+from testnet12_tb1_history import double_blue_preview, paid_closes
 from testnet12_tb1_clock_review import BEAT, E, controls, read, replay_clock
 
 
@@ -75,3 +76,22 @@ class ClockReview(unittest.TestCase):
         check = paid_closes(self.preview, [r for r in rows if r[1] != 406], 1)
         self.assertEqual((check["pairedTooFewHeaders"], check["pairedOriginalRoom"]), (1, 0))
         self.assertIsNone(check["lastFreezeMinusExecRelease"])
+
+    def test_double_blue_never_extends_signed_deadlines(self):
+        wide = deepcopy(self.preview)
+        for row in wide["relativeRounds"].values():
+            row["vssAndFreezeBlue"] = [2*n for n in row["vssAndFreezeBlue"]]
+        shared = dict(paidPreview=self.preview, doubleBluePreview=wide)
+        self.assertEqual(double_blue_preview(shared), wide)
+        wide["relativeRounds"]["PANEL"]["deadlineExclusiveDaa"] += 1
+        with self.assertRaisesRegex(ValueError, "other terms"):
+            double_blue_preview(shared)
+
+    def test_independent_deadlines_do_not_credit_missing_role_or_late_final(self):
+        rows = [r for r in self.rows if r[1] != 608]
+        for limit, fits in [(12, 0), (13, 1)]:
+            self.preview["paidLimits"]["finalDaa"] = limit
+            check = paid_closes(self.preview, rows, 1)
+            self.assertEqual(check["pairedRoomAndEarliestFinal"], fits)
+            self.assertEqual(check["withRolePublication"], 0)
+            self.assertEqual(paid_closes(self.preview, self.rows, 1)["withRolePublication"], fits)

@@ -42,15 +42,27 @@ def increments(rows):
                                         groupby(changes, key=lambda x: x[1] == 1) if unit), default=0))
 
 
-def project(report, inputs, *, stretch_percent=100, paid=False):
+def double_blue_preview(shared):
+    """Require the native test to hold every non-Blue input fixed."""
+    base, wide = shared["paidPreview"], shared["doubleBluePreview"]
+    rounds = {name: dict(row, vssAndFreezeBlue=[2 * n for n in row["vssAndFreezeBlue"]])
+              for name, row in base["relativeRounds"].items()}
+    require(wide == dict(base, relativeRounds=rounds), "double-Blue preview changed other terms")
+    return wide
+
+
+def project(report, inputs, *, stretch_percent=100, paid=False, double_blue=False):
     native = report["native"]
-    preview = native["sharedSeats"]["paidPreview" if paid else "preview"]
+    shared = native["sharedSeats"]
+    require(not double_blue or (paid and stretch_percent == 100), "double-Blue requires unscaled paid clocks")
+    preview = double_blue_preview(shared) if double_blue else shared["paidPreview" if paid else "preview"]
     point = report["observation"]["point"]
     require(preview["syntheticSchedule"] is True and native["parent"] == point["block"]
             and native["copies"] == len(inputs), "different preview parent or peers")
     recent = samples(inputs, point)
     result = replay_clock(preview, recent, stretch_percent)
     if paid and stretch_percent == 100:
+        result["paidBlueScale"] = 2 if double_blue else 1
         result["independentCloseChecks"] = paid_closes(preview, recent, result["complete"])
     return dict(result, peers=len(inputs), traceSha256=digest(recent), first=recent[-1], last=recent[0])
 
@@ -70,7 +82,8 @@ def paid_closes(preview, recent, complete):
     final_width = preview["paidLimits"]["finalDaa"]
     release, expiry = ex["releaseFromDaa"], ex["deadlineExclusiveDaa"]
     ex_daa, panel_daa, role_daa, distances, final_slack, release_slack = [], [], [], [], [], []
-    both_before_release = all_exact = room = 0
+    both_before_release = all_exact = room = final = role_ok = 0
+    daas = [row[2] for row in rows]
     for _, blue, daa, _ in rows[:complete]:
         a, p, r = (by_score.get(blue + offset) for offset in offsets)
         for pos, scores in ((a, ex_daa), (p, panel_daa), (r, role_daa)):
@@ -89,8 +102,20 @@ def paid_closes(preview, recent, complete):
         # certificate, observing child and Original all precede PANEL close.
         if p - a >= 9:
             release_slack.append(rows[p-5][2] - daa - release)
-        if rows[a][2] < daa + release and rows[p][2] < daa + panel["releaseFromDaa"]:
-            room += original_intake_room(rows, a, p, daa + release, daa + expiry) is not None
+        if (rows[a][2] >= daa + release or rows[p][2] >= daa + panel["releaseFromDaa"]
+                or original_intake_room(rows, a, p, daa + release, daa + expiry) is None):
+            continue
+        room += 1
+        # Keep the same optimistic three children as replay_clock: PANEL
+        # observation, approval, Final. A missing suffix is not a success.
+        pub = earliest_publication(rows, p, daa + panel["releaseFromDaa"], daa + panel["deadlineExclusiveDaa"],
+                                   bisect_left(daas, daa + panel["deadlineExclusiveDaa"]))
+        if pub is None or pub + 3 >= len(rows) or daas[pub+3] > daas[a] + final_width:
+            continue
+        final += 1
+        if r is not None and daas[r] < daa + role["releaseFromDaa"]:
+            role_ok += earliest_publication(rows, r, daa + role["releaseFromDaa"], daa + role["deadlineExclusiveDaa"],
+                                            bisect_left(daas, daa + role["deadlineExclusiveDaa"])) is not None
     return dict(completeOrigins=complete, exactExec=len(ex_daa), exactPanel=len(panel_daa),
                 exactRole=len(role_daa), exactExecAndPanel=len(distances), allThreeCloses=all_exact,
                 execDaaOffset=distribution(ex_daa), panelDaaOffset=distribution(panel_daa),
@@ -100,6 +125,7 @@ def paid_closes(preview, recent, complete):
                 pairedPanelBeforeExecRelease=both_before_release,
                 pairedTooFewHeaders=sum(n < 9 for n in distances),
                 lastFreezeMinusExecRelease=distribution(release_slack), pairedOriginalRoom=room,
+                pairedRoomAndEarliestFinal=final, withRolePublication=role_ok,
                 includesVssAndReady=False, recoveryProven=False)
 
 
@@ -205,7 +231,8 @@ def compare(report, inputs):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    paid = args[:1] == ["--paid-closes"]
+    double = args[:1] == ["--double-blue"]
+    paid = double or args[:1] == ["--paid-closes"]
     if paid:
         args = args[1:]
     report = json.loads(Path(args[0]).read_bytes(), object_pairs_hook=unique_object)
@@ -213,4 +240,4 @@ if __name__ == "__main__":
     for filename in args[1:]:
         with gzip.open(filename, "rt") as stream:
             peers.append(json.load(stream, object_pairs_hook=unique_object))
-    print(json.dumps(project(report, peers, paid=True) if paid else compare(report, peers), indent=2))
+    print(json.dumps(project(report, peers, paid=True, double_blue=double) if paid else compare(report, peers), indent=2))
