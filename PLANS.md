@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 08:28 JST**　次の統合候補に通常搬送の子の記録保全229cfa22c2とモデル投票前の照合9ac56d3612を追加。元の初回登録とTB1の世代交代は未解決。[登録の追跡とモデル署名前の照合](docs/maintenance/testnet12-mad2-first-1217.md#prior585)。
+
 **12月19日 08:17 JST**　残りLinuxビルド・4台配備は各2回目標、分割時各3〜4回。登録の収録手順とTB1の世代交代を解決してから候補を固定する。[登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit582)と[配備計画・TB1の試算](docs/maintenance/testnet12-palw-sessions-1218.md#timing581)。
 
 **12月19日 08:03 JST**　初回登録の本文と受理rootの照合を修正。Macの一括検査と台帳復元が28件一致。次回Linux候補は未固定。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit576)と[公開4台での一括検査](docs/maintenance/testnet12-palw-sessions-1218.md#batch577)。

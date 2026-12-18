@@ -1,5 +1,16 @@
 # Testnet12 初回委員登録の復旧判定
 
+<a id="prior585"></a>
+### 12月19日 08:28 JST　提案・投票の署名前に前段の収録記録を照合
+
+[公開4台の追跡](../evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-585.json)。08:27:55にRC3の選択DAA 32,241で一致。元の親32,121から240区間、本文244件、受理ID 303件で対象2取引の一致0件。初回委員未登録、認可0/7、手数料入力2件とも未使用。観測外の枝・将来の合流は未判定。[元の引き渡し](#resume337)を保全した。今回の修正で既存の親を変更したり再発行したりすることはできない。
+
+**次回統合候補・未配備**　[モデルの受け渡し](../../scripts/ops/testnet12_mad2_model_dispatch.py)と[署名前の確認](../../scripts/ops/testnet12_mad2_issuer.py)を9ac56d3612で変更。提案は初回委員の登録、投票は提案の収録ブロックを照合する。IBMの元の記録、直前の署名済み取引、サービスと手元の支払記録、実際の親子が一致しない場合は新規の投票・支払へ進まない。事前検査と同じ原本であることを支払署名直前にも確認し、既存の引き渡し直前検査を維持する。事前検査は選択枝での受理確認や再送許可を代替しない。照合後の競合で既にできた記録は保全する。
+
+[隔離結果](../evidence/palw/testnet12-fence-30835-rc1/mad2-model-predecessor-584.json)。受理した前段と異なる128 Bを子の記録に置き、[模擬4台と隔離鍵の試験](../../scripts/ops/test_testnet12_mad2_model_dispatch.py)で通常のadvanceを比較。修正前は提案時に手数料CLIが1回、投票時に3席の署名と手数料CLIが1回進んでから両方とも設置拒否。修正後は両方とも追加署名・手数料CLI呼び出し・新規支払依頼がゼロ。正常時のYESとNO、原本の変更、応答入替え、出力先変更、途中停止を検査した。接続の試験を新しい読取手順に合わせて修正し、対象43件を含むMAD2回帰468件成功。実際のBFT決議、公開支出、公開サービスでの新経路実証は含まない。
+
+[子の記録](../../kaspad/src/palw_heartbeat_miner/submitted_child.rs)も229cfa22c2までに修正。[Macでの比較](../evidence/palw/testnet12-fence-30835-rc1/heartbeat-child-journal-583.json)では専用の初回登録処理とは別に、提案・投票・有償搬送等の通常書込関数が不完全な記録とリンクを置き換えた。5例のうち一時ファイルのリンク先1件が変更された。修正後は全5例で読み書きを停止。従来の親64 Bと子64 Bの形式を保つ。書込中のファイルを排他的に新規作成し、ファイルとUnixの親ディレクトリを同期する。中断記録がある場合は上書きせず原本と照合する。試験コードの所有権エラー修正後、Macで通常・隔離構成のEVM付きノードの型検査と対象19件が成功。Linux統合検査と電源断を伴う実機検査は未実施。
+
 <a id="audit582"></a>
 ### 12月19日 08:16 JST　初回登録の継続照合
 
@@ -267,7 +278,7 @@ python3 -B scripts/ops/testnet12_income_window_checks.py "$audit" "$profile" "$c
 ### 登録済み委員による提案・投票の接続手順
 
 1. [初回登録の4台照合](#receipts357)後、[初回提案の条件](#terms358)を確認する。[model_dispatch.first_terms](../../scripts/ops/testnet12_mad2_model_dispatch.py)で取得した proposalId と deadlineExclusive、登録ブロックから、stage="proposal"、registration、proposalId、deadline を指定する。投票は提案と開示の受理後に新しい接続で行う。stage="vote"、registration、anchor、commitment、generation、deadline、yes、slots を指定する。slots は承認対象の異なる3席を昇順にした配列。担保所有者の所在と委員の席を区別する。
-2. 同版の[once_fleet.connect](../../scripts/ops/testnet12_mad2_once_fleet.py)に model として上の指定を渡す。先端を固定する前に[各VPSの一度限りの接続](../../scripts/ops/testnet12_mad2_once.py)を準備する。提案はIBMの手数料と受け渡し用、投票はこれに3席の投票用を加える。接続準備では署名しない。受け渡しまで同じ先端と支払依頼を保持する。
+2. 同版の[once_fleet.connect](../../scripts/ops/testnet12_mad2_once_fleet.py)に model として上の指定を渡す。先端を固定する前に[各VPSの一度限りの接続](../../scripts/ops/testnet12_mad2_once.py)を準備する。9ac56d3612以降は提案時にIBMの[前段照合](#prior585)（model-prior）、手数料、受け渡しの3接続を用意する。投票時はこれに3席の投票用を加えた6接続を使う。署名前に前段照合の応答を同じ先端・登録・原期限・承認済みの子に照合する。接続準備では署名しない。受け渡しまで同じ先端と支払依頼を保持する。
 3. [recheck.connect](../../scripts/ops/testnet12_mad2_recheck.py) は registered=True、model_points=recheck.model_points(db, operation) で開く。operation は proposal または vote。model_peer(channels[IBM], direct_rpc) を advance の rpc に渡し、同じ channels を使用する running.collect の結果を observe で返す。invoke は準備した接続の attempt.invoke とする。投票では4台の検査用 peers と同じ賛否・対象席を明示する。手数料依頼にはこの3席から戻った票をそのまま使い、通常の署名検査を通す。
 4. [IBMの索引照合](../../scripts/ops/testnet12_mad2_recheck_worker.py)は照合済み先端ごとに2回まで。手数料確認のたびに読み直し、[別経路の仮想UTXO等](../../scripts/ops/testnet12_mad2_index.py)と突き合わせる。通常版の診断は既存の紐付けによる変更出力だけに限る。先端変更・応答不明時は[保存済みの原本を照合](#resolve359)し、同じ接続で再試行しない。
 

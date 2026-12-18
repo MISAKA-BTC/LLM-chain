@@ -1,0 +1,64 @@
+{
+  "after": {
+    "hardlink_pointer": {
+      "read_held": true,
+      "saved_intact": true,
+      "write_held": true
+    },
+    "linked_pointer": {
+      "read_held": true,
+      "saved_intact": true,
+      "write_held": true
+    },
+    "linked_tmp": {
+      "read_held": true,
+      "saved_intact": true,
+      "write_held": true
+    },
+    "partial_pointer": {
+      "read_held": true,
+      "saved_intact": true,
+      "write_held": true
+    },
+    "partial_tmp": {
+      "read_held": true,
+      "saved_intact": true,
+      "write_held": true
+    }
+  },
+  "before": {
+    "hardlink_pointer": {
+      "read_held": false,
+      "saved_intact": true,
+      "write_held": false
+    },
+    "linked_pointer": {
+      "read_held": false,
+      "saved_intact": true,
+      "write_held": false
+    },
+    "linked_tmp": {
+      "read_held": false,
+      "saved_intact": false,
+      "write_held": false
+    },
+    "partial_pointer": {
+      "read_held": true,
+      "saved_intact": true,
+      "write_held": false
+    },
+    "partial_tmp": {
+      "read_held": false,
+      "saved_intact": true,
+      "write_held": false
+    }
+  },
+  "candidate": "229cfa22c2bf47863e5a1ef1c0735a555d59a97b",
+  "deployed": false,
+  "original": "e1b4b5087825c510fb6ae585fddcbbe68af318e4",
+  "scope": "Mac temporary files. 128-byte pointer checks including direct writer invocation. Cached Rust dependencies, EVM metadata with and without private-integration-config, targeted module tests. No Linux deployment or power-loss test.",
+  "tests": {
+    "logSha256": "8a2728d08f992e38120e7c1ce99e77e4ce984bf425e78b0d3eefdbc71bab9b42",
+    "passed": 19
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "after": {
+    "proposal": {
+      "mailboxChanged": false,
+      "newBallotSignatures": 0,
+      "newFeeCalls": 0,
+      "paymentIntent": false,
+      "stopped": true
+    },
+    "vote": {
+      "mailboxChanged": false,
+      "newBallotSignatures": 0,
+      "newFeeCalls": 0,
+      "paymentIntent": false,
+      "stopped": true
+    }
+  },
+  "before": {
+    "proposal": {
+      "mailboxChanged": false,
+      "newBallotSignatures": 0,
+      "newFeeCalls": 1,
+      "paymentIntent": true,
+      "stopped": true
+    },
+    "vote": {
+      "mailboxChanged": false,
+      "newBallotSignatures": 3,
+      "newFeeCalls": 1,
+      "paymentIntent": true,
+      "stopped": true
+    }
+  },
+  "candidate": "9ac56d3612076a55c3407eb10e0db361e9c5b831",
+  "deployed": false,
+  "original": "229cfa22c2bf47863e5a1ef1c0735a555d59a97b",
+  "regression": {
+    "logSha256": "b37f65689eaf1c933fbb18b2f5dc5bf74d0caa3f94890606f88c0d209b4353bf",
+    "passed": 468
+  },
+  "scope": "Mac isolated model controller and issuer fixtures with incorrect 128-byte prior pointer. Temporary committee keys and simulated CLI, storage and four peers. Count of fresh fee CLI calls, not payments. Targeted tests are a subset of total. No live signatures or transfers.",
+  "targeted": {
+    "logSha256": "b7c240f2829f901f17c1f3d00f7f10549291103d6df6f86aac25291a9e76da7c",
+    "passed": 43
+  }
+}
