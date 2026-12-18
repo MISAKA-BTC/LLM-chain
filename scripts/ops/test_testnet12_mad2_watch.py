@@ -60,3 +60,43 @@ class LocalSeat(unittest.TestCase):
     def test_generation_moved(self):
         self.move = True
         self.assertRaises(ValueError, snapshot, self, self.config)
+
+    def test_wrong_successor_epoch_and_unconfirmed_activation(self):
+        self.config.update(importEpoch=2, activationDaa=100)
+        self.assertEqual(snapshot(self, self.config)["epoch"], 2)
+        self.config.update(importEpoch=True)
+        self.assertRaisesRegex(ValueError, "import_changed", snapshot, self, self.config)
+        self.config.update(importEpoch=2, activationDaa=101)
+        self.assertRaisesRegex(ValueError, "before_activation", snapshot, self, self.config)
+
+    def test_once_rejects_generation_change_without_rpc_error_details(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        import testnet12_mad2_watch as watcher
+        self.move = True
+        self.close = lambda: None
+        out = io.StringIO()
+        with patch.object(watcher, "WsRpc", return_value=self), contextlib.redirect_stdout(out):
+            self.assertEqual(watcher.watch(self.config, once=True), 1)
+        self.assertEqual(json.loads(out.getvalue()), dict(slot=2, reason="import_changed", unavailable="WatchError"))
+        with patch.object(watcher, "WsRpc", side_effect=ValueError("private RPC detail")):
+            self.assertEqual(watcher.poll(self.config), dict(slot=2, unavailable="ValueError"))
+
+    def test_changed_virtual_clock_and_tip_are_distinct(self):
+        from unittest.mock import patch
+        from testnet12_mad2_watch import point
+        current = point(self)
+        for index, value, reason in ((1, 102, "virtual_daa_moved"), (0, "99"*64, "selected_tip_moved")):
+            after = list(current)
+            after[index] = value
+            with patch("testnet12_mad2_watch.point", side_effect=[current, tuple(after)]):
+                self.assertRaisesRegex(ValueError, reason, snapshot, self, self.config)
+
+    def test_profile_change_without_activation_and_epoch_is_refused(self):
+        from unittest.mock import patch
+        from testnet12_mad2_watch import point
+        current = list(point(self))
+        current[2] = self.config["params"] = "c3"*32
+        with patch("testnet12_mad2_watch.point", return_value=tuple(current)):
+            self.assertRaisesRegex(ValueError, "missing_successor_pins", snapshot, self, self.config)
