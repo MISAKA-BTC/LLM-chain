@@ -35,7 +35,8 @@ def inspect(unit, node, seeder, profile, native, launcher):
                 activationAllowed=False, deploymentAuthorized=False, signingAuthorized=False)
 
 
-def collect(peers, models, services, previews, *, ordinary_before, ordinary_after, tip, pins, original, profile, native):
+def collect(peers, models, services, previews, *, ordinary_before, ordinary_after, tip, pins, original, profile, native,
+            release=None, launchers=None):
     """Bracket the live follow reader with local inspections using the pre-reviewed four previews."""
     compare(ordinary_before, previews, ordinary_after, pins=pins, original=original, profile=profile,
             native=native, tip=tip)
@@ -44,6 +45,15 @@ def collect(peers, models, services, previews, *, ordinary_before, ordinary_afte
                   profileSha256=pins["profile"], nativeSha256=pins["native"], **identity,
                   activationDaa=stage["activation_daa"], diagnosticOnly=True, activationAllowed=False,
                   deploymentAuthorized=False)
+    require((release is None) == (launchers is None), "partial integration pins")
+    if release is not None:
+        from testnet12_mad2_bundle import SOURCE
+        require(set(release) == {"kaspad", "misaka", "misaka-dnsseeder"} and set(launchers) == set(PORTS)
+                and len(set(release.values()) | set(launchers.values())) == 7
+                and all(re.fullmatch("[0-9a-f]{64}", h) and int(h, 16)
+                        for h in [*release.values(), *launchers.values()]), "wrong integrated release or launcher set")
+        common.update(sourceCommit=SOURCE, binarySha256=release["kaspad"], cliSha256=release["misaka"],
+                      seederSha256=release["misaka-dnsseeder"])
     before = services()
     require(set(before) == set(PORTS), "missing successor service")
     observations = {}
@@ -54,7 +64,8 @@ def collect(peers, models, services, previews, *, ordinary_before, ordinary_afte
         old = ordinary_before[unit]["service"]
         require(svc["appdirSha256"] == old["appdirSha256"] and svc["archivalFlag"] is old["archivalFlag"],
                 "changed storage configuration")
-        require(same(before[unit], dict(common, unit=unit, launcherSha256=row["launcherPreviewSha256"],
+        launcher = launchers[unit] if launchers is not None else row["launcherPreviewSha256"]
+        require(same(before[unit], dict(common, unit=unit, launcherSha256=launcher,
                                         service=svc, signingAuthorized=False)), "different successor")
         require(svc["jsonAndBorshOwned"] is True and svc["externalWalOverride"] is False
                 and follow.uint(svc["importEpoch"]) and svc["importEpoch"] == prior["importEpoch"]
