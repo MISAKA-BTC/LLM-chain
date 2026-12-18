@@ -177,6 +177,39 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn pool_refresh_waits_for_the_matching_close_and_the_live_parent_view() {
+        use kaspa_consensus_core::palw_tb1::{panel_policy::PANEL_CLOSE_TAG, rebootstrap::RecoveryPurpose};
+        use std::{cell::Cell, time::Duration};
+        let [tip, side] = [1, 2].map(BlockHash::from_u64_word);
+        let api = Reader { generation: AtomicU64::new(9), parents: [tip, side].into_iter().collect() };
+        let tx = |net, data: &[u8]| Transaction::new(0, vec![], vec![], 0, net, 0, data.to_vec());
+        let payment = tx(SUBNETWORK_ID_NATIVE, &[1]);
+        let role = tx(SUBNETWORK_ID_PALW_LIFECYCLE, b"TB1CRF01");
+        let panel = tx(SUBNETWORK_ID_PALW_LIFECYCLE, PANEL_CLOSE_TAG);
+        let arrivals = [
+            (tx(SUBNETWORK_ID_NATIVE, &[2]), 12),
+            (panel, 12),
+            (role.clone(), 13),
+            (role, 12),
+        ];
+        let attempts = Cell::new(0);
+        let refresh = super::super::template_refresh::on_admission(
+            (0, 0),
+            || (attempts.get() as u64 + 1, 0),
+            || {
+                let (extra, daa) = &arrivals[attempts.get()];
+                attempts.set(attempts.get() + 1);
+                std::future::ready(
+                    close_extension(std::slice::from_ref(&payment), &[extra.clone(), payment.clone()], RecoveryPurpose::Role)
+                        && current(&api, tip, &[tip, side], *daa, 3, || true),
+                )
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(3), refresh).await.unwrap();
+        assert_eq!(attempts.get(), arrivals.len());
+    }
+
     #[test]
     fn late_mail_cannot_interrupt_specialized_work_or_displace_a_payment() {
         let tx = |net, n| Transaction::new(0, vec![], vec![], 0, net, 0, vec![n]);
