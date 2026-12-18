@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月18日 18:08 JST**　[登録後の提案・集約票の受け渡し](docs/maintenance/testnet12-palw-sessions-1218.md#model328)。委員未登録、採掘認可0/7。提案と集約票の受け渡しを隔離検査した。公開取引の追加なし。
+
 **12月18日 17:58 JST**　[初回登録の受け渡しと復旧](docs/maintenance/testnet12-palw-sessions-1218.md#dispatch327)。監視4台、稼働3台。委員未登録、投票なし、採掘認可0/7。IBMに空の受信先を用意した。
 
 **12月18日 17:46 JST**　[初回委員の任期と決定後の4台照合](docs/maintenance/testnet12-palw-sessions-1218.md#decision326)。公開稼働3台の選択DAA 31,922で7モデルの状態が一致。委員未登録、採掘認可0/7。

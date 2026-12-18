@@ -113,7 +113,7 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
 
 1. [実測記録](../../maintenance/testnet12-palw-sessions-1218.md#dispatch327)の準備段階では空の受信先を維持する。統合版の4台が実際の初回発効点を通過し、その子の状態が確定したら、同じ選択枝で[担保所有者4件の同意](../../../scripts/ops/testnet12_mad2_owners.py)を検証し、[予算DB](../../../scripts/ops/testnet12_mad2_reservation.py)に元の登録と同意を予約する。
 2. [受け渡し処理](../../../scripts/ops/testnet12_mad2_dispatch.py)の `publish` に同じDB、発効設定、所有者応答、IBMのRPC、4台の稼働検査と認証済みの通信処理を渡す。IBMの `execute` には配備時に確認したハッシュと各サービスの情報を使用する。署名済み原本、親、候補、2入力が一致した場合だけ受信先へ配置する。配置完了、ノードの送信前記録、選択枝での受理をそれぞれ確認する。
-3. 応答が途切れたら両端の記録を保全し、`recover` からIBMの `read_native` を呼ぶ。取り出した送信前記録を [稼働検査](../../../scripts/ops/testnet12_mad2_running.py)の `submission` に渡す。未記録・不一致でも再署名や再配置を行わず、4台で受理履歴、取引、担保、両入力を照合する。
+3. 配置後は応答の有無にかかわらず両端の記録を保全し、`recover` からIBMの `read_native` を呼ぶ。取り出した送信前記録を [稼働検査](../../../scripts/ops/testnet12_mad2_running.py)の `submission` に渡す。未記録・不一致でも再署名や再配置を行わず、4台で受理履歴、取引、担保、両入力を照合する。
 
 ### FirstEnrollmentV1での登録後の費用処理
 
@@ -124,6 +124,12 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
 3. [発行先](../../../scripts/ops/testnet12_mad2_issuer.py)の `model-fees` は送信しない。応答を失った場合は元の案件・期限、署名時の先端が選択履歴にあること、未使用の入力を再確認し、完了記録と一致する原本だけを回収する。記録が途中で切れた場合は保全し、自動で再署名しない。予約済みなら既存DBから復元する。送信の前に先端、mempoolと受理済み取引を確認する。
 4. 案件の投票期限を初回の役務終端以下とし、投票前に選択枝の証拠期限が元の投票期限＋64 DAAであることを確認する。応答消失からの復旧で署名済み原本を取得できても、heartbeatの指定親が既に変わっていればそのまま公開できない。指定親を書き換えず、収録・受理と入力の使用状況を調べる。
 5. 集約票の受理を確認したら、[決定確認](../../../scripts/ops/testnet12_mad2_decision.py)の `collect(args, peers, observe=observe)` に同じ予算DB・候補、4台のRPC、[稼働状態を照合する処理](../../../scripts/ops/testnet12_mad2_running.py)を渡す。`yes` はその案件への決定、`candidateMiningAuthorized` は同じ候補の賛成決定が有効で、採掘許可も確認できた場合に限る。既存の別世代の認可を新規案件へ流用しない。資本配賦、Job、Claim、受賞・決済は別に実測する。
+
+### 予約済みの提案または集約票をHeartbeatに渡す
+
+- [登録後の受け渡し処理](../../../scripts/ops/testnet12_mad2_model_dispatch.py)の `publish` に、当該段階で `reserve` に渡した引数をそのまま使う。観測処理は初回の `recover` が返した記録を含めて4台を照合する。公開用の入力を手作業で差し替えない。
+- `model-dispatch` はIBMで署名済みの原本と予約済みの取引を照合する。提案には初回登録、集約票には受理済み提案の親・子の記録が必要。元の登録記録は両段階で保持する。直前の入力は各段階の `previous.json` に保存する。MacとIBMのどちらかに配置記録があれば応答消失時も再実行せず、元の取引ID、選択履歴、入力の使用と送信待ちを確認する。
+- `inboxInstalled` は配置結果を表す。提案と開示は4台での案件確認、決定は[採掘認可の検査](../../../scripts/ops/testnet12_mad2_decision.py)まで進める。[実測と未実証の範囲](../../maintenance/testnet12-palw-sessions-1218.md#model328)を確認する。
 
 ### 5取引の署名前入力
 
