@@ -1,0 +1,53 @@
+{
+  "scope": "historical comparison only",
+  "baselineSha256": "6fbc59a09e8f5ff870a814ef3813a59d576a42ee434c76529b5da0dfa6399191",
+  "checkerSha256": "28a163af1032b3a6662261d38e08ac1687ca3ab37b27991eaa54623f1a56e27d",
+  "checkpoint": {
+    "block": "e7deccfd898a74317193927ae48318cbc4282f1a979ff247335010f31ded83579a34892492feae2a766c367c44d272db3e200e11a4b0335672ad0c4f5a4b9b14",
+    "parent": "d8db2e3f979a29ab7346d22b4c51051656cc9bf4bdb0d09550ccb455399ef8ee90caae75005da412398a1c6714ec9c1b8ef133ea073ca20ee1554fb26a40b62d",
+    "daa": 31562,
+    "blue": 129200,
+    "palwCommitment": "5a48ebb95fd872b7480ccc9da714b42f7ea527237a3965620d5b9240f89a7508dd2cd31c9ed0b2495f0fd4b6b70dae32cec40251b6fc001064c6a1a0ac528211",
+    "utxoCommitment": "4dea7b1b3a737f63a08a6f35a0c792eb14ab3567e8332599347cf4a474753967cddab3e4ee1bef21ceadbd62cce7f8ba40b17ee4d760da3326c7d532e5b9f733",
+    "parentStateRoot": "5a48ebb95fd872b7480ccc9da714b42f7ea527237a3965620d5b9240f89a7508dd2cd31c9ed0b2495f0fd4b6b70dae32cec40251b6fc001064c6a1a0ac528211"
+  },
+  "economic": {
+    "amounts": {
+      "burnedSompi": "0",
+      "createdSompi": "8075111556450744",
+      "execKernelFeeSompi": "0",
+      "execSliceSompi": "0",
+      "latchedSompi": "0",
+      "liveSompi": "18852985889712",
+      "movedSompi": "8056258570561032",
+      "outstandingSompi": "18852985889712",
+      "reporterAwardedSompiOfQuery": "0",
+      "reporterPendingSompiOfQuery": "0"
+    },
+    "counts": {
+      "execRowsTotal": 0,
+      "latchedRows": 0,
+      "liveRows": 68,
+      "lockedSources": 0,
+      "reporterAwardedRows": 0,
+      "reporterPendingRows": 0,
+      "tipDaa": 31562
+    },
+    "settlement": {
+      "depth": 0,
+      "depthIsLowerBound": true,
+      "pendingAnchors": 15,
+      "safeFrontierBlueScore": 60588,
+      "safeFrontierDaa": 18348,
+      "settled": true,
+      "uncertifiedFinalAnchors": 6
+    },
+    "vestingStateRoot": "08c13f9ebeb31380ad8e47195e36f16f77b0729ecf3fe9840779ba954f2e0c85ec3c1451d3e018e8cda386f5967fa2d7678928d02a0753a911fb11cc44ccf878"
+  },
+  "carriage": {
+    "bytes": 671889,
+    "parent": "d8db2e3f979a29ab7346d22b4c51051656cc9bf4bdb0d09550ccb455399ef8ee90caae75005da412398a1c6714ec9c1b8ef133ea073ca20ee1554fb26a40b62d",
+    "root": "5a48ebb95fd872b7480ccc9da714b42f7ea527237a3965620d5b9240f89a7508dd2cd31c9ed0b2495f0fd4b6b70dae32cec40251b6fc001064c6a1a0ac528211",
+    "sha256": "5319098d99899ec2191d10dc2eff2239c572c6da6cf5e93f9f7949febea7dfff"
+  }
+}

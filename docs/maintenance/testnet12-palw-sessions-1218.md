@@ -67,6 +67,8 @@ d5390e9316 の隔離同期検査では既存の `--loglevel=info,kaspa_core::mem
 
 00:02 JST、[seat5隔離環境の事前検査](../evidence/palw/testnet12-fence-30835-rc1/namespace-preflight-384.json)。初回は予行用シェルが unshare に置き換わり親との分離検査で停止。引数修正後に親を維持して再実行し、ネットワーク・マウント分離、loのみ、外部経路なし、停止保存先の読取専用化、4ポートの空き、旧版の埋込commit・実行物とprofileのSHA256、固定helperの読込を確認。終了後にホスト側へ追加マウントが残っていない。候補起動・DB読込は実施していない。
 
+12月19日 00:04 JST、[通常版切替前の比較値](../evidence/palw/testnet12-fence-30835-rc1/historical-db-386.json)を回収。選択DAA 31,562、報酬68行の集計、親状態671,889 B。db381/audit386.py で4起動の結果をこの記録と保存DBの仮想親集合に照合する。比較値の読込成功、行数・親状態ハッシュ・仮想DAA・Blueの変更4例を拒否。自動ジョブは4台復帰・成果物検査後の隔離DB試験起動まで。終了コードと記録の照合は別途必要。公開切替・署名は含まない。
+
 ## 12月18日 23:48 JST　参加案内の公開と次候補の統合確認
 
 RC2のglibc要件を[公開mainへ反映](https://github.com/MISAKA-BTC/LLM-chain/commit/a3d2fbb053f22fcd4d8b9964b548e7b4645353ce)し、参加案内のみ2行追加、取得後のblob一致を確認。main a3d2fbb053 とビルド元 d5390e9316 の git merge-tree は 578f7b2f8c4c4e190934490780ad0e2b373af4a1。mainから206ファイルの差分、ビルド元からは参加案内のみ、git diff --check 成功。追加履歴の616 blobで秘密鍵ヘッダ、代表的なトークン形式、既知の鍵ファイル名の該当なし。限定的な形式検査であり独立監査は未完了。公開直前にmainの変更有無を再確認し、タグは配布物のビルド元に固定する。候補のpush、Release更新、ノード切替は未実施。
