@@ -288,23 +288,47 @@ pub(crate) async fn check_paid_profile(node: &wallet::NodeView) -> CliResult {
     Ok(())
 }
 
+fn check_review_request(models: &[Hash64], disclosure: Option<&Path>) -> CliResult {
+    if models.is_empty() || models.iter().collect::<std::collections::BTreeSet<_>>().len() != models.len() {
+        return Err(error("paid model review requires distinct class IDs"));
+    }
+    if disclosure.is_some() && models.len() != 1 {
+        return Err(error("a HEX64 disclosure requires exactly one class ID"));
+    }
+    Ok(())
+}
+
 pub(crate) async fn review_paid_model(
-    ctx: &Ctx, reviewed: ReviewedBlock, model: Hash64, disclosure: Option<&Path>,
+    ctx: &Ctx, reviewed: ReviewedBlock, models: &[Hash64], disclosure: Option<&Path>,
 ) -> CliResult {
+    check_review_request(models, disclosure)?;
     let wire = disclosure.map(|path| misaka_cli::paid_hex64::read(
         path, kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES,
     )).transpose().map_err(error)?;
     let node = wallet::connect(ctx).await?;
     let pinned = reviewed.resolve_at(&node).await?;
-    let (view, head) = mad2_intake_carriage(&node, pinned).await?;
-    let inputs = model_review::inspect(&node.params, &view.state, model, head.daa_score, wire.as_deref()).map_err(error)?;
+    check_paid_profile(&node).await?;
+    let (view, head) = selected_carriage(&node, pinned).await?;
+    if worker_sink(&node).await? != pinned {
+        return Err(error("paid model review requires the current selected sink"));
+    }
+    // Emit only after every requested model was checked against this same state.
+    let mut rows = models.iter().map(|id| {
+        model_review::inspect(&node.params, &view.state, *id, head.daa_score, wire.as_deref()).map_err(error)
+    }).collect::<Result<Vec<_>, _>>()?;
+    let mut report = serde_json::json!({
+        "pinnedBlock":pinned, "selectedParent":view.parent, "parentDaa":view.parent_daa,
+        "stateRoot":view.state_root, "committedRoot":view.committed_root,
+    });
+    if rows.len() == 1 {
+        report["inputs"] = rows.pop().expect("one inspected class");
+    } else {
+        report["models"] = serde_json::Value::Array(rows);
+    }
     if worker_sink(&node).await? != pinned {
         return Err(error("selected sink changed during paid model review"));
     }
-    println!("{}", serde_json::json!({
-        "pinnedBlock":pinned, "selectedParent":view.parent, "parentDaa":view.parent_daa,
-        "stateRoot":view.state_root, "committedRoot":view.committed_root, "inputs":inputs,
-    }));
+    println!("{report}");
     Ok(())
 }
 
@@ -4090,6 +4114,17 @@ mod tests {
         assert_eq!(restored.common_panel_close, Some(hash(4)));
     }
 
+
+    #[test]
+    fn review_rejects_duplicate_models_and_ambiguous_disclosures_before_io() {
+        let h = Hash64::from_u64_word;
+        let file = Some(Path::new("disclosure.bin"));
+        assert!(check_review_request(&[], None).is_err());
+        assert!(check_review_request(&[h(1), h(2), h(1)], None).is_err());
+        assert!(check_review_request(&[h(1), h(2)], file).is_err());
+        assert!(check_review_request(&[h(1)], file).is_ok());
+        assert!(check_review_request(&[h(1), h(2)], None).is_ok());
+    }
 
     #[test]
     fn canonical_model_packet_metadata_roundtrips_without_changing_legacy_bytes() {

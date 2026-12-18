@@ -600,8 +600,9 @@ enum MiningCmd {
     ReviewPaidModel {
         #[command(flatten)]
         reviewed: paid_submission::ReviewedBlock,
-        #[arg(long)]
-        class: kaspa_consensus_core::Hash64,
+        /// Repeat for distinct models on the same authenticated parent. Disclosure is single-model only.
+        #[arg(long, required = true)]
+        class: Vec<kaspa_consensus_core::Hash64>,
         /// Binary HEX64 program disclosure (layout, base and frame with length prefixes).
         #[arg(long)]
         disclosure: Option<std::path::PathBuf>,
@@ -4481,7 +4482,7 @@ async fn run_cli() -> std::process::ExitCode {
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ReviewPaidModel { reviewed, class, disclosure }) => Box::pin(async move {
-            paid_submission::review_paid_model(ctx, reviewed, class, disclosure.as_deref()).await
+            paid_submission::review_paid_model(ctx, reviewed, &class, disclosure.as_deref()).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareMad2ModelProposal { reviewed, candidate, request, output_packet }) => Box::pin(async move {
@@ -6066,7 +6067,7 @@ mod cli_surface_tests {
                 ("mining","sign-model-container-binding"),("mining","quote-canonical-model-work"),
                 #[cfg(feature = "paid-devnet")]
                 ("mining","prepare-devnet-genesis-binding"),
-                ("mining","prepare-mad2-model-proposal"),("mining","prepare-mad2-model-quorum"),("mining","sign-mad2-model-vote"),
+                ("mining","review-paid-model"),("mining","prepare-mad2-model-proposal"),("mining","prepare-mad2-model-quorum"),("mining","sign-mad2-model-vote"),
                 ("mining","review-mad2-model-stop"),("mining","sign-mad2-model-stop"),("mining","prepare-mad2-model-stop"),
                 ("mining","review-mad2-service-bonds"),("mining","sign-mad2-service-bond"),("mining","fund-mad2-service-bonds"),
                 ("mining","review-mad2-enrollment"),("mining","fund-mad2-enrollment"),
@@ -6078,6 +6079,14 @@ mod cli_surface_tests {
                 }
             }
             let id = "01".repeat(64);
+            let other = "02".repeat(64);
+            let review = ["misaka", "mining", "review-paid-model", "--pinned-block", &id];
+            assert!(Cli::try_parse_from(review).is_err());
+            let args = [review.as_slice(), &["--class", &id, "--class", &other]].concat();
+            let parsed = Cli::try_parse_from(args).unwrap();
+            let Command::Mining(MiningCmd::ReviewPaidModel { class, disclosure, .. }) = parsed.command else { panic!() };
+            assert_eq!(class, vec![id.parse::<kaspa_consensus_core::Hash64>().unwrap(), other.parse::<kaspa_consensus_core::Hash64>().unwrap()]);
+            assert!(disclosure.is_none());
             let base = ["misaka","mining","review-mad2-service-bonds","--manifest","seats.json"];
             assert!(Cli::try_parse_from(base).is_err());
             let file=[base.as_slice(), &["--pinned-block-file", "pin.fifo"]].concat();
