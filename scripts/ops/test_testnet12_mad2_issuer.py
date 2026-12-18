@@ -69,3 +69,15 @@ class Issuer(TestCase):
         self.assertEqual(args.borsh_port, 26313)
         self.assertEqual(args.cli, op.bundle.ROOT / "misaka")
         self.custody.assert_called_once_with(Path(op.PAYER))
+
+    def test_ballot_action_routes_only_the_local_slot(self):
+        import testnet12_mad2_ballots as ballots
+        freeze = self.enterContext(patch.object(op.carriers, "freeze_file"))
+        sign = self.enterContext(patch.object(ballots, "sign_local", return_value=b"test vote"))
+        self.assertRaisesRegex(ValueError, "wrong model ballot seat", self.execute, "ballot", slot=1)
+        sign.assert_not_called()
+        self.assertEqual(self.execute("ballot", slot=0), b"test vote")
+        self.assertEqual(sign.call_args.args[0], "IBM")
+        self.assertEqual(freeze.call_args.args[:2], (op.CANDIDATE, (op.carriers.CANDIDATE,)))
+        self.assertEqual(self.verify.call_count, 2)
+        self.custody.assert_not_called()

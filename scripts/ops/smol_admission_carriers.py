@@ -580,11 +580,11 @@ class EnrollmentCli:
             data = source.read_bytes()
             self.digest = hashlib.sha256(data).digest()
             release = getattr(args, 'mad2_release', None)
-            if release is not None or getattr(args, 'stage', None) == 'enrollment':
+            if release is not None or getattr(args, 'stage', None) in ('enrollment', 'proposal', 'vote'):
                 from testnet12_mad2_first_preflight import document, STAGE
                 if STAGE in document(data):
                     from testnet12_mad2_payments import check_profile
-                    require(release is not None, 'first enrollment requires the journal-capable release pins')
+                    require(release is not None, 'first enrollment and model carriers require the journal-capable release pins')
                     self.first = check_profile(data)
                     self.release = document(release.read_bytes())
                 else:
@@ -725,6 +725,10 @@ def funded_model_packet(cli, stage, tip, manifest, candidate, checked, reviewed,
     require(proposal or stage == 'vote', 'unexpected model carrier stage')
     end = request['deadlineExclusive'] if proposal else opening['deadlineExclusive']
     require(type(end) is int and reviewed['reviewDaa'] < end < 2**64, 'MAD2 model deadline is not open')
+    expected_wire_pair = None
+    if not proposal and getattr(cli, 'first', None) is not None:
+        from testnet12_mad2_ballots import expected_wire
+        expected_wire_pair = expected_wire(manifest.read_bytes(), request)
     output = checked.with_name('signed-model.json')
     if proposal:
         cmd = cli.pinned_command('prepare-mad2-model-proposal', tip) + ['--candidate', str(candidate)]
@@ -759,6 +763,9 @@ def funded_model_packet(cli, stage, tip, manifest, candidate, checked, reviewed,
         # serializes a list for paid_submission::save even for a single vote.
         require('transaction' not in result and 'transactionIds' not in result, 'ambiguous MAD2 vote packet')
         result['transaction'], = result.pop('transactions')
+    if expected_wire_pair is not None:
+        require((result.get('decisionMarker'), txs[0]['payload']) == expected_wire_pair,
+                'funded carrier differs from the three verified votes')
     marker = result.get('commitment' if proposal else 'decisionMarker')
     require(isinstance(marker, str) and TXID.fullmatch(marker) and int(marker, 16), 'missing MAD2 model marker')
     return result
@@ -1042,6 +1049,7 @@ def verify_proposal(args, rpc):
     daa, child = verify_inclusion(rpc, anchor, packet, ids, transactions, allow_later_parent=True)
     require(rpc.call('getBlockDagInfo')['sink'] == tip, 'selected tip changed during proposal audit')
     return dict(selectedTip=tip, selectedDaa=report['selectedDaa'], proposalBlock=anchor, proposalDaa=daa,
+                nowDaa=report['nowDaa'], authorityBlock=authority['block'],
                 proposalAcceptingBlock=child, proposalTransactionIds=ids, commitment=commitment,
                 descriptor=packet['descriptor'], registrationRef=registration, kernelContract=kernel,
                 authority={k: authority[k] for k in ('rosterMarker', 'policy', 'version')},

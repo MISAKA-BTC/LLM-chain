@@ -120,4 +120,6 @@ class FirstFees(TestCase):
         profile = self.base / "profile.json"
         profile.write_bytes(fees.canonical({fees.STAGE: {}}))
         args = SimpleNamespace(cli=profile, override_params_file=profile, borsh_port=26313, stage="enrollment")
-        self.assertRaisesRegex(ValueError, "journal-capable", cli.EnrollmentCli, args, self.base)
+        for stage in ("enrollment", "proposal", "vote"):
+            args.stage = stage
+            self.assertRaisesRegex(ValueError, "journal-capable", cli.EnrollmentCli, args, self.base)
