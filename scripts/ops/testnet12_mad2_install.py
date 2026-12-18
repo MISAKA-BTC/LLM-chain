@@ -53,9 +53,10 @@ def stopped(unit, pair):
     return row
 
 
-def install(plan, expected, *, db_name, seat_name, apply=False):
+def install(plan, expected, *, db_name, seat_name, apply=False, installed=None):
     """With apply=False execute all pre-write checks, including a fresh stopped pair verification."""
     require(type(apply) is bool and frozen.capture.digest(plan) == expected, "different installation plan")
+    require(installed is None or (apply is False and isinstance(installed, dict)), "conflicting installation phase")
     unit = plan["unit"]
     barrier = plan["barrier"]
     pins = barrier["pairPins"]
@@ -74,9 +75,10 @@ def install(plan, expected, *, db_name, seat_name, apply=False):
     private_directory(service.ROOT)
     require(directory.resolve(strict=True) == directory and directory.is_dir()
             and directory.stat().st_uid == os.geteuid() and not directory.stat().st_mode & 0o022
-            and not os.path.lexists(service.START) and not os.path.lexists(target), "unsafe or prior installation")
+            and (installed is not None or (not os.path.lexists(service.START) and not os.path.lexists(target))),
+            "unsafe or prior installation")
     before = stopped(unit, pair)
-    state = service.observe(unit, integrated=False)
+    state = service.observe(unit, integrated=installed is not None)
     require(state["pid"] == 0, "service not stopped")
     tip = bytes.fromhex(plan["tip"])
     require(sha256(tip).hexdigest() == plan["prior"]["tip"], "different tip")
@@ -96,7 +98,18 @@ def install(plan, expected, *, db_name, seat_name, apply=False):
     # expected=None checks the actual stopped DB and seat, not only the archived files.
     current = recovery.verify(unit, db, seat, pair["manifestSha256"], source=launch.CANDIDATE)
     require(same(pair, current), "different recovery pair")
-    require(stopped(unit, pair) == before and service.observe(unit, integrated=False) == state, "ordinary unit drift")
+    require(stopped(unit, pair) == before and service.observe(unit, integrated=installed is not None) == state, "unit drift")
+    if installed is not None:
+        receipt = dict(unit=unit, installed=True, planSha256=expected, effectiveSha256=state["effectiveSha256"],
+                       launcherSha256=plan["launcher"], started=False, activationAllowed=False, signingAuthorized=False)
+        require(same(receipt, installed), "different installation receipt")
+        for path, mode, content in ((service.START, 0o700, data), (target, 0o644, service.BODY)):
+            info = path.lstat()
+            require(info.st_mode == 0o100000 | mode and info.st_uid == os.geteuid() and info.st_nlink == 1
+                    and path.read_bytes() == content, "changed installed file")
+        require(stopped(unit, pair) == before and service.observe(unit, integrated=True) == state,
+                "changed after installation")
+        return dict(receipt, rechecked=True)
     if apply:
         publish(service.START, data, 0o700)
         require(stopped(unit, pair) == before and service.observe(unit, integrated=False) == state, "unit drift")
@@ -116,5 +129,5 @@ def main():
     os.umask(0o077)
     with zipfile.ZipFile(sys.argv[0]) as archive:
         request = document(archive.read("policy.json"))
-    require(set(request) == {"plan", "expected", "db_name", "seat_name", "apply"}, "bad unit request")
+    require(set(request) - {"installed"} == {"plan", "expected", "db_name", "seat_name", "apply"}, "bad unit request")
     print(canonical(install(**request)).decode())

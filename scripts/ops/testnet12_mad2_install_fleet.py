@@ -15,11 +15,13 @@ from testnet12_mad2_stage import PORTS, same
 from testnet12_mad2_cutover import digest, store
 
 
-def run(sessions, operations, plans, expected, locations, records, *, apply=False):
+def run(sessions, operations, plans, expected, locations, records, *, apply=False, installed=None):
     private_directory(records)
     require(type(apply) is bool and not any(records.iterdir())
             and set(sessions) == set(plans) == set(expected) == set(locations) == set(PORTS)
             and len({s[-1] for s in sessions.values()}) == 4, "need four sessions and new record directory")
+    recheck = installed is not None
+    require(not recheck or (not apply and set(installed) == set(PORTS)), "need four installed receipts")
     files = transport.sources(operations, install=True)
     common = next(iter(plans.values()))
     requests = {}
@@ -32,9 +34,17 @@ def run(sessions, operations, plans, expected, locations, records, *, apply=Fals
         db, seat = locations[unit]
         local.location(unit, local.launch.CANDIDATE, db)
         require(re.fullmatch(r"stopped-seat\.[a-zA-Z0-9]{8}", seat), "bad seat basename")
-        requests[unit] = transport.pack(files, dict(plan=plan, expected=expected[unit], db_name=db,
-                                                  seat_name=seat, apply=apply), install=True)
-    store(records, "intent.json", dict(operations=operations, expected=expected, apply=apply, locations=locations))
+        request = dict(plan=plan, expected=expected[unit], db_name=db, seat_name=seat, apply=apply)
+        if recheck:
+            receipt = installed[unit]
+            effective = receipt["effectiveSha256"]
+            require(re.fullmatch("[0-9a-f]{64}", effective) and effective != local.service.PINS[unit][0]
+                    and same(receipt, dict(unit=unit, installed=True, planSha256=expected[unit],
+                             launcherSha256=plan["launcher"], started=False, activationAllowed=False,
+                             signingAuthorized=False, effectiveSha256=effective)), "wrong prior installation")
+            request["installed"] = receipt
+        requests[unit] = transport.pack(files, request, install=True)
+    store(records, "intent.json", dict(operations=operations, expected=expected, apply=apply, locations=locations, recheck=recheck))
 
     def send(unit):
         archive = requests[unit]
@@ -42,11 +52,12 @@ def run(sessions, operations, plans, expected, locations, records, *, apply=Fals
                            capture_output=True, timeout=1200)
         require(r.returncode == 0, f"{unit} installation state unknown, inspect host")
         row = document(r.stdout)
-        require(row["unit"] == unit and row["installed"] is apply and row["planSha256"] == expected[unit]
+        require(row["unit"] == unit and row["installed"] is (apply or recheck) and row["planSha256"] == expected[unit]
                 and row["launcherSha256"] == plans[unit]["launcher"]
                 and row["started"] is row["signingAuthorized"] is row["activationAllowed"] is False
                 and re.fullmatch("[0-9a-f]{64}", row["effectiveSha256"])
-                and (apply or row["effectiveSha256"] == local.service.PINS[unit][0]), "wrong installation receipt")
+                and (same(row, dict(installed[unit], rechecked=True)) if recheck else
+                     (row["effectiveSha256"] != local.service.PINS[unit][0]) is apply), "wrong installation receipt")
         store(records, unit + ".json", row)
         return row
 

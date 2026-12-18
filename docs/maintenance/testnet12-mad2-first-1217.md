@@ -477,3 +477,7 @@ running.collect に preconnected=True と restart_observations=observed を渡�
 watch_probe.check の restart には ordinary=ordinary_after、launchers、release の3項目を渡す。
 旧監視設定は停止直前のピアに照合し、新設定を4台の観測に照合する。監視一致は投票や署名を意味しない。
 対象回帰 watch_handoff、recheck、bundle、handoff、transport は39件成功。公開切替後の実測は未完了。
+
+### 反映後・起動前の再照合（12月19日）
+
+install_fleet.run の apply=True が4台とも成功したら、その戻り値を installed に渡す。apply=False、新規の記録先を使い、同じ運用コミット・計画・保存場所で読み取り検査する。全台の計画と反映結果、実効設定、起動ファイル・上書き設定の内容と権限、停止世代、保存したDBと役務の組を確認する。4件とも rechecked=True、started=False が必要。部分反映・応答不明の場合は再送せず個別調査する。検査だけでは起動しない。

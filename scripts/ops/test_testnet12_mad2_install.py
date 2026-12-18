@@ -68,6 +68,21 @@ class Install(TestCase):
             self.invoke(apply=True)
         self.shell.assert_called_once_with(["systemctl","daemon-reload"], check=True, timeout=60)
 
+    def test_recheck_installed_pair_without_start(self):
+        receipt = self.invoke(apply=True)
+        self.shell.reset_mock()
+        self.assertEqual(self.invoke(installed=receipt), dict(receipt, rechecked=True))
+        self.read.assert_called_with(UNIT, integrated=True)
+        for change in (dict(started=True), dict(planSha256="0"*64), dict(effectiveSha256="f"*64)):
+            self.assertRaises(ValueError, self.invoke, installed=dict(receipt, **change))
+        self.assertRaises(ValueError, self.invoke, installed=receipt, apply=True)
+        self.target.chmod(0o666)
+        self.assertRaises(ValueError, self.invoke, installed=receipt)
+        self.target.chmod(0o644)
+        self.start.write_text("changed")
+        self.assertRaises(ValueError, self.invoke, installed=receipt)
+        self.shell.assert_not_called()
+
     def test_changed_stop_during_write_leaves_no_override(self):
         self.status.side_effect = [self.stop, self.stop, dict(self.stop, InactiveEnterTimestampMonotonic="987")]
         with self.assertRaises(ValueError):
@@ -127,7 +142,9 @@ class Fleet(TestCase):
         self.assertEqual(self.plans[u], data["plan"])
         row = dict(unit=u, installed=data["apply"], planSha256=data["expected"],
                    launcherSha256=data["plan"]["launcher"], started=False,
-                   effectiveSha256=op.service.PINS[u][0], signingAuthorized=False, activationAllowed=False)
+                   effectiveSha256="ab"*32 if data["apply"] else op.service.PINS[u][0], signingAuthorized=False, activationAllowed=False)
+        if "installed" in data:
+            row = dict(data["installed"], rechecked=True)
         return SimpleNamespace(returncode=int(u == self.fail), stdout=self.fleet.transport.canonical(row))
 
     def invoke(self, **opts):
@@ -139,6 +156,18 @@ class Fleet(TestCase):
         self.assertTrue((self.records / "complete.json").is_file())
         with self.assertRaises(ValueError):
             self.invoke(apply=True)
+        self.assertEqual(self.send.call_count, 4)
+
+    def test_recheck_requires_four_matching_installs(self):
+        receipts = self.invoke(apply=True)
+        self.records = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.send.reset_mock()
+        self.assertRaises(ValueError, self.invoke, installed={})
+        with patch.dict(receipts[UNIT], started=True):
+            self.assertRaises(ValueError, self.invoke, installed=receipts)
+        self.send.assert_not_called()
+        rows = self.invoke(installed=receipts)
+        self.assertTrue(all(r["rechecked"] and not r["started"] for r in rows.values()))
         self.assertEqual(self.send.call_count, 4)
 
     def test_partial_retained_and_no_retry(self):
