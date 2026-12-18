@@ -328,7 +328,8 @@ def binding_transition(args, rpc, tip, review_daa, accepted, child, ids, body, t
     """The ordinary CLI refuses past sinks. Use selected acceptance and its two adjacent commitments.
 
     TirClassContainerBoundV1 writes once, with the accepting DAA. A duplicate
-    is a no-op. Require a strictly isolated score and unique lifecycle origin.
+    is a no-op. Require a unique lifecycle origin and either an isolated score
+    or the exact insertion in two authenticated historical tables.
     """
     from testnet12_dag_sources import source_groups
     v = accepted['verboseData']
@@ -336,14 +337,19 @@ def binding_transition(args, rpc, tip, review_daa, accepted, child, ids, body, t
     prior = block(rpc, parent)['header']
     at = accepted['header']['daaScore']
     scores = (prior['daaScore'], at, child['header']['daaScore'])
+    repeated = at in (scores[0], scores[2])
+    blues = [h.get('blueScore') for h in (prior, accepted['header'], child['header'])]
     require(prior['hash'] == parent and child['verboseData']['isChainBlock'] is True
             and all(type(n) is int and 0 <= n < 2**64 for n in scores)
-            and scores[0] < at < scores[2] <= review_daa, 'ambiguous binding acceptance DAA')
+            and scores[0] <= at <= scores[2] <= review_daa
+            and (not repeated or (all(type(n) is int and 0 <= n < 2**64 for n in blues)
+                                   and blues[0] < blues[1] < blues[2])), 'ambiguous binding acceptance DAA')
     page = rpc.call('getVirtualChainFromBlockV2', dict(startHash=parent, dataVerbosityLevel='Low', minConfirmationCount=0))
     require(page['removedChainBlockHashes'] == [] and page['addedChainBlockHashes'][:1] == [args.accepting_block]
             and page['chainBlockAcceptedTransactions'], 'missing binding acceptance origins')
     origins = page['chainBlockAcceptedTransactions'][0]
     lifecycle = []
+    readiness = []
     accepted_ids = set(ids)
 
     def read(digest):
@@ -352,7 +358,13 @@ def binding_transition(args, rpc, tip, review_daa, accepted, child, ids, body, t
         for tx in src['transactions']:
             txid = tx['verboseData']['transactionId']
             if txid in accepted_ids and tx['subnetworkId'] == '4b' + '00'*19:
-                lifecycle.append((digest, txid))
+                # Native V1 tag 50 is SeatReadinessProvedV2. It cannot
+                # bind a container. Require both actual staged tables below
+                # when it is accepted alongside the single binding.
+                if tx.get('payload', '').startswith('010032') and len(tx['payload']) > 6:
+                    readiness.append((digest, txid))
+                else:
+                    lifecycle.append((digest, txid))
         return src
 
     # The blue/red lists alone are not execution order. Use the accepted
@@ -363,13 +375,18 @@ def binding_transition(args, rpc, tip, review_daa, accepted, child, ids, body, t
     step = dict(block=args.accepting_block, securityParent=parent, merged=sources[1:])
     _, owners = source_groups(read, step, ids, origins)
     txid = transaction['verboseData']['transactionId']
-    require(lifecycle == [(args.carrier_block, txid)]
+    require(all(owners[t][0] == source for source, t in readiness)
+            and lifecycle == [(args.carrier_block, txid)]
             and owners[txid] == (args.carrier_block, transaction['verboseData']['hash']),
             'ambiguous binding lifecycle origin')
     before = binding_state_roots(rpc, accepted['header'])
     after = binding_state_roots(rpc, child['header'])
     require(after['stagedCourts'] and before['stagedCourts'] != after['stagedCourts'],
             'missing binding court transition')
+    direct = repeated or bool(readiness)
+    if direct:
+        from testnet12_smol_binding_rows import verify
+        verify(rpc, accepted, child, before, after, bytes.fromhex(transaction['payload']))
     response = rpc.call('getPalwFenceSchedule', dict(view='mad2-admission', key=CLASS))
     require(response['available'] is True and response['found'] is True, 'missing selected binding')
     status = json.loads(response['viewJson'])
@@ -382,7 +399,8 @@ def binding_transition(args, rpc, tip, review_daa, accepted, child, ids, body, t
             and type(binding.get('boundDaa')) is int and binding['boundDaa'] == at,
             'selected immutable container or original binding DAA differs')
     return dict(before=before, after=after, boundDaa=at, acceptedTransactionHash=owners[txid][1],
-                uniqueLifecycleOrigin=True, historicalBindingRowsRead=False)
+                uniqueLifecycleOrigin=not readiness, historicalBindingRowsRead=direct,
+                **(dict(uniqueBindingOrigin=True, concurrentReadiness=len(readiness)) if readiness else {}))
 
 
 def override_audit(args, rpc, *, budget):
