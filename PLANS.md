@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 14:57 JST**　[TB1の位置・容量と4台同時照会](docs/maintenance/testnet12-palw-sessions-1218.md#paired316)。Ready案の異議枠は32〜35件。全枠の振替を仮定しても総数は81〜83件で96件に不足。後継任期と署名条件を保ち、容量と原期限を両立できるか確認する。
+
 **12月18日 14:45 JST**　[公開4台復帰と135Mの照合](docs/maintenance/testnet12-palw-sessions-1218.md#pruning315)。TB1の4台履歴を通常版の配備点で分ける。履歴整理中の親状態取得を修正した。次の統合候補で生成失敗とロック待ち時間を測る。
 
 **12月18日 14:24 JST**　[TB1のBlue内訳と日程の依存条件](docs/maintenance/testnet12-palw-sessions-1218.md#budget313)。4台復帰と採掘認可の変化を区切り、選択枝とBASE側枝の増分を別々に比較する。拒否された試行の継続を前提に日程を確定しない。

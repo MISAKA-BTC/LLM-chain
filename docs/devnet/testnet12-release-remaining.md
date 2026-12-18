@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 14:57 JST**　[TB1の位置・容量と4台同時照会](../maintenance/testnet12-palw-sessions-1218.md#paired316)。通常版の対象148起点でReady案の12位置が実在したのは0件。先送りの試算36件は実際の復旧・Finalに算入しない。
+
 **12月18日 14:45 JST**　[公開4台復帰と135Mの照合](../maintenance/testnet12-palw-sessions-1218.md#pruning315)。親状態の一時的な読み取り競合を再現・修正。資本配賦0件。4所有者の同意、MAD2登録、採掘・受賞・決済の実証は未完了。
 
 **12月18日 14:22 JST**　[TB1再合流とHeartbeatの選択確認](../maintenance/testnet12-palw-sessions-1218.md#merge312)。2ノードで再起動後の合流・送金保持を確認。実際に選択されたTB1計画での起動、4台の再同期、再編、後継任期、採掘と決済の接続は未検証。
