@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月18日 12:12 JST**　[TB1の必須位置とBASE合流](testnet12-palw-sessions-1218.md#cuts306)。追加のBASE 37件すべて3台で仕事拒否、36件はBlueに加算。送信元は未特定。
+
 **12月18日 12:00 JST**　[TB1日程と有償Jobの復旧](testnet12-palw-sessions-1218.md#resume306)。3台の履歴で日程は2案とも0/274。修正476b5e67ef・a443655a7fは未配備。現在のLinux版には含めない。
 
 **12月18日 11:43 JST**　[未配備の統合候補](testnet12-palw-sessions-1218.md#candidate305)。3台でDAA 31,786、認可0/7。稼働中の内蔵producerに未特定のBASE担保と一致するものはない。通常担保・有償期限の修正は次の統合候補。

@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月18日 12:13 JST**　[TB1の必須位置とBASE合流](testnet12-palw-sessions-1218.md#cuts306)。MacのCLI回帰60件成功。統合検査はremote 9件を含む計274件を予定。合流・受信10件、ログ照合13件、抽出したRust検査9件成功。
+
 **12月18日 12:00 JST**　[TB1日程と有償Jobの復旧](testnet12-palw-sessions-1218.md#resume306)。追加35件を含む273件は検査予定。Mac抽出18件、TB1関連89件、検査ログ照合12件成功。統合版の成績と分ける。
 
 **12月18日 11:43 JST**　[未配備の統合候補](testnet12-palw-sessions-1218.md#candidate305)。0b6b8eaadaのMac型検査と抽出Rust試験4件が成功。期限判定の比較25,200件で差異0。Linux統合回帰・DB互換・資産保護・4台実証は未確認。

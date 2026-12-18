@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 12:12 JST**　[TB1の必須位置とBASE合流](../maintenance/testnet12-palw-sessions-1218.md#cuts306)。3台でMAD2未登録、採掘認可0/7。TB1復旧と4台の再測定が残る。公開変更なし。
+
 **12月18日 12:00 JST**　[TB1日程と有償Jobの復旧](../maintenance/testnet12-palw-sessions-1218.md#resume306)。有償日程は実履歴で不成立。後継Jobの再開と期限待機は修正済み、実運転未検証。
 
 **12月18日 11:43 JST**　[未配備の統合候補](../maintenance/testnet12-palw-sessions-1218.md#candidate305)。TB1復旧、MAD2、認可0/7と有償実証が残る。BASE担保・有償期限の修正は進行中のLinux 26398fcac8には含まれない。

@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月18日 12:12 JST**　[TB1の必須位置とBASE合流](docs/maintenance/testnet12-palw-sessions-1218.md#cuts306)。3台でDAA 31,798、MAD2未登録・採掘認可0/7。停止後のPANEL最初の5位置が揃ったのは6/105。全日程は未成立。
+
 **12月18日 12:00 JST**　[TB1日程と有償Jobの復旧](docs/maintenance/testnet12-palw-sessions-1218.md#resume306)。3台でDAA 31,794。MAD2未登録、採掘認可0/7。Blue間隔を2倍にした試算でもVSSの必須位置が欠ける。両案とも未採用。
 
 **12月18日 11:43 JST**　[未配備の統合候補](docs/maintenance/testnet12-palw-sessions-1218.md#candidate305)。MAD2未登録、採掘認可0/7。選択DAA 31,786で3台一致。通常BASEの担保再検査と新規Originalの期限検査を修正。送信元・TB1のBlue欠落は未解決。

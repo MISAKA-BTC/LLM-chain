@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 12:13 JST**　[TB1の必須位置とBASE合流](docs/maintenance/testnet12-palw-sessions-1218.md#cuts306)。MacのCLI回帰60件成功。送信元の確認と4台復帰後の再測定を進める。remoteの公開鍵読取りを修正、未配備。統合検査は計274件を予定。
+
 **12月18日 12:00 JST**　[TB1日程と有償Jobの復旧](docs/maintenance/testnet12-palw-sessions-1218.md#resume306)。試行記録と期限判定を統合候補に追加。CLIの型検査成功、対象60件のCargo回帰を開始。4台復帰後にTB1の2案を同じ履歴で比較する。
 
 **12月18日 11:43 JST**　[未配備の統合候補](docs/maintenance/testnet12-palw-sessions-1218.md#candidate305)。bdbbdb72fbと0b6b8eaadaを統合候補に追加。Mac型検査・抽出試験4件成功。次は4台の再照合と後継Jobの期限・受領判定の回帰。
