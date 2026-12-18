@@ -60,6 +60,7 @@ def signing_point(stage, live):
             "expired or different candidate clock")
     return dict(tip=cp["block"], virtual=clock, stage=report["stageId"],
                 peers=sorted((n["peer"], n["importEpoch"]) for n in nodes),
+                checkpoint=deepcopy(cp), crossing=deepcopy(child), parent=deepcopy(parent),
                 services=deepcopy(live["serviceObservations"]))
 
 

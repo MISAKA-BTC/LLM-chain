@@ -88,6 +88,20 @@ class Owners(TestCase):
         self.assertRaises(ValueError, self.collect)
         self.assertFalse(self.calls)
 
+    def test_same_tip_changed_header_during_review(self):
+        for key, value in (("palwCommitment", "06"*64), ("blue", 60004), ("daa", 32002)):
+            with self.subTest(key=key):
+                moved = deepcopy(self.live)
+                for side in ("before", "after"):
+                    moved[side]["checkpoint"][key] = value
+                    if key == "daa":
+                        for node in moved[side]["nodes"]:
+                            node["selectedDaa"] = value
+                op.signing_point(self.stage, moved)
+                self.assertRaisesRegex(ValueError, "during owner review", self.collect,
+                                       observe=iter([self.live, moved]).__next__)
+                self.assertFalse(self.calls)
+
     def test_peer_replacement(self):
         self.live["serviceObservations"]["IBM"]["service"]["peer"] = "unexpected"
         self.assertRaises(ValueError, self.collect)
