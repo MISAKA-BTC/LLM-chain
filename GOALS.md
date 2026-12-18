@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 19:14 JST　初回手数料検査と通常版CLI](docs/maintenance/testnet12-palw-sessions-1218.md#fees336)　初回登録と同意の未使用入力2件を確認。旧任期の期限超過を通常版CLIで確認。初回発効・委員登録・投票は未了。
+
 [12月18日 19:04 JST　Linux回帰と初回登録の事前検査](docs/maintenance/testnet12-palw-sessions-1218.md#inbox335)　Linux統合版327件合格、配布版ビルド中。監視4台、委員未登録、モデル認可0/7。
 
 [12月18日 18:56 JST　初回登録前の切替・復旧準備](docs/maintenance/testnet12-palw-sessions-1218.md#cutover334)　委員の監視は4台、通常版の稼働は3台。初回登録・モデル投票・採掘認可は未成立。

@@ -1,5 +1,11 @@
 # Testnet12 初回委員登録の復旧判定
 
+[12月18日 19:14 JST　初回手数料検査と通常版CLI](testnet12-palw-sessions-1218.md#fees336)　旧任期は終了。手数料の入力2件が3台で一致。署名や資金操作なし。次の照合には新しい観測を使用する。
+
+1. [通常版の4台復帰](testnet12-palw-sessions-1218.md#inbox335)後、[手数料診断](../../scripts/ops/testnet12_mad2_fee_probe.py)を --after-binding で実施。使用済みの紐付け入力を候補に戻さない。手数料台帳と紐付けの受理記録は別に照合。旧診断の3入力は紐付け前だけに適用。
+2. 各台の通常版が動作中に、検証済みのLinux配布物3点を[候補ディレクトリ](../../scripts/ops/testnet12_mad2_bundle.py)に置き、[CLI比較](../../scripts/ops/testnet12_mad2_cli_compat.py)の compare に unit、稼働中ノードのSHA256、独立に照合したreleaseのハッシュ3点を渡す。release=None は通常版の観測に限る。4台で successorCompared が真、選択ブロック・親・仮想DAA・審査・手数料入力と各版のハッシュが一致することを確認する。
+3. 旧任期での拒否は新しい初回登録の成否を示さない。[切替](testnet12-palw-sessions-1218.md#cutover334)後、[初回発効と委員未登録の確認](../../scripts/ops/testnet12_mad2_follow.py)、4席の審査、同意を実施。署名・送信直前も最新の台帳と記録で再検査する。
+
 [12月18日 19:04 JST　Linux回帰と初回登録の事前検査](testnet12-palw-sessions-1218.md#inbox335)　初回署名記録と投票記録なし、既存の送信用ディレクトリは空。既存の予約と署名を実行直前にも確認する。統合版はビルド中。
 
 - 4台の通常版で新しい共通の親と候補を確認し、[4台の予行](../../scripts/ops/testnet12_mad2_fleet.py)と同じ入力を使用する。各台で所有者のみが扱える統合版のディレクトリを用意し、照合済み配布物3点を置く。[stage](../../scripts/ops/testnet12_mad2_stage.py)に各台の元の起動設定の検査結果とその時点の観測を渡す。保存先は権限0600の preview- とSHA256を連結したファイル。これは起動設定には適用されない。

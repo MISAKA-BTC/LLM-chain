@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 19:14 JST　初回手数料検査と通常版CLI](testnet12-palw-sessions-1218.md#fees336)　Mac回帰283件とCLI比較の模擬6件が合格。通常版実機3台で読み取り検査。Linux統合版の実物との比較は未実施。
+
 [12月18日 19:04 JST　Linux回帰と初回登録の事前検査](testnet12-palw-sessions-1218.md#inbox335)　Linux327件合格。運用側のMac回帰277件と親交代1件が合格。実バイナリ・復帰・実機切替は未確認。
 
 [12月18日 18:56 JST　初回登録前の切替・復旧準備](testnet12-palw-sessions-1218.md#cutover334)　Mac関連272件合格。起動設定・退避容量を4台で確認。実際の停止保存・切替・発効は未実施。

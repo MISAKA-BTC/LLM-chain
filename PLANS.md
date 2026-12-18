@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 19:14 JST　初回手数料検査と通常版CLI](docs/maintenance/testnet12-palw-sessions-1218.md#fees336)　配布版の実物を通常版の稼働中に同一ブロックで比較。各台の審査、手数料、役務と4台の選択親を再検査する。
+
 [12月18日 19:04 JST　Linux回帰と初回登録の事前検査](docs/maintenance/testnet12-palw-sessions-1218.md#inbox335)　統合版の完成後に実行ファイルと4台の選択枝を再照合。初回登録では同一DAAの親交代にも対応する。
 
 [12月18日 18:56 JST　初回登録前の切替・復旧準備](docs/maintenance/testnet12-palw-sessions-1218.md#cutover334)　統合版完成後に4台の復帰と選択枝を照合。現行7ad4e4638を復旧元に、実際の停止世代ごとにDBと起動設定を保全する。
