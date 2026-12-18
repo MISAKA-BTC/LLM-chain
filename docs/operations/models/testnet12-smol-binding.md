@@ -145,6 +145,12 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
 - 手元ではDBの隣の `<DB名>.first-capital-1`、IBMでは登録用保管先の `first-capital-1` に保存する。1回目の依頼を保存した後の通信再試行は `reopenOnly` で元の署名済みファイルだけを確認する。選択親の変更、記録の欠落・破損、部分完了があれば停止し、原本と受理状況を照合する。別名で作り直さない。
 - 戻り値の取引IDとパケットのSHA256は準備結果に限る。投票用のHeartbeat入力を流用しない。送信時は元の選択ブロック、取引、支払いの予約と使用状況を照合し、送信結果が不明なら先に選択枝と受付記録を調べる。[確認済みの範囲](../../maintenance/testnet12-palw-sessions-1218.md#assignment331)を参照。
 
+### 資本配賦の送信と受理確認
+
+1. [配賦処理](../../../scripts/ops/testnet12_mad2_assignment.py)の `submit` は `prepare` と同じ引数で実行する。4台の選択親、登録者とBFT決定、署名済み原本、釣銭、専用手数料入力、配賦額を再確認する。IBM側の実行環境に [testnet12_selected_carrier](../../../scripts/ops/testnet12_selected_carrier.py) を含める。発行元の `assignment-submit` は保存済み原本の照合と1回の `mining submit-paid-hex64` に限る。
+2. `submit.json` があれば送信を繰り返さない。`response.json` はCLIの応答を示す。応答がなくても[受理検査](../../../scripts/ops/testnet12_mad2_assignment_follow.py)の `collect(args, peers, observe=observe)` を使う。署名した時点のブロックが選択枝から外れた場合や、手数料入力と釣銭の状態が一致しない場合は原本を保全して調査する。
+3. `notObserved` は未確認、`pending` は受理済み・実効化待ち、`effective` は有効な配賦額を確認した状態。実効化時点は受理されたDAAから計算し、選択済みのDAAで判定する。モデルの報酬枠やブロック枠が十分か、実際にJobを開始できるかは別に検証する。[公開実測と模擬検査の範囲](../../maintenance/testnet12-palw-sessions-1218.md#receipt333)を参照。
+
 ### 5取引の署名前入力
 
 次のテンプレートは `scripts/ops/smol_admission_carriers.py` 用。署名・送信は別工程。bindingでは上記の未署名Borshと `review-binding --fee-outpoint` を使う。後続の `enrollment`、`proposal`、`vote` は各々のJSONを `--request` で渡す。提案と技術開示は `proposal` 1回で別々の2取引になる。

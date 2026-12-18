@@ -1,0 +1,204 @@
+{
+  "alterationsRejected": [
+    [
+      "signature",
+      "different transaction ID, signature hash or block"
+    ],
+    [
+      "mass",
+      "different transaction ID, signature hash or block"
+    ],
+    [
+      "acceptRoot",
+      "wrong committed acceptance root"
+    ],
+    [
+      "bodyRoot",
+      "wrong carrier body root"
+    ],
+    [
+      "duplicate",
+      "duplicate selected carrier acceptance"
+    ],
+    [
+      "reorg",
+      "reorg or incomplete carrier page"
+    ],
+    [
+      "page",
+      "reorg or incomplete carrier page"
+    ],
+    [
+      "source",
+      "missing signed source or changed carrier sink"
+    ],
+    [
+      "txid",
+      "different transaction ID, signature hash or block"
+    ],
+    [
+      "annotation",
+      "different transaction ID, signature hash or block"
+    ]
+  ],
+  "assignmentSubmitted": false,
+  "captureSha256": [
+    "1450d0377facfc6ae9751cb76a2ba4dd8d88eca129beeb4a4e07087c5ed81c9d",
+    "408b3b38d6e091188bf3250c5b86f57974e1947fb3cf4d795b603aafc2679ab0",
+    "5e2df44387c62b2725c67ac5394a2faf68bfc1efd8825a42d508d5511154aa1d"
+  ],
+  "live": {
+    "balancesUnchanged": true,
+    "captureSha256": "3de797b8b451d6beb6d48903f6685f715c88d4f703f22476ee088c7e6f445507",
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "voting": null
+      }
+    },
+    "observedAt": "2026-12-18T18:50:10+09:00",
+    "peers": 3,
+    "registration": null,
+    "selectedBlock": "e7bb3983989a1049bd1f22f3c6bbc1f12871ae1540853a45c73c9e0716a1419a33c9bb07562a608f71cd939de70047c2d154b476e6cd555ce84deddb022e5cbf",
+    "selectedDaa": 31946
+  },
+  "macBindingReplay": {
+    "acceptedCount": 3,
+    "acceptedRoot": "9ad49f0db3ac0596c8f38d64b561011a0a65efc9b704d1b21d2b0001dd65519e9d6f3365e785de30bd7971678b1f6572b4be1dcab8623a8945b0a50ad24a8813",
+    "acceptingBlock": "366a41fd67554d8baafad12ddb129ef965d84680be2b4adbd0982036c99efd4bd976ebc254214cd80f402a8efbbf74005646257fc9391fdbb8b8d04a685f434f",
+    "acceptingDaa": 31891,
+    "checked": "2026-12-18T18:42:53+09:00",
+    "coveredBlocks": 104,
+    "matchingPeers": 3,
+    "parent": "dedf09fe526a3939771b6bafc1f0909a5aa6fced8a901f795919522cf33aa9f69a73b1845c4cc58a033eaaa5ea4461470c5073d8f6f7d5bf6e0f81a6c832cea6",
+    "point": {
+      "block": "5d0177698c0432f3b86d2f190cd51cbe5debe189c7bb993792344dd6f929bf8f10c64212df0f3610f452691ac54cfcf1f25664296eb631e332856bd8cc041951",
+      "blue": 130459,
+      "daa": 31943,
+      "nowDaa": 31944,
+      "palwCommitment": "4bc3e46a0224a1fb45473d51252a9e23e7aeb5a5cec9044e113159b821299246a28571bde69866bfb9495930cc3db134f86ff4679fb4cb87075c3eb7036ddc82",
+      "parent": "b231134b9c2c8a04c90b0c42ea3be16368e534398b4066cb77e5e1d35500c979b30585723b4a53f4d5433fa37296b81f2fbceae3d716d8b1d26eccc039d111cb",
+      "utxoCommitment": "99a2164a8cb573576508535208f3825dac4b389e258511fda6fab6753d49d2644d6d5e3d4713c4dac7a12e375c09b1c46e857c2dcf8026a7d1c179e429051532",
+      "virtualDaa": 31943
+    },
+    "signedHash": "2dba73dbfbcdbecbd63f1e3f66ba1ce88fd853f85bc54a4e45914105e5316b3c8426a5b6bc32c1df097a4a5fb597e0162d1008f3ef585d533b23f775f0b22fd5",
+    "sources": [
+      "e423d70500ac3945047d4eb7d6b1322fc4f82b43151c8f0eb4d2c0d5f28df0d08971390416e42faaa3207c8d62a542b99d1ea70ecfac37c2dd6d70d6123e26d1"
+    ],
+    "transactionId": "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d"
+  },
+  "macTests": 250,
+  "network": "testnet-12",
+  "onHostBindingAndUnassignedState": {
+    "checked": "2026-12-18T18:48:31+09:00",
+    "probeSha256": "3f6dda7cdec399d105047efb5b9d8d711f978efd97012e11a65097f5cc1a9842",
+    "rows": [
+      {
+        "block": "e7bb3983989a1049bd1f22f3c6bbc1f12871ae1540853a45c73c9e0716a1419a33c9bb07562a608f71cd939de70047c2d154b476e6cd555ce84deddb022e5cbf",
+        "candidateEpoch": 18,
+        "daa": 31946,
+        "enrolled": false,
+        "peer": "08cfd95b9fd3c04edd6e5c21f94f4dc6c5ed7e345e0ecdc6aad542f4ad9e5d34",
+        "phase": "notObserved",
+        "publicSignatures": 0,
+        "reportSha256": "e052d2df3cae4bcdc927dc6fe0a8625a15ff35464af530af81c9a65104ccb5e2",
+        "selectedEpoch": 18,
+        "slot": 0
+      },
+      {
+        "block": "e7bb3983989a1049bd1f22f3c6bbc1f12871ae1540853a45c73c9e0716a1419a33c9bb07562a608f71cd939de70047c2d154b476e6cd555ce84deddb022e5cbf",
+        "candidateEpoch": 18,
+        "daa": 31946,
+        "enrolled": false,
+        "peer": "14288f2c122ed9b4db01ed2d39971308731ea331860871de26ea79b77c2637d7",
+        "phase": "notObserved",
+        "publicSignatures": 0,
+        "reportSha256": "e052d2df3cae4bcdc927dc6fe0a8625a15ff35464af530af81c9a65104ccb5e2",
+        "selectedEpoch": 18,
+        "slot": 2
+      },
+      {
+        "block": "e7bb3983989a1049bd1f22f3c6bbc1f12871ae1540853a45c73c9e0716a1419a33c9bb07562a608f71cd939de70047c2d154b476e6cd555ce84deddb022e5cbf",
+        "candidateEpoch": 18,
+        "daa": 31946,
+        "enrolled": false,
+        "peer": "b1d4ecef64f20f721287d11e367497493db09625f4a4412d98744ef018b65108",
+        "phase": "notObserved",
+        "publicSignatures": 0,
+        "reportSha256": "e052d2df3cae4bcdc927dc6fe0a8625a15ff35464af530af81c9a65104ccb5e2",
+        "selectedEpoch": 18,
+        "slot": 3
+      }
+    ]
+  },
+  "scope": "Read-only live T12 observations on ordinary nodes and replay of the existing SmolLM2 binding. Assignment submission and promotion use simulated fixtures only. No new public signature, payment, vote or assignment.",
+  "source": "2507dae6a3cd05f2ce0074698a46bdec93d3d455",
+  "sourceBlocksExamined": 4,
+  "testsAdded": 15,
+  "watch": {
+    "checked": "2026-12-18T18:49:58+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31946,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "e7bb3983989a1049bd1f22f3c6bbc1f12871ae1540853a45c73c9e0716a1419a33c9bb07562a608f71cd939de70047c2d154b476e6cd555ce84deddb022e5cbf"
+      },
+      {
+        "daa": 31946,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "e7bb3983989a1049bd1f22f3c6bbc1f12871ae1540853a45c73c9e0716a1419a33c9bb07562a608f71cd939de70047c2d154b476e6cd555ce84deddb022e5cbf"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31946,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "e7bb3983989a1049bd1f22f3c6bbc1f12871ae1540853a45c73c9e0716a1419a33c9bb07562a608f71cd939de70047c2d154b476e6cd555ce84deddb022e5cbf"
+      }
+    ]
+  },
+  "workerVerified": false
+}

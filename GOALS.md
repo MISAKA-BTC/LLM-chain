@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 18:50 JST　初回配賦の受理確認](docs/maintenance/testnet12-palw-sessions-1218.md#receipt333)　1.7Bの署名済み取引と選択枝の受理記録を実測。資本配賦の送信と実効化は模擬試験済み、公開未実証。
+
 [12月18日 18:38 JST　Linux回帰](docs/maintenance/testnet12-palw-sessions-1218.md#coverage332)　統合候補のLinux回帰295/327件が成功。残る32件はリモート採掘関連。公開側は通常版を継続。 [試験結果](docs/evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)
 
 [12月18日 18:35 JST　初回配賦の記録と復旧](docs/maintenance/testnet12-palw-sessions-1218.md#assignment331)　4席の読取監視が継続。認可0/7。1.7Bの初回配賦を一度だけ準備する処理を実装、公開署名・送信なし。

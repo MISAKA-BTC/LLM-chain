@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 18:50 JST　初回配賦の受理確認](testnet12-palw-sessions-1218.md#receipt333)　Mac回帰250件合格。既存の紐付け取引に対する改変10件を拒否。Linuxリモート採掘32件はコンパイル中。
+
 [12月18日 18:38 JST　Linux回帰](testnet12-palw-sessions-1218.md#coverage332)　基本101件、Wallet 72件、統合追加122件に合格。6群の試験名・件数・ログSHA256を再照合。P2Pは65ページ復元。 [試験結果](../evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)
 
 [12月18日 18:35 JST　初回配賦の記録と復旧](testnet12-palw-sessions-1218.md#assignment331)　Mac回帰235件成功。Linuxの合意処理42件成功。P2P転送試験中。配賦の公開実証は未完了。

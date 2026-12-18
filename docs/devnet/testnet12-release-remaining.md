@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 18:50 JST　初回配賦の受理確認](../maintenance/testnet12-palw-sessions-1218.md#receipt333)　初回配賦の送信と受理確認を模擬検査。公開4台での配賦・有償Job・Claimは未実証。
+
 [12月18日 18:38 JST　Linux回帰](../maintenance/testnet12-palw-sessions-1218.md#coverage332)　Linux回帰295/327件に合格。リモート採掘32件と配布バイナリ、実履歴での復帰が残る。 [試験結果](../evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)
 
 [12月18日 18:35 JST　初回配賦の記録と復旧](../maintenance/testnet12-palw-sessions-1218.md#assignment331)　配賦の署名依頼と応答消失の模擬試験が成功。統合版での実取引の準備・受理・実効化は未検証。

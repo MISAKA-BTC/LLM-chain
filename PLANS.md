@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 18:50 JST　初回配賦の受理確認](docs/maintenance/testnet12-palw-sessions-1218.md#receipt333)　決定照合後に専用入力で配賦を準備し、既存の署名済み原本を一度だけ送る。4台で受理、釣銭、配賦実効化と実際の報酬枠を確認する。
+
 [12月18日 18:38 JST　Linux回帰](docs/maintenance/testnet12-palw-sessions-1218.md#coverage332)　リモート採掘32件、Linux配布版3本の識別子とハッシュ、ビルド用ノード復帰、4台一致を順に確認する。 [試験結果](docs/evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)
 
 [12月18日 18:35 JST　初回配賦の記録と復旧](docs/maintenance/testnet12-palw-sessions-1218.md#assignment331)　統合版の検査・4台一致、委員登録、モデルの採択・市場・採掘認可を確認後に配賦を準備。原本照合、送信、受理、実効化を個別に記録する。
