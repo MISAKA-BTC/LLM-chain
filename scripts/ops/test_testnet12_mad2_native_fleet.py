@@ -153,6 +153,19 @@ class FailureReport(TestCase):
             host.evaluate.side_effect = error
             self.assertEqual(worker.evaluate_once(host, dict(tip="ab", activation=1)), dict(rejected=code))
 
+    def test_distinguish_clock_from_view_and_import(self):
+        host = Mock()
+        for phase, reason, expected in (
+            ("sink_changed", "different_kernel_owner", "sink_changed"),
+            ("import_changed", "kernel_owner_changed", "import_changed"),
+            ("virtual_changed", "different_kernel_owner", "virtual_changed"),
+            ("local_after", "local_tip_view_changed", "final_view_changed"),
+            ("candidate", "changed_mad2_virtual_parents", "parents_changed"),
+        ):
+            host.phase = phase
+            host.evaluate.side_effect = ValueError(reason)
+            self.assertEqual(worker.evaluate_once(host, dict(tip="ab", activation=1)), dict(rejected=expected))
+
     def test_all_results_retained_on_partial_failure(self):
         hosts = {u: Mock() for u in "abcd"}
         hosts["a"].evaluate.side_effect = ValueError("private")

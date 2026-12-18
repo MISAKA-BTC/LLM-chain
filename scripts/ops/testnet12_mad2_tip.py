@@ -71,8 +71,14 @@ def sample(peer, node, point, legacy, *, phase=lambda name: None):
     phase("clock")
     cut = boundary(peer)
     epoch = node["importEpoch"]
-    require(cut["sink"] == point["block"] and cut["virtualDaa"] == node["virtualDaa"]
-            and cut["importState"]["importSessionEpoch"] == epoch, "different_kernel_owner")
+    for actual, expected, reason in (
+        (cut["sink"], point["block"], "sink_changed"),
+        (cut["virtualDaa"], node["virtualDaa"], "virtual_changed"),
+        (cut["importState"]["importSessionEpoch"], epoch, "import_changed"),
+    ):
+        if actual != expected:
+            phase(reason)
+            require(False, "different_kernel_owner")
     phase("post_root")
     root = None if legacy else post_root(peer, point, epoch)
     phase("kernel")
@@ -83,7 +89,14 @@ def sample(peer, node, point, legacy, *, phase=lambda name: None):
         phase("post_recheck")
         require(post_root(peer, point, epoch) == root, "post_state_changed")
     phase("closing")
-    require(boundary(peer) == cut, "kernel_owner_changed")
+    end = boundary(peer)
+    if end != cut:
+        for key, reason in (("sink", "sink_changed"), ("virtualDaa", "virtual_changed"),
+                            ("importState", "import_changed"), ("parents", "parents_changed")):
+            if end.get(key) != cut.get(key):
+                phase(reason)
+                break
+        require(False, "kernel_owner_changed")
     phase("history")
     rows = {bytes.fromhex(r["key"]): bytes.fromhex(r["row"]) for r in kernel["rows"] if r["table"] == 212}
     return dict(nativePostStateRoot=root, candidate=candidate, history=gate.history_counts(rows), courtRows=len(rows),

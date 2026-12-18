@@ -130,7 +130,14 @@ class Native:
                     activationAllowed=False, signingAuthorized=False, deploymentAuthorized=False)
 
 
-FAILURES = frozenset(("prepare", "sample", "profile", "decode", "preview", "stage", "service", "moved", "unknown",
+CHANGES = {
+    "expired local candidate": "initial_view_changed",
+    "local_tip_view_changed": "final_view_changed",
+    "changed_mad2_virtual_parents": "parents_changed",
+    "post_state_changed": "state_changed",
+}
+CLOCK_CHANGES = frozenset(("sink_changed", "virtual_changed", "import_changed", "parents_changed"))
+FAILURES = CLOCK_CHANGES | frozenset(CHANGES.values()) | frozenset(("prepare", "sample", "profile", "decode", "preview", "stage", "service", "moved", "unknown",
                       "local_before", "local_after", "clock", "post_root", "kernel", "candidate",
                       "post_recheck", "closing", "history"))
 
@@ -140,11 +147,10 @@ def evaluate_once(worker, request):
         return worker.evaluate(bytes.fromhex(request["tip"]), request["activation"])
     except Exception as exc:
         phase = getattr(worker, "phase", None)
-        if isinstance(exc, ValueError) and str(exc) in (
-            "different_kernel_owner", "kernel_owner_changed", "expired local candidate",
-            "local_tip_view_changed", "changed_mad2_virtual_parents", "post_state_changed",
-        ):
-            phase = "moved"
+        if isinstance(exc, ValueError):
+            phase = CHANGES.get(str(exc), phase)
+            if str(exc) in ("different_kernel_owner", "kernel_owner_changed") and phase not in CLOCK_CHANGES:
+                phase = "moved"
         return dict(rejected=phase if phase in FAILURES else "unknown")
 
 
