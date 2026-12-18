@@ -285,7 +285,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let grant = tmp.path().join("grant");
         fs::write(&grant, b"test").unwrap();
-        let reserve = |role, ok| {
+        let reserve = |role: &str, ok| {
             first(3).retain(
                 &grant,
                 role,
