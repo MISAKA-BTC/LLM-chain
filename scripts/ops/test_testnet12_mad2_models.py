@@ -104,3 +104,24 @@ class TestRegistryCapture(TestCase):
 
     def test_different_binding(self):
         self.reject("different", "inconsistent observers")
+
+
+class TestPaidMaterialReview(TestCase):
+    def test_missing_sections_cannot_fall_back_to_the_legacy_audit(self):
+        out = Path(self.enterContext(TemporaryDirectory()))
+        for index in range(4):
+            (out / f"car{index}.bin").touch()
+        declarations = out / "declarations"
+        legacy = {"peers": 4}
+        with patch.object(models.subprocess, "check_output", return_value=json.dumps(legacy)) as run:
+            self.assertEqual(models.verify("audit", "profile", out), legacy)
+            self.assertEqual(run.call_args.args[0][:3], ["audit", "profile", out / "data.json"])
+            for entries, old, tir in [(0, 3, 3), (7, 2, 3), (7, 3, 2), (7, 3, 3)]:
+                result = dict(legacy, paidReviews=[{}]*entries, materials=dict(legacy=[{}]*old, tir=[{}]*tir))
+                run.return_value = json.dumps(result)
+                if (entries, old, tir) == (7, 3, 3):
+                    self.assertEqual(models.verify("audit", "profile", out, declarations=declarations), result)
+                else:
+                    with self.assertRaisesRegex(ValueError, "incomplete paid materials review"):
+                        models.verify("audit", "profile", out, declarations=declarations)
+                self.assertEqual(run.call_args.args[0][:5], ["audit", "--paid-materials", declarations, "profile", out / "data.json"])

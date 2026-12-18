@@ -73,14 +73,18 @@ def _capture(clients, out, network, expected, stage):
         json.dump(data, f, allow_nan=False)
 
 
-def verify(binary, profile, out, *, negatives=False):
+def verify(binary, profile, out, *, negatives=False, declarations=None):
     """Validate the captured state. A negative case has to fail inside the native verifier."""
     data = out / "data.json"
     cars = sorted(out.glob("car*.bin"))
-    base = [binary, profile, data, *cars]
+    command = [binary] if declarations is None else [binary, "--paid-materials", declarations]
+    base = [*command, profile, data, *cars]
     passed = subprocess.check_output(base, timeout=90)
     result = json.loads(passed)
     require(result["peers"] == len(cars), "observer count mismatch")
+    if declarations is not None:
+        require(len(result.get("paidReviews", [])) == 7 and len(result.get("materials", {}).get("legacy", [])) == 3
+                and len(result["materials"].get("tir", [])) == 3, "incomplete paid materials review")
     if not negatives:
         return result
     failures = []
@@ -91,6 +95,24 @@ def verify(binary, profile, out, *, negatives=False):
             p = subprocess.run(args, capture_output=True, timeout=90)
             require(p.returncode == 101 and b"panicked at" in p.stderr and not p.stdout, name)
             failures.append(name)
+
+        if declarations is not None:
+            manifest = REFERENCE.parents[1] / "testnet12-candidate-2b67d21/source-declarations.sha256"
+            files = [line.split()[1] for line in manifest.read_text().splitlines()]
+            require(len(files) == 3 and all(Path(name).name == name and name.endswith(".declaration")
+                                            for name in files), "invalid declaration references")
+            trial = tmp / "declarations"
+            trial.mkdir()
+            def bad_declarations(scope):
+                reject(scope, [binary, "--paid-materials", trial, profile, data, *cars])
+
+            for name in files[:-1]:
+                (trial / name).write_bytes((Path(declarations) / name).read_bytes())
+            bad_declarations("missing A16 declaration")
+            (trial / files[-1]).write_bytes((trial / files[0]).read_bytes())
+            bad_declarations("swapped A16 declaration")
+            (trial / files[-1]).write_bytes((Path(declarations) / files[-1]).read_bytes()[:-1])
+            bad_declarations("short A16 declaration")
 
         mutations = [
             (("headers", 1, "daaScore"), 0), (("parent", "block"), "00"*64),
@@ -107,7 +129,7 @@ def verify(binary, profile, out, *, negatives=False):
             short["identities"].pop()
             meta = tmp / "three.json"
             meta.write_text(json.dumps(short))
-            reject("three RC3 peers", [binary, profile, meta, *cars[:-1]])
+            reject("three RC3 peers", [*command, profile, meta, *cars[:-1]])
         for path, value in mutations:
             changed = json.loads(data.read_bytes())
             obj = changed
@@ -116,11 +138,11 @@ def verify(binary, profile, out, *, negatives=False):
             obj[path[-1]] = value
             meta = tmp / "changed.json"
             meta.write_text(json.dumps(changed))
-            reject(".".join(map(str, path)), [binary, profile, meta, *cars])
+            reject(".".join(map(str, path)), [*command, profile, meta, *cars])
         reject("missing carriage", base[:-1])
         wrong = tmp / "profile.json"
         wrong.write_bytes(profile.read_bytes() + b" ")
-        reject("profile", [binary, wrong, data, *cars])
+        reject("profile", [*command, wrong, data, *cars])
         damaged = tmp / "damaged.bin"
         damaged.write_bytes(cars[0].read_bytes()[:-1])
         reject("short body", [*base[:-1], damaged])
@@ -130,5 +152,5 @@ def verify(binary, profile, out, *, negatives=False):
         damaged.write_bytes(body)
         changed["carriage"]["sha256"] = sha256(body).hexdigest()
         meta.write_text(json.dumps(changed))
-        reject("damaged body with matching digest", [binary, profile, meta, *([damaged]*len(cars))])
+        reject("damaged body with matching digest", [*command, profile, meta, *([damaged]*len(cars))])
     return dict(result=result, rejected=failures)
