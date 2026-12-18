@@ -1,4 +1,4 @@
-"""Preconnect the ten single-use callbacks of one T12 enroll() attempt."""
+"""Preconnect one set of single-use callbacks for T12 enrollment or one model stage."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
@@ -35,14 +35,32 @@ class Once(Channel):
 
 
 class Attempt:
-    def __init__(self, channels, expected):
-        require(set(channels) == ROUTES, "missing prepared route")
+    def __init__(self, channels, expected, *, model=None):
+        self.model = document(canonical(model)) if model is not None else None
+        routes = ROUTES if self.model is None else worker.model_routes(self.model)
+        require(set(channels) == routes, "missing prepared route")
+        self.ballots = {}
+        self.payment = None
         self.channels = channels
         self.expected = {u: canonical(row) for u, row in expected.items()}
         self.done = set()
         self.lock = Lock()
         self.tip = None
         self.failed = False
+
+    def model_order(self, key, req):
+        _, action, slot = key
+        worker.check_model(self.model, action, slot, req)
+        if key == worker.FEES:
+            if self.model["stage"] == "vote":
+                votes = req["terms"]["operation"]["votes"]
+                require(sorted(self.ballots) == self.model["slots"]
+                        and canonical(votes) == canonical([self.ballots[i] for i in self.model["slots"]]),
+                        "missing or changed ballot responses")
+            self.payment = canonical({k: v for k, v in req.items() if k != "recoverOnly"})
+        elif key == worker.DISPATCH:
+            require(worker.FEES in self.done and canonical(req["payment"]) == self.payment,
+                    "missing or changed model payment")
 
     def invoke(self, host, expected, action, raw):
         with self.lock:
@@ -52,13 +70,15 @@ class Attempt:
                 require(isinstance(req, dict) and raw == canonical(req)
                         and self.expected[UNITS[host]] == canonical(expected), "different request or service")
                 slot = req.get("slot")
-                require(type(slot) is int if action == "owner" else "slot" not in req, "unexpected slot")
+                require(type(slot) is int if action in ("owner", "ballot") else "slot" not in req, "unexpected slot")
                 key = host, action, slot
                 require(key in self.channels, "unavailable or consumed route")
                 tip = req["point"]["block"] if key == INSTALL else req["tip"]
-                require(gate.digest64(tip) and self.tip in (None, tip), "changed enrollment tip")
+                require(gate.digest64(tip) and self.tip in (None, tip), "changed operation tip")
                 self.tip = tip
-                if key in OWNERS:
+                if self.model is not None:
+                    self.model_order(key, req)
+                elif key in OWNERS:
                     require(REVIEWS <= self.done and (slot != 3 or ("seat7", "owner", 2) in self.done),
                             "incomplete reviews or concurrent custody")
                 elif key == ISSUE:
@@ -71,11 +91,16 @@ class Attempt:
                 raise
         try:
             reply = channel.send(raw)
+            if action == "ballot":
+                row = document(reply)
+                worker.endpoint.ballots.signature(row, slot)
         except BaseException:
             with self.lock:
                 self.failed = True
             raise
         with self.lock:
+            if action == "ballot":
+                self.ballots[slot] = row
             self.done.add(key)
         return reply
 
@@ -84,16 +109,20 @@ class Attempt:
 
 
 @contextmanager
-def connect(commit, sessions, policies, expected):
+def connect(commit, sessions, policies, expected, *, model=None):
     """Host-indexed SSH and pins, unit-indexed verified serviceObservations."""
     require(set(sessions) == set(policies) == set(HOSTS) and set(expected) == set(UNITS.values())
             and all(sessions.values()) and len({s[-1] for s in sessions.values()}) == 4, "need four destinations")
     sessions = {h: tuple(s) for h, s in sessions.items()}
     expected = document(canonical(expected))
     routes = {}
-    for key in sorted(ROUTES):
+    if model is not None:
+        model = document(canonical(model))
+    for key in sorted(ROUTES if model is None else worker.model_routes(model)):
         host, action, slot = key
         cfg = dict(host=host, action=action, slot=slot, pins=policies[host], expected=expected[UNITS[host]])
+        if model is not None:
+            cfg["model"] = model
         worker.route(**cfg)
         routes[key] = document(canonical(cfg))
     files = transport.sources(commit, once=True)
@@ -107,7 +136,7 @@ def connect(commit, sessions, policies, expected):
     try:
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(start, HOSTS))
-        yield Attempt({k: ch for group in opened.values() for k, ch in group.items()}, expected)
+        yield Attempt({k: ch for group in opened.values() for k, ch in group.items()}, expected, model=model)
     finally:
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(lambda ch: ch.close(), [ch for group in opened.values() for ch in group.values()]))
