@@ -26,7 +26,7 @@ class SelectionLost(ValueError):
     """A well-formed reply explicitly placed the requested block off chain."""
 
 
-def selected(rpc, block):
+def selected(rpc, block, *, with_acceptance=False):
     body = rpc.call("getBlock", dict(hash=block, includeTransactions=False))["block"]
     header, verbose = body["header"], body["verboseData"]
     require(header["hash"] == verbose["hash"] == hash64(block) and type(verbose["isChainBlock"]) is bool,
@@ -36,6 +36,8 @@ def selected(rpc, block):
                utxoCommitment=hash64(header["utxoCommitment"]))
     if not verbose["isChainBlock"]:
         raise SelectionLost("pinned block is not selected on this node")
+    if with_acceptance:
+        row["acceptedIdMerkleRoot"] = hash64(header["acceptedIdMerkleRoot"])
     return row
 
 

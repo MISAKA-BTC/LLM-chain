@@ -101,6 +101,7 @@ class CommitteeAudit(unittest.TestCase):
                 consent.check_signatures(keys[::-1], messages, data)
             self.rows[self.f.key] = self.f.latest[self.f.key] = bytes(opening)
             self.f.txs[1]["payload"] = (b"MAD2BD01"+data).hex()
+            self.f.refresh_commitments()
             peer = Mock()
             peer.call.side_effect = [self.f.path, dict(block=self.f.body)]
             with patch.object(follow, "selected", return_value=self.f.child), \

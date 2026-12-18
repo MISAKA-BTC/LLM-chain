@@ -51,10 +51,6 @@ class ReceiptReads(unittest.TestCase):
         for tx,key in zip(f.txs,(op.ENROLLMENT_INPUT,op.CONSENT_FEE_INPUT)):
             txid,index = key.split(":")
             tx["inputs"][0]["previousOutpoint"] = dict(transactionId=txid,index=int(index))
-        self.intent = f.intent()
-        self.intent["enrollment"]["reviewedParent"] = self.anchor["block"]
-        self.intent = follow.read_intent(op.canonical(self.intent),sha256(op.canonical(self.intent)).hexdigest(),
-                                         self.intent["packetBlake2b"],0)
         self.authority = dict(ballots.roster(x.raw)[0],block=f.parent["block"])
         isolated = sha3_512(b"testnet12-isolated-receipt-reads").hexdigest()
         self.assertNotEqual(isolated,fixture.terms.TESTNET12_GENESIS)
@@ -80,6 +76,11 @@ class ReceiptReads(unittest.TestCase):
         self.bonds = proof(f.parent["block"],"bonds",b"\x16\0"+root.digest()+bytes(640),owner_rows)
         records[f.key] = bytes(opening)
         f.txs[1]["payload"] = (b"MAD2BD01"+opening[f.offset:]).hex()
+        f.refresh_commitments()
+        self.intent = f.intent()
+        self.intent["enrollment"]["reviewedParent"] = self.anchor["block"]
+        self.intent = follow.read_intent(op.canonical(self.intent),sha256(op.canonical(self.intent)).hexdigest(),
+                                         self.intent["packetBlake2b"],0)
         self.commit = kernel(f.child["block"],records)
         self.cp = dict(f.child,parentDaa=f.parent["daa"],palwCommitment=self.commit["header"]["palwStateRoot"],
                        parentStateRoot=self.commit["header"]["palwStateRoot"])
@@ -101,7 +102,7 @@ class ReceiptReads(unittest.TestCase):
                 f.child["block"]: (f.parent["block"],32001,60003,self.cp["palwCommitment"]),
             }[block]
             return dict(block=dict(header=dict(hash=block,daaScore=daa,blueScore=blue,palwStateRoot=root,
-                      utxoCommitment="ce"*64),verboseData=dict(hash=block,isChainBlock=True,selectedParentHash=parent)))
+                      acceptedIdMerkleRoot=f.child["acceptedIdMerkleRoot"],utxoCommitment="ce"*64),verboseData=dict(hash=block,isChainBlock=True,selectedParentHash=parent)))
         if method == "getPalwStateProof":
             return deepcopy({self.edge:self.before,f.parent["block"]:self.bonds,f.child["block"]:self.commit}[p["blockHash"]])
         if method == "getVirtualChainFromBlock":
