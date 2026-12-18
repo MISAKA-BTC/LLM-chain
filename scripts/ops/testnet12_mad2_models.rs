@@ -1,8 +1,9 @@
 //! Read-only audit of the ordinary or RC3 Testnet12 registry before first enrollment.
-//! Usage: audit profile.json data.json car0.bin car1.bin [car2.bin] car3.bin
+//! Usage: audit [--smol-limits] profile.json data.json car0.bin car1.bin [car2.bin] car3.bin
 //! RPC observations at the child are reported separately from its authenticated parent.
-//! Never infers worker readiness, possession of a key, or a complete decoder opening.
+//! Never infers worker readiness, possession of a key, or an effective vote.
 mod testnet12_mad2_native;
+mod testnet12_smol_limits;
 use kaspa_consensus_core::{
     Hash64,
     config::params::palw_t12_shipped_params,
@@ -21,7 +22,9 @@ use testnet12_mad2_native::{check, cold, native_header};
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    let profile = std::fs::read(args.next().unwrap()).unwrap();
+    let first = args.next().unwrap();
+    let limits = first == "--smol-limits";
+    let profile = std::fs::read(if limits { args.next().unwrap() } else { first }).unwrap();
     let overlay: Value = serde_json::from_slice(&profile).unwrap();
     let rc3 = overlay.get("palw_mad2_first").is_some();
     let pin = if rc3 {
@@ -242,6 +245,10 @@ fn main() {
         report["firstEnrollment"] = json!({"profileSha256":pin,"stageId":stage.id().unwrap(),
             "activationDaa":stage.activation_daa,"deadlineExclusive":stage.end().unwrap(),
             "eligibleAtChildDaa":true,"matchingBindingViews":7,"producerHold":"MiningAuthorityNotEnrolled"});
+    }
+    if limits {
+        assert!(rc3);
+        report["smolLimits"] = testnet12_smol_limits::review(&p, &state, daa);
     }
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
 }

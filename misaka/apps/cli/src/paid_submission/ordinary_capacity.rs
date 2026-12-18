@@ -1,4 +1,5 @@
 //! Capacity of normal paid jobs at a selected state. A future slot is never booked by this inspection.
+mod registered;
 use super::{error, MinerInputs};
 use crate::{wallet::NodeView, CliError};
 use kaspa_consensus_core::{
@@ -30,6 +31,10 @@ fn lower_demand(
         .ok_or_else(||error("opening does not reproduce the voted registered model"))?;
     let gc2=params.isolated_gc2_profile_at(daa).is_some();
     if gc2 {decoder.frame_tokens=kaspa_consensus_core::palw_gc2::runtime::SEED_TOKENS;}
+    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle)=&params.palw_consensus_mode
+        else { return Err(error("missing paid EXEC Court parameters")); };
+    registered::check_limits(&decoder,job_tokens,request.decode_limit,request.max_leaves,bundle.court.max_step_leaf_count())
+        .map_err(error)?;
     let clock=params.palw_winner_court_clock.filter(|c|c.from_daa<=daa).ok_or_else(||error("ordinary Court clock is inactive"))?;
     let split=params.palw_split_filing_policy_at(daa);
     let (stock,direct)=winner_capacity::check_registered_winner(params,&decoder,job_tokens,wire,&class.program,Some(clock),
@@ -119,6 +124,10 @@ impl Review {
             let class=vote.proposal.model;
             if !vote.yes || view.state.effective_admission_receipt_at_cut(class,daa,params.palw_current_protocol_cut())!=Some((request.accepted,vote)) {
                 self.jobs.push(pending("reviewed decision is not the effective selected admission"));return Ok(());
+            }
+            if !view.state.model_mining_authorized_at_cut(class,daa,params.palw_current_protocol_cut())
+                || view.state.moe3_market(class).is_none() {
+                self.jobs.push(pending("awaiting mining authorization and the selected MOE3 market"));return Ok(());
             }
             if !self.wires.contains_key(&vote.anchor) {
                 let block=match super::qf1_source_body(node,&view.state,vote.anchor).await {
