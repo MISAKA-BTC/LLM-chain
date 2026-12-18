@@ -19,7 +19,7 @@ use kaspa_consensus_core::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
 
-pub(super) fn probe(params: &Params, before: &State, enrolled: &State, header: &Value) -> Value {
+pub(super) fn probe(params: &Params, before: &State, enrolled: &State, header: &Value, isolated: bool) -> Value {
     let bytes = include_bytes!("../../docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json");
     check(bytes, "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a");
     let candidate: Value = serde_json::from_slice(bytes).unwrap();
@@ -133,10 +133,14 @@ pub(super) fn probe(params: &Params, before: &State, enrolled: &State, header: &
         assert_eq!(doc["model"]["miningAuthorized"], false);
         assert!(doc["model"]["effectiveAdmissionYes"].is_null());
     }
-    json!({"views":[initial,voting,last_vote,expired],
+    let mut result = json!({"views":[initial,voting,last_vote,expired],
         "diagnosticId":proposal.proposal_id,"commitment":Hash64::from_bytes(marker),
         "payloads":pair.iter().map(|tx|faster_hex::hex_string(&tx.payload)).collect::<Vec<_>>(),
         "model":model,"daa":daa,"generation":1,"registeredHex64":true,"deadlineExclusive":end,
         "evidenceUntilExclusive":end+64,"seats":4,"votes":0,"authorized":false,
-        "signed":false,"funded":false,"coldUndoRedo":true,"stateRoot":saved.state_root()})
+        "signed":false,"funded":false,"coldUndoRedo":true,"stateRoot":saved.state_root()});
+    if isolated {
+        result["isolatedBallots"] = super::testnet12_mad2_ballot_replay::verify(params, &saved, anchor, network, daa + 1);
+    }
+    result
 }

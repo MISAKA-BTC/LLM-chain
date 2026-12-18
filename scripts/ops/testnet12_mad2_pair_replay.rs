@@ -1,6 +1,8 @@
 //! Offline only. Arguments: RC3 profile, capture directory, original issuer result, later capture directory.
-//! Never make a new envelope, sign, or write a candidate. The trial is a PALW
+//! Optional --isolated-ballots uses disjoint fixture keys and a private test domain.
+//! Never rewrap or sign the public pair or write a mining candidate. The trial is a PALW
 //! transition at the original parent, not validation of a publishable block.
+mod testnet12_mad2_ballot_replay;
 mod testnet12_mad2_fold;
 mod testnet12_mad2_native;
 mod testnet12_mad2_opening;
@@ -55,8 +57,9 @@ fn fee(tx: &Transaction, row: &Value) -> Result<u64, String> {
 }
 
 fn main() {
-    let [profile, directory, issue, later]: [PathBuf; 4] =
-        std::env::args_os().skip(1).map(PathBuf::from).collect::<Vec<_>>().try_into().unwrap();
+    let mut args = std::env::args_os().skip(1).peekable();
+    let isolated = args.next_if(|s| s == "--isolated-ballots").is_some();
+    let [profile, directory, issue, later]: [PathBuf; 4] = args.map(PathBuf::from).collect::<Vec<_>>().try_into().unwrap();
     let profile = read(profile).unwrap();
     check(&profile, "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed");
     let params = palw_t12_shipped_params().override_params(serde_json::from_slice(&profile).unwrap()).unwrap();
@@ -195,7 +198,7 @@ fn main() {
         let reserved = |s: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| s.bmr1_source(bond).map_or(0, |b| b.reserved);
         assert_eq!(reserved(&restored), reserved(&state) + exposure);
     }
-    let opening = testnet12_mad2_opening::probe(&params, &state, &restored, &data["headers"][1]);
+    let opening = testnet12_mad2_opening::probe(&params, &state, &restored, &data["headers"][1], isolated);
     let reference: Value = serde_json::from_str(include_str!("../../docs/evidence/palw/devnet-seven-1216/registry.json")).unwrap();
     let mut seen = BTreeSet::new();
     let mut classes = vec![];
