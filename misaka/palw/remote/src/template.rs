@@ -100,6 +100,34 @@ pub fn template_observation_v1(
     }
 }
 
+/// Bind the reward script and RPC payload to the header the miner is
+/// about to sign. Different peers can legitimately supply different bodies.
+/// Full contextual acceptance remains the node's responsibility.
+pub fn check_template_body_v1(block: &kaspa_consensus_core::block::Block) -> Result<(), &'static str> {
+    use kaspa_consensus_core::{constants::EVM_HEADER_VERSION, evm, merkle::calc_hash_merkle_root};
+    let header = &block.header;
+    if !block.transactions.first().is_some_and(|tx| tx.is_coinbase()) || block.transactions.iter().skip(1).any(|tx| tx.is_coinbase()) {
+        return Err("expected exactly one leading coinbase");
+    }
+    if calc_hash_merkle_root(block.transactions.iter()) != header.hash_merkle_root {
+        return Err("template transaction root mismatch");
+    }
+    if header.version < EVM_HEADER_VERSION {
+        if !block.evm_payload.is_empty()
+            || header.evm_payload_hash != Hash64::default()
+            || header.evm_commitment_root != Hash64::default()
+        {
+            return Err("unexpected EVM data before activation");
+        }
+    } else {
+        let bytes = block.evm_payload.payload_bytes();
+        if bytes.len() > evm::MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK || header.evm_payload_hash != evm::payload_hash_of_bytes(&bytes) {
+            return Err("template EVM payload size or hash mismatch");
+        }
+    }
+    Ok(())
+}
+
 /// **Where a template's block reward goes**: the script in its coinbase payload (blue score u64, subsidy u64, script version u16, script
 /// length u8, script — `CoinbaseManager::serialize_coinbase_payload`). A job service (a pool, a node) that hands the miner a template paying
 /// ITS script is offering custody of the reward; the miner refuses it by default (RFC-0009 mode C: non-custodial by default).

@@ -25,9 +25,60 @@ fn send(root: &Path, c: &MinerConfig, a: &Fake, b: &Fake, state: &mut MinerState
     )
 }
 
-fn setup() -> (tempfile::TempDir, MinerConfig, Fake, Fake) {
+fn full_template() -> Block {
+    use kaspa_consensus_core::{
+        constants::EVM_HEADER_VERSION, evm::EvmExecutionPayload, subnets::SUBNETWORK_ID_COINBASE, tx::Transaction,
+    };
+    let mut h = header(100, 1);
+    let mut payload = vec![0; 18];
+    payload.push(34);
+    payload.extend_from_slice(&[0x5a; 34]);
+    let tx = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_COINBASE, 0, payload);
+    h.hash_merkle_root = kaspa_consensus_core::merkle::calc_hash_merkle_root(std::iter::once(&tx));
+    let evm = EvmExecutionPayload { extra_data: vec![7, 5, 3], ..Default::default() };
+    h.version = EVM_HEADER_VERSION;
+    h.evm_payload_hash = evm.payload_hash();
+    h.finalize();
+    Block::new(h, vec![tx]).with_evm_payload(std::sync::Arc::new(evm))
+}
+
+fn peers(first: &str) -> (MinerConfig, Fake, Fake) {
     let pk = pk(&keypair());
-    (tempfile::tempdir().unwrap(), cfg(pk.clone()), Fake::new("a", &pk), Fake::new("b", &pk))
+    let mut c = cfg(pk.clone());
+    let template = full_template();
+    c.trust.pay_to = crate::template::template_pays_v1(&template);
+    assert!(c.trust.pay_to.is_some());
+    let mut a = Fake::new(first, &pk);
+    let mut b = Fake::new("b", &pk);
+    a.supplied_block = Some(template.clone());
+    b.supplied_block = Some(template);
+    (c, a, b)
+}
+
+fn setup() -> (tempfile::TempDir, MinerConfig, Fake, Fake) {
+    let (c, a, b) = peers("a");
+    (tempfile::tempdir().unwrap(), c, a, b)
+}
+
+#[test]
+fn a_matching_pay_script_does_not_authorize_a_different_transaction_or_evm_body() {
+    for evm in [false, true] {
+        let (_, c, mut a, b) = setup();
+        let mut bad = full_template();
+        if evm {
+            std::sync::Arc::make_mut(&mut bad.evm_payload).extra_data.push(0);
+        } else {
+            let h = std::sync::Arc::make_mut(&mut bad.header);
+            h.hash_merkle_root = Hash64::default();
+            h.finalize();
+        }
+        assert_eq!(crate::template::template_pays_v1(&bad), c.trust.pay_to);
+        a.supplied_block = Some(bad);
+        let mut exec = Exec { calls: Cell::new(0) };
+        assert!(matches!(run(&[&a, &b], &c, &mut MinerState::default(), &mut exec, &keypair()), Err(MinerHalt::RewardBody(_))));
+        assert_eq!(exec.calls.get(), 0);
+        assert!(a.submitted.borrow().is_empty() && b.submitted.borrow().is_empty());
+    }
 }
 
 #[test]
@@ -113,6 +164,9 @@ fn restart_rejects_foreign_or_damaged_intents_and_missing_captures() {
     c.attempt.bond.index += 1;
     assert!(rejected(&c));
     c.attempt.bond.index -= 1;
+    let pay = c.trust.pay_to.replace(kaspa_consensus_core::tx::ScriptPublicKey::new(0, vec![8; 34].into()));
+    assert!(rejected(&c));
+    c.trust.pay_to = pay;
     let capture = root.join("material").join(p.attempt_id.to_string());
     fs::write(&capture, b"wrong").unwrap();
     assert!(rejected(&c));
@@ -160,11 +214,10 @@ fn process_exit_inside_first_relay_recovers_against_the_flushed_journal() {
     let journal = |root: &Path| PalwAttemptJournalStore::load_or_empty(root.join("attempt-journal.json"), h(1)).unwrap();
     if let Some(dir) = std::env::var_os(ENV) {
         let root = Path::new(&dir);
-        let pk = pk(&keypair());
-        let c = cfg(pk.clone());
+        let (c, a, b) = peers("exit-before-ack");
         let mut state = open(root, &c);
         let _ = step_with_custody_and_retention(
-            &[&Fake::new("exit-before-ack", &pk), &Fake::new("b", &pk)],
+            &[&a, &b],
             &c,
             &mut state,
             &mut Exec { calls: Cell::new(0) },

@@ -82,6 +82,9 @@ impl SubmissionStore {
         block: &Block,
         mounted: &MountedAttempt,
     ) -> io::Result<()> {
+        if cfg.trust.pay_to.is_none() {
+            crate::template::check_template_body_v1(block).map_err(io::Error::other)?;
+        }
         let capture = digest(CAPTURE_DOMAIN, &mounted.material);
         self.check_capture(mounted.attempt_id, capture)?;
         // The first capture may have created the material directory itself.
@@ -140,6 +143,7 @@ impl SubmissionStore {
                 return Err("submission belongs to a different checkpoint or network".into());
             }
             let block = Block::try_from(row.block).map_err(|e| e.to_string())?;
+            crate::template::check_template_body_v1(&block).map_err(str::to_string)?;
             let hdr = &block.header;
             if self.dir.join(hdr.hash.to_string()) != entry.path()
                 || cfg.trust.pay_to.as_ref().is_some_and(|pay| crate::template::template_pays_v1(&block).as_ref() != Some(pay))

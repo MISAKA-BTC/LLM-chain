@@ -219,6 +219,8 @@ pub enum MinerHalt {
     NoTemplates(Vec<(String, String)>),
     #[error("the template was refused: {0}")]
     Template(#[from] TemplateRefusal),
+    #[error("the chosen reward body is inconsistent: {0}")]
+    RewardBody(&'static str),
     #[error("the facts name class {got}, this miner mines {want}: not this miner's work identity")]
     WrongClass { got: Hash64, want: Hash64 },
     #[error("the attempt failed: {0}")]
@@ -419,6 +421,7 @@ pub fn step_with_custody_and_retention(
 
     // **Non-custodial by default**: the template's own reward must be paid to this miner, whoever served the job.
     if let Some(want) = &cfg.trust.pay_to {
+        crate::template::check_template_body_v1(&chosen.block).map_err(MinerHalt::RewardBody)?;
         let got = crate::template::template_pays_v1(&chosen.block);
         if got.as_ref() != Some(want) {
             return Err(MinerHalt::Custodial { got: format!("{got:?}"), want: format!("{want:?}") });
@@ -998,6 +1001,7 @@ mod tests {
         bond_pubkey: Vec<u8>,
         artifact: u8,
         class: u8,
+        supplied_block: Option<Block>,
         template_parent: Cell<u8>,
         template_reads: Cell<usize>,
         ready_reads: Cell<usize>,
@@ -1017,6 +1021,7 @@ mod tests {
                 bond_pubkey: pubkey.to_vec(),
                 artifact: 31,
                 class: 30,
+                supplied_block: None,
                 template_parent: Cell::new(1),
                 template_reads: Cell::new(usize::MAX),
                 ready_reads: Cell::new(usize::MAX),
@@ -1059,7 +1064,7 @@ mod tests {
             let remaining = self.ready_reads.get();
             self.ready_reads.set(remaining.saturating_sub(1));
             Ok(NodeTemplate {
-                block: block(100, self.template_parent.get()),
+                block: self.supplied_block.clone().unwrap_or_else(|| block(100, self.template_parent.get())),
                 facts: ProducerFactsSummary {
                     chain_point: h(self.point.get()),
                     class_id: h(self.class),
@@ -1817,6 +1822,8 @@ mod tests {
                 0,
                 payload,
             );
+            x.hash_merkle_root = kaspa_consensus_core::merkle::calc_hash_merkle_root(std::iter::once(&coinbase));
+            x.finalize();
             t.block = Block::new(x, vec![coinbase]);
             Ok(t)
         }
