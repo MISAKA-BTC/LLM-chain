@@ -1,6 +1,6 @@
 """Reconstruct first-enrollment observations without signing or submitting any transaction."""
 from copy import deepcopy
-from hashlib import sha256, sha3_512
+from hashlib import blake2b, sha256, sha3_512
 import json
 import os
 from pathlib import Path
@@ -88,6 +88,19 @@ class RegistrationReceipt(unittest.TestCase):
                                     deadlineExclusive=self.stage["activation_daa"]+first.SERVICE_DURATION,
                                     transactionIds=self.ids.copy(), transactionHashes=["ad"*64, "bc"*64],
                                     feeInputs=[deepcopy(tx["inputs"][0]["previousOutpoint"]) for tx in self.txs]))
+
+    def test_rust_reservation_file(self):
+        # Exact bytes from the b342f8b985 first_submission restart fixture, no live packet.
+        path = follow.SERVICE_SEATS.parent / "testnet12-fence-30835-rc1/first-submit-fixture-297.json"
+        pin = "5c6c94d8063cee5b4d9489176ed21133aaf7777a4c101931a0dfb041be4b9484"
+        record = follow.load_intent(path, pin, blake2b(b"first").hexdigest(), 3)
+        def h(n):
+            return (bytes(56) + n.to_bytes(8, "little")).hex()
+        self.assertEqual(record["child"], h(20))
+        self.assertEqual(record["enrollment"], dict(
+            stageId=h(1), reviewedParent=h(2), parent=h(3), deadlineExclusive=9999, marker=h(4),
+            transactionIds=[h(5), h(6)], transactionHashes=[h(7), h(8)],
+            feeInputs=[dict(transactionId=h(9), index=n) for n in (0, 1)]))
 
     def test_pin_local_reservation(self):
         data = self.intent()
