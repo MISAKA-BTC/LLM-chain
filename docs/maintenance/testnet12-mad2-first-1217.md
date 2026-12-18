@@ -1,5 +1,14 @@
 # Testnet12 初回委員登録の復旧判定
 
+[12月18日 19:24 JST　初回署名後の復旧](testnet12-palw-sessions-1218.md#resume337)　署名・予約・送信を分けて記録する。初回登録の通信断時は下記に従う。
+
+<a id="resume337"></a>
+### 通信断後の再開
+
+1. 元の手数料台帳、依頼、各台の署名記録、収録記録、選択枝の受理を先に調べる。ペア未完成時は[署名記録](../../scripts/ops/testnet12_mad2_payments.py)を保全し、同一の依頼・入力・親に対して元の処理を再開できるか確認。新規の署名依頼に置き換えない。
+2. IBMで first-signed-pair.json が完成し、予約・送信が未実施なら、[reservation.recover](../../scripts/ops/testnet12_mad2_reservation.py) の fetch を認証済みIBMの [dispatch.read_signed](../../scripts/ops/testnet12_mad2_dispatch.py) に接続。元の依頼、4台の起動世代、選択先端、仮想DAA、4件の同意、手数料入力、取引ID、署名込みハッシュを照合し、予約だけを復旧する。
+3. 予約済みで未送信なら送信前の検査を改めて実施。送信を試みた後は dispatch.recover で元の記録と受理を照合し、再配置しない。親や起動世代の変更、記録の欠落・不一致時は停止し、別の親へ付け替えない。
+
 [12月18日 19:14 JST　初回手数料検査と通常版CLI](testnet12-palw-sessions-1218.md#fees336)　旧任期は終了。手数料の入力2件が3台で一致。署名や資金操作なし。次の照合には新しい観測を使用する。
 
 1. [通常版の4台復帰](testnet12-palw-sessions-1218.md#inbox335)後、[手数料診断](../../scripts/ops/testnet12_mad2_fee_probe.py)を --after-binding で実施。使用済みの紐付け入力を候補に戻さない。手数料台帳と紐付けの受理記録は別に照合。旧診断の3入力は紐付け前だけに適用。
@@ -39,7 +48,7 @@
 
 **12月18日 17:09 JST**　[初回登録の署名保存と手数料予約](testnet12-palw-sessions-1218.md#fees323)。監視4台、稼働ノード3台で選択DAA 31,909一致。委員未登録、認可0/7。運用側8d2e3b224cは隔離検査済み、公開署名と送信は未実施。
 
-統合版と同じ信頼済みセッションから各ホストの名簿と起動世代を照合し、IBMには承認済み候補ファイルもSHA256で照合して配置する。4台の観測を固定し、owners.collect の review と owner を各VPSの issuer.execute に接続する。reservation.reserve は元の紐付け台帳を保持し、issue だけをIBMに依頼する。通信断後の再開では署名記録と受付状態を先に確認。予約の成功だけではHeartbeatへ渡さない。
+統合版と同じ信頼済みセッションから各ホストの名簿と起動世代を照合し、IBMには承認済み候補ファイルもSHA256で照合して配置する。4台の観測を固定し、owners.collect の review と owner を各VPSの issuer.execute に接続する。reservation.reserve は元の紐付け台帳を保持し、issue だけをIBMに依頼する。通信断時は[処理段階別の再開手順](#resume337)に従う。予約の成功だけではHeartbeatへ渡さない。
 
 <a id="build322"></a>
 **12月18日 16:52 JST**　[4台の初回切替予行とLinux統合版の開始](testnet12-palw-sessions-1218.md#build322)。seat5停止中。稼働3台の選択DAA 31,902、MAD2未登録、認可0/7。実署名・配備・投票は未了。別DBのRC2で初期同期中の停止時に異常終了。

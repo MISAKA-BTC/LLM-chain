@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 19:24 JST　初回署名後の復旧](docs/maintenance/testnet12-palw-sessions-1218.md#resume337)　署名依頼を保存し、応答消失時は原本と4席の同意を再照合する。[段階別の再開手順](docs/maintenance/testnet12-mad2-first-1217.md#resume337)を参照。Linux配布版完成後に4台復帰と統合版比較を行う。
+
 [12月18日 19:14 JST　初回手数料検査と通常版CLI](docs/maintenance/testnet12-palw-sessions-1218.md#fees336)　配布版の実物を通常版の稼働中に同一ブロックで比較。各台の審査、手数料、役務と4台の選択親を再検査する。
 
 [12月18日 19:04 JST　Linux回帰と初回登録の事前検査](docs/maintenance/testnet12-palw-sessions-1218.md#inbox335)　統合版の完成後に実行ファイルと4台の選択枝を再照合。初回登録では同一DAAの親交代にも対応する。

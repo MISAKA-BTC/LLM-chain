@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 19:24 JST　初回署名後の復旧](../maintenance/testnet12-palw-sessions-1218.md#resume337)　初回署名後の予約復旧は隔離試験済み。実機での新任期発効、初回登録とモデル投票は未実施。
+
 [12月18日 19:14 JST　初回手数料検査と通常版CLI](../maintenance/testnet12-palw-sessions-1218.md#fees336)　未使用の登録・同意入力2件が成熟済み。統合版の同一台帳での実機比較、初回登録、認可は未実証。
 
 [12月18日 19:04 JST　Linux回帰と初回登録の事前検査](../maintenance/testnet12-palw-sessions-1218.md#inbox335)　Linux327件成功、統合版作成中。初回登録、実投票、採掘認可、公開有償Claimは未実証。
