@@ -4,6 +4,13 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="resolve359"></a>
+### モデルの受け渡し後に応答が途絶えた場合
+
+1. [提案・投票の受け渡し](../../scripts/ops/testnet12_mad2_model_dispatch.py)の後に応答がなければ、元の台帳と送信時に確認したIBMのサービス情報を保全する。controllerとIBMに同版の[照合処理](../../scripts/ops/testnet12_mad2_model_receipt.py)を使い、inspect_dispatch(db, stage, expected, invoke=transport.invoke) を実行する。stage は proposal または vote。[接続処理](../../scripts/ops/testnet12_mad2_transport.py)はIBM専用の model-receipt を使う。サービス変更、原本の欠落、部分書込み、読み取り中の変化は未解決として扱い、署名、親の変更、再送を行わない。
+2. inboxInstalled は手元の予約、初回登録、前段階、取引IDと署名を含む取引ハッシュ、現在の入力が対応したことを示す。recordedChild が空なら前段階の記録が残っている。値があれば元の親に対する子の候補として調べる。[Heartbeat](../../kaspad/src/palw_heartbeat_miner.rs)はブロック送信前に子を記録するため、どちらも送信の成否を確定できない。
+3. [4台の選択履歴と原本](#receipts357)を別途照合する。提案・開示が受理されてから正規の席で投票する。投票後は[決定の検査](../../scripts/ops/testnet12_mad2_decision.py)を行い、実効認可までを確認する。
+
 <a id="terms358"></a>
 ### 初回提案のID・期限と手数料の原本
 
