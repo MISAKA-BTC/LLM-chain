@@ -64,22 +64,21 @@ impl Enrollment {
         }))
     }
 
-    // Use the operator's directory, not the replaceable packet filename.
-    // Also respect a pre-upgrade pointer for this exact parent irrespective
-    // of local block status, including None, HeaderOnly or a disqualified tip.
+    // An older pointer can name another parent whose transactions later
+    // merge. Even a partial write or a dangling link needs reconciliation.
+    // Never open an unknown pointer here (it may not be a regular file).
     pub(super) fn available(&self, path: &Path) -> io::Result<()> {
-        let record = path.with_file_name(FILE);
-        match fs::symlink_metadata(&record) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-            Ok(_) => {
-                return Err(io::Error::other("first enrollment already reserved; reconcile selected transactions and fee inputs"));
-            }
-        }
-        if super::super::submitted_child::read(path, self.parent.as_bytes())?.is_some() {
-            return Err(io::Error::other("existing child for this parent; reconcile before first enrollment"));
-        }
-        Ok(())
+        require_absent(&path.with_file_name(FILE))?;
+        require_absent(&path.with_extension("submitted-child"))?;
+        require_absent(&path.with_extension("submitted-child.tmp"))
+    }
+}
+
+fn require_absent(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::other("existing first enrollment evidence; reconcile before submission")),
     }
 }
 
@@ -88,7 +87,17 @@ impl Publication {
         self.first.is_some()
     }
 
-    pub(in crate::palw_heartbeat_miner) fn reserve_first(&self, path: &Path, parent: Hash64, child: Hash64) -> io::Result<()> {
+    pub(in crate::palw_heartbeat_miner) fn record_child(&self, path: &Path, parent: Hash64, child: Hash64) -> io::Result<()> {
+        if !self.is_first() {
+            return super::super::submitted_child::write(path, parent.as_bytes(), child.as_bytes());
+        }
+        self.reserve_first(path, parent, child)?;
+        // Preserve the durable intent even if another writer left evidence
+        // between the availability check and the directory flush.
+        write_first_pointer(path, parent, child)
+    }
+
+    pub(super) fn reserve_first(&self, path: &Path, parent: Hash64, child: Hash64) -> io::Result<()> {
         let Some(enrollment) = &self.first else { return Ok(()) };
         if enrollment.parent != parent || child == parent || child == Hash64::default() {
             return Err(io::Error::other("wrong first enrollment parent or child"));
@@ -108,6 +117,17 @@ impl Publication {
         tmp.persist_noclobber(&record).map_err(|e| e.error)?;
         fs::File::open(dir)?.sync_all()
     }
+}
+
+fn write_first_pointer(path: &Path, parent: Hash64, child: Hash64) -> io::Result<()> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(&parent.as_bytes())?;
+    tmp.write_all(&child.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    require_absent(&path.with_extension("submitted-child.tmp"))?;
+    tmp.persist_noclobber(path.with_extension("submitted-child")).map_err(|e| e.error)?;
+    fs::File::open(dir)?.sync_all()
 }
 
 #[cfg(test)]
@@ -173,6 +193,62 @@ mod tests {
         fs::write(path.with_extension("submitted-child"), b"incomplete").unwrap();
         assert!(first.reserve_first(&path, h(3), h(5)).is_err());
         assert!(!tmp.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn different_parent_temporary_or_dangling_pointer_blocks_first_publication() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("mad2.json");
+        let first = intent(h(3));
+        submitted_child::write(&path, h(2).as_bytes(), h(7).as_bytes()).unwrap();
+        assert!(first.record_child(&path, h(3), h(8)).is_err());
+        assert_eq!(submitted_child::read(&path, h(2).as_bytes()).unwrap(), Some(h(7).as_bytes()));
+        fs::remove_file(path.with_extension("submitted-child")).unwrap();
+        let partial = path.with_extension("submitted-child.tmp");
+        fs::write(&partial, b"partial").unwrap();
+        assert!(first.record_child(&path, h(3), h(8)).is_err());
+        assert_eq!(fs::read(&partial).unwrap(), b"partial");
+        #[cfg(unix)]
+        {
+            fs::remove_file(&partial).unwrap();
+            let target = tmp.path().join("missing");
+            for ext in ["submitted-child", "submitted-child.tmp"] {
+                let pointer = path.with_extension(ext);
+                std::os::unix::fs::symlink(&target, &pointer).unwrap();
+                assert!(first.record_child(&path, h(3), h(8)).is_err());
+                assert!(pointer.is_symlink() && !target.exists());
+                fs::remove_file(pointer).unwrap();
+            }
+        }
+        assert!(!tmp.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn child_appearing_during_intent_flush_is_preserved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("mad2.json");
+        let first = intent(h(3));
+        first.reserve_first(&path, h(3), h(8)).unwrap();
+        let record = fs::read(tmp.path().join(FILE)).unwrap();
+        submitted_child::write(&path, h(2).as_bytes(), h(7).as_bytes()).unwrap();
+        assert!(write_first_pointer(&path, h(3), h(8)).is_err());
+        assert_eq!(submitted_child::read(&path, h(2).as_bytes()).unwrap(), Some(h(7).as_bytes()));
+        assert_eq!(fs::read(tmp.path().join(FILE)).unwrap(), record);
+    }
+
+    #[test]
+    fn first_child_retains_pointer_format_and_ordinary_updates_still_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("mad2.json");
+        let mut publication = intent(h(3));
+        publication.record_child(&path, h(3), h(8)).unwrap();
+        assert_eq!(submitted_child::read(&path, h(3).as_bytes()).unwrap(), Some(h(8).as_bytes()));
+        assert!(publication.record_child(&path, h(3), h(9)).is_err());
+        let ordinary = tmp.path().join("model.json");
+        publication.first = None;
+        publication.record_child(&ordinary, h(4), h(9)).unwrap();
+        publication.record_child(&ordinary, h(5), h(10)).unwrap();
+        assert_eq!(submitted_child::read(&ordinary, h(5).as_bytes()).unwrap(), Some(h(10).as_bytes()));
     }
 
     #[test]

@@ -994,10 +994,8 @@ impl PalwHeartbeatMinerService {
             {
                 return Ok(PassOutcomeV1::Superseded);
             }
-            publication.reserve_first(path, carrier_parent, hash)
-                .map_err(|e| format!("local first enrollment journal unavailable: {e}"))?;
-            submitted_child::write(path, carrier_parent.as_bytes(), hash.as_bytes())
-                .map_err(|e| format!("local MAD2 child journal unavailable: {e}"))?;
+            publication.record_child(path, carrier_parent, hash)
+                .map_err(|e| format!("local MAD2 submission journal unavailable: {e}"))?;
             // The durable intent and directory flush can race a packet withdrawal,
             // parent change or import. Never publish stale work after that wait.
             if publication.is_first() {
