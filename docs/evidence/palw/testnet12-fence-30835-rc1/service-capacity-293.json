@@ -1,0 +1,133 @@
+{
+  "peers": 3,
+  "point": {
+    "block": "0aa29caf34a6d682ac669c3381695a4d5642ed3ee7e420b25345301010c01e473a5488bdc8a43be52abc33df1a854415d571c928cb710128ed15a1b7f5296a7e",
+    "parent": "cf2622934f9c0ebdee2e082e367625725b1bf82e455064d86a66f71d6fec4a5a23b2f2b5eb2ac481c68ce79e161872ad3bebce37af3b7b073e36058ff54339eb",
+    "daa": 31725,
+    "blue": 129744,
+    "palwCommitment": "ed53b41d7393131872ea9d8c9fab7248d1c220bf9e72d8b8e38e470e13e284b072d4a6a8118c1b0926ab620295d03ba42494bc7b7932362762a5ce4a06c02b7f",
+    "utxoCommitment": "db0ff36bf670b46640321b04ba2bbe6992a60ad9fc58337fb0eb49b5636fd0e0439958219ca7b5bd88a05705b1efa83384f7e92a7dacb2a166390c6e40b408ed",
+    "virtualDaa": 31725
+  },
+  "observedFrom": "2026-12-17T23:59:57.731121+00:00",
+  "observedUntil": "2026-12-18T00:00:08.044197+00:00",
+  "captureSha256": "be57491a73706141e8d97726cc8ff29aea9230f27c2d872bb46db9d179a2c687",
+  "serviceManifestSha256": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+  "requiredPerSeatSompi": 20165333013,
+  "requiredTotalSompi": 80661332052,
+  "thresholdsSompi": [
+    20165333013,
+    46898833932389,
+    46898833932390,
+    46905421045171,
+    46905421045172,
+    46916519320151,
+    46916519320152,
+    46953160500520,
+    46953160500521
+  ],
+  "seats": [
+    {
+      "slot": 0,
+      "collateralSompi": 93906221001040,
+      "committedSompi": 36591180369,
+      "accuserSompi": 0,
+      "unsplitEstimateSompi": 46916519320151,
+      "observedAtSompi": [
+        20165333013,
+        46898833932389,
+        46898833932390,
+        46905421045171,
+        46905421045172,
+        46916519320151
+      ],
+      "matchesRequiredAmount": true,
+      "matchesEstimate": true,
+      "matchesOneAboveEstimate": false
+    },
+    {
+      "slot": 1,
+      "collateralSompi": 93906321001040,
+      "committedSompi": 47739455349,
+      "accuserSompi": 0,
+      "unsplitEstimateSompi": 46905421045171,
+      "observedAtSompi": [
+        20165333013,
+        46898833932389,
+        46898833932390,
+        46905421045171
+      ],
+      "matchesRequiredAmount": true,
+      "matchesEstimate": true,
+      "matchesOneAboveEstimate": false
+    },
+    {
+      "slot": 2,
+      "collateralSompi": 93906321001040,
+      "committedSompi": 54326568131,
+      "accuserSompi": 0,
+      "unsplitEstimateSompi": 46898833932389,
+      "observedAtSompi": [
+        20165333013,
+        46898833932389
+      ],
+      "matchesRequiredAmount": true,
+      "matchesEstimate": true,
+      "matchesOneAboveEstimate": false
+    },
+    {
+      "slot": 3,
+      "collateralSompi": 93906321001040,
+      "committedSompi": 0,
+      "accuserSompi": 0,
+      "unsplitEstimateSompi": 46953160500520,
+      "observedAtSompi": [
+        20165333013,
+        46898833932389,
+        46898833932390,
+        46905421045171,
+        46905421045172,
+        46916519320151,
+        46916519320152,
+        46953160500520
+      ],
+      "matchesRequiredAmount": true,
+      "matchesEstimate": true,
+      "matchesOneAboveEstimate": false
+    }
+  ],
+  "commonMatchesAtPrincipal": 4,
+  "reasons": [],
+  "diagnosticOnly": true,
+  "enrollmentEligibilityProven": false,
+  "ownerConsentConfirmed": false,
+  "signingAuthorized": false,
+  "reservationMadeByProbe": false,
+  "historicalParent": {
+    "block": "81ea26c5f99a4e75fa03254019c551a076124a13135114d4d9947c9800b5acb16760ef7ae85cdda1c3f522fde5b42bdcdb0e57de323bbc7cd249f4f4a2cbb70c",
+    "parent": "e9b200868dc6876a2ad8723fce84aa64c15ba1c018e3914540358be37382c17ed6b6d4c9c04af401be6ffab8c243595e61ca2b30fc33ef05501bcbfa966a3026",
+    "daa": 31711,
+    "blue": 129697,
+    "palwCommitment": "ab21b1aee837ed8757e83df7d2b34a20ba877ac147029dfac5bca6762879e21562934b1e71dd32535ec9fd3a9b35d5a60eb2c1422b451b2e1aabbc8de1e14f7e",
+    "utxoCommitment": "edf3c127d4a939c16544ffbbcc18002c4c6494eb72fd989e3032d5bde60bfac38f7789df81b1e310333ca2c6cc830e86839bd5329b806ab05bd07d992a31beac"
+  },
+  "matchedHistoricalOwners": 4,
+  "source": "snapshot1797552008051469000.json",
+  "repeat": {
+    "point": {
+      "block": "9e0c5302764aa103409ab503fa824bf4a7c05c52d8f47ef1db4e4b0ff168e5a6e4c36ee074990f485721b9c309124ce3605942627cd892b0919cae7bd501d68a",
+      "parent": "188b2f4e6f8a279cc487f627461bd8e03e186acb5b441679cb55559c995e397e87d2b475bbf5feaf1db9398683028f9011a71baaa0151a8be69e2266db9aa610",
+      "daa": 31726,
+      "blue": 129746,
+      "palwCommitment": "442dd800f542a9f721d7565196945ce1597b56e9c72c29d50eb9e4a8497b0fbca04e0460633d6f8941523b56186ec04adc65ef2c1906d96dcf8950ce22086654",
+      "utxoCommitment": "db0ff36bf670b46640321b04ba2bbe6992a60ad9fc58337fb0eb49b5636fd0e0439958219ca7b5bd88a05705b1efa83384f7e92a7dacb2a166390c6e40b408ed",
+      "virtualDaa": 31726
+    },
+    "observedFrom": "2026-12-18T00:02:12.143620+00:00",
+    "observedUntil": "2026-12-18T00:02:21.507924+00:00",
+    "captureSha256": "8e4fb70bf9b2e0385b609554e56eb7059c0b750cb83c61b7de4c3c76fa789140",
+    "candidateReadAttempts": 1,
+    "source": "repeat1797552141521443000.json",
+    "identicalSeatsAndThresholds": true
+  }
+}
