@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 08:03 JST**　公開4台の選択DAA 32,232で7件ずつ照合。追加配備なし。[初回登録の追跡](testnet12-mad2-first-1217.md#audit576)と[公開4台での一括検査](testnet12-palw-sessions-1218.md#batch577)。
+
 **12月19日 07:48 JST**　公開4台が選択DAA 32,226で一致。RC3継続。次のLinuxビルド・配備は未実施。[初回登録の追跡](testnet12-mad2-first-1217.md#audit571)と[残りの配備と分割条件](testnet12-palw-sessions-1218.md#rollout571)。
 
 **12月19日 07:29 JST**　選択DAA 32,219で公開4台一致。32,217の親で7件を確認し、3件がTIR登録済み、2件がコンテナ結合済み。[委員登録](testnet12-mad2-first-1217.md#audit561)と[有償Jobのモデル条件](testnet12-palw-sessions-1218.md#materials560)。

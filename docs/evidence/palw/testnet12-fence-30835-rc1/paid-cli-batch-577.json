@@ -1,0 +1,72 @@
+{
+  "authorized": 0,
+  "cacheBuildSeconds": 26,
+  "cacheTestSeconds": 854,
+  "capture": "2026-12-18T23:02:43.657662+00:00",
+  "carriageSha256": "ddd68531205420cf9986f27d17d7bd82d345a08204b4de4893d0b498f6beffea",
+  "check": {
+    "batches": 4,
+    "daa": 32232,
+    "matched": 28
+  },
+  "child": {
+    "block": "1d1309e29f45449e8a75107c101ea0096de8a711c1bd5ce7b2e6c395e821c5182e2412cdff56607271a3db6fcd14afbce581e25a3ba8f6c2034596f856a04a91",
+    "blue": 131242,
+    "daa": 32232,
+    "palwCommitment": "951326d1cb24f4755146161099f24b2d7e4422cc0bab4e8e9254fac15def709d04bf18b083cd8b584058fd9906d1dc533cffdafa6f2db27379f30f181fc6d610",
+    "parent": "fc156e452ecf432b90b284e5eb267eff4d705660c36b520cbd88166fbd5c68d2a902d54988c0d6a3be2a89d5d9c12387ad2d578b3e18551db4cc04ca31ffe32f",
+    "utxoCommitment": "612c2489e7d404e65147bde721aeed07de0bb4d2d7f8fc4e6322d8ff7ac1223965d3974e99fc8c1d8ff11c7e6de56da42dfec6a120ceb55193b33b9717db21c9"
+  },
+  "classesPerPeer": 7,
+  "cliBatchSha256": "d0296b8bd58ec0979afe08da855cb5a7bccdf6f062a74f3f97e65d718b8c1974",
+  "cliCommit": "bb3180197c8946c6261c59c3c4e99d7b2b832288",
+  "cliMacSha256": "0028cbacb6c8c219aeb31de768245fc51a627d1d0e05758edf1215b77f599cf4",
+  "deployedCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "disclosure": {
+    "blockers": [
+      "NO_MINING_AUTHORIZATION",
+      "NO_MOE3_MARKET",
+      "NO_EFFECTIVE_MODEL_YES"
+    ],
+    "bytes": [
+      596,
+      595
+    ],
+    "disclosureMatches": null,
+    "effectiveYesBlock": null,
+    "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+    "peers": 4,
+    "secondCapture": "2026-12-18T23:03:35.029284+00:00",
+    "sourceSha256": "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a"
+  },
+  "ignored": 2,
+  "independentSingleMatched": true,
+  "macVerifierSha256": "3cb34277210b10275e086b941cf084a07a0ee1d686d9df87b63391c0a1d37355",
+  "minimumSampledFreeBytes": 13266493440,
+  "nativeReportSha256": "261726fbf52cde77706a8ec8588e5de34791a58a5058f0d4caae1f91bf762b37",
+  "noPartialOutput": [
+    "duplicate class",
+    "multiple classes with one disclosure",
+    "unknown second class",
+    "superseded pin"
+  ],
+  "parent": {
+    "block": "fc156e452ecf432b90b284e5eb267eff4d705660c36b520cbd88166fbd5c68d2a902d54988c0d6a3be2a89d5d9c12387ad2d578b3e18551db4cc04ca31ffe32f",
+    "blue": 131241,
+    "daa": 32231,
+    "palwCommitment": "999b1cd902efce3f5893e503451f099b1efa0f49672bbf305a8f94082ff31c4f32079366f82c59cff733795dffd06bc48a4f934fcbaff215f5edd77268c439a8",
+    "parent": "db02a3fa05e31737996fe821fbb79cf7302a9acdceafce8a617a758dac845361636d01ce320dc3e01a47e1c6dbf51b721698f7a0dfa2a232d11646eba3a1e684",
+    "utxoCommitment": "4866603ea14208963a14eec354643e9064c8ff4805725c4108774d60f8e7b179630c186763f0d0ea5e5e9107e54e8e96b7cf90244fc4c2bfac1426a7bad44dcd"
+  },
+  "passed": {
+    "binary": 488,
+    "lib": 37
+  },
+  "peerCounts": 4,
+  "priorSinglesRecheckedAt": 32225,
+  "scope": "Public T12 RC3 read-only inspection, before committee registration. Same point sampled twice; normalized rows and repeated requests are not additional model checks. No public endorsement, job or deployment.",
+  "snapshotSha256": "6e9020324a107d305a4005071a0e1d2f26e1bd0e8c6c136073066734445dd7d3",
+  "stateRoot": "951326d1cb24f4755146161099f24b2d7e4422cc0bab4e8e9254fac15def709d04bf18b083cd8b584058fd9906d1dc533cffdafa6f2db27379f30f181fc6d610",
+  "testLogSha256": "706249213fba36f8eb943c693f3bab406482366e8b930a3719b3ff5c2fa83a4f",
+  "verifierCommit": "15395fb5cf27b76fa169bb7c212f4ce89e91218d"
+}

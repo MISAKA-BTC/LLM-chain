@@ -1,5 +1,17 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+<a id="batch577"></a>
+## 12月19日 08:03 JST　同じ選択親での7モデル一括検査
+
+[公開4台での検査](../evidence/palw/testnet12-fence-30835-rc1/paid-cli-batch-577.json)。RC3の選択DAA 32,232で、親32,231の台帳を子のDAAで評価。委員未登録、採掘認可0/7。[初回登録の連続照合](testnet12-mad2-first-1217.md#audit576)は32,231まで。公開サービスに変更なし。
+
+- MacのCLI bb3180197c。通常回帰はライブラリ37件、本体488件成功。子プロセスの再試行1件は合計に含めず、既定除外の2件は今回未実行。キャッシュ使用で試験工程14分14秒、CLI作成26秒。最小観測空き13,266,493,440 B。Linuxビルド・配備は追加0回。
+- [読取専用のCLI](../../misaka/apps/cli/src/paid_submission.rs)で `mining review-paid-model --pinned-block <選択先端> --class <ID1> --class <ID2>` のように異なるモデルを列挙。複数指定では各ノードで親の台帳を1回だけ取得し、全件の判定後も先端が同じ場合に指定順で `models` を出力。1件指定では従来の `inputs` と開示資料の照合を維持。重複ID、複数IDへの単一開示、2件目が未登録、古い選択先端の4例は標準出力を空のまま拒否。
+- [検査ツール](../../scripts/ops/testnet12_mad2_models.py) 15395fb5cf。別接続のJSON RPCで取得した4台の同一世代を `verify` に渡し、登録宣言を指定して復元。`check_paid_cli(snapshot, audit, requested, reports)` に取得記録・復元結果・要求順・ピアIDごとのBorsh CLI応答を渡す。ヘッダーが確定したrootと復元した台帳内部のrootを個別に照合。関連12件成功。前回32,225の個別取得28件の再照合にも成功。
+- 今回の7件×4台はすべて復元結果と一致。1台でSmolLM2 1.7Bの単独取得とも一致。別途4台で[保存済みの開示資料](../evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json)596 Bと末尾を1 B短くした資料を指定。どちらも有効なYESがなく `disclosureMatches` はnull。正しい資料という判定には含めない。市場、採掘認可とも未成立。重複して取得した同じ状態を実績に加算しない。
+
+次回の固定条件は[残りの配備計画](#rollout571)を継続。委員登録・TB1世代交代と[旧モデルの移行条件](#materials560)の解決が必要。
+
 <a id="rollout571"></a>
 ## 12月19日 07:48 JST　残りの配備と分割条件
 

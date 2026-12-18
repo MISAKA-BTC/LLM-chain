@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 08:03 JST**　初回登録の本文と受理rootの照合を修正。Macの一括検査と台帳復元が28件一致。次回Linux候補は未固定。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit576)と[公開4台での一括検査](docs/maintenance/testnet12-palw-sessions-1218.md#batch577)。
+
 **12月19日 07:48 JST**　残りLinuxビルドと4台配備は各2回を目標とし、旧Qwen移行の分割や新たな本体障害に予備1〜2回を見込む。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit571)と[残りの配備と分割条件](docs/maintenance/testnet12-palw-sessions-1218.md#rollout571)。
 
 **12月19日 07:29 JST**　初回登録・TB1・旧Qwenの同一IDでの実行規則更新を第2回固定前に確認。5446d8b5a1の読み取り専用CLIを未配備候補に追加。[委員登録](docs/maintenance/testnet12-mad2-first-1217.md#audit561)と[有償Jobのモデル条件](docs/maintenance/testnet12-palw-sessions-1218.md#materials560)。
