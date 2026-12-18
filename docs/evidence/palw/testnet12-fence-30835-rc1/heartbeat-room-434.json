@@ -29,6 +29,6 @@
   "submitted": false,
   "sha256Run": "62d321b87cb5b474877a1e360b639515b2f04f0eda78bbb7ee2d04037e9fcb1c",
   "confirmedEnrollment": false,
-  "acceptedModelCount": 0,
+  "miningAuthorizedCount": 0,
   "testsPassed": 66
 }
