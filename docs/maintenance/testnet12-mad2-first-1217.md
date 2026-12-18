@@ -1,5 +1,13 @@
 # Testnet12 初回委員登録の復旧判定
 
+### 12月19日 02:46 JST　初回登録前の専用取引の競合
+
+選択・仮想DAA 32,117で4台の先端が2回一致した後、入力照会が `fees` で停止。IBMで同じDAAの候補を個別に検査し、[専用取引との競合](../../scripts/ops/testnet12_mad2_room.py)を確認した。この試行では所有者の署名依頼・発行依頼・予約・送信はなかった。32,114の拒否原因は特定できていない。
+
+- 新規の試行前に、元の依頼・署名・予約・送信がないことを確認する。既に依頼があれば[復旧手順](#resume337)へ進む。
+- IBMの確認済みRPCで [sample](../../scripts/ops/testnet12_enrollment_room.py) を呼ぶ。`occupied` は他の専用取引の収録を待つ。`moved` は観測を破棄する。二重支払い、Mass超過、本文不一致、未同期等のエラーでは処理を中止する。候補の取引は変更しない。
+- `start_preflight` の場合だけ通常の4台検査を開始する。実行中も元の登録手順で選択枝、候補、担保、手数料と同意を照合する。事前の空きは収録を保証しない。Macで[対象検査](../../scripts/ops/test_testnet12_enrollment_room.py)、候補、入力、受け渡し、監視、再照合の66件が成功。
+
 **12月19日 02:19 JST**　[初回委員と参加設定の署名前検査](../evidence/palw/testnet12-fence-30835-rc1/preflight-425.json)。RC3稼働4台で保管先と委員を照合。IBM・seat5・seat7はDAA 32,106の同じ担保記録で16公開鍵を照合、IBMで残る手数料入力と候補の29照会を再検査。別途3台の担保審査結果が一致。既存のbindingは再送せず、署名・登録・投票は未実施。Linux隔離起動で配布候補の設定IDと日程を確認。新設定は未配布。4台の照合後に生成する参加用ファイルと検査したバイト列を照合する。
 
 [再起動後の読取](../../scripts/ops/testnet12_mad2_restart_reader.py)の接続を5b7b54afd5で修正しMacで関連82件成功。切替記録に対応する元の運用コミットを保持し、connect_issuer の戻り値 stage, observe, issuer を同一コンテキストで使う。初回は submission と model_change を省略し、enroll に inputs_channel=issuer を渡す。直接RPCと操作用接続は別に確立する。送信後は原本の submission を渡して新規接続し、同じ observe() で4台の受理を確認する。モデル提案・投票ではさらに model_change=(db, "proposal") または (db, "vote") を指定し、model_peer(issuer, rpc) を使用する。登録前の接続への送信記録の後付け、別案件への流用は禁止。
