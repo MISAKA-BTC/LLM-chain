@@ -37,11 +37,11 @@ class Owners(TestCase):
         self.review = dict(serviceBondSompi=terms.SEAT_PRINCIPAL, serviceUntilExclusive=36096,
                            evidenceWindowDaa=64, admissionPlan=f.stage["admission_plan"],
                            seats=terms.consent_messages(32000, op.SERVICE_SEATS.read_bytes()))
-        cut = dict(nodes=[dict(virtualDaa=32002, sink=f.child["block"], importEpoch=1,
+        cut = dict(nodes=[dict(selectedDaa=f.child["daa"], virtualDaa=32002, sink=f.child["block"], importEpoch=1,
                                peer=h) for h in op.HOSTS], checkpoint=dict(f.child, parentDaa=f.parent["daa"]))
         self.live = dict(matchingPeers=4, matchedServices=4, before=cut, after=deepcopy(cut),
                          currentAuthority=None, serviceObservations={
-                             h: dict(activationDaa=32000, service=dict(peer=h)) for h in op.HOSTS},
+                             h: dict(activationDaa=32000, service=dict(peer=h, importEpoch=1)) for h in op.HOSTS},
                          crossing=dict(f.parent, parent="01"*64, palwCommitment="02"*64),
                          parent=dict(f.parent, parent="01"*64, palwCommitment="02"*64),
                          history=dict(phase="boundary_only", counts=dict(op.gate.history_counts({}), boundary=1),
@@ -70,6 +70,21 @@ class Owners(TestCase):
     def test_wrong_contract_or_service(self):
         self.stage["prior_identity_id"] = "00"*32
         self.live["history"]["stageId"] = sha3_512(op.DOMAIN + op.encoded(self.stage)).hexdigest()
+        self.assertRaises(ValueError, self.collect)
+        self.assertFalse(self.calls)
+
+    def test_same_daa_cannot_substitute_anchor_or_import_epoch(self):
+        for field, value in (("selectedDaa", 32000), ("importEpoch", 2), ("importEpoch", True)):
+            with self.subTest(field=field, value=value), patch.dict(self.live["before"]["nodes"][0], {field:value}), \
+                    patch.dict(self.live["after"]["nodes"][0], {field:value}):
+                self.assertRaises(ValueError, self.collect)
+        with patch.dict(self.live["serviceObservations"]["IBM"]["service"], importEpoch=2):
+            self.assertRaises(ValueError, self.collect)
+        anchor = self.stage["adoption_anchor"]["block"]
+        for side in ("before","after"):
+            self.live[side]["checkpoint"]["block"] = anchor
+            for node in self.live[side]["nodes"]:
+                node["sink"] = anchor
         self.assertRaises(ValueError, self.collect)
         self.assertFalse(self.calls)
 

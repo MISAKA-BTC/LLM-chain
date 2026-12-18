@@ -31,7 +31,7 @@ class Handoff(TestCase):
             self.samples[host] = dict(slot=slot, peer=peer, params=identity["params"], schedule=identity["schedule"],
                                       block=f.child["block"], daa=f.child["daa"], epoch=slot, virtual=32002,
                                       authority=None, models={m: dict(v, voting=None) for m, v in views.items()})
-            nodes.append(dict(virtualDaa=32002, sink=f.child["block"], importEpoch=slot, peer=host))
+            nodes.append(dict(selectedDaa=f.child["daa"], virtualDaa=32002, sink=f.child["block"], importEpoch=slot, peer=host))
             services[unit] = dict(unit=unit, activationDaa=32000, service=dict(peer=host, importEpoch=slot),
                                   signingAuthorized=False, sourceCommit=h.SOURCE, **identity)
         header = dict(f.child, parentDaa=f.parent["daa"], **identity)

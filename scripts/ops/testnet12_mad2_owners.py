@@ -39,14 +39,20 @@ def signing_point(stage, live):
     require(len(services) == 4 and all(row["activationDaa"] == cut for row in services.values())
             and {row["service"]["peer"] for row in services.values()} == {n["peer"] for n in nodes},
             "services differ from observed peers")
+    epochs = {n["peer"]: n.get("importEpoch") for n in nodes}
+    require(all(gate.uint(n.get("selectedDaa")) and n["selectedDaa"] == cp["daa"]
+                and gate.uint(n.get("importEpoch")) for n in nodes)
+            and all(same(row["service"].get("importEpoch"), epochs[row["service"]["peer"]])
+                    for row in services.values()), "different selected DAA or service import epoch")
     anchor, child, parent = stage["adoption_anchor"], live["crossing"], live["parent"]
-    require(child["parent"] == anchor["block"] and child["palwCommitment"] == anchor["palw_state"]
+    require(all(gate.digest64(v["block"]) and v["block"] != anchor["block"] for v in (child, parent, cp))
+            and child["parent"] == anchor["block"] and child["palwCommitment"] == anchor["palw_state"]
             and child["blue"] > anchor["blue_score"] and anchor["daa_score"] < cut <= child["daa"]
             and cp["parent"] == parent["block"] and cp["parentDaa"] == parent["daa"]
             and child["daa"] <= parent["daa"] <= cp["daa"]
             and child["blue"] <= parent["blue"] < cp["blue"]
             and (same(child, parent) or (child["block"] != parent["block"] and child["blue"] < parent["blue"]))
-            and gate.digest64(cp["block"]) and cp["block"] not in (child["block"], parent["block"]),
+            and cp["block"] not in (child["block"], parent["block"]),
             "need committed first child and following header")
     clock = nodes[0]["virtualDaa"]
     require(gate.uint(clock) and cp["daa"] <= clock < cut + SERVICE_DURATION

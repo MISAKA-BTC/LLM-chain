@@ -187,7 +187,7 @@ class Dispatch(TestCase):
         with patch.dict(row, sourceCommit="ac"*20):
             self.assertRaisesRegex(ValueError, "integrated committee", self.enroll)
         with patch.dict(row["service"], importEpoch=7):
-            self.assertRaisesRegex(ValueError, "integrated committee", self.enroll)
+            self.assertRaisesRegex(ValueError, "service import epoch", self.enroll)
         self.preflight.side_effect = ValueError("spent")
         self.assertRaisesRegex(ValueError, "spent", self.enroll)
         self.preflight.side_effect = None
@@ -287,6 +287,9 @@ class Dispatch(TestCase):
         intent = self.lost_issuance()
         moved = deepcopy(self.live)
         moved["serviceObservations"][d.UNITS["seat5"]]["service"]["importEpoch"] += 1
+        # A consistent new observation must still fail against the original journal or dispatch.
+        for side in ("before", "after"):
+            next(n for n in moved[side]["nodes"] if n["peer"] == "seat5")["importEpoch"] = 2
         fetch = Mock(side_effect=AssertionError)
         self.assertRaisesRegex(ValueError, "generation", self.reconcile, observe=lambda: moved, fetch=fetch)
         saved = d.read_record(intent)
@@ -414,6 +417,9 @@ class Dispatch(TestCase):
     def test_unsigned_stale_or_incomplete_controller_not_sent(self):
         moved = deepcopy(self.live)
         moved["serviceObservations"][d.UNITS["IBM"]]["service"]["importEpoch"] = 2
+        # A consistent new observation must still fail against the original journal or dispatch.
+        for side in ("before", "after"):
+            next(n for n in moved[side]["nodes"] if n["peer"] == "IBM")["importEpoch"] = 2
         self.assertRaisesRegex(ValueError,"changed before",self.publish, observe=iter([self.live,moved]).__next__)
         with patch.dict(self.replies[0], signatureHex="00"*4627):
             self.assertRaisesRegex(ValueError,"owner signature",self.publish)
