@@ -14,7 +14,7 @@ from testnet12_mad2_handoff import same, check_views
 import testnet12_mad2_balances as balances
 from testnet12_mad2_payments import canonical, document, require
 from testnet12_mad2_prepare import prepare
-from testnet12_mad2_window_worker import LIMIT, FEE_INPUTS
+from testnet12_mad2_window_worker import LIMIT, FEE_INPUTS, FAILURES
 from testnet12_ordinary_service import PORTS
 
 
@@ -70,6 +70,10 @@ class Channel:
         row = self.receive()
         require(type(row["seq"]) is int and row["seq"] == self.seq, "out-of-order window reply")
         self.seq += 1
+        if "rejected" in row:
+            require(set(row) == {"seq", "rejected"} and row["rejected"] in FAILURES, "invalid window rejection")
+            raise ValueError("window rejected: " + row["rejected"])
+        require(set(row) == {"seq", "result"}, "unexpected window fields")
         return row["result"]
 
     def close(self):

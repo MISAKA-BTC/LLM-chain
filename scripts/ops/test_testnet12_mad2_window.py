@@ -149,3 +149,24 @@ class Window(TestCase):
         for item in ("DynamicUser=yes", "NoNewPrivileges=yes", "IPAddressAllow=localhost",
                      "MemoryMax=192M", "Nice=15", "RuntimeMaxSec=900"):
             self.assertIn(item, tracked)
+
+    def test_final_remote_error_cannot_expose_rpc_data(self):
+        reader, block = self.final_reader()
+        worker.check_inputs.side_effect = ValueError("untrusted remote details")
+        row = worker.reply(reader, 8, dict(action="final", block=block))
+        self.assertEqual(row, dict(seq=8, rejected="fees"))
+        self.assertIsNone(reader.confirmed)
+
+    def test_only_known_clock_failures_are_reported_as_movement(self):
+        reader, block = self.final_reader()
+        worker.check_inputs.side_effect = ValueError("PALW lock observation differs from selected sink or virtual DAA")
+        self.assertEqual(worker.reply(reader, 9, dict(action="final", block=block)), dict(seq=9, rejected="moved"))
+
+    def test_remote_controller_rejects_ambiguous_or_arbitrary_categories(self):
+        channel = Mock(seq=3)
+        channel.receive.return_value = dict(seq=3, rejected="balances")
+        self.assertRaisesRegex(ValueError, "window rejected: balances", w.Channel.read, channel, "final")
+        channel.receive.return_value = dict(seq=4, rejected="unknown")
+        self.assertRaisesRegex(ValueError, "invalid window rejection", w.Channel.read, channel, "final")
+        channel.receive.return_value = dict(seq=5, rejected="fees", result={})
+        self.assertRaisesRegex(ValueError, "invalid window rejection", w.Channel.read, channel, "final")

@@ -17,6 +17,26 @@ LIMIT = 65536
 FEE_INPUTS = "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe"
 
 
+# Do not return exception text, response data, identifiers or traceback frames over SSH.
+FAILURES = frozenset(("observation", "clock", "balances", "fees", "candidate", "closing", "moved"))
+MOVED = frozenset(("expired before final reads", "changed during final reads",
+                   "PALW lock observation differs from selected sink or virtual DAA",
+                   "first fee point moved", "selected_tip_moved", "virtual_daa_moved",
+                   "virtual_parents_moved", "new tip", "different_kernel_owner", "kernel_owner_changed"))
+
+
+def reply(reader, sequence, request):
+    reader.phase = "observation"
+    try:
+        result = reader.read(request["action"], request["block"])
+    except Exception as exc:
+        code = reader.phase
+        if isinstance(exc, ValueError) and str(exc) in MOVED:
+            code = "moved"
+        return dict(seq=sequence, rejected=code if code in FAILURES else "observation")
+    return dict(seq=sequence, result=result)
+
+
 class Reader:
     def __init__(self, rpc, expected, *, tracked=None):
         require(tracked is None or balances.digest(tracked) == balances.QUERY, "unexpected reward query")
@@ -57,14 +77,19 @@ class Reader:
         if action == "view":
             return tip.sample(self.rpc, node, cp, False)
         require(self.tracked is not None, "missing final reward query")
+        self.phase = "clock"
         clock = tip.boundary(self.rpc)
         virtual = node["virtualDaa"]
         require(clock["sink"] == block and clock["virtualDaa"] == virtual
                 and clock["importState"]["importSessionEpoch"] == node["importEpoch"], "expired before final reads")
+        self.phase = "balances"
         checked = balances.read(self.rpc, self.tracked, cp, virtual, node)
+        self.phase = "fees"
         fees = balances.digest(check_inputs(self.rpc, cp, virtual, MATURITY_DAA))
         require(fees == FEE_INPUTS, "different fee inputs at cutover")
+        self.phase = "candidate"
         view = tip.sample(self.rpc, node, cp, False)
+        self.phase = "closing"
         require(tip.boundary(self.rpc) == clock and identity(self.rpc) == self.who,
                 "changed during final reads")
         return dict(block=block, peerSha256=sha256(node["peer"].encode()).hexdigest(),
@@ -86,5 +111,7 @@ def main():
             require(len(raw) <= LIMIT and raw.endswith(b"\n"), "bad request")
             request = json.loads(raw, object_pairs_hook=unique_object)
             require(request["seq"] == sequence, "wrong sequence")
-            result = reader.read(request["action"], request["block"])
-            print(json.dumps(dict(seq=sequence, result=result), allow_nan=False, separators=(",", ":")), flush=True)
+            response = reply(reader, sequence, request)
+            print(json.dumps(response, allow_nan=False, separators=(",", ":")), flush=True)
+            if "rejected" in response:
+                return
