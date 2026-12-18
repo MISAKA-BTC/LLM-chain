@@ -35,6 +35,8 @@ TEMPLATE = INVENTORY.with_name("template-scope-325.json")
 TEMPLATE_SHA = "57e10185a93fc78805ad9edf827c3ae87d47bcf98951686cb7c2a6d0db386267"
 PHASE = INVENTORY.with_name("public-phase-scope-327.json")
 PHASE_SHA = "a35dc6e3b92e80234dde52a3f5520dcba3c98e6b563d518acf6cdb042218c8e4"
+EXCLUSIVE = INVENTORY.with_name("exclusive-scope-363.json")
+EXCLUSIVE_SHA = "7817232963c2e542113ece8b3852318a62501c6200844ea03f4e583863b4f139"
 TARGETS = {"node": ("kaspad_lib",), "cli": ("misaka_cli", "misaka")}
 # resume-* is the independent change regression. delta-* runs only new
 # names when the two older suites run on the exact same integrated source.
@@ -48,6 +50,8 @@ TARGETS["wire-remote"] = TARGETS["resume-remote"]
 for group in ("node", "core", "remote", "cli"):
     TARGETS["combined-" + group] = TARGETS["resume-" + group]
 TARGETS["combined-consensus"] = ("kaspa_consensus",)
+# For the next source only, replace the consensus group without changing the running candidate's inventory.
+TARGETS["exclusive-consensus"] = TARGETS["combined-consensus"]
 TARGETS["combined-remote"] = ("misaka_palw_remote", "palw_remote_miner")
 
 
@@ -65,6 +69,8 @@ def prior_names():
 
 
 def inventory_for(kind):
+    if kind == "exclusive-consensus":
+        return EXCLUSIVE, EXCLUSIVE_SHA
     if kind.startswith("combined-"):
         return PHASE, PHASE_SHA
     if kind == "wire-remote":
@@ -124,6 +130,8 @@ def verify(kind, log):
     return dict(inventorySha256=scope_digest(kind), logSha256=sha256(log).hexdigest(),
                 passedByTarget={key: len(value) for key, value in seen.items()}, coverageOnly=True,
                 **({"kind": kind, "priorInventories": [LINUX_SHA, SCOPE_SHA]} if kind.startswith("delta-")
+                   else {"kind": kind, "priorInventories": [LINUX_SHA, PHASE_SHA], "replaces": "combined-consensus"}
+                   if kind == "exclusive-consensus"
                    else {"kind": kind, "priorInventories": [LINUX_SHA]} if kind.startswith("combined-") else {}))
 
 
