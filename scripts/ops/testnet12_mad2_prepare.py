@@ -15,7 +15,7 @@ from testnet12_mad2_follow import DOMAIN, SERVICE_SEATS, encoded
 from testnet12_mad2_handoff import check_tip, check_views, first, gate, require
 
 
-def prepare(original, tip, tip_digest, activation):
+def prepare(original, tip, tip_digest, activation, *, manifest=None):
     require(sha256(original).hexdigest() == gate.PROFILE_SHA256, "wrong_original_profile")
     require(sha256(tip).hexdigest() == tip_digest, "wrong_tip_receipt")
     prior, report = first.document(original), first.document(tip)
@@ -31,7 +31,8 @@ def prepare(original, tip, tip_digest, activation):
     check_tip(report, stage)
     check_views(report)
     # Do not issue any signature request until the actual boundary has been observed.
-    manifest = SERVICE_SEATS.read_bytes()
+    if manifest is None:
+        manifest = SERVICE_SEATS.read_bytes()
     require(read_manifest(activation, manifest)["planId"] == stage["admission_plan"], "different_service_plan")
     seats = consent_messages(activation, manifest)
     require([s["slot"] for s in seats] == list(range(4)) and len({s["message"] for s in seats}) == 4,

@@ -34,8 +34,10 @@ systemd-run --wait --pipe --quiet --collect -p RuntimeMaxSec=900 -p DynamicUser=
 
 
 class Channel:
+    command = staticmethod(_command)
+
     def __init__(self, session, blob, expected):
-        self.process = subprocess.Popen([*session, _command(blob)], stdin=subprocess.PIPE,
+        self.process = subprocess.Popen([*session, self.command(blob)], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.seq = 0
         try:

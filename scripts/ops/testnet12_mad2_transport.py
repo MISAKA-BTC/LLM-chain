@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ENTRY = b"from testnet12_mad2_endpoint import main\nmain()\n"
 
 
-def sources(commit, *, artifacts=False, window=False):
+def sources(commit, *, artifacts=False, window=False, native=False):
     """Collect only tracked local Python dependencies, including function-local imports."""
     require(len(commit) == 40 and all(c in "0123456789abcdef" for c in commit), "expected full operations commit")
     tree = subprocess.check_output(["git", "ls-tree", "-rz", commit, "--", "scripts/ops", "scripts/drills"], cwd=ROOT)
@@ -37,6 +37,9 @@ def sources(commit, *, artifacts=False, window=False):
     if window:
         require(not artifacts, "ambiguous entry")
         entry = "testnet12_mad2_window_worker"
+    if native:
+        require(not artifacts and not window, "ambiguous entry")
+        entry = "testnet12_mad2_native_worker"
     queue = [entry]
     while queue:
         name = queue.pop()
@@ -62,7 +65,7 @@ def sources(commit, *, artifacts=False, window=False):
     return files
 
 
-def pack(files, policy, *, artifacts=False, window=False):
+def pack(files, policy, *, artifacts=False, window=False, native=False):
     output = BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
         def write(name, content):
@@ -73,6 +76,9 @@ def pack(files, policy, *, artifacts=False, window=False):
         if window:
             require(not artifacts, "ambiguous entry")
             entry = b"from testnet12_mad2_window_worker import main\nmain()\n"
+        if native:
+            require(not artifacts and not window, "ambiguous entry")
+            entry = b"from testnet12_mad2_native_worker import main\nmain()\n"
         write("__main__.py", entry)
         write("policy.json", canonical(policy))
     return output.getvalue()
