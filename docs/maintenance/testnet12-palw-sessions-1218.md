@@ -47,7 +47,9 @@
 
 ## RC2初回同期中の通信容量不足と次候補 45e4389c03
 
-RC2空DB試験の long-node.log で送信前の容量拒否12件。Ping送信2、Pong返信1、復旧情報の定期要求9。d5390e9316 はRC2から protocol の変更なし。次候補の [Ping処理](../../protocol/flows/src/v7/ping.rs) で挿入前の LocalTransportCapacityUnavailable のみ同じnonceで100・200・400ms待って再試行。成功・切断・応答タイムアウトは再送しない。Macのキャッシュ済みRouterとTokioで送受信の呼出型と[対象試験](../../protocol/flows/src/v7/ping/admission.rs)2件を単独確認。全体回帰・配備・初回同期の完走は未確認。残る9件は定期要求側の再試行と予算解放を別途確認する。通信拒否が同期未完了の唯一の原因とは断定できない。
+RC2空DB試験の long-node.log で送信前の容量拒否12件。Ping送信2、Pong返信1、復旧情報の定期要求9。d5390e9316 はRC2から protocol の変更なし。次候補の [Ping処理](../../protocol/flows/src/v7/ping.rs) で挿入前の LocalTransportCapacityUnavailable のみ同じnonceで100・200・400ms待って再試行。成功・切断・応答タイムアウトは再送しない。Macのキャッシュ済みRouterとTokioで送受信の呼出型と[対象試験](../../protocol/flows/src/v7/control_admission.rs)2件を単独確認。全体回帰・配備・初回同期の完走は未確認。残る9件は下記の定期要求側で対応。通信拒否が同期未完了の唯一の原因とは断定できない。
+
+102b79e32a で[復旧情報の要求](../../protocol/flows/src/v7/blockrelay/flow.rs)にも同じ送信前再試行を適用。定期要求と通知経由の計3経路で失敗処理を統一し、ローカル容量拒否では既存の送信間隔を維持して失敗回数を加算しない。単独試験3件成功（うち1件は実装から切り出した関数と模擬相手の外部試験）。RC2のログでは拒否後の相手の応答を確認できず。容量不足の継続時間と解放、再同期の完了は次候補の実機検査に残す。
 
 ## 12月18日 23:48 JST　参加案内の公開と次候補の統合確認
 
