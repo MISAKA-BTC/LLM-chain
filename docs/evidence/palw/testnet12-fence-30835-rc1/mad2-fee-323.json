@@ -1,0 +1,59 @@
+{
+  "build": {
+    "installed": false,
+    "phase": "cargo check",
+    "releaseVerified": false,
+    "source": "d5390e9316250a653c6dcc225e08e7c2f62485cf"
+  },
+  "hostCheck": {
+    "hostsWithOwners": 3,
+    "matchingManifests": 4,
+    "ownerFileMetadata": 4,
+    "payerFileMetadata": 1,
+    "readPrivateContent": false,
+    "usedIntegratedCli": false
+  },
+  "network": "testnet-12",
+  "observed": "2026-12-18T17:09:37+09:00",
+  "offline": {
+    "consentFeeSompi": 721562,
+    "differentServiceRejected": true,
+    "enrollmentFeeSompi": 489762,
+    "immutableRecords": true,
+    "issuerRpcSimulated": true,
+    "macRegression": 178,
+    "native": "isolated Rust fee journal harness",
+    "nativeInterruptedProcesses": 2,
+    "noHeartbeat": true,
+    "ownerSignatures": "isolated test keys",
+    "recoveriesPerRole": 2,
+    "secondWriterRejected": true,
+    "sha256": {
+      "all.log": "2b4f1b87b67788af09698e1ce62a96818498a2611a09c97dbf6b5fd51f037969",
+      "native.py": "00d9905e76ca098b4389c22eaa1c2b3d8c4de3178e58a7e99877aabd61162ff2",
+      "probe.log": "b46b9b7e33bf7d83a3ce7a0212d2782b3326833a7ee4515b9fbffefc470ab17b",
+      "process": "60708d2caeb9a5a700a5fa77f6c63d58ff89f8a8ef9a1fa260a3bdad64202867",
+      "read.pyz": "1c4f67316718e4ad576a689a8106867e88c7e4fe005f02335bcc5fc9c8e6c6a6",
+      "reopen.log": "90406d133e15db5cdc9cf023353a6ae4adcf133e3435c4b649acd2914c2f044d",
+      "reopen.py": "28e9760a1d97d1342ad2f7ef40d6e0adbe9c37503d9bed3036c1fe7249129a8d"
+    }
+  },
+  "opsCommit": "8d2e3b224c897ee9cdd9f1eb882b9a5f70e0195d",
+  "public": {
+    "additionalSpendSompi": 0,
+    "authorized": 0,
+    "committeeWatchers": 4,
+    "currentSource": "7ad4e4638",
+    "daa": 31909,
+    "firstFeeSignatures": false,
+    "firstPacketSent": false,
+    "models": 7,
+    "ownerConsentsCollected": false,
+    "peersCompared": 3,
+    "registered": false,
+    "seat5NodeStoppedForBuild": true,
+    "selected": "2ae266eb04e4197ac1c4d7c93adb8fec24cb62bc3f8c9040f60fb1f39b1f96a3af9aa407e16f3a1675f68196ea29d6e668fb26e74ed304392546783215cd96bc",
+    "votesSent": 0,
+    "watcherRestarts": 0
+  }
+}

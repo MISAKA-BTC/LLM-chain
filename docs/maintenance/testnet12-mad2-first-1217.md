@@ -1,5 +1,9 @@
 # Testnet12 初回委員登録の復旧判定
 
+**12月18日 17:09 JST**　[初回登録の署名保存と手数料予約](testnet12-palw-sessions-1218.md#fees323)。監視4台、稼働ノード3台で選択DAA 31,909一致。委員未登録、認可0/7。運用側8d2e3b224cは隔離検査済み、公開署名と送信は未実施。
+
+統合版と同じ信頼済みセッションから各ホストの名簿と起動世代を照合し、IBMには承認済み候補ファイルもSHA256で照合して配置する。4台の観測を固定し、owners.collect の review と owner を各VPSの issuer.execute に接続する。reservation.reserve は元の紐付け台帳を保持し、issue だけをIBMに依頼する。通信断後の再開では署名記録と受付状態を先に確認。予約の成功だけではHeartbeatへ渡さない。
+
 <a id="build322"></a>
 **12月18日 16:52 JST**　[4台の初回切替予行とLinux統合版の開始](testnet12-palw-sessions-1218.md#build322)。seat5停止中。稼働3台の選択DAA 31,902、MAD2未登録、認可0/7。実署名・配備・投票は未了。別DBのRC2で初期同期中の停止時に異常終了。
 
