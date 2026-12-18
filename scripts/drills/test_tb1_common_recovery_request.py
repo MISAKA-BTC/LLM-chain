@@ -134,7 +134,8 @@ class CommonRecoveryTest(unittest.TestCase):
                 rpc = Mock()
                 rpc.call.side_effect = [dag, {'genesisHash': r.GENESIS}, {'isSynced': True},
                                         {'block': {'header': parent}},
-                                        {'isSynced': True, 'block': {'header': candidate | template_change}},
+                                        {'isSynced': True, 'block': {'header': candidate | template_change,
+                                          'transactions': [{'subnetworkId': '01'+'00'*19}]}},
                                         dict(available=True, found=True, nowDaa=12, viewJson=json.dumps(review | reply_change)), dag]
                 if template_change or reply_change:
                     with self.assertRaisesRegex(ValueError, 'differs'):
@@ -142,6 +143,15 @@ class CommonRecoveryTest(unittest.TestCase):
                 else:
                     self.assertEqual(r.review_selected_assignment(rpc, body, manifest, b'', 'address')['committedRoot'], root)
                     self.assertTrue(rpc.call.call_args_list[5].args[1]['key'].endswith('/12/20'))
+
+    def test_template_slots_exclude_competitors_and_allow_payments(self):
+        coin = dict(subnetworkId="01"+"00"*19)
+        pay = dict(subnetworkId="00"*20)
+        r.check_recovery_template_slots(dict(transactions=[coin, pay]))
+        for rows in ([], [pay], [coin, coin], [coin, {}], [coin, dict(subnetworkId="xx"*20)],
+                     [coin, pay, dict(subnetworkId="4b"+"00"*19)]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                r.check_recovery_template_slots(dict(transactions=rows))
 
     def test_native_preview_rejects_wrong_genesis_and_unsynced_peer(self):
         from unittest.mock import Mock

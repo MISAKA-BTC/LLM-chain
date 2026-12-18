@@ -1441,6 +1441,20 @@ def review_packet(body, manifest, witness):
     return body + manifest + witness
 
 
+def check_recovery_template_slots(block):
+    """A preview on the parent alone cannot see a competing lifecycle in the current template."""
+    rows = block.get('transactions')
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('missing recovery template transactions')
+    for index, tx in enumerate(rows):
+        subnet = tx.get('subnetworkId') if isinstance(tx, dict) else None
+        if (not isinstance(subnet, str) or len(subnet) != 40 or bytes.fromhex(subnet).hex() != subnet
+                or (index == 0) != (subnet == '01' + '00' * 19)):
+            raise ValueError('invalid recovery template subnetwork or coinbase')
+        if subnet == '4b' + '00' * 19:
+            raise ValueError('competing lifecycle in recovery template, reacquire a fresh candidate')
+
+
 def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *, network="testnet-12",
                                genesis=GENESIS, expected_candidate=None):
     if expected_candidate is not None and pay_address is None:
@@ -1476,6 +1490,7 @@ def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *
                     or dict(daa=clock[0], blue=clock[1], parents=sorted(parents[0]),
                             palwStateRoot=template_root) != expected_candidate):
                 raise ValueError('recovery template differs from the pinned candidate')
+        check_recovery_template_slots(template['block'])
         key += f'/{clock[0]}/{clock[1]}'
     response = rpc.call('getPalwFenceSchedule', {
         'view': 'tb1-common-recovery-preview', 'key': key,
@@ -1492,7 +1507,7 @@ def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *
     result = dict(point=tip, daa=int(head['daaScore']), assignment=assignment,
                   commonRecoveryRuleset=review['commonRecoveryRuleset'])
     if clock is not None:
-        result.update(candidateClock=clock, committedRoot=template_root)
+        result.update(candidateClock=clock, committedRoot=template_root, lifecycleSlotClear=True)
     return result
 
 

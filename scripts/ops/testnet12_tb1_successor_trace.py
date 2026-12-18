@@ -18,7 +18,7 @@ from testnet12_tb1_history import distribution, samples
 from tb1_common_recovery_request import earliest_publication, original_intake_room
 
 
-def capture(pages, extension, binary):
+def capture(pages, extension, binary, *, observe=None):
     """Use the previously hashed four-peer prefix. Require matching bodies on every new source."""
     pin = read(E/"tb1-full-room-317.json")
     require(sha256(binary.read_bytes()).hexdigest() == read(E/"tb1-template-cuts-311.json")["nativeSha256"],
@@ -36,6 +36,8 @@ def capture(pages, extension, binary):
     blocks.update(older)
     checked = verify_bodies(binary, raw | earlier)
     require(digest(checked) == pin["firstLeadOrigin"]["hash"], "different verified prefix")
+    if observe is not None:
+        observe(raw | earlier)
     del raw, earlier
     end = read(extension/"end.json")
     source = []
@@ -63,6 +65,8 @@ def capture(pages, extension, binary):
     join = trace[-1][0]
     require(blocks.keys() & block.keys() == {join} and blocks[join] == block[join]
             and checked[join] == extra[join], "different extension join")
+    if observe is not None:
+        observe(raw)
     blocks.update(block)
     checked.update(extra)
     trace += suffix[1:]

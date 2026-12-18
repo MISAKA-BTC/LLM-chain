@@ -27,7 +27,8 @@ class Native(TestCase):
                 return dict(block=dict(header=dict(hash=TIP, daaScore=32027, blueScore=130731)))
             if name == "getBlockTemplate":
                 header = dict(daaScore=32027, blueScore=130733, parentsByLevel=[[SIDE, TIP]], palwStateRoot=ROOT)
-                return dict(isSynced=True, block=dict(header=header | (change or {})))
+                return dict(isSynced=True, block=dict(header=header | (change or {}),
+                                                     transactions=[dict(subnetworkId="01"+"00"*19)]))
             self.assertEqual(name, "getPalwFenceSchedule")
             self.assertEqual(args["view"], "tb1-common-recovery-preview")
             tip, packet, daa, blue = args["key"].split("/")
@@ -45,6 +46,7 @@ class Native(TestCase):
         for field in ("firstSuccessor", "bodySha256"):
             self.assertEqual(len({r[field] for r in trials}), 2)
         for result in trials:
+            self.assertTrue(result["native"]["lifecycleSlotClear"])
             self.assertEqual(result["packingLowerBound"]["threeSignatures"], 5)
             self.assertTrue(result["original"]["fitsEarliestOriginal"])
             self.assertIsNone(result["externalMass"]["protectedRequirements"])
