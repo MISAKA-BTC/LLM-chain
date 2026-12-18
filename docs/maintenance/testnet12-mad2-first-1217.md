@@ -1,5 +1,14 @@
 # Testnet12 初回委員登録の復旧判定
 
+[12月18日 19:50 JST　4席の呼び出しと投票手順](testnet12-palw-sessions-1218.md#transport342)　現在は通常版3台とビルド機の停止を確認。委員未登録、認可0/7。
+
+<a id="transport342"></a>
+### 4台の検査、初回登録、モデル投票
+
+1. [Transport](../../scripts/ops/testnet12_mad2_transport.py) に運用コードの完全なコミット、認証済みのSSH引数と宛先、審査済みの機別設定を渡す。配布版のコミットと運用コードのコミットを区別する。接続順から席番号を推定しない。通常版の検査には node と release=None を指定し services("ordinary") を使う。4台の復帰後は独立に照合した配布物3点を release に指定し services("compare") で4台の successorCompared と審査結果・先端を確認する。
+2. 切替後の[起動確認](../../scripts/ops/testnet12_mad2_running.py)には prior、release、preview、launcher を固定した別の Transport を使用し、services() を渡す。発効境界を照合後、[初回登録](#enroll338)の invoke と install に同名のメソッドを接続。通信断時は[処理段階別の再開手順](#resume337)に従い、予約復旧には sealed、送信確認には native を使用する。応答が不明な操作を自動でやり直さない。
+3. [advance](../../scripts/ops/testnet12_mad2_model_dispatch.py) の observe は元の初回送信記録を含む running.collect。提案時だけ proposal_terms に proposalId と deadlineExclusive を指定する。提案・開示が受理された後に、投票用の4台の peers、審査した3席の slots と賛否 yes を明示して別に呼ぶ。手数料台帳と同じ場所の first-model-ballot と first-model-quorum を保存する。席の変更、賛否の反転、期限の延長は禁止。収録依頼後は[判定照合](../../scripts/ops/testnet12_mad2_decision.py)で4台の採択結果と実効採掘認可を別々に確認する。
+
 [12月18日 19:39 JST　初回登録と提案の手数料照合](testnet12-palw-sessions-1218.md#index340)　通常版3台で選択DAA 31,966が一致した。公開網では委員未登録、認可0/7。
 
 <a id="index340"></a>

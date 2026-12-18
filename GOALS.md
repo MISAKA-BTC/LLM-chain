@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 19:50 JST　4席の呼び出しと投票手順](docs/maintenance/testnet12-palw-sessions-1218.md#transport342)　監視4台、通常版稼働3台で選択DAA 31,969一致。委員未登録、認可0/7。4台の審査から投票・判定までの接続を隔離試験で確認。
+
 [12月18日 19:39 JST　初回登録と提案の手数料照合](docs/maintenance/testnet12-palw-sessions-1218.md#index340)　通常版3台で選択DAA 31,966一致。登録・同意と提案の手数料入力を再確認した。委員未登録、認可0/7。
 
 [12月18日 19:29 JST　4席の同意と初回登録依頼](docs/maintenance/testnet12-palw-sessions-1218.md#enroll338)　4席の名簿と担保所有者を通常版3台で再照合。選択DAA 31,962。委員未登録、採掘認可0/7。

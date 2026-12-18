@@ -1,0 +1,172 @@
+{
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "isolated": {
+    "changedSeatAfterVotingStopsPayment": true,
+    "decisionReaders": 4,
+    "editedIntentStopsPayment": true,
+    "lostBallotResponseReusesOriginal": true,
+    "noSlots": [
+      0,
+      1,
+      3
+    ],
+    "proposalBeforeVote": true,
+    "refusedChangedVoteOrSeats": true,
+    "yesSlots": [
+      0,
+      2,
+      3
+    ]
+  },
+  "macRegression": 313,
+  "network": "testnet-12",
+  "operations": "ad2a480638cdc4e38bb2f1aaeac4e58b3f16938b",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "remote": {
+    "checked": "2026-12-18T19:45:19+09:00",
+    "probeSha256": "d84111b2424ccfe3856e2ee1b1c796ae53e9f79a76eaf121ea0e18fcb20648ea",
+    "samples": [
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [
+          0
+        ],
+        "result": {
+          "binding": {
+            "acceptedDaa": 31891,
+            "acceptingBlock": "366a41fd67554d8baafad12ddb129ef965d84680be2b4adbd0982036c99efd4bd976ebc254214cd80f402a8efbbf74005646257fc9391fdbb8b8d04a685f434f",
+            "carrierBlock": "e423d70500ac3945047d4eb7d6b1322fc4f82b43151c8f0eb4d2c0d5f28df0d08971390416e42faaa3207c8d62a542b99d1ea70ecfac37c2dd6d70d6123e26d1",
+            "changeSompi": 6081138664,
+            "count": 2,
+            "merkle": "0d337d795071c3fcc131416317509dc4dfe60b38ddceebcd2be627de1c3c727b5d1f9dbdc78ec16bab1192e5cf424530bc56b3638e3ebc098c8ef7a575615b31",
+            "proposalCoinSha256": "3906cb19f5489a64b7e698f04b1eb81df2156d21ebe96a3e77be60bd4095373e",
+            "signedHash": "2dba73dbfbcdbecbd63f1e3f66ba1ce88fd853f85bc54a4e45914105e5316b3c8426a5b6bc32c1df097a4a5fb597e0162d1008f3ef585d533b23f775f0b22fd5",
+            "txid": "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d"
+          },
+          "carriage": {
+            "bytes": 672101,
+            "parent": "830fde1dc3f081c061461ed99afa6e861c6c18c75206233d9a0c42e76bedd17742551d0ebb3e6f78f66c6b8be5b30262735637155a0ce71c5f7401145d75b947",
+            "root": "54e840814cf65e2b1b2d1f81428d0b1e6de3f1119fbd283f08a08aadc0b70f44f94201dec0c11c0ca39f0550b80251cfadc2e78514fb445427827266e36323cf",
+            "sha256": "8e6943ffc9b8db6077fd5f3b63d7244e879d4bb7aa374d7a76aff2814ad08e16"
+          },
+          "carriageMs": 173,
+          "elapsedMs": 1435,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "refusal": "committee not enrolled at the selected tip",
+          "tip": {
+            "block": "b00e432358af98708ed4591447da2d7aa52ac56334e356f8829a52631a727c0b222b20de7e605bb42f85121752fa977d10d980bdf17156a734dbf061a3f2ee1c",
+            "blue": 130535,
+            "daa": 31967,
+            "palwCommitment": "54e840814cf65e2b1b2d1f81428d0b1e6de3f1119fbd283f08a08aadc0b70f44f94201dec0c11c0ca39f0550b80251cfadc2e78514fb445427827266e36323cf",
+            "parent": "830fde1dc3f081c061461ed99afa6e861c6c18c75206233d9a0c42e76bedd17742551d0ebb3e6f78f66c6b8be5b30262735637155a0ce71c5f7401145d75b947",
+            "parentDaa": 31966,
+            "utxoCommitment": "edfadf0a24d83cb00891e94aa7590a09d8f1b358d72068c4b4d3dcf00fc3e3c044a1cc82da64bb7a6cf7acb56751799c6fdd816a024f2a248b3c85ebf3cc8aea"
+          },
+          "virtual": 31967
+        },
+        "sameService": true,
+        "slot": 0,
+        "watchRunning": true
+      },
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "result": {
+          "binding": {
+            "acceptedDaa": 31891,
+            "acceptingBlock": "366a41fd67554d8baafad12ddb129ef965d84680be2b4adbd0982036c99efd4bd976ebc254214cd80f402a8efbbf74005646257fc9391fdbb8b8d04a685f434f",
+            "carrierBlock": "e423d70500ac3945047d4eb7d6b1322fc4f82b43151c8f0eb4d2c0d5f28df0d08971390416e42faaa3207c8d62a542b99d1ea70ecfac37c2dd6d70d6123e26d1",
+            "changeSompi": 6081138664,
+            "count": 2,
+            "merkle": "0d337d795071c3fcc131416317509dc4dfe60b38ddceebcd2be627de1c3c727b5d1f9dbdc78ec16bab1192e5cf424530bc56b3638e3ebc098c8ef7a575615b31",
+            "proposalCoinSha256": "3906cb19f5489a64b7e698f04b1eb81df2156d21ebe96a3e77be60bd4095373e",
+            "signedHash": "2dba73dbfbcdbecbd63f1e3f66ba1ce88fd853f85bc54a4e45914105e5316b3c8426a5b6bc32c1df097a4a5fb597e0162d1008f3ef585d533b23f775f0b22fd5",
+            "txid": "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d"
+          },
+          "carriage": {
+            "bytes": 672101,
+            "parent": "830fde1dc3f081c061461ed99afa6e861c6c18c75206233d9a0c42e76bedd17742551d0ebb3e6f78f66c6b8be5b30262735637155a0ce71c5f7401145d75b947",
+            "root": "54e840814cf65e2b1b2d1f81428d0b1e6de3f1119fbd283f08a08aadc0b70f44f94201dec0c11c0ca39f0550b80251cfadc2e78514fb445427827266e36323cf",
+            "sha256": "8e6943ffc9b8db6077fd5f3b63d7244e879d4bb7aa374d7a76aff2814ad08e16"
+          },
+          "carriageMs": 88,
+          "elapsedMs": 840,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "refusal": "committee not enrolled at the selected tip",
+          "tip": {
+            "block": "b00e432358af98708ed4591447da2d7aa52ac56334e356f8829a52631a727c0b222b20de7e605bb42f85121752fa977d10d980bdf17156a734dbf061a3f2ee1c",
+            "blue": 130535,
+            "daa": 31967,
+            "palwCommitment": "54e840814cf65e2b1b2d1f81428d0b1e6de3f1119fbd283f08a08aadc0b70f44f94201dec0c11c0ca39f0550b80251cfadc2e78514fb445427827266e36323cf",
+            "parent": "830fde1dc3f081c061461ed99afa6e861c6c18c75206233d9a0c42e76bedd17742551d0ebb3e6f78f66c6b8be5b30262735637155a0ce71c5f7401145d75b947",
+            "parentDaa": 31966,
+            "utxoCommitment": "edfadf0a24d83cb00891e94aa7590a09d8f1b358d72068c4b4d3dcf00fc3e3c044a1cc82da64bb7a6cf7acb56751799c6fdd816a024f2a248b3c85ebf3cc8aea"
+          },
+          "virtual": 31967
+        },
+        "sameService": true,
+        "slot": 2,
+        "watchRunning": true
+      },
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [
+          1
+        ],
+        "result": null,
+        "sameService": true,
+        "slot": 1,
+        "watchRunning": true
+      },
+      {
+        "ballotJournalPresent": false,
+        "modulesLoaded": true,
+        "ownerSlots": [],
+        "result": {
+          "binding": {
+            "acceptedDaa": 31891,
+            "acceptingBlock": "366a41fd67554d8baafad12ddb129ef965d84680be2b4adbd0982036c99efd4bd976ebc254214cd80f402a8efbbf74005646257fc9391fdbb8b8d04a685f434f",
+            "carrierBlock": "e423d70500ac3945047d4eb7d6b1322fc4f82b43151c8f0eb4d2c0d5f28df0d08971390416e42faaa3207c8d62a542b99d1ea70ecfac37c2dd6d70d6123e26d1",
+            "changeSompi": 6081138664,
+            "count": 2,
+            "merkle": "0d337d795071c3fcc131416317509dc4dfe60b38ddceebcd2be627de1c3c727b5d1f9dbdc78ec16bab1192e5cf424530bc56b3638e3ebc098c8ef7a575615b31",
+            "proposalCoinSha256": "3906cb19f5489a64b7e698f04b1eb81df2156d21ebe96a3e77be60bd4095373e",
+            "signedHash": "2dba73dbfbcdbecbd63f1e3f66ba1ce88fd853f85bc54a4e45914105e5316b3c8426a5b6bc32c1df097a4a5fb597e0162d1008f3ef585d533b23f775f0b22fd5",
+            "txid": "40e281ad23294e3a1600914cd9e3936aada08dc0e16421e1cb0b3c5f7439c7d7fff2db953e69966bcff1a8d34ff250faf3efb4c08e685d14d0c29c900dde881d"
+          },
+          "carriage": {
+            "bytes": 672101,
+            "parent": "830fde1dc3f081c061461ed99afa6e861c6c18c75206233d9a0c42e76bedd17742551d0ebb3e6f78f66c6b8be5b30262735637155a0ce71c5f7401145d75b947",
+            "root": "54e840814cf65e2b1b2d1f81428d0b1e6de3f1119fbd283f08a08aadc0b70f44f94201dec0c11c0ca39f0550b80251cfadc2e78514fb445427827266e36323cf",
+            "sha256": "8e6943ffc9b8db6077fd5f3b63d7244e879d4bb7aa374d7a76aff2814ad08e16"
+          },
+          "carriageMs": 177,
+          "elapsedMs": 1181,
+          "inputsSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+          "refusal": "committee not enrolled at the selected tip",
+          "tip": {
+            "block": "b00e432358af98708ed4591447da2d7aa52ac56334e356f8829a52631a727c0b222b20de7e605bb42f85121752fa977d10d980bdf17156a734dbf061a3f2ee1c",
+            "blue": 130535,
+            "daa": 31967,
+            "palwCommitment": "54e840814cf65e2b1b2d1f81428d0b1e6de3f1119fbd283f08a08aadc0b70f44f94201dec0c11c0ca39f0550b80251cfadc2e78514fb445427827266e36323cf",
+            "parent": "830fde1dc3f081c061461ed99afa6e861c6c18c75206233d9a0c42e76bedd17742551d0ebb3e6f78f66c6b8be5b30262735637155a0ce71c5f7401145d75b947",
+            "parentDaa": 31966,
+            "utxoCommitment": "edfadf0a24d83cb00891e94aa7590a09d8f1b358d72068c4b4d3dcf00fc3e3c044a1cc82da64bb7a6cf7acb56751799c6fdd816a024f2a248b3c85ebf3cc8aea"
+          },
+          "virtual": 31967
+        },
+        "sameService": true,
+        "slot": 3,
+        "watchRunning": true
+      }
+    ]
+  },
+  "scope": "Read-only ordinary service checks, original binding and inputs, parent state and admission RPC. Integrated model workflow exercised only with temporary test keys, mocked native commands and four simulated RPC readers. No public enrollment, vote or signature.",
+  "targetSubset": 39
+}

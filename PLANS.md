@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 19:50 JST　4席の呼び出しと投票手順](docs/maintenance/testnet12-palw-sessions-1218.md#transport342)　統合版完成後に4台のCLI比較、発効、初回登録、提案、投票、判定を[操作手順](docs/maintenance/testnet12-mad2-first-1217.md#transport342)に従って進める。登録と投票はそれぞれ選択枝での受理を確認する。
+
 [12月18日 19:39 JST　初回登録と提案の手数料照合](docs/maintenance/testnet12-palw-sessions-1218.md#index340)　[モデル取引の照合](docs/maintenance/testnet12-palw-sessions-1218.md#carriers339)と[VPS内での索引読取手順](docs/maintenance/testnet12-mad2-first-1217.md#index340)を追加。統合版の4台で改めて照合する。
 
 [12月18日 19:29 JST　4席の同意と初回登録依頼](docs/maintenance/testnet12-palw-sessions-1218.md#enroll338)　4台の復帰と統合版の切替確認後、新任期の発効と次のヘッダーを確認してから[初回登録手順](docs/maintenance/testnet12-mad2-first-1217.md#enroll338)を使う。
