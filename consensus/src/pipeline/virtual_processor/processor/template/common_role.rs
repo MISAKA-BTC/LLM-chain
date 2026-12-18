@@ -1,7 +1,7 @@
 //! Producer policy for the common ROLE transitions that require exactly one
 //! lifecycle transaction. Consensus still checks each block independently.
 use kaspa_consensus_core::{
-    palw_tb1::{common_keys, common_role::handover, short_freeze, vss_public::successor_ready::COMMON_JOINT_TAG},
+    palw_tb1::{common_keys, common_rebootstrap, common_role::handover, short_freeze, vss_public::successor_ready::COMMON_JOINT_TAG},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
@@ -24,9 +24,16 @@ impl RoleSelection {
 
     fn requires_singleton(tx: &Transaction) -> bool {
         common_keys::is_binding(&tx.payload)
-            || [handover::authorization::TAG, handover::TAG, short_freeze::TAG, COMMON_JOINT_TAG]
-                .iter()
-                .any(|tag| tx.payload.starts_with(*tag))
+            || [
+                common_rebootstrap::TAG,
+                common_rebootstrap::KEY_BOUND_TAG,
+                handover::authorization::TAG,
+                handover::TAG,
+                short_freeze::TAG,
+                COMMON_JOINT_TAG,
+            ]
+            .iter()
+            .any(|tag| tx.payload.starts_with(*tag))
     }
 
     /// A scheduled packet may still be waiting for its first member. Do not
@@ -102,6 +109,32 @@ mod tests {
             last.kept(&other);
             assert!(last.conflicts(&tx, false));
             assert!(!last.conflicts(&other, false));
+        }
+    }
+
+    #[test]
+    fn common_recovery_needs_the_only_lifecycle_slot_even_on_refill() {
+        let other = carrier(b"ordinary", 0);
+        let payment = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+        for tag in [common_rebootstrap::TAG, common_rebootstrap::KEY_BOUND_TAG] {
+            let recovery = carrier(tag, 1);
+            let mut first = RoleSelection::new(true);
+            first.kept(&payment);
+            assert!(!first.conflicts(&recovery, false));
+            first.kept(&recovery);
+            assert!(first.has_exclusive());
+            assert!(first.conflicts(&other, false));
+            assert!(first.conflicts(&recovery, false));
+            assert!(!first.conflicts(&payment, false));
+
+            let mut refill = RoleSelection::new(true);
+            assert!(refill.conflicts(&recovery, true));
+            refill.kept(&other);
+            assert!(refill.conflicts(&recovery, false));
+            let mut inactive = RoleSelection::new(false);
+            inactive.kept(&recovery);
+            assert!(!inactive.conflicts(&other, false));
+            assert!(!inactive.conflicts(&recovery, true));
         }
     }
 
