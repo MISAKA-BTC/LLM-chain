@@ -1,4 +1,5 @@
 """T12 1.7B registrant after assignment. Read-only, never authorizes a Job or Claim."""
+from math import isqrt
 import re
 
 from testnet12_mad2_assignment import c, capital, gate, require, same
@@ -49,6 +50,13 @@ def allocation(cp, model, view):
             and len({r["model"] for r in rows}) == len(rows), "incorrect allocation roster")
     total = weight(e["sumA"])
     current = {r["model"]: r for r in rows if r["epoch"] == index}
+    # Common admission rolls V3 with c=1 and alpha=3/2. Mirror PalwAllocationCurveV1::weight
+    # including its u128 -> u64 clamp. Every current row contributes to the denominator.
+    for r in current.values():
+        require(same(r["cPermille"], 1000) and r["coefficientSource"] == "commonAdmissionEpoch",
+                "wrong allocation coefficient")
+        averaged = min(amount(r.get("capitalSompi")), (1 << 64) - 1)
+        require(weight(r["weight"]) == isqrt(averaged**3), "wrong allocation capital weight")
     require(sum(weight(r["weight"]) for r in current.values()) == total, "wrong allocation weight sum")
     selected = model["selectedEpochAllocation"]
     row = current.get(c.CLASS)
@@ -57,8 +65,7 @@ def allocation(cp, model, view):
     units = None if rolling or not total else 0
     if row is not None:
         numerator = weight(row["weight"])
-        require(gate.uint(row["reservedSompi"]) and row["cPermille"] == 1000
-                and row["coefficientSource"] == "commonAdmissionEpoch", "wrong allocation coefficient or reserve")
+        require(gate.uint(row["reservedSompi"]), "wrong allocation reserve")
         available = max(0, share(e["accruedSompi"], numerator, total) - row["reservedSompi"])
         require(same(row["availableSompi"], available) and selected["epoch"] == index
                 and selected["epochStartDaa"] == base and selected["weight"] == row["weight"]

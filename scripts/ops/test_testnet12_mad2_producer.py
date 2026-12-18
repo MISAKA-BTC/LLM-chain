@@ -9,7 +9,7 @@ class Producer(TestCase):
     def setUp(self):
         self.cp = dict(daa=31360, virtualDaa=31360, nowDaa=31361, block="10"*64)
         fence = dict(status="active", fromDaa=18400, allocationFromDaa=18400, allocationEpoch=18)
-        self.row = dict(model=p.c.CLASS, epoch=18, weight="2", availableSompi=95, reservedSompi=5,
+        self.row = dict(model=p.c.CLASS, epoch=18, capitalSompi="2", weight="2", availableSompi=95, reservedSompi=5,
                         cPermille=1000, coefficientSource="commonAdmissionEpoch", availableBlockUnits=1500000)
         self.view = dict(kind="palwModelAllocation", version=1, engine=True, allocationRollPending=False,
                          tipBlock=self.cp["block"], nowDaa=31361, blockUnitsPerBlock=p.UNIT, fence=fence,
@@ -58,6 +58,24 @@ class Producer(TestCase):
                                (self.selected, dict(availableSompi=94)), (self.row, dict(epoch=17)),
                                (self.selected, dict(weight="3")), (self.view["epoch"], dict(sumA="3"))):
             with patch.dict(target, change):
+                self.assertRaises(ValueError, self.check)
+
+    def test_weight_uses_epoch_average_not_only_total(self):
+        for capital in ("0", "1", "3", "02", None, 2, str(1 << 128)):
+            with patch.dict(self.row, capitalSompi=capital):
+                self.assertRaises(ValueError, self.check)
+        for capital, expected in (("2880761859", "154618351126956"),
+                                  (str(1 << 64), str((1 << 96) - (3 << 31)))):
+            self.row.update(capitalSompi=capital, weight=expected)
+            self.selected.update(weight=expected)
+            self.view["epoch"].update(sumA=expected)
+            self.assertTrue(self.check()["oneLeadBlockFits"])
+
+    def test_another_models_inconsistent_weight_invalidates_denominator(self):
+        self.row.update(model="22"*64)
+        self.model["selectedEpochAllocation"] = None
+        for changes in (dict(capitalSompi="0"), dict(coefficientSource="historicalTierView"), dict(cPermille=300)):
+            with patch.dict(self.row, changes):
                 self.assertRaises(ValueError, self.check)
 
     def test_separate_reservation_and_block_units(self):
