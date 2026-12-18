@@ -1,12 +1,12 @@
 # Testnet-12 公開ノードの起動と照合
 
-[Linux x86-64 参加用 RC2](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc2) は [`26398fcac8`](https://github.com/MISAKA-BTC/LLM-chain/commit/26398fcac8c839ce9d892dd6d7114d800e0df543) から作成しました。Pre-release を指定してください。[配布物一覧とSHA256](../operations/releases/testnet12-linux-x86_64.json) からも取得できます。
+[Linux x86-64 参加用 RC3](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3) は [`d5390e9316`](https://github.com/MISAKA-BTC/LLM-chain/commit/d5390e9316250a653c6dcc225e08e7c2f62485cf) から作成しました。Pre-release を指定してください。[配布物一覧とSHA256](../operations/releases/testnet12-linux-x86_64.json) からも取得できます。
 
-**RC2の動作環境**　参加用ノード `kaspad` とCLI `misaka` はLinux x86-64、glibc 2.39以上が必要です。ダウンロード前に `uname -m` と `getconf GNU_LIBC_VERSION` で確認してください。古いglibcやmuslの環境では、対応する環境を用意するか、[ソースからのビルド手順](build.md)を参照してください。
+**RC3の動作環境**　参加用ノード `kaspad` とCLI `misaka` はLinux x86-64、glibc 2.39以上が必要です。ダウンロード前に `uname -m` と `getconf GNU_LIBC_VERSION` で確認してください。古いglibcやmuslの環境では、対応する環境を用意するか、[ソースからのビルド手順](build.md)を参照してください。
 
-**12月18日現在**　公開4台の稼働版は `7ad4e4638` です。RC2で通常ノードの起動・接続・同期を試せます。空のDBからの全履歴同期は未確認です。既存のDBと鍵を保管し、同期と状態照合が済むまでは署名・送金を控えてください。MAD2初回登録が未発効のため、通常のLLM採掘と有償Claimはまだ利用できません。
+**12月19日現在**　公開4台の稼働版は `7ad4e4638` です。RC3で通常ノードの起動・接続・同期を試せます。空のDBからの全履歴同期は未確認です。既存のDBと鍵を保管し、同期と状態照合が済むまでは署名・送金を控えてください。MAD2初回登録が未発効のため、通常のLLM採掘と有償Claimはまだ利用できません。
 
-12月18日の空DB試験で、下記の公開ピア2台への接続と初回同期の開始を確認しました。起動直後には、未同期の台帳に Qwen2.5-1.5B 2K（`7d7e3d05…`）の登録が見つからず宣言が拒否されました。同期後に対象IDと宣言の受理を確認するまで、このモデルの採掘を開始しないでください。
+12月18日のRC2空DB試験で、下記の公開ピア2台への接続と初回同期の開始を確認しました。起動直後には、未同期の台帳に Qwen2.5-1.5B 2K（`7d7e3d05…`）の登録が見つからず宣言が拒否されました。同期後に対象IDと宣言の受理を確認するまで、このモデルの採掘を開始しないでください。
 
 ## 1. 配布物を検証する
 
@@ -14,10 +14,10 @@ GitHub CLI、Bash、GNU coreutils と tar がある環境で実行します。�
 
 ```bash
 set -euo pipefail
-mkdir testnet12-ordinary-31560-rc2
-cd testnet12-ordinary-31560-rc2
-gh release download testnet12-ordinary-31560-rc2 --repo MISAKA-BTC/LLM-chain
-echo '6bf45a6ee97458b7be8bee74b7c0f64c1214910b3979d687fafdbd44c6b2dd5f  SHA256SUMS' | sha256sum -c -
+mkdir testnet12-ordinary-31560-rc3
+cd testnet12-ordinary-31560-rc3
+gh release download testnet12-ordinary-31560-rc3 --repo MISAKA-BTC/LLM-chain
+echo '70e2052dea3abdfc9e3ac157b2bf18c73a5db58b1497078d31856839d7b2c3b5  SHA256SUMS' | sha256sum -c -
 sha256sum -c SHA256SUMS
 tar -xzf class-declarations.tar.gz
 (cd declarations && sha256sum -c SHA256SUMS)
@@ -26,13 +26,13 @@ chmod u+x kaspad misaka misaka-dnsseeder
 
 | ファイル | SHA-256 |
 | --- | --- |
-| `SHA256SUMS` | `6bf45a6ee97458b7be8bee74b7c0f64c1214910b3979d687fafdbd44c6b2dd5f` |
+| `SHA256SUMS` | `70e2052dea3abdfc9e3ac157b2bf18c73a5db58b1497078d31856839d7b2c3b5` |
 | `class-declarations.tar.gz` | `1eba32c028ec2c07637b9867b8dad5dee208ca6853ef6830c3dceddc370159f3` |
-| `kaspad` | `4b887d2a022fa92ff3b39f225eae2377fa722df5edbe97801639be6f9702034b` |
-| `misaka` | `3f578835064735a3b46c5a7b2d049c23664c0f998ad3d368674463e672c02b89` |
-| `misaka-dnsseeder` | `d0fedc0866cab9d7ea5088b3a1d7533c472cd7468b0916bd49c960c7368782e7` |
+| `kaspad` | `9404b82b9a66935441be6f0829adb6f0311486d1808d5bde588654c0050031b9` |
+| `misaka` | `55b1fb79a579ca15d85da555faebd41939b55f797a1d3fb13d0f725765c7c441` |
+| `misaka-dnsseeder` | `008ef51cbc4cc1c025ee18d574afddf3653dfebec12b404085b1793d2112fd6e` |
 | `profile.json` | `39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9` |
-| `release.json` | `e5e3380e37b1d3dd5ef17b76e240d92c75342696db77eeb02bb000162589d400` |
+| `release.json` | `e9f6a9057378ccc4b22c377cc8d5db055a134fcf77a98214135e61ed6505319a` |
 
 ## 2. 新規ノードを起動する
 
