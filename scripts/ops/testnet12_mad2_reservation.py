@@ -44,9 +44,11 @@ def issue(args, rpc, raw):
     return reply
 
 
-def reserve(db, stage, replies, *, peer, observe, invoke):
+def reserve(db, stage, replies, *, peer, observe, invoke, collect=None):
     """Hold the original fee writer through review, authenticated RPC and reservation."""
-    return _reserve(db, stage, replies, peer=peer, observe=observe, invoke=invoke, fetch=None)
+    require((replies is not None and collect is None) or (replies is None and callable(collect)),
+            "supply either existing replies or a fresh collection")
+    return _reserve(db, stage, replies, peer=peer, observe=observe, invoke=invoke, fetch=None, collect=collect)
 
 
 def recover(db, stage, *, peer, observe, fetch):
@@ -55,7 +57,7 @@ def recover(db, stage, *, peer, observe, fetch):
     return _reserve(db, stage, None, peer=peer, observe=observe, invoke=None, fetch=fetch)
 
 
-def _reserve(db, stage, replies, *, peer, observe, invoke, fetch):
+def _reserve(db, stage, replies, *, peer, observe, invoke, fetch, collect=None):
     db = Path(db).resolve(strict=True)
     private_directory(db.parent)
     source = ENROLLMENT_INPUT
@@ -77,6 +79,11 @@ def _reserve(db, stage, replies, *, peer, observe, invoke, fetch):
         # Keep the approved responses before transport. Use a point-specific record
         # because a failed pre-signing attempt may be followed by a different tip.
         path = db.with_name(f"{db.name}.first-issue-{point['tip']}-{point['virtual']}.json")
+        if collect is not None:
+            # A lost response on an earlier tip is still an unresolved fee attempt.
+            require(not any(p.name.startswith(db.name + ".first-issue-") for p in db.parent.iterdir()),
+                    "original request exists, reconcile before signing")
+            replies = collect(keys)
         if fetch is not None:
             from testnet12_mad2_model_fees import read_record
             from testnet12_mad2_issuer import UNITS

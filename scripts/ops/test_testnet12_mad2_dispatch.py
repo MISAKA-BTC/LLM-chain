@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import smol_fee_budget as budget
 import testnet12_mad2_dispatch as d
+import testnet12_mad2_enroll as enroll
 import testnet12_mad2_reservation as reservation
 import test_testnet12_mad2_owners as owners
 
@@ -54,6 +55,7 @@ class Dispatch(TestCase):
         self.enterContext(patch.object(d, "PACKET", self.base/"first"/"heartbeat.json"))
         self.assertTrue(d.prepare_empty()["created"])
         self.assertFalse(d.prepare_empty()["created"])
+        self.review = fixture.review
         self.live, self.stage, self.replies = fixture.live, fixture.stage, fixture.collect()
         self.live["serviceObservations"] = {
             d.UNITS[h]:dict(v, unit=d.UNITS[h], service=dict(v["service"], importEpoch=1),
@@ -136,6 +138,99 @@ class Dispatch(TestCase):
                     transactionHashes=self.hashes, feeInputs=[t["inputs"][0]["previousOutpoint"] for t in self.envelope["transactions"]])
         return dict(version=1, child="55"*64, packetBlake2b=d.blake2b(d.canonical(self.envelope)).hexdigest(),
                     enrollment=item, importEpoch=1)
+
+    def fresh(self):
+        self.db = self.root / "fresh.db"
+        budget.reserve(self.db, [("binding", d.BINDING, d.BINDING_INPUT, d.LIMITS["binding"])])
+        self.requests = []
+        self.preflight = self.enterContext(patch.object(enroll, "check_inputs"))
+
+    def route(self, host, service, action, raw):
+        with self.assertRaises(BlockingIOError), budget.fee_writer(self.db, preparing=True):
+            self.fail("controller lock not held")
+        self.assertEqual(service, self.live["serviceObservations"][d.UNITS[host]])
+        req = d.document(raw)
+        self.assertEqual(req["tip"], self.tip)
+        self.requests.append((action, host))
+        if action == "review":
+            self.assertEqual(req, dict(tip=self.tip))
+            return d.canonical(self.review)
+        if action == "owner":
+            slot = req["slot"]
+            self.assertEqual(host, ("IBM", "seat5", "seat7", "seat7")[slot])
+            self.assertEqual(req["message"], self.replies[slot]["message"])
+            return d.canonical(self.replies[slot])
+        self.assertEqual((action, host), ("issue", "IBM"))
+        self.assertEqual(req["owners"], self.replies)
+        self.assertEqual(req["stage"], self.stage)
+        return d.canonical(self.packet)
+
+    def enroll(self, **kwargs):
+        return enroll.enroll(self.db, self.stage, peer=self.rpc, seats={},
+                             observe=kwargs.get("observe", lambda: self.live),
+                             invoke=kwargs.get("invoke", self.route), install=self.invoke)
+
+    def test_connected_first_enrollment_only_installs_once(self):
+        self.fresh()
+        result = self.enroll()
+        self.assertTrue(result["inboxInstalled"])
+        self.assertFalse(result["acceptanceConfirmed"] or result["submissionConfirmed"])
+        self.assertCountEqual(self.requests[:4], [("review", h) for h in d.UNITS])
+        self.assertCountEqual(self.requests[4:8], [("owner", h) for h in ("IBM", "seat5", "seat7", "seat7")])
+        self.assertEqual(self.requests[8:], [("issue", "IBM")])
+        self.assertRaisesRegex(ValueError, "already reserved", self.enroll)
+        self.assertEqual((len(self.requests), len(self.calls)), (9, 1))
+
+    def test_no_owner_request_without_integrated_services_and_fees(self):
+        self.fresh()
+        row = self.live["serviceObservations"][d.UNITS["Host95"]]
+        with patch.dict(row, sourceCommit="ac"*20):
+            self.assertRaisesRegex(ValueError, "integrated committee", self.enroll)
+        with patch.dict(row["service"], importEpoch=7):
+            self.assertRaisesRegex(ValueError, "integrated committee", self.enroll)
+        self.preflight.side_effect = ValueError("spent")
+        self.assertRaisesRegex(ValueError, "spent", self.enroll)
+        self.preflight.side_effect = None
+        self.template.side_effect = ValueError("wrong template")
+        self.assertRaisesRegex(ValueError, "wrong template", self.enroll)
+        self.assertFalse(self.requests or self.calls)
+
+    def test_change_after_reservation_blocks_handoff(self):
+        self.fresh()
+
+        def view():
+            try:
+                packet = budget.lookup_packet(self.db, "enrollment")
+            except ValueError:
+                return self.live
+            self.assertEqual(packet, self.packet)
+            changed = deepcopy(self.live)
+            changed["serviceObservations"][d.UNITS["seat5"]]["launcherSha256"] = "0a"*32
+            return changed
+
+        self.assertRaisesRegex(ValueError, "changed first enrollment point", self.enroll, observe=view)
+        self.assertEqual(budget.lookup_packet(self.db, "enrollment"), self.packet)
+        self.assertFalse(self.calls or d.PACKET.exists())
+
+    def test_old_unresolved_fee_request_prevents_new_signature(self):
+        self.fresh()
+        self.db.with_name(self.db.name + ".first-issue-" + "04"*64 + "-31998.json").touch()
+        self.assertRaisesRegex(ValueError, "original request", self.enroll)
+        self.assertFalse(self.requests or self.calls)
+
+    def test_uncertain_issue_cannot_restart_owner_collection(self):
+        self.fresh()
+
+        def timeout(*args):
+            reply = self.route(*args)
+            if args[2] == "issue":
+                raise TimeoutError
+            return reply
+
+        self.assertRaises(TimeoutError, self.enroll, invoke=timeout)
+        self.assertRaisesRegex(ValueError, "original request", self.enroll)
+        self.assertEqual(len(self.requests), 9)
+        self.assertFalse(self.calls or d.PACKET.exists())
 
     def lost_issuance(self):
         self.db = self.root / "lost.db"
