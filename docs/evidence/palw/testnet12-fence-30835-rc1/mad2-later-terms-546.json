@@ -1,0 +1,62 @@
+{
+  "acceptanceSha256": "c463d0d4670235da08f7361126919eb0b53fc18abf67859d0fdda9cffd030898",
+  "acceptedTransactions": 6,
+  "captureSha256": "6364a302a958f3dd1bdf11f1a70cdc34ac5c8c0e4aff706474f18484503b540b",
+  "changedTermsRejected": 3,
+  "coldUndoRedo": true,
+  "controller": {
+    "commit": "ac19f9ca7342dae1d2149d3655f9529aa2c32187",
+    "comparisonOnly": true,
+    "matchingIdsDifferentSignedHashesRejected": 4,
+    "observedNativeIntent": false,
+    "originalPacketMatchesSavedBytes": true,
+    "receipt": "mad2-frontier-548.json",
+    "tests": 457
+  },
+  "corruptedInputsRejected": [
+    "data.json",
+    "accepted.json",
+    "car0-0.bin",
+    "car1-1.bin",
+    "car2-3.bin"
+  ],
+  "duplicateRejected": true,
+  "endExclusive": 36197,
+  "exposureEach": 20165333013,
+  "feesSompi": [
+    489762,
+    721562
+  ],
+  "laterTermsCommit": "cec6c750ff3dedfe182435c993136496bc103897",
+  "ledgerTrialDaa": 32209,
+  "missingReadinessChangesRoot": true,
+  "observedStates": [
+    [
+      32208,
+      131195
+    ],
+    [
+      32209,
+      131196
+    ],
+    [
+      32209,
+      131197
+    ]
+  ],
+  "observedTransitionsMatched": 2,
+  "originalDaa": 32121,
+  "owners": 4,
+  "peers": 4,
+  "pinnedParentMatches": false,
+  "readinessSignatures": 3,
+  "releaseDaa": 36261,
+  "resendAuthorized": false,
+  "resultSha256": "7e3646fbb9865eb30e4342aa6dd7e42be0c1fccb01caf22d861b9c2aaa770250",
+  "scope": "Offline PALW transition, unchanged transaction bytes. Later UTXO sample, no block validation, handoff, signature or broadcast.",
+  "selectedDaa": 32210,
+  "time": "2026-12-19T07:04:21.345803",
+  "twoModelOutputUnchanged": "5389f3678cfc46f21b0dfccaaf4f301187235f3eaf4cd73d3e1714a0338c6f7a",
+  "verifierSha256": "f212661991f871bbcfda833f752798c770cc46c222de0e9c5d29a8f3e8a62d25",
+  "virtualDaa": 32210
+}

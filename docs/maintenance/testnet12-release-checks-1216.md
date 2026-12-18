@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 07:09 JST**　MAD2の回帰457件成功。実台帳2区間を再現し、資料の改変5例と同一IDでの署名込みハッシュ変更4例を拒否。実際の初回登録は未了。[公開状態と台帳再現](testnet12-mad2-first-1217.md#audit548)と[第2回の条件](testnet12-palw-sessions-1218.md#terms546)。
+
 **12月19日 07:00 JST**　Mac CLI通常実行524件成功、既定除外2件のうちQwenの読込1件も別実行で成功。初回委員の読取検査29件成功。公開網での採掘認可と有償Jobは未実証。[公開4台の照合](testnet12-mad2-first-1217.md#audit539)と[配備計画・有償EXECの条件](testnet12-palw-sessions-1218.md#rollout541)。
 
 **12月19日 06:42 JST**　MacのCLI型検査3構成、抽出した資金検査1件、Pythonの公開前検査30件が成功。CLI全体の試験実行とLinux実機は未了。[初回委員の再照合](testnet12-mad2-first-1217.md#audit533)と[2モデルの検査](testnet12-palw-sessions-1218.md#models531)。

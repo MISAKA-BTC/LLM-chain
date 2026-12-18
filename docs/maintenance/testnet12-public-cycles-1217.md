@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 07:09 JST**　RC3の公開4台は32,212で一致。後続台帳の試算では登録後の二重登録拒否と巻き戻し成功。追加の配布版ビルド・配備なし。[公開状態と台帳再現](testnet12-mad2-first-1217.md#audit548)と[第2回の条件](testnet12-palw-sessions-1218.md#terms546)。
+
 **12月19日 07:00 JST**　RC3の4台が32,209で一致。未配備の修正を集約中。運用検査だけでは配布版を更新しない。[公開4台の照合](testnet12-mad2-first-1217.md#audit539)と[配備計画・有償EXECの条件](testnet12-palw-sessions-1218.md#rollout541)。
 
 **12月19日 06:42 JST**　公開認可0/7。隔離で2モデルの決定4通りと有償Jobの容量を確認。CLI手数料検査の修正を第2回に集約、未配備。[初回委員の再照合](testnet12-mad2-first-1217.md#audit533)と[2モデルの検査](testnet12-palw-sessions-1218.md#models531)。
