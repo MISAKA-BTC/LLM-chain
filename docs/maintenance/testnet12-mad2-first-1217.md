@@ -1,12 +1,21 @@
 # Testnet12 初回委員登録の復旧判定
 
+[12月18日 20:05 JST　CLI検査前後の資産照合](testnet12-palw-sessions-1218.md#balances344)　配布前と新旧CLI比較時の照合手順を更新。
+
+<a id="balances344"></a>
+### 通常版の報酬出力と準備金
+
+- DAA 30,663の保存済み getPalwAcceptanceReads 応答を使う。4台分の reference.json の各 u が同一であることを確認し、[query](../../scripts/ops/testnet12_mad2_balances.py) に1台分の u を渡して q を得る。元応答と要求のハッシュを固定した。現在の応答から基準を作り直さない。
+- [4台の呼び出し](#transport342)で tracked=q を指定する。通常版CLIの前後に各機で出力と準備金を照合し、各ピアと取込世代を記録。[配布](#artifacts343)には稼働4台の結果が必要。受信後の比較にも同じ q と配布物のハッシュを使う。
+- 先端・仮想親・仮想DAAの移動は観測を破棄して4台の読み取りを取り直す。対象の欠落、台帳の読取時点の不一致、残高変化は観測記録を保全して調査する。再照会は読取操作だけを対象とし、署名・送信は[復旧手順](#resume337)に従う。
+
 [12月18日 19:58 JST　通常版の4台照合と配布の予行](testnet12-palw-sessions-1218.md#artifacts343)　通常版の検査済み。統合版の配布と4台のCLI比較は未了。
 
 <a id="artifacts343"></a>
 ### 初回登録に使う配布物の照合
 
 1. ビルドの正常終了、ビルド機の通常版復帰、全台の整合、固定ソースと検査記録を確認。候補3本のSHA256とビルド記録 candidate.sha256 自体のSHA256を別途照合。通常版の[検査](#transport342)を再取得する。
-2. [Delivery](../../scripts/ops/testnet12_mad2_delivery.py) に運用コミットと認証済みの4接続を設定。deliver(pins, receipt, ordinary) に3本のハッシュ、ビルド記録のハッシュ、services("ordinary") の出力を渡す。転送が中断した場合は各機の状態を確認し、配置済みの機名だけを existing に指定する。[受信側](../../scripts/ops/testnet12_mad2_artifacts.py)は既存の候補ディレクトリを上書きしない。
+2. [Delivery](../../scripts/ops/testnet12_mad2_delivery.py) に運用コミットと認証済みの4接続を設定。deliver(pins, receipt, ordinary) に3本のハッシュ、ビルド記録のハッシュ、services("ordinary", tracked=q) の出力を渡す。転送が中断した場合は各機の状態を確認し、配置済みの機名だけを existing に指定する。[受信側](../../scripts/ops/testnet12_mad2_artifacts.py)は既存の候補ディレクトリを上書きしない。
 3. 全機の再検査後、同じ3本のハッシュを使い[新旧CLIを比較](#transport342)。配布操作は起動設定、台帳、署名に触れない。
 
 [12月18日 19:50 JST　4席の呼び出しと投票手順](testnet12-palw-sessions-1218.md#transport342)　現在は通常版3台とビルド機の停止を確認。委員未登録、認可0/7。
@@ -14,7 +23,7 @@
 <a id="transport342"></a>
 ### 4台の検査、初回登録、モデル投票
 
-1. [Transport](../../scripts/ops/testnet12_mad2_transport.py) に運用コードの完全なコミット、認証済みのSSH引数と宛先、審査済みの機別設定を渡す。配布版のコミットと運用コードのコミットを区別する。接続順から席番号を推定しない。通常版の検査には node と release=None を指定し services("ordinary") を使う。4台の復帰後は独立に照合した配布物3点を release に指定し services("compare") で4台の successorCompared と審査結果・先端を確認する。
+1. [Transport](../../scripts/ops/testnet12_mad2_transport.py) に運用コードの完全なコミット、認証済みのSSH引数と宛先、審査済みの機別設定を渡す。配布版のコミットと運用コードのコミットを区別する。接続順から席番号を推定しない。通常版の検査には node と release=None を指定し services("ordinary", tracked=q) を使う。4台の復帰後は独立に照合した配布物3点を release に指定し services("compare", tracked=q) で4台の successorCompared と審査結果・先端を確認する。
 2. 切替後の[起動確認](../../scripts/ops/testnet12_mad2_running.py)には prior、release、preview、launcher を固定した別の Transport を使用し、services() を渡す。発効境界を照合後、[初回登録](#enroll338)の invoke と install に同名のメソッドを接続。通信断時は[処理段階別の再開手順](#resume337)に従い、予約復旧には sealed、送信確認には native を使用する。応答が不明な操作を自動でやり直さない。
 3. [advance](../../scripts/ops/testnet12_mad2_model_dispatch.py) の observe は元の初回送信記録を含む running.collect。提案時だけ proposal_terms に proposalId と deadlineExclusive を指定する。提案・開示が受理された後に、投票用の4台の peers、審査した3席の slots と賛否 yes を明示して別に呼ぶ。手数料台帳と同じ場所の first-model-ballot と first-model-quorum を保存する。席の変更、賛否の反転、期限の延長は禁止。収録依頼後は[判定照合](../../scripts/ops/testnet12_mad2_decision.py)で4台の採択結果と実効採掘認可を別々に確認する。
 
@@ -48,7 +57,7 @@
 [12月18日 19:14 JST　初回手数料検査と通常版CLI](testnet12-palw-sessions-1218.md#fees336)　旧任期は終了。手数料の入力2件が3台で一致。署名や資金操作なし。次の照合には新しい観測を使用する。
 
 1. [通常版の4台復帰](testnet12-palw-sessions-1218.md#inbox335)後、[手数料診断](../../scripts/ops/testnet12_mad2_fee_probe.py)を --after-binding で実施。使用済みの紐付け入力を候補に戻さない。手数料台帳と紐付けの受理記録は別に照合。旧診断の3入力は紐付け前だけに適用。
-2. 各台の通常版が動作中に、検証済みのLinux配布物3点を[候補ディレクトリ](../../scripts/ops/testnet12_mad2_bundle.py)に置き、[CLI比較](../../scripts/ops/testnet12_mad2_cli_compat.py)の compare に unit、稼働中ノードのSHA256、独立に照合したreleaseのハッシュ3点を渡す。release=None は通常版の観測に限る。4台で successorCompared が真、選択ブロック・親・仮想DAA・審査・手数料入力と各版のハッシュが一致することを確認する。
+2. 各台の通常版が動作中に、検証済みのLinux配布物3点を[候補ディレクトリ](../../scripts/ops/testnet12_mad2_bundle.py)に置き、[CLI比較](../../scripts/ops/testnet12_mad2_cli_compat.py)の compare に tracked=q、unit、稼働中ノードのSHA256、独立に照合したreleaseのハッシュ3点を渡す。release=None は通常版の観測に限る。4台で successorCompared が真、選択ブロック・親・仮想DAA・審査・手数料入力と各版のハッシュが一致することを確認する。
 3. 旧任期での拒否は新しい初回登録の成否を示さない。[切替](testnet12-palw-sessions-1218.md#cutover334)後、[初回発効と委員未登録の確認](../../scripts/ops/testnet12_mad2_follow.py)、4席の審査、同意を実施。署名・送信直前も最新の台帳と記録で再検査する。
 
 [12月18日 19:04 JST　Linux回帰と初回登録の事前検査](testnet12-palw-sessions-1218.md#inbox335)　初回署名記録と投票記録なし、既存の送信用ディレクトリは空。既存の予約と署名を実行直前にも確認する。統合版はビルド中。

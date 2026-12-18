@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 20:05 JST　CLI検査前後の資産照合](docs/maintenance/testnet12-palw-sessions-1218.md#balances344)　稼働3台で選択DAA 31,975と追跡資産が一致。ビルド機停止中。委員未登録、認可0/7。
+
 [12月18日 19:58 JST　通常版の4台照合と配布の予行](docs/maintenance/testnet12-palw-sessions-1218.md#artifacts343)　4席監視、通常版3台の選択DAA 31,973一致。委員未登録、採掘認可0/7。統合版はビルド中。
 
 [12月18日 19:50 JST　4席の呼び出しと投票手順](docs/maintenance/testnet12-palw-sessions-1218.md#transport342)　監視4台、通常版稼働3台で選択DAA 31,969一致。委員未登録、認可0/7。4台の審査から投票・判定までの接続を隔離試験で確認。

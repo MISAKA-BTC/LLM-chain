@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 20:05 JST　CLI検査前後の資産照合](docs/maintenance/testnet12-palw-sessions-1218.md#balances344)　[4台の資産照合](docs/maintenance/testnet12-mad2-first-1217.md#balances344)を配布前と新旧CLI比較時に行う。稼働3台での診断は切替に使わない。
+
 [12月18日 19:58 JST　通常版の4台照合と配布の予行](docs/maintenance/testnet12-palw-sessions-1218.md#artifacts343)　ビルド終了後は[配布手順](docs/maintenance/testnet12-mad2-first-1217.md#artifacts343)から[4台の比較](docs/maintenance/testnet12-mad2-first-1217.md#transport342)に進む。発効・初回登録・投票を個別に判定する。
 
 [12月18日 19:50 JST　4席の呼び出しと投票手順](docs/maintenance/testnet12-palw-sessions-1218.md#transport342)　統合版完成後に4台のCLI比較、発効、初回登録、提案、投票、判定を[操作手順](docs/maintenance/testnet12-mad2-first-1217.md#transport342)に従って進める。登録と投票はそれぞれ選択枝での受理を確認する。

@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 20:05 JST　CLI検査前後の資産照合](testnet12-palw-sessions-1218.md#balances344)　[4台の確認項目](testnet12-mad2-first-1217.md#balances344)に報酬出力4件と準備金4件を追加。全資産の検証は別途維持。
+
 [12月18日 19:58 JST　通常版の4台照合と配布の予行](testnet12-palw-sessions-1218.md#artifacts343)　通常版の3本を4台で照合。中継機の一時領域で受信試験。統合版の配布は未実施。
 
 [12月18日 19:50 JST　4席の呼び出しと投票手順](testnet12-palw-sessions-1218.md#transport342)　[署名前の3席と賛否の固定](testnet12-palw-sessions-1218.md#quorum341)を追加。公開側は通常版の読取検査のみ。
