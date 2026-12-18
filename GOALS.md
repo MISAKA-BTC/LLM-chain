@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月18日 15:28 JST**　[公開Testnet12の作業は全工程で継続承認済み](docs/maintenance/testnet12-palw-sessions-1218.md#grant318)。4台で選択DAA 31,871、MAD2未登録、採掘認可0/7。担保所有者の同意と合意上の受付条件は維持する。
+
 **12月18日 15:17 JST**　[TB1の受付量と後継開始](docs/maintenance/testnet12-palw-sessions-1218.md#room317)。公開4台でDAA 31,867一致。MAD2未登録、採掘認可0/7。Qwen 8Kの資料保有取引1件を確認した。
 
 **12月18日 14:57 JST**　[TB1の位置・容量と4台同時照会](docs/maintenance/testnet12-palw-sessions-1218.md#paired316)。選択DAA 31,859で4台一致、MAD2未登録・採掘認可0/7。通常版の実測では5案とも準備・凍結に必要な12位置が揃わなかった。

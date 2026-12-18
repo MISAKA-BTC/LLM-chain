@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 15:28 JST**　[公開Testnet12の作業は全工程で継続承認済み](docs/maintenance/testnet12-palw-sessions-1218.md#grant318)。4台で選択DAA 31,871、MAD2未登録、採掘認可0/7。担保所有者の同意と合意上の受付条件は維持する。
+
 **12月18日 15:17 JST**　[TB1の受付量と後継開始](docs/maintenance/testnet12-palw-sessions-1218.md#room317)。PANELの開始と後継準備を合わせたLead案を追加。通常版のROLE解禁・交代まで実取引を含めて追跡。日程は未採用。
 
 **12月18日 14:57 JST**　[TB1の位置・容量と4台同時照会](docs/maintenance/testnet12-palw-sessions-1218.md#paired316)。Ready案の異議枠は32〜35件。全枠の振替を仮定しても総数は81〜83件で96件に不足。後継任期と署名条件を保ち、容量と原期限を両立できるか確認する。

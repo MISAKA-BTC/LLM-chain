@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 15:28 JST**　[公開Testnet12の作業は全工程で継続承認済み](../maintenance/testnet12-palw-sessions-1218.md#grant318)。4台で選択DAA 31,871、MAD2未登録、採掘認可0/7。担保所有者の同意と合意上の受付条件は維持する。
+
 **12月18日 15:17 JST**　[TB1の受付量と後継開始](../maintenance/testnet12-palw-sessions-1218.md#room317)。Lead案の最大件数が収まるのは2用途の先送り試算で22/148。3用途の同時成立は未実証。
 
 **12月18日 14:57 JST**　[TB1の位置・容量と4台同時照会](../maintenance/testnet12-palw-sessions-1218.md#paired316)。通常版の対象148起点でReady案の12位置が実在したのは0件。先送りの試算36件は実際の復旧・Finalに算入しない。

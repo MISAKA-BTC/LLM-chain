@@ -1,5 +1,7 @@
 # Testnet12 初回委員登録の復旧判定
 
+**12月18日 15:28 JST**　[公開Testnet12の作業は全工程で継続承認済み](testnet12-palw-sessions-1218.md#grant318)。4台で選択DAA 31,871、MAD2未登録、採掘認可0/7。担保所有者の同意と合意上の受付条件は維持する。
+
 **12月18日 11:28 JST 方針更新**　[依存関係と達成条件](testnet12-palw-sessions-1218.md#dependencies)で管理する。以下の固定回数は旧計画の記録。単独でP0のTB1・MAD2・全7モデルの認可とP1の有償経路を先行調査し、修正を集約する。進行中のLinux成果物を再利用し、次の配布版は統合候補の確定後に一括作成する。MAD2限定初回の発効点は独立。
 
 **12月18日 10:56 JST**　[第2・3・6回のTB1復旧検査](testnet12-palw-sessions-1218.md#shared301)。公開3台でDAA 31,769、委員未登録、採掘認可0/7。4席の共用担保は仮予約可能。容量検査を通った仮日程は過去434開始位置の全件で必須のBlueが欠ける。Linuxビルド・4台復帰と並行し、選択履歴と生成条件を検査する。回帰67件成功、公開変更なし。
@@ -47,7 +49,7 @@
 ## 承認と実行の依存関係
 
 1. **未登録に限る復旧方針は採択済み**。旧発効24,618、旧終端28,714、既存の契約・資産・期限は保存する。[当初の実装・回帰の記録](testnet12-independent-audit.md)に続き、今回、未登録履歴での [FirstEnrollmentV1](../../consensus/core/src/palw_tb1/mad2_first.rs) の一度限りの利用を復旧方針とした。旧profileの複数の発効点を一括設定する `assemble_testnet12_paid_profile.py` ではこの変更を構成できない。
-2. **発効入力と公開変更の承認**。network・genesis・admission plan、直前の params、schedule、identity の3 ID、独立した発効DAA (A) とその直前の実親の block・DAA・Blue・PALW state root を固定する。[設定検査](../../consensus/core/src/config/params/mad2_first.rs)では公開Court・GC2・ROLE解除V2の後継設定より前に導入し、他の発効点と共有できない。通常更新で使う選択DAA＋100は初回登録の境界を決めない。[RFC-0020 §12.7のPQ専用発効](../rfc/0020-devnet-release-and-migration.md)やTB1復旧の権限も流用しない。配備・有効化は対象バイナリと設定ごとに承認を確認する。
+2. **発効入力と公開変更の承認**。network・genesis・admission plan、直前の params、schedule、identity の3 ID、独立した発効DAA (A) とその直前の実親の block・DAA・Blue・PALW state root を固定する。[設定検査](../../consensus/core/src/config/params/mad2_first.rs)では公開Court・GC2・ROLE解除V2の後継設定より前に導入し、他の発効点と共有できない。通常更新で使う選択DAA＋100は初回登録の境界を決めない。[RFC-0020 §12.7のPQ専用発効](../rfc/0020-devnet-release-and-migration.md)やTB1復旧の権限も流用しない。配備・有効化は継続承認の範囲で対象バイナリと設定を照合する。
 3. **実親と未使用履歴の再検証**。前掲の親は既に子を持つ過去の観測点。将来の発効を跨ぐ実親に転用できない。実親DAAは旧終端以上かつ (A) 未満であり、[合意側の照合](../../consensus/core/src/palw_state_v2/mad2_first.rs)では指定した実親と未登録履歴が一致し、子のBlueが増加し、子のDAAが (A) 以上 (A+4096) 未満であることを要する。親の交代、既使用、旧記録の発見、期限超過では当該条件のまま進めない。境界行は登録行と別に保持される。
 4. **担保所有者の個別同意と取引承認**。[通常CLI](../../misaka/apps/cli/src/mad2_enrollment.rs)で選択ヘッダーが境界行を含む親状態を確定した後に、`review-mad2-enrollment` と [`review-mad2-service-bonds`](../../misaka/apps/cli/src/mad2_enrollment/service.rs) を通す。相異なる4席、用途別の鍵、適格担保の余力と未使用UTXO、genesis市場の移行条件を再確認。元本は各20,165,333,013 sompi、合計80,661,332,052 sompi、勤務終端 (A+4096)、通常解放 (A+4160)。未決事件のある席は拘束を継続。4所有者の当該絶対期限と金額への同意、対になる登録・同意取引の重複しない手数料入力、署名・支出・送信の承認を要する。両取引の同時収録、選択枝での登録、再起動・再編時の復元を検査する。
 5. **対象ごとの実効化と運転**。初回登録時に対象の明示genesis記録を照合する。追加のモデル採用には BaseCompatible、提案前に固定したMODEL_ADMISSION権限のroster、有効な世代の異なる3/4席のYES、発効条件、停止・廃止の有無を確認する。定足数・署名用途・原期限を維持し、無応答を票に数えない。4台で同じ選択点の採掘認可を照合し、通常Minerの資本配賦、producer担保・権限、実受理は別に確認する。QF1の保留は維持する。
