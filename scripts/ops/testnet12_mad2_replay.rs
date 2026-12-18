@@ -11,9 +11,8 @@ use kaspa_consensus_core::{
     palw_gc2::capacity_v1::CapacityAnchorV1,
     palw_mode_v2::PalwConsensusMode,
     palw_state_v2::{
-        PalwBlockContextV2 as Point, PalwBlockWorkV3, PalwChainStateV2 as State, PalwStateCarriageV2 as Car,
-        PalwStateDeltaV2 as Delta, PalwStateV2Error, PalwTransitionExtrasV1, PositiveCaseReplayInputV2, apply_delta_v2,
-        apply_palw_transition_retained_v8, revert_delta_v2,
+        PalwBlockContextV2 as Point, PalwBlockWorkV3, PalwChainStateV2 as State, PalwStateDeltaV2 as Delta, PalwTransitionExtrasV1,
+        PositiveCaseReplayInputV2, apply_delta_v2, apply_palw_transition_retained_v8, revert_delta_v2,
     },
     palw_tb1::{
         mad2_admission::registration,
@@ -25,37 +24,8 @@ use kaspa_consensus_core::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-
-fn check(data: &[u8], pin: &str) {
-    assert_eq!(format!("{:x}", Sha256::digest(data)), pin);
-}
-
-fn cold(p: &Params, bytes: &[u8], root: Hash64) -> State {
-    let PalwConsensusMode::ConsensusV2(b) = &p.palw_consensus_mode else { panic!() };
-    let car: Car = borsh::from_slice(bytes).unwrap();
-    let d = car.last_point.unwrap().daa_score;
-    let point = car.last_point.unwrap().block;
-    let state = NativeRetainedV1::retain_existing_v1(car)
-        .unwrap()
-        .try_restore_checked_v1(
-            point,
-            &b.state,
-            Some(root),
-            p.palw_uncertified_weightless.is_some_and(|f| f.is_active(d)),
-            p.palw_canonical_work_daa(),
-            |state| state.check_gc2_configured_state(p).map_err(|e| PalwStateV2Error::CarriageInconsistent(e.to_string())),
-        )
-        .unwrap()
-        .into_unreserved_legacy_v1()
-        .unwrap();
-    assert_eq!(state.state_root(), root);
-    assert_eq!(encode(&state).as_slice(), bytes);
-    state
-}
-
-fn encode(s: &State) -> Vec<u8> {
-    borsh::to_vec(&Car::from_state(s)).unwrap()
-}
+mod testnet12_mad2_native;
+use testnet12_mad2_native::{check, cold, encode, native_header};
 
 fn fold(p: &Params, s: &State, point: &Point, header: &Value, objects: &[Obj]) -> Result<(State, Delta), String> {
     let PalwConsensusMode::ConsensusV2(b) = &p.palw_consensus_mode else { panic!() };
@@ -191,14 +161,6 @@ use kaspa_consensus_core::{
     palw_lifecycle_objects_v2::palw_lifecycle_objects_from_accepted_txs_in_context_v2 as extract,
     tx::Transaction,
 };
-
-fn native_header(value: &Value) -> Header {
-    let rpc: kaspa_rpc_core::RpcHeader = serde_json::from_value(value.clone()).unwrap();
-    let expected = rpc.hash;
-    let header: Header = rpc.try_into().unwrap();
-    assert_eq!(header.hash, expected);
-    header
-}
 
 fn transactions(value: &Value, header: &Header) -> Vec<Transaction> {
     let txs: Vec<Transaction> = value
