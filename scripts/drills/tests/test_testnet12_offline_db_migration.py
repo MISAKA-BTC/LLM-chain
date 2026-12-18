@@ -37,10 +37,14 @@ class OfflineMigration(unittest.TestCase):
         settlement = dict(available=True, sinkDaa=42, daaScore=0, safeFrontierDaa=18, safeFrontierBlueScore=98,
                           settled=True, depth=0, depthIsLowerBound=True, pendingAnchors=2, uncertifiedFinalAnchors=1)
 
-        def read(amounts, frontier, **extra):
+        def read(amounts, frontier, *, pin=None, **extra):
             rpc = Mock()
             rpc.call.side_effect = [dict(vesting, native=native | amounts, **extra), settlement | frontier]
-            return migration.economic_snapshot(rpc, {"daa": 42, "block": "cd"*64})
+            return migration.economic_snapshot(rpc, {"daa": 42, "block": "cd"*64}, expected_post_root=pin)
+
+        self.assertEqual(read({}, {}, pin="ab"*64), read({}, {}))
+        with self.assertRaisesRegex(ValueError, "stopped post-state"):
+            read({}, {}, pin="ab"*64, stateRoot="ac"*64)
 
         self.assertEqual(read({}, {})["amounts"]["liveSompi"], "4")
         # The empty filter queries all rows even though the page limit is one.

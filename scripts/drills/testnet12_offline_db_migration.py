@@ -89,7 +89,10 @@ def validate(input_path, output_parent):
     cfg = read(input_path)
     cfg.setdefault("copyMode", "full")
     need(cfg["copyMode"] in ("full", "overlay"), "invalid copy mode")
-    only_fields(cfg, ("copyMode", "backup", "backupManifestSha256", "helperCheckout", "helperCommit",
+    optional = ("expectedPostStateRoot",) if "expectedPostStateRoot" in cfg else ()
+    if optional:
+        exact_hex(cfg["expectedPostStateRoot"], 128, "stopped post-state root")
+    only_fields(cfg, (*optional, "copyMode", "backup", "backupManifestSha256", "helperCheckout", "helperCommit",
                      "baselineNode", "candidateNode", "genesis", "checkpoint", "minimumFreeBytes",
                      "startupTimeoutSeconds", "shutdownTimeoutSeconds"), "migration input")
     backup = canonical(cfg["backup"])
@@ -249,7 +252,7 @@ def ports_free():
             probe.bind(("127.0.0.1", port))
 
 
-def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
+def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None, expected_post_root=None):
     vesting = rpc.call("getPalwRewardVesting", dict(
         bond="", payoutAddress="", claimId="", limit=1, after="", execAfter=""))
     native = vesting["native"]
@@ -261,6 +264,8 @@ def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
         need(type(native["nextDaa"]) is int and native["nextDaa"] == expected_next_daa,
              "vesting evaluation point differs")
     exact_hex(vesting["stateRoot"], 128, "reward accounting state root")
+    if expected_post_root is not None:
+        need(vesting["stateRoot"] == expected_post_root, "vesting root differs from stopped post-state")
 
     def amount(source, key):
         value = source.get(key)
@@ -433,7 +438,8 @@ def observe(rpc, cfg, node, selected_header):
     need(checkpoint == cfg["checkpoint"], "existing checkpoint DAA, roots or selected parent differ")
     obligations = obligation_snapshot(read_committed_court_rows(rpc, checkpoint))
     point = evaluation_point(dag, checkpoint)
-    economic = economic_snapshot(rpc, checkpoint, expected_next_daa=point["nextDaa"])
+    economic = economic_snapshot(rpc, checkpoint, expected_next_daa=point["nextDaa"],
+                                 expected_post_root=cfg.get("expectedPostStateRoot"))
     peers = rpc.call("getConnectedPeerInfo")
     need(peers.get("peerInfo") == [], "offline node has a peer")
     after = rpc.call("getPalwNodeStatus")
