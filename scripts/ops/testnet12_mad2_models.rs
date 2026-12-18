@@ -151,7 +151,7 @@ fn main() {
                 Ok(()) => {
                     direct.insert(bond.operator_id);
                 }
-                Err(PalwAdmissionV2Error::ClassDormant(x)) if x == id => dormant += 1,
+                Err(PalwAdmissionV2Error::ClassDormant { class_id: x, .. }) if x == id => dormant += 1,
                 Err(err) => panic!("unexpected direct entitlement rejection: {err:?}"),
             }
         }
