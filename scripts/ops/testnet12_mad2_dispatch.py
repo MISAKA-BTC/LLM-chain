@@ -286,7 +286,8 @@ def execute(host, pins, expected, raw, *, prepared=None):
             point = check_service()
             # The Rust enrollment review reopens the selected carriage and the actual bond companion.
             manifest = document(MANIFEST.read_bytes())
-            manifest["bondConsentTransaction"] = document(packet)["transactions"][1]
+            signed = document(packet)["transactions"]
+            manifest["bondConsentTransaction"] = signed[1]
             with NamedTemporaryFile(dir=base) as temp:
                 temp.write(canonical(manifest))
                 temp.flush()
@@ -306,16 +307,16 @@ def execute(host, pins, expected, raw, *, prepared=None):
                     and all(review[k] == v for k, v in roster(MANIFEST.read_bytes())[0].items()),
                     "first enrollment is no longer eligible")
             coins = check_inputs(rpc, cp, req["virtual"], review["coinbaseSpendMaturityDaa"])
-            candidate = template(rpc, point, req["virtual"], epoch)
+            candidate = template(rpc, point, req["virtual"], epoch, signed=signed)
 
             def recheck():
                 require(same(point, check_service()) and original(stage, expected, req) == (packet, hashes)
                         and same(coins, check_inputs(rpc, cp, req["virtual"], review["coinbaseSpendMaturityDaa"]))
-                        and same(candidate, template(rpc, point, req["virtual"], epoch)),
+                        and same(candidate, template(rpc, point, req["virtual"], epoch, signed=signed)),
                         "first enrollment changed before installation")
 
             def final_check():
-                require(same(point, check_service()) and same(candidate, template(rpc, point, req["virtual"], epoch)),
+                require(same(point, check_service()) and same(candidate, template(rpc, point, req["virtual"], epoch, signed=signed)),
                         "first tip changed after durable intent")
 
             return _install(req, packet, hashes, recheck, final_check)

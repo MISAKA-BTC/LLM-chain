@@ -51,6 +51,10 @@ def check_candidate(candidate, point, root, virtual):
 def read_candidate(peer, point, root, cut):
     # No work is submitted. Only consensus inputs common to all four nodes are compared.
     reply = peer.call("getBlockTemplate", dict(payAddress=ADDRESS, extraData=[]))
+    return candidate_from_reply(reply, point, root, cut)
+
+
+def candidate_from_reply(reply, point, root, cut):
     require(reply["isSynced"] is True, "unsynced_mad2_template")
     header = reply["block"]["header"]
     levels = header["parentsByLevel"]

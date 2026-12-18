@@ -195,6 +195,14 @@ class Dispatch(TestCase):
         self.assertRaisesRegex(ValueError, "wrong template", self.enroll)
         self.assertFalse(self.requests or self.calls)
 
+    def test_same_tip_changed_transactions_after_consent_blocks_payment(self):
+        self.fresh()
+        self.template.side_effect = [dict(daa=32002, heartbeat="a"), dict(daa=32002, heartbeat="b")]
+        self.assertRaisesRegex(ValueError, "changed heartbeat template", self.enroll)
+        self.assertEqual([kind for kind, _ in self.requests], ["review"]*4 + ["owner"]*4)
+        self.assertFalse(self.calls or list(self.db.parent.glob(self.db.name+".first-issue-*")))
+        self.assertRaises(ValueError, budget.lookup, self.db, "enrollment")
+
     def test_change_after_reservation_blocks_handoff(self):
         self.fresh()
 

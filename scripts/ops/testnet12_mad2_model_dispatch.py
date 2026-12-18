@@ -120,6 +120,15 @@ def advance(args, stage, binding_block, accepting_block, *, rpc, observe, invoke
                 "wrong integrated service for model operation")
         native = registration(db, initial, point, enrollment)
         cp = initial["before"]["checkpoint"]
+        # A competing lane can strand a one-shot ballot or payment at this parent.
+        sources = ([m.BINDING+":0", enrollment["transactionId"]+":0"] if proposal else
+                   [heartbeat_packet(db, "proposal")["transactionIds"][0]+":0"])
+
+        def candidate():
+            return first.template(rpc, dict(cp, **{k: expected[k] for k in gate.IDENTITY}), point["virtual"],
+                                  expected["service"]["importEpoch"], stage, sources)
+
+        before = candidate()
 
         def fixed():
             live = observe()
@@ -136,6 +145,7 @@ def advance(args, stage, binding_block, accepting_block, *, rpc, observe, invoke
         else:
             terms = collect_vote(args, db, native, point, cp, binding_block, accepting_block,
                                  rpc=rpc, observe=fixed, invoke=invoke, peers=tuple(peers), slots=tuple(slots), yes=yes)
+            require(same(before, candidate()), "changed heartbeat template after ballot collection")
         m.reserve_locked(args, stage, terms, binding_block, accepting_block,
                          rpc=rpc, observe=fixed, invoke=invoke, write=write)
     return publish(args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=fixed, invoke=invoke)
@@ -311,7 +321,10 @@ def install(host, expected, args, rpc, request, directory, *, verify):
         parent = check_previous(base, request, epoch)
         require(first.selected(rpc, request["acceptedChild"])["parent"] == parent, "wrong previous selected parent")
         result, recheck_inputs = m.issue(args, rpc, req, directory, reopen_only=True)
-        raw = canonical(render_heartbeat(stage, result))
+        packet = render_heartbeat(stage, result)
+        raw = canonical(packet)
+        signed = packet["transactions"] if stage == "proposal" else [packet["transaction"]]
+        sources = [m.c.payment(tx)[0] for tx in signed]
 
         def current():
             node = first.identity(rpc)
@@ -320,7 +333,8 @@ def install(host, expected, args, rpc, request, directory, *, verify):
                     and all(node[k] == expected[k] for k in gate.IDENTITY)
                     and cp["parent"] == req["parent"] and cp["daa"] == req["daa"]
                     and cp["palwCommitment"] == req["header"], "changed model service or tip")
-            return first.template(rpc, dict(cp, **{k: node[k] for k in gate.IDENTITY}), req["virtual"], epoch)
+            return first.template(rpc, dict(cp, **{k: node[k] for k in gate.IDENTITY}), req["virtual"], epoch,
+                                  stage, sources, signed)
 
         candidate = current()
 

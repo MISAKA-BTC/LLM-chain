@@ -177,6 +177,28 @@ class ModelDispatch(TestCase):
         self.enterContext(patch.object(m.c,"selected_admission",side_effect=lambda rpc:(f.tip,dict(
             authority=f.frozen,model=f.model,selectedDaa=32101,nowDaa=32102,commonAdmissionActive=True))))
 
+    def test_busy_template_prevents_first_proposal_payment(self):
+        self.init_first()
+        self.template.side_effect = ValueError("competing specialized transaction")
+        self.assertRaisesRegex(ValueError, "competing", self.advance, "proposal",
+                               proposal_terms=d.FIRST_PROPOSAL, observe=self.first_view)
+        self.assertFalse(self.calls or self.f.native_calls or d.record(self.f.db, "proposal").exists())
+
+    def test_changed_ordinary_template_after_votes_preserves_quorum_without_payment(self):
+        self.pending()
+        self.template.side_effect = [dict(daa=32102, heartbeat="a"), dict(daa=32102, heartbeat="b")]
+        self.assertRaisesRegex(ValueError, "changed heartbeat template", self.vote)
+        self.assertTrue(self.choice.exists())
+        self.assertTrue(self.f.db.with_name(self.f.db.name+".first-model-quorum.json").exists())
+        self.assertRaises(ValueError, budget.lookup, self.f.db, "vote")
+        self.assertFalse(d.record(self.f.db, "vote").exists())
+
+    def test_busy_template_prevents_ballot_intent(self):
+        self.pending()
+        self.template.side_effect = ValueError("competing specialized transaction")
+        self.assertRaisesRegex(ValueError, "competing", self.vote)
+        self.assertFalse(self.voted or self.choice.exists())
+
     def test_initial_proposal_through_install_has_no_ballot(self):
         self.init_first()
         result = self.advance("proposal",proposal_terms=d.FIRST_PROPOSAL,observe=self.first_view)

@@ -29,6 +29,8 @@ class Inputs(TestCase):
                         virtualParentHashes=t.cut["parents"])
         self.enterContext(patch.object(op, "FEE_INPUTS", sha256(op.canonical(f.index)).hexdigest()))
         self.scans = 0
+        self.body = [dict(version=0, inputs=[], outputs=[], lockTime=0, subnetworkId=op.room.COINBASE,
+                          gas=0, payload=b"not exported".hex(), mass=0)]
 
     def call(self, method, args=None):
         if method == "getInfo":
@@ -63,7 +65,10 @@ class Inputs(TestCase):
         if method == "getPalwFenceSchedule":
             return self.t.reply()
         if method == "getBlockTemplate":
-            return dict(isSynced=True,block=dict(header=deepcopy(self.t.header),transactions=["not exported"]))
+            header = deepcopy(self.t.header)
+            header["hashMerkleRoot"] = op.room.root(
+                [bytes.fromhex(op.room.transaction_hash(tx)) for tx in self.body], op.room.BODY).hex()
+            return dict(isSynced=True, block=dict(header=header, transactions=deepcopy(self.body)))
         self.fail(method)
 
     def capture(self):
@@ -77,7 +82,7 @@ class Inputs(TestCase):
             result = self.capture()
             self.assertEqual(self.scans, i+1)
             raw = op.canonical(result)
-            for excluded in (b"not exported", b"ef"*64, b"getUtxosByAddresses"):
+            for excluded in (b"not exported".hex().encode(), b"ef"*64, b"getUtxosByAddresses", b"transactions"):
                 self.assertNotIn(excluded,raw)
             self.assertEqual(self.replay(result), op.template(self,self.cp,31201,0))
             self.assertEqual(self.scans, i+1)
@@ -115,6 +120,22 @@ class Inputs(TestCase):
                 self.replay(reader.read("inputs",self.cp["block"]))
             self.assertRaises(ValueError,reader.read,"inputs",self.cp["block"])
         self.assertEqual(self.scans,1)
+
+    def test_changed_body_cannot_pass_direct_check_even_at_same_header_clock(self):
+        from test_testnet12_mad2_room import payment
+        self.body.append(payment())
+        ch = Mock()
+        ch.read.return_value = self.capture()
+        self.body[-1]["inputs"][0]["signatureScript"] = "22"*7226
+        self.assertRaisesRegex(ValueError, "changed issuer", op.confirm, ch, self, self.cp, 31201, self.who)
+        row, = [r for r in ch.read.return_value["rows"] if r[0] == "getBlockTemplate"]
+        row[2]["block"]["heartbeat"]["combinedMass"][1] = 500001
+        self.assertRaisesRegex(ValueError, "projected heartbeat Mass", self.replay, ch.read.return_value)
+
+    def test_no_ordinary_template_projection_when_competing(self):
+        from test_testnet12_mad2_room import payment
+        self.body.append(payment(subnet=op.room.LIFECYCLE))
+        self.assertRaisesRegex(ValueError, "specialized", self.capture)
 
     def test_direct_check_after_replay(self):
         ch = Mock()
@@ -157,6 +178,7 @@ class Inputs(TestCase):
             self.assertEqual(clock,f.live["before"]["nodes"][0]["virtualDaa"])
             self.assertEqual(service,f.expected["service"])
             self.assertFalse(f.requests or f.calls)
+            return f.template.return_value
         with patch.object(op,"confirm",side_effect=verify) as checked:
             result = dispatch.enroll.enroll(f.db,f.stage,peer=f.rpc,seats={},observe=lambda:f.live,
                                             invoke=f.route,install=f.invoke,inputs_channel=ch)
