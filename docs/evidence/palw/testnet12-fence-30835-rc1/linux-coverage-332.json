@@ -1,0 +1,88 @@
+{
+  "baseSha256": "11c650e22e84ee7fd5f7b468b9db8a9ae69bfcbe739249a7609f5caf007793de",
+  "buildHostNodeStopped": true,
+  "checked": "2026-12-18T18:37:54+09:00",
+  "count": 295,
+  "deployment": false,
+  "inventorySha256": "a35dc6e3b92e80234dde52a3f5520dcba3c98e6b563d518acf6cdb042218c8e4",
+  "linuxJob": "t12-regression322",
+  "oomKills": 0,
+  "pending": {
+    "misaka_palw_remote": 28,
+    "palw_remote_miner": 4
+  },
+  "plannedDistinct": 327,
+  "rechecked": "2026-12-18T18:38:58+09:00",
+  "releaseVerified": false,
+  "reports": {
+    "combined-cli": {
+      "coverageOnly": true,
+      "inventorySha256": "a35dc6e3b92e80234dde52a3f5520dcba3c98e6b563d518acf6cdb042218c8e4",
+      "kind": "combined-cli",
+      "logSha256": "45ab35d029b62f56f333055e0125aed08110b2d8220ef4d2bd693175df7500ee",
+      "passedByTarget": {
+        "misaka": 56,
+        "misaka_cli": 9
+      },
+      "priorInventories": [
+        "11c650e22e84ee7fd5f7b468b9db8a9ae69bfcbe739249a7609f5caf007793de"
+      ]
+    },
+    "combined-consensus": {
+      "coverageOnly": true,
+      "inventorySha256": "a35dc6e3b92e80234dde52a3f5520dcba3c98e6b563d518acf6cdb042218c8e4",
+      "kind": "combined-consensus",
+      "logSha256": "35882539f4bb739ca7768e5c49c6472d83a8b125fa397f4850f7eadac574cd93",
+      "passedByTarget": {
+        "kaspa_consensus": 19
+      },
+      "priorInventories": [
+        "11c650e22e84ee7fd5f7b468b9db8a9ae69bfcbe739249a7609f5caf007793de"
+      ]
+    },
+    "combined-core": {
+      "coverageOnly": true,
+      "inventorySha256": "a35dc6e3b92e80234dde52a3f5520dcba3c98e6b563d518acf6cdb042218c8e4",
+      "kind": "combined-core",
+      "logSha256": "3c498f03dda957596cc46c21940b89008b6a64d9a901bc998b4315d3a1010ef5",
+      "passedByTarget": {
+        "kaspa_consensus_core": 7
+      },
+      "priorInventories": [
+        "11c650e22e84ee7fd5f7b468b9db8a9ae69bfcbe739249a7609f5caf007793de"
+      ]
+    },
+    "combined-node": {
+      "coverageOnly": true,
+      "inventorySha256": "a35dc6e3b92e80234dde52a3f5520dcba3c98e6b563d518acf6cdb042218c8e4",
+      "kind": "combined-node",
+      "logSha256": "5389055367be989497133ce152e67bcc30f68efa9e32850b76617b7f36cf5759",
+      "passedByTarget": {
+        "kaspad_lib": 31
+      },
+      "priorInventories": [
+        "11c650e22e84ee7fd5f7b468b9db8a9ae69bfcbe739249a7609f5caf007793de"
+      ]
+    },
+    "regression": {
+      "distinct": 101,
+      "groups": 13,
+      "grpcBodyBytes": 507228536,
+      "kind": "regression",
+      "pages": 65,
+      "responseProtobufBytes": 542265870,
+      "sha256": "7f7e671e33d6e0ed3c449a2e522c7c67831e1ee15a20dc8b7700bc0b0e6a41fd",
+      "subprocesses": 2
+    },
+    "wallet": {
+      "distinct": 72,
+      "groups": 1,
+      "kind": "wallet",
+      "sha256": "56cec5976c16bf2612b02fec6e51724363e6e3ad7c9577759c624255cb1ddce5",
+      "subprocesses": 0
+    }
+  },
+  "scope": "Linux coverage only. Every completed group matched the original pinned inventory and local replay of the host log. Two nested child test invocations excluded.",
+  "source": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "status": "remote tests compiling"
+}

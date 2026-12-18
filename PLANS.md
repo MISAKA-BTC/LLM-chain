@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 18:38 JST　Linux回帰](docs/maintenance/testnet12-palw-sessions-1218.md#coverage332)　リモート採掘32件、Linux配布版3本の識別子とハッシュ、ビルド用ノード復帰、4台一致を順に確認する。 [試験結果](docs/evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)
+
 [12月18日 18:35 JST　初回配賦の記録と復旧](docs/maintenance/testnet12-palw-sessions-1218.md#assignment331)　統合版の検査・4台一致、委員登録、モデルの採択・市場・採掘認可を確認後に配賦を準備。原本照合、送信、受理、実効化を個別に記録する。
 
 [12月18日 18:21 JST　1.7Bの登録者担保と配賦](docs/maintenance/testnet12-palw-sessions-1218.md#producer329)　4台の委員登録、1.7Bの採択・市場成立・認可を照合後、登録者担保と手数料を再検査。配賦の受理と実効化、通常workerの稼働を順に確認する。

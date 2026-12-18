@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 18:38 JST　Linux回帰](testnet12-palw-sessions-1218.md#coverage332)　公開3台がDAA 31,942で一致。Linux統合候補は295件合格。未配備。 [試験結果](../evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)
+
 [12月18日 18:35 JST　初回配賦の記録と復旧](testnet12-palw-sessions-1218.md#assignment331)　公開3台がDAA 31,941で一致。委員未登録、投票なし。手数料の支払元と登録者の一致を確認。
 
 [12月18日 18:21 JST　1.7Bの登録者担保と配賦](testnet12-palw-sessions-1218.md#producer329)　3台がDAA 31,935で一致。1.7Bの登録者担保と未使用の配賦用手数料入力を確認。追加の公開署名・支出なし。
