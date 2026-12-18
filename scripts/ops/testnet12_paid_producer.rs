@@ -2,6 +2,7 @@
 //! Recheck the ordinary RPC inventory using a later selected child's committed state.
 //! Exercise only the budget engine in memory. No signing or model authorization.
 mod testnet12_mad2_native;
+mod testnet12_tb1_shared;
 use kaspa_consensus_core::{
     Hash64,
     config::params::palw_t12_shipped_params,
@@ -122,6 +123,7 @@ fn main() {
         assert!(!actual.contains_key(&name(&owner)));
         pool_sizes.push(json!({"exposureSompi":exposure,"matches":actual.len()}));
     }
+    let shared = testnet12_tb1_shared::review(&p, &state, s, &committee);
     let mirror = b.state.bond_budget().unwrap();
     let policy = mirror.allocation_at(now).unwrap();
     let epoch = mirror.allocation_epoch_at(now).unwrap();
@@ -340,7 +342,7 @@ fn main() {
     "childDaa":child.daa_score,"carriage":car,"copies":copies,"verifiedBonds":known.len(),"poolsOnObservedCoins":pool_sizes,
     "epochDaa":policy.epoch_daa,"seasoningEpochs":policy.seasoning_epochs,"averageEpochs":policy.average_epochs(),
     "unsignedBudgetCases":count,"registrantCases":owner_cases,
-    "operatingConditions":conditions,
+    "operatingConditions":conditions,"sharedSeats":shared,
     "maxFullRewardSompiHistogram":limits,"testAmountResults":full_results,
     "unattributedIncome":base.has_unattributed_income_v1(),"quoteHolds":holds,"budgetOnlyReservations":accepted,"emptyAllocationBootstrap":base.allocation_bootstrapping_v1(),"simulatedSompi":amount,"timelines":runs,"unauthorizedModelRow":false,
     "publicSigning":false,"activationVerified":false});
