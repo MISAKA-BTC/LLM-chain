@@ -80,11 +80,11 @@ class EnrollmentCoverage(unittest.TestCase):
                 verify("combined-remote", log.encode())
 
     def test_combined_batches_preserve_the_previous_suite_and_run_each_case_once(self):
-        from testnet12_mad2_cases import INVENTORY, LINUX_SHA, QUORUM, QUORUM_SHA, ROLE, ROLE_SHA, pinned
+        from testnet12_mad2_cases import INVENTORY, LINUX_SHA, QUORUM, QUORUM_SHA, RESTART, RESTART_SHA, ROLE, ROLE_SHA, pinned
         base = pinned(INVENTORY.with_name("linux-scope-286.json"), LINUX_SHA)
         combined = set(base["wallet"] + base["regression"])
         old = set(combined)
-        for target in ("cli", "node", "core", "remote"):
+        for target in ("cli", "node", "core", "remote", "consensus"):
             kind = "combined-" + target
             rows = expected(kind)
             for name, cases in rows.items():
@@ -92,7 +92,7 @@ class EnrollmentCoverage(unittest.TestCase):
                 self.assertFalse(combined.intersection(cases))
                 combined.update(cases)
                 for source in ("resume-" + target, "wire-remote" if target == "remote" else target):
-                    if source == "core":
+                    if source == "core" or target == "consensus":
                         continue
                     previous = set(expected(source).get(name, []))
                     self.assertTrue(previous <= old.union(cases))
@@ -105,5 +105,7 @@ class EnrollmentCoverage(unittest.TestCase):
             self.assertTrue(set(cases) <= combined)
         for name, cases in pinned(QUORUM, QUORUM_SHA)["targets"].items():
             self.assertTrue(set(cases) <= combined)
-        self.assertEqual(len(combined), 303)
+        for cases in pinned(RESTART, RESTART_SHA)["targets"].values():
+            self.assertTrue(set(cases) <= combined)
+        self.assertEqual(len(combined), 306)
         self.assertTrue(prior_names() < combined)

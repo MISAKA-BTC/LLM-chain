@@ -25,6 +25,8 @@ QUORUM = INVENTORY.with_name("quorum-scope-309.json")
 QUORUM_SHA = "0c09755937f2008f664c27c04e9f90be29358452879d373bfcaf57b4f332daa6"
 RESTART = INVENTORY.with_name("restart-scope-310.json")
 RESTART_SHA = "a16b1c49d2a529a12fa27c5e5b5645841cc51a4169a2a3929249578efa43956e"
+CUTS = INVENTORY.with_name("cuts-scope-311.json")
+CUTS_SHA = "9603b40b911f57c9c878e49fc2e223f4fa2d1b34de181ac46ecb96d28c9ec014"
 TARGETS = {"node": ("kaspad_lib",), "cli": ("misaka_cli", "misaka")}
 # resume-* is the independent change regression. delta-* runs only new
 # names when the two older suites run on the exact same integrated source.
@@ -37,6 +39,7 @@ TARGETS["wire-remote"] = TARGETS["resume-remote"]
 # One integrated run per target, alongside linux-scope-286 on the same source.
 for group in ("node", "core", "remote", "cli"):
     TARGETS["combined-" + group] = TARGETS["resume-" + group]
+TARGETS["combined-consensus"] = ("kaspa_consensus",)
 TARGETS["combined-remote"] = ("misaka_palw_remote", "palw_remote_miner")
 
 
@@ -55,7 +58,7 @@ def prior_names():
 
 def inventory_for(kind):
     if kind.startswith("combined-"):
-        return RESTART, RESTART_SHA
+        return CUTS, CUTS_SHA
     if kind == "wire-remote":
         return WIRE, WIRE_SHA
     if kind.startswith(("resume-", "delta-")):
