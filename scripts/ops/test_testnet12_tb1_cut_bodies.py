@@ -13,6 +13,16 @@ SIDE = (1, True, False)
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_limit_origins_preserves_future_rejoin_and_rejects_incomplete_origins(self):
+        rows = trace(0, 2, 3, 4)
+        args = rows, [SIDE, EMPTY, EMPTY], [1, 3], [5, 5]
+        view = project(*args, origins=1)
+        self.assertEqual((view["complete"], view["projectedWithDeferral"]), (1, 1))
+        self.assertEqual(project(*args, origins=0)["complete"], 0)
+        for count in (-1, True, 2, 5):
+            with self.assertRaises(ValueError):
+                project(*args, origins=count)
+
     def test_exact_arrival_and_strict_crossing_are_distinct(self):
         rows = trace(0, 2, 3)
         landed = project(rows, [SIDE, EMPTY], [2, 3], [2, 3])

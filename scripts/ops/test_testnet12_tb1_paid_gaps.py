@@ -1,8 +1,9 @@
 from collections import Counter
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from pathlib import Path
 
-from testnet12_tb1_paid_gaps import first_gap
+from testnet12_tb1_paid_gaps import extend, first_gap
 
 
 class FirstGap(TestCase):
@@ -34,3 +35,20 @@ class FirstGap(TestCase):
         self.edges[0] = (1, True, False)
         with self.assertRaises(ValueError):
             self.run_cuts(1)
+
+
+class SuffixTests(TestCase):
+    def test_require_peer_and_boundary_agreement(self):
+        shared = ({"a": 1, "b": 2}, {"a": 3, "b": 4})
+        for kind in ("match", "peer", "boundary", "trace"):
+            with self.subTest(kind=kind):
+                last = (shared[0], {"a": 3, "b": 0}) if kind == "peer" else shared
+                trace = ["a", "b"]
+                with patch("testnet12_tb1_paid_gaps.read", return_value=trace if kind != "trace" else []), \
+                     patch("testnet12_tb1_paid_gaps.load_section", side_effect=[shared, shared, last]):
+                    args = Path("base"), Path("extension"), trace, {"a": 1}, {"a": 5 if kind == "boundary" else 3}
+                    if kind == "match":
+                        self.assertEqual(extend(*args), shared)
+                    else:
+                        with self.assertRaises(ValueError):
+                            extend(*args)

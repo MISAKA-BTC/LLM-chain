@@ -227,7 +227,7 @@ class ClockReplay:
                     assumesAllRecentMembersInWindow=True, answersSha256=digest(answers))
 
 
-def project(trace, merges, cuts, release, clocks=None, offset=0, plan=None):
+def project(trace, merges, cuts, release, clocks=None, offset=0, plan=None, *, origins=None):
     """An optimistic extra check alongside the unmodified observed trace.
 
     No omitted Blue disappears. If the next interval is empty, the previous
@@ -239,8 +239,9 @@ def project(trace, merges, cuts, release, clocks=None, offset=0, plan=None):
     for (parent, child), (extra, eligible, empty) in zip(pairwise(trace), merges, strict=True):
         require(child[1] - parent[1] == extra + 1 and extra >= 0 and child[2] >= parent[2]
                 and not (empty and (extra or eligible)), "unexplained Blue or invalid merge")
+    require(origins is None or (type(origins) is int and 0 <= origins <= len(trace)), "bad origin count")
     result = Counter()
-    for i, (_, start, daa, _) in enumerate(trace):
+    for i, (_, start, daa, _) in enumerate(trace[:origins]):
         if start+cuts[-1] > trace[-1][1]:
             break
         result["complete"] += 1
@@ -275,6 +276,7 @@ def project(trace, merges, cuts, release, clocks=None, offset=0, plan=None):
                 break
         else:
             result["suffixPending"] += 1
+    require(origins is None or result["complete"] == origins, "requested incomplete origin")
     require(sum(result[k] for k in ("projectedExact","mixedOrIneligible","releaseReached","suffixPending")) == result["complete"],
             "unclassified origin")
     for key in ("complete", "exactObserved", "projectedExact", "projectedWithDeferral",
