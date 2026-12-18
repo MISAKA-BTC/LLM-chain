@@ -1,4 +1,4 @@
-//! Unsigned ordinary Job bounds against an authenticated, pre-enrollment RC3 parent.
+//! Unsigned ordinary Job bounds on a restored RC3 parent or isolated decision branch.
 //! Only decoder identity and necessary capacity checks. No vote, quote or reservation.
 #[path = "../../misaka/apps/cli/src/paid_submission/ordinary_capacity/registered.rs"]
 mod registered;
@@ -17,9 +17,6 @@ use kaspa_consensus_core::{
 use serde_json::{Value, json};
 
 pub(super) fn review(p: &Params, state: &PalwChainStateV2, daa: u64) -> Value {
-    let PalwConsensusMode::ConsensusV2(bundle) = &p.palw_consensus_mode else { panic!() };
-    assert!(p.palw_ticket_qualified_panel_active_at(daa) && p.palw_paid_registration_target(daa).is_some());
-    assert!(p.palw_fast_final600_at(daa).is_none() && p.isolated_gc2_profile_at(daa).is_none());
     let source: Value =
         serde_json::from_str(include_str!("../../docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json")).unwrap();
     let id = |key: &str| -> Hash64 { serde_json::from_value(source[key].clone()).unwrap() };
@@ -47,21 +44,33 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, daa: u64) -> Value {
         generation: 0,
         deadline_exclusive: 0,
     };
-    let open = |bytes: &[u8]| registration::open_registered_hex64(&proposal, state, bytes, p, daa);
-    let decoder = open(&wire).expect("bound decoder disclosure");
+    scan(p, state, daa, &proposal, &wire)
+}
+
+pub(super) fn scan(p: &Params, state: &PalwChainStateV2, daa: u64, proposal: &AdmissionProposal, wire: &[u8]) -> Value {
+    let PalwConsensusMode::ConsensusV2(bundle) = &p.palw_consensus_mode else { panic!() };
+    assert!(p.palw_ticket_qualified_panel_active_at(daa) && p.palw_paid_registration_target(daa).is_some());
+    assert!(p.palw_fast_final600_at(daa).is_none() && p.isolated_gc2_profile_at(daa).is_none());
+    let model = proposal.model;
+    let tir = state.tir_class_v1(&model).unwrap();
+    let bound = palw_tir_bound_container_v1(state, model).unwrap();
+    assert_eq!(bound.container_root, proposal.readout.manifest);
+    let open = |bytes: &[u8]| registration::open_registered_hex64(proposal, state, bytes, p, daa);
+    let decoder = open(wire).expect("bound decoder disclosure");
     assert!(open(&wire[..wire.len() - 1]).is_none());
     let clock = p.palw_winner_court_clock.filter(|c| c.from_daa <= daa).unwrap();
     let split = p.palw_split_filing_policy_at(daa);
     let court = bundle.court.max_step_leaf_count();
     let limit = decoder.spec.max_new_tokens;
-    let max_input = decoder.max_positions.checked_sub(decoder.frame_tokens).unwrap().checked_sub(limit - 1).unwrap();
+    let max_input =
+        decoder.max_positions.checked_sub(decoder.frame_tokens).unwrap().checked_sub(limit.checked_sub(1).unwrap()).unwrap();
     let check = |n, count, leaves| registered::check_limits(&decoder, n, count, leaves, court);
     let stock = p.palw_winner_material_stock_at(daa).map(|s| s.min(clock.network_stock_bytes));
     let service = p.palw_winner_service_capacity_at(daa).unwrap();
     let mut rows = Vec::new();
     // Scan every input length for this pinned candidate. Do not assume monotone
     // Court cost across changes in path depth or TIR tile layout.
-    assert!((1..=512).contains(&max_input));
+    assert!((1..=8192).contains(&max_input));
     let mut bands: Vec<(u32, u32, Option<&str>)> = Vec::new();
     for n in 1..=max_input {
         let leaves = decoder.required_trace_capacity(n, true);
@@ -71,7 +80,7 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, daa: u64) -> Value {
                 p,
                 &decoder,
                 n,
-                &wire,
+                wire,
                 &tir.program,
                 Some(clock),
                 p.palw_local_evidence_policy_at(daa),
@@ -105,7 +114,7 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, daa: u64) -> Value {
     let ranges = bands.into_iter().map(|(start, end, why)| json!({"first":start,"last":end,"refused":why})).collect::<Vec<_>>();
     let first = decoder.required_trace_capacity(1, true);
     assert_eq!(check(1, limit, first), Ok(()));
-    assert!(check(1, limit, first - 1).is_err() && check(1, limit - 1, first).is_err());
+    assert!(check(1, limit, first - 1).is_err() && check(1, limit.checked_sub(1).unwrap(), first).is_err());
     assert!(check(1, limit, court + 1).is_err() && check(0, limit, court).is_err());
     assert!(check(max_input + 1, limit, court).is_err());
     json!({"model":model,"descriptor":decoder.descriptor,"boundDaa":bound.bound_daa,"frameTokens":decoder.frame_tokens,

@@ -136,6 +136,7 @@ pub(super) fn run(
         assert_eq!(enrolled.mad2_admission_authority(), Some(authority));
         let mut enrolled = enrolled;
         let mut decisions = Vec::new();
+        let mut disclosures = Vec::new();
         let mut previous: Option<Vec<u8>> = None;
         for index in 0..=u8::from(two_models) {
             let yes = if index == 0 { branch % 2 == 1 } else { branch >= 4 };
@@ -258,6 +259,7 @@ pub(super) fn run(
             assert_eq!(view["model"]["latestDecision"]["block"], json!(point.block));
             assert_eq!(view["model"]["effectiveAdmissionYes"], if yes { json!(true) } else { Value::Null });
             decisions.push((model, point.block, yes));
+            disclosures.push(proposal[1].payload.strip_prefix(admission::registration::HEX64_TAG.as_slice()).unwrap().to_vec());
             if two_models {
                 enrolled = tip;
                 continue;
@@ -273,7 +275,7 @@ pub(super) fn run(
             "retainedSignatures":3,"deadlineExclusive":offer.deadline_exclusive,"evidenceUntil":tip.model_evidence_deadline(anchor)}));
         }
         if two_models {
-            cases.push(second::review(params, state, &enrolled, &decisions));
+            cases.push(second::review(params, state, &enrolled, &decisions, &disclosures));
         }
     }
     assert_eq!(state.state_root(), root);

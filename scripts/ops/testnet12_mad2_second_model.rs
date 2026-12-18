@@ -1,5 +1,7 @@
 //! Exercise a second proposal on the same test roster. Use the actual 135M
 //! disclosure and container. No funds, no public authority and no network.
+#[path = "testnet12_smol_limits.rs"]
+mod limits;
 use super::*;
 use kaspa_consensus_core::{
     palw_producer_v2::palw_producer_class_hold_v1,
@@ -48,7 +50,13 @@ pub(super) fn packets(params: &Params, s: &State, branch: u8) -> Vec<Transaction
     vec![carrier(proposal.evidence_payload().unwrap()), carrier([registration::HEX64_TAG.as_slice(), &wire].concat())]
 }
 
-pub(super) fn review(params: &Params, original: &State, tip: &State, decisions: &[(Hash64, Hash64, bool)]) -> Value {
+pub(super) fn review(
+    params: &Params,
+    original: &State,
+    tip: &State,
+    decisions: &[(Hash64, Hash64, bool)],
+    disclosures: &[Vec<u8>],
+) -> Value {
     assert_eq!(decisions.len(), 2);
     assert_ne!(decisions[0].0, decisions[1].0);
     let PalwConsensusMode::ConsensusV2(b) = &params.palw_consensus_mode else { panic!() };
@@ -113,6 +121,60 @@ pub(super) fn review(params: &Params, original: &State, tip: &State, decisions: 
             declared.insert(row.operator_id);
         }
     }
-    json!({"models":rows,"selectedDaa":daa,"stateRoot":tip.state_root(),"existingOperatorsWithBondRoom":operators.len(),
+    let capacity = if decisions.iter().all(|r| r.2) { joint_limits(params, tip, decisions, disclosures) } else { Value::Null };
+    json!({"capacity":capacity,"models":rows,"selectedDaa":daa,"stateRoot":tip.state_root(),"existingOperatorsWithBondRoom":operators.len(),
       "declaring135M":declared.len(),"registrant135MShortfall":palw_bond_producer_floor_shortfall_v1(tip,&b.state,&owner,daa)})
+}
+
+// Compare two minimum demands at the same selected state. Shared marker turns
+// use max Mass. Verification work and material stock are additive even then.
+fn joint_limits(params: &Params, tip: &State, decisions: &[(Hash64, Hash64, bool)], disclosures: &[Vec<u8>]) -> Value {
+    use kaspa_consensus_core::palw_tb1::winner_capacity::ServiceVector;
+    let daa = tip.last_point().unwrap().daa_score + 1;
+    let root = tip.state_root();
+    let mut scans = vec![];
+    assert_eq!(disclosures.len(), 2);
+    for (i, &(id, block, yes)) in decisions.iter().enumerate() {
+        assert!(yes && tip.model_mining_authorized_at_cut(id, daa, params.palw_current_protocol_cut()));
+        let (actual, receipt) = tip.effective_admission_receipt_at_cut(id, daa, params.palw_current_protocol_cut()).unwrap();
+        assert_eq!(actual, block);
+        assert!(registration::open_registered_hex64(&receipt.proposal, tip, &disclosures[1 - i], params, daa).is_none());
+        let scan = limits::scan(params, tip, daa, &receipt.proposal, &disclosures[i]);
+        if i == 0 {
+            assert_eq!(scan, limits::review(params, tip, daa));
+        }
+        scans.push(scan);
+    }
+    let service = params.palw_winner_service_capacity_at(daa).unwrap();
+    let stock = params.palw_winner_material_stock_at(daa).unwrap().min(params.palw_winner_court_clock.unwrap().network_stock_bytes);
+    let (pending, assigned) = tip.winner_work_material_totals(daa).unwrap();
+    let mut pairs = vec![];
+    for (a, b) in [(0, 0), (0, 1), (1, 1)] {
+        let mut bytes = 0u64;
+        let mut rate = ServiceVector::default();
+        let mut ready = true;
+        for i in [a, b] {
+            let row = &scans[i]["samples"][0];
+            assert_eq!(row["tokens"], 1);
+            let Some(n) = row["lowerBound"]["minimum"]["stockBytes"].as_u64() else {
+                ready = false;
+                break;
+            };
+            bytes = bytes.checked_add(n).unwrap();
+            let cost: ServiceVector = serde_json::from_value(row["lowerBound"]["minimum"]["service"].clone()).unwrap();
+            rate.compute_mass = rate.compute_mass.max(cost.compute_mass);
+            rate.transient_mass = rate.transient_mass.max(cost.transient_mass);
+            rate.verification_units = rate.verification_units.checked_add(cost.verification_units).unwrap();
+        }
+        if ready {
+            let material = tip.check_winner_material_stock(daa, std::iter::once(bytes), Some(stock)).err();
+            let work = tip.check_shared_winner_service_vector(daa, daa, rate, service).err();
+            pairs.push(json!({"models":[a,b],"stockBytes":bytes,"service":rate,"stockRefusal":material,"serviceRefusal":work}));
+        } else {
+            pairs.push(json!({"models":[a,b],"notEvaluated":"one-token individual demand refused"}));
+        }
+    }
+    assert_eq!(tip.state_root(), root);
+    json!({"daa":daa,"scans":scans,"oneTokenPairs":pairs,"pendingBytes":pending.to_string(),"assignedBytes":assigned.to_string(),
+        "scope":"Ordinary registered models, effective votes, zero additional context bytes. Hypothetical overlap, not an admission quote, reservation or Job."})
 }
