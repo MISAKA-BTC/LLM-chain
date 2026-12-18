@@ -34,6 +34,8 @@
 - [手数料予約](../../scripts/ops/testnet12_mad2_reservation.py)と[初回の受け渡し](../../scripts/ops/testnet12_mad2_dispatch.py)を接続。MacとIBMに一度限りの記録を残す。記録後にも親とサービスを照合し、変化したら配置を止める。[手数料の処理](../../scripts/ops/testnet12_mad2_payments.py)も同じ記録で再署名を止める。応答消失時は[ノードの送信前記録](../../kaspad/src/palw_heartbeat_miner/local_mad2/first_submission.rs)を照合し、[4サービス](../../scripts/ops/testnet12_mad2_running.py)と[選択枝での受理](../../scripts/ops/testnet12_mad2_follow.py)を確認する。
 - [模擬試験](../../scripts/ops/test_testnet12_mad2_dispatch.py)を含むMac回帰213件成功。IBMの一時領域で試験用データの配置、上書き拒否、配置後にファイルが消えた場合の再配置拒否を確認。統合版の実登録と公開投票は未実証。[決定後の確認](#decision326)へ進むには登録と案件別の受理が必要。
 
+18:01 JST追記。4台で実行中の監視プログラムのSHA256、非root実行、各引数、同じ起動世代の最終報告を確認。席番号は0始まり。各ホストの接続順は0・2・1・3。席1はビルド中のためノード不在を検出し、残る3席は選択DAA 31,927の同一ブロックを報告。席3の投票先はHost95、担保所有者の同意先はseat7。保存済みの保管先記録と一致し、鍵の再読込や署名は行っていない。
+
 <a id="decision326"></a>
 ## 12月18日 17:46 JST　委員の任期と採掘認可の照合
 

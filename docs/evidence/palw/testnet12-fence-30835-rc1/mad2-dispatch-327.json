@@ -93,5 +93,56 @@
     "serviceCheck": "2026-12-18T17:58:26+09:00",
     "trackedUtxosAndReservesUnchanged": true,
     "votes": 0
+  },
+  "watchInspection": {
+    "authenticatedHostMapping": true,
+    "checked": "2026-12-18T18:01:12+09:00",
+    "configMatches": true,
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "newKeyInspection": false,
+    "nonRoot": true,
+    "priorCustodyMapMatches": true,
+    "programMatches": true,
+    "publicVotes": 0,
+    "readOnly": true,
+    "rows": [
+      {
+        "daa": 31927,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "ce2a8074d3072821d5a6ed5747ebb83aff688a6d80a2d70d4c0be4aa0f429683ac97a26244451a2f4f5095571aa580e339e0a1693e00f9279aabe9d8fd87b0f4"
+      },
+      {
+        "daa": 31927,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "ce2a8074d3072821d5a6ed5747ebb83aff688a6d80a2d70d4c0be4aa0f429683ac97a26244451a2f4f5095571aa580e339e0a1693e00f9279aabe9d8fd87b0f4"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31927,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "ce2a8074d3072821d5a6ed5747ebb83aff688a6d80a2d70d4c0be4aa0f429683ac97a26244451a2f4f5095571aa580e339e0a1693e00f9279aabe9d8fd87b0f4"
+      }
+    ],
+    "slotsZeroBased": true,
+    "unavailableSlot": 1
   }
 }
