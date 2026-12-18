@@ -737,6 +737,12 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Published template (Blue score, DAA) at the named selected parent.
+    /// A merge can advance Blue by more than one even at an unchanged DAA.
+    fn palw_tb1_candidate_clock(&self, _tip: BlockHash) -> std::io::Result<(u64, u64)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Preflight local fee carriage using the committed terms and selected Ready evidence.
     fn palw_tb1_role_freeze_payload(&self, _tip: BlockHash, _assignment: BlockHash,
         _initial_terms: Option<&crate::palw_tb1::common_role::CommonRoleTerms>) -> std::io::Result<Option<Vec<u8>>> {

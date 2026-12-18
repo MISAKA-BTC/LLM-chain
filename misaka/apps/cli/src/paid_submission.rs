@@ -782,7 +782,8 @@ pub async fn fund_tb1_release(
             }
         }
     };
-    save_tb1_control(&node, &view, pinned, serde_json::json!({"close":close,"purpose":purpose.name()}), payload, funding, output).await
+    let input = spendable_fee_input(&node, funding).await?;
+    save_tb1_control(&node, &view, pinned, serde_json::json!({"close":close,"purpose":purpose.name()}), payload, input, None, output).await
 }
 
 pub async fn fund_tb1_epoch_start(
@@ -801,20 +802,22 @@ pub async fn fund_tb1_epoch_start(
     let mut payload = TAG.to_vec();
     payload.extend_from_slice(statement.role_round.as_byte_slice());
     borsh::to_writer(&mut payload, &opening).map_err(error)?;
-    let receipt = Handover::open(&view.state, pinned, view.parent, head.blue_score, head.daa_score, &payload)
+    let input = spendable_fee_input(&node, funding).await?;
+    let (blue, daa) = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &head, &input).await.map_err(error)?;
+    let receipt = Handover::open(&view.state, Hash64::default(), pinned, blue, daa, &payload)
         .map_err(error)?.ok_or_else(|| error("successor opening is outside its start window or duty keys differ"))?;
     if receipt.assignment != statement.freeze || receipt.epoch_number != statement.generation {
         return Err(error("selected handover differs from the certified assignment or generation"));
     }
     let duty = view.state.tb1_common_service_duty(receipt.assignment).map_err(error)?
         .ok_or_else(|| error("missing successor duty"))?;
-    if Allocation::check(&node.params, &view.state, receipt.assignment, &receipt.plan, head.blue_score,
-        head.daa_score, duty.evidence_until_exclusive).map_err(error)?.is_none() {
+    if Allocation::check(&node.params, &view.state, receipt.assignment, &receipt.plan, blue,
+        daa, duty.evidence_until_exclusive).map_err(error)?.is_none() {
         return Err(error("successor plan cannot reserve its stage capacity"));
     }
     let review = serde_json::json!({"successorAuthority":successor,"generation":receipt.epoch_number,
         "assignment":receipt.assignment,"sourceRound":receipt.source_round,"successorRound":receipt.round()});
-    save_tb1_control(&node, &view, pinned, review, payload, funding, output).await
+    save_tb1_control(&node, &view, pinned, review, payload, input, Some((&head, (blue, daa))), output).await
 }
 
 pub async fn fund_tb1_handover(
@@ -827,6 +830,8 @@ pub async fn fund_tb1_handover(
     }
     let node = wallet::connect(ctx).await?;
     let (view, head) = selected_carriage(&node, pinned).await?;
+    let input = spendable_fee_input(&node, funding).await?;
+    let clock = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &head, &input).await.map_err(error)?;
     let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
         view: "tb1-handover-preview".into(), key: format!("{pinned}/{}", faster_hex::hex_string(&packet)),
     }).await.map_err(error)?;
@@ -835,7 +840,7 @@ pub async fn fund_tb1_handover(
         || review["point"] != pinned.to_string() || review["successorAuthority"] != successor.to_string() {
         return Err(error("handover is ineligible or differs from the requested tip or successor"));
     }
-    save_tb1_control(&node, &view, pinned, review, packet, funding, output).await
+    save_tb1_control(&node, &view, pinned, review, packet, input, Some((&head, clock)), output).await
 }
 
 pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: Option<&Path>, funding: &Path, output: &Path) -> CliResult {
@@ -845,9 +850,10 @@ pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: Option<&Path
     let source = RoleSource::selected(&view.state).map_err(error)?.ok_or_else(|| error("missing selected ROLE source"))?;
     let round = source.round();
     let schedule = source.schedule();
-    let candidate_blue = head.blue_score.checked_add(1).ok_or_else(|| error("ROLE candidate blue score overflow"))?;
-    if !node.params.palw_tb1_common_roles_active_at(head.daa_score)
-        || !schedule.accepts_role_freeze_at(candidate_blue, head.daa_score)
+    let input = spendable_fee_input(&node, funding).await?;
+    let clock = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &head, &input).await.map_err(error)?;
+    if !node.params.palw_tb1_common_roles_active_at(clock.1)
+        || !schedule.accepts_role_freeze_at(clock.0, clock.1)
         || view.state.tb1_common_role_freeze(round).map_err(error)?.is_some()
         || view.state.tb1_common_role_assignment(round).map_err(error)?.is_some() {
         return Err(error("selected ROLE round cannot freeze in the next candidate or already closed"));
@@ -866,10 +872,11 @@ pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: Option<&Path
         if predecessor.round != handover.source_round || predecessor.id() != handover.assignment {
             return Err(error("predecessor freeze differs from the selected assignment"));
         }
-        handover.opening.successor(&predecessor.terms)
+        handover.opening.successor_for_assignment(&view.state, handover.assignment, &predecessor.terms).map_err(error)?
             .ok_or_else(|| error("invalid selected ROLE continuation"))?.1
     };
     terms.check_candidate_storage(&node.params).map_err(error)?;
+    terms.check_release_storage_at(&node.params, clock.1).map_err(error)?;
     if terms.policy_root() != schedule.freeze_policy {
         return Err(error("ROLE terms differ from the selected freeze policy"));
     }
@@ -883,15 +890,29 @@ pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: Option<&Path
     let mut payload = b"TB1CRF01".to_vec();
     payload.extend_from_slice(cut.as_byte_slice());
     borsh::to_writer(&mut payload, &terms).map_err(error)?;
-    save_tb1_control(&node, &view, pinned, serde_json::json!({"readyCut":cut,"round":round,"purpose":"ROLE"}), payload, funding, output).await
+    save_tb1_control(&node, &view, pinned, serde_json::json!({"readyCut":cut,"round":round,"purpose":"ROLE"}), payload,
+        input, Some((&head, clock)), output).await
+}
+
+fn check_tb1_fee_clock(pinned: Hash64, header: Hash64, reviewed: (u64, u64), current: (u64, u64)) -> CliResult {
+    if header != pinned || current != reviewed {
+        return Err(error("TB1 candidate changed before fee signature"));
+    }
+    Ok(())
 }
 
 async fn save_tb1_control(
     node: &wallet::NodeView, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
-    pinned: Hash64, mut report: serde_json::Value, payload: Vec<u8>, funding: &Path, output: &Path,
+    pinned: Hash64, mut report: serde_json::Value, payload: Vec<u8>, input: misaka_cli::paid_hex64::Funding,
+    reviewed: Option<(&kaspa_rpc_core::RpcHeader, (u64, u64))>, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2};
-    let input = spendable_fee_input(node, funding).await?;
+    if let Some((header, clock)) = reviewed {
+        let current = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, header, &input).await.map_err(error)?;
+        check_tb1_fee_clock(pinned, header.hash, clock, current)?;
+        report["candidateBlue"] = serde_json::json!(clock.0);
+        report["candidateDaa"] = serde_json::json!(clock.1);
+    }
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("fee output is a registered bond or the selected tip changed"));
     }
@@ -931,9 +952,7 @@ pub async fn fund_tb1_joint_ready(ctx: &Ctx, pinned: Hash64, assignment: Hash64,
     use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2,
         palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::{CommonVssEpoch, COMMON_JOINT_TAG}}};
     let node = wallet::connect(ctx).await?;
-    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
-        .await.map_err(error)?;
-    let head = node.client.get_block(pinned, false).await.map_err(error)?.header;
+    let (view, head) = selected_carriage(&node, pinned).await?;
     let epoch = CommonVssEpoch::from_state(&view.state).map_err(error)?.ok_or_else(|| error("missing selected common keys"))?;
     let [exec, panel, _] = &epoch.plan.rounds;
     if head.hash != pinned || head.palw_state_root != view.committed_root || epoch.assignment != assignment
@@ -963,6 +982,10 @@ pub async fn fund_tb1_joint_ready(ctx: &Ctx, pinned: Hash64, assignment: Hash64,
     let input = spendable_fee_input(&node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("fee output is a registered bond or the selected tip changed"));
+    }
+    let (blue, daa) = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &head, &input).await.map_err(error)?;
+    if blue >= exec.vss_and_freeze_blue[5] || daa >= exec.release_from_daa {
+        return Err(error("joint Ready candidate reaches EXEC close or release"));
     }
     let amount = input.output.value;
     let payload = [COMMON_JOINT_TAG.as_slice(), assignment.as_byte_slice()].concat();
@@ -1002,6 +1025,10 @@ pub async fn fund_tb1_vss(
     let input = spendable_fee_input(&node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("fee output is a registered bond or the selected tip changed"));
+    }
+    let (blue, _) = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, &head, &input).await.map_err(error)?;
+    if blue > epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[usize::from(phase) + 1] {
+        return Err(error("VSS candidate exceeds the signed phase deadline"));
     }
     let amount = input.output.value;
     let tx = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
@@ -3765,6 +3792,17 @@ mod tests {
         assert_eq!(claim_template_retry_ms(&RpcError::RpcSubsystem(format!("carrier rejected: {message}")), 0), None);
         assert_eq!(claim_template_retry_ms(&RpcError::RpcSubsystem(message.replace(
             "own bootstrap selected-chain history is unavailable", "own native store/context is unreadable")), 0), None);
+    }
+
+    #[test]
+    fn tb1_fee_review_is_bound_to_tip_and_both_candidate_clocks() {
+        let tip = Hash64::from_u64_word(41);
+        let reviewed = (3172, 1599);
+        assert!(check_tb1_fee_clock(tip, tip, reviewed, reviewed).is_ok());
+        for changed in [(3171, 1599), (3173, 1599), (3172, 1600)] {
+            assert!(check_tb1_fee_clock(tip, tip, reviewed, changed).is_err());
+        }
+        assert!(check_tb1_fee_clock(tip, Hash64::from_u64_word(42), reviewed, reviewed).is_err());
     }
 
     #[test]

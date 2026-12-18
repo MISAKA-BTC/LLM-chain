@@ -708,14 +708,18 @@ impl HolderService {
                     if api.is_consensus_in_transitional_ibd_state() {
                         return Ok(None);
                     }
-                    exchange.funded(api, &config, |point, saved| match saved {
+                    let generation = api.palw_producer_read_generation_v1();
+                    let Some((tip, epoch, tx)) = exchange.funded(api, &config, |point, saved| match saved {
                         Some(tx) => flow.mining_manager().conflicts_with_saved_spend(&point, tx),
                         None => flow.mining_manager().outpoint_is_spent_in_mempool(&point),
-                    })
+                    })? else { return Ok(None) };
+                    let clock = successor_exchange::funding::CandidateGuard::for_packet(&tx.payload, generation)?;
+                    clock.check(api)?;
+                    Ok::<_, io::Error>(Some((tip, epoch, tx, clock)))
                 })
                 .await;
             match prepared {
-                Ok(Some((tip, epoch, tx))) => {
+                Ok(Some((tip, epoch, tx, clock))) => {
                     let tx = if tx.payload.starts_with(kaspa_consensus_core::palw_gc2::certificate::MAGIC) {
                         let config = self.config.clone();
                         match session
@@ -738,7 +742,7 @@ impl HolderService {
                     };
                     if session.with_consensus_api_v1(|api| {
                         !api.is_consensus_in_transitional_ibd_state()
-                            && api.get_sink() == tip
+                            && api.get_sink() == tip && clock.check(api).is_ok()
                             && api.pruning_import_status().is_ok_and(|(s, stable)| {
                                 stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
                             })
@@ -763,7 +767,7 @@ impl HolderService {
                         // Journal fsync can span a selected/import transition.
                         if !session.with_consensus_api_v1(|api| {
                             !api.is_consensus_in_transitional_ibd_state()
-                                && api.get_sink() == tip
+                                && api.get_sink() == tip && clock.check(api).is_ok()
                                 && api.pruning_import_status().is_ok_and(|(s, stable)| {
                                     stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
                                 })

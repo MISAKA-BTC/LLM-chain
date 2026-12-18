@@ -1033,9 +1033,10 @@ impl Exchange {
         if name == "joint-ready.packet" {
             use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::{COMMON_JOINT_TAG, selected_purpose_ready_cut};
             let [exec, panel, _] = &epoch.plan.rounds;
+            let (next, daa) = native.palw_tb1_candidate_clock(tip)?;
             if blue < exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4])
-                || blue.saturating_add(1) >= exec.vss_and_freeze_blue[5]
-                || native.get_virtual_daa_score() >= exec.release_from_daa
+                || !in_phase(blue, next, exec.vss_and_freeze_blue[5].saturating_sub(1))
+                || daa >= exec.release_from_daa
                 || native.palw_tb1_joint_ready(tip)?.is_some()
             {
                 return Ok(None);
@@ -1062,7 +1063,9 @@ impl Exchange {
                     else {
                         return Ok(None);
                     };
-                    if ready_carrier::check_common_ready_packet_at(&raw, epoch, purpose, blue + 1) != Some((dealer, seat)) {
+                    let (next, _) = native.palw_tb1_candidate_clock(tip)?;
+                    if !in_phase(blue, next, times[4]) { return Ok(None); }
+                    if ready_carrier::check_common_ready_packet_at(&raw, epoch, purpose, next) != Some((dealer, seat)) {
                         return Err(invalid("selected common Ready packet differs"));
                     }
                     return Ok(Some(raw.to_vec()));
@@ -1072,6 +1075,8 @@ impl Exchange {
                     if name != format!("vss-{round}-{dealer}-{seat}-{phase}-{index}.packet") {
                         continue;
                     }
+                    let (next, _) = native.palw_tb1_candidate_clock(tip)?;
+                    if !in_phase(blue, next, times[phase + 1]) { return Ok(None); }
                     if !on_branch(self.common_public_cuts[i][phase][dealer])? {
                         return Ok(None);
                     }
@@ -1251,6 +1256,7 @@ impl Exchange {
         let (start, attempts) = close_row.map_or((fees.next, count), |index| (index, 1));
         for offset in 0..attempts {
             let index = (start + offset) % count;
+            let generation = native.palw_producer_read_generation_v1();
             let fees = self.fees.as_mut().unwrap();
             if close_row.is_none() {
                 fees.next = (index + 1) % count;
@@ -1259,7 +1265,7 @@ impl Exchange {
                 }
             } else {
                 let Some(source @ RoleSource::Common(_)) = &epoch else { return Ok(None) };
-                if !role_freeze_due(source.schedule(), head.blue_score, native.get_virtual_daa_score()) {
+                if !role_freeze_due(source.schedule(), head.blue_score, native.palw_tb1_candidate_clock(tip)?) {
                     return Ok(None);
                 }
             }
@@ -1401,8 +1407,7 @@ impl Exchange {
                     continue;
                 }
                 let Some(packet) = submitted_packet(&self.root, assignment, &name, MAX_FUNDING_CARRIER_BYTES)? else { continue };
-                let daa = native.get_virtual_daa_score();
-                let blue = head.blue_score.checked_add(1).ok_or_else(|| invalid("TB1 recovery blue overflow"))?;
+                let (blue, daa) = native.palw_tb1_candidate_clock(tip)?;
                 let (approved, preview) = key_bound_signed_preview(&packet, &config.params, daa, blue).map_err(io::Error::other)?;
                 if approved != approval
                     || borsh::from_slice::<CommonRecovery>(&preview[..BODY_LEN])?.assignment() != assignment
@@ -1518,6 +1523,8 @@ impl Exchange {
             }
             handover_votes::current(native, tip, import)?;
             let lock = format!("common-fee-{}-{}", point.transaction_id, point.index);
+            let clock = CandidateGuard::for_packet(&packet, generation)?;
+            clock.check(native)?;
             let packet_digest = blake2b_simd::blake2b(&packet);
             let reserved = bounded_packet(&self.root.join(&lock), 64)?.is_some();
             let fees = self.fees.as_mut().unwrap();
@@ -1567,12 +1574,16 @@ impl Exchange {
                     import,
                     native.get_virtual_daa_score(),
                 )?;
+                clock.check(native)?;
                 policy.reserve(&self.root, config, record)?;
             }
+            clock.check(native)?;
             let tx = action_journal::sign_once(&self.root, action, &binding, &legacy, reserved, &prepared, &fees.payer, || {
                 handover_votes::current(native, tip, import)?;
                 if is_original_named_fee { check_role_source(native, point, &entry, spent)?; }
+                clock.check(native)?;
                 super::retain_once(&self.root, &lock, packet_digest.as_bytes())?;
+                clock.check(native)?;
                 handover_votes::current(native, tip, import)
             })?;
             if let Some(quote) = gc2_funding {
@@ -1598,12 +1609,39 @@ impl Exchange {
     }
 }
 
+// The selected parent can stay fixed while a merge changes the candidate.
+// Pin the publication generation across fee preparation, signing and dispatch.
+#[derive(Clone, Copy)]
+pub(in crate::palw_tb1_holder) struct CandidateGuard(Option<u64>);
+
+impl CandidateGuard {
+    pub(in crate::palw_tb1_holder) fn for_packet(packet: &[u8], generation: Option<u64>) -> io::Result<Self> {
+        use kaspa_consensus_core::palw_tb1::{common_rebootstrap, common_role::handover, vss_public};
+        let clock_bound = [b"TB1CRF01", handover::TAG, handover::authorization::TAG, common_rebootstrap::KEY_BOUND_TAG,
+            ready_carrier::COMMON_READY_TAG, vss_public::COMMON_TAG, vss_public::successor_ready::COMMON_JOINT_TAG]
+            .iter().any(|tag| packet.starts_with(*tag));
+        if !clock_bound { return Ok(Self(None)); }
+        generation.map(|n| Self(Some(n))).ok_or_else(|| io::ErrorKind::Unsupported.into())
+    }
+
+    pub(in crate::palw_tb1_holder) fn check(self, native: &dyn ConsensusApi) -> io::Result<()> {
+        if self.0.is_some() && native.palw_producer_read_generation_v1() != self.0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+}
+
+fn in_phase(parent: u64, candidate: u64, last: u64) -> bool {
+    parent < candidate && candidate <= last
+}
+
 fn role_freeze_due(
     schedule: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound,
     parent_blue: u64,
-    daa: u64,
+    (blue, daa): (u64, u64),
 ) -> bool {
-    parent_blue.checked_add(1).is_some_and(|blue| schedule.accepts_role_freeze_at(blue, daa))
+    parent_blue < blue && schedule.accepts_role_freeze_at(blue, daa)
 }
 
 #[cfg(test)]
@@ -1653,17 +1691,41 @@ mod tests {
     }
 
     #[test]
-    fn role_freeze_priority_only_on_exact_parent_before_release() {
+    fn role_freeze_priority_uses_exact_candidate_even_across_blue_jumps() {
         let round = kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound {
             vss_and_freeze_blue: [3167, 3168, 3169, 3170, 3171, 3172],
             release_from_daa: 1600,
             deadline_exclusive_daa: 1650,
             freeze_policy: Hash64::from_bytes([7; 64]),
         };
-        assert!(role_freeze_due(&round, 3171, 1599));
-        for (blue, daa) in [(3170, 1599), (3172, 1599), (3171, 1600), (u64::MAX, 1599)] {
-            assert!(!role_freeze_due(&round, blue, daa));
+        for parent in [3170, 3171] {
+            assert!(role_freeze_due(&round, parent, (3172, 1599)));
+            for clock in [(3171, 1599), (3173, 1599), (3172, 1600), (u64::MAX, 1599)] {
+                assert!(!role_freeze_due(&round, parent, clock));
+            }
         }
+        assert!(!role_freeze_due(&round, 3172, (3172, 1599)));
+        assert!(in_phase(3168, 3171, 3171));
+        assert!(!in_phase(3168, 3172, 3171));
+        assert!(!in_phase(3171, 3171, 3171));
+    }
+
+    #[test]
+    fn clock_bound_fee_needs_publication_generation() {
+        for tag in [b"TB1CRF01", b"TB1CHO01", b"TB1HCR01", b"TB1RCV03", b"TB1JRD02", b"TB1RDY03", b"TB1VSP03"] {
+            assert!(CandidateGuard::for_packet(tag, None).is_err());
+            assert_eq!(CandidateGuard::for_packet(tag, Some(3)).unwrap().0, Some(3));
+        }
+        struct Generation(Option<u64>);
+        impl ConsensusApi for Generation {
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> { self.0 }
+        }
+        let guard = CandidateGuard::for_packet(b"TB1CRF01payload", Some(3)).unwrap();
+        assert!(guard.check(&Generation(Some(3))).is_ok());
+        for current in [Some(4), Some(5), None] {
+            assert_eq!(guard.check(&Generation(current)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        assert!(CandidateGuard::for_packet(b"unrelated", None).unwrap().check(&Generation(None)).is_ok());
     }
 
     #[test]
