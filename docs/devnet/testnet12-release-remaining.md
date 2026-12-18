@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 22:28 JST　TB1の未署名復旧案](../maintenance/testnet12-palw-sessions-1218.md#preview362)　[通常版の履歴](../maintenance/testnet12-palw-sessions-1218.md#successor361)と今後の実日程を区別する。未署名の試算だけでは復旧・採掘を開始できない。
+
 [12月18日 22:17 JST　TB1の後継準備と有償承認の時間](../maintenance/testnet12-palw-sessions-1218.md#successor361)　[受付枠の比較](../maintenance/testnet12-palw-sessions-1218.md#room317)を延長。実日程と受賞、4台の収録・交代は未実証。
 
 [12月18日 22:10 JST　提案・投票の接続準備と変更出力](../maintenance/testnet12-palw-sessions-1218.md#channels360)　既存の紐付けによる変更出力のみ実測。登録・提案の実収録後にそれぞれの変更出力を再照合する。

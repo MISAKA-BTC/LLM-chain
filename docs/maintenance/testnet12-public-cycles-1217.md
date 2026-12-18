@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 22:28 JST　TB1の未署名復旧案](testnet12-palw-sessions-1218.md#preview362)　3台で選択DAA 32,029、認可0/7。[配布版ビルド](testnet12-palw-sessions-1218.md#build322)は継続中。
+
 [12月18日 22:17 JST　TB1の後継準備と有償承認の時間](testnet12-palw-sessions-1218.md#successor361)　[TB1の合流制御](testnet12-palw-sessions-1218.md#cuts311)は未配備。3台で選択DAA 32,023一致、採掘認可0/7。
 
 [12月18日 22:10 JST　提案・投票の接続準備と変更出力](testnet12-palw-sessions-1218.md#channels360)　[配備計画](testnet12-palw-sessions-1218.md#rollout354)を維持。接続準備の実測に署名・支払いは含まない。

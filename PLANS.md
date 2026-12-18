@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 22:28 JST　TB1の未署名復旧案](docs/maintenance/testnet12-palw-sessions-1218.md#preview362)　[3〜5回の集約計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)を維持。委員登録・TB1の実日程と保護枠・4台照合を継続する。
+
 [12月18日 22:17 JST　TB1の後継準備と有償承認の時間](docs/maintenance/testnet12-palw-sessions-1218.md#successor361)　[日程比較](docs/maintenance/testnet12-palw-sessions-1218.md#room317)に通常版312区間を追加。後継の準備と有償承認時間を同じ起点で検査する。
 
 [12月18日 22:10 JST　提案・投票の接続準備と変更出力](docs/maintenance/testnet12-palw-sessions-1218.md#channels360)　[初回モデルの接続手順](docs/maintenance/testnet12-mad2-first-1217.md#channels360)を更新。投票する3席と賛否は提案の実収録後に別途固定する。
