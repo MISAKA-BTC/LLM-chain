@@ -10,11 +10,12 @@ from pathlib import Path
 import re
 import subprocess
 
+import testnet12_mad2_unit as service_unit
 from testnet12_mad2_handoff import launch, require, reviewed_script, same
 from testnet12_ordinary_service import profile_observation
 
-SOURCE = "d5390e9316250a653c6dcc225e08e7c2f62485cf"
-ROOT = Path("/root") / ("palw-node-candidate-" + SOURCE[:9])
+SOURCE = service_unit.SOURCE
+ROOT = service_unit.ROOT
 PACKET = Path("/root/testnet12-mad2-service/registrant-smol-1/first/heartbeat.json")
 ENV = "MISAKA_HEARTBEAT_MAD2_PACKET"
 LEGACY = "MISAKA_T12_HEARTBEAT_MAD2_PACKET"
@@ -70,16 +71,18 @@ def inspect(unit, prior, pins, preview, approved_launcher):
     expected = launch.capture(script)
 
     def read():
+        state = service_unit.observe(unit, integrated=True)
         launch.check_file(path, approved_launcher)
         pid, args = launch._live_arguments(unit, ROOT, path, checkpoint)
         require(args == expected, "integrated arguments changed")
         packet_environment(unit, (Path("/proc") / str(pid) / "environ").read_bytes())
-        return pid, profile_observation(unit, pid, args, identity)
+        require(state["pid"] == pid and state["generation"], "unit process changed")
+        return pid, profile_observation(unit, pid, args, identity), state
 
-    pid, service = read()
+    pid, service, state = read()
     check_release(pins)
     launch.check_file(launch.NEW / f"mad2-{prior['profile']}.json", prior["profile"])
-    require(same(read(), (pid, service)), "integrated service changed")
+    require(same(read(), (pid, service, state)), "integrated service changed")
     return dict(unit=unit, sourceCommit=SOURCE, binarySha256=pins["kaspad"], cliSha256=pins["misaka"],
                 seederSha256=pins["misaka-dnsseeder"], profileSha256=prior["profile"], nativeSha256=prior["native"],
                 launcherSha256=approved_launcher, **identity, activationDaa=stage["activation_daa"], service=service,

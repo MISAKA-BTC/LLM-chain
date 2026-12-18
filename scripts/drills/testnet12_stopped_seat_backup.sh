@@ -41,13 +41,21 @@ while IFS= read -r -d '' lock; do locks+=("$lock"); done < <(find "$network/data
 (( ${#locks[@]} )) || exit 1
 command -v fuser >/dev/null
 if fuser -s "${locks[@]}"; then echo 'Database is open' >&2; exit 1; else [[ $? == 1 ]] || exit 1; fi
-base=/root/palw-update-2b67d21d6.prep
+case "${2:-2b67d21d6}" in
+    2b67d21d6) base=/root/palw-update-2b67d21d6.prep ;;
+    7ad4e4638) base=/root/palw-update-7ad4e4638.prep ;;
+    *) exit 64 ;;
+esac
+[[ ! -L "$base" ]] || exit 1
 install -d -m700 "$base"
 dest=$(mktemp -d "$base/stopped-seat.XXXXXXXX")
 printf '%s\n' "$dest"
 systemctl cat "$unit" > "$dest/unit.conf"
 launcher=$(systemctl show "$unit" -p ExecStart --value | sed -n 's/^.*path=\([^ ;]*\).*/\1/p')
-[[ -f "$launcher" && -x "$launcher" ]] || exit 1
+[[ -f "$launcher" && -x "$launcher" && ! -L "$launcher" ]] || exit 1
+if [[ ${2:-} == 7ad4e4638 ]]; then
+    [[ "$launcher" == /root/palw-node-candidate-7ad4e4638/start-candidate ]] || exit 1
+fi
 printf '%s\n' "$launcher" > "$dest/launcher.path"
 install -m700 "$launcher" "$dest/launcher"
 cmp "$launcher" "$dest/launcher"

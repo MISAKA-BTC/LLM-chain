@@ -1,4 +1,4 @@
-"""Bind a stopped ordinary v8 DB and its seat overlay. No restore or service operation."""
+"""Bind a stopped ordinary DB and its seat overlay. No restore or service operation."""
 import argparse
 import hashlib
 import json
@@ -45,7 +45,7 @@ def line(path):
     return raw[:-1].decode()
 
 
-def verify(unit, db, seat, manifest, *, expected=None, check_restored=False):
+def verify(unit, db, seat, manifest, *, expected=None, check_restored=False, source=launch.ORIGINAL):
     """Initial reading requires the original, still stopped seat. Rechecks use its independent pair digest."""
     require(not check_restored or expected is not None, 'restoration needs independent pair pin')
     require(unit in launch.TEMPLATES and unit in cold.UNITS, 'wrong unit')
@@ -57,15 +57,25 @@ def verify(unit, db, seat, manifest, *, expected=None, check_restored=False):
     for name in ('files.json', 'verified.json'):
         st = (db/name).lstat()
         require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, 'indirect DB record')
+    require(source in (launch.ORIGINAL, launch.CANDIDATE), 'unsupported recovery source')
+    if source == launch.CANDIDATE:
+        import testnet12_mad2_unit as service
+        unit_sha, launcher_sha = service.PINS[unit]
+        launcher = launch.NEW/'start-candidate'
+    else:
+        launcher_sha = launch.TEMPLATES[unit]
+        launcher = launch.OLD/'start-candidate'
     overlay = tree(seat)
+    if source == launch.CANDIDATE:
+        require(sha(seat/'unit.conf') == unit_sha, 'wrong ordinary unit')
     epoch = line(seat/'stopped-since')
     boot = line(seat/'boot-sha256')
     require(line(seat/'seat-overlay-verified') == unit and re.fullmatch('[1-9][0-9]*', epoch)
             and re.fullmatch('[0-9a-f]{64}', boot) and int(boot, 16), 'invalid stopped seat')
     require((seat/'network').is_dir() and not (seat/'network/datadir').exists()
             and (seat/'seat-differences').read_bytes() == b'' and (seat/'unit.conf').stat().st_size
-            and line(seat/'launcher.path') == str(launch.OLD/'start-candidate')
-            and sha(seat/'launcher') == launch.TEMPLATES[unit], 'different seat or launcher')
+            and line(seat/'launcher.path') == str(launcher)
+            and sha(seat/'launcher') == launcher_sha, 'different seat or launcher')
     ledger = line(seat/'ledger-state')
     host = seat/'host-ledger'
     if ledger == 'present':
@@ -82,12 +92,16 @@ def verify(unit, db, seat, manifest, *, expected=None, check_restored=False):
             and record['stoppedSince'] == epoch and record['bootSha256'] == boot, 'different stop or service')
     result = dict(unit=unit, bootSha256=boot, stoppedSince=epoch, manifestSha256=manifest,
                   receiptSha256=sha(db/'verified.json'), overlaySha256=overlay, ledger=ledger,
-                  sourceCommit=launch.ORIGINAL, deploymentAuthorized=False, restored=False)
+                  sourceCommit=source, deploymentAuthorized=False, restored=False)
     pin = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     if expected is not None:
         require(pin == expected, 'different recovery pair')
     if expected is None or check_restored:
         state = cold.stopped(unit, cold.DB)
+        if source == launch.CANDIDATE:
+            unit_state = service.observe(unit, integrated=False)
+            require(unit_state['pid'] == 0, 'running service')
+            launch.check_file(launcher, launcher_sha)
         if not check_restored:
             require(state['bootSha256'] == boot and state['InactiveEnterTimestampMonotonic'] == epoch,
                     'service left original stop')
@@ -109,6 +123,9 @@ def verify(unit, db, seat, manifest, *, expected=None, check_restored=False):
     require(size == record['bytes'] and len(copies) == record['files'], 'wrong backup totals')
     if expected is None or check_restored:
         require(verify_tree(cold.DB, files) == size and cold.stopped(unit, cold.DB) == state, 'source drift')
+        if source == launch.CANDIDATE:
+            launch.check_file(launcher, launcher_sha)
+            require(service.observe(unit, integrated=False) == unit_state, 'ordinary unit changed')
     require(tree(seat) == overlay and sha(db/'files.json') == manifest
             and sha(db/'verified.json') == result['receiptSha256'], 'recovery files changed')
     return dict(result, pairSha256=pin, bytes=size, files=len(copies), stoppedRestoredFilesMatched=check_restored)
@@ -122,6 +139,8 @@ if __name__ == '__main__':
     parser.add_argument('manifest_sha256')
     parser.add_argument('--expected-pair', help='Recheck the pinned copies without reading the live service')
     parser.add_argument('--check-restored', action='store_true', help='Also compare stopped files before recovery startup')
+    parser.add_argument('--source', choices=(launch.ORIGINAL, launch.CANDIDATE), default=launch.ORIGINAL,
+                        help='Full commit of the stopped service, independent of the successor')
     args = parser.parse_args()
     print(json.dumps(verify(args.unit, args.database, args.seat, args.manifest_sha256,
-                            expected=args.expected_pair, check_restored=args.check_restored), sort_keys=True))
+                            expected=args.expected_pair, check_restored=args.check_restored, source=args.source), sort_keys=True))

@@ -32,6 +32,8 @@ class Bundle(unittest.TestCase):
         live, launchers = {}, {}
         proc = bundle.ROOT / "proc"
         (proc / "123").mkdir(parents=True)
+        observed = self.enterContext(patch.object(bundle.service_unit, "observe",
+                                                  return_value=dict(pid=123, generation="first")))
         for row in previews:
             unit = row["unit"]
             self.f.install_fixture(unit)
@@ -50,6 +52,10 @@ class Bundle(unittest.TestCase):
                     patch.object(bundle, "profile_observation", return_value=service), \
                     patch.object(bundle, "Path", return_value=proc):
                 live[unit] = bundle.inspect(*args, launchers[unit])
+                observed.assert_called_with(unit, integrated=True)
+                observed.side_effect = [observed.return_value, dict(pid=123, generation="second")]
+                self.assertRaisesRegex(ValueError, "service changed", bundle.inspect, *args, launchers[unit])
+                observed.side_effect = None
             (launch.NEW / "start-candidate").unlink()
         snap = deepcopy(self.f.tip["before"])
         for row in [snap["checkpoint"], *snap["nodes"]]:
