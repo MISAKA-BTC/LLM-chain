@@ -50,6 +50,40 @@ pub(super) fn packets(params: &Params, s: &State, branch: u8) -> Vec<Transaction
     vec![carrier(proposal.evidence_payload().unwrap()), carrier([registration::HEX64_TAG.as_slice(), &wire].concat())]
 }
 
+// A migrated genesis market may authorize mining without a live decision.
+// Check only the model prerequisites for a registered paid EXEC, using the
+// same ledger at two DAA values. This is not a close or a reservation.
+fn paid_model_inputs(
+    params: &Params,
+    tip: &State,
+    id: Hash64,
+    daa: u64,
+    decisions: &[(Hash64, Hash64, bool)],
+    disclosures: &[Vec<u8>],
+) -> Value {
+    let cut = params.palw_current_protocol_cut();
+    let index = decisions.iter().position(|d| d.0 == id);
+    let expected = index.filter(|&i| decisions[i].2);
+    let tir = tip.tir_class_v1(&id).is_some();
+    let bound = palw_tir_bound_container_v1(tip, id).map(|r| r.bound_daa);
+    for at in [daa, daa + 1] {
+        assert!(params.palw_ticket_qualified_panel_active_at(at));
+        assert!(registration::registered_hex64_active(params, at));
+        let receipt = tip.effective_admission_receipt_at_cut(id, at, cut);
+        assert_eq!(receipt.as_ref().map(|r| r.0), expected.map(|i| decisions[i].1));
+        if let Some((_, vote)) = receipt {
+            assert!(vote.yes && vote.proposal.model == id);
+            assert!(tip.model_mining_authorized_at_cut(id, at, cut) && tip.moe3_market(id).is_some());
+            assert!(tir && bound.is_some_and(|start| start <= at));
+            for (i, wire) in disclosures.iter().enumerate() {
+                let opened = registration::open_registered_hex64(&vote.proposal, tip, wire, params, at);
+                assert_eq!(opened.is_some(), Some(i) == expected);
+            }
+        }
+    }
+    json!({"model":id,"tir":tir,"containerBoundDaa":bound,"effectiveYesAndMatchingDisclosure":expected.is_some()})
+}
+
 pub(super) fn review(
     params: &Params,
     original: &State,
@@ -58,6 +92,7 @@ pub(super) fn review(
     disclosures: &[Vec<u8>],
 ) -> Value {
     assert_eq!(decisions.len(), 2);
+    assert_eq!(disclosures.len(), decisions.len());
     assert_ne!(decisions[0].0, decisions[1].0);
     let PalwConsensusMode::ConsensusV2(b) = &params.palw_consensus_mode else { panic!() };
     let cut = params.palw_current_protocol_cut();
@@ -95,7 +130,8 @@ pub(super) fn review(
             assert!(view["model"]["latestDecision"].is_null());
             assert_eq!(active, tip.moe3_legacy_market_migrated(id));
         }
-        rows.push(json!({"name":item["label"],"vote":vote.map(|r|r.2),"authorized":active,"market":tip.moe3_market(id).is_some(),
+        let inputs = paid_model_inputs(params, tip, id, daa, decisions, disclosures);
+        rows.push(json!({"paidModelInputs":inputs,"name":item["label"],"vote":vote.map(|r|r.2),"authorized":active,"market":tip.moe3_market(id).is_some(),
             "migrationPending":tip.moe3_legacy_market_pending(id),"migrationComplete":tip.moe3_legacy_market_migrated(id)}));
     }
     assert_eq!(seen.len(), 7);
