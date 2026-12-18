@@ -48,6 +48,17 @@ def verify(binary, profile, folder, readers, detail):
         for r in changed:
             r["vest"]["native"][field] = value
         reject(field, rejected, audit, changed, clocks)
+    for field, value in (("v4FinalTicksThisClockUnderCurrentRules", True), ("settledAnchors", 0),
+                         ("currentHold", None), ("recheckAtAward", False)):
+        bad = deepcopy(audit)
+        bad["awardAudit"]["immediateAwardClock"][field] = value
+        reject(field, rejected, bad, source, clocks)
+    for field, value in (("lastRetainedAnchorDaa", audit["daa"]), ("pastBothBoundsAndHalted", 43),
+                         ("deferredAwardConfigured", True), ("maturitySweepAtCandidate", True),
+                         ("calendarErrors", {}), ("serviceDaa", 361), ("inclusion", 360)):
+        bad = deepcopy(audit)
+        bad["awardAudit"][field] = value
+        reject(field, rejected, bad, source, clocks)
     for name in ("one reader", "wrong root", "crossed payee", "different claim", "inflated seat",
                  "duplicate reservation", "wrong window", "missing release", "wrong original retention"):
         a, rows, d = deepcopy((audit, source, clocks))

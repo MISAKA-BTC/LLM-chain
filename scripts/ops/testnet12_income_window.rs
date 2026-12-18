@@ -1,7 +1,8 @@
-//! Read committed T12 1.7B owner reservations. Arguments: profile native.json car0 car1 car2 [car3].
+//! Read committed T12 1.7B owner reservations. Arguments: [--legacy-headers headers.json] profile native.json car0 car1 car2 [car3].
 //! No mutation of captured state. A release-axis replay on a clone is not a chain transition.
 #[path = "../../misaka/apps/cli/src/paid_registration/award_clock.rs"]
 mod award_clock;
+mod testnet12_legacy_clock;
 mod testnet12_mad2_native;
 use kaspa_consensus_core::{
     Hash64,
@@ -17,7 +18,8 @@ use serde_json::{Value, json};
 use testnet12_mad2_native::{check, cold, native_header};
 
 fn main() {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    let headers = args.next_if(|s| s == "--legacy-headers").map(|_| args.next().unwrap());
     let profile = std::fs::read(args.next().unwrap()).unwrap();
     check(&profile, "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9");
     let params = palw_t12_shipped_params().override_params(serde_json::from_slice(&profile).unwrap()).unwrap();
@@ -89,6 +91,10 @@ fn main() {
         "mergeSetBound":width, "inclusion":clock.inclusion, "serviceDaa":clock.daa_per_service_unit,
         "supplierDelay":supplier.inclusion_delay_daa, "calendarErrors":calendar_errors
     });
+    let duties = headers.map(|file| {
+        let inputs: Vec<_> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        testnet12_legacy_clock::duties(&params, cfg, &state, now, paths.len(), &inputs)
+    });
     let terms: Value =
         serde_json::from_str(include_str!("../../docs/evidence/palw/testnet12-smol-assignment-funding-23792.json")).unwrap();
     let model: Hash64 = serde_json::from_value(terms["modelClass"].clone()).unwrap();
@@ -135,7 +141,7 @@ fn main() {
         .collect();
     println!(
         "{}",
-        json!({"awardAudit":clocks,"block":pt.block,"child":child.hash,"daa":pt.daa_score,"carriage":car,"copies":paths.len(),
+        json!({"legacyDuties":duties,"awardAudit":clocks,"block":pt.block,"child":child.hash,"daa":pt.daa_score,"carriage":car,"copies":paths.len(),
         "owner":palw_bond_budget_json_v1(&state,cfg,&bond,now).unwrap(), "rows":rows,"claims":claims,"queues":queues,
         "windowDaa":cfg.bond_budget().unwrap().policy.window_daa,
         "windowAfterReleaseOnly":after.window.reward_sompi,"heldAfterReleaseOnly":scratch.withdrawal_holds(&bond,now),

@@ -51,6 +51,36 @@ def original_clocks(audit, detail):
                 originalRetentionDaa=sorted(offsets), windowDaa=audit["windowDaa"])
 
 
+def award_clock(audit, native):
+    """Only the pinned public v4 capture, before a new licence or profile change."""
+    proof = audit["awardAudit"]
+    expected = dict(evaluatedAtDaa=native["nextDaa"], settledAnchors=native["settledAnchors"],
+                    requiredDepth=native["secondClockDepth"], halted=True,
+                    v4FinalTicksThisClockUnderCurrentRules=False,
+                    currentHold="FOW1 export awaits settled-anchor maturity", recheckAtAward=True)
+    last, window = proof["lastRetainedAnchorDaa"], proof["windowCourt"]
+    require(same(proof["immediateAwardClock"], expected) and native["halted"] is True
+            and proof["deferredAwardConfigured"] is proof["maturitySweepAtCandidate"] is False
+            and uint(last) and window == 3000 and native["nextDaa"] >= last + 2*window
+            and uint(proof["latestBoundDaa"]) and proof["latestBoundDaa"] <= native["nextDaa"]
+            and proof["liveSompi"] == native["liveSompi"]
+            and proof["pastBothBoundsAndHalted"] == proof["liveRows"] == native["liveRows"] > 0,
+            "immediate award clock or full legacy vesting differs from the captured state")
+    # The marker period is bounded to 2..16 by check_marker_clock. No period
+    # can fit the signed service or inclusion bounds of this exact profile.
+    errors = {str(i): "signed Court stages cannot fit their shared marker windows" for i in range(2, 17)}
+    span = 2 * proof["mergeSetBound"]
+    delay = proof["supplierDelay"]
+    require(same(proof["calendarErrors"], errors) and span == 360 and delay == 1
+            and proof["inclusion"] == 32 < span and proof["serviceDaa"] == 2 < span + delay,
+            "unexpected shared Court calendar")
+    return dict(clock=expected, lastRetainedAnchorDaa=last, haltThresholdDaa=last + 2*window,
+                pastBothBoundsAndHalted=proof["pastBothBoundsAndHalted"], latestBoundDaa=proof["latestBoundDaa"],
+                rejectedCalendarPeriods=len(errors), minimumInclusionDaa=span, minimumServiceDaa=span+delay,
+                inclusionDaa=proof["inclusion"], serviceDaa=proof["serviceDaa"],
+                deferredAwardConfigured=False, maturitySweepAtCandidate=False)
+
+
 def reconcile(audit, readers, detail):
     require(len(readers) == audit["copies"] and len(readers) in (3, 4), "wrong observation count")
     readers = [dict(item, vest=dict(item["vest"], native={
@@ -114,7 +144,8 @@ def reconcile(audit, readers, detail):
             dates.append(row["reuseNotBefore"])
     require(dates and seats.keys() <= seen and total == bond["window"]["rewardSompi"] == audit["windowAfterReleaseOnly"]
             and face == amount(n["maturingSompi"]) == amount(reply["queryOutstandingSompi"]), "wrong income or window sum")
-    return dict(**original_clocks(audit, detail), block=cp["block"], daa=cp["daa"], stateRoot=reply["stateRoot"], copies=len(readers),
+    return dict(**original_clocks(audit, detail), awardAudit=award_clock(audit, n),
+                block=cp["block"], daa=cp["daa"], stateRoot=reply["stateRoot"], copies=len(readers),
                 livePanelRows=len(seats), liveReservedSompi=live, vestingSompi=face,
                 reserveAboveVestingSompi=live-face, voidedPanelRows=len(dates), voidedReservedSompi=total-live,
                 voidedReuseRange=[min(dates),max(dates)], windowSompi=total, chainRows=n["liveRows"],
