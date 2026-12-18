@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 19:58 JST　通常版の4台照合と配布の予行](testnet12-palw-sessions-1218.md#artifacts343)　Mac回帰329件合格。通常版の4台照合・上書き拒否を確認。[統合版の比較](testnet12-mad2-first-1217.md#transport342)は4台復帰後。
+
 [12月18日 19:50 JST　4席の呼び出しと投票手順](testnet12-palw-sessions-1218.md#transport342)　モデル処理はMac313件合格、呼び出しの追加試験7件合格。通常版3台の結果一致と1台の停止を実機確認。統合版との比較は未実施。
 
 [12月18日 19:39 JST　初回登録と提案の手数料照合](testnet12-palw-sessions-1218.md#index340)　Mac306件合格。3台の索引と仮想UTXOの一致を確認。統合版での初回登録とBFT投票は未検証。

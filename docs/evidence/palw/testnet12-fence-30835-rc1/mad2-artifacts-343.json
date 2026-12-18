@@ -1,0 +1,207 @@
+{
+  "inspections": {
+    "checked": "2026-12-18T19:56:30+09:00",
+    "durationMs": 26213,
+    "rows": {
+      "Host95": {
+        "action": "ordinary",
+        "active": true,
+        "deploymentAuthorized": false,
+        "glibc": "glibc 2.39",
+        "machine": "x86_64",
+        "pins": {
+          "kaspad": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+          "misaka": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "misaka-dnsseeder": "571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38"
+        },
+        "sizes": {
+          "kaspad": 214124120,
+          "misaka": 138199000,
+          "misaka-dnsseeder": 73647160
+        },
+        "unit": "kaspad-t12.service"
+      },
+      "IBM": {
+        "action": "ordinary",
+        "active": true,
+        "deploymentAuthorized": false,
+        "glibc": "glibc 2.39",
+        "machine": "x86_64",
+        "pins": {
+          "kaspad": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+          "misaka": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "misaka-dnsseeder": "571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38"
+        },
+        "sizes": {
+          "kaspad": 214124120,
+          "misaka": 138199000,
+          "misaka-dnsseeder": 73647160
+        },
+        "unit": "misaka-t12-node0.service"
+      },
+      "seat5": {
+        "action": "ordinary",
+        "active": false,
+        "deploymentAuthorized": false,
+        "glibc": "glibc 2.39",
+        "machine": "x86_64",
+        "pins": {
+          "kaspad": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+          "misaka": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "misaka-dnsseeder": "571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38"
+        },
+        "sizes": {
+          "kaspad": 214124120,
+          "misaka": 138199000,
+          "misaka-dnsseeder": 73647160
+        },
+        "unit": "misaka-t12-seat5.service"
+      },
+      "seat7": {
+        "action": "ordinary",
+        "active": true,
+        "deploymentAuthorized": false,
+        "glibc": "glibc 2.39",
+        "machine": "x86_64",
+        "pins": {
+          "kaspad": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+          "misaka": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "misaka-dnsseeder": "571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38"
+        },
+        "sizes": {
+          "kaspad": 214124120,
+          "misaka": 138199000,
+          "misaka-dnsseeder": 73647160
+        },
+        "unit": "misaka-t12-seat7.service"
+      }
+    },
+    "stagedGitTree": "828c9d1ef96dd88e929aa736767516c68f0ec872"
+  },
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "live": {
+    "at": "2026-12-18T19:57:56+09:00",
+    "block": "a30111ea74a7c9b3dc8784da5b9fd3daa8f3fc3c84ad65afd9b0b7feece69bcfc8969cbfb4b2e302bfd96faba0e4a32a01229d089e991c0b2b8b67be71a760e2",
+    "matched": 3,
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "voting": null
+      }
+    },
+    "registration": null,
+    "selectedDaa": 31972,
+    "trackedBalancesUnchanged": true
+  },
+  "macRegression": 329,
+  "network": "testnet-12",
+  "operations": "be8263ce38c2f2860c542d5ebbe34678128a706b",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "recheck": {
+    "balancesUnchanged": true,
+    "checked": "2026-12-18T19:58:53+09:00",
+    "incompleteObservation": "2026-12-18T10:56:04.086014+00:00",
+    "point": {
+      "block": "d886aabca8f129225c2987a21718b5a2f26028d2c36c2e9e1717d80a5433e69625502e34bb68088aca02eb96d2a0f7ca1bbc8afc677b9deceaafc0a141805b58",
+      "blue": 130550,
+      "daa": 31971,
+      "palwCommitment": "b980eb3e7b7af69b11673b173bb84d19b2598c5eb8f2a30538e28b71597818d5fca99b253ead50e267117beb6ef9a4789b8f6387fceb195844c31b7004e55a2c",
+      "parent": "5e74646ff0004602327fe6e61fb6f5953b584974272258bdea4b6c1022138df4429f05b41d842237ef0f8e861166407af9d5d5e4620f3d2ce1405195f6b020f3",
+      "utxoCommitment": "edfadf0a24d83cb00891e94aa7590a09d8f1b358d72068c4b4d3dcf00fc3e3c044a1cc82da64bb7a6cf7acb56751799c6fdd816a024f2a248b3c85ebf3cc8aea"
+    },
+    "recheckedSelectedOn": 3,
+    "tip": {
+      "block": "db23f75c4d66536b56d9f0c6ed83778788a9fef274b481fb72958817e388be90e46f8702cdc280ff341bf919c00ab3743be8d82f3624b5ad1e2919cb14e9ba71",
+      "blue": 130556,
+      "daa": 31973,
+      "palwCommitment": "4f7d0d854e37a1d4112391f7e6433978c744ea196b88c9b7684a4115a8e98f5d26cb6f348d63bd1dc737d306a3ae6717b84477c9b460de372a61bc28616295d8",
+      "parent": "a25ccaa2b979119e3c378ae3499f5b245cfaf7c6a010c45d66163fc677dddbc17bed5f05404152f590fdd2e6f5fce81b98c62d05ececa7513b916e98b4d77a80",
+      "utxoCommitment": "fdc525a0ca4dbdf6f34b74588c23675f1ddc893f83197ac80b3bf837f8934c71319a36938097fc1fa096bd4500af890e8d602a26e76a8386d10877e4d51d1cf0"
+    },
+    "unresolvedChecks": [
+      "AssertionError",
+      "AssertionError"
+    ]
+  },
+  "scope": "Read-only ordinary binaries on four hosts. Same remote inspection code as the committed version. On the relay only, copied the local ordinary binaries through the receiver into a temporary directory and verified Linux no-replace behavior. No integrated binary, distribution between hosts, service change, registration or ballot.",
+  "subset": 16,
+  "temporaryLocalCopy": {
+    "checked": "2026-12-18T19:57:53+09:00",
+    "operations": "be8263ce38c2f2860c542d5ebbe34678128a706b",
+    "rehearsalSha256": "c8976e1dced96b2d622884af300d3450bb7da602d9fa43591a080a832c6752af",
+    "result": {
+      "bytes": 425970280,
+      "candidateAbsent": true,
+      "rejectedEmptyDirectory": true,
+      "scratchRemoved": true,
+      "service": "kaspad-t12.service",
+      "serviceStable": true,
+      "source": "7ad4e4638f3aba175d4fbdded8594f1297669093"
+    }
+  },
+  "watch": {
+    "checked": "2026-12-18T19:57:47+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31972,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "a30111ea74a7c9b3dc8784da5b9fd3daa8f3fc3c84ad65afd9b0b7feece69bcfc8969cbfb4b2e302bfd96faba0e4a32a01229d089e991c0b2b8b67be71a760e2"
+      },
+      {
+        "daa": 31972,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "a30111ea74a7c9b3dc8784da5b9fd3daa8f3fc3c84ad65afd9b0b7feece69bcfc8969cbfb4b2e302bfd96faba0e4a32a01229d089e991c0b2b8b67be71a760e2"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31972,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "a30111ea74a7c9b3dc8784da5b9fd3daa8f3fc3c84ad65afd9b0b7feece69bcfc8969cbfb4b2e302bfd96faba0e4a32a01229d089e991c0b2b8b67be71a760e2"
+      }
+    ]
+  }
+}

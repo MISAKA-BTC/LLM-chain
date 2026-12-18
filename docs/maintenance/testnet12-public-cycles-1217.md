@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 19:58 JST　通常版の4台照合と配布の予行](testnet12-palw-sessions-1218.md#artifacts343)　通常版の3本を4台で照合。中継機の一時領域で受信試験。統合版の配布は未実施。
+
 [12月18日 19:50 JST　4席の呼び出しと投票手順](testnet12-palw-sessions-1218.md#transport342)　[署名前の3席と賛否の固定](testnet12-palw-sessions-1218.md#quorum341)を追加。公開側は通常版の読取検査のみ。
 
 [12月18日 19:39 JST　初回登録と提案の手数料照合](testnet12-palw-sessions-1218.md#index340)　通常版3台で同じ手数料入力を確認。全件取得中に先端が変わる問題に対処。公開取引の追加なし。

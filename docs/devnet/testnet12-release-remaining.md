@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 19:58 JST　通常版の4台照合と配布の予行](../maintenance/testnet12-palw-sessions-1218.md#artifacts343)　[配布と再検査](../maintenance/testnet12-mad2-first-1217.md#artifacts343)の準備済み。統合版の実機検査・登録・認可が残る。
+
 [12月18日 19:50 JST　4席の呼び出しと投票手順](../maintenance/testnet12-palw-sessions-1218.md#transport342)　初回モデル提案と投票の接続は隔離確認済み。統合版での4台復帰、実登録、投票、採掘認可を追跡する。
 
 [12月18日 19:39 JST　初回登録と提案の手数料照合](../maintenance/testnet12-palw-sessions-1218.md#index340)　既存の1.7B紐付けと提案原資を3台で確認。提案・開示・集約票の新規取引は未発行。
