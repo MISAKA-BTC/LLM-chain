@@ -1,5 +1,7 @@
 # 7登録のDevnet実動記録
 
+**12月18日 15:17 JST**　[TB1の受付量と後継開始](../maintenance/testnet12-palw-sessions-1218.md#room317)。Qwen2.5-1.5B A16 8Kの資料保有取引を公開4台で確認。MAD2の採掘認可・有償Claimには数えない。
+
 **12月18日 09:32 JST**　[公開履歴と初回境界の再生](../maintenance/testnet12-palw-sessions-1218.md#replay296)。SmolLM2-1.7Bの資料保有取引1件をDAA 31,712の合流で確認。3台で取引と受理が一致。署名を検証し状態を再現した。モデル紐付け・採掘認可・有償実行の合格には数えない。
 
 **12月18日 08:34 JST**　[公開3台の登録経路と135M実行](../maintenance/testnet12-palw-sessions-1218.md#r291)。初期3件、別途BFT採択が必要な4件を照合。135Mの登録IDでローカル推論・再実行一致。委員未登録、公開採掘認可0/7。第2回のLinux回帰用ビルドと第3回の準備を継続。

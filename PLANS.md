@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 15:17 JST**　[TB1の受付量と後継開始](docs/maintenance/testnet12-palw-sessions-1218.md#room317)。PANELの開始と後継準備を合わせたLead案を追加。通常版のROLE解禁・交代まで実取引を含めて追跡。日程は未採用。
+
 **12月18日 14:57 JST**　[TB1の位置・容量と4台同時照会](docs/maintenance/testnet12-palw-sessions-1218.md#paired316)。Ready案の異議枠は32〜35件。全枠の振替を仮定しても総数は81〜83件で96件に不足。後継任期と署名条件を保ち、容量と原期限を両立できるか確認する。
 
 **12月18日 14:45 JST**　[公開4台復帰と135Mの照合](docs/maintenance/testnet12-palw-sessions-1218.md#pruning315)。TB1の4台履歴を通常版の配備点で分ける。履歴整理中の親状態取得を修正した。次の統合候補で生成失敗とロック待ち時間を測る。

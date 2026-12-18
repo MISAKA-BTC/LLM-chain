@@ -1,0 +1,1088 @@
+{
+  "peers": 4,
+  "headers": 961,
+  "bodies": 1954,
+  "fullTraceSha256": "8e5e815e19b4442beb926a7ce83547c00775fe65b6fc606cc6432d19777ac5a2",
+  "checkedSha256": "a4245ee62c24d80835d4656169a9dd639a58f4f999aa6a8582051dbaafccf089",
+  "auditSha256": "bf33e502a51cbb1d474224596776598449c2ef1a68518d5cc774948d08fc77f5",
+  "inputSha256": "3e4cdc756ac9e20f36b160d664168963ed4d05b975d01a1e2c46b7e267320f61",
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "nativeBounds": {
+    "coinbaseOutputs": 482,
+    "coinbasePayload": 792,
+    "maxNonCoinbaseCount": 702,
+    "maxOutputScript": 108,
+    "minimumEstimatedNonCoinbase": 178,
+    "vectorBorsh": 202272
+  },
+  "clock": {
+    "historicalMatches": 958,
+    "excludedFirstScore": 2,
+    "distinctInputs": 1753,
+    "attemptTicks": [
+      true
+    ],
+    "assumesAllRecentMembersInWindow": true,
+    "answersSha256": "b26a751b2132bd9e2fd4fb995ffd1f52f68e849a023996d8bbb564389bc8a22c"
+  },
+  "pairedAfter": "d53579ccc9ad9f12eaa80b5b617b22ab3c2647943b867048ba68cf014450f482bba4a15fdd9cd8c475c85b93d0cd0259ec4cf695a4f350bb14582fb2692e19a1",
+  "pairedHeaders": 579,
+  "trials": {
+    "ready": {
+      "rounds": {
+        "EXEC": {
+          "deadlineExclusiveDaa": 205,
+          "releaseFromDaa": 198,
+          "vssAndFreezeBlue": [
+            485,
+            541,
+            565,
+            589,
+            621,
+            645
+          ]
+        },
+        "PANEL": {
+          "deadlineExclusiveDaa": 215,
+          "releaseFromDaa": 207,
+          "vssAndFreezeBlue": [
+            56,
+            112,
+            136,
+            160,
+            192,
+            675
+          ]
+        },
+        "ROLE": {
+          "deadlineExclusiveDaa": 344,
+          "releaseFromDaa": 312,
+          "vssAndFreezeBlue": [
+            846,
+            902,
+            926,
+            950,
+            982,
+            1006
+          ]
+        }
+      },
+      "general": {
+        "stages": {
+          "jointReadyReservation": {
+            "purpose": "EXEC",
+            "phase": 5,
+            "reservedWorkUnits": 8192,
+            "reservedReadBytes": 67108864,
+            "additionalSignatureChecks": 0,
+            "additionalReadBytes": 0
+          },
+          "roleReadyReplay": {
+            "purpose": "ROLE",
+            "phase": 5,
+            "reservedWorkUnits": 4096,
+            "reservedReadBytes": 33554432,
+            "additionalSignatureChecks": 0,
+            "additionalReadBytes": 0
+          },
+          "rolePublicationReplay": {
+            "purpose": "ROLE",
+            "phase": 7,
+            "reservedWorkUnits": 4096,
+            "reservedReadBytes": 33554432,
+            "additionalSignatureChecks": 0,
+            "additionalReadBytes": 0
+          }
+        },
+        "peakWorkUnits": 12672,
+        "peakReadBytes": 103809024,
+        "additionalPartitionWork": 0,
+        "additionalPartitionBytes": 0
+      },
+      "activation": {
+        "complete": 226,
+        "blue": {
+          "min": 1261,
+          "median": 1302,
+          "max": 1347
+        },
+        "latestBlue": 1272,
+        "withinLead": 40
+      },
+      "paired": {
+        "complete": 148,
+        "mixedOrIneligible": 108,
+        "projectedExact": 40,
+        "projectedWithDeferral": 40,
+        "exactObserved": 0,
+        "releaseReached": 0,
+        "suffixPending": 0,
+        "clockChanged": 4,
+        "traceUnsupported": 0,
+        "clockConsistentWithDeferral": 36,
+        "fits_minimum": 36,
+        "fits_allReady": 36,
+        "fits_oneContestedDealer": 36,
+        "timingOnly": 36
+      },
+      "roleOnly": {
+        "complete": 274,
+        "projectedExact": 134,
+        "projectedWithDeferral": 120,
+        "mixedOrIneligible": 140,
+        "exactObserved": 14,
+        "releaseReached": 0,
+        "suffixPending": 0,
+        "clockChanged": 10,
+        "traceUnsupported": 0,
+        "clockConsistentWithDeferral": 110,
+        "observedIntake": {
+          "noActivationLead": 6,
+          "fits_minimum": 2,
+          "fits_allReady": 2,
+          "fits_oneContestedDealer": 2,
+          "timingOnly": 2,
+          "unobservedActivation": 6
+        },
+        "noActivationLead": 69,
+        "fits_minimum": 21,
+        "fits_allReady": 21,
+        "fits_oneContestedDealer": 21,
+        "timingOnly": 21,
+        "unobservedActivation": 20
+      },
+      "full": {
+        "complete": 274,
+        "mixedOrIneligible": 245,
+        "projectedExact": 29,
+        "projectedWithDeferral": 29,
+        "exactObserved": 0,
+        "releaseReached": 0,
+        "suffixPending": 0,
+        "clockChanged": 3,
+        "traceUnsupported": 0,
+        "clockConsistentWithDeferral": 26,
+        "panelBeforeExecRelease": 26
+      },
+      "pairedCapacity": {
+        "samples": 36,
+        "commonByStage": {
+          "complaint": {
+            "min": 32,
+            "median": 34,
+            "max": 35
+          },
+          "correction": {
+            "min": 13,
+            "median": 15,
+            "max": 15
+          },
+          "consistency": {
+            "min": 13,
+            "median": 14,
+            "max": 15
+          },
+          "ready": {
+            "min": 18,
+            "median": 19,
+            "max": 20
+          }
+        },
+        "smallerPurposeTotal": {
+          "min": 81,
+          "median": 82,
+          "max": 83
+        },
+        "pooledUpperBound": {
+          "fourContestedDealers": 36,
+          "independentMaxima": 0
+        }
+      }
+    },
+    "dense": {
+      "rounds": {
+        "EXEC": {
+          "deadlineExclusiveDaa": 205,
+          "releaseFromDaa": 198,
+          "vssAndFreezeBlue": [
+            457,
+            537,
+            565,
+            593,
+            621,
+            645
+          ]
+        },
+        "PANEL": {
+          "deadlineExclusiveDaa": 215,
+          "releaseFromDaa": 207,
+          "vssAndFreezeBlue": [
+            28,
+            108,
+            136,
+            164,
+            192,
+            675
+          ]
+        },
+        "ROLE": {
+          "deadlineExclusiveDaa": 344,
+          "releaseFromDaa": 312,
+          "vssAndFreezeBlue": [
+            818,
+            898,
+            926,
+            954,
+            982,
+            1006
+          ]
+        }
+      },
+      "general": {
+        "stages": {
+          "jointReadyReservation": {
+            "purpose": "EXEC",
+            "phase": 5,
+            "reservedWorkUnits": 8192,
+            "reservedReadBytes": 67108864,
+            "additionalSignatureChecks": 8,
+            "additionalReadBytes": 12384256
+          },
+          "roleReadyReplay": {
+            "purpose": "ROLE",
+            "phase": 5,
+            "reservedWorkUnits": 4096,
+            "reservedReadBytes": 33554432,
+            "additionalSignatureChecks": 4,
+            "additionalReadBytes": 6175888
+          },
+          "rolePublicationReplay": {
+            "purpose": "ROLE",
+            "phase": 7,
+            "reservedWorkUnits": 4096,
+            "reservedReadBytes": 33554432,
+            "additionalSignatureChecks": 8,
+            "additionalReadBytes": 6418130
+          }
+        },
+        "peakWorkUnits": 12688,
+        "peakReadBytes": 122611410,
+        "additionalPartitionWork": 0,
+        "additionalPartitionBytes": 0
+      },
+      "selected": {
+        "jointReadyReservation": {
+          "projectedReadBytes": 66403952,
+          "reservedReadBytes": 67108864,
+          "additionalBytesForProjectedBound": 0,
+          "signatureChecksUpperBound": 7872,
+          "reservedWorkUnits": 8192
+        },
+        "roleReadyReplay": {
+          "selectedBodies": 164,
+          "projectedReadBytes": 33185736,
+          "signatureChecksUpperBound": 3936
+        },
+        "rolePublicationReplay": {
+          "selectedBodies": 165,
+          "projectedReadBytes": 33388072,
+          "signatureChecksUpperBound": 3940,
+          "maxReleaseBatchBytes": 20472,
+          "maxRecoveryMatrixCells": 80,
+          "maxFieldMulAddCalls": 360,
+          "maxFieldInverseCalls": 16
+        },
+        "projectedReplayCalendar": {
+          "stages": {
+            "jointReadyReservation": {
+              "purpose": "EXEC",
+              "phase": 5,
+              "reservedWorkUnits": 8192,
+              "reservedReadBytes": 67108864,
+              "additionalSignatureChecks": 0,
+              "additionalReadBytes": 0
+            },
+            "roleReadyReplay": {
+              "purpose": "ROLE",
+              "phase": 5,
+              "reservedWorkUnits": 4096,
+              "reservedReadBytes": 33554432,
+              "additionalSignatureChecks": 0,
+              "additionalReadBytes": 0
+            },
+            "rolePublicationReplay": {
+              "purpose": "ROLE",
+              "phase": 7,
+              "reservedWorkUnits": 4096,
+              "reservedReadBytes": 33554432,
+              "additionalSignatureChecks": 0,
+              "additionalReadBytes": 0
+            }
+          },
+          "peakWorkUnits": 12672,
+          "peakReadBytes": 103809024,
+          "additionalPartitionWork": 0,
+          "additionalPartitionBytes": 0
+        }
+      },
+      "activation": {
+        "complete": 226,
+        "blue": {
+          "min": 1261,
+          "median": 1302,
+          "max": 1347
+        },
+        "latestBlue": 1244,
+        "withinLead": 0
+      },
+      "paired": {
+        "complete": 148,
+        "mixedOrIneligible": 112,
+        "projectedExact": 36,
+        "projectedWithDeferral": 36,
+        "exactObserved": 0,
+        "releaseReached": 0,
+        "suffixPending": 0,
+        "clockChanged": 2,
+        "traceUnsupported": 0,
+        "clockConsistentWithDeferral": 34,
+        "fits_minimum": 34,
+        "fits_allReady": 32,
+        "fits_oneContestedDealer": 32,
+        "fits_fourContestedDealers": 32,
+        "fits_independentMaxima": 31,
+        "timingOnly": 34
+      },
+      "roleOnly": {
+        "complete": 274,
+        "projectedExact": 140,
+        "projectedWithDeferral": 123,
+        "exactObserved": 17,
+        "mixedOrIneligible": 134,
+        "releaseReached": 0,
+        "suffixPending": 0,
+        "clockChanged": 10,
+        "traceUnsupported": 0,
+        "clockConsistentWithDeferral": 113,
+        "observedIntake": {
+          "noActivationLead": 12,
+          "unobservedActivation": 5
+        },
+        "noActivationLead": 90,
+        "unobservedActivation": 23
+      },
+      "full": {
+        "complete": 274,
+        "mixedOrIneligible": 253,
+        "projectedExact": 21,
+        "projectedWithDeferral": 21,
+        "exactObserved": 0,
+        "releaseReached": 0,
+        "suffixPending": 0,
+        "clockChanged": 4,
+        "traceUnsupported": 0,
+        "clockConsistentWithDeferral": 17,
+        "panelBeforeExecRelease": 17
+      },
+      "pairedCapacity": {
+        "samples": 34,
+        "commonByStage": {
+          "complaint": {
+            "min": 47,
+            "median": 48,
+            "max": 50
+          },
+          "correction": {
+            "min": 15,
+            "median": 17,
+            "max": 18
+          },
+          "consistency": {
+            "min": 16,
+            "median": 17,
+            "max": 18
+          },
+          "ready": {
+            "min": 15,
+            "median": 16,
+            "max": 18
+          }
+        },
+        "smallerPurposeTotal": {
+          "min": 97,
+          "median": 99,
+          "max": 101
+        },
+        "pooledUpperBound": {
+          "fourContestedDealers": 34,
+          "independentMaxima": 34
+        }
+      }
+    },
+    "lead": {
+      "rounds": {
+        "EXEC": {
+          "deadlineExclusiveDaa": 205,
+          "releaseFromDaa": 198,
+          "vssAndFreezeBlue": [
+            457,
+            537,
+            565,
+            593,
+            621,
+            645
+          ]
+        },
+        "PANEL": {
+          "deadlineExclusiveDaa": 215,
+          "releaseFromDaa": 207,
+          "vssAndFreezeBlue": [
+            136,
+            216,
+            244,
+            272,
+            300,
+            675
+          ]
+        },
+        "ROLE": {
+          "deadlineExclusiveDaa": 344,
+          "releaseFromDaa": 312,
+          "vssAndFreezeBlue": [
+            818,
+            898,
+            926,
+            954,
+            982,
+            1006
+          ]
+        }
+      },
+      "general": {
+        "stages": {
+          "jointReadyReservation": {
+            "purpose": "EXEC",
+            "phase": 5,
+            "reservedWorkUnits": 8192,
+            "reservedReadBytes": 67108864,
+            "additionalSignatureChecks": 8,
+            "additionalReadBytes": 12376480
+          },
+          "roleReadyReplay": {
+            "purpose": "ROLE",
+            "phase": 5,
+            "reservedWorkUnits": 4096,
+            "reservedReadBytes": 33554432,
+            "additionalSignatureChecks": 4,
+            "additionalReadBytes": 6175888
+          },
+          "rolePublicationReplay": {
+            "purpose": "ROLE",
+            "phase": 7,
+            "reservedWorkUnits": 4096,
+            "reservedReadBytes": 33554432,
+            "additionalSignatureChecks": 8,
+            "additionalReadBytes": 6418130
+          }
+        },
+        "peakWorkUnits": 12688,
+        "peakReadBytes": 122603634,
+        "additionalPartitionWork": 0,
+        "additionalPartitionBytes": 0
+      },
+      "selected": {
+        "jointReadyReservation": {
+          "projectedReadBytes": 66396176,
+          "reservedReadBytes": 67108864,
+          "additionalBytesForProjectedBound": 0,
+          "signatureChecksUpperBound": 7872,
+          "reservedWorkUnits": 8192
+        },
+        "roleReadyReplay": {
+          "selectedBodies": 164,
+          "projectedReadBytes": 33185736,
+          "signatureChecksUpperBound": 3936
+        },
+        "rolePublicationReplay": {
+          "selectedBodies": 165,
+          "projectedReadBytes": 33388072,
+          "signatureChecksUpperBound": 3940,
+          "maxReleaseBatchBytes": 20472,
+          "maxRecoveryMatrixCells": 80,
+          "maxFieldMulAddCalls": 360,
+          "maxFieldInverseCalls": 16
+        },
+        "projectedReplayCalendar": {
+          "stages": {
+            "jointReadyReservation": {
+              "purpose": "EXEC",
+              "phase": 5,
+              "reservedWorkUnits": 8192,
+              "reservedReadBytes": 67108864,
+              "additionalSignatureChecks": 0,
+              "additionalReadBytes": 0
+            },
+            "roleReadyReplay": {
+              "purpose": "ROLE",
+              "phase": 5,
+              "reservedWorkUnits": 4096,
+              "reservedReadBytes": 33554432,
+              "additionalSignatureChecks": 0,
+              "additionalReadBytes": 0
+            },
+            "rolePublicationReplay": {
+              "purpose": "ROLE",
+              "phase": 7,
+              "reservedWorkUnits": 4096,
+              "reservedReadBytes": 33554432,
+              "additionalSignatureChecks": 0,
+              "additionalReadBytes": 0
+            }
+          },
+          "peakWorkUnits": 12672,
+          "peakReadBytes": 103809024,
+          "additionalPartitionWork": 0,
+          "additionalPartitionBytes": 0
+        }
+      },
+      "activation": {
+        "complete": 226,
+        "blue": {
+          "min": 1261,
+          "median": 1302,
+          "max": 1347
+        },
+        "latestBlue": 1352,
+        "withinLead": 226
+      },
+      "paired": {
+        "complete": 148,
+        "projectedExact": 36,
+        "projectedWithDeferral": 36,
+        "mixedOrIneligible": 112,
+        "exactObserved": 0,
+        "releaseReached": 0,
+        "suffixPending": 0,
+        "clockChanged": 3,
+        "traceUnsupported": 0,
+        "clockConsistentWithDeferral": 33,
+        "fits_minimum": 33,
+        "fits_allReady": 31,
+        "fits_oneContestedDealer": 31,
+        "fits_fourContestedDealers": 26,
+        "fits_independentMaxima": 22,
+        "timingOnly": 33
+      },
+      "roleOnly": {
+        "complete": 274,
+        "projectedExact": 140,
+        "projectedWithDeferral": 123,
+        "exactObserved": 17,
+        "mixedOrIneligible": 134,
+        "releaseReached": 0,
+        "suffixPending": 0,
+        "clockChanged": 10,
+        "traceUnsupported": 0,
+        "clockConsistentWithDeferral": 113,
+        "observedIntake": {
+          "fits_minimum": 12,
+          "fits_allReady": 12,
+          "fits_oneContestedDealer": 12,
+          "fits_fourContestedDealers": 10,
+          "fits_independentMaxima": 10,
+          "timingOnly": 12,
+          "unobservedActivation": 5
+        },
+        "fits_minimum": 90,
+        "fits_allReady": 86,
+        "fits_oneContestedDealer": 86,
+        "fits_fourContestedDealers": 66,
+        "fits_independentMaxima": 59,
+        "timingOnly": 90,
+        "unobservedActivation": 23
+      },
+      "full": {
+        "complete": 274,
+        "mixedOrIneligible": 260,
+        "projectedExact": 14,
+        "projectedWithDeferral": 14,
+        "exactObserved": 0,
+        "releaseReached": 0,
+        "suffixPending": 0,
+        "clockChanged": 4,
+        "traceUnsupported": 0,
+        "clockConsistentWithDeferral": 10,
+        "panelBeforeExecRelease": 10
+      },
+      "pairedCapacity": {
+        "samples": 33,
+        "commonByStage": {
+          "complaint": {
+            "min": 46,
+            "median": 48,
+            "max": 49
+          },
+          "correction": {
+            "min": 15,
+            "median": 17,
+            "max": 17
+          },
+          "consistency": {
+            "min": 15,
+            "median": 16,
+            "max": 17
+          },
+          "ready": {
+            "min": 15,
+            "median": 16,
+            "max": 17
+          }
+        },
+        "smallerPurposeTotal": {
+          "min": 96,
+          "median": 98,
+          "max": 100
+        },
+        "pooledUpperBound": {
+          "fourContestedDealers": 33,
+          "independentMaxima": 33
+        }
+      }
+    }
+  },
+  "scope": "Paired uses post-update rows only. Full, activation and ROLE-only include earlier rows. Fixed order, colors and DAA. Otherwise empty slots. No propagation, custody or funding proof.",
+  "realDuties": false,
+  "signingInput": false,
+  "adopted": false,
+  "toolCommit": "382b0543c1cac34b81f39a83686d63b45951a4f3",
+  "cachedCoreCommit": "4b70d3e0701e436c7171d99fb2ebcc18b63bfb95",
+  "negativeRpc": 19,
+  "negativeNative": 9,
+  "checks": {
+    "ops": 62,
+    "drills": 66
+  },
+  "latest": {
+    "peers": 4,
+    "point": {
+      "block": "c4e79225da6cd3f9ab1c7e9d87ec612715b2644d2dbfc2e3a5b09f2f53b8ac9faf414a9fde77f08c133c0d970c0063b7953bc422f6e6900119d125dd9c5dcb23",
+      "parent": "ee49428952a2766c24b3bc64b7d52b293ac21c4c073e8e05d755d0753b2cd02ad36d8522ab9c95d34af441af9fe8b7ab9fdd1d182a2d5639d443c4b658a039a8",
+      "daa": 31867,
+      "blue": 130208,
+      "palwCommitment": "b59ce7d4377b63e497b94aa264e33137b84d6467386b5b16b007962c8265b5c3a67847103419e41054c90cfdbdfd260bfb4fd0a5cb6769ce617259c450c94ca1",
+      "utxoCommitment": "60f412b3cb82a475dfbdbe84a2ad7f9beb00371818bc5db6a6db5502570b5609e0ca91a9bd1c80249ff1a71fd383e1ae8f318040b0f16b79eb4ffb9947ded382",
+      "virtualDaa": 31867,
+      "nowDaa": 31868
+    },
+    "candidateBlue": 130209,
+    "candidateDaa": 31867,
+    "directParents": 1,
+    "parentsSha256": "bd8b6ee1df6c3de9b8244b4e9a6a88af7e33678e8c671fea2b7bfe9834eef409",
+    "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+    "responses": 28,
+    "enrolled": false,
+    "miningAuthorized": 0,
+    "checks": [
+      {
+        "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "872d5f6e7535676db04f2e18f3a3b319f86422238b5375c5e7c652ba87995e38da3a66ca31f0ea211fccf996e787b250db02b760afa2cf1f60b1999175d4885e"
+      },
+      {
+        "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "b3bf8cb90391db019d4fe6d23d54cb8690925bdaaafb6ca54f63e3370078336bc8366e1e59dc9185ac90594bf4a167670d330d000a000ea1e18fee3b96bdc452"
+      },
+      {
+        "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "ceef36a065a9754a153228a7e027241d8e208e637c501ef130e6e216c937198972a70901604ac0f01a9a428d82eee3671e42eed4f3a0b902d20fa6f2efc823f6"
+      },
+      {
+        "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "eb678cc571cb9e3132ec83589e0d0dee7d64d377c571f3b1555e32acfd5d12e34585b331229e3330c6abb7cf8f50916c2fea1e54a719f14d45b635df4d690175"
+      },
+      {
+        "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "20134fc984ebdfc826bfe94e7a2c75bbc07ac1de9cff11c0c3cdb253acd4bf3efffbe00998d0b48adee5568774d416fa84203782e454bfc4275f95cb71c013cf"
+      },
+      {
+        "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "37ab44e737a32625386ba89d0ea4f5273be862e870101e988fd13c2fe6865c511cabc5556764264344e3d45fd613ba63fcb8a1d1be9c1a33c66ab1fea4976026"
+      },
+      {
+        "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "ac7424551fa88534715eeabaf5c093d5de2f4400be0ecca64e0cdc39989890ed52f4ee9e89b64320f6c4d29e6fa00596f516f494756817d9e56b1f18b4f73474"
+      }
+    ],
+    "captureSha256": "4420ded467c9256d5c5d603c6deb6efcc478d2d79cc22c214db317766971126f",
+    "auditSha256": "60dc20fd99bcd23acd0890f5500f01939260dc749c8679bf639519007e65a8c7",
+    "submitted": false,
+    "producerHostIdentified": false,
+    "commonIntervalNs": 196716000,
+    "lastRead": "2026-12-18T15:17:02.454885+09:00"
+  },
+  "postUpdateExtension": {
+    "point": {
+      "block": "c4e79225da6cd3f9ab1c7e9d87ec612715b2644d2dbfc2e3a5b09f2f53b8ac9faf414a9fde77f08c133c0d970c0063b7953bc422f6e6900119d125dd9c5dcb23",
+      "parent": "ee49428952a2766c24b3bc64b7d52b293ac21c4c073e8e05d755d0753b2cd02ad36d8522ab9c95d34af441af9fe8b7ab9fdd1d182a2d5639d443c4b658a039a8",
+      "daa": 31867,
+      "blue": 130208,
+      "palwCommitment": "b59ce7d4377b63e497b94aa264e33137b84d6467386b5b16b007962c8265b5c3a67847103419e41054c90cfdbdfd260bfb4fd0a5cb6769ce617259c450c94ca1",
+      "utxoCommitment": "60f412b3cb82a475dfbdbe84a2ad7f9beb00371818bc5db6a6db5502570b5609e0ca91a9bd1c80249ff1a71fd383e1ae8f318040b0f16b79eb4ffb9947ded382",
+      "virtualDaa": 31867,
+      "nowDaa": 31868
+    },
+    "peers": 4,
+    "traceSha256": "eac7e8bcefc218a97151b3a2ba328b00501e05607c75857ace6cdbdabc62e74c",
+    "start": [
+      "d53579ccc9ad9f12eaa80b5b617b22ab3c2647943b867048ba68cf014450f482bba4a15fdd9cd8c475c85b93d0cd0259ec4cf695a4f350bb14582fb2692e19a1",
+      129202,
+      31563,
+      1797525356753
+    ],
+    "rows": 609,
+    "extraVerifiedBodies": 49,
+    "extraCheckedSha256": "0a05e74a82acdb3505ae915295cb423b0afe3de188512241c4c0bb101ef180b3",
+    "clock": {
+      "historicalMatches": 606,
+      "excludedFirstScore": 2,
+      "distinctInputs": 608,
+      "attemptTicks": [
+        true
+      ],
+      "assumesAllRecentMembersInWindow": true,
+      "answersSha256": "df15f03d315609e7c02bf5287d34d2a6e51060963d4c57b70a3d5747c30a06b7"
+    },
+    "trials": {
+      "ready": {
+        "throughExpiryDaa": {
+          "EXEC": 200,
+          "PANEL": 180,
+          "ROLE": 0
+        },
+        "firstOriginMissing": [
+          56,
+          192,
+          541,
+          589,
+          621,
+          645,
+          902,
+          950
+        ],
+        "projectedToRoleClose": {
+          "complete": 1,
+          "mixedOrIneligible": 1,
+          "exactObserved": 0,
+          "projectedExact": 0,
+          "projectedWithDeferral": 0,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "clockChanged": 0,
+          "traceUnsupported": 0,
+          "clockConsistentWithDeferral": 0
+        }
+      },
+      "dense": {
+        "throughExpiryDaa": {
+          "EXEC": 200,
+          "PANEL": 180,
+          "ROLE": 0
+        },
+        "firstOriginMissing": [
+          28,
+          192,
+          537,
+          593,
+          621,
+          645,
+          898,
+          954
+        ],
+        "projectedToRoleClose": {
+          "complete": 1,
+          "mixedOrIneligible": 1,
+          "exactObserved": 0,
+          "projectedExact": 0,
+          "projectedWithDeferral": 0,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "clockChanged": 0,
+          "traceUnsupported": 0,
+          "clockConsistentWithDeferral": 0
+        }
+      },
+      "lead": {
+        "throughExpiryDaa": {
+          "EXEC": 200,
+          "PANEL": 180,
+          "ROLE": 0
+        },
+        "firstOriginMissing": [
+          216,
+          244,
+          272,
+          300,
+          537,
+          593,
+          621,
+          645,
+          898,
+          954
+        ],
+        "projectedToRoleClose": {
+          "complete": 1,
+          "mixedOrIneligible": 1,
+          "exactObserved": 0,
+          "projectedExact": 0,
+          "projectedWithDeferral": 0,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "clockChanged": 0,
+          "traceUnsupported": 0,
+          "clockConsistentWithDeferral": 0
+        }
+      }
+    },
+    "activationChecked": false,
+    "rolePublicationChecked": false
+  },
+  "firstLeadOrigin": {
+    "gaps": [
+      {
+        "cut": 216,
+        "index": 130,
+        "parentBlue": 215,
+        "childBlue": 217,
+        "daa": 31628,
+        "directParents": 2,
+        "canDefer": true,
+        "side": [
+          {
+            "block": "20cf90ed276c0efbfff1beb93293588e77a23a1d5f66b8e0365830e4d49aff9c6901080f9b008f976aa2d0dd054cb129f2a0b54df9403e7c9fffe423234782ca",
+            "kind": "FALLBACK",
+            "eligible": true,
+            "count": 1,
+            "heartbeat": false
+          }
+        ]
+      },
+      {
+        "cut": 244,
+        "index": 147,
+        "parentBlue": 243,
+        "childBlue": 245,
+        "daa": 31636,
+        "directParents": 2,
+        "canDefer": true,
+        "side": [
+          {
+            "block": "7b4fe32d1555fd6dc72e23ce886c75b05f07def9951251e625aa4186de44bfaf149aa6542d7aaf1c1508550511107507f7ed1afafd46d78930a0aad7a0805265",
+            "kind": "FALLBACK",
+            "eligible": true,
+            "count": 1,
+            "heartbeat": false
+          }
+        ]
+      },
+      {
+        "cut": 272,
+        "index": 164,
+        "parentBlue": 271,
+        "childBlue": 273,
+        "daa": 31645,
+        "directParents": 2,
+        "canDefer": true,
+        "side": [
+          {
+            "block": "3d2bd354a495a4c0b3fffd87f702e9266a8da4b18764357d369f521be5207aa8e75d65dd774b571b7f586713fa5cac15a04c9b2a299f8f3564b15f823c600bc7",
+            "kind": "FALLBACK",
+            "eligible": true,
+            "count": 1,
+            "heartbeat": false
+          }
+        ]
+      },
+      {
+        "cut": 300,
+        "index": 181,
+        "parentBlue": 299,
+        "childBlue": 301,
+        "daa": 31653,
+        "directParents": 2,
+        "canDefer": true,
+        "side": [
+          {
+            "block": "3802e9478165f7011b25cbf5c329792a11ed1b52f7cf1a165517cb9e204b83e7a2c153a3715efb10132a3e37da3a3b6ba84ce6ae0e035c631d41820156cdf9db",
+            "kind": "FALLBACK",
+            "eligible": true,
+            "count": 1,
+            "heartbeat": false
+          }
+        ]
+      },
+      {
+        "cut": 537,
+        "index": 322,
+        "parentBlue": 536,
+        "childBlue": 538,
+        "daa": 31724,
+        "directParents": 2,
+        "canDefer": true,
+        "side": [
+          {
+            "block": "886865bc469160a6f556cf49f677c20ea058fc65a277d70f5bd3a7155d25305b093af37370a97833c7983ffce6a37cdf1682135073ea8baeac2bbe426cd614f1",
+            "kind": "FALLBACK",
+            "eligible": true,
+            "count": 1,
+            "heartbeat": false
+          }
+        ]
+      },
+      {
+        "cut": 593,
+        "index": 356,
+        "parentBlue": 592,
+        "childBlue": 594,
+        "daa": 31741,
+        "directParents": 2,
+        "canDefer": true,
+        "side": [
+          {
+            "block": "31ca788d9dbb23b3bd090e1ec817fc4d246cf94c57510290ffd39bfaed5aa9e844a4f02fdc46eaf10bb6241c41a16638440485124291d2f662579d7c94c17194",
+            "kind": "FALLBACK",
+            "eligible": true,
+            "count": 1,
+            "heartbeat": false
+          }
+        ]
+      },
+      {
+        "cut": 621,
+        "index": 374,
+        "parentBlue": 620,
+        "childBlue": 622,
+        "daa": 31750,
+        "directParents": 2,
+        "canDefer": true,
+        "side": [
+          {
+            "block": "333ccb33f832cb124e2f4b4f4c65151fffaca692dc45d1bd343d3ce04b610362a73f7633c636acc682f2e891f9375af96de7e0475608d84e7eb07ec65ab6977b",
+            "kind": "FALLBACK",
+            "eligible": true,
+            "count": 1,
+            "heartbeat": false
+          }
+        ]
+      },
+      {
+        "cut": 645,
+        "index": 389,
+        "parentBlue": 644,
+        "childBlue": 647,
+        "daa": 31757,
+        "directParents": 3,
+        "canDefer": true,
+        "side": [
+          {
+            "block": "9abec77cb3d8923bb83109186c46da2b637563e4acf45cb6745ea8a082778db86fc47438de2ce531218ea9527e5489c9528f58d0bc39e4b31d40e612a2d5121b",
+            "kind": "FALLBACK",
+            "eligible": true,
+            "count": 1,
+            "heartbeat": false
+          },
+          {
+            "block": "fbfa118fa3ae526fc5990affb9a454c05e944f894c30796276fbe21bdab2e3de20ff01a07c988cd7c32cd17cdfd720883215cab5441c09a3ccd48d500fa789b3",
+            "kind": "FALLBACK",
+            "eligible": true,
+            "count": 1,
+            "heartbeat": false
+          }
+        ]
+      },
+      {
+        "cut": 898,
+        "index": 543,
+        "parentBlue": 897,
+        "childBlue": 899,
+        "daa": 31834,
+        "directParents": 2,
+        "canDefer": true,
+        "side": [
+          {
+            "block": "a134f809d938889871f543597479e4f59fd45680a4cae7999b6239a23d886a9176af2a9b547d47a278bbbc2e0ef368547c75619d250ff188bee0a1b53c596e09",
+            "kind": "FALLBACK",
+            "eligible": true,
+            "count": 1,
+            "heartbeat": false
+          }
+        ]
+      },
+      {
+        "cut": 954,
+        "index": 577,
+        "parentBlue": 953,
+        "childBlue": 955,
+        "daa": 31851,
+        "directParents": 2,
+        "canDefer": false,
+        "side": [
+          {
+            "block": "62209eac97ca2385d737d431037dfe15e952c7ad40f6ddec8a43a755319ff1d4d7d8a7a9a0d9b4cd72448e9fd722356414d1efd27dc075e4eeb07bd65dde4759",
+            "kind": "FALLBACK",
+            "eligible": false,
+            "count": 2,
+            "heartbeat": false
+          }
+        ]
+      }
+    ],
+    "hash": "a71705a81298ec61d16b821afb6b0f8c249b8ea57d7b282f69b3f9e8dc3e4e3f",
+    "count": 1032
+  },
+  "nonCoinbaseReceipt": {
+    "peers": 4,
+    "fromParent": "c5a7f87adf5f670878044ec589bdf8f1814d632c7a288ab17761e75958e79b1650a032b597dbecbbede49cb4df7196128efdecef037291d5348703ed0ebc62ea",
+    "receipt": {
+      "acceptedTransactionIds": [
+        "ea687251262393d525f2338efa3f5c5b902f08aa191fc2986deed35a8a3a75a0e1de941d5806c4227edaf6006de569aa5131f631afb875ff8a451293191ef07f",
+        "3d2a273562b694ec657880c58dd81346d6654bd7347773cc9639be37db81e1033e3570a129f335866444a0e896f9392dbf13bab1cb5acfbd7bb69f721ae5596b"
+      ],
+      "acceptingBlockHash": "84a2484f3ea0a013c3b62f2f3fb486b02fa0f728037ee722d840ca352886eb5953901c0d2194de49b0f6dbca0c5c680e3858be499ca424986bbfedc7d03f674f"
+    },
+    "sideBlock": "62209eac97ca2385d737d431037dfe15e952c7ad40f6ddec8a43a755319ff1d4d7d8a7a9a0d9b4cd72448e9fd722356414d1efd27dc075e4eeb07bd65dde4759",
+    "transactionId": "3d2a273562b694ec657880c58dd81346d6654bd7347773cc9639be37db81e1033e3570a129f335866444a0e896f9392dbf13bab1cb5acfbd7bb69f721ae5596b",
+    "accepted": true,
+    "subnetwork": "4b00000000000000000000000000000000000000",
+    "payloadBytes": 27992,
+    "inputs": 1,
+    "outputs": 1
+  },
+  "readiness": {
+    "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+    "changedSignatureRejected": true,
+    "class": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+    "copies": 4,
+    "keyAtDaa": 31852,
+    "signatureVerified": true,
+    "span": 31850,
+    "label": "Qwen2.5-1.5B A16 8K",
+    "kind": "SeatReadinessProvedV2",
+    "payloadSha256": "c990bace0e393fe5ba2ad3d6ddc36abe0da975fccde62b15833e56b65869b79c",
+    "nativeSha256": "a4ad76a5af6c617f8163cc03ca45e950004fdd2f927241e7f34d3ea7fbc52f14",
+    "newClaim": false,
+    "authorization": false
+  }
+}
