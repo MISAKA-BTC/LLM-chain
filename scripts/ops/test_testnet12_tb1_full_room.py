@@ -14,7 +14,7 @@ class RoomTests(TestCase):
         self.rounds = {
             "PANEL": dict(vssAndFreezeBlue=[6, 8, 9, 10, 12, 27], releaseFromDaa=29, deadlineExclusiveDaa=34),
             "EXEC": dict(vssAndFreezeBlue=[13, 14, 15, 16, 17, 19], releaseFromDaa=22, deadlineExclusiveDaa=28),
-            "ROLE": dict(vssAndFreezeBlue=[35, 83, 99, 115, 131, 140], releaseFromDaa=144, deadlineExclusiveDaa=153),
+            "ROLE": dict(vssAndFreezeBlue=[35, 83, 99, 115, 131, 140], releaseFromDaa=143, deadlineExclusiveDaa=153),
         }
         self.capacity = {}
         self.rates = {"ROLE": [1] * 4}
@@ -67,6 +67,12 @@ class RoomTests(TestCase):
         self.assertEqual(run(152, 148, True), "noSuccessorCertificate")
         self.assertEqual(run(153, 149, True), "noActivationLead")
         self.assertIsNone(run(153, 150, True))
+
+    def test_release_seen_on_last_freeze_block_costs_a_binding_slot(self):
+        self.rounds["ROLE"]["releaseFromDaa"] = 144
+        self.assertEqual(self.room(), "noSuccessorCertificate")
+        self.rounds["ROLE"]["deadlineExclusiveDaa"] = 154
+        self.assertIsNone(self.room())
 
     def test_all_bindings_then_certificate_before_expiry(self):
         self.rounds["ROLE"]["deadlineExclusiveDaa"] = 151

@@ -1,0 +1,546 @@
+{
+  "cadence": {
+    "adopted": false,
+    "commonPairAndStrideCounts": {
+      "afterAttempts": {
+        "earlier": 457,
+        "following": 258,
+        "recent": 0
+      },
+      "earlier": {
+        "following": 0,
+        "recent": 0
+      },
+      "following": {
+        "recent": 0
+      },
+      "fromBoundary": {
+        "afterAttempts": 0,
+        "earlier": 0,
+        "following": 0,
+        "recent": 0
+      }
+    },
+    "commonPairs": 0,
+    "scope": "Repeated score increments without deferral. Counts are overlapping rotations. Paired closes exclude preparation, seats and mass. No live success or probability.",
+    "signingInput": false,
+    "windows": {
+      "afterAttempts": {
+        "blue": 94,
+        "cases": {
+          "464": {
+            "pair": [
+              410,
+              430
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          },
+          "465": {
+            "pair": [
+              392,
+              410
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          }
+        },
+        "endDaa": 32148,
+        "pairAndStrideCount": 1185,
+        "pairs": 143,
+        "ranges": {
+          "EXEC": [
+            395,
+            405
+          ],
+          "PANEL": [
+            409,
+            423
+          ]
+        },
+        "rotations": 92,
+        "startDaa": 32102,
+        "strides": [
+          744,
+          745,
+          746,
+          747,
+          748,
+          749,
+          750,
+          751,
+          752,
+          753,
+          754,
+          755,
+          756,
+          757,
+          758,
+          759,
+          760
+        ]
+      },
+      "earlier": {
+        "blue": 57,
+        "cases": {
+          "464": {
+            "pair": [
+              410,
+              430
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          },
+          "465": {
+            "pair": [
+              392,
+              410
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          }
+        },
+        "endDaa": 32130,
+        "pairAndStrideCount": 1021,
+        "pairs": 137,
+        "ranges": {
+          "EXEC": [
+            393,
+            403
+          ],
+          "PANEL": [
+            408,
+            421
+          ]
+        },
+        "rotations": 56,
+        "startDaa": 32102,
+        "strides": [
+          742,
+          743,
+          744,
+          745,
+          746,
+          747,
+          748,
+          749,
+          750,
+          751,
+          752,
+          753,
+          754,
+          755,
+          756,
+          757
+        ]
+      },
+      "following": {
+        "blue": 37,
+        "cases": {
+          "464": {
+            "pair": [
+              410,
+              430
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          },
+          "465": {
+            "pair": [
+              392,
+              410
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          }
+        },
+        "endDaa": 32148,
+        "pairAndStrideCount": 984,
+        "pairs": 127,
+        "ranges": {
+          "EXEC": [
+            397,
+            406
+          ],
+          "PANEL": [
+            412,
+            425
+          ]
+        },
+        "rotations": 36,
+        "startDaa": 32130,
+        "strides": [
+          749,
+          750,
+          751,
+          752,
+          753,
+          754,
+          755,
+          756,
+          757,
+          758,
+          759,
+          760,
+          761,
+          762,
+          763,
+          764
+        ]
+      },
+      "fromBoundary": {
+        "blue": 98,
+        "cases": {
+          "464": {
+            "pair": [
+              410,
+              430
+            ],
+            "throughTwo": [
+              21,
+              0
+            ],
+            "timingOnlyOrigins": [
+              55,
+              0
+            ]
+          },
+          "465": {
+            "pair": [
+              392,
+              410
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          }
+        },
+        "endDaa": 32148,
+        "pairAndStrideCount": 1512,
+        "pairs": 167,
+        "ranges": {
+          "EXEC": [
+            403,
+            414
+          ],
+          "PANEL": [
+            417,
+            432
+          ]
+        },
+        "rotations": 94,
+        "startDaa": 32101,
+        "strides": [
+          758,
+          759,
+          760,
+          761,
+          762,
+          763,
+          764,
+          765,
+          766,
+          767,
+          768,
+          769,
+          770,
+          771,
+          772,
+          773,
+          774,
+          775
+        ]
+      },
+      "recent": {
+        "blue": 12,
+        "cases": {
+          "464": {
+            "pair": [
+              410,
+              430
+            ],
+            "throughTwo": [
+              0,
+              0
+            ],
+            "timingOnlyOrigins": [
+              0,
+              0
+            ]
+          },
+          "465": {
+            "pair": [
+              392,
+              410
+            ],
+            "throughTwo": [
+              12,
+              12
+            ],
+            "timingOnlyOrigins": [
+              12,
+              12
+            ]
+          }
+        },
+        "endDaa": 32148,
+        "pairAndStrideCount": 757,
+        "pairs": 107,
+        "ranges": {
+          "EXEC": [
+            387,
+            395
+          ],
+          "PANEL": [
+            401,
+            413
+          ]
+        },
+        "rotations": 12,
+        "startDaa": 32142,
+        "strides": [
+          729,
+          730,
+          731,
+          732,
+          733,
+          734,
+          735,
+          736,
+          737,
+          738,
+          739,
+          740,
+          741,
+          742,
+          743
+        ]
+      }
+    }
+  },
+  "inputs": {
+    "tb1-rc3-cadence-479.json": "d4659404f4b0d0e201e0b96babba6d19f2686f0804e69989ce0d71ee7a15e3ff",
+    "tb1-rc3-history-478.json": "52d02017df4d30dd710efbf50e0cd30774a4464fba15281b16b8e73b740b7794",
+    "tb1-rc3-room-485.json": "afa90cb7a621665cdb7c83830fdf696319f7c40c4011f96fbcb701c28cd6812e"
+  },
+  "replayed485": {
+    "earlier": {
+      "blue": 57,
+      "daa": 28,
+      "generations": [
+        {
+          "continuing": 39,
+          "entering": 56,
+          "outcomes": {
+            "missingCutByServiceEnd": 17,
+            "timingAndSlots": 39
+          }
+        },
+        {
+          "continuing": 2,
+          "entering": 39,
+          "outcomes": {
+            "lateClose": 22,
+            "missingCutByServiceEnd": 15,
+            "timingAndSlots": 2
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 2,
+          "outcomes": {
+            "lateClose": 1,
+            "missingCutByServiceEnd": 1
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        }
+      ],
+      "phases": 56
+    },
+    "extended": {
+      "blue": 102,
+      "daa": 50,
+      "generations": [
+        {
+          "continuing": 75,
+          "entering": 100,
+          "outcomes": {
+            "missingCutByServiceEnd": 25,
+            "timingAndSlots": 75
+          }
+        },
+        {
+          "continuing": 66,
+          "entering": 75,
+          "outcomes": {
+            "missingCutByServiceEnd": 9,
+            "timingAndSlots": 66
+          }
+        },
+        {
+          "continuing": 42,
+          "entering": 66,
+          "outcomes": {
+            "lateClose": 20,
+            "missingCutByServiceEnd": 4,
+            "timingAndSlots": 42
+          }
+        },
+        {
+          "continuing": 2,
+          "entering": 42,
+          "outcomes": {
+            "lateClose": 38,
+            "missingCutByServiceEnd": 2,
+            "timingAndSlots": 2
+          }
+        }
+      ],
+      "phases": 100
+    },
+    "fit": {
+      "blue": 94,
+      "daa": 46,
+      "generations": [
+        {
+          "continuing": 69,
+          "entering": 92,
+          "outcomes": {
+            "missingCutByServiceEnd": 23,
+            "timingAndSlots": 69
+          }
+        },
+        {
+          "continuing": 69,
+          "entering": 69,
+          "outcomes": {
+            "timingAndSlots": 69
+          }
+        },
+        {
+          "continuing": 69,
+          "entering": 69,
+          "outcomes": {
+            "timingAndSlots": 69
+          }
+        },
+        {
+          "continuing": 69,
+          "entering": 69,
+          "outcomes": {
+            "timingAndSlots": 69
+          }
+        }
+      ],
+      "phases": 92
+    },
+    "following": {
+      "blue": 37,
+      "daa": 18,
+      "generations": [
+        {
+          "continuing": 23,
+          "entering": 36,
+          "outcomes": {
+            "missingCutByServiceEnd": 13,
+            "timingAndSlots": 23
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 23,
+          "outcomes": {
+            "lateFinal": 15,
+            "missingCutByServiceEnd": 8
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        }
+      ],
+      "phases": 36
+    },
+    "increment": {
+      "blue": 8,
+      "daa": 4,
+      "generations": [
+        {
+          "continuing": 0,
+          "entering": 8,
+          "outcomes": {
+            "lateClose": 8
+          }
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        },
+        {
+          "continuing": 0,
+          "entering": 0,
+          "outcomes": {}
+        }
+      ],
+      "phases": 8
+    }
+  },
+  "scope": "Offline ordinary TB1 worker clock. First freeze votes require the selected parent to reach release. No live adoption, signatures or activation."
+}

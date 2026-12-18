@@ -74,14 +74,14 @@ class ProjectionTests(unittest.TestCase):
             replay.path(0, 1, {0: 1})
 
     def test_optimistic_publication_requires_the_final_child_and_original(self):
-        plan = dict(EXEC=dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 10], releaseFromDaa=14, deadlineExclusiveDaa=19),
-                    PANEL=dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 19], releaseFromDaa=23, deadlineExclusiveDaa=29))
+        plan = dict(EXEC=dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 10], releaseFromDaa=13, deadlineExclusiveDaa=19),
+                    PANEL=dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 19], releaseFromDaa=22, deadlineExclusiveDaa=29))
         def run(n, width):
             return intake(trace(*range(n)), 0, {}, plan, Counter(), {k: [1]*4 for k in plan}, width)
         self.assertEqual(run(29, 18), "timingOnly")
         self.assertEqual(run(28, 18), "incompleteTail")
         self.assertEqual(run(29, 17), "lateFinal")
-        plan["EXEC"]["releaseFromDaa"] = 15
+        plan["EXEC"]["releaseFromDaa"] = 14
         self.assertEqual(run(29, 18), "noIntakeRoom")
         plan["EXEC"]["releaseFromDaa"] = 20
         self.assertEqual(run(29, 18), "panelBeforeExecRelease")

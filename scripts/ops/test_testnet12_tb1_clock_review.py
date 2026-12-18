@@ -25,17 +25,17 @@ class ClockReview(unittest.TestCase):
             controls(trace, blocks)
 
     def test_inclusive_final_needs_separate_approval(self):
-        # EXEC close at row 392, PANEL close at 410, freeze at 414, publication
-        # at 416. Observation at 417, vote at 418, Final at 419 (DAA 209).
-        for width, fits in ((12, 0), (13, 1), (16, 1)):
+        # EXEC close at row 392, PANEL close at 410, release at 414, freeze at 415, publication
+        # at 417. Observation at 418, vote at 419, Final at 420 (DAA 210).
+        for width, fits in ((13, 0), (14, 1), (16, 1)):
             self.preview["paidLimits"]["finalDaa"] = width
             result = replay_clock(self.preview, self.rows)
             self.assertEqual(result["firstHold"], dict(timingOnly=1))
             paid = result["paidTiming"]
             self.assertEqual(paid["withinWidthIfOpenAtClose"], fits)
-            self.assertEqual(paid["minerHeaderRoomMs"]["min"], 10000)
+            self.assertEqual(paid["minerHeaderRoomMs"]["min"], 9000)
             if fits:
-                self.assertEqual(paid["panelReplayHeaderRoomMs"]["min"], 1000*(1+2*(width-13)))
+                self.assertEqual(paid["panelReplayHeaderRoomMs"]["min"], 1000*(2+2*(width-14)))
             else:
                 self.assertIsNone(paid["panelReplayHeaderRoomMs"])
             self.assertNotIn("traceSha256", result)
@@ -67,12 +67,13 @@ class ClockReview(unittest.TestCase):
 
     def test_nine_headers_and_inclusive_final_are_necessary_not_sufficient(self):
         self.preview["paidLimits"]["finalDaa"] = 11
-        # Leave nine selected intervals and an eligible a+4 freeze.
+        # Leave nine selected intervals and an a+4 freeze whose parent is still too early.
         rows = [r for r in self.rows if r[1] not in range(397, 406)]
         check = paid_closes(self.preview, rows, 1)
         self.assertEqual(check["execFinalBeforePanelRelease"], 0)
         self.assertEqual(check["lastFreezeMinusExecRelease"]["min"], 0)
-        self.assertEqual((check["pairedTooFewHeaders"], check["pairedOriginalRoom"]), (0, 1))
+        self.assertEqual((check["pairedTooFewHeaders"], check["pairedOriginalRoom"]), (0, 0))
+        self.assertEqual(check["lastVoteParentMinusExecRelease"]["min"], -1)
         check = paid_closes(self.preview, [r for r in rows if r[1] != 406], 1)
         self.assertEqual((check["pairedTooFewHeaders"], check["pairedOriginalRoom"]), (1, 0))
         self.assertIsNone(check["lastFreezeMinusExecRelease"])
@@ -89,7 +90,7 @@ class ClockReview(unittest.TestCase):
 
     def test_independent_deadlines_do_not_credit_missing_role_or_late_final(self):
         rows = [r for r in self.rows if r[1] != 608]
-        for limit, fits in [(12, 0), (13, 1)]:
+        for limit, fits in [(13, 0), (14, 1)]:
             self.preview["paidLimits"]["finalDaa"] = limit
             check = paid_closes(self.preview, rows, 1)
             self.assertEqual(check["pairedRoomAndEarliestFinal"], fits)

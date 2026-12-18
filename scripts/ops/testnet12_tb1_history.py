@@ -82,6 +82,7 @@ def paid_closes(preview, recent, complete, *, locate=False):
     final_width = preview["paidLimits"]["finalDaa"]
     release, expiry = ex["releaseFromDaa"], ex["deadlineExclusiveDaa"]
     ex_daa, panel_daa, role_daa, distances, final_slack, release_slack = [], [], [], [], [], []
+    vote_slack = []
     final_origins = []
     both_before_release = all_exact = room = final = role_ok = 0
     daas = [row[2] for row in rows]
@@ -103,6 +104,8 @@ def paid_closes(preview, recent, complete, *, locate=False):
         # certificate, observing child and Original all precede PANEL close.
         if p - a >= 9:
             release_slack.append(rows[p-5][2] - daa - release)
+            # The worker must see the release on the preceding selected parent.
+            vote_slack.append(rows[p-6][2] - daa - release)
         if (rows[a][2] >= daa + release or rows[p][2] >= daa + panel["releaseFromDaa"]
                 or original_intake_room(rows, a, p, daa + release, daa + expiry) is None):
             continue
@@ -127,6 +130,7 @@ def paid_closes(preview, recent, complete, *, locate=False):
                 signedFinalMinusPanelRelease=distribution(final_slack),
                 pairedPanelBeforeExecRelease=both_before_release,
                 pairedTooFewHeaders=sum(n < 9 for n in distances),
+                lastVoteParentMinusExecRelease=distribution(vote_slack),
                 lastFreezeMinusExecRelease=distribution(release_slack), pairedOriginalRoom=room,
                 pairedRoomAndEarliestFinal=final, withRolePublication=role_ok,
                 includesVssAndReady=False, recoveryProven=False,

@@ -1077,10 +1077,16 @@ def original_intake_room(rows, close, panel, release, expiry):
 
 
 def earliest_publication(rows, close, release, expiry, end):
-    """First freeze carrier, batch and certificate on oldest-first rows, before end index."""
+    """Earliest ordinary TB1 worker publication, with an exclusive end index.
+
+    The short-freeze carrier is checked at inclusion, but non-event holders
+    reserve their votes only after observing release_from_daa on the selected
+    head (common/release.rs). A candidate reaching that DAA cannot carry the
+    resulting votes yet. Keep this separate from GC2 event-linked service.
+    """
     for freeze in range(close + 4, end - 2):
         parent = rows[freeze - 1]
-        if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or rows[freeze][2] < release:
+        if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or parent[2] < release:
             continue
         publication = freeze + 2
         return publication if rows[publication][2] < expiry else None

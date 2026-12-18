@@ -9,13 +9,13 @@ class Successor(TestCase):
         self.rounds = {
             "PANEL": dict(vssAndFreezeBlue=[6, 8, 9, 10, 12, 30], releaseFromDaa=34, deadlineExclusiveDaa=40),
             "EXEC": dict(vssAndFreezeBlue=[13, 14, 15, 16, 17, 19], releaseFromDaa=22, deadlineExclusiveDaa=28),
-            "ROLE": dict(vssAndFreezeBlue=[41, 89, 105, 121, 137, 140], releaseFromDaa=144, deadlineExclusiveDaa=153),
+            "ROLE": dict(vssAndFreezeBlue=[41, 89, 105, 121, 137, 140], releaseFromDaa=143, deadlineExclusiveDaa=153),
         }
         self.trace = [(str(i), 100+i, 10+i, 1000*i) for i in range(169)]
         self.rates = {k: [48, 16, 16, 16] for k in self.rounds}
         self.next = [162, 164, 165, 166, 168]
 
-    def evaluate(self, *, width=20, start=0):
+    def evaluate(self, *, width=21, start=0):
         self.stats = Counter()
         trial = (self.rounds, "full", (156, 160), self.next)
         return s.evaluate(self.trace, start, {}, trial, self.stats, self.rates, width, record_slots=True)
@@ -24,7 +24,7 @@ class Successor(TestCase):
         self.trace.insert(0, ("prior", 99, 9, -5000))
         self.assertEqual(self.evaluate(start=1), "timingOnly")
         self.assertEqual(self.stats["windows"], [dict(originIndex=1, originalMs=3000, approvalMs=1000, finalDaaSpare=0)])
-        self.assertEqual(self.evaluate(width=19, start=1), "lateFinal")
+        self.assertEqual(self.evaluate(width=20, start=1), "lateFinal")
         self.assertFalse(self.stats["windows"])
 
     def test_first_generation_fit_does_not_cover_short_successor_interval(self):

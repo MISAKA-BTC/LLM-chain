@@ -14,7 +14,8 @@ class Cadence(TestCase):
         self.assertEqual(hits[396, 410], 0)  # EXEC at release
         self.assertEqual(hits[392, 414], 0)  # PANEL at release
         self.assertEqual(hits[394, 402], 0)  # too few children
-        self.assertEqual(hits[386, 410], 2)  # Final at DAA 209 or 210, last allowed is 193+16
+        self.assertEqual(hits[387, 410], 2)  # Only the rotations with EXEC at 194 reach Final at 210.
+        self.assertEqual(hits[386, 410], 0)
         self.assertEqual(hits[385, 410], 0)
 
     def test_skip_cannot_be_an_exact_close(self):
@@ -35,9 +36,9 @@ class Cadence(TestCase):
     def test_public_snapshot(self):
         history = read(E/"tb1-rc3-history-478.json")
         result = cadence.review(history)
-        self.assertEqual(result, read(E/"tb1-rc3-cadence-479.json"))
+        self.assertEqual(result, read(E/"tb1-worker-clock-509.json")["cadence"])
         self.assertEqual(result["commonPairAndStrideCounts"]["following"]["recent"], 0)
-        self.assertEqual(result["commonPairAndStrideCounts"]["earlier"]["following"], 35)
+        self.assertEqual(result["commonPairAndStrideCounts"]["earlier"]["following"], 0)
         history["selectedScores"][7][1] += 1
         with self.assertRaisesRegex(ValueError, "wrong RC3 history"):
             cadence.review(history)

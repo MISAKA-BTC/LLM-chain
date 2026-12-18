@@ -40,7 +40,7 @@ class Room(TestCase):
             with self.subTest(name=name):
                 run = room.cycle(window, window_rounds(), (752, 368), report["phases"],
                                  report["finalWidth"], generations=4)
-                self.assertEqual(run, report["cycleSensitivity"][name])
+                self.assertEqual(run, read(E/"tb1-worker-clock-509.json")["replayed485"][name])
         self.assertFalse(report["adopted"] or report["signingInput"])
 
     def test_extended_history_does_not_establish_successor_readiness(self):

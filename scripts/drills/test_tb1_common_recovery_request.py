@@ -616,11 +616,23 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertEqual(tuple(close[k] for k in ('missingCloseBlue', 'reachedReleaseDaa', 'withinScoreWindow')), expected)
 
     def test_original_room_waits_for_certificate_daa_and_separate_original(self):
-        rows = [(None, i, i // 2, 1000 * i) for i in range(12)]
-        # Freeze at 6, batch at 7, certificate at 8, observation at 9, Original at 10.
-        self.assertEqual(r.original_intake_room(rows, 0, 11, 3, 5), 1000)
-        self.assertIsNone(r.original_intake_room(rows, 0, 10, 3, 5))
-        self.assertIsNone(r.original_intake_room(rows, 0, 11, 3, 4))
+        rows = [(None, i, i // 2, 1000 * i) for i in range(13)]
+        # The selected head first reaches release at 6. Freeze at 7, batch
+        # at 8, certificate at 9, observation at 10, Original at 11.
+        self.assertEqual(r.earliest_publication(rows, 0, 3, 5, len(rows)), 9)
+        self.assertIsNone(r.earliest_publication(rows, 0, 3, 5, 9))
+        self.assertEqual(r.original_intake_room(rows, 0, 12, 3, 5), 1000)
+        self.assertIsNone(r.original_intake_room(rows, 0, 11, 3, 5))
+        self.assertIsNone(r.original_intake_room(rows, 0, 12, 3, 4))
+
+    def test_publication_requires_selected_release_before_vote_and_room_before_expiry(self):
+        rows = [(None, i, i, 1000 * i) for i in range(10)]
+        # A freeze at height 6 would fit a deadline of 9 only if the holder
+        # could vote before its selected head reaches 6.
+        self.assertIsNone(r.earliest_publication(rows, 0, 6, 9, 10))
+        self.assertEqual(r.earliest_publication(rows, 0, 6, 10, 10), 9)
+        # If release is already visible, only the three-edge depth applies.
+        self.assertEqual(r.earliest_publication(rows, 0, 3, 7, 10), 6)
 
     def test_original_waits_for_authenticated_child_even_when_blue_jumps(self):
         rows = [(None, i * 3, i, 1000 * i) for i in range(10)]

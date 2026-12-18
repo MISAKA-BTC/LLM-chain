@@ -107,6 +107,11 @@ class OrdinaryPaidWindowTests(unittest.TestCase):
         self.point["blue"] += 1
         trial = self.run_trial()["trials"]["test"]
         self.assertEqual((trial["pairedCloses"], trial["exactTwelve"]), (1, 0))
+        self.assertEqual(trial["earliestFinal"], 0)
+        # Missing the early cut also brings EXEC one DAA earlier. A preview
+        # with release visible one parent sooner isolates the missing cut.
+        self.trial["relativeRounds"]["EXEC"]["releaseFromDaa"] = 9
+        trial = self.run_trial()["trials"]["test"]
         self.assertEqual(trial["missingAtEarliestFinal"], [dict(missing=1, origins=1)])
         self.assertEqual(trial["firstMissingAtEarliestFinal"], [dict(offset=5, purpose="EXEC", origins=1)])
 
