@@ -23,6 +23,8 @@ ROLE = INVENTORY.with_name("role-scope-307.json")
 ROLE_SHA = "d57e0736acea11640d971bfd5f88ff8e71747129fe379d6ad299eaac72852d70"
 QUORUM = INVENTORY.with_name("quorum-scope-309.json")
 QUORUM_SHA = "0c09755937f2008f664c27c04e9f90be29358452879d373bfcaf57b4f332daa6"
+RESTART = INVENTORY.with_name("restart-scope-310.json")
+RESTART_SHA = "b4b304d805039d65f0165633f0adb3ea487bf4e52b4c0b75b64bf70504aaea78"
 TARGETS = {"node": ("kaspad_lib",), "cli": ("misaka_cli", "misaka")}
 # resume-* is the independent change regression. delta-* runs only new
 # names when the two older suites run on the exact same integrated source.
@@ -53,7 +55,7 @@ def prior_names():
 
 def inventory_for(kind):
     if kind.startswith("combined-"):
-        return QUORUM, QUORUM_SHA
+        return RESTART, RESTART_SHA
     if kind == "wire-remote":
         return WIRE, WIRE_SHA
     if kind.startswith(("resume-", "delta-")):
