@@ -39,5 +39,17 @@
       "ok"
     ]
   },
-  "logSha256": "3c131ecc7410baea455ae2a75bd16674ea4dca37352d03c0093b1929d44dce55"
+  "logSha256": "3c131ecc7410baea455ae2a75bd16674ea4dca37352d03c0093b1929d44dce55",
+  "seat5SecondSeries": {
+    "selectedDaa": 32088,
+    "successes": 6,
+    "sameBlockAcrossSeriesVerified": false,
+    "logSha256": "a0bc7022088ec6b07cafc0f7c3b4e5303e73212877ac917fcd8cc4125fe13df0"
+  },
+  "fleetFollowup": {
+    "viewSuccesses": 4,
+    "closing": "moved",
+    "accepted": false,
+    "logSha256": "36e79f0acece45c8b9c8a5109bcaf1ac04579e867ab5f548ea1eff7b113ba858"
+  }
 }
