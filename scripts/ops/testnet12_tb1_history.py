@@ -129,6 +129,52 @@ def paid_closes(preview, recent, complete):
                 includesVssAndReady=False, recoveryProven=False)
 
 
+def paired_after_cut(inputs, point, cut, previews):
+    """Compare paid EXEC/PANEL windows strictly on the deployed branch.
+
+    This is a partial clock diagnostic. ROLE may be beyond the available
+    history, and no sampled origin is a signing input or a successful job.
+    """
+    require(len(inputs) == 4 and previews, "need four peers and paid previews")
+    recent = samples(inputs, point)
+    start = next((i for i, row in enumerate(recent) if row[0] == cut["afterBlock"]), None)
+    require(start is not None and recent[start][2] == cut["afterDaa"], "deployment checkpoint absent")
+    rows = recent[:start+1][::-1]
+    require(len(rows) >= 4 and all(a[2] <= b[2] <= a[2]+1 for a, b in pairwise(rows)), "incomplete DAA trace")
+    positions = {row[1] for row in rows}
+    result = {}
+    for name, plan in previews.items():
+        ex, panel = (plan["relativeRounds"][key] for key in ("EXEC", "PANEL"))
+        cuts = [r["vssAndFreezeBlue"] for r in (ex, panel)]
+        require(all(len(c) == 6 and all(uint(n) and n > 0 for n in c)
+                    and all(a < b for a, b in pairwise(c)) for c in cuts)
+                and cuts[0][-1] < cuts[1][-1], "invalid signed positions")
+        expiry = panel["deadlineExclusiveDaa"]
+        require(0 < ex["releaseFromDaa"] < ex["deadlineExclusiveDaa"] <= panel["releaseFromDaa"] < expiry
+                and uint(plan["paidLimits"]["finalDaa"]) and plan["paidLimits"]["finalDaa"] > 0,
+                "invalid paid windows")
+        # The certificate may use the final header before expiry. Require
+        # three actual successors even then, plus the full Blue horizon.
+        complete = sum(daa + expiry <= rows[-3][2] and blue + cuts[1][-1] <= rows[-1][1]
+                       for _, blue, daa, _ in rows)
+        if not complete:
+            result[name] = {"origins": 0}
+            continue
+        view = paid_closes(plan, rows[::-1], complete)
+        joint = joint_final = 0
+        for i, (_, blue, _, _) in enumerate(rows[:complete]):
+            if all(blue + n in positions for c in cuts for n in c):
+                joint += 1
+                joint_final += paid_closes(plan, rows[i:][::-1], 1)["pairedRoomAndEarliestFinal"]
+        result[name] = dict(origins=complete, pairedCloses=view["exactExecAndPanel"],
+                            originalRoom=view["pairedOriginalRoom"], earliestFinal=view["pairedRoomAndEarliestFinal"],
+                            exactTwelve=joint, exactTwelveAndEarliestFinal=joint_final)
+    return dict(fromBlock=rows[0][0], toBlock=rows[-1][0], firstDaa=rows[0][2], lastDaa=rows[-1][2],
+                traceSha256=digest(rows), headers=len(rows), excludedEarlier=len(recent)-len(rows),
+                selectedEdges=len(rows)-1, extraBlue=rows[-1][1]-rows[0][1]-len(rows)+1,
+                trials=result, roleChecked=False, readyCapacityChecked=False, actualPlan=False)
+
+
 def replay_clock(preview, recent, stretch_percent=100):
     """Clock projection only. Synthetic inputs have no block IDs or peer evidence."""
     rounds = preview["relativeRounds"]

@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import unittest
 
-from testnet12_tb1_history import IDENTITY, project
+from testnet12_tb1_history import IDENTITY, paired_after_cut, project
 
 
 class RelativeHistoryTests(unittest.TestCase):
@@ -73,3 +73,48 @@ class RelativeHistoryTests(unittest.TestCase):
                     report["native"]["sharedSeats"]["preview"]["partition"][0] += 1
                 with self.assertRaises(ValueError):
                     project(report, s)
+
+
+class OrdinaryPaidWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [[f"{i+1:0128x}", 100 + i, 300 + i, i*1000] for i in range(40)][::-1]
+        self.peers = [dict(who=dict(IDENTITY, peer=str(i)), data=self.rows) for i in range(4)]
+        self.point = dict(block=self.rows[0][0], blue=139, daa=339)
+        self.cut = dict(afterBlock=self.rows[26][0], afterDaa=313)
+        self.trial = dict(paidLimits=dict(finalDaa=19), relativeRounds={
+            "EXEC": dict(vssAndFreezeBlue=[1, 2, 3, 4, 5, 6], releaseFromDaa=10, deadlineExclusiveDaa=14),
+            "PANEL": dict(vssAndFreezeBlue=[7, 8, 9, 10, 11, 16], releaseFromDaa=17, deadlineExclusiveDaa=24),
+            "ROLE": dict(vssAndFreezeBlue=[31, 32, 33, 34, 35, 36], releaseFromDaa=40, deadlineExclusiveDaa=48),
+        })
+
+    def run_trial(self):
+        return paired_after_cut(self.peers, self.point, self.cut, {"test": self.trial})
+
+    def test_cut_and_final_inclusive_but_not_role(self):
+        result = self.run_trial()
+        self.assertEqual((result["headers"], result["excludedEarlier"]), (27, 13))
+        self.assertFalse(result["roleChecked"])
+        self.assertEqual(result["trials"]["test"], dict(origins=1, pairedCloses=1, originalRoom=1,
+                                                        earliestFinal=1, exactTwelve=1, exactTwelveAndEarliestFinal=1))
+        self.trial["paidLimits"]["finalDaa"] -= 1
+        self.assertEqual(self.run_trial()["trials"]["test"]["earliestFinal"], 0)
+
+    def test_missing_early_cut_does_not_hide_the_two_closes(self):
+        for row in self.rows[:22]:
+            row[1] += 1
+        self.point["blue"] += 1
+        trial = self.run_trial()["trials"]["test"]
+        self.assertEqual((trial["pairedCloses"], trial["exactTwelve"]), (1, 0))
+
+    def test_partial_suffix_is_not_a_failed_window(self):
+        self.cut = dict(afterBlock=self.rows[25][0], afterDaa=314)
+        self.assertEqual(self.run_trial()["trials"]["test"], {"origins": 0})
+
+    def test_wrong_checkpoint_daa_and_missing_peer(self):
+        self.cut["afterDaa"] += 1
+        with self.assertRaises(ValueError):
+            self.run_trial()
+        self.cut["afterDaa"] -= 1
+        self.peers.pop()
+        with self.assertRaises(ValueError):
+            self.run_trial()
