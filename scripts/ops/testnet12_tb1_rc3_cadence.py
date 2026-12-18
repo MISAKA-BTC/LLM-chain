@@ -10,7 +10,7 @@ from testnet12_public_fence_preflight import require, uint
 from tb1_common_recovery_request import earliest_publication, original_intake_room
 
 
-def rolling_closes(rows, rounds, width, service, *, generations, lifecycle=None):
+def rolling_closes(rows, rounds, width, service, *, generations, lifecycle=None, local_packets=False):
     """Necessary EXEC/PANEL conditions at a single origin and a single signed stride.
 
     Each counter after the first is keyed by (EXEC, PANEL, Blue stride) at
@@ -45,7 +45,8 @@ def rolling_closes(rows, rounds, width, service, *, generations, lifecycle=None)
             for a in range(lo, min(split, p-8)):
                 if daa[pub+3] > daa[a]+width:
                     continue
-                if original_intake_room(trace, a, p, base+first, base+ex["deadlineExclusiveDaa"], occupied=occupied) is not None:
+                if original_intake_room(trace, a, p, base+first, base+ex["deadlineExclusiveDaa"],
+                                        occupied=occupied, local_packets=local_packets) is not None:
                     yield trace[a][1]-trace[i][1], trace[p][1]-trace[i][1]
 
     counts = [Counter() for _ in range(generations)]

@@ -109,3 +109,38 @@ class RollingCloses(TestCase):
             shared = [len(set(a) & set(b)) for a, b in zip(*choices, strict=True)]
             self.assertEqual(shared, comparison["pairedCloseBounds"][label]["recurringAndRecent"])
             self.assertEqual(shared, [45, 0, 0, 0])
+
+    def test_four_node_local_packet_conflicts_follow_the_selected_child(self):
+        from testnet12_tb1_native_preview import late_exec_rounds
+        from testnet12_registrant_observation import digest
+
+        history = read(E/"tb1-rc3-room-550.json")
+        previous = read(E/"tb1-rc3-room-517.json")
+        result = read(E/"tb1-local-packets-551.json")
+        self.assertEqual(history["previous"], digest(previous))
+        self.assertEqual(history["priorOccupancy"], digest(previous["occupied"]))
+        self.assertEqual(result["historyDigest"], digest(history))
+        rows, flags = history["selectedScores"], history["occupied"]
+        self.assertEqual((len(rows), len(flags), sum(flags)), (225, 225, 53))
+        self.assertEqual(rows[:179], previous["selectedScores"])
+        self.assertEqual(flags[:179], previous["occupied"])
+        self.assertEqual((result["width"], result["stride"]), (16, [736, 368]))
+        for mode in ("upper", "local"):
+            case = result["cases"][mode]
+            local = mode == "local"
+            bounds = [rolling_closes(rows[i:], self.plan, 16, 368, generations=4,
+                                     lifecycle=flags[i+1:], local_packets=local) for i in (2, 94)]
+            self.assertEqual([len(set(a) & set(b)) for a, b in zip(*bounds, strict=True)], case["shared"])
+            for plan in (self.plan, late_exec_rounds()):
+                ex = plan["EXEC"]["vssAndFreezeBlue"][-1]
+                args = (plan, (736, 368), history["phases"], 16)
+                expected = case[str(ex)]
+                self.assertEqual(prefix_once(rows[2:], 92, flags[2:], *args, local_packets=local), expected["once"])
+                for start, limits in zip((2, 94), bounds, strict=True):
+                    trial = cycle(rows[start:], *args, generations=4, lifecycle=flags[start+1:], local_packets=local)
+                    self.assertEqual(trial["generations"], expected[str(start)])
+                    for g, actual in enumerate(trial["generations"]):
+                        key = (ex, 410, 736) if g else (ex, 410)
+                        self.assertLessEqual(actual["continuing"], limits[g][key])
+        self.assertEqual([g["continuing"] for g in result["cases"]["local"]["392"]["94"]], [83, 63, 53, 53])
+        self.assertEqual([g["continuing"] for g in result["cases"]["local"]["394"]["94"]], [77, 57, 47, 41])

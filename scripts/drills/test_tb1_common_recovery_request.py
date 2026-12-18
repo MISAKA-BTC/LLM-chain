@@ -641,6 +641,18 @@ class CommonRecoveryTest(unittest.TestCase):
         rows[7] = (None, 21, 7, 7950)
         self.assertEqual(r.original_intake_room(rows, 0, 9, 1, 7), 50)
 
+    def test_local_packets_require_distinct_clear_exec_and_original_slots(self):
+        rows = [(None, i * 3, i, 1000 * i) for i in range(11)]
+
+        def room(*busy):
+            return r.original_intake_room(rows, 0, 10, 1, 7, occupied=busy, local_packets=True)
+
+        self.assertIsNone(room(0))
+        self.assertEqual(room(7), 2000)  # The observing child is not a submission.
+        self.assertEqual(room(9), 1000)
+        self.assertIsNone(room(8, 9))
+        self.assertEqual(r.original_intake_room(rows, 0, 10, 1, 7, occupied=(0, 8, 9)), 2000)
+
     def test_panel_publication_after_original_slot(self):
         rows = [(None, i, i // 2, 1000 * i) for i in range(23)]
         rounds = dict(EXEC=dict(vssAndFreezeBlue=[0, 0, 0, 0, 2, 4], releaseFromDaa=3, deadlineExclusiveDaa=8),

@@ -89,7 +89,7 @@ def edges(trace, blocks, checked):
 
 
 def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None,
-           generation=0, parent_carriage=True, occupied=()):
+           generation=0, parent_carriage=True, occupied=(), local_packets=False):
     """Test EXEC publication and Original intake at exact projected closes."""
     rows = [(None, blue - deferred.get(i - 1, 0), daa, stamp)
             for i, (_, blue, daa, stamp) in enumerate(trace) if i >= start]
@@ -105,7 +105,10 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
         return "panelBeforeExecRelease"
     if p - a < 9:
         return "tooFewChildren"
-    if original_intake_room(rows, a, p, release, base + ex["deadlineExclusiveDaa"], occupied=occupied) is None:
+    if local_packets and a in occupied:
+        return "occupiedExecClose"
+    if original_intake_room(rows, a, p, release, base + ex["deadlineExclusiveDaa"],
+                            occupied=occupied, local_packets=local_packets) is None:
         return "noIntakeRoom"
     ready = max(by_score[x["vssAndFreezeBlue"][4]] for x in (ex, panel))
     if not any(i not in occupied and rows[i][2] < release for i in range(ready + 1, a)):

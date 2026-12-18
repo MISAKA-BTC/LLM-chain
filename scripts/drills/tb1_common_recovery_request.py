@@ -1066,14 +1066,27 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                       'funding, actual inclusion, EXEC publication and prior VSS phase success.')
 
 
-def original_intake_room(rows, close, panel, release, expiry, *, occupied=()):
-    """RFC-0006 §6.1: a child authenticates EXEC before a later Original."""
+def original_intake_room(rows, close, panel, release, expiry, *, occupied=(), local_packets=False):
+    """RFC-0006 §6.1: a child authenticates EXEC before a later Original.
+
+    LocalMad2::combined_selection cannot add a pinned EXEC or Original
+    alongside unrelated lifecycle traffic. Ordinary RPC submission has a
+    separate selector, so keep its timing upper bound distinct.
+    """
+    if local_packets and close in occupied:
+        return None
     # A certificate at panel-2 leaves only its observing child before close.
     # That child cannot also carry the miner's response to its own header.
     publication = earliest_publication(rows, close, release, expiry, panel - 2, occupied=occupied)
     if publication is None:
         return None
-    return rows[panel - 1][3] - rows[publication + 1][3]
+    last = panel - 1
+    if local_packets:
+        while last > publication + 1 and last in occupied:
+            last -= 1
+        if last <= publication + 1:
+            return None
+    return rows[last][3] - rows[publication + 1][3]
 
 
 def earliest_publication(rows, close, release, expiry, end, *, occupied=()):

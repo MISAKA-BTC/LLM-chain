@@ -63,7 +63,7 @@ def repeat_scores(rows, service, generations):
     return trace, deltas, span
 
 
-def cycle(rows, rounds, handover, rates, width, *, generations=2, parent_carriage=True, lifecycle=None):
+def cycle(rows, rounds, handover, rates, width, *, generations=2, parent_carriage=True, lifecycle=None, local_packets=False):
     """Score-only sensitivity without side deferrals. Never reset the signed origins on rollover."""
     _, service = handover
     trace, deltas, span = repeat_scores(rows, service, generations)
@@ -73,11 +73,11 @@ def cycle(rows, rounds, handover, rates, width, *, generations=2, parent_carriag
         require(len(lifecycle) == len(deltas) and all(type(v) is bool for v in lifecycle),
                 "one lifecycle flag per selected edge required")
     busy = {j for j in range(len(trace)) if lifecycle[(j-1) % len(deltas)]} if lifecycle is not None else set()
-    results = _rollover(trace, range(len(deltas)), busy, rounds, handover, rates, width, generations, parent_carriage)
+    results = _rollover(trace, range(len(deltas)), busy, rounds, handover, rates, width, generations, parent_carriage, local_packets)
     return dict(blue=sum(x for x, _ in deltas), daa=span, phases=len(deltas), generations=results)
 
 
-def prefix_once(rows, split, lifecycle, rounds, handover, rates, width, *, generations=4):
+def prefix_once(rows, split, lifecycle, rounds, handover, rates, width, *, generations=4, local_packets=False):
     """Keep the observed prefix once, then repeat only the contiguous suffix.
 
     Each origin uses its own actual occupancy, including the first row.
@@ -101,11 +101,11 @@ def prefix_once(rows, split, lifecycle, rounds, handover, rates, width, *, gener
         extra = base[1]-rows[i][1]-(split-i)
         groups.setdefault(extra, []).append(i)
     return dict(prefixSteps=split, suffixSteps=len(steps), suffixBlue=sum(x for x, _ in steps), suffixDaa=span,
-                byExtraBlue={str(extra): _rollover(trace, origins, busy, rounds, handover, rates, width, generations, True)
+                byExtraBlue={str(extra): _rollover(trace, origins, busy, rounds, handover, rates, width, generations, True, local_packets)
                              for extra, origins in sorted(groups.items())})
 
 
-def _rollover(trace, origins, busy, rounds, handover, rates, width, generations, parent_carriage):
+def _rollover(trace, origins, busy, rounds, handover, rates, width, generations, parent_carriage, local_packets):
     stride, service = handover
     alive = set(origins)
     results = []
@@ -125,7 +125,7 @@ def _rollover(trace, origins, busy, rounds, handover, rates, width, generations,
             occupied = {j-i for j in busy if j >= i}
             stats = Counter()
             status = intake(trace, i, {}, shifted, stats, rates, width, handover=handover, generation=g,
-                            parent_carriage=parent_carriage, occupied=occupied)
+                            parent_carriage=parent_carriage, occupied=occupied, local_packets=local_packets)
             if status == "timingOnly":
                 status = "timingAndSlots" if stats["fits_independentMaxima"] else "insufficientStageSlots"
             outcome[status] += 1
