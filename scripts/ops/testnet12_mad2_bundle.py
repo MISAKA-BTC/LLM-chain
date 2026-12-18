@@ -37,11 +37,12 @@ def packet_environment(unit, data):
     require(unit in launch.TEMPLATES and actual == expected, "unexpected packet source")
 
 
-def prepare(unit, prior, pins, preview):
+def prepare(unit, prior, pins, preview, *, prepared=None):
     """Verify both profile decoders and the exact earlier per-host preview."""
     require(set(prior) == {"node", "seeder", "profile", "native", "tip"}, "missing ordinary pins")
     check_release(pins)
-    script, identity, stage = reviewed_script(unit, prior["node"], prior["seeder"], prior["profile"], prior["native"])
+    script, identity, stage = reviewed_script(unit, prior["node"], prior["seeder"], prior["profile"], prior["native"],
+                                              prepared=prepared)
     require(sha256(script.encode()).hexdigest() == preview, "wrong prior launcher")
     profile = launch.NEW / f"mad2-{prior['profile']}.json"
     native = subprocess.run([str(ROOT / "misaka-dnsseeder"), "--network-id", "testnet-12", "--check-profile",

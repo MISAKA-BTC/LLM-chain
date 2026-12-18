@@ -30,6 +30,8 @@ class NativeFleet(TestCase):
         self.f.install(unit)
         self.host.local.update(self.f.services[unit])
         self.host.local["launcherSha256"] = digest((launch.NEW / "start-candidate").read_bytes())
+        self.host.fixture.observe.return_value = self.host.local["service"]
+        self.host.fixture.live.return_value = (101, launch.capture((launch.NEW / "start-candidate").read_text()))
         peer = digest(self.host.local["service"]["peer"].encode())
         return worker.Native(unit, peer, self.pins["node"], self.pins["seeder"], self.f.release if live else None)
 
@@ -94,6 +96,24 @@ class NativeFleet(TestCase):
             self.assertEqual(worker.setup.prepare.call_args.kwargs["manifest"], self.manifest.read_bytes())
         self.manifest.write_bytes(b"{}")
         self.assertRaisesRegex(ValueError, "file digest", worker.Native, self.unit, reader.peer, reader.node, reader.seeder, None)
+
+    def test_changed_service_arguments_or_inputs_after_early_review(self):
+        reader = self.start(self.unit, live=False)
+        check = reader.prepared.verify
+        args = (self.unit, reader.node)
+        self.assertRaisesRegex(ValueError, "different ordinary host", check, launch.RELAY, reader.node)
+        with patch.object(launch, "live_arguments", return_value=(101, [b"--reset-db"])):
+            self.assertRaisesRegex(ValueError, "changed live arguments", check, *args)
+        with patch("testnet12_ordinary_service.observation", return_value=self.host.local["service"] | {"importEpoch": 11}):
+            self.assertRaisesRegex(ValueError, "changed ordinary peer", check, *args)
+        for path in (launch.NEW / "start-candidate", launch.OLD / "profile.json", launch.NEW / "kaspad",
+                     launch.OLD / "kaspad", launch.OLD / "start-candidate"):
+            original = path.read_bytes()
+            path.write_bytes(original + b"x")
+            with self.assertRaises(ValueError):
+                check(*args)
+            path.write_bytes(original)
+        self.assertEqual(check(*args), reader.before)
 
     def test_existing_wrong_profile_preserved(self):
         reader = self.start(self.unit)

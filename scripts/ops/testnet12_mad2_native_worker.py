@@ -58,7 +58,8 @@ class Native:
         self.used = False
         self.unit, self.node, self.seeder, self.release = unit, node, seeder, release
         self.state = bundle.service_unit.observe(unit, integrated=False)
-        self.before = launch.inspect_running(unit, launch.CANDIDATE, node)
+        self.prepared = handoff.OrdinaryReview(unit, node)
+        self.before = self.prepared.before
         self.peer = digest(self.before["service"]["peer"].encode())
         require(self.peer == peer and self.state["pid"] > 1 and self.state["generation"], "wrong service")
         private_directory(launch.NEW)
@@ -73,13 +74,6 @@ class Native:
         require(digest(self.manifest) == SERVICE_MANIFEST, "changed public manifest")
         if release is not None:
             bundle.check_release(release)
-        # inspect_running reconstructed the ordinary script from its fixed inputs.
-        path = launch.NEW / "start-candidate"
-        launch.check_file(path, self.before["launcherSha256"])
-        script = path.read_bytes()
-        require(digest(script) == self.before["launcherSha256"], "changed ordinary script")
-        self.script = script.decode()
-        self.args = launch.capture(self.script)
 
     def evaluate(self, raw_tip, activation):
         require(not self.used, "request already consumed")
@@ -105,7 +99,8 @@ class Native:
                         profile=digest(profile), tip=digest(raw_tip))
             identity, boundary = handoff.check_inputs(self.original, native, pins["native"], profile, pins["profile"])
             handoff.check_tip(document(raw_tip), boundary)
-            candidate = handoff.preview(self.unit, self.script, self.args, target, pins["profile"], identity["params"])
+            candidate = handoff.preview(self.unit, self.prepared.script, self.prepared.args, target,
+                                        pins["profile"], identity["params"])
             launch.check_file(target, pins["profile"])
             elapsed = round(1000 * (time.monotonic()-start))
             staged = None
@@ -116,8 +111,8 @@ class Native:
                                tipSha256=pins["tip"], **identity, launcherPreviewSha256=digest(candidate.encode()),
                                activationDaa=activation, diagnosticOnly=True, deploymentAuthorized=False,
                                activationAllowed=False, crossingVerified=False)
-                staged = stage(self.unit, pins, self.release, preview, raw_tip)
-        after = launch.inspect_running(self.unit, launch.CANDIDATE, self.node)
+                staged = stage(self.unit, pins, self.release, preview, raw_tip, prepared=self.prepared)
+        after = self.prepared.verify(self.unit, self.node)
         require(same(after, self.before) and same(self.state, bundle.service_unit.observe(self.unit, integrated=False)),
                 "ordinary service changed")
         return dict(unit=self.unit, pins=pins, native=native.hex(), before=self.before, after=after, staged=staged,

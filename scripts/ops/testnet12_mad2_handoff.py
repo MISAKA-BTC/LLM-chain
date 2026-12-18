@@ -55,9 +55,43 @@ def check_views(report):
     return expected
 
 
-def check_local_sample(unit, node_sha, report):
+class OrdinaryReview:
+    """Single-worker reuse of an already reconstructed script, never a cached RPC observation."""
+    def __init__(self, unit, node_sha):
+        self.unit, self.node = unit, node_sha
+        self.before = launch.inspect_running(unit, launch.CANDIDATE, node_sha)
+        path = launch.NEW / "start-candidate"
+        launch.check_file(path, self.before["launcherSha256"])
+        raw = path.read_bytes()
+        require(sha256(raw).hexdigest() == self.before["launcherSha256"], "changed ordinary script")
+        self.script = raw.decode()
+        self.args = launch.capture(self.script)
+        self.verify(unit, node_sha)
+
+    def verify(self, unit, node_sha):
+        from testnet12_ordinary_service import observation
+        require((unit, node_sha) == (self.unit, self.node), "different ordinary host")
+        # Rehash both binaries, template, original profile and declarations.
+        # Only the shell transformations of the identical inputs were done ahead of time.
+        launch.source_inputs(unit, launch.CANDIDATE, node_sha)
+        pin = self.before["launcherSha256"]
+        require(sha256(self.script.encode()).hexdigest() == pin, "changed ordinary review")
+        launch.check_file(launch.NEW / "start-candidate", pin)
+        pid, args = launch.live_arguments(unit, launch.NEW)
+        require(args == self.args, "changed live arguments")
+        service = observation(unit, pid, args)
+        require(same(service, self.before["service"]) and launch.live_arguments(unit, launch.NEW) == (pid, args)
+                and same(service, observation(unit, pid, args)), "changed ordinary peer or process")
+        return dict(self.before, service=service)
+
+
+def check_local_sample(unit, node_sha, report, *, prepared=None):
     """Bracket a fresh local post-state and Kernel read with process and RPC ownership checks."""
-    local = launch.inspect_running(unit, launch.CANDIDATE, node_sha)
+    def inspect():
+        if prepared is not None:
+            return prepared.verify(unit, node_sha)
+        return launch.inspect_running(unit, launch.CANDIDATE, node_sha)
+    local = inspect()
     service = local["service"]
     expected = check_views(report)
     nodes = report["before"]["nodes"]
@@ -66,7 +100,7 @@ def check_local_sample(unit, node_sha, report):
     with closing(tip_reader.WsRpc(port=PORTS[unit], timeout=120)) as rpc:
         observed = tip_reader.sample(rpc, matches[0], report["before"]["checkpoint"], False)
     require(same(observed, expected), "local_tip_view_changed")
-    require(same(local, launch.inspect_running(unit, launch.CANDIDATE, node_sha)), "local_service_changed")
+    require(same(local, inspect()), "local_service_changed")
     return dict(peerSha256=sha256(service["peer"].encode()).hexdigest(),
                 generationSha256=service["generationSha256"], importEpoch=service["importEpoch"])
 
@@ -102,12 +136,17 @@ def preview(unit, ordinary, args, profile, digest, params):
     return script
 
 
-def reviewed_script(unit, node_sha, seeder_sha, digest, native_sha):
+def reviewed_script(unit, node_sha, seeder_sha, digest, native_sha, *, prepared=None):
     require(all(re.fullmatch("[0-9a-f]{64}", v) and int(v, 16)
                 for v in (node_sha, seeder_sha, digest, native_sha)), "invalid_digest")
-    template, inputs = launch.source_inputs(unit, launch.CANDIDATE, node_sha)
-    args = launch.capture(template)
-    ordinary = launch.transform(unit, template, node_sha, args, inputs)
+    if prepared is None:
+        template, inputs = launch.source_inputs(unit, launch.CANDIDATE, node_sha)
+        args = launch.capture(template)
+        ordinary = launch.transform(unit, template, node_sha, args, inputs)
+        ordinary_args = [a for a in args if a != b"--yes"]
+    else:
+        prepared.verify(unit, node_sha)
+        ordinary, ordinary_args = prepared.script, prepared.args
     launch.check_file(launch.NEW / "start-candidate", sha256(ordinary.encode()).hexdigest())
     profile = launch.NEW / f"mad2-{digest}.json"
     seeder = launch.NEW / "misaka-dnsseeder"
@@ -121,7 +160,7 @@ def reviewed_script(unit, node_sha, seeder_sha, digest, native_sha):
                             env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
     identity, stage = check_inputs(old, native, native_sha, raw, digest)
-    script = preview(unit, ordinary, [a for a in args if a != b"--yes"], profile, digest, identity["params"])
+    script = preview(unit, ordinary, ordinary_args, profile, digest, identity["params"])
     launch.check_file(profile, digest)
     launch.check_file(seeder, seeder_sha, launch.CANDIDATE)
     return script, identity, stage

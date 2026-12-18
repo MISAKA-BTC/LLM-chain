@@ -20,7 +20,7 @@ def _record(preview, release, digest):
                 deploymentAuthorized=False, activationAllowed=False, signingAuthorized=False)
 
 
-def stage(unit, prior, release, preview, tip):
+def stage(unit, prior, release, preview, tip, *, prepared=None):
     """Keep a content-addressed, non-executable copy, never the active start path."""
     require(unit in PORTS and preview["unit"] == unit and sha256(tip).hexdigest() == prior["tip"]
             and prior["tip"] == preview["tipSha256"], "wrong unit or tip receipt")
@@ -29,7 +29,8 @@ def stage(unit, prior, release, preview, tip):
     require(state["pid"] > 1 and state["generation"], "ordinary service unavailable")
     private_directory(bundle.ROOT)
     require(not os.path.lexists(bundle.ROOT / "start-mad2"), "prior integrated launcher; reconcile")
-    script, identity, boundary = bundle.prepare(unit, prior, release, preview["launcherPreviewSha256"])
+    script, identity, boundary = bundle.prepare(unit, prior, release, preview["launcherPreviewSha256"],
+                                                 prepared=prepared)
     check_tip(report, boundary)
     if unit == launch.IBM:
         dispatch.prepare_empty()
@@ -51,7 +52,7 @@ def stage(unit, prior, release, preview, tip):
             "unsafe staged script")
     # Read the actual parent and template last. Any earlier preview can become stale
     # during the two decodes or while copying the script.
-    sample = check_local_sample(unit, prior["node"], report)
+    sample = check_local_sample(unit, prior["node"], report, prepared=prepared)
     expected = dict(unit=unit, sourceCommit=launch.CANDIDATE, binarySha256=prior["node"],
                     seederSha256=prior["seeder"], profileSha256=prior["profile"], nativeSha256=prior["native"],
                     tipSha256=prior["tip"], localSample=sample, launcherPreviewSha256=preview["launcherPreviewSha256"],
