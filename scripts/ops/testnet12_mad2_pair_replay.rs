@@ -3,6 +3,7 @@
 //! Never rewrap or sign the public pair or write a mining candidate. The trial is a PALW
 //! transition at the original parent, not validation of a publishable block.
 mod testnet12_mad2_ballot_replay;
+mod testnet12_mad2_decision_replay;
 mod testnet12_mad2_fold;
 mod testnet12_mad2_native;
 mod testnet12_mad2_opening;
@@ -58,7 +59,8 @@ fn fee(tx: &Transaction, row: &Value) -> Result<u64, String> {
 
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
-    let isolated = args.next_if(|s| s == "--isolated-ballots").is_some();
+    let decisions = args.next_if(|s| s == "--isolated-decisions").is_some();
+    let isolated = !decisions && args.next_if(|s| s == "--isolated-ballots").is_some();
     let [profile, directory, issue, later]: [PathBuf; 4] = args.map(PathBuf::from).collect::<Vec<_>>().try_into().unwrap();
     let profile = read(profile).unwrap();
     check(&profile, "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed");
@@ -199,6 +201,11 @@ fn main() {
         assert_eq!(reserved(&restored), reserved(&state) + exposure);
     }
     let opening = testnet12_mad2_opening::probe(&params, &state, &restored, &data["headers"][1], isolated);
+    if decisions {
+        let result = testnet12_mad2_decision_replay::run(&params, &data["headers"][1], &state, &opening, &models);
+        println!("{result}");
+        return;
+    }
     let reference: Value = serde_json::from_str(include_str!("../../docs/evidence/palw/devnet-seven-1216/registry.json")).unwrap();
     let mut seen = BTreeSet::new();
     let mut classes = vec![];
