@@ -1,5 +1,9 @@
 # Testnet12 初回委員登録の復旧判定
 
+**12月19日 02:19 JST**　[初回委員と参加設定の署名前検査](../evidence/palw/testnet12-fence-30835-rc1/preflight-425.json)。RC3稼働4台で保管先と委員を照合。IBM・seat5・seat7はDAA 32,106の同じ担保記録で16公開鍵を照合、IBMで残る手数料入力と候補の29照会を再検査。別途3台の担保審査結果が一致。既存のbindingは再送せず、署名・登録・投票は未実施。Linux隔離起動で配布候補の設定IDと日程を確認。新設定は未配布。4台の照合後に生成する参加用ファイルと検査したバイト列を照合する。
+
+[再起動後の読取](../../scripts/ops/testnet12_mad2_restart_reader.py)の接続を5b7b54afd5で修正しMacで関連82件成功。切替記録に対応する元の運用コミットを保持し、connect_issuer の戻り値 stage, observe, issuer を同一コンテキストで使う。初回は submission と model_change を省略し、enroll に inputs_channel=issuer を渡す。直接RPCと操作用接続は別に確立する。送信後は原本の submission を渡して新規接続し、同じ observe() で4台の受理を確認する。モデル提案・投票ではさらに model_change=(db, "proposal") または (db, "vote") を指定し、model_peer(issuer, rpc) を使用する。登録前の接続への送信記録の後付け、別案件への流用は禁止。
+
 **12月19日 02:05 JST**　[第1回配備の照合記録](../evidence/palw/testnet12-fence-30835-rc1/cutover-420.json)。選択DAA 32,100で4台を停止。旧版で保存DBを隔離起動しチェックポイント一致を確認。MAD2境界32,101のRC3（d5390e9316）を4台に配備、起動済み。Host95は履歴再構築中（242秒で877/18,803件）。4台の発効一致・委員登録・モデル認可・有償Claimは未確認。再起動や旧版復帰は行わず、再構築後に4台の同一選択枝と境界の子を確認してから登録判定へ進む。
 
 [12月18日 20:37 JST　起動検査の短縮](testnet12-palw-sessions-1218.md#native348)　[初回設定](#native347)の通常版スクリプトの再構成は接続時に行う。入力や実行中のプロセスが変わった場合は結果を破棄する。実4台の検査は未了。
