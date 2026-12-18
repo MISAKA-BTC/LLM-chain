@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 23:34 JST　即時受賞の時計と旧BASE監査](../maintenance/testnet12-palw-sessions-1218.md#award368)　即時受賞の時計は停止、分離契約は公開未発効。MAD2と別に追跡。
+
 [12月18日 23:17 JST　旧Panel報酬と担保](../maintenance/testnet12-palw-sessions-1218.md#income367)　旧契約の成熟、実支払と出金保留解消を追跡。期限変更なし。
 
 [12月18日 23:04 JST　1.7Bの配賦と担保](../maintenance/testnet12-palw-sessions-1218.md#owner366)　[配賦後の確認手順](../maintenance/testnet12-mad2-first-1217.md#owner366)を追加。採掘・決済と保留解消は未実証。

@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 23:34 JST　即時受賞の時計と旧BASE監査](testnet12-palw-sessions-1218.md#award368)　[即時受賞の時計](testnet12-mad2-first-1217.md#award368)を確認。CLI単独試験成功、配布版未反映。
+
 [12月18日 23:17 JST　旧Panel報酬と担保](testnet12-palw-sessions-1218.md#income367)　[旧報酬の再検査](testnet12-mad2-first-1217.md#income367)で予約48件一致、改変19件を拒否。
 
 [12月18日 23:04 JST　1.7Bの配賦と担保](testnet12-palw-sessions-1218.md#owner366)　[配賦・出金保留の検査](testnet12-mad2-first-1217.md#owner366)を追加。Mac回帰393件成功。

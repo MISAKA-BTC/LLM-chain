@@ -4,6 +4,20 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="award368"></a>
+## 即時受賞と旧監査の確認
+
+[次のCLI](../../misaka/apps/cli/src/paid_registration/award_clock.rs)で通常v4の見積が成立した場合は courtBucketAtParent.immediateAwardClock を読む。halted が真なら現時点の親で即時受賞の時計が停止中。currentHold が空でも将来の成立は未確定。実際の受賞では元契約、Final基準、親・候補の時計、裁定、資金と決済を再確認する。現行Linux候補d5390e9316に表示の追加は含まれない。
+
+[旧BASEの調査](testnet12-palw-sessions-1218.md#award368)の再現では、同じ親の3台または4台の状態を使う。公開署名や支出を伴わない読取検査。headers は各台の元ブロックハッシュからRPCヘッダーへの対応表を並べたJSON配列。lifecycle と details は各台の cp と views の配列で、前者は元の親に固定し、後者は後の時点で元契約だけを照合する。services は4台の稼働状況、公開bond、鍵・手数料・設定ファイル各引数の有無を記録し、秘密情報を含めない。
+
+```sh
+"$audit" --legacy-headers "$headers" "$profile" "$capture/native.json" "$capture"/car*.bin > "$result"
+python3 -B scripts/ops/testnet12_legacy_clock.py "$result" "$lifecycle" "$services" "$details"
+```
+
+[元ヘッダーと役務の検査](../../scripts/ops/testnet12_legacy_clock.rs)は選択枝の親状態から通常の監査対象と順番を計算する。[実測照合](../../scripts/ops/testnet12_legacy_clock.py)では監査済み・待機・期限切れを区別する。追加候補について保管主体、役務の独立性、手数料、元モデルの利用可能性を確認し、[通常worker](../../kaspad/src/palw_audit_duty.rs)で入力・出力の再実行に成功した場合のみ受領対象とする。追加の容量監査受領だけでは旧認証の成功を保証しない。
+
 <a id="income367"></a>
 ## 登録者の出金保留の再検査
 

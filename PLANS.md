@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 23:34 JST　即時受賞の時計と旧BASE監査](docs/maintenance/testnet12-palw-sessions-1218.md#award368)　[第2回](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)で署名前の時計表示を統合。成熟停止中の即時受賞と後続認証を区別する。
+
 [12月18日 23:17 JST　旧Panel報酬と担保](docs/maintenance/testnet12-palw-sessions-1218.md#income367)　[第2回の検査](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)で旧契約の成熟再開と新規決済を別に確認する。
 
 [12月18日 23:04 JST　1.7Bの配賦と担保](docs/maintenance/testnet12-palw-sessions-1218.md#owner366)　[配賦後の4台確認](docs/maintenance/testnet12-mad2-first-1217.md#owner366)を追加。初期配賦が空のときはモデルの配賦実効化とJob受付の判定を分ける。

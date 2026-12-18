@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 23:34 JST　即時受賞の時計と旧BASE監査](docs/maintenance/testnet12-palw-sessions-1218.md#award368)　通常v4の即時受賞には成熟時計の再開が必要。旧監査の追加役務と新規有償運転を別に検証する。
+
 [12月18日 23:17 JST　旧Panel報酬と担保](docs/maintenance/testnet12-palw-sessions-1218.md#income367)　旧Panelの報酬43件は成熟待ち。新規1.7Bの決済は未実証。
 
 [12月18日 23:04 JST　1.7Bの配賦と担保](docs/maintenance/testnet12-palw-sessions-1218.md#owner366)　[最初の有償モデル](docs/maintenance/testnet12-mad2-first-1217.md#owner366)は委員未登録で採掘待ち。登録者担保の出金は保留中。

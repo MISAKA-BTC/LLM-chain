@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 23:34 JST　即時受賞の時計と旧BASE監査](testnet12-palw-sessions-1218.md#award368)　[台帳と元ブロック](../evidence/palw/testnet12-fence-30835-rc1/award-clock-368.json)を照合。32,051で3台一致、認可0/7。
+
 [12月18日 23:17 JST　旧Panel報酬と担保](testnet12-palw-sessions-1218.md#income367)　[公開3台](../evidence/palw/testnet12-fence-30835-rc1/panel-income-window-367.json)が32,046で一致。委員未登録、認可0/7。
 
 [12月18日 23:04 JST　1.7Bの配賦と担保](testnet12-palw-sessions-1218.md#owner366)　[3台の観測](../evidence/palw/testnet12-fence-30835-rc1/mad2-owner-capacity-366.json)で32,042が一致。認可0/7。
