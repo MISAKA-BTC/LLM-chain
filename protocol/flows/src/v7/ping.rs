@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod admission;
+
 /// Flow for managing a loop receiving pings and responding with pongs
 pub struct ReceivePingsFlow {
     _ctx: FlowContext,
@@ -41,7 +43,7 @@ impl ReceivePingsFlow {
             let ping = dequeue!(self.incoming_route, Payload::Ping)?;
             debug!("P2P Flows, got ping request with nonce {}", ping.nonce);
             let pong = make_message!(Payload::Pong, PongMessage { nonce: ping.nonce });
-            self.router.enqueue(pong).await?;
+            admission::enqueue(|| self.router.enqueue(pong.clone())).await?;
         }
     }
 }
@@ -89,7 +91,7 @@ impl SendPingsFlow {
             let Some(router) = self.router.upgrade() else {
                 return Err(ProtocolError::ConnectionClosed);
             };
-            router.enqueue(ping).await?;
+            admission::enqueue(|| router.enqueue(ping.clone())).await?;
             let pong = dequeue_with_timeout!(self.incoming_route, Payload::Pong)?;
             if pong.nonce != nonce {
                 return Err(ProtocolError::Other("nonce mismatch between ping and pong"));
