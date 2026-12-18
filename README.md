@@ -12,11 +12,11 @@ Addresses keep the `misaka` technical prefix (`misaka鈥 mainnet, `misakatest鈥
 
 ## Testnet-12
 
-**[Download RC2 for Linux x86-64](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc2)** 路 [Verify and start a node](docs/getting-started/run-node.md) 路 [Files and SHA-256 hashes](docs/operations/releases/testnet12-linux-x86_64.json)
+**[Download RC3 for Linux x86-64](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3)** 路 [Verify and start a node](docs/getting-started/run-node.md) 路 [Files and SHA-256 hashes](docs/operations/releases/testnet12-linux-x86_64.json)
 
-Use all seven files from the same release. RC2 was built from [`26398fcac8`](https://github.com/MISAKA-BTC/LLM-chain/commit/26398fcac8c839ce9d892dd6d7114d800e0df543). It updates pruning recovery and wallet history handling. Use the bundled profile, class declarations and release descriptor. The root `release.json` describes an older network configuration.
+Use all seven files from the same release. RC3 was built from [`d5390e9316`](https://github.com/MISAKA-BTC/LLM-chain/commit/d5390e9316250a653c6dcc225e08e7c2f62485cf). It checks heartbeat selection before counting a block, binds remote miner payouts to block contents, and preserves submissions across restarts. Use the bundled profile, class declarations and release descriptor. The root `release.json` describes an older network configuration.
 
-On December 18, 2026 the four public nodes were running `7ad4e4638`. RC2 uses the same network parameters. You can run a node and test synchronization. Full initial sync remains unverified. Preserve existing databases and wait for verified sync before signing. MAD2 enrollment is pending, so ordinary LLM mining and paid claims remain unavailable.
+On December 19, 2026 the four public nodes were running `7ad4e4638`. RC3 uses the same network parameters. You can run a node and test synchronization. Full initial sync remains unverified. Preserve existing databases and wait for verified sync before signing. MAD2 enrollment is pending, so ordinary LLM mining and paid claims remain unavailable.
 
 [Build from source](docs/getting-started/build.md) 路 [Release history](docs/operations/releases/release-notes-pending.md)
 

@@ -1,5 +1,11 @@
 # Testnet12 更新記録と次回リリース案
 
+## 12月19日　Linux x86-64 参加用 RC3
+
+[配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
+
+ビルド元は `d5390e9316250a653c6dcc225e08e7c2f62485cf`。Heartbeatの選択確認、リモート採掘の支払先と本文の照合、送信記録の復旧を更新しました。Linux回帰327件、保存DBを使った旧版とRC3の起動・再起動・旧版復帰、通常設定での隔離起動を確認しました。公開4台の稼働版は配布時点でRC1です。MAD2の発効、通常のLLM採掘、空DBからの全履歴同期は未確認です。
+
 ## 12月18日　Linux x86-64 参加用 RC2
 
 [配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc2) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
