@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 03:19 JST**　[4台の初回登録・分岐・手数料照合](../evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-448.json)。RC3の選択DAA 32,129、委員未登録、認可0/7。 手数料台帳と署名前の履歴を照合。新しい未合流の枝は未検出。
+
 **12月19日 03:07 JST**　[4台の初回登録照合](../evidence/palw/testnet12-fence-30835-rc1/mad2-dispatch-438.json)。RC3、選択DAA 32,124で委員未登録、採掘認可0/7。担保所有者4件の同意を確認。登録・同意取引をIBMに一度配置した後、別ノードが先に子を生成。両入力は未使用。再署名・再配置・再送なし。
 
 [12月18日 23:40 JST　旧監査の役務照合](testnet12-palw-sessions-1218.md#roles370)　[3台の観測](../evidence/palw/testnet12-fence-30835-rc1/audit-roles-370.json)で追加候補5件、該当役務の稼働0件。

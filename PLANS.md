@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 03:19 JST**　[4台の初回登録・分岐・手数料照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-448.json)。RC3の選択DAA 32,129、委員未登録、認可0/7。 送信記録保護113a65b504は未配備。別ノードの先着・記録更新中の停止を次の統合検査に追加。[復旧時の制限](docs/maintenance/testnet12-mad2-first-1217.md)を維持する。
+
 **12月19日 03:07 JST**　[4台の初回登録照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-dispatch-438.json)。RC3、選択DAA 32,124で委員未登録、採掘認可0/7。担保所有者4件の同意を確認。登録・同意取引をIBMに一度配置した後、別ノードが先に子を生成。両入力は未使用。再署名・再配置・再送なし。 [第2回以降の配備判断](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)。
 
 **12月19日 02:51 JST**　[初回登録と専用取引の競合](docs/evidence/palw/testnet12-fence-30835-rc1/heartbeat-room-434.json)。4台の選択・仮想DAA 32,119が2回一致。IBMの同じ先端で02:50:45は空き、02:51:00には別の専用取引1件、02:51:15に種別50（SeatReadinessProvedV2）を確認。登録時の入力検査は拒否。署名依頼・予約・送信なし。委員未登録、採掘認可0/7。
