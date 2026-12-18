@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+**12月19日 04:40 JST**　[公開4台](docs/maintenance/testnet12-mad2-first-1217.md#audit490)は選択DAA 32,157で一致。初回委員未登録、採掘認可0/7。RC3発効済み。[残りの更新計画とTB1後継鍵の検査](docs/maintenance/testnet12-palw-sessions-1218.md#ordinary489)を更新。次のLinux配布版は未ビルド。
+
+Macで試験用実行ファイル ordinary489/selected の利用終了とハッシュ記録を確認して各実行後に整理。空き容量は12,645,112→12,728,032 KiB、12,643,104→12,726,888 KiB。依存キャッシュ、現行版、台帳、検査記録は保全。04:42 JSTの配布確認ではRC3以降の新しい検証済みLinux配布物はなく、mainとReleaseの変更なし。
+
 **12月19日 04:28 JST**　[初回登録の差分・全件照合](docs/maintenance/testnet12-mad2-first-1217.md#audit486)は公開4台で選択DAA 32,153まで一致。委員未登録、認可0/7。 [TB1の未署名検査](docs/maintenance/testnet12-palw-sessions-1218.md#window485)は4台で成立。後継の時刻条件は未解決。既存RC3で観測し、配備・発効・署名・再送なし。
 
 **12月19日 04:20 JST**　[公開4台の履歴](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-history-478.json)を04:15に選択DAA 32,148まで照合。RC3発効済み、初回委員未登録、採掘認可0/7。[残り2回を目標に2〜4回の配備を想定](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)。[TB1の2世代試算](docs/maintenance/testnet12-palw-sessions-1218.md#cadence479)で進み方による締切のずれを確認。日程未採択。第2回のLinuxビルドは未開始。
