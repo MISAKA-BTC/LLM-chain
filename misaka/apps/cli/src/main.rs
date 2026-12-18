@@ -4546,11 +4546,9 @@ async fn run_cli() -> std::process::ExitCode {
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::SignMad2ServiceBond { reviewed, manifest, slot, approved_message, owner_seed }) => Box::pin(async move {
-            let node = wallet::connect(ctx).await?;
-            let pinned_block = reviewed.resolve_at(&node).await?;
-            let (view, head) = paid_submission::mad2_intake_carriage(&node, pinned_block).await?;
-            let consent = misaka_cli::mad2_enrollment::service::sign(&node.params, &view.state, head.daa_score, &manifest,
-                slot, approved_message, &owner_seed).map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
+            let consent = paid_submission::sign_mad2_service_bond(
+                ctx, reviewed, &manifest, slot, approved_message, &owner_seed,
+            ).await?;
             println!("{}", serde_json::json!(consent));
             Ok(())
         }),

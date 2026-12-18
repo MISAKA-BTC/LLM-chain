@@ -112,8 +112,34 @@ fn members(
     Ok((profile, enrollment, seats))
 }
 
-pub fn sign(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path, slot: u32,
-    approved_message: kaspa_consensus_core::Hash64, owner: &Path) -> Result<SignedConsent> {
+/// Keep the checked message and its signer together while the caller reserves
+/// the exact operation. No nonce or signature is generated during preparation.
+pub struct PreparedConsent {
+    slot: u32,
+    message: kaspa_consensus_core::Hash64,
+    key: ml_dsa_87::MLDSA87KeyPair,
+}
+
+impl PreparedConsent {
+    pub fn sign(&self) -> Result<SignedConsent> {
+        let signature = ml_dsa_87::sign(&self.key.signing_key, &self.message.as_bytes(),
+            mad2_authority::BOND_CONSENT_DOMAIN, randomness()?).map_err(|_| "service consent signature failed")?;
+        Ok(SignedConsent { slot: self.slot, message: self.message, signature_hex: faster_hex::hex_string(signature.as_slice()) })
+    }
+
+    pub fn verify(&self, saved: &SignedConsent) -> Result<()> {
+        if saved.slot != self.slot || saved.message != self.message {
+            return Err("retained consent differs from reviewed slot or message".into());
+        }
+        let bytes = hex(&saved.signature_hex)?.try_into().map_err(|_| "invalid consent signature length")?;
+        ml_dsa_87::verify(&self.key.verification_key, &self.message.as_bytes(), mad2_authority::BOND_CONSENT_DOMAIN,
+            &MLDSA87Signature::new(bytes)).map_err(|_| "retained service consent signature is invalid")?;
+        Ok(())
+    }
+}
+
+pub fn prepare_consent(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path, slot: u32,
+    approved_message: kaspa_consensus_core::Hash64, owner: &Path) -> Result<PreparedConsent> {
     let (_, _, seats) = members(params, state, daa, manifest)?;
     let row = seats.get(slot as usize).ok_or("seat outside roster")?;
     if approved_message.as_bytes() != row.message { return Err("reviewed bond consent differs".into()); }
@@ -121,9 +147,12 @@ pub fn sign(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path
     if state.bond(&row.bond).ok_or("missing reviewed bond")?.pubkey.as_slice() != key.verification_key.as_slice() {
         return Err("service bond owner key differs".into());
     }
-    let signature = ml_dsa_87::sign(&key.signing_key, &row.message, mad2_authority::BOND_CONSENT_DOMAIN, randomness()?)
-        .map_err(|_| "service consent signature failed")?;
-    Ok(SignedConsent { slot, message: approved_message, signature_hex: faster_hex::hex_string(signature.as_slice()) })
+    Ok(PreparedConsent { slot, message: approved_message, key })
+}
+
+pub fn sign(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path, slot: u32,
+    approved_message: kaspa_consensus_core::Hash64, owner: &Path) -> Result<SignedConsent> {
+    prepare_consent(params, state, daa, manifest, slot, approved_message, owner)?.sign()
 }
 
 pub fn review(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path) -> Result<serde_json::Value> {
@@ -157,4 +186,30 @@ pub fn payload(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &P
         payload.extend_from_slice(sig.as_slice());
     }
     Ok((enrollment, payload))
+}
+
+#[cfg(test)]
+mod retained_tests {
+    use super::*;
+
+    #[test]
+    fn stored_owner_consent_must_authenticate_the_same_seat_message_and_signer() {
+        let make = |n:u8| PreparedConsent { slot:2, message:kaspa_consensus_core::Hash64::from_u64_word(12),
+            key:ml_dsa_87::generate_key_pair([n;32]) };
+        let owner = make(1);
+        let saved = serde_json::to_vec(&owner.sign().unwrap()).unwrap();
+        let mut restored: SignedConsent = serde_json::from_slice(&saved).unwrap();
+        owner.verify(&restored).unwrap();
+        assert!(make(2).verify(&restored).is_err());
+        restored.slot = 3;
+        assert!(owner.verify(&restored).is_err());
+        restored.slot = 2;
+        restored.message = kaspa_consensus_core::Hash64::from_u64_word(13);
+        assert!(owner.verify(&restored).is_err());
+        restored.message = owner.message;
+        let mut bytes = hex(&restored.signature_hex).unwrap();
+        bytes[0] ^= 1;
+        restored.signature_hex = faster_hex::hex_string(&bytes);
+        assert!(owner.verify(&restored).is_err());
+    }
 }

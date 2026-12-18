@@ -2342,6 +2342,18 @@ impl Funding {
         Ok(())
     }
 
+    /// Reconstruct the exact fee envelope without signing. The caller verifies
+    /// both the initial result and a retained result against this preparation.
+    pub fn prepare_holder_payment(&self, config: &Config, payload: Vec<u8>)
+        -> Result<kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier, Box<dyn std::error::Error>>
+    {
+        let key = ml_dsa_87::generate_key_pair(seed(&self.payer_seed)?);
+        let entry = UtxoEntry::new(self.output.value, self.output.script_public_key.clone(), self.accepting_daa, false);
+        Ok(kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+            config, &key.verification_key, self.point, &entry, payload, self.fee_cap,
+        )?)
+    }
+
     /// Apply the separately approved operation ceiling as well as the payer's limit.
     pub fn with_fee_ceiling(mut self, ceiling: u64) -> Self {
         self.fee_cap = self.fee_cap.min(ceiling);

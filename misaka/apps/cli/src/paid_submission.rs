@@ -4,6 +4,7 @@ mod reviewed_pin;
 #[cfg(unix)]
 pub(crate) mod model_stop;
 mod tb1_binding_journal;
+mod mad2_first_journal;
 pub(crate) use reviewed_pin::ReviewedBlock;
 pub(crate) mod capital;
 pub(crate) mod input_inspection;
@@ -407,6 +408,42 @@ async fn recheck_committee_before_funding(
     check_committee_tip(head.hash, daa, dag.sink, dag.virtual_daa_score)
 }
 
+// A post-signature RPC failure must not be classified as a pre-signature retry.
+async fn check_first_after_funding(
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    head: &kaspa_rpc_core::RpcHeader, fee: &misaka_cli::paid_hex64::Funding, group: &[Transaction],
+) -> Result<u64, CliError> {
+    check_spendable_fee_input(node, fee).await?;
+    let (_, daa) = misaka_cli::paid_hex64::candidate_clock(&node.client, &node.params, head, fee).await
+        .map_err(|why| error(format!("first fee retained; candidate unavailable after signature: {why}")))?;
+    check_enrollment_at_sink(node, state, head.hash, daa, group).await?;
+    let dag = node.client.get_block_dag_info().await.map_err(error)?;
+    if dag.sink != head.hash || dag.virtual_daa_score != daa {
+        return Err(error("first fee retained; tip or candidate clock changed after signature"));
+    }
+    Ok(daa)
+}
+
+pub(crate) async fn sign_mad2_service_bond(
+    ctx: &Ctx, review: ReviewedBlock, manifest: &Path, slot: u32, approved: Hash64, owner: &Path,
+) -> Result<misaka_cli::mad2_enrollment::service::SignedConsent, CliError> {
+    use misaka_cli::mad2_enrollment::service;
+    let node = wallet::connect(ctx).await?;
+    let pin = review.resolve_at(&node).await?;
+    let (view, head) = mad2_intake_carriage(&node, pin).await?;
+    let Some(first) = mad2_first_journal::First::at(&node.params, pin, view.parent, head.daa_score)? else {
+        return service::sign(&node.params, &view.state, head.daa_score, manifest, slot, approved, owner).map_err(error);
+    };
+    let prepared = service::prepare_consent(&node.params, &view.state, head.daa_score, manifest, slot, approved, owner)
+        .map_err(error)?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pin { return Err(error(MAD2_CURRENT_SINK)); }
+    let saved = first.owner(owner, slot, approved, &prepared)?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pin {
+        return Err(error("committee tip changed; original owner consent retained, no export"));
+    }
+    Ok(saved)
+}
+
 pub async fn fund_mad2_service_bonds(ctx: &Ctx, review: ReviewedBlock, manifest: &Path, signatures: &Path,
     funding: &Path, output: &Path) -> CliResult {
     use kaspa_consensus_core::config::Config;
@@ -425,12 +462,19 @@ pub async fn fund_mad2_service_bonds(ctx: &Ctx, review: ReviewedBlock, manifest:
         &node.params, &view.state, head.daa_score, &carriers, |point| values.get(point).copied(),
     ).map_err(error)?;
     recheck_committee_before_funding(&node, &view.state, &head, &input, &carriers, &values).await?;
-    let [_, consent] = carriers;
-    let transaction = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, consent.payload).map_err(error)?;
+    let first = mad2_first_journal::First::at(&node.params, pinned, view.parent, head.daa_score)?;
+    let [enrollment, consent] = carriers;
+    let (transaction, _) = mad2_first_journal::fund(
+        first.as_ref(), &Config::new(node.params.clone()), funding, input.clone(), consent.payload,
+        mad2_first_journal::Payment::Consent { enrollment: enrollment.payload.clone() },
+    )?;
     let native = Transaction::try_from(transaction.clone()).map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("committee tip changed")); }
     let fee = amount.checked_sub(native.outputs.first().ok_or_else(|| error("missing change"))?.value)
         .ok_or_else(|| error("invalid service bond carrier change"))?;
+    if first.is_some() {
+        check_first_after_funding(&node, &view.state, &head, &input, &[enrollment, native.clone()]).await?;
+    }
     write_new_json(output, &transaction)?;
     println!("{}", serde_json::json!({"transactionId":native.id(),"feeSompi":fee,"outputTransaction":output}));
     Ok(())
@@ -484,10 +528,18 @@ pub async fn fund_mad2_enrollment(
     mad2_enrollment::check_signed_enrollment(
         &node.params, &view.state, head.daa_score, &carriers, |point| values.get(point).copied(),
     ).map_err(error)?;
+    let first = mad2_first_journal::First::at(&node.params, pinned, view.parent, head.daa_score)?;
+    if first.is_some() {
+        let companion = carriers.get(1).ok_or_else(|| error("missing signed first consent"))?;
+        mad2_first_journal::check_companion(&node, &view.state, companion).await?;
+    }
     recheck_committee_before_funding(&node, &view.state, &head, &input, &carriers, &values).await?;
     let consent_id = carriers.get(1).map(Transaction::id);
     let amount = input.output.value;
-    let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, review.payload).map_err(error)?;
+    let (tx, handoff) = mad2_first_journal::fund(
+        first.as_ref(), &Config::new(node.params.clone()), funding, input.clone(), review.payload,
+        mad2_first_journal::Payment::Enrollment { class, container: expected_container_root, consent: carriers.into_iter().nth(1) },
+    )?;
     let change = tx.outputs.first().ok_or_else(|| error("missing enrollment change"))?.value;
     let fee = amount.checked_sub(change).ok_or_else(|| error("invalid enrollment change"))?;
     let id = Transaction::try_from(tx.clone()).map_err(error)?.id();
@@ -495,6 +547,18 @@ pub async fn fund_mad2_enrollment(
     transactions.extend(review.bond_consent);
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during committee enrollment review"));
+    }
+    if let Some(guard) = handoff {
+        let native = transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+        check_work_group_mass(&node.params, &native)?;
+        let [_, companion] = native.as_slice() else { return Err(error("missing first enrollment fee pair")); };
+        mad2_first_journal::check_companion(&node, &view.state, companion).await?;
+        let daa = check_first_after_funding(&node, &view.state, &head, &input, &native).await?;
+        guard.seal()?;
+        let dag = node.client.get_block_dag_info().await.map_err(error)?;
+        if dag.sink != pinned || dag.virtual_daa_score != daa {
+            return Err(error("selected tip changed after first enrollment handoff reservation; no export"));
+        }
     }
     save(output, pinned, &node.params, &serde_json::json!({"point":view.parent,"transactions":transactions}))?;
     println!("{}", serde_json::json!({"transactionId":id,"committeeConsentTransactionId":consent_id,
@@ -2964,6 +3028,7 @@ async fn submit_connected(
     if native.is_empty() || native.iter().any(|tx| tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
         return Err(error("stage has no funded lifecycle group"));
     }
+    mad2_first_journal::reject_individual_send(&node.params, &native)?;
     check_work_group_mass(&node.params, &native)?;
     check_fresh_group(&node.params, &native, stage.fresh_commitment, Some(head.daa_score),
         stage.common_panel_close.is_some() || stage.g14_approval.is_some() || stage.public_final.is_some() || stage.model_admission.is_some())?;
