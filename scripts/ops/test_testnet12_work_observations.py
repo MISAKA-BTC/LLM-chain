@@ -52,3 +52,11 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(self.check(line)["beatsInSelected"], 1)
         with self.assertRaises(ValueError):
             observations(line[:-1], self.base)
+
+    def test_carrier_description_is_not_a_second_beat(self):
+        line = "[palw-heartbeat-miner] heartbeat #12 " + "b"*128
+        carried = line + " carries 1 lifecycle carrier(s)"
+        self.assertEqual(self.check(carried, line + " — granted: its mergeset advanced the clock")["observedBeats"], 1)
+        for rows in ((carried,), (line, line), (carried, carried, line)):
+            with self.assertRaises(ValueError):
+                self.check(*rows)

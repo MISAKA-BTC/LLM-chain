@@ -14,6 +14,7 @@ BEAT = re.compile(r"\[palw-heartbeat-miner\] heartbeat #\d+ " + H + r"\b")
 
 def observations(log, base):
     drops, own, merges, beats = [], [], {}, set()
+    carriers = set()
     for line in log.splitlines():
         if "is disqualified from virtual chain" in line:
             m = DROP.search(line)
@@ -21,8 +22,15 @@ def observations(log, base):
             drops.append(m.groups())
         if "heartbeat #" in line:
             m = BEAT.search(line)
-            require(m and m[1] not in beats, "malformed or repeated heartbeat")
-            beats.add(m[1])
+            require(m, "malformed heartbeat")
+            # The optional carrier count and the slot decision share a
+            # beat number and hash. Only the latter is a role observation.
+            if re.match(r" carries [1-9]\d* lifecycle carrier", line[m.end():]):
+                require(m[1] not in carriers, "repeated carrier observation")
+                carriers.add(m[1])
+            else:
+                require(m[1] not in beats, "repeated heartbeat")
+                beats.add(m[1])
         if "work refused scope=candidate" not in line:
             continue
         m = WORK.search(line)
@@ -35,6 +43,7 @@ def observations(log, base):
             require(src != target and color != "self" and origin == "merge" and (src, target) not in merges,
                     "ambiguous merge")
             merges[src, target] = (color, parent, int(daa))
+    require(carriers <= beats, "carrier without role observation")
     require(Counter(drops) == Counter(own) and len({k for k, *_ in own}) == len(own), "unpaired or repeated refusal")
     return {k: (parent, int(daa)) for k, _, parent, daa in own}, merges, beats
 
