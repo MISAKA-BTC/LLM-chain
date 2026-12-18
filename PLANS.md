@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 14:22 JST**　[TB1再合流とHeartbeatの選択確認](docs/maintenance/testnet12-palw-sessions-1218.md#merge312)。日程算出に使っていない旧版838起点ではEXEC・PANELの凍結位置が必要範囲に入らない。4台復帰後、Blueを進める合流の種類と時計の変化を含めて再評価する。
+
 **12月18日 13:42 JST**　[TB1のBlue通過と有償受付](docs/maintenance/testnet12-palw-sessions-1218.md#cuts311)。親選択2440a0db4dを統合候補に追加。4台復帰後に同一履歴で既存3案と追加2案を比較し、未使用期間での再現性、実際の再合流、資産保護を確認する。
 
 **12月18日 13:18 JST**　[外部採掘の復旧とTB1の必要位置](docs/maintenance/testnet12-palw-sessions-1218.md#restart310)。9dbc44d508までを未配備の候補に追加。4台復帰後、同じ取得履歴で3案の必要位置とReady収容量を再判定する。

@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 14:22 JST**　[TB1再合流とHeartbeatの選択確認](../maintenance/testnet12-palw-sessions-1218.md#merge312)。2ノードで再起動後の合流・送金保持を確認。実際に選択されたTB1計画での起動、4台の再同期、再編、後継任期、採掘と決済の接続は未検証。
+
 **12月18日 13:42 JST**　[TB1のBlue通過と有償受付](../maintenance/testnet12-palw-sessions-1218.md#cuts311)。従来案ではEXEC公開前にPANELが閉じた。追加2案は未採用。異議負荷、ROLE後継、4台の一致と有償経路を実証する。
 
 **12月18日 13:18 JST**　[外部採掘の復旧とTB1の必要位置](../maintenance/testnet12-palw-sessions-1218.md#restart310)。模擬ノードの初回応答前に終了し、再起動後の同一本文の再送を確認。実ネットワークでの採掘・Final・報酬決済は未完了。
