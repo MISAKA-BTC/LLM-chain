@@ -217,6 +217,19 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     let mut ids = BTreeSet::new();
     for params in [p, &configured] {
         for clock in [(d, b), (d + 15, b + 26)] {
+            if let Err(reason) = kaspa_consensus_core::palw_tb1::stage_capacity::Allocation::review(
+                params,
+                state,
+                request.assignment(),
+                &request.plan,
+                clock.1,
+                clock.0,
+                request.terms.evidence_until_exclusive,
+            )
+            .unwrap()
+            {
+                panic!("clock {clock:?} with {lo} candidates: {}", reason.reason())
+            }
             let (accepted, id) = preview_request(&input, params, state, Some(clock), read).unwrap();
             assert_eq!(accepted.assignment(), request.assignment());
             ids.insert(id);
