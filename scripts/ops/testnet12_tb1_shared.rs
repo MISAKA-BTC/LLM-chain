@@ -162,7 +162,7 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     assert_eq!(authorized_ruleset(p), authorized_ruleset(&configured));
     let profile = kaspa_consensus_core::palw_tb1::mad2_first::carrier_profile(&configured, d).unwrap();
     assert_eq!(profile.service_bond_sompi, MAD2);
-    let plan = RecoveryPlan {
+    let overlapping = RecoveryPlan {
         suite: Hash64::from_u64_word(4),
         roster: CommonRecovery::roster(&seats),
         rounds: std::array::from_fn(|i| RecoveryRound {
@@ -172,6 +172,18 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
             freeze_policy: if i == 1 { replay_policy_id(1) } else { Hash64::from_u64_word(5 + i as u64) },
         }),
     };
+    // Both axes are added. Keep PANEL publication before EXEC, ROLE
+    // publication after EXEC freeze, and DAA release windows disjoint.
+    let mut plan = overlapping.clone();
+    for (round, (offsets, begin, end)) in plan.rounds.iter_mut().zip([
+        ([208, 272, 304, 336, 368, 392], 136, 168),
+        ([32, 96, 128, 160, 192, 544], 184, 216),
+        ([408, 472, 504, 536, 568, 592], 232, 264),
+    ]) {
+        round.vss_and_freeze_blue = offsets.map(|n| b + n);
+        round.release_from_daa = d + begin;
+        round.deadline_exclusive_daa = d + end;
+    }
     let mut terms = CommonRoleTerms {
         next_suite: plan.suite,
         next_schedule: CommonRecovery::schedule(&plan),
@@ -216,6 +228,15 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     let read = |o: &TransactionOutpoint| coins.get(format!("{}:{}", o.transaction_id, o.index).as_str()).copied();
     let mut ids = BTreeSet::new();
     for params in [p, &configured] {
+        let mut clash = request.clone();
+        clash.plan = overlapping.clone();
+        clash.terms.next_schedule = CommonRecovery::schedule(&clash.plan);
+        use kaspa_consensus_core::palw_tb1::stage_capacity::{Allocation, AllocationRefusal};
+        assert!(matches!(
+            Allocation::review(params, state, clash.assignment(), &clash.plan, b, d, clash.terms.evidence_until_exclusive).unwrap(),
+            Err(AllocationRefusal::SharedResources)
+        ));
+        assert!(preview_request(&packet(&clash), params, state, Some((d, b)), read).is_err());
         for clock in [(d, b), (d + 15, b + 26)] {
             if let Err(reason) = kaspa_consensus_core::palw_tb1::stage_capacity::Allocation::review(
                 params,
@@ -252,5 +273,5 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     }
     assert_eq!(ids.len(), 1);
     json!({"syntheticSchedule":true,"actualAnchorChecked":false,"sameRulesetAndApprovalId":true,
-        "maxCandidatesWithin4096":lo,"profilesChecked":2,"positiveCases":4,"negativeCases":22})
+        "maxCandidatesWithin4096":lo,"profilesChecked":2,"positiveCases":4,"negativeCases":24,"overlapRejected":true})
 }
