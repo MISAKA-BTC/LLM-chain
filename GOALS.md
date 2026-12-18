@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 22:41 JST　TB1初回復旧の取引競合](docs/maintenance/testnet12-palw-sessions-1218.md#exclusive363)　[第2回](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)で一時DB処理と復旧証明書の競合修正を統合予定。現在のビルドには未収録。
+
 [12月18日 22:28 JST　TB1の未署名復旧案](docs/maintenance/testnet12-palw-sessions-1218.md#preview362)　[配備の見通し](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)は進行中を含む3回目標。公開3台の2案一致、復旧未成立。
 
 [12月18日 22:17 JST　TB1の後継準備と有償承認の時間](docs/maintenance/testnet12-palw-sessions-1218.md#successor361)　通常版234起点で実際に18位置が揃ったものは0。条件付きの比較で後継準備まで枠がある例を確認。実復旧は未成立。

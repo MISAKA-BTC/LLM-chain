@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 22:41 JST　TB1初回復旧の取引競合](testnet12-palw-sessions-1218.md#exclusive363)　[次候補の回帰追加](../evidence/palw/testnet12-fence-30835-rc1/exclusive-scope-363.json)を記録。332件は予定。進行中の候補は327件。
+
 [12月18日 22:28 JST　TB1の未署名復旧案](testnet12-palw-sessions-1218.md#preview362)　[2案のRPC結果](../evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-362.json)を照合。TB1回帰139件合格。署名や発効の判定は未了。
 
 [12月18日 22:17 JST　TB1の後継準備と有償承認の時間](testnet12-palw-sessions-1218.md#successor361)　[実測と仮定の区別](../evidence/palw/testnet12-fence-30835-rc1/tb1-successor-trace-361.json)を確認。MacのTB1回帰67件合格。
