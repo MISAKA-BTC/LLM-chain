@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 20:20 JST　初回発効候補の観測](testnet12-palw-sessions-1218.md#window346)　3台の準備に20.018秒、接続後の候補照合に2.852秒。[実親を固定する手順](testnet12-mad2-first-1217.md#window346)を更新。
+
 [12月18日 20:11 JST　監視設定と7モデルの照合](testnet12-palw-sessions-1218.md#watch345)　発効後は[監視の引き継ぎ](testnet12-mad2-first-1217.md#watch345)を確認。7モデルの詳細を各機で照合する。
 
 [12月18日 20:05 JST　CLI検査前後の資産照合](testnet12-palw-sessions-1218.md#balances344)　[4台の確認項目](testnet12-mad2-first-1217.md#balances344)に報酬出力4件と準備金4件を追加。全資産の検証は別途維持。

@@ -1,5 +1,14 @@
 # Testnet12 初回委員登録の復旧判定
 
+[12月18日 20:20 JST　初回発効候補の観測](testnet12-palw-sessions-1218.md#window346)　通常版での直前観測を短縮。4台への配備権限や発効済みの証跡には使用しない。
+
+<a id="window346"></a>
+### 初回発効候補の取得
+
+1. [配布](#artifacts343)と新旧比較の後、通常版のサービスとピアを全台で再確認する。[connect](../../scripts/ops/testnet12_mad2_window.py) に運用コミット、認証済みのSSH引数、各ピアIDのSHA256を渡す。後二者はunit名で対応付ける。候補が現れる前に一時接続を確立する。[各機の処理](../../scripts/ops/testnet12_mad2_window_worker.py)は非特権でローカルRPCだけを読み、起動後900秒または2,048要求を上限とする。
+2. scan で4台の親・仮想DAA・親集合を照合。[初回限定の条件](#cross319)を満たす明示の A を指定し、capture(channels, original, A) を実行。None は候補なし。結果があっても[4台の再照合](../../scripts/drills/palw_fleet_pin.py)と[設定作成](../../scripts/ops/testnet12_mad2_prepare.py)までで、配備・署名・発効は未実施。通常の＋100更新と区別する。
+3. tip と profile の原本と review を保全し、[新旧のネイティブ読取・起動設定・停止保存](#artifacts343)へ進む。設定作成後に親や候補が動く可能性がある。最終観測と起動設定が同じ親を指すことを確認。観測が失効した場合は停止前に中止し、発効・登録がなければ取り直す。停止後や発効状況が不明な場合は保存した世代と選択状態を先に調べる。
+
 [12月18日 20:11 JST　監視設定と7モデルの照合](testnet12-palw-sessions-1218.md#watch345)　通常版の3台照合済み。4台の新設定での観測は初回発効後。
 
 <a id="watch345"></a>
