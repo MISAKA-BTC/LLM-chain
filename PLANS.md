@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 01:00 JST**　[RC3の事前配置・新旧CLI照合](docs/evidence/palw/testnet12-fence-30835-rc1/stage-402.json)は4台合格。選択DAA 32,080から32,084までの履歴を照合。切替直前の親と発効点は改めて4台で確認する。
+
 **12月19日 00:59 JST**　seat5再起動後に古いピアIDを参照していた読み取り監視を更新。[通常版4台の監視結果](docs/evidence/palw/testnet12-fence-30835-rc1/watch-402.json)は選択DAA 32,084、ブロック、仮想DAA、全7モデルの投票・採掘認可状態が一致。認可0/7。モデル詳細のダイジェストは旧監視の出力対象外。再起動後の引き継ぎ修正 23fedea36d は対象39件成功。RC3は4台に転送済み、切替前。
 
 **12月19日 00:49 JST**　[Linux RC3公開](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3)。main `155afc95fe`、ビルド元 `d5390e9316`。[全7ファイルを公開後に取得しサイズ・SHA256確認](docs/evidence/palw/testnet12-fence-30835-rc1/rc3-public-399.json)。通常設定でのノード参加用。公開4台の稼働版は7ad4e4638。空DBからの全履歴同期、MAD2初回登録、通常LLM採掘と有償Claimは未実証。
