@@ -4,6 +4,14 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="install352"></a>
+### 停止した4台への起動設定反映
+
+1. [停止保存後の照合](#stopped351)を満たしたら、同じ引数で [testnet12_mad2_install.plans](../../scripts/ops/testnet12_mad2_install.py) を呼び、各機の計画を保存する。切替直前の運用コミット、配布物、初回発効点、選択親、設定と起動スクリプト、復旧ペアを照合し、各計画の [cutover.digest](../../scripts/ops/testnet12_mad2_cutover.py) を別に記録する。
+2. [install_fleet.run](../../scripts/ops/testnet12_mad2_install_fleet.py) にunit名をキーとする認証済みSSH接続、運用コミット、計画、独立したハッシュ、各機のDB・サービス保存ディレクトリ名の組、管理端末の新しい所有者専用記録先を渡す。既定は検査のみ。実際の反映時は apply=True を指定する。反映時も各機で停止、保全内容、配布物と設定を再検査する。4台への反映は一括で原子的には行えない。
+3. 設定反映は新しい起動ファイルと追加設定だけを作り、systemdに再読込させる。4台の完了記録と[各機の実効設定](../../scripts/ops/testnet12_mad2_unit.py)、停止継続を照合する。途中失敗時は記録と各機に残ったファイルを保全し、起動や再送をせず状態を調査する。
+4. 設定反映だけでは起動しない。起動後は[実行ファイルと引数](../../scripts/ops/testnet12_mad2_bundle.py)と[4台の選択子と発効](../../scripts/ops/testnet12_mad2_running.py)を確認する。旧任期終了、監視プロセスの存在、設定の一致だけでは初回登録を送信しない。
+
 <a id="stopped351"></a>
 ### 停止保存後の親と状態を検査する
 
