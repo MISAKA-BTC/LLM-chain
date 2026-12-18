@@ -31,6 +31,8 @@ MERGE = INVENTORY.with_name("merge-scope-312.json")
 MERGE_SHA = "f49781fb3e7219c7fb37edfcd15bb6d1646f1e204f95788d49e600dd65bf229e"
 REJOIN = INVENTORY.with_name("rejoin-scope-314.json")
 REJOIN_SHA = "ce36a8c8b6ce318f777892edd065d14fa8a724f43744eeb9aae454d6b4d6bd66"
+TEMPLATE = INVENTORY.with_name("template-scope-325.json")
+TEMPLATE_SHA = "57e10185a93fc78805ad9edf827c3ae87d47bcf98951686cb7c2a6d0db386267"
 TARGETS = {"node": ("kaspad_lib",), "cli": ("misaka_cli", "misaka")}
 # resume-* is the independent change regression. delta-* runs only new
 # names when the two older suites run on the exact same integrated source.
@@ -62,7 +64,7 @@ def prior_names():
 
 def inventory_for(kind):
     if kind.startswith("combined-"):
-        return REJOIN, REJOIN_SHA
+        return TEMPLATE, TEMPLATE_SHA
     if kind == "wire-remote":
         return WIRE, WIRE_SHA
     if kind.startswith(("resume-", "delta-")):
