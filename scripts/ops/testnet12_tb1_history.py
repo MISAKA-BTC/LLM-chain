@@ -67,7 +67,7 @@ def project(report, inputs, *, stretch_percent=100, paid=False, double_blue=Fals
     return dict(result, peers=len(inputs), traceSha256=digest(recent), first=recent[-1], last=recent[0])
 
 
-def paid_closes(preview, recent, complete):
+def paid_closes(preview, recent, complete, *, locate=False):
     """Necessary conditions at real closes, even if another exact VSS anchor was missed.
 
     Use the same complete origins as replay_clock. These counts overlap. Do not
@@ -82,6 +82,7 @@ def paid_closes(preview, recent, complete):
     final_width = preview["paidLimits"]["finalDaa"]
     release, expiry = ex["releaseFromDaa"], ex["deadlineExclusiveDaa"]
     ex_daa, panel_daa, role_daa, distances, final_slack, release_slack = [], [], [], [], [], []
+    final_origins = []
     both_before_release = all_exact = room = final = role_ok = 0
     daas = [row[2] for row in rows]
     for _, blue, daa, _ in rows[:complete]:
@@ -113,6 +114,8 @@ def paid_closes(preview, recent, complete):
         if pub is None or pub + 3 >= len(rows) or daas[pub+3] > daas[a] + final_width:
             continue
         final += 1
+        if locate:
+            final_origins.append(blue)
         if r is not None and daas[r] < daa + role["releaseFromDaa"]:
             role_ok += earliest_publication(rows, r, daa + role["releaseFromDaa"], daa + role["deadlineExclusiveDaa"],
                                             bisect_left(daas, daa + role["deadlineExclusiveDaa"])) is not None
@@ -126,7 +129,8 @@ def paid_closes(preview, recent, complete):
                 pairedTooFewHeaders=sum(n < 9 for n in distances),
                 lastFreezeMinusExecRelease=distribution(release_slack), pairedOriginalRoom=room,
                 pairedRoomAndEarliestFinal=final, withRolePublication=role_ok,
-                includesVssAndReady=False, recoveryProven=False)
+                includesVssAndReady=False, recoveryProven=False,
+                **({"finalOrigins": final_origins} if locate else {}))
 
 
 def paired_after_cut(inputs, point, cut, previews):
@@ -160,15 +164,25 @@ def paired_after_cut(inputs, point, cut, previews):
         if not complete:
             result[name] = {"origins": 0}
             continue
-        view = paid_closes(plan, rows[::-1], complete)
-        joint = joint_final = 0
-        for i, (_, blue, _, _) in enumerate(rows[:complete]):
-            if all(blue + n in positions for c in cuts for n in c):
-                joint += 1
-                joint_final += paid_closes(plan, rows[i:][::-1], 1)["pairedRoomAndEarliestFinal"]
+        view = paid_closes(plan, rows[::-1], complete, locate=True)
+        joint = sum(all(blue + n in positions for c in cuts for n in c) for _, blue, _, _ in rows[:complete])
+        # Report missing positions only where both closes and the earliest
+        # Final fit. Use actual Blue order, not the order of purposes.
+        missing, first = Counter(), Counter()
+        ordered = sorted((offset, purpose) for purpose, offsets in zip(("EXEC", "PANEL"), cuts)
+                         for offset in offsets[:5])
+        for blue in view["finalOrigins"]:
+            gaps = [(offset, purpose) for offset, purpose in ordered if blue + offset not in positions]
+            missing[len(gaps)] += 1
+            if gaps:
+                offset, purpose = gaps[0]
+                first[(offset, purpose)] += 1
         result[name] = dict(origins=complete, pairedCloses=view["exactExecAndPanel"],
                             originalRoom=view["pairedOriginalRoom"], earliestFinal=view["pairedRoomAndEarliestFinal"],
-                            exactTwelve=joint, exactTwelveAndEarliestFinal=joint_final)
+                            exactTwelve=joint, exactTwelveAndEarliestFinal=missing[0],
+                            missingAtEarliestFinal=[dict(missing=n, origins=count) for n, count in sorted(missing.items())],
+                            firstMissingAtEarliestFinal=[dict(offset=n, purpose=p, origins=count)
+                                                         for (n, p), count in sorted(first.items())])
     return dict(fromBlock=rows[0][0], toBlock=rows[-1][0], firstDaa=rows[0][2], lastDaa=rows[-1][2],
                 traceSha256=digest(rows), headers=len(rows), excludedEarlier=len(recent)-len(rows),
                 selectedEdges=len(rows)-1, extraBlue=rows[-1][1]-rows[0][1]-len(rows)+1,

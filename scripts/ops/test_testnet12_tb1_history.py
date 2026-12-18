@@ -95,7 +95,9 @@ class OrdinaryPaidWindowTests(unittest.TestCase):
         self.assertEqual((result["headers"], result["excludedEarlier"]), (27, 13))
         self.assertFalse(result["roleChecked"])
         self.assertEqual(result["trials"]["test"], dict(origins=1, pairedCloses=1, originalRoom=1,
-                                                        earliestFinal=1, exactTwelve=1, exactTwelveAndEarliestFinal=1))
+                                                        earliestFinal=1, exactTwelve=1, exactTwelveAndEarliestFinal=1,
+                                                        missingAtEarliestFinal=[dict(missing=0, origins=1)],
+                                                        firstMissingAtEarliestFinal=[]))
         self.trial["paidLimits"]["finalDaa"] -= 1
         self.assertEqual(self.run_trial()["trials"]["test"]["earliestFinal"], 0)
 
@@ -105,6 +107,8 @@ class OrdinaryPaidWindowTests(unittest.TestCase):
         self.point["blue"] += 1
         trial = self.run_trial()["trials"]["test"]
         self.assertEqual((trial["pairedCloses"], trial["exactTwelve"]), (1, 0))
+        self.assertEqual(trial["missingAtEarliestFinal"], [dict(missing=1, origins=1)])
+        self.assertEqual(trial["firstMissingAtEarliestFinal"], [dict(offset=5, purpose="EXEC", origins=1)])
 
     def test_partial_suffix_is_not_a_failed_window(self):
         self.cut = dict(afterBlock=self.rows[25][0], afterDaa=314)
