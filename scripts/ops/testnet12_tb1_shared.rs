@@ -121,15 +121,23 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, s: &Value, committee:
     assert_eq!(&used, committee);
     let seats4 = roster_seats.try_into().unwrap();
     let keys4 = keys.try_into().unwrap();
-    let baseline = preview(p, state, &coins, seats4, keys4, false);
-    let paid = preview(p, state, &coins, seats4, keys4, true);
-    json!({"preview":baseline,"paidPreview":paid,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
+    let baseline = preview(p, state, &coins, seats4, keys4, TestClock::Capacity);
+    let paid = preview(p, state, &coins, seats4, keys4, TestClock::Paid);
+    let wide = preview(p, state, &coins, seats4, keys4, TestClock::DoubleBlue);
+    json!({"preview":baseline,"paidPreview":paid,"doubleBluePreview":wide,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
         "ordersPerClock":2,"seats":seats,"actualReservations":0})
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestClock {
+    Capacity,
+    Paid,
+    DoubleBlue,
 }
 
 // Unsigned historical preview only. The synthetic anchor, suite and non-PANEL
 // policies are not valid operational inputs. Never emit a request or signature.
-fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, seats: [CommonRoleSeat; 4], keys: [Hash64; 4], paid: bool) -> Value {
+fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, seats: [CommonRoleSeat; 4], keys: [Hash64; 4], test_clock: TestClock) -> Value {
     use kaspa_consensus_core::{
         palw_gc2::capacity_v1::CapacityAnchorV1,
         palw_tb1::{
@@ -180,6 +188,10 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     let mut plan = overlapping.clone();
     // Fixed before replay. Compare the capacity-only baseline to a clock
     // with two selected edges per DAA and no assumption of a longer Final window.
+    // Compare the same DAA and funding terms at four Blue units per
+    // DAA. Only the synthetic offsets change. Never rescale selected scores.
+    let paid = test_clock != TestClock::Capacity;
+    let scale = if test_clock == TestClock::DoubleBlue { 2 } else { 1 };
     let schedule = if paid {
         [
             ([208, 272, 304, 336, 368, 392], 198, 205),
@@ -192,10 +204,13 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
         ([408, 472, 504, 536, 568, 592], 232, 264),
     ] };
     for (round, (offsets, begin, end)) in plan.rounds.iter_mut().zip(schedule) {
-        round.vss_and_freeze_blue = offsets.map(|n| b + n);
+        round.vss_and_freeze_blue = offsets.map(|n| b + n * scale);
         round.release_from_daa = d + begin;
         round.deadline_exclusive_daa = d + end;
     }
+    // One observing child and four binding positions strictly before
+    // the first VSS cut. Probe both sides of the same native bound.
+    let last_blue = plan.rounds.iter().map(|r| r.vss_and_freeze_blue[0]).min().unwrap() - 6;
     let mut terms = CommonRoleTerms {
         next_suite: plan.suite,
         next_schedule: CommonRecovery::schedule(&plan),
@@ -261,7 +276,7 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
             Err(AllocationRefusal::SharedResources)
         ));
         assert!(preview_request(&packet(&clash), params, state, Some((d, b)), read).is_err());
-        for clock in [(d, b), (d + 15, b + 26)] {
+        for clock in [(d, b), (d + 15, last_blue)] {
             if let Err(reason) = kaspa_consensus_core::palw_tb1::stage_capacity::Allocation::review(
                 params,
                 state,
@@ -279,7 +294,7 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
             assert_eq!(accepted.assignment(), request.assignment());
             ids.insert(id);
         }
-        for clock in [(d - 1, b), (d + 16, b), (d, b - 1), (d, b + 27)] {
+        for clock in [(d - 1, b), (d + 16, b), (d, b - 1), (d, last_blue + 1)] {
             assert!(preview_request(&input, params, state, Some(clock), read).is_err());
         }
         for seat in seats {

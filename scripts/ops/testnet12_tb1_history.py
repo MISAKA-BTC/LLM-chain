@@ -50,7 +50,57 @@ def project(report, inputs, *, stretch_percent=100, paid=False):
             and native["copies"] == len(inputs), "different preview parent or peers")
     recent = samples(inputs, point)
     result = replay_clock(preview, recent, stretch_percent)
+    if paid and stretch_percent == 100:
+        result["independentCloseChecks"] = paid_closes(preview, recent, result["complete"])
     return dict(result, peers=len(inputs), traceSha256=digest(recent), first=recent[-1], last=recent[0])
+
+
+def paid_closes(preview, recent, complete):
+    """Necessary conditions at real closes, even if another exact VSS anchor was missed.
+
+    Use the same complete origins as replay_clock. These counts overlap. Do not
+    infer that a registration opened, move a cutoff, or credit an absent close.
+    """
+    rounds = preview["relativeRounds"]
+    ex, panel, role = (rounds[k] for k in ("EXEC", "PANEL", "ROLE"))
+    offsets = [r["vssAndFreezeBlue"][5] for r in (ex, panel, role)]
+    require(0 < offsets[0] < offsets[1], "PANEL must follow EXEC")
+    rows = recent[::-1]
+    by_score = {r[1]: i for i, r in enumerate(rows)}
+    final_width = preview["paidLimits"]["finalDaa"]
+    release, expiry = ex["releaseFromDaa"], ex["deadlineExclusiveDaa"]
+    ex_daa, panel_daa, role_daa, distances, final_slack, release_slack = [], [], [], [], [], []
+    both_before_release = all_exact = room = 0
+    for _, blue, daa, _ in rows[:complete]:
+        a, p, r = (by_score.get(blue + offset) for offset in offsets)
+        for pos, scores in ((a, ex_daa), (p, panel_daa), (r, role_daa)):
+            if pos is not None:
+                scores.append(rows[pos][2] - daa)
+        if a is not None:
+            # The ordinary CLI opens at EXEC close. PANEL cannot publish
+            # before release, even ignoring replay and approval latency.
+            final_slack.append(rows[a][2] - daa + final_width - panel["releaseFromDaa"])
+        if a is None or p is None:
+            continue
+        all_exact += r is not None
+        distances.append(p - a)
+        both_before_release += rows[p][2] < daa + release
+        # Earliest freeze is a+4. The last usable freeze is p-5: batch,
+        # certificate, observing child and Original all precede PANEL close.
+        if p - a >= 9:
+            release_slack.append(rows[p-5][2] - daa - release)
+        if rows[a][2] < daa + release and rows[p][2] < daa + panel["releaseFromDaa"]:
+            room += original_intake_room(rows, a, p, daa + release, daa + expiry) is not None
+    return dict(completeOrigins=complete, exactExec=len(ex_daa), exactPanel=len(panel_daa),
+                exactRole=len(role_daa), exactExecAndPanel=len(distances), allThreeCloses=all_exact,
+                execDaaOffset=distribution(ex_daa), panelDaaOffset=distribution(panel_daa),
+                roleDaaOffset=distribution(role_daa), execToPanelHeaders=distribution(distances),
+                execFinalBeforePanelRelease=sum(v < 0 for v in final_slack),
+                signedFinalMinusPanelRelease=distribution(final_slack),
+                pairedPanelBeforeExecRelease=both_before_release,
+                pairedTooFewHeaders=sum(n < 9 for n in distances),
+                lastFreezeMinusExecRelease=distribution(release_slack), pairedOriginalRoom=room,
+                includesVssAndReady=False, recoveryProven=False)
 
 
 def replay_clock(preview, recent, stretch_percent=100):
@@ -154,9 +204,13 @@ def compare(report, inputs):
 
 
 if __name__ == "__main__":
-    report = json.loads(Path(sys.argv[1]).read_bytes(), object_pairs_hook=unique_object)
+    args = sys.argv[1:]
+    paid = args[:1] == ["--paid-closes"]
+    if paid:
+        args = args[1:]
+    report = json.loads(Path(args[0]).read_bytes(), object_pairs_hook=unique_object)
     peers = []
-    for filename in sys.argv[2:]:
+    for filename in args[1:]:
         with gzip.open(filename, "rt") as stream:
             peers.append(json.load(stream, object_pairs_hook=unique_object))
-    print(json.dumps(compare(report, peers), indent=2))
+    print(json.dumps(project(report, peers, paid=True) if paid else compare(report, peers), indent=2))
