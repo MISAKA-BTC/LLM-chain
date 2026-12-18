@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 05:36 JST**　オフラインの提案と開示、投票期限、保存復元を確認。手数料付き提案の収録、実投票、認可は未達。[4台の照合](testnet12-mad2-first-1217.md#audit505)と[登録後の提案検査](testnet12-palw-sessions-1218.md#opening504)。
+
 **12月19日 05:29 JST**　運用版の回帰452件合格。登録・提案・投票の実収録は未達。[初回登録の照合](testnet12-mad2-first-1217.md#audit501)と[後続の費用検査](testnet12-palw-sessions-1218.md#model503)。
 
 **12月19日 05:24 JST**　公開4台で選択DAA 32,172が一致。TB1運用検査99件合格。未署名案の反復試算で次世代継続0件。実際の役務交代は未検証。[更新計画と4台の履歴](testnet12-palw-sessions-1218.md#handover500)。

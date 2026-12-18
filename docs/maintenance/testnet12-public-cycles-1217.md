@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 05:36 JST**　RC3で初回委員未登録、認可0/7。公開網でのモデル提案は未実施。[4台の照合](testnet12-mad2-first-1217.md#audit505)と[登録後の提案検査](testnet12-palw-sessions-1218.md#opening504)。
+
 **12月19日 05:29 JST**　RC3の4台で委員未登録、認可0/7。元の初回委員登録は保全。[初回登録の照合](testnet12-mad2-first-1217.md#audit501)と[後続の費用検査](testnet12-palw-sessions-1218.md#model503)。
 
 **12月19日 05:24 JST**　RC3発効済み。初回委員未登録、認可0/7。第2回は候補固定前。残り2〜4回を見込む。[更新計画と4台の履歴](testnet12-palw-sessions-1218.md#handover500)。

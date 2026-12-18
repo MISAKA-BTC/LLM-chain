@@ -1,0 +1,75 @@
+{
+  "candidateSha256": "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a",
+  "controllerCheckSha256": "5adbb5eaf87f242bc99d57ce1f12116981ae860c08451f221278093fd328388b",
+  "controllerRejected": [
+    "changed commitment",
+    "changed proposal deadline",
+    "changed proposal generation"
+  ],
+  "controllerViews": [
+    {
+      "miningAuthorized": false,
+      "modelViewSha256": "1ae21bbbb33040483558afe3dba7e7f1e41eeac02742bc0625a34c8766940880",
+      "phase": null,
+      "readDaa": 32122,
+      "selectedDaa": 32121
+    },
+    {
+      "miningAuthorized": false,
+      "modelViewSha256": "8d5d8b7edd58e1343f063641d5be9c87825e678533b732cbce0a101f04edecf3",
+      "phase": "VOTING",
+      "readDaa": 32123,
+      "selectedDaa": 32122
+    },
+    {
+      "miningAuthorized": false,
+      "modelViewSha256": "8d5d8b7edd58e1343f063641d5be9c87825e678533b732cbce0a101f04edecf3",
+      "phase": "VOTING",
+      "readDaa": 36196,
+      "selectedDaa": 32122
+    },
+    {
+      "miningAuthorized": false,
+      "modelViewSha256": "e2dfa6a8fe061abbd69ff454ff5c02a3dc7e39b0551def76123d22f7290a9dac",
+      "phase": "EXPIRED_UNDECIDED",
+      "readDaa": 36197,
+      "selectedDaa": 32122
+    }
+  ],
+  "opening": {
+    "authorized": false,
+    "coldUndoRedo": true,
+    "daa": 32122,
+    "deadlineExclusive": 36197,
+    "evidenceUntilExclusive": 36261,
+    "funded": false,
+    "generation": 1,
+    "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+    "registeredHex64": true,
+    "seats": 4,
+    "signed": false,
+    "stateRoot": "7bdf453b7b9a4db14fc302567d4eff1327ba64c1b4d11a60db65e44bde74a4dba20216201399f90e4bad0ad017bc03586ad7bbd54cf3a20516e113b8751ac554",
+    "votes": 0
+  },
+  "parentTrial": "mad2-pair-replay-495.json",
+  "parentTrialSha256": "4309a526819148e2531b9d2f9215272f81935696d29c040b985d17f805feeb2d",
+  "parentTrialUnchanged": true,
+  "probeSha256": "c876090347a071df34c893b9b79b73fb14ed973d58efd3a1346d6e9561e83633",
+  "rejected": [
+    "no committee",
+    "absent disclosure",
+    "exclusive end reached",
+    "truncated disclosure",
+    "incorrect generation",
+    "past service term",
+    "different descriptor",
+    "different kernel",
+    "repeat opening"
+  ],
+  "reportSha256": "9b021b130753142888a086175c8d1f3c88c3ed8a38929bf7e8ac28837a9ed508",
+  "scope": [
+    "Offline RC3 native admission and selected-state views using a diagnostic ID and unfunded payloads. No signing or dispatch.",
+    "Only the view clock advances at the two deadline samples. No elapsed chain, transport, fee, quorum or live authorization result."
+  ],
+  "sourceCommit": "e80a3c0aa800640e137516993cab0764f266543f"
+}

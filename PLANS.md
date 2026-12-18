@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 05:36 JST**　e80a3c0aa8のMac診断で登録直後の未署名提案と投票期限を検査。既存依存を使用し、コミット検査と診断用のシンボル除去を維持。使用済みの単体診断バイナリのみハッシュ、リンク数、未使用を確認して整理。実空きはKiBで12,616,368→12,711,328、12,600,468→12,695,776。Linux配布版のビルド・配備なし。[4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit505)と[登録後の提案検査](docs/maintenance/testnet12-palw-sessions-1218.md#opening504)。
+
 **12月19日 05:29 JST**　d9c44c3645でモデル提案・投票の手数料署名前と送信依頼前に再確認を追加。公開側はRC3。[初回登録の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit501)と[後続の費用検査](docs/maintenance/testnet12-palw-sessions-1218.md#model503)。
 
 **12月19日 05:24 JST**　09cbf75654で後継世代の解放時刻の重複加算を修正。運用検査99件合格。次のビルド前に初回登録の収録とTB1世代交代を確認する。[更新計画と4台の履歴](docs/maintenance/testnet12-palw-sessions-1218.md#handover500)。
