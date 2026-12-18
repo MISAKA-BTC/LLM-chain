@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 07:00 JST**　残りLinuxビルドと4台配備は各2回を目標、予備込み各2〜4回。次回固定前に初回登録、TB1、旧Qwenの有償EXEC条件を確認。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit539)と[配備計画・有償EXECの条件](docs/maintenance/testnet12-palw-sessions-1218.md#rollout541)。
+
 **12月19日 06:42 JST**　第2回候補に718b308888の未署名時の資金検査を追加。1.7Bと135Mの2枠重複は下限でも不可。各世代の選択親で再検査する。Linux未ビルド。[初回委員の再照合](docs/maintenance/testnet12-mad2-first-1217.md#audit533)と[2モデルの検査](docs/maintenance/testnet12-palw-sessions-1218.md#models531)。
 
 **12月19日 06:29 JST**　RC3配備済み。残りLinuxビルドと4台配備は各2回を目標、予備込み各2〜4回。次回は初回登録の収録条件とTB1日程の確認後に固定。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit526)と[配備計画と隔離結果](docs/maintenance/testnet12-palw-sessions-1218.md#capital527)。

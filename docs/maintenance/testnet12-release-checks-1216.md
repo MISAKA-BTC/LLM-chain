@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 07:00 JST**　Mac CLI通常実行524件成功、既定除外2件のうちQwenの読込1件も別実行で成功。初回委員の読取検査29件成功。公開網での採掘認可と有償Jobは未実証。[公開4台の照合](testnet12-mad2-first-1217.md#audit539)と[配備計画・有償EXECの条件](testnet12-palw-sessions-1218.md#rollout541)。
+
 **12月19日 06:42 JST**　MacのCLI型検査3構成、抽出した資金検査1件、Pythonの公開前検査30件が成功。CLI全体の試験実行とLinux実機は未了。[初回委員の再照合](testnet12-mad2-first-1217.md#audit533)と[2モデルの検査](testnet12-palw-sessions-1218.md#models531)。
 
 **12月19日 06:29 JST**　MAD2回帰455件成功。隔離でBFTの2分岐と資本配賦6点を照合し、改変10例を拒否。公開の委員登録・Jobは未実証。[公開4台の照合](testnet12-mad2-first-1217.md#audit526)と[配備計画と隔離結果](testnet12-palw-sessions-1218.md#capital527)。

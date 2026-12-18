@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 07:00 JST**　公開4台は選択DAA 32,209で一致、初回委員未登録、採掘認可0/7。隔離で認可4件のうち2件が有効なYESと開示資料の照合に成功。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit539)と[配備計画・有償EXECの条件](docs/maintenance/testnet12-palw-sessions-1218.md#rollout541)。
+
 **12月19日 06:42 JST**　公開4台は選択DAA 32,202で一致、認可0/7。試験委員が1.7Bと135Mを可決した隔離分岐は4/7。公開Job未実証。[初回委員の再照合](docs/maintenance/testnet12-mad2-first-1217.md#audit533)と[2モデルの検査](docs/maintenance/testnet12-palw-sessions-1218.md#models531)。
 
 **12月19日 06:29 JST**　公開4台は選択DAA 32,195で一致、委員未登録、認可0/7。BFTの可決・否決と資本配賦を隔離で検査。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit526)と[配備計画と隔離結果](docs/maintenance/testnet12-palw-sessions-1218.md#capital527)。
