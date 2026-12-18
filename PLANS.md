@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日　切替直前の資産確認](docs/maintenance/testnet12-palw-sessions-1218.md#funds349)　[実4台での最終確認](docs/maintenance/testnet12-mad2-first-1217.md#native347)に tracked=q を指定。実際の署名時にも再照合する。
+
 [12月18日 20:37 JST　起動検査の短縮](docs/maintenance/testnet12-palw-sessions-1218.md#native348)　[初回設定の検査](docs/maintenance/testnet12-mad2-first-1217.md#native347)の接続を前倒し。停止保存前後の実親の再照合が必要。
 
 [12月18日　初回設定のVPS検査](docs/maintenance/testnet12-palw-sessions-1218.md#native347)　[設定照合](docs/maintenance/testnet12-mad2-first-1217.md#native347)を実4台・新旧両版で行い、停止前後の選択親を照合する。

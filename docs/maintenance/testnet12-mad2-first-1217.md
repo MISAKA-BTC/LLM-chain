@@ -7,8 +7,8 @@
 <a id="native347"></a>
 ### 初回設定を各機で照合する手順
 
-1. [配布](#artifacts343)と[4台の新旧CLI比較](#transport342)の後、各unit名に対応するSSH引数とピアのハッシュを使う。[window.connect](../../scripts/ops/testnet12_mad2_window.py)と[native_fleet.connect](../../scripts/ops/testnet12_mad2_native_fleet.py)は候補出現前に開く。後者には運用コミット、接続、ピア、通常版ノードとシーダーのハッシュ、release に統合版3本のハッシュ、comparison に比較結果を渡す。release=None は使い捨ての過去候補の予行専用。
-2. [初回限定の条件](#cross319)で明示した A について native_fleet.collect(channels, readers, original, node, seeder, release, A) を実行。None は該当候補なし。使用済みの接続を再使用しない。実親や取込世代が動いた場合は切替を中止し、発効状況と4台を改めて確認する。
+1. [配布](#artifacts343)と[4台の新旧CLI比較](#transport342)の後、各unit名に対応するSSH引数とピアのハッシュを使う。window.connect に[通常版の資産照合](#balances344)と同じ tracked=q を渡す。[window.connect](../../scripts/ops/testnet12_mad2_window.py)と[native_fleet.connect](../../scripts/ops/testnet12_mad2_native_fleet.py)は候補出現前に開く。後者には運用コミット、接続、ピア、通常版ノードとシーダーのハッシュ、release に統合版3本のハッシュ、comparison に比較結果を渡す。release=None は使い捨ての過去候補の予行専用。
+2. [初回限定の条件](#cross319)で明示した A について native_fleet.collect(channels, readers, original, node, seeder, release, A) を実行。None は該当候補なし。[各機の設定検査後](../../scripts/ops/testnet12_mad2_native_fleet.py)に、同じ親で初回登録と同意の手数料入力、報酬出力・準備金、取込世代、候補と委員履歴の再照合が必要。最終確認は一度だけ使用できる。使用済みの接続を再使用しない。実親や取込世代が動いた場合は切替を中止し、発効状況と4台を改めて確認する。
 3. [起動設定の照合](../../scripts/ops/testnet12_mad2_stage.py)で得た結果は非実行の控え。原本と4台の記録を保存し、停止直前と停止保存後にも親を照合する。別工程で切替後に[running.collect](../../scripts/ops/testnet12_mad2_running.py)のキーワード引数として使用する。登録・署名には発効後の確認が必要。
 
 [12月18日 20:20 JST　初回発効候補の観測](testnet12-palw-sessions-1218.md#window346)　通常版での直前観測を短縮。4台への配備権限や発効済みの証跡には使用しない。
