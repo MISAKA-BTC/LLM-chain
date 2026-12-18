@@ -1,0 +1,108 @@
+"""Read-only controller for reconciling the original T12 enrollment.
+
+Supply the independently verified launch records, SSH sessions, source pins
+and prior DAG inventory. Never uses a signer, installer or submission endpoint.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from hashlib import sha256
+from io import BytesIO
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import zipfile
+
+import testnet12_enrollment_audit as audit
+import testnet12_mad2_dispatch as d
+from testnet12_mad2_issuer import HOSTS, UNITS
+from testnet12_mad2_payments import canonical, document, require
+from testnet12_mad2_handoff import same
+import testnet12_mad2_transport as transport
+
+ENTRY = b"""import sys
+from testnet12_enrollment_audit import check_peer
+from testnet12_mad2_payments import canonical, document
+data = document(sys.stdin.buffer.read())
+print(canonical(check_peer(*data['policy'], before=bytes.fromhex(data['before']))).decode())
+"""
+
+
+def reservation(db, stage, expected, checkpoint, packet):
+    """Check all controller rows under the original fee lock, including the separate consent reservation."""
+    req = d.read_record(db.with_name(db.name + ".first-dispatch.json"))
+    require(not os.path.lexists(db.with_name(db.name + ".first-native.json")), "native record requires reconciliation")
+    envelope = d.check_funded_enrollment(packet)
+    txs = envelope["transactions"]
+    ids = [d.transaction_hash(tx, identifier=True) for tx in txs]
+    hashes = [d.transaction_hash(tx) for tx in txs]
+    support = packet["committeeConsent"]
+    require(same(req, d.packet_request(stage, checkpoint, req["virtual"], expected, envelope, ids))
+            and ids == [packet["transactionId"], support["transactionId"]]
+            and support["feeSompi"] == req["fees"][1] and support["inputSompi"] == d.c.CONSENT_INPUT_SOMPI,
+            "different original pair")
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("BEGIN")
+        require(conn.execute("SELECT stage, txid, outpoint, fee FROM reservations ORDER BY stage").fetchall() == [
+                    ("binding", d.BINDING, d.BINDING_INPUT, d.LIMITS["binding"]),
+                    ("enrollment", ids[0], d.ENROLLMENT_INPUT, req["fees"][0])], "different fee reservations")
+        require(conn.execute("SELECT stage, txid, outpoint FROM committee_companion").fetchall() == [
+                    ("enrollment", ids[1], d.c.CONSENT_FEE_INPUT)], "different companion reservation")
+        require(conn.execute("SELECT transaction_json FROM signed_carriers WHERE txid=?", (ids[0],)).fetchall()
+                == [(canonical(txs[0]).decode(),)], "different signed transaction")
+        require(conn.execute("SELECT stage, packet_json FROM admission_packets").fetchall()
+                == [("enrollment", canonical(packet).decode())], "different signed packet")
+    return req, hashes, sha256(canonical(envelope)).hexdigest()
+
+
+def archive(operations, auditor):
+    """Keep deployed operations dependencies separate from the newer reader."""
+    files = transport.sources(operations, once=True)
+    require(len(auditor) == 40 and all(c in "0123456789abcdef" for c in auditor), "invalid audit commit")
+    name = "testnet12_enrollment_audit"
+    path = Path(audit.__file__).resolve()
+    source = subprocess.check_output(["git", "show", f"{auditor}:scripts/ops/{name}.py"], cwd=transport.ROOT)
+    require(path == transport.ROOT / "scripts/ops" / (name + ".py") and source == path.read_bytes()
+            and name not in files, "unpinned audit reader")
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as out:
+        for key, data in sorted(dict(files, **{name: source, "__main__": ENTRY}).items()):
+            out.writestr(zipfile.ZipInfo(key + ".py"), data, compress_type=zipfile.ZIP_DEFLATED)
+    return buf.getvalue()
+
+
+def collect(db, stage, services, policies, models, checkpoint, packet, *, sessions, before, operations, auditor):
+    """Run one read per authenticated host. Do not accept an incomplete or changing observation."""
+    require(set(sessions) == set(HOSTS) and all(sessions.values()) and len({s[-1] for s in sessions.values()}) == 4,
+            "need four independent SSH sessions")
+    require(audit.prior_tips(before), "missing pre-issuance inventory")
+    db = Path(db)
+    require(db.is_file() and db.resolve(strict=True) == db and db.with_name(db.name + ".prepare.lock").is_file(),
+            "missing controller database or preparation lock")
+    d.private_directory(db.parent)
+    data = archive(operations, auditor)
+    command = transport.command(data)
+
+    def read():
+        return reservation(db, stage, services[UNITS["IBM"]], checkpoint, packet)
+
+    def one(host):
+        unit = UNITS[host]
+        policy = [host, stage, req, hashes, services[unit], policies[unit], models]
+        raw = data + canonical(dict(before=before.hex(), policy=policy))
+        result = subprocess.run([*sessions[host], command], input=raw, capture_output=True, timeout=135)
+        require(result.returncode == 0 and 0 < len(result.stdout) <= 65536, f"{host} audit incomplete")
+        return document(result.stdout)
+
+    with d.fee_writer(db, preparing=True):
+        req, hashes, mailbox = read()
+        with ThreadPoolExecutor(4) as pool:
+            rows = dict(zip(HOSTS, pool.map(one, HOSTS), strict=True))
+        require(read() == (req, hashes, mailbox), "controller records changed during audit")
+    verified = audit.reconcile(rows, hashes, mailbox, before=before)
+    trail = verified["result"]["trail"]
+    require(trail["origin"] == checkpoint["block"] and trail["tip"] == verified["result"]["tip"],
+            "wrong reconciliation range")
+    return dict(verified, operationsCommit=operations, auditorCommit=auditor, archiveSha256=sha256(data).hexdigest(),
+                originalDaa=checkpoint["daa"], feesSompi=req["fees"], deadlineExclusive=req["deadlineExclusive"],
+                services=len(rows), resendAuthorized=False)
