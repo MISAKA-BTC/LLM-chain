@@ -87,13 +87,13 @@ def prior_tips(raw):
     return tips
 
 
-def history(peer, start, sink, ids, hashes, *, before=None):
+def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
     """Verify every acceptance root and body, including merges and the unaccepted tip."""
     require(len(ids) == len(hashes) == len(set(ids)) == len(set(hashes)) == 2
             and all(digest64(h) for h in [start, sink, *ids, *hashes]) and start != sink, "invalid scope")
     prior_inventory = prior_tips(before)
     cut = frontier(peer, sink)
-    bodies, known = {}, set()
+    bodies, known, commitments = {}, set(), {}
 
     def body(key):
         require(digest64(key), "invalid block")
@@ -120,14 +120,28 @@ def history(peer, start, sink, ids, hashes, *, before=None):
                         and block["header"]["daaScore"] == prior_row["daa"]
                         and block["header"]["blueScore"] == prior_row["blue"]
                         and len(leaves) == prior_row["txs"], "changed pre-issuance tip")
+            header = block["header"]
+            commitments[key] = sha256(canonical([key, header["daaScore"], header["hashMerkleRoot"],
+                                                 header["acceptedIdMerkleRoot"], header["parentsByLevel"][0],
+                                                 block["verboseData"]["selectedParentHash"]])).hexdigest()
             # Drop transaction bodies after verifying them, including large merged blocks.
             bodies[key] = (block["header"]["acceptedIdMerkleRoot"], block["verboseData"],
                            block["header"]["parentsByLevel"][0])
         return bodies[key]
 
-    prior, origin, _ = body(start)
+    # A prefix comes only from the controller's independently pinned four-peer
+    # receipt. Re-read the boundary body. Never infer continuity from DAA.
+    anchor = start if prefix is None else prefix["tip"]
+    prior, origin, _ = body(anchor)
     require(origin["isChainBlock"] is True, "origin is off chain")
-    cursor, seen, count = start, {start}, 0
+    if prefix is None:
+        chain = sha256(canonical(["T12/enrollment/trail/v1", ids, hashes, commitments[start]])).hexdigest()
+        previous = dict(edges=0, bodies=0, acceptedIdsChecked=0)
+    else:
+        require(prefix["origin"] == start and anchor != start and prefix["tipCommitment"] == commitments[anchor],
+                "changed history checkpoint")
+        chain, previous = prefix["chainSha256"], prefix
+    cursor, seen, count = anchor, {anchor}, 0
     while cursor != sink:
         page = peer.call("getVirtualChainFromBlock", dict(startHash=cursor, includeAcceptedTransactionIds=True,
                                                          minConfirmationCount=None))
@@ -142,8 +156,11 @@ def history(peer, start, sink, ids, hashes, *, before=None):
             accepted = group["acceptedTransactionIds"]
             require(isinstance(accepted, list) and set(ids).isdisjoint(accepted), "possible acceptance, inspect original")
             require(chained(prior, accepted) == current, "acceptance commitment")
-            for source in [*view["mergeSetBluesHashes"], *view["mergeSetRedsHashes"]]:
+            blues, reds = view["mergeSetBluesHashes"], view["mergeSetRedsHashes"]
+            for source in [*blues, *reds]:
                 body(source)
+            chain = sha256(canonical([chain, commitments[key], accepted,
+                                      [commitments[h] for h in blues], [commitments[h] for h in reds]])).hexdigest()
             prior, cursor = current, key
             count += len(accepted)
     # Walk all local body tips down to the verified past. A side tip can have
@@ -177,13 +194,19 @@ def history(peer, start, sink, ids, hashes, *, before=None):
     current = dict(cut, tips=sorted(set(cut["tips"]) - known))
     # Preserve the local inventory separately. Nodes can retain different
     # historical branches, but must agree on the whole post-issuance view.
-    return dict(origin=start, tip=sink, edges=len(seen)-1, bodies=len(bodies)-len(known), acceptedIdsChecked=count,
+    # Never accumulate side inventories across snapshots. Only a receipt with
+    # a clean frontier can be reused. The anchor is read twice, counted once.
+    return dict(origin=start, tip=sink, segmentStart=anchor, tipCommitment=commitments[sink],
+                chainSha256=chain, segmentEdges=len(seen)-1, segmentBodies=len(bodies)-len(known),
+                edges=previous["edges"]+len(seen)-1,
+                bodies=previous["bodies"]+len(bodies)-len(known)-int(prefix is not None),
+                acceptedIdsChecked=previous["acceptedIdsChecked"]+count,
                 priorTips=sorted(known),
                 matchedTransactions=0, resendAuthorized=False, sideBodies=len(side), priorJunctions=len(anchors), bodyTips=len(current["tips"]),
                 frontierSha256=sha256(canonical(current)).hexdigest(), sideSha256=sha256(canonical([sorted(side), sorted(anchors)])).hexdigest())
 
 
-def check_peer(host, stage, req, hashes, expected, policy, models, before=None):
+def check_peer(host, stage, req, hashes, expected, policy, models, before=None, prefix=None):
     """Run locally on one pinned service. The IBM mailbox is examined twice under the issuer lock."""
     from contextlib import closing, nullcontext
     from palw_fleet_pin import identity, read_checkpoint
@@ -218,7 +241,7 @@ def check_peer(host, stage, req, hashes, expected, policy, models, before=None):
                     and all(node[k] == expected[k] for k in follow.gate.IDENTITY)
                     and cp["parentStateRoot"] == cp["palwCommitment"], "unexpected checkpoint")
             tip = cp["block"]
-            trail = history(peer, origin, tip, req["transactionIds"], hashes, before=before)
+            trail = history(peer, origin, tip, req["transactionIds"], hashes, before=before, prefix=prefix)
             prior = trail.pop("priorTips")
             original = follow.selected(peer, origin)
             require(all(original[k] == req["point"][k] for k in ("parent", "daa", "palwCommitment", "block"))

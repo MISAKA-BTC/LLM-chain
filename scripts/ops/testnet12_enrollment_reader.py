@@ -24,7 +24,7 @@ ENTRY = b"""import sys
 from testnet12_enrollment_audit import check_peer
 from testnet12_mad2_payments import canonical, document
 data = document(sys.stdin.buffer.read())
-print(canonical(check_peer(*data['policy'], before=bytes.fromhex(data['before']))).decode())
+print(canonical(check_peer(*data['policy'], before=bytes.fromhex(data['before']), prefix=data['prefix'])).decode())
 """
 
 
@@ -71,7 +71,31 @@ def archive(operations, auditor):
     return buf.getvalue()
 
 
-def collect(db, stage, services, policies, models, checkpoint, packet, *, sessions, before, operations, auditor):
+def checkpoint_trail(raw, trusted_sha256, scope, origin, hashes, mailbox):
+    """Accept only an independently pinned output from a prior full fleet read."""
+    require(type(raw) is bytes and 0 < len(raw) <= 65536 and sha256(raw).hexdigest() == trusted_sha256,
+            "wrong receipt digest")
+    prior = document(raw)
+    result = prior["result"]
+    trail = result["trail"]
+    seal = dict(hashes=hashes, mailboxSha256=mailbox, nativeIntentObserved=False,
+                childPointerObserved=False, resendAuthorized=False)
+    require(prior["scopeSha256"] == scope and prior["services"] == 4 and prior["resendAuthorized"] is False
+            and set(prior["priorTipsByHost"]) == set(HOSTS) and same(prior["seal"], seal)
+            and result["phase"] == "boundary_only" and result["ownerCount"] == 4
+            and result["authorized"] == 0 and result["inputs"] == 2
+            and trail["resendAuthorized"] is False and trail["matchedTransactions"] == 0
+            and trail["sideBodies"] == trail["priorJunctions"] == 0 and trail["bodyTips"] == 1
+            and trail["origin"] == origin and trail["tip"] == result["tip"] != origin
+            and audit.digest64(trail["tip"]) and trail["edges"] > 0 and trail["bodies"] > trail["edges"]
+            and all(d.gate.uint(trail[k]) for k in ("edges", "bodies", "acceptedIdsChecked"))
+            and all(type(trail[k]) is str and len(trail[k]) == 64 and all(c in "0123456789abcdef" for c in trail[k])
+                    for k in ("chainSha256", "tipCommitment")), "ineligible history checkpoint")
+    return {k: trail[k] for k in ("origin", "tip", "tipCommitment", "chainSha256", "edges", "bodies", "acceptedIdsChecked")}
+
+
+def collect(db, stage, services, policies, models, checkpoint, packet, *, sessions, before, operations, auditor,
+            prior_receipt=None, trusted_sha256=None):
     """Run one read per authenticated host. Do not accept an incomplete or changing observation."""
     require(set(sessions) == set(HOSTS) and all(sessions.values()) and len({s[-1] for s in sessions.values()}) == 4,
             "need four independent SSH sessions")
@@ -89,13 +113,18 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
     def one(host):
         unit = UNITS[host]
         policy = [host, stage, req, hashes, services[unit], policies[unit], models]
-        raw = data + canonical(dict(before=before.hex(), policy=policy))
+        raw = data + canonical(dict(before=before.hex(), policy=policy, prefix=prefix))
         result = subprocess.run([*sessions[host], command], input=raw, capture_output=True, timeout=135)
         require(result.returncode == 0 and 0 < len(result.stdout) <= 65536, f"{host} audit incomplete")
         return document(result.stdout)
 
     with d.fee_writer(db, preparing=True):
         req, hashes, mailbox = read()
+        require((prior_receipt is None) == (trusted_sha256 is None), "incomplete receipt pin")
+        scope = sha256(canonical(["T12/enrollment/audit/v1", stage, services, models, req, hashes, mailbox,
+                                  sha256(before).hexdigest(), operations, sha256(data).hexdigest()])).hexdigest()
+        prefix = None if prior_receipt is None else checkpoint_trail(
+            prior_receipt, trusted_sha256, scope, checkpoint["block"], hashes, mailbox)
         with ThreadPoolExecutor(4) as pool:
             rows = dict(zip(HOSTS, pool.map(one, HOSTS), strict=True))
         require(read() == (req, hashes, mailbox), "controller records changed during audit")
@@ -103,6 +132,9 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
     trail = verified["result"]["trail"]
     require(trail["origin"] == checkpoint["block"] and trail["tip"] == verified["result"]["tip"],
             "wrong reconciliation range")
-    return dict(verified, operationsCommit=operations, auditorCommit=auditor, archiveSha256=sha256(data).hexdigest(),
+    require(trail["segmentStart"] == (checkpoint["block"] if prefix is None else prefix["tip"]),
+            "wrong segment boundary")
+    return dict(verified, scopeSha256=scope, priorReceiptSha256=trusted_sha256,
+                operationsCommit=operations, auditorCommit=auditor, archiveSha256=sha256(data).hexdigest(),
                 originalDaa=checkpoint["daa"], feesSompi=req["fees"], deadlineExclusive=req["deadlineExclusive"],
                 services=len(rows), resendAuthorized=False)

@@ -27,6 +27,62 @@ class Audit(TestCase):
     def scan(self, first=None, signed=None):
         return audit.history(self.chain.peer, h(1), h(4), [first or h(31), h(32)], [signed or h(33), h(34)])
 
+    def segment(self, tip, prefix=None):
+        self.dag.update(sink=tip, tipHashes=[tip], virtualParentHashes=[tip])
+        return audit.history(self.chain.peer, h(1), tip, [h(31), h(32)], [h(33), h(34)], prefix=prefix)
+
+    def test_split_on_either_side_of_merge_matches_full_history(self):
+        full = self.segment(h(4))
+        for anchor in (h(2), h(3)):
+            prefix = self.segment(anchor)
+            row = self.segment(h(4), prefix)
+            self.assertEqual(row["segmentStart"], anchor)
+            for k in ("edges", "bodies", "acceptedIdsChecked", "chainSha256", "tipCommitment"):
+                self.assertEqual(row[k], full[k])
+            self.assertEqual(row["segmentEdges"] + prefix["edges"], full["edges"])
+            self.assertEqual(row["segmentBodies"] + prefix["bodies"], full["bodies"] + 1)
+            self.assertFalse(row["resendAuthorized"])
+
+    def test_resume_rejects_reorg_and_changed_anchor(self):
+        prefix = self.segment(h(2))
+        anchor = self.chain.blocks[h(2)]
+        anchor["verboseData"]["isChainBlock"] = False
+        self.assertRaisesRegex(ValueError, "off chain", self.segment, h(4), prefix)
+        anchor["verboseData"]["isChainBlock"] = True
+        anchor["header"]["acceptedIdMerkleRoot"] = h(90)
+        self.assertRaisesRegex(ValueError, "changed history", self.segment, h(4), prefix)
+
+    def test_resume_rechecks_merged_transaction_and_side_frontier(self):
+        prefix = self.segment(h(2))
+        self.chain.blocks[h(5)]["transactions"][0]["mass"] += 1
+        self.assertRaisesRegex(ValueError, "transaction data", self.segment, h(4), prefix)
+        self.chain.blocks[h(5)]["transactions"][0]["mass"] -= 1
+        self.add_side()
+        self.chain.blocks[h(6)]["transactions"][0]["mass"] += 1
+        with self.assertRaisesRegex(ValueError, "transaction data"):
+            audit.history(self.chain.peer, h(1), h(4), [h(31), h(32)], [h(33), h(34)], prefix=prefix)
+
+    def test_long_path_preserves_each_segment_budget(self):
+        parent = h(4)
+        for n in range(5, 525):
+            key = f"{n:0128x}"
+            block = self.chain.blocks[key] = deepcopy(self.chain.blocks[h(4)])
+            block["header"].update(hash=key, parentsByLevel=[[parent]], daaScore=31900+n,
+                                   acceptedIdMerkleRoot=audit.chained(
+                                       self.chain.blocks[parent]["header"]["acceptedIdMerkleRoot"], [h(99)]))
+            block["verboseData"].update(hash=key, selectedParentHash=parent, mergeSetBluesHashes=[parent])
+            block["transactions"][0]["verboseData"]["blockHash"] = key
+            self.chain.pages[parent] = dict(removedChainBlockHashes=[], addedChainBlockHashes=[key],
+                acceptedTransactionIds=[dict(acceptingBlockHash=key, acceptedTransactionIds=[h(99)])])
+            parent = key
+        self.assertRaisesRegex(ValueError, "body budget", self.segment, parent)
+        for cut in (128, 384):
+            row = self.segment(parent, self.segment(f"{cut:0128x}"))
+            self.assertEqual((row["edges"], row["bodies"], row["acceptedIdsChecked"]), (523, 525, 525))
+            if cut == 128:
+                expected = row["chainSha256"]
+            self.assertEqual(row["chainSha256"], expected)
+
     def test_absence_including_merged_bodies_is_not_a_retry(self):
         row = self.scan()
         self.assertEqual((row["edges"], row["bodies"], row["acceptedIdsChecked"]), (3, 5, 5))

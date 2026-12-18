@@ -40,3 +40,40 @@ class Controller(TestCase):
                     self.assertRaisesRegex(ValueError, "different", self.read)
                     backup.backup(db)
                     self.read()
+
+
+class Receipt(TestCase):
+    def setUp(self):
+        self.ids = ["a1"*64, "a2"*64]
+        self.scope, self.mailbox, self.origin = "00"*32, "11"*32, "22"*64
+        seal = dict(hashes=self.ids, mailboxSha256=self.mailbox, nativeIntentObserved=False,
+                    childPointerObserved=False, resendAuthorized=False)
+        trail = dict(origin=self.origin, tip="33"*64, edges=8, bodies=10, acceptedIdsChecked=12,
+                     tipCommitment="44"*32, chainSha256="55"*32, matchedTransactions=0,
+                     resendAuthorized=False, sideBodies=0, priorJunctions=0, bodyTips=1)
+        result = dict(trail=trail, tip=trail["tip"], phase="boundary_only", ownerCount=4, inputs=2, authorized=0)
+        self.report = dict(scopeSha256=self.scope, seal=seal, services=4, result=result,
+                           priorTipsByHost={k: [] for k in reader.HOSTS}, resendAuthorized=False)
+
+    def read(self, pin=None):
+        raw = reader.canonical(self.report)
+        return reader.checkpoint_trail(raw, pin or reader.sha256(raw).hexdigest(), self.scope,
+                                       self.origin, self.ids, self.mailbox)
+
+    def test_require_independent_digest_and_matching_scope(self):
+        self.assertEqual(self.read()["edges"], 8)
+        self.assertRaisesRegex(ValueError, "receipt digest", self.read, "ef"*32)
+        self.scope = "aa"*32
+        self.assertRaisesRegex(ValueError, "ineligible", self.read)
+
+    def test_no_checkpoint_after_change_or_unresolved_fork(self):
+        result = self.report["result"]
+        for row, key, changed in [(self.report, "services", 3), (self.report["seal"], "nativeIntentObserved", True),
+                                  (result, "authorized", 1), (result, "inputs", 1), (result, "tip", "aa"*64),
+                                  (result["trail"], "origin", "01"*64), (result["trail"], "sideBodies", 1),
+                                  (result["trail"], "priorJunctions", 1), (result["trail"], "bodyTips", 2),
+                                  (result["trail"], "resendAuthorized", True), (result["trail"], "edges", True)]:
+            with self.subTest(key=key):
+                old, row[key] = row[key], changed
+                self.assertRaisesRegex(ValueError, "ineligible", self.read)
+                row[key] = old
