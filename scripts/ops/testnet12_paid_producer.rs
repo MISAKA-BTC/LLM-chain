@@ -1,0 +1,203 @@
+//! Read-only, before first enrollment. Usage: probe profile.json native.json car*.bin
+//! Recheck the ordinary RPC inventory using a later selected child's committed state.
+//! Exercise only the budget engine in memory. No signing or model authorization.
+mod testnet12_mad2_native;
+use kaspa_consensus_core::{
+    Hash64,
+    config::params::palw_t12_shipped_params,
+    palw_mode_v2::PalwConsensusMode,
+    palw_producer_v2::{PalwProducerClassHoldV1, palw_producer_class_hold_v1},
+    palw_state_v2::{PalwBondStatusV2, palw_bond_producer_floor_shortfall_v1},
+    palw_tb1::common_role::funded_common_candidates,
+    palw_user_status_v1::{palw_capital_assignment_json_v1, palw_model_allocation_with_network_v1},
+    palw_user_views_v1::palw_bond_key_text_v1 as name,
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use testnet12_mad2_native::{check, cold, native_header};
+
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let profile = std::fs::read(args.next().unwrap()).unwrap();
+    check(&profile, "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9");
+    let p = palw_t12_shipped_params().override_params(serde_json::from_slice(&profile).unwrap()).unwrap();
+    let PalwConsensusMode::ConsensusV2(b) = &p.palw_consensus_mode else { panic!() };
+    let d: Value = serde_json::from_slice(&std::fs::read(args.next().unwrap()).unwrap()).unwrap();
+    let parent = native_header(&d["header"]);
+    let child = native_header(&d["child"]);
+    assert!(child.direct_parents().contains(&parent.hash));
+    let s = &d["sample"];
+    let cp = &s["cp"];
+    assert_eq!(cp["block"], json!(parent.hash));
+    assert_eq!(cp["daa"], parent.daa_score);
+    assert_eq!(cp["blue"], parent.blue_score);
+    assert_eq!(cp["palwCommitment"], json!(parent.palw_state_root));
+    assert_eq!(cp["utxoCommitment"], json!(parent.utxo_commitment));
+    let car = &d["carriage"];
+    assert_eq!(car["parent"], cp["block"]);
+    assert_eq!(car["root"], json!(child.palw_state_root));
+    let mut copies = 0;
+    let mut bytes = Vec::new();
+    for path in args {
+        let raw = std::fs::read(path).unwrap();
+        assert_eq!(car["bytes"], raw.len());
+        check(&raw, car["sha256"].as_str().unwrap());
+        if copies == 0 {
+            bytes = raw;
+        } else {
+            assert!(bytes == raw);
+        }
+        copies += 1;
+    }
+    assert!(matches!(copies, 3 | 4));
+    let state = cold(&p, &bytes, child.palw_state_root);
+    let pt = state.last_point().unwrap();
+    assert_eq!((pt.block, pt.daa_score, pt.blue_score), (parent.hash, parent.daa_score, parent.blue_score));
+    let reference: Value = serde_json::from_str(include_str!("../../docs/evidence/palw/devnet-seven-1216/registry.json")).unwrap();
+    let item = reference["classes"].as_array().unwrap().iter().find(|r| r["label"] == "SmolLM2-135M").unwrap();
+    let id: Hash64 = serde_json::from_value(item["classId"].clone()).unwrap();
+    let class = state.class(&id).unwrap();
+    assert_eq!(json!(class.artifact_root), item["artifactRoot"]);
+    let owner = class.registrant_bond.unwrap();
+    assert_eq!(s["admission"]["model"]["activeContainerRegistrantBond"], name(&owner));
+    let virtual_daa = cp["virtualDaa"].as_u64().unwrap();
+    let now = virtual_daa.max(pt.daa_score + 1);
+    assert_eq!(cp["nowDaa"], now);
+    let cut = p.palw_current_protocol_cut();
+    assert!(matches!(
+        palw_producer_class_hold_v1(&state, id, virtual_daa, p.palw_common_admission_active_at(virtual_daa), cut),
+        Some(PalwProducerClassHoldV1::MiningAuthorityNotEnrolled)
+    ));
+    assert_eq!(s["allocation"], palw_model_allocation_with_network_v1(&state, &b.state, None, now, Some(&p)).unwrap());
+    let coins = &s["coins"];
+    assert_eq!(coins["sink"], cp["block"]);
+    assert_eq!(coins["virtualDaa"], virtual_daa);
+    let balances: BTreeMap<_, _> = coins["outpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|coin| {
+            assert_eq!(coin["present"], true);
+            (coin["outpoint"].as_str().unwrap(), coin["amount"].as_u64().unwrap())
+        })
+        .collect();
+    let facts = s["facts"].as_array().unwrap();
+    assert_eq!(balances.len(), facts.len());
+    let table: BTreeMap<_, _> = state.bonds_iter().map(|(key, row)| (name(key), (key, row))).collect();
+    let mut known = BTreeSet::new();
+    for f in facts {
+        let bond = f["bond"].as_str().unwrap();
+        assert!(known.insert(bond));
+        let (k, row) = table[bond];
+        assert_eq!(json!(row.operator_id), f["bondOperatorId"]);
+        assert_eq!(row.collateral, f["bondCollateral"]);
+        assert!(balances[bond] >= row.collateral);
+        let key_hex: String = row.pubkey.iter().map(|b| format!("{b:02x}")).collect();
+        check(&serde_json::to_vec(&key_hex).unwrap(), f["keyDigest"].as_str().unwrap());
+        assert_eq!(
+            palw_bond_producer_floor_shortfall_v1(&state, &b.state, k, virtual_daa).unwrap_or(0),
+            f["bondProducerFloorShortfall"]
+        );
+        assert_eq!(palw_capital_assignment_json_v1(&state, &b.state, k, now).unwrap(), f["capital"]);
+    }
+    let mut pool_sizes = vec![];
+    for pool in std::iter::once(&s["pool"]).chain(s["probes"].as_array().unwrap()) {
+        let exposure = pool["exposureSompi"].as_u64().unwrap();
+        let eligible = funded_common_candidates(&p, &state, exposure, 4096, |o| {
+            balances.get(format!("{}:{}", o.transaction_id, o.index).as_str()).copied()
+        })
+        .unwrap();
+        let actual: BTreeMap<_, _> = eligible.iter().map(|x| (name(&x.bond), json!(x.operator))).collect();
+        let expected: BTreeMap<_, _> = pool["seats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| (format!("{}:{}", x["transactionId"].as_str().unwrap(), x["index"].as_u64().unwrap()), x["operator"].clone()))
+            .collect();
+        assert_eq!(expected.len(), pool["seats"].as_array().unwrap().len());
+        assert_eq!(actual, expected);
+        assert_eq!(actual.len() + 1, facts.len());
+        assert!(!actual.contains_key(&name(&owner)));
+        pool_sizes.push(json!({"exposureSompi":exposure,"matches":actual.len()}));
+    }
+    let mirror = b.state.bond_budget().unwrap();
+    let policy = mirror.allocation_at(now).unwrap();
+    let epoch = mirror.allocation_epoch_at(now).unwrap();
+    let from = mirror.allocation.as_ref().unwrap().0;
+    let boundary = |i: u64| from + i * policy.epoch_daa;
+    assert_eq!(epoch, s["allocation"]["epoch"]["index"]);
+    assert_eq!(boundary(epoch + 1), s["allocation"]["nextAllocationEpochDaa"]);
+    assert!(policy.average.is_some() && p.palw_common_admission_active_at(now));
+    let base = state.bond_budget().unwrap();
+    let mut timelines = BTreeSet::new();
+    let mut count = 0;
+    let amount = 100_000_000;
+    // One independent unsigned test assignment per observed non-registrant, on a fresh copy each time.
+    for (bond, (key, row)) in &table {
+        if **key == owner || !known.contains(bond.as_str()) {
+            continue;
+        }
+        assert!(matches!(row.status, PalwBondStatusV2::Active) && base.assignment_row(key).is_none());
+        for submitted in [epoch, epoch + 1] {
+            let mut budget = base.clone();
+            let mut journal = vec![];
+            let capital_of =
+                |k: &_| state.bond(k).map(|b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active))).unwrap_or((0, false));
+            let roll = |budget: &mut kaspa_consensus_core::palw_bond_budget_v1::PalwBondBudgetStateV1, i: u64, j: &mut Vec<_>| {
+                let at = boundary(i);
+                budget.roll_epoch_v3(
+                    policy,
+                    i,
+                    at,
+                    capital_of,
+                    &BTreeMap::new(),
+                    |m, c| if state.model_mining_authorized_at_cut(*m, at, cut) { c } else { 0 },
+                    j,
+                );
+            };
+            if submitted > epoch {
+                roll(&mut budget, submitted, &mut journal);
+            }
+            let exists = |m: &Hash64| state.class(m).is_some() || state.model_line(m).is_some();
+            assert!(
+                budget.assign(policy, **key, &[(id, row.collateral + 1)], 1, row.collateral, submitted, exists, &mut journal).is_err()
+            );
+            budget.assign(policy, **key, &[(id, amount)], 1, row.collateral, submitted, exists, &mut journal).unwrap();
+            assert!(budget.assign(policy, **key, &[(id, amount)], 1, row.collateral, submitted, exists, &mut journal).is_err());
+            let promotion = submitted + 1 + u64::from(policy.seasoning_epochs);
+            for i in submitted..=promotion + 1 {
+                if i > submitted {
+                    roll(&mut budget, i, &mut journal);
+                }
+                let r = budget.assignment_row(key).unwrap();
+                assert_eq!(r.sequence, 1);
+                if i < promotion {
+                    assert_eq!(r.pending.as_deref(), Some(&[(id, amount)][..]));
+                    assert!(r.effective.is_empty());
+                } else {
+                    assert!(r.pending.is_none());
+                    assert_eq!(r.effective, [(id, amount)]);
+                }
+                // Live authorization is deliberately left unchanged and verifier additions omitted.
+                assert!(budget.model_row(&id).is_none());
+            }
+            timelines.insert((submitted, promotion, boundary(promotion)));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 2 * (facts.len() - 1));
+    assert_eq!(state.state_root(), child.palw_state_root);
+    let runs: Vec<_> = timelines
+        .into_iter()
+        .map(|(submitted, promotion, daa)| {
+            json!({"submittedEpoch":submitted,
+    "exclusiveSubmissionEndDaa":boundary(submitted+1),"promotionEpoch":promotion,"promotionDaa":daa})
+        })
+        .collect();
+    let result = json!({"parent":pt.block,"parentBlue":pt.blue_score,"child":child.hash,"childBlue":child.blue_score,
+    "childDaa":child.daa_score,"carriage":car,"copies":copies,"verifiedBonds":known.len(),"poolsOnObservedCoins":pool_sizes,
+    "epochDaa":policy.epoch_daa,"seasoningEpochs":policy.seasoning_epochs,"averageEpochs":policy.average_epochs(),
+    "unsignedBudgetCases":count,"simulatedSompi":amount,"timelines":runs,"unauthorizedModelRow":false,
+    "publicSigning":false,"activationVerified":false});
+    println!("{}", serde_json::to_string_pretty(&result).unwrap());
+}
