@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月18日 12:41 JST**　[TB1の後継世代と容量](testnet12-palw-sessions-1218.md#rolling308)。公開3台一致。96辺の925区間でBlue差154〜197。採択済みの予約、合意、公開設定の変更なし。
+
 **12月18日 12:29 JST**　[TB1の候補BlueとROLE交代](testnet12-palw-sessions-1218.md#role307)。旧workerが正しい位置を見送る条件を確認。従来の試験案の時刻判定で88件。3台一致、公開変更なし。
 
 **12月18日 12:12 JST**　[TB1の必須位置とBASE合流](testnet12-palw-sessions-1218.md#cuts306)。追加のBASE 37件すべて3台で仕事拒否、36件はBlueに加算。送信元は未特定。

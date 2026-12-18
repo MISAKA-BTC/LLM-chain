@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 12:41 JST**　[TB1の後継世代と容量](../maintenance/testnet12-palw-sessions-1218.md#rolling308)。準備短縮案の読取り見積もりは予約内。公開履歴では最大件数の収容と必須位置の両立を確認できず。
+
 **12月18日 12:29 JST**　[TB1の候補BlueとROLE交代](../maintenance/testnet12-palw-sessions-1218.md#role307)。TB1復旧とROLEの候補時計を修正、未配備。実際の世代交代、MAD2、採掘認可、有償実証は未完了。
 
 **12月18日 12:12 JST**　[TB1の必須位置とBASE合流](../maintenance/testnet12-palw-sessions-1218.md#cuts306)。3台でMAD2未登録、採掘認可0/7。TB1復旧と4台の再測定が残る。公開変更なし。
