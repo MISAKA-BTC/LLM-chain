@@ -1,0 +1,123 @@
+"""Authenticated one-shot SSH callbacks for the T12 operator.
+
+Supply preverified SSH argv (including destination) per host. Pin the chosen
+Git source and the reviewed per-host configuration independently of requests.
+No retries. A disconnect can follow a durable signature or submission.
+"""
+import ast
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha1, sha256
+from io import BytesIO
+from pathlib import Path
+import subprocess
+import zipfile
+
+import testnet12_mad2_endpoint as endpoint
+from testnet12_mad2_issuer import HOSTS, UNITS
+from testnet12_mad2_payments import canonical, document, require
+
+ROOT = Path(__file__).resolve().parents[2]
+ENTRY = b"from testnet12_mad2_endpoint import main\nmain()\n"
+
+
+def sources(commit):
+    """Collect only tracked local Python dependencies, including function-local imports."""
+    require(len(commit) == 40 and all(c in "0123456789abcdef" for c in commit), "expected full operations commit")
+    tree = subprocess.check_output(["git", "ls-tree", "-rz", commit, "--", "scripts/ops", "scripts/drills"], cwd=ROOT)
+    blobs = {}
+    for row in tree.split(b"\0"):
+        if not row:
+            continue
+        meta, path = row.decode().split("\t", 1)
+        mode, kind, oid = meta.split()
+        if kind == "blob" and mode in ("100644", "100755"):
+            blobs[path] = oid
+    files = {}
+    queue = ["testnet12_mad2_endpoint"]
+    while queue:
+        name = queue.pop()
+        if not name or name in files:
+            continue
+        paths = [f"scripts/{folder}/{name}.py" for folder in ("ops", "drills")]
+        paths = [p for p in paths if p in blobs]
+        if not paths:
+            continue
+        require(len(paths) == 1, "ambiguous local dependency")
+        path = ROOT / paths[0]
+        require(path.resolve(strict=True) == path, "indirect module")
+        data = path.read_bytes()
+        require(sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest() == blobs[paths[0]],
+                "source changed since operations commit")
+        files[name] = data
+        for node in ast.walk(ast.parse(data)):
+            if isinstance(node, ast.Import):
+                queue.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                queue.append(node.module)
+    require("testnet12_mad2_endpoint" in files, "missing pinned endpoint")
+    return files
+
+
+def pack(files, policy):
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        def write(name, content):
+            archive.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
+        for name, data in sorted(files.items()):
+            write(name+".py", data)
+        write("__main__.py", ENTRY)
+        write("policy.json", canonical(policy))
+    return output.getvalue()
+
+
+def command(archive):
+    # Only integers and the SHA256 of the exact action archive enter shell text.
+    return f"""set -eu
+umask 077
+ulimit -c 0
+p=$(mktemp /root/.t12-once-XXXXXXXX)
+trap 'rm -f -- "$p"' EXIT
+head -c {len(archive)} > "$p"
+printf '%s  %s\\n' '{sha256(archive).hexdigest()}' "$p" | sha256sum --status -c
+python3 -I -B -S "$p"
+"""
+
+
+class Transport:
+    def __init__(self, commit, sessions, policies):
+        require(set(sessions) == set(policies) == set(HOSTS), "need four authenticated destinations")
+        self.sessions = {h: tuple(sessions[h]) for h in HOSTS}
+        require(all(self.sessions.values()) and len({s[-1] for s in self.sessions.values()}) == 4,
+                "duplicate SSH destination")
+        self.policies = document(canonical(policies))
+        self.files = sources(commit)
+
+    def invoke(self, host, expected, action, raw):
+        require(isinstance(raw, bytes) and 0 < len(raw) <= endpoint.LIMIT, "invalid request length")
+        pins = self.policies[host]
+        endpoint.check_route(host, action, pins, expected)
+        archive = pack(self.files, dict(host=host, pins=pins, expected=expected, action=action,
+                                       requestSha256=sha256(raw).hexdigest()))
+        result = subprocess.run([*self.sessions[host], command(archive)], input=archive+raw,
+                                capture_output=True, timeout=180)
+        require(result.returncode == 0 and 0 < len(result.stdout) <= endpoint.LIMIT,
+                f"{host} {action} outcome unconfirmed (exit {result.returncode}), inspect original records")
+        return result.stdout
+
+    def services(self, action="inspect"):
+        require(action in (*endpoint.ORDINARY, "inspect"), "read-only service inspection")
+        def read(host):
+            result = document(self.invoke(host, None, action, b"{}"))
+            require(result["unit"] == UNITS[host], "different remote unit")
+            return result
+        with ThreadPoolExecutor(4) as pool:
+            return dict(zip((UNITS[h] for h in HOSTS), pool.map(read, HOSTS), strict=True))
+
+    def install(self, host, expected, raw):
+        return self.invoke(host, expected, "install", raw)
+
+    def sealed(self, host, expected, raw):
+        return self.invoke(host, expected, "sealed", raw)
+
+    def native(self, host, raw):
+        return self.invoke(host, None, "native", raw)
