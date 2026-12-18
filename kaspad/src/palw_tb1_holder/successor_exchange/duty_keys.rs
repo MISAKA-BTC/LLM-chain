@@ -457,7 +457,8 @@ impl Worker {
     /// The caller prices an actual spendable fee input before this method.
     /// A saved intent owns its proposal after restart or a moving selected tip.
     pub(super) fn sign(&mut self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
-        intent: &Intent, admission: bool) -> io::Result<Vec<u8>> {
+        intent: &Intent, admission: bool, clock: super::funding::CandidateGuard) -> io::Result<Vec<u8>> {
+        clock.check(native)?;
         let (index, saved) = self.signing_record(intent, native.get_virtual_daa_score(), admission)?;
         let proposal: Option<DefaultScheduleProposal> = if intent.proposal.is_empty() { None }
             else { Some(borsh::from_slice(&intent.proposal)?) };
@@ -481,6 +482,7 @@ impl Worker {
                 if self.public_duty() { self.check_public_custody()?; } else { self.check_local_keys()?; }
                 handover_votes::current(native, tip, import)?;
                 self.check_signing_window(native.get_virtual_daa_score(), admission, false)?;
+                clock.check(native)?;
                 let payload = local_keys::sign_common_role_keys_with_proposal(
                     &self.params, state, intent.assignment, intent.seat, &self.root.join("resident-duty-owner-87.seed"),
                     &self.root, expected, proposal.as_ref(), proposal.as_ref().map(|_|source)).map_err(invalid)?;
@@ -509,6 +511,7 @@ impl Worker {
         if !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, &payload)? {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        clock.check(native)?;
         Ok(payload)
     }
 }

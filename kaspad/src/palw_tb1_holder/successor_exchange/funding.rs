@@ -1633,8 +1633,9 @@ pub(in crate::palw_tb1_holder) struct CandidateGuard(Option<u64>);
 
 impl CandidateGuard {
     pub(in crate::palw_tb1_holder) fn for_packet(packet: &[u8], generation: Option<u64>) -> io::Result<Self> {
-        use kaspa_consensus_core::palw_tb1::{common_rebootstrap, common_role::handover, vss_public};
+        use kaspa_consensus_core::palw_tb1::{common_keys, common_rebootstrap, common_role::handover, vss_public};
         let clock_bound = [b"TB1CRF01", handover::TAG, handover::authorization::TAG, common_rebootstrap::KEY_BOUND_TAG,
+            common_keys::TAG, common_keys::SPLIT_TAG, common_keys::EVENT_TAG, common_keys::SCHEDULE_TAG,
             ready_carrier::COMMON_READY_TAG, vss_public::COMMON_TAG, vss_public::successor_ready::COMMON_JOINT_TAG]
             .iter().any(|tag| packet.starts_with(*tag));
         if !clock_bound { return Ok(Self(None)); }
@@ -1729,7 +1730,8 @@ mod tests {
 
     #[test]
     fn clock_bound_fee_needs_publication_generation() {
-        for tag in [b"TB1CRF01", b"TB1CHO01", b"TB1HCR01", b"TB1RCV03", b"TB1JRD02", b"TB1RDY03", b"TB1VSP03"] {
+        for tag in [b"TB1CRF01", b"TB1CHO01", b"TB1HCR01", b"TB1RCV03", b"TB1JRD02", b"TB1RDY03", b"TB1VSP03",
+            b"TB1KEY02", b"TB1KEY03", b"TB1KEY05", b"TB1KEY06"] {
             assert!(CandidateGuard::for_packet(tag, None).is_err());
             assert_eq!(CandidateGuard::for_packet(tag, Some(3)).unwrap().0, Some(3));
         }
@@ -1741,6 +1743,8 @@ mod tests {
         assert!(guard.check(&Generation(Some(3))).is_ok());
         for current in [Some(4), Some(5), None] {
             assert_eq!(guard.check(&Generation(current)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            let key = CandidateGuard::for_packet(b"TB1KEY02payload", Some(3)).unwrap();
+            assert_eq!(key.check(&Generation(current)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
         assert!(CandidateGuard::for_packet(b"unrelated", None).unwrap().check(&Generation(None)).is_ok());
     }

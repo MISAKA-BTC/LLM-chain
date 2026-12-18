@@ -99,7 +99,10 @@ impl Exchange {
         spent: &impl Fn(TransactionOutpoint) -> bool, protected: &[TransactionOutpoint]) -> io::Result<Option<Transaction>> {
         let worker_policy = worker.id();
         if !fees.role_publication_policies.contains(&worker_policy) { return Ok(None); }
+        let generation = native.palw_producer_read_generation_v1();
         let Some(intent) = worker.next_intent(native, tip, import, new_payload_admission)? else { return Ok(None); };
+        let clock = CandidateGuard::for_packet(intent.wire_format().0, generation)?;
+        clock.check(native)?;
         let sources = if worker.uses_v7_fee_pools() {
             let Some(pool) = fees.v7_role_sources.get(&(worker_policy, intent.generation)) else { return Ok(None); };
             Some(pool)
@@ -120,7 +123,7 @@ impl Exchange {
             policy.check_unsigned_cost(&autonomy_policy::reservation(action, &[], &[(point, entry.clone())],
                 source_class, &placeholder, tip, import, native.get_virtual_daa_score())?)?;
         }
-        let payload = worker.sign(native, tip, import, &intent, new_payload_admission)?;
+        let payload = worker.sign(native, tip, import, &intent, new_payload_admission, clock)?;
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config, &fees.payer.verification_key, point, &entry, payload.clone(), fees.cap).map_err(io::Error::other)?;
         if payload.len() != intent.wire_format().1 || !payload.starts_with(intent.wire_format().0)
@@ -129,15 +132,17 @@ impl Exchange {
         let binding = borsh::to_vec(&(b"MISAKA/resident-duty-key-funded/v1".as_slice(),
             config.params.genesis.hash, config.params.consensus_params_id(), config.params.consensus_schedule_id(),
             worker_policy, &intent, point, &entry, fees.cap, prepared.unsigned_transaction()))?;
+        clock.check(native)?;
         policy.reserve(&fees.journal, config, autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
             source_class, &prepared, tip, import, native.get_virtual_daa_score())?)?;
+        clock.check(native)?;
         let tx = action_journal::sign_once(&fees.journal, action, &binding, &format!("resident-duty-key-funded-{action}.borsh"),
             false, &prepared, &fees.payer, || {
                 handover_votes::current(native, tip, import)?;
                 check_role_source(native, point, &entry, spent)?;
                 if !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, &payload)?
                 { return Err(io::ErrorKind::WouldBlock.into()); }
-                Ok(())
+                clock.check(native)
             })?;
         policy.note_signed_change(&fees.journal, action, &tx)?;
         handover_votes::current(native, tip, import)?;

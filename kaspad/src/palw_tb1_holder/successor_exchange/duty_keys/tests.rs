@@ -339,3 +339,21 @@ fn ordinary_t12_incoming_authority_is_bound_to_one_enrolled_successor_seat() {
     roster.swap(0, 1);
     assert!(source.incoming_seat(Some(1), next, &roster).is_err());
 }
+
+#[test]
+fn ordinary_t12_changed_candidate_cannot_create_a_binding_intent() {
+    use super::super::funding::CandidateGuard;
+    struct Moving;
+    impl ConsensusApi for Moving {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(9) }
+        fn get_virtual_daa_score(&self) -> u64 { 32_150 }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = ordinary_worker(dir.path());
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let clock = CandidateGuard::for_packet(original.wire_format().0, Some(8)).unwrap();
+    let err = source.sign(&Moving, h(90), 0, &original, true, clock).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    assert!(source.intents.is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
