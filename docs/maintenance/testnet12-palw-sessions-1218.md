@@ -65,6 +65,8 @@ d5390e9316 の隔離同期検査では既存の `--loglevel=info,kaspa_core::mem
 
 12月19日 00:01 JST、[DB移行検査](../../scripts/drills/testnet12_offline_db_migration.py)で仮想親集合と仮想DAAを各読取の前後および4起動間で比較する。停止DBの仮想DAA 31,562に対する報酬評価点は31,563。過去入力との互換性を保ち、今回の入力では expectedPostStateRoot に2台の保存DBと選択子から照合した処理後状態を指定。報酬の金額とDAAが同じでも異なる状態ルートを拒否する。移行12件、復元19件（保存済み125行を含む）成功。新バイナリでの4起動は未実施。
 
+00:02 JST、[seat5隔離環境の事前検査](../evidence/palw/testnet12-fence-30835-rc1/namespace-preflight-384.json)。初回は予行用シェルが unshare に置き換わり親との分離検査で停止。引数修正後に親を維持して再実行し、ネットワーク・マウント分離、loのみ、外部経路なし、停止保存先の読取専用化、4ポートの空き、旧版の埋込commit・実行物とprofileのSHA256、固定helperの読込を確認。終了後にホスト側へ追加マウントが残っていない。候補起動・DB読込は実施していない。
+
 ## 12月18日 23:48 JST　参加案内の公開と次候補の統合確認
 
 RC2のglibc要件を[公開mainへ反映](https://github.com/MISAKA-BTC/LLM-chain/commit/a3d2fbb053f22fcd4d8b9964b548e7b4645353ce)し、参加案内のみ2行追加、取得後のblob一致を確認。main a3d2fbb053 とビルド元 d5390e9316 の git merge-tree は 578f7b2f8c4c4e190934490780ad0e2b373af4a1。mainから206ファイルの差分、ビルド元からは参加案内のみ、git diff --check 成功。追加履歴の616 blobで秘密鍵ヘッダ、代表的なトークン形式、既知の鍵ファイル名の該当なし。限定的な形式検査であり独立監査は未完了。公開直前にmainの変更有無を再確認し、タグは配布物のビルド元に固定する。候補のpush、Release更新、ノード切替は未実施。
