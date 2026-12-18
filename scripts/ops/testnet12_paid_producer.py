@@ -35,9 +35,9 @@ def producer_reference(label):
     return dict(item, containerBinding=dict(containerRoot=CONTAINER, boundDaa=receipt["acceptingDaa"]))
 
 
-def _pin(peer):
+def _pin(peer, profile=IDENTITY):
     who = identity(peer)
-    require(all(who[k] == v for k, v in IDENTITY.items()), "different network profile")
+    require(all(who[k] == v for k, v in profile.items()), "different network profile")
     dag = peer.call("getBlockDagInfo")
     cp = selected(peer, dag["sink"])
     score = dag["virtualDaaScore"]
