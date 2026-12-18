@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 18:21 JST　1.7Bの登録者担保と配賦](docs/maintenance/testnet12-palw-sessions-1218.md#producer329)　4台の委員登録、1.7Bの採択・市場成立・認可を照合後、登録者担保と手数料を再検査。配賦の受理と実効化、通常workerの稼働を順に確認する。
+
 **12月18日 18:08 JST**　[登録後の提案・集約票の受け渡し](docs/maintenance/testnet12-palw-sessions-1218.md#model328)。4台で初回登録の送信前記録と受理を照合後、提案と開示を一括で渡す。受理済み提案に対する3席の署名と決定を照合する。
 
 **12月18日 17:58 JST**　[初回登録の受け渡しと復旧](docs/maintenance/testnet12-palw-sessions-1218.md#dispatch327)。統合版の回帰・復帰を確認し、初回発効後の4台で実親と2入力を再照合する。登録と同意の原本を一度だけ渡す。

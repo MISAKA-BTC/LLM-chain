@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 18:21 JST　1.7Bの登録者担保と配賦](../maintenance/testnet12-palw-sessions-1218.md#producer329)　1.7B配賦の手数料見積は上限287,337 sompi。委員未登録、市場未成立。配賦用取引は未作成。
+
 **12月18日 18:08 JST**　[登録後の提案・集約票の受け渡し](../maintenance/testnet12-palw-sessions-1218.md#model328)。1.7Bの署名済み取引を受け渡す運用処理を追加。公開の委員登録・提案・集約票の受理から採掘までは未実証。
 
 **12月18日 17:58 JST**　[初回登録の受け渡しと復旧](../maintenance/testnet12-palw-sessions-1218.md#dispatch327)。初回登録の受信先準備済み。公開登録、3席の賛成決定と採掘認可、通常採掘は未実証。

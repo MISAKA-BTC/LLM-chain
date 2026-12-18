@@ -131,6 +131,14 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
 - `model-dispatch` はIBMで署名済みの原本と予約済みの取引を照合する。提案には初回登録、集約票には受理済み提案の親・子の記録が必要。元の登録記録は両段階で保持する。直前の入力は各段階の `previous.json` に保存する。MacとIBMのどちらかに配置記録があれば応答消失時も再実行せず、元の取引ID、選択履歴、入力の使用と送信待ちを確認する。
 - `inboxInstalled` は配置結果を表す。提案と開示は4台での案件確認、決定は[採掘認可の検査](../../../scripts/ops/testnet12_mad2_decision.py)まで進める。[実測と未実証の範囲](../../maintenance/testnet12-palw-sessions-1218.md#model328)を確認する。
 
+### 採択・認可後の初回資本配賦の事前検査
+
+[初回登録から投票まで](../../maintenance/testnet12-palw-sessions-1218.md#model328)の5取引とは別に、[専用入力](../../evidence/palw/testnet12-smol-assignment-funding-23792.json)を照合する。配賦額を手数料入力から差し引かない。配賦額は登録者の既存担保から割り当てる。
+
+1. 統合版と同じライブラリで[見積ツール](../../../scripts/ops/testnet12_mad2_quote.rs)に `borsh` をリンクし、引数に対象profileのパス、続けて `--assignment` を指定する。標準入力は整数 `2776218151` のみ。出力のJSONが対象設定に一致することを確認する。
+2. 4台のサービスと受理履歴を復元検査する観測関数を渡し、[配賦の事前検査](../../../scripts/ops/testnet12_mad2_capital.py)の `collect(peers, quote, args=args, observe=observe)` を実行する。観測関数と引数を省いた診断は決定を検証しない。署名も送信もしない。[通常版での確認範囲](../../maintenance/testnet12-palw-sessions-1218.md#producer329)を参照。
+3. `fund-capital-assignment` では選択親、descriptor、初回の配賦内容、手数料入力と上限を直前に再確認する。配賦取引の受理、実効化、採掘workerでの使用可否を分けて追跡する。
+
 ### 5取引の署名前入力
 
 次のテンプレートは `scripts/ops/smol_admission_carriers.py` 用。署名・送信は別工程。bindingでは上記の未署名Borshと `review-binding --fee-outpoint` を使う。後続の `enrollment`、`proposal`、`vote` は各々のJSONを `--request` で渡す。提案と技術開示は `proposal` 1回で別々の2取引になる。
