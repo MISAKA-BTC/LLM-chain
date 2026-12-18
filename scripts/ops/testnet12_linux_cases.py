@@ -41,6 +41,8 @@ CARGO = re.compile(r"\s*Running (.+) \((?:[^()]+/)?([a-zA-Z_0-9]+)-[a-f0-9]{16}\
 
 
 def target_label(name):
+    if name == "palw_remote_miner":
+        return "unittests src/bin/palw-remote-miner.rs"
     if name in ("testnet12_proof_loopback", "testnet12_large_proof", "registration_recheck"):
         return f"tests/{name}.rs"
     return "unittests src/main.rs" if name in ("misaka", "misaka_dnsseeder") else "unittests src/lib.rs"

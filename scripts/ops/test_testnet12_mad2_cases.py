@@ -68,8 +68,19 @@ class EnrollmentCoverage(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify("wire-remote", sample(target, earlier).encode())
 
+    def test_remote_batch_requires_the_wrpc_executable_and_the_driver(self):
+        cases = expected("combined-remote")
+        library = sample("misaka_palw_remote", cases["misaka_palw_remote"])
+        binary = sample("palw_remote_miner", cases["palw_remote_miner"])
+        self.assertEqual(verify("combined-remote", (library+binary).encode())["passedByTarget"],
+                         dict(misaka_palw_remote=14, palw_remote_miner=2))
+        for log in (library, binary, library+binary.replace("bin/palw-remote-miner.rs", "lib.rs"),
+                    library+binary+binary, library+binary.replace("producer_authorization", "other")):
+            with self.assertRaises(ValueError):
+                verify("combined-remote", log.encode())
+
     def test_combined_batches_preserve_the_previous_suite_and_run_each_case_once(self):
-        from testnet12_mad2_cases import INVENTORY, LINUX_SHA, pinned
+        from testnet12_mad2_cases import INVENTORY, LINUX_SHA, ROLE, ROLE_SHA, pinned
         base = pinned(INVENTORY.with_name("linux-scope-286.json"), LINUX_SHA)
         combined = set(base["wallet"] + base["regression"])
         old = set(combined)
@@ -83,12 +94,14 @@ class EnrollmentCoverage(unittest.TestCase):
                 for source in ("resume-" + target, "wire-remote" if target == "remote" else target):
                     if source == "core":
                         continue
-                    previous = set(expected(source)[name])
+                    previous = set(expected(source).get(name, []))
                     self.assertTrue(previous <= old.union(cases))
             log = "".join(sample(name, cases) for name, cases in rows.items())
             result = verify(kind, log.encode())
             self.assertEqual(result["priorInventories"], [LINUX_SHA])
             with self.assertRaises(ValueError):
                 verify(kind, log.replace(" ... ok", " ... ignored", 1).encode())
-        self.assertEqual(len(combined), 280)
+        for name, cases in pinned(ROLE, ROLE_SHA)["targets"].items():
+            self.assertTrue(set(cases) <= combined)
+        self.assertEqual(len(combined), 287)
         self.assertTrue(prior_names() < combined)
