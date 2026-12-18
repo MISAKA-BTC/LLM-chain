@@ -79,6 +79,51 @@ mod tests {
     }
 
     #[test]
+    fn side_parent_arriving_in_the_winning_window_escapes_periodic_polling() {
+        use super::super::{GrindOutcomeV1, grind_nonce_windows_v1};
+        let [tip, side] = [1, 2].map(BlockHash::from_u64_word);
+        let mut api = Reader { generation: AtomicU64::new(9), parents: [tip].into_iter().collect() };
+        let mut polls = 0;
+        assert!(current(&api, tip, &[tip], 12, 3, || true));
+        let result = grind_nonce_windows_v1(
+            8,
+            4,
+            |range| {
+                if range.start == 0 {
+                    return None;
+                }
+                api.parents.insert(side);
+                api.generation.fetch_add(1, Ordering::Relaxed);
+                Some(7)
+            },
+            || false,
+            || {
+                polls += 1;
+                false
+            },
+        );
+        assert_eq!(result, GrindOutcomeV1::Found(7));
+        assert_eq!(polls, 1);
+        assert!(!current(&api, tip, &[tip], 12, 3, || true));
+        assert!(current(&api, tip, &[tip, side], 12, 3, || true));
+    }
+
+    #[test]
+    fn same_id_with_a_different_signature_cannot_replace_a_transfer() {
+        use kaspa_consensus_core::tx::TransactionInput;
+        let transfer = |sig| {
+            let input = TransactionInput::new(Default::default(), vec![sig], 0, 0);
+            Transaction::new(0, vec![input], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![])
+        };
+        let original = transfer(1);
+        let changed = transfer(2);
+        let packet = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![3]);
+        assert_eq!(original.id(), changed.id());
+        assert_ne!(hash(&original), hash(&changed));
+        assert!(!retains_transfers(&[original], &[changed, packet]));
+    }
+
+    #[test]
     fn late_mail_cannot_interrupt_specialized_work_or_displace_a_payment() {
         let tx = |net, n| Transaction::new(0, vec![], vec![], 0, net, 0, vec![n]);
         let a = tx(SUBNETWORK_ID_NATIVE, 1);
