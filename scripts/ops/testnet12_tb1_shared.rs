@@ -126,7 +126,8 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, s: &Value, committee:
     let wide = preview(p, state, &coins, seats4, keys4, TestClock::DoubleBlue);
     let compact = preview(p, state, &coins, seats4, keys4, TestClock::Compact);
     let sampled = preview(p, state, &coins, seats4, keys4, TestClock::Sampled);
-    json!({"sampledPreview":sampled,"compactPreview":compact,"preview":baseline,"paidPreview":paid,"doubleBluePreview":wide,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
+    let ready = preview(p, state, &coins, seats4, keys4, TestClock::Ready);
+    json!({"readyPreview":ready,"sampledPreview":sampled,"compactPreview":compact,"preview":baseline,"paidPreview":paid,"doubleBluePreview":wide,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
         "ordersPerClock":2,"seats":seats,"actualReservations":0})
 }
 
@@ -137,6 +138,7 @@ enum TestClock {
     DoubleBlue,
     Compact,
     Sampled,
+    Ready,
 }
 
 // Unsigned historical preview only. The synthetic anchor, suite and non-PANEL
@@ -202,7 +204,7 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     // DAA suggests about 3.31 Blue per DAA. Place closes at the floors
     // of 195, 204 and 304 times that rate. Do not move release, expiry,
     // Final, funding, complaint or handover DAA bounds.
-    let sampled = test_clock == TestClock::Sampled;
+    let sampled = matches!(test_clock, TestClock::Sampled | TestClock::Ready);
     let schedule = if sampled {
         [
             ([485, 549, 573, 597, 621, 645], 198, 205),
@@ -227,6 +229,15 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
         ([408, 472, 504, 536, 568, 592], 232, 264),
     ] };
     for (round, (offsets, begin, end)) in plan.rounds.iter_mut().zip(schedule) {
+        // Same total scan bound. Compare 56/24/24/32 with 64/24/24/24
+        // for a full Ready broadcast. Neither case guarantees that all
+        // complaint paths fit on a future selected chain.
+        let mut offsets = offsets;
+        if test_clock == TestClock::Ready {
+            for cut in &mut offsets[1..4] {
+                *cut -= 8;
+            }
+        }
         round.vss_and_freeze_blue = offsets.map(|n| b + n * scale);
         round.release_from_daa = d + begin;
         round.deadline_exclusive_daa = d + end;

@@ -20,16 +20,26 @@ from testnet12_tb1_history import distribution, double_blue_preview, replay_cloc
 PURPOSES = ("EXEC", "PANEL", "ROLE")
 
 
-def validate_trial(shared, point):
+def validate_trial(shared, point, *, mode="compact"):
     base = shared["paidPreview"]
     original = read(E/"tb1-paid-clock-304.json")["results"]["paidPreview"]
     require(base["relativeRounds"] == original["rounds"] and base["paidLimits"] == original["nativeLimits"]
             and base["serviceUntilExclusive"] == original["serviceUntilExclusive"], "different paid baseline")
-    compact = shared["compactPreview"]
+    require(mode in ("compact", "sampled", "ready"), "unknown diagnostic schedule")
+    sampled = mode != "compact"
+    compact = shared[mode + "Preview"]
+    stride = 1218 if sampled else 736
     expected = {}
     for name, row in base["relativeRounds"].items():
         *_, ready, freeze = row["vssAndFreezeBlue"]
-        expected[name] = dict(row, vssAndFreezeBlue=[ready-136, ready-72, ready-48, ready-24, ready, freeze])
+        if sampled and name != "PANEL":
+            freeze = (195 if name == "EXEC" else 304) * 331 // 100
+            ready = freeze - 24
+        elif sampled:
+            freeze = 204 * 331 // 100
+        spans = (56, 24, 24, 32) if mode == "ready" else (64, 24, 24, 24)
+        cuts = [ready - sum(spans[i:]) for i in range(5)]
+        expected[name] = dict(row, vssAndFreezeBlue=cuts + [freeze])
     c = compact["continuation"]
     require(compact == dict(base, relativeRounds=expected, continuation=c)
             and compact["syntheticSchedule"] and not compact["actualAnchorChecked"], "different trial terms")
@@ -55,10 +65,10 @@ def validate_trial(shared, point):
     for i, name in enumerate(PURPOSES):
         row = rounds[name]
         require(struct.unpack_from("<8Q", opening, i*128) == (
-            *(x+736 for x in row["vssAndFreezeBlue"]), row["releaseFromDaa"]+368, row["deadlineExclusiveDaa"]+368)
+            *(x+stride for x in row["vssAndFreezeBlue"]), row["releaseFromDaa"]+368, row["deadlineExclusiveDaa"]+368)
             and opening[i*128+64:(i+1)*128] == (bytes(64) if name == "ROLE" else bytes.fromhex(row["freezePolicy"])),
             "different first successor")
-    require(opening[384:] == struct.pack("<QQ", 736, 368), "different stride")
+    require(opening[384:] == struct.pack("<QQ", stride, 368), "different stride")
     return review_role_continuation(plan, terms, opening, profile)
 
 
