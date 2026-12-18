@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 05:56 JST**　82c425c252で解放DAAを選択親で確認し、03c677cfcdで既存の専用取引を含めた日程を試算。Macの運用102件・復旧64件が成功。Linuxの追加ビルド・配備なし。[初回委員の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit513)と[TB1の解放時点・収録枠](docs/maintenance/testnet12-palw-sessions-1218.md#worker512)。
+
 **12月19日 05:45 JST**　d2bf7485b7で隔離定足数8通りを確認。abeadc9ec4で資本配賦前に市場移行を照合。Mac回帰453件合格、未配備。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit507)と[定足数・市場移行の検査](docs/maintenance/testnet12-palw-sessions-1218.md#quorum506)。
 
 Macで同じ4台分の保存入力を使い、新旧のモデル診断の出力がバイト一致したため旧registry469/auditを整理。新しいlimits473/auditを維持。今回の単体診断quorum506/auditも結果とハッシュを保存後に整理。2件とも通常ファイル、リンク数1、未使用を確認。実空きはそれぞれ12,672,900→12,713,832 KiB、12,615,852→12,711,388 KiB。ノード、DB、鍵、ビルドキャッシュは保全。

@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 05:56 JST**　TB1通常版の投票時点・専用枠を含む回帰が成功。役務の実行、4席登録・3席承認、実際の後継移行と本番用の容量確保は未確認。[初回委員の照合](testnet12-mad2-first-1217.md#audit513)と[TB1の解放時点・収録枠](testnet12-palw-sessions-1218.md#worker512)。
+
 **12月19日 05:45 JST**　隔離票8組の検査、移行中の資本配賦防止を確認。公開票、認可、実配賦は未達。[初回登録の追跡](testnet12-mad2-first-1217.md#audit507)と[定足数・市場移行の検査](testnet12-palw-sessions-1218.md#quorum506)。
 
 **12月19日 05:36 JST**　オフラインの提案と開示、投票期限、保存復元を確認。手数料付き提案の収録、実投票、認可は未達。[4台の照合](testnet12-mad2-first-1217.md#audit505)と[登録後の提案検査](testnet12-palw-sessions-1218.md#opening504)。

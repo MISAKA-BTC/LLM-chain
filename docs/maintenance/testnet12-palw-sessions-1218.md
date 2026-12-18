@@ -1,5 +1,17 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+<a id="worker512"></a>
+## 12月19日 05:55 JST　通常のTB1署名処理と収録枠による日程の再評価
+
+**第2回の候補は固定前。** [初回委員](testnet12-mad2-first-1217.md#audit513)は未登録。通常版は前任が確定した[後継日程](../../consensus/core/src/palw_tb1/common_role/handover.rs)を使用する。隔離用のKEY06による日程変更を適用していない。
+
+- 82c425c252で[公開時点の計算](../../scripts/drills/tb1_common_recovery_request.py)を修正。[通常の保管者](../../misaka/palw/remote/src/tb1_exposure/successor_dealer/inbox/common/release.rs)が短期凍結に投票できるのは解放DAAに達した選択親を確認した後。初めて解放に達する子に票を収録する旧試算が1ブロック早かった。親が既に解放済みなら余分に待たない。[再計算](../evidence/palw/testnet12-fence-30835-rc1/tb1-worker-clock-509.json)で32,130〜32,148の36区間の反復は2世代目まで8起点から0起点に訂正。旧記録は保全。旧結果を前提とした16件の不一致、試験修正時の構文誤り1件を解消した。
+- [4台の履歴](../evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-room-510.json)で選択DAA 32,183、Blue 131,144、追跡残高一致。旧期間込みの選択ヘッダー1,241件と本文1,987件を照合。発効後にBlue差152まで観測できた15起点は全て差64、128、152を通過、176は未観測。運用依存の版不一致と古い試算モジュールの混入を検出した試行は除外し、稼働時の読取依存と作業版の試算を分けて再現。
+- [短い日程案の未署名検査](../evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-511.json)では既存の専用取引がある間は待機。先端と候補の不一致を除外し、05:54:52に選択DAA 32,185、候補Blue 131,149で4台一致。提案や署名なし。方式IDとEXEC方針は検査用。Court・通常取引の保護Massは未確定。
+- 03c677cfcdの[反復試算](../../scripts/ops/testnet12_tb1_rc3_room.py)で、[通常の収録規則](../../consensus/src/pipeline/virtual_processor/processor/template/common_role.rs)に従い、既存の専用取引があるブロックを復旧、鍵登録、JointReady、短期凍結、後継証明、開始の単独枠から除外。4台で照合した165点のうち38点に専用取引があった。[結果](../evidence/palw/testnet12-fence-30835-rc1/tb1-worker-traffic-512.json)は、短い案で直近70区間を繰り返すと55起点が4世代の時間と単独枠の必要条件を満たし、15起点は復旧枠が競合。発効直後の2区間を除く162区間の反復では初代58、2世代目0。後者の49起点で採掘結果の受付時間不足、9起点でBlue位置不足。反復の起点数は実測成功率を示さない。
+
+最終回帰はMacで test_testnet12_tb1*.py 102件と test_tb1_common_recovery_request.py 64件が成功。合意変更・署名・送信・配備なし。次は複数のHeartbeatが合流した経路と単独で進んだ経路の違いを確認する。既定の解放・期限を保ったまま、32,130〜32,148の反復で必要なEXEC差397〜406と32,148〜32,183を分割した2区間での差387〜395には重なりがない。これらの反復条件だけから公開日程を固定しない。
+
 <a id="quorum506"></a>
 ## 12月19日 05:45 JST　次の配備までに確認する条件
 
