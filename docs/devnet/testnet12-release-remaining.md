@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 15:48 JST**　[MAD2の実親と候補の照合](../maintenance/testnet12-palw-sessions-1218.md#cross319)。検査用バイナリを公開4台に配置、通常版の設定と過去の親による試験設定を確認。稼働版は変更なし。DAA 31,879、委員未登録・採掘認可0/7。
+
 **12月18日 15:37 JST**　[4席・135Mと手数料の期限](../maintenance/testnet12-palw-sessions-1218.md#fee318)。選択DAA 31,874で4台一致。135Mの24候補とも認可待ち。TB1の手数料検査を修正、未配備。
 
 **12月18日 15:28 JST**　[公開Testnet12の作業は全工程で継続承認済み](../maintenance/testnet12-palw-sessions-1218.md#grant318)。4台で選択DAA 31,871、MAD2未登録、採掘認可0/7。担保所有者の同意と合意上の受付条件は維持する。
