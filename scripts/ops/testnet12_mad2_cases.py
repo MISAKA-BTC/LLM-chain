@@ -19,6 +19,8 @@ RESUME = INVENTORY.with_name("resume-scope-306.json")
 RESUME_SHA = "20760c29956e58372ea17c25286c2d404b138b07fa13e75e4824c41130f85f4b"
 WIRE = INVENTORY.with_name("wire-remote-scope-306.json")
 WIRE_SHA = "40ab2d952445f283d041488b6b46ec00bfc244f8b0965cc4bb5dbaea7e82fbf2"
+ROLE = INVENTORY.with_name("role-scope-307.json")
+ROLE_SHA = "d57e0736acea11640d971bfd5f88ff8e71747129fe379d6ad299eaac72852d70"
 TARGETS = {"node": ("kaspad_lib",), "cli": ("misaka_cli", "misaka")}
 # resume-* is the independent change regression. delta-* runs only new
 # names when the two older suites run on the exact same integrated source.
@@ -28,6 +30,9 @@ for prefix in ("resume", "delta"):
 TARGETS["resume-node"] = TARGETS["node"]
 # Replacement for the eight remote cases in either series, not a second run.
 TARGETS["wire-remote"] = TARGETS["resume-remote"]
+# One integrated run per target, alongside linux-scope-286 on the same source.
+for group in ("node", "core", "remote", "cli"):
+    TARGETS["combined-" + group] = TARGETS["resume-" + group]
 
 
 def pinned(path, digest):
@@ -43,17 +48,22 @@ def prior_names():
     return set(previous["regression"] + previous["wallet"]).union(*enrollment.values())
 
 
-def scope_digest(kind):
+def inventory_for(kind):
+    if kind.startswith("combined-"):
+        return ROLE, ROLE_SHA
     if kind == "wire-remote":
-        return WIRE_SHA
-    return RESUME_SHA if kind.startswith(("resume-", "delta-")) else SCOPE_SHA
+        return WIRE, WIRE_SHA
+    if kind.startswith(("resume-", "delta-")):
+        return RESUME, RESUME_SHA
+    return INVENTORY, SCOPE_SHA
+
+
+def scope_digest(kind):
+    return inventory_for(kind)[1]
 
 
 def expected(kind):
-    path = RESUME if kind.startswith(("resume-", "delta-")) else INVENTORY
-    if kind == "wire-remote":
-        path = WIRE
-    targets = pinned(path, scope_digest(kind))["targets"]
+    targets = pinned(*inventory_for(kind))["targets"]
     skip = prior_names() if kind.startswith("delta-") else set()
     planned = {name: [case for case in targets[name] if case not in skip] for name in TARGETS[kind]}
     if not all(planned.values()):
@@ -97,7 +107,8 @@ def verify(kind, log):
         raise ValueError("missing or unfinished executable")
     return dict(inventorySha256=scope_digest(kind), logSha256=sha256(log).hexdigest(),
                 passedByTarget={key: len(value) for key, value in seen.items()}, coverageOnly=True,
-                **({"kind": kind, "priorInventories": [LINUX_SHA, SCOPE_SHA]} if kind.startswith("delta-") else {}))
+                **({"kind": kind, "priorInventories": [LINUX_SHA, SCOPE_SHA]} if kind.startswith("delta-")
+                   else {"kind": kind, "priorInventories": [LINUX_SHA]} if kind.startswith("combined-") else {}))
 
 
 if __name__ == "__main__":

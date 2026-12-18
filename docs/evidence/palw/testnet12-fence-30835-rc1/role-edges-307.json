@@ -1,0 +1,56 @@
+{
+  "actualRecovery": false,
+  "actualTransactions": false,
+  "fromDaa": 31285,
+  "peers": 3,
+  "results": {
+    "doubleBluePreview": {
+      "counts": {
+        "absent": 107,
+        "cliFalsePositive": 4,
+        "complete": 274,
+        "exactButLate": 163,
+        "exactInTime": 4,
+        "fiveMore": 4,
+        "fiveMoreAndRoleAnchors": 1,
+        "holderFalsePositive": 1,
+        "missedByPlusOne": 2,
+        "missedWithRoleAnchors": 0,
+        "publication": 4,
+        "withRoleAnchors": 1
+      },
+      "disagreementsSha256": "c0be92f93a0201a845cf7cff8ded0095ff6debf82786b2bb4d15851505401376",
+      "scope": "Clock only. Excludes VSS contents, custody, fees, selection, activation and execution.",
+      "spareSelectedAfterFive": {
+        "max": 53,
+        "median": 53,
+        "min": 53
+      }
+    },
+    "paidPreview": {
+      "counts": {
+        "absent": 136,
+        "cliFalsePositive": 92,
+        "complete": 274,
+        "exactButLate": 0,
+        "exactInTime": 138,
+        "fiveMore": 138,
+        "fiveMoreAndRoleAnchors": 19,
+        "holderFalsePositive": 92,
+        "missedByPlusOne": 88,
+        "missedWithRoleAnchors": 13,
+        "publication": 138,
+        "withRoleAnchors": 19
+      },
+      "disagreementsSha256": "69361a59b68b4f5d0ecd4b7ad87891240c31a2443640a1ff767031171932dbb4",
+      "scope": "Clock only. Excludes VSS contents, custody, fees, selection, activation and execution.",
+      "spareSelectedAfterFive": {
+        "max": 56,
+        "median": 56,
+        "min": 56
+      }
+    }
+  },
+  "throughDaa": 31765,
+  "traceSha256": "de4154b16f34a6bce9093f13d5a5f64d25432f238d4a5a7448b40ab796402c23"
+}
