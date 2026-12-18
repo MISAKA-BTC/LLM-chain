@@ -137,3 +137,88 @@ fn original_v7_and_schedule_intents_are_disjoint_after_restart() {
     assert!(worker.reserve_intent(&Intent { assignment: h(9), ..original.clone() }, 19).is_err());
     assert!(worker.reserve_intent(&Intent { parent_authority: h(10), assignment: h(11), ..original }, 19).is_err());
 }
+
+fn ordinary_terms() -> DutyKeyPolicyTermsV1 {
+    let params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+    let mut terms = worker(Path::new(".")).terms;
+    terms.version = 3;
+    terms.genesis = params.genesis.hash;
+    terms.consensus_params = params.consensus_params_id();
+    terms.consensus_schedule = params.consensus_schedule_id();
+    terms.profile = kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id();
+    terms.not_before_daa = 32_101;
+    terms.expires_daa = 33_000;
+    terms.drain_until_daa = 33_100;
+    terms.maximum_service_until_daa = 34_000;
+    terms.maximum_evidence_until_daa = 35_000;
+    terms
+}
+
+#[test]
+fn ordinary_t12_policy_binds_both_signatures_to_its_public_scope() {
+    use misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::{DUTY_KEY_OWNER_DOMAIN, DUTY_KEY_WORKER_DOMAIN};
+    let terms = ordinary_terms();
+    let message = borsh::to_vec(&terms).unwrap();
+    let sign = |seed, domain: &[u8]| {
+        let key = ml_dsa_87::generate_key_pair([seed; 32]);
+        let proof = ml_dsa_87::sign(&key.signing_key, &message, domain, [0; 32]).unwrap();
+        (faster_hex::hex_string(key.verification_key.as_slice()), faster_hex::hex_string(proof.as_ref()))
+    };
+    let (owner_key_hex, owner_signature_hex) = sign(41, DUTY_KEY_OWNER_DOMAIN);
+    let (worker_key_hex, worker_signature_hex) = sign(42, DUTY_KEY_WORKER_DOMAIN);
+    let mut policy = SignedDutyKeyPolicyV1 { terms, owner_key_hex, worker_key_hex, owner_signature_hex, worker_signature_hex };
+    policy.verify().unwrap();
+    std::mem::swap(&mut policy.owner_signature_hex, &mut policy.worker_signature_hex);
+    assert!(policy.verify().is_err());
+    std::mem::swap(&mut policy.owner_signature_hex, &mut policy.worker_signature_hex);
+    policy.terms.maximum_role_exposure_sompi += 1;
+    assert!(policy.verify().is_err());
+    policy.terms.maximum_role_exposure_sompi -= 1;
+    policy.terms.version = 1;
+    assert!(policy.verify().is_err());
+}
+
+#[test]
+fn ordinary_t12_rejects_other_networks_profiles_and_reused_keys() {
+    let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+    let terms = ordinary_terms();
+    terms.check_finite().unwrap();
+    check_profile(&params, &terms).unwrap();
+    assert!(check_profile(&kaspa_consensus_core::config::params::DEVNET_PARAMS, &terms).is_err());
+    for version in [1, 2, 4] {
+        let other = DutyKeyPolicyTermsV1 { version, ..terms.clone() };
+        assert!(check_profile(&params, &other).is_err());
+    }
+    let invalid = |other: DutyKeyPolicyTermsV1| assert!(other.check_finite().is_err());
+    invalid(DutyKeyPolicyTermsV1 { worker: terms.owner, ..terms.clone() });
+    invalid(DutyKeyPolicyTermsV1 { channels: [h(9); 3], ..terms.clone() });
+    invalid(DutyKeyPolicyTermsV1 { profile: h(9), ..terms.clone() });
+    invalid(DutyKeyPolicyTermsV1 { genesis: h(9), ..terms.clone() });
+    invalid(DutyKeyPolicyTermsV1 { maximum_bindings: 3, ..terms.clone() });
+    assert!(check_profile(&params, &DutyKeyPolicyTermsV1 { consensus_schedule: kaspa_hashes::Hash::default(), ..terms.clone() }).is_err());
+    params.palw_tb1_common_capacity = None;
+    assert!(!ordinary_scope(&params, terms.profile, terms.not_before_daa));
+}
+
+#[test]
+fn ordinary_t12_resumes_same_key02_only_without_using_isolated_pools() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ordinary = worker(dir.path());
+    ordinary.params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+    ordinary.terms = ordinary_terms();
+    ordinary.id = ordinary.terms.id().unwrap();
+    assert!(ordinary.original_binding());
+    assert!(!ordinary.uses_v7_fee_pools());
+    let scheduled = intent(4, 8, 1);
+    assert!(ordinary.check_shape(&scheduled).is_err());
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..scheduled };
+    assert_eq!(original.wire_format().0, b"TB1KEY02");
+    assert!(ordinary.reserve_intent(&original, 32_100).is_err());
+    assert_eq!(ordinary.reserve_intent(&original, 32_101).unwrap(), 0);
+    ordinary.intents.clear();
+    ordinary.restore_intents().unwrap();
+    assert_eq!(ordinary.reserve_intent(&original, 33_000).unwrap(), 0);
+    assert!(ordinary.time(33_000, true).is_err());
+    assert!(ordinary.reserve_intent(&Intent { assignment: h(55), ..original.clone() }, 32_102).is_err());
+    assert!(ordinary.reserve_intent(&original, 33_100).is_err());
+}

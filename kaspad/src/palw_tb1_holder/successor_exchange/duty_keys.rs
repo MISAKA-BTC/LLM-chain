@@ -56,6 +56,32 @@ pub(super) struct Worker {
     pub(super) role_references: BTreeMap<(Hash64, u8), Option<Hash64>>,
 }
 
+/// Recheck the native contract at the selected point as well as on startup.
+/// Never reinterpret the V7 or fast-final authority as a public KEY02 grant.
+fn ordinary_scope(params: &Params, profile: Hash64, daa: u64) -> bool {
+    use kaspa_consensus_core::{config::genesis::PALW_T12_GENESIS, network::{NetworkId, NetworkType},
+        palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY};
+    params.net == NetworkId::with_suffix(NetworkType::Testnet, 12)
+        && params.genesis.hash == PALW_T12_GENESIS.hash
+        && params.palw_fast_final600.is_none() && params.isolated_gc2_profile().is_none()
+        && params.palw_common_recovery_active_at(daa) && params.palw_tb1_common_roles_active_at(daa)
+        && profile == TESTNET12_INITIAL_POLICY.id()
+        && params.palw_tb1_stage_capacity_policy().is_some_and(|policy| policy.id() == profile)
+}
+
+fn check_profile(params: &Params, terms: &DutyKeyPolicyTermsV1) -> io::Result<()> {
+    if terms.genesis != params.genesis.hash || terms.consensus_params != params.consensus_params_id()
+        || terms.consensus_schedule != params.consensus_schedule_id()
+        || match terms.version {
+            1 => params.palw_fast_final600.is_none_or(|p| p.id() != terms.profile),
+            2 => !params.is_paid_rolling_court_v7() || params.palw_fast_final600.is_some() || terms.profile != terms.genesis,
+            3 => !ordinary_scope(params, terms.profile, terms.not_before_daa),
+            _ => true,
+        }
+    { return Err(invalid("duty key authority changes its exact native profile")); }
+    Ok(())
+}
+
 impl Worker {
     pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
         Self::open_in(root, root, params)
@@ -65,14 +91,7 @@ impl Worker {
         let signed: SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw)?;
         let keys = signed.verify()?;
         let terms = signed.terms;
-        if terms.genesis != params.genesis.hash || terms.consensus_params != params.consensus_params_id()
-            || terms.consensus_schedule != params.consensus_schedule_id()
-            || match terms.version {
-                1 => params.palw_fast_final600.is_none_or(|p| p.id() != terms.profile),
-                2 => !params.is_paid_rolling_court_v7() || params.palw_fast_final600.is_some() || terms.profile != terms.genesis,
-                _ => true,
-            }
-        { return Err(invalid("duty key authority changes its exact native profile")); }
+        check_profile(params, &terms)?;
         let id = terms.id()?;
         retain_once(journal, "resident-duty-key-authority-v1", id.as_byte_slice())?;
         let mut me = Self { root: root.into(), journal: journal.into(), params: params.clone(), terms, id, keys,
@@ -106,6 +125,7 @@ impl Worker {
         (self.id(), self.terms.initial_assignment, self.terms.initial_authority)
     }
     pub(super) fn uses_v7_fee_pools(&self) -> bool { self.terms.version == 2 }
+    pub(super) fn original_binding(&self) -> bool { matches!(self.terms.version, 2 | 3) }
     fn name(&self, index: usize, suffix: &str) -> String { format!("resident-duty-key-{}-{index}.{suffix}", self.id) }
     fn time(&self, daa: u64, fresh: bool) -> io::Result<()> {
         let end = if fresh { self.terms.expires_daa } else { self.terms.drain_until_daa };
@@ -133,9 +153,9 @@ impl Worker {
         if intent.seat >= 4 || intent.generation == 0 || intent.generation > self.terms.maximum_successor_generations
             || [intent.parent_assignment, intent.parent_authority, intent.assignment].contains(&Hash64::default())
         { return Err(invalid("duty intent changes its finite native scope")); }
-        if self.terms.version == 2 {
+        if self.original_binding() {
             if intent.terms != Hash64::default() || !intent.proposal.is_empty() {
-                return Err(invalid("isolated original duty intent cannot contain split terms or a proposal"));
+                return Err(invalid("original duty intent cannot contain split terms or a proposal"));
             }
             return Ok(());
         }
@@ -212,7 +232,8 @@ impl Worker {
                 return Ok(());
             }
             if let Some(old) = self.intents.iter().find(|i| i.parent_authority == parent_authority) {
-                if old.assignment != assignment || old.seat != seat as u8 || old.parent_assignment != epoch.assignment {
+                if old.assignment != assignment || old.seat != seat as u8 || old.parent_assignment != epoch.assignment
+                    || old.generation != generation + 1 {
                     return Err(invalid("SigningStateUncertain: native successor differs from its original key intent"));
                 }
                 self.time(native.get_virtual_daa_score(), false)?;
@@ -228,8 +249,8 @@ impl Worker {
             }
             let point = state.last_point().filter(|p| p.block == tip).ok_or(io::ErrorKind::WouldBlock)?;
             self.check_duty(state, assignment, seat, native.get_virtual_daa_score())?;
-            if self.terms.version == 2 {
-                Self::check_original(&self.params, state, assignment, point.daa_score)?;
+            if self.original_binding() {
+                self.check_original(state, assignment, point.daa_score)?;
                 found = Some(Intent { parent_assignment: epoch.assignment, parent_authority, generation: generation + 1,
                     assignment, seat: seat as u8, terms: Hash64::default(), proposal: Vec::new() });
                 return Ok(());
@@ -251,10 +272,15 @@ impl Worker {
         if !called { return Err(io::ErrorKind::WouldBlock.into()); }
         Ok(found)
     }
-    fn check_original(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64) -> io::Result<()> {
-        if !params.is_paid_rolling_court_v7() || common_keys::BindingConsent::requested(params,state,assignment,daa,None)?
+    fn check_original(&self, state: &PalwChainStateV2, assignment: Hash64, daa: u64) -> io::Result<()> {
+        let valid = match self.terms.version {
+            2 => self.params.is_paid_rolling_court_v7(),
+            3 => ordinary_scope(&self.params, self.terms.profile, daa),
+            _ => false,
+        };
+        if !valid || common_keys::BindingConsent::requested(&self.params, state, assignment, daa, None)?
             != common_keys::BindingConsent::Original {
-            return Err(invalid("native duty does not accept the original isolated contract"));
+            return Err(invalid("native duty does not accept the original contract"));
         }
         Ok(())
     }
@@ -269,12 +295,18 @@ impl Worker {
         let selected = state.tb1_common_role_assignment(epoch.round_ref(RecoveryPurpose::Role))?
             .ok_or(io::ErrorKind::WouldBlock)?;
         if selected.freeze != intent.assignment { return Err(io::ErrorKind::WouldBlock.into()); }
+        if self.terms.version == 3 {
+            let generation = self.permitted_generation(state, epoch.assignment)?.and_then(|g| g.checked_add(1));
+            if generation != Some(intent.generation) || state.tb1_common_duty_keys(intent.assignment, intent.seat)?.is_some() {
+                return Err(invalid("public duty intent no longer matches an unbound authorized generation"));
+            }
+        }
         self.check_duty(state, intent.assignment, usize::from(intent.seat), native.get_virtual_daa_score())?;
         if !state.tb1_mining_duty_backed(intent.assignment, usize::from(intent.seat),
             native.get_virtual_daa_score(), |p| native.get_virtual_utxo_entry(*p).map(|u| u.amount)).map_err(invalid)?
         { return Err(io::ErrorKind::WouldBlock.into()); }
         let daa = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score;
-        let Some(proposal) = proposal else { return Self::check_original(&self.params, state, intent.assignment, daa); };
+        let Some(proposal) = proposal else { return self.check_original(state, intent.assignment, daa); };
         if split_contract::proposal_signing_terms(&self.params, state, intent.assignment, daa, proposal, Some(source))? != intent.terms {
             return Err(invalid("successor schedule changed after its original duty intent"));
         }
@@ -312,7 +344,7 @@ impl Worker {
             else { Some(borsh::from_slice(&intent.proposal)?) };
         let expected = proposal.as_ref().map(|_| intent.terms);
         let saved = bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?;
-        if self.uses_v7_fee_pools() && saved.is_none() {
+        if self.original_binding() && saved.is_none() {
             self.time(native.get_virtual_daa_score(), true)?;
         }
         let mut result = None;

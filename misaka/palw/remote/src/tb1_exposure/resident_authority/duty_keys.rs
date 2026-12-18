@@ -12,6 +12,8 @@ pub const DUTY_KEY_FEE_TOKEN: &str = "resident-role-publication-v1.packet";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DutyKeyPolicyTermsV1 {
+    /// Local signed mandate only. 1 binds the scheduled profile, 2 the
+    /// isolated rolling cohort, 3 ordinary Testnet12 and its exact stage table.
     pub version: u16,
     pub genesis: Hash64,
     pub consensus_params: kaspa_hashes::Hash,
@@ -38,7 +40,11 @@ impl DutyKeyPolicyTermsV1 {
     pub fn check_finite(&self) -> io::Result<()> {
         let bytes = (kaspa_consensus_core::palw_tb1::common_keys::SCHEDULE_PAYLOAD_LEN as u64)
             .checked_mul(u64::from(self.maximum_bindings)).ok_or_else(|| bad("duty key budget overflows"))?;
-        if !matches!(self.version, 1 | 2)
+        if !matches!(self.version, 1 | 2 | 3)
+            || (self.version == 3 && (self.genesis != kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
+                || self.profile != kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
+                || self.owner == self.worker || self.channels[0] == self.channels[1]
+                || self.channels[0] == self.channels[2] || self.channels[1] == self.channels[2]))
             || (self.version == 2 && self.profile != self.genesis)
             || [self.genesis, self.profile, self.initial_assignment, self.initial_authority, self.owner, self.worker]
                 .contains(&Hash64::default())

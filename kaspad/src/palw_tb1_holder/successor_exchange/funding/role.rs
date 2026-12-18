@@ -114,7 +114,7 @@ impl Exchange {
             config, point, &entry, &intent.quote_packet(), fees.cap, 0).map_err(io::Error::other)?;
         handover_votes::current(native, tip, import)?;
         check_role_source(native, point, &entry, spent)?;
-        if worker.uses_v7_fee_pools() {
+        if worker.original_binding() {
             let placeholder = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
                 config, &fees.payer.verification_key, point, &entry, intent.quote_packet(), fees.cap).map_err(io::Error::other)?;
             policy.check_unsigned_cost(&autonomy_policy::reservation(action, &[], &[(point, entry.clone())],
