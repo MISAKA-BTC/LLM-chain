@@ -11,7 +11,7 @@ from testnet12_tb1_successor_trace import capture, digest
 from testnet12_public_capacity import BLOCK_LIMIT, COURT, SEND, TB1, complete_daa_windows, natural
 
 
-def measure(pages, extension, binary, profile, meter):
+def measure(pages, extension, binary, profile, meter, *, verify=None):
     pin = read(E/"tb1-successor-trace-361.json")
     require(sha256(profile.read_bytes()).hexdigest() == pin["profileSha256"], "wrong T12 profile")
     evidence = {}
@@ -28,6 +28,8 @@ def measure(pages, extension, binary, profile, meter):
             require(key == row["block"] and bodies[key]["header"]["daaScore"] == row["daa"]
                     and [t[0] for t in row["txs"]] == bodies[key]["verboseData"]["transactionIds"][1:]
                     and evidence.setdefault(key, row) == row, "wrong mass source")
+            if verify is not None:
+                verify(bodies[key], row)
 
     trace, _, checked, _ = capture(pages, extension, binary, observe=observe)
     require(digest(trace) == pin["traceSha256"] and digest(checked) == pin["checkedSha256"]
