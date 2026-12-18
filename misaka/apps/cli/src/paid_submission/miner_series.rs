@@ -225,7 +225,7 @@ async fn selected_archive_original(
 ) -> Result<Option<String>, crate::CliError> {
     use kaspa_consensus_core::{
         hashing::tx::hash, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-        palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG, tx::Transaction,
+        palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier}, tx::Transaction,
     };
     let output = directory.join("original.json");
     let bytes = misaka_cli::paid_hex64::read(&output, 64 << 20).map_err(error)?;
@@ -268,6 +268,23 @@ async fn selected_archive_original(
         if (attempt.close, attempt.certificate) != (job.close, certificate.certificate()) {
             return Err(error("saved archive Original differs from the certified miner attempt"));
         }
+        let limit = node.params.max_block_mass as usize;
+        let proposed = ExecCloseCarrier::decode(&close.payload, usize::from(u16::MAX), limit)
+            .map_err(|e| error(format!("invalid saved archive registration: {e:?}")))?;
+        attempt.require_pair(&registration, registration_resume::slot_attempt_id(&proposed, job.slot)?)?;
+        let selected = super::qf1_source_body(&node, &view.state, job.close).await?;
+        if inputs.route.shared() {
+            let carrier = ExecCloseCarrier::from_block(&selected, usize::from(u16::MAX), limit)
+                .map_err(|e| error(format!("invalid shared archive close: {e:?}")))?;
+            if !carrier.contains_signed_slot(&proposed, job.slot) {
+                return Err(error("selected shared EXEC lacks the signed archive slot"));
+            }
+        } else if receipt.freeze_id != proposed.closure.commitment(registration_stage.pinned_block)
+            || !super::contains_signed_group(&selected.transactions, &signed) {
+            return Err(error("selected EXEC differs from the signed archive registration"));
+        }
+        ExecCloseCarrier::read_accepted_registration(&selected, &receipt, job.slot)
+            .map_err(|e| error(format!("unaccepted archive registration: {e:?}")))?;
         let original = super::qf1_source_body(&node, &view.state, block).await?;
         if !view.state.qf1_panel_intake_slot_matches(job.close, job.slot, job.claim, block)
             || !super::contains_signed_group(&original.transactions, &native)
@@ -627,8 +644,9 @@ pub(crate) async fn run(
             let output = dir.join("original.json");
             let assignment=match selector.resolve(index,&prior) {
                 Ok(assignment)=>assignment,
-                Err(e) if has_target && !dir.join("registration.json").try_exists().map_err(error)?
-                    && !output.try_exists().map_err(error)? => {
+                Err(e) if has_target => {
+                    super::check_new_miner_output(&dir.join("registration.json"))?;
+                    registration_resume::check_empty_outcome(&output)?;
                     println!("{}",serde_json::json!({"outcome":"follow_on_prerequisite_unavailable","job":index,
                         "reason":e.msg,"assignment":selector,"newSignatures":0}));
                     prior.push(None);continue;

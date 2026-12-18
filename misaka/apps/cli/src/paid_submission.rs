@@ -1979,6 +1979,9 @@ async fn mine_authorized_assignment(
                     return registration_resume::drive(ctx, &node, stage, selector, saved, registration_output, miner, original_output, checkpoint, &route).await;
                 }
             }
+            // A lost successor must not retire a previously saved outcome.
+            check_new_miner_output(registration_output)?;
+            registration_resume::check_empty_outcome(original_output)?;
             if let Some(guard) = guard {
                 if guard.at_parent(&node, &view, &head, None, true).await? == follow_on::Decision::Stop {
                     return Ok(());
@@ -1986,9 +1989,6 @@ async fn mine_authorized_assignment(
             }
             if head.daa_score >= intent.deadline() {
                 if worker_sink(&node).await? != tip { continue; }
-                if registration_output.try_exists().map_err(error)? || original_output.try_exists().map_err(error)? {
-                    return Err(error("selected successor unavailable for previously saved miner packet"));
-                }
                 return Err(expired_mining_window("successor", serde_json::json!(selector), &head, view.parent, None, Some(intent.deadline())));
             }
             prepared = None;
@@ -2005,6 +2005,7 @@ async fn mine_authorized_assignment(
         if let Some(stage) = registration_resume::restore(journal, registration_output)? {
             return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route).await;
         }
+        registration_resume::check_empty_outcome(original_output)?;
         if reserved_parent.is_none() {
             reserved_parent = miner_signing::Registration::retained_parent(journal)?;
         }
@@ -2044,7 +2045,6 @@ async fn mine_authorized_assignment(
         };
         if fresh_admission == follow_on::Decision::Stop { return Ok(()); }
         if !inputs_checked {
-            check_new_miner_output(original_output)?;
             checked_miner_job(&intent, &miner)?;
             if let Some(ref mut group) = signers {
                 panel_directions::warm(group, journal).await?;
@@ -2236,11 +2236,7 @@ struct MinerTicketMiss {
 
 impl MinerTicketMiss {
     fn read(path: &Path) -> Result<Option<Self>, CliError> {
-        match File::open(path) {
-            Ok(file) => serde_json::from_reader(file).map(Some).map_err(error),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(error(e)),
-        }
+        signing_journal::read(path, 4096)
     }
 }
 
@@ -2258,12 +2254,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
     use kaspa_consensus_core::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
     use misaka_cli::paid_hex64::{fetch_authenticated_body, mine_selected_registration};
 
-    let saved: Option<SignedStage> = match File::open(output) {
-        Ok(file) => Some(serde_json::from_reader(file).map_err(error)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(error(e)),
-    };
-
+    let saved: Option<SignedStage> = signing_journal::read(output, 64 << 20)?;
     let node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
     if stage.genesis != node.params.genesis.hash {
@@ -2279,9 +2270,8 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
     let signed_hash = hash(tx);
     let slot = authorization.slot();
     let slot_id = registration_resume::slot_attempt_id(&close, slot)?;
-    let mut miss_name = output.as_os_str().to_owned();
-    miss_name.push(".miss.json");
-    let miss_path = Path::new(&miss_name);
+    let miss_file = registration_resume::miss_path(output);
+    let miss_path = miss_file.as_path();
     let mut last_tip = None;
     let mut waiting_attempt = None;
     'selected: loop {
@@ -2368,11 +2358,15 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             let slot_binding = registration_resume::CertifiedAttempt { registration_tx: slot_id, ..binding };
             binding.check_recorded(registration)?;
             slot_binding.check_recorded(registration)?;
-            if local_attempt.is_some() && slot_attempt.is_none() {
+            let miss = MinerTicketMiss::read(miss_path)?;
+            if saved.is_some() || miss.is_some() {
+                binding.require_pair(registration, slot_id)?;
+            } else if local_attempt.is_some() && slot_attempt.is_none() {
+                // A registration with no outcome may predate the stable slot guard.
                 slot_binding.reserve(registration)?;
             }
             matched_binding = true;
-            if let Some(miss) = MinerTicketMiss::read(miss_path)? {
+            if let Some(miss) = miss {
                 if saved.is_some() { return Err(error("both a signed Original and a ticket miss exist for this output")); }
                 if (miss.genesis, miss.registration_tx, miss.close, miss.certificate, miss.slot)
                     != (stage.genesis, signed_hash, child, cert.certificate(), slot)
@@ -2411,8 +2405,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             if waiting_attempt.is_some() {
                 // Both reservations were durably synced by this worker. Never
                 // re-create a missing journal or overwrite a changed binding.
-                slot_binding.require_recorded(registration)?;
-                binding.require_recorded(registration)?;
+                binding.require_pair(registration, slot_id)?;
             } else {
                 slot_binding.reserve(registration)?;
                 binding.reserve(registration)?;
@@ -2436,6 +2429,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
                 }
                 Err(e) => return Err(error(e)),
             };
+            binding.require_pair(registration, slot_id)?;
             save(output, tip, &node.params, &packet)?;
             if packet["result"]["outcome"].as_str() == Some("ticket_misses_target") {
                 let mut ticket = [0; 32];
