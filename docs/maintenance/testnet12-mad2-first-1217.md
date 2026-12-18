@@ -481,3 +481,5 @@ watch_probe.check の restart には ordinary=ordinary_after、launchers、relea
 ### 反映後・起動前の再照合（12月19日）
 
 install_fleet.run の apply=True が4台とも成功したら、その戻り値を installed に渡す。apply=False、新規の記録先を使い、同じ運用コミット・計画・保存場所で読み取り検査する。全台の計画と反映結果、実効設定、起動ファイル・上書き設定の内容と権限、停止世代、保存したDBと役務の組を確認する。4件とも rechecked=True、started=False が必要。部分反映・応答不明の場合は再送せず個別調査する。検査だけでは起動しない。
+
+[起動制御](../../scripts/ops/testnet12_mad2_start_fleet.py)の run は全台の反映済み結果を installed として受け、上記再照合を内包する。既定は再照合のみ。起動する場合に限り start=True とし、4台の検査成立後に各台の停止世代、実効設定、実行物、初回設定を再確認して起動を一度要求する。起動応答はプロセスの確認まで。RPCの応答と親、発効、登録は別途照合する。途中失敗時は応答済みの各記録と incomplete.json を保存し、自動再送しない。ローカル模擬試験のみ実施。

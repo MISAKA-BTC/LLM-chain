@@ -83,6 +83,22 @@ class Install(TestCase):
         self.assertRaises(ValueError, self.invoke, installed=receipt)
         self.shell.assert_not_called()
 
+    def test_start_checks_generation_and_install(self):
+        import testnet12_mad2_start as worker
+        checked = self.invoke(installed=self.invoke(apply=True))
+        self.shell.reset_mock()
+        self.enterContext(patch.object(op.bundle, "check_release"))
+        self.enterContext(patch.object(op.launch, "check_file"))
+        self.assertRaises(ValueError, worker.start, self.plan, self.pin, dict(checked, started=True))
+        with patch.dict(self.stop, bootSha256="ba"*32):
+            self.assertRaises(ValueError, worker.start, self.plan, self.pin, checked)
+        self.shell.assert_not_called()
+        before = self.read.return_value
+        self.read.side_effect = [before, before, dict(before, pid=17, generation="dd"*16, restarts=0)]
+        self.assertEqual(worker.start(self.plan, self.pin, checked)["pid"], 17)
+        self.shell.assert_called_once_with(["systemctl", "start", UNIT], check=True, timeout=300,
+                                           stdin=op.subprocess.DEVNULL)
+
     def test_changed_stop_during_write_leaves_no_override(self):
         self.status.side_effect = [self.stop, self.stop, dict(self.stop, InactiveEnterTimestampMonotonic="987")]
         with self.assertRaises(ValueError):
@@ -169,6 +185,33 @@ class Fleet(TestCase):
         rows = self.invoke(installed=receipts)
         self.assertTrue(all(r["rechecked"] and not r["started"] for r in rows.values()))
         self.assertEqual(self.send.call_count, 4)
+
+    def test_start_controller_requires_checks_and_retains_partial(self):
+        import testnet12_mad2_start_fleet as start
+        from types import SimpleNamespace
+        installed = self.invoke(apply=True)
+        def attempt(**opts):
+            self.records = Path(self.enterContext(TemporaryDirectory())).resolve()
+            return start.run(self.sessions, self.operations, self.plans, self.expected, self.locations,
+                             self.records, installed=installed, **opts)
+        self.assertTrue(all(v["rechecked"] for v in attempt().values()))
+        self.fail = UNIT
+        self.assertRaises(ValueError, attempt, start=True)
+        self.assertFalse((self.records / "intent.json").exists())
+        rows = {u: dict(v, rechecked=True) for u, v in installed.items()}
+        self.enterContext(patch.object(start.fleet, "run", return_value=rows))
+        self.enterContext(patch.object(start.subprocess, "check_output", return_value=b"fixture"))
+        def reply(argv, **opts):
+            u = argv[1]
+            row = dict(unit=u, planSha256=self.expected[u], started=True, pid=3, generation="ee"*16,
+                       signingAuthorized=False)
+            return SimpleNamespace(returncode=int(u==self.fail), stdout=self.fleet.transport.canonical(row))
+        self.send.side_effect = reply
+        self.assertRaises(ValueError, attempt, start=True)
+        self.assertTrue((self.records / "incomplete.json").exists())
+        self.assertEqual(len(list(self.records.glob("*.service.json"))), 3)
+        self.fail = None
+        self.assertEqual(len(attempt(start=True)), 4)
 
     def test_partial_retained_and_no_retry(self):
         self.fail = UNIT
