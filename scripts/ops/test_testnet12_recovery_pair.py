@@ -60,6 +60,17 @@ class RecoveryPair(unittest.TestCase):
         result = check()
         self.assertEqual(result['sourceCommit'], pair.launch.CANDIDATE)
         pin = result['pairSha256']
+        command = self.command.side_effect
+        override = service.ordinary.ROOT / (self.unit + '.d') / service.OVERRIDE
+        config = b'fixture\n' + f'\n# {override}\n'.encode() + service.BODY
+        self.command.side_effect = lambda args: config if args[0] == 'systemctl' else b''
+        self.assertEqual(check(integrated=True), result)
+        read.assert_called_with(self.unit, integrated=True)
+        self.assertRaisesRegex(ValueError, 'unit drift', check)
+        config += b'changed'
+        self.assertRaisesRegex(ValueError, 'unit drift', check, integrated=True)
+        self.command.side_effect = command
+        self.assertRaisesRegex(ValueError, 'unit drift', check, integrated=True)
         with self.assertRaisesRegex(ValueError, 'different recovery pair'):
             self.check(pin)
         read.reset_mock()

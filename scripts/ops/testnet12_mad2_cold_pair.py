@@ -36,11 +36,17 @@ def run(unit, action, script, previous=None):
     if action == "capture":
         require(sha256(script).hexdigest() == "d9c2706a6ce67c80e95396171565dde21d67b0ae25eb32ba5ad4746c52cc7334",
                 "unexpected seat backup script")
-        seat = Path(subprocess.check_output(["/bin/bash", "-s", "--", unit, "7ad4e4638"],
-                                            input=script).decode().strip())
+        output = subprocess.check_output(["/bin/bash", "-s", "--", unit, "7ad4e4638"],
+                                            input=script).decode().removesuffix("\n").split("\n")
+        require(len(output) in (1, 2), "unexpected backup output")
+        seat = Path(output[0])
         require(seat.parent == BASE and re.fullmatch(r"stopped-seat\.[a-zA-Z0-9]{8}", seat.name),
                 "unexpected seat directory")
         private_directory(BASE)
+        if len(output) == 2:
+            require(re.fullmatch(r"ledger SHA256: [0-9a-f]{64}", output[1])
+                    and output[1].split()[-1] == recovery.sha(seat / "host-ledger/host-ledger-v1"),
+                    "unexpected ledger digest")
         require(cold.stopped(unit, cold.DB) == stopped, "changed during seat capture")
         floor = (64 if unit == "misaka-t12-seat5.service" else 12) << 30
         db, receipt = cold.capture(unit, cold.DB, BASE, floor)

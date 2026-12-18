@@ -96,7 +96,8 @@ def install(plan, expected, *, db_name, seat_name, apply=False, installed=None):
     require(meta.st_uid == os.geteuid() and meta.st_nlink == 1 and meta.st_mode & 0o7777 == 0o600,
             "unsafe preview")
     # expected=None checks the actual stopped DB and seat, not only the archived files.
-    current = recovery.verify(unit, db, seat, pair["manifestSha256"], source=launch.CANDIDATE)
+    current = recovery.verify(unit, db, seat, pair["manifestSha256"], source=launch.CANDIDATE,
+                              integrated=installed is not None)
     require(same(pair, current), "different recovery pair")
     require(stopped(unit, pair) == before and service.observe(unit, integrated=installed is not None) == state, "unit drift")
     if installed is not None:

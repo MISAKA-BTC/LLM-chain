@@ -45,8 +45,10 @@ def line(path):
     return raw[:-1].decode()
 
 
-def verify(unit, db, seat, manifest, *, expected=None, check_restored=False, source=launch.ORIGINAL):
+def verify(unit, db, seat, manifest, *, expected=None, check_restored=False, source=launch.ORIGINAL, integrated=False):
     """Initial reading requires the original, still stopped seat. Rechecks use its independent pair digest."""
+    require(type(integrated) is bool and (not integrated or
+            (source == launch.CANDIDATE and expected is None and not check_restored)), 'wrong installed check')
     require(not check_restored or expected is not None, 'restoration needs independent pair pin')
     require(unit in launch.TEMPLATES and unit in cold.UNITS, 'wrong unit')
     for p in (db, seat):
@@ -99,13 +101,17 @@ def verify(unit, db, seat, manifest, *, expected=None, check_restored=False, sou
     if expected is None or check_restored:
         state = cold.stopped(unit, cold.DB)
         if source == launch.CANDIDATE:
-            unit_state = service.observe(unit, integrated=False)
+            unit_state = service.observe(unit, integrated=integrated)
             require(unit_state['pid'] == 0, 'running service')
             launch.check_file(launcher, launcher_sha)
         if not check_restored:
             require(state['bootSha256'] == boot and state['InactiveEnterTimestampMonotonic'] == epoch,
                     'service left original stop')
-        require(subprocess.check_output(['systemctl', 'cat', unit]) == (seat/'unit.conf').read_bytes(),
+        config = (seat/'unit.conf').read_bytes()
+        if integrated:
+            override = service.ordinary.ROOT / (unit + '.d') / service.OVERRIDE
+            config += f"\n# {override}\n".encode() + service.BODY
+        require(subprocess.check_output(['systemctl', 'cat', unit]) == config,
                 'unit drift')
         diff = subprocess.check_output(['rsync', '-aHAXnci', '--numeric-ids', '--delete', '--exclude=/datadir',
                                         '--exclude=/datadir.*', '--exclude=/logs', str(cold.DB.parent)+'/',
@@ -125,7 +131,7 @@ def verify(unit, db, seat, manifest, *, expected=None, check_restored=False, sou
         require(verify_tree(cold.DB, files) == size and cold.stopped(unit, cold.DB) == state, 'source drift')
         if source == launch.CANDIDATE:
             launch.check_file(launcher, launcher_sha)
-            require(service.observe(unit, integrated=False) == unit_state, 'ordinary unit changed')
+            require(service.observe(unit, integrated=integrated) == unit_state, 'ordinary unit changed')
     require(tree(seat) == overlay and sha(db/'files.json') == manifest
             and sha(db/'verified.json') == result['receiptSha256'], 'recovery files changed')
     return dict(result, pairSha256=pin, bytes=size, files=len(copies), stoppedRestoredFilesMatched=check_restored)

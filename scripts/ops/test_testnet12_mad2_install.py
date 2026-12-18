@@ -51,6 +51,7 @@ class Install(TestCase):
         self.assertFalse(self.invoke()["installed"])
         self.assertFalse(self.target.exists() or self.start.exists())
         self.verify.assert_called_once()
+        self.assertIs(self.verify.call_args.kwargs["integrated"], False)
         self.assertNotIn("expected", self.verify.call_args.kwargs)
         self.shell.assert_not_called()
 
@@ -72,6 +73,7 @@ class Install(TestCase):
         receipt = self.invoke(apply=True)
         self.shell.reset_mock()
         self.assertEqual(self.invoke(installed=receipt), dict(receipt, rechecked=True))
+        self.assertIs(self.verify.call_args.kwargs["integrated"], True)
         self.read.assert_called_with(UNIT, integrated=True)
         for change in (dict(started=True), dict(planSha256="0"*64), dict(effectiveSha256="f"*64)):
             self.assertRaises(ValueError, self.invoke, installed=dict(receipt, **change))

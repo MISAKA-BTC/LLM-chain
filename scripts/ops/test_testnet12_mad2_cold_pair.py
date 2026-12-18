@@ -23,6 +23,17 @@ class Cold(TestCase):
         self.copy = self.mock(c.cold, "capture", return_value=(c.BASE / self.db, self.pair))
         self.verify = self.mock(c.recovery, "verify", return_value=self.pair)
 
+    def test_ledger_output_is_bound_to_copy(self):
+        path = self.shell.return_value
+        digest = self.mock(c.recovery, "sha", return_value="a"*64)
+        self.shell.return_value = path + b"\nledger SHA256: " + b"a"*64 + b"\n"
+        self.assertEqual(c.run(self.unit, "capture", self.script)["seat"], self.seat)
+        digest.assert_called_once_with(c.BASE / self.seat / "host-ledger/host-ledger-v1")
+        for extra in (b"other", b"ledger SHA256: " + b"b"*64, b"other\npath"):
+            self.shell.return_value = path + b"\n" + extra + b"\n"
+            self.assertRaises(ValueError, c.run, self.unit, "capture", self.script)
+        self.copy.assert_called_once()
+
     def test_capture_then_fresh_verification(self):
         result = c.run(self.unit, "capture", self.script)
         self.assertEqual(result, c.run(self.unit, "recheck", b"", result))
