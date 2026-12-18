@@ -5,6 +5,7 @@ import json
 import sys
 import zipfile
 
+from misaka_wrpc_json import WsRpcError
 from palw_fleet_pin import identity, selected, read_checkpoint, confirm_checkpoint
 import testnet12_mad2_tip as tip
 import testnet12_mad2_balances as balances
@@ -18,7 +19,14 @@ FEE_INPUTS = "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe"
 
 
 # Do not return exception text, response data, identifiers or traceback frames over SSH.
-FAILURES = frozenset(("observation", "clock", "balances", "fees", "candidate", "closing", "moved",
+TEMPLATE_ERRORS = {
+    "unsynced_mad2_template": "template_unsynced",
+    "bad_mad2_template_parents": "template_format",
+    "invalid_mad2_candidate_parents": "template_parents",
+    "changed_mad2_virtual_parents": "template_parents",
+    "wrong_mad2_candidate_clock_or_root": "template_clock_or_root",
+}
+FAILURES = frozenset(TEMPLATE_ERRORS.values()) | frozenset(("template_rpc", "template_timeout", "observation", "clock", "balances", "fees", "candidate", "closing", "moved",
                       "post_root", "kernel", "post_recheck", "history"))
 MOVED = frozenset(("expired before final reads", "changed during final reads",
                    "PALW lock observation differs from selected sink or virtual DAA",
@@ -32,6 +40,13 @@ def reply(reader, sequence, request):
         result = reader.read(request["action"], request["block"])
     except Exception as exc:
         code = reader.phase
+        if code == "candidate":
+            if isinstance(exc, WsRpcError):
+                code = "template_rpc"
+            elif isinstance(exc, TimeoutError):
+                code = "template_timeout"
+            elif isinstance(exc, ValueError):
+                code = TEMPLATE_ERRORS.get(str(exc), code)
         if isinstance(exc, ValueError) and str(exc) in MOVED:
             code = "moved"
         return dict(seq=sequence, rejected=code if code in FAILURES else "observation")

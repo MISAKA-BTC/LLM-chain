@@ -167,6 +167,18 @@ class Window(TestCase):
         worker.tip.sample.side_effect = reject
         self.assertEqual(worker.reply(reader, 1, dict(action="view", block=block)), dict(seq=1, rejected="kernel"))
 
+    def test_template_error_categories_are_fixed(self):
+        reader = Mock()
+        for exc, code in [(worker.WsRpcError("getBlockTemplate", "private"), "template_rpc"),
+                          (TimeoutError(), "template_timeout"),
+                          (ValueError("unsynced_mad2_template"), "template_unsynced"),
+                          (ValueError("private"), "candidate")]:
+            def fail(*args):
+                reader.phase = "candidate"
+                raise exc
+            reader.read.side_effect = fail
+            self.assertEqual(worker.reply(reader, 0, dict(action="view", block=None)), dict(seq=0, rejected=code))
+
     def test_only_known_clock_failures_are_reported_as_movement(self):
         reader, block = self.final_reader()
         worker.check_inputs.side_effect = ValueError("PALW lock observation differs from selected sink or virtual DAA")
