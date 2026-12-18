@@ -13,7 +13,8 @@ class Capital(TestCase):
                                           minimumChangeSompi=221910, minimumRelaySompi=229870, feeSompi=287337,
                                           nonDustChange=True, positiveChange=True))
         self.cp = dict(parent="24"*64, block="11"*64, daa=32000, virtualDaa=32001)
-        self.model = dict(miningAuthorized=True, marketExists=True, effectiveAdmissionYes=True, stopped=False,
+        self.model = dict(miningAuthorized=True, marketExists=True,
+                          marketMigrationPending=False, marketMigrationWaitingClaim=None, effectiveAdmissionYes=True, stopped=False,
                           burnPaused=False, effectiveAdmissionOpening=dict(descriptor="13"*64),
                           effectiveAdmissionBlock="17"*64, effectiveAdmissionMarker="18"*64)
         self.live = dict(matchedServices=4, before=dict(checkpoint=dict(self.cp, **cap.gate.IDENTITY),
@@ -57,7 +58,9 @@ class Capital(TestCase):
             def collect():
                 return cap.collect(range(4), self.quote, args=object(), observe=self.observe)
             self.assertTrue(collect()["decisionVerified"])
-            for key, value in (("marketExists",False), ("effectiveAdmissionYes",False), ("burnPaused",True),
+            for key, value in (("marketExists",False), ("marketMigrationPending",True),
+                               ("marketMigrationPending",0), ("marketMigrationWaitingClaim","12"*64),
+                               ("effectiveAdmissionYes",False), ("burnPaused",True),
                                ("stopped",True), ("effectiveAdmissionMarker","55"*64), ("effectiveAdmissionBlock","60"*64)):
                 with patch.dict(self.model, {key:value}):
                     self.assertRaises(ValueError, collect)

@@ -110,6 +110,11 @@ def observation_point(live):
                 checkpoint=live["before"]["checkpoint"], nodes=live["before"]["nodes"])
 
 
+def market_ready(model):
+    return (model.get("marketExists") is True and model.get("marketMigrationPending") is False
+            and "marketMigrationWaitingClaim" in model and model["marketMigrationWaitingClaim"] is None)
+
+
 def collect(peers, quote, *, args=None, observe=None):
     """Ordinary three-peer diagnostics or the integrated four-service check after a verified decision."""
     current = None
@@ -142,7 +147,7 @@ def collect(peers, quote, *, args=None, observe=None):
                 and current["matchingPeers"] == 4 and current["selectedTip"] == cp["block"]
                 and current["modelViewSha256"] == model_digest(model) and current["candidateMiningAuthorized"] is True
                 and model["effectiveAdmissionOpening"]["descriptor"] == current["descriptor"]
-                and r["authorityEnrolled"] is model["effectiveAdmissionYes"] is model["marketExists"] is True
+                and r["authorityEnrolled"] is model["effectiveAdmissionYes"] is True and market_ready(model)
                 and model["miningAuthorized"] is True and model["stopped"] is model["burnPaused"] is False
                 and model["effectiveAdmissionBlock"] == current["decisionBlock"]
                 and model["effectiveAdmissionMarker"] == current["decisionMarker"],

@@ -100,7 +100,7 @@ def collect(args, peers, *, observe, inspect_producer=False):
         return report
 
     decision = capital.decision(args, peers, observe=checked)
-    require(decision["candidateMiningAuthorized"] is decision["marketExists"] is True and len(peers) == 4
+    require(decision["candidateMiningAuthorized"] is True and capital.market_ready(decision) and len(peers) == 4
             and decision["selectedTip"] == pinned["checkpoint"]["block"] and decision["matchingPeers"] == 4
             and all(req[k] == decision[k] for k in ("descriptor","decisionBlock","decisionMarker"))
             and all(req["profile"][k] == pinned["checkpoint"][k] for k in gate.IDENTITY), "different assignment decision")

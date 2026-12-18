@@ -469,6 +469,18 @@ class ModelPayments(TestCase):
         return decision.collect(SimpleNamespace(db=self.db, candidate=self.candidate),
                                 self.readers, observe=observe or self.observed)
 
+    def test_yes_during_migration_does_not_imply_a_live_market(self):
+        self.simulate_decision()
+        for row in self.views:
+            row["model"].update(marketExists=False, marketMigrationPending=True, marketMigrationWaitingClaim="34"*64)
+        result = self.audit()
+        self.assertTrue(result["candidateMiningAuthorized"])
+        self.assertFalse(result["marketExists"])
+        self.assertEqual(result["marketMigrationWaitingClaim"], "34"*64)
+        for change in (dict(marketExists=True), dict(marketMigrationPending=False)):
+            with patch.dict(self.views[0]["model"], change), self.assertRaisesRegex(ValueError, "contradictory_market_migration"):
+                self.audit()
+
     def test_four_receipts_and_authorization_are_distinct(self):
         self.simulate_decision()
         receipt = self.audit()

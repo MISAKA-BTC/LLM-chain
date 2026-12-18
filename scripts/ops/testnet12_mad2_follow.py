@@ -167,6 +167,11 @@ def model_status(peer, model, cp, virtual):
     require((not data["miningAuthorized"] or data["authorized"])
             and (not data["authorized"] or not data["stopped"])
             and (not data["burnPaused"] or data["stopped"]), "contradictory_model_authorization")
+    # A pending migration may still be scanning holders, with no waiting claim.
+    # The transition installing the live MOE3 market removes the pending row.
+    require(not (data["marketExists"] and data["marketMigrationPending"])
+            and (data["marketMigrationWaitingClaim"] is None or data["marketMigrationPending"]),
+            "contradictory_market_migration")
     alloc = data["selectedEpochAllocation"]
     epoch = data["selectedAllocationEpoch"]
     boundary = data["nextAllocationBoundaryDaa"]

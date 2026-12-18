@@ -90,7 +90,8 @@ class AssignmentFollow(TestCase):
         for peer in peers:
             peer.call.return_value=deepcopy(self.view)
         nodes=[dict(peer=i,importEpoch=4) for i in range(4)]
-        current=dict(candidateMiningAuthorized=True, marketExists=True, selectedTip=self.cp["block"], matchingPeers=4,
+        current=dict(candidateMiningAuthorized=True, marketExists=True,
+                     marketMigrationPending=False, marketMigrationWaitingClaim=None, selectedTip=self.cp["block"], matchingPeers=4,
                      descriptor="34"*64, decisionBlock="35"*64, decisionMarker="36"*64,
                      modelViewSha256=f.capital.model_digest(self.model))
         live=dict(before=dict(checkpoint=dict(self.cp,**f.gate.IDENTITY),nodes=nodes),

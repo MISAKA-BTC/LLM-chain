@@ -169,7 +169,7 @@ def issue(args, rpc, req, directory, expected, verify_service, *, submission=Non
                 and (cp["block"], cp["parent"], cp["daa"], cp["virtualDaa"])
                 == (req["tip"], req["parent"], req["daa"], req["virtual"])
                 and data["ownerPublic"] == req["ownerPublic"] and capital.model_digest(model) == req["modelViewSha256"]
-                and r["authorityEnrolled"] is model["effectiveAdmissionYes"] is model["marketExists"] is True
+                and r["authorityEnrolled"] is model["effectiveAdmissionYes"] is True and capital.market_ready(model)
                 and model["miningAuthorized"] is True and model["stopped"] is model["burnPaused"] is False
                 and model["effectiveAdmissionOpening"]["descriptor"] == req["descriptor"]
                 and model["effectiveAdmissionMarker"] == req["decisionMarker"]
@@ -187,7 +187,7 @@ def issue(args, rpc, req, directory, expected, verify_service, *, submission=Non
                 "wrong original assignment vote")
         receipt = c.verify_vote_packets(args, rpc, proposal, vote, tip, report)
         require(receipt["decisionBlock"] == req["decisionBlock"] and receipt["descriptor"] == req["descriptor"]
-                and receipt["miningAuthorized"] is receipt["marketExists"] is True,
+                and receipt["miningAuthorized"] is True and capital.market_ready(receipt),
                 "assignment decision not accepted locally")
         signed = run_once(req, cli, check, reopen=reopen)
         if submission is not None:

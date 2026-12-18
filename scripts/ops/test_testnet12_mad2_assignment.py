@@ -157,6 +157,7 @@ class Assignment(TestCase):
 
     def test_issuer_rechecks_registration_and_selected_state_before_each_signature(self):
         model = dict(miningAuthorized=True, effectiveAdmissionYes=True, stopped=False, burnPaused=False, marketExists=True,
+                     marketMigrationPending=False, marketMigrationWaitingClaim=None,
                      effectiveAdmissionOpening=dict(descriptor=self.req["descriptor"]),
                      effectiveAdmissionMarker=self.req["decisionMarker"], effectiveAdmissionBlock=self.req["decisionBlock"])
         self.req["modelViewSha256"] = a.capital.model_digest(model)
@@ -177,13 +178,16 @@ class Assignment(TestCase):
             a.retained(folder/"verified.json", a.canonical(dict(yes=True, decisionMarker=self.req["decisionMarker"])))
         self.enterContext(patch.object(a.c, "selected_admission", return_value=(self.req["tip"],{})))
         receipt = dict(decisionBlock=self.req["decisionBlock"], descriptor=self.req["descriptor"],
-                       miningAuthorized=True, marketExists=True)
+                       miningAuthorized=True, marketExists=True, marketMigrationPending=False, marketMigrationWaitingClaim=None)
         self.enterContext(patch.object(a.c, "verify_vote_packets", return_value=receipt))
         validate = Mock()
         def call():
             return a.issue(args, None, dict(self.req, reopenOnly=False), self.base, expected, validate)
         with patch.dict(receipt, decisionBlock="61"*64):
             self.assertRaisesRegex(ValueError, "not accepted locally", call)
+        for change in (dict(marketMigrationPending=True), dict(marketMigrationWaitingClaim="62"*64)):
+            with patch.dict(receipt, change):
+                self.assertRaisesRegex(ValueError, "not accepted locally", call)
         with patch.dict(model, stopped=True):
             self.assertRaises(ValueError, call)
         with patch.dict(sample[0], importEpoch=4):
