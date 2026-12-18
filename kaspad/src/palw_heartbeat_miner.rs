@@ -50,6 +50,7 @@ mod local_mad2;
 #[cfg(feature = "private-integration-clock")]
 mod exec_close_wait;
 mod template_refresh;
+mod publication;
 
 use kaspa_consensus_core::coinbase::MinerData;
 use kaspa_consensus_core::network::NetworkId;
@@ -528,7 +529,7 @@ impl PalwHeartbeatMinerService {
             }
         }
         info!(
-            "[{PALW_HEARTBEAT}] stopping ({mined} heartbeats this run: {stepped} advanced the clock, {holding} held an open \
+            "[{PALW_HEARTBEAT}] stopping ({mined} heartbeats observed selected after submission: {stepped} advanced the clock, {holding} held an open \
              slot, {not_granted} not granted)"
         );
     }
@@ -635,6 +636,13 @@ impl PalwHeartbeatMinerService {
             mining.clear_cached_template();
         }
         let template = mining.clone().get_block_template(session, miner_data.clone()).await.map_err(|e| format!("no block template: {e}"))?;
+        let v2 = matches!(&self.flow_context.config.params.palw_consensus_mode,
+            kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(_));
+        let original_root = template.block.header.palw_state_root;
+        if v2 && original_root == kaspa_consensus_core::Hash64::default() {
+            mining.clear_cached_template();
+            return Err("heartbeat template has no PALW V2 parent root; rebuild before mining".into());
+        }
         #[cfg(feature = "private-integration-clock")]
         if let Some(permit) = permit {
             if template.selected_parent_hash != permit.sink || template.block.header.daa_score != permit.daa {
@@ -685,6 +693,10 @@ impl PalwHeartbeatMinerService {
                 (template, earliest, None)
             }
         };
+        if !publication::root_preserved(v2, original_root, template.block.header.palw_state_root) {
+            mining.clear_cached_template();
+            return Err("heartbeat adaptation changed the PALW V2 parent root".into());
+        }
         let local_packet = publication.is_some();
         #[cfg(feature = "private-integration-clock")]
         if permit.is_some_and(|p| !p.allows_body(template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload)) {
@@ -812,7 +824,9 @@ impl PalwHeartbeatMinerService {
             let Ok(fresh) = mining.clone().get_block_template(session, miner_data.clone()).await else { return false };
             if fresh.selected_parent_hash != parent { return false; }
             let Ok((adapted, earliest)) = session.heartbeat_adapt_block_template(fresh) else { return false };
-            if adapted.selected_parent_hash != parent || earliest > kaspa_core::time::unix_now() {
+            if adapted.selected_parent_hash != parent || earliest > kaspa_core::time::unix_now()
+                || !publication::root_preserved(v2, original_root, adapted.block.header.palw_state_root)
+            {
                 return false;
             }
             #[cfg(feature = "private-integration-clock")]
@@ -1023,6 +1037,30 @@ impl PalwHeartbeatMinerService {
             return Ok(PassOutcomeV1::Idle);
         };
         submitted.map_err(|e| format!("the chain refused a heartbeat this node mined: {e}"))?;
+        // DAG insertion alone cannot justify a clock/slot report. Never
+        // clear an enrollment journal or retry a signed packet here.
+        let observation = session.clone().spawn_blocking(move |api| {
+            publication::observe(api.get_block_status(hash), || api.is_chain_block(hash).ok())
+        });
+        let Some(observed) = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, observation).await else {
+            return Ok(PassOutcomeV1::Idle);
+        };
+        let current = self.consensus_manager.consensus().unguarded_session();
+        if !session.with_consensus_api_v1(|old| current.with_consensus_api_v1(|active| std::ptr::eq(old, active))) {
+            info!("[{PALW_HEARTBEAT}] submitted {hash}, consensus changed before confirmation");
+            return Ok(PassOutcomeV1::Idle);
+        }
+        match observed {
+            publication::Observation::Selected => {}
+            publication::Observation::Rejected => {
+                self.mining_manager.clear_cached_template();
+                return Err(format!("submitted heartbeat {hash} was disqualified or invalid"));
+            }
+            other => {
+                info!("[{PALW_HEARTBEAT}] submitted {hash}, selected-chain confirmation unavailable ({other:?})");
+                return Ok(PassOutcomeV1::Idle);
+            }
+        }
         trace!(
             "[{PALW_HEARTBEAT}] minted {hash}: local_hint={hint:?} yield_decision={decision:?} template_earliest_ms={earliest} role={role:?}"
         );
