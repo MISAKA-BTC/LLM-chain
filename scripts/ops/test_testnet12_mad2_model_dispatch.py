@@ -8,6 +8,7 @@ import smol_fee_budget as budget
 import test_testnet12_mad2_model_fees as fixture
 import testnet12_mad2_issuer as issuer
 import testnet12_mad2_model_dispatch as d
+import testnet12_mad2_model_receipt as receipt_reader
 from testnet12_mad2_model_dispatch import first, m, canonical, document
 
 
@@ -339,6 +340,76 @@ class ModelDispatch(TestCase):
         self.assertEqual(len(f.native_calls), 2)
         self.assertEqual(len(self.calls), 2)
         self.custody.assert_not_called()
+
+    def inspect_receipt(self, stage="proposal", change=None):
+        def read(host, expected, action, raw):
+            self.assertEqual((host, action), ("IBM", "model-receipt"))
+            pins = dict(prior={}, release={}, launcher="", preview="")
+            response = receipt_reader.read_install(host, pins, expected, raw)
+            return response if change is None else canonical(dict(document(response), **change))
+        return receipt_reader.inspect_dispatch(self.f.db, stage, self.service(), invoke=read)
+
+    def test_lost_model_receipt_has_no_submission_or_acceptance_authority(self):
+        f = self.f
+        proposal = f.reserve()
+
+        def lost(*args):
+            self.invoke(*args)
+            raise TimeoutError
+
+        self.assertRaises(TimeoutError, self.publish, invoke=lost)
+        report = self.inspect_receipt()
+        self.assertIsNone(report["recordedChild"])
+        self.assertEqual(report["transactionIds"], proposal["transactionIds"])
+        f.open_vote(proposal)
+        self.pointer.write_bytes(bytes.fromhex(proposal["templateParent"]+f.parent))
+        self.assertEqual(self.inspect_receipt()["recordedChild"], f.parent)
+        f.reserve("vote")
+        self.assertRaises(TimeoutError, self.publish, "vote", invoke=lost)
+        before = {p: p.read_bytes() for p in f.base.rglob("*") if p.is_file()}
+        report = self.inspect_receipt("vote")
+        self.assertIsNone(report["recordedChild"])
+        self.assertTrue(report["inboxInstalled"])
+        self.assertFalse(report["submissionConfirmed"] or report["acceptanceConfirmed"] or report["resendAuthorized"])
+        self.assertEqual(before, {p: p.read_bytes() for p in f.base.rglob("*") if p.is_file()})
+        self.assertRaises(ValueError, self.inspect_receipt)
+        self.assertRaises(ValueError, self.publish, "vote")
+        self.assertEqual((len(self.calls), len(f.native_calls)), (2, 2))
+        self.custody.assert_not_called()
+
+    def test_receipt_rejects_false_authority_or_unrelated_pointer(self):
+        self.f.reserve()
+        self.publish()
+        for key in ("submissionConfirmed", "acceptanceConfirmed", "resendAuthorized"):
+            self.assertRaises(ValueError, self.inspect_receipt, change={key: True})
+        self.assertRaises(ValueError, self.inspect_receipt, change=dict(transactionHashes=[]))
+        for pointer in (b"partial", bytes(128), bytes.fromhex(self.f.tip)+bytes(64)):
+            self.pointer.write_bytes(pointer)
+            self.assertRaises(ValueError, self.inspect_receipt)
+
+    def test_receipt_never_creates_or_bypasses_controller_lock(self):
+        self.f.reserve()
+        self.publish()
+        db = self.f.db
+        with budget.fee_writer(db, preparing=True):
+            self.assertRaises(BlockingIOError, self.inspect_receipt)
+        path = db.with_name(db.name+".prepare.lock")
+        path.unlink()
+        self.assertRaises(FileNotFoundError, self.inspect_receipt)
+        self.assertFalse(path.exists())
+
+    def test_receipt_requires_complete_installation_and_stable_pointer(self):
+        self.f.reserve()
+        self.publish()
+        old = self.pointer.read_bytes()
+        with patch.object(d, "pointer_for", side_effect=[(old[:64].hex(), old[64:].hex()), (self.f.tip, "be"*64)]):
+            self.assertRaisesRegex(ValueError, "changed model receipt", self.inspect_receipt)
+        root = self.f.base/"first-model-proposal"
+        for path in [self.packet, root/"previous.json", root/"verified.json", root/"dispatch.json", self.native]:
+            original = path.read_bytes()
+            path.unlink()
+            self.assertRaises((ValueError, FileNotFoundError), self.inspect_receipt)
+            first.exclusive(path, document(original))
 
     def test_previous_child_must_be_the_accepted_one(self):
         self.f.reserve()

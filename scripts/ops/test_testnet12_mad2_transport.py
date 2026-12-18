@@ -54,6 +54,7 @@ class Transport(TestCase):
     def test_wrong_host_source_and_unknown_operations_do_not_send(self):
         seat = service("seat5", self.pins["seat5"])
         self.assertRaises(ValueError, self.conn.invoke, "seat5", seat, "model-dispatch", self.raw)
+        self.assertRaises(ValueError, self.conn.invoke, "seat5", seat, "model-receipt", self.raw)
         self.assertRaises(ValueError, self.conn.invoke, "IBM", seat, "ballot", self.raw)
         self.assertRaises(ValueError, self.conn.invoke, "IBM", self.service, "send", self.raw)
         self.assertRaises(ValueError, self.conn.services, "ballot")
@@ -75,6 +76,9 @@ class Transport(TestCase):
                 with patch.object(e.first, target, return_value=self.output) as endpoint:
                     self.assertEqual(send("IBM", self.service, self.raw), self.output)
                     endpoint.assert_called_once_with("IBM", self.pins["IBM"], self.service, self.raw)
+            with patch("testnet12_mad2_model_receipt.read_install", return_value=self.output) as endpoint:
+                self.assertEqual(self.conn.invoke("IBM", self.service, "model-receipt", self.raw), self.output)
+                endpoint.assert_called_once_with("IBM", self.pins["IBM"], self.service, self.raw)
             with patch.object(e.first, "read_native", return_value=self.output) as endpoint:
                 self.assertEqual(self.conn.native("IBM", self.raw), self.output)
                 endpoint.assert_called_once_with("IBM", self.raw)

@@ -226,8 +226,8 @@ def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
         return result
 
 
-def check_previous(base, request, epoch):
-    """Match the immutable registration and the mutable 128-byte native parent/child pointer."""
+def previous_input(base, request, epoch):
+    """Recover the immutable predecessor independently of the current inbox."""
     req = request["payment"]
     prior, child = previous(req["stage"], req)
     dispatch = m.read_record(base/first.DISPATCH)
@@ -248,16 +248,28 @@ def check_previous(base, request, epoch):
         require(issued["packetSha256"] == digest(old) and issued["intentSha256"] == native["sha256"]
                 and issued["payment"]["registration"] == req["registration"], "wrong earlier proposal")
         parent = old["templateParent"]
+    require(parent != req["tip"] and digest(old) == request["previousSha256"], "different heartbeat input")
+    return parent, child, old
+
+
+def pointer_for(expected):
     packet = first.PACKET
     pointer = packet.with_suffix(".submitted-child")
     require(set(packet.parent.iterdir()) == {packet, pointer, packet.parent/first.SUBMIT}
-            and parent != req["tip"] and digest(old) == request["previousSha256"]
-            and same(m.read_record(packet), old) and packet.read_bytes() == canonical(old), "different heartbeat input")
+            and same(m.read_record(packet), expected) and packet.read_bytes() == canonical(expected), "different heartbeat input")
     with os.fdopen(os.open(pointer, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         meta = os.fstat(stream.fileno())
         require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.geteuid() and meta.st_nlink == 1
-                and not meta.st_mode & 0o022 and stream.read(129) == bytes.fromhex(parent+child),
+                and not meta.st_mode & 0o022 and meta.st_size == 128,
                 "unresolved previous heartbeat child")
+        data = stream.read(129)
+        require(len(data) == 128, "changed heartbeat pointer")
+        return data[:64].hex(), data[64:].hex()
+
+
+def check_previous(base, request, epoch):
+    parent, child, old = previous_input(base, request, epoch)
+    require(pointer_for(old) == (parent, child), "unresolved previous heartbeat child")
     return parent
 
 

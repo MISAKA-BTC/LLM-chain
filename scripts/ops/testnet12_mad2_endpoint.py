@@ -13,11 +13,11 @@ from testnet12_mad2_payments import canonical, document, require
 LIMIT = 2 << 20
 ORDINARY = ("ordinary", "compare")
 ACTIONS = ("review", "owner", "issue", "ballot", "model-fees", "model-dispatch", "assignment", "assignment-submit")
-IBM_ONLY = ("issue", "model-fees", "model-dispatch", "assignment", "assignment-submit", "install", "sealed", "native")
+IBM_ONLY = ("issue", "model-fees", "model-dispatch", "assignment", "assignment-submit", "install", "sealed", "native", "model-receipt")
 
 
 def check_route(host, action, pins, expected):
-    require(host in issuer.HOSTS and action in (*ORDINARY, *ACTIONS, "inspect", "install", "sealed", "native")
+    require(host in issuer.HOSTS and action in (*ORDINARY, *ACTIONS, "inspect", "install", "sealed", "native", "model-receipt")
             and (host == "IBM" or action not in IBM_ONLY), "wrong T12 endpoint")
     if action in ORDINARY:
         require(set(pins) == {"node", "release"} and expected is None
@@ -69,6 +69,9 @@ def execute(policy, raw):
         return canonical(bundle.inspect(unit, pins["prior"], pins["release"], pins["preview"], pins["launcher"]))
     if action == "native":
         return first.read_native(host, raw)
+    if action == "model-receipt":
+        from testnet12_mad2_model_receipt import read_install
+        return read_install(host, pins, expected, raw)
     if action == "sealed":
         return first.read_signed(host, pins, expected, raw)
     if action == "install":
