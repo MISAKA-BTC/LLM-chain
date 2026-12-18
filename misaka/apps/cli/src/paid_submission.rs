@@ -1946,7 +1946,7 @@ fn expired_mining_window(stage: &str, source: serde_json::Value, header: &kaspa_
 }
 
 /// A reconnected endpoint must still serve this worker's authorized profile.
-async fn worker_sink(node: &wallet::NodeView) -> Result<Hash64, CliError> {
+async fn worker_dag(node: &wallet::NodeView) -> Result<kaspa_rpc_core::GetBlockDagInfoResponse, CliError> {
     let mut attempts = 0;
     let dag = read_with_transport_retry(|| {
         attempts += 1;
@@ -1959,7 +1959,11 @@ async fn worker_sink(node: &wallet::NodeView) -> Result<Hash64, CliError> {
         }
     })?;
     if attempts > 1 { check_paid_profile(node).await?; }
-    Ok(dag.sink)
+    Ok(dag)
+}
+
+async fn worker_sink(node: &wallet::NodeView) -> Result<Hash64, CliError> {
+    Ok(worker_dag(node).await?.sink)
 }
 
 /// A selected state opening authenticated against the operator's checkpoint hash.
