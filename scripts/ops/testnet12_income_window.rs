@@ -1,13 +1,17 @@
 //! Read committed T12 1.7B owner reservations. Arguments: profile native.json car0 car1 car2 [car3].
 //! No mutation of captured state. A release-axis replay on a clone is not a chain transition.
+#[path = "../../misaka/apps/cli/src/paid_registration/award_clock.rs"]
+mod award_clock;
 mod testnet12_mad2_native;
 use kaspa_consensus_core::{
     Hash64,
     config::params::palw_t12_shipped_params,
     palw_bond_budget_v1::PalwBudgetVectorV1,
     palw_mode_v2::PalwConsensusMode,
+    palw_tb1::exec_registration::DeferredAwardPolicy,
     palw_user_status_v1::{palw_bond_budget_json_v1, palw_claim_budget_json_v1},
     palw_user_views_v1::palw_bond_key_text_v1,
+    palw_vesting_v1::palw_vesting_row_maturity_v1,
 };
 use serde_json::{Value, json};
 use testnet12_mad2_native::{check, cold, native_header};
@@ -45,6 +49,46 @@ fn main() {
     let state = cold(&params, &bytes, child.palw_state_root);
     let pt = state.last_point().unwrap();
     assert_eq!((pt.block, pt.daa_score, pt.blue_score), (parent.hash, parent.daa_score, parent.blue_score));
+    // Match the public v4 CLI branch, then evaluate every retained legacy
+    // vesting row, including payees other than the registrant. A timing
+    // counterexample is not an alternative network configuration.
+    let post = params.palw_post_final_policy_at(now).unwrap();
+    assert!(post.deferred_award.is_none() && params.isolated_gc2_profile_at(now).is_none());
+    let clock = params.palw_winner_court_clock.unwrap();
+    let supplier = params.palw_qf1_supplier_attribution.unwrap();
+    assert!(clock.from_daa <= now && supplier.from_daa <= now && params.palw_audit_2026_09_23_active_at(now));
+    let depth = params.palw_settled_anchor_depth.unwrap();
+    let quote = award_clock::immediate_award_clock(&params, cfg, &state, now);
+    let width = params.mergeset_size_limit_history().upper_bound();
+    let mut calendar_errors = std::collections::BTreeMap::new();
+    for period in 2..=16 {
+        // Only the marker calendar is evaluated; no adoption or signing.
+        let trial = DeferredAwardPolicy { from_daa: now, economic_depth: depth, court_marker_period: period };
+        let error = trial.marker_calendar(&params, clock).unwrap_err();
+        calendar_errors.insert(period, error);
+    }
+    let mut bounds = Vec::new();
+    let mut face = 0u128;
+    let mut held_by_halt = 0;
+    for row in state.vesting_iter_by_expiry() {
+        let m = palw_vesting_row_maturity_v1(&state, cfg, row, now, Some(depth));
+        let bound = m.second_clock_bound_daa.unwrap();
+        if m.halted && !m.mature_now && m.matured_at.is_none() && m.daa_clock_met && !m.da_session_open && now >= bound {
+            held_by_halt += 1;
+        }
+        bounds.push(bound);
+        face = face.checked_add(row.total_sompi_u128()).unwrap();
+    }
+    assert_eq!(bounds.len(), state.vesting_len());
+    let clocks = json!({
+        "immediateAwardClock":quote, "lastRetainedAnchorDaa":state.recent_anchor_daas().last(),
+        "windowCourt":cfg.window_court(), "liveRows":bounds.len(), "liveSompi":face.to_string(),
+        "pastBothBoundsAndHalted":held_by_halt, "latestBoundDaa":bounds.iter().max(),
+        "deferredAwardConfigured":post.deferred_award.is_some(),
+        "maturitySweepAtCandidate":params.isolated_maturity_rules_at(now).is_some(),
+        "mergeSetBound":width, "inclusion":clock.inclusion, "serviceDaa":clock.daa_per_service_unit,
+        "supplierDelay":supplier.inclusion_delay_daa, "calendarErrors":calendar_errors
+    });
     let terms: Value =
         serde_json::from_str(include_str!("../../docs/evidence/palw/testnet12-smol-assignment-funding-23792.json")).unwrap();
     let model: Hash64 = serde_json::from_value(terms["modelClass"].clone()).unwrap();
@@ -91,7 +135,7 @@ fn main() {
         .collect();
     println!(
         "{}",
-        json!({"block":pt.block,"child":child.hash,"daa":pt.daa_score,"carriage":car,"copies":paths.len(),
+        json!({"awardAudit":clocks,"block":pt.block,"child":child.hash,"daa":pt.daa_score,"carriage":car,"copies":paths.len(),
         "owner":palw_bond_budget_json_v1(&state,cfg,&bond,now).unwrap(), "rows":rows,"claims":claims,"queues":queues,
         "windowDaa":cfg.bond_budget().unwrap().policy.window_daa,
         "windowAfterReleaseOnly":after.window.reward_sompi,"heldAfterReleaseOnly":scratch.withdrawal_holds(&bond,now),

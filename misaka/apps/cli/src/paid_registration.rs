@@ -25,6 +25,7 @@ use misaka_palw_remote::tb1_exposure::{
 use serde::Deserialize;
 use misaka_palw_remote::registered_artifact::{self, FetchStage};
 use kaspa_consensus_core::palw_artifact_identity_v1::palw_registered_inventory_root_v1;
+mod award_clock;
 pub mod p2_opening;
 use p2_opening::{Phase, SignedOpening};
 use std::path::PathBuf;
@@ -614,6 +615,9 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
             "latestOriginalForQuoteDaa":latest_acceptance,"marketClockFloorDaa":market_floor});
         if let Some(bounds) = post_final_bounds {
             preview["postFinalFundingBounds"] = serde_json::json!(bounds);
+            if deferred_award.is_none() && p2.is_none() {
+                preview["immediateAwardClock"] = award_clock::immediate_award_clock(params, &bundle.state, state, close_daa);
+            }
         }
         let room = if let Some(((first_hard, last_hard), _)) = deadline_range {
             // This CLI emits a single signed slot. Reserve its service even if every registered slot wins.
