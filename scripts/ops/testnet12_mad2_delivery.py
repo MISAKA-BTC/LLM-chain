@@ -4,6 +4,7 @@ import subprocess
 
 import testnet12_mad2_artifacts as artifacts
 import testnet12_mad2_transport as t
+from testnet12_mad2_balances import verify_four
 
 require = t.require
 
@@ -46,14 +47,9 @@ class Delivery:
     def deliver(self, pins, receipt, ordinary, *, existing=()):
         """Call after restoration and independent build review. Reconcile any partial fleet explicitly."""
         require(set(existing) <= set(t.HOSTS), "unknown previous destination")
-        require(set(ordinary) == set(t.UNITS.values()) and all(
-            row["unit"] == name and row["result"] and row["signingAllowed"] is False
-            and row["result"]["unit"] == name and row["result"]["signingAuthorized"] is False
-            and row["result"]["activationAllowed"] is False and row["result"]["successorCompared"] is False
-            for name, row in ordinary.items()), "four running ordinary services required")
-        reviews = {t.canonical({k: v for k, v in row["result"].items() if k != "unit"})
-                   for row in ordinary.values()}
-        require(len(reviews) == 1, "ordinary views disagree")
+        verify_four(ordinary, t.UNITS.values())
+        require(all(row["result"]["successorCompared"] is False for row in ordinary.values()),
+                "expected the ordinary baseline")
         sizes = self._call("seat5", "manifest", pins, receipt=receipt)["sizes"]
         require(set(sizes) == set(artifacts.NAMES) and all(type(k) is int and 0 < k <= 1 << 30
                                                         for k in sizes.values()), "invalid release sizes")

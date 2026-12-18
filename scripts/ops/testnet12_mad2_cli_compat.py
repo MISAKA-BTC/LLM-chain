@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import smol_admission_carriers as carriers
 import testnet12_mad2_bundle as bundle
+import testnet12_mad2_balances as balances
 from palw_fleet_pin import selected
 from testnet12_mad2_ballots import roster
 from testnet12_mad2_fee_probe import MATURITY_DAA, check_inputs
@@ -61,7 +62,7 @@ def _read(binary, port, cp, rpc):
         return validate(review, denied, cp, MANIFEST.read_bytes())
 
 
-def compare(unit, node_sha, *, release):
+def compare(unit, node_sha, *, release, tracked=None):
     """Pass release=None for an ordinary baseline only. Never downgrade a failed comparison."""
     require(unit in PORTS, "unknown T12 unit")
     ordinary = launch.NEW / "misaka"
@@ -85,10 +86,18 @@ def compare(unit, node_sha, *, release):
             return cp, dag["virtualDaaScore"]
 
         cp, virtual = point()
+        extra = {}
+        if tracked is not None:
+            service = state[1]["service"]
+            extra["reader"] = dict(peerSha256=sha256(service["peer"].encode()).hexdigest(),
+                                   importEpoch=service["importEpoch"])
+            extra["tracked"] = balances.read(rpc, tracked, cp, virtual, service)
         fees = check_inputs(rpc, cp, virtual, MATURITY_DAA)
         digest = _read(ordinary, port, cp, rpc)
         if release is not None:
             require(_read(bundle.ROOT / "misaka", port, cp, rpc) == digest, "successor review differs")
+        if tracked is not None and balances.read(rpc, tracked, cp, virtual, service) != extra["tracked"]:
+            raise balances.Rejected("virtual_parents_moved")
         require(bundle.same(point(), (cp, virtual)), "ordinary checkpoint changed")
     require(bundle.same(state, verify()), "ordinary service changed")
     return dict(unit=unit, checkpoint=cp, virtualDaa=virtual, reviewSha256=digest,
@@ -96,4 +105,4 @@ def compare(unit, node_sha, *, release):
                 feeInputsSha256=sha256(canonical(fees)).hexdigest(), issuerRefusalExit=1,
                 successorCompared=release is not None, successorRelease=release,
                 successorCommit=bundle.SOURCE if release is not None else None,
-                activationAllowed=False, signingAuthorized=False)
+                activationAllowed=False, signingAuthorized=False, **extra)

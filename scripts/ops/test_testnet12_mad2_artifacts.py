@@ -9,6 +9,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import testnet12_mad2_artifacts as a
+import testnet12_mad2_balances as balances
 import testnet12_mad2_delivery as d
 
 
@@ -87,7 +88,9 @@ class Artifacts(TestCase):
     def controller(self):
         with patch.object(d.t, "sources", return_value={}):
             delivery = d.Delivery("1"*40, {h: ["ssh", h] for h in d.t.HOSTS})
-        self.ordinary = {u: dict(unit=u, signingAllowed=False, result=dict(
+        self.ordinary = {u: dict(unit=u, signingAllowed=False, reader=dict(
+            peerSha256=sha256(u.encode()).hexdigest(), importEpoch=0), result=dict(
+            tracked=dict(balancesSha256=balances.BALANCES, parentsSha256="f"*64),
             unit=u, daa=123, signingAuthorized=False, activationAllowed=False, successorCompared=False))
                          for u in d.t.UNITS.values()}
         return delivery

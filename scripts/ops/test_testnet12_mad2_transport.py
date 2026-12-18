@@ -108,3 +108,43 @@ class Transport(TestCase):
     def test_reject_duplicate_destinations(self):
         self.sessions["Host95"] = self.sessions["IBM"]
         self.assertRaises(ValueError, t.Transport, "a"*40, self.sessions, self.pins)
+
+    def test_read_error_reports_each_unit_without_a_retry(self):
+        pins = {h: dict(node="ab"*32, release=None) for h in t.HOSTS}
+        conn = t.Transport("a"*40, self.sessions, pins)
+        query = {"test": True}
+        b = e.compat.balances
+        with patch.object(b, "QUERY", b.digest(query)), patch.object(e.ballots, "check_seat"), \
+             patch.object(e.bundle.launch, "check_file"), patch.object(e.bundle.service_unit, "observe",
+             return_value=dict(pid=20)), patch.object(e.compat, "compare", side_effect=b.Rejected("virtual_daa_moved")):
+            with self.assertRaises(ValueError) as err:
+                conn.services("ordinary", tracked=query)
+            for unit in t.UNITS.values():
+                self.assertIn(unit+" virtual_daa_moved", str(err.exception))
+            self.assertEqual(self.run.call_count, 4)
+            self.assertRaisesRegex(ValueError, "unexpected reward query", conn.invoke, "IBM", None, "ordinary",
+                                   canonical(dict(test=False)))
+
+    def test_successor_requires_reward_query(self):
+        pins = {h: dict(node="ab"*32, release=self.pins[h]["release"]) for h in t.HOSTS}
+        conn = t.Transport("a"*40, self.sessions, pins)
+        self.assertRaisesRegex(ValueError, "missing reward", conn.services, "compare")
+        self.run.assert_not_called()
+        self.assertRaisesRegex(ValueError, "requires reward", conn.invoke, "IBM", None, "compare", b"{}")
+
+    def test_successor_comparison_matches_all_four_pins(self):
+        pins = {h: dict(node="ab"*32, release=self.pins[h]["release"]) for h in t.HOSTS}
+        conn = t.Transport("a"*40, self.sessions, pins)
+        b = e.compat.balances
+        def mock_compat(unit, node, *, release, tracked):
+            return dict(unit=unit, signingAuthorized=False, activationAllowed=False, successorCompared=True,
+                        successorCommit=e.bundle.SOURCE, successorRelease=release,
+                        reader=dict(importEpoch=0, peerSha256=sha256(unit.encode()).hexdigest()),
+                        tracked=dict(balancesSha256=b.BALANCES, parentsSha256="e"*64))
+        query = {"test":True}
+        with patch.object(b, "QUERY", b.digest(query)), patch.object(e.ballots, "check_seat"), \
+             patch.object(e.bundle.launch, "check_file"), patch.object(e.bundle.service_unit, "observe",
+             return_value=dict(pid=20)), patch.object(e.compat, "compare", side_effect=mock_compat) as cli:
+            self.assertEqual(len(conn.services("compare", tracked=query)), 4)
+            cli.side_effect = lambda *a, **kw: mock_compat(*a, **kw) | dict(successorCompared=False)
+            self.assertRaisesRegex(ValueError, "wrong successor", conn.services, "compare", tracked=query)

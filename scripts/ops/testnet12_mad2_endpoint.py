@@ -44,15 +44,26 @@ def execute(policy, raw):
     check_route(host, action, pins, expected)
     unit = issuer.UNITS[host]
     if action in ORDINARY:
-        require(raw == b"{}", "ordinary endpoint takes no inputs")
+        tracked = None if raw == b"{}" else document(raw)
+        if tracked is not None:
+            require(compat.balances.digest(tracked) == compat.balances.QUERY, "unexpected reward query")
+        require(tracked is not None or action == "ordinary", "comparison requires reward checks")
         state = bundle.service_unit.observe(unit, integrated=False)
         ballots.check_seat(host, issuer.HOSTS.index(host))
         bundle.launch.check_file(issuer.MANIFEST, issuer.carriers.SERVICE_MANIFEST)
         bundle.launch.check_file(issuer.CANDIDATE, issuer.carriers.CANDIDATE)
         require(state["pid"] > 1 or action == "ordinary", "stopped ordinary node")
-        result = compat.compare(unit, pins["node"], release=pins["release"]) if state["pid"] > 1 else None
+        result = None
+        extra = {}
+        if state["pid"] > 1:
+            try:
+                result = compat.compare(unit, pins["node"], release=pins["release"], tracked=tracked)
+            except compat.balances.Rejected as exc:
+                return canonical(dict(unit=unit, rejected=str(exc), signingAllowed=False))
+            if tracked is not None:
+                extra["reader"] = result.pop("reader")
         require(bundle.same(state, bundle.service_unit.observe(unit, integrated=False)), "changed ordinary service")
-        return canonical(dict(unit=unit, result=result, signingAllowed=False))
+        return canonical(dict(unit=unit, result=result, signingAllowed=False, **extra))
     if action == "inspect":
         require(raw == b"{}", "inspection takes no inputs")
         return canonical(bundle.inspect(unit, pins["prior"], pins["release"], pins["preview"], pins["launcher"]))

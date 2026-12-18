@@ -105,14 +105,29 @@ class Transport:
                 f"{host} {action} outcome unconfirmed (exit {result.returncode}), inspect original records")
         return result.stdout
 
-    def services(self, action="inspect"):
+    def services(self, action="inspect", *, tracked=None):
         require(action in (*endpoint.ORDINARY, "inspect"), "read-only service inspection")
+        require(tracked is None or action in endpoint.ORDINARY, "reward checks require ordinary services")
+        require(action != "compare" or tracked is not None, "missing reward query")
+        raw = canonical(tracked) if tracked is not None else b"{}"
         def read(host):
-            result = document(self.invoke(host, None, action, b"{}"))
+            result = document(self.invoke(host, None, action, raw))
             require(result["unit"] == UNITS[host], "different remote unit")
             return result
         with ThreadPoolExecutor(4) as pool:
-            return dict(zip((UNITS[h] for h in HOSTS), pool.map(read, HOSTS), strict=True))
+            rows = dict(zip((UNITS[h] for h in HOSTS), pool.map(read, HOSTS), strict=True))
+        if action in endpoint.ORDINARY:
+            failures = [f"{unit} {row['rejected']}" for unit, row in rows.items() if "rejected" in row]
+            require(not failures, ", ".join(failures))
+        if action == "compare":
+            endpoint.compat.balances.verify_four(rows, UNITS.values())
+            for host, unit in UNITS.items():
+                reviewed = rows[unit]["result"]
+                require(reviewed["successorCompared"] is True
+                        and reviewed["successorCommit"] == endpoint.bundle.SOURCE
+                        and reviewed["successorRelease"] == self.policies[host]["release"],
+                        "wrong successor comparison")
+        return rows
 
     def install(self, host, expected, raw):
         return self.invoke(host, expected, "install", raw)

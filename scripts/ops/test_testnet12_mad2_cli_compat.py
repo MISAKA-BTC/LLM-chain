@@ -107,3 +107,26 @@ class PreCutover(TestCase):
         self.assertIsNone(result["successorCommit"])
         self.check_release.assert_not_called()
         self.assertEqual(self.commands.call_count, 2)
+
+    def test_rewards_bracket_both_cli_versions(self):
+        self.setup_host()
+        sample = dict(balancesSha256=compat.balances.BALANCES, parentsSha256="6"*64)
+        events = []
+
+        def read(*args):
+            events.append(self.commands.call_count)
+            return sample
+
+        with patch.object(compat.launch, "inspect_running", return_value=dict(service=dict(peer="p", importEpoch=2))), \
+             patch.object(compat.balances, "read", side_effect=read):
+            view = compat.compare(self.unit, "4"*64, release=self.release, tracked={"test":1})
+        self.assertEqual(events, [0, 4])
+        self.assertEqual(view["reader"]["importEpoch"], 2)
+        self.assertEqual(view["tracked"], sample)
+
+    def test_moved_parents_even_if_cli_views_match(self):
+        self.setup_host()
+        with patch.object(compat.launch, "inspect_running", return_value=dict(service=dict(peer="p", importEpoch=2))), \
+             patch.object(compat.balances, "read", side_effect=[dict(parentsSha256="6"*64), dict(parentsSha256="7"*64)]):
+            self.assertRaisesRegex(compat.balances.Rejected, "virtual_parents_moved", compat.compare,
+                                   self.unit, "4"*64, release=self.release, tracked={"test":1})
