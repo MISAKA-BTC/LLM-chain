@@ -1,8 +1,16 @@
 # Testnet12 更新記録と次回リリース案
 
+## 12月18日　Linux x86-64 参加用 RC2
+
+[配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc2) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
+
+ビルド元は `26398fcac8c839ce9d892dd6d7114d800e0df543`。履歴整理中の再試行、状態復旧時のメモリ見積もり、Wallet走査と同時刻の取引履歴を修正しました。Linux回帰101件・Wallet検査72件、通常設定での隔離起動、公開後に取得した全7ファイルのサイズとSHA256を確認しました。公開4台は引き続きRC1です。今回の配布で新しいFenceは発効しません。初回同期の完了、通常のLLM採掘、報酬決済は未実証です。
+
+## 過去の公開記録
+
 **12月17日 22:58 JST**　[Linux通常版プレリリース](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc1)を公開。[ビルドと4台再同期の記録](../../maintenance/testnet12-sessions-1216.md#t12-1217-264)。通常更新の目標31,560は未到達。配備とMAD2発効は未実施。
 
-## 配布中の版
+### 12月4日の版
 
 [公開版 testnet12-palw-24618](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-palw-24618) は DAA 24,618 の設定を含みます。Linux x86-64 のノード、profile、3件のクラス宣言を同じ配布単位で使います。[導入と照合](../../getting-started/run-node.md) · [切替記録](../../evidence/palw/testnet12-candidate-2b67d21/public-node-cutover.json)
 

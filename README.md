@@ -12,15 +12,13 @@ Addresses keep the `misaka` technical prefix (`misaka…` mainnet, `misakatest�
 
 ## Testnet-12
 
-**New nodes may stall during initial sync.** On December 13, 2026 the deployed build connected to two peers but a headers proof exceeded its receive limit. Keep existing databases and wait for verified sync before signing. [Observed limits](docs/operations/releases/release-notes-pending.md)
+**[Download RC2 for Linux x86-64](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc2)** · [Verify and start a node](docs/getting-started/run-node.md) · [Files and SHA-256 hashes](docs/operations/releases/testnet12-linux-x86_64.json)
 
-Use the [`testnet12-palw-24618` Linux x86-64 pre-release](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-palw-24618) with its matching
-`profile.json` and three class declarations. Follow the [verification and startup guide](docs/getting-started/run-node.md).
-The repository's [release.json](release.json) describes an earlier configuration.
+Use all seven files from the same release. RC2 was built from [`26398fcac8`](https://github.com/MISAKA-BTC/LLM-chain/commit/26398fcac8c839ce9d892dd6d7114d800e0df543). It updates pruning recovery and wallet history handling. Use the bundled profile, class declarations and release descriptor. The root `release.json` describes an older network configuration.
 
-The [next rollout](docs/operations/releases/release-notes-pending.md) is pending.
-DAA 29,413 is a candidate only. Keep the current profile until a release specifies the activation inputs.
-[Building from source](docs/getting-started/build.md) is a separate development workflow.
+On December 18, 2026 the four public nodes were running `7ad4e4638`. RC2 uses the same network parameters. You can run a node and test synchronization. Full initial sync remains unverified. Preserve existing databases and wait for verified sync before signing. MAD2 enrollment is pending, so ordinary LLM mining and paid claims remain unavailable.
+
+[Build from source](docs/getting-started/build.md) · [Release history](docs/operations/releases/release-notes-pending.md)
 
 ### Model governance and settlement
 
