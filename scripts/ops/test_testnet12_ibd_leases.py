@@ -89,6 +89,21 @@ class IbdLeases(unittest.TestCase):
             self.assertEqual(result["chargedBytes"], {"Native": 24, "Transport": 24})
             self.assertEqual(result["events"], inspect(self.lines)["events"])
 
+    def test_refusal_report_preserves_receipt_and_counts_ties_once(self):
+        cases = [
+            (self.refused(), "Native:total+live"),
+            (self.refused((b"native_refused", b"budget_refused"), (b"class=Native", b"class=Transport"),
+                          (b"native_left", b"class_left"), (b"min_native", b"min_class"),
+                          (b"probe_bytes=1008", b"probe_bytes=8"), (b"live_left=976", b"live_left=0"),
+                          (b"local_available=976 min_total=true", b"local_available=0 min_total=false")), "Transport:live"),
+            (self.refused((b"kind=local bytes=977", b"kind=external bytes=976")), "Native:external"),
+        ]
+        for rows, cause in cases:
+            with self.subTest(cause=cause):
+                report = inspect(rows, refusals=True)
+                self.assertEqual(report.pop("refusalsByBank"), {"1": {cause: 1}})
+                self.assertEqual(report, inspect(rows))
+
     def test_refusal_requires_exact_snapshot_and_reason(self):
         for old, new in (
             (b"transport_bytes=24 snapshot_bytes=0", b"transport_bytes=23 snapshot_bytes=1"),
