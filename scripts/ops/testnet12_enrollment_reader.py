@@ -24,7 +24,7 @@ ENTRY = b"""import sys
 from testnet12_enrollment_audit import check_peer
 from testnet12_mad2_payments import canonical, document
 data = document(sys.stdin.buffer.read())
-print(canonical(check_peer(*data['policy'], before=bytes.fromhex(data['before']), prefix=data['prefix'])).decode())
+print(canonical(check_peer(*data['policy'], before=bytes.fromhex(data['before']), prefix=data['prefix'], review_candidate=%s)).decode())
 """
 
 
@@ -55,7 +55,7 @@ def reservation(db, stage, expected, checkpoint, packet):
     return req, hashes, sha256(canonical(envelope)).hexdigest()
 
 
-def archive(operations, auditor):
+def archive(operations, auditor, *, review_candidate=False):
     """Keep deployed operations dependencies separate from the newer reader."""
     files = transport.sources(operations, once=True)
     require(len(auditor) == 40 and all(c in "0123456789abcdef" for c in auditor), "invalid audit commit")
@@ -64,9 +64,19 @@ def archive(operations, auditor):
     source = subprocess.check_output(["git", "show", f"{auditor}:scripts/ops/{name}.py"], cwd=transport.ROOT)
     require(path == transport.ROOT / "scripts/ops" / (name + ".py") and source == path.read_bytes()
             and name not in files, "unpinned audit reader")
+    require(type(review_candidate) is bool, "invalid candidate review mode")
+    entry = ENTRY % (b"True" if review_candidate else b"False")
+    if review_candidate:
+        import testnet12_enrollment_review as review
+        extra = "testnet12_enrollment_review"
+        current = subprocess.check_output(["git", "show", f"{auditor}:scripts/ops/{extra}.py"], cwd=transport.ROOT)
+        review_path = Path(review.__file__).resolve()
+        require(review_path == path.with_name(extra + ".py") and current == review_path.read_bytes()
+                and extra not in files, "unpinned candidate reader")
+        files[extra] = current
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w") as out:
-        for key, data in sorted(dict(files, **{name: source, "__main__": ENTRY}).items()):
+        for key, data in sorted(dict(files, **{name: source, "__main__": entry}).items()):
             out.writestr(zipfile.ZipInfo(key + ".py"), data, compress_type=zipfile.ZIP_DEFLATED)
     return buf.getvalue()
 
@@ -97,6 +107,9 @@ def checkpoint_trail(raw, trusted_sha256, scope, origin, hashes, mailbox):
 # Untrusted diagnostics are hints only. Never copy remote text or signed
 # inputs into the exception, or use a hint to accept a partial observation.
 _FAILURE_HINTS = {
+    b"ValueError: competing specialized transaction in heartbeat template": "occupied heartbeat",
+    b"ValueError: enrollment candidate changed during review": "candidate changed",
+    b"ValueError: changed parents or import during template read": "template changed",
     b"ValueError: changed audit tip": "tip changed",
     b"ValueError: changed audit frontier": "frontier changed",
     b"ValueError: unstable enrollment evidence": "enrollment observation changed",
@@ -119,7 +132,7 @@ def peer_response(host, result):
 
 
 def collect(db, stage, services, policies, models, checkpoint, packet, *, sessions, before, operations, auditor,
-            prior_receipt=None, trusted_sha256=None):
+            prior_receipt=None, trusted_sha256=None, review_candidate=False):
     """Run one read per authenticated host. Do not accept an incomplete or changing observation."""
     require(set(sessions) == set(HOSTS) and all(sessions.values()) and len({s[-1] for s in sessions.values()}) == 4,
             "need four independent SSH sessions")
@@ -128,7 +141,7 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
     require(db.is_file() and db.resolve(strict=True) == db and db.with_name(db.name + ".prepare.lock").is_file(),
             "missing controller database or preparation lock")
     d.private_directory(db.parent)
-    data = archive(operations, auditor)
+    data = archive(operations, auditor, review_candidate=review_candidate)
     command = transport.command(data)
 
     def read():
@@ -152,6 +165,9 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
             rows = dict(zip(HOSTS, pool.map(one, HOSTS), strict=True))
         require(read() == (req, hashes, mailbox), "controller records changed during audit")
     verified = audit.reconcile(rows, hashes, mailbox, before=before)
+    if review_candidate:
+        import testnet12_enrollment_review as review
+        verified["candidateReview"] = review.reconcile(rows, verified, stage, req, packet)
     trail = verified["result"]["trail"]
     require(trail["origin"] == checkpoint["block"] and trail["tip"] == verified["result"]["tip"],
             "wrong reconciliation range")

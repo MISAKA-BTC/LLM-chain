@@ -238,7 +238,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
                 frontierSha256=sha256(canonical(current)).hexdigest(), sideSha256=sha256(canonical([sorted(side), sorted(anchors)])).hexdigest())
 
 
-def check_peer(host, stage, req, hashes, expected, policy, models, before=None, prefix=None):
+def check_peer(host, stage, req, hashes, expected, policy, models, before=None, prefix=None, *, review_candidate=False):
     """Run locally on one pinned service. The IBM mailbox is examined twice under the issuer lock."""
     from contextlib import closing, nullcontext
     from palw_fleet_pin import identity, read_checkpoint
@@ -286,6 +286,9 @@ def check_peer(host, stage, req, hashes, expected, policy, models, before=None, 
             manifest = read_manifest(stage["activation_daa"], dispatch.MANIFEST.read_bytes())
             _, owners, _ = read_owners(peer, cp, manifest)
             coins = dispatch.check_inputs(peer, cp, edge["virtualDaa"], dispatch.MATURITY_DAA)
+            if review_candidate:
+                import testnet12_enrollment_review
+                review = testnet12_enrollment_review.observe(peer, host, stage, req, expected, profile, cp, edge, owners)
             require(len(owners) == 4 and len(coins) == 2 and same(identity(peer), node)
                     and same(boundary(peer), edge), "unstable enrollment evidence")
             result = dict(tip=tip, selectedDaa=cp["daa"], virtualDaa=edge["virtualDaa"], phase=status["history"]["phase"],
@@ -294,7 +297,10 @@ def check_peer(host, stage, req, hashes, expected, policy, models, before=None, 
         if host == "IBM":
             require(same(seal, installed(stage, expected, req)), "issuer records changed")
         require(same(service.verify(), expected), "service changed")
-        return dict(seal=seal, result=result, priorTips=prior)
+        row = dict(seal=seal, result=result, priorTips=prior)
+        if review_candidate:
+            row["review"] = review
+        return row
 
 
 def reconcile(rows, hashes, mailbox_sha256, *, before=None):
