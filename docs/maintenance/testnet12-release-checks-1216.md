@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 21:28 JST　VPSビルドと4台配備の見通し](testnet12-palw-sessions-1218.md#rollout354)　[実機検査](testnet12-mad2-first-1217.md#service354)を含む予行は3台、9回で59.615秒。Mac関連334件成功。
+
 [12月18日 21:18 JST　初回登録前の照合](testnet12-palw-sessions-1218.md#recheck353)　[切替中断時の処理](../../scripts/ops/test_testnet12_mad2_install.py)を修正し、Macの関連327件成功。
 
 [12月18日 21:11 JST　停止中の設定反映](testnet12-palw-sessions-1218.md#install352)　[設定反映の回帰](../../scripts/ops/test_testnet12_mad2_install.py)を含む321件成功。実際の設定反映と起動は未了。

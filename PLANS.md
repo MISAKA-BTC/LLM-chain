@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 21:28 JST　VPSビルドと4台配備の見通し](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)　今回を含め3回が目標。現候補と一時DB修正の次候補を確認。以後は実測による本体差分をまとめて判断する。
+
 [12月18日 21:18 JST　初回登録前の照合](docs/maintenance/testnet12-palw-sessions-1218.md#recheck353)　[繰り返し照合する手順](docs/maintenance/testnet12-mad2-first-1217.md#recheck353)を追加。実機でサービス照合を含む所要時間を確認する。
 
 [12月18日 21:11 JST　停止中の設定反映](docs/maintenance/testnet12-palw-sessions-1218.md#install352)　[設定反映手順](docs/maintenance/testnet12-mad2-first-1217.md#install352)を追加。検査対象に停止世代と復旧ペアを含める。実配備は未了。

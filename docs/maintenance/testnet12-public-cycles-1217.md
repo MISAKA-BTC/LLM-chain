@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 21:28 JST　VPSビルドと4台配備の見通し](testnet12-palw-sessions-1218.md#rollout354)　今回を含め3回目標、予備を含め3〜5回。差分がなければ配備を省略する。
+
 [12月18日 21:18 JST　初回登録前の照合](testnet12-palw-sessions-1218.md#recheck353)　[反復照合](testnet12-mad2-first-1217.md#recheck353)は通常版3台で9回成功。統合版4台と登録は未実施。
 
 [12月18日 21:11 JST　停止中の設定反映](testnet12-palw-sessions-1218.md#install352)　[停止した4台への反映手順](testnet12-mad2-first-1217.md#install352)と中断時の記録を追加。

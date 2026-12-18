@@ -4,6 +4,13 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="service354"></a>
+### 反復照合用のサービス接続
+
+[停止前に保存した引数](#capture350)を復元し、統合版の起動後に [service_fleet.policies](../../scripts/ops/testnet12_mad2_service_fleet.py) で4台の設定を作る。同じ運用コミット、unit別の認証済みSSH接続とピアのSHA256、設定を connect に渡す。返る services を [running.collect](../../scripts/ops/testnet12_mad2_running.py) の実機照合に使う。読取専用の接続では引数付きの要求を拒否する。署名・送信の経路とは分ける。停止・再起動・設定変更や応答不明時は接続を破棄する。途中の署名済み操作は[復旧手順](#resume337)で調査する。
+
+[3台の実測](testnet12-palw-sessions-1218.md#service354)は旧版での予行。ヘッダー時刻に依存して署名の可否を判断しない。実際の発効後は4台で同じ親、選択先端、仮想DAA、委員状態を再確認し、稼働中の設定と実機検査に要する時間を測る。
+
 <a id="recheck353"></a>
 ### 発効後、初回登録直前の反復照合
 
