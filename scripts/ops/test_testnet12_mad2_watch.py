@@ -8,6 +8,7 @@ from testnet12_mad2_watch import IDENTITY, snapshot
 class LocalSeat(unittest.TestCase):
     def setUp(self):
         self.tip = "a1"*64
+        self.parents = [self.tip]
         self.generation = 2
         self.authority = dict(rosterMarker="c1"*64, policy="d1"*64, version=1, block="e1"*64)
         self.config = dict(slot=2, peer=sha256(b"peer").hexdigest(), models=[f"{i:0128x}" for i in range(1, 8)],
@@ -19,7 +20,7 @@ class LocalSeat(unittest.TestCase):
         if method == "getInfo":
             return dict(isSynced=True, p2pId="peer")
         if method == "getBlockDagInfo":
-            return dict(sink=self.tip, network="testnet-12", virtualDaaScore=101)
+            return dict(sink=self.tip, network="testnet-12", virtualDaaScore=101, virtualParentHashes=self.parents)
         if method == "getPalwNodeStatus":
             return dict(genesisHash=IDENTITY["genesis"], consensusParamsId=IDENTITY["params"],
                         consensusScheduleId=IDENTITY["schedule"], importSessionAvailable=True,
@@ -92,6 +93,19 @@ class LocalSeat(unittest.TestCase):
             after[index] = value
             with patch("testnet12_mad2_watch.point", side_effect=[current, tuple(after)]):
                 self.assertRaisesRegex(ValueError, reason, snapshot, self, self.config)
+
+    def test_virtual_parent_set_is_pinned_independent_of_order(self):
+        from unittest.mock import patch
+        from testnet12_mad2_watch import point
+        for self.parents in ([], [self.tip, self.tip], ["ee"*64], [self.tip, "bad"]):
+            self.assertRaisesRegex(ValueError, "invalid_virtual_parents", snapshot, self, self.config)
+        self.parents = [self.tip, "ee"*64]
+        current = point(self)
+        self.parents.reverse()
+        self.assertEqual(point(self), current)
+        self.parents = [self.tip, "bb"*64]
+        with patch("testnet12_mad2_watch.point", side_effect=[current, point(self)]):
+            self.assertRaisesRegex(ValueError, "virtual_parents_moved", snapshot, self, self.config)
 
     def test_profile_change_without_activation_and_epoch_is_refused(self):
         from unittest.mock import patch

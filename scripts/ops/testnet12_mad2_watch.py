@@ -30,13 +30,16 @@ def point(rpc):
           and status["genesisHash"] == IDENTITY["genesis"] and status["importSessionAvailable"] is True
           and status["pruningImportStable"] is True and status["importSessionPhase"] in ("legacy-stable", "idle")
           and uint(status["importSessionEpoch"]), "unstable_node")
+    parents = dag.get("virtualParentHashes")
+    check(isinstance(parents, list) and all(digest64(v) for v in parents)
+          and dag["sink"] in parents and len(set(parents)) == len(parents), "invalid_virtual_parents")
     return (dag["sink"], dag["virtualDaaScore"], status["consensusParamsId"], status["consensusScheduleId"],
-            status["importSessionEpoch"], sha256(info["p2pId"].encode()).hexdigest())
+            status["importSessionEpoch"], sha256(info["p2pId"].encode()).hexdigest(), tuple(sorted(parents)))
 
 
 def snapshot(rpc, config):
     before = point(rpc)
-    block, virtual, params, schedule, epoch, peer = before
+    block, virtual, params, schedule, epoch, peer, parents = before
     check(peer == config["peer"], "peer_changed")
     check((params, schedule) == (config["params"], config["schedule"]), "profile_changed")
     if (params, schedule) != (IDENTITY["params"], IDENTITY["schedule"]):
@@ -48,7 +51,7 @@ def snapshot(rpc, config):
     head = rpc.call("getBlock", dict(hash=block, includeTransactions=False))["block"]
     daa = head["header"]["daaScore"]
     check(head["header"]["hash"] == block and head["verboseData"]["isChainBlock"] is True
-            and uint(daa), "selection_lost")
+            and uint(daa) and daa <= virtual, "selection_lost")
     if "activationDaa" in config:
         check(uint(config["activationDaa"]) and daa >= config["activationDaa"], "before_activation")
     now = max(virtual, min(daa+1, 2**64-1))
@@ -91,6 +94,7 @@ def snapshot(rpc, config):
     check(end[2:4] == (params, schedule), "profile_changed")
     check(end[0] == block, "selected_tip_moved")
     check(end[1] == virtual, "virtual_daa_moved")
+    check(end[6] == parents, "virtual_parents_moved")
     return dict(slot=config["slot"], params=params, schedule=schedule, block=block, daa=daa, virtual=virtual, epoch=epoch, peer=peer,
                 authority=authority, models=models)
 
