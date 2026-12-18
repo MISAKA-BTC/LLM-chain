@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 04:05 JST**　[公開4台の履歴](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-history-471.json)は03:59に選択DAA 32,143まで一致。委員未登録、認可0/7。[1.7Bの通常有償Jobの容量検査](docs/evidence/palw/testnet12-fence-30835-rc1/smol-ordinary-limits-473.json)で入力1〜415トークンのうち1のみ下限検査を通過。CLIの事前検査修正725b03a223は未配備。 Macで旧検査実行物limits472/auditの結果が後継に含まれることを確認し、使用終了後に整理。limits473/auditは透過圧縮しSHA256一致。空き12,990,894,080→13,110,181,888 B。
+
 **12月19日 03:50 JST**　[RC3の4台・7モデル照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-models-470.json)。選択DAA 32,140で初回委員未登録、採掘認可0/7。 [残り2回を目標、追加修正込みで2〜4回](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)。Macの使用終了後の検査実行物5件を透過圧縮。cap317/auditは元の場所に復元、全件でSHA256一致。検査用実行物の追加と整理を含む空きは12,953,128,960→13,165,187,072 B。
 
 **12月19日 03:46 JST**　[初回登録の4台照合と送信記録の検査](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-468.json)。選択DAA 32,139、委員未登録、認可0/7。本文38件・受理ID 43件で元の登録・同意取引の一致0件。手数料入力2件を確認。送信直前の再検査 a7371258e9 は未配備。 第2回に組み込む。Macで型検査に使用した再生成可能なrmeta 2件（36,553,015 B）を終了後に整理。空き12,618,628→12,654,320 KiB。
