@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月18日 11:43 JST**　[未配備の統合候補](docs/maintenance/testnet12-palw-sessions-1218.md#candidate305)。MAD2未登録、採掘認可0/7。選択DAA 31,786で3台一致。通常BASEの担保再検査と新規Originalの期限検査を修正。送信元・TB1のBlue欠落は未解決。
+
 **12月18日 11:28 JST 方針更新**　[依存関係と達成条件](docs/maintenance/testnet12-palw-sessions-1218.md#dependencies)で管理する。以下の固定回数は旧計画の記録。単独でP0のTB1・MAD2・全7モデルの認可とP1の有償経路を先行調査し、修正を集約する。進行中のLinux成果物を再利用し、次の配布版は統合候補の確定後に一括作成する。MAD2限定初回の発効点は独立。
 
 **12月18日 11:26 JST**　[第2・3・6回の有償Final期限](docs/maintenance/testnet12-palw-sessions-1218.md#clock304)。公開設定の16 DAAと親状態の観測を初回・交代検査に反映。試験日程は3地点で容量確認、公開履歴ではBlue欠落で0/274。関連84件成功。3台でDAA 31,780、認可0/7。4台の再検査は復帰待ち。公開変更なし。
