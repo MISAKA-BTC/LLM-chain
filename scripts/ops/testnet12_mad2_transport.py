@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ENTRY = b"from testnet12_mad2_endpoint import main\nmain()\n"
 
 
-def sources(commit):
+def sources(commit, *, artifacts=False):
     """Collect only tracked local Python dependencies, including function-local imports."""
     require(len(commit) == 40 and all(c in "0123456789abcdef" for c in commit), "expected full operations commit")
     tree = subprocess.check_output(["git", "ls-tree", "-rz", commit, "--", "scripts/ops", "scripts/drills"], cwd=ROOT)
@@ -33,7 +33,8 @@ def sources(commit):
         if kind == "blob" and mode in ("100644", "100755"):
             blobs[path] = oid
     files = {}
-    queue = ["testnet12_mad2_endpoint"]
+    entry = "testnet12_mad2_artifacts" if artifacts else "testnet12_mad2_endpoint"
+    queue = [entry]
     while queue:
         name = queue.pop()
         if not name or name in files:
@@ -54,18 +55,18 @@ def sources(commit):
                 queue.extend(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 queue.append(node.module)
-    require("testnet12_mad2_endpoint" in files, "missing pinned endpoint")
+    require(entry in files, "missing pinned endpoint")
     return files
 
 
-def pack(files, policy):
+def pack(files, policy, *, artifacts=False):
     output = BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
         def write(name, content):
             archive.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
         for name, data in sorted(files.items()):
             write(name+".py", data)
-        write("__main__.py", ENTRY)
+        write("__main__.py", b"from testnet12_mad2_artifacts import main\nmain()\n" if artifacts else ENTRY)
         write("policy.json", canonical(policy))
     return output.getvalue()
 
