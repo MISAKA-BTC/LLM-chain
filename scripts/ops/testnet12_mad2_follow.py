@@ -142,6 +142,12 @@ def crossing(peer, stage):
     return child
 
 
+def model_digest(data):
+    # Keep the public summary compact while comparing the entire opening,
+    # authority, decision, competing quorums and allocation across services.
+    return sha256(json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
 def model_status(peer, model, cp, virtual):
     reply = peer.call("getPalwFenceSchedule", dict(view="mad2-admission", key=model))
     require(reply["available"] is True and reply["found"] is True, "unavailable_model")
@@ -158,6 +164,9 @@ def model_status(peer, model, cp, virtual):
             and (data["effectiveAdmissionYes"] is None or type(data["effectiveAdmissionYes"]) is bool)
             and (data["marketMigrationWaitingClaim"] is None or gate.digest64(data["marketMigrationWaitingClaim"])),
             "invalid_model_status")
+    require((not data["miningAuthorized"] or data["authorized"])
+            and (not data["authorized"] or not data["stopped"])
+            and (not data["burnPaused"] or data["stopped"]), "contradictory_model_authorization")
     alloc = data["selectedEpochAllocation"]
     epoch = data["selectedAllocationEpoch"]
     boundary = data["nextAllocationBoundaryDaa"]
@@ -174,7 +183,7 @@ def model_status(peer, model, cp, virtual):
     status = {k: data[k] for k in (*flags, "marketMigrationWaitingClaim", "effectiveAdmissionYes",
                                                   "selectedEpochAllocation", "selectedAllocationEpoch",
                                                   "nextAllocationBoundaryDaa")}
-    return row["authority"], dict(status, nowDaa=now, commonAdmissionActive=active)
+    return row["authority"], dict(status, nowDaa=now, commonAdmissionActive=active, modelViewSha256=model_digest(data))
 
 
 def authority_transition(rows, current, cp, stage=None):

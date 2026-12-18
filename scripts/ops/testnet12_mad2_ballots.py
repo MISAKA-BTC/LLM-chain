@@ -13,6 +13,7 @@ import stat
 import subprocess
 
 import smol_admission_carriers as c
+from review_smol_committee_terms import EVIDENCE_WINDOW, SERVICE_DURATION
 from testnet12_mad2_first_preflight import network_domain
 from testnet12_mad2_follow import SERVICE_SEATS
 from testnet12_mad2_handoff import same
@@ -112,6 +113,19 @@ def check_seat(host, slot):
             and not meta.st_mode & 0o077 and 0 < meta.st_size <= 16384, "unsafe committee file")
 
 
+def model_window(activation, deadline):
+    """FirstEnrollmentV1 limits the voting deadline, not the later evidence deadline."""
+    require(gate.uint(activation) and gate.uint(deadline)
+            and activation < deadline <= activation + SERVICE_DURATION
+            and gate.uint(activation + SERVICE_DURATION + EVIDENCE_WINDOW), "vote outside first service term")
+    return deadline + EVIDENCE_WINDOW
+
+
+def check_evidence(activation, deadline, recorded):
+    expected = model_window(activation, deadline)
+    require(gate.uint(recorded) and recorded == expected, "different original model evidence deadline")
+
+
 def sign_local(host, rpc, cli, req, manifest, candidate):
     """The native signer reopens the full proposal and verifies the actual key."""
     require(set(req) == {"slot", "tip", "anchor", "commitment", "generation", "deadline", "yes", "registration"},
@@ -135,6 +149,7 @@ def sign_local(host, rpc, cli, req, manifest, candidate):
             and gate.uint(report["nowDaa"]) and gate.uint(report["selectedDaa"])
             and max(report["nowDaa"], report["selectedDaa"]) < req["deadline"]
             and info["stopped"] is False, "different or expired local proposal")
+    check_evidence(cli.first["activation_daa"], req["deadline"], info.get("latestEvidenceUntilExclusive"))
     path = journal_path(authority["rosterMarker"], req["generation"], slot)
     saved = path.with_suffix(".sig")
     if os.path.lexists(path):
@@ -175,12 +190,20 @@ def registered_point(live, manifest, enrollment):
             and len(nodes) == len({r["peer"] for r in nodes}) == 4 and set(services) == set(UNITS.values())
             and {row["service"]["peer"] for row in services.values()} == {r["peer"] for r in nodes}
             and all(row["unit"] == unit for unit, row in services.items()), "changed or duplicate ballot service")
+    activation = services[UNITS["IBM"]]["activationDaa"]
+    require(gate.uint(activation) and all(gate.uint(row["activationDaa"]) and row["activationDaa"] == activation
+            for row in services.values()) and gate.uint(history["registrationDaa"])
+            and gate.uint(history["serviceEnd"]) and gate.uint(pair["releaseDaa"])
+            and activation <= history["registrationDaa"] <= cp["daa"]
+            and history["registrationDaa"] < history["serviceEnd"] == activation + SERVICE_DURATION
+            and pair["releaseDaa"] == history["serviceEnd"] + EVIDENCE_WINDOW, "wrong first service dates")
     virtual = nodes[0]["virtualDaa"]
     require(gate.digest64(cp["block"]) and gate.digest64(history["registrationBlock"])
             and gate.uint(virtual) and gate.uint(cp["daa"]) and cp["daa"] <= virtual and all(
         r["sink"] == cp["block"] and r["virtualDaa"] == virtual for r in nodes), "different ballot clocks")
     return document(canonical(dict(tip=cp["block"], daa=cp["daa"], virtual=virtual, services=services,
-                                   registration=history["registrationBlock"], authority=authority)))
+                                   registration=history["registrationBlock"], authority=authority,
+                                   activation=activation, registrationDaa=history["registrationDaa"])))
 
 
 def collect(args, peers, *, observe, invoke, slots, yes):
@@ -203,6 +226,7 @@ def collect(args, peers, *, observe, invoke, slots, yes):
                 and proposal["nowDaa"] == max(point["daa"] + 1, point["virtual"])
                 and proposal["authorityBlock"] == point["registration"]
                 and same(proposal["authority"], point["authority"]), "different proposal or frozen authority")
+        check_evidence(point["activation"], proposal["deadlineExclusive"], proposal.get("evidenceUntilExclusive"))
         return info["p2pId"], proposal
 
     with ThreadPoolExecutor(4) as pool:

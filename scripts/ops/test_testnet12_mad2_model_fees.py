@@ -11,6 +11,8 @@ from unittest.mock import Mock, patch
 import smol_admission_carriers as c
 import smol_fee_budget as budget
 import testnet12_mad2_model_fees as m
+import testnet12_mad2_decision as decision
+from testnet12_mad2_follow import model_status
 from testnet12_mad2_issuer import UNITS
 from testnet12_mad2_ballots import message, SIGN
 try:
@@ -128,11 +130,11 @@ class ModelPayments(TestCase):
         sample = dict(checkpoint=dict(block=self.tip, parent=self.parent, parentDaa=32100,
                                       palwCommitment="66"*64, daa=32101),
                       nodes=[dict(peer=h, sink=self.tip, virtualDaa=32102) for h in UNITS])
-        pair = dict(ownerSignaturesIndependentlyVerified=True, matchedSeats=4, enrollmentId=self.eid,
+        pair = dict(releaseDaa=36160, ownerSignaturesIndependentlyVerified=True, matchedSeats=4, enrollmentId=self.eid,
                     consentId=self.cid, manifestSha256=c.SERVICE_MANIFEST)
         return dict(before=sample, after=deepcopy(sample), matchingPeers=4, matchedServices=4,
-                    history=dict(phase="registered", pair=pair, registrationBlock=self.reg),
-                    serviceObservations={u: dict(unit=u, service=dict(peer=h)) for h, u in UNITS.items()})
+                    history=dict(phase="registered", registrationDaa=32069, serviceEnd=36096, pair=pair, registrationBlock=self.reg),
+                    serviceObservations={u: dict(unit=u, activationDaa=32000, service=dict(peer=h)) for h, u in UNITS.items()})
 
     def native(self, command, *, stdin, check, stdout):
         request = m.document(Path(command[-3]).read_bytes())
@@ -158,7 +160,7 @@ class ModelPayments(TestCase):
             marker, payload = m.verify_quorum(self.manifest.read_bytes(), request)
             payloads = [bytes.fromhex(payload)]
             fees = [request["operation"]["funding"]]
-            result.update(anchor=request["anchor"], commitment=request["expectedCommitment"], yes=True,
+            result.update(anchor=request["anchor"], commitment=request["expectedCommitment"], yes=request["yes"],
                           decisionMarker=marker, transactionId=self.vid)
         self.seeds.extend(f["payer_seed"] for f in fees)
         result["transactions"] = [tx(c.point(f["point"]), f["output"]["value"]-f["fee_cap"], p)
@@ -199,14 +201,7 @@ class ModelPayments(TestCase):
         proposal = self.reserve()
         self.assertRaisesRegex(ValueError, "already reserved", self.reserve)
         self.assertEqual(budget.heartbeat_packet(self.db, "proposal")["transactions"], proposal["transactions"])
-        self.add_block("b1"*64, self.tip, proposal["transactionIds"], proposal["transactions"])
-        self.parent, self.tip = "b1"*64, "b2"*64
-        self.model.update(pendingAdmissionAuthority=self.frozen, pendingAdmissionOpening=self.opening,
-                          latestProposal=dict(state="VOTING", anchor=self.parent, generation=1, deadlineExclusive=32120))
-        digest = message(proposal["commitment"], self.parent, True)
-        votes = [dict(slot=i, signatureHex=self.keys[i].sign(digest, SIGN).hex()) for i in (0, 2, 3)]
-        self.terms = dict(anchor=self.parent, expectedCommitment=proposal["commitment"], yes=True,
-                          operation=dict(action="assemble", votes=votes))
+        self.open_vote(proposal)
         self.fault = "lost"
         self.assertRaises(TimeoutError, self.reserve, "vote")
         self.fault = None
@@ -299,3 +294,139 @@ class ModelPayments(TestCase):
             with patch.dict(self.coins[key], blockDaaScore=32100):
                 self.assertRaisesRegex(ValueError, "fee input confirmation", self.reserve)
         self.assertFalse(self.native_calls)
+
+    def test_term_overrun_stops_before_any_fee_request(self):
+        with patch.object(self, "transport") as transport, patch.dict(self.terms, deadlineExclusive=36097):
+            self.assertRaisesRegex(ValueError, "first service term", self.reserve)
+            transport.assert_not_called()
+        self.assertFalse((self.base/"first-model-proposal").exists())
+        self.assertFalse(self.native_calls)
+
+    def open_vote(self, proposal, yes=True):
+        self.add_block("b1"*64, self.tip, proposal["transactionIds"], proposal["transactions"])
+        self.parent, self.tip = "b1"*64, "b2"*64
+        self.model.update(latestEvidenceUntilExclusive=32184, pendingAdmissionAuthority=self.frozen, pendingAdmissionOpening=self.opening,
+                          latestProposal=dict(state="VOTING", anchor=self.parent, generation=1, deadlineExclusive=32120))
+        digest = message(proposal["commitment"], self.parent, yes)
+        votes = [dict(slot=i, signatureHex=self.keys[i].sign(digest, SIGN).hex()) for i in (0, 2, 3)]
+        self.terms = dict(anchor=self.parent, expectedCommitment=proposal["commitment"], yes=yes,
+                          operation=dict(action="assemble", votes=votes))
+
+    def simulate_decision(self, yes=True):
+        self.enterContext(patch.object(decision, "SERVICE_SEATS", self.manifest))
+        proposal = self.reserve()
+        self.open_vote(proposal, yes)
+        vote = self.reserve("vote")
+        anchor, child = self.parent, self.tip
+        self.parent, self.tip = "b3"*64, "b4"*64
+        self.add_block(self.parent, child, [vote["transactionId"]], [vote["transaction"]])
+        self.blocks[anchor]["header"]["daaScore"] = 32099
+        self.blocks[self.parent]["header"]["daaScore"] = 32100
+        self.model["latestProposal"].update(state="BFT_APPROVED" if yes else "REJECTED_BY_VOTE", decisionBlock=self.parent)
+        receipt = dict(block=self.parent, anchor=anchor, marker=vote["decisionMarker"], authority=self.frozen,
+                       yes=yes, opening=self.opening)
+        self.model.update(pendingAdmissionAuthority=None, pendingAdmissionOpening=None,
+                          registeredTirInventoryRoot=c.INVENTORY, containerBinding=dict(containerRoot=c.CONTAINER, boundDaa=31891),
+                          latestDecision=receipt, latestProposalConflictingQuorums=None, authorized=yes,
+                          miningAuthorized=yes, marketExists=yes, marketMigrationPending=False, marketMigrationWaitingClaim=None,
+                          selectedEpochAllocation=None, selectedAllocationEpoch=18, nextAllocationBoundaryDaa=33000, burnPaused=False)
+        for key, value in receipt.items():
+            self.model["effectiveAdmission"+key.title()] = value if yes else None
+        self.views = [dict(kind="palwMad2Admission", authorityEnrolled=True, authority=self.frozen,
+                           commonAdmissionActive=True, selectedBlock=self.tip, selectedDaa=32101, nowDaa=32102,
+                           model=deepcopy(self.model)) for _ in range(4)]
+        self.identities = list(UNITS)
+        self.enterContext(patch.object(c, "selected_admission", side_effect=lambda rpc: (self.tip, self.views[rpc.slot])))
+        self.chain = ["18"*64, proposal["templateParent"], anchor, child, self.parent, self.tip]
+        self.paths = {anchor: [child, self.parent, self.tip], self.parent: [self.tip]}
+
+        def call(i, name, args=None):
+            if name == "getInfo":
+                return dict(p2pId=self.identities[i])
+            if name == "getPalwFenceSchedule":
+                return dict(available=True, found=True, nowDaa=32102, viewJson=m.canonical(self.views[i]).decode())
+            if name == "getVirtualChainFromBlock":
+                start = args["startHash"]
+                if start == self.reg:
+                    return dict(addedChainBlockHashes=self.chain, removedChainBlockHashes=[])
+                ids = [t["verboseData"]["transactionId"] for t in self.blocks[start]["transactions"]]
+                path = self.paths[start]
+                return dict(addedChainBlockHashes=path, removedChainBlockHashes=[], acceptedTransactionIds=[
+                    dict(acceptingBlockHash=path[0], acceptedTransactionIds=ids)])
+            return self.call(name, args)
+
+        self.readers = [SimpleNamespace(slot=n, call=lambda *args, i=n: call(i, *args)) for n in range(4)]
+
+    def observed(self):
+        result = self.observe()
+        result["history"]["pair"]["acceptedAt"] = "18"*64
+        result["models"] = {c.CLASS: model_status(self.readers[0], c.CLASS, result["before"]["checkpoint"], 32102)[1]}
+        return result
+
+    def audit(self, observe=None):
+        return decision.collect(SimpleNamespace(db=self.db, candidate=self.candidate),
+                                self.readers, observe=observe or self.observed)
+
+    def test_four_receipts_and_authorization_are_distinct(self):
+        self.simulate_decision()
+        receipt = self.audit()
+        self.assertTrue(receipt["yes"] and receipt["candidateMiningAuthorized"])
+        self.assertEqual(receipt["slots"], [0, 2, 3])
+        self.assertEqual(receipt["evidenceUntilExclusive"], 32184)
+        self.assertEqual(receipt["matchingPeers"], 4)
+        self.assertIsNone(receipt["allocation"])
+        for row in self.views:
+            row["model"].update(miningAuthorized=False)
+        self.assertTrue(self.audit()["authorized"])
+        self.assertFalse(self.audit()["candidateMiningAuthorized"])
+        for row in self.views:
+            row["model"].update(stopped=True, authorized=False)
+        self.assertTrue(self.audit()["yes"])
+        self.assertFalse(self.audit()["candidateMiningAuthorized"])
+        self.assertEqual(len(self.native_calls), 2)
+
+    def test_four_no_receipts_never_authorize_the_candidate(self):
+        self.simulate_decision(False)
+        receipt = self.audit()
+        self.assertFalse(receipt["yes"] or receipt["candidateMiningAuthorized"])
+
+    def test_decision_mixed_committee_view_or_changed_process(self):
+        self.simulate_decision()
+        with patch.dict(self.views[-1]["model"]["latestDecision"], marker=self.tip):
+            self.assertRaisesRegex(ValueError, "model view", self.audit)
+        samples = [self.observed(), self.observed()]
+        samples[1]["serviceObservations"][UNITS["IBM"]]["service"]["importEpoch"] = 3
+        self.assertRaisesRegex(ValueError, "changed service", self.audit, iter(samples).__next__)
+        self.identities[-1] = self.identities[0]
+        self.assertRaisesRegex(ValueError, "different decision readers", self.audit)
+
+    def test_vote_origin_and_conflicting_quorums(self):
+        self.simulate_decision()
+        for name, value in (("latestEvidenceUntilExclusive", 32185), ("latestProposalConflictingQuorums",
+                             dict(yesBlock=self.parent, noBlock=self.tip)), ("effectiveAdmissionBlock", self.tip)):
+            old = [r["model"][name] for r in self.views]
+            for r in self.views:
+                r["model"][name] = value
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.audit()
+            for r, val in zip(self.views, old):
+                r["model"][name] = val
+        vote = budget.lookup_packet(self.db, "vote")
+        wire = bytearray.fromhex(vote["transaction"]["payload"])
+        wire[-1] ^= 1
+        vote["transaction"]["payload"] = wire.hex()
+        self.assertRaises(ValueError, decision.authenticated_slots, self.manifest.read_bytes(), vote)
+        with patch.dict(self.blocks[self.parent]["transactions"][0], payload=wire.hex()):
+            self.assertRaisesRegex(ValueError, "signed transaction", self.audit)
+
+    def test_decision_path_must_extend_actual_registration(self):
+        self.simulate_decision()
+        for index in range(len(self.chain)):
+            path = list(self.chain)
+            if index == 1:
+                path[1] = path[-1]
+            else:
+                path[index] = "19"*64
+            with patch.object(self, "chain", path), self.subTest(index=index), self.assertRaises(ValueError):
+                self.audit()
+        self.assertTrue(self.audit()["candidateMiningAuthorized"])

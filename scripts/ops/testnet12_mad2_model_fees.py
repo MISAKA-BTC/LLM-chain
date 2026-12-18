@@ -14,7 +14,8 @@ from types import SimpleNamespace
 
 import smol_admission_carriers as c
 from smol_fee_budget import LIMITS, check_unreserved, fee_writer, lookup, lookup_packet
-from testnet12_mad2_ballots import registered_point, verify_quorum, expected_wire, roster, SERVICE_SEATS
+from testnet12_mad2_ballots import (registered_point, verify_quorum, expected_wire, roster, SERVICE_SEATS,
+                                   model_window, check_evidence)
 from testnet12_mad2_handoff import same
 from testnet12_mad2_payments import (BASE, PAYER, canonical, document, gate, private_directory, require,
                                     retained, sync_directory)
@@ -176,7 +177,8 @@ def issuer_amounts(req, rpc, enrollment, proposal):
     return {proposal["transactionIds"][0]+":0": change}
 
 
-def review_opening(args, rpc, req, proposal):
+def review_opening(args, rpc, req, proposal, activation):
+    model_window(activation, req["deadline"])
     if proposal is not None:
         opening = c.verify_proposal_packets(args, rpc, proposal, req["authority"])
         require(opening["selectedTip"] == req["tip"] and opening["selectedDaa"] == req["daa"]
@@ -184,6 +186,7 @@ def review_opening(args, rpc, req, proposal):
                 and opening["authorityBlock"] == req["authority"]["block"]
                 and opening["deadlineExclusive"] == req["deadline"]
                 and opening["nowDaa"] == max(req["virtual"], req["daa"]+1), "wrong frozen proposal")
+        check_evidence(activation, req["deadline"], opening.get("evidenceUntilExclusive"))
         return opening
     tip, report = c.selected_admission(rpc)
     require(tip == req["tip"] and same(report["authority"], req["authority"])
@@ -214,10 +217,10 @@ def issue(args, rpc, req, directory):
         private_directory(BASE/"first-model-proposal")
     proposal = read_record(BASE/"first-model-proposal"/"verified.json") if stage == "vote" else None
     request, fees, stages = plan(stage, req["terms"], req["enrollmentId"], proposal)
-    opening = review_opening(args, rpc, req, proposal)
-    amounts = issuer_amounts(req, rpc, enrollment, proposal)
     cli = c.EnrollmentCli(args, directory)
     require(cli.first is not None, "missing integrated model profile")
+    opening = review_opening(args, rpc, req, proposal, cli.first["activation_daa"])
+    amounts = issuer_amounts(req, rpc, enrollment, proposal)
     reviewed = cli.review_parent(args, req["tip"], manifest, rpc, req["parentDaa"], stage=stage,
                                  proposal_authority=authority if opening else None)
     require(reviewed["reviewDaa"] == req["daa"] and all(reviewed[k] == v for k, v in authority.items())
@@ -276,7 +279,7 @@ def reserve(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
                    bindingBlock=binding_block, bindingAcceptance=accepting_block,
                    deadline=(proposal or terms)["deadlineExclusive"])
         require(max(point["virtual"], point["daa"]+1) < req["deadline"], "expired model request")
-        review_opening(args, rpc, req, proposal)
+        review_opening(args, rpc, req, proposal, point["activation"])
         c.binding_acceptance(rpc, binding_block, accepting_block, point["tip"], lookup(args.db, "binding"))
         history = {BINDING: binding_block, req["enrollmentId"]: point["registration"]}
         if proposal:

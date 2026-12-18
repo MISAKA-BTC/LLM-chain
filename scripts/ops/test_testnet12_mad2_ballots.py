@@ -32,19 +32,19 @@ class Quorum(TestCase):
         self.authority, _, _ = b.roster(self.raw)
         self.proposal = dict(selectedTip=self.tip, selectedDaa=32100, nowDaa=32101,
                              proposalBlock=self.anchor, commitment=self.commitment,
-                             generation=1, deadlineExclusive=32110, authorityBlock=self.registration,
+                             generation=1, deadlineExclusive=32110, evidenceUntilExclusive=32174, authorityBlock=self.registration,
                              authority=self.authority)
         enrolled = dict(**self.authority, transactionId="23"*64, committeeConsent=dict(transactionId="24"*64))
         self.enterContext(patch.object(b.c, "lookup_packet", return_value=enrolled))
         self.enterContext(patch.object(b.c, "check_funded_enrollment"))
         self.enterContext(patch.object(b.c, "verify_proposal", side_effect=lambda _, peer: peer.proposal))
-        pair = dict(matchedSeats=4, ownerSignaturesIndependentlyVerified=True, manifestSha256=b.c.SERVICE_MANIFEST,
+        pair = dict(releaseDaa=36160, matchedSeats=4, ownerSignaturesIndependentlyVerified=True, manifestSha256=b.c.SERVICE_MANIFEST,
                     enrollmentId="23"*64, consentId="24"*64)
         sample = dict(checkpoint=dict(block=self.tip, daa=32100),
                       nodes=[dict(peer=h, sink=self.tip, virtualDaa=32101) for h in b.HOSTS])
         self.live = dict(before=sample, after=deepcopy(sample), matchingPeers=4, matchedServices=4,
-                         history=dict(phase="registered", registrationBlock=self.registration, pair=pair),
-                         serviceObservations={unit: dict(unit=unit, service=dict(peer=h)) for h, unit in UNITS.items()})
+                         history=dict(phase="registered", registrationDaa=32069, serviceEnd=36096, registrationBlock=self.registration, pair=pair),
+                         serviceObservations={unit: dict(unit=unit, activationDaa=32000, service=dict(peer=h)) for h, unit in UNITS.items()})
         self.peers = [SimpleNamespace(call=Mock(return_value=dict(p2pId=h)), proposal=deepcopy(self.proposal))
                       for h in b.HOSTS]
         self.calls = []
@@ -123,7 +123,7 @@ class Quorum(TestCase):
         latest = dict(state="VOTING", anchor=self.anchor, generation=1, deadlineExclusive=32110)
         model = dict(model=b.c.CLASS, pendingAdmissionAuthority=dict(self.authority, block=self.registration),
                      pendingAdmissionOpening=dict(descriptor="33"*64, artifactRoot=b.c.INVENTORY),
-                     latestProposal=latest, stopped=False)
+                     latestProposal=latest, stopped=False, latestEvidenceUntilExclusive=32174)
         report = dict(model=model, selectedDaa=32100, nowDaa=32101)
         self.enterContext(patch.object(b.c, "selected_admission", return_value=(self.tip, report)))
         path = b.journal_path(self.authority["rosterMarker"], 1, 3)
@@ -143,11 +143,13 @@ class Quorum(TestCase):
             return b.canonical(row)
 
         command = self.enterContext(patch.object(b.subprocess, "check_output", side_effect=sign))
-        cli = SimpleNamespace(pinned_command=lambda name, tip: [name, tip])
+        cli = SimpleNamespace(first={"activation_daa":32000}, pinned_command=lambda name, tip: [name, tip])
         args = (None, cli, req, self.manifest, candidate)
         self.assertRaises(ValueError, b.sign_local, "seat7", *args)
         with patch.dict(report, nowDaa=32110):
             self.assertRaises(ValueError, b.sign_local, "Host95", *args)
+        with patch.dict(model, latestEvidenceUntilExclusive=32173):
+            self.assertRaisesRegex(ValueError, "evidence deadline", b.sign_local, "Host95", *args)
         command.assert_not_called()
         for _ in range(2):
             self.assertEqual(b.document(b.sign_local("Host95", *args)), row)
@@ -182,3 +184,19 @@ class Quorum(TestCase):
         self.assertEqual(b.c.funded_model_packet(*args)["decisionMarker"], marker)
         for fault in ("body", "marker"):
             self.assertRaisesRegex(ValueError, "three verified votes", b.c.funded_model_packet, *args)
+
+    def test_first_vote_deadline_and_evidence_boundary(self):
+        self.assertEqual(b.model_window(32000, 36096), 36160)
+        for deadline in (True, 32000, 36097, 2**64):
+            self.assertRaises(ValueError, b.model_window, 32000, deadline)
+        self.assertRaises(ValueError, b.model_window, 2**64-4160, 2**64-64)
+        for row, change in ((self.live["history"], dict(serviceEnd=36097)),
+                            (self.live["history"]["pair"], dict(releaseDaa=36159)),
+                            (self.live["serviceObservations"][UNITS["Host95"]], dict(activationDaa=32001)),
+                            (self.live["history"], dict(registrationDaa=32102))):
+            with patch.dict(row, change):
+                self.assertRaisesRegex(ValueError, "first service dates", self.collect)
+        for peer in self.peers:
+            peer.proposal["evidenceUntilExclusive"] = 32173
+        self.assertRaisesRegex(ValueError, "evidence deadline", self.collect)
+        self.assertFalse(self.calls)

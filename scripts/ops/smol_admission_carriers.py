@@ -1072,12 +1072,17 @@ def verify_proposal_packets(args, rpc, packet, enrollment):
                 proposalAcceptingBlock=child, proposalTransactionIds=ids, commitment=commitment,
                 descriptor=packet['descriptor'], registrationRef=registration, kernelContract=kernel,
                 authority={k: authority[k] for k in ('rosterMarker', 'policy', 'version')},
-                generation=latest['generation'], deadlineExclusive=latest['deadlineExclusive'])
+                generation=latest['generation'], deadlineExclusive=latest['deadlineExclusive'],
+                evidenceUntilExclusive=model.get('latestEvidenceUntilExclusive'))
 
 
 def verify_vote(args, rpc):
     proposal, vote = (lookup_packet(args.db, stage) for stage in ('proposal', 'vote'))
     tip, report = selected_admission(rpc)
+    return verify_vote_packets(args, rpc, proposal, vote, tip, report)
+
+
+def verify_vote_packets(args, rpc, proposal, vote, tip, report):
     model = report['model']
     require(model['model'] == CLASS and type(vote['yes']) is bool, 'invalid reserved SmolLM2 decision')
     anchor = vote['anchor']
