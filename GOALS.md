@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 18:35 JST　初回配賦の記録と復旧](docs/maintenance/testnet12-palw-sessions-1218.md#assignment331)　4席の読取監視が継続。認可0/7。1.7Bの初回配賦を一度だけ準備する処理を実装、公開署名・送信なし。
+
 [12月18日 18:21 JST　1.7Bの登録者担保と配賦](docs/maintenance/testnet12-palw-sessions-1218.md#producer329)　VPSの4席を監視中。委員未登録、認可0/7。1.7Bの登録者担保は下限を満たす。配賦・採掘は未実証。
 
 **12月18日 18:08 JST**　[登録後の提案・集約票の受け渡し](docs/maintenance/testnet12-palw-sessions-1218.md#model328)。委員未登録、採掘認可0/7。提案と集約票の受け渡しを隔離検査した。公開取引の追加なし。

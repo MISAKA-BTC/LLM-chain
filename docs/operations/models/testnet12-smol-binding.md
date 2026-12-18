@@ -139,6 +139,12 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
 2. 4台のサービスと受理履歴を復元検査する観測関数を渡し、[配賦の事前検査](../../../scripts/ops/testnet12_mad2_capital.py)の `collect(peers, quote, args=args, observe=observe)` を実行する。観測関数と引数を省いた診断は決定を検証しない。署名も送信もしない。[通常版での確認範囲](../../maintenance/testnet12-palw-sessions-1218.md#producer329)を参照。
 3. `fund-capital-assignment` では選択親、descriptor、初回の配賦内容、手数料入力と上限を直前に再確認する。配賦取引の受理、実効化、採掘workerでの使用可否を分けて追跡する。
 
+### 初回配賦の準備と通信中断時の扱い
+
+- [配賦処理](../../../scripts/ops/testnet12_mad2_assignment.py)の `prepare(args, peers, quote, observe=observe, invoke=invoke)` を使う。登録から決定までに使った同一のDBと候補、統合版での手数料見積、4台の署名直前の観測と認証済みのIBMへの接続が必要。[発行元](../../../scripts/ops/testnet12_mad2_issuer.py)に `assignment` を渡す。VPS側の実行環境には配賦処理と共通ロック用の `testnet12_mad2_dispatch` を含める。
+- 手元ではDBの隣の `<DB名>.first-capital-1`、IBMでは登録用保管先の `first-capital-1` に保存する。1回目の依頼を保存した後の通信再試行は `reopenOnly` で元の署名済みファイルだけを確認する。選択親の変更、記録の欠落・破損、部分完了があれば停止し、原本と受理状況を照合する。別名で作り直さない。
+- 戻り値の取引IDとパケットのSHA256は準備結果に限る。投票用のHeartbeat入力を流用しない。送信時は元の選択ブロック、取引、支払いの予約と使用状況を照合し、送信結果が不明なら先に選択枝と受付記録を調べる。[確認済みの範囲](../../maintenance/testnet12-palw-sessions-1218.md#assignment331)を参照。
+
 ### 5取引の署名前入力
 
 次のテンプレートは `scripts/ops/smol_admission_carriers.py` 用。署名・送信は別工程。bindingでは上記の未署名Borshと `review-binding --fee-outpoint` を使う。後続の `enrollment`、`proposal`、`vote` は各々のJSONを `--request` で渡す。提案と技術開示は `proposal` 1回で別々の2取引になる。

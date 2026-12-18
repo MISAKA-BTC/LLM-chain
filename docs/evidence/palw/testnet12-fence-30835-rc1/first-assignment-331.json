@@ -1,0 +1,132 @@
+{
+  "assignmentTestsIncluded": 9,
+  "capitalReview": {
+    "assigned": false,
+    "assignmentSompi": 20165333013,
+    "authorityEnrolled": false,
+    "changeSompi": 2775930814,
+    "collateralSompi": 93906221001040,
+    "decisionBlock": null,
+    "decisionMarker": null,
+    "decisionVerified": false,
+    "descriptor": null,
+    "epoch": 18,
+    "feeInputSompi": 2776218151,
+    "feeSompi": 287337,
+    "marketExists": false,
+    "matchingPeers": 3,
+    "miningAuthorized": false,
+    "modelViewSha256": "4db4ff42abba7870a43095ea3d83c6a637cf3d6eb92b0aaaa0edde756196968c",
+    "ownerKeySha256": "8c17fd814d049065ceb6d3ce085c2413b5eb3d2fd673b79a47ce66832815209b",
+    "selectedBlock": "e760e79559385d1e60029cc76a6db6842ba6ebbd5a2a7942022a49fdb3effd7ee60ef48f7a4922c2c50bc34b12a34bdfcecb91d99835cbee39c1321f0c6fe701",
+    "selectedDaa": 31938,
+    "selectedParent": "ea12a2f01a042ecd2969b58133a3a36da4a97718cf8000fa552899c98b906cc8a087a2d6e0f7ff7d3b208d906f2dd914c155084ace02f58b63c331d1a0035a0f",
+    "signingAuthorized": false,
+    "submitted": false,
+    "termsSha256": "8324a0d366177cf2e6a98c229ec636134bda69e161c301e4f48a0f49056a8f0a",
+    "time": "2026-12-18T18:29:29+09:00",
+    "virtualDaa": 31938
+  },
+  "commit": "060ded4d169fc2aa213bcbadb27af694cc5c4076",
+  "ibmReadOnly": {
+    "assignmentJournalExists": false,
+    "assignmentMessage": "74dedfe81f3e3e9cd51ca204071c5682c24605ae1d4a4e4e6c17fbc53f59c9e90bb0e0be228ef65b4101ea7af522018199816d124efb80b3f55388125d8b82cf",
+    "block": "d183849c94bf0e3e441e3ff48ff71856f85f3f1eb25caca5c71c8fa1d756d8b1123f560fcd2501adcc5df27964dc9ce2a510e315abcd85ab7b4031344c24ded0",
+    "checked": "2026-12-18T18:35:29+09:00",
+    "daa": 31941,
+    "fee": 287337,
+    "marketExists": false,
+    "ordinary": true,
+    "ownerKeySha256": "8c17fd814d049065ceb6d3ce085c2413b5eb3d2fd673b79a47ce66832815209b",
+    "packetExists": false,
+    "prepared": false,
+    "probeSha256": "2f422e84bbd73299fb9113585be4fb09c471ed335b7fa621114055bb4d88bb0a",
+    "publicSignatures": 0
+  },
+  "issuerRoutingIncluded": 1,
+  "macTests": 235,
+  "network": "testnet-12",
+  "scope": "Mac unit tests with ephemeral keys and simulated payment commands. Public observations use ordinary 7ad4e4638, no owner signature, funding, assignment broadcast or integrated activation. The dedicated assignment input is separate from the five admission transactions.",
+  "selected": {
+    "block": "d183849c94bf0e3e441e3ff48ff71856f85f3f1eb25caca5c71c8fa1d756d8b1123f560fcd2501adcc5df27964dc9ce2a510e315abcd85ab7b4031344c24ded0",
+    "daa": 31941,
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "voting": null
+      }
+    },
+    "observationsSha256": "a300819249089c3cf4a6450f4e5950449d7e17b59de14e2571bf7fe84061186f",
+    "observedAt": "2026-12-18T18:35:51+09:00",
+    "peers": 3,
+    "registration": null,
+    "trackedBalancesUnchanged": true
+  },
+  "signingAuthorized": false,
+  "submitted": false,
+  "watch": {
+    "checked": "2026-12-18T18:35:42+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31941,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "d183849c94bf0e3e441e3ff48ff71856f85f3f1eb25caca5c71c8fa1d756d8b1123f560fcd2501adcc5df27964dc9ce2a510e315abcd85ab7b4031344c24ded0"
+      },
+      {
+        "daa": 31941,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "d183849c94bf0e3e441e3ff48ff71856f85f3f1eb25caca5c71c8fa1d756d8b1123f560fcd2501adcc5df27964dc9ce2a510e315abcd85ab7b4031344c24ded0"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31941,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "d183849c94bf0e3e441e3ff48ff71856f85f3f1eb25caca5c71c8fa1d756d8b1123f560fcd2501adcc5df27964dc9ce2a510e315abcd85ab7b4031344c24ded0"
+      }
+    ]
+  }
+}

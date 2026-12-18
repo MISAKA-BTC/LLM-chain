@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 18:35 JST　初回配賦の記録と復旧](testnet12-palw-sessions-1218.md#assignment331)　Mac回帰235件成功。Linuxの合意処理42件成功。P2P転送試験中。配賦の公開実証は未完了。
+
 [12月18日 18:21 JST　1.7Bの登録者担保と配賦](testnet12-palw-sessions-1218.md#producer329)　MacのMAD2関連225件と採掘候補関連10件に合格。統合版での4台照合と実効化は未検査。
 
 **12月18日 18:08 JST**　[登録後の提案・集約票の受け渡し](testnet12-palw-sessions-1218.md#model328)。Mac回帰221件成功。IBMでの隔離切替2段階成功。Linux回帰用ビルド中、公開用入力は未配置。
