@@ -94,6 +94,22 @@ class Audit(TestCase):
             self.chain.blocks[h(6)]["header"]["hashMerkleRoot"] = digest
             self.assertRaisesRegex(ValueError, "other enrollment|conflicting fee", self.scan)
 
+    def test_old_side_branch_stops_only_at_verified_earlier_selected_junction(self):
+        self.add_side()
+        self.chain.blocks[h(1)]["verboseData"]["blueScore"] = 100
+        side = self.chain.blocks[h(6)]
+        side["header"]["parentsByLevel"] = [[h(9)]]
+        side["verboseData"]["selectedParentHash"] = h(9)
+        anchor = self.chain.blocks[h(9)] = deepcopy(self.chain.blocks[h(1)])
+        anchor["verboseData"]["hash"] = anchor["header"]["hash"] = h(9)
+        anchor["transactions"][0]["verboseData"]["blockHash"] = h(9)
+        self.assertRaisesRegex(ValueError, "unexpected selected", self.scan)
+        anchor["verboseData"]["blueScore"] = 99
+        row = self.scan()
+        self.assertEqual((row["sideBodies"], row["priorJunctions"], row["bodies"]), (3, 1, 9))
+        anchor["header"]["hashMerkleRoot"] = h(10)
+        self.assertRaisesRegex(ValueError, "body commitment", self.scan)
+
     def test_cycle_or_unlinked_side_view(self):
         self.add_side()
         branch = self.chain.blocks[h(6)]

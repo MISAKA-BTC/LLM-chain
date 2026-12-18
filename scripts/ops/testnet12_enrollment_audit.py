@@ -117,12 +117,20 @@ def history(peer, start, sink, ids, hashes):
     # Walk all local body tips down to the verified past. A side tip can have
     # several layers or share parents with another tip. Never drop a missing body.
     pending = set(cut["tips"] + cut["parents"])
-    side = set()
+    side, anchors = set(), set()
     while pending:
         key = pending.pop()
         if key in bodies:
             continue
         _, view, parents = body(key)
+        # An old fork may attach to the selected path before the signing
+        # point. Inspect the junction body too, then stop at that earlier
+        # chain block. A low DAA or Blue score alone never truncates a fork.
+        if view["isChainBlock"] is True:
+            require(dispatch.gate.uint(view["blueScore"]) and dispatch.gate.uint(origin["blueScore"])
+                    and view["blueScore"] < origin["blueScore"], "unexpected selected side junction")
+            anchors.add(key)
+            continue
         require(view["isChainBlock"] is False and isinstance(parents, list) and parents
                 and all(map(digest64, parents)) and len(parents) == len(set(parents)) and key not in parents
                 and view["selectedParentHash"] in parents, "unresolved side branch")
@@ -132,8 +140,8 @@ def history(peer, start, sink, ids, hashes):
     TopologicalSorter({key: bodies[key][2] for key in side}).prepare()
     require(frontier(peer, sink) == cut, "changed audit frontier")
     return dict(origin=start, tip=sink, edges=len(seen)-1, bodies=len(bodies), acceptedIdsChecked=count,
-                matchedTransactions=0, resendAuthorized=False, sideBodies=len(side), bodyTips=len(cut["tips"]),
-                frontierSha256=sha256(canonical(cut)).hexdigest(), sideSha256=sha256(canonical(sorted(side))).hexdigest())
+                matchedTransactions=0, resendAuthorized=False, sideBodies=len(side), priorJunctions=len(anchors), bodyTips=len(cut["tips"]),
+                frontierSha256=sha256(canonical(cut)).hexdigest(), sideSha256=sha256(canonical([sorted(side), sorted(anchors)])).hexdigest())
 
 
 def check_peer(host, stage, req, hashes, expected, policy, models):
