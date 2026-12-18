@@ -10,7 +10,7 @@ from hashlib import sha256
 from palw_devnet_spent import pinned_carriage
 from palw_fleet_pin import identity, selected
 from testnet12_public_fence_observe import admission_read
-from testnet12_public_fence_preflight import IDENTITY, require, uint
+from testnet12_public_fence_preflight import IDENTITY, digest64, require, uint, validate_model_ids
 from testnet12_mad2_handoff import same
 
 REFERENCE = Path(__file__).resolve().parents[2] / "docs/evidence/palw/devnet-seven-1216/registry.json"
@@ -71,6 +71,39 @@ def _capture(clients, out, network, expected, stage):
     data = dict(pairs[0][1], identities=[who for who, _ in pairs], time=datetime.now(timezone.utc).isoformat())
     with (out / "data.json").open("x") as f:
         json.dump(data, f, allow_nan=False)
+
+
+def check_paid_cli(snapshot, audit, requested, reports):
+    """Compare all seven Borsh CLI reads to the same native JSON RPC replay.
+
+    The caller authenticates the four RPC connections and pins their generations
+    around capture. Reports are keyed by the corresponding node peer ID. No
+    comparison result authorizes a Job, an enrollment or a model decision.
+    """
+    validate_model_ids(requested)
+    peers = [item["peer"] for item in snapshot["identities"]]
+    require(len(peers) == len(set(peers)) == audit["peers"] == 4 and all(peers)
+            and isinstance(reports, dict) and set(reports) == set(peers), "wrong paid review peers")
+    require(all(same(snapshot[k], audit[k]) for k in ("time", "child", "parent", "carriage")),
+            "different paid review capture")
+    cp, parent = audit["child"], audit["parent"]
+    require(cp["parent"] == parent["block"] == audit["carriage"]["parent"]
+            and cp["palwCommitment"] == audit["carriage"]["root"]
+            and all(digest64(key) for key in (cp["block"], cp["parent"], cp["palwCommitment"], audit["reviewStateRoot"]))
+            and uint(parent["daa"]) and uint(cp["daa"]) and parent["daa"] <= cp["daa"], "invalid paid review pin")
+    observed = [row["model"] for row in snapshot["models"]]
+    rows = {r["model"]: r for r in audit["paidReviews"]}
+    require(len(requested) == len(observed) == len(audit["paidReviews"]) == 7
+            and set(observed) == set(rows) == set(requested)
+            and all(uint(r["atDaa"]) and r["atDaa"] == cp["daa"] for r in rows.values()), "wrong paid review models")
+    point = dict(pinnedBlock=cp["block"], selectedParent=cp["parent"], parentDaa=parent["daa"],
+                 stateRoot=audit["reviewStateRoot"], committedRoot=cp["palwCommitment"])
+    ordered = [rows[model] for model in requested]
+    singles = [dict(point, inputs=row) for row in ordered]
+    batch = dict(point, models=ordered)
+    for report in reports.values():
+        require(same(report, singles if isinstance(report, list) else batch), "paid CLI differs from native review")
+    return dict(matched=len(peers)*len(ordered), daa=cp["daa"], batches=sum(isinstance(r, dict) for r in reports.values()))
 
 
 def verify(binary, profile, out, *, negatives=False, declarations=None):

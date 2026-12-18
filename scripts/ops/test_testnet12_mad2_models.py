@@ -125,3 +125,42 @@ class TestPaidMaterialReview(TestCase):
                     with self.assertRaisesRegex(ValueError, "incomplete paid materials review"):
                         models.verify("audit", "profile", out, declarations=declarations)
                 self.assertEqual(run.call_args.args[0][:5], ["audit", "--paid-materials", declarations, "profile", out / "data.json"])
+
+
+class PaidReviewAgreement(TestCase):
+    def setUp(self):
+        h = lambda i: f"{i:0128x}"
+        self.ids = [h(i) for i in range(7, 0, -1)]
+        self.snapshot = dict(time="t", identities=[dict(peer=str(i)) for i in range(4)],
+                             child=dict(block=h(8), parent=h(9), daa=7, palwCommitment=h(10)),
+                             parent=dict(block=h(9), daa=7), carriage=dict(parent=h(9), root=h(10)),
+                             models=[dict(model=m) for m in self.ids])
+        rows = [dict(model=m, miningAuthorized=False, atDaa=7) for m in self.ids]
+        self.audit = dict(self.snapshot, peers=4, paidReviews=rows[::-1], reviewStateRoot=h(11))
+        self.point = dict(pinnedBlock=h(8), selectedParent=h(9), parentDaa=7, stateRoot=h(11), committedRoot=h(10))
+        self.reports = {str(i): dict(self.point, models=rows) for i in range(4)}
+
+    def check(self):
+        return models.check_paid_cli(self.snapshot, self.audit, self.ids, self.reports)
+
+    def test_both_shapes_and_distinct_roots_at_same_daa(self):
+        self.assertEqual(self.check(), dict(matched=28, batches=4, daa=7))
+        self.reports["3"] = [dict(self.point, inputs=row) for row in self.reports["3"]["models"]]
+        self.assertEqual(self.check()["batches"], 3)
+        self.reports["3"][2]["selectedParent"] = self.point["pinnedBlock"]
+        self.assertRaises(ValueError, self.check)
+
+    def test_no_partial_batch_mixed_pin_or_type_coercion(self):
+        batch = self.reports["1"]
+        rows = batch["models"]
+        for change in [dict(stateRoot=self.point["committedRoot"]), dict(parentDaa=True),
+                       dict(models=rows[:-1]), dict(models=rows[::-1]), dict(models=[rows[0]]*7),
+                       dict(inputs=rows[0]), dict(models=[dict(rows[0], miningAuthorized=0), *rows[1:]])]:
+            with patch.dict(batch, change), self.assertRaises(ValueError):
+                self.check()
+        with patch.dict(self.audit, time="changed"), self.assertRaises(ValueError):
+            self.check()
+        with patch.dict(self.reports, extra=batch), self.assertRaises(ValueError):
+            self.check()
+        self.ids[-1] = self.ids[0]
+        self.assertRaises(ValueError, self.check)

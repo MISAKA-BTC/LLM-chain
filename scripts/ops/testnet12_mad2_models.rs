@@ -266,6 +266,8 @@ fn main() {
             assert!(inputs["blockers"].as_array().unwrap().contains(&json!("NO_EFFECTIVE_MODEL_YES")));
             reviews.push(inputs);
         }
+        // The header may wrap the inner state root in a fork-choice commitment.
+        report["reviewStateRoot"] = json!(state.state_root());
         report["paidReviews"] = json!(reviews);
     }
     if let Some(folder) = materials {
