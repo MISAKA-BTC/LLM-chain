@@ -12,6 +12,19 @@ from testnet12_migration_copy import prepare
 
 
 class OfflineMigration(unittest.TestCase):
+    def test_virtual_reward_boundary(self):
+        a, b = "ab"*64, "cd"*64
+        tip = dict(block=a, daa=31562)
+        dag = dict(sink=a, virtualDaaScore=31562, virtualParentHashes=[b, a])
+        point = migration.evaluation_point(dag, tip)
+        self.assertEqual(point, dict(parents=[a, b], virtualDaa=31562, nextDaa=31563))
+        self.assertEqual(migration.evaluation_point(dict(dag, virtualParentHashes=[a, b]), tip), point)
+        self.assertEqual(migration.evaluation_point(dict(dag, virtualDaaScore=31565), tip)["nextDaa"], 31565)
+        self.assertEqual(migration.evaluation_point(dag, dict(tip, daa=2**64-1))["nextDaa"], 2**64-1)
+        for change in (dict(virtualDaaScore=True), dict(virtualDaaScore=2**64), dict(sink=b),
+                       dict(virtualParentHashes=[a,a]), dict(virtualParentHashes=[b]), dict(virtualParentHashes=[])):
+            self.assertRaises(ValueError, migration.evaluation_point, dag | change, tip)
+
     def test_snapshot_rejects_stale_and_nonconserving_reads_even_without_next_daa(self):
         from unittest.mock import Mock
         native = dict(available=True, tipDaa=42, nextDaa=43, liveRows=1, latchedRows=0, reporterPendingRows=0,
@@ -269,7 +282,7 @@ class OfflineMigration(unittest.TestCase):
                 if tag != "legacy-recovery":
                     self.assertFalse((work / "recovery").exists())
                 current.write_bytes(node.encode())
-                return dict(economicSnapshot={}, obligations={}, parentCarriage={}, checkpoint=config["checkpoint"])
+                return dict(evaluationPoint={}, economicSnapshot={}, obligations={}, parentCarriage={}, checkpoint=config["checkpoint"])
 
             with (patch.object(migration, "prepare_process_limits"), patch.object(migration, "isolated", return_value={}),
                   patch.object(migration, "helpers", return_value=(prepare, None, None)),

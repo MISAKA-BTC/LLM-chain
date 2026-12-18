@@ -401,6 +401,18 @@ class CheckedCarriage:
                  "carriage startup budget expired or selected tip moved")
 
 
+def evaluation_point(dag, checkpoint):
+    # Mirror palw_next_block_daa_for_reads, even when EXEC liabilities are zero.
+    virtual = dag.get("virtualDaaScore")
+    parents = dag.get("virtualParentHashes")
+    need(type(virtual) is int and 0 <= virtual < 1 << 64, "invalid virtual DAA")
+    need(type(parents) is list and parents, "missing virtual parents")
+    parents = sorted(exact_hex(value, 128, "virtual parent") for value in parents)
+    need(len(set(parents)) == len(parents) and dag["sink"] == checkpoint["block"] in parents,
+         "duplicate virtual parent or different selected sink")
+    return dict(virtualDaa=virtual, parents=parents, nextDaa=max(virtual, min(checkpoint["daa"] + 1, (1 << 64) - 1)))
+
+
 def observe(rpc, cfg, node, selected_header):
     from paid_devnet_resume import read_committed_court_rows
     from palw_devnet_spent import pinned_carriage
@@ -420,7 +432,8 @@ def observe(rpc, cfg, node, selected_header):
     checkpoint["parentStateRoot"] = carriage["root"]
     need(checkpoint == cfg["checkpoint"], "existing checkpoint DAA, roots or selected parent differ")
     obligations = obligation_snapshot(read_committed_court_rows(rpc, checkpoint))
-    economic = economic_snapshot(rpc, checkpoint)
+    point = evaluation_point(dag, checkpoint)
+    economic = economic_snapshot(rpc, checkpoint, expected_next_daa=point["nextDaa"])
     peers = rpc.call("getConnectedPeerInfo")
     need(peers.get("peerInfo") == [], "offline node has a peer")
     after = rpc.call("getPalwNodeStatus")
@@ -429,7 +442,8 @@ def observe(rpc, cfg, node, selected_header):
               "importSessionPhase", "pruningImportStable", "importSessionAvailable")
     need(all(after[key] == before[key] for key in fields) and after_dag["sink"] == dag["sink"],
          "selected DB or import generation changed during observation")
-    return dict(checkpoint=checkpoint, parentCarriage=carriage, obligations=obligations,
+    need(evaluation_point(after_dag, checkpoint) == point, "virtual reward evaluation changed during observation")
+    return dict(checkpoint=checkpoint, evaluationPoint=point, parentCarriage=carriage, obligations=obligations,
                 economicSnapshot=economic, genesis=before["genesisHash"], params=before["consensusParamsId"],
                 schedule=before["consensusScheduleId"], importEpoch=before["importSessionEpoch"], peers=0)
 
@@ -565,6 +579,8 @@ def run_in_namespace(cfg, run, parent, input_digest):
          all(recovery_copy[k] == baseline_copy[k] == candidate_copy[k]
              for k in ("manifestSha256", "files", "bytes")), "recovery is not a fresh copy of the same generation")
     trials.append(trial(run, cfg, "legacy-recovery", cfg["baselineNode"], recovery, rpc_client, selected))
+    need(all(row["evaluationPoint"] == trials[0]["evaluationPoint"] for row in trials),
+         "virtual reward evaluation differs across migration")
     need(all(row["economicSnapshot"] == trials[0]["economicSnapshot"] for row in trials),
          "vesting amounts, obligation counts or settlement frontier changed across migration")
     need(all(row["obligations"] == trials[0]["obligations"] for row in trials),
