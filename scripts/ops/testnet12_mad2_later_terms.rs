@@ -67,13 +67,78 @@ pub(super) fn review(
     });
     assert_eq!(h[1].daa_score, h[2].daa_score);
     assert_ne!(h[1].hash, h[2].hash);
+    // A child accepts transactions from the previous body. Counting the
+    // child's own transactions misses the parent's readiness disclosure.
+    use kaspa_consensus_core::{
+        merkle::{calc_hash_merkle_root, chained_accepted_id_root},
+        palw_constraint_stream_carriage_v1::palw_staged_verify_mldsa87_v1,
+        palw_lifecycle_objects_v2::palw_lifecycle_objects_from_accepted_txs_in_context_v2 as extract,
+        palw_model_registry_v1::{PALW_SEAT_READINESS_V2_MLDSA87_CONTEXT, palw_seat_readiness_message_v2},
+    };
+    let network = palw_network_domain_v2_for(b"testnet-12", Some(params.genesis.hash));
+    let bytes = read(directory.join("accepted.json")).unwrap();
+    check(&bytes, "c463d0d4670235da08f7361126919eb0b53fc18abf67859d0fdda9cffd030898");
+    let groups: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(groups.len(), 3);
+    let accepted: Vec<Vec<Obj>> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let txs: Vec<Transaction> = row["txs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| {
+                    let rpc: kaspa_rpc_core::RpcTransaction = serde_json::from_value(v.clone()).unwrap();
+                    let tx: Transaction = rpc.try_into().unwrap();
+                    assert_eq!(json!(tx.id()), v["verboseData"]["transactionId"]);
+                    assert_eq!(json!(hash(&tx)), v["verboseData"]["hash"]);
+                    tx
+                })
+                .collect();
+            assert_eq!(capture["transactionCounts"][i], txs.len());
+            assert!(txs[0].is_coinbase());
+            assert_eq!(calc_hash_merkle_root(txs.iter()), h[i].hash_merkle_root);
+            let ids = txs.iter().map(Transaction::id).collect::<Vec<_>>();
+            assert_eq!(row["accepted"]["acceptingBlockHash"], json!(h[i + 1].hash));
+            assert_eq!(row["accepted"]["acceptedTransactionIds"], json!(ids));
+            assert_eq!(chained_accepted_id_root(h[i].accepted_id_merkle_root, ids), h[i + 1].accepted_id_merkle_root);
+            let parsed = extract(&txs, &params.palw_lifecycle_kind_fences_v1(), h[i + 1].daa_score);
+            assert!(parsed.skipped.is_empty());
+            assert_eq!(parsed.objects.len() + 1, txs.len());
+            parsed
+                .objects
+                .into_iter()
+                .zip(&txs[1..])
+                .map(|(entry, tx)| {
+                    assert_eq!(entry.carrier, tx.id());
+                    let Obj::SeatReadinessProvedV2 { bond, class_id, span, proof, signature } = &entry.object else { panic!() };
+                    let message = palw_seat_readiness_message_v2(network, &borsh::to_vec(bond).unwrap(), class_id, *span, proof);
+                    let owner = &states[i].bond(bond).unwrap().pubkey;
+                    assert!(palw_staged_verify_mldsa87_v1(
+                        owner,
+                        message.as_byte_slice(),
+                        signature,
+                        PALW_SEAT_READINESS_V2_MLDSA87_CONTEXT
+                    ));
+                    entry.object
+                })
+                .collect()
+        })
+        .collect();
+    for i in 0..2 {
+        let next = states[i + 1].last_point().unwrap();
+        let (observed, _) =
+            testnet12_mad2_fold::fold(params, &states[i], next, &capture["headers"][i + 1], &accepted[i], None).unwrap();
+        assert!(encode(&observed) == encode(&states[i + 1]));
+    }
     let parent = &states[0];
     let point = *states[1].last_point().unwrap();
-    let fold = |ctx, update| testnet12_mad2_fold::fold(params, parent, ctx, &capture["headers"][1], &[], update);
-    let (plain, _) = fold(&point, None).unwrap();
-    assert!(encode(&plain) == encode(&states[1]));
+    let fold = |ctx, update| testnet12_mad2_fold::fold(params, parent, ctx, &capture["headers"][1], &accepted[0], update);
+    let (missing, _) = testnet12_mad2_fold::fold(params, parent, &point, &capture["headers"][1], &[], None).unwrap();
+    assert_ne!(missing.state_root(), states[1].state_root());
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!() };
-    let network = palw_network_domain_v2_for(b"testnet-12", Some(params.genesis.hash)).as_bytes();
+    let network = network.as_bytes();
     let bonds = auth::consent_outpoints(&txs[1].payload).unwrap();
     let rows = coins["outpoints"].as_array().unwrap();
     let balance = |key: &TransactionOutpoint| bonds.iter().position(|b| b == key).map(|i| amount(&rows[i], *key));
@@ -123,12 +188,12 @@ pub(super) fn review(
     let undo = revert_delta_v2(&stored, &delta, &bundle.state).unwrap();
     assert!(encode(&undo) == encode(parent));
     assert!(encode(&apply_delta_v2(&undo, &delta, &bundle.state).unwrap()) == encode(&stored));
-    assert!(encode(&plain) == encode(&states[1]));
+    assert!(encode(&fold(&point, None).unwrap().0) == encode(&states[1]));
     json!({"scope":"Offline PALW transition, unchanged transaction bytes. Later UTXO sample, no block validation, handoff, signature or broadcast.",
         "peers":4, "selectedDaa":current["daa"], "virtualDaa":current["virtualDaa"], "time":capture["timestamp"],
         "observedStates":h[..3].iter().map(|r| [r.daa_score, r.blue_score]).collect::<Vec<_>>(),
         "originalDaa":audit["originalDaa"],"pinnedParentMatches":false,"resendAuthorized":false,
         "ledgerTrialDaa":at,"owners":bonds.len(),"feesSompi":audit["feesSompi"],"exposureEach":profile.service_bond_sompi,
         "endExclusive":end,"releaseDaa":end+profile.evidence_window_daa,"changedTermsRejected":3,
-        "duplicateRejected":true,"coldUndoRedo":true,"observedTransitionMatched":true})
+        "duplicateRejected":true,"coldUndoRedo":true,"observedTransitionsMatched":2,"acceptedTransactions":6,"readinessSignatures":3,"missingReadinessChangesRoot":true})
 }
