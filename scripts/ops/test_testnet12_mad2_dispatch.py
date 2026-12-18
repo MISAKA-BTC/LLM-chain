@@ -16,6 +16,28 @@ def tx(source, value, payload):
                 outputs=[dict(value=value, scriptPublicKey=d.c.SCRIPT)], payload=payload, subnetworkId="4b"+"00"*19)
 
 
+class Inbox(TestCase):
+    def test_partial_signature_before_inbox(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        base = root / "issuer"
+        base.mkdir(mode=0o700)
+        self.enterContext(patch.object(d, "PACKET", base/"first"/"heartbeat.json"))
+        for role in ("consent", "enrollment"):
+            path = base/f"first-{role}-transaction.json"
+            for link in (False, True):
+                if link:
+                    path.symlink_to("missing")
+                else:
+                    path.write_bytes(b"existing")
+                self.assertRaisesRegex(ValueError, "existing enrollment", d.prepare_empty)
+                self.assertFalse(d.PACKET.parent.exists())
+                self.assertTrue(path.is_symlink() if link else path.read_bytes() == b"existing")
+                path.unlink()
+        self.assertTrue(d.prepare_empty()["created"])
+        (d.PACKET.parent/d.SUBMIT).touch()
+        self.assertRaisesRegex(ValueError, "nonempty heartbeat", d.prepare_empty)
+
+
 @skipUnless(owners.MLDSA87PrivateKey, "requires isolated ML-DSA-87 signing")
 class Dispatch(TestCase):
     def setUp(self):

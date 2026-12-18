@@ -46,6 +46,7 @@ def prepare_empty():
     private_directory(base)
     require(not any(os.path.lexists(base / name) for name in (
         DISPATCH, "first-signed-pair.json", "first-consent.json", "first-enrollment.json",
+        "first-consent-transaction.json", "first-enrollment-transaction.json",
         ".testnet12-mad2-first-consent", ".testnet12-mad2-first-enrollment")),
         "existing enrollment records; preserve them")
     created = False
