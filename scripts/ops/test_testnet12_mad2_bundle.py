@@ -40,6 +40,22 @@ class Bundle(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "file digest mismatch", bundle.check_release,
                                            dict(self.pins, **{name: "1"*64}))
 
+    def test_release_and_ordinary_review_join_before_integrated_decode(self):
+        from threading import Barrier
+        both = Barrier(2, timeout=5)
+        def reject(pins):
+            both.wait()
+            raise ValueError("bad release")
+        def ordinary(*args, **kwargs):
+            both.wait()
+            return "old", {}, {}
+        prior = dict.fromkeys(("node", "seeder", "profile", "native", "tip"), "a"*64)
+        with patch.object(bundle, "check_release", side_effect=reject), patch.object(
+                bundle, "reviewed_script", side_effect=ordinary), patch.object(bundle.subprocess, "run") as run:
+            self.assertRaisesRegex(ValueError, "bad release", bundle.prepare, launch.IBM, prior,
+                                   self.pins, sha256(b"old").hexdigest())
+            run.assert_not_called()
+
     def test_integrated_handoff_all_units(self):
         _, previews, ordinary, inputs = self.f.fleet()
         live, launchers = {}, {}

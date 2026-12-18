@@ -45,9 +45,13 @@ def packet_environment(unit, data):
 def prepare(unit, prior, pins, preview, *, prepared=None):
     """Verify both profile decoders and the exact earlier per-host preview."""
     require(set(prior) == {"node", "seeder", "profile", "native", "tip"}, "missing ordinary pins")
-    check_release(pins)
-    script, identity, stage = reviewed_script(unit, prior["node"], prior["seeder"], prior["profile"], prior["native"],
-                                              prepared=prepared)
+    # The ordinary decoder uses only the old, independently pinned executables.
+    # Join the release checks before invoking any integrated executable.
+    with ThreadPoolExecutor(1) as pool:
+        verified = pool.submit(check_release, pins)
+        script, identity, stage = reviewed_script(unit, prior["node"], prior["seeder"], prior["profile"],
+                                                  prior["native"], prepared=prepared)
+        verified.result()
     require(sha256(script.encode()).hexdigest() == preview, "wrong prior launcher")
     profile = launch.NEW / f"mad2-{prior['profile']}.json"
     native = subprocess.run([str(ROOT / "misaka-dnsseeder"), "--network-id", "testnet-12", "--check-profile",
