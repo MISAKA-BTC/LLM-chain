@@ -111,6 +111,8 @@ python3 -B scripts/ops/testnet12_income_window_checks.py "$audit" "$profile" "$c
 <a id="stopped351"></a>
 ### 停止保存後の親と状態を検査する
 
+[4台一括の保存と照合](../../scripts/ops/testnet12_mad2_cold_fleet.py)では、unit別SSH接続と運用コミット、毎回新しい所有者専用の記録先を使用する。run の既定 inspect は旧版の実効設定とPIDのみ照合する。12月19日 00:25 JSTに4台で一致、ビルド機だけPID 0。正常停止を別に確認した後、prepare に停止前の root、receipt、release と報酬照会 tracked を渡す。以下の保存、隔離読取、再照合を順に行い、全台合格時だけ install_fleet.run 用の plans、expected、locations を返す。各機の応答と独立したハッシュは管理端末に保全する。途中失敗時は現地調査し、再実行しない。設定反映と起動は別操作。仮想DAA不一致時の拒否を含む模擬試験3件成功、実保存は未実施。
+
 [停止後の保存と再照合](../../scripts/ops/testnet12_mad2_cold_pair.py)の inspect で4台の旧版設定を照合済み。capture は停止済みの機器だけで実行する。運用コミットに固定した保存スクリプトを seat.sh として同梱し、返った db、seat、pair、pin を各機別に保全する。隔離読取後の recheck では保存時の応答全体を previous に渡し、独立記録した pin と照合する。通信断では現地を確認し、自動再実行しない。実保存・復元は未確認。
 
 12月19日 00:22 JSTの[停止前の容量観測](../evidence/palw/testnet12-fence-30835-rc1/mad2-capacity-396.json)。DBとサービス保存見積、隔離用の空き基準を引いた残りは最小でも約57.2 GiB。中継機は稼働時のMemAvailableが約7.66 GiB、ノードのRssAnonが約6.61 GiB。停止後の推定14.27 GiBにはファイルキャッシュを加算していない。停止後は各機で実測し、隔離検査の10 GiB超を満たさなければ開始しない。ビルド終了・停止保存・復元の合格は別途確認する。
