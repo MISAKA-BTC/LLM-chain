@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 21:07 JST　停止保存後の検査](../maintenance/testnet12-palw-sessions-1218.md#stopped351)　[停止後の照合](../maintenance/testnet12-mad2-first-1217.md#stopped351)は旧保存DB2台で予行済み。新規4台の切替と初回発効は未実施。
+
 [12月18日 20:53 JST　切替記録の復元](../maintenance/testnet12-palw-sessions-1218.md#capture350)　[4台の切替記録](../maintenance/testnet12-mad2-first-1217.md#capture350)は模擬環境で復元済み。実機での保存・停止と初回発効は未実施。
 
 [12月18日　切替直前の資産確認](../maintenance/testnet12-palw-sessions-1218.md#funds349)　[実際の切替前の支払い元確認](../maintenance/testnet12-mad2-first-1217.md#native347)に4台の復帰が必要。

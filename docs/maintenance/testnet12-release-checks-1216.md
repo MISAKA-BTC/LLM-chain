@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 21:07 JST　停止保存後の検査](testnet12-palw-sessions-1218.md#stopped351)　[停止後の検査](../../scripts/ops/test_testnet12_mad2_stopped.py)を含む313件成功。旧保存DB2台で予行。今回の停止後の実測は未了。
+
 [12月18日 20:53 JST　切替記録の復元](testnet12-palw-sessions-1218.md#capture350)　[模擬4台の切替記録](../../scripts/ops/test_testnet12_mad2_cutover.py)を含む305件が成功。別途、強制終了2件と復元3件を検査。
 
 [12月18日　切替直前の資産確認](testnet12-palw-sessions-1218.md#funds349)　[読取処理](../../scripts/ops/test_testnet12_mad2_window.py)を含むMAD2関連296件が成功。
