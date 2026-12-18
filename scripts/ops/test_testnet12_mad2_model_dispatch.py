@@ -177,6 +177,89 @@ class ModelDispatch(TestCase):
         self.enterContext(patch.object(m.c,"selected_admission",side_effect=lambda rpc:(f.tip,dict(
             authority=f.frozen,model=f.model,selectedDaa=32101,nowDaa=32102,commonAdmissionActive=True))))
 
+    def test_unresolved_registration_blocks_first_proposal_before_payment(self):
+        self.setup_controller()
+        f = self.f
+        tmp = self.pointer.with_suffix(".submitted-child.tmp")
+        original = self.pointer.read_bytes()
+        for case in ("wrong child", "pending", "partial", "unrelated parent"):
+            self.pointer.write_bytes(original)
+            if case == "pending":
+                tmp.write_bytes(b"interrupted")
+            elif case == "partial":
+                self.pointer.write_bytes(b"incomplete")
+            elif case == "unrelated parent":
+                self.pointer.write_bytes(bytes(64)+original[64:])
+            else:
+                self.pointer.write_bytes(original[:64]+bytes(64))
+            self.assertRaises(ValueError, self.advance, "proposal", proposal_terms=f.terms)
+            self.assertFalse(f.db.with_name(f.db.name+".first-model-proposal.payment.json").exists())
+            self.assertFalse(f.native_calls or self.voted or (f.base/"first-model-proposal").exists())
+            self.assertEqual(m.read_record(self.packet), self.enrollment)
+            if case == "pending":
+                self.assertEqual(tmp.read_bytes(), b"interrupted")
+                tmp.unlink()
+        self.assertEqual([c[2] for c in self.calls], ["model-prior"]*4)
+        self.custody.assert_not_called()
+
+    def test_missing_proposal_pointer_stops_before_ballot_or_payment(self):
+        self.pending()
+        f = self.f
+        self.pointer.write_bytes(bytes.fromhex(self.enrollment["pinned_block"]+f.reg))
+        self.assertRaisesRegex(ValueError, "previous heartbeat child", self.vote)
+        self.assertFalse(self.voted or self.choice.exists())
+        self.assertFalse(f.db.with_name(f.db.name+".first-model-vote.payment.json").exists())
+        self.assertEqual(len(f.native_calls), 1)
+        self.assertEqual(self.calls[-1][2], "model-prior")
+
+    def test_late_pointer_change_prevents_issuer_payment(self):
+        self.setup_controller()
+        f = self.f
+        original = self.invoke
+
+        def changed(host, expected, action, raw):
+            reply = original(host, expected, action, raw)
+            if action == "model-prior":
+                self.pointer.write_bytes(bytes(128))
+            return reply
+
+        self.invoke = changed
+        self.assertRaisesRegex(ValueError, "previous heartbeat child", self.advance, "proposal", proposal_terms=f.terms)
+        self.assertEqual([c[2] for c in self.calls], ["model-prior", "model-fees"])
+        self.assertTrue(f.db.with_name(f.db.name+".first-model-proposal.payment.json").exists())
+        self.assertFalse(f.native_calls or (f.base/"first-model-proposal").exists())
+        self.assertEqual(self.pointer.read_bytes(), bytes(128))
+
+    def test_original_native_bytes_must_survive_between_review_and_signing(self):
+        self.setup_controller()
+        f = self.f
+        original = self.invoke
+
+        def changed(host, expected, action, raw):
+            reply = original(host, expected, action, raw)
+            if action == "model-prior":
+                self.native.write_bytes(self.native.read_bytes()+b" ")
+            return reply
+
+        self.invoke = changed
+        self.assertRaisesRegex(ValueError, "changed model predecessor", self.advance, "proposal", proposal_terms=f.terms)
+        self.assertFalse(f.native_calls or (f.base/"first-model-proposal").exists())
+
+    def test_predecessor_response_bound_to_exact_request(self):
+        self.setup_controller()
+        f = self.f
+        original = self.invoke
+
+        def changed(host, expected, action, raw):
+            reply = original(host, expected, action, raw)
+            return canonical(dict(document(reply), priorSha256="ab"*32))
+
+        self.invoke = changed
+        self.assertRaisesRegex(ValueError, "predecessor receipt", self.advance, "proposal", proposal_terms=f.terms)
+        self.assertFalse(f.native_calls or self.voted)
+        self.assertEqual([c[2] for c in self.calls], ["model-prior"])
+        self.custody.assert_not_called()
+
     def test_template_changed_during_fee_review_leaves_no_payment_intent(self):
         self.setup_controller()
         self.template.side_effect = [dict(daa=32102, heartbeat="a"), dict(daa=32102, heartbeat="b")]
@@ -352,7 +435,7 @@ class ModelDispatch(TestCase):
         self.f.coins.pop(self.proposal["transactionIds"][0]+":0")
         self.assertRaisesRegex(ValueError, "unconfirmed", self.vote)
         self.assertFalse(self.voted or self.choice.exists())
-        self.assertEqual(len(self.calls), 2)
+        self.assertEqual([c[2] for c in self.calls], ["model-prior", "model-fees", "model-dispatch"])
 
     def test_registered_hashes_must_match_reserved_bytes_before_proposal(self):
         # Even agreeing history and intent rows cannot replace the signed pair.

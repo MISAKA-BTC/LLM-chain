@@ -90,7 +90,7 @@ def execute(host, pins, expected, action, raw, *, prepared=None):
         owner = owner_path(host, req["slot"])
     elif action == "ballot":
         require(type(req["slot"]) is int and HOSTS.index(host) == req["slot"], "wrong model ballot seat")
-    elif action in ("issue", "model-fees", "model-dispatch", "assignment", "assignment-submit"):
+    elif action in ("issue", "model-prior", "model-fees", "model-dispatch", "assignment", "assignment-submit"):
         require(unit == bundle.launch.IBM, "wrong fee host")
     else:
         require(action == "review" and set(req) == {"tip"}, "unknown committee operation")
@@ -117,7 +117,11 @@ def execute(host, pins, expected, action, raw, *, prepared=None):
                     "completed first pair, recover the original reservation")
         if action in ("review", "owner", "issue"):
             check_tip_fees(rpc, tip, dag["virtualDaaScore"])
-        if action == "ballot":
+        if action == "model-prior":
+            from testnet12_mad2_model_dispatch import prior_check
+            require(dag["virtualDaaScore"] < req["deadline"], "model predecessor term expired")
+            reply = prior_check(expected, rpc, req)
+        elif action == "ballot":
             from testnet12_mad2_ballots import sign_local
             cli = carriers.EnrollmentCli(args, directory)
             require(cli.first and cli.first["activation_daa"] == expected["activationDaa"], "wrong voting profile")
@@ -150,7 +154,15 @@ def execute(host, pins, expected, action, raw, *, prepared=None):
                 reply = issue_assignment(args, rpc, req, directory, expected, verify)
             elif action == "model-fees":
                 from testnet12_mad2_model_fees import issue as issue_model
-                reply = issue_model(args, rpc, req, directory, expected=expected, verify=verify)
+                from testnet12_mad2_model_dispatch import verify_fee_predecessor
+
+                prior_sha256 = req.pop("priorSha256", None)
+
+                def before_fee():
+                    verify()
+                    verify_fee_predecessor(expected, req, rpc, prior_sha256)
+
+                reply = issue_model(args, rpc, req, directory, expected=expected, verify=before_fee)
             else:
                 reply = issue(args, rpc, raw)
         else:

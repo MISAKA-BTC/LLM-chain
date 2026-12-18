@@ -10,6 +10,7 @@ from testnet12_mad2_service_reader import IntegratedReview, same
 from testnet12_mad2_payments import canonical, document, gate, require
 
 
+PRIOR = ("IBM", "model-prior", None)
 FEES = ("IBM", "model-fees", None)
 DISPATCH = ("IBM", "model-dispatch", None)
 
@@ -19,7 +20,7 @@ def model_routes(model):
     common = {"stage", "registration", "deadline"}
     require(isinstance(model, dict) and common <= set(model) and gate.digest64(model["registration"])
             and gate.uint(model["deadline"]) and model["deadline"] > 0, "wrong registered term")
-    routes = {FEES, DISPATCH}
+    routes = {PRIOR, FEES, DISPATCH}
     if model["stage"] == "proposal":
         require(set(model) == common | {"proposalId"} and gate.digest64(model["proposalId"]),
                 "wrong model proposal")
@@ -37,6 +38,11 @@ def model_routes(model):
 def check_model(model, action, slot, req):
     """Check the agreed operation on both ends, even before entering the issuer."""
     require(gate.digest64(req["tip"]), "invalid model tip")
+    if action == "model-prior":
+        require(all(same(req[k], model[k]) for k in ("stage", "registration", "deadline"))
+                and req["acceptedChild"] == model.get("anchor", model["registration"]),
+                "different prepared predecessor")
+        return
     if action == "ballot":
         expected = {k: model[k] for k in ("anchor", "commitment", "generation", "deadline", "registration", "yes")}
         require(same(req, dict(expected, slot=slot, tip=req["tip"])), "different prepared ballot")

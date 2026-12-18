@@ -40,6 +40,27 @@ class ModelOnce(TestCase):
             self.assertEqual(setup.serve(worker.frame(setup.key, canonical(self.request))), b"test")
             call.assert_called_once()
 
+    def prior(self, attempt, model, ibm):
+        req = dict(stage=model["stage"], registration=model["registration"], deadline=model["deadline"],
+                   tip=enrollment.TIP, acceptedChild=model.get("anchor", model["registration"]))
+        attempt.channels[worker.PRIOR].send.return_value = canonical(fixture.d.prior_reply(req))
+        attempt.invoke("IBM", ibm, "model-prior", canonical(req))
+
+    def test_unchecked_or_different_predecessor_blocks_the_ballot(self):
+        ibm = self.setup.expected[fleet.UNITS["IBM"]]
+        for failure in ("missing", "changed", "invalid reply"):
+            channels = {k: Mock() for k in worker.model_routes(self.model)}
+            a = Attempt(channels, self.setup.expected, model=self.model)
+            sign = channels["Host95", "ballot", 3]
+            if failure != "missing":
+                req = dict(stage="vote", registration=self.model["registration"], deadline=32120,
+                           tip=enrollment.TIP, acceptedChild=self.model["anchor"] if failure == "invalid reply" else "de"*64)
+                channels[worker.PRIOR].send.return_value = b"{}"
+                self.assertRaises(ValueError, a.invoke, "IBM", ibm, "model-prior", canonical(req))
+            self.assertRaises(ValueError, a.invoke, "Host95", self.setup.expected[fleet.UNITS["Host95"]],
+                              "ballot", canonical(self.request))
+            sign.send.assert_not_called()
+
     def test_controller_rejects_missing_or_replaced_signatures(self):
         vote = dict(stage="vote", tip=enrollment.TIP, deadline=32120, registration=self.model["registration"])
         ibm = self.setup.expected[fleet.UNITS["IBM"]]
@@ -48,6 +69,7 @@ class ModelOnce(TestCase):
             channels = {k: Mock() for k in worker.model_routes(self.model)}
             pay = channels[worker.FEES]
             a = Attempt(channels, self.setup.expected, model=self.model)
+            self.prior(a, self.model, ibm)
             for i in self.model["slots"]:
                 host = fleet.HOSTS[i]
                 row = dict(slot=i, signatureHex="ef"*4627)
@@ -60,7 +82,7 @@ class ModelOnce(TestCase):
                 votes[1]["signatureHex"] = "cc"*4627
             terms = dict(anchor=self.model["anchor"], expectedCommitment=self.model["commitment"], yes=False,
                          operation=dict(action="assemble", votes=votes))
-            self.assertRaises(ValueError, a.invoke, "IBM", ibm, "model-fees", canonical(dict(vote, terms=terms)))
+            self.assertRaises(ValueError, a.invoke, "IBM", ibm, "model-fees", canonical(dict(vote, terms=terms, priorSha256=a.prior_sha256)))
             pay.send.assert_not_called()
             self.assertTrue(a.failed)
 
@@ -73,8 +95,9 @@ class ModelOnce(TestCase):
             channels = {k: Mock() for k in worker.model_routes(model)}
             send = channels[worker.DISPATCH]
             a = Attempt(channels, self.setup.expected, model=model)
+            self.prior(a, model, ibm)
             if diff:
-                a.invoke("IBM", ibm, "model-fees", canonical(req))
+                a.invoke("IBM", ibm, "model-fees", canonical(dict(req, priorSha256=a.prior_sha256)))
             changed = dict(req, **(diff or {}))
             dispatch = dict(payment=changed, tip=changed["tip"])
             self.assertRaises(ValueError, a.invoke, "IBM", ibm, "model-dispatch", canonical(dispatch))
@@ -124,14 +147,14 @@ class ModelOnce(TestCase):
 
         stage(dict(stage="proposal", registration=f.reg, deadline=f.terms["deadlineExclusive"],
                    proposalId=f.terms["proposalId"]), proposal_terms=f.terms)
-        self.assertEqual(len(opened), 2)
+        self.assertEqual(len(opened), 3)
         self.assertFalse(ctrl.voted)
         proposal = fixture.budget.lookup_packet(f.db, "proposal")
         f.accept_proposal(proposal)
         ctrl.pointer.write_bytes(bytes.fromhex(proposal["templateParent"]+f.parent))
         model = dict(self.model, anchor=f.parent, commitment=proposal["commitment"], slots=[0, 2, 3], yes=True)
         stage(model, slots=model["slots"], yes=True, peers=ctrl.readers)
-        self.assertEqual(len(opened), 7)
+        self.assertEqual(len(opened), 9)
         self.assertEqual(sorted(ctrl.voted), model["slots"])
         self.assertEqual(len(f.native_calls), 2)
         for ch in opened:

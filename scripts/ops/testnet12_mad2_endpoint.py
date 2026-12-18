@@ -12,8 +12,8 @@ from testnet12_mad2_payments import canonical, document, require
 
 LIMIT = 2 << 20
 ORDINARY = ("ordinary", "compare")
-ACTIONS = ("review", "owner", "issue", "ballot", "model-fees", "model-dispatch", "assignment", "assignment-submit")
-IBM_ONLY = ("issue", "model-fees", "model-dispatch", "assignment", "assignment-submit", "install", "sealed", "native", "model-receipt")
+ACTIONS = ("model-prior", "review", "owner", "issue", "ballot", "model-fees", "model-dispatch", "assignment", "assignment-submit")
+IBM_ONLY = ("model-prior", "issue", "model-fees", "model-dispatch", "assignment", "assignment-submit", "install", "sealed", "native", "model-receipt")
 
 
 def check_route(host, action, pins, expected):

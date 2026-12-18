@@ -89,6 +89,23 @@ def first_terms(live, point, native, rpc):
     return dict(proposalId=proposal_id, deadlineExclusive=end)
 
 
+def prior_reply(request):
+    return dict(priorSha256=digest(request), ready=True, submissionConfirmed=False, resendAuthorized=False)
+
+
+def require_previous(db, native, point, stage, deadline, child, invoke):
+    """Controller under the fee writer. A fresh read never authorizes a ballot or a payment."""
+    expected = point["services"][first.UNITS["IBM"]]
+    old = heartbeat_packet(db, "enrollment" if stage == "proposal" else "proposal")
+    enrollment, consent = native["enrollment"]["transactionIds"]
+    req = dict(stage=stage, tip=point["tip"], registration=point["registration"], deadline=deadline,
+               enrollmentId=enrollment, consentId=consent, acceptedChild=child,
+               intentSha256=native["sha256"], previousSha256=digest(old), serviceSha256=digest(expected))
+    result = document(invoke("IBM", expected, "model-prior", canonical(req)))
+    require(same(result, prior_reply(req)), "different heartbeat predecessor receipt")
+    return result["priorSha256"]
+
+
 def advance(args, stage, binding_block, accepting_block, *, rpc, observe, invoke,
             proposal_terms=None, peers=None, slots=None, yes=None):
     """One operator-approved stage, never a vote inferred from proposing a model.
@@ -143,10 +160,17 @@ def advance(args, stage, binding_block, accepting_block, *, rpc, observe, invoke
             else:
                 terms = deepcopy(proposal_terms)
         else:
-            terms = collect_vote(args, db, native, point, cp, binding_block, accepting_block,
+            terms, vote_prior = collect_vote(args, db, native, point, cp, binding_block, accepting_block,
                                  rpc=rpc, observe=fixed, invoke=invoke, peers=tuple(peers), slots=tuple(slots), yes=yes)
             require(same(before, candidate()), "changed heartbeat template after ballot collection")
+
+        def before_payment():
+            if proposal:
+                return require_previous(db, native, point, stage, terms["deadlineExclusive"], point["registration"], invoke)
+            return vote_prior
+
         m.reserve_locked(args, stage, terms, binding_block, accepting_block,
+                         before_payment=before_payment,
                          rpc=rpc, observe=fixed, invoke=invoke, write=write, reviewed_template=before)
     return publish(args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=fixed, invoke=invoke)
 
@@ -170,8 +194,10 @@ def collect_vote(args, db, native, point, cp, binding_block, accepting_block, *,
     quorum = db.with_name(db.name+".first-model-quorum.json")
     require(not os.path.lexists(quorum) or os.path.lexists(choice), "missing original ballot intent")
     decision = {}
+    vote_prior = None
 
     def authorize(review):
+        nonlocal vote_prior
         require(review["proposalTransactionIds"] == proposal["transactionIds"]
                 and review["commitment"] == proposal["commitment"] and review["generation"] == proposal["generation"]
                 and review["deadlineExclusive"] == proposal["deadlineExclusive"]
@@ -188,13 +214,17 @@ def collect_vote(args, db, native, point, cp, binding_block, accepting_block, *,
                         proposalSha256=prior["packetSha256"], anchor=review["proposalBlock"],
                         generation=review["generation"], commitment=review["commitment"],
                         deadline=review["deadlineExclusive"], yes=yes, slots=list(slots))
+        if os.path.lexists(choice):
+            require(same(m.read_record(choice), decision), "changed MAD2 ballot intent")
+        vote_prior = require_previous(db, native, point, "vote", decision["deadline"], decision["anchor"], invoke)
         m.retained(choice, canonical(decision))
 
     result = ballots.collect(args, peers, observe=observe, invoke=invoke, slots=slots, yes=yes, before_sign=authorize)
     assembly = result["assembly"]
     require(same(m.read_record(choice), decision), "ballot intent changed during voting")
     m.retained(quorum, canonical(assembly))
-    return assembly
+    require(vote_prior is not None, "missing ballot predecessor review")
+    return assembly, vote_prior
 
 
 def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke):
@@ -269,7 +299,8 @@ def previous_input(base, request, epoch):
 def pointer_for(expected):
     packet = first.PACKET
     pointer = packet.with_suffix(".submitted-child")
-    require(set(packet.parent.iterdir()) == {packet, pointer, packet.parent/first.SUBMIT}
+    files = {packet, pointer, packet.parent/first.SUBMIT}
+    require(set(packet.parent.iterdir()) == files
             and same(m.read_record(packet), expected) and packet.read_bytes() == canonical(expected), "different heartbeat input")
     with os.fdopen(os.open(pointer, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         meta = os.fstat(stream.fileno())
@@ -277,7 +308,10 @@ def pointer_for(expected):
                 and not meta.st_mode & 0o022 and meta.st_size == 128,
                 "unresolved previous heartbeat child")
         data = stream.read(129)
-        require(len(data) == 128, "changed heartbeat pointer")
+        after = pointer.lstat()
+        require(len(data) == after.st_size == 128 and os.path.samestat(meta, after)
+                and meta.st_ctime_ns == after.st_ctime_ns and set(packet.parent.iterdir()) == files,
+                "changed heartbeat pointer")
         return data[:64].hex(), data[64:].hex()
 
 
@@ -285,6 +319,48 @@ def check_previous(base, request, epoch):
     parent, child, old = previous_input(base, request, epoch)
     require(pointer_for(old) == (parent, child), "unresolved previous heartbeat child")
     return parent
+
+
+def prior_check(expected, rpc, req):
+    """IBM reads the installed predecessor under the same lock as installation."""
+    stage = req["stage"]
+    require(set(req) == {"stage", "tip", "registration", "deadline", "enrollmentId", "consentId",
+                         "acceptedChild", "intentSha256", "previousSha256", "serviceSha256"}
+            and stage in ("proposal", "vote") and req["serviceSha256"] == digest(expected)
+            and all(gate.digest64(req[k]) for k in ("tip", "registration", "enrollmentId", "consentId", "acceptedChild"))
+            and req["tip"] != req["acceptedChild"]
+            and (req["registration"] == req["acceptedChild"]) == (stage == "proposal"),
+            "invalid model predecessor review")
+    m.model_window(expected["activationDaa"], req["deadline"])
+    payment = dict(req, terms=dict(anchor=req["acceptedChild"]))
+    request = dict(req, payment=payment)
+    with first.issuer_lock() as base:
+        require(base == m.BASE and not os.path.lexists(base/("first-model-"+stage)/"dispatch.json"),
+                "previous model dispatch unresolved")
+        parent = check_previous(base, request, expected["service"]["importEpoch"])
+        require(first.selected(rpc, req["acceptedChild"])["parent"] == parent, "wrong previous selected parent")
+    return canonical(prior_reply(req))
+
+
+def verify_fee_predecessor(expected, req, rpc, prior_sha256):
+    """Run immediately before a fresh payer signature, including standalone model fee requests."""
+    stage = req["stage"]
+    child = previous(stage, req)[1]
+    with first.issuer_lock() as base:
+        require(base == m.BASE and not os.path.lexists(base/("first-model-"+stage)/"dispatch.json"),
+                "previous model dispatch unresolved")
+        old = (m.read_record(base/"first-signed-pair.json")["envelope"] if stage == "proposal" else
+               render_heartbeat("proposal", m.read_record(base/"first-model-proposal"/"verified.json")))
+        dispatch = m.read_record(base/first.DISPATCH)
+        intent = first.read_native("IBM", canonical(dispatch["request"]))
+        prior = {k: req[k] for k in ("stage", "tip", "registration", "deadline", "enrollmentId", "consentId")}
+        prior.update(acceptedChild=child, previousSha256=digest(old), intentSha256=sha256(intent).hexdigest(),
+                     serviceSha256=digest(expected))
+        if prior_sha256 is not None:
+            require(digest(prior) == prior_sha256, "changed model predecessor before payment")
+        request = dict(prior, payment=req)
+        parent = check_previous(base, request, expected["service"]["importEpoch"])
+        require(first.selected(rpc, child)["parent"] == parent, "wrong previous selected parent")
 
 
 def _advance(root, request, raw, recheck):

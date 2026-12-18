@@ -360,7 +360,8 @@ def check_payment(path, intent):
     require(same(read_record(path), intent), "different model signing intent on controller")
 
 
-def reserve_locked(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke, write, reviewed_template=None):
+def reserve_locked(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke, write, reviewed_template=None,
+                   before_payment=None):
     """Share the ballot controller's fee writer without unlocking between signatures and payment."""
     req, expected, _, point, enrollment, fees, stages, amounts, coins = review(
         args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=observe, reserved=False)
@@ -373,8 +374,10 @@ def reserve_locked(args, stage, terms, binding_block, accepting_block, *, rpc, o
         candidate = model_template(rpc, req, expected, [c.point(fee["point"]) for fee in fees])
         require(reviewed_template is None or same(reviewed_template, candidate),
                 "changed heartbeat template before model payment")
+    request = dict(req, recoverOnly=True) if recover else dict(req)
+    if before_payment is not None:
+        request["priorSha256"] = before_payment()
     retained(path, canonical(intent))
-    request = dict(req, recoverOnly=True) if recover else req
     reply = document(invoke("IBM", expected, "model-fees", canonical(request)))
     check_payment(path, intent)
     require(set(reply) == {"packet", "transactionHashes"}, "invalid model fee reply")

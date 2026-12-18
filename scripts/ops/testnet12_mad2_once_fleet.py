@@ -41,6 +41,7 @@ class Attempt:
         require(set(channels) == routes, "missing prepared route")
         self.ballots = {}
         self.payment = None
+        self.prior_sha256 = None
         self.channels = channels
         self.expected = {u: canonical(row) for u, row in expected.items()}
         self.done = set()
@@ -51,13 +52,17 @@ class Attempt:
     def model_order(self, key, req):
         _, action, slot = key
         worker.check_model(self.model, action, slot, req)
+        if key == worker.PRIOR:
+            return
+        require(worker.PRIOR in self.done, "missing model predecessor review")
         if key == worker.FEES:
+            require(req.get("priorSha256") == self.prior_sha256, "changed model predecessor")
             if self.model["stage"] == "vote":
                 votes = req["terms"]["operation"]["votes"]
                 require(sorted(self.ballots) == self.model["slots"]
                         and canonical(votes) == canonical([self.ballots[i] for i in self.model["slots"]]),
                         "missing or changed ballot responses")
-            self.payment = canonical({k: v for k, v in req.items() if k != "recoverOnly"})
+            self.payment = canonical({k: v for k, v in req.items() if k not in ("recoverOnly", "priorSha256")})
         elif key == worker.DISPATCH:
             require(worker.FEES in self.done and canonical(req["payment"]) == self.payment,
                     "missing or changed model payment")
@@ -91,6 +96,9 @@ class Attempt:
                 raise
         try:
             reply = channel.send(raw)
+            if key == worker.PRIOR:
+                from testnet12_mad2_model_dispatch import prior_reply
+                require(reply == canonical(prior_reply(req)), "invalid model predecessor response")
             if action == "ballot":
                 row = document(reply)
                 worker.endpoint.ballots.signature(row, slot)
@@ -99,6 +107,8 @@ class Attempt:
                 self.failed = True
             raise
         with self.lock:
+            if key == worker.PRIOR:
+                self.prior_sha256 = sha256(raw).hexdigest()
             if action == "ballot":
                 self.ballots[slot] = row
             self.done.add(key)
