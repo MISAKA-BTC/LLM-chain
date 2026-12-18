@@ -1,5 +1,6 @@
 """No network, custody access or private material."""
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -11,6 +12,8 @@ from review_smol_committee_terms import consent_messages, EVIDENCE_WINDOW, SEAT_
 
 class Issuer(TestCase):
     def setUp(self):
+        self.base = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(op.bundle, "PACKET", self.base / "first" / "heartbeat.json"))
         self.tip = "01"*64
         self.pins = dict(prior={}, release={}, preview="", launcher="")
         self.expected = dict(unit=op.UNITS["IBM"], profileSha256="02"*32, activationDaa=32000)
@@ -34,6 +37,19 @@ class Issuer(TestCase):
 
     def execute(self, action, **data):
         return op.execute("IBM", self.pins, self.expected, action, op.canonical(dict(tip=self.tip, **data)))
+
+    def test_existing_pair_never_reenters_signer(self):
+        pair = self.base / "first-signed-pair.json"
+        pair.touch(mode=0o600)
+        for dangling in (False, True):
+            if dangling:
+                pair.unlink()
+                pair.symlink_to(self.base / "missing")
+            with self.subTest(dangling=dangling), self.assertRaisesRegex(ValueError, "recover the original"):
+                self.execute("issue")
+        self.fees.assert_not_called()
+        self.native.assert_not_called()
+        self.custody.assert_not_called()
 
     def test_stop_before_owner_or_issuer_signing_if_first_inputs_changed(self):
         self.fees.side_effect = ValueError("changed grant")

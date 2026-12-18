@@ -111,6 +111,9 @@ def execute(host, pins, expected, action, raw):
                                bond_consent_transaction=None)
         dag = carriers.synced_dag_info(rpc)
         require(dag["sink"] == tip and dag["network"] == "testnet-12", "stale committee request")
+        if action == "issue":
+            require(not os.path.lexists(bundle.PACKET.parent.parent / "first-signed-pair.json"),
+                    "completed first pair, recover the original reservation")
         if action in ("review", "owner", "issue"):
             check_tip_fees(rpc, tip, dag["virtualDaaScore"])
         if action == "ballot":

@@ -20,7 +20,8 @@ import testnet12_mad2_bundle as bundle
 from testnet12_mad2_consent import read_owners
 from testnet12_mad2_follow import DOMAIN, SERVICE_SEATS, encoded, read_intent
 from testnet12_mad2_handoff import same
-from testnet12_mad2_fee_probe import check_inputs
+from testnet12_mad2_fee_probe import MATURITY_DAA, check_inputs
+from testnet12_selected_carrier import transaction_hash
 from testnet12_mad2_issuer import MANIFEST, UNITS, PORTS
 from testnet12_mad2_model_fees import read_record
 from testnet12_mad2_owners import signing_point, verify_replies
@@ -163,12 +164,12 @@ def original(stage, expected, req):
     require(same(req, packet_request(stage, cp, req["virtual"], expected, envelope, ids))
             and receipt["pinnedBlock"] == cp["block"] and receipt["payer"] == c.ADDRESS
             and receipt["class"] == c.CLASS and receipt["containerRoot"] == c.CONTAINER
-            and receipt["feeSompi"] == req["fees"][0], "changed first payment receipt")
+            and gate.uint(receipt["feeSompi"]) and receipt["feeSompi"] == req["fees"][0], "changed first payment receipt")
     for tx, role in zip(envelope["transactions"], ("enrollment", "consent"), strict=True):
         directory = base/(".testnet12-mad2-first-"+role)
         private_directory(directory)
         saved = read_record(directory/"signature.completed.json")
-        require(saved["version"] == 1 and same(saved["payload"], tx)
+        require(gate.uint(saved["version"]) and saved["version"] == 1 and same(saved["payload"], tx)
                 and same(read_record(base/f"first-{role}-transaction.json"), tx), "changed native signature")
     seal = read_record(base/".testnet12-mad2-first-enrollment"/"handoff.json")
     companion = seal["companion"]
@@ -181,7 +182,10 @@ def original(stage, expected, req):
     txs = envelope["transactions"]
     require(manifest["planId"] == stage["admission_plan"] and txs[0]["payload"] == manifest["mad2EnrollmentPayloadHex"]
             and txs[1]["payload"].startswith(b"MAD2BD01".hex()), "different issuer committee")
-    return canonical(envelope), [seal["hash"], companion["consentHash"]]
+    hashes = [seal["hash"], companion["consentHash"]]
+    require([transaction_hash(tx, identifier=True) for tx in txs] == ids
+            and [transaction_hash(tx) for tx in txs] == hashes, "different sealed transaction ID or hash")
+    return canonical(envelope), hashes
 
 
 def _install(req, packet, hashes, recheck, final_check):
@@ -216,6 +220,50 @@ def issuer_lock():
                 and not meta.st_mode & 0o077, "unsafe first fee lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield base
+
+
+def read_signed(host, pins, expected, raw):
+    """Read an already sealed, undispatched pair. No seed, signing command or heartbeat write."""
+    unit = UNITS["IBM"]
+    require(host == "IBM" and expected["unit"] == unit, "wrong recovery host")
+    request = document(raw)
+    require(raw == canonical(request) and set(request) == {"stage", "point", "virtual"}, "bad recovery request")
+    cp, virtual = request["point"], request["virtual"]
+    profile = bundle.launch.NEW / f"mad2-{expected['profileSha256']}.json"
+
+    def verify():
+        current = bundle.inspect(unit, pins["prior"], pins["release"], pins["preview"], pins["launcher"])
+        require(same(current, expected), "changed recovery service")
+        bundle.launch.check_file(profile, expected["profileSha256"])
+        bundle.launch.check_file(MANIFEST, c.SERVICE_MANIFEST)
+        empty_inbox()
+
+    with issuer_lock() as base:
+        verify()
+        require(not os.path.lexists(base / DISPATCH), "use the first submission recovery path")
+        stage = check_profile(profile.read_bytes())
+        require(same(stage, request["stage"]), "wrong first enrollment profile")
+        saved = read_record(base / "first-signed-pair.json")
+        receipt, envelope = saved["receipt"], saved["envelope"]
+        ids = [receipt["transactionId"], receipt["committeeConsentTransactionId"]]
+        req = packet_request(stage, cp, virtual, expected, envelope, ids)
+        pair, hashes = original(stage, expected, req)
+        require(pair == canonical(envelope), "pair changed during recovery")
+        authority, _, _ = roster(MANIFEST.read_bytes())
+        with closing(c.WsRpc(port=PORTS[unit], timeout=45)) as rpc:
+            node = identity(rpc)
+            require(node["peer"] == expected["service"]["peer"] and node["importEpoch"] == req["importEpoch"]
+                    and all(node[k] == expected[k] for k in gate.IDENTITY), "different recovery peer")
+            point = selected(rpc, cp["block"])
+            require(all(point[k] == cp[k] for k in ("parent", "daa", "palwCommitment")), "different recovery tip")
+            check_inputs(rpc, cp, virtual, MATURITY_DAA)
+        require(original(stage, expected, req) == (pair, hashes), "first journal changed during recovery")
+        verify()
+        packet = dict(**authority, transactionId=ids[0], transaction=envelope["transactions"][0],
+                      selectedParent=cp["parent"], templateParent=cp["block"], signedStage=envelope,
+                      committeeConsent=dict(transactionId=ids[1], feeInput=c.CONSENT_FEE_INPUT,
+                                            inputSompi=c.CONSENT_INPUT_SOMPI, feeSompi=req["fees"][1]))
+        return canonical(dict(packet=packet, transactionHashes=hashes))
 
 
 def execute(host, pins, expected, raw):
