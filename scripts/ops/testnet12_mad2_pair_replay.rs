@@ -1,12 +1,14 @@
 //! Offline only. Arguments: RC3 profile, capture directory, original issuer result, later capture directory.
 //! --isolated-decisions and --isolated-capital use new test bonds and private committee assignments.
 //! --isolated-two-models continues each 1.7B vote with an independent 135M vote.
+//! --check-later-terms compares later ledger conditions offline, preserving the original handoff.
 //! Optional --isolated-ballots uses disjoint fixture keys and a private test domain.
 //! Never rewrap or sign the public pair or write a mining candidate. The trial is a PALW
-//! transition at the original parent, not validation of a publishable block.
+//! transition at a pinned observation, not validation of a publishable block.
 mod testnet12_mad2_ballot_replay;
 mod testnet12_mad2_decision_replay;
 mod testnet12_mad2_fold;
+mod testnet12_mad2_later_terms;
 mod testnet12_mad2_native;
 mod testnet12_mad2_opening;
 use kaspa_consensus_core::{
@@ -65,6 +67,7 @@ fn main() {
     let capital = !two_models && args.next_if(|s| s == "--isolated-capital").is_some();
     let decisions = two_models || capital || args.next_if(|s| s == "--isolated-decisions").is_some();
     let isolated = !decisions && args.next_if(|s| s == "--isolated-ballots").is_some();
+    let terms = !decisions && !isolated && args.next_if(|s| s == "--check-later-terms").is_some();
     let [profile, directory, issue, later]: [PathBuf; 4] = args.map(PathBuf::from).collect::<Vec<_>>().try_into().unwrap();
     let profile = read(profile).unwrap();
     check(&profile, "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed");
@@ -203,6 +206,11 @@ fn main() {
         assert_eq!(release, 36197 + profile.evidence_window_daa);
         let reserved = |s: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| s.bmr1_source(bond).map_or(0, |b| b.reserved);
         assert_eq!(reserved(&restored), reserved(&state) + exposure);
+    }
+    if terms {
+        let report = testnet12_mad2_later_terms::review(&params, &data, &later, &txs, &models, receipt);
+        println!("{report}");
+        return;
     }
     let opening = testnet12_mad2_opening::probe(&params, &state, &restored, &data["headers"][1], isolated);
     if decisions {
