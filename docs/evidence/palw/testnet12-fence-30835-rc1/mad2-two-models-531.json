@@ -1,0 +1,405 @@
+{
+  "capacityCommit": "fc93b825aa1f1d7cf16ea14b5047630dfb456093",
+  "capacityWhenBothYes": {
+    "assignedBytes": "0",
+    "daa": 32130,
+    "oneTokenPairs": [
+      {
+        "models": [
+          0,
+          0
+        ],
+        "service": {
+          "compute_mass": 87622,
+          "transient_mass": 200460,
+          "verification_units": 274689107176
+        },
+        "serviceRefusal": "winner service verification capacity exhausted",
+        "stockBytes": 40179120,
+        "stockDeficitBytes": 6624688,
+        "stockRefusal": "insufficient winner material stock",
+        "verificationDeficit": 137344553588
+      },
+      {
+        "models": [
+          0,
+          1
+        ],
+        "service": {
+          "compute_mass": 87622,
+          "transient_mass": 200460,
+          "verification_units": 274689107176
+        },
+        "serviceRefusal": "winner service verification capacity exhausted",
+        "stockBytes": 40161886,
+        "stockDeficitBytes": 6607454,
+        "stockRefusal": "insufficient winner material stock",
+        "verificationDeficit": 137344553588
+      },
+      {
+        "models": [
+          1,
+          1
+        ],
+        "service": {
+          "compute_mass": 87622,
+          "transient_mass": 200460,
+          "verification_units": 274689107176
+        },
+        "serviceRefusal": "winner service verification capacity exhausted",
+        "stockBytes": 40144652,
+        "stockDeficitBytes": 6590220,
+        "stockRefusal": "insufficient winner material stock",
+        "verificationDeficit": 137344553588
+      }
+    ],
+    "pendingBytes": "0",
+    "scans": [
+      {
+        "boundDaa": 31891,
+        "contextOnlyMaxInput": 415,
+        "courtLimit": 1099511627776,
+        "decodeLimit": 2,
+        "descriptor": "daeaf10f59652bf9c8445483119fcb8cbebecd59568d6a7971c3769ac23b1dd6c38a03fbb9076b8f3d74ce778230d36264c5a7bd89040061feedd24c5fe94ec8",
+        "fastFinal600": false,
+        "frameTokens": 96,
+        "gc2": false,
+        "localEvidence": {
+          "concurrent_cases": 2,
+          "from_daa": 24618,
+          "openings_per_case": 859,
+          "parallel_openings": 16,
+          "parameter_pieces_per_case": 16
+        },
+        "maxPositions": 512,
+        "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+        "ordinaryTicketQualified": true,
+        "rangesInclusive": [
+          {
+            "first": 1,
+            "last": 1,
+            "refused": null
+          },
+          {
+            "first": 2,
+            "last": 112,
+            "refused": "a localized winner refutation exceeds the adopted case bounds"
+          },
+          {
+            "first": 113,
+            "last": 415,
+            "refused": "maximum local TIR relation exceeds the admitted Court codec"
+          }
+        ],
+        "rejected": [
+          "shortDisclosure",
+          "shortTrace",
+          "wrongDecode",
+          "aboveCourt",
+          "emptyJob",
+          "overContext"
+        ],
+        "samples": [
+          {
+            "lowerBound": {
+              "minimum": {
+                "service": {
+                  "compute_mass": 87622,
+                  "transient_mass": 200460,
+                  "verification_units": 137344553588
+                },
+                "stockBytes": 20089560
+              }
+            },
+            "requiredLeaves": 99,
+            "tokens": 1
+          },
+          {
+            "lowerBound": {
+              "refused": "a localized winner refutation exceeds the adopted case bounds"
+            },
+            "requiredLeaves": 100,
+            "tokens": 2
+          },
+          {
+            "lowerBound": {
+              "refused": "maximum local TIR relation exceeds the admitted Court codec"
+            },
+            "requiredLeaves": 211,
+            "tokens": 113
+          },
+          {
+            "lowerBound": {
+              "refused": "maximum local TIR relation exceeds the admitted Court codec"
+            },
+            "requiredLeaves": 513,
+            "tokens": 415
+          }
+        ],
+        "scope": "Unsigned decoder limits and Court lower bounds for token counts, zero context bytes. No registration, authorization, Job acceptance or reservation.",
+        "serviceLimit": {
+          "compute_mass": 91981,
+          "transient_mass": 200460,
+          "verification_units": 137344553588
+        },
+        "stockLimit": 33554432,
+        "tokensTested": 415
+      },
+      {
+        "boundDaa": 20999,
+        "contextOnlyMaxInput": 8128,
+        "courtLimit": 1099511627776,
+        "decodeLimit": 1,
+        "descriptor": "f65316fb9e50a6894a2daf19bebd6622ebedcb7dde5d8b0e2bde3b7d72bdea4fb85aa9c62509b0ebd48a5b91e8655cb34ac4bda0daeb42fe2fc41fc739074e32",
+        "fastFinal600": false,
+        "frameTokens": 64,
+        "gc2": false,
+        "localEvidence": {
+          "concurrent_cases": 2,
+          "from_daa": 24618,
+          "openings_per_case": 859,
+          "parallel_openings": 16,
+          "parameter_pieces_per_case": 16
+        },
+        "maxPositions": 8192,
+        "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "ordinaryTicketQualified": true,
+        "rangesInclusive": [
+          {
+            "first": 1,
+            "last": 90,
+            "refused": null
+          },
+          {
+            "first": 91,
+            "last": 185,
+            "refused": "a localized winner refutation exceeds the adopted case bounds"
+          },
+          {
+            "first": 186,
+            "last": 8128,
+            "refused": "maximum local TIR relation exceeds the admitted Court codec"
+          }
+        ],
+        "rejected": [
+          "shortDisclosure",
+          "shortTrace",
+          "wrongDecode",
+          "aboveCourt",
+          "emptyJob",
+          "overContext"
+        ],
+        "samples": [
+          {
+            "lowerBound": {
+              "minimum": {
+                "service": {
+                  "compute_mass": 87622,
+                  "transient_mass": 200460,
+                  "verification_units": 137344553588
+                },
+                "stockBytes": 20072326
+              }
+            },
+            "requiredLeaves": 66,
+            "tokens": 1
+          },
+          {
+            "lowerBound": {
+              "minimum": {
+                "service": {
+                  "compute_mass": 87622,
+                  "transient_mass": 200460,
+                  "verification_units": 137344553588
+                },
+                "stockBytes": 20072408
+              }
+            },
+            "requiredLeaves": 67,
+            "tokens": 2
+          },
+          {
+            "lowerBound": {
+              "minimum": {
+                "service": {
+                  "compute_mass": 87622,
+                  "transient_mass": 200460,
+                  "verification_units": 137344553588
+                },
+                "stockBytes": 20079624
+              }
+            },
+            "requiredLeaves": 155,
+            "tokens": 90
+          },
+          {
+            "lowerBound": {
+              "refused": "a localized winner refutation exceeds the adopted case bounds"
+            },
+            "requiredLeaves": 156,
+            "tokens": 91
+          },
+          {
+            "lowerBound": {
+              "refused": "maximum local TIR relation exceeds the admitted Court codec"
+            },
+            "requiredLeaves": 251,
+            "tokens": 186
+          },
+          {
+            "lowerBound": {
+              "refused": "maximum local TIR relation exceeds the admitted Court codec"
+            },
+            "requiredLeaves": 8193,
+            "tokens": 8128
+          }
+        ],
+        "scope": "Unsigned decoder limits and Court lower bounds for token counts, zero context bytes. No registration, authorization, Job acceptance or reservation.",
+        "serviceLimit": {
+          "compute_mass": 91981,
+          "transient_mass": 200460,
+          "verification_units": 137344553588
+        },
+        "stockLimit": 33554432,
+        "tokensTested": 8128
+      }
+    ],
+    "scope": "Ordinary registered models, effective votes, zero additional context bytes. Hypothetical overlap, not an admission quote, reservation or Job."
+  },
+  "cases": [
+    {
+      "authorized": 2,
+      "stateRoot": "40f6161d893d5f75e9b6ae81fcb64b8a90bd2806b0f25e038eb51dcfcaa2f2bc3fbd292d044116650362ec5eb95cc083ecbd49846d6de47b81023d39f0351f7e",
+      "votes": [
+        false,
+        false
+      ]
+    },
+    {
+      "authorized": 3,
+      "stateRoot": "f3494826e42fe6bc0138e33a1addbacf7007a9eb94e8b974971368e2a93573feb2439565bebcd226206cd599b64db6d644d86e5fab7bd556a26ecd26464cfc70",
+      "votes": [
+        true,
+        false
+      ]
+    },
+    {
+      "authorized": 3,
+      "stateRoot": "1f0062544c6f65b654057d6633cef9269a39ea33eb7f1fce33f914f2a98cb27bb41a21b4b102cc311b19e282dee371306d1971e041f3dc589ebd09776415712a",
+      "votes": [
+        false,
+        true
+      ]
+    },
+    {
+      "authorized": 4,
+      "stateRoot": "0f33118f9d72a2ec9d8d876212f672babccf4f5e7d7c8696f0b6659934da4c4343fb7a1ebb2d956aae40444379dd0231d0064f7f8a81dddefc3682fd125ea69f",
+      "votes": [
+        true,
+        true
+      ]
+    }
+  ],
+  "cli": {
+    "commit": "718b308888b9e6e8b2494c11d4ee04894a7e2edd",
+    "dependencyCache": "Mac private-paid-fixture, not Linux release",
+    "extractedRustTest": 1,
+    "fullCliTestBinaryLinked": false,
+    "linuxDeployed": false,
+    "pythonLifecycleTests": 30,
+    "typeChecked": [
+      "ordinary",
+      "private-paid-fixture",
+      "private-paid-fixture tests"
+    ]
+  },
+  "coldUndoRedoPerBranch": 8,
+  "committeeSize": 4,
+  "decisionCommit": "b7fc983bcd91d8291129094aaa6be240196bbc5e",
+  "decisionOutputSha256": "0876e303bab2675bbb5127b31154f73178c12ce78718a95afdd34c4b088cb701",
+  "decisionResultsUnchanged": true,
+  "declaring135M": 0,
+  "existingOperatorsWithBondRoom": 24,
+  "isolatedSelectedDaa": 32129,
+  "misboundDisclosureRejected": true,
+  "modelOrder": [
+    "SmolLM2-1.7B-Instruct",
+    "SmolLM2-135M"
+  ],
+  "modelsIfBothYes": [
+    {
+      "authorized": true,
+      "market": true,
+      "migrationComplete": true,
+      "migrationPending": false,
+      "name": "Qwen2.5-1.5B A16 2M",
+      "vote": null
+    },
+    {
+      "authorized": true,
+      "market": true,
+      "migrationComplete": true,
+      "migrationPending": false,
+      "name": "SmolLM2-135M",
+      "vote": true
+    },
+    {
+      "authorized": false,
+      "market": false,
+      "migrationComplete": false,
+      "migrationPending": false,
+      "name": "Qwen2.5-1.5B family A16 2K",
+      "vote": null
+    },
+    {
+      "authorized": false,
+      "market": false,
+      "migrationComplete": false,
+      "migrationPending": false,
+      "name": "Llama-3.2-3B-Instruct Uncensored",
+      "vote": null
+    },
+    {
+      "authorized": true,
+      "market": true,
+      "migrationComplete": true,
+      "migrationPending": false,
+      "name": "Qwen2.5-1.5B A16 8K",
+      "vote": null
+    },
+    {
+      "authorized": false,
+      "market": false,
+      "migrationComplete": false,
+      "migrationPending": true,
+      "name": "PALW-BASE-0",
+      "vote": null
+    },
+    {
+      "authorized": true,
+      "market": true,
+      "migrationComplete": true,
+      "migrationPending": false,
+      "name": "SmolLM2-1.7B-Instruct",
+      "vote": true
+    }
+  ],
+  "nativeOutputSha256": "a3e14f5836e210a46047ffd93183d14e5277a31f8906305abfb46f9c6868a850",
+  "nativeToolSha256": "5c9dea3dd9b77b9cd55948d01e9ffb5f9133ef6d1ad6c2684a3d3eb9e5dc8e1c",
+  "observedPublicAuthorizationsInSource": 0,
+  "oldModesComparedAtDecisionCommit": [
+    "baseline",
+    "isolated-ballots",
+    "isolated-capital"
+  ],
+  "originDaa": 32121,
+  "publicRosterUsedForSigning": false,
+  "rc3Source": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "registrant135MShortfallSompi": 100000000,
+  "replayedFirstBallotRejected": true,
+  "retargetedFirstBallotRejected": true,
+  "sampleFilter": "Only representative token lengths retained. Ranges derived from all input lengths.",
+  "scope": "Isolated 1.7B then 135M. Independent test roster per scenario. Existing bond checks only, no UTXO, Job, public authorization or dispatch.",
+  "sourceRootUnchanged": true,
+  "votesPerDecision": 3
+}
