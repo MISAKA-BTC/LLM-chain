@@ -140,7 +140,7 @@ mod tests {
         let packet = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![3]);
         assert_eq!(original.id(), changed.id());
         assert_ne!(hash(&original), hash(&changed));
-        let role = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, b"TB1CRF01".to_vec());
+        let role = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, b"TB1CRF01".to_vec());
         assert!(!close_extension(
             std::slice::from_ref(&original),
             &[role, changed.clone()],
