@@ -138,3 +138,14 @@ class Window(TestCase):
         self.assertRaisesRegex(ValueError, "expired before final", reader.read, "final", key)
         worker.balances.read.assert_not_called()
         worker.check_inputs.assert_not_called()
+
+    def test_only_tracked_reader_gets_more_cpu_with_same_confinement(self):
+        ordinary = w.Channel.command(b"fixed")
+        tracked = w.TrackedChannel.command(b"fixed")
+        self.assertIn("CPUQuota=10%", ordinary)
+        self.assertEqual(tracked, ordinary.replace("CPUQuota=10%", "CPUQuota=65%"))
+        self.assertFalse(w.Channel.tracked)
+        self.assertTrue(w.TrackedChannel.tracked)
+        for item in ("DynamicUser=yes", "NoNewPrivileges=yes", "IPAddressAllow=localhost",
+                     "MemoryMax=192M", "Nice=15", "RuntimeMaxSec=900"):
+            self.assertIn(item, tracked)

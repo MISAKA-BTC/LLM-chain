@@ -18,7 +18,10 @@ from testnet12_mad2_window_worker import LIMIT, FEE_INPUTS
 from testnet12_ordinary_service import PORTS
 
 
-def _command(blob):
+def _command(blob, *, tracked=False):
+    # The full address-index read is CPU-bound. Keep the low scheduling
+    # priority and reserve the higher limit for audited reward checks.
+    quota = 65 if tracked else 10
     return f"""set -eu
 umask 077
 p=$(mktemp /run/t12-tip-XXXXXXXX)
@@ -29,12 +32,13 @@ chmod 444 "$p"
 systemd-run --wait --pipe --quiet --collect -p RuntimeMaxSec=900 -p DynamicUser=yes \\
  -p NoNewPrivileges=yes -p ProtectHome=yes -p PrivateTmp=yes -p ProtectSystem=strict \\
  -p InaccessiblePaths=/etc/misaka -p RestrictAddressFamilies=AF_INET -p IPAddressDeny=any \\
- -p IPAddressAllow=localhost -p TasksMax=4 -p CPUQuota=10% -p MemoryMax=192M -p Nice=15 \\
+ -p IPAddressAllow=localhost -p TasksMax=4 -p CPUQuota={quota}% -p MemoryMax=192M -p Nice=15 \\
  /usr/bin/python3 -I -B -S "$p"
 """
 
 
 class Channel:
+    tracked = False
     command = staticmethod(_command)
 
     def __init__(self, session, blob, expected):
@@ -81,6 +85,14 @@ class Channel:
         self.process.stdout.close()
 
 
+class TrackedChannel(Channel):
+    tracked = True
+
+    @staticmethod
+    def command(blob):
+        return _command(blob, tracked=True)
+
+
 @contextmanager
 def connect(commit, sessions, expected, *, tracked=None):
     """Key both maps by unit. A subset may be used for diagnostics only."""
@@ -92,12 +104,10 @@ def connect(commit, sessions, expected, *, tracked=None):
     blobs = {u: transport.pack(files, dict(peer=expected[u], port=PORTS[u], tracked=tracked), window=True)
              for u in sessions}
     with ThreadPoolExecutor(4) as pool:
-        jobs = {u: pool.submit(Channel, sessions[u], blobs[u], expected[u]) for u in sessions}
+        channel = TrackedChannel if tracked is not None else Channel
+        jobs = {u: pool.submit(channel, sessions[u], blobs[u], expected[u]) for u in sessions}
         try:
-            channels = {u: job.result() for u, job in jobs.items()}
-            for channel in channels.values():
-                channel.tracked = tracked is not None
-            yield channels
+            yield {u: job.result() for u, job in jobs.items()}
         finally:
             for job in jobs.values():
                 if not job.exception():
