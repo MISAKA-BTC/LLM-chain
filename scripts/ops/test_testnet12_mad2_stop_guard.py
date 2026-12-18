@@ -18,7 +18,7 @@ class StopGuard(TestCase):
         self.enterContext(patch.object(guard, "live_arguments", return_value=(12, [])))
         self.enterContext(patch.object(guard, "observation", return_value=self.before["service"]))
         self.observe = self.enterContext(patch.object(guard.service, "observe", return_value=self.state))
-        self.enterContext(patch.object(guard.Path, "read_bytes", return_value=b"boot"))
+        self.enterContext(patch.object(guard, "generation", return_value=dict(bootSha256="a"*64, activeSince=1, execSince=1)))
         self.stop = self.enterContext(patch.object(guard.subprocess, "run"))
         self.enterContext(patch.object(guard.subprocess, "check_output", return_value=
             "ActiveState=inactive\nMainPID=0\nExecMainStatus=0\nResult=success\nInactiveEnterTimestampMonotonic=123\n"))

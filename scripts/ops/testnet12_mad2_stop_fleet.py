@@ -29,6 +29,10 @@ class Guard(Channel):
         self.process.stdin.write(canonical(dict(binding=self.binding, point=point))+b"\n")
         self.process.stdin.flush()
         row = self.receive()
+        generation = row["generation"]
+        require(re.fullmatch("[0-9a-f]{64}", generation["bootSha256"])
+                and all(type(generation[k]) is int and generation[k] > 0 for k in ("activeSince", "execSince")),
+                "missing guard generation")
         require(row["unit"] == self.unit and row["binding"] == self.binding
                 and re.fullmatch("[0-9a-f]{64}", row["token"]), "unexpected guard reply")
         return row
@@ -52,6 +56,10 @@ def connect(operations, sessions, peers, node, *, mode="inspect"):
             "need four different ordinary hosts")
     files = transport.sources(operations, native=True)
     files.update(transport.sources(operations, window=True))
+    files.update(transport.sources(operations, install=True))
+    for module in ("testnet12_mad2_cold_pair", "testnet12_mad2_stop_reconcile"):
+        files[module] = subprocess.check_output(["git", "show", operations+":scripts/ops/"+module+".py"],
+                                                cwd=transport.ROOT)
     main = subprocess.check_output(["git", "show", operations+":scripts/ops/testnet12_mad2_stop_guard.py"],
                                    cwd=transport.ROOT)
 

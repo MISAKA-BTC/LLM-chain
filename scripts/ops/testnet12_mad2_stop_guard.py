@@ -1,7 +1,6 @@
 """Preconnected ordinary service guard. Explicit stop mode only, no start or retry."""
 from contextlib import closing
 from hashlib import sha256
-from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -9,6 +8,7 @@ import time
 import zipfile
 
 import testnet12_mad2_unit as service
+from testnet12_mad2_stop_reconcile import generation
 from testnet12_mad2_handoff import OrdinaryReview, same
 from testnet12_mad2_payments import canonical, document, require
 from testnet12_mad2_window_worker import Reader, tip
@@ -43,16 +43,18 @@ def guard(unit, state, before, reader, mode):
     require(set(request) == {"binding", "point"} and request["binding"] == binding,
             "different pre-stop service")
     require(mode == "inspect" or request["point"] is not None, "missing stop point")
+    initial = generation(unit)
     point = check(unit, state, before, reader, request["point"])
-    token = sha256(canonical([unit, state, binding, point, mode])).hexdigest()
+    token = sha256(canonical([unit, state, binding, point, mode, initial])).hexdigest()
     start = time.monotonic()
-    emit(dict(unit=unit, binding=binding, point=point, token=token))
+    emit(dict(unit=unit, binding=binding, point=point, token=token, generation=initial))
     if mode == "inspect":
         return
     require(mode == "stop" and receive() == dict(stop=token), "missing stop acknowledgement")
     check(unit, state, before, reader, point)
+    require(generation(unit) == initial, "changed start before stop")
     require(time.monotonic()-start < 5, "expired stop acknowledgement")
-    boot = sha256(Path("/proc/sys/kernel/random/boot_id").read_bytes()).hexdigest()
+    boot = initial["bootSha256"]
     subprocess.run(["systemctl", "stop", unit], check=True, stdin=subprocess.DEVNULL, timeout=300)
     props = subprocess.check_output(["systemctl", "show", unit,
                                     "--property=ActiveState,MainPID,ExecMainStatus,Result,InactiveEnterTimestampMonotonic"],
