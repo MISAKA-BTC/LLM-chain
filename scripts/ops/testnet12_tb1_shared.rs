@@ -10,7 +10,10 @@ use kaspa_consensus_core::{
         PalwChainStateV2, PalwRcoreGateV1::Work, palw_accuser_exposure_v1, palw_bond_accuser_reserve_v1, palw_bond_committed_raw_v1,
         palw_bond_off_ceiling_raw_v1, palw_rcore_gate_room_split_of_v1, palw_rcore_gate_room_v1,
     },
-    palw_tb1::{common_rebootstrap::authorized_ruleset, common_role::funded_common_candidates},
+    palw_tb1::{
+        common_rebootstrap::authorized_ruleset,
+        common_role::{CommonRoleSeat, funded_common_candidates},
+    },
     palw_user_views_v1::palw_bond_key_text_v1 as name,
 };
 use serde_json::{Value, json};
@@ -47,6 +50,8 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, s: &Value, committee:
             .unwrap()
     };
     let pool = candidates(MAD2 + TB1);
+    let mut roster_seats = Vec::new();
+    let mut keys = Vec::new();
     let mut used = BTreeSet::new();
     let mut last = None;
     let mut seats = Vec::new();
@@ -58,6 +63,8 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, s: &Value, committee:
         assert_eq!(json!(seat.operator), row["operator"]);
         assert!(last.is_none_or(|op| op < seat.operator));
         last = Some(seat.operator);
+        roster_seats.push(*seat);
+        keys.push(serde_json::from_value::<Hash64>(row["keyCommitment"].clone()).unwrap());
         let k = seat.bond;
         let collateral = state.bond(&k).unwrap().collateral;
         let src =
@@ -112,6 +119,125 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, s: &Value, committee:
         seats.push(json!({"tb1Seat":i,"bond":key,"collateralSompi":collateral,"reservedSompi":src.reserved,"sequence":src.sequence,"clocks":clocks}));
     }
     assert_eq!(&used, committee);
-    json!({"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
+    let preview = preview(p, state, &coins, roster_seats.try_into().unwrap(), keys.try_into().unwrap());
+    json!({"preview":preview,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
         "ordersPerClock":2,"seats":seats,"actualReservations":0})
+}
+
+// Unsigned historical preview only. The synthetic anchor, suite and non-PANEL
+// policies are not valid operational inputs. Never emit a request or signature.
+fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, seats: [CommonRoleSeat; 4], keys: [Hash64; 4]) -> Value {
+    use kaspa_consensus_core::{
+        palw_gc2::capacity_v1::CapacityAnchorV1,
+        palw_tb1::{
+            common_rebootstrap::{CommonRecovery, KEY_BOUND_BODY_LEN, preview_request},
+            common_role::CommonRoleTerms,
+            mad2_first::FirstEnrollmentV1,
+            panel_reply_carrier::replay_policy_id,
+            rebootstrap::{RecoveryPlan, RecoveryRound},
+        },
+        tx::TransactionOutpoint,
+    };
+    let raw = include_bytes!("../../docs/evidence/palw/testnet12-tb1-predecessor-public.json");
+    check(raw, "324b91c4b6117adfd9e7310c2e30d5f4c1cb7d514e0bb174eb502167d7946380");
+    let original: Value = serde_json::from_slice(raw).unwrap();
+    let manifest: Vec<u8> = original["planBorshHex"]
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    assert_eq!(manifest.len(), 10520);
+    let pt = state.last_point().unwrap();
+    let (d, b) = (pt.daa_score + 1, pt.blue_score + 1);
+    let stage = FirstEnrollmentV1::new(
+        p,
+        d,
+        CapacityAnchorV1 { block: pt.block, daa_score: pt.daa_score, blue_score: pt.blue_score, palw_state: state.state_root() },
+    )
+    .unwrap();
+    let mut configured = p.clone();
+    configured.install_mad2_first_activation(stage).unwrap();
+    assert_eq!(authorized_ruleset(p), authorized_ruleset(&configured));
+    let profile = kaspa_consensus_core::palw_tb1::mad2_first::carrier_profile(&configured, d).unwrap();
+    assert_eq!(profile.service_bond_sompi, MAD2);
+    let plan = RecoveryPlan {
+        suite: Hash64::from_u64_word(4),
+        roster: CommonRecovery::roster(&seats),
+        rounds: std::array::from_fn(|i| RecoveryRound {
+            vss_and_freeze_blue: [32, 96, 128, 160, 192, [216, 320, 352][i]].map(|offset| b + offset),
+            release_from_daa: d + [90, 140, 160][i],
+            deadline_exclusive_daa: d + 256,
+            freeze_policy: if i == 1 { replay_policy_id(1) } else { Hash64::from_u64_word(5 + i as u64) },
+        }),
+    };
+    let mut terms = CommonRoleTerms {
+        next_suite: plan.suite,
+        next_schedule: CommonRecovery::schedule(&plan),
+        service_from_daa: d + 16,
+        service_until_exclusive: d + 288,
+        evidence_until_exclusive: d + 512,
+        exposure_sompi: TB1,
+        max_candidates: 4,
+    };
+    let fits = |n| {
+        let t = CommonRoleTerms { max_candidates: n, ..terms.clone() };
+        t.check_candidate_storage(p).is_ok() && t.check_release_storage_at(p, d).is_ok()
+    };
+    // The inventory query limit 4096 does not grant an evidence reservation.
+    let (mut lo, mut hi) = (4, 4097);
+    assert!(fits(lo));
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        if fits(mid) { lo = mid } else { hi = mid }
+    }
+    terms.max_candidates = lo;
+    let request = CommonRecovery {
+        genesis: p.genesis.hash,
+        ruleset: authorized_ruleset(p).unwrap(),
+        predecessor: p.palw_tb1_bootstrap_plan_at(d).unwrap(),
+        generation: 1,
+        stable_anchor: Hash64::from_u64_word(7),
+        valid_from_daa: d,
+        deadline_exclusive_daa: d + 16,
+        plan,
+        terms,
+        seats,
+    };
+    let packet = |req: &CommonRecovery| {
+        let mut data = borsh::to_vec(req).unwrap();
+        data.extend(borsh::to_vec(&keys).unwrap());
+        assert_eq!(data.len(), KEY_BOUND_BODY_LEN);
+        data.extend(&manifest);
+        data
+    };
+    let input = packet(&request);
+    let read = |o: &TransactionOutpoint| coins.get(format!("{}:{}", o.transaction_id, o.index).as_str()).copied();
+    let mut ids = BTreeSet::new();
+    for params in [p, &configured] {
+        for clock in [(d, b), (d + 15, b + 26)] {
+            let (accepted, id) = preview_request(&input, params, state, Some(clock), read).unwrap();
+            assert_eq!(accepted.assignment(), request.assignment());
+            ids.insert(id);
+        }
+        for clock in [(d - 1, b), (d + 16, b), (d, b - 1), (d, b + 27)] {
+            assert!(preview_request(&input, params, state, Some(clock), read).is_err());
+        }
+        for seat in seats {
+            assert!(preview_request(&input, params, state, Some((d, b)), |o| if *o == seat.bond.0 { None } else { read(o) }).is_err());
+        }
+        let mut wrong = request.clone();
+        wrong.ruleset = Default::default();
+        assert!(preview_request(&packet(&wrong), params, state, Some((d, b)), read).is_err());
+        let mut wrong = request.clone();
+        wrong.terms.max_candidates = 4;
+        assert!(preview_request(&packet(&wrong), params, state, Some((d, b)), read).is_err());
+        let mut wrong = request.clone();
+        wrong.terms.exposure_sompi = u64::MAX;
+        assert!(preview_request(&packet(&wrong), params, state, Some((d, b)), read).is_err());
+    }
+    assert_eq!(ids.len(), 1);
+    json!({"syntheticSchedule":true,"actualAnchorChecked":false,"sameRulesetAndApprovalId":true,
+        "maxCandidatesWithin4096":lo,"profilesChecked":2,"positiveCases":4,"negativeCases":22})
 }
