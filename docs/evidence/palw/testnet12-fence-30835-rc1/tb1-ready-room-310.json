@@ -1,0 +1,509 @@
+{
+  "traceSha256": "de4154b16f34a6bce9093f13d5a5f64d25432f238d4a5a7448b40ab796402c23",
+  "extensionSha256": "9ec6e669643e09941f5020d313e7866a3a21a90bf57ec2443a51ad63c5cff109",
+  "fromDaa": 31285,
+  "toDaa": 31795,
+  "selectedHeaders": 1021,
+  "loads": {
+    "minimum": [
+      0,
+      0,
+      0,
+      9
+    ],
+    "allReady": [
+      0,
+      0,
+      0,
+      16
+    ],
+    "oneContestedDealer": [
+      1,
+      1,
+      3,
+      16
+    ],
+    "fourContestedDealers": [
+      48,
+      4,
+      12,
+      16
+    ],
+    "independentMaxima": [
+      48,
+      16,
+      16,
+      16
+    ]
+  },
+  "results": {
+    "paid": {
+      "extended": {
+        "EXEC": {
+          "complete": 923,
+          "exact": 130,
+          "readySlots": {
+            "min": 15,
+            "median": 16,
+            "max": 20
+          },
+          "withRoom": {
+            "minimum": 130,
+            "allReady": 115,
+            "oneContestedDealer": 115,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "PANEL": {
+          "complete": 923,
+          "exact": 130,
+          "readySlots": {
+            "min": 15,
+            "median": 16,
+            "max": 20
+          },
+          "withRoom": {
+            "minimum": 130,
+            "allReady": 115,
+            "oneContestedDealer": 115,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "ROLE": {
+          "complete": 923,
+          "exact": 130,
+          "readySlots": {
+            "min": 15,
+            "median": 16,
+            "max": 20
+          },
+          "withRoom": {
+            "minimum": 130,
+            "allReady": 115,
+            "oneContestedDealer": 115,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "execAndPanel": {
+          "complete": 798,
+          "exact": 2,
+          "readySlots": {
+            "min": 15,
+            "median": 15,
+            "max": 15
+          },
+          "withRoom": {
+            "minimum": 2,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "all": {
+          "complete": 668,
+          "exact": 0,
+          "readySlots": null,
+          "withRoom": {
+            "minimum": 0,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        }
+      },
+      "sinceStop": {
+        "EXEC": {
+          "complete": 125,
+          "exact": 13,
+          "readySlots": {
+            "min": 19,
+            "median": 20,
+            "max": 20
+          },
+          "withRoom": {
+            "minimum": 13,
+            "allReady": 13,
+            "oneContestedDealer": 13,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "PANEL": {
+          "complete": 125,
+          "exact": 13,
+          "readySlots": {
+            "min": 19,
+            "median": 20,
+            "max": 20
+          },
+          "withRoom": {
+            "minimum": 13,
+            "allReady": 13,
+            "oneContestedDealer": 13,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "ROLE": {
+          "complete": 125,
+          "exact": 13,
+          "readySlots": {
+            "min": 19,
+            "median": 20,
+            "max": 20
+          },
+          "withRoom": {
+            "minimum": 13,
+            "allReady": 13,
+            "oneContestedDealer": 13,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "execAndPanel": {
+          "complete": 0,
+          "exact": 0,
+          "readySlots": null,
+          "withRoom": {
+            "minimum": 0,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "all": {
+          "complete": 0,
+          "exact": 0,
+          "readySlots": null,
+          "withRoom": {
+            "minimum": 0,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        }
+      }
+    },
+    "double": {
+      "extended": {
+        "EXEC": {
+          "complete": 825,
+          "exact": 67,
+          "readySlots": {
+            "min": 31,
+            "median": 37,
+            "max": 40
+          },
+          "withRoom": {
+            "minimum": 67,
+            "allReady": 67,
+            "oneContestedDealer": 67,
+            "fourContestedDealers": 67,
+            "independentMaxima": 67
+          }
+        },
+        "PANEL": {
+          "complete": 825,
+          "exact": 67,
+          "readySlots": {
+            "min": 31,
+            "median": 37,
+            "max": 40
+          },
+          "withRoom": {
+            "minimum": 67,
+            "allReady": 67,
+            "oneContestedDealer": 67,
+            "fourContestedDealers": 67,
+            "independentMaxima": 67
+          }
+        },
+        "ROLE": {
+          "complete": 825,
+          "exact": 67,
+          "readySlots": {
+            "min": 31,
+            "median": 37,
+            "max": 40
+          },
+          "withRoom": {
+            "minimum": 67,
+            "allReady": 67,
+            "oneContestedDealer": 67,
+            "fourContestedDealers": 67,
+            "independentMaxima": 67
+          }
+        },
+        "execAndPanel": {
+          "complete": 576,
+          "exact": 0,
+          "readySlots": null,
+          "withRoom": {
+            "minimum": 0,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "all": {
+          "complete": 351,
+          "exact": 0,
+          "readySlots": null,
+          "withRoom": {
+            "minimum": 0,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        }
+      },
+      "sinceStop": {
+        "EXEC": {
+          "complete": 27,
+          "exact": 2,
+          "readySlots": {
+            "min": 39,
+            "median": 39,
+            "max": 39
+          },
+          "withRoom": {
+            "minimum": 2,
+            "allReady": 2,
+            "oneContestedDealer": 2,
+            "fourContestedDealers": 2,
+            "independentMaxima": 2
+          }
+        },
+        "PANEL": {
+          "complete": 27,
+          "exact": 2,
+          "readySlots": {
+            "min": 39,
+            "median": 39,
+            "max": 39
+          },
+          "withRoom": {
+            "minimum": 2,
+            "allReady": 2,
+            "oneContestedDealer": 2,
+            "fourContestedDealers": 2,
+            "independentMaxima": 2
+          }
+        },
+        "ROLE": {
+          "complete": 27,
+          "exact": 2,
+          "readySlots": {
+            "min": 39,
+            "median": 39,
+            "max": 39
+          },
+          "withRoom": {
+            "minimum": 2,
+            "allReady": 2,
+            "oneContestedDealer": 2,
+            "fourContestedDealers": 2,
+            "independentMaxima": 2
+          }
+        },
+        "execAndPanel": {
+          "complete": 0,
+          "exact": 0,
+          "readySlots": null,
+          "withRoom": {
+            "minimum": 0,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "all": {
+          "complete": 0,
+          "exact": 0,
+          "readySlots": null,
+          "withRoom": {
+            "minimum": 0,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        }
+      }
+    },
+    "compact": {
+      "extended": {
+        "EXEC": {
+          "complete": 938,
+          "exact": 154,
+          "readySlots": {
+            "min": 11,
+            "median": 12,
+            "max": 16
+          },
+          "withRoom": {
+            "minimum": 154,
+            "allReady": 4,
+            "oneContestedDealer": 4,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "PANEL": {
+          "complete": 938,
+          "exact": 154,
+          "readySlots": {
+            "min": 11,
+            "median": 12,
+            "max": 16
+          },
+          "withRoom": {
+            "minimum": 154,
+            "allReady": 4,
+            "oneContestedDealer": 4,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "ROLE": {
+          "complete": 938,
+          "exact": 154,
+          "readySlots": {
+            "min": 11,
+            "median": 12,
+            "max": 16
+          },
+          "withRoom": {
+            "minimum": 154,
+            "allReady": 4,
+            "oneContestedDealer": 4,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "execAndPanel": {
+          "complete": 798,
+          "exact": 1,
+          "readySlots": {
+            "min": 15,
+            "median": 15,
+            "max": 15
+          },
+          "withRoom": {
+            "minimum": 1,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "all": {
+          "complete": 668,
+          "exact": 0,
+          "readySlots": null,
+          "withRoom": {
+            "minimum": 0,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        }
+      },
+      "sinceStop": {
+        "EXEC": {
+          "complete": 140,
+          "exact": 20,
+          "readySlots": {
+            "min": 14,
+            "median": 15,
+            "max": 16
+          },
+          "withRoom": {
+            "minimum": 20,
+            "allReady": 3,
+            "oneContestedDealer": 3,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "PANEL": {
+          "complete": 140,
+          "exact": 20,
+          "readySlots": {
+            "min": 14,
+            "median": 15,
+            "max": 16
+          },
+          "withRoom": {
+            "minimum": 20,
+            "allReady": 3,
+            "oneContestedDealer": 3,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "ROLE": {
+          "complete": 140,
+          "exact": 20,
+          "readySlots": {
+            "min": 14,
+            "median": 15,
+            "max": 16
+          },
+          "withRoom": {
+            "minimum": 20,
+            "allReady": 3,
+            "oneContestedDealer": 3,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "execAndPanel": {
+          "complete": 0,
+          "exact": 0,
+          "readySlots": null,
+          "withRoom": {
+            "minimum": 0,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        },
+        "all": {
+          "complete": 0,
+          "exact": 0,
+          "readySlots": null,
+          "withRoom": {
+            "minimum": 0,
+            "allReady": 0,
+            "oneContestedDealer": 0,
+            "fourContestedDealers": 0,
+            "independentMaxima": 0
+          }
+        }
+      }
+    }
+  },
+  "scope": "Selected positions and otherwise empty stage partitions only. No DAA, freeze, propagation or service check.",
+  "signingInput": false,
+  "activation": false,
+  "actualDelivery": false,
+  "source": "e03035443b3e6e488e02d13a70cb9dc7507ca429",
+  "tests": {
+    "passed": 27,
+    "logSha256": "7f2e837142cc65080c4281592c403bc6d62ca793c68ee500d59391460b60abae"
+  },
+  "baselineSha256": "9e1538dd781227d31cb63238ad8f1ad4810c901035f39b9b2e83b2dc4370969a"
+}

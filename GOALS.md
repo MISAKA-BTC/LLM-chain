@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月18日 13:18 JST**　[外部採掘の復旧とTB1の必要位置](docs/maintenance/testnet12-palw-sessions-1218.md#restart310)。公開3台が選択DAA 31,822で一致。MAD2未登録・採掘認可0/7。TB1は3案とも必要なBlue位置が揃わない。
+
 **12月18日 13:01 JST**　[外部採掘の認可と再送](docs/maintenance/testnet12-palw-sessions-1218.md#quorum309)。選択DAA 31,816で3台一致。MAD2未登録、採掘認可0/7。外部採掘の照合と再送を修正、未配備。
 
 **12月18日 12:41 JST**　[TB1の後継世代と容量](docs/maintenance/testnet12-palw-sessions-1218.md#rolling308)。選択DAA 31,808で3台一致。MAD2未登録、採掘認可0/7。準備短縮案でも全274起点にBlueの欠落があり、採用保留。
