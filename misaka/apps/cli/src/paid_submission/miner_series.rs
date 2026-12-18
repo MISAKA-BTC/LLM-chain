@@ -473,6 +473,7 @@ pub(crate) async fn run(
     }
     let mut pending = Vec::new();
     let mut unique_inputs=HashSet::new();
+    let mut quoted_funding=Vec::new();
     let mut role_funding_files=Vec::new();
     let mut capacity_jobs=Vec::new();
     for (index,job) in series.assignments.into_iter().enumerate() {
@@ -500,14 +501,22 @@ pub(crate) async fn run(
                 role,&request,&miner,signers.as_deref(),&inputs)?),
             _=>None,
         };
-        if target.is_some() {
+        if target.is_some() || quote_only {
             let fees=follow_on::public_fees(&inputs)?;
-            follow_on::check_unique_fees(fees.iter().map(|(_,fee)|fee),&mut unique_inputs)?;
-            for point in follow_on::supplier_response_inputs(&inputs)? {
-                if !unique_inputs.insert(point) {return Err(error("finite series repeats a supplier response or fee input"));}
+            follow_on::reserve_public_inputs(fees.iter().map(|(_,fee)|fee),
+                follow_on::supplier_response_inputs(&inputs)?,&mut unique_inputs)?;
+            if quote_only {
+                quoted_funding.push(fees.iter().map(|(p,f)|follow_on::fee_description(p,f)).collect::<Vec<_>>());
             }
         }
         pending.push((job.assignment, miner, inputs, job.panel_archive_provider,guard));
+    }
+    if quote_only {
+        // A later job can spend an earlier job's producer/supplier bond, or
+        // vice versa. Compare only after collecting the complete series.
+        for (_,_,inputs,_,_) in &pending {
+            inputs.miner.check_protected_bonds(&unique_inputs).map_err(error)?;
+        }
     }
     let series_funding=target.as_ref().map(|_|follow_on::SeriesFunding::new(unique_inputs,role_funding_files));
     if let Some(funding)=&series_funding {
@@ -552,7 +561,7 @@ pub(crate) async fn run(
             if let Some(review)=&mut ordinary {review.observe(&node,&view,&head,inputs,&registration_quote).await?;}
             jobs.push(serde_json::json!({"job":index,"assignment":selector,"selectedAssignment":resolved,
                 "retainedAssignment":retained.as_ref().map(|pin|pin.assignment),"prerequisites":prerequisites,"slot":inputs.intent.slot(),
-                "funding":follow_on::public_fees(inputs)?.iter().map(|(p,f)|follow_on::fee_description(p,f)).collect::<Vec<_>>(),
+                "funding":quoted_funding[index],
                 "registrationQuote":registration_quote}));
             prior.push(retained);
         }
@@ -563,6 +572,14 @@ pub(crate) async fn run(
         let target=match target {Some(t)=>Some(t.observe(&node,&view,false).await?.report),None=>None};
         if let Some(anchor)=anchor {anchor.check(&node).await?;}
         if let Some(funding)=&series_funding {funding.check()?;}
+        // Panel-direction grants are read from separate files. Do not return
+        // a quote if those public inputs changed during the RPC reads.
+        for ((_,_,inputs,_,_),expected) in pending.iter().zip(&quoted_funding) {
+            let current=follow_on::public_fees(inputs)?;
+            if current.iter().map(|(p,f)|follow_on::fee_description(p,f)).ne(expected.iter().cloned()) {
+                return Err(error("public fee authorization changed during finite-series quote"));
+            }
+        }
         if super::worker_sink(&node).await?!=tip {return Err(error("selected tip changed during finite-series quote"));}
         println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","genesis":series.genesis,
             "sink":tip,"stateParent":view.parent,"stateParentDaa":view.parent_daa,"manifest":binding,

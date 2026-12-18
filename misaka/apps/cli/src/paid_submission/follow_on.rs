@@ -146,6 +146,21 @@ pub(super) fn check_unique_fees<'a>(fees: impl IntoIterator<Item=&'a Funding>, s
     Ok(())
 }
 
+/// Validate exactly the public grant inventory used by the unsigned series
+/// report. Include supplier replies even though those have no payer fee row.
+pub(super) fn reserve_public_inputs<'a>(
+    fees: impl IntoIterator<Item=&'a Funding>, replies: impl IntoIterator<Item=TransactionOutpoint>,
+    spent: &mut HashSet<TransactionOutpoint>,
+) -> CliResult {
+    check_unique_fees(fees, spent)?;
+    for point in replies {
+        if !spent.insert(point) {
+            return Err(error("finite series repeats a supplier response or fee input"));
+        }
+    }
+    Ok(())
+}
+
 /// Re-read only named public fee records. Future records may be absent, but
 /// every input that is present belongs to exactly one job and one purpose.
 pub(super) struct SeriesFunding {
@@ -749,6 +764,22 @@ mod tests {
         check_unique_fees([&fee],&mut seen).unwrap();
         assert!(check_unique_fees([&fee],&mut seen).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),1);
+    }
+
+    #[test]
+    fn unsigned_input_inventory_includes_both_directions_of_cross_job_reuse() {
+        let point = |i| TransactionOutpoint::new(Hash64::from_u64_word(i), 0);
+        let funding = |i| serde_json::from_value::<Funding>(json!({
+            "point":point(i), "output":{"value":1000,"scriptPublicKey":"000051"},
+            "accepting_daa":3, "payer_seed":"DO-NOT-OPEN", "fee_cap":100
+        })).unwrap();
+        let mut first = HashSet::new();
+        reserve_public_inputs([&funding(1)], [point(2), point(3)], &mut first).unwrap();
+        for (fee, reply) in [(1,5), (2,5), (4,1), (4,3), (4,4), (4,6)] {
+            assert!(reserve_public_inputs([&funding(fee)], [point(reply),point(6)], &mut first.clone()).is_err());
+        }
+        reserve_public_inputs([&funding(4)], [point(5),point(6)], &mut first).unwrap();
+        assert_eq!(first.len(),6);
     }
 
     #[test]
