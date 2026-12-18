@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 23:17 JST　旧Panel報酬と担保](docs/maintenance/testnet12-palw-sessions-1218.md#income367)　[第2回の検査](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)で旧契約の成熟再開と新規決済を別に確認する。
+
 [12月18日 23:04 JST　1.7Bの配賦と担保](docs/maintenance/testnet12-palw-sessions-1218.md#owner366)　[配賦後の4台確認](docs/maintenance/testnet12-mad2-first-1217.md#owner366)を追加。初期配賦が空のときはモデルの配賦実効化とJob受付の判定を分ける。
 
 [12月18日 22:57 JST　Linux配布記録の検査](docs/maintenance/testnet12-palw-sessions-1218.md#receipt365)　[Linuxの検査記録](docs/evidence/palw/testnet12-fence-30835-rc1/linux-inputs-365.json)を固定。ビルド完了後に23項目と4台の復帰を確認する。

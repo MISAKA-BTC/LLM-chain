@@ -1,0 +1,168 @@
+{
+  "building": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "chain": {
+    "burnedSompi": "0",
+    "createdSompi": "8075111556450744",
+    "halted": true,
+    "latchedRows": 0,
+    "liveSompi": "18852985889712",
+    "movedSompi": "8056258570561032",
+    "nextBlockStopped": "not_latched",
+    "secondClockDepth": 30,
+    "secondClockEscapedDepth": null,
+    "settledAnchors": 25755
+  },
+  "cuts": [
+    {
+      "carriage": {
+        "bytes": 672101,
+        "parent": "0962142cdd72624d68d5f5914c28dc2a2501c6d848a4a4fd5fe12e245536c40fc746a5d7a2536958dc3033b483a985a5e879039bae3acd21c9dac942ce7075e5",
+        "root": "7f9e7b1e0b0d400312c9318e25a3d739dd54a6e0c32ed6bd840e6007de0c02c2c7f0c582ad744e3f425d1688d21b02b1ccd2fac281f25e39787601d693fe5169",
+        "sha256": "0b66fa30aa87ff0666ae23f4d62cf23a0ff71ec9eec324bd6ea38e8fb592476a"
+      },
+      "child": "85a332e6e77887224b6fd60ad690e03dcdbf34b26eba2858922d79f0d3f9abcae9f6446dc60cde1bc84cdb5ae2b381eec2e235e55542d649db99b4e07e9c423b",
+      "copies": 3,
+      "daa": 31931
+    },
+    {
+      "carriage": {
+        "bytes": 672101,
+        "parent": "4eb2186a515b1f5b244e2c03048348cf2a5f7e1f553bd1c8380cdba027aa12b1de1ac2372086d28b964be2e18ca81545524030409c688a247d12f910eee9c762",
+        "root": "14e2368de95f33548e9d36fb5eb87a18fe438c5bcd1f432aed48856ad2e6f7d035320002a8912afd9a6bb4885bda99880fc8c581f3eb33f9247749de1dbf48a7",
+        "sha256": "b7f2429f4cc9dc8a6c9ec05d37b98b6c51c152c6aa5614a9b120dea628e06b03"
+      },
+      "child": "3ab5642e3094ad571a25c12e7614e7b1bc6799025a18d21728c38d0c04765953a8e1ad88bb189851198513b3a3e49fafcc717925ffe24421ce2b8b2ebaafca22",
+      "copies": 3,
+      "daa": 32042
+    },
+    {
+      "carriage": {
+        "bytes": 672101,
+        "parent": "eb0cc469e2872396b9b7143533085d4319ada5971c763458fa297f0488fe08b7feb5eec4c753190beabad41dd2dcb8b2f4732f37c2566cb7b660d80b7f282e64",
+        "root": "cfd2b3662de532957b0d279fa6bba089cf37b42d551316c5bfd5cf4453e7e2c383779445183fe02efd19f62e31ff63035fa20afda7803fc6a52f998bf5d5b2e8",
+        "sha256": "d95287a632f572d33f5f7f6501e81719534b217a857e0340cd43ed3b1799a084"
+      },
+      "child": "9284c16fe92321bca2a938831f54066dccf3a0ff3a520e2cf2e2f47846ee4916f387a9fe4e872e5a144d847c436c7e9860a9e08e9b6101c7b2997493cf3a673a",
+      "copies": 3,
+      "daa": 32044
+    }
+  ],
+  "files": {
+    "audit": "575b3c3b927608523e9fbc936a393b9ad5a0e6871e8befb0951f14cfcf33b5ab",
+    "detail.json": "558cddff74c91e635ffc10ed2d2970f5d74db66bfefa786ddb66116b4b46ffd0",
+    "native.json": "9ef79d97d047f7faaab731e329e991f6cd0a93b5228008ed58b42aa739907e2e",
+    "profile.json": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+    "vest1797603115615235000.json": "262d383b34014bc530ae3af7d29d97e2cfbf331b691dd530e06c03c50df19d48"
+  },
+  "fleet": {
+    "authority": null,
+    "authorized": 0,
+    "buildNodeStopped": true,
+    "checkedJst": "2026-12-18T23:17:11+09:00",
+    "models": 7,
+    "point": {
+      "block": "6bb229718712e3ffceb3d1cc2efe22f1a4c6faa4b0a1963a79f33a37fcf35cc9a0da1fedd61b01b4edbcdd8f4efcb175bea3e0fc5af2523bc04dd5bd4b80046a",
+      "blue": 130795,
+      "daa": 32046,
+      "palwCommitment": "c718338f1e4c709b798b4e80abed5e0854e485a691e3a9ba632d3a54395c9116b63527c87f56f9dc5e1975287dbf726e7dd8059bd9308f1213127366087b03bb",
+      "parent": "1e3746d8fca4deda9f355e43daed4c5a9747da7a746853102bf0cde25c739d399be28f447b731b2daf7476980d61bda0824fe1bc73351719bc356a834233f446",
+      "utxoCommitment": "a6078ef042cb9df082d83a4f91f4f9da768cbdc94c6cd2aa13808bbdfc5fe915ed158aad51c40bc254d933f440d078ca3bbb1feaf8dc628d251022a0939cfd86"
+    },
+    "syncedNodes": 3,
+    "trackedOnlyUnchanged": true,
+    "watchJst": "2026-12-18T23:16:58+09:00",
+    "watchers": 4
+  },
+  "maturity": {
+    "expiryDaa": [
+      21328,
+      21758
+    ],
+    "finalDaa": [
+      18328,
+      18758
+    ],
+    "licencesSinceFinal": [
+      0,
+      29
+    ],
+    "secondClockBoundDaa": [
+      27328,
+      27758
+    ]
+  },
+  "native": "e9d0b817f2058c69584e552ad6691ce8c705dc96",
+  "network": "testnet-12",
+  "ops": "cc6d2aadb1d858197b3a4ad62764d5ac8cd49e1a",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "ownerModel": "SmolLM2-1.7B-Instruct",
+  "perLegSompi": 6081608351,
+  "rejected": [
+    "carriage",
+    "changed header",
+    "changed child",
+    "changed carriage",
+    "halted",
+    "rowsTotal",
+    "maturingSompi",
+    "nextAfter",
+    "lockLiveRows",
+    "movedSompi",
+    "one reader",
+    "wrong root",
+    "crossed payee",
+    "different claim",
+    "inflated seat",
+    "duplicate reservation",
+    "wrong window",
+    "missing release",
+    "wrong original retention"
+  ],
+  "result": {
+    "block": "eb0cc469e2872396b9b7143533085d4319ada5971c763458fa297f0488fe08b7feb5eec4c753190beabad41dd2dcb8b2f4732f37c2566cb7b660d80b7f282e64",
+    "chainLiveSompi": 18852985889712,
+    "chainRows": 68,
+    "classIds": [
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01"
+    ],
+    "copies": 3,
+    "daa": 32044,
+    "detailBlock": "1e3746d8fca4deda9f355e43daed4c5a9747da7a746853102bf0cde25c739d399be28f447b731b2daf7476980d61bda0824fe1bc73351719bc356a834233f446",
+    "detailDaa": 32045,
+    "halted": true,
+    "livePanelRows": 43,
+    "liveReservedSompi": 272712121843,
+    "originalRetentionDaa": [
+      117486116
+    ],
+    "paidVerified": false,
+    "reserveAboveVestingSompi": 11202962750,
+    "settledAnchors": 25755,
+    "stateRoot": "cfd2b3662de532957b0d279fa6bba089cf37b42d551316c5bfd5cf4453e7e2c383779445183fe02efd19f62e31ff63035fa20afda7803fc6a52f998bf5d5b2e8",
+    "vestingSompi": 261509159093,
+    "voidReasons": {
+      "BindTimeout": 1,
+      "PanelUnavailable": 4
+    },
+    "voidedPanelRows": 5,
+    "voidedReservedSompi": 320084650080,
+    "voidedReuseRange": [
+      117507297,
+      117509887
+    ],
+    "windowDaa": 720,
+    "windowSompi": 592796771923
+  },
+  "sameReservations": 48,
+  "scope": "Read-only. 3 peer copies per cut. 32044 same-point vesting and budget reads, excluding measured time per DAA. Separate later claim detail at 32045 for the five voided claims. No settlement, release, signature, spending or deployment. No expectation that a new G14 award advances a legacy clock.",
+  "sourceModel": "Qwen2.5-1.5B A16 8K",
+  "storage": {
+    "freeBytesAfterAudit": 13119168512,
+    "freeBytesAfterCompression": 13247488000,
+    "freeBytesBefore": 13071388672,
+    "rlibCompressedWithoutContentChanges": [
+      "quorum309",
+      "restart310"
+    ]
+  }
+}

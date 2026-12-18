@@ -4,6 +4,17 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="income367"></a>
+## 登録者の出金保留の再検査
+
+[12月18日の旧Panel予約](testnet12-palw-sessions-1218.md#income367)の再現専用。親ヘッダー、直後の子、親状態の情報を native.json、同じ親状態の各台の応答を car*.bin として同じ保存先に揃える。各台で同じ親の報酬・担保RPCと、無効Claimの当初契約の照会結果を保全する。別時点の契約照会では不変項目だけを照合する。
+
+```sh
+python3 -B scripts/ops/testnet12_income_window_checks.py "$audit" "$profile" "$capture" "$readers" "$detail"
+```
+
+[監査用実行ファイル](../../scripts/ops/testnet12_income_window.rs)と通常版profile、保存先、全台分の報酬・担保応答JSON、契約照会JSONの順で渡す。[照合処理](../../scripts/ops/testnet12_income_window.py)は受取担保、元Claim、役務、金額、保持期限と再利用下限を照合する。[改変検査](../../scripts/ops/testnet12_income_window_checks.py)を含む。再開後に状態が変わった場合は当時の判定を流用せず、対象の成熟・支払・予約解放を実際の選択枝で追跡する。
+
 <a id="owner366"></a>
 ### 初回配賦の受理後に登録者とモデルの状態を確かめる
 
