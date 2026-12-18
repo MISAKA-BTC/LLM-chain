@@ -1,5 +1,7 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+**12月19日 03:46 JST**　[初回登録の4台照合と送信記録の検査](../evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-468.json)。選択DAA 32,139、委員未登録、認可0/7。本文38件・受理ID 43件で元の登録・同意取引の一致0件。手数料入力2件を確認。送信直前の再検査 a7371258e9 は未配備。
+
 **12月19日 03:36 JST**　公開4台でTB1の未署名検査が一致。[新しい日程](../evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-459.json)はDAA 32,134、[短い日程](../evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-462.json)は32,135。初回委員未登録、認可0/7、追跡残高一致。署名・送信・採択なし。[本文と日程の再検査](#pace465)を第2回の判断材料に追加。
 
 **12月19日 03:29 JST**　[RC3の履歴再生と再照合](../evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-trace-456.json)。公開4台は選択DAA 32,133、Blue 131,043、追跡残高一致。初回委員未登録、採掘認可0/7。第2回のビルド前に、登録取引の収録方法とTB1日程を別々に検証する。

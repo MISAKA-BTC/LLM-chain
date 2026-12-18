@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 03:46 JST**　[初回登録の4台照合と送信記録の検査](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-468.json)。選択DAA 32,139、委員未登録、認可0/7。本文38件・受理ID 43件で元の登録・同意取引の一致0件。手数料入力2件を確認。送信直前の再検査 a7371258e9 は未配備。
+
 **12月19日 03:36 JST**　公開4台でTB1の未署名検査が一致。[新しい日程](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-459.json)はDAA 32,134、[短い日程](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-462.json)は32,135。初回委員未登録、認可0/7、追跡残高一致。署名・送信・採択なし。
 
 **12月19日 03:29 JST**　[RC3の履歴再生と再照合](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-trace-456.json)。公開4台は選択DAA 32,133、Blue 131,043、追跡残高一致。初回委員未登録、採掘認可0/7。[次の統合配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)に初回登録の競合とTB1日程の検査を追加。
