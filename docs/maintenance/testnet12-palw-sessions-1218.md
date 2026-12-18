@@ -25,6 +25,11 @@ misaka --network testnet-12 --rpc "$WRPC_BORSH" --override-params-file "$PROFILE
 
 [試験委員の4分岐](../evidence/palw/testnet12-fence-30835-rc1/paid-review-cases-556.json)で同じ判定処理を使い、7モデル×2時点で開示なし・2種類の資料を確認。可決したSmolLM2では一致する資料だけを受理し、切り詰めた資料も拒否した。新しい検査出力を除くと前回の記録と一致。これは実台帳から分岐させた隔離試験であり、公開のBFT決定には含めない。
 
+[MacのCLI実行結果](../evidence/palw/testnet12-fence-30835-rc1/paid-cli-557.json)。5446d8b5a1のライブラリ37件・本体487件が成功。通常除外される次の2件を、同じ試験実行物で個別に実行した。新しい読取コマンドのRPC接続から出力までの実機確認とLinux版は未実施。
+
+- SmolLM2 1.7Bの保存済み98位置を再実行し、出力、仕事量、Ticket、各root、343,216,384 Bの全タイルを照合。inventory 2.673秒を含む保持付き再実行は13.499秒。公開Jobの待ち時間・受賞実績には含めない。
+- 旧Testnet11用の[拡張manifest](../reference/manifests/extensions/context-profile.json)を使う試験。最初にTestnet12の8Kを指定したため、期待root 1a7457f1に対して88096dc1となり拒否された。以前の合格記録が示す別のファイル（SHA256 a8c4e53e…）を照合して再実行し成功。旧Qwenの有償実績には含めない。
+
 ### 旧モデルの既登録IDと移行の制約
 
 [保管された3宣言](../evidence/palw/testnet12-candidate-2b67d21/source-declarations.sha256)は[ノードの宣言検査](../../consensus/core/src/palw_class_sync_v1.rs#L50)に合格。別クラスへの取り違え6件を拒否した。3件とも選択親にclass semantics行はなく、この宣言だけでtokenizerや実行原本を確定できない。[TIRの3件](../../scripts/ops/testnet12_paid_materials.rs)は保存プログラムの長さ・ハッシュ、graph・layout・inventory・tokenizerから導出したIDを確認した。

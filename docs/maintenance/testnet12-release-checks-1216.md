@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 07:37 JST**　[公開4台の照合](testnet12-mad2-first-1217.md#audit563)はDAA 32,222で一致、認可0/7。[MacのCLI](testnet12-palw-sessions-1218.md#materials560)は通常524件、追加2件成功。旧Testnet11試験で入力違いの初回失敗を別記。
+
 **12月19日 07:29 JST**　MAD2回帰458件成功。旧宣言の取り違え6件と入力変更等22件を拒否。Linux版の追加配備なし。[委員登録](testnet12-mad2-first-1217.md#audit561)と[有償Jobのモデル条件](testnet12-palw-sessions-1218.md#materials560)。
 
 **12月19日 07:17 JST**　TB1回帰109件と復旧要求65件成功。合流を含む222区間の反復では両案とも第2世代の候補なし。[公開4台の照合](testnet12-mad2-first-1217.md#audit553)と[残りの配備とTB1検査](testnet12-palw-sessions-1218.md#rollout553)。

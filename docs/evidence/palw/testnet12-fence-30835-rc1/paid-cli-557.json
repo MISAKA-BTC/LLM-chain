@@ -1,0 +1,61 @@
+{
+  "additional": [
+    {
+      "archiveBytes": 343216384,
+      "artifactSha256": "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f",
+      "elapsedSeconds": 14.225,
+      "fixtureSha256": "a060de364a53400127c9f18502a03692d8229b4d71ee735d7f13a5d11b4845cd",
+      "inventory": "2.673044042s",
+      "inventoryAndReplay": "13.499336209s",
+      "logSha256": "fd448fa280297435c835c37a97b6d380ddcd4a6f941fc42027f6765a17dfbb7d",
+      "positions": 98,
+      "scope": "SmolLM2 1.7B retained replay on saved input",
+      "test": "paid_hex64::retained_replay_test::shortest_registered_job_retains_authenticated_tiles",
+      "testBinarySha256": "aa6b508f6fc84a41f4030cc99a9d4803374c0ffee6ff5f769a420f82d2866b05"
+    },
+    {
+      "artifactSha256": "a8c4e53e5b30dd0d4dc6ef791e0513890a07a2b3a22d045e612536bba1240b1f",
+      "elapsedSeconds": 73.863,
+      "logSha256": "589728b77341d64ab965fe1f8829db8ab95aa60062b429612814d7f0e011e700",
+      "scope": "Qwen manifest extension on testnet-11 fixture",
+      "test": "palw_extension::tests::a_model_the_catalog_does_not_carry_is_added_from_its_manifest",
+      "testBinarySha256": "824d9076316d32a30eb361b14a44226f018337125b3be4ca9e7e839dc3ad93a4"
+    }
+  ],
+  "cargoArgs": [
+    "test",
+    "--no-fail-fast",
+    "--locked",
+    "--offline",
+    "-j2",
+    "-p",
+    "misaka-cli",
+    "--lib",
+    "--bin",
+    "misaka",
+    "--",
+    "--test-threads=1"
+  ],
+  "cli": {
+    "ignored": 1,
+    "passed": 487
+  },
+  "commit": "5446d8b5a14c5b9d746f0b3b8cd0898a79a21024",
+  "elapsedSeconds": 860,
+  "excludedFirstRun": {
+    "artifactSha256": "b73600cfeef3f54fd6e9f6a831c504588aa3b20ea2506ae824799206201e8ac8",
+    "expectedRoot": "1a7457f100d9fb0f3406d882b4b5bcd7e2ebcccd54edc5268a08c3a85bc6c8d3adacdf345cde3cb72ffe8ed7fe7a2f729d10f00821f94b1e8562e4e217b72708",
+    "logSha256": "f89ae4a5f5685af0ddfff2fdc592add2ad1fb67b762c959fdeded4d30d9f3416",
+    "observedRoot": "88096dc177826d880c1c5fca4ec93cffe5ab51af108ed169a8e03cd4726308f91263f79f81904b043327bfa277e3558b1656f14259f6dd33603a9f91871aae20",
+    "scope": "Wrong input file selected for the Testnet11 context manifest. Excluded from pass count. Retried using the matching published artifact."
+  },
+  "failed": 0,
+  "library": {
+    "ignored": 1,
+    "passed": 37
+  },
+  "logSha256": "65ecce8e6712e8ca1e20fd1f44c9b7e03fb9f5bc5250dfde5e8addc06f5176f6",
+  "minimumSampledFreeBytesDuringBuildAndTests": 13714845696,
+  "platform": "Mac arm64",
+  "scope": "Test-profile CLI and library. Both ignored tests run separately with checked files. No production release, live RPC invocation, new job, or chain acceptance."
+}
