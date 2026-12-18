@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 23:04 JST　1.7Bの配賦と担保](testnet12-palw-sessions-1218.md#owner366)　[3台の観測](../evidence/palw/testnet12-fence-30835-rc1/mad2-owner-capacity-366.json)で32,042が一致。認可0/7。
+
 [12月18日 22:57 JST　Linux配布記録の検査](testnet12-palw-sessions-1218.md#receipt365)　[配布前の照合](testnet12-mad2-first-1217.md#artifacts343)を更新。稼働3台は32,040で一致。
 
 [12月18日 22:50 JST　MAD2の署名前検査](testnet12-palw-sessions-1218.md#room364)　[事前検査](testnet12-mad2-first-1217.md#room364)を通常版で予行。選択DAA 32,037で3台一致。4台復帰後に再検査する。

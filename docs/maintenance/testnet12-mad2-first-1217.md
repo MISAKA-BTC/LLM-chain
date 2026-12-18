@@ -4,6 +4,13 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="owner366"></a>
+### 初回配賦の受理後に登録者とモデルの状態を確かめる
+
+1. [決定確認](../../scripts/ops/testnet12_mad2_decision.py)と[初回配賦の原本照合](testnet12-palw-sessions-1218.md#receipt333)を行う。受理を確認したら [assignment_follow.collect](../../scripts/ops/testnet12_mad2_assignment_follow.py) に同じ args、4台の peers、observe と inspect_producer=True を渡す。選択枝、原本、残高、取込世代と各サービスを再照合し、state.producer の一致を確認する。不一致時に送信をやり直さない。
+2. [登録者の照会](../../scripts/ops/testnet12_mad2_producer.py)は producerDaa でのノードの判定を producerHold に保存する。room.mode が bootstrap なら初期配賦、rollPending なら次の選択枝で再取得、funded なら報酬とブロック枠を別々に確認する。oneLeadBlockFits はモデル別の1ブロック分の目安で、受理・役務・採掘の確認には使わない。bondWindow.remaining は各上限から使用額を引いた値。実際の同時予約には追加の制約がある。releaseUnknown の場合は支払と解除の履歴を追跡する。
+3. [通常版の観測](testnet12-palw-sessions-1218.md#owner366)は未認可の時点。実運転ではTB1、モデル資材、原契約、役務、署名と費用、通常workerを確認し、Job・Claimの実受理を別途記録する。
+
 <a id="room364"></a>
 ### 署名前と受け渡し前にHeartbeat候補を確認する
 

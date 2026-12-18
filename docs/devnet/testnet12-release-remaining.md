@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 23:04 JST　1.7Bの配賦と担保](../maintenance/testnet12-palw-sessions-1218.md#owner366)　[配賦後の確認手順](../maintenance/testnet12-mad2-first-1217.md#owner366)を追加。採掘・決済と保留解消は未実証。
+
 [12月18日 22:57 JST　Linux配布記録の検査](../maintenance/testnet12-palw-sessions-1218.md#receipt365)　[配布条件](../maintenance/testnet12-mad2-first-1217.md#artifacts343)を更新。完成後の照合と4台比較が残る。
 
 [12月18日 22:50 JST　MAD2の署名前検査](../maintenance/testnet12-palw-sessions-1218.md#room364)　[初回登録の競合検査](../maintenance/testnet12-mad2-first-1217.md#room364)を追加。発効時の再照合と4台の受理確認が残る。

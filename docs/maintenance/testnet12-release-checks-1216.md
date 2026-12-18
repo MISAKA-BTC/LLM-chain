@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 23:04 JST　1.7Bの配賦と担保](testnet12-palw-sessions-1218.md#owner366)　[配賦・出金保留の検査](testnet12-mad2-first-1217.md#owner366)を追加。Mac回帰393件成功。
+
 [12月18日 22:57 JST　Linux配布記録の検査](testnet12-palw-sessions-1218.md#receipt365)　[途中計測と試験](../evidence/palw/testnet12-fence-30835-rc1/linux-receipt-365.json)で運用側386件成功。実際の配布物は未確認。
 
 [12月18日 22:50 JST　MAD2の署名前検査](testnet12-palw-sessions-1218.md#room364)　[実測](../evidence/palw/testnet12-fence-30835-rc1/mad2-heartbeat-room-364.json)でMac回帰384件と履歴1,554本文を照合。公開での収録は未確認。

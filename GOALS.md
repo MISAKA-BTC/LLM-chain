@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 23:04 JST　1.7Bの配賦と担保](docs/maintenance/testnet12-palw-sessions-1218.md#owner366)　[最初の有償モデル](docs/maintenance/testnet12-mad2-first-1217.md#owner366)は委員未登録で採掘待ち。登録者担保の出金は保留中。
+
 [12月18日 22:57 JST　Linux配布記録の検査](docs/maintenance/testnet12-palw-sessions-1218.md#receipt365)　[通常版の4台点検](docs/maintenance/testnet12-mad2-first-1217.md#artifacts343)で配布前の検査を更新。ビルド機はノード停止中。
 
 [12月18日 22:50 JST　MAD2の署名前検査](docs/maintenance/testnet12-palw-sessions-1218.md#room364)　[配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)は現在分を含め3回目標。稼働3台一致、委員未登録、認可0/7。
