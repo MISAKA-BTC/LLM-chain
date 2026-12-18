@@ -138,8 +138,15 @@ fn original_v7_and_schedule_intents_are_disjoint_after_restart() {
     assert!(worker.reserve_intent(&Intent { parent_authority: h(10), assignment: h(11), ..original }, 19).is_err());
 }
 
+fn ordinary_params() -> Params {
+    let overrides = serde_json::from_slice(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../misaka/apps/dnsseeder/tests/t12-24618.json"
+    ))).unwrap();
+    kaspa_consensus_core::config::params::palw_t12_shipped_params().override_params(overrides).unwrap()
+}
+
 fn ordinary_terms() -> DutyKeyPolicyTermsV1 {
-    let params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+    let params = ordinary_params();
     let mut terms = worker(Path::new(".")).terms;
     terms.version = 3;
     terms.genesis = params.genesis.hash;
@@ -180,9 +187,13 @@ fn ordinary_t12_policy_binds_both_signatures_to_its_public_scope() {
 
 #[test]
 fn ordinary_t12_rejects_other_networks_profiles_and_reused_keys() {
-    let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+    let mut params = ordinary_params();
     let terms = ordinary_terms();
     terms.check_finite().unwrap();
+    let unconfigured = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+    assert!(!ordinary_scope(&unconfigured, terms.profile, terms.not_before_daa));
+    assert!(!ordinary_scope(&params, terms.profile, 24_617));
+    assert!(ordinary_scope(&params, terms.profile, 24_618));
     check_profile(&params, &terms).unwrap();
     assert!(check_profile(&kaspa_consensus_core::config::params::DEVNET_PARAMS, &terms).is_err());
     for version in [1, 2, 4] {
@@ -204,7 +215,7 @@ fn ordinary_t12_rejects_other_networks_profiles_and_reused_keys() {
 fn ordinary_t12_resumes_same_key02_only_without_using_isolated_pools() {
     let dir = tempfile::tempdir().unwrap();
     let mut ordinary = worker(dir.path());
-    ordinary.params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+    ordinary.params = ordinary_params();
     ordinary.terms = ordinary_terms();
     ordinary.id = ordinary.terms.id().unwrap();
     assert!(ordinary.original_binding());
