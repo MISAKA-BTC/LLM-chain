@@ -26,6 +26,26 @@ class Progress(TestCase):
         row = self.read(self.start+self.step+self.start)
         self.assertEqual(row, dict(point=self.point, published=False, samples=0))
 
+    scan = 'Starting Header and Block pruning...\nHeader and Block pruning: traversed: 1000, pruned 1...\n'
+    end = 'Header and Block pruning completed: traversed: 1000, pruned 2\n'
+
+    def test_scan_independent_of_capture_and_sync(self):
+        rows = self.start+self.done+self.scan
+        row = self.read(rows)
+        self.assertEqual(row['headerAndBlockPruning'], dict(status='running', traversed=1000, pruned=1))
+        self.assertEqual(self.read(rows+self.end)['headerAndBlockPruning'],
+                         dict(status='completed', traversed=1000, pruned=2))
+        stopped = rows+'Header and Block pruning interrupted: Process is exiting\n'
+        self.assertEqual(self.read(stopped)['headerAndBlockPruning']['status'], 'interrupted')
+        self.assertNotIn('headerAndBlockPruning', self.read(rows+self.end+self.start))
+
+    def test_reject_ambiguous_or_decreasing_scans(self):
+        rows = self.start+self.done
+        for suffix in (self.end, self.scan*2, self.scan+self.end*2, self.scan+self.end.replace('1000', '999'),
+                       self.scan+self.end.replace('pruned 2', 'pruned 0'),
+                       self.scan+self.end.replace('pruned 2', 'pruned 1001')):
+            self.assertRaises(ValueError, self.read, rows+suffix)
+
     def test_changed_service(self):
         for field in self.props:
             self.assertRaises(ValueError, progress, self.receipt, self.props, self.start,

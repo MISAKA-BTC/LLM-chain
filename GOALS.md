@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 02:35 JST**　[中継の再生完了と整理状況](docs/evidence/palw/testnet12-fence-30835-rc1/relay-429.json)。履歴18,803件の再生と保存内容の検証が完了。同じ起動世代でヘッダー・ブロックを121,000件走査中。走査総数は未確定。4台の発効一致は未確認。DAA 32,110で3台の担保記録と16公開鍵を照合。初回委員の登録、モデル別投票・採掘認可の実証は未完。 [第1回を配備済みとした残り2〜4回の計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)。次回は同期、TB1復旧、有償運転に必要な修正を統合する。
+
 **12月19日 02:05 JST**　[第1回配備の照合記録](docs/evidence/palw/testnet12-fence-30835-rc1/cutover-420.json)。選択DAA 32,100で4台を停止。旧版で保存DBを隔離起動しチェックポイント一致を確認。MAD2境界32,101のRC3（d5390e9316）を4台に配備、起動済み。Host95は履歴再構築中（242秒で877/18,803件）。4台の発効一致・委員登録・モデル認可・有償Claimは未確認。再起動や旧版復帰は行わず、再構築後に4台の同一選択枝と境界の子を確認してから登録判定へ進む。
 
 **12月19日 00:49 JST**　[Linux RC3公開](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3)。main `155afc95fe`、ビルド元 `d5390e9316`。[全7ファイルを公開後に取得しサイズ・SHA256確認](docs/evidence/palw/testnet12-fence-30835-rc1/rc3-public-399.json)。通常設定でのノード参加用。公開4台の稼働版は7ad4e4638。空DBからの全履歴同期、MAD2初回登録、通常LLM採掘と有償Claimは未実証。

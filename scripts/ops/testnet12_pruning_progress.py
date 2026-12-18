@@ -10,6 +10,11 @@ STEP = re.compile(r"PALW: pruning snapshot " + HASH + r" replay (\d+)/(\d+) delt
 DONE = re.compile(r"PALW: captured and verified the V2 state at pruning point " + HASH + r" in (\d+) ms$")
 
 
+TRAVERSAL_START = "Starting Header and Block pruning..."
+TRAVERSAL = re.compile(r"Header and Block pruning( completed)?: traversed: (\d+), pruned (\d+)(?:\.\.\.)?$")
+INTERRUPTED = "Header and Block pruning interrupted: Process is exiting"
+
+
 def progress(receipt, before, journal, after):
     """Use systemctl show on each side of journalctl -o cat _SYSTEMD_INVOCATION_ID=..."""
     generation = receipt["generation"]
@@ -21,10 +26,30 @@ def progress(receipt, before, journal, after):
     if before != expected or after != expected:
         raise ValueError("service changed")
     point, samples, published = None, [], False
+    traversal = None
     for line in journal.splitlines():
         start = START.search(line)
         if start:
             point, samples, published = start[1], [], False
+            traversal = None
+            continue
+        # No total is reported. A completed scan still needs independent RPC checks.
+        if published and line.endswith(TRAVERSAL_START):
+            if traversal is not None:
+                raise ValueError("ambiguous traversal")
+            traversal = dict(traversed=0, pruned=0, status="running")
+            continue
+        scan = TRAVERSAL.search(line)
+        if published and (scan or line.endswith(INTERRUPTED)):
+            if not traversal or traversal["status"] != "running":
+                raise ValueError("unexpected traversal event")
+            if not scan:
+                traversal["status"] = "interrupted"
+                continue
+            seen, pruned = map(int, scan.groups()[1:])
+            if seen < traversal["traversed"] or not traversal["pruned"] <= pruned <= seen:
+                raise ValueError("inconsistent traversal counters")
+            traversal.update(traversed=seen, pruned=pruned, status="completed" if scan[1] else "running")
             continue
         done, step = DONE.search(line), STEP.search(line)
         if not done and not step:
@@ -42,6 +67,8 @@ def progress(receipt, before, journal, after):
     if not point:
         raise ValueError("no capture start")
     result = dict(point=point, published=published, samples=len(samples))
+    if traversal is not None:
+        result["headerAndBlockPruning"] = traversal
     if samples:
         count, total, seconds = samples[-1]
         result.update(completed=count, total=total, elapsedSeconds=seconds)
@@ -61,7 +88,7 @@ def relay_progress(session, receipt):
 props() {{ systemctl show {unit} -p Id,MainPID,InvocationID,ActiveState,SubState,NRestarts; }}
 props
 echo =====
-journalctl _SYSTEMD_INVOCATION_ID={receipt['generation']} -u {unit} --no-pager -o cat --grep='PALW: (pruning snapshot|captured and verified the V2 state at pruning point)'
+journalctl _SYSTEMD_INVOCATION_ID={receipt['generation']} -u {unit} --no-pager -o cat --grep='PALW: (pruning snapshot|captured and verified the V2 state at pruning point)|Header and Block pruning'
 echo =====
 props"""
     raw = subprocess.check_output([*session, cmd], text=True, timeout=45)

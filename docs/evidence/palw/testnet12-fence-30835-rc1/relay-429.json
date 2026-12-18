@@ -1,0 +1,21 @@
+{
+  "measuredJst": "2026-12-19T02:34:41+09:00",
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "relay": {
+    "point": "5bb93c1c2ddfaa7cbdfff85450f584188cf62c3919e3c71a08785403aff042ee9344ff33ca54faeda67aafb0761d17c20ecf3f55f571fe4f7d061f324e40bfe6",
+    "published": true,
+    "samples": 57,
+    "headerAndBlockPruning": {
+      "traversed": 121000,
+      "pruned": 1,
+      "status": "running"
+    },
+    "completed": 18803,
+    "total": 18803,
+    "elapsedSeconds": 1707
+  },
+  "relayObservationSha256": "63414272b82bb529c4f873bfe2f2f12dd89c34437f4aa10bf10a4d8ccf4879dd",
+  "fourNodeActivationVerified": false,
+  "stage": "post-cutover",
+  "nextCheck": "same selected chain, activation child, service pins and seven model views on four nodes"
+}
