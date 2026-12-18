@@ -1,0 +1,54 @@
+{
+  "observedAt": "2026-12-18T15:45:58.938653+00:00",
+  "sourceManifest": "48c96156dc3655b4c24c7fe8fcbfc2e18b2355236c459925464dca33687bb877",
+  "receiptSha256": "a73ad7a702946cdbc02e0bb11e78e048e5da2e756fabcdcf5897a14917973c1f",
+  "baselineSha256": "6fbc59a09e8f5ff870a814ef3813a59d576a42ee434c76529b5da0dfa6399191",
+  "inputSha256": "c9bfe1019015028e627968555dda61ce3be3e38a950a20352fcc670955846349",
+  "checkpoint": 31562,
+  "counts": {
+    "execRowsTotal": 0,
+    "latchedRows": 0,
+    "liveRows": 68,
+    "lockedSources": 0,
+    "reporterAwardedRows": 0,
+    "reporterPendingRows": 0,
+    "tipDaa": 31562
+  },
+  "vestingStateRoot": "08c13f9ebeb31380ad8e47195e36f16f77b0729ecf3fe9840779ba954f2e0c85ec3c1451d3e018e8cda386f5967fa2d7678928d02a0753a911fb11cc44ccf878",
+  "trials": [
+    {
+      "commit": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+      "seconds": 53.828,
+      "comparison": "affd6c725aa82350a54205c8c086374da4fff2c13c09727314afd08f98e5065e"
+    },
+    {
+      "commit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+      "seconds": 62.006,
+      "comparison": "affd6c725aa82350a54205c8c086374da4fff2c13c09727314afd08f98e5065e"
+    },
+    {
+      "commit": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+      "seconds": 68.497,
+      "comparison": "affd6c725aa82350a54205c8c086374da4fff2c13c09727314afd08f98e5065e"
+    },
+    {
+      "commit": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+      "seconds": 72.539,
+      "comparison": "affd6c725aa82350a54205c8c086374da4fff2c13c09727314afd08f98e5065e"
+    }
+  ],
+  "comparisonFields": [
+    "economicSnapshot",
+    "evaluationPoint",
+    "obligations",
+    "checkpoint",
+    "parentCarriage"
+  ],
+  "recoveryScope": "stopped-datadir-only",
+  "readOnly": true,
+  "interfaces": [
+    "lo"
+  ],
+  "allCleanExits": true,
+  "peerCount": 0
+}
