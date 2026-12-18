@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 05:08 JST**　[実履歴検査](testnet12-mad2-first-1217.md#pair495)で登録時の担保・署名・復元を確認。公開収録、旧Claim 15件の各2件目の監査受領、決着、BASE市場移行、全モデル認可は未合格。[更新計画](testnet12-palw-sessions-1218.md#plan497)。
+
 **12月19日 04:54 JST**　[04:48の公開4台](testnet12-mad2-first-1217.md#audit492)は選択DAA 32,160で一致。初回委員未登録、採掘認可0/7。[TB1の後継側による世代開始と署名再開](testnet12-palw-sessions-1218.md#incoming494)を第2回の候補に追加。Macの対象14件合格。Linux未ビルド・未配備。
 
 **12月19日 04:40 JST**　[公開4台](testnet12-mad2-first-1217.md#audit490)は選択DAA 32,157で一致。初回委員未登録、採掘認可0/7。RC3発効済み。[残りの更新計画とTB1後継鍵の検査](testnet12-palw-sessions-1218.md#ordinary489)を更新。次のLinux配布版は未ビルド。
