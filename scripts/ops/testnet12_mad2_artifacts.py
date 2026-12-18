@@ -1,5 +1,6 @@
 """T12 binaries only. Never start services, install launchers or import keys."""
 import ctypes
+import json
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -54,15 +55,57 @@ def inspect(root, pins, source):
     return sizes
 
 
+# d5390e9316, checked before release completion. See linux-inputs-365.json.
+FIXED_SHA256 = "7c3fa300296552a154d8a05131afeb4680f07561b07a5c0f10fa035ede57fde2"
+RELEASE_START_NS = 1797588097520894482
+PENDING = {"output/SHA256SUMS", "release322.log", "release322.metrics"}
+
+
+def build_receipt(raw, pins):
+    """Require the reviewed 20 entries and exactly the three final outputs."""
+    validate(pins)
+    lines = raw.splitlines(keepends=True)
+    require(len(lines) == 23 and all(re.fullmatch(rb"[0-9a-f]{64}  [A-Za-z0-9./-]+\n", line)
+                                    for line in lines), "incomplete build inventory")
+    entries = {line[66:-1].decode(): line[:64].decode() for line in lines}
+    require(len(entries) == len(lines) and PENDING <= entries.keys(), "duplicate or missing build output")
+    fixed = b"".join(sorted((line for line in lines if line[66:-1].decode() not in PENDING),
+                            key=lambda line: line[66:]))
+    require(sha256(fixed).hexdigest() == FIXED_SHA256, "wrong regression or build input")
+    sums = "".join(f"{pins[n]}  {n}\n" for n in NAMES).encode()
+    require(entries["output/SHA256SUMS"] == sha256(sums).hexdigest(), "wrong release checksums")
+    return entries
+
+
+def finished():
+    require((BUILD/"result322").read_bytes() == b"success\n", "build or restoration not confirmed")
+    log = (BUILD/"release322.log").read_bytes().splitlines()
+    require(log and re.fullmatch(rb" +Finished `release` profile \[optimized\] target\(s\) in [0-9hms. ]+",
+                                 log[-1]), "missing release completion")
+    last = None
+    with (BUILD/"release322.metrics").open("rb") as samples:
+        for line in samples:
+            row = json.loads(line)
+            at = row["at"]
+            require(type(at) is int and (at == RELEASE_START_NS if last is None else at > last),
+                    "unexpected release sample")
+            events = row["stats"]["memory.events"].splitlines()
+            require(all(events.count(k+" 0") == 1 and sum(x.startswith(k+" ") for x in events) == 1
+                        for k in ("oom", "oom_kill", "oom_group_kill")), "release memory failure")
+            last = at
+    require(last is not None and last > RELEASE_START_NS, "missing release samples")
+
+
 def manifest(pins, receipt):
     """Require independent pins for both build evidence and the actual binaries."""
-    validate(pins)
+    private_directory(BUILD)
     report = BUILD / "candidate.sha256"
-    launch.check_file(report, receipt)
-    sums = "".join(f"{pins[n]}  {n}\n" for n in NAMES).encode()
-    require(report.read_bytes().splitlines()[0] == sha256(sums).hexdigest().encode() + b"  output/SHA256SUMS"
-            and (BUILD / "output/SHA256SUMS").read_bytes() == sums, "wrong release checksums")
-    subprocess.run(["sha256sum", "--quiet", "-c", report], cwd=BUILD, check=True)
+    require(report.resolve(strict=True) == report and report.is_file(), "unexpected report path")
+    raw = report.read_bytes()
+    require(sha256(raw).hexdigest() == receipt, "build receipt digest mismatch")
+    for name, pin in build_receipt(raw, pins).items():
+        launch.check_file(BUILD / name, pin)
+    finished()
     return inspect(BUILD / "output", pins, unit.SOURCE)
 
 

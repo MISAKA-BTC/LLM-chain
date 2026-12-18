@@ -2,6 +2,7 @@
 from hashlib import sha256
 from io import BytesIO
 import os
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -67,6 +68,67 @@ class Artifacts(TestCase):
             self.assertRaisesRegex(ValueError, "size", self.receive)
         self.assertEqual(list(self.base.iterdir()), [])
 
+    def _inventory(self):
+        root = Path(a.__file__).resolve().parents[2]/"docs/evidence/palw/testnet12-fence-30835-rc1"
+        fixed = json.loads((root/"linux-inputs-365.json").read_bytes())
+        report = json.loads((root/"linux-regression-335.json").read_bytes())
+        self.assertEqual(fixed["source"], a.unit.SOURCE)
+        self.assertEqual(fixed["source"], report["releaseProbeSource"])
+        self.assertEqual(fixed["distinctCases"], report["count"])
+        self.assertEqual(report["count"], 327)
+        for group, row in report["reports"].items():
+            self.assertEqual(fixed["fixed"][group+"322.log"], row.get("logSha256", row.get("sha256")))
+        self.assertEqual(fixed["fixed"]["release.probe.log"], report["releaseProbeSha256"])
+        self.assertEqual(fixed["sha256"], a.FIXED_SHA256)
+        return fixed["fixed"]
+
+    def _receipt(self, fixed, sums):
+        hashes = {"output/SHA256SUMS": sha256(sums).hexdigest(), **fixed}
+        for name in ("release322.log", "release322.metrics"):
+            hashes[name] = sha256((self.base/name).read_bytes()).hexdigest()
+        return "".join(f"{v}  {k}\n" for k,v in hashes.items()).encode()
+
+    def _finished(self):
+        (self.base/"result322").write_bytes(b"success\n")
+        (self.base/"release322.log").write_bytes(b"    Finished `release` profile [optimized] target(s) in 345m 29s\n")
+        metrics = self.base/"release322.metrics"
+        stats = {"memory.events": "oom 0\noom_kill 0\noom_group_kill 0"}
+        metrics.write_text("".join(json.dumps(dict(at=a.RELEASE_START_NS+i, stats=stats))+"\n" for i in range(3)))
+        return metrics
+
+    def test_pinned_inventory_rejects_omissions_swaps_and_extras(self):
+        fixed = self._inventory()
+        self._finished()
+        sums = "".join(f"{self.pins[k]}  {k}\n" for k in a.NAMES).encode()
+        raw = self._receipt(fixed, sums)
+        lines = raw.splitlines(keepends=True)
+        self.assertEqual(len(a.build_receipt(raw, self.pins)), 23)
+        for bad in [lines[:1], lines[:-1], lines+[lines[0]], lines[:-1]+[lines[0]],
+                    lines[:2]+lines[1:2]+lines[3:]]:
+            with self.assertRaises(ValueError):
+                a.build_receipt(b"".join(bad), self.pins)
+        for name in fixed:
+            with self.assertRaisesRegex(ValueError, "regression"):
+                a.build_receipt(self._receipt(fixed | {name: "f"*64}, sums), self.pins)
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            a.build_receipt(self._receipt(fixed, sums[::-1]), self.pins)
+
+    def test_unfinished_wrong_invocation_and_memory_events(self):
+        metrics = self._finished()
+        raw = metrics.read_bytes()
+        a.finished()
+        for bad in (b"", raw.splitlines()[0], raw+raw, raw.replace(str(a.RELEASE_START_NS).encode(), b"1"),
+                    raw.replace(b"oom_kill 0", b"oom_kill 1", 1)):
+            metrics.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                a.finished()
+        metrics.write_bytes(raw)
+        (self.base/"result322").write_bytes(b"exit-code\n")
+        self.assertRaisesRegex(ValueError, "restoration", a.finished)
+        (self.base/"result322").write_bytes(b"success\n")
+        (self.base/"release322.log").write_bytes(b"    Compiling kaspad\n")
+        self.assertRaisesRegex(ValueError, "completion", a.finished)
+
     def test_builder_receipt_covers_checksums_and_logs(self):
         folder = self.base / "output"
         folder.mkdir(mode=0o700)
@@ -76,14 +138,23 @@ class Artifacts(TestCase):
         sums = folder / "SHA256SUMS"
         sums.write_text("".join(f"{self.pins[k]}  {k}\n" for k in a.NAMES))
         receipt = self.base / "candidate.sha256"
-        receipt.write_text(sha256(sums.read_bytes()).hexdigest()+"  output/SHA256SUMS\n")
+        self._finished()
+        fixed = {}
+        for name in self._inventory():
+            (self.base/name).write_bytes(name.encode())
+            fixed[name] = sha256(name.encode()).hexdigest()
+        receipt.write_bytes(self._receipt(fixed, sums.read_bytes()))
         pin = sha256(receipt.read_bytes()).hexdigest()
-        with patch.object(a, "abi"), patch.object(a.subprocess, "run") as check:
+        digest = sha256("".join(f"{fixed[k]}  {k}\n" for k in sorted(fixed)).encode()).hexdigest()
+        with patch.object(a, "abi"), patch.object(a, "FIXED_SHA256", digest):
             self.assertEqual(a.manifest(self.pins, pin), self.sizes)
-            check.assert_called_once_with(["sha256sum", "--quiet", "-c", receipt], cwd=self.base, check=True)
             self.assertRaisesRegex(ValueError, "digest", a.manifest, self.pins, "0"*64)
-            sums.write_bytes(b"")
-            self.assertRaisesRegex(ValueError, "checksum", a.manifest, self.pins, pin)
+            for name in ("combined-consensus322.log", "release322.log", "output/SHA256SUMS"):
+                path = self.base/name
+                old = path.read_bytes()
+                path.write_bytes(b"")
+                self.assertRaisesRegex(ValueError, "digest", a.manifest, self.pins, pin)
+                path.write_bytes(old)
 
     def controller(self):
         with patch.object(d.t, "sources", return_value={}):
