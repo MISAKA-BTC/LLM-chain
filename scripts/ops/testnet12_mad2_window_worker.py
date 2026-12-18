@@ -26,7 +26,14 @@ TEMPLATE_ERRORS = {
     "changed_mad2_virtual_parents": "template_parents",
     "wrong_mad2_candidate_clock_or_root": "template_clock_or_root",
 }
-FAILURES = frozenset(TEMPLATE_ERRORS.values()) | frozenset(("template_rpc", "template_timeout", "observation", "clock", "balances", "fees", "candidate", "closing", "moved",
+CLOCK_ERRORS = {
+    "new tip": "sink_changed",
+    "selected_tip_moved": "sink_changed",
+    "virtual_daa_moved": "virtual_changed",
+    "virtual_parents_moved": "parents_changed",
+}
+CLOCK_PHASES = frozenset(CLOCK_ERRORS.values()) | {"import_changed"}
+FAILURES = CLOCK_PHASES | frozenset(TEMPLATE_ERRORS.values()) | frozenset(("template_rpc", "template_timeout", "observation", "clock", "balances", "fees", "candidate", "closing", "moved",
                       "post_root", "kernel", "post_recheck", "history"))
 MOVED = frozenset(("expired before final reads", "changed during final reads",
                    "PALW lock observation differs from selected sink or virtual DAA",
@@ -47,8 +54,8 @@ def reply(reader, sequence, request):
                 code = "template_timeout"
             elif isinstance(exc, ValueError):
                 code = TEMPLATE_ERRORS.get(str(exc), code)
-        if isinstance(exc, ValueError) and str(exc) in MOVED:
-            code = "moved"
+        if isinstance(exc, ValueError) and str(exc) in MOVED and code not in CLOCK_PHASES:
+            code = CLOCK_ERRORS.get(str(exc), "moved")
         return dict(seq=sequence, rejected=code if code in FAILURES else "observation")
     return dict(seq=sequence, result=result)
 

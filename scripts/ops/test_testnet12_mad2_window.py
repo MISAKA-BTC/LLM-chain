@@ -179,6 +179,19 @@ class Window(TestCase):
             reader.read.side_effect = fail
             self.assertEqual(worker.reply(reader, 0, dict(action="view", block=None)), dict(seq=0, rejected=code))
 
+    def test_distinct_change_codes_on_confirmation_and_sample(self):
+        reader = Mock()
+        for phase, reason, expected in [
+                ("observation", "new tip", "sink_changed"),
+                ("import_changed", "kernel_owner_changed", "import_changed"),
+                ("virtual_changed", "different_kernel_owner", "virtual_changed"),
+                ("balances", "virtual_parents_moved", "parents_changed")]:
+            def fail(*args):
+                reader.phase = phase
+                raise ValueError(reason)
+            reader.read.side_effect = fail
+            self.assertEqual(worker.reply(reader, 0, dict(action="confirm", block=None)), dict(seq=0, rejected=expected))
+
     def test_only_known_clock_failures_are_reported_as_movement(self):
         reader, block = self.final_reader()
         worker.check_inputs.side_effect = ValueError("PALW lock observation differs from selected sink or virtual DAA")
