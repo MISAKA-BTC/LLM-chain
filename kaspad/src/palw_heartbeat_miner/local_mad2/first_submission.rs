@@ -105,7 +105,7 @@ impl Publication {
         tmp.write_all(b"\n")?;
         tmp.as_file().sync_all()?;
         // No replacing another publication after both observed an empty path.
-        tmp.persist_noclobber(record).map_err(|e| e.error)?;
+        tmp.persist_noclobber(&record).map_err(|e| e.error)?;
         fs::File::open(dir)?.sync_all()
     }
 }
