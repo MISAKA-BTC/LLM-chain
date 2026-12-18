@@ -31,18 +31,22 @@ def pins(original, profile, release):
                 schedule=descriptor["consensus_schedule_id"]), stage
 
 
-def collect(peers, expected, original, profile, release):
+def collect(peers, expected, original, profile, release, *, mode=None):
     """Require a live match to four independently authenticated RC3 services and the actual boundary."""
     identity, stage = pins(original, profile, release)
     require(len(peers) == len(expected) == 4 and len({r["peer"] for r in expected}) == 4
             and all(r["peer"] and uint(r["importEpoch"]) and all(r[k] == v for k, v in identity.items())
                     for r in expected), "expected four RC3 generations")
+    require(mode in (None, preview.PACE, preview.COMPACT), "unreviewed TB1 trial")
     resources = preview.inputs()
 
     def observe(rpc, pinned):
         require(same(preview._pin(rpc, identity)[0], pinned), "different RC3 peer")
         child = crossing(rpc, stage)
-        who, row = preview._sample(rpc, resources, identity)
+        if mode is not None:
+            who, row = preview._sample(rpc, resources, identity, (mode,))
+        else:
+            who, row = preview._sample(rpc, resources, identity)
         require(same(who, pinned) and row["point"]["blue"] > child["blue"] and row["point"]["daa"] >= child["daa"]
                 and same(child, crossing(rpc, stage)), "changed RC3 generation or crossing")
         candidate = row["candidate"]

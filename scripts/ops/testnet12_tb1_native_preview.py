@@ -46,20 +46,52 @@ def inputs():
     return data, bindings, profile, json.loads(raw)["trials"]
 
 
+# Unsigned sensitivity trial, frozen from the 32,101..32,130 score deltas.
+# Keep the existing dense widths and all DAA deadlines. A 368-DAA service
+# at 61 Blue per 29 DAA gives a rounded stride of 774.
+PACE = "rc3-61-29"
+PACE_STRIDE = 774
+COMPACT = "compact"
+
+
+def compact_rounds():
+    raw = (E/"tb1-rolling-308.json").read_bytes()
+    require(sha256(raw).hexdigest() == "9e1538dd781227d31cb63238ad8f1ad4810c901035f39b9b2e83b2dc4370969a",
+            "changed pre-RC3 compact trial")
+    return json.loads(raw)["relativeRounds"]
+
+
+def pace_rounds(trials):
+    dense = trials["dense"]["rounds"]
+    positions = {"EXEC": (386, 410), "PANEL": (212, 430), "ROLE": (616, 640)}
+    result = {}
+    for name, (ready, freeze) in positions.items():
+        cuts = dense[name]["vssAndFreezeBlue"]
+        require([cuts[4]-x for x in cuts[:5]] == [164, 84, 56, 28, 0], "different dense stage widths")
+        result[name] = dict(dense[name], vssAndFreezeBlue=[x-cuts[4]+ready for x in cuts[:5]]+[freeze])
+    return result
+
+
 def schedule(mode, anchor, candidate, bindings, trials):
-    require(mode in MODES and gate.digest64(anchor) and gate.uint(candidate["daa"])
+    require(mode in (*MODES, PACE, COMPACT) and gate.digest64(anchor) and gate.uint(candidate["daa"])
             and gate.uint(candidate["blue"]), "invalid preview inputs")
     d, b = candidate["daa"], candidate["blue"]
+    if mode == PACE:
+        stride, plan = PACE_STRIDE, pace_rounds(trials)
+    elif mode == COMPACT:
+        stride, plan = 736, compact_rounds()
+    else:
+        stride, plan = 1218, trials[mode]["rounds"]
     rounds = {}
     opening = bytearray()
     for name, policy in (("EXEC", EXEC), ("PANEL", PANEL), ("ROLE", "00"*64)):
-        relative = trials[mode]["rounds"][name]
+        relative = plan[name]
         cuts = [b + n for n in relative["vssAndFreezeBlue"]]
         begin, end = d+relative["releaseFromDaa"], d+relative["deadlineExclusiveDaa"]
         rounds[name] = dict(vssAndFreezeBlue=cuts, releaseFromDaa=begin, deadlineExclusiveDaa=end, freezePolicy=policy)
-        opening.extend(struct.pack("<8Q", *(x+1218 for x in cuts), begin+368, end+368))
+        opening.extend(struct.pack("<8Q", *(x+stride for x in cuts), begin+368, end+368))
         opening.extend(bytes.fromhex(policy))
-    opening.extend(struct.pack("<QQ", 1218, 368))
+    opening.extend(struct.pack("<QQ", stride, 368))
     commitment = recovery.hash_bytes("MISAKA/TB1/common-role/rolling-schedule/v1", opening)
     terms = dict(next_suite=SUITE, next_schedule=commitment.hex(), service_from_daa=d+368,
                  service_until_exclusive=d+736, evidence_until_exclusive=d+880, exposure_sompi=EXPOSURE,
@@ -73,7 +105,7 @@ def schedule(mode, anchor, candidate, bindings, trials):
     return proposal, terms, bytes(opening)
 
 
-def preview(rpc, mode, point, candidate, anchor, resources):
+def _prepare(mode, point, candidate, anchor, resources):
     check_candidate(candidate, point, candidate["palwStateRoot"], point["virtualDaa"])
     manifest, bindings, profile, trials = resources
     proposal, terms, opening = schedule(mode, anchor, candidate, bindings, trials)
@@ -93,15 +125,22 @@ def preview(rpc, mode, point, candidate, anchor, resources):
     capacity = recovery.capacity_review(proposal, short_freeze=True, authenticated_handover=True)
     require(capacity["paidOriginalWindow"]["fitsEarliestOriginal"],
             "missing initial paid intake")
+    result = dict(mode=mode, bodySha256=sha256(body).hexdigest(), firstSuccessor=terms["next_schedule"],
+                initial=initial, single=single, calendars=calendars, original=capacity["paidOriginalWindow"],
+                packingLowerBound=capacity["initialCarrierPacking"]["minimumBlocks"],
+                externalMass=recovery.external_mass_review(profile, None))
+    return result, body, opening
+
+
+def preview(rpc, mode, point, candidate, anchor, resources):
+    result, body, _ = _prepare(mode, point, candidate, anchor, resources)
+    manifest = resources[0]
     answer = recovery.review_selected_assignment(rpc, body, manifest, b"", pay_address=ADDRESS,
                                                  expected_candidate=candidate)
     require(answer["point"] == point["block"] and answer["daa"] == point["daa"]
             and same(answer["candidateClock"], [candidate["daa"], candidate["blue"]])
             and answer["committedRoot"] == candidate["palwStateRoot"], "different TB1 preview parent or clock")
-    return dict(mode=mode, native=answer, bodySha256=sha256(body).hexdigest(), firstSuccessor=terms["next_schedule"],
-                initial=initial, single=single, calendars=calendars, original=capacity["paidOriginalWindow"],
-                packingLowerBound=capacity["initialCarrierPacking"]["minimumBlocks"],
-                externalMass=recovery.external_mass_review(profile, None))
+    return dict(result, native=answer)
 
 
 def stable_anchor(rpc, point):
@@ -126,7 +165,8 @@ def sample(rpc, resources):
     return _sample(rpc, resources, gate.IDENTITY)
 
 
-def _sample(rpc, resources, identity):
+def _sample(rpc, resources, identity, modes=MODES):
+    require(modes in (MODES, (PACE,), (COMPACT,)), "unknown TB1 preview group")
     who, cp, parents = _pin(rpc, identity)
     point = dict(cp, **identity)
     cut = boundary(rpc)
@@ -136,8 +176,8 @@ def _sample(rpc, resources, identity):
     root = post_root(rpc, point, epoch)
     candidate = read_candidate(rpc, point, root, cut)
     anchor = stable_anchor(rpc, point)
-    trials = [preview(rpc, name, point, candidate, anchor, resources) for name in MODES]
-    require(len({t["native"]["assignment"] for t in trials}) == len(MODES), "trial assignment collision")
+    trials = [preview(rpc, name, point, candidate, anchor, resources) for name in modes]
+    require(len({t["native"]["assignment"] for t in trials}) == len(modes), "trial assignment collision")
     require(same(read_candidate(rpc, point, root, cut), candidate) and post_root(rpc, point, epoch) == root
             and same(boundary(rpc), cut) and same(_pin(rpc, identity), (who, cp, parents)), "changed TB1 preview")
     return who, dict(point=point, candidate=candidate, stableAnchor=anchor, trials=trials)

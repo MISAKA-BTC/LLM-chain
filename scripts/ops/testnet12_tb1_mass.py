@@ -11,25 +11,29 @@ from testnet12_tb1_successor_trace import capture, digest
 from testnet12_public_capacity import BLOCK_LIMIT, COURT, SEND, TB1, complete_daa_windows, natural
 
 
+def measure_section(bodies, profile, meter, evidence, *, verify=None):
+    ids = sorted(bodies)
+    packet = b"".join(json.dumps(bodies[k], separators=(",", ":")).encode()+b"\n" for k in ids)
+    output = subprocess.check_output([str(meter), str(profile)], input=packet).splitlines()
+    shapes = json.loads(output[0])
+    require(shapes == dict(limit=BLOCK_LIMIT[0], court=list(COURT), send=list(SEND), base=[18201, 29964]),
+            "unexpected native T12 shapes")
+    for key, line in zip(ids, output[1:], strict=True):
+        row = json.loads(line)
+        require(key == row["block"] and bodies[key]["header"]["daaScore"] == row["daa"]
+                and [t[0] for t in row["txs"]] == bodies[key]["verboseData"]["transactionIds"][1:]
+                and evidence.setdefault(key, row) == row, "wrong mass source")
+        if verify is not None:
+            verify(bodies[key], row)
+
+
 def measure(pages, extension, binary, profile, meter, *, verify=None):
     pin = read(E/"tb1-successor-trace-361.json")
     require(sha256(profile.read_bytes()).hexdigest() == pin["profileSha256"], "wrong T12 profile")
     evidence = {}
 
     def observe(bodies):
-        ids = sorted(bodies)
-        packet = b"".join(json.dumps(bodies[k], separators=(",", ":")).encode()+b"\n" for k in ids)
-        output = subprocess.check_output([str(meter), str(profile)], input=packet).splitlines()
-        shapes = json.loads(output[0])
-        require(shapes == dict(limit=BLOCK_LIMIT[0], court=list(COURT), send=list(SEND), base=[18201, 29964]),
-                "unexpected native T12 shapes")
-        for key, line in zip(ids, output[1:], strict=True):
-            row = json.loads(line)
-            require(key == row["block"] and bodies[key]["header"]["daaScore"] == row["daa"]
-                    and [t[0] for t in row["txs"]] == bodies[key]["verboseData"]["transactionIds"][1:]
-                    and evidence.setdefault(key, row) == row, "wrong mass source")
-            if verify is not None:
-                verify(bodies[key], row)
+        measure_section(bodies, profile, meter, evidence, verify=verify)
 
     trace, _, checked, _ = capture(pages, extension, binary, observe=observe)
     require(digest(trace) == pin["traceSha256"] and digest(checked) == pin["checkedSha256"]
@@ -96,12 +100,16 @@ def initial(trace, loads, lifecycle, proposal, report, protected, origin_blue):
 
 
 def analyze(trace, evidence):
+    return packing(trace, evidence, read(E/"tb1-native-preview-362.json"), MODES,
+                   "tb1-native-preview-362.json", "tb1-successor-trace-361.json")
+
+
+def packing(trace, evidence, preview, modes, trial, source):
     require(all(0 < b[1]-a[1] and 0 <= b[2]-a[2] <= 1 for a, b in zip(trace, trace[1:])), "incomplete DAA sequence")
     paid = {h: costs(r) for h, r in evidence.items()}
     values = [paid[h] for h, *_ in trace]
     lifecycle = [evidence[h]["lifecycle"] for h, *_ in trace]
     _, seats, profile, trials = inputs()
-    preview = read(E/"tb1-native-preview-362.json")
     require(preview["previewOnly"] is True and not preview["adopted"], "expected diagnostic trial")
     partition = profile["partition"][:2]
     scenarios = []
@@ -116,7 +124,7 @@ def analyze(trace, evidence):
         external = recovery.external_mass_review(profile, protected)
         require(list(external["margin"].values()) == outcome["partition"]["emptyResidual"], "wrong external mass")
         outcome["initial"] = {}
-        for name in MODES:
+        for name in modes:
             proposal, _, _ = schedule(name, preview["stableAnchor"], preview["candidate"], seats, trials)
             report = recovery.capacity_review(proposal, short_freeze=True, authenticated_handover=True, protected_mass=protected)
             require(tuple(report["publicTransportCalendar"][k]["required"] for k in FIELDS) == TB1,
@@ -130,7 +138,7 @@ def analyze(trace, evidence):
     return dict(bodies=len(evidence), selected=len(trace), firstDaa=trace[0][2], lastDaa=trace[-1][2],
                 txOccurrences=sum(len(r["txs"]) for r in evidence.values()), selectedOccurrences=sum(len(evidence[h]["txs"]) for h,*_ in trace),
                 selectedNonempty=sum(v[2] > 0 for v in values), selectedLifecycleBlocks=sum(bool(n) for n in lifecycle), maxSelected=list(map(max, zip(*values))),
-                bodyMassSha256=digest(evidence), trial="tb1-native-preview-362.json", source="tb1-successor-trace-361.json",
+                bodyMassSha256=digest(evidence), trial=trial, source=source,
                 partition=partition, single=TB1, scenarios=scenarios, protectedMassAdopted=False,
                 scope="Historical co-packing only. One-input standard shapes, low storage cost. Both Court byte budgets "
                       "are 34000. Their simultaneous use is a sensitivity case. No admission, queue or deadline guarantee. "

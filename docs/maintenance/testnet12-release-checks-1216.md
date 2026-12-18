@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 03:36 JST**　公開4台でTB1の未署名検査が一致。[新しい日程](../evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-459.json)はDAA 32,134、[短い日程](../evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-462.json)は32,135。初回委員未登録、認可0/7、追跡残高一致。署名・送信・採択なし。最初の指定Blueへの到達は実履歴で19/20、13/14起点。全18位置と世代交代を確認するには発効後の履歴が不足。TB1回帰90件成功。
+
 **12月19日 03:29 JST**　[RC3の履歴再生と再照合](../evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-trace-456.json)。公開4台は選択DAA 32,133、Blue 131,043、追跡残高一致。初回委員未登録、採掘認可0/7。[次の統合配備計画](testnet12-palw-sessions-1218.md#rollout354)に初回登録の競合とTB1日程の検査を追加。4台での未署名プレビューは未成立。既存3案は実履歴の448起点で全位置の一致0件。Python回帰85件成功。
 
 **12月19日 03:19 JST**　[4台の初回登録・分岐・手数料照合](../evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-448.json)。RC3の選択DAA 32,129、委員未登録、認可0/7。 Python 45件、MacのRustモジュール8件成功。Linux統合回帰と配備は未実施。
