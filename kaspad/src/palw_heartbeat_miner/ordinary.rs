@@ -1,0 +1,95 @@
+//! Public Testnet-12 local mining checks. They do not change peer block acceptance.
+use kaspa_consensus_core::{
+    BlockHash, BlockHashSet, api::ConsensusApi, hashing::tx::hash, subnets::SUBNETWORK_ID_NATIVE, tx::Transaction,
+};
+
+/// A solution may finish in the last nonce window after the parent changed.
+/// Pin the direct parents and the producer view to one published generation.
+/// No lock is held between the nonce search, preflight and actual submission.
+pub(super) fn current(
+    api: &dyn ConsensusApi,
+    selected: BlockHash,
+    direct: &[BlockHash],
+    daa: u64,
+    epoch: u64,
+    active: impl FnOnce() -> bool,
+) -> bool {
+    let Some(generation) = api.palw_producer_read_generation_v1() else { return false };
+    let parents = api.get_virtual_parents();
+    parents.len() == direct.len()
+        && parents == direct.iter().copied().collect::<BlockHashSet>()
+        && api.palw_producer_view_current_v1(selected, daa, epoch)
+        && active()
+        && api.palw_producer_read_generation_v1() == Some(generation)
+}
+
+/// Only a native transfer prefix can be extended by a late local packet.
+/// An empty prefix is the original coinbase-only watcher.
+pub(super) fn native_prefix(transactions: &[Transaction]) -> bool {
+    transactions.iter().all(|tx| tx.subnetwork_id == SUBNETWORK_ID_NATIVE)
+}
+
+pub(super) fn retains_transfers(original: &[Transaction], replacement: &[Transaction]) -> bool {
+    replacement.len() > original.len()
+        && replacement.iter().zip(original).all(|(new, old)| new.id() == old.id() && hash(new) == hash(old))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Reader {
+        generation: AtomicU64,
+        parents: BlockHashSet,
+    }
+
+    impl ConsensusApi for Reader {
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+            Some(self.generation.load(Ordering::Relaxed))
+        }
+        fn get_virtual_parents(&self) -> BlockHashSet {
+            self.parents.clone()
+        }
+        fn palw_producer_view_current_v1(&self, selected: BlockHash, daa: u64, epoch: u64) -> bool {
+            selected == BlockHash::from_u64_word(1) && daa == 12 && epoch == 3
+        }
+    }
+
+    #[test]
+    fn final_window_requires_the_same_live_parent_set_clock_and_import() {
+        let [tip, side, other] = [1, 2, 3].map(BlockHash::from_u64_word);
+        let api = Reader { generation: AtomicU64::new(9), parents: [tip, side].into_iter().collect() };
+        assert!(current(&api, tip, &[side, tip], 12, 3, || true));
+        for stale in [&[tip][..], &[tip, other], &[tip, tip], &[tip, side, side]] {
+            assert!(!current(&api, tip, stale, 12, 3, || true));
+        }
+        assert!(!current(&api, side, &[tip, side], 12, 3, || true));
+        assert!(!current(&api, tip, &[tip, side], 13, 3, || true));
+        assert!(!current(&api, tip, &[tip, side], 12, 4, || true));
+        assert!(!current(&api, tip, &[tip, side], 12, 3, || false));
+        assert!(!current(&api, tip, &[tip, side], 12, 3, || {
+            api.generation.fetch_add(2, Ordering::Relaxed);
+            true
+        }));
+        struct Unknown;
+        impl ConsensusApi for Unknown {}
+        assert!(!current(&Unknown, tip, &[tip, side], 12, 3, || true));
+    }
+
+    #[test]
+    fn late_mail_cannot_interrupt_specialized_work_or_displace_a_payment() {
+        let tx = |net, n| Transaction::new(0, vec![], vec![], 0, net, 0, vec![n]);
+        let a = tx(SUBNETWORK_ID_NATIVE, 1);
+        let b = tx(SUBNETWORK_ID_NATIVE, 2);
+        let packet = tx(SUBNETWORK_ID_PALW_LIFECYCLE, 3);
+        let plain = [a.clone(), b.clone()];
+        assert!(native_prefix(&[]) && native_prefix(&plain));
+        assert!(!native_prefix(&[a.clone(), packet.clone()]));
+        assert!(retains_transfers(&plain, &[a.clone(), b.clone(), packet.clone()]));
+        assert!(!retains_transfers(&plain, &plain));
+        assert!(!retains_transfers(&plain, &[b.clone(), packet.clone()]));
+        assert!(!retains_transfers(&plain, &[b.clone(), a, packet]));
+    }
+}

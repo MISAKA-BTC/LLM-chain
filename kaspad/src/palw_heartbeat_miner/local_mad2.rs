@@ -332,7 +332,7 @@ pub(super) struct Publication {
     epoch: u64,
 }
 
-async fn stable_epoch(session: &kaspa_consensusmanager::ConsensusProxy) -> Option<u64> {
+pub(super) async fn stable_epoch(session: &kaspa_consensusmanager::ConsensusProxy) -> Option<u64> {
     session.clone().spawn_blocking(|native| {
         let (status, stable) = native.pruning_import_status().ok()?;
         (stable && status.active.is_none() && !status.utxos_started && !status.utxos_imported).then_some(status.epoch)

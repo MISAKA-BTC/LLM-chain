@@ -50,6 +50,7 @@ mod local_mad2;
 #[cfg(feature = "private-integration-clock")]
 mod exec_close_wait;
 mod template_refresh;
+mod ordinary;
 mod publication;
 
 use kaspa_consensus_core::coinbase::MinerData;
@@ -673,12 +674,13 @@ impl PalwHeartbeatMinerService {
         #[cfg(not(feature = "private-integration-clock"))]
         let allow_local_packet = true;
         // A T12 operator can install the first pair or a paid carrier while
-        // an empty template is grinding. This does not change pool counters.
-        // Sample before the initial load to avoid missing a concurrent rename.
+        // the pool is unchanged. Sample before the first local read.
+        let t12 = ordinary
+            && self.config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
+            && self.flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
+        let ordinary_t12 = t12 && self.flow_context.config.params.isolated_gc2_profile_at(template.block.header.daa_score).is_none();
         let mailbox = self.local_mad2_path.as_deref()
-            .filter(|_| ordinary && allow_local_packet
-                && self.config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
-                && self.flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash)
+            .filter(|_| t12 && allow_local_packet)
             .map(template_refresh::Mailbox::before_read);
         let local_candidate = if allow_local_packet {
             self.local_mad2_heartbeat(session, &template, miner_data.clone()).await?
@@ -802,8 +804,19 @@ impl PalwHeartbeatMinerService {
         let shutdown = self.shutdown.listener.clone();
         #[cfg(feature = "private-integration-clock")]
         let historical_grind = self.historical_grind.clone();
-        let watch_empty = ordinary && !local_packet && template.block.transactions.len() == 1
-            && template.block.evm_payload.transactions.is_empty() && template.block.evm_payload.system_ops.is_empty();
+        // A T12 node without a co-located producer has no local publication
+        // mutex. Its ordinary templates need the same final stale check.
+        let ordinary_epoch = if ordinary_t12 && !local_packet {
+            let Some(epoch) = local_mad2::stable_epoch(session).await else { return Ok(PassOutcomeV1::Idle); };
+            Some(epoch)
+        } else {
+            None
+        };
+        let plain = ordinary && !local_packet && template.block.evm_payload.transactions.is_empty()
+            && template.block.evm_payload.system_ops.is_empty();
+        let watch_empty = plain && template.block.transactions.len() == 1;
+        let watch_mail = plain && mailbox.is_some()
+            && (watch_empty || (ordinary_t12 && template.block.transactions.get(1..).is_some_and(ordinary::native_prefix)));
         let parent = template.selected_parent_hash;
         // A remote holder can deliver the exact close through the pool.
         // A native transfer alone must neither bypass nor end the single wait.
@@ -909,7 +922,7 @@ impl PalwHeartbeatMinerService {
             grind_nonces_v1(NONCES_PER_TEMPLATE, NONCES_PER_CHECK, solves, shutting_down, superseded)
         });
         let replacement = async {
-            let Some(mailbox) = mailbox else { return better.await };
+            let Some(mailbox) = mailbox.filter(|_| watch_mail) else { return better.await };
             let installed = mailbox.on_install(|| async {
                 // Rebuild from current pool contents. A stale, refused or
                 // reserved-only fallback must not interrupt the nonce search.
@@ -923,15 +936,23 @@ impl PalwHeartbeatMinerService {
                 {
                     return false;
                 }
+                if !watch_empty && (!candidate.block.evm_payload.transactions.is_empty()
+                    || !candidate.block.evm_payload.system_ops.is_empty()
+                    || !candidate.block.transactions.get(1..).is_some_and(|txs| {
+                        ordinary::retains_transfers(&template.block.transactions[1..], txs)
+                    }))
+                {
+                    return false;
+                }
                 let Some(path) = self.local_mad2_path.as_deref() else { return false };
                 let Ok(block) = candidate.into_immutable_v3() else { return false };
                 packet.current(session, path, &self.flow_context.config.params, parent, &block).await.unwrap_or(false)
             });
             // Only request a fresh pass. The normal pass rereads and verifies
             // the packet and still owns all submission and journaling decisions.
-            tokio::select! { () = better => (), () = installed => () }
+            tokio::select! { () = better, if watch_empty => (), () = installed => () }
         };
-        let outcome = refresh.join(grind, watch_empty, replacement).await
+        let outcome = refresh.join(grind, watch_empty || watch_mail, replacement).await
             .map_err(|e| format!("the nonce search task did not finish: {e}"))?;
         let nonce = match outcome {
             GrindOutcomeV1::Found(nonce) => nonce,
@@ -1006,7 +1027,16 @@ impl PalwHeartbeatMinerService {
             let active = self.consensus_manager.consensus().unguarded_session();
             session.with_consensus_api_v1(|old| active.with_consensus_api_v1(|new| std::ptr::eq(old, new)))
         };
-        if local_turn.is_some() && ordinary && !local_packet
+        if let Some(epoch) = ordinary_epoch {
+            let current = session.with_consensus_api_v1(|api| {
+                ordinary::current(api, carrier_parent, block.header.direct_parents(), block.header.daa_score, epoch,
+                    || self.consensus_manager.is_current_consensus_v1(api))
+            });
+            if !current {
+                mining.clear_cached_template();
+                return Ok(PassOutcomeV1::Superseded);
+            }
+        } else if local_turn.is_some() && ordinary && !local_packet
             && (!crate::palw_producer::local_template_current(session, carrier_parent, block.header.direct_parents()).await
                 || !same_consensus())
         {
