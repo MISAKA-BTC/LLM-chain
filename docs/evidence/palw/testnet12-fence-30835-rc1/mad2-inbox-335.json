@@ -1,0 +1,174 @@
+{
+  "extraSameDaaTest": {
+    "passed": 1,
+    "source": "f829283fd288b5c4084c3a0c7445ef54012f037e"
+  },
+  "firstEnrollment": {
+    "checked": "2026-12-18T19:01:20+09:00",
+    "enrollmentUnreserved": true,
+    "initialBinding": true,
+    "probeSha256": "ae5415d118941fa405623cdcd1c510e5e27144f2e90b5d70878fc53388dd15e2",
+    "samples": [
+      {
+        "model": true,
+        "noPriorOwnerRecords": true,
+        "noPriorVotes": true,
+        "ownerSlots": [
+          0
+        ],
+        "prepared": {
+          "created": false,
+          "empty": true,
+          "packetInstalled": false
+        },
+        "roster": true,
+        "seatMetadata": true,
+        "slot": 0,
+        "watch": true
+      },
+      {
+        "model": true,
+        "noPriorOwnerRecords": true,
+        "noPriorVotes": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "prepared": null,
+        "roster": true,
+        "seatMetadata": true,
+        "slot": 2,
+        "watch": true
+      },
+      {
+        "model": true,
+        "noPriorOwnerRecords": true,
+        "noPriorVotes": true,
+        "ownerSlots": [
+          1
+        ],
+        "prepared": null,
+        "roster": true,
+        "seatMetadata": true,
+        "slot": 1,
+        "watch": true
+      },
+      {
+        "model": true,
+        "noPriorOwnerRecords": true,
+        "noPriorVotes": true,
+        "ownerSlots": [],
+        "prepared": null,
+        "roster": true,
+        "seatMetadata": true,
+        "slot": 3,
+        "watch": true
+      }
+    ]
+  },
+  "live": {
+    "balancesUnchanged": true,
+    "captureSha256": "b100d43f7d7d29b1954b5f44db5c91d4def26a8a55f0278c98e78dd02111f823",
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "voting": null
+      }
+    },
+    "observedAt": "2026-12-18T19:04:22+09:00",
+    "peers": 3,
+    "registration": null,
+    "selectedBlock": "16a6ff230322f506696d0f4fba4068c8549062d96707d9c9e0cbde972d930c1bb47cde4ae51645fd0e3e85e3c28d9b7aa84704b4cce29faa144524bd7835eea7",
+    "selectedDaa": 31952
+  },
+  "macTests": 277,
+  "network": "testnet-12",
+  "sameDaa": {
+    "checked": "2026-12-18T19:04:09+09:00",
+    "child": {
+      "block": "2bcb2efc8dbbf24351a40c9e1613792fc5449c7e1a96a454bb55fcf3bce6e9870484925816d4a835e9fad1c28066831298e58432c59828618918bc70b620845c",
+      "blue": 130486,
+      "daa": 31951,
+      "palwCommitment": "076e15e122fdf6c03770d37fa35d8517d2aec8481efdd2fc34e5f28097dbd2f4a3b009f34c363144240daaf41f13a0086a4e27866e6ba032dc51efcb9efac1c2",
+      "parent": "cf6348b1e4bd343c533afecab10196f701c9a9bd78bb45edaf911f94ca6be198c57d8f7650d82487a11eec3e1aecaebf08f509429b48bcad994120f42e6d448f",
+      "utxoCommitment": "5061cf8ed5987d02e624523f5119bb12554912a424a4cc71781d8032b7b1224f5b45bbf0c7f19a481b74095cdc07cc18216d1cee74a9b3102cdc22c7369089d8"
+    },
+    "matched": 3,
+    "parent": {
+      "block": "cf6348b1e4bd343c533afecab10196f701c9a9bd78bb45edaf911f94ca6be198c57d8f7650d82487a11eec3e1aecaebf08f509429b48bcad994120f42e6d448f",
+      "blue": 130484,
+      "daa": 31951,
+      "palwCommitment": "50bbc42f9ce0eb8486725c9a353edce85db8e036bff9748f77e1ecebf3c25d69a641d16ad79daa0352f2df4e77c18e7c533543467488d9432e2c2d74d53dff61",
+      "parent": "0fd419d2038c46740eb821815ec7b2c2e0bce9c850551877686cb54a40b830877e4c76a827bb6f1c4df22af4b22f4d0647d96d213aeced80ed7afa4fc0c573c6",
+      "utxoCommitment": "5061cf8ed5987d02e624523f5119bb12554912a424a4cc71781d8032b7b1224f5b45bbf0c7f19a481b74095cdc07cc18216d1cee74a9b3102cdc22c7369089d8"
+    },
+    "sink": "16a6ff230322f506696d0f4fba4068c8549062d96707d9c9e0cbde972d930c1bb47cde4ae51645fd0e3e85e3c28d9b7aa84704b4cce29faa144524bd7835eea7"
+  },
+  "scope": "Existing inbox checked empty. Roster, model candidate, owner and ballot file metadata checked across four hosts. No private key contents read in this check. No new signature, submission, reservation or vote. Integrated script staging tested with synthetic fixtures only.",
+  "source": "289911f1d81739f0c04d4b24224e4acf104f12bd",
+  "watch": {
+    "checked": "2026-12-18T19:04:13+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31952,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "16a6ff230322f506696d0f4fba4068c8549062d96707d9c9e0cbde972d930c1bb47cde4ae51645fd0e3e85e3c28d9b7aa84704b4cce29faa144524bd7835eea7"
+      },
+      {
+        "daa": 31952,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "16a6ff230322f506696d0f4fba4068c8549062d96707d9c9e0cbde972d930c1bb47cde4ae51645fd0e3e85e3c28d9b7aa84704b4cce29faa144524bd7835eea7"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31952,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "16a6ff230322f506696d0f4fba4068c8549062d96707d9c9e0cbde972d930c1bb47cde4ae51645fd0e3e85e3c28d9b7aa84704b4cce29faa144524bd7835eea7"
+      }
+    ]
+  }
+}

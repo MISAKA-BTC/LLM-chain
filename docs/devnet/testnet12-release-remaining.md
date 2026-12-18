@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 19:04 JST　Linux回帰と初回登録の事前検査](../maintenance/testnet12-palw-sessions-1218.md#inbox335)　Linux327件成功、統合版作成中。初回登録、実投票、採掘認可、公開有償Claimは未実証。
+
 [12月18日 18:56 JST　初回登録前の切替・復旧準備](../maintenance/testnet12-palw-sessions-1218.md#cutover334)　通常版の停止保存と再照合の模擬試験が完了。統合版の実機移行と4台一致は未確認。
 
 [12月18日 18:50 JST　初回配賦の受理確認](../maintenance/testnet12-palw-sessions-1218.md#receipt333)　初回配賦の送信と受理確認を模擬検査。公開4台での配賦・有償Job・Claimは未実証。

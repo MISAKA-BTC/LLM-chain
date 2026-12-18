@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 19:04 JST　Linux回帰と初回登録の事前検査](docs/maintenance/testnet12-palw-sessions-1218.md#inbox335)　統合版の完成後に実行ファイルと4台の選択枝を再照合。初回登録では同一DAAの親交代にも対応する。
+
 [12月18日 18:56 JST　初回登録前の切替・復旧準備](docs/maintenance/testnet12-palw-sessions-1218.md#cutover334)　統合版完成後に4台の復帰と選択枝を照合。現行7ad4e4638を復旧元に、実際の停止世代ごとにDBと起動設定を保全する。
 
 [12月18日 18:50 JST　初回配賦の受理確認](docs/maintenance/testnet12-palw-sessions-1218.md#receipt333)　決定照合後に専用入力で配賦を準備し、既存の署名済み原本を一度だけ送る。4台で受理、釣銭、配賦実効化と実際の報酬枠を確認する。

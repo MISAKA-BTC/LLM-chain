@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 19:04 JST　Linux回帰と初回登録の事前検査](testnet12-palw-sessions-1218.md#inbox335)　Linux327件合格。運用側のMac回帰277件と親交代1件が合格。実バイナリ・復帰・実機切替は未確認。
+
 [12月18日 18:56 JST　初回登録前の切替・復旧準備](testnet12-palw-sessions-1218.md#cutover334)　Mac関連272件合格。起動設定・退避容量を4台で確認。実際の停止保存・切替・発効は未実施。
 
 [12月18日 18:50 JST　初回配賦の受理確認](testnet12-palw-sessions-1218.md#receipt333)　Mac回帰250件合格。既存の紐付け取引に対する改変10件を拒否。Linuxリモート採掘32件はコンパイル中。
