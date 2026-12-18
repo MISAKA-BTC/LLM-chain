@@ -1,0 +1,23 @@
+{
+  "source": "caf7ab9264fd878d52de55a1aa72926c12b1b7be",
+  "templateSha256": "6970d06b5700f5a0c69da34a70a28eec1c2daab55ee381e9ec49f2f2ae54ae10",
+  "testHarnessSha256": "e8f3e010f437c51b352d591c1fbef23460b2700a91b13a3049aa22e20c85d26a",
+  "logSha256": "97abfee96b8103d9511c61c6b2b8d34df6404b520c2bf68cb1fa7e5432c33006",
+  "observedDaa": 31796,
+  "observedViewsSha256": "2a945a1ff6c184515db08dfc90773e871dce3e70044778cd92b06dff9950a81a",
+  "peers": 3,
+  "bonds": 3,
+  "templateUnitTests": 8,
+  "isolatedReplayTests": 1,
+  "checksPerSubset": [
+    "check_templates",
+    "recheck_before_submit"
+  ],
+  "nonemptyRefusalSubsetsPerBond": 7,
+  "expected": "NotReady",
+  "checks": 42,
+  "simulatedHeader": true,
+  "syntheticPriorReadiness": true,
+  "actualPublicWork": false,
+  "integratedBuild": false
+}

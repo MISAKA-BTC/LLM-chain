@@ -54,3 +54,16 @@ class EnrollmentCoverage(unittest.TestCase):
         self.assertEqual(len(result["priorInventories"]), 2)
         with self.assertRaises(ValueError):
             verify("resume-cli", raw)
+
+    def test_wire_scope_replaces_remote_without_repeating_tests(self):
+        target = "misaka_palw_remote"
+        names = expected("wire-remote")[target]
+        earlier = expected("resume-remote")[target]
+        self.assertEqual(earlier, expected("delta-remote")[target])
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(set(names) - set(earlier),
+                         {"template::tests::wire_facts_parse_strictly_and_a_header_becomes_the_observation_it_digests_as"})
+        self.assertTrue(set(earlier) < set(names))
+        self.assertEqual(verify("wire-remote", sample(target, names).encode())["passedByTarget"], {target: 9})
+        with self.assertRaises(ValueError):
+            verify("wire-remote", sample(target, earlier).encode())

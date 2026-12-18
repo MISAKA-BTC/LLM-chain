@@ -17,6 +17,8 @@ INVENTORY = (Path(__file__).resolve().parents[2] / "docs/evidence/palw/testnet12
 SCOPE_SHA = "0fbeacc3d6775c4a0d58921e801adada5471fc244372a492a30d935bc6d9fadb"
 RESUME = INVENTORY.with_name("resume-scope-306.json")
 RESUME_SHA = "20760c29956e58372ea17c25286c2d404b138b07fa13e75e4824c41130f85f4b"
+WIRE = INVENTORY.with_name("wire-remote-scope-306.json")
+WIRE_SHA = "40ab2d952445f283d041488b6b46ec00bfc244f8b0965cc4bb5dbaea7e82fbf2"
 TARGETS = {"node": ("kaspad_lib",), "cli": ("misaka_cli", "misaka")}
 # resume-* is the independent change regression. delta-* runs only new
 # names when the two older suites run on the exact same integrated source.
@@ -24,6 +26,8 @@ for prefix in ("resume", "delta"):
     TARGETS.update({f"{prefix}-cli": TARGETS["cli"], f"{prefix}-core": ("kaspa_consensus_core",),
                     f"{prefix}-remote": ("misaka_palw_remote",)})
 TARGETS["resume-node"] = TARGETS["node"]
+# Replacement for the eight remote cases in either series, not a second run.
+TARGETS["wire-remote"] = TARGETS["resume-remote"]
 
 
 def pinned(path, digest):
@@ -40,11 +44,15 @@ def prior_names():
 
 
 def scope_digest(kind):
+    if kind == "wire-remote":
+        return WIRE_SHA
     return RESUME_SHA if kind.startswith(("resume-", "delta-")) else SCOPE_SHA
 
 
 def expected(kind):
     path = RESUME if kind.startswith(("resume-", "delta-")) else INVENTORY
+    if kind == "wire-remote":
+        path = WIRE
     targets = pinned(path, scope_digest(kind))["targets"]
     skip = prior_names() if kind.startswith("delta-") else set()
     planned = {name: [case for case in targets[name] if case not in skip] for name in TARGETS[kind]}
