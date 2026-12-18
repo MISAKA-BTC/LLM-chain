@@ -1,0 +1,95 @@
+{
+  "scope": "ordinary pre-boundary reads only",
+  "watch": {
+    "checked": 1797606413.6715462,
+    "rows": [
+      {
+        "slot": 0,
+        "nodeActive": true,
+        "daa": 32065,
+        "tip": "c911fb32627dd4c04e8ab313e5b2e0cee8f25de74119dc4b86aa7842e28201be909fba89751727abf25d334e39b177c64f819f043ded863e2cac88445f118e1c",
+        "ownerSlots": [
+          0
+        ]
+      },
+      {
+        "slot": 2,
+        "nodeActive": true,
+        "daa": 32065,
+        "tip": "c911fb32627dd4c04e8ab313e5b2e0cee8f25de74119dc4b86aa7842e28201be909fba89751727abf25d334e39b177c64f819f043ded863e2cac88445f118e1c",
+        "ownerSlots": [
+          2,
+          3
+        ]
+      },
+      {
+        "slot": 1,
+        "nodeActive": false,
+        "daa": null,
+        "tip": null,
+        "ownerSlots": [
+          1
+        ]
+      },
+      {
+        "slot": 3,
+        "nodeActive": true,
+        "daa": 32065,
+        "tip": "c911fb32627dd4c04e8ab313e5b2e0cee8f25de74119dc4b86aa7842e28201be909fba89751727abf25d334e39b177c64f819f043ded863e2cac88445f118e1c",
+        "ownerSlots": []
+      }
+    ],
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f"
+  },
+  "issuer": {
+    "checked": 1797606448.668731,
+    "tree": "22209828d07f6663833372f6dd2c3d5e83d29883",
+    "scans": [
+      {
+        "heartbeat": {
+          "combinedMass": [
+            96906,
+            301944,
+            0
+          ],
+          "ordinary": 0,
+          "ordinarySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "blue": 130859,
+        "daa": 32065,
+        "block": "c911fb32627dd4c04e8ab313e5b2e0cee8f25de74119dc4b86aa7842e28201be909fba89751727abf25d334e39b177c64f819f043ded863e2cac88445f118e1c",
+        "virtual": 32065,
+        "rows": 29,
+        "feeBytes": 1916,
+        "bytes": 69840,
+        "channelMs": 4883,
+        "totalMs": 9298,
+        "confirmMs": 6830
+      },
+      {
+        "heartbeat": {
+          "combinedMass": [
+            96906,
+            301944,
+            0
+          ],
+          "ordinary": 0,
+          "ordinarySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "blue": 130859,
+        "daa": 32065,
+        "block": "c911fb32627dd4c04e8ab313e5b2e0cee8f25de74119dc4b86aa7842e28201be909fba89751727abf25d334e39b177c64f819f043ded863e2cac88445f118e1c",
+        "virtual": 32065,
+        "rows": 29,
+        "feeBytes": 1916,
+        "bytes": 69840,
+        "channelMs": 4414,
+        "totalMs": 8342,
+        "confirmMs": 6372
+      }
+    ]
+  },
+  "committeeRegistered": false,
+  "authorizedModels": 0,
+  "models": 7
+}
