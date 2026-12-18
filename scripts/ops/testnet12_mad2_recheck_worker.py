@@ -1,4 +1,4 @@
-"""Read only the pre-enrollment view over local RPC. Never handle secrets or write to disk."""
+"""Read enrollment and registered views over local RPC. Never handle secrets or write to disk."""
 from contextlib import closing
 from hashlib import sha256
 import sys
@@ -11,9 +11,11 @@ from testnet12_ordinary_service import PORTS
 from testnet12_ordinary_launcher import IBM
 import testnet12_mad2_inputs as inputs
 import testnet12_mad2_receipt_reads as receipts
+from testnet12_mad2_index import project
+from testnet12_mad2_reservation import BINDING
 
 
-def config(peer, port, identity, stage, models, *, registered=False):
+def config(peer, port, identity, stage, models, *, registered=False, model_points=None):
     require(type(registered) is bool, "invalid reader mode")
     gate = follow.gate
     gate.validate_model_ids(models)
@@ -24,20 +26,49 @@ def config(peer, port, identity, stage, models, *, registered=False):
     else:
         require(stage["genesis"] == identity["genesis"]
                 and all(identity[k] != gate.IDENTITY[k] for k in ("params", "schedule")), "missing successor")
-    return dict(peer=peer, port=port, identity=identity, stage=stage, models=sorted(models), registered=registered)
+    policy = dict(peer=peer, port=port, identity=identity, stage=stage, models=sorted(models), registered=registered)
+    if model_points is not None:
+        require(registered and port == PORTS[IBM] and isinstance(model_points, list)
+                and 1 <= len(model_points) <= 2 and all(isinstance(k, str) and k.endswith(":0")
+                and gate.digest64(k[:-2]) for k in model_points)
+                and model_points == sorted(set(model_points)), "wrong model fee points")
+        binding = BINDING + ":0"
+        if stage is None:
+            require(model_points == [binding], "only the binding is available before registration")
+        else:
+            require((binding in model_points) == (len(model_points) == 2), "wrong model change sources")
+        policy["model_points"] = list(model_points)
+    return policy
 
 
 class Reader(window.Reader):
     def __init__(self, rpc, policy):
         self.issuer = policy["port"] == PORTS[IBM]
         self.capture = receipts.Capture(rpc) if policy["registered"] else None
+        self.points = policy.get("model_points")
+        self.remaining = 0
         self.consensus = policy["identity"]
         self.models, self.stage = policy["models"], policy["stage"]
         super().__init__(rpc, policy["peer"])
 
     def read(self, action, block):
         if action in ("scan", "open", "confirm"):
-            return super().read(action, block)
+            self.remaining = 0
+            result = super().read(action, block)
+            if action == "confirm" and self.points:
+                # Payment review and a fresh recheck following issuance.
+                self.remaining = 2
+            return result
+        if action == "model-index":
+            self.phase = "fees"
+            require(self.issuer and self.capture and self.points and self.remaining and self.confirmed,
+                    "no confirmed model fee reader")
+            self.remaining -= 1
+            node, cp = self.confirmed
+            require(block == cp["block"] == node["sink"], "changed model fee tip")
+            request = dict(node=self.who, sink=block, virtual=node["virtualDaa"], outpoints=self.points)
+            return document(project(self.rpc, canonical(request)))
+        self.remaining = 0
         allowed = ("receipts",) if self.capture else (("follow", "inputs") if self.issuer else ("follow",))
         require(action in allowed and self.confirmed is not None, "unconfirmed recheck")
         node, cp = self.confirmed
