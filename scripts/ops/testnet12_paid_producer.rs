@@ -319,10 +319,7 @@ fn main() {
     "exclusiveSubmissionEndDaa":boundary(submitted+1),"promotionEpoch":promotion,"promotionDaa":daa})
         })
         .collect();
-    let result = json!({"parent":pt.block,"parentBlue":pt.blue_score,"child":child.hash,"childBlue":child.blue_score,
-    "childDaa":child.daa_score,"carriage":car,"copies":copies,"verifiedBonds":known.len(),"poolsOnObservedCoins":pool_sizes,
-    "epochDaa":policy.epoch_daa,"seasoningEpochs":policy.seasoning_epochs,"averageEpochs":policy.average_epochs(),
-    "unsignedBudgetCases":count,"registrantCases":owner_cases,
+    let conditions = json!({
     "nonCommitteeSampleFull":other_limits.iter().filter(|x|**x>=amount).count(),
     "nonCommitteePositive":other_limits.iter().filter(|x|**x>0).count(),
     "nonCommitteeChecked":other_limits.len(),
@@ -338,6 +335,12 @@ fn main() {
     "gc2PublicActivation":state.gc2_public_activation().unwrap().is_some(),
     "leases":state.fast_cycle_leases().unwrap().len(),
     "pendingFastJobs":state.fast_cycle_pending_jobs().unwrap().len(),
+    });
+    let result = json!({"parent":pt.block,"parentBlue":pt.blue_score,"child":child.hash,"childBlue":child.blue_score,
+    "childDaa":child.daa_score,"carriage":car,"copies":copies,"verifiedBonds":known.len(),"poolsOnObservedCoins":pool_sizes,
+    "epochDaa":policy.epoch_daa,"seasoningEpochs":policy.seasoning_epochs,"averageEpochs":policy.average_epochs(),
+    "unsignedBudgetCases":count,"registrantCases":owner_cases,
+    "operatingConditions":conditions,
     "maxFullRewardSompiHistogram":limits,"testAmountResults":full_results,
     "unattributedIncome":base.has_unattributed_income_v1(),"quoteHolds":holds,"budgetOnlyReservations":accepted,"emptyAllocationBootstrap":base.allocation_bootstrapping_v1(),"simulatedSompi":amount,"timelines":runs,"unauthorizedModelRow":false,
     "publicSigning":false,"activationVerified":false});
