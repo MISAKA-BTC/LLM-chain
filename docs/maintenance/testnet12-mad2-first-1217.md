@@ -111,6 +111,8 @@ python3 -B scripts/ops/testnet12_income_window_checks.py "$audit" "$profile" "$c
 <a id="stopped351"></a>
 ### 停止保存後の親と状態を検査する
 
+12月19日 00:22 JSTの[停止前の容量観測](../evidence/palw/testnet12-fence-30835-rc1/mad2-capacity-396.json)。DBとサービス保存見積、隔離用の空き基準を引いた残りは最小でも約57.2 GiB。中継機は稼働時のMemAvailableが約7.66 GiB、ノードのRssAnonが約6.61 GiB。停止後の推定14.27 GiBにはファイルキャッシュを加算していない。停止後は各機で実測し、隔離検査の10 GiB超を満たさなければ開始しない。ビルド終了・停止保存・復元の合格は別途確認する。
+
 1. [停止前の記録](#capture350)を保全する。4台で通常版の正常停止を確認後、各機で[サービスの保存](../../scripts/drills/testnet12_stopped_seat_backup.sh)に版7ad4e4638を指定し、[DB保存](../../scripts/drills/testnet12_stopped_db_backup.py)と同じ専用の保存先を使う。[復旧ペア](../../scripts/ops/testnet12_recovery_pair.py)を source=launch.CANDIDATE、expected=None で検査し、各機の pairSha256 を独立記録する。
 2. [isolation.inspect](../../scripts/ops/testnet12_mad2_isolation.py) に検査済みSSH接続、同一運用コミット、unit、DB保存パス、復旧ペア、独立記録のハッシュ、報酬照会、停止直前の保管方式を渡す。外部接続と稼働DBへのアクセスを遮断し、読取専用の保存DBに一時的な書込層を重ねて旧版で開く。資源不足、読取失敗、終了不明時は現地の停止状態と一時領域を確認する。以前の2b67d21d6の保存DBは予行専用。
 3. 4台で元の停止が続いている間に手順1の復旧ペア検査だけを expected=None で再実行する。これにより停止世代、現地DBと保存DB、設定、台帳を再検査する。[stopped_match.match](../../scripts/ops/testnet12_mad2_stopped_match.py) に停止前の記録と独立したハッシュ、運用コミット、配布物ハッシュ、初回のペアハッシュ、再検査結果、各機の隔離読取結果を渡す。一致は停止保存時の状態に限る。以後のサービス交代や外部のチェーン進行を検出したら再調査する。切替後の選択子、発効と登録は実機で別に確認する。

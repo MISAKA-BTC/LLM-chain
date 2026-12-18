@@ -1,0 +1,71 @@
+{
+  "timeJst": "2026-12-19 00:22",
+  "diskBytes": {
+    "IBM": {
+      "unit": "misaka-t12-node0.service",
+      "active": "active",
+      "free": 172626747392,
+      "db": 6181542300,
+      "seat": 1605035,
+      "margin": 151411214521
+    },
+    "seat7": {
+      "unit": "misaka-t12-seat7.service",
+      "active": "active",
+      "free": 133506805760,
+      "db": 5964925521,
+      "seat": 12799373,
+      "margin": 112496695330
+    },
+    "seat5": {
+      "unit": "misaka-t12-seat5.service",
+      "active": "inactive",
+      "free": 137916882944,
+      "db": 5572367340,
+      "seat": 25595125,
+      "margin": 61451960095
+    },
+    "Host95": {
+      "unit": "kaspad-t12.service",
+      "active": "active",
+      "free": 100540067840,
+      "db": 6834361092,
+      "seat": 405,
+      "margin": 78673320807
+    }
+  },
+  "memory": {
+    "IBM": {
+      "availableKiB": 15538084,
+      "nodeRssAnonKiB": 9684852,
+      "estimateKiB": 25222936,
+      "cgroupBytes": {
+        "anon": 9917288448,
+        "file": 34881536,
+        "shmem": 4096
+      }
+    },
+    "seat7": {
+      "availableKiB": 10823064,
+      "nodeRssAnonKiB": 8100536,
+      "estimateKiB": 18923600,
+      "cgroupBytes": {
+        "anon": 8294948864,
+        "file": 30523392,
+        "shmem": 4096
+      }
+    },
+    "Host95": {
+      "availableKiB": 8031288,
+      "nodeRssAnonKiB": 6928572,
+      "estimateKiB": 14959860,
+      "cgroupBytes": {
+        "anon": 7094857728,
+        "file": 89522176,
+        "shmem": 0
+      }
+    }
+  },
+  "scope": "Read only before stopping. Margin excludes DB, seat and 66 GiB on seat5 or 14 GiB elsewhere. Memory estimate adds process RssAnon to MemAvailable. Recheck after stopping.",
+  "stoppedBackupVerified": false
+}
