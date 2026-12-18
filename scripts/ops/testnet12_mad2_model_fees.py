@@ -33,7 +33,7 @@ def read_record(path):
     return document(raw)
 
 
-def run_once(stage, command, request, tip, reviewed, output, *, recover=False):
+def run_once(stage, command, request, tip, reviewed, output, *, recover, before_sign):
     """Reopen completed outputs only. A bare intent is never permission to sign again."""
     require(stage in ("proposal", "vote") and command[-2:] == ["--output-packet", str(output)],
             "unexpected model signing command")
@@ -53,6 +53,7 @@ def run_once(stage, command, request, tip, reviewed, output, *, recover=False):
         # No process may infer success from a partial stdout or a packet alone.
         done = read_record(root/"completed.json")
     else:
+        before_sign()
         root.mkdir(mode=0o700)
         sync_directory(BASE)
         retained(root/"intent.json", canonical(intent))
@@ -198,7 +199,23 @@ def review_opening(args, rpc, req, proposal, activation):
             and req["terms"]["deadlineExclusive"] == req["deadline"], "wrong model or active authority")
 
 
-def issue(args, rpc, req, directory, *, reopen_only=False):
+def model_template(rpc, req, expected, sources, signed=None):
+    """Check the live IBM lane against the reviewed point, including flat DAA edges."""
+    from testnet12_mad2_dispatch import identity, selected, template
+    node = identity(rpc)
+    cp = selected(rpc, req["tip"])
+    epoch = expected["service"]["importEpoch"]
+    require(node["peer"] == expected["service"]["peer"] and node["importEpoch"] == epoch
+            and all(node[k] == expected[k] for k in gate.IDENTITY)
+            and cp["parent"] == req["parent"] and cp["daa"] == req["daa"]
+            and cp["palwCommitment"] == req["header"], "changed model service or tip")
+    candidate = template(rpc, dict(cp, **{k: node[k] for k in gate.IDENTITY}), req["virtual"], epoch,
+                         req["stage"], sources, signed)
+    require(same(node, identity(rpc)), "changed model service while reading template")
+    return candidate
+
+
+def issue(args, rpc, req, directory, *, reopen_only=False, expected=None, verify=None):
     """Issue once or reopen for dispatch, returning the original and a live input check in the latter case."""
     recovery = "recoverOnly" in req
     if recovery:
@@ -252,8 +269,16 @@ def issue(args, rpc, req, directory, *, reopen_only=False):
         intent = read_record(root/"intent.json")
         original = original_point(rpc, req, intent["tip"], intent["parent"], intent["daa"])
         reviewed = dict(reviewed, selectedParent=original["parent"], reviewDaa=original["daa"])
+
+    def before_sign():
+        # A pool change can conflict with an unspent input even at the same
+        # selected tip. Do not consume the issuer journal on a known conflict.
+        require(expected is not None and callable(verify), "missing model signing service")
+        verify()
+        model_template(rpc, req, expected, [c.point(fee["point"]) for fee in fees])
+
     result = c.funded_model_packet(cli, stage, original["tip"], manifest, candidate, checked, reviewed,
-                                   request, opening, journal=partial(run_once, recover=recover))
+                                   request, opening, journal=partial(run_once, recover=recover, before_sign=before_sign))
     result["templateParent"] = original["tip"]
     _, signed = verify_packet(original, result, candidate, manifest.read_bytes(), fees, stages)
     require(same(coins, confirm(req, rpc, fees, amounts, maturity)), "model inputs changed during signing")
@@ -335,7 +360,7 @@ def check_payment(path, intent):
     require(same(read_record(path), intent), "different model signing intent on controller")
 
 
-def reserve_locked(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke, write):
+def reserve_locked(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke, write, reviewed_template=None):
     """Share the ballot controller's fee writer without unlocking between signatures and payment."""
     req, expected, _, point, enrollment, fees, stages, amounts, coins = review(
         args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=observe, reserved=False)
@@ -344,6 +369,10 @@ def reserve_locked(args, stage, terms, binding_block, accepting_block, *, rpc, o
     recover = os.path.lexists(path)
     if recover:
         check_payment(path, intent)
+    else:
+        candidate = model_template(rpc, req, expected, [c.point(fee["point"]) for fee in fees])
+        require(reviewed_template is None or same(reviewed_template, candidate),
+                "changed heartbeat template before model payment")
     retained(path, canonical(intent))
     request = dict(req, recoverOnly=True) if recover else req
     reply = document(invoke("IBM", expected, "model-fees", canonical(request)))

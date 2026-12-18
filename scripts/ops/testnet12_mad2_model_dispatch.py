@@ -147,7 +147,7 @@ def advance(args, stage, binding_block, accepting_block, *, rpc, observe, invoke
                                  rpc=rpc, observe=fixed, invoke=invoke, peers=tuple(peers), slots=tuple(slots), yes=yes)
             require(same(before, candidate()), "changed heartbeat template after ballot collection")
         m.reserve_locked(args, stage, terms, binding_block, accepting_block,
-                         rpc=rpc, observe=fixed, invoke=invoke, write=write)
+                         rpc=rpc, observe=fixed, invoke=invoke, write=write, reviewed_template=before)
     return publish(args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=fixed, invoke=invoke)
 
 
@@ -230,6 +230,10 @@ def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
                 and same(live["history"], after["history"]) and same(live["models"], after["models"])
                 and same(coins, m.confirm(req, rpc, fees, amounts, 0)), "changed before model dispatch")
         m.check_payment(payment, intent)
+        # Verify the exact signed mass before consuming the one-shot dispatch.
+        # A later competing child is still possible; keep the original pins.
+        m.model_template(rpc, req, expected, [entry[2] for entry in entries],
+                         [signed[entry[1]] for entry in entries])
         first.exclusive(path, request)
         result = document(invoke("IBM", expected, "model-dispatch", canonical(request)))
         require(same(result, receipt(request)), "uncertain model dispatch; reconcile original")
@@ -327,14 +331,7 @@ def install(host, expected, args, rpc, request, directory, *, verify):
         sources = [m.c.payment(tx)[0] for tx in signed]
 
         def current():
-            node = first.identity(rpc)
-            cp = first.selected(rpc, req["tip"])
-            require(node["peer"] == expected["service"]["peer"] and node["importEpoch"] == epoch
-                    and all(node[k] == expected[k] for k in gate.IDENTITY)
-                    and cp["parent"] == req["parent"] and cp["daa"] == req["daa"]
-                    and cp["palwCommitment"] == req["header"], "changed model service or tip")
-            return first.template(rpc, dict(cp, **{k: node[k] for k in gate.IDENTITY}), req["virtual"], epoch,
-                                  stage, sources, signed)
+            return m.model_template(rpc, req, expected, sources, signed)
 
         candidate = current()
 

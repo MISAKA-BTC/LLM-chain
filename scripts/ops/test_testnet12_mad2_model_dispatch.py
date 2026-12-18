@@ -177,6 +177,35 @@ class ModelDispatch(TestCase):
         self.enterContext(patch.object(m.c,"selected_admission",side_effect=lambda rpc:(f.tip,dict(
             authority=f.frozen,model=f.model,selectedDaa=32101,nowDaa=32102,commonAdmissionActive=True))))
 
+    def test_template_changed_during_fee_review_leaves_no_payment_intent(self):
+        self.setup_controller()
+        self.template.side_effect = [dict(daa=32102, heartbeat="a"), dict(daa=32102, heartbeat="b")]
+        self.assertRaisesRegex(ValueError, "changed heartbeat template before model payment",
+                               self.advance, "proposal", proposal_terms=self.f.terms)
+        self.assertFalse(self.f.db.with_name(self.f.db.name+".first-model-proposal.payment.json").exists())
+        self.assertFalse(self.calls or self.f.native_calls)
+
+    def test_issuer_conflict_preserves_controller_intent_without_signing(self):
+        self.setup_controller()
+        f = self.f
+        self.template.side_effect = [dict(daa=32102), dict(daa=32102), ValueError("heartbeat fee input conflict")]
+        self.assertRaisesRegex(ValueError, "input conflict", self.advance, "proposal", proposal_terms=f.terms)
+        self.assertTrue(f.db.with_name(f.db.name+".first-model-proposal.payment.json").exists())
+        self.assertFalse((f.base/"first-model-proposal").exists() or f.native_calls)
+        self.assertEqual(m.read_record(self.packet), self.enrollment)
+        self.template.side_effect = None
+        self.assertRaisesRegex(ValueError, "recovery cannot sign", self.advance, "proposal", proposal_terms=f.terms)
+        self.assertFalse(f.native_calls)
+
+    def test_quorum_preserved_when_issuer_template_fills_after_vote(self):
+        self.pending()
+        self.template.side_effect = [dict(daa=32102)] * 3 + [ValueError("insufficient heartbeat template Mass")]
+        self.assertRaisesRegex(ValueError, "template Mass", self.vote)
+        self.assertTrue(self.f.db.with_name(self.f.db.name+".first-model-quorum.json").exists())
+        self.assertFalse((self.f.base/"first-model-vote").exists())
+        self.assertEqual(len(self.f.native_calls), 1)
+        self.assertEqual(m.read_record(self.packet), budget.heartbeat_packet(self.f.db, "proposal"))
+
     def test_busy_template_prevents_first_proposal_payment(self):
         self.init_first()
         self.template.side_effect = ValueError("competing specialized transaction")
@@ -465,9 +494,35 @@ class ModelDispatch(TestCase):
         self.assertRaisesRegex(ValueError, "changed before", self.publish, observe=iter([a,b]).__next__)
         self.assertFalse(self.calls)
 
+    def test_signed_template_conflict_precedes_controller_dispatch(self):
+        from test_testnet12_mad2_room import block, payment, room
+        original = self.f.reserve()
+
+        def busy(rpc, point, virtual, epoch, stage, sources, signed):
+            self.assertEqual(stage, "proposal")
+            self.assertEqual(signed, original["transactions"])
+            self.assertEqual(sources, [m.BINDING+":0", self.f.eid+":0"])
+            return room.check(block(payment(sources[1])), stage, sources, signed)
+
+        self.template.side_effect = busy
+        self.assertRaisesRegex(ValueError, "input conflict", self.publish)
+        self.assertFalse(d.record(self.f.db, "proposal").exists() or self.calls)
+        self.assertEqual(m.read_record(self.packet), self.enrollment)
+        self.assertEqual(budget.lookup_packet(self.f.db, "proposal"), original)
+
+    def test_import_change_during_signing_preflight_keeps_original_mailbox(self):
+        self.setup_controller()
+        f = self.f
+        node = dict(peer="IBM", importEpoch=1, **{k:self.service()[k] for k in d.gate.IDENTITY})
+        with patch.object(first, "identity", side_effect=[node, node, node, dict(node, importEpoch=2)]):
+            self.assertRaisesRegex(ValueError, "changed model service while reading template",
+                                   self.advance, "proposal", proposal_terms=f.terms)
+        self.assertFalse(f.native_calls or (f.base/"first-model-proposal").exists())
+        self.assertEqual(m.read_record(self.packet), self.enrollment)
+
     def test_stale_after_record_no_second_attempt(self):
         self.f.reserve()
-        self.template.side_effect = [dict(daa=32102), dict(daa=32102), dict(daa=32103)]
+        self.template.side_effect = [dict(daa=32102)] * 3 + [dict(daa=32103)]
         self.assertRaisesRegex(ValueError, "changed before model", self.publish)
         self.assertEqual(m.read_record(self.packet), self.enrollment)
         self.assertRaisesRegex(ValueError, "dispatch exists", self.execute, *self.calls[0])
@@ -476,8 +531,9 @@ class ModelDispatch(TestCase):
     def test_input_spent_during_final_issuer_check(self):
         f = self.f
         f.reserve()
+        self.template.reset_mock()
         def template(*args):
-            if self.template.call_count == 2:
+            if self.template.call_count == 3:
                 f.coins.pop(m.BINDING+":0")
             return dict(daa=32102)
         self.template.side_effect = template

@@ -60,6 +60,12 @@ class ModelPayments(TestCase):
         self.native_calls = []
         self.rpc = SimpleNamespace(call=self.call)
         self.install_originals()
+        import testnet12_mad2_dispatch as first
+        self.enterContext(patch.object(first, "identity", return_value=dict(
+            peer="IBM", importEpoch=1, genesis=c.TESTNET12_GENESIS, params="a1"*32, schedule="a2"*32)))
+        self.enterContext(patch.object(first, "selected", side_effect=lambda rpc, block:
+            dict(block=block, parent=self.parent, daa=32101, palwCommitment="66"*64)))
+        self.template = self.enterContext(patch.object(first, "template", return_value=dict(daa=32102)))
         self.enterContext(patch.object(c, "selected_admission", side_effect=lambda rpc: (self.tip,
             dict(authority=self.frozen, model=self.model, selectedDaa=32101, nowDaa=32102))))
         self.enterContext(patch.object(c, "snapshot", side_effect=lambda *a, **k: (32100, self.tip, 32102)))
@@ -134,7 +140,9 @@ class ModelPayments(TestCase):
                     consentId=self.cid, manifestSha256=c.SERVICE_MANIFEST)
         return dict(before=sample, after=deepcopy(sample), matchingPeers=4, matchedServices=4,
                     history=dict(phase="registered", registrationDaa=32069, serviceEnd=36096, pair=pair, registrationBlock=self.reg),
-                    serviceObservations={u: dict(unit=u, activationDaa=32000, service=dict(peer=h)) for h, u in UNITS.items()})
+                    serviceObservations={u: dict(unit=u, activationDaa=32000, service=dict(peer=h, importEpoch=1),
+                                                genesis=c.TESTNET12_GENESIS, params="a1"*32, schedule="a2"*32)
+                                         for h, u in UNITS.items()})
 
     def native(self, command, *, stdin, check, stdout):
         request = m.document(Path(command[-3]).read_bytes())
@@ -186,7 +194,7 @@ class ModelPayments(TestCase):
             self.fail("second writer")
         args = SimpleNamespace(db=None, parent=self.parent, header="66"*64, manifest=self.manifest, candidate=self.candidate)
         with TemporaryDirectory(dir=self.root) as work:
-            reply = m.issue(args, self.rpc, m.document(raw), Path(work))
+            reply = m.issue(args, self.rpc, m.document(raw), Path(work), expected=service, verify=lambda: None)
         if self.fault == "lost":
             raise TimeoutError
         if self.fault in ("modified", "signature", "mass", "ids", "unsigned"):

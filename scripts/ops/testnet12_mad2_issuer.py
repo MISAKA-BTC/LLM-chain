@@ -150,7 +150,7 @@ def execute(host, pins, expected, action, raw, *, prepared=None):
                 reply = issue_assignment(args, rpc, req, directory, expected, verify)
             elif action == "model-fees":
                 from testnet12_mad2_model_fees import issue as issue_model
-                reply = issue_model(args, rpc, req, directory)
+                reply = issue_model(args, rpc, req, directory, expected=expected, verify=verify)
             else:
                 reply = issue(args, rpc, raw)
         else:
