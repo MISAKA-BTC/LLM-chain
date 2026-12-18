@@ -1,0 +1,115 @@
+{
+  "building": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "checkedJst": "2026-12-18T22:48:33+09:00",
+  "columnLimit": 500000,
+  "fields": [
+    "computeMass",
+    "transientMass",
+    "storageMass"
+  ],
+  "fleet": {
+    "authority": null,
+    "authorized": 0,
+    "buildNodeStopped": true,
+    "checkedJst": "2026-12-18T22:50:29+09:00",
+    "models": 7,
+    "point": {
+      "block": "30fd84f8f818d560c2eccbbf78bbef1ba72d5ddb498464d0f8ef84c8e22964f77d90cc6c03cf9cafe11f06cb9fdbac40dbb1f187b7c3566504913976182a0da8",
+      "blue": 130764,
+      "daa": 32037,
+      "palwCommitment": "ef27d21638c8308e28ad497e7e0a01c5331fa6692391a2dc06f79a2cea7d0d0b9cd197acbd2c60694482822d05242bf3ebc8e61a6b6058bf34776fcde1b32bd6",
+      "parent": "45a23902180708376c39152e1321e3d9be44967951bd37e96214d3e0abb5b9a632a810dd689aea533e7216d4f77db61dec7f0ba48648e5f99521968f0d30acc0",
+      "utxoCommitment": "6cf4df02080b824796a1229c937b12d9d1702429848d00bae1230bd11eed1d4de7d8a516b46300f388a4bc6f207df3c3487733108d0ae73ccc1bc9a77de1f495"
+    },
+    "syncedNodes": 3,
+    "trackedOnlyUnchanged": true,
+    "watchers": 4
+  },
+  "history": {
+    "bodies": 1554,
+    "bodyMassSha256": "705bda2ceeeefceb973f0a8d1a935b7f1eaa4ee71ce541949bcb8e4f905b97f2",
+    "checkedOccurrences": 208,
+    "coinbaseOnly": 1367,
+    "selected": 71,
+    "selectedTotal": 921,
+    "withLifecycle": 187
+  },
+  "ibm": {
+    "channelSetupMs": 11981,
+    "feeInputs": 2,
+    "includesFinalComparisonInTiming": false,
+    "independentComparison": true,
+    "ownerCount": 4
+  },
+  "mac": {
+    "focusedIncludingOverlap": 10,
+    "mad2": 384,
+    "seconds": 36.47
+  },
+  "network": "testnet-12",
+  "quotes": {
+    "enrollment": [
+      96906,
+      301944,
+      0
+    ],
+    "proposal": [
+      39921,
+      74004,
+      0
+    ],
+    "vote": [
+      42547,
+      127348,
+      0
+    ]
+  },
+  "replayCommit": "910fa2bafa7426898b20739bc8f5a195c8983ee5",
+  "running": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "scans": [
+    {
+      "block": "2cada614dfc5f0691e66aacb2921d0221e1107b3fcd85fba6ffec83b35487d84774bdfbf39ef31f22256b9150fabce6160c0562dc411500a28b0706a1eefb541",
+      "blue": 130763,
+      "bytes": 69681,
+      "channelMs": 3427,
+      "confirmMs": 5375,
+      "daa": 32036,
+      "feeBytes": 1916,
+      "heartbeat": {
+        "combinedMass": [
+          96906,
+          301944,
+          0
+        ],
+        "ordinary": 0,
+        "ordinarySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "rows": 29,
+      "totalMs": 7823,
+      "virtual": 32036
+    },
+    {
+      "block": "2cada614dfc5f0691e66aacb2921d0221e1107b3fcd85fba6ffec83b35487d84774bdfbf39ef31f22256b9150fabce6160c0562dc411500a28b0706a1eefb541",
+      "blue": 130763,
+      "bytes": 69663,
+      "channelMs": 2385,
+      "confirmMs": 4624,
+      "daa": 32036,
+      "feeBytes": 1916,
+      "heartbeat": {
+        "combinedMass": [
+          96906,
+          301944,
+          0
+        ],
+        "ordinary": 0,
+        "ordinarySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "rows": 29,
+      "totalMs": 10611,
+      "virtual": 32036
+    }
+  ],
+  "scope": "Ordinary T12 read-only. No public signatures, funds, deployment or activation. Recheck at the actual parent. No native transfers in the sample.",
+  "tree": "535a81ae61c83787d64ecea773a838ca30108b08"
+}

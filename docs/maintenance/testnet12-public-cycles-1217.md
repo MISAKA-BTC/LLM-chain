@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 22:50 JST　MAD2の署名前検査](testnet12-palw-sessions-1218.md#room364)　[事前検査](testnet12-mad2-first-1217.md#room364)を通常版で予行。選択DAA 32,037で3台一致。4台復帰後に再検査する。
+
 [12月18日 22:41 JST　TB1初回復旧の取引競合](testnet12-palw-sessions-1218.md#exclusive363)　[初回復旧](testnet12-palw-sessions-1218.md#preview362)の取引選択修正は未配備。稼働3台で選択DAA 32,033、認可0/7。
 
 [12月18日 22:28 JST　TB1の未署名復旧案](testnet12-palw-sessions-1218.md#preview362)　3台で選択DAA 32,029、認可0/7。[配布版ビルド](testnet12-palw-sessions-1218.md#build322)は継続中。

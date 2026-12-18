@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 22:50 JST　MAD2の署名前検査](../maintenance/testnet12-palw-sessions-1218.md#room364)　[初回登録の競合検査](../maintenance/testnet12-mad2-first-1217.md#room364)を追加。発効時の再照合と4台の受理確認が残る。
+
 [12月18日 22:41 JST　TB1初回復旧の取引競合](../maintenance/testnet12-palw-sessions-1218.md#exclusive363)　[復旧証明書](../maintenance/testnet12-palw-sessions-1218.md#preview362)と鍵4件の処理枠を再計算。競合修正の公開実証と実日程は未了。
 
 [12月18日 22:28 JST　TB1の未署名復旧案](../maintenance/testnet12-palw-sessions-1218.md#preview362)　[通常版の履歴](../maintenance/testnet12-palw-sessions-1218.md#successor361)と今後の実日程を区別する。未署名の試算だけでは復旧・採掘を開始できない。

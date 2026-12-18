@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 22:50 JST　MAD2の署名前検査](docs/maintenance/testnet12-palw-sessions-1218.md#room364)　[初回登録・提案・投票](docs/maintenance/testnet12-mad2-first-1217.md#room364)の検査を運用側に追加。Linux再ビルド不要。
+
 [12月18日 22:41 JST　TB1初回復旧の取引競合](docs/maintenance/testnet12-palw-sessions-1218.md#exclusive363)　[実履歴の位置](docs/maintenance/testnet12-palw-sessions-1218.md#successor361)と処理量を照合。次のLinux回帰で19件のグループを24件に差し替える。
 
 [12月18日 22:28 JST　TB1の未署名復旧案](docs/maintenance/testnet12-palw-sessions-1218.md#preview362)　[3〜5回の集約計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)を維持。委員登録・TB1の実日程と保護枠・4台照合を継続する。
