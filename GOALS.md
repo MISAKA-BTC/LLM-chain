@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 04:08 JST**　[初回登録と先着ブロックの記録](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-474.json)。公開4台で選択DAA 32,146が一致。本文53件と受理ID 64件に元の取引はなく、委員未登録、採掘認可0/7。 [空のHeartbeat採掘中の新着監視](docs/maintenance/testnet12-mad2-first-1217.md#late475)は修正済み・未配備。元の親のままの初回登録は未解決。
+
 **12月19日 04:05 JST**　[公開4台の履歴](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-history-471.json)は03:59に選択DAA 32,143まで一致。委員未登録、認可0/7。[1.7Bの通常有償Jobの容量検査](docs/evidence/palw/testnet12-fence-30835-rc1/smol-ordinary-limits-473.json)で入力1〜415トークンのうち1のみ下限検査を通過。CLIの事前検査修正725b03a223は未配備。
 
 **12月19日 03:50 JST**　[RC3の4台・7モデル照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-models-470.json)。選択DAA 32,140で初回委員未登録、採掘認可0/7。 [次の配備とモデルごとの判定](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)。1.7Bの直接試行は休眠により24件拒否。有償Job・Claimは未実証。
