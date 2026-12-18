@@ -272,6 +272,15 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
         assert!(preview_request(&packet(&wrong), params, state, Some((d, b)), read).is_err());
     }
     assert_eq!(ids.len(), 1);
-    json!({"syntheticSchedule":true,"actualAnchorChecked":false,"sameRulesetAndApprovalId":true,
+    let policy = p.palw_tb1_stage_capacity_policy().unwrap();
+    let mut rounds = json!({});
+    let mut phases = json!({});
+    for (i, purpose) in ["EXEC", "PANEL", "ROLE"].iter().enumerate() {
+        let r = &request.plan.rounds[i];
+        rounds[*purpose] = json!({"vssAndFreezeBlue":r.vss_and_freeze_blue.map(|x|x-b),
+            "releaseFromDaa":r.release_from_daa-d,"deadlineExclusiveDaa":r.deadline_exclusive_daa-d});
+        phases[*purpose] = json!(policy.phases[i]);
+    }
+    json!({"syntheticSchedule":true,"relativeRounds":rounds,"stagePolicy":policy.id(),"phases":phases,"partition":policy.partition,"actualAnchorChecked":false,"sameRulesetAndApprovalId":true,
         "maxCandidatesWithin4096":lo,"profilesChecked":2,"positiveCases":4,"negativeCases":24,"overlapRejected":true})
 }
