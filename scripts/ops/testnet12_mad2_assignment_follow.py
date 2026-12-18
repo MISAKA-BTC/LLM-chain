@@ -1,0 +1,137 @@
+"""Reconcile one signed T12 assignment without signing, sending or modifying its journal."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import os
+from pathlib import Path
+
+import testnet12_mad2_assignment as owner
+from testnet12_mad2_assignment import c, capital, canonical, gate, private_directory, read_record, require, same
+from testnet12_selected_carrier import receipt
+
+# Fixed Testnet12 allocation policy, checked against the active view at each read.
+START, SPAN, SEASONING = 18400, 720, 1
+
+
+def epoch(daa):
+    require(gate.uint(daa) and daa >= START, "outside T12 allocation policy")
+    return (daa-START)//SPAN
+
+
+def assignment_state(cp, row, model, accepted, term):
+    selected, now = epoch(cp["daa"]), epoch(cp["nowDaa"])
+    require(row["kind"] == "palwCapitalAssignment" and row["tipBlock"] == cp["block"]
+            and row["nowDaa"] == cp["nowDaa"] and row["bond"] == c.REGISTRANT_BOND and row["bondActive"] is True
+            and same(row["fence"], dict(status="active", fromDaa=START, allocationFromDaa=START, allocationEpoch=now))
+            and model["model"] == c.CLASS and model["activeContainerRegistrantBond"] == c.REGISTRANT_BOND
+            and same(model["selectedAllocationEpoch"], selected)
+            and model["nextAllocationBoundaryDaa"] == START+(selected+1)*SPAN, "wrong selected assignment clock or owner")
+    allocation = model["selectedEpochAllocation"]
+    if allocation is not None:
+        require(same(allocation["epoch"], selected) and allocation["epochStartDaa"] == START+selected*SPAN
+                and gate.uint(allocation["availableSompi"])
+                and (allocation["availableBlockUnits"] is None or gate.uint(allocation["availableBlockUnits"])),
+                "wrong selected model allocation")
+    result = dict(selectedEpoch=selected, candidateEpoch=now, allocation=allocation, workerVerified=False)
+    if accepted is None:
+        require(row["assigned"] is False and all(row[k] is None for k in (
+                "sequence","pendingSinceEpoch","effective","pending","pendingPromotionEpoch","pendingPromotionDaa")),
+                "unreconciled assignment already recorded")
+        return dict(result, phase="notObserved")
+    since = epoch(accepted["acceptingDaa"])
+    promotion = since+1+SEASONING
+    due = START+promotion*SPAN
+    require(accepted["acceptingDaa"] <= cp["daa"] and row["assigned"] is True and same(row["sequence"], 1)
+            and same(row["pendingSinceEpoch"], since), "different or superseded assignment")
+    vector = [dict(model=c.CLASS, amountSompi=term["assignmentSompi"])]
+    if selected < promotion:
+        require(same(row["pending"], vector) and row["effective"] == []
+                and same(row["pendingPromotionEpoch"], promotion) and row["pendingPromotionDaa"] == due,
+                "different pending amount or activation")
+        phase = "pending"
+    else:
+        require(same(row["effective"], vector) and row["pending"] is row["pendingPromotionEpoch"]
+                is row["pendingPromotionDaa"] is None, "assignment not effective at selected epoch")
+        phase = "effective"
+    # An effective vector need not yield a positive allocation or a usable Job.
+    return dict(result, phase=phase, promotionDaa=due, submittedEpoch=since)
+
+
+def original(db):
+    root = db.with_name(db.name+"."+owner.NAME)
+    private_directory(root)
+    req, signed = (read_record(root/name) for name in ("intent.json","signed.json"))
+    require(same(read_record(root/"completed.json"), dict(sha256=sha256(canonical(signed)).hexdigest())),
+            "changed original assignment")
+    owner.verify(req, signed, controller=True)
+    record = owner.send_record(req, signed)
+    require(same(read_record(root/"submit.json"), record), "changed original assignment submission")
+    reply = root/"response.json"
+    if os.path.lexists(reply):
+        require(same(read_record(reply), owner.acknowledged(record)), "wrong saved assignment response")
+    return req, record, os.path.lexists(reply)
+
+
+def balances(peer, cp, term, record, accepted):
+    points = [term["input"], record["transactionId"]+":0", c.REGISTRANT_BOND]
+    view = peer.call("getPalwAcceptanceReads", dict(reserveBlocks=[], outpoints=points))
+    require(view["available"] is True and view["sink"] == cp["block"] and gate.uint(view["virtualDaa"])
+            and view["virtualDaa"] == cp["virtualDaa"] and view["reserveBalances"] == []
+            and [r["outpoint"] for r in view["outpoints"]] == points, "wrong assignment balance snapshot")
+    fee, change, bond = view["outpoints"]
+    require(bond["present"] is True and gate.uint(bond["amount"]) and bond["amount"] >= term["assignmentSompi"],
+            "registrant collateral missing")
+    require(gate.uint(record["feeSompi"]) and 0 < record["feeSompi"] <= term["maxFeeSompi"],
+            "assignment fee exceeds approved maximum")
+    coin, spent = (change, fee) if accepted else (fee, change)
+    require(coin["present"] is True and spent["present"] is False and same(coin["scriptVersion"], 0)
+            and coin["scriptHex"] == c.SCRIPT[4:] and gate.uint(coin["amount"])
+            and coin["amount"] == term["inputSompi"]-(record["feeSompi"] if accepted else 0),
+            "assignment input or change needs reconciliation")
+    return dict(unspent=coin["outpoint"], value=coin["amount"], bondAmount=bond["amount"])
+
+
+def collect(args, peers, *, observe):
+    """Require four stable services and the same actual approval as the signed packet."""
+    from smol_fee_budget import fee_writer, check_unreserved
+    db = Path(args.db).resolve(strict=True)
+    term = capital.terms()
+    with fee_writer(db, preparing=True):
+        req, record, acknowledged = original(db)
+        check_unreserved(db, set(), {term["input"]})
+    live = observe()
+    pinned = capital.observation_point(live)
+
+    def checked():
+        report = observe()
+        require(same(pinned, capital.observation_point(report)), "changed assignment service or decision")
+        return report
+
+    decision = capital.decision(args, peers, observe=checked)
+    require(decision["candidateMiningAuthorized"] is decision["marketExists"] is True and len(peers) == 4
+            and decision["selectedTip"] == pinned["checkpoint"]["block"] and decision["matchingPeers"] == 4
+            and all(req[k] == decision[k] for k in ("descriptor","decisionBlock","decisionMarker"))
+            and all(req["profile"][k] == pinned["checkpoint"][k] for k in gate.IDENTITY), "different assignment decision")
+
+    def read(peer):
+        who, cp, parents = capital._pin(peer, req["profile"])
+        require(cp["block"] == decision["selectedTip"] and cp["daa"] >= req["daa"], "wrong assignment tip")
+        accepted = receipt(peer, req["tip"], cp["block"], record["transactionId"], record["signedHash"])
+        model = capital._view(peer, "mad2-admission", c.CLASS)["model"]
+        require(capital.model_digest(model) == decision["modelViewSha256"] and model["stopped"] is model["burnPaused"] is False,
+                "different selected model or paused assignment")
+        row = capital._view(peer, "capital-assignment", c.REGISTRANT_BOND)
+        state = assignment_state(cp, row, model, accepted, term)
+        coins = balances(peer, cp, term, record, accepted)
+        require(capital._pin(peer, req["profile"]) == (who, cp, parents), "assignment reader changed")
+        return who, dict(point=cp, acceptance=accepted, state=state, coins=coins)
+
+    with ThreadPoolExecutor(4) as pool:
+        readings = list(pool.map(read, peers))
+    first = readings[0][1]
+    require(len({who["peer"] for who,_ in readings}) == 4
+            and {who["peer"]:who["importEpoch"] for who,_ in readings} ==
+            {n["peer"]:n["importEpoch"] for n in pinned["nodes"]}
+            and all(same(first, data) for _, data in readings), "different assignment readers or balances")
+    checked()
+    return dict(first, matchingPeers=4, cliAcknowledged=acknowledged, resendAuthorized=False,
+                transactionId=record["transactionId"], acceptanceVerified=first["acceptance"] is not None)

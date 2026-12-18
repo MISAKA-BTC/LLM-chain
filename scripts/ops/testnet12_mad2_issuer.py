@@ -88,7 +88,7 @@ def execute(host, pins, expected, action, raw):
         owner = owner_path(host, req["slot"])
     elif action == "ballot":
         require(type(req["slot"]) is int and HOSTS.index(host) == req["slot"], "wrong model ballot seat")
-    elif action in ("issue", "model-fees", "model-dispatch", "assignment"):
+    elif action in ("issue", "model-fees", "model-dispatch", "assignment", "assignment-submit"):
         require(unit == bundle.launch.IBM, "wrong fee host")
     else:
         require(action == "review" and set(req) == {"tip"}, "unknown committee operation")
@@ -118,8 +118,8 @@ def execute(host, pins, expected, action, raw):
             carriers.freeze_file(MANIFEST, (carriers.SERVICE_MANIFEST,), manifest)
             carriers.freeze_file(CANDIDATE, (carriers.CANDIDATE,), candidate)
             reply = sign_local(host, rpc, cli, req, manifest, candidate)
-        elif action in ("issue", "model-fees", "model-dispatch", "assignment"):
-            if action != "model-dispatch":
+        elif action in ("issue", "model-fees", "model-dispatch", "assignment", "assignment-submit"):
+            if action not in ("model-dispatch", "assignment-submit"):
                 custody(Path(PAYER))
             args.carriage = directory / "carriage"
             with args.carriage.open("xb") as stream:
@@ -132,7 +132,13 @@ def execute(host, pins, expected, action, raw):
             if action == "model-dispatch":
                 from testnet12_mad2_model_dispatch import install
                 return install(host, expected, args, rpc, req, directory, verify=verify)
-            if action == "assignment":
+            if action == "assignment-submit":
+                from testnet12_mad2_assignment import issue as issue_assignment
+                require(set(req) == {"tip", "original", "submission"} and req["original"]["tip"] == tip
+                        and req["original"]["reopenOnly"] is True and isinstance(req["submission"], dict),
+                        "invalid first assignment submission")
+                reply = issue_assignment(args, rpc, req["original"], directory, expected, verify, submission=req["submission"])
+            elif action == "assignment":
                 from testnet12_mad2_assignment import issue as issue_assignment
                 reply = issue_assignment(args, rpc, req, directory, expected, verify)
             elif action == "model-fees":

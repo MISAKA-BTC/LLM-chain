@@ -105,3 +105,16 @@ class Issuer(TestCase):
         self.assertEqual(self.execute("assignment"), b"checked")
         self.assertEqual(prepare.call_args.args[0].parent, "03"*64)
         self.assertEqual(prepare.call_args.args[4], self.expected)
+
+    def test_assignment_submission_does_not_open_a_second_signing_path(self):
+        issue = self.enterContext(patch("testnet12_mad2_assignment.issue", return_value=b"submitted"))
+        self.enterContext(patch.object(op, "pinned_carriage", return_value=dict(parent="03"*64, root="04"*64)))
+        self.enterContext(patch.object(op.carriers, "block", return_value=dict(header=dict(palwStateRoot="04"*64))))
+        original = dict(tip=self.tip, reopenOnly=False)
+        self.assertRaisesRegex(ValueError, "invalid first assignment", self.execute,
+                               "assignment-submit", original=original, submission={})
+        issue.assert_not_called()
+        original["reopenOnly"] = True
+        self.assertEqual(self.execute("assignment-submit", original=original, submission={"id":1}), b"submitted")
+        self.assertEqual(issue.call_args.kwargs["submission"], {"id":1})
+        self.custody.assert_not_called()

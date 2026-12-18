@@ -8,6 +8,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import testnet12_mad2_assignment as a
+from testnet12_selected_carrier import transaction_hash
 from testnet12_mad2_bundle import SOURCE, launch
 
 
@@ -46,12 +47,13 @@ class Assignment(TestCase):
         self.assertEqual(a.c.point(fee["point"]), self.term["input"])
         self.assertEqual(fee["fee_cap"], 287337)
         self.assertEqual(a.read_object(Path(fields["--object"])), self.obj)
-        tx = dict(inputs=[dict(previousOutpoint=fee["point"], signatureScript="ff")],
+        tx = dict(version=0, lockTime=0, gas=0, mass=0, inputs=[dict(previousOutpoint=fee["point"], signatureScript="ff", sigOpCount=1, sequence=3)],
                   outputs=[dict(value=2775930814, scriptPublicKey=a.c.SCRIPT)],
                   subnetworkId="4b"+"00"*19, payload="0100"+self.obj.hex())
         packet = dict(pinned_block=tip, source_parent=self.req["parent"], genesis=a.c.TESTNET12_GENESIS, transactions=[tx])
         a.retained(Path(fields["--output-packet"]), a.canonical(packet))
-        return dict(transactionId="14"*64, pinnedBlock=tip, model=a.c.CLASS, descriptor=fields["--descriptor"],
+        self.txid = transaction_hash(tx, identifier=True)
+        return dict(transactionId=self.txid, pinnedBlock=tip, model=a.c.CLASS, descriptor=fields["--descriptor"],
                     sequence=1, assignedSompi=20165333013, feeSompi=287337, seasoningEpochs=1, packet=fields["--output-packet"])
 
     def test_retry_reuses_both_originals_and_refuses_conflicting_intent(self):
@@ -138,7 +140,7 @@ class Assignment(TestCase):
         unused.side_effect = None
         self.assertRaises(TimeoutError, run)
         self.assertFalse(run()["submitted"])
-        self.assertEqual(run()["transactionId"], "14"*64)
+        self.assertEqual(run()["transactionId"], self.txid)
         self.assertEqual(calls, ["IBM", "IBM"])
         self.assertEqual(len(self.calls), 2)
         path = db.with_name(db.name+"."+a.NAME)/"signed.json"
@@ -190,3 +192,80 @@ class Assignment(TestCase):
         read.reset_mock()
         self.assertEqual(a.document(call())["receipt"]["feeSompi"],287337)
         self.assertEqual(read.call_count,4)
+
+    def send_fixture(self):
+        result = a.run_once(self.req, None, Mock())
+        path = self.base/"frozen"
+        path.write_bytes(b"profile")
+        cli = SimpleNamespace(binary=Path("misaka"), release={}, prefix=["misaka"], profile=path,
+                              digest=a.sha256(path.read_bytes()).digest())
+        self.enterContext(patch.object(a, "check_cli"))
+        send = self.enterContext(patch.object(a.subprocess, "check_output"))
+        send.return_value = a.canonical(dict(transactionIds=[self.txid]))
+        record = a.send_record(self.req, result)
+        return result, send, record, lambda: a.send_original(cli,self.base,self.req,result,record,Mock())
+
+    def test_submit_does_not_confirm_acceptance_or_resend(self):
+        result, send, record, call = self.send_fixture()
+        self.assertEqual(call(), a.acknowledged(record))
+        self.assertNotIn("--key-file", send.call_args.args[0])
+        self.assertEqual(send.call_args.args[0][-4:-1], ["mining","submit-paid-hex64","--packet"])
+        self.assertRaisesRegex(ValueError,"already attempted",call)
+        self.assertEqual(send.call_count,1)
+
+    def test_timeout_preserves_submission_intent_without_response(self):
+        result, send, record, call = self.send_fixture()
+        send.side_effect = TimeoutError()
+        self.assertRaises(TimeoutError,call)
+        self.assertEqual(a.read_record(self.root/"submit.json"),record)
+        self.assertFalse((self.root/"response.json").exists())
+        self.assertRaisesRegex(ValueError,"already attempted",call)
+        self.assertEqual(send.call_count,1)
+
+    def test_wrong_signed_hash_and_wrong_id_rejected_before_send(self):
+        result, send, record, call = self.send_fixture()
+        with patch.dict(record, signedHash="11"*64):
+            self.assertRaises(ValueError,call)
+        with patch.dict(result["receipt"], transactionId="22"*64):
+            self.assertRaises(ValueError,call)
+        send.assert_not_called()
+
+    def test_controller_cannot_resend_after_issuer_accepts_and_response_disappears(self):
+        import testnet12_mad2_assignment_follow as follow
+
+        db = self.base/"admission"
+        db.touch()
+        args = SimpleNamespace(db=db, candidate="fixture")
+        issuer = dict(a.gate.IDENTITY, sourceCommit=SOURCE)
+        live = dict(before=dict(checkpoint={}, nodes=[]), history={}, models={}, serviceObservations={launch.IBM:issuer})
+        result = dict(decisionVerified=True, matchingPeers=4, selectedBlock=self.req["tip"], selectedParent=self.req["parent"],
+                      selectedDaa=32000, virtualDaa=32001, feeSompi=287337,
+                      **{k:self.req[k] for k in ("decisionMarker","decisionBlock","descriptor","modelViewSha256","ownerPublic")})
+        self.enterContext(patch.object(a.c, "pinned_candidate", return_value={"descriptor":result["descriptor"]}))
+        self.enterContext(patch.object(a.capital, "collect", return_value=result))
+        self.enterContext(patch.object(a, "verify_owner"))
+        self.enterContext(patch("smol_fee_budget.check_unreserved"))
+        signed, send, record, cli_call = self.send_fixture()
+
+        def invoke(host, expected, action, raw):
+            self.assertEqual((host,expected), ("IBM",issuer))
+            request = a.document(raw)
+            if action == "assignment":
+                self.assertEqual(request, dict(self.req,reopenOnly=False))
+                return a.canonical(signed)
+            self.assertEqual(action,"assignment-submit")
+            self.assertEqual(request,dict(original=dict(self.req,reopenOnly=True),tip=self.req["tip"],submission=record))
+            self.assertEqual(cli_call(),a.acknowledged(record))
+            raise TimeoutError()
+
+        def run(operation):
+            return operation(args, range(4), self.quote, observe=lambda:deepcopy(live), invoke=invoke)
+
+        self.assertRaisesRegex(ValueError, "prepare", run, a.submit)
+        self.assertFalse(run(a.prepare)["submitted"])
+        self.assertRaises(TimeoutError,run,a.submit)
+        self.assertRaisesRegex(ValueError,"already attempted",run,a.submit)
+        self.assertRaisesRegex(ValueError,"already attempted",run,a.prepare)
+        self.assertEqual(follow.original(db),(self.req,record,False))
+        self.assertEqual(a.read_record(self.root/"response.json"),a.acknowledged(record))
+        self.assertEqual(send.call_count,1)

@@ -1,4 +1,4 @@
-"""First SmolLM2 capital assignment on the integrated T12 issuer. No submission.
+"""First SmolLM2 capital assignment on the integrated T12 issuer. Only submit() requests broadcast.
 
 The registrant and fee key stay on IBM. A single durable directory covers both
 native CLI calls. An incomplete attempt must be reconciled, never restarted.
@@ -141,12 +141,12 @@ def run_once(req, cli, check, *, reopen=False):
     return result
 
 
-def issue(args, rpc, req, directory, expected, verify_service):
+def issue(args, rpc, req, directory, expected, verify_service, *, submission=None):
     """IBM only, after issuer.execute has authenticated this process and release."""
     from testnet12_mad2_bundle import SOURCE, launch
     req = dict(req)
     reopen = req.pop("reopenOnly", None)
-    require(type(reopen) is bool and expected["unit"] == launch.IBM and expected["sourceCommit"] == SOURCE
+    require(type(reopen) is bool and (submission is None or reopen is True) and expected["unit"] == launch.IBM and expected["sourceCommit"] == SOURCE
             and set(req) == {"tip", "parent", "virtual", "daa", "profile", "quote", "terms", "descriptor",
                              "decisionBlock", "decisionMarker", "modelViewSha256", "ownerPublic"}
             and same(req["profile"], {k:expected[k] for k in gate.IDENTITY})
@@ -189,12 +189,25 @@ def issue(args, rpc, req, directory, expected, verify_service):
         require(receipt["decisionBlock"] == req["decisionBlock"] and receipt["descriptor"] == req["descriptor"]
                 and receipt["miningAuthorized"] is receipt["marketExists"] is True,
                 "assignment decision not accepted locally")
-        return canonical(run_once(req, cli, check, reopen=reopen))
+        signed = run_once(req, cli, check, reopen=reopen)
+        if submission is not None:
+            return canonical(send_original(cli, directory, req, signed, submission, check))
+        return canonical(signed)
 
 
 def prepare(args, peers, quote, *, observe, invoke):
     """Controller. Reserve only the separate first-assignment input. Never relay."""
+    return _operate(args, peers, quote, observe=observe, invoke=invoke, send=False)
+
+
+def submit(args, peers, quote, *, observe, invoke):
+    """Only the already signed, pinned packet. Never repeat an interrupted submission."""
+    return _operate(args, peers, quote, observe=observe, invoke=invoke, send=True)
+
+
+def _operate(args, peers, quote, *, observe, invoke, send):
     from smol_fee_budget import check_unreserved, fee_writer
+    from testnet12_mad2_dispatch import exclusive
     from testnet12_mad2_bundle import SOURCE, launch
     db = Path(args.db).resolve(strict=True)
     private_directory(db.parent)
@@ -221,6 +234,7 @@ def prepare(args, peers, quote, *, observe, invoke):
         check_unreserved(db, set(), {term["input"]})
         checked()
         reopen = os.path.lexists(root)
+        require(not send or reopen, "prepare the first assignment separately")
         if reopen:
             private_directory(root)
             require(same(read_record(root/"intent.json"), req), "previous capital intent requires reconciliation")
@@ -228,9 +242,11 @@ def prepare(args, peers, quote, *, observe, invoke):
             root.mkdir(mode=0o700)
             sync_directory(root.parent)
             retained(root/"intent.json", canonical(req))
+        require(not any(os.path.lexists(root/name) for name in ("submit.json", "response.json")),
+                "assignment submission already attempted; reconcile original")
         path = root/"signed.json"
         marker = root/"completed.json"
-        if os.path.lexists(path) or os.path.lexists(marker):
+        if send or os.path.lexists(path) or os.path.lexists(marker):
             signed = read_record(path)
             require(same(read_record(marker), dict(sha256=sha256(canonical(signed)).hexdigest())),
                     "changed capital receipt")
@@ -241,6 +257,54 @@ def prepare(args, peers, quote, *, observe, invoke):
             retained(marker, canonical(dict(sha256=sha256(canonical(signed)).hexdigest())))
         verify(req, signed, controller=True)
         checked()
+        if send:
+            record = send_record(req, signed)
+            exclusive(root/"submit.json", record)
+            payload = dict(tip=req["tip"], original=dict(req, reopenOnly=True), submission=record)
+            response = document(invoke("IBM", issuer, "assignment-submit", canonical(payload)))
+            require(same(response, acknowledged(record)), "wrong assignment submission response")
+            exclusive(root/"response.json", response)
+            return response
         return dict(transactionId=signed["receipt"]["transactionId"], selectedBlock=req["tip"],
                     packetSha256=sha256(canonical(signed["packet"])).hexdigest(),
                     assignmentSompi=term["assignmentSompi"], feeSompi=result["feeSompi"], submitted=False)
+
+
+def send_record(req, signed):
+    from testnet12_selected_carrier import transaction_hash
+    verify(req, signed)
+    tx, = signed["packet"]["transactions"]
+    txid = transaction_hash(tx, identifier=True)
+    require(txid == signed["receipt"]["transactionId"], "assignment ID differs from signed bytes")
+    return dict(tip=req["tip"], parent=req["parent"], transactionId=txid, feeSompi=signed["receipt"]["feeSompi"],
+                intentSha256=sha256(canonical(req)).hexdigest(),
+                packetSha256=sha256(canonical(signed["packet"])).hexdigest(),
+                signedHash=transaction_hash(tx), resendAuthorized=False)
+
+
+def acknowledged(record):
+    return dict(record, cliAcknowledged=True, acceptanceVerified=False)
+
+
+def send_original(cli, directory, req, signed, record, check):
+    """Under IBM's common issuer lock. A failed invocation still consumes the send intent."""
+    from testnet12_mad2_dispatch import exclusive
+    require(same(send_record(req, signed), record), "different first assignment submission")
+    root = BASE/NAME
+    private_directory(root)
+    require(not any(os.path.lexists(root/name) for name in ("submit.json", "response.json")),
+            "issuer already attempted assignment submission")
+    packet = directory/"capital-submit.json"
+    exclusive(packet, signed["packet"])
+    check()
+    check_cli(cli.binary, cli.release)
+    require(sha256(cli.profile.read_bytes()).digest() == cli.digest
+            and sha256(packet.read_bytes()).hexdigest() == record["packetSha256"], "changed capital profile or packet")
+    exclusive(root/"submit.json", record)
+    command = [*cli.prefix, "--output", "json", "mining", "submit-paid-hex64", "--packet", str(packet)]
+    response = document(subprocess.check_output(command, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                                env={"PATH": "/usr/bin:/bin", "HOME": str(directory)}, timeout=90))
+    require(same(response, dict(transactionIds=[record["transactionId"]])), "different assignment transaction ID")
+    answer = acknowledged(record)
+    exclusive(root/"response.json", answer)
+    return answer
