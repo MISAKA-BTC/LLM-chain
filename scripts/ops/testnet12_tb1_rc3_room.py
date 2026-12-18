@@ -25,7 +25,7 @@ def fixed_preview(receipt, point, boundary, baseline, identity, mode):
             and receipt["matchingPeers"] == 4 and receipt["previewOnly"] is True
             and all(receipt[k] is False for k in ("adopted", "signingAuthorized", "submitted", "protectedMassConfirmed")),
             "wrong RC3 preview or scope")
-    require(mode in (native.PACE, native.COMPACT), "unreviewed RC3 schedule")
+    require(mode in (native.PACE, native.COMPACT, native.WINDOW), "unreviewed RC3 schedule")
     resources = native.inputs()
     candidate = receipt["candidate"]
     result, body, opening = native._prepare(mode, point["point"], candidate, receipt["stableAnchor"], resources)
@@ -39,7 +39,10 @@ def fixed_preview(receipt, point, boundary, baseline, identity, mode):
             and receipt["network"] == "testnet-12" and receipt["execPolicy"] == native.EXEC
             and receipt["illustrativeExposureSompi"] == native.EXPOSURE and receipt["maxCandidates"] == native.MAXIMUM,
             "different preview assignment or terms")
-    rounds = native.pace_rounds(resources[3]) if mode == native.PACE else native.compact_rounds()
+    if mode == native.PACE:
+        rounds = native.pace_rounds(resources[3])
+    else:
+        rounds = native.window_rounds() if mode == native.WINDOW else native.compact_rounds()
     return rounds, struct.unpack_from("<QQ", opening, 384), resources[2]
 
 
@@ -167,7 +170,8 @@ def review(pages, earlier, current, addition, binary, meter, original, profile, 
         mass.measure_section(raw, profile, meter, evidence)
     selected = trace[cut:]
     require(all(row[0] in evidence for row in selected), "missing RC3 mass")
-    trial = "tb1-native-preview-459.json" if mode == native.PACE else "tb1-native-preview-462.json"
+    label = {native.PACE: 459, native.COMPACT: 462, native.WINDOW: 484}[mode]
+    trial = f"tb1-native-preview-{label}.json"
     data = mass.packing(selected, {row[0]: evidence[row[0]] for row in selected}, receipt, (mode,),
                         trial, "RC3 selected bodies from crossing through preview")
     return dict(mergeHistory=merge_history(selected, blocks, checked), observed=observed_cuts(selected, rounds),

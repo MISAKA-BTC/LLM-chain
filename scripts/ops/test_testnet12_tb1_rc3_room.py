@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import testnet12_tb1_rc3_room as room
-from testnet12_tb1_native_preview import COMPACT, E, PACE, compact_rounds, inputs, pace_rounds, read
+from testnet12_tb1_native_preview import COMPACT, E, PACE, WINDOW, compact_rounds, inputs, pace_rounds, read, window_rounds
 from testnet12_registrant_observation import digest
 
 
@@ -16,7 +16,7 @@ class Room(TestCase):
 
     def test_fixed_deadlines_and_disjoint_preparation(self):
         dense = self.resources[3]["dense"]["rounds"]
-        for plan in (compact_rounds(), pace_rounds(self.resources[3])):
+        for plan in (compact_rounds(), pace_rounds(self.resources[3]), window_rounds()):
             for key, row in plan.items():
                 for clock in ("releaseFromDaa", "deadlineExclusiveDaa"):
                     self.assertEqual(row[clock], dense[key][clock])
@@ -25,6 +25,23 @@ class Room(TestCase):
         changed["dense"]["rounds"]["EXEC"]["vssAndFreezeBlue"][1] += 1
         with self.assertRaisesRegex(ValueError, "widths"):
             pace_rounds(changed)
+
+    def test_window_trial_extrapolation_is_separate_from_observed_coverage(self):
+        report = read(E/"tb1-rc3-room-485.json")
+        history = read(E/"tb1-rc3-history-478.json")["selectedScores"]
+        rows = report["selectedScores"]
+        self.assertEqual(rows[:len(history)], history)
+        self.assertEqual(rows[-1], report["last"])
+        self.assertEqual(report["observation"]["point"]["block"], rows[-1][0])
+        self.assertEqual(room.observed_cuts(rows, window_rounds()), report["observed"])
+        self.assertEqual(report["observed"]["firstUncovered"], 128)
+        for name, window in dict(fit=history[2:], earlier=history[2:59], following=history[58:],
+                                 extended=rows[2:], increment=rows[len(history)-1:]).items():
+            with self.subTest(name=name):
+                run = room.cycle(window, window_rounds(), (752, 368), report["phases"],
+                                 report["finalWidth"], generations=4)
+                self.assertEqual(run, report["cycleSensitivity"][name])
+        self.assertFalse(report["adopted"] or report["signingInput"])
 
     def test_keep_first_origin_for_rollover(self):
         def counts(stride):
@@ -57,7 +74,7 @@ class Room(TestCase):
             self.assertEqual(event["sideBlues"][0]["offsetFromParentMs"], 4)
 
     def test_recompute_public_preview_and_reject_mutation(self):
-        for tag, idx, mode in [(459, 464, PACE), (462, 465, COMPACT)]:
+        for tag, idx, mode in [(459, 464, PACE), (462, 465, COMPACT), (484, 485, WINDOW)]:
             receipt = read(E/f"tb1-native-preview-{tag}.json")
             report = read(E/f"tb1-rc3-room-{idx}.json")
             self.assertEqual(digest(receipt), report["previewSha256"])
