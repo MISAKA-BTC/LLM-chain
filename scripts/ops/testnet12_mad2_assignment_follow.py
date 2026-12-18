@@ -6,15 +6,8 @@ from pathlib import Path
 
 import testnet12_mad2_assignment as owner
 from testnet12_mad2_assignment import c, capital, canonical, gate, private_directory, read_record, require, same
+from testnet12_mad2_producer import START, SPAN, SEASONING, epoch, sample
 from testnet12_selected_carrier import receipt
-
-# Fixed Testnet12 allocation policy, checked against the active view at each read.
-START, SPAN, SEASONING = 18400, 720, 1
-
-
-def epoch(daa):
-    require(gate.uint(daa) and daa >= START, "outside T12 allocation policy")
-    return (daa-START)//SPAN
 
 
 def assignment_state(cp, row, model, accepted, term):
@@ -90,7 +83,7 @@ def balances(peer, cp, term, record, accepted):
     return dict(unspent=coin["outpoint"], value=coin["amount"], bondAmount=bond["amount"])
 
 
-def collect(args, peers, *, observe):
+def collect(args, peers, *, observe, inspect_producer=False):
     """Require four stable services and the same actual approval as the signed packet."""
     from smol_fee_budget import fee_writer, check_unreserved
     db = Path(args.db).resolve(strict=True)
@@ -122,6 +115,9 @@ def collect(args, peers, *, observe):
         row = capital._view(peer, "capital-assignment", c.REGISTRANT_BOND)
         state = assignment_state(cp, row, model, accepted, term)
         coins = balances(peer, cp, term, record, accepted)
+        if inspect_producer:
+            require(accepted is not None, "producer check requires a selected assignment")
+            state["producer"] = sample(peer, cp, model, coins["bondAmount"])
         require(capital._pin(peer, req["profile"]) == (who, cp, parents), "assignment reader changed")
         return who, dict(point=cp, acceptance=accepted, state=state, coins=coins)
 

@@ -1,0 +1,145 @@
+"""T12 1.7B registrant after assignment. Read-only, never authorizes a Job or Claim."""
+import re
+
+from testnet12_mad2_assignment import c, capital, gate, require, same
+from testnet12_mad2_capacity import amount
+
+UNIT = 1_000_000
+UNKNOWN_RELEASE = (1 << 64) - 1
+
+# Fixed Testnet12 allocation policy, checked against the active view at each read.
+START, SPAN, SEASONING = 18400, 720, 1
+
+
+def epoch(daa):
+    require(gate.uint(daa) and daa >= START, "outside T12 allocation policy")
+    return (daa-START)//SPAN
+
+
+def weight(text):
+    require(isinstance(text, str) and re.fullmatch(r"0|[1-9][0-9]{0,154}", text)
+            and int(text) < 2**512, "invalid allocation weight")
+    return int(text)
+
+
+def share(accrued, numerator, denominator):
+    product = accrued * numerator
+    return product // denominator if denominator and product < 2**512 else 0
+
+
+def allocation(cp, model, view):
+    """Compare the selected allocation with the prospective clock. Never extrapolate across a roll."""
+    index, next_index = epoch(cp["daa"]), epoch(cp["nowDaa"])
+    base = START + index * SPAN
+    e = view["epoch"]
+    rolling = index != next_index
+    require(gate.uint(cp["virtualDaa"]) and cp["nowDaa"] == max(cp["virtualDaa"], cp["daa"]+1) and cp["virtualDaa"] >= cp["daa"]
+            and view["kind"] == "palwModelAllocation" and same(view["version"], 1)
+            and view["tipBlock"] == cp["block"] and view["nowDaa"] == cp["nowDaa"]
+            and view["engine"] is True and view["allocationRollPending"] is rolling
+            and view["blockUnitsPerBlock"] == UNIT and view["truncated"] is False
+            and same(view["fence"], dict(status="active", fromDaa=START, allocationFromDaa=START,
+                                         allocationEpoch=next_index))
+            and e["index"] == model["selectedAllocationEpoch"] == index and e["startDaa"] == base
+            and view["nextAllocationEpochDaa"] == model["nextAllocationBoundaryDaa"] == base+SPAN
+            and gate.uint(e["accruedSompi"]), "inconsistent allocation clock or incomplete list")
+    rows = view["models"]
+    require(isinstance(rows, list) and same(view["modelCount"], len(rows))
+            and all(gate.digest64(r["model"]) and gate.uint(r["epoch"]) and r["epoch"] <= index for r in rows)
+            and len({r["model"] for r in rows}) == len(rows), "incorrect allocation roster")
+    total = weight(e["sumA"])
+    current = {r["model"]: r for r in rows if r["epoch"] == index}
+    require(sum(weight(r["weight"]) for r in current.values()) == total, "wrong allocation weight sum")
+    selected = model["selectedEpochAllocation"]
+    row = current.get(c.CLASS)
+    require((row is None) == (selected is None), "missing selected model allocation")
+    available = 0
+    units = None if rolling or not total else 0
+    if row is not None:
+        numerator = weight(row["weight"])
+        require(gate.uint(row["reservedSompi"]) and row["cPermille"] == 1000
+                and row["coefficientSource"] == "commonAdmissionEpoch", "wrong allocation coefficient or reserve")
+        available = max(0, share(e["accruedSompi"], numerator, total) - row["reservedSompi"])
+        require(same(row["availableSompi"], available) and selected["epoch"] == index
+                and selected["epochStartDaa"] == base and selected["weight"] == row["weight"]
+                and same(selected["availableSompi"], available), "inconsistent model reward room")
+        held = selected["availableBlockUnits"]
+        units = row["availableBlockUnits"]
+        if not total:
+            require(held is units is None, "unexpected model cap during bootstrap")
+        else:
+            prior = share((cp["daa"]-base+1)*UNIT, numerator, total)
+            require(gate.uint(held) and held <= prior, "wrong selected block room")
+            if rolling:
+                require(units is None, "quoted across allocation boundary")
+            else:
+                increase = share((cp["nowDaa"]-base+1)*UNIT, numerator, total)-prior
+                # When the selected room is zero, the exact outstanding reserve is not exposed.
+                require(gate.uint(units) and held <= units <= held+increase
+                        and (not held or units == held+increase), "wrong candidate block room")
+    mode = "rollPending" if rolling else "bootstrap" if not total else "funded"
+    return dict(mode=mode, selectedWeightSum=e["sumA"], selectedRewardRoomSompi=available,
+                candidateBlockUnits=units, oneLeadBlockFits=None if units is None else units >= UNIT)
+
+
+def bond_window(view, cp, collateral):
+    """Per-dimension differences only. Joint limits and per-claim terms still apply."""
+    require(view["kind"] == "palwBondBudget" and same(view["version"], 1) and view["engine"] is True
+            and view["bond"] == c.REGISTRANT_BOND and same(view["capitalSompi"], collateral)
+            and view["nowDaa"] == cp["nowDaa"] and type(view["withdrawalHeld"]) is bool
+            and same(view["fence"], dict(status="active", fromDaa=START, allocationFromDaa=START,
+                                         allocationEpoch=epoch(cp["nowDaa"]))), "wrong bond budget")
+
+    def vector(doc):
+        fields = ("claims", "rewardSompi", "blockUnits", "roundRights")
+        require(all(gate.uint(doc[k]) for k in fields), "invalid bond dimension")
+        return dict({k: doc[k] for k in fields}, finalWeight=amount(doc["finalWeight"]))
+
+    caps = vector(view["caps"])
+    window = view["window"]
+    fields = ("openClaims", "latestReleaseDaa", "liabilityHoldUntil", "openLiabilitySompi", "openFinalWeight")
+    if window is None:
+        require(all(view[k] is None for k in fields), "partial bond window")
+        used = dict.fromkeys(caps, 0)
+    else:
+        used = vector(window)
+        require(all(gate.uint(view[k]) for k in fields[:3]), "invalid bond release or open count")
+        for key in fields[3:]:
+            amount(view[key])
+        if (view["openClaims"] or view["liabilityHoldUntil"] > cp["nowDaa"]
+                or (any(used.values()) and view["latestReleaseDaa"] > cp["nowDaa"])):
+            require(view["withdrawalHeld"], "missing bond withdrawal hold")
+    # A pending payment may have no known release DAA. Never present MAX as an ETA.
+    release = view["latestReleaseDaa"]
+    return dict(used=used, caps=caps, remaining={k: max(0, caps[k]-used[k]) for k in caps},
+                withdrawalHeld=view["withdrawalHeld"], openClaims=view["openClaims"],
+                releaseUnknown=release == UNKNOWN_RELEASE, latestReleaseDaa=None if release == UNKNOWN_RELEASE else release,
+                liabilityHoldUntil=view["liabilityHoldUntil"])
+
+
+def sample(peer, cp, model, bond_amount):
+    """Called inside the stable peer/epoch checks of assignment_follow.collect."""
+    tx, idx = c.REGISTRANT_BOND.split(":")
+    facts = peer.call("getPalwProducerFacts", dict(classId=c.CLASS, withBond=True,
+                      bondTransactionId=tx, bondIndex=int(idx)))
+    require(facts["available"] is facts["bondKnown"] is True and facts["isBaseClass"] is False
+            and facts["chainPoint"] == cp["block"] and facts["daaScore"] == cp["virtualDaa"]
+            and facts["classId"] == model["model"] == c.CLASS
+            and facts["artifactRoot"] == model["registeredTirInventoryRoot"] == c.INVENTORY
+            and model["activeContainerRegistrantBond"] == c.REGISTRANT_BOND
+            and same(model["containerBinding"], dict(containerRoot=c.CONTAINER, boundDaa=31891))
+            and c.REGISTRANT_BOND in facts["lockedBondOutpoints"] and gate.digest64(facts["bondOperatorId"])
+            and gate.uint(facts["bondCollateral"]) and 0 < facts["bondCollateral"] <= bond_amount
+            and gate.uint(facts["bondProducerFloorShortfall"]), "different producer, collateral or chain point")
+    capital.registrant_key(facts)
+    reason = facts["notReadyReason"]
+    require(type(model["miningAuthorized"]) is bool and isinstance(reason, str)
+            and (reason or facts["bondProducerFloorShortfall"] == 0),
+            "inconsistent producer verdict")
+    room = allocation(cp, model, capital._view(peer, "model-allocation", ""))
+    budget = bond_window(capital._view(peer, "bond-budget", c.REGISTRANT_BOND), cp, facts["bondCollateral"])
+    return dict(room=room, bondWindow=budget, operator=facts["bondOperatorId"], collateralSompi=facts["bondCollateral"],
+                producerFloorShortfallSompi=facts["bondProducerFloorShortfall"],
+                committedSompi=amount(facts["bondCommitted"]), claimExposureSompi=amount(facts["bondClaimExposure"]),
+                producerDaa=facts["daaScore"], producerHold=reason, miningAuthorized=model["miningAuthorized"],
+                jobVerified=False, workerVerified=False, signingAuthorized=False)

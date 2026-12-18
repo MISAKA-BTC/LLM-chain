@@ -110,5 +110,13 @@ class AssignmentFollow(TestCase):
         self.assertTrue(result["acceptanceVerified"])
         self.assertFalse(result["cliAcknowledged"] or result["resendAuthorized"])
         self.assertEqual(result["state"]["phase"],"pending")
+        def review():
+            return f.collect(SimpleNamespace(db=db),peers,observe=lambda:deepcopy(live),inspect_producer=True)
+        sample = dict(jobVerified=False, producerHold="still held")
+        with patch.object(f, "sample", return_value=sample) as probe:
+            self.assertEqual(review()["state"]["producer"], sample)
+            self.assertEqual(probe.call_count, 4)
+        with patch.object(f, "sample", side_effect=lambda peer, *_: dict(sample, index=peers.index(peer))):
+            self.assertRaisesRegex(ValueError, "different assignment readers", review)
         peers[-1].call.return_value["outpoints"][2]["amount"] -= 1
         self.assertRaisesRegex(ValueError,"different assignment readers",run)

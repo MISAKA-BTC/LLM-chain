@@ -1,0 +1,88 @@
+"""T12 1.7B allocation and registrant checks, no signatures or transaction submission."""
+from unittest import TestCase
+from unittest.mock import patch
+
+import testnet12_mad2_producer as p
+
+
+class Producer(TestCase):
+    def setUp(self):
+        self.cp = dict(daa=31360, virtualDaa=31360, nowDaa=31361, block="10"*64)
+        fence = dict(status="active", fromDaa=18400, allocationFromDaa=18400, allocationEpoch=18)
+        self.row = dict(model=p.c.CLASS, epoch=18, weight="2", availableSompi=95, reservedSompi=5,
+                        cPermille=1000, coefficientSource="commonAdmissionEpoch", availableBlockUnits=1500000)
+        self.view = dict(kind="palwModelAllocation", version=1, engine=True, allocationRollPending=False,
+                         tipBlock=self.cp["block"], nowDaa=31361, blockUnitsPerBlock=p.UNIT, fence=fence,
+                         truncated=False, modelCount=1, models=[self.row],
+                         epoch=dict(index=18, startDaa=31360, sumA="2", accruedSompi=100), nextAllocationEpochDaa=32080)
+        self.selected = dict(epoch=18, epochStartDaa=31360, weight="2", availableSompi=95, availableBlockUnits=500000)
+        self.model = dict(selectedAllocationEpoch=18, nextAllocationBoundaryDaa=32080,
+                          selectedEpochAllocation=self.selected)
+        self.used = dict(claims=0, blockUnits=0, rewardSompi=25, roundRights=0, finalWeight="0")
+        self.budget = dict(kind="palwBondBudget", version=1, engine=True, bond=p.c.REGISTRANT_BOND, capitalSompi=400,
+                           fence=fence, nowDaa=31361, withdrawalHeld=True, caps=dict(self.used, claims=10, rewardSompi=100),
+                           window=self.used, openClaims=0, latestReleaseDaa=(1<<64)-1, liabilityHoldUntil=0,
+                           openLiabilitySompi="0", openFinalWeight="0")
+
+    def check(self):
+        return p.allocation(self.cp, self.model, self.view)
+
+    def test_selected_and_candidate_differ_by_accrual(self):
+        self.assertTrue(self.check()["oneLeadBlockFits"])
+        for n in (0, 500000, 1499999, 1500001, True):
+            with patch.dict(self.row, availableBlockUnits=n):
+                self.assertRaises(ValueError, self.check)
+
+    def test_bootstrap_and_no_share_are_distinct(self):
+        self.row["model"] = "22"*64
+        self.model["selectedEpochAllocation"] = None
+        self.assertFalse(self.check()["oneLeadBlockFits"])
+        self.view.update(models=[], modelCount=0)
+        self.view["epoch"]["sumA"] = "0"
+        self.assertEqual(self.check()["mode"], "bootstrap")
+        self.assertIsNone(self.check()["oneLeadBlockFits"])
+
+    def test_epoch_roll_cannot_carry_previous_room(self):
+        self.cp.update(daa=32079, virtualDaa=32079, nowDaa=32080)
+        self.view.update(nowDaa=32080, allocationRollPending=True)
+        self.view["fence"]["allocationEpoch"] = 19
+        self.assertRaises(ValueError, self.check)
+        self.row["availableBlockUnits"] = None
+        self.assertEqual(self.check()["mode"], "rollPending")
+        self.assertIsNone(self.check()["oneLeadBlockFits"])
+
+    def test_wrong_profile_roster_and_reward(self):
+        for target, change in ((self.view, dict(truncated=True)), (self.view, dict(tipBlock="33"*64)),
+                               (self.view, dict(modelCount=2, models=[self.row]*2)),
+                               (self.row, dict(cPermille=300)), (self.row, dict(reservedSompi=0)),
+                               (self.selected, dict(availableSompi=94)), (self.row, dict(epoch=17)),
+                               (self.selected, dict(weight="3")), (self.view["epoch"], dict(sumA="3"))):
+            with patch.dict(target, change):
+                self.assertRaises(ValueError, self.check)
+
+    def test_separate_reservation_and_block_units(self):
+        self.view["epoch"]["sumA"] = "4"
+        self.view["models"].append(dict(self.row, model="22"*64))
+        self.view["modelCount"] = 2
+        self.row.update(availableSompi=45, availableBlockUnits=500000)
+        self.selected.update(availableSompi=45, availableBlockUnits=0)
+        self.assertEqual(self.check()["selectedRewardRoomSompi"], 45)
+        self.assertFalse(self.check()["oneLeadBlockFits"])
+        self.row.update(availableBlockUnits=500001)
+        self.assertRaises(ValueError, self.check)
+
+    def test_unknown_payment_boundary_is_not_zero_or_release_date(self):
+        w = p.bond_window(self.budget, self.cp, 400)
+        self.assertTrue(w["withdrawalHeld"] and w["releaseUnknown"])
+        self.assertIsNone(w["latestReleaseDaa"])
+        self.assertEqual(w["remaining"]["rewardSompi"], 75)
+        for changes in (dict(withdrawalHeld=False), dict(capitalSompi=399), dict(window=None), dict(nowDaa=32080)):
+            with patch.dict(self.budget, changes):
+                self.assertRaises(ValueError, p.bond_window, self.budget, self.cp, 400)
+
+    def test_open_liability_survives_issuance_window(self):
+        self.budget.update(latestReleaseDaa=31361, withdrawalHeld=False)
+        self.assertFalse(p.bond_window(self.budget, self.cp, 400)["releaseUnknown"])
+        for changes in (dict(openClaims=1), dict(liabilityHoldUntil=31362)):
+            with patch.dict(self.budget, changes):
+                self.assertRaises(ValueError, p.bond_window, self.budget, self.cp, 400)
