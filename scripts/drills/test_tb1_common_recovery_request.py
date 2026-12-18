@@ -492,6 +492,14 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertEqual(result['complete'], 1)
             self.assertEqual(tuple(result[k] for k in ('exactVssAnchors','fullStageTransportRoom','both')), counts)
         self.assertEqual(r.vss_inclusion_windows(rounds, 0, samples[1:], phases)['complete'], 0)
+        # One extra slot in the last phase gives enough capacity without an exact Ready.
+        for row in rounds.values():
+            row['vssAndFreezeBlue'][4] = 98
+        samples = [(None, blue, 0, 0) for blue in range(99, -1, -1) if blue != 98]
+        result = r.vss_inclusion_windows(rounds, 0, samples, phases)
+        self.assertEqual(result['fullStageTransportRoom'], 2)
+        self.assertEqual(result['exactVssAnchors'], 1)
+        self.assertEqual(result['both'], 1)
 
     def test_joint_ready_checks_exact_cuts_open_interval_and_exclusive_daa(self):
         rounds = dict(EXEC=dict(vssAndFreezeBlue=[0, 0, 0, 0, 4, 6], releaseFromDaa=103),
@@ -518,10 +526,17 @@ class CommonRecoveryTest(unittest.TestCase):
 
     def test_original_room_waits_for_certificate_daa_and_separate_original(self):
         rows = [(None, i, i // 2, 1000 * i) for i in range(12)]
-        # DAA 3 first occurs at index 6. Batch at 7, publication at 8.
-        self.assertEqual(r.original_intake_room(rows, 0, 10, 3, 5), 1000)
-        self.assertIsNone(r.original_intake_room(rows, 0, 9, 3, 5))
-        self.assertIsNone(r.original_intake_room(rows, 0, 10, 3, 4))
+        # Freeze at 6, batch at 7, certificate at 8, observation at 9, Original at 10.
+        self.assertEqual(r.original_intake_room(rows, 0, 11, 3, 5), 1000)
+        self.assertIsNone(r.original_intake_room(rows, 0, 10, 3, 5))
+        self.assertIsNone(r.original_intake_room(rows, 0, 11, 3, 4))
+
+    def test_original_waits_for_authenticated_child_even_when_blue_jumps(self):
+        rows = [(None, i * 3, i, 1000 * i) for i in range(10)]
+        self.assertIsNone(r.original_intake_room(rows, 0, 8, 1, 7))
+        self.assertEqual(r.original_intake_room(rows, 0, 9, 1, 7), 1000)
+        rows[7] = (None, 21, 7, 7950)
+        self.assertEqual(r.original_intake_room(rows, 0, 9, 1, 7), 50)
 
     def test_panel_publication_after_original_slot(self):
         rows = [(None, i, i // 2, 1000 * i) for i in range(23)]
@@ -537,14 +552,14 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(project(25)['complete'], 0)
         self.assertEqual(project(26)['minExecCloseToFinalDaa'], 25 // 2 - 4 // 2)
         self.assertGreater(review()['insufficientSuffix'], 0)
-        # Earliest EXEC publication at row 10; the last Original can land at row 15.
+        # EXEC certificate at 10, observation at 11, last Original at 15.
         history = [(None, i, i // 2, 1000 * i) for i in reversed(range(26))]
         def with_miner(ms):
             return r.joint_ready_projection(rounds, 0, 0, history, panel_replay_ms=2000,
                                             miner_execution_ms=ms)['postFinalTiming']
-        self.assertEqual(with_miner(5000)['complete'], 1)
-        self.assertEqual(with_miner(5001)['complete'], 0)
-        self.assertGreater(with_miner(5001)['insufficientMinerRoom'], 0)
+        self.assertEqual(with_miner(4000)['complete'], 1)
+        self.assertEqual(with_miner(4001)['complete'], 0)
+        self.assertGreater(with_miner(4001)['insufficientMinerRoom'], 0)
         rounds['PANEL']['deadlineExclusiveDaa'] = 11
         self.assertGreater(review()['expired'], 0)
         rounds['PANEL']['releaseFromDaa'] = 8

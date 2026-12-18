@@ -119,14 +119,17 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, s: &Value, committee:
         seats.push(json!({"tb1Seat":i,"bond":key,"collateralSompi":collateral,"reservedSompi":src.reserved,"sequence":src.sequence,"clocks":clocks}));
     }
     assert_eq!(&used, committee);
-    let preview = preview(p, state, &coins, roster_seats.try_into().unwrap(), keys.try_into().unwrap());
-    json!({"preview":preview,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
+    let seats4 = roster_seats.try_into().unwrap();
+    let keys4 = keys.try_into().unwrap();
+    let baseline = preview(p, state, &coins, seats4, keys4, false);
+    let paid = preview(p, state, &coins, seats4, keys4, true);
+    json!({"preview":baseline,"paidPreview":paid,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
         "ordersPerClock":2,"seats":seats,"actualReservations":0})
 }
 
 // Unsigned historical preview only. The synthetic anchor, suite and non-PANEL
 // policies are not valid operational inputs. Never emit a request or signature.
-fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, seats: [CommonRoleSeat; 4], keys: [Hash64; 4]) -> Value {
+fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, seats: [CommonRoleSeat; 4], keys: [Hash64; 4], paid: bool) -> Value {
     use kaspa_consensus_core::{
         palw_gc2::capacity_v1::CapacityAnchorV1,
         palw_tb1::{
@@ -175,11 +178,20 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     // Both axes are added. Keep PANEL publication before EXEC, ROLE
     // publication after EXEC freeze, and DAA release windows disjoint.
     let mut plan = overlapping.clone();
-    for (round, (offsets, begin, end)) in plan.rounds.iter_mut().zip([
+    // Fixed before replay. Compare the capacity-only baseline to a clock
+    // with two selected edges per DAA and no assumption of a longer Final window.
+    let schedule = if paid {
+        [
+            ([208, 272, 304, 336, 368, 392], 198, 205),
+            ([32, 96, 128, 160, 192, 410], 207, 215),
+            ([424, 488, 520, 552, 584, 608], 312, 344),
+        ]
+    } else { [
         ([208, 272, 304, 336, 368, 392], 136, 168),
         ([32, 96, 128, 160, 192, 544], 184, 216),
         ([408, 472, 504, 536, 568, 592], 232, 264),
-    ]) {
+    ] };
+    for (round, (offsets, begin, end)) in plan.rounds.iter_mut().zip(schedule) {
         round.vss_and_freeze_blue = offsets.map(|n| b + n);
         round.release_from_daa = d + begin;
         round.deadline_exclusive_daa = d + end;
@@ -188,7 +200,7 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
         next_suite: plan.suite,
         next_schedule: CommonRecovery::schedule(&plan),
         service_from_daa: d + 16,
-        service_until_exclusive: d + 288,
+        service_until_exclusive: d + if paid { 368 } else { 288 },
         evidence_until_exclusive: d + 512,
         exposure_sompi: TB1,
         max_candidates: 4,
@@ -227,7 +239,19 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     let input = packet(&request);
     let read = |o: &TransactionOutpoint| coins.get(format!("{}:{}", o.transaction_id, o.index).as_str()).copied();
     let mut ids = BTreeSet::new();
+    let latest_open = request.plan.rounds[0].release_from_daa - 1;
+    let panel = request.plan.rounds[1].release_from_daa;
+    let mut limits = BTreeSet::new();
     for params in [p, &configured] {
+        let clock = params.palw_winner_court_clock.unwrap();
+        let policy = params.palw_post_final_policy_at(latest_open).unwrap();
+        let terms = policy.terms(latest_open, clock, policy.max_reward_sompi).unwrap();
+        assert_eq!(panel <= terms.last_final_daa, paid);
+        let hard = terms.latest_adjudication_daa(clock).unwrap();
+        assert!(terms.fits(latest_open, terms.last_final_daa + 1, hard, clock));
+        assert!(!terms.fits(latest_open, terms.last_final_daa, hard, clock));
+        assert!(!terms.fits(latest_open, terms.last_final_daa + 1, hard - 1, clock));
+        limits.insert((terms.last_final_daa - latest_open, hard - latest_open));
         let mut clash = request.clone();
         clash.plan = overlapping.clone();
         clash.terms.next_schedule = CommonRecovery::schedule(&clash.plan);
@@ -272,6 +296,8 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
         assert!(preview_request(&packet(&wrong), params, state, Some((d, b)), read).is_err());
     }
     assert_eq!(ids.len(), 1);
+    assert_eq!(limits.len(), 1);
+    let (width, hard) = limits.pop_first().unwrap();
     let policy = p.palw_tb1_stage_capacity_policy().unwrap();
     let mut rounds = json!({});
     let mut phases = json!({});
@@ -281,6 +307,7 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
             "releaseFromDaa":r.release_from_daa-d,"deadlineExclusiveDaa":r.deadline_exclusive_daa-d});
         phases[*purpose] = json!(policy.phases[i]);
     }
-    json!({"syntheticSchedule":true,"relativeRounds":rounds,"stagePolicy":policy.id(),"phases":phases,"partition":policy.partition,"actualAnchorChecked":false,"sameRulesetAndApprovalId":true,
+    json!({"paidLimits":{"finalDaa":width,"adjudicationDaa":hard,"panelCanOpenByLatestFinal":paid},
+        "serviceUntilExclusive":request.terms.service_until_exclusive-d,"syntheticSchedule":true,"relativeRounds":rounds,"stagePolicy":policy.id(),"phases":phases,"partition":policy.partition,"actualAnchorChecked":false,"sameRulesetAndApprovalId":true,
         "maxCandidatesWithin4096":lo,"profilesChecked":2,"positiveCases":4,"negativeCases":24,"overlapRejected":true})
 }

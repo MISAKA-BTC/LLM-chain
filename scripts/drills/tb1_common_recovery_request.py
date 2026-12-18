@@ -878,7 +878,7 @@ def vss_inclusion_windows(rounds, origin_blue, samples, phases):
         start, end = w['afterBlue']-origin_blue, w['throughBlue']-origin_blue
         if start < 0 or end <= start:
             return dict(available=False, reason='preparation already started or cuts are unordered')
-        exact.add(start)  # exchange, complaint, reveal and consistency transcript anchors
+        exact.update((start, end))  # All four transcript anchors and the exact Ready cutoff.
         load = carrier_load(1, w['payloadBytesPerRecord'])
         row = phases[p][phase]
         per_block = min(row[0] // load['computeMass'], row[1] // load['transientMass'], row[4] // w['payloadBytesPerRecord'])
@@ -1000,7 +1000,7 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                 originalIntake=dict(incompletePanelSuffix=panel_suffix, missingPanelCloseBlue=panel_missing,
                                     noOriginalSlot=no_intake, withSlot=len(room_ms),
                                     minHeaderRoomMs=min(room_ms, default=None),
-                                    assumption='Earliest certificate, batch and publication; excludes Panel DAA, '
+                                    assumption='Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, '
                                                'funding, registration expiry, traffic and signature/network delay.'),
                 postFinalTiming=None if panel_replay_ms is None else dict(
                     panelReplayMs=panel_replay_ms, complete=len(final_offsets),
@@ -1025,20 +1025,22 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
 
 
 def original_intake_room(rows, close, panel, release, expiry):
-    """Earliest possible EXEC publication to last eligible Original on an observed branch."""
-    publication = earliest_publication(rows, close, release, expiry, panel - 1)
+    """RFC-0006 §6.1: a child authenticates EXEC before a later Original."""
+    # A certificate at panel-2 leaves only its observing child before close.
+    # That child cannot also carry the miner's response to its own header.
+    publication = earliest_publication(rows, close, release, expiry, panel - 2)
     if publication is None:
         return None
-    return rows[panel - 1][3] - rows[publication][3]
+    return rows[panel - 1][3] - rows[publication + 1][3]
 
 
 def earliest_publication(rows, close, release, expiry, end):
-    """First certificate, batch and publication on oldest-first rows, before end index."""
-    for cert in range(close + 4, end - 2):
-        parent = rows[cert - 1]
-        if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or rows[cert][2] < release:
+    """First freeze carrier, batch and certificate on oldest-first rows, before end index."""
+    for freeze in range(close + 4, end - 2):
+        parent = rows[freeze - 1]
+        if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or rows[freeze][2] < release:
             continue
-        publication = cert + 2
+        publication = freeze + 2
         return publication if rows[publication][2] < expiry else None
     return None
 
