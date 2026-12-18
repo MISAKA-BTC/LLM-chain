@@ -1,0 +1,162 @@
+{
+  "live": {
+    "balancesUnchanged": true,
+    "captureSha256": "b9e70cb4397948b75bfb35daecd2472417bc60c2e0a4082a60cac32ae229986e",
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "voting": null
+      }
+    },
+    "observedAt": "2026-12-18T18:56:23+09:00",
+    "peers": 3,
+    "registration": null,
+    "selectedBlock": "b9d28ee1495c3206fa427d5d0e2514cca39f1eb749f25d9a6ac238bc8b600a2c18570bd05cdd17a4e5ad227db21c2366c0beeb5636f1edc47dc19b57b2578e2d",
+    "selectedDaa": 31949
+  },
+  "macTests": 272,
+  "network": "testnet-12",
+  "plannedSuccessor": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "remainingMeaning": "Bytes after apparent DB and seat sizes, host reserve and 512 MiB allowance. Recheck when stopped.",
+  "scope": "Read-only ordinary service, executable, launcher, ledger layout, helper and space checks. New unit overrides reconstructed in memory. Recovery tests used synthetic data. No live backups, installation, activation, signatures, transactions or votes during this inspection.",
+  "serviceChecks": {
+    "checked": "2026-12-18T18:56:08+09:00",
+    "probeSha256": "0be2e3600ace46a84ab4f086f20a050988e3bc0f4de9fc9f156b5bf5984be8bc",
+    "samples": [
+      {
+        "bytesDb": 6171539263,
+        "bytesSeat": 1605035,
+        "floor": 12884901888,
+        "free": 172662796288,
+        "launcher": "4dae01cfd1a192573104110aff056cc09ab232d1dc8ca17a6550e679e0ab636a",
+        "ledger": true,
+        "ordinarySha256": "dd00024468dbde0a7ac7bfd088d5e33cec8242189368f7a772d1349ba90a2a7c",
+        "paths": 14,
+        "preview": "1b2f71f0bfa2a28faf812195c8461e18194bc1c257c34199a7cff3b2db481e46",
+        "remaining": 153067879190,
+        "slot": 0,
+        "stable": true,
+        "state": "active",
+        "tools": true,
+        "unit": "misaka-t12-node0.service"
+      },
+      {
+        "bytesDb": 5976208546,
+        "bytesSeat": 12799373,
+        "floor": 12884901888,
+        "free": 133566734336,
+        "launcher": "cae3fc6b6c63574b82a665d8c67f71c52f80aed7a579470061e02340b46623ab",
+        "ledger": true,
+        "ordinarySha256": "4f3b4db9e726a3a706b921c9de93a5ff4cf6c9bdeed43b7a0159cbe54a6d8bbe",
+        "paths": 11,
+        "preview": "0d64ca4b4e84c9d62026abe936cb14dc29758040c62b9a7510b0875b680bb2b0",
+        "remaining": 114155953617,
+        "slot": 2,
+        "stable": true,
+        "state": "active",
+        "tools": true,
+        "unit": "misaka-t12-seat7.service"
+      },
+      {
+        "bytesDb": 5572367340,
+        "bytesSeat": 25595125,
+        "floor": 68719476736,
+        "free": 141384159232,
+        "launcher": "a0c9547846176129fd3b60f5539ee2a455367f148716f1149ff8e91849e6074d",
+        "ledger": true,
+        "ordinarySha256": "d2d2c08d2e09258c5c7556e138d25c9aaea4e7a5ec40e5b1c4d092c868142223",
+        "paths": 15,
+        "preview": "43c35f7f1ecd8ea3875462f62e8003cb966c6fdc5fb1d0c236341093d53135f8",
+        "remaining": 66529849119,
+        "slot": 1,
+        "stable": true,
+        "state": "inactive",
+        "tools": true,
+        "unit": "misaka-t12-seat5.service"
+      },
+      {
+        "bytesDb": 6838317296,
+        "bytesSeat": 405,
+        "floor": 12884901888,
+        "free": 100642820096,
+        "launcher": "7c6e496fd5a755015a06dd5a18d6930d5b464752049d3913b106d2541a8ad380",
+        "ledger": false,
+        "ordinarySha256": "cdb7ba12d897f1612b156f1984b3136b9b87caad76130e3d47959d82c1ffba0a",
+        "paths": 19,
+        "preview": "3c111a2452a702d5d032ca38a7fcae20df7b9d976e897ba65fcc0f727e261f1e",
+        "remaining": 80382729595,
+        "slot": 3,
+        "stable": true,
+        "state": "active",
+        "tools": true,
+        "unit": "kaspad-t12.service"
+      }
+    ]
+  },
+  "source": "94641dd1dd94165a7c01b62f4f2ae5e3b045da2f",
+  "watch": {
+    "checked": "2026-12-18T18:56:12+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 31949,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "b9d28ee1495c3206fa427d5d0e2514cca39f1eb749f25d9a6ac238bc8b600a2c18570bd05cdd17a4e5ad227db21c2366c0beeb5636f1edc47dc19b57b2578e2d"
+      },
+      {
+        "daa": 31949,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "b9d28ee1495c3206fa427d5d0e2514cca39f1eb749f25d9a6ac238bc8b600a2c18570bd05cdd17a4e5ad227db21c2366c0beeb5636f1edc47dc19b57b2578e2d"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 31949,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "b9d28ee1495c3206fa427d5d0e2514cca39f1eb749f25d9a6ac238bc8b600a2c18570bd05cdd17a4e5ad227db21c2366c0beeb5636f1edc47dc19b57b2578e2d"
+      }
+    ]
+  }
+}

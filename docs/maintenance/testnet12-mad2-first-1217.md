@@ -1,5 +1,11 @@
 # Testnet12 初回委員登録の復旧判定
 
+[12月18日 18:56 JST　初回登録前の切替・復旧準備](testnet12-palw-sessions-1218.md#cutover334)　通常版の稼働3台で選択DAA 31,949が一致。認可0/7。4台で現行の起動設定と統合版への変更案を照合。初回登録前は次の手順を使う。
+
+1. Linux配布物・4台復帰・通常版の観測と発効案を照合する。各ホストで [observe](../../scripts/ops/testnet12_mad2_unit.py) に integrated=False を指定。既存の委員鍵、署名・投票・予約・送信の記録を別管理し、DBと一緒に巻き戻さない。
+2. 正常停止した各台で[関連データ保存](../../scripts/drills/testnet12_stopped_seat_backup.sh)の第2引数に 7ad4e4638 を指定。[DB保存](../../scripts/drills/testnet12_stopped_db_backup.py)にはseat5で64 GiB、他は12 GiBの予備領域を指定。[同一停止世代の照合](../../scripts/ops/testnet12_recovery_pair.py)に --source 7ad4e4638f3aba175d4fbdded8594f1297669093 を渡す。機別に両方のパス・manifestSha256・pairSha256を独立に記録。ビルド中の停止を流用しない。
+3. 発効前に戻す場合は発効境界を越えていないことを先に確認。通常版の設定に戻してから、同じ --source と保存した --expected-pair および --check-restored で停止ファイルを再照合する。発効済み・選択枝不明・新規取引ありの場合に旧版を自動起動しない。統合版で進む場合は新設定の読込と実際のプロセスを各台で再検査し、発効と初回署名の確認を続ける。
+
 [12月18日 18:50 JST　初回配賦の受理確認](testnet12-palw-sessions-1218.md#receipt333)　登録・投票の取引と初回配賦は別に送信する。配賦のCLI応答消失時は原本で受理を確認し、再送しない。
 
 [12月18日 18:35 JST　初回配賦の記録と復旧](testnet12-palw-sessions-1218.md#assignment331)　採択後の初回配賦でIBM側でも提案・投票の原本と受理を照合する。再試行は同じ依頼と完了済みの記録に限る。

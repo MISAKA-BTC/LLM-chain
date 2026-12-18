@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 18:56 JST　初回登録前の切替・復旧準備](docs/maintenance/testnet12-palw-sessions-1218.md#cutover334)　統合版完成後に4台の復帰と選択枝を照合。現行7ad4e4638を復旧元に、実際の停止世代ごとにDBと起動設定を保全する。
+
 [12月18日 18:50 JST　初回配賦の受理確認](docs/maintenance/testnet12-palw-sessions-1218.md#receipt333)　決定照合後に専用入力で配賦を準備し、既存の署名済み原本を一度だけ送る。4台で受理、釣銭、配賦実効化と実際の報酬枠を確認する。
 
 [12月18日 18:38 JST　Linux回帰](docs/maintenance/testnet12-palw-sessions-1218.md#coverage332)　リモート採掘32件、Linux配布版3本の識別子とハッシュ、ビルド用ノード復帰、4台一致を順に確認する。 [試験結果](docs/evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)

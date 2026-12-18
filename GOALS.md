@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 18:56 JST　初回登録前の切替・復旧準備](docs/maintenance/testnet12-palw-sessions-1218.md#cutover334)　委員の監視は4台、通常版の稼働は3台。初回登録・モデル投票・採掘認可は未成立。
+
 [12月18日 18:50 JST　初回配賦の受理確認](docs/maintenance/testnet12-palw-sessions-1218.md#receipt333)　1.7Bの署名済み取引と選択枝の受理記録を実測。資本配賦の送信と実効化は模擬試験済み、公開未実証。
 
 [12月18日 18:38 JST　Linux回帰](docs/maintenance/testnet12-palw-sessions-1218.md#coverage332)　統合候補のLinux回帰295/327件が成功。残る32件はリモート採掘関連。公開側は通常版を継続。 [試験結果](docs/evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)

@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 18:56 JST　初回登録前の切替・復旧準備](testnet12-palw-sessions-1218.md#cutover334)　通常版3台で選択DAA 31,949が一致。起動設定の予行は4台。委員未登録、認可0/7。
+
 [12月18日 18:50 JST　初回配賦の受理確認](testnet12-palw-sessions-1218.md#receipt333)　通常版3台で選択DAA 31,946が一致。1.7Bの紐付け取引を選択親以外から復元。認可0/7。
 
 [12月18日 18:38 JST　Linux回帰](testnet12-palw-sessions-1218.md#coverage332)　公開3台がDAA 31,942で一致。Linux統合候補は295件合格。未配備。 [試験結果](../evidence/palw/testnet12-fence-30835-rc1/linux-coverage-332.json)
