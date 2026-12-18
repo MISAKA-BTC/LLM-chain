@@ -1,0 +1,121 @@
+"""Replay relative test windows on agreed selected headers. Never construct a certificate."""
+from bisect import bisect_left
+from collections import Counter
+import gzip
+from itertools import pairwise
+import json
+from pathlib import Path
+import sys
+
+from tb1_common_recovery_request import (ADOPTED_STAGE_POLICY_ID, COMMON_SIGNATURE_BYTES,
+                                         earliest_publication, joint_ready_projection,
+                                         public_vss_shapes, reviewed_stage_policy,
+                                         original_intake_room, vss_inclusion_windows)
+from testnet12_public_fence_preflight import IDENTITY, digest64, require, uint, unique_object
+from testnet12_registrant_observation import digest
+
+
+def samples(inputs, point):
+    require(len(inputs) in (3, 4) and len({s["who"]["peer"] for s in inputs}) == len(inputs)
+            and all(s["who"]["peer"] and all(s["who"][k] == v for k, v in IDENTITY.items()) for s in inputs)
+            and all(s["data"] == inputs[0]["data"] for s in inputs), "inconsistent timing sources")
+    rows = inputs[0]["data"]
+    require(rows and rows[0][:3] == [point["block"], point["blue"], point["daa"]]
+            and all(digest64(h) and uint(b) and uint(d) and uint(t) for h, b, d, t in rows)
+            and len(set(x[0] for x in rows)) == len(rows)
+            and all(a[1] > b[1] and a[2] >= b[2] for a, b in zip(rows, rows[1:])), "wrong selected trace")
+    return rows
+
+
+def distribution(values):
+    if not values:
+        return None
+    ordered = sorted(values)
+    return dict(min=ordered[0], median=ordered[len(values)//2], max=ordered[-1])
+
+
+def project(report, inputs, *, stretch_percent=100):
+    native = report["native"]
+    preview = native["sharedSeats"]["preview"]
+    point = report["observation"]["point"]
+    require(preview["syntheticSchedule"] is True and native["parent"] == point["block"]
+            and native["copies"] == len(inputs), "different preview parent or peers")
+    recent = samples(inputs, point)
+    rounds = preview["relativeRounds"]
+    require(preview["stagePolicy"] == ADOPTED_STAGE_POLICY_ID, "unexpected stage policy")
+    reviewed_stage_policy(dict(publicationPolicy="TB1HCR01", maxOpenAssignments=3,
+                               partition=preview["partition"], phases=preview["phases"]),
+                          ADOPTED_STAGE_POLICY_ID, preview["maxCandidatesWithin4096"])
+    records = [n for _, n, _ in public_vss_shapes(COMMON_SIGNATURE_BYTES)]
+    require(uint(stretch_percent) and 100 <= stretch_percent <= 200, "unsupported diagnostic scale")
+    # Scaling is a timing sensitivity test only. The native previews use 100%.
+    if stretch_percent != 100:
+        rounds = {purpose: dict(vssAndFreezeBlue=[n*stretch_percent//100 for n in row["vssAndFreezeBlue"]],
+                                releaseFromDaa=row["releaseFromDaa"]*stretch_percent//100,
+                                deadlineExclusiveDaa=row["deadlineExclusiveDaa"]*stretch_percent//100)
+                  for purpose, row in rounds.items()}
+    vss = vss_inclusion_windows(rounds, 0, recent, preview["phases"])
+    joint = joint_ready_projection(rounds, 0, 0, recent)
+    rows = recent[::-1]
+    by_score = {r[1]: i for i, r in enumerate(rows)}
+    daas = [r[2] for r in rows]
+    ex, panel, role = [rounds[k] for k in ("EXEC", "PANEL", "ROLE")]
+    horizon = max(r["deadlineExclusiveDaa"] for r in rounds.values())
+    offsets = {n for r in rounds.values() for n in r["vssAndFreezeBlue"]}
+    require(min(offsets) > 5 and horizon > 0, "invalid relative cuts")
+    results = Counter()
+    intervals = []
+    for origin, (_, blue, daa, start) in enumerate(rows):
+        if daa + horizon > daas[-1] or blue + max(offsets) > rows[-1][1]:
+            break
+        end = bisect_left(daas, daa + horizon)
+        intervals.append(rows[end][3] - start)
+        if any(blue + n not in by_score for n in offsets):
+            results["skippedBlue"] += 1
+            continue
+        if origin + 5 >= by_score[blue + min(offsets)]:
+            results["noBindingRoom"] += 1
+            continue
+        if any(by_score[blue + hi]-by_score[blue + lo] < count for r in rounds.values()
+               for (lo, hi), count in zip(pairwise(r["vssAndFreezeBlue"][:5]), records, strict=True)):
+            results["vssTransport"] += 1
+            continue
+        a, p, r = [by_score[blue + item["vssAndFreezeBlue"][5]] for item in (ex, panel, role)]
+        ready = max(by_score[blue + x["vssAndFreezeBlue"][4]] for x in (ex, panel))
+        if ready + 1 >= a or daas[ready+1] >= daa + ex["releaseFromDaa"]:
+            results["noJointReady"] += 1
+        elif any(daas[i] >= daa + x["releaseFromDaa"] for i, x in ((a, ex), (p, panel), (r, role))):
+            results["lateFreeze"] += 1
+        elif original_intake_room(rows, a, p, daa + ex["releaseFromDaa"], daa + ex["deadlineExclusiveDaa"]) is None:
+            results["noOriginal"] += 1
+        elif any(earliest_publication(rows, i, daa + x["releaseFromDaa"], daa + x["deadlineExclusiveDaa"], end)
+                 is None for i, x in ((p, panel), (r, role))):
+            results["noPublication"] += 1
+        else:
+            results["timingOnly"] += 1
+    require(intervals and sum(results.values()) == len(intervals), "no complete timing window")
+    return dict(stretchPercent=stretch_percent, matchesNativeTestWindows=stretch_percent == 100,
+                peers=len(inputs), selectedHeaders=len(rows), traceSha256=digest(recent),
+                first=rows[0], last=rows[-1], skippedBlue=rows[-1][1]-rows[0][1]-len(rows)+1,
+                horizonDaa=horizon, complete=len(intervals), incomplete=len(rows)-len(intervals),
+                firstHold=dict(results), horizonHeaderMs=distribution(intervals), vss=vss, jointReady=joint,
+                actualDuties=False, actualTransactions=False)
+
+
+def compare(report, inputs):
+    result = project(report, inputs)
+    result["sensitivityOnly"] = []
+    for pct in (115, 125, 150, 160):
+        d = project(report, inputs, stretch_percent=pct)
+        result["sensitivityOnly"].append({k: d[k] for k in ("stretchPercent", "matchesNativeTestWindows", "horizonDaa",
+                                                           "complete", "firstHold", "vss")})
+    return result
+
+
+if __name__ == "__main__":
+    report = json.loads(Path(sys.argv[1]).read_bytes(), object_pairs_hook=unique_object)
+    peers = []
+    for filename in sys.argv[2:]:
+        with gzip.open(filename, "rt") as stream:
+            peers.append(json.load(stream, object_pairs_hook=unique_object))
+    print(json.dumps(compare(report, peers), indent=2))

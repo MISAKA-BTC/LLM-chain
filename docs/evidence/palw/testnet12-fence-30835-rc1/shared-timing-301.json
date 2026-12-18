@@ -1,0 +1,154 @@
+{
+  "stretchPercent": 100,
+  "matchesNativeTestWindows": true,
+  "peers": 3,
+  "selectedHeaders": 961,
+  "traceSha256": "de4154b16f34a6bce9093f13d5a5f64d25432f238d4a5a7448b40ab796402c23",
+  "first": [
+    "73abc326a22d3df5221db53767e7fbda1e304f25b084c93d7424d148cc6988deffb2d62a1987d8c66afc6f2b7b43ab35d75a0e2fad1540c822eba0e77f84deed",
+    128097,
+    31285,
+    1797480371082
+  ],
+  "last": [
+    "7dc6623a18267469beb2b54532fa8298d0c774f23a9db9dbae8ffbdaaf346a9a09767c1f37c1c4600ed1b39e1b42b0a9fc7c6f3110b414dac8841f51a363af0f",
+    129874,
+    31765,
+    1797558244802
+  ],
+  "skippedBlue": 817,
+  "horizonDaa": 264,
+  "complete": 434,
+  "incomplete": 527,
+  "firstHold": {
+    "skippedBlue": 434
+  },
+  "horizonHeaderMs": {
+    "min": 42169287,
+    "median": 42929845,
+    "max": 43417151
+  },
+  "vss": {
+    "available": true,
+    "complete": 618,
+    "insufficientSuffix": 343,
+    "exactVssAnchors": 0,
+    "fullStageTransportRoom": 0,
+    "both": 0,
+    "horizonBlue": 568,
+    "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+  },
+  "jointReady": {
+    "available": true,
+    "complete": 725,
+    "insufficientSuffix": 236,
+    "missingReadyCut": 531,
+    "noCandidateBeforeClose": 0,
+    "reachedReleaseDaa": 0,
+    "originalIntake": {
+      "incompletePanelSuffix": 22,
+      "missingPanelCloseBlue": 45,
+      "noOriginalSlot": 12,
+      "withSlot": 35,
+      "minHeaderRoomMs": 140010,
+      "assumption": "Earliest certificate, batch and publication; excludes Panel DAA, funding, registration expiry, traffic and signature/network delay."
+    },
+    "postFinalTiming": null,
+    "panelAfterIntakeSlot": {
+      "closeReachedReleaseDaa": 0,
+      "publishedInWindow": 30,
+      "insufficientSuffix": 5,
+      "expired": 0,
+      "maxCloseToPublicationHeaderMs": 8086695
+    },
+    "execCloseAfterTimelyReady": {
+      "missingCloseBlue": 80,
+      "reachedReleaseDaa": 0,
+      "withinScoreWindow": 114
+    },
+    "candidateBeforeRelease": 194,
+    "proposedReleaseDaaOffset": 136,
+    "minimumReleaseDaaOffsetCoveringEligibleSample": 113,
+    "scope": "Both Ready cutoff headers and a prospective joint receipt. Excludes votes, funding, actual inclusion, EXEC publication and prior VSS phase success."
+  },
+  "actualDuties": false,
+  "actualTransactions": false,
+  "sensitivityOnly": [
+    {
+      "stretchPercent": 115,
+      "matchesNativeTestWindows": false,
+      "horizonDaa": 303,
+      "complete": 356,
+      "firstHold": {
+        "skippedBlue": 356
+      },
+      "vss": {
+        "available": true,
+        "complete": 567,
+        "insufficientSuffix": 394,
+        "exactVssAnchors": 1,
+        "fullStageTransportRoom": 0,
+        "both": 0,
+        "horizonBlue": 653,
+        "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+      }
+    },
+    {
+      "stretchPercent": 125,
+      "matchesNativeTestWindows": false,
+      "horizonDaa": 330,
+      "complete": 302,
+      "firstHold": {
+        "skippedBlue": 302
+      },
+      "vss": {
+        "available": true,
+        "complete": 536,
+        "insufficientSuffix": 425,
+        "exactVssAnchors": 0,
+        "fullStageTransportRoom": 0,
+        "both": 0,
+        "horizonBlue": 710,
+        "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+      }
+    },
+    {
+      "stretchPercent": 150,
+      "matchesNativeTestWindows": false,
+      "horizonDaa": 396,
+      "complete": 170,
+      "firstHold": {
+        "skippedBlue": 170
+      },
+      "vss": {
+        "available": true,
+        "complete": 466,
+        "insufficientSuffix": 495,
+        "exactVssAnchors": 0,
+        "fullStageTransportRoom": 208,
+        "both": 0,
+        "horizonBlue": 852,
+        "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+      }
+    },
+    {
+      "stretchPercent": 160,
+      "matchesNativeTestWindows": false,
+      "horizonDaa": 422,
+      "complete": 118,
+      "firstHold": {
+        "skippedBlue": 118
+      },
+      "vss": {
+        "available": true,
+        "complete": 438,
+        "insufficientSuffix": 523,
+        "exactVssAnchors": 0,
+        "fullStageTransportRoom": 438,
+        "both": 0,
+        "horizonBlue": 908,
+        "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+      }
+    }
+  ]
+}

@@ -325,7 +325,7 @@ class CommonRecoveryTest(unittest.TestCase):
                 row[1] = 51000
             stages[8][5] = 607067
             schedule = plan['rounds'][purpose]
-            schedule.update(vssAndFreezeBlue=[100, 180, 240, 300, 360, 380+8*i],
+            schedule.update(vssAndFreezeBlue=[100, 180, 240, 300, 360, 380+9*i],
                             releaseFromDaa=250+5*i, deadlineExclusiveDaa=255+5*i)
         terms, opening = continuation(plan)
         profile = dict(partition=rows[0], phases=dict(EXEC=rows[1:10], PANEL=rows[10:19], ROLE=rows[19:]),
@@ -355,7 +355,7 @@ class CommonRecoveryTest(unittest.TestCase):
             errors = StringIO()
             with patch('sys.argv', args + ['--protected-block-mass', '1', '1']), redirect_stderr(errors), self.assertRaises(SystemExit):
                 r.main()
-            self.assertIn('adopted stage capacity table', errors.getvalue())
+            self.assertIn('authenticated stage capacity table', errors.getvalue())
             self.assertFalse(packet.exists())
             policy_patch = patch.object(r, 'ADOPTED_STAGE_POLICY_ID', plan['ruleset']['stagePolicyId'])
             policy_patch.start()
@@ -401,14 +401,14 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertIn('requires --role-continuation', errors.getvalue())
             self.assertFalse(packet.exists())
             opening_path = root / 'opening.borsh'
-            for gap in (7, 8):
+            for gap in (7, 8, 9):
                 candidate = json.loads(json.dumps(plan))
                 candidate_terms, candidate_opening = continuation(candidate, close_gap=gap)
                 opening_path.write_bytes(candidate_opening)
                 candidate_args = args.copy()
                 candidate_args[2] = save('rolling-plan', candidate)
                 candidate_args += ['--role-continuation', save('rolling-terms', candidate_terms), str(opening_path)]
-                if gap == 7:
+                if gap < 9:
                     with patch('sys.argv', candidate_args), redirect_stderr(errors), self.assertRaises(SystemExit):
                         r.main()
                     self.assertIn('successor rolling schedule cannot include a paid Original', errors.getvalue())
@@ -754,11 +754,11 @@ class CommonRecoveryTest(unittest.TestCase):
     def test_short_freeze_plan_needs_room_for_a_winning_original(self):
         plan = proposal()
         start = plan['rounds']['EXEC']['vssAndFreezeBlue'][5]
-        for gap, fits in [(7, False), (8, True)]:
+        for gap, fits in [(7, False), (8, False), (9, True)]:
             plan['rounds']['PANEL']['vssAndFreezeBlue'][5] = start + gap
             review = r.capacity_review(plan, short_freeze=True)['paidOriginalWindow']
-            self.assertEqual(review, dict(closeBlueGap=gap, minimumBlueGap=8, fitsEarliestOriginal=fits))
-        self.assertEqual(r.capacity_review(plan)['paidOriginalWindow']['minimumBlueGap'], 4)
+            self.assertEqual(review, dict(closeBlueGap=gap, minimumBlueGap=9, fitsEarliestOriginal=fits))
+        self.assertEqual(r.capacity_review(plan)['paidOriginalWindow']['minimumBlueGap'], 5)
 
     def test_short_depth_replay_waits_for_daa_and_an_extra_carrier_edge(self):
         samples = [(str(i), 2*i, int(i >= 4), i*1000) for i in reversed(range(6))]

@@ -1593,7 +1593,8 @@ def main():
                 raise ValueError(f"initial recovery or key binding cannot fit beside protected block Mass: "
                                  f"{packing['headroomAfterLargestCarrier'][label]}")
         if short and reviewing and not loads['paidOriginalWindow']['fitsEarliestOriginal']:
-            raise ValueError('short-freeze plan cannot include a paid Original before PANEL close (minimum blue gap 8)')
+            minimum = loads['paidOriginalWindow']['minimumBlueGap']
+            raise ValueError(f'short-freeze plan cannot include a paid Original before PANEL close (minimum blue gap {minimum})')
         timing = None
         if args.timing_rpc_port is not None:
             from contextlib import closing
