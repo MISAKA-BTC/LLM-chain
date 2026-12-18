@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 08:17 JST**　残りLinuxビルド・4台配備は各2回目標、分割時各3〜4回。登録の収録手順とTB1の世代交代を解決してから候補を固定する。[登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit582)と[配備計画・TB1の試算](docs/maintenance/testnet12-palw-sessions-1218.md#timing581)。
+
 **12月19日 08:03 JST**　初回登録の本文と受理rootの照合を修正。Macの一括検査と台帳復元が28件一致。次回Linux候補は未固定。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit576)と[公開4台での一括検査](docs/maintenance/testnet12-palw-sessions-1218.md#batch577)。
 
 **12月19日 07:48 JST**　残りLinuxビルドと4台配備は各2回を目標とし、旧Qwen移行の分割や新たな本体障害に予備1〜2回を見込む。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit571)と[残りの配備と分割条件](docs/maintenance/testnet12-palw-sessions-1218.md#rollout571)。

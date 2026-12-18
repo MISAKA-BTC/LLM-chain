@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 08:17 JST**　RC3の4台で初回委員未登録、認可0/7。TB1のBlue幅744は未採用。[登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit582)と[配備計画・TB1の試算](docs/maintenance/testnet12-palw-sessions-1218.md#timing581)。
+
 **12月19日 08:03 JST**　RC3の公開4台で委員未登録、採掘認可0/7。SmolLM2 1.7Bの開示は有効な決議がなく照合未成立。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit576)と[公開4台での一括検査](docs/maintenance/testnet12-palw-sessions-1218.md#batch577)。
 
 **12月19日 07:48 JST**　委員未登録、採掘認可0/7。最初の公開実証はSmolLM2 1.7Bから次Jobの無人開始まで。[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit571)と[残りの配備と分割条件](docs/maintenance/testnet12-palw-sessions-1218.md#rollout571)。

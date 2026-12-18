@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 08:17 JST**　通常CLIのPANEL公開後に必要な子を最短4個に訂正。関連180件成功。4世代の反復2条件に共通する固定幅なし。[登録の追跡](testnet12-mad2-first-1217.md#audit582)と[配備計画・TB1の試算](testnet12-palw-sessions-1218.md#timing581)。
+
 **12月19日 08:03 JST**　MacのCLI通常525件成功、既定除外2件。台帳照合関連12件成功。実機で4つのエラー時に部分出力なし。[初回登録の追跡](testnet12-mad2-first-1217.md#audit576)と[公開4台での一括検査](testnet12-palw-sessions-1218.md#batch577)。
 
 **12月19日 07:56 JST**　[初回登録の検査](testnet12-mad2-first-1217.md#roots574)に本文と受理rootの再計算を追加。MAD2関連460件成功。4台で過去の合流と先着の2区間を照合。公開での登録実績には含めない。
