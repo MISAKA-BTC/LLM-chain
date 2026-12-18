@@ -4,6 +4,7 @@ This only reconstructs a script and inspects processes. Supply authenticated
 SHA256 pins from the completed release outside the staged directory. Do not
 install a diagnostic preview or enable a packet before a fresh cutover check.
 """
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -24,11 +25,15 @@ LEGACY = "MISAKA_T12_HEARTBEAT_MAD2_PACKET"
 def check_release(pins):
     require(set(pins) == {"kaspad", "misaka", "misaka-dnsseeder"} and len(set(pins.values())) == 3,
             "incomplete or duplicate release")
-    for name, digest in pins.items():
+    def check(name):
+        digest = pins[name]
         require(re.fullmatch("[0-9a-f]{64}", digest) and int(digest, 16), "bad artifact pin")
         path = ROOT / name
         launch.check_file(path, digest, SOURCE)
         require(os.access(path, os.X_OK) and not path.stat().st_mode & 0o022, "unsafe executable")
+
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(check, pins))
 
 
 def packet_environment(unit, data):

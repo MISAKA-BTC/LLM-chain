@@ -1,5 +1,6 @@
 """Stage one ordinary T12 launcher locally. Never install a unit or start a node."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import mmap
@@ -167,12 +168,16 @@ def recovery_script(unit, template, live, inputs):
 def source_inputs(unit, commit, digest):
     require(unit in TEMPLATES and re.fullmatch("[0-9a-f]{64}", digest), "invalid unit or digest")
     require(commit in (ORIGINAL, CANDIDATE), "unknown ordinary source")
-    check_file(OLD / "kaspad", previous.NODE, ORIGINAL)
     if commit == ORIGINAL:
+        check_file(OLD / "kaspad", previous.NODE, ORIGINAL)
         require(digest == previous.NODE, "wrong original digest")
     else:
         require(digest != previous.NODE, "original binary is not a candidate")
-        check_file(NEW / "kaspad", digest, CANDIDATE)
+        with ThreadPoolExecutor(2) as pool:
+            original = pool.submit(check_file, OLD / "kaspad", previous.NODE, ORIGINAL)
+            candidate = pool.submit(check_file, NEW / "kaspad", digest, CANDIDATE)
+            original.result()
+            candidate.result()
         require(os.access(NEW / "kaspad", os.X_OK), "candidate is not executable")
     template = (OLD / "start-candidate").read_bytes()
     require(hashlib.sha256(template).hexdigest() == TEMPLATES[unit], "unknown installed launcher")

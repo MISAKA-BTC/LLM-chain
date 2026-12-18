@@ -27,6 +27,19 @@ class Bundle(unittest.TestCase):
             path.chmod(0o700)
             self.pins[name] = sha256(path.read_bytes()).hexdigest()
 
+    def test_parallel_release_checks_refuse_each_bad_file(self):
+        from threading import Barrier
+        for name in self.pins:
+            with self.subTest(name=name):
+                barrier = Barrier(3, timeout=5)
+                check = launch.check_file
+                def simultaneous(path, digest, commit):
+                    barrier.wait()
+                    return check(path, digest, commit)
+                with patch.object(launch, "check_file", side_effect=simultaneous):
+                    self.assertRaisesRegex(ValueError, "file digest mismatch", bundle.check_release,
+                                           dict(self.pins, **{name: "1"*64}))
+
     def test_integrated_handoff_all_units(self):
         _, previews, ordinary, inputs = self.f.fleet()
         live, launchers = {}, {}
