@@ -123,7 +123,6 @@ fn main() {
         assert!(!actual.contains_key(&name(&owner)));
         pool_sizes.push(json!({"exposureSompi":exposure,"matches":actual.len()}));
     }
-    let shared = testnet12_tb1_shared::review(&p, &state, s, &committee);
     let mirror = b.state.bond_budget().unwrap();
     let policy = mirror.allocation_at(now).unwrap();
     let epoch = mirror.allocation_epoch_at(now).unwrap();
@@ -147,6 +146,7 @@ fn main() {
         .collect();
     assert_eq!(committee.len(), 4);
     assert!(committee.iter().all(|k| known.contains(k.as_str())));
+    let shared = testnet12_tb1_shared::review(&p, &state, s, &committee);
     let mut other_limits = Vec::new();
     let mut role_leases = 0;
     state
