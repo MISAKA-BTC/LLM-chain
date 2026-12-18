@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 05:29 JST**　d9c44c3645でモデル提案・投票の手数料署名前と送信依頼前に再確認を追加。公開側はRC3。[初回登録の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit501)と[後続の費用検査](docs/maintenance/testnet12-palw-sessions-1218.md#model503)。
+
 **12月19日 05:24 JST**　09cbf75654で後継世代の解放時刻の重複加算を修正。運用検査99件合格。次のビルド前に初回登録の収録とTB1世代交代を確認する。[更新計画と4台の履歴](docs/maintenance/testnet12-palw-sessions-1218.md#handover500)。
 
 **12月19日 05:18 JST**　[旧監査workerの修正](docs/maintenance/testnet12-palw-sessions-1218.md#roles498)を第2回へ集約。535e3c74f3のMac型検査・対象9件合格。Linux未ビルド・未配備。[初回登録追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit499)は4台一致。Macで用途を終えたpair495/auditだけを使用中でないこと、リンク数1、保存記録のSHA256一致を確認後に整理。実空き12,626,656から12,721,404 KiB、試験後12,714,468 KiB。検査用の単体実行ファイルは容量節約のためシンボルを除いた。元入力、結果、ビルドキャッシュは保全。

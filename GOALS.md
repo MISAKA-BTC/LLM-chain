@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 05:29 JST**　公開4台は選択DAA 32,174で委員未登録、認可0/7。[初回登録の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit501)と[後続の費用検査](docs/maintenance/testnet12-palw-sessions-1218.md#model503)。
+
 **12月19日 05:24 JST**　公開4台で選択DAA 32,172が一致。初回委員未登録、認可0/7。残り2回を目標に2〜4回を見込む。[更新計画と4台の履歴](docs/maintenance/testnet12-palw-sessions-1218.md#handover500)。
 
 **12月19日 05:18 JST**　[4台で選択DAA 32,171](docs/maintenance/testnet12-mad2-first-1217.md#audit499)。初回委員未登録、採掘認可0/7。[旧BASEの追加監査を担える稼働構成は0件](docs/maintenance/testnet12-palw-sessions-1218.md#roles498)。担当の確保と送信前の再確認を分けて追う。
