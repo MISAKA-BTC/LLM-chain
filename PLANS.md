@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 05:18 JST**　[旧監査workerの修正](docs/maintenance/testnet12-palw-sessions-1218.md#roles498)を第2回へ集約。535e3c74f3のMac型検査・対象9件合格。Linux未ビルド・未配備。[初回登録追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit499)は4台一致。Macで用途を終えたpair495/auditだけを使用中でないこと、リンク数1、保存記録のSHA256一致を確認後に整理。実空き12,626,656から12,721,404 KiB、試験後12,714,468 KiB。検査用の単体実行ファイルは容量節約のためシンボルを除いた。元入力、結果、ビルドキャッシュは保全。
+
 **12月19日 05:08 JST**　[更新計画](docs/maintenance/testnet12-palw-sessions-1218.md#plan497)と[初回登録の再現](docs/maintenance/testnet12-mad2-first-1217.md#pair495)を更新。Macで既存の依存ライブラリを用い、旧履歴検査の型検査とa9239a08f8の単体診断を実施。空き確保のため診断実行ファイルだけに -Cstrip=symbols を適用。ordinary494の一時メタデータ2件はハッシュ・未使用・リンク数を確認して整理し、空きは12,707,956から12,729,872 KiB。試作診断バイナリは未使用確認後にハッシュを残して置換。最終検査後12,626,420 KiB。Linuxビルド・公開配備・署名・送信なし。
 
 **12月19日 04:54 JST**　[04:48の公開4台](docs/maintenance/testnet12-mad2-first-1217.md#audit492)は選択DAA 32,160で一致。初回委員未登録、採掘認可0/7。[TB1の後継側による世代開始と署名再開](docs/maintenance/testnet12-palw-sessions-1218.md#incoming494)を第2回の候補に追加。Macの対象14件合格。Linux未ビルド・未配備。

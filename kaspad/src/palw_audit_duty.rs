@@ -24,7 +24,7 @@
 //! *unjudged* (the class does not resolve here, the block is not held) — said loudly, the next member's
 //! turn covers it.
 //!
-//! **What a restart loses**: the book (the queued batch is re-built from the chain's read next DAA).
+//! **What a restart loses**: the book (the next stable ledger read starts new replays).
 
 use super::*;
 use crate::palw_panel::court_outbox::CourtOutboxV1;
@@ -172,7 +172,7 @@ impl PalwPanelService {
         })
     }
 
-    /// **One tick of the audit duty** — read the chain's candidates once a DAA, poll the replay in flight
+    /// **One tick of the audit duty** — refresh candidates on a changed publication or import, poll the replay in flight
     /// (a verdict: reproduced → owed; refuted → said), start the next replay on turn, and queue one signed
     /// batch of the owed entries on the court queue.
     #[allow(clippy::too_many_arguments)]

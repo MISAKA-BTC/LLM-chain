@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 05:18 JST**　[初回登録](testnet12-mad2-first-1217.md#audit499)は選択DAA 32,171で未成立。[監査の再確認](testnet12-palw-sessions-1218.md#roles498)は修正済み未配備。旧Claimの追加監査担当は未確保。
+
 **12月19日 05:08 JST**　[DAA 32,166の4台照合](testnet12-mad2-first-1217.md#pair495)は初回委員未登録、認可0/7。旧Claimの監査と収録競合を[第2回の固定前](testnet12-palw-sessions-1218.md#plan497)に調べる。
 
 **12月19日 04:54 JST**　[04:48の公開4台](testnet12-mad2-first-1217.md#audit492)は選択DAA 32,160で一致。初回委員未登録、採掘認可0/7。[TB1の後継側による世代開始と署名再開](testnet12-palw-sessions-1218.md#incoming494)を第2回の候補に追加。Macの対象14件合格。Linux未ビルド・未配備。

@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 05:18 JST**　[4台で選択DAA 32,171](docs/maintenance/testnet12-mad2-first-1217.md#audit499)。初回委員未登録、採掘認可0/7。[旧BASEの追加監査を担える稼働構成は0件](docs/maintenance/testnet12-palw-sessions-1218.md#roles498)。担当の確保と送信前の再確認を分けて追う。
+
 **12月19日 05:08 JST**　[公開4台](docs/maintenance/testnet12-mad2-first-1217.md#pair495)は選択DAA 32,166で初回委員未登録、採掘認可0/7。[残り2回を目標に2〜4回](docs/maintenance/testnet12-palw-sessions-1218.md#plan497)。初回登録の収録とPALW-BASE-0の旧Claim 15件の監査を並行する。
 
 **12月19日 04:54 JST**　[04:48の公開4台](docs/maintenance/testnet12-mad2-first-1217.md#audit492)は選択DAA 32,160で一致。初回委員未登録、採掘認可0/7。[TB1の後継側による世代開始と署名再開](docs/maintenance/testnet12-palw-sessions-1218.md#incoming494)を第2回の候補に追加。Macの対象14件合格。Linux未ビルド・未配備。
