@@ -1,0 +1,157 @@
+"""Read-only reconciliation after IBM installed a pair but another child won.
+
+This reports only the examined selected history and local intent at read time.
+No result authorizes a new parent, signature, withdrawal or resend.
+"""
+from hashlib import blake2b, sha256
+import os
+
+import testnet12_mad2_dispatch as dispatch
+from testnet12_mad2_model_fees import read_record
+from testnet12_mad2_payments import canonical, private_directory, require
+from testnet12_mad2_handoff import same
+from testnet12_selected_carrier import BODY, c, chained, digest64, root, transaction_hash
+
+
+def installed(stage, expected, req):
+    """Caller holds issuer_lock. Reconcile the original native journals and the live mailbox."""
+    packet = dispatch.PACKET
+    private_directory(packet.parent)
+    original, hashes = dispatch.original(stage, expected, req)
+    saved = read_record(packet.parent.parent / dispatch.DISPATCH)
+    require(same(saved, dict(request=req, transactionHashes=hashes))
+            and canonical(read_record(packet)) == original
+            and blake2b(original).hexdigest() == req["packetBlake2b"], "inconsistent original dispatch")
+    for path in (packet.parent / dispatch.SUBMIT, packet.with_suffix(".submitted-child"),
+                 packet.with_suffix(".submitted-child.tmp")):
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        raise ValueError("submission evidence present, inspect original")
+    return dict(hashes=hashes, mailboxSha256=sha256(original).hexdigest(), nativeIntentObserved=False,
+                childPointerObserved=False, resendAuthorized=False)
+
+
+def history(peer, start, sink, ids, hashes):
+    """Verify every acceptance root and body, including merges and the unaccepted tip."""
+    require(len(ids) == len(hashes) == len(set(ids)) == len(set(hashes)) == 2
+            and all(digest64(h) for h in [start, sink, *ids, *hashes]) and start != sink, "invalid scope")
+    bodies = {}
+
+    def body(key):
+        require(digest64(key), "invalid block")
+        if key not in bodies:
+            require(len(bodies) < 512, "body budget exceeded")
+            block = c.block(peer, key, True)
+            require(block["header"]["hash"] == block["verboseData"]["hash"] == key, "wrong body")
+            leaves = []
+            for tx in block["transactions"]:
+                txid, signed = transaction_hash(tx, identifier=True), transaction_hash(tx)
+                meta = tx["verboseData"]
+                require((meta["transactionId"], meta["hash"], meta["blockHash"]) == (txid, signed, key),
+                        "different transaction data")
+                require(txid not in ids and signed not in hashes, "possible inclusion, inspect original")
+                leaves.append(bytes.fromhex(signed))
+            require(root(leaves, BODY).hex() == block["header"]["hashMerkleRoot"], "body commitment")
+            # Drop transaction bodies after verifying them, including large merged blocks.
+            bodies[key] = (block["header"]["acceptedIdMerkleRoot"], block["verboseData"])
+        return bodies[key]
+
+    prior, origin = body(start)
+    require(origin["isChainBlock"] is True, "origin is off chain")
+    cursor, seen, count = start, {start}, 0
+    while cursor != sink:
+        page = peer.call("getVirtualChainFromBlock", dict(startHash=cursor, includeAcceptedTransactionIds=True,
+                                                         minConfirmationCount=None))
+        added, groups = page["addedChainBlockHashes"], page["acceptedTransactionIds"]
+        require(page["removedChainBlockHashes"] == [] and added and len(added) == len(groups), "incomplete page")
+        for key, group in zip(added, groups, strict=True):
+            require(cursor != sink and key not in seen and key == group["acceptingBlockHash"], "moved or repeated tip")
+            seen.add(key)
+            current, view = body(key)
+            require(view["isChainBlock"] is True and view["selectedParentHash"] == cursor, "broken selected path")
+            accepted = group["acceptedTransactionIds"]
+            require(isinstance(accepted, list) and set(ids).isdisjoint(accepted), "possible acceptance, inspect original")
+            require(chained(prior, accepted) == current, "acceptance commitment")
+            for source in [*view["mergeSetBluesHashes"], *view["mergeSetRedsHashes"]]:
+                body(source)
+            prior, cursor = current, key
+            count += len(accepted)
+    require(peer.call("getBlockDagInfo")["sink"] == sink, "changed audit tip")
+    return dict(origin=start, tip=sink, edges=len(seen)-1, bodies=len(bodies), acceptedIdsChecked=count,
+                matchedTransactions=0, resendAuthorized=False)
+
+
+def check_peer(host, stage, req, hashes, expected, policy, models):
+    """Run locally on one pinned service. The IBM mailbox is examined twice under the issuer lock."""
+    from contextlib import closing, nullcontext
+    from palw_fleet_pin import identity, read_checkpoint
+    from review_smol_committee_terms import read_manifest
+    from testnet12_mad2_consent import read_owners
+    from testnet12_mad2_service_reader import IntegratedReview
+    from testnet12_mad2_tip import boundary
+    import testnet12_mad2_follow as follow
+
+    follow.gate.validate_model_ids(models)
+    unit = dispatch.UNITS[host]
+    service = IntegratedReview(unit, **policy)
+    require(len(models) == 7 and same(service.first, expected), "unexpected scope or service generation")
+    profile = dispatch.bundle.launch.NEW / f"mad2-{expected['profileSha256']}.json"
+    dispatch.bundle.launch.check_file(profile, expected["profileSha256"])
+    dispatch.bundle.launch.check_file(dispatch.MANIFEST, dispatch.c.SERVICE_MANIFEST)
+    require(same(dispatch.check_profile(profile.read_bytes()), stage), "different first enrollment stage")
+    origin = req["point"]["block"]
+
+    def inspect(peer, cp, parent, rows):
+        return follow.inspect_history(peer, cp, parent, rows, stage)
+
+    with dispatch.issuer_lock() if host == "IBM" else nullcontext():
+        seal = installed(stage, expected, req) if host == "IBM" else None
+        if seal:
+            require(seal["hashes"] == hashes, "different sealed pair")
+        with closing(follow.WsRpc(port=dispatch.PORTS[unit], timeout=50)) as peer:
+            edge = boundary(peer)
+            node, cp = read_checkpoint(peer, edge["sink"], include_parent_daa=True)
+            require(node["peer"] == expected["service"]["peer"]
+                    and node["importEpoch"] == expected["service"]["importEpoch"]
+                    and all(node[k] == expected[k] for k in follow.gate.IDENTITY)
+                    and cp["parentStateRoot"] == cp["palwCommitment"], "unexpected checkpoint")
+            tip = cp["block"]
+            trail = history(peer, origin, tip, req["transactionIds"], hashes)
+            original = follow.selected(peer, origin)
+            require(all(original[k] == req["point"][k] for k in ("parent", "daa", "palwCommitment", "block"))
+                    and follow.selected(peer, original["parent"])["daa"] == req["point"]["parentDaa"],
+                    "different original point")
+            status = follow.read_peer(peer, cp, edge["virtualDaa"], models, inspect, stage)
+            require(status["history"]["phase"] == "boundary_only"
+                    and status["history"]["stageId"] == req["stageId"] and status["currentAuthority"] is None
+                    and not any(r["miningAuthorized"] for r in status["models"].values()), "changed admission state")
+            manifest = read_manifest(stage["activation_daa"], dispatch.MANIFEST.read_bytes())
+            _, owners, _ = read_owners(peer, cp, manifest)
+            coins = dispatch.check_inputs(peer, cp, edge["virtualDaa"], dispatch.MATURITY_DAA)
+            require(len(owners) == 4 and len(coins) == 2 and same(identity(peer), node)
+                    and same(boundary(peer), edge), "unstable enrollment evidence")
+            result = dict(tip=tip, selectedDaa=cp["daa"], virtualDaa=edge["virtualDaa"], phase=status["history"]["phase"],
+                          viewSha256=sha256(canonical(status)).hexdigest(), trail=trail, ownerCount=len(owners),
+                          inputs=len(coins), inputSha256=sha256(canonical(coins)).hexdigest(), authorized=0)
+        if host == "IBM":
+            require(same(seal, installed(stage, expected, req)), "issuer records changed")
+        require(same(service.verify(), expected), "service changed")
+        return dict(seal=seal, result=result)
+
+
+def reconcile(rows, hashes, mailbox_sha256):
+    """Require four identical successful observations and exactly one matching issuer seal."""
+    from testnet12_mad2_issuer import HOSTS
+    require(set(rows) == set(HOSTS) and all(rows.values()), "need all four services")
+    expected = dict(hashes=hashes, mailboxSha256=mailbox_sha256, nativeIntentObserved=False,
+                    childPointerObserved=False, resendAuthorized=False)
+    result = rows["IBM"]["result"]
+    require(result["trail"]["resendAuthorized"] is False and result["trail"]["matchedTransactions"] == 0
+            and result["inputs"] == 2 and result["ownerCount"] == 4 and result["authorized"] == 0
+            and result["phase"] == "boundary_only", "unresolved enrollment")
+    for host, row in rows.items():
+        require(same(row["result"], result) and same(row["seal"], expected if host == "IBM" else None),
+                "inconsistent fleet or issuer evidence")
+    return rows["IBM"]
