@@ -1,4 +1,4 @@
-//! Offline only. Arguments: RC3 profile, capture directory, original issuer result.
+//! Offline only. Arguments: RC3 profile, capture directory, original issuer result, later capture directory.
 //! Never make a new envelope, sign, or write a candidate. The trial is a PALW
 //! transition at the original parent, not validation of a publishable block.
 mod testnet12_mad2_fold;
@@ -54,7 +54,7 @@ fn fee(tx: &Transaction, row: &Value) -> Result<u64, String> {
 }
 
 fn main() {
-    let [profile, directory, issue]: [PathBuf; 3] =
+    let [profile, directory, issue, later]: [PathBuf; 4] =
         std::env::args_os().skip(1).map(PathBuf::from).collect::<Vec<_>>().try_into().unwrap();
     let profile = read(profile).unwrap();
     check(&profile, "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed");
@@ -247,19 +247,55 @@ fn main() {
         assert!(encode(&apply_delta_v2(&undo, &diff, &bundle.state).unwrap()) == encode(&reloaded));
         current = reloaded;
     }
+    // Compare obligations with a second, later, real parent. It is never an input
+    // to the enrollment trial and cannot be used to change the origin of the pair.
+    let meta = read(later.join("data.json")).unwrap();
+    check(&meta, "6b7f952ea100c93d0efc519bee8223b4e692834b3a9146526c1590f16acb99e1");
+    let meta: Value = serde_json::from_slice(&meta).unwrap();
+    let tip = native_header(&meta["headers"][1]);
+    let parent = native_header(&meta["headers"][0]);
+    assert!(tip.direct_parents().contains(&parent.hash));
+    assert_eq!((parent.daa_score, tip.daa_score), (32165, 32166));
+    assert_eq!(meta["carriage"]["parent"], json!(parent.hash));
+    let snapshot = read(later.join("car-0.bin")).unwrap();
+    check(&snapshot, meta["carriage"]["sha256"].as_str().unwrap());
+    for i in 1..4 {
+        assert!(read(later.join(format!("car-{i}.bin"))).unwrap() == snapshot);
+    }
+    let live = cold(&params, &snapshot, tip.palw_state_root);
+    assert_eq!(live.last_point().unwrap().block, parent.hash);
+    assert!(live.mad2_admission_authority().is_none());
+    assert!(classes.iter().all(|(id, _, _)| !live.model_mining_authorized_at_cut(*id, parent.daa_score, cut)));
     let mut blocked = vec![];
     for &(id, label, genesis) in &classes {
         if !genesis || authorized.contains(&label) {
             continue;
         }
         assert!(current.moe3_legacy_market_pending(id));
+        let keys = |s: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| {
+            s.claims_iter().filter(|(_, c)| c.can_change_legacy_reserve(id)).map(|(k, _)| *k).collect::<BTreeSet<_>>()
+        };
+        assert_eq!(keys(&state), keys(&current));
+        assert_eq!(keys(&state), keys(&live));
         let mut claims = vec![];
         for (key, c) in current.claims_iter().filter(|(_, c)| c.can_change_legacy_reserve(id)) {
             let original = state.claim(key).unwrap();
             assert!(original.can_change_legacy_reserve(id));
             assert_eq!(original.escrowed_reward, c.escrowed_reward);
-            let phase = format!("{:?}", c.phase);
+            let actual = live.claim(key).unwrap();
+            assert_eq!(actual.phase, original.phase);
+            assert_eq!(actual.phase, c.phase);
+            assert_eq!(actual.escrowed_reward, c.escrowed_reward);
+            let phase = format!("{:?}", actual.phase);
+            use kaspa_consensus_core::palw_audit_door_v1::{palw_capacity_awaits_audit_v1, palw_capacity_claim_k_aud_v1};
+            let audit = live.audit_status_of_v1(key);
+            let waits = palw_capacity_awaits_audit_v1(&bundle.state, actual, audit);
+            let required = waits.then(|| palw_capacity_claim_k_aud_v1(&bundle.state, actual));
+            let deadline = live.deadline_of(key);
             claims.push(json!({"claim":key,"acceptedDaa":c.accepted_daa,"escrowSompi":c.escrowed_reward,
+                "deadline":deadline,"openCourts":live.open_courts_of(key),"awaitsAudit":waits,
+                "auditThresholdIfWaiting":required,"auditReceipts":audit.map_or(0,|a|a.receipts.len()),
+                "legacyDispute":live.palw_legacy_dispute_holds_v1(key),"execHold":live.exec_v2_holds_final_v1(key),
                 "phase":phase.split_whitespace().next().unwrap()}));
         }
         assert!(!claims.is_empty(), "pending without legacy liability on {label}");
@@ -280,7 +316,7 @@ fn main() {
         "parentDaa":state.last_point().unwrap().daa_score,"fundingReadDaa":data["coins"]["virtualDaa"],
         "peers":4,"baselineExact":true,"feeSignatures":2,"feesSompi":[489762,721562],
         "owners":4,"exposureEach":profile.service_bond_sompi,"releaseDaa":36197+profile.evidence_window_daa,
-        "deadlineExclusive":36197,"before":0,"blocked":blocked,"migrationSteps":steps,"trialAuthorizedAfterMigration":authorized,"models":7,
+        "deadlineExclusive":36197,"before":0,"laterParentDaa":parent.daa_score,"laterChild":tip.hash,"laterAuthorized":0,"blocked":blocked,"migrationSteps":steps,"trialAuthorizedAfterMigration":authorized,"models":7,
         "trialRoot":restored.state_root(),"deltaEntries":delta.entries.len(),"deltaSha256":format!("{:x}",Sha256::digest(&bytes)),
         "coldUndoRedo":true,"resendAuthorized":false})
     );
