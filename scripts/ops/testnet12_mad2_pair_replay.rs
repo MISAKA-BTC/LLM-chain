@@ -266,6 +266,16 @@ fn main() {
     assert_eq!(live.last_point().unwrap().block, parent.hash);
     assert!(live.mad2_admission_authority().is_none());
     assert!(classes.iter().all(|(id, _, _)| !live.model_mining_authorized_at_cut(*id, parent.daa_score, cut)));
+    use kaspa_consensus_core::palw_audit_door_v1::{palw_audit_on_turn_v1, palw_capacity_audit_candidates_v1};
+    let mut eligible = std::collections::BTreeMap::new();
+    for operator in bundle.state.capacity_audit_operators() {
+        for candidate in palw_capacity_audit_candidates_v1(&live, &bundle.state, operator) {
+            assert!(!candidate.receipted.contains(operator));
+            if palw_audit_on_turn_v1(&candidate, operator, parent.daa_score) {
+                eligible.entry(candidate.claim_id).or_insert_with(Vec::new).push(operator.0);
+            }
+        }
+    }
     let mut blocked = vec![];
     for &(id, label, genesis) in &classes {
         if !genesis || authorized.contains(&label) {
@@ -286,6 +296,9 @@ fn main() {
             assert_eq!(actual.phase, original.phase);
             assert_eq!(actual.phase, c.phase);
             assert_eq!(actual.escrowed_reward, c.escrowed_reward);
+            let on_turn = eligible.get(key).map_or(&[][..], Vec::as_slice);
+            let overlap = on_turn.iter().filter(|out| bonds.contains(out)).count();
+            assert_eq!(on_turn.iter().collect::<BTreeSet<_>>().len(), on_turn.len());
             let phase = format!("{:?}", actual.phase);
             use kaspa_consensus_core::palw_audit_door_v1::{palw_capacity_awaits_audit_v1, palw_capacity_claim_k_aud_v1};
             let audit = live.audit_status_of_v1(key);
@@ -293,7 +306,7 @@ fn main() {
             let required = waits.then(|| palw_capacity_claim_k_aud_v1(&bundle.state, actual));
             let deadline = live.deadline_of(key);
             claims.push(json!({"claim":key,"acceptedDaa":c.accepted_daa,"escrowSompi":c.escrowed_reward,
-                "deadline":deadline,"openCourts":live.open_courts_of(key),"awaitsAudit":waits,
+                "onTurn":on_turn.len(),"overlapWithFourServiceBonds":overlap,"deadline":deadline,"openCourts":live.open_courts_of(key),"awaitsAudit":waits,
                 "auditThresholdIfWaiting":required,"auditReceipts":audit.map_or(0,|a|a.receipts.len()),
                 "legacyDispute":live.palw_legacy_dispute_holds_v1(key),"execHold":live.exec_v2_holds_final_v1(key),
                 "phase":phase.split_whitespace().next().unwrap()}));
