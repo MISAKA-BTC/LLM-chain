@@ -109,6 +109,12 @@ python3 scripts/ops/smol_admission_carriers.py verify-binding \
 
 受理ブロックの直前・直後の状態を、各ヘッダーのcommitmentに照合する。同じclassとinventoryが直前は未binding、直後は指定rootであることを要求する。同じrootを再提出しても初回bindingの成功には数えない。出力には両commitment、取引ID、元UTXO・実費・釣銭が残る。この照合はブロック単位の状態変化を確認する。釣銭の現在の未使用状態は、次回支払時の照合対象である。
 
+### 初回登録をIBMに渡す手順
+
+1. [実測記録](../../maintenance/testnet12-palw-sessions-1218.md#dispatch327)の準備段階では空の受信先を維持する。統合版の4台が実際の初回発効点を通過し、その子の状態が確定したら、同じ選択枝で[担保所有者4件の同意](../../../scripts/ops/testnet12_mad2_owners.py)を検証し、[予算DB](../../../scripts/ops/testnet12_mad2_reservation.py)に元の登録と同意を予約する。
+2. [受け渡し処理](../../../scripts/ops/testnet12_mad2_dispatch.py)の `publish` に同じDB、発効設定、所有者応答、IBMのRPC、4台の稼働検査と認証済みの通信処理を渡す。IBMの `execute` には配備時に確認したハッシュと各サービスの情報を使用する。署名済み原本、親、候補、2入力が一致した場合だけ受信先へ配置する。配置完了、ノードの送信前記録、選択枝での受理をそれぞれ確認する。
+3. 応答が途切れたら両端の記録を保全し、`recover` からIBMの `read_native` を呼ぶ。取り出した送信前記録を [稼働検査](../../../scripts/ops/testnet12_mad2_running.py)の `submission` に渡す。未記録・不一致でも再署名や再配置を行わず、4台で受理履歴、取引、担保、両入力を照合する。
+
 ### FirstEnrollmentV1での登録後の費用処理
 
 [初回登録用の運用手順](../../maintenance/testnet12-palw-sessions-1218.md#fees325)では、登録・同意の原本を4台の選択履歴で確認後、[コントローラ](../../../scripts/ops/testnet12_mad2_model_fees.py)の `reserve` を使う。引数は元の予算DBと候補、段階、案件の条件、紐付けの `carrierBlock` と `acceptingBlock`。IBMへのRPC、4台の状態照合、認証済みの遠隔実行を渡す。署名するのは元の発行先のIBMだけで、予算DBの複製は作らない。以下の旧CLI入力例だけで初回登録用の署名を実行しない。
