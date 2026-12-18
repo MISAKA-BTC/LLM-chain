@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 05:24 JST**　RC3発効済み。初回委員未登録、認可0/7。第2回は候補固定前。残り2〜4回を見込む。[更新計画と4台の履歴](testnet12-palw-sessions-1218.md#handover500)。
+
 **12月19日 05:18 JST**　[初回登録](testnet12-mad2-first-1217.md#audit499)は選択DAA 32,171で未成立。[監査の再確認](testnet12-palw-sessions-1218.md#roles498)は修正済み未配備。旧Claimの追加監査担当は未確保。
 
 **12月19日 05:08 JST**　[DAA 32,166の4台照合](testnet12-mad2-first-1217.md#pair495)は初回委員未登録、認可0/7。旧Claimの監査と収録競合を[第2回の固定前](testnet12-palw-sessions-1218.md#plan497)に調べる。
