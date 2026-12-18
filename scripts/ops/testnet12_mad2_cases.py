@@ -1,4 +1,4 @@
-"""Check serial first-enrollment Cargo logs independently of the earlier Linux suite.
+"""Check serial first-enrollment and paid miner recovery Cargo logs.
 
 Use a separate node run (kaspad --features evm --lib) and CLI run
 (misaka-cli --lib --bin misaka). A log alone does not verify compilation,
@@ -10,20 +10,47 @@ import json
 from pathlib import Path
 import re
 
-from testnet12_linux_cases import CARGO, SUMMARY, target_label
+from testnet12_linux_cases import CARGO, SUMMARY, SCOPE_SHA as LINUX_SHA, target_label
 
 INVENTORY = (Path(__file__).resolve().parents[2] / "docs/evidence/palw/testnet12-fence-30835-rc1"
              / "first-enrollment-scope-298.json")
 SCOPE_SHA = "0fbeacc3d6775c4a0d58921e801adada5471fc244372a492a30d935bc6d9fadb"
+RESUME = INVENTORY.with_name("resume-scope-306.json")
+RESUME_SHA = "20760c29956e58372ea17c25286c2d404b138b07fa13e75e4824c41130f85f4b"
 TARGETS = {"node": ("kaspad_lib",), "cli": ("misaka_cli", "misaka")}
+# resume-* is the independent change regression. delta-* runs only new
+# names when the two older suites run on the exact same integrated source.
+for prefix in ("resume", "delta"):
+    TARGETS.update({f"{prefix}-cli": TARGETS["cli"], f"{prefix}-core": ("kaspa_consensus_core",),
+                    f"{prefix}-remote": ("misaka_palw_remote",)})
+TARGETS["resume-node"] = TARGETS["node"]
+
+
+def pinned(path, digest):
+    raw = path.read_bytes()
+    if sha256(raw).hexdigest() != digest:
+        raise ValueError(f"changed test inventory: {path.name}")
+    return json.loads(raw)
+
+
+def prior_names():
+    previous = pinned(INVENTORY.with_name("linux-scope-286.json"), LINUX_SHA)
+    enrollment = pinned(INVENTORY, SCOPE_SHA)["targets"]
+    return set(previous["regression"] + previous["wallet"]).union(*enrollment.values())
+
+
+def scope_digest(kind):
+    return RESUME_SHA if kind.startswith(("resume-", "delta-")) else SCOPE_SHA
 
 
 def expected(kind):
-    raw = INVENTORY.read_bytes()
-    if sha256(raw).hexdigest() != SCOPE_SHA:
-        raise ValueError("changed first-enrollment inventory")
-    targets = json.loads(raw)["targets"]
-    return {name: targets[name] for name in TARGETS[kind]}
+    path = RESUME if kind.startswith(("resume-", "delta-")) else INVENTORY
+    targets = pinned(path, scope_digest(kind))["targets"]
+    skip = prior_names() if kind.startswith("delta-") else set()
+    planned = {name: [case for case in targets[name] if case not in skip] for name in TARGETS[kind]}
+    if not all(planned.values()):
+        raise ValueError("empty regression selection")
+    return planned
 
 
 def verify(kind, log):
@@ -60,8 +87,9 @@ def verify(kind, log):
             raise ValueError(f"unexpected output in serial Cargo log at {number}")
     if target or set(seen) != set(planned):
         raise ValueError("missing or unfinished executable")
-    return dict(inventorySha256=SCOPE_SHA, logSha256=sha256(log).hexdigest(),
-                passedByTarget={key: len(value) for key, value in seen.items()}, coverageOnly=True)
+    return dict(inventorySha256=scope_digest(kind), logSha256=sha256(log).hexdigest(),
+                passedByTarget={key: len(value) for key, value in seen.items()}, coverageOnly=True,
+                **({"kind": kind, "priorInventories": [LINUX_SHA, SCOPE_SHA]} if kind.startswith("delta-") else {}))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 import unittest
 
-from testnet12_mad2_cases import expected, target_label, verify
+from testnet12_mad2_cases import expected, prior_names, target_label, verify
 
 
 def sample(target, cases):
@@ -31,3 +31,26 @@ class EnrollmentCoverage(unittest.TestCase):
                        lib + exe.replace(" ... ok", " ... FAILED", 1), lib + exe.replace("running 43", "running 42")):
             with self.assertRaises(ValueError):
                 verify("cli", change.encode())
+
+    def test_recovery_delta_is_a_disjoint_supplement(self):
+        prior = prior_names()
+        self.assertEqual(len(prior), 238)
+        all_cases, delta = set(), set()
+        for kind in ("node", "cli", "remote", "core"):
+            cases = expected("resume-" + kind)
+            raw = "".join(sample(target, names) for target, names in cases.items())
+            verify("resume-" + kind, raw.encode())
+            all_cases.update(*cases.values())
+            if kind != "node":
+                delta.update(*expected("delta-" + kind).values())
+        self.assertEqual((len(all_cases), len(delta), len(prior | delta)), (73, 35, 273))
+        self.assertEqual(delta, all_cases - prior)
+
+    def test_delta_cannot_attest_full_cli_recovery(self):
+        cases = expected("delta-cli")
+        raw = "".join(sample(target, names) for target, names in cases.items()).encode()
+        result = verify("delta-cli", raw)
+        self.assertEqual(result["passedByTarget"], {"misaka_cli": 6, "misaka": 19})
+        self.assertEqual(len(result["priorInventories"]), 2)
+        with self.assertRaises(ValueError):
+            verify("resume-cli", raw)
