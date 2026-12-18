@@ -10,8 +10,14 @@ from testnet12_public_fence_preflight import require, uint
 from tb1_common_recovery_request import earliest_publication, original_intake_room
 
 
-def paired_closes(rows, rounds, width, service):
-    """Count exact close pairs per rotation, without assuming any other service fits."""
+def rolling_closes(rows, rounds, width, service, *, generations, lifecycle=None):
+    """Necessary EXEC/PANEL conditions at a single origin and a single signed stride.
+
+    Each counter after the first is keyed by (EXEC, PANEL, Blue stride) at
+    generation zero. No later generation may restart its calendar or choose
+    another rotation. Busy flags describe the child terminating each edge.
+    """
+    require(uint(generations) and 2 <= generations <= 4, "invalid paid horizon")
     ex, panel = rounds["EXEC"], rounds["PANEL"]
     first, second = ex["releaseFromDaa"], panel["releaseFromDaa"]
     end = panel["deadlineExclusiveDaa"]
@@ -19,35 +25,54 @@ def paired_closes(rows, rounds, width, service):
             and 0 < second-width < first < ex["deadlineExclusiveDaa"] <= second < end <= service == 368,
             "invalid paid windows")
     # Allow three full DAA advances beyond the final possible certificate.
-    trace, steps, _ = repeat_scores(rows, service+end+3, 1)
+    trace, steps, _ = repeat_scores(rows, (generations-1)*service+end+3, 1)
     daa = [r[2] for r in trace]
+
+    occupied = set()
+    if lifecycle is not None:
+        require(len(lifecycle) == len(steps) and all(type(v) is bool for v in lifecycle),
+                "one lifecycle flag per selected edge required")
+        occupied = {j for j in range(len(trace)) if lifecycle[(j-1) % len(steps)]}
 
     def options(i, offset):
         base = daa[i]+offset
         lo, split, hi = (bisect_left(daa, base+n) for n in (second-width, first, second))
         for p in range(split, hi):
-            pub = earliest_publication(trace, p, base+second, base+end, len(trace))
+            pub = earliest_publication(trace, p, base+second, base+end, len(trace), occupied=occupied)
             if pub is None:
                 continue
             # Final takes at least three more children. Equality at the Final bound is valid.
             for a in range(lo, min(split, p-8)):
                 if daa[pub+3] > daa[a]+width:
                     continue
-                if original_intake_room(trace, a, p, base+first, base+ex["deadlineExclusiveDaa"]) is not None:
+                if original_intake_room(trace, a, p, base+first, base+ex["deadlineExclusiveDaa"], occupied=occupied) is not None:
                     yield trace[a][1]-trace[i][1], trace[p][1]-trace[i][1]
 
-    hits, both = Counter(), Counter()
+    counts = [Counter() for _ in range(generations)]
     for i in range(len(steps)):
-        # The successor shifts both closes by the same Blue stride. Keep the
-        # original phase and the exact gap between the two signed positions.
+        # Generation zero must admit the recovery carrier itself.
+        if i in occupied:
+            continue
+        initial = set(options(i, 0))
+        counts[0].update(initial)
         by_gap = defaultdict(list)
         for a, p in options(i, service):
             by_gap[p-a].append(a)
-        for a, p in options(i, 0):
-            hits[a, p] += 1
-            for successor in by_gap[p-a]:
-                both[a, p, successor-a] += 1
-    return hits, both
+        alive = {(a, p, successor-a) for a, p in initial for successor in by_gap[p-a] if successor > a}
+        counts[1].update(alive)
+        for generation in range(2, generations):
+            if not alive:
+                break
+            valid = set(options(i, generation*service))
+            alive = {(a, p, stride) for a, p, stride in alive
+                     if (a+generation*stride, p+generation*stride) in valid}
+            counts[generation].update(alive)
+    return tuple(counts)
+
+
+def paired_closes(rows, rounds, width, service):
+    """Count exact close pairs per rotation, without assuming any other service fits."""
+    return rolling_closes(rows, rounds, width, service, generations=2)
 
 
 def compare(windows, trials):

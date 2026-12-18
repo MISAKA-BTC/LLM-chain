@@ -37,7 +37,7 @@ def collect(peers, expected, original, profile, release, *, mode=None):
     require(len(peers) == len(expected) == 4 and len({r["peer"] for r in expected}) == 4
             and all(r["peer"] and uint(r["importEpoch"]) and all(r[k] == v for k, v in identity.items())
                     for r in expected), "expected four RC3 generations")
-    require(mode in (None, preview.PACE, preview.COMPACT, preview.WINDOW), "unreviewed TB1 trial")
+    require(mode in (None, preview.PACE, preview.COMPACT, preview.WINDOW, preview.LATE_EXEC), "unreviewed TB1 trial")
     resources = preview.inputs()
 
     def observe(rpc, pinned):

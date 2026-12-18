@@ -25,7 +25,7 @@ def fixed_preview(receipt, point, boundary, baseline, identity, mode):
             and receipt["matchingPeers"] == 4 and receipt["previewOnly"] is True
             and all(receipt[k] is False for k in ("adopted", "signingAuthorized", "submitted", "protectedMassConfirmed")),
             "wrong RC3 preview or scope")
-    require(mode in (native.PACE, native.COMPACT, native.WINDOW), "unreviewed RC3 schedule")
+    require(mode in (native.PACE, native.COMPACT, native.WINDOW, native.LATE_EXEC), "unreviewed RC3 schedule")
     resources = native.inputs()
     candidate = receipt["candidate"]
     result, body, opening = native._prepare(mode, point["point"], candidate, receipt["stableAnchor"], resources)
@@ -39,7 +39,9 @@ def fixed_preview(receipt, point, boundary, baseline, identity, mode):
             and receipt["network"] == "testnet-12" and receipt["execPolicy"] == native.EXEC
             and receipt["illustrativeExposureSompi"] == native.EXPOSURE and receipt["maxCandidates"] == native.MAXIMUM,
             "different preview assignment or terms")
-    if mode == native.PACE:
+    if mode == native.LATE_EXEC:
+        rounds = native.late_exec_rounds()
+    elif mode == native.PACE:
         rounds = native.pace_rounds(resources[3])
     else:
         rounds = native.window_rounds() if mode == native.WINDOW else native.compact_rounds()
@@ -63,14 +65,49 @@ def repeat_scores(rows, service, generations):
 
 def cycle(rows, rounds, handover, rates, width, *, generations=2, parent_carriage=True, lifecycle=None):
     """Score-only sensitivity without side deferrals. Never reset the signed origins on rollover."""
-    stride, service = handover
+    _, service = handover
     trace, deltas, span = repeat_scores(rows, service, generations)
     # Tie occupancy to the same repeating steps as the score history. Each
     # element describes the CHILD ending a step, including the wrap to zero.
     if lifecycle is not None:
         require(len(lifecycle) == len(deltas) and all(type(v) is bool for v in lifecycle),
                 "one lifecycle flag per selected edge required")
-    alive = set(range(len(deltas)))
+    busy = {j for j in range(len(trace)) if lifecycle[(j-1) % len(deltas)]} if lifecycle is not None else set()
+    results = _rollover(trace, range(len(deltas)), busy, rounds, handover, rates, width, generations, parent_carriage)
+    return dict(blue=sum(x for x, _ in deltas), daa=span, phases=len(deltas), generations=results)
+
+
+def prefix_once(rows, split, lifecycle, rounds, handover, rates, width, *, generations=4):
+    """Keep the observed prefix once, then repeat only the contiguous suffix.
+
+    Each origin uses its own actual occupancy, including the first row.
+    The split row ends the prefix and is the parent of the first repeated
+    step. Unlike a periodic rotation, no synthetic step enters the prefix.
+    """
+    require(uint(split) and 0 < split < len(rows)-1 and len(lifecycle) == len(rows)
+            and all(type(v) is bool for v in lifecycle), "missing observed origin or suffix")
+    _, service = handover
+    tail, steps, span = repeat_scores(rows[split:], service, generations)
+    base = rows[split]
+    require(all(uint(row[1]) and uint(row[2]) for row in rows[:split])
+            and all(a[1] < b[1] and b[2]-a[2] in (0, 1) for a, b in pairwise(rows[:split+1])),
+            "invalid observed prefix")
+    trace = [(None, row[1], row[2], j) for j, row in enumerate(rows[:split])]
+    trace.extend((None, base[1]+blue, base[2]+daa, split+j) for _, blue, daa, j in tail)
+    busy = {j for j, flag in enumerate(lifecycle[:split+1]) if flag}
+    busy.update(j for j in range(split+1, len(trace)) if lifecycle[split+1+(j-split-1) % len(steps)])
+    groups = {}
+    for i in range(split):
+        extra = base[1]-rows[i][1]-(split-i)
+        groups.setdefault(extra, []).append(i)
+    return dict(prefixSteps=split, suffixSteps=len(steps), suffixBlue=sum(x for x, _ in steps), suffixDaa=span,
+                byExtraBlue={str(extra): _rollover(trace, origins, busy, rounds, handover, rates, width, generations, True)
+                             for extra, origins in sorted(groups.items())})
+
+
+def _rollover(trace, origins, busy, rounds, handover, rates, width, generations, parent_carriage):
+    stride, service = handover
+    alive = set(origins)
     results = []
     for g in range(generations):
         shifted = {name: dict(vssAndFreezeBlue=[x+g*stride for x in r["vssAndFreezeBlue"]],
@@ -85,8 +122,7 @@ def cycle(rows, rounds, handover, rates, width, *, generations=2, parent_carriag
             if not cuts <= available:
                 outcome["missingCutByServiceEnd"] += 1
                 continue
-            occupied = ({j for j in range(len(trace)-i) if lifecycle[(i+j-1) % len(deltas)]}
-                        if lifecycle is not None else ())
+            occupied = {j-i for j in busy if j >= i}
             stats = Counter()
             status = intake(trace, i, {}, shifted, stats, rates, width, handover=handover, generation=g,
                             parent_carriage=parent_carriage, occupied=occupied)
@@ -97,7 +133,7 @@ def cycle(rows, rounds, handover, rates, width, *, generations=2, parent_carriag
                 progress.add(i)
         results.append(dict(entering=len(alive), outcomes=dict(outcome), continuing=len(progress)))
         alive = progress
-    return dict(blue=sum(x for x, _ in deltas), daa=span, phases=len(deltas), generations=results)
+    return results
 
 
 def merge_history(rows, blocks, checked):
@@ -178,7 +214,7 @@ def review(pages, earlier, current, addition, binary, meter, original, profile, 
         mass.measure_section(raw, profile, meter, evidence)
     selected = trace[cut:]
     require(all(row[0] in evidence for row in selected), "missing RC3 mass")
-    label = {native.PACE: 459, native.COMPACT: 462, native.WINDOW: 484}[mode]
+    label = {native.PACE: 459, native.COMPACT: 462, native.WINDOW: 484, native.LATE_EXEC: 519}[mode]
     trial = f"tb1-native-preview-{label}.json"
     data = mass.packing(selected, {row[0]: evidence[row[0]] for row in selected}, receipt, (mode,),
                         trial, "RC3 selected bodies from crossing through preview")
