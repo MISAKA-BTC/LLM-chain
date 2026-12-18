@@ -102,6 +102,10 @@ class IbdLeases(unittest.TestCase):
             with self.subTest(cause=cause):
                 report = inspect(rows, refusals=True)
                 self.assertEqual(report.pop("refusalsByBank"), {"1": {cause: 1}})
+                sample = report.pop("firstRefusalByBank")["1"][cause]
+                self.assertEqual(sample, dict(seq=4, requestedBytes=976 if cause.endswith("external") else 977,
+                                              localAvailableBytes=0 if cause == "Transport:live" else 976,
+                                              pendingBytes=32, hostBytes=None, cgroupBytes=None))
                 self.assertEqual(report, inspect(rows))
 
     def test_refusal_requires_exact_snapshot_and_reason(self):

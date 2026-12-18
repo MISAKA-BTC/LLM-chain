@@ -1,0 +1,132 @@
+[
+  {
+    "chargedBytes": {
+      "Native": 56190973124,
+      "Transport": 45719142
+    },
+    "events": {
+      "materialized": 1810,
+      "merge": 1410,
+      "release": 3539,
+      "reserve": 2040,
+      "split": 1499
+    },
+    "exitSha256": "7dbf4ee26ad33216ad21ce4a04ff79542fa40d53eb093ef77a18291f5d0283cd",
+    "firstRefusalByBank": {
+      "1": {
+        "Native:live": {
+          "cgroupBytes": 1410650112,
+          "hostBytes": 16117538816,
+          "localAvailableBytes": 1276432384,
+          "pendingBytes": 0,
+          "requestedBytes": 1384914666,
+          "seq": 4145
+        }
+      },
+      "35": {},
+      "4": {}
+    },
+    "lastReleaseSeqReservedPending": {
+      "1": [
+        6815,
+        0,
+        0
+      ],
+      "35": [
+        15,
+        0,
+        0
+      ],
+      "4": [
+        560,
+        0,
+        0
+      ]
+    },
+    "leases": 3539,
+    "log": "r113-receiver.log",
+    "logBytes": 2683090,
+    "logSha256": "c2bb7dc53e1488658a664bc69635f236ddd718bbd174ca4fdbb446c307ce1a67",
+    "observedLeasesReleased": true,
+    "pid": 2227614,
+    "preStopLogBytes": 2681667,
+    "refusalsByBank": {
+      "1": {
+        "Native:live": 1
+      },
+      "35": {},
+      "4": {}
+    },
+    "returnedBytes": {
+      "Native": 56190973124,
+      "Transport": 45719142
+    },
+    "scope": "observed-leases-only",
+    "shutdownOffset": 2683005
+  },
+  {
+    "chargedBytes": {
+      "Native": 216230202,
+      "Transport": 2718242368
+    },
+    "events": {
+      "materialized": 1238,
+      "merge": 1,
+      "release": 2475,
+      "reserve": 2472,
+      "split": 3
+    },
+    "exitSha256": "e5be818bf38d87bcd41bfccaa754daff4b52f910526e5c2dec231f38afde57f2",
+    "firstRefusalByBank": {
+      "1": {
+        "Transport:external": {
+          "cgroupBytes": 1450647552,
+          "hostBytes": 16248107008,
+          "localAvailableBytes": 1316429824,
+          "pendingBytes": 0,
+          "requestedBytes": 196974,
+          "seq": 3102
+        }
+      },
+      "11": {},
+      "37": {}
+    },
+    "lastReleaseSeqReservedPending": {
+      "1": [
+        3104,
+        0,
+        0
+      ],
+      "11": [
+        3067,
+        0,
+        0
+      ],
+      "37": [
+        15,
+        0,
+        0
+      ]
+    },
+    "leases": 2475,
+    "log": "r113-source.log",
+    "logBytes": 2184269,
+    "logSha256": "1d1caa9a22689fb1d86c9162215f5e245248a06419807dd2f0611312e2586af5",
+    "observedLeasesReleased": true,
+    "pid": 2227216,
+    "preStopLogBytes": 2183613,
+    "refusalsByBank": {
+      "1": {
+        "Transport:external": 1
+      },
+      "11": {},
+      "37": {}
+    },
+    "returnedBytes": {
+      "Native": 216230202,
+      "Transport": 2718242368
+    },
+    "scope": "observed-leases-only",
+    "shutdownOffset": 2184184
+  }
+]

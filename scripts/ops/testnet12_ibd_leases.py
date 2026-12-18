@@ -24,6 +24,7 @@ class Bank:
         self.classes = Counter()
         self.limits = {}
         self.refusals = Counter()
+        self.first_refusal = {}
 
     def refusal(self, row):
         # Same locked snapshot as MemoryBudget::charge_observed. No charge
@@ -73,7 +74,13 @@ class Bank:
         if row[b"kind"] == b"local":
             reason = "+".join(name for name, value in (("total", total), ("class", left), ("live", live))
                               if value == minimum)
-        self.refusals[kind.decode() + ":" + reason] += 1
+        key = kind.decode() + ":" + reason
+        self.refusals[key] += 1
+        # Bank sequence, not log write order, determines the first refusal.
+        if key not in self.first_refusal:
+            self.first_refusal[key] = dict(seq=self.seq, requestedBytes=n(b"bytes"), localAvailableBytes=minimum,
+                                           pendingBytes=self.pending, hostBytes=reading(b"host_bytes"),
+                                           cgroupBytes=reading(b"cgroup_bytes"))
 
     def record(self, row, charged=0, promised=0, kind=None):
         seq = number(row.get(b"seq", b""))
@@ -219,6 +226,7 @@ def _inspect(lines, *, loopback, refusals=False):
                 logSha256=digest.hexdigest(), lastReleaseSeqReservedPending=releases)
     if refusals:
         result["refusalsByBank"] = {str(key): dict(bank.refusals) for key, bank in banks.items()}
+        result["firstRefusalByBank"] = {str(key): bank.first_refusal for key, bank in banks.items()}
     return result
 
 
