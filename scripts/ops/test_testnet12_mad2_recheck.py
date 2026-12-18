@@ -76,6 +76,28 @@ class Recheck(TestCase):
                                                               self.stage, self.models))
         return deepcopy(self.services)
 
+    def test_restart_reader_reuses_channels_but_rechecks_service(self):
+        from contextlib import nullcontext
+        import testnet12_mad2_restart_reader as reader
+        observed = self.rotate()
+        sessions = {unit: ("ssh", unit) for unit in self.services}
+        ops = self.channels[self.unit].commit
+        self.enterContext(patch.object(reader, "restore", return_value=self.inputs))
+        client = self.enterContext(patch.object(reader.transport, "Transport"))
+        client.return_value.services.return_value = observed
+        rpc = self.enterContext(patch.object(reader.rpc, "connect", return_value=nullcontext(self.channels)))
+        service = self.enterContext(patch.object(reader.service, "connect",
+                                                  return_value=nullcontext(lambda: deepcopy(self.services))))
+        with reader.connect(sessions, ops, "archive", "pin", self.inputs["release"], self.models) as (stage, observe):
+            self.assertEqual(signing_point(stage, observe())["tip"], self.cp["block"])
+            self.assertEqual(observe()["matchedServices"], 4)
+            self.services[self.unit]["service"]["peer"] = "changed"
+            self.assertRaisesRegex(ValueError, "changed since restart", observe)
+        self.assertEqual(rpc.call_args.args[2], service.call_args.args[2])
+        client.return_value.services.assert_called_once_with("inspect")
+        rpc.assert_called_once()
+        service.assert_called_once()
+
     def test_restart_pins_fresh_service_and_both_rpc_reads(self):
         observed = self.rotate()
         with self.assertRaisesRegex(ValueError, "wrong successor"):
