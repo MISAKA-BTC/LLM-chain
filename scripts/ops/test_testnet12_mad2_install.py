@@ -150,6 +150,19 @@ class Fleet(TestCase):
         self.assertEqual(self.send.call_count, 4)
         self.assertEqual(len(list(self.records.glob("*.service.json"))), 3)
 
+    def test_first_failure_with_other_requests_still_queued(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.fail = next(iter(self.plans))
+        with patch.object(self.fleet, "ThreadPoolExecutor", side_effect=lambda _: ThreadPoolExecutor(1)):
+            with self.assertRaisesRegex(ValueError, "unconfirmed installation"):
+                self.invoke(apply=True)
+        self.assertEqual(self.send.call_count, 4)
+        self.assertEqual(op.document((self.records/"incomplete.json").read_bytes()),
+                         dict(unconfirmed=[self.fail], retryAllowed=False))
+        self.assertFalse((self.records/"complete.json").exists())
+        for unit in self.plans:
+            self.assertEqual((self.records/(unit + ".json")).exists(), unit != self.fail)
+
     def test_wrong_operations_or_one_bad_pin_prevents_all_calls(self):
         with patch.dict(self.expected, {UNIT: "a"*64}), self.assertRaises(ValueError):
             self.invoke(apply=True)

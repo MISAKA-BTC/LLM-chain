@@ -51,6 +51,13 @@ def run(sessions, operations, plans, expected, locations, records, *, apply=Fals
         return row
 
     with ThreadPoolExecutor(4) as pool:
-        rows = dict(zip(PORTS, pool.map(send, PORTS), strict=True))
+        # map() cancels queued work on the first exception. Finish every
+        # already planned request once and preserve all confirmed outcomes.
+        jobs = {u: pool.submit(send, u) for u in PORTS}
+    missing = [u for u, job in jobs.items() if job.exception() is not None]
+    if missing:
+        store(records, "incomplete.json", dict(unconfirmed=missing, retryAllowed=False))
+        raise ValueError("unconfirmed installation, inspect " + ", ".join(missing)) from jobs[missing[0]].exception()
+    rows = {u: job.result() for u, job in jobs.items()}
     store(records, "complete.json", {u: digest(r) for u, r in rows.items()})
     return rows
