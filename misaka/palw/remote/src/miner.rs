@@ -511,9 +511,10 @@ pub fn step_with_custody_and_retention(
         }
         Err(e) => return Err(e),
     };
+    let block_hash = block.header.hash;
     state.positions.insert(challenge, (mounted.attempt_id, block, accepted.clone()));
     Ok(StepOutcome::Published(Published {
-        block_hash: block.header.hash,
+        block_hash,
         attempt_id: mounted.attempt_id,
         challenge,
         nonce_bucket: mounted.nonce_bucket,
@@ -1859,7 +1860,8 @@ mod tests {
         exec: &mut Exec,
         signer: &MlDsaAttemptSigner,
     ) -> Result<StepOutcome, MinerHalt> {
-        step(nodes, cfg, state, exec, signer, &|_, _, _| true)
+        let refs: Vec<&dyn RemoteNode> = nodes.iter().map(|n| *n as &dyn RemoteNode).collect();
+        step(&refs, cfg, state, exec, signer, &|_, _, _| true)
     }
 
     /// The toy signature of these tests: the digest's first three bytes, under the key `pk`.
