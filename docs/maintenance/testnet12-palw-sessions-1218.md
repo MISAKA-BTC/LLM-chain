@@ -75,6 +75,8 @@ d5390e9316 の隔離同期検査では既存の `--loglevel=info,kaspa_core::mem
 
 12月19日 00:10 JST、d5390e9316 のリンク済み中間出力2本で埋込full commit一致。kaspad 214,120,600 B（SHA256 9404b82b9a66935441be6f0829adb6f0311486d1808d5bde588654c0050031b9）、misaka 138,343,168 B（55b1fb79a579ca15d85da555faebd41939b55f797a1d3fb13d0f725765c7c441）。両方GLIBC_2.39。DNS seeder作成中。通常設定の隔離起動用にRC2配布一覧からSHA256SUMS、profileと宣言3件を照合した。成果物3本の最終照合、実DB検査、隔離起動は未完了。監視側0bf3a0091bの回帰396件成功、公開3台でDAA 32,066の同じブロックを読取。常駐監視は未変更。
 
+12月19日 00:14 JST、[参加用release.jsonの生成](../../scripts/ops/testnet12_mad2_release.py)で4台の設定・実行物・取込世代、同じ発効境界、選択親のハッシュと状態ルートを比較する。[模擬試験](../../scripts/ops/test_testnet12_mad2_release.py)2件成功。RC2配布物、過去の未発効候補31,877、保存した4台共通の設定検査結果と模擬の発効後観測を使用し、起動検査のprofile_argsが宣言3件と候補を受理し旧設定を拒否することを確認。過去の候補は再利用しない。実際の発効後は running.collect の結果と検証済み配布物から生成し直し、その設定で隔離起動と公開後の再取得を確認する。
+
 ## 12月18日 23:48 JST　参加案内の公開と次候補の統合確認
 
 RC2のglibc要件を[公開mainへ反映](https://github.com/MISAKA-BTC/LLM-chain/commit/a3d2fbb053f22fcd4d8b9964b548e7b4645353ce)し、参加案内のみ2行追加、取得後のblob一致を確認。main a3d2fbb053 とビルド元 d5390e9316 の git merge-tree は 578f7b2f8c4c4e190934490780ad0e2b373af4a1。mainから206ファイルの差分、ビルド元からは参加案内のみ、git diff --check 成功。追加履歴の616 blobで秘密鍵ヘッダ、代表的なトークン形式、既知の鍵ファイル名の該当なし。限定的な形式検査であり独立監査は未完了。公開直前にmainの変更有無を再確認し、タグは配布物のビルド元に固定する。候補のpush、Release更新、ノード切替は未実施。
