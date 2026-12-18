@@ -106,8 +106,23 @@ impl WrpcNode<'_> {
                 0,
             ))
             .map_err(|e| format!("getPalwClaims: {e}"))?;
+        let after = self.chain_facts().map_err(|e| e.0)?;
+        if !rows.available
+            || rows.role != "executor"
+            || rows.bond != format!("{}:{}", self.bond.transaction_id, self.bond.index)
+            || after.network_id != self.network
+            || after.sink != info.sink
+            || after.virtual_daa != info.virtual_daa_score
+        {
+            return Err("unavailable or inconsistent claim observation".into());
+        }
         let wanted = claim_id.to_string();
-        let claim = match rows.claims.iter().find(|r| r.claim_id == wanted) {
+        let mut matching = rows.claims.iter().chain(&rows.vesting_only_rows).filter(|r| r.claim_id == wanted);
+        let row = matching.next();
+        if matching.next().is_some() || (row.is_none() && (rows.truncated || rows.vesting_only_truncated)) {
+            return Err("ambiguous or truncated claim observation".into());
+        }
+        let claim = match row {
             None => None,
             Some(r) => {
                 let (txid, index) = r.executor_bond.split_once(':').ok_or("the node's executor_bond is not txid:index")?;
@@ -229,14 +244,10 @@ impl RemoteNode for WrpcNode<'_> {
         )?;
         // A transport error is silence. Never convert an explicit denial
         // into silence because a subsequent status read failed.
-        facts.not_ready_reason = candidate_hold(
-            &facts.not_ready_reason,
-            block.header.daa_score,
-            f.daa_score,
-            facts.chain_point,
-            &self.network,
-            || self.chain_facts(),
-        )?;
+        facts.not_ready_reason =
+            candidate_hold(&facts.not_ready_reason, block.header.daa_score, f.daa_score, facts.chain_point, &self.network, || {
+                self.chain_facts()
+            })?;
         Ok(NodeTemplate { block, facts })
     }
 
@@ -475,13 +486,14 @@ fn sign_recorded_attempt(
     let mut record = PalwAttemptSignRecordV1 { challenge, attempt_id, signature_fingerprint: Hash64::default() };
     let decision = journal.check(&record);
     if matches!(decision, SignedEpochCheckOutcome::Block) {
-        return Err(format!("the journal holds another attempt at challenge {challenge}: signing a second one would be an equivocation"));
+        return Err(format!(
+            "the journal holds another attempt at challenge {challenge}: signing a second one would be an equivocation"
+        ));
     }
     let signature = sign()?;
     if matches!(decision, SignedEpochCheckOutcome::Allow) {
-        record.signature_fingerprint = Hash64::from_bytes(
-            blake2b_simd::Params::new().hash_length(64).hash(&signature).as_bytes().try_into().expect("64 bytes"),
-        );
+        record.signature_fingerprint =
+            Hash64::from_bytes(blake2b_simd::Params::new().hash_length(64).hash(&signature).as_bytes().try_into().expect("64 bytes"));
         journal.record_and_flush(record)?;
     }
     Ok(signature)
@@ -867,7 +879,8 @@ fn main() {
         ),
     }
 
-    let _ = std::fs::create_dir_all(&args.state_dir);
+    let store =
+        misaka_palw_remote::miner::SubmissionStore::open(&args.state_dir).unwrap_or_else(|e| die(format!("miner state lock: {e}")));
     let journal =
         kaspa_pq_validator_core::PalwAttemptJournalStore::load_or_empty(args.state_dir.join("attempt-journal.json"), key.validator_id)
             .unwrap_or_else(|e| die(e));
@@ -987,10 +1000,30 @@ fn main() {
             "note": "every step prints the class it ran in; below VERIFIED_REMOTE nothing is executed or signed without --accept-unverified-state <LABEL>",
         }),
     );
-    let mut state = MinerState::default();
-    let mut trackers: Vec<BlockTracker> = Vec::new();
-    // The claim an attempt makes (its attempt id), followed per node: a claim row that names another executor bond is Misattributed, never ours.
-    let mut claim_trackers: Vec<(Hash64, Vec<misaka_palw_remote::track::ClaimTracker>)> = Vec::new();
+    let mut state: MinerState = store
+        .recover(&cfg, |challenge, attempt_id| {
+            let record = PalwAttemptSignRecordV1 { challenge, attempt_id, signature_fingerprint: Hash64::default() };
+            matches!(signer.journal.borrow().check(&record), SignedEpochCheckOutcome::AllowRebroadcast)
+        })
+        .unwrap_or_else(|e| die(format!("submission recovery: {e}")));
+    let follow_block = |hash, id, daa| {
+        let block = BlockTracker::new(hash, daa, cfg.min_submit, cfg.finality_depth, cfg.grace_daa);
+        let claims = nodes
+            .iter()
+            .map(|_| misaka_palw_remote::track::ClaimTracker::new(Hash64::default(), id, args.bond, cfg.finality_depth))
+            .collect::<Vec<_>>();
+        (block, id, claims)
+    };
+    let mut trackers: Vec<_> = state
+        .pending_blocks()
+        .map(|(hash, id, daa)| {
+            say(
+                "submission-recovered",
+                serde_json::json!({"block":hash.to_string(), "attempt_id":id.to_string(), "acknowledged":false}),
+            );
+            follow_block(hash, id, daa)
+        })
+        .collect();
     // The network lottery against the header's own bits (past `palw_single_lottery` the chain admits the digest unconditionally).
     let network_id_bytes = args.network.clone().into_bytes();
     let network_draw = |header: &kaspa_consensus_core::header::Header, nonce: u64, _single: bool| -> bool {
@@ -1094,36 +1127,33 @@ fn main() {
                     && let Some(id) = state.pending_attempt(report.id)
                 {
                     follow = Some((report.id, id));
-                    say("submission-unconfirmed", serde_json::json!({
-                        "block": report.id.to_string(), "attempt_id": id.to_string(), "accepted_by": report.successes,
-                    }));
+                    say(
+                        "submission-unconfirmed",
+                        serde_json::json!({
+                            "block": report.id.to_string(), "attempt_id": id.to_string(), "accepted_by": report.successes,
+                        }),
+                    );
                 }
                 say("halt", serde_json::json!({ "reason": halt.to_string() }));
             }
         }
         if let Some((hash, id)) = follow
-            && !trackers.iter().any(|t| t.block_hash == hash)
+            && !trackers.iter().any(|(t, _, _)| t.block_hash == hash)
         {
             let template_daa = state.submission_daa(hash).expect("only retained blocks enter tracking");
-            let daa = refs.iter().filter_map(|r| r.chain_facts().ok()).map(|f| f.virtual_daa).min()
-                .unwrap_or(template_daa).max(template_daa);
-            trackers.push(BlockTracker::new(hash, daa, cfg.min_submit, cfg.finality_depth, cfg.grace_daa));
-            claim_trackers.push((
-                id,
-                nodes.iter().map(|_| {
-                    misaka_palw_remote::track::ClaimTracker::new(Hash64::default(), id, args.bond, cfg.finality_depth)
-                }).collect(),
-            ));
+            let daa = refs
+                .iter()
+                .filter_map(|r| r.chain_facts().ok())
+                .map(|f| f.virtual_daa)
+                .min()
+                .unwrap_or(template_daa)
+                .max(template_daa);
+            trackers.push(follow_block(hash, id, daa));
         }
-        // Follow what was published: quorum observations, walking backwards on a reorg; a Lost block is re-sent as the SAME bytes.
-        for tracker in trackers.iter_mut() {
-            if tracker.state().is_settled() && !matches!(tracker.state(), BlockState::Lost) {
-                continue;
-            }
+        // Poll until both the block and its own claim terminate. A prior
+        // observation of depth must not mask a later reorg or missing peer.
+        trackers.retain_mut(|(tracker, claim_id, per_node)| {
             let round: Vec<BlockObservation> = refs.iter().filter_map(|r| r.observe_block(tracker.block_hash).ok()).collect();
-            if round.len() < tracker.min_agree {
-                continue;
-            }
             let before = tracker.state().clone();
             let after = tracker.observe(&round).clone();
             if before != after {
@@ -1132,7 +1162,7 @@ fn main() {
                     serde_json::json!({ "block": tracker.block_hash.to_string(), "from": format!("{before:?}"), "to": format!("{after:?}"), "label": misaka_palw_remote::trust::UNVERIFIED_REMOTE_STATE }),
                 );
             }
-            if after == BlockState::Lost
+            if round.len() >= tracker.min_agree && after == BlockState::Lost
                 && let Some(result) = state.retry_tracked(&refs, &cfg, tracker.block_hash)
             {
                 match result {
@@ -1142,13 +1172,14 @@ fn main() {
                     }
                 }
             }
-        }
-        // The claims those blocks made, node by node. Disagreement between nodes is printed as disagreement, not averaged.
-        for (claim_id, per_node) in claim_trackers.iter_mut() {
             let mut states = Vec::new();
-            for (node, tracker) in nodes.iter().zip(per_node.iter_mut()) {
+            let mut consistent = round.len() == nodes.len() && round.iter().all(|o| o.known && o.is_chain_block
+                && Some(o.daa_score) == state.submission_daa(tracker.block_hash)
+                && o.sink == round[0].sink);
+            for (i, (node, claim_tracker)) in nodes.iter().zip(per_node.iter_mut()).enumerate() {
                 if let Ok(obs) = node.claim_observation(*claim_id) {
-                    states.push((node.endpoint.clone(), tracker.observe(&obs).clone()));
+                    consistent &= round.get(i).is_some_and(|o| o.sink == obs.sink && o.virtual_daa == obs.virtual_daa);
+                    states.push((node.endpoint.clone(), claim_tracker.observe(&obs).clone()));
                 }
             }
             if states.iter().any(|(_, st)| !st.is_settled())
@@ -1164,7 +1195,16 @@ fn main() {
                     }),
                 );
             }
-        }
+            if consistent {
+                let claims: Vec<_> = states.into_iter().map(|(_, st)| st).collect();
+                if state.finish_tracking(tracker, *claim_id, &claims, nodes.len()).unwrap_or_else(|e| die(e)) {
+                    say("tracking-complete", serde_json::json!({"block":tracker.block_hash.to_string(), "claim":claim_id.to_string(),
+                        "observed":format!("{:?}", claims[0]), "label":misaka_palw_remote::trust::UNVERIFIED_REMOTE_STATE}));
+                    return false;
+                }
+            }
+            true
+        });
         std::thread::sleep(std::time::Duration::from_secs(args.poll_secs));
     }
 }

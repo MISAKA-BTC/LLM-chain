@@ -15,7 +15,7 @@ use kaspa_hashes::Hash64;
 pub const DOMAIN_TEMPLATE: &[u8] = b"misaka-palw/remote/attempt-template/v1";
 
 /// The producer facts a template is judged on (a subset of `GetPalwProducerFactsResponse`, already parsed).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProducerFactsSummary {
     pub chain_point: Hash64,
     pub class_id: Hash64,

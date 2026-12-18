@@ -1,0 +1,153 @@
+use super::*;
+use crate::track::TrackState;
+use std::{fs, path::Path};
+
+fn open(root: &Path, c: &MinerConfig) -> MinerState {
+    SubmissionStore::open(root).unwrap().recover(c, |_, _| true).unwrap()
+}
+
+fn send(root: &Path, c: &MinerConfig, a: &Fake, b: &Fake, state: &mut MinerState) -> Result<StepOutcome, MinerHalt> {
+    step_with_custody_and_retention(
+        &[a, b],
+        c,
+        state,
+        &mut Exec { calls: Cell::new(0) },
+        &keypair(),
+        &|_, _, _| true,
+        &|_, _| false,
+        None,
+        &|mounted| {
+            let material = root.join("material");
+            fs::create_dir_all(&material).unwrap();
+            fs::write(material.join(mounted.attempt_id.to_string()), &mounted.material).unwrap();
+            Ok(())
+        },
+    )
+}
+
+fn setup() -> (tempfile::TempDir, MinerConfig, Fake, Fake) {
+    let pk = pk(&keypair());
+    (tempfile::tempdir().unwrap(), cfg(pk.clone()), Fake::new("a", &pk), Fake::new("b", &pk))
+}
+
+#[test]
+fn interrupted_or_acknowledged_submissions_restart_as_unconfirmed_and_retry_exact_bytes() {
+    for replies in 0..=2 {
+        let (dir, mut c, a, b) = setup();
+        let root = dir.path();
+        let mut state = open(root, &c);
+        if replies < 2 {
+            *b.reply.borrow_mut() = Some(Reply::Unreachable("timeout".into()));
+        }
+        if replies == 0 {
+            *a.reply.borrow_mut() = Some(Reply::Unreachable("timeout".into()));
+        }
+        assert_eq!(send(root, &c, &a, &b, &mut state).is_ok(), replies == 2);
+        let (&challenge, (id, block, _)) = state.positions.first_key_value().unwrap();
+        let (id, hash) = (*id, block.header.hash);
+        let wire = |block: &Block| serde_json::to_vec(&kaspa_rpc_core::RpcRawBlock::from(block)).unwrap();
+        let original = wire(block);
+        drop(state);
+        let mut recovered = SubmissionStore::open(root).unwrap().recover(&c, |ch, at| (ch, at) == (challenge, id)).unwrap();
+        assert_eq!(recovered.pending_blocks().collect::<Vec<_>>(), [(hash, id, 100)]);
+        assert_eq!(recovered.published().count(), 0);
+        *a.reply.borrow_mut() = None;
+        *b.reply.borrow_mut() = None;
+        c.trust.accept_unverified = None;
+        assert!(recovered.retry_tracked(&[&a, &b], &c, hash).unwrap().is_err());
+        c.trust.accept_unverified = Some(ModeLabelV1::UnverifiedRemote);
+        b.ready_reads.set(0);
+        assert!(recovered.retry_tracked(&[&a, &b], &c, hash).unwrap().is_err());
+        assert_eq!(a.submitted.borrow().as_slice(), &[hash]);
+        b.ready_reads.set(20);
+        recovered.retry_tracked(&[&a, &b], &c, hash).unwrap().unwrap();
+        assert_eq!(a.submitted.borrow().as_slice(), &[hash, hash]);
+        assert_eq!(wire(recovered.published().next().unwrap().1), original);
+        let StepOutcome::Published(next) = send(root, &c, &a, &b, &mut recovered).unwrap() else { panic!() };
+        assert_eq!(next.nonce_bucket, 1);
+        assert_ne!(next.attempt_id, id);
+    }
+}
+
+#[test]
+fn writer_lock_and_failed_persistence_prevent_dispatch() {
+    let (dir, c, a, b) = setup();
+    let root = dir.path();
+    let mut state = open(root, &c);
+    assert!(SubmissionStore::open(root).is_err());
+    let tmp = root.join("submissions-v1/.install.tmp");
+    fs::create_dir(&tmp).unwrap();
+    assert!(matches!(send(root, &c, &a, &b, &mut state), Err(MinerHalt::RetainMaterial { .. })));
+    assert!(a.submitted.borrow().is_empty() && b.submitted.borrow().is_empty());
+    drop(state);
+    fs::remove_dir(&tmp).unwrap();
+    fs::write(tmp, b"partial").unwrap();
+    assert!(open(root, &c).positions.is_empty());
+}
+
+#[test]
+fn explicit_refusal_retires_intent_without_removing_evidence() {
+    let (dir, c, a, b) = setup();
+    let root = dir.path();
+    for peer in [&a, &b] {
+        *peer.reply.borrow_mut() = Some(Reply::Refused("invalid".into()));
+    }
+    assert!(matches!(send(root, &c, &a, &b, &mut open(root, &c)), Err(MinerHalt::Publish(RelayFailure::NoneAccepted(_)))));
+    assert!(open(root, &c).positions.is_empty());
+    assert_eq!(fs::read_dir(root.join("material")).unwrap().count(), 1);
+}
+
+#[test]
+fn restart_rejects_foreign_or_damaged_intents_and_missing_captures() {
+    let (dir, mut c, a, b) = setup();
+    let root = dir.path();
+    let StepOutcome::Published(p) = send(root, &c, &a, &b, &mut open(root, &c)).unwrap() else { panic!() };
+    let rejected = |c: &MinerConfig| SubmissionStore::open(root).unwrap().recover(c, |_, _| true).is_err();
+    assert!(SubmissionStore::open(root).unwrap().recover(&c, |_, _| false).is_err());
+    c.quorum.checkpoint.daa_score += 1;
+    assert!(rejected(&c));
+    c.quorum.checkpoint.daa_score -= 1;
+    c.attempt.network_domain = h(33);
+    assert!(rejected(&c));
+    c.attempt.network_domain = h(20);
+    c.attempt.bond.index += 1;
+    assert!(rejected(&c));
+    c.attempt.bond.index -= 1;
+    let capture = root.join("material").join(p.attempt_id.to_string());
+    fs::write(&capture, b"wrong").unwrap();
+    assert!(rejected(&c));
+    fs::remove_file(&capture).unwrap();
+    assert!(rejected(&c));
+    fs::write(&capture, &p.material).unwrap();
+    assert!(!rejected(&c));
+    let path = root.join("submissions-v1").join(p.block_hash.to_string());
+    let wrong = path.with_file_name(h(42).to_string());
+    fs::rename(&path, &wrong).unwrap();
+    assert!(rejected(&c));
+    fs::rename(&wrong, &path).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[80] ^= 1;
+    fs::write(path, bytes).unwrap();
+    assert!(rejected(&c));
+}
+
+#[test]
+fn loss_or_partial_claim_observations_never_retire_a_submission() {
+    let (dir, c, a, b) = setup();
+    let root = dir.path();
+    let StepOutcome::Published(p) = send(root, &c, &a, &b, &mut open(root, &c)).unwrap() else { panic!() };
+    let mut state = open(root, &c);
+    let mut tracker = BlockTracker::new(p.block_hash, 100, 2, 60, 60);
+    let round = |known| vec![BlockObservation { sink: h(11), virtual_daa: 170, known, is_chain_block: known, daa_score: 100 }; 2];
+    let claims = vec![TrackState::Final { final_daa: 105 }; 2];
+    assert_eq!(tracker.observe(&round(false)), &BlockState::Lost);
+    assert!(!state.finish_tracking(&tracker, p.attempt_id, &claims, 2).unwrap());
+    tracker.observe(&round(true));
+    assert!(!state.finish_tracking(&tracker, h(10), &claims, 2).unwrap());
+    assert!(!state.finish_tracking(&tracker, p.attempt_id, &claims[..1], 2).unwrap());
+    assert!(!state.finish_tracking(&tracker, p.attempt_id, &[claims[0].clone(), TrackState::Built], 2).unwrap());
+    assert!(state.finish_tracking(&tracker, p.attempt_id, &claims, 2).unwrap());
+    drop(state);
+    assert!(open(root, &c).positions.is_empty());
+    assert!(root.join("material").join(p.attempt_id.to_string()).is_file());
+}

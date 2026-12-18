@@ -23,6 +23,11 @@
 #[path = "positive_miner_v2.rs"]
 pub mod positive_v2;
 
+#[cfg(feature = "rpc")]
+mod submissions;
+#[cfg(feature = "rpc")]
+pub use submissions::SubmissionStore;
+
 use std::collections::BTreeMap;
 
 use kaspa_consensus_core::block::Block;
@@ -264,6 +269,8 @@ pub struct Published {
 /// What a miner remembers between steps: the bucket cursor, the one attempt per position, and the blocks it published.
 #[derive(Default)]
 pub struct MinerState {
+    #[cfg(feature = "rpc")]
+    store: Option<SubmissionStore>,
     cursor: Option<(Hash64, u64)>,
     /// `challenge → (attempt id, block, original template)`: one position, one attempt, one block.
     positions: BTreeMap<Hash64, (Hash64, Block, AcceptedTemplate)>,
@@ -290,7 +297,12 @@ impl MinerState {
     }
 
     /// The CLI tracks ambiguous submissions even before a quorum of ACKs.
-    pub fn retry_tracked(&mut self, nodes: &[&dyn RemoteNode], cfg: &MinerConfig, hash: Hash64) -> Option<Result<RelayReport, MinerHalt>> {
+    pub fn retry_tracked(
+        &mut self,
+        nodes: &[&dyn RemoteNode],
+        cfg: &MinerConfig,
+        hash: Hash64,
+    ) -> Option<Result<RelayReport, MinerHalt>> {
         let result = self.retry_lost(nodes, cfg, hash)?;
         if result.is_ok() {
             self.unconfirmed.remove(&hash);
@@ -393,8 +405,7 @@ pub fn step_with_custody_and_retention(
 ) -> Result<StepOutcome, MinerHalt> {
     let view = work_view(nodes, cfg)?;
     let templates = gather(nodes, &view, cfg.min_submit)?;
-    let accepted: AcceptedTemplate =
-        check_templates(&observations(&templates, &view.network_id), &cfg.template, view.virtual_daa)?;
+    let accepted: AcceptedTemplate = check_templates(&observations(&templates, &view.network_id), &cfg.template, view.virtual_daa)?;
     // The work identity: the facts must name OUR class. (The held key and artifact were checked against the same facts by the policy.)
     if accepted.observation.facts.class_id != cfg.class_id {
         return Err(MinerHalt::WrongClass { got: accepted.observation.facts.class_id, want: cfg.class_id });
@@ -414,13 +425,7 @@ pub fn step_with_custody_and_retention(
         }
     }
     // **The security class, before any inference** (L1/L3/L2 when configured; the quorum alone is UNVERIFIED_REMOTE), and the gate.
-    let job = NodeJobFactsV1 {
-        class_id: accepted.observation.facts.class_id,
-        artifact_root: accepted.observation.facts.artifact_root,
-        bond: cfg.trust.verification.as_ref().map(|v| v.bond).unwrap_or(PalwBondKeyV2(cfg.attempt.bond)),
-        bond_pubkey: accepted.observation.facts.bond_pubkey.clone(),
-        bond_may_produce: true,
-    };
+    let job = job_facts(cfg, &accepted);
     let mode = remote_mode_v1(nodes, &cfg.trust, cfg.attempt.network_domain, template_header, &job)?;
     let label = mode.label;
     state.last_mode = Some(label);
@@ -439,6 +444,10 @@ pub fn step_with_custody_and_retention(
     let native = custody_in_force(template_header.daa_score, &accepted.observation.facts.class_id);
     // Price both forms against the same observation that authorized this inference.
     let params = AttemptParams { class_target: accepted.observation.facts.class_target, ..cfg.attempt.clone() };
+    #[cfg(feature = "rpc")]
+    if state.store.is_some() {
+        state.resume_draw(template_header);
+    }
     let mounted = match (native, custody) {
         (false, _) => mount_attempt(
             &accepted,
@@ -494,22 +503,37 @@ pub fn step_with_custody_and_retention(
 
     let mut block = chosen.block.clone();
     block.header = std::sync::Arc::new(mounted.header.clone());
+    #[cfg(feature = "rpc")]
+    if let Some(store) = &state.store {
+        store
+            .save(cfg, &accepted, &block, &mounted)
+            .map_err(|e| MinerHalt::RetainMaterial { attempt_id: mounted.attempt_id, reason: e.to_string() })?;
+    }
+    // Refresh after disk I/O. A clean refusal can retire the intent only on
+    // this first call, never after an earlier uncertain dispatch.
     let report = match publish_checked(nodes, cfg, &accepted, &block) {
         Ok(report) => report,
-        Err(MinerHalt::Publish(failure)) => {
-            let ambiguous = match &failure {
-                RelayFailure::TooFew { .. } => true,
-                RelayFailure::NoneAccepted(r) => r.per_node.iter().any(|(_, o)| matches!(o, crate::relay::NodeOutcome::Unreachable(_))),
-                RelayFailure::Preflight(_) => false,
+        Err(error) => {
+            let ambiguous = match &error {
+                MinerHalt::Publish(RelayFailure::TooFew { .. }) => true,
+                MinerHalt::Publish(RelayFailure::NoneAccepted(r)) => {
+                    r.per_node.iter().any(|(_, o)| matches!(o, crate::relay::NodeOutcome::Unreachable(_)))
+                }
+                _ => false,
             };
-            if !ambiguous {
-                return Err(failure.into());
+            if ambiguous {
+                state.unconfirmed.insert(block.header.hash);
+                state.positions.insert(challenge, (mounted.attempt_id, block, accepted));
+            } else {
+                #[cfg(feature = "rpc")]
+                if let Some(store) = &state.store {
+                    store
+                        .remove(block.header.hash)
+                        .map_err(|e| MinerHalt::RetainMaterial { attempt_id: mounted.attempt_id, reason: e.to_string() })?;
+                }
             }
-            state.unconfirmed.insert(block.header.hash);
-            state.positions.insert(challenge, (mounted.attempt_id, block, accepted));
-            return Err(failure.into());
+            return Err(error);
         }
-        Err(e) => return Err(e),
     };
     let block_hash = block.header.hash;
     state.positions.insert(challenge, (mounted.attempt_id, block, accepted.clone()));
@@ -807,12 +831,26 @@ fn refresh_work(nodes: &[&dyn RemoteNode], cfg: &MinerConfig, original: &Accepte
     Ok(templates.into_iter().map(|(id, _)| id).collect())
 }
 
+fn job_facts(cfg: &MinerConfig, accepted: &AcceptedTemplate) -> NodeJobFactsV1 {
+    NodeJobFactsV1 {
+        class_id: accepted.observation.facts.class_id,
+        artifact_root: accepted.observation.facts.artifact_root,
+        bond: cfg.trust.verification.as_ref().map(|v| v.bond).unwrap_or(PalwBondKeyV2(cfg.attempt.bond)),
+        bond_pubkey: accepted.observation.facts.bond_pubkey.clone(),
+        bond_may_produce: true,
+    }
+}
+
 fn publish_checked(
     nodes: &[&dyn RemoteNode],
     cfg: &MinerConfig,
     original: &AcceptedTemplate,
     block: &Block,
 ) -> Result<RelayReport, MinerHalt> {
+    // Recovery and Lost retries do not pass through the signer. Apply
+    // the current trust policy even though the bytes are already signed.
+    let mode = remote_mode_v1(nodes, &cfg.trust, cfg.attempt.network_domain, &block.header, &job_facts(cfg, original))?;
+    signing_gate_v1(mode.label, cfg.trust.accept_unverified)?;
     let voters = refresh_work(nodes, cfg, original)?;
     let peers: Vec<_> = nodes.iter().copied().filter(|n| voters.iter().any(|id| id == n.node_id())).collect();
     Ok(publish_block(&peers, cfg, block)?)
@@ -918,6 +956,8 @@ impl BlockTracker {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "rpc")]
+    mod recovery;
     use super::*;
     use crate::attempt::{ExecutedAttempt, MlDsaAttemptSigner};
     use kaspa_consensus_core::palw_attempt_v2::PalwAttemptExecutionV1;
@@ -997,7 +1037,12 @@ mod tests {
             if self.down.get() {
                 return Err(ViewError("down".into()));
             }
-            Ok(NodeFacts { network_id: "testnet-12".into(), sink: h(self.point.get()), virtual_daa: self.daa.get(), pruning_point: h(1) })
+            Ok(NodeFacts {
+                network_id: "testnet-12".into(),
+                sink: h(self.point.get()),
+                virtual_daa: self.daa.get(),
+                pruning_point: h(1),
+            })
         }
         fn checkpoint_status(&self, _: &Checkpoint) -> Result<CheckpointStatus, ViewError> {
             Ok(self.checkpoint)
