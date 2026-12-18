@@ -1,5 +1,40 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+<a id="materials560"></a>
+## 12月19日 07:29 JST　7モデルの採掘認可と有償Jobの条件
+
+[4台のRC3台帳](../evidence/palw/testnet12-fence-30835-rc1/paid-model-review-560.json)の選択ブロック32,217が確定した親32,216の状態を復元し、子のDAAで登録条件を検査した。7件とも有効なYESがなく、公開網の採掘認可は0/7。[初回登録の追跡](testnet12-mad2-first-1217.md#audit561)は32,219まで。今回のCLIは次回候補の変更で、公開RC3に含まれない。
+
+| 対象 | 公開台帳から確認したこと | 残る作業 |
+|---|---|---|
+| SmolLM2 1.7B | TIRとコンテナを確認。DAA 15,000から休眠 | 登録済みモデルのBFT決定、採掘資格と資本を確認。通常の有償Jobを実行 |
+| SmolLM2 135M | TIRとコンテナを確認 | 採掘用担保・役務とBFT決定。登録者の採掘下限不足を考慮 |
+| Llama 3.2 3B | 台帳のTIRからIDを再計算。保存済みレイアウトと一致。コンテナ未結合 | 登録済みの実行ファイルと開示資料を再現。登録者による結合とBFT決定。以前のGGUF検査は原本一致を保証しない |
+| Qwen A16 2M・8K | 既存の宣言を同期時の検査で受理。TIR・コンテナなし | 旧IDに対応した実行条件の移行が必要。市場移行による認可だけでは有償EXECを通らない |
+| Qwen A16 2K | DAA 508の登録。宣言と登録者が一致。TIR・コンテナなし | 旧IDの移行に加えて原本・独立したdigest・tokenizerの照合。過去の8K資料の位置表を変更した比較は診断に限る |
+| BASE | TIRなし。旧Claimの扱いは別途確認 | 旧契約と市場移行の確認。6有償モデルには含めない |
+
+### 読み取り専用CLI（5446d8b5a1）
+
+```sh
+misaka --network testnet-12 --rpc "$WRPC_BORSH" --override-params-file "$PROFILE" \
+  mining review-paid-model --pinned-block "$SELECTED_SINK" --class "$CLASS_ID"
+```
+
+[実装](../../misaka/apps/cli/src/paid_submission.rs#L291)は同期状態・ネットワーク・設定・選択親・確定状態を照合し、検査後に先端を再読する。登録済みHEX64の開示資料は任意で `--disclosure FILE` にバイナリを渡す。内容はlayoutとbaseの各長さを先頭に置いたlayout・base・frame。モデル本体や秘密鍵は渡さない。`inputs.blockers` は確認できなかった項目。開示なし、又は有効なYESがない場合の `disclosureMatches` はnull。別モデルの開示や壊れた開示を照合して失敗した場合はfalse。終了コード0は検査の完了を表す。空の配列でも準備時と締切時に同じ決定を再照合し、資本、実行枠、Court、資金、署名等は通常の受付で検査する。
+
+[試験委員の4分岐](../evidence/palw/testnet12-fence-30835-rc1/paid-review-cases-556.json)で同じ判定処理を使い、7モデル×2時点で開示なし・2種類の資料を確認。可決したSmolLM2では一致する資料だけを受理し、切り詰めた資料も拒否した。新しい検査出力を除くと前回の記録と一致。これは実台帳から分岐させた隔離試験であり、公開のBFT決定には含めない。
+
+### 旧モデルの既登録IDと移行の制約
+
+[保管された3宣言](../evidence/palw/testnet12-candidate-2b67d21/source-declarations.sha256)は[ノードの宣言検査](../../consensus/core/src/palw_class_sync_v1.rs#L50)に合格。別クラスへの取り違え6件を拒否した。3件とも選択親にclass semantics行はなく、この宣言だけでtokenizerや実行原本を確定できない。[TIRの3件](../../scripts/ops/testnet12_paid_materials.rs)は保存プログラムの長さ・ハッシュ、graph・layout・inventory・tokenizerから導出したIDを確認した。
+
+[通常の再登録](../../consensus/core/src/palw_state_v2.rs#L20561)はActiveの重複を拒否する。[既登録HEX64の開示](../../consensus/core/src/palw_tb1/mad2_admission/registration.rs#L105)は既存のTIRとコンテナを参照する。旧Qwenの3件はどちらでも同じIDを有償化できない。[RFC-0007 §§2–3](../rfc/0007-bft-model-admission.md)に従って既存の市場・残高・ID・旧契約を保ち、実行定義と互換条件、明示的なBFT決定を満たす移行経路を次回候補の固定前に検討する。旧宣言をTIRと見なす処理や、同じモデルの市場の新設は行わない。
+
+[登録済みデコーダ](../../consensus/core/src/palw_qf1/decoder_spec.rs#L194)は開示した定義から導出したTIR IDを要求する。旧IDの流用や、実行定義を変えたのに同じIDを渡す方法は現行の照合に通らない。旧モデルの有用な入出力関数とartifactを保持して実行規則を更新する場合、[RFC-0007 §§10–13](../rfc/0007-bft-model-admission.md)の専用のMODEL_RULE_UPDATE権限、前世代・管理通番・移行計画・発効EXEC epochに結び付いた決議が必要。[現行の権限](../../consensus/core/src/palw_tb1/mad2_profile.rs#L21)、[採用票](../../consensus/core/src/palw_tb1/mad2_admission.rs#L75)、[停止・解除票](../../consensus/core/src/palw_tb1/mad2_admission/control.rs#L37)にこの更新を成立させる経路は確認できない。通常のYESや停止解除に読み替えない。機能が変わる場合は別instanceとして扱い、元のIDの実証には数えない。
+
+検査の再現には[登録台帳の取得](../../scripts/ops/testnet12_mad2_models.py)で4台の同一世代を指定し、`verify(binary, profile, snapshot, negatives=True, declarations=directory)` に照合済みの3つの登録宣言を渡す。モデルごとの再計算、異なる宣言の取り違え6件、入力の欠落・変更等22件を確認。MAD2回帰458件成功。既存DBと署名記録に変更なし。
+
 <a id="rollout553"></a>
 ## 12月19日 07:17 JST　次回の候補固定と残りの配備
 

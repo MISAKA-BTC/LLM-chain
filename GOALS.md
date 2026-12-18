@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 07:29 JST**　4台で採掘認可0/7。登録宣言の受理と有償実行を分け、旧Qwenの3件に必要な移行条件を確認。[委員登録](docs/maintenance/testnet12-mad2-first-1217.md#audit561)と[有償Jobのモデル条件](docs/maintenance/testnet12-palw-sessions-1218.md#materials560)。
+
 **12月19日 07:17 JST**　公開4台で選択DAA 32,215が一致。委員未登録、採掘認可0/7。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit553)と[残りの配備とTB1検査](docs/maintenance/testnet12-palw-sessions-1218.md#rollout553)。
 
 **12月19日 07:09 JST**　公開4台は選択DAA 32,212で一致。初回委員未登録、認可0/7。隔離で後続台帳の元契約と担保を確認。[公開状態と台帳再現](docs/maintenance/testnet12-mad2-first-1217.md#audit548)と[第2回の条件](docs/maintenance/testnet12-palw-sessions-1218.md#terms546)。

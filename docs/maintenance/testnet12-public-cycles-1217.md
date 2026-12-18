@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 07:29 JST**　選択DAA 32,219で公開4台一致。32,217の親で7件を確認し、3件がTIR登録済み、2件がコンテナ結合済み。[委員登録](testnet12-mad2-first-1217.md#audit561)と[有償Jobのモデル条件](testnet12-palw-sessions-1218.md#materials560)。
+
 **12月19日 07:17 JST**　公開4台はRC3。TB1の収録条件を検査し、追加ビルド・配備なし。[公開4台の照合](testnet12-mad2-first-1217.md#audit553)と[残りの配備とTB1検査](testnet12-palw-sessions-1218.md#rollout553)。
 
 **12月19日 07:09 JST**　RC3の公開4台は32,212で一致。後続台帳の試算では登録後の二重登録拒否と巻き戻し成功。追加の配布版ビルド・配備なし。[公開状態と台帳再現](testnet12-mad2-first-1217.md#audit548)と[第2回の条件](testnet12-palw-sessions-1218.md#terms546)。
