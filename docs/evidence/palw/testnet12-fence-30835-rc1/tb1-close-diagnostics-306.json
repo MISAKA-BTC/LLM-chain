@@ -1,0 +1,217 @@
+{
+  "actualJob": false,
+  "actualRecovery": false,
+  "analysis": "aba3dc10e4",
+  "auditSha256": "016029b1f93b79e39313cfe1619fb73c87ab747f8a4a55e0dee83ebfac353961",
+  "captures": [
+    {
+      "daa": 31758,
+      "nativeInputSha256": "1b612e37ffc1182628075f69aa2da8b3b504c4cf3bf40de9776f0d5db1982619",
+      "rejectedNative": 9,
+      "rejectedViews": 19
+    },
+    {
+      "daa": 31761,
+      "nativeInputSha256": "ea334dce3a9c2f0dafc6b01142d52e992fa67c9ef2135fc3f2e5ea83711b72ab",
+      "rejectedNative": 9,
+      "rejectedViews": 19
+    },
+    {
+      "daa": 31765,
+      "nativeInputSha256": "e35884fd8df288794ff6369f1f5781f85b00a374bef401e6238ee28e82b25b40",
+      "rejectedNative": 9,
+      "rejectedViews": 19
+    }
+  ],
+  "coreLibraryBaseline": "4b70d3e070",
+  "doubleBlue": {
+    "complete": 274,
+    "firstHold": {
+      "skippedBlue": 274
+    },
+    "independentCloseChecks": {
+      "allThreeCloses": 52,
+      "completeOrigins": 274,
+      "exactExec": 153,
+      "exactExecAndPanel": 84,
+      "exactPanel": 133,
+      "exactRole": 167,
+      "execDaaOffset": {
+        "max": 210,
+        "median": 198,
+        "min": 195
+      },
+      "execFinalBeforePanelRelease": 0,
+      "execToPanelHeaders": {
+        "max": 23,
+        "median": 21,
+        "min": 18
+      },
+      "includesVssAndReady": false,
+      "lastFreezeMinusExecRelease": {
+        "max": 21,
+        "median": 8,
+        "min": 4
+      },
+      "pairedOriginalRoom": 36,
+      "pairedPanelBeforeExecRelease": 0,
+      "pairedRoomAndEarliestFinal": 36,
+      "pairedTooFewHeaders": 0,
+      "panelDaaOffset": {
+        "max": 221,
+        "median": 208,
+        "min": 204
+      },
+      "recoveryProven": false,
+      "roleDaaOffset": {
+        "max": 340,
+        "median": 325,
+        "min": 311
+      },
+      "signedFinalMinusPanelRelease": {
+        "max": 19,
+        "median": 7,
+        "min": 4
+      },
+      "withRolePublication": 1
+    },
+    "paidBlueScale": 2,
+    "paidTiming": {
+      "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified.",
+      "finalFromCloseDaa": null,
+      "finalSuffixMissing": 0,
+      "minerHeaderRoomMs": null,
+      "panelCanOpenByLatestFinal": true,
+      "panelReplayHeaderRoomMs": null,
+      "widthDaa": 16,
+      "withinWidthIfOpenAtClose": 0
+    },
+    "vss": {
+      "available": true,
+      "both": 0,
+      "complete": 304,
+      "exactVssAnchors": 0,
+      "fullStageTransportRoom": 304,
+      "horizonBlue": 1168,
+      "insufficientSuffix": 657,
+      "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+    }
+  },
+  "existing": {
+    "complete": 274,
+    "firstHold": {
+      "skippedBlue": 274
+    },
+    "independentCloseChecks": {
+      "allThreeCloses": 34,
+      "completeOrigins": 274,
+      "exactExec": 134,
+      "exactExecAndPanel": 64,
+      "exactPanel": 139,
+      "exactRole": 138,
+      "execDaaOffset": {
+        "max": 101,
+        "median": 97,
+        "min": 96
+      },
+      "execFinalBeforePanelRelease": 134,
+      "execToPanelHeaders": {
+        "max": 12,
+        "median": 9,
+        "min": 8
+      },
+      "includesVssAndReady": false,
+      "lastFreezeMinusExecRelease": {
+        "max": -96,
+        "median": -99,
+        "min": -99
+      },
+      "pairedOriginalRoom": 0,
+      "pairedPanelBeforeExecRelease": 64,
+      "pairedRoomAndEarliestFinal": 0,
+      "pairedTooFewHeaders": 8,
+      "panelDaaOffset": {
+        "max": 105,
+        "median": 102,
+        "min": 101
+      },
+      "recoveryProven": false,
+      "roleDaaOffset": {
+        "max": 157,
+        "median": 153,
+        "min": 150
+      },
+      "signedFinalMinusPanelRelease": {
+        "max": -90,
+        "median": -94,
+        "min": -95
+      },
+      "withRolePublication": 0
+    },
+    "paidBlueScale": 1,
+    "paidTiming": {
+      "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified.",
+      "finalFromCloseDaa": null,
+      "finalSuffixMissing": 0,
+      "minerHeaderRoomMs": null,
+      "panelCanOpenByLatestFinal": true,
+      "panelReplayHeaderRoomMs": null,
+      "widthDaa": 16,
+      "withinWidthIfOpenAtClose": 0
+    },
+    "vss": {
+      "available": true,
+      "both": 0,
+      "complete": 609,
+      "exactVssAnchors": 0,
+      "fullStageTransportRoom": 0,
+      "horizonBlue": 584,
+      "insufficientSuffix": 352,
+      "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+    }
+  },
+  "nativeSource": "c91008908fb81131bc0728f2a3f257c25d49f22f",
+  "peers": 3,
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "ruleset": "161f7c1b5b751f0fc0d71a5adbea46e3470aedd87c522c35c6bbcc6bee9bcb5e",
+  "selectedHeaders": 961,
+  "traceSha256": "de4154b16f34a6bce9093f13d5a5f64d25432f238d4a5a7448b40ab796402c23",
+  "wide": {
+    "EXEC": {
+      "deadlineExclusiveDaa": 205,
+      "releaseFromDaa": 198,
+      "vssAndFreezeBlue": [
+        416,
+        544,
+        608,
+        672,
+        736,
+        784
+      ]
+    },
+    "PANEL": {
+      "deadlineExclusiveDaa": 215,
+      "releaseFromDaa": 207,
+      "vssAndFreezeBlue": [
+        64,
+        192,
+        256,
+        320,
+        384,
+        820
+      ]
+    },
+    "ROLE": {
+      "deadlineExclusiveDaa": 344,
+      "releaseFromDaa": 312,
+      "vssAndFreezeBlue": [
+        848,
+        976,
+        1040,
+        1104,
+        1168,
+        1216
+      ]
+    }
+  }
+}

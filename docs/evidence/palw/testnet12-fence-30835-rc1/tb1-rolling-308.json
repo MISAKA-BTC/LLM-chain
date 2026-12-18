@@ -1,0 +1,607 @@
+{
+  "auditSha256": "0389c6405d3aa3dc75d609e1dc6dc60b8546603cef24fbf64b58b413ac19da3f",
+  "captures": [
+    {
+      "daa": 31758,
+      "schedule": "e990838afcbf16d8781c820c0939ff9806031d7b9165637236ec3b040184e08ac850547fcbc010e63f9c9ce88229f300968934225b1a520ce87887a3faaa1fc7",
+      "policy": "c4f58b231037a87d89b296756ecfc72f19345e6e9036bdbabacb018b5d20cf9555105b1b2220e1dc5d9fb5c49cb78463514db01ba637445e67a8f907c507b54f",
+      "nativeInputSha256": "1b612e37ffc1182628075f69aa2da8b3b504c4cf3bf40de9776f0d5db1982619"
+    },
+    {
+      "daa": 31761,
+      "schedule": "249dcf81095c6615af6a021d342b89676adbb4465dfb0a3dafb3e17c59aee4ee901b4827961018b5edc5a5cda395ad68d276793ed1ea9708e0207d67fa128d3d",
+      "policy": "dd76a7b2dd769e6730190c2096cdea8265b05a0137fdf99d4834259bda59ce30defd3f67f90321cb6b3fbed1bb300f378fe4ab0eaa361242682054c737c95e6d",
+      "nativeInputSha256": "ea334dce3a9c2f0dafc6b01142d52e992fa67c9ef2135fc3f2e5ea83711b72ab"
+    },
+    {
+      "daa": 31765,
+      "schedule": "1ee58aa8b1b1a067d8a5d4333f0bbb4cc3417bea25bc5442102cb573fc61e6c2badce7fecdd38e9c52f442825cc39597409b223b7c00068628e4abbc0ff2169a",
+      "policy": "ad8ba0b6ce162cf254f4be951d9bfd83cb091726eb7f7ba445a479cd6896b35434a53cfab3a2cfac72b6a416b856bdce2a2d9f75d1dbc453afb431bd7cfff1cb",
+      "nativeInputSha256": "e35884fd8df288794ff6369f1f5781f85b00a374bef401e6238ee28e82b25b40"
+    }
+  ],
+  "traceSha256": "de4154b16f34a6bce9093f13d5a5f64d25432f238d4a5a7448b40ab796402c23",
+  "extensionSha256": "9ec6e669643e09941f5020d313e7866a3a21a90bf57ec2443a51ad63c5cff109",
+  "limits": {
+    "stageEdges": [
+      48,
+      16,
+      16,
+      16
+    ],
+    "minimumEdges": 96,
+    "projectedMaxBlue": 137
+  },
+  "windows": {
+    "original": {
+      "firstDaa": 31285,
+      "lastDaa": 31765,
+      "intervals": 865,
+      "withinProjection": 0,
+      "blueSpan": {
+        "min": 154,
+        "median": 183,
+        "max": 197
+      }
+    },
+    "extended": {
+      "firstDaa": 31285,
+      "lastDaa": 31795,
+      "intervals": 925,
+      "withinProjection": 0,
+      "blueSpan": {
+        "min": 154,
+        "median": 181,
+        "max": 197
+      }
+    },
+    "sinceUpdate": {
+      "firstDaa": 31563,
+      "lastDaa": 31795,
+      "intervals": 369,
+      "withinProjection": 0,
+      "blueSpan": {
+        "min": 154,
+        "median": 159,
+        "max": 165
+      }
+    },
+    "sinceStop": {
+      "firstDaa": 31684,
+      "lastDaa": 31795,
+      "intervals": 127,
+      "withinProjection": 0,
+      "blueSpan": {
+        "min": 154,
+        "median": 157,
+        "max": 162
+      }
+    }
+  },
+  "relativeRounds": {
+    "EXEC": {
+      "deadlineExclusiveDaa": 205,
+      "releaseFromDaa": 198,
+      "vssAndFreezeBlue": [
+        232,
+        296,
+        320,
+        344,
+        368,
+        392
+      ]
+    },
+    "PANEL": {
+      "deadlineExclusiveDaa": 215,
+      "releaseFromDaa": 207,
+      "vssAndFreezeBlue": [
+        56,
+        120,
+        144,
+        168,
+        192,
+        410
+      ]
+    },
+    "ROLE": {
+      "deadlineExclusiveDaa": 344,
+      "releaseFromDaa": 312,
+      "vssAndFreezeBlue": [
+        448,
+        512,
+        536,
+        560,
+        584,
+        608
+      ]
+    }
+  },
+  "comparisons": {
+    "paid": {
+      "independentRoleScans": {
+        "extended": {
+          "complete": 923,
+          "exact": 130,
+          "selectedBodies": {
+            "min": 78,
+            "median": 82,
+            "max": 98
+          },
+          "fullStageRoom": 0,
+          "bodiesWithRoom": null,
+          "withRoomWithinBodyProjection": 0
+        },
+        "sinceUpdate": {
+          "complete": 367,
+          "exact": 48,
+          "selectedBodies": {
+            "min": 94,
+            "median": 97,
+            "max": 98
+          },
+          "fullStageRoom": 0,
+          "bodiesWithRoom": null,
+          "withRoomWithinBodyProjection": 0
+        },
+        "sinceStop": {
+          "complete": 125,
+          "exact": 13,
+          "selectedBodies": {
+            "min": 95,
+            "median": 98,
+            "max": 98
+          },
+          "fullStageRoom": 0,
+          "bodiesWithRoom": null,
+          "withRoomWithinBodyProjection": 0
+        }
+      },
+      "jointReady": {
+        "projectedReadBytes": 77536840,
+        "reservedReadBytes": 67108864,
+        "additionalBytesForProjectedBound": 10427976,
+        "signatureChecksUpperBound": 8000,
+        "reservedWorkUnits": 8192
+      },
+      "roleReady": {
+        "selectedBodies": 160,
+        "projectedReadBytes": 38761288,
+        "signatureChecksUpperBound": 4000
+      },
+      "rolePublication": {
+        "selectedBodies": 161,
+        "projectedReadBytes": 39003530,
+        "signatureChecksUpperBound": 4004,
+        "maxReleaseBatchBytes": 20472,
+        "maxRecoveryMatrixCells": 80,
+        "maxFieldMulAddCalls": 360,
+        "maxFieldInverseCalls": 16
+      }
+    },
+    "double": {
+      "independentRoleScans": {
+        "extended": {
+          "complete": 825,
+          "exact": 67,
+          "selectedBodies": {
+            "min": 157,
+            "median": 169,
+            "max": 195
+          },
+          "fullStageRoom": 67,
+          "bodiesWithRoom": {
+            "min": 157,
+            "median": 169,
+            "max": 195
+          },
+          "withRoomWithinBodyProjection": 0
+        },
+        "sinceUpdate": {
+          "complete": 269,
+          "exact": 27,
+          "selectedBodies": {
+            "min": 190,
+            "median": 192,
+            "max": 195
+          },
+          "fullStageRoom": 27,
+          "bodiesWithRoom": {
+            "min": 190,
+            "median": 192,
+            "max": 195
+          },
+          "withRoomWithinBodyProjection": 0
+        },
+        "sinceStop": {
+          "complete": 27,
+          "exact": 2,
+          "selectedBodies": {
+            "min": 193,
+            "median": 195,
+            "max": 195
+          },
+          "fullStageRoom": 2,
+          "bodiesWithRoom": {
+            "min": 193,
+            "median": 195,
+            "max": 195
+          },
+          "withRoomWithinBodyProjection": 0
+        }
+      },
+      "jointReady": {
+        "projectedReadBytes": 155073800,
+        "reservedReadBytes": 67108864,
+        "additionalBytesForProjectedBound": 87964936,
+        "signatureChecksUpperBound": 16000,
+        "reservedWorkUnits": 8192
+      },
+      "roleReady": {
+        "selectedBodies": 320,
+        "projectedReadBytes": 77522568,
+        "signatureChecksUpperBound": 8000
+      },
+      "rolePublication": {
+        "selectedBodies": 321,
+        "projectedReadBytes": 77764810,
+        "signatureChecksUpperBound": 8004,
+        "maxReleaseBatchBytes": 20472,
+        "maxRecoveryMatrixCells": 80,
+        "maxFieldMulAddCalls": 360,
+        "maxFieldInverseCalls": 16
+      }
+    },
+    "compact": {
+      "independentRoleScans": {
+        "extended": {
+          "complete": 938,
+          "exact": 154,
+          "selectedBodies": {
+            "min": 66,
+            "median": 69,
+            "max": 84
+          },
+          "fullStageRoom": 0,
+          "bodiesWithRoom": null,
+          "withRoomWithinBodyProjection": 0
+        },
+        "sinceUpdate": {
+          "complete": 382,
+          "exact": 57,
+          "selectedBodies": {
+            "min": 78,
+            "median": 82,
+            "max": 84
+          },
+          "fullStageRoom": 0,
+          "bodiesWithRoom": null,
+          "withRoomWithinBodyProjection": 0
+        },
+        "sinceStop": {
+          "complete": 140,
+          "exact": 20,
+          "selectedBodies": {
+            "min": 80,
+            "median": 83,
+            "max": 84
+          },
+          "fullStageRoom": 0,
+          "bodiesWithRoom": null,
+          "withRoomWithinBodyProjection": 0
+        }
+      },
+      "jointReady": {
+        "projectedReadBytes": 65908456,
+        "reservedReadBytes": 67108864,
+        "additionalBytesForProjectedBound": 0,
+        "signatureChecksUpperBound": 6800,
+        "reservedWorkUnits": 8192
+      },
+      "roleReady": {
+        "selectedBodies": 136,
+        "projectedReadBytes": 32947096,
+        "signatureChecksUpperBound": 3400
+      },
+      "rolePublication": {
+        "selectedBodies": 137,
+        "projectedReadBytes": 33189338,
+        "signatureChecksUpperBound": 3404,
+        "maxReleaseBatchBytes": 20472,
+        "maxRecoveryMatrixCells": 80,
+        "maxFieldMulAddCalls": 360,
+        "maxFieldInverseCalls": 16
+      }
+    }
+  },
+  "projectedReplayCalendar": {
+    "stages": {
+      "jointReadyReservation": {
+        "purpose": "EXEC",
+        "phase": 5,
+        "reservedWorkUnits": 8192,
+        "reservedReadBytes": 67108864,
+        "additionalSignatureChecks": 0,
+        "additionalReadBytes": 0
+      },
+      "roleReadyReplay": {
+        "purpose": "ROLE",
+        "phase": 5,
+        "reservedWorkUnits": 4096,
+        "reservedReadBytes": 33554432,
+        "additionalSignatureChecks": 0,
+        "additionalReadBytes": 0
+      },
+      "rolePublicationReplay": {
+        "purpose": "ROLE",
+        "phase": 7,
+        "reservedWorkUnits": 4096,
+        "reservedReadBytes": 33554432,
+        "additionalSignatureChecks": 0,
+        "additionalReadBytes": 0
+      }
+    },
+    "peakWorkUnits": 12672,
+    "peakReadBytes": 103809024,
+    "additionalPartitionWork": 0,
+    "additionalPartitionBytes": 0
+  },
+  "handoverGaps": {
+    "initial": 184,
+    "rolling": 184,
+    "minimum": 14
+  },
+  "replay": {
+    "heartbeatMergesOnly": {
+      "complete": 274,
+      "firstHold": {
+        "timingOnly": 258,
+        "skippedBlue": 16
+      },
+      "skippedBlue": 3,
+      "horizonDaa": 344,
+      "horizonHeaderMs": {
+        "min": 55593355,
+        "median": 55941907,
+        "max": 56326198
+      },
+      "paidTiming": {
+        "widthDaa": 16,
+        "panelCanOpenByLatestFinal": true,
+        "minerHeaderRoomMs": {
+          "min": 582828,
+          "median": 655085,
+          "max": 1112037
+        },
+        "finalFromCloseDaa": {
+          "min": 13,
+          "median": 14,
+          "max": 14
+        },
+        "panelReplayHeaderRoomMs": {
+          "min": 292887,
+          "median": 336156,
+          "max": 802344
+        },
+        "withinWidthIfOpenAtClose": 258,
+        "finalSuffixMissing": 0,
+        "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified."
+      },
+      "vss": {
+        "available": true,
+        "complete": 378,
+        "insufficientSuffix": 583,
+        "exactVssAnchors": 359,
+        "fullStageTransportRoom": 378,
+        "both": 359,
+        "horizonBlue": 584,
+        "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+      },
+      "jointReady": {
+        "available": true,
+        "complete": 570,
+        "insufficientSuffix": 391,
+        "missingReadyCut": 3,
+        "noCandidateBeforeClose": 0,
+        "reachedReleaseDaa": 0,
+        "originalIntake": {
+          "incompletePanelSuffix": 18,
+          "missingPanelCloseBlue": 1,
+          "noOriginalSlot": 0,
+          "withSlot": 547,
+          "minHeaderRoomMs": 582828,
+          "assumption": "Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, funding, registration expiry, traffic and signature/network delay."
+        },
+        "postFinalTiming": null,
+        "panelAfterIntakeSlot": {
+          "closeReachedReleaseDaa": 0,
+          "publishedInWindow": 541,
+          "insufficientSuffix": 6,
+          "expired": 0,
+          "maxCloseToPublicationHeaderMs": 1106667
+        },
+        "execCloseAfterTimelyReady": {
+          "missingCloseBlue": 1,
+          "reachedReleaseDaa": 0,
+          "withinScoreWindow": 566
+        },
+        "candidateBeforeRelease": 567,
+        "proposedReleaseDaaOffset": 198,
+        "minimumReleaseDaaOffsetCoveringEligibleSample": 186,
+        "scope": "Both Ready cutoff headers and a prospective joint receipt. Excludes votes, funding, actual inclusion, EXEC publication and prior VSS phase success."
+      }
+    },
+    "unitBlue": {
+      "complete": 274,
+      "firstHold": {
+        "timingOnly": 274
+      },
+      "skippedBlue": 0,
+      "horizonDaa": 344,
+      "horizonHeaderMs": {
+        "min": 55593355,
+        "median": 55941907,
+        "max": 56326198
+      },
+      "paidTiming": {
+        "widthDaa": 16,
+        "panelCanOpenByLatestFinal": true,
+        "minerHeaderRoomMs": {
+          "min": 735141,
+          "median": 799043,
+          "max": 1252046
+        },
+        "finalFromCloseDaa": {
+          "min": 13,
+          "median": 14,
+          "max": 14
+        },
+        "panelReplayHeaderRoomMs": {
+          "min": 432900,
+          "median": 487255,
+          "max": 966660
+        },
+        "withinWidthIfOpenAtClose": 274,
+        "finalSuffixMissing": 0,
+        "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified."
+      },
+      "vss": {
+        "available": true,
+        "complete": 377,
+        "insufficientSuffix": 584,
+        "exactVssAnchors": 377,
+        "fullStageTransportRoom": 377,
+        "both": 377,
+        "horizonBlue": 584,
+        "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+      },
+      "jointReady": {
+        "available": true,
+        "complete": 569,
+        "insufficientSuffix": 392,
+        "missingReadyCut": 0,
+        "noCandidateBeforeClose": 0,
+        "reachedReleaseDaa": 0,
+        "originalIntake": {
+          "incompletePanelSuffix": 18,
+          "missingPanelCloseBlue": 0,
+          "noOriginalSlot": 0,
+          "withSlot": 551,
+          "minHeaderRoomMs": 733161,
+          "assumption": "Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, funding, registration expiry, traffic and signature/network delay."
+        },
+        "postFinalTiming": null,
+        "panelAfterIntakeSlot": {
+          "closeReachedReleaseDaa": 0,
+          "publishedInWindow": 545,
+          "insufficientSuffix": 6,
+          "expired": 0,
+          "maxCloseToPublicationHeaderMs": 942351
+        },
+        "execCloseAfterTimelyReady": {
+          "missingCloseBlue": 0,
+          "reachedReleaseDaa": 0,
+          "withinScoreWindow": 569
+        },
+        "candidateBeforeRelease": 569,
+        "proposedReleaseDaaOffset": 198,
+        "minimumReleaseDaaOffsetCoveringEligibleSample": 186,
+        "scope": "Both Ready cutoff headers and a prospective joint receipt. Excludes votes, funding, actual inclusion, EXEC publication and prior VSS phase success."
+      }
+    },
+    "selected": {
+      "complete": 274,
+      "firstHold": {
+        "skippedBlue": 274
+      },
+      "skippedBlue": 817,
+      "horizonDaa": 344,
+      "horizonHeaderMs": {
+        "min": 55593355,
+        "median": 55941907,
+        "max": 56326198
+      },
+      "paidTiming": {
+        "widthDaa": 16,
+        "panelCanOpenByLatestFinal": true,
+        "minerHeaderRoomMs": null,
+        "finalFromCloseDaa": null,
+        "panelReplayHeaderRoomMs": null,
+        "withinWidthIfOpenAtClose": 0,
+        "finalSuffixMissing": 0,
+        "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified."
+      },
+      "vss": {
+        "available": true,
+        "complete": 609,
+        "insufficientSuffix": 352,
+        "exactVssAnchors": 0,
+        "fullStageTransportRoom": 0,
+        "both": 0,
+        "horizonBlue": 584,
+        "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+      },
+      "jointReady": {
+        "available": true,
+        "complete": 725,
+        "insufficientSuffix": 236,
+        "missingReadyCut": 531,
+        "noCandidateBeforeClose": 0,
+        "reachedReleaseDaa": 0,
+        "originalIntake": {
+          "incompletePanelSuffix": 2,
+          "missingPanelCloseBlue": 54,
+          "noOriginalSlot": 58,
+          "withSlot": 0,
+          "minHeaderRoomMs": null,
+          "assumption": "Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, funding, registration expiry, traffic and signature/network delay."
+        },
+        "postFinalTiming": null,
+        "panelAfterIntakeSlot": {
+          "closeReachedReleaseDaa": 0,
+          "publishedInWindow": 0,
+          "insufficientSuffix": 0,
+          "expired": 0,
+          "maxCloseToPublicationHeaderMs": null
+        },
+        "execCloseAfterTimelyReady": {
+          "missingCloseBlue": 80,
+          "reachedReleaseDaa": 0,
+          "withinScoreWindow": 114
+        },
+        "candidateBeforeRelease": 194,
+        "proposedReleaseDaaOffset": 198,
+        "minimumReleaseDaaOffsetCoveringEligibleSample": 113,
+        "scope": "Both Ready cutoff headers and a prospective joint receipt. Excludes votes, funding, actual inclusion, EXEC publication and prior VSS phase success."
+      }
+    }
+  },
+  "actualTransactions": false,
+  "measuredIo": false,
+  "activated": false,
+  "live": {
+    "capture": "nodes1797565199753825000.json",
+    "sha256": "253d708d5220155e53072123634d0455bda5bd8b59c341bada9e3d2a2a7b381a",
+    "peers": 3,
+    "selectedDaa": 31808,
+    "block": "bb1dd2dcbd17fe50076dff763973f5137ad1d60fd8dd8885ae5cabbf9edaecfaeb75f1622f2c33f581cf5e6e22044950c7d5efc75ddb673a553cd360b37a4e6d",
+    "mad2": false,
+    "miningAuthorized": 0
+  },
+  "nativeSource": "371d0752d98098bcffcf8def1ff2bd1e95bacc87",
+  "opsSource": "9403e282748939ec32bd2a41d77b1ab02c7145fb",
+  "cachedConsensusCore": "4b70d3e0701e436c7171d99fb2ebcc18b63bfb95",
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "tests": {
+    "regression": 84,
+    "mutationRejections": 9,
+    "negativeViewsPerCapture": 19,
+    "negativeNativePerCapture": 9,
+    "logs": {
+      "run": "617608c64f7e7b7c837cb748c5424889ac5374ece974ff68882cabf63c445ac9",
+      "negative": "41734150fe5a1561001449220d03af4f9062e5c299cf5e2c517616d2fc44da88",
+      "tests": "42fb08da4bd67cfae4fcafde6f9a8b79bb928c1822271a50564c34c5ec8741d4"
+    }
+  },
+  "actualDuties": false,
+  "linuxRelease": false
+}

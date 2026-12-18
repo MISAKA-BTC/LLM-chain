@@ -1,0 +1,88 @@
+{
+  "pin": "6f9457c4c080a66af0d9ca6b625c6d6097e84dce",
+  "tree": "9e10b49b6a9a637c3a8b8028a51bb7067994ea08",
+  "cmd": [
+    "cargo",
+    "--config",
+    "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+    "--config",
+    "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+    "--config",
+    "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+    "--config",
+    "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+    "check",
+    "--locked",
+    "--offline",
+    "-j2",
+    "-p",
+    "kaspa-consensus-core",
+    "-p",
+    "kaspa-consensus",
+    "-p",
+    "kaspad",
+    "-p",
+    "misaka-cli",
+    "--lib",
+    "--bins",
+    "--tests"
+  ],
+  "flags": {
+    "CARGO_INCREMENTAL": "0",
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_PROFILE_TEST_DEBUG": "0",
+    "RUST_MIN_STACK": "67108864",
+    "RUSTY_KASPA_EXPECTED_COMMIT": "6f9457c4c080a66af0d9ca6b625c6d6097e84dce",
+    "RUSTUP_AUTO_INSTALL": "0"
+  },
+  "typeCheck": {
+    "os": "macOS",
+    "warnings": true,
+    "exitCode": 0,
+    "probeSha256": "98b285df8ce5977ca260960c5db19ce7804ca6af7f2bebfaa6d5bafe5dfe16c9",
+    "logSha256": "35893cff2947be6554978d04be20c5f6ffae9fef3965e5e33048c74ad367da41",
+    "initialError": "25d7a4a44b E0308",
+    "cargoLockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479"
+  },
+  "live": {
+    "capture": "nodes1797564420440947000.json",
+    "sha256": "6f46c6d705a02cfd2682767c386ce1ad76d70fefd44e9e8110062198d555b92b",
+    "peers": 3,
+    "selectedDaa": 31804,
+    "block": "2cb10ec45cf094a1fac66fd970bf42ede8dbb1bd19c1baab1625fb7b86fa65fb571cf6f1b6ebfde3358e0c6ae57bef52b1e9f344d577b26c4ba2ed36c9df6996",
+    "mad2": false,
+    "miningAuthorized": 0
+  },
+  "isolated": {
+    "helperTests": 3,
+    "rustComparison": 1,
+    "edgeChecks": 548,
+    "core": "4b70d3e070",
+    "historyTests": 21,
+    "coverageTests": 14,
+    "logs": {
+      "isol": "4adbedc0ed76e7d80e37720e3773270a32c5e3cb4b5f803654192949b499e224",
+      "replay": "4a89cf8910d2323112805e1c42b4a0a240accf7ea82daec78a1ff9329c388743",
+      "cases": "0e553916a266bf09cbb23a238710b757fdf54726a6df952819cdbf30e753d4f7",
+      "coverage": "dd818658e9c8008cb354da9371485cb574dabd3d7c356cdfa1c694608942fdca"
+    }
+  },
+  "planned": {
+    "node": {
+      "kaspad_lib": 28
+    },
+    "cli": {
+      "misaka_cli": 9,
+      "misaka": 56
+    },
+    "remote": {
+      "misaka_palw_remote": 9
+    },
+    "core": {
+      "kaspa_consensus_core": 5
+    }
+  },
+  "integratedTestsRun": false,
+  "linuxRelease": false,
+  "activated": false
+}

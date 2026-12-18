@@ -623,3 +623,53 @@ async fn producer_context_requires_exact_parent_state_clock_and_stable_import() 
         "an active import holds even an otherwise current template"
     );
 }
+
+#[tokio::test]
+async fn template_parent_snapshot_waits_for_pruning_row_before_building() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let catalog = palw_v2_test_catalog();
+    let bundle = palw_v2_test_bundle_funded_for(&catalog, 8);
+    let config = ConfigBuilder::new(MAINNET_PARAMS)
+        .skip_proof_of_work()
+        .edit_consensus_params(|p| {
+            p.palw_consensus_mode = PalwConsensusMode::ConsensusV2(bundle.clone());
+            *p = p.clone().with_palw_v2_cadence();
+        })
+        .build();
+    let mut ctx = TestContext::new(TestConsensus::new(&config));
+    ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+    let vp = ctx.consensus.virtual_processor().clone();
+    let sink = ctx.consensus.get_sink();
+    let root = vp.palw_template_parent_checked_v1(sink).unwrap().state_root();
+    let miner = ctx.miner_data.clone();
+    let builder = vp.clone();
+    let (ready, started) = mpsc::sync_channel(0);
+    let (send, result) = mpsc::channel();
+    std::thread::scope(|scope| {
+        // Same order as the pruning traversal. Even a retained, authenticated
+        // parent is temporarily unreadable while the row is exclusively held.
+        let pruning = vp.pruning_lock.blocking_write();
+        let row = vp.palw_state_v2_store.write();
+        assert!(vp.palw_template_parent_checked_v1(sink).is_err());
+        scope.spawn(move || {
+            ready.send(()).unwrap();
+            let template = builder.build_block_template(
+                miner,
+                Box::new(OnetimeTxSelector::new(vec![])),
+                TemplateBuildMode::Standard,
+                Default::default(),
+            );
+            send.send(template.map(|t| t.block.header.palw_state_root)).unwrap();
+        });
+        started.recv().unwrap();
+        let early = result.recv_timeout(Duration::from_millis(250));
+        let virtual_available = vp.virtual_stores.try_write().is_some();
+        drop(row);
+        drop(pruning);
+        assert!(virtual_available, "do not pin virtual while waiting for a pruning yield");
+        assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)), "unexpected result during pruning: {early:?}");
+        assert_eq!(result.recv_timeout(Duration::from_secs(10)).unwrap().unwrap(), root);
+    });
+}

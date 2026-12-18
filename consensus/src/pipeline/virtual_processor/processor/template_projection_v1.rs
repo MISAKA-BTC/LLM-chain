@@ -39,6 +39,7 @@ impl VirtualStateProcessor {
         {
             return Ok(NeedsSignedWork(template));
         }
+        let pruning = self.template_parent_pruning_guard_v1();
         let warm = self.virtual_stores.read().state.get().map_err(|why| unavailable(&why.to_string()))?;
         let gc2 = self.native_redemption_params_v33.isolated_gc2_profile_at(daa);
         // This owner checks the captured virtual sidecar, ledger tip, actual
@@ -66,6 +67,7 @@ impl VirtualStateProcessor {
         if !Arc::ptr_eq(&warm, &observed) || *parent_hash != template.selected_parent_hash {
             return Err(unavailable("virtual generation or execution parent changed; rebuild the template"));
         }
+        drop(pruning);
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| unavailable("PALW parameters absent"))?;
         let bond_view = self.initial_active_bond_view();
         let mut attached = false;

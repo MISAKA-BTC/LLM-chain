@@ -17017,6 +17017,8 @@ async fn fix12_review_a_gate_refused_registrant_spends_one_slot_a_block() {
 // Test-only: the scenario lives in `tests/t12_round_lane_e2e.rs` beside this file, as a child of
 // this module so it reuses `TestContext` and the harness identities.
 mod t12_clock_floor;
+#[cfg(feature = "evm")]
+mod t12_tb1_template_rejoin;
 // ADR-0165 (the Useful Work Transition): the slow REAL attempt on testnet-12's own GHOSTDAG — what colours it, and what carries its tick.
 mod t12_real_share;
 // ADR-0170 (the seed anchor as a window): with floors held and REAL attempts flowing, a Candidate class is admitted within two periods — and not without the window.

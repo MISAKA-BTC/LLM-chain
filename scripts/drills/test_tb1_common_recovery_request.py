@@ -25,11 +25,11 @@ def proposal():
                 seats=[dict(operator=('%02x' % i) * 64, transactionId='af' * 64, index=i) for i in range(1, 5)])
 
 
-def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10, common_expiry=None):
+def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(64), complaint_width=48, close_gap=10, common_expiry=None, release_gap=5):
     opening = bytearray()
     for i, purpose in enumerate(('EXEC', 'PANEL', 'ROLE')):
         freeze = role_placeholder if purpose == 'ROLE' else bytes.fromhex(plan['rounds'][purpose]['freezePolicy'])
-        opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + close_gap*i, 350 + 5*i, common_expiry or 355 + 5*i) + freeze)
+        opening.extend(struct.pack('<8Q', 600, 600 + complaint_width, 670, 690, 720, 740 + close_gap*i, 350 + release_gap*i, common_expiry or 355 + release_gap*i) + freeze)
     opening.extend(struct.pack('<QQ', blue_stride, daa_stride))
     schedule = r.hash_bytes('MISAKA/TB1/common-role/rolling-schedule/v1', opening)
     terms = dict(next_suite='dc'*64, next_schedule=schedule.hex(), service_from_daa=300,
@@ -40,6 +40,35 @@ def continuation(plan, blue_stride=200, daa_stride=100, role_placeholder=bytes(6
 
 
 class CommonRecoveryTest(unittest.TestCase):
+    def test_selected_t12_dense_bounds_preserve_general_projection(self):
+        rounds = proposal()['rounds']
+        for name, start in (('EXEC', 457), ('PANEL', 136), ('ROLE', 818)):
+            rounds[name]['vssAndFreezeBlue'] = [start + x for x in (0, 80, 108, 136, 164)] + [675 if name == 'PANEL' else start+188]
+        report = r.public_capacity_review(rounds, signature_bytes=r.COMMON_SIGNATURE_BYTES)
+        selected = r.joint_ready_replay_bounds(rounds, report, validated_t12=True)
+        original = r.joint_ready_replay_bounds(rounds, report)
+        self.assertEqual(original['jointReadyHistoryReadBounds']['transactionVectorBorshBytesPerBody'], 242178)
+        self.assertEqual(original['jointReadySignatureChecksPerHistoryReplay']['upperBound'], 8200)
+        history = selected['jointReadyHistoryReadBounds']
+        self.assertEqual(history['transactionVectorBorshBytesPerBody'], 202272)
+        self.assertEqual(history['totalSelectedBodies'], 328)
+        self.assertEqual(history['coinbaseOutputLimit'], 482)
+        self.assertEqual(selected['jointReadySignatureChecksPerHistoryReplay']['upperBound'], 7872)
+        self.assertEqual(selected['rolePublicationReplay']['signatureChecksUpperBound'], 3940)
+        self.assertEqual(selected['rolePublicationReplay']['projectedReadBytes'], 33388072)
+        rounds['ROLE']['vssAndFreezeBlue'][0] -= 1
+        with self.assertRaisesRegex(ValueError, 'exact common-duty'):
+            r.joint_ready_replay_bounds(rounds, report, validated_t12=True)
+        report = r.public_capacity_review(rounds, signature_bytes=r.COMMON_SIGNATURE_BYTES)
+        over = r.joint_ready_replay_bounds(rounds, report, validated_t12=True)
+        self.assertGreater(over['rolePublicationReplay']['projectedReadBytes'], 32 * 1024**2)
+
+    def test_other_ruleset_cannot_claim_public_body_limits(self):
+        plan = proposal()
+        terms, opening = continuation(plan)
+        with self.assertRaisesRegex(ValueError, 'public recovery ruleset'):
+            r.review_role_continuation(plan, terms, opening, validated_t12=True)
+
     def test_paid_final_window_includes_last_funded_daa(self):
         duty = dict(court_clock=dict(notice=3799), post_final=dict(notice_width_daa=3783))
         rounds = dict(EXEC=dict(releaseFromDaa=252), PANEL=dict(releaseFromDaa=267))
@@ -47,6 +76,25 @@ class CommonRecoveryTest(unittest.TestCase):
         for release in (268, 295):
             with self.subTest(release=release), self.assertRaisesRegex(ValueError, 'precedes PANEL release'):
                 r.paid_final_window(dict(rounds, PANEL=dict(releaseFromDaa=release)), duty)
+
+    def test_public_initial_and_rolling_funded_final(self):
+        plan = proposal()
+        rules = dict(baseConsensusParamsId='4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e',
+                     initialRecoveryActivationDaa=24618, commonRolesActivationDaa=24618,
+                     stagePolicyId=r.ADOPTED_STAGE_POLICY_ID)
+        self.assertIsNone(r.public_paid_duty(plan['ruleset']))
+        plan['ruleset'] = rules
+        terms, opening = continuation(plan)
+        review = r.review_role_continuation(plan, terms, opening)
+        self.assertEqual(review['initialFinalWindow']['latestPossibleFinalDaa'], 265)
+        self.assertEqual(review['rollingFinalWindow']['latestPossibleFinalDaa'], 365)
+        plan['rounds']['PANEL']['releaseFromDaa'] = 266
+        with self.assertRaisesRegex(ValueError, 'precedes PANEL release'):
+            r.review_role_continuation(plan, terms, opening)
+        plan['rounds']['PANEL']['releaseFromDaa'] = 265
+        terms, opening = continuation(plan, release_gap=16)
+        with self.assertRaisesRegex(ValueError, 'precedes PANEL release'):
+            r.review_role_continuation(plan, terms, opening)
 
     def test_native_preview_binds_exact_packet_assignment_ruleset_and_tip(self):
         from unittest.mock import Mock
@@ -325,7 +373,7 @@ class CommonRecoveryTest(unittest.TestCase):
                 row[1] = 51000
             stages[8][5] = 607067
             schedule = plan['rounds'][purpose]
-            schedule.update(vssAndFreezeBlue=[100, 180, 240, 300, 360, 380+8*i],
+            schedule.update(vssAndFreezeBlue=[100, 180, 240, 300, 360, 380+9*i],
                             releaseFromDaa=250+5*i, deadlineExclusiveDaa=255+5*i)
         terms, opening = continuation(plan)
         profile = dict(partition=rows[0], phases=dict(EXEC=rows[1:10], PANEL=rows[10:19], ROLE=rows[19:]),
@@ -355,7 +403,7 @@ class CommonRecoveryTest(unittest.TestCase):
             errors = StringIO()
             with patch('sys.argv', args + ['--protected-block-mass', '1', '1']), redirect_stderr(errors), self.assertRaises(SystemExit):
                 r.main()
-            self.assertIn('adopted stage capacity table', errors.getvalue())
+            self.assertIn('authenticated stage capacity table', errors.getvalue())
             self.assertFalse(packet.exists())
             policy_patch = patch.object(r, 'ADOPTED_STAGE_POLICY_ID', plan['ruleset']['stagePolicyId'])
             policy_patch.start()
@@ -401,14 +449,14 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertIn('requires --role-continuation', errors.getvalue())
             self.assertFalse(packet.exists())
             opening_path = root / 'opening.borsh'
-            for gap in (7, 8):
+            for gap in (7, 8, 9):
                 candidate = json.loads(json.dumps(plan))
                 candidate_terms, candidate_opening = continuation(candidate, close_gap=gap)
                 opening_path.write_bytes(candidate_opening)
                 candidate_args = args.copy()
                 candidate_args[2] = save('rolling-plan', candidate)
                 candidate_args += ['--role-continuation', save('rolling-terms', candidate_terms), str(opening_path)]
-                if gap == 7:
+                if gap < 9:
                     with patch('sys.argv', candidate_args), redirect_stderr(errors), self.assertRaises(SystemExit):
                         r.main()
                     self.assertIn('successor rolling schedule cannot include a paid Original', errors.getvalue())
@@ -433,6 +481,19 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertEqual(calendar['execPhase5Bytes'], initial['projectedReadBytes'])
             self.assertGreater(calendar['peakReservedReadBytes'], calendar['execPhase5Bytes'])
             self.assertEqual(calendar['additionalPartitionBytes'], calendar['peakReservedReadBytes'] - profile['partition'][3])
+            combined = report['roleContinuation']['projectedReplayCalendar']
+            self.assertGreaterEqual(combined['peakReadBytes'], calendar['peakReservedReadBytes'])
+            self.assertEqual(combined['additionalPartitionBytes'], combined['peakReadBytes'] - profile['partition'][3])
+            stages = combined['stages']
+            self.assertEqual(stages['jointReadyReservation']['additionalReadBytes'], initial['additionalBytesForProjectedBound'])
+            for key, phase in (('roleReadyReplay', 5), ('rolePublicationReplay', 7)):
+                stage = stages[key]
+                work, io = profile['phases']['ROLE'][phase][2:4]
+                self.assertEqual((stage['phase'], stage['reservedWorkUnits'], stage['reservedReadBytes']), (phase, work, io))
+                bounds = [r.joint_ready_replay_bounds(plan['rounds'], r.public_capacity_review(
+                    plan['rounds'], signature_bytes=r.COMMON_SIGNATURE_BYTES))[key], report['roleContinuation'][key]]
+                self.assertEqual(stage['additionalReadBytes'], max(io, *(x['projectedReadBytes'] for x in bounds))-io)
+                self.assertEqual(stage['additionalSignatureChecks'], max(work, *(x['signatureChecksUpperBound'] for x in bounds))-work)
             self.assertGreater(initial['projectedReadBytes'], rolling['projectedReadBytes'])
             self.assertGreater(initial['signatureChecksUpperBound'], rolling['signatureChecksUpperBound'])
             self.assertIn('required', report['roleContinuation']['singleAssignmentCapacity'])
@@ -492,6 +553,14 @@ class CommonRecoveryTest(unittest.TestCase):
             self.assertEqual(result['complete'], 1)
             self.assertEqual(tuple(result[k] for k in ('exactVssAnchors','fullStageTransportRoom','both')), counts)
         self.assertEqual(r.vss_inclusion_windows(rounds, 0, samples[1:], phases)['complete'], 0)
+        # One extra slot in the last phase gives enough capacity without an exact Ready.
+        for row in rounds.values():
+            row['vssAndFreezeBlue'][4] = 98
+        samples = [(None, blue, 0, 0) for blue in range(99, -1, -1) if blue != 98]
+        result = r.vss_inclusion_windows(rounds, 0, samples, phases)
+        self.assertEqual(result['fullStageTransportRoom'], 2)
+        self.assertEqual(result['exactVssAnchors'], 1)
+        self.assertEqual(result['both'], 1)
 
     def test_joint_ready_checks_exact_cuts_open_interval_and_exclusive_daa(self):
         rounds = dict(EXEC=dict(vssAndFreezeBlue=[0, 0, 0, 0, 4, 6], releaseFromDaa=103),
@@ -518,10 +587,17 @@ class CommonRecoveryTest(unittest.TestCase):
 
     def test_original_room_waits_for_certificate_daa_and_separate_original(self):
         rows = [(None, i, i // 2, 1000 * i) for i in range(12)]
-        # DAA 3 first occurs at index 6. Batch at 7, publication at 8.
-        self.assertEqual(r.original_intake_room(rows, 0, 10, 3, 5), 1000)
-        self.assertIsNone(r.original_intake_room(rows, 0, 9, 3, 5))
-        self.assertIsNone(r.original_intake_room(rows, 0, 10, 3, 4))
+        # Freeze at 6, batch at 7, certificate at 8, observation at 9, Original at 10.
+        self.assertEqual(r.original_intake_room(rows, 0, 11, 3, 5), 1000)
+        self.assertIsNone(r.original_intake_room(rows, 0, 10, 3, 5))
+        self.assertIsNone(r.original_intake_room(rows, 0, 11, 3, 4))
+
+    def test_original_waits_for_authenticated_child_even_when_blue_jumps(self):
+        rows = [(None, i * 3, i, 1000 * i) for i in range(10)]
+        self.assertIsNone(r.original_intake_room(rows, 0, 8, 1, 7))
+        self.assertEqual(r.original_intake_room(rows, 0, 9, 1, 7), 1000)
+        rows[7] = (None, 21, 7, 7950)
+        self.assertEqual(r.original_intake_room(rows, 0, 9, 1, 7), 50)
 
     def test_panel_publication_after_original_slot(self):
         rows = [(None, i, i // 2, 1000 * i) for i in range(23)]
@@ -537,14 +613,14 @@ class CommonRecoveryTest(unittest.TestCase):
         self.assertEqual(project(25)['complete'], 0)
         self.assertEqual(project(26)['minExecCloseToFinalDaa'], 25 // 2 - 4 // 2)
         self.assertGreater(review()['insufficientSuffix'], 0)
-        # Earliest EXEC publication at row 10; the last Original can land at row 15.
+        # EXEC certificate at 10, observation at 11, last Original at 15.
         history = [(None, i, i // 2, 1000 * i) for i in reversed(range(26))]
         def with_miner(ms):
             return r.joint_ready_projection(rounds, 0, 0, history, panel_replay_ms=2000,
                                             miner_execution_ms=ms)['postFinalTiming']
-        self.assertEqual(with_miner(5000)['complete'], 1)
-        self.assertEqual(with_miner(5001)['complete'], 0)
-        self.assertGreater(with_miner(5001)['insufficientMinerRoom'], 0)
+        self.assertEqual(with_miner(4000)['complete'], 1)
+        self.assertEqual(with_miner(4001)['complete'], 0)
+        self.assertGreater(with_miner(4001)['insufficientMinerRoom'], 0)
         rounds['PANEL']['deadlineExclusiveDaa'] = 11
         self.assertGreater(review()['expired'], 0)
         rounds['PANEL']['releaseFromDaa'] = 8
@@ -754,11 +830,11 @@ class CommonRecoveryTest(unittest.TestCase):
     def test_short_freeze_plan_needs_room_for_a_winning_original(self):
         plan = proposal()
         start = plan['rounds']['EXEC']['vssAndFreezeBlue'][5]
-        for gap, fits in [(7, False), (8, True)]:
+        for gap, fits in [(7, False), (8, False), (9, True)]:
             plan['rounds']['PANEL']['vssAndFreezeBlue'][5] = start + gap
             review = r.capacity_review(plan, short_freeze=True)['paidOriginalWindow']
-            self.assertEqual(review, dict(closeBlueGap=gap, minimumBlueGap=8, fitsEarliestOriginal=fits))
-        self.assertEqual(r.capacity_review(plan)['paidOriginalWindow']['minimumBlueGap'], 4)
+            self.assertEqual(review, dict(closeBlueGap=gap, minimumBlueGap=9, fitsEarliestOriginal=fits))
+        self.assertEqual(r.capacity_review(plan)['paidOriginalWindow']['minimumBlueGap'], 5)
 
     def test_short_depth_replay_waits_for_daa_and_an_extra_carrier_edge(self):
         samples = [(str(i), 2*i, int(i >= 4), i*1000) for i in reversed(range(6))]

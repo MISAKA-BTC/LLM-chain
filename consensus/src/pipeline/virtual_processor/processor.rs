@@ -1498,6 +1498,7 @@ mod receipt_template_v3;
 mod template_projection_v1;
 mod template;
 mod template_parent_snapshot_v1;
+mod tb1_template_cuts;
 mod tokenizer_registration_admission_v1;
 mod tokenizer_registration_read_v1;
 pub(super) mod tokenizer_registration_v1;
@@ -4213,6 +4214,17 @@ impl VirtualStateProcessor {
 
         self.check_t12_pq_retained_state(virtual_ghostdag_data.selected_parent, virtual_palw_state.as_deref())
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
+
+        // Consider an exact TB1 boundary only on the ordinary local path.
+        // A replacement has the identical sink, DAA and clock decision.
+        let (virtual_parents, virtual_ghostdag_data, virtual_daa_window) = if virtual_parents.len() > 1 && gc2_profile.is_none()
+            && let Some(state) = virtual_palw_state.as_deref()
+            && let Some(narrow) = self.tb1_cut_template(state, &virtual_ghostdag_data, &virtual_daa_window)
+        {
+            narrow
+        } else {
+            (virtual_parents, virtual_ghostdag_data, virtual_daa_window)
+        };
 
         // RFC-0008 v2: augment virtual from the same parent snapshot used for
         // the UTXO locks and fees below. The original selected parent is kept.

@@ -39,6 +39,7 @@ impl VirtualStateProcessor {
         let local = PalwLocalTransitionFaultV1::into_rule_error_v1;
         // Warm the exact parent without holding the virtual read guard. The
         // following guard then keeps UTXOs, bonds and generation coherent.
+        let pruning = self.template_parent_pruning_guard_v1();
         let warm = self.virtual_stores.read().state.get().map_err(|why| unavailable(&why.to_string()))?;
         let prepared = self.prepare_template_parent_v1(&warm).map_err(template_parent_fault_v1)?;
         let virtual_read = self.virtual_stores.read();
@@ -47,6 +48,7 @@ impl VirtualStateProcessor {
             return Err(unavailable("virtual generation changed; rebuild the template"));
         }
         self.check_prepared_template_parent_v1(&prepared).map_err(template_parent_fault_v1)?;
+        drop(pruning);
         let (parent_hash, parent) = prepared.state.as_ref().ok_or_else(|| unavailable("authenticated PALW parent absent"))?;
         if *parent_hash != template.selected_parent_hash {
             return Err(unavailable("template and PALW parent differ"));

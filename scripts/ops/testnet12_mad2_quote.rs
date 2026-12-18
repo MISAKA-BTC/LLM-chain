@@ -1,0 +1,67 @@
+//! Standalone, unsigned size and funding check using the existing CLI libraries.
+//! Input is a JSON pair of public output amounts. No real outpoint, key or transaction output.
+use kaspa_consensus_core::{
+    Hash64,
+    config::{Config, params::palw_t12_shipped_params},
+    mldsa87_primitives::p2pkh_mldsa87_spk,
+    tx::{TransactionOutpoint, TransactionOutput, UtxoEntry},
+};
+use kaspa_pq_validator_core::palw_carrier::{quote_holder_carrier, try_quote_holder_carrier};
+use serde_json::{Value, json};
+
+fn decode(s: &Value) -> Vec<u8> {
+    let text = s.as_str().unwrap();
+    text.as_bytes().chunks(2).map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap()).collect()
+}
+
+fn measure(config: &Config, packet: &[u8], amount: u64) -> Value {
+    // As in fund(), one ML-DSA-87 P2PKH output returns change to the payer.
+    // Only lengths and amounts matter here. Avoid taking any operational identifiers.
+    let point = TransactionOutpoint::new(Hash64::from_u64_word(1), 0);
+    let coin = |value| UtxoEntry::new(value, p2pkh_mldsa87_spk(&[0; 64]), 0, false);
+    let reference = quote_holder_carrier(config, point, &coin(1_000_000_000), packet, u64::MAX, 0).unwrap();
+    let fee = reference.fee_sompi;
+    assert!(fee > 0);
+    assert!(try_quote_holder_carrier(config, point, &coin(fee), packet, u64::MAX).unwrap().is_none());
+    assert!(try_quote_holder_carrier(config, point, &coin(1_000_000_000), packet, fee - 1).unwrap().is_none());
+    let actual = try_quote_holder_carrier(config, point, &coin(amount), packet, fee).unwrap();
+    if let Some(ref q) = actual {
+        assert_eq!(q.fee_sompi, fee);
+        assert_eq!(q.compute_mass, reference.compute_mass);
+        assert!(q.change_sompi > 0 && q.change_sompi.checked_add(fee) == Some(amount));
+    }
+    // Deployed mining/src/mempool/check_transaction_standard.rs and manager.rs.
+    let output = TransactionOutput::new(1, p2pkh_mldsa87_spk(&[0; 64]));
+    let size = kaspa_consensus_core::mass::transaction_output_estimated_serialized_size(&output) + 7310;
+    let dust_floor = 30 * size;
+    json!({"minimumChangeSompi":dust_floor, "nonDustChange":actual.as_ref().is_some_and(|q|q.change_sompi>=dust_floor),
+           "minimumRelaySompi":reference.compute_mass*10,"bytes":packet.len(), "computeMass":reference.compute_mass, "transientMass":reference.transient_mass,
+           "feeSompi":fee, "positiveChange":actual.is_some(), "storageMass":actual.map(|q|q.storage_mass)})
+}
+
+fn main() {
+    let profile = std::fs::read(std::env::args_os().nth(1).unwrap()).unwrap();
+    let config = Config::new(palw_t12_shipped_params().override_params(serde_json::from_slice(&profile).unwrap()).unwrap());
+    let manifest: Value =
+        serde_json::from_str(include_str!("../../docs/evidence/palw/testnet12-mad2-service-seats-public.json")).unwrap();
+    let enrollment = decode(&manifest["mad2EnrollmentPayloadHex"]);
+    let mut consent = b"MAD2BD01".to_vec();
+    for seat in manifest["serviceSeats"].as_array().unwrap() {
+        consent.extend(decode(&seat["bond"]["transactionId"]));
+        consent.extend(u32::try_from(seat["bond"]["index"].as_u64().unwrap()).unwrap().to_le_bytes());
+        consent.extend(decode(&seat["stopKeyHex"]));
+        consent.extend(decode(&seat["resumeKeyHex"]));
+        consent.extend([0; 4627]); // No owner signature. For mass measurement only.
+    }
+    assert!(enrollment.starts_with(b"MAD2AU01") && enrollment.len() == 20980 && consent.len() == 39524);
+    let [a, b]: [u64; 2] = serde_json::from_reader(std::io::stdin().lock()).unwrap();
+    println!(
+        "{}",
+        json!({
+            "genesis":config.params.genesis.hash.to_string(), "params":config.params.consensus_params_id().to_string(),
+            "schedule":config.params.consensus_schedule_id().to_string(),
+            "enrollment":measure(&config,&enrollment,a), "consent":measure(&config,&consent,b),
+            "blockMassLimit":config.params.max_block_mass,"unsignedOnly":true
+        })
+    );
+}

@@ -1,0 +1,552 @@
+{
+  "actualJob": false,
+  "actualRecovery": false,
+  "auditSha256": "c0d51bc54477be4701ac7248a87054e7ddff06d6d1e33b9ce3d1a7997c847c3f",
+  "captures": [
+    {
+      "daa": 31758,
+      "nativeInputSha256": "1b612e37ffc1182628075f69aa2da8b3b504c4cf3bf40de9776f0d5db1982619"
+    },
+    {
+      "daa": 31761,
+      "nativeInputSha256": "ea334dce3a9c2f0dafc6b01142d52e992fa67c9ef2135fc3f2e5ea83711b72ab"
+    },
+    {
+      "daa": 31765,
+      "nativeInputSha256": "e35884fd8df288794ff6369f1f5781f85b00a374bef401e6238ee28e82b25b40"
+    }
+  ],
+  "mergesSha256": "853c9e6fea7f0506407f809e3c3a561f34afd279bdc8a00e51b87068ad8a417b",
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "results": {
+    "paidPreview": {
+      "initialWindow": {
+        "latestExecCloseDaa": 197,
+        "latestPossibleFinalDaa": 213,
+        "panelReleaseDaa": 207
+      },
+      "nativeLimits": {
+        "adjudicationDaa": 12239,
+        "finalDaa": 16,
+        "panelCanOpenByLatestFinal": true
+      },
+      "rounds": {
+        "EXEC": {
+          "deadlineExclusiveDaa": 205,
+          "releaseFromDaa": 198,
+          "vssAndFreezeBlue": [
+            208,
+            272,
+            304,
+            336,
+            368,
+            392
+          ]
+        },
+        "PANEL": {
+          "deadlineExclusiveDaa": 215,
+          "releaseFromDaa": 207,
+          "vssAndFreezeBlue": [
+            32,
+            96,
+            128,
+            160,
+            192,
+            410
+          ]
+        },
+        "ROLE": {
+          "deadlineExclusiveDaa": 344,
+          "releaseFromDaa": 312,
+          "vssAndFreezeBlue": [
+            424,
+            488,
+            520,
+            552,
+            584,
+            608
+          ]
+        }
+      },
+      "selected": {
+        "complete": 274,
+        "firstHold": {
+          "skippedBlue": 274
+        },
+        "horizonDaa": 344,
+        "horizonHeaderMs": {
+          "max": 56326198,
+          "median": 55941907,
+          "min": 55593355
+        },
+        "jointReady": {
+          "available": true,
+          "candidateBeforeRelease": 194,
+          "complete": 725,
+          "execCloseAfterTimelyReady": {
+            "missingCloseBlue": 80,
+            "reachedReleaseDaa": 0,
+            "withinScoreWindow": 114
+          },
+          "insufficientSuffix": 236,
+          "minimumReleaseDaaOffsetCoveringEligibleSample": 113,
+          "missingReadyCut": 531,
+          "noCandidateBeforeClose": 0,
+          "originalIntake": {
+            "assumption": "Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, funding, registration expiry, traffic and signature/network delay.",
+            "incompletePanelSuffix": 2,
+            "minHeaderRoomMs": null,
+            "missingPanelCloseBlue": 54,
+            "noOriginalSlot": 58,
+            "withSlot": 0
+          },
+          "panelAfterIntakeSlot": {
+            "closeReachedReleaseDaa": 0,
+            "expired": 0,
+            "insufficientSuffix": 0,
+            "maxCloseToPublicationHeaderMs": null,
+            "publishedInWindow": 0
+          },
+          "postFinalTiming": null,
+          "proposedReleaseDaaOffset": 198,
+          "reachedReleaseDaa": 0,
+          "scope": "Both Ready cutoff headers and a prospective joint receipt. Excludes votes, funding, actual inclusion, EXEC publication and prior VSS phase success."
+        },
+        "paidTiming": {
+          "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified.",
+          "finalFromCloseDaa": null,
+          "finalSuffixMissing": 0,
+          "minerHeaderRoomMs": null,
+          "panelCanOpenByLatestFinal": true,
+          "panelReplayHeaderRoomMs": null,
+          "widthDaa": 16,
+          "withinWidthIfOpenAtClose": 0
+        },
+        "skippedBlue": 817,
+        "vss": {
+          "available": true,
+          "both": 0,
+          "complete": 609,
+          "exactVssAnchors": 0,
+          "fullStageTransportRoom": 0,
+          "horizonBlue": 584,
+          "insufficientSuffix": 352,
+          "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+        }
+      },
+      "serviceUntilExclusive": 368,
+      "syntheticOnly": {
+        "heartbeatMergesOnly": {
+          "complete": 274,
+          "firstHold": {
+            "skippedBlue": 17,
+            "timingOnly": 257
+          },
+          "horizonDaa": 344,
+          "horizonHeaderMs": {
+            "max": 56326198,
+            "median": 55941907,
+            "min": 55593355
+          },
+          "jointReady": {
+            "available": true,
+            "candidateBeforeRelease": 567,
+            "complete": 570,
+            "execCloseAfterTimelyReady": {
+              "missingCloseBlue": 1,
+              "reachedReleaseDaa": 0,
+              "withinScoreWindow": 566
+            },
+            "insufficientSuffix": 391,
+            "minimumReleaseDaaOffsetCoveringEligibleSample": 186,
+            "missingReadyCut": 3,
+            "noCandidateBeforeClose": 0,
+            "originalIntake": {
+              "assumption": "Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, funding, registration expiry, traffic and signature/network delay.",
+              "incompletePanelSuffix": 18,
+              "minHeaderRoomMs": 582828,
+              "missingPanelCloseBlue": 1,
+              "noOriginalSlot": 0,
+              "withSlot": 547
+            },
+            "panelAfterIntakeSlot": {
+              "closeReachedReleaseDaa": 0,
+              "expired": 0,
+              "insufficientSuffix": 6,
+              "maxCloseToPublicationHeaderMs": 1106667,
+              "publishedInWindow": 541
+            },
+            "postFinalTiming": null,
+            "proposedReleaseDaaOffset": 198,
+            "reachedReleaseDaa": 0,
+            "scope": "Both Ready cutoff headers and a prospective joint receipt. Excludes votes, funding, actual inclusion, EXEC publication and prior VSS phase success."
+          },
+          "paidTiming": {
+            "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified.",
+            "finalFromCloseDaa": {
+              "max": 14,
+              "median": 14,
+              "min": 13
+            },
+            "finalSuffixMissing": 0,
+            "minerHeaderRoomMs": {
+              "max": 1112037,
+              "median": 654446,
+              "min": 582828
+            },
+            "panelCanOpenByLatestFinal": true,
+            "panelReplayHeaderRoomMs": {
+              "max": 802344,
+              "median": 334029,
+              "min": 292887
+            },
+            "widthDaa": 16,
+            "withinWidthIfOpenAtClose": 257
+          },
+          "skippedBlue": 3,
+          "vss": {
+            "available": true,
+            "both": 359,
+            "complete": 378,
+            "exactVssAnchors": 359,
+            "fullStageTransportRoom": 378,
+            "horizonBlue": 584,
+            "insufficientSuffix": 583,
+            "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+          }
+        },
+        "unitBlue": {
+          "complete": 274,
+          "firstHold": {
+            "timingOnly": 274
+          },
+          "horizonDaa": 344,
+          "horizonHeaderMs": {
+            "max": 56326198,
+            "median": 55941907,
+            "min": 55593355
+          },
+          "jointReady": {
+            "available": true,
+            "candidateBeforeRelease": 569,
+            "complete": 569,
+            "execCloseAfterTimelyReady": {
+              "missingCloseBlue": 0,
+              "reachedReleaseDaa": 0,
+              "withinScoreWindow": 569
+            },
+            "insufficientSuffix": 392,
+            "minimumReleaseDaaOffsetCoveringEligibleSample": 186,
+            "missingReadyCut": 0,
+            "noCandidateBeforeClose": 0,
+            "originalIntake": {
+              "assumption": "Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, funding, registration expiry, traffic and signature/network delay.",
+              "incompletePanelSuffix": 18,
+              "minHeaderRoomMs": 733161,
+              "missingPanelCloseBlue": 0,
+              "noOriginalSlot": 0,
+              "withSlot": 551
+            },
+            "panelAfterIntakeSlot": {
+              "closeReachedReleaseDaa": 0,
+              "expired": 0,
+              "insufficientSuffix": 6,
+              "maxCloseToPublicationHeaderMs": 942351,
+              "publishedInWindow": 545
+            },
+            "postFinalTiming": null,
+            "proposedReleaseDaaOffset": 198,
+            "reachedReleaseDaa": 0,
+            "scope": "Both Ready cutoff headers and a prospective joint receipt. Excludes votes, funding, actual inclusion, EXEC publication and prior VSS phase success."
+          },
+          "paidTiming": {
+            "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified.",
+            "finalFromCloseDaa": {
+              "max": 14,
+              "median": 14,
+              "min": 13
+            },
+            "finalSuffixMissing": 0,
+            "minerHeaderRoomMs": {
+              "max": 1252046,
+              "median": 799043,
+              "min": 735141
+            },
+            "panelCanOpenByLatestFinal": true,
+            "panelReplayHeaderRoomMs": {
+              "max": 966660,
+              "median": 487255,
+              "min": 432900
+            },
+            "widthDaa": 16,
+            "withinWidthIfOpenAtClose": 274
+          },
+          "skippedBlue": 0,
+          "vss": {
+            "available": true,
+            "both": 377,
+            "complete": 377,
+            "exactVssAnchors": 377,
+            "fullStageTransportRoom": 377,
+            "horizonBlue": 584,
+            "insufficientSuffix": 584,
+            "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+          }
+        }
+      }
+    },
+    "preview": {
+      "initialWindow": {
+        "refused": "latest possible paid Final DAA 151 precedes PANEL release 184 or has no funded window (latest EXEC close 135, Final window 16)"
+      },
+      "nativeLimits": {
+        "adjudicationDaa": 12239,
+        "finalDaa": 16,
+        "panelCanOpenByLatestFinal": false
+      },
+      "rounds": {
+        "EXEC": {
+          "deadlineExclusiveDaa": 168,
+          "releaseFromDaa": 136,
+          "vssAndFreezeBlue": [
+            208,
+            272,
+            304,
+            336,
+            368,
+            392
+          ]
+        },
+        "PANEL": {
+          "deadlineExclusiveDaa": 216,
+          "releaseFromDaa": 184,
+          "vssAndFreezeBlue": [
+            32,
+            96,
+            128,
+            160,
+            192,
+            544
+          ]
+        },
+        "ROLE": {
+          "deadlineExclusiveDaa": 264,
+          "releaseFromDaa": 232,
+          "vssAndFreezeBlue": [
+            408,
+            472,
+            504,
+            536,
+            568,
+            592
+          ]
+        }
+      },
+      "selected": {
+        "complete": 434,
+        "firstHold": {
+          "skippedBlue": 434
+        },
+        "horizonDaa": 264,
+        "horizonHeaderMs": {
+          "max": 43417151,
+          "median": 42929845,
+          "min": 42169287
+        },
+        "jointReady": {
+          "available": true,
+          "candidateBeforeRelease": 194,
+          "complete": 725,
+          "execCloseAfterTimelyReady": {
+            "missingCloseBlue": 80,
+            "reachedReleaseDaa": 0,
+            "withinScoreWindow": 114
+          },
+          "insufficientSuffix": 236,
+          "minimumReleaseDaaOffsetCoveringEligibleSample": 113,
+          "missingReadyCut": 531,
+          "noCandidateBeforeClose": 0,
+          "originalIntake": {
+            "assumption": "Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, funding, registration expiry, traffic and signature/network delay.",
+            "incompletePanelSuffix": 22,
+            "minHeaderRoomMs": 644,
+            "missingPanelCloseBlue": 45,
+            "noOriginalSlot": 13,
+            "withSlot": 34
+          },
+          "panelAfterIntakeSlot": {
+            "closeReachedReleaseDaa": 0,
+            "expired": 0,
+            "insufficientSuffix": 5,
+            "maxCloseToPublicationHeaderMs": 7923127,
+            "publishedInWindow": 29
+          },
+          "postFinalTiming": null,
+          "proposedReleaseDaaOffset": 136,
+          "reachedReleaseDaa": 0,
+          "scope": "Both Ready cutoff headers and a prospective joint receipt. Excludes votes, funding, actual inclusion, EXEC publication and prior VSS phase success."
+        },
+        "paidTiming": {
+          "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified.",
+          "finalFromCloseDaa": null,
+          "finalSuffixMissing": 0,
+          "minerHeaderRoomMs": null,
+          "panelCanOpenByLatestFinal": false,
+          "panelReplayHeaderRoomMs": null,
+          "widthDaa": 16,
+          "withinWidthIfOpenAtClose": 0
+        },
+        "skippedBlue": 817,
+        "vss": {
+          "available": true,
+          "both": 0,
+          "complete": 618,
+          "exactVssAnchors": 0,
+          "fullStageTransportRoom": 0,
+          "horizonBlue": 568,
+          "insufficientSuffix": 343,
+          "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+        }
+      },
+      "serviceUntilExclusive": 288,
+      "syntheticOnly": {
+        "heartbeatMergesOnly": {
+          "complete": 370,
+          "firstHold": {
+            "noJointReady": 349,
+            "skippedBlue": 21
+          },
+          "horizonDaa": 264,
+          "horizonHeaderMs": {
+            "max": 43417151,
+            "median": 42882108,
+            "min": 42169287
+          },
+          "jointReady": {
+            "available": true,
+            "candidateBeforeRelease": 0,
+            "complete": 570,
+            "execCloseAfterTimelyReady": {
+              "missingCloseBlue": 0,
+              "reachedReleaseDaa": 0,
+              "withinScoreWindow": 0
+            },
+            "insufficientSuffix": 391,
+            "minimumReleaseDaaOffsetCoveringEligibleSample": 186,
+            "missingReadyCut": 3,
+            "noCandidateBeforeClose": 0,
+            "originalIntake": {
+              "assumption": "Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, funding, registration expiry, traffic and signature/network delay.",
+              "incompletePanelSuffix": 0,
+              "minHeaderRoomMs": null,
+              "missingPanelCloseBlue": 0,
+              "noOriginalSlot": 0,
+              "withSlot": 0
+            },
+            "panelAfterIntakeSlot": {
+              "closeReachedReleaseDaa": 0,
+              "expired": 0,
+              "insufficientSuffix": 0,
+              "maxCloseToPublicationHeaderMs": null,
+              "publishedInWindow": 0
+            },
+            "postFinalTiming": null,
+            "proposedReleaseDaaOffset": 136,
+            "reachedReleaseDaa": 567,
+            "scope": "Both Ready cutoff headers and a prospective joint receipt. Excludes votes, funding, actual inclusion, EXEC publication and prior VSS phase success."
+          },
+          "paidTiming": {
+            "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified.",
+            "finalFromCloseDaa": null,
+            "finalSuffixMissing": 0,
+            "minerHeaderRoomMs": null,
+            "panelCanOpenByLatestFinal": false,
+            "panelReplayHeaderRoomMs": null,
+            "widthDaa": 16,
+            "withinWidthIfOpenAtClose": 0
+          },
+          "skippedBlue": 3,
+          "vss": {
+            "available": true,
+            "both": 375,
+            "complete": 394,
+            "exactVssAnchors": 375,
+            "fullStageTransportRoom": 394,
+            "horizonBlue": 568,
+            "insufficientSuffix": 567,
+            "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+          }
+        },
+        "unitBlue": {
+          "complete": 369,
+          "firstHold": {
+            "noJointReady": 369
+          },
+          "horizonDaa": 264,
+          "horizonHeaderMs": {
+            "max": 43417151,
+            "median": 42882017,
+            "min": 42169287
+          },
+          "jointReady": {
+            "available": true,
+            "candidateBeforeRelease": 0,
+            "complete": 569,
+            "execCloseAfterTimelyReady": {
+              "missingCloseBlue": 0,
+              "reachedReleaseDaa": 0,
+              "withinScoreWindow": 0
+            },
+            "insufficientSuffix": 392,
+            "minimumReleaseDaaOffsetCoveringEligibleSample": 186,
+            "missingReadyCut": 0,
+            "noCandidateBeforeClose": 0,
+            "originalIntake": {
+              "assumption": "Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, funding, registration expiry, traffic and signature/network delay.",
+              "incompletePanelSuffix": 0,
+              "minHeaderRoomMs": null,
+              "missingPanelCloseBlue": 0,
+              "noOriginalSlot": 0,
+              "withSlot": 0
+            },
+            "panelAfterIntakeSlot": {
+              "closeReachedReleaseDaa": 0,
+              "expired": 0,
+              "insufficientSuffix": 0,
+              "maxCloseToPublicationHeaderMs": null,
+              "publishedInWindow": 0
+            },
+            "postFinalTiming": null,
+            "proposedReleaseDaaOffset": 136,
+            "reachedReleaseDaa": 569,
+            "scope": "Both Ready cutoff headers and a prospective joint receipt. Excludes votes, funding, actual inclusion, EXEC publication and prior VSS phase success."
+          },
+          "paidTiming": {
+            "assumption": "One PANEL observation, approval, Final on successive children. No funding, selection, duty delivery or execution verified.",
+            "finalFromCloseDaa": null,
+            "finalSuffixMissing": 0,
+            "minerHeaderRoomMs": null,
+            "panelCanOpenByLatestFinal": false,
+            "panelReplayHeaderRoomMs": null,
+            "widthDaa": 16,
+            "withinWidthIfOpenAtClose": 0
+          },
+          "skippedBlue": 0,
+          "vss": {
+            "available": true,
+            "both": 393,
+            "complete": 393,
+            "exactVssAnchors": 393,
+            "fullStageTransportRoom": 393,
+            "horizonBlue": 568,
+            "insufficientSuffix": 568,
+            "scope": "Historical selected scores through Ready. Excludes DAA expiry, traffic, freeze and actual delivery; maximum canonical VSS records per stage."
+          }
+        }
+      }
+    }
+  },
+  "ruleset": "161f7c1b5b751f0fc0d71a5adbea46e3470aedd87c522c35c6bbcc6bee9bcb5e",
+  "syntheticSchedule": true,
+  "traceSha256": "de4154b16f34a6bce9093f13d5a5f64d25432f238d4a5a7448b40ab796402c23"
+}

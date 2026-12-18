@@ -1,0 +1,332 @@
+{
+  "node": "b342f8b985d08757c96d35fe199a235691ca9215",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "linuxBuild": "26398fcac8c839ce9d892dd6d7114d800e0df543",
+  "public": {
+    "atJst": "2026-12-18 10:04:52",
+    "matchingPeers": 3,
+    "block": "5fd64bc70fcc177ec71fbe28e7454837298c3488bc36ac982d47d2a401ddab5b46d913265e8918ae012ed32813ef3faffa080833031718d143cae18558e3013e",
+    "daa": 31749,
+    "kind": "LEGACY_HEARTBEAT",
+    "enrolled": false,
+    "miningAuthorized": 0,
+    "models": 7,
+    "snapshotSha256": "d19a9dbcb0d87d5deb8db7d3f1a18858e679069225975af23191d0834fe962c5"
+  },
+  "cli": {
+    "pin": "0c3e53928b8c99fa1494cb3d9a866542124dd6a7",
+    "tree": "e99d816fa0692006258d48b721d7c64c6d080755",
+    "cmd": [
+      "cargo",
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "test",
+      "--no-fail-fast",
+      "--locked",
+      "--offline",
+      "-j2",
+      "-p",
+      "misaka-cli",
+      "--lib",
+      "--bin",
+      "misaka",
+      "--",
+      "mad2",
+      "paid_submission::signing_journal",
+      "paid_submission::tests::",
+      "paid_submission::reviewed_pin",
+      "paid_submission::tb1_binding_journal",
+      "--test-threads=1"
+    ],
+    "flags": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "0",
+      "CARGO_PROFILE_TEST_DEBUG": "0",
+      "RUST_MIN_STACK": "67108864",
+      "RUSTY_KASPA_EXPECTED_COMMIT": "0c3e53928b8c99fa1494cb3d9a866542124dd6a7",
+      "RUSTUP_AUTO_INSTALL": "0"
+    },
+    "free": 19404386304,
+    "startedAtJst": "2026-12-18 10:08:38",
+    "probeSha256": "ae11d7eab65338c71092b128ff3bb2a3fd944a399e30d82731b519a58bf0e55e",
+    "commandExit": 0,
+    "logSha256": "81534f871a96ed5c6f61a781bd56b4b4c7c36bb28f5c90c03ea4336aa3da3f16",
+    "summaries": [
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.05s",
+      "test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 437 filtered out; finished in 1.12s"
+    ],
+    "passed": [
+      "mad2_enrollment::service::retained_tests::stored_owner_consent_must_authenticate_the_same_seat_message_and_signer",
+      "mad2_enrollment::tests::first_enrollment_requires_selected_history_before_packet_or_consent_preparation",
+      "mad2_vote::inspection_tests::collected_votes_bind_the_common_ballot_original_roster_and_distinct_seats",
+      "mad2_vote::inspection_tests::registered_candidate_cannot_mask_a_second_or_malformed_disclosure",
+      "cli_surface_tests::mad2_and_capital_accept_exactly_one_reviewed_block_source",
+      "paid_submission::mad2_first_journal::tests::first_only_refuses_individual_sends_before_any_member",
+      "paid_submission::mad2_first_journal::tests::incomplete_or_lost_signature_cannot_be_recreated",
+      "paid_submission::mad2_first_journal::tests::real_fee_signatures_survive_rpc_failure_and_handoff_is_pinned",
+      "paid_submission::mad2_first_journal::tests::simultaneous_grants_and_fresh_tips_cannot_repeat_a_signature",
+      "paid_submission::reviewed_pin::tests::reviewed_tb1_block_requires_one_explicit_complete_hash",
+      "paid_submission::signing_journal::tests::another_stage_can_start_only_after_its_own_unspent_intent_is_created",
+      "paid_submission::signing_journal::tests::completed_packet_publish_after_crash_preserves_every_byte_and_never_overwrites",
+      "paid_submission::signing_journal::tests::crash_after_completed_stage_restores_identical_bytes_without_fresh_token",
+      "paid_submission::signing_journal::tests::crash_after_intent_never_authorizes_another_signature",
+      "paid_submission::signing_journal::tests::missing_or_corrupted_completion_cannot_be_replaced",
+      "paid_submission::signing_journal::tests::preflight_is_read_only_and_an_ambiguous_parallel_stage_blocks_before_calling_signers",
+      "paid_submission::signing_journal::tests::restart_cannot_change_scope_parent_expiry_key_fee_or_payload",
+      "paid_submission::signing_journal::tests::retained_grant_with_missing_scope_cannot_become_a_fresh_journal",
+      "paid_submission::signing_journal::tests::stage_bounds_and_lost_intent_preserve_the_reservation",
+      "paid_submission::tb1_binding_journal::tests::saved_before_post_sign_rpc_and_never_signs_again",
+      "paid_submission::tb1_binding_journal::tests::uncertain_signing_or_lost_result_never_issues_another_intent",
+      "paid_submission::tests::a_losing_attempt_does_not_create_a_submission_packet",
+      "paid_submission::tests::canonical_model_group_mass_is_checked_before_saving",
+      "paid_submission::tests::canonical_model_packet_metadata_roundtrips_without_changing_legacy_bytes",
+      "paid_submission::tests::carrier_recovery_checks_signatures_and_mass_even_when_id_matches",
+      "paid_submission::tests::carrier_recovery_keeps_the_matching_parent_across_pages",
+      "paid_submission::tests::carrier_recovery_rejects_cross_page_conflicts_and_gaps_even_after_a_match",
+      "paid_submission::tests::carrier_recovery_requires_a_unique_selected_acceptance_after_review",
+      "paid_submission::tests::carrier_recovery_stops_on_stalled_or_exhausted_pages",
+      "paid_submission::tests::claim_group_acceptance_requires_one_authenticated_source_and_one_accepted_set",
+      "paid_submission::tests::claim_group_marker_excludes_shared_supporting_and_unrelated_carriers",
+      "paid_submission::tests::claim_template_retry_is_bounded_and_specific_to_missing_history",
+      "paid_submission::tests::committee_funding_rechecks_the_actual_template_before_fee_signature",
+      "paid_submission::tests::committee_retry_is_only_for_a_stale_complete_read_before_fee_signing",
+      "paid_submission::tests::committee_signature_requires_the_same_sink_and_template_clock",
+      "paid_submission::tests::conditional_close_expires_only_on_the_reviewed_sink",
+      "paid_submission::tests::exec_publication_expiry_uses_the_committed_parent_and_preserves_late_discovery",
+      "paid_submission::tests::fresh_tir_stage_requires_dedicated_carriers_and_a_reviewed_marker",
+      "paid_submission::tests::funded_reference_group_fits_each_native_block_axis_before_saving",
+      "paid_submission::tests::joint_ready_requires_the_requested_round_purpose_and_selected_tip",
+      "paid_submission::tests::missing_joint_ready_stops_the_series_at_either_original_exec_limit",
+      "paid_submission::tests::only_supplied_openings_use_the_split_witness_review",
+      "paid_submission::tests::original_send_keeps_reviewed_tip_and_both_candidate_clocks",
+      "paid_submission::tests::panel_close_submission_retains_its_exec_close_without_changing_old_packets",
+      "paid_submission::tests::paused_original_requires_one_valid_producer_consent",
+      "paid_submission::tests::selected_original_requires_every_distinct_signed_carrier",
+      "paid_submission::tests::signed_original_revisits_candidate_close_without_reporting_a_send"
+    ]
+  },
+  "isolated": {
+    "commit": "0c3e53928b8c99fa1494cb3d9a866542124dd6a7",
+    "rust": "1.93.0",
+    "oldDependencies": "4b70d3e0701e436c7171d99fb2ebcc18b63bfb95",
+    "initialTestBorrowError": "1cbce67de7a24871b8e30f46210579c2358299d7",
+    "tests": [
+      "mad2_enrollment::service::retained_tests::stored_owner_consent_must_authenticate_the_same_seat_message_and_signer",
+      "mad2_first_journal::tests::first_only_refuses_individual_sends_before_any_member",
+      "mad2_first_journal::tests::incomplete_or_lost_signature_cannot_be_recreated",
+      "mad2_first_journal::tests::real_fee_signatures_survive_rpc_failure_and_handoff_is_pinned",
+      "mad2_first_journal::tests::simultaneous_grants_and_fresh_tips_cannot_repeat_a_signature",
+      "signing_journal::tests::another_stage_can_start_only_after_its_own_unspent_intent_is_created",
+      "signing_journal::tests::completed_packet_publish_after_crash_preserves_every_byte_and_never_overwrites",
+      "signing_journal::tests::crash_after_completed_stage_restores_identical_bytes_without_fresh_token",
+      "signing_journal::tests::crash_after_intent_never_authorizes_another_signature",
+      "signing_journal::tests::missing_or_corrupted_completion_cannot_be_replaced",
+      "signing_journal::tests::preflight_is_read_only_and_an_ambiguous_parallel_stage_blocks_before_calling_signers",
+      "signing_journal::tests::restart_cannot_change_scope_parent_expiry_key_fee_or_payload",
+      "signing_journal::tests::retained_grant_with_missing_scope_cannot_become_a_fresh_journal",
+      "signing_journal::tests::stage_bounds_and_lost_intent_preserve_the_reservation"
+    ],
+    "logSha256": "c1b23727e4bd89287fec75267d76ac39b204780ba28eb8776a9e020bca907692",
+    "simulatedOwner": true,
+    "processTrials": [
+      {
+        "case": "race",
+        "processExit": [
+          73,
+          73,
+          73,
+          73,
+          73,
+          73,
+          0,
+          73
+        ],
+        "signatureCalls": 1,
+        "restartExit": 0,
+        "exports": 2,
+        "distinctBodies": 1
+      },
+      {
+        "case": "after-sign",
+        "processExit": [
+          71
+        ],
+        "signatureCalls": 1,
+        "restartExit": 73,
+        "exports": 0,
+        "distinctBodies": 0
+      },
+      {
+        "case": "after-sync",
+        "processExit": [
+          72
+        ],
+        "signatureCalls": 1,
+        "restartExit": 0,
+        "exports": 1,
+        "distinctBodies": 1
+      },
+      {
+        "case": "race",
+        "processExit": [
+          73,
+          73,
+          73,
+          73,
+          73,
+          73,
+          0,
+          73
+        ],
+        "signatureCalls": 1,
+        "restartExit": 0,
+        "exports": 2,
+        "distinctBodies": 1
+      },
+      {
+        "case": "after-sign",
+        "processExit": [
+          71
+        ],
+        "signatureCalls": 1,
+        "restartExit": 73,
+        "exports": 0,
+        "distinctBodies": 0
+      },
+      {
+        "case": "after-sync",
+        "processExit": [
+          72
+        ],
+        "signatureCalls": 1,
+        "restartExit": 0,
+        "exports": 1,
+        "distinctBodies": 1
+      },
+      {
+        "case": "race",
+        "processExit": [
+          73,
+          73,
+          73,
+          73,
+          73,
+          73,
+          0,
+          73
+        ],
+        "signatureCalls": 1,
+        "restartExit": 0,
+        "exports": 2,
+        "distinctBodies": 1
+      },
+      {
+        "case": "after-sign",
+        "processExit": [
+          71
+        ],
+        "signatureCalls": 1,
+        "restartExit": 73,
+        "exports": 0,
+        "distinctBodies": 0
+      },
+      {
+        "case": "after-sync",
+        "processExit": [
+          72
+        ],
+        "signatureCalls": 1,
+        "restartExit": 0,
+        "exports": 1,
+        "distinctBodies": 1
+      },
+      {
+        "case": "race",
+        "processExit": [
+          73,
+          0,
+          73,
+          73,
+          73,
+          73,
+          73,
+          73
+        ],
+        "signatureCalls": 1,
+        "restartExit": 0,
+        "exports": 2,
+        "distinctBodies": 1
+      },
+      {
+        "case": "after-sign",
+        "processExit": [
+          71
+        ],
+        "signatureCalls": 1,
+        "restartExit": 73,
+        "exports": 0,
+        "distinctBodies": 0
+      },
+      {
+        "case": "after-sync",
+        "processExit": [
+          72
+        ],
+        "signatureCalls": 1,
+        "restartExit": 0,
+        "exports": 1,
+        "distinctBodies": 1
+      },
+      {
+        "case": "race",
+        "processExit": [
+          73,
+          73,
+          73,
+          73,
+          73,
+          0,
+          73,
+          73
+        ],
+        "signatureCalls": 1,
+        "restartExit": 0,
+        "exports": 2,
+        "distinctBodies": 1
+      },
+      {
+        "case": "after-sign",
+        "processExit": [
+          71
+        ],
+        "signatureCalls": 1,
+        "restartExit": 73,
+        "exports": 0,
+        "distinctBodies": 0
+      },
+      {
+        "case": "after-sync",
+        "processExit": [
+          72
+        ],
+        "signatureCalls": 1,
+        "restartExit": 0,
+        "exports": 1,
+        "distinctBodies": 1
+      }
+    ],
+    "executableSha256": "ca39be3dea39e7b69e1bf1c11541573375fca11e0d1fcb1c7d5d04e9854e75ca",
+    "repeatScriptSha256": "94eb479c1e205d993e9930f843f3681b754970b6493ee457ac560c380f38b736",
+    "harnessSha256": "e13404cb607e7bae99279043027384059639db16badbdb3766fe36549e7d4008"
+  },
+  "publicSigning": false,
+  "publicDeployment": false,
+  "publicSpend": false,
+  "publicFirstEnrollment": false
+}

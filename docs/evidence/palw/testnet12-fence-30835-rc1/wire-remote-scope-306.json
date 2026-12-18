@@ -1,0 +1,20 @@
+{
+  "inventorySource": "caf7ab9264fd878d52de55a1aa72926c12b1b7be",
+  "targets": {
+    "misaka_palw_remote": [
+      "miner::tests::a_later_node_can_stop_work_before_inference_signing_or_first_publication",
+      "miner::tests::a_stale_template_is_refused_before_any_inference",
+      "miner::tests::a_won_draw_is_published_to_every_node_after_a_fresh_recheck_and_signed_once",
+      "miner::tests::a_wrong_bond_key_a_foreign_class_and_a_disagreeing_node_each_stop_the_miner",
+      "miner::tests::both_retry_paths_hold_the_original_block_until_authority_returns",
+      "template::tests::a_stale_template_is_refused_at_start_and_again_before_submission",
+      "template::tests::every_distinct_reply_must_authorize_the_original_work",
+      "template::tests::two_agreeing_fresh_templates_with_the_held_key_are_accepted",
+      "template::tests::wire_facts_parse_strictly_and_a_header_becomes_the_observation_it_digests_as"
+    ]
+  },
+  "replaces": "resume-remote",
+  "originalScopeSha256": "20760c29956e58372ea17c25286c2d404b138b07fa13e75e4824c41130f85f4b",
+  "combinedDistinct": 274,
+  "plannedOnly": true
+}

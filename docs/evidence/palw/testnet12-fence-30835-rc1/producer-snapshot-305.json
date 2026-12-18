@@ -1,0 +1,45 @@
+{
+  "authorityEnrolled": false,
+  "historicalBond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+  "historicalCollateralMatches": true,
+  "inputSha256": "3540130bcf5a1a6b06b106bcc6264c41a62e2926f8072cb6809d95fbabbef44d",
+  "localProducers": [
+    {
+      "draws": 0,
+      "producedBlocks": 0,
+      "producerBond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+      "service": "misaka-t12-node0.service",
+      "state": "holding"
+    },
+    {
+      "draws": 0,
+      "producedBlocks": 0,
+      "producerBond": null,
+      "service": "misaka-t12-seat7.service",
+      "state": "off"
+    },
+    {
+      "draws": 0,
+      "producedBlocks": 0,
+      "producerBond": null,
+      "service": "kaspad-t12.service",
+      "state": "off"
+    }
+  ],
+  "miningAuthorized": 0,
+  "modelsChecked": 7,
+  "originIdentified": false,
+  "pairedDaa": 30626,
+  "routesSha256": "7b5beccaa615e574a56e22158176ac44996164204ded7a7e4ea4835232af4760",
+  "selected": {
+    "block": "ed4d087d5952299b14e29fba9cb53b3fe3f25cd11922c32d67a2c143d933d2bf65239e834b5a4ee786babbce16b03237f912bd2cfa61ce3642f19b4fc1f0ea46",
+    "blue": 129943,
+    "daa": 31786,
+    "nowDaa": 31787,
+    "palwCommitment": "b41e188f25f87aa700ee03dd0f90fe42da440846b37df7fea21e41a1e47b1032ccba8097732ae344491da50266446652239c0e17aa9a5d2bbeace05aac452869",
+    "parent": "7d978f66ca07850f8ccfbd0edb3fcbb890dd8420b643f8de297a6a72128fc4244c0ccbe8ee1ce5a08557ed2af27242e03c9269ab90c9197ff585be30957195e9",
+    "utxoCommitment": "c0e430dc46693dd525f82b1fdb568e7f476fc3717f136877db3653a5f2609a2927161e71147003b3de8d6095a64ac786c56786098aa48615e6858655670f7acd",
+    "virtualDaa": 31786
+  },
+  "source": "nodes1797561602912368000.json"
+}

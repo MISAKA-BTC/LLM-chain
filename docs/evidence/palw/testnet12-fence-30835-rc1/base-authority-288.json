@@ -1,0 +1,29 @@
+{
+  "distinctAttempts": 17,
+  "distinctJobAnchors": 17,
+  "matchingSelectedSiblings": 17,
+  "siblingPairsSha256": "e208caeaecc1a37a343dddc4cd94901f5c9ef6d61f9bd98c1cbbdde9a04f6173",
+  "attemptsSha256": "303f4d8967e6e2bdecae05c210e26d91fff876eb76eda6e4db7f51f7bd61df4d",
+  "selectedPathSha256": "c5a002e40ec16fd23b145e07c656fa60b97cfa31e2791e6053f03391a77c838b",
+  "units": [
+    "misaka-t12-node0.service",
+    "misaka-t12-seat7.service",
+    "kaspad-t12.service"
+  ],
+  "selectedTip": {
+    "block": "64b98d870737f6b982aed2248b383463f6ac8393215c7806964f4604d6135e0f52afa715e567bc05cd1411b4cfcc743117f20a520b00a9a838a0c3c18ce578b2",
+    "parent": "3bcde018a0cfc24f7f9a8203cb094a5bae3aa83841f6d7e445af150124c6281a647ab54db8fa3a0a471efd9ce3224ecf1f8a14248198f19c543b49dcec6f5c09",
+    "daa": 31697,
+    "blue": 129650,
+    "palwCommitment": "9a3c626b72a2a203ee7971e397ff9d120884b4e7650f572463c09c3d2205977de1208af51499b965b286957071c5503423e7a297b6c3a42070835c650f1a6b1e",
+    "utxoCommitment": "9f06e5cf6ebcf2fb6dab5138c3c997a6c6a796b9dc3355697730eb8d34bd10d10f8bd3a001e510faad18042c361e9944a3da57fbe4fa988de2c93da46f6658e5"
+  },
+  "heartbeatBlocks": 28,
+  "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+  "snapshotSha256": "d2c645fd03154a8a6f530af35a4066d035b7593ab95a6c3f4e7c54b6b7a0844f",
+  "signaturesVerified": 17,
+  "authorityPresent": false,
+  "attemptDetailsFoundAt31698": 0,
+  "originIdentified": false,
+  "executionVerified": false
+}

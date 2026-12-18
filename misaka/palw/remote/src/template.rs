@@ -15,7 +15,7 @@ use kaspa_hashes::Hash64;
 pub const DOMAIN_TEMPLATE: &[u8] = b"misaka-palw/remote/attempt-template/v1";
 
 /// The producer facts a template is judged on (a subset of `GetPalwProducerFactsResponse`, already parsed).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProducerFactsSummary {
     pub chain_point: Hash64,
     pub class_id: Hash64,
@@ -57,12 +57,14 @@ pub fn producer_facts_from_wire_v1(
     not_ready_reason: &str,
 ) -> Result<ProducerFactsSummary, String> {
     let hash = |what: &str, s: &str| s.trim().parse::<Hash64>().map_err(|_| format!("{what} '{s}' is not a 128-hex id"));
-    let mut pubkey = vec![0u8; bond_registered_pubkey_hex.len() / 2];
-    if !bond_registered_pubkey_hex.len().is_multiple_of(2)
-        || (0..pubkey.len())
-            .any(|i| u8::from_str_radix(&bond_registered_pubkey_hex[2 * i..2 * i + 2], 16).map(|b| pubkey[i] = b).is_err())
-    {
+    let key = bond_registered_pubkey_hex.as_bytes();
+    if !key.len().is_multiple_of(2) {
         return Err("the bond's registered key is not hex".into());
+    }
+    // Unknown bonds can report an empty key. Preserve their readiness reason.
+    let mut pubkey = vec![0u8; key.len() / 2];
+    if !key.is_empty() {
+        faster_hex::hex_decode(key, &mut pubkey).map_err(|_| "the bond's registered key is not hex".to_string())?;
     }
     Ok(ProducerFactsSummary {
         chain_point: hash("chain point", chain_point)?,
@@ -96,6 +98,34 @@ pub fn template_observation_v1(
         parents: header.direct_parents().to_vec(),
         facts,
     }
+}
+
+/// Bind the reward script and RPC payload to the header the miner is
+/// about to sign. Different peers can legitimately supply different bodies.
+/// Full contextual acceptance remains the node's responsibility.
+pub fn check_template_body_v1(block: &kaspa_consensus_core::block::Block) -> Result<(), &'static str> {
+    use kaspa_consensus_core::{constants::EVM_HEADER_VERSION, evm, merkle::calc_hash_merkle_root};
+    let header = &block.header;
+    if !block.transactions.first().is_some_and(|tx| tx.is_coinbase()) || block.transactions.iter().skip(1).any(|tx| tx.is_coinbase()) {
+        return Err("expected exactly one leading coinbase");
+    }
+    if calc_hash_merkle_root(block.transactions.iter()) != header.hash_merkle_root {
+        return Err("template transaction root mismatch");
+    }
+    if header.version < EVM_HEADER_VERSION {
+        if !block.evm_payload.is_empty()
+            || header.evm_payload_hash != Hash64::default()
+            || header.evm_commitment_root != Hash64::default()
+        {
+            return Err("unexpected EVM data before activation");
+        }
+    } else {
+        let bytes = block.evm_payload.payload_bytes();
+        if bytes.len() > evm::MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK || header.evm_payload_hash != evm::payload_hash_of_bytes(&bytes) {
+            return Err("template EVM payload size or hash mismatch");
+        }
+    }
+    Ok(())
 }
 
 /// **Where a template's block reward goes**: the script in its coinbase payload (blue score u64, subsidy u64, script version u16, script
@@ -170,6 +200,8 @@ pub enum TemplateRefusal {
     ArtifactMismatch,
     #[error("the chain point moved between the first check and the last: the attempt was mounted on a stale view")]
     ChainMoved,
+    #[error("the template network or producer facts changed during the attempt")]
+    FactsChanged,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,14 +249,18 @@ pub fn check_templates(
     if age > policy.max_template_age_daa {
         return Err(TemplateRefusal::Stale { age, max: policy.max_template_age_daa });
     }
-    if !obs.facts.not_ready_reason.is_empty() {
-        return Err(TemplateRefusal::NotReady(obs.facts.not_ready_reason.clone()));
-    }
-    if obs.facts.bond_pubkey != policy.held_pubkey {
-        return Err(TemplateRefusal::BondKeyMismatch);
-    }
-    if obs.facts.artifact_root != policy.held_artifact_root {
-        return Err(TemplateRefusal::ArtifactMismatch);
+    // Neither the local readiness verdict nor the bond key is in the v1 digest.
+    // A refusal from any distinct respondent must survive the grouping step.
+    for member in group {
+        if !member.facts.not_ready_reason.is_empty() {
+            return Err(TemplateRefusal::NotReady(member.facts.not_ready_reason.clone()));
+        }
+        if member.facts.bond_pubkey != policy.held_pubkey {
+            return Err(TemplateRefusal::BondKeyMismatch);
+        }
+        if member.facts.artifact_root != policy.held_artifact_root {
+            return Err(TemplateRefusal::ArtifactMismatch);
+        }
     }
     Ok(AcceptedTemplate {
         digest: *digest,
@@ -246,6 +282,9 @@ pub fn recheck_before_submit(
     let now = check_templates(fresh, policy, view_daa)?;
     if now.chain_point != accepted.chain_point {
         return Err(TemplateRefusal::ChainMoved);
+    }
+    if now.observation.network_id != accepted.observation.network_id || now.observation.facts != accepted.observation.facts {
+        return Err(TemplateRefusal::FactsChanged);
     }
     let age = view_daa.saturating_sub(accepted.daa_score);
     if age > policy.max_template_age_daa {
@@ -321,7 +360,14 @@ mod tests {
         assert_eq!(f.bond_pubkey, vec![0x0a, 0xff]);
         assert!(producer_facts_from_wire_v1("zz", &hex(6), &hex(7), "1", 1, 1, "", "").is_err());
         assert!(producer_facts_from_wire_v1(&hex(5), &hex(6), &hex(7), "-1", 1, 1, "", "").is_err());
-        assert!(producer_facts_from_wire_v1(&hex(5), &hex(6), &hex(7), "1", 1, 1, "abc", "").is_err());
+        let parse = |key: &str| producer_facts_from_wire_v1(&hex(5), &hex(6), &hex(7), "1", 1, 1, key, "not enrolled");
+        for invalid in ["abc", "0g", "+1", "あ1"] {
+            assert!(parse(invalid).is_err());
+        }
+        assert_eq!(parse("ABcd").unwrap().bond_pubkey, [0xab, 0xcd]);
+        let absent = parse("").unwrap();
+        assert!(absent.bond_pubkey.is_empty());
+        assert_eq!(absent.not_ready_reason, "not enrolled");
         let header = kaspa_consensus_core::header::Header::from_precomputed_hash(h(9), vec![h(4), h(3)]);
         let o = template_observation_v1("a", "testnet-12", &header, f.clone());
         assert_eq!(o.parents, vec![h(4), h(3)]);
@@ -408,6 +454,34 @@ mod tests {
         assert!(matches!(check_templates(&[a, b], &policy(), 105), Err(TemplateRefusal::NotReady(_))));
         let ahead = check_templates(&[obs("a", 200), obs("b", 200)], &policy(), 105);
         assert!(matches!(ahead, Err(TemplateRefusal::AheadOfView { .. })));
+    }
+
+    #[test]
+    fn every_distinct_reply_must_authorize_the_original_work() {
+        let base = [obs("a", 100), obs("b", 100), obs("c", 100)];
+        let accepted = check_templates(&base, &policy(), 105).unwrap();
+        for mask in 1..(1 << base.len()) {
+            let mut replies = base.clone();
+            for (i, reply) in replies.iter_mut().enumerate() {
+                if mask & (1 << i) != 0 {
+                    reply.facts.not_ready_reason = "MAD2 not enrolled".into();
+                }
+            }
+            let denied = TemplateRefusal::NotReady("MAD2 not enrolled".into());
+            assert_eq!(check_templates(&replies, &policy(), 105).unwrap_err(), denied);
+            assert_eq!(recheck_before_submit(&accepted, &replies, &policy(), 105).unwrap_err(), denied);
+        }
+        for i in 0..base.len() {
+            let mut replies = base.clone();
+            replies[i].facts.bond_pubkey[0] ^= 1;
+            assert_eq!(check_templates(&replies, &policy(), 105).unwrap_err(), TemplateRefusal::BondKeyMismatch);
+            assert_eq!(recheck_before_submit(&accepted, &replies, &policy(), 105), Err(TemplateRefusal::BondKeyMismatch));
+        }
+        let mut other = base;
+        for reply in &mut other {
+            reply.facts.class_id = h(13);
+        }
+        assert_eq!(recheck_before_submit(&accepted, &other, &policy(), 105), Err(TemplateRefusal::FactsChanged));
     }
 
     struct Node(&'static str, fn(Hash64) -> Reply);

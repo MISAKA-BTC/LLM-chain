@@ -1,0 +1,66 @@
+{
+  "factsDaa": 31774,
+  "viewsSha256": "34a0e7d890f591a21c1e23022cb4c4cb6d990aa9a0cdf4debde085cf7691ff11",
+  "syntheticTemplateDaa": 31697,
+  "templateOnly": true,
+  "signed": false,
+  "executedMiner": false,
+  "results": [
+    {
+      "commit": "26398fcac8",
+      "sourceSha256": "8f58e43640cf7650612052cd9a9e3a9b02816960947b1280534738e012fe2b9e",
+      "probeSha256": "1d7e96a1d86c5f63d4015980d33484e334a5acce4330800b200e290d9b9bf8bb",
+      "cases": [
+        {
+          "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+          "allDeniedStartRefused": true,
+          "changedViewCount": 6,
+          "unexpectedStarts": 4,
+          "unexpectedRechecks": 4
+        },
+        {
+          "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+          "allDeniedStartRefused": true,
+          "changedViewCount": 6,
+          "unexpectedStarts": 4,
+          "unexpectedRechecks": 4
+        },
+        {
+          "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+          "allDeniedStartRefused": true,
+          "changedViewCount": 6,
+          "unexpectedStarts": 4,
+          "unexpectedRechecks": 4
+        }
+      ]
+    },
+    {
+      "commit": "80b0e191bd",
+      "sourceSha256": "b6653df819edae258901da8064040453cb0be7fb2e9b714064fd3fc6fc52ba3c",
+      "probeSha256": "7a2245472c956f9540547f6557a9f918218b0d3699ed78249f2329689d2a7222",
+      "cases": [
+        {
+          "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+          "allDeniedStartRefused": true,
+          "changedViewCount": 6,
+          "unexpectedStarts": 0,
+          "unexpectedRechecks": 0
+        },
+        {
+          "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+          "allDeniedStartRefused": true,
+          "changedViewCount": 6,
+          "unexpectedStarts": 0,
+          "unexpectedRechecks": 0
+        },
+        {
+          "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+          "allDeniedStartRefused": true,
+          "changedViewCount": 6,
+          "unexpectedStarts": 0,
+          "unexpectedRechecks": 0
+        }
+      ]
+    }
+  ]
+}

@@ -14,6 +14,7 @@ import sys
 sys.path.append(str(Path(__file__).resolve().parents[1] / "drills"))
 from misaka_wrpc_json import WsRpc
 from palw_fleet_pin import observe
+from smol_admission_carriers import ADDRESS
 from testnet12_reopen import boundary, kernel_rows
 import testnet12_public_fence_preflight as gate
 from testnet12_public_fence_preflight import require
@@ -36,6 +37,32 @@ def post_root(peer, point, epoch):
     return row["nativePostStateRoot"]
 
 
+def check_candidate(candidate, point, root, virtual):
+    """The header commits the prospective parent's post-state, not its own state."""
+    require(isinstance(candidate, dict) and set(candidate) == {"blue", "daa", "parents", "palwStateRoot"}
+            and gate.uint(candidate["blue"]) and candidate["blue"] > point["blue"]
+            and gate.uint(candidate["daa"]) and candidate["daa"] == virtual >= point["daa"]
+            and gate.digest64(root) and candidate["palwStateRoot"] == root, "wrong_mad2_candidate_clock_or_root")
+    parents = candidate["parents"]
+    require(isinstance(parents, list) and point["block"] in parents and all(gate.digest64(h) for h in parents)
+            and parents == sorted(set(parents)), "invalid_mad2_candidate_parents")
+
+
+def read_candidate(peer, point, root, cut):
+    # No work is submitted. Only consensus inputs common to all four nodes are compared.
+    reply = peer.call("getBlockTemplate", dict(payAddress=ADDRESS, extraData=[]))
+    require(reply["isSynced"] is True, "unsynced_mad2_template")
+    header = reply["block"]["header"]
+    levels = header["parentsByLevel"]
+    require(isinstance(levels, list) and levels and isinstance(levels[0], list)
+            and all(gate.digest64(h) for h in levels[0]), "bad_mad2_template_parents")
+    candidate = dict(blue=header["blueScore"], daa=header["daaScore"],
+                     parents=sorted(levels[0]), palwStateRoot=header["palwStateRoot"])
+    check_candidate(candidate, point, root, cut["virtualDaa"])
+    require(candidate["parents"] == cut["parents"], "changed_mad2_virtual_parents")
+    return candidate
+
+
 def sample(peer, node, point, legacy):
     cut = boundary(peer)
     epoch = node["importEpoch"]
@@ -43,11 +70,12 @@ def sample(peer, node, point, legacy):
             and cut["importState"]["importSessionEpoch"] == epoch, "different_kernel_owner")
     root = None if legacy else post_root(peer, point, epoch)
     kernel = kernel_rows(peer, cut["virtualDaa"])
+    candidate = None if legacy else read_candidate(peer, point, root, cut)
     if not legacy:
         require(post_root(peer, point, epoch) == root, "post_state_changed")
     require(boundary(peer) == cut, "kernel_owner_changed")
     rows = {bytes.fromhex(r["key"]): bytes.fromhex(r["row"]) for r in kernel["rows"] if r["table"] == 212}
-    return dict(nativePostStateRoot=root, history=gate.history_counts(rows), courtRows=len(rows),
+    return dict(nativePostStateRoot=root, candidate=candidate, history=gate.history_counts(rows), courtRows=len(rows),
                 kernel={k: kernel[k] for k in ("totalRows", "rowsSha256", "ledgerRoot", "auxRoot")})
 
 

@@ -1,0 +1,477 @@
+{
+  "source": "69e9b0a534cd2c5cfc9bd655da736f142a68f832",
+  "auditSha256": "c63c95d5269d0454e2db46730e9dc3a1a533f953830d742d22dea27e9d6365a3",
+  "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9",
+  "captures": [
+    {
+      "point": {
+        "block": "4fc46a458c7bf9618faebe1c6607642961849e2f7dbfa968b6539ba3b1cbd388f105f5c28120a4827e45fdab85e1a280b38e15c38eb41f2d6d680bf9651bc7d0",
+        "parent": "906347127a59dc54b61aee5b7755590bc5379645b94c74f4c2520b0cc4571b1b9f599fbb90c6abcc73614927630e493e7ea6285316e3e8e3df9b05f127ce8363",
+        "daa": 31758,
+        "blue": 129851,
+        "palwCommitment": "9f5c4dc6a37e4dca5c65401c9cb7d7d514d52a3f5d6e3c05ebf60b7de6b7c2280d17c4389de153f4f732a2b2cb478814b1c9742a61de37b11fe20efeec3a52e1",
+        "utxoCommitment": "9d150f9e96e150a5374ec3dacf8215552851997706d1d08ada7d16a49d3c0c5576b3b1183ecdab0f6b3bf8a1fedda25262bc3a1ea489dd4d31315627d53739cf",
+        "virtualDaa": 31758,
+        "nowDaa": 31759
+      },
+      "fromUtc": "2026-12-18T01:26:21.973464+00:00",
+      "untilUtc": "2026-12-18T01:26:39.628728+00:00",
+      "copies": 3,
+      "child": "45631cc754bc122f4a5c0ef7fad65d6ebe2ea46136687a605debcc9f1e028219d6951f7dddc2ae7985c984104b51b42e39c447410887f2a4a71f4e6528dd2c5d",
+      "childBlue": 129852,
+      "childDaa": 31758,
+      "carriage": {
+        "bytes": 671889,
+        "parent": "4fc46a458c7bf9618faebe1c6607642961849e2f7dbfa968b6539ba3b1cbd388f105f5c28120a4827e45fdab85e1a280b38e15c38eb41f2d6d680bf9651bc7d0",
+        "root": "c603eb2737557adc04a99482b04faac9840189826399fd6cb09cfc5878f3419c6b504042e11096b6e65445fed1e49fddbe4960d271ecf307880a2f6aeadcdac5",
+        "sha256": "d9e68a7053a4da9e4b3afb7a49bb4e3a826a93a2d84b0e963c03c462127f2f86"
+      },
+      "rpcSha256": "9cf77b55f95548470a8d819d0f6f8de805c10b6f930205a325cc76610d84cb43",
+      "nativeInputSha256": "1b612e37ffc1182628075f69aa2da8b3b504c4cf3bf40de9776f0d5db1982619",
+      "negativeViews": 19,
+      "negativeNative": 9
+    },
+    {
+      "point": {
+        "block": "08d0521f9f74368b3ebaaa22f14cd006c0a50936868fa86d05726aaaddfe8341d11040af7c9d1b49fc4e4c37bc1858ae0da5fd9983ea4b4fe6fb85ae6ee5164d",
+        "parent": "ea6ba8085b28ebcd51e894e03f8c39579a6bdb28906e8f98aa76e879ddf5f0f6471201ba33cf4f7619ecfa9cec4b2e51e1e91b1fdf803cbffd55a12fff34c383",
+        "daa": 31761,
+        "blue": 129861,
+        "palwCommitment": "869a01fd9cb542a726d80e6d3021a24e4e5edb3661da9ef7aa94eae66649c9b045d33e1f3b19db37f3bf7dc34f9c6fbedb126aca05b5e646be6b4ad5c3701df3",
+        "utxoCommitment": "9d150f9e96e150a5374ec3dacf8215552851997706d1d08ada7d16a49d3c0c5576b3b1183ecdab0f6b3bf8a1fedda25262bc3a1ea489dd4d31315627d53739cf",
+        "virtualDaa": 31761,
+        "nowDaa": 31762
+      },
+      "fromUtc": "2026-12-18T01:36:04.979806+00:00",
+      "untilUtc": "2026-12-18T01:36:21.536390+00:00",
+      "copies": 3,
+      "child": "4aca76b395ef9662ad46dd48d39c8648ce6ddb44040cffff09359c6a3f93a184bb76f7f94294a36c0fc2fe2cb6570052e860e3c8049f7ff8200c198d6047fa4a",
+      "childBlue": 129862,
+      "childDaa": 31761,
+      "carriage": {
+        "bytes": 671889,
+        "parent": "08d0521f9f74368b3ebaaa22f14cd006c0a50936868fa86d05726aaaddfe8341d11040af7c9d1b49fc4e4c37bc1858ae0da5fd9983ea4b4fe6fb85ae6ee5164d",
+        "root": "bc7e0e951bfb2ad7f7fd7ea19c5eedca82424ff81864a8c1f17c54a25f682ef99f44f741849a86f155b6b3961c1c38ead254cb9812871083f748201a1e0ac36e",
+        "sha256": "25b42b111fbf9c39c2d761db6e252a354e9a9b6839c4380243afde890c50229a"
+      },
+      "rpcSha256": "8e1e3faa66fb575a6c82168a3fa7d70a8d63a777b592805c8e0662ca46be7e0b",
+      "nativeInputSha256": "ea334dce3a9c2f0dafc6b01142d52e992fa67c9ef2135fc3f2e5ea83711b72ab",
+      "negativeViews": 19,
+      "negativeNative": 9
+    },
+    {
+      "point": {
+        "block": "7dc6623a18267469beb2b54532fa8298d0c774f23a9db9dbae8ffbdaaf346a9a09767c1f37c1c4600ed1b39e1b42b0a9fc7c6f3110b414dac8841f51a363af0f",
+        "parent": "801dbccbe2472cea2816e8c27743a1d4439cd256762db7c43a810ff1c9b66a7e37ba1d9d43cbfedb7929334d1d9bb35d79d5aec551d3fd3f5cd0b0724f95797e",
+        "daa": 31765,
+        "blue": 129874,
+        "palwCommitment": "9296643e52d8bfcc55a001259d132bf97bd2a3bb155209074026a45f5ba72e3c23571b1b5c35d5c608f6f5879b560b1a898994b6ee91e0d2e5e5420d62c0d40d",
+        "utxoCommitment": "dc205c429bbb875c5139dd05098fa7bc79f6dae17e055aaf5e6c60e089de59c18b3ecd60ef36101d763bb790537b82be8e8207b24d6b3edf0b92974237d1a844",
+        "virtualDaa": 31765,
+        "nowDaa": 31766
+      },
+      "fromUtc": "2026-12-18T01:45:36.034018+00:00",
+      "untilUtc": "2026-12-18T01:45:53.746024+00:00",
+      "copies": 3,
+      "child": "5a91a1c4f674325e63d028122c3b337339e7fa4d572c5f9c96d9d567fc13d2fd05a1ff30d19e0ed8bd17bdb7976d2c293aa267a3d1d654fdf8c291cfd4b12e31",
+      "childBlue": 129875,
+      "childDaa": 31765,
+      "carriage": {
+        "bytes": 671889,
+        "parent": "7dc6623a18267469beb2b54532fa8298d0c774f23a9db9dbae8ffbdaaf346a9a09767c1f37c1c4600ed1b39e1b42b0a9fc7c6f3110b414dac8841f51a363af0f",
+        "root": "62a239bed143815d42a01fe4f468ac46e0dc1ed204ecbcb223719b30e591b2597c62ed13562084c792556d69db8d727c182115d061ba2b14336f2e4299e0f18e",
+        "sha256": "191535781a14a2c41908f01eb1c74cf63c9d970add5b22a38fd16eb359abf78b"
+      },
+      "rpcSha256": "f55d6168ce6d495710598d254d8eef4eb875b4637f27b30bcd19b64807b00b70",
+      "nativeInputSha256": "e35884fd8df288794ff6369f1f5781f85b00a374bef401e6238ee28e82b25b40",
+      "negativeViews": 19,
+      "negativeNative": 9
+    }
+  ],
+  "sharedSeatsAtLastParent": {
+    "actualReservations": 0,
+    "illustrativeTb1Sompi": 100000000,
+    "mad2Sompi": 20165333013,
+    "ordersPerClock": 2,
+    "perSeatSompi": 20265333013,
+    "preview": {
+      "actualAnchorChecked": false,
+      "maxCandidatesWithin4096": 3352,
+      "negativeCases": 24,
+      "overlapRejected": true,
+      "partition": [
+        100000,
+        260000,
+        16384,
+        134217728,
+        4194304,
+        9437184
+      ],
+      "phases": {
+        "EXEC": [
+          [
+            0,
+            0,
+            128,
+            1048576,
+            1048576,
+            0
+          ],
+          [
+            23109,
+            49596,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            23241,
+            50124,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            22973,
+            49052,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            23040,
+            49320,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            18273,
+            30252,
+            8192,
+            67108864,
+            65536,
+            0
+          ],
+          [
+            38673,
+            111852,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            32478,
+            87072,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            1048576
+          ]
+        ],
+        "PANEL": [
+          [
+            0,
+            0,
+            128,
+            1048576,
+            1048576,
+            0
+          ],
+          [
+            23109,
+            49596,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            23241,
+            50124,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            22973,
+            49052,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            23040,
+            49320,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            0,
+            0,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            38673,
+            111852,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            32478,
+            87072,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            1048576
+          ]
+        ],
+        "ROLE": [
+          [
+            0,
+            0,
+            128,
+            1048576,
+            1048576,
+            0
+          ],
+          [
+            23109,
+            49596,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            23241,
+            50124,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            22973,
+            49052,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            23040,
+            49320,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            18437,
+            30908,
+            4096,
+            33554432,
+            65536,
+            0
+          ],
+          [
+            38673,
+            111852,
+            128,
+            1048576,
+            65536,
+            0
+          ],
+          [
+            32493,
+            87132,
+            4096,
+            33554432,
+            65536,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0,
+            1048576
+          ]
+        ]
+      },
+      "positiveCases": 4,
+      "profilesChecked": 2,
+      "relativeRounds": {
+        "EXEC": {
+          "deadlineExclusiveDaa": 168,
+          "releaseFromDaa": 136,
+          "vssAndFreezeBlue": [
+            208,
+            272,
+            304,
+            336,
+            368,
+            392
+          ]
+        },
+        "PANEL": {
+          "deadlineExclusiveDaa": 216,
+          "releaseFromDaa": 184,
+          "vssAndFreezeBlue": [
+            32,
+            96,
+            128,
+            160,
+            192,
+            544
+          ]
+        },
+        "ROLE": {
+          "deadlineExclusiveDaa": 264,
+          "releaseFromDaa": 232,
+          "vssAndFreezeBlue": [
+            408,
+            472,
+            504,
+            536,
+            568,
+            592
+          ]
+        }
+      },
+      "sameRulesetAndApprovalId": true,
+      "stagePolicy": "c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830",
+      "syntheticSchedule": true
+    },
+    "ruleset": "161f7c1b5b751f0fc0d71a5adbea46e3470aedd87c522c35c6bbcc6bee9bcb5e",
+    "seats": [
+      {
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:7",
+        "clocks": [
+          {
+            "committedSompi": 54326568131,
+            "daa": 31765,
+            "offCeilingSompi": 0,
+            "remainingSompi": 46878568599376,
+            "workRoomSompi": 46898833932389
+          },
+          {
+            "committedSompi": 54326568131,
+            "daa": 31766,
+            "offCeilingSompi": 0,
+            "remainingSompi": 46878568599376,
+            "workRoomSompi": 46898833932389
+          }
+        ],
+        "collateralSompi": 93906321001040,
+        "reservedSompi": 8907721604,
+        "sequence": 2,
+        "tb1Seat": 0
+      },
+      {
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+        "clocks": [
+          {
+            "committedSompi": 36591180369,
+            "daa": 31765,
+            "offCeilingSompi": 0,
+            "remainingSompi": 46896253987138,
+            "workRoomSompi": 46916519320151
+          },
+          {
+            "committedSompi": 36591180369,
+            "daa": 31766,
+            "offCeilingSompi": 0,
+            "remainingSompi": 46896253987138,
+            "workRoomSompi": 46916519320151
+          }
+        ],
+        "collateralSompi": 93906221001040,
+        "reservedSompi": 9227806255,
+        "sequence": 3,
+        "tb1Seat": 1
+      },
+      {
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+        "clocks": [
+          {
+            "committedSompi": 47739455349,
+            "daa": 31765,
+            "offCeilingSompi": 0,
+            "remainingSompi": 46885155712158,
+            "workRoomSompi": 46905421045171
+          },
+          {
+            "committedSompi": 47739455349,
+            "daa": 31766,
+            "offCeilingSompi": 0,
+            "remainingSompi": 46885155712158,
+            "workRoomSompi": 46905421045171
+          }
+        ],
+        "collateralSompi": 93906321001040,
+        "reservedSompi": 640169614,
+        "sequence": 16,
+        "tb1Seat": 2
+      },
+      {
+        "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:6",
+        "clocks": [
+          {
+            "committedSompi": 0,
+            "daa": 31765,
+            "offCeilingSompi": 0,
+            "remainingSompi": 46932895167507,
+            "workRoomSompi": 46953160500520
+          },
+          {
+            "committedSompi": 0,
+            "daa": 31766,
+            "offCeilingSompi": 0,
+            "remainingSompi": 46932895167507,
+            "workRoomSompi": 46953160500520
+          }
+        ],
+        "collateralSompi": 93906321001040,
+        "reservedSompi": 0,
+        "sequence": 3,
+        "tb1Seat": 3
+      }
+    ]
+  },
+  "minimumAfterBothSompi": 46878568599376,
+  "publicSigning": false,
+  "publicActivation": false
+}

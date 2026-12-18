@@ -9,15 +9,20 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from hashlib import sha256, sha3_512
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import struct
 
+from review_smol_committee_terms import read_manifest, SEAT_PRINCIPAL
+from smol_admission_carriers import SERVICE_MANIFEST, point
 import testnet12_mad2_first_preflight as first
 from testnet12_public_fence_observe import WsRpc, observe, selected, read_committed_court_rows
 import testnet12_public_fence_preflight as gate
 from testnet12_public_fence_preflight import require, uint
 
+SERVICE_SEATS = Path(__file__).resolve().parents[2] / "docs/evidence/palw/testnet12-mad2-service-seats-public.json"
 DOMAIN = b"MISAKA/testnet-12/MAD2/first-enrollment/v1"
 
 
@@ -191,7 +196,184 @@ def authority_transition(rows, current, cp, stage=None):
         require(current["block"] == cp["block"], "wrong_rotation_block")
 
 
-def collect(peers, identity, stage, models):
+def accepted_child(peer, receipt):
+    """Check acceptance at the first selected child, including same-DAA edges."""
+    block = receipt["block"]
+    path = peer.call("getVirtualChainFromBlock", dict(startHash=block, includeAcceptedTransactionIds=True,
+                                                      minConfirmationCount=None))
+    added, groups = path["addedChainBlockHashes"], path["acceptedTransactionIds"]
+    require(path["removedChainBlockHashes"] == [] and added and groups
+            and groups[0]["acceptingBlockHash"] == added[0], "missing_first_acceptance_group")
+    child = selected(peer, added[0])
+    require(child["parent"] == block and child["blue"] > receipt["blue"] and child["daa"] >= receipt["daa"],
+            "wrong_first_acceptance_child")
+    accepted = groups[0]["acceptedTransactionIds"]
+    require(isinstance(accepted, list) and all(gate.digest64(txid) for txid in accepted)
+            and len(set(accepted)) == len(accepted), "invalid_accepted_ids")
+    return child, set(accepted)
+
+
+def check_service_rows(committed, latest, receipt, release, seats):
+    # model_service::bind encodes ordered keys in big endian and Borsh values in little endian.
+    # The due queue is swept and activity changes later. Compare these at enrollment only.
+    block = bytes.fromhex(receipt["block"])
+    operators = []
+    for slot, seat in enumerate(seats):
+        suffix = block + struct.pack(">I", slot)
+        key = gate.MAD2_PREFIX["seat"] + suffix
+        value = committed.get(key, b"")
+        bond = seat["bond"]
+        expected = bytes.fromhex(bond["transactionId"]) + struct.pack("<IQQ", bond["index"], SEAT_PRINCIPAL, release)
+        require(value[64:] == expected and any(value[:64]) and value == latest.get(key), "wrong_service_reservation")
+        operators.append(value[:64].hex())
+        due = gate.MAD2_PREFIX["due"] + struct.pack(">Q", release) + suffix
+        require(committed.get(due) == block + struct.pack("<I", slot), "wrong_service_release")
+        require(committed.get(gate.MAD2_PREFIX["activity"] + suffix) == struct.pack("<Q", receipt["daa"]),
+                "wrong_service_activity")
+    require(len(set(operators)) == 4, "reused_service_operator")
+    return operators
+
+
+def registration_pair(peer, receipt, accepted, stage, opening, manifest):
+    """Check this deployment's ordered roster and two carriers. Not a general consensus rule."""
+    terms = bytes.fromhex(manifest["mad2TermsHex"])
+    require(stage["admission_plan"] == manifest["planId"] and opening[4:].startswith(terms),
+            "unexpected_first_ballot_roster")
+    consent = opening[4+len(terms):]
+    bonds = set()
+    stride = 68 + 2 * 2592 + 4627
+    require(len(consent) == 4 * stride, "wrong_first_consent_length")
+    for slot, seat in enumerate(manifest["serviceSeats"]):
+        bond = seat["bond"]
+        bonds.add(point(bond))
+        role = (bytes.fromhex(bond["transactionId"]) + struct.pack("<I", bond["index"])
+                + bytes.fromhex(seat["stopKeyHex"]) + bytes.fromhex(seat["resumeKeyHex"]))
+        require(consent[slot*stride:].startswith(role), "unexpected_first_service_seat")
+    body = peer.call("getBlock", dict(hash=receipt["block"], includeTransactions=True))["block"]
+    header, view, txs = body["header"], body["verboseData"], body["transactions"]
+    require(header["hash"] == view["hash"] == receipt["block"] and view["isChainBlock"] is True
+            and view["isHeaderOnly"] is False and view["selectedParentHash"] == receipt["parent"]
+            and header["daaScore"] == receipt["daa"] and header["blueScore"] == receipt["blue"],
+            "wrong_first_block_body")
+    ids = [tx["verboseData"]["transactionId"] for tx in txs]
+    require(ids == view["transactionIds"] and len(ids) == len(set(ids)) and all(gate.digest64(t) for t in ids),
+            "first_block_transaction_ids")
+    expected = [bytes.fromhex(manifest["mad2EnrollmentPayloadHex"]), b"MAD2BD01" + consent]
+    found = {}
+    for txid, tx in zip(ids, txs, strict=True):
+        if tx["subnetworkId"] != "4b" + "00"*19:
+            continue
+        data = bytes.fromhex(tx["payload"])
+        if not data.startswith((b"MAD2AU01", b"MAD2BD01")):
+            continue
+        require(data in expected and data not in found and tx["verboseData"]["blockHash"] == receipt["block"],
+                "unexpected_first_carrier")
+        require(txid in accepted, "first_carrier_not_accepted")
+        require(len(tx["inputs"]) == 1, "wrong_first_fee_inputs")
+        found[data] = (txid, point(tx["inputs"][0]["previousOutpoint"]))
+    require(len(found) == 2, "incomplete_first_pair")
+    pair, inputs = zip(*(found[data] for data in expected))
+    require(len(set(inputs)) == 2 and bonds.isdisjoint(inputs), "reused_first_fee_or_service_bond")
+    hashes = {tx["verboseData"]["transactionId"]: tx["verboseData"].get("hash") for tx in txs}
+    return dict(transactionHashes=[hashes[t] for t in pair], enrollmentId=pair[0], consentId=pair[1], feeInputSha256=[sha256(i.encode()).hexdigest() for i in inputs],
+                openingSha256=sha256(opening).hexdigest(), manifestSha256=SERVICE_MANIFEST,
+                matchedSeats=len(bonds), ownerSignaturesIndependentlyVerified=False)
+
+
+def load_intent(path, pinned_sha256, packet_blake2b, epoch):
+    def open_record(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", opener=open_record) as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "invalid first submission file")
+        return read_intent(stream.read(8193), pinned_sha256, packet_blake2b, epoch)
+
+
+def read_intent(raw, pinned_sha256, packet_blake2b, epoch):
+    """Decode the local heartbeat reservation, never an authorization to retry."""
+    require(0 < len(raw) <= 8192 and sha256(raw).hexdigest() == pinned_sha256, "wrong first submission digest")
+    record = json.loads(raw.decode("utf8"), object_pairs_hook=gate.unique_object)
+    require(type(record) is dict and set(record) == {"version", "enrollment", "child", "importEpoch", "packetBlake2b"}
+            and uint(record["version"]) and record["version"] == 1 and gate.digest64(record["child"])
+            and uint(epoch) and uint(record["importEpoch"]) and record["importEpoch"] == epoch
+            and gate.digest64(packet_blake2b) and record["packetBlake2b"] == packet_blake2b, "wrong first submission")
+    item = record["enrollment"]
+    require(type(item) is dict and set(item) == {"stageId", "parent", "reviewedParent", "marker", "deadlineExclusive",
+            "transactionIds", "transactionHashes", "feeInputs"} and uint(item["deadlineExclusive"])
+            and all(gate.digest64(item[k]) for k in ("stageId", "parent", "reviewedParent", "marker"))
+            and len({item["parent"], item["reviewedParent"], record["child"]}) == 3, "invalid enrollment record")
+    for field in ("transactionIds", "transactionHashes"):
+        values = item[field]
+        require(type(values) is list and len(values) == 2 and all(map(gate.digest64, values))
+                and values[0] != values[1], "invalid first transaction pair")
+    fees = item["feeInputs"]
+    require(type(fees) is list and len(fees) == 2 and all(type(row) is dict
+            and set(row) == {"transactionId", "index"} and gate.digest64(row["transactionId"]) for row in fees)
+            and point(fees[0]) != point(fees[1]), "invalid first submission inputs")
+    return dict(record, sha256=pinned_sha256)
+
+
+def reconcile(peer, cp, receipt, original, authority, pair, submission):
+    item = submission["enrollment"]
+    require(receipt["block"] == submission["child"] and receipt["parent"] == item["parent"]
+            and selected(peer, item["parent"])["parent"] == item["reviewedParent"]
+            and original["stageId"] == item["stageId"] and original["serviceEnd"] == item["deadlineExclusive"]
+            and authority[64:128].hex() == item["marker"], "different first submission lineage")
+    inputs = [point(row) for row in item["feeInputs"]]
+    require([pair["enrollmentId"], pair["consentId"]] == item["transactionIds"]
+            and pair["transactionHashes"] == item["transactionHashes"]
+            and pair["feeInputSha256"] == [sha256(i.encode()).hexdigest() for i in inputs],
+            "different signed first submission")
+    reply = peer.call("getPalwAcceptanceReads", dict(reserveBlocks=[], outpoints=inputs))
+    coins = reply["outpoints"]
+    require(reply["available"] is True and reply["sink"] == cp["block"] and uint(reply["virtualDaa"])
+            and reply["reserveBalances"] == [] and [c["outpoint"] for c in coins] == inputs
+            and all(c["present"] is False for c in coins), "unresolved first submission inputs")
+    return dict(intentSha256=submission["sha256"], virtualDaa=reply["virtualDaa"],
+                feeInputsAbsent=True, resendAuthorized=False)
+
+
+def registration_evidence(peer, receipt, rows, stage, cp, *, owner_stage_id=None, submission=None):
+    child, accepted = accepted_child(peer, receipt)
+    require(child["blue"] < cp["blue"] or child["block"] == cp["block"], "acceptance_beyond_observation")
+    committed = read_committed_court_rows(peer, dict(child, parentStateRoot=child["palwCommitment"]))
+    block = bytes.fromhex(receipt["block"])
+    opening = gate.MAD2_PREFIX["opening"] + block
+    first_view = history(committed, stage, receipt["daa"])
+    require(first_view["phase"] == "registered" and first_view["registrationBlock"] == receipt["block"]
+            and committed[gate.MAD2_EXACT["authority"]][:64] == block, "missing_original_authority")
+    # A later rotation may replace the current authority, never the first opening.
+    for key in (gate.MAD2_EXACT["registration"], gate.MAD2_PREFIX["generation"] + block, opening):
+        require(committed[key] == rows[key], "changed_first_registration_history")
+    manifest_bytes = SERVICE_SEATS.read_bytes()
+    manifest = read_manifest(stage["activation_daa"], manifest_bytes)
+    pair = registration_pair(peer, receipt, accepted, stage, committed[opening], manifest)
+    release = first_view["serviceEnd"] + first.EVIDENCE_WINDOW
+    operators = check_service_rows(committed, rows, receipt, release, manifest["serviceSeats"])
+    if owner_stage_id is not None:
+        from testnet12_mad2_consent import audit
+        require(owner_stage_id == first_view["stageId"], "different original boundary")
+        pair.update(audit(peer, receipt, stage, manifest_bytes, manifest, committed[opening], operators, committed))
+    if submission is not None:
+        require(owner_stage_id is not None and pair["ownerSignaturesIndependentlyVerified"] is True,
+                "first submission requires original owner checks")
+        pair["submission"] = reconcile(peer, cp, receipt, first_view, committed[gate.MAD2_EXACT["authority"]],
+                                       pair, submission)
+    else:
+        pair.pop("transactionHashes")
+    return dict(serviceOperators=operators, releaseDaa=release, acceptedAt=child["block"],
+                registrationRoot=child["palwCommitment"], **pair)
+
+
+def collect(peers, identity, stage, models, *, owner_stage_id=None, submission=None):
+    if owner_stage_id is not None:
+        require(stage is not None and sha3_512(DOMAIN + encoded(stage)).hexdigest() == owner_stage_id,
+                "wrong owner review boundary")
+
+    if submission is not None:
+        require(owner_stage_id is not None and submission["enrollment"]["stageId"] == owner_stage_id,
+                "missing or changed first submission boundary")
+
     def inspect(peer, cp, parent, rows):
         view = history(rows, stage, parent["daa"])
         edge = crossing(peer, stage) if stage and cp["daa"] >= stage["activation_daa"] else None
@@ -203,13 +385,21 @@ def collect(peers, identity, stage, models):
             require(edge["block"] == cp["block"] and cp["parent"] == stage["adoption_anchor"]["block"],
                     "unexpected_crossing_tip")
             view["phase"] = "awaiting_child_of_crossing"
+        if submission is not None:
+            require(view["phase"] == "registered", "first submission unresolved; preserve inputs and do not retry")
         if view["phase"] == "registered":
             receipt = selected(peer, view["registrationBlock"])
             require(receipt["daa"] == view["registrationDaa"] and receipt["blue"] <= parent["blue"],
                     "wrong_registration_block")
+            view["pair"] = registration_evidence(peer, receipt, rows, stage, cp, owner_stage_id=owner_stage_id,
+                                                  submission=submission)
         return dict(history=view, crossing=edge)
 
-    return collect_four(peers, identity, models, inspect, stage)
+    report = collect_four(peers, identity, models, inspect, stage)
+    if submission is not None:
+        require(report["history"]["pair"]["submission"]["virtualDaa"] == report["before"]["nodes"][0]["virtualDaa"],
+                "first submission input clock changed")
+    return report
 
 
 def collect_four(peers, identity, models, inspect, stage=None):
@@ -264,15 +454,28 @@ def main():
     parser.add_argument("--native-sha256", required=True)
     parser.add_argument("--successor", type=Path)
     parser.add_argument("--successor-sha256")
+    parser.add_argument("--owner-stage-id", help="independent FirstEnrollmentV1 ID for signature and lot checks")
+    parser.add_argument("--first-submit", type=Path)
+    parser.add_argument("--first-submit-sha256")
+    parser.add_argument("--packet-blake2b")
+    parser.add_argument("--submit-epoch", type=int)
     parser.add_argument("--model-id", action="append", required=True)
     parser.add_argument("--ports", type=int, nargs=4, required=True)
     args = parser.parse_args()
     require(len(set(args.ports)) == 4 and all(0 < port < 65536 for port in args.ports), "invalid_ports")
     identity, stage = check_inputs(args.original.read_bytes(), args.native.read_bytes(), args.native_sha256,
                                    args.successor.read_bytes() if args.successor else None, args.successor_sha256)
+    submission = None
+    pins = args.first_submit, args.first_submit_sha256, args.packet_blake2b, args.submit_epoch
+    if any(pin is not None for pin in pins):
+        require(all(pin is not None for pin in pins) and args.owner_stage_id, "incomplete submission pins")
+        submission = load_intent(*pins)
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=p, timeout=120))) for p in args.ports]
-        report = collect(peers, identity, stage, args.model_id)
+        report = collect(peers, identity, stage, args.model_id, owner_stage_id=args.owner_stage_id,
+                         submission=submission)
+    if submission is not None:
+        require(load_intent(*pins) == submission, "changed first submission record")
     print(json.dumps(dict(report, nativeSha256=args.native_sha256, successorSha256=args.successor_sha256),
                      sort_keys=True, allow_nan=False))
 

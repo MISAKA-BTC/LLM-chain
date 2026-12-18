@@ -1,0 +1,138 @@
+{
+  "pin": "26398fcac8c839ce9d892dd6d7114d800e0df543",
+  "publicNode": "7ad4e4638",
+  "mac": {
+    "passed": 70,
+    "additional": 2,
+    "unsignedSixSha256": "3f9483e7a11914688a4690689b91e9b133d3cb4b46b82a42ad7d036b16e5b0fd"
+  },
+  "wasm": {
+    "progress-nodejs-sdk": 0,
+    "progress-web-sdk": 0,
+    "progress-web-core": 0,
+    "discovery-normal": 0,
+    "discovery-short": 0,
+    "discovery-long": 0,
+    "five": 0,
+    "epoch38": 0,
+    "rollback-coinbase": 0,
+    "wallet": 0,
+    "walletweb": 0,
+    "batch": 0,
+    "browser": 0
+  },
+  "bindings": {
+    "web-core/kaspa_bg.wasm": "7f6791988b37342eaf74b26bb247849e5a4acbb448f332096d72e8b0b36d2e2b",
+    "web-sdk/kaspa_bg.wasm": "a9b4837d1567d41f6e5b845a7e22a8b1488c8c2fbbd3e60a4308a9d14c6824ca",
+    "nodejs-sdk/kaspa_bg.wasm": "7871d0e9cf3c9cf914c3015b03797680314dd155e383d1e637b746139a9344f8"
+  },
+  "storage": {
+    "storage-sdk.log": [
+      "Node pass",
+      "IndexedDB 0 pass",
+      "IndexedDB 2 pass",
+      "IndexedDB 1 pass"
+    ],
+    "storage.log": [
+      "Node pass",
+      "IndexedDB 0 pass",
+      "IndexedDB 2 pass",
+      "IndexedDB 1 pass"
+    ]
+  },
+  "synthetic": {
+    "mode": "normal",
+    "count": 2005,
+    "calls": [
+      128,
+      128,
+      128,
+      128,
+      128,
+      128,
+      128,
+      128,
+      128,
+      128,
+      128,
+      128,
+      128,
+      128,
+      128,
+      85
+    ],
+    "discovered": 2005,
+    "errors": 0
+  },
+  "publicReadOnly": {
+    "view": {
+      "sink": "7f36755a39e428ba1a004a9868b9a5b21b7028bab757a23057a85a0b42a7055c53a0c529b86be8c6e097d5f23d34e9e03aaecafaf886a8a7e0fc20d3473e9b28",
+      "daa": 31682,
+      "rows": [
+        [
+          1023,
+          true,
+          ""
+        ],
+        [
+          1022,
+          true,
+          ""
+        ],
+        [
+          1022,
+          true,
+          ""
+        ],
+        [
+          1020,
+          true,
+          ""
+        ],
+        [
+          1018,
+          true,
+          ""
+        ]
+      ],
+      "pendingHash": "7fbfedf01fea77f6f3248f91cf63cd3a2d99ccc52f82cd7a8d9157bd692525b7",
+      "matureHash": "aa47d0c9c74d853b7d6e2c8814ffb37ef89f0358ffe1a18e2b01106fb8404edc",
+      "restricted": "3119145986560",
+      "total": "236312592221145",
+      "pending": 94,
+      "mature": 1798,
+      "discovered": 1842,
+      "outputs": 2012
+    },
+    "trackAddressesMs": {
+      "misaka-t12-node0.service": {
+        "SerdeJson": 4285,
+        "Borsh": 5380
+      },
+      "misaka-t12-seat7.service": {
+        "SerdeJson": 6036,
+        "Borsh": 5429
+      },
+      "misaka-t12-seat5.service": {
+        "SerdeJson": 285,
+        "Borsh": 220
+      },
+      "kaspad-t12.service": {
+        "SerdeJson": 5919,
+        "Borsh": 5286
+      }
+    }
+  },
+  "hashes": {
+    "26398fcac-native-1797543306053246000-wallet.log": "aa39e0a5750228bf8bfcedb255f0b46268521deaaaa6a2ffa317241aef7204df",
+    "ignored.log": "d154676a50c93a0d62c7065a85e5d9c9892fff8a9cadecc66a47430271a00d03",
+    "storage-sdk.log": "894eb8d83cf32449c2f7ec37a2c27b1bb733986fa3f6e18f24b53577d5522010",
+    "storage.log": "fc6513235fe1424319b6bd3e483b1c646f1174b125254999a7e2b8d8b5aaf07e",
+    "live-1797544919322574000.json": "2d323e64947866472d43d697b2844676f2357d9e741fb3c1bab7a026755ace17",
+    "live.py": "cdea60d681b3f0367f32bc8ce5991e00918cddbeaa0a3ba82acbe7c3007ea26c",
+    "live.cjs": "8d0d8dfb460814026f13873be06e6546ae9d9f22c136102a95b411ace7dfcd65",
+    "index.py": "6e64dda81aef4bcfb4661d6d012fb16bed6df3a4c7e2c330e632051a6c18347e"
+  },
+  "productionMigration": false,
+  "spend": false
+}

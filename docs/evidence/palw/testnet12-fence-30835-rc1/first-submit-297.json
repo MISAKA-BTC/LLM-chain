@@ -1,0 +1,116 @@
+{
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "publicReading": {
+    "atJst": "2026-12-18 09:52:16",
+    "matchingPeers": 3,
+    "block": "8541ab282e6db2284916d60bc10e3823bc9700cbd82b9b16f0f0681982c958ce71ccb8b7faa73016381bcfef08e125e903e9a861fa30f3b2718a98e9786ed757",
+    "daa": 31744,
+    "kind": "LEGACY_HEARTBEAT",
+    "enrolled": false,
+    "miningAuthorized": 0,
+    "models": 7,
+    "snapshotSha256": "5f2f5d28ab0fb4dc2e0537db2011038fa33b38ccbebc6e62caa2d03ffc5fe0c0"
+  },
+  "historicalRead": {
+    "cp": {
+      "block": "f32ba3c1fda01fc9a34edb8c8ffc8035fbd1850634aef247073de1aeddd57f7105372c73ddc3aea9e1571262d7933fdafc72c067256d0dd601a8bfe4a769e48c",
+      "parent": "8b9c7a8e523caa73e05be8656b2cb5db087d6ec23737f34e04b6537180d3108eb2b837214cff3af13cc13145284d74afebd5b62135523d213c3c5dc0a88f760f",
+      "daa": 31741,
+      "blue": 129796,
+      "palwCommitment": "a3399a1221baede49db3d7e7d6c9f81c6cb066fec24a0787af98a9babf26eb1563b39d9ce10c4efe06797cdc702e04d3c2de1b27bfbaa30be4b61f86b4c5b0f9",
+      "utxoCommitment": "c261136c1a49fd9f38fa75c0e14f615453b64ed43c17d45acfcde1fa3b806a4f0a047a93632f6bb5cb03cea8830a1f006acc8b161d5fb53a858862ae7b03b66f"
+    },
+    "virtual": 31741,
+    "sourceBlock": "617976c1473d53e51be1d798b15b1e0498dc73fc43c40055cb973b7b6c10b0dbe04ff8879b7bb6ea944a81f31b651ff68e114a227cdb0c7317266ef630a76328",
+    "acceptedAt": "9daf59c1dcd54261ffe3d8834fba6c2246789f7a92dd9bbe3d9adc5a4d9e45f2ae3e872a253d5a279fec2234e11d7093c6da8cbfc7ba5fd1675eab6c677654f9",
+    "sourceSelected": false,
+    "txid": "79f0c14c5beb2e1f2576d472e73357f3e1600e2b24de44c29ad5f920a4d63d45e401fe54c27a16ac3f8d0cc9c675d635ab9543920c3680c5bfacd46435ac07a4",
+    "transactionHash": "f6568fb7d055a616a5bd32825de830c0bbcf8b621b2439844b5b54f6f8dcd1488adfcab694c45b23c9377cf28e58c19eaba5cc107f0e0284a50e1246a45849f7",
+    "spent": true,
+    "changePresent": false,
+    "coinResponseSha256": "6ecbd6636bf031cbc7508ebf844ea7b72e56bc6af8e8c02c4d207f400de32c57",
+    "matchingPeers": 3,
+    "kind": "merged SeatReadiness",
+    "time": "2026-12-18T00:44:59.759332+00:00",
+    "firstEnrollment": false
+  },
+  "macNode": {
+    "pin": "b342f8b985d08757c96d35fe199a235691ca9215",
+    "tree": "1701b4ddd52f1c6fc7a7edca9f258b2ba244c43b",
+    "cmd": [
+      "cargo",
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "test",
+      "--no-fail-fast",
+      "--locked",
+      "--offline",
+      "-j2",
+      "-p",
+      "kaspad",
+      "--features",
+      "evm",
+      "--lib",
+      "--",
+      "palw_heartbeat_miner",
+      "--test-threads=1"
+    ],
+    "flags": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "0",
+      "CARGO_PROFILE_TEST_DEBUG": "0",
+      "RUST_MIN_STACK": "67108864",
+      "RUSTY_KASPA_EXPECTED_COMMIT": "b342f8b985d08757c96d35fe199a235691ca9215",
+      "RUSTUP_AUTO_INSTALL": "0"
+    },
+    "free": 20068126720,
+    "initialAttempt": {
+      "commit": "e3ce9f29d99cd3437c63305689962b49fde8955a",
+      "exitCode": 1,
+      "reason": "E0505",
+      "logSha256": "1581c8bd0f7c5dc934b171d6c838bd1fbbc9356c06b1c8b41bd2b279921e0d08"
+    },
+    "isolatedModuleTests": {
+      "count": 5,
+      "failed": 0,
+      "dependencyCommit": "4b70d3e0701e436c7171d99fb2ebcc18b63bfb95",
+      "logSha256": "0dd611393fd2a937cf3537ff3d0156ce2a2cad3c1c6fc781b76c12442079100a",
+      "fixtureSha256": "5c6c94d8063cee5b4d9489176ed21133aaf7777a4c101931a0dfb041be4b9484",
+      "fixtureBytes": 1822,
+      "publicData": false
+    },
+    "probeSha256": "645a1859aeb06cf6c0c8896851226afadc0ea6d45bbef422f01989df59828fd9",
+    "startedAtJst": "2026-12-18 09:53:16",
+    "commandExit": 0,
+    "logSha256": "2922e745557a88f1a95003c340357e181af03b5b6ac2bc3b614517e5dd5488f9",
+    "summaries": [
+      "test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 1236 filtered out; finished in 0.41s"
+    ],
+    "firstSubmissionTests": [
+      "test palw_heartbeat_miner::local_mad2::first_submission::tests::crash_before_child_pointer_and_parent_return_cannot_replace_intent ... ok",
+      "test palw_heartbeat_miner::local_mad2::first_submission::tests::partial_intent_or_dangling_link_is_never_a_fresh_permission ... ok",
+      "test palw_heartbeat_miner::local_mad2::first_submission::tests::pre_upgrade_pointer_holds_without_relying_on_local_body_status ... ok",
+      "test palw_heartbeat_miner::local_mad2::first_submission::tests::two_publishers_cannot_both_reserve_even_with_distinct_packet_names ... ok"
+    ],
+    "execution": [
+      "b342f8b98-enroll297-1797555196136988000-heartbeat Fri Dec 18 09:53:16 2026 20068130816",
+      "code 0 Fri Dec 18 10:08:37 2026 19406725120"
+    ]
+  },
+  "python": {
+    "commit": "db309404b233a04e73feabb65b3fc0b2dfb3bda8",
+    "logSha256": "f445eaef8aee522a1f682b6f0bd86d32a457028ed896c4c9a637fbc3ede58ab7",
+    "tests": 145,
+    "exitCode": 0
+  },
+  "deployment": false,
+  "publicSigning": false,
+  "publicSpending": false,
+  "publicFirstRegistrationVerified": false
+}

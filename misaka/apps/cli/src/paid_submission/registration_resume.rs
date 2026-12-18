@@ -11,8 +11,8 @@ use misaka_cli::paid_hex64::MinerAuthorization;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
-    io::ErrorKind,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    io::{ErrorKind, Read},
+    os::unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}},
     path::{Path, PathBuf},
 };
 
@@ -51,7 +51,9 @@ pub(super) fn journal_path(
 }
 
 pub(super) fn restore(journal: &Path, output: &Path) -> Result<Option<SignedStage>, CliError> {
-    let file = match File::open(journal) {
+    let file = match fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(journal)
+    {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             check_new_miner_output(output)?;
@@ -60,16 +62,22 @@ pub(super) fn restore(journal: &Path, output: &Path) -> Result<Option<SignedStag
         Err(e) => return Err(error(e)),
     };
     let expected = file.metadata().map_err(error)?;
-    let stage = serde_json::from_reader(file).map_err(error)?;
+    const LIMIT: u64 = 64 << 20;
+    if !expected.is_file() || expected.len() > LIMIT {
+        return Err(error("registration journal is not a bounded regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(error)?;
+    if bytes.len() as u64 > LIMIT { return Err(error("registration journal exceeds its bound")); }
+    let stage = serde_json::from_slice(&bytes).map_err(error)?;
     match fs::hard_link(journal, output) {
         Ok(()) => (),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            let actual = fs::symlink_metadata(output).map_err(error)?;
-            if !actual.is_file() || (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
-                return Err(error("registration output belongs to a different authorization"));
-            }
-        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
         Err(e) => return Err(error(e)),
+    }
+    let actual = fs::symlink_metadata(output).map_err(error)?;
+    if !actual.is_file() || (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
+        return Err(error("registration output belongs to a different authorization"));
     }
     File::open(directory(output)).and_then(|dir| dir.sync_all()).map_err(error)?;
     Ok(Some(stage))
@@ -107,12 +115,8 @@ fn attempt_path(registration: &Path, genesis: Hash64, signed_tx: Hash64, slot: u
 
 impl CertifiedAttempt {
     pub(super) fn recorded(registration: &Path, genesis: Hash64, signed_tx: Hash64, slot: u64) -> Result<Option<Self>, CliError> {
-        let file = match File::open(attempt_path(registration, genesis, signed_tx, slot)) {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(error(e)),
-        };
-        let saved: Self = serde_json::from_reader(file).map_err(error)?;
+        let path = attempt_path(registration, genesis, signed_tx, slot);
+        let Some(saved) = super::signing_journal::read::<Self>(&path, 4096)? else { return Ok(None) };
         if (saved.genesis, saved.registration_tx, saved.slot) != (genesis, signed_tx, slot) {
             return Err(error("recorded attempt belongs to another registration"));
         }
@@ -131,18 +135,16 @@ impl CertifiedAttempt {
         Ok(())
     }
 
-    pub(super) fn check_recorded(&self, registration: &Path) -> CliResult {
-        let path = attempt_path(registration, self.genesis, self.registration_tx, self.slot);
-        match File::open(path) {
-            Ok(file) => self.check_file(file),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(error(e)),
-        }
+    // A durable outcome can only follow both reservations. Missing evidence
+    // must not be recreated from the branch observed after a restart.
+    pub(super) fn require_pair(&self, registration: &Path, slot_id: Hash64) -> CliResult {
+        if self.registration_tx == slot_id { return Err(error("attempt guard identifiers coincide")); }
+        self.require_recorded(registration)?;
+        Self { registration_tx: slot_id, ..*self }.require_recorded(registration)
     }
 
-    fn check_file(&self, file: File) -> CliResult {
-        let recorded: Self = serde_json::from_reader(file).map_err(error)?;
-        if recorded != *self {
+    pub(super) fn check_recorded(&self, registration: &Path) -> CliResult {
+        if Self::recorded(registration, self.genesis, self.registration_tx, self.slot)?.as_ref().is_some_and(|v| v != self) {
             return Err(error("certified EXEC changed after this registration's mining attempt began"));
         }
         Ok(())
@@ -158,7 +160,7 @@ impl CertifiedAttempt {
             if e.error.kind() != ErrorKind::AlreadyExists {
                 return Err(error(e));
             }
-            self.check_file(File::open(&path).map_err(error)?)?;
+            self.require_recorded(registration)?;
         }
         File::open(dir).and_then(|dir| dir.sync_all()).map_err(error)
     }
@@ -188,7 +190,6 @@ pub(super) async fn drive(
     let close = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), node.params.max_block_mass as usize)
         .map_err(|e| error(format!("invalid saved EXEC registration: {e:?}")))?;
     let signed_tx = kaspa_consensus_core::hashing::tx::hash(tx);
-    let attempt = attempt_path(registration, stage.genesis, signed_tx, miner.slot());
     let slot_id = slot_attempt_id(&close, miner.slot())?;
     let mut last_tip = None;
     let (tip, view, header) = loop {
@@ -219,10 +220,14 @@ pub(super) async fn drive(
         }
         last_tip = Some(tip);
     };
-    if tip == stage.pinned_block && !attempt.try_exists().map_err(error)?
+    if tip == stage.pinned_block
+        && CertifiedAttempt::recorded(registration, stage.genesis, signed_tx, miner.slot())?.is_none()
         && CertifiedAttempt::recorded(registration, stage.genesis, slot_id, miner.slot())?.is_none()
     {
         if let Some(anchor) = checkpoint { anchor.check(node).await?; }
+        // A reorg back to the signing parent cannot authorize sending a
+        // registration again when an outcome survived but its guards did not.
+        check_empty_outcome(output)?;
         miner.check_proposed_slot(&node.params, &view.state, &close).map_err(error)?;
         miner.check_registration_funding(&view.state, transactions.iter().flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint)))
             .map_err(error)?;
@@ -277,12 +282,22 @@ async fn send_exec_draft(
     Ok(())
 }
 
+pub(super) fn miss_path(output: &Path) -> PathBuf {
+    let mut miss = output.as_os_str().to_owned();
+    miss.push(".miss.json");
+    PathBuf::from(miss)
+}
+
+pub(super) fn check_empty_outcome(output: &Path) -> CliResult {
+    check_new_miner_output(output)?;
+    check_new_miner_output(&miss_path(output))
+}
+
 /// Losing the PREPARED row on a replacement branch cannot authorize another draw.
 pub(super) fn ensure_unattempted(registration: &Path, genesis: Hash64, signed_tx: Hash64, slot: u64, output: &Path) -> CliResult {
     let attempt = attempt_path(registration, genesis, signed_tx, slot);
-    let mut miss = output.as_os_str().to_owned();
-    miss.push(".miss.json");
-    for path in [attempt.as_path(), output, Path::new(&miss)] {
+    let miss = miss_path(output);
+    for path in [attempt.as_path(), output, miss.as_path()] {
         match fs::symlink_metadata(path) {
             Ok(_) => return Err(error("saved mining attempt lost its PREPARED assignment")),
             Err(e) if e.kind() == ErrorKind::NotFound => (),
@@ -312,6 +327,67 @@ mod tests {
         std::os::unix::fs::symlink("other", file).unwrap();
         attempt.certificate = id(5);
         assert!(attempt.require_recorded(&path).is_err());
+    }
+
+    #[test]
+    fn saved_outcome_requires_both_guards_without_repair() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("registration.json");
+        let id = Hash64::from_u64_word;
+        let attempt = CertifiedAttempt { genesis: id(1), registration_tx: id(2), slot: 3, close: id(4), certificate: id(5) };
+        let slot = CertifiedAttempt { registration_tx: id(6), ..attempt };
+        let check = || attempt.require_pair(&path, id(6));
+        assert!(check().is_err());
+        attempt.reserve(&path).unwrap();
+        assert!(check().is_err());
+        assert!(!attempt_path(&path, id(1), id(6), 3).exists());
+        assert!(attempt.require_pair(&path, id(2)).is_err());
+        slot.reserve(&path).unwrap();
+        check().unwrap();
+        fs::remove_file(attempt_path(&path, id(1), id(2), 3)).unwrap();
+        assert!(check().is_err());
+        attempt.reserve(&path).unwrap();
+        let stale = CertifiedAttempt { certificate: id(7), ..slot };
+        fs::write(attempt_path(&path, id(1), id(6), 3), serde_json::to_vec(&stale).unwrap()).unwrap();
+        assert!(check().is_err());
+    }
+
+    #[test]
+    fn stale_miss_and_dangling_original_block_fresh_registration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let original = tmp.path().join("out.1.json");
+        check_empty_outcome(&original).unwrap();
+        let miss = tmp.path().join("out.1.json.miss.json");
+        fs::write(&miss, []).unwrap();
+        assert!(check_empty_outcome(&original).is_err());
+        fs::remove_file(miss).unwrap();
+        std::os::unix::fs::symlink("missing", &original).unwrap();
+        assert!(check_empty_outcome(&original).is_err());
+    }
+
+    #[test]
+    fn recovery_rejects_indirect_or_oversize_attempts_and_registrations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("registration.json");
+        let id = Hash64::from_u64_word;
+        let attempt = CertifiedAttempt { genesis: id(1), registration_tx: id(2), slot: 3, close: id(4), certificate: id(5) };
+        let guard = attempt_path(&path, id(1), id(2), 3);
+        let other = tmp.path().join("other");
+        fs::write(&other, serde_json::to_vec(&attempt).unwrap()).unwrap();
+        std::os::unix::fs::symlink(&other, &guard).unwrap();
+        assert!(attempt.check_recorded(&path).is_err());
+        assert!(attempt.reserve(&path).is_err());
+        fs::remove_file(&guard).unwrap();
+        let mut oversized = serde_json::to_vec(&attempt).unwrap();
+        oversized.resize(4097, b' ');
+        fs::write(&guard, oversized).unwrap();
+        assert!(attempt.check_recorded(&path).is_err());
+        let journal = tmp.path().join("journal");
+        let stage = serde_json::json!({"genesis":id(1),"pinned_block":id(2),"source_parent":id(3),"transactions":[]});
+        fs::write(&other, serde_json::to_vec(&stage).unwrap()).unwrap();
+        std::os::unix::fs::symlink(&other, &journal).unwrap();
+        assert!(restore(&journal, &path).is_err());
+        assert!(path.symlink_metadata().is_err());
     }
 
     #[test]

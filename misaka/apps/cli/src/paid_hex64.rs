@@ -5,6 +5,7 @@ use std::io::Read;
 #[path = "paid_hex64_packet_journal.rs"]
 mod packet_journal;
 mod canonical_work;
+pub mod original_window;
 mod fresh;
 pub(crate) use fresh::{FreshCandidate, check_fresh_candidate_disclosure, parse_fresh_candidate};
 use misaka_palw_remote::registered_artifact;
@@ -755,15 +756,6 @@ pub fn paused_winner(
     Ok(true)
 }
 
-fn check_winner_horizons(registration: &ExecRegistration<'_>, daa: u64) -> Result<(), &'static str> {
-    if let Some(policy) = registration.court_policy {
-        let quote = registration.quote.ok_or("missing winner funding quote")?;
-        policy.deadlines(daa, registration.deadline_exclusive_daa, quote.deadline)
-            .ok_or("Original too late for signed Court horizons")?;
-    }
-    Ok(())
-}
-
 fn original_signing_bond<'a>(
     state: &'a PalwChainStateV2, registration: &ExecRegistration<'_>, key: PalwBondKeyV2,
     owner: &ml_dsa_87::MLDSA87KeyPair, producer: &ml_dsa_87::MLDSA87KeyPair,
@@ -1276,6 +1268,14 @@ async fn prepare_online_request(
         let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("missing selected EXEC close")?;
         let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot)
             .map_err(|_| "invalid selected EXEC registration")?;
+        // No inference, signatures or proposal for a late candidate. The
+        // follower rechecks the selected slot and clock without a fresh draw.
+        if matches!(&request.operation, Operation::Mine { .. }) && registration.ticket_qualified_panel
+            && original_window::FinalClockWait::needed(header.daa_score, clock.daa, registration.post_final.map(|terms| terms.last_final_daa))
+        {
+            Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, header.blue_score.saturating_add(1))?;
+            return Err(original_window::FinalClockWait.into());
+        }
         // Check before requesting a GC2 proposal, which may already be
         // unavailable for this template. Never defer a consumed slot.
         if matches!(&request.operation, Operation::Mine { .. }) && registration.ticket_qualified_panel
@@ -1398,7 +1398,7 @@ async fn prepare_with_tip(
             _ => unreachable!("preparing Original was excluded"),
         })
     } else { None };
-    if preparing_original {
+    let court = if preparing_original {
         if let Some(tip) = tip_body
             && (Qf1OriginalAdmission::tip_carries_slot(&chain, state, &close, request.slot, tip)
                 || (gc2_profile.is_some() && gc2_tip_mentions_slot(tip, close.hash(), request.slot)))
@@ -1436,7 +1436,8 @@ async fn prepare_with_tip(
             }
             return Err("Original intake closed".into());
         }
-    }
+        registration.court_policy.zip(check_winner_horizons(&registration, intake_daa)?)
+    } else { None };
     let attempt = if gc2_profile.is_some() {
         if preparing_original {
             let proposal = gc2_proposal.ok_or("new GC2 work requires an online native proposal pinned to the selected context")?;
@@ -1798,10 +1799,6 @@ async fn prepare_with_tip(
             if supplier.is_some() != attribution.is_some() || (registration.local_evidence_policy.is_some() && supplier.is_none()) {
                 return Err("funded supplier offer differs from the registered Court policy".into());
             }
-            let court = registration.court_policy.map(|policy| {
-                policy.deadlines(intake_daa, registration.deadline_exclusive_daa, slot.quote.deadline)
-                    .map(|clocks| (policy, clocks)).ok_or("Original too late for signed Court horizons")
-            }).transpose()?;
             let supplier = if let (Some(offer), Some(attribution), Some((policy, clocks))) = (supplier, attribution, court) {
                 use kaspa_consensus_core::palw_tb1::material_supplier::{SupplierFunding, SupplierTerms};
                 check_fee_inputs(state, std::slice::from_ref(&offer.publication_fee))?;
@@ -2342,6 +2339,18 @@ impl Funding {
         Ok(())
     }
 
+    /// Reconstruct the exact fee envelope without signing. The caller verifies
+    /// both the initial result and a retained result against this preparation.
+    pub fn prepare_holder_payment(&self, config: &Config, payload: Vec<u8>)
+        -> Result<kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier, Box<dyn std::error::Error>>
+    {
+        let key = ml_dsa_87::generate_key_pair(seed(&self.payer_seed)?);
+        let entry = UtxoEntry::new(self.output.value, self.output.script_public_key.clone(), self.accepting_daa, false);
+        Ok(kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+            config, &key.verification_key, self.point, &entry, payload, self.fee_cap,
+        )?)
+    }
+
     /// Apply the separately approved operation ceiling as well as the payer's limit.
     pub fn with_fee_ceiling(mut self, ceiling: u64) -> Self {
         self.fee_cap = self.fee_cap.min(ceiling);
@@ -2406,6 +2415,9 @@ pub fn prepare_tb1_ready_at(
     }
     let epoch = CommonVssEpoch::from_state(state)?.ok_or("missing common operational keys")?;
     let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose).ok_or("invalid TB1 purpose")?;
+    if !kaspa_consensus_core::palw_tb1::vss_public::funding::can_fund_public_phase(&epoch.plan, purpose, 3, (blue, daa)) {
+        return Err("Ready candidate exceeds the common preparation window".into());
+    }
     let payload = read(signed_ready, COMMON_READY_PACKET_BYTES)?;
     let (dealer, holder) = check_common_ready_packet_at(&payload, &epoch, purpose, blue)
         .ok_or("invalid common Ready packet, signer or inclusion window")?;

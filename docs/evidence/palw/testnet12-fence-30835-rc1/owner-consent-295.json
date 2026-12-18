@@ -1,0 +1,96 @@
+{
+  "parent": {
+    "block": "33ccc977873f4304e685f2f67875e00d0b8e9d170c7f99db214f9aa78a6ad58c806f6bb22d84dbaa6f514ea66ed8b2d402b563ac71a2ee35592b856fe6c7aaab",
+    "parent": "a187fd3211d13a9115f3eaafb3145fea69a49e43043c4b0d5a5daba4a3155836421ed1d4ce53af3016553b719df4131aab922a44a978ac49ad9f6b3a5468264e",
+    "daa": 31729,
+    "blue": 129758,
+    "palwCommitment": "a8ea142ae6a173c418c8e149249dd41f2ddacfbc3c1d0e8854b788e299d18466caebfdddb08e73ce0af7bc5dfd51fd5de3b329bea974dd84d77196a680d82b15",
+    "utxoCommitment": "502c812be17d2abdb96fb8d5d5e73a4d6b503d71bcbf31847ba8069680c3866f0716a1c64f44e6be276b46e16e7f30b4372c87ad89b30a6c56ff597834bc21a3"
+  },
+  "child": {
+    "block": "5b18bf86702dada81dea5a6ec2512545779bcac80d5da9ed8aa6924a66b117fc2bf5f8486dab62414d07e22a55abbf705502ff5486d0ed449c41d8ef499e951e",
+    "parent": "33ccc977873f4304e685f2f67875e00d0b8e9d170c7f99db214f9aa78a6ad58c806f6bb22d84dbaa6f514ea66ed8b2d402b563ac71a2ee35592b856fe6c7aaab",
+    "daa": 31730,
+    "blue": 129759,
+    "palwCommitment": "67273fe7cfc383344dd1dce324bcc8818de5e3e4c57a62065cbd871d1719d70770bdbab75c11276bbbb8b6c951c4f4911ecc713d0a8837b5fc04f7e12c9db72d",
+    "utxoCommitment": "2af131e6aa721b49a0ae6b0378816cbab4fbf8b8f5423b88653cdfc234988adc7ac5cc46673d2fe0332f610d8a5c9edcbe85d69df4c244fad0944e1784b9144c"
+  },
+  "bondRoot": "f6c1c51c3fea0d818ba3ae75160b40ffe567c4c59577d3c10e04874c607ecef0d5d6a615bec0805e685e60265627fe9ef1a5bee3c7407f693bbb5f5874c7711b",
+  "bonds": 26,
+  "courtRows": 91,
+  "bmr1": {
+    "block": "5b18bf86702dada81dea5a6ec2512545779bcac80d5da9ed8aa6924a66b117fc2bf5f8486dab62414d07e22a55abbf705502ff5486d0ed449c41d8ef499e951e",
+    "parent": "33ccc977873f4304e685f2f67875e00d0b8e9d170c7f99db214f9aa78a6ad58c806f6bb22d84dbaa6f514ea66ed8b2d402b563ac71a2ee35592b856fe6c7aaab",
+    "parentStateRoot": "67273fe7cfc383344dd1dce324bcc8818de5e3e4c57a62065cbd871d1719d70770bdbab75c11276bbbb8b6c951c4f4911ecc713d0a8837b5fc04f7e12c9db72d",
+    "status": "rows-checked",
+    "sources": 10,
+    "lots": 37,
+    "dutyPointers": 18,
+    "escrowOwners": 0,
+    "sourcesWithoutCurrentBond": 0,
+    "reservedSompi": 44538608332
+  },
+  "mad2History": {
+    "authority": 0,
+    "registration": 0,
+    "boundary": 0,
+    "generation": 0,
+    "opening": 0,
+    "seat": 0,
+    "due": 0,
+    "activity": 0
+  },
+  "peers": 3,
+  "nativeBindingDigest": "e3f7c00c10dc326606bf6e69f23593ec4c25c685ec1cfe29c01e851b6d1e3866",
+  "ownerOperatorMatches": 4,
+  "nativeSyntheticDescriptors": 3,
+  "matchingSyntheticConsentMessages": 12,
+  "publicOwnerConsentObserved": false,
+  "activationAuthorized": false,
+  "negativeReplays": [
+    {
+      "case": "differentHeader",
+      "reason": "different parent selection"
+    },
+    {
+      "case": "staleBonds",
+      "reason": "wrong parent opening"
+    },
+    {
+      "case": "missingBond",
+      "reason": "parent collection mismatch"
+    },
+    {
+      "case": "changedBond",
+      "reason": "parent collection mismatch"
+    },
+    {
+      "case": "duplicatePeer",
+      "reason": "different peer or profile"
+    },
+    {
+      "case": "changedStage",
+      "reason": "different genesis or stage encoding"
+    },
+    {
+      "case": "changedPrincipal",
+      "reason": "review differs from the adopted principal, service term, evidence window or plan"
+    },
+    {
+      "case": "changedMessage",
+      "reason": "seat order, bond or consent digest differs from the adopted contract"
+    },
+    {
+      "case": "changedGenesisOperator",
+      "reason": "different genesis or stage encoding"
+    }
+  ],
+  "sha256": {
+    "live1797552870466592000.json.gz": "52f488655460d5c091f62d2186e834a9b9c2ad459b0d51fd18ca637bcf0e88ed",
+    "native.json": "2cfc5de7f5f47efbf9ad9e907e5d910bf23498bb1def61ca5158ec86b55ed00c",
+    "fixture": "ae5a42ac360c3c41509aff192f1eb5def8d0811fc943bbb546a6e9f5bb93d9f5",
+    "testnet12_mad2_consent_fixture.rs": "13f0e233a428bf8f7b9c22123ea347edad5506500951d6a5fe85d47ce245687c"
+  },
+  "publicCommit": "7ad4e4638",
+  "nativeCachedCommit": "4b70d3e0701e436c7171d99fb2ebcc18b63bfb95"
+}

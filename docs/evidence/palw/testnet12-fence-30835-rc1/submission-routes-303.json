@@ -1,0 +1,191 @@
+{
+  "attemptIdsInCurrentInventory": 0,
+  "authorityEnrolled": false,
+  "endUtc": "2026-12-18T02:08:54.989366+00:00",
+  "groups": [
+    {
+      "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+      "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+      "otherInventory": {
+        "claims": {
+          "final": 1,
+          "receipt_licensed": 15,
+          "voided": 35
+        },
+        "vestingOnlyRows": {}
+      },
+      "periods": {
+        "throughUpdate": {
+          "blockClaimSha256": "e67187bd6ee3fadb17aa853014d30b8b6819fd6d3970d09cfb2f064d1d741036",
+          "blue": 262,
+          "byNode": {
+            "node0": {
+              "relay": 339,
+              "selectedMergeDenied": 1
+            },
+            "relay": {
+              "relay": 341,
+              "selectedMergeDenied": 1
+            },
+            "seat5": {
+              "producer": 352,
+              "selectedMergeDenied": 1,
+              "submit": 352
+            },
+            "seat7": {
+              "relay": 339,
+              "selectedMergeDenied": 1
+            }
+          },
+          "count": 352,
+          "seenRelay": 346,
+          "selectedMergeDenied": 1,
+          "unassigned": 0
+        }
+      }
+    },
+    {
+      "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+      "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+      "otherInventory": {
+        "claims": {},
+        "vestingOnlyRows": {}
+      },
+      "periods": {
+        "afterStop": {
+          "blockClaimSha256": "8b41121788d2d9da28ce0f00d5f841ea521ad7d4eed906efbd11e8525c94f1dd",
+          "blue": 106,
+          "byNode": {
+            "node0": {
+              "ownDenied": 109,
+              "relay": 109,
+              "selectedMergeDenied": 109
+            },
+            "relay": {
+              "ownDenied": 109,
+              "relay": 109,
+              "selectedMergeDenied": 109
+            },
+            "seat5": {},
+            "seat7": {
+              "ownDenied": 109,
+              "relay": 107,
+              "selectedMergeDenied": 109
+            }
+          },
+          "count": 109,
+          "seenRelay": 109,
+          "selectedMergeDenied": 109,
+          "unassigned": 109
+        },
+        "afterUpdate": {
+          "blockClaimSha256": "5128b2fefefd40ffbd0dd293fded97829439c1252e3ee4125c3effd2090ebb2c",
+          "blue": 161,
+          "byNode": {
+            "node0": {
+              "ownDenied": 160,
+              "relay": 161,
+              "selectedMergeDenied": 168
+            },
+            "relay": {
+              "ownDenied": 160,
+              "relay": 160,
+              "selectedMergeDenied": 168
+            },
+            "seat5": {
+              "ownDenied": 110,
+              "relay": 111,
+              "selectedMergeDenied": 166
+            },
+            "seat7": {
+              "ownDenied": 160,
+              "relay": 157,
+              "selectedMergeDenied": 168
+            }
+          },
+          "count": 168,
+          "seenRelay": 164,
+          "selectedMergeDenied": 168,
+          "unassigned": 168
+        },
+        "throughUpdate": {
+          "blockClaimSha256": "c3258c285b1a712c0fdee0c47b8a39f533a976cc5e5c372ca5d61dc26ff313be",
+          "blue": 282,
+          "byNode": {
+            "node0": {
+              "relay": 351
+            },
+            "relay": {
+              "relay": 360
+            },
+            "seat5": {
+              "relay": 333
+            },
+            "seat7": {
+              "relay": 347
+            }
+          },
+          "count": 368,
+          "seenRelay": 363,
+          "selectedMergeDenied": 0,
+          "unassigned": 368
+        }
+      }
+    },
+    {
+      "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+      "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+      "otherInventory": {
+        "claims": {},
+        "vestingOnlyRows": {
+          "final": 22
+        }
+      },
+      "periods": {
+        "throughUpdate": {
+          "blockClaimSha256": "9b8f09fc01e39dd626006be7a23f316322a40a34f692554929c9ed360d4ad099",
+          "blue": 3,
+          "byNode": {
+            "node0": {
+              "producer": 126,
+              "submit": 125
+            },
+            "relay": {
+              "relay": 123
+            },
+            "seat5": {
+              "relay": 114
+            },
+            "seat7": {
+              "relay": 121
+            }
+          },
+          "count": 126,
+          "seenRelay": 125,
+          "selectedMergeDenied": 0,
+          "unassigned": 0
+        }
+      }
+    }
+  ],
+  "journalSha256": {
+    "node0": "3facfdd0993229d1d2990d85a066966523b72d61b722881505d5e7421500f8d3",
+    "relay": "87757a0091f173142670b1648c81ea9053bda9e2e97365c5a2643f056f31dc6f",
+    "seat5": "1488a6d05ca98f58ce7db44c2e4ed37df0bd8a07e75bfdbfc5c9b029e249d9ed",
+    "seat7": "cb39f2a1b0e1ecd2aeb9345e0c220438b7ee12bca9f9cd18b064344725506e5b"
+  },
+  "peers": 3,
+  "point": {
+    "block": "93e29f6f8337c79cf7231e4e136f916e278f8a08568a45b7bab28bffc9b29d5d7aed2bc41a74eba78f7893712a8c01c786b2090830400326c23d5a5494faa494",
+    "blue": 129903,
+    "daa": 31774,
+    "nowDaa": 31775,
+    "palwCommitment": "6e275b91ad9d1667b81ad7465185b67a093b897b60b99b267978538baa566403885e5073a1b52a82f075e954496bbb453118b4eae1d6cbb73be9db88427126b9",
+    "parent": "eb43d1f58807aa26559c577d02a7fbad9e26b700e0087df229a247f81149dd8e7f83355d5e613fca262d07b7b9f4ef903b8ec094e5de5b431e753eb206924734",
+    "utxoCommitment": "c5a4e6bfaf92b6fa847535510ed530e7531305508c36ba1c22c9345ec40d1400d1f1c9effd9632fcdeb3c18dcbd77000bb774b3368025a56c5c053aef66d1980",
+    "virtualDaa": 31774
+  },
+  "signedAttempts": 1123,
+  "viewsSha256": "34a0e7d890f591a21c1e23022cb4c4cb6d990aa9a0cdf4debde085cf7691ff11",
+  "workSettlementVerified": false
+}

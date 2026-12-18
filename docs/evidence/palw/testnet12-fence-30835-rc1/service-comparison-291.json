@@ -1,0 +1,64 @@
+{
+  "historical": {
+    "block": "81ea26c5f99a4e75fa03254019c551a076124a13135114d4d9947c9800b5acb16760ef7ae85cdda1c3f522fde5b42bdcdb0e57de323bbc7cd249f4f4a2cbb70c",
+    "parent": "e9b200868dc6876a2ad8723fce84aa64c15ba1c018e3914540358be37382c17ed6b6d4c9c04af401be6ffab8c243595e61ca2b30fc33ef05501bcbfa966a3026",
+    "daa": 31711,
+    "blue": 129697,
+    "palwCommitment": "ab21b1aee837ed8757e83df7d2b34a20ba877ac147029dfac5bca6762879e21562934b1e71dd32535ec9fd3a9b35d5a60eb2c1422b451b2e1aabbc8de1e14f7e",
+    "utxoCommitment": "edf3c127d4a939c16544ffbbcc18002c4c6494eb72fd989e3032d5bde60bfac38f7789df81b1e310333ca2c6cc830e86839bd5329b806ab05bd07d992a31beac"
+  },
+  "observation": {
+    "block": "9bd709aa0f5bd375ea09397ecfce0d126b9e3ad1033fb4ea3eff0a32402cfe459579b6854ccef4ca079b7c950c0618ca7c3c2dda38d38891c51f28896e90c7a2",
+    "parent": "210b469d044757130e542971612b0349422117cd3ccd26e0800dfe2cf6ab9a84a91a3af64a941691b8ae7835c00d2894261d8e22c2e72dca27d7f65f05566c5b",
+    "daa": 31715,
+    "blue": 129710,
+    "palwCommitment": "fba89a0b149ca1d5b54817667afa171ec2a0a86098508a7d12d3035d6c9109b71f8c07c18d9b5471b77135625e0974d072316d63f1d1cefdb9fdbb78d5a4a1e1",
+    "utxoCommitment": "755fc80ab79d3f0183e6c7d575a80b3920093d96a95c26c012cb759077123c9ab0e62cda4d8f9532ec54e77a4269ae1689999b5d5795230d019b122c1b7a8ebe"
+  },
+  "peers": 3,
+  "observationSha256": "5b9462697b650c414016d3c6b78e1a7f3cb52c2762097b7dc1a1fe3d18cff885",
+  "manifestSha256": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+  "roleKeys": 12,
+  "distinctOwnerKeys": 4,
+  "seats": [
+    {
+      "slot": 0,
+      "activeAtBothPoints": true,
+      "operatorMatched": true,
+      "coversCollateral": true,
+      "previousSlashedSompi": 100000000,
+      "utxoMinusCollateralSompi": 100000000
+    },
+    {
+      "slot": 1,
+      "activeAtBothPoints": true,
+      "operatorMatched": true,
+      "coversCollateral": true,
+      "previousSlashedSompi": 0,
+      "utxoMinusCollateralSompi": 0
+    },
+    {
+      "slot": 2,
+      "activeAtBothPoints": true,
+      "operatorMatched": true,
+      "coversCollateral": true,
+      "previousSlashedSompi": 0,
+      "utxoMinusCollateralSompi": 0
+    },
+    {
+      "slot": 3,
+      "activeAtBothPoints": true,
+      "operatorMatched": true,
+      "coversCollateral": true,
+      "previousSlashedSompi": 0,
+      "utxoMinusCollateralSompi": 0
+    }
+  ],
+  "consentAmountScriptPriorDaaMatch": true,
+  "headroomProven": false,
+  "ownerConsentConfirmed": false,
+  "ownerIndependenceProven": false,
+  "spendabilityProven": false,
+  "enrollmentEligibilityProven": false,
+  "reservationMadeByProbe": false
+}

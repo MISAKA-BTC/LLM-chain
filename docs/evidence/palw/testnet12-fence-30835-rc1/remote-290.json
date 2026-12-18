@@ -1,0 +1,84 @@
+{
+  "source": "4b70d3e0701e436c7171d99fb2ebcc18b63bfb95",
+  "tree": "782e6a9835f76fc5658ecd9d5c57554ebde82fd1",
+  "previous": "26398fcac8c839ce9d892dd6d7114d800e0df543",
+  "deployed": false,
+  "publicOriginIdentified": false,
+  "platform": "aarch64-apple-darwin",
+  "rustc": "rustc 1.93.0 (254b59607 2026-01-19)",
+  "cargo": [
+    "--config",
+    "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+    "--config",
+    "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+    "--config",
+    "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+    "--config",
+    "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+    "test",
+    "--no-fail-fast",
+    "--locked",
+    "--offline",
+    "-j2",
+    "-p",
+    "misaka-palw-remote",
+    "--features",
+    "rpc",
+    "--lib",
+    "--bin",
+    "palw-remote-miner",
+    "--",
+    "--test-threads=1"
+  ],
+  "flags": {
+    "CARGO_INCREMENTAL": "0",
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_PROFILE_TEST_DEBUG": "0",
+    "RUST_MIN_STACK": "67108864",
+    "RUSTY_KASPA_EXPECTED_COMMIT": "4b70d3e0701e436c7171d99fb2ebcc18b63bfb95",
+    "RUSTUP_AUTO_INSTALL": "0"
+  },
+  "exitCode": 0,
+  "logSha256": "daf754d876e665f7cac8f55870622671b902166eee7f8295b94c3a3ee43077fa",
+  "testExecutables": [
+    {
+      "source": "src/lib.rs",
+      "sha256": "6f61dce9f004edd50a9a4c5ffc85196223db9486f72ca88178fe13ed98f28460",
+      "passed": 309,
+      "ignored": 4
+    },
+    {
+      "source": "src/bin/palw-remote-miner.rs",
+      "sha256": "7b2ba06ff0f8ccf5d9ea1adafc8f5570aa16dfcc9b86d4c3c52455529b905171",
+      "passed": 1,
+      "ignored": 0
+    }
+  ],
+  "passed": 310,
+  "namesSha256": "c0212a987f5d76dbcf2ee492150111a3558d3f7d05ec3e9aadc94dd77be45772",
+  "requiredPassed": [
+    "three_holders_killed_before_signing_recover_only_the_original_release",
+    "the_accepted_class_target_supersedes_a_stale_local_quote",
+    "a_later_node_can_stop_work_before_inference_signing_or_first_publication",
+    "both_retry_paths_hold_the_original_block_until_authority_returns",
+    "every_distinct_reply_must_authorize_the_original_work",
+    "retained_capture_is_idempotent_and_immutable"
+  ],
+  "templateComparison": {
+    "before": {
+      "templateSourceSha256": "8f58e43640cf7650612052cd9a9e3a9b02816960947b1280534738e012fe2b9e",
+      "unexpectedStarts": 4,
+      "unexpectedRechecks": 4
+    },
+    "after": {
+      "templateSourceSha256": "b6653df819edae258901da8064040453cb0be7fb2e9b714064fd3fc6fc52ba3c",
+      "unexpectedStarts": 0,
+      "unexpectedRechecks": 0
+    },
+    "actualAllDeniedAccepted": false,
+    "syntheticAllReadyAccepted": true,
+    "syntheticCases": 6,
+    "sourceDaa": 31697,
+    "syntheticHeaders": true
+  }
+}

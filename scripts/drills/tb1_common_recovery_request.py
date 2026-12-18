@@ -453,6 +453,17 @@ def paid_original_window(rounds, short_freeze):
     return dict(closeBlueGap=gap, minimumBlueGap=minimum_gap, fitsEarliestOriginal=gap >= minimum_gap)
 
 
+# Testnet-12 common duties at 24618, profile SHA256 39f25c9b…6522f9.
+# Cross-checked against both native parameter sets in testnet12_tb1_shared.rs.
+PUBLIC_T12_RECOVERY = '161f7c1b5b751f0fc0d71a5adbea46e3470aedd87c522c35c6bbcc6bee9bcb5e'
+
+
+def public_paid_duty(ruleset):
+    if recovery_ruleset(ruleset).hex() == PUBLIC_T12_RECOVERY:
+        return dict(court_clock=dict(notice=3799), post_final=dict(notice_width_daa=3783))
+    return None
+
+
 def paid_final_window(rounds, duty):
     """Necessary funding bound, using the latest legal EXEC close (strictly before release)."""
     latest_close = uint(rounds['EXEC']['releaseFromDaa']) - 1
@@ -518,19 +529,28 @@ def public_transport_calendar(rounds, floors, protected):
     return result
 
 
-def ready_signature_bounds(report):
+def ready_signature_bounds(report, *, minimum_frame=0):
     # One read_epoch_cut per purpose. A matching transaction can reach one
     # ML-DSA verification. Payload bytes alone cost at least 4 transient Mass each.
     checks = dict(EXEC=0, PANEL=0, ROLE=0)
     for stage in report['publicVssStageEnvelopes']:
         width = stage['throughBlue'] - stage['afterBlue']
-        per_block = TESTNET12_BLOCK_MASS // (4 * stage['payloadBytesPerRecord'])
+        per_block = TESTNET12_BLOCK_MASS // (4 * (minimum_frame + stage['payloadBytesPerRecord']))
         checks[stage['purpose']] += width * per_block
     return checks
 
 
-def joint_ready_replay_bounds(rounds, report):
-    checks = ready_signature_bounds(report)
+def joint_ready_replay_bounds(rounds, report, *, validated_t12=False):
+    # Optional read-only comparison for the shipped public T12 profile.
+    # Never apply the narrower envelope to an unsigned/unchecked input body.
+    fixed_tx = 2 + 5 * 8 + 20 + 32
+    # tx_validation_in_isolation requires an input on each non-coinbase.
+    # Outpoint Hash64 + index, script length and sequence (mass/mod.rs).
+    min_input = 64 + 4 + 8 + 8
+    minimum = fixed_tx + min_input if validated_t12 else fixed_tx
+    if validated_t12 and report != public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES):
+        raise ValueError('validated T12 bounds require exact common-duty carrier sizes')
+    checks = ready_signature_bounds(report, minimum_frame=minimum if validated_t12 else 0)
     joint_checks = {purpose: checks[purpose] for purpose in ('EXEC', 'PANEL')}
     # read_epoch_cut loads each selected body in (exchange_cut, ready_cut].
     # EXEC and PANEL are separate scans even when their windows overlap.
@@ -555,16 +575,20 @@ def joint_ready_replay_bounds(rounds, report):
     coinbase_outputs = mergeset + 1 + extra_payouts + 64 + mergeset
     coinbase_payload = 204 + (1 + 1 + 4 + 64 + 8 * 64 + 2 + 4)
     # Same size convention as transaction_estimated_serialized_size in mass/mod.rs.
-    fixed_tx = 2 + 5 * 8 + 20 + 32
-    coinbase_bytes = fixed_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 8 + 150)
+    # check_transaction_pq_output_classes applies to coinbase too. T12
+    # permits ML-DSA P2PKH (69), the three sink forms (75), deferred
+    # custody (77) and EvmDepositLock (108). Keep every output slot.
+    script_limit = 108 if validated_t12 else 150
+    coinbase_bytes = fixed_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 8 + script_limit)
 
     # Logical encoding of Vec<Transaction> in Borsh. Transaction includes
     # mass and the cached 64-byte id. Each input costs three bytes less than
     # the Mass estimate, and each output costs four bytes less.
     fixed_borsh_tx = 2 + 3 * 4 + 8 + 20 + 8 + 8 + 64
-    max_non_coinbase_count = non_coinbase_bytes_per_block // fixed_tx
-    non_coinbase_borsh = non_coinbase_bytes_per_block + max_non_coinbase_count * (fixed_borsh_tx - fixed_tx)
-    coinbase_borsh = fixed_borsh_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 4 + 150)
+    max_non_coinbase_count = non_coinbase_bytes_per_block // minimum
+    overhead = fixed_borsh_tx - fixed_tx - (3 if validated_t12 else 0)
+    non_coinbase_borsh = non_coinbase_bytes_per_block + max_non_coinbase_count * overhead
+    coinbase_borsh = fixed_borsh_tx + coinbase_payload + coinbase_outputs * (8 + 2 + 4 + script_limit)
     tx_vector_borsh = 4 + non_coinbase_borsh + coinbase_borsh
 
     role = rounds['ROLE']['vssAndFreezeBlue']
@@ -878,7 +902,7 @@ def vss_inclusion_windows(rounds, origin_blue, samples, phases):
         start, end = w['afterBlue']-origin_blue, w['throughBlue']-origin_blue
         if start < 0 or end <= start:
             return dict(available=False, reason='preparation already started or cuts are unordered')
-        exact.add(start)  # exchange, complaint, reveal and consistency transcript anchors
+        exact.update((start, end))  # All four transcript anchors and the exact Ready cutoff.
         load = carrier_load(1, w['payloadBytesPerRecord'])
         row = phases[p][phase]
         per_block = min(row[0] // load['computeMass'], row[1] // load['transientMass'], row[4] // w['payloadBytesPerRecord'])
@@ -1000,7 +1024,7 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
                 originalIntake=dict(incompletePanelSuffix=panel_suffix, missingPanelCloseBlue=panel_missing,
                                     noOriginalSlot=no_intake, withSlot=len(room_ms),
                                     minHeaderRoomMs=min(room_ms, default=None),
-                                    assumption='Earliest certificate, batch and publication; excludes Panel DAA, '
+                                    assumption='Earliest freeze, batch, certificate and parent-state observation; excludes Panel DAA, '
                                                'funding, registration expiry, traffic and signature/network delay.'),
                 postFinalTiming=None if panel_replay_ms is None else dict(
                     panelReplayMs=panel_replay_ms, complete=len(final_offsets),
@@ -1025,20 +1049,22 @@ def joint_ready_projection(rounds, origin_blue, origin_daa, samples, *, panel_re
 
 
 def original_intake_room(rows, close, panel, release, expiry):
-    """Earliest possible EXEC publication to last eligible Original on an observed branch."""
-    publication = earliest_publication(rows, close, release, expiry, panel - 1)
+    """RFC-0006 §6.1: a child authenticates EXEC before a later Original."""
+    # A certificate at panel-2 leaves only its observing child before close.
+    # That child cannot also carry the miner's response to its own header.
+    publication = earliest_publication(rows, close, release, expiry, panel - 2)
     if publication is None:
         return None
-    return rows[panel - 1][3] - rows[publication][3]
+    return rows[panel - 1][3] - rows[publication + 1][3]
 
 
 def earliest_publication(rows, close, release, expiry, end):
-    """First certificate, batch and publication on oldest-first rows, before end index."""
-    for cert in range(close + 4, end - 2):
-        parent = rows[cert - 1]
-        if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or rows[cert][2] < release:
+    """First freeze carrier, batch and certificate on oldest-first rows, before end index."""
+    for freeze in range(close + 4, end - 2):
+        parent = rows[freeze - 1]
+        if parent[1] - rows[close][1] < 3 or parent[2] - rows[close][2] < 1 or rows[freeze][2] < release:
             continue
-        publication = cert + 2
+        publication = freeze + 2
         return publication if rows[publication][2] < expiry else None
     return None
 
@@ -1216,7 +1242,41 @@ def review_public_timing(proposal, samples, depths):
     return review
 
 
-def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None):
+def replay_calendar_peak(modeled, proposal, successor, rolling):
+    calendars = [calendar_capacity(modeled, *assignment_windows(modeled, p, 0, p['validFromDaa']),
+                                   require_fit=False)['required'] for p in (proposal, successor)]
+    for previous, following, oldest in ((proposal, successor, None), (successor, rolling, proposal)):
+        report = certificate_overlap_capacity(modeled, previous, following, initial=oldest, require_fit=False)
+        calendars.extend((report['required'], report['withPredecessorCaseStillOpen']['required']))
+        if oldest is not None:
+            calendars.append(report['withInitialAndPredecessorCasesStillOpen']['required'])
+    return [max(column) for column in zip(*calendars, strict=True)]
+
+
+def projected_replay_calendar(profile, proposal, successor, rolling, initial_bounds, successor_bounds):
+    """Conservative per-replay projections, not measured costs or new admission rules."""
+    # Each phase must cover either generation. Keep the adopted reservations
+    # as floors. Only the local diagnostic copy is changed.
+    phases = {p: [list(row) for row in rows] for p, rows in profile['phases'].items()}
+    stages = {}
+    for purpose, phase, key in (('EXEC', 5, 'jointReadyReservation'), ('ROLE', 5, 'roleReadyReplay'),
+                                ('ROLE', 7, 'rolePublicationReplay')):
+        def bounds(replay):
+            return joint_ready_reservation(profile, replay) if purpose == 'EXEC' else replay[key]
+        row = phases[purpose][phase]
+        work, io = row[2:4]
+        a, b = bounds(initial_bounds), bounds(successor_bounds)
+        row[2] = max(work, a['signatureChecksUpperBound'], b['signatureChecksUpperBound'])
+        row[3] = max(io, a['projectedReadBytes'], b['projectedReadBytes'])
+        stages[key] = dict(purpose=purpose, phase=phase, reservedWorkUnits=work, reservedReadBytes=io,
+                           additionalSignatureChecks=row[2]-work, additionalReadBytes=row[3]-io)
+    work, io = replay_calendar_peak(dict(profile, phases=phases), proposal, successor, rolling)[2:4]
+    return dict(stages=stages, peakWorkUnits=work, peakReadBytes=io,
+                additionalPartitionWork=max(0, work-profile['partition'][2]),
+                additionalPartitionBytes=max(0, io-profile['partition'][3]))
+
+
+def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None, validated_t12=False):
     """Open CommonRoleTerms and the fixed Borsh ScheduleOpening for the first ordinary handover."""
     fields(terms, 'next_suite next_schedule service_from_daa service_until_exclusive evidence_until_exclusive exposure_sompi max_candidates')
     suite = digest(terms['next_suite'], 64)
@@ -1224,6 +1284,10 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
     start, end, evidence, exposure = (uint(terms[k]) for k in (
         'service_from_daa', 'service_until_exclusive', 'evidence_until_exclusive', 'exposure_sompi'))
     maximum = uint(terms['max_candidates'], 32)
+    if validated_t12:
+        if recovery_ruleset(proposal.get('ruleset')).hex() != PUBLIC_T12_RECOVERY:
+            raise ValueError('validated T12 body estimate requires the public recovery ruleset')
+        reviewed_stage_policy(profile, ADOPTED_STAGE_POLICY_ID, maximum)
     body = suite + schedule + struct.pack('<QQQQI', start, end, evidence, exposure, maximum)
     policy = hash_bytes('MISAKA/TB1/common-role/terms/v1', body).hex()
     old = proposal['rounds']
@@ -1257,6 +1321,8 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
         raise ValueError('no prospective handover before successor preparation')
     review = dict(rolePolicy=policy, scheduleCommitment=schedule.hex(), earliestHandoverDaa=first,
                   lastHandoverBlue=min(c[0] for c in cuts)-2)
+    if paid_duty is None:
+        paid_duty = public_paid_duty(proposal['ruleset'])
     if paid_duty is not None:
         review['initialFinalWindow'] = paid_final_window(old, paid_duty)
         review['rollingFinalWindow'] = paid_final_window(rounds, paid_duty)
@@ -1278,7 +1344,8 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
                 if gap < minimum_gap:
                     raise ValueError(f'{transition} ROLE handover needs at least {minimum_gap} blue positions '
                                      f'from ROLE freeze to successor preparation; got {gap}')
-            replay = joint_ready_replay_bounds(rounds, public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES))
+            replay = joint_ready_replay_bounds(rounds, public_capacity_review(rounds, signature_bytes=COMMON_SIGNATURE_BYTES),
+                                               validated_t12=validated_t12)
             review['jointReadyReservation'] = joint_ready_reservation(profile, replay)
             review['roleReadyReplay'] = replay['roleReadyReplay']
             review['rolePublicationReplay'] = replay['rolePublicationReplay']
@@ -1297,7 +1364,8 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
             review['rollingCertificateOverlapLowerBound'] = certificate_overlap_capacity(profile, successor, rolling, initial=proposal)
             # Both schedules commit to the same stage profile. Size its one EXEC
             # reservation for the larger replay, then check overlap on both axes.
-            initial_replay = joint_ready_replay_bounds(old, public_capacity_review(old, signature_bytes=COMMON_SIGNATURE_BYTES))
+            initial_replay = joint_ready_replay_bounds(old, public_capacity_review(old, signature_bytes=COMMON_SIGNATURE_BYTES),
+                                                       validated_t12=validated_t12)
             needed = max(review['jointReadyReservation']['projectedReadBytes'],
                          joint_ready_reservation(profile, initial_replay)['projectedReadBytes'],
                          profile['phases']['EXEC'][5][3])
@@ -1305,15 +1373,12 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
             stages[5] = list(stages[5])
             stages[5][3] = needed
             modeled = dict(profile, phases=dict(profile['phases'], EXEC=stages))
-            peak = max(calendar_capacity(modeled, *assignment_windows(modeled, p, 0, p['validFromDaa']),
-                                         require_fit=False)['required'][3] for p in (proposal, successor))
-            for previous, following, oldest in ((proposal, successor, None), (successor, rolling, proposal)):
-                overlap = certificate_overlap_capacity(modeled, previous, following, initial=oldest, require_fit=False)
-                peak = max(peak, overlap['required'][3], overlap['withPredecessorCaseStillOpen']['required'][3])
-                if oldest is not None:
-                    peak = max(peak, overlap['withInitialAndPredecessorCasesStillOpen']['required'][3])
+            # Preserve the historical EXEC-only comparison alongside the combined estimate.
+            peak = replay_calendar_peak(modeled, proposal, successor, rolling)[3]
             review['projectedIoCalendar'] = dict(execPhase5Bytes=needed, peakReservedReadBytes=peak,
                                                 additionalPartitionBytes=max(0, peak - profile['partition'][3]))
+            review['projectedReplayCalendar'] = projected_replay_calendar(
+                profile, proposal, successor, rolling, initial_replay, replay)
             review['rollingRetentionFloor'] = rolling_retention_floor(profile, rounds, evidence, daa_stride, blue_stride)
     return review
 
@@ -1468,9 +1533,9 @@ def main():
     p.add_argument('--validator-witness', type=Path, help='legacy option, accepts an empty file only')
     p.add_argument('--preview-rpc-port', type=int, help='ask the testnet-12 node to preview this exact unsigned TB1RCV03 request before exporting it')
     p.add_argument('--preview-pay-address', help='also verify immediate inclusion against a synchronized template for this testnet payout address')
-    p.add_argument('--miner-execution-ms', type=int, default=0, help='minimum time between EXEC publication and Original inclusion for the conditional Final projection')
+    p.add_argument('--miner-execution-ms', type=int, default=0, help='minimum time between the header authenticating EXEC publication and Original inclusion for the conditional Final projection')
     p.add_argument('--panel-replay-ms', type=int, help='include a conditional earliest G14 approval and Final in the timing review using this replay duration')
-    p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with selected testnet-12 history (512 headers for authenticated handover, otherwise 193)')
+    p.add_argument('--timing-rpc-port', type=int, help='compare the proposed cuts with selected testnet-12 history (961 headers for the active public TB1 profile, 512 for other authenticated handovers, otherwise 193)')
     p.add_argument('--successor-public-keys', type=Path, nargs=4, help='four public custody JSON files in signed seat order')
     p.add_argument('--protected-block-mass', type=int, nargs=2, metavar=('COMPUTE', 'TRANSIENT'),
                    help='check guaranteed simultaneous Court and ordinary Mass alongside the full TB1 partition; this does not predict template inclusion time')
@@ -1593,7 +1658,8 @@ def main():
                 raise ValueError(f"initial recovery or key binding cannot fit beside protected block Mass: "
                                  f"{packing['headroomAfterLargestCarrier'][label]}")
         if short and reviewing and not loads['paidOriginalWindow']['fitsEarliestOriginal']:
-            raise ValueError('short-freeze plan cannot include a paid Original before PANEL close (minimum blue gap 8)')
+            minimum = loads['paidOriginalWindow']['minimumBlueGap']
+            raise ValueError(f'short-freeze plan cannot include a paid Original before PANEL close (minimum blue gap {minimum})')
         timing = None
         if args.timing_rpc_port is not None:
             from contextlib import closing
@@ -1601,7 +1667,11 @@ def main():
             with closing(WsRpc(port=args.timing_rpc_port, timeout=10)) as rpc:
                 if local and rpc.call('getPalwNodeStatus')['genesisHash'] != genesis:
                     raise ValueError('timing node differs from the selected Devnet genesis')
-                samples = observe_timing(rpc, headers=512 if key_bound else 193, network=network)
+                headers = 512 if key_bound else 193
+                if key_bound and not local and public_paid_duty(proposal['ruleset']) is not None:
+                    # The paid T12 trial has 584 Blue to Ready and 344 DAA through ROLE.
+                    headers = 961
+                samples = observe_timing(rpc, headers=headers, network=network)
                 if not key_bound:
                     depths = publication_depths(rpc, samples[0])
                 if key_bound:

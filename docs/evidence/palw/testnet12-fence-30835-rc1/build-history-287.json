@@ -1,0 +1,173 @@
+{
+  "ledger": {
+    "blocks": 20,
+    "mergeBlocks": 16,
+    "receipts": 19,
+    "acceptedIds": 24,
+    "lifecycle": 5,
+    "linkedInputs": 2,
+    "intervalsMs": [
+      39777,
+      140016,
+      47684,
+      140010,
+      69378,
+      140012,
+      1310,
+      140006,
+      15011,
+      140015,
+      46594,
+      140009,
+      13793,
+      153175,
+      65033,
+      140007,
+      9240,
+      140016,
+      17202
+    ],
+    "awards": [
+      {
+        "block": "a83032aaf1cb664cdd218da0fe967bc5df32c1262e1d02c90a4c23a23b078453e9714660e4b98e2bc68835ee5d1d528dee6d166c7825c90627d771b73e3daef8",
+        "daa": 31686,
+        "gross": 1441237,
+        "validatorShare": 144123,
+        "worker": 1297114,
+        "sources": 2
+      },
+      {
+        "block": "c070e25fa12f6070c29d83b9fe3dd59faa81344a868b57ee2b4788e1a2df925f16dfe14795e8bcb856eb315293ebebeec762e3985b1fdf0404b0504834165532",
+        "daa": 31688,
+        "gross": 727312,
+        "validatorShare": 72731,
+        "worker": 654581,
+        "sources": 1
+      },
+      {
+        "block": "54b0d1c8f4a8989b39fc21dede0cd206d8dd6a7b6f4fb90c305888444276c2367d61f627fc2a7f62e6cf560c7c479e342aca7341bdd02fa88c0e920239225916",
+        "daa": 31689,
+        "gross": 714350,
+        "validatorShare": 71435,
+        "worker": 642915,
+        "sources": 1
+      },
+      {
+        "block": "a620829eac55d6642bb2eb882edfc18fa5360c0e65315782d62a44db99e5d3520232b11409251edf5ab9ee7e2712bd84ea27c96926da8e2205ec9ed7f929944f",
+        "daa": 31690,
+        "gross": 832487,
+        "validatorShare": 83248,
+        "worker": 749239,
+        "sources": 1
+      }
+    ],
+    "kinds": {
+      "LEGACY_HEARTBEAT": 20
+    },
+    "units": [
+      "misaka-t12-node0.service",
+      "misaka-t12-seat7.service",
+      "kaspad-t12.service"
+    ],
+    "first": {
+      "block": "e1acba53e47de7a9df69a51d14e9332631f128e8a2e52855bb126331ca0161ab1b0c8a57805c3b99d70bec0a1359a03de9f29ac76e030c5a699b9245e5646a4d",
+      "blue": 129602,
+      "daa": 31683,
+      "palwCommitment": "7b16ecbc32e20e355e4370c17624eaccef5ef2fa01b512289e2b1d0478304d53979eaeebf7b7aba004dc9393bb411985a0d6c0ec6c94b4f99a078d0b8e8d45e1",
+      "parent": "da086ad95151464fe58804c7308522e33ac540b68b99ff8fd2b2298de7f4b9a9a3567350b8565ec68dccf32523d932d0bb3cfba657ee40a0e8af123fa922586e",
+      "utxoCommitment": "0d28598d5ef0764322a5660abda1197f5cb76bf67a33e310da4d6614b1a706a6b136547231dd63c45eb871330341e9b060d099bac5faf4000cc3bc6d4d075eb4"
+    },
+    "last": {
+      "block": "f91e459cea3215338c337281d92c26202c07f4fc51f0abb29d2aadf4e543415f920f2e84d340595e21fc7be79f28b1e25c02765915949baf4ae008a206cd1f89",
+      "parent": "f50d578326ed191d819d6bded92916db12b193d34442ca729b191a2c9c664d6148adb9dfe24c174cad5442881cd8e3c3331fb408171a663c7d9be0379b7a1dc0",
+      "daa": 31693,
+      "blue": 129637,
+      "palwCommitment": "3d9530a322d30e082f6aea398501d0eed900ae79b0739f7fcc83418dcb100d12558e917f2fca0e4cc20a965bb5aabef8fa0d533c04ef9a241a8292da0093eff2",
+      "utxoCommitment": "9f06e5cf6ebcf2fb6dab5138c3c997a6c6a796b9dc3355697730eb8d34bd10d10f8bd3a001e510faad18042c361e9944a3da57fbe4fa988de2c93da46f6658e5"
+    },
+    "observations": 11,
+    "historySha256": "790f08f81f96e273e6f25761631aef86e7fe2522d5f0aa68401d1928f993990a",
+    "rewardSelectedDaa": 31694,
+    "rewardVirtualDaa": 31695,
+    "rewardOutputs": 5,
+    "rewardSha256": "6e6657055b7e3acbe868efe4403f11f53c839d4f7a6daf9e1bf78e811b224634",
+    "totalsSompi": {
+      "gross": 3715386,
+      "worker": 3343849,
+      "validatorShare": 371537
+    },
+    "settlementVerified": false
+  },
+  "work": {
+    "startJst": "2026-12-18 07:05:20",
+    "endJst": "2026-12-18 07:39:00",
+    "units": [
+      "misaka-t12-node0.service",
+      "misaka-t12-seat7.service",
+      "kaspad-t12.service"
+    ],
+    "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+    "status": "active",
+    "reason": "model_mining_authorized_at_cut",
+    "authorization": "denied",
+    "excluded": 17,
+    "mergeRefusals": 17,
+    "commonSourceCount": 15,
+    "insideRoute": 13,
+    "acceptedNonCoinbase": 3,
+    "disqualifiedBlockSha256": "ad0f25bcd06002d708414a9309675b4538fca5b9a8f091854a245751af15ec11",
+    "journalFactsSha256": "ab59f38197c08a7aceb7cda4b92b6ea5204cfc65f55175a8003051706136fefe",
+    "historySha256": "790f08f81f96e273e6f25761631aef86e7fe2522d5f0aa68401d1928f993990a",
+    "originIdentified": false
+  },
+  "negative": {
+    "history": {
+      "root": "receipt root",
+      "payment": "worker outputs",
+      "linked input": "wrong linked input",
+      "merge body": "source transaction",
+      "missing ID": "wrong receipt",
+      "ID order": "wrong receipt",
+      "missing receipt": "wrong path",
+      "header omission": "wrong V2 header",
+      "sample order": "out of order",
+      "off chain": "wrong block identity or selection"
+    },
+    "refusals": {
+      "unknown": "unclassified refusal",
+      "explicit": "unclassified refusal",
+      "missing": "unpaired disqualification",
+      "same log twice": "unpaired disqualification",
+      "wrong selection": "wrong block identity or selection",
+      "wrong scope": "unexpected merge or class",
+      "wrong class": "unexpected merge or class"
+    }
+  },
+  "relayedByUnitOrder": [
+    17,
+    16,
+    17
+  ],
+  "hashes": {
+    "full0.json": "4935e0dbb39c671b2f7ebf7c3fbebc02b8282cd042f1ef76d8df9f56032e1e58",
+    "full1.json": "4935e0dbb39c671b2f7ebf7c3fbebc02b8282cd042f1ef76d8df9f56032e1e58",
+    "full3.json": "4935e0dbb39c671b2f7ebf7c3fbebc02b8282cd042f1ef76d8df9f56032e1e58",
+    "merge0.json": "90bb9496c823aeaf4ef5557ceb235f52e988e6eaa2c572b960e5d9009b784f8d",
+    "merge1.json": "90bb9496c823aeaf4ef5557ceb235f52e988e6eaa2c572b960e5d9009b784f8d",
+    "merge3.json": "90bb9496c823aeaf4ef5557ceb235f52e988e6eaa2c572b960e5d9009b784f8d",
+    "peer0.json": "6e2c61f5ca9366dc8b1ec8c6b32d31e7ad173defdba4e484d975f9f158ca734a",
+    "peer1.json": "f715f7ce81fba98b423bbc633d22f2ddb07c97fb31c9ef862e5c5d0fdd3c88da",
+    "peer3.json": "eef9afbcbaa909c0d2c08a2aa36dc5a45f0748edb311c78994e2dfbee55b32ef",
+    "pins.json": "7fa4ede54433dbca2710260fe062874dcf8eb6cf93f450c54575a4732dad8de5",
+    "refused0.json": "fb5b9b16c4de4fcd777817498706b4fe858d34dfaffbbdbbebd4ed83a697919e",
+    "refused1.json": "fb5b9b16c4de4fcd777817498706b4fe858d34dfaffbbdbbebd4ed83a697919e",
+    "refused3.json": "fb5b9b16c4de4fcd777817498706b4fe858d34dfaffbbdbbebd4ed83a697919e",
+    "rewards-1797547036713630000.json": "00ce72cd74425f09e0ff6eac487ad7f844a3a01167967da5cb9a5f68a05854c5",
+    "submission0.txt": "8d60cf64793f388ee02dc07781414a68ca2d05f34fa9e8f37a790767612ecb52",
+    "submission1.txt": "dd656f10e22e054681d0ef03557e45eed895119603ea8995b3c8e523f6a36330",
+    "submission3.txt": "f637eddd61a41531e4e897e06ff93b285ad870c9c3d998d5099f06be8b6fa790",
+    "window0.txt": "f0a43445893f111f457fcc967f1cc73d11a18a8b2e0e896699ac881c43ead48c",
+    "window1.txt": "f97a0237249f88e6493ebcf034ea83fe778657ec0054faac1a08a147e42ff9cd",
+    "window3.txt": "def386c393a6613c5fd441e2ecf5633e2b8b5afcaba060f282a86af611916a3e"
+  }
+}

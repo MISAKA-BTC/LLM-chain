@@ -1,0 +1,209 @@
+{
+  "observedJst": "2026-12-18T15:28:16+09:00",
+  "profile": "7ad4e4638",
+  "authorizationReview": {
+    "peers": 4,
+    "point": {
+      "block": "d37a65e9b97b6466e01b730800731d60573a747c674c9166f40dde4de8f994d7e2586e8aa28bbad637ea120312448ccfc5a81c85d8b4f1067b46e34303f933c1",
+      "parent": "a196168be7a924ee2bc1633d1dcdaec07615bdf493c88ed747afa5316b9a0778648b409f74d73755eaa8539e81e8d1416c3e4a6945710792e5bcdea09e79d79a",
+      "daa": 31871,
+      "blue": 130220,
+      "palwCommitment": "bc43216aeb6c6688163ab9ef62243c631d101c398063af1ddcd3159dbedafe3ead625dcf5ebb2d8902f3028b2aee74329223d877898a06fd5da495d432b8526c",
+      "utxoCommitment": "c9cd790ad5cc2ded149df96cab2281aed2509ffdfe2cf3d98e3b47c73176cc9a091af6203ec093383349450f52d070054bc1504c9cc71ff264d5204474ed0485",
+      "virtualDaa": 31871,
+      "nowDaa": 31872
+    },
+    "candidateBlue": 130223,
+    "candidateDaa": 31871,
+    "directParents": 3,
+    "parentsSha256": "629f069634ca8f53a0aca1204b81cda7c454ae785f2497a62d0fff4530c7075e",
+    "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+    "responses": 28,
+    "enrolled": false,
+    "miningAuthorized": 0,
+    "checks": [
+      {
+        "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "20e062f6a8e527478b05be4cf0b675bd813581371f4feb80480401b8ec8ecc85391cb814e2466fd412355be4af67715874828c208d13b506e9d4dc04bcceb455"
+      },
+      {
+        "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "c1475efff0cc5109a565f9b0d6fe728c1ba58b0b3794327a48e640e969a7d5b7da55c71c59e1548c42acb888b4a095750cccc0d92ca4d8ab1f8521de2944548a"
+      },
+      {
+        "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "f80173a5959c9b83cdd7a39205f90aa47f0da6605847cd60f4ea340bc1446930feab21a27ddc79b5761c4fdc5d235088c3f113dc335bb16e245e3b3971448d81"
+      },
+      {
+        "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "4d134531f2d6cf20fe96e77954913d86a1050c2e520a644e3882e8bcf55e531960e23037e8ca44fe8d82490d49a062feba45eec0205c8171a7191272f5304f1c"
+      },
+      {
+        "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "65c8f8b8ec2c595aca4c5226de3a7acd36710e7602d0c4b2ee909f7970ba8b26296c65b43b5750f37c1a65d8f43c86e922b5bf2295fef39651457f57173fe750"
+      },
+      {
+        "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "9c54186820d7b852e731965866584d7be9643b133802e54cc76fd02149bc8ddd18540a04b97255a91d1c50bbb5bba25bea45fd86eac063c1cebad567c8427891"
+      },
+      {
+        "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "7c2a504cf3def57be6fd396703860789864c082e3c2c8be51103a2279c83681ffa0bc31d33cd940980d9576c961794cd6b1491f0a7dec661259d54eada470820"
+      }
+    ],
+    "captureSha256": "3c0ea38a123496e6afda9c5208187e8385549a26e93e76b776d1bf63a44d3cc8",
+    "auditSha256": "60dc20fd99bcd23acd0890f5500f01939260dc749c8679bf639519007e65a8c7",
+    "submitted": false,
+    "producerHostIdentified": false
+  },
+  "history": {
+    "point": {
+      "block": "d37a65e9b97b6466e01b730800731d60573a747c674c9166f40dde4de8f994d7e2586e8aa28bbad637ea120312448ccfc5a81c85d8b4f1067b46e34303f933c1",
+      "parent": "a196168be7a924ee2bc1633d1dcdaec07615bdf493c88ed747afa5316b9a0778648b409f74d73755eaa8539e81e8d1416c3e4a6945710792e5bcdea09e79d79a",
+      "daa": 31871,
+      "blue": 130220,
+      "palwCommitment": "bc43216aeb6c6688163ab9ef62243c631d101c398063af1ddcd3159dbedafe3ead625dcf5ebb2d8902f3028b2aee74329223d877898a06fd5da495d432b8526c",
+      "utxoCommitment": "c9cd790ad5cc2ded149df96cab2281aed2509ffdfe2cf3d98e3b47c73176cc9a091af6203ec093383349450f52d070054bc1504c9cc71ff264d5204474ed0485",
+      "virtualDaa": 31871,
+      "nowDaa": 31872
+    },
+    "peers": 4,
+    "traceSha256": "4ef77ebbf917772cb0e7d0ce5418ee23c29aa8d4c320d2ced9e31a63e59cb807",
+    "start": [
+      "d53579ccc9ad9f12eaa80b5b617b22ab3c2647943b867048ba68cf014450f482bba4a15fdd9cd8c475c85b93d0cd0259ec4cf695a4f350bb14582fb2692e19a1",
+      129202,
+      31563,
+      1797525356753
+    ],
+    "rows": 617,
+    "extraVerifiedBodies": 61,
+    "extraCheckedSha256": "0b62dd58663c57d0f9fe2e2bffa8be9e0fd3f278f1776fd0afdd2a781d4b1a95",
+    "clock": {
+      "historicalMatches": 614,
+      "excludedFirstScore": 2,
+      "distinctInputs": 637,
+      "attemptTicks": [
+        true
+      ],
+      "assumesAllRecentMembersInWindow": true,
+      "answersSha256": "1a72096d7d2cab9048c079621d17539a99dfebcaefc0ff42bcb1a004a8a3cf06"
+    },
+    "trials": {
+      "ready": {
+        "throughExpiryDaa": {
+          "EXEC": 208,
+          "PANEL": 188,
+          "ROLE": 0
+        },
+        "firstOriginMissing": [
+          56,
+          192,
+          541,
+          589,
+          621,
+          645,
+          902,
+          950
+        ],
+        "projectedToRoleClose": {
+          "complete": 8,
+          "mixedOrIneligible": 7,
+          "projectedExact": 1,
+          "projectedWithDeferral": 1,
+          "exactObserved": 0,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "clockChanged": 0,
+          "traceUnsupported": 0,
+          "clockConsistentWithDeferral": 1,
+          "fits_minimum": 1,
+          "fits_allReady": 1,
+          "fits_oneContestedDealer": 1,
+          "timingOnly": 1
+        }
+      },
+      "dense": {
+        "throughExpiryDaa": {
+          "EXEC": 208,
+          "PANEL": 188,
+          "ROLE": 0
+        },
+        "firstOriginMissing": [
+          28,
+          192,
+          537,
+          593,
+          621,
+          645,
+          898,
+          954
+        ],
+        "projectedToRoleClose": {
+          "complete": 8,
+          "mixedOrIneligible": 7,
+          "projectedExact": 1,
+          "projectedWithDeferral": 1,
+          "exactObserved": 0,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "clockChanged": 0,
+          "traceUnsupported": 0,
+          "clockConsistentWithDeferral": 1,
+          "fits_minimum": 1,
+          "fits_allReady": 1,
+          "fits_oneContestedDealer": 1,
+          "fits_fourContestedDealers": 1,
+          "fits_independentMaxima": 1,
+          "timingOnly": 1
+        }
+      },
+      "lead": {
+        "throughExpiryDaa": {
+          "EXEC": 208,
+          "PANEL": 188,
+          "ROLE": 0
+        },
+        "firstOriginMissing": [
+          216,
+          244,
+          272,
+          300,
+          537,
+          593,
+          621,
+          645,
+          898,
+          954
+        ],
+        "projectedToRoleClose": {
+          "complete": 8,
+          "mixedOrIneligible": 7,
+          "projectedExact": 1,
+          "projectedWithDeferral": 1,
+          "exactObserved": 0,
+          "releaseReached": 0,
+          "suffixPending": 0,
+          "clockChanged": 1,
+          "traceUnsupported": 0,
+          "clockConsistentWithDeferral": 0
+        }
+      }
+    },
+    "activationChecked": false,
+    "rolePublicationChecked": false
+  }
+}

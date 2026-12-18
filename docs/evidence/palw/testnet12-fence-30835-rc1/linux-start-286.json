@@ -1,0 +1,59 @@
+{
+  "pin": "26398fcac8c839ce9d892dd6d7114d800e0df543",
+  "tree": "6158096471f8e41bd3a11d110531928d91090ba1",
+  "seat": "misaka-t12-seat5.service",
+  "before": "2026-12-17T22:05:22.953043+00:00",
+  "before4": {
+    "block": "e1acba53e47de7a9df69a51d14e9332631f128e8a2e52855bb126331ca0161ab1b0c8a57805c3b99d70bec0a1359a03de9f29ac76e030c5a699b9245e5646a4d",
+    "blue": 129602,
+    "daa": 31683,
+    "palwCommitment": "7b16ecbc32e20e355e4370c17624eaccef5ef2fa01b512289e2b1d0478304d53979eaeebf7b7aba004dc9393bb411985a0d6c0ec6c94b4f99a078d0b8e8d45e1",
+    "parent": "da086ad95151464fe58804c7308522e33ac540b68b99ff8fd2b2298de7f4b9a9a3567350b8565ec68dccf32523d932d0bb3cfba657ee40a0e8af123fa922586e",
+    "utxoCommitment": "0d28598d5ef0764322a5660abda1197f5cb76bf67a33e310da4d6614b1a706a6b136547231dd63c45eb871330341e9b060d099bac5faf4000cc3bc6d4d075eb4"
+  },
+  "after": "2026-12-17T22:06:03.161604+00:00",
+  "after3": {
+    "block": "f29cc929f9804231cac748115bc8fa592f2bd4eb4bf81444ab2f1be71a3ab3782b70a56dec74becfd64425d4e1e1eea4fc3e46dce5ee7ed338deedffdcd3ecdd",
+    "parent": "e1acba53e47de7a9df69a51d14e9332631f128e8a2e52855bb126331ca0161ab1b0c8a57805c3b99d70bec0a1359a03de9f29ac76e030c5a699b9245e5646a4d",
+    "daa": 31684,
+    "blue": 129605,
+    "palwCommitment": "a689abce470d0772220f8e9905f8d265665325a3fdc6d581f188599e3002c90c42230bbf97f8f969fed46cdf964033cc3f3e2bd5a0c331009a27603f7651d561",
+    "utxoCommitment": "0d28598d5ef0764322a5660abda1197f5cb76bf67a33e310da4d6614b1a706a6b136547231dd63c45eb871330341e9b060d099bac5faf4000cc3bc6d4d075eb4"
+  },
+  "testTargets": {
+    "regression": 101,
+    "wallet": 72
+  },
+  "files": {
+    "inputs286": "3b8df3cf304b5b2841086d67943fe6ffe47a3b13b35d60c94c14186e149f6fe1",
+    "tests.json": "11c650e22e84ee7fd5f7b468b9db8a9ae69bfcbe739249a7609f5caf007793de",
+    "preflight.log": "46903e492123bf0f4132a12d51be11c69f4c2698adb60d79ad4ac24e53c8a0a7",
+    "precheck.log": "a8df31db075099a89aff8871c01007dc097c80fc3ea912c9ab7928d36a1f400a",
+    "work.sh": "a8a79ab3489d89bc572613a5174436473be245f70845f4550d94d75501bbd701",
+    "restore.sh": "e610bcd9049a0f1b378a8529c2f13b4cce3d0468edc30e95eaff3ea3b96db0bd",
+    "meter.py": "720a8348fbd6cbc5be9fb854ca1efe845ff69ae7d896d301c729368172b8426e",
+    "verify.py": "52bd5e6a85c4a2005e5ad0a912562da87478688f0dad7b810b9da861f1ceb505"
+  },
+  "migrations": [
+    {
+      "variant": "storage-sdk",
+      "probe": "a24de06f00912e3c499c1af415461f90ac2cfccfb011ecd2c547bba3def8cad8",
+      "driver": "4c0c6a079f07b731fef5cb79ba47283856837d8b686bd24b77f6422cae55c275",
+      "checks": [
+        "IndexedDB 0 pass",
+        "IndexedDB 2 pass",
+        "IndexedDB 1 pass"
+      ]
+    },
+    {
+      "variant": "storage",
+      "probe": "57d9410839512b3374a2f7d6ac6d02d83685882b1f3a957f674de2042a7e19f7",
+      "driver": "4c0c6a079f07b731fef5cb79ba47283856837d8b686bd24b77f6422cae55c275",
+      "checks": [
+        "IndexedDB 0 pass",
+        "IndexedDB 2 pass",
+        "IndexedDB 1 pass"
+      ]
+    }
+  ]
+}

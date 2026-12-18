@@ -1,0 +1,106 @@
+{
+  "segments": {
+    "prior": {
+      "firstDaa": 30835,
+      "lastDaa": 30997,
+      "daa": 162,
+      "selected": 324,
+      "blue": 645,
+      "base": 319,
+      "real": 1,
+      "sideHeartbeat": 1
+    },
+    "from30997": {
+      "firstDaa": 30997,
+      "lastDaa": 31460,
+      "daa": 463,
+      "selected": 927,
+      "blue": 1869,
+      "base": 938,
+      "real": 0,
+      "sideHeartbeat": 4
+    },
+    "earlier": {
+      "firstDaa": 31563,
+      "lastDaa": 31684,
+      "daa": 121,
+      "selected": 242,
+      "blue": 403,
+      "base": 161,
+      "real": 0,
+      "sideHeartbeat": 0
+    },
+    "fromStopObservation": {
+      "firstDaa": 31684,
+      "lastDaa": 31822,
+      "daa": 138,
+      "selected": 276,
+      "blue": 455,
+      "base": 177,
+      "real": 0,
+      "sideHeartbeat": 2
+    }
+  },
+  "bounds": {
+    "ready": {
+      "completeOrigins": 106,
+      "EXEC": {
+        "cut": 645,
+        "selectedEdges": [
+          381,
+          395
+        ],
+        "necessarySideAttempts": [
+          248,
+          264
+        ]
+      },
+      "PANEL": {
+        "cut": 675,
+        "selectedEdges": [
+          395,
+          413
+        ],
+        "necessarySideAttempts": [
+          260,
+          280
+        ]
+      }
+    },
+    "compact": {
+      "completeOrigins": 106,
+      "EXEC": {
+        "cut": 392,
+        "selectedEdges": [
+          381,
+          395
+        ],
+        "necessarySideAttempts": [
+          0,
+          11
+        ]
+      },
+      "PANEL": {
+        "cut": 410,
+        "selectedEdges": [
+          395,
+          413
+        ],
+        "necessarySideAttempts": [
+          0,
+          15
+        ]
+      }
+    }
+  },
+  "oldTrace": "6832668d47af3db194516db13d146b429c88e31367f18e0421fc3e9fbf4a4dbc",
+  "trace": "b4fa0f7f170bab1b56f3c69d17991188d1a896b8e28fa22b7c248eadf610938f",
+  "fixedDaaAndSelectedOrder": true,
+  "verifiedDeniedBlue": 338,
+  "predictsFuture": false,
+  "actualPlan": false,
+  "source": "f949bbf001a2314f95f26e1006f42d6360b69ffa",
+  "pythonTests": 4,
+  "logSha256": "e6ec182765cd965f2837d8eeaef5a64af48a104f245cd1a0b7281559194c57c1",
+  "assumesNoInitialBacklog": true
+}

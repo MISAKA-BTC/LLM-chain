@@ -56,9 +56,9 @@ use misaka_palw_remote::attempt::{AttemptExecutor, AttemptParams, AttemptSigner,
 use misaka_palw_remote::checkpoint::Checkpoint;
 use misaka_palw_remote::miner::{
     BlockObservation, BlockState, BlockTracker, MinerConfig, MinerHalt, MinerState, NodeTemplate, RemoteNode, StepOutcome,
-    publish_block, step_with_custody_and_retention,
+    step_with_custody_and_retention,
 };
-use misaka_palw_remote::relay::Reply;
+use misaka_palw_remote::relay::{RelayFailure, Reply};
 use misaka_palw_remote::template::{TemplatePolicy, producer_facts_from_wire_v1};
 use misaka_palw_remote::view::{CheckpointStatus, NodeFacts, QuorumPolicy, ViewError};
 
@@ -83,11 +83,30 @@ fn outpoint(text: &str) -> TransactionOutpoint {
 struct WrpcNode<'a> {
     endpoint: String,
     p2p_id: String,
+    network: String,
     runtime: &'a tokio::runtime::Runtime,
     client: KaspaRpcClient,
     pay_address: kaspa_addresses::Address,
     class_id: String,
     bond: TransactionOutpoint,
+}
+
+// A retired claim can still have a vesting row. Missing rows from a
+// truncated page do not establish disappearance or authorize a retry.
+fn select_claim(rows: &kaspa_rpc_core::GetPalwClaimsResponse, id: Hash64) -> Result<Option<&kaspa_rpc_core::RpcPalwClaimRow>, String> {
+    let wanted = id.to_string();
+    let mut matching = rows.claims.iter().chain(&rows.vesting_only_rows).filter(|r| r.claim_id == wanted);
+    let row = matching.next();
+    if matching.next().is_some() || (row.is_none() && (rows.truncated || rows.vesting_only_truncated)) {
+        return Err("ambiguous or truncated claim observation".into());
+    }
+    if let Some(r) = row
+        && matches!(r.phase.as_str(), "final" | "voided")
+        && (r.phase_daa < r.accepted_daa || r.phase_daa > rows.tip_daa)
+    {
+        return Err("terminal claim outside the observed ledger interval".into());
+    }
+    Ok(row)
 }
 
 impl WrpcNode<'_> {
@@ -105,8 +124,18 @@ impl WrpcNode<'_> {
                 0,
             ))
             .map_err(|e| format!("getPalwClaims: {e}"))?;
-        let wanted = claim_id.to_string();
-        let claim = match rows.claims.iter().find(|r| r.claim_id == wanted) {
+        let after = self.chain_facts().map_err(|e| e.0)?;
+        if !rows.available
+            || rows.role != "executor"
+            || rows.bond != format!("{}:{}", self.bond.transaction_id, self.bond.index)
+            || after.network_id != self.network
+            || after.sink != info.sink
+            || after.virtual_daa != info.virtual_daa_score
+        {
+            return Err("unavailable or inconsistent claim observation".into());
+        }
+        let row = select_claim(&rows, claim_id)?;
+        let claim = match row {
             None => None,
             Some(r) => {
                 let (txid, index) = r.executor_bond.split_once(':').ok_or("the node's executor_bond is not txid:index")?;
@@ -134,6 +163,30 @@ impl WrpcNode<'_> {
     }
 }
 
+// The template and producer facts are separate RPCs. A positive response
+// for another candidate must veto the step even if two peers still agree.
+// Keep the node's original refusal when one was supplied.
+fn candidate_hold(
+    reason: &str,
+    template_daa: u64,
+    facts_daa: u64,
+    point: Hash64,
+    network: &str,
+    read: impl FnOnce() -> Result<NodeFacts, ViewError>,
+) -> Result<String, String> {
+    if !reason.is_empty() {
+        return Ok(reason.to_owned());
+    }
+    if template_daa != facts_daa {
+        return Ok(format!("template DAA {template_daa} differs from producer facts DAA {facts_daa}"));
+    }
+    let after = read().map_err(|e| e.0)?;
+    if after.network_id != network || facts_daa != after.virtual_daa || point != after.sink {
+        return Ok("network, selected parent or candidate DAA changed while obtaining producer facts".into());
+    }
+    Ok(String::new())
+}
+
 impl RemoteNode for WrpcNode<'_> {
     fn node_id(&self) -> &str {
         &self.endpoint
@@ -155,11 +208,17 @@ impl RemoteNode for WrpcNode<'_> {
 
     fn checkpoint_status(&self, checkpoint: &Checkpoint) -> Result<CheckpointStatus, ViewError> {
         match self.runtime.block_on(self.client.get_block(checkpoint.block_hash, false)) {
-            Ok(block) => Ok(match block.verbose_data {
-                Some(v) if v.is_chain_block => CheckpointStatus::OnChain,
-                Some(_) => CheckpointStatus::Conflicts,
-                None => CheckpointStatus::Unknown,
-            }),
+            Ok(block) => {
+                let header = kaspa_consensus_core::header::Header::try_from(&block.header).map_err(|e| ViewError(e.to_string()))?;
+                if header.hash != checkpoint.block_hash || header.daa_score != checkpoint.daa_score {
+                    return Ok(CheckpointStatus::Conflicts);
+                }
+                Ok(match block.verbose_data {
+                    Some(v) if v.is_chain_block => CheckpointStatus::OnChain,
+                    Some(_) => CheckpointStatus::Conflicts,
+                    None => CheckpointStatus::Unknown,
+                })
+            }
             // A node that does not know the block says nothing about the chain: silence, not a fork.
             Err(_) => Ok(CheckpointStatus::Unknown),
         }
@@ -186,7 +245,7 @@ impl RemoteNode for WrpcNode<'_> {
         if !f.available {
             return Err("the node has no PALW producer facts (not a ConsensusV2 network, or no state yet)".into());
         }
-        let facts = producer_facts_from_wire_v1(
+        let mut facts = producer_facts_from_wire_v1(
             &f.chain_point,
             &f.class_id,
             &f.artifact_root,
@@ -196,6 +255,12 @@ impl RemoteNode for WrpcNode<'_> {
             &f.bond_registered_pubkey,
             &f.not_ready_reason,
         )?;
+        // A transport error is silence. Never convert an explicit denial
+        // into silence because a subsequent status read failed.
+        facts.not_ready_reason =
+            candidate_hold(&facts.not_ready_reason, block.header.daa_score, f.daa_score, facts.chain_point, &self.network, || {
+                self.chain_facts()
+            })?;
         Ok(NodeTemplate { block, facts })
     }
 
@@ -212,30 +277,30 @@ impl RemoteNode for WrpcNode<'_> {
                 {
                     Reply::AlreadyKnown(hash)
                 } else {
-                    Reply::Refused(text)
+                    Reply::Unreachable(text)
                 }
             }
         }
     }
 
     fn observe_block(&self, block_hash: Hash64) -> Result<BlockObservation, String> {
-        let info = self.runtime.block_on(self.client.get_block_dag_info()).map_err(|e| e.to_string())?;
-        match self.runtime.block_on(self.client.get_block(block_hash, false)) {
-            Ok(b) => Ok(BlockObservation {
-                sink: info.sink,
-                virtual_daa: info.virtual_daa_score,
-                known: true,
-                is_chain_block: b.verbose_data.as_ref().is_some_and(|v| v.is_chain_block),
-                daa_score: b.header.daa_score,
-            }),
-            Err(_) => Ok(BlockObservation {
-                sink: info.sink,
-                virtual_daa: info.virtual_daa_score,
-                known: false,
-                is_chain_block: false,
-                daa_score: 0,
-            }),
+        let info = self.chain_facts().map_err(|e| e.0)?;
+        if info.network_id != self.network {
+            return Err("network changed while tracking a submission".into());
         }
+        let (known, is_chain_block, daa_score) = match self.runtime.block_on(self.client.get_block(block_hash, false)) {
+            Ok(b) => {
+                let header = kaspa_consensus_core::header::Header::try_from(&b.header).map_err(|e| e.to_string())?;
+                if header.hash != block_hash {
+                    return Err("unexpected hash in block observation".into());
+                }
+                (true, b.verbose_data.ok_or("missing block status")?.is_chain_block, header.daa_score)
+            }
+            // An unavailable respondent cannot attest that the block is missing.
+            Err(e) if e.to_string().contains(&format!("cannot find header {block_hash}")) => (false, false, 0),
+            Err(e) => return Err(e.to_string()),
+        };
+        Ok(BlockObservation { sink: info.sink, virtual_daa: info.virtual_daa, known, is_chain_block, daa_score })
     }
     /// L1's input: the checkpoint's header, then every block the node's selected chain adds after it (`getVirtualChainFromBlock`), each
     /// header fetched by hash. Never trusted — `verify_header_chain_v1` judges the bytes.
@@ -416,27 +481,35 @@ impl AttemptSigner for JournaledSigner {
         Ok(self.key.sign_with_context(attempt_id.as_byte_slice(), PALW_ATTEMPT_V2_MLDSA87_CONTEXT).to_vec())
     }
     fn sign_attempt(&self, attempt: &PalwAttemptUnsignedV2, attempt_id: &Hash64) -> Result<Vec<u8>, String> {
-        let signature = self.sign_attempt_id(attempt_id)?;
-        let record = PalwAttemptSignRecordV1 {
-            challenge: attempt.challenge,
-            attempt_id: *attempt_id,
-            signature_fingerprint: Hash64::from_bytes(
-                blake2b_simd::Params::new().hash_length(64).hash(&signature).as_bytes().try_into().expect("64 bytes"),
-            ),
-        };
-        let mut journal = self.journal.borrow_mut();
-        match journal.check(&record) {
-            SignedEpochCheckOutcome::Allow => journal.record_and_flush(record)?,
-            SignedEpochCheckOutcome::AllowRebroadcast => {}
-            SignedEpochCheckOutcome::Block => {
-                return Err(format!(
-                    "the journal holds another attempt at challenge {}: signing a second one would be an equivocation",
-                    attempt.challenge
-                ));
-            }
+        if kaspa_consensus_core::palw_attempt_v2::attempt_id_v2(attempt) != *attempt_id {
+            return Err("attempt id does not match the signed fields".into());
         }
-        Ok(signature)
+        sign_recorded_attempt(&mut self.journal.borrow_mut(), attempt.challenge, *attempt_id, || self.sign_attempt_id(attempt_id))
     }
+}
+
+// The fingerprint is forensic only. Check the challenge and attempt before
+// asking the signer, then persist the real fingerprint before releasing it.
+fn sign_recorded_attempt(
+    journal: &mut kaspa_pq_validator_core::PalwAttemptJournalStore,
+    challenge: Hash64,
+    attempt_id: Hash64,
+    sign: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let mut record = PalwAttemptSignRecordV1 { challenge, attempt_id, signature_fingerprint: Hash64::default() };
+    let decision = journal.check(&record);
+    if matches!(decision, SignedEpochCheckOutcome::Block) {
+        return Err(format!(
+            "the journal holds another attempt at challenge {challenge}: signing a second one would be an equivocation"
+        ));
+    }
+    let signature = sign()?;
+    if matches!(decision, SignedEpochCheckOutcome::Allow) {
+        record.signature_fingerprint =
+            Hash64::from_bytes(blake2b_simd::Params::new().hash_length(64).hash(&signature).as_bytes().try_into().expect("64 bytes"));
+        journal.record_and_flush(record)?;
+    }
+    Ok(signature)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -741,6 +814,7 @@ fn main() {
         .map(|(endpoint, p2p_id, client)| WrpcNode {
             endpoint,
             p2p_id,
+            network: args.network.clone(),
             runtime: &runtime,
             client,
             pay_address: pay_address.clone(),
@@ -818,7 +892,8 @@ fn main() {
         ),
     }
 
-    let _ = std::fs::create_dir_all(&args.state_dir);
+    let store =
+        misaka_palw_remote::miner::SubmissionStore::open(&args.state_dir).unwrap_or_else(|e| die(format!("miner state lock: {e}")));
     let journal =
         kaspa_pq_validator_core::PalwAttemptJournalStore::load_or_empty(args.state_dir.join("attempt-journal.json"), key.validator_id)
             .unwrap_or_else(|e| die(e));
@@ -871,7 +946,7 @@ fn main() {
             network_domain,
             bond: args.bond,
             operator_id: kaspa_consensus_core::palw_state_v2::palw_operator_id_v2(&pubkey),
-            // Read per template from the facts by the driver's policy; the class lottery bar is the facts' own (refreshed each step below).
+            // The driver replaces this with the accepted template's class target for each draw.
             class_target: u128::MAX,
             witness_chunks: 0,
             single_lottery: false,
@@ -938,10 +1013,30 @@ fn main() {
             "note": "every step prints the class it ran in; below VERIFIED_REMOTE nothing is executed or signed without --accept-unverified-state <LABEL>",
         }),
     );
-    let mut state = MinerState::default();
-    let mut trackers: Vec<BlockTracker> = Vec::new();
-    // The claim an attempt makes (its attempt id), followed per node: a claim row that names another executor bond is Misattributed, never ours.
-    let mut claim_trackers: Vec<(Hash64, Vec<misaka_palw_remote::track::ClaimTracker>)> = Vec::new();
+    let mut state: MinerState = store
+        .recover(&cfg, |challenge, attempt_id| {
+            let record = PalwAttemptSignRecordV1 { challenge, attempt_id, signature_fingerprint: Hash64::default() };
+            matches!(signer.journal.borrow().check(&record), SignedEpochCheckOutcome::AllowRebroadcast)
+        })
+        .unwrap_or_else(|e| die(format!("submission recovery: {e}")));
+    let follow_block = |hash, id, daa| {
+        let block = BlockTracker::new(hash, daa, cfg.min_submit, cfg.finality_depth, cfg.grace_daa);
+        let claims = nodes
+            .iter()
+            .map(|_| misaka_palw_remote::track::ClaimTracker::new(Hash64::default(), id, args.bond, cfg.finality_depth))
+            .collect::<Vec<_>>();
+        (block, id, claims)
+    };
+    let mut trackers: Vec<_> = state
+        .pending_blocks()
+        .map(|(hash, id, daa)| {
+            say(
+                "submission-recovered",
+                serde_json::json!({"block":hash.to_string(), "attempt_id":id.to_string(), "acknowledged":false}),
+            );
+            follow_block(hash, id, daa)
+        })
+        .collect();
     // The network lottery against the header's own bits (past `palw_single_lottery` the chain admits the digest unconditionally).
     let network_id_bytes = args.network.clone().into_bytes();
     let network_draw = |header: &kaspa_consensus_core::header::Header, nonce: u64, _single: bool| -> bool {
@@ -955,12 +1050,6 @@ fn main() {
             break;
         }
         n += 1;
-        // The class lottery bar comes from the facts of THIS template: refresh it from the first node that answers (the driver's quorum
-        // check has already insisted every node agrees on it).
-        let mut cfg_step = cfg.clone();
-        if let Some(t) = refs.iter().find_map(|r| r.fetch_template().ok()) {
-            cfg_step.attempt.class_target = t.facts.class_target;
-        }
         // RFC-0008 PAV3: where this build's compiled params put the native custody form in force, the provider exchange mounts the
         // PAV3 carriage; without configured providers this binary holds by name rather than drawing a PAV2 attempt every peer refuses.
         let custody_in_force = |daa: u64, class: &kaspa_hashes::Hash64| {
@@ -997,7 +1086,7 @@ fn main() {
         let custody = native_exchange.as_mut().map(|x| x as &mut dyn misaka_palw_remote::attempt::NativeCustodyV3);
         let outcome = step_with_custody_and_retention(
             &refs,
-            &cfg_step,
+            &cfg,
             &mut state,
             &mut executor,
             &signer,
@@ -1027,6 +1116,7 @@ fn main() {
         if let Some(mode) = state.last_mode {
             say("mode", serde_json::json!({ "mode": mode.as_str(), "claim": mode.claim(), "l2": state.last_l2 }));
         }
+        let mut follow = None;
         match outcome {
             Ok(StepOutcome::DrawLost { bucket }) => say("draw-lost", serde_json::json!({ "bucket": bucket })),
             Ok(StepOutcome::Published(p)) => {
@@ -1038,35 +1128,44 @@ fn main() {
                         "note": "an ACK is not inclusion; the nodes validate the block themselves; keep serving the capture until it is final",
                     }),
                 );
-                let daa = refs.iter().find_map(|r| r.chain_facts().ok()).map(|f| f.virtual_daa).unwrap_or(0);
-                trackers.push(BlockTracker::new(p.block_hash, daa, cfg.min_submit, cfg.finality_depth, cfg.grace_daa));
-                claim_trackers.push((
-                    p.attempt_id,
-                    nodes
-                        .iter()
-                        .map(|_| {
-                            misaka_palw_remote::track::ClaimTracker::new(
-                                Hash64::default(),
-                                p.attempt_id,
-                                args.bond,
-                                cfg.finality_depth,
-                            )
-                        })
-                        .collect(),
-                ));
+                follow = Some((p.block_hash, p.attempt_id));
             }
             Ok(StepOutcome::Republished { block_hash, report }) => {
                 say("republished", serde_json::json!({ "block": block_hash.to_string(), "accepted_by": report.successes }));
             }
             // A STOP with its reason; the loop waits and reads again. Nothing is retried on another view.
             Err(halt @ MinerHalt::Equivocation { .. }) => die(halt),
-            Err(halt) => say("halt", serde_json::json!({ "reason": halt.to_string() })),
-        }
-        // Follow what was published: quorum observations, walking backwards on a reorg; a Lost block is re-sent as the SAME bytes.
-        for tracker in trackers.iter_mut() {
-            if tracker.state().is_settled() && !matches!(tracker.state(), BlockState::Lost) {
-                continue;
+            Err(halt) => {
+                if let MinerHalt::Publish(RelayFailure::TooFew { report, .. } | RelayFailure::NoneAccepted(report)) = &halt
+                    && let Some(id) = state.pending_attempt(report.id)
+                {
+                    follow = Some((report.id, id));
+                    say(
+                        "submission-unconfirmed",
+                        serde_json::json!({
+                            "block": report.id.to_string(), "attempt_id": id.to_string(), "accepted_by": report.successes,
+                        }),
+                    );
+                }
+                say("halt", serde_json::json!({ "reason": halt.to_string() }));
             }
+        }
+        if let Some((hash, id)) = follow
+            && !trackers.iter().any(|(t, _, _)| t.block_hash == hash)
+        {
+            let template_daa = state.submission_daa(hash).expect("only retained blocks enter tracking");
+            let daa = refs
+                .iter()
+                .filter_map(|r| r.chain_facts().ok())
+                .map(|f| f.virtual_daa)
+                .min()
+                .unwrap_or(template_daa)
+                .max(template_daa);
+            trackers.push(follow_block(hash, id, daa));
+        }
+        // Poll until both the block and its own claim terminate. A prior
+        // observation of depth must not mask a later reorg or missing peer.
+        trackers.retain_mut(|(tracker, claim_id, per_node)| {
             let round: Vec<BlockObservation> = refs.iter().filter_map(|r| r.observe_block(tracker.block_hash).ok()).collect();
             let before = tracker.state().clone();
             let after = tracker.observe(&round).clone();
@@ -1076,30 +1175,31 @@ fn main() {
                     serde_json::json!({ "block": tracker.block_hash.to_string(), "from": format!("{before:?}"), "to": format!("{after:?}"), "label": misaka_palw_remote::trust::UNVERIFIED_REMOTE_STATE }),
                 );
             }
-            if after == BlockState::Lost
-                && let Some((_, block)) = state.published().find(|(_, b)| b.header.hash == tracker.block_hash)
+            if round.len() >= tracker.min_agree && after == BlockState::Lost
+                && let Some(result) = state.retry_tracked(&refs, &cfg, tracker.block_hash)
             {
-                let block = block.clone();
-                match publish_block(&refs, &cfg, &block) {
+                match result {
                     Ok(r) => say("resent", serde_json::json!({ "block": tracker.block_hash.to_string(), "accepted_by": r.successes })),
                     Err(e) => {
                         say("resend-failed", serde_json::json!({ "block": tracker.block_hash.to_string(), "reason": e.to_string() }))
                     }
                 }
             }
-        }
-        // The claims those blocks made, node by node. Disagreement between nodes is printed as disagreement, not averaged.
-        for (claim_id, per_node) in claim_trackers.iter_mut() {
             let mut states = Vec::new();
-            for (node, tracker) in nodes.iter().zip(per_node.iter_mut()) {
+            let mut consistent = round.len() == nodes.len() && round.iter().all(|o| o.known && o.is_chain_block
+                && Some(o.daa_score) == state.submission_daa(tracker.block_hash)
+                && o.sink == round[0].sink);
+            for (i, (node, claim_tracker)) in nodes.iter().zip(per_node.iter_mut()).enumerate() {
                 if let Ok(obs) = node.claim_observation(*claim_id) {
-                    states.push((node.endpoint.clone(), tracker.observe(&obs).clone()));
+                    consistent &= round.get(i).is_some_and(|o| o.sink == obs.sink && o.virtual_daa == obs.virtual_daa);
+                    states.push((node.endpoint.clone(), claim_tracker.observe(&obs).clone()));
                 }
             }
-            if states.iter().any(|(_, st)| !st.is_settled())
+            if states.len() != nodes.len() || states.windows(2).any(|w| w[0].1 != w[1].1)
+                || states.iter().any(|(_, st)| !st.is_settled())
                 || states.iter().any(|(_, st)| matches!(st, misaka_palw_remote::track::TrackState::Misattributed { .. }))
             {
-                let agree = states.windows(2).all(|w| w[0].1 == w[1].1);
+                let agree = states.len() == nodes.len() && states.windows(2).all(|w| w[0].1 == w[1].1);
                 say(
                     "claim-state",
                     serde_json::json!({
@@ -1109,7 +1209,16 @@ fn main() {
                     }),
                 );
             }
-        }
+            if consistent {
+                let claims: Vec<_> = states.into_iter().map(|(_, st)| st).collect();
+                if state.finish_tracking(tracker, *claim_id, &claims, nodes.len()).unwrap_or_else(|e| die(e)) {
+                    say("tracking-complete", serde_json::json!({"block":tracker.block_hash.to_string(), "claim":claim_id.to_string(),
+                        "observed":format!("{:?}", claims[0]), "label":misaka_palw_remote::trust::UNVERIFIED_REMOTE_STATE}));
+                    return false;
+                }
+            }
+            true
+        });
         std::thread::sleep(std::time::Duration::from_secs(args.poll_secs));
     }
 }
@@ -1117,6 +1226,42 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn producer_authorization_is_for_the_same_candidate_as_the_template() {
+        let point = Hash64::from_u64_word(1);
+        let other = Hash64::from_u64_word(2);
+        let after = NodeFacts { network_id: "testnet-12".into(), sink: point, virtual_daa: 41, pruning_point: other };
+        let check = |template, facts, parent| candidate_hold("", template, facts, parent, "testnet-12", || Ok(after.clone()));
+        assert!(check(41, 41, point).unwrap().is_empty());
+        for (template, facts, parent) in [(40, 41, point), (41, 42, point), (40, 40, point), (41, 41, other)] {
+            assert!(!check(template, facts, parent).unwrap().is_empty());
+        }
+        assert!(!candidate_hold("", 41, 41, point, "other", || Ok(after.clone())).unwrap().is_empty());
+        let absent = || Err(ViewError("unreachable".into()));
+        assert!(candidate_hold("", 41, 41, point, "testnet-12", absent).is_err());
+        assert!(!candidate_hold("", 40, 41, point, "testnet-12", absent).unwrap().is_empty());
+        assert_eq!(candidate_hold("MAD2 not enrolled", 41, 41, point, "testnet-12", absent).unwrap(), "MAD2 not enrolled");
+    }
+
+    #[test]
+    fn conflicting_challenge_is_stopped_before_the_signer_after_restart() {
+        use kaspa_pq_validator_core::PalwAttemptJournalStore;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("palw-remote-{}-{stamp}.json", std::process::id()));
+        let challenge = Hash64::from_u64_word(2);
+        let id = Hash64::from_u64_word(3);
+        let load = || PalwAttemptJournalStore::load_or_empty(path.clone(), Hash64::from_u64_word(1)).unwrap();
+        let mut journal = load();
+        assert!(sign_recorded_attempt(&mut journal, challenge, id, || Err("offline".into())).is_err());
+        assert_eq!(journal.record_count(), 0);
+        sign_recorded_attempt(&mut journal, challenge, id, || Ok(vec![1])).unwrap();
+        let mut reopened = load();
+        assert!(sign_recorded_attempt(&mut reopened, challenge, Hash64::from_u64_word(4), || panic!("signer called")).is_err());
+        assert_eq!(sign_recorded_attempt(&mut reopened, challenge, id, || Ok(vec![2])).unwrap(), vec![2]);
+        assert_eq!(reopened.record_count(), 1);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn retained_capture_is_idempotent_and_immutable() {
@@ -1133,5 +1278,29 @@ mod tests {
         })();
         let _ = std::fs::remove_dir_all(&root);
         check.unwrap();
+    }
+    #[test]
+    fn retired_claims_remain_visible_and_incomplete_or_conflicting_reads_do_not_close_tracking() {
+        let id = Hash64::from_u64_word(7);
+        let mut rows = kaspa_rpc_core::GetPalwClaimsResponse { tip_daa: 99, ..Default::default() };
+        assert!(select_claim(&rows, id).unwrap().is_none());
+        rows.truncated = true;
+        assert!(select_claim(&rows, id).is_err());
+        rows.truncated = false;
+        rows.vesting_only_truncated = true;
+        assert!(select_claim(&rows, id).is_err());
+        let row =
+            kaspa_rpc_core::RpcPalwClaimRow { claim_id: id.to_string(), phase: "final".into(), phase_daa: 98, ..Default::default() };
+        rows.vesting_only_rows.push(row.clone());
+        assert_eq!(select_claim(&rows, id).unwrap(), Some(&row));
+        rows.claims.push(row.clone());
+        assert!(select_claim(&rows, id).is_err());
+        rows.vesting_only_rows.clear();
+        assert_eq!(select_claim(&rows, id).unwrap(), Some(&row));
+        rows.tip_daa = 97;
+        assert!(select_claim(&rows, id).is_err());
+        rows.tip_daa = 99;
+        rows.claims[0].accepted_daa = 99;
+        assert!(select_claim(&rows, id).is_err());
     }
 }

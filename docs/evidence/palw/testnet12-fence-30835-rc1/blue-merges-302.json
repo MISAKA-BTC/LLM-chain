@@ -1,0 +1,95 @@
+{
+  "peers": 3,
+  "firstDaa": 31285,
+  "lastDaa": 31765,
+  "traceSha256": "de4154b16f34a6bce9093f13d5a5f64d25432f238d4a5a7448b40ab796402c23",
+  "selectedHeartbeats": 961,
+  "boundaryBlue": 129605,
+  "registeredKeyReference": "7dc6623a18267469beb2b54532fa8298d0c774f23a9db9dbae8ffbdaaf346a9a09767c1f37c1c4600ed1b39e1b42b0a9fc7c6f3110b414dac8841f51a363af0f",
+  "originHostDetermined": false,
+  "workCreditChecked": false,
+  "sideBlocks": 1140,
+  "signedAttempts": 1123,
+  "attemptsSha256": "f453e5c078b28921383783cc4f0e4b3fcb031e4214f974b214407e0124eea2ae",
+  "mergeSetsSha256": "853c9e6fea7f0506407f809e3c3a561f34afd279bdc8a00e51b87068ad8a417b",
+  "segments": {
+    "earlier": {
+      "edges": 798,
+      "blueDelta": 1508,
+      "blue.FALLBACK": 705,
+      "red.REAL": 123,
+      "red.FALLBACK": 183,
+      "red.LEGACY_HEARTBEAT": 11,
+      "blue.LEGACY_HEARTBEAT": 2,
+      "blue.REAL": 3
+    },
+    "fromStopObservation": {
+      "edges": 162,
+      "blueDelta": 269,
+      "blue.FALLBACK": 106,
+      "blue.LEGACY_HEARTBEAT": 1,
+      "red.LEGACY_HEARTBEAT": 3,
+      "red.FALLBACK": 3
+    }
+  },
+  "groups": [
+    {
+      "model": "LEGACY_HEARTBEAT",
+      "bond": null,
+      "byPeriod": {
+        "earlier.red": 11,
+        "earlier.blue": 2,
+        "fromStopObservation.blue": 1,
+        "fromStopObservation.red": 3
+      },
+      "red": 14,
+      "redDirectParent": 14,
+      "blue": 3,
+      "blueSharesParentWithSelectedParent": 3,
+      "blueDirectParent": 3,
+      "redSharesParentWithSelectedParent": 6
+    },
+    {
+      "model": "PALW-BASE-0",
+      "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:5",
+      "byPeriod": {
+        "earlier.blue": 262,
+        "earlier.red": 90
+      },
+      "blue": 262,
+      "blueSharesParentWithSelectedParent": 133,
+      "blueDirectParent": 262,
+      "red": 90,
+      "redSharesParentWithSelectedParent": 32,
+      "redDirectParent": 90
+    },
+    {
+      "model": "PALW-BASE-0",
+      "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+      "byPeriod": {
+        "earlier.blue": 443,
+        "earlier.red": 93,
+        "fromStopObservation.blue": 106,
+        "fromStopObservation.red": 3
+      },
+      "blue": 549,
+      "blueSharesParentWithSelectedParent": 296,
+      "blueDirectParent": 549,
+      "red": 96,
+      "redDirectParent": 96,
+      "redSharesParentWithSelectedParent": 31
+    },
+    {
+      "model": "Qwen2.5-1.5B A16 8K",
+      "bond": "5e0d5f1b37a71288cc0eb24acc10d2f4973dd3475569f274f03cc64a2233d035099d386e24c91d48427c30a895664dea979abedc90a7788fad170379e55e2669:0",
+      "byPeriod": {
+        "earlier.red": 123,
+        "earlier.blue": 3
+      },
+      "red": 123,
+      "redDirectParent": 123,
+      "blue": 3,
+      "blueDirectParent": 3
+    }
+  ]
+}

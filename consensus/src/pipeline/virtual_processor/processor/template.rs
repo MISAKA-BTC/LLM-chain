@@ -138,11 +138,13 @@ impl VirtualStateProcessor {
         let extras = self.palw_kernel_route_extras_at(state.daa_score)?;
         extras.native_carriage_mass?;
         extras.native_carriage_service?;
+        let pruning = self.template_parent_pruning_guard_v1();
         let prepared = self.prepare_template_parent_v1(&state).ok()?;
         let current = self.virtual_stores.read().state.get().ok()?;
         if !Arc::ptr_eq(&state, &current) || self.check_prepared_template_parent_v1(&prepared).is_err() {
             return None;
         }
+        drop(pruning);
         self.native_carriage_for_template_snapshot_v22(&state, &prepared)
     }
 
@@ -482,8 +484,10 @@ impl VirtualStateProcessor {
         //
 
         // Capture owned state, then warm WITHOUT a virtual/PALW store guard.
+        let pruning = self.template_parent_pruning_guard_v1();
         let warm_virtual = self.virtual_stores.read().state.get().unwrap();
         let prepared = self.prepare_template_parent_v1(&warm_virtual).map_err(template_parent_fault_v1)?;
+        drop(pruning);
         self.check_t12_pq_preview_parent(
             warm_virtual.daa_score,
             prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
@@ -505,6 +509,7 @@ impl VirtualStateProcessor {
             }
         } else { None };
         let mut provisional_market = self.market_template_window_v1(&warm_virtual);
+        let pruning = self.template_parent_pruning_guard_v1();
         self.seed_template_sink_reader_v1(&warm_virtual, &prepared).map_err(template_parent_fault_v1)?;
         let virtual_read = self.virtual_stores.read();
         let virtual_state = virtual_read.state.get().unwrap();
@@ -512,6 +517,7 @@ impl VirtualStateProcessor {
             return Err(template_parent_fault_v1(PalwWeighFaultV2::NoOpinion));
         }
         self.check_prepared_template_parent_v1(&prepared).map_err(template_parent_fault_v1)?;
+        drop(pruning);
         // State and UTXOs/bonds remain one coherent generation throughout
         // selection. No parent loader runs while this guard is held.
         let virtual_utxo_view = &virtual_read.utxo_set;
@@ -1314,7 +1320,9 @@ impl VirtualStateProcessor {
     ) -> Result<BlockTemplate, RuleError> {
         // Audited callers have dropped their virtual UTXO guard and already
         // own the matching bond/claim snapshot. Alternate POVs remain legal.
+        let pruning = self.template_parent_pruning_guard_v1();
         let prepared = self.prepare_template_parent_v1(&virtual_state).map_err(template_parent_fault_v1)?;
+        drop(pruning);
         self.palw_source_bootstrap_template_preflight_v1(&virtual_state, &prepared)?;
         if txs.iter().any(kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order)
             && let Some(mut budget) = self.market_template_window_v1(&virtual_state)

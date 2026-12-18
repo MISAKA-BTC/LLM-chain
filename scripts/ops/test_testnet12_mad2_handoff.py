@@ -17,13 +17,14 @@ class Handoff(unittest.TestCase):
         fixture = self.fixture = fixtures.OrdinaryLauncher()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
-        snap = snapshot(31000, 31001, "1"*128)
+        snap = snapshot(31000, 31004, "1"*128)
         for n in snap["nodes"]:
             n["selectedDaa"] = 31000
         self.tip = dict(before=snap, after=deepcopy(snap), matchingPeers=4, history=gate.history_counts({}),
                         nativePostStateRoot="3"*128, diagnosticOnly=True, atomicSnapshot=False,
                         activationAllowed=False, crossingVerified=False, signingAuthorized=False)
-        self.view = dict(nativePostStateRoot=self.tip["nativePostStateRoot"], history=gate.history_counts({}),
+        candidate = dict(blue=31103, daa=31004, parents=["1"*128], palwStateRoot="3"*128)
+        self.view = dict(candidate=candidate, nativePostStateRoot=self.tip["nativePostStateRoot"], history=gate.history_counts({}),
                          courtRows=91, kernel=dict(totalRows=125, rowsSha256="d"*64, ledgerRoot="b"*128, auxRoot="c"*128))
         self.tip.update(deepcopy(self.view), peerViews=[dict(peer=str(i), importEpoch=0, **deepcopy(self.view))
                                                       for i in range(4)])
@@ -76,6 +77,31 @@ echo '{output.strip()}'
         params = dict(node_sha=self.fixture.sha, seeder_sha=self.seeder, digest=self.digest,
                       native_sha=self.receipt, tip=self.tip)
         return review(unit, **(params | changes))
+
+    def test_handoff_requires_current_crossing_not_just_future_activation(self):
+        for candidate, valid in ((31000, False), (31003, False), (31004, True),
+                                 (31005, True), (31004 + first.SERVICE_DURATION - 1, True),
+                                 (31004 + first.SERVICE_DURATION, False)):
+            report = deepcopy(self.tip)
+            for edge in ("before", "after"):
+                for n in report[edge]["nodes"]:
+                    n["virtualDaa"] = candidate
+            report["candidate"]["daa"] = candidate
+            with self.subTest(daa=candidate):
+                if valid:
+                    check_tip(report, self.stage)
+                else:
+                    with self.assertRaisesRegex(ValueError, "does_not_cross"):
+                        check_tip(report, self.stage)
+
+    def test_handoff_rejects_stale_template_and_legacy_receipt(self):
+        for change in (None, self.view["candidate"] | dict(daa=31005),
+                       self.view["candidate"] | dict(palwStateRoot="2"*128)):
+            with self.assertRaises(ValueError):
+                check_tip(self.tip | dict(candidate=change), self.stage)
+        self.view["candidate"]["blue"] += 1
+        with self.assertRaisesRegex(ValueError, "local_tip_view_changed"):
+            check_local_sample(next(iter(launch.TEMPLATES)), self.fixture.sha, self.tip)
 
     def test_preview_four_units_without_installing(self):
         for unit in launch.TEMPLATES:
@@ -284,9 +310,13 @@ echo '{output.strip()}'
                       diagnosticOnly=True, activationAllowed=False)
 
         def collect(first, last):
-            with patch.object(running.follow, "collect", return_value=report):
-                return running.collect([], [], Mock(side_effect=[first, last]), previews,
-                                       ordinary_before=ordinary, ordinary_after=deepcopy(ordinary), **inputs)
+            with patch.object(running.follow, "collect", return_value=report) as reader:
+                result = running.collect([], [], Mock(side_effect=[first, last]), previews,
+                                         ordinary_before=ordinary, ordinary_after=deepcopy(ordinary), **inputs)
+                reviewed = json.loads(inputs["profile"])["palw_mad2_first"]
+                expected = running.sha3_512(running.follow.DOMAIN + running.follow.encoded(reviewed)).hexdigest()
+                self.assertEqual(reader.call_args.kwargs["owner_stage_id"], expected)
+                return result
 
         result = collect(live, deepcopy(live))
         self.assertEqual(result["matchedServices"], 4)

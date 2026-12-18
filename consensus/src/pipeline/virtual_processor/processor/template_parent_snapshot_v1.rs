@@ -114,6 +114,13 @@ fn walk_fault_v1(error: crate::processes::palw_state_walk::PalwStateWalkError) -
 }
 
 impl VirtualStateProcessor {
+    /// A pruning row briefly owns the PALW store even for retained parents.
+    /// Wait for a pruning yield BEFORE taking virtual, memo or store guards.
+    /// Inner readers must stay nonblocking: they also run under those guards.
+    pub(super) fn template_parent_pruning_guard_v1(&self) -> Option<kaspa_consensusmanager::SessionReadGuard<'_>> {
+        self.palw_state_params_v2.as_ref().map(|_| self.pruning_lock.blocking_read())
+    }
+
     /// Borrow an already authenticated parent for a block-pinned proof. A
     /// historical query must not evict the producer's memo or start a walk
     /// while holding its lock.

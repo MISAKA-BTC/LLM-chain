@@ -1,0 +1,70 @@
+{
+  "observedJst": "2026-12-18 08:05",
+  "nodes": 3,
+  "view": {
+    "root": {
+      "kind": "palwMad2Admission",
+      "selectedBlock": "ff48f6d0732b044d317be7ca931f1b02131090289d3b96418c2b1ff9f0334ab33aa0abc5174ffc28b879bed37a741db5b9ce140460332a2d3f82034a8ed594bf",
+      "selectedDaa": 31704,
+      "nowDaa": 31705,
+      "authorityEnrolled": false,
+      "authority": null
+    },
+    "models": [
+      {
+        "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+        "effectiveAdmissionYes": null,
+        "miningAuthorized": false
+      },
+      {
+        "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "effectiveAdmissionYes": null,
+        "miningAuthorized": false
+      },
+      {
+        "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+        "effectiveAdmissionYes": null,
+        "miningAuthorized": false
+      },
+      {
+        "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+        "effectiveAdmissionYes": null,
+        "miningAuthorized": false
+      },
+      {
+        "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+        "effectiveAdmissionYes": null,
+        "miningAuthorized": false
+      },
+      {
+        "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "effectiveAdmissionYes": null,
+        "miningAuthorized": false
+      },
+      {
+        "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+        "effectiveAdmissionYes": null,
+        "miningAuthorized": false
+      }
+    ],
+    "kind": "LEGACY_HEARTBEAT"
+  },
+  "captureSha256": "e735bf7d82ba6c0ae2ee55481b4f982557a80471afed5e5c28f8189a84867f8b",
+  "comparison": {
+    "before": {
+      "templateSourceSha256": "8f58e43640cf7650612052cd9a9e3a9b02816960947b1280534738e012fe2b9e",
+      "unexpectedStarts": 4,
+      "unexpectedRechecks": 4
+    },
+    "after": {
+      "templateSourceSha256": "b6653df819edae258901da8064040453cb0be7fb2e9b714064fd3fc6fc52ba3c",
+      "unexpectedStarts": 0,
+      "unexpectedRechecks": 0
+    }
+  },
+  "syntheticMixedReplies": 6,
+  "actualAllDeniedAccepted": false,
+  "remoteFix": "80b0e191bd",
+  "publicOriginIdentified": false,
+  "remoteDeployed": false
+}

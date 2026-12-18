@@ -1,0 +1,235 @@
+{
+  "source": "9dbc44d508aab4c96dc879772eae61cb99478061",
+  "ops": "c3c808dc766daea96e7711c15be4700f4d40b999",
+  "profile": "macOS rustc --test, rpc feature, cached Cargo dependencies",
+  "cargoDependencySource": "2eb91b22977462096c550af4902beac73f64e309",
+  "cargoLockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+  "probeSha256": "f2678412b0ea12db415a0a295da42c5ba6a5414ef615e8d87976dac9de078f76",
+  "dependenciesSha256": "e8943622b692cb76d2ec01fa683b8441296c05ff580a9cb36d55a5d4d66aae84",
+  "libSha256": "c1ad9794159e86896382aaae1cec944f62d1970931daa23fb66f410b7b70d494",
+  "tests": {
+    "misaka_palw_remote": {
+      "passed": 323,
+      "ignored": 4,
+      "includedInIntegratedScope": 28,
+      "logSha256": "15cd156af43883e90e084ee350112b699aa92a109367b5b5591acda461e8cc78",
+      "testBinarySha256": "92c3508fff9e2ffc0c942d3a9bf5b1c946a3c2f6c43c5975eca757ced1cf9b0c"
+    },
+    "palw_remote_miner": {
+      "passed": 4,
+      "ignored": 0,
+      "includedInIntegratedScope": 4,
+      "logSha256": "b7fcef4f4d5b8a18e8b16a0a28b846ae6850a7d80a01c7507875a02469ff6fd8",
+      "testBinarySha256": "b7b12b65c19ab66d439273e7eaf0b212638374e6e9fb94b181689f9cc6f37bed"
+    }
+  },
+  "opsTests": {
+    "cases": {
+      "passed": 18,
+      "logSha256": "3a1fa8d01acb6052e49782e9340deff6cde989f09b0a66bfc57f3aa2095fab5b"
+    },
+    "room-tests": {
+      "passed": 27,
+      "logSha256": "7f2e837142cc65080c4281592c403bc6d62ca793c68ee500d59391460b60abae"
+    }
+  },
+  "scopeSha256": "a16b1c49d2a529a12fa27c5e5b5645841cc51a4169a2a3929249578efa43956e",
+  "planned": {
+    "remote": {
+      "misaka_palw_remote": 28,
+      "palw_remote_miner": 4
+    },
+    "node": {
+      "kaspad_lib": 28
+    },
+    "cli": {
+      "misaka_cli": 9,
+      "misaka": 56
+    },
+    "core": {
+      "kaspa_consensus_core": 5
+    }
+  },
+  "plannedTotalIncludingBase": 303,
+  "integratedRun": false,
+  "crashTest": "Local test key and journal; injected process exit 73 at first mock relay before ACK; identical serialized RPC block after restart",
+  "observations": [
+    {
+      "peers": 3,
+      "point": {
+        "block": "47f4e83b57224f82b906bc10827d670cfbfbb08fad24f75ca8055f22331de8c4e965161bd70efe451b1dc27bbeb38180effbc01a846b674a9e7f36ee4eb030f3",
+        "parent": "c5e0632a573a754a0c2029ea930ab5ca5ec407ce9241d6b8d86d15893af1a8f0140922c8502c50cd600a70ee415cf19313d2518b6e3f2c7efdeaecfcca1e8db7",
+        "daa": 31819,
+        "blue": 130051,
+        "palwCommitment": "9f386a601349fbe8afc7d4642382c28e0a664923a5223fa5629edc66065e0de5abbf246993a026ef1083a9d694fe1270435e15910eb0135d1d2692e11c51b13a",
+        "utxoCommitment": "dee68f9dc4caa055b04ba08f76667039d337b46250cda7c344e3a53eda84753af352c64758c74a55b17a8c3df0827b539a58f76b5f2823c5b586cbe8494b8278",
+        "virtualDaa": 31819,
+        "nowDaa": 31820
+      },
+      "candidateBlue": 130052,
+      "candidateDaa": 31819,
+      "directParents": 1,
+      "parentsSha256": "a3b6f460b2cdbfb0180c40144da48b223d1e684ee3f44203068ea6842cd760c8",
+      "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+      "responses": 21,
+      "enrolled": false,
+      "miningAuthorized": 0,
+      "checks": [
+        {
+          "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "f919134c84c231cede0c043b8abfc38ccd3145d9f7447f0e1a6ecabc0969685a6fb05c80ff7c1070c2d81ec808a1969addf08d59e683f31c77d442d076d1aef3"
+        },
+        {
+          "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "e09221c6c3a3e2b00c1015bdb907b6d0c190177caafb14c3c1aa2dc940b4138c8fbc1c1d0d8214dcec963e5a85bd133277ec2def8a5e70e6d2c3b4de9c12d497"
+        },
+        {
+          "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "31475e91373fca93c9d16e55b2646fd473cf6b89296091d8d1753ae32952037eba96b402a3d65843f9e559fbd7e1b3200db9cb56a74346b00c8e98592c5a4b33"
+        },
+        {
+          "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "4b4e39cf1436f566601adf4f628a95e88fa856700b091fa5d976c1b0f154d2d8c2650d9d60dbb5ceb2be39f6aa7e4dafd2cf6ac22dcb661336fac91956671157"
+        },
+        {
+          "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "311fc94776d01979f181e00e61ffbbcea86264a58aad1abe5fa8304249f0427f913416ce6ca525bf6627504099cc4a03fc47c63598a2a9631cdb308b177d4192"
+        },
+        {
+          "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "3bb7b3251050d9c82f8f9ae645d20b96e27028184605acdec2ac8c229fac1078394f0b01df4b924fed92ab0406bd65fbfaa302ac687cc330012fcae8f7d43b15"
+        },
+        {
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "ef20f611240f39442295c041aa9fa8f0adaf78e814e81b04ff24aa3d9d46dcfc12e5c7d2b659bcfeafd1bea29d3a048464ea55f3e32971ee7d9ebe0f95c7e8f3"
+        }
+      ],
+      "captureSha256": "7181cd528b3ade0b3cd6f693c25cdc2751d6f1c9bb4fe0d703db56dd8e00a66f",
+      "auditSha256": "6c6e64b7586ae49d5cede515b3b1061641220b952e080fd079e0259999397282",
+      "submitted": false,
+      "producerHostIdentified": false,
+      "fromUtc": "2026-12-18T04:09:30.895212+00:00",
+      "untilUtc": "2026-12-18T04:09:35.010672+00:00"
+    },
+    {
+      "peers": 3,
+      "point": {
+        "block": "0c4dac78d14e07d078429d4cf28dcec6fb090dc361567e691fb2c05b042e3fdb8637c58f02fc69573b35d25541b14a74ba4d2606d025504664bcebb5b49db8c0",
+        "parent": "02735b6ea25c38873048eb2524e1914f052f41a3030bf58f11ec4ede0d5129fa51f3b99be81ccf84c984b51ea8cd251875b691442a681ad7d929d9118baae2fc",
+        "daa": 31822,
+        "blue": 130060,
+        "palwCommitment": "0e08ff9b30b279af4e5630177e48eac646dd9bd313f9b3e6343fd63333ce393ffbc145384abcffab0a63aa47150b79f7660930d2c2f77ff9aa108afffa5cfc1b",
+        "utxoCommitment": "84d919f02a1912202786937719798154e5196bd5e7cd27c87d51e69901854dc7ffefcaebba3006a8cd7006967b3cd2a8fe8936921141f72929cae78466ccee55",
+        "virtualDaa": 31822,
+        "nowDaa": 31823
+      },
+      "candidateBlue": 130061,
+      "candidateDaa": 31822,
+      "directParents": 1,
+      "parentsSha256": "70fa00fdff869a971ee1087a61dd8fff5e5c79f945efda5eac00ee6e6273e001",
+      "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+      "responses": 21,
+      "enrolled": false,
+      "miningAuthorized": 0,
+      "checks": [
+        {
+          "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "bce8cb04b9bdd0ba7dcfdf8ae056a2c3620f7208dd492fd0548db4c769655527e38d61d8dffaf1017d005c40371f03c44addf62c36f052158d9ec603b1234454"
+        },
+        {
+          "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "0f4ab85d2debe75c8fe899040dc952a90a6830df8f741fe6eff029118e4fad26a6dbdc3b9fef896d941ac91e8ea64a699d9e1dd1490cdb2e409ce71998055ea5"
+        },
+        {
+          "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "36a6f467297bed7670f7cdebed26116fa42818f4ceeba4f9ffe146303c066ab2b82481e72f5263a9c9c16c9b11860c433f014329bb0433489c98a6e7bcede167"
+        },
+        {
+          "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "f9cb5744ae4286c8e4e942a5d212e385eb7acbb497e7ec71d19e91bad269dccb3837f76c5c3db1f9c97f5f2f02c6fa7f0e0e536883d6c480e3e8cdb3b80b81fb"
+        },
+        {
+          "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "9d0b9a4a9707c888c6001bb14ab5a89f2d594120b6d3d7e4396badaf6e01056e573fdea671754d5bb9cd08544049a6f333b81f67fed148033cd386d463e565be"
+        },
+        {
+          "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "0b6e71ad05ee63c586f13463cb53712720c5c7ba963b4c3d6cf580cb5cb0f593273d6be3f0ee2bff2dc0db8c473b2ecbe44a71e72433be416c227d73ab40a956"
+        },
+        {
+          "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+          "observedHold": true,
+          "singleDenialControls": 3,
+          "templateDigest": "61500fbf18fcb9856fdcd15a7cf2eb760c0177d4dae8571197d04fa7b55e04e3d34669e211663cd35d893954a79c2047580d3fb21c2df5619ddcc8ba925bfd22"
+        }
+      ],
+      "captureSha256": "587d6c57ef35ad8168644f7e26708aa713fe9e263cf00d2fcad8264bd27342d2",
+      "auditSha256": "6c6e64b7586ae49d5cede515b3b1061641220b952e080fd079e0259999397282",
+      "submitted": false,
+      "producerHostIdentified": false,
+      "fromUtc": "2026-12-18T04:16:56.928327+00:00",
+      "untilUtc": "2026-12-18T04:17:03.157584+00:00"
+    }
+  ],
+  "bodyReplay": [
+    {
+      "daa": 31822,
+      "headerVersion": 2,
+      "rewardScriptMatched": true,
+      "roundTripMatched": true,
+      "serializedJsonBytes": 2034,
+      "template": "3936bfff48e4f25ddf417e76c5fbfbe580ec67507874e3d63930e8e597835cb993ac49fea1530a5e92e3e5b40c807147232319c07a8f8a3f40a9515b77a799d5",
+      "transactions": 1
+    },
+    {
+      "daa": 31822,
+      "headerVersion": 2,
+      "rewardScriptMatched": true,
+      "roundTripMatched": true,
+      "serializedJsonBytes": 2034,
+      "template": "9fb95e0c3d5fb5797a9a32abd5ee4b53a946df34718180678e9d51d61a0b327217855ebe9599494a797a495372759d5e33b75395d657ca7e47c5e43b5ee562a2",
+      "transactions": 1
+    },
+    {
+      "daa": 31822,
+      "headerVersion": 2,
+      "rewardScriptMatched": true,
+      "roundTripMatched": true,
+      "serializedJsonBytes": 2034,
+      "template": "51d91b697e0e5c8b04e5ebdadf4f0d8b038a1271aa23b7278f791b4e40899e87a666974f3159d12c60da74489501fddee213e471d78846d590fe0ff4b97e0233",
+      "transactions": 1
+    }
+  ],
+  "bodyAuditSha256": "ed288b7cfd85549b6e4a9ad00c1deca1d0222b9c147c7e28b0fa6787e5653437",
+  "bodySourceSha256": "2f599b6c84feeb7e65a8d3b0337d6227133b50f483ce81d9af2f690b30c2f5e1",
+  "realRelay": false,
+  "publicSigning": false,
+  "publicFinal": false,
+  "deployed": false
+}

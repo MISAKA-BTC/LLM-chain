@@ -1,0 +1,117 @@
+{
+  "publication": {
+    "repository": "MISAKA-BTC/LLM-chain",
+    "main": "8924d9f1a2d2dceaa5cdb6934d76b4991f155372",
+    "release": "https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc2",
+    "tag": "testnet12-ordinary-31560-rc2",
+    "source": "26398fcac8c839ce9d892dd6d7114d800e0df543",
+    "prerelease": true,
+    "publishedAt": "2026-12-18T06:55:02Z",
+    "manifestSha256": "0cc366d92d9a751dfa8f39222a4099055171979ab62ab1ce0c4ec61740143cf1",
+    "sumsSha256": "6bf45a6ee97458b7be8bee74b7c0f64c1214910b3979d687fafdbd44c6b2dd5f",
+    "downloadedAndMatched": 7,
+    "totalBytes": 425302862,
+    "intervalHours": 2
+  },
+  "tests": {
+    "source": "26398fcac8c839ce9d892dd6d7114d800e0df543",
+    "linuxRegression": 101,
+    "wallet": 72,
+    "smoke": {
+      "platform": "linux-x86_64",
+      "network": "testnet-12",
+      "consensus_params_fingerprint": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "fence_schedule": [
+        "750",
+        "1000",
+        "1300",
+        "1700",
+        "2000",
+        "3600",
+        "5300",
+        "5395",
+        "5490",
+        "5585",
+        "15500",
+        "18400",
+        "18640",
+        "22649",
+        "22760",
+        "22850",
+        "24618"
+      ],
+      "consensus_schedule_id": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "matches_release_json": true,
+      "problems": [],
+      "external_profile": {
+        "declarations_sha256": {
+          "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": "4ebc8f249632ef5a64893399c7c25cde260cb4b46418a51672f8b5c40f53394b",
+          "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": "806d26f2a7e1c5d31e1d649689814c7d3af0e72705bb3d7ce0cb8d540ada72f5",
+          "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": "516db5a3dad27337dc04a524d7fc17f2bdeaf0c423908603ef8393887eda388e"
+        },
+        "profile_sha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+      }
+    }
+  },
+  "publicFleet": {
+    "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+    "rc2Deployed": false,
+    "observedAt": "2026-12-18T07:01:13.289017+00:00",
+    "peers": 4,
+    "point": {
+      "block": "120aeffef7efd324094b172e9e4407764c281a0b636a08feef6c49cf1fa3b47e8e2d40d7bde125b77ee72d07a56916ebc56f61a38b118f6fdf937bb55957e97a",
+      "parent": "b4507d74290ce65a40481573470203ec272b41b9b765598d162095915e073306916164beab2bda6b45d4ea3232344fb30ec261c87fbd9ebafaf60633cee47680",
+      "daa": 31883,
+      "blue": 130261,
+      "palwCommitment": "89e9c672e6fe881e6487cacdf647d7f7500c06741c9a8907ddc460b4ed1552d3d4f582617cc254cd45e763bc89a0ecac2ec8d0fb4666cf46a665287a4b2a5889",
+      "utxoCommitment": "fb07be78ae2b88659fdc07799ee8c575e8bdd5e8e47205bfad06d50b1a17d5dc0fa37202c1ced8adf044bb08937901d955cc64a7cb10d3f01877323e6b65e11c",
+      "virtualDaa": 31883,
+      "nowDaa": 31884
+    },
+    "responses": 28,
+    "enrolled": false,
+    "miningAuthorized": 0
+  },
+  "guest": {
+    "logSha256": "2f07d8358fed9767169f9f5c0c56fd988965a681cf98e3f6af8a83435e11d8aa",
+    "firstRunSeconds": 201,
+    "exit": 0,
+    "peerCountSource": "getConnectedPeerInfo.peerInfo (two direct RPC samples, ignoring invalid infos counter)",
+    "samples": [
+      {
+        "count": 2,
+        "network": "testnet-12",
+        "daa": 0,
+        "synced": false
+      },
+      {
+        "count": 2,
+        "network": "testnet-12",
+        "daa": 0,
+        "synced": false
+      }
+    ],
+    "headersProofStarted": true,
+    "shutdown": "SIGTERM requested by test harness",
+    "declarationRefusedBeforeSync": "7d7e3d05",
+    "secondRunLimitSeconds": 3600,
+    "secondRunSample": {
+      "t": 100,
+      "synced": false,
+      "network": "testnet-12",
+      "blocks": 0,
+      "headers": 0,
+      "daa": 0,
+      "peers": 2
+    },
+    "fullSyncVerified": false
+  },
+  "localTemporaryTestCleanup": {
+    "name": "kaspa_consensus-84a80e319ce0fa92",
+    "size": 520103072,
+    "source": "ca3e25bf9cd7d2d348ee0b0e2e684f127c556f3a4214ae635d98fe4fb300bc56",
+    "before": 13323132928,
+    "sha256": "05b3078617b9dd7fad8bd7c633d49b1b2ddb3258a7825684b6d278662c12658d",
+    "after": 13860188160
+  }
+}

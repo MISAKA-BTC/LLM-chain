@@ -195,7 +195,10 @@ impl Exchange {
         for index in order {
             worker.role_cursor = index + 1;
             let name = &candidates[index];
+            let publication_generation = native.palw_producer_read_generation_v1();
             let Some(packet) = self.role_packet(worker, native, tip, import, &epoch, blue, seat, name)? else { continue; };
+            let clock = CandidateGuard::for_packet(&packet, publication_generation)?;
+            clock.check(native)?;
             let sources = if v7 {
                 let Some(pool) = fees.v7_role_sources.get(&(worker_policy, generation)) else { return Ok(None); };
                 Some(pool)
@@ -210,12 +213,14 @@ impl Exchange {
                 config.params.genesis.hash, config.params.consensus_params_id(), config.params.consensus_schedule_id(),
                 worker_policy, epoch.assignment, name, &packet, point, &entry, fees.cap, prepared.unsigned_transaction()))?;
             let daa = native.get_virtual_daa_score();
+            clock.check(native)?;
             policy.reserve(&fees.journal, config, autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
                 source_class, &prepared, tip, import, daa)?)?;
             let tx = action_journal::sign_once(&fees.journal, action, &binding, &format!("resident-role-funded-{action}.borsh"),
                 false, &prepared, &fees.payer, || {
                     handover_votes::current(native, tip, import)?;
                     check_role_source(native, point, &entry, spent)?;
+                    clock.check(native)?;
                     if native.get_virtual_daa_score() != daa
                     { return Err(io::ErrorKind::WouldBlock.into()); }
                     Ok(())
