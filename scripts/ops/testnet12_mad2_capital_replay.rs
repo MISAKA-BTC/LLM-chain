@@ -90,7 +90,11 @@ pub(super) fn exercise(params: &Params, header: &Value, s: &State, model: Hash64
         if checkpoint {
             let capital = query(params, &state, View::CapitalAssignment(bond));
             let reported = status(params, &state, model);
-            let allocation = query(params, &state, View::ModelAllocation(Some(model)));
+            // Before promotion the per-model query may legitimately have no row.
+            // Use the full allocation read and network policy as the producer does.
+            let allocation = kaspa_consensus_core::palw_user_status_v1::palw_model_allocation_with_network_v1(
+                &state, &b.state, None, daa + 1, Some(params),
+            ).unwrap();
             assert_eq!(capital["pendingPromotionDaa"], if daa < due { json!(due) } else { Value::Null });
             assert_eq!(reported["model"]["miningAuthorized"], true);
             let room = budget.model_block_room_v1(policy, &model, daa);
