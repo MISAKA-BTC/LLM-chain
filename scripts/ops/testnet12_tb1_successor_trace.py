@@ -161,6 +161,12 @@ def summarize(stats):
 
 def review(pages, extension, binary, profile):
     trace, blocks, checked, meta = capture(pages, extension, binary)
+    report = replay(pages, binary, profile, trace, blocks, checked, meta)
+    return dict(report, ordinary=read(E/"mad2-model-channels-360.json")["ordinary"],
+                trackedBalancesUnchanged=True, committeeRegistered=False, miningAuthorized=0)
+
+
+def replay(pages, binary, profile, trace, blocks, checked, meta, *, verify_clock=None):
     pin = read(E/"tb1-full-room-317.json")
     source = read(pages/"lead.json")
     require(sha256(profile.read_bytes()).hexdigest() == source["profileSha256"] == pin["profileSha256"]
@@ -184,13 +190,14 @@ def review(pages, extension, binary, profile):
             throughExpiry=check_windows(trace, merges, clocks, 0, plan, None, "full"),
             throughActivation=[successor_window(trace, merges, clocks, rounds, stride, service, n) for n in range(6)])
     clock = clocks.run(binary, profile, rates, width, record_slots=True, assess=evaluate)
+    if verify_clock is not None:
+        verify_clock(clocks.cases, clock)
     for trial in trials.values():
         for row in [trial["throughExpiry"], *trial["throughActivation"]]:
             summarize(row)
     return dict(**meta, headers=len(trace), bodies=len(checked), start=trace[0], end=trace[-1],
-                network="testnet-12", ordinary=read(E/"mad2-model-channels-360.json")["ordinary"],
+                network="testnet-12",
                 nativeSha256=sha256(binary.read_bytes()).hexdigest(), profileSha256=pin["profileSha256"],
-                trackedBalancesUnchanged=True, committeeRegistered=False, miningAuthorized=0,
                 traceSha256=digest(trace), checkedSha256=digest(checked), clock=clock, trials=trials,
                 scope="Ordinary history only. Conditional rejoin under fixed colors, order and timestamps. "
                       "Index 0 covers service start, 1..5 add successive PANEL cuts. No real duties or signatures.",

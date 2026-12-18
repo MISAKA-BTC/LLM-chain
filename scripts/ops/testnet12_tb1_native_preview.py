@@ -123,8 +123,12 @@ def stable_anchor(rpc, point):
 
 
 def sample(rpc, resources):
-    who, cp, parents = _pin(rpc)
-    point = dict(cp, **gate.IDENTITY)
+    return _sample(rpc, resources, gate.IDENTITY)
+
+
+def _sample(rpc, resources, identity):
+    who, cp, parents = _pin(rpc, identity)
+    point = dict(cp, **identity)
     cut = boundary(rpc)
     epoch = who["importEpoch"]
     require(cut["sink"] == cp["block"] and cut["virtualDaa"] == cp["virtualDaa"]
@@ -135,7 +139,7 @@ def sample(rpc, resources):
     trials = [preview(rpc, name, point, candidate, anchor, resources) for name in MODES]
     require(len({t["native"]["assignment"] for t in trials}) == len(MODES), "trial assignment collision")
     require(same(read_candidate(rpc, point, root, cut), candidate) and post_root(rpc, point, epoch) == root
-            and same(boundary(rpc), cut) and same(_pin(rpc), (who, cp, parents)), "changed TB1 preview")
+            and same(boundary(rpc), cut) and same(_pin(rpc, identity), (who, cp, parents)), "changed TB1 preview")
     return who, dict(point=point, candidate=candidate, stableAnchor=anchor, trials=trials)
 
 
@@ -144,10 +148,14 @@ def collect(peers):
     resources = inputs()
     with ThreadPoolExecutor(len(peers)) as pool:
         observations = list(pool.map(lambda rpc: sample(rpc, resources), peers))
+    return summarize(observations, resources)
+
+
+def summarize(observations, resources):
     first = observations[0][1]
-    require(len({who["peer"] for who, _ in observations}) == len(peers)
+    require(len({who["peer"] for who, _ in observations}) == len(observations)
             and all(same(first, row) for _, row in observations), "different TB1 preview peers or evidence")
-    return dict(**first, network="testnet-12", matchingPeers=len(peers), reviewedBindings=len(resources[1]),
+    return dict(**first, network="testnet-12", matchingPeers=len(observations), reviewedBindings=len(resources[1]),
                 bodyBytes=1708, manifestBytes=len(resources[0]), previewOnly=True, adopted=False,
                 suite=SUITE, execPolicy=EXEC, illustrativeExposureSompi=EXPOSURE, maxCandidates=MAXIMUM,
                 signingAuthorized=False, submitted=False, protectedMassConfirmed=False)

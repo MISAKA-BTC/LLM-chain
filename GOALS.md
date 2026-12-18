@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 03:29 JST**　[RC3の履歴再生と再照合](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-trace-456.json)。公開4台は選択DAA 32,133、Blue 131,043、追跡残高一致。初回委員未登録、採掘認可0/7。[次の統合配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)に初回登録の競合とTB1日程の検査を追加。
+
 **12月19日 03:19 JST**　[4台の初回登録・分岐・手数料照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-448.json)。RC3の選択DAA 32,129、委員未登録、認可0/7。 2件の手数料入力は未使用。後続の投票・有償運転は未成立。
 
 **12月19日 03:07 JST**　[4台の初回登録照合](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-dispatch-438.json)。RC3、選択DAA 32,124で委員未登録、採掘認可0/7。担保所有者4件の同意を確認。登録・同意取引をIBMに一度配置した後、別ノードが先に子を生成。両入力は未使用。再署名・再配置・再送なし。 最初の有償モデルの投票・採掘・決済・無人継続は未実証。
