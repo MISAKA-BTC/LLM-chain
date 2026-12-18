@@ -87,7 +87,21 @@
     },
     "probeSha256": "645a1859aeb06cf6c0c8896851226afadc0ea6d45bbef422f01989df59828fd9",
     "startedAtJst": "2026-12-18 09:53:16",
-    "commandExit": null
+    "commandExit": 0,
+    "logSha256": "2922e745557a88f1a95003c340357e181af03b5b6ac2bc3b614517e5dd5488f9",
+    "summaries": [
+      "test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 1236 filtered out; finished in 0.41s"
+    ],
+    "firstSubmissionTests": [
+      "test palw_heartbeat_miner::local_mad2::first_submission::tests::crash_before_child_pointer_and_parent_return_cannot_replace_intent ... ok",
+      "test palw_heartbeat_miner::local_mad2::first_submission::tests::partial_intent_or_dangling_link_is_never_a_fresh_permission ... ok",
+      "test palw_heartbeat_miner::local_mad2::first_submission::tests::pre_upgrade_pointer_holds_without_relying_on_local_body_status ... ok",
+      "test palw_heartbeat_miner::local_mad2::first_submission::tests::two_publishers_cannot_both_reserve_even_with_distinct_packet_names ... ok"
+    ],
+    "execution": [
+      "b342f8b98-enroll297-1797555196136988000-heartbeat Fri Dec 18 09:53:16 2026 20068130816",
+      "code 0 Fri Dec 18 10:08:37 2026 19406725120"
+    ]
   },
   "python": {
     "commit": "db309404b233a04e73feabb65b3fc0b2dfb3bda8",
