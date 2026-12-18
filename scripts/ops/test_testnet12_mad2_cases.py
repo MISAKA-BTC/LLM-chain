@@ -80,7 +80,11 @@ class EnrollmentCoverage(unittest.TestCase):
                 verify("combined-remote", log.encode())
 
     def test_combined_batches_preserve_the_previous_suite_and_run_each_case_once(self):
-        from testnet12_mad2_cases import CUTS, CUTS_SHA, INVENTORY, LINUX_SHA, MERGE, MERGE_SHA, REJOIN, REJOIN_SHA, QUORUM, QUORUM_SHA, RESTART, RESTART_SHA, ROLE, ROLE_SHA, pinned
+        from testnet12_mad2_cases import (
+            CUTS, CUTS_SHA, INVENTORY, LINUX_SHA, MERGE, MERGE_SHA, PHASE, PHASE_SHA,
+            QUORUM, QUORUM_SHA, REJOIN, REJOIN_SHA, RESTART, RESTART_SHA, ROLE, ROLE_SHA,
+            TEMPLATE, TEMPLATE_SHA, pinned,
+        )
         base = pinned(INVENTORY.with_name("linux-scope-286.json"), LINUX_SHA)
         combined = set(base["wallet"] + base["regression"])
         old = set(combined)
@@ -113,5 +117,8 @@ class EnrollmentCoverage(unittest.TestCase):
             self.assertTrue(set(cases) <= combined)
         for cases in pinned(REJOIN, REJOIN_SHA)["targets"].values():
             self.assertTrue(set(cases) <= combined)
-        self.assertEqual(len(combined), 325)
+        for cases in pinned(TEMPLATE, TEMPLATE_SHA)["targets"].values():
+            self.assertTrue(set(cases) <= combined)
+        self.assertEqual(len(combined), 327)
+        self.assertEqual(len(combined), pinned(PHASE, PHASE_SHA)["combinedDistinct"])
         self.assertTrue(prior_names() < combined)

@@ -1,0 +1,262 @@
+{
+  "source": "c8f0f051d2faa632121237d0a37c6f243a0d2523",
+  "profile": "7ad4e4638",
+  "userPermission": "Testnet12 standing authorization in AGENTS.md at 5f34438c1b",
+  "observedJst": "2026-12-18T15:34:55+09:00",
+  "published": false,
+  "submitted": false,
+  "signed": false,
+  "followupJst": "2026-12-18T15:37:22+09:00",
+  "followup": {
+    "peers": 4,
+    "point": {
+      "block": "ac691ce200459e2b9d275cbaab59db8b53b908efafda564abc822d76687270b53866d1ce59fc3e959fd8e7f1a479db0b63ed34388cc218382a8b5bd848664d31",
+      "parent": "dcca2bb4e0f363e079725bc3686d8dc694bf5f95f7ee7618393593e1ee476da7cad5f1038ff3db65c60d4687e8bb7175253e30575ce893e82691826d3edf40ba",
+      "daa": 31874,
+      "blue": 130232,
+      "palwCommitment": "b7003c37d9be0a609e454af07b515857cff33cfa0346984ce73fbb622c1694391d11bcbdbf7bd779c4d101d334ce6b78f65a5b77b493a44241005dc598fdadf7",
+      "utxoCommitment": "598521205966e50da12d747984cb440b1154fafa14f6aed077ee2096c14b05a94c99999345c9e65460ec0a3f3f73da977cb4625b7ba2fc57fe46faf9a832e0bb",
+      "virtualDaa": 31875,
+      "nowDaa": 31875
+    },
+    "candidateBlue": 130234,
+    "candidateDaa": 31875,
+    "directParents": 2,
+    "parentsSha256": "6e4e6f2669a32f85ad5c2b58eb5459425e9ba22e0787c6c078b280e7bb37924b",
+    "bond": "e3469ff8784c15881cf267c3d4f91d95d4fa40eb93ec5f32293e3983848f7c4dff6de690b09c0d6c218970defe5f47769fafb6a88f6e51972c5f8839483d0209:0",
+    "responses": 28,
+    "enrolled": false,
+    "miningAuthorized": 0,
+    "checks": [
+      {
+        "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "bb904dcf266620a45bdfe292e1e982282820c12bdaffafd36440b2dc601be5d24f99e6a8564fd198b182a3bc02b92bfb497c46054e0927271bda46a0002a6d3c"
+      },
+      {
+        "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "7ebb2d5e956a1ef6245100c0b955e6e2c7d5ebd8a9cbcbbc6518b635d65257abd2556d34faa0ee630acc9cd7e332e376b891223e4ab730117ebcc06092c7bdca"
+      },
+      {
+        "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "951a1287e19f988589174991b2b06991940ec5da4adb5980c30aebd94c282a4166f11526b6c5757e92349b0b11105a1cbe68d7adc099a936f83ad12fc0a074dd"
+      },
+      {
+        "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "59579fa4f2a11408aa0805bbb7599894ed1308390f301b3f9010a93debbbc34a02bb009a936c70834174a05cb030e40dab69b76bcacd8cb1bb768861fb6aa3aa"
+      },
+      {
+        "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "68249fc8df5dc2fac357de5c230967c1d24a5d8e35f9ec39c5c31d64b0cdf460f30d1e66425e5e7db601cf3632ddda9c1b9fc791e91b67a23fd599885be21c43"
+      },
+      {
+        "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "e611be8ea1d345e370be7d91478e33ccecbd4944ba6a87f72ac9020f33157a4c579c70cadd40193ecab722e3f720930f51257442ad08c6d531c5ca1fb49b2001"
+      },
+      {
+        "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+        "observedHold": true,
+        "singleDenialControls": 4,
+        "templateDigest": "e4ed5cbedfa68c4e4ffbdabb1c90a49cfedbd66938c5d9aa0d6690b823b83f82b5cb2c6e939f0eca278a73d4e9ff70e24798a8d24925497d04f81afe3ca650a2"
+      }
+    ],
+    "captureSha256": "f62caca1b5af6bb64a029983cda3e7d98f3a8c81c76f172b2495a031e501d331",
+    "auditSha256": "60dc20fd99bcd23acd0890f5500f01939260dc749c8679bf639519007e65a8c7",
+    "submitted": false,
+    "producerHostIdentified": false
+  },
+  "ownerCheck": {
+    "child": {
+      "block": "dcca2bb4e0f363e079725bc3686d8dc694bf5f95f7ee7618393593e1ee476da7cad5f1038ff3db65c60d4687e8bb7175253e30575ce893e82691826d3edf40ba",
+      "parent": "1fc7b48229671a4515982911985e63fc90a9b0d7e6c5b643ba8b55eb9401a5fee98fa827935ac6434dc4ef922a646aeaa2bc1b6c67cafa75dd324ca0484a4c2e",
+      "daa": 31874,
+      "blue": 130230,
+      "palwCommitment": "8a626d6a8d445de927e0ba00dc362a33bf688841b7138b06e042d3a4fb19be98bfe0515aac219eec50c554da2008a34cff5e3bb7049df58adb52926487a53a28",
+      "utxoCommitment": "598521205966e50da12d747984cb440b1154fafa14f6aed077ee2096c14b05a94c99999345c9e65460ec0a3f3f73da977cb4625b7ba2fc57fe46faf9a832e0bb"
+    },
+    "parent": {
+      "block": "1fc7b48229671a4515982911985e63fc90a9b0d7e6c5b643ba8b55eb9401a5fee98fa827935ac6434dc4ef922a646aeaa2bc1b6c67cafa75dd324ca0484a4c2e",
+      "parent": "7c3cb2db5d560e1c7900a7f21101ec2d41591bd2728e122f28536e2923822af63850254fbc512af06b95bbbf675c6f04e246e4881dbbc61c5ba1ef9ac4c3fc56",
+      "daa": 31873,
+      "blue": 130229,
+      "palwCommitment": "8e65ac533f98a2f1b31771b8577b4cf0a202d4312a97b45182521746e25de1a13d2dff5f3f665a049af90d3a79a3f8e544e9869f0e9f4625293943f5ece9695b",
+      "utxoCommitment": "598521205966e50da12d747984cb440b1154fafa14f6aed077ee2096c14b05a94c99999345c9e65460ec0a3f3f73da977cb4625b7ba2fc57fe46faf9a832e0bb"
+    },
+    "peers": 4,
+    "ownerOperatorMatches": 4,
+    "nativeBindingDigest": "e3f7c00c10dc326606bf6e69f23593ec4c25c685ec1cfe29c01e851b6d1e3866",
+    "bondRoot": "f6c1c51c3fea0d818ba3ae75160b40ffe567c4c59577d3c10e04874c607ecef0d5d6a615bec0805e685e60265627fe9ef1a5bee3c7407f693bbb5f5874c7711b",
+    "mad2History": {
+      "authority": 0,
+      "registration": 0,
+      "boundary": 0,
+      "generation": 0,
+      "opening": 0,
+      "seat": 0,
+      "due": 0,
+      "activity": 0
+    },
+    "publicOwnerConsentObserved": false
+  },
+  "captureSha256": "bf054f9f801075250f7a026092851853c4c54e738b3544e7646e547d86b546da",
+  "paid135M": {
+    "observation": {
+      "observedFrom": "2026-12-18T06:34:38.471711+00:00",
+      "observedUntil": "2026-12-18T06:34:55.037588+00:00",
+      "peers": 4,
+      "captureSha256": "332d03061d7f8ec4fd7fcf7de4fd68fc754be78acb9649879effa8fe971daac8",
+      "point": {
+        "block": "dcca2bb4e0f363e079725bc3686d8dc694bf5f95f7ee7618393593e1ee476da7cad5f1038ff3db65c60d4687e8bb7175253e30575ce893e82691826d3edf40ba",
+        "parent": "1fc7b48229671a4515982911985e63fc90a9b0d7e6c5b643ba8b55eb9401a5fee98fa827935ac6434dc4ef922a646aeaa2bc1b6c67cafa75dd324ca0484a4c2e",
+        "daa": 31874,
+        "blue": 130230,
+        "palwCommitment": "8a626d6a8d445de927e0ba00dc362a33bf688841b7138b06e042d3a4fb19be98bfe0515aac219eec50c554da2008a34cff5e3bb7049df58adb52926487a53a28",
+        "utxoCommitment": "598521205966e50da12d747984cb440b1154fafa14f6aed077ee2096c14b05a94c99999345c9e65460ec0a3f3f73da977cb4625b7ba2fc57fe46faf9a832e0bb",
+        "virtualDaa": 31874,
+        "nowDaa": 31875
+      },
+      "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "registeredTir": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+      "directAttemptExposureSompi": 320085221019,
+      "commonCandidatesAtExposure": 24,
+      "unspentCoveringCollateral": 25,
+      "registeredOwnerShortfallSompi": 100000000,
+      "waitingForAuthority": 24,
+      "committeeBondsInPool": 4,
+      "otherBonds": 20,
+      "otherBondsWithSeparateOwnerAndOperator": 20,
+      "distinctOtherOwnerKeys": 20,
+      "allocationEpoch": 18,
+      "nextEpochDaa": 32080,
+      "activeAssignmentsAmongObserved": 0,
+      "pendingAssignmentsAmongObserved": 0,
+      "readyNow": 0,
+      "diagnosticOnly": true,
+      "operatorIndependenceVerified": false
+    },
+    "selectedChild": "ac691ce200459e2b9d275cbaab59db8b53b908efafda564abc822d76687270b53866d1ce59fc3e959fd8e7f1a479db0b63ed34388cc218382a8b5bd848664d31",
+    "childDaa": 31874,
+    "childBlue": 130232,
+    "copies": 4,
+    "verifiedBonds": 25,
+    "operatingConditions": {
+      "fastJobProfile": false,
+      "gc2Manifest": false,
+      "gc2PublicActivation": false,
+      "leases": 0,
+      "nonCommitteeChecked": 20,
+      "nonCommitteePositive": 19,
+      "nonCommitteeSampleFull": 19,
+      "paidRegistrationTarget": true,
+      "pendingFastJobs": 0,
+      "postFinalPolicy": true,
+      "roleLeasesAtNextDaa": 0,
+      "tb1BootstrapPlan": true,
+      "tb1CommonRoles": true,
+      "tb1InitialRecoveryRecorded": false,
+      "tb1PanelPolicy": true,
+      "tb1RecoveryEnabled": true,
+      "winnerServiceCapacity": true
+    },
+    "auditSha256": "6a74832f69c19b4553a7647f93da9c472892149181cc1198073d972a361ee118",
+    "nativeInputSha256": "f2469ce62517ebe0b974a5d4d3ebae4debc6c5951bd8d3b2bc8f5ca816556f59",
+    "profileSha256": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+  },
+  "mac": {
+    "command": [
+      "cargo",
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "check",
+      "--locked",
+      "--offline",
+      "-j2",
+      "-p",
+      "kaspa-consensus-core",
+      "-p",
+      "kaspa-consensus",
+      "-p",
+      "kaspad",
+      "-p",
+      "misaka-cli",
+      "--features",
+      "kaspad/evm",
+      "--lib",
+      "--bins",
+      "--tests"
+    ],
+    "exitCode": 0,
+    "logSha256": "cf2bc4d9772729899f0a05edec01b0d236e9a19ddaed56448d6c28e9f4d69ede",
+    "clockUnit": 2,
+    "cliExtracted": 2,
+    "pythonTB1": 62,
+    "pythonInventoryConsentProducer": 23,
+    "linuxPlannedDistinct": 327
+  },
+  "replay": {
+    "traceSha256": "4ef77ebbf917772cb0e7d0ce5418ee23c29aa8d4c320d2ced9e31a63e59cb807",
+    "selectedRows": 617,
+    "trials": [
+      {
+        "plan": "doubleBlue",
+        "purpose": "EXEC",
+        "blueWindowPairs": 51569,
+        "tooLate": 9831,
+        "tooLateReady": 7336
+      },
+      {
+        "plan": "doubleBlue",
+        "purpose": "PANEL",
+        "blueWindowPairs": 92258,
+        "tooLate": 0,
+        "tooLateReady": 0
+      },
+      {
+        "plan": "doubleBlue",
+        "purpose": "ROLE",
+        "blueWindowPairs": 5318,
+        "tooLate": 0,
+        "tooLateReady": 0
+      },
+      {
+        "plan": "lead",
+        "purpose": "EXEC",
+        "blueWindowPairs": 28418,
+        "tooLate": 0,
+        "tooLateReady": 0
+      },
+      {
+        "plan": "lead",
+        "purpose": "PANEL",
+        "blueWindowPairs": 47247,
+        "tooLate": 0,
+        "tooLateReady": 0
+      },
+      {
+        "plan": "lead",
+        "purpose": "ROLE",
+        "blueWindowPairs": 7071,
+        "tooLate": 0,
+        "tooLateReady": 0
+      }
+    ],
+    "basis": "For each origin and later parent-child pair, test the signed relative phase interval against both Blue scores and apply the candidate DAA. Overlapping simulations only. No selected cut, full schedule, signature or submission inferred."
+  }
+}
