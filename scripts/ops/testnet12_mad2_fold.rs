@@ -27,6 +27,42 @@ pub(super) fn fold(
     let timestamp = header["timestamp"].as_u64().unwrap();
     let mut x = PalwTransitionExtrasV1::default();
     let profile = p.public_model_profile_at(d).unwrap();
+    // Mirror VirtualProcessor::palw_kernel_route_extras_at for the pinned public
+    // preset. A heartbeat alone does not exercise creation of the authority rows.
+    use kaspa_consensus_core::config::params::ForkActivation;
+    let scheduled = |f: &ForkActivation| *f != ForkActivation::never();
+    let active = |f: &ForkActivation| scheduled(f) && f.is_active(d);
+    let route = p.palw_probabilistic_constraints_v1.filter(active).expect("public kernel route");
+    assert_eq!(route.daa_score(), 18400);
+    assert!(p.palw_panel_free_v1.as_ref().is_none_or(|f| !scheduled(&f.activation)));
+    let mut ruleset = [0; 64];
+    ruleset[..32].copy_from_slice(&p.consensus_identity_id().as_bytes());
+    x.kernel_route = Some(kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+        network_domain: kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(b"testnet-12", Some(p.genesis.hash)),
+        ruleset_digest: Hash64::from_bytes(ruleset),
+        chain_genesis: p.genesis.hash,
+        attested_artifacts: vec![],
+        max_adjudications_per_block: None,
+        test_admitted_classes: vec![],
+        opv: None,
+        typed_roots: p.palw_typed_roots_v1.filter(scheduled).map(|f| f.daa_score()),
+        beacon_source: p.palw_beacon_source_opt_in_v1.filter(|f| active(&f.activation)),
+        beacon_source_fee: p.palw_beacon_source_fee_v1.filter(|f| active(&f.activation)),
+        // All execution and native carriage lanes here require the absent OPV policy.
+        funded_execution: None,
+        stage_execution: None,
+        native_final: None,
+        stage_execution_v28: None,
+        native_execution39: None,
+        native_mining39: None,
+        native_carriage_mass: None,
+        native_carriage_service: None,
+        provider_court: p.palw_provider_court_v1.filter(active).map(|f| f.daa_score()),
+        commitment_scope: p.palw_court_commitment_scope_v1_fence().filter(active).map(|f| f.daa_score()),
+        verifier_pay: p.palw_verifier_pay_v1.filter(scheduled).map(|f| f.daa_score()),
+        model_refutation_seal: p.palw_model_refutation_seal_v1.filter(active).map(|f| f.daa_score()),
+        window_class_v37: p.palw_window_class_v37.filter(active).map(|f| f.daa_score()),
+    });
     x.mad2_first_activation = p.palw_mad2_first;
     x.private_common_admission = p.palw_common_admission_active_at(d);
     x.testnet_common_tb1 = x.private_common_admission && p.palw_common_recovery_active_at(d) && p.palw_tb1_common_roles_active_at(d);
