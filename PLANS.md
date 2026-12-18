@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 08:51 JST**　7ee46d495e・892ae0b1a2を次回候補に追加。初回登録、TB1の日程、旧モデル対応を引き続き確認する。[EXEC・PANELの検査](docs/maintenance/testnet12-palw-sessions-1218.md#exec595)と[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit591)。
+
 **12月19日 08:41 JST**　残りのLinuxビルド・4台配備は各2回目標、分割時は各3〜4回。登録収録・世代交代・旧モデル移行の確認後に候補を固定。[次回候補と残りの配備](docs/maintenance/testnet12-palw-sessions-1218.md#close590)と[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit588)。
 
 **12月19日 08:28 JST**　次の統合候補に通常搬送の子の記録保全229cfa22c2とモデル投票前の照合9ac56d3612を追加。元の初回登録とTB1の世代交代は未解決。[登録の追跡とモデル署名前の照合](docs/maintenance/testnet12-mad2-first-1217.md#prior585)。
