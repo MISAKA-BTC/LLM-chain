@@ -124,7 +124,8 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, s: &Value, committee:
     let baseline = preview(p, state, &coins, seats4, keys4, TestClock::Capacity);
     let paid = preview(p, state, &coins, seats4, keys4, TestClock::Paid);
     let wide = preview(p, state, &coins, seats4, keys4, TestClock::DoubleBlue);
-    json!({"preview":baseline,"paidPreview":paid,"doubleBluePreview":wide,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
+    let compact = preview(p, state, &coins, seats4, keys4, TestClock::Compact);
+    json!({"compactPreview":compact,"preview":baseline,"paidPreview":paid,"doubleBluePreview":wide,"ruleset":rules,"mad2Sompi":MAD2,"illustrativeTb1Sompi":TB1,"perSeatSompi":MAD2+TB1,
         "ordersPerClock":2,"seats":seats,"actualReservations":0})
 }
 
@@ -133,6 +134,7 @@ enum TestClock {
     Capacity,
     Paid,
     DoubleBlue,
+    Compact,
 }
 
 // Unsigned historical preview only. The synthetic anchor, suite and non-PANEL
@@ -192,7 +194,15 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
     // DAA. Only the synthetic offsets change. Never rescale selected scores.
     let paid = test_clock != TestClock::Capacity;
     let scale = if test_clock == TestClock::DoubleBlue { 2 } else { 1 };
-    let schedule = if paid {
+    // Shorten only VSS preparation to 64+24+24+24 Blue. Keep every
+    // Ready, freeze, DAA, carrier and funding constraint of Paid unchanged.
+    let schedule = if test_clock == TestClock::Compact {
+        [
+            ([232, 296, 320, 344, 368, 392], 198, 205),
+            ([56, 120, 144, 168, 192, 410], 207, 215),
+            ([448, 512, 536, 560, 584, 608], 312, 344),
+        ]
+    } else if paid {
         [
             ([208, 272, 304, 336, 368, 392], 198, 205),
             ([32, 96, 128, 160, 192, 410], 207, 215),
@@ -232,6 +242,35 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
         if fits(mid) { lo = mid } else { hi = mid }
     }
     terms.max_candidates = lo;
+    let mut continuation = Value::Null;
+    if test_clock == TestClock::Compact {
+        use kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening;
+        let mut template = ScheduleOpening { rounds: plan.rounds.clone(), blue_stride: 736, daa_stride: 368 };
+        template.rounds[2].freeze_policy = Hash64::default();
+        let opening = template.next().unwrap();
+        let successor = CommonRoleTerms {
+            next_schedule: opening.commitment(),
+            service_from_daa: d + 368,
+            service_until_exclusive: d + 736,
+            evidence_until_exclusive: d + 880,
+            ..terms.clone()
+        };
+        let (second, second_terms) = opening.successor(&successor).unwrap();
+        assert!(second.successor(&second_terms).is_some());
+        assert!(second.successor(&successor).is_none());
+        plan.rounds[2].freeze_policy = successor.policy_root();
+        terms.next_schedule = CommonRecovery::schedule(&plan);
+        let bytes = borsh::to_vec(&opening).unwrap();
+        assert_eq!(bytes.len(), 400);
+        continuation = json!({
+            "originDaa":d, "originBlue":b, "initialPolicies":plan.rounds.each_ref().map(|r| r.freeze_policy),
+            "openingHex":bytes.iter().map(|v| format!("{v:02x}")).collect::<String>(),
+            "terms":{"next_suite":successor.next_suite,"next_schedule":successor.next_schedule,
+                "service_from_daa":successor.service_from_daa,"service_until_exclusive":successor.service_until_exclusive,
+                "evidence_until_exclusive":successor.evidence_until_exclusive,"exposure_sompi":successor.exposure_sompi,
+                "max_candidates":successor.max_candidates}
+        });
+    }
     let request = CommonRecovery {
         genesis: p.genesis.hash,
         ruleset: authorized_ruleset(p).unwrap(),
@@ -322,7 +361,11 @@ fn preview(p: &Params, state: &PalwChainStateV2, coins: &BTreeMap<&str, u64>, se
             "releaseFromDaa":r.release_from_daa-d,"deadlineExclusiveDaa":r.deadline_exclusive_daa-d});
         phases[*purpose] = json!(policy.phases[i]);
     }
-    json!({"paidLimits":{"finalDaa":width,"adjudicationDaa":hard,"panelCanOpenByLatestFinal":paid},
+    let mut result = json!({"paidLimits":{"finalDaa":width,"adjudicationDaa":hard,"panelCanOpenByLatestFinal":paid},
         "serviceUntilExclusive":request.terms.service_until_exclusive-d,"syntheticSchedule":true,"relativeRounds":rounds,"stagePolicy":policy.id(),"phases":phases,"partition":policy.partition,"actualAnchorChecked":false,"sameRulesetAndApprovalId":true,
-        "maxCandidatesWithin4096":lo,"profilesChecked":2,"positiveCases":4,"negativeCases":24,"overlapRejected":true})
+        "maxCandidatesWithin4096":lo,"profilesChecked":2,"positiveCases":4,"negativeCases":24,"overlapRejected":true});
+    if !continuation.is_null() {
+        result["continuation"] = continuation;
+    }
+    result
 }
