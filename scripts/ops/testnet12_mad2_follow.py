@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from hashlib import sha256, sha3_512
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import struct
@@ -272,12 +274,66 @@ def registration_pair(peer, receipt, accepted, stage, opening, manifest):
     require(len(found) == 2, "incomplete_first_pair")
     pair, inputs = zip(*(found[data] for data in expected))
     require(len(set(inputs)) == 2 and bonds.isdisjoint(inputs), "reused_first_fee_or_service_bond")
-    return dict(enrollmentId=pair[0], consentId=pair[1], feeInputSha256=[sha256(i.encode()).hexdigest() for i in inputs],
+    hashes = {tx["verboseData"]["transactionId"]: tx["verboseData"].get("hash") for tx in txs}
+    return dict(transactionHashes=[hashes[t] for t in pair], enrollmentId=pair[0], consentId=pair[1], feeInputSha256=[sha256(i.encode()).hexdigest() for i in inputs],
                 openingSha256=sha256(opening).hexdigest(), manifestSha256=SERVICE_MANIFEST,
                 matchedSeats=len(bonds), ownerSignaturesIndependentlyVerified=False)
 
 
-def registration_evidence(peer, receipt, rows, stage, cp, *, owner_stage_id=None):
+def load_intent(path, pinned_sha256, packet_blake2b, epoch):
+    def open_record(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", opener=open_record) as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "invalid first submission file")
+        return read_intent(stream.read(8193), pinned_sha256, packet_blake2b, epoch)
+
+
+def read_intent(raw, pinned_sha256, packet_blake2b, epoch):
+    """Decode the local heartbeat reservation, never an authorization to retry."""
+    require(0 < len(raw) <= 8192 and sha256(raw).hexdigest() == pinned_sha256, "wrong first submission digest")
+    record = json.loads(raw.decode("utf8"), object_pairs_hook=gate.unique_object)
+    require(type(record) is dict and set(record) == {"version", "enrollment", "child", "importEpoch", "packetBlake2b"}
+            and uint(record["version"]) and record["version"] == 1 and gate.digest64(record["child"])
+            and uint(epoch) and uint(record["importEpoch"]) and record["importEpoch"] == epoch
+            and gate.digest64(packet_blake2b) and record["packetBlake2b"] == packet_blake2b, "wrong first submission")
+    item = record["enrollment"]
+    require(type(item) is dict and set(item) == {"stageId", "parent", "reviewedParent", "marker", "deadlineExclusive",
+            "transactionIds", "transactionHashes", "feeInputs"} and uint(item["deadlineExclusive"])
+            and all(gate.digest64(item[k]) for k in ("stageId", "parent", "reviewedParent", "marker"))
+            and len({item["parent"], item["reviewedParent"], record["child"]}) == 3, "invalid enrollment record")
+    for field in ("transactionIds", "transactionHashes"):
+        values = item[field]
+        require(type(values) is list and len(values) == 2 and all(map(gate.digest64, values))
+                and values[0] != values[1], "invalid first transaction pair")
+    fees = item["feeInputs"]
+    require(type(fees) is list and len(fees) == 2 and all(type(row) is dict
+            and set(row) == {"transactionId", "index"} and gate.digest64(row["transactionId"]) for row in fees)
+            and point(fees[0]) != point(fees[1]), "invalid first submission inputs")
+    return dict(record, sha256=pinned_sha256)
+
+
+def reconcile(peer, cp, receipt, original, authority, pair, submission):
+    item = submission["enrollment"]
+    require(receipt["block"] == submission["child"] and receipt["parent"] == item["parent"]
+            and selected(peer, item["parent"])["parent"] == item["reviewedParent"]
+            and original["stageId"] == item["stageId"] and original["serviceEnd"] == item["deadlineExclusive"]
+            and authority[64:128].hex() == item["marker"], "different first submission lineage")
+    inputs = [point(row) for row in item["feeInputs"]]
+    require([pair["enrollmentId"], pair["consentId"]] == item["transactionIds"]
+            and pair["transactionHashes"] == item["transactionHashes"]
+            and pair["feeInputSha256"] == [sha256(i.encode()).hexdigest() for i in inputs],
+            "different signed first submission")
+    reply = peer.call("getPalwAcceptanceReads", dict(reserveBlocks=[], outpoints=inputs))
+    coins = reply["outpoints"]
+    require(reply["available"] is True and reply["sink"] == cp["block"] and uint(reply["virtualDaa"])
+            and reply["reserveBalances"] == [] and [c["outpoint"] for c in coins] == inputs
+            and all(c["present"] is False for c in coins), "unresolved first submission inputs")
+    return dict(intentSha256=submission["sha256"], virtualDaa=reply["virtualDaa"],
+                feeInputsAbsent=True, resendAuthorized=False)
+
+
+def registration_evidence(peer, receipt, rows, stage, cp, *, owner_stage_id=None, submission=None):
     child, accepted = accepted_child(peer, receipt)
     require(child["blue"] < cp["blue"] or child["block"] == cp["block"], "acceptance_beyond_observation")
     committed = read_committed_court_rows(peer, dict(child, parentStateRoot=child["palwCommitment"]))
@@ -298,14 +354,25 @@ def registration_evidence(peer, receipt, rows, stage, cp, *, owner_stage_id=None
         from testnet12_mad2_consent import audit
         require(owner_stage_id == first_view["stageId"], "different original boundary")
         pair.update(audit(peer, receipt, stage, manifest_bytes, manifest, committed[opening], operators, committed))
+    if submission is not None:
+        require(owner_stage_id is not None and pair["ownerSignaturesIndependentlyVerified"] is True,
+                "first submission requires original owner checks")
+        pair["submission"] = reconcile(peer, cp, receipt, first_view, committed[gate.MAD2_EXACT["authority"]],
+                                       pair, submission)
+    else:
+        pair.pop("transactionHashes")
     return dict(serviceOperators=operators, releaseDaa=release, acceptedAt=child["block"],
                 registrationRoot=child["palwCommitment"], **pair)
 
 
-def collect(peers, identity, stage, models, *, owner_stage_id=None):
+def collect(peers, identity, stage, models, *, owner_stage_id=None, submission=None):
     if owner_stage_id is not None:
         require(stage is not None and sha3_512(DOMAIN + encoded(stage)).hexdigest() == owner_stage_id,
                 "wrong owner review boundary")
+
+    if submission is not None:
+        require(owner_stage_id is not None and submission["enrollment"]["stageId"] == owner_stage_id,
+                "missing or changed first submission boundary")
 
     def inspect(peer, cp, parent, rows):
         view = history(rows, stage, parent["daa"])
@@ -318,14 +385,21 @@ def collect(peers, identity, stage, models, *, owner_stage_id=None):
             require(edge["block"] == cp["block"] and cp["parent"] == stage["adoption_anchor"]["block"],
                     "unexpected_crossing_tip")
             view["phase"] = "awaiting_child_of_crossing"
+        if submission is not None:
+            require(view["phase"] == "registered", "first submission unresolved; preserve inputs and do not retry")
         if view["phase"] == "registered":
             receipt = selected(peer, view["registrationBlock"])
             require(receipt["daa"] == view["registrationDaa"] and receipt["blue"] <= parent["blue"],
                     "wrong_registration_block")
-            view["pair"] = registration_evidence(peer, receipt, rows, stage, cp, owner_stage_id=owner_stage_id)
+            view["pair"] = registration_evidence(peer, receipt, rows, stage, cp, owner_stage_id=owner_stage_id,
+                                                  submission=submission)
         return dict(history=view, crossing=edge)
 
-    return collect_four(peers, identity, models, inspect, stage)
+    report = collect_four(peers, identity, models, inspect, stage)
+    if submission is not None:
+        require(report["history"]["pair"]["submission"]["virtualDaa"] == report["before"]["nodes"][0]["virtualDaa"],
+                "first submission input clock changed")
+    return report
 
 
 def collect_four(peers, identity, models, inspect, stage=None):
@@ -381,15 +455,27 @@ def main():
     parser.add_argument("--successor", type=Path)
     parser.add_argument("--successor-sha256")
     parser.add_argument("--owner-stage-id", help="independent FirstEnrollmentV1 ID for signature and lot checks")
+    parser.add_argument("--first-submit", type=Path)
+    parser.add_argument("--first-submit-sha256")
+    parser.add_argument("--packet-blake2b")
+    parser.add_argument("--submit-epoch", type=int)
     parser.add_argument("--model-id", action="append", required=True)
     parser.add_argument("--ports", type=int, nargs=4, required=True)
     args = parser.parse_args()
     require(len(set(args.ports)) == 4 and all(0 < port < 65536 for port in args.ports), "invalid_ports")
     identity, stage = check_inputs(args.original.read_bytes(), args.native.read_bytes(), args.native_sha256,
                                    args.successor.read_bytes() if args.successor else None, args.successor_sha256)
+    submission = None
+    pins = args.first_submit, args.first_submit_sha256, args.packet_blake2b, args.submit_epoch
+    if any(pin is not None for pin in pins):
+        require(all(pin is not None for pin in pins) and args.owner_stage_id, "incomplete submission pins")
+        submission = load_intent(*pins)
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=p, timeout=120))) for p in args.ports]
-        report = collect(peers, identity, stage, args.model_id, owner_stage_id=args.owner_stage_id)
+        report = collect(peers, identity, stage, args.model_id, owner_stage_id=args.owner_stage_id,
+                         submission=submission)
+    if submission is not None:
+        require(load_intent(*pins) == submission, "changed first submission record")
     print(json.dumps(dict(report, nativeSha256=args.native_sha256, successorSha256=args.successor_sha256),
                      sort_keys=True, allow_nan=False))
 

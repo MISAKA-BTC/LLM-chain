@@ -1,6 +1,10 @@
 """Reconstruct first-enrollment observations without signing or submitting any transaction."""
 from copy import deepcopy
-from hashlib import sha3_512
+from hashlib import sha256, sha3_512
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import struct
 import unittest
 from unittest.mock import Mock, patch
@@ -61,7 +65,8 @@ class RegistrationReceipt(unittest.TestCase):
         self.path = dict(removedChainBlockHashes=[], addedChainBlockHashes=[self.child["block"]],
                          acceptedTransactionIds=[self.group])
         self.txs = [dict(inputs=[dict(previousOutpoint=dict(transactionId="08"*64, index=i))],
-                         verboseData=dict(transactionId=self.ids[i], blockHash=self.parent["block"]),
+                         verboseData=dict(transactionId=self.ids[i], blockHash=self.parent["block"],
+                                          hash=("ad" if i == 0 else "bc")*64),
                          subnetworkId="4b" + "00"*19, payload=payload)
                     for i, payload in enumerate([manifest["mad2EnrollmentPayloadHex"], (b"MAD2BD01"+consent).hex()])]
         self.body = dict(transactions=self.txs, header=dict(hash=self.parent["block"], daaScore=cut+1, blueScore=60002),
@@ -75,6 +80,79 @@ class RegistrationReceipt(unittest.TestCase):
              patch.object(follow, "read_committed_court_rows", return_value=self.rows):
             return follow.registration_evidence(peer, self.parent, self.latest, self.stage, self.child)
 
+    def intent(self):
+        head = self.rows[gate.MAD2_EXACT["authority"]]
+        return dict(version=1, child=self.parent["block"], importEpoch=0, packetBlake2b="a1"*64,
+                    enrollment=dict(stageId=sha3_512(follow.DOMAIN + follow.encoded(self.stage)).hexdigest(),
+                                    marker=head[64:128].hex(), reviewedParent="11"*64, parent=self.parent["parent"],
+                                    deadlineExclusive=self.stage["activation_daa"]+first.SERVICE_DURATION,
+                                    transactionIds=self.ids.copy(), transactionHashes=["ad"*64, "bc"*64],
+                                    feeInputs=[deepcopy(tx["inputs"][0]["previousOutpoint"]) for tx in self.txs]))
+
+    def test_pin_local_reservation(self):
+        data = self.intent()
+        raw = json.dumps(data).encode()
+        pin = sha256(raw).hexdigest()
+        self.assertEqual(follow.read_intent(raw, pin, "a1"*64, 0), dict(data, sha256=pin))
+        for pins in [(pin, "a1"*64, 1), (pin, "a1"*64, False), (pin, "a2"*64, 0), ("a3"*32, "a1"*64, 0)]:
+            with self.assertRaises(ValueError):
+                follow.read_intent(raw, *pins)
+        fees = data["enrollment"]["feeInputs"]
+        for blob in [b'{"version":1,'+raw[1:], raw + b" "*8192, json.dumps(dict(data, version=True)).encode(),
+                     json.dumps(dict(data, importEpoch=False)).encode(),
+                     *(json.dumps(dict(data, enrollment=dict(data["enrollment"], feeInputs=rows))).encode()
+                       for rows in ([fees[0]]*2, fees[:1], [fees[0], dict(fees[1], index=True)]))]:
+            with self.assertRaises(ValueError):
+                follow.read_intent(blob, sha256(blob).hexdigest(), "a1"*64, 0)
+
+    def test_local_reservation_file(self):
+        raw = json.dumps(self.intent()).encode()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "testnet12-mad2-first-submit.json"
+            pins = sha256(raw).hexdigest(), "a1"*64, 0
+            path.write_bytes(raw)
+            self.assertEqual(follow.load_intent(path, *pins)["sha256"], pins[0])
+            other = path.rename(path.with_suffix(".other"))
+            path.symlink_to(other)
+            with self.assertRaises(OSError):
+                follow.load_intent(path, *pins)
+            path.unlink()
+            os.mkfifo(path)
+            with self.assertRaisesRegex(ValueError, "invalid first submission file"):
+                follow.load_intent(path, *pins)
+
+    def test_reserved_pair_lineage_and_inputs(self):
+        original = follow.history(self.rows, self.stage, self.parent["daa"])
+        auth = self.rows[gate.MAD2_EXACT["authority"]]
+        record = dict(self.intent(), sha256="12"*32)
+        item = record["enrollment"]
+        source = Mock()
+        source.call.return_value = dict(block=self.body)
+        manifest = follow.read_manifest(self.stage["activation_daa"], follow.SERVICE_SEATS.read_bytes())
+        pair = follow.registration_pair(source, self.parent, set(self.ids), self.stage, self.rows[self.key], manifest)
+        self.assertEqual(pair["transactionHashes"], item["transactionHashes"])
+        coins = [dict(outpoint=follow.point(row), present=False) for row in item["feeInputs"]]
+        result = dict(available=True, reserveBalances=[], outpoints=coins, sink=self.child["block"], virtualDaa=32100)
+        peer = Mock()
+        def read(change, answer=result):
+            peer.call.return_value = answer
+            with patch.object(follow, "selected", return_value=dict(parent="11"*64)):
+                return follow.reconcile(peer, self.child, self.parent, original, auth, pair, change)
+        self.assertFalse(read(record)["resendAuthorized"])
+        for name in ("marker", "parent", "reviewedParent", "stageId", "deadlineExclusive",
+                     "transactionHashes", "transactionIds", "feeInputs"):
+            changed = deepcopy(record)
+            old = item[name]
+            changed["enrollment"][name] = old[::-1] if isinstance(old, list) else 99 if type(old) is int else "ef"*64
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                read(changed)
+        with self.assertRaises(ValueError):
+            read(dict(record, child="ac"*64))
+        for change in [dict(available=False), dict(sink="ab"*64), dict(outpoints=coins[:1]),
+                       dict(outpoints=coins[::-1]), dict(outpoints=[coins[0], dict(coins[1], present=True)])]:
+            with self.assertRaises(ValueError):
+                read(record, dict(result, **change))
+
     def test_four_peers_compare_original_receipt(self):
         cp = dict(self.child, **gate.IDENTITY, parentDaa=self.parent["daa"], parentStateRoot=self.child["palwCommitment"])
         nodes = [dict(gate.IDENTITY, peer=str(i), importEpoch=1, selectedDaa=cp["daa"],
@@ -84,19 +162,54 @@ class RegistrationReceipt(unittest.TestCase):
                     version=int.from_bytes(raw[192:], "little"))
         bodies = [deepcopy(self.body) for _ in range(4)]
         peers = [Mock() for _ in bodies]
-        def run():
+        record = dict(self.intent(), sha256="12"*32)
+        item = record["enrollment"]
+        coins = [dict(outpoint=follow.point(row), present=False) for row in item["feeInputs"]]
+        inputs = dict(available=True, reserveBalances=[], outpoints=coins, sink=cp["block"], virtualDaa=cp["daa"])
+        def run(**kwargs):
             for peer, body in zip(peers, bodies):
                 peer.call.side_effect = lambda method, args=None, body=body: {
                     "getBlockDagInfo": dict(sink=cp["block"]), "getVirtualChainFromBlock": self.path,
-                    "getBlock": dict(block=body)}[method]
+                    "getPalwAcceptanceReads": inputs, "getBlock": dict(block=body)}[method]
             def selected(peer, block):
+                if block == self.parent["parent"]:
+                    return dict(parent="11"*64)
                 return {b["block"]: b for b in (self.parent, self.child)}[block]
-            with patch.object(follow, "observe", return_value=dict(checkpoint=cp, nodes=nodes)),                  patch.object(follow, "selected", side_effect=selected),                  patch.object(follow, "model_status", return_value=(auth, dict(miningAuthorized=False))),                  patch.object(follow, "crossing", return_value=self.parent),                  patch.object(follow, "read_committed_court_rows", return_value=self.rows):
-                return follow.collect(peers, gate.IDENTITY, self.stage, ["aa"*64])
+            with patch.object(follow, "observe", return_value=dict(checkpoint=cp, nodes=nodes)), \
+                 patch.object(follow, "selected", side_effect=selected), \
+                 patch.object(follow, "model_status", return_value=(auth, dict(miningAuthorized=False))), \
+                 patch.object(follow, "crossing", return_value=self.parent), \
+                 patch.object(follow, "read_committed_court_rows", return_value=self.rows):
+                return follow.collect(peers, gate.IDENTITY, self.stage, ["aa"*64], **kwargs)
         report = run()
         self.assertEqual(report["history"]["pair"]["acceptedAt"], cp["block"])
         self.assertEqual(report["matchingPeers"], 4)
         self.assertFalse(report["signingAuthorized"] or report["activationAllowed"] or report["miningAuthorized"])
+        with self.assertRaisesRegex(ValueError, "boundary"):
+            run(submission=record)
+        with patch("testnet12_mad2_consent.audit", return_value=dict(ownerSignaturesIndependentlyVerified=True)):
+            pins = dict(owner_stage_id=item["stageId"], submission=record)
+            proof = run(**pins)["history"]["pair"]["submission"]
+            self.assertTrue(proof["feeInputsAbsent"])
+            self.assertNotIn("08"*64, json.dumps(proof))
+            inputs["virtualDaa"] += 1
+            with self.assertRaisesRegex(ValueError, "clock changed"):
+                run(**pins)
+            inputs["virtualDaa"] -= 1
+            left, right = [t["verboseData"] for t in bodies[-1]["transactions"]]
+            with patch.dict(right):
+                del right["hash"]
+                with self.assertRaisesRegex(ValueError, "signed first submission"):
+                    run(**pins)
+            with patch.dict(left), patch.dict(right):
+                left["hash"], right["hash"] = right["hash"], left["hash"]
+                with self.assertRaisesRegex(ValueError, "signed first submission"):
+                    run(**pins)
+            with patch.dict(right, hash="fe"*64), self.assertRaisesRegex(ValueError, "signed first submission"):
+                run(**pins)
+            with patch.object(follow, "history", return_value=dict(phase="boundary_only")):
+                with self.assertRaisesRegex(ValueError, "unresolved"):
+                    run(**pins)
         bodies[-1]["transactions"][0]["inputs"][0]["previousOutpoint"]["index"] = 24
         with self.assertRaisesRegex(ValueError, "peer_views_differ"):
             run()
