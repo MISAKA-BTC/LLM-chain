@@ -41,6 +41,7 @@ def validate_release(release, peer_pins, comparison):
     for unit, row in comparison.items():
         view = row["result"]
         require(row["reader"]["peerSha256"] == peer_pins[unit] and view["successorCompared"] is True
+                and view["feeInputsSha256"] == window.FEE_INPUTS
                 and view["successorCommit"] == staging.bundle.SOURCE and same(view["successorRelease"], release),
                 "missing pinned comparison")
 
@@ -84,6 +85,7 @@ def read(channels, tip, activation):
 
 def collect(channels, readers, original, node, seeder, release, activation):
     require(set(channels) == set(readers) == set(PORTS) and release is not None, "missing release services")
+    require(all(c.tracked is True for c in readers.values()), "missing final reward checks")
     observation = window.capture(readers, original, activation)
     if observation is None:
         return None
@@ -109,6 +111,7 @@ def collect(channels, readers, original, node, seeder, release, activation):
     cp = report["before"]["checkpoint"]
     candidate = review["candidate"]
     expected = dict(block=cp["block"], daa=cp["daa"], virtual=candidate["daa"], parents=candidate["parents"])
+    window.final_read(readers, report, after)
     require(all(same(row, expected) for row in window.scan(readers)), "expired after native staging")
     return dict(ordinary_before=before, ordinary_after=after, previews=previews, launchers=launchers,
                 release=release, **inputs)

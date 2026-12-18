@@ -44,7 +44,13 @@ class NativeFleet(TestCase):
             reader = self.start(unit)
             result = deepcopy(self.evaluate(reader))
             self.assertFalse(result["staged"]["activationAllowed"])
-            channels[unit] = Mock(peer=reader.peer, epoch=result["before"]["service"]["importEpoch"])
+            channels[unit] = Mock(peer=reader.peer, epoch=result["before"]["service"]["importEpoch"], tracked=True)
+            channels[unit].read.return_value = dict(
+                block=self.host.tip["before"]["checkpoint"]["block"], peerSha256=reader.peer,
+                importEpoch=channels[unit].epoch, feeInputsSha256=fleet.window.FEE_INPUTS,
+                tracked=dict(balancesSha256=fleet.window.balances.BALANCES,
+                             parentsSha256=fleet.window.balances.digest(self.host.view["candidate"]["parents"])),
+                viewSha256=fleet.window.balances.digest(self.host.view), signingAuthorized=False, activationAllowed=False)
             channels[unit].evaluate.return_value = result
             self.assertRaisesRegex(ValueError, "consumed", self.evaluate, reader)
             (launch.NEW / "start-candidate").unlink()
@@ -61,7 +67,14 @@ class NativeFleet(TestCase):
                 self.assertRaisesRegex(ValueError, "import since CLI", collect)
                 for channel in channels.values():
                     channel.evaluate.assert_not_called()
+            with patch.object(channels[self.unit], "tracked", False):
+                self.assertRaisesRegex(ValueError, "missing final reward", collect)
+                channels[self.unit].evaluate.assert_not_called()
             checked = collect()
+            value = channels[self.unit].read.return_value
+            for key in ("peerSha256", "feeInputsSha256", "tracked", "viewSha256", "block", "importEpoch"):
+                with self.subTest(field=key), patch.dict(value, {key: False}):
+                    self.assertRaisesRegex(ValueError, "different final", collect)
             self.assertEqual(set(checked["launchers"]), set(fleet.PORTS))
             self.assertEqual(checked["pins"], self.pins)
             with patch.dict(final, block="f"*128):

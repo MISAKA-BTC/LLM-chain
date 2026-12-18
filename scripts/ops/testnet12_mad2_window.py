@@ -10,10 +10,11 @@ import time
 import palw_fleet_pin as pin
 import testnet12_mad2_tip as tip
 import testnet12_mad2_transport as transport
-from testnet12_mad2_handoff import same
+from testnet12_mad2_handoff import same, check_views
+import testnet12_mad2_balances as balances
 from testnet12_mad2_payments import canonical, document, require
 from testnet12_mad2_prepare import prepare
-from testnet12_mad2_window_worker import LIMIT
+from testnet12_mad2_window_worker import LIMIT, FEE_INPUTS
 from testnet12_ordinary_service import PORTS
 
 
@@ -81,17 +82,22 @@ class Channel:
 
 
 @contextmanager
-def connect(commit, sessions, expected):
+def connect(commit, sessions, expected, *, tracked=None):
     """Key both maps by unit. A subset may be used for diagnostics only."""
     require(set(sessions) == set(expected) and set(sessions) <= set(PORTS) and sessions
             and len(set(expected.values())) == len(sessions) == len({s[-1] for s in sessions.values()}),
             "wrong window destinations")
     files = transport.sources(commit, window=True)
-    blobs = {u: transport.pack(files, dict(peer=expected[u], port=PORTS[u]), window=True) for u in sessions}
+    require(tracked is None or balances.digest(tracked) == balances.QUERY, "wrong final reward query")
+    blobs = {u: transport.pack(files, dict(peer=expected[u], port=PORTS[u], tracked=tracked), window=True)
+             for u in sessions}
     with ThreadPoolExecutor(4) as pool:
         jobs = {u: pool.submit(Channel, sessions[u], blobs[u], expected[u]) for u in sessions}
         try:
-            yield {u: job.result() for u, job in jobs.items()}
+            channels = {u: job.result() for u, job in jobs.items()}
+            for channel in channels.values():
+                channel.tracked = tracked is not None
+            yield channels
         finally:
             for job in jobs.values():
                 if not job.exception():
@@ -134,3 +140,26 @@ def capture(channels, original, activation):
     profile, review = prepare(original, raw, sha256(raw).hexdigest(), activation)
     require(all(same(row, start) for row in scan(channels)), "window moved during preparation")
     return dict(tip=raw, profile=profile, review=review)
+
+
+def final_read(channels, report, services):
+    """Consume the second confirmation of capture(). No retry on a stale observation."""
+    require(set(channels) == set(services) == set(PORTS), "four final readers required")
+    block = report["before"]["checkpoint"]["block"]
+    expected_view = balances.digest(check_views(report))
+    expected_tracked = dict(balancesSha256=balances.BALANCES,
+                            parentsSha256=balances.digest(report["candidate"]["parents"]))
+
+    def check(unit):
+        svc = services[unit]["service"]
+        row = channels[unit].read("final", block)
+        expected = dict(block=block, peerSha256=sha256(svc["peer"].encode()).hexdigest(),
+                        importEpoch=svc["importEpoch"], tracked=expected_tracked, feeInputsSha256=FEE_INPUTS,
+                        viewSha256=expected_view, signingAuthorized=False, activationAllowed=False)
+        require(same(row, expected), "different final service, rewards, fees or candidate")
+        return row
+
+    with ThreadPoolExecutor(4) as pool:
+        rows = dict(zip(channels, pool.map(check, channels), strict=True))
+    require(len({r["peerSha256"] for r in rows.values()}) == 4, "duplicate final reader")
+    return rows

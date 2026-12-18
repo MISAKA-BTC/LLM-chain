@@ -87,3 +87,54 @@ class Window(TestCase):
             self.assertRaises(ValueError, reader.read, "view", key)
             self.assertRaises(ValueError, reader.read, "submit", key)
             sample.assert_called_once_with(rpc, self.one.node, cp, False)
+
+    def final_reader(self):
+        who, cp = self.one.read("open", self.one.cp["block"])
+        pin = sha256(who["peer"].encode()).hexdigest()
+        request = {"outpoints": ["fixture"]}
+        clock = dict(sink=cp["block"], virtualDaa=self.one.node["virtualDaa"],
+                     importState=dict(importSessionEpoch=who["importEpoch"]), parents=[cp["block"]])
+        self.enterContext(patch.object(worker, "identity", return_value=who))
+        self.enterContext(patch.object(worker, "read_checkpoint", return_value=(who, cp)))
+        self.enterContext(patch.object(worker, "confirm_checkpoint", return_value=self.one.node))
+        self.enterContext(patch.object(worker.balances, "QUERY", worker.balances.digest(request)))
+        self.enterContext(patch.object(worker.balances, "read", return_value={"digest": "fixed"}))
+        self.enterContext(patch.object(worker.tip, "sample", return_value=self.one.view))
+        self.enterContext(patch.object(worker.tip, "boundary", return_value=clock))
+        self.enterContext(patch.object(worker, "check_inputs", return_value={"consent": 4, "enrollment": 7}))
+        self.enterContext(patch.object(worker, "FEE_INPUTS", worker.balances.digest(worker.check_inputs.return_value)))
+        self.assertRaisesRegex(ValueError, "unexpected reward", worker.Reader, Mock(), pin, tracked={})
+        reader = worker.Reader(Mock(), pin, tracked=request)
+        reader.read("open", cp["block"])
+        reader.read("confirm", cp["block"])
+        return reader, cp["block"]
+
+    def test_final_requires_both_grants_and_consumes_confirmation(self):
+        reader, key = self.final_reader()
+        result = reader.read("final", key)
+        self.assertFalse(result["signingAuthorized"])
+        self.assertEqual(result["feeInputsSha256"], worker.FEE_INPUTS)
+        self.assertEqual(result["viewSha256"], worker.balances.digest(self.one.view))
+        worker.check_inputs.assert_called_once_with(reader.rpc, self.one.cp, self.one.node["virtualDaa"],
+                                                    worker.MATURITY_DAA)
+        self.assertRaisesRegex(ValueError, "missing confirmed", reader.read, "final", key)
+
+    def test_changed_grant_refused_even_if_all_nodes_agree(self):
+        reader, key = self.final_reader()
+        worker.check_inputs.return_value["extra"] = 5
+        self.assertRaisesRegex(ValueError, "different fee inputs", reader.read, "final", key)
+        worker.tip.sample.assert_not_called()
+        self.assertRaisesRegex(ValueError, "missing confirmed", reader.read, "final", key)
+
+    def test_final_rejects_parent_moving_during_balance_checks(self):
+        reader, key = self.final_reader()
+        clock = worker.tip.boundary.return_value
+        worker.tip.boundary.side_effect = [clock, dict(clock, parents=[key, "2"*128])]
+        self.assertRaisesRegex(ValueError, "changed during final", reader.read, "final", key)
+
+    def test_final_rejects_expired_import_before_balance_checks(self):
+        reader, key = self.final_reader()
+        worker.tip.boundary.return_value["importState"]["importSessionEpoch"] += 1
+        self.assertRaisesRegex(ValueError, "expired before final", reader.read, "final", key)
+        worker.balances.read.assert_not_called()
+        worker.check_inputs.assert_not_called()
