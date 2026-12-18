@@ -200,6 +200,11 @@ def review_opening(args, rpc, req, proposal, activation):
 
 def issue(args, rpc, req, directory, *, reopen_only=False):
     """Issue once or reopen for dispatch, returning the original and a live input check in the latter case."""
+    recovery = "recoverOnly" in req
+    if recovery:
+        require(not reopen_only and req["recoverOnly"] is True, "invalid model recovery mode")
+        req = dict(req)
+        del req["recoverOnly"]
     stage = req["stage"]
     require(set(req) == {"stage", "terms", "tip", "parent", "header", "parentDaa", "daa", "virtual",
                          "registration", "authority", "enrollmentId", "consentId", "bindingBlock", "bindingAcceptance", "deadline"}
@@ -237,6 +242,8 @@ def issue(args, rpc, req, directory, *, reopen_only=False):
     checked.write_bytes(canonical(request))
     root = BASE/("first-model-"+stage)
     recover = os.path.lexists(root)
+    if recovery:
+        require(recover, "missing original model payment; recovery cannot sign")
     if reopen_only:
         require(recover, "missing original model payment; no signing on dispatch")
     original = req
@@ -310,12 +317,37 @@ def reserve(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
                               rpc=rpc, observe=observe, invoke=invoke, write=write)
 
 
+def payment_intent(db, req, fees, coins):
+    """Freeze the operation, not a future tip. IBM retains the exact signed parent."""
+    stage = req["stage"]
+    require(stage in ("proposal", "vote"), "wrong model payment stage")
+    path = db.with_name(db.name + ".first-model-" + stage + ".payment.json")
+    stable = {key: req[key] for key in ("stage", "terms", "registration", "authority", "enrollmentId",
+                                       "consentId", "bindingBlock", "bindingAcceptance", "deadline")}
+    sources = [dict(outpoint=c.point(fee["point"]), cap=fee["fee_cap"],
+                    coin=coins[c.point(fee["point"])]) for fee in fees]
+    intent = dict(version=1, genesis=c.TESTNET12_GENESIS, candidate=c.CANDIDATE, roster=c.SERVICE_MANIFEST,
+                  operation=stable, sources=sources)
+    return path, intent
+
+
+def check_payment(path, intent):
+    require(same(read_record(path), intent), "different model signing intent on controller")
+
+
 def reserve_locked(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke, write):
     """Share the ballot controller's fee writer without unlocking between signatures and payment."""
     req, expected, _, point, enrollment, fees, stages, amounts, coins = review(
         args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=observe, reserved=False)
     raw = SERVICE_SEATS.read_bytes()
-    reply = document(invoke("IBM", expected, "model-fees", canonical(req)))
+    path, intent = payment_intent(args.db, req, fees, coins)
+    recover = os.path.lexists(path)
+    if recover:
+        check_payment(path, intent)
+    retained(path, canonical(intent))
+    request = dict(req, recoverOnly=True) if recover else req
+    reply = document(invoke("IBM", expected, "model-fees", canonical(request)))
+    check_payment(path, intent)
     require(set(reply) == {"packet", "transactionHashes"}, "invalid model fee reply")
     result = reply["packet"]
     original = original_point(rpc, req, result["templateParent"], result["selectedParent"], result["reviewDaa"])
@@ -324,5 +356,6 @@ def reserve_locked(args, stage, terms, binding_block, accepting_block, *, rpc, o
             "signed model transaction changed in transit")
     require(same(coins, confirm(req, rpc, fees, amounts, 0)), "model payments changed before reservation")
     require(same(point, registered_point(observe(), raw, enrollment)), "service changed; keep original fee files")
+    check_payment(path, intent)
     write(entries, signed_transactions=signed, packet=result)
     return result

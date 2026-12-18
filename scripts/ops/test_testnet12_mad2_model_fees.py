@@ -141,7 +141,8 @@ class ModelPayments(TestCase):
         self.native_calls.append(command[1])
         if self.fault == "partial":
             raise OSError("interrupted")
-        result = dict(point=self.parent, selectedParent=self.parent, reviewDaa=32101, deadlineExclusive=32120)
+        deadline = request.get("deadlineExclusive", 32120)
+        result = dict(point=self.parent, selectedParent=self.parent, reviewDaa=32101, deadlineExclusive=deadline)
         if "fees" in request:
             candidate = c.pinned_candidate(self.candidate)
             disclosure = bytes.fromhex(candidate["programDisclosureHex"])
@@ -149,7 +150,7 @@ class ModelPayments(TestCase):
             self.opening = dict(artifactRoot=c.INVENTORY, registrationRef=ref, descriptor=candidate["descriptor"],
                                 kernelContract="75"*64, generation=1)
             terms = bytes.fromhex(request["proposalId"]+c.CLASS+c.INVENTORY+ref+c.CONTAINER+"ffff"+"00"*(37*64)
-                                  +candidate["descriptor"]+"75"*64+"00"+self.authority["policy"])+struct.pack("<QQQ", 1, 1, 32120)
+                                  +candidate["descriptor"]+"75"*64+"00"+self.authority["policy"])+struct.pack("<QQQ", 1, 1, deadline)
             commitment = sha3_512(b"MISAKA/private/MAD2/MODEL_ADMISSION/proposal/v2"+bytes.fromhex(
                 self.reg+self.authority["rosterMarker"])+terms).hexdigest()
             payloads = [c.TAGS["proposal"]+terms, c.TAGS["disclosure"]+disclosure]
@@ -210,6 +211,50 @@ class ModelPayments(TestCase):
     def reserve(self, stage="proposal"):
         return m.reserve(SimpleNamespace(db=self.db, candidate=self.candidate), stage, self.terms, self.binding_block, self.accepting,
                          rpc=self.rpc, observe=self.observe, invoke=self.transport)
+
+    def test_intent_survives_transport_loss_before_issuer(self):
+        path = self.db.with_name(self.db.name+".first-model-proposal.payment.json")
+        def disconnect(host, expected, action, raw):
+            self.assertNotIn("recoverOnly",m.document(raw))
+            intent = m.read_record(path)
+            self.assertEqual(intent["operation"]["terms"],self.terms)
+            self.assertEqual([v["outpoint"] for v in intent["sources"]],[m.BINDING+":0",self.eid+":0"])
+            self.assertEqual([v["cap"] for v in intent["sources"]],[m.LIMITS["proposal"],m.LIMITS["disclosure"]])
+            self.assertNotIn(m.PAYER,path.read_text())
+            raise TimeoutError
+        with patch.object(self,"transport",side_effect=disconnect):
+            self.assertRaises(TimeoutError,self.reserve)
+        self.assertRaisesRegex(ValueError,"recovery cannot sign",self.reserve)
+        self.assertFalse(self.native_calls)
+        self.assertFalse((self.base/"first-model-proposal").exists())
+
+    def test_uncertain_vote_never_recreates_lost_issuer_journal(self):
+        self.open_vote(self.reserve())
+        self.fault = "lost"
+        self.assertRaises(TimeoutError,self.reserve,"vote")
+        root = self.base/"first-model-vote"
+        root.rename(self.base/"kept-vote")
+        self.fault = None
+        self.assertRaisesRegex(ValueError,"recovery cannot sign",self.reserve,"vote")
+        self.assertFalse(root.exists())
+        self.assertEqual(len(self.native_calls),2)
+        self.assertRaises(ValueError,budget.lookup,self.db,"vote")
+
+    def test_intent_change_during_signing_stops_reservation(self):
+        path = self.db.with_name(self.db.name+".first-model-proposal.payment.json")
+        transport = self.transport
+        def changed(*args):
+            result = transport(*args)
+            old = m.read_record(path)
+            old["sources"][0]["cap"] += 1
+            path.write_bytes(m.canonical(old))
+            return result
+        with patch.object(self,"transport",side_effect=changed):
+            self.assertRaisesRegex(ValueError,"different model signing intent",self.reserve)
+        with patch.object(self,"transport") as invoke:
+            self.assertRaisesRegex(ValueError,"different model signing intent",self.reserve)
+            invoke.assert_not_called()
+        self.assertRaises(ValueError,budget.lookup,self.db,"proposal")
 
     def test_wrong_cli_id_is_not_verified_or_reserved(self):
         self.fault = "bad-native-id"

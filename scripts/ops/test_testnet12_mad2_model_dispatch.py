@@ -162,6 +162,68 @@ class ModelDispatch(TestCase):
     def vote(self, yes=True, slots=(0, 2, 3), **kwargs):
         return self.advance("vote", peers=self.readers, slots=slots, yes=yes, **kwargs)
 
+    def first_view(self):
+        live = self.full_view()
+        live["currentAuthority"] = self.f.frozen
+        live["models"] = {m.c.CLASS:dict(modelViewSha256=d.model_digest(self.f.model))}
+        return live
+
+    def init_first(self):
+        self.setup_controller()
+        f = self.f
+        f.model.update(authorized=False,miningAuthorized=False,burnPaused=False,latestDecision=None,
+                       latestProposal=None,pendingAdmissionAuthority=None,effectiveAdmissionYes=None)
+        self.enterContext(patch.object(m.c,"selected_admission",side_effect=lambda rpc:(f.tip,dict(
+            authority=f.frozen,model=f.model,selectedDaa=32101,nowDaa=32102,commonAdmissionActive=True))))
+
+    def test_initial_proposal_through_install_has_no_ballot(self):
+        self.init_first()
+        result = self.advance("proposal",proposal_terms=d.FIRST_PROPOSAL,observe=self.first_view)
+        self.assertTrue(result["inboxInstalled"])
+        self.assertFalse(self.voted or self.choice.exists())
+        packet = budget.lookup_packet(self.f.db,"proposal")
+        self.assertEqual(packet["deadlineExclusive"],36096)
+        intent = m.read_record(self.f.db.with_name(self.f.db.name+".first-model-proposal.payment.json"))
+        self.assertEqual(intent["operation"]["terms"],dict(proposalId=packet["proposalId"],deadlineExclusive=36096))
+        self.assertEqual(len(self.f.native_calls),1)
+
+    def test_new_tip_preserves_id_and_deadline(self):
+        self.init_first()
+        f = self.f
+        def terms():
+            live = self.first_view()
+            enrolled = budget.lookup_packet(f.db,"enrollment")
+            point = m.registered_point(live,f.manifest.read_bytes(),enrolled)
+            native = d.registration(f.db,live,point,enrolled)
+            return d.first_terms(live,point,native,f.rpc)
+        original = terms()
+        f.tip = "de"*64
+        f.model["selectedAllocationEpoch"] = 2
+        self.assertEqual(original,terms())
+        self.assertFalse(f.native_calls)
+
+    def test_different_initial_authority_or_model_never_contacts_signer(self):
+        self.init_first()
+        for change in (dict(latestProposal={}),dict(stopped=True),dict(authorized=True),
+                       dict(pendingAdmissionAuthority={}),dict(effectiveAdmissionYes=False)):
+            with patch.dict(self.f.model,change), self.assertRaises(ValueError):
+                self.advance("proposal",proposal_terms=d.FIRST_PROPOSAL,observe=self.first_view)
+        for change in (dict(currentAuthority=None),dict(models={m.c.CLASS:dict(modelViewSha256="12"*32)})):
+            with self.assertRaises(ValueError):
+                self.advance("proposal",proposal_terms=d.FIRST_PROPOSAL,observe=lambda:dict(self.first_view(),**change))
+        self.assertFalse(self.calls or self.f.native_calls)
+
+    def test_dispatch_requires_unchanged_payment_record(self):
+        f = self.f
+        f.reserve()
+        path = f.db.with_name(f.db.name+".first-model-proposal.payment.json")
+        old = m.read_record(path)
+        old["operation"]["deadline"] += 1
+        path.write_bytes(canonical(old))
+        self.assertRaisesRegex(ValueError,"different model signing intent",self.publish)
+        self.assertFalse(self.calls)
+        self.assertEqual(m.read_record(self.packet),self.enrollment)
+
     def test_controller_from_registered_to_decision(self):
         self.pending()
         result = self.vote()

@@ -4,7 +4,7 @@ The controller pins the reserved bytes and the original first submission.
 The issuer can only reopen completed payments. No retries or parent rewrites.
 """
 from copy import deepcopy
-from hashlib import blake2b, sha256
+from hashlib import blake2b, sha256, sha3_512
 import os
 from pathlib import Path
 import stat
@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from smol_fee_budget import check_unreserved, fee_writer, heartbeat_packet, lookup, lookup_packet, render_heartbeat
 import testnet12_mad2_dispatch as first
 import testnet12_mad2_ballots as ballots
-from testnet12_mad2_follow import load_intent
+from testnet12_mad2_follow import load_intent, model_digest
 from testnet12_mad2_handoff import same
 import testnet12_mad2_model_fees as m
 from testnet12_mad2_payments import canonical, document, gate, private_directory, require, sync_directory
@@ -56,6 +56,39 @@ def registration(db, live, point, enrollment):
     return native
 
 
+# Explicit operator option, never inferred from missing terms or a ballot request.
+FIRST_PROPOSAL = object()
+
+
+def first_terms(live, point, native, rpc):
+    """Local ID policy for the first registered SmolLM2 proposal. No automatic ballot."""
+    history = live["history"]
+    end = history["serviceEnd"]
+    authority = dict(point["authority"], block=point["registration"])
+    now = max(point["virtual"], point["daa"]+1)
+    require(native["child"] == point["registration"] and native["enrollment"]["marker"] == authority["rosterMarker"]
+            and native["enrollment"]["deadlineExclusive"] == end == point["activation"] + ballots.SERVICE_DURATION
+            and gate.uint(now) and now < end and m.model_window(point["activation"], end) == history["pair"]["releaseDaa"]
+            and same(live["currentAuthority"], authority), "wrong initial proposal committee or term")
+    status = live["models"][m.c.CLASS]
+    tip, report = m.c.selected_admission(rpc)
+    model = report["model"]
+    require(tip == point["tip"] and same(report["authority"], authority) and report["selectedDaa"] == point["daa"]
+            and report["nowDaa"] == now and report["commonAdmissionActive"] is True
+            and status["modelViewSha256"] == model_digest(model) and model["model"] == m.c.CLASS
+            and all(model[k] is False for k in ("authorized", "miningAuthorized", "stopped", "burnPaused"))
+            and all(model[k] is None for k in ("latestProposal", "latestDecision", "pendingAdmissionOpening",
+                                             "pendingAdmissionAuthority", "effectiveAdmissionYes")),
+            "not a fresh first SmolLM2 proposal")
+    # The native child and model definition are immutable. A different tip,
+    # allocation epoch or process must not generate a second proposal ID.
+    scope = dict(genesis=m.c.TESTNET12_GENESIS, registration=point["registration"], authority=authority,
+                 stageId=native["enrollment"]["stageId"], candidate=m.c.CANDIDATE, model=m.c.CLASS,
+                 binding=m.BINDING, generation=1, deadlineExclusive=end)
+    proposal_id = sha3_512(b"MISAKA/testnet-12/SmolLM2-1.7B/first-proposal/v1" + canonical(scope)).hexdigest()
+    return dict(proposalId=proposal_id, deadlineExclusive=end)
+
+
 def advance(args, stage, binding_block, accepting_block, *, rpc, observe, invoke,
             proposal_terms=None, peers=None, slots=None, yes=None):
     """One operator-approved stage, never a vote inferred from proposing a model.
@@ -65,7 +98,7 @@ def advance(args, stage, binding_block, accepting_block, *, rpc, observe, invoke
     only after the proposal has been accepted. A response is a mailbox receipt.
     """
     proposal = stage == "proposal"
-    require((proposal and isinstance(proposal_terms, dict) and peers is slots is yes is None)
+    require((proposal and (isinstance(proposal_terms, dict) or proposal_terms is FIRST_PROPOSAL) and peers is slots is yes is None)
             or (stage == "vote" and proposal_terms is None and type(yes) is bool
                 and peers is not None and slots is not None), "ambiguous model authorization")
     require(gate.digest64(binding_block) and gate.digest64(accepting_block)
@@ -96,7 +129,10 @@ def advance(args, stage, binding_block, accepting_block, *, rpc, observe, invoke
             return live
 
         if proposal:
-            terms = deepcopy(proposal_terms)
+            if proposal_terms is FIRST_PROPOSAL:
+                terms = first_terms(initial, point, native, rpc)
+            else:
+                terms = deepcopy(proposal_terms)
         else:
             terms = collect_vote(args, db, native, point, cp, binding_block, accepting_block,
                                  rpc=rpc, observe=fixed, invoke=invoke, peers=tuple(peers), slots=tuple(slots), yes=yes)
@@ -162,6 +198,8 @@ def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
         req, expected, live, point, enrollment, fees, stages, amounts, coins = m.review(
             args, stage, terms, binding_block, accepting_block, rpc=rpc, observe=observe, reserved=True)
         native = registration(db, live, point, enrollment)
+        payment, intent = m.payment_intent(db, req, fees, coins)
+        m.check_payment(payment, intent)
         saved = lookup_packet(db, stage)
         manifest = m.SERVICE_SEATS.read_bytes()
         entries, signed = m.verify_packet(req, saved, args.candidate, manifest, fees, stages)
@@ -181,6 +219,7 @@ def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
         require(same(point, m.registered_point(after, manifest, enrollment))
                 and same(live["history"], after["history"]) and same(live["models"], after["models"])
                 and same(coins, m.confirm(req, rpc, fees, amounts, 0)), "changed before model dispatch")
+        m.check_payment(payment, intent)
         first.exclusive(path, request)
         result = document(invoke("IBM", expected, "model-dispatch", canonical(request)))
         require(same(result, receipt(request)), "uncertain model dispatch; reconcile original")
