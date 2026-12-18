@@ -94,6 +94,30 @@ def checkpoint_trail(raw, trusted_sha256, scope, origin, hashes, mailbox):
     return {k: trail[k] for k in ("origin", "tip", "tipCommitment", "chainSha256", "edges", "bodies", "acceptedIdsChecked")}
 
 
+# Untrusted diagnostics are hints only. Never copy remote text or signed
+# inputs into the exception, or use a hint to accept a partial observation.
+_FAILURE_HINTS = {
+    b"ValueError: changed audit tip": "tip changed",
+    b"ValueError: changed audit frontier": "frontier changed",
+    b"ValueError: unstable enrollment evidence": "enrollment observation changed",
+    b"ValueError: changed history checkpoint": "history checkpoint changed",
+    b"ValueError: unresolved side branch": "unresolved side branch",
+    b"ValueError: body budget exceeded": "body limit reached",
+    b"ValueError: conflicting fee input": "fee input conflict",
+    b"ValueError: changed admission state": "admission state changed",
+    b"ValueError: submission evidence present, inspect original": "submission record present",
+}
+
+
+def peer_response(host, result):
+    if result.returncode:
+        last = (result.stderr or b"")[-256:].rstrip(b"\r\n").rpartition(b"\n")[2]
+        hint = "SSH failed" if result.returncode == 255 else _FAILURE_HINTS.get(last, "remote check failed")
+        raise ValueError(f"{host} audit incomplete ({hint})")
+    require(0 < len(result.stdout) <= 65536, f"{host} audit incomplete (response size)")
+    return document(result.stdout)
+
+
 def collect(db, stage, services, policies, models, checkpoint, packet, *, sessions, before, operations, auditor,
             prior_receipt=None, trusted_sha256=None):
     """Run one read per authenticated host. Do not accept an incomplete or changing observation."""
@@ -115,8 +139,7 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
         policy = [host, stage, req, hashes, services[unit], policies[unit], models]
         raw = data + canonical(dict(before=before.hex(), policy=policy, prefix=prefix))
         result = subprocess.run([*sessions[host], command], input=raw, capture_output=True, timeout=135)
-        require(result.returncode == 0 and 0 < len(result.stdout) <= 65536, f"{host} audit incomplete")
-        return document(result.stdout)
+        return peer_response(host, result)
 
     with d.fee_writer(db, preparing=True):
         req, hashes, mailbox = read()

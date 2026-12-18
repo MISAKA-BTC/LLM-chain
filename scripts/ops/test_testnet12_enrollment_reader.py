@@ -77,3 +77,28 @@ class Receipt(TestCase):
                 old, row[key] = row[key], changed
                 self.assertRaisesRegex(ValueError, "ineligible", self.read)
                 row[key] = old
+
+
+
+class ReadOnlyPeerResponse(TestCase):
+    def test_fixed_hints_never_accept_failed_process_or_expose_remote_text(self):
+        for message, hint in reader._FAILURE_HINTS.items():
+            with self.subTest(message=message):
+                process = reader.subprocess.CompletedProcess([], 1, b'{}', b'private data\n' + message + b'\n')
+                with self.assertRaises(ValueError) as err:
+                    reader.peer_response("node", process)
+                self.assertEqual(str(err.exception), f"node audit incomplete ({hint})")
+
+    def test_unknown_errors_and_ssh_failure_use_generic_hints(self):
+        for code, stderr, hint in [(1, b"ValueError: changed audit tip private", "remote check failed"),
+                                   (1, b"ValueError: changed audit tip\nprivate", "remote check failed"),
+                                   (1, b"", "remote check failed"), (255, b"private", "SSH failed")]:
+            with self.assertRaises(ValueError) as err:
+                reader.peer_response("node", reader.subprocess.CompletedProcess([], code, b'{}', stderr))
+            self.assertEqual(str(err.exception), f"node audit incomplete ({hint})")
+
+    def test_output_limits_and_decoding_are_still_required(self):
+        for data in (b"", b" " * 65535 + b"{}", b"{"):
+            with self.assertRaises(ValueError):
+                reader.peer_response("node", reader.subprocess.CompletedProcess([], 0, data, b""))
+        self.assertEqual(reader.peer_response("node", reader.subprocess.CompletedProcess([], 0, b'{"ok":true}', b"")), {"ok": True})
