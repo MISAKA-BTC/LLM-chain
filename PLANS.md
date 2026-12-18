@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 06:15 JST**　第2回の固定前。f985270bbaで一度限りの合流と反復を分け、0962b507d5で合流一覧からの親の欠落を検出。Linux追加ビルド・配備なし。[初回委員の再照合](docs/maintenance/testnet12-mad2-first-1217.md#audit522)と[TB1の4世代試算](docs/maintenance/testnet12-palw-sessions-1218.md#shift519)。
+
 **12月19日 06:05 JST**　第1回発効済み。残り各2回が目標、予備込み各2〜4回。第2回には通常のHeartbeat送信前の親再確認を追加。Linuxビルド未開始。[初回登録](docs/maintenance/testnet12-mad2-first-1217.md#audit516)と[残りの配備計画・競合検査](docs/maintenance/testnet12-palw-sessions-1218.md#siblings515)。
 
 **12月19日 05:56 JST**　82c425c252で解放DAAを選択親で確認し、03c677cfcdで既存の専用取引を含めた日程を試算。Macの運用102件・復旧64件が成功。Linuxの追加ビルド・配備なし。[初回委員の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit513)と[TB1の解放時点・収録枠](docs/maintenance/testnet12-palw-sessions-1218.md#worker512)。

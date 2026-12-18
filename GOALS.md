@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 06:15 JST**　公開4台は選択DAA 32,192で一致。初回委員未登録、採掘認可0/7。競合が続く想定ではTB1後継の受付時間を確保できていない。[初回委員の再照合](docs/maintenance/testnet12-mad2-first-1217.md#audit522)と[TB1の4世代試算](docs/maintenance/testnet12-palw-sessions-1218.md#shift519)。
+
 **12月19日 06:05 JST**　RC3の4台が選択DAA 32,188で一致。初回委員未登録、認可0/7。次の配備前に登録の収録条件とTB1の日程を確認。[初回登録](docs/maintenance/testnet12-mad2-first-1217.md#audit516)と[残りの配備計画・競合検査](docs/maintenance/testnet12-palw-sessions-1218.md#siblings515)。
 
 **12月19日 05:56 JST**　公開4台は選択DAA 32,185で一致。初回委員未登録、採掘認可0/7。短い日程は直近区間の試算で成立する起点あり。発効後の長い区間では2世代目が成立せず。[初回委員の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit513)と[TB1の解放時点・収録枠](docs/maintenance/testnet12-palw-sessions-1218.md#worker512)。

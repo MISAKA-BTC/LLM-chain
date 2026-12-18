@@ -80,3 +80,32 @@ class RollingCloses(TestCase):
         self.assertTrue(trial["original"]["fitsEarliestOriginal"])
         self.assertNotEqual(trial["firstSuccessor"], receipt["trials"][0]["firstSuccessor"])
         self.assertNotEqual(trial["bodySha256"], receipt["trials"][0]["bodySha256"])
+
+    def test_updated_four_node_history_respects_the_same_calendar(self):
+        from testnet12_tb1_native_preview import late_exec_rounds, COMPACT, LATE_EXEC
+        from testnet12_registrant_observation import digest
+        history = read(E/"tb1-rc3-room-517.json")
+        comparison = read(E/"tb1-shift-519.json")
+        self.assertEqual(comparison["historyDigest"], digest(history))
+        rows = history["selectedScores"]
+        flags = history["occupied"]
+        self.assertEqual((len(rows), len(flags), sum(flags)), (179, 179, 41))
+        self.assertEqual(history["previous"], digest(read(E/"tb1-rc3-room-510.json")))
+        self.assertEqual(history["priorOccupancy"], digest(read(E/"tb1-worker-traffic-512.json")))
+        self.assertEqual(rows[:165], read(E/"tb1-rc3-room-510.json")["selectedScores"])
+        self.assertEqual(flags[:165], read(E/"tb1-worker-traffic-512.json")["occupied"])
+        for mode, plan, label in [(COMPACT, self.plan, 511), (LATE_EXEC, late_exec_rounds(), 519)]:
+            case = comparison["cases"][mode]
+            self.assertEqual(case["previewDigest"], digest(read(E/f"tb1-native-preview-{label}.json")))
+            self.assertEqual(plan, case["plan"])
+            args = (plan, (736, 368), history["phases"], 16)
+            self.assertEqual(prefix_once(rows[2:], 92, flags[2:], *args), case["afterOnePass"])
+            for name, i in comparison["windowStartIndices"].items():
+                trial = cycle(rows[i:], *args, generations=4, lifecycle=flags[i+1:])
+                self.assertEqual(trial, case["repeated"][name])
+        for label, busy in (("noConflicts", False), ("observedLifecycle", True)):
+            choices = [rolling_closes(rows[i:], self.plan, 16, 368, generations=4,
+                                      lifecycle=flags[i+1:] if busy else None) for i in (2, 94)]
+            shared = [len(set(a) & set(b)) for a, b in zip(*choices, strict=True)]
+            self.assertEqual(shared, comparison["pairedCloseBounds"][label]["recurringAndRecent"])
+            self.assertEqual(shared, [45, 0, 0, 0])
