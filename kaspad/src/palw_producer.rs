@@ -1034,9 +1034,13 @@ impl ProducerWorkAuthority {
                 import.epoch
             };
             // A queued draw can lose its signing bond while waiting for a
-            // worker, or on a selected descendant before publication. Keep
-            // the BASE recovery and existing receipt lanes independent.
-            if !facts.is_base_class {
+            // worker, or on a selected descendant before publication. Only
+            // the unregistered BASE recovery placeholder has no signer bond.
+            // Anchor duties still need their signer but no new exposure room.
+            let recovery = facts.is_base_class
+                && facts.bond.is_none()
+                && self.scope.bond == kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1();
+            if !recovery {
                 facts.check_producer_bond_v3(local_pubkey, self.rcore_plus.is_some_and(|f| f.is_active(selected.1)))?;
             }
             if api.is_consensus_in_transitional_ibd_state() {
@@ -5452,10 +5456,47 @@ mod p6_tests {
         let mut observed = None;
         authority.check(&live, Some(h64(9)), &KEY, || true, || true, &mut observed).unwrap();
         assert!(live.0.is_base_class);
-        let base_bond = live.0.bond.take();
-        authority.check(&live, Some(h64(9)), &KEY, || true, || true, &mut observed).unwrap();
-        live.0.bond = base_bond;
         let start = audit.fields(authority, observed);
+        use kaspa_consensus_core::palw_producer_v2::{
+            PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2, PALW_NOT_READY_BOND_FROZEN_V1,
+            PALW_NOT_READY_BOND_UNKNOWN_V2, PALW_NOT_READY_KEY_MISMATCH_V2,
+        };
+        let ordinary = super::ProducerWorkAuthority {
+            rcore_plus: Some(kaspa_consensus_core::config::params::ForkActivation::new(CANDIDATE)),
+            ..authority
+        };
+        let recovery = super::ProducerWorkAuthority {
+            scope: super::ProducerInferenceScope {
+                bond: kaspa_consensus_core::config::params::palw_base_coinbase_recovery_bond_outpoint_v1(),
+                ..ordinary.scope
+            },
+            ..ordinary
+        };
+        let base_bond = live.0.bond.clone().unwrap();
+        for stage in [Some(h64(9)), None] {
+            let check = |worker: super::ProducerWorkAuthority, view: &Selected| {
+                worker.check(view, stage, &KEY, || true, || true, &mut None)
+            };
+            live.0.bond = None;
+            assert_eq!(check(ordinary, &live).unwrap_err(), PALW_NOT_READY_BOND_UNKNOWN_V2);
+            check(recovery, &live).unwrap();
+            live.0.class_hold = Some(PalwProducerClassHoldV1::MiningAuthorityNotEnrolled);
+            assert!(check(recovery, &live).is_err());
+            live.0.class_hold = None;
+            live.0.bond = Some(base_bond.clone());
+            live.0.bond.as_mut().unwrap().registered_pubkey = KEY_2.to_vec();
+            for worker in [ordinary, recovery] {
+                assert_eq!(check(worker, &live).unwrap_err(), PALW_NOT_READY_KEY_MISMATCH_V2);
+            }
+            live.0.bond = Some(base_bond.clone());
+            live.0.bond.as_mut().unwrap().producer_floor_shortfall = Some(1);
+            assert_eq!(check(ordinary, &live).unwrap_err(), PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2);
+            live.0.bond.as_mut().unwrap().producer_floor_shortfall = None;
+            live.0.bond.as_mut().unwrap().frozen = true;
+            assert_eq!(check(ordinary, &live).unwrap_err(), PALW_NOT_READY_BOND_FROZEN_V1);
+            live.0.bond = Some(base_bond.clone());
+            check(ordinary, &live).unwrap();
+        }
         let funded = super::ProducerWorkAuthority { funded_parent: Some(authority.parent), ..authority };
         live.0.class_hold = Some(PalwProducerClassHoldV1::ModelBlockOpportunity);
         funded.check(&live, Some(h64(9)), &KEY, || true, || true, &mut observed).unwrap();
