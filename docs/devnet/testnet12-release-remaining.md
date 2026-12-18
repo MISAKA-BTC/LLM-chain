@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 19:29 JST　4席の同意と初回登録依頼](../maintenance/testnet12-palw-sessions-1218.md#enroll338)　4席の審査・同意と初回登録依頼の接続は隔離試験済み。公開4台での登録受理と実投票は未確認。
+
 [12月18日 19:24 JST　初回署名後の復旧](../maintenance/testnet12-palw-sessions-1218.md#resume337)　初回署名後の予約復旧は隔離試験済み。実機での新任期発効、初回登録とモデル投票は未実施。
 
 [12月18日 19:14 JST　初回手数料検査と通常版CLI](../maintenance/testnet12-palw-sessions-1218.md#fees336)　未使用の登録・同意入力2件が成熟済み。統合版の同一台帳での実機比較、初回登録、認可は未実証。

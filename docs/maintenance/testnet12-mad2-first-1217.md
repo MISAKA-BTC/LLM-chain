@@ -1,5 +1,14 @@
 # Testnet12 初回委員登録の復旧判定
 
+[12月18日 19:29 JST　4席の同意と初回登録依頼](testnet12-palw-sessions-1218.md#enroll338)　稼働3台で選択DAA 31,962一致。委員未登録、認可0/7。
+
+<a id="enroll338"></a>
+### 新任期の初回登録
+
+1. 統合版の4台で実親に結び付いた発効とその後のヘッダーを確認する。[running.collect](../../scripts/ops/testnet12_mad2_running.py) に審査済みの配布物・起動設定を指定し、委員未登録、未使用の初回境界と4台一致を確認。IBM側の受信先は空で、既存の署名依頼・予約・送信がないことを照合。
+2. [enroll](../../scripts/ops/testnet12_mad2_enroll.py) に元の手数料台帳と発効した契約、IBMのRPC、各ホストで照合した席情報、毎回新たに running.collect する observe を渡す。認証済みの各VPSで invoke を [issuer.execute](../../scripts/ops/testnet12_mad2_issuer.py)、IBM限定の install を [dispatch.execute](../../scripts/ops/testnet12_mad2_dispatch.py) に接続。VPS側で既知のハッシュを使う。通信断時は新規処理を繰り返さず[元の依頼を照合](#resume337)する。
+3. inboxInstalled は収録依頼の配置までを示す。元の送信記録と[選択枝での受理・委員の一致](../../scripts/ops/testnet12_mad2_follow.py)を4台で確認してからモデル提案に進む。担保所有者の同意をモデルの賛成票として扱わない。
+
 [12月18日 19:24 JST　初回署名後の復旧](testnet12-palw-sessions-1218.md#resume337)　署名・予約・送信を分けて記録する。初回登録の通信断時は下記に従う。
 
 <a id="resume337"></a>
