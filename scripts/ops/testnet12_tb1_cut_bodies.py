@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from tb1_common_recovery_request import earliest_publication, original_intake_room
+from tb1_common_recovery_request import earliest_publication, handover_offsets, original_intake_room
 from testnet12_tb1_rolling_review import validate_trial
 from testnet12_tb1_ready_room import LOADS, stage_rates
 from testnet12_blue_merges import E, ROOT, classify, page_data, read
@@ -88,7 +88,7 @@ def edges(trace, blocks, checked):
     return result
 
 
-def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None):
+def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None, parent_carriage=True):
     """Test EXEC publication and Original intake at exact projected closes."""
     rows = [(None, blue - deferred.get(i - 1, 0), daa, stamp)
             for i, (_, blue, daa, stamp) in enumerate(trace) if i >= start]
@@ -124,7 +124,7 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
         capacity[name] = [(by_score[b] - by_score[a]) * rate
                           for (a, b), rate in zip(pairwise(cuts), rates[name], strict=True)]
     if handover is not None:
-        status = role_room(rows, by_score, plan, rates, capacity, handover)
+        status = role_room(rows, by_score, plan, rates, capacity, handover, parent_carriage=parent_carriage)
         if status:
             return status
     slots = [min(values) for values in zip(*capacity.values(), strict=True)]
@@ -136,7 +136,7 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
     return "timingOnly"
 
 
-def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=False):
+def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=False, parent_carriage=True):
     """Necessary selected edges through the first successor. All indices share one origin."""
     first = min(r["vssAndFreezeBlue"][0] for r in plan.values())
     if not role_only and by_score[first] <= 5:  # one observing child, then four binding children
@@ -152,7 +152,8 @@ def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=Fals
     if pub is None:
         return "noRolePublication"
     # Four fresh successor bindings followed by the predecessor certificate.
-    if pub + 5 >= len(rows) or rows[pub + 5][2] >= expiry:
+    certificate, activation = handover_offsets(parent_carriage=parent_carriage)
+    if pub + certificate >= len(rows) or rows[pub + certificate][2] >= expiry:
         return "noSuccessorCertificate"
     capacity["ROLE"] = [(by_score[b] - by_score[a]) * rate
                         for (a, b), rate in zip(pairwise(cuts[:5]), rates["ROLE"], strict=True)]
@@ -160,7 +161,7 @@ def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=Fals
     # service must have started. A later child cannot restore lost Blue lead.
     stride, service = handover
     start = max(service, *(r["deadlineExclusiveDaa"] for r in plan.values()))
-    active = next((r for r in rows[pub + 6:] if r[2] >= base + start), None)
+    active = next((r for r in rows[pub + activation:] if r[2] >= base + start), None)
     if active is None:
         return "unobservedActivation"
     if active[2] >= base + service + min(r["releaseFromDaa"] for r in plan.values()):

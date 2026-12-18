@@ -799,7 +799,18 @@ def capacity_review(proposal, *, short_freeze=False, authenticated_handover=Fals
                       'retained bytes, service work and pre-existing obligations. Blue scores can skip. No capacity is reserved.')
 
 
-def short_freeze_timing(samples, *, authenticated_handover=False):
+def handover_offsets(*, parent_carriage):
+    """Earliest selected children after ROLE publication, assuming empty slots."""
+    # The CLI sees a selected block's state through its child. bind-tb1-keys
+    # needs the assignment; fund-tb1-epoch-start needs the certificate.
+    # The native handover preview and ballots can read the fourth binding
+    # at the current tip. Each of the four bindings uses a distinct block.
+    observe = int(parent_carriage)
+    certificate = observe + 4 + 1
+    return certificate, certificate + observe + 1
+
+
+def short_freeze_timing(samples, *, authenticated_handover=False, parent_carriage=False):
     """Replay depth and publication dependencies on a newest-first selected header sample."""
     from statistics import median
 
@@ -864,8 +875,9 @@ def short_freeze_timing(samples, *, authenticated_handover=False):
         # ROLE publication creates the four successor duties. Each binding is
         # the sole lifecycle transaction of its block. TB1HCR01 reads all four
         # bindings from its selected parent, before the old ROLE deadline.
-        windows = [(start, assigned, assigned + 5) for start, assigned in published.items()
-                   if assigned + 5 < len(rows)]
+        certificate, activation = handover_offsets(parent_carriage=parent_carriage)
+        windows = [(start, assigned, assigned + certificate) for start, assigned in published.items()
+                   if assigned + certificate < len(rows)]
         def exclusive_offset(origins):
             return max((rows[end][2] - rows[origin][2] + 1 for origin, end in origins), default=None)
         report['ordinaryHandover'] = dict(
@@ -876,6 +888,12 @@ def short_freeze_timing(samples, *, authenticated_handover=False):
             incompleteAtTip=len(rows) - len(windows),
             assumption='Immediate four successor key registrations after ROLE assignment, then predecessor certificate. '
                        'Earliest inclusion only; excludes vote collection, other traffic and activation.')
+        if parent_carriage:
+            report['ordinaryHandover'].update(
+                certificateEdgesFromAssignment=certificate, minimumActivationEdgesFromAssignment=activation,
+                assumption='A child exposes ROLE assignment before four key registrations. Native ballots and '
+                           'certificate preview read the fourth binding at tip. Another child exposes the '
+                           'certificate before CLI activation. Excludes collection time, traffic and service waits.')
     return report
 
 
@@ -1276,7 +1294,8 @@ def projected_replay_calendar(profile, proposal, successor, rolling, initial_bou
                 additionalPartitionBytes=max(0, io-profile['partition'][3]))
 
 
-def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None, validated_t12=False):
+def review_role_continuation(proposal, terms, opening, profile=None, *, paid_duty=None, validated_t12=False,
+                             parent_carriage=False):
     """Open CommonRoleTerms and the fixed Borsh ScheduleOpening for the first ordinary handover."""
     fields(terms, 'next_suite next_schedule service_from_daa service_until_exclusive evidence_until_exclusive exposure_sompi max_candidates')
     suite = digest(terms['next_suite'], 64)
@@ -1336,7 +1355,8 @@ def review_role_continuation(proposal, terms, opening, profile=None, *, paid_dut
             # Three confirmation edges, certificate, batch and ROLE publication,
             # four successor key bindings, predecessor certificate, activation,
             # then two blue positions before the first successor exchange cut.
-            minimum_gap = 3 + 3 + 4 + 1 + 1 + 2
+            _, activation = handover_offsets(parent_carriage=parent_carriage)
+            minimum_gap = 3 + 3 + activation + 2
             first_cut = min(c[0] for c in cuts)
             gaps = dict(initial=first_cut - old['ROLE']['vssAndFreezeBlue'][5],
                         rolling=first_cut + blue_stride - rounds['ROLE']['vssAndFreezeBlue'][5])
@@ -1704,7 +1724,8 @@ def main():
                                       proposal['rounds'], samples[0][1], samples, reviewed_policy['profile']['phases']),
                                   jointReady=joint_ready_projection(proposal['rounds'], samples[0][1], samples[0][2], samples,
                                                                    panel_replay_ms=args.panel_replay_ms, miner_execution_ms=args.miner_execution_ms),
-                                  closeDepth=short_freeze_timing(samples, authenticated_handover=True),
+                                  closeDepth=short_freeze_timing(samples, authenticated_handover=True,
+                                                                 parent_carriage=not local),
                                   recoveryWindow=initial_recovery_window(proposal, samples, loads['privateExchange']['logicalBytesPerRound'], parent_carriage=True),
                                   cohortPreparation='owner key registration, handover inclusion and lead time must be verified')
                 elif short:
@@ -1727,7 +1748,7 @@ def main():
             continuation = review_role_continuation(
                 proposal, terms, schedule_path.read_bytes(),
                 reviewed_policy['profile'] if reviewed_policy else None,
-                paid_duty=paid_duty)
+                paid_duty=paid_duty, parent_carriage=bool(exporting and not local))
             if key_bound:
                 maximum = terms['max_candidates']
                 reviewed_stage_policy(reviewed_policy['profile'], proposal['ruleset']['stagePolicyId'], maximum)

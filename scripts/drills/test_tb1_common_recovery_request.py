@@ -203,6 +203,26 @@ class CommonRecoveryTest(unittest.TestCase):
                     result = r.review_role_continuation(plan, terms, opening, profile)
                     self.assertEqual(result['roleHandoverBlueGaps'], dict(initial=14, rolling=14, minimum=14))
 
+    def test_cli_needs_visibility_after_role_and_certificate_in_both_generations(self):
+        from unittest.mock import patch
+        profile = dict(publicationPolicy='TB1HCR01', maxOpenAssignments=4, partition=[100]*6,
+                       phases={p: [[1]*6 for _ in range(9)] for p in proposal()['rounds']})
+        with patch.object(r, 'check_public_carriers'):
+            for initial, rolling in ((14, 16), (15, 16), (16, 14), (16, 15), (16, 16)):
+                plan = proposal()
+                plan['rounds']['ROLE']['vssAndFreezeBlue'][5] = 600 - initial
+                terms, opening = continuation(plan, blue_stride=160 + rolling)
+                # A native opening can meet the original 14-position lower bound.
+                native = r.review_role_continuation(plan, terms, opening, profile)
+                self.assertEqual(native['roleHandoverBlueGaps']['minimum'], 14)
+                if min(initial, rolling) < 16:
+                    which = 'initial' if initial < 16 else 'rolling'
+                    with self.assertRaisesRegex(ValueError, f'{which} ROLE handover needs at least 16'):
+                        r.review_role_continuation(plan, terms, opening, profile, parent_carriage=True)
+                else:
+                    cli = r.review_role_continuation(plan, terms, opening, profile, parent_carriage=True)
+                    self.assertEqual(cli['roleHandoverBlueGaps'], dict(initial=16, rolling=16, minimum=16))
+
     def test_rolling_capacity_can_exceed_initial_handover_capacity(self):
         from unittest.mock import patch
         plan = proposal()
@@ -898,6 +918,18 @@ class CommonRecoveryTest(unittest.TestCase):
         incomplete = handover(rows[:-1])
         self.assertIsNone(incomplete['exclusiveDaaOffsetFromFreeze'])
         self.assertIsNone(incomplete['assignmentToCertificate'])
+
+    def test_cli_certificate_needs_one_more_visible_child(self):
+        rows = [(str(i), i, i // 2, i * 1000) for i in range(13)]
+        def review(sample):
+            return r.short_freeze_timing(sample[::-1], authenticated_handover=True,
+                                         parent_carriage=True)['ordinaryHandover']
+        self.assertIsNone(review(rows[:-1])['assignmentToCertificate'])
+        report = review(rows)
+        self.assertEqual(report['assignmentToCertificate']['minMs'], 6000)
+        self.assertEqual(report['minimumActivationEdgesFromAssignment'], 8)
+        self.assertEqual(report['exclusiveDaaOffsetFromAssignment'], 4)
+        self.assertEqual(report['exclusiveDaaOffsetFromFreeze'], 7)
 
     def test_key_material_binds_seat_and_all_three_channels(self):
         materials = []

@@ -133,7 +133,7 @@ def _prepare(mode, point, candidate, anchor, resources):
     calendars = {}
     for label, bounded in (("general", False), ("validated", True)):
         report = recovery.review_role_continuation(proposal, terms, opening, profile,
-                                                   paid_duty=duty, validated_t12=bounded)
+                                                   paid_duty=duty, validated_t12=bounded, parent_carriage=True)
         require(report["paidOriginalWindow"]["fitsEarliestOriginal"], "missing successor intake")
         calendars[label] = report["projectedReplayCalendar"]
     capacity = recovery.capacity_review(proposal, short_freeze=True, authenticated_handover=True)

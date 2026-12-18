@@ -13,7 +13,7 @@ class RoomTests(TestCase):
         self.rounds = {
             "PANEL": dict(vssAndFreezeBlue=[6, 8, 9, 10, 12, 27], releaseFromDaa=29, deadlineExclusiveDaa=34),
             "EXEC": dict(vssAndFreezeBlue=[13, 14, 15, 16, 17, 19], releaseFromDaa=22, deadlineExclusiveDaa=28),
-            "ROLE": dict(vssAndFreezeBlue=[35, 83, 99, 115, 131, 140], releaseFromDaa=144, deadlineExclusiveDaa=152),
+            "ROLE": dict(vssAndFreezeBlue=[35, 83, 99, 115, 131, 140], releaseFromDaa=144, deadlineExclusiveDaa=153),
         }
         self.capacity = {}
         self.rates = {"ROLE": [1] * 4}
@@ -34,6 +34,18 @@ class RoomTests(TestCase):
         self.rounds["PANEL"]["vssAndFreezeBlue"][0] = 6
         self.rounds["ROLE"]["releaseFromDaa"] = 140
         self.assertEqual(self.room(), "lateRoleClose")
+
+    def test_cli_visibility_limits_on_certificate_and_activation(self):
+        # Publication at 146. Native certificate at 151, CLI at 152.
+        # The carrier for 152 is visible at 153; earliest CLI activation is 154.
+        def run(end, stride, cli):
+            self.rounds["ROLE"]["deadlineExclusiveDaa"] = end
+            return role_room(rows(162), {i: i for i in range(162)}, self.rounds, self.rates,
+                             self.capacity, (stride, end), parent_carriage=cli)
+        self.assertIsNone(run(152, 148, False))
+        self.assertEqual(run(152, 148, True), "noSuccessorCertificate")
+        self.assertEqual(run(153, 149, True), "noActivationLead")
+        self.assertIsNone(run(153, 150, True))
 
     def test_all_bindings_then_certificate_before_expiry(self):
         self.rounds["ROLE"]["deadlineExclusiveDaa"] = 151

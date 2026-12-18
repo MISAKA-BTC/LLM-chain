@@ -9,7 +9,7 @@ class Successor(TestCase):
         self.rounds = {
             "PANEL": dict(vssAndFreezeBlue=[6, 8, 9, 10, 12, 30], releaseFromDaa=34, deadlineExclusiveDaa=40),
             "EXEC": dict(vssAndFreezeBlue=[13, 14, 15, 16, 17, 19], releaseFromDaa=22, deadlineExclusiveDaa=28),
-            "ROLE": dict(vssAndFreezeBlue=[41, 89, 105, 121, 137, 140], releaseFromDaa=144, deadlineExclusiveDaa=152),
+            "ROLE": dict(vssAndFreezeBlue=[41, 89, 105, 121, 137, 140], releaseFromDaa=144, deadlineExclusiveDaa=153),
         }
         self.trace = [(str(i), 100+i, 10+i, 1000*i) for i in range(169)]
         self.rates = {k: [48, 16, 16, 16] for k in self.rounds}

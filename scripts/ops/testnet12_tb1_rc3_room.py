@@ -61,7 +61,7 @@ def repeat_scores(rows, service, generations):
     return trace, deltas, span
 
 
-def cycle(rows, rounds, handover, rates, width, *, generations=2):
+def cycle(rows, rounds, handover, rates, width, *, generations=2, parent_carriage=True):
     """Score-only sensitivity without side deferrals. Never reset the signed origins on rollover."""
     stride, service = handover
     trace, deltas, span = repeat_scores(rows, service, generations)
@@ -81,7 +81,8 @@ def cycle(rows, rounds, handover, rates, width, *, generations=2):
                 outcome["missingCutByServiceEnd"] += 1
                 continue
             stats = Counter()
-            status = intake(trace, i, {}, shifted, stats, rates, width, handover=(stride, (g+1)*service))
+            status = intake(trace, i, {}, shifted, stats, rates, width, handover=(stride, (g+1)*service),
+                            parent_carriage=parent_carriage)
             if status == "timingOnly":
                 status = "timingAndSlots" if stats["fits_independentMaxima"] else "insufficientStageSlots"
             outcome[status] += 1
