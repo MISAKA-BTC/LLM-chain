@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 20:53 JST　切替記録の復元](docs/maintenance/testnet12-palw-sessions-1218.md#capture350)　稼働3台は選択DAA 31,993で一致。委員未登録、採掘認可0/7。模擬4台で切替記録を復元。
+
 [12月18日　切替直前の資産確認](docs/maintenance/testnet12-palw-sessions-1218.md#funds349)　通常版の3台で支払い元と追跡中の残高を確認。初回委員登録は未了。
 
 [12月18日 20:37 JST　起動検査の短縮](docs/maintenance/testnet12-palw-sessions-1218.md#native348)　通常版3台で選択子31,987が候補に一致。BFT委員は未登録、採掘認可0/7。

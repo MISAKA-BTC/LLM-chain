@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 20:53 JST　切替記録の復元](docs/maintenance/testnet12-palw-sessions-1218.md#capture350)　[初回設定の記録](docs/maintenance/testnet12-mad2-first-1217.md#capture350)を各VPSへの要求前から保全。実4台での切替と復旧の確認は未了。
+
 [12月18日　切替直前の資産確認](docs/maintenance/testnet12-palw-sessions-1218.md#funds349)　[実4台での最終確認](docs/maintenance/testnet12-mad2-first-1217.md#native347)に tracked=q を指定。実際の署名時にも再照合する。
 
 [12月18日 20:37 JST　起動検査の短縮](docs/maintenance/testnet12-palw-sessions-1218.md#native348)　[初回設定の検査](docs/maintenance/testnet12-mad2-first-1217.md#native347)の接続を前倒し。停止保存前後の実親の再照合が必要。

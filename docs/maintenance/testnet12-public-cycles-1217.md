@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 20:53 JST　切替記録の復元](testnet12-palw-sessions-1218.md#capture350)　[切断時の調査と復元手順](testnet12-mad2-first-1217.md#capture350)を追加。停止前後の親は実測する。
+
 [12月18日　切替直前の資産確認](testnet12-palw-sessions-1218.md#funds349)　[切替直前の照合](testnet12-mad2-first-1217.md#native347)を追加。公開3台では過去の候補を使用した予行のみ。
 
 [12月18日 20:37 JST　起動検査の短縮](testnet12-palw-sessions-1218.md#native348)　[候補観測](testnet12-mad2-first-1217.md#window346)を含む予行で7.360秒。実4台の所要時間は未計測。

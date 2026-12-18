@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 20:53 JST　切替記録の復元](testnet12-palw-sessions-1218.md#capture350)　[模擬4台の切替記録](../../scripts/ops/test_testnet12_mad2_cutover.py)を含む305件が成功。別途、強制終了2件と復元3件を検査。
+
 [12月18日　切替直前の資産確認](testnet12-palw-sessions-1218.md#funds349)　[読取処理](../../scripts/ops/test_testnet12_mad2_window.py)を含むMAD2関連296件が成功。
 
 [12月18日 20:37 JST　起動検査の短縮](testnet12-palw-sessions-1218.md#native348)　[変更箇所の回帰](../../scripts/ops/test_testnet12_mad2_native_fleet.py)を含む288件成功。実4台・統合版の検査は未了。
