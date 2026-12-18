@@ -1,0 +1,43 @@
+{
+  "source": "7ad4e4638",
+  "selectedDaa": 32088,
+  "method": "getBlockTemplate",
+  "boundaryUnchangedPerHost": true,
+  "kernelReadBeforeAttempt": 3,
+  "history": "own bootstrap selected-chain history is unavailable",
+  "outcomes": {
+    "IBM": [
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok"
+    ],
+    "seat7": [
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok"
+    ],
+    "seat5": [
+      "history",
+      "history",
+      "history",
+      "history",
+      "ok",
+      "history"
+    ],
+    "Host95": [
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok"
+    ]
+  },
+  "logSha256": "3c131ecc7410baea455ae2a75bd16674ea4dca37352d03c0093b1929d44dce55"
+}
