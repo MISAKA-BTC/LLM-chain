@@ -1073,6 +1073,12 @@ mod tests {
             })
         }
         fn submit_block(&self, block: &Block) -> Reply {
+            #[cfg(feature = "rpc")]
+            if self.id == "exit-before-ack" {
+                let root = std::path::PathBuf::from(std::env::var_os("PALW_TEST_RELAY_EXIT_DIR").unwrap());
+                std::fs::write(root.join("received"), serde_json::to_vec(&kaspa_rpc_core::RpcRawBlock::from(block)).unwrap()).unwrap();
+                std::process::exit(73);
+            }
             self.submitted.borrow_mut().push(block.header.hash);
             self.reply.borrow().clone().unwrap_or(Reply::Accepted(block.header.hash))
         }

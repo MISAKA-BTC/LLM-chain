@@ -84,6 +84,8 @@ impl SubmissionStore {
     ) -> io::Result<()> {
         let capture = digest(CAPTURE_DOMAIN, &mounted.material);
         self.check_capture(mounted.attempt_id, capture)?;
+        // The first capture may have created the material directory itself.
+        File::open(self.dir.parent().unwrap())?.sync_all()?;
         let body = serde_json::to_vec(&SubmissionV1 {
             checkpoint: checkpoint(cfg),
             template_digest: template.digest,
@@ -158,7 +160,8 @@ impl SubmissionStore {
             let a = &base.attempt;
             let id = attempt_id_v2(a);
             let facts = row.facts;
-            if a.executor_bond != cfg.attempt.bond
+            if !kaspa_consensus_core::pow_layer0::is_palw_attempt_algo_id(hdr.pow_algo_id)
+                || a.executor_bond != cfg.attempt.bond
                 || a.executor_pubkey != cfg.template.held_pubkey
                 || a.operator_id != cfg.attempt.operator_id
                 || a.class_id != cfg.class_id

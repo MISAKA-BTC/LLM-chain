@@ -151,3 +151,64 @@ fn loss_or_partial_claim_observations_never_retire_a_submission() {
     assert!(open(root, &c).positions.is_empty());
     assert!(root.join("material").join(p.attempt_id.to_string()).is_file());
 }
+
+#[test]
+fn process_exit_inside_first_relay_recovers_against_the_flushed_journal() {
+    use kaspa_consensus_core::dns_finality::{PalwAttemptSignRecordV1, SignedEpochCheckOutcome};
+    use kaspa_pq_validator_core::PalwAttemptJournalStore;
+    const ENV: &str = "PALW_TEST_RELAY_EXIT_DIR";
+    let journal = |root: &Path| PalwAttemptJournalStore::load_or_empty(root.join("attempt-journal.json"), h(1)).unwrap();
+    if let Some(dir) = std::env::var_os(ENV) {
+        let root = Path::new(&dir);
+        let pk = pk(&keypair());
+        let c = cfg(pk.clone());
+        let mut state = open(root, &c);
+        let _ = step_with_custody_and_retention(
+            &[&Fake::new("exit-before-ack", &pk), &Fake::new("b", &pk)],
+            &c,
+            &mut state,
+            &mut Exec { calls: Cell::new(0) },
+            &keypair(),
+            &|_, _, _| true,
+            &|_, _| false,
+            None,
+            &|mounted| {
+                let mut log = journal(root);
+                log.record_and_flush(PalwAttemptSignRecordV1 {
+                    challenge: mounted.attempt.challenge,
+                    attempt_id: mounted.attempt_id,
+                    signature_fingerprint: h(55),
+                })?;
+                fs::create_dir(root.join("material")).unwrap();
+                fs::write(root.join("material").join(mounted.attempt_id.to_string()), &mounted.material).unwrap();
+                Ok(())
+            },
+        );
+        panic!("the relay was never reached");
+    }
+    let (dir, c, a, b) = setup();
+    let root = dir.path();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "miner::tests::recovery::process_exit_inside_first_relay_recovers_against_the_flushed_journal"])
+        .env(ENV, root)
+        .output()
+        .unwrap();
+    assert_eq!(child.status.code(), Some(73), "{child:?}");
+    let store = SubmissionStore::open(root).unwrap();
+    let log = journal(root);
+    assert_eq!(log.record_count(), 1);
+    let mut state = store
+        .recover(&c, |challenge, attempt_id| {
+            matches!(
+                log.check(&PalwAttemptSignRecordV1 { challenge, attempt_id, signature_fingerprint: Hash64::default() }),
+                SignedEpochCheckOutcome::AllowRebroadcast
+            )
+        })
+        .unwrap();
+    let (hash, _, _) = state.pending_blocks().next().unwrap();
+    assert!(state.published().next().is_none());
+    state.retry_tracked(&[&a, &b], &c, hash).unwrap().unwrap();
+    let block = state.published().next().unwrap().1;
+    assert_eq!(fs::read(root.join("received")).unwrap(), serde_json::to_vec(&kaspa_rpc_core::RpcRawBlock::from(block)).unwrap());
+    assert_eq!(journal(root).record_count(), 1);
+}

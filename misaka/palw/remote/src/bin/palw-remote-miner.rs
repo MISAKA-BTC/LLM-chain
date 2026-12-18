@@ -91,6 +91,24 @@ struct WrpcNode<'a> {
     bond: TransactionOutpoint,
 }
 
+// A retired claim can still have a vesting row. Missing rows from a
+// truncated page do not establish disappearance or authorize a retry.
+fn select_claim(rows: &kaspa_rpc_core::GetPalwClaimsResponse, id: Hash64) -> Result<Option<&kaspa_rpc_core::RpcPalwClaimRow>, String> {
+    let wanted = id.to_string();
+    let mut matching = rows.claims.iter().chain(&rows.vesting_only_rows).filter(|r| r.claim_id == wanted);
+    let row = matching.next();
+    if matching.next().is_some() || (row.is_none() && (rows.truncated || rows.vesting_only_truncated)) {
+        return Err("ambiguous or truncated claim observation".into());
+    }
+    if let Some(r) = row
+        && matches!(r.phase.as_str(), "final" | "voided")
+        && (r.phase_daa < r.accepted_daa || r.phase_daa > rows.tip_daa)
+    {
+        return Err("terminal claim outside the observed ledger interval".into());
+    }
+    Ok(row)
+}
+
 impl WrpcNode<'_> {
     /// What this node says about OUR attempt's claim (the attempt id is the claim id): the claim row under our bond, if the chain holds it. The
     /// claim tracker turns it into a state and refuses to call a row naming another executor bond ours.
@@ -116,12 +134,7 @@ impl WrpcNode<'_> {
         {
             return Err("unavailable or inconsistent claim observation".into());
         }
-        let wanted = claim_id.to_string();
-        let mut matching = rows.claims.iter().chain(&rows.vesting_only_rows).filter(|r| r.claim_id == wanted);
-        let row = matching.next();
-        if matching.next().is_some() || (row.is_none() && (rows.truncated || rows.vesting_only_truncated)) {
-            return Err("ambiguous or truncated claim observation".into());
-        }
+        let row = select_claim(&rows, claim_id)?;
         let claim = match row {
             None => None,
             Some(r) => {
@@ -1182,10 +1195,11 @@ fn main() {
                     states.push((node.endpoint.clone(), claim_tracker.observe(&obs).clone()));
                 }
             }
-            if states.iter().any(|(_, st)| !st.is_settled())
+            if states.len() != nodes.len() || states.windows(2).any(|w| w[0].1 != w[1].1)
+                || states.iter().any(|(_, st)| !st.is_settled())
                 || states.iter().any(|(_, st)| matches!(st, misaka_palw_remote::track::TrackState::Misattributed { .. }))
             {
-                let agree = states.windows(2).all(|w| w[0].1 == w[1].1);
+                let agree = states.len() == nodes.len() && states.windows(2).all(|w| w[0].1 == w[1].1);
                 say(
                     "claim-state",
                     serde_json::json!({
@@ -1264,5 +1278,29 @@ mod tests {
         })();
         let _ = std::fs::remove_dir_all(&root);
         check.unwrap();
+    }
+    #[test]
+    fn retired_claims_remain_visible_and_incomplete_or_conflicting_reads_do_not_close_tracking() {
+        let id = Hash64::from_u64_word(7);
+        let mut rows = kaspa_rpc_core::GetPalwClaimsResponse { tip_daa: 99, ..Default::default() };
+        assert!(select_claim(&rows, id).unwrap().is_none());
+        rows.truncated = true;
+        assert!(select_claim(&rows, id).is_err());
+        rows.truncated = false;
+        rows.vesting_only_truncated = true;
+        assert!(select_claim(&rows, id).is_err());
+        let row =
+            kaspa_rpc_core::RpcPalwClaimRow { claim_id: id.to_string(), phase: "final".into(), phase_daa: 98, ..Default::default() };
+        rows.vesting_only_rows.push(row.clone());
+        assert_eq!(select_claim(&rows, id).unwrap(), Some(&row));
+        rows.claims.push(row.clone());
+        assert!(select_claim(&rows, id).is_err());
+        rows.vesting_only_rows.clear();
+        assert_eq!(select_claim(&rows, id).unwrap(), Some(&row));
+        rows.tip_daa = 97;
+        assert!(select_claim(&rows, id).is_err());
+        rows.tip_daa = 99;
+        rows.claims[0].accepted_daa = 99;
+        assert!(select_claim(&rows, id).is_err());
     }
 }
