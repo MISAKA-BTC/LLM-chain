@@ -1,0 +1,127 @@
+{
+  "build": {
+    "cargoReportedSeconds": 1852,
+    "next": "regression322",
+    "regressionComplete": false,
+    "releaseInstalled": false,
+    "seat5NodeStopped": true,
+    "source": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+    "started": "2026-12-18T17:13:30+09:00",
+    "typeCheckExit": 0
+  },
+  "inputs": {
+    "integratedCliInspected": false,
+    "observedExistingVoteFiles": 0,
+    "realKeySignatureTested": false,
+    "rosterMarker": "b15e7c41593e5c20458fbc5f4fc0014007bdc35655f127e8f265c5c40123e9869477f7b23452780ab16cdc1bd2b35feb8388bfbd492e6d72207cacb579cfe9b1",
+    "vpsInspections": [
+      {
+        "candidate": "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a",
+        "roster": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+        "signaturesCreated": 0,
+        "slot": 0,
+        "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+        "transactionsSubmitted": 0
+      },
+      {
+        "candidate": "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a",
+        "roster": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+        "signaturesCreated": 0,
+        "slot": 1,
+        "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+        "transactionsSubmitted": 0
+      },
+      {
+        "candidate": "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a",
+        "roster": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+        "signaturesCreated": 0,
+        "slot": 2,
+        "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+        "transactionsSubmitted": 0
+      },
+      {
+        "candidate": "651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a",
+        "roster": "d87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434",
+        "signaturesCreated": 0,
+        "slot": 3,
+        "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+        "transactionsSubmitted": 0
+      }
+    ]
+  },
+  "isolated": {
+    "carrierBytes": 24346,
+    "decisionMarkerMatches": 4,
+    "distinctSeatCombinations": 4,
+    "issuerOfflineInspection": [
+      {
+        "accepted": [
+          true,
+          true,
+          true,
+          true
+        ],
+        "negative": false,
+        "signed": 0,
+        "submitted": 0
+      },
+      {
+        "accepted": [
+          false,
+          false,
+          false,
+          false
+        ],
+        "negative": true,
+        "signed": 0,
+        "submitted": 0
+      }
+    ],
+    "nativeRust": "isolated expanded seat loading, durable ballot reservation and quorum verification",
+    "publicKeysAndSignaturesAreFixtures": true,
+    "regressions": 185,
+    "rejected": [
+      "decision substitution",
+      "anchor substitution",
+      "two signatures",
+      "duplicate slot"
+    ],
+    "releaseE2E": false,
+    "sha256": {
+      "ballot": "f5c3156e600ad5314ac88fcf6df9be4f6fe0ea63c85f57ea125e9761610ffc77",
+      "ballot.rs": "48f45afd1f846b97550399dddb2717cd8c5ea373dac4a03d24d0cb50b1d7a8f3",
+      "check.py": "6ba409464e2c41b387a417df36501c7f60d1b9c07e85c37befc07983f3b3c071",
+      "cross.log": "bdf5a8d350b978ff4c65d1263135978da3006349b78d0f64c5735d45c1a1ae9b",
+      "cross.py": "f5cedf56d5d47c4e65ec35e3af98af56400c2eb5d47cfd5056fd1fa875590c8e",
+      "final.log": "1f620dcb16d547b0e0a7ed71bfb15f97a30f3c7c66172ce004624f1e2abe22ab",
+      "native.py": "873e805533cd26b551e395659609a79fac1adeeb5c039082e1406958fcf79a9a",
+      "probe.log": "08dff8670c231ce33e3264ed193b445c2f3a90a9ac36bd87674ef08d0441f056",
+      "replies.json": "a927d0ee38ebeb11492cad0796d1168d2e90b4e70bfea87f3d3e3835be87673d",
+      "stage.pyz": "7c8391d638006974e6e9560817e5ca5582c1752ecc2e1527cf80c0bc802ca0b1",
+      "stage0.log": "a5abd4228c0002d29cb9d8bbbe11f412a659815cbb0dabf2bcd612a9b0f84141",
+      "stage3.log": "280affcbb83deaf57e41e6f934fd0f1dc9831dcfffed6d17c35ce6c93ca46e3a",
+      "wire.log": "73fecb6714f5ea1d85e06bc29ac03b2c6fe26ccf25df518d9907e0e00ac8c5e8"
+    }
+  },
+  "network": "testnet-12",
+  "observed": "2026-12-18T17:20:54+09:00",
+  "opsCommit": "602514d2b79c8fb8688ec79c46979ef44be13de4",
+  "public": {
+    "additionalSpendSompi": 0,
+    "authority": null,
+    "authorized": 0,
+    "firstEnrollmentSubmitted": false,
+    "matchingPeers": 3,
+    "modelVotes": 0,
+    "models": 7,
+    "ownerConsents": false,
+    "selected": "da97a3ae4f4680cbacd6f5fb60a57d88fbae89e3c4fb5f555ed0d17a16fc5242045773ba67a7e030d58f9b2b593aff94d0f54a3c75927be271651536ec15d9c5",
+    "selectedDaa": 31913,
+    "trackedUtxosAndReservesUnchanged": true,
+    "unconfirmedPolls": [
+      "17:13 JST relay",
+      "17:20 JST IBM"
+    ],
+    "virtualDaa": 31913
+  }
+}
