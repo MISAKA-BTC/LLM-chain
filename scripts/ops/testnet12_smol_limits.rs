@@ -59,10 +59,11 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, daa: u64) -> Value {
     let stock = p.palw_winner_material_stock_at(daa).map(|s| s.min(clock.network_stock_bytes));
     let service = p.palw_winner_service_capacity_at(daa).unwrap();
     let mut rows = Vec::new();
-    let mut sizes = vec![1, 8, 32, 128, max_input];
-    sizes.sort_unstable();
-    sizes.dedup();
-    for n in sizes {
+    // Scan every input length for this pinned candidate. Do not assume monotone
+    // Court cost across changes in path depth or TIR tile layout.
+    assert!((1..=512).contains(&max_input));
+    let mut bands: Vec<(u32, u32, Option<&str>)> = Vec::new();
+    for n in 1..=max_input {
         let leaves = decoder.required_trace_capacity(n, true);
         let capacity = || -> Result<Value, &'static str> {
             check(n, limit, leaves)?;
@@ -81,12 +82,27 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, daa: u64) -> Value {
             state.check_shared_winner_service_vector(daa, daa, rate, service)?;
             Ok(json!({"stockBytes":bytes,"service":rate}))
         };
-        let outcome = match capacity() {
-            Ok(value) => json!({"minimum":value}),
-            Err(why) => json!({"refused":why}),
+        let result = capacity();
+        let error = result.as_ref().err().copied();
+        let boundary = match bands.last_mut() {
+            Some((_, end, why)) if *why == error => {
+                *end = n;
+                false
+            }
+            _ => {
+                bands.push((n, n, error));
+                true
+            }
         };
-        rows.push(json!({"tokens":n,"requiredLeaves":leaves,"lowerBound":outcome}));
+        if boundary || result.is_ok() || [8, 32, 128, max_input].contains(&n) {
+            let outcome = match result {
+                Ok(value) => json!({"minimum":value}),
+                Err(why) => json!({"refused":why}),
+            };
+            rows.push(json!({"tokens":n,"requiredLeaves":leaves,"lowerBound":outcome}));
+        }
     }
+    let ranges = bands.into_iter().map(|(start, end, why)| json!({"first":start,"last":end,"refused":why})).collect::<Vec<_>>();
     let first = decoder.required_trace_capacity(1, true);
     assert_eq!(check(1, limit, first), Ok(()));
     assert!(check(1, limit, first - 1).is_err() && check(1, limit - 1, first).is_err());
@@ -95,6 +111,7 @@ pub(super) fn review(p: &Params, state: &PalwChainStateV2, daa: u64) -> Value {
     json!({"model":model,"descriptor":decoder.descriptor,"boundDaa":bound.bound_daa,"frameTokens":decoder.frame_tokens,
         "decodeLimit":limit,"maxPositions":decoder.max_positions,"contextOnlyMaxInput":max_input,"courtLimit":court,
         "ordinaryTicketQualified":true,"fastFinal600":false,"gc2":false,"serviceLimit":service,"stockLimit":stock,
+        "tokensTested":max_input,"rangesInclusive":ranges,"localEvidence":p.palw_local_evidence_policy_at(daa),
         "samples":rows,"rejected":["shortDisclosure","shortTrace","wrongDecode","aboveCourt","emptyJob","overContext"],
         "scope":"Unsigned decoder limits and Court lower bounds for token counts, zero context bytes. No registration, authorization, Job acceptance or reservation."})
 }
