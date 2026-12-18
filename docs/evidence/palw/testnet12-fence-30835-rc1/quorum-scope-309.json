@@ -1,5 +1,5 @@
 {
-  "inventorySource": "2eb91b22977462096c550af4902beac73f64e309",
+  "inventorySource": "3f18220185e001c13ce97f7c70d4137034feaaa7",
   "targets": {
     "kaspa_consensus_core": [
       "palw_tb1::common_role::handover::tests::later_terms_advance_only_the_precommitted_intervals",
@@ -110,12 +110,19 @@
     "misaka_palw_remote": [
       "miner::tests::a_checkpoint_peer_without_a_fresh_template_is_not_a_submission_target",
       "miner::tests::a_later_node_can_stop_work_before_inference_signing_or_first_publication",
+      "miner::tests::a_node_that_answers_with_another_hash_never_counts_as_having_taken_the_block",
+      "miner::tests::a_panel_can_fetch_a_capture_even_if_only_one_relay_accepts",
+      "miner::tests::a_published_block_is_followed_to_settled_and_a_reorg_walks_it_backwards",
       "miner::tests::a_stale_template_is_refused_before_any_inference",
       "miner::tests::a_template_that_ages_during_the_inference_is_dropped_not_published",
       "miner::tests::a_won_draw_is_published_to_every_node_after_a_fresh_recheck_and_signed_once",
       "miner::tests::a_wrong_bond_key_a_foreign_class_and_a_disagreeing_node_each_stop_the_miner",
       "miner::tests::attempt_network_must_match_the_nodes_and_checkpoint",
       "miner::tests::both_retry_paths_hold_the_original_block_until_authority_returns",
+      "miner::tests::capture_retention_failure_stops_before_any_submission",
+      "miner::tests::explicit_rejections_do_not_schedule_automatic_relay",
+      "miner::tests::impossible_ack_threshold_holds_before_work_and_after_inference",
+      "miner::tests::incomplete_ack_retries_the_same_block_only_after_fresh_authorization",
       "miner::tests::template_votes_require_the_same_checkpoint_view_at_every_gate",
       "miner::tests::unknown_checkpoint_does_not_supply_a_job_or_receive_a_retry",
       "template::tests::a_stale_template_is_refused_at_start_and_again_before_submission",
@@ -124,6 +131,7 @@
       "template::tests::wire_facts_parse_strictly_and_a_header_becomes_the_observation_it_digests_as"
     ],
     "palw_remote_miner": [
+      "tests::conflicting_challenge_is_stopped_before_the_signer_after_restart",
       "tests::producer_authorization_is_for_the_same_candidate_as_the_template",
       "tests::retained_capture_is_idempotent_and_immutable"
     ]
@@ -136,6 +144,6 @@
     "d57e0736acea11640d971bfd5f88ff8e71747129fe379d6ad299eaac72852d70"
   ],
   "baseDistinct": 173,
-  "combinedDistinct": 287,
+  "combinedDistinct": 295,
   "plannedOnly": true
 }

@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+**12月18日 13:01 JST**　[外部採掘の認可と再送](../maintenance/testnet12-palw-sessions-1218.md#quorum309)。部分受理と再送を同一プロセスで検査。再起動を伴う再送、TB1とMAD2、通常採掘と有償実証は未完了。
+
 **12月18日 12:41 JST**　[TB1の後継世代と容量](../maintenance/testnet12-palw-sessions-1218.md#rolling308)。準備短縮案の読取り見積もりは予約内。公開履歴では最大件数の収容と必須位置の両立を確認できず。
 
 **12月18日 12:29 JST**　[TB1の候補BlueとROLE交代](../maintenance/testnet12-palw-sessions-1218.md#role307)。TB1復旧とROLEの候補時計を修正、未配備。実際の世代交代、MAD2、採掘認可、有償実証は未完了。

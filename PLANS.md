@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 13:01 JST**　[外部採掘の認可と再送](docs/maintenance/testnet12-palw-sessions-1218.md#quorum309)。3f18220185を統合候補に追加。実際の外部送信元は未特定。4台復帰時の照合と未確認ブロックの再起動復旧を継続。
+
 **12月18日 12:41 JST**　[TB1の後継世代と容量](docs/maintenance/testnet12-palw-sessions-1218.md#rolling308)。既存3案の容量と実履歴を比較。4台復帰後に同じ取得データでROLE単独と全工程を再検査。追加配布ビルドなし。
 
 **12月18日 12:29 JST**　[TB1の候補BlueとROLE交代](docs/maintenance/testnet12-palw-sessions-1218.md#role307)。公開の復旧条件を維持して6f9457c4c0を統合候補に追加。4台復帰後の再測定と実親に固定した復旧条件の確認を進める。

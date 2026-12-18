@@ -22,7 +22,7 @@ WIRE_SHA = "40ab2d952445f283d041488b6b46ec00bfc244f8b0965cc4bb5dbaea7e82fbf2"
 ROLE = INVENTORY.with_name("role-scope-307.json")
 ROLE_SHA = "d57e0736acea11640d971bfd5f88ff8e71747129fe379d6ad299eaac72852d70"
 QUORUM = INVENTORY.with_name("quorum-scope-309.json")
-QUORUM_SHA = "6e5f1ad0f76b09b4d08500919a1d8f93083aa3d3017cad2c5d80006c26dfe418"
+QUORUM_SHA = "0c09755937f2008f664c27c04e9f90be29358452879d373bfcaf57b4f332daa6"
 TARGETS = {"node": ("kaspad_lib",), "cli": ("misaka_cli", "misaka")}
 # resume-* is the independent change regression. delta-* runs only new
 # names when the two older suites run on the exact same integrated source.
@@ -35,8 +35,6 @@ TARGETS["wire-remote"] = TARGETS["resume-remote"]
 # One integrated run per target, alongside linux-scope-286 on the same source.
 for group in ("node", "core", "remote", "cli"):
     TARGETS["combined-" + group] = TARGETS["resume-" + group]
-
-
 TARGETS["combined-remote"] = ("misaka_palw_remote", "palw_remote_miner")
 
 
