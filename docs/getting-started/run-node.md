@@ -2,6 +2,8 @@
 
 [Linux x86-64 参加用 RC2](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc2) は [`26398fcac8`](https://github.com/MISAKA-BTC/LLM-chain/commit/26398fcac8c839ce9d892dd6d7114d800e0df543) から作成しました。Pre-release を指定してください。[配布物一覧とSHA256](../operations/releases/testnet12-linux-x86_64.json) からも取得できます。
 
+**RC2の動作環境**　参加用ノード `kaspad` とCLI `misaka` はLinux x86-64、glibc 2.39以上が必要です。ダウンロード前に `uname -m` と `getconf GNU_LIBC_VERSION` で確認してください。古いglibcやmuslの環境では、対応する環境を用意するか、[ソースからのビルド手順](build.md)を参照してください。
+
 **12月18日現在**　公開4台の稼働版は `7ad4e4638` です。RC2で通常ノードの起動・接続・同期を試せます。空のDBからの全履歴同期は未確認です。既存のDBと鍵を保管し、同期と状態照合が済むまでは署名・送金を控えてください。MAD2初回登録が未発効のため、通常のLLM採掘と有償Claimはまだ利用できません。
 
 12月18日の空DB試験で、下記の公開ピア2台への接続と初回同期の開始を確認しました。起動直後には、未同期の台帳に Qwen2.5-1.5B 2K（`7d7e3d05…`）の登録が見つからず宣言が拒否されました。同期後に対象IDと宣言の受理を確認するまで、このモデルの採掘を開始しないでください。
