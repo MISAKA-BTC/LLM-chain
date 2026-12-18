@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月18日 14:45 JST**　[公開4台復帰と135Mの照合](testnet12-palw-sessions-1218.md#pruning315)。Linux 26398fcac8の3成果物を検証し保存。028f065004のMac対象22件成功。統合325件は未実行。
+
 **12月18日 14:22 JST**　[TB1再合流とHeartbeatの選択確認](testnet12-palw-sessions-1218.md#merge312)。単体3件、合意処理8件、関連回帰9件、Python 41件。合意処理はMacの対象試験。統合314件は予定で、Linuxの同一候補による確認、DB互換と資産保護の総合判定は未実施。
 
 **12月18日 13:42 JST**　[TB1のBlue通過と有償受付](testnet12-palw-sessions-1218.md#cuts311)。Mac型検査、判断関数3件、Python 59件、改変拒否4件を確認。統合予定306件は未実行。仮想状態処理全体での再合流と4台実動は未検証。

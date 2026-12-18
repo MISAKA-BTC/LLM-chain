@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月18日 14:45 JST**　[公開4台復帰と135Mの照合](docs/maintenance/testnet12-palw-sessions-1218.md#pruning315)。4台でDAA 31,851、MAD2未登録・採掘認可0/7。135Mの24候補は全件認可待ち。
+
 **12月18日 14:24 JST**　[TB1のBlue内訳と日程の依存条件](docs/maintenance/testnet12-palw-sessions-1218.md#budget313)。通常版の観測で側枝由来340点のうち338点が認可不足のBASE。日程の成立と採掘の許可は別に実証する。
 
 **12月18日 14:22 JST**　[TB1再合流とHeartbeatの選択確認](docs/maintenance/testnet12-palw-sessions-1218.md#merge312)。3台でMAD2未登録・採掘認可0/7。BASEの青338件・赤13件が採掘認可不足で仕事を拒否された。実際の合流と報酬資格を区別する。

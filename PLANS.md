@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 14:45 JST**　[公開4台復帰と135Mの照合](docs/maintenance/testnet12-palw-sessions-1218.md#pruning315)。TB1の4台履歴を通常版の配備点で分ける。履歴整理中の親状態取得を修正した。次の統合候補で生成失敗とロック待ち時間を測る。
+
 **12月18日 14:24 JST**　[TB1のBlue内訳と日程の依存条件](docs/maintenance/testnet12-palw-sessions-1218.md#budget313)。4台復帰と採掘認可の変化を区切り、選択枝とBASE側枝の増分を別々に比較する。拒否された試行の継続を前提に日程を確定しない。
 
 **12月18日 14:22 JST**　[TB1再合流とHeartbeatの選択確認](docs/maintenance/testnet12-palw-sessions-1218.md#merge312)。日程算出に使っていない旧版838起点ではEXEC・PANELの凍結位置が必要範囲に入らない。4台復帰後、Blueを進める合流の種類と時計の変化を含めて再評価する。

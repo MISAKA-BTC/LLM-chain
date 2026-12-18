@@ -1,0 +1,292 @@
+{
+  "linuxCandidate": {
+    "commit": "26398fcac8c839ce9d892dd6d7114d800e0df543",
+    "hashes": {
+      "kaspad": "4b887d2a022fa92ff3b39f225eae2377fa722df5edbe97801639be6f9702034b",
+      "misaka": "3f578835064735a3b46c5a7b2d049c23664c0f998ad3d368674463e672c02b89",
+      "misaka-dnsseeder": "d0fedc0866cab9d7ea5088b3a1d7533c472cd7468b0916bd49c960c7368782e7"
+    },
+    "installed": false
+  },
+  "releaseSeconds": 20729,
+  "live": {
+    "matchedUnits": 4,
+    "checkpointMismatches": [],
+    "sourceCommit": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+    "binarySha256": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+    "diagnosticOnly": true,
+    "activationAllowed": false,
+    "deploymentAuthorized": false
+  },
+  "observedUtc": "2026-12-18T05:36:39.690736+00:00",
+  "rejoinedUtc": "2026-12-18T05:33:43.165365+00:00",
+  "rejoinedDaa": 31850,
+  "unchangedOutpoints": 4,
+  "unchangedReserveBalances": 4,
+  "selected": {
+    "block": "c5a7f87adf5f670878044ec589bdf8f1814d632c7a288ab17761e75958e79b1650a032b597dbecbbede49cb4df7196128efdecef037291d5348703ed0ebc62ea",
+    "parent": "535512d6665ec3f2beafc7e25b8c805792c049862f4dae96498d107dcffd51961a3843359b34d7673624f2183fadc6acbf12138fe1b07346e036f371205f540a",
+    "daa": 31851,
+    "blue": 130155,
+    "palwCommitment": "c56568d9bb7b19e8a63177969ccb92529e29d59e8ff4c53e3d97f24eac2e3b1a21a96d1db1289da6080faa939676f7c02c32a9d47bc5f026bcbb386e48980be9",
+    "utxoCommitment": "b235c88e944a811837b770307cb95354fc7e88c8351e2db04701748ecadea7f05a34055d63049c7fc21e0f4982cf5e538fb52902a5e18b060a183a237392e90e",
+    "virtualDaa": 31851,
+    "nowDaa": 31852
+  },
+  "authorityHistory": {
+    "authority": 0,
+    "registration": 0,
+    "boundary": 0,
+    "generation": 0,
+    "opening": 0,
+    "seat": 0,
+    "due": 0,
+    "activity": 0
+  },
+  "originalTermExpired": true,
+  "authorityEnrolled": false,
+  "authorized": 0,
+  "modelCount": 7,
+  "refusingProducerReplies": 28,
+  "modelCarriage": {
+    "bytes": 671889,
+    "parent": "535512d6665ec3f2beafc7e25b8c805792c049862f4dae96498d107dcffd51961a3843359b34d7673624f2183fadc6acbf12138fe1b07346e036f371205f540a",
+    "root": "c56568d9bb7b19e8a63177969ccb92529e29d59e8ff4c53e3d97f24eac2e3b1a21a96d1db1289da6080faa939676f7c02c32a9d47bc5f026bcbb386e48980be9",
+    "sha256": "24ace28bf305849adff7a9adb26ba6450bf14919fafccde25eb406ffec79a05d"
+  },
+  "ordinaryProducers": [
+    {
+      "state": "holding",
+      "draws": 0,
+      "produced": 0
+    },
+    {
+      "state": "off",
+      "draws": 0,
+      "produced": 0
+    },
+    {
+      "state": "holding",
+      "draws": 0,
+      "produced": 0
+    },
+    {
+      "state": "off",
+      "draws": 0,
+      "produced": 0
+    }
+  ],
+  "capacity": {
+    "point": {
+      "block": "84a2484f3ea0a013c3b62f2f3fb486b02fa0f728037ee722d840ca352886eb5953901c0d2194de49b0f6dbca0c5c680e3858be499ca424986bbfedc7d03f674f",
+      "parent": "c5a7f87adf5f670878044ec589bdf8f1814d632c7a288ab17761e75958e79b1650a032b597dbecbbede49cb4df7196128efdecef037291d5348703ed0ebc62ea",
+      "daa": 31851,
+      "blue": 130157,
+      "palwCommitment": "66e6eedae901528cf0f2a8bb0609f6285f4aaf7b98a1894ed264ac8a90a79c2d8d64aaa7110fbd928203300b5e28876f962a4073b9e14b79fac14a3b98781e0b",
+      "utxoCommitment": "7d78aa8a0045a7325783374ea1c96c68f1c4e1b9023d70bde60bf329106342a166fd82faf4329ab1b7c33c369829f6f4af70f88fb2290436c2b125d030025ce9",
+      "virtualDaa": 31852
+    },
+    "requiredPerSeatSompi": 20165333013,
+    "requiredTotalSompi": 80661332052,
+    "commonMatchesAtPrincipal": 4,
+    "ownerConsentConfirmed": false,
+    "enrollmentEligibilityProven": false
+  },
+  "unsignedQuote": {
+    "point": {
+      "block": "8ca7b2703f0b1ac9b026bd3c0d5d09d2cf4e2012bcfc84562bfe02f4d781d7dd029083eb243982560f58412e47857f503900924b62a12477da4764bf0802ff6f",
+      "parent": "84a2484f3ea0a013c3b62f2f3fb486b02fa0f728037ee722d840ca352886eb5953901c0d2194de49b0f6dbca0c5c680e3858be499ca424986bbfedc7d03f674f",
+      "daa": 31852,
+      "blue": 130159,
+      "palwCommitment": "23ce9e29f02ae09360ff86d4468c7b5872a4925ed95b805f50ebee33d924506dbfc1ab6e0d829423c11877af44ba7c0a397bae2d562529cc9115b9de9293e34a",
+      "utxoCommitment": "398f0f02a5dd439a3ef896f5c7adf225208f2b47bd4840943dbf64ca655cbe8d56f5c42ad31ce4c0580dd9c272d09175cf7365fa22cfb30094622fd528fb3932",
+      "virtualDaa": 31852,
+      "nowDaa": 31853
+    },
+    "feeSompi": 1211324,
+    "templateFitProven": false,
+    "fundingSelected": false
+  },
+  "paid135M": {
+    "observation": {
+      "observedFrom": "2026-12-18T05:38:46.600539+00:00",
+      "observedUntil": "2026-12-18T05:39:05.633352+00:00",
+      "peers": 4,
+      "captureSha256": "13286eb9aa89d92681c161bc83a7cfeebfbe00ed2793801251479af7adf96a60",
+      "point": {
+        "block": "8ca7b2703f0b1ac9b026bd3c0d5d09d2cf4e2012bcfc84562bfe02f4d781d7dd029083eb243982560f58412e47857f503900924b62a12477da4764bf0802ff6f",
+        "parent": "84a2484f3ea0a013c3b62f2f3fb486b02fa0f728037ee722d840ca352886eb5953901c0d2194de49b0f6dbca0c5c680e3858be499ca424986bbfedc7d03f674f",
+        "daa": 31852,
+        "blue": 130159,
+        "palwCommitment": "23ce9e29f02ae09360ff86d4468c7b5872a4925ed95b805f50ebee33d924506dbfc1ab6e0d829423c11877af44ba7c0a397bae2d562529cc9115b9de9293e34a",
+        "utxoCommitment": "398f0f02a5dd439a3ef896f5c7adf225208f2b47bd4840943dbf64ca655cbe8d56f5c42ad31ce4c0580dd9c272d09175cf7365fa22cfb30094622fd528fb3932",
+        "virtualDaa": 31852,
+        "nowDaa": 31853
+      },
+      "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "registeredTir": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+      "directAttemptExposureSompi": 320085221019,
+      "commonCandidatesAtExposure": 24,
+      "unspentCoveringCollateral": 25,
+      "registeredOwnerShortfallSompi": 100000000,
+      "waitingForAuthority": 24,
+      "committeeBondsInPool": 4,
+      "otherBonds": 20,
+      "otherBondsWithSeparateOwnerAndOperator": 20,
+      "distinctOtherOwnerKeys": 20,
+      "allocationEpoch": 18,
+      "nextEpochDaa": 32080,
+      "activeAssignmentsAmongObserved": 0,
+      "pendingAssignmentsAmongObserved": 0,
+      "readyNow": 0,
+      "diagnosticOnly": true,
+      "signingAuthorized": false,
+      "operatorIndependenceVerified": false
+    },
+    "childDaa": 31852,
+    "childBlue": 130160,
+    "child": "8d761b4ed143f65738fdea4d5ec169fcab9f1d69da2d0bdf84562b6e4e52037860549d6db4950217956238b9e08b8633fd1135a60fddbabbfbdd5bd453210c40",
+    "copies": 4,
+    "carriageSha256": "740678ecad4d8952ad62620136582e2f28f277cb48aef596bc60c9befb875592",
+    "quoteHolds": {
+      "UnknownRegistration": 24
+    },
+    "operating": {
+      "fastJobProfile": false,
+      "gc2Manifest": false,
+      "gc2PublicActivation": false,
+      "leases": 0,
+      "nonCommitteeChecked": 20,
+      "nonCommitteePositive": 19,
+      "nonCommitteeSampleFull": 19,
+      "paidRegistrationTarget": true,
+      "pendingFastJobs": 0,
+      "postFinalPolicy": true,
+      "roleLeasesAtNextDaa": 0,
+      "tb1BootstrapPlan": true,
+      "tb1CommonRoles": true,
+      "tb1InitialRecoveryRecorded": false,
+      "tb1PanelPolicy": true,
+      "tb1RecoveryEnabled": true,
+      "winnerServiceCapacity": true
+    },
+    "inputSha256": "3e4cdc756ac9e20f36b160d664168963ed4d05b975d01a1e2c46b7e267320f61"
+  },
+  "logs": {
+    "fromUtc": "2026-12-18T05:16:00Z",
+    "untilUtc": "2026-12-18T05:35:00Z",
+    "nodes": [
+      {
+        "logSha256": "4629b5066ba5491c0254bc6ad2f2fc63f2667d81a436ad111bc061cf16b82330",
+        "templateFailuresUtc": [
+          "2026-12-18T05:21:34.355889",
+          "2026-12-18T05:21:41.378533",
+          "2026-12-18T05:22:11.257882",
+          "2026-12-18T05:22:18.263956",
+          "2026-12-18T05:22:25.269697",
+          "2026-12-18T05:24:31.858875",
+          "2026-12-18T05:24:38.866599",
+          "2026-12-18T05:24:45.893091",
+          "2026-12-18T05:24:52.903460",
+          "2026-12-18T05:24:59.909389",
+          "2026-12-18T05:25:06.915088",
+          "2026-12-18T05:25:37.495148",
+          "2026-12-18T05:26:33.868219",
+          "2026-12-18T05:28:53.112079",
+          "2026-12-18T05:29:00.122456",
+          "2026-12-18T05:29:07.130842",
+          "2026-12-18T05:29:14.154450",
+          "2026-12-18T05:29:21.172331",
+          "2026-12-18T05:29:28.254517",
+          "2026-12-18T05:29:35.260127",
+          "2026-12-18T05:29:42.276538"
+        ],
+        "firstLastTraversalUtc": [
+          "2026-12-18T05:20:45.322387",
+          "2026-12-18T05:30:15.967248"
+        ],
+        "phases": [
+          {
+            "at": "2026-12-18T05:20:43.659825",
+            "write_phase": "initial",
+            "held_us": 50282841,
+            "max_slice_us": 50282841,
+            "yield_calls": 0,
+            "yield_us": 0
+          },
+          {
+            "at": "2026-12-18T05:30:20.254148",
+            "write_phase": "traversal",
+            "held_us": 554276977,
+            "max_slice_us": 380140,
+            "yield_calls": 76089,
+            "yield_us": 22308176
+          }
+        ]
+      },
+      {
+        "logSha256": "5d53cbc57c521ccf489bd189c9555fe47dcd92581fd0a6c707e309b4ace65090",
+        "templateFailuresUtc": [
+          "2026-12-18T05:16:21.938685",
+          "2026-12-18T05:16:28.949102",
+          "2026-12-18T05:16:35.979321",
+          "2026-12-18T05:19:14.726675",
+          "2026-12-18T05:19:21.782567",
+          "2026-12-18T05:19:28.821078"
+        ],
+        "firstLastTraversalUtc": [
+          "2026-12-18T05:16:00.340846",
+          "2026-12-18T05:20:45.484000"
+        ],
+        "phases": [
+          {
+            "at": "2026-12-18T05:20:47.672975",
+            "write_phase": "traversal",
+            "held_us": 335674331,
+            "max_slice_us": 1023481,
+            "yield_calls": 36664,
+            "yield_us": 34210463
+          }
+        ]
+      },
+      {
+        "logSha256": "4037530a19546bee1469462016f63a55108f385614756359fce3d81602970cad",
+        "templateFailuresUtc": [],
+        "firstLastTraversalUtc": [],
+        "phases": []
+      }
+    ],
+    "productionCauseProven": false
+  },
+  "regression": {
+    "base": "d867000a7bc646763358e4f533b0e0ca7f72c627",
+    "localSource": "028f065004011611a74078d8aee7b16478c062bd",
+    "architecture": "macOS arm64 rustc --test opt-level=0 cached dependencies",
+    "redFailure": "LocalNativeStateContextUnavailable(HistoryUnavailable)",
+    "redLogSha256": "3ab9ed25b51d58b1e9273fb1af60b2acc94de3c287f0f5e3424d609aeb4e7b99",
+    "greenLogSha256": "f6198041ef4c11433dce7abd863a2de6f5cb2567df3c979b43b4ce945183781f",
+    "greenBinarySha256": "05b3078617b9dd7fad8bd7c633d49b1b2ddb3258a7825684b6d278662c12658d",
+    "passed": 22,
+    "serialSubset": 19,
+    "separate": [
+      "pipeline::pruning_processor::processor::prune_row_locks::tests::pruning_row_lock_real_stores_complete_virtual_batch_before_pruner",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::template_parent_snapshot_legacy_pruning_fallback_is_an_optimization_skip",
+      "pipeline::virtual_processor::tests::template_parent_snapshot_v1::template_parent_snapshot_missing_compact_root_keeps_prebuilt_legacy_result"
+    ],
+    "observerSource": "45ff6c6552fec7d8bb39663b85e365c29cd3e294",
+    "pythonPassed": 48,
+    "plannedCombined": 325,
+    "fullCombinedRun": false,
+    "publicChange": false
+  },
+  "inputs": {
+    "fleet-after.json": "5e3114bc6bb7517e85804c0e52b7186377ce8b7df920bcbb5f45a1e719d8b2c8",
+    "rejoined.json": "1ce064153c60664e04eaf29b449dd758cf2b0709fad7a4062079105f87ef5ba8",
+    "facts1797572125085150000.json": "16d91f1e11b509c67b3b9d3ebae1407d48961a1d6b32e8879b56a580458b684d",
+    "shared-four.json": "1ef0b27446e70179b032544040ff3586e2cb3fea7bdf92ebd2d2850e726e4903",
+    "report.json": "5fa6d4ab8ae2f7e609ea86de95efa005fd1380a6cd71d6c9f9ee3af476f2051e",
+    "capacity-four.json": "76d4e0920e5fa0207d6ae4a7832fb44b6b89cbafb15f2ae8a4210a508c7c63f2",
+    "quote-four.json": "bd0654764a739f1c4fdb2e0fe44b83b0579fd4e5933d52a4b8f1d0132cdcfb83",
+    "fleet305.json": "d61e964487f000b76fe075d3165ecaceb3dae494b90bdfb498659f23a9c434e0"
+  }
+}
