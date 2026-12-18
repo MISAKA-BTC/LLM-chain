@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 07:17 JST**　残りLinuxビルドと4台配備は各2回を計画、予備込み各2〜4回。初回登録の収録、TB1の世代交代、旧Qwenの有償実行条件を次回固定前に確認。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit553)と[残りの配備とTB1検査](docs/maintenance/testnet12-palw-sessions-1218.md#rollout553)。
+
 **12月19日 07:09 JST**　元の収録先32,121と現在の選択先端が異なる。ac19f9ca73で復旧と提案前の署名込みハッシュ照合を修正。第2回の候補は未固定。[公開状態と台帳再現](docs/maintenance/testnet12-mad2-first-1217.md#audit548)と[第2回の条件](docs/maintenance/testnet12-palw-sessions-1218.md#terms546)。
 
 **12月19日 07:00 JST**　残りLinuxビルドと4台配備は各2回を目標、予備込み各2〜4回。次回固定前に初回登録、TB1、旧Qwenの有償EXEC条件を確認。[公開4台の照合](docs/maintenance/testnet12-mad2-first-1217.md#audit539)と[配備計画・有償EXECの条件](docs/maintenance/testnet12-palw-sessions-1218.md#rollout541)。
