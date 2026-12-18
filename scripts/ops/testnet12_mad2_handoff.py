@@ -85,12 +85,14 @@ class OrdinaryReview:
         return dict(self.before, service=service)
 
 
-def check_local_sample(unit, node_sha, report, *, prepared=None):
+def check_local_sample(unit, node_sha, report, *, prepared=None, phase=None):
     """Bracket a fresh local post-state and Kernel read with process and RPC ownership checks."""
     def inspect():
         if prepared is not None:
             return prepared.verify(unit, node_sha)
         return launch.inspect_running(unit, launch.CANDIDATE, node_sha)
+    if phase:
+        phase("local_before")
     local = inspect()
     service = local["service"]
     expected = check_views(report)
@@ -98,7 +100,10 @@ def check_local_sample(unit, node_sha, report, *, prepared=None):
     matches = [n for n in nodes if n["peer"] == service["peer"] and n["importEpoch"] == service["importEpoch"]]
     require(len(matches) == 1, "unknown_peer_or_changed_import")
     with closing(tip_reader.WsRpc(port=PORTS[unit], timeout=120)) as rpc:
-        observed = tip_reader.sample(rpc, matches[0], report["before"]["checkpoint"], False)
+        opts = {"phase": phase} if phase else {}
+        observed = tip_reader.sample(rpc, matches[0], report["before"]["checkpoint"], False, **opts)
+    if phase:
+        phase("local_after")
     require(same(observed, expected), "local_tip_view_changed")
     require(same(local, inspect()), "local_service_changed")
     return dict(peerSha256=sha256(service["peer"].encode()).hexdigest(),

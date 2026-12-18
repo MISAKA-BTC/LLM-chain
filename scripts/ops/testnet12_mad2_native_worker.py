@@ -78,6 +78,8 @@ class Native:
     def evaluate(self, raw_tip, activation):
         require(not self.used, "request already consumed")
         self.used = True
+        def mark(name):
+            self.phase = name
         self.phase = "prepare"
         start = time.monotonic()
         profile, review = setup.prepare(self.original, raw_tip, digest(raw_tip), activation,
@@ -92,7 +94,7 @@ class Native:
                        if n["peer"] == svc["peer"] and n["importEpoch"] == svc["importEpoch"]]
             require(len(matches) == 1, "wrong local peer or epoch")
             with closing(handoff.tip_reader.WsRpc(port=PORTS[self.unit], timeout=30)) as rpc:
-                view = handoff.tip_reader.sample(rpc, matches[0], report["before"]["checkpoint"], False)
+                view = handoff.tip_reader.sample(rpc, matches[0], report["before"]["checkpoint"], False, phase=mark)
             require(same(view, handoff.check_views(report)), "expired local candidate")
         self.phase = "profile"
         with TemporaryDirectory(dir=launch.NEW) as tmp:
@@ -117,7 +119,7 @@ class Native:
                                activationDaa=activation, diagnosticOnly=True, deploymentAuthorized=False,
                                activationAllowed=False, crossingVerified=False)
                 self.phase = "stage"
-                staged = stage(self.unit, pins, self.release, preview, raw_tip, prepared=self.prepared)
+                staged = stage(self.unit, pins, self.release, preview, raw_tip, prepared=self.prepared, phase=mark)
         self.phase = "service"
         after = self.prepared.verify(self.unit, self.node)
         require(same(after, self.before) and same(self.state, bundle.service_unit.observe(self.unit, integrated=False)),
@@ -128,7 +130,9 @@ class Native:
                     activationAllowed=False, signingAuthorized=False, deploymentAuthorized=False)
 
 
-FAILURES = frozenset(("prepare", "sample", "profile", "decode", "preview", "stage", "service", "moved", "unknown"))
+FAILURES = frozenset(("prepare", "sample", "profile", "decode", "preview", "stage", "service", "moved", "unknown",
+                      "local_before", "local_after", "clock", "post_root", "kernel", "candidate",
+                      "post_recheck", "closing", "history"))
 
 
 def evaluate_once(worker, request):
