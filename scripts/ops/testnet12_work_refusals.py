@@ -13,7 +13,7 @@ H = r"([0-9a-f]{128})"
 DROP = re.compile(r"Block " + H + r" is disqualified from virtual chain \(PALW state\): class " + H
                   + r" is frozen scope=candidate origin=own-block parent=" + H + r" daa=(\d+)$")
 WORK = re.compile(r"PALW: (own|merged) work refused scope=candidate origin=(own-block|merge) stage=fold source=" + H
-                  + r" color=(self|blue) target=" + H + r" parent=" + H + r" daa=(\d+)"
+                  + r" color=(self|blue|genuine-red) target=" + H + r" parent=" + H + r" daa=(\d+)"
                   + r" reason=model_mining_authorized_at_cut class=" + H
                   + r" class_status=active common_admission=true protocol_cut=Some\(24618\)"
                   + r" mining_authorization=denied consensus_error=FrozenClass$")
