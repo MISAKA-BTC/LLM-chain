@@ -19,8 +19,9 @@ class Fleet(TestCase):
             guard = Mock(unit=unit, operations=f.operations, mode="stop",
                          binding=fleet.archive.digest(inputs["ordinary_after"][unit]))
             token = fleet.archive.digest(unit)
-            guard.check.return_value = dict(unit=unit, token=token, point=dict(f.final))
-            guard.stop.return_value = dict(unit=unit, token=token, stoppedSince="123")
+            guard.check.return_value = dict(unit=unit, token=token, point=dict(f.final),
+                                                  generation=dict(bootSha256="a"*64, activeSince=10))
+            guard.stop.return_value = dict(unit=unit, token=token, bootSha256="a"*64, stoppedSince="123")
             self.guards[unit] = guard
         self.first = next(iter(self.guards.values()))
 
@@ -64,3 +65,9 @@ class Fleet(TestCase):
     def test_all_confirmed(self):
         self.assertEqual(len(self.execute()), 4)
         self.assertTrue((self.records / "complete.json").exists())
+
+    def test_mismatched_stop_boot_is_unconfirmed(self):
+        self.first.stop.return_value["bootSha256"] = "b"*64
+        self.assertRaisesRegex(ValueError, "inspect stop", self.execute)
+        self.assertFalse((self.records / "complete.json").exists())
+        self.assertTrue((self.records / "incomplete.json").exists())

@@ -49,28 +49,37 @@ class Guard(Channel):
         return row
 
 
+def _sources(operations):
+    files = transport.sources(operations, native=True)
+    files.update(transport.sources(operations, window=True))
+    files.update(transport.sources(operations, install=True))
+    for module in ("testnet12_mad2_stop_guard", "testnet12_mad2_cold_pair", "testnet12_mad2_stop_reconcile"):
+        files[module] = subprocess.check_output(["git", "show", operations+":scripts/ops/"+module+".py"],
+                                                cwd=transport.ROOT)
+    return files
+
+
+def _pack(files, entry, policy):
+    data = BytesIO()
+    with ZipFile(data, "w", compression=ZIP_DEFLATED) as z:
+        for name, payload in files.items():
+            z.writestr(name+".py", payload)
+        z.writestr("__main__.py", files[entry])
+        z.writestr("policy.json", canonical(policy))
+    return data.getvalue()
+
+
 @contextmanager
 def connect(operations, sessions, peers, node, *, mode="inspect"):
     require(mode in ("inspect", "stop") and set(sessions) == set(peers) == set(PORTS)
             and len({s[-1] for s in sessions.values()}) == len(set(peers.values())) == 4,
             "need four different ordinary hosts")
-    files = transport.sources(operations, native=True)
-    files.update(transport.sources(operations, window=True))
-    files.update(transport.sources(operations, install=True))
-    for module in ("testnet12_mad2_cold_pair", "testnet12_mad2_stop_reconcile"):
-        files[module] = subprocess.check_output(["git", "show", operations+":scripts/ops/"+module+".py"],
-                                                cwd=transport.ROOT)
-    main = subprocess.check_output(["git", "show", operations+":scripts/ops/testnet12_mad2_stop_guard.py"],
-                                   cwd=transport.ROOT)
+    files = _sources(operations)
 
     def start(unit):
-        data = BytesIO()
-        with ZipFile(data, "w", compression=ZIP_DEFLATED) as z:
-            for name, payload in files.items():
-                z.writestr(name+".py", payload)
-            z.writestr("__main__.py", main)
-            z.writestr("policy.json", canonical(dict(unit=unit, node=node, peer=peers[unit], mode=mode)))
-        guard = Guard(sessions[unit], data.getvalue(), peers[unit])
+        policy = dict(unit=unit, node=node, peer=peers[unit], mode=mode)
+        data = _pack(files, "testnet12_mad2_stop_guard", policy)
+        guard = Guard(sessions[unit], data, peers[unit])
         guard.unit, guard.mode, guard.operations = unit, mode, operations
         return guard
 
@@ -108,6 +117,9 @@ def run(guards, records, *, operations, root, receipt, release, stop=False):
 
         def issue(unit):
             result = guards[unit].stop(rows[unit]["token"])
+            generation = rows[unit]["generation"]
+            require(result["bootSha256"] == generation["bootSha256"]
+                    and int(result["stoppedSince"]) > generation["activeSince"], "different stop generation")
             result["receipt"] = receipt
             archive.store(records, unit+".json", result)
             return result
@@ -119,3 +131,35 @@ def run(guards, records, *, operations, root, receipt, release, stop=False):
     stopped = {u: j.result() for u, j in jobs.items()}
     archive.store(records, "complete.json", stopped)
     return stopped
+
+
+def inspect_after_stop(sessions, operations, records, *, checked, confirmed, receipt):
+    """Fresh observations only. Never send a stop or infer permission to start."""
+    from testnet12_mad2_stop_reconcile import reconcile
+    private_directory(records)
+    require(not any(records.iterdir()) and set(sessions) == set(checked) == set(PORTS)
+            and set(confirmed) <= set(PORTS) and len({s[-1] for s in sessions.values()}) == 4,
+            "need four distinct hosts and new records")
+    files = _sources(operations)
+    archive.store(records, "intent.json", dict(operations=operations, receipt=receipt,
+                                              checked=archive.digest(checked), confirmed=archive.digest(confirmed)))
+
+    def inspect(unit):
+        data = _pack(files, "testnet12_mad2_stop_reconcile", dict(unit=unit, expected=checked[unit]["generation"]))
+        response = subprocess.run([*sessions[unit], transport.command(data)], input=data,
+                                  timeout=150, capture_output=True)
+        require(response.returncode == 0, "unconfirmed inspection on " + unit)
+        row = document(response.stdout)
+        require(row["unit"] == unit and row["startAuthorized"] is False, "wrong host or permissions")
+        archive.store(records, unit+".json", row)
+        return row
+
+    with ThreadPoolExecutor(4) as pool:
+        jobs = {u: pool.submit(inspect, u) for u in PORTS}
+    missing = [u for u in jobs if jobs[u].exception() is not None]
+    if missing:
+        archive.store(records, "incomplete.json", dict(unconfirmed=missing, retryAllowed=False))
+        raise ValueError("inspect hosts " + ", ".join(missing)) from jobs[missing[0]].exception()
+    result = reconcile(checked, confirmed, {u: job.result() for u, job in jobs.items()}, receipt)
+    archive.store(records, "complete.json", result)
+    return result
