@@ -182,7 +182,7 @@ mod tests {
                 assert_eq!(fs::symlink_metadata(&path).unwrap().ino(), prior);
                 assert_eq!(fs::read(&saved).unwrap(), [9; 128]);
                 assert!(!dir.path().join("absent").exists());
-                fs::remove_file(path).unwrap();
+                fs::remove_file(&path).unwrap();
             }
         }
     }
