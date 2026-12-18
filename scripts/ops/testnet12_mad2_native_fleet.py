@@ -21,6 +21,7 @@ class NativeChannel(window.Channel):
 
     def __init__(self, session, blob, peer, comparison):
         self.peer = peer
+        self.comparison = comparison
         self.epoch = comparison["reader"]["importEpoch"] if comparison is not None else None
         super().__init__(session, blob, peer)
 
@@ -64,26 +65,38 @@ def connect(commit, sessions, peers, node, seeder, *, release=None, comparison=N
     with ThreadPoolExecutor(4) as pool:
         jobs = {u: pool.submit(start, u) for u in peers}
         try:
-            yield {u: job.result() for u, job in jobs.items()}
+            channels = {u: job.result() for u, job in jobs.items()}
+            for channel in channels.values():
+                channel.commit = commit
+            yield channels
         finally:
             for job in jobs.values():
                 if not job.exception():
                     pool.submit(job.result().close)
 
 
-def read(channels, tip, activation):
+def read(channels, tip, activation, *, archive=None):
+    def request(unit):
+        result = channels[unit].evaluate(tip, activation)
+        if archive is not None:
+            archive.host(unit, result)
+        return result
+
     with ThreadPoolExecutor(4) as pool:
-        results = pool.map(lambda c: c.evaluate(tip, activation), channels.values())
-        rows = dict(zip(channels, results, strict=True))
-    require(all(row["unit"] == u and row["activationDaa"] == activation and row["diagnosticOnly"] is True
+        rows = dict(zip(channels, pool.map(request, channels), strict=True))
+    check_results(rows, activation)
+    return rows
+
+
+def check_results(rows, activation):
+    require(all(row["unit"] == u and same(row["activationDaa"], activation) and row["diagnosticOnly"] is True
                 and row["deploymentAuthorized"] is row["activationAllowed"] is row["signingAuthorized"] is False
                 and same(row["before"], row["after"]) for u, row in rows.items()), "mixed native results")
     require(len({row["native"] for row in rows.values()}) == 1 and len({row["stageId"] for row in rows.values()}) == 1,
             "different native results")
-    return rows
 
 
-def collect(channels, readers, original, node, seeder, release, activation):
+def collect(channels, readers, original, node, seeder, release, activation, *, archive=None):
     require(set(channels) == set(readers) == set(PORTS) and release is not None, "missing release services")
     require(all(c.tracked is True for c in readers.values()), "missing final reward checks")
     observation = window.capture(readers, original, activation)
@@ -94,7 +107,33 @@ def collect(channels, readers, original, node, seeder, release, activation):
     epochs = {sha256(n["peer"].encode()).hexdigest(): n["importEpoch"] for n in report["before"]["nodes"]}
     require(len(epochs) == 4 and all(window.tip.gate.uint(c.epoch) for c in channels.values())
             and same({c.peer: c.epoch for c in channels.values()}, epochs), "changed peer or import since CLI checks")
-    results = read(channels, tip, activation)
+    if archive is not None:
+        archive.begin(channels, readers, original, node, seeder, release, activation, observation)
+    results = read(channels, tip, activation, archive=archive)
+    inputs = checked_inputs(original, node, seeder, release, activation, observation, results)
+    for unit, channel in channels.items():
+        svc = inputs["ordinary_after"][unit]["service"]
+        require(channel.peer == sha256(svc["peer"].encode()).hexdigest()
+                and same(channel.epoch, svc["importEpoch"]), "different per-unit CLI mapping")
+    final = window.final_read(readers, report, inputs["ordinary_after"])
+    closing = dict(zip(readers, window.scan(readers), strict=True))
+    check_closing(closing, report)
+    if archive is not None:
+        archive.finish(final, closing, results, inputs)
+    return inputs
+
+
+def check_closing(closing, report):
+    cp = report["before"]["checkpoint"]
+    candidate = report["candidate"]
+    expected = dict(block=cp["block"], daa=cp["daa"], virtual=candidate["daa"], parents=candidate["parents"])
+    require(set(closing) == set(PORTS) and all(same(row, expected) for row in closing.values()),
+            "expired after native staging")
+
+
+def checked_inputs(original, node, seeder, release, activation, observation, results):
+    """Derive running.collect inputs again from the original native responses."""
+    tip = observation["tip"]
     native = bytes.fromhex(next(iter(results.values()))["native"])
     profile, review = prepare(original, tip, sha256(tip).hexdigest(), activation)
     require(profile == observation["profile"] and same(review, observation["review"]), "changed captured profile")
@@ -108,10 +147,5 @@ def collect(channels, readers, original, node, seeder, release, activation):
     previews = [v["review"] for v in rows.values()]
     inputs = dict(pins=pins, original=original, profile=profile, native=native, tip=tip)
     launchers = staging.match(rows, before, previews, after, release=release, **inputs)
-    cp = report["before"]["checkpoint"]
-    candidate = review["candidate"]
-    expected = dict(block=cp["block"], daa=cp["daa"], virtual=candidate["daa"], parents=candidate["parents"])
-    window.final_read(readers, report, after)
-    require(all(same(row, expected) for row in window.scan(readers)), "expired after native staging")
     return dict(ordinary_before=before, ordinary_after=after, previews=previews, launchers=launchers,
                 release=release, **inputs)

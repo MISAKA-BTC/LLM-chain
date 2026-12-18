@@ -111,7 +111,10 @@ def connect(commit, sessions, expected, *, tracked=None):
         channel = TrackedChannel if tracked is not None else Channel
         jobs = {u: pool.submit(channel, sessions[u], blobs[u], expected[u]) for u in sessions}
         try:
-            yield {u: job.result() for u, job in jobs.items()}
+            channels = {u: job.result() for u, job in jobs.items()}
+            for channel in channels.values():
+                channel.commit = commit
+            yield channels
         finally:
             for job in jobs.values():
                 if not job.exception():
@@ -160,20 +163,25 @@ def final_read(channels, report, services):
     """Consume the second confirmation of capture(). No retry on a stale observation."""
     require(set(channels) == set(services) == set(PORTS), "four final readers required")
     block = report["before"]["checkpoint"]["block"]
+    with ThreadPoolExecutor(4) as pool:
+        results = pool.map(lambda c: c.read("final", block), channels.values())
+        rows = dict(zip(channels, results, strict=True))
+    verify_final(rows, report, services)
+    return rows
+
+
+def verify_final(rows, report, services):
+    """Applicable to original replies or a pinned recording, without any RPC."""
+    require(set(rows) == set(services) == set(PORTS), "four final readings required")
+    block = report["before"]["checkpoint"]["block"]
     expected_view = balances.digest(check_views(report))
     expected_tracked = dict(balancesSha256=balances.BALANCES,
                             parentsSha256=balances.digest(report["candidate"]["parents"]))
 
-    def check(unit):
+    for unit, row in rows.items():
         svc = services[unit]["service"]
-        row = channels[unit].read("final", block)
         expected = dict(block=block, peerSha256=sha256(svc["peer"].encode()).hexdigest(),
                         importEpoch=svc["importEpoch"], tracked=expected_tracked, feeInputsSha256=FEE_INPUTS,
                         viewSha256=expected_view, signingAuthorized=False, activationAllowed=False)
         require(same(row, expected), "different final service, rewards, fees or candidate")
-        return row
-
-    with ThreadPoolExecutor(4) as pool:
-        rows = dict(zip(channels, pool.map(check, channels), strict=True))
     require(len({r["peerSha256"] for r in rows.values()}) == 4, "duplicate final reader")
-    return rows
