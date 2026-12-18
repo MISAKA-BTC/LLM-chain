@@ -130,6 +130,8 @@
 <a id="artifacts343"></a>
 ### 初回登録に使う配布物の照合
 
+d5390e9316専用。[事前に固定した20項目](../evidence/palw/testnet12-fence-30835-rc1/linux-inputs-365.json)に output/SHA256SUMS、release322.log、release322.metrics を加えた23項目を検査する。[配布元の検査](../../scripts/ops/testnet12_mad2_artifacts.py)で項目不足・追加・重複、内容変更、ビルドの終了未確認、計測開始時刻の不一致やOOMを検出したら転送を止める。[途中経過](testnet12-palw-sessions-1218.md#receipt365)と完了記録を区別し、復帰と4台の実測を改めて確認する。
+
 1. ビルドの正常終了、ビルド機の通常版復帰、全台の整合、固定ソースと検査記録を確認。候補3本のSHA256とビルド記録 candidate.sha256 自体のSHA256を別途照合。通常版の[検査](#transport342)を再取得する。
 2. [Delivery](../../scripts/ops/testnet12_mad2_delivery.py) に運用コミットと認証済みの4接続を設定。deliver(pins, receipt, ordinary) に3本のハッシュ、ビルド記録のハッシュ、services("ordinary", tracked=q) の出力を渡す。転送が中断した場合は各機の状態を確認し、配置済みの機名だけを existing に指定する。[受信側](../../scripts/ops/testnet12_mad2_artifacts.py)は既存の候補ディレクトリを上書きしない。
 3. 全機の再検査後、同じ3本のハッシュを使い[新旧CLIを比較](#transport342)。配布操作は起動設定、台帳、署名に触れない。

@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+[12月18日 22:57 JST　Linux配布記録の検査](testnet12-palw-sessions-1218.md#receipt365)　[配布前の照合](testnet12-mad2-first-1217.md#artifacts343)を更新。稼働3台は32,040で一致。
+
 [12月18日 22:50 JST　MAD2の署名前検査](testnet12-palw-sessions-1218.md#room364)　[事前検査](testnet12-mad2-first-1217.md#room364)を通常版で予行。選択DAA 32,037で3台一致。4台復帰後に再検査する。
 
 [12月18日 22:41 JST　TB1初回復旧の取引競合](testnet12-palw-sessions-1218.md#exclusive363)　[初回復旧](testnet12-palw-sessions-1218.md#preview362)の取引選択修正は未配備。稼働3台で選択DAA 32,033、認可0/7。

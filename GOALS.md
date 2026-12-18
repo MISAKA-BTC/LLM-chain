@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 22:57 JST　Linux配布記録の検査](docs/maintenance/testnet12-palw-sessions-1218.md#receipt365)　[通常版の4台点検](docs/maintenance/testnet12-mad2-first-1217.md#artifacts343)で配布前の検査を更新。ビルド機はノード停止中。
+
 [12月18日 22:50 JST　MAD2の署名前検査](docs/maintenance/testnet12-palw-sessions-1218.md#room364)　[配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)は現在分を含め3回目標。稼働3台一致、委員未登録、認可0/7。
 
 [12月18日 22:41 JST　TB1初回復旧の取引競合](docs/maintenance/testnet12-palw-sessions-1218.md#exclusive363)　[第2回](docs/maintenance/testnet12-palw-sessions-1218.md#rollout354)で一時DB処理と復旧証明書の競合修正を統合予定。現在のビルドには未収録。

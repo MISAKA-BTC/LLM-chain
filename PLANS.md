@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 22:57 JST　Linux配布記録の検査](docs/maintenance/testnet12-palw-sessions-1218.md#receipt365)　[Linuxの検査記録](docs/evidence/palw/testnet12-fence-30835-rc1/linux-inputs-365.json)を固定。ビルド完了後に23項目と4台の復帰を確認する。
+
 [12月18日 22:50 JST　MAD2の署名前検査](docs/maintenance/testnet12-palw-sessions-1218.md#room364)　[初回登録・提案・投票](docs/maintenance/testnet12-mad2-first-1217.md#room364)の検査を運用側に追加。Linux再ビルド不要。
 
 [12月18日 22:41 JST　TB1初回復旧の取引競合](docs/maintenance/testnet12-palw-sessions-1218.md#exclusive363)　[実履歴の位置](docs/maintenance/testnet12-palw-sessions-1218.md#successor361)と処理量を照合。次のLinux回帰で19件のグループを24件に差し替える。

@@ -1,0 +1,131 @@
+{
+  "builder": {
+    "checkedJst": "2026-12-18T22:57:05+09:00",
+    "operations": "358f5f77a9349708fd708ffc4e1d0d495a26fab5",
+    "rehearsalSha256": "d3e3ccfb6fa692c74402af0792536fa9cfff49988d4c779f0d7b25950eebaa62",
+    "result": {
+      "complete": false,
+      "fixedFiles": 20,
+      "fixtureShapeOnly": true,
+      "partialRejected": true
+    }
+  },
+  "building": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "fleet": {
+    "authority": null,
+    "authorized": 0,
+    "buildNodeStopped": true,
+    "checkedJst": "2026-12-18T22:57:10+09:00",
+    "discarded": "view_tip_changed",
+    "models": 7,
+    "point": {
+      "block": "30d7d52e5791546b49482e8619d03e4ff4e963630f61155f1306f35cc2dc43271c4d0685fcf427180c591b5a56805add0111c5564ffd73981c9b63fb0288a143",
+      "blue": 130774,
+      "daa": 32040,
+      "palwCommitment": "45b6a27aa52fe063ce76fcbd5abace3bb5258d9caff6929115daec08b715184902238717cd8bf99253a90feab940b8ff4e35fcd74e75508a04df4d39427cb41c",
+      "parent": "7507433f52490bcd2f309b1667196cd5082b71dc845e731f1e6ee0a95a69b2cabead6ec36e7a01109ee24e639ca3dfd9d84e86ba7adcee3d0ef51d7ed50b997d",
+      "utxoCommitment": "29f550d113f6d9f37e11b2dca305eb391405cf8fe704da9af19ab20365233588afa6c398d2c0031614063f0813ab979919c7d0097c30fcb27fa4f9ad2783b51c"
+    },
+    "syncedNodes": 3,
+    "trackedOnlyUnchanged": true,
+    "watchDaa": 32039,
+    "watchJst": "2026-12-18T22:56:53+09:00",
+    "watchers": 4
+  },
+  "mac": {
+    "artifactsIncluded": 11,
+    "mad2": 386,
+    "seconds": 36.365
+  },
+  "metrics": {
+    "checkedJst": "2026-12-18T22:55:03+09:00",
+    "fixedCount": 20,
+    "running": true,
+    "sampleCount": 4575,
+    "samplePrefixSha256": "f60a16193c88cf09c481a1b1c9a2a3fc7f202f3435807f0ceda4accb0d034b78",
+    "sampleTailNs": 1797602099364296451
+  },
+  "metricsScope": "Observed prefix only, no OOM events. Checked parser using prior build finish line and synthetic success marker in local temporary directory.",
+  "network": "testnet-12",
+  "ordinary": {
+    "checkedJst": "2026-12-18T22:56:40+09:00",
+    "durationMs": 29119,
+    "rows": {
+      "Host95": {
+        "action": "ordinary",
+        "active": true,
+        "deploymentAuthorized": false,
+        "glibc": "glibc 2.39",
+        "machine": "x86_64",
+        "pins": {
+          "kaspad": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+          "misaka": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "misaka-dnsseeder": "571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38"
+        },
+        "sizes": {
+          "kaspad": 214124120,
+          "misaka": 138199000,
+          "misaka-dnsseeder": 73647160
+        },
+        "unit": "kaspad-t12.service"
+      },
+      "IBM": {
+        "action": "ordinary",
+        "active": true,
+        "deploymentAuthorized": false,
+        "glibc": "glibc 2.39",
+        "machine": "x86_64",
+        "pins": {
+          "kaspad": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+          "misaka": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "misaka-dnsseeder": "571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38"
+        },
+        "sizes": {
+          "kaspad": 214124120,
+          "misaka": 138199000,
+          "misaka-dnsseeder": 73647160
+        },
+        "unit": "misaka-t12-node0.service"
+      },
+      "seat5": {
+        "action": "ordinary",
+        "active": false,
+        "deploymentAuthorized": false,
+        "glibc": "glibc 2.39",
+        "machine": "x86_64",
+        "pins": {
+          "kaspad": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+          "misaka": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "misaka-dnsseeder": "571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38"
+        },
+        "sizes": {
+          "kaspad": 214124120,
+          "misaka": 138199000,
+          "misaka-dnsseeder": 73647160
+        },
+        "unit": "misaka-t12-seat5.service"
+      },
+      "seat7": {
+        "action": "ordinary",
+        "active": true,
+        "deploymentAuthorized": false,
+        "glibc": "glibc 2.39",
+        "machine": "x86_64",
+        "pins": {
+          "kaspad": "aef4bb0abb3d19a598f4b97e37cd447adcd420f1d909567220799ed40f29e578",
+          "misaka": "707846491a3f810677ac715f2ce7f5fcd239fabfc41fc42ec2fde0634f2900c9",
+          "misaka-dnsseeder": "571b244e21a78af8be2a062aa38e8fb781a06953007ae025e5a1a44c3c521b38"
+        },
+        "sizes": {
+          "kaspad": 214124120,
+          "misaka": 138199000,
+          "misaka-dnsseeder": 73647160
+        },
+        "unit": "misaka-t12-seat7.service"
+      }
+    },
+    "source": "358f5f77a9349708fd708ffc4e1d0d495a26fab5"
+  },
+  "running": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "scope": "Ordinary services and existing binaries only. Finalized receipt, release completion, new binaries, four-node rejoin and deployment remain unverified."
+}
