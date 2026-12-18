@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+[12月18日 21:18 JST　初回登録前の照合](testnet12-palw-sessions-1218.md#recheck353)　[切替中断時の処理](../../scripts/ops/test_testnet12_mad2_install.py)を修正し、Macの関連327件成功。
+
 [12月18日 21:11 JST　停止中の設定反映](testnet12-palw-sessions-1218.md#install352)　[設定反映の回帰](../../scripts/ops/test_testnet12_mad2_install.py)を含む321件成功。実際の設定反映と起動は未了。
 
 [12月18日 21:07 JST　停止保存後の検査](testnet12-palw-sessions-1218.md#stopped351)　[停止後の検査](../../scripts/ops/test_testnet12_mad2_stopped.py)を含む313件成功。旧保存DB2台で予行。今回の停止後の実測は未了。

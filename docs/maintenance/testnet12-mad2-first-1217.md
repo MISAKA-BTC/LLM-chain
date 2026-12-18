@@ -4,12 +4,19 @@
 
 [12月18日　初回設定のVPS検査](testnet12-palw-sessions-1218.md#native347)　各機で既設の公開名簿と起動引数を検査する。
 
+<a id="recheck353"></a>
+### 発効後、初回登録直前の反復照合
+
+1. [起動設定の反映](#install352)と再起動後に、保存した引数で [running.collect](../../scripts/ops/testnet12_mad2_running.py) の通常の4台照会を実行する。実際の発効子とその次のヘッダー、未使用の初回境界を確認する。モデルは7件、識別子とstageは[署名前に照合した設定](../../scripts/ops/testnet12_mad2_follow.py)を使う。
+2. [recheck.connect](../../scripts/ops/testnet12_mad2_recheck.py) に運用コミット、unit別の認証済みSSH接続とピアIDのSHA256、識別子、stage、モデルID一覧を渡す。返る接続を peers とし、同じ検査引数で running.collect に preconnected=True を指定する。サービス実機検査は各回の前後に必要。最初と最後の全台確認の間に各機で選択親、保存済み委員履歴、発効子、モデルをすべて再照会する。各機の[一時読取処理](../../scripts/ops/testnet12_mad2_recheck_worker.py)は鍵にアクセスしない。
+3. [初回登録](../../scripts/ops/testnet12_mad2_enroll.py)の途中で親やサービスが変われば中断して記録を保全する。登録済み、送信後、登録履歴の調査は直接照会に戻す。stageを指定しない旧版予行は登録に使用できない。
+
 <a id="install352"></a>
 ### 停止した4台への起動設定反映
 
 1. [停止保存後の照合](#stopped351)を満たしたら、同じ引数で [testnet12_mad2_install.plans](../../scripts/ops/testnet12_mad2_install.py) を呼び、各機の計画を保存する。切替直前の運用コミット、配布物、初回発効点、選択親、設定と起動スクリプト、復旧ペアを照合し、各計画の [cutover.digest](../../scripts/ops/testnet12_mad2_cutover.py) を別に記録する。
 2. [install_fleet.run](../../scripts/ops/testnet12_mad2_install_fleet.py) にunit名をキーとする認証済みSSH接続、運用コミット、計画、独立したハッシュ、各機のDB・サービス保存ディレクトリ名の組、管理端末の新しい所有者専用記録先を渡す。既定は検査のみ。実際の反映時は apply=True を指定する。反映時も各機で停止、保全内容、配布物と設定を再検査する。4台への反映は一括で原子的には行えない。
-3. 設定反映は新しい起動ファイルと追加設定だけを作り、systemdに再読込させる。4台の完了記録と[各機の実効設定](../../scripts/ops/testnet12_mad2_unit.py)、停止継続を照合する。途中失敗時は記録と各機に残ったファイルを保全し、起動や再送をせず状態を調査する。
+3. 設定反映は新しい起動ファイルと追加設定だけを作り、systemdに再読込させる。4台の完了記録と[各機の実効設定](../../scripts/ops/testnet12_mad2_unit.py)、停止継続を照合する。途中失敗時は incomplete.json の未確認機器、各機の記録と残ったファイルを保全し、起動や再送をせず状態を調査する。
 4. 設定反映だけでは起動しない。起動後は[実行ファイルと引数](../../scripts/ops/testnet12_mad2_bundle.py)と[4台の選択子と発効](../../scripts/ops/testnet12_mad2_running.py)を確認する。旧任期終了、監視プロセスの存在、設定の一致だけでは初回登録を送信しない。
 
 <a id="stopped351"></a>

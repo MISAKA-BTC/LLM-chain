@@ -1,5 +1,7 @@
 # 開発目標
 
+[12月18日 21:18 JST　初回登録前の照合](docs/maintenance/testnet12-palw-sessions-1218.md#recheck353)　稼働3台は選択DAA 32,003で一致。委員未登録、認可0/7。7モデルの反復照会を実測。
+
 [12月18日 21:11 JST　停止中の設定反映](docs/maintenance/testnet12-palw-sessions-1218.md#install352)　通常版3台は選択DAA 32,000で一致。委員未登録、認可0/7。4台の起動設定を読取確認。
 
 [12月18日 21:07 JST　停止保存後の検査](docs/maintenance/testnet12-palw-sessions-1218.md#stopped351)　通常版3台は選択DAA 31,999で一致。委員未登録、採掘認可0/7。保存DB2台の選択親を公開履歴と照合。

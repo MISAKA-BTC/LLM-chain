@@ -1,0 +1,213 @@
+{
+  "connectedThreePeerRuns": {
+    "checked": "2026-12-18T21:16:39+09:00",
+    "cp": {
+      "block": "8541931d53d727608adda0c64d5f6eec18b89752086bec2f004a30bd627e17658f92a7f2ca6a3d6b18dd720d0df5f6c136307fd00aee8c2ba30f3e7304c936b8",
+      "blue": 130650,
+      "daa": 32002,
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "palwCommitment": "5be97b76d925df7f22ef29076c57913bda2fdfc01f0de006aed8b7a1c87a43738ade388bbdf543a3ed806ad5c0310748fa9808d881a9517470c98e989006124a",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "parent": "02d7ee49889b1bf306a25567dcc6c8a49a930e5d453ae10fa3d849e5593132c0f89e4e36f67899502bf7bfe11e1a59314200605e84467d20d71459be41a4b67e",
+      "parentDaa": 32001,
+      "parentStateRoot": "5be97b76d925df7f22ef29076c57913bda2fdfc01f0de006aed8b7a1c87a43738ade388bbdf543a3ed806ad5c0310748fa9808d881a9517470c98e989006124a",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "utxoCommitment": "8c739b7e4b93f3351783b62cfe498885a4f842e8cc203fd9e5661762d7971f46d8ce6bd0bf043e92b638c43b21715cb956ca2df604e9dd95b680e0db22eb8125"
+    },
+    "durationsMs": [
+      1980,
+      1725,
+      1897
+    ],
+    "history": {
+      "counts": {
+        "activity": 0,
+        "authority": 0,
+        "boundary": 0,
+        "due": 0,
+        "generation": 0,
+        "opening": 0,
+        "registration": 0,
+        "seat": 0
+      },
+      "phase": "original"
+    },
+    "modelDigest": "0ad8195c539cb4e615a78c55ef18290553c6e696257f4db99f4a8d98c684ab6c",
+    "openMs": 19958,
+    "virtual": 32002
+  },
+  "directPerPeer": {
+    "checked": "2026-12-18T21:16:43+09:00",
+    "cp": {
+      "block": "8541931d53d727608adda0c64d5f6eec18b89752086bec2f004a30bd627e17658f92a7f2ca6a3d6b18dd720d0df5f6c136307fd00aee8c2ba30f3e7304c936b8",
+      "blue": 130650,
+      "daa": 32002,
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "palwCommitment": "5be97b76d925df7f22ef29076c57913bda2fdfc01f0de006aed8b7a1c87a43738ade388bbdf543a3ed806ad5c0310748fa9808d881a9517470c98e989006124a",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "parent": "02d7ee49889b1bf306a25567dcc6c8a49a930e5d453ae10fa3d849e5593132c0f89e4e36f67899502bf7bfe11e1a59314200605e84467d20d71459be41a4b67e",
+      "parentDaa": 32001,
+      "parentStateRoot": "5be97b76d925df7f22ef29076c57913bda2fdfc01f0de006aed8b7a1c87a43738ade388bbdf543a3ed806ad5c0310748fa9808d881a9517470c98e989006124a",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "utxoCommitment": "8c739b7e4b93f3351783b62cfe498885a4f842e8cc203fd9e5661762d7971f46d8ce6bd0bf043e92b638c43b21715cb956ca2df604e9dd95b680e0db22eb8125"
+    },
+    "durationsMs": [
+      7670,
+      9538,
+      10004
+    ],
+    "history": {
+      "counts": {
+        "activity": 0,
+        "authority": 0,
+        "boundary": 0,
+        "due": 0,
+        "generation": 0,
+        "opening": 0,
+        "registration": 0,
+        "seat": 0
+      },
+      "phase": "original"
+    },
+    "modelDigest": "0ad8195c539cb4e615a78c55ef18290553c6e696257f4db99f4a8d98c684ab6c",
+    "openMs": null,
+    "virtual": 32002
+  },
+  "initialFailure": "A queued fourth request was cancelled after the first error. Reproduced 3/4. Added single-worker coverage of all four outcomes.",
+  "installationFix": "d12ae9640c78c5ad8fc319fceffad2223698ac0e",
+  "integratedPending": "d5390e9316250a653c6dcc225e08e7c2f62485cf",
+  "live": {
+    "at": "2026-12-18T21:18:22+09:00",
+    "block": "f90166f2f143f03e3cbbda2b3819973be49953b509702a9a9fd6c81b952e7a207598069b5f3a919a1c7cec2b3e5dea3eb1f1505ed9072167d598fb21d314a703",
+    "matched": 3,
+    "models": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": {
+        "miningAuthorized": false,
+        "modelViewSha256": "d6ff690a0ceb4f3e577fb7c0b564b2887a46f69a67bc9d76f6ad523f7193a6e4",
+        "voting": null
+      },
+      "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625": {
+        "miningAuthorized": false,
+        "modelViewSha256": "463822b4df94e1b17d8515a34a97e9ace1ffbbf3de0e76ac6debaed1d683179b",
+        "voting": null
+      },
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": {
+        "miningAuthorized": false,
+        "modelViewSha256": "3e50d3aba9c62481b61a7d7d5710c431ffdab26cc8ce63b3ff20db713dd2ff8f",
+        "voting": null
+      },
+      "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b": {
+        "miningAuthorized": false,
+        "modelViewSha256": "f8d2c818ba34fd5ba9c7f7036409ac12e958dfea7101f846d5e11b61e417fcb3",
+        "voting": null
+      },
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": {
+        "miningAuthorized": false,
+        "modelViewSha256": "2ec324b7333d8b817d15b486f158fc327950202126b01896a941d4d8da13bf1e",
+        "voting": null
+      },
+      "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8": {
+        "miningAuthorized": false,
+        "modelViewSha256": "fb416fcede713b5b20a6f812eaa276f2ebe8fb19d2088193411af88a2c4467f6",
+        "voting": null
+      },
+      "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370": {
+        "miningAuthorized": false,
+        "modelViewSha256": "4db4ff42abba7870a43095ea3d83c6a637cf3d6eb92b0aaaa0edde756196968c",
+        "voting": null
+      }
+    },
+    "registration": null,
+    "selectedDaa": 32003,
+    "trackedBalancesUnchanged": true
+  },
+  "macRegression": 327,
+  "network": "testnet-12",
+  "nineThreePeerRuns": {
+    "checked": "2026-12-18T21:18:33+09:00",
+    "cp": {
+      "block": "f90166f2f143f03e3cbbda2b3819973be49953b509702a9a9fd6c81b952e7a207598069b5f3a919a1c7cec2b3e5dea3eb1f1505ed9072167d598fb21d314a703",
+      "blue": 130654,
+      "daa": 32003,
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "palwCommitment": "0cecc3c530bbe7136551d610b96757c93df9cbec64b120e501abcdf538770a03280636aa7e31f4ddaa20d33d45e5c120cccf0528efaf3058f9e275ac9995b54d",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "parent": "55bc89665ed7555998c3c37e589ee213ec6dc38d172524f11a051f0eb99a02cf26522fede37e5d7ed36d8a81d937d6b9f251091aeebbba9165d32b8a05189a5f",
+      "parentDaa": 32002,
+      "parentStateRoot": "0cecc3c530bbe7136551d610b96757c93df9cbec64b120e501abcdf538770a03280636aa7e31f4ddaa20d33d45e5c120cccf0528efaf3058f9e275ac9995b54d",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "utxoCommitment": "12833a6197a9ffd8cccdd218d503d7ed18265b8868cbacdf33e3fa27d1d10e57981f9adfb07cc4e17033ea7d07498ad067a15aef0956679138967424bef7bd8e"
+    },
+    "durationsMs": [
+      1828,
+      1906,
+      2008,
+      1700,
+      1887,
+      1998,
+      1811,
+      1810,
+      1709
+    ],
+    "history": {
+      "counts": {
+        "activity": 0,
+        "authority": 0,
+        "boundary": 0,
+        "due": 0,
+        "generation": 0,
+        "opening": 0,
+        "registration": 0,
+        "seat": 0
+      },
+      "phase": "original"
+    },
+    "modelDigest": "679ba3e21472b860ed7f133b134464d28c87791d7ab224d211fdb07e9b8042b6",
+    "openMs": 21569,
+    "virtual": 32003
+  },
+  "operations": "586d26ec3d0f2d3eb167fd8f7aa46da51ea3ea48",
+  "ordinary": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "scope": "Three ordinary nodes, no crossing or new authority, direct read timings exclude tunnel setup. Same checkpoint, committed history, virtual DAA and all seven admission views. Nine separate reads included scan and two open/confirm barriers per observation. Durations exclude service inspections, signing, fees and network submission. Four integrated services tested with fixtures only.",
+  "watch": {
+    "checked": "2026-12-18T21:18:11+09:00",
+    "digest": "08a74369e902c6b7a59d0d2e9747343a658ee5c0b245fad866eb82d26853d76f",
+    "rows": [
+      {
+        "daa": 32003,
+        "nodeActive": true,
+        "ownerSlots": [
+          0
+        ],
+        "slot": 0,
+        "tip": "f90166f2f143f03e3cbbda2b3819973be49953b509702a9a9fd6c81b952e7a207598069b5f3a919a1c7cec2b3e5dea3eb1f1505ed9072167d598fb21d314a703"
+      },
+      {
+        "daa": 32003,
+        "nodeActive": true,
+        "ownerSlots": [
+          2,
+          3
+        ],
+        "slot": 2,
+        "tip": "f90166f2f143f03e3cbbda2b3819973be49953b509702a9a9fd6c81b952e7a207598069b5f3a919a1c7cec2b3e5dea3eb1f1505ed9072167d598fb21d314a703"
+      },
+      {
+        "daa": null,
+        "nodeActive": false,
+        "ownerSlots": [
+          1
+        ],
+        "slot": 1,
+        "tip": null
+      },
+      {
+        "daa": 32003,
+        "nodeActive": true,
+        "ownerSlots": [],
+        "slot": 3,
+        "tip": "f90166f2f143f03e3cbbda2b3819973be49953b509702a9a9fd6c81b952e7a207598069b5f3a919a1c7cec2b3e5dea3eb1f1505ed9072167d598fb21d314a703"
+      }
+    ]
+  }
+}

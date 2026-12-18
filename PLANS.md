@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[12月18日 21:18 JST　初回登録前の照合](docs/maintenance/testnet12-palw-sessions-1218.md#recheck353)　[繰り返し照合する手順](docs/maintenance/testnet12-mad2-first-1217.md#recheck353)を追加。実機でサービス照合を含む所要時間を確認する。
+
 [12月18日 21:11 JST　停止中の設定反映](docs/maintenance/testnet12-palw-sessions-1218.md#install352)　[設定反映手順](docs/maintenance/testnet12-mad2-first-1217.md#install352)を追加。検査対象に停止世代と復旧ペアを含める。実配備は未了。
 
 [12月18日 21:07 JST　停止保存後の検査](docs/maintenance/testnet12-palw-sessions-1218.md#stopped351)　[停止後の検査](docs/maintenance/testnet12-mad2-first-1217.md#stopped351)を追加。Linux版完成と4台復帰後に実際の親を捕捉する。

@@ -1,5 +1,7 @@
 # Testnet12 公開までの残作業
 
+[12月18日 21:18 JST　初回登録前の照合](../maintenance/testnet12-palw-sessions-1218.md#recheck353)　[初回登録前の照合](../maintenance/testnet12-mad2-first-1217.md#recheck353)を短縮。実4台での発効・委員登録は未実施。
+
 [12月18日 21:11 JST　停止中の設定反映](../maintenance/testnet12-palw-sessions-1218.md#install352)　[起動設定](../maintenance/testnet12-mad2-first-1217.md#install352)は4台ともメモリ上で検査済み。実機への反映、発効、登録とモデル投票は未了。
 
 [12月18日 21:07 JST　停止保存後の検査](../maintenance/testnet12-palw-sessions-1218.md#stopped351)　[停止後の照合](../maintenance/testnet12-mad2-first-1217.md#stopped351)は旧保存DB2台で予行済み。新規4台の切替と初回発効は未実施。
