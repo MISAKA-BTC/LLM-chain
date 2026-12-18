@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 06:05 JST**　選択DAA 32,188で4台一致。第2回の候補固定前。初回登録の収録条件が未確定。[初回登録](testnet12-mad2-first-1217.md#audit516)と[残りの配備計画・競合検査](testnet12-palw-sessions-1218.md#siblings515)。
+
 **12月19日 05:56 JST**　RC3の4台でDAA 32,185、認可0/7。TB1の短い日程の未署名検査は4台一致。第2回の固定前に世代をまたぐ日程と収録競合を確認する。[初回委員の照合](testnet12-mad2-first-1217.md#audit513)と[TB1の解放時点・収録枠](testnet12-palw-sessions-1218.md#worker512)。
 
 **12月19日 05:45 JST**　公開4台が選択DAA 32,180で一致。認可0/7。次回には運用検査の更新もまとめる。[初回登録の追跡](testnet12-mad2-first-1217.md#audit507)と[定足数・市場移行の検査](testnet12-palw-sessions-1218.md#quorum506)。
