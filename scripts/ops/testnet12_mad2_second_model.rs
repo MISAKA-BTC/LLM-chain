@@ -2,6 +2,8 @@
 //! disclosure and container. No funds, no public authority and no network.
 #[path = "testnet12_smol_limits.rs"]
 mod limits;
+#[path = "../../misaka/apps/cli/src/paid_submission/model_review.rs"]
+mod model_review;
 use super::*;
 use kaspa_consensus_core::{
     palw_producer_v2::palw_producer_class_hold_v1,
@@ -66,7 +68,26 @@ fn paid_model_inputs(
     let expected = index.filter(|&i| decisions[i].2);
     let tir = tip.tir_class_v1(&id).is_some();
     let bound = palw_tir_bound_container_v1(tip, id).map(|r| r.bound_daa);
+    assert!(model_review::inspect(params, tip, Hash64::default(), daa, None).is_err());
+    let mut reviews = Vec::new();
     for at in [daa, daa + 1] {
+        let unsigned = model_review::inspect(params, tip, id, at, None).unwrap();
+        assert_eq!(unsigned["registeredTir"], tir);
+        assert_eq!(unsigned["containerBoundDaa"], json!(bound));
+        assert!(unsigned["disclosureMatches"].is_null());
+        assert!(unsigned["blockers"].as_array().unwrap().contains(&json!("DISCLOSURE_NOT_SUPPLIED")));
+        assert_eq!(unsigned["effectiveYesBlock"], json!(expected.map(|i| decisions[i].1)));
+        for (i, wire) in disclosures.iter().enumerate() {
+            let tested = model_review::inspect(params, tip, id, at, Some(wire)).unwrap();
+            assert_eq!(tested["disclosureMatches"], json!(expected.map(|j| i == j)));
+            assert_eq!(tested["blockers"].as_array().unwrap().is_empty(), expected == Some(i));
+            if expected == Some(i) {
+                let truncated = model_review::inspect(params, tip, id, at, Some(&wire[..wire.len()-1])).unwrap();
+                assert_eq!(truncated["disclosureMatches"], false);
+                assert_eq!(truncated["blockers"], json!(["DISCLOSURE_REJECTED"]));
+            }
+        }
+        reviews.push(unsigned);
         assert!(params.palw_ticket_qualified_panel_active_at(at));
         assert!(registration::registered_hex64_active(params, at));
         let receipt = tip.effective_admission_receipt_at_cut(id, at, cut);
@@ -81,7 +102,7 @@ fn paid_model_inputs(
             }
         }
     }
-    json!({"model":id,"tir":tir,"containerBoundDaa":bound,"effectiveYesAndMatchingDisclosure":expected.is_some()})
+    json!({"reviews":reviews,"model":id,"tir":tir,"containerBoundDaa":bound,"effectiveYesAndMatchingDisclosure":expected.is_some()})
 }
 
 pub(super) fn review(

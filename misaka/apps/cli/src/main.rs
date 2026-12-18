@@ -595,6 +595,17 @@ enum MiningCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect registered paid model inputs at the selected parent. Read-only JSON, no fees or keys.
+    #[cfg(unix)]
+    ReviewPaidModel {
+        #[command(flatten)]
+        reviewed: paid_submission::ReviewedBlock,
+        #[arg(long)]
+        class: kaspa_consensus_core::Hash64,
+        /// Binary HEX64 program disclosure (layout, base and frame with length prefixes).
+        #[arg(long)]
+        disclosure: Option<std::path::PathBuf>,
+    },
     /// Prepare the funded HEX64 descriptor proposal and disclosure for an enrolled MAD2 committee.
     #[cfg(unix)]
     PrepareMad2ModelProposal {
@@ -4331,7 +4342,7 @@ async fn run_cli() -> std::process::ExitCode {
             || !matches!(&cli.command, Command::Mining(MiningCmd::ReviewMad2ServiceBonds { .. } | MiningCmd::SignMad2ServiceBond { .. }
                 | MiningCmd::FundMad2ServiceBonds { .. } | MiningCmd::ReviewMad2Enrollment { .. } | MiningCmd::FundMad2Enrollment { .. }
                 | MiningCmd::SignModelContainerBinding { .. } | MiningCmd::PrepareDevnetGenesisBinding { .. }
-                | MiningCmd::QuoteCanonicalModelWork { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
+                | MiningCmd::ReviewPaidModel { .. } | MiningCmd::QuoteCanonicalModelWork { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
                 | MiningCmd::ReviewMad2ModelStop(_) | MiningCmd::SignMad2ModelStop { .. } | MiningCmd::PrepareMad2ModelStop { .. }
                 | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
                 | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
@@ -4467,6 +4478,10 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::InspectPaidInputs { manifest }) => Box::pin(async move {
             paid_submission::input_inspection::run(ctx, &manifest)
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewPaidModel { reviewed, class, disclosure }) => Box::pin(async move {
+            paid_submission::review_paid_model(ctx, reviewed, class, disclosure.as_deref()).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareMad2ModelProposal { reviewed, candidate, request, output_packet }) => Box::pin(async move {

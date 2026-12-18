@@ -1,5 +1,6 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
 pub(crate) mod binding;
+mod model_review;
 mod reviewed_pin;
 #[cfg(unix)]
 pub(crate) mod model_stop;
@@ -284,6 +285,26 @@ pub(crate) async fn check_paid_profile(node: &wallet::NodeView) -> CliResult {
             return Err(error("running node and paid operation use different isolated GC2 profiles; check --gc2-isolated-profile"));
         }
     }
+    Ok(())
+}
+
+pub(crate) async fn review_paid_model(
+    ctx: &Ctx, reviewed: ReviewedBlock, model: Hash64, disclosure: Option<&Path>,
+) -> CliResult {
+    let wire = disclosure.map(|path| misaka_cli::paid_hex64::read(
+        path, kaspa_consensus_core::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES,
+    )).transpose().map_err(error)?;
+    let node = wallet::connect(ctx).await?;
+    let pinned = reviewed.resolve_at(&node).await?;
+    let (view, head) = mad2_intake_carriage(&node, pinned).await?;
+    let inputs = model_review::inspect(&node.params, &view.state, model, head.daa_score, wire.as_deref()).map_err(error)?;
+    if worker_sink(&node).await? != pinned {
+        return Err(error("selected sink changed during paid model review"));
+    }
+    println!("{}", serde_json::json!({
+        "pinnedBlock":pinned, "selectedParent":view.parent, "parentDaa":view.parent_daa,
+        "stateRoot":view.state_root, "committedRoot":view.committed_root, "inputs":inputs,
+    }));
     Ok(())
 }
 

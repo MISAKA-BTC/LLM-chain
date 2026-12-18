@@ -1,0 +1,66 @@
+//! Read-only prerequisites for the registered HEX64 path at one selected state.
+//! This is not a receipt, an EXEC admission, or permission to sign.
+use kaspa_consensus_core::{
+    Hash64,
+    config::params::Params,
+    palw_state_v2::PalwChainStateV2,
+    palw_tb1::mad2_admission::registration,
+    palw_tir_container_v1::{palw_tir_bound_container_v1, palw_tir_container_registrant_v1},
+};
+use serde_json::{Value, json};
+
+pub(crate) fn inspect(
+    params: &Params,
+    state: &PalwChainStateV2,
+    model: Hash64,
+    daa: u64,
+    disclosure: Option<&[u8]>,
+) -> Result<Value, &'static str> {
+    let row = state.class(&model).ok_or("unknown model at the selected parent")?;
+    let cut = params.palw_current_protocol_cut();
+    let tir = state.tir_class_v1(&model);
+    let binding = palw_tir_bound_container_v1(state, model);
+    let registrant = palw_tir_container_registrant_v1(state, &model)?.is_some();
+    let mining = state.model_mining_authorized_at_cut(model, daa, cut);
+    let market = state.moe3_market(model).is_some();
+    let receipt = state.effective_admission_receipt_at_cut(model, daa, cut);
+    let yes = receipt.as_ref().filter(|(_, decision)| {
+        decision.yes && decision.proposal.model == model && decision.proposal.artifact_root == row.artifact_root
+    });
+    let mut missing = Vec::new();
+    if !registration::registered_hex64_active(params, daa) {
+        missing.push("REGISTERED_HEX64_INACTIVE");
+    }
+    if tir.is_none() {
+        missing.push("NO_REGISTERED_TIR");
+    }
+    if binding.as_ref().is_none_or(|r| r.bound_daa > daa) {
+        missing.push("NO_EFFECTIVE_CONTAINER");
+    }
+    if !mining {
+        missing.push("NO_MINING_AUTHORIZATION");
+    }
+    if !market {
+        missing.push("NO_MOE3_MARKET");
+    }
+    if yes.is_none() {
+        missing.push("NO_EFFECTIVE_MODEL_YES");
+    }
+    // No decision means there is no authenticated descriptor to compare.
+    // A supplied file alone must never turn an unverified opening into a match.
+    let matched = yes.zip(disclosure).map(|((_, decision), wire)| {
+        registration::open_registered_hex64(&decision.proposal, state, wire, params, daa).is_some()
+    });
+    match (disclosure, matched) {
+        (None, _) => missing.push("DISCLOSURE_NOT_SUPPLIED"),
+        (_, Some(false)) => missing.push("DISCLOSURE_REJECTED"),
+        _ => {}
+    }
+    Ok(json!({
+        "model":model, "atDaa":daa, "artifactRoot":row.artifact_root, "registeredDaa":row.registered_daa,
+        "registeredTir":tir.is_some(), "containerBoundDaa":binding.map(|r|r.bound_daa),
+        "activeContainerRegistrant":registrant, "miningAuthorized":mining, "marketExists":market,
+        "effectiveYesBlock":yes.map(|(block,_)|block), "disclosureMatches":matched, "blockers":missing,
+        "scope":"Registered HEX64 model inputs at one state. Recheck at preparation and close. No Job, capacity, funding or submission."
+    }))
+}
