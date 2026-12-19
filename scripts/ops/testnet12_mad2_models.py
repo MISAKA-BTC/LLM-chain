@@ -5,7 +5,7 @@ from pathlib import Path
 import json
 import subprocess
 from tempfile import TemporaryDirectory
-from hashlib import sha256
+from hashlib import blake2b, sha256
 
 from palw_devnet_spent import pinned_carriage
 from palw_fleet_pin import identity, selected
@@ -106,6 +106,62 @@ def check_paid_cli(snapshot, audit, requested, reports):
     return dict(matched=len(peers)*len(ordered), daa=cp["daa"], batches=sum(isinstance(r, dict) for r in reports.values()))
 
 
+def check_paid_materials(result):
+    """Check the original seven RC3 registrations before first enrollment.
+
+    TIR IDs commit to different fields from A16 declarations. Neither
+    arithmetic equality nor market migration supplies an execution rule.
+    """
+    refs = json.loads(REFERENCE.with_name("verification.json").read_bytes())
+    raw = REFERENCE.read_bytes()
+    require(sha256(raw).hexdigest() == refs["registrySha256"], "different model registry")
+    registry = {r["classId"]: r for r in json.loads(raw)["classes"]}
+    legacy = {r["observed"]["class_id"]: r for r in refs["offlineA16"].values()}
+    manifest = REFERENCE.parents[1] / "testnet12-candidate-2b67d21/source-declarations.sha256"
+    declarations = {name.removesuffix(".declaration"): digest for digest, name in
+                    (line.split() for line in manifest.read_text().splitlines())}
+    base, = [k for k, v in registry.items() if v["base"]]
+    require(len(registry) == 7 and len(legacy) == 3 and set(legacy) == set(declarations)
+            and set(legacy) < set(registry) and base not in legacy, "different model inventory")
+    tir = set(registry) - set(legacy) - {base}
+
+    def index(rows, expected):
+        require(isinstance(rows, list) and len(rows) == len(expected)
+                and all(isinstance(r, dict) and digest64(r.get("model")) for r in rows)
+                and {r["model"] for r in rows} == set(expected), "incomplete paid materials review")
+        return {r["model"]: r for r in rows}
+
+    materials = result.get("materials", {})
+    require(isinstance(materials, dict), "incomplete paid materials review")
+    reviews = index(result.get("paidReviews"), registry)
+    old = index(materials.get("legacy"), legacy)
+    registered = index(materials.get("tir"), tir)
+    require(result["peers"] == 4 and materials["wrongClassDeclarationsRejected"] == 6,
+            "incomplete declaration checks")
+    for model, entry in registry.items():
+        review = reviews[model]
+        require(review["atDaa"] == result["child"]["daa"] and review["registeredDaa"] == entry["registeredDaa"]
+                and review["artifactRoot"] == entry["artifactRoot"] and review["registeredTir"] is (model in tir),
+                "different paid registration")
+        if model in old:
+            row, trial = old[model], legacy[model]
+            require(row["registeredDaa"] == entry["registeredDaa"] and row["artifactRoot"] == entry["artifactRoot"]
+                    and row["declarationSha256"] == declarations[model] and row["priorLogSha256"] == trial["sha256"]
+                    and row["priorArithmeticStrict"] is trial["strictRegistration"]
+                    and review["containerBoundDaa"] is None, "different A16 declaration or trial")
+        if model in registered:
+            row = registered[model]
+            parts = [row[k] for k in ("graph", "layout", "inventory", "tokenizer")]
+            saved = next((x for x in refs["sourceDistributions"] if x["classId"] == model), None)
+            require(all(digest64(x) for x in parts[:3]) and (digest64(parts[3]) or parts[3] == "00" * 64) and row["matchesArchivedLayout"] is (saved is not None)
+                    and (saved is None or (row["inventory"] == saved["inventoryRoot"]
+                         and row["layout"] == saved["archivedDeclaration"]["layout_digest"])),
+                    "different TIR inventory")
+            encoded = (1).to_bytes(2, "little") + bytes.fromhex("".join(parts))
+            require(blake2b(encoded, key=b"misaka-palw/tir/class-id/v1").hexdigest() == model,
+                    "different TIR class identity")
+
+
 def verify(binary, profile, out, *, negatives=False, declarations=None):
     """Validate the captured state. A negative case has to fail inside the native verifier."""
     data = out / "data.json"
@@ -116,8 +172,7 @@ def verify(binary, profile, out, *, negatives=False, declarations=None):
     result = json.loads(passed)
     require(result["peers"] == len(cars), "observer count mismatch")
     if declarations is not None:
-        require(len(result.get("paidReviews", [])) == 7 and len(result.get("materials", {}).get("legacy", [])) == 3
-                and len(result["materials"].get("tir", [])) == 3, "incomplete paid materials review")
+        check_paid_materials(result)
     if not negatives:
         return result
     failures = []

@@ -119,12 +119,23 @@ class TestPaidMaterialReview(TestCase):
             for entries, old, tir in [(0, 3, 3), (7, 2, 3), (7, 3, 2), (7, 3, 3)]:
                 result = dict(legacy, paidReviews=[{}]*entries, materials=dict(legacy=[{}]*old, tir=[{}]*tir))
                 run.return_value = json.dumps(result)
-                if (entries, old, tir) == (7, 3, 3):
-                    self.assertEqual(models.verify("audit", "profile", out, declarations=declarations), result)
-                else:
-                    with self.assertRaisesRegex(ValueError, "incomplete paid materials review"):
-                        models.verify("audit", "profile", out, declarations=declarations)
+                with self.assertRaisesRegex(ValueError, "incomplete paid materials review"):
+                    models.verify("audit", "profile", out, declarations=declarations)
                 self.assertEqual(run.call_args.args[0][:5], ["audit", "--paid-materials", declarations, "profile", out / "data.json"])
+
+
+    def test_recorded_materials_and_substitution(self):
+        path = models.REFERENCE.parents[1] / "testnet12-fence-30835-rc1/paid-model-review-560.json"
+        data = path.read_bytes()
+        models.check_paid_materials(json.loads(data)["result"])
+        for section, key in [("paidReviews", "model"), ("legacy", "model"), ("legacy", "declarationSha256"),
+                             ("tir", "layout"), ("tir", "inventory"), ("tir", "tokenizer"), ("tir", "graph")]:
+            with self.subTest(section=section, key=key):
+                result = json.loads(data)["result"]
+                rows = (result if section == "paidReviews" else result["materials"])[section]
+                rows[0][key] = rows[1][key] if key == "model" else "00" * (len(rows[0][key]) // 2)
+                with self.assertRaises(ValueError):
+                    models.check_paid_materials(result)
 
 
 class PaidReviewAgreement(TestCase):
