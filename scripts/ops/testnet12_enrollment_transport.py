@@ -191,9 +191,10 @@ class Channel:
                 require(same(d.read_record(path), request), "different controller journal")
                 return request
             request = read()
+            projected = handover.projection(request, d.check_funded_enrollment(packet))
             reply = document(self._call("recheck", canonical(request), models=models, before=before.hex(),
                                         receipt=raw.hex(), pin=pin, custody=custody))
             require(same(reply, dict(handover.acknowledge(request), templateRechecked=True,
-                                     submissionAuthorized=False)) and same(read(), request),
+                                     submissionAuthorized=False, projection=projected)) and same(read(), request),
                     "unverified retained candidate")
             return reply

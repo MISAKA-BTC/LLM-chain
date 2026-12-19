@@ -57,6 +57,25 @@ def candidate(raw, pin, req, custody, services, hashes, mailbox):
                 submissionAuthorized=False, resendAuthorized=False), trail
 
 
+def projection(request, original):
+    """Digest only. Keep the signed origin, receipt and miner directory untouched."""
+    point, body = request["point"], request["candidate"]
+    require(set(original) == {"genesis", "source_parent", "pinned_block", "transactions"}
+            and original["genesis"] == d.c.TESTNET12_GENESIS
+            and original["pinned_block"] == request["originalParent"] != point["block"]
+            and len(original["transactions"]) == 2 and digest(original) == request["mailboxSha256"]
+            and request["submissionAuthorized"] is False and request["resendAuthorized"] is False,
+            "different original projection input")
+    require(point["block"] in body["parents"] and point["parent"] != point["block"]
+            and point["daa"] <= body["daa"] < request["deadlineExclusive"],
+            "invalid projected parent or deadline")
+    # Only the two outer routing fields differ. Neither is part of a transaction.
+    wire = canonical(dict(original, source_parent=point["parent"], pinned_block=point["block"]))
+    require(0 < len(wire) <= 1 << 20, "oversize projected envelope")
+    return dict(envelopeSha256=sha256(wire).hexdigest(), envelopeBytes=len(wire),
+                signedPairSha256=digest(original["transactions"]))
+
+
 def acknowledge(request):
     return dict(candidateSha256=digest(request), retained=True, mailboxInstalled=False,
                 submissionConfirmed=False, acceptanceConfirmed=False, resendAuthorized=False)
@@ -122,7 +141,10 @@ def receive(host, message, stage, services, policies, models, custody, before, *
     with d.issuer_lock():
         require(same(inspect(),(req, seal, request, prefix)), "held records changed during review")
         if recheck:
-            return canonical(dict(acknowledge(request), templateRechecked=True, submissionAuthorized=False))
+            original, hashes = d.original(stage, custody["issuer"], req)
+            require(same(hashes, seal["hashes"]), "changed issuer transaction hashes")
+            return canonical(dict(acknowledge(request), templateRechecked=True, submissionAuthorized=False,
+                                  projection=projection(request, document(original))))
         if not retain:
             return canonical(dict(acknowledge(request), retained=False))
         d.exclusive(path, request)

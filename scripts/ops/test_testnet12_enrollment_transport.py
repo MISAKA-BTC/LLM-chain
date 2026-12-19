@@ -119,3 +119,34 @@ class ChannelTest(TestCase):
         self.case.issuer.write_bytes(t.canonical({}))
         self.assertRaisesRegex(ValueError,"different retained",self.recheck)
         self.assertEqual(self.case.peer.call_count,2)
+
+    def test_projection_preserves_pair_and_origin(self):
+        self.call()
+        original = self.case.f.packet["signedStage"]
+        saved = t.canonical(original)
+        point = self.case.record["candidateReview"]["point"]
+        projected = self.recheck()["projection"]
+        expected = dict(original, source_parent=point["parent"], pinned_block=point["block"])
+        self.assertEqual(projected["envelopeSha256"], t.handover.digest(expected))
+        self.assertNotEqual(projected["envelopeSha256"], t.handover.digest(original))
+        self.assertEqual(projected["signedPairSha256"], t.handover.digest(original["transactions"]))
+        self.assertEqual(saved, t.canonical(original))
+        self.assertFalse(t.d.PACKET.parent.exists())
+
+    def test_projection_rejects_swapped_pair(self):
+        self.call()
+        request = t.d.read_record(self.case.controller)
+        original = self.case.f.packet["signedStage"]
+        swapped = dict(original, transactions=original["transactions"][::-1])
+        self.assertRaisesRegex(ValueError, "different original projection", t.handover.projection, request, swapped)
+
+    def test_disagreeing_projection_rejected(self):
+        self.call()
+        def corrupt(*args, **kwargs):
+            reply = self.remote(*args, **kwargs)
+            data = t.document(reply.stdout)
+            data["projection"]["envelopeSha256"] = "00"*32
+            return SimpleNamespace(returncode=0, stdout=t.canonical(data))
+        with patch.object(t.subprocess, "run", side_effect=corrupt):
+            self.assertRaisesRegex(ValueError, "unverified retained", self.recheck)
+        self.assertFalse(t.d.PACKET.parent.exists())
