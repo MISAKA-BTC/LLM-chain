@@ -1,0 +1,93 @@
+"""Isolated operator and issuer directories. Only SSH and live peer reads are simulated."""
+from io import BytesIO
+import re
+from subprocess import TimeoutExpired
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import test_testnet12_enrollment_handover as fixture
+import testnet12_enrollment_transport as t
+
+
+@skipUnless(fixture.setup.fixture.owners.MLDSA87PrivateKey, "requires isolated ML-DSA-87")
+class ChannelTest(TestCase):
+    def setUp(self):
+        case = self.case = fixture.Handover()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        self.sessions = {host:["ssh",host] for host in t.reader.HOSTS}
+        self.policies = {t.UNIT:{}}
+        self.enterContext(patch.object(t,"sources",return_value={"stub.py":b""}))
+        self.enterContext(patch.object(t.audit,"prior_tips",return_value={"initial":{}}))
+        self.enterContext(patch.object(t.subprocess,"run",side_effect=self.remote))
+        self.channel = self.connect()
+        self.actions = []
+        self.failure = None
+
+    def connect(self):
+        return t.Channel(self.sessions,self.policies,self.case.fleet,self.case.f.stage,operations="ops",auditor="audit")
+
+    def remote(self,argv,*,input,capture_output,timeout):
+        self.assertEqual(argv[:-1],self.sessions["IBM"])
+        n = int(re.search(r"head -c (\d+)",argv[-1])[1])
+        archive,message = input[:n],input[n:]
+        self.assertEqual(argv[-1],t.transport.command(archive))
+        with ZipFile(BytesIO(archive)) as z:
+            self.assertEqual(z.read("__main__.py"),t.ENTRY)
+            policy = t.document(z.read("route.json"))
+        action = policy["action"]
+        self.actions.append(action)
+        if self.failure == "bytes":
+            message += b" "
+        if self.failure == "host":
+            policy["host"] = "seat7"
+        answer = t.dispatch(policy,message)
+        if self.failure == "disconnect" and action == "retain":
+            raise TimeoutExpired("fixture",timeout)
+        return SimpleNamespace(returncode=0,stdout=answer)
+
+    def call(self, recover=False):
+        c = self.case
+        options = dict(raw=t.canonical(c.record),pin=t.handover.digest(c.record))
+        args = (c.f.db,c.f.packet,c.point,c.custody)
+        if recover:
+            return self.channel.recover(*args,**options)
+        return self.channel.transfer(*args,models=[],before=b"fixture",**options)
+
+    def test_transport_receipt_only(self):
+        self.assertTrue(self.call()["retained"])
+        self.assertEqual(self.actions,["preview","retain"])
+        self.assertEqual(self.case.controller.read_bytes(),self.case.issuer.read_bytes())
+        self.assertFalse(t.d.PACKET.parent.exists())
+        self.assertRaisesRegex(ValueError,"already attempted",self.call)
+        self.assertEqual(len(self.actions),2)
+
+    def test_timeout_recovers_without_retention_retry(self):
+        self.failure = "disconnect"
+        self.assertRaises(TimeoutExpired,self.call)
+        self.assertTrue(self.call(True)["retained"])
+        self.assertEqual(self.actions,["preview","retain","inspect"])
+        self.assertFalse(t.d.PACKET.parent.exists())
+
+    def test_wrong_route_or_changed_message(self):
+        for self.failure in ("host","bytes"):
+            with self.subTest(fault=self.failure):
+                self.assertRaisesRegex(ValueError,"wrong held",self.call)
+                self.assertFalse(self.case.controller.exists())
+                self.assertFalse(self.case.issuer.exists())
+        self.case.peer.assert_not_called()
+
+    def test_duplicate_ssh_destinations(self):
+        self.sessions["seat7"]=self.sessions["IBM"]
+        self.assertRaisesRegex(ValueError,"four authenticated",self.connect)
+
+    def test_no_probe_after_hold(self):
+        c = self.case
+        with patch.object(t,"IntegratedReview") as unit:
+            unit.return_value.first = c.ibm
+            self.assertRaisesRegex(ValueError,"unresolved first",self.channel.probe,
+                                   t.d.document(c.f.calls[0]),c.record["seal"])
+        self.assertEqual(self.actions,["probe"])
+        self.assertFalse(c.issuer.exists())

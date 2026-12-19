@@ -1,4 +1,5 @@
 """Single-use transport for a held candidate. No miner installation or signing."""
+from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -21,6 +22,42 @@ ENTRY = b"from testnet12_enrollment_transport import main\nmain()\n"
 LIMIT = 65536
 
 
+def miner_view(stage, expected, request):
+    """Sample the running producer without handing it packet bytes."""
+    from palw_fleet_pin import read_checkpoint
+    from testnet12_mad2_tip import boundary
+    from testnet12_mad2_inputs import room
+    signed = document(d.original(stage,expected,request)[0])["transactions"]
+    with closing(d.c.WsRpc(port=d.PORTS[UNIT], timeout=35)) as peer:
+        edge = boundary(peer)
+        epoch = expected["service"]["importEpoch"]
+        node,point = read_checkpoint(peer,edge["sink"],include_parent_daa=True)
+        require(node["peer"] == expected["service"]["peer"] and node["importEpoch"] == epoch
+                and edge["importState"]["importSessionEpoch"] == epoch
+                and all(node[k] == expected[k] for k in d.gate.IDENTITY)
+                and point["palwCommitment"] == point["parentStateRoot"], "different issuer node")
+        virtual = edge["virtualDaa"]
+        require(point["daa"] <= virtual < request["deadlineExclusive"], "expired enrollment term")
+        coins = d.check_inputs(peer,point,virtual,d.MATURITY_DAA)
+        require(handover.digest(coins) == audit.FEE_INPUTS, "different reserved inputs")
+        def sample():
+            try:
+                value = d.template(peer,point,virtual,epoch,signed=signed)
+            except ValueError as error:
+                if str(error) != "competing specialized transaction in heartbeat template":
+                    raise
+                return None
+            room.checked_projection(value["heartbeat"])
+            return value
+        candidate = sample()
+        require(same(candidate,sample()) and same(node,d.identity(peer)) and same(edge,boundary(peer)),
+                "changed mining template or service")
+        return dict(selectedDaa=point["daa"], blue=point["blue"], virtualDaa=virtual,
+                    originalParentMatches=edge["sink"] == request["point"]["block"],
+                    occupied=candidate is None, candidateSha256=handover.digest(candidate) if candidate else None,
+                    submissionAuthorized=False)
+
+
 def dispatch(policy, message):
     action = policy["action"]
     require(policy["host"] == HOST and action in ("probe", "preview", "retain", "inspect")
@@ -36,10 +73,11 @@ def dispatch(policy, message):
             request = d.read_record(base/d.DISPATCH)["request"]
             require(handover.digest(request) == policy["requestSha256"], "different original request")
             seal = audit.installed(stage, expected, request)
+            mining = miner_view(stage,expected,request)
             require(same(service.verify(), expected) and same(audit.installed(stage, expected, request),seal),
                     "changed issuer probe")
             return canonical(dict(serviceSha256=handover.digest(expected), sealSha256=handover.digest(seal),
-                                  requestSha256=policy["requestSha256"], readOnly=True))
+                                  requestSha256=policy["requestSha256"], mining=mining, readOnly=True))
     custody = policy["custody"]
     require(custody["withdrawal"]["withdrawn"] is True, "missing completed withdrawal")
     if action == "inspect":
@@ -108,7 +146,16 @@ class Channel:
         expected = self.policy["services"][UNIT]
         key = handover.digest(req)
         result = document(self._call("probe",b"{}",custody=None,requestSha256=key))
-        require(same(result,dict(serviceSha256=handover.digest(expected),sealSha256=handover.digest(seal),
+        mining = result["mining"]
+        value = mining["candidateSha256"]
+        require(type(mining["occupied"]) is bool and type(mining["originalParentMatches"]) is bool
+                and mining["submissionAuthorized"] is False
+                and all(d.gate.uint(mining[k]) for k in ("selectedDaa","virtualDaa","blue"))
+                and mining["selectedDaa"] <= mining["virtualDaa"] < req["deadlineExclusive"]
+                and (value is None if mining["occupied"] else
+                     isinstance(value,str) and len(value)==64 and bytes.fromhex(value).hex()==value),
+                "invalid mining observation")
+        require(same(result,dict(mining=mining,serviceSha256=handover.digest(expected),sealSha256=handover.digest(seal),
                                  requestSha256=key,readOnly=True)), "unexpected issuer identity or seal")
         return result
 
