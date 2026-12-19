@@ -44,11 +44,12 @@ def issue(args, rpc, raw):
     return reply
 
 
-def reserve(db, stage, replies, *, peer, observe, invoke, collect=None):
+def reserve(db, stage, replies, *, peer, observe, invoke, collect=None, before_intent=None):
     """Hold the original fee writer through review, authenticated RPC and reservation."""
     require((replies is not None and collect is None) or (replies is None and callable(collect)),
             "supply either existing replies or a fresh collection")
-    return _reserve(db, stage, replies, peer=peer, observe=observe, invoke=invoke, fetch=None, collect=collect)
+    return _reserve(db, stage, replies, peer=peer, observe=observe, invoke=invoke, fetch=None, collect=collect,
+                    before_intent=before_intent)
 
 
 def recover(db, stage, *, peer, observe, fetch):
@@ -57,7 +58,7 @@ def recover(db, stage, *, peer, observe, fetch):
     return _reserve(db, stage, None, peer=peer, observe=observe, invoke=None, fetch=fetch)
 
 
-def _reserve(db, stage, replies, *, peer, observe, invoke, fetch, collect=None):
+def _reserve(db, stage, replies, *, peer, observe, invoke, fetch, collect=None, before_intent=None):
     db = Path(db).resolve(strict=True)
     private_directory(db.parent)
     source = ENROLLMENT_INPUT
@@ -98,6 +99,8 @@ def _reserve(db, stage, replies, *, peer, observe, invoke, fetch, collect=None):
         require(same(point, signing_point(stage, observe())), "changed before issuer request")
         intent = dict(request=document(request), pointSha256=sha256(canonical(point)).hexdigest())
         if fetch is None:
+            if before_intent is not None:
+                before_intent()
             retained(path, canonical(intent))
             result = document(invoke(request))
         else:

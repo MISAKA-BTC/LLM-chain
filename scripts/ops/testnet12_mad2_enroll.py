@@ -58,8 +58,10 @@ def enroll(db, stage, *, peer, seats, observe, invoke, install, inputs_channel=N
         return send("IBM", "issue", raw)
 
     replies = []
+    before = None
 
     def collect(keys):
+        nonlocal before
         if inputs_channel is None:
             check_inputs(peer, cp, point["virtual"], MATURITY_DAA)
             before = dispatch.template(peer, cp, point["virtual"], ibm["service"]["importEpoch"])
@@ -67,11 +69,14 @@ def enroll(db, stage, *, peer, seats, observe, invoke, install, inputs_channel=N
             from testnet12_mad2_inputs import confirm
             before = confirm(inputs_channel, peer, cp, point["virtual"], ibm["service"])
         replies.extend(owners.collect(stage, keys, seats, observe=fixed, review=review, sign=sign))
-        # Consent collection can outlast the ordinary mempool view without a DAA change.
+        return replies
+
+    def before_intent():
+        # Even the final fleet read can outlast the template without a DAA change.
         # Leave owner journals intact and do not create a fee intent on stale evidence.
         require(same(before, dispatch.template(peer, cp, point["virtual"], ibm["service"]["importEpoch"])),
                 "changed heartbeat template after owner consent")
-        return replies
 
-    reservation.reserve(db, stage, None, peer=peer, observe=fixed, invoke=issue, collect=collect)
+    reservation.reserve(db, stage, None, peer=peer, observe=fixed, invoke=issue, collect=collect,
+                        before_intent=before_intent)
     return dispatch.publish(db, stage, replies, peer=peer, observe=fixed, invoke=install)

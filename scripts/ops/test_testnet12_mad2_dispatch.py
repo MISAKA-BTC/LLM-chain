@@ -203,6 +203,18 @@ class Dispatch(TestCase):
         self.assertFalse(self.calls or list(self.db.parent.glob(self.db.name+".first-issue-*")))
         self.assertRaises(ValueError, budget.lookup, self.db, "enrollment")
 
+    def test_template_changes_during_last_fleet_read_before_issue(self):
+        self.fresh()
+        def observe():
+            if verified.called:
+                self.template.return_value = dict(daa=32002, heartbeat="changed")
+            return self.live
+
+        with patch.object(reservation, "verify_replies", wraps=reservation.verify_replies) as verified:
+            self.assertRaisesRegex(ValueError, "changed heartbeat template", self.enroll, observe=observe)
+        self.assertEqual(len(self.requests), 8)
+        self.assertFalse(self.calls or list(self.db.parent.glob(self.db.name+".first-issue-*")))
+
     def test_change_after_reservation_blocks_handoff(self):
         self.fresh()
 
