@@ -52,3 +52,37 @@ class GenerationTest(TestCase):
         rounds = {p:dict(vssAndFreezeBlue=[1,2,3,4,5,6], releaseFromDaa=100) for p in g.PURPOSES}
         result = g.replay(trace, [False, False], rounds, 200, v, g.preview.inputs()[2], 16)
         self.assertEqual(result["outcomes"], [{"missingCutByServiceEnd":2}, {}, {}, {}])
+
+    def test_unsigned_generation_review_checks_seats_and_both_paid_windows(self):
+        v = dict(rules(), genesis=g.tb.GENESIS, activation_daa=40000)
+        identity = dict(genesis=g.tb.GENESIS, params=v["prior_params"], schedule=v["prior_schedule"])
+        _, bindings, _, trials = g.preview.inputs()
+        proposal, terms, _ = g.preview.schedule(g.preview.POST_ENROLLMENT, "04"*64, dict(daa=40000, blue=150000), bindings, trials)
+        rounds = g.preview.window_rounds()
+        v.update(blue_after_result=[[x+112 for x in rounds[p]["vssAndFreezeBlue"]] for p in g.PURPOSES],
+                 daa_after_start=[[rounds[p]["releaseFromDaa"], rounds[p]["deadlineExclusiveDaa"]] for p in g.PURPOSES])
+
+        def commit():
+            terms.update(next_schedule=g.rule_id(v), max_candidates=3347)
+            raw = bytes.fromhex(terms["next_suite"]+terms["next_schedule"])+struct.pack(
+                "<4QI", 40368, 40736, 40880, g.preview.EXPOSURE, 3347)
+            proposal["rounds"]["ROLE"]["freezePolicy"] = g.tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex()
+
+        def evaluate():
+            return g.prepare_review(proposal, terms, v, identity, indexed=False)
+
+        commit()
+        report = evaluate()
+        self.assertEqual((report["reviewBytes"], report["initialMinimumBlocks"]), (12228, 5))
+        self.assertNotEqual(report["keyBoundAssignment"], report["dutyAssignment"])
+        self.assertTrue(report["diagnosticPolicy"])
+        self.assertFalse(report["signingAuthorized"] or report["adopted"] or report["submitted"])
+        self.assertEqual(report["relativeSuccessor"]["paidFinal"]["latestPossibleFinalDaa"], 213)
+        proposal["seats"].reverse()
+        with self.assertRaisesRegex(ValueError, "bond order"):
+            evaluate()
+        proposal["seats"].reverse()
+        v["daa_after_start"][1] = [214, 222]
+        commit()
+        with self.assertRaisesRegex(ValueError, "paid Final"):
+            evaluate()

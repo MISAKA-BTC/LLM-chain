@@ -104,3 +104,66 @@ def replay(rows, occupied, initial, service, rules, profile, width):
             outcome["timingAndSlots"] += 1
             plan = next_plan
     return dict(phases=len(steps), outcomes=[dict(row) for row in failures], firstCandidateOnly=True, accepted=False)
+
+
+def prepare_review(proposal, terms, rules, identity, *, indexed):
+    """Check the key-bound initial body and its committed successor without choosing a ROLE result.
+
+    Returns public identifiers, sizes and required resources only. The conservative
+    single-assignment review cannot certify the eventual parent or its live reservations.
+    """
+    from hashlib import sha256
+    manifest, bindings, profile, _ = preview.inputs()
+    seats = [{k: row[k] for k in ("operator", "transactionId", "index")} for row in bindings]
+    require(preview.same(proposal["seats"], seats), "different initial operators or bond order")
+    old_release = struct.unpack_from("<Q", manifest, 64+4*2592+6*8)[0]
+    body = tb.body_for(proposal, old_release)
+    tb.reviewed_stage_policy(profile, tb.ADOPTED_STAGE_POLICY_ID, proposal["maxCandidates"])
+    result = review(proposal, terms, rules, identity, profile, indexed=indexed)
+    duty = tb.public_paid_duty(proposal["ruleset"])
+    require(duty is not None, "missing funded Court profile")
+    # VSS widths and overlaps are translation invariant for the next generation.
+    # Use relative Blue positions and service-relative DAA, never an invented block.
+    relative = dict(validFromDaa=0, evidenceUntilExclusive=terms["evidence_until_exclusive"]-terms["service_from_daa"],
+                    rounds={p: dict(vssAndFreezeBlue=b, releaseFromDaa=d[0], deadlineExclusiveDaa=d[1])
+                            for p, b, d in zip(PURPOSES, rules["blue_after_result"], rules["daa_after_start"], strict=True)})
+    def inspect(plan):
+        rounds = plan["rounds"]
+        require(tb.paid_original_window(rounds, True)["fitsEarliestOriginal"], "no space for a paid Original")
+        return dict(capacity=tb.single_assignment_capacity(profile, plan), paidFinal=tb.paid_final_window(rounds, duty))
+
+    loads = tb.capacity_review(proposal, short_freeze=True, authenticated_handover=True)
+    minimum = loads["initialCarrierPacking"]["minimumBlocks"]["threeSignatures"]
+    require(minimum is not None, "quorum or initial duty key cannot fit")
+    tb.joint_ready_reservation(profile, loads)
+    bound = body + b"".join(tb.digest(r["keyCommitment"], 64) for r in bindings)
+    packet = tb.review_packet(bound, manifest, b"")
+    return dict(result, initial=inspect(proposal), relativeSuccessor=inspect(relative),
+                dutyAssignment=tb.hash_bytes(tb.COMMON_RECOVERY_CONTEXT, body).hex(),
+                keyBoundAssignment=tb.hash_bytes(tb.KEY_BOUND_RECOVERY_CONTEXT, bound).hex(),
+                reviewPacketSha256=sha256(packet).hexdigest(), reviewBytes=len(packet),
+                initialMinimumBlocks=minimum, adopted=False,
+                diagnosticPolicy=proposal["suite"] == preview.SUITE or proposal["rounds"]["EXEC"]["freezePolicy"] == preview.EXEC)
+
+
+def main():
+    import argparse
+    from pathlib import Path
+    from testnet12_mad2_payments import canonical, document
+    import testnet12_tb1_rc3 as rc
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("original", "profile", "release", "draft"):
+        parser.add_argument("--"+key, type=Path, required=True)
+    args = parser.parse_args()
+    profile = args.profile.read_bytes()
+    identity, stage = rc.pins(args.original.read_bytes(), profile, args.release.read_bytes())
+    draft = document(args.draft.read_bytes())
+    tb.fields(draft, "proposal terms rules")
+    require(tb.uint(draft["rules"]["activation_daa"]) > stage["activation_daa"], "not a separate generation Fence")
+    indexed = document(profile)["palw_common_duty"].get("common_role_release_v2") is not None
+    print(canonical(prepare_review(**draft, identity=identity, indexed=indexed)).decode())
+
+
+if __name__ == "__main__":
+    main()
