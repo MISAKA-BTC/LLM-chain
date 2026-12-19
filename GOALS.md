@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日**　[Heartbeatの送信・中継時の先端観測](docs/maintenance/testnet12-palw-sessions-1218.md#trace638)。P2PのEVM有効型検査と関連5件合格。未配備。
+
 **12月19日**　[Heartbeat合流2件の生成元を照合](docs/maintenance/testnet12-palw-sessions-1218.md#siblings637)。同じ親集合でseat7が選択側、IBMが側枝。関連12件合格。
 
 **12月19日 10:13 JST**　[公開4台の合流と検証席の準備取引](docs/maintenance/testnet12-palw-sessions-1218.md#traffic636)。DAA 32,280で委員未登録、認可0/7。追加42区間でHeartbeat合流2件。

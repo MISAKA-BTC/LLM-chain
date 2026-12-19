@@ -2178,6 +2178,7 @@ impl FlowContext {
                 hash, stale_ids
             );
         }
+        let heartbeat_trace = crate::heartbeat_trace::Trace::begin(consensus, &block);
         let BlockValidationFutures { block_task, virtual_state_task } = consensus.validate_and_insert_block(block.clone());
         if let Err(err) = block_task.await {
             warn!("Validation failed for block {}: {}", hash, err);
@@ -2186,10 +2187,14 @@ impl FlowContext {
         // Broadcast as soon as the block has been validated and inserted into the DAG — a round
         // block only if it is the first this node holds for its permit (ADR-0125 §7.3), a
         // heartbeat only if it is the first for its slot (H2).
-        if self.palw_lane_relay_admits(consensus, &block).await {
+        let broadcast = self.palw_lane_relay_admits(consensus, &block).await;
+        if broadcast {
             self.hub.broadcast(make_message!(Payload::InvRelayBlock, InvRelayBlockMessage { hash: Some(hash.into()) }), None).await;
         }
 
+        if let Some(trace) = heartbeat_trace {
+            trace.finish("submit", broadcast, consensus);
+        }
         self.on_new_block(consensus, Default::default(), block, virtual_state_task).await?;
         self.log_block_event(BlockLogEvent::Submit(hash));
 
@@ -2253,6 +2258,7 @@ impl FlowContext {
                     warn!("block {} awaits own native context; mempool post-processing deferred: {unavailable}", block.hash());
                     continue;
                 }
+                Ok(_) => crate::heartbeat_trace::virtual_complete(consensus, &block),
                 _ => {}
             }
             if let Ok(txs) = self

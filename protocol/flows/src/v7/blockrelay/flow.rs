@@ -346,6 +346,7 @@ impl HandleRelayInvsFlow {
                 continue;
             }
 
+            let heartbeat_trace = crate::heartbeat_trace::Trace::begin(&session, &block);
             let BlockValidationFutures { block_task, mut virtual_state_task } = session.validate_and_insert_block(block.clone());
 
             let ancestor_batch = match block_task.await {
@@ -431,6 +432,9 @@ impl HandleRelayInvsFlow {
                     .await;
             }
 
+            if let Some(trace) = heartbeat_trace {
+                trace.finish("relay", broadcast, &session);
+            }
             // We spawn post-processing as a separate task so that this loop
             // can continue processing the following relay blocks
             let ctx = self.ctx.clone();

@@ -54,3 +54,18 @@ class Readiness(TestCase):
         self.assertFalse(row["sameNonCoinbase"])
         blocks["b"]["header"]["timestamp"] += 1
         self.assertRaises(ValueError, t.sibling_pairs, *args)
+
+    def test_compare_only_same_process_samples(self):
+        def sample(route, block, start):
+            return dict(host="test", pid=3, invocation="run",
+                        message=f"HB_LOCAL_V1 block={block*128} route={route} entry_ns={start}:{start+2} "
+                                f"entry_sink={'b'*128} post_relay_ns=20:21 post_relay_sink={'a'*128} announced=true")
+        local = sample("submit", "a", 5)
+        remote = sample("relay", "b", 1)
+        self.assertEqual(t.sibling_order(local, remote),
+                         dict(entrySampleOrder="relayFirst", remoteWasEntrySink=True, relayMinusSubmitNs=[-6, -2]))
+        for start, order in [(7, "overlapping"), (8, "submitFirst")]:
+            self.assertEqual(t.sibling_order(local, sample("relay", "b", start))["entrySampleOrder"], order)
+        for key, value in [("invocation", "new"), ("host", "other"), ("pid", 8)]:
+            self.assertRaises(ValueError, t.sibling_order, local, dict(remote, **{key: value}))
+        self.assertRaises(ValueError, t.sibling_order, local, sample("relay", "b", 22))

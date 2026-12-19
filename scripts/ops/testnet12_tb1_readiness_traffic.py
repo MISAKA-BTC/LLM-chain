@@ -142,3 +142,28 @@ def assign(keys, journal):
     require(all(type(i) is int for i, _ in hits) and sorted(i for i, _ in hits) == list(range(len(keys))),
             "missing or ambiguous producer")
     return {keys[i]: host for i, host in hits}
+
+
+def sibling_order(local, remote):
+    """Compare entry samples inside one authenticated process invocation only."""
+    require(local["invocation"] and local["invocation"] == remote["invocation"]
+            and local["host"] and local["host"] == remote["host"]
+            and local["pid"] == remote["pid"] and type(local["pid"]) is int and local["pid"] > 0,
+            "unrelated process clocks")
+    import re
+    pattern = (r"HB_LOCAL_V1 block=([0-9a-f]{128}) route=(submit|relay) entry_ns=([0-9]+):([0-9]+) "
+               r"entry_sink=([0-9a-f]{128}) post_relay_ns=([0-9]+):([0-9]+) "
+               r"post_relay_sink=([0-9a-f]{128}) announced=(true|false)")
+    def sample(row, route):
+        m = re.fullmatch(pattern, row["message"])
+        require(m is not None and m[2] == route, "unexpected trace")
+        times = tuple(int(m[k]) for k in (3, 4, 6, 7))
+        require(times == tuple(sorted(times)), "nonmonotonic sample")
+        return m[1], m[5], times
+
+    a, sink, x = sample(local, "submit")
+    b, _, y = sample(remote, "relay")
+    require(a != b, "same block")
+    order = "overlapping" if x[1] >= y[0] and y[1] >= x[0] else "submitFirst" if x[1] < y[0] else "relayFirst"
+    return dict(entrySampleOrder=order, remoteWasEntrySink=sink == b,
+                relayMinusSubmitNs=[y[0]-x[1], y[1]-x[0]])

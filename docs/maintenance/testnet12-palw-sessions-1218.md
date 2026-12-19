@@ -1,5 +1,14 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+<a id="trace638"></a>
+### 12月19日　Heartbeatの同一プロセス内の時刻照合
+
+[競合2組](#siblings637)を4台のsystemd起動ID・PIDで再照合。IBMで選択側2件のうち1件、seat7では側枝2件のうち0件にrelay表記を観測。欠落を未受信とは判断できない。[既存ログ](../../protocol/flows/src/flow_context.rs)はon_new_block後の集計で、複数件の代表ハッシュだけになる場合がある。送信開始や先端更新の正確な時刻は復元不能。
+
+[次期候補の診断](../../protocol/flows/src/heartbeat_trace.rs)は既定無効。MISAKA_HEARTBEAT_TRACE=1 のときのみ、Heartbeatのsubmitとrelayで検証投入直前および伝播判断・処理後の先端読取区間をHB_LOCAL_V1に出す。announcedは伝播処理の実行を表し到達を保証しない。仮想処理の成功を観測後HB_VIRTUAL_V1でその時点の先端を記録する。実際の切替瞬間や選択の保証ではない。無効なブロックの本文や秘密情報は記録しない。
+
+[比較処理](../../scripts/ops/testnet12_tb1_readiness_traffic.py)に同一ホスト・起動ID・PIDで絞ったメッセージ本文を渡す。読取区間が重なる場合は順序を確定しない。Macで既存Cargo依存メタデータを再利用しrustcでkaspa-p2p-flows全体のEVM有効型検査成功。Python関連5件合格。統合ビルド・公開有効化・実測は未実施。H2中継規則、送信優先度、待ち時間は変更なし。
+
 <a id="siblings637"></a>
 ### 12月19日　Heartbeat合流2件の生成元を照合
 
