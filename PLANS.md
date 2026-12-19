@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 10:45 JST**　[初回委員登録の親と最初の選択子の確定判定](docs/maintenance/testnet12-mad2-first-1217.md#child648)。公開4台の選択DAA 32,293で両方未確定。委員未登録、認可0/7。
+
 **12月19日 10:41 JST**　[初回署名前の仮想親集合の再照合](docs/maintenance/testnet12-mad2-first-1217.md#parents647)。運用コードの修正は未配備。4台の選択DAA 32,291、認可0/7。
 
 **12月19日 10:39 JST**　[初回登録履歴の合流重複を検査](docs/maintenance/testnet12-mad2-first-1217.md#merge646)。4台のDAA 32,290で側枝5件に重複なし。委員未登録、認可0/7。

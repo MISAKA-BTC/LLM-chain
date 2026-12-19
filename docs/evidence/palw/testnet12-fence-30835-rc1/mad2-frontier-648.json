@@ -1,0 +1,105 @@
+{
+  "archiveSha256": "2b7b674c5f6e396eac7cf1968c71a64ba035add14fed08f1f7d4c83ce6b768ad",
+  "auditorCommit": "0f2d7313f4cd8a17b003c5a363666686463dee7b",
+  "candidateReview": {
+    "acceptanceConfirmed": false,
+    "candidate": {
+      "blue": 131367,
+      "daa": 32293,
+      "palwStateRoot": "0c40415b99eed9a24e89a5449b98f1c8eb9ff99422aad99283a9ba4eb5770bff8748bd79f3df549db19ad9b7c28531a9da8e10be81f648fe8e118e20ee3c0281",
+      "parents": [
+        "89ca45f32823c823c702945c8a5517e74cc246fa24995ecceb3a0d2d28e9d4b6ddf0ff4f9831e59c559c365c095ef7aa8d69767a78d24796f4fd1bd5ba351e19"
+      ]
+    },
+    "finality": {
+      "firstChildStable": false,
+      "firstSelectedChild": "50c594ee7cbf9753c346c437f369454b48a47ee69b486ddb09416691fe0087c9432158b71379d7cdee96c5063c5bb74ce4c2016e2331db42803618b942fc7618",
+      "origin": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "originStable": false,
+      "parentFinalityPoint": "30fd84f8f818d560c2eccbbf78bbef1ba72d5ddb498464d0f8ef84c8e22964f77d90cc6c03cf9cafe11f06cb9fdbac40dbb1f187b7c3566504913976182a0da8",
+      "point": "89ca45f32823c823c702945c8a5517e74cc246fa24995ecceb3a0d2d28e9d4b6ddf0ff4f9831e59c559c365c095ef7aa8d69767a78d24796f4fd1bd5ba351e19"
+    },
+    "issuerHeartbeat": {
+      "combinedMass": [
+        96906,
+        301944,
+        0
+      ],
+      "ordinary": 0,
+      "ordinarySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "nativeReviewSha256": "1892134a8425fec84bfd4b6b973e1b37b7147bd28d1b5f3df87bc525723f2c72",
+    "originalParentMatches": false,
+    "point": {
+      "block": "89ca45f32823c823c702945c8a5517e74cc246fa24995ecceb3a0d2d28e9d4b6ddf0ff4f9831e59c559c365c095ef7aa8d69767a78d24796f4fd1bd5ba351e19",
+      "blue": 131366,
+      "daa": 32293,
+      "parent": "f77b5367f0fbe1306e34a37fde5dcf8e7381b952d2cb5cc32d732ee82f0573b04b05edd3d7a6893717ec715a43891e46abd5f53e08f02b20c30d236db0bc9826",
+      "parentDaa": 32292
+    },
+    "resendAuthorized": false,
+    "signedPairReissued": false,
+    "submissionConfirmed": false,
+    "verifiedOwnerConsents": 4
+  },
+  "deadlineExclusive": 36197,
+  "feesSompi": [
+    489762,
+    721562
+  ],
+  "measuredAtJST": "2026-12-19T10:45:23.198347",
+  "operationsCommit": "17451387c3b406c8bf57a61fbd40ab2d0d8db28d",
+  "originalDaa": 32121,
+  "ownersVerified": 4,
+  "priorReceiptSha256": null,
+  "receiptSha256": "fb78f9bf696f27ca8bccb65f82183f987e005484d57aacd025cce03dc66c17bd",
+  "resendAuthorized": false,
+  "result": {
+    "authorized": 0,
+    "inputSha256": "425fda2a056aad50b74494fa72c67fb00d80c1ce2de0752ec4babc4f0d0264fe",
+    "inputs": 2,
+    "ownerCount": 4,
+    "phase": "boundary_only",
+    "selectedDaa": 32293,
+    "tip": "89ca45f32823c823c702945c8a5517e74cc246fa24995ecceb3a0d2d28e9d4b6ddf0ff4f9831e59c559c365c095ef7aa8d69767a78d24796f4fd1bd5ba351e19",
+    "trail": {
+      "acceptedIdsChecked": 435,
+      "bodies": 350,
+      "bodyTips": 1,
+      "chainSha256": "14993c263432a398479b3b79172d990bef8da4f5544ce6cd93806fee5358da51",
+      "edges": 344,
+      "firstSelectedChild": "50c594ee7cbf9753c346c437f369454b48a47ee69b486ddb09416691fe0087c9432158b71379d7cdee96c5063c5bb74ce4c2016e2331db42803618b942fc7618",
+      "frontierSha256": "f031794321e82b38795f3275873e669b77db788ff340cad2b03d5a5af099a567",
+      "matchedTransactions": 0,
+      "mergedBlocks": [
+        "037fff1ed02118f44b3654050d2d1e4c4ad5a8ac60404eb008e1773a4f38f9d69c4232c2fc0bcfa4757c3b24c15ec32498e50c319430462a17702c3179bfc7d5",
+        "48ac88f315d17dae1e073bd74986521de51ab0cc5964a7874c31634b2c46d0d50768be948e9a988147dc0ebc6021bfd4437a1c4657c787a9252adf7cd967ad05",
+        "593c2197b173a5fafc7055492bc70bda67874378e45f3cc2620d8698ed54c0ca1e09996d23054a5642ca0c6e76717fff1e80e09c8a87eb5dc27afcd21ebce754",
+        "ac6cf1faaa88b1c9f91cec89fd2a87d887fd6ed5538eeb0b7eba4b070cb4649fbd632c5d4badce12cfe8e0fdabb51a7ce37b1b0108631999ef760fb1ab43e9a8",
+        "d99f204f50581ef87d08e0024532f184836cfee2c04e465359c6bcb39375dd7964c3f2e2e52c52d6cfc7cd1af1cc17df3a40eed5b34e6540d15bd8b9f7b0c9e8"
+      ],
+      "origin": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "priorJunctions": 0,
+      "resendAuthorized": false,
+      "segmentBodies": 350,
+      "segmentEdges": 344,
+      "segmentStart": "d8b43a4771fdfa870e2f2c0a393f048e19c4fe7c6f9a1f598efe291a3ecb3211eeecca4bcbfb7bcc26e6b87fae7227022692669b6f717447c6ea4dcd7f26e44a",
+      "sideBodies": 0,
+      "sideSha256": "643d5437104296e21d906ecb15b2c96ad278f20cfc4af53b12bb6069bd853726",
+      "tip": "89ca45f32823c823c702945c8a5517e74cc246fa24995ecceb3a0d2d28e9d4b6ddf0ff4f9831e59c559c365c095ef7aa8d69767a78d24796f4fd1bd5ba351e19",
+      "tipCommitment": "e78e6aaf64ea305da057e0533e40f42a61b65fb4bda45053bbe3fbacbf32a31f"
+    },
+    "viewSha256": "a082557734834168ff41cb05cf84d7b9df5af286ef374e76a8f3ab1392bb1b7a",
+    "virtualDaa": 32293
+  },
+  "scope": "Full audit from original parent, v6 first selected child and same-tip candidate review. No permission to resend.",
+  "scopeSha256": "1f051a94e8624d195f91b3850f90ca58efe8af4f5998e4fc25b447f265e01f2f",
+  "seal": {
+    "childPointerObserved": false,
+    "mailboxSha256": "a858d1958684fb2e1b4ac550109dcbc4372098bd338feb668305788cc7991cc1",
+    "nativeIntentObserved": false,
+    "resendAuthorized": false
+  },
+  "services": 4,
+  "sourceCommit": "d5390e9316250a653c6dcc225e08e7c2f62485cf"
+}
