@@ -1,5 +1,12 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+<a id="slots622"></a>
+### 12月19日　通常workerとFinal収録枠の比較
+
+[通常CLI](../../misaka/apps/cli/src/paid_submission/selected_replay.rs)は選択親の状態から抽選と承認を別々に読む。[PANEL解放](../../scripts/drills/tb1_common_recovery_request.py)の観測後、freeze、batch、公開、抽選観測、承認、承認観測、Finalで最短7子。[検査](../../scripts/ops/testnet12_tb1_cut_bodies.py)で収録可能な子がなく最終DAAを過ぎた場合を履歴不足から期限超過に訂正。上限と同じDAAで履歴が終わる場合は同一DAAの後続があり得る。関連118件成功。
+
+[比較手順](../../scripts/ops/testnet12_tb1_cli_timing.py)の observed_final_slots で[実測履歴の一部を試算](../evidence/palw/testnet12-fence-30835-rc1/tb1-final-slots-622.json)。317点を繰り返さず、EXEC締切候補から16 DAAを超えるまで観測できた284区間を使用。PANEL締切はEXECから16 Blue後。世代起点からEXEC締切までのDAA差を191〜193と仮定すると時間条件を満たす区間は0。194、195、196、197では空き想定で各282、既存専用取引を残すと順に88、171、207、217。区間は重複し、起点・Ready・ROLE・実行時間・Mass・自然抽選は未検査。成功率や採用日程を示さない。署名・公開変更なし。
+
 <a id="service621"></a>
 ### 12月19日　TB1の第3世代の締切と世代間隔
 

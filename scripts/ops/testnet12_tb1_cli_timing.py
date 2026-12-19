@@ -83,3 +83,48 @@ def replay():
 
 if __name__ == "__main__":
     print(json.dumps(replay(), indent=2, sort_keys=True))
+
+
+def observed_final_slots():
+    """Slide only the EXEC-to-Final segment over unmodified RC3 headers."""
+    from collections import Counter
+    from tb1_common_recovery_request import earliest_paid_final, earliest_publication, original_intake_room
+    data = read(E/"tb1-rc3-room-603.json")
+    require(digest(data) == "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490",
+            "changed RC3 history")
+    rows = data["selectedScores"]
+    by_blue = {r[1]: i for i, r in enumerate(rows)}
+    plan = late_exec_rounds()
+    ex, panel = plan["EXEC"], plan["PANEL"]
+    gap = panel["vssAndFreezeBlue"][-1] - ex["vssAndFreezeBlue"][-1]
+    width = data["finalWidth"]
+
+    def project(offset, busy):
+        counts = Counter()
+        for a, (_, blue, daa, _) in enumerate(rows):
+            if rows[-1][2] <= daa + width:
+                continue
+            base = daa-offset
+            p = by_blue.get(blue+gap)
+            release = base+panel["releaseFromDaa"]
+            if p is None or rows[p][2] >= release:
+                counts["missingOrLatePanelClose"] += 1
+                continue
+            if original_intake_room(rows, a, p, base+ex["releaseFromDaa"], base+ex["deadlineExclusiveDaa"],
+                                    occupied=busy, local_packets=True) is None:
+                counts["noExecOrOriginalSlot"] += 1
+                continue
+            pub = earliest_publication(rows, p, release, base+panel["deadlineExclusiveDaa"], len(rows), occupied=busy)
+            final = earliest_paid_final(rows, pub, occupied=busy)
+            if final is None or rows[final][2] > daa+width:
+                counts["noTimelyFinal"] += 1
+            else:
+                counts["timingOnly"] += 1
+        return dict(counts, total=sum(counts.values()))
+
+    occupied = {i for i, v in enumerate(data["occupied"]) if v}
+    return dict(source=digest(data), gapBlue=gap, finalWidth=width, signed=False,
+                scope="Overlapping observed suffixes only. Hypothetical EXEC DAA offsets from service origin. "
+                      "No Ready, ROLE, Mass, wall time, draw or award checks. No actual paid claims.",
+                cases=[dict(execOffsetDaa=d, empty=project(d, set()), occupied=project(d, occupied))
+                       for d in range(panel["releaseFromDaa"]-width, ex["releaseFromDaa"])])

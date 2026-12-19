@@ -90,7 +90,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(busy(6, 7, 8, 15, 16, 24, 25), "timingOnly")
         # Publication 25, selected observations 26 and 28, packet slots 27 and 29.
         for occupied, expected in [({26, 28}, "timingOnly"), ({27}, "lateFinal"), ({29}, "lateFinal"),
-                                   ({27, 30}, "incompleteTail")]:
+                                   ({27, 30}, "lateFinal")]:
             with self.subTest(occupied=occupied):
                 self.assertEqual(intake(trace(*range(31)), 0, {}, plan, Counter(), {k: [1]*4 for k in plan},
                                         19, occupied=occupied, local_packets=True), expected)

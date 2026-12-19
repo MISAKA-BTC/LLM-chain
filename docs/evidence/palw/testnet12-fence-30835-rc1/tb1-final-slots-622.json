@@ -1,0 +1,109 @@
+{
+  "cases": [
+    {
+      "empty": {
+        "missingOrLatePanelClose": 2,
+        "noExecOrOriginalSlot": 282,
+        "total": 284
+      },
+      "execOffsetDaa": 191,
+      "occupied": {
+        "missingOrLatePanelClose": 2,
+        "noExecOrOriginalSlot": 282,
+        "total": 284
+      }
+    },
+    {
+      "empty": {
+        "missingOrLatePanelClose": 2,
+        "noExecOrOriginalSlot": 282,
+        "total": 284
+      },
+      "execOffsetDaa": 192,
+      "occupied": {
+        "missingOrLatePanelClose": 2,
+        "noExecOrOriginalSlot": 282,
+        "total": 284
+      }
+    },
+    {
+      "empty": {
+        "missingOrLatePanelClose": 2,
+        "noExecOrOriginalSlot": 16,
+        "noTimelyFinal": 266,
+        "total": 284
+      },
+      "execOffsetDaa": 193,
+      "occupied": {
+        "missingOrLatePanelClose": 2,
+        "noExecOrOriginalSlot": 181,
+        "noTimelyFinal": 101,
+        "total": 284
+      }
+    },
+    {
+      "empty": {
+        "missingOrLatePanelClose": 2,
+        "timingOnly": 282,
+        "total": 284
+      },
+      "execOffsetDaa": 194,
+      "occupied": {
+        "missingOrLatePanelClose": 2,
+        "noExecOrOriginalSlot": 106,
+        "noTimelyFinal": 88,
+        "timingOnly": 88,
+        "total": 284
+      }
+    },
+    {
+      "empty": {
+        "missingOrLatePanelClose": 2,
+        "timingOnly": 282,
+        "total": 284
+      },
+      "execOffsetDaa": 195,
+      "occupied": {
+        "missingOrLatePanelClose": 2,
+        "noExecOrOriginalSlot": 72,
+        "noTimelyFinal": 39,
+        "timingOnly": 171,
+        "total": 284
+      }
+    },
+    {
+      "empty": {
+        "missingOrLatePanelClose": 2,
+        "timingOnly": 282,
+        "total": 284
+      },
+      "execOffsetDaa": 196,
+      "occupied": {
+        "missingOrLatePanelClose": 2,
+        "noExecOrOriginalSlot": 65,
+        "noTimelyFinal": 10,
+        "timingOnly": 207,
+        "total": 284
+      }
+    },
+    {
+      "empty": {
+        "missingOrLatePanelClose": 2,
+        "timingOnly": 282,
+        "total": 284
+      },
+      "execOffsetDaa": 197,
+      "occupied": {
+        "missingOrLatePanelClose": 2,
+        "noExecOrOriginalSlot": 65,
+        "timingOnly": 217,
+        "total": 284
+      }
+    }
+  ],
+  "finalWidth": 16,
+  "gapBlue": 16,
+  "scope": "Overlapping observed suffixes only. Hypothetical EXEC DAA offsets from service origin. No Ready, ROLE, Mass, wall time, draw or award checks. No actual paid claims.",
+  "signed": false,
+  "source": "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490"
+}

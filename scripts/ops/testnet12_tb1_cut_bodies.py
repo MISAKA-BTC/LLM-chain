@@ -118,6 +118,9 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
         return "noPanelPublication"
     final = earliest_paid_final(rows, pub, occupied=occupied if local_packets else ())
     if final is None:
+        # DAA can stay flat at the inclusive limit, but never move backwards.
+        if rows[-1][2] > rows[a][2] + final_width:
+            return "lateFinal"
         return "incompleteTail"
     if rows[final][2] > rows[a][2] + final_width:
         return "lateFinal"
