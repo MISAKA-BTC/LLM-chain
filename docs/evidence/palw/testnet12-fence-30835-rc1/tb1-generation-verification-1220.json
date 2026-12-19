@@ -1,0 +1,104 @@
+{
+  "network": "testnet-12",
+  "profile": "RC3",
+  "design": "cfaf249d5dd02605a029d1a89652c9463f86f49c",
+  "rust": "62a833c4b8939b2b2e113c0faeb6dd53f0681873",
+  "ops": "caf2101bf0d0313f488a8b2e2490dc057499c657",
+  "rustTestExecutableSha256": "ed6b631f70743ef0e76555e50a1391a50ef1540dcfb05bd959a9b69f9650c8da",
+  "cargoLockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+  "typeCheck": {
+    "exitCode": 0,
+    "logSha256": "293d75f51ad60121af3ce45e7881c226da9c5c622fcc69ad43a4fb096eb87787"
+  },
+  "local": {
+    "tb1AndMad2": {
+      "passed": 178,
+      "exitCode": 0,
+      "logSha256": "a341954c9ab37e001a38de075ec699daf1b2512627b777b3d8b9c11d5c0ba0b1"
+    },
+    "capacityMeasurements": {
+      "passed": 3,
+      "exitCode": 0,
+      "logSha256": "6d62d7ae72ffea0a86c0d1e2e4dce2322a7dc0ccf9c728de38e0066eabacb518"
+    },
+    "compatibility": {
+      "passed": 14,
+      "exitCode": 0,
+      "logSha256": "07e4dcb58e4e2dabff31c0d9362de825ac900d321a80e5acfbee14c712896d35"
+    },
+    "shortVoteStandaloneHarness": {
+      "passed": 3,
+      "exitCode": 0,
+      "logSha256": "5cf4a7179b73cc6212a79a9ce39dd0a016d30fb969f63156a3125424cb7d5dcb"
+    },
+    "ops": {
+      "passed": 723,
+      "exitCode": 0,
+      "logSha256": "380beb03b5952b1401c679f1ad8cce7a1bcf3c98fd5343f134f94e5f24155634"
+    },
+    "drills": {
+      "passed": 73,
+      "exitCode": 0,
+      "logSha256": "1b6971dc9ea9f8647c7a783c71c84e47885747d7421159a58ead67d0d2ed1965"
+    },
+    "lifecyclePreflight": {
+      "passed": 30,
+      "exitCode": 0,
+      "logSha256": "5c03fbf54da640ee19b5b8c3707fad478e0e8ab6bca6e3c8104c4f840e8cce04"
+    },
+    "syntheticSetup": {
+      "passed": 89,
+      "exitCode": 0,
+      "logSha256": "a432184ff51a4ee24b12147a4bee6028220a28ec4868e8784d496d1084689da0"
+    },
+    "syntheticObservation": {
+      "passed": 68,
+      "exitCode": 0,
+      "logSha256": "63e14ff1ab01f36a47a356d99a3e18d289d9d43f249f716f763bc2aaae0ccd16"
+    }
+  },
+  "rc3Startup": {
+    "observationSha256": "a2310558a0379f106cf5ad33374677d82aa75b9f1dc4bcb9cfa108da7ee9b5a0",
+    "matchingPeers": 4,
+    "point": {
+      "block": "7a4ddfd75323d5e285b33afc221b034ad2a1f8a251201c3dfe9d94e4c79800cec4d3e0a5e563edfa32a5c09682da07798582a6544bdb90ac9e3a67c01d7101ea",
+      "blue": 132335,
+      "daa": 32771,
+      "nowDaa": 32772,
+      "palwCommitment": "9888eb544771230c71c4099cdc284f2b9c0d4280f3a5267273fc59b58e0e860df658ba24412b02a885d9e91cec72e844393c9344b2ba8ce7de7814379aa2ff69",
+      "parent": "f27aa5dffbffb19035d66fb9340501dcbf0750e7b74fa093feae5808d70f3b0b724d8d66995ad65bd1c4302956a4a43bc8faf335b60925d194cc83a40a72574d",
+      "utxoCommitment": "2ac2673f8cb9c2a8c02feb426a03cc31036f742c112e923069afa5732e3968ca01dac56f79df101e7a5efc66254014d06f459addddb8dc6edeb4b92b0a1545fa",
+      "virtualDaa": 32771
+    },
+    "stage": "ReviewInitialRecovery",
+    "reason": "ExpiredUnusedBootstrap",
+    "candidateBlue": 132336,
+    "candidateDaa": 32771,
+    "initialRecovery": {
+      "state": "absent"
+    },
+    "feesVerified": 5,
+    "signingAuthorized": false,
+    "submitted": false
+  },
+  "rc3CapitalAndAdmission": {
+    "daa": 32776,
+    "blue": 132345,
+    "block": "38fd010af8e60cf963bcf7d1c3ca83e0586f6615173e491a480acf73c5e97b92495aee0ec3b10040a4997a5b0e084f2505bcd5795f800a5176e5d43b07c14ced",
+    "promote": 33520,
+    "auth": true,
+    "recovery": {
+      "state": "absent"
+    },
+    "matchingPeers": 4
+  },
+  "staticExample": {
+    "synthetic": true,
+    "source": "test_unsigned_generation_review_checks_seats_and_both_paid_windows",
+    "resultSha256": "9dd339ed6a9cb8494a6d568d26b9f1e814851c8283e9e4076e48ec2e61892cd5",
+    "signingAuthorized": false
+  },
+  "publicGenerationActivated": false,
+  "initialRecoveryAccepted": false,
+  "realFourGenerationsVerified": false
+}

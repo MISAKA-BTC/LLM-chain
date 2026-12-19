@@ -37,3 +37,40 @@
 ### 公開実証の残件
 
 初回復旧は一回限り。候補規則の採択、署名対象のsuite・EXEC方針、実際の共通ROLEと日程に適合する4席の用途別委任と手数料・保管の確認が必要。旧3/4の同一計画への署名・復旧受理、4鍵登録、実際のEXEC・PANEL・ROLE、後継認証と起動、4世代、再編・再起動・pruned IBDは未実証。公開網では有償Jobから同一Claimの4台Final、受賞・決済・次Jobも独立判定。新規則の発効・旧契約の置換・合意条件の緩和は行わない。
+
+## 再現手順と検証記録
+
+公開RC3の状態照会には `scripts/ops/testnet12_tb1_startup.py` を使う。4台への認証済みローカル転送を用意し、`--ports` はその順に指定する。`--peers` のJSONは `peers` 配列に事前照合済みの `peer`、`importEpoch`、`genesis`、`params`、`schedule` を4組持つ。`--original` は旧profile、`--profile` と `--release` はRC3の固定資料。出力先親は所有者専用。例のファイル名はローカル資料を指す。
+
+```sh
+python3 scripts/ops/testnet12_tb1_startup.py --ports 30101 30102 30103 30104 \
+  --original prior.json --profile profile.json --release release.json \
+  --peers peers.json --attempts 4 --out "$private_dir/startup.json"
+```
+
+先端の交代や接続断では接続を全て閉じ、同じ固定資料から照会し直す。別のサービスやimport世代に自動追随しない。観測の更新は別ファイルに保存し、異なる結果で既存ファイルを上書きしない。Holdは終了2、検査例外は非ゼロ。終了0は照会の成功のみ。署名・送信・独立の運転権限は付与しない。新FenceのprofileはこのRC3専用照会の対象外。
+
+- Rustソース `29d003e877ca96e04a85425689ae1e7b9aa8558a`、Mac arm64、rustc 1.93.0。Gitのビルド元識別試験とbuild-scriptの40桁を照合。RPCのsession移動で失敗した `d966786352` の修正後、`cargo check --locked --offline` でkaspa-consensus-core・kaspa-consensus・kaspad・misaka-cliのlib、bins、testsをkaspad/evm付きで確認。5分00秒、終了0、警告あり。
+- Macで合算したテストビルド中に空き容量が12 GiBを下回り中断。未完了のcore 37a2f62928c7041fについて生成日時、利用プロセスなし、未完成のfingerprintと単一リンクを確認してオブジェクト16件とrlib・rmetaを整理。空き12,727,697,408 Bから13,858,369,536 Bに回復。DB・鍵・署名原本・再利用バイナリは保持。以降は個別の試験に分け、coreのテストのみに最適化0を指定して時間と作業容量を抑えた。
+- 最適化0の試験はリンク完了直後に容量の予備枠で停止。実行可能なテストバイナリの署名を検査して単独で診断。既定スタックでは不足し、64 MiBで33件合格、1件失敗。公開VSSの苦情48件を20位置に入れたケースがCarrierCapacityとなった。全Blueシフトで変わらない制約なので、プロファイル導入前とPythonの事前検査で各用途の必要件数、Mass、搬送枠を検査するよう修正した。拒否例を残し、収容可能な別の窓で開始時の再審査を検証した。
+- 旧候補fe75の試験バイナリは圧縮・展開照合して退避。未完了の03cba9aa00147289の中間物17件、診断終了後の不合格バイナリと先の中断時に生じた一時メタデータを個別に整理。ビルドの生成時刻・参照・未使用を確認。空き13,786,570,752 Bまで回復。容量停止基準を維持し、最終候補は標準のcore最適化設定を使用した。
+- 最終Rust候補 `62a833c4b8939b2b2e113c0faeb6dd53f0681873`。テストバイナリSHA256 `ed6b631f70743ef0e76555e50a1391a50ef1540dcfb05bd959a9b69f9650c8da`。coreのlibテスト、features `evm,private-integration-config`、`RUST_MIN_STACK=67108864`、1試験スレッド。コンパイル20分56秒。TB1とMAD2初回境界178件、別実行した手動計測3件、旧契約・支払・再編など関連14件がすべて終了0。世代別日程の検査では同じgenesis状態に対して4回の予約判定を行った。4世代分の実際の署名・認証・選択台帳更新は含まない。
+- 投票記録の試験3件は `short_vote.rs` を直接読み込み、実装から抽出した保持・排他・メッセージ関数と同じ署名ライブラリを使った単体ハーネスで終了0。応答消失・保存不完全・元記録の欠落を検査。remoteクレート全体の結合試験は容量不足で未完了。
+- RC3のCLI再照会は先端交代と別のlifecycleの競合を棄却した後に4台一致で終了0。選択DAA 32,771、Blue 132,335、候補DAA据置、候補Blue 132,336。旧窓失効、初回未使用、5件の費用入力を確認。別時点DAA 32,776、Blue 132,345でも4台のSmolLM2採掘認可・配賦発効待ち・初回復旧未受理が一致。 [公開状態と検査記録](../evidence/palw/testnet12-fence-30835-rc1/tb1-generation-verification-1220.json)。
+
+初回案の静的検査には `scripts/ops/testnet12_tb1_generation.py --original prior.json --profile profile.json --release release.json --draft draft.json` を使う。入力の `proposal` は初回復旧本文のフィールド、`terms` は初回ROLE条件、`rules` は未発効の世代規則。RC3に対する変更案だけが対象。初回席の順序、4鍵commitment、ROLE拘束、各用途の窓と搬送、単独予約、OriginalとFinalの必要条件を照合する。返すのは未署名の資料識別子・所要量。新規則で必要な後継側の相対窓と、署名済みの固定日程を区別する。導出点の実際の予約・Court枠・支払・受理状況は台帳で別途検査する。
+
+- 最終Rust候補の再型検査は同じ対象とfeaturesで4分52秒、終了0、警告あり。以後の `caf2101bf0` は未署名事前検査のPythonコードとテストのみ。確認用の入力は架空の時点・anchor、診断用suite・EXECを使用。初回確認資料12,228 B、最低5ブロック、後継ROLEの保持余裕87 B。後継の相対窓ではPANEL下限207、最も遅いFinalの上界213。将来の有償Jobの成立は保証しない。初回署名・鍵登録・配備・発効は行っていない。
+
+Pythonは公開運用の回帰723件（54.383秒）、TB1ドリル73件、lifecycle事前検査30件、隔離版の模擬設定89件・模擬観測68件、各終了0。Rustの195件と単体ハーネス3件を合わせて1,181件。試験数には実台帳での世代交代、公開受理、配賦発効や有償Claimを含まない。
+
+### 公開向けに固定する入力と停止点
+
+| 段階 | 必要な入力・上限 | 根拠と停止点 |
+|---|---|---|
+| 規則採択 | 直前のparamsとschedule、genesis、発効DAA、3用途の各6個のBlue差分・各2個のDAA差分、探索上限、規則digest | RFC-0006 §9.2。MAD2初回発効と別のFence。新しい規則を拘束した新規役務だけを対象にする。各VSS窓が処理できる公開件数を検査。短すぎる相対窓は一律のBlueシフトでは直せない |
+| 初回復旧 | 採択済みのsuite、EXEC・PANEL方針、ROLE termsの全バイト、保管上限、露出額、4席のBondと用途別鍵、安定anchorと初回の有効期間 | RFC-0006 §9.1。診断用のsuiteとEXEC、試算用の金額・時点は使用不可。基準本文・署名意図・同意を各保管先で照合し、旧3/4認可と実受理を別々に確認 |
+| Holderの準備 | 実際のassignment、authority、ownerとworker、各通信鍵、世代数、件数、署名量・保持量、開始と期限、費用と担保の上限 | 公開T12の `DutyKeyPolicyTermsV1` version 3。4席それぞれの `resident-duty-key-policy-v1.json`、`autonomous-operation-policy-v1.json`、`common-fees.json`、`managed-court-archives-v1.json`、`initial-role-terms.borsh` が未設定。費用UTXOと予約、保管先容量、原本、署名・曝露記録を再検査する。初回専用の費用5件を運転費に流用しない |
+| 導入判定 | 同一候補の旧履歴・DB復元、再編・IBD、資産保全、同じ起点からの4世代、各鍵・前任認証・開始と各用途の選択枝での実受理 | RFC-0020。現在の診断結果だけで配備・新規則の有効化を行わない。公開後は4台のrootと受理位置まで記録する |
+
+新規則を署名計画に書き出す運用経路、費用委任・資料設定から常駐Holderへの自動引継ぎ、全用途での送信記録と会計の突合は未完了。旧方式の `--role-continuation` は固定日程専用。新規則の署名対象を旧形式として書き出さない。
