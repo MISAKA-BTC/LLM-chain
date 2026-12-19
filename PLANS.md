@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## 2026-12-19 18:02 JST 公開Testnet12のモデル認可
+
+登録済み。採掘認可は2/7。SmolLM2-1.7Bは署名後・送信前に選択先端が交代した。二重予約と再署名を禁止し、元の署名・支払条件を維持できる正規の提案復旧手順を検証する。[経緯と残件](docs/maintenance/testnet12-mad2-first-1217.md)。
+
 ## 2026-12-19 17:39 JST MAD2 委員登録成立
 
 初回登録を4台で確認。次の対象はSmolLM2-1.7Bの提案・開示・投票と全7モデルの実効認可。[登録記録](docs/evidence/palw/testnet12-fence-30835-rc1/mad2-registered-690.json)。
