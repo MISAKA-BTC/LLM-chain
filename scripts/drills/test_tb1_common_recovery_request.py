@@ -120,7 +120,7 @@ class CommonRecoveryTest(unittest.TestCase):
     def test_immediate_preview_checks_template_clock_and_parent_commitment(self):
         from unittest.mock import Mock
         body, manifest = bytes(1708), bytes(10520)
-        dag = dict(network='testnet-12', sink='tip')
+        dag = dict(network='testnet-12', sink='tip', virtualParentHashes=['tip'], virtualDaaScore=12)
         root = 'ab' * 64
         parent = dict(hash='tip', daaScore=12, blueScore=17)
         candidate = dict(daaScore=12, blueScore=20, parentsByLevel=[['tip']], palwStateRoot=root)
@@ -136,7 +136,9 @@ class CommonRecoveryTest(unittest.TestCase):
                                         {'block': {'header': parent}},
                                         {'isSynced': True, 'block': {'header': candidate | template_change,
                                           'transactions': [{'subnetworkId': '01'+'00'*19}]}},
-                                        dict(available=True, found=True, nowDaa=12, viewJson=json.dumps(review | reply_change)), dag]
+                                        dict(available=True, found=True, nowDaa=12, viewJson=json.dumps(review | reply_change)),
+                                        {'isSynced': True, 'block': {'header': candidate,
+                                          'transactions': [{'subnetworkId': '01'+'00'*19}]}}, dag]
                 if template_change or reply_change:
                     with self.assertRaisesRegex(ValueError, 'differs'):
                         r.review_selected_assignment(rpc, body, manifest, b'', 'address')

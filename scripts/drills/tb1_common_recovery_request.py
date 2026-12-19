@@ -1524,6 +1524,31 @@ def check_recovery_template_slots(block):
             raise ValueError('competing lifecycle in recovery template, reacquire a fresh candidate')
 
 
+def recovery_candidate(template, head, dag, expected=None):
+    """Bind a synchronized template to the virtual view, including same-sink merges."""
+    block = template['block']
+    h = block['header']
+    levels = h.get('parentsByLevel')
+    parents = levels[0] if isinstance(levels, list) and levels else None
+    virtual = dag.get('virtualParentHashes')
+    if (template.get('isSynced') is not True or dag.get('sink') != head['hash']
+            or not isinstance(parents, list) or not isinstance(virtual, list)
+            or not all(isinstance(p, str) for p in parents + virtual)
+            or head['hash'] not in parents or len(set(parents)) != len(parents)
+            or sorted(parents) != sorted(virtual)
+            or type(h.get('daaScore')) is not int or type(h.get('blueScore')) is not int
+            or type(dag.get('virtualDaaScore')) is not int or dag['virtualDaaScore'] != h['daaScore']
+            or h['daaScore'] < uint(head['daaScore']) or h['blueScore'] <= uint(head['blueScore'])):
+        raise ValueError('recovery template differs from the pinned candidate or virtual view')
+    root = h['palwStateRoot']
+    digest(root, 64)
+    current = dict(daa=uint(h['daaScore']), blue=uint(h['blueScore']), parents=sorted(parents), palwStateRoot=root)
+    if expected is not None and (current != expected or type(expected['daa']) is not int or type(expected['blue']) is not int):
+        raise ValueError('recovery template differs from the pinned candidate')
+    check_recovery_template_slots(block)
+    return current
+
+
 def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *, network="testnet-12",
                                genesis=GENESIS, expected_candidate=None):
     if expected_candidate is not None and pay_address is None:
@@ -1542,24 +1567,10 @@ def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *
     template_root = None
     key = f'{tip}/{packet.hex()}'
     if pay_address is not None:
-        template = rpc.call('getBlockTemplate', dict(payAddress=pay_address, extraData=[]))
-        candidate = template['block']['header']
-        parents = candidate['parentsByLevel']
-        if (template.get('isSynced') is not True or not parents or tip not in parents[0]
-                or int(candidate['daaScore']) < int(head['daaScore'])
-                or int(candidate['blueScore']) <= int(head['blueScore'])):
-            raise ValueError('recovery template differs from the synchronized selected tip')
-        clock = [uint(int(candidate[name])) for name in ('daaScore', 'blueScore')]
+        args = dict(payAddress=pay_address, extraData=[])
+        candidate = recovery_candidate(rpc.call('getBlockTemplate', args), head, dag, expected_candidate)
+        clock = [candidate['daa'], candidate['blue']]
         template_root = candidate['palwStateRoot']
-        digest(template_root, 64)
-        if expected_candidate is not None:
-            # Re-read for every proposal. The same clock and root can span a side-parent change.
-            if (not isinstance(parents[0], list) or type(candidate['daaScore']) is not int
-                    or type(candidate['blueScore']) is not int
-                    or dict(daa=clock[0], blue=clock[1], parents=sorted(parents[0]),
-                            palwStateRoot=template_root) != expected_candidate):
-                raise ValueError('recovery template differs from the pinned candidate')
-        check_recovery_template_slots(template['block'])
         key += f'/{clock[0]}/{clock[1]}'
     response = rpc.call('getPalwFenceSchedule', {
         'view': 'tb1-common-recovery-preview', 'key': key,
@@ -1568,11 +1579,20 @@ def review_selected_assignment(rpc, body, manifest, witness, pay_address=None, *
         raise ValueError('native common recovery preview unavailable')
     review = json.loads(response['viewJson'])
     assignment = hash_bytes(KEY_BOUND_RECOVERY_CONTEXT, body).hex()
-    if (review['point'] != tip or int(response['nowDaa']) != int(head['daaScore'])
-            or (clock is not None and (review.get('candidateClock') != clock or review.get('committedRoot') != template_root))
-            or review['assignment'] != assignment or review['commonRecoveryRuleset'] != body[64:96].hex()
-            or rpc.call('getBlockDagInfo')['sink'] != tip):
+    if (review['point'] != tip or uint(response['nowDaa']) != int(head['daaScore'])
+            or (clock is not None and (review.get('candidateClock') != clock
+                                       or any(type(v) is not int for v in review['candidateClock'])
+                                       or review.get('committedRoot') != template_root))
+            or review['assignment'] != assignment or review['commonRecoveryRuleset'] != body[64:96].hex()):
         raise ValueError('native recovery preview differs from the proposal or selected tip')
+    # An unchanged tip does not imply the template is still available.
+    # A new lifecycle may have taken the slot during the native preview.
+    fresh = rpc.call('getBlockTemplate', args) if clock is not None else None
+    latest = rpc.call('getBlockDagInfo')
+    if latest.get('network') != network or latest.get('sink') != tip:
+        raise ValueError('native recovery preview differs from the selected network or tip')
+    if clock is not None:
+        recovery_candidate(fresh, head, latest, candidate)
     result = dict(point=tip, daa=int(head['daaScore']), assignment=assignment,
                   commonRecoveryRuleset=review['commonRecoveryRuleset'])
     if clock is not None:

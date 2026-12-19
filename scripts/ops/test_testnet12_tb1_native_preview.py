@@ -18,7 +18,7 @@ class Native(TestCase):
     def rpc(self, change=None, reply=None):
         def call(name, args=None):
             if name == "getBlockDagInfo":
-                return dict(network="testnet-12", sink=TIP)
+                return dict(network="testnet-12", sink=TIP, virtualParentHashes=[TIP, SIDE], virtualDaaScore=32027)
             if name == "getPalwNodeStatus":
                 return dict(genesisHash=p.recovery.GENESIS)
             if name == "getServerInfo":
@@ -62,6 +62,55 @@ class Native(TestCase):
             with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "pinned candidate"):
                 p.preview(rpc, "dense", POINT, CANDIDATE, ANCHOR, self.resources)
             self.assertFalse(any(c.args[0] == "getPalwFenceSchedule" for c in rpc.call.call_args_list))
+
+    def test_recheck_after_preview_rejects_same_sink_changes(self):
+        # The preview can succeed on one view while the final clock, parent
+        # set or singleton availability has changed. Reordering is harmless.
+        for change in ("order", "transfer", "slot", "root", "blue", "daa", "virtual", "parents",
+                       "sync", "network", "missing", "duplicate", "replaced"):
+            with self.subTest(change=change):
+                source = self.rpc()
+                seen = []
+                def read(name, args=None):
+                    row = source.call(name, args)
+                    if name == "getPalwFenceSchedule":
+                        seen.append(name)
+                    elif seen and name == "getBlockTemplate":
+                        h = row["block"]["header"]
+                        if change == "order":
+                            h["parentsByLevel"][0].reverse()
+                        if change in ("transfer", "slot"):
+                            sub = "00" if change == "transfer" else "4b"
+                            row["block"]["transactions"].append(dict(subnetworkId=sub+"00"*19))
+                        if change == "sync":
+                            row["isSynced"] = False
+                        if change == "root":
+                            h["palwStateRoot"] = ANCHOR
+                        if change == "blue":
+                            h["blueScore"] += 1
+                        if change == "daa":
+                            h["daaScore"] += 1
+                        if change == "replaced":
+                            h["parentsByLevel"] = [[TIP, ANCHOR]]
+                    elif seen and name == "getBlockDagInfo":
+                        if change in ("daa", "virtual"):
+                            row["virtualDaaScore"] += 1
+                        if change == "network":
+                            row["network"] = "testnet-11"
+                        if change == "missing":
+                            del row["virtualParentHashes"]
+                        if change in ("parents", "replaced"):
+                            row["virtualParentHashes"] = [TIP, ANCHOR]
+                        if change == "duplicate":
+                            row["virtualParentHashes"].append(SIDE)
+                    return row
+                rpc = Mock(call=Mock(side_effect=read))
+                if change in ("order", "transfer"):
+                    p.preview(rpc, "dense", POINT, CANDIDATE, ANCHOR, self.resources)
+                else:
+                    with self.assertRaises(ValueError):
+                        p.preview(rpc, "dense", POINT, CANDIDATE, ANCHOR, self.resources)
+                self.assertEqual(seen, ["getPalwFenceSchedule"])
 
     def test_native_reply_must_bind_request(self):
         for delta in (dict(assignment=ROOT), dict(commonRecoveryRuleset=ROOT), dict(point=SIDE),
