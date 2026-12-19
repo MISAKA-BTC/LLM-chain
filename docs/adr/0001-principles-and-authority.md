@@ -52,8 +52,10 @@ testnet12の安定確認後にT13へ移る方針を採用する。共通BFTの�
 
 T12現用規則の履歴を保持したまま、新規認可をT12のPQ専用境界で切り替える。旧方針のT13待ちを取り消す。通常更新には同じ席の両署名を要求し、ML停止時は事前登録した独立SLH資格だけで限定復旧する。方式の選択を台帳確定権に広げない。 [RFC-0020 §12.7](../rfc/0020-devnet-release-and-migration.md)に従う。
 
-## EVM通常署名のFalcon-512採用（設計決定・未発効）
+## LLMarket Adaptive Quantum Signature（AQS）の採用（設計決定・未発効）
 
-売買のたびに送る署名を小さくし、受信時の最大長と費用を見積もれるよう固定長のFalcon-padded-512を選ぶ。署名は4,627 Bから666 Bへ約85.6%縮小する。一方、[ML-DSA-87](https://openquantumsafe.org/liboqs/algorithms/sig/ml-dsa.html)の申告セキュリティカテゴリは5、[Falcon-padded-512](https://openquantumsafe.org/liboqs/algorithms/sig/falcon.html)は1である。この変更で通常口座のEVM資産を守る署名の安全性目標は下がる。強い登録署名を残しても日常の支出署名の強度は上がらない。
+従来のFalcon固定案を改め、[RFC-0001 §10.5.1](../rfc/0001-principles-and-governance.md#aqs)で通常支出の方式を利用者が選べるようにする。長期保管と頻繁な売買では、鍵管理、署名サイズ、計算費用、求める保護水準の優先順位が異なる。アドレスと用途別の認証鍵を分ければ、方式変更のたびに既存資産を移し替えずに済む。
 
-この差を踏まえ、[RFC-0001 §10.5.1](../rfc/0001-principles-and-governance.md#evm-falcon-512)では用途別鍵と既存の高保護口座を維持する。署名端末の実装評価と利用者への移行案内を発効判断に含める。
+例えば[ML-DSA-87](https://openquantumsafe.org/liboqs/algorithms/sig/ml-dsa.html)と[Falcon-padded-512](https://openquantumsafe.org/liboqs/algorithms/sig/falcon.html)の署名長は4,627 Bと666 B、申告セキュリティカテゴリは5と1である。小さい署名を一律に優先しない。選択肢の増加だけでは共通実装や復旧資格への依存は解消しない。異なる方式の併用を求める利用者には、検証費と一方式停止時の利用制約を示す。
+
+候補追加は暗号更新専用BFT、個人の鍵選択は所有者が担う。検証器や料金表を事前に固定し、全ノードが同じ入力を同じ条件で判定する。合意役務の認証を個人の選択から独立させ、役務の定足数や必要な保護水準を守る。

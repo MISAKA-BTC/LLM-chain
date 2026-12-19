@@ -97,29 +97,32 @@ PQ実行profileではF003の版3でSLH-DSA-SHAKE-256sを検証する。入力は
 既存EOAの残高・未決入出金・allowance・注文は切替直前の選択枝で棚卸しする。事前に正規のPQ結合を立証できない資産は保全・凍結し、再割当や自動burnを禁止する。旧blockの再生には当時の規則を使用する。切替境界前後で所有者、供給量、reserve、nonce、commitmentの一致をreorg・restart・IBDで確認する。内部番号の割当、旧資産移行、PQ envelope、precompileの詳細と発効DAAは未確定である。
 
 <a id="evm-falcon-envelope"></a>
-### 9.2 通常口座のFalcon-512取引（設計決定・未実装・未発効）
+<a id="aqs-envelope"></a>
+### 9.2 AQSによる通常取引と市場操作（設計決定・未実装・未発効）
 
-[RFC-0001 §10.5.1](0001-principles-and-governance.md#evm-falcon-512)の対象口座に次の形式を割り当てる。整数は符号なしbig-endian。ownerの口座世代とEVM署名鍵の世代を独立に照合する。
+[共通認可規則](0001-principles-and-governance.md#aqs)を使い、通常口座の送金・売買・コントラクト呼出しで所有者が登録した署名方式を検証する。旧Falcon固定案のLMC-EVM2を別形式へ読み替えず、AQSには新しい識別子を割り当てる。以下は符号なしbig-endianの次版構成。識別子の正式割当はRFC-0001 §11に従う。
 
 ```text
-"LMC-EVM2" | genesis[64] | chain_id:u64 | crypto_policy_generation:u64
-| suite_id:u32 | native_owner[64] | account_generation:u64 | evm_key_generation:u64
+AQS_EVM_TAG[8] | genesis[64] | chain_id:u64 | crypto_policy_generation:u64
+| native_owner[64] | account_generation:u64 | purpose_key_generation:u64
 | sender[20] | nonce:u64 | expires_daa:u64 | destination | value[32]
 | gas_limit:u64 | max_fee:u128 | priority_fee:u128 | calldata_len:u32 | calldata
-| falcon_padded_512_public_key[897] | falcon_padded_512_signature[666]
+| mode:u8 | count:u16 | count × (suite_id:u32 | key_len:u32 | public_key)
+| count × (signature_len:u32 | signature)
 ```
 
-宛先tagと期限は§9.1を継承する。初期対象は通常の送金・呼出しに限り、未許可のCREATEを拒否する。先頭から公開鍵末尾までを、鍵文字列 `MISAKA/evm/spend/falcon-padded-512/v2` のkeyed BLAKE2b-512で処理し、出力64 BをそのままFalcon-padded-512で署名する。数値suite IDの割当はRFC-0001 §11に従う。既存の署名domain、precompile番号、ABIを転用しない。
+- modeは単独またはAND。単独は1件、ANDは承認された異なる方式の組合せで2件以上とする。suite IDの昇順で鍵を並べ、同順の署名と対応させる。各ID、件数、鍵commitment、modeは選択枝の登録と完全に一致させる。空集合、重複、欠落、未知値、上限外、非正規符号化、余剰bytesを拒否する。長さを使う前に取引全体と方式別の上限を検査する。
+- 宛先・期限と手数料の制約は§9.1を継承し、未許可のCREATEを拒否する。全署名者は先頭から最後の公開鍵までの同一本文に署名する。network、用途別domain、方式IDと署名位置を各方式の署名入力に結合し、登録済みの前処理を適用する。署名自身や可変の署名長を本文に含めない。
+- RPC、mempool、ブロック提案、受理、実行の各入口で同一の発効規則を使用する。構文検査や提示鍵の署名検証だけでは送信者を確定しない。選択枝で完全長owner、内部番号、世代、利用資格、nonce、[認可gas](0001-principles-and-governance.md#aqs-fees)と残高を再検査し、全署名成立後にcallerを設定する。同じ送信元とnonceによる二重実行を禁止する。
+- 旧口座は移行窓の元規則に従い、移行済み口座には旧署名による迂回を認めない。高保護口座は元の両署名条件を維持する。成立済み注文・未決済権利・過去ブロックは元契約で処理する。旧precompileや任意の契約内検証の成功をAQSの所有者認可へ読み替えない。
 
-| 適用条件 | 受付 |
-|---|---|
-| 切替前・過去ブロックの再生 | その位置の元規則を使用し、登録準備中もV2支出を認めない。 |
-| 切替後の通常口座 | 現世代に登録されたV2のみ。未登録・失効・鍵不一致・旧V1を拒否する。 |
-| 高保護口座 | 既存の両署名必須形式のみ。通常口座用V2を拒否する。 |
+#### 9.2.1 UTXOとAccountをまたぐ操作
 
-RPC、mempool、提案ブロック、受理、実行で同じ発効条件を使用する。payload上限、形式、長さ、余剰bytes、非正規padding、期限、手数料を検査し、選択枝で所有者・世代・鍵・停止状態・nonceを再照合してからcallerを確定する。取引の署名bytesが異なっても同一送信元・同一nonceを二重に消費させない。境界をまたぐ未収録取引は再審査し、旧署名の自動変換や無断再署名を行わない。成立済み注文・未決済の権利は元契約を保つ。
+通常のEVM取引には、認可のためだけのUTXO支出を要求しない。通常の入出金は§9.1のreserve・原資・一回消費を維持する。別々に決済される処理の間で署名検証済みフラグを受け渡さない。
 
-受入試験では、鍵差替え、世代違い、別chain、改変注文、重複nonce、失効と再編、境界前後のrestart・IBDを含める。旧版と同じ売買入力で取引全体のbytes、署名・検証時間、gas、Mass、ブロック内件数、決済時間を別々に測り、所有者・残高・予約・nonceの一致を確認する。署名縮小だけを根拠に検証料金や資源上限を変更しない。
+将来、一つの原子的な複合取引に限り、UTXO側で検証した認可を同じ実行内で一度だけ使用できる。両用途の必須条件をすべて満たす専用の版・domainを要する。署名は全入出力、owner、両用途のpolicy・鍵世代、EVM送信元、宛先、金額、calldata、nonce、手数料上限、期限を拘束する。別の宛先や注文への転用、別枝・別取引での再使用を拒否する。
+
+入力消費、reserve、EVM状態とnonceの更新を同一差分で確定し、障害・再編時に一体で復元する。検証済みの同一署名を再検証・再課金せず、別途必要な検証とEVM実行費は計上する。失敗時の費用負担、一回会計、原子性を検証した版が発効するまで、この複合経路は無効とする。
 
 ## 10. 係争と不可逆な支払い
 
