@@ -49,14 +49,15 @@ def check_rolling_limit():
     print("30-day boundary, withheld LMC:", clipped / UNIT)
 
 
-def market_roundtrip(gross, market_budgets, creator):
+def market_roundtrip(gross, market_budgets, creator, *, initial_cash=0, miner_percent=0):
     """Single-model RFC-0016 §4-6. Synthetic opening pool, no other user trades."""
     inventory = 500_000 * UNIT
     virtual = 10_000_000 * UNIT
     buy_burn = gross // 20
     buy_fee = gross // 100 if creator else 0
-    cash = gross - buy_burn - buy_fee
-    bought = cash * inventory // (virtual + cash)
+    deposit = gross - buy_burn - buy_fee
+    cash = initial_cash + deposit
+    bought = deposit * inventory // (virtual + cash)
     inventory -= bought
     miner = 0
     for lp, purchase in market_budgets:
@@ -66,7 +67,8 @@ def market_roundtrip(gross, market_budgets, creator):
         miner += released
         cash += purchase + lp
     assert inventory + miner + bought == 500_000 * UNIT
-    sold = (virtual + cash) * bought // (inventory + bought)
+    liquidated = bought + miner * miner_percent // 100
+    sold = (virtual + cash) * liquidated // (inventory + liquidated)
     assert 0 < sold <= cash
     sell_fee = sold // 100 if creator else 0
     net = sold - sold // 20 - sell_fee
@@ -74,14 +76,67 @@ def market_roundtrip(gross, market_budgets, creator):
     return net - gross, buy_fee + sell_fee, burns
 
 
-def market_stress():
-    # RFC-0016 coupled allocation for the first canonical ID at equal weights.
-    def legs(c, n):
-        lp = c // 5
-        extra = c - 2 * (c // 20) - 4 * lp
-        first_lp = (lp + n - 1) // n
-        return first_lp, 3 * first_lp + (extra + n - 1) // n
+# RFC-0016 coupled allocation for the first canonical ID at equal weights.
+def legs(c, n):
+    lp = c // 5
+    extra = c - 2 * (c // 20) - 4 * lp
+    first_lp = (lp + n - 1) // n
+    return first_lp, 3 * first_lp + (extra + n - 1) // n
 
+
+def holding_path(capital, creator, related, markets, days, saturated, churn, miner_percent=0):
+    """Same initial capital plus idle cash. Optional extra round trip before entry."""
+    cash_delta = reserve = extra_burn = 0
+    if churn:
+        pnl, fees, extra_burn = market_roundtrip(churn, [], creator)
+        reserve = -pnl - fees - extra_burn
+        assert reserve >= 0
+        cash_delta = pnl + (fees if related else 0)
+    # Both entry purchases mature at period 0. Exit burn matures after liquidation.
+    credit = (capital // 20 + extra_burn) * 4 // 5
+    budgets = []
+    for k in range(days * DAY):
+        base = slice_amount(BASE, k + 1, MONTH)
+        extra = slice_amount(credit, k, DAY) if k < DAY else 0
+        total = 5 * base if saturated else base + min(4 * base, extra)
+        budgets.append(legs(total, markets))
+    pnl, fees, _ = market_roundtrip(capital, budgets, creator, initial_cash=reserve,
+                                   miner_percent=miner_percent)
+    return cash_delta + pnl + (fees if related else 0)
+
+
+def paired_stress(miner_percent):
+    deltas = []
+    both_positive = 0
+    for days in (1, 3, 7):
+        for markets in (1, 7):
+            for saturated in (False, True):
+                for capital in (1_000, 10_000, 100_000, 1_000_000):
+                    for creator, related in ((False, False), (True, False), (True, True)):
+                        args = (capital * UNIT, creator, related, markets, days, saturated)
+                        normal = holding_path(*args, churn=0, miner_percent=miner_percent)
+                        manipulated = holding_path(*args, churn=100_000 * UNIT, miner_percent=miner_percent)
+                        deltas.append(manipulated - normal)
+                        both_positive += min(normal, manipulated) > 0
+                        if args == (100_000 * UNIT, False, False, 7, 7, True):
+                            print("Same positive holding, normal / churn / delta:",
+                                  normal / UNIT, manipulated / UNIT, deltas[-1] / UNIT)
+    print("Miner share %:", miner_percent)
+    print("Paired cases, both positive, positive delta, min/max delta:", len(deltas),
+          both_positive, sum(x > 0 for x in deltas), min(deltas) / UNIT, max(deltas) / UNIT)
+    assert len(deltas) == 144 and both_positive and max(deltas) < 0
+
+
+def supply_examples():
+    # Steady state after warm-up, including carry-in from previous periods.
+    for millions in (0, 50, 100, 150, 200, 300, 500):
+        burn = millions * 1_000_000 * UNIT
+        issued = min(BASE * 5, BASE + 4 * burn // 5)
+        print("30-day burn, issuance, net (M LMC):", millions, issued / (UNIT * 1_000_000),
+              (issued - burn) / (UNIT * 1_000_000))
+
+
+def market_stress():
     # Registered creator either unrelated or fully controlled by the trader.
     for days in (1, 3, 7):
         for markets in (1, 7):
@@ -165,6 +220,10 @@ def spot_stress():
         move = Fraction((initial + net) * inventory, initial * (inventory - tokens)) - 1
         pnl, _, burns = market_roundtrip(gross, [], False)
         assert pnl + 4 * burns // 5 < 0
+        for notional in (0, 500_000, 600_000):
+            # Both portfolios have the same exposure. Flat unmanipulated reference.
+            difference = pnl + notional * UNIT * move
+            print("Spot trade, external notional, delta:", amount, notional, float(difference / UNIT))
         print("Spot gross, move %, cash P&L, external break-even notional:",
               amount, float(100 * move), pnl / UNIT, float(-pnl / move / UNIT))
 
@@ -194,6 +253,9 @@ def main():
     timing_stress()
     spot_stress()
     market_stress()
+    for miner_percent in (0, 30, 100):
+        paired_stress(miner_percent)
+    supply_examples()
 
 
 if __name__ == "__main__":
