@@ -12,7 +12,7 @@ from testnet12_mad2_model_dispatch import canonical, document, first, gate, m, p
 def evidence(request, saved, child):
     req = request["payment"]
     stage = req["stage"]
-    packet = d.render_heartbeat(stage, saved)
+    packet = d.routed(saved, request)
     require(request["tip"] == req["tip"] == packet["templateParent"]
             and req["parent"] == packet["selectedParent"] and req["deadline"] == packet["deadlineExclusive"]
             and request["packetSha256"] == d.digest(packet), "different model packet")
@@ -45,7 +45,7 @@ def read_install(host, pins, expected, raw):
         parent, previous_child, old = d.previous_input(base, request, expected["service"]["importEpoch"])
         require(same(m.read_record(root/"previous.json"), old), "different archived predecessor")
         saved = m.read_record(root/"verified.json")
-        pointer = d.pointer_for(d.render_heartbeat(stage, saved))
+        pointer = d.pointer_for(d.routed(saved, request))
         if pointer == (parent, previous_child):
             child = None
         else:

@@ -480,6 +480,33 @@ class ModelDispatch(TestCase):
                                proposal_terms=self.f.terms, observe=invalid)
         self.assertFalse(self.calls or self.f.native_calls)
 
+    def test_first_delivery_after_parent_change(self):
+        f = self.f
+        saved = f.reserve()
+        calls = len(f.native_calls)
+        old = f.tip
+        f.add_block(old, f.parent, [], [])
+        f.blocks[old]["header"]["daaScore"] = 32101
+        f.parent, f.tip = old, "36"*64
+        f.blocks[f.tip] = dict(header=dict(palwStateRoot="66"*64))
+        def deliver(pin):
+            with patch.object(d, "first_terms", return_value=f.terms):
+                return d.publish(SimpleNamespace(db=f.db,candidate=f.candidate),"proposal",f.terms,
+                                 f.binding_block,f.accepting,rpc=f.rpc,observe=self.observe,
+                                 invoke=self.invoke,original_sha256=pin)
+        with patch.dict(f.blocks[old]["verboseData"],isChainBlock=False):
+            self.assertRaisesRegex(ValueError,"no longer selected",deliver,d.digest(saved))
+        self.assertRaises(ValueError,deliver,"0"*64)
+        self.assertFalse(self.calls)
+        self.assertTrue(deliver(d.digest(saved))["inboxInstalled"])
+        packet = d.predecessor_packet(f.db,"proposal")
+        self.assertEqual(m.read_record(self.packet),packet)
+        self.assertEqual(packet,dict(budget.heartbeat_packet(f.db,"proposal"),selectedParent=old,templateParent=f.tip))
+        self.assertEqual(m.read_record(f.base/"first-model-proposal"/"verified.json"),saved)
+        self.assertRaisesRegex(ValueError,"attempted",deliver,d.digest(saved))
+        self.assertEqual(len(f.native_calls),calls)
+        self.assertEqual(len(self.calls),1)
+
     def test_two_successors_and_lost_response(self):
         f = self.f
         proposal = f.reserve()

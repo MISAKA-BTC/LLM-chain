@@ -44,7 +44,27 @@ def recovery(db):
                for name in ("first-held-candidate.json", "first-held-delivery.json"))
 
 
+def routed(saved, request):
+    """Only the unsigned miner routing fields may follow a newly reviewed descendant."""
+    req = request["payment"]
+    packet = render_heartbeat(req["stage"], saved)
+    if "originalPacketSha256" in request:
+        require(req["stage"] == "proposal" and request["originalPacketSha256"] == digest(saved)
+                and saved["templateParent"] != req["tip"] and saved["reviewDaa"] <= req["daa"]
+                and request["tip"] == req["tip"] != req["parent"]
+                and packet["proposalId"] == req["terms"]["proposalId"]
+                and packet["deadlineExclusive"] == req["deadline"] > max(req["daa"]+1, req["virtual"]),
+                "changed proposal recovery")
+        packet = dict(packet, templateParent=req["tip"], selectedParent=req["parent"])
+    return packet
+
+
 def predecessor_packet(db, prior):
+    if prior == "proposal":
+        request = m.read_record(record(db, prior))
+        packet = routed(lookup_packet(db, prior), request)
+        require(digest(packet) == request["packetSha256"], "different prior proposal")
+        return packet
     original = heartbeat_packet(db, prior)
     if prior != "enrollment" or not recovery(db):
         return original
@@ -197,7 +217,7 @@ def advance(args, stage, binding_block, accepting_block, *, rpc, observe, invoke
 
 def collect_vote(args, db, native, point, cp, binding_block, accepting_block, *, rpc, observe, invoke, peers, slots, yes):
     """Under the original fee writer. Pin the choice before the first signer is contacted."""
-    proposal = heartbeat_packet(db, "proposal")
+    proposal = predecessor_packet(db, "proposal")
     prior = m.read_record(record(db, "proposal"))
     require(prior["packetSha256"] == digest(proposal) and prior["intentSha256"] == native["sha256"]
             and prior["payment"]["stage"] == "proposal" and prior["payment"]["registration"] == point["registration"]
@@ -247,7 +267,7 @@ def collect_vote(args, db, native, point, cp, binding_block, accepting_block, *,
     return assembly, vote_prior
 
 
-def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke):
+def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe, invoke, original_sha256=None):
     """Pass running.collect with the recovered native first intent as observe."""
     db = Path(args.db).resolve(strict=True)
     private_directory(db.parent)
@@ -262,7 +282,12 @@ def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
         m.check_payment(payment, intent)
         saved = lookup_packet(db, stage)
         manifest = m.SERVICE_SEATS.read_bytes()
-        entries, signed = m.verify_packet(req, saved, args.candidate, manifest, fees, stages)
+        original = req
+        if original_sha256 is not None:
+            require(stage == "proposal" and original_sha256 == digest(saved)
+                    and same(terms, first_terms(live, point, native, rpc)), "wrong proposal recovery terms")
+            original = m.original_point(rpc, req, saved["templateParent"], saved["selectedParent"], saved["reviewDaa"])
+        entries, signed = m.verify_packet(original, saved, args.candidate, manifest, fees, stages)
         for label, txid, source, fee in entries:
             require(same(lookup(db, label, include_transaction=True),
                          dict(txid=txid, outpoint=source, fee=fee, transaction=signed[txid])),
@@ -275,6 +300,9 @@ def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
                     and earlier["payment"]["registration"] == req["registration"], "different proposal dispatch")
         request = dict(tip=req["tip"], payment=req, serviceSha256=digest(expected), intentSha256=native["sha256"],
                        previousSha256=digest(old), acceptedChild=child, packetSha256=digest(heartbeat_packet(db, stage)))
+        if original_sha256 is not None:
+            request["originalPacketSha256"] = original_sha256
+            request["packetSha256"] = digest(routed(saved, request))
         after = observe()
         require(same(point, m.registered_point(after, manifest, enrollment))
                 and same(live["history"], after["history"]) and same(live["models"], after["models"])
@@ -310,8 +338,8 @@ def previous_input(base, request, epoch):
     else:
         directory = base/"first-model-proposal"
         private_directory(directory)
-        old = render_heartbeat(prior, m.read_record(directory/"verified.json"))
         issued = m.read_record(directory/"dispatch.json")
+        old = routed(m.read_record(directory/"verified.json"), issued)
         require(issued["packetSha256"] == digest(old) and issued["intentSha256"] == native["sha256"]
                 and issued["payment"]["registration"] == req["registration"], "wrong earlier proposal")
         parent = old["templateParent"]
@@ -373,7 +401,7 @@ def verify_fee_predecessor(expected, req, rpc, prior_sha256):
         require(base == m.BASE and not os.path.lexists(base/("first-model-"+stage)/"dispatch.json"),
                 "previous model dispatch unresolved")
         old = (m.read_record(base/"first-signed-pair.json")["envelope"] if stage == "proposal" else
-               render_heartbeat("proposal", m.read_record(base/"first-model-proposal"/"verified.json")))
+               routed(m.read_record(base/"first-model-proposal"/"verified.json"), m.read_record(base/"first-model-proposal"/"dispatch.json")))
         dispatch = m.read_record(base/first.DISPATCH)
         from testnet12_enrollment_predecessor import issuer_envelope
         recovered = issuer_envelope(base, req["registration"])
@@ -417,7 +445,7 @@ def install(host, expected, args, rpc, request, directory, *, verify):
     req = request["payment"]
     stage = req["stage"]
     require(host == "IBM" and expected["unit"] == first.UNITS["IBM"] and expected["sourceCommit"] == first.bundle.SOURCE
-            and set(request) == {"tip", "payment", "serviceSha256", "intentSha256", "previousSha256", "acceptedChild", "packetSha256"}
+            and set(request) - {"originalPacketSha256"} == {"tip", "payment", "serviceSha256", "intentSha256", "previousSha256", "acceptedChild", "packetSha256"}
             and request["tip"] == req["tip"] and request["serviceSha256"] == digest(expected)
             and stage in ("proposal", "vote"), "wrong model endpoint or service")
     epoch = expected["service"]["importEpoch"]
@@ -427,8 +455,13 @@ def install(host, expected, args, rpc, request, directory, *, verify):
         private_directory(root)
         parent = check_previous(base, request, epoch)
         require(first.selected(rpc, request["acceptedChild"])["parent"] == parent, "wrong previous selected parent")
-        result, recheck_inputs = m.issue(args, rpc, req, directory, reopen_only=True)
-        packet = render_heartbeat(stage, result)
+        extra = {}
+        if "originalPacketSha256" in request:
+            require(stage == "proposal" and request["originalPacketSha256"] == digest(m.read_record(root/"verified.json"))
+                    and not os.path.lexists(root/"previous.json"), "invalid unsubmitted proposal")
+            extra["original_sha256"] = request["originalPacketSha256"]
+        result, recheck_inputs = m.issue(args, rpc, req, directory, reopen_only=True, **extra)
+        packet = routed(result, request)
         raw = canonical(packet)
         signed = packet["transactions"] if stage == "proposal" else [packet["transaction"]]
         sources = [m.c.payment(tx)[0] for tx in signed]

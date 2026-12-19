@@ -215,8 +215,10 @@ def model_template(rpc, req, expected, sources, signed=None):
     return candidate
 
 
-def issue(args, rpc, req, directory, *, reopen_only=False, expected=None, verify=None):
+def issue(args, rpc, req, directory, *, reopen_only=False, expected=None, verify=None, original_sha256=None):
     """Issue once or reopen for dispatch, returning the original and a live input check in the latter case."""
+    if original_sha256 is not None:
+        require(reopen_only and req["stage"] == "proposal", "dispatch recovery only")
     recovery = "recoverOnly" in req
     if recovery:
         require(not reopen_only and req["recoverOnly"] is True, "invalid model recovery mode")
@@ -287,7 +289,10 @@ def issue(args, rpc, req, directory, *, reopen_only=False, expected=None, verify
     _, signed = verify_packet(original, result, candidate, manifest.read_bytes(), fees, stages)
     require(same(coins, confirm(req, rpc, fees, amounts, maturity)), "model inputs changed during signing")
     if reopen_only:
-        require(same(req, original) and same(read_record(root/"verified.json"), result),
+        if original_sha256 is not None:
+            require(original_sha256 == sha256(canonical(result)).hexdigest() and original["tip"] != req["tip"],
+                    "changed original proposal")
+        require((same(req, original) or original_sha256 is not None) and same(read_record(root/"verified.json"), result),
                 "different or stale verified model packet")
         def recheck_inputs():
             require(same(coins, confirm(req, rpc, fees, amounts, maturity)), "model inputs changed before installation")
