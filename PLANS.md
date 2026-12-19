@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日**　[SmolLM2の実行時間を含むTB1試算](docs/maintenance/testnet12-palw-sessions-1218.md#smol623)。保存した公開履歴とMacの同一98位置の入力を使用。公開の推論開始間隔・受賞は未実測。
+
 **12月19日**　[TB1のEXEC締切からFinalまでの枠](docs/maintenance/testnet12-palw-sessions-1218.md#slots622)。公開履歴284区間で比較。期限経過の判定を修正し118件合格。実際のClaim・受賞は未確認。
 
 **12月19日**　[TB1の第3世代の締切](docs/maintenance/testnet12-palw-sessions-1218.md#service621)。実測2区間の反復では世代間隔だけの調整で両方に対応できない。原期限・署名・公開設定の変更なし。

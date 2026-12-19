@@ -1,5 +1,12 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+<a id="smol623"></a>
+### 12月19日　SmolLM2の実行時間を含むTB1試算
+
+[Macの推論](../evidence/palw/testnet12-smollm2-framed-replay.json)11,157 msと[保持付き再実行](../evidence/palw/testnet12-fence-30835-rc1/paid-cli-557.json)13,499.336209 msを照合。後者は13,500 msに切り上げた。ともに同じ98位置の保存入力。前者はプロセス起動、後者はinventoryを含む。別途267,188 msずつの[従来の感度比較](../evidence/palw/testnet12-post-final-panel-projection-23715.json)も実施。VPSや実際の有償Jobの性能とは区別する。
+
+[再計算](../../scripts/ops/testnet12_tb1_cli_timing.py)の smol_final_slots はEXEC公開を観測した子からOriginalまで、PANEL公開を観測した子から承認までの時間を別々に検査。[結果](../evidence/palw/testnet12-fence-30835-rc1/tb1-smol-slots-623.json)は既存専用取引を維持した重複284区間。世代起点からEXEC締切までのDAA差が194、195、196、197の場合、時間条件を満たすのはMac計測値で85、167、203、217件。感度比較で0、93、167、214件。197でMac計測値を使った場合のEXEC締切からFinalまでのヘッダー時刻差は2,034.033〜2,996.976秒。実際の推論開始間隔600秒の判定には使えない。Ready、ROLE、通信、Mass、自然抽選を含まない。関連84件合格。公開操作なし。
+
 <a id="slots622"></a>
 ### 12月19日　通常workerとFinal収録枠の比較
 

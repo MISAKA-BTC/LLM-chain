@@ -85,7 +85,7 @@ if __name__ == "__main__":
     print(json.dumps(replay(), indent=2, sort_keys=True))
 
 
-def observed_final_slots():
+def observed_final_slots(*, miner_ms=0, replay_ms=0):
     """Slide only the EXEC-to-Final segment over unmodified RC3 headers."""
     from collections import Counter
     from tb1_common_recovery_request import earliest_paid_final, earliest_publication, original_intake_room
@@ -93,6 +93,9 @@ def observed_final_slots():
     require(digest(data) == "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490",
             "changed RC3 history")
     rows = data["selectedScores"]
+    require(all(type(x) is int and x >= 0 for x in (miner_ms, replay_ms)), "invalid worker timing")
+    timed = bool(miner_ms or replay_ms)
+    require(all(a[3] <= b[3] for a, b in zip(rows, rows[1:])), "nonmonotonic header times")
     by_blue = {r[1]: i for i, r in enumerate(rows)}
     plan = late_exec_rounds()
     ex, panel = plan["EXEC"], plan["PANEL"]
@@ -101,6 +104,7 @@ def observed_final_slots():
 
     def project(offset, busy):
         counts = Counter()
+        elapsed = []
         for a, (_, blue, daa, _) in enumerate(rows):
             if rows[-1][2] <= daa + width:
                 continue
@@ -110,21 +114,56 @@ def observed_final_slots():
             if p is None or rows[p][2] >= release:
                 counts["missingOrLatePanelClose"] += 1
                 continue
-            if original_intake_room(rows, a, p, base+ex["releaseFromDaa"], base+ex["deadlineExclusiveDaa"],
-                                    occupied=busy, local_packets=True) is None:
+            room = original_intake_room(rows, a, p, base+ex["releaseFromDaa"], base+ex["deadlineExclusiveDaa"],
+                                        occupied=busy, local_packets=True)
+            if room is None:
                 counts["noExecOrOriginalSlot"] += 1
                 continue
+            if room < miner_ms:
+                counts["insufficientMinerTime"] += 1
+                continue
             pub = earliest_publication(rows, p, release, base+panel["deadlineExclusiveDaa"], len(rows), occupied=busy)
-            final = earliest_paid_final(rows, pub, occupied=busy)
+            final = earliest_paid_final(rows, pub, occupied=busy, replay_ms=replay_ms)
             if final is None or rows[final][2] > daa+width:
                 counts["noTimelyFinal"] += 1
             else:
                 counts["timingOnly"] += 1
-        return dict(counts, total=sum(counts.values()))
+                elapsed.append(rows[final][3] - rows[a][3])
+        result = dict(counts, total=sum(counts.values()))
+        if timed:
+            result["execCloseToFinalMs"] = dict(minimum=min(elapsed, default=None), maximum=max(elapsed, default=None),
+                                                within600s=sum(t <= 600000 for t in elapsed))
+        return result
 
     occupied = {i for i, v in enumerate(data["occupied"]) if v}
-    return dict(source=digest(data), gapBlue=gap, finalWidth=width, signed=False,
+    report = dict(source=digest(data), gapBlue=gap, finalWidth=width, signed=False,
                 scope="Overlapping observed suffixes only. Hypothetical EXEC DAA offsets from service origin. "
                       "No Ready, ROLE, Mass, wall time, draw or award checks. No actual paid claims.",
                 cases=[dict(execOffsetDaa=d, empty=project(d, set()), occupied=project(d, occupied))
                        for d in range(panel["releaseFromDaa"]-width, ex["releaseFromDaa"])])
+    if timed:
+        report.update(minerMs=miner_ms, replayMs=replay_ms,
+                      scope="Overlapping actual header timestamps as proxies. Hypothetical EXEC offsets. "
+                            "No Ready, ROLE, Mass, network, draw, award or public execution. "
+                            "EXEC close to Final is not the interval between inference starts.")
+    return report
+
+
+def smol_final_slots():
+    from decimal import Decimal
+    from hashlib import sha256
+    path = E.parent/"testnet12-smollm2-framed-replay.json"
+    raw = path.read_bytes()
+    log = (E/"paid-cli-557.json").read_bytes()
+    require(sha256(log).hexdigest() == "f8352c56605b0753c535c638ab5414aae82d034e344b361de7d7469f763e85cb",
+            "changed retained replay")
+    retained = json.loads(log)["additional"][0]
+    frame = json.loads(raw, parse_float=Decimal)
+    require(sha256(raw).hexdigest() == retained["fixtureSha256"] and frame["recordsMatched"] is True
+            and frame["artifactSha256"] == retained["artifactSha256"] and frame["positions"] == retained["positions"] == 98,
+            "different SmolLM2 work")
+    miner = int(frame["producerSeconds"]*1000)
+    replay = int((Decimal(retained["inventoryAndReplay"].removesuffix("s"))*1000).to_integral_value(rounding="ROUND_CEILING"))
+    return dict(fixtureSha256=retained["fixtureSha256"], retainedSha256=sha256(log).hexdigest(),
+                mac=observed_final_slots(miner_ms=miner, replay_ms=replay),
+                sensitivity=observed_final_slots(miner_ms=267188, replay_ms=267188))
