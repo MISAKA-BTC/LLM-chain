@@ -23,7 +23,7 @@ class Issuer(TestCase):
         self.fees = self.enterContext(patch.object(op, "check_tip_fees"))
         self.custody = self.enterContext(patch.object(op, "custody"))
         self.rpc = self.enterContext(patch.object(op.carriers, "WsRpc")).return_value
-        self.dag = dict(sink=self.tip, network="testnet-12", virtualDaaScore=32001)
+        self.dag = dict(sink=self.tip, network="testnet-12", virtualDaaScore=32001, virtualParentHashes=[self.tip])
         self.read = self.enterContext(patch.object(op.carriers, "synced_dag_info", return_value=self.dag))
         self.native = self.enterContext(patch.object(op.subprocess, "check_output"))
         self.enterContext(patch.object(op.carriers, "EnrollmentCli", return_value=SimpleNamespace(
@@ -80,7 +80,7 @@ class Issuer(TestCase):
         self.assertEqual(self.native.call_count, 1)
 
     def test_owner_stops_after_review_before_signing(self):
-        for change in (dict(sink="ab"*64), dict(virtualDaaScore=32002), dict(network="testnet-13")):
+        for change in (dict(virtualParentHashes=[self.tip, "bb"*64]), dict(sink="ab"*64), dict(virtualDaaScore=32002), dict(network="testnet-13")):
             with self.subTest(change=change):
                 self.native.reset_mock()
                 self.native.side_effect = [op.canonical(self.review), op.canonical(self.row)]
@@ -95,6 +95,12 @@ class Issuer(TestCase):
         self.read.side_effect = [self.dag, dict(self.dag, sink="ab"*64)]
         self.assertRaisesRegex(ValueError, "tip moved", self.execute, "issue")
         issue.assert_not_called()
+
+    def test_parent_order_is_not_a_change(self):
+        first = dict(self.dag, virtualParentHashes=[self.tip, "bc"*64])
+        other = dict(first, virtualParentHashes=list(reversed(first["virtualParentHashes"])))
+        self.read.side_effect = [first, other, other]
+        self.assertEqual(op.document(self.execute("owner", **self.row))["slot"], 0)
 
     def test_after_signature_no_export_if_clock_changes(self):
         self.read.side_effect = [self.dag, self.dag, dict(self.dag, virtualDaaScore=32002)]

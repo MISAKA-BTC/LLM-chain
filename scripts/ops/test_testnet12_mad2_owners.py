@@ -139,6 +139,9 @@ class Owners(TestCase):
     def test_partial_consent_on_tip_change_preserves_original_only(self):
         self.run_pair("partial")
 
+    def test_parent_set_change_between_fees_retains_only_consent(self):
+        self.run_pair("merge")
+
     def test_existing_replies_cannot_bypass_another_issuance_point(self):
         self.run_pair("prior")
 
@@ -157,7 +160,7 @@ class Owners(TestCase):
         self.enterContext(patch.object(fees, "PACKET", root/"first"/"heartbeat.json"))
         self.enterContext(patch.object(fees, "check_cli"))
         self.enterContext(patch.object(fees, "check_profile", return_value=self.stage))
-        args = SimpleNamespace(stage="enrollment", parent=parent, header=cp["palwCommitment"], cli=root/"cli",
+        args = SimpleNamespace(stage="enrollment", enrollment_parents=(tip,), parent=parent, header=cp["palwCommitment"], cli=root/"cli",
                                db=None, bond_consent_transaction=None, manifest=op.SERVICE_SEATS, borsh_port=1,
                                candidate=root/"candidate", override_params_file=root/"profile", mad2_release=root/"pins")
         args.cli.touch()
@@ -187,7 +190,8 @@ class Owners(TestCase):
                 return dict(isSynced=True)
             if method == "getBlockDagInfo":
                 sink = "aa"*64 if fault == "partial" and issued else tip
-                return dict(network="testnet-12", sink=sink, virtualDaaScore=32002)
+                parents = [sink, "cc"*64] if fault == "merge" and issued else [sink]
+                return dict(network="testnet-12", sink=sink, virtualParentHashes=parents, virtualDaaScore=32002)
             self.assertEqual(method, "getPalwAcceptanceReads")
             return dict(available=True, sink=tip, virtualDaa=32002, outpoints=[coin])
 
@@ -246,7 +250,7 @@ class Owners(TestCase):
             self.assertFalse(issued)
             self.assertEqual(list(root.glob("controller.db.first-issue-*")), [prior])
             return
-        if fault == "partial":
+        if fault in ("partial", "merge"):
             self.assertRaisesRegex(ValueError, "tip moved before MAD2 fee signing", reserve)
             self.assertEqual(issued, ["consent"])
             journal = root / ".testnet12-mad2-first-consent" / "signature.completed.json"

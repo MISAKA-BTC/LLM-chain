@@ -19,7 +19,7 @@ class FirstFees(TestCase):
         self.inbox.parent.mkdir()
         self.enterContext(patch.object(fees, "PACKET", self.inbox))
         self.called = 0
-        self.dag = dict(network="testnet-12", sink="01"*64, virtualDaaScore=32001)
+        self.dag = dict(network="testnet-12", sink="01"*64, virtualDaaScore=32001, virtualParentHashes=["01"*64])
         self.enterContext(patch.object(cli, "synced_dag_info", return_value=self.dag))
         self.fault = None
         self.tip, self.parent = "ab"*64, "cd"*64
@@ -71,16 +71,23 @@ class FirstFees(TestCase):
             command = "fund-mad2-service-bonds" if role == "consent" else "fund-mad2-enrollment"
             return fees.fund(role, grant or self.grant(role), ["misaka", "mining", command],
                              Path(tmp).resolve()/"out.json", "--output-transaction" if role == "consent" else "--output-packet",
-                             rpc=object(), tip="01"*64, clock=32001)
+                             rpc=object(), tip="01"*64, clock=32001, parents=("01"*64,))
 
     def test_each_role_rechecks_live_tip_before_writing_grant(self):
         for role in ("consent", "enrollment"):
             for change in (dict(sink="02"*64), dict(network="testnet-13"), dict(virtualDaaScore=32002),
-                           dict(virtualDaaScore=32001.0)):
+                           dict(virtualDaaScore=32001.0), dict(virtualParentHashes=["01"*64, "03"*64])):
                 with self.subTest(role=role, change=change), patch.dict(self.dag, change):
                     self.assertRaisesRegex(ValueError, "tip moved", self.run_fee, role)
                     self.assertFalse((self.base/f"first-{role}.json").exists())
                     self.assertEqual(self.called, 0)
+
+    def test_invalid_parent_views_never_write_a_grant(self):
+        for parents in (None, [], ["02"*64], ["01"*64]*2, ["01"*64, "00"*64]):
+            with self.subTest(parents=parents), patch.dict(self.dag, virtualParentHashes=parents):
+                self.assertRaisesRegex(ValueError, "invalid virtual parent", self.run_fee)
+                self.assertFalse((self.base/"first-consent.json").exists())
+        self.assertEqual(self.called, 0)
 
     def test_grants_cannot_use_spent_binding_or_another_amount(self):
         txid, index = cli.BINDING_INPUT.split(":")

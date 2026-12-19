@@ -721,7 +721,7 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cl
     if cli.first is not None:
         from testnet12_mad2_payments import fund
         receipt = fund('enrollment', json.loads(funding.read_bytes()), cmd, output, '--output-packet',
-                       rpc=rpc, tip=tip, clock=expected_virtual_daa)
+                       rpc=rpc, tip=tip, clock=expected_virtual_daa, parents=args.enrollment_parents)
         require(receipt['committeeConsentTransactionId'] == args.consent_id, 'native consent transaction changed')
     else:
         cmd.extend(['--funding', str(funding), '--output-packet', str(output)])
@@ -884,7 +884,8 @@ def prepare_unreserved(args, rpc, request, history, stages, fees, write, *, firs
                         'first enrollment requires owner consents and the approved registrant fee grant')
                 args = copy(args)
                 args.bond_consent_transaction, args.consent_id = sign_consent(
-                    cli, template_parent, manifest, first_request['owners'], coins[CONSENT_FEE_INPUT], reviewed, virtual, directory, rpc=rpc)
+                    cli, template_parent, manifest, first_request['owners'], coins[CONSENT_FEE_INPUT], reviewed, virtual, directory, rpc=rpc,
+                    parents=args.enrollment_parents)
             result = funded_enrollment(args, rpc, template_parent, manifest, checked, reviewed, directory, cli,
                                        expected_virtual_daa=virtual)
         elif override:

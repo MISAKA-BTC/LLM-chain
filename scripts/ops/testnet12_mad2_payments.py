@@ -74,7 +74,14 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def fund(role, grant, command, output, option, *, rpc, tip, clock):
+def virtual_parents(dag):
+    parents = dag.get("virtualParentHashes")
+    require(isinstance(parents, list) and dag["sink"] in parents and all(map(gate.digest64, parents))
+            and len(set(parents)) == len(parents), "invalid virtual parent set")
+    return tuple(sorted(parents))
+
+
+def fund(role, grant, command, output, option, *, rpc, tip, clock, parents):
     """Use the native journal on retry, never a new role directory or a second payer."""
     require(role in ("consent", "enrollment") and grant["payer_seed"] == PAYER, "wrong MAD2 fee role or payer")
     cap = carriers.CONSENT_FEE_CAP if role == "consent" else LIMITS["enrollment"]
@@ -116,7 +123,8 @@ def fund(role, grant, command, output, option, *, rpc, tip, clock):
         # fee independently under the writer lock, before persisting its grant.
         dag = carriers.synced_dag_info(rpc)
         require(dag["network"] == "testnet-12" and dag["sink"] == tip and gate.digest64(tip)
-                and gate.uint(clock) and gate.uint(dag["virtualDaaScore"]) and dag["virtualDaaScore"] == clock,
+                and gate.uint(clock) and gate.uint(dag["virtualDaaScore"]) and dag["virtualDaaScore"] == clock
+                and virtual_parents(dag) == parents,
                 "tip moved before MAD2 fee signing")
         retained(path, canonical(grant))
         cmd = [*command, "--funding", str(path), option, str(output)]
@@ -150,7 +158,7 @@ def fund(role, grant, command, output, option, *, rpc, tip, clock):
         return receipt
 
 
-def consent(cli, tip, manifest, owners, coin, reviewed, clock, directory, *, rpc):
+def consent(cli, tip, manifest, owners, coin, reviewed, clock, directory, *, rpc, parents):
     stage = cli.first
     cut = stage["activation_daa"]
     require(cut <= reviewed["daa"] <= reviewed["reviewDaa"] <= clock < cut+SERVICE_DURATION
@@ -181,5 +189,5 @@ def consent(cli, tip, manifest, owners, coin, reviewed, clock, directory, *, rpc
     command = cli.pinned_command("fund-mad2-service-bonds", tip) + [
         "--manifest", str(manifest), "--signatures", str(signatures)]
     output = directory / "signed-consent.json"
-    receipt = fund("consent", grant, command, output, "--output-transaction", rpc=rpc, tip=tip, clock=clock)
+    receipt = fund("consent", grant, command, output, "--output-transaction", rpc=rpc, tip=tip, clock=clock, parents=parents)
     return output, receipt["transactionId"]

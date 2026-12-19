@@ -46,7 +46,7 @@ class ModelDispatch(TestCase):
         self.custody = self.enterContext(patch.object(issuer, "custody"))
         self.enterContext(patch.object(m.c, "WsRpc", return_value=f.rpc))
         self.enterContext(patch.object(m.c, "synced_dag_info", side_effect=lambda rpc: dict(
-            sink=f.tip, network="testnet-12", virtualDaaScore=32102)))
+            sink=f.tip, network="testnet-12", virtualParentHashes=[f.tip], virtualDaaScore=32102)))
         self.enterContext(patch.object(issuer, "pinned_carriage",
                                        side_effect=lambda *a: dict(parent=f.parent, root="66"*64)))
         self.enterContext(patch.object(issuer.bundle, "inspect", side_effect=lambda *a: self.service()))

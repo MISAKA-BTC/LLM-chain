@@ -16,7 +16,7 @@ from review_smol_committee_terms import verify_review
 import smol_admission_carriers as carriers
 import testnet12_mad2_bundle as bundle
 from testnet12_mad2_service_reader import inspect_service
-from testnet12_mad2_payments import canonical, document, gate, private_directory, require, PAYER, sync_directory
+from testnet12_mad2_payments import canonical, document, gate, private_directory, require, PAYER, sync_directory, virtual_parents
 from testnet12_mad2_reservation import issue
 from testnet12_mad2_fee_probe import check_tip_fees
 from testnet12_mad2_seats import BONDS, CUSTODY, HOSTS
@@ -113,10 +113,14 @@ def execute(host, pins, expected, action, raw, *, prepared=None):
         dag = carriers.synced_dag_info(rpc)
         require(dag["sink"] == tip and dag["network"] == "testnet-12", "stale committee request")
 
+        parents = virtual_parents(dag)
+        args.enrollment_parents = parents
+
         def check_current_tip():
             current = carriers.synced_dag_info(rpc)
             require(current["network"] == "testnet-12" and current["sink"] == tip
-                    and gate.uint(current["virtualDaaScore"]) and current["virtualDaaScore"] == dag["virtualDaaScore"],
+                    and gate.uint(current["virtualDaaScore"]) and current["virtualDaaScore"] == dag["virtualDaaScore"]
+                    and virtual_parents(current) == parents,
                     "tip moved; retain native records")
 
         if action == "issue":
