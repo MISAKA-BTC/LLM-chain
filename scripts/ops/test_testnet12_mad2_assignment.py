@@ -197,7 +197,7 @@ class Assignment(TestCase):
         self.assertEqual(a.document(call())["receipt"]["feeSompi"],287337)
         self.assertEqual(read.call_count,4)
 
-    def send_fixture(self):
+    def send_fixture(self, check=None):
         result = a.run_once(self.req, None, Mock())
         path = self.base/"frozen"
         path.write_bytes(b"profile")
@@ -207,7 +207,15 @@ class Assignment(TestCase):
         send = self.enterContext(patch.object(a.subprocess, "check_output"))
         send.return_value = a.canonical(dict(transactionIds=[self.txid]))
         record = a.send_record(self.req, result)
-        return result, send, record, lambda: a.send_original(cli,self.base,self.req,result,record,Mock())
+        return result, send, record, lambda: a.send_original(cli,self.base,self.req,result,record,check or Mock())
+
+    def test_spend_during_cli_verification_stops_before_send_intent(self):
+        check = Mock()
+        result, send, record, call = self.send_fixture(check)
+        with patch.object(a, "check_cli", side_effect=lambda *_: setattr(check, "side_effect", ValueError("spent"))):
+            self.assertRaisesRegex(ValueError, "spent", call)
+            send.assert_not_called()
+            self.assertFalse((self.root/"submit.json").exists())
 
     def test_submit_does_not_confirm_acceptance_or_resend(self):
         result, send, record, call = self.send_fixture()

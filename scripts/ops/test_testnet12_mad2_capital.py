@@ -1,7 +1,7 @@
 """Capital diagnostics do not sign, fund, or imply a live assignment."""
 from copy import deepcopy
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import testnet12_mad2_capital as cap
 
@@ -36,6 +36,51 @@ class Capital(TestCase):
         return dict(matchingPeers=4, candidateMiningAuthorized=True, selectedTip=self.cp["block"],
                     descriptor="13"*64, modelViewSha256=cap.model_digest(self.model),
                     decisionBlock="17"*64, decisionMarker="18"*64)
+
+    def test_spend_conflict_during_admission_read_at_same_tip(self):
+        peer = Mock()
+        term = cap.terms()
+        key, bond = term["input"], term["registrantBond"]
+        cp = dict(self.cp, nowDaa=32001)
+        self.enterContext(patch.object(cap, "_pin", return_value=({}, cp, [])))
+        self.enterContext(patch.object(cap, "registrant_key", return_value="77"*2592))
+        self.enterContext(patch.object(cap.c, "block", return_value=dict(
+            header=dict(hash=cp["parent"], daaScore=31999), verboseData=dict(isChainBlock=True))))
+        fee = dict(outpoint=key, present=True, amount=term["inputSompi"], scriptVersion=0, scriptHex=cap.c.SCRIPT[4:])
+        owner = dict(outpoint=bond, present=True, amount=term["assignmentSompi"])
+
+        def read(method, args):
+            if method == "getPalwAcceptanceReads":
+                return dict(available=True, sink=cp["block"], virtualDaa=32001, reserveBalances=[], outpoints=[fee, owner])
+            self.assertEqual(method, "getPalwProducerFacts")
+            return dict(available=True, bondKnown=True, classId=cap.c.CLASS, chainPoint=cp["block"],
+                        daaScore=32001, bondCollateral=owner["amount"])
+
+        peer.call.side_effect = read
+        assignment = dict(tipBlock=cp["block"], nowDaa=32001, bondActive=True, bond=bond, assigned=False,
+                          pending=None, effective=None, sequence=None, pendingSinceEpoch=None, pendingPromotionEpoch=None,
+                          pendingPromotionDaa=None, fence=dict(status="active", allocationEpoch=18))
+        model = dict(self.model, model=cap.c.CLASS, activeContainerRegistrantBond=bond,
+                     registeredTirInventoryRoot=cap.c.INVENTORY, containerBinding=dict(containerRoot=cap.c.CONTAINER, boundDaa=31891))
+        admission = dict(selectedBlock=cp["block"], selectedDaa=32000, nowDaa=32001, model=model)
+        views = self.enterContext(patch.object(cap, "_view", side_effect=[assignment, admission]))
+        coin = dict(amount=fee["amount"], scriptPublicKey=cap.c.SCRIPT, blockDaaScore=term["confirmedDaa"], isCoinbase=False)
+
+        def spendable(*args, **kwargs):
+            if views.call_count == 2:
+                raise ValueError("approved fee input already pending")
+            return {key: coin}
+
+        with patch.object(cap.c, "spendable", side_effect=spendable):
+            self.assertRaisesRegex(ValueError, "already pending", cap.sample, peer, cap.gate.IDENTITY, raw=cap.TERMS.read_bytes())
+
+        views.side_effect = [assignment, admission]
+        with patch.object(cap.c, "spendable", side_effect=[{key: coin}, {key: dict(coin, amount=1)}]):
+            self.assertRaisesRegex(ValueError, "funding changed", cap.sample, peer, cap.gate.IDENTITY, raw=cap.TERMS.read_bytes())
+        views.side_effect = [assignment, admission]
+        with patch.object(cap.c, "spendable", return_value={key: coin}):
+            _, row = cap.sample(peer, cap.gate.IDENTITY, raw=cap.TERMS.read_bytes())
+            self.assertEqual(row["feeInput"], coin)
 
     def test_unsigned_size_and_input_limits(self):
         self.assertEqual(cap.check_quote(self.quote, cap.gate.IDENTITY), 287337)

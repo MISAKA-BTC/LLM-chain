@@ -296,8 +296,8 @@ def send_original(cli, directory, req, signed, record, check):
             "issuer already attempted assignment submission")
     packet = directory/"capital-submit.json"
     exclusive(packet, signed["packet"])
-    check()
     check_cli(cli.binary, cli.release)
+    check()
     require(sha256(cli.profile.read_bytes()).digest() == cli.digest
             and sha256(packet.read_bytes()).hexdigest() == record["packetSha256"], "changed capital profile or packet")
     exclusive(root/"submit.json", record)

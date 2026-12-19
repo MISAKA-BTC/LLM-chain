@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 09:39:10 JST**　[SmolLM2配賦前の資金照合](docs/maintenance/testnet12-palw-sessions-1218.md#capital616)。公開4台で選択DAA 32,268、未配賦、認可0/7。
+
 **12月19日 09:35:22 JST**　[初回登録の部分署名と別の親への依頼防止](docs/maintenance/testnet12-mad2-first-1217.md#partial614)。MAD2回帰474件成功。4台の選択DAA 32,266、委員未登録、認可0/7。
 
 **12月19日 09:28:53 JST**　[元の親と確定点](docs/maintenance/testnet12-mad2-first-1217.md#anchor611)を4台で確認。選択DAA 32,264、認可0/7。元の親は選択枝上で未確定。再送なし。

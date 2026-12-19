@@ -60,8 +60,12 @@ def sample(peer, profile, *, raw=None):
     who, cp, parents = _pin(peer, profile)
     bond, key = c.REGISTRANT_BOND, term["input"]
     txid, n = key.split(":")
-    coins = c.spendable(peer, [dict(point=dict(transactionId=txid, index=int(n)))],
-                        expected_sink=cp["block"], expected_virtual_daa=cp["virtualDaa"])
+
+    def funding():
+        return c.spendable(peer, [dict(point=dict(transactionId=txid, index=int(n)))],
+                           expected_sink=cp["block"], expected_virtual_daa=cp["virtualDaa"])
+
+    coins = funding()
     reply = peer.call("getPalwAcceptanceReads", dict(reserveBlocks=[], outpoints=[key, bond]))
     require(reply["available"] is True and reply["sink"] == cp["block"] and gate.uint(reply["virtualDaa"])
             and reply["virtualDaa"] == cp["virtualDaa"] and reply["reserveBalances"] == []
@@ -94,6 +98,8 @@ def sample(peer, profile, *, raw=None):
                 "pendingSinceEpoch","pendingPromotionEpoch","pendingPromotionDaa"))
             and a["fence"]["status"] == "active" and gate.uint(a["fence"]["allocationEpoch"]),
             "capital assignment occupied or inactive")
+    # The mempool and address index can change without moving the selected block.
+    require(same(coins, funding()), "capital funding changed during admission review")
     binding = (producer_reference(LARGE)["containerBinding"] if raw is None else
                dict(containerRoot=c.CONTAINER, boundDaa=31891))
     require(model["model"] == c.CLASS and model["activeContainerRegistrantBond"] == bond
