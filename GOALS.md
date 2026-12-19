@@ -1,5 +1,9 @@
 # 開発目標
 
+## 2026-12-19 11:14 JST Testnet12 DNS
+
+seeder1・3 の名前解決を復旧。採掘認可は別途追跡する。
+
 **12月19日**　[IBMへの転送と採掘候補の読取](docs/maintenance/testnet12-mad2-first-1217.md#probe662)。隔離65件合格。IBM単体DAA 32,302、公開登録未実施。
 
 **12月19日**　[退避後の候補を管理端末とIBMで照合](docs/maintenance/testnet12-mad2-first-1217.md#handover659)。隔離60件合格。候補受領まで。公開退避と登録は未実施。
