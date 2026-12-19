@@ -1,5 +1,14 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+<a id="traffic636"></a>
+### 12月19日 10:13 JST　公開4台の合流と検証席の準備取引
+
+[4台の履歴](../evidence/palw/testnet12-fence-30835-rc1/tb1-rc3-room-636.json)は選択DAA 32,280、Blue 131,340で一致。委員未登録・認可0/7。前回の32,259から42区間、Blue増分44。32,260と32,273で側枝Heartbeatが合流し、選択親との時刻差は各2、48ミリ秒。時刻差だけでは発生原因を断定できない。
+
+[本文分類](../../scripts/ops/testnet12_tb1_readiness_traffic.py)で[追加区間](../evidence/palw/testnet12-fence-30835-rc1/tb1-traffic-636.json)を照合。選択枝10ブロックにSeatReadinessProvedV2形式がQwen2.5 1.5B A16で8件、SmolLM2 1.7Bで4件。合流側のQwen 1件は別集計。先頭フィールドの分類で、受理や採掘認可の証拠には使わない。
+
+[反復試算](../evidence/palw/testnet12-fence-30835-rc1/tb1-rolling-636.json)では開始位置2、94、316の各末尾までを反復。専用取引とMac実測時間を含め3種類すべてに共通する締切は初代から0。42区間の反復は短い区間で合流が続く仮定で、将来の不成立を意味しない。以前の位置94以降の交互進行の仮定を今回の履歴に適用しない。関連23件合格。公開側は読み取りのみ。
+
 <a id="early635"></a>
 ### 12月19日　TB1の解放前倒しと予約容量
 

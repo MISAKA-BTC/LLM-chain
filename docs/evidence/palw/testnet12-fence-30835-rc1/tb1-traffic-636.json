@@ -1,0 +1,24 @@
+{
+  "edges": 42,
+  "extraBlue": 2,
+  "occupied": 10,
+  "scope": "Selected children and merged Blues after prior tip. Wire prefixes only. No acceptance or mining authorization inferred.",
+  "selected": {
+    "Qwen2.5-1.5B A16 8K": 8,
+    "SmolLM2-1.7B-Instruct": 4
+  },
+  "side": {
+    "Qwen2.5-1.5B A16 8K": 1
+  },
+  "source": "1f83d18b6817efc8c0c31aac26e54c7677a05eea30f2a355571db1655bd1138c",
+  "spans": [
+    32260,
+    32261,
+    32262,
+    32270,
+    32271,
+    32273,
+    32274,
+    32275
+  ]
+}

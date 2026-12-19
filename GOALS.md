@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 10:13 JST**　[公開4台の合流と検証席の準備取引](docs/maintenance/testnet12-palw-sessions-1218.md#traffic636)。DAA 32,280で委員未登録、認可0/7。追加42区間でHeartbeat合流2件。
+
 **12月19日**　[TB1の解放前倒しと予約容量](docs/maintenance/testnet12-palw-sessions-1218.md#early635)。現行期限で早期解放15通りも第3世代の共通候補なし。関連97件合格。
 
 **12月19日**　[TB1第3世代の解放時刻の制約](docs/maintenance/testnet12-palw-sessions-1218.md#release634)。公開履歴2区間の反復では解放を遅らせても共通日程なし。関連96件合格。
