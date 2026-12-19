@@ -1063,12 +1063,24 @@ impl PalwHeartbeatMinerService {
             let active = self.consensus_manager.consensus().unguarded_session();
             session.with_consensus_api_v1(|old| active.with_consensus_api_v1(|new| std::ptr::eq(old, new)))
         };
-        if let Some(epoch) = ordinary_epoch {
-            let current = session.with_consensus_api_v1(|api| {
-                ordinary::current(api, carrier_parent, block.header.direct_parents(), block.header.daa_score, epoch,
-                    || self.consensus_manager.is_current_consensus_v1(api))
-            });
-            if !current {
+        let submission_epoch = ordinary_epoch.or_else(|| publication.as_ref().map(|packet| packet.import_epoch()));
+        // Use the same coherent view before and after journaling and again
+        // after transaction ID refresh. A change during the write leaves the
+        // record intact but prevents submission.
+        let current_t12 = |ready: &kaspa_consensus_core::block::Block| {
+            if !ordinary_t12 {
+                return true;
+            }
+            submission_epoch.is_some_and(|epoch| {
+                session.with_consensus_api_v1(|api| {
+                    ordinary::current(api, carrier_parent, ready.header.direct_parents(), ready.header.daa_score, epoch, || {
+                        self.consensus_manager.is_current_consensus_v1(api)
+                    })
+                })
+            })
+        };
+        if ordinary_t12 && !local_packet {
+            if !current_t12(&block) {
                 mining.clear_cached_template();
                 return Ok(PassOutcomeV1::Superseded);
             }
@@ -1078,13 +1090,6 @@ impl PalwHeartbeatMinerService {
         {
             return Ok(PassOutcomeV1::Superseded);
         }
-        // Preflight can overlap a sibling switch, pruning import or packet
-        // replacement. A superseded attempt must leave both journals untouched.
-        let submission_epoch = if ordinary_t12 {
-            ordinary_epoch.or_else(|| publication.as_ref().map(|packet| packet.import_epoch()))
-        } else {
-            None
-        };
         if let Some(publication) = publication {
             let path = self.local_mad2_path.as_deref().expect("operator packet path");
             // Any local carrier can be withdrawn while the child pointer is
@@ -1099,7 +1104,7 @@ impl PalwHeartbeatMinerService {
                 {
                     return Ok(false);
                 }
-                Ok(same_consensus())
+                Ok(same_consensus() && current_t12(&block))
             };
             if !submitted_child::record_current(path, carrier_parent.as_bytes(), hash.as_bytes(), current, || {
                 publication.record_child(path, carrier_parent, hash)
@@ -1127,15 +1132,7 @@ impl PalwHeartbeatMinerService {
         // the signal, and the pass reads as the shutdown it is.
         // Recheck the immutable carrier after ID recomputation. Keep any
         // one-shot intent sealed even if validation never starts.
-        let submit = self.flow_context.submit_rpc_block_if_current(session, block, |ready| {
-            if !ordinary_t12 {
-                return true;
-            }
-            submission_epoch.is_some_and(|epoch| session.with_consensus_api_v1(|api| {
-                ordinary::current(api, carrier_parent, ready.header.direct_parents(), ready.header.daa_score, epoch,
-                    || self.consensus_manager.is_current_consensus_v1(api))
-            }))
-        });
+        let submit = self.flow_context.submit_rpc_block_if_current(session, block, current_t12);
         let Some(submitted) = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, submit).await
         else {
             return Ok(PassOutcomeV1::Idle);

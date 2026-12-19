@@ -98,6 +98,36 @@ mod tests {
         assert!(!current(&Unknown, tip, &[tip, side], 12, 3, || true));
     }
 
+    #[tokio::test]
+    async fn changed_view_prevents_new_pointer_and_preserves_an_existing_one() {
+        use super::super::submitted_child;
+        use std::cell::Cell;
+        let tip = BlockHash::from_u64_word(1);
+        let api = Reader { generation: AtomicU64::new(9), parents: [tip].into_iter().collect() };
+        for (before, after, sent) in [(13, 12, false), (12, 13, false), (12, 12, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("packet.json");
+            let daa = Cell::new(before);
+            let parent = tip.as_bytes();
+            let child = [4; 64];
+            let permitted = submitted_child::record_current(
+                &path,
+                parent,
+                child,
+                || std::future::ready(Ok(current(&api, tip, &[tip], daa.get(), 3, || true))),
+                || {
+                    submitted_child::write(&path, parent, child)?;
+                    daa.set(after);
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(permitted, sent);
+            assert_eq!(submitted_child::read(&path, parent).unwrap(), (before == 12).then_some(child));
+        }
+    }
+
     #[test]
     fn side_parent_arriving_in_the_winning_window_escapes_periodic_polling() {
         use super::super::{GrindOutcomeV1, grind_nonce_windows_v1};
