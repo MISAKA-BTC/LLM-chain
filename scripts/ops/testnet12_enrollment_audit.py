@@ -129,6 +129,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
     prior_inventory = prior_tips(before)
     cut = frontier(peer, sink)
     bodies, known, commitments = {}, set(), {}
+    source_ids = {}
 
     def body(key):
         require(digest64(key), "invalid block")
@@ -137,6 +138,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
             block = c.block(peer, key, True)
             require(block["header"]["hash"] == block["verboseData"]["hash"] == key, "wrong body")
             leaves = []
+            source_ids[key] = set()
             for tx in block["transactions"]:
                 txid, signed = transaction_hash(tx, identifier=True), transaction_hash(tx)
                 meta = tx["verboseData"]
@@ -147,6 +149,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
                             for i in tx["inputs"]), "conflicting fee input")
                 require(tx["subnetworkId"] != "4b" + "00"*19 or not bytes.fromhex(tx["payload"]).startswith(
                         (b"MAD2AU01", b"MAD2BD01")), "other enrollment in examined history")
+                source_ids[key].add(txid)
                 leaves.append(bytes.fromhex(signed))
             require(root(leaves, BODY).hex() == block["header"]["hashMerkleRoot"], "body commitment")
             if key in prior_inventory:
@@ -169,7 +172,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
         # merge lists are not checked again by the loop. Bind both lists
         # in the same order used by the rolling trail, including colors.
         _, view, _ = bodies[key]
-        return sha256(canonical(["T12/enrollment/checkpoint/v3", commitments[key],
+        return sha256(canonical(["T12/enrollment/checkpoint/v4", commitments[key],
                                  view["mergeSetBluesHashes"], view["mergeSetRedsHashes"]])).hexdigest()
 
     # A prefix comes only from the controller's independently pinned four-peer
@@ -214,6 +217,12 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
                              and dispatch.gate.uint(origin.get("blueScore"))
                              and meta["blueScore"] < origin["blueScore"])), "unlisted merge ancestor")
                 earlier.add(ancestor)
+            # The chained root authenticates IDs, not the locations of
+            # their bodies. Siblings can carry an identical transaction.
+            missing = set(accepted)
+            for source in blues + reds:
+                missing.difference_update(source_ids[source])
+            require(not missing, "accepted ID without a verified merge source")
             chain = sha256(canonical([chain, commitments[key], accepted,
                                       [commitments[h] for h in blues], [commitments[h] for h in reds]])).hexdigest()
             prior, cursor = current, key

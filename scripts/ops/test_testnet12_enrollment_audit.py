@@ -26,6 +26,9 @@ class Audit(TestCase):
             self.dag if m == "getBlockDagInfo" else fixture.rpc(m, *args))
         for i in (1, 2, 3):
             ids = fixture.pages[h(i)]["acceptedTransactionIds"][0]["acceptedTransactionIds"]
+            ids[:] = [fixture.blocks[h(i)]["transactions"][0]["verboseData"]["transactionId"]]
+            if i == 2:
+                ids.append(fixture.id)
             parent = fixture.blocks[h(i)]["header"]["acceptedIdMerkleRoot"]
             fixture.blocks[h(i+1)]["header"]["acceptedIdMerkleRoot"] = audit.chained(parent, ids)
 
@@ -77,28 +80,29 @@ class Audit(TestCase):
 
     def test_long_path_preserves_each_segment_budget(self):
         parent = h(4)
+        carried = self.chain.blocks[parent]["transactions"][0]["verboseData"]["transactionId"]
         for n in range(5, 525):
             key = f"{n:0128x}"
             block = self.chain.blocks[key] = deepcopy(self.chain.blocks[h(4)])
             block["header"].update(hash=key, parentsByLevel=[[parent]], daaScore=31900+n,
                                    acceptedIdMerkleRoot=audit.chained(
-                                       self.chain.blocks[parent]["header"]["acceptedIdMerkleRoot"], [h(99)]))
+                                       self.chain.blocks[parent]["header"]["acceptedIdMerkleRoot"], [carried]))
             block["verboseData"].update(hash=key, selectedParentHash=parent, mergeSetBluesHashes=[parent])
             block["transactions"][0]["verboseData"]["blockHash"] = key
             self.chain.pages[parent] = dict(removedChainBlockHashes=[], addedChainBlockHashes=[key],
-                acceptedTransactionIds=[dict(acceptingBlockHash=key, acceptedTransactionIds=[h(99)])])
+                acceptedTransactionIds=[dict(acceptingBlockHash=key, acceptedTransactionIds=[carried])])
             parent = key
         self.assertRaisesRegex(ValueError, "body budget", self.segment, parent)
         for cut in (128, 384):
             row = self.segment(parent, self.segment(f"{cut:0128x}"))
-            self.assertEqual((row["edges"], row["bodies"], row["acceptedIdsChecked"]), (523, 525, 525))
+            self.assertEqual((row["edges"], row["bodies"], row["acceptedIdsChecked"]), (523, 525, 524))
             if cut == 128:
                 expected = row["chainSha256"]
             self.assertEqual(row["chainSha256"], expected)
 
     def test_absence_including_merged_bodies_is_not_a_retry(self):
         row = self.scan()
-        self.assertEqual((row["edges"], row["bodies"], row["acceptedIdsChecked"]), (3, 5, 5))
+        self.assertEqual((row["edges"], row["bodies"], row["acceptedIdsChecked"]), (3, 5, 4))
         self.assertFalse(row["resendAuthorized"])
 
     def test_reject_acceptance_or_any_copy_including_merge_or_tip(self):
@@ -106,6 +110,16 @@ class Audit(TestCase):
         self.assertRaisesRegex(ValueError, "inclusion", self.scan, signed=self.chain.digest)
         self.assertRaisesRegex(ValueError, "inclusion", self.scan,
                                signed=self.chain.blocks[h(4)]["header"]["hashMerkleRoot"])
+
+    def test_consistent_root_cannot_substitute_for_missing_source(self):
+        prefix = self.segment(h(3))
+        ids = self.chain.pages[h(3)]["acceptedTransactionIds"][0]["acceptedTransactionIds"]
+        # The accepting child's own transaction cannot explain this edge.
+        ids[:] = [self.chain.blocks[h(4)]["transactions"][0]["verboseData"]["transactionId"]]
+        self.chain.blocks[h(4)]["header"]["acceptedIdMerkleRoot"] = audit.chained(
+            self.chain.blocks[h(3)]["header"]["acceptedIdMerkleRoot"], ids)
+        self.assertRaisesRegex(ValueError, "without a verified", self.segment, h(4))
+        self.assertRaisesRegex(ValueError, "without a verified", self.segment, h(4), prefix)
 
     def test_broken_path_and_changed_merkle_roots(self):
         self.chain.blocks[h(2)]["header"]["acceptedIdMerkleRoot"] = h(87)
