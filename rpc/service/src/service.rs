@@ -5175,7 +5175,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                         })
                     }
                     Ok(None) if params.palw_tb1_common_roles_active_at(now_daa) => {
-                        match session.spawn_blocking(move |api| api.palw_tb1_common_initial_recovery(tip)).await {
+                        match session.clone().spawn_blocking(move |api| api.palw_tb1_common_initial_recovery(tip)).await {
                             Ok(Some(row)) => serde_json::json!({
                                 "state":"authorized", "profile":"commonBondDuties", "authorizationBlock":row.block,
                                 "assignment":row.terms.assignment(), "generation":row.terms.generation,
