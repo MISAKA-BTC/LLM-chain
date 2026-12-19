@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日**　[Heartbeatの送信記録前後に選択状態を再確認](docs/maintenance/testnet12-mad2-first-1217.md#guard641)。e7c4b6f377は未配備。2構成の型検査と関連35件合格。
+
 **12月19日**　[Heartbeat検証投入直前の親再確認](docs/maintenance/testnet12-mad2-first-1217.md#guard640)。2754d6de68は未配備。2構成の型検査、関連34件と模擬3条件合格。
 
 **12月19日 10:25:41 JST**　[初回委員登録と検証席の準備取引の受理IDを照合](docs/maintenance/testnet12-mad2-first-1217.md#sources639)。公開4台の選択DAA 32,285で委員未登録、認可0/7。
