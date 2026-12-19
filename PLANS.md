@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 09:45:05 JST**　[初回登録の合流元の親を再検査](docs/maintenance/testnet12-mad2-first-1217.md#merge620)。公開4台の選択DAA 32,270で委員未登録、認可0/7。
+
 **12月19日 09:42:33 JST**　[初回登録の履歴と受理IDを再照合](docs/maintenance/testnet12-mad2-first-1217.md#receipt619)。公開4台の選択DAA 32,269で対象2取引未観測。委員未登録・認可0/7。
 
 **12月19日 09:39:10 JST**　[SmolLM2配賦前の資金照合](docs/maintenance/testnet12-palw-sessions-1218.md#capital616)。公開4台で選択DAA 32,268、未配賦、認可0/7。

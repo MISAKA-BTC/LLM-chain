@@ -1,5 +1,12 @@
 # Testnet12 初回委員登録の復旧判定
 
+<a id="merge620"></a>
+### 12月19日 09:45:05 JST　初回登録の合流元の親を再検査
+
+9ae54db2ecの[履歴検査](../../scripts/ops/testnet12_enrollment_audit.py)は、直接親の先にある中間ブロックだけが合流一覧から欠落する場合を検出する。合流一覧外の親が既読の過去に含まれず選択枝上の先行ブロックとも照合できない場合は停止。旧チェックポイントを無効化。修正前に見落としを再現し、修正後は関連39件成功。
+
+[元の親からの4台再検査](../evidence/palw/testnet12-fence-30835-rc1/mad2-frontier-620.json)は選択DAA 32,270、298区間、本文303件、受理ID 375件で対象2取引との一致なし。未観測の枝は未判定。[RC3の受付](../../kaspad/src/palw_heartbeat_miner/local_mad2.rs)には元の親との一致が必要で、確定点の進行では条件を満たせない。[CLIの原本](../../misaka/apps/cli/src/paid_submission/mad2_first_journal.rs)と手数料予約を保全。再署名・再送なし。
+
 <a id="receipt619"></a>
 ### 12月19日 09:42:33 JST　初回登録の履歴と受理IDを再照合
 
