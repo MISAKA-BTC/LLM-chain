@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日**　[TB1初回引継ぎの固定間隔を検査](docs/maintenance/testnet12-palw-sessions-1218.md#calendar633)。7種類の候補を照合し関連95件合格。第3世代の共通日程は未解決。
+
 **12月19日**　[SmolLM2の4世代の日程試算](docs/maintenance/testnet12-palw-sessions-1218.md#rolling632)。2履歴共通の候補は第2世代まで139通り、第3世代まで0通り。関連78件合格。
 
 **12月19日 10:03:24 JST**　[初回登録の手数料予約を照合](docs/maintenance/testnet12-mad2-first-1217.md#fees631)。4台の選択DAA 32,276で初回登録未成立、認可0/7。

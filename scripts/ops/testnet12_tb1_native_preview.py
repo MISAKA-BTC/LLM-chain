@@ -133,6 +133,43 @@ def schedule(mode, anchor, candidate, bindings, trials):
     return proposal, terms, bytes(opening)
 
 
+def fixed_calendar(body, opening, candidate, schedule_hash):
+    """Decode the key-bound recovery. Only project a uniform first transition.
+
+    ScheduleOpening::next fixes the stride *after* the first successor.
+    A distinct first transition would need its own timing simulation.
+    """
+    require(len(body) == 1708 and len(opening) == 400, "wrong calendar size")
+    stride, service = struct.unpack_from("<QQ", opening, 384)
+    daa, blue = candidate["daa"], candidate["blue"]
+    # body_for: genesis, ruleset, predecessor, epoch, anchor, request bounds,
+    # first plan (suite, roster, three rounds), suite, schedule and duty terms.
+    start = 64 + 32 + 64 + 8 + 64
+    plan = start + 16
+    terms = plan + 512 + 128
+    require(stride > 0 and service == 368 and struct.unpack_from("<QQ", body, start) == (daa, daa+16)
+            and struct.unpack_from("<QQ", body, terms) == (daa+16, daa+service),
+            "nonuniform recovery calendar")
+    commitment = recovery.hash_bytes("MISAKA/TB1/common-role/rolling-schedule/v1", opening)
+    require(commitment.hex() == schedule_hash, "different successor opening")
+    encoded = bytes.fromhex(SUITE) + commitment + struct.pack(
+        "<4QI", daa+service, daa+2*service, daa+2*service+144, EXPOSURE, MAXIMUM)
+    role = recovery.hash_bytes("MISAKA/TB1/common-role/terms/v1", encoded)
+    require(body[plan+512-64:plan+512] == role, "different committed ROLE terms")
+    rounds = {}
+    for i, purpose in enumerate(("EXEC", "PANEL", "ROLE")):
+        offset = plan + 128 + 128*i
+        *cuts, release, expiry = struct.unpack_from("<8Q", body, offset)
+        policy = body[offset+64:offset+128]
+        if purpose == "ROLE":
+            policy = bytes(64)
+        expected = struct.pack("<8Q", *(x+stride for x in cuts), release+service, expiry+service) + policy
+        require(opening[128*i:128*(i+1)] == expected, "nonuniform first successor")
+        rounds[purpose] = dict(vssAndFreezeBlue=[x-blue for x in cuts],
+                               releaseFromDaa=release-daa, deadlineExclusiveDaa=expiry-daa)
+    return rounds, (stride, service)
+
+
 def _prepare(mode, point, candidate, anchor, resources):
     check_candidate(candidate, point, candidate["palwStateRoot"], point["virtualDaa"])
     manifest, bindings, profile, trials = resources
@@ -140,6 +177,7 @@ def _prepare(mode, point, candidate, anchor, resources):
     release = struct.unpack_from("<Q", manifest, 64+4*2592+6*8)[0]
     body = recovery.body_for(proposal, release) + b"".join(bytes.fromhex(r["keyCommitment"]) for r in bindings)
     require(len(body) == 1708, "wrong key-bound recovery size")
+    fixed_calendar(body, opening, candidate, terms["next_schedule"])
     recovery.check_public_carriers(profile, proposal)
     single = recovery.single_assignment_capacity(profile, proposal)
     duty = recovery.public_paid_duty(RULES)

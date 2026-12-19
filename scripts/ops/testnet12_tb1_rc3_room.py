@@ -39,13 +39,8 @@ def fixed_preview(receipt, point, boundary, baseline, identity, mode):
             and receipt["network"] == "testnet-12" and receipt["execPolicy"] == native.EXEC
             and receipt["illustrativeExposureSompi"] == native.EXPOSURE and receipt["maxCandidates"] == native.MAXIMUM,
             "different preview assignment or terms")
-    if mode in (native.LATE_EXEC, native.MERGE_EXEC):
-        rounds = native.late_exec_rounds()
-    elif mode == native.PACE:
-        rounds = native.pace_rounds(resources[3])
-    else:
-        rounds = native.window_rounds() if mode == native.WINDOW else native.compact_rounds()
-    return rounds, struct.unpack_from("<QQ", opening, 384), resources[2]
+    rounds, handover = native.fixed_calendar(body, opening, candidate, result["firstSuccessor"])
+    return rounds, handover, resources[2]
 
 
 def repeat_scores(rows, service, generations):

@@ -148,3 +148,35 @@ class Native(TestCase):
             report = p.collect(list("abc"))
             self.assertTrue(report["previewOnly"])
             self.assertFalse(report["adopted"] or report["signingAuthorized"] or report["submitted"])
+
+    def test_first_transition_is_decoded_from_both_packets(self):
+        for mode in (*p.MODES, p.PACE, p.COMPACT, p.WINDOW, p.LATE_EXEC, p.MERGE_EXEC):
+            report, body, opening = p._prepare(mode, POINT, CANDIDATE, ANCHOR, self.resources)
+            commitment = report["firstSuccessor"]
+            plan, stride = p.fixed_calendar(body, opening, CANDIDATE, commitment)
+            self.assertEqual(stride[1], 368)
+            if mode in (p.LATE_EXEC, p.MERGE_EXEC):
+                self.assertEqual(plan, p.late_exec_rounds())
+                self.assertEqual(stride[0], 744 if mode == p.MERGE_EXEC else 736)
+            with self.assertRaisesRegex(ValueError, "different successor opening"):
+                p.fixed_calendar(
+                    body, opening, CANDIDATE, "00"*64)
+
+    def test_recommitted_asymmetric_first_transition_cannot_use_uniform_replay(self):
+        import struct
+        _, body, opening = p._prepare(p.LATE_EXEC, POINT, CANDIDATE, ANCHOR, self.resources)
+        proposal, terms, _ = p.schedule(p.LATE_EXEC, ANCHOR, CANDIDATE, self.resources[1], self.resources[3])
+        old = bytes.fromhex(proposal["rounds"]["ROLE"]["freezePolicy"])
+        self.assertEqual(body.count(old), 1)
+        for offset in (0, 128+48, 256+56, 384):
+            changed = bytearray(opening)
+            changed[offset] ^= 1
+            commitment = p.recovery.hash_bytes("MISAKA/TB1/common-role/rolling-schedule/v1", changed)
+            encoded = bytes.fromhex(terms["next_suite"]) + commitment + struct.pack(
+                "<4QI", *(terms[k] for k in ("service_from_daa", "service_until_exclusive",
+                                              "evidence_until_exclusive", "exposure_sompi", "max_candidates")))
+            policy = p.recovery.hash_bytes("MISAKA/TB1/common-role/terms/v1", encoded)
+            with self.assertRaisesRegex(ValueError, "different committed ROLE terms"):
+                p.fixed_calendar(body, changed, CANDIDATE, commitment.hex())
+            with self.assertRaisesRegex(ValueError, "nonuniform first successor"):
+                p.fixed_calendar(body.replace(old, policy), changed, CANDIDATE, commitment.hex())
