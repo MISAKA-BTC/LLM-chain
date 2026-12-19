@@ -136,6 +136,11 @@ def peer_response(host, result):
     return document(result.stdout)
 
 
+def history_scope(stage, services, models, req, hashes, mailbox, before, operations, data):
+    return sha256(canonical(["T12/enrollment/audit/v1", stage, services, models, req, hashes, mailbox,
+                             sha256(before).hexdigest(), operations, sha256(data).hexdigest()])).hexdigest()
+
+
 def restart_scope(services, custody, req, mailbox, prior, trusted, scope):
     """Permit a single transition from the independently pinned pre-stop receipt."""
     old, held = custody["issuer"], custody["withdrawal"]
@@ -167,7 +172,7 @@ def restart_scope(services, custody, req, mailbox, prior, trusted, scope):
 
 
 def collect(db, stage, services, policies, models, checkpoint, packet, *, sessions, before, operations, auditor,
-            prior_receipt=None, trusted_sha256=None, review_candidate=False, custody=None):
+            prior_receipt=None, trusted_sha256=None, review_candidate=False, custody=None, from_history=False):
     """Run one read per authenticated host. Do not accept an incomplete or changing observation."""
     require(set(sessions) == set(HOSTS) and all(sessions.values()) and len({s[-1] for s in sessions.values()}) == 4,
             "need four independent SSH sessions")
@@ -197,9 +202,18 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
     with d.fee_writer(db, preparing=True):
         req, hashes, mailbox = read()
         require((prior_receipt is None) == (trusted_sha256 is None), "incomplete receipt pin")
-        scope = sha256(canonical(["T12/enrollment/audit/v1", stage, original, models, req, hashes, mailbox,
-                                  sha256(before).hexdigest(), operations, sha256(data).hexdigest()])).hexdigest()
-        previous = scope
+        def scope_of(bundle):
+            return history_scope(stage, original, models, req, hashes, mailbox, before, operations, bundle)
+
+        scope = previous = scope_of(data)
+        # A busy specialized slot can outlast the time needed for hundreds of
+        # historical RPCs. Rebuild the exact history-only bundle from the same
+        # pinned sources. Only the current tip gets a fresh candidate review.
+        require(type(from_history) is bool, "invalid history mode")
+        if from_history:
+            require(review_candidate and custody is None and prior_receipt is not None,
+                    "expected unheld history before candidate review")
+            previous = scope_of(archive(operations, auditor, review_candidate=False))
         if custody is not None:
             previous, scope = restart_scope(services, custody, req, mailbox, prior_receipt, trusted_sha256, scope)
         prefix = None if prior_receipt is None else checkpoint_trail(

@@ -15,6 +15,7 @@ class Custody(TestCase):
         f = self.f = fixture.Dispatch()
         self.addCleanup(f.doCleanups)
         f.setUp()
+        f.expected["service"]["generationSha256"] = "aa"*32
         f.publish()
         self.req = d.document(f.calls[0])
         self.hold = f.base/custody.HOLD
@@ -40,7 +41,7 @@ class Custody(TestCase):
     def run_hold(self, execute=True):
         raw = d.canonical(self.r)
         return custody.withdraw(self.f.stage, self.f.expected, self.req, raw, digest=sha256(raw).hexdigest(),
-                                scope="11"*32, stop=self.stop, execute=execute)
+                                scope=self.r["scopeSha256"], stop=self.stop, execute=execute)
 
     def test_partial_hold_blocks_inbox_even_without_other_records(self):
         from tempfile import TemporaryDirectory
@@ -146,3 +147,65 @@ class Custody(TestCase):
             self.assertRaisesRegex(ValueError,"restart",transition,services)
         with patch.dict(hold,firstSelectedChild="17"*64):
             self.assertRaisesRegex(ValueError,"anchors",transition,services)
+
+    def test_four_peer_reader_resumes_only_from_pinned_hold(self):
+        from copy import deepcopy
+        from types import SimpleNamespace
+        import testnet12_enrollment_reader as reader
+        import testnet12_enrollment_review as review
+        f = self.f
+        fleet = deepcopy(f.live["serviceObservations"])
+        archive, before = b"fixture", b"tips"
+        self.r["scopeSha256"] = sha256(d.canonical([
+            "T12/enrollment/audit/v1",f.stage,fleet,[],self.req,f.hashes,self.r["seal"]["mailboxSha256"],
+            sha256(before).hexdigest(),"ops",sha256(archive).hexdigest()])).hexdigest()
+        raw = d.canonical(self.r)
+        original_fleet = deepcopy(fleet)
+        held = self.run_hold()
+        fleet[f.expected["unit"]]["service"].update(generationSha256="bb"*32, peer="restarted")
+        context = dict(issuer=f.expected,withdrawal=held)
+        live = deepcopy(self.r["result"])
+        live["trail"]["segmentStart"] = live["tip"]
+        def execute(command, *, input, **kwargs):
+            host = command[0]
+            request = d.document(input[len(archive):])
+            self.assertEqual(request["prefix"]["tip"], live["tip"])
+            self.assertEqual(request["custody"], context if host=="IBM" else None)
+            self.assertEqual(request["policy"][4],fleet[d.UNITS[host]])
+            seal = None
+            if host=="IBM":
+                with d.issuer_lock():
+                    seal = custody.audit.installed(f.stage,f.expected,self.req,withdrawal=held)
+            out = dict(result=live,priorTips=[],seal=seal)
+            return SimpleNamespace(returncode=0,stdout=d.canonical(out))
+        self.enterContext(patch.object(reader,"archive",return_value=archive))
+        self.enterContext(patch.object(reader.transport,"command",return_value="read-only"))
+        self.enterContext(patch.object(reader.audit,"prior_tips",return_value={"old":{}}))
+        self.enterContext(patch.object(reader.subprocess,"run",side_effect=execute))
+        self.enterContext(patch.object(review,"reconcile",return_value=self.r["candidateReview"]))
+        def collect(prior):
+            return reader.collect(f.db,f.stage,fleet,{u:{} for u in fleet},[],f.cp,f.packet,
+                                  sessions={h:[h] for h in d.UNITS},before=before,operations="ops",auditor="reader",
+                                  prior_receipt=prior,trusted_sha256=sha256(prior).hexdigest(),
+                                  review_candidate=True,custody=context)
+        result = collect(raw)
+        self.assertFalse(result["resendAuthorized"])
+        self.assertEqual(result["withdrawalSha256"],sha256(d.canonical(held)).hexdigest())
+        self.assertNotEqual(result["scopeSha256"],self.r["scopeSha256"])
+        self.assertEqual(collect(d.canonical(result))["scopeSha256"],result["scopeSha256"])
+        with patch.dict(self.r["candidateReview"]["finality"],firstChildStable=False):
+            self.assertRaisesRegex(ValueError,"lost pre-stop",collect,raw)
+
+        # A history-only receipt cannot become a candidate review without a
+        # fresh four-peer call. Exercise this independently of the restart.
+        def upgrade(bundle):
+            with patch.object(reader, "archive", side_effect=lambda *a,review_candidate: b"review" if review_candidate else bundle):
+                return reader.collect(f.db,f.stage,original_fleet,{u:{} for u in fleet},[],f.cp,f.packet,
+                                      sessions={h:[h] for h in d.UNITS},before=before,operations="ops",auditor="reader",
+                                      prior_receipt=raw,trusted_sha256=sha256(raw).hexdigest(),
+                                      review_candidate=True,from_history=True)
+        with patch.object(reader.subprocess,"run",side_effect=RuntimeError("fresh peer read")) as remote:
+            self.assertRaisesRegex(ValueError,"ineligible history",upgrade,b"different history code")
+            remote.assert_not_called()
+            self.assertRaisesRegex(RuntimeError,"fresh peer read",upgrade,archive)
+            self.assertTrue(remote.called)
