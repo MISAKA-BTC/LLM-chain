@@ -55,6 +55,23 @@ def reservation(db, stage, expected, checkpoint, packet):
     return req, hashes, sha256(canonical(envelope)).hexdigest()
 
 
+def reconstruct_issuance(stage, launch_observation, checkpoint, req, parents):
+    """Rebuild the lost in-memory point from the original startup and four selected parent reads.
+
+    Only issuance() can match it against the retained digest. It is not a live service observation.
+    """
+    from testnet12_mad2_owners import signing_point
+    original = signing_point(stage, launch_observation)
+    require(set(parents) == set(HOSTS) and all(same(row, parents["IBM"]) for row in parents.values()),
+            "inconsistent original parent")
+    parent = parents["IBM"]
+    require(parent["block"] == checkpoint["parent"] and parent["daa"] == checkpoint["parentDaa"]
+            and parent["blue"] < checkpoint["blue"] and original["stage"] == req["stageId"]
+            and all(same(checkpoint[k], v) for k, v in req["point"].items())
+            and checkpoint["daa"] <= req["virtual"] < req["deadlineExclusive"], "wrong issuance checkpoint")
+    return dict(original, tip=checkpoint["block"], checkpoint=checkpoint, virtual=req["virtual"], parent=parent)
+
+
 def issuance(db, stage, services, checkpoint, packet, req, point):
     """Match the one retained owner request to the exact companion checked by review.verify_owners."""
     from review_smol_committee_terms import consent_messages
@@ -196,8 +213,10 @@ def restart_scope(services, custody, req, mailbox, prior, trusted, scope):
             and held["scopeSha256"] == scope and prior is not None and sha256(prior).hexdigest() == trusted,
             "different custody receipt")
     after = sha256(canonical(["T12/enrollment/held/v1", scope, current, held])).hexdigest()
+    record = document(prior)
+    require(record.get("issuanceSha256") == held["issuanceSha256"], "different pre-stop owner request")
     if trusted == held["receiptSha256"]:
-        record = document(prior)
+        require("withdrawalSha256" not in record, "expected pre-stop receipt")
         anchors = record["candidateReview"]["finality"]
         require(anchors["originStable"] is True and anchors["firstChildStable"] is True
                 and anchors["origin"] == held["origin"] == req["point"]["block"]
@@ -205,6 +224,7 @@ def restart_scope(services, custody, req, mailbox, prior, trusted, scope):
                 and anchors["point"] == held["reviewedTip"] == record["result"]["tip"],
                 "different pre-stop anchors")
         return scope, after
+    require(record.get("withdrawalSha256") == sha256(canonical(held)).hexdigest(), "different previous withdrawal")
     return after, after
 
 
@@ -255,6 +275,7 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
                     "expected unheld history before candidate review")
             previous = scope_of(archive(operations, auditor, review_candidate=False))
         if custody is not None:
+            require(custody["withdrawal"]["issuanceSha256"] == intent, "changed retained owner intent")
             previous, scope = restart_scope(services, custody, req, mailbox, prior_receipt, trusted_sha256, scope)
         prefix = None if prior_receipt is None else checkpoint_trail(
             prior_receipt, trusted_sha256, previous, checkpoint["block"], hashes, mailbox)

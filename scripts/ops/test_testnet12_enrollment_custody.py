@@ -34,7 +34,7 @@ class Custody(TestCase):
         review = dict(point=point, finality=anchors, verifiedOwnerConsents=4, resendAuthorized=False,
                       signedPairReissued=False, submissionConfirmed=False, acceptanceConfirmed=False,
                       originalParentMatches=False)
-        self.r = dict(services=4, result=live, seal=seal, scopeSha256="11"*32, candidateReview=review,
+        self.r = dict(services=4, issuanceSha256="13"*32, result=live, seal=seal, scopeSha256="11"*32, candidateReview=review,
                       originalDaa=f.cp["daa"], deadlineExclusive=self.req["deadlineExclusive"],
                       feesSompi=self.req["fees"], priorTipsByHost={h:[] for h in d.UNITS}, resendAuthorized=False)
 
@@ -71,7 +71,8 @@ class Custody(TestCase):
 
     def test_no_clearance_from_parent_alone_or_stale_inputs(self):
         v = self.r["candidateReview"]
-        for row,key,value in [(v["finality"],"firstChildStable",False), (v,"submissionConfirmed",True),
+        for row,key,value in [(self.r,"issuanceSha256",None), (self.r,"withdrawalSha256","aa"*32),
+                              (v["finality"],"firstChildStable",False), (v,"submissionConfirmed",True),
                               (self.r["result"],"inputSha256","22"*32), (self.r,"services",3),
                               (self.r["result"],"virtualDaa",self.req["deadlineExclusive"])]:
             with self.subTest(key=key), patch.dict(row,{key:value}):
@@ -138,7 +139,12 @@ class Custody(TestCase):
         before,after = transition(services)
         self.assertNotEqual(before,after)
         self.assertEqual(before,self.r["scopeSha256"])
-        self.assertEqual(transition(services,d.canonical(dict(self.r,scopeSha256=after))),(after,after))
+        later = dict(self.r,scopeSha256=after,withdrawalSha256=sha256(d.canonical(hold)).hexdigest())
+        self.assertEqual(transition(services,d.canonical(later)),(after,after))
+        with patch.dict(later,withdrawalSha256="ff"*32):
+            self.assertRaisesRegex(ValueError,"previous withdrawal",transition,services,d.canonical(later))
+        with patch.dict(later,issuanceSha256="aa"*32):
+            self.assertRaisesRegex(ValueError,"pre-stop owner",transition,services,d.canonical(later))
         for key,value in [("generationSha256","aa"*32),("peer","seat5"),("appdirSha256","11"*32),("importEpoch",2)]:
             changed = deepcopy(services)
             changed[old["unit"]]["service"][key] = value
@@ -159,13 +165,20 @@ class Custody(TestCase):
         self.r["scopeSha256"] = sha256(d.canonical([
             "T12/enrollment/audit/v1",f.stage,fleet,[],self.req,f.hashes,self.r["seal"]["mailboxSha256"],
             sha256(before).hexdigest(),"ops",sha256(archive).hexdigest()])).hexdigest()
-        raw = d.canonical(self.r)
         original_fleet = deepcopy(fleet)
         point = d.signing_point(f.stage,f.live)
+        parents = {h:deepcopy(point["parent"]) for h in d.UNITS}
+        restored = reader.reconstruct_issuance(f.stage, f.live, f.cp, self.req, parents)
+        self.assertEqual(restored, point)
+        with patch.dict(parents["seat7"],blue=0):
+            self.assertRaisesRegex(ValueError,"inconsistent original parent",reader.reconstruct_issuance,
+                                   f.stage, f.live, f.cp, self.req, parents)
         original_path = f.db.with_name(f"{f.db.name}.first-issue-{f.tip}-{point['virtual']}.json")
         request = dict(stage=f.stage, owners=f.replies, tip=f.tip, virtual=point["virtual"],
                        parent=f.parent, commitment=f.cp["palwCommitment"])
         record = dict(request=request, pointSha256=sha256(d.canonical(point)).hexdigest())
+        self.r["issuanceSha256"] = sha256(d.canonical(record)).hexdigest()
+        raw = d.canonical(self.r)
         d.exclusive(original_path,record)
         held = self.run_hold()
         fleet[f.expected["unit"]]["service"].update(generationSha256="bb"*32, peer="restarted")

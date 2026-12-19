@@ -38,7 +38,10 @@ def evidence(raw, digest, scope, req, seal):
             and audit.digest64(anchors["parentFinalityPoint"])
             and anchors["parentFinalityPoint"] not in (origin, trail["tip"]),
             "original enrollment branch not settled")
-    return dict(version=1, stageId=req["stageId"], requestSha256=sha256(canonical(req)).hexdigest(),
+    issuance = record.get("issuanceSha256")
+    require(isinstance(issuance, str) and len(issuance) == 64 and bytes.fromhex(issuance).hex() == issuance
+            and int(issuance, 16) and "withdrawalSha256" not in record, "missing original issuance review")
+    return dict(version=1, issuanceSha256=issuance, stageId=req["stageId"], requestSha256=sha256(canonical(req)).hexdigest(),
                 receiptSha256=digest, scopeSha256=scope, mailboxSha256=seal["mailboxSha256"],
                 origin=origin, firstSelectedChild=trail["firstSelectedChild"], reviewedTip=trail["tip"],
                 resendAuthorized=False, releaseFees=False)
