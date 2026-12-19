@@ -71,7 +71,7 @@ def native(peer, stage, req, expected, profile, cp, signed):
     return sha256(canonical(report)).hexdigest()
 
 
-def observe(peer, host, stage, req, expected, profile, cp, edge, owners):
+def observe(peer, host, stage, req, expected, profile, cp, edge, owners, coins):
     """Called inside check_peer's pinned service, frontier and issuer checks."""
     require(cp["block"] == edge["sink"] != req["point"]["block"]
             and req["point"]["daa"] <= cp["daa"] <= edge["virtualDaa"] < req["deadlineExclusive"],
@@ -87,6 +87,11 @@ def observe(peer, host, stage, req, expected, profile, cp, edge, owners):
 
     first = sample()
     review = native(peer, stage, req, expected, profile, cp, signed) if signed is not None else None
+    # The mempool and address index can move without a new selected
+    # block. Repeat the lock, pending-spend and outpoint checks inside
+    # the candidate samples, including on peers without the issuer CLI.
+    current = d.check_inputs(peer, cp, edge["virtualDaa"], d.MATURITY_DAA)
+    require(same(coins, current), "enrollment fee inputs changed during review")
     require(same(first, sample()), "enrollment candidate changed during review")
     return dict(candidate=first, keys=[k.hex() for k in owners], report=review,
                 point={k: cp[k] for k in ("block", "parent", "daa", "parentDaa", "blue")})

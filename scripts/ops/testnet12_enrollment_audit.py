@@ -288,7 +288,7 @@ def check_peer(host, stage, req, hashes, expected, policy, models, before=None, 
             coins = dispatch.check_inputs(peer, cp, edge["virtualDaa"], dispatch.MATURITY_DAA)
             if review_candidate:
                 import testnet12_enrollment_review
-                review = testnet12_enrollment_review.observe(peer, host, stage, req, expected, profile, cp, edge, owners)
+                review = testnet12_enrollment_review.observe(peer, host, stage, req, expected, profile, cp, edge, owners, coins)
             require(len(owners) == 4 and len(coins) == 2 and same(identity(peer), node)
                     and same(boundary(peer), edge), "unstable enrollment evidence")
             result = dict(tip=tip, selectedDaa=cp["daa"], virtualDaa=edge["virtualDaa"], phase=status["history"]["phase"],

@@ -34,7 +34,7 @@ class LaterReview(TestCase):
     def observe(self, host="IBM"):
         f = self.f
         return review.observe(f.rpc, host, f.stage, self.req, f.expected, f.root/"profile.json",
-                              self.cp, self.edge, self.owners)
+                              self.cp, self.edge, self.owners, dict(primary=True, companion=True))
 
     def peers(self):
         return {h:dict(review=deepcopy(self.observe(h))) for h in HOSTS}
@@ -53,6 +53,23 @@ class LaterReview(TestCase):
         self.assertEqual(self.f.cli.call_count, 1)
         self.assertIn("review-mad2-enrollment", self.f.cli.call_args.args[0])
         self.assertNotIn("keys", result)
+
+    def test_same_tip_fee_change_on_any_peer_invalidates_review(self):
+        for host in HOSTS:
+            for updated in (dict(primary=True), dict(primary=False, companion=True),
+                            dict(primary=True, companion=1)):
+                with self.subTest(host=host, updated=updated), patch.object(d, "check_inputs", return_value=updated) as probe:
+                    self.assertRaisesRegex(ValueError, "fee inputs changed", self.observe, host)
+                    probe.assert_called_once_with(self.f.rpc, self.cp, self.edge["virtualDaa"], d.MATURITY_DAA)
+
+    def test_pending_spend_after_issuer_review_is_not_a_clear_receipt(self):
+        seen = []
+        def pending(*args):
+            seen.append(self.f.cli.call_count)
+            raise ValueError("approved fee input already pending")
+        with patch.object(d, "check_inputs", side_effect=pending):
+            self.assertRaisesRegex(ValueError, "already pending", self.observe)
+        self.assertEqual(seen, [1])
 
     def test_changed_template_does_not_pass(self):
         self.f.template.side_effect = [self.candidate, dict(self.candidate, blue=904)]
