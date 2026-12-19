@@ -94,3 +94,21 @@ class Cadence(TestCase):
         actual = [a-b for a, b in zip(*gaps)]
         self.assertGreaterEqual(min(actual), result["minimumGap"])
         self.assertEqual(actual[157:], [gap+4 for gap in actual[:157]])
+
+
+class HeaderIntervals(TestCase):
+    def test_wrap_and_cost_limits(self):
+        def run(times, timing):
+            rows = [(None, i, i//2, t) for i, t in enumerate(times)]
+            return cadence.rolling_closes(rows, compact_rounds(), 16, 368, generations=4, timing=timing)
+
+        times = [100, 150, 200, 250, 300]
+        baseline = run(times, None)
+        self.assertEqual(run(times, (0, 0)), baseline)
+        self.assertEqual(run(times, (50, 50)), baseline)
+        self.assertEqual(run(times, (51, 51)), run([v + 100000 for v in times], (51, 51)))
+        for timing in ((10000, 0), (0, 10000)):
+            self.assertFalse(any(run(times, timing)))
+        for invalid in ((True, 0), (0, -1), (2.5, 0), (1,)):
+            self.assertRaises(ValueError, run, times, invalid)
+        self.assertRaises(ValueError, run, [0, 1, 2, 1, 3], (1, 1))

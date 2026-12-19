@@ -167,3 +167,27 @@ def smol_final_slots():
     return dict(fixtureSha256=retained["fixtureSha256"], retainedSha256=sha256(log).hexdigest(),
                 mac=observed_final_slots(miner_ms=miner, replay_ms=replay),
                 sensitivity=observed_final_slots(miner_ms=267188, replay_ms=267188))
+
+
+def smol_rolling_slots():
+    """Repeat scores, occupancy and header intervals together. No calendar reset."""
+    data = read(E/"tb1-rc3-room-603.json")
+    mac = smol_final_slots()["mac"]
+    require(digest(data) == mac["source"], "different rolling history")
+    result = dict(source=mac["source"], minerMs=mac["minerMs"], replayMs=mac["replayMs"],
+                  scope="Repeated RC3 suffixes, local packets, hypothetical offsets. No Ready, ROLE, draw or award.",
+                  cases={})
+    shared = {}
+    for start in (2, 94):
+        cases = result["cases"][str(start)] = {}
+        for name, costs in (("order", None), ("mac", (mac["minerMs"], mac["replayMs"]))):
+            counts = rolling_closes(data["selectedScores"][start:], late_exec_rounds(), 16, 368,
+                                    generations=4, lifecycle=data["occupied"][start+1:], local_packets=True, timing=costs)
+            cases[name] = [dict(calendars=len(row), bestOriginCount=max(row.values(), default=0),
+                                calendarOriginPairs=sum(row.values())) for row in counts]
+            if start == 2:
+                shared[name] = [set(row) for row in counts]
+            else:
+                shared[name] = [len(keys.intersection(row)) for keys, row in zip(shared[name], counts, strict=True)]
+    result["commonCalendars"] = shared
+    return result

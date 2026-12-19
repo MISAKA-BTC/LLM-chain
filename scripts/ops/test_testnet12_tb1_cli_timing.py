@@ -35,3 +35,11 @@ class ObservedFinalSlots(TestCase):
         for invalid in (-1, True, 1.5):
             self.assertRaises(ValueError, timing.observed_final_slots, miner_ms=invalid)
             self.assertRaises(ValueError, timing.observed_final_slots, replay_ms=invalid)
+
+    def test_rolling_smol_upper_bounds(self):
+        report = timing.smol_rolling_slots()
+        self.assertEqual(report, timing.read(timing.E/"tb1-smol-rolling-632.json"))
+        for cases in report["cases"].values():
+            for before, after in zip(cases["order"], cases["mac"], strict=True):
+                self.assertTrue(all(0 < after[k] <= v for k, v in before.items()))
+            self.assertLess(cases["mac"][-1]["calendars"], cases["order"][-1]["calendars"])
