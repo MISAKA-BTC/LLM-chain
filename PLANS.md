@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 09:11 JST**　fb2d7854a4と61b9b93b2cを次回の一括候補に含める。初回委員の収録、TB1の世代交代と旧モデル対応は継続。[TB1復旧候補の検査](docs/maintenance/testnet12-palw-sessions-1218.md#recovery602)。
+
 **12月19日 08:58 JST**　残りのビルド・4台配備は各2回目標。初回登録の収録手順、TB1、旧モデル対応を確認中。[公開4台の検査](docs/maintenance/testnet12-mad2-first-1217.md#review597)と[残りの配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout598)。
 
 **12月19日 08:51 JST**　7ee46d495e・892ae0b1a2を次回候補に追加。初回登録、TB1の日程、旧モデル対応を引き続き確認する。[EXEC・PANELの検査](docs/maintenance/testnet12-palw-sessions-1218.md#exec595)と[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit591)。

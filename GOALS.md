@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 09:11 JST**　公開4台で未登録、認可0/7。TB1の候補変更と専用枠の競合を検出する修正は未配備。[TB1復旧候補の検査](docs/maintenance/testnet12-palw-sessions-1218.md#recovery602)。
+
 **12月19日 08:58 JST**　RC3の4台がDAA 32,253で一致。初回委員未登録、認可0/7。[公開4台の検査](docs/maintenance/testnet12-mad2-first-1217.md#review597)と[残りの配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout598)。
 
 **12月19日 08:51 JST**　公開4台の初回委員未登録、認可0/7。合流時の通常採掘とPANELの再取得を修正。実際の役務収録は未実証。[EXEC・PANELの検査](docs/maintenance/testnet12-palw-sessions-1218.md#exec595)と[初回登録の追跡](docs/maintenance/testnet12-mad2-first-1217.md#audit591)。

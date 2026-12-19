@@ -1,5 +1,27 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+<a id="recovery602"></a>
+## 12月19日 09:11 JST　TB1初回復旧の署名前と送信前の照合
+
+公開4台のRC3は選択DAA 32,258、Blue 131,294で一致。委員未登録・採掘認可0/7。[初回登録の親の不一致](testnet12-mad2-first-1217.md#review597)は未解決。今回の修正は[次回の一括ビルド](#rollout598)に含める。追加ビルド・配備は各0回。
+
+### 新規に確認した問題と修正
+
+- 署名者と支払者が検査を終えた後、先頭が同じでも合流で仮想親とDAAが変わり、審査時の候補と異なる可能性があった。fb2d7854a4で[保管者の審査](../../misaka/palw/remote/src/tb1_exposure/recovery_review.rs)と[支払い](../../misaka/apps/cli/src/paid_submission.rs#L663)を修正。[照合処理](../../misaka/palw/remote/src/tb1_exposure/recovery_review/candidate.rs)で選択ヘッダー、直接親集合、DAA、Blue、状態rootを比較。親の順序は問わず、重複は拒否する。事前試算の将来DAAと実際の候補の時計を分け、署名前に手数料入力と保留中の競合支出を再照会する。初回復旧・鍵登録・PANELの[送信直前](../../misaka/apps/cli/src/paid_submission.rs#L3835)も審査した候補と照合する。
+- [復旧取引の選択処理](../../consensus/src/pipeline/virtual_processor/processor/template/common_role.rs)と[合意受付](../../consensus/src/pipeline/virtual_processor/private_tb1_close.rs#L1347)は同じブロック内のライフサイクル取引を復旧の1件だけに限定する。Pythonの事前検査にあった競合の判定がRustの署名前検査では不足していた。61b9b93b2cから復旧審査時に先頭のcoinbaseと専用枠を確認。通常送金は許容。既存の署名・選択履歴・原期限・合意条件に変更なし。
+
+### 公開観測とMacでの再生
+
+[検査記録](../evidence/palw/testnet12-fence-30835-rc1/tb1-recovery-review-602.json)。読取専用の事前検査と同じ時点のRPC応答をMac上の修正版で再生した。未完了の観測、審査中に競合が入った試行は成功に含めていない。
+
+| 入力 | 結果 |
+|---|---|
+| 09:09:59、選択DAA 32,257 | 公開4台とも専用取引入り。4件とも復旧候補から除外。取引の種別だけを通常送金に置換した比較用4件は枠検査を通過。取引自体の有効性は試験外。 |
+| [09:11:43、選択DAA 32,258](../evidence/palw/testnet12-fence-30835-rc1/tb1-native-preview-601.json) | 候補はDAA据え置き、Blue 131,295。4台の未署名審査の前後8件が一致。同期、仮想DAA、親重複、Blue、状態rootの変更40件を検出。幅744・368 DAAは[比較用の日程](#timing581)で、採用・署名・送信なし。 |
+| 保存履歴と型検査 | 269ヘッダーを再計算し、子から候補を再構成。268区間中、DAA据え置き134、複数親6、Blueの飛び4。抽出したRust検査7件に合格。ノードとCLIで依存構成を混用した最初のCLI型検査は失敗し、各構成を分けた後、EVMノード、CLIテスト対象とそれぞれのremoteで型検査成功。 |
+
+実際の署名、支払い、送信・受理、Linux回帰、保護Massの確保、後継世代の日程成立は未検証。直前照合から実際の収録までに候補が変わる可能性は残る。
+
 <a id="rollout598"></a>
 ## 12月19日 08:58 JST　残りのLinuxビルドと4台配備
 

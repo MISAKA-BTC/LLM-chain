@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 09:11 JST**　RC3の4台で選択DAA 32,258が一致。未署名のTB1事前審査前後の候補8件を再生。配備なし。[TB1復旧候補の検査](testnet12-palw-sessions-1218.md#recovery602)。
+
 **12月19日 08:58 JST**　4席の同意を照合。元の親が現在の候補と一致せず、登録収録は未確認。今回のビルドと配備は各0回。[公開4台の検査](testnet12-mad2-first-1217.md#review597)と[残りの配備計画](testnet12-palw-sessions-1218.md#rollout598)。
 
 **12月19日 08:51 JST**　公開4台の選択DAA 32,248と候補32,249が一致。選択先頭の交代を待たずに候補を再検査する修正は未配備。[EXEC・PANELの検査](testnet12-palw-sessions-1218.md#exec595)と[初回登録の追跡](testnet12-mad2-first-1217.md#audit591)。

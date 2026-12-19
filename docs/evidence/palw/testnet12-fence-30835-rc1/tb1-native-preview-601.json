@@ -1,0 +1,204 @@
+{
+  "adopted": false,
+  "assetsSha256": "0dfc4de3d7cc86640e00f36fb13f5c735b19f0f2087c47d65d9e7daa33c9317f",
+  "bodyBytes": 1708,
+  "candidate": {
+    "blue": 131295,
+    "daa": 32258,
+    "palwStateRoot": "002ffd62f04bca62e732963a208192bf8ad3fe28451f82993f0b2ca47eb8046718e8c1069ac747c3c7a2fa10c16d7de5f0043210c19d36ddfc4659858136c180",
+    "parents": [
+      "927f8f128f7c1dfb15c81614ac3bfa0fc34114c583592dc5e3b4be0f6beced79f4a7a33c270abf68cc0d9bc0c3148fe20b4770fb0488773bde5f023b79f55af0"
+    ]
+  },
+  "checkedAt": "2026-12-19T09:11:43.431474",
+  "crossing": {
+    "block": "538a12fe927a51c6d003cb2b9cc87ce76191877cb8f8b019d4b51ffe7b13591c46e0b73e3e9154077a112f1933256a2410e10e415c82925c265dded61d740b0a",
+    "blue": 130976,
+    "daa": 32101,
+    "palwCommitment": "3fe7aa3949da7a935ea9e9ca7d6d8273414ae6b84bf7fa7c2cf676133989251c4f0e403c5c266794c6c2e8993c4e9c8de0f249fba477308623c63dbdbcc93156",
+    "parent": "cf037d76b00131ad8165befcf4d2055a526fd7bc03a1ec1e3d6d4fdb1507a174c01768efca877fd90061e313ee316461b7430d44ffd1f46516cb7ab2887bb144",
+    "utxoCommitment": "cbca423626dd808d8fa4135f34400f56e6062975d3ee58c5a6c1cd294db3ae03200de7304d22eebf1aa2b0f963901fdd24807a3d5f1a58259406f78a3ed4262a"
+  },
+  "execPolicy": "b2c771140ae9eed2dc8177c78613aa4e37aaeb867e15427afc8f4a03228a96638a62d47260e0635009bf63085346b44b1d155df31409e68d4155f0823b311c97",
+  "illustrativeExposureSompi": 100000000,
+  "manifestBytes": 10520,
+  "matchingPeers": 4,
+  "maxCandidates": 3352,
+  "network": "testnet-12",
+  "point": {
+    "block": "927f8f128f7c1dfb15c81614ac3bfa0fc34114c583592dc5e3b4be0f6beced79f4a7a33c270abf68cc0d9bc0c3148fe20b4770fb0488773bde5f023b79f55af0",
+    "blue": 131294,
+    "daa": 32258,
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "nowDaa": 32259,
+    "palwCommitment": "6190075ae9cc7c608bddea452ed208cbc72395a81e48c14f8eebeaa50207f0a967ffc2cb2ab3054552ca92c8a4cee5c95bf6cc2e5e9b324adf4ba8fe8a2bf6cf",
+    "params": "16c4e75434e577f7668aea6c1a14b3e974b1c02d523a34d5728c12c2567afa5c",
+    "parent": "b44550bb0cf9783fe30313530b69aff6b9efab824122407ca4146f669aad5fdc9f1c7bd78a5bde24d93d7f593dfe57e606a656c9d40df9f292bc8ac5132e332d",
+    "schedule": "dc53cf7b750edc2a8a871fd59fdc00bfd572d06a567f5b3a72e6e9ef1d264bcd",
+    "utxoCommitment": "50f367bb517f9e5c9d0f033a0c62d0ee5a9cc13f71358358e7abee702820fa491ffeeab36e75bb26e61ba7411b5a9e081809f61347e548047cb7881cf2be9beb",
+    "virtualDaa": 32258
+  },
+  "previewOnly": true,
+  "profileSha256": "4c0b41eb0a59eef38c841be0a83dd270a967b6b1af5f452c9c0c94091021a9ed",
+  "protectedMassConfirmed": false,
+  "releaseSha256": "706af6a39ed4db5d5d5843407142670c78d873bf0d93cc9ed4090aad91cf50eb",
+  "reviewedBindings": 4,
+  "signingAuthorized": false,
+  "stableAnchor": "e571e75b6a5bd5f2b59f83fb97624c7aaaae63a7620e40128cc592203b1c934c3ca3408b2e77fa5af8cfe6357de10c2cf80ad3fe00b45cebd48f3a76e2684a39",
+  "submitted": false,
+  "suite": "4718d9c9123b644f83acb91e36e460db9f25e94e6dadd2f81e0de62a8f609e518495fa6a1cfe6578688392832abcadaa040f7a980cfe4e49dbc4acc57fc24391",
+  "trackedBalancesUnchanged": true,
+  "trials": [
+    {
+      "bodySha256": "f351a414bc281b1269942e719271a1aef984416958bb938c585208440e50f37a",
+      "calendars": {
+        "general": {
+          "additionalPartitionBytes": 0,
+          "additionalPartitionWork": 0,
+          "peakReadBytes": 103809024,
+          "peakWorkUnits": 12672,
+          "stages": {
+            "jointReadyReservation": {
+              "additionalReadBytes": 0,
+              "additionalSignatureChecks": 0,
+              "phase": 5,
+              "purpose": "EXEC",
+              "reservedReadBytes": 67108864,
+              "reservedWorkUnits": 8192
+            },
+            "rolePublicationReplay": {
+              "additionalReadBytes": 0,
+              "additionalSignatureChecks": 0,
+              "phase": 7,
+              "purpose": "ROLE",
+              "reservedReadBytes": 33554432,
+              "reservedWorkUnits": 4096
+            },
+            "roleReadyReplay": {
+              "additionalReadBytes": 0,
+              "additionalSignatureChecks": 0,
+              "phase": 5,
+              "purpose": "ROLE",
+              "reservedReadBytes": 33554432,
+              "reservedWorkUnits": 4096
+            }
+          }
+        },
+        "validated": {
+          "additionalPartitionBytes": 0,
+          "additionalPartitionWork": 0,
+          "peakReadBytes": 103809024,
+          "peakWorkUnits": 12672,
+          "stages": {
+            "jointReadyReservation": {
+              "additionalReadBytes": 0,
+              "additionalSignatureChecks": 0,
+              "phase": 5,
+              "purpose": "EXEC",
+              "reservedReadBytes": 67108864,
+              "reservedWorkUnits": 8192
+            },
+            "rolePublicationReplay": {
+              "additionalReadBytes": 0,
+              "additionalSignatureChecks": 0,
+              "phase": 7,
+              "purpose": "ROLE",
+              "reservedReadBytes": 33554432,
+              "reservedWorkUnits": 4096
+            },
+            "roleReadyReplay": {
+              "additionalReadBytes": 0,
+              "additionalSignatureChecks": 0,
+              "phase": 5,
+              "purpose": "ROLE",
+              "reservedReadBytes": 33554432,
+              "reservedWorkUnits": 4096
+            }
+          }
+        }
+      },
+      "externalMass": {
+        "courtAndPaymentExample": {
+          "courtMass": {
+            "computeMass": 52203,
+            "transientMass": 165972
+          },
+          "fitsCourt": true,
+          "paymentMass": {
+            "computeMass": 18998,
+            "transientMass": 30312
+          },
+          "paymentsBesideCourt": 2,
+          "scope": "One 34002-byte legacy Court payload with one input and change; standard one-input two-output ML-DSA-87 payments with empty payload. Non-contextual block packing only. Does not set protectedRequirements or establish a service deadline."
+        },
+        "outsideTb1Partition": {
+          "computeMass": 400000,
+          "transientMass": 240000
+        },
+        "protectedRequirements": null
+      },
+      "firstSuccessor": "8ed3429bf9783f84a19dc0fbaf3cccd1af92fa30fdf64d99715b0e1478def25ad405d07c135240f656301cd10aac41d59ecde5f4bcd429cc5e66c2273b2f77ff",
+      "initial": {
+        "latestExecCloseDaa": 32455,
+        "latestPossibleFinalDaa": 32471,
+        "panelReleaseDaa": 32465
+      },
+      "mode": "rc3-exec-394-stride-744",
+      "native": {
+        "assignment": "689a75a530655ed4e5057f8011303716c2e2f00bf82992e77189715a437e3817af3c0b16fc6c75e950905812600306732a064c8a0d962be54ec6c88bf3ec228e",
+        "candidateClock": [
+          32258,
+          131295
+        ],
+        "committedRoot": "002ffd62f04bca62e732963a208192bf8ad3fe28451f82993f0b2ca47eb8046718e8c1069ac747c3c7a2fa10c16d7de5f0043210c19d36ddfc4659858136c180",
+        "commonRecoveryRuleset": "161f7c1b5b751f0fc0d71a5adbea46e3470aedd87c522c35c6bbcc6bee9bcb5e",
+        "daa": 32258,
+        "lifecycleSlotClear": true,
+        "point": "927f8f128f7c1dfb15c81614ac3bfa0fc34114c583592dc5e3b4be0f6beced79f4a7a33c270abf68cc0d9bc0c3148fe20b4770fb0488773bde5f023b79f55af0"
+      },
+      "original": {
+        "closeBlueGap": 16,
+        "fitsEarliestOriginal": true,
+        "minimumBlueGap": 9
+      },
+      "packingLowerBound": {
+        "fourSignatures": 5,
+        "threeSignatures": 5
+      },
+      "single": {
+        "bluePeak": [
+          23241,
+          50124,
+          8448,
+          69206016,
+          3145728,
+          0
+        ],
+        "daaPeak": [
+          71166,
+          198984,
+          4224,
+          34603008,
+          131072,
+          3145728
+        ],
+        "partitionRemaining": [
+          5593,
+          10892,
+          3712,
+          30408704,
+          917504,
+          6291456
+        ],
+        "required": [
+          94407,
+          249108,
+          12672,
+          103809024,
+          3276800,
+          3145728
+        ]
+      }
+    }
+  ]
+}
