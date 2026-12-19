@@ -173,7 +173,15 @@ class Owners(TestCase):
             review, committeeConsentTransactionPresent=True, marketAndAuthorityPreflightPassed=True)))
         self.enterContext(patch.object(c.subprocess, "check_output", return_value=fees.canonical(self.review)))
         coin = dict(outpoint=other, present=True, amount=c.CONSENT_INPUT_SOMPI, scriptVersion=0, scriptHex=c.SCRIPT[4:])
-        rpc = SimpleNamespace(call=lambda *_: dict(available=True, sink=tip, virtualDaa=32002, outpoints=[coin]))
+        def call(method, *args):
+            if method == "getServerInfo":
+                return dict(isSynced=True)
+            if method == "getBlockDagInfo":
+                return dict(network="testnet-12", sink=tip, virtualDaaScore=32002)
+            self.assertEqual(method, "getPalwAcceptanceReads")
+            return dict(available=True, sink=tip, virtualDaa=32002, outpoints=[coin])
+
+        rpc = SimpleNamespace(call=call)
         issued = []
 
         def native(command, **kw):

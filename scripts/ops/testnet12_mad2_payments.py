@@ -74,7 +74,7 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def fund(role, grant, command, output, option):
+def fund(role, grant, command, output, option, *, rpc, tip, clock):
     """Use the native journal on retry, never a new role directory or a second payer."""
     require(role in ("consent", "enrollment") and grant["payer_seed"] == PAYER, "wrong MAD2 fee role or payer")
     cap = carriers.CONSENT_FEE_CAP if role == "consent" else LIMITS["enrollment"]
@@ -112,6 +112,12 @@ def fund(role, grant, command, output, option):
             require(not any(os.path.lexists(p) for p in (journal, BASE / f"first-{role}-transaction.json",
                                                           BASE / "first-signed-pair.json")),
                     "retained journal lost its funding grant")
+        # Review and manifest preparation can span a new heartbeat. Check each
+        # fee independently under the writer lock, before persisting its grant.
+        dag = carriers.synced_dag_info(rpc)
+        require(dag["network"] == "testnet-12" and dag["sink"] == tip and gate.digest64(tip)
+                and gate.uint(clock) and gate.uint(dag["virtualDaaScore"]) and dag["virtualDaaScore"] == clock,
+                "tip moved before MAD2 fee signing")
         retained(path, canonical(grant))
         cmd = [*command, "--funding", str(path), option, str(output)]
         result = subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
@@ -144,7 +150,7 @@ def fund(role, grant, command, output, option):
         return receipt
 
 
-def consent(cli, tip, manifest, owners, coin, reviewed, clock, directory):
+def consent(cli, tip, manifest, owners, coin, reviewed, clock, directory, *, rpc):
     stage = cli.first
     cut = stage["activation_daa"]
     require(cut <= reviewed["daa"] <= reviewed["reviewDaa"] <= clock < cut+SERVICE_DURATION
@@ -175,5 +181,5 @@ def consent(cli, tip, manifest, owners, coin, reviewed, clock, directory):
     command = cli.pinned_command("fund-mad2-service-bonds", tip) + [
         "--manifest", str(manifest), "--signatures", str(signatures)]
     output = directory / "signed-consent.json"
-    receipt = fund("consent", grant, command, output, "--output-transaction")
+    receipt = fund("consent", grant, command, output, "--output-transaction", rpc=rpc, tip=tip, clock=clock)
     return output, receipt["transactionId"]

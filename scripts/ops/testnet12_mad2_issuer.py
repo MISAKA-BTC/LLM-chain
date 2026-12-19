@@ -112,6 +112,13 @@ def execute(host, pins, expected, action, raw, *, prepared=None):
                                bond_consent_transaction=None)
         dag = carriers.synced_dag_info(rpc)
         require(dag["sink"] == tip and dag["network"] == "testnet-12", "stale committee request")
+
+        def check_current_tip():
+            current = carriers.synced_dag_info(rpc)
+            require(current["network"] == "testnet-12" and current["sink"] == tip
+                    and gate.uint(current["virtualDaaScore"]) and current["virtualDaaScore"] == dag["virtualDaaScore"],
+                    "tip moved; retain native records")
+
         if action == "issue":
             require(not os.path.lexists(bundle.PACKET.parent.parent / "first-signed-pair.json"),
                     "completed first pair, recover the original reservation")
@@ -164,6 +171,8 @@ def execute(host, pins, expected, action, raw, *, prepared=None):
 
                 reply = issue_model(args, rpc, req, directory, expected=expected, verify=before_fee)
             else:
+                verify()
+                check_current_tip()
                 reply = issue(args, rpc, raw)
         else:
             cli = carriers.EnrollmentCli(args, directory)
@@ -179,13 +188,13 @@ def execute(host, pins, expected, action, raw, *, prepared=None):
                 custody(owner)
                 command = cli.pinned_command("sign-mad2-service-bond", tip) + common + [
                     "--slot", str(slot), "--approved-message", req["message"], "--owner-seed", str(owner)]
+                verify()
+                check_current_tip()
                 signed = document(subprocess.check_output(command, stdin=subprocess.DEVNULL))
                 require(signed["slot"] == slot and signed["message"] == req["message"], "wrong signed response")
                 reply = canonical(signed)
             else:
                 reply = canonical(review)
-        final = carriers.synced_dag_info(rpc)
-        require(final["sink"] == tip and final["virtualDaaScore"] == dag["virtualDaaScore"],
-                "tip moved; retain native records")
+        check_current_tip()
     verify()
     return reply

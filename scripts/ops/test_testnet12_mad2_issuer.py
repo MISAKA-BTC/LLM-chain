@@ -67,7 +67,7 @@ class Issuer(TestCase):
         command = self.native.call_args.args[0]
         self.assertEqual(command[:2], ["sign-mad2-service-bond", self.tip])
         self.assertEqual(command[-1], str(op.owner_path("IBM", 0)))
-        self.assertEqual(self.verify.call_count, 2)
+        self.assertEqual(self.verify.call_count, 3)
 
     def test_wrong_host_message_or_unsupported_operation(self):
         for slot in (True, -1, 1, 2, 3, 4):
@@ -79,8 +79,25 @@ class Issuer(TestCase):
         self.custody.assert_not_called()
         self.assertEqual(self.native.call_count, 1)
 
+    def test_owner_stops_after_review_before_signing(self):
+        for change in (dict(sink="ab"*64), dict(virtualDaaScore=32002), dict(network="testnet-13")):
+            with self.subTest(change=change):
+                self.native.reset_mock()
+                self.native.side_effect = [op.canonical(self.review), op.canonical(self.row)]
+                self.read.side_effect = [self.dag, dict(self.dag, **change)]
+                self.assertRaisesRegex(ValueError, "tip moved", self.execute, "owner", **self.row)
+                self.assertEqual(self.native.call_count, 1)
+
+    def test_fee_issuer_stops_after_carriage_before_issue(self):
+        self.enterContext(patch.object(op, "pinned_carriage", return_value=dict(parent="03"*64, root="04"*64)))
+        self.enterContext(patch.object(op.carriers, "block", return_value=dict(header=dict(palwStateRoot="04"*64))))
+        issue = self.enterContext(patch.object(op, "issue", return_value=b"test"))
+        self.read.side_effect = [self.dag, dict(self.dag, sink="ab"*64)]
+        self.assertRaisesRegex(ValueError, "tip moved", self.execute, "issue")
+        issue.assert_not_called()
+
     def test_after_signature_no_export_if_clock_changes(self):
-        self.read.side_effect = [self.dag, dict(self.dag, virtualDaaScore=32002)]
+        self.read.side_effect = [self.dag, self.dag, dict(self.dag, virtualDaaScore=32002)]
         self.assertRaisesRegex(ValueError, "tip moved", self.execute, "owner", **self.row)
         self.assertEqual(self.native.call_count, 2)
 
