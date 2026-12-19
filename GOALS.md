@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日**　[退避後の候補を管理端末とIBMで照合](docs/maintenance/testnet12-mad2-first-1217.md#handover659)。隔離60件合格。候補受領まで。公開退避と登録は未実施。
+
 **12月19日 11:01 JST**　[4台から初回署名時点を復元](docs/maintenance/testnet12-mad2-first-1217.md#issue656)。DAA 32,299、4席の同意と2入力の予約が当初の記録に一致。未確定のため退避未実施。
 
 **12月19日**　[退避後の4台照合と登録候補の再審査](docs/maintenance/testnet12-mad2-first-1217.md#held651)。隔離54件合格。RC3の公開4台では10:55 JST、DAA 32,297で委員未登録、認可0/7。
