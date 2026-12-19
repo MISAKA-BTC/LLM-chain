@@ -41,7 +41,7 @@
 
 - [低活動時の報酬成熟](0015-dag-blocks-and-settlement.md#low-activity-settlement)、[初回配賦](0012-bonds-budgets-and-slashing.md#initial-allocation)、[受入試験](0020-devnet-release-and-migration.md#reward-allocation-tests)（提案・未発効）
 
-- TB1の[日程・時計・世代交代](0006-tb1-randomness-and-release.md#tb1-generation-clock)、[初回起動・停止後の自律復旧](0006-tb1-randomness-and-release.md#tb1-autonomous-recovery)、[署名済み取引の共通管理](0019-clients-rpc-and-diagnostics.md#signed-action-recovery)、[受入試験](0020-devnet-release-and-migration.md#tb1-recovery-tests)（提案・未発効）
+- TB1の[日程・時計・世代交代](0006-tb1-randomness-and-release.md#tb1-generation-clock)、[初回起動・停止後の自律復旧](0006-tb1-randomness-and-release.md#tb1-autonomous-recovery)、[署名済み取引の共通管理](0019-clients-rpc-and-diagnostics.md#signed-action-recovery)、[受入試験](0020-devnet-release-and-migration.md#tb1-recovery-tests)（構造採択・公開未発効）
 
 - [LLMmodel NFT市場の売買手数料Burnに連動する動的Coinbase（MDC-24）](proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md)（提案・未発効）
 

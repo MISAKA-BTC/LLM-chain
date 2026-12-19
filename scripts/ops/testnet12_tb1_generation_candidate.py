@@ -1,0 +1,122 @@
+"""Proposed T12 generation commitments and *unsigned* seat work list.
+
+No authority, envelope, signed transaction or signable request is exported.
+A caller must supply both schedules, the Fence and the proposed anchor.
+"""
+from hashlib import sha256
+import struct
+
+import testnet12_tb1_generation as gen
+
+tb = gen.tb
+review = gen.preview
+MAXIMUM = 3300
+CONTEXT = bytes.fromhex(tb.GENESIS + tb.PUBLIC_T12_RECOVERY + tb.ADOPTED_STAGE_POLICY_ID)
+SUITE = tb.hash_bytes("MISAKA/TB1/testnet12/generation/suite/v1",
+                      CONTEXT + b"AL-VSS/p521/4/1/ML-DSA-87/ML-KEM-768/AES-256-GCM/SHA3-512/SHAKE256").hex()
+EXEC = tb.hash_bytes("MISAKA/TB1/testnet12/generation/EXEC/v1",
+                     CONTEXT + bytes.fromhex(SUITE) + b"MOE3/FOW1/unique-ticket/short-freeze").hex()
+
+
+def storage(maximum):
+    base = tb.public_evidence_bytes(tb.uint(maximum, 32))["ROLE"]
+    limit = 1 << 20
+    total = base + gen.DECISION_BYTES
+    return dict(candidates=maximum, publicEvidence=base, decision=gen.DECISION_BYTES, index=207,
+                roleBytes=total, free=limit-total, indexedBytes=total+207, indexedFree=limit-total-207)
+
+
+def binding_plan(assignment, bindings):
+    """Commit each KEY02 body separately from the keyset fixed before recovery."""
+    from testnet12_mad2_first_preflight import network_domain
+    _, _, funding, owners = review.sources()
+    fees = {row["stage"]: row for row in funding["transactions"]}
+    custody = {row["bondIndex"]: row for row in owners["candidates"]}
+    root = review.E.parent / "testnet12-tb1-successor-public"
+    jobs = []
+    for seat, binding in enumerate(bindings):
+        bond = binding["index"]
+        owner = custody[bond]
+        fee = fees[f"bond-{bond}"]
+        material = review.read(root/f"bond-{bond}.json")
+        identity = tb.digest(binding["operator"], 64) + tb.digest(binding["transactionId"], 64) + struct.pack("<I", bond)
+        network = tb.digest(network_domain(tb.GENESIS), 64)
+        keys = tb.digest(material["signingKeyHex"], 2592) + b"".join(
+            tb.digest(c["commitment"], 64) for c in material["channels"])
+        gen.require(binding["seat"] == seat and tb.hash_bytes("MISAKA/TB1/successor-duty-keys/v1",
+                    network + bytes([seat]) + identity + keys).hex() == binding["keyCommitment"], "seat key mismatch")
+        body = network + tb.digest(assignment, 64) + identity + bytes([seat]) + keys
+        split = owner["ownerCustodian"] != owner["roleCustodian"]
+        jobs.append(dict(seat=seat, bond=bond, operator=binding["operator"], commitment=binding["keyCommitment"],
+                         splitOwner=split, bindingBodySha256=sha256(body).hexdigest(),
+                         bindingBodyBytes=len(body), feeCapSompi=fee["feeCapSompi"],
+                         feeOutpoint=fee["outpoint"], requiredPacket="TB1KEY02",
+                         possessionTransfer="TB1KPF01" if split else None))
+    gen.require(len(jobs) == len({r["feeOutpoint"] for r in jobs}) == 4, "missing or duplicated initial assignment")
+    return jobs
+
+
+def plan(identity, activation, anchor, blue, daa, initial, successor, windows, *, indexed):
+    """Use explicit trial windows only. Existing acceptance contracts are out of scope."""
+    gen.require(identity["genesis"] == tb.GENESIS and tb.uint(activation) <= tb.uint(daa)
+                and activation > review.RULES["commonRolesActivationDaa"] and tb.uint(blue)
+                and any(tb.digest(anchor, 64)) and type(indexed) is bool, "wrong candidate boundary")
+    _, bindings, _, _ = review.inputs()
+    baseline = review.window_rounds()
+    for name, (lo, hi) in zip(gen.PURPOSES, windows, strict=True):
+        ref = baseline[name]
+        gen.require(tb.uint(hi) <= ref["deadlineExclusiveDaa"] and
+                    hi-tb.uint(lo) == ref["deadlineExclusiveDaa"]-ref["releaseFromDaa"], "changed trial window width or later expiry")
+    rules = dict(prior_params=identity["params"], prior_schedule=identity["schedule"],
+                 genesis=tb.GENESIS, activation_daa=activation, blue_after_result=successor,
+                 daa_after_start=windows, max_shift=15)
+    terms = dict(next_suite=SUITE, next_schedule=gen.rule_id(rules), service_from_daa=daa+368,
+                 service_until_exclusive=daa+736, evidence_until_exclusive=daa+880,
+                 exposure_sompi=review.EXPOSURE, max_candidates=MAXIMUM)
+    raw = bytes.fromhex(SUITE+terms["next_schedule"]) + struct.pack(
+        "<4QI", daa+368, daa+736, daa+880, review.EXPOSURE, MAXIMUM)
+    role = tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex()
+    rounds = {k: dict(vssAndFreezeBlue=[blue+tb.uint(n) for n in cuts], freezePolicy=policy,
+                      releaseFromDaa=daa+lo, deadlineExclusiveDaa=daa+hi)
+              for k, cuts, policy, (lo, hi) in zip(gen.PURPOSES, initial, (EXEC, review.PANEL, role),
+                                                 rules["daa_after_start"], strict=True)}
+    gen.require(all(cuts[0] > 4 for cuts in initial), "no fresh custody interval")
+    seats = [{k: row[k] for k in ("operator", "transactionId", "index")} for row in bindings]
+    proposal = dict(ruleset=dict(review.RULES), stableAnchor=anchor, validFromDaa=daa, deadlineExclusiveDaa=daa+16,
+                    suite=SUITE, seats=seats, rounds=rounds, serviceFromDaa=daa+16, serviceUntilExclusive=daa+368,
+                    evidenceUntilExclusive=daa+512, exposureSompi=review.EXPOSURE, maxCandidates=MAXIMUM)
+    report = gen.prepare_review(proposal, terms, rules, identity, indexed=indexed)
+    return dict(report, status="UNADOPTED_CANDIDATE", suite=SUITE, execPolicy=EXEC, panelPolicy=review.PANEL,
+                rolePolicy=role, roleTermsSha256=sha256(raw).hexdigest(), initialQuorum=3, predecessor=tb.PREDECESSOR,
+                validFromDaa=daa, deadlineExclusiveDaa=daa+16, generationFourServiceEnd=daa+4*368,
+                generationFourEvidenceEnd=daa+4*368+144, exposureSompi=review.EXPOSURE,
+                requiredBindings=binding_plan(report["dutyAssignment"], bindings), storage=storage(MAXIMUM))
+
+
+def main():
+    import argparse
+    from pathlib import Path
+    import testnet12_tb1_rc3 as rc
+    from testnet12_mad2_payments import canonical, document, private_directory, retained
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("original", "profile", "release", "trial"):
+        parser.add_argument("--"+key, type=Path, required=True)
+    parser.add_argument("--out", type=Path, help="retain an immutable unsigned report in a private directory")
+    args = parser.parse_args()
+    raw = args.profile.read_bytes()
+    identity, stage = rc.pins(args.original.read_bytes(), raw, args.release.read_bytes())
+    trial = document(args.trial.read_bytes())
+    tb.fields(trial, "activation anchor blue daa initial successor windows")
+    gen.require(tb.uint(trial["activation"]) > stage["activation_daa"], "requires independent Fence")
+    indexed = document(raw)["palw_common_duty"].get("common_role_release_v2") is not None
+    raw = canonical(plan(identity, **trial, indexed=indexed))
+    if args.out:
+        path = args.out.absolute()
+        private_directory(path.parent)
+        retained(path, raw)
+    else:
+        print(raw.decode())
+
+
+if __name__ == "__main__":
+    main()

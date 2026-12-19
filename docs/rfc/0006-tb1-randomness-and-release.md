@@ -361,9 +361,9 @@ testnet-12初回後継のEXEC/PANEL ShareReleaseの署名contextは `MISAKA/TB1/
 後継公開batchのlifecycle payloadは `TB1REL02`、行数(u32 BE)、各行の本文長(u32 BE)・上記ShareRelease本文・3309 B署名の順とする。coinbase markerはASCII `MISAKA/TB1/testnet12/release-batch/v1` と全payloadの連結のSHA3-512。引用はbatch内の行番号順。公開blockのDAA・blueから包含位置を求める。旧batchと後継batchを同じ公開blockで混用しない。
 
 <a id="tb1-generation-clock"></a>
-### 9.2 世代ごとの日程と時計の分離（2026-12-19 提案・未発効）
+### 9.2 世代ごとの日程と時計の分離（2026-12-20 構造採択・公開未発効）
 
-**PROPOSED_DESIGN_NOT_ACTIVATED**。公開Testnet12の新規割当向けに、次の一世代だけを確定する。既に後継日程を拘束したROLEでは、その日程を最後まで使う。新方式の最初の対象は、後継日程の決定方法をまだ固定していない世代とする。隔離TB1KEY06の形式・係数・権限を公開網に流用しない。
+**DESIGN_ACCEPTED_NOT_ACTIVATED**。公開Testnet12の新規割当向けに、次の一世代だけを確定する。既に後継日程を拘束したROLEでは、その日程を最後まで使う。新方式の最初の対象は、後継日程の決定方法をまだ固定していない世代とする。隔離TB1KEY06の形式・係数・権限を公開網に流用しない。
 
 | 基準 | 判定対象 | 境界での処理 |
 |---|---|---|
@@ -388,10 +388,23 @@ testnet-12初回後継のEXEC/PANEL ShareReleaseの署名contextは `MISAKA/TB1/
 
 新規日程のopeningは400バイトのうち末尾16バイトを0と役務長に固定し、固定間隔を足す旧openingから分離する。規則digestをROLE termsのnext_scheduleとし、前任認証のrole_resultは従来の選出マーカー、結果ブロック、前任割当、規則digest、全openingを新domainで束縛する。前任認証・後継起動の両方で保存行との一致と実容量を確認する。公開定数・発効点は未設定。
 
-<a id="tb1-autonomous-recovery"></a>
-### 9.3 初回起動と停止後の自律復旧（2026-12-19 提案・未発効）
+#### 公開Testnet12用の署名条件候補G1（数値・識別子は未採択）
 
-**PROPOSED_DESIGN_NOT_ACTIVATED**。Nodeは選択枝の計画・使用世代・期限・後継認証を返し、Holderは各保管先の署名、曝露、資金予約の記録と突き合わせる。起動時、再接続時、選択枝の変更時に同じ判定を行う。以下は運転状態であり、§9のround状態を変更しない。
+初回と後継に同じsuiteとEXEC・PANEL方針を用いる。以下は相互運用試験用の候補であり、署名を許可しない。HはSHA3-512、文字列はASCIIで終端・長さなし、連結は左から順とする。共通入力CはTestnet12のgenesis（64 B）、初回共通復旧のruleset ID（32 B）、採択済み段階容量policy ID（64 B）の生バイト列を連結する。
+
+| 項目 | 候補の拘束内容 |
+|---|---|
+| suite | H(`MISAKA/TB1/testnet12/generation/suite/v1` ∥ C ∥ `AL-VSS/p521/4/1/ML-DSA-87/ML-KEM-768/AES-256-GCM/SHA3-512/SHAKE256`)。§3、4席・f=1、既存の認証・曝露制限を適用 |
+| EXEC | H(`MISAKA/TB1/testnet12/generation/EXEC/v1` ∥ C ∥ suiteの64 B ∥ `MOE3/FOW1/unique-ticket/short-freeze`)。受理済みの仕事、唯一Ticket、準備とcloseの集合・消費側policy rootの一致、元の短期認証を必要とする |
+| PANEL | §9.1のG14一席完全再実行のpolicy rootを維持。元のEXEC、Original、公開反証とCourtの条件を引き継ぐ |
+| ROLE | `CommonRoleTerms` の164 Bにsuiteと§9.2の規則ID、役務開始・終了・証拠保持終了・曝露上限の各u64 LE、候補上限u32 LEを固定。連続する後継でも期間長と保持余裕を保ち、前任の認証3/4と後継4件の鍵登録を独立に検査 |
+
+保管予約は1 MiBのまま、3,300件を初期検証値とする。導出行と必要な索引を加算し、超過時は新規受付を拒否する。保管先の実空き、未決義務、署名原本、アーカイブは別途検査する。時計差分と公開定数、発効DAAは未決定。診断用のsuite・EXECとこの候補のどちらにも公開初回署名を行わない。
+
+<a id="tb1-autonomous-recovery"></a>
+### 9.3 初回起動と停止後の自律復旧（2026-12-20 構造採択・公開未発効）
+
+**DESIGN_ACCEPTED_NOT_ACTIVATED**。Nodeは選択枝の計画・使用世代・期限・後継認証を返し、Holderは各保管先の署名、曝露、資金予約の記録と突き合わせる。起動時、再接続時、選択枝の変更時に同じ判定を行う。以下は運転状態であり、§9のround状態を変更しない。
 
 | 観測した状態 | 自律処理 | 再開の条件 |
 |---|---|---|

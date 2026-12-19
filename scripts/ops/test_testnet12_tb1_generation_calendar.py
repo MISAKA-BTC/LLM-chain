@@ -1,0 +1,132 @@
+import json
+import struct
+import unittest
+from copy import deepcopy
+
+import testnet12_tb1_generation_calendar as cal
+import testnet12_tb1_generation_candidate as cand
+
+g = cal.g
+tb = cal.tb
+
+
+class CandidateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.data = json.loads((g.preview.E/"tb1-calendar-1220.json").read_bytes())
+        cls.profile = g.preview.inputs()[2]
+
+    def test_accounting_with_both_rows(self):
+        self.assertEqual([cand.storage(n)["indexedFree"] for n in (24, 3300, 3347, 3352)], [438516,6084,-120,-780])
+        self.assertEqual(cand.storage(3300)["free"], 6291)
+
+    def test_explicit_unsigned_candidates_only(self):
+        for trial in self.data["trials"].values():
+            r = cand.plan(self.data["identity"], **trial, indexed=True)
+            self.assertFalse(r["adopted"] or r["diagnosticPolicy"] or r["signingAuthorized"] or r["submitted"])
+            self.assertEqual(r["panelPolicy"], g.preview.PANEL)
+            self.assertNotEqual(r["suite"], g.preview.SUITE)
+            self.assertNotEqual(r["execPolicy"], g.preview.EXEC)
+            self.assertEqual(len(r["requiredBindings"]), 4)
+            self.assertEqual(r["roleBytes"], 1042492)
+            self.assertEqual(r["initialQuorum"], 3)
+            jobs = r["requiredBindings"]
+            self.assertEqual([j["bond"] for j in jobs if j["possessionTransfer"] == "TB1KPF01"], [6])
+            self.assertEqual(len({j["bindingBodySha256"] for j in jobs}), 4)
+            self.assertTrue(all(j["bindingBodyBytes"] == 3045 for j in jobs))
+            self.assertEqual(sum(j["feeCapSompi"] for j in jobs), 2608248)
+
+    def test_late_or_missing_binding_lead_rejected(self):
+        for what in ("expiry", "lead"):
+            t = deepcopy(self.data["trials"]["early"])
+            if what == "lead":
+                t["initial"][1][0] = 4
+            else:
+                t["windows"][0][1] += 1
+            with self.assertRaises(ValueError):
+                cand.plan(self.data["identity"], **t, indexed=False)
+
+    def test_first_passing_shift_never_replaced(self):
+        # Prior ROLE reserves through Blue 620 inclusive. The incoming
+        # PANEL complaint starts one edge after its first cut (Blue +64).
+        # Exercise every possible answer and the exhausted boundary.
+        _, rows = self.reservation()
+        for needed in range(17):
+            blue = 556-needed
+            capture = dict(parent=dict(block="same", blue=blue, daa=350), child=dict(parent="same"),
+                           rows={k.hex(): v.hex() for k, v in rows.items()})
+            proj = cal.Projection(self.profile, capture, 144)
+            proj.prior = proj.initial.copy()
+            proj.blue, proj.daa, proj.service = blue, 350, 368
+            rounds = g.preview.window_rounds()
+            chosen = proj.choose(rounds, 0, (0,0), 15)
+            self.assertEqual(set(proj.checked), set(range(16)))
+            self.assertEqual(list(proj.passed), list(range(needed,16)))
+            if needed == 16:
+                self.assertIsNone(chosen)
+                self.assertFalse(proj.chosen)
+            else:
+                self.assertEqual(proj.chosen, {needed:1})
+                self.assertEqual(chosen["EXEC"]["vssAndFreezeBlue"][0], 240+needed)
+                self.assertEqual(chosen["EXEC"]["releaseFromDaa"], 198)
+                self.assertEqual(rounds["EXEC"]["vssAndFreezeBlue"][0], 240)
+        with self.assertRaises(ValueError):
+            proj.choose(rounds, 1, (1,1), 16)
+
+    def reservation(self):
+        key = bytes([1])*64
+        plan = dict(rounds=g.preview.window_rounds(), evidenceUntilExclusive=512)
+        blue, daa = tb.assignment_windows(self.profile, plan, 10, 8)
+        windows = [w for i in range(3) for w in blue[6*i:6*i+6]+daa[3*i:3*i+3]]
+        raw = key+bytes.fromhex(tb.ADOPTED_STAGE_POLICY_ID)+struct.pack("<QQ",10,8)
+        raw += b"".join(struct.pack("<8Q",lo,hi,*r) for lo,hi,r in windows)
+        return key, {cal.ACTIVE:struct.pack("<I",1)+key, cal.RECORD+key:raw}
+
+    def test_active_case_holds_expired_evidence(self):
+        key, rows = self.reservation()
+        parent = dict(blue=700,daa=520)
+        aged = cal.decode(self.profile, rows, parent)
+        self.assertTrue(cal.fits(self.profile, aged*4, 700, 520))
+        rows[cal.CASE+key+b"pending"] = b"x"
+        held = cal.decode(self.profile, rows, parent)
+        self.assertTrue(cal.fits(self.profile, held*3, 700, 520))
+        self.assertFalse(cal.fits(self.profile, held*4, 700, 520))
+        self.assertFalse(cal.fits(self.profile, held*2, 100, 199))
+
+    def test_refuse_wrong_index_policy_or_windows(self):
+        key, rows = self.reservation()
+        for bad in ({cal.ACTIVE:b"x"}, {cal.ACTIVE:rows[cal.ACTIVE]}, {cal.ACTIVE:struct.pack("<I",2)+key*2},
+                    {**rows,cal.RECORD+key:bytes(1872)}, {**rows,cal.RECORD+key:rows[cal.RECORD+key][:-8]+bytes(8)}):
+            with self.assertRaises(ValueError):
+                cal.decode(self.profile, bad, dict(blue=700,daa=520))
+
+    def test_saved_early_trace_is_reproducible(self):
+        h = self.data["histories"]["registration"]
+        trial = self.data["trials"]["early"]
+        r = cal.simulate(h, trial, self.data["identity"], indexed=self.data["indexed"])
+        self.assertEqual(json.loads(json.dumps(r)), self.data["results"]["early"]["registration"])
+        self.assertEqual(r["outcomes"][3]["timingAndSlots"], 4)
+        self.assertFalse(r["accepted"])
+        self.assertEqual(set(r["reservations"]["checked"]), set(map(str, range(16))))
+
+    def test_blue_gap_daa_stall_and_occupied(self):
+        h = deepcopy(self.data["histories"]["registration"])
+        def run():
+            return cal.simulate(h, self.data["trials"]["early"], self.data["identity"], indexed=True)
+        h.pop("end")
+        h.pop("headerDeltasMs")
+        h["steps"] = [h["steps"][0]] + [[1,0,True], [3,1,True], [1,0,True]]
+        self.assertFalse(run()["outcomes"][0].get("timingAndSlots",0))
+        h["steps"][0][0] += 1
+        with self.assertRaisesRegex(ValueError,"detached"):
+            run()
+
+    def test_header_time_does_not_change_a_shift_or_deadline(self):
+        h = deepcopy(self.data["histories"]["registration"])
+        trial = self.data["trials"]["early"]
+        h["headerDeltasMs"] = [-1]*len(h["steps"])
+        r = cal.simulate(h, trial, self.data["identity"], indexed=False)
+        actual = self.data["results"]["early"]["registration"]
+        self.assertEqual(r["outcomes"], actual["outcomes"])
+        self.assertEqual(r["reservations"], actual["reservations"])
+        self.assertLess(max(r["fourGenerationMinIntakeMs"]), 0)

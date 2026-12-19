@@ -89,7 +89,7 @@ def edges(trace, blocks, checked):
 
 
 def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None,
-           generation=0, parent_carriage=True, occupied=(), local_packets=False):
+           generation=0, parent_carriage=True, occupied=(), local_packets=False, edges=None):
     """Test EXEC publication and Original intake at exact projected closes."""
     rows = [(None, blue - deferred.get(i - 1, 0), daa, stamp)
             for i, (_, blue, daa, stamp) in enumerate(trace) if i >= start]
@@ -107,9 +107,12 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
         return "tooFewChildren"
     if local_packets and a in occupied:
         return "occupiedExecClose"
-    if original_intake_room(rows, a, p, release, base + ex["deadlineExclusiveDaa"],
-                            occupied=occupied, local_packets=local_packets) is None:
+    room = original_intake_room(rows, a, p, release, base + ex["deadlineExclusiveDaa"],
+                                occupied=occupied, local_packets=local_packets)
+    if room is None:
         return "noIntakeRoom"
+    if edges is not None:
+        edges["intakeRoom"] = room
     ready = max(by_score[x["vssAndFreezeBlue"][4]] for x in (ex, panel))
     if not any(i not in occupied and rows[i][2] < release for i in range(ready + 1, a)):
         return "noJointReady"
@@ -133,7 +136,7 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
                           for (a, b), rate in zip(pairwise(cuts), rates[name], strict=True)]
     if handover is not None:
         status = role_room(rows, by_score, plan, rates, capacity, handover, generation=generation,
-                           parent_carriage=parent_carriage, occupied=occupied)
+                           parent_carriage=parent_carriage, occupied=occupied, edges=edges)
         if status:
             return status
     slots = [min(values) for values in zip(*capacity.values(), strict=True)]
@@ -155,7 +158,7 @@ def activation_window(plan, service, generation):
 
 
 def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=False, generation=0,
-              parent_carriage=True, occupied=()):
+              parent_carriage=True, occupied=(), edges=None):
     """Necessary selected edges through the first successor. All indices share one origin."""
     first = min(r["vssAndFreezeBlue"][0] for r in plan.values())
     if not role_only and generation == 0:
@@ -199,6 +202,10 @@ def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=Fals
         return "lateActivation"
     if active[1] - rows[0][1] + 2 > stride + first:
         return "noActivationLead"
+    if edges is not None:
+        def relative(row):
+            return row[1]-rows[0][1], row[2]-base
+        edges.update(certificate=relative(rows[pub+certificate+delay]), activation=relative(active))
     return None
 
 

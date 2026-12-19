@@ -155,6 +155,7 @@ def main():
     parser.add_argument("--peers", type=Path, required=True, help="JSON object with peers array of pinned peer, importEpoch, genesis, params and schedule")
     for name in ("original", "profile", "release", "out"):
         parser.add_argument("--"+name, type=Path, required=True)
+    parser.add_argument("--holders", type=Path, help="ordered inventory from the four authenticated custodians")
     parser.add_argument("--attempts", type=int, default=1)
     args = parser.parse_args()
     out = args.out.absolute()
@@ -163,6 +164,9 @@ def main():
     result = reconnect(args.ports, expected, args.original.read_bytes(), args.profile.read_bytes(),
                        args.release.read_bytes(), attempts=args.attempts)
     require(result["signingAuthorized"] is result["submitted"] is False, "not a read-only observation")
+    if args.holders and result["stage"] == "ReviewInitialRecovery":
+        from testnet12_tb1_holder_review import review
+        result["holders"] = review(document(args.holders.read_bytes()), expected)
     retained(out, canonical(dict(peers=expected, observation=result)))
     print(result["stage"], result["reason"], result["point"]["daa"], result["candidate"]["blue"],
           "matchingPeers", result["matchingPeers"], "unsigned")

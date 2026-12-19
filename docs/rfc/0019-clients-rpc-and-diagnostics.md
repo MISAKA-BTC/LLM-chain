@@ -54,9 +54,9 @@ TB1はround/purpose/roster/freeze/公開gate/必要share/停止又は破損を�
 RPC受理、mempool、block包含、選択鎖、決済を別に観測する。署名済み予約DAAを時計の高速化で飛び越さず、親変更で失効したcandidateは元文脈へ照合して作り直す。
 
 <a id="signed-action-recovery"></a>
-### 5.1 署名済み取引の共通管理と復旧（2026-12-19 提案・未発効）
+### 5.1 署名済み取引の共通管理と復旧（2026-12-20 構造採択・公開未発効）
 
-**PROPOSED_DESIGN_NOT_ACTIVATED**。Node・Miner・Panel・CLIは同じ永続記録と判定手順を使う。対象はTB1役務、MAD2登録・提案・開示・投票、資本配賦、Job・Claim・G14・Final・受賞・決済の各操作。各用途の権限、署名対象、受付条件、原期限、再送可否を先に適用する。共通処理はBFT投票や追加支払いを認可しない。
+**DESIGN_ACCEPTED_NOT_ACTIVATED**。Node・Miner・Panel・CLIは同じ永続記録と判定手順を使う。対象はTB1役務、MAD2登録・提案・開示・投票、資本配賦、Job・Claim・G14・Final・受賞・決済の各操作。各用途の権限、署名対象、受付条件、原期限、再送可否を先に適用する。共通処理はBFT投票や追加支払いを認可しない。
 
 **記録単位。** network、genesis、契約版、主体、元の案件または割当、世代、用途、席・slot、操作順で論理操作を識別する。選択先端や配信回数を変えて別操作にできないようにする。署名主体と支払入力を排他管理し、次の順に耐久化する。
 
