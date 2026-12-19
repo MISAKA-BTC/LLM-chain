@@ -1,5 +1,12 @@
 # Testnet12 初回委員登録の復旧判定
 
+<a id="probe662"></a>
+### 12月19日　IBMへの転送と採掘候補の読取
+
+[固定した実行コードと転送処理](../../scripts/ops/testnet12_enrollment_transport.py)で読取、候補確認、受領記録、応答喪失後の読取を分離。9d32508a63の[IBM実機読取](../evidence/palw/testnet12-fence-30835-rc1/mad2-issuer-probe-662.json)は11:09 JST、DAA 32,302で候補2回一致、専用枠競合なし。元の親と不一致。別途4台審査は観測不一致で除外。受領記録の保存と復旧は隔離環境のみ。登録関連65件合格。採掘への投入、再署名、公開退避は未実施。
+
+参加者の旧設定448983ffは[MAD2 RC3](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-mad2-32101-rc3)の16c4e754と異なる。DNSのA照会でseeder1・3は回答0件、2・4はタイムアウト。原因未確定。[参加手順](https://github.com/MISAKA-BTC/LLM-chain/blob/main/docs/getting-started/run-node.md)の直接ピアを使用する。
+
 <a id="handover659"></a>
 ### 12月19日　退避後の候補の引き渡し
 

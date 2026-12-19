@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日**　[IBMへの転送と採掘候補の読取](docs/maintenance/testnet12-mad2-first-1217.md#probe662)。隔離65件合格。IBM単体DAA 32,302、公開登録未実施。
+
 **12月19日**　[退避後の候補を管理端末とIBMで照合](docs/maintenance/testnet12-mad2-first-1217.md#handover659)。隔離60件合格。候補受領まで。公開退避と登録は未実施。
 
 **12月19日 11:01 JST**　[4台から初回署名時点を復元](docs/maintenance/testnet12-mad2-first-1217.md#issue656)。DAA 32,299、4席の同意と2入力の予約が当初の記録に一致。未確定のため退避未実施。
