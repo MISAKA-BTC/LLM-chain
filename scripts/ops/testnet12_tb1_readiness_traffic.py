@@ -90,3 +90,55 @@ def projections():
             s.intersection(c) for s, c in zip(shared, counts, strict=True)]
     return dict(source=digest(r), scope="Repeated suffixes, timing and local slots only. No ROLE, Ready or award.",
                 cases=cases, common=list(map(len, shared)))
+
+
+def sibling_pairs(merges, bodies, producers):
+    """Compare actual parents and complete transaction bytes, ignoring RPC child metadata."""
+    pairs = []
+    for merge in merges:
+        parent = merge["parent"]
+        for side in merge["sideBlues"]:
+            other = side["block"]
+            a, b = bodies[parent], bodies[other]
+            for key, body in ((parent, a), (other, b)):
+                require(body["header"]["hash"] == key and body["verboseData"]["blockKind"] == "LEGACY_HEARTBEAT"
+                        and body["transactions"] and body["transactions"][0]["subnetworkId"] == "01"+"00"*19,
+                        "expected verified heartbeat body")
+            delta = b["header"]["timestamp"]-a["header"]["timestamp"]
+            require(delta == side["offsetFromParentMs"], "wrong heartbeat offset")
+            pairs.append(dict(mergeDaa=merge["childDaa"], selectedProducer=producers[parent],
+                              sideProducer=producers[other], offsetMs=delta,
+                              sameParents=a["header"]["parentsByLevel"] == b["header"]["parentsByLevel"],
+                              sameSelectedParent=a["verboseData"]["selectedParentHash"] == b["verboseData"]["selectedParentHash"],
+                              sameNonCoinbase=a["transactions"][1:] == b["transactions"][1:],
+                              selectedNonCoinbase=len(a["transactions"])-1, sideNonCoinbase=len(b["transactions"])-1))
+    return pairs
+
+
+def attribute(folder, journal):
+    """Join process-pinned journal hits to the exact 636 capture, including its anchor."""
+    current = read(E/"tb1-rc3-room-636.json")
+    require(digest(current) == "1f83d18b6817efc8c0c31aac26e54c7677a05eea30f2a355571db1655bd1138c"
+            and review(folder) == read(E/"tb1-traffic-636.json"), "different traffic capture")
+    rows = current["selectedScores"][316:]
+    merges = current["mergeHistory"][-2:]
+    keys = [r[0] for r in rows] + [s["block"] for m in merges for s in m["sideBlues"]]
+    producers = assign(keys, journal)
+    pairs = []
+    for i, peer in enumerate(read(folder/"end.json")):
+        _, raw = load_section(folder/str(i), peer["who"], rows)
+        pairs.append(sibling_pairs(merges, raw, producers))
+    require(all(p == pairs[0] for p in pairs), "different sibling comparison")
+    return dict(source=digest(current), journalHits=journal, pairs=pairs[0],
+                selectedAfterAnchor=dict(Counter(producers[k] for k in keys[1:len(rows)])),
+                scope="Journal indices in selected order including anchor, then merged Blues in merge order. "
+                      "Header offsets are not network delays or publication times.")
+
+
+def assign(keys, journal):
+    require(set(journal) == {"IBM", "seat5", "seat7", "Host95"} and len(set(keys)) == len(keys),
+            "wrong heartbeat attribution scope")
+    hits = [(i, host) for host, indices in journal.items() for i in indices]
+    require(all(type(i) is int for i, _ in hits) and sorted(i for i, _ in hits) == list(range(len(keys))),
+            "missing or ambiguous producer")
+    return {keys[i]: host for i, host in hits}
