@@ -162,6 +162,8 @@ def sign_local(host, rpc, cli, req, manifest, candidate):
         "--model", c.CLASS, "--anchor", req["anchor"], "--commitment", req["commitment"],
         "--decision", "yes" if req["yes"] else "no", "--manifest", str(manifest),
         "--candidate", str(candidate), "--slot", str(slot), "--directory", str(ROOT)]
+    current_tip, current = c.selected_admission(rpc)
+    require(current_tip == tip and same(current, report), "admission changed before ballot signing")
     row = document(subprocess.check_output(command, stdin=subprocess.DEVNULL))
     sig = signature(row, slot)
     require(journal_bytes(path, 64) == digest and journal_bytes(saved, 4627) == sig

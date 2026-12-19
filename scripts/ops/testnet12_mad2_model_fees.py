@@ -377,6 +377,11 @@ def reserve_locked(args, stage, terms, binding_block, accepting_block, *, rpc, o
     request = dict(req, recoverOnly=True) if recover else dict(req)
     if before_payment is not None:
         request["priorSha256"] = before_payment()
+        # The proposal predecessor is read remotely. A new heartbeat during
+        # that read must not leave an unsigned payment in recovery-only mode.
+        if stage == "proposal" and not recover:
+            latest = model_template(rpc, req, expected, [c.point(fee["point"]) for fee in fees])
+            require(same(candidate, latest), "changed heartbeat template during predecessor review")
     retained(path, canonical(intent))
     reply = document(invoke("IBM", expected, "model-fees", canonical(request)))
     check_payment(path, intent)

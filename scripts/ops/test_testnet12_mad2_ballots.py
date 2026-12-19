@@ -150,6 +150,11 @@ class Quorum(TestCase):
             self.assertRaises(ValueError, b.sign_local, "Host95", *args)
         with patch.dict(model, latestEvidenceUntilExclusive=32173):
             self.assertRaisesRegex(ValueError, "evidence deadline", b.sign_local, "Host95", *args)
+        for changed in [("ab"*64, report), (self.tip, dict(report, nowDaa=32110)),
+                        (self.tip, dict(report, model=dict(model, stopped=True)))]:
+            with patch.object(b.c, "selected_admission", side_effect=[(self.tip, report), changed]):
+                self.assertRaisesRegex(ValueError, "changed before ballot", b.sign_local, "Host95", *args)
+            self.assertFalse(path.exists() or saved.exists())
         command.assert_not_called()
         for _ in range(2):
             self.assertEqual(b.document(b.sign_local("Host95", *args)), row)

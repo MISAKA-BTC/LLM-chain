@@ -212,6 +212,22 @@ class ModelDispatch(TestCase):
         self.assertEqual(len(f.native_calls), 1)
         self.assertEqual(self.calls[-1][2], "model-prior")
 
+    def test_template_changes_while_checking_proposal_predecessor(self):
+        self.setup_controller()
+        original = self.invoke
+
+        def changed(host, expected, action, raw):
+            reply = original(host, expected, action, raw)
+            if action == "model-prior":
+                self.template.return_value = dict(daa=32102, heartbeat="changed")
+            return reply
+
+        self.invoke = changed
+        self.assertRaisesRegex(ValueError, "changed heartbeat template", self.advance, "proposal", proposal_terms=self.f.terms)
+        self.assertEqual([c[2] for c in self.calls], ["model-prior"])
+        self.assertFalse(self.f.db.with_name(self.f.db.name+".first-model-proposal.payment.json").exists())
+        self.assertFalse(self.f.native_calls)
+
     def test_late_pointer_change_prevents_issuer_payment(self):
         self.setup_controller()
         f = self.f
@@ -271,7 +287,7 @@ class ModelDispatch(TestCase):
     def test_issuer_conflict_preserves_controller_intent_without_signing(self):
         self.setup_controller()
         f = self.f
-        self.template.side_effect = [dict(daa=32102), dict(daa=32102), ValueError("heartbeat fee input conflict")]
+        self.template.side_effect = [dict(daa=32102)] * 3 + [ValueError("heartbeat fee input conflict")]
         self.assertRaisesRegex(ValueError, "input conflict", self.advance, "proposal", proposal_terms=f.terms)
         self.assertTrue(f.db.with_name(f.db.name+".first-model-proposal.payment.json").exists())
         self.assertFalse((f.base/"first-model-proposal").exists() or f.native_calls)
