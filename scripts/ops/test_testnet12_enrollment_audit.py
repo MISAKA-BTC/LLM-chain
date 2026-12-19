@@ -35,6 +35,16 @@ class Audit(TestCase):
     def scan(self, first=None, signed=None):
         return audit.history(self.chain.peer, h(1), h(4), [first or h(31), h(32)], [signed or h(33), h(34)])
 
+    def test_single_vote_scope_is_distinct_and_checks_both_identifiers(self):
+        args = (self.chain.peer, h(1), h(4))
+        self.assertRaises(ValueError, audit.history, *args, [h(31)], [h(33)])
+        self.assertRaises(ValueError, audit.vote_history, *args, [h(31), h(32)], [h(33), h(34)])
+        self.assertRaises(ValueError, audit.vote_history, *args, [self.chain.id], [h(33)])
+        self.assertRaises(ValueError, audit.vote_history, *args, [h(31)], [self.chain.digest])
+        report = audit.vote_history(*args, [h(31)], [h(33)])
+        self.assertEqual(report["matchedTransactions"], 0)
+        self.assertFalse(report["resendAuthorized"])
+
     def segment(self, tip, prefix=None):
         self.dag.update(sink=tip, tipHashes=[tip], virtualParentHashes=[tip])
         return audit.history(self.chain.peer, h(1), tip, [h(31), h(32)], [h(33), h(34)], prefix=prefix)

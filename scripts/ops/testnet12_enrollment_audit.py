@@ -154,8 +154,17 @@ def check_merge_sources(key, parents, selected, blues, reds, body):
 
 
 def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
+    return _history(peer, start, sink, ids, hashes, 2, before=before, prefix=prefix)
+
+
+def vote_history(peer, start, sink, ids, hashes, *, before=None):
+    """Scan one decision carrier from scratch. Never resume a paired enrollment audit."""
+    return _history(peer, start, sink, ids, hashes, 1, before=before, prefix=None)
+
+
+def _history(peer, start, sink, ids, hashes, count_required, *, before, prefix):
     """Verify every acceptance root and body, including merges and the unaccepted tip."""
-    require(len(ids) == len(hashes) == len(set(ids)) == len(set(hashes)) == 2
+    require(len(ids) == len(hashes) == len(set(ids)) == len(set(hashes)) == count_required
             and all(digest64(h) for h in [start, sink, *ids, *hashes]) and start != sink, "invalid scope")
     prior_inventory = prior_tips(before)
     cut = frontier(peer, sink)
