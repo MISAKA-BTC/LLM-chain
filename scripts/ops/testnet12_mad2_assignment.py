@@ -1,4 +1,4 @@
-"""First SmolLM2 capital assignment on the integrated T12 issuer. Only submit() requests broadcast.
+"""First SmolLM2 capital assignment on the integrated T12 issuer. Only submit() and prepare_and_submit() request broadcast.
 
 The registrant and fee key stay on IBM. A single durable directory covers both
 native CLI calls. An incomplete attempt must be reconciled, never restarted.
@@ -205,7 +205,12 @@ def submit(args, peers, quote, *, observe, invoke):
     return _operate(args, peers, quote, observe=observe, invoke=invoke, send=True)
 
 
-def _operate(args, peers, quote, *, observe, invoke, send):
+def prepare_and_submit(args, peers, quote, *, observe, invoke):
+    """One fresh assignment only. Never recover a prior attempt in this path."""
+    return _operate(args, peers, quote, observe=observe, invoke=invoke, send=True, fresh=True)
+
+
+def _operate(args, peers, quote, *, observe, invoke, send, fresh=False):
     from smol_fee_budget import check_unreserved, fee_writer
     from testnet12_mad2_dispatch import exclusive
     from testnet12_mad2_bundle import SOURCE, launch
@@ -219,7 +224,15 @@ def _operate(args, peers, quote, *, observe, invoke, send):
         require(same(pinned, capital.observation_point(live)), "different capital observation")
         return live
 
-    result = capital.collect(peers, quote, args=args, observe=checked)
+    if fresh:
+        initial = [point]
+
+        def boundary():
+            return initial.pop() if initial else checked()
+
+        result = capital.collect(peers, quote, args=args, observe=boundary, bracket=True)
+    else:
+        result = capital.collect(peers, quote, args=args, observe=checked)
     issuer = point["serviceObservations"][launch.IBM]
     require(result["decisionVerified"] is True and result["matchingPeers"] == 4 and issuer["sourceCommit"] == SOURCE
             and result["descriptor"] == c.pinned_candidate(args.candidate)["descriptor"], "unverified assignment decision")
@@ -232,9 +245,11 @@ def _operate(args, peers, quote, *, observe, invoke, send):
     root = db.with_name(db.name+"."+NAME)
     with fee_writer(db, preparing=True):
         check_unreserved(db, set(), {term["input"]})
-        checked()
+        if not fresh:
+            checked()
         reopen = os.path.lexists(root)
-        require(not send or reopen, "prepare the first assignment separately")
+        require(not fresh or not reopen, "existing assignment requires reconciliation")
+        require(fresh or not send or reopen, "prepare the first assignment separately")
         if reopen:
             private_directory(root)
             require(same(read_record(root/"intent.json"), req), "previous capital intent requires reconciliation")
@@ -246,7 +261,7 @@ def _operate(args, peers, quote, *, observe, invoke, send):
                 "assignment submission already attempted; reconcile original")
         path = root/"signed.json"
         marker = root/"completed.json"
-        if send or os.path.lexists(path) or os.path.lexists(marker):
+        if (send and not fresh) or os.path.lexists(path) or os.path.lexists(marker):
             signed = read_record(path)
             require(same(read_record(marker), dict(sha256=sha256(canonical(signed)).hexdigest())),
                     "changed capital receipt")

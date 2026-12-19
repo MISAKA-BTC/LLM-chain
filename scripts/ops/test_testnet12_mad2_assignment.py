@@ -243,6 +243,12 @@ class Assignment(TestCase):
         send.assert_not_called()
 
     def test_controller_cannot_resend_after_issuer_accepts_and_response_disappears(self):
+        self.check_lost_response(False)
+
+    def test_single_window_submission_cannot_repeat(self):
+        self.check_lost_response(True)
+
+    def check_lost_response(self, fresh):
         import testnet12_mad2_assignment_follow as follow
 
         db = self.base/"admission"
@@ -274,8 +280,12 @@ class Assignment(TestCase):
             return operation(args, range(4), self.quote, observe=lambda:deepcopy(live), invoke=invoke)
 
         self.assertRaisesRegex(ValueError, "prepare", run, a.submit)
-        self.assertFalse(run(a.prepare)["submitted"])
-        self.assertRaises(TimeoutError,run,a.submit)
+        if fresh:
+            self.assertRaises(TimeoutError, run, a.prepare_and_submit)
+            self.assertRaisesRegex(ValueError, "reconciliation", run, a.prepare_and_submit)
+        else:
+            self.assertFalse(run(a.prepare)["submitted"])
+            self.assertRaises(TimeoutError,run,a.submit)
         self.assertRaisesRegex(ValueError,"already attempted",run,a.submit)
         self.assertRaisesRegex(ValueError,"already attempted",run,a.prepare)
         self.assertEqual(follow.original(db),(self.req,record,False))

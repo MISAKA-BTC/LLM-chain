@@ -67,6 +67,10 @@ def route(host, pins, expected, action, slot, model=None):
                 and (host, action, slot) in model_routes(model), "unapproved model route")
         endpoint.check_route(host, action, pins, expected)
         return
+    if action in ("assignment", "assignment-submit"):
+        require(host == "IBM" and slot is None, "wrong assignment route")
+        endpoint.check_route(host, action, pins, expected)
+        return
     require(action in ("review", "owner", "issue", "install"), "not a first enrollment action")
     endpoint.check_route(host, action, pins, expected)
     if action == "owner":

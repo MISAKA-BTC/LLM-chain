@@ -98,6 +98,23 @@ class Capital(TestCase):
             self.assertEqual(result["changeSompi"], 2775930814)
             self.assertRaises(ValueError, cap.collect, [1,1,2], self.quote)
 
+    def test_bracket_requires_final_observation_and_stable_history(self):
+        def decide(args, peers, *, observe):
+            result = self.decide(args, peers, observe=observe)
+            observe()
+            return result
+
+        def review(read):
+            return cap.collect(range(4), self.quote, args=object(), observe=read, bracket=True)
+
+        with patch.object(cap, "sample", self.sample), patch.object(cap, "decision", decide):
+            self.assertTrue(review(self.observe)["decisionVerified"])
+            self.assertEqual(self.counter, 2)
+            changed = dict(self.observe(), history={"other": 1})
+            self.assertRaisesRegex(ValueError, "review moved", review, iter([self.observe(), changed]).__next__)
+        with patch.object(cap, "decision", self.decide):
+            self.assertRaisesRegex(ValueError, "missing final", review, self.observe)
+
     def test_assignment_requires_current_yes_and_market(self):
         with patch.object(cap, "sample", self.sample), patch.object(cap, "decision", self.decide):
             def collect():

@@ -60,6 +60,12 @@ class Once(TestCase):
                 self.serve(data)
             run.assert_not_called()
 
+    def test_assignment_routes_are_separate_and_issuer_only(self):
+        for action in ("assignment", "assignment-submit"):
+            w.route(**self.config("IBM", action, None))
+            self.assertRaises(ValueError, w.route, **self.config("IBM", action, 0))
+            self.assertRaises(ValueError, w.route, **self.config("seat7", action, None))
+
     def test_fixed_host_and_action(self):
         for key in (("seat7","owner",1), ("IBM","owner",False), ("Host95","issue",None),
                     ("seat5","install",None), ("IBM","ballot",None), ("IBM","review",0)):

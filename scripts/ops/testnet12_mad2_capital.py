@@ -121,12 +121,39 @@ def market_ready(model):
             and "marketMigrationWaitingClaim" in model and model["marketMigrationWaitingClaim"] is None)
 
 
-def collect(peers, quote, *, args=None, observe=None):
+def collect(peers, quote, *, args=None, observe=None, bracket=False):
     """Ordinary three-peer diagnostics or the integrated four-service check after a verified decision."""
     current = None
     profile = gate.IDENTITY
     require((args is None) == (observe is None), "partial decision check")
-    if observe is not None:
+    def samples(profile):
+        with ThreadPoolExecutor(len(peers)) as pool:
+            return list(pool.map(lambda peer: sample(peer, profile), peers))
+
+    if bracket:
+        # Use the two full decision observations to bracket both reads.
+        # Read the fee and bond after checking the decision on every peer.
+        require(args is not None and len(peers) == 4, "four integrated capital readers required")
+        live = observe()
+        expected = observation_point(live)
+        profile = {k:live["before"]["checkpoint"][k] for k in gate.IDENTITY}
+        rows = []
+        first = True
+
+        def boundary():
+            nonlocal first
+            if first:
+                first = False
+                return live
+            require(not rows, "unexpected decision observation")
+            rows.extend(samples(profile))
+            end = observe()
+            require(same(expected, observation_point(end)), "capital review moved")
+            return end
+
+        current = decision(args, peers, observe=boundary)
+        require(len(rows) == 4, "missing final capital observation")
+    elif observe is not None:
         live = observe()
         expected = observation_point(live)
 
@@ -139,8 +166,8 @@ def collect(peers, quote, *, args=None, observe=None):
         profile = {k:live["before"]["checkpoint"][k] for k in gate.IDENTITY}
     require(len(peers) == 4 or (current is None and len(peers) == 3), "insufficient capital readers")
     cost = check_quote(quote, profile)
-    with ThreadPoolExecutor(len(peers)) as pool:
-        rows = list(pool.map(lambda peer: sample(peer, profile), peers))
+    if not bracket:
+        rows = samples(profile)
     data = rows[0][1]
     require(len({who["peer"] for who,_ in rows}) == len(peers) and all(same(row, data) for _,row in rows),
             "different capital readers or selected state")
@@ -158,7 +185,8 @@ def collect(peers, quote, *, args=None, observe=None):
                 and model["effectiveAdmissionBlock"] == current["decisionBlock"]
                 and model["effectiveAdmissionMarker"] == current["decisionMarker"],
                 "different registered decision, service or capital point")
-        checked()
+        if not bracket:
+            checked()
     return dict(matchingPeers=len(rows), ownerPublic=data["ownerPublic"], selectedParent=cp["parent"],
                 decisionBlock=model.get("effectiveAdmissionBlock"), decisionMarker=model.get("effectiveAdmissionMarker"),
                 descriptor=current["descriptor"] if current is not None else None, modelViewSha256=model_digest(model),
