@@ -1,4 +1,4 @@
-"""Single-use transport for a held candidate. No miner installation or signing."""
+"""Single-use transport for a held candidate. Explicit single-use installation route after withdrawal."""
 from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
@@ -8,6 +8,7 @@ import sys
 import zipfile
 
 import testnet12_enrollment_handover as handover
+import testnet12_enrollment_delivery as delivery
 import testnet12_mad2_transport as transport
 from testnet12_mad2_service_reader import IntegratedReview
 from testnet12_mad2_payments import canonical, document, require
@@ -60,7 +61,7 @@ def miner_view(stage, expected, request):
 
 def dispatch(policy, message):
     action = policy["action"]
-    require(policy["host"] == HOST and action in ("probe", "preview", "retain", "inspect", "recheck")
+    require(policy["host"] == HOST and action in ("probe", "preview", "retain", "inspect", "recheck", "install")
             and 0 < len(message) <= LIMIT and sha256(message).hexdigest() == policy["messageSha256"],
             "wrong held candidate route or payload")
     stage, expected, pins = policy["stage"], policy["services"][UNIT], policy["pins"]
@@ -86,6 +87,9 @@ def dispatch(policy, message):
         return handover.inspect_receipt(HOST, stage, custody, key)
     raw = bytes.fromhex(policy["receipt"])
     require(len(raw) <= LIMIT and sha256(raw).hexdigest() == policy["pin"], "wrong pinned review")
+    if action == "install":
+        return delivery.install_once(message, stage, policy["services"], {UNIT:pins}, policy["models"], custody,
+                                     bytes.fromhex(policy["before"]), raw=raw, pin=policy["pin"])
     return handover.receive(HOST, message, stage, policy["services"], {UNIT:pins}, policy["models"], custody,
                             bytes.fromhex(policy["before"]), raw=raw, pin=policy["pin"], retain=action=="retain",
                             recheck=action=="recheck")
@@ -103,7 +107,7 @@ def sources(operations, auditor):
     data = reader.archive(operations, auditor, review_candidate=True)
     with zipfile.ZipFile(BytesIO(data)) as source:
         files = {k:source.read(k) for k in source.namelist() if k != "__main__.py"}
-    for module in (reader, handover, sys.modules[__name__], transport):
+    for module in (reader, handover, delivery, sys.modules[__name__], transport):
         name = module.__name__+".py"
         path = Path(module.__file__).resolve()
         revision = operations if module is transport else auditor
@@ -198,3 +202,11 @@ class Channel:
                                      submissionAuthorized=False, projection=projected)) and same(read(), request),
                     "unverified retained candidate")
             return reply
+
+    def deliver(self, db, packet, point, custody, *, models, before, raw, pin):
+        require(sha256(raw).hexdigest() == pin and len(raw) <= LIMIT and audit.prior_tips(before),
+                "different delivery inputs")
+        options = dict(models=models, before=before.hex(), receipt=raw.hex(), pin=pin, custody=custody)
+        return delivery.deliver(db, self.policy["stage"], self.policy["services"], packet, point, custody,
+                                raw=raw, pin=pin, verify=lambda msg: document(self._call("recheck", msg, **options)),
+                                install=lambda msg: document(self._call("install", msg, **options)))

@@ -150,3 +150,27 @@ class ChannelTest(TestCase):
         with patch.object(t.subprocess, "run", side_effect=corrupt):
             self.assertRaisesRegex(ValueError, "unverified retained", self.recheck)
         self.assertFalse(t.d.PACKET.parent.exists())
+
+    def deliver(self):
+        c = self.case
+        return self.channel.deliver(c.f.db, c.f.packet, c.point, c.custody, models=[], before=b"fixture",
+                                    raw=t.canonical(c.record), pin=t.handover.digest(c.record))
+
+    def test_one_held_installation(self):
+        self.call()
+        result = self.deliver()
+        self.assertTrue(result["inboxInstalled"])
+        self.assertFalse(result["submissionConfirmed"])
+        c = self.case
+        point = c.record["candidateReview"]["point"]
+        self.assertEqual(t.d.read_record(t.d.PACKET), dict(c.f.envelope, pinned_block=point["block"],
+                                                           source_parent=point["parent"]))
+        self.assertEqual(t.d.read_record(c.f.base/t.audit.HOLD/"first"/t.d.PACKET.name), c.f.envelope)
+        self.assertRaisesRegex(ValueError, "already attempted", self.deliver)
+        self.assertEqual(self.actions, ["preview", "retain", "recheck", "install"])
+
+    def test_partial_issuer_delivery_blocks_installation(self):
+        self.call()
+        (self.case.f.base/t.delivery.INTENT).touch()
+        self.assertRaisesRegex(ValueError, "existing delivery", self.deliver)
+        self.assertFalse(t.d.PACKET.parent.exists())
