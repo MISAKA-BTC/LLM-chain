@@ -682,12 +682,19 @@ pub async fn fund_tb1_recovery(
     if !payload.starts_with(common_rebootstrap::KEY_BOUND_TAG) {
         return Err(error("initial recovery requires a successor-key-bound certificate"));
     }
-    misaka_palw_remote::tb1_exposure::recovery_review::review_common_recovery_funding(
+    use misaka_palw_remote::tb1_exposure::recovery_review::{checked_recovery_template, reviewed_recovery_funding};
+    let reviewed_candidate = reviewed_recovery_funding(
         port, &node.params, pinned, header.daa_score, header.blue_score, &payload, approved,
         input.point, &input.output.script_public_key, input.output.value, input.accepting_daa,
     ).await.map_err(error)?;
-    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("selected tip changed before signing the recovery fee"));
+    // The independent review may span several index pages. Look for a new
+    // competing spend and compare the actual template on the paying node.
+    check_spendable_fee_input(&node, &input).await?;
+    let address = kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)?;
+    let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
+    let current = worker_dag(&node).await?;
+    if checked_recovery_template(&header, &current, &template).map_err(error)? != reviewed_candidate {
+        return Err(error("recovery candidate changed before signing the fee"));
     }
     let source = input.point;
     let amount = input.output.value;
@@ -1758,6 +1765,23 @@ async fn claim_template(node: &wallet::NodeView, tip: Hash64, address: kaspa_add
             }
         }
     }
+}
+
+// The three single-carrier reviews below rely on the candidate state and
+// clock. A same-sink merge can change either while fee checks are in flight.
+async fn reviewed_tb1_template(
+    node: &wallet::NodeView, head: &kaspa_rpc_core::RpcHeader, tx: &Transaction,
+) -> Result<(kaspa_consensus_core::block::Block, misaka_palw_remote::tb1_exposure::recovery_review::RecoveryCandidate), CliError> {
+    use misaka_palw_remote::tb1_exposure::recovery_review::RecoveryCandidate;
+    let tip = head.hash;
+    let block = lifecycle_template(node, tip, tx).await?;
+    let dag = worker_dag(node).await?;
+    let h = &block.header;
+    let checked = RecoveryCandidate::checked(
+        (tip, head.daa_score, head.blue_score), (dag.sink, dag.virtual_daa_score, &dag.virtual_parent_hashes),
+        h.direct_parents(), h.daa_score, h.blue_score, h.palw_state_root,
+    ).map_err(error)?;
+    Ok((block, checked))
 }
 
 async fn lifecycle_template(node: &wallet::NodeView, tip: Hash64, tx: &Transaction)
@@ -3251,6 +3275,7 @@ async fn submit_connected(
             return Err(error("capital assignment requires its reviewed sink and a single carrier"));
         }
     }
+    let mut reviewed_tb1 = None;
     use kaspa_consensus_core::palw_tb1::common_keys;
     if let Some(tx) = native.iter().find(|tx| common_keys::is_binding(&tx.payload)) {
         let expected_len = if tx.payload.starts_with(common_keys::SCHEDULE_TAG) {
@@ -3262,7 +3287,10 @@ async fn submit_connected(
             return Err(error("TB1 key registration requires one complete binding carrier"));
         }
         let tip = worker_sink(&node).await?;
-        let block = lifecycle_template(&node, tip, tx).await?;
+        let header = node.client.get_block(tip, false).await.map_err(error)?.header;
+        if header.hash != tip { return Err(error("wrong TB1 binding review header")); }
+        let (block, checked) = reviewed_tb1_template(node, &header, tx).await?;
+        reviewed_tb1 = Some((checked, header.clone()));
         let daa = block.header.daa_score;
         let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
             view: "tb1-key-binding-preview".into(), key: format!("{tip}/{daa}/{}", faster_hex::hex_string(&tx.payload)),
@@ -3280,7 +3308,8 @@ async fn submit_connected(
         if !tx.payload.starts_with(PANEL_CLOSE_TAG) { return Err(error("missing signed PANEL close")); }
         let tip = worker_sink(&node).await?;
         let (view, header) = selected_carriage(&node, tip).await?;
-        let candidate = lifecycle_template(&node, tip, tx).await?;
+        let (candidate, checked) = reviewed_tb1_template(node, &header, tx).await?;
+        reviewed_tb1 = Some((checked, header.clone()));
         let review = selected_panel_intake(&node, &view.state, &header, expected_close, candidate.header.daa_score, Some(&tx.payload)).await?;
         review.check_close_template(&candidate.header).map_err(error)?;
         if worker_sink(&node).await? != tip {
@@ -3295,7 +3324,8 @@ async fn submit_connected(
         let tip = worker_sink(&node).await?;
         let header = node.client.get_block(tip, false).await.map_err(error)?.header;
         if header.hash != tip { return Err(error("recovery review header differs from the selected tip")); }
-        let block = lifecycle_template(&node, tip, tx).await?;
+        let (block, checked) = reviewed_tb1_template(node, &header, tx).await?;
+        reviewed_tb1 = Some((checked, header.clone()));
         let (daa, blue) = (block.header.daa_score, block.header.blue_score);
         let (assignment, packet) = common_rebootstrap::key_bound_signed_preview(
             &tx.payload, &node.params, daa, blue,
@@ -3802,6 +3832,13 @@ async fn submit_connected(
             }
             let clock = lifecycle_inclusion_clock(node, header, expected).await?;
             check_tb1_fee_clock(header.hash, worker_sink(node).await?, *reviewed, clock)?;
+        }
+        if let Some((reviewed, header)) = &reviewed_tb1 {
+            if header.hash != tip { return Err(error("TB1 fee review used a different selected tip")); }
+            let (_, current) = reviewed_tb1_template(node, header, expected).await?;
+            if &current != reviewed {
+                return Err(error("TB1 candidate changed before submission; review the saved carrier again"));
+            }
         }
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
