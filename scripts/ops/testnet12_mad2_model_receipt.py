@@ -84,9 +84,9 @@ def inspect_dispatch(db, stage, expected, *, invoke):
         req = request["payment"]
         prior, accepted = d.previous(stage, req)
         require(req["stage"] == stage and request["serviceSha256"] == d.digest(expected)
-                and accepted == request["acceptedChild"] and request["previousSha256"] == d.digest(d.heartbeat_packet(db, prior)),
+                and accepted == request["acceptedChild"] and request["previousSha256"] == d.digest(d.predecessor_packet(db, prior)),
                 "different controller dispatch")
-        original = d.heartbeat_packet(db, "enrollment")
+        original = d.predecessor_packet(db, "enrollment")
         native = d.load_intent(db.with_name(db.name+".first-native.json"), request["intentSha256"],
                                blake2b(canonical(original)).hexdigest(), expected["service"]["importEpoch"])
         require(native["child"] == req["registration"] and native["enrollment"]["transactionIds"]

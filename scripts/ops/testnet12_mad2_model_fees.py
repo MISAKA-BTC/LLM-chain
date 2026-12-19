@@ -245,6 +245,10 @@ def issue(args, rpc, req, directory, *, reopen_only=False, expected=None, verify
     cli = c.EnrollmentCli(args, directory)
     require(cli.first is not None, "missing integrated model profile")
     opening = review_opening(args, rpc, req, proposal, cli.first["activation_daa"])
+    from testnet12_enrollment_predecessor import issuer_envelope
+    recovered = issuer_envelope(BASE, req["registration"])
+    if recovered:
+        enrollment = dict(enrollment, envelope=recovered[0])
     amounts = issuer_amounts(req, rpc, enrollment, proposal)
     reviewed = cli.review_parent(args, req["tip"], manifest, rpc, req["parentDaa"], stage=stage,
                                  proposal_authority=authority if opening else None)

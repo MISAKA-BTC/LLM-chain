@@ -174,3 +174,23 @@ class ChannelTest(TestCase):
         (self.case.f.base/t.delivery.INTENT).touch()
         self.assertRaisesRegex(ValueError, "existing delivery", self.deliver)
         self.assertFalse(t.d.PACKET.parent.exists())
+
+    def test_recovery_predecessor_both_ends(self):
+        import testnet12_enrollment_predecessor as pred
+        import testnet12_mad2_model_dispatch as model
+        self.call()
+        self.deliver()
+        f = self.case.f
+        original = t.d.read_record(t.d.PACKET)
+        intent = t.d.read_record(f.base/t.delivery.INTENT)
+        record = f.native_intent()
+        record.update(packetBlake2b=intent["packetBlake2b"],enrollment=intent["enrollment"])
+        t.d.exclusive(t.d.PACKET.parent/t.d.SUBMIT,record)
+        self.assertEqual(pred.issuer_envelope(f.base,record["child"]), (original,t.canonical(record)))
+        self.assertEqual(model.predecessor_packet(f.db,"enrollment"),original)
+        with self.assertRaises(ValueError):
+            pred.issuer_envelope(f.base,"0"*128)
+        record["enrollment"]["transactionHashes"].reverse()
+        (t.d.PACKET.parent/t.d.SUBMIT).write_bytes(t.canonical(record))
+        with self.assertRaises(ValueError):
+            pred.issuer_envelope(f.base,record["child"])

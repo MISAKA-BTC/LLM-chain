@@ -39,6 +39,23 @@ def record(db, stage):
     return db.with_name(db.name + ".first-model-" + stage + ".dispatch.json")
 
 
+def recovery(db):
+    return any(os.path.lexists(db.with_name(db.name+"."+name))
+               for name in ("first-held-candidate.json", "first-held-delivery.json"))
+
+
+def predecessor_packet(db, prior):
+    original = heartbeat_packet(db, prior)
+    if prior != "enrollment" or not recovery(db):
+        return original
+    from testnet12_enrollment_predecessor import delivery, h
+    req = m.read_record(db.with_name(db.name+"."+h.JOURNAL))
+    intent = m.read_record(db.with_name(db.name+"."+delivery.INTENT))
+    require(intent["candidateSha256"] == h.digest(req) and same(intent["projection"], h.projection(req, original)),
+            "different registration route")
+    return dict(original, pinned_block=req["point"]["block"], source_parent=req["point"]["parent"])
+
+
 def registration(db, live, point, enrollment):
     expected = point["services"][first.UNITS["IBM"]]
     pair = live["history"]["pair"]
@@ -47,6 +64,9 @@ def registration(db, live, point, enrollment):
     require(expected["sourceCommit"] == first.bundle.SOURCE and proof["feeInputsAbsent"] is True
             and proof["resendAuthorized"] is False and proof["virtualDaa"] == point["virtual"],
             "unresolved native registration")
+    if recovery(db):
+        from testnet12_enrollment_predecessor import controller
+        return controller(db, live, point, enrollment)[1]
     original = heartbeat_packet(db, "enrollment")
     native = load_intent(db.with_name(db.name+".first-native.json"), proof["intentSha256"],
                          blake2b(canonical(original)).hexdigest(), epoch)
@@ -96,7 +116,7 @@ def prior_reply(request):
 def require_previous(db, native, point, stage, deadline, child, invoke):
     """Controller under the fee writer. A fresh read never authorizes a ballot or a payment."""
     expected = point["services"][first.UNITS["IBM"]]
-    old = heartbeat_packet(db, "enrollment" if stage == "proposal" else "proposal")
+    old = predecessor_packet(db, "enrollment" if stage == "proposal" else "proposal")
     enrollment, consent = native["enrollment"]["transactionIds"]
     req = dict(stage=stage, tip=point["tip"], registration=point["registration"], deadline=deadline,
                enrollmentId=enrollment, consentId=consent, acceptedChild=child,
@@ -248,7 +268,7 @@ def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
                          dict(txid=txid, outpoint=source, fee=fee, transaction=signed[txid])),
                     "model payment differs from reservation")
         prior, child = previous(stage, req)
-        old = heartbeat_packet(db, prior)
+        old = predecessor_packet(db, prior)
         if prior == "proposal":
             earlier = m.read_record(record(db, prior))
             require(earlier["packetSha256"] == digest(old) and earlier["intentSha256"] == native["sha256"]
@@ -275,13 +295,16 @@ def previous_input(base, request, epoch):
     req = request["payment"]
     prior, child = previous(req["stage"], req)
     dispatch = m.read_record(base/first.DISPATCH)
-    raw = first.read_native("IBM", canonical(dispatch["request"]))
-    native = first.read_intent(raw, request["intentSha256"], dispatch["request"]["packetBlake2b"], epoch)
+    from testnet12_enrollment_predecessor import issuer_envelope
+    recovered = issuer_envelope(base, req["registration"])
+    raw = recovered[1] if recovered else first.read_native("IBM", canonical(dispatch["request"]))
+    packet_hash = blake2b(canonical(recovered[0])).hexdigest() if recovered else dispatch["request"]["packetBlake2b"]
+    native = first.read_intent(raw, request["intentSha256"], packet_hash, epoch)
     require(native["child"] == req["registration"] and native["enrollment"]["transactionIds"]
             == [req["enrollmentId"], req["consentId"]] and child == request["acceptedChild"],
             "different native registration or selected child")
     if prior == "enrollment":
-        old = m.read_record(base/"first-signed-pair.json")["envelope"]
+        old = recovered[0] if recovered else m.read_record(base/"first-signed-pair.json")["envelope"]
         require(blake2b(canonical(old)).hexdigest() == native["packetBlake2b"], "wrong first packet")
         parent = old["pinned_block"]
     else:
@@ -352,7 +375,11 @@ def verify_fee_predecessor(expected, req, rpc, prior_sha256):
         old = (m.read_record(base/"first-signed-pair.json")["envelope"] if stage == "proposal" else
                render_heartbeat("proposal", m.read_record(base/"first-model-proposal"/"verified.json")))
         dispatch = m.read_record(base/first.DISPATCH)
-        intent = first.read_native("IBM", canonical(dispatch["request"]))
+        from testnet12_enrollment_predecessor import issuer_envelope
+        recovered = issuer_envelope(base, req["registration"])
+        if recovered and stage == "proposal":
+            old = recovered[0]
+        intent = recovered[1] if recovered else first.read_native("IBM", canonical(dispatch["request"]))
         prior = {k: req[k] for k in ("stage", "tip", "registration", "deadline", "enrollmentId", "consentId")}
         prior.update(acceptedChild=child, previousSha256=digest(old), intentSha256=sha256(intent).hexdigest(),
                      serviceSha256=digest(expected))
