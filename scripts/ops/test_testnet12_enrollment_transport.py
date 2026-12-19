@@ -91,3 +91,31 @@ class ChannelTest(TestCase):
                                    t.d.document(c.f.calls[0]),c.record["seal"])
         self.assertEqual(self.actions,["probe"])
         self.assertFalse(c.issuer.exists())
+
+    def recheck(self):
+        c = self.case
+        return self.channel.recheck(c.f.db,c.f.packet,c.point,c.custody,models=[],before=b"fixture",
+                                    raw=t.canonical(c.record),pin=t.handover.digest(c.record))
+
+    def test_retained_live_recheck(self):
+        self.call()
+        copies = [self.case.controller,self.case.issuer]
+        old = [p.read_bytes() for p in copies]
+        reply = self.recheck()
+        self.assertTrue(reply["templateRechecked"])
+        self.assertFalse(reply["submissionAuthorized"] or t.d.PACKET.parent.exists())
+        self.assertEqual(self.actions,["preview","retain","recheck"])
+        self.assertEqual(old,[p.read_bytes() for p in copies])
+
+    def test_stale_after_receipt(self):
+        self.call()
+        self.case.row["result"]["selectedDaa"] += 1
+        self.assertRaisesRegex(ValueError,"issuer chain changed",self.recheck)
+        self.assertTrue(self.call(True)["retained"])
+        self.assertFalse(t.d.PACKET.parent.exists())
+
+    def test_changed_issuer_record_before_recheck(self):
+        self.call()
+        self.case.issuer.write_bytes(t.canonical({}))
+        self.assertRaisesRegex(ValueError,"different retained",self.recheck)
+        self.assertEqual(self.case.peer.call_count,2)

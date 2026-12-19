@@ -89,17 +89,20 @@ def transfer(db, stage, services, packet, point, custody, *, raw, pin, preview, 
         return reply
 
 
-def receive(host, message, stage, services, policies, models, custody, before, *, raw, pin, retain=False):
+def receive(host, message, stage, services, policies, models, custody, before, *, raw, pin, retain=False, recheck=False):
     """IBM only. Verify against independent local records and a fresh read of the reviewed tip."""
-    require(host == "IBM" and type(retain) is bool, "wrong enrollment issuer")
+    require(host == "IBM" and type(retain) is bool and type(recheck) is bool and not (retain and recheck), "wrong enrollment issuer")
     unit = d.UNITS[host]
     path = d.PACKET.parent.parent/JOURNAL
     def inspect():
-        require(not os.path.lexists(path), "existing candidate handover")
+        if not recheck:
+            require(not os.path.lexists(path), "existing candidate handover")
         req = d.read_record(path.parent/d.DISPATCH)["request"]
         seal = audit.installed(stage, custody["issuer"], req, withdrawal=custody["withdrawal"])
         request, prefix = candidate(raw, pin, req, custody, services, seal["hashes"], seal["mailboxSha256"])
         require(message == canonical(request), "different controller candidate")
+        if recheck:
+            require(same(d.read_record(path), request), "different retained candidate")
         return req, seal, request, prefix
     with d.issuer_lock():
         req, seal, request, prefix = inspect()
@@ -118,6 +121,8 @@ def receive(host, message, stage, services, policies, models, custody, before, *
             and review["report"] == request["nativeReviewSha256"], "issuer template changed after review")
     with d.issuer_lock():
         require(same(inspect(),(req, seal, request, prefix)), "held records changed during review")
+        if recheck:
+            return canonical(dict(acknowledge(request), templateRechecked=True, submissionAuthorized=False))
         if not retain:
             return canonical(dict(acknowledge(request), retained=False))
         d.exclusive(path, request)

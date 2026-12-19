@@ -60,7 +60,7 @@ def miner_view(stage, expected, request):
 
 def dispatch(policy, message):
     action = policy["action"]
-    require(policy["host"] == HOST and action in ("probe", "preview", "retain", "inspect")
+    require(policy["host"] == HOST and action in ("probe", "preview", "retain", "inspect", "recheck")
             and 0 < len(message) <= LIMIT and sha256(message).hexdigest() == policy["messageSha256"],
             "wrong held candidate route or payload")
     stage, expected, pins = policy["stage"], policy["services"][UNIT], policy["pins"]
@@ -87,7 +87,8 @@ def dispatch(policy, message):
     raw = bytes.fromhex(policy["receipt"])
     require(len(raw) <= LIMIT and sha256(raw).hexdigest() == policy["pin"], "wrong pinned review")
     return handover.receive(HOST, message, stage, policy["services"], {UNIT:pins}, policy["models"], custody,
-                            bytes.fromhex(policy["before"]), raw=raw, pin=policy["pin"], retain=action=="retain")
+                            bytes.fromhex(policy["before"]), raw=raw, pin=policy["pin"], retain=action=="retain",
+                            recheck=action=="recheck")
 
 
 def main():
@@ -176,3 +177,23 @@ class Channel:
             return self._call("inspect",key.encode("ascii"),custody=custody)
         return handover.recover(db,self.policy["stage"],self.policy["services"],packet,point,custody,
                                 raw=raw,pin=pin,fetch=fetch)
+
+    def recheck(self, db, packet, point, custody, *, models, before, raw, pin):
+        """Revalidate both durable copies and the current issuer view without reinstalling anything."""
+        require(sha256(raw).hexdigest()==pin and len(raw)<=LIMIT and audit.prior_tips(before),
+                "different recheck inputs")
+        stage, services = self.policy["stage"], self.policy["services"]
+        path = db.with_name(db.name+"."+handover.JOURNAL)
+        handover.private_directory(db.parent)
+        with d.fee_writer(db, preparing=True):
+            def read():
+                request = handover._reserved(db, stage, services, packet, point, custody, raw, pin)
+                require(same(d.read_record(path), request), "different controller journal")
+                return request
+            request = read()
+            reply = document(self._call("recheck", canonical(request), models=models, before=before.hex(),
+                                        receipt=raw.hex(), pin=pin, custody=custody))
+            require(same(reply, dict(handover.acknowledge(request), templateRechecked=True,
+                                     submissionAuthorized=False)) and same(read(), request),
+                    "unverified retained candidate")
+            return reply
