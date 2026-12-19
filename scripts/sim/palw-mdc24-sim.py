@@ -18,7 +18,7 @@ def simulate(burns, periods, *, inactive=()):
     extra = [0] * periods
     remainder = generated = 0
     for k, burn in sorted(burns.items()):
-        assert 0 <= k < periods and burn >= 0
+        assert 0 <= k and k + DAY < periods and burn >= 0
         credit, remainder = divmod(4 * burn + remainder, 5)
         generated += credit
         for offset in range(DAY):
@@ -49,6 +49,126 @@ def check_rolling_limit():
     print("30-day boundary, withheld LMC:", clipped / UNIT)
 
 
+def market_roundtrip(gross, market_budgets, creator):
+    """Single-model RFC-0016 §4-6. Synthetic opening pool, no other user trades."""
+    inventory = 500_000 * UNIT
+    virtual = 10_000_000 * UNIT
+    buy_burn = gross // 20
+    buy_fee = gross // 100 if creator else 0
+    cash = gross - buy_burn - buy_fee
+    bought = cash * inventory // (virtual + cash)
+    inventory -= bought
+    miner = 0
+    for lp, purchase in market_budgets:
+        filled = purchase * inventory // (virtual + cash + purchase)
+        released = filled - filled * lp // purchase
+        inventory -= released
+        miner += released
+        cash += purchase + lp
+    assert inventory + miner + bought == 500_000 * UNIT
+    sold = (virtual + cash) * bought // (inventory + bought)
+    assert 0 < sold <= cash
+    sell_fee = sold // 100 if creator else 0
+    net = sold - sold // 20 - sell_fee
+    burns = buy_burn + sold // 20
+    return net - gross, buy_fee + sell_fee, burns
+
+
+def market_stress():
+    # RFC-0016 coupled allocation for the first canonical ID at equal weights.
+    def legs(c, n):
+        lp = c // 5
+        extra = c - 2 * (c // 20) - 4 * lp
+        first_lp = (lp + n - 1) // n
+        return first_lp, 3 * first_lp + (extra + n - 1) // n
+
+    # Registered creator either unrelated or fully controlled by the trader.
+    for days in (1, 3, 7):
+        for markets in (1, 7):
+            base = [slice_amount(BASE, k, MONTH) for k in range(days * DAY)]
+            limit = 10_000_000 * UNIT * 2 * markets // (100 * DAY)
+            variants = {"base": base, "full": [5 * q for q in base],
+                        "limited": [max(q, min(5 * q, limit)) for q in base]}
+            for variant, budgets in variants.items():
+                budgets = [legs(c, markets) for c in budgets]
+                gains = []
+                for capital in (1_000, 10_000, 100_000, 1_000_000):
+                    for creator in (False, True):
+                        pnl, fees, burned = market_roundtrip(capital * UNIT, budgets, creator)
+                        for returned in ({0, fees} if creator else {0}):
+                            trading = pnl + returned
+                            # Stress upper bound, not a second issuance in the simulated path.
+                            gains.append((trading, trading + 4 * burned // 5))
+                if days == 3 and markets == 7:
+                    assert all((x > 0) == (variant == "full") for x, _ in gains)
+                if days == 7 and variant == "limited":
+                    assert max(x for x, _ in gains) > 0
+                print("AMM days, markets, variant, positive trades, best P&L, best with rebate bound:",
+                      days, markets, variant, sum(x > 0 for x, _ in gains),
+                      max(x for x, _ in gains) / UNIT, max(y for _, y in gains) / UNIT)
+
+
+def timing_stress():
+    # Shares are LMC-equivalent values of eligible work, not wallet counts.
+    for burn in (10_000, 5_000_000):
+        normal, _ = simulate({0: burn * UNIT}, 2 * DAY + 2)
+        prize = max(normal)
+        for delay in (1, 30, 360):
+            delayed, _ = simulate({delay: burn * UNIT}, len(normal))
+            # A late proof of already protected maturity cannot reset its clock.
+            anchored = [amount if k > delay else 0 for k, amount in enumerate(normal)]
+            def proceeds(path):
+                return sum(amount * (1 if k <= DAY else 8) for k, amount in enumerate(path))
+            shifted = Fraction(proceeds(delayed) - proceeds(normal), 10 * UNIT) - delay
+            fixed = Fraction(proceeds(anchored) - proceeds(normal), 10 * UNIT) - delay
+            assert fixed < 0
+            print("Delay burn, periods, shifted net, anchored net:", burn, delay, float(shifted), float(fixed))
+        for share in (10, 30, 50, 80):
+            for excluded in (25, 50, 100):
+                others = 100 - share
+                eligible = share + Fraction(others * (100 - excluded), 100)
+                baseline = Fraction(prize * share, 100)
+                redistributed = prize * share / eligible
+                frozen = Fraction(prize * share, share + others)
+                assert frozen == baseline < redistributed
+                if share == 30 and excluded == 50:
+                    print("Exclusion burn, variable vs fixed gain:",
+                          burn, float((redistributed - baseline) / UNIT), float((frozen - baseline) / UNIT))
+        for probability in (1, 10, 50):
+            for cost in (1, 10, 100):
+                # Compare the same success and cost under different exposed shares.
+                for exposed in (1, 2, 10, 50, 100):
+                    gain = Fraction(prize * probability * exposed, 10_000 * UNIT) - cost
+                    if burn == 5_000_000 and probability == cost == 10:
+                        print("Reorg replaceable %, net:", exposed, float(gain))
+                # Conditional on a different work item being able to replace the old one.
+                old_owner = "incumbent"
+                new_owner = "challenger"
+                for protected in (False, True):
+                    beneficiary = old_owner if protected else new_owner
+                    captured = prize if beneficiary == new_owner else 0
+                    expected = Fraction(captured * probability, 100 * UNIT) - cost
+                    if protected:
+                        assert expected == -cost
+                    if probability == 10 and cost == 10:
+                        print("Reorg burn, fixed owner, expected net:", burn, protected, float(expected))
+
+
+def spot_stress():
+    # A hypothetical external contract settles on a temporary reserve ratio.
+    initial = 10_000_000 * UNIT
+    for amount in (10_000, 100_000, 1_000_000):
+        gross = amount * UNIT
+        net = gross - gross // 20
+        inventory = 500_000 * UNIT
+        tokens = net * inventory // (initial + net)
+        move = Fraction((initial + net) * inventory, initial * (inventory - tokens)) - 1
+        pnl, _, burns = market_roundtrip(gross, [], False)
+        assert pnl + 4 * burns // 5 < 0
+        print("Spot gross, move %, cash P&L, external break-even notional:",
+              amount, float(100 * move), pnl / UNIT, float(-pnl / move / UNIT))
+
+
 def main():
     burn = 10_000 * UNIT
     paid, expired = simulate({0: burn}, DAY + 2)
@@ -71,6 +191,9 @@ def main():
     assert sum(saturated) == expired == 4_000_000 * UNIT
     print("Capped burst, allocated and expired LMC:", sum(saturated) / UNIT, expired / UNIT)
     check_rolling_limit()
+    timing_stress()
+    spot_stress()
+    market_stress()
 
 
 if __name__ == "__main__":
