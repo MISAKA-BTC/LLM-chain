@@ -167,12 +167,14 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
                            block["header"]["parentsByLevel"][0])
         return bodies[key]
 
+    merged = set() if prefix is None else set(prefix.get("mergedBlocks", []))
+
     def checkpoint(key):
         # The first edge of a resumed scan starts AFTER this block, so its
         # merge lists are not checked again by the loop. Bind both lists
         # in the same order used by the rolling trail, including colors.
         _, view, _ = bodies[key]
-        return sha256(canonical(["T12/enrollment/checkpoint/v4", commitments[key],
+        return sha256(canonical(["T12/enrollment/checkpoint/v5", commitments[key], sorted(merged),
                                  view["mergeSetBluesHashes"], view["mergeSetRedsHashes"]])).hexdigest()
 
     # A prefix comes only from the controller's independently pinned four-peer
@@ -205,6 +207,11 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
             require(chained(prior, accepted) == current, "acceptance commitment")
             blues, reds = view["mergeSetBluesHashes"], view["mergeSetRedsHashes"]
             boundary = check_merge_sources(key, parents, cursor, blues, reds, body)
+            # A side block enters the selected past exactly once, regardless
+            # of its color. Different siblings may still carry identical IDs.
+            members = set(blues[1:] + reds)
+            require(merged.isdisjoint(members), "previously merged block")
+            merged.update(members)
             # An unlisted edge must terminate in the previously inspected past.
             # On resume a selected ancestor may precede this segment. An unknown
             # non-selected ancestor requires a wider scan, never a clear receipt.
@@ -261,7 +268,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
     # Never accumulate side inventories across snapshots. Only a receipt with
     # a clean frontier can be reused. The anchor is read twice, counted once.
     return dict(origin=start, tip=sink, segmentStart=anchor, tipCommitment=checkpoint(sink),
-                chainSha256=chain, segmentEdges=len(seen)-1, segmentBodies=len(bodies)-len(known),
+                chainSha256=chain, mergedBlocks=sorted(merged), segmentEdges=len(seen)-1, segmentBodies=len(bodies)-len(known),
                 edges=previous["edges"]+len(seen)-1,
                 bodies=previous["bodies"]+len(bodies)-len(known)-int(prefix is not None),
                 acceptedIdsChecked=previous["acceptedIdsChecked"]+count,

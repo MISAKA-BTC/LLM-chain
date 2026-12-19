@@ -51,6 +51,17 @@ class Audit(TestCase):
             self.assertEqual(row["segmentBodies"] + prefix["bodies"], full["bodies"] + 1)
             self.assertFalse(row["resendAuthorized"])
 
+    def test_repeated_merge_even_across_checkpoint(self):
+        prefix = self.segment(h(3))
+        self.assertEqual(prefix["mergedBlocks"], [h(5)])
+        block = self.chain.blocks[h(4)]
+        block["header"]["parentsByLevel"][0].append(h(5))
+        block["verboseData"]["mergeSetRedsHashes"].append(h(5))
+        for prior in (None, prefix):
+            self.assertRaisesRegex(ValueError, "previously merged", self.segment, h(4), prior)
+        prefix["mergedBlocks"] = []
+        self.assertRaisesRegex(ValueError, "changed history", self.segment, h(4), prefix)
+
     def test_resume_rejects_reorg_and_changed_anchor(self):
         prefix = self.segment(h(2))
         anchor = self.chain.blocks[h(2)]

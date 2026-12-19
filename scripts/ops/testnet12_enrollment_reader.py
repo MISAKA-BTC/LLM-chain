@@ -88,6 +88,7 @@ def checkpoint_trail(raw, trusted_sha256, scope, origin, hashes, mailbox):
     prior = document(raw)
     result = prior["result"]
     trail = result["trail"]
+    merged = trail.get("mergedBlocks")
     seal = dict(hashes=hashes, mailboxSha256=mailbox, nativeIntentObserved=False,
                 childPointerObserved=False, resendAuthorized=False)
     require(prior["scopeSha256"] == scope and prior["services"] == 4 and prior["resendAuthorized"] is False
@@ -99,9 +100,11 @@ def checkpoint_trail(raw, trusted_sha256, scope, origin, hashes, mailbox):
             and trail["origin"] == origin and trail["tip"] == result["tip"] != origin
             and audit.digest64(trail["tip"]) and trail["edges"] > 0 and trail["bodies"] > trail["edges"]
             and all(d.gate.uint(trail[k]) for k in ("edges", "bodies", "acceptedIdsChecked"))
+            and isinstance(merged, list) and all(map(audit.digest64, merged))
+            and merged == sorted(set(merged)) and len(merged) == trail["bodies"] - trail["edges"] - 1
             and all(type(trail[k]) is str and len(trail[k]) == 64 and all(c in "0123456789abcdef" for c in trail[k])
                     for k in ("chainSha256", "tipCommitment")), "ineligible history checkpoint")
-    return {k: trail[k] for k in ("origin", "tip", "tipCommitment", "chainSha256", "edges", "bodies", "acceptedIdsChecked")}
+    return {k: trail[k] for k in ("origin", "tip", "tipCommitment", "chainSha256", "edges", "bodies", "acceptedIdsChecked", "mergedBlocks")}
 
 
 # Untrusted diagnostics are hints only. Never copy remote text or signed
