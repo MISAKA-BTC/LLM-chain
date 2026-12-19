@@ -1,0 +1,47 @@
+{
+  "source": {
+    "repo": "mradermacher/Llama-3.2-3B-Instruct-uncensored-GGUF",
+    "revision": "186911b5658f85bfe68684b83646ba2e89169a0c",
+    "file": "Llama-3.2-3B-Instruct-uncensored.Q4_K_M.gguf",
+    "bytes": 2241004096,
+    "sha256": "1a01383341be9bf04a904e168089401c3f0533b3af4089d3536d8b36e497ccd6"
+  },
+  "archivedClass": {
+    "class_id": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+    "inventory_root": "d5a4ef2d6c0ed8a97055b89e178ac38df81771d2e643d95fd5210f497be67be8f857b4c50555196cb8aac52163e51ab2162da495b163d089078c52672e52e2a5",
+    "layout_digest": "bfd7733e655d96d2e8808078540250b8ddb397692dfa68172f5b382cf444f67eb605ec53216c8c507cdfba13715f3806239c877757be6e951dec72fd64bd6b99",
+    "declared_file_digest": "2f76528daa676ee6e906c91ff9a018574162d75d5c85471280e6b6ba39aa44ca1cd1b0b4daf9d157bd35708a1d1aa1c4db5404c2d6a29447e23f3aae12703da9",
+    "declared_file_bytes": 5079273984,
+    "max_context": 512,
+    "checkpoint_interval": 65536,
+    "h_tile": 32,
+    "commit_tiles": [
+      64,
+      64,
+      64,
+      64,
+      64,
+      64,
+      64,
+      64,
+      64,
+      64,
+      64,
+      64,
+      64,
+      64,
+      64,
+      512
+    ],
+    "state_tiles": [
+      64,
+      64
+    ]
+  },
+  "archivedPackDigest": "e2cb3f0610210f44ff75d943dfd8145151dc128e3133d6e893d376025012ac9b",
+  "sourceVerified": false,
+  "originalFileVerified": false,
+  "inventoryRecomputed": false,
+  "executionVerified": false,
+  "miningAuthorizationChecked": false
+}

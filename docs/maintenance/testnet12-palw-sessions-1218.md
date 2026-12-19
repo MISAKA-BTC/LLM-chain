@@ -1,5 +1,14 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+<a id="materials630"></a>
+### 12月19日 10:01:07 JST　公開4台とLlama復元資料の照合
+
+RC3の公開4台で選択DAA 32,275、Blue 131,330が一致。初回委員未登録、認可0/7。元の親は選択枝上に残るが復旧条件は未成立。再署名・再送・配備なし。
+
+[照合結果](../evidence/palw/testnet12-fence-30835-rc1/llama-materials-630.json)はDAA 5,806登録のLlamaについて、保存台帳と変換記録、過去の配布元検査を照合。MacのDownloadsとVPS 4台のモデル・運用ディレクトリの調査範囲では該当サイズの本体と対応するpack.jsonを発見できず。全ディスクの不存在は判断しない。
+
+[検査ツール](../../scripts/ops/testnet12_llama_materials.py)に候補の --gguf と --tir を個別に渡し、元のSHA256と変換後のfile_digest_v1を検査する。引数なしは保存資料の照合のみ。Macで6件合格。元の変換設定・校正資料を確保し、ネイティブのpack検証、inventory再計算、実行、採掘認可を別途確認する。
+
 <a id="cadence624"></a>
 ### 12月19日　無人推論間隔の実行枠照合
 
