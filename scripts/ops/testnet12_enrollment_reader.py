@@ -55,6 +55,43 @@ def reservation(db, stage, expected, checkpoint, packet):
     return req, hashes, sha256(canonical(envelope)).hexdigest()
 
 
+def issuance(db, stage, services, checkpoint, packet, req, point):
+    """Match the one retained owner request to the exact companion checked by review.verify_owners."""
+    from review_smol_committee_terms import consent_messages
+    from testnet12_mad2_consent import outpoint
+
+    tip, clock = req["point"]["block"], req["virtual"]
+    path = db.with_name(f"{db.name}.first-issue-{tip}-{clock}.json")
+    require([p for p in db.parent.iterdir() if p.name.startswith(db.name+".first-issue-")] == [path],
+            "missing or ambiguous first issuance")
+    saved = d.read_record(path)
+    require(same(point["services"], services) and same(point["checkpoint"], checkpoint)
+            and point["stage"] == req["stageId"] and point["tip"] == tip and point["virtual"] == clock
+            and point["parent"]["block"] == checkpoint["parent"]
+            and point["parent"]["daa"] == checkpoint["parentDaa"]
+            and saved["pointSha256"] == sha256(canonical(point)).hexdigest(), "different original signing point")
+    raw = d.SERVICE_SEATS.read_bytes()
+    manifest = document(raw)
+    primary, companion = d.check_funded_enrollment(packet)["transactions"]
+    require(primary["payload"] == manifest["mad2EnrollmentPayloadHex"]
+            and manifest["planId"] == stage["admission_plan"], "different enrollment manifest")
+    owners = saved["request"]["owners"]
+    request = dict(stage=stage, owners=owners, tip=tip, virtual=clock, parent=checkpoint["parent"],
+                   commitment=checkpoint["palwCommitment"])
+    require(same(saved["request"], request) and isinstance(owners, list) and len(owners) == 4,
+            "different first owner request")
+    body = bytearray(b"MAD2BD01")
+    for reply, msg, seat in zip(owners, consent_messages(stage["activation_daa"], raw),
+                                manifest["serviceSeats"], strict=True):
+        signature = reply["signatureHex"]
+        require(same(reply, dict(slot=msg["slot"], message=msg["message"], signatureHex=signature))
+                and type(signature) is str and len(signature) == 9254 and bytes.fromhex(signature).hex() == signature,
+                "different original owner message")
+        body.extend(outpoint(seat) + bytes.fromhex(seat["stopKeyHex"] + seat["resumeKeyHex"] + signature))
+    require(body.hex() == companion["payload"], "different original owner signatures")
+    return sha256(canonical(saved)).hexdigest()
+
+
 def archive(operations, auditor, *, review_candidate=False):
     """Keep deployed operations dependencies separate from the newer reader."""
     files = transport.sources(operations, once=True)
@@ -172,7 +209,7 @@ def restart_scope(services, custody, req, mailbox, prior, trusted, scope):
 
 
 def collect(db, stage, services, policies, models, checkpoint, packet, *, sessions, before, operations, auditor,
-            prior_receipt=None, trusted_sha256=None, review_candidate=False, custody=None, from_history=False):
+            prior_receipt=None, trusted_sha256=None, review_candidate=False, custody=None, from_history=False, issuance_point=None):
     """Run one read per authenticated host. Do not accept an incomplete or changing observation."""
     require(set(sessions) == set(HOSTS) and all(sessions.values()) and len({s[-1] for s in sessions.values()}) == 4,
             "need four independent SSH sessions")
@@ -186,7 +223,7 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
 
     original = dict(services)
     if custody is not None:
-        require(review_candidate and set(custody) == {"issuer", "withdrawal"}, "missing withdrawal review")
+        require(issuance_point is not None and review_candidate and set(custody) == {"issuer", "withdrawal"}, "missing withdrawal review")
         original[UNITS["IBM"]] = custody["issuer"]
 
     def read():
@@ -201,6 +238,9 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
 
     with d.fee_writer(db, preparing=True):
         req, hashes, mailbox = read()
+        if issuance_point is not None:
+            require(review_candidate, "owner signatures require native candidate review")
+            intent = issuance(db, stage, original, checkpoint, packet, req, issuance_point)
         require((prior_receipt is None) == (trusted_sha256 is None), "incomplete receipt pin")
         def scope_of(bundle):
             return history_scope(stage, original, models, req, hashes, mailbox, before, operations, bundle)
@@ -221,10 +261,15 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
         with ThreadPoolExecutor(4) as pool:
             rows = dict(zip(HOSTS, pool.map(one, HOSTS), strict=True))
         require(read() == (req, hashes, mailbox), "controller records changed during audit")
+        if issuance_point is not None:
+            require(intent == issuance(db, stage, original, checkpoint, packet, req, issuance_point),
+                    "owner request changed during audit")
     verified = audit.reconcile(rows, hashes, mailbox, before=before)
     if review_candidate:
         import testnet12_enrollment_review as review
         verified["candidateReview"] = review.reconcile(rows, verified, stage, req, packet)
+    if issuance_point is not None:
+        verified["issuanceSha256"] = intent
     if custody is not None:
         anchors = verified["candidateReview"]["finality"]
         require(anchors["originStable"] is True and anchors["firstChildStable"] is True

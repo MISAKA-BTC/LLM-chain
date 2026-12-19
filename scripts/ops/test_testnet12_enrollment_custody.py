@@ -161,6 +161,12 @@ class Custody(TestCase):
             sha256(before).hexdigest(),"ops",sha256(archive).hexdigest()])).hexdigest()
         raw = d.canonical(self.r)
         original_fleet = deepcopy(fleet)
+        point = d.signing_point(f.stage,f.live)
+        original_path = f.db.with_name(f"{f.db.name}.first-issue-{f.tip}-{point['virtual']}.json")
+        request = dict(stage=f.stage, owners=f.replies, tip=f.tip, virtual=point["virtual"],
+                       parent=f.parent, commitment=f.cp["palwCommitment"])
+        record = dict(request=request, pointSha256=sha256(d.canonical(point)).hexdigest())
+        d.exclusive(original_path,record)
         held = self.run_hold()
         fleet[f.expected["unit"]]["service"].update(generationSha256="bb"*32, peer="restarted")
         context = dict(issuer=f.expected,withdrawal=held)
@@ -187,9 +193,20 @@ class Custody(TestCase):
             return reader.collect(f.db,f.stage,fleet,{u:{} for u in fleet},[],f.cp,f.packet,
                                   sessions={h:[h] for h in d.UNITS},before=before,operations="ops",auditor="reader",
                                   prior_receipt=prior,trusted_sha256=sha256(prior).hexdigest(),
-                                  review_candidate=True,custody=context)
+                                  review_candidate=True,custody=context,issuance_point=point)
         result = collect(raw)
         self.assertFalse(result["resendAuthorized"])
+        self.assertEqual(result["issuanceSha256"],sha256(d.canonical(record)).hexdigest())
+        with patch.dict(point["parent"],blue=0):
+            self.assertRaisesRegex(ValueError,"signing point",collect,raw)
+        with patch.dict(request["owners"][0],signatureHex="00"*4627):
+            original_path.write_bytes(d.canonical(record))
+            self.assertRaisesRegex(ValueError,"owner signatures",collect,raw)
+        original_path.write_bytes(d.canonical(record))
+        extra = original_path.with_suffix(".partial")
+        extra.symlink_to("missing")
+        self.assertRaisesRegex(ValueError,"ambiguous",collect,raw)
+        extra.unlink()
         self.assertEqual(result["withdrawalSha256"],sha256(d.canonical(held)).hexdigest())
         self.assertNotEqual(result["scopeSha256"],self.r["scopeSha256"])
         self.assertEqual(collect(d.canonical(result))["scopeSha256"],result["scopeSha256"])
