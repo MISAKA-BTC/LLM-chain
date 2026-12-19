@@ -150,6 +150,19 @@ class Audit(TestCase):
         self.chain.blocks[h(5)]["verboseData"]["selectedParentHash"] = h(6)
         self.assertRaisesRegex(ValueError, "cycle", self.scan)
 
+    def test_unlisted_intermediate_merge_parent_cannot_hide_a_body(self):
+        # 3 lists direct parent 6, but omits its parent 5 from both colors.
+        child = self.chain.blocks[h(6)] = deepcopy(self.chain.blocks[h(5)])
+        child["header"].update(hash=h(6), parentsByLevel=[[h(5)]])
+        child["verboseData"].update(hash=h(6), selectedParentHash=h(5))
+        child["transactions"][0]["verboseData"]["blockHash"] = h(6)
+        merge = self.chain.blocks[h(3)]
+        merge["header"]["parentsByLevel"] = [[h(2), h(6)]]
+        merge["verboseData"]["mergeSetRedsHashes"] = [h(6)]
+        self.assertRaisesRegex(ValueError, "unlisted merge", self.scan)
+        prefix = self.segment(h(2))
+        self.assertRaisesRegex(ValueError, "unlisted merge", self.segment, h(4), prefix)
+
     def test_corrupted_merge_body(self):
         self.chain.blocks[h(5)]["transactions"][0]["mass"] = 77
         self.assertRaisesRegex(ValueError, "transaction data", self.scan)

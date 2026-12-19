@@ -118,6 +118,7 @@ def check_merge_sources(key, parents, selected, blues, reds, body):
         pending.update(remaining.intersection(direct))
     require(not remaining, "disconnected merge source")
     TopologicalSorter(graph).prepare()
+    return {p for direct in graph.values() for p in direct if p not in sources}
 
 
 def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
@@ -167,7 +168,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
         # merge lists are not checked again by the loop. Bind both lists
         # in the same order used by the rolling trail, including colors.
         _, view, _ = bodies[key]
-        return sha256(canonical(["T12/enrollment/checkpoint/v2", commitments[key],
+        return sha256(canonical(["T12/enrollment/checkpoint/v3", commitments[key],
                                  view["mergeSetBluesHashes"], view["mergeSetRedsHashes"]])).hexdigest()
 
     # A prefix comes only from the controller's independently pinned four-peer
@@ -183,6 +184,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
                 "changed history checkpoint")
         chain, previous = prefix["chainSha256"], prefix
     cursor, seen, count = anchor, {anchor}, 0
+    earlier = set()
     while cursor != sink:
         page = peer.call("getVirtualChainFromBlock", dict(startHash=cursor, includeAcceptedTransactionIds=True,
                                                          minConfirmationCount=None))
@@ -198,7 +200,19 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
             require(isinstance(accepted, list) and set(ids).isdisjoint(accepted), "possible acceptance, inspect original")
             require(chained(prior, accepted) == current, "acceptance commitment")
             blues, reds = view["mergeSetBluesHashes"], view["mergeSetRedsHashes"]
-            check_merge_sources(key, parents, cursor, blues, reds, body)
+            boundary = check_merge_sources(key, parents, cursor, blues, reds, body)
+            # An unlisted edge must terminate in the previously inspected past.
+            # On resume a selected ancestor may precede this segment. An unknown
+            # non-selected ancestor requires a wider scan, never a clear receipt.
+            for ancestor in boundary.difference(bodies.keys(), earlier):
+                require(len(earlier) < 512, "merge boundary budget exceeded")
+                past = c.block(peer, ancestor)
+                header, meta = past["header"], past["verboseData"]
+                require(header["hash"] == meta["hash"] == ancestor and meta["isChainBlock"] is True
+                        and (ancestor == start or (dispatch.gate.uint(meta.get("blueScore"))
+                             and dispatch.gate.uint(origin.get("blueScore"))
+                             and meta["blueScore"] < origin["blueScore"])), "unlisted merge ancestor")
+                earlier.add(ancestor)
             chain = sha256(canonical([chain, commitments[key], accepted,
                                       [commitments[h] for h in blues], [commitments[h] for h in reds]])).hexdigest()
             prior, cursor = current, key
