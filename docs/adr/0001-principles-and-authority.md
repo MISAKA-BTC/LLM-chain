@@ -51,3 +51,9 @@ testnet12の安定確認後にT13へ移る方針を採用する。共通BFTの�
 ## 2026-12-14　T12のPQ専用境界（未発効）
 
 T12現用規則の履歴を保持したまま、新規認可をT12のPQ専用境界で切り替える。旧方針のT13待ちを取り消す。通常更新には同じ席の両署名を要求し、ML停止時は事前登録した独立SLH資格だけで限定復旧する。方式の選択を台帳確定権に広げない。 [RFC-0020 §12.7](../rfc/0020-devnet-release-and-migration.md)に従う。
+
+## EVM通常署名のFalcon-512採用（設計決定・未発効）
+
+売買のたびに送る署名を小さくし、受信時の最大長と費用を見積もれるよう固定長のFalcon-padded-512を選ぶ。署名は4,627 Bから666 Bへ約85.6%縮小する。一方、[ML-DSA-87](https://openquantumsafe.org/liboqs/algorithms/sig/ml-dsa.html)の申告セキュリティカテゴリは5、[Falcon-padded-512](https://openquantumsafe.org/liboqs/algorithms/sig/falcon.html)は1である。この変更で通常口座のEVM資産を守る署名の安全性目標は下がる。強い登録署名を残しても日常の支出署名の強度は上がらない。
+
+この差を踏まえ、[RFC-0001 §10.5.1](../rfc/0001-principles-and-governance.md#evm-falcon-512)では用途別鍵と既存の高保護口座を維持する。署名端末の実装評価と利用者への移行案内を発効判断に含める。

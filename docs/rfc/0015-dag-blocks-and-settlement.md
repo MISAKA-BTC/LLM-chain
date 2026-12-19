@@ -96,6 +96,31 @@ PQ実行profileではF003の版3でSLH-DSA-SHAKE-256sを検証する。入力は
 
 既存EOAの残高・未決入出金・allowance・注文は切替直前の選択枝で棚卸しする。事前に正規のPQ結合を立証できない資産は保全・凍結し、再割当や自動burnを禁止する。旧blockの再生には当時の規則を使用する。切替境界前後で所有者、供給量、reserve、nonce、commitmentの一致をreorg・restart・IBDで確認する。内部番号の割当、旧資産移行、PQ envelope、precompileの詳細と発効DAAは未確定である。
 
+<a id="evm-falcon-envelope"></a>
+### 9.2 通常口座のFalcon-512取引（設計決定・未実装・未発効）
+
+[RFC-0001 §10.5.1](0001-principles-and-governance.md#evm-falcon-512)の対象口座に次の形式を割り当てる。整数は符号なしbig-endian。ownerの口座世代とEVM署名鍵の世代を独立に照合する。
+
+```text
+"LMC-EVM2" | genesis[64] | chain_id:u64 | crypto_policy_generation:u64
+| suite_id:u32 | native_owner[64] | account_generation:u64 | evm_key_generation:u64
+| sender[20] | nonce:u64 | expires_daa:u64 | destination | value[32]
+| gas_limit:u64 | max_fee:u128 | priority_fee:u128 | calldata_len:u32 | calldata
+| falcon_padded_512_public_key[897] | falcon_padded_512_signature[666]
+```
+
+宛先tagと期限は§9.1を継承する。初期対象は通常の送金・呼出しに限り、未許可のCREATEを拒否する。先頭から公開鍵末尾までを、鍵文字列 `MISAKA/evm/spend/falcon-padded-512/v2` のkeyed BLAKE2b-512で処理し、出力64 BをそのままFalcon-padded-512で署名する。数値suite IDの割当はRFC-0001 §11に従う。既存の署名domain、precompile番号、ABIを転用しない。
+
+| 適用条件 | 受付 |
+|---|---|
+| 切替前・過去ブロックの再生 | その位置の元規則を使用し、登録準備中もV2支出を認めない。 |
+| 切替後の通常口座 | 現世代に登録されたV2のみ。未登録・失効・鍵不一致・旧V1を拒否する。 |
+| 高保護口座 | 既存の両署名必須形式のみ。通常口座用V2を拒否する。 |
+
+RPC、mempool、提案ブロック、受理、実行で同じ発効条件を使用する。payload上限、形式、長さ、余剰bytes、非正規padding、期限、手数料を検査し、選択枝で所有者・世代・鍵・停止状態・nonceを再照合してからcallerを確定する。取引の署名bytesが異なっても同一送信元・同一nonceを二重に消費させない。境界をまたぐ未収録取引は再審査し、旧署名の自動変換や無断再署名を行わない。成立済み注文・未決済の権利は元契約を保つ。
+
+受入試験では、鍵差替え、世代違い、別chain、改変注文、重複nonce、失効と再編、境界前後のrestart・IBDを含める。旧版と同じ売買入力で取引全体のbytes、署名・検証時間、gas、Mass、ブロック内件数、決済時間を別々に測り、所有者・残高・予約・nonceの一致を確認する。署名縮小だけを根拠に検証料金や資源上限を変更しない。
+
 ## 10. 係争と不可逆な支払い
 
 同じ選択親・受付世代で異議期間、同batchの申立・失効・依存取消を評価してから当選権利の使用、受賞支払い、safe・settled frontierの進行を判定する。反証が勝ったclaimの寄与を追跡し、不可逆な出力・外部確定が一度も発生していないことを履歴で検査する。
