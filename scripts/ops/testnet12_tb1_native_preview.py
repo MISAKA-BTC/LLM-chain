@@ -62,6 +62,8 @@ MERGE_EXEC = "rc3-exec-394-stride-744"
 # spans 94 Blue per 46 DAA. Eight such intervals fit a service.
 WINDOW = "rc3-94-46"
 WINDOW_STRIDE = 8 * 94
+# Read-only sensitivity trial for the post-enrollment RC3 history.
+POST_ENROLLMENT = "rc3-exec-404-panel-421-stride-759"
 
 
 def compact_rounds():
@@ -97,11 +99,15 @@ def pace_rounds(trials):
 
 
 def schedule(mode, anchor, candidate, bindings, trials):
-    require(mode in (*MODES, PACE, COMPACT, WINDOW, LATE_EXEC, MERGE_EXEC) and gate.digest64(anchor) and gate.uint(candidate["daa"])
+    require(mode in (*MODES, PACE, COMPACT, WINDOW, LATE_EXEC, MERGE_EXEC, POST_ENROLLMENT) and gate.digest64(anchor) and gate.uint(candidate["daa"])
             and gate.uint(candidate["blue"]), "invalid preview inputs")
     d, b = candidate["daa"], candidate["blue"]
     if mode == PACE:
         stride, plan = PACE_STRIDE, pace_rounds(trials)
+    elif mode == POST_ENROLLMENT:
+        stride, plan = 759, window_rounds()
+        plan["EXEC"]["vssAndFreezeBlue"][-1] = 404
+        plan["PANEL"]["vssAndFreezeBlue"][-1] = 421
     elif mode == WINDOW:
         stride, plan = WINDOW_STRIDE, window_rounds()
     elif mode in (LATE_EXEC, MERGE_EXEC):
@@ -232,7 +238,7 @@ def sample(rpc, resources):
 
 
 def _sample(rpc, resources, identity, modes=MODES):
-    require(modes in (MODES, (PACE,), (COMPACT,), (WINDOW,), (LATE_EXEC,), (MERGE_EXEC,)), "unknown TB1 preview group")
+    require(modes in (MODES, (PACE,), (COMPACT,), (WINDOW,), (LATE_EXEC,), (MERGE_EXEC,), (POST_ENROLLMENT,)), "unknown TB1 preview group")
     who, cp, parents = _pin(rpc, identity)
     point = dict(cp, **identity)
     cut = boundary(rpc)

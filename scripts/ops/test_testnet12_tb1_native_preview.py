@@ -150,11 +150,17 @@ class Native(TestCase):
             self.assertFalse(report["adopted"] or report["signingAuthorized"] or report["submitted"])
 
     def test_first_transition_is_decoded_from_both_packets(self):
-        for mode in (*p.MODES, p.PACE, p.COMPACT, p.WINDOW, p.LATE_EXEC, p.MERGE_EXEC):
+        for mode in (*p.MODES, p.PACE, p.COMPACT, p.WINDOW, p.LATE_EXEC, p.MERGE_EXEC, p.POST_ENROLLMENT):
             report, body, opening = p._prepare(mode, POINT, CANDIDATE, ANCHOR, self.resources)
             commitment = report["firstSuccessor"]
             plan, stride = p.fixed_calendar(body, opening, CANDIDATE, commitment)
             self.assertEqual(stride[1], 368)
+            if mode == p.POST_ENROLLMENT:
+                expected = p.window_rounds()
+                expected["EXEC"]["vssAndFreezeBlue"][-1] = 404
+                expected["PANEL"]["vssAndFreezeBlue"][-1] = 421
+                self.assertEqual(plan, expected)
+                self.assertEqual(stride[0], 759)
             if mode in (p.LATE_EXEC, p.MERGE_EXEC):
                 self.assertEqual(plan, p.late_exec_rounds())
                 self.assertEqual(stride[0], 744 if mode == p.MERGE_EXEC else 736)
