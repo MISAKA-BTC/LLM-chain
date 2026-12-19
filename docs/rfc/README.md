@@ -27,7 +27,7 @@
 | RFC-0013 | [MWA1：モデル別仕事量・報酬原資](0013-model-work-accounting.md) |
 | RFC-0014 | [EXEC credit・schedule・共通容量・難易度](0014-exec-schedule-and-capacity.md) |
 | RFC-0015 | [DAG・PALWブロック・台帳決済](0015-dag-blocks-and-settlement.md) |
-| RFC-0016 | [MOE3：POSITION市場・報酬・永久流動性](0016-position-market-and-rewards.md) |
+| RFC-0016 | [LLMmodel NFT市場（LLMarket）のMOE3・POSITION売買・報酬・永久流動性](0016-position-market-and-rewards.md) |
 | RFC-0017 | [モデル停止・解除・BMR1恒久廃止](0017-model-stop-and-retirement.md) |
 | RFC-0018 | [状態保存・pruning・IBD](0018-storage-pruning-and-ibd.md) |
 | RFC-0019 | [Studio・Miner・RPC・原因診断](0019-clients-rpc-and-diagnostics.md) |
@@ -39,7 +39,7 @@
 
 ## レビュー中の横断RFC変更提案
 
-- [LLMarketのDEX手数料Burnを24時間に分散する動的Coinbase（MDC-24）](proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md)（提案・未発効）
+- [LLMmodel NFT市場の売買手数料Burnに連動する動的Coinbase（MDC-24）](proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md)（提案・未発効）
 
 - [Ticket・Finalの最大間隔600秒とCourt資料の6時間上限](proposals/RFC-600s-Final-Court6h.ja.md)
 - [通常経路で無人循環する採掘ネットワーク](proposals/RFC-Autonomous-Mining-Network.ja.md)

@@ -2,12 +2,14 @@
 
 - 文書日付：2026-11-26（Asia/Tokyo）
 - 文書区分：**ADOPTED_DESIGN_NOT_ACTIVATED**。MOE3の整数式・全モデル共通会計を維持する。
-- 追加提案：[LLMarket DEXの高速売買](#llmarket-dex-performance)（提案段階）
+- 追加提案：[LLMmodel NFT市場の高速売買](#llmarket-nft-market-performance)（提案段階）
 - 判断理由：[ADR-0016](../adr/0016-position-economics-and-permanent-liquidity.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
 - 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。
 
 ## 1. 適用
+
+**LLMarketはLLMmodel NFT市場である。** モデルごとに設けるPOSITION市場で、そのモデルに対応するPOSITIONを売買する。
 
 全モデルに同じMOE3会計を適用する。モデル追加はRFC-0007のBFTだけとする。genesisの差はcreator不在であり、経済・BFT管理の免除を設けない。新しいfork特別分類は作らない。
 
@@ -342,8 +344,8 @@ Aの暫定入金1,000 LMC→POSITION購入→B/Cとの移転・売買→売却LM
 
 外部流出と巻戻し範囲を抑えるが、正当利用者の暫定約定取消、機会損失、価格変動、MEVを消滅させない。[RFC-0019](0019-clients-rpc-and-diagnostics.md#provisional-market-status)の表示と不可逆サービスの出金gateを適用する。
 
-<a id="llmarket-dex-performance"></a>
-## LLMarket DEXの高速売買（2026-12-19 提案）
+<a id="llmarket-nft-market-performance"></a>
+## LLMmodel NFT市場の高速売買（2026-12-19 提案）
 
 **PROPOSED_DESIGN_NOT_ACTIVATED**。LLMarketのL1で、PALW採掘と並行して複数のPOSITION市場の売買を低遅延で処理することを開発目標とする。本節の実行方式と性能値は試験対象とし、既存の合意条件・公開判定には追加しない。
 
