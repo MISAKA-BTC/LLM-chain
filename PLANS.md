@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 10:39 JST**　[初回登録履歴の合流重複を検査](docs/maintenance/testnet12-mad2-first-1217.md#merge646)。4台のDAA 32,290で側枝5件に重複なし。委員未登録、認可0/7。
+
 **12月19日 10:35 JST**　[公開4台と7モデルの確認](docs/maintenance/testnet12-palw-sessions-1218.md#materials644)。DAA 32,289で委員未登録、認可0/7。資料検査を強化。
 
 **12月19日**　[Heartbeatの送信記録前後に選択状態を再確認](docs/maintenance/testnet12-mad2-first-1217.md#guard641)。e7c4b6f377は未配備。2構成の型検査と関連35件合格。
