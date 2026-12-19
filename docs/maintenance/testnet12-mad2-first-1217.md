@@ -1,5 +1,12 @@
 # Testnet12 初回委員登録の復旧判定
 
+<a id="anchor611"></a>
+### 12月19日 09:28:53 JST　元の親と確定点
+
+[公開RC3の4台一致](../evidence/palw/testnet12-fence-30835-rc1/mad2-anchor-611.json)。tb1-recovery-anchor で元の親と確定点自身を照合。getBlock で両方とも選択枝上。選択先頭はDAA 32,264・Blue 131,307、元の親は32,121・131,018、確定点は32,019・130,705。元の親は stable=false。
+
+[深さの計算](../../consensus/src/processes/block_depth.rs)は境界と等しいブロックの手前で止まる。T12の深さ600で同じ選択枝が続けば、元の親の再確認目安はBlue 131,619以上（差312）。DAAで代用しない。[祖先判定](../../consensus/src/pipeline/virtual_processor/private_tb1_close.rs)は登録取引の不存在や再発行の安全性を保証しない。履歴と未確認支出は別途照合し、署名済み原本・予約を維持する。
+
 <a id="anchor608"></a>
 ### 12月19日 09:26:10 JST　履歴再開時の合流元確認
 

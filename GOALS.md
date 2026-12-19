@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 09:28:53 JST**　[元の親と確定点](docs/maintenance/testnet12-mad2-first-1217.md#anchor611)を4台で確認。選択DAA 32,264、認可0/7。元の親は選択枝上で未確定。再送なし。
+
 **12月19日 09:26:10 JST**　[履歴再開時の合流元](docs/maintenance/testnet12-mad2-first-1217.md#anchor608)を公開4台で照合。選択DAA 32,263で委員未登録・認可0/7。公開署名・再送・配備なし。
 
 **12月19日 09:24:01 JST**　[初回登録の手数料入力](docs/maintenance/testnet12-mad2-first-1217.md#fees607)を公開4台で前後照合。選択DAA 32,263で委員未登録・認可0/7。公開署名・再送・配備なし。
