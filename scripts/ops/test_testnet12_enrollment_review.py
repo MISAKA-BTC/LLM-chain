@@ -29,7 +29,7 @@ class LaterReview(TestCase):
                               heartbeat=dict(ordinary=0, ordinarySha256="ab"*32, combinedMass=[96906, 301944, 0]))
         f.template.return_value = self.candidate
         self.verified = dict(result=dict(tip=self.cp["block"], selectedDaa=32003, virtualDaa=32003,
-            trail=dict(origin=f.tip, tip=self.cp["block"], matchedTransactions=0, resendAuthorized=False)))
+            trail=dict(origin=f.tip, firstSelectedChild=self.cp["block"], tip=self.cp["block"], matchedTransactions=0, resendAuthorized=False)))
 
     def observe(self, host="IBM"):
         f = self.f
@@ -37,7 +37,9 @@ class LaterReview(TestCase):
                               self.cp, self.edge, self.owners, dict(primary=True, companion=True))
 
     def peers(self):
-        return {h:dict(review=deepcopy(self.observe(h))) for h in HOSTS}
+        anchors = dict(point=self.cp["block"], origin=self.f.tip, firstSelectedChild=self.cp["block"],
+                       parentFinalityPoint=self.f.parent, originStable=False, firstChildStable=False)
+        return {h:dict(review=dict(deepcopy(self.observe(h)), finality=dict(anchors))) for h in HOSTS}
 
     def check(self, rows):
         return review.reconcile(rows, self.verified, self.f.stage, self.req, self.f.packet)
@@ -103,7 +105,7 @@ class LaterReview(TestCase):
 
     def test_inconsistent_fleet_and_missing_scope(self):
         base = self.peers()
-        for fields, value in ((("keys",), []), (("point","block"), self.f.tip), (("candidate","blue"), 902),
+        for fields, value in ((("finality","originStable"), True), (("keys",), []), (("point","block"), self.f.tip), (("candidate","blue"), 902),
                               (("report",), "bc"*32), (("candidate","heartbeat","ordinary"), 1)):
             rows = deepcopy(base)
             target = rows["seat5"]["review"]
@@ -114,3 +116,23 @@ class LaterReview(TestCase):
                 self.assertRaises(ValueError, self.check, rows)
         del base["IBM"]
         self.assertRaises(ValueError, self.check, base)
+
+class AnchorTest(TestCase):
+    def test_selected_parent_and_child_are_distinct(self):
+        from unittest.mock import Mock
+        peer = Mock()
+        origin, child, root, tip = [f"{i:0128x}" for i in range(1, 5)]
+        cp = dict(block=tip, daa=100)
+        def response(anchor, stable, point=root):
+            row = dict(point=tip, anchor=anchor, parentFinalityPoint=point, stable=stable)
+            return dict(available=True, found=True, nowDaa=100, viewJson=d.canonical(row).decode())
+        for a,b in [(False, False), (True, False), (True, True)]:
+            peer.call.side_effect = [response(origin,a), response(child,b), response(root,True)]
+            result = review.finality(peer, cp, origin, child)
+            self.assertEqual((result["originStable"], result["firstChildStable"]), (a,b))
+        for values in [[response(origin,False),response(child,True),response(root,True)],
+                       [response(origin,True),response(child,False,origin)],
+                       [response(origin,True),response(child,False),response(root,False)],
+                       [response(child,True)], [response(origin,1)], [dict(response(origin,True),nowDaa=101)]]:
+            peer.call.side_effect = values
+            self.assertRaises(ValueError, review.finality, peer, cp, origin, child)

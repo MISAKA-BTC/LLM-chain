@@ -17,6 +17,31 @@ from testnet12_mad2_room import checked_projection
 from testnet12_mad2_tip import check_candidate
 
 
+def finality(peer, cp, origin, child):
+    """Report both selected positions. Neither rules out later merged transactions."""
+    tip = cp["block"]
+    require(origin != child and origin != tip and all(map(d.gate.digest64, (origin, child, tip))),
+            "invalid enrollment anchors")
+
+    def query(anchor):
+        answer = peer.call("getPalwFenceSchedule", dict(view="tb1-recovery-anchor", key=tip+"/"+anchor))
+        require(answer["available"] is True and answer["found"] is True and d.gate.uint(answer["nowDaa"])
+                and answer["nowDaa"] == cp["daa"], "stale enrollment anchor")
+        value = document(answer["viewJson"].encode())
+        require(value["point"] == tip and value["anchor"] == anchor and type(value["stable"]) is bool
+                and d.gate.digest64(value["parentFinalityPoint"]), "different enrollment anchor")
+        return value["parentFinalityPoint"], value["stable"]
+
+    root, parent_stable = query(origin)
+    other, child_stable = query(child)
+    require(root != tip and other == root and query(root) == (root, True)
+            and (not child_stable or parent_stable) and (root != origin or (parent_stable and not child_stable))
+            and (root != child or child_stable) and (child != tip or not child_stable),
+            "inconsistent enrollment finality")
+    return dict(point=tip, parentFinalityPoint=root, origin=origin, firstSelectedChild=child,
+                originStable=parent_stable, firstChildStable=child_stable)
+
+
 def verify_owners(raw_manifest, stage, req, keys, transactions):
     """Validate each complete role, not just the signature suffix."""
     manifest = document(raw_manifest)
@@ -112,6 +137,10 @@ def reconcile(rows, verified, stage, req, packet):
             and live["trail"]["origin"] == req["point"]["block"] and live["trail"]["tip"] == cp["block"]
             and live["trail"]["matchedTransactions"] == 0 and live["trail"]["resendAuthorized"] is False
             and cp["daa"] <= live["virtualDaa"] < req["deadlineExclusive"], "review outside audited interval")
+    anchors = issuer["finality"]
+    require(anchors["point"] == cp["block"] and anchors["origin"] == live["trail"]["origin"]
+            and anchors["firstSelectedChild"] == live["trail"]["firstSelectedChild"],
+            "finality outside reviewed history")
     check_candidate(common, cp, common["palwStateRoot"], live["virtualDaa"])
     for host, row in rows.items():
         review = row["review"]
@@ -119,11 +148,11 @@ def reconcile(rows, verified, stage, req, packet):
         # Non-issuers use the conservative unsigned Mass estimate. Only the
         # issuer has the sealed pair. Existing signed transfers must agree.
         other = checked_projection(candidate.pop("heartbeat"))
-        require(same(cp, review["point"]) and same(candidate, common) and same(issuer["keys"], review["keys"])
+        require(same(anchors, review["finality"]) and same(cp, review["point"]) and same(candidate, common) and same(issuer["keys"], review["keys"])
                 and all(same(other[k], room[k]) for k in ("ordinary", "ordinarySha256"))
                 and (host == "IBM" or review["report"] is None), "inconsistent enrollment candidate")
     keys = [bytes.fromhex(k) for k in issuer["keys"]]
     verify_owners(d.SERVICE_SEATS.read_bytes(), stage, req, keys, d.check_funded_enrollment(packet)["transactions"])
-    return dict(point=cp, candidate=common, issuerHeartbeat=room, nativeReviewSha256=report,
+    return dict(point=cp, finality=anchors, candidate=common, issuerHeartbeat=room, nativeReviewSha256=report,
                 verifiedOwnerConsents=len(keys), originalParentMatches=False, resendAuthorized=False,
                 signedPairReissued=False, submissionConfirmed=False, acceptanceConfirmed=False)

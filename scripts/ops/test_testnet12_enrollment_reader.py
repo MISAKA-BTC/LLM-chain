@@ -48,7 +48,7 @@ class Receipt(TestCase):
         self.scope, self.mailbox, self.origin = "00"*32, "11"*32, "22"*64
         seal = dict(hashes=self.ids, mailboxSha256=self.mailbox, nativeIntentObserved=False,
                     childPointerObserved=False, resendAuthorized=False)
-        trail = dict(origin=self.origin, tip="33"*64, edges=8, bodies=10, mergedBlocks=["66"*64], acceptedIdsChecked=12,
+        trail = dict(origin=self.origin, firstSelectedChild="77"*64, tip="33"*64, edges=8, bodies=10, mergedBlocks=["66"*64], acceptedIdsChecked=12,
                      tipCommitment="44"*32, chainSha256="55"*32, matchedTransactions=0,
                      resendAuthorized=False, sideBodies=0, priorJunctions=0, bodyTips=1)
         result = dict(trail=trail, tip=trail["tip"], phase="boundary_only", ownerCount=4, inputs=2,

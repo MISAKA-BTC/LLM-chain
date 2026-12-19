@@ -169,12 +169,14 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
 
     merged = set() if prefix is None else set(prefix.get("mergedBlocks", []))
 
+    successor = None if prefix is None else prefix.get("firstSelectedChild")
+
     def checkpoint(key):
         # The first edge of a resumed scan starts AFTER this block, so its
         # merge lists are not checked again by the loop. Bind both lists
         # in the same order used by the rolling trail, including colors.
         _, view, _ = bodies[key]
-        return sha256(canonical(["T12/enrollment/checkpoint/v5", commitments[key], sorted(merged),
+        return sha256(canonical(["T12/enrollment/checkpoint/v6", successor, commitments[key], sorted(merged),
                                  view["mergeSetBluesHashes"], view["mergeSetRedsHashes"]])).hexdigest()
 
     # A prefix comes only from the controller's independently pinned four-peer
@@ -202,6 +204,8 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
             current, view, parents = body(key)
             require(view["isChainBlock"] is True and view["selectedParentHash"] == cursor and cursor in parents,
                     "broken selected path")
+            if cursor == start:
+                successor = key
             accepted = group["acceptedTransactionIds"]
             require(isinstance(accepted, list) and set(ids).isdisjoint(accepted), "possible acceptance, inspect original")
             require(chained(prior, accepted) == current, "acceptance commitment")
@@ -267,7 +271,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
     # historical branches, but must agree on the whole post-issuance view.
     # Never accumulate side inventories across snapshots. Only a receipt with
     # a clean frontier can be reused. The anchor is read twice, counted once.
-    return dict(origin=start, tip=sink, segmentStart=anchor, tipCommitment=checkpoint(sink),
+    return dict(origin=start, firstSelectedChild=successor, tip=sink, segmentStart=anchor, tipCommitment=checkpoint(sink),
                 chainSha256=chain, mergedBlocks=sorted(merged), segmentEdges=len(seen)-1, segmentBodies=len(bodies)-len(known),
                 edges=previous["edges"]+len(seen)-1,
                 bodies=previous["bodies"]+len(bodies)-len(known)-int(prefix is not None),
@@ -328,6 +332,7 @@ def check_peer(host, stage, req, hashes, expected, policy, models, before=None, 
             if review_candidate:
                 import testnet12_enrollment_review
                 review = testnet12_enrollment_review.observe(peer, host, stage, req, expected, profile, cp, edge, owners, coins)
+                review["finality"] = testnet12_enrollment_review.finality(peer, cp, origin, trail["firstSelectedChild"])
             require(len(owners) == 4 and len(coins) == 2 and same(identity(peer), node)
                     and same(boundary(peer), edge), "unstable enrollment evidence")
             result = dict(tip=tip, selectedDaa=cp["daa"], virtualDaa=edge["virtualDaa"], phase=status["history"]["phase"],

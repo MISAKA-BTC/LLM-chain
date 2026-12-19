@@ -45,11 +45,18 @@ class Audit(TestCase):
             prefix = self.segment(anchor)
             row = self.segment(h(4), prefix)
             self.assertEqual(row["segmentStart"], anchor)
+            self.assertEqual(row["firstSelectedChild"], h(2))
+            self.assertEqual(full["firstSelectedChild"], h(2))
             for k in ("edges", "bodies", "acceptedIdsChecked", "chainSha256", "tipCommitment"):
                 self.assertEqual(row[k], full[k])
             self.assertEqual(row["segmentEdges"] + prefix["edges"], full["edges"])
             self.assertEqual(row["segmentBodies"] + prefix["bodies"], full["bodies"] + 1)
             self.assertFalse(row["resendAuthorized"])
+
+    def test_cannot_substitute_first_child_on_resume(self):
+        prefix = self.segment(h(3))
+        prefix["firstSelectedChild"] = h(5)
+        self.assertRaisesRegex(ValueError, "changed history", self.segment, h(4), prefix)
 
     def test_repeated_merge_even_across_checkpoint(self):
         prefix = self.segment(h(3))

@@ -100,11 +100,13 @@ def checkpoint_trail(raw, trusted_sha256, scope, origin, hashes, mailbox):
             and trail["origin"] == origin and trail["tip"] == result["tip"] != origin
             and audit.digest64(trail["tip"]) and trail["edges"] > 0 and trail["bodies"] > trail["edges"]
             and all(d.gate.uint(trail[k]) for k in ("edges", "bodies", "acceptedIdsChecked"))
+            and audit.digest64(trail.get("firstSelectedChild")) and trail["firstSelectedChild"] != origin
+            and (trail["firstSelectedChild"] == trail["tip"]) == (trail["edges"] == 1)
             and isinstance(merged, list) and all(map(audit.digest64, merged))
             and merged == sorted(set(merged)) and len(merged) == trail["bodies"] - trail["edges"] - 1
             and all(type(trail[k]) is str and len(trail[k]) == 64 and all(c in "0123456789abcdef" for c in trail[k])
                     for k in ("chainSha256", "tipCommitment")), "ineligible history checkpoint")
-    return {k: trail[k] for k in ("origin", "tip", "tipCommitment", "chainSha256", "edges", "bodies", "acceptedIdsChecked", "mergedBlocks")}
+    return {k: trail[k] for k in ("origin", "tip", "tipCommitment", "chainSha256", "edges", "bodies", "acceptedIdsChecked", "mergedBlocks", "firstSelectedChild")}
 
 
 # Untrusted diagnostics are hints only. Never copy remote text or signed
