@@ -1,0 +1,23 @@
+{
+  "cases": 1884,
+  "closest": {
+    "execDeficitBlue": 0,
+    "execReleaseDaa": 934,
+    "panelDeficitBlue": 1,
+    "panelReleaseDaa": 942
+  },
+  "driftBluePerPeriod": 2,
+  "firstAbsoluteExecReleaseDaa": 934,
+  "generation": 3,
+  "maxReleaseGapDaa": 12,
+  "minimumConflictBlue": 1,
+  "notExcluded": 0,
+  "releasePeriodDaa": 157,
+  "scope": "Repeated RC3 suffixes. Offsets from recovery. Ordinary CLI, Final width 16. No claim about future blocks, earlier releases, other profiles or actual handover.",
+  "signed": false,
+  "source": "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490",
+  "starts": [
+    2,
+    94
+  ]
+}

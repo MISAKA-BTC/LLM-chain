@@ -112,3 +112,40 @@ class HeaderIntervals(TestCase):
         for invalid in ((True, 0), (0, -1), (2.5, 0), (1,)):
             self.assertRaises(ValueError, run, times, invalid)
         self.assertRaises(ValueError, run, [0, 1, 2, 1, 3], (1, 1))
+
+
+class ReleaseBounds(TestCase):
+    def test_two_full_periods_by_forward_walk(self):
+        result = cadence.release_bound()
+        self.assertEqual(result, read(E/"tb1-release-bound-634.json"))
+        self.assertEqual((result["notExcluded"], result["cases"]), (0, 1884))
+        scores = read(E/"tb1-rc3-room-603.json")["selectedScores"]
+        # Walk every phase without using repeat_scores or binary searches.
+        def walk(start):
+            steps = [(b[1]-a[1], b[2]-a[2]) for a, b in zip(scores[start:], scores[start+1:])]
+            first, sixth, last = {}, {}, {}
+            for i in range(len(steps)):
+                blue = daa = 0
+                recent = [0]
+                for j in range(3000):
+                    b, d = steps[(i+j) % len(steps)]
+                    blue += b
+                    daa += d
+                    recent.append(blue)
+                    if d and 900 <= daa <= 1260:
+                        first[daa] = min(first.get(daa, blue), blue)
+                        last[daa] = max(last.get(daa, 0), recent[-2])
+                        later = blue + sum(steps[(i+j+k) % len(steps)][0] for k in range(1, 7))
+                        sixth[daa] = min(sixth.get(daa, later), later)
+                    if daa > 1260:
+                        break
+            return first, sixth, last
+
+        low, panel_low, _ = walk(2)
+        _, _, high = walk(94)
+        for period in range(2):
+            start = 934 + 157*period
+            conflicts = [max(low[p-13]-high[e], panel_low[e]-high[p])
+                         for e in range(start, start+157) for p in range(e+1, e+13)]
+            self.assertEqual(min(conflicts), 1+2*period)
+            self.assertEqual(min(conflicts), result["minimumConflictBlue"] + period*result["driftBluePerPeriod"])

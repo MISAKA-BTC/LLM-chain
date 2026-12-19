@@ -245,3 +245,53 @@ def service_bound():
                 first=cases[0], baseline=bounds(368), signed=False,
                 scope="Repeated RC3 suffixes, ordinary CLI, same relative release windows and Final width. "
                       "One service length equals each DAA stride. Empty slots allowed. Not a prediction.")
+
+
+def release_bound():
+    """Bound ordinary third-generation closes for all later release pairs.
+
+    The two repeated traces may start in different phases. Their committed
+    Blue cuts and DAA releases must still agree. No occupancy assumptions.
+    """
+    from testnet12_tb1_native_preview import late_exec_rounds
+    data = read(E/"tb1-rc3-room-603.json")
+    fixed = service_bound()
+    require(digest(data) == fixed["source"], "different bound history")
+    width = data["finalWidth"]
+    advance = fixed["minFinalAdvanceDaa"]
+    # From first observed EXEC release: freeze, batch, certificate, child
+    # authenticating it, Original, then PANEL close strictly after Original.
+    children = 6
+    service = 368
+    first = 2*service + late_exec_rounds()["EXEC"]["releaseFromDaa"]
+    period = fixed["servicePeriodDaa"]
+    gain = fixed["extraGapPerPeriodBlue"] // 2
+    # Final >= panel release + advance, EXEC close <= exec release - 1.
+    max_gap = width - advance - 1
+    trace, steps, span = repeat_scores(data["selectedScores"][2:], first+period+children, 1)
+    require(span == period and sum(b for b, _ in steps) == 2*period + gain and gain >= 0,
+            "unexpected per-period drift")
+    daa = [r[2] for r in trace]
+
+    def minimum(target, extra):
+        return min(trace[bisect_left(daa, daa[i]+target)+extra][1]-trace[i][1] for i in range(len(steps)))
+
+    # At release E in the alternating trace, any legal close is <= 2E-1.
+    # Increasing E and P together by one period adds gain to both deficits.
+    early = {t: minimum(t, 0) for t in range(first+1+advance-width, first+period)}
+    cases = []
+    for ex in range(first, first+period):
+        panel_low = minimum(ex, children)
+        for gap in range(1, max_gap+1):
+            panel = ex + gap
+            exec_deficit = early[panel+advance-width] - (2*ex-1)
+            panel_deficit = panel_low - (2*panel-1)
+            cases.append((max(exec_deficit, panel_deficit), ex, gap, exec_deficit, panel_deficit))
+    worst, ex, gap, x, p = min(cases)
+    return dict(source=fixed["source"], starts=fixed["starts"], generation=3,
+                firstAbsoluteExecReleaseDaa=first, maxReleaseGapDaa=max_gap,
+                releasePeriodDaa=period, driftBluePerPeriod=gain, cases=len(cases),
+                notExcluded=sum(row[0] <= 0 for row in cases), minimumConflictBlue=worst,
+                closest=dict(execReleaseDaa=ex, panelReleaseDaa=ex+gap, execDeficitBlue=x, panelDeficitBlue=p),
+                signed=False, scope="Repeated RC3 suffixes. Offsets from recovery. Ordinary CLI, Final width 16. "
+                "No claim about future blocks, earlier releases, other profiles or actual handover.")

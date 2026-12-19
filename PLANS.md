@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日**　[TB1第3世代の解放時刻の制約](docs/maintenance/testnet12-palw-sessions-1218.md#release634)。公開履歴2区間の反復では解放を遅らせても共通日程なし。関連96件合格。
+
 **12月19日**　[TB1初回引継ぎの固定間隔を検査](docs/maintenance/testnet12-palw-sessions-1218.md#calendar633)。7種類の候補を照合し関連95件合格。第3世代の共通日程は未解決。
 
 **12月19日**　[SmolLM2の4世代の日程試算](docs/maintenance/testnet12-palw-sessions-1218.md#rolling632)。2履歴共通の候補は第2世代まで139通り、第3世代まで0通り。関連78件合格。
