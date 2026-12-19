@@ -57,6 +57,14 @@ class Audit(TestCase):
         anchor["header"]["acceptedIdMerkleRoot"] = h(90)
         self.assertRaisesRegex(ValueError, "changed history", self.segment, h(4), prefix)
 
+    def test_resume_rejects_changed_merge_at_the_checkpoint_itself(self):
+        prefix = self.segment(h(3))
+        view = self.chain.blocks[h(3)]["verboseData"]
+        for blues, reds in [([h(2)], []), ([h(2), h(5)], []), ([h(2)], [h(6)])]:
+            with self.subTest(blues=blues, reds=reds):
+                view.update(mergeSetBluesHashes=blues, mergeSetRedsHashes=reds)
+                self.assertRaisesRegex(ValueError, "changed history", self.segment, h(4), prefix)
+
     def test_resume_rechecks_merged_transaction_and_side_frontier(self):
         prefix = self.segment(h(2))
         self.chain.blocks[h(5)]["transactions"][0]["mass"] += 1

@@ -162,6 +162,14 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
                            block["header"]["parentsByLevel"][0])
         return bodies[key]
 
+    def checkpoint(key):
+        # The first edge of a resumed scan starts AFTER this block, so its
+        # merge lists are not checked again by the loop. Bind both lists
+        # in the same order used by the rolling trail, including colors.
+        _, view, _ = bodies[key]
+        return sha256(canonical(["T12/enrollment/checkpoint/v2", commitments[key],
+                                 view["mergeSetBluesHashes"], view["mergeSetRedsHashes"]])).hexdigest()
+
     # A prefix comes only from the controller's independently pinned four-peer
     # receipt. Re-read the boundary body. Never infer continuity from DAA.
     anchor = start if prefix is None else prefix["tip"]
@@ -171,7 +179,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
         chain = sha256(canonical(["T12/enrollment/trail/v1", ids, hashes, commitments[start]])).hexdigest()
         previous = dict(edges=0, bodies=0, acceptedIdsChecked=0)
     else:
-        require(prefix["origin"] == start and anchor != start and prefix["tipCommitment"] == commitments[anchor],
+        require(prefix["origin"] == start and anchor != start and prefix["tipCommitment"] == checkpoint(anchor),
                 "changed history checkpoint")
         chain, previous = prefix["chainSha256"], prefix
     cursor, seen, count = anchor, {anchor}, 0
@@ -228,7 +236,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
     # historical branches, but must agree on the whole post-issuance view.
     # Never accumulate side inventories across snapshots. Only a receipt with
     # a clean frontier can be reused. The anchor is read twice, counted once.
-    return dict(origin=start, tip=sink, segmentStart=anchor, tipCommitment=commitments[sink],
+    return dict(origin=start, tip=sink, segmentStart=anchor, tipCommitment=checkpoint(sink),
                 chainSha256=chain, segmentEdges=len(seen)-1, segmentBodies=len(bodies)-len(known),
                 edges=previous["edges"]+len(seen)-1,
                 bodies=previous["bodies"]+len(bodies)-len(known)-int(prefix is not None),
