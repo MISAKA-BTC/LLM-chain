@@ -1080,6 +1080,11 @@ impl PalwHeartbeatMinerService {
         }
         // Preflight can overlap a sibling switch, pruning import or packet
         // replacement. A superseded attempt must leave both journals untouched.
+        let submission_epoch = if ordinary_t12 {
+            ordinary_epoch.or_else(|| publication.as_ref().map(|packet| packet.import_epoch()))
+        } else {
+            None
+        };
         if let Some(publication) = publication {
             let path = self.local_mad2_path.as_deref().expect("operator packet path");
             // Any local carrier can be withdrawn while the child pointer is
@@ -1120,13 +1125,25 @@ impl PalwHeartbeatMinerService {
         }
         // T12-049: a submit past the exit signal waits on a stopped pipeline forever — so it yields to
         // the signal, and the pass reads as the shutdown it is.
-        let Some(submitted) =
-            crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
-                .await
+        // Recheck the immutable carrier after ID recomputation. Keep any
+        // one-shot intent sealed even if validation never starts.
+        let submit = self.flow_context.submit_rpc_block_if_current(session, block, |ready| {
+            if !ordinary_t12 {
+                return true;
+            }
+            submission_epoch.is_some_and(|epoch| session.with_consensus_api_v1(|api| {
+                ordinary::current(api, carrier_parent, ready.header.direct_parents(), ready.header.daa_score, epoch,
+                    || self.consensus_manager.is_current_consensus_v1(api))
+            }))
+        });
+        let Some(submitted) = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, submit).await
         else {
             return Ok(PassOutcomeV1::Idle);
         };
-        submitted.map_err(|e| format!("the chain refused a heartbeat this node mined: {e}"))?;
+        if !submitted.map_err(|e| format!("the chain refused a heartbeat this node mined: {e}"))? {
+            mining.clear_cached_template();
+            return Ok(PassOutcomeV1::Superseded);
+        }
         // DAG insertion alone cannot justify a clock/slot report. Never
         // clear an enrollment journal or retry a signed packet here.
         let observation = session.clone().spawn_blocking(move |api| {

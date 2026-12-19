@@ -340,6 +340,10 @@ pub(super) async fn stable_epoch(session: &kaspa_consensusmanager::ConsensusProx
 }
 
 impl Publication {
+    pub(super) fn import_epoch(&self) -> u64 {
+        self.epoch
+    }
+
     fn matches(&self, digest: Option<blake2b_simd::Hash>, epoch: Option<u64>, parents_current: bool) -> bool {
         parents_current && epoch == Some(self.epoch) && digest.as_ref() == Some(&self.digest)
     }

@@ -2152,6 +2152,18 @@ impl FlowContext {
 
     /// Adds the rpc-submitted block to the DAG and propagates it to peers.
     pub async fn submit_rpc_block(&self, consensus: &ConsensusProxy, block: Block) -> Result<(), ProtocolError> {
+        self.submit_rpc_block_if_current(consensus, block, |_| true).await.map(|_| ())
+    }
+
+    /// Locally generated blocks can lose their parent while re-deriving transaction
+    /// IDs. A false result means we never enqueued validation or announced this block.
+    /// This local policy does not restrict peer blocks or generic RPC submission.
+    pub async fn submit_rpc_block_if_current(
+        &self,
+        consensus: &ConsensusProxy,
+        block: Block,
+        current: impl FnOnce(&Block) -> bool + Send,
+    ) -> Result<bool, ProtocolError> {
         if block.transactions.is_empty() {
             return Err(RuleError::NoTransactions)?;
         }
@@ -2179,6 +2191,9 @@ impl FlowContext {
             );
         }
         let heartbeat_trace = crate::heartbeat_trace::Trace::begin(consensus, &block);
+        if !current(&block) {
+            return Ok(false);
+        }
         let BlockValidationFutures { block_task, virtual_state_task } = consensus.validate_and_insert_block(block.clone());
         if let Err(err) = block_task.await {
             warn!("Validation failed for block {}: {}", hash, err);
@@ -2198,7 +2213,7 @@ impl FlowContext {
         self.on_new_block(consensus, Default::default(), block, virtual_state_task).await?;
         self.log_block_event(BlockLogEvent::Submit(hash));
 
-        Ok(())
+        Ok(true)
     }
 
     pub fn log_block_event(&self, event: BlockLogEvent) {
