@@ -1,0 +1,12 @@
+{
+  "acceptedIds": 54,
+  "edges": 42,
+  "groupsSha256": "f3200dbda7d98bdd9ad7d3dea276301b058a1693985734c898c9f0ff26b3f44a",
+  "peers": 4,
+  "readiness": {
+    "Qwen2.5-1.5B A16 8K": 8,
+    "SmolLM2-1.7B-Instruct": 4
+  },
+  "scope": "Prior anchor through DAA 32280. Count accepted IDs once even if also carried on a side branch. No mining authorization inferred.",
+  "source": "1f83d18b6817efc8c0c31aac26e54c7677a05eea30f2a355571db1655bd1138c"
+}

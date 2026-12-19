@@ -167,3 +167,27 @@ def sibling_order(local, remote):
     order = "overlapping" if x[1] >= y[0] and y[1] >= x[0] else "submitFirst" if x[1] < y[0] else "relayFirst"
     return dict(entrySampleOrder=order, remoteWasEntrySink=sink == b,
                 relayMinusSubmitNs=[y[0]-x[1], y[1]-x[0]])
+
+
+def accepted_readiness(rows, raw, groups, labels):
+    """Only for a suffix where the selected parent explains the entire ID set."""
+    from testnet12_selected_carrier import chained, transaction_hash
+    accepted = Counter()
+    seen = set()
+    require(len(rows) > 1 and len(groups) == len(rows)-1, "incomplete acceptance coverage")
+    for prev, cur, group in zip(rows[:-1], rows[1:], groups, strict=True):
+        parent, child = raw[prev[0]], raw[cur[0]]
+        ids = group["acceptedTransactionIds"]
+        require(child["verboseData"]["selectedParentHash"] == prev[0]
+                and group["acceptingBlockHash"] == cur[0]
+                and chained(parent["header"]["acceptedIdMerkleRoot"], ids) == child["header"]["acceptedIdMerkleRoot"],
+                "different acceptance edge")
+        txs = parent["transactions"]
+        require(txs and txs[0]["subnetworkId"] == "01"+"00"*19 and len(txs) == len(ids)
+                and set(ids) == {transaction_hash(tx, identifier=True) for tx in txs}
+                and seen.isdisjoint(ids), "unresolved acceptance sources")
+        seen.update(ids)
+        for tx in txs[1:]:
+            name, _ = readiness(tx, labels)
+            accepted[name] += 1
+    return dict(edges=len(groups), acceptedIds=len(seen), readiness=dict(accepted))

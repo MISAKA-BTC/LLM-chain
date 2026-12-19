@@ -69,3 +69,21 @@ class Readiness(TestCase):
         for key, value in [("invocation", "new"), ("host", "other"), ("pid", 8)]:
             self.assertRaises(ValueError, t.sibling_order, local, dict(remote, **{key: value}))
         self.assertRaises(ValueError, t.sibling_order, local, sample("relay", "b", 22))
+
+    def test_acceptance_binds_ids_parent_and_child(self):
+        from test_testnet12_selected_carrier import h, sample_tx
+        from testnet12_selected_carrier import transaction_hash, chained
+        cb = dict(sample_tx(), subnetworkId="01"+"00"*19)
+        tx = dict(sample_tx(), payload="010032"+"11"*68+h(23)+"00"*9)
+        ids = [transaction_hash(x, identifier=True) for x in (cb, tx)]
+        parent = dict(header=dict(acceptedIdMerkleRoot=h(7)), transactions=[cb, tx])
+        header = dict(acceptedIdMerkleRoot=chained(h(7), ids))
+        child = dict(header=header, verboseData=dict(selectedParentHash=h(1)))
+        group = dict(acceptingBlockHash=h(2), acceptedTransactionIds=ids)
+        args = [[(h(1),), (h(2),)], {h(1): parent, h(2): child}, [group], {h(23):"model"}]
+        self.assertEqual(t.accepted_readiness(*args), dict(edges=1, acceptedIds=2, readiness={"model":1}))
+        header["acceptedIdMerkleRoot"] = h(9)
+        self.assertRaisesRegex(ValueError, "edge", t.accepted_readiness, *args)
+        ids[1] = h(8)
+        header["acceptedIdMerkleRoot"] = chained(h(7), ids)
+        self.assertRaisesRegex(ValueError, "sources", t.accepted_readiness, *args)
