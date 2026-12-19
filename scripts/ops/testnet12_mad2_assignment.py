@@ -3,6 +3,7 @@
 The registrant and fee key stay on IBM. A single durable directory covers both
 native CLI calls. An incomplete attempt must be reconciled, never restarted.
 """
+from testnet12_signed_action import handoff, signing
 from hashlib import blake2b, sha256
 import os
 from pathlib import Path
@@ -99,18 +100,9 @@ def run_once(req, cli, check, *, reopen=False):
     private_directory(BASE)
     root = BASE/NAME
     obj, packet = root/"owner.borsh", root/"packet.json"
-    intent = canonical(req)
-    if reopen or os.path.lexists(root):
-        private_directory(root)
-        # A second caller can only read a completed, identical intent.
-        done = read_record(root/"completed.json")
-        require(same(read_record(root/"intent.json"), req), "different assignment intent")
-    else:
-        check()
-        root.mkdir(mode=0o700)
-        sync_directory(BASE)
-        private_directory(root)
-        retained(root/"intent.json", intent)
+    recover = reopen or os.path.lexists(root)
+    done = signing(root, req, check, recover=recover, mismatch="different assignment intent")
+    if not recover:
         retained(root/"terms.json", raw)
         retained(root/"funding.json", canonical(grant))
         check()
@@ -132,7 +124,7 @@ def run_once(req, cli, check, *, reopen=False):
         done = None
     result = dict(packet=read_record(packet), receipt=read_record(root/"receipt.json"))
     require(verify(req, result) == read_object(obj), "assignment differs from signed original")
-    expected = dict(intent=sha256(intent).hexdigest(), result=sha256(canonical(result)).hexdigest())
+    expected = dict(intent=sha256(canonical(req)).hexdigest(), result=sha256(canonical(result)).hexdigest())
     if done is None:
         retained(root/"completed.json", canonical(expected))
     else:
@@ -225,7 +217,6 @@ def deliver_saved(args, peers, quote, *, observe, invoke, packet_sha256):
 
 def _operate(args, peers, quote, *, observe, invoke, send, fresh=False, saved=None):
     from smol_fee_budget import check_unreserved, fee_writer
-    from testnet12_mad2_dispatch import exclusive
     from testnet12_mad2_bundle import SOURCE, launch
     db = Path(args.db).resolve(strict=True)
     private_directory(db.parent)
@@ -299,12 +290,10 @@ def _operate(args, peers, quote, *, observe, invoke, send, fresh=False, saved=No
             record = send_record(req, signed, delivery)
             if delivery is not None:
                 req = delivery
-            exclusive(root/"submit.json", record)
             payload = dict(tip=req["tip"], original=dict(req, reopenOnly=True), submission=record)
-            response = document(invoke("IBM", issuer, "assignment-submit", canonical(payload)))
-            require(same(response, acknowledged(record)), "wrong assignment submission response")
-            exclusive(root/"response.json", response)
-            return response
+            return handoff(root/"submit.json", record,
+                           lambda: document(invoke("IBM", issuer, "assignment-submit", canonical(payload))),
+                           acknowledged(record), "wrong assignment submission response", response=root/"response.json")
         return dict(transactionId=signed["receipt"]["transactionId"], selectedBlock=req["tip"],
                     packetSha256=sha256(canonical(signed["packet"])).hexdigest(),
                     assignmentSompi=term["assignmentSompi"], feeSompi=result["feeSompi"], submitted=False)
@@ -367,11 +356,11 @@ def send_original(cli, directory, req, signed, record, check):
     check()
     require(sha256(cli.profile.read_bytes()).digest() == cli.digest
             and sha256(packet.read_bytes()).hexdigest() == record.get("deliveryPacketSha256", record["packetSha256"]), "changed capital profile or packet")
-    exclusive(root/"submit.json", record)
     command = [*cli.prefix, "--output", "json", "mining", "submit-paid-hex64", "--packet", str(packet)]
-    response = document(subprocess.check_output(command, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                                env={"PATH": "/usr/bin:/bin", "HOME": str(directory)}, timeout=90))
-    require(same(response, dict(transactionIds=[record["transactionId"]])), "different assignment transaction ID")
-    answer = acknowledged(record)
-    exclusive(root/"response.json", answer)
-    return answer
+    def submit_once():
+        response = document(subprocess.check_output(command, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                                    env={"PATH": "/usr/bin:/bin", "HOME": str(directory)}, timeout=90))
+        require(same(response, dict(transactionIds=[record["transactionId"]])), "different assignment transaction ID")
+        return acknowledged(record)
+    return handoff(root/"submit.json", record, submit_once, acknowledged(record),
+                   "wrong assignment submission response", response=root/"response.json")

@@ -5191,6 +5191,18 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             } else {
                 serde_json::json!({"state": "inactive"})
             };
+            let generation = if recovery["profile"] == "commonBondDuties" {
+                session.clone().spawn_blocking(move |api| {
+                    let mut status = None;
+                    api.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+                        status = Some(crate::tb1_committee::generation_status(state, tip, now_daa)?);
+                        Ok(())
+                    })?;
+                    status.ok_or_else(|| std::io::Error::other("missing TB1 generation view"))
+                }).await.unwrap_or_else(|_| serde_json::json!({"stage":"HistoryUnavailable", "signingAuthorized":false}))
+            } else {
+                serde_json::Value::Null
+            };
             let doc = serde_json::json!({
                 "version": 1,
                 "kind": "palwTb1Committee",
@@ -5205,6 +5217,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 "selectedTip": tip.to_string(),
                 "selectedTipBlueScore": header.blue_score,
                 "initialRecovery": recovery,
+                "currentGeneration": generation,
                 "bootstrapPreparation": { "state": prepared_status, "block": prepared_block.map(|b| b.to_string()) },
                 "timingInput": if timing.is_some() { "verified_plan" } else { "supply_public_plan_borsh_hex_as_key" },
                 "timing": timing,

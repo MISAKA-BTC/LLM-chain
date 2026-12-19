@@ -1,0 +1,49 @@
+import struct
+from unittest import TestCase
+
+import testnet12_tb1_generation as g
+
+
+def rules():
+    return dict(prior_params="01"*32, prior_schedule="02"*32, genesis="03"*64, activation_daa=500,
+                blue_after_result=[[110,130,150,170,190,210], [60,80,100,120,140,230], [240,260,280,300,320,340]],
+                daa_after_start=[[100,110],[112,120],[160,185]], max_shift=3)
+
+
+class GenerationTest(TestCase):
+    def test_rust_rules_vector(self):
+        v = rules()
+        self.assertEqual(g.rule_id(v), "f844288746a56235b9a47680852cafe37c6d0d8ab463f371156a82e1a92a461a"
+                                       "d93f2f49dd0c1aeeb9cd021bbbc7e9c329beaf39b1ffcd9cba44c5d3fbcfe53b")
+        with self.assertRaises(ValueError):
+            g.rule_id(dict(v, max_shift=16))
+        v["blue_after_result"][1][-1] = 218
+        with self.assertRaises(ValueError):
+            g.rule_id(v)
+
+    def test_retention_and_signed_terms(self):
+        v = dict(rules(), genesis=g.tb.GENESIS)
+        identity = dict(genesis=g.tb.GENESIS, params=v["prior_params"], schedule=v["prior_schedule"])
+        _, bindings, profile, trials = g.preview.inputs()
+        proposal, terms, _ = g.preview.schedule(g.preview.POST_ENROLLMENT, "04"*64, dict(daa=30000, blue=120000), bindings, trials)
+        with self.assertRaises(ValueError):
+            g.review(proposal, terms, v, identity, profile, indexed=False)
+        terms["next_schedule"] = g.rule_id(v)
+        with self.assertRaisesRegex(ValueError, "exceeds ROLE"):
+            g.review(proposal, terms, v, identity, profile, indexed=False)
+        terms["max_candidates"] = 3347
+        raw = bytes.fromhex(terms["next_suite"]+terms["next_schedule"])+struct.pack("<4QI", 30368,30736,30880,
+                                                                                   g.preview.EXPOSURE,3347)
+        proposal["rounds"]["ROLE"]["freezePolicy"] = g.tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex()
+        self.assertEqual(g.review(proposal, terms, v, identity, profile, indexed=False)["remainingBytes"], 87)
+        with self.assertRaisesRegex(ValueError, "exceeds ROLE"):
+            g.review(proposal, terms, v, identity, profile, indexed=True)
+        with self.assertRaisesRegex(ValueError, "commitment"):
+            g.review(proposal, dict(terms, exposure_sompi=1), v, identity, profile, indexed=False)
+
+    def test_never_substitute_after_jump(self):
+        v = rules()
+        trace = [(None, 0, 0, 0), (None, 2, 0, 1), (None, 4, 1, 2)]
+        rounds = {p:dict(vssAndFreezeBlue=[1,2,3,4,5,6], releaseFromDaa=100) for p in g.PURPOSES}
+        result = g.replay(trace, [False, False], rounds, 200, v, g.preview.inputs()[2], 16)
+        self.assertEqual(result["outcomes"], [{"missingCutByServiceEnd":2}, {}, {}, {}])

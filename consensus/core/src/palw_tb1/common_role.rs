@@ -163,11 +163,10 @@ impl CommonRoleFreeze {
             return Err("ROLE freeze differs from authorized schedule or duty terms");
         }
 
-        if let Some(rules) = params.palw_tb1_generation.filter(|r| r.id() == terms.next_schedule) {
-            let first = state.tb1_common_initial_recovery().map_err(|_| "invalid generation origin")?
-                .ok_or("generation rule needs an authenticated common recovery")?;
-            if first.terms.valid_from_daa < rules.activation_daa || daa < rules.activation_daa
-                || !matches!(source, RoleSource::Common(_)) || terms.next_suite != source.plan().suite
+        if let Some(rules) = handover::generation::Rules::selected(params, state, source, &terms, daa)
+            .map_err(|_| "invalid generation origin")?
+        {
+            if terms.next_suite != source.plan().suite
                 || !rules.fits(&terms) || !params.palw_tb1_stage_capacity_policy().is_some_and(|p|
                     p.reserves_generation(terms.max_candidates, params.palw_common_role_release_v2.is_some())) {
                 return Err("generation rule outside signed service, activation or storage bounds");

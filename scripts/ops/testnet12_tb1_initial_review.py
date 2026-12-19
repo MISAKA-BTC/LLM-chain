@@ -32,10 +32,10 @@ def sources():
     return plan, roster, fees, owners
 
 
-def sample(peer):
+def sample(peer, *, identity=IDENTITY):
     plan, roster, fees, owners = sources()
     start = time.time_ns()
-    who, cp, parents = _pin(peer)
+    who, cp, parents = _pin(peer, identity)
     tb = read_view(peer, "tb1-committee", plan["planBorshHex"])
     pool = candidate_summary(inventory(peer, cp, 100000000), cp["block"], 100000000, roster)
     inputs = [r["outpoint"] for r in fees["transactions"]]
@@ -66,14 +66,15 @@ def sample(peer):
                              palwLocked=key in locks["lockedBondOutpoints"], stake=held, memPool=key in spent,
                              mature=coin["present"] and (not coin["isCoinbase"] or coin["blockDaaScore"]+MATURITY_DAA <= cp["daa"])))
     require(read_view(peer, "tb1-committee", plan["planBorshHex"]) == tb
-            and _pin(peer) == (who, cp, parents), "changed pin")
-    return dict(who=who, start=start, end=time.time_ns(), data=dict(cp=cp, view=tb, pool=pool, fees=statuses))
+            and _pin(peer, identity) == (who, cp, parents), "changed pin")
+    return dict(who=who, start=start, end=time.time_ns(), data=dict(cp=cp, view=tb, pool=pool, fees=statuses,
+                                                                    virtualParents=sorted(parents)))
 
 
-def summarize(rows):
+def summarize(rows, *, identity=IDENTITY):
     plan, roster, fees, owners = sources()
     require(len(rows) in (3, 4) and len({r["who"]["peer"] for r in rows}) == len(rows)
-            and all(all(r["who"][k] == v for k, v in IDENTITY.items()) and uint(r["who"]["importEpoch"])
+            and all(all(r["who"][k] == v for k, v in identity.items()) and uint(r["who"]["importEpoch"])
                     and uint(r["start"]) and uint(r["end"]) for r in rows)
             and max(r["start"] for r in rows) <= min(r["end"] for r in rows)
             and len({digest(r["data"]) for r in rows}) == 1, "different peer views")

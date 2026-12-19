@@ -4,11 +4,11 @@ The sole budget database stays on the controller. The local issuer binds
 each operation to its originals before invoking the CLI. Nothing here sends
 a packet to the heartbeat miner.
 """
+from testnet12_signed_action import read_record, signing
 from functools import partial
 from hashlib import sha256
 import os
 from pathlib import Path
-import stat
 import subprocess
 from types import SimpleNamespace
 
@@ -18,19 +18,9 @@ from testnet12_mad2_ballots import (registered_point, verify_quorum, expected_wi
                                    model_window, check_evidence)
 from testnet12_mad2_handoff import same
 from testnet12_mad2_payments import (BASE, PAYER, canonical, document, gate, private_directory, require,
-                                    retained, sync_directory)
+                                    retained)
 from testnet12_mad2_reservation import BINDING, BINDING_INPUT, ENROLLMENT_INPUT
 from testnet12_selected_carrier import transaction_hash
-
-
-def read_record(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        meta = os.fstat(stream.fileno())
-        require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.geteuid() and meta.st_nlink == 1
-                and not meta.st_mode & 0o077 and 0 < meta.st_size <= 1 << 20, "unsafe model fee record")
-        raw = stream.read(meta.st_size+1)
-        require(len(raw) == meta.st_size, "model record changed")
-    return document(raw)
 
 
 def run_once(stage, command, request, tip, reviewed, output, *, recover, before_sign):
@@ -47,16 +37,8 @@ def run_once(stage, command, request, tip, reviewed, output, *, recover, before_
                   profile=reviewed["consensusParamsId"], schedule=reviewed["consensusScheduleId"],
                   request=grant, candidate=c.CANDIDATE, roster=c.SERVICE_MANIFEST)
     receipt, packet = root/"receipt.json", root/"packet.json"
-    if recover:
-        private_directory(root)
-        require(same(read_record(root/"intent.json"), intent), "different model signing intent")
-        # No process may infer success from a partial stdout or a packet alone.
-        done = read_record(root/"completed.json")
-    else:
-        before_sign()
-        root.mkdir(mode=0o700)
-        sync_directory(BASE)
-        retained(root/"intent.json", canonical(intent))
+    done = signing(root, intent, before_sign, recover=recover, mismatch="different model signing intent")
+    if not recover:
         fd = os.open(receipt, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "wb") as stream:
             subprocess.run([*command[:-1], str(packet)], stdin=subprocess.DEVNULL, check=True, stdout=stream)

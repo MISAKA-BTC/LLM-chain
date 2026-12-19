@@ -3,6 +3,7 @@
 The controller pins the reserved bytes and the original first submission.
 The issuer can only reopen completed payments. No retries or parent rewrites.
 """
+from testnet12_signed_action import handoff
 from copy import deepcopy
 from hashlib import blake2b, sha256, sha3_512
 import os
@@ -326,10 +327,8 @@ def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
         # A later competing child is still possible; keep the original pins.
         m.model_template(rpc, req, expected, [entry[2] for entry in entries],
                          [signed[entry[1]] for entry in entries])
-        first.exclusive(path, request)
-        result = document(invoke("IBM", expected, "model-dispatch", canonical(request)))
-        require(same(result, receipt(request)), "uncertain model dispatch; reconcile original")
-        return result
+        return handoff(path, request, lambda: document(invoke("IBM", expected, "model-dispatch", canonical(request))),
+                       receipt(request), "uncertain model dispatch; reconcile original")
 
 
 def previous_input(base, request, epoch):

@@ -3,6 +3,7 @@
 Only publish() and its dedicated execute() endpoint can install the local
 authorization. A mailbox entry is not proof of a sent or accepted block.
 """
+from testnet12_signed_action import exclusive, handoff
 from contextlib import closing, contextmanager
 import fcntl
 from hashlib import blake2b, sha256, sha3_512
@@ -93,15 +94,6 @@ def packet_request(stage, cp, virtual, expected, envelope, ids):
                 transactionIds=ids, fees=fees, packetBlake2b=blake2b(raw).hexdigest())
 
 
-def exclusive(path, value):
-    """A partial record blocks all retries, including after loss of the remote reply."""
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600), "wb") as stream:
-        stream.write(canonical(value))
-        stream.flush()
-        os.fsync(stream.fileno())
-    sync_directory(path.parent)
-
-
 def acknowledgement(req):
     return dict(packetBlake2b=req["packetBlake2b"], stageId=req["stageId"], inboxInstalled=True,
                 submissionConfirmed=False, acceptanceConfirmed=False, resendAuthorized=False)
@@ -139,10 +131,8 @@ def publish(db, stage, replies, *, peer, observe, invoke):
         require(envelope["transactions"][0]["payload"] == manifest["mad2EnrollmentPayloadHex"]
                 and envelope["transactions"][1]["payload"] == consent.hex(), "different signed owner consents")
         require(same(point, signing_point(stage, observe())), "changed before first dispatch")
-        exclusive(record, req)
-        result = document(invoke("IBM", expected, canonical(req)))
-        require(same(result, acknowledgement(req)), "uncertain first dispatch; inspect both original records")
-        return result
+        return handoff(record, req, lambda: document(invoke("IBM", expected, canonical(req))),
+                       acknowledgement(req), "uncertain first dispatch; inspect both original records")
 
 
 def original(stage, expected, req):

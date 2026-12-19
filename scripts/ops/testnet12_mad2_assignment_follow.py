@@ -8,6 +8,7 @@ import testnet12_mad2_assignment as owner
 from testnet12_mad2_assignment import c, capital, canonical, gate, private_directory, read_record, require, same
 from testnet12_mad2_producer import START, SPAN, SEASONING, epoch, sample
 from testnet12_selected_carrier import receipt
+from testnet12_signed_action import observe_group
 
 
 def assignment_state(cp, row, model, accepted, term):
@@ -108,7 +109,9 @@ def collect(args, peers, *, observe, inspect_producer=False):
     def read(peer):
         who, cp, parents = capital._pin(peer, req["profile"])
         require(cp["block"] == decision["selectedTip"] and cp["daa"] >= req["daa"], "wrong assignment tip")
-        accepted = receipt(peer, req["tip"], cp["block"], record["transactionId"], record["signedHash"])
+        observed = observe_group(peer, req["tip"], cp["block"],
+                                 [(record["transactionId"], record["signedHash"])], verify=receipt)
+        accepted, = observed["receipts"]
         require(isinstance(parents, list) and parents and all(gate.digest64(h) for h in parents)
                 and len(set(parents)) == len(parents), "invalid assignment virtual parents")
         admission = capital._view(peer, "mad2-admission", c.CLASS)

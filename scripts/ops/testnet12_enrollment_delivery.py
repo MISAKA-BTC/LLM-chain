@@ -3,6 +3,7 @@
 One controller intent and one issuer intent. The four-peer reader independently checks the
 accepted child, bond owners, signed hashes and consumption of both inputs.
 """
+from testnet12_signed_action import handoff
 import os
 from hashlib import blake2b, sha256
 
@@ -62,12 +63,10 @@ def deliver(db, stage, services, packet, point, custody, *, raw, pin, verify, in
         expected = dict(h.acknowledge(request), templateRechecked=True, submissionAuthorized=False,
                         projection=intent["projection"])
         require(same(result, expected) and same(read(), (request, intent)), "changed delivery review")
-        d.exclusive(path, intent)
-        require(same(d.read_record(path), intent), "uncertain delivery reservation")
-        reply = install(canonical(intent))
-        require(same(reply, dict(intentSha256=h.digest(intent), inboxInstalled=True, submissionConfirmed=False,
-                                 acceptanceConfirmed=False, resendAuthorized=False))
-                and same(d.read_record(path), intent) and same(read(), (request, intent)), "uncertain installation")
+        expected = dict(intentSha256=h.digest(intent), inboxInstalled=True, submissionConfirmed=False,
+                        acceptanceConfirmed=False, resendAuthorized=False)
+        reply = handoff(path, intent, lambda: install(canonical(intent)), expected, "uncertain installation")
+        require(same(read(), (request, intent)), "uncertain installation")
         return reply
 
 

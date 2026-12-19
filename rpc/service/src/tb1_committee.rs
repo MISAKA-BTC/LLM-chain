@@ -1,5 +1,7 @@
 use kaspa_consensus_core::{Hash64, palw_tb1::bootstrap::Tb1BootstrapPlan};
 use serde_json::Value;
+mod generation;
+pub(crate) use generation::status as generation_status;
 mod timing;
 use timing::timing;
 

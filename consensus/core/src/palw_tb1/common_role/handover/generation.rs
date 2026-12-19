@@ -32,6 +32,25 @@ impl Rules {
         digest(b"MISAKA/TB1/selected-generation/rules/v1", &borsh::to_vec(self).expect("fixed generation rules"))
     }
 
+    /// A future profile must not reinterpret a commitment made before its Fence.
+    /// This also applies to a retained freeze that publishes after the cut.
+    pub(crate) fn selected(
+        params: &Params,
+        state: &PalwChainStateV2,
+        source: &RoleSource,
+        terms: &CommonRoleTerms,
+        daa: u64,
+    ) -> io::Result<Option<Self>> {
+        let Some(rule) = params.palw_tb1_generation.filter(|r| daa >= r.activation_daa && r.id() == terms.next_schedule) else {
+            return Ok(None);
+        };
+        if !matches!(source, RoleSource::Common(_)) {
+            return Ok(None);
+        }
+        let origin = state.tb1_common_initial_recovery()?.ok_or_else(|| io::Error::other("missing generation origin"))?;
+        Ok((origin.terms.valid_from_daa >= rule.activation_daa).then_some(rule))
+    }
+
     pub(crate) fn valid(&self, prior: &Params) -> bool {
         prior.is_palw_testnet12_genesis()
             && prior.genesis.hash == self.genesis
@@ -206,17 +225,13 @@ pub fn derive(
     blue: u64,
     daa: u64,
 ) -> io::Result<Option<Decision>> {
-    let Some(rules) = params.palw_tb1_generation.filter(|r| r.id() == freeze.terms.next_schedule) else { return Ok(None) };
     let terms = &freeze.terms;
-    let first = state.tb1_common_initial_recovery()?.ok_or_else(|| io::Error::other("missing generation origin"))?;
-    if first.terms.valid_from_daa < rules.activation_daa
-        || daa < rules.activation_daa
-        || selected.round != source.round()
+    let Some(rules) = Rules::selected(params, state, source, terms, daa)? else { return Ok(None) };
+    if selected.round != source.round()
         || selected.freeze != freeze.id()
         || freeze.round != selected.round
         || state.last_point().is_none_or(|p| p.block != selected.parent)
         || terms.next_suite != source.plan().suite
-        || !matches!(source, RoleSource::Common(_))
     {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "generation origin mismatch"));
     }
@@ -265,6 +280,59 @@ mod tests {
     }
     fn policies() -> [Hash64; 2] {
         [id(8), crate::palw_tb1::panel_reply_carrier::replay_policy_id(1)]
+    }
+
+    #[test]
+    fn operations_and_consensus_use_identical_rules_and_storage() {
+        let rule = Rules {
+            prior_params: Hash::from_bytes([1; 32]),
+            prior_schedule: Hash::from_bytes([2; 32]),
+            genesis: Hash64::from_bytes([3; 64]),
+            ..rules()
+        };
+        assert_eq!(
+            rule.id().to_string(),
+            "f844288746a56235b9a47680852cafe37c6d0d8ab463f371156a82e1a92a461ad93f2f49dd0c1aeeb9cd021bbbc7e9c329beaf39b1ffcd9cba44c5d3fbcfe53b"
+        );
+        let policy = crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY;
+        assert!(policy.reserves_generation(3347, false));
+        assert!(!policy.reserves_generation(3348, false));
+        assert!(!policy.reserves_generation(3347, true));
+    }
+
+    #[test]
+    fn native_calendar_is_rechecked_at_successor_start() {
+        let (mut params, activation) = crate::palw_tb1::mad2_first::fixture();
+        params.install_mad2_first_activation(activation).unwrap();
+        let state = PalwChainStateV2::genesis();
+        let now = activation.activation_daa + 1000;
+        let mut next = CommonRoleTerms {
+            service_from_daa: now,
+            service_until_exclusive: now + 200,
+            evidence_until_exclusive: now + 240,
+            ..terms()
+        };
+        for (i, blue) in [1100, 1510, 1901, 2312].into_iter().enumerate() {
+            let assignment = id(100 + i as u64);
+            let review = |candidate: &RecoveryPlan, b, d| {
+                Allocation::review(&params, &state, assignment, candidate, b, d, next.evidence_until_exclusive)
+                    .map(|result| result.err())
+            };
+            let (opening, refusal) =
+                search(&rules(), &next, policies(), blue, &seats(), |candidate| review(candidate, blue, next.service_from_daa - 10))
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(refusal, 0);
+            let plan = plan(&opening, &next, &seats()).unwrap();
+            assert!(review(&plan, blue + 10, next.service_from_daa).unwrap().is_none());
+            let missed = plan.rounds[1].vss_and_freeze_blue[0];
+            assert_eq!(review(&plan, missed, next.service_from_daa).unwrap(), Some(AllocationRefusal::ScheduleInfeasible));
+            assert_eq!(
+                review(&plan, blue + 10, plan.rounds[0].release_from_daa).unwrap(),
+                Some(AllocationRefusal::ScheduleInfeasible)
+            );
+            next = next_terms(&next).unwrap();
+        }
     }
 
     #[test]
