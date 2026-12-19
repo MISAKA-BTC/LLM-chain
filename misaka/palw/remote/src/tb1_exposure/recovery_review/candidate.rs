@@ -1,5 +1,5 @@
 //! The recovery review authenticates a parent state and an inclusion clock.
-//! Ignore transaction selection, nonce and parent ordering, which may vary
+//! Ignore ordinary transfers, nonce and parent ordering, which may vary
 //! between the holder's and the payer's independent template requests.
 use kaspa_consensus_core::Hash64;
 
@@ -38,9 +38,29 @@ impl RecoveryCandidate {
     }
 }
 
+// The node's common recovery selector and native transition both
+// require a singleton lifecycle carrier. Other transfers may coexist.
+pub(super) fn recovery_slot<'a>(mut subnets: impl Iterator<Item = &'a kaspa_consensus_core::subnets::SubnetworkId>) -> bool {
+    use kaspa_consensus_core::subnets::{SUBNETWORK_ID_COINBASE, SUBNETWORK_ID_PALW_LIFECYCLE};
+    subnets.next() == Some(&SUBNETWORK_ID_COINBASE)
+        && subnets.all(|id| id != &SUBNETWORK_ID_COINBASE && id != &SUBNETWORK_ID_PALW_LIFECYCLE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_needs_the_only_lifecycle_slot_but_keeps_transfers() {
+        use kaspa_consensus_core::subnets::{
+            SUBNETWORK_ID_COINBASE as CB, SUBNETWORK_ID_NATIVE as PAY, SUBNETWORK_ID_PALW_LIFECYCLE as DUTY,
+        };
+        assert!(recovery_slot([CB].iter()));
+        assert!(recovery_slot([CB, PAY, PAY].iter()));
+        for body in [vec![], vec![PAY], vec![CB, CB], vec![CB, DUTY], vec![CB, PAY, DUTY, PAY]] {
+            assert!(!recovery_slot(body.iter()));
+        }
+    }
 
     #[test]
     fn same_sink_merge_requires_a_fresh_review_even_with_flat_daa() {

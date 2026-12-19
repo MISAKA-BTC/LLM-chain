@@ -65,6 +65,9 @@ pub fn checked_recovery_template(
     if !template.is_synced {
         return Err("recovery requires a synchronized template".into());
     }
+    if !candidate::recovery_slot(template.block.transactions.iter().map(|tx| &tx.subnetwork_id)) {
+        return Err("invalid coinbase or competing lifecycle in the recovery template; reacquire before signing".into());
+    }
     let h = &template.block.header;
     Ok(RecoveryCandidate::checked(
         (head.hash, head.daa_score, head.blue_score),
