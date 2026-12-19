@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日**　[退避後の4台照合と登録候補の再審査](docs/maintenance/testnet12-mad2-first-1217.md#held651)。隔離54件合格。RC3の公開4台では10:55 JST、DAA 32,297で委員未登録、認可0/7。
+
 **12月19日**　[初回登録の未送信原本の退避](docs/maintenance/testnet12-mad2-first-1217.md#hold649)。隔離試験済み、公開未適用。32,293の保存記録では退避不可。再発行・登録は未実施。
 
 **12月19日 10:45 JST**　[初回委員登録の親と最初の選択子の確定判定](docs/maintenance/testnet12-mad2-first-1217.md#child648)。公開4台の選択DAA 32,293で両方未確定。委員未登録、認可0/7。
