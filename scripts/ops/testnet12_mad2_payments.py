@@ -21,6 +21,7 @@ from testnet12_mad2_first_preflight import STAGE, document, gate, validate_overl
 
 require = gate.require
 FIRST_DISPATCH = "first-dispatch.json"
+FIRST_HOLD = "first-unsubmitted-hold"
 PAYER = "/etc/misaka/t12/t12-bond-1.key"
 BASE = PACKET.parent.parent
 
@@ -109,7 +110,7 @@ def fund(role, grant, command, output, option, *, rpc, tip, clock, parents):
         require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == os.geteuid()
                 and not meta.st_mode & 0o077, "unsafe MAD2 payment lock")
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(not any(os.path.lexists(p) for p in (BASE / FIRST_DISPATCH, PACKET,
+        require(not any(os.path.lexists(p) for p in (BASE / FIRST_DISPATCH, BASE / FIRST_HOLD, PACKET,
                                                        PACKET.parent / "testnet12-mad2-first-submit.json")),
                 "packet already staged or submitted; reconcile original attempt")
         existing = os.path.lexists(path)

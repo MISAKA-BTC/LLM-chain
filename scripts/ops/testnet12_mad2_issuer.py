@@ -16,7 +16,7 @@ from review_smol_committee_terms import verify_review
 import smol_admission_carriers as carriers
 import testnet12_mad2_bundle as bundle
 from testnet12_mad2_service_reader import inspect_service
-from testnet12_mad2_payments import canonical, document, gate, private_directory, require, PAYER, sync_directory, virtual_parents
+from testnet12_mad2_payments import canonical, document, gate, private_directory, require, PAYER, sync_directory, virtual_parents, FIRST_HOLD
 from testnet12_mad2_reservation import issue
 from testnet12_mad2_fee_probe import check_tip_fees
 from testnet12_mad2_seats import BONDS, CUSTODY, HOSTS
@@ -123,6 +123,8 @@ def execute(host, pins, expected, action, raw, *, prepared=None):
                     and virtual_parents(current) == parents,
                     "tip moved; retain native records")
 
+        if action in ("owner", "issue"):
+            require(not os.path.lexists(bundle.PACKET.parent.parent / FIRST_HOLD), "retained first enrollment hold")
         if action == "issue":
             require(not os.path.lexists(bundle.PACKET.parent.parent / "first-signed-pair.json"),
                     "completed first pair, recover the original reservation")

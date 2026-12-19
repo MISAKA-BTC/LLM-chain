@@ -26,7 +26,7 @@ from testnet12_selected_carrier import transaction_hash
 from testnet12_mad2_issuer import MANIFEST, UNITS, PORTS
 from testnet12_mad2_model_fees import read_record
 from testnet12_mad2_owners import signing_point, verify_replies
-from testnet12_mad2_payments import FIRST_DISPATCH as DISPATCH
+from testnet12_mad2_payments import FIRST_DISPATCH as DISPATCH, FIRST_HOLD
 from testnet12_mad2_payments import canonical, check_profile, document, gate, private_directory, require, retained, sync_directory
 from testnet12_mad2_reservation import BINDING, BINDING_INPUT, ENROLLMENT_INPUT
 from palw_fleet_pin import identity, selected
@@ -38,6 +38,7 @@ SUBMIT = "testnet12-mad2-first-submit.json"
 
 def empty_inbox():
     private_directory(PACKET.parent.parent)
+    require(not os.path.lexists(PACKET.parent.parent/FIRST_HOLD), "retained first enrollment hold")
     private_directory(PACKET.parent)
     require(not any(PACKET.parent.iterdir()), "nonempty heartbeat directory; reconcile the original attempt")
 
@@ -48,7 +49,7 @@ def prepare_empty():
     private_directory(base.parent)
     private_directory(base)
     require(not any(os.path.lexists(base / name) for name in (
-        DISPATCH, "first-signed-pair.json", "first-consent.json", "first-enrollment.json",
+        DISPATCH, FIRST_HOLD, "first-signed-pair.json", "first-consent.json", "first-enrollment.json",
         "first-consent-transaction.json", "first-enrollment-transaction.json",
         ".testnet12-mad2-first-consent", ".testnet12-mad2-first-enrollment")),
         "existing enrollment records; preserve them")

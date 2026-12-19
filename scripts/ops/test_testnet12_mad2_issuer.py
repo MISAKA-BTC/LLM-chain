@@ -61,6 +61,13 @@ class Issuer(TestCase):
         self.native.assert_not_called()
         self.custody.assert_not_called()
 
+    def test_unfinished_hold_prevents_both_signing_roles(self):
+        (self.base/op.FIRST_HOLD).symlink_to("missing")
+        for action, data in (("owner", self.row), ("issue", {})):
+            self.assertRaisesRegex(ValueError, "retained first", self.execute, action, **data)
+        self.native.assert_not_called()
+        self.custody.assert_not_called()
+
     def test_owner_command_and_review_are_pinned(self):
         self.assertEqual(op.document(self.execute("owner", **self.row))["slot"], 0)
         self.custody.assert_called_once_with(op.owner_path("IBM", 0))

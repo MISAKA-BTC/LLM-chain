@@ -73,6 +73,13 @@ class FirstFees(TestCase):
                              Path(tmp).resolve()/"out.json", "--output-transaction" if role == "consent" else "--output-packet",
                              rpc=object(), tip="01"*64, clock=32001, parents=("01"*64,))
 
+    def test_retained_hold_blocks_first_grants(self):
+        (self.base/fees.FIRST_HOLD).mkdir()
+        for role in ("consent", "enrollment"):
+            self.assertRaisesRegex(ValueError, "reconcile original", self.run_fee, role)
+            self.assertFalse((self.base/f"first-{role}.json").exists())
+        self.assertEqual(self.called, 0)
+
     def test_each_role_rechecks_live_tip_before_writing_grant(self):
         for role in ("consent", "enrollment"):
             for change in (dict(sink="02"*64), dict(network="testnet-13"), dict(virtualDaaScore=32002),
