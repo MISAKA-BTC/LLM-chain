@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 10:41 JST**　[初回署名前の仮想親集合の再照合](docs/maintenance/testnet12-mad2-first-1217.md#parents647)。運用コードの修正は未配備。4台の選択DAA 32,291、認可0/7。
+
 **12月19日 10:39 JST**　[初回登録履歴の合流重複を検査](docs/maintenance/testnet12-mad2-first-1217.md#merge646)。4台のDAA 32,290で側枝5件に重複なし。委員未登録、認可0/7。
 
 **12月19日 10:35 JST**　[公開4台と7モデルの確認](docs/maintenance/testnet12-palw-sessions-1218.md#materials644)。DAA 32,289で委員未登録、認可0/7。資料検査を強化。
