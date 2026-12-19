@@ -347,6 +347,8 @@ Aの暫定入金1,000 LMC→POSITION購入→B/Cとの移転・売買→売却LM
 
 HyperliquidのHyperBFTからは、送信から確定応答までの時間を短縮し、全ノードが同じ取引順を共有する考え方を取り入れる。HyperCoreからは、取引専用の実行機構と市場状態をL1に置く構成を参考にする。LLMarketでは既存のPALW・BlockDAGとGHOSTDAGに基づく正規の実効順序を使い、各ノードが独立に売買結果を再現する。中央の約定サーバーや追加のBFT投票に順序・確定の権限を与えない。[Hyperliquid公式資料](https://hyperliquid.gitbook.io/hyperliquid-docs/hypercore/overview)
 
+確定した約定手数料Burnを通常Coinbaseの発行予算へ反映する案は、[動的Coinbase（MDC）提案](proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md)を参照する。暫定売買と確定Burnを区別する。
+
 ### 市場別に並列実行し、正規順序で結果を検証する
 
 初期対象はMOE3のモデル別AMM。通常の購入・売却は[既存の整数演算](../../consensus/core/src/palw_model_market_v1/moe3/trade.rs)を基準とし、§6のburn・creator配分、実reserve、seed制約、数量保存を維持する。注文板、指値注文の優先順位、部分約定、取消の効力は別途仕様化する。
