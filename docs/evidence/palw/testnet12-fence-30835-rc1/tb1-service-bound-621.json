@@ -1,0 +1,29 @@
+{
+  "baseline": {
+    "gap": 2,
+    "mergeMinimumBlue": 1869,
+    "recentMaximumBlue": 1867,
+    "serviceDaa": 368
+  },
+  "earliestExecDaa": 194,
+  "extraGapPerPeriodBlue": 4,
+  "finalChildrenAfterRelease": 7,
+  "first": {
+    "gap": 2,
+    "mergeMinimumBlue": 1773,
+    "recentMaximumBlue": 1771,
+    "serviceDaa": 344
+  },
+  "generation": 3,
+  "minFinalAdvanceDaa": 3,
+  "minServiceDaa": 344,
+  "minimumGap": 2,
+  "scope": "Repeated RC3 suffixes, ordinary CLI, same relative release windows and Final width. One service length equals each DAA stride. Empty slots allowed. Not a prediction.",
+  "servicePeriodDaa": 157,
+  "signed": false,
+  "source": "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490",
+  "starts": [
+    2,
+    94
+  ]
+}

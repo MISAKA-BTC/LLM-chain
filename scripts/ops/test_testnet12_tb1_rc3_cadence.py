@@ -65,3 +65,32 @@ class Cadence(TestCase):
             self.assertEqual(rows[2]["withMerges"]["exec"][0], lower)
             self.assertEqual(rows[2]["recent"]["exec"][1], 1867)
         self.assertEqual(report, read(E/"tb1-close-ranges-605.json"))
+
+    def test_service_bound_matches_independent_two_period_walk(self):
+        from bisect import bisect_left
+        result = cadence.service_bound()
+        self.assertEqual(result, read(E/"tb1-service-bound-621.json"))
+        self.assertEqual(result["minimumGap"], 2)
+        self.assertEqual(result["extraGapPerPeriodBlue"], 4)
+        scores = read(E/"tb1-rc3-room-603.json")["selectedScores"]
+        gaps = []
+        for start in (2, 94):
+            trace, steps, _ = cadence.repeat_scores(scores[start:], 1600, 1)
+            daa = [row[2] for row in trace]
+            values = []
+            for service in range(344, 344+314):
+                offsets = []
+                for i in range(len(steps)):
+                    origin = daa[i]+2*service
+                    if start == 2:
+                        publication = bisect_left(daa, origin+207)+3
+                        final = cadence.earliest_paid_final(trace, publication)
+                        pos = bisect_left(daa, daa[final]-16)
+                    else:
+                        pos = bisect_left(daa, origin+198)-1
+                    offsets.append(trace[pos][1]-trace[i][1])
+                values.append(min(offsets) if start == 2 else max(offsets))
+            gaps.append(values)
+        actual = [a-b for a, b in zip(*gaps)]
+        self.assertGreaterEqual(min(actual), result["minimumGap"])
+        self.assertEqual(actual[157:], [gap+4 for gap in actual[:157]])

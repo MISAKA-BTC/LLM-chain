@@ -187,3 +187,48 @@ def review(history):
 
 if __name__ == "__main__":
     print(json.dumps(review(read(E/"tb1-rc3-history-478.json")), indent=2, sort_keys=True))
+
+
+def service_bound():
+    """Necessary third-generation EXEC bounds for aligned, equally spaced services.
+
+    Compare the same two repeated RC3 suffixes as rc3_close_ranges. No choice
+    of stride, origin or packet occupancy is assumed to help the lower bound.
+    """
+    from testnet12_tb1_native_preview import late_exec_rounds
+    data = read(E/"tb1-rc3-room-603.json")
+    require(digest(data) == "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490"
+            and data["peers"] == 4 and data["finalWidth"] == 16, "changed RC3 observations")
+    plan = late_exec_rounds()
+    minimum = plan["ROLE"]["deadlineExclusiveDaa"]
+    release = plan["EXEC"]["releaseFromDaa"]
+    panel = plan["PANEL"]["releaseFromDaa"]
+    scores = data["selectedScores"]
+    # First selected header at PANEL release, then freeze, batch, publication,
+    # and the ordinary approval/Final children. Delays can only increase DAA.
+    children = 3 + PAID_FINAL_CHILDREN
+    _, _, period = repeat_scores(scores[2:], 1, 1)
+    horizon = 2*(minimum+period) + panel + children
+    trace, steps, _ = repeat_scores(scores[2:], horizon, 1)
+    _, recent, _ = repeat_scores(scores[94:], 1, 1)
+    require(all(b == 1 and d + recent[i-1][1] == 1 for i, (b, d) in enumerate(recent)),
+            "recent cycle is not alternating")
+    daa = [r[2] for r in trace]
+    advance = min(daa[i+children]-daa[i] for i in range(1, len(steps)+1) if daa[i] > daa[i-1])
+    earliest = panel + advance - data["finalWidth"]
+    # Moving the service by one whole wide period shifts generation three
+    # by two periods. The recent alternating trace gains exactly 4*period Blue.
+    gain = 2*sum(b for b, _ in steps) - 4*period
+    require(gain >= 0 and 0 < earliest < release, "invalid extrapolation")
+    def bounds(service):
+        low = min(trace[bisect_left(daa, daa[i]+2*service+earliest)][1]-trace[i][1] for i in range(len(steps)))
+        high = 2*(2*service+release)-1
+        return dict(serviceDaa=service, mergeMinimumBlue=low, recentMaximumBlue=high, gap=low-high)
+
+    cases = [bounds(service) for service in range(minimum, minimum+period)]
+    return dict(source=digest(data), starts=[2, 94], generation=3, minServiceDaa=minimum,
+                finalChildrenAfterRelease=children, minFinalAdvanceDaa=advance, earliestExecDaa=earliest,
+                servicePeriodDaa=period, extraGapPerPeriodBlue=gain, minimumGap=min(c["gap"] for c in cases),
+                first=cases[0], baseline=bounds(368), signed=False,
+                scope="Repeated RC3 suffixes, ordinary CLI, same relative release windows and Final width. "
+                      "One service length equals each DAA stride. Empty slots allowed. Not a prediction.")
