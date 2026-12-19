@@ -1,0 +1,115 @@
+{
+  "cases": [
+    {
+      "execDeficitBlue": 8,
+      "execRelease": 193,
+      "panelDeficitBlue": -7,
+      "panelRelease": 205
+    },
+    {
+      "execDeficitBlue": 6,
+      "execRelease": 194,
+      "panelDeficitBlue": -5,
+      "panelRelease": 205
+    },
+    {
+      "execDeficitBlue": 8,
+      "execRelease": 194,
+      "panelDeficitBlue": -7,
+      "panelRelease": 206
+    },
+    {
+      "execDeficitBlue": 4,
+      "execRelease": 195,
+      "panelDeficitBlue": -3,
+      "panelRelease": 205
+    },
+    {
+      "execDeficitBlue": 6,
+      "execRelease": 195,
+      "panelDeficitBlue": -5,
+      "panelRelease": 206
+    },
+    {
+      "execDeficitBlue": 8,
+      "execRelease": 195,
+      "panelDeficitBlue": -7,
+      "panelRelease": 207
+    },
+    {
+      "execDeficitBlue": 2,
+      "execRelease": 196,
+      "panelDeficitBlue": -1,
+      "panelRelease": 205
+    },
+    {
+      "execDeficitBlue": 4,
+      "execRelease": 196,
+      "panelDeficitBlue": -3,
+      "panelRelease": 206
+    },
+    {
+      "execDeficitBlue": 6,
+      "execRelease": 196,
+      "panelDeficitBlue": -5,
+      "panelRelease": 207
+    },
+    {
+      "execDeficitBlue": 9,
+      "execRelease": 196,
+      "panelDeficitBlue": -7,
+      "panelRelease": 208
+    },
+    {
+      "execDeficitBlue": 0,
+      "execRelease": 197,
+      "panelDeficitBlue": 1,
+      "panelRelease": 205
+    },
+    {
+      "execDeficitBlue": 2,
+      "execRelease": 197,
+      "panelDeficitBlue": -1,
+      "panelRelease": 206
+    },
+    {
+      "execDeficitBlue": 4,
+      "execRelease": 197,
+      "panelDeficitBlue": -3,
+      "panelRelease": 207
+    },
+    {
+      "execDeficitBlue": 7,
+      "execRelease": 197,
+      "panelDeficitBlue": -5,
+      "panelRelease": 208
+    },
+    {
+      "execDeficitBlue": 9,
+      "execRelease": 197,
+      "panelDeficitBlue": -7,
+      "panelRelease": 209
+    }
+  ],
+  "columnZero": {
+    "adjacent": 94407,
+    "limit": 100000,
+    "oneDaaOverlap": 165543,
+    "overlapLanesOnly": 142302
+  },
+  "earliestNecessaryExecRelease": 193,
+  "execExpiryExclusive": 205,
+  "fourthGeneration": {
+    "coveredFrom": 934,
+    "minAlignedServiceDaa": 344,
+    "minExecReleaseFromRecovery": 1033,
+    "scope": "Same repeated histories and unchanged ROLE expiry; aligned services only."
+  },
+  "minimumConflictBlue": 1,
+  "notExcluded": 0,
+  "scope": "Repeated RC3 suffixes, ordinary CLI, generation three after 736 DAA, unchanged expiry and capacity. Necessary bounds only. No proposal or release change.",
+  "serviceOffset": 736,
+  "signed": false,
+  "source": "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490",
+  "stagePolicyId": "c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830"
+}

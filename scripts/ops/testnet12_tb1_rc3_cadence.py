@@ -295,3 +295,63 @@ def release_bound():
                 closest=dict(execReleaseDaa=ex, panelReleaseDaa=ex+gap, execDeficitBlue=x, panelDeficitBlue=p),
                 signed=False, scope="Repeated RC3 suffixes. Offsets from recovery. Ordinary CLI, Final width 16. "
                 "No claim about future blocks, earlier releases, other profiles or actual handover.")
+
+
+def early_release_bound():
+    """Earlier releases with unchanged EXEC expiry and adopted T12 capacity."""
+    from testnet12_tb1_native_preview import inputs, late_exec_rounds, recovery, RULES
+    later = release_bound()
+    data = read(E/"tb1-rc3-room-603.json")
+    require(digest(data) == later["source"], "changed history")
+    profile = inputs()[2]
+    plan = late_exec_rounds()
+    expiry = plan["EXEC"]["deadlineExclusiveDaa"]
+    normal = plan["EXEC"]["releaseFromDaa"]
+    service_offset = later["firstAbsoluteExecReleaseDaa"] - normal
+    # Both release lanes are reserved for every DAA in [release, expiry).
+    # Even ignoring Blue, retention and every other lane, overlap cannot fit.
+    overlap = sum(profile["phases"][name][phase][0] for name in ("EXEC", "PANEL") for phase in (6, 7))
+    limit = profile["partition"][0]
+    require(overlap > limit, "overlap no longer excluded")
+    floor = expiry - later["maxReleaseGapDaa"]
+    require(0 < floor < normal < expiry < plan["PANEL"]["deadlineExclusiveDaa"], "unexpected release bounds")
+    plan["EXEC"]["releaseFromDaa"] = floor
+    plan["PANEL"]["releaseFromDaa"] = expiry
+    proposal = dict(rounds=plan, validFromDaa=0, evidenceUntilExclusive=512)
+    adjacent = recovery.single_assignment_capacity(profile, proposal)
+    plan["PANEL"]["releaseFromDaa"] -= 1
+    collision = recovery.calendar_capacity(profile, *recovery.assignment_windows(profile, proposal, 0, 0),
+                                           require_fit=False)
+    trace, steps, _ = repeat_scores(data["selectedScores"][2:], service_offset+expiry+16, 1)
+    daa = [r[2] for r in trace]
+
+    def minimum(target, children):
+        return min(trace[bisect_left(daa, daa[i]+target)+children][1]-trace[i][1] for i in range(len(steps)))
+
+    cases = []
+    for ex in range(floor, normal):
+        e = service_offset+ex
+        for panel in range(expiry, ex+later["maxReleaseGapDaa"]+1):
+            p = service_offset+panel
+            # Final >= P + advance, close >= Final - width.
+            close = p - later["maxReleaseGapDaa"] - 1
+            cases.append(dict(execRelease=ex, panelRelease=panel,
+                              execDeficitBlue=minimum(close, 0)-(2*e-1),
+                              panelDeficitBlue=minimum(e, 6)-(2*p-1)))
+    gaps = [max(row["execDeficitBlue"], row["panelDeficitBlue"]) for row in cases]
+    # Every aligned service must include ROLE expiry. Generation four
+    # starts after three such services and release must follow its start.
+    role_end = plan["ROLE"]["deadlineExclusiveDaa"]
+    fourth = 3*role_end + 1
+    require(fourth >= later["firstAbsoluteExecReleaseDaa"] and later["notExcluded"] == 0,
+            "later-release bound does not cover generation four")
+    return dict(fourthGeneration=dict(minAlignedServiceDaa=role_end, minExecReleaseFromRecovery=fourth,
+                                     coveredFrom=later["firstAbsoluteExecReleaseDaa"],
+                                     scope="Same repeated histories and unchanged ROLE expiry; aligned services only."),
+                source=later["source"], stagePolicyId=RULES["stagePolicyId"], signed=False,
+                scope="Repeated RC3 suffixes, ordinary CLI, generation three after 736 DAA, unchanged expiry and capacity. "
+                      "Necessary bounds only. No proposal or release change.",
+                serviceOffset=service_offset, execExpiryExclusive=expiry, earliestNecessaryExecRelease=floor,
+                columnZero=dict(limit=limit, overlapLanesOnly=overlap, adjacent=adjacent["required"][0],
+                                oneDaaOverlap=collision["required"][0]),
+                cases=cases, minimumConflictBlue=min(gaps), notExcluded=sum(g <= 0 for g in gaps))

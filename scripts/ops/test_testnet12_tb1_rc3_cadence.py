@@ -149,3 +149,32 @@ class ReleaseBounds(TestCase):
                          for e in range(start, start+157) for p in range(e+1, e+13)]
             self.assertEqual(min(conflicts), 1+2*period)
             self.assertEqual(min(conflicts), result["minimumConflictBlue"] + period*result["driftBluePerPeriod"])
+
+    def test_early_release_exhausts_adjacent_windows(self):
+        from testnet12_tb1_native_preview import inputs, late_exec_rounds, recovery
+        result = cadence.early_release_bound()
+        self.assertEqual(result, read(E/"tb1-early-release-635.json"))
+        self.assertEqual(result["columnZero"], dict(limit=100000, overlapLanesOnly=142302,
+                                                   adjacent=94407, oneDaaOverlap=165543))
+        profile = inputs()[2]
+        plan = late_exec_rounds()
+        proposal = dict(rounds=plan, validFromDaa=0, evidenceUntilExclusive=512)
+        retained = set()
+        for ex in range(17, 198):
+            plan["EXEC"]["releaseFromDaa"] = ex
+            for panel in range(ex+1, min(215, ex+13)):
+                plan["PANEL"]["releaseFromDaa"] = panel
+                if panel < 205:
+                    self.assertRaisesRegex(ValueError, "TB1 column 0", recovery.single_assignment_capacity,
+                                           profile, proposal)
+                else:
+                    recovery.single_assignment_capacity(profile, proposal)
+                    retained.add((ex, panel))
+        self.assertEqual(retained, {(c["execRelease"], c["panelRelease"]) for c in result["cases"]})
+        self.assertEqual(len(retained), 15)
+        self.assertEqual(result["notExcluded"], 0)
+        self.assertEqual(result["minimumConflictBlue"], 1)
+        self.assertEqual(sum(c["execDeficitBlue"] <= 0 for c in result["cases"]), 1)
+        fourth = result["fourthGeneration"]
+        self.assertEqual(fourth["minExecReleaseFromRecovery"], 1033)
+        self.assertGreaterEqual(fourth["minExecReleaseFromRecovery"], fourth["coveredFrom"])

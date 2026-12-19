@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日**　[TB1の解放前倒しと予約容量](docs/maintenance/testnet12-palw-sessions-1218.md#early635)。現行期限で早期解放15通りも第3世代の共通候補なし。関連97件合格。
+
 **12月19日**　[TB1第3世代の解放時刻の制約](docs/maintenance/testnet12-palw-sessions-1218.md#release634)。公開履歴2区間の反復では解放を遅らせても共通日程なし。関連96件合格。
 
 **12月19日**　[TB1初回引継ぎの固定間隔を検査](docs/maintenance/testnet12-palw-sessions-1218.md#calendar633)。7種類の候補を照合し関連95件合格。第3世代の共通日程は未解決。
