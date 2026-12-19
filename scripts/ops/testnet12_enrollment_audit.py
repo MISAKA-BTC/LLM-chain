@@ -10,6 +10,7 @@ import os
 import stat
 
 import testnet12_mad2_dispatch as dispatch
+from testnet12_mad2_window_worker import FEE_INPUTS
 from testnet12_mad2_model_fees import read_record
 from testnet12_mad2_payments import canonical, private_directory, require
 from testnet12_mad2_handoff import same
@@ -333,6 +334,7 @@ def reconcile(rows, hashes, mailbox_sha256, *, before=None):
     expected = dict(hashes=hashes, mailboxSha256=mailbox_sha256, nativeIntentObserved=False,
                     childPointerObserved=False, resendAuthorized=False)
     result = rows["IBM"]["result"]
+    require(result.get("inputSha256") == FEE_INPUTS, "different reserved enrollment inputs")
     require(result["trail"]["resendAuthorized"] is False and result["trail"]["matchedTransactions"] == 0
             and result["inputs"] == 2 and result["ownerCount"] == 4 and result["authorized"] == 0
             and result["phase"] == "boundary_only", "unresolved enrollment")

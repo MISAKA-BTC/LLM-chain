@@ -93,7 +93,7 @@ def checkpoint_trail(raw, trusted_sha256, scope, origin, hashes, mailbox):
     require(prior["scopeSha256"] == scope and prior["services"] == 4 and prior["resendAuthorized"] is False
             and set(prior["priorTipsByHost"]) == set(HOSTS) and same(prior["seal"], seal)
             and result["phase"] == "boundary_only" and result["ownerCount"] == 4
-            and result["authorized"] == 0 and result["inputs"] == 2
+            and result["authorized"] == 0 and result["inputs"] == 2 and result.get("inputSha256") == audit.FEE_INPUTS
             and trail["resendAuthorized"] is False and trail["matchedTransactions"] == 0
             and trail["sideBodies"] == trail["priorJunctions"] == 0 and trail["bodyTips"] == 1
             and trail["origin"] == origin and trail["tip"] == result["tip"] != origin

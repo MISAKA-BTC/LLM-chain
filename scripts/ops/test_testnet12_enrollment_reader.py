@@ -51,7 +51,8 @@ class Receipt(TestCase):
         trail = dict(origin=self.origin, tip="33"*64, edges=8, bodies=10, acceptedIdsChecked=12,
                      tipCommitment="44"*32, chainSha256="55"*32, matchedTransactions=0,
                      resendAuthorized=False, sideBodies=0, priorJunctions=0, bodyTips=1)
-        result = dict(trail=trail, tip=trail["tip"], phase="boundary_only", ownerCount=4, inputs=2, authorized=0)
+        result = dict(trail=trail, tip=trail["tip"], phase="boundary_only", ownerCount=4, inputs=2,
+                      inputSha256=reader.audit.FEE_INPUTS, authorized=0)
         self.report = dict(scopeSha256=self.scope, seal=seal, services=4, result=result,
                            priorTipsByHost={k: [] for k in reader.HOSTS}, resendAuthorized=False)
 
@@ -69,6 +70,7 @@ class Receipt(TestCase):
     def test_no_checkpoint_after_change_or_unresolved_fork(self):
         result = self.report["result"]
         for row, key, changed in [(self.report, "services", 3), (self.report["seal"], "nativeIntentObserved", True),
+                                  (result, "inputSha256", "ff"*32),
                                   (result, "authorized", 1), (result, "inputs", 1), (result, "tip", "aa"*64),
                                   (result["trail"], "origin", "01"*64), (result["trail"], "sideBodies", 1),
                                   (result["trail"], "priorJunctions", 1), (result["trail"], "bodyTips", 2),

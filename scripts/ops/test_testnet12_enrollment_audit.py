@@ -283,12 +283,16 @@ class Audit(TestCase):
 
     def test_require_four_consistent_reads_and_only_ibm_seal(self):
         from testnet12_mad2_issuer import HOSTS
-        result = dict(trail=self.scan(), inputs=2, ownerCount=4, authorized=0, phase="boundary_only")
+        result = dict(trail=self.scan(), inputs=2, inputSha256=audit.FEE_INPUTS, ownerCount=4, authorized=0, phase="boundary_only")
         rows = {host: dict(result=deepcopy(result), seal=None, priorTips=[]) for host in HOSTS}
         hashes, mailbox = [h(33), h(34)], "51"*32
         rows["IBM"]["seal"] = dict(hashes=hashes, mailboxSha256=mailbox, nativeIntentObserved=False,
                                    childPointerObserved=False, resendAuthorized=False)
         self.assertEqual(audit.reconcile(rows, hashes, mailbox)["result"], result)
+        altered = deepcopy(rows)
+        for row in altered.values():
+            row["result"]["inputSha256"] = "ff"*32
+        self.assertRaisesRegex(ValueError, "reserved enrollment inputs", audit.reconcile, altered, hashes, mailbox)
         rows["IBM"]["priorTips"] = [h(11)]
         self.assertRaisesRegex(ValueError, "unrecognized", audit.reconcile, rows, hashes, mailbox)
         rows["IBM"]["priorTips"] = []

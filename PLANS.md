@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 10:03:24 JST**　[初回登録の手数料予約を照合](docs/maintenance/testnet12-mad2-first-1217.md#fees631)。4台の選択DAA 32,276で初回登録未成立、認可0/7。
+
 **12月19日 10:01:07 JST**　[公開4台とLlama復元資料の照合](docs/maintenance/testnet12-palw-sessions-1218.md#materials630)。選択DAA 32,275で委員未登録、認可0/7。ファイル照合試験6件合格。
 
 **12月19日**　[無人推論間隔の実行枠照合](docs/maintenance/testnet12-palw-sessions-1218.md#cadence624)。模擬検査159件合格。公開の推論間隔は未実測。
