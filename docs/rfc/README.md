@@ -39,7 +39,7 @@
 
 ## レビュー中の横断RFC変更提案
 
-- [LLMarketの確定DEX手数料Burnに連動する動的Coinbase（MDC）](proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md)（提案・未発効）
+- [LLMarketのDEX手数料Burnを24時間に分散する動的Coinbase（MDC-24）](proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md)（提案・未発効）
 
 - [Ticket・Finalの最大間隔600秒とCourt資料の6時間上限](proposals/RFC-600s-Final-Court6h.ja.md)
 - [通常経路で無人循環する採掘ネットワーク](proposals/RFC-Autonomous-Mining-Network.ja.md)
