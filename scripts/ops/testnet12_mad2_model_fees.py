@@ -218,7 +218,7 @@ def model_template(rpc, req, expected, sources, signed=None):
 def issue(args, rpc, req, directory, *, reopen_only=False, expected=None, verify=None, original_sha256=None):
     """Issue once or reopen for dispatch, returning the original and a live input check in the latter case."""
     if original_sha256 is not None:
-        require(reopen_only and req["stage"] == "proposal", "dispatch recovery only")
+        require(reopen_only and req["stage"] in ("proposal", "vote"), "dispatch recovery only")
     recovery = "recoverOnly" in req
     if recovery:
         require(not reopen_only and req["recoverOnly"] is True, "invalid model recovery mode")

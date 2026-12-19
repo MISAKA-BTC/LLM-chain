@@ -49,12 +49,15 @@ def routed(saved, request):
     req = request["payment"]
     packet = render_heartbeat(req["stage"], saved)
     if "originalPacketSha256" in request:
-        require(req["stage"] == "proposal" and request["originalPacketSha256"] == digest(saved)
+        require(req["stage"] in ("proposal", "vote") and request["originalPacketSha256"] == digest(saved)
                 and saved["templateParent"] != req["tip"] and saved["reviewDaa"] <= req["daa"]
                 and request["tip"] == req["tip"] != req["parent"]
-                and packet["proposalId"] == req["terms"]["proposalId"]
+                and (packet["proposalId"] == req["terms"]["proposalId"] if req["stage"] == "proposal" else
+                     saved["anchor"] == req["terms"]["anchor"] == request["acceptedChild"]
+                     and saved["yes"] is req["terms"]["yes"]
+                     and saved["commitment"] == req["terms"]["expectedCommitment"])
                 and packet["deadlineExclusive"] == req["deadline"] > max(req["daa"]+1, req["virtual"]),
-                "changed proposal recovery")
+                "changed model recovery")
         packet = dict(packet, templateParent=req["tip"], selectedParent=req["parent"])
     return packet
 
@@ -284,8 +287,19 @@ def publish(args, stage, terms, binding_block, accepting_block, *, rpc, observe,
         manifest = m.SERVICE_SEATS.read_bytes()
         original = req
         if original_sha256 is not None:
-            require(stage == "proposal" and original_sha256 == digest(saved)
-                    and same(terms, first_terms(live, point, native, rpc)), "wrong proposal recovery terms")
+            require(original_sha256 == digest(saved), "wrong model recovery packet")
+            if stage == "proposal":
+                require(same(terms, first_terms(live, point, native, rpc)), "wrong proposal recovery terms")
+            else:
+                proposal = predecessor_packet(db, "proposal")
+                choice = dict(registration=point["registration"], intentSha256=native["sha256"],
+                              proposalSha256=digest(proposal), anchor=terms["anchor"],
+                              generation=proposal["generation"], commitment=proposal["commitment"],
+                              deadline=proposal["deadlineExclusive"], yes=terms["yes"],
+                              slots=[row["slot"] for row in terms["operation"]["votes"]])
+                require(same(m.read_record(db.with_name(db.name+".first-model-ballot.json")), choice)
+                        and same(m.read_record(db.with_name(db.name+".first-model-quorum.json")), terms),
+                        "different retained vote")
             original = m.original_point(rpc, req, saved["templateParent"], saved["selectedParent"], saved["reviewDaa"])
         entries, signed = m.verify_packet(original, saved, args.candidate, manifest, fees, stages)
         for label, txid, source, fee in entries:
@@ -457,8 +471,8 @@ def install(host, expected, args, rpc, request, directory, *, verify):
         require(first.selected(rpc, request["acceptedChild"])["parent"] == parent, "wrong previous selected parent")
         extra = {}
         if "originalPacketSha256" in request:
-            require(stage == "proposal" and request["originalPacketSha256"] == digest(m.read_record(root/"verified.json"))
-                    and not os.path.lexists(root/"previous.json"), "invalid unsubmitted proposal")
+            require(request["originalPacketSha256"] == digest(m.read_record(root/"verified.json"))
+                    and not os.path.lexists(root/"previous.json"), "invalid unsubmitted model packet")
             extra["original_sha256"] = request["originalPacketSha256"]
         result, recheck_inputs = m.issue(args, rpc, req, directory, reopen_only=True, **extra)
         packet = routed(result, request)

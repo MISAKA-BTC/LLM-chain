@@ -507,6 +507,36 @@ class ModelDispatch(TestCase):
         self.assertEqual(len(f.native_calls),calls)
         self.assertEqual(len(self.calls),1)
 
+    def test_first_vote_delivery_after_parent_change(self):
+        self.pending()
+        f = self.f
+        with patch.object(d, "publish", side_effect=TimeoutError):
+            self.assertRaises(TimeoutError, self.vote)
+        saved = budget.lookup_packet(f.db, "vote")
+        terms = m.read_record(f.db.with_name(f.db.name+".first-model-quorum.json"))
+        old = f.tip
+        f.add_block(old, f.parent, [], [])
+        f.blocks[old]["header"]["daaScore"] = 32101
+        f.parent, f.tip = old, "37"*64
+        f.blocks[f.tip] = dict(header=dict(palwStateRoot="66"*64))
+
+        def deliver():
+            return d.publish(self.args, "vote", terms, f.binding_block, f.accepting, rpc=f.rpc,
+                             observe=self.full_view, invoke=self.invoke, original_sha256=d.digest(saved))
+
+        choice = self.choice.read_bytes()
+        self.choice.write_bytes(canonical(dict(m.read_record(self.choice), yes=False)))
+        self.assertRaisesRegex(ValueError, "different retained vote", deliver)
+        self.choice.write_bytes(choice)
+        with patch.dict(f.blocks[old]["verboseData"], isChainBlock=False):
+            self.assertRaisesRegex(ValueError, "no longer selected", deliver)
+        self.assertTrue(deliver()["inboxInstalled"])
+        self.assertEqual(m.read_record(self.packet), dict(budget.heartbeat_packet(f.db, "vote"),
+                                                        selectedParent=old, templateParent=f.tip))
+        self.assertRaisesRegex(ValueError, "attempted", deliver)
+        self.assertEqual(len(f.native_calls), 2)
+        self.assertEqual(len(self.voted), 3)
+
     def test_two_successors_and_lost_response(self):
         f = self.f
         proposal = f.reserve()
