@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日**　[無人推論間隔の実行枠照合](docs/maintenance/testnet12-palw-sessions-1218.md#cadence624)。模擬検査159件合格。公開の推論間隔は未実測。
+
 **12月19日**　[SmolLM2の実行時間を含むTB1試算](docs/maintenance/testnet12-palw-sessions-1218.md#smol623)。保存した公開履歴とMacの同一98位置の入力を使用。公開の推論開始間隔・受賞は未実測。
 
 **12月19日**　[TB1のEXEC締切からFinalまでの枠](docs/maintenance/testnet12-palw-sessions-1218.md#slots622)。公開履歴284区間で比較。期限経過の判定を修正し118件合格。実際のClaim・受賞は未確認。

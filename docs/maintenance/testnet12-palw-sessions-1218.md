@@ -1,5 +1,12 @@
 # 公開Testnet12でPALWを始動し、全モデルを検証する作業計画
 
+<a id="cadence624"></a>
+### 12月19日　無人推論間隔の実行枠照合
+
+[実行記録](../../misaka/palw/remote/src/tb1_exposure/runtime_events.rs)の paid_hex64 は署名済みEXEC枠に結び付いた開始・終了・Ticket判定を出力する。[集計](../../scripts/drills/paid_inference_timing.py)で整数への変換時に小数や真偽値を受理し、600秒＋1 nsの間隔を別の再試行で590秒と誤判定できた。枠はu64整数または正規の十進表記に限定。実行記録では各試行と観測セッション、PID、ネットワーク、署名済み予約に基づく識別情報を照合する。実際の推論開始間隔は同一bootのCLOCK_MONOTONICで計測。600秒を超えた正常な試行も測定結果として保全する。
+
+[境界と混在の回帰](../../scripts/drills/tests/test_paid_inference_timing.py)を含む7モジュール159件合格。公開Testnet12の実測・自然受賞・無人移行は未確認。
+
 <a id="smol623"></a>
 ### 12月19日　SmolLM2の実行時間を含むTB1試算
 
