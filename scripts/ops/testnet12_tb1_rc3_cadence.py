@@ -10,14 +10,8 @@ from testnet12_public_fence_preflight import require, uint
 from tb1_common_recovery_request import PAID_FINAL_CHILDREN, earliest_paid_final, earliest_publication, original_intake_room
 
 
-def rolling_closes(rows, rounds, width, service, *, generations, lifecycle=None, local_packets=False):
-    """Necessary EXEC/PANEL conditions at a single origin and a single signed stride.
-
-    Each counter after the first is keyed by (EXEC, PANEL, Blue stride) at
-    generation zero. No later generation may restart its calendar or choose
-    another rotation. Busy flags describe the child terminating each edge.
-    """
-    require(uint(generations) and 2 <= generations <= 4, "invalid paid horizon")
+def _close_options(rows, rounds, width, service, generations, lifecycle, local_packets):
+    """Return one iterator per eligible recovery origin, retaining its exact DAA phase."""
     ex, panel = rounds["EXEC"], rounds["PANEL"]
     first, second = ex["releaseFromDaa"], panel["releaseFromDaa"]
     end = panel["deadlineExclusiveDaa"]
@@ -50,26 +44,85 @@ def rolling_closes(rows, rounds, width, service, *, generations, lifecycle=None,
                                         occupied=occupied, local_packets=local_packets) is not None:
                     yield trace[a][1]-trace[i][1], trace[p][1]-trace[i][1]
 
-    counts = [Counter() for _ in range(generations)]
+    def choices(origin):
+        for generation in range(generations):
+            yield set(options(origin, generation * service))
+
     for i in range(len(steps)):
-        # Generation zero must admit the recovery carrier itself.
-        if i in occupied:
-            continue
-        initial = set(options(i, 0))
+        if i not in occupied:
+            yield choices(i)
+
+
+def independent_closes(rows, rounds, width, service, *, generations, lifecycle=None, local_packets=False):
+    """Optimistic per-generation bound with NO fixed Blue stride or prior success.
+
+    Each pair is measured from the original recovery block. A disjoint set at
+    a given generation rules out a common pair even before enforcing the
+    precommitted stride, ROLE, preparation and actual block resources.
+    """
+    require(uint(generations) and 2 <= generations <= 4, "invalid paid horizon")
+    allowed = [set() for _ in range(generations)]
+    for choices in _close_options(rows, rounds, width, service, generations, lifecycle, local_packets):
+        for pairs, valid in zip(allowed, choices, strict=True):
+            pairs.update(valid)
+    return tuple(allowed)
+
+
+def rolling_closes(rows, rounds, width, service, *, generations, lifecycle=None, local_packets=False):
+    """Necessary EXEC/PANEL conditions at a single origin and a single signed stride.
+
+    Each counter after the first is keyed by (EXEC, PANEL, Blue stride) at
+    generation zero. No later generation may restart its calendar or choose
+    another rotation. Busy flags describe the child terminating each edge.
+    """
+    require(uint(generations) and 2 <= generations <= 4, "invalid paid horizon")
+    counts = [Counter() for _ in range(generations)]
+    for choices in _close_options(rows, rounds, width, service, generations, lifecycle, local_packets):
+        initial = next(choices)
         counts[0].update(initial)
         by_gap = defaultdict(list)
-        for a, p in options(i, service):
+        for a, p in next(choices):
             by_gap[p-a].append(a)
         alive = {(a, p, successor-a) for a, p in initial for successor in by_gap[p-a] if successor > a}
         counts[1].update(alive)
         for generation in range(2, generations):
             if not alive:
                 break
-            valid = set(options(i, generation*service))
+            valid = next(choices)
             alive = {(a, p, stride) for a, p, stride in alive
                      if (a+generation*stride, p+generation*stride) in valid}
             counts[generation].update(alive)
     return tuple(counts)
+
+
+def rc3_close_ranges():
+    """Compare two observed periods, including an optimistic empty-body control."""
+    from testnet12_tb1_native_preview import late_exec_rounds
+    data = read(E/"tb1-rc3-room-603.json")
+    require(digest(data) == "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490"
+            and data["peers"] == 4 and data["finalWidth"] == 16, "changed RC3 observations")
+    scores = data["selectedScores"]
+    plan = late_exec_rounds()
+
+    def limits(pairs):
+        def interval(values):
+            return [min(values), max(values)]
+        return dict(exec=interval([a for a, _ in pairs]), panel=interval([p for _, p in pairs]),
+                    pairs=len(pairs)) if pairs else None
+
+    def compare_periods(traffic):
+        def period(start):
+            occupied = data["occupied"][start+1:] if traffic else None
+            return independent_closes(scores[start:], plan, data["finalWidth"], 368,
+                                      generations=4, lifecycle=occupied, local_packets=True)
+        return [dict(generation=g, withMerges=limits(wide), recent=limits(recent), sharedPairs=len(wide & recent))
+                for g, (wide, recent) in enumerate(zip(period(2), period(94), strict=True), 1)]
+
+    return dict(observedOccupancy=compare_periods(True), empty=compare_periods(False), signed=False,
+                source=digest(data), starts=[2, 94], serviceDaa=368, rounds=plan, finalWidth=data["finalWidth"],
+                scope="Unsigned ordinary CLI timing. Repeat each suffix separately. Absolute Blue offsets from "
+                      "recovery. Independent generations ignore earlier failures, fixed stride, votes and Mass. "
+                      "Intersect exact pairs, not interval endpoints. No prediction or adoption.")
 
 
 def paired_closes(rows, rounds, width, service):

@@ -1,0 +1,261 @@
+{
+  "empty": [
+    {
+      "generation": 1,
+      "recent": {
+        "exec": [
+          387,
+          395
+        ],
+        "pairs": 105,
+        "panel": [
+          401,
+          413
+        ]
+      },
+      "sharedPairs": 75,
+      "withMerges": {
+        "exec": [
+          389,
+          399
+        ],
+        "pairs": 140,
+        "panel": [
+          403,
+          417
+        ]
+      }
+    },
+    {
+      "generation": 2,
+      "recent": {
+        "exec": [
+          1123,
+          1131
+        ],
+        "pairs": 105,
+        "panel": [
+          1137,
+          1149
+        ]
+      },
+      "sharedPairs": 21,
+      "withMerges": {
+        "exec": [
+          1129,
+          1139
+        ],
+        "pairs": 140,
+        "panel": [
+          1143,
+          1157
+        ]
+      }
+    },
+    {
+      "generation": 3,
+      "recent": {
+        "exec": [
+          1859,
+          1867
+        ],
+        "pairs": 105,
+        "panel": [
+          1873,
+          1885
+        ]
+      },
+      "sharedPairs": 0,
+      "withMerges": {
+        "exec": [
+          1869,
+          1879
+        ],
+        "pairs": 140,
+        "panel": [
+          1884,
+          1898
+        ]
+      }
+    },
+    {
+      "generation": 4,
+      "recent": {
+        "exec": [
+          2595,
+          2603
+        ],
+        "pairs": 105,
+        "panel": [
+          2609,
+          2621
+        ]
+      },
+      "sharedPairs": 0,
+      "withMerges": {
+        "exec": [
+          2611,
+          2621
+        ],
+        "pairs": 140,
+        "panel": [
+          2625,
+          2639
+        ]
+      }
+    }
+  ],
+  "finalWidth": 16,
+  "observedOccupancy": [
+    {
+      "generation": 1,
+      "recent": {
+        "exec": [
+          387,
+          395
+        ],
+        "pairs": 105,
+        "panel": [
+          401,
+          413
+        ]
+      },
+      "sharedPairs": 75,
+      "withMerges": {
+        "exec": [
+          389,
+          399
+        ],
+        "pairs": 140,
+        "panel": [
+          403,
+          417
+        ]
+      }
+    },
+    {
+      "generation": 2,
+      "recent": {
+        "exec": [
+          1123,
+          1131
+        ],
+        "pairs": 105,
+        "panel": [
+          1137,
+          1149
+        ]
+      },
+      "sharedPairs": 21,
+      "withMerges": {
+        "exec": [
+          1129,
+          1139
+        ],
+        "pairs": 140,
+        "panel": [
+          1143,
+          1157
+        ]
+      }
+    },
+    {
+      "generation": 3,
+      "recent": {
+        "exec": [
+          1859,
+          1867
+        ],
+        "pairs": 105,
+        "panel": [
+          1873,
+          1885
+        ]
+      },
+      "sharedPairs": 0,
+      "withMerges": {
+        "exec": [
+          1870,
+          1879
+        ],
+        "pairs": 120,
+        "panel": [
+          1884,
+          1897
+        ]
+      }
+    },
+    {
+      "generation": 4,
+      "recent": {
+        "exec": [
+          2595,
+          2603
+        ],
+        "pairs": 105,
+        "panel": [
+          2609,
+          2621
+        ]
+      },
+      "sharedPairs": 0,
+      "withMerges": {
+        "exec": [
+          2611,
+          2621
+        ],
+        "pairs": 140,
+        "panel": [
+          2625,
+          2639
+        ]
+      }
+    }
+  ],
+  "rounds": {
+    "EXEC": {
+      "deadlineExclusiveDaa": 205,
+      "releaseFromDaa": 198,
+      "vssAndFreezeBlue": [
+        232,
+        296,
+        320,
+        344,
+        368,
+        394
+      ]
+    },
+    "PANEL": {
+      "deadlineExclusiveDaa": 215,
+      "releaseFromDaa": 207,
+      "vssAndFreezeBlue": [
+        56,
+        120,
+        144,
+        168,
+        192,
+        410
+      ]
+    },
+    "ROLE": {
+      "deadlineExclusiveDaa": 344,
+      "releaseFromDaa": 312,
+      "vssAndFreezeBlue": [
+        448,
+        512,
+        536,
+        560,
+        584,
+        608
+      ]
+    }
+  },
+  "scope": "Unsigned ordinary CLI timing. Repeat each suffix separately. Absolute Blue offsets from recovery. Independent generations ignore earlier failures, fixed stride, votes and Mass. Intersect exact pairs, not interval endpoints. No prediction or adoption.",
+  "serviceDaa": 368,
+  "signed": false,
+  "source": "497f0b5b4b60d6067d6eabc0eefe9d1e99d1aa22f1db5db3c2558a472d89e490",
+  "starts": [
+    2,
+    94
+  ]
+}

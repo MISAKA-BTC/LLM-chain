@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月19日 09:18 JST**　公開4台はDAA 32,260で初回委員未登録・認可0/7。[公開範囲と日程の確認](docs/maintenance/testnet12-palw-sessions-1218.md#status605)。
+
 **12月19日 09:11 JST**　公開4台で未登録、認可0/7。TB1の候補変更と専用枠の競合を検出する修正は未配備。[TB1復旧候補の検査](docs/maintenance/testnet12-palw-sessions-1218.md#recovery602)。
 
 **12月19日 08:58 JST**　RC3の4台がDAA 32,253で一致。初回委員未登録、認可0/7。[公開4台の検査](docs/maintenance/testnet12-mad2-first-1217.md#review597)と[残りの配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout598)。

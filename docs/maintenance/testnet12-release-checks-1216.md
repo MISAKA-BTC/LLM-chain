@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+**12月19日 09:18 JST**　復旧・候補74件と運用側116件成功（一部重複）。現地の幅736の再検査は未成立。[公開範囲と日程の確認](testnet12-palw-sessions-1218.md#status605)。
+
 **12月19日 09:11 JST**　MacでノードとCLIの型検査、Rust抽出7件に合格。Linuxと実際の署名・受理は未検証。[TB1復旧候補の検査](testnet12-palw-sessions-1218.md#recovery602)。
 
 **12月19日 08:58 JST**　読取・登録関連の59件と65件に合格。登録審査と収録は別判定。[公開4台の検査](testnet12-mad2-first-1217.md#review597)と[残りの配備計画](testnet12-palw-sessions-1218.md#rollout598)。

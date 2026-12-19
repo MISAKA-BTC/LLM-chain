@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月19日 09:18 JST**　4台の出力・予約残高とモデル状態が一致。追加配備なし。[公開範囲と日程の確認](testnet12-palw-sessions-1218.md#status605)。
+
 **12月19日 09:11 JST**　RC3の4台で選択DAA 32,258が一致。未署名のTB1事前審査前後の候補8件を再生。配備なし。[TB1復旧候補の検査](testnet12-palw-sessions-1218.md#recovery602)。
 
 **12月19日 08:58 JST**　4席の同意を照合。元の親が現在の候補と一致せず、登録収録は未確認。今回のビルドと配備は各0回。[公開4台の検査](testnet12-mad2-first-1217.md#review597)と[残りの配備計画](testnet12-palw-sessions-1218.md#rollout598)。

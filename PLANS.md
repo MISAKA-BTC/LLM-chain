@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月19日 09:18 JST**　3cd9952d3eで審査前後の候補を再照合。第3世代のEXEC締切に共通範囲なし。[公開範囲と日程の確認](docs/maintenance/testnet12-palw-sessions-1218.md#status605)。
+
 **12月19日 09:11 JST**　fb2d7854a4と61b9b93b2cを次回の一括候補に含める。初回委員の収録、TB1の世代交代と旧モデル対応は継続。[TB1復旧候補の検査](docs/maintenance/testnet12-palw-sessions-1218.md#recovery602)。
 
 **12月19日 08:58 JST**　残りのビルド・4台配備は各2回目標。初回登録の収録手順、TB1、旧モデル対応を確認中。[公開4台の検査](docs/maintenance/testnet12-mad2-first-1217.md#review597)と[残りの配備計画](docs/maintenance/testnet12-palw-sessions-1218.md#rollout598)。

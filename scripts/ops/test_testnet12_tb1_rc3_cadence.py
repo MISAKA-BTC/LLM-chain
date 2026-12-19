@@ -42,3 +42,26 @@ class Cadence(TestCase):
         history["selectedScores"][7][1] += 1
         with self.assertRaisesRegex(ValueError, "wrong RC3 history"):
             cadence.review(history)
+
+    def test_absolute_pairs_include_every_fixed_schedule_without_resetting_the_origin(self):
+        rows = [(None, i, i//2, i) for i in range(7)]
+        kwargs = dict(generations=4, lifecycle=[False, True, False, False, False, False], local_packets=True)
+        pairs = cadence.independent_closes(rows, compact_rounds(), 16, 368, **kwargs)
+        fixed = cadence.rolling_closes(rows, compact_rounds(), 16, 368, **kwargs)
+        self.assertEqual(pairs[0], fixed[0].keys())
+        for i in range(1, 4):
+            self.assertTrue(fixed[i])
+            self.assertNotIn((392, 410), pairs[i])
+            self.assertTrue(all((a+i*stride, p+i*stride) in pairs[i] for a, p, stride in fixed[i]))
+        kwargs['lifecycle'] = [True]*6
+        self.assertFalse(any(cadence.independent_closes(rows, compact_rounds(), 16, 368, **kwargs)))
+
+    def test_third_exec_window_separates_even_without_competing_transactions(self):
+        report = cadence.rc3_close_ranges()
+        for case, lower in (("observedOccupancy", 1870), ("empty", 1869)):
+            rows = report[case]
+            self.assertGreater(rows[1]["sharedPairs"], 0)
+            self.assertEqual(rows[2]["sharedPairs"], 0)
+            self.assertEqual(rows[2]["withMerges"]["exec"][0], lower)
+            self.assertEqual(rows[2]["recent"]["exec"][1], 1867)
+        self.assertEqual(report, read(E/"tb1-close-ranges-605.json"))
