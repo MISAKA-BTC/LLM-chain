@@ -189,6 +189,13 @@ def issue(args, rpc, req, directory, expected, verify_service, *, submission=Non
         require(receipt["decisionBlock"] == req["decisionBlock"] and receipt["descriptor"] == req["descriptor"]
                 and receipt["miningAuthorized"] is True and capital.market_ready(receipt),
                 "assignment decision not accepted locally")
+        if submission is not None and "delivery" in submission:
+            require(reopen, "delivery cannot sign")
+            original = read_record(BASE/NAME/"intent.json")
+            signed = run_once(original, cli, check, reopen=True)
+            require(same(submission["delivery"], req), "different delivery review")
+            check_descendant(rpc, original, req, signed)
+            return canonical(send_original(cli, directory, original, signed, submission, check))
         signed = run_once(req, cli, check, reopen=reopen)
         if submission is not None:
             return canonical(send_original(cli, directory, req, signed, submission, check))
@@ -210,7 +217,13 @@ def prepare_and_submit(args, peers, quote, *, observe, invoke):
     return _operate(args, peers, quote, observe=observe, invoke=invoke, send=True, fresh=True)
 
 
-def _operate(args, peers, quote, *, observe, invoke, send, fresh=False):
+def deliver_saved(args, peers, quote, *, observe, invoke, packet_sha256):
+    """First delivery of an already signed, never submitted assignment."""
+    require(isinstance(packet_sha256, str) and len(packet_sha256) == 64, "missing packet pin")
+    return _operate(args, peers, quote, observe=observe, invoke=invoke, send=True, saved=packet_sha256)
+
+
+def _operate(args, peers, quote, *, observe, invoke, send, fresh=False, saved=None):
     from smol_fee_budget import check_unreserved, fee_writer
     from testnet12_mad2_dispatch import exclusive
     from testnet12_mad2_bundle import SOURCE, launch
@@ -224,7 +237,7 @@ def _operate(args, peers, quote, *, observe, invoke, send, fresh=False):
         require(same(pinned, capital.observation_point(live)), "different capital observation")
         return live
 
-    if fresh:
+    if fresh or saved is not None:
         initial = [point]
 
         def boundary():
@@ -245,11 +258,16 @@ def _operate(args, peers, quote, *, observe, invoke, send, fresh=False):
     root = db.with_name(db.name+"."+NAME)
     with fee_writer(db, preparing=True):
         check_unreserved(db, set(), {term["input"]})
-        if not fresh:
+        if not fresh and saved is None:
             checked()
         reopen = os.path.lexists(root)
         require(not fresh or not reopen, "existing assignment requires reconciliation")
         require(fresh or not send or reopen, "prepare the first assignment separately")
+        delivery = None
+        if saved is not None:
+            require(reopen and send and not fresh, "missing signed assignment")
+            private_directory(root)
+            delivery, req = req, read_record(root/"intent.json")
         if reopen:
             private_directory(root)
             require(same(read_record(root/"intent.json"), req), "previous capital intent requires reconciliation")
@@ -271,9 +289,16 @@ def _operate(args, peers, quote, *, observe, invoke, send, fresh=False):
             retained(path, canonical(signed))
             retained(marker, canonical(dict(sha256=sha256(canonical(signed)).hexdigest())))
         verify(req, signed, controller=True)
+        if delivery is not None:
+            from concurrent.futures import ThreadPoolExecutor
+            require(send_record(req, signed)["packetSha256"] == saved, "wrong saved assignment")
+            with ThreadPoolExecutor(4) as pool:
+                list(pool.map(lambda peer: check_descendant(peer, req, delivery, signed), peers))
         checked()
         if send:
-            record = send_record(req, signed)
+            record = send_record(req, signed, delivery)
+            if delivery is not None:
+                req = delivery
             exclusive(root/"submit.json", record)
             payload = dict(tip=req["tip"], original=dict(req, reopenOnly=True), submission=record)
             response = document(invoke("IBM", issuer, "assignment-submit", canonical(payload)))
@@ -285,16 +310,42 @@ def _operate(args, peers, quote, *, observe, invoke, send, fresh=False):
                     assignmentSompi=term["assignmentSompi"], feeSompi=result["feeSompi"], submitted=False)
 
 
-def send_record(req, signed):
+def check_descendant(peer, original, current, signed):
+    from testnet12_selected_carrier import selected_group
+    record = send_record(original, signed, current)
+    block = c.block(peer, original["tip"])
+    require(block["verboseData"]["selectedParentHash"] == original["parent"]
+            and block["header"]["daaScore"] == original["daa"]
+            and selected_group(peer, original["tip"], current["tip"], record["transactionId"]) is None
+            and peer.call("getBlockDagInfo")["sink"] == current["tip"], "changed or accepted assignment")
+
+
+def send_record(req, signed, delivery=None):
     from testnet12_selected_carrier import transaction_hash
     verify(req, signed)
     tx, = signed["packet"]["transactions"]
     txid = transaction_hash(tx, identifier=True)
     require(txid == signed["receipt"]["transactionId"], "assignment ID differs from signed bytes")
-    return dict(tip=req["tip"], parent=req["parent"], transactionId=txid, feeSompi=signed["receipt"]["feeSompi"],
+    record = dict(tip=req["tip"], parent=req["parent"], transactionId=txid, feeSompi=signed["receipt"]["feeSompi"],
                 intentSha256=sha256(canonical(req)).hexdigest(),
                 packetSha256=sha256(canonical(signed["packet"])).hexdigest(),
                 signedHash=transaction_hash(tx), resendAuthorized=False)
+    if delivery is not None:
+        from testnet12_mad2_producer import epoch
+        point = {k: delivery[k] for k in ("tip", "parent", "daa", "virtual")}
+        require(same(delivery, dict(req, **point)) and gate.digest64(point["tip"]) and gate.digest64(point["parent"])
+                and point["tip"] not in (req["tip"], point["parent"])
+                and gate.uint(point["daa"]) and gate.uint(point["virtual"])
+                and req["daa"] <= point["daa"] <= point["virtual"]
+                and epoch(req["daa"]) == epoch(max(point["daa"]+1, point["virtual"])),
+                "changed assignment terms or epoch")
+        record["delivery"] = delivery
+        record["deliveryPacketSha256"] = sha256(canonical(delivery_packet(signed, delivery))).hexdigest()
+    return record
+
+
+def delivery_packet(signed, delivery):
+    return dict(signed["packet"], pinned_block=delivery["tip"], source_parent=delivery["parent"])
 
 
 def acknowledged(record):
@@ -304,17 +355,18 @@ def acknowledged(record):
 def send_original(cli, directory, req, signed, record, check):
     """Under IBM's common issuer lock. A failed invocation still consumes the send intent."""
     from testnet12_mad2_dispatch import exclusive
-    require(same(send_record(req, signed), record), "different first assignment submission")
+    delivery = record.get("delivery")
+    require(same(send_record(req, signed, delivery), record), "different first assignment submission")
     root = BASE/NAME
     private_directory(root)
     require(not any(os.path.lexists(root/name) for name in ("submit.json", "response.json")),
             "issuer already attempted assignment submission")
     packet = directory/"capital-submit.json"
-    exclusive(packet, signed["packet"])
+    exclusive(packet, signed["packet"] if delivery is None else delivery_packet(signed, delivery))
     check_cli(cli.binary, cli.release)
     check()
     require(sha256(cli.profile.read_bytes()).digest() == cli.digest
-            and sha256(packet.read_bytes()).hexdigest() == record["packetSha256"], "changed capital profile or packet")
+            and sha256(packet.read_bytes()).hexdigest() == record.get("deliveryPacketSha256", record["packetSha256"]), "changed capital profile or packet")
     exclusive(root/"submit.json", record)
     command = [*cli.prefix, "--output", "json", "mining", "submit-paid-hex64", "--packet", str(packet)]
     response = document(subprocess.check_output(command, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

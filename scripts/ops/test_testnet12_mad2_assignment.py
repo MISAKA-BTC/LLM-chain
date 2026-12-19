@@ -242,6 +242,24 @@ class Assignment(TestCase):
             self.assertRaises(ValueError,call)
         send.assert_not_called()
 
+    def test_delivery_keeps_signed_bytes_terms_and_epoch(self):
+        signed, _, record, _ = self.send_fixture()
+        later = dict(self.req, tip="44"*64, parent=self.req["tip"], daa=32001, virtual=32002)
+        delivery = a.send_record(self.req, signed, later)
+        self.assertEqual(delivery["signedHash"], record["signedHash"])
+        self.assertNotEqual(delivery["deliveryPacketSha256"], record["packetSha256"])
+        self.assertEqual(a.delivery_packet(signed, later)["transactions"], signed["packet"]["transactions"])
+        for bad in (dict(later, ownerPublic="22"*2592), dict(later, decisionBlock="44"*64),
+                    dict(later, virtual=33520), self.req):
+            self.assertRaises(ValueError, a.send_record, self.req, signed, bad)
+        with patch.object(a.c, "block", return_value=dict(header=dict(daaScore=32000),
+                verboseData=dict(selectedParentHash=self.req["parent"]))), patch(
+                "testnet12_selected_carrier.selected_group", return_value=("accepted",)) as group:
+            peer = SimpleNamespace(call=lambda name: dict(sink=later["tip"]))
+            self.assertRaises(ValueError, a.check_descendant, peer, self.req, later, signed)
+            group.return_value = None
+            a.check_descendant(peer, self.req, later, signed)
+
     def test_controller_cannot_resend_after_issuer_accepts_and_response_disappears(self):
         self.check_lost_response(False)
 

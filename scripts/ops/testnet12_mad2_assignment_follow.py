@@ -56,7 +56,7 @@ def original(db):
     require(same(read_record(root/"completed.json"), dict(sha256=sha256(canonical(signed)).hexdigest())),
             "changed original assignment")
     owner.verify(req, signed, controller=True)
-    record = owner.send_record(req, signed)
+    record = owner.send_record(req, signed, read_record(root/"submit.json").get("delivery"))
     require(same(read_record(root/"submit.json"), record), "changed original assignment submission")
     reply = root/"response.json"
     if os.path.lexists(reply):
