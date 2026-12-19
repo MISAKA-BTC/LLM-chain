@@ -109,7 +109,13 @@ def collect(args, peers, *, observe, inspect_producer=False):
         who, cp, parents = capital._pin(peer, req["profile"])
         require(cp["block"] == decision["selectedTip"] and cp["daa"] >= req["daa"], "wrong assignment tip")
         accepted = receipt(peer, req["tip"], cp["block"], record["transactionId"], record["signedHash"])
-        model = capital._view(peer, "mad2-admission", c.CLASS)["model"]
+        require(isinstance(parents, list) and parents and all(gate.digest64(h) for h in parents)
+                and len(set(parents)) == len(parents), "invalid assignment virtual parents")
+        admission = capital._view(peer, "mad2-admission", c.CLASS)
+        require(admission["kind"] == "palwMad2Admission" and admission["authorityEnrolled"] is True
+                and admission["selectedBlock"] == cp["block"] and same(admission["selectedDaa"], cp["daa"])
+                and same(admission["nowDaa"], cp["nowDaa"]), "different assignment admission point")
+        model = admission["model"]
         require(capital.model_digest(model) == decision["modelViewSha256"] and model["stopped"] is model["burnPaused"] is False,
                 "different selected model or paused assignment")
         row = capital._view(peer, "capital-assignment", c.REGISTRANT_BOND)
@@ -119,7 +125,7 @@ def collect(args, peers, *, observe, inspect_producer=False):
             require(accepted is not None, "producer check requires a selected assignment")
             state["producer"] = sample(peer, cp, model, coins["bondAmount"])
         require(capital._pin(peer, req["profile"]) == (who, cp, parents), "assignment reader changed")
-        return who, dict(point=cp, acceptance=accepted, state=state, coins=coins)
+        return who, dict(point=cp, virtualParents=sorted(parents), acceptance=accepted, state=state, coins=coins)
 
     with ThreadPoolExecutor(4) as pool:
         readings = list(pool.map(read, peers))

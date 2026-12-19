@@ -101,16 +101,29 @@ class AssignmentFollow(TestCase):
         self.enterContext(patch("smol_fee_budget.check_unreserved"))
         self.enterContext(patch.object(f.capital,"decision",return_value=current))
         self.enterContext(patch.object(f,"receipt",return_value=self.accepted))
+        parents = [[self.cp["block"], "aa"*64] for _ in peers]
+        parents[1].reverse()
         self.enterContext(patch.object(f.capital,"_pin",side_effect=lambda peer,profile:
-                                     (nodes[peers.index(peer)],self.cp,[])))
+                                     (nodes[peers.index(peer)],self.cp,parents[peers.index(peer)])))
+        admission = dict(kind="palwMad2Admission", selectedBlock=self.cp["block"], selectedDaa=self.cp["daa"],
+                         nowDaa=self.cp["nowDaa"], authorityEnrolled=True, model=self.model)
         self.enterContext(patch.object(f.capital,"_view",side_effect=lambda p,v,k:
-                                     self.row if v=="capital-assignment" else dict(model=self.model)))
+                                     self.row if v=="capital-assignment" else admission))
         def run():
             return f.collect(SimpleNamespace(db=db),peers,observe=lambda:deepcopy(live))
         result=run()
         self.assertTrue(result["acceptanceVerified"])
         self.assertFalse(result["cliAcknowledged"] or result["resendAuthorized"])
         self.assertEqual(result["state"]["phase"],"pending")
+        for change in (dict(selectedBlock="cd"*64), dict(selectedDaa=32798), dict(nowDaa=32801),
+                       dict(authorityEnrolled=False)):
+            with self.subTest(change=change), patch.dict(admission, change):
+                self.assertRaisesRegex(ValueError, "admission", run)
+        for other in ([], [self.cp["block"]]*2, [self.cp["block"], "bb"*64]):
+            parents[-1] = other
+            with self.subTest(parents=other):
+                self.assertRaisesRegex(ValueError, "assignment readers|virtual parents", run)
+        parents[-1] = parents[0]
         def review():
             return f.collect(SimpleNamespace(db=db),peers,observe=lambda:deepcopy(live),inspect_producer=True)
         sample = dict(jobVerified=False, producerHold="still held")

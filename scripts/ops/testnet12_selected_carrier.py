@@ -72,6 +72,10 @@ def chained(parent_root, ids):
 def selected_group(peer, start, sink, txid):
     """Scan every page to the pinned sink, even after finding a match."""
     require(all(digest64(h) for h in (start, sink, txid)), "invalid carrier pins")
+    origin = c.block(peer, start)
+    require(origin["header"]["hash"] == start and origin["verboseData"]["isChainBlock"] is True,
+            "carrier origin left the selected chain")
+    commitment = origin["header"]["acceptedIdMerkleRoot"]
     cursor, seen, match = start, {start}, None
     for _ in range(64):
         if cursor == sink:
@@ -89,11 +93,18 @@ def selected_group(peer, start, sink, txid):
                     "changed sink or invalid carrier page")
             ids = group["acceptedTransactionIds"]
             require(isinstance(ids, list), "missing selected acceptance list")
+            # A missing match is meaningful only if all accepted IDs through
+            # the pinned sink are accounted for, including pages after a hit.
+            commitment = chained(commitment, ids)
             if txid in ids:
                 require(match is None and ids.count(txid) == 1, "duplicate selected carrier acceptance")
                 match = (cursor, block, ids)
             seen.add(block)
             cursor = block
+        last = first if len(blocks) == 1 else c.block(peer, cursor)
+        require(last["header"]["hash"] == cursor and last["verboseData"]["isChainBlock"] is True
+                and (len(blocks) == 1 or last["verboseData"]["selectedParentHash"] == blocks[-2])
+                and last["header"]["acceptedIdMerkleRoot"] == commitment, "wrong carrier page commitment")
     require(cursor == sink, "carrier path exceeds page budget")
     return match
 

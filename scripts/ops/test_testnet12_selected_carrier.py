@@ -37,7 +37,10 @@ class Selected(TestCase):
                 ids = [h(8), self.id, h(9)] if index==2 else [h(99)]
                 self.pages[block] = dict(removedChainBlockHashes=[], addedChainBlockHashes=[h(index+1)],
                      acceptedTransactionIds=[dict(acceptingBlockHash=h(index+1),acceptedTransactionIds=ids)])
-        self.blocks[h(3)]["header"]["acceptedIdMerkleRoot"] = sc.chained(h(92),[h(8),self.id,h(9)])
+        for n in (1, 2, 3):
+            ids = self.pages[h(n)]["acceptedTransactionIds"][0]["acceptedTransactionIds"]
+            prior = self.blocks[h(n)]["header"]["acceptedIdMerkleRoot"]
+            self.blocks[h(n+1)]["header"]["acceptedIdMerkleRoot"] = sc.chained(prior, ids)
         self.blocks[h(3)]["verboseData"]["mergeSetRedsHashes"]=[h(5)]
         self.peer = Mock()
         self.peer.call.side_effect = self.rpc
@@ -84,6 +87,28 @@ class Selected(TestCase):
             page.update(deepcopy(original))
             page[key] = value
             self.assertRaises(ValueError,self.receipt)
+
+    def test_multi_block_page_commits_through_pinned_sink(self):
+        page = self.pages[h(1)]
+        for n in (2, 3):
+            for key in ("addedChainBlockHashes", "acceptedTransactionIds"):
+                page[key].extend(self.pages[h(n)][key])
+        self.assertEqual(self.receipt()["acceptingBlock"], h(3))
+        self.blocks[h(4)]["verboseData"]["selectedParentHash"] = h(1)
+        self.assertRaisesRegex(ValueError, "page commitment", self.receipt)
+
+    def test_unrelated_page_tampering_invalidates_positive_and_negative_receipts(self):
+        for n in (1, 3):
+            group = self.pages[h(n)]["acceptedTransactionIds"][0]
+            group["acceptedTransactionIds"] = [h(98)]
+            with self.subTest(page=n):
+                self.assertRaises(ValueError, self.receipt)
+                self.assertRaises(ValueError, sc.receipt, self.peer, h(1), h(4), h(100), h(101))
+            group["acceptedTransactionIds"] = [h(99)]
+
+    def test_removed_start_invalidates_an_otherwise_complete_receipt(self):
+        self.blocks[h(1)]["verboseData"]["isChainBlock"] = False
+        self.assertRaises(ValueError, self.receipt)
 
     def test_requires_both_roots_and_real_source(self):
         for block, field in ((h(5),"hashMerkleRoot"), (h(2),"acceptedIdMerkleRoot"), (h(3),"acceptedIdMerkleRoot")):
