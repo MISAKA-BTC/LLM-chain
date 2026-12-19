@@ -131,6 +131,28 @@ pub const COMMON_ROLE_RELEASE_V2_BYTES: u64 = 207;
 const ROLE_FREEZE_BYTES: u64 = 8 + 64 + 2 * 64 + 4 * 8 + 4;
 
 impl Policy {
+    /// A common Blue shift can never repair a VSS slice too short for its carriers.
+    /// Check the signed relative widths before a generation profile can be installed.
+    pub(crate) fn fits_generation_vss(&self, params: &Params, cuts: &[[u64; 6]; 3]) -> bool {
+        use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
+        let native = NativeCarriageMassParamsV22::from_consensus_params(params);
+        let envelope = super::winner_capacity::funded_control_envelope();
+        for (phase, count, payload) in PUBLIC_VSS {
+            let Ok(mass) = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..envelope })
+                else { return false };
+            for (purpose, boundaries) in self.phases.iter().zip(cuts) {
+                let slice = purpose[phase].0;
+                let slots = (slice[0] / mass.compute_mass.max(1))
+                    .min(slice[1] / mass.transient_mass.max(1))
+                    .min(slice[4] / payload);
+                if slots == 0 || count.div_ceil(slots) > boundaries[phase].saturating_sub(boundaries[phase - 1]) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// A signature or reconstruction cannot be covered by a zero-work reservation.
     /// The positive weights and per-block budgets still require profile calibration.
     pub(crate) fn reserves_verification_work(&self) -> bool {

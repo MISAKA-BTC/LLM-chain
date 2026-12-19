@@ -119,3 +119,55 @@ def collect(peers, expected, original, profile, release, *, preview_peers=None):
             result.update(inventory=inventory, preview=preview)
         require(same(first, fleet(pool)), "startup changed during review")
         return result
+
+
+def reconnect(ports, expected, original, profile, release, *, attempts=1):
+    """Discard every connection and observation as a unit. Never learn new identities on retry."""
+    from contextlib import ExitStack, closing
+    from time import sleep
+    from misaka_wrpc_json import WsRpc, WsRpcError
+
+    identity, _ = rc.pins(original, profile, release)
+    require(len(ports) == len(set(ports)) == 4 and all(uint(p) and 0 < p <= 65535 for p in ports)
+            and uint(attempts) and 1 <= attempts <= 16, "invalid RC3 ports or attempts")
+    require(len(expected) == 4 and len({w["peer"] for w in expected}) == 4
+            and all(w["peer"] and uint(w["importEpoch"]) and all(w[k] == v for k, v in identity.items())
+                    for w in expected), "invalid RC3 identities")
+    for attempt in range(attempts):
+        try:
+            with ExitStack() as stack:
+                def channels():
+                    return [stack.enter_context(closing(WsRpc(port=p, timeout=60))) for p in ports]
+                return collect(channels(), expected, original, profile, release, preview_peers=channels())
+        except (OSError, EOFError, WsRpcError, ValueError):
+            if attempt + 1 == attempts:
+                raise
+            sleep(min(2**attempt, 8))
+
+
+def main():
+    import argparse
+    from pathlib import Path
+    from testnet12_mad2_payments import canonical, document, private_directory, retained
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ports", type=int, nargs=4, required=True, help="four authenticated local RC3 forwards in peer order")
+    parser.add_argument("--peers", type=Path, required=True, help="JSON object with peers array of pinned peer, importEpoch, genesis, params and schedule")
+    for name in ("original", "profile", "release", "out"):
+        parser.add_argument("--"+name, type=Path, required=True)
+    parser.add_argument("--attempts", type=int, default=1)
+    args = parser.parse_args()
+    out = args.out.absolute()
+    private_directory(out.parent)
+    expected = document(args.peers.read_bytes())["peers"]
+    result = reconnect(args.ports, expected, args.original.read_bytes(), args.profile.read_bytes(),
+                       args.release.read_bytes(), attempts=args.attempts)
+    require(result["signingAuthorized"] is result["submitted"] is False, "not a read-only observation")
+    retained(out, canonical(dict(peers=expected, observation=result)))
+    print(result["stage"], result["reason"], result["point"]["daa"], result["candidate"]["blue"],
+          "matchingPeers", result["matchingPeers"], "unsigned")
+    return 2 if result["stage"] == "Hold" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

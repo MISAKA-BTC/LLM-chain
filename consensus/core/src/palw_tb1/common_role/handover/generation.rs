@@ -59,7 +59,9 @@ impl Rules {
             && prior.palw_public_court.is_none()
             && prior.t12_pq_rules.is_none()
             && prior.palw_tb1_generation.is_none()
-            && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| p.authenticated_handover && p.short_freeze)
+            && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| {
+                p.authenticated_handover && p.short_freeze && p.fits_generation_vss(prior, &self.blue_after_result)
+            })
             && self.prior_params == prior.consensus_params_id()
             && self.prior_schedule == prior.consensus_schedule_id()
             && self.activation_daa != u64::MAX
@@ -261,6 +263,12 @@ mod tests {
             max_shift: 3,
         }
     }
+    fn carrier_rules() -> Rules {
+        Rules {
+            blue_after_result: [[240, 304, 328, 352, 376, 400], [64, 128, 152, 176, 200, 418], [460, 524, 548, 572, 596, 620]],
+            ..rules()
+        }
+    }
     fn seats() -> [CommonRoleSeat; 4] {
         std::array::from_fn(|i| CommonRoleSeat {
             operator: id(i as u64 + 2),
@@ -307,6 +315,7 @@ mod tests {
         let state = PalwChainStateV2::genesis();
         let now = activation.activation_daa + 1000;
         let mut next = CommonRoleTerms {
+            next_schedule: carrier_rules().id(),
             service_from_daa: now,
             service_until_exclusive: now + 200,
             evidence_until_exclusive: now + 240,
@@ -318,8 +327,11 @@ mod tests {
                 Allocation::review(&params, &state, assignment, candidate, b, d, next.evidence_until_exclusive)
                     .map(|result| result.err())
             };
+            let short = rules().candidate(&next, policies(), blue, 0).unwrap();
+            let crowded = plan(&short, &next, &seats()).unwrap();
+            assert_eq!(review(&crowded, blue, next.service_from_daa - 10).unwrap(), Some(AllocationRefusal::CarrierCapacity));
             let (opening, refusal) =
-                search(&rules(), &next, policies(), blue, &seats(), |candidate| review(candidate, blue, next.service_from_daa - 10))
+                search(&carrier_rules(), &next, policies(), blue, &seats(), |candidate| review(candidate, blue, next.service_from_daa - 10))
                     .unwrap()
                     .unwrap();
             assert_eq!(refusal, 0);
@@ -396,9 +408,10 @@ mod tests {
             prior_schedule: prior.consensus_schedule_id(),
             genesis: prior.genesis.hash,
             activation_daa: at,
-            ..rules()
+            ..carrier_rules()
         };
         assert!(rule.valid(&prior));
+        assert!(!Rules { blue_after_result: rules().blue_after_result, ..rule }.valid(&prior));
         assert!(!Rules { activation_daa: enrollment.activation_daa, ..rule }.valid(&prior));
         assert!(!Rules { prior_schedule: Hash::default(), ..rule }.valid(&prior));
         let mut next = prior.clone();

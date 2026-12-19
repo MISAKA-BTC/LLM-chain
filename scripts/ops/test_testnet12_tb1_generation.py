@@ -29,6 +29,11 @@ class GenerationTest(TestCase):
         with self.assertRaises(ValueError):
             g.review(proposal, terms, v, identity, profile, indexed=False)
         terms["next_schedule"] = g.rule_id(v)
+        with self.assertRaisesRegex(ValueError, "complaint"):
+            g.review(proposal, terms, v, identity, profile, indexed=False)
+        rounds = g.preview.window_rounds()
+        v["blue_after_result"] = [rounds[p]["vssAndFreezeBlue"] for p in g.PURPOSES]
+        terms["next_schedule"] = g.rule_id(v)
         with self.assertRaisesRegex(ValueError, "exceeds ROLE"):
             g.review(proposal, terms, v, identity, profile, indexed=False)
         terms["max_candidates"] = 3347

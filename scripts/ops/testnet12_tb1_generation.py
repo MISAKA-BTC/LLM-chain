@@ -44,6 +44,10 @@ def review(proposal, terms, rules, identity, profile, *, indexed):
             and start < end <= evidence and evidence+end-start < 2**64 and rules["daa_after_start"][2][1] <= end-start,
             "invalid generation duty window")
     tb.reviewed_stage_policy(profile, tb.ADOPTED_STAGE_POLICY_ID, maximum)
+    tb.check_public_carriers(profile, proposal)
+    tb.check_public_carriers(profile, dict(rounds={
+        p: dict(vssAndFreezeBlue=cuts) for p, cuts in zip(PURPOSES, rules["blue_after_result"], strict=True)
+    }))
     minimum = tb.public_evidence_bytes(maximum)["ROLE"] + DECISION_BYTES + 207*indexed
     limit = profile["phases"]["ROLE"][8][5]
     require(minimum <= limit, "generation evidence exceeds ROLE reservation")

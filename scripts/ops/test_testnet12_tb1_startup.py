@@ -34,3 +34,34 @@ class Startup(TestCase):
                                 ("WaitingForService", "RestoreOriginal"), ("RecheckSuccessorStart", "ReviewSuccessor")):
             self.view["currentGeneration"] = dict(assignment="b", stage=phase, signingAuthorized=False)
             self.assertEqual(route(self.view, 101, 199)["stage"], expected)
+
+    def test_reconnect_discards_every_observation_and_does_not_repin(self):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        from testnet12_tb1_startup import reconnect
+        identity = dict(genesis="g", params="p", schedule="s")
+        expected = [dict(identity, peer=str(i), importEpoch=3) for i in range(4)]
+        closed = []
+
+        class Channel:
+            def __init__(self, port, timeout):
+                self.port = port
+
+            def close(self):
+                closed.append(self)
+
+        with ExitStack() as stack:
+            stack.enter_context(patch("testnet12_tb1_startup.rc.pins", return_value=(identity, {})))
+            stack.enter_context(patch("misaka_wrpc_json.WsRpc", Channel))
+            stack.enter_context(patch("time.sleep"))
+            gather = stack.enter_context(patch("testnet12_tb1_startup.collect", side_effect=[ValueError("changed pin"), "rechecked"]))
+            self.assertEqual(reconnect([1,2,3,4], expected, b"", b"", b"", attempts=2), "rechecked")
+            self.assertEqual(len(set(closed)), 16)
+            for call in gather.call_args_list:
+                self.assertEqual(call.args[1], expected)
+            with self.assertRaisesRegex(ValueError, "ports"):
+                reconnect([1,1,3,4], expected, b"", b"", b"")
+            expected[0]["params"] = "changed"
+            with self.assertRaisesRegex(ValueError, "identities"):
+                reconnect([1,2,3,4], expected, b"", b"", b"")
+            self.assertEqual(gather.call_count, 2)
