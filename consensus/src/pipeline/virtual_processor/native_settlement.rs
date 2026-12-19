@@ -73,6 +73,9 @@ pub(super) struct NativeRulesets {
 impl NativeRulesets {
     pub(super) fn new(params: &Params) -> Self {
         let mut cuts = Vec::new();
+        if let Some(rules) = params.palw_tb1_generation {
+            cuts.push(rules.activation_daa);
+        }
         if let Some(stage) = params.palw_mad2_first {
             cuts.push(stage.activation_daa);
         }

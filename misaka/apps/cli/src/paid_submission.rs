@@ -925,8 +925,8 @@ pub async fn fund_tb1_role_freeze(ctx: &Ctx, pinned: Hash64, terms: Option<&Path
         if predecessor.round != handover.source_round || predecessor.id() != handover.assignment {
             return Err(error("predecessor freeze differs from the selected assignment"));
         }
-        handover.opening.successor_for_assignment(&view.state, handover.assignment, &predecessor.terms).map_err(error)?
-            .ok_or_else(|| error("invalid selected ROLE continuation"))?.1
+        handover.opening.following_terms(&view.state, handover.assignment, &predecessor.terms).map_err(error)?
+            .ok_or_else(|| error("invalid selected ROLE continuation"))?
     };
     terms.check_candidate_storage(&node.params).map_err(error)?;
     terms.check_release_storage_at(&node.params, clock.1).map_err(error)?;

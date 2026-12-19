@@ -170,6 +170,12 @@ impl Policy {
         self.reserves_public_evidence_with_role_rows(max_candidates, extra_role + COMMON_ROLE_RELEASE_V2_BYTES)
     }
 
+    pub(crate) fn reserves_generation(&self, max_candidates: u32, indexed: bool) -> bool {
+        let row = 1 + 4 + 8 + 64 + 4 + super::common_role::handover::generation::BYTES as u64;
+        let index = if indexed { COMMON_ROLE_RELEASE_V2_BYTES } else { 0 };
+        self.reserves_public_evidence_with_role_rows(max_candidates, row + index)
+    }
+
     fn reserves_public_evidence_with_role_rows(&self, max_candidates: u32, extra_role: u64) -> bool {
         let vss: u64 = PUBLIC_VSS.iter().map(|&(_, count, bytes)| count * bytes).sum();
         let proof = 8 + super::common_rebootstrap::KEY_BOUND_BODY_LEN + 10520 + 1 + 4 * 4628 + 4 + 4 * 64 + 64;

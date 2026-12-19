@@ -159,12 +159,18 @@ fn handover_lock(authority: Hash64) -> Hash64 {
         .chain_update(authority.as_byte_slice()).finalize().into())
 }
 
-pub fn reserve_successor_vote(root: &Path, epoch: &CommonVssEpoch,
-    statement: &kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement) -> io::Result<()> {
+pub fn successor_vote_intent(root: &Path, epoch: &CommonVssEpoch,
+    statement: &kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement,
+    already_signed: bool) -> io::Result<()> {
     if epoch.authority_id != Some(statement.parent_authority) || epoch.assignment != statement.parent_assignment {
         return Err(invalid("successor authorization differs from original custody"));
     }
-    short_vote::reserve(&directory(root, epoch), handover_lock(statement.parent_authority), &statement.message())
+    let fresh = short_vote::check_reservation(&directory(root, epoch), handover_lock(statement.parent_authority),
+        &statement.message(), !already_signed)?;
+    if !fresh && !already_signed {
+        return Err(invalid("SigningStateUncertain: successor reservation without a ballot"));
+    }
+    Ok(())
 }
 
 pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize, short: bool) -> io::Result<()> {

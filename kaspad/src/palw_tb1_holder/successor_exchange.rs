@@ -528,17 +528,27 @@ impl Exchange {
             tip, epoch.assignment, seat, first.as_ref().map(|bytes| bytes.as_slice()),
         )? else { return Ok(None) };
         let current = || handover_votes::current(native, tip, import_epoch);
-        let message = statement.message();
-        current()?;
-        misaka_palw_remote::tb1_exposure::successor_dealer::common::release::reserve_successor_vote(&self.root, epoch, &statement)?;
-        current()?;
-        let sig = ml_dsa_87::sign(&key.signing_key, &message, DOMAIN, [0; 32]).map_err(|_| io::Error::other("TB1 handover signing failed"))?;
-        ml_dsa_87::verify(&key.verification_key, &message, DOMAIN, &sig).map_err(|_| io::Error::other("invalid TB1 handover signature"))?;
-        current()?;
-        let mut vote = vec![seat as u8];
-        vote.extend_from_slice(sig.as_slice());
+        use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::VOTE_BYTES;
+        use misaka_palw_remote::tb1_exposure::successor_dealer::common::release::successor_vote_intent;
         let directory = handover_votes::directory(&self.root, &statement)?;
-        retain_once(&directory, &handover_votes::name(&statement, seat), &vote)?;
+        let name = handover_votes::name(&statement, seat);
+        current()?;
+        let retained = handover_votes::read_record::<VOTE_BYTES>(&directory.join(&name))?;
+        successor_vote_intent(&self.root, epoch, &statement, retained.is_some())?;
+        let vote = if let Some(bytes) = retained {
+            statement.verify_vote(&epoch.keys, seat, &bytes)?;
+            bytes.to_vec()
+        } else {
+            let sig = ml_dsa_87::sign(&key.signing_key, &statement.message(), DOMAIN, [0; 32])
+                .map_err(|_| io::Error::other("TB1 handover signing failed"))?;
+            let mut vote = vec![seat as u8];
+            vote.extend_from_slice(sig.as_slice());
+            statement.verify_vote(&epoch.keys, seat, &vote)?;
+            // A concurrent tip change must not discard the only signed copy.
+            retain_once(&directory, &name, &vote)?;
+            vote
+        };
+        current()?;
         Ok(Some(handover_votes::Ballot { directory, statement, opening, own_vote: vote }))
     }
 

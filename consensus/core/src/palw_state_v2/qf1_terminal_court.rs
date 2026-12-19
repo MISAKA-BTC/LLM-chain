@@ -1615,6 +1615,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(COMMON_ROLE_FREEZE.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleFreeze::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(handover::generation::ROW.as_slice()).is_some_and(|id| id.len() == 64) {
+        return <[u8; handover::generation::BYTES]>::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(COMMON_ROLE_ASSIGNMENT.as_slice()).is_some_and(|id| id.len() == 64) {
         return CommonRoleAssignment::scan_native_wire_v1(frame);
     }
@@ -1740,7 +1743,7 @@ pub enum Qf1TerminalUpdate {
     CommonHandover(Box<handover::Handover>, Box<stage_capacity::Allocation>),
     CohortAuthorization(Box<handover::authorization::Verified>),
     CommonReleaseConflict(crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict),
-    CommonRoleAssignment(Box<CommonRoleAssignment>),
+    CommonRoleAssignment(Box<CommonRoleAssignment>, Option<Box<handover::generation::Decision>>),
     Preparation(PreparedExecPanelCandidate),
     ExecClose(Moe2ExecCloseReceipt, Option<ExecCloseRoots>, std::collections::BTreeMap<Hash64, Hash64>),
     ExecCertificate(ExecCertificateReceipt),
@@ -2047,6 +2050,11 @@ impl PalwChainStateV2 {
 
     pub fn tb1_common_role_freeze(&self, round: Hash64) -> std::io::Result<Option<CommonRoleFreeze>> {
         self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(COMMON_ROLE_FREEZE, round))))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
+    pub fn tb1_generation_decision(&self, assignment: Hash64) -> std::io::Result<Option<handover::generation::Decision>> {
+        self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, public_key(handover::generation::ROW, assignment))))
             .map(|bytes| borsh::from_slice(bytes)).transpose()
     }
 
@@ -4092,7 +4100,7 @@ impl Qf1TerminalUpdate {
             | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
             | Self::MinimalOperatorRegistration(_) | Self::MinimalReview(_) | Self::FastCycleLease(_) | Self::FastJobOffer(_) | Self::FastCyclePacket(_) | Self::FastCyclePublication(_) | Self::FastExecClose(_)
             | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::CommonHandover(..)
-            | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(_) | Self::CohortAuthorization(_) => common,
+            | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(..) | Self::CohortAuthorization(_) => common,
             Self::ExecClose(receipt, roots, decisions) => winners && roots.is_some() && !decisions.is_empty()
                 && state.tb1_common_preparation_assignment(receipt.preparation).is_some()
                 && funding.is_some_and(|batch| batch.block == receipt.block
@@ -4556,7 +4564,7 @@ pub(super) fn fold_terminal_court(
             let k = [b"TB1/common-release-conflict/v1/".as_slice(), verified.assignment.as_byte_slice(), &[verified.seat]].concat();
             return builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&verified.block));
         }
-        Qf1TerminalUpdate::CommonRoleAssignment(assignment) => {
+        Qf1TerminalUpdate::CommonRoleAssignment(assignment, decision) => {
             let freeze = builder.state.tb1_common_role_freeze(assignment.round).map_err(|_| mismatch("invalid ROLE freeze"))?
                 .ok_or(mismatch("missing common ROLE freeze"))?;
             if point.block != assignment.block || selected_parent != Some(assignment.parent)
@@ -4565,6 +4573,13 @@ pub(super) fn fold_terminal_court(
                 || assignment.seats.iter().enumerate().any(|(i,s)| assignment.seats[..i].contains(s)
                     || freeze.candidates.binary_search_by_key(&s.operator, |row| row.operator).ok().is_none_or(|idx| freeze.candidates[idx] != *s))
             { return Err(mismatch("invalid or duplicate common ROLE assignment")); }
+            if let Some(row) = decision {
+                if row.source != point.block || row.rules != freeze.terms.next_schedule
+                    || builder.state.tb1_generation_decision(assignment.freeze).map_err(|_|mismatch("invalid generation row"))?.is_some() {
+                    return Err(mismatch("TB1 decision outside the original ROLE result"));
+                }
+                builder.write_kernel_row_encoded_v1(TABLE, &public_key(handover::generation::ROW, assignment.freeze), Some(row.as_ref()))?;
+            }
             let seats = assignment.seats.map(|s| (s.operator, s.bond));
             super::bmr1::common_tb1::bind(builder, point, assignment.freeze, &seats,
                 freeze.terms.service_until_exclusive, freeze.terms.evidence_until_exclusive, freeze.terms.exposure_sompi)?;

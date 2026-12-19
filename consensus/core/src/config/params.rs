@@ -331,6 +331,9 @@ pub struct OverrideParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_common_duty: Option<CommonDutySettings>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_tb1_generation: Option<crate::palw_tb1::common_role::handover::generation::Rules>,
+
     /// Explicit public T12 MAD2 first enrollment. Unset on all shipped presets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_mad2_first: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
@@ -428,6 +431,7 @@ impl From<Params> for OverrideParams {
             palw_common_duty: CommonDutySettings::from_params(&p),
             palw_exec_schedule: p.palw_exec_schedule,
             palw_tx_profile: p.palw_tx_profile,
+            palw_tb1_generation: p.palw_tb1_generation,
             palw_mad2_first: p.palw_mad2_first,
             palw_public_court: p.palw_public_court,
             palw_public_gc2: p.palw_public_gc2.and_then(|profile| profile.public_activation()),
@@ -2662,6 +2666,7 @@ pub struct Params {
     pub isolated_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
     /// Validated public T12 capability, supplied only through explicit adoption.
     pub palw_public_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
+    pub palw_tb1_generation: Option<crate::palw_tb1::common_role::handover::generation::Rules>,
     /// One-time public T12 MAD2 enrollment, enabled only by an adopted descriptor.
     pub palw_mad2_first: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
     /// Exact pre-enrollment settings authenticated by the adopted descriptor.
@@ -7142,6 +7147,11 @@ impl Params {
 
     pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
         let release = overrides.palw_common_duty.and_then(|duty| duty.common_role_release_v2);
+        let generation = overrides.palw_tb1_generation.or(self.palw_tb1_generation);
+        if self.palw_tb1_generation.is_some() && generation != self.palw_tb1_generation {
+            return Err("cannot replace an installed TB1 generation rule".into());
+        }
+        self.palw_tb1_generation = None;
         let installed_release = self.palw_common_role_release_v2;
         if installed_release.is_some() && release.is_some() && installed_release != release {
             return Err("an installed common ROLE release contract cannot be replaced".into());
@@ -7378,6 +7388,7 @@ impl Params {
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
+            palw_tb1_generation: None,
             palw_mad2_first: self.palw_mad2_first,
             palw_mad2_first_predecessor: self.palw_mad2_first_predecessor.clone(),
             palw_public_court: self.palw_public_court,
@@ -7629,6 +7640,10 @@ impl Params {
                 configured.palw_t12_initial_recovery_v1 = None;
             }
             configured.install_common_role_release_v2(value)?;
+        }
+        if let Some(rules) = generation {
+            configured.palw_tb1_generation = Some(rules);
+            configured.validate_palw_v2().map_err(|error| error.to_string())?;
         }
         Ok(configured)
     }
@@ -8663,6 +8678,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_tb1_generation: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,
@@ -9086,6 +9102,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_tb1_generation: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,
@@ -9491,6 +9508,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_tb1_generation: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,
@@ -15329,6 +15347,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_tb1_generation: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,

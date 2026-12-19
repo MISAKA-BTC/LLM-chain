@@ -8,6 +8,11 @@ impl Params {
     /// Recompute from the supplied Params in standalone DB/archive readers so
     /// an unchecked prior_params_id can never authorize material on its own.
     pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
+        if self.palw_tb1_generation.is_some_and(|s| write_daa < s.activation_daa) {
+            let mut prior = self.clone();
+            prior.palw_tb1_generation = None;
+            return prior.consensus_params_id_at_role_cut(write_daa);
+        }
         if self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some_and(|p| write_daa < p.activation_daa) {
             return self.before_t12_pq().consensus_params_id_at_role_cut(write_daa);
         }
@@ -82,6 +87,7 @@ impl Params {
             self.evm_pq_launch = None;
             self.t12_pq_rules = None;
         }
+        self.palw_tb1_generation = None;
         self.palw_mad2_first = None;
         self.palw_mad2_first_predecessor = None;
         if self.palw_public_court.take().is_some() {
@@ -1530,6 +1536,7 @@ impl Params {
             palw_public_gc2: _,
             palw_public_court: _,
             palw_public_court_predecessor: _,
+            palw_tb1_generation: _,
             palw_mad2_first: _,
             palw_mad2_first_predecessor: _,
             palw_public_gc2_predecessor: _,
@@ -1923,6 +1930,9 @@ impl Params {
         }
         if let Some(value) = self.palw_mad2_first {
             fences.push(("palw_mad2_first", Some(ForkActivation::new(value.activation_daa))));
+        }
+        if let Some(value) = self.palw_tb1_generation {
+            fences.push(("palw_tb1_generation", Some(ForkActivation::new(value.activation_daa))));
         }
         if let Some(value) = palw_common_role_release_v2 {
             fences.push(("palw_common_role_release_v2", Some(ForkActivation::new(value.activation_daa))));
@@ -2520,6 +2530,10 @@ impl Params {
         }
         if let Some(value) = &self.palw_common_role_release_v2 {
             value.write_fingerprint(&mut h);
+        }
+        if let Some(rules) = self.palw_tb1_generation {
+            h.write(b"palw_tb1_generation_v1");
+            h.write(rules.id().as_byte_slice());
         }
         self.hash_winner_terms(&mut h);
         if let Some(at) = self.palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
@@ -3711,6 +3725,7 @@ impl Params {
             palw_public_gc2,
             palw_public_court,
             palw_public_court_predecessor: _,
+            palw_tb1_generation,
             palw_mad2_first,
             palw_mad2_first_predecessor: _,
             palw_public_gc2_predecessor: _,
@@ -3725,6 +3740,10 @@ impl Params {
         // Report the independently validated capability's fence to schedule and
         // readiness visitors. Do not rewrite its signed descriptor; identity-only
         // normalization removes the whole prospective capability above.
+        if let Some(stage) = *palw_tb1_generation {
+            let mut at = stage.activation_daa;
+            visit(&mut at);
+        }
         if let Some(stage) = *palw_mad2_first {
             let mut at = stage.activation_daa;
             visit(&mut at);
@@ -5490,6 +5509,7 @@ impl Params {
             palw_public_gc2: _,
             palw_public_court: _,
             palw_public_court_predecessor: _,
+            palw_tb1_generation: _,
             palw_mad2_first: _,
             palw_mad2_first_predecessor: _,
             palw_public_gc2_predecessor: _,
@@ -6161,6 +6181,10 @@ impl Params {
         }
         if let Some(value) = palw_common_role_release_v2 {
             value.write_fingerprint(&mut h);
+        }
+        if let Some(rules) = self.palw_tb1_generation {
+            h.write(b"palw_tb1_generation_v1");
+            h.write(rules.id().as_byte_slice());
         }
         self.hash_winner_terms(&mut h);
         if let Some(at) = palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {

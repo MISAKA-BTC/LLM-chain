@@ -2402,7 +2402,7 @@ impl ConsensusApi for Consensus {
                     if handover.assignment != assignment || handover.round() != round || predecessor.id() != handover.assignment {
                         return Err(std::io::Error::other("ROLE predecessor differs from the selected handover"));
                     }
-                    handover.opening.successor_for_assignment(state, handover.assignment, &predecessor.terms)?.ok_or_else(|| std::io::Error::other("invalid successor terms"))?.1
+                    handover.opening.following_terms(state, handover.assignment, &predecessor.terms)?.ok_or_else(|| std::io::Error::other("invalid successor terms"))?
                 } else {
                     let Some(terms) = initial_terms else {return Ok(None)};
                     terms.clone()
@@ -2593,7 +2593,16 @@ impl ConsensusApi for Consensus {
         use std::io::{Error, ErrorKind};
         self.read_funded_tb1_state(tip, |state, unspent| {
             let Some(point) = state.last_point() else { return Ok(None) };
-            let opening = if let Some(round) = state.tb1_current_common_handover()? {
+            let role = kaspa_consensus_core::palw_tb1::vss_public::successor_ready::common_round_ref(
+                assignment, kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose::Role);
+            let decision = match state.tb1_common_role_assignment(role)? {
+                Some(selected) => state.tb1_generation_decision(selected.freeze)?,
+                None => return Ok(None),
+            };
+            let opening = if let Some(decision) = decision {
+                if initial_opening.is_some() { return Err(Error::other("fixed schedule conflicts with generation rule")); }
+                decision.opening()?.clone()
+            } else if let Some(round) = state.tb1_current_common_handover()? {
                 let receipt = state.tb1_common_handover(round)?.ok_or_else(|| Error::other("missing selected handover"))?;
                 let Some(selected) = state.tb1_common_role_assignment(receipt.round())? else { return Ok(None) };
                 match state.tb1_successor_schedule(selected.freeze)? {

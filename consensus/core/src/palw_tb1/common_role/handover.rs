@@ -11,6 +11,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 pub mod authorization;
+pub mod generation;
 
 pub const TAG: &[u8; 8] = b"TB1CHO01";
 pub const RECORD: &[u8] = b"TB1/common-handover/v1/";
@@ -29,6 +30,7 @@ impl ScheduleOpening {
     }
 
     pub fn next(&self) -> Option<Self> {
+        if self.blue_stride == 0 { return None; }
         let mut next = self.clone();
         for round in &mut next.rounds {
             for cut in &mut round.vss_and_freeze_blue {
@@ -87,7 +89,27 @@ impl ScheduleOpening {
         terms: &CommonRoleTerms,
         seats: &[CommonRoleSeat; 4],
     ) -> io::Result<Option<RecoveryPlan>> {
+        if let Some(decision) = state.tb1_generation_decision(assignment)? {
+            if decision.rules != terms.next_schedule || state.tb1_successor_schedule(assignment)?.is_some()
+                || borsh::to_vec(decision.opening()?)? != borsh::to_vec(self)? {
+                return Ok(None);
+            }
+            return Ok(generation::plan(self, terms, seats));
+        }
         Ok(self.terms_for_assignment(state, assignment, terms)?.and_then(|selected| self.plan(&selected, seats)))
+    }
+
+    /// The next generation has no opening until its own ROLE result is accepted.
+    pub fn following_terms(
+        &self, state: &PalwChainStateV2, assignment: Hash64, terms: &CommonRoleTerms,
+    ) -> io::Result<Option<CommonRoleTerms>> {
+        if let Some(decision) = state.tb1_generation_decision(assignment)? {
+            if decision.rules != terms.next_schedule || borsh::to_vec(decision.opening()?)? != borsh::to_vec(self)? {
+                return Ok(None);
+            }
+            return Ok(generation::next_terms(terms));
+        }
+        Ok(self.successor_for_assignment(state, assignment, terms)?.map(|(_, terms)| terms))
     }
 
     /// Derive the next ROLE contract from the actual authenticated opening,

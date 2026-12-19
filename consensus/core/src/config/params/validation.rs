@@ -242,6 +242,14 @@ impl Params {
         if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some() {
             return self.before_t12_pq().validate_public_predecessor_pins();
         }
+        if let Some(rules) = self.palw_tb1_generation {
+            let mut prior = self.clone();
+            prior.palw_tb1_generation = None;
+            if !rules.valid(&prior) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid T12 generation rule or predecessor"));
+            }
+            return prior.validate_public_predecessor_pins();
+        }
         if let Some(release) = self.palw_common_role_release_v2 {
             let mut prior = self.clone();
             prior.palw_common_role_release_v2 = None;

@@ -1,0 +1,349 @@
+//! RFC-0006 §9.2. No preset enables this contract. The signed ROLE policy
+//! commits to the rule, not to a sequence of future Blue scores.
+use super::super::{CommonRoleAssignment, CommonRoleFreeze};
+use super::{CommonRoleSeat, CommonRoleTerms, RecoveryPlan, RecoveryRound, RoleSource, ScheduleOpening, digest};
+use crate::{
+    Hash, Hash64,
+    config::params::Params,
+    palw_state_v2::PalwChainStateV2,
+    palw_tb1::stage_capacity::{Allocation, AllocationRefusal},
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use std::io;
+
+pub(crate) const ROW: &[u8; 8] = b"TB1GEN01";
+pub(crate) const BYTES: usize = 3 * 64 + 1 + super::authorization::OPENING_BYTES;
+const MAX_SHIFT: u8 = 15;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, BorshSerialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    pub prior_params: Hash,
+    pub prior_schedule: Hash,
+    pub genesis: Hash64,
+    pub activation_daa: u64,
+    pub blue_after_result: [[u64; 6]; 3],
+    pub daa_after_start: [[u64; 2]; 3],
+    pub max_shift: u8,
+}
+
+impl Rules {
+    pub fn id(&self) -> Hash64 {
+        digest(b"MISAKA/TB1/selected-generation/rules/v1", &borsh::to_vec(self).expect("fixed generation rules"))
+    }
+
+    pub(crate) fn valid(&self, prior: &Params) -> bool {
+        prior.is_palw_testnet12_genesis()
+            && prior.genesis.hash == self.genesis
+            && prior.palw_mad2_first.is_some_and(|s| s.activation_daa < self.activation_daa)
+            && prior.palw_public_gc2.is_none()
+            && prior.palw_public_court.is_none()
+            && prior.t12_pq_rules.is_none()
+            && prior.palw_tb1_generation.is_none()
+            && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| p.authenticated_handover && p.short_freeze)
+            && self.prior_params == prior.consensus_params_id()
+            && self.prior_schedule == prior.consensus_schedule_id()
+            && self.activation_daa != u64::MAX
+            && !prior.fence_schedule_v1().contains(&self.activation_daa)
+            && !prior.palw_annual_catalog_activations_v1().contains(&self.activation_daa)
+            && prior.palw_common_role_release_v2.is_none_or(|v| v.activation_daa < self.activation_daa)
+            && self.ordered()
+    }
+
+    pub(crate) fn fits(&self, terms: &CommonRoleTerms) -> bool {
+        next_terms(terms).is_some()
+            && self.ordered()
+            && self.daa_after_start[2][1] <= terms.service_until_exclusive.saturating_sub(terms.service_from_daa)
+    }
+
+    fn ordered(&self) -> bool {
+        let [exec, panel, role] = self.blue_after_result;
+        let [e, p, r] = self.daa_after_start;
+        self.max_shift <= MAX_SHIFT
+            && self.blue_after_result.iter().all(|v| v[0] >= 8 && v.windows(2).all(|w| w[0] < w[1]))
+            && exec[5].saturating_sub(panel[4].max(exec[4])) >= 2
+            && panel[5].saturating_sub(exec[5]) >= 9
+            && role[5] > panel[5]
+            && self.daa_after_start.iter().all(|v| 0 < v[0] && v[0] < v[1])
+            && e[1] <= p[0]
+            && p[1] <= r[0]
+    }
+
+    fn candidate(&self, terms: &CommonRoleTerms, policies: [Hash64; 2], blue: u64, shift: u8) -> Option<ScheduleOpening> {
+        let start = terms.service_from_daa;
+        let span = terms.service_until_exclusive.checked_sub(start)?;
+        if !self.ordered() || shift > self.max_shift || self.daa_after_start[2][1] > span {
+            return None;
+        }
+        let round = |i: usize, freeze_policy| {
+            let mut cuts = self.blue_after_result[i];
+            for cut in &mut cuts {
+                *cut = blue.checked_add(*cut)?.checked_add(u64::from(shift))?;
+            }
+            let [lo, hi] = self.daa_after_start[i];
+            Some(RecoveryRound {
+                vss_and_freeze_blue: cuts,
+                release_from_daa: start.checked_add(lo)?,
+                deadline_exclusive_daa: start.checked_add(hi)?,
+                freeze_policy,
+            })
+        };
+        Some(ScheduleOpening {
+            rounds: [round(0, policies[0])?, round(1, policies[1])?, round(2, Hash64::default())?],
+            blue_stride: 0,
+            daa_stride: span,
+        })
+    }
+}
+
+/// Persist even a refusal. Later capacity changes cannot reopen the search.
+/// The authenticated ROLE result and the parent state already bind seats and reservations.
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+pub struct Decision {
+    pub(crate) source: Hash64,
+    pub(crate) predecessor: Hash64,
+    pub(crate) rules: Hash64,
+    refusal: u8,
+    opening: ScheduleOpening,
+}
+
+impl Decision {
+    pub fn opening(&self) -> io::Result<&ScheduleOpening> {
+        use AllocationRefusal::*;
+        let reason = match self.refusal {
+            0 if self.opening.blue_stride == 0 => return Ok(&self.opening),
+            1 => PolicyUnavailable,
+            2 => InvalidPolicy,
+            3 => AlreadyReserved,
+            4 => ScheduleInfeasible,
+            5 => CarrierCapacity,
+            6 => CourtMarkerConflict,
+            7 => SharedResources,
+            8 => OpenAssignmentLimit,
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid generation decision")),
+        };
+        Err(io::Error::new(io::ErrorKind::InvalidData, reason.reason()))
+    }
+
+    pub(super) fn result(&self, selected: &CommonRoleAssignment) -> io::Result<Hash64> {
+        self.opening()?;
+        if self.source != selected.block {
+            return Err(io::Error::other("different selected ROLE edge"));
+        }
+        Ok(digest(b"MISAKA/TB1/selected-generation/authorization/v1", &borsh::to_vec(&(selected.marker(), self))?))
+    }
+}
+
+pub(super) fn next_terms(terms: &CommonRoleTerms) -> Option<CommonRoleTerms> {
+    let span = terms.service_until_exclusive.checked_sub(terms.service_from_daa)?;
+    if span == 0 {
+        return None;
+    }
+    Some(CommonRoleTerms {
+        service_from_daa: terms.service_until_exclusive,
+        service_until_exclusive: terms.service_until_exclusive.checked_add(span)?,
+        evidence_until_exclusive: terms.evidence_until_exclusive.checked_add(span)?,
+        ..terms.clone()
+    })
+}
+
+pub(super) fn plan(opening: &ScheduleOpening, terms: &CommonRoleTerms, seats: &[CommonRoleSeat; 4]) -> Option<RecoveryPlan> {
+    let next = next_terms(terms)?;
+    if opening.blue_stride != 0
+        || opening.daa_stride != terms.service_until_exclusive.checked_sub(terms.service_from_daa)?
+        || opening.rounds[2].freeze_policy != Hash64::default()
+        || opening
+            .rounds
+            .iter()
+            .any(|r| r.release_from_daa <= terms.service_from_daa || r.deadline_exclusive_daa > terms.service_until_exclusive)
+    {
+        return None;
+    }
+    let mut rounds = opening.rounds.clone();
+    rounds[2].freeze_policy = next.policy_root();
+    let roster = digest(b"MISAKA/TB1/common-role/selected-roster/v1", &borsh::to_vec(seats).ok()?);
+    let plan = RecoveryPlan { suite: terms.next_suite, roster, rounds };
+    plan.commitments().ok()?;
+    Some(plan)
+}
+
+fn search(
+    rules: &Rules,
+    terms: &CommonRoleTerms,
+    policies: [Hash64; 2],
+    blue: u64,
+    seats: &[CommonRoleSeat; 4],
+    mut review: impl FnMut(&RecoveryPlan) -> io::Result<Option<AllocationRefusal>>,
+) -> io::Result<Option<(ScheduleOpening, u8)>> {
+    use AllocationRefusal::*;
+    let mut last = None;
+    for shift in 0..=rules.max_shift.min(MAX_SHIFT) {
+        let Some(opening) = rules.candidate(terms, policies, blue, shift) else { break };
+        let Some(candidate) = plan(&opening, terms, seats) else { break };
+        let refusal = match review(&candidate)? {
+            None => return Ok(Some((opening, 0))),
+            Some(PolicyUnavailable) => 1,
+            Some(InvalidPolicy) => 2,
+            Some(AlreadyReserved) => 3,
+            Some(ScheduleInfeasible) => 4,
+            Some(CarrierCapacity) => 5,
+            Some(CourtMarkerConflict) => 6,
+            Some(SharedResources) => 7,
+            Some(OpenAssignmentLimit) => 8,
+        };
+        last = Some((opening, refusal));
+    }
+    Ok(last)
+}
+
+/// Called during native ROLE publication only, never from the signer's moving tip.
+pub fn derive(
+    params: &Params,
+    state: &PalwChainStateV2,
+    source: &RoleSource,
+    freeze: &CommonRoleFreeze,
+    selected: &CommonRoleAssignment,
+    blue: u64,
+    daa: u64,
+) -> io::Result<Option<Decision>> {
+    let Some(rules) = params.palw_tb1_generation.filter(|r| r.id() == freeze.terms.next_schedule) else { return Ok(None) };
+    let terms = &freeze.terms;
+    let first = state.tb1_common_initial_recovery()?.ok_or_else(|| io::Error::other("missing generation origin"))?;
+    if first.terms.valid_from_daa < rules.activation_daa
+        || daa < rules.activation_daa
+        || selected.round != source.round()
+        || selected.freeze != freeze.id()
+        || freeze.round != selected.round
+        || state.last_point().is_none_or(|p| p.block != selected.parent)
+        || terms.next_suite != source.plan().suite
+        || !matches!(source, RoleSource::Common(_))
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "generation origin mismatch"));
+    }
+    let [e, p, _] = &source.plan().rounds;
+    let (opening, refusal) = search(&rules, terms, [e.freeze_policy, p.freeze_policy], blue, &selected.seats, |candidate| {
+        Ok(Allocation::review(params, state, selected.freeze, candidate, blue, daa, terms.evidence_until_exclusive)?.err())
+    })?
+    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid generation envelope"))?;
+    Ok(Some(Decision { source: selected.block, predecessor: source.plan_id(), rules: rules.id(), refusal, opening }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+    fn id(i: u64) -> Hash64 {
+        Hash64::from_u64_word(i)
+    }
+    fn rules() -> Rules {
+        Rules {
+            prior_params: Hash::default(),
+            prior_schedule: Hash::default(),
+            genesis: id(9),
+            activation_daa: 500,
+            blue_after_result: [[110, 130, 150, 170, 190, 210], [60, 80, 100, 120, 140, 230], [240, 260, 280, 300, 320, 340]],
+            daa_after_start: [[100, 110], [112, 120], [160, 185]],
+            max_shift: 3,
+        }
+    }
+    fn seats() -> [CommonRoleSeat; 4] {
+        std::array::from_fn(|i| CommonRoleSeat {
+            operator: id(i as u64 + 2),
+            bond: PalwBondKeyV2(TransactionOutpoint::new(id(11), i as u32)),
+        })
+    }
+    fn terms() -> CommonRoleTerms {
+        CommonRoleTerms {
+            next_suite: id(2),
+            next_schedule: rules().id(),
+            service_from_daa: 600,
+            service_until_exclusive: 800,
+            evidence_until_exclusive: 840,
+            exposure_sompi: 1,
+            max_candidates: 4,
+        }
+    }
+    fn policies() -> [Hash64; 2] {
+        [id(8), crate::palw_tb1::panel_reply_carrier::replay_policy_id(1)]
+    }
+
+    #[test]
+    fn four_distinct_result_edges_no_compounding_or_fallback() {
+        let mut terms = terms();
+        for (i, blue) in [1000, 1412, 1805, 2222].into_iter().enumerate() {
+            let mut calls = 0;
+            let (o, code) = search(&rules(), &terms, policies(), blue, &seats(), |_| {
+                calls += 1;
+                Ok((calls < 3).then_some(AllocationRefusal::CourtMarkerConflict))
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!((calls, code), (3, 0));
+            assert_eq!(o.rounds[0].vss_and_freeze_blue[5], blue + 212);
+            assert_eq!(o.rounds[1].release_from_daa, 712 + 200 * i as u64);
+            assert!(o.next().is_none() && o.successor(&terms).is_none());
+            let p = plan(&o, &terms, &seats()).unwrap();
+            let row = Decision { source: id(4), predecessor: id(3), rules: rules().id(), refusal: code, opening: o };
+            let wire = borsh::to_vec(&row).unwrap();
+            assert_eq!(wire.len(), BYTES);
+            let restored: Decision = borsh::from_slice(&wire).unwrap();
+            let mut selected = CommonRoleAssignment { block: id(4), parent: id(3), round: id(2), freeze: id(1), seats: seats() };
+            assert_eq!(row.result(&selected).unwrap(), restored.result(&selected).unwrap());
+            selected.block = id(5);
+            assert!(row.result(&selected).is_err());
+            terms = next_terms(&terms).unwrap();
+            assert_eq!(p.rounds[2].freeze_policy, terms.policy_root());
+        }
+    }
+
+    #[test]
+    fn no_alternative_when_capacity_exhausted_or_clock_invalid() {
+        let mut attempts = 0;
+        let (opening, refusal) = search(&rules(), &terms(), policies(), 500, &seats(), |_| {
+            attempts += 1;
+            Ok(Some(AllocationRefusal::SharedResources))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(attempts, 4);
+        let d = Decision { source: id(1), predecessor: id(2), rules: rules().id(), refusal, opening };
+        assert!(d.opening().is_err());
+        assert!(!Rules { max_shift: 16, ..rules() }.ordered());
+        assert!(rules().candidate(&terms(), policies(), u64::MAX, 0).is_none());
+        let mut invalid = rules();
+        invalid.blue_after_result[1][5] = 218;
+        assert!(!invalid.ordered());
+        assert_ne!(invalid.id(), rules().id());
+        assert!(next_terms(&CommonRoleTerms { evidence_until_exclusive: u64::MAX, ..terms() }).is_none());
+    }
+
+    #[test]
+    fn fence_requires_exact_predecessor_and_preserves_earlier_rules() {
+        use crate::{config::params::OverrideParams, fork_id_v1::fork_id_v1};
+        let (mut prior, enrollment) = crate::palw_tb1::mad2_first::fixture();
+        prior.install_mad2_first_activation(enrollment).unwrap();
+        let at = enrollment.activation_daa + 100;
+        let rule = Rules {
+            prior_params: prior.consensus_params_id(),
+            prior_schedule: prior.consensus_schedule_id(),
+            genesis: prior.genesis.hash,
+            activation_daa: at,
+            ..rules()
+        };
+        assert!(rule.valid(&prior));
+        assert!(!Rules { activation_daa: enrollment.activation_daa, ..rule }.valid(&prior));
+        assert!(!Rules { prior_schedule: Hash::default(), ..rule }.valid(&prior));
+        let mut next = prior.clone();
+        next.palw_tb1_generation = Some(rule);
+        next.validate_palw_v2().unwrap();
+        assert_eq!(next.consensus_identity_id(), prior.consensus_identity_id());
+        assert_eq!(next.consensus_params_id_at_role_cut(at - 1), prior.consensus_params_id());
+        assert_ne!(next.consensus_params_id_at_role_cut(at), prior.consensus_params_id());
+        assert_ne!(next.consensus_schedule_id(), prior.consensus_schedule_id());
+        assert_eq!(fork_id_v1(&next, at - 1).fired, fork_id_v1(&prior, at - 1).fired);
+        assert_ne!(fork_id_v1(&next, at).fired, fork_id_v1(&prior, at).fired);
+        let wire = serde_json::to_vec(&OverrideParams::from(next.clone())).unwrap();
+        let restored = prior.override_params(serde_json::from_slice(&wire).unwrap()).unwrap();
+        assert_eq!(restored.consensus_params_id(), next.consensus_params_id());
+    }
+}

@@ -1201,7 +1201,10 @@ impl VirtualStateProcessor {
                         return Ok(None);
                     }
                 }
-                Ok(Some(Qf1TerminalUpdate::CommonRoleAssignment(Box::new(assignment))))
+                let decision = kaspa_consensus_core::palw_tb1::common_role::handover::generation::derive(
+                    params, state, &recovery, &freeze, &assignment, candidate.header.blue_score, candidate.header.daa_score,
+                ).map_err(unavailable)?;
+                Ok(Some(Qf1TerminalUpdate::CommonRoleAssignment(Box::new(assignment), decision.map(Box::new))))
             }
             _ => Ok(None),
         }

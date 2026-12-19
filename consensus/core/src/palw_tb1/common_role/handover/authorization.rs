@@ -118,7 +118,11 @@ impl Statement {
             parent_assignment: assignment,
             role_round: round,
             freeze: selected.freeze,
-            role_result: selected.marker(),
+            role_result: match state.tb1_generation_decision(selected.freeze)? {
+                Some(d) if d.predecessor == assignment => d.result(&selected)?,
+                Some(_) => return Err(fail("wrong generation predecessor")),
+                None => selected.marker(),
+            },
             generation,
             key_commitments,
             plan: authorized,
