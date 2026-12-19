@@ -134,6 +134,15 @@ class Owners(TestCase):
         self.assertRaisesRegex(ValueError, "wrong owner signature", self.collect, sign=sign)
 
     def test_controller_reserves_exact_issuer_pair_once(self):
+        self.run_pair("timeout")
+
+    def test_partial_consent_on_tip_change_preserves_original_only(self):
+        self.run_pair("partial")
+
+    def test_existing_replies_cannot_bypass_another_issuance_point(self):
+        self.run_pair("prior")
+
+    def run_pair(self, fault):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         db = root / "controller.db"
         budget.reserve(db, [("binding", bridge.BINDING, bridge.BINDING_INPUT, budget.LIMITS["binding"])])
@@ -177,7 +186,8 @@ class Owners(TestCase):
             if method == "getServerInfo":
                 return dict(isSynced=True)
             if method == "getBlockDagInfo":
-                return dict(network="testnet-12", sink=tip, virtualDaaScore=32002)
+                sink = "aa"*64 if fault == "partial" and issued else tip
+                return dict(network="testnet-12", sink=sink, virtualDaaScore=32002)
             self.assertEqual(method, "getPalwAcceptanceReads")
             return dict(available=True, sink=tip, virtualDaa=32002, outpoints=[coin])
 
@@ -210,7 +220,6 @@ class Owners(TestCase):
             return SimpleNamespace(stdout=fees.canonical(result))
 
         self.enterContext(patch.object(c.subprocess, "run", side_effect=native))
-        fault = "timeout"
 
         def invoke(raw):
             with self.assertRaises(BlockingIOError), budget.fee_writer(db, preparing=True):
@@ -229,6 +238,26 @@ class Owners(TestCase):
         def reserve():
             return bridge.reserve(db, self.stage, rows, peer=None, observe=lambda: self.live, invoke=invoke)
 
+        if fault == "prior":
+            prior = root / (db.name+".first-issue-"+"aa"*64+"-31998.json")
+            prior.write_bytes(b"incomplete")
+            self.assertRaisesRegex(ValueError, "original request", reserve)
+            self.assertEqual(prior.read_bytes(), b"incomplete")
+            self.assertFalse(issued)
+            self.assertEqual(list(root.glob("controller.db.first-issue-*")), [prior])
+            return
+        if fault == "partial":
+            self.assertRaisesRegex(ValueError, "tip moved before MAD2 fee signing", reserve)
+            self.assertEqual(issued, ["consent"])
+            journal = root / ".testnet12-mad2-first-consent" / "signature.completed.json"
+            saved = fees.document(journal.read_bytes())
+            self.assertEqual(saved["payload"], fees.document((root/"first-consent-transaction.json").read_bytes()))
+            self.assertEqual(len(list(root.glob("controller.db.first-issue-*"))), 1)
+            for name in ("first-enrollment.json", ".testnet12-mad2-first-enrollment", "first-signed-pair.json"):
+                self.assertFalse((root/name).exists())
+            self.assertRaises(ValueError, budget.lookup, db, "enrollment")
+            self.assertFalse(fees.PACKET.exists())
+            return
         self.assertRaises(TimeoutError, reserve)
         fault = "tamper"
         self.assertRaisesRegex(ValueError, "wrong first enrollment pair", reserve)

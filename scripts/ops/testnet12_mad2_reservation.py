@@ -77,13 +77,16 @@ def _reserve(db, stage, replies, *, peer, observe, invoke, fetch, collect=None, 
         manifest = read_manifest(cut, raw)
         require(stage["admission_plan"] == manifest["planId"], "wrong roster")
         _, keys, _ = read_owners(peer, cp, manifest)
-        # Keep the approved responses before transport. Use a point-specific record
-        # because a failed pre-signing attempt may be followed by a different tip.
+        # A partial consent or lost reply may already have consumed the original
+        # signing opportunity. Supplying saved owner replies cannot change its point.
         path = db.with_name(f"{db.name}.first-issue-{point['tip']}-{point['virtual']}.json")
-        if collect is not None:
-            # A lost response on an earlier tip is still an unresolved fee attempt.
-            require(not any(p.name.startswith(db.name + ".first-issue-") for p in db.parent.iterdir()),
+        if fetch is None:
+            prior = [p for p in db.parent.iterdir() if p.name.startswith(db.name + ".first-issue-")]
+            # Only retained() can validate an exact, same-point request. Fresh
+            # collection must stop before contacting any owners.
+            require(not prior or (collect is None and prior == [path]),
                     "original request exists, reconcile before signing")
+        if collect is not None:
             replies = collect(keys)
         if fetch is not None:
             from testnet12_mad2_model_fees import read_record
