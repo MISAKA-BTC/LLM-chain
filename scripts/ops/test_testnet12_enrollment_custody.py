@@ -94,3 +94,55 @@ class Custody(TestCase):
         self.assertTrue((self.hold/"first"/"heartbeat.json").exists())
         self.assertFalse((self.hold/"withdrawn.json").exists())
         self.assertRaisesRegex(ValueError,"existing hold",self.run_hold)
+
+    def test_held_read_requires_both_records_and_no_live_path(self):
+        f = self.f
+        held = self.run_hold()
+        def read():
+            with d.issuer_lock():
+                return custody.audit.installed(f.stage, f.expected, self.req, withdrawal=held)
+        self.assertEqual(read(),self.r["seal"])
+        self.assertRaisesRegex(ValueError,"unresolved",custody.audit.installed,f.stage,f.expected,self.req)
+        d.PACKET.parent.symlink_to("missing")
+        self.assertRaisesRegex(ValueError,"reappeared",read)
+        d.PACKET.parent.unlink()
+        pointer = self.hold/"first"/d.SUBMIT
+        pointer.touch()
+        self.assertRaisesRegex(ValueError,"submission evidence",read)
+        pointer.unlink()
+        original = self.hold/"first"/d.PACKET.name
+        saved = original.read_bytes()
+        original.write_bytes(saved+b" ")
+        self.assertRaisesRegex(ValueError,"inconsistent",read)
+        original.write_bytes(saved)
+        (self.hold/"withdrawn.json").write_bytes(b"{}")
+        self.assertRaisesRegex(ValueError,"different withdrawal",read)
+        (self.hold/"withdrawn.json").unlink()
+        self.assertRaisesRegex(ValueError,"incomplete",read)
+
+    def test_restart_only_changes_process_and_peer(self):
+        import testnet12_enrollment_reader as reader
+        from copy import deepcopy
+        original = self.f.expected
+        # Fixture generation fields are part of the signed dispatch. Supply
+        # independent observations for the controller's restart comparison.
+        old = dict(original, service=dict(original["service"],generationSha256="aa"*32, peer="old"))
+        services = {unit:dict(service=dict(peer=host)) for host,unit in d.UNITS.items()}
+        services[old["unit"]] = dict(old,service=dict(old["service"],generationSha256="bb"*32,peer="new"))
+        hold = self.run_hold()
+        raw = d.canonical(self.r)
+        def transition(fleet, prior=raw):
+            return reader.restart_scope(fleet,dict(issuer=old,withdrawal=hold),self.req,
+                                        hold["mailboxSha256"],prior,sha256(prior).hexdigest(),self.r["scopeSha256"])
+        before,after = transition(services)
+        self.assertNotEqual(before,after)
+        self.assertEqual(before,self.r["scopeSha256"])
+        self.assertEqual(transition(services,d.canonical(dict(self.r,scopeSha256=after))),(after,after))
+        for key,value in [("generationSha256","aa"*32),("peer","seat5"),("appdirSha256","11"*32),("importEpoch",2)]:
+            changed = deepcopy(services)
+            changed[old["unit"]]["service"][key] = value
+            self.assertRaisesRegex(ValueError,"restart",transition,changed)
+        with patch.dict(services[old["unit"]],sourceCommit="cc"*20):
+            self.assertRaisesRegex(ValueError,"restart",transition,services)
+        with patch.dict(hold,firstSelectedChild="17"*64):
+            self.assertRaisesRegex(ValueError,"anchors",transition,services)

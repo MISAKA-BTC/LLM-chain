@@ -30,12 +30,40 @@ def mailbox_bytes(path):
         return raw
 
 
-def installed(stage, expected, req):
+# This reader is also shipped with the older pinned RC3 operations archive.
+HOLD = "first-unsubmitted-hold"
+
+
+def installed(stage, expected, req, *, withdrawal=None):
     """Caller holds issuer_lock. Reconcile the original native journals and the live mailbox."""
-    packet = dispatch.PACKET
+    active = dispatch.PACKET
+    base = active.parent.parent
+    hold = base / HOLD
+    packet = active
+    if withdrawal is None:
+        require(not os.path.lexists(hold), "unresolved first enrollment hold")
+    else:
+        private_directory(hold)
+        packet = hold / active.parent.name / active.name
+        require(not os.path.lexists(active.parent)
+                and set(hold.iterdir()) == {packet.parent, hold/"intent.json", hold/"withdrawn.json"},
+                "active inbox reappeared or incomplete withdrawal")
+        intent = read_record(hold/"intent.json")
+        require("withdrawn" not in intent and same(withdrawal, dict(intent, withdrawn=True))
+                and same(withdrawal, read_record(hold/"withdrawn.json"))
+                and intent["requestSha256"] == sha256(canonical(req)).hexdigest()
+                and intent["stageId"] == req["stageId"] and intent["origin"] == req["point"]["block"]
+                and intent["releaseFees"] is False and intent["resendAuthorized"] is False,
+                "different withdrawal records")
+    return _mailbox(stage, expected, req, packet, withdrawal)
+
+
+def _mailbox(stage, expected, req, packet, withdrawal=None):
+    active = dispatch.PACKET
+    base = active.parent.parent
     private_directory(packet.parent)
     original, hashes = dispatch.original(stage, expected, req)
-    saved = read_record(packet.parent.parent / dispatch.DISPATCH)
+    saved = read_record(base / dispatch.DISPATCH)
     require(same(saved, dict(request=req, transactionHashes=hashes))
             and mailbox_bytes(packet) == original
             and blake2b(original).hexdigest() == req["packetBlake2b"], "inconsistent original dispatch")
@@ -47,6 +75,9 @@ def installed(stage, expected, req):
             continue
         raise ValueError("submission evidence present, inspect original")
     require(set(packet.parent.iterdir()) == {packet}, "unexpected file in first heartbeat directory")
+    if withdrawal is not None:
+        require(not os.path.lexists(active.parent) and withdrawal["mailboxSha256"] == sha256(original).hexdigest(),
+                "withdrawn packet changed")
     return dict(hashes=hashes, mailboxSha256=sha256(original).hexdigest(), nativeIntentObserved=False,
                 childPointerObserved=False, resendAuthorized=False)
 
@@ -281,7 +312,7 @@ def history(peer, start, sink, ids, hashes, *, before=None, prefix=None):
                 frontierSha256=sha256(canonical(current)).hexdigest(), sideSha256=sha256(canonical([sorted(side), sorted(anchors)])).hexdigest())
 
 
-def check_peer(host, stage, req, hashes, expected, policy, models, before=None, prefix=None, *, review_candidate=False):
+def check_peer(host, stage, req, hashes, expected, policy, models, before=None, prefix=None, *, review_candidate=False, custody=None):
     """Run locally on one pinned service. The IBM mailbox is examined twice under the issuer lock."""
     from contextlib import closing, nullcontext
     from palw_fleet_pin import identity, read_checkpoint
@@ -304,8 +335,17 @@ def check_peer(host, stage, req, hashes, expected, policy, models, before=None, 
     def inspect(peer, cp, parent, rows):
         return follow.inspect_history(peer, cp, parent, rows, stage)
 
+    original_service = expected
+    withdrawal = None
+    if custody is not None:
+        require(host == "IBM" and review_candidate, "invalid custody reader")
+        original_service, withdrawal = custody["issuer"], custody["withdrawal"]
+
+    def read_seal():
+        return installed(stage, original_service, req, withdrawal=withdrawal)
+
     with dispatch.issuer_lock() if host == "IBM" else nullcontext():
-        seal = installed(stage, expected, req) if host == "IBM" else None
+        seal = read_seal() if host == "IBM" else None
         if seal:
             require(seal["hashes"] == hashes, "different sealed pair")
         with closing(follow.WsRpc(port=dispatch.PORTS[unit], timeout=50)) as peer:
@@ -331,7 +371,7 @@ def check_peer(host, stage, req, hashes, expected, policy, models, before=None, 
             coins = dispatch.check_inputs(peer, cp, edge["virtualDaa"], dispatch.MATURITY_DAA)
             if review_candidate:
                 import testnet12_enrollment_review
-                review = testnet12_enrollment_review.observe(peer, host, stage, req, expected, profile, cp, edge, owners, coins)
+                review = testnet12_enrollment_review.observe(peer, host, stage, req, original_service, profile, cp, edge, owners, coins)
                 review["finality"] = testnet12_enrollment_review.finality(peer, cp, origin, trail["firstSelectedChild"])
             require(len(owners) == 4 and len(coins) == 2 and same(identity(peer), node)
                     and same(boundary(peer), edge), "unstable enrollment evidence")
@@ -339,7 +379,7 @@ def check_peer(host, stage, req, hashes, expected, policy, models, before=None, 
                           viewSha256=sha256(canonical(status)).hexdigest(), trail=trail, ownerCount=len(owners),
                           inputs=len(coins), inputSha256=sha256(canonical(coins)).hexdigest(), authorized=0)
         if host == "IBM":
-            require(same(seal, installed(stage, expected, req)), "issuer records changed")
+            require(same(seal, read_seal()), "issuer records changed")
         require(same(service.verify(), expected), "service changed")
         row = dict(seal=seal, result=result, priorTips=prior)
         if review_candidate:

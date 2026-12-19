@@ -13,7 +13,7 @@ from testnet12_mad2_handoff import same
 from testnet12_mad2_payments import canonical, document, private_directory, require, sync_directory
 
 d = audit.dispatch
-HOLD = d.FIRST_HOLD
+HOLD = audit.HOLD
 
 
 def evidence(raw, digest, scope, req, seal):
@@ -64,7 +64,11 @@ def withdraw(stage, expected, req, raw, *, digest, scope, stop, execute=False):
         sync_directory(base)
         private_directory(hold)
         d.exclusive(hold/"intent.json", plan)
-        require(same(seal, check()), "changed mailbox before withdrawal")
+        # The hold now exists. Recheck the original directly, with exactly our
+        # own intent present, without treating a partial hold as an active inbox.
+        require(set(hold.iterdir()) == {hold/"intent.json"} and same(d.read_record(hold/"intent.json"), plan)
+                and same(cold.stopped(unit, cold.DB), stop)
+                and same(seal, audit._mailbox(stage, expected, req, d.PACKET)), "changed mailbox before withdrawal")
         # Move the entire inbox so even an unexpected late pointer remains
         # with the packet. Keep the original name inside the private hold.
         saved = hold / folder.name

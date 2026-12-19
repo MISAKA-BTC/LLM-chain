@@ -24,7 +24,7 @@ ENTRY = b"""import sys
 from testnet12_enrollment_audit import check_peer
 from testnet12_mad2_payments import canonical, document
 data = document(sys.stdin.buffer.read())
-print(canonical(check_peer(*data['policy'], before=bytes.fromhex(data['before']), prefix=data['prefix'], review_candidate=%s)).decode())
+print(canonical(check_peer(*data['policy'], before=bytes.fromhex(data['before']), prefix=data['prefix'], review_candidate=%s, custody=data['custody'])).decode())
 """
 
 
@@ -136,8 +136,38 @@ def peer_response(host, result):
     return document(result.stdout)
 
 
+def restart_scope(services, custody, req, mailbox, prior, trusted, scope):
+    """Permit a single transition from the independently pinned pre-stop receipt."""
+    old, held = custody["issuer"], custody["withdrawal"]
+    unit = UNITS["IBM"]
+    current = services[unit]
+    proc = current["service"]
+    generation = proc["generationSha256"]
+    require(old["unit"] == unit and old["service"]["generationSha256"] != generation
+            and isinstance(generation, str) and len(generation) == 64 and bytes.fromhex(generation).hex() == generation
+            and isinstance(proc["peer"], str) and proc["peer"]
+            and len({services[u]["service"]["peer"] for u in UNITS.values()}) == 4
+            and same(current, dict(old, service=dict(old["service"], generationSha256=generation, peer=proc["peer"]))),
+            "unverified issuer restart")
+    require(held["withdrawn"] is True and held["resendAuthorized"] is False and held["releaseFees"] is False
+            and held["requestSha256"] == sha256(canonical(req)).hexdigest() and held["mailboxSha256"] == mailbox
+            and held["scopeSha256"] == scope and prior is not None and sha256(prior).hexdigest() == trusted,
+            "different custody receipt")
+    after = sha256(canonical(["T12/enrollment/held/v1", scope, current, held])).hexdigest()
+    if trusted == held["receiptSha256"]:
+        record = document(prior)
+        anchors = record["candidateReview"]["finality"]
+        require(anchors["originStable"] is True and anchors["firstChildStable"] is True
+                and anchors["origin"] == held["origin"] == req["point"]["block"]
+                and anchors["firstSelectedChild"] == held["firstSelectedChild"] == record["result"]["trail"]["firstSelectedChild"]
+                and anchors["point"] == held["reviewedTip"] == record["result"]["tip"],
+                "different pre-stop anchors")
+        return scope, after
+    return after, after
+
+
 def collect(db, stage, services, policies, models, checkpoint, packet, *, sessions, before, operations, auditor,
-            prior_receipt=None, trusted_sha256=None, review_candidate=False):
+            prior_receipt=None, trusted_sha256=None, review_candidate=False, custody=None):
     """Run one read per authenticated host. Do not accept an incomplete or changing observation."""
     require(set(sessions) == set(HOSTS) and all(sessions.values()) and len({s[-1] for s in sessions.values()}) == 4,
             "need four independent SSH sessions")
@@ -149,23 +179,31 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
     data = archive(operations, auditor, review_candidate=review_candidate)
     command = transport.command(data)
 
+    original = dict(services)
+    if custody is not None:
+        require(review_candidate and set(custody) == {"issuer", "withdrawal"}, "missing withdrawal review")
+        original[UNITS["IBM"]] = custody["issuer"]
+
     def read():
-        return reservation(db, stage, services[UNITS["IBM"]], checkpoint, packet)
+        return reservation(db, stage, original[UNITS["IBM"]], checkpoint, packet)
 
     def one(host):
         unit = UNITS[host]
         policy = [host, stage, req, hashes, services[unit], policies[unit], models]
-        raw = data + canonical(dict(before=before.hex(), policy=policy, prefix=prefix))
+        raw = data + canonical(dict(before=before.hex(), policy=policy, prefix=prefix, custody=custody if host == "IBM" else None))
         result = subprocess.run([*sessions[host], command], input=raw, capture_output=True, timeout=135)
         return peer_response(host, result)
 
     with d.fee_writer(db, preparing=True):
         req, hashes, mailbox = read()
         require((prior_receipt is None) == (trusted_sha256 is None), "incomplete receipt pin")
-        scope = sha256(canonical(["T12/enrollment/audit/v1", stage, services, models, req, hashes, mailbox,
+        scope = sha256(canonical(["T12/enrollment/audit/v1", stage, original, models, req, hashes, mailbox,
                                   sha256(before).hexdigest(), operations, sha256(data).hexdigest()])).hexdigest()
+        previous = scope
+        if custody is not None:
+            previous, scope = restart_scope(services, custody, req, mailbox, prior_receipt, trusted_sha256, scope)
         prefix = None if prior_receipt is None else checkpoint_trail(
-            prior_receipt, trusted_sha256, scope, checkpoint["block"], hashes, mailbox)
+            prior_receipt, trusted_sha256, previous, checkpoint["block"], hashes, mailbox)
         with ThreadPoolExecutor(4) as pool:
             rows = dict(zip(HOSTS, pool.map(one, HOSTS), strict=True))
         require(read() == (req, hashes, mailbox), "controller records changed during audit")
@@ -173,6 +211,12 @@ def collect(db, stage, services, policies, models, checkpoint, packet, *, sessio
     if review_candidate:
         import testnet12_enrollment_review as review
         verified["candidateReview"] = review.reconcile(rows, verified, stage, req, packet)
+    if custody is not None:
+        anchors = verified["candidateReview"]["finality"]
+        require(anchors["originStable"] is True and anchors["firstChildStable"] is True
+                and anchors["firstSelectedChild"] == custody["withdrawal"]["firstSelectedChild"],
+                "lost pre-stop finality")
+        verified["withdrawalSha256"] = sha256(canonical(custody["withdrawal"])).hexdigest()
     trail = verified["result"]["trail"]
     require(trail["origin"] == checkpoint["block"] and trail["tip"] == verified["result"]["tip"],
             "wrong reconciliation range")
