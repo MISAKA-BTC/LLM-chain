@@ -18,6 +18,17 @@ pub(super) struct Worker{
     resume_scans:bool,reap_after:Option<Hash64>,defer_stale:bool,claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:Option<Hash64>,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
     fault_page:VecDeque<Hash64>,fault_cursor:Option<Hash64>,fault_checks:BTreeMap<Hash64,Cursor>,fault_pending:Option<(Hash64,Vec<Vec<u8>>)> ,
 }
+// Both the indexed Borsh journal and the JSON outbox must remain readable
+// after a crash, regardless of the aggregate retention grant.
+const MAX_RESIDENT_RECORD: usize = 64 << 20;
+
+fn check_record_size(size: usize) -> io::Result<()> {
+    if size > MAX_RESIDENT_RECORD {
+        return Err(invalid("resident record exceeds restart read bound"));
+    }
+    Ok(())
+}
+
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 fn digest(raw:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(raw).as_array())}
 // Bound the amount of disclosure work per Final turn. Only retain one plan.
@@ -215,7 +226,7 @@ impl Worker{
         let mut me=Self{archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:0,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
-            match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(64<<20)as usize)?{
+            match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(MAX_RESIDENT_RECORD as u64)as usize)?{
                 Some(raw)=>{
                     if missing{return Err(invalid("SigningStateUncertain: resident group journal has a gap"));}
                     let row:Saved=borsh::from_slice(&raw)?;me.check_saved(&row)?;
@@ -331,7 +342,7 @@ impl Worker{
     }
 
     fn active_group(&self)->io::Result<Option<(Hash64, Hash64)>>{
-        let Some(raw)=bounded_packet(&self.root.join(&self.settings.packet_name),64<<20)? else{return Ok(None)};
+        let Some(raw)=bounded_packet(&self.root.join(&self.settings.packet_name),MAX_RESIDENT_RECORD)? else{return Ok(None)};
         let packet:serde_json::Value=serde_json::from_slice(&raw)?;
         let owner=packet.get("payerPolicy").cloned().map(serde_json::from_value::<Hash64>).transpose()?;
         let group=packet.get("groupId").cloned().map(serde_json::from_value::<Hash64>).transpose()?;
@@ -508,6 +519,7 @@ impl Worker{
         }else{
             self.check_saved(&row)?;
             let raw=borsh::to_vec(&row)?;
+            check_record_size(raw.len())?;
             let total=self.retained.checked_add(raw.len()as u64).filter(|n|*n<=self.settings.maximum_retained_bytes).ok_or_else(||invalid("resident group bytes exhausted"))?;
             if self.groups.len()>=self.settings.maximum_groups as usize{return Err(invalid("resident group count exhausted"));}
             retain_once(&self.root,&format!("resident-mining-group-{}-{}",self.id,self.groups.len()),&raw)?;
@@ -516,9 +528,10 @@ impl Worker{
         let transactions=row.transactions.iter().map(kaspa_rpc_core::RpcTransaction::from).collect::<Vec<_>>();
         let bytes=serde_json::to_vec(&serde_json::json!({"version":2,"genesis":params.genesis.hash,"profile":self.settings.profile,
             "payerPolicy":self.id,"groupId":plan.id,"selectedParent":tip,"deadlineExclusive":current.deadline,"stage":current.stage,"transactions":transactions}))?;
+        check_record_size(bytes.len())?;
         let path=self.root.join(&self.settings.packet_name);
         self.active_group()?;
-        if bounded_packet(&path,64<<20)?.as_deref()==Some(bytes.as_slice()){return Ok(true)}
+        if bounded_packet(&path,MAX_RESIDENT_RECORD)?.as_deref()==Some(bytes.as_slice()){return Ok(true)}
         let profile=params.palw_fast_final600.ok_or_else(||invalid("resident publication lost its profile"))?;
         let members:Vec<_>=row.transactions.iter().collect();
         let permit=action_journal::reserve_group(&self.root,&members,kaspa_core::time::unix_now(),
@@ -639,6 +652,12 @@ mod tests{
         assert_eq!(queue.front(), Some(&h(3)));
         assert_eq!(select_final(&mut queue, |id| Ok((id == h(9)).then_some((15,id)))).unwrap(), Some(h(9)));
         assert_eq!(queue.front(), Some(&h(16)));
+    }
+
+    #[test]
+    fn resident_records_cannot_outgrow_the_restart_reader() {
+        check_record_size(64 << 20).unwrap();
+        assert!(check_record_size((64 << 20) + 1).is_err());
     }
 
     #[test]
