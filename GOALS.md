@@ -2,6 +2,8 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+[隔離v5の実装・再現手順と実測](docs/maintenance/mainnet-market-1220.md#mdc-rolling)。Rust `4cb13cbe74` と照会器 `df5579fc6a`。MDC-24の累計件数制限を世代管理・時刻別集計へ変更。core 201件、旧台帳移行、型検査とPython 164件合格。市場の清算p99は6.180 → 0.628 ms。4台照会は模擬。実モデル併走・実ノード・発効は未達。
+
 [候補 `040bba0cd1` の検査記録](docs/maintenance/mainnet-market-1220.md#round-checks)を追加。後続Jobの費用上限、注文群の独立再計算、返金・売却代金をUTXOまで追う照会器を実装。型検査、core 196件、DAA 22933移行、上限2件、Python 157件が合格。清算p99は5.812 → 0.477 ms。4台応答・実出力は模擬。実ノードでの通常運転と初回公開判定は未達。
 
 [6分市場と最適化8項目](docs/maintenance/mainnet-market-1220.md)は全件必須。単体比較と公開判定を分離する。実運転の合格、公開配備と発効は未成立。

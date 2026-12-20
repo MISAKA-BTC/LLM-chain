@@ -155,3 +155,34 @@ python3 -B docs/maintenance/check_design_docs.py
 ```
 
 実空きは検査前13,128,592 KiB。自身のRocksDBビルドの3ディレクトリで.a内とバイト一致した未使用の単体.oを整理し、前回の試験実行物はSHA256一致を確認して圧縮保管、13,676,116 KiBに回復。中断した非増分ビルドの未使用オブジェクト17件はリンク・署名確認後に整理し、13,315,268 → 13,838,508 KiB。各対象とlsof確認はcheckout外のcleanup.logで管理。再測定後は13,641,240 KiB、12 GiB下限まで約1.01 GiB。ノードとCLIの同時保管、実DBの起動・4台運転を実証できる作業領域を確保できていない。公開設定、鍵、DB、配備、Fenceに変更なし。
+
+<a id="mdc-rolling"></a>
+## 成熟Burnと30日発行窓を長期間保つ隔離試験
+
+実装は `4cb13cbe74eca8f9ee0c9d078967f4147f46e0bf`。第4版のMDCは累計1〜4,096件を再生する短期用であり、記録上限を超えると新たな決済を進められない。第5版は専用の新規paid Devnet向け。既存の第4版や公開履歴の途中で置き換えない。Mainnetの起算時点、既存発行・債務の持越し、報酬単価と経済条件は未採択。試験版は従来の仕事・担保・発行原資の上限を保ち、未消化の追加枠を別の支払権に変換しない。
+
+1. 先行手順の `--minimal-gc2-activation FILE SHA256` に渡す外側の `version` を5、`market.mdc.max_events` を0にする。内側の `release` は第2版か第3版を維持。0は第4版で無効だった識別値。第5版ではMDC必須。署名・発効前に元のMinimalGC2、provisional TXと市場の発効DAA、genesis、SHA256、paramsIdとscheduleIdを全台で照合する。両IDには `palw/mdc24/rolling/v1` を追加した。第4版の符号化とIDは維持。公開preset、RPC wire、外部の注文形式を変更していない。
+2. 64注文の場合は従来の上限の内側で作業領域1,638,400 Bとカウンタ4,096 B、差分1,441,792 B、変更キー2,328、探索25,672回と検証128件をあらかじめ照合する。TX側の許容量に収まらない候補は設定時に拒否。未成熟Burnと未決注文の合計は256以下。全市場で1つの枠を使い、足りない場合は新規受付を止め、保護と成熟を待つ。既予約は取消・清算できる。
+3. 選択枝の6分清算で実際に記帳した売買Burn以外は加算しない。全市場で共有する端数を保持し、同じ清算回で同じ原DAAの明細をまとめて処理する。保護済み祖先のDAA未満かつ指定成熟差以上が必要。最終計上回を過ぎた明細だけが対象。時刻だけでは認証も成熟も進まない。
+4. kernel table 212の `MOE3/batch/v2/mdc/` 配下で世代と端数をhead、発行時刻別の前後累計をtime、原資別の累計位置をsource、基本分と世代別消費をsplitに保存。予約と発行が同時の契約に限定する。30日前以下の最終累計を引き、時計飛越時も1回の更新で古い時刻を最大4件整理する。過去の受賞明細・清算記録は保持するためDB全量が一定になるわけではない。復元時には時刻ごとの連続性、元の受賞行・Work・予約・受取人、消費額、計上・未計上の清算と総額を検査する。履歴の検査は件数に比例する。
+5. 最初の対象売買で、先行手順の `--capture-open` と `--verify-close` の結果を保存する。締切後で未成熟の状態を確保し、次の対象売買を行わずに `--verify-credit OPEN.json CLOSED.json` を同じCLI、全注文ID、4組のポート、設定・pinで実行する。最初の計上前後、翌120合意秒以降、720期経過後に再取得する。観測中に再編・同期世代変更があれば選択枝から再取得する。対象の初期Creditと端数がゼロで、対象Burnが1件だけの会計比較。保護条件を独立に再計算するものではなく、各ノードが受理した枝とヘッダーに依拠する。実際の受取出力は引き続き `--verify-payments` で別途検査する。
+
+### 第5版の実測と引継ぎ
+
+[回帰結果とログ指紋](../evidence/palw/mainnet-rolling-checks-1220.json)と[同一機材の再測定](../evidence/palw/mainnet-rolling-load-1220.json)。ソースは上記Rust版に対し、`43a3b7d631` と `df5579fc6a` で照会器とテストのみを追加。対象ホストは前回と同じMac Studio。実行前にcheckoutがcleanであることとbuild.rsの40桁commitを照合。前回のcore試験実行物を使用者なし・SHA256一致を確認して個別に圧縮保管し、実空き13,542,972 → 13,853,700 KiB。生成物の識別子はcheckout外のcleanup.logに記録。実空き12 GiB下限は変更していない。
+
+| 試験 | 実測 |
+|---|---|
+| 上記のcore検査 | 201件合格、失敗0、除外3、158.24秒。除外した移行1件と負荷準備・測定2件も同じ実行物で別途実行し終了0。DAA 22933の既存台帳からQwen 10,000、base 198、未決21件と18差分の復元。旧版の清算JSONが全項目一致 |
+| MDC-24 | 合意時計60日分の43,201時点を全履歴実装と比較。最大721世代、5倍、時刻飛越、期限失効、破損を検査。4,200件の発行、同時刻合算・左端除外・逆適用・再適用、別試験で4,352件のBurn明細と受付余力の回復。これらはローカル生成データであり実受賞件数に含めない |
+| 清算・再起動 | 第4版と第5版の通常状態遷移で予約・取消・締切・成熟を比較。独立した一時RocksDB 4個で清算までのjournalを再オープン。成熟後の差分はメモリ上で直列化し逆適用・再適用 |
+| 型検査と照会器 | 同じprivate node、CLI、RPC、consensus、EVMと各テストの型検査は終了0。Python初回は既存のMockが未指定モードを真として扱い2件エラー。明示選択に修正して4台不一致試験も追加し、再実行164件合格。4台のRPCは模擬 |
+| 同時負荷 | 同一SHA256の署名9,600件、120回。参照版→高速版のp99は受付0.296→0.153 ms、取消0.299→0.150 ms、清算6.180→0.628 ms（89.84%短縮）、DB同期0.352→0.416 ms。高速版の最大RSS 88.41 MiB。出力digestと論理総量820,992 Bが一致、期限超過・持越し0。PALW選択処理は単独2,771.58回/秒と高速版併走2,784.79回/秒。他のコンパイラの稼働あり。差を本番の向上率と解釈しない |
+
+再現には上記のcore検査・型検査と `compare_market_load.py`、保存原本を指定した移行検査を使う。Python検査には次の対象を使用した。
+
+```sh
+(cd scripts/drills/tests && python3 -B -m unittest -v test_fast_paid_restore test_gc2_rolling_genesis test_paid_mature_checkpoint test_paid_model_settlement test_paid_post_relay_resume test_paid_replay_publication_recovery test_pruned_retention_cycles test_moe3_ordinary_trade_readback test_compare_market_load test_paid_cycle_capacity test_measure_pruned_market_failure test_paid_end_reply test_auction_four test_auction_round test_auction_payments test_paid_autonomous_four test_auction_mdc)
+```
+
+開発用の性能基準は全項目合格。市場の部品比較にはMDCの長期台帳や実モデルの推論を含めていない。実際の有償Job・4ノード・Pruned IBD同時負荷は未実証。MDC経済試算の外部価格連動、収録遅延、再編の正の差が残り、公開の数値採択は保留。公開Testnet配備・Fence発効なし。

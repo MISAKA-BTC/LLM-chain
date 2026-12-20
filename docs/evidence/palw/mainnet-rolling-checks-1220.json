@@ -1,0 +1,71 @@
+{
+  "source": "df5579fc6a4f495ebbaa09aaf7f7915512a43ed8",
+  "core": "4cb13cbe74eca8f9ee0c9d078967f4147f46e0bf",
+  "binary_sha256": "bd1cc2d75f06782bd0793ca16f6d824b134a77935a4da55d54f9168eea249a1e",
+  "scope": "Isolated local regression, component timing and simulated four-peer readback",
+  "runs": [
+    {
+      "log": "mdclongcore.log",
+      "sha256": "d7de9af1abc8e9ea8a945aa0eb1692e43d45eeac54a100dbc06de4044aaf2865",
+      "source": "4cb13cbe74eca8f9ee0c9d078967f4147f46e0bf",
+      "exit": 0,
+      "seconds": 339.64,
+      "passed": 201,
+      "failed": 0,
+      "ignored": 3,
+      "nativePairSha256": "ab5c462a6405c2c4966925d9a57b80414963f2b3c73062380f2fa6374c1f9314"
+    },
+    {
+      "log": "mdclongmigration.log",
+      "sha256": "9d1a5730dcb14f993238f533e07f56b6b6f69eb734744728555ee95783d98004",
+      "source": "4cb13cbe74eca8f9ee0c9d078967f4147f46e0bf",
+      "exit": 0,
+      "seconds": 2.01,
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "carriage_sha256": "0c21b5dc423e87d40b5297df2b3ebb8759d276e56ed66f900ace338c7b47281e",
+      "migration": "f12d809d048705e75674678094e33470de2dd54fb789b27fea7f86b7c4a18c42d4c6ea52dd56d5d2cad1c49f4ab2b701be999fce6debb8540b5908efc019e96e migrated=3b6eb40279b9a1ad9d267e9ea500a88dcd0ef4998f159e305e69e1ef4efba2480e3218438f9248431ffe6a4ecd48c69e8412bb460526638f2ebe17f844c124c8 redeemed=f7b970e0d1e38e321a570a8bb1a06e04dfe5f2a00f6c7af2b6c3a760d7f48cce334844f2a2f95e89606d05f1891be91f169845c2d8938f4beb2cfc06cb062d0e qwen_units=10000 base_units=198 base_pending_claims=21 journal_entries=18"
+    },
+    {
+      "log": "mdclongcheck.log",
+      "sha256": "d8a97971b5374ccff49d3297ce1c4194007183fabfe86775386bdd8a51482d06",
+      "source": "4cb13cbe74eca8f9ee0c9d078967f4147f46e0bf",
+      "exit": 0,
+      "seconds": 178.88
+    },
+    {
+      "log": "mdclongload.log",
+      "sha256": "5efd7c755c969a7536465b2259db4e6e776f61f5eadb68c0e6655cfa722a9dbe",
+      "source": "4cb13cbe74eca8f9ee0c9d078967f4147f46e0bf",
+      "exit": 0,
+      "seconds": 18.09,
+      "report_sha256": "38534076b61b3f8266edb47974f24cea35a3f1ef3cf3570e5b0bcf1e71846632",
+      "arms": {
+        "prepare": "3d5639f3552198a61a4666a7bc87f19e5c57dda9149e9b79306098ed667b7e00",
+        "solo": "609b4d2da8a6bd7baa1afeb87ac892a87b83f96f9fc54dabd5b724bf3f163eda",
+        "reference": "6382ce0e1a241a15df862f7e632e1aa89476179d1d6430b14b6b19def8cdf493",
+        "fast": "a560d13213b0290e4ef1ee2d6441c80a8cf99adf66d8b930b764e9421d3f6aca"
+      }
+    },
+    {
+      "log": "mdclongpython.log",
+      "sha256": "4d82760bf9e32faef25e5303b05b81f69b60488dd19f869a072fde62f2579449",
+      "source": "43a3b7d631ffc15d3134fabdc4c43ed4419f6684",
+      "exit": 1,
+      "seconds": 4.02,
+      "tests": 163,
+      "errors": 2,
+      "reason": "Mock without an explicit credit flag selected the new handler, corrected in df5579fc6a"
+    },
+    {
+      "log": "mdclongpython2.log",
+      "sha256": "d25a1faf0c1f95e0a8dbb6e9d839ff302ac6a921e88560652ab85ad418a8aa58",
+      "source": "df5579fc6a4f495ebbaa09aaf7f7915512a43ed8",
+      "exit": 0,
+      "seconds": 4.02,
+      "tests": 164,
+      "errors": 0
+    }
+  ]
+}
