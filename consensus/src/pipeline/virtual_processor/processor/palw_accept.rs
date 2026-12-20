@@ -4400,6 +4400,7 @@ impl VirtualStateProcessor {
             bmr1_funding: None,
             bmr1_finder: None,
             common_admission_from_daa: self.common_admission_from_daa_v1(),
+            t12_model_authority_cut: self.native_redemption_params_v33.palw_t12_model_authority.map(|f| f.activation_daa),
             autonomous_genesis_models: if common_admission { self.autonomous_genesis_models.clone() } else { None },
             model_review_limit_daa: governance.map(|p| p.max_retirement_review_daa),
             model_evidence_window_daa: governance.map(|p| p.evidence_window_daa),

@@ -1150,8 +1150,9 @@ pub(super) fn apply(
     };
     let service = parent.read_bmr1_service_plan(policy, period)?;
     let bft_authority = service_owner(
-        builder.extras.autonomous_genesis_models.is_some()
-            && builder.extras.current_protocol_cut.is_some_and(|cut| source_daa >= cut),
+        builder.extras.t12_model_authority_cut.is_some_and(|cut| source_daa >= cut)
+            || (builder.extras.autonomous_genesis_models.is_some()
+                && builder.extras.current_protocol_cut.is_some_and(|cut| source_daa >= cut)),
         enrolled,
         service.as_ref().map(|(owner, _)| *owner),
     )?;

@@ -135,6 +135,9 @@ pub fn enrollment_profile(
     state: &PalwChainStateV2,
     daa: u64,
 ) -> Result<Option<ModelGovernanceProfile>, &'static str> {
+    if params.palw_t12_model_authority.is_some_and(|f| daa >= f.activation_daa) {
+        return Err("first enrollment is closed under migrated Testnet12 governance");
+    }
     let Some(stage) = params.palw_mad2_first.filter(|s| daa >= s.activation_daa) else {
         return Ok(params.public_model_profile_at(daa));
     };

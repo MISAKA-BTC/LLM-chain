@@ -9,6 +9,25 @@ use crate::palw_tb1::mad2_admission::{retirement, review};
 // Bound for the isolated MAD2CM1 profile, in DAA units.
 const PRIVATE_REVIEW_LIMIT: u64 = 64;
 
+// New reviews cannot open at/after the cut. A rejection or certificate
+// still requires the exact selected pre-cut opening, collateral, original
+// authority, deadline and quorum. No migration-generated votes or releases.
+pub(super) fn check_migrated_authority(update: Option<&Qf1TerminalUpdate>) -> Result<(), PalwStateV2Error> {
+    use mad2_admission::control::Action;
+    let denied = match update {
+        Some(Qf1TerminalUpdate::ModelRotation(_) | Qf1TerminalUpdate::Moe3ServicePlan(_)
+            | Qf1TerminalUpdate::CommonAuthority { .. } | Qf1TerminalUpdate::AdmissionAuthority(_)
+            | Qf1TerminalUpdate::AdmissionOpening(_) | Qf1TerminalUpdate::AdmissionBallot { .. }) => true,
+        Some(Qf1TerminalUpdate::ModelSafety(control)) => !matches!(control.control.action, Action::Stop { .. }),
+        Some(Qf1TerminalUpdate::RetirementReview(case)) => case.opening_model().is_some(),
+        _ => false,
+    };
+    if denied {
+        return Err(PalwStateV2Error::DeltaMismatch("decision outside migrated T12 model authority"));
+    }
+    Ok(())
+}
+
 fn review_limit(policy: Option<crate::palw_bmr1_consent::Policy>, governance_limit: Option<u64>) -> u64 {
     match (policy, governance_limit) {
         (Some(policy), Some(limit)) => policy.max_review_daa.min(limit),
@@ -207,7 +226,7 @@ impl PalwChainStateV2 {
         let point = self.last_point()?;
         let authority = self.mad2_admission_authority()?;
         let profile = self.model_governance_profile_at(params, point.daa_score)?;
-        if params.autonomous_model_governance_at(point.daa_score)
+        if params.restricted_model_authority_at(point.daa_score)
             && !matches!(control.action, mad2_admission::control::Action::Stop { .. }) { return None; }
         if authority.policy != control.policy || control.version != authority.version || point.block != control.parent
             || point.daa_score >= control.deadline || control.deadline > profile.service_until_exclusive { return None; }
@@ -437,7 +456,7 @@ impl PalwChainStateV2 {
         if profile.is_some_and(|p| daa >= p.service_until_exclusive)
             && mad2_admission::carrier(txs, mad2_admission::QUORUM_TAG).is_none()
             && !matches!(review::carrier_terms(txs).map(|t| t.action), Some(review::Action::Reject { .. })) { return None; }
-        if profile.is_none_or(|p| p.service_grant)
+        if !params.restricted_model_authority_at(daa) && profile.is_none_or(|p| p.service_grant)
             && let Some((authorization, marker)) = (match policy {
                 Some(p) => crate::palw_bmr1_service::verify_authorized(txs, network, authority, parent, daa, p),
                 None => mad2_admission::service::Plan::verify(txs, network, authority, parent, daa),
@@ -459,6 +478,7 @@ impl PalwChainStateV2 {
         if profile.is_none_or(|p| p.retirement_review_grant)
             && let Some(case) = review::verify(txs, network, review_authority, parent, daa, |terms| {
                 if terms.action == review::Action::Open {
+                    if params.restricted_model_authority_at(daa) { return None; }
                     if let Some(p) = policy {
                         if terms.case_id != crate::palw_bmr1_consent::public_case_id(network, p, terms) { return None; }
                     } else if profile.is_none() && !params.private_common_admission() { return None; }
@@ -481,7 +501,7 @@ impl PalwChainStateV2 {
                 self.last_point()?.block, daa, profile.map(|_| |control: &mad2_admission::control::Control|
                     self.model_safety_scope(control.model, params, daa)))
         {
-            if params.autonomous_model_governance_at(daa)
+            if params.restricted_model_authority_at(daa)
                 && !matches!(control.control.action, mad2_admission::control::Action::Stop { .. }) {
                 return None;
             }

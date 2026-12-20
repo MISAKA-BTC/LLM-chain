@@ -242,6 +242,14 @@ impl Params {
         if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some() {
             return self.before_t12_pq().validate_public_predecessor_pins();
         }
+        if let Some(fence) = self.palw_t12_model_authority {
+            let mut prior = self.clone();
+            prior.palw_t12_model_authority = None;
+            if !fence.valid(&prior) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid Testnet12 model authority predecessor"));
+            }
+            return prior.validate_public_predecessor_pins();
+        }
         // Remove the latest cut first. Same-height rules share their predecessor.
         if let Some(fence) = self.palw_first_lead_t12
             && self.palw_tb1_generation.is_none_or(|r| r.activation_daa <= fence.activation_daa)
