@@ -148,4 +148,18 @@ uv run --offline --no-project --with 'cryptography>=47' python3 scripts/ops/test
 
 6. 同一ソースで `cargo check --locked --offline -p kaspad -p misaka-cli --features kaspad/evm,kaspad/private-integration-clock,misaka-cli/paid-devnet --bin misaka-rfc12-private-node --bin misaka` は2分20秒、警告あり、終了0。Pythonの隔離規則2件を含む関連20件が合格。CLI・ノード実行ファイルの新規リンク、実起動は未実施。
 
-この確認は設定の再構成まで。実DBの復元・再編・IBDではない。常駐Holderの公開用委任v3は公開genesisを要求し、既存の隔離用v2はrolling Court v7限定。MSKPDV02で自動費用委任から運転するには、公開用委任と混用しない隔離用の接続が必要。Bond 6の別保管、実際の4世代、G14・Final・資産検査も残る。公開用署名・発効なし。
+この確認は設定の再構成まで。実DBの復元・再編・IBDではない。常駐Holderの公開用委任v3は公開genesisを要求し、既存の隔離用v2はrolling Court v7限定。この時点ではMSKPDV02の常駐委任は未接続。次節で隔離用v4を追加した。Bond 6の別保管、実際の4世代、G14・Final・資産検査も残る。公開用署名・発効なし。
+
+## 隔離用Holder委任の追加
+
+12月20日、`841b52a4c4`。[委任の検査記録](../evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-duty-1220.json)。v4はローカル委任の版で、台帳の取引型・公開用suiteの採択・発効規則には影響しない。
+
+- 通常ビルドはv4の読込を拒否。隔離機能付きでも公開genesisとv4の組合せは拒否。公開用v3はTestnet12に限定し、既存v1・v2の契約を維持する。
+- 専用ノードとCLIの両方に同一のpaid devnet-1 manifest・経済profile・世代規則を指定する。CLIは `palw resident-authority` の `duty-keys` 作成、秘密鍵を開く前の署名対象照合、検査の各段階でgenesis、params、schedule、適用可能な開始境界を照合する。将来の開始条件は署名時の予定値。受付時には選択枝で再検査する。
+- Holderは所有者と役務者の両署名、選択された役務と鍵、元の費用計画・専用の支払委任、保管、残りの期限と上限をそれぞれの処理段階で照合する。新規署名と保存済みの送信再開を分ける。v7用費用枠での代用を禁止する。
+- 上記の隔離環境変数と同じ入力で `cargo test --locked --offline -p misaka-palw-remote --lib --features private-tb1-generation,kaspa-consensus-core/evm -- tb1_exposure::resident_authority::duty_keys:: --include-ignored --test-threads=1`。合成の鍵と割当を使う試験で実際の担保所有者の同意・有償送信・4席稼働を数えない。
+- 12月18・19日の世代規則導入前のcore中間物 `cc5a5781e8ccb74a` と `70146efc7d5b6af9` は依存元、日付、参照先と使用状況を確認して単一リンクのrlib・rmetaのみ整理。空き13,433,540,608 Bから14,699,307,008 B。運転中の下限12 GiBを維持。
+- 上記の2件が合格。公開用との分離、旧params・schedule・発効前・鍵とチャネルの重複・保持不足の拒否、2署名のJSON復元と改変拒否を確認。復元はローカル委任の読み直し。同じ実行ファイルの標準試験は318件合格・失敗0・除外5。除外のうち1件は上記の専用genesis試験として別途実行した。残りはベンチマーク2件と外部モデル取得2件。前版の317件や個別2件と合算しない。
+- 専用ノードとCLIは前節と同じ型検査で2分21秒、警告あり、終了0。実行バイナリのリンク、起動、4席の正式な委任作成、支払、実保管、台帳復元、4世代の実受理は未確認。公開4台の旧RC3は変更していない。Macの実空きは型検査終了時約12.68 GiB、停止基準12 GiB。
+- 公開再照会はDAA 32,796の後に候補時計またはrootの条件不一致を1回検出して読み直した。原因の特定には至らず。不一致時の資料を使わず、DAA 32,797・Blue 132,387で4台の選択点、候補Blue 132,388と4席の診断が一致。全7モデル中3件が採掘認可済み。SmolLM2の資本配賦発効は33,520待ち。旧RC3診断の3,352と新規則の保持試算3,300は別の入力で、どちらも公開復旧の承認値には使わない。
+- 再接続後の4台判定はDAA 32,798・Blue 132,389 で `ReviewInitialRecovery`・`ExpiredUnusedBootstrap`。初回復旧権未使用。

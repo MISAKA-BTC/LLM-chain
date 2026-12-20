@@ -1,5 +1,7 @@
 # Testnet12 公開網での継続検証と段階更新
 
+**12月20日 再照会**　[隔離用委任の追加](tb1-generation-1220.md)。公開4台でDAA 32,797・Blue 132,387、7モデル中3件認可。再接続後の4台判定はDAA 32,798・Blue 132,389 で `ReviewInitialRecovery`・`ExpiredUnusedBootstrap`。初回復旧権未使用。独立Fence未設定。
+
 **12月20日 09:13 JST**　[隔離環境への世代規則導入](tb1-generation-1220.md) `82f71f332e` は専用genesisの読込と規則IDを検査済み。4席の委任・実台帳運転は未成立。公開設定は変更なし。
 
 **12月20日 09:00 JST**　[TB1構造採択後の再検査](tb1-generation-1220.md)。公開RC3の4台でDAA 32,787・Blue 132,367が一致。旧窓満了、初回復旧権未使用。SmolLM2配賦はDAA 33,520待ち。`3f9728138d` は構造採択・未配備。公衆向けの数値は未確定。隔離4世代と復元・資産検査後にLinux配布版を集約し、独立Fenceは計画時の正規selected DAA＋100を原則とする。
