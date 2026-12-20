@@ -141,3 +141,38 @@ class Census(TestCase):
                 with self.assertRaises(ValueError):
                     candidate(self.observations(), self.roster, self.prior)
                 selected[field] -= 1
+
+    def test_legacy_roll_cannot_authorize_a_late_grant(self):
+        from testnet12_first_lead import audit_legacy_roll
+        model = self.roster[1]
+        self.snapshot["allocation"]["bond"] = "same-bond"
+        before = self.observations()
+        s = self.snapshot
+        block = "bb"*64
+        s["point"].update(block=block, daa=33520, blue=133500, nowDaa=33521, virtualDaa=33520)
+        a = s["allocation"]
+        a.update(tipBlock=block, nowDaa=33521, effective=a["pending"], pending=None,
+                 pendingPromotionDaa=None, pendingPromotionEpoch=None)
+        b = s["budget"]
+        b["fence"]["allocationEpoch"] = 21
+        b["epoch"].update(index=21, startDaa=33520, sumA="1", accruedSompi=100)
+        b.update(tipBlock=block, nowDaa=33521, nextAllocationEpochDaa=34240, modelCount=1,
+                 models=[dict(model=model, epoch=21, weight="1", capitalSompi="1", reservedSompi=0,
+                              availableSompi=100, availableBlockUnits=2000000, cPermille=1000,
+                              coefficientSource="commonAdmissionEpoch")])
+        for row in s["models"].values():
+            row.update(selectedAllocationEpoch=21, nextAllocationBoundaryDaa=34240)
+        s["models"][model]["selectedEpochAllocation"] = dict(
+            epoch=21, epochStartDaa=33520, weight="1", availableSompi=100, availableBlockUnits=1000000)
+        def audit():
+            return audit_legacy_roll(before, self.observations(), self.roster, self.prior)
+        report = audit()
+        self.assertFalse(report["migrationAuthorized"] or report["lifetimeNonUseConfirmed"])
+        self.assertNotIn("activation_daa", report)
+        self.assertEqual(report["evidence"][0]["blockUnitDeficit"], 0)
+        b["models"][0]["availableBlockUnits"] -= 1
+        s["models"][model]["selectedEpochAllocation"]["availableBlockUnits"] -= 1
+        self.assertEqual(audit()["evidence"][0]["blockUnitDeficit"], 1)
+        a["sequence"] = 2
+        with self.assertRaisesRegex(ValueError, "assignment"):
+            audit()

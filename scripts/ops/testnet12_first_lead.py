@@ -78,8 +78,8 @@ def _opening(peer, model, status, point):
                 tags=[tx["payload"][:16] for tx in block["transactions"][1:]])
 
 
-def observe_fleet(clients, expected, roster, predecessor):
-    """Read four independent clients. Return unsigned terms and the exact inputs for replay."""
+def _read_fleet(clients, expected, roster, predecessor):
+    """Read four pinned views even when the normal publication window has closed."""
     from concurrent.futures import ThreadPoolExecutor
     from testnet12_mad2_follow import model_status
     from testnet12_paid_producer import _pin, _view
@@ -111,4 +111,63 @@ def observe_fleet(clients, expected, roster, predecessor):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         observations = list(pool.map(read, clients, expected))
+    return observations
+
+
+def observe_fleet(clients, expected, roster, predecessor):
+    observations = _read_fleet(clients, expected, roster, predecessor)
     return candidate(observations, roster, predecessor), observations
+
+
+def observe_legacy_roll(clients, expected, roster, predecessor, before):
+    """Only for the unmodified legacy profile. Never returns a deployable rule."""
+    after = _read_fleet(clients, expected, roster, predecessor)
+    return audit_legacy_roll(before, after, roster, predecessor), after
+
+
+def audit_legacy_roll(before, after, roster, predecessor):
+    """Compare two snapshots. Absence of live reservations cannot establish non-use."""
+    from testnet12_mad2_producer import UNIT, share, weight
+    candidate(before, roster, predecessor)
+    old = before[0][1]
+    require(len(after) == 4 and same([p for p, _ in before], [p for p, _ in after]),
+            "peer, import or predecessor changed")
+    s = after[0][1]
+    require(all(same(r, s) for _, r in after), "different selected roll snapshots")
+    cp, budget, a = s["point"], s["budget"], s["allocation"]
+    daa = cp["daa"]
+    require(uint(daa) and FIRST_FROM <= daa < FIRST_FROM + SPAN
+            and digest64(cp["block"]) and cp["block"] != old["point"]["block"]
+            and uint(cp["blue"]) and cp["blue"] > old["point"]["blue"],
+            "expected a selected legacy epoch 21 block")
+    prior = old["allocation"]
+    require(a["tipBlock"] == cp["block"] and a["nowDaa"] == cp["nowDaa"]
+            and a["bond"] == prior["bond"] and a["assigned"] is True and a["bondActive"] is True
+            and same(a["sequence"], 1) and same(a["effective"], prior["pending"])
+            and a["pending"] is None and a["pendingPromotionDaa"] is None
+            and a["pendingPromotionEpoch"] is None, "changed or unpromoted assignment")
+    require(set(s["models"]) == set(roster) and budget.get("firstLeadPool") is None
+            and all(r["model"] in roster for r in budget["models"])
+            and same(s["opening"], old["opening"]), "market history or pool changed")
+    for model, status in s["models"].items():
+        check_allocation(cp, status, budget, class_id=model)
+    total = weight(budget["epoch"]["sumA"])
+    rows = {r["model"]: r for r in budget["models"] if r["epoch"] == epoch(daa)}
+    evidence = []
+    for part in prior["pending"]:
+        model = part["model"]
+        status = s["models"][model]
+        require(model in rows and status["miningAuthorized"] is True
+                and status["effectiveAdmissionYes"] is True and status["marketExists"] is True,
+                "missing allocation or authority")
+        row = rows[model]
+        value = weight(row["weight"])
+        require(value > 0, "zero allocation weight")
+        gross = share((daa - FIRST_FROM + 1) * UNIT, value, total)
+        held = status["selectedEpochAllocation"]["availableBlockUnits"]
+        evidence.append(dict(model=model, reservedSompi=row["reservedSompi"],
+                             blockUnitDeficit=gross-held))
+    return dict(beforeBlock=old["point"]["block"], selectedBlock=cp["block"],
+                observedDaa=daa, nextEpochDaa=FIRST_FROM+SPAN, evidence=evidence,
+                selectedAncestryConfirmed=False, lifetimeNonUseConfirmed=False,
+                migrationAuthorized=False)
