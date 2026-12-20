@@ -241,3 +241,23 @@ python3 -B scripts/drills/auction_depth.py "$RUN/continuous.json" \
 - 上場の全件を取得した前後比較では、予想価格・量を全刻みの独立計算と照合する。予定清算前に期限の切れる注文は表示から除く。実際の清算ではさらに経過時間の飛越と実DAAを反映する。清算後だけの照会では回別の共通レシート、注文別の返却資産、プールを含む数量、買いの預託から復元可能な整数指値の有無を調べる。元の指値・予約と実際の返却の一致は前後比較で確認する。
 - 連続板では後の約定から先行注文の残量が確認できる期間も価格・同値FIFOを照合する。最後に確認した約定以後の残量を仮定しない。新旧の注文IDで両側の記録を対にし、相手の全履歴を繰り返し走査しない。片側欠落、順序の入替、約定後も交差したままの板を検出する。
 - [口座回帰](../evidence/palw/mainnet-account-1220.json)の `accountpy.log` と同じ引数で `scripts/drills/tests` から実行。201件合格、終了0、`../checks/stageauditpy.log` SHA256 `399a750e04ff560a2a44141c765d8baf4ab59d97380e7a51d5acde0121da8300`。第40回の保存済みRust出力と合成観測を使用。4台が同じ誤った予想価格を返す例、1 sompiの返金差、無約定なのに価格が残る例、後の約定で初めて判明する先行注文の飛ばしを拒否した。実ノードの受理・再編、負荷・通知時間の新しい測定は含まない。
+
+<a id="capacity"></a>
+### 起動前の資源検査と隔離v6ファイルの作成
+
+`3b397f4cab` の [market-capacity](../../consensus/core/examples/market-capacity.rs) は `market` オブジェクトを単独のJSONで入力し、正規の `Profile::valid`、`budget`、`fits` と `MarketLimitsV1::valid` を呼ぶ。すべてのパスを絶対パスで指定する。署名、DB、RPC、設定の上書きは行わない。
+
+```sh
+cargo build --offline --locked -p kaspa-consensus-core --features evm,private-integration-config --example market-capacity
+cargo test --offline --locked -p kaspa-consensus-core --features evm,private-integration-config --example market-capacity
+TOOL="$CARGO_TARGET_DIR/debug/examples/market-capacity"
+python3 -B scripts/drills/auction_capacity.py --tool "$TOOL"
+"$TOOL" "$MARKET" "$MARKET_SHA"
+"$TOOL" "$MARKET" "$MARKET_SHA" --limits "$LIMITS" "$LIMITS_SHA"
+(set -C && "$TOOL" "$MARKET" "$MARKET_SHA" --release "$RELEASE" "$RELEASE_SHA" > "$NEW_V6")
+```
+
+- 単独指定では必要量だけを出す。比較用の `LIMITS` はTXの `market`（MarketLimitsV1）。`--limits` は7軸の必要量・指定値・不足と枠の構造検査を返す。ほかの制約や候補の有効性は保証しない。
+- `--release` は前述のMinimalGC2第2・3版の完全な入力を指定する。既存ローダーでscheduleへの拘束を検査し、両者が同じ発効DAAでprovisional、全資源が適合する場合だけ、元の2入力を包んだ第6版を標準出力へ書く。診断と出力SHA256は標準エラー。失敗時にリダイレクト先が空ファイルでも使用しない。成功後も前身の識別子、GC2採用親と正規台帳は未確認。実際の `--print-paid-devnet-genesis` で `minimalGc2Activation.marketTrial` と元の明細・両IDを確認し、4台の起動時に同じv6ファイルとSHA256を指定する。
+- [実測と全ケース](../evidence/palw/mainnet-v6-capacity-1220.json)。Macで本体 `cad21c2d1f` と同じcoreソース、Cargo.lock、同じ外部targetのライブラリを確認し、例とテストのみrustcでリンクした。Cargoの対象名をmetadataで確認。Rust 3件合格。[再現用の入力](../../scripts/drills/tests/auction_capacity_synthetic.json) はFastFinal・Courtの算術fixtureに既存の試験用scheduleを組み合わせ、合成の前身IDを入れた。運転や移行に使わない。検査器 `3083a80eaa` は18件中、試算、境界一致、第2版からの生成の3件成功。各枠1不足、発効点、旧版、MDC、過剰注文、TX枠、schedule差替え、両入力のSHA256不一致の15件は終了1で候補の出力なし。第3版の外部支払契約と実採用親は未実証。
+- 64注文、循環MDC有効では空の時点で変更792キー・差分655,360 Bを確保。満杯では4,888キー・2,752,512 B、作業領域2,424,832 B、カウンタ込み2,428,928 B。再生36,552単位は探索等36,424と署名検証128。これらは事前予約の論理量。実際のRSS、ディスクI/O、PALWの同時性能や標準機材要件を変更しない。
