@@ -12,6 +12,7 @@ use crate::tx::ScriptPublicKey;
 
 #[cfg(test)]
 mod debit_tests;
+mod bft_release;
 mod winner_permit;
 mod exec_credit;
 pub(crate) mod minimal_review;
