@@ -22,7 +22,19 @@ const FEE: u64 = 1_000_000;
 const OUTPUTS: usize = 16;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-fn stage(dir: &Path, point: TransactionOutpoint, entry: UtxoEntry, mut input: impl Read) -> Result<()> {
+fn stage(dir: &Path, point: TransactionOutpoint, entry: UtxoEntry, input: impl Read) -> Result<()> {
+    stage_float(dir, point, entry, input, None)
+}
+
+// Only the accepted self-change of the original key registration may replace
+// a genesis float. The caller checks inclusion and unspent status on all peers.
+fn stage_float(
+    dir: &Path,
+    mut point: TransactionOutpoint,
+    mut entry: UtxoEntry,
+    mut input: impl Read,
+    prior: Option<(Transaction, u64)>,
+) -> Result<()> {
     if dir.canonicalize()? != dir || dir.metadata()?.permissions().mode() & 0o077 != 0 || !dir.is_dir() {
         return Err("expected an absolute private session directory".into());
     }
@@ -37,6 +49,28 @@ fn stage(dir: &Path, point: TransactionOutpoint, entry: UtxoEntry, mut input: im
     let key = ValidatorKey::from_seed(*seed);
     if entry.script_public_key != p2pkh_mldsa87_spk(&key.reward_spk_payload()) {
         return Err("wrong owner for private float".into());
+    }
+    if let Some((signed, daa)) = prior {
+        if signed.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            || signed.payload.len() != kaspa_consensus_core::palw_tb1::common_keys::PAYLOAD_LEN
+            || !signed.payload.starts_with(b"TB1KEY02")
+            || signed.inputs.len() != 1
+            || signed.inputs[0].previous_outpoint != point
+            || signed.outputs.len() != 1
+            || signed.outputs[0].script_public_key != entry.script_public_key
+            || !matches!(entry.amount.checked_sub(signed.outputs[0].value), Some(1..=FEE))
+            || daa == 0
+        {
+            return Err("invalid prior key registration or change".into());
+        }
+        let mut unsigned = signed.clone();
+        unsigned.inputs[0].signature_script.clear();
+        unsigned.finalize();
+        let public = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(key.public_key().try_into()?);
+        kaspa_pq_validator_core::palw_carrier::verify_retained_fee_carrier(unsigned, entry.clone(), &public, &signed)?;
+        point = TransactionOutpoint::new(signed.id(), 0);
+        entry.amount = signed.outputs[0].value;
+        entry.block_daa_score = daa;
     }
     // Reserve the outpoint durably before signing. An empty or partial file
     // after a crash blocks further signatures and must never be submitted.
@@ -53,10 +87,11 @@ fn stage(dir: &Path, point: TransactionOutpoint, entry: UtxoEntry, mut input: im
     if mass > kaspa_mining::MAXIMUM_STANDARD_TRANSACTION_MASS
         || contextual.storage_mass != tx.mass()
         || tx.outputs.len() != OUTPUTS
-        || tx
-            .outputs
-            .iter()
-            .any(|o| o.value != (entry.amount - FEE) / OUTPUTS as u64 || o.script_public_key != entry.script_public_key)
+        || tx.outputs.iter().enumerate().any(|(i, o)| {
+            let net = entry.amount - FEE;
+            let extra = if i == 0 { net % OUTPUTS as u64 } else { 0 };
+            o.value != net / OUTPUTS as u64 + extra || o.script_public_key != entry.script_public_key
+        })
     {
         return Err("split differs from private fee plan".into());
     }
@@ -73,7 +108,7 @@ fn stage(dir: &Path, point: TransactionOutpoint, entry: UtxoEntry, mut input: im
 
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let [manifest, pin, genesis, bond] = args.as_slice() else {
+    let [manifest, pin, genesis, bond, rest @ ..] = args.as_slice() else {
         return Err("expected ABSOLUTE_MANIFEST SHA256 DEVNET_GENESIS BOND and owner seed on stdin".into());
     };
     let path = Path::new(manifest);
@@ -90,7 +125,22 @@ fn main() -> Result<()> {
         return Err("unknown private bond".into());
     }
     let (point, entry) = profile.utxos().into_iter().find(|(point, _)| point.index == 41 + bond).ok_or("missing float")?;
-    stage(path.parent().ok_or("missing session directory")?, point, entry, std::io::stdin().lock())
+    let dir = path.parent().ok_or("missing session directory")?;
+    match rest {
+        [] => stage(dir, point, entry, std::io::stdin().lock()),
+        [flag, file, id, daa] if flag == "--binding-change" => {
+            let payment = File::open(file)?;
+            if !payment.metadata()?.is_file() || payment.metadata()?.len() > 262144 {
+                return Err("invalid binding file".into());
+            }
+            let tx = Transaction::try_from(serde_json::from_reader::<_, RpcTransaction>(payment)?)?;
+            if tx.id().to_string() != *id {
+                return Err("binding transaction ID mismatch".into());
+            }
+            stage_float(dir, point, entry, std::io::stdin().lock(), Some((tx, daa.parse()?)))
+        }
+        _ => Err("expected optional --binding-change RPC_TX_JSON TXID ACCEPTING_DAA".into()),
+    }
 }
 
 #[cfg(test)]

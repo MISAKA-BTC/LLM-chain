@@ -83,6 +83,74 @@ class HolderTest(TestCase):
             with patch.dict(court, {key: bad}):
                 self.assertRaises(ValueError, check)
 
+    def test_all_candidates_keep_initial_authority_and_use_distinct_endpoints(self):
+        mats = {i: material(i) for i in range(8)}
+        ports = {i: 35000+i for i in mats}
+        def prepare():
+            return h.candidate_requests(self.wire, self.before, self.after, self.previous, mats, self.proposal, self.role)
+        req = prepare()
+        original = self.prepare()
+        self.assertEqual({i: req[i] for i in original}, original)
+        self.assertEqual({r['initial_authority'] for r in req.values()}, {original[0]['initial_authority']})
+        self.assertEqual(len({r['owner'] for r in req.values()}), 8)
+        routes = h.local_settings(self.wire, self.after, mats, ports, total=8, live=2, payload=4096)
+        for i in mats:
+            self.assertEqual(routes[i]['successor-peers.json']['endpoints'],
+                             {mats[j]['endpointKey']: f'127.0.0.1:{ports[j]}' for j in mats})
+        with patch.dict(mats, {6: mats[1]}):
+            self.assertRaises(ValueError, prepare)
+        del mats[6]
+        self.assertRaises(ValueError, prepare)
+
+    def test_standby_payer_binds_spent_original_and_consistent_unspent_change(self):
+        from copy import deepcopy
+        from smol_admission_carriers import point
+        duty, src = self.fee_inputs()
+        script = src['utxoEntry']['scriptPublicKey']
+        assignment = duty['terms']['initial_assignment']
+        target = dict(transactionId='aa'*64, index=0)
+        value = 10**10-652062
+        payload = b'TB1KEY02'+bytes(64)+bytes.fromhex(assignment)+bytes(33964-136)
+        tx = dict(payload=payload.hex(), subnetworkId='4b'+'00'*19, inputs=[dict(previousOutpoint=src['outpoint'])],
+                  outputs=[dict(value=value, scriptPublicKey=script)])
+        payment = dict(transactionId=target['transactionId'], fundingOutpoint=src['outpoint'], assignment=assignment,
+                       feeSompi=652062, transactions=[tx])
+        row = dict(outpoint=point(target), present=True, amount=value, isCoinbase=False,
+                   scriptVersion=0, scriptHex=script[4:], blockDaaScore=143)
+        reading = dict(available=True, sink='11'*64, virtualDaa=456,
+                       outpoints=[dict(outpoint=point(src['outpoint']), present=False), row])
+        receipt = dict(payment=payment, selected=reading['sink'], virtualDaa=456,
+                       reads=[deepcopy(reading) for _ in range(4)])
+        def draft():
+            return h.binding_change_source(src, duty['terms'], receipt, 10**6)
+        self.assertEqual(draft(), (target, value))
+        dest = [dict(transactionId='bb'*64, index=i) for i in range(16)]
+        per, extra = divmod(value-10**6, 16)
+        outputs = [dict(value=per+(extra if i == 0 else 0), scriptPublicKey=script) for i in range(16)]
+        split = dict(transaction=dict(verboseData=dict(transactionId='bb'*64), inputs=[dict(previousOutpoint=target)],
+                                         outputs=outputs, payload='', subnetworkId='00'*20),
+                     bindingChange=receipt, selected='33'*64, virtualDaa=460)
+        descendants = [dict(row, outpoint=point(d), amount=o['value'], blockDaaScore=459) for d, o in zip(dest, outputs)]
+        split['reads'] = [dict(available=True, sink='33'*64, virtualDaa=460,
+                               outpoints=[dict(outpoint=point(target), present=False), *descendants]) for _ in range(4)]
+        policy = h.payer_request(self.wire, self.after, 0, duty, src, fee_cap=10**6,
+                                 actions=535, bytes_per_action=2**20, split=split)[1]
+        self.assertEqual(policy['authorized_sources'], dest)
+        self.assertEqual(policy['maximum_reserved_input_sompi'], 535*(per+extra))
+        utxos = [dict(outpoint=d, utxoEntry=dict(src['utxoEntry'], amount=o['value'], blockDaaScore=459))
+                 for d, o in zip(dest, outputs)]
+        report = h.inspect_reserved_float(self.after, policy, [], [], utxos, 460, split=split)
+        self.assertEqual(report['bond'], 0)
+        with self.assertRaises(ValueError):
+            h.inspect_reserved_float(self.after, policy, [], [], [src, *utxos], 460, split=split)
+        last = receipt['reads'][-1]
+        for obj, change in [(last, dict(sink='22'*64)), (last['outpoints'][0], dict(present=True)),
+                            (last['outpoints'][1], dict(present=False)), (last['outpoints'][1], dict(amount=value+1)),
+                            (tx['outputs'][0], dict(scriptPublicKey='0000')), (payment, dict(feeSompi=0)),
+                            (tx, dict(payload=bytes(33964).hex())), (payment, dict(assignment='11'*64))]:
+            with patch.dict(obj, change):
+                self.assertRaises(ValueError, draft)
+
     def test_binds_four_distinct_keys_and_one_identical_native_assignment(self):
         rows = self.prepare()
         self.assertEqual(list(rows), [s['index'] for s in self.proposal['seats']])

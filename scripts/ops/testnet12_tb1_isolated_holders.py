@@ -98,11 +98,43 @@ def prepare(manifest, before, after, predecessor, materials, proposal, role_term
     return requests
 
 
+def candidate_requests(manifest, before, after, predecessor, materials, proposal, role_terms):
+    """Prepare eight isolated candidates without changing the four enrolled seats."""
+    initial = {s['index'] for s in proposal['seats']}
+    require(len(initial) == 4 and set(materials) == set(range(8)), 'incomplete candidate set')
+    requests = prepare(manifest, before, after, predecessor,
+                       {i: materials[i] for i in initial}, proposal, role_terms)
+    owners = _candidate_owners(manifest, after, materials)
+    template = next(iter(requests.values()))
+    for i in sorted(set(materials) - initial):
+        m = materials[i]
+        requests[i] = dict(template, owner=owners[i], worker=blake2b(tb.digest(m['signingKeyHex'], KEY_WIDTH)).hexdigest(),
+                           channels=[c['commitment'] for c in m['channels']])
+    return requests
+
+
+def _candidate_owners(manifest, summary, materials):
+    groups = [materials] if len(materials) == 4 else [range(4), range(4, 8)]
+    require(len(materials) == 4 or (set(materials) == set(range(8)) and all(type(i) is int for i in materials)),
+            'expected four holders or all eight isolated candidates')
+    owners, keys = {}, set()
+    for group in groups:
+        seats, batch = roster(manifest, summary, group)
+        owners.update(batch)
+        tb.paid_devnet_successor_key_bindings(seats, [materials[s['index']] for s in seats], summary['genesis'])
+        for i in group:
+            m = materials[i]
+            for key in [m['signingKeyHex'], *(c['publicKeyHex'] for c in m['channels'])]:
+                keys.add(blake2b(tb.digest(key, KEY_WIDTH)).hexdigest())
+    require(len(set(owners.values())) == len(materials) and len(keys) == 4*len(materials)
+            and keys.isdisjoint(owners.values()), 'reused owner or operational key')
+    return owners
+
+
 def local_settings(manifest, summary, materials, ports, *, total, live, payload):
     """Loopback transport and separate local archive roots. No spending authority."""
-    seats, _ = roster(manifest, summary, materials)
-    tb.paid_devnet_successor_key_bindings(seats, [materials[s['index']] for s in seats], summary['genesis'])
-    require(set(ports) == set(materials) and len(set(ports.values())) == 4
+    _candidate_owners(manifest, summary, materials)
+    require(set(ports) == set(materials) and len(set(ports.values())) == len(materials)
             and all(0 < tb.uint(port, 16) for port in ports.values()), 'distinct local Holder ports required')
     require(0 < tb.uint(live) <= min(128, tb.uint(total)) and total <= 4096 and tb.uint(payload)
             and 2*live*payload < 2**64, 'invalid managed archive limits')
@@ -159,8 +191,8 @@ def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, 
     roots = [point]
     token = 'resident-role-publication-v1.packet'
     if split is not None:
-        # The original 100 MSK float is spent once, before a new delegation.
-        # Its children must already be checked on the selected ledger.
+        if 'bindingChange' in split:
+            source = before_split(source, terms, split, fee_cap)
         roots, amount = split_sources(source, split, fee_cap)
         require(fee_cap*actions < amount, 'seat source cannot cover the original action budget')
         amount = split['transaction']['outputs'][0]['value']
@@ -188,6 +220,52 @@ def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, 
                   maximum_retry_bytes=5*bytes_per_action*actions, authorized_sources=roots,
                   service_income=None, confirmed_change=change)
     return fees, policy
+
+
+def before_split(source, terms, split, fee_cap):
+    prior = split['bindingChange']
+    require(tb.uint(prior['virtualDaa']) <= tb.uint(split['virtualDaa']), 'binding change from future point')
+    change, value = binding_change_source(source, terms, prior, fee_cap)
+    return dict(outpoint=change, utxoEntry=dict(amount=value, scriptPublicKey=source['utxoEntry']['scriptPublicKey']))
+
+
+def binding_change_source(source, terms, receipt, fee_cap):
+    """Use only verified change of a previously accepted isolated TB1KEY02.
+
+    Caller pins distinct peers, checks native tx inclusion, locks, reservations
+    and mempool conflicts. A changed parent requires fresh reads.
+    """
+    from smol_admission_carriers import point
+    record = receipt['payment']
+    txid = record['transactionId']
+    coin = source['utxoEntry']
+    require(any(tb.digest(txid, 64)) and txid != source['outpoint']['transactionId']
+            and record['fundingOutpoint'] == source['outpoint'] and len(record['transactions']) == 1
+            and record['assignment'] == terms['initial_assignment'], 'wrong prior key payment')
+    tx = record['transactions'][0]
+    raw = bytes.fromhex(tx['payload'])
+    require(len(raw) == 33964 and raw[:8] == b'TB1KEY02' and raw[72:136].hex() == terms['initial_assignment']
+            and tx['subnetworkId'] == '4b'+'00'*19 and len(tx['inputs']) == len(tx['outputs']) == 1
+            and tx['inputs'][0]['previousOutpoint'] == source['outpoint'], 'wrong binding carrier')
+    change = dict(transactionId=txid, index=0)
+    output = tx['outputs'][0]
+    value = tb.uint(output['value'])
+    require(0 < coin['amount']-value == tb.uint(record['feeSompi']) <= fee_cap
+            and output['scriptPublicKey'] == coin['scriptPublicKey'], 'wrong binding fee or recipient')
+    reads = receipt['reads']
+    require(len(reads) == 4 and any(tb.digest(receipt['selected'], 64)), 'missing binding change observers')
+    for r in reads:
+        coins = r['outpoints']
+        require(r['available'] is True and r['sink'] == receipt['selected']
+                and tb.uint(r['virtualDaa']) == tb.uint(receipt['virtualDaa'])
+                and [c['outpoint'] for c in coins] == [point(source['outpoint']), point(change)]
+                and coins[0]['present'] is False, 'wrong binding change checkpoint')
+        actual = coins[1]
+        require(actual['present'] is True and actual['isCoinbase'] is False and tb.uint(actual['amount']) == value
+                and terms['not_before_daa'] <= tb.uint(actual['blockDaaScore']) <= receipt['virtualDaa']
+                and format(tb.uint(actual['scriptVersion'], 16), '04x')+actual['scriptHex'] == coin['scriptPublicKey']
+                and coins == reads[0]['outpoints'], 'wrong or unavailable binding change')
+    return change, value
 
 
 def split_sources(source, split, fee_cap):
@@ -597,6 +675,14 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
         require(len(tx['inputs']) == 1, 'wrong split input count')
         root = tx['inputs'][0]['previousOutpoint']
         source = dict(outpoint=root, utxoEntry=dict(amount=100*10**8, scriptPublicKey='000076c440'+policy['payer']+'88a6'))
+        if 'bindingChange' in split:
+            prior = split['bindingChange']['payment']
+            source['outpoint'] = prior['fundingOutpoint']
+            source = before_split(source, dict(initial_assignment=prior['assignment'], not_before_daa=policy['not_before_daa']),
+                                  split, policy['maximum_fee_per_action_sompi'])
+            require(source['outpoint'] == root and all(s['outpoint'] != prior['fundingOutpoint'] for s in selected_utxos),
+                    'different split input or original still live')
+            root = prior['fundingOutpoint']
         expected, _ = split_sources(source, split, policy['maximum_fee_per_action_sompi'])
         require(roots == expected and tb.uint(split['virtualDaa']) <= tb.uint(virtual_daa),
                 'different signed split roots or future split')
@@ -656,7 +742,7 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
         key = row['outpoint']
         observed = tb.digest(key['transactionId'], 64), tb.uint(key['index'])
         if split is not None:
-            require(key != root, 'live premine input alongside split descendants')
+            require(key != root and key != split['transaction']['inputs'][0]['previousOutpoint'], 'live original input alongside split descendants')
         if observed not in points:
             continue
         branch, depth, value = points[observed]
