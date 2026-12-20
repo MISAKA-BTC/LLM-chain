@@ -123,7 +123,7 @@ impl Block<'_> {
     fn check(&self, params: &Params, containing: u64, accepting: u64) -> io::Result<()> {
         let p = &self.parent;
         let d = self.decision;
-        let launch = params.evm_pq_launch.ok_or_else(invalid)?;
+        let launch = params.native_pq_launch().ok_or_else(invalid)?;
         let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
         if !p.window.allows(params, p.selected_parent, containing, accepting)
             || d.network != network

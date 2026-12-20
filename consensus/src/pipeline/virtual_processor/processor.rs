@@ -4469,7 +4469,7 @@ impl VirtualStateProcessor {
         }
 
         // Publish the owner diff only after the batch succeeds, with both write guards held.
-        if self.evm_pq_launch.is_some() && let Some(owners) = self.pq_deposit_owners.lock().as_mut() {
+        if self.native_redemption_params_v33.native_pq_launch().is_some() && let Some(owners) = self.pq_deposit_owners.lock().as_mut() {
             owners.apply(accumulated_diff);
         }
 
@@ -6345,7 +6345,7 @@ impl VirtualStateProcessor {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwSlashingEvidenceNotGenuine(refusal));
         }
         let case_source = bond_gate.as_ref().and_then(|gate| gate.case_source_parent.as_ref());
-        if self.evm_pq_launch.is_some_and(|p| virtual_daa_score >= p.activation_daa)
+        if self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| virtual_daa_score >= p.activation_daa)
             && !case_source.is_some_and(|(hash, _)| *hash == selected_parent) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
                 "mempool PQ registry", "registry tip differs from the guarded virtual parent")));
@@ -7144,7 +7144,7 @@ impl VirtualStateProcessor {
         kaspa_consensus_core::palw_native_resource_v1::NativeStateCarriageV1,
         Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
     )>, String> {
-        let Some(profile) = self.evm_pq_launch else { return Ok(None) };
+        let Some(profile) = self.native_redemption_params_v33.native_pq_launch() else { return Ok(None) };
         let point = self.pruning_point_store.read().pruning_point().map_err(|e| e.to_string())?;
         if requested == point { return Ok(None); }
         let header = self.headers_store.get_header(point).map_err(|e| e.to_string())?;
@@ -7250,7 +7250,7 @@ impl VirtualStateProcessor {
         // Coinbase has no spending authority to verify. A pruned coinbase-only point
         // can be imported before any predecessor registry is available locally.
         let needs_registry = new_pruning_point_transactions.len() > 1
-            && self.evm_pq_launch.is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa);
+            && self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa);
         let parent_state = if let Some(carriage) = supplied {
             if !needs_registry {
                 return Err(PruningImportError::PruningPointImportContextUnavailable(new_pruning_point, "unsolicited PQ predecessor".into()));

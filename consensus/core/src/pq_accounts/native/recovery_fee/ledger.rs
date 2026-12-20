@@ -51,7 +51,7 @@ impl Window {
             && containing <= accepting
             && accepting <= self.closes_daa
             && self.closes_daa != u64::MAX
-            && params.evm_pq_launch.is_some_and(|p| p.activation_daa <= self.opens_daa && p.validate_pins().is_ok())
+            && params.native_pq_launch().is_some_and(|p| p.activation_daa <= self.opens_daa && p.validate_pins().is_ok())
             && self.params_id == params.consensus_params_id()
     }
 }
@@ -95,7 +95,7 @@ impl<'a> OwnerView<'a> {
         if !window.allows(params, snapshot.selected_parent, window.opens_daa, window.opens_daa) {
             return Err(invalid());
         }
-        let launch = params.evm_pq_launch.ok_or_else(invalid)?;
+        let launch = params.native_pq_launch().ok_or_else(invalid)?;
         let registry = snapshot.registry;
         let fee = snapshot.fee;
         let recovery = snapshot.recovery;

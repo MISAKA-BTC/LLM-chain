@@ -233,6 +233,17 @@ mod tests {
         payload.push(0);
         payload.extend(&keys);
         payload.extend(sign(msg, REGISTER));
+        let mut params = crate::config::params::DEVNET_PARAMS;
+        params.native_pq_v1 = Some(crate::config::params::pq_fence::NativePqV1 {
+            activation_daa: 2,
+            recovery_generation: rules.recovery_generation,
+            recovery_roster: rules.recovery_roster,
+        });
+        let native = params.native_pq_launch().unwrap();
+        assert!(params.evm_pq_launch.is_none() && native.falcon.is_none());
+        assert!(route.pq_authority_change(&native, genesis, 1, &payload, |_| Ok(true)).is_err());
+        assert!(route.pq_authority_change(&native, genesis, 2, &payload, |_| Ok(false)).is_err());
+        assert!(route.pq_authority_change(&native, genesis, 2, &payload, |a| Ok(a == address)).is_ok());
         let stage = |r: &mut PalwKernelRouteStateV1, daa, bytes: &[u8]| {
             let delta = r
                 .pq_authority_change(&rules, genesis, daa, bytes, |a| Ok(a == address))
@@ -270,6 +281,8 @@ mod tests {
                 .pq_authority_change(&rules, genesis, 4, &raw, |_| Ok(true))
                 .is_err()
         );
+        // Exactly the same valid EVM key binding must have no effect under native-only rules.
+        assert!(route.pq_authority_change(&native, genesis, 5, &raw, |_| Ok(true)).is_err());
         let k = stage(&mut route, 5, &raw);
         assert!(
             route

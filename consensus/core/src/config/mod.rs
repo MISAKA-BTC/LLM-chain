@@ -14,6 +14,8 @@ pub mod paid_devnet;
 #[cfg(feature = "private-integration-config")]
 mod paid_falcon;
 #[cfg(feature = "private-integration-config")]
+mod paid_native_pq;
+#[cfg(feature = "private-integration-config")]
 pub mod gc2_isolated;
 pub mod trusted_checkpoint;
 
