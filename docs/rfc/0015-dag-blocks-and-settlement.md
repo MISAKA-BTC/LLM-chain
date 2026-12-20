@@ -97,7 +97,7 @@ PQ実行profileではF003の版3でSLH-DSA-SHAKE-256sを検証する。入力は
 既存EOAの残高・未決入出金・allowance・注文は切替直前の選択枝で棚卸しする。事前に正規のPQ結合を立証できない資産は保全・凍結し、再割当や自動burnを禁止する。旧blockの再生には当時の規則を使用する。切替境界前後で所有者、供給量、reserve、nonce、commitmentの一致をreorg・restart・IBDで確認する。内部番号の割当、旧資産移行、PQ envelope、precompileの詳細と発効DAAは未確定である。
 
 <a id="evm-falcon-envelope"></a>
-### 9.2 通常口座のFalcon-512取引（設計決定・未実装・未発効）
+### 9.2 通常口座のFalcon-512取引（設計決定・実装候補あり・未発効）
 
 [RFC-0001 §10.5.1](0001-principles-and-governance.md#evm-falcon-512)の対象口座に次の形式を割り当てる。整数は符号なしbig-endian。ownerの口座世代とEVM署名鍵の世代を独立に照合する。
 

@@ -2,7 +2,7 @@
 
 - 文書日付：2026-11-26（Asia/Tokyo）
 - 文書区分：**ADOPTED_DESIGN_NOT_ACTIVATED**。MOE3の整数式・全モデル共通会計を維持する。
-- 次版：[LLMmodel NFT市場の6分バッチオークション](#batch-auction)（採択済み・未実装・未発効）
+- 次版：[LLMmodel NFT市場の6分バッチオークション](#batch-auction)（採択済み・実装候補あり・未発効）
 - 判断理由：[ADR-0016](../adr/0016-position-economics-and-permanent-liquidity.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
 - 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。

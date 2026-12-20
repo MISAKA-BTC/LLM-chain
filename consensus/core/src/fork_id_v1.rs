@@ -787,6 +787,10 @@ mod tests {
                 });
             }
             "palw_ticket_qualified_panel_v1" => params.palw_ticket_qualified_panel_v1 = Some(at),
+            "palw_batch_auction" => params.palw_batch_auction = Some(crate::palw_state_v2::moe3_order::batch::Profile {
+                activation_daa: at.daa_score(), max_step_ms: 1_000, lot_atoms: 1, max_tick: 200,
+                max_orders: 32, max_lots: 500, mdc: None,
+            }),
             "palw_moe3_market_burn_v2" => params.palw_moe3_market_burn_v2 = Some(at),
             "palw_bootstrap_activation" => params.palw_bootstrap_activation = Some(at),
             "palw_unavailable_abstains" => params.palw_unavailable_abstains = Some(at),

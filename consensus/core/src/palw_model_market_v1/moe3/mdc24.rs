@@ -1,7 +1,9 @@
 //! Candidate RFC-LLMarket-Dynamic-Coinbase §3. No production defaults.
 //! Canonical order and finality are determined by the selected-state fold.
 //! A regular award consumes its allowance only when funding is reserved.
-use super::{Allocation, Refusal, allocate_coinbase, auction::Clearing};
+use super::{Allocation, Refusal, allocate_coinbase};
+#[cfg(test)]
+use super::auction::Clearing;
 use crate::Hash64;
 use Refusal::{InvalidMarket, OutsideQuote, Overflow};
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -201,7 +203,8 @@ impl Ledger {
 
     /// One consolidated leg of a *settled* batch transaction. Neither creator
     /// revenue nor any internal market purchase enters this function.
-    pub fn record_settled(
+    #[cfg(test)]
+    fn record_settled(
         &mut self,
         id: BurnId,
         clearing: &Clearing,
@@ -323,6 +326,7 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod risks;
     fn h(n: u64) -> Hash64 {
         Hash64::from_u64_word(n)
     }
