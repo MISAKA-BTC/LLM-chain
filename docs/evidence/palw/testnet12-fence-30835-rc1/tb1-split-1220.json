@@ -1165,5 +1165,47 @@
     ],
     "derivedSchedule": true,
     "unattendedGenerations": 0
+  },
+  "isolatedKeys912": {
+    "frozenBonds": [
+      6,
+      7,
+      3,
+      2,
+      1,
+      0,
+      5,
+      4
+    ],
+    "unconfiguredCandidates": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "selectedBonds": [
+      7,
+      6,
+      0,
+      2
+    ],
+    "unconfiguredSelected": [
+      6,
+      7
+    ],
+    "signingAuthorized": false,
+    "selectedBlue": 912,
+    "selectedDaa": 455,
+    "keysRegistered": 2,
+    "templateCounts": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "matchingNodes": 4,
+    "rosterParentRootReaders": 2,
+    "unattendedGenerations": 0,
+    "feeSompiPerKey": 652062
   }
 }

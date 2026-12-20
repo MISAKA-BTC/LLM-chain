@@ -715,3 +715,43 @@ def role_ready_funding_bound(installed, seats, journals, selected_utxos, virtual
     bound = sum(min(3, room) for room in capacities)
     return dict(bonds=bonds, newActionsUpperBound=capacities, usableReadyUpperBound=bound,
                 requiredReady=9, insufficientForFreshRoleReady=bound < 9)
+
+
+def successor_coverage(manifest, summary, generation, court_rows, configured):
+    """Compare authenticated ROLE rows with provisioned owner identities.
+
+    The caller verifies the parent state commitment first. Coverage of the
+    frozen pool can be inspected before selection. Never filter the lottery.
+    """
+    ref = tb.digest(generation['roleRound'], 64)
+    frozen = court_rows[b'TB1CRF01' + ref]
+    offset = 5*64 + 1 + 2*64 + 4*8 + 4
+    require(frozen[128:192] == ref and len(frozen) >= offset + 4, 'different frozen round')
+    count = int.from_bytes(frozen[offset:offset+4], 'little')
+    require(4 <= count <= 8 and len(frozen) == offset + 4 + 132*count, 'invalid frozen roster')
+    candidates = [frozen[i:i+132] for i in range(offset+4, len(frozen), 132)]
+    bonds = [int.from_bytes(row[128:], 'little') for row in candidates]
+    require(len(set(bonds)) == count and sorted(candidates) == candidates
+            and len({row[:64] for row in candidates}) == count, 'noncanonical ROLE candidates')
+    identities = {}
+    for i in range(0, 8, 4):
+        seats, _ = roster(manifest, summary, range(i, i+4))
+        identities.update({seat['index']: seat['operator'] for seat in seats})
+    require(all(type(i) is int and identities.get(i) == op and i in identities for i, op in configured.items()),
+            'wrong configured operator')
+    require(all(row[:64].hex() == identities.get(i) and row[64:128].hex() == summary['premineTxid']
+                for i, row in zip(bonds, candidates)), 'different frozen operator or bond')
+    raw = court_rows.get(b'TB1CRA01' + ref)
+    successor = generation['successor']
+    require((raw is None) == (successor is None), 'different selected ROLE state')
+    selected = None
+    if raw is not None:
+        require(len(raw) == 784 and raw[:64].hex() == successor['resultBlock']
+                and raw[128:192] == ref and raw[192:256].hex() == successor['assignment'],
+                'different ROLE result')
+        rows = [raw[i:i+132] for i in range(256, len(raw), 132)]
+        require(len(set(rows)) == 4 and all(r in candidates for r in rows), 'invalid selected seats')
+        selected = [int.from_bytes(r[128:], 'little') for r in rows]
+    return dict(frozenBonds=bonds, unconfiguredCandidates=sorted(set(bonds)-configured.keys()),
+                selectedBonds=selected, unconfiguredSelected=None if selected is None else
+                sorted(set(selected)-configured.keys()), signingAuthorized=False)

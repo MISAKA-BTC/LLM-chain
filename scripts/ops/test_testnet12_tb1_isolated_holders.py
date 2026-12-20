@@ -56,6 +56,33 @@ class HolderTest(TestCase):
     def prepare(self):
         return h.prepare(self.wire, self.before, self.after, self.previous, self.materials, self.proposal, self.role)
 
+    def test_successor_coverage_follows_draw_instead_of_initial_four(self):
+        seats = sum([h.roster(self.wire, self.after, range(i, i+4))[0] for i in (0, 4)], [])
+        operators = {r['index']: r['operator'] for r in seats}
+        rows = [bytes.fromhex(operators[i]+self.after['premineTxid'])+struct.pack('<I', i) for i in range(8)]
+        configured = {i: operators[i] for i in range(4)}
+        ref = bytes([9])*64
+        g = dict(roleRound=ref.hex(), successor=None)
+        court = {b'TB1CRF01'+ref: bytes(128)+ref+bytes(128)+b'\x0f'+self.role+struct.pack('<I', 8)+b''.join(sorted(rows))}
+        def check():
+            return h.successor_coverage(self.wire, self.after, g, court, configured)
+        self.assertIsNone(check()['unconfiguredSelected'])
+        self.assertEqual(check()['unconfiguredCandidates'], [4,5,6,7])
+        g['successor'] = dict(resultBlock='11'*64, assignment='22'*64)
+        self.assertRaises(ValueError, check)
+        prefix = bytes.fromhex('11'*64)+bytes(64)+ref+bytes.fromhex('22'*64)
+        key = b'TB1CRA01'+ref
+        court[key] = prefix+b''.join(rows[i] for i in (7,6,0,2))
+        self.assertEqual(check()['unconfiguredSelected'], [6,7])
+        configured.update(operators)
+        self.assertFalse(check()['signingAuthorized'])
+        self.assertEqual(check()['unconfiguredSelected'], [])
+        with patch.dict(configured, {7: operators[3]}):
+            self.assertRaises(ValueError, check)
+        for bad in (court[key][:-1], prefix+rows[0]*4, prefix+bytes(528), bytes(64)+court[key][64:]):
+            with patch.dict(court, {key: bad}):
+                self.assertRaises(ValueError, check)
+
     def test_binds_four_distinct_keys_and_one_identical_native_assignment(self):
         rows = self.prepare()
         self.assertEqual(list(rows), [s['index'] for s in self.proposal['seats']])
