@@ -349,7 +349,7 @@ impl PalwBondBudgetStateV1 {
             .models
             .get(&palw_allocation_blocks_key_v1(model, epoch.index))
             .map_or(0, |row| u64::try_from(row.capital).unwrap_or(u64::MAX));
-        palw_model_available_v1(accrued, &row.weight, &epoch.sum_a, reserved)
+        palw_model_available_v1(first_lead::ordinary(self, epoch.index, accrued, true), &row.weight, &epoch.sum_a, reserved)
     }
 
     /// The block-unit limit used for a priced lead or free-prompt claim. An empty allocation

@@ -115,6 +115,7 @@ fn room(accrued: u64, weight: PalwAllocationWeightV1, sum: PalwAllocationWeightV
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FirstLead {
+    pub dedicated_decision: Option<String>,
     pub block_units: u64,
     pub reward_sompi: u64,
     pub blocks: Room,
@@ -223,6 +224,7 @@ impl Report {
 type Verifier = BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>>;
 
 struct Projection<'a> {
+    rule: &'a dyn Fn(u64) -> Option<first_lead::Rule<'a>>,
     mirror: &'a PalwBondBudgetMirrorV1,
     policy: &'a PalwModelAllocationPolicyV1,
     models: BTreeSet<Hash64>,
@@ -236,6 +238,14 @@ impl Projection<'_> {
     fn snapshot(&self, b: &PalwBondBudgetStateV1, daa: u64) -> Result<Snapshot, &'static str> {
         let e = b.header.allocation.ok_or("missing selected allocation")?;
         let bootstrap = e.sum_a.is_zero();
+        let normal_reward = first_lead::ordinary(b, e.index, e.accrued_sompi, false);
+        let rule = (self.rule)(daa);
+        let plan = |model| rule.and_then(|r| r.plans.iter().find(|p| p.model == model));
+        let dedicated = |t: &Target| {
+            !t.user_escrow
+                && t.block_units == PALW_BUDGET_BLOCK_UNIT_V1
+                && plan(t.model).is_some_and(|p| p.reward_sompi == t.reward_sompi && p.held(b, daa))
+        };
         let mut models = Vec::new();
         for &model in &self.models {
             let row = b.model_row(&model).filter(|r| r.epoch == e.index && !PalwBondBudgetStateV1::is_allocation_aux_row_v1(r));
@@ -245,7 +255,7 @@ impl Projection<'_> {
             let mining_authorized = (self.authorized)(model, daa);
             let reward = (!bootstrap).then(|| {
                 room(
-                    e.accrued_sompi,
+                    normal_reward,
                     weight,
                     e.sum_a,
                     row.map_or(0, |r| r.reserved_sompi),
@@ -258,7 +268,13 @@ impl Projection<'_> {
                     .get(&palw_allocation_blocks_key_v1(&model, e.index))
                     .map_or(0, |r| u64::try_from(r.capital).unwrap_or(u64::MAX));
                 let accrued = daa.saturating_sub(e.start_daa).saturating_add(1).saturating_mul(PALW_BUDGET_BLOCK_UNIT_V1);
-                Some(room(accrued, weight, e.sum_a, reserved, target.filter(|t| !t.user_escrow).map_or(0, |t| t.block_units)))
+                Some(room(
+                    first_lead::ordinary(b, e.index, accrued, true),
+                    weight,
+                    e.sum_a,
+                    reserved,
+                    target.filter(|t| !t.user_escrow).map_or(0, |t| t.block_units),
+                ))
             } else {
                 None
             };
@@ -266,26 +282,35 @@ impl Projection<'_> {
             // opportunity of another authorized model at the first funded roll.
             let holds_continuity = (!mining_authorized && (model == self.request.primary || target.is_some()))
                 || (self.request.continuity.is_empty() && mining_authorized && !bootstrap && weight.is_zero())
-                || reward.as_ref().is_some_and(|r| r.shortage > 0)
-                || blocks.as_ref().is_some_and(|r| r.shortage > 0);
+                || (!target.is_some_and(dedicated)
+                    && (reward.as_ref().is_some_and(|r| r.shortage > 0) || blocks.as_ref().is_some_and(|r| r.shortage > 0)));
             let first_lead = match (target, &blocks, &reward) {
                 (Some(t), Some(units), Some(funds)) if !t.user_escrow => {
                     let block_units = PALW_BUDGET_BLOCK_UNIT_V1;
-                    let accrued = daa.saturating_sub(e.start_daa).saturating_add(1).saturating_mul(block_units);
+                    let accrued = first_lead::ordinary(
+                        b,
+                        e.index,
+                        daa.saturating_sub(e.start_daa).saturating_add(1).saturating_mul(block_units),
+                        true,
+                    );
                     let blocks = room(accrued, weight, e.sum_a, units.reserved, block_units);
                     let boundary = self.mirror.next_allocation_boundary(daa).ok_or("allocation boundary overflow")?;
+                    let required = funds.required_accrual.and_then(|n| first_lead::required_gross(b, e.index, n, false));
                     let first = blocks
                         .required_accrual
+                        .and_then(|n| first_lead::required_gross(b, e.index, n, true))
                         .and_then(|n| e.start_daa.checked_add(n.div_ceil(block_units).checked_sub(1)?))
                         .map(|d| d.max(daa))
                         .filter(|&d| d < boundary);
-                    let recheck = if !mining_authorized {
+                    let recheck = if dedicated(t) && mining_authorized {
+                        "verifyIndependentBondAndService"
+                    } else if !mining_authorized {
                         "miningAuthorization"
                     } else if t.reward_sompi == 0 {
                         "missingLeadPrice"
                     } else if weight.is_zero() {
                         "allocationRoll"
-                    } else if first.is_none() || funds.required_accrual.is_none() {
+                    } else if first.is_none() || required.is_none() {
                         "newAllocationOrRelease"
                     } else if blocks.shortage != 0 || funds.shortage != 0 {
                         "accrualOrRelease"
@@ -293,13 +318,17 @@ impl Projection<'_> {
                         "verifyIndependentBondAndService"
                     };
                     Some(FirstLead {
+                        dedicated_decision: plan(model).and_then(|p| p.decision(b)).map(String::from),
                         block_units,
                         reward_sompi: t.reward_sompi,
                         blocks,
                         reward: funds.clone(),
-                        earliest_conditional_daa: first
-                            .filter(|_| mining_authorized && t.reward_sompi != 0 && funds.required_accrual.is_some()),
-                        required_epoch_reward_sompi: funds.required_accrual,
+                        earliest_conditional_daa: if dedicated(t) && mining_authorized {
+                            Some(daa)
+                        } else {
+                            first.filter(|_| mining_authorized && t.reward_sompi != 0 && required.is_some())
+                        },
+                        required_epoch_reward_sompi: if dedicated(t) { Some(0) } else { required },
                         recheck: recheck.to_string(),
                     })
                 }
@@ -330,11 +359,11 @@ impl Projection<'_> {
                 .request
                 .continuity
                 .iter()
-                .filter(|t| !t.user_escrow)
+                .filter(|t| !t.user_escrow && !dedicated(t))
                 .try_fold(0u64, |n, t| n.checked_add(t.reward_sompi))
                 .ok_or("total demand overflow")?;
             let one = PalwAllocationWeightV1::from_u64(1);
-            Some(room(e.accrued_sompi, one, one, reserved, ask))
+            Some(room(normal_reward, one, one, reserved, ask))
         };
         Ok(Snapshot {
             daa,
@@ -379,6 +408,9 @@ impl Projection<'_> {
                     &mut journal,
                 );
                 journal.clear();
+            }
+            if let Some(rule) = (self.rule)(daa) {
+                rule.apply(&mut b, self.mirror, daa, |m| (self.authorized)(m, daa), &mut journal)?;
             }
             if index == at {
                 // Tag 140 is applied AFTER this candidate's tick.
@@ -517,6 +549,7 @@ fn inspect_at(
         |bond: &PalwBondKeyV2| state.bond(bond).map_or((0, false), |b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active)));
     let authorized = |model, daa| state.model_mining_authorized_at_cut(model, daa, network.palw_current_protocol_cut());
     let projection = Projection {
+        rule: &|daa| first_lead::approved_rule(params, daa),
         mirror,
         policy,
         models,
@@ -555,6 +588,9 @@ impl Projection<'_> {
         }
         next.assignments.clone_from(&budget.assignments);
         next.accrue(carve, &mut vec![]);
+        if let Some(rule) = (self.rule)(daa) {
+            rule.apply(&mut next, self.mirror, daa, |m| (self.authorized)(m, daa), &mut vec![])?;
+        }
         self.report(&next, block, daa, now)
     }
 
@@ -633,6 +669,7 @@ mod tests {
     }
     fn project<'a>(m: &'a PalwBondBudgetMirrorV1, req: &'a Request) -> Projection<'a> {
         Projection {
+            rule: &|_| None,
             mirror: m,
             policy: m.allocation_at(0).unwrap(),
             models: (1..=7).map(h).collect(),
@@ -695,6 +732,52 @@ mod tests {
         assert!(decoded.checked_vector(&req, h(99)).is_err());
         // At the boundary the tag follows, never precedes, the tick.
         assert_eq!(p.simulate(&b, 720, req.vector(true).unwrap()).unwrap().promotion_daa, 2160);
+    }
+    #[test]
+    fn simultaneous_first_pool_projection_reports_partial_activation() {
+        let m = mirror();
+        let mut req = owner();
+        for t in &mut req.continuity {
+            t.block_units = PALW_BUDGET_BLOCK_UNIT_V1;
+            t.reward_sompi = 23;
+        }
+        let plans: Vec<_> = (1..=7)
+            .map(|i| first_lead::Plan {
+                model: h(i),
+                first_id: h(100 + i),
+                market_position: 8 - i,
+                owner_epoch: 2,
+                expires_exclusive: 1500,
+                reward_sompi: 23,
+            })
+            .collect();
+        let rule = |daa| {
+            (1440..2160).contains(&daa).then_some(first_lead::Rule {
+                epoch: 2,
+                plans: &plans,
+                first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1,
+                first_reward: 23,
+                total_reward: 230,
+            })
+        };
+        let mut p = project(&m, &req);
+        p.rule = &rule;
+        let split = p.simulate(&setup(&m), 719, req.vector(true).unwrap()).unwrap();
+        let due = &split.observations[3];
+        assert_eq!(due.accrued_sompi, 0);
+        for model in &due.models {
+            let lead = model.first_lead.as_ref().unwrap();
+            if model.model == h(7) {
+                assert_eq!(lead.dedicated_decision.as_deref(), Some("reserved"));
+                assert_eq!(lead.earliest_conditional_daa, Some(1440));
+                assert!(!model.holds_continuity);
+            } else {
+                assert_eq!(lead.dedicated_decision.as_deref(), Some("reward"));
+                assert_eq!(lead.required_epoch_reward_sompi, Some(179));
+                assert_eq!(lead.earliest_conditional_daa, Some(1447));
+                assert!(model.holds_continuity);
+            }
+        }
     }
     #[test]
     fn first_lead_requires_both_axes_in_one_epoch() {

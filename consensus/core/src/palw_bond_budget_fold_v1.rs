@@ -382,6 +382,7 @@ pub(super) struct PalwBudgetPlanV1 {
     /// ユーザー方針 2026-10-15: the claim's verification mode (Panel=1 day view / Panel=0), fixed at acceptance.
     mode: PalwHoldModeV1,
     first_lead: Option<first_lead::Plan>,
+    ordinary_first: Option<first_lead::Plan>,
     /// Local planning choice only, not a row/wire change. Native fixed block
     /// rewards have reduction_allowed=false under the adopted formula.
     native_unreduced_reward: bool,
@@ -1088,11 +1089,12 @@ impl TransitionBuilder<'_> {
                 &empty
             }
         };
-        let first_lead = model.filter(|_| origin == PalwBudgetOriginV1::Attempt && !native_unreduced_reward)
+        let candidate = model.filter(|_| origin == PalwBudgetOriginV1::Attempt && !native_unreduced_reward)
             .and_then(|m| first_lead::approved_plans(self.params, ctx.daa_score).iter()
-                .find(|p| p.model == m && p.matches(budget, ctx.daa_score, ask)).copied());
+                .find(|p| p.model == m).copied());
+        let first_lead = candidate.filter(|p| p.matches(budget, ctx.daa_score, ask));
         let reservation = if first_lead.is_some() {
-            // Model counters were charged at the first eligible tick. The
+            // A dedicated grant was reserved at allocation activation. The
             // producer must still pass every bond, liability and hold check.
             budget.preview_claim_moded_v1(&mirror.policy, capital, bond, None, ask, mode)
         } else if native_unreduced_reward {
@@ -1118,6 +1120,7 @@ impl TransitionBuilder<'_> {
         }
         Ok(Some(PalwBudgetPlanV1 {
             first_lead,
+            ordinary_first: candidate.filter(|_| first_lead.is_none()),
             policy: mirror.policy,
             capital,
             bond,
@@ -1198,6 +1201,9 @@ impl TransitionBuilder<'_> {
                     && !bootstrapping
                 {
                     budget.reserve_model_blocks_v1(&m, reserved.block_units, j);
+                }
+                if let Some(first) = plan.ordinary_first {
+                    first.record_ordinary(budget, j);
                 }
                 if plan.consume_blocks_now > 0 {
                     budget
@@ -2615,10 +2621,10 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
         let carve = builder.params.worker_carve_at(ctx.subsidy, builder.extras.escrow_carve);
         let model_rows = builder.state.bond_budget.as_ref().map_or(0, |b| b.models.len());
         builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows), |budget, _, j| budget.accrue(carve, j))?;
-        for first in first_lead::approved_plans(builder.params, now) {
-            let eligible = builder.state.model_mining_authorized_at_cut(first.model, now, builder.extras.current_protocol_cut);
-            builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, j| {
-                first.update(budget, &mirror, now, eligible, j)
+        if let Some(rule) = first_lead::approved_rule(builder.params, now) {
+            let cut = builder.extras.current_protocol_cut;
+            builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows.saturating_add(rule.plans.len()).saturating_add(1)), |budget, state, j| {
+                rule.apply(budget, &mirror, now, |m| state.model_mining_authorized_at_cut(m, now, cut), j)
             })?.ok_or(PalwStateV2Error::InvalidParams("missing first Lead budget"))?
                 .map_err(PalwStateV2Error::InvalidParams)?;
         }

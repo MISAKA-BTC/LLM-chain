@@ -8,6 +8,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize)]
 pub struct Plan {
     pub model: Hash64,
+    pub market_position: u64,
     pub first_id: Hash64,
     pub owner_epoch: u64,
     pub expires_exclusive: u64,
@@ -15,23 +16,171 @@ pub struct Plan {
 }
 
 // Reuse table 5's fixed-size auxiliary encoding and ordinary delta 190.
-// The epoch's two existing reservation counters are the only debits.
-// The aggregate ledger is their sum, not a second independently spendable pot.
-pub(super) const MARKER: u64 = u64::MAX - 2;
-pub(super) fn is_record(row: &PalwModelBudgetRowV1) -> bool {
-    row.reserved_sompi == MARKER && matches!(row.capital, HELD | ASSIGNED | EXPIRED)
-}
-
-// An auxiliary marker is outside the representable sum of all live capital.
+// No normal model debit is created by a first-pool grant.
+const MARKER: u64 = u64::MAX - 2;
 const HELD: u128 = u128::MAX;
 const ASSIGNED: u128 = u128::MAX - 1;
 const EXPIRED: u128 = u128::MAX - 2;
+const SPLIT: u128 = u128::MAX - 3;
+const NO_BLOCK: u128 = u128::MAX - 4;
+const NO_REWARD: u128 = u128::MAX - 5;
+const NO_BOTH: u128 = u128::MAX - 6;
+const ORDINARY: u128 = u128::MAX - 7;
+pub(super) fn is_record(row: &PalwModelBudgetRowV1) -> bool {
+    row.reserved_sompi == MARKER && row.capital >= ORDINARY
+}
 
-/// No plan can be supplied by a worker, mutable local policy or RPC.
-/// A future versioned fence must bind the complete migration and plan set.
-/// Keep expired plans through the first post-expiry tick, including DAA skips.
-pub(crate) fn approved_plans(_params: &crate::palw_state_v2::PalwStateParamsV2, _now: u64) -> &'static [Plan] {
-    &[]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Rule<'a> {
+    pub plans: &'a [Plan],
+    pub epoch: u64,
+    pub first_blocks: u64,
+    pub first_reward: u64,
+    // Must come from the versioned epoch budget, never a local forecast.
+    pub total_reward: u64,
+}
+
+// A rule must bind ALL simultaneous activations and historical exclusions.
+// Public constants, migration and payout checks are pending acceptance.
+pub(crate) fn approved_rule(_params: &crate::palw_state_v2::PalwStateParamsV2, _now: u64) -> Option<Rule<'static>> {
+    None
+}
+pub(crate) fn approved_plans(params: &crate::palw_state_v2::PalwStateParamsV2, now: u64) -> &'static [Plan] {
+    approved_rule(params, now).map_or(&[], |r| r.plans)
+}
+
+fn split_key() -> Hash64 {
+    keyed64(b"misaka-palw/bond-budget/first-lead-split/v1", &[])
+}
+
+/// Apply the legacy curve to only the ordinary fraction. Round down on
+/// each axis. An expired first grant cannot increase this fraction.
+pub(super) fn ordinary(b: &PalwBondBudgetStateV1, epoch: u64, gross: u64, blocks: bool) -> u64 {
+    let Some((total, first)) = split(b, epoch, blocks) else { return gross };
+    if total == 0 {
+        return 0;
+    }
+    (u128::from(gross.min(total)) * u128::from(total.saturating_sub(first)) / u128::from(total)) as u64
+}
+
+pub(super) fn required_gross(b: &PalwBondBudgetStateV1, epoch: u64, net: u64, blocks: bool) -> Option<u64> {
+    let Some((total, first)) = split(b, epoch, blocks) else { return Some(net) };
+    let available = total.checked_sub(first)?;
+    if net == 0 {
+        return Some(0);
+    }
+    if net > available {
+        return None;
+    }
+    Some((u128::from(net) * u128::from(total)).div_ceil(u128::from(available)) as u64)
+}
+
+fn split(b: &PalwBondBudgetStateV1, epoch: u64, blocks: bool) -> Option<(u64, u64)> {
+    let r = b.models.get(&split_key()).filter(|r| r.epoch == epoch && r.capital == SPLIT && r.reserved_sompi == MARKER)?;
+    let bytes = r.weight.to_le_bytes();
+    let at = if blocks { 0 } else { 16 };
+    let total = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let first = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap());
+    Some((total, first))
+}
+
+impl Rule<'_> {
+    pub(crate) fn apply(
+        &self,
+        b: &mut PalwBondBudgetStateV1,
+        mirror: &PalwBondBudgetMirrorV1,
+        now: u64,
+        eligible: impl Fn(Hash64) -> bool,
+        j: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<(), &'static str> {
+        let e = b.header.allocation.ok_or("missing allocation")?;
+        let policy = mirror.allocation_at(now).ok_or("inactive allocation")?;
+        let total_blocks = policy.epoch_daa.checked_mul(PALW_BUDGET_BLOCK_UNIT_V1).ok_or("block supply overflow")?;
+        if e.index != self.epoch
+            || mirror.allocation_epoch_at(now) != Some(self.epoch)
+            || mirror.policy.digest() != b.header.policy_digest
+            || !policy.average.is_some_and(|a| a.block_opportunity)
+            || self.first_blocks > total_blocks
+            || self.first_reward > self.total_reward
+        {
+            return Err("invalid first Lead split");
+        }
+        let mut bytes = [0; 64];
+        for (chunk, x) in bytes.chunks_exact_mut(8).zip([total_blocks, self.first_blocks, self.total_reward, self.first_reward]) {
+            chunk.copy_from_slice(&x.to_le_bytes());
+        }
+        let split = PalwModelBudgetRowV1 {
+            epoch: self.epoch,
+            capital: SPLIT,
+            reserved_sompi: MARKER,
+            weight: PalwAllocationWeightV1::from_le_bytes(bytes),
+        };
+        let mut ordered = self.plans.to_vec();
+        ordered.sort_by_key(|p| (p.market_position, p.model));
+        let mut seen = std::collections::BTreeSet::new();
+        let mut bound_keys = std::collections::BTreeSet::new();
+        let mut blocks = self.first_blocks;
+        let mut reward = self.first_reward;
+        let mut candidates = vec![];
+        let mut release = vec![];
+        // Reconstruct outstanding debits before ranking NEW candidates.
+        for p in &ordered {
+            if !seen.insert(p.model) || p.first_id == Hash64::default() || p.reward_sompi == 0 || p.owner_epoch > e.index {
+                return Err("invalid first Lead identity");
+            }
+            bound_keys.insert(p.key());
+            let valid = p.owner_epoch == e.index
+                && now < p.expires_exclusive
+                && eligible(p.model)
+                && b.models.get(&p.model).is_some_and(|r| {
+                    r.epoch == e.index && !PalwBondBudgetStateV1::is_allocation_aux_row_v1(r) && r.capital != 0 && !r.weight.is_zero()
+                });
+            if let Some(r) = b.models.get(&p.key()) {
+                if !is_record(r) || r.capital == SPLIT || *r != p.row(r.capital) {
+                    return Err("first Lead history differs from migration");
+                }
+                if r.capital == HELD && !valid {
+                    release.push(p);
+                } else if p.owner_epoch == e.index && matches!(r.capital, HELD | ASSIGNED) {
+                    blocks = blocks.checked_sub(PALW_BUDGET_BLOCK_UNIT_V1).ok_or("first block overspend")?;
+                    reward = reward.checked_sub(p.reward_sompi).ok_or("first reward overspend")?;
+                }
+            } else if valid {
+                candidates.push(p)
+            } else {
+                release.push(p)
+            }
+        }
+        // Do not silently refund another grant if a plan was omitted at a
+        // migration or eligibility boundary. History rows are not live debits.
+        if b.models.iter().any(|(k, r)| {
+            is_record(r) && (r.capital == HELD || (r.epoch == e.index && r.capital == ASSIGNED)) && !bound_keys.contains(k)
+        }) {
+            return Err("incomplete first Lead plan set");
+        }
+        match b.models.get(&split_key()) {
+            Some(r) if *r == split => {}
+            Some(r) if r.epoch >= e.index || !is_record(r) || r.capital != SPLIT => return Err("different first Lead split"),
+            _ => put(&mut b.models, PALW_BUDGET_TABLE_MODELS_V1, &split_key(), Some(split), j),
+        }
+        for p in release {
+            p.record(b, EXPIRED, j);
+        }
+        for p in candidates {
+            let status = match (blocks < PALW_BUDGET_BLOCK_UNIT_V1, reward < p.reward_sompi) {
+                (true, true) => NO_BOTH,
+                (true, false) => NO_BLOCK,
+                (false, true) => NO_REWARD,
+                (false, false) => {
+                    blocks -= PALW_BUDGET_BLOCK_UNIT_V1;
+                    reward -= p.reward_sompi;
+                    HELD
+                }
+            };
+            p.record(b, status, j);
+        }
+        Ok(())
+    }
 }
 
 impl Plan {
@@ -54,71 +203,23 @@ impl Plan {
         put(&mut state.models, PALW_BUDGET_TABLE_MODELS_V1, &self.key(), Some(self.row(status)), j);
     }
 
-    /// Called after release/roll/accrual and before admitting new consumption.
-    /// Also call on an eligibility change in effective order. A previous
-    /// epoch's counters have already been dropped by the V3 roll.
-    pub fn update(
-        &self,
-        state: &mut PalwBondBudgetStateV1,
-        mirror: &PalwBondBudgetMirrorV1,
-        now: u64,
-        eligible: bool,
-        j: &mut Vec<PalwBudgetWriteV1>,
-    ) -> Result<(), &'static str> {
-        let epoch = state.header.allocation.ok_or("missing allocation")?;
-        if self.first_id == Hash64::default()
-            || self.reward_sompi == 0
-            || !mirror.active_at(now)
-            || mirror.policy.digest() != state.header.policy_digest
-            || mirror.allocation_epoch_at(now) != Some(epoch.index)
-            || !mirror.allocation_at(now).and_then(|p| p.average).is_some_and(|p| p.block_opportunity)
-        {
-            return Err("invalid first Lead plan or clock");
+    pub(crate) fn record_ordinary(&self, state: &mut PalwBondBudgetStateV1, j: &mut Vec<PalwBudgetWriteV1>) {
+        if state.models.get(&self.key()).is_none_or(|r| matches!(r.capital, NO_BOTH | NO_BLOCK | NO_REWARD | EXPIRED | HELD)) {
+            self.record(state, ORDINARY, j);
         }
-        if epoch.index < self.owner_epoch {
-            return Ok(());
-        }
-        let held = match state.models.get(&self.key()) {
-            None => false,
-            Some(r) if *r == self.row(HELD) => true,
-            Some(r) if *r == self.row(ASSIGNED) || *r == self.row(EXPIRED) => return Ok(()),
-            _ => return Err("first Lead history differs from migration"),
-        };
-        if !eligible || now >= self.expires_exclusive || epoch.index != self.owner_epoch {
-            if held && epoch.index == self.owner_epoch {
-                let mut live = *state.models.get(&self.model).ok_or("missing model")?;
-                let key = palw_allocation_blocks_key_v1(&self.model, epoch.index);
-                let mut blocks = *state.models.get(&key).ok_or("missing block reservation")?;
-                if live.epoch != epoch.index
-                    || blocks.epoch != epoch.index
-                    || blocks.reserved_sompi != PALW_ALLOCATION_BLOCKS_MARKER_V1
-                    || blocks.weight.to_le_bytes() != self.model.as_bytes()
-                {
-                    return Err("different first Lead accounting owner");
-                }
-                live.reserved_sompi = live.reserved_sompi.checked_sub(self.reward_sompi).ok_or("missing first reward")?;
-                blocks.capital = blocks.capital.checked_sub(PALW_BUDGET_BLOCK_UNIT_V1 as u128).ok_or("missing first block")?;
-                put(&mut state.models, PALW_BUDGET_TABLE_MODELS_V1, &self.model, Some(live), j);
-                put(&mut state.models, PALW_BUDGET_TABLE_MODELS_V1, &key, (blocks.capital != 0).then_some(blocks), j);
-            }
-            self.record(state, EXPIRED, j);
-            return Ok(());
-        }
-        if held
-            || state.model_available(&self.model) < self.reward_sompi
-            || state.model_blocks_available_v1(&self.model, now) < PALW_BUDGET_BLOCK_UNIT_V1
-        {
-            return Ok(());
-        }
-        // Every live row is limited to floor(accrual * weight / sum).
-        // The sum of these floors is bounded by each aggregate accrual.
-        let granted = state.reserve_model_reward(&self.model, self.reward_sompi, j);
-        debug_assert_eq!(granted, self.reward_sompi);
-        state.reserve_model_blocks_v1(&self.model, PALW_BUDGET_BLOCK_UNIT_V1, j);
-        self.record(state, HELD, j);
-        Ok(())
     }
-
+    pub(super) fn decision(&self, b: &PalwBondBudgetStateV1) -> Option<&'static str> {
+        Some(match b.models.get(&self.key())?.capital {
+            HELD => "reserved",
+            ASSIGNED => "assigned",
+            EXPIRED => "expired",
+            ORDINARY => "ordinary",
+            NO_BOTH => "blocksAndReward",
+            NO_BLOCK => "blocks",
+            NO_REWARD => "reward",
+            _ => return None,
+        })
+    }
     pub(crate) fn held(&self, state: &PalwBondBudgetStateV1, now: u64) -> bool {
         now < self.expires_exclusive
             && state.header.allocation.is_some_and(|e| e.index == self.owner_epoch)
@@ -156,7 +257,7 @@ impl Plan {
             capital,
             id,
             bond,
-            Some((self.model, self.owner_epoch)),
+            None, // dedicated pool: shrink/close must never credit the ordinary model row
             now,
             grant,
             ask.liability_sompi,
@@ -192,7 +293,7 @@ mod tests {
         let mut j = vec![];
         b.assign(p, bond(1), &[(h(1), 7000), (h(2), 7000)], 1, 14000, 0, |_| true, &mut j).unwrap();
         b.roll_epoch_v3(p, 2, 1440, |_| (14000, true), &BTreeMap::new(), |_, a| a, &mut j);
-        let plan = Plan { model: h(1), first_id: h(9), owner_epoch: 2, expires_exclusive: 1460, reward_sompi: 5 };
+        let plan = Plan { market_position: 1, model: h(1), first_id: h(9), owner_epoch: 2, expires_exclusive: 1460, reward_sompi: 5 };
         (mirror, b, plan)
     }
 
@@ -205,34 +306,65 @@ mod tests {
         }
     }
 
+    fn rule(plans: &[Plan]) -> Rule<'_> {
+        Rule { plans, epoch: 2, first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1, first_reward: 10, total_reward: 100 }
+    }
     #[test]
-    fn both_accruals_before_reservation_and_only_one_regular_attempt() {
+    fn simultaneous_activation_with_zero_accrual_and_independent_pools() {
         let (m, mut b, p) = setup();
-        let mut j = vec![];
-        b.accrue(9, &mut vec![]);
-        p.update(&mut b, &m, 1441, true, &mut j).unwrap();
-        assert!(j.is_empty());
-        b.accrue(1, &mut vec![]);
+        let other = Plan { model: h(2), reward_sompi: 6, ..p };
         let before = b.clone();
-        p.update(&mut b, &m, 1441, true, &mut j).unwrap();
+        let mut j = vec![];
+        rule(&[other, p]).apply(&mut b, &m, 1440, |_| true, &mut j).unwrap();
+        assert!(p.held(&b, 1440));
+        assert_eq!(other.decision(&b), Some("reward"));
+        assert_eq!(b.model_available(&p.model), 0);
         let held = b.clone();
-        assert_eq!((b.model_available(&h(1)), b.model_blocks_available_v1(&h(1), 1441)), (0, 0));
-        assert_eq!((b.model_available(&h(2)), b.model_blocks_available_v1(&h(2), 1441)), (5, PALW_BUDGET_BLOCK_UNIT_V1));
+        assert!(rule(&[other]).apply(&mut b, &m, 1441, |_| true, &mut vec![]).is_err());
+        assert_eq!(b, held);
         replay(&mut b, &j, true);
         assert_eq!(b, before);
-        replay(&mut b, &j, false);
+        j.clear();
+        rule(&[p, other]).apply(&mut b, &m, 1440, |_| true, &mut j).unwrap();
         assert_eq!(b, held);
         j.clear();
-        p.update(&mut b, &m, 1442, true, &mut j).unwrap();
-        assert!(j.is_empty());
+        other.record_ordinary(&mut b, &mut j);
+        assert_eq!(other.decision(&b), Some("ordinary"));
+        replay(&mut b, &j, true);
+        assert_eq!(b, held);
+        b.accrue(100, &mut vec![]);
+        assert_eq!(b.model_available(&p.model), 45);
+        assert_eq!(b.model_blocks_available_v1(&p.model, 2159), 359 * PALW_BUDGET_BLOCK_UNIT_V1);
+    }
+    #[test]
+    fn market_priority_and_skip_over_unaffordable_candidate() {
+        let (m, mut b, p) = setup();
+        let other = Plan { market_position: 0, model: h(2), ..p };
+        let plans = [p, other];
+        let mut r = rule(&plans);
+        r.first_blocks = PALW_BUDGET_BLOCK_UNIT_V1;
+        r.apply(&mut b, &m, 1440, |_| true, &mut vec![]).unwrap();
+        assert!(other.held(&b, 1440));
+        assert_eq!(p.decision(&b), Some("blocks"));
+        let (_, mut b, _) = setup();
+        rule(&[p, Plan { reward_sompi: 11, ..other }]).apply(&mut b, &m, 1440, |_| true, &mut vec![]).unwrap();
+        assert!(p.held(&b, 1440));
+    }
+    #[test]
+    fn first_transfer_at_zero_ordinary_accrual_and_reorg() {
+        let (m, mut b, p) = setup();
+        let mut j = vec![];
+        rule(&[p]).apply(&mut b, &m, 1440, |_| true, &mut j).unwrap();
+        let held = b.clone();
+        j.clear();
         let ask = PalwBudgetAskV1 { block_units: PALW_BUDGET_BLOCK_UNIT_V1, reward_sompi: 5, ..Default::default() };
         let mode = PalwHoldModeV1::PanelOne;
         assert!(p.transfer(&mut b, &m.policy, 0, h(10), bond(1), 1442, ask, mode, &mut j).is_err());
         assert!(j.is_empty());
         p.transfer(&mut b, &m.policy, 10_000_000, h(10), bond(1), 1442, ask, mode, &mut j).unwrap();
         assert_eq!(b.claim_row(&h(10)).unwrap().reserved.reward_sompi, 5);
-        assert_eq!(b.models[&h(1)].reserved_sompi, 5);
-        assert_eq!(b.model_blocks_available_v1(&h(1), 1442), PALW_BUDGET_BLOCK_UNIT_V1 / 2);
+        assert_eq!(b.models[&h(1)].reserved_sompi, 0);
+        assert_eq!(b.model_blocks_available_v1(&h(1), 1442), held.model_blocks_available_v1(&h(1), 1442));
         assert!(p.transfer(&mut b, &m.policy, 10_000_000, h(11), bond(2), 1442, ask, mode, &mut j).is_err());
         let accepted = b.clone();
         replay(&mut b, &j, true);
@@ -240,7 +372,7 @@ mod tests {
         replay(&mut b, &j, false);
         assert_eq!(b, accepted);
         let mut restored: PalwBondBudgetStateV1 = borsh::from_slice(&enc(&b)).unwrap();
-        p.update(&mut restored, &m, 1443, true, &mut vec![]).unwrap();
+        rule(&[p]).apply(&mut restored, &m, 1443, |_| true, &mut vec![]).unwrap();
         assert_eq!(restored, accepted);
     }
 
@@ -250,19 +382,19 @@ mod tests {
             let (m, mut b, p) = setup();
             b.accrue(40, &mut vec![]);
             let mut j = vec![];
-            p.update(&mut b, &m, 1440, true, &mut j).unwrap();
-            assert!(j.is_empty());
-            p.update(&mut b, &m, 1441, true, &mut j).unwrap();
+            rule(&[p]).apply(&mut b, &m, 1440, |_| true, &mut j).unwrap();
+            assert!(p.held(&b, 1440));
+            rule(&[p]).apply(&mut b, &m, 1441, |_| true, &mut j).unwrap();
             assert_eq!(b.reserve_model_reward(&h(1), 2, &mut j), 2);
             b.reserve_model_blocks_v1(&h(1), 17, &mut j);
-            p.update(&mut b, &m, at, allowed, &mut j).unwrap();
+            rule(&[p]).apply(&mut b, &m, at, |_| allowed, &mut j).unwrap();
             assert_eq!(b.models[&h(1)].reserved_sompi, 2);
             assert_eq!(b.models[&palw_allocation_blocks_key_v1(&h(1), 2)].capital, 17);
             j.clear();
-            p.update(&mut b, &m, at + 1, true, &mut j).unwrap();
+            rule(&[p]).apply(&mut b, &m, at + 1, |_| true, &mut j).unwrap();
             assert!(j.is_empty());
             let replacement = Plan { first_id: h(8), ..p };
-            assert!(replacement.update(&mut b, &m, at + 1, true, &mut j).is_err());
+            assert!(rule(&[replacement]).apply(&mut b, &m, at + 1, |_| true, &mut j).is_err());
         }
     }
 
@@ -271,10 +403,10 @@ mod tests {
         let (m, mut b, mut p) = setup();
         p.expires_exclusive = 3000;
         b.accrue(10, &mut vec![]);
-        p.update(&mut b, &m, 1441, true, &mut vec![]).unwrap();
+        rule(&[p]).apply(&mut b, &m, 1441, |_| true, &mut vec![]).unwrap();
         b.roll_epoch_v3(m.allocation_at(2160).unwrap(), 3, 2160, |_| (14000, true), &BTreeMap::new(), |_, a| a, &mut vec![]);
         b.accrue(40, &mut vec![]);
-        p.update(&mut b, &m, 2161, true, &mut vec![]).unwrap();
+        Rule { epoch: 3, first_blocks: 0, first_reward: 0, ..rule(&[p]) }.apply(&mut b, &m, 2161, |_| true, &mut vec![]).unwrap();
         assert_eq!(b.model_available(&h(1)), 20);
         assert_eq!(b.model_blocks_available_v1(&h(1), 2161), PALW_BUDGET_BLOCK_UNIT_V1);
         assert_eq!(b.models[&p.key()], p.row(EXPIRED));

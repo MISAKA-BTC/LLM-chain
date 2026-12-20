@@ -1875,7 +1875,8 @@ impl PalwBondBudgetStateV1 {
     pub fn model_available(&self, model: &Hash64) -> u64 {
         let Some(epoch) = self.header.allocation else { return 0 };
         let Some(row) = self.models.get(model).filter(|row| row.epoch == epoch.index) else { return 0 };
-        palw_model_available_v1(epoch.accrued_sompi, &row.weight, &epoch.sum_a, row.reserved_sompi)
+        let normal = first_lead::ordinary(self, epoch.index, epoch.accrued_sompi, false);
+        palw_model_available_v1(normal, &row.weight, &epoch.sum_a, row.reserved_sompi)
     }
 
     /// The table roots and the header digest the V2 root block writes, in table order.
