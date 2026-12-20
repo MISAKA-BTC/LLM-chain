@@ -94,11 +94,13 @@ pub(super) struct PacketCost<'a> {
     pub fee_cap: u64,
     pub pending_input: u64,
     pub pending_storage: u64,
+    /// Only for isolated-role-split-v4. True selects output zero's lineage.
+    pub seat_source: Option<bool>,
 }
 
 impl<'a> PacketCost<'a> {
     pub(super) fn single(payload: &'a [u8], fee_cap: u64) -> Self {
-        Self { payload, fee_cap, pending_input: 0, pending_storage: 0 }
+        Self { payload, fee_cap, pending_input: 0, pending_storage: 0, seat_source: None }
     }
 
     fn affordable(
@@ -254,6 +256,14 @@ impl Policy {
         Ok(binding)
     }
 
+    pub(super) fn has_split_sources(&self) -> bool {
+        let roots = &self.terms.authorized_sources;
+        (2..=64).contains(&roots.len()) && self.terms.confirmed_change.is_some()
+            && self.terms.service_income.is_none() && self.terms.gc2_profile.is_none() && self.terms.fast_final_profile.is_none()
+            && roots[0].transaction_id != Hash64::default()
+            && roots.iter().enumerate().all(|(i, p)| p.transaction_id == roots[0].transaction_id && p.index == i as u32)
+    }
+
     pub(super) fn has_only_sources(&self, expected: &HashSet<TransactionOutpoint>) -> bool {
         self.terms.service_income.is_none() && self.terms.confirmed_change.is_none()
             && self.terms.authorized_sources.len() == expected.len()
@@ -291,6 +301,9 @@ impl Policy {
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<(TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry, SourceClass)>> {
         self.terms.check_params(&config.params)?;
+        if cost.seat_source.is_some() && !self.has_split_sources() {
+            return Err(invalid("missing split ROLE source authority"));
+        }
         let prior = self.reservations.get(&action).cloned();
         let fresh = prior.is_none();
         let room = self.terms.maximum_reserved_input_sompi.saturating_sub(self.reserved_input)
@@ -343,6 +356,11 @@ impl Policy {
                         config.params.coinbase_spend_maturity(),
                         None,
                     )
+            {
+                continue;
+            }
+            if let Some(individual) = cost.seat_source
+                && self.from_seat_source(point)? != individual
             {
                 continue;
             }
@@ -713,6 +731,76 @@ mod tests {
         assert_eq!(select(&mut policy, cost, None), Some(point(2)));
         assert_eq!(select(&mut policy, cost, Some(point(2))), None);
         assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn split_role_reopens_change_on_its_original_side_after_restart() {
+        use kaspa_consensus_core::{api::ConsensusApi, tx::UtxoEntry};
+        struct Ledger(BTreeMap<u32, (TransactionOutpoint, UtxoEntry)>);
+        impl ConsensusApi for Ledger {
+            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(88) }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
+            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool), kaspa_consensus_core::errors::pruning::PruningImportError> {
+                Ok((Default::default(), true))
+            }
+            fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
+                self.0.values().find_map(|(p, e)| (*p == point).then(|| e.clone()))
+            }
+            fn palw_locked_bond_outpoints_checked_v3(&self) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+                Ok(Vec::new())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (config, key, mut terms) = fixture();
+        terms.maximum_fee_per_action_sompi = 1_000_000;
+        terms.maximum_total_fees_sompi = 3_000_000;
+        terms.maximum_reserved_input_sompi = 30_000_000;
+        terms.maximum_signed_bytes = 100_000;
+        terms.maximum_retry_bytes = 500_000;
+        terms.confirmed_change = Some(ConfirmedChangeAuthorityV1 {
+            maximum_depth: 2, maximum_outputs: 2, maximum_total_sompi: 20_000_000,
+        });
+        let seat = point(1);
+        let shared = TransactionOutpoint::new(seat.transaction_id, 1);
+        terms.authorized_sources = vec![seat, shared];
+        save(dir, &key, &terms);
+        let reopen = || Policy::open(dir, terms.genesis, terms.fee_plan, &key.verification_key).unwrap().unwrap();
+        let entry = UtxoEntry::new(10_000_000, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&terms.payer.as_bytes()), 1, false);
+        let mut ledger = Ledger(BTreeMap::from([(0, (seat, entry.clone())), (1, (shared, entry.clone()))]));
+        let select = |p: &mut Policy, ledger: &Ledger, individual, action| {
+            let cost = PacketCost { seat_source: Some(individual), ..PacketCost::single(b"split-fixture", 1_000_000) };
+            p.select_ordinary(dir, ledger, &config, ledger.get_sink(), 0, action, cost, &|_| false).unwrap().map(|v| v.0)
+        };
+        let mut policy = reopen();
+        assert!(policy.has_split_sources());
+        let action = record(7).action;
+        let next = record(8).action;
+        assert_eq!(select(&mut policy, &ledger, false, action), Some(shared));
+        let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+            &config, &key.verification_key, shared, &entry, b"split-fixture".to_vec(), 1_000_000,
+        ).unwrap();
+        let row = reservation(action, b"joint", &[(shared, entry)], SourceClass::SpendableNative,
+            &prepared, ledger.get_sink(), 0, 10).unwrap();
+        policy.reserve(dir, &config, row).unwrap();
+        let tx = super::super::action_journal::sign_once(dir, action, b"joint", "split-test.borsh", false, &prepared, &key, || Ok(())).unwrap();
+        drop(policy);
+        let mut policy = reopen();
+        // Unselected shared payment stays reserved. Its retry cannot consume the seat output.
+        assert_eq!(select(&mut policy, &ledger, false, next), None);
+        assert_eq!(select(&mut policy, &ledger, true, next), Some(seat));
+        assert_eq!(select(&mut policy, &ledger, true, action), None);
+        assert_eq!(select(&mut policy, &ledger, false, action), Some(shared));
+        let change = TransactionOutpoint::new(tx.id(), 0);
+        let coin = UtxoEntry::new(tx.outputs[0].value, tx.outputs[0].script_public_key.clone(), 11, false);
+        ledger.0.insert(1, (change, coin));
+        assert!(!policy.from_seat_source(change).unwrap());
+        assert!(policy.from_seat_source(seat).unwrap());
+        assert!(policy.from_seat_source(point(99)).is_err());
+        ledger.0.remove(&0);
+        assert_eq!(select(&mut policy, &ledger, true, next), None);
+        policy.terms.authorized_sources.reverse();
+        assert!(!policy.has_split_sources());
     }
 
     #[test]

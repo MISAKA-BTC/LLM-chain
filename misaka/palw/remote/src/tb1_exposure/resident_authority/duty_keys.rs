@@ -7,6 +7,8 @@ pub const DUTY_KEY_OWNER_DOMAIN: &[u8] = b"MISAKA/resident-duty-key-policy/owner
 pub const DUTY_KEY_WORKER_DOMAIN: &[u8] = b"MISAKA/resident-duty-key-policy/worker/v1";
 pub const DUTY_KEY_ID_DOMAIN: &[u8] = b"MISAKA/resident-duty-key-policy/v1";
 pub const DUTY_KEY_POLICY_FILE: &str = "resident-duty-key-policy-v1.json";
+/// Separate the first signed source and its change for per-seat duties.
+pub const ISOLATED_SPLIT_FEE_TOKEN: &str = "isolated-role-split-v4.packet";
 pub const DUTY_KEY_FEE_TOKEN: &str = "resident-role-publication-v1.packet";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]

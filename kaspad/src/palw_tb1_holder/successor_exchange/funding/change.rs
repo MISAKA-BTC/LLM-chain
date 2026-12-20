@@ -39,6 +39,25 @@ fn signed(root: &Path, action: Hash64) -> io::Result<Option<Transaction>> {
     Ok(Some(borsh::from_slice(body)?))
 }
 impl Policy {
+    /// Follow the restored, signed change journal. Output zero on a change
+    /// transaction does not identify the original fee pool.
+    pub(super) fn from_seat_source(&self, mut point: TransactionOutpoint) -> io::Result<bool> {
+        let bad = || invalid("invalid split ROLE funding ancestry");
+        for _ in 0..=self.change.candidates.len() {
+            if self.terms.authorized_sources.contains(&point) {
+                return Ok(point.index == 0);
+            }
+            let child = self.change.candidates.get(&(point.transaction_id, point.index)).ok_or_else(bad)?;
+            let parent = self.reservations.get(&child.parent_action).ok_or_else(bad)?;
+            let [input] = parent.sources.as_slice() else { return Err(bad()) };
+            if parent.binding != child.parent_binding || parent.source_class != SourceClass::SpendableNative {
+                return Err(bad());
+            }
+            point = *input;
+        }
+        Err(bad())
+    }
+
     fn change_candidate(&self, action: Hash64, tx: &Transaction) -> io::Result<Candidate> {
         let parent = self.reservations.get(&action).ok_or_else(|| invalid("change origin has no reserved action"))?;
         if tx.inputs.len() != parent.sources.len()

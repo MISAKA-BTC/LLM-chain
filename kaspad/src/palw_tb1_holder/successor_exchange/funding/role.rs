@@ -115,7 +115,7 @@ impl Exchange {
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("native successor has no explicit payer authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("duty-key-{}", intent.action()?))?;
         let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
-            action, PacketCost::single(&intent.quote_packet(), fees.cap), &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { return Ok(None); };
+            action, PacketCost { seat_source: fees.split_role.then_some(true), ..PacketCost::single(&intent.quote_packet(), fees.cap) }, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { return Ok(None); };
         // Match the ordinary CLI: price the exact fixed envelope before either
         // the owner or any existing operational key signs a new duty.
         let quote = kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
@@ -172,6 +172,9 @@ impl Exchange {
         config: &Config, tip: Hash64, import: u64, spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<Transaction>> {
         let worker_policy = worker.id();
+        if fees.split_role && !worker.isolated_generation() {
+            return Err(invalid("split ROLE mandate requires an isolated v4 worker"));
+        }
         if !fees.role_publication_policies.contains(&worker_policy) { return Ok(None); }
         let mut protected = self.fast_cycle.as_ref().map(|w| w.protected_job_sources()).unwrap_or_default();
         protected.extend(misaka_palw_remote::tb1_exposure::minimal_producer::template::protected_sources(&self.root)?);
@@ -243,7 +246,10 @@ impl Exchange {
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("role publication lacks signed finite monetary authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("role-{}-{name}", assignment))?;
         let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
-            action, PacketCost::single(&packet, fees.cap), &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { return Ok(None); };
+            action, PacketCost {
+                seat_source: fees.split_role.then_some(name.starts_with("ready-packet-") || name.starts_with("vss-")),
+                ..PacketCost::single(&packet, fees.cap)
+            }, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { return Ok(None); };
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config, &fees.payer.verification_key, point, &entry, packet.clone(), fees.cap).map_err(io::Error::other)?;
         let binding = borsh::to_vec(&(b"MISAKA/resident-role-funded/v1".as_slice(),

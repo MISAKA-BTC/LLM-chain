@@ -142,6 +142,38 @@ class HolderTest(TestCase):
         duty['authorityId'] = 'cd'*64
         self.assertNotEqual(policy['fee_plan'], self.payer(duty, coin)[1]['fee_plan'])
 
+    def test_signed_split_scope_uses_only_confirmed_self_outputs(self):
+        from copy import deepcopy
+        from smol_admission_carriers import point
+        duty, source = self.fee_inputs()
+        old = self.payer(duty, source)[1]
+        script = source['utxoEntry']['scriptPublicKey']
+        txid = '85'*64
+        tx = dict(verboseData=dict(transactionId=txid), subnetworkId='00'*20, payload='',
+                  inputs=[dict(previousOutpoint=source['outpoint'])],
+                  outputs=[dict(value=3333000000, scriptPublicKey=script) for _ in range(3)])
+        coins = [dict(outpoint=point(source['outpoint']), present=False)]
+        coins.extend(dict(outpoint=txid+':'+str(i), present=True, isCoinbase=False, amount=o['value'],
+                          blockDaaScore=10, scriptVersion=0, scriptHex=script[4:]) for i, o in enumerate(tx['outputs']))
+        read = dict(available=True, sink='83'*64, virtualDaa=11, outpoints=coins)
+        split = dict(selected=read['sink'], virtualDaa=11, transaction=tx, reads=[deepcopy(read) for _ in range(4)])
+        def draft():
+            return h.payer_request(self.wire, self.after, 0, duty, source, fee_cap=10**6,
+                                   actions=535, bytes_per_action=2**20, split=split)
+        fees, policy = draft()
+        self.assertEqual(fees['entries'][0]['packet'], 'isolated-role-split-v4.packet')
+        self.assertNotEqual(old['fee_plan'], policy['fee_plan'])
+        self.assertEqual(policy['authorized_sources'], [dict(transactionId=txid, index=i) for i in range(3)])
+        self.assertEqual(policy['maximum_total_fees_sompi'], old['maximum_total_fees_sompi'])
+        peer = split['reads'][-1]
+        for obj, delta in [(peer, dict(sink='01'*64)), (peer['outpoints'][0], dict(present=True)),
+                           (peer['outpoints'][1], dict(present=False)), (peer['outpoints'][2], dict(blockDaaScore=12)),
+                           (tx['outputs'][0], dict(value=3332999999)), (tx['outputs'][1], dict(scriptPublicKey='00')),
+                           (tx['inputs'][0], dict(previousOutpoint=dict(source['outpoint'], index=40))),
+                           (split, dict(reads=split['reads'][:3]))]:
+            with patch.dict(obj, delta), self.assertRaises(ValueError):
+                draft()
+
     def test_resists_bond_treasury_and_other_payer_substitution(self):
         duty, coin = self.fee_inputs()
         for index in [0, 7, 40, 42, 41.0]:

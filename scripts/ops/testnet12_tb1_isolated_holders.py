@@ -117,7 +117,7 @@ def local_settings(manifest, summary, materials, ports, *, total, live, payload)
     }
 
 
-def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, bytes_per_action):
+def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, bytes_per_action, split=None):
     """Build unsigned MSKPDV02 fee terms for one verified v4 Holder and its own fee float.
 
     The caller must check the same current UTXO on every observer and check other
@@ -156,7 +156,16 @@ def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, 
     require(1 < tb.uint(actions) <= 131072 and 0 < tb.uint(fee_cap)*actions < amount
             and 0 < tb.uint(bytes_per_action) and 5*bytes_per_action*actions < 2**64,
             'invalid lifetime fee or byte budget')
-    row = dict(packet='resident-role-publication-v1.packet', outpoint='ordinary-policy', assignment=duty['authorityId'])
+    roots = [point]
+    token = 'resident-role-publication-v1.packet'
+    if split is not None:
+        # The original 100 MSK float is spent once, before a new delegation.
+        # Its children must already be checked on the selected ledger.
+        roots, amount = split_sources(source, split, fee_cap)
+        require(fee_cap*actions < amount, 'seat source cannot cover the original action budget')
+        amount = split['transaction']['outputs'][0]['value']
+        token = 'isolated-role-split-v4.packet'
+    row = dict(packet=token, outpoint='ordinary-policy', assignment=duty['authorityId'])
     fees = dict(genesis=terms['genesis'], maximum_fee_sompi=fee_cap, entries=[row])
 
     def string(value):
@@ -176,9 +185,51 @@ def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, 
                   payer=payer, change_recipient=payer, fee_plan=fee_id, maximum_actions=actions,
                   maximum_fee_per_action_sompi=fee_cap, maximum_total_fees_sompi=fee_cap*actions,
                   maximum_reserved_input_sompi=amount*actions, maximum_signed_bytes=bytes_per_action*actions,
-                  maximum_retry_bytes=5*bytes_per_action*actions, authorized_sources=[point],
+                  maximum_retry_bytes=5*bytes_per_action*actions, authorized_sources=roots,
                   service_income=None, confirmed_change=change)
     return fees, policy
+
+
+def split_sources(source, split, fee_cap):
+    """Inspect an accepted native self-split before issuing a new private mandate.
+
+    Caller supplies the native transaction with its verified ID and the four
+    pinned acceptance reads, including the spent input first. Check local
+    reservation journals and pending spends separately before signing.
+    """
+    from smol_admission_carriers import point
+    tx, reads = split['transaction'], split['reads']
+    txid = tx['verboseData']['transactionId']
+    outputs = tx['outputs']
+    total = source['utxoEntry']['amount']
+    script = source['utxoEntry']['scriptPublicKey']
+    require(any(tb.digest(txid, 64)) and txid != source['outpoint']['transactionId']
+            and tx['subnetworkId'] == '00'*20 and tx['payload'] == ''
+            and len(tx['inputs']) == 1 and tx['inputs'][0]['previousOutpoint'] == source['outpoint']
+            and 2 <= len(outputs) <= 64 and all(o['scriptPublicKey'] == script for o in outputs),
+            'expected isolated fee float self-split')
+    fee = total - sum(tb.uint(o['value']) for o in outputs)
+    per, extra = divmod(total-fee, len(outputs))
+    require(0 < fee <= fee_cap and per > 0 and [o['value'] for o in outputs] == [per+extra]+[per]*(len(outputs)-1),
+            'unexpected split values or fee')
+    roots = [dict(transactionId=txid, index=i) for i in range(len(outputs))]
+    require(len(reads) == 4 and any(tb.digest(split['selected'], 64)), 'missing private split observations')
+    observed = []
+    for r in reads:
+        coins = r['outpoints']
+        require(r['available'] is True and r['sink'] == split['selected']
+                and tb.uint(r['virtualDaa']) == tb.uint(split['virtualDaa'])
+                and [c['outpoint'] for c in coins] == [point(source['outpoint'])]+[point(p) for p in roots]
+                and coins[0]['present'] is False, 'different split point or live original input')
+        for output, coin in zip(outputs, coins[1:], strict=True):
+            require(coin['present'] is True and coin['isCoinbase'] is False
+                    and tb.uint(coin['amount']) == output['value']
+                    and tb.uint(coin['blockDaaScore']) <= split['virtualDaa']
+                    and format(tb.uint(coin['scriptVersion'], 16), '04x')+coin['scriptHex'] == script,
+                    'unavailable or mismatched split output')
+        observed.append(coins)
+    require(observed.count(observed[0]) == 4, 'split outputs differ across private peers')
+    return roots, per
 
 
 def intact_premine(manifest, installed, rows):

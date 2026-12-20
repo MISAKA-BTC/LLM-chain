@@ -43,6 +43,7 @@ pub(super) struct Fees {
     minimal_review_policies: HashSet<Hash64>,
     minimal_miner_policies: HashSet<Hash64>,
     resident_mining_policies: HashSet<Hash64>,
+    split_role: bool,
     role_publication_policies: HashSet<Hash64>,
     v7_role_sources: HashMap<(Hash64, u16), HashSet<TransactionOutpoint>>,
     /// One bounded history scan per authorized fee entry, across role handovers.
@@ -130,6 +131,14 @@ impl Fees {
         if plan.entries.is_empty() {
             return Err(invalid("successor-only funding requires dedicated extension inputs"));
         }
+        use misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::ISOLATED_SPLIT_FEE_TOKEN;
+        let split_role = plan.entries.iter().any(|e| e.packet == ISOLATED_SPLIT_FEE_TOKEN);
+        if split_role {
+            plan.validate()?;
+            if v7.is_some() || !original_v7_inputs.is_empty() {
+                return Err(invalid("split ROLE cannot replace a generation reserve"));
+            }
+        }
         let plan_bytes = borsh::to_vec(&plan)?;
         let plan_id = autonomy_policy::plan_id(&plan_bytes);
         let mut inputs = HashSet::new();
@@ -155,7 +164,7 @@ impl Fees {
                     "minimal-review-resident-v2.packet" => &mut minimal_review_policies,
                     "minimal-miner-resident-v2.packet" => &mut minimal_miner_policies,
                     "resident-mining-group-v2.packet" => &mut resident_mining_policies,
-                    misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::DUTY_KEY_FEE_TOKEN => &mut role_publication_policies,
+                    ISOLATED_SPLIT_FEE_TOKEN | misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::DUTY_KEY_FEE_TOKEN => &mut role_publication_policies,
                     _ => return Err(invalid("unknown explicit resident funding purpose")),
                 };
                 if e.assignment == Hash64::default() || !policies.insert(e.assignment) {
@@ -198,6 +207,9 @@ impl Fees {
         }
         let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&custody.join("ready-fee.seed"))?);
         let policy = autonomy_policy::Policy::open(journal, genesis, plan_id, &payer.verification_key)?;
+        if split_role && !policy.as_ref().is_some_and(|p| p.has_split_sources()) {
+            return Err(invalid("split ROLE requires contiguous outputs of one payer transaction and change authority"));
+        }
         if !original_v7_inputs.is_empty() && v7_role_sources.is_empty() {
             return Err(invalid("appended v7 publication has no dedicated generation inputs"));
         }
@@ -231,6 +243,7 @@ impl Fees {
             minimal_review_policies,
             minimal_miner_policies,
             resident_mining_policies,
+            split_role,
             role_publication_policies,
             v7_role_sources,
             original_v7_inputs,
@@ -569,7 +582,7 @@ impl Exchange {
                     &fees.payer.verification_key,&authority,&entry,payload.clone(),fees.cap).map_err(io::Error::other)?;
                 (point,entry,SourceClass::NativeOriginalReservation,prepared)
             }else{
-                let cost = PacketCost { payload, fee_cap: fees.cap, pending_input, pending_storage };
+                let cost = PacketCost { payload, fee_cap: fees.cap, pending_input, pending_storage, seat_source: None };
                 let Some((point,entry,class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,cost,
                     &|point|conflicts(index, point)||protected.contains(&point)||used.contains(&point)||plan.original.as_ref().is_some_and(|p|p.response_inputs.contains(&point)))? else{return Ok(false)};
                 let (prepared, quote) = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
@@ -1000,6 +1013,11 @@ impl Exchange {
         has_archive: bool,
     ) -> io::Result<()> {
         let policy = self.fees.as_ref().and_then(|fees| fees.policy.as_ref());
+        if self.fees.as_ref().is_some_and(|fees| fees.split_role)
+            && !self.duty_keys.as_ref().is_some_and(|worker| worker.isolated_generation())
+        {
+            return Err(invalid("split ROLE funding is only available to an isolated v4 Holder"));
+        }
         if let Some(worker) = self.duty_keys.as_ref().filter(|w| w.staged_duty()) {
             let fees = self.fees.as_ref().ok_or_else(|| invalid("ordinary Testnet12 duty lacks common-fees.json"))?;
             worker.check_staged_funding(&fees.role_publication_policies, !fees.v7_role_sources.is_empty(),
