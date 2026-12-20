@@ -2131,6 +2131,9 @@ pub struct PalwStateParamsV2 {
     /// preset, and validation refuses both armed.
     #[borsh(skip)]
     bond_budget: Option<crate::palw_bond_budget_v1::PalwBondBudgetMirrorV1>,
+    /// Runtime mirror of the genesis-only schedule. Legacy state bytes do not change.
+    #[borsh(skip)]
+    pub(crate) first_lead_policy: Option<crate::palw_bond_budget_v1::first_lead::Policy>,
     /// **ADR-0176 amendment (ユーザー判断 2026-10-15: bond式の再設計): `Params::palw_bond_formula_v2`, mirrored by
     /// `Params::sync_palw_bond_formula_v2`.** `None` on every shipped preset; validation refuses it armed.
     #[borsh(skip)]
@@ -16293,6 +16296,19 @@ fn apply_palw_transition_v7_inner(
         Some(Qf1TerminalUpdate::Moe3Award(award)) => (Some(award), None),
         other => (None, other),
     };
+    if extras.autonomous_genesis_models.is_some() {
+        use crate::palw_tb1::mad2_admission::control::Action;
+        let prohibited = match &private_qf1_court {
+            Some(Qf1TerminalUpdate::RetirementReview(_) | Qf1TerminalUpdate::ModelRetirement(_)
+                | Qf1TerminalUpdate::ModelRotation(_) | Qf1TerminalUpdate::Moe3ServicePlan(_)) => true,
+            Some(Qf1TerminalUpdate::ModelSafety(control)) => !matches!(control.control.action, Action::Stop { .. }),
+            Some(Qf1TerminalUpdate::CommonAuthority { genesis_models, .. }) => !genesis_models.is_empty(),
+            _ => false,
+        };
+        if prohibited {
+            return Err(PalwStateV2Error::DeltaMismatch("decision outside autonomous model authority"));
+        }
+    }
     let mut retirement_witness = None;
     let (review, retirement, private_qf1_court) = match private_qf1_court {
         Some(Qf1TerminalUpdate::RetirementReview(case)) if extras.private_common_admission => (Some(*case), None, None),
@@ -16318,6 +16334,11 @@ fn apply_palw_transition_v7_inner(
         review,
         retirement,
     )?;
+    // Classes from the authenticated genesis object list now exist. Install
+    // their markets exactly once, including when the first active DAA is skipped.
+    if let Some(models) = &extras.autonomous_genesis_models {
+        common_admission::activate_genesis_models(&mut builder, parent, ctx, models)?;
+    }
     mad2_first::fold(&mut builder, parent, ctx, extras.mad2_first_activation)?;
     if let Some(step) = extras.pq_t12_step {
         if let Some(row) = step.insertion(parent, ctx, extras.pq_authority_profile).map_err(PalwStateV2Error::DeltaMismatch)? {
@@ -22143,6 +22164,9 @@ pub struct PalwTransitionExtrasV1 {
     /// taken under it. A public fence uses its own height, so a reservation bound
     /// before the fence stays on the ordinary exposure ledger.
     pub common_admission_from_daa: Option<u64>,
+    /// Only an active, genesis-bound autonomous governance card supplies
+    /// this immutable roster. Never sourced from a transaction or RPC.
+    pub autonomous_genesis_models: Option<std::sync::Arc<Vec<(Hash64, Hash64)>>>,
     pub model_review_limit_daa: Option<u64>,
     pub model_evidence_window_daa: Option<u64>,
     pub common_admission_kernel: Option<Hash64>,

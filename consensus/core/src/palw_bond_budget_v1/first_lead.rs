@@ -1,7 +1,7 @@
 //! RFC-0012 §3.2. One non-transferable first opportunity per model.
 //! The authenticated activation/migration must supply the immutable plan,
-//! including the historical first identity. No private or public preset
-//! currently supplies plans. A CLI quote is never a plan.
+//! including the historical first identity. Only a fresh, authenticated
+//! genesis card can enable this variant. A CLI quote is never a plan.
 
 use super::*;
 
@@ -30,9 +30,9 @@ pub(super) fn is_record(row: &PalwModelBudgetRowV1) -> bool {
     row.reserved_sompi == MARKER && row.capital >= ORDINARY
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Rule<'a> {
-    pub plans: &'a [Plan],
+#[derive(Debug, Clone)]
+pub(crate) struct Rule {
+    pub plans: Vec<Plan>,
     pub epoch: u64,
     pub first_blocks: u64,
     pub first_reward: u64,
@@ -40,14 +40,10 @@ pub(crate) struct Rule<'a> {
     pub total_reward: u64,
 }
 
-// A rule must bind ALL simultaneous activations and historical exclusions.
-// Public constants, migration and payout checks are pending acceptance.
-pub(crate) fn approved_rule(_params: &crate::palw_state_v2::PalwStateParamsV2, _now: u64) -> Option<Rule<'static>> {
-    None
-}
-pub(crate) fn approved_plans(params: &crate::palw_state_v2::PalwStateParamsV2, now: u64) -> &'static [Plan] {
-    approved_rule(params, now).map_or(&[], |r| r.plans)
-}
+#[path = "first_lead_policy.rs"]
+mod policy;
+pub use policy::Policy;
+pub(crate) use policy::{approved_rule, selected_plan};
 
 fn split_key() -> Hash64 {
     keyed64(b"misaka-palw/bond-budget/first-lead-split/v1", &[])
@@ -84,7 +80,7 @@ fn split(b: &PalwBondBudgetStateV1, epoch: u64, blocks: bool) -> Option<(u64, u6
     Some((total, first))
 }
 
-impl Rule<'_> {
+impl Rule {
     pub(crate) fn apply(
         &self,
         b: &mut PalwBondBudgetStateV1,
@@ -115,7 +111,7 @@ impl Rule<'_> {
             reserved_sompi: MARKER,
             weight: PalwAllocationWeightV1::from_le_bytes(bytes),
         };
-        let mut ordered = self.plans.to_vec();
+        let mut ordered: Vec<_> = self.plans.iter().collect();
         ordered.sort_by_key(|p| (p.market_position, p.model));
         let mut seen = std::collections::BTreeSet::new();
         let mut bound_keys = std::collections::BTreeSet::new();
@@ -124,7 +120,7 @@ impl Rule<'_> {
         let mut candidates = vec![];
         let mut release = vec![];
         // Reconstruct outstanding debits before ranking NEW candidates.
-        for p in &ordered {
+        for p in ordered {
             if !seen.insert(p.model) || p.first_id == Hash64::default() || p.reward_sompi == 0 || p.owner_epoch > e.index {
                 return Err("invalid first Lead identity");
             }
@@ -184,9 +180,11 @@ impl Rule<'_> {
 }
 
 impl Plan {
-    fn key(&self) -> Hash64 {
+    fn key(&self) -> Hash64 { Self::model_key(self.model) }
+
+    fn model_key(model: Hash64) -> Hash64 {
         // Never key the tombstone by epoch, assignment or mutable identity.
-        keyed64(b"misaka-palw/bond-budget/first-lead/v1", &[self.model.as_byte_slice()])
+        keyed64(b"misaka-palw/bond-budget/first-lead/v1", &[model.as_byte_slice()])
     }
 
     fn row(&self, status: u128) -> PalwModelBudgetRowV1 {
@@ -306,8 +304,63 @@ mod tests {
         }
     }
 
-    fn rule(plans: &[Plan]) -> Rule<'_> {
-        Rule { plans, epoch: 2, first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1, first_reward: 10, total_reward: 100 }
+    fn card(m: &PalwBondBudgetMirrorV1) -> Policy {
+        Policy {
+            activation: 0, epoch_daa: 720, epoch_reward_limit: 100, dedicated_leads: 1,
+            dedicated_reward: 10, lead_reward: 5, lifetime_daa: 20, budget_digest: m.policy.digest(),
+        }
+    }
+
+    #[test]
+    fn genesis_schedule_rejects_inconsistent_split_boundary_and_unknown_history() {
+        let (m, b, _) = setup();
+        let c = card(&m);
+        let bytes = c.genesis_trailer().unwrap();
+        assert_eq!(Policy::read(&bytes), Some(c));
+        assert!(Policy::read(&bytes[1..]).is_none());
+        assert!(c.derive(&m, &b, 1440, |_| None).is_err());
+        assert!(c.derive(&m, &b, 2160, |_| Some(0)).is_err());
+        for bad in [
+            Policy { activation: 1, ..c }, Policy { budget_digest: h(0), ..c },
+            Policy { dedicated_leads: 720, ..c }, Policy { dedicated_reward: 101, ..c },
+            Policy { lifetime_daa: 721, ..c }, Policy { lead_reward: 0, ..c },
+        ] {
+            assert!(bad.validate(&m).is_err());
+        }
+    }
+
+    #[test]
+    fn ledger_first_lead_uses_all_rows_stable_market_rank_and_original_epoch() {
+        let (m, mut b, _) = setup();
+        let c = card(&m);
+        let positions = |model| Some(u64::from(model == h(1)));
+        let rule = c.derive(&m, &b, 1441, positions).unwrap();
+        assert_eq!(rule.plans.len(), 2);
+        let second = *rule.plans.iter().find(|p| p.model == h(2)).unwrap();
+        let first = *rule.plans.iter().find(|p| p.model == h(1)).unwrap();
+        let initial = b.clone();
+        let mut journal = vec![];
+        rule.apply(&mut b, &m, 1441, |_| true, &mut journal).unwrap();
+        assert!(second.held(&b, 1459));
+        assert_eq!(first.decision(&b), Some("blocks"));
+        let mut rolled_back = b.clone();
+        replay(&mut rolled_back, &journal, true);
+        assert_eq!(rolled_back, initial);
+        let changed = c.derive(&m, &b, 1442, |_| Some(0)).unwrap();
+        assert!(changed.apply(&mut b, &m, 1442, |_| true, &mut vec![]).is_err());
+        let expired = c.derive(&m, &b, 1460, positions).unwrap();
+        expired.apply(&mut b, &m, 1460, |_| true, &mut vec![]).unwrap();
+        assert_eq!(second.decision(&b), Some("expired"));
+        b.roll_epoch_v3(m.allocation_at(2160).unwrap(), 3, 2160, |_| (14000, true), &BTreeMap::new(), |_, a| a, &mut vec![]);
+        let next = c.derive(&m, &b, 2160, positions).unwrap();
+        assert_eq!(next.plans, rule.plans);
+        next.apply(&mut b, &m, 2160, |_| true, &mut vec![]).unwrap();
+        assert_eq!(second.decision(&b), Some("expired"));
+        assert_eq!(first.decision(&b), Some("blocks"));
+    }
+
+    fn rule(plans: &[Plan]) -> Rule {
+        Rule { plans: plans.to_vec(), epoch: 2, first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1, first_reward: 10, total_reward: 100 }
     }
     #[test]
     fn simultaneous_activation_with_zero_accrual_and_independent_pools() {

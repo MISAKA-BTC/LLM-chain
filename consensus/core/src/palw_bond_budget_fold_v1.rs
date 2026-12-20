@@ -1090,8 +1090,8 @@ impl TransitionBuilder<'_> {
             }
         };
         let candidate = model.filter(|_| origin == PalwBudgetOriginV1::Attempt && !native_unreduced_reward)
-            .and_then(|m| first_lead::approved_plans(self.params, ctx.daa_score).iter()
-                .find(|p| p.model == m).copied());
+            .map(|m| first_lead::selected_plan(self.params, &self.state, budget, ctx.daa_score, m))
+            .transpose().map_err(PalwStateV2Error::InvalidParams)?.flatten();
         let first_lead = candidate.filter(|p| p.matches(budget, ctx.daa_score, ask));
         let reservation = if first_lead.is_some() {
             // A dedicated grant was reserved at allocation activation. The
@@ -2621,7 +2621,10 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
         let carve = builder.params.worker_carve_at(ctx.subsidy, builder.extras.escrow_carve);
         let model_rows = builder.state.bond_budget.as_ref().map_or(0, |b| b.models.len());
         builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows), |budget, _, j| budget.accrue(carve, j))?;
-        if let Some(rule) = first_lead::approved_rule(builder.params, now) {
+        let rule = builder.state.bond_budget.as_ref()
+            .map(|book| first_lead::approved_rule(builder.params, &builder.state, book, now))
+            .transpose().map_err(PalwStateV2Error::InvalidParams)?.flatten();
+        if let Some(rule) = rule {
             let cut = builder.extras.current_protocol_cut;
             builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows.saturating_add(rule.plans.len()).saturating_add(1)), |budget, state, j| {
                 rule.apply(budget, &mirror, now, |m| state.model_mining_authorized_at_cut(m, now, cut), j)

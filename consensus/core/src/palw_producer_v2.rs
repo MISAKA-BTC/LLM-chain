@@ -38,7 +38,9 @@ pub fn palw_lead_model_opportunity_v1(
     let model = state.artifact_line_of_root(class, artifact, ownership_active).unwrap_or(*class);
     // This is only the block-unit test. The fold checks the actual price,
     // regular attempt, eligibility, liability and unspent grant again.
-    if crate::palw_bond_budget_v1::first_lead::approved_plans(params, candidate_daa).iter().any(|p| {
+    if crate::palw_bond_budget_v1::first_lead::selected_plan(params, state, budget, candidate_daa, model)
+        .map_err(|_| crate::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity)?
+        .is_some_and(|p| {
         p.model == model && p.held(budget, candidate_daa) && mirror.allocation_epoch_at(candidate_daa) == Some(p.owner_epoch)
     }) {
         return Ok(());

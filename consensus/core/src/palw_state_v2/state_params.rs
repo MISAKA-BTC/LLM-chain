@@ -169,6 +169,7 @@ impl PalwStateParamsV2 {
             palw_claim_challenge_v2: None,
             palw_claim_compact_v4: None,
             bond_budget: None,
+            first_lead_policy: None,
             bond_formula_v2: None,
             reporter_income_from_daa: None,
             material_income_from_daa: None,
