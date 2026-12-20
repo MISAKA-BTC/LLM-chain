@@ -1062,7 +1062,7 @@ pub(crate) fn award_service_key(claim: &[u8]) -> Vec<u8> {
     row(AWARD_SERVICE, claim)
 }
 
-fn service_key(policy: Hash64, period: u64) -> Vec<u8> {
+pub(in crate::palw_state_v2) fn service_key(policy: Hash64, period: u64) -> Vec<u8> {
     row(SERVICE, &[policy.as_byte_slice().as_slice(), &period.to_be_bytes()].concat())
 }
 

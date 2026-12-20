@@ -6938,8 +6938,8 @@ impl ConsensusApi for Consensus {
                         "payloadPins": state.fast_payload_pins(claim)?,
                     }).to_string()))));
                 }
-                let settled = finalized.qf1_archive_release(claim).map_err(std::io::Error::other)?;
-                let current = state.qf1_archive_release(claim).map_err(std::io::Error::other)?;
+                let settled = finalized.qf1_archive_release_with_params(claim, Some(&self.config.params)).map_err(std::io::Error::other)?;
+                let current = state.qf1_archive_release_with_params(claim, Some(&self.config.params)).map_err(std::io::Error::other)?;
                 let retention = state.gc2_trace_retention(claim, point.daa_score)?;
                 let confirmed_retention = finalized.last_point()
                     .map(|p| finalized.gc2_trace_retention(claim, p.daa_score)).transpose()?.flatten();

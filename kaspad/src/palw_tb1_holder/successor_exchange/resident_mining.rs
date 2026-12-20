@@ -200,7 +200,16 @@ impl Worker{
             ||cfg.maximum_tracked_claims>256||(cfg.purposes.contains(&Purpose::WorkFault)&&cfg.maximum_tracked_claims==0){
             return Err(invalid("resident mining publication lacks exact profile, finite original leases or budgets"));
         }
-        if std::env::var_os("MISAKA_HEARTBEAT_MAD2_PACKET").map(PathBuf::from).as_deref()!=Some(root.join(&cfg.packet_name).as_path()){
+        let resident = crate::palw_heartbeat_miner::resident_mailbox();
+        let operator = std::env::var_os("MISAKA_HEARTBEAT_MAD2_PACKET").map(PathBuf::from);
+        if let Some(path) = resident.as_deref() {
+            let legacy = operator.clone().or_else(|| std::env::var_os("MISAKA_T12_HEARTBEAT_MAD2_PACKET").map(PathBuf::from));
+            if legacy.as_deref().is_some_and(|other| crate::palw_heartbeat_miner::same_mailbox(path, other)) {
+                return Err(invalid("resident and governance publication journals overlap"));
+            }
+        }
+        let path = resident.or(operator);
+        if path.as_deref()!=Some(root.join(&cfg.packet_name).as_path()){
             return Err(invalid("resident group publisher requires the same explicitly configured heartbeat packet path"));
         }
         if bounded_packet(&root.join("minimal-original-producer-v2.json"),8<<20)?.is_some(){

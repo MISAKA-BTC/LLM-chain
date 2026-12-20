@@ -3381,6 +3381,14 @@ impl PalwChainStateV2 {
     /// Strong, positive release witness for operator-managed local journals.
     /// A missing Original, an unsettled award or a still queued sweep keeps all copies.
     pub fn qf1_archive_release(&self, claim: Hash64) -> Result<Option<(Hash64, Hash64)>, PalwStateV2Error> {
+        self.qf1_archive_release_with_params(claim, None)
+    }
+
+    /// Both the finalized and selected reader must independently establish
+    /// disposition at the original funding cut. No changes to the fast path.
+    pub fn qf1_archive_release_with_params(
+        &self, claim: Hash64, params: Option<&crate::config::params::Params>,
+    ) -> Result<Option<(Hash64, Hash64)>, PalwStateV2Error> {
         let (Some(point), Some((original, _)), Some(clock), Some(award), Some(route)) = (
             self.last_point(), self.qf1_original_receipt(claim), self.qf1_deadlines(claim),
             self.moe3_award_receipt(claim), self.kernel_route.as_ref(),
@@ -3390,7 +3398,7 @@ impl PalwChainStateV2 {
             .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid full-width Final owner"))? else { return Ok(None) };
         if self.fow1_public_final_receipt(&subject.as_bytes()).is_none_or(|r| r.claim != claim)
             || self.moe3_terminal_award(claim, &funding.attempt).as_ref() != Some(&award)
-            || (!award.bft_paid && award.bft != 0) || award.unallocated_cash != 0
+            || award.unallocated_cash != 0
             || self.moe3_due_service_debit().map_err(PalwStateV2Error::DeltaMismatch)?
                 .is_some_and(|debit| debit.reference.claim == claim) { return Ok(None); }
         let due = [MATERIAL_DUE.as_slice(), &clock.material_until.to_be_bytes(), claim.as_byte_slice()].concat();
@@ -3401,6 +3409,10 @@ impl PalwChainStateV2 {
             return Ok(None);
         }
         award.check_conservation().map_err(PalwStateV2Error::DeltaMismatch)?;
+        if !award.bft_paid && award.bft != 0 {
+            let Some(params) = params else { return Ok(None) };
+            if !self.unassigned_bft_retained(params, claim, &award, &funding)? { return Ok(None); }
+        }
         Ok(Some((original, award.block)))
     }
 
