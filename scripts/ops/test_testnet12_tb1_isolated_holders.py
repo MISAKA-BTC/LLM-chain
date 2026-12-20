@@ -1,0 +1,117 @@
+import json
+import struct
+from hashlib import sha256
+from unittest import TestCase
+
+import testnet12_tb1_isolated_holders as h
+
+tb = h.tb
+
+
+def material(i):
+    def key(n):
+        raw = bytes([n])*h.KEY_WIDTH
+        return raw.hex(), tb.hash_bytes('MISAKA/TB1/common-role/channel-key/v2', raw).hex()
+    signing, endpoint = key(i*4+1)
+    channels = []
+    for offset, purpose in enumerate(('EXEC', 'PANEL', 'ROLE'), 2):
+        public, commitment = key(i*4+offset)
+        channels.append(dict(purpose=purpose, publicKeyHex=public, commitment=commitment))
+    return dict(algorithm='ML-DSA-87', signingKeyHex=signing, endpointKey=endpoint, channels=channels)
+
+
+class HolderTest(TestCase):
+    def setUp(self):
+        plan = bytes(64 + 4*h.KEY_WIDTH) + struct.pack('<11Q', 4,6,8,10,12,16,18,24,28,30,36)
+        wire = b'MSKPDV02' + bytes(h.PLAN_START-8) + plan + bytes(h.KEY_WIDTH)
+        self.wire = wire + b''.join(bytes([i+100])*h.KEY_WIDTH for i in range(16))
+        self.before = dict(network='devnet-1', genesis='01'*64, recoveryDaa=40, bondCount=8,
+                           predecessorPlan=tb.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', plan).hex(),
+                           capacityPolicy=tb.ADOPTED_STAGE_POLICY_ID, manifestSha256=sha256(self.wire).hexdigest(),
+                           shortCourtProfile=False, build=dict(privateIntegrationConfig=True),
+                           consensusParamsId='02'*32, consensusScheduleId='03'*32, premineTxid='04'*64)
+        self.previous = dict(self.before, predecessorParamsId='05'*32)
+        trial = json.loads((h.isolated.gen.preview.E/'tb1-calendar-1220.json').read_bytes())['trials']['early']
+        rules = h.isolated.descriptor(self.before, self.before['manifestSha256'], trial, 141)
+        generation = dict(rules=rules, id=tb.generation_rule_id(rules),
+                          inputSha256=sha256(h.isolated.canonical(rules)).hexdigest())
+        self.after = dict(self.before, tb1Generation=generation, consensusParamsId='06'*32, consensusScheduleId='07'*32)
+        self.materials = {i: material(i) for i in [7, 0, 3, 4]}
+        seats, _ = h.roster(self.wire, self.before, self.materials)
+        suite = '08'*64
+        self.role = bytes.fromhex(suite+generation['id']) + struct.pack('<4QI', 509, 877, 1021, 100, 3300)
+        panel = tb.hash_bytes('MISAKA/private/TB1/PANEL/stake-ticket/full-replay/v1', bytes([0,0,0,1])).hex()
+        commitment = tb.hash_bytes('MISAKA/TB1/common-role/terms/v1', self.role).hex()
+        rounds = {name: dict(vssAndFreezeBlue=row, releaseFromDaa=141+lo, deadlineExclusiveDaa=141+hi,
+                             freezePolicy=policy)
+                  for name, row, (lo, hi), policy in zip(('EXEC','PANEL','ROLE'), trial['initial'],
+                                                          trial['windows'], ('09'*64,panel,commitment), strict=True)}
+        self.proposal = dict(ruleset=dict(baseConsensusParamsId='05'*32, initialRecoveryActivationDaa=40,
+                                          commonRolesActivationDaa=40, stagePolicyId=tb.ADOPTED_STAGE_POLICY_ID),
+                             stableAnchor='01'*64, validFromDaa=141, deadlineExclusiveDaa=157, suite=suite,
+                             seats=seats, rounds=rounds, serviceFromDaa=157, serviceUntilExclusive=509,
+                             evidenceUntilExclusive=653, exposureSompi=100, maxCandidates=3300)
+
+    def prepare(self):
+        return h.prepare(self.wire, self.before, self.after, self.previous, self.materials, self.proposal, self.role)
+
+    def test_binds_four_distinct_keys_and_one_identical_native_assignment(self):
+        rows = self.prepare()
+        self.assertEqual(list(rows), [s['index'] for s in self.proposal['seats']])
+        self.assertEqual(len({t['initial_assignment'] for t in rows.values()}), 1)
+        self.assertEqual(len({t['initial_authority'] for t in rows.values()}), 1)
+        self.assertEqual(len({t['worker'] for t in rows.values()}), 4)
+        for t in rows.values():
+            self.assertEqual((t['version'], t['maximum_bindings'], t['maximum_successor_generations']), (4, 3, 3))
+            self.assertEqual((t['expires_daa'], t['drain_until_daa']), (1613, 1757))
+            self.assertEqual(t['maximum_signed_bytes'], 3*34436)
+        self.materials[4] = material(1)
+        revised = self.prepare()
+        self.assertEqual(rows[7]['initial_assignment'], revised[7]['initial_assignment'])
+        self.assertNotEqual(rows[7]['initial_authority'], revised[7]['initial_authority'])
+
+    def test_refuses_changes_to_owners_or_predecessor(self):
+        old = self.wire
+        self.wire = old[:-1]+b'X'
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.wire = old
+        self.previous['consensusScheduleId'] = '41'*32
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_rejects_reordered_roster_duplicate_channels_and_expiry_change(self):
+        self.proposal['seats'].reverse()
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.proposal['seats'].reverse()
+        self.materials[3] = self.materials[0]
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.materials[3] = material(3)
+        self.proposal['serviceUntilExclusive'] += 1
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_earlier_or_public_contract_rejected(self):
+        self.proposal['validFromDaa'] = 140
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.proposal['validFromDaa'] = 141
+        self.before['genesis'] = tb.GENESIS
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_four_loopback_routes_and_managed_roots_without_fee_permissions(self):
+        ports = {i: 35000+i for i in self.materials}
+        def settings():
+            return h.local_settings(self.wire, self.before, self.materials, ports, total=8, live=2, payload=4096)
+        for i, row in settings().items():
+            self.assertEqual(set(row), {'successor-peers.json', 'managed-court-archives-v1.json'})
+            routes = row['successor-peers.json']
+            self.assertEqual(routes['listen'], '127.0.0.1:'+str(ports[i]))
+            self.assertEqual(routes['endpoints'][self.materials[i]['endpointKey']], routes['listen'])
+            self.assertEqual(len(routes['endpoints']), 4)
+        ports[0] = ports[4]
+        with self.assertRaises(ValueError):
+            settings()

@@ -10,23 +10,10 @@ import testnet12_tb1_native_preview as preview
 from testnet12_tb1_rc3_room import repeat_scores, intake, stage_rates
 from testnet12_public_fence_preflight import require
 
+rule_id = preview.recovery.generation_rule_id
 tb = preview.recovery
 PURPOSES = ("EXEC", "PANEL", "ROLE")
 DECISION_BYTES = 1 + 4 + 8 + 64 + 4 + 3 * 64 + 1 + 400
-
-
-def rule_id(rules):
-    tb.fields(rules, "prior_params prior_schedule genesis activation_daa blue_after_result daa_after_start max_shift")
-    cuts, windows = rules["blue_after_result"], rules["daa_after_start"]
-    require(len(cuts) == len(windows) == 3 and tb.uint(rules["max_shift"], 8) <= 15
-            and all(len(row) == 6 and row[0] >= 8 and all(a < b for a, b in zip(row, row[1:])) for row in cuts)
-            and cuts[0][-1] >= max(cuts[0][4], cuts[1][4])+2 and cuts[0][-1]+9 <= cuts[1][-1] < cuts[2][-1]
-            and all(len(row) == 2 and 0 < row[0] < row[1] for row in windows)
-            and windows[0][1] <= windows[1][0] and windows[1][1] <= windows[2][0], "invalid generation envelope")
-    prior = tb.digest(rules["prior_params"], 32) + tb.digest(rules["prior_schedule"], 32) + tb.digest(rules["genesis"], 64)
-    values = [rules["activation_daa"], *(n for row in cuts+windows for n in row)]
-    wire = prior + struct.pack("<25QB", *map(tb.uint, values), rules["max_shift"])
-    return tb.hash_bytes("MISAKA/TB1/selected-generation/rules/v1", wire).hex()
 
 
 def review(proposal, terms, rules, identity, profile, *, indexed):

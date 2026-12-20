@@ -17,6 +17,7 @@ import subprocess
 
 from misaka_wrpc_json import WsRpc
 from paid_autonomous_four import (
+    check_generation_argv, check_generation_metadata, generation_pin,
     check_role_release_argv, check_role_release_metadata, checked_file, observation_indices, prepare, read, role_release_pin,
 )
 from paid_cycle_capacity import analyze as analyze_cycle_capacity
@@ -71,8 +72,10 @@ def inspect_candidate(candidate):
     params = candidate['profile']
     require(len(params) == 4 and params[0] == 'devnet-1' and sha256_file(Path(params[1])) == params[2], 'paid profile mismatch')
     role_args, role_metadata = role_release_pin(candidate.get('roleReleaseV2'), candidate['genesis'])
-    native = json.loads(subprocess.check_output([node, '--print-paid-devnet-genesis', *params, *role_args], timeout=90))
+    generation_args, generation_metadata = generation_pin(candidate.get('tb1Generation'), candidate['genesis'])
+    native = json.loads(subprocess.check_output([node, '--print-paid-devnet-genesis', *params, *role_args, *generation_args], timeout=90))
     check_role_release_metadata(native, role_metadata)
+    check_generation_metadata(native, generation_metadata)
     require(native['network'] == params[0] and native['manifestSha256'] == params[2] and native['genesis'] == candidate['genesis']
             and native['consensusParamsId'] == candidate['params'] and native['consensusScheduleId'] == candidate['schedule']
             and native['build']['sourceCommit'] == commit and native['build']['privateIntegrationConfig'] is True, 'native candidate pins differ')
@@ -495,17 +498,21 @@ def distinct_paths(paths, label):
 
 def configured_nodes(run, candidate=None):
     topology=read(run/'local-nodes.json')
+    generation = topology.get('tb1Generation')
+    generation_args, _ = generation_pin(generation, None if candidate is None else candidate['genesis'])
     role_pin=topology.get('roleReleaseV2')
     if candidate is not None:
         require(candidate.get('roleReleaseV2')==role_pin, 'candidate and configured topology ROLE release pins differ')
-        if role_pin is not None:
+        require(candidate.get('tb1Generation') == generation, 'candidate and topology TB1 generation pins differ')
+        if role_pin is not None or generation is not None:
             require(topology.get('profile')==candidate['profile'], 'candidate and configured topology base profiles differ')
     role_args,_=role_release_pin(role_pin, None if candidate is None else candidate['genesis'])
     nodes=topology['node']
     require(isinstance(nodes,list) and len(nodes) in (4,8), 'expected four or eight configured candidate nodes')
     for node in nodes:
         check_role_release_argv(node['argv'], role_args)
-        if role_args:
+        check_generation_argv(node['argv'], generation_args)
+        if role_args or generation_args:
             require(node['argv'][:5]==['--paid-devnet-node', *topology['profile']],
                     'configured node does not select the pinned base profile')
     ports=[integer(node['ports']['json'],'RPC port',1) for node in nodes]
@@ -1090,12 +1097,13 @@ def inspect_launch(manifest_path,candidate):
     launch=read(manifest_path)
     require(launch['sourceCommit']==candidate['sourceCommit'] and launch['nodeBinary']==candidate['nodeBinary']
             and launch['workerBinary']==candidate['cliBinary'],'worker and node differ from candidate')
+    require(launch.get('tb1Generation') == candidate.get('tb1Generation'), 'launch and candidate TB1 generation pins differ')
     require(launch.get('roleReleaseV2')==candidate.get('roleReleaseV2'), 'launch and candidate ROLE release pins differ')
     inspections=[]
     pin,nodes,specs,workers,_,_=prepare(launch,authority_inspections=inspections)
     require(len(inspections)==len(workers),'validated native authority inspection count differs')
     require(pin['genesis']==candidate['genesis'],'launch genesis mismatch')
-    if candidate.get('roleReleaseV2') is not None:
+    if candidate.get('roleReleaseV2') is not None or candidate.get('tb1Generation') is not None:
         require(pin['manifestSha256']==candidate['profile'][2] and pin['consensusParamsId']==candidate['params']
                 and pin['consensusScheduleId']==candidate['schedule'], 'launch and candidate effective profiles differ')
     miners=[(w,argv) for w,argv in zip(launch['workers'],workers) if w['command']=='mine-paid-series']

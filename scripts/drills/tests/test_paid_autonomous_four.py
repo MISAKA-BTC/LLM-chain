@@ -68,12 +68,16 @@ class PaidFourFixture(unittest.TestCase):
             if '--print-paid-devnet-genesis' in cmd:
                 if 'roleReleaseV2' in self.manifest:
                     role = self.manifest['roleReleaseV2']
-                    self.assertEqual(cmd[-3:], [launch.ROLE_RELEASE_FLAG, role['path'], role['sha256']])
+                    pos = cmd.index(launch.ROLE_RELEASE_FLAG)
+                    self.assertEqual(cmd[pos:pos+3], [launch.ROLE_RELEASE_FLAG, role['path'], role['sha256']])
+                if 'tb1Generation' in self.manifest:
+                    gen = self.manifest['tb1Generation']
+                    self.assertEqual(cmd[-3:], [launch.GENERATION_FLAG, gen['path'], gen['sha256']])
                 return json.dumps(self.pin)
             if '--version' in cmd:
                 return 'misaka v1 ' + 'a' * 40
             if '--help' in cmd:
-                return '--paid-devnet-profile --common-role-release-v2'
+                return '--paid-devnet-profile --common-role-release-v2 --tb1-generation-rules'
             self.assertEqual(cmd[-1], '--inspect-authority')
             if 'mine-paid-series' in cmd:
                 jobs = launch.read(cmd[cmd.index('--manifest') + 1])['assignments']
@@ -275,6 +279,80 @@ class PaidFourFixture(unittest.TestCase):
         self.file(path, dict(pin, predecessor='8' * 128))
         with self.assertRaisesRegex(ValueError, 'selected successor'):
             launch.series_selectors(self.root / 'series', doc, self.root)
+
+    def generation_fixture(self):
+        rules = dict(genesis=self.pin['genesis'], prior_params='4'*64, prior_schedule='5'*64,
+                     activation_daa=141, max_shift=15,
+                     blue_after_result=[[321,385,409,433,457,474], [161,225,249,273,297,491],
+                                        [573,637,661,685,709,740]],
+                     daa_after_start=[[180,187],[188,196],[312,344]])
+        pin = self.file('generation.json', rules)
+        flags, metadata = launch.generation_pin(pin, self.pin['genesis'])
+        self.pin['tb1Generation'] = metadata
+        self.manifest['tb1Generation'] = pin
+        topology = launch.read(self.manifest['topology']['path'])
+        topology['tb1Generation'] = pin
+        for node in topology['node']:
+            node['argv'].extend(flags)
+        self.manifest['topology'] = self.file('nodes', topology)
+        return flags, topology
+
+    def test_spawn_preserves_arguments_and_isolates_shell_environment(self):
+        argv = [self.root / 'private node', '--appdir=one two']
+        env = dict(BASH_ENV='unexpected', ENV='unexpected', MISAKA_PAID_DEVNET_CLOCK='pin')
+        with patch.object(launch, 'node_stack_prefix', side_effect=[['mac-launcher'], []]), \
+                patch.object(launch.subprocess, 'Popen') as popen:
+            launch.spawn_node(argv, env)
+            popen.assert_called_once_with(['mac-launcher', *argv], env=dict(MISAKA_PAID_DEVNET_CLOCK='pin'))
+            launch.spawn_node(argv, env)
+            popen.assert_called_with(argv, env=env)
+        self.assertIn('BASH_ENV', env)
+
+    def test_generation_pins_every_node_worker_review_and_inspection(self):
+        role, _ = self.role_release_fixture()
+        flags, _ = self.generation_fixture()
+        _, _, specs, workers, _, review = self.prepare()
+        for argv in [*(spec[0] for spec in specs), *workers, review]:
+            for expected in [flags, role]:
+                self.assertEqual(argv.count(expected[0]), 1)
+                offset = argv.index(expected[0])
+                self.assertEqual(argv[offset:offset+3], expected)
+
+    def test_generation_argv_rejects_missing_extra_or_mixed_profiles(self):
+        flags, topology = self.generation_fixture()
+        argv = topology['node'][-1]['argv']
+        base = argv[:-3]
+        for extra in ([], flags*2, [flags[0]+'='+flags[1], flags[2]], flags+['--gc2-isolated-profile=x']):
+            argv[:] = base + extra
+            self.manifest['topology'] = self.file('nodes', topology)
+            with self.assertRaises(ValueError):
+                self.prepare()
+        argv[:] = base + flags
+        self.manifest['topology'] = self.file('nodes', topology)
+        self.manifest.pop('tb1Generation')
+        with self.assertRaisesRegex(ValueError, 'generation pins differ'):
+            self.prepare()
+        topology.pop('tb1Generation')
+        self.manifest['topology'] = self.file('nodes', topology)
+        with self.assertRaisesRegex(ValueError, 'node argv'):
+            self.prepare()
+
+    def test_generation_rejects_mismatched_native_rule_and_modified_file(self):
+        flags, _ = self.generation_fixture()
+        self.pin['tb1Generation']['id'] = '0'*128
+        with self.assertRaisesRegex(ValueError, 'generation metadata'):
+            self.prepare()
+        Path(flags[1]).write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'digest differs'):
+            self.prepare()
+
+    def test_generation_rejects_cross_network_and_excess_shift(self):
+        self.generation_fixture()
+        with self.assertRaisesRegex(ValueError, 'genesis'):
+            launch.generation_pin(self.manifest['tb1Generation'], '9'*128)
+        rules = self.pin['tb1Generation']['rules']
+        with self.assertRaisesRegex(ValueError, 'generation envelope'):
+            launch.generation_pin(self.file('invalid', dict(rules, max_shift=16)))
 
     def role_release_fixture(self):
         descriptor = dict(genesis=self.pin['genesis'], prior_params_id='4'*64,

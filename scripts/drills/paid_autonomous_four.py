@@ -18,6 +18,7 @@ from paid_rpc_delay import BuilderRpcDelay
 from paid_inference_timing import NonConsecutiveAwards, PaidInferenceTiming
 from protected_claim_observation import hash64, require, unsigned
 from rfc12_acceptance_observe import sha256_file
+from testnet12_role_recovery import node_stack_prefix
 
 
 def read(path):
@@ -32,6 +33,7 @@ def checked_file(entry):
 
 
 ROLE_RELEASE_FLAG = '--common-role-release-v2'
+GENERATION_FLAG = '--tb1-generation-rules'
 
 
 def role_release_pin(record, genesis=None):
@@ -60,16 +62,52 @@ def role_release_pin(record, genesis=None):
     return [ROLE_RELEASE_FLAG, str(path), record['sha256']], dict(descriptor=descriptor, inputSha256=record['sha256'])
 
 
+def generation_pin(record, genesis=None):
+    if record is None:
+        return [], None
+    from tb1_common_recovery_request import generation_rule_id
+    require(isinstance(record, dict) and set(record) == {'path', 'sha256'}
+            and isinstance(record['path'], str), 'expected one TB1 generation path and digest')
+    path = Path(record['path'])
+    require(path.is_absolute() and path == path.resolve(strict=True) and path.is_file()
+            and 0 < path.stat().st_size <= 4096, 'expected a bounded absolute TB1 generation file')
+    raw = path.read_bytes()
+    require(0 < len(raw) <= 4096 and hashlib.sha256(raw).hexdigest() == record['sha256'],
+            'TB1 generation descriptor digest differs')
+    rules = json.loads(raw)
+    rule_id = generation_rule_id(rules)
+    require((genesis is None or rules['genesis'] == genesis) and 0 < rules['activation_daa'] < (1 << 64) - 1,
+            'different TB1 generation genesis or activation')
+    return [GENERATION_FLAG, str(path), record['sha256']], dict(rules=rules, id=rule_id, inputSha256=record['sha256'])
+
+
+def check_generation_argv(argv, expected):
+    offsets = [i for i, arg in enumerate(argv) if arg.split('=', 1)[0] == GENERATION_FLAG]
+    require((not expected and not offsets)
+            or (expected and len(offsets) == 1 and offsets[0] >= 5 and argv[offsets[0]:offsets[0]+3] == expected),
+            'node argv omits or changes the TB1 generation rules')
+    if expected:
+        check_profile_selectors(argv)
+
+
+def check_generation_metadata(native, expected):
+    require(native.get('tb1Generation') == expected, 'native TB1 generation metadata differs')
+
+
+def check_profile_selectors(argv):
+    conflicting = {'--paid-devnet-node', '--print-paid-devnet-genesis', '--gc2-isolated-profile',
+                   '--gc2-capacity', '--minimal-gc2-activation', '--gc2-bootstrap-sources'}
+    require(not any(arg.split('=', 1)[0] in conflicting for arg in argv[5:]),
+            'node argv contains an additional profile selector')
+
+
 def check_role_release_argv(argv, role_args):
     offsets = [i for i, arg in enumerate(argv) if arg.split('=', 1)[0] == ROLE_RELEASE_FLAG]
     require((not role_args and not offsets)
             or (bool(role_args) and len(offsets) == 1 and argv[offsets[0]:offsets[0] + 3] == role_args),
             'node argv omits or changes the exact ROLE release pin')
     if role_args:
-        conflicting = {'--paid-devnet-node', '--print-paid-devnet-genesis', '--gc2-isolated-profile',
-                       '--gc2-capacity', '--minimal-gc2-activation', '--gc2-bootstrap-sources'}
-        require(not any(arg.split('=', 1)[0] in conflicting for arg in argv[5:]),
-                'node argv contains an additional profile selector')
+        check_profile_selectors(argv)
 
 
 def check_role_release_metadata(native, expected):
@@ -273,11 +311,15 @@ def prepare(manifest, *, authority_inspections=None):
     require(network == 'devnet-1' and sha256_file(wire) == digest == manifest['manifestSha256'], 'paid genesis pin differs')
     require(sha256_file(economics) == manifest['releaseProfileSha256'], 'release profile digest differs')
     require(topology.get('roleReleaseV2') == manifest.get('roleReleaseV2'), 'launch and topology ROLE release pins differ')
+    require(topology.get('tb1Generation') == manifest.get('tb1Generation'), 'launch and topology TB1 generation pins differ')
+    generation_args, generation_metadata = generation_pin(manifest.get('tb1Generation'), manifest['genesis'])
     role_args, role_metadata = role_release_pin(manifest.get('roleReleaseV2'), manifest['genesis'])
     for node in topology['node']:
         check_role_release_argv(node['argv'], role_args)
-    pin = json.loads(subprocess.check_output([exe, '--print-paid-devnet-genesis', *profile, *role_args], timeout=60))
+        check_generation_argv(node['argv'], generation_args)
+    pin = json.loads(subprocess.check_output([exe, '--print-paid-devnet-genesis', *profile, *role_args, *generation_args], timeout=60))
     check_role_release_metadata(pin, role_metadata)
+    check_generation_metadata(pin, generation_metadata)
     for key in ('network', 'manifestSha256', 'genesis', 'consensusParamsId', 'consensusScheduleId'):
         expected = network if key == 'network' else manifest[key]
         require(pin[key] == expected, f'node inspection differs for {key}')
@@ -340,7 +382,8 @@ def prepare(manifest, *, authority_inspections=None):
     version = subprocess.check_output([cli, '--version'], text=True, timeout=30).split()
     require(manifest['sourceCommit'] in version, 'worker build commit differs')
     help_text = subprocess.check_output([cli, '--help'], text=True, timeout=30)
-    require('--paid-devnet-profile' in help_text and (not role_args or ROLE_RELEASE_FLAG in help_text),
+    require('--paid-devnet-profile' in help_text and (not role_args or ROLE_RELEASE_FLAG in help_text)
+            and (not generation_args or GENERATION_FLAG in help_text),
             'worker lacks the pinned paid-devnet profile options')
     workers = []
     award_jobs = {}
@@ -395,7 +438,7 @@ def prepare(manifest, *, authority_inspections=None):
         seat = worker['node']
         require(type(seat) is int and 0 <= seat < len(nodes), 'worker needs a local node index')
         command = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[seat]['ports']['borsh']}",
-                   '--paid-devnet-profile', *profile[1:], *role_args, 'mining']
+                   '--paid-devnet-profile', *profile[1:], *role_args, *generation_args, 'mining']
         if worker['command'] == 'mine-paid-series':
             series, output, expected = series_workers[i]
             worker_jobs.append(expected)
@@ -493,7 +536,7 @@ def prepare(manifest, *, authority_inspections=None):
             reserved.add((hash64(tx), int(index)))
     require(independent_worker_funding(grants, reserved), 'authorized workers have conflicting carrier funding inputs')
     review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[observers[0]]['ports']['borsh']}",
-              '--paid-devnet-profile', *profile[1:], *role_args, 'mining', 'review-continuous-awards', '--peers',
+              '--paid-devnet-profile', *profile[1:], *role_args, *generation_args, 'mining', 'review-continuous-awards', '--peers',
               *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]
     pin['awardJobs'] = {str(i): dict(slot=job[1], model=models[job]) for i, job in award_jobs.items()}
     if decisions:
@@ -931,6 +974,15 @@ def current_reviews(observers, reviewed):
                 settlement='NOT_CHECKED', successor='NOT_CHECKED', cadence='NOT_CHECKED')
 
 
+def spawn_node(argv, env):
+    # Preserve the inspected node arguments, including paths with spaces. Only
+    # the Mac child needs a larger main stack, even with RUST_MIN_STACK set.
+    prefix = node_stack_prefix()
+    if prefix:
+        env = {k: v for k, v in env.items() if k not in ('BASH_ENV', 'ENV')}
+    return subprocess.Popen([*prefix, *argv], env=env)
+
+
 def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None, fresh=False, timing=None):
     observer_indices = observation_indices({'observation_nodes': pin.get('observationNodes', list(range(4)))}, len(nodes))
     observers = [nodes[index] for index in observer_indices]
@@ -984,7 +1036,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             healthy()
             if 'MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR' in env:
                 Path(env['MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR']).mkdir(mode=0o700, exist_ok=True)
-            children.append(subprocess.Popen(argv, env=env))
+            children.append(spawn_node(argv, env))
 
         def await_identity(index):
             node = nodes[index]

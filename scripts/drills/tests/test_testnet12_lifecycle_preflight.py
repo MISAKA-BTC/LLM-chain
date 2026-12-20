@@ -431,6 +431,34 @@ class CandidateFleet(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'native metadata differs'):
                     preflight.inspect_candidate(candidate)
 
+    def test_configured_nodes_preserve_pinned_generation_on_restart(self):
+        for count in (4, 8):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as t:
+                root = Path(t).resolve()
+                nodes = self.nodes(root, count)
+                rules = dict(genesis='01'*64, prior_params='4'*64, prior_schedule='5'*64,
+                             activation_daa=141, max_shift=15,
+                             blue_after_result=[[321,385,409,433,457,474], [161,225,249,273,297,491],
+                                                [573,637,661,685,709,733]],
+                             daa_after_start=[[180,187],[188,196],[312,344]])
+                descriptor = root/'rules.json'
+                descriptor.write_text(json.dumps(rules))
+                pin = dict(path=str(descriptor), sha256=preflight.sha256_file(descriptor))
+                profile = ['devnet-1', str(root/'base'), '4'*64, str(root/'economics')]
+                for row in nodes:
+                    row['argv'][:0] = ['--paid-devnet-node', *profile, '--tb1-generation-rules', str(descriptor), pin['sha256']]
+                topology = dict(node=nodes, profile=profile, tb1Generation=pin)
+                candidate = dict(profile=profile, genesis=rules['genesis'], tb1Generation=pin)
+                path = root/'local-nodes.json'
+                path.write_text(json.dumps(topology))
+                self.assertEqual(preflight.configured_nodes(root, candidate), nodes)
+                with self.assertRaisesRegex(ValueError, 'generation pins differ'):
+                    preflight.configured_nodes(root, dict(candidate, tb1Generation=None))
+                nodes[-1]['argv'][7] = '0'*64
+                path.write_text(json.dumps(topology))
+                with self.assertRaisesRegex(ValueError, 'node argv'):
+                    preflight.configured_nodes(root, candidate)
+
     def test_configured_nodes_requires_one_identical_role_release_pin(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t).resolve()
