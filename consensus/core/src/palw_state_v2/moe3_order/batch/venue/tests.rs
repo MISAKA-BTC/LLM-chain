@@ -1,0 +1,257 @@
+use super::*;
+use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+use crate::palw_model_market_v1::moe3::{MarketAmounts, auction::listing::SWITCH_MS};
+use misaka_palw_kernel::rows::LedgerScalarsV1;
+
+fn profile() -> Profile {
+    Profile {
+        activation_daa: 10,
+        max_step_ms: SWITCH_MS,
+        lot_atoms: 1,
+        max_tick: 150,
+        max_orders: 8,
+        max_lots: 50,
+        listing: Some(Policy { low: 95, reference: 100, high: 105, max_matches: 4 }),
+        mdc: Some(mdc::Trial { base_30_days: 30_000_000 * 100_000_000, supply_limit: u64::MAX, max_events: 0, maturity_daa: 2 }),
+    }
+}
+#[test]
+fn profile_tags_do_not_reinterpret_older_clocks() {
+    let p = profile();
+    for mdc in [None, p.mdc] {
+        let v = Profile { listing: None, mdc, ..p };
+        let old = (v.activation_daa, v.max_step_ms, v.lot_atoms, v.max_tick, v.max_orders, v.max_lots, v.mdc);
+        let raw = borsh::to_vec(&old).unwrap();
+        assert_eq!(raw, borsh::to_vec(&v).unwrap());
+        assert_eq!(borsh::from_slice::<Profile>(&raw).unwrap(), v);
+    }
+    let bytes = borsh::to_vec(&p).unwrap();
+    assert_eq!(borsh::from_slice::<Profile>(&bytes).unwrap(), p);
+    assert!(borsh::from_slice::<Profile>(&bytes[..bytes.len() - 1]).is_err());
+}
+#[test]
+fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
+    let h = Hash64::from_u64_word;
+    let (model, a, s) = (h(10), h(21), h(22));
+    let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+    let mut initial = PalwChainStateV2::genesis();
+    let mut r = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, LedgerScalarsV1 { daa: 7, burned: 0 });
+    let market =
+        MarketAmounts { virtual_cash: 950000, real_cash: 0, seed_floor: 0, inventory: 100, holders: 100, issued: 200, retired: 0 };
+    initial.classes.insert(
+        model,
+        PalwClassStateV2 {
+            artifact_root: model,
+            slash_value_per_pwu: 1,
+            pwu_rule: PalwPwuRuleV2::MaxPerAttempt(1),
+            status: PalwClassStatusV2::Active,
+            registered_daa: 0,
+            registrant_bond: None,
+            fused_attention: false,
+        },
+    );
+    r.aux.insert((TABLE, key(b'z', model.as_byte_slice())), borsh::to_vec(&model).unwrap());
+    r.aux.insert((TABLE, key(b'n', model.as_byte_slice())), borsh::to_vec(&market).unwrap());
+    r.aux.insert((TABLE, wallet_position(model, s)), borsh::to_vec(&100u128).unwrap());
+    initial.kernel_route = Some(r);
+    let p = profile();
+    let extras = PalwTransitionExtrasV1 {
+        batch_auction: Some(p),
+        current_protocol_cut: Some(1),
+        batch_protected_before: Some(40),
+        ..Default::default()
+    };
+    let ctx = |n| PalwBlockContextV2 { block: h(200 + n), daa_score: n, blue_score: n, subsidy: 0 };
+    let mut b = TransitionBuilder::new(&initial, &params, false, false, false, false, &extras);
+    let order = |side| Order { genesis: h(1), model, bond: None, deadline: 70, side };
+    let limit = |period, buy, tick, lots, nonce| {
+        order(Side::Limit { period, buy, tick, lots, nonce, max_fee: 10000, expires_ms: SWITCH_MS + 30_000 })
+    };
+    let last = ROUND_BASE + 39;
+    advance_at(&mut b, &ctx(11), p, 112).unwrap();
+    assert!(b.state.market_phase(model).unwrap().is_none());
+    opened(&mut b, &ctx(12), model).unwrap();
+    advance_at(&mut b, &ctx(12), p, 500).unwrap();
+    assert!(opened(&mut b, &ctx(12), model).is_err());
+    advance_at(&mut b, &ctx(13), p, 500 + 39 * ROUND_MS).unwrap();
+    assert_eq!(b.state.market_phase(model).unwrap().unwrap().0, last);
+    accept_order(&mut b, &ctx(13), limit(last, false, 94, 2, 0), s, h(50)).unwrap();
+    assert_eq!(open_count(&b.state), 0);
+    accept_order(&mut b, &ctx(13), limit(last, false, 100, 2, 0), s, h(51)).unwrap();
+    accept_order(&mut b, &ctx(13), limit(last, true, 101, 1, 0), a, h(52)).unwrap();
+    assert_eq!(b.state.listing_status(model).unwrap()["indication"]["lots"], 1);
+    let change = |target, buy, lots, nonce| {
+        order(Side::Replace { target, buy, period: last, tick: 101, lots, nonce, max_fee: 10_000, expires_ms: SWITCH_MS + 1 })
+    };
+    {
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let prior = fork.state.state_root();
+        for (payer, action) in [(s, change(h(51), false, 50, 1)), (a, change(h(51), false, 1, 1))] {
+            assert!(fork.state.preview_batch_limit(p, action, payer, 13, Some(1)).unwrap().is_none());
+            accept_order(&mut fork, &ctx(13), action, payer, h(60)).unwrap();
+            assert_eq!(fork.state.state_root(), prior);
+        }
+        assert!(fork.state.preview_batch_limit(p, change(h(51), false, 3, 1), s, 13, Some(1)).unwrap().is_some());
+        accept_order(&mut fork, &ctx(13), change(h(51), false, 3, 1), s, h(61)).unwrap();
+        accept_order(&mut fork, &ctx(13), change(h(52), true, 2, 1), a, h(62)).unwrap();
+        assert_eq!(open_count(&fork.state), 2);
+        assert_eq!(fork.state.moe3_wallet_atoms(model, s), 97);
+        assert!(fork.state.batch_order_owned_by(model, h(61), s, last));
+        assert!(!fork.state.batch_order_owned_by(model, h(51), s, last));
+        assert_eq!(fork.state.moe3_next_nonce(model, s).unwrap(), 2);
+        assert_eq!(fork.state.pending_payout(&palw_model_refund_payout_key_v1(&h(52))).unwrap().amount, 10_100);
+        assert_eq!(reservations::balances(&fork.state, model, a).unwrap(), (20_200, 0));
+        check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), Some(&fork.state.pending_payouts)).unwrap();
+    }
+    advance_at(&mut b, &ctx(14), p, 500 + 39 * ROUND_MS + 600_000).unwrap();
+    let locked = b.state.state_root();
+    accept_order(&mut b, &ctx(14), change(h(51), false, 3, 1), s, h(63)).unwrap();
+    assert_eq!(b.state.state_root(), locked);
+    accept_order(&mut b, &ctx(14), order(Side::Cancel { target: h(51), period: last, nonce: 1 }), s, h(53)).unwrap();
+    assert_eq!(open_count(&b.state), 2);
+    advance_at(&mut b, &ctx(15), p, 499 + SWITCH_MS).unwrap();
+    assert_eq!(b.state.listing_status(model).unwrap()["phase"], "intake-closed");
+    let root = b.state.state_root();
+    let image = |state: &PalwChainStateV2, n| {
+        let mut snap = state.auction_orders(&[h(51), h(52)]).unwrap();
+        let queue: Vec<_> = state.pending_payouts_iter().enumerate().map(|(i, (k, v))| {
+            serde_json::json!({"key":k,"owner":v.payload,"sompi":v.amount,"scheduled":i<PALW_V2_MAX_PAYOUTS_PER_BLOCK})
+        }).collect();
+        snap["payouts"] = serde_json::json!(queue);
+        let wallets = [a, s].map(|owner| {
+            (owner, state.moe3_wallet_atoms(model, owner).to_string(), state.moe3_next_nonce(model, owner).unwrap().to_string())
+        });
+        serde_json::json!({"auction":snap,"market":state.listing_status(model).unwrap(),
+            "block":ctx(n).block,"daa":n,"root":state.state_root(),"wallets":wallets})
+    };
+    let opening = image(&b.state, 15);
+    let split = b.entries.len();
+    advance_at(&mut b, &ctx(16), p, 500 + SWITCH_MS).unwrap();
+    assert_eq!(b.state.listing_status(model).unwrap()["phase"], "continuous");
+    assert_eq!(open_count(&b.state), 0);
+    assert_eq!(b.state.moe3_wallet_atoms(model, s), 99);
+    assert_eq!(b.state.moe3_wallet_atoms(model, a), 1);
+    // Branch with no other order. Consume the normal scheduled prefix and
+    // follow the sole eligible burn through protection and its first slice.
+    {
+        use crate::palw_state_v2::block_preparation::queue_drain_workspace_v2::drain_consumed_queues_v2;
+        let mut payment = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let closed = image(&payment.state, 16);
+        assert_eq!(payment.state.pending_payouts_iter().count(), 2);
+        let mut images = vec![opening, closed];
+        for n in 17..=19 {
+            drain_consumed_queues_v2(&mut payment, &ctx(n)).unwrap();
+            assert_eq!(payment.state.pending_payouts_iter().count(), 0);
+            advance_at(&mut payment, &ctx(n), p, 500 + SWITCH_MS + (n - 16) * 120_000).unwrap();
+            let ledger = payment.state.mdc_trial().unwrap().unwrap();
+            assert_eq!(ledger.credit().0, if n < 18 { 0 } else { 780 });
+            assert_eq!(ledger.extra(), u64::from(n == 19));
+            images.push(image(&payment.state, n));
+        }
+        let after = payment.state.state_root();
+        for entry in payment.entries.iter().rev() {
+            apply_delta_entry(&mut payment.state, entry, true).unwrap();
+        }
+        assert_eq!(payment.state.state_root(), b.state.state_root());
+        assert_eq!(payment.state.pending_payouts_iter().count(), 2);
+        for entry in &payment.entries {
+            apply_delta_entry(&mut payment.state, entry, false).unwrap();
+        }
+        assert_eq!(payment.state.state_root(), after);
+        assert_eq!(payment.state.pending_payouts_iter().count(), 0);
+        assert_eq!(payment.state.mdc_trial().unwrap().unwrap().credit().0, 780);
+        println!("listing-settlement {}", serde_json::json!(images));
+    }
+    accept_order(&mut b, &ctx(16), limit(last, false, 100, 1, 1), s, h(54)).unwrap();
+    assert_eq!(open_count(&b.state), 0);
+    let mut cache = Books::new();
+    accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 3, 1), s, h(55), &mut cache).unwrap();
+    accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 2, 2), s, h(56), &mut cache).unwrap();
+    assert_eq!(b.state.listing_status(model).unwrap()["bestAsk"], 70);
+    accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, true, 80, 2, 1), a, h(57), &mut cache).unwrap();
+    assert_eq!(cache[&model], continuous::load(db(&b.state).unwrap(), p, model, 3, Creator::Genesis).unwrap());
+    assert_eq!(b.state.auction_status(Some(h(55))).unwrap()["order"]["remainingLots"], 1);
+    assert_eq!(b.state.auction_status(Some(h(57))).unwrap()["order"]["releasedSompi"], 2000);
+    assert_eq!(b.state.moe3_market(model), Some(market));
+    {
+        let mut corrupt = db(&b.state).unwrap().clone();
+        let key = [TRADE, h(55).as_byte_slice(), h(57).as_byte_slice()].concat();
+        assert!(corrupt.aux.remove(&(TABLE, key)).is_some());
+        assert!(check_snapshot(&corrupt, &BTreeSet::new(), None).is_err());
+        let mut corrupt = db(&b.state).unwrap().clone();
+        // Corrupt both mirror copies identically, preserving the paid sum,
+        // seller proceeds and all order-level fields.
+        for wrong_split in [true, false] {
+            let mut altered = corrupt.clone();
+            for (l, r) in [(55, 57), (57, 55)] {
+                let k = [TRADE, h(l).as_byte_slice(), h(r).as_byte_slice()].concat();
+                let bytes = altered.aux.get_mut(&(TABLE, k)).unwrap();
+                let mut row: (Hash64, Hash64, u64, u32, TradeRow) = borsh::from_slice(bytes).unwrap();
+                if wrong_split {
+                    row.4.burn -= 1;
+                    row.4.creator += 1;
+                } else {
+                    row.3 = 1;
+                }
+                *bytes = borsh::to_vec(&row).unwrap();
+            }
+            assert!(check_snapshot(&altered, &BTreeSet::new(), None).is_err());
+        }
+        let mut hst: History = read(&corrupt, HISTORY, h(57)).unwrap().unwrap();
+        hst.1.3 += 1;
+        corrupt.aux.insert((TABLE, index(HISTORY, h(57))), borsh::to_vec(&hst).unwrap());
+        assert!(check_snapshot(&corrupt, &BTreeSet::new(), None).is_err());
+    }
+    let mid = b.state.state_root();
+    let bytes = borsh::to_vec(&b.entries).unwrap();
+    #[cfg(not(target_arch = "wasm32"))]
+    super::super::storage_tests::reopen(&initial, initial.state_root(), mid, &bytes);
+    let entries: Vec<PalwDeltaEntryV2> = borsh::from_slice(&bytes).unwrap();
+    for e in entries[split..].iter().rev() {
+        apply_delta_entry(&mut b.state, e, true).unwrap();
+    }
+    assert_eq!(b.state.state_root(), root);
+    assert_eq!(open_count(&b.state), 2);
+    for e in &entries[split..] {
+        apply_delta_entry(&mut b.state, e, false).unwrap();
+    }
+    assert_eq!(b.state.state_root(), mid);
+    advance_at(&mut b, &ctx(18), p, 501 + SWITCH_MS).unwrap();
+    {
+        // The existing maker must be removed before the cross. Cancelling
+        // a same-block order cannot consume its owner's nonce.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let act = |order, payer, n| AcceptedOrder(AuthenticatedAction::Trade { order, payer, txid: h(n) });
+        let instructions = [
+            act(limit(CONTINUOUS, true, 70, 1, 2), a, 70),
+            act(order(Side::Cancel { target: h(70), period: CONTINUOUS, nonce: 2 }), a, 71),
+            act(order(Side::Cancel { target: h(55), period: CONTINUOUS, nonce: 3 }), s, 72),
+            act(limit(CONTINUOUS, false, 71, 1, 4), s, 73),
+        ];
+        let mut seen = vec![];
+        let mut cache = Books::new();
+        for item in ordered(&instructions) {
+            let AuthenticatedAction::Trade { order, payer, txid } = item.0 else { panic!() };
+            seen.push(txid);
+            accept_cached(&mut fork, &ctx(18), order, payer, txid, &mut cache).unwrap();
+        }
+        assert_eq!(seen, [h(71), h(72), h(70), h(73)]);
+        assert_eq!(fork.state.auction_status(Some(h(55))).unwrap()["order"]["status"], "cancelled");
+        assert_eq!(fork.state.auction_status(Some(h(56))).unwrap()["order"]["remainingLots"], 1);
+        assert_eq!(fork.state.auction_status(Some(h(70))).unwrap()["order"]["status"], "filled");
+        assert_eq!(fork.state.moe3_next_nonce(model, s).unwrap(), 5);
+        check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), Some(&fork.state.pending_payouts)).unwrap();
+    }
+    let before = b.state.mdc_trial().unwrap().unwrap().credit();
+    assert!(before.0 > 780);
+    accept_order(&mut b, &ctx(18), limit(CONTINUOUS, true, 70, 2, 2), a, h(58)).unwrap();
+    assert_eq!(b.state.auction_status(Some(h(55))).unwrap()["order"]["status"], "filled");
+    assert_eq!(b.state.auction_status(Some(h(56))).unwrap()["order"]["remainingLots"], 1);
+    advance_at(&mut b, &ctx(20), p, 501 + SWITCH_MS + 30_000).unwrap();
+    assert_eq!(open_count(&b.state), 0);
+    assert_eq!(b.state.moe3_wallet_atoms(model, s), 95);
+    assert_eq!(b.state.moe3_wallet_atoms(model, a), 5);
+    assert_eq!(b.state.moe3_market(model), Some(market));
+    assert!(b.state.mdc_trial().unwrap().unwrap().credit().0 > before.0);
+    check_snapshot(db(&b.state).unwrap(), &BTreeSet::new(), Some(&b.state.pending_payouts)).unwrap();
+}

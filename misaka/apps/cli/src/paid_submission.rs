@@ -8,6 +8,7 @@ mod tb1_binding_journal;
 mod mad2_first_journal;
 pub(crate) use reviewed_pin::ReviewedBlock;
 pub(crate) mod capital;
+pub(crate) mod falcon;
 pub(crate) mod input_inspection;
 pub(crate) mod panel_directions;
 mod payee_session;

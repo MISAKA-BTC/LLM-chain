@@ -251,6 +251,11 @@ struct Cli {
         conflicts_with_all = ["palw_drill_genesis_salt", "override_params_file"])]
     paid_devnet_profile: Vec<String>,
 
+    /// Match the private node's pinned Falcon schedule on a fresh paid genesis.
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    #[arg(long, global = true, action = clap::ArgAction::Set, num_args = 2, value_names = ["FILE", "SHA256"], requires = "paid_devnet_profile")]
+    paid_falcon: Vec<String>,
+
     /// Apply the isolated ROLE release contract to the complete paid-devnet profile.
     #[cfg(all(unix, feature = "paid-devnet"))]
     #[arg(long, global = true, action = clap::ArgAction::Set, num_args = 2, value_names = ["FILE", "SHA256"], requires = "paid_devnet_profile")]
@@ -1958,6 +1963,10 @@ impl KeyArgs {
 
 #[derive(Subcommand, Debug)]
 enum WalletCmd {
+    /// Register or rotate a dedicated EVM key and sign ordinary calls.
+    #[cfg(unix)]
+    #[command(subcommand)]
+    Falcon(paid_submission::falcon::Command),
     /// Prepare or assemble an offline native account policy change.
     #[command(subcommand)]
     Auth(wallet_auth::AuthCmd),
@@ -3187,6 +3196,46 @@ enum PalwCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Inspect one selected auction, optionally including a signed order id.
+    AuctionStatus {
+        /// Read aggregate opening stage or CLOB depth for this model.
+        #[arg(long, conflicts_with_all = ["order", "round"])]
+        model: Option<kaspa_consensus_core::Hash64>,
+        #[arg(long)]
+        order: Vec<kaspa_consensus_core::Hash64>,
+        /// Read multiple orders against a single authenticated snapshot.
+        #[arg(long, requires = "order")]
+        round: bool,
+        /// Verify a retained header's parent state. The caller checks chain membership.
+        #[arg(long)]
+        commitment_block: Option<kaspa_consensus_core::Hash64>,
+    },
+    /// Enter a partial-fill limit at the selected market stage and signed period.
+    PositionLimit {
+        #[command(flatten)] key:KeyArgs,
+        #[arg(long)] model:String,
+        #[arg(long, value_parser = ["buy","sell"])] side:String,
+        #[arg(long)] period:u64,
+        /// Atomically supersede a same-side order during open listing intake. Buys need fresh funding.
+        #[arg(long)] replace:Option<kaspa_consensus_core::Hash64>,
+        #[arg(long)] lots:u64,
+        #[arg(long)] tick:u32,
+        #[arg(long)] max_fee_sompi:u64,
+        #[arg(long)] expires_ms:u64,
+        #[arg(long)] nonce:u64,
+        #[arg(long)] deadline:u64,
+        #[arg(long)] yes:bool,
+    },
+    /// Cancel one outstanding order on the selected branch before its deadline.
+    PositionCancel {
+        #[command(flatten)] key:KeyArgs,
+        #[arg(long)] model:String,
+        #[arg(long)] period:u64,
+        #[arg(long)] target:kaspa_consensus_core::Hash64,
+        #[arg(long)] nonce:u64,
+        #[arg(long)] deadline:u64,
+        #[arg(long)] yes:bool,
+    },
     /// Buy MOE3 POSITION atoms from a model's permanent pool with a signed native order.
     PositionBuy {
         #[command(flatten)]
@@ -3743,6 +3792,11 @@ enum BondCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Inspect the selected allocation and owner-approved alternatives without a key.
+    CapitalPreflight {
+        #[arg(long)]
+        request: std::path::PathBuf,
+    },
     /// Sign a bond's first model-capital assignment for a separate lifecycle carrier submission.
     AssignCapital {
         /// Require the owner's separately reviewed block for the sequence-one declaration.
@@ -3761,6 +3815,9 @@ enum BondCmd {
         class_id: String,
         #[arg(long)]
         amount_sompi: u64,
+        /// JSON array of continuation targets and owner-approved split amounts.
+        #[arg(long)]
+        continuity: Option<std::path::PathBuf>,
         /// Create the signed Borsh object at this new path.
         #[arg(long)]
         out: std::path::PathBuf,
@@ -4358,7 +4415,8 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::PrepareTb1PanelAssignments { .. } | MiningCmd::ServePaidPanelArchives { .. } | MiningCmd::ReviewTb1KeyTerms { .. } | MiningCmd::ProveTb1Keys { .. } | MiningCmd::BindTb1Keys { .. }
                 | MiningCmd::ProveScheduleChannel { .. } | MiningCmd::PrepareScheduleReservation { .. } | MiningCmd::FundSchedulePlan { .. } | MiningCmd::ReviewG14Claim { .. } | MiningCmd::FollowPaidClaim { .. } | MiningCmd::ReviewContinuousAwards { .. }
                 | MiningCmd::AssemblePaidExec { .. } | MiningCmd::SignPaidPanelDirection { .. } | MiningCmd::MinePaidSeries { .. } | MiningCmd::MinePaidAssignment { .. } | MiningCmd::FollowPaidRegistration { .. } | MiningCmd::RegisterPaidHex64 { .. } | MiningCmd::PaidHex64 { .. } | MiningCmd::Moe3SourceTemplate { .. })
-                | Command::Bond(BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
+                | Command::Wallet(WalletCmd::Falcon(_))
+                | Command::Bond(BondCmd::CapitalPreflight { .. } | BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
                     | BondCmd::RegisterExport { .. } | BondCmd::RegisterSign { .. } | BondCmd::RegisterSubmit { .. }
                     | BondCmd::Status { .. } | BondCmd::Capability { .. } | BondCmd::Retire { .. })
                 | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. })
@@ -4368,13 +4426,18 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. }
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_)
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
-                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. })) {
+                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
         }
         match kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(&network, manifest.as_ref(), pin)
             .and_then(|manifest| manifest.assemble(economics.as_ref()))
             .and_then(|mut params| {
+                if let [path, digest] = cli.paid_falcon.as_slice() {
+                    params.install_paid_falcon(path.as_ref(), digest)?;
+                } else if !cli.paid_falcon.is_empty() {
+                    return Err("expected --paid-falcon FILE SHA256".into());
+                }
                 if let [path, digest] = cli.gc2_isolated_profile.as_slice() {
                     let manifest = kaspa_consensus_core::config::gc2_isolated::load_pinned(path.as_ref(), digest)?;
                     params.install_isolated_gc2_profile(manifest)?;
@@ -4389,9 +4452,7 @@ async fn run_cli() -> std::process::ExitCode {
                     return Err("expected --gc2-capacity FILE SHA256".into());
                 }
                 if let [path, digest] = cli.minimal_gc2_activation.as_slice() {
-                    let (descriptor, tx) = kaspa_consensus_core::palw_gc2::minimal_activation_v1::load_isolated_policy(
-                        path.as_ref(), digest)?;
-                    params.install_isolated_minimal_with_tx(descriptor, tx)?;
+                    params.install_isolated_policy_file(path.as_ref(), digest)?;
                     params.validate_palw_v2().map_err(|e| e.to_string())?;
                 } else if !cli.minimal_gc2_activation.is_empty() {
                     return Err("expected --minimal-gc2-activation FILE SHA256".into());
@@ -5593,6 +5654,22 @@ async fn run_cli() -> std::process::ExitCode {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::TransferFrom { owner, recipient, atoms, nonce };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
         }
+        Command::Palw(PalwCmd::AuctionStatus { model, order, round, commitment_block }) => {
+            Box::pin(palw_position::auction_status(ctx, model, order, round, commitment_block))
+        }
+        Command::Palw(PalwCmd::PositionLimit {key,model,side,period,replace,lots,tick,max_fee_sompi,expires_ms,nonce,deadline,yes})=>{
+            use kaspa_consensus_core::palw_state_v2::moe3_order::Side;
+            let buy=side=="buy";
+            let side=match replace {
+                Some(target)=>Side::Replace{target,buy,period,tick,lots,max_fee:max_fee_sompi,expires_ms,nonce},
+                None=>Side::Limit{buy,period,tick,lots,max_fee:max_fee_sompi,expires_ms,nonce},
+            };
+            Box::pin(async move {palw_position::trade(ctx,&key.source(),&model,None,side,deadline,yes).await})
+        }
+        Command::Palw(PalwCmd::PositionCancel {key,model,period,target,nonce,deadline,yes})=>{
+            let side=kaspa_consensus_core::palw_state_v2::moe3_order::Side::Cancel{period,target,nonce};
+            Box::pin(async move {palw_position::trade(ctx,&key.source(),&model,None,side,deadline,yes).await})
+        }
         Command::Palw(PalwCmd::PositionBuy { key, model, gross_sompi, min_atoms, deadline, bond, yes }) => {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Buy { gross: gross_sompi, min_atoms, sink_index: 0 };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
@@ -5726,6 +5803,8 @@ async fn run_cli() -> std::process::ExitCode {
                 }
             })
         }
+        #[cfg(unix)]
+        Command::Wallet(WalletCmd::Falcon(command)) => Box::pin(async move { command.run(ctx).await }),
         Command::Wallet(WalletCmd::Auth(command)) => Box::pin(async move { command.run() }),
         Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { address, recent, key })) => {
             Box::pin(async move { wallet::utxo_list(ctx, address.as_deref(), &key.source(), recent).await })
@@ -5757,12 +5836,15 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Bond(BondCmd::FundCapitalAssignment { reviewed, terms, descriptor, object, funding, output_packet }) => Box::pin(async move {
             paid_submission::capital::prepare(ctx, reviewed, &terms, descriptor, &object, &funding, &output_packet).await
         }),
-        Command::Bond(BondCmd::AssignCapital { key, bond, class_id, amount_sompi, out,
+        Command::Bond(BondCmd::CapitalPreflight { request }) => Box::pin(async move {
+            bond::preview_capital(ctx, &request).await
+        }),
+        Command::Bond(BondCmd::AssignCapital { key, bond, class_id, amount_sompi, continuity, out,
             #[cfg(unix)] pinned_block, #[cfg(unix)] pinned_block_file }) => Box::pin(async move {
             #[cfg(unix)]
             let review = (pinned_block.is_some() || pinned_block_file.is_some()).then_some(
                 paid_submission::ReviewedBlock { pinned_block, pinned_block_file });
-            bond::assign_capital(ctx, &key.source(), &bond, &class_id, amount_sompi, &out, #[cfg(unix)] review).await
+            bond::assign_capital(ctx, &key.source(), &bond, &class_id, amount_sompi, continuity.as_deref(), &out, #[cfg(unix)] review).await
         }),
         Command::Bond(BondCmd::Capability { key, bond, class_id, declare, dry_run, yes }) => Box::pin(async move {
             bond::capability(ctx, &key.source(), bond.as_deref(), class_id.as_deref(), &declare, dry_run, yes).await

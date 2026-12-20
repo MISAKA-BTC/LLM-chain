@@ -151,10 +151,7 @@ fn fund_order(
         params.mass_per_sig_op,
         params.storage_mass_parameter,
     );
-    let cash = match order.side {
-        Side::Buy { gross, .. } => gross,
-        _ => 0,
-    };
+    let cash = order.side.deposit().map_or(0,|p|p.0);
     candidates.sort_by_key(|(_, e)| std::cmp::Reverse(e.amount));
     let mut total = 0u64;
     let mut funding = Vec::new();
@@ -185,6 +182,50 @@ fn fund_order(
     Err(CliError::generic("no spendable input set covers the order and fee within the relay mass limit"))
 }
 
+pub(crate) async fn auction_status(
+    ctx: &Ctx, model: Option<Hash64>, orders: Vec<Hash64>, round: bool, commitment_block: Option<Hash64>,
+) -> CliResult {
+    if !round && orders.len() > 1 {
+        return Err(CliError::generic("use --round for multiple orders"));
+    }
+    let node = crate::wallet::connect(ctx).await?;
+    // Op 243 verifies the selected parent's post-state, never the post-state
+    // of the committing header itself. Keep the two hashes separate.
+    let pin = match commitment_block {
+        Some(block) => block,
+        None => sink(&node).await?,
+    };
+    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pin)
+        .await.map_err(CliError::generic)?;
+    let mut snapshot = if let Some(m)=model {
+        view.state.listing_status(m)
+    } else if round {
+        view.state.auction_orders(&orders)
+    } else {
+        view.state.auction_status(orders.first().copied())
+    }.map_err(|e| CliError::generic(format!("{e:?}")))?;
+    if round {
+        // Preserve the native queue order. Only the first scheduled rows
+        // render outputs in the child whose header committed this state.
+        use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PENDING_PAYOUTS, PALW_V2_MAX_PAYOUTS_PER_BLOCK};
+        let rows: Vec<_> = view.state.pending_payouts_iter().take(PALW_V2_MAX_PENDING_PAYOUTS + 1)
+            .enumerate().map(|(index, (key, row))| serde_json::json!({
+                "key":key,"owner":row.payload,"sompi":row.amount,"scheduled":index < PALW_V2_MAX_PAYOUTS_PER_BLOCK
+            })).collect();
+        if rows.len() > PALW_V2_MAX_PENDING_PAYOUTS {
+            return Err(CliError::generic("oversized native payout queue"));
+        }
+        snapshot["payouts"] = Value::Array(rows);
+    }
+    if commitment_block.is_none() && sink(&node).await? != pin {
+        return Err(CliError::generic("selected tip changed during auction query"));
+    }
+    println!("{}", serde_json::json!({"selected":view.parent,"committedBy":pin,
+        "root":view.state_root,"daa":view.parent_daa,"explicitHeader":commitment_block.is_some(),
+        "paramsId":node.params.consensus_params_id(),"auction":snapshot}));
+    Ok(())
+}
+
 pub(crate) async fn trade(
     ctx: &Ctx,
     source: &KeySource,
@@ -201,6 +242,59 @@ pub(crate) async fn trade(
         return Err(CliError::generic("order deadline outside the live DAA window"));
     }
     let key = source.load_key()?;
+    let profile=node.params.palw_batch_auction.filter(|p|node.virtual_daa>=p.activation_daa);
+    if let Side::Limit{period,nonce,..}|Side::Replace{period,nonce,..}|Side::Cancel{period,nonce,..}=side {
+        use kaspa_consensus_core::palw_model_market_v1::moe3::auction::PERIOD_MS;
+        let profile=profile.ok_or_else(||CliError::generic("no active batch auction"))?;
+        let payer=Hash64::from_bytes(key.reward_spk_payload());
+        let parent=sink(&node).await?;
+        let view=misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client,&node.params,parent)
+            .await.map_err(|e|CliError::generic(e.to_string()))?;
+        let state=&view.state;
+        // The authenticated state lags the live sink by one block. Withhold
+        // a new signature if that block changed the signer or market.
+        let live = misaka_palw_sdk::moe3_position::read_position(&node.client, kaspa_rpc_core::GetMoe3PositionRequest {
+            parent: parent.to_string(), model: model.to_string(), owner: payer.to_string(), spender: payer.to_string(),
+            bond_txid: String::new(), bond_index: 0,
+        }).await.map_err(rpc_failure)?;
+        let committed = state.moe3_position_view(model, payer, payer, None).map_err(|e| CliError::generic(e.to_string()))?;
+        if live.parent != parent.to_string() || live.model != model.to_string()
+            || live.next_nonce != nonce.to_string()
+            || (matches!(side, Side::Limit { .. }|Side::Replace{..}) && (live.balance_atoms != committed.balance.to_string()
+                || misaka_palw_sdk::moe3_position::market_amounts(&live).map_err(CliError::generic)? != committed.market)) {
+            return Err(CliError::generic("await the header committing the updated auction balance, nonce or market"));
+        }
+        node.virtual_daa = refreshed_daa(&node, parent, deadline, Some(node.virtual_daa)).await?;
+        let now=state.batch_elapsed_ms().map_err(|e|CliError::generic(format!("{e:?}")))?
+            .ok_or_else(||CliError::generic("missing selected batch clock"))?;
+        let admissible=if profile.listing.is_some(){
+            state.market_phase(model).map_err(|e|CliError::generic(format!("{e:?}")))?
+                .is_some_and(|(signed,_,limits,cancels)|signed==period && limits && (cancels || !matches!(side,Side::Cancel{..}|Side::Replace{..})))
+        }else{period==now/PERIOD_MS};
+        if !admissible || state.moe3_next_nonce(model,payer).ok()!=Some(nonce) || bond.is_some(){
+            return Err(CliError::generic("check the auction period, signer nonce and wallet POSITION source"))
+        }
+        let what=match side {
+            Side::Limit{tick,..}|Side::Replace{tick,..}=>{
+                let preview=Order{genesis:node.params.genesis.hash,model,bond,deadline,side};
+                let (assets,creator)=state.preview_batch_limit(profile,preview,payer,node.virtual_daa,node.params.palw_current_protocol_cut())
+                    .map_err(|e|CliError::generic(format!("auction state: {e:?}")))?
+                    .ok_or_else(||CliError::generic("limit unavailable on selected branch; check reservations, market authority, amount, fees, expiry and capacity"))?;
+                let price=u64::from(tick)*if creator==Creator::Genesis{95}else{94};
+                format!("Market {model}, {side:?}, reserve {assets:?}, buyer pays {}, seller gross {price} sompi per lot at limit",100*u64::from(tick))
+            }
+            Side::Cancel{target,..}=>{
+                if !state.batch_order_owned_by(model,target,payer,period){return Err(CliError::generic("missing owned limit order"))}
+                format!("Cancel auction order {target} on {model} in period {period}")
+            }
+            _=>unreachable!(),
+        };
+        let order=Order{genesis:node.params.genesis.hash,model,bond:None,deadline,side};
+        return submit(ctx,&mut node,&key,order,what,yes,Some(parent)).await;
+    }
+    if profile.is_some() && matches!(side,Side::Buy{..}|Side::Sell{..}){
+        return Err(CliError::generic("this market now accepts position-limit orders only"))
+    }
     if side == Side::ClaimLegacy {
         let owner = kaspa_consensus_core::palw_model_market_v1::palw_model_holder_of_pubkey_v1(key.public_key());
         let balance = view(&node, "moe3-legacy-position", format!("{model}/{owner}")).await?;
@@ -382,6 +476,41 @@ mod tests {
             assert_eq!(error.msg.contains("balance unknown"), code == NotFinalized);
             let detail = error.diagnostic.unwrap();
             assert_eq!((detail.code, detail.retry, detail.parent), (code, retry, Some(point)));
+        }
+    }
+
+    #[test]
+    fn batch_signed_orders_require_activation_and_buy_deposit() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market;
+        use kaspa_consensus_core::utxo::utxo_collection::UtxoCollection;
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let key = ValidatorKey::from_seed([7; 32]);
+        let model = Hash64::from_u64_word(22);
+        let op = TransactionOutpoint::new(Hash64::from_u64_word(8), 0);
+        let spk = kaspa_txscript::pay_to_address_script(&key.funding_address(params.prefix()));
+        let entry=UtxoEntry::new(100_000_000,spk,80,false);
+        let view=UtxoCollection::from([(op,entry.clone())]);
+        let limit=|buy| Side::Limit {buy,period:1,tick:100,lots:5000,max_fee:5_000_000,expires_ms:720000,nonce:3};
+        use kaspa_consensus_core::palw_state_v2::moe3_order::MarketMode;
+        let replace=|buy|Side::Replace{buy,target:model,period:1,tick:100,lots:5000,max_fee:5_000_000,expires_ms:720000,nonce:3};
+        for side in [limit(true),limit(false),Side::Cancel{period:1,target:model,nonce:4},replace(true),replace(false)] {
+            let order=Order{genesis:params.genesis.hash,model,bond:None,deadline:101,side};
+            let (mut tx,fee)=fund_order(&params,&key,order,vec![(op,entry.clone())]).unwrap();
+            let pop=PopulatedTransaction::new(&tx,vec![entry.clone()]);
+            assert!(Order::accepted_at(&pop,order.genesis,true).is_none());
+            assert_eq!(Order::accepted_for_market(&pop,order.genesis,true,true).is_some(), !matches!(side,Side::Replace{..}));
+            assert!(Order::accepted_for_market(&pop,order.genesis,true,MarketMode::Listing).is_some());
+            assert_eq!(entry.amount-tx.outputs.iter().map(|o|o.value).sum::<u64>(),fee);
+            assert_eq!(funded_buy_in_view_for_market(&tx,order.genesis,&view,true),side==limit(true));
+            let paid = side==limit(true) || side==replace(true);
+            assert_eq!(funded_buy_in_view_for_market(&tx,order.genesis,&view,MarketMode::Listing),paid);
+            if paid {
+                assert_eq!(tx.outputs[0].value,50_000_000);
+                assert!(!funded_buy_in_view_for_market(&tx,order.genesis,&view,false));
+                tx.outputs[0].value-=1;
+                assert!(!funded_buy_in_view_for_market(&tx,order.genesis,&view,MarketMode::Listing));
+                assert!(!funded_buy_in_view_for_market(&tx,order.genesis,&view,true));
+            }
         }
     }
 

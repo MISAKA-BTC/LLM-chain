@@ -1,0 +1,314 @@
+//! Isolated v6. One authenticated start per new BFT-admitted market. No
+//! implicit adoption of a genesis or pre-existing market. Rolling clock rows
+//! leave the active set after the last auction, even when the book is empty.
+use super::*;
+use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
+pub use crate::palw_model_market_v1::moe3::auction::listing::Policy;
+use crate::palw_model_market_v1::moe3::auction::{
+    clob::{Clob, Match as TradeRow, Resting},
+    listing::{Clock as Listing, Phase, ROUND_MS, ROUNDS},
+};
+mod audit;
+mod codec;
+mod continuous;
+pub(super) use continuous::execute;
+mod view;
+pub(super) use view::order_view;
+type ResultV<T> = Result<T, PalwStateV2Error>;
+const ROOT: &[u8] = b"MOE3/listing/v1/";
+const NEW: &[u8] = b"MOE3/listing/v1/new/";
+const ACTIVE: &[u8] = b"MOE3/listing/v1/active/";
+const RUN: &[u8] = b"MOE3/listing/v1/continuous/";
+const RANK: &[u8] = b"MOE3/listing/v1/rank/";
+const HISTORY: &[u8] = b"MOE3/listing/v1/result/";
+const TRADE: &[u8] = b"MOE3/listing/v1/trade/";
+pub(super) const HEIGHT: &[u8] = b"MOE3/listing/v1/daa/";
+const MAX_ACTIVE: usize = 256;
+// Signed period word, v6 only. The continuous code carries no auction round.
+pub const ROUND_BASE: u64 = 0x4c4d_0601_0000_0000;
+pub const CONTINUOUS: u64 = 0x4c4d_0602_0000_0000;
+type Rank = (u64, u64, u64); // priority, original lots, cumulative gross
+type State = (Listing, u64);
+type History = ((Hash64, Hash64, bool, u32), (u64, u64, u64, u64, u128), (u64, u64, u64, u8)); // lots, fills, gross, releases; fees, priority, terminal
+const BAD: &str = "invalid two-stage market";
+fn bad() -> PalwStateV2Error {
+    DeltaMismatch(BAD)
+}
+fn db(s: &PalwChainStateV2) -> ResultV<&Route> {
+    s.kernel_route.as_ref().ok_or_else(bad)
+}
+fn read<T: borsh::BorshDeserialize>(r: &Route, p: &[u8], id: Hash64) -> ResultV<Option<T>> {
+    r.aux.get(&(TABLE, index(p, id))).map(|raw| borsh::from_slice(raw).map_err(|_| bad())).transpose()
+}
+fn entries<'a>(r: &'a Route, p: &'static [u8]) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
+    r.aux
+        .range((TABLE, p.to_vec())..)
+        .take_while(move |((t, k), _)| *t == TABLE && k.starts_with(p))
+        .map(move |((_, k), v)| (&k[p.len()..], v.as_slice()))
+}
+fn id(k: &[u8]) -> ResultV<Hash64> {
+    if k.len() != 64 {
+        return Err(bad());
+    }
+    Ok(Hash64::from_slice(k))
+}
+pub(super) fn scan<R: io::Read>(k: &[u8], r: &mut NativeWireReaderV1<R>) -> Option<io::Result<NativeWireShapeV1>> {
+    let has = |p: &[u8], n| k.strip_prefix(p).is_some_and(|x| x.len() == n);
+    if has(NEW, 64) {
+        Some(Hash64::scan_native_wire_v1(r))
+    } else if has(ACTIVE, 64) || has(RUN, 64) {
+        Some(State::scan_native_wire_v1(r))
+    } else if has(RANK, 64) {
+        Some(Rank::scan_native_wire_v1(r))
+    } else if has(HISTORY, 64) {
+        Some(History::scan_native_wire_v1(r))
+    } else if has(TRADE, 128) {
+        Some(<(Hash64, Hash64, u64, u32, TradeRow)>::scan_native_wire_v1(r))
+    } else if has(HEIGHT, 64) {
+        Some(u64::scan_native_wire_v1(r))
+    } else {
+        None
+    }
+}
+
+pub(in crate::palw_state_v2) fn opened(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, model: Hash64) -> ResultV<()> {
+    if b.extras.batch_auction.and_then(|p| p.listing).is_none() {
+        return Ok(());
+    }
+    let r = db(&b.state)?;
+    if [NEW, ACTIVE, RUN].iter().any(|p| r.aux.contains_key(&(TABLE, index(p, model)))) {
+        return Err(bad());
+    }
+    if entries(r, ACTIVE).chain(entries(r, NEW)).take(MAX_ACTIVE).count() == MAX_ACTIVE {
+        return Err(DeltaMismatch("listing capacity"));
+    }
+    b.write_kernel_row_encoded_v1(TABLE, &index(NEW, model), Some(&ctx.block))
+}
+fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
+    let a = read::<State>(r, ACTIVE, model)?;
+    let c = read::<State>(r, RUN, model)?;
+    let Some((mut clock, rank)) = a.or(c) else { return Ok(None) };
+    if a.is_some() && c.is_some()
+        || (clock.settled == ROUNDS) != c.is_some()
+        || (a.is_some() && rank != 0)
+        || clock.model != model
+        || clock.observed > now
+    {
+        return Err(bad());
+    }
+    clock.validate().map_err(|_| bad())?;
+    clock.observed = now;
+    clock.validate().map_err(|_| bad())?;
+    Ok(Some((clock, rank)))
+}
+fn slot(c: Listing) -> u64 {
+    if c.settled == ROUNDS { CONTINUOUS } else { ROUND_BASE + u64::from(c.settled) }
+}
+impl PalwChainStateV2 {
+    pub fn market_phase(&self, model: Hash64) -> ResultV<Option<(u64, u64, bool, bool)>> {
+        let Some(now) = self.batch_elapsed_ms()? else { return Ok(None) };
+        Ok(state(db(self)?, model, now)?.map(|(c, _)| {
+            (slot(c), c.elapsed(), !matches!(c.phase(), Phase::Closed(_)), matches!(c.phase(), Phase::Open(_) | Phase::Continuous))
+        }))
+    }
+}
+fn restored(model: Hash64, open: Listing, p: Profile) -> ResultV<Book> {
+    if open.model != model {
+        return Err(bad());
+    }
+    Book::listing(open, p.rules()).map_err(|_| bad())
+}
+fn restore_order(book: &mut Book, mut start: Listing, p: Profile, key: Hash64, row: Pending) -> ResultV<()> {
+    if row.0.2 != slot(start) || book.model != row.0.0 {
+        return Err(bad());
+    }
+    // Reconstruct at the original round start. A frozen intake does not
+    // retroactively disqualify orders already present on the selected branch.
+    start.observed = start.opened + u64::from(start.settled) * ROUND_MS;
+    start.tested = 0;
+    start.cutoff = None;
+    book.submit_listing(start, p.listing.ok_or_else(bad)?, key, limit(row), creator(row)).map_err(|_| bad())?;
+    Ok(())
+}
+fn creator(row: Pending) -> Creator {
+    if row.2.1 { Creator::Registered } else { Creator::Genesis }
+}
+fn drop_reservation(b: &mut TransitionBuilder<'_>, p: Profile, key: Hash64, row: Pending) -> ResultV<()> {
+    let delta = reservations::plan(&b.state, p, row, false)?.ok_or_else(bad)?;
+    reservations::apply(b, delta)?;
+    b.write_kernel_row(TABLE, index(OPEN, key), None)
+}
+
+pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p: Profile, now: u64) -> ResultV<()> {
+    let r = db(&b.state)?;
+    let mut updates = BTreeMap::new();
+    for (k, raw) in entries(r, ACTIVE) {
+        let model = id(k)?;
+        let (old, rank): State = borsh::from_slice(raw).map_err(|_| bad())?;
+        if updates.len() >= MAX_ACTIVE || rank != 0 || model != old.model {
+            return Err(bad());
+        }
+        // The isolated v6 network has no adopted random provider. Fail closed
+        // at the first missing draw. Never derive a deadline from a block hash.
+        let next = old.advance(now, |_| None).map_err(|_| bad())?;
+        updates.insert(model, (old, next));
+    }
+    let new =
+        entries(r, NEW).map(|(k, v)| Ok((id(k)?, borsh::from_slice::<Hash64>(v).map_err(|_| bad())?))).collect::<ResultV<Vec<_>>>()?;
+    if new.len() + updates.len() > MAX_ACTIVE {
+        return Err(bad());
+    }
+    let mut closing = BTreeMap::new();
+    let mut releases = Vec::new();
+    for (i, ((_, k), raw)) in pending(&b.state).enumerate() {
+        if i >= p.max_orders as usize {
+            return Err(bad());
+        }
+        let key = id(&k[OPEN.len()..])?;
+        let row = decode(raw)?;
+        let model = row.0.0;
+        if let Some(&(old, next)) = updates.get(&model) {
+            if old.settled != next.settled {
+                let (book, who) = closing.entry(model).or_insert((restored(model, old, p)?, creator(row)));
+                if *who != creator(row) {
+                    return Err(bad());
+                }
+                restore_order(book, old, p, key, row)?;
+            }
+        } else {
+            let (c, _) = state(r, model, now)?.ok_or_else(bad)?;
+            if slot(c) != CONTINUOUS || row.0.2 != CONTINUOUS {
+                return Err(bad());
+            }
+            if row.1.3 < c.elapsed() || row.2.0 < ctx.daa_score {
+                releases.push((key, row));
+            }
+        }
+    }
+    for (key, row) in releases {
+        continuous::release(b, ctx, p, key, row, 3)?;
+    }
+    for (model, (old, next)) in updates {
+        if let Some((book, who)) = closing.remove(&model) {
+            for &key in book.orders().keys() {
+                let row = read::<Pending>(db(&b.state)?, OPEN, key)?.ok_or_else(bad)?;
+                let patch = reservations::plan(&b.state, p, row, false)?.ok_or_else(bad)?;
+                reservations::apply(b, patch)?;
+            }
+            close(b, ctx, model, book, who, next.elapsed(), Some(next))?;
+        }
+        if next.settled == ROUNDS {
+            b.write_kernel_row(TABLE, index(ACTIVE, model), None)?;
+            b.write_kernel_row_encoded_v1(TABLE, &index(RUN, model), Some(&(next, 0u64)))?;
+        } else if (old.settled, old.tested) != (next.settled, next.tested) {
+            b.write_kernel_row_encoded_v1(TABLE, &index(ACTIVE, model), Some(&(next, 0u64)))?;
+        }
+    }
+    for (model, block) in new {
+        if ctx.block != block || state(db(&b.state)?, model, now)?.is_some() {
+            return Err(bad());
+        }
+        let clock = Listing::new(model, block, now).map_err(|_| bad())?;
+        b.write_kernel_row(TABLE, index(NEW, model), None)?;
+        b.write_kernel_row_encoded_v1(TABLE, &index(ACTIVE, model), Some(&(clock, 0u64)))?;
+    }
+    Ok(())
+}
+
+pub(super) fn snapshot(
+    r: &Route,
+    clock: Option<Clock>,
+    refunded: &BTreeSet<Hash64>,
+    payouts: Option<&BTreeMap<Hash64, PalwPayoutV2>>,
+) -> ResultV<()> {
+    let Some((start, now, p)) = clock.filter(|c| c.2.listing.is_some()) else {
+        if entries(r, ROOT).next().is_some() {
+            return Err(bad());
+        }
+        return Ok(());
+    };
+    let now = now - start;
+    if entries(r, NEW).next().is_some() || entries(r, ACTIVE).take(MAX_ACTIVE + 1).count() > MAX_ACTIVE {
+        return Err(bad());
+    }
+    for (k, _) in entries(r, ACTIVE).chain(entries(r, RUN)) {
+        state(r, id(k)?, now)?.ok_or_else(bad)?;
+    }
+    let mut totals = BTreeMap::new();
+    let mut auctions = BTreeMap::new();
+    let mut continuous = BTreeMap::new();
+    let mut ranks = 0;
+    for (i, (k, raw)) in entries(r, OPEN).enumerate() {
+        let key = id(k)?;
+        let row = decode(raw)?;
+        let model = row.0.0;
+        let (c, last) = state(r, model, now)?.ok_or_else(bad)?;
+        if i >= p.max_orders as usize
+            || row.0.2 != slot(c)
+            || [FILL, CANCEL].iter().any(|prefix| r.aux.contains_key(&(TABLE, index(prefix, key))))
+            || refunded.contains(&key)
+            || payouts.is_some_and(|v| v.contains_key(&palw_model_refund_payout_key_v1(&key)))
+        {
+            return Err(bad());
+        }
+        reservations::rebuild(&mut totals, p, row)?;
+        if c.settled == ROUNDS {
+            let (orders, _, _) = continuous.entry(model).or_insert((Vec::new(), last, creator(row)));
+            orders.push((key, continuous::resting(r, key, row)?));
+            ranks += 1;
+        } else {
+            let book = auctions.entry(model).or_insert(restored(model, c, p)?);
+            restore_order(book, c, p, key, row)?;
+        }
+    }
+    for (_, (orders, last, who)) in continuous {
+        Clob::restore(p.rules(), who, last, orders).map_err(|_| bad())?;
+    }
+    if ranks != entries(r, RANK).count() || !reservations::matches(r, &totals) {
+        return Err(bad());
+    }
+    audit::verify(r, p)
+}
+
+// No cache survives a block, rollback, expiry pass or selected-branch change.
+pub(super) type Books = BTreeMap<Hash64, Clob>;
+
+fn ordered(orders: &[AcceptedOrder]) -> impl Iterator<Item = AcceptedOrder> + '_ {
+    fn priority(a: &&AcceptedOrder) -> bool {
+        matches!(a.0, AuthenticatedAction::Trade { order: Order { side: Side::Cancel { period: CONTINUOUS, .. }, .. }, .. })
+    }
+    orders.iter().filter(priority).chain(orders.iter().filter(|a| !priority(a))).copied()
+}
+
+pub(in crate::palw_state_v2) fn fold_orders(
+    b: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    orders: &[AcceptedOrder],
+) -> ResultV<()> {
+    if let Some(p) = b.extras.batch_auction.filter(|p| p.listing.is_some()) {
+        let mut books = Books::new();
+        let mut remaining = p.max_orders;
+        for a in ordered(orders) {
+            if let AuthenticatedAction::Trade { order, payer, txid } = a.0
+                && order.tag() == TAG
+            {
+                if remaining == 0 {
+                    refund(b, ctx, txid, payer, order.side.deposit().map_or(0, |v| v.0))?;
+                    continue;
+                }
+                remaining -= 1;
+                apply_cached(b, ctx, order, payer, txid, &mut books)?;
+            } else {
+                fold(b, ctx, a)?;
+            }
+        }
+    } else {
+        for &a in orders {
+            fold(b, ctx, a)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

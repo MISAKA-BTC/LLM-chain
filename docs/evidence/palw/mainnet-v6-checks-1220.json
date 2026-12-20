@@ -1,0 +1,158 @@
+{
+  "rust": "3eaa4ff311898bc65cc8d46175613be4b46d1e73",
+  "drills": "53a6e26b2b8a6f569175cd3901c3fdcebeb32028",
+  "binary_sha256": "bc7f1d37290f65d70950590ca03bca3b2beb97df1b3afe8962bbd76dece04753",
+  "scope": "Local Rust tests, synthetic paired comparisons and mock peer observations. No deployment or live 4-node verification.",
+  "host": "Darwin 25.6.0 arm64",
+  "toolchain": "rustc 1.93.0 (254b59607 2026-01-19)",
+  "cargo_lock_sha256": "ed86c5718fc0a8a8472cc4bdd482866822cfc79f884b55d4de8ff331cf626ab1",
+  "profile": "evm,private-integration-config, isolated v6",
+  "features": "see commands per target",
+  "environment": {
+    "CARGO_PROFILE_DEV_DEBUG": 0,
+    "CARGO_PROFILE_TEST_DEBUG": 0,
+    "CARGO_INCREMENTAL": 0,
+    "CARGO_BUILD_JOBS": 3,
+    "RUST_MIN_STACK": 67108864
+  },
+  "runs": [
+    {
+      "log": "stagecore3.log",
+      "sha256": "2ec6b0cfe2e27b882be5288a7f1ab0254a190c303f142f17d43f9dda711b5903",
+      "source": "3eaa4ff311898bc65cc8d46175613be4b46d1e73",
+      "exit": 0,
+      "seconds": 223.01,
+      "command": "cargo test --locked --offline --config profile.test.package.kaspa-consensus-core.opt-level=0 --config profile.test.package.libcrux-ml-dsa.opt-level=3 --config profile.test.package.libcrux-sha3.opt-level=3 --config profile.test.package.libcrux-intrinsics.opt-level=3 -p kaspa-consensus-core --lib --features evm,private-integration-config -- palw_bond_budget_v1::preflight:: mldsa87_primitives:: palw_state_v2::moe3_award:: palw_model_market_v1::moe3:: pq_accounts::falcon:: palw_state_v2::moe3_order:: fork_id_v1::tests:: palw_gc2::minimal_activation_v1::tests:: config::ibd_checkpoint:: a_pruning_point_carriage_round_trip_completes_the_group rfc23s2_checkpoint_pruned_import audit_a_reorg_and_an_ibd live_fold_da_while_valid_survives_void_retire_and_ibd pruned_schedule native39_archival market_external_v1:: market_external_v2:: palw_state_v2::external_lock:: palw_state_v2::external_payout:: palw_state_v2::moe3_migration:: palw_tx_profile:: palw_state_v2::tests::model_benefits:: palw_kernel_route_v1:: --test-threads=1 --nocapture --skip two_months_of_slices_match_full_history_after_every_reopen",
+      "results": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          206,
+          0,
+          3
+        ]
+      ],
+      "native": [
+        "LISTING_CONTROLS accepted late cancelled crossed pool both empty offered filled intake_ms [[7328, 3664, 1856, 18614, 1799, 59, 30, 90042, 39027, 108000000], [5329, 1665, 772, 15963, 1328, 87, 27, 74844, 33254, 98100000], [3777, 1205, 538, 14466, 810, 87, 27, 52908, 29742, 98100000]]",
+        "LISTING_CLOB orders=7680 trades=4042 self_stop=334 p95_p99_total_ns=[(1259125, 1269959, 93874249), (202708, 215000, 12030204), (141209, 166458, 11883755), (86833, 127000, 8185324)]"
+      ]
+    },
+    {
+      "log": "stagerolling3.log",
+      "sha256": "9f45e5f69077eec4132eaf20dd23ac4b32dc50e6bc97c4291df8f75ebe0ed2ba",
+      "source": "3eaa4ff311898bc65cc8d46175613be4b46d1e73",
+      "exit": 0,
+      "seconds": 108.48,
+      "command": "\"$CORE_TEST\" two_months_of_slices_match_full_history_after_every_reopen --test-threads=1 --nocapture",
+      "results": [
+        [
+          1,
+          0,
+          0
+        ]
+      ]
+    },
+    {
+      "log": "stagemigration3.log",
+      "sha256": "138c906ce4eac7d8fcf4b048341496a0325623c54242a621462045c16308f1c8",
+      "source": "3eaa4ff311898bc65cc8d46175613be4b46d1e73",
+      "exit": 0,
+      "seconds": 2.01,
+      "command": "\"$CORE_TEST\" --ignored --exact palw_state_v2::moe3_migration::tests::testnet12_existing_qwen_and_base_migration_journal --test-threads=1 --nocapture",
+      "results": [
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "carriage_sha256": "0c21b5dc423e87d40b5297df2b3ebb8759d276e56ed66f900ace338c7b47281e",
+      "comparison": "selected=f12d809d048705e75674678094e33470de2dd54fb789b27fea7f86b7c4a18c42d4c6ea52dd56d5d2cad1c49f4ab2b701be999fce6debb8540b5908efc019e96e migrated=3b6eb40279b9a1ad9d267e9ea500a88dcd0ef4998f159e305e69e1ef4efba2480e3218438f9248431ffe6a4ecd48c69e8412bb460526638f2ebe17f844c124c8 redeemed=f7b970e0d1e38e321a570a8bb1a06e04dfe5f2a00f6c7af2b6c3a760d7f48cce334844f2a2f95e89606d05f1891be91f169845c2d8938f4beb2cfc06cb062d0e qwen_units=10000 base_units=198 base_pending_claims=21 journal_entries=18"
+    },
+    {
+      "log": "stagecheck3.log",
+      "sha256": "c10604e6b1a3d9807f9c3257b7574878c366cbbf0d8b3066b28a3f4b585c93b8",
+      "source": "3eaa4ff311898bc65cc8d46175613be4b46d1e73",
+      "exit": 0,
+      "seconds": 164.66,
+      "command": "cargo check --locked --offline --config profile.dev.package.kaspa-consensus-core.opt-level=0 --config profile.dev.package.kaspa-consensus.opt-level=0 -p kaspad --bin misaka-rfc12-private-node -p misaka-cli --bin misaka -p kaspa-rpc-service -p kaspa-consensus -p kaspa-evm --lib --tests --features kaspad/private-integration-config,misaka-cli/paid-devnet,kaspa-consensus/evm",
+      "results": []
+    },
+    {
+      "log": "stage3-listing.log",
+      "sha256": "eabfcbc20f50fcb7b894e6201043a10f4309a2b15df4254a784c38b66fdc3ae0",
+      "source": "3eaa4ff311898bc65cc8d46175613be4b46d1e73",
+      "exit": 0,
+      "seconds": 18.08,
+      "command": "python3 -B scripts/drills/compare_market_load.py \"$CORE_TEST\" \"$OUT-listing\" --contract listing",
+      "results": []
+    },
+    {
+      "log": "stage3-continuous.log",
+      "sha256": "1b1f7e9fd4267617a5826a9c05e703a57b25844b1c438a50f46e4dee4d353dbe",
+      "source": "3eaa4ff311898bc65cc8d46175613be4b46d1e73",
+      "exit": 0,
+      "seconds": 18.08,
+      "command": "python3 -B scripts/drills/compare_market_load.py \"$CORE_TEST\" \"$OUT-continuous\" --contract continuous",
+      "results": []
+    },
+    {
+      "log": "stagewallet3.log",
+      "sha256": "6bb6f8ee1cfea5efad96ed0ee90fa24d2bee854873fe35fb3aff579b18a74196",
+      "source": "3eaa4ff311898bc65cc8d46175613be4b46d1e73",
+      "exit": 0,
+      "seconds": 208.87,
+      "command": "cargo test --offline --locked --config profile.test.package.kaspa-consensus-core.opt-level=0 --config profile.test.package.kaspa-consensus.opt-level=0 -p kaspa-evm --lib -p misaka-cli --bin misaka --features misaka-cli/paid-devnet,kaspa-consensus/evm --no-fail-fast -- falcon_cutover pq_positive_tip paid_submission::follow_on:: paid_submission::capital:: paid_submission::miner_series:: paid_submission::registration_resume:: wallet_auth:: palw_position:: --test-threads=1",
+      "results": [
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          45,
+          0,
+          0
+        ]
+      ],
+      "test_binary_sha256": {
+        "kaspa_evm-8d1e4b921c9d2d80": "9b2191daf7e43b96a423fc41be51883f16e25f147162d1f22787cf47632737f8",
+        "misaka_cli-832ee4ffd35adc2f": "c465dc2bef9881e997bacb307749485b3cd732bd2ab21159c4462fabf8715552",
+        "misaka-8b32a205a9523a2c": "144ba1ea98da60eb79f95da140633ebc042f697e1818cf585e7c2d7820576b6f"
+      }
+    },
+    {
+      "log": "stagepyfees.log",
+      "sha256": "566142c7437f43f5a8b132a035ac3c538888b67c3f3a73e0feed970276d5782c",
+      "source": "53a6e26b2b8a6f569175cd3901c3fdcebeb32028",
+      "exit": 0,
+      "seconds": 4.02,
+      "command": "python3 -B -m unittest -v test_fast_paid_restore test_gc2_rolling_genesis test_paid_mature_checkpoint test_paid_model_settlement test_paid_post_relay_resume test_paid_replay_publication_recovery test_pruned_retention_cycles test_moe3_ordinary_trade_readback test_compare_market_load test_paid_cycle_capacity test_measure_pruned_market_failure test_paid_end_reply test_auction_four test_auction_round test_auction_payments test_paid_autonomous_four test_auction_mdc test_auction_stage",
+      "cwd": "scripts/drills/tests",
+      "passed": 172
+    }
+  ]
+}

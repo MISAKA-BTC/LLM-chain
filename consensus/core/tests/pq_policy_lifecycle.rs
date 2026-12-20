@@ -136,6 +136,7 @@ fn legacy_rights_inventory_is_part_of_the_launch_consensus_identity() {
     let mut params = MAINNET_PARAMS.clone();
     let baseline = params.consensus_params_id();
     let launch = LaunchRules {
+        falcon: None,
         activation_daa: 50,
         slh_verify_gas: 100u64.try_into().unwrap(),
         contracts: &[],

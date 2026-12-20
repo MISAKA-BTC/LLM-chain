@@ -25,6 +25,13 @@ pub(super) struct ExitGate {
 }
 
 impl ExitGate {
+    pub(super) fn validated_bound(&self, processor: &VirtualStateProcessor) -> Result<Option<u64>, NativeCoverageV1> {
+        let Some(confirmed) = self.confirmed else { return Ok(None) };
+        processor.check_market_commitments_v2(confirmed)
+            .map_err(|e| NativeCoverageV1::unsupported::<Self>("MDC protected prefix", &e.to_string()))?;
+        Ok(self.protected_before)
+    }
+
     fn held() -> Self {
         Self { pending: None, protected_before: None, confirmed: None, _lease: None }
     }
@@ -165,7 +172,10 @@ impl ExitGate {
             // authenticated sink. Refunds return through the same payout gate.
             held == 0
                 || current_market
-                    && Order::accepted_at(tx, processor.genesis.hash, true)
+                    && Order::accepted_for_market(
+                        tx, processor.genesis.hash, true,
+                        processor.native_redemption_params_v33.palw_batch_auction.filter(|p| score >= p.activation_daa),
+                    )
                         .and_then(|order| order.buy_deposit())
                         .is_some_and(|(_, gross, _)| u128::from(gross) >= held)
         });

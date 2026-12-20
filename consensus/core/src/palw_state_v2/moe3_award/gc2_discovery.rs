@@ -63,6 +63,31 @@ impl Gc2Search {
     }
 }
 
+/// Diagnostic only. Neither a retained hint nor a completed scan counts as
+/// certification. The native transition reopens every hint on the new edge.
+pub(super) fn search_status(
+    route: &PalwKernelRouteStateV1, claim: Hash64, award: Hash64, profile: Hash64,
+    depth: u64, rules: Option<crate::palw_gc2::profile::MaturityRules>,
+) -> Result<Option<serde_json::Value>, &'static str> {
+    let Some(rules) = rules else { return Ok(None) };
+    let Some(raw) = route.aux.get(&(TABLE, MaturitySearch::key(claim))) else { return Ok(None) };
+    let budget = DeferredMaturityBudget {
+        max_original_depth: rules.max_original_depth,
+        max_custody_bytes: usize::try_from(rules.max_custody_bytes).map_err(|_| "invalid original custody bound")?,
+        max_progress_bytes: usize::try_from(rules.max_progress_bytes).map_err(|_| "invalid original progress bound")?,
+    };
+    let (_, _, bound) = budget.bounds(depth)?;
+    if raw.len() > bound { return Err("confirmation search exceeds original bounds"); }
+    let search = Gc2Search::open(route, claim, award, profile, Gc2Search::max_refs(bound, budget.max_custody_bytes))
+        .map_err(|_| "invalid confirmation search status")?;
+    Ok(Some(serde_json::json!({
+        "passFinished": !search.has_more(),
+        "retainedHints": search.retained_count(),
+        "protocolProfile": profile,
+        "award": award,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,11 +113,22 @@ mod tests {
         assert_eq!((b,after),(vec![h(6)],Hash64::default()));
         assert_eq!(next.update(after,vec![]).page(&r,2).unwrap().0,vec![h(1),h(2)]);
         let mut r=r;
+        let rules=Some(crate::palw_gc2::profile::MaturityRules {
+            from_daa:1,max_original_depth:2,max_custody_bytes:5921,max_progress_bytes:582,
+        });
+        let status=|r:&PalwKernelRouteStateV1|search_status(r,h(9),h(11),h(12),2,rules).unwrap();
+        assert!(status(&r).is_none());
         let k=(TABLE,MaturitySearch::key(h(9)));
         r.aux.insert(k.clone(),borsh::to_vec(&next).unwrap());
+        assert_eq!(status(&r).unwrap()["passFinished"],false);
         assert_eq!(Gc2Search::open(&r,h(9),h(11),h(12),2).unwrap(),next);
         assert!(Gc2Search::open(&r,h(9),h(11),h(12),1).is_err());
         assert!(Gc2Search::open(&r,h(9),h(11),h(13),2).is_err());
+        let finished=next.update(Hash64::default(),vec![h(4)]);
+        r.aux.insert(k.clone(),borsh::to_vec(&finished).unwrap());
+        assert_eq!(status(&r).unwrap()["passFinished"],true);
+        assert_eq!(status(&r).unwrap()["retainedHints"],1);
+        assert!(search_status(&r,h(9),h(11),h(13),2,rules).is_err());
         r.aux.get_mut(&k).unwrap()[HEADER-4..HEADER].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(Gc2Search::open(&r,h(9),h(11),h(12),usize::MAX).is_err());
     }

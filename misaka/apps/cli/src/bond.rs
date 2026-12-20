@@ -712,6 +712,87 @@ pub(crate) fn capability_carrier(
     Ok((tx, fee, funding.outpoint))
 }
 
+use kaspa_consensus_core::palw_bond_budget_v1::preflight::{self, Assignment, Report, Request as CapitalRequest};
+
+async fn capital_report(
+    node: &NodeView,
+    sink: kaspa_consensus_core::Hash64,
+    request: &CapitalRequest,
+) -> Result<Report, CliError> {
+    let err = |reason: String| CliError::generic(reason);
+    let key = serde_json::to_string(request).map_err(|e|err(e.to_string()))?;
+    if key.len() > preflight::REQUEST_BYTES { return Err(CliError::generic("capital request too large")); }
+    request.vector(true).map_err(CliError::generic)?;
+    let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+        view: "capital-preflight".into(), key,
+    }).await.map_err(|e|err(e.to_string()))?;
+    if !response.available || !response.found || !node.params.palw_common_admission_active_at(response.now_daa) {
+        return Err(CliError::generic("missing selected common-admission capital projection"));
+    }
+    let report: Report = serde_json::from_str(&response.view_json).map_err(|e|err(e.to_string()))?;
+    if report.candidate_daa != response.now_daa || node.client.get_sink().await.map_err(|e|err(e.to_string()))?.sink != sink {
+        return Err(CliError::generic("capital projection moved before signature"));
+    }
+    let PalwConsensusMode::ConsensusV2(bundle) = &node.params.palw_consensus_mode else {
+        return Err(CliError::generic("missing PALW V2"));
+    };
+    let policy = bundle.state.bond_budget().and_then(|m| m.allocation_at(response.now_daa))
+        .ok_or_else(|| CliError::generic("allocation policy inactive"))?;
+    if report.tip_block != sink || &report.request != request || policy.version != report.policy_version
+        || preflight::policy_digest(policy).map_err(CliError::generic)? != report.policy_digest {
+        return Err(CliError::generic("capital projection tip, intent or profile mismatch"));
+    }
+    Ok(report)
+}
+
+pub(crate) async fn capital_vector(
+    node: &NodeView, sink: kaspa_consensus_core::Hash64, request: &CapitalRequest,
+    carriage: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    head: &kaspa_rpc_core::RpcHeader,
+) -> Result<Assignment, CliError> {
+    use kaspa_consensus::processes::coinbase::CoinbaseManager;
+    let report = capital_report(node, sink, request).await?;
+    let params = &node.params;
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+        return Err(CliError::generic("missing PALW V2"));
+    };
+    // The caller pins both inputs with mad2_intake_carriage. Op 243 is
+    // authenticated by H but describes its parent, whereas op 227 includes H.
+    if head.hash != sink || carriage.committed_root != head.palw_state_root
+        || carriage.state.last_point().is_none_or(|p| p.block != carriage.parent || p.daa_score != carriage.parent_daa) {
+        return Err(CliError::generic("capital carriage differs from selected header"));
+    }
+    let header = kaspa_consensus_core::header::Header::try_from(head).map_err(|e| CliError::generic(e.to_string()))?;
+    let subsidy = CoinbaseManager::new(params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len,
+        params.deflationary_phase_daa_score, params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history())
+        .calc_block_subsidy(head.daa_score);
+    let assignment = preflight::checked_first_assignment(
+        &carriage.state, &bundle.state, params, request, &report, &header, subsidy,
+    ).map_err(CliError::generic)?;
+    if node.client.get_sink().await.map_err(|e| CliError::generic(e.to_string()))?.sink != sink {
+        return Err(CliError::generic("selected tip changed during capital projection"));
+    }
+    Ok(assignment)
+}
+
+fn read_capital_input<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T, CliError> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| CliError::generic(e.to_string()))?;
+    let mut bytes = Vec::new();
+    file.take(preflight::REQUEST_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| CliError::generic(e.to_string()))?;
+    if bytes.len() > preflight::REQUEST_BYTES { return Err(CliError::generic("capital input too large")); }
+    serde_json::from_slice(&bytes).map_err(|e|CliError::generic(e.to_string()))
+}
+
+pub async fn preview_capital(ctx: &Ctx, path: &std::path::Path) -> CliResult {
+    let request = read_capital_input(path)?;
+    let node = connect(ctx).await?;
+    let sink = node.client.get_sink().await.map_err(|e| CliError::generic(e.to_string()))?.sink;
+    let report = capital_report(&node, sink, &request).await?;
+    println!("{}", serde_json::to_string(&report).map_err(|e|CliError::generic(e.to_string()))?);
+    Ok(())
+}
+
 /// Export sequence one only. A later assignment replaces the entire allocation vector.
 pub async fn assign_capital(
     ctx: &Ctx,
@@ -719,6 +800,7 @@ pub async fn assign_capital(
     bond: &str,
     class: &str,
     amount: u64,
+    continuity: Option<&std::path::Path>,
     out: &std::path::Path,
     #[cfg(unix)] review: Option<crate::paid_submission::ReviewedBlock>,
 ) -> CliResult {
@@ -755,22 +837,37 @@ pub async fn assign_capital(
         || row["fence"]["allocationEpoch"].as_u64().is_none() {
         return Err(CliError::generic("first assignment requires a stable tip, active allocation policy and active unassigned bond"));
     }
+    let targets = continuity.map(read_capital_input).transpose()?.unwrap_or_default();
+    let request = CapitalRequest { bond, primary:class, amount_sompi:amount, sequence:1, continuity:targets };
+    let (view, head) = crate::paid_submission::mad2_intake_carriage(&node, sink).await?;
+    let owner = view.state.bond(&bond).ok_or_else(|| CliError::generic("missing authenticated assignment bond"))?;
+    if !facts.bond_registered_pubkey.eq_ignore_ascii_case(&faster_hex::hex_string(&owner.pubkey))
+        || facts.bond_collateral != owner.collateral {
+        return Err(CliError::generic("selected owner or collateral differs from authenticated parent"));
+    }
+    let assignments = capital_vector(&node, sink, &request, &view, &head).await?;
     let key = ks.load_key()?;
     if !facts.bond_registered_pubkey.eq_ignore_ascii_case(&faster_hex::hex_string(key.public_key())) {
         return Err(CliError::generic("the signing key does not own the selected bond"));
     }
-    let assignments = vec![(class, amount)];
+    if node.client.get_sink().await.map_err(|e| error(e.to_string()))?.sink != sink {
+        return Err(CliError::generic("selected tip changed while opening bond key"));
+    }
     let message = palw_capital_assignment_message_v1(network_domain(&node), &bond, &assignments, 1);
     let signature = key.sign_with_context(message.as_byte_slice(), PALW_CAPITAL_ASSIGNMENT_MLDSA87_CONTEXT_V1).to_vec();
-    let object = PalwConsensusObjectV2::BondCapitalAssignedV1 { bond, assignments, sequence: 1, signature };
+    let object = PalwConsensusObjectV2::BondCapitalAssignedV1 { bond, assignments: assignments.clone(), sequence: 1, signature };
     let bytes = borsh::to_vec(&object).map_err(|e| error(e.to_string()))?;
     crate::paid_submission::persist_new(out, |file| file.write_all(&bytes).map_err(|e| error(e.to_string())))?;
     match ctx.output {
+        OutputFormat::Json if continuity.is_some() => println!("{}", serde_json::json!({
+            "bond": bond_text, "assignments": assignments, "amountSompi": amount, "sequence": 1,
+            "reviewedTip": sink.to_string(), "object": out, "submitted": false
+        })),
         OutputFormat::Json => println!("{}", serde_json::json!({
             "bond": bond_text, "class": class.to_string(), "amountSompi": amount, "sequence": 1,
             "reviewedTip": sink.to_string(), "object": out, "submitted": false
         })),
-        OutputFormat::Human => println!("Signed first assignment of {amount} sompi to {class} at {sink}. Object: {}", out.display()),
+        OutputFormat::Human => println!("Signed first assignment of {amount} sompi {assignments:?} at {sink}. Object: {}", out.display()),
     }
     Ok(())
 }

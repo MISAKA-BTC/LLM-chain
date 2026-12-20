@@ -121,7 +121,7 @@ impl BlockBodyProcessor {
             ));
         }
         let daa = block.header.daa_score;
-        let pq = self.evm_pq_auth_from_daa.filter(|cut| daa >= *cut).map(|_| (self.genesis.hash, daa));
+        let pq = self.evm_pq_auth_from_daa.filter(|(cut, _)| daa >= *cut).map(|(_, falcon)| (self.genesis.hash, daa, falcon));
         crate::processes::evm::admit_evm_payload_txs(&block.evm_payload, pq)
             .map_err(|(i, reason)| RuleError::EvmPayloadTxInadmissible(i, reason))?;
         Ok(())

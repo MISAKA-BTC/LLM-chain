@@ -884,7 +884,28 @@ pub struct MinerAuthorization {
     path: PathBuf,
 }
 
+/// The same public grants consumed by the Mine operation. No signer is opened.
+pub struct PublicMinerFunding<'a> {
+    pub carriers: &'a [Funding; 3],
+    pub publication: Option<&'a Funding>,
+    pub replies: Option<[TransactionOutpoint; 2]>,
+    pub reply_ceiling: u64,
+}
+
 impl MinerAuthorization {
+    pub fn public_funding(&self) -> Result<PublicMinerFunding<'_>, &'static str> {
+        let Operation::Mine { supplier, fees, .. } = &self.request.operation else {
+            return Err("expected miner authorization");
+        };
+        let offer = supplier.as_ref();
+        Ok(PublicMinerFunding {
+            carriers: fees,
+            publication: offer.map(|s| &s.publication_fee),
+            replies: offer.map(|s| s.response_inputs),
+            reply_ceiling: offer.map_or(0, |s| s.maximum_total_fee),
+        })
+    }
+
     pub fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         Self::from_bytes(path, &read(path, 64 << 10)?)
     }
@@ -926,6 +947,11 @@ impl MinerAuthorization {
         }
         self.check_protected_bonds(spent)?;
         Ok(actor_id(&producer.verification_key))
+    }
+
+    pub fn protected_bonds(&self) -> Result<impl Iterator<Item = TransactionOutpoint>, Box<dyn std::error::Error>> {
+        let Operation::Mine { producer_bond, supplier, .. } = &self.request.operation else { return Err("expected miner authorization".into()); };
+        Ok(std::iter::once(*producer_bond).chain(supplier.as_ref().map(|s| s.bond)))
     }
 
     pub fn check_protected_bonds(&self, funds: &std::collections::HashSet<TransactionOutpoint>) -> Result<(), Box<dyn std::error::Error>> {
@@ -2344,9 +2370,16 @@ impl Funding {
     pub fn prepare_holder_payment(&self, config: &Config, payload: Vec<u8>)
         -> Result<kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier, Box<dyn std::error::Error>>
     {
+        self.prepare_holder_payment_with_quote(config, payload).map(|(prepared, _)| prepared)
+    }
+
+    pub fn prepare_holder_payment_with_quote(&self, config: &Config, payload: Vec<u8>)
+        -> Result<(kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier, kaspa_pq_validator_core::palw_carrier::CarrierFeeQuote),
+            Box<dyn std::error::Error>>
+    {
         let key = ml_dsa_87::generate_key_pair(seed(&self.payer_seed)?);
         let entry = UtxoEntry::new(self.output.value, self.output.script_public_key.clone(), self.accepting_daa, false);
-        Ok(kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+        Ok(kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
             config, &key.verification_key, self.point, &entry, payload, self.fee_cap,
         )?)
     }
@@ -2732,6 +2765,11 @@ mod miner_funding_tests {
                 "reuse_response_change":true,"publication_fee":funding(4)}}});
         let parse = |value: &serde_json::Value| MinerAuthorization::from_bytes(Path::new("mine.json"), &serde_json::to_vec(value).unwrap()).unwrap();
         let miner = parse(&request);
+        let public = miner.public_funding().unwrap();
+        assert_eq!(public.carriers.each_ref().map(|f|f.point), [point(1),point(2),point(3)]);
+        assert_eq!(public.publication.unwrap().point, point(4));
+        assert_eq!(public.replies, Some([point(5),point(6)]));
+        assert_eq!(public.reply_ceiling, 100);
         let state = PalwChainStateV2::genesis();
         assert!(miner.check_registration_funding(&state, [point(11), point(12)]).is_ok());
         for i in [1, 2, 3, 4, 5, 6, 9, 10] {

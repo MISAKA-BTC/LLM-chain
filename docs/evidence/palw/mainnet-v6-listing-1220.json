@@ -1,0 +1,120 @@
+{
+  "machine": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+  "binary_sha256": "bc7f1d37290f65d70950590ca03bca3b2beb97df1b3afe8962bbd76dece04753",
+  "source": "3eaa4ff311898bc65cc8d46175613be4b46d1e73",
+  "scope": "component measurements only",
+  "contract": "listing",
+  "arms": [
+    {
+      "admit_ns": null,
+      "arm": "solo",
+      "backlog": 0,
+      "cancel_ns": null,
+      "cancelled": 0,
+      "clob_ns": null,
+      "close_ns": null,
+      "contract": "listing",
+      "db_ns": null,
+      "hits": 0,
+      "late": 0,
+      "max_bytes": 0,
+      "output": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "seconds": 8.004569583,
+      "tokens": 23400,
+      "tokens_s": 2923.3302000018357,
+      "total_bytes": 0,
+      "trades": 0,
+      "verified": 0,
+      "rss_bytes": 76578816,
+      "cpu_s": 8.056932999999999,
+      "wall_s": 8.07319587492384,
+      "exit": 0
+    },
+    {
+      "admit_ns": [
+        270083,
+        275417
+      ],
+      "arm": "reference",
+      "backlog": 0,
+      "cancel_ns": [
+        268584,
+        275666
+      ],
+      "cancelled": 1920,
+      "clob_ns": null,
+      "close_ns": [
+        5710166,
+        5768500
+      ],
+      "contract": "listing",
+      "db_ns": [
+        182125,
+        186875
+      ],
+      "hits": 0,
+      "late": 0,
+      "max_bytes": 12147,
+      "output": "01131556373f3a4c5584e071fc5df9a8afadd1f85b7f8c3954d6131ce3609034606e36f1db24708e36bcea7e1702bc41591c756ed3defbe9b2b53d774e760b47",
+      "seconds": 2.910050792,
+      "tokens": 8309,
+      "tokens_s": 2855.2766236390835,
+      "total_bytes": 820992,
+      "trades": 0,
+      "verified": 19200,
+      "rss_bytes": 89866240,
+      "cpu_s": 5.873793999999999,
+      "wall_s": 3.024319084128365,
+      "exit": 0
+    },
+    {
+      "admit_ns": [
+        140000,
+        143916
+      ],
+      "arm": "fast",
+      "backlog": 0,
+      "cancel_ns": [
+        141333,
+        146041
+      ],
+      "cancelled": 1920,
+      "clob_ns": null,
+      "close_ns": [
+        463958,
+        488041
+      ],
+      "contract": "listing",
+      "db_ns": [
+        174584,
+        192667
+      ],
+      "hits": 9600,
+      "late": 0,
+      "max_bytes": 12147,
+      "output": "01131556373f3a4c5584e071fc5df9a8afadd1f85b7f8c3954d6131ce3609034606e36f1db24708e36bcea7e1702bc41591c756ed3defbe9b2b53d774e760b47",
+      "seconds": 1.370594541,
+      "tokens": 3908,
+      "tokens_s": 2851.3173539628156,
+      "total_bytes": 820992,
+      "trades": 0,
+      "verified": 9600,
+      "rss_bytes": 92405760,
+      "cpu_s": 2.7974859999999997,
+      "wall_s": 1.4380322499200702,
+      "exit": 0
+    }
+  ],
+  "fixture_sha256": "51e4e834c93aae1e7e11bbe9bcfd2f85b89c80cdf8d8488f6fa5b7a7796662f3",
+  "checks": {
+    "identical_results": true,
+    "all_verified": true,
+    "faster_close": true,
+    "latency": true,
+    "palw": true,
+    "resources": true,
+    "drain": true,
+    "contract": true,
+    "cancellations": true
+  }
+}

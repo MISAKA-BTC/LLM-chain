@@ -918,6 +918,14 @@ impl<'a, T: VerifiableTransaction, Reused: SigHashReusedValues> TxScriptEngine<'
                 let sig_hash = kaspa_consensus_core::hashing::sighash::calc_mldsa87_signature_hash(tx, idx, hash_type, &reused_mldsa);
                 let msg_bytes = sig_hash.as_bytes(); // 64 bytes
 
+                // The native auction and script execution share the same full-byte
+                // success cache. The sigop was charged before this lookup.
+                if let Some(network) = tx.tx().payload.strip_prefix(kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG)
+                    .and_then(|raw| raw.get(..64)) {
+                    return Ok(misaka_pq_auth::market_cache::verify_input(
+                        kaspa_consensus_core::Hash64::from_slice(network), key, sig_hash, sig).valid());
+                }
+
                 // Secp-free cache key (ADR-0019 §10): 64-byte BLAKE2b-512 digests of
                 // the public key and signature, plus the 64-byte ML-DSA-87 sighash
                 // used directly as the message digest (no secp256k1::Message fold).

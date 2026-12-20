@@ -49,6 +49,7 @@ fn isolated_v2_native_acceptance_only_allows_valid_frames_and_preserves_rbf() {
     let mut params = DEVNET_PARAMS;
     params.max_block_mass = 500_000;
     params.evm_pq_launch = Some(LaunchRules {
+        falcon: None,
         activation_daa: 100, slh_verify_gas: 1.try_into().unwrap(), contracts: &[], legacy_reserved: &[],
         recovery_roster: roster_keys, recovery_generation: 7,
     });

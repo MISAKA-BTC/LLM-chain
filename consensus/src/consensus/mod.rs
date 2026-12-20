@@ -1785,6 +1785,54 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn paid_pq_account_v1(&self, tip: BlockHash, owner: BlockHash)
+        -> std::io::Result<kaspa_consensus_core::pq_accounts::wallet::Snapshot>
+    {
+        use crate::model::stores::virtual_state::VirtualStateStoreReader;
+        use kaspa_consensus_core::{
+            evm::{EvmAddress, FlatHeadAccount},
+            pq_accounts::{internal_address, wallet::{Authority, Snapshot}},
+        };
+        use std::io::Error;
+        let params = &self.config.params;
+        let rules = params.evm_pq_launch.filter(|_| params.is_paid_devnet())
+            .ok_or_else(|| Error::other("not a paid PQ trial"))?;
+        let schedule = rules.falcon.ok_or_else(|| Error::other("missing Falcon schedule"))?;
+        let generation = self.lkg_virtual_state.load_versioned().0;
+        let result = self.read_holder_state(tip, |state, _| {
+            let daa = state.last_point().filter(|p| p.block == tip && p.daa_score >= rules.activation_daa)
+                .ok_or_else(|| Error::other("missing active PQ point"))?.daa_score;
+            let registry = state.kernel_route().ok_or_else(|| Error::other("missing PQ registry"))?;
+            let network = BlockHash::from_bytes(registry.header.policy.network_domain);
+            let address = EvmAddress::from_bytes(internal_address(network, owner));
+            let account = Authority::read(registry, owner, schedule)?;
+            let evm = match self.get_evm_flat_account_at_head(address).map_err(|e| Error::other(e.to_string()))? {
+                FlatHeadAccount::AtHead(row) => row,
+                FlatHeadAccount::Stale => self.get_evm_state_snapshot_of(tip).map_err(|e| Error::other(e.to_string()))?
+                    .ok_or_else(|| Error::other("missing EVM snapshot"))?.accounts.into_iter().find(|a| a.address == address),
+            };
+            let deposit_locked = {
+                let stores = self.virtual_stores.read();
+                let current = stores.state.get().map_err(reader_store_io_error)?;
+                stores.state.checked_funding_parent(&current, params.isolated_gc2_profile(), tip, || {
+                    self.virtual_processor.palw_committed_root_v1(state)
+                }).map_err(reader_store_io_error)?;
+                self.virtual_processor.paid_pq_deposit_locked(&stores, &current, address.as_bytes())?
+            };
+            Ok(Snapshot {
+                selected: tip, daa, network, owner, address, account, deposit_locked,
+                normal_active: registry.pq_normal_active(daa)?,
+                position_or_settlement: state.pq_position_or_settlement(address),
+                evm_exists: evm.is_some(), balance: evm.as_ref().map(|a| a.balance).unwrap_or_default(),
+                nonce: evm.map_or(0, |a| a.nonce),
+            })
+        });
+        if generation != self.lkg_virtual_state.load_versioned().0 {
+            return Err(Error::other("virtual publication changed during account read"));
+        }
+        result
+    }
+
     fn pq_evm_simulation_state(&self, block: BlockHash, execution_daa: u64)
         -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::SimulationState>>
     {
@@ -1809,7 +1857,9 @@ impl ConsensusApi for Consensus {
                 .ok_or_else(|| std::io::Error::other("missing PQ state at selected parent"))?;
             let registry = state.kernel_route().ok_or_else(|| std::io::Error::other("missing PQ registry"))?;
             let normal_active = registry.pq_normal_active(daa)?;
-            Ok(registry.pq_account(owner, sender)?.map(|policy| kaspa_consensus_core::pq_accounts::SpendContext {
+            let falcon = self.config.params.evm_pq_launch.and_then(|p| p.falcon);
+            Ok(registry.evm_binding(owner, sender, falcon)?.map(|(policy, falcon_key)| kaspa_consensus_core::pq_accounts::SpendContext {
+                falcon, falcon_key,
                 genesis: self.config.params.genesis.hash,
                 chain_id: kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, sender, policy, normal_active,
             }))
@@ -6778,13 +6828,19 @@ impl ConsensusApi for Consensus {
     ) -> std::io::Result<Option<(u64, Option<String>)>> {
         use kaspa_consensus_core::palw_user_status_v1::{self as views, PalwStatusViewV1};
         self.virtual_processor.palw_user_view_typed(|state, params, clock, _| {
+            if let PalwStatusViewV1::CapitalPreflight(request) = &view {
+                let report = kaspa_consensus_core::palw_bond_budget_v1::preflight::inspect(
+                    state, params, &self.config.params, clock.next_daa, request,
+                ).map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidInput, reason))?;
+                return Ok(Some(serde_json::to_string(&report).map_err(std::io::Error::other)?));
+            }
             if let PalwStatusViewV1::ModelAllocation(model) = view {
                 return Ok(views::palw_model_allocation_with_network_v1(
                     state, params, model.as_ref(), clock.next_daa, Some(&self.config.params),
                 ).map(|doc| doc.to_string()));
             }
             let mut doc = views::palw_status_view_checked_with_cut_v1(
-                state, params, view, clock, self.config.params.palw_current_protocol_cut(),
+                state, params, view.clone(), clock, self.config.params.palw_current_protocol_cut(),
             ).map_err(|reason| kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(
                 state.state_root(), std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())))?;
             // The model predicate can be false even on a legacy contract

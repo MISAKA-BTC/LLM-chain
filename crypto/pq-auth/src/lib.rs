@@ -1,6 +1,7 @@
 //! The caller selects the policy and domain from authenticated consensus state.
 pub mod account;
 pub mod evm;
+pub mod market_cache;
 pub mod freeze;
 pub mod governance_draft;
 use fips205::{

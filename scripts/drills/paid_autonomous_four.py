@@ -34,6 +34,43 @@ def checked_file(entry):
 
 ROLE_RELEASE_FLAG = '--common-role-release-v2'
 GENERATION_FLAG = '--tb1-generation-rules'
+FALCON_FLAG = '--paid-falcon'
+
+
+def falcon_pin(record, genesis):
+    if record is None:
+        return [], None
+    require(isinstance(record, dict) and set(record) == {'path', 'sha256'}
+            and isinstance(record['path'], str), 'expected one Falcon descriptor and digest')
+    path = Path(record['path'])
+    require(path.is_absolute() and path == path.resolve(strict=True) and path.is_file()
+            and 0 < path.stat().st_size <= 16384, 'expected a bounded absolute Falcon descriptor')
+    with path.open('rb') as stream:
+        raw = stream.read(16385)
+    pin = hashlib.sha256(raw).hexdigest()
+    require(len(raw) <= 16384 and pin == record['sha256'], 'Falcon descriptor digest differs')
+    data = json.loads(raw)
+    # The native parser independently checks every value, the key set and the prior IDs.
+    fields = {'activation_daa':'activationDaa', 'register_from':'registerFrom', 'spend_from':'spendFrom',
+              'prior_params_id':'priorParamsId', 'prior_schedule_id':'priorScheduleId',
+              'generation':'generation', 'suite':'suite', 'slh_verify_gas':'slhVerifyGas',
+              'recovery_generation':'recoveryGeneration'}
+    require(set(data) == set(fields) | {'version', 'genesis', 'recovery_roster'}
+            and data['version'] == 1 and data['genesis'] == genesis
+            and isinstance(data['recovery_roster'], list), 'Falcon descriptor scope differs')
+    metadata = {target:data[key] for key,target in fields.items()}
+    metadata.update(inputSha256=pin, genesis=genesis, recoverySeats=len(data['recovery_roster']), publicDeployment=False)
+    return [FALCON_FLAG, str(path), pin], metadata
+
+
+def check_falcon_argv(argv, args):
+    offsets = [i for i, arg in enumerate(argv) if arg.split('=', 1)[0] == FALCON_FLAG]
+    require((not args and not offsets)
+            or (args and len(offsets) == 1 and offsets[0] >= 5 and argv[offsets[0]:offsets[0]+3] == args),
+            'node argv omits or changes the Falcon profile')
+    if args:
+        check_profile_selectors(argv)
+
 
 
 def role_release_pin(record, genesis=None):
@@ -203,6 +240,12 @@ def series_selectors(series, jobs, outbox):
     """Keep references relative until the CLI observes the selected predecessor."""
     entries = jobs['assignments']
     require(isinstance(entries, list) and entries, 'expected a nonempty miner series')
+    goal = jobs.get('follow_on')
+    if isinstance(goal, dict) and goal.get('funding_limits_sompi') is not None:
+        limits = goal['funding_limits_sompi']
+        require(isinstance(limits, list) and len(limits) == len(entries)
+                and all(unsigned(v) > 0 for v in limits) and sum(limits) < 2**64,
+                'expected one positive follow-on funding limit per job and a bounded total')
     selectors, directories, references = [], [], set()
     for index, entry in enumerate(entries):
         require(isinstance(entry, dict) and 'assignment' in entry, 'missing miner assignment')
@@ -312,12 +355,16 @@ def prepare(manifest, *, authority_inspections=None):
     require(sha256_file(economics) == manifest['releaseProfileSha256'], 'release profile digest differs')
     require(topology.get('roleReleaseV2') == manifest.get('roleReleaseV2'), 'launch and topology ROLE release pins differ')
     require(topology.get('tb1Generation') == manifest.get('tb1Generation'), 'launch and topology TB1 generation pins differ')
+    require(topology.get('paidFalcon') == manifest.get('paidFalcon'), 'launch and topology Falcon pins differ')
+    falcon_args, falcon_metadata = falcon_pin(manifest.get('paidFalcon'), manifest['genesis'])
     generation_args, generation_metadata = generation_pin(manifest.get('tb1Generation'), manifest['genesis'])
     role_args, role_metadata = role_release_pin(manifest.get('roleReleaseV2'), manifest['genesis'])
     for node in topology['node']:
+        check_falcon_argv(node['argv'], falcon_args)
         check_role_release_argv(node['argv'], role_args)
         check_generation_argv(node['argv'], generation_args)
-    pin = json.loads(subprocess.check_output([exe, '--print-paid-devnet-genesis', *profile, *role_args, *generation_args], timeout=60))
+    pin = json.loads(subprocess.check_output([exe, '--print-paid-devnet-genesis', *profile, *falcon_args, *role_args, *generation_args], timeout=60))
+    require(pin.get('falconTrial') == falcon_metadata, 'native Falcon metadata differs')
     check_role_release_metadata(pin, role_metadata)
     check_generation_metadata(pin, generation_metadata)
     for key in ('network', 'manifestSha256', 'genesis', 'consensusParamsId', 'consensusScheduleId'):
@@ -383,7 +430,7 @@ def prepare(manifest, *, authority_inspections=None):
     require(manifest['sourceCommit'] in version, 'worker build commit differs')
     help_text = subprocess.check_output([cli, '--help'], text=True, timeout=30)
     require('--paid-devnet-profile' in help_text and (not role_args or ROLE_RELEASE_FLAG in help_text)
-            and (not generation_args or GENERATION_FLAG in help_text),
+            and (not falcon_args or FALCON_FLAG in help_text) and (not generation_args or GENERATION_FLAG in help_text),
             'worker lacks the pinned paid-devnet profile options')
     workers = []
     award_jobs = {}
@@ -438,7 +485,7 @@ def prepare(manifest, *, authority_inspections=None):
         seat = worker['node']
         require(type(seat) is int and 0 <= seat < len(nodes), 'worker needs a local node index')
         command = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[seat]['ports']['borsh']}",
-                   '--paid-devnet-profile', *profile[1:], *role_args, *generation_args, 'mining']
+                   '--paid-devnet-profile', *profile[1:], *falcon_args, *role_args, *generation_args, 'mining']
         if worker['command'] == 'mine-paid-series':
             series, output, expected = series_workers[i]
             worker_jobs.append(expected)
@@ -536,7 +583,7 @@ def prepare(manifest, *, authority_inspections=None):
             reserved.add((hash64(tx), int(index)))
     require(independent_worker_funding(grants, reserved), 'authorized workers have conflicting carrier funding inputs')
     review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[observers[0]]['ports']['borsh']}",
-              '--paid-devnet-profile', *profile[1:], *role_args, *generation_args, 'mining', 'review-continuous-awards', '--peers',
+              '--paid-devnet-profile', *profile[1:], *falcon_args, *role_args, *generation_args, 'mining', 'review-continuous-awards', '--peers',
               *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]
     pin['awardJobs'] = {str(i): dict(slot=job[1], model=models[job]) for i, job in award_jobs.items()}
     if decisions:

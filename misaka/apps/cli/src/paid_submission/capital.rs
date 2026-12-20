@@ -23,6 +23,8 @@ struct Terms {
     registrant_bond: String,
     model_class: Hash64,
     assignment_sompi: u64,
+    #[serde(default)]
+    continuity: Vec<kaspa_consensus_core::palw_bond_budget_v1::preflight::Target>,
     input: String,
     input_sompi: u64,
     confirmed_daa: u64,
@@ -42,11 +44,11 @@ pub(super) fn is_assignment_payload(payload: &[u8]) -> bool {
     payload.get(..2) == Some(PALW_LIFECYCLE_TX_VERSION_V2.to_le_bytes().as_slice()) && payload.get(2) == Some(&140)
 }
 
-fn check_assignment(object: &PalwConsensusObjectV2, owner: PalwBondKeyV2, model: Hash64, amount: u64) -> Result<&[u8], CliError> {
+fn check_assignment<'a>(object: &'a PalwConsensusObjectV2, owner: PalwBondKeyV2, expected: &[(Hash64, u64)]) -> Result<&'a [u8], CliError> {
     let PalwConsensusObjectV2::BondCapitalAssignedV1 { bond, sequence: 1, assignments, signature } = object else {
         return Err(error("expected the bond owner's first capital assignment"));
     };
-    if *bond != owner || amount == 0 || assignments.as_slice() != [(model, amount)] {
+    if *bond != owner || expected.is_empty() || assignments.as_slice() != expected {
         return Err(error("signed assignment differs from the reviewed bond, model or amount"));
     }
     Ok(signature)
@@ -156,8 +158,12 @@ pub(crate) async fn prepare(
         return Err(error("expected capital assignment object"));
     }
     let object = borsh::from_slice(&bytes).map_err(error)?;
-    let signature = check_assignment(&object, bond, model, terms.assignment_sompi)?;
-    let message = palw_capital_assignment_message_v1(crate::bond::network_domain(&node), &bond, &[(model, terms.assignment_sompi)], 1);
+    let request = kaspa_consensus_core::palw_bond_budget_v1::preflight::Request {
+        bond, primary: model, amount_sompi: terms.assignment_sompi, sequence: 1, continuity: terms.continuity.clone(),
+    };
+    let assignments = crate::bond::capital_vector(&node, pinned, &request, &view, &head).await?;
+    let signature = check_assignment(&object, bond, &assignments)?;
+    let message = palw_capital_assignment_message_v1(crate::bond::network_domain(&node), &bond, &assignments, 1);
     if !kaspa_txscript::verify_mldsa87_with_context(
         &record.pubkey,
         message.as_byte_slice(),
@@ -181,6 +187,9 @@ pub(crate) async fn prepare(
         return Err(error("fee input or change address differs from the reviewed terms"));
     }
     paid_hex64::check_fee_inputs(state, std::slice::from_ref(&input)).map_err(error)?;
+    if crate::bond::capital_vector(&node, pinned, &request, &view, &head).await? != assignments {
+        return Err(error("capital projection changed before fee signature"));
+    }
     let payload = PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object };
     let tx = paid_hex64::fund(
         &Config::new(node.params.clone()),
@@ -246,10 +255,10 @@ mod tests {
             signature: vec![3],
         };
         let signed = object(1, vec![(id(2), 7)]);
-        assert!(check_assignment(&signed, owner, id(2), 7).is_ok());
-        assert!(check_assignment(&signed, owner, id(2), 8).is_err());
-        assert!(check_assignment(&object(1, vec![(id(2), 7), (id(3), 1)]), owner, id(2), 7).is_err());
-        assert!(check_assignment(&object(2, vec![(id(2), 7)]), owner, id(2), 7).is_err());
+        assert!(check_assignment(&signed, owner, &[(id(2), 7)]).is_ok());
+        assert!(check_assignment(&signed, owner, &[(id(2), 8)]).is_err());
+        assert!(check_assignment(&object(1, vec![(id(2), 7), (id(3), 1)]), owner, &[(id(2), 7)]).is_err());
+        assert!(check_assignment(&object(2, vec![(id(2), 7)]), owner, &[(id(2), 7)]).is_err());
         let payload = PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object: signed };
         assert!(is_assignment_payload(&borsh::to_vec(&payload).unwrap()));
     }

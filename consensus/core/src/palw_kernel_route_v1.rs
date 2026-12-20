@@ -3013,14 +3013,19 @@ mod case_alias_cache_tests {
         let now = 99;
         let capacity = 3;
         route.positive_gate_c_schedule_v2.extend([(b'A', now, assignment), (b'P', 100, other)]);
-        assert!(route.owns_open_assignment_draw_slot_v2(now, assignment));
-        assert!(!route.owns_open_assignment_draw_slot_v2(now, other));
-        assert!(!route.owns_open_assignment_draw_slot_v2(now + 1, assignment));
+        // RFC-0010: the schedule stores the inclusive last DAA. Callers
+        // pass the original exclusive deadline (the last DAA plus one).
+        let result_before_daa = now + 1;
+        assert!(route.owns_open_assignment_draw_slot_v2(result_before_daa, assignment));
+        assert!(!route.owns_open_assignment_draw_slot_v2(result_before_daa, other));
+        assert!(!route.owns_open_assignment_draw_slot_v2(result_before_daa - 1, assignment));
+        assert!(!route.owns_open_assignment_draw_slot_v2(result_before_daa + 1, assignment));
+        assert!(!route.owns_open_assignment_draw_slot_v2(0, assignment));
         assert_eq!(route.positive_draw_slots_v2(now, capacity), 2);
         assert_eq!(route.positive_draw_slots_v2(now + 1, capacity), 1);
 
         assert!(route.positive_gate_c_schedule_v2.remove(&(b'A', now, assignment)));
-        assert!(!route.owns_open_assignment_draw_slot_v2(now, assignment));
+        assert!(!route.owns_open_assignment_draw_slot_v2(result_before_daa, assignment));
         assert_eq!(route.positive_draw_slots_v2(now, capacity), 1);
         assert!(route.positive_gate_c_schedule_v2.insert((b'P', 110, subject)));
         assert!(route.owns_undrawn_p_slot_v2(110, subject));

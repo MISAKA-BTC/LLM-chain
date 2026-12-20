@@ -705,6 +705,7 @@ mod tests {
         let at = 9_000_013;
         let mut next = prior.clone();
         next.evm_pq_launch = Some(LaunchRules {
+            falcon: None,
             activation_daa: at,
             slh_verify_gas: 100.try_into().unwrap(),
             contracts: &[],

@@ -1,5 +1,41 @@
 # 開発目標
 
+## 2026-12-20 Testnet12 次回通常Fenceの統合
+
+[引き継ぎ指示書](docs/maintenance/tb1-next-fence-1220.md)に従い、TB1担当が統合と公開検証を一元管理する。TB1側 `ed4862d6d4` と市場側 `e01efdd7d7`（実装 `d1d60494bb`）が統合元。EVMのPQ移行だけを除外し、既存EVM署名・残高・nonce・入出金を維持する。UTXO、市場、独立したネイティブAccountの対象署名は含める。Mainnet発効は対象外。
+
+同じ通常FenceにTB1復旧・ROLE世代交代、MAD2・全7モデルの認可、初回配賦保護、低活動時の成熟・拘束回復、上場15合意分×40回・10合意時間後の連続板、市場高速化8項目、MDC-24、旧DB移行、Pruned／Archival同期と再編復元を含める。旧債務・原期限・定足数・支出journalを保護する。独立したMAD2初回発効点は流用しない。公開規則の採択、資産・互換性・回帰検査と隔離実証後に候補を固定し、Linux配布版を一括作成。公開4台の同期・切替準備を確認し、正規selected DAA＋100を基準に発効前後を照合する。現時点で発効点未設定、公開配備・公開初回復旧署名なし。
+
+## 2026-12-20 Mainnet初回公開
+
+[隔離v6の起動前検査](docs/maintenance/listing-clob-1220.md#capacity)と[実行記録](docs/evidence/palw/mainnet-v6-capacity-1220.json)。`3b397f4cab` のmarket-capacityと `3083a80eaa` の検査器。Rust 3件合格、合成設定18件で成功3・想定どおりの拒否15。64注文・MDCありの上限で署名128回、変更4,888キー。実採用親への適用と本番性能は未実証。
+
+[隔離v6の上場と連続板の履歴照合](docs/maintenance/listing-clob-1220.md#stage-audit)。`1925243d61` は指定注文の予約、予想価格・数量、返却、後続の約定から判明する優先順違反を検査。Python回帰201件合格。既存の第40回出力と合成観測を使用。実注文の4台間照合は未実証。
+
+[口座登録・交代の通常入口と検査手順](docs/maintenance/mainnet-initial-1220.md#account-carrier)と[結果](docs/evidence/palw/mainnet-account-1220.json)。本体 `cad21c2d1f`、検査 `91d667e0af`。隔離4台で発効前の旧版DBを再開、選択枝・資金が一致。合成支払入力での登録・交代と復元を含むRust 2件、Python 195件合格。発効済み口座の送信・選択、通常支出と復旧は未実証。
+
+[上場15分×40回からの連続板](docs/maintenance/listing-clob-1220.md#priority)の価格・時間優先の照合を強化。4台の観測器 `c40199e0cb` は同値の逆順、優先注文の飛ばし、部分約定後の不正な再約定を検出。Python 193件合格。実注文の4台一致・同時推論は未実証。
+
+[隔離Falcon設定と手順](docs/maintenance/mainnet-initial-1220.md#falcon-trial)と[結果](docs/evidence/palw/mainnet-falcon-1220.json)。Mac隔離ビルド `15845020c1` 終了0。新規devnet-1の4台で発効前のCLI・親状態・初期資金9出力がDB再開前後で一致。`f9301ccf6d` で正常4件と拒否10件、`3e0a8b96bb` で登録・交代・復旧のオフライン署名を確認。次は口座登録の資金付き送信と発効後の取引・独立復旧。公開配備・Fenceは実施していない。
+
+[連続板の売却可能量と内部購入単価](docs/maintenance/listing-clob-1220.md#depth)。`68d083d3e2` の合成試算で30ロット中12ロットの部分約定と、同量の買いが5件に分かれ対向上限4件で全体拒否となる場合を区別。4台の観測を入力するCLIを含めPython 189件合格。実需、発効後の実売買と同時負荷は未実証。
+
+[初回配賦・4台のDB再開](docs/maintenance/mainnet-initial-1220.md#four-reopen)と[検査記録](docs/evidence/palw/mainnet-four-1220.json)。Rust `951c0da491`、上場・連続板の履歴照合 `49060a24ba`、隔離起動器 `d1973928cc`。core 207件、旧台帳移行とMDC長期各1件、Python 185件合格。隔離4台で別Genesisの2回ともArchivalとPrunedのDB再開前後に親状態・初期資金9出力が一致。容量監視でCargo終了−2のため、署名とcommitを確認した実行物を診断に限定した。配賦と市場は未発効。実売買・有償Job・長期同期・配布版は未合格。
+
+[上場清算・返金・MDC計上](docs/maintenance/listing-clob-1220.md#v6-pay)と[再現記録](docs/evidence/palw/mainnet-v6-settlement-1220.json)。Rust `7496b937f3`、照合器 `07af05155b`。第40回の清算、返金100・売却代金9,025 sompiのキュー消費、Burn 975からCredit 780、次の120秒で追加予算1、巻戻しと再適用を確認。連続板復元時の両側手数料内訳と順位を検査。容量監視でリンク後にCargo中断、同一試験実行物の直接実行206件、旧DAA 22933移行とMDC 60日各1件、Python 181件合格。4台のRPC・Coinbase・UTXOは模擬。実ノードでの支払い、追加発行、両同期と公開発効は未達。
+
+[隔離v6の実装・検査](docs/maintenance/listing-clob-1220.md#v6)と[コマンド・ログ指紋](docs/evidence/palw/mainnet-v6-checks-1220.json)。Rust `3eaa4ff311`、照会器 `53a6e26b2b`。BFT新設市場の第40回清算・予約解放・空板への移行、取消優先と価格・時間優先、復元、最適化8項目を対象に検査。core 206件、MDC長期と旧台帳移行各1件、CLI 45件、EVM 2件、Python 172件と型検査が合格。64注文の合成負荷で清算p99 5.7685→0.4880 ms、連続板照合0.2010→0.1755 ms。連続板DBは0.2625→0.7463 ms。乱数欠落時の750秒受付終了を使用。認証済み乱数、既存市場の明示移行、実推論、実ノード4台・両同期の確認は未達。公開配備・発効は行わない。
+
+[現行の市場計画](docs/maintenance/listing-clob-1220.md)を `dc61764c97` に更新。市場ごとに上場15分×40回から価格・時間優先の連続板へ移行する。最適化8項目は両段階で必須。以下の6分版の数値は旧契約の記録に限定する。
+
+[隔離v5の実装・再現手順と実測](docs/maintenance/mainnet-market-1220.md#mdc-rolling)。Rust `4cb13cbe74` と照会器 `df5579fc6a`。MDC-24の累計件数制限を世代管理・時刻別集計へ変更。core 201件、旧台帳移行、型検査とPython 164件合格。市場の清算p99は6.180 → 0.628 ms。4台照会は模擬。実モデル併走・実ノード・発効は未達。
+
+[候補 `040bba0cd1` の検査記録](docs/maintenance/mainnet-market-1220.md#round-checks)を追加。後続Jobの費用上限、注文群の独立再計算、返金・売却代金をUTXOまで追う照会器を実装。型検査、core 196件、DAA 22933移行、上限2件、Python 157件が合格。清算p99は5.812 → 0.477 ms。4台応答・実出力は模擬。実ノードでの通常運転と初回公開判定は未達。
+
+[旧6分市場と最適化8項目](docs/maintenance/mainnet-market-1220.md)は旧版の検査記録。単体比較と公開判定を分離する。実運転の合格、公開配備と発効は未成立。
+
+[LLMarket初回公開の必須5項目と同期](docs/maintenance/mainnet-initial-1220.md)を独立worktreeで実装し、ローカル・隔離Devnetの証跡を公開担当に渡す。
+
 ## 2026-12-20 公開Testnet12のTB1
 
 12月20日 [隔離v4の支払元分離](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-split-1220.json)。新規委任の席別原資と共同搬送原資を分離。旧台帳Blue 741は上限3件、模擬分離後12件、2席の再編後6件。運用197件合格。新規隔離4台で分割4件受理。Blue 92で再起動後にHolder 4席と69出力を照合。Blue 293・DAA 146で初回復旧、4鍵登録、計9件の会計を4台照合。Blue 628で共同Ready成立。共同用の不確定予約1件を保全、ROLE Ready支払い上限12件。隔離台帳のBlue 878でROLE Ready 16件と4台の定足数成立を確認。隔離版 `7a95936a64` でBlue 902・DAA 450のROLE freezeを4台で確認。支払いは1件、250,000 sompi。Blue 908・DAA 453で短期freezeを1件収録。Blue 909候補のrelease競合は修正実装済み、実台帳の再試験前。ROLE publicationと無人4世代は未達。公開署名・配備なし。

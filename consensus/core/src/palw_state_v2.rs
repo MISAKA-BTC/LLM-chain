@@ -17150,7 +17150,10 @@ fn apply_palw_transition_v7_inner(
             moe3_migration::advance(&mut builder, ctx)?;
             moe3_order::drain_refunds(&mut builder)?;
         }
-        for order in &extras.private_moe3_orders { moe3_order::fold(&mut builder, ctx, *order)?; }
+        if let Some(profile) = extras.batch_auction {
+            moe3_order::batch::advance(&mut builder,ctx,profile)?;
+        }
+        moe3_order::batch::venue::fold_orders(&mut builder,ctx,&extras.private_moe3_orders)?;
         moe3_award::retry_market(&mut builder, ctx)?;
         moe3_award::market_expiry::advance(&mut builder, parent, ctx)?;
     }
@@ -22190,6 +22193,8 @@ pub struct PalwTransitionExtrasV1 {
     pub pq_vacant_addresses: BTreeSet<[u8; 20]>,
     pub external_locks: Vec<external_lock::AcceptedLock>,
     pub external_payouts: Vec<external_payout::AcceptedPayout>,
+    pub batch_protected_before: Option<u64>,
+    pub batch_auction: Option<moe3_order::batch::Profile>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,
     /// Node-owned planning declaration selected at this block's inclusion DAA.
@@ -29836,6 +29841,14 @@ pub use palw_actual_fp_carrier_observation_v1::{
 mod positive_assignment_tests;
 
 impl PalwChainStateV2 {
+    /// Selected-state portion of the enrollment guard. Candidate changes are
+    /// still checked by the authority fold at acceptance.
+    pub fn pq_position_or_settlement(&self, address: crate::evm::EvmAddress) -> bool {
+        let holder = crate::evm::model_market::evm_holder_v1(crate::evm::EVM_CHAIN_ID, &address);
+        self.model_positions.iter().any(|((_, who), units)| *who == holder && *units != 0)
+            || self.evm_settlements.values().any(|settlement| settlement.account == address)
+    }
+
     /// Borrow actual registry data for the concrete P source reader. This
     /// iterator does not authenticate current lineage or create a role token.
     pub(crate) fn bonds_for_positive_p_source_v2(&self) -> impl Iterator<Item = (&PalwBondKeyV2, &PalwBondStateV2)> {

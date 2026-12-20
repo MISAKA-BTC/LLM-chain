@@ -87,3 +87,7 @@ MWA1の共通meter・仕事比例原資・EXEC量と600秒frontier目標は提�
 旧71RFC・235ADR本文の履歴・複製をこのdocsへ残さない。[RFC対応表](rfc/MAPPING.md)と[ADR対応表](adr/MAPPING.md)は参照解決だけに用いる。既存wire tag・署名domain・DB版・claim IDの変更はこの再編に含まれない。
 
 既受理claimの署名・元期限・責任は受付時規則を維持する。設計変更は実装・検証・公開有効化と別に管理し、具体的なactivationは対象ネットワークで明示する。[RFC-0020](rfc/0020-devnet-release-and-migration.md)。
+
+## Mainnet初回の署名境界（2026-12-20）
+
+[RFC-0001 §10.5.1](rfc/0001-principles-and-governance.md#evm-falcon-512)に従い、次版の通常Account／EVM支出にFalcon-padded-512を固定する。native UTXOはML-DSA-87、高保護操作と独立復旧は元の要件を維持する。既存profileと過去の検証を変更しない。

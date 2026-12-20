@@ -563,9 +563,9 @@ impl VirtualStateProcessor {
                 if 4 + raw.len() > budget {
                     continue;
                 }
-                let pq = self.evm_pq_launch.map(|p| p.activation_daa).filter(|cut| header.daa_score >= *cut).map(|_| (self.genesis.hash, header.daa_score));
+                let pq = self.evm_pq_launch.filter(|p| header.daa_score >= p.activation_daa).map(|p| (self.genesis.hash, header.daa_score, p.falcon));
                 let fee = match pq {
-                    Some((genesis, daa)) => kaspa_evm::tx::checked_priority_fee(&raw, genesis, daa),
+                    Some((genesis, daa, falcon)) => kaspa_evm::tx::checked_priority_fee(&raw, genesis, daa, falcon),
                     None => kaspa_evm::tx::admit_tx(&raw).map(|_| 0),
                 };
                 match fee {

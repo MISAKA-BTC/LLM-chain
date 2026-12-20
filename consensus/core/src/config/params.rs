@@ -2698,6 +2698,8 @@ pub struct Params {
     pub palw_ticket_qualified_panel_v1: Option<ForkActivation>,
     /// Source-block DAA for new expiry-burn market funding contracts.
     pub palw_moe3_market_burn_v2: Option<ForkActivation>,
+    /// Explicit next market contract. No public preset selects this schedule.
+    pub palw_batch_auction: Option<crate::palw_state_v2::moe3_order::batch::Profile>,
     pub palw_qf1_supplier_attribution: Option<crate::palw_tb1::material_supplier::AttributionPolicy>,
     /// Net per-DAA winner service after ordinary traffic, legacy Court and TB1 reservations.
     /// The clocked EXEC registration owns this partition. None leaves timed admission closed.
@@ -7403,6 +7405,7 @@ impl Params {
             palw_mainnet_paid_tb1: self.palw_mainnet_paid_tb1.clone(),
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
+            palw_batch_auction: self.palw_batch_auction,
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution: overrides.palw_common_duty.and_then(|p| p.supplier_attribution).or(self.palw_qf1_supplier_attribution),
             palw_post_final_policy: overrides.palw_common_duty.and_then(|p| p.post_final).or(self.palw_post_final_policy),
@@ -8688,6 +8691,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
@@ -9112,6 +9116,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
@@ -9518,6 +9523,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
@@ -12537,6 +12543,7 @@ fn pre_model_panel_one_over_v1(mut params: Params) -> Params {
     params.palw_tx_profile = None;
     params.palw_winner_material_stock_bytes = None;
     params.palw_ticket_qualified_panel_v1 = None;
+    params.palw_batch_auction = None;
     params.palw_moe3_market_burn_v2 = None;
     params.palw_qf1_supplier_attribution = None;
     params.palw_post_final_policy = None;
@@ -15357,6 +15364,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
+    palw_batch_auction: None,
     palw_moe3_market_burn_v2: None,
     palw_qf1_supplier_attribution: None,
     palw_post_final_policy: None,
