@@ -144,6 +144,29 @@ fn final_preview<T>(
     }
 }
 
+// Match funding's original-input exception without giving a non-Final
+// pooled spend the exact-spender exemption reserved for a signed Final.
+fn active_inputs_available(
+    kind: u8, txs: &[Transaction],
+    available: &impl Fn(TransactionOutpoint, Option<&Transaction>, bool) -> bool,
+) -> io::Result<bool> {
+    if kind == 1 {
+        return saved_final_available(txs, &|point, tx| available(point, Some(tx), false));
+    }
+    let mut ready = true;
+    let mut seen = std::collections::HashSet::new();
+    for (i, tx) in txs.iter().enumerate() {
+        let [input] = tx.inputs.as_slice() else {
+            return Err(invalid("resident group changed its pinned input count"));
+        };
+        if !seen.insert(input.previous_outpoint) {
+            return Err(invalid("resident group repeated a pinned input"));
+        }
+        ready &= available(input.previous_outpoint, None, kind == 3 && i == 0);
+    }
+    Ok(ready && !txs.is_empty())
+}
+
 fn active_priority(defer_stale: &mut bool, current: bool) -> bool {
     if current {
         *defer_stale = false;
@@ -320,18 +343,18 @@ impl Worker{
     }
     pub(super) fn next_plan(
         &mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64,
-        available: impl Fn(TransactionOutpoint, &Transaction) -> bool,
+        available: impl Fn(TransactionOutpoint, Option<&Transaction>, bool) -> bool,
     ) -> io::Result<Option<Plan>> {
         let mut unavailable = None;
         if let Some((id, parent)) = self.active_group()? {
             let saved = self.groups.iter().find(|r| r.group == id)
                 .ok_or_else(|| invalid("active group lost immutable signed journal"))?;
             // The mempool can change even when tip does not. Keep a usable
-            // current packet in place, but let a blocked Final yield the turn.
+            // current packet in place, but let any blocked group yield the turn.
             // After a sibling switch offer the old packet alternating turns.
             if active_priority(&mut self.defer_stale, parent == tip)
                 && (parent == tip || action_journal::group_ready(&self.root, &saved.transactions, kaspa_core::time::unix_now())?)
-                && (saved.kind != 1 || saved_final_available(&saved.transactions, &available)?)
+                && active_inputs_available(saved.kind, &saved.transactions, &available)?
                 && let Some(plan) = final_preview(self.preview(native, params, tip, epoch, saved.kind, saved.subject),
                     &mut unavailable, || handover_votes::current(native,tip,epoch))?
                 && plan.id == id
@@ -449,7 +472,7 @@ impl Worker{
                 }
                 if let Some(txs) = self.saved_members(&plan)?
                     && (!action_journal::group_ready(&self.root, txs, kaspa_core::time::unix_now())?
-                        || !saved_final_available(txs, &available)?)
+                        || !active_inputs_available(1, txs, &available)?)
                 {
                     return Ok(None);
                 }
@@ -616,6 +639,29 @@ mod tests{
         assert_eq!(queue.front(), Some(&h(3)));
         assert_eq!(select_final(&mut queue, |id| Ok((id == h(9)).then_some((15,id)))).unwrap(), Some(h(9)));
         assert_eq!(queue.front(), Some(&h(16)));
+    }
+
+    #[test]
+    fn same_parent_blocked_original_yields_without_exempting_its_pooled_spend() {
+        use kaspa_consensus_core::tx::TransactionInput;
+        let mut group = (0..2).map(|i| {
+            let mut tx = Transaction::default();
+            tx.inputs.push(TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(42), i), vec![1], 0, 0));
+            tx.finalize();
+            tx
+        }).collect::<Vec<_>>();
+        for kind in [0, 2, 3, 4] {
+            for blocked in [Some(0), Some(1), None] {
+                let ready = active_inputs_available(kind, &group, &|point, spender, native| {
+                    assert!(spender.is_none());
+                    assert_eq!(native, kind == 3 && point.index == 0);
+                    Some(point.index) != blocked
+                }).unwrap();
+                assert_eq!(ready, blocked.is_none());
+            }
+        }
+        group[1] = group[0].clone();
+        assert!(active_inputs_available(3, &group, &|_, _, _| false).is_err());
     }
 
     #[test]

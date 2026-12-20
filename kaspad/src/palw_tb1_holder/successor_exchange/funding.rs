@@ -552,8 +552,8 @@ impl Exchange {
         let Some(fees)=&mut self.fees else{return Ok(false)};
         if !fees.resident_mining_policies.contains(&worker.id()){return Ok(false)}
         worker.check_successor_payer(&fees.payer.verification_key)?;
-        let Some(plan) = worker.next_plan(native, &config.params, tip, epoch, |point, saved| {
-            !protected.contains(&point) && !pool_conflict(point, Some(saved))
+        let Some(plan) = worker.next_plan(native, &config.params, tip, epoch, |point, saved, original_fee| {
+            (original_fee || !protected.contains(&point)) && !pool_conflict(point, saved)
                 && native.get_virtual_utxo_entry(point).is_some()
         })? else { return Ok(false) };
         if plan.original.as_ref().is_some_and(|p|p.original_fee_payer!=*fees.payer.verification_key.as_ref()){return Ok(false)}
