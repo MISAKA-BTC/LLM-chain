@@ -103,6 +103,7 @@ web-sys.workspace = true
 # Native only: kaspa-database pulls RocksDB (bzip2-sys / lz4-sys C builds), which cannot build for wasm32 (Test WASM32).
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 kaspa-database.workspace = true
+rocksdb.workspace = true
 tempfile.workspace = true
 
 [[example]]

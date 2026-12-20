@@ -7,6 +7,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_math::Uint256;
 use std::{cmp::Reverse, collections::BTreeMap};
 
+mod engine;
 pub const PERIOD_MS: u64 = 360_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshDeserialize, BorshSerialize)]
@@ -80,12 +81,14 @@ impl Limit {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, BorshSerialize)]
 pub struct Book {
     pub model: Hash64,
     pub period: u64,
     pub rules: Rules,
     orders: BTreeMap<Hash64, Limit>,
+    #[borsh(skip)]
+    depth: engine::Depth,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
@@ -217,6 +220,29 @@ fn allocate(
     Ok(())
 }
 
+impl Limit {
+    pub(crate) fn checked(self, rules: Rules, creator: Creator) -> Result<Assets, Refusal> {
+        let order = self;
+        let reserve = self.reservation(rules)?;
+        let max_gross = match order.side {
+            Side::Buy => reserve.sompi,
+            Side::Sell => order.lots * u64::from(rules.max_tick) * creator.fees(100).net,
+        };
+        let fees = creator.fees(max_gross);
+        // Round each leg up for the worst marginal share of an aggregated sell.
+        let margin = if order.side == Side::Sell {
+            u64::from(max_gross % 20 != 0)
+                + u64::from(creator == Creator::Registered && max_gross % 100 != 0)
+        } else {
+            0
+        };
+        if fees.burn + fees.registrant + margin > order.max_fee {
+            return Err(OutsideQuote);
+        }
+        Ok(reserve)
+    }
+}
+
 impl Book {
     pub fn open(model: Hash64, elapsed_ms: u64, rules: Rules) -> Result<Self, Refusal> {
         rules.validate()?;
@@ -225,6 +251,7 @@ impl Book {
             period: elapsed_ms / PERIOD_MS,
             rules,
             orders: BTreeMap::new(),
+            depth: Default::default(),
         })
     }
 
@@ -242,7 +269,7 @@ impl Book {
         order: Limit,
         creator: Creator,
     ) -> Result<Assets, Refusal> {
-        let reserve = order.reservation(self.rules)?;
+        let reserve = order.checked(self.rules, creator)?;
         if ms / PERIOD_MS != self.period
             || order.expires_ms < ms
             || self.orders.contains_key(&id)
@@ -250,31 +277,7 @@ impl Book {
         {
             return Err(OutsideQuote);
         }
-        let max_gross = match order.side {
-            Side::Buy => reserve.sompi,
-            Side::Sell => order.lots * u64::from(self.rules.max_tick) * creator.fees(100).net,
-        };
-        let fees = creator.fees(max_gross);
-        // Round each leg up for the worst marginal share of an aggregated sell.
-        let margin = if order.side == Side::Sell {
-            u64::from(max_gross % 20 != 0)
-                + u64::from(creator == Creator::Registered && max_gross % 100 != 0)
-        } else {
-            0
-        };
-        if fees.burn + fees.registrant + margin > order.max_fee {
-            return Err(OutsideQuote);
-        }
-        let mut lots = order.lots;
-        for old in self.orders.values() {
-            if old.owner == order.owner && old.side != order.side {
-                return Err(OutsideQuote);
-            }
-            lots = lots.checked_add(old.lots).ok_or(Overflow)?;
-        }
-        if lots > self.rules.max_lots {
-            return Err(OutsideQuote);
-        }
+        self.depth.add(order, self.rules)?;
         self.orders.insert(id, order);
         Ok(reserve)
     }
@@ -285,6 +288,7 @@ impl Book {
             return Err(OutsideQuote);
         }
         let release = order.reservation(self.rules)?;
+        self.depth.remove(*order);
         self.orders.remove(&id);
         Ok(release)
     }
@@ -314,28 +318,30 @@ impl Book {
             return Err(OutsideQuote);
         }
         market.effective_reserve()?;
-        let mut validated = Self::open(self.model, start, self.rules)?;
+        self.rules.validate()?;
         let mut fills = BTreeMap::new();
         let mut levels = [Levels::new(), Levels::new()];
-        let mut demand = 0;
-        let mut changes = BTreeMap::<u32, (u64, u64)>::new();
+        let mut changes = self.depth.prices.clone();
         for (&id, &o) in &self.orders {
-            let release = validated.admit(start, id, o, creator)?;
+            let release = o.checked(self.rules, creator)?;
+            if o.expires_ms < start {
+                return Err(OutsideQuote);
+            }
             fills.insert(id, Fill { lots: 0, release });
             if o.expires_ms < ms || !eligible(id, o.owner) {
+                let level = changes.get_mut(&o.tick).ok_or(InvalidMarket)?;
+                match o.side {
+                    Side::Buy => level.0 -= o.lots,
+                    Side::Sell => level.1 -= o.lots,
+                }
+                if *level == (0, 0) {
+                    changes.remove(&o.tick);
+                }
                 continue;
             }
-            let totals = changes.entry(o.tick).or_default();
             let (side, rank) = match o.side {
-                Side::Buy => {
-                    demand += o.lots;
-                    totals.0 += o.lots;
-                    (0, u32::MAX - o.tick)
-                }
-                Side::Sell => {
-                    totals.1 += o.lots;
-                    (1, o.tick)
-                }
+                Side::Buy => (0, u32::MAX - o.tick),
+                Side::Sell => (1, o.tick),
             };
             levels[side]
                 .entry(rank)
@@ -358,19 +364,7 @@ impl Book {
         if changes.is_empty() {
             return Ok(out);
         }
-        let mut supply = 0;
-        let mut best = None;
-        let score = |v: Candidate| (v.m + v.n, v.m, Reverse(v.gap), Reverse(v.tick));
-        for tick in 1..=self.rules.max_tick {
-            let (b, s) = changes.get(&tick).copied().unwrap_or_default();
-            supply += s;
-            let v = quote(market, self.rules.lot_atoms, tick, creator, demand, supply)?;
-            if best.is_none_or(|c| score(v) > score(c)) {
-                best = Some(v)
-            }
-            demand -= b;
-        }
-        let c = best.ok_or(InvalidMarket)?;
+        let c = engine::select(market, self.rules, creator, &changes)?;
         if c.m + c.n == 0 {
             return Ok(out);
         }
@@ -636,3 +630,6 @@ mod tests {
 
 #[cfg(test)]
 mod reference;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod load;

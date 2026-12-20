@@ -261,7 +261,7 @@ impl Params {
         let market = trial.market;
         if !self.is_paid_devnet() || !market.valid() || market.activation_daa != value.activation_daa
             || !tx.is_some_and(|p| p.provisional && p.activation_daa == market.activation_daa
-                && u64::from(market.max_orders) <= p.market.max_orders)
+                && market.fits(p.market))
         {
             return Err("market trial requires a fresh paid Devnet and the matching provisional TX cut".into());
         }

@@ -303,7 +303,8 @@ impl Params {
             {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("MDC trial requires isolated devnet with selected work protection"));
             }
-            if !profile.valid() || !self.moe3_market_burn_active(profile.activation_daa)
+            if !profile.valid() || !self.palw_tx_profile_at(profile.activation_daa).is_some_and(|t|profile.fits(t.market))
+                || !self.moe3_market_burn_active(profile.activation_daa)
                 || !self.palw_current_protocol_active_at(profile.activation_daa)
                 || !self.palw_exec_schedule.is_some_and(|s| s.activation_daa<=profile.activation_daa
                     && matches!(s.rate_clock,NativeRateClockPolicy::SelectedPrefixMonotonicV2{..})) {

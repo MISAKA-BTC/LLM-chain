@@ -1,6 +1,8 @@
 //! RFC-0016 §11 selected branch adapter. Bounded fixed rows keep reservations
 //! on the ordinary kernel journal and use the existing payout/refund queues.
 pub mod mdc;
+mod reservations;
+pub mod resources;
 mod status;
 use super::*;
 use crate::{
@@ -32,8 +34,17 @@ pub(crate) type Receipt = (
     Hash64,
 );
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-#[derive(serde::Serialize,serde::Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    borsh::BorshSerialize,
+    borsh::BorshDeserialize,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub activation_daa: u64,
@@ -62,6 +73,7 @@ impl Profile {
             && self.mdc.is_none_or(mdc::Trial::valid)
             && self.rules().validate().is_ok()
             && self.max_orders as usize <= PALW_V2_MAX_PENDING_PAYOUTS / 4
+            && self.budget(self.max_orders.into()).is_some()
             && self.max_tick.checked_mul(self.max_orders).is_some()
     }
 }
@@ -71,7 +83,9 @@ pub(crate) fn scan<R: io::Read>(
     frame: &mut NativeWireReaderV1<R>,
 ) -> Option<io::Result<NativeWireShapeV1>> {
     let suffix = |prefix: &[u8]| key.strip_prefix(prefix).is_some_and(|v| v.len() == 64);
-    if key == CLOCK {
+    if reservations::recognizes(key) {
+        Some(<(u64, u64, u128)>::scan_native_wire_v1(frame))
+    } else if key == CLOCK {
         Some(Clock::scan_native_wire_v1(frame))
     } else if suffix(OPEN) {
         Some(Pending::scan_native_wire_v1(frame))
@@ -108,6 +122,7 @@ pub(super) fn check_snapshot(
         return Err(bad());
     }
     mdc::restore(route, clock).map_err(|_| bad())?;
+    let mut expected = BTreeMap::new();
     let mut books = BTreeMap::new();
     for (count, ((_, key), v)) in route
         .aux
@@ -129,6 +144,7 @@ pub(super) fn check_snapshot(
             return Err(bad());
         }
         let row = decode(v).map_err(|_| bad())?;
+        reservations::rebuild(&mut expected, profile, row).map_err(|_| bad())?;
         let ((model, _, period, _), _, (_, registered)) = row;
         let (book, old) = books.entry(model).or_insert((
             Book::open(model, now - start, profile.rules()).map_err(|_| bad())?,
@@ -149,6 +165,9 @@ pub(super) fn check_snapshot(
         )
         .map_err(|_| bad())?;
     }
+    if !reservations::matches(route, &expected) {
+        return Err(bad());
+    }
     Ok(())
 }
 
@@ -164,7 +183,7 @@ fn pending(state: &PalwChainStateV2) -> impl Iterator<Item = (&(u8, Vec<u8>), &V
     })
 }
 pub(super) fn open_count(state: &PalwChainStateV2) -> usize {
-    pending(state).take(PALW_V2_MAX_PENDING_PAYOUTS + 1).count()
+    reservations::count(state)
 }
 fn decode(raw: &[u8]) -> Result<Pending, PalwStateV2Error> {
     borsh::from_slice(raw).map_err(|_| DeltaMismatch("invalid batch reservation"))
@@ -292,7 +311,8 @@ pub(super) fn apply(
         .exec_carrier
         .as_ref()
         .and_then(|r| r.as_ref().ok())
-        .and_then(|c|c.spend()).is_some_and(|s|s.purpose==crate::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Transactions);
+        .and_then(|c| c.spend())
+        .is_some_and(|s| s.purpose == crate::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Transactions);
     if !exec {
         return refund(
             builder,
@@ -361,6 +381,9 @@ fn accept_order(
             let assets = limit(row)
                 .reservation(profile.rules())
                 .map_err(|_| DeltaMismatch("invalid auction cancellation"))?;
+            let changes = reservations::plan(&builder.state, profile, row, false)?
+                .ok_or(DeltaMismatch("invalid cancellation totals"))?;
+            reservations::apply(builder, changes)?;
             builder.write_kernel_row(TABLE, k, None)?;
             refund(builder, ctx, target, payer, assets.sompi)?;
             credit(builder, model, payer, assets.atoms)?;
@@ -383,7 +406,7 @@ fn accept_order(
                 return reject(builder);
             };
             let count = open_count(&builder.state);
-            if count >= profile.max_orders as usize
+            if profile.budget(count as u64 + 1).is_none()
                 || !builder
                     .state
                     .model_mining_authorized_at_cut(model, ctx.daa_score, cut)
@@ -404,16 +427,19 @@ fn accept_order(
                 (tick, lots, max_fee, expires_ms),
                 (order.deadline, creator == Creator::Registered),
             );
-            let mut active = group(&builder.state, profile, now)?;
-            let (book, prior) = active.entry(model).or_insert((
-                Book::open(model, now, profile.rules())
-                    .map_err(|_| DeltaMismatch("invalid batch rules"))?,
-                creator,
-            ));
-            if *prior != creator {
+            if expires_ms < now
+                || builder.state.kernel_route.as_ref().is_none_or(|r| {
+                    [OPEN, FILL, CANCEL]
+                        .into_iter()
+                        .any(|prefix| r.aux.contains_key(&(TABLE, index(prefix, txid))))
+                })
+            {
                 return reject(builder);
             }
-            let Ok(assets) = book.admit(now, txid, limit(row), creator) else {
+            let Ok(assets) = limit(row).checked(profile.rules(), creator) else {
+                return reject(builder);
+            };
+            let Some(changes) = reservations::plan(&builder.state, profile, row, true)? else {
                 return reject(builder);
             };
             if assets.sompi != order.side.deposit().map_or(0, |v| v.0) {
@@ -427,6 +453,7 @@ fn accept_order(
                 };
                 write_atoms(builder, k, rest)?;
             }
+            reservations::apply(builder, changes)?;
             builder.write_kernel_row_encoded_v1(TABLE, &index(OPEN, txid), Some(&row))?;
         }
         _ => unreachable!(),
@@ -483,6 +510,15 @@ fn advance_at(
     }
     if now / PERIOD_MS != (last - origin) / PERIOD_MS {
         let books = group(&builder.state, profile, last - origin)?;
+        if books
+            .values()
+            .map(|(book, _)| book.orders().len())
+            .sum::<usize>()
+            != open_count(&builder.state)
+        {
+            return Err(DeltaMismatch("wrong auction index count"));
+        }
+        reservations::drain(builder, profile)?;
         for (model, (book, creator)) in books {
             close(builder, ctx, model, book, creator, now)?;
         }
@@ -569,6 +605,7 @@ fn close(
             result = settle(false)?
         }
     }
+    let mut credits = BTreeMap::<Hash64, u128>::new();
     for (&id, f) in &result.fills {
         let order = book.orders()[&id];
         let owner = order.owner;
@@ -578,11 +615,21 @@ fn close(
         );
         builder.write_kernel_row_encoded_v1(TABLE, &index(FILL, id), Some(&outcome))?;
         builder.write_kernel_row(TABLE, index(OPEN, id), None)?;
-        credit(builder, model, owner, f.release.atoms)?;
+        if f.release.atoms != 0 {
+            let v = credits.entry(owner).or_default();
+            *v = v
+                .checked_add(f.release.atoms)
+                .ok_or(DeltaMismatch("sell release overflow"))?;
+        }
         refund(builder, ctx, id, owner, f.release.sompi)?;
     }
     for (&owner, assets) in &result.proceeds {
-        credit(builder, model, owner, assets.atoms)?;
+        if assets.atoms != 0 {
+            let v = credits.entry(owner).or_default();
+            *v = v
+                .checked_add(assets.atoms)
+                .ok_or(DeltaMismatch("buy amount overflow"))?;
+        }
         if assets.sompi != 0 {
             builder.write_model_fee(
                 ctx,
@@ -593,6 +640,9 @@ fn close(
                 assets.sompi,
             )?;
         }
+    }
+    for (owner, atoms) in credits {
+        credit(builder, model, owner, atoms)?;
     }
     if result.tick.is_some() {
         builder.write_kernel_row_encoded_v1(
@@ -742,7 +792,18 @@ mod tests {
         accept_order(&mut builder, &point, limit(true, 2, 0), a, h(54)).unwrap();
         advance_at(&mut builder, &point, profile, 126 + PERIOD_MS).unwrap();
         assert_eq!(open_count(&builder.state), 2);
+        assert_eq!(
+            reservations::balances(&builder.state, model, a).unwrap(),
+            (20000, 0)
+        );
+        assert_eq!(
+            reservations::balances(&builder.state, model, b).unwrap(),
+            (0, 1)
+        );
         let route = builder.state.kernel_route.as_ref().unwrap();
+        let mut missing = route.clone();
+        missing.aux.retain(|(_, k), _| !reservations::recognizes(k));
+        assert!(check_snapshot(&missing, &BTreeSet::new(), None).is_err());
         check_snapshot(
             route,
             &BTreeSet::new(),
@@ -815,12 +876,15 @@ mod tests {
             Some(&resumed.state.pending_payouts),
         )
         .unwrap();
-        let query=resumed.state.auction_status(Some(h(54))).unwrap();
-        assert_eq!(query["order"]["filledLots"],1);
-        assert_eq!(query["order"]["releasedSompi"],10000);
-        assert_eq!(query["order"]["clearing"]["burnSompi"],975);
-        assert_eq!(query["mdcTrial"]["generated"],"780");
-        assert_eq!(resumed.state.auction_status(Some(h(51))).unwrap()["order"]["status"],"cancelled");
+        let query = resumed.state.auction_status(Some(h(54))).unwrap();
+        assert_eq!(query["order"]["filledLots"], 1);
+        assert_eq!(query["order"]["releasedSompi"], 10000);
+        assert_eq!(query["order"]["clearing"]["burnSompi"], 975);
+        assert_eq!(query["mdcTrial"]["generated"], "780");
+        assert_eq!(
+            resumed.state.auction_status(Some(h(51))).unwrap()["order"]["status"],
+            "cancelled"
+        );
         let paid_root = resumed.state.state_root();
         let journal: Vec<PalwDeltaEntryV2> =
             borsh::from_slice(&borsh::to_vec(&resumed.entries).unwrap()).unwrap();
@@ -835,12 +899,17 @@ mod tests {
         assert_eq!(resumed.state.state_root(), paid_root);
         let after = builder.state.state_root();
         let bytes = borsh::to_vec(&builder.entries).unwrap();
+        #[cfg(not(target_arch = "wasm32"))]
+        storage_tests::reopen(&state, before, after, &bytes);
         let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&bytes).unwrap();
         for e in journal[split..].iter().rev() {
             apply_delta_entry(&mut builder.state, e, true).unwrap()
         }
         assert_eq!(builder.state.state_root(), mid);
-        assert_eq!(builder.state.auction_status(Some(h(54))).unwrap()["order"]["status"],"open");
+        assert_eq!(
+            builder.state.auction_status(Some(h(54))).unwrap()["order"]["status"],
+            "open"
+        );
         assert_eq!(open_count(&builder.state), 2);
         for e in journal[..split].iter().rev() {
             apply_delta_entry(&mut builder.state, e, true).unwrap()
@@ -852,3 +921,6 @@ mod tests {
         assert_eq!(builder.state.state_root(), after);
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod storage_tests;

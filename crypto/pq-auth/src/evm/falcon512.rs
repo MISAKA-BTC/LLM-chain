@@ -270,8 +270,8 @@ pub(super) fn parse<'a>(
     let priority_fee = u128::from_be_bytes(*take(&mut b)?);
     let size = u32::from_be_bytes(*take(&mut b)?) as usize;
     let (data, mut witness) = b.split_at_checked(size)?;
-    let pk = take(&mut witness)?;
-    let sig = take(&mut witness)?;
+    let pk: &Public = take(&mut witness)?;
+    let sig: &Signature = take(&mut witness)?;
     if !witness.is_empty() || priority_fee > max_fee {
         return None;
     }
@@ -289,11 +289,21 @@ pub(super) fn parse<'a>(
             return None;
         }
     }
-    verify(
+    let digest = blake2b_512_keyed(SPEND, &raw[..raw.len() - sig.len()]);
+    crate::market_cache::cached(
+        crate::market_cache::Scope::EvmFalconPadded512V2 {
+            genesis: schedule.genesis,
+            chain,
+            generation: schedule.generation,
+            suite: schedule.suite,
+        },
+        SPEND,
         pk,
+        digest,
         sig,
-        blake2b_512_keyed(SPEND, &raw[..raw.len() - sig.len()]),
+        || verify(pk, sig, digest),
     )
+    .valid()
     .then_some(EvmRequest {
         nonce,
         destination,

@@ -5,14 +5,13 @@ use serde_json::{Value, json};
 
 impl PalwChainStateV2 {
     pub fn auction_status(&self, id: Option<Hash64>) -> Result<Value, PalwStateV2Error> {
-        let route = self
-            .kernel_route
-            .as_ref()
-            .ok_or(DeltaMismatch("missing auction state"))?;
-        let now = self
-            .batch_elapsed_ms()?
-            .ok_or(DeltaMismatch("auction not active on this branch"))?;
+        let route = self.kernel_route.as_ref().ok_or(DeltaMismatch("missing auction state"))?;
+        let now = self.batch_elapsed_ms()?.ok_or(DeltaMismatch("auction not active on this branch"))?;
         let mut value = json!({"elapsedMs":now,"period":now/PERIOD_MS,"openOrders":open_count(self),"requestedId":id});
+        let (_, _, profile): Clock =
+            borsh::from_slice(route.aux.get(&(TABLE, CLOCK.to_vec())).ok_or(DeltaMismatch("missing auction clock"))?)
+                .map_err(|_| DeltaMismatch("bad auction clock"))?;
+        value["reservedBudget"] = json!(profile.budget(open_count(self) as u64));
         if let Some(ledger) = self.mdc_trial()? {
             let (generated, used, expired, remainder) = ledger.credit();
             let (pending, issued) = ledger.balances();
@@ -28,29 +27,21 @@ impl PalwChainStateV2 {
         value["order"] = match (row(OPEN), row(CANCEL), row(FILL)) {
             (None, None, None) => json!({"status":"not-found"}),
             (Some(raw), None, None) => {
-                let ((model, owner, period, buy), (tick, lots, max_fee, expires), (deadline, _)) =
-                    decode(raw)?;
-                json!({"status":"open","model":model,"owner":owner,"period":period,"buy":buy,"tick":tick,
+                let ((model, owner, period, buy), (tick, lots, max_fee, expires), (deadline, _)) = decode(raw)?;
+                let (cash, atoms) = reservations::balances(self, model, owner)?;
+                json!({"ownerReservedSompi":cash.to_string(),"ownerReservedModelAtoms":atoms.to_string(),"status":"open","model":model,"owner":owner,"period":period,"buy":buy,"tick":tick,
                     "lots":lots,"maxFeeSompi":max_fee,"expiresMs":expires,"deadlineDaa":deadline})
             }
             (None, Some(raw), None) => {
-                let (block, tx): (Hash64, Hash64) =
-                    borsh::from_slice(raw).map_err(|_| corrupt())?;
+                let (block, tx): (Hash64, Hash64) = borsh::from_slice(raw).map_err(|_| corrupt())?;
                 json!({"status":"cancelled","block":block,"cancelTransaction":tx})
             }
             (None, None, Some(raw)) => {
-                let ((receipt, owner, buy), (lots, filled, sompi, atoms)): Outcome =
-                    borsh::from_slice(raw).map_err(|_| corrupt())?;
-                let close = route
-                    .aux
-                    .get(&(TABLE, index(CLOSE, receipt)))
-                    .ok_or_else(corrupt)?;
-                let ((block,model,period,root),(price,matched,pool,burn,creator),fills):Receipt=borsh::from_slice(close).map_err(|_|corrupt())?;
-                if receipt_id(block, model, period, root) != receipt
-                    || filled > lots
-                    || (buy && atoms != 0)
-                    || (!buy && sompi != 0)
-                {
+                let ((receipt, owner, buy), (lots, filled, sompi, atoms)): Outcome = borsh::from_slice(raw).map_err(|_| corrupt())?;
+                let close = route.aux.get(&(TABLE, index(CLOSE, receipt))).ok_or_else(corrupt)?;
+                let ((block, model, period, root), (price, matched, pool, burn, creator), fills): Receipt =
+                    borsh::from_slice(close).map_err(|_| corrupt())?;
+                if receipt_id(block, model, period, root) != receipt || filled > lots || (buy && atoms != 0) || (!buy && sompi != 0) {
                     return Err(corrupt());
                 }
                 json!({"status":"closed","owner":owner,"buy":buy,"lots":lots,"filledLots":filled,
