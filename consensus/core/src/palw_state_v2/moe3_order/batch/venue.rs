@@ -2,16 +2,17 @@
 //! implicit adoption of a genesis or pre-existing market. Rolling clock rows
 //! leave the active set after the last auction, even when the book is empty.
 use super::*;
-use std::collections::btree_map::Entry;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
 pub use crate::palw_model_market_v1::moe3::auction::listing::Policy;
 use crate::palw_model_market_v1::moe3::auction::{
     clob::{Clob, Match as TradeRow, Resting},
     listing::{Clock as Listing, Phase, ROUND_MS, ROUNDS},
 };
+use std::collections::btree_map::Entry;
 mod audit;
 mod codec;
 mod continuous;
+mod independent;
 pub(super) use continuous::execute;
 mod view;
 pub(super) use view::order_view;
@@ -159,7 +160,8 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     if new.len() + updates.len() > MAX_ACTIVE {
         return Err(bad());
     }
-    let mut closing = BTreeMap::new();
+    let mut groups = BTreeMap::new();
+    let mut due = 0;
     let mut releases = Vec::new();
     // Constant space for runs of concentrated orders. Discard before
     // releases or any transition that could change the selected clock.
@@ -173,16 +175,12 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
         let model = row.0.0;
         if let Some(&(old, next)) = updates.get(&model) {
             if old.settled != next.settled {
-                // Restoration validates the same immutable listing and
-                // rules for every row of this market. Do it once per book.
-                let (book, who) = match closing.entry(model) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert((restored(model, old, p)?, creator(row))),
-                };
+                let (rows, _, who) = groups.entry(model).or_insert_with(|| (Vec::new(), old, creator(row)));
                 if *who != creator(row) {
                     return Err(bad());
                 }
-                restore_order(book, old, p, key, row)?;
+                rows.push((key, row));
+                due += 1;
             }
         } else {
             let c = match prior_run {
@@ -201,6 +199,14 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
             }
         }
     }
+    let mut closing = independent::rebuild(&groups, due, |model, (rows, old, who)| {
+        let mut book = restored(model, *old, p).ok()?;
+        for &(key, row) in rows {
+            restore_order(&mut book, *old, p, key, row).ok()?;
+        }
+        Some((book, *who))
+    })?;
+    drop(groups);
     for (key, row) in releases {
         continuous::release(b, ctx, p, key, row, 3)?;
     }
@@ -280,9 +286,9 @@ pub(super) fn snapshot(
             restore_order(book, c, p, key, row)?;
         }
     }
-    for (_, (orders, last, who)) in continuous {
-        Clob::restore(p.rules(), who, last, orders).map_err(|_| bad())?;
-    }
+    independent::rebuild(&continuous, ranks, |_, (orders, last, who)| {
+        Clob::restore(p.rules(), *who, *last, orders.iter().copied()).ok().map(|_| ())
+    })?;
     if ranks != entries(r, RANK).count() || !reservations::matches(r, &totals) {
         return Err(bad());
     }
@@ -307,6 +313,7 @@ pub(in crate::palw_state_v2) fn fold_orders(
     if let Some(p) = b.extras.batch_auction.filter(|p| p.listing.is_some()) {
         let mut books = Books::new();
         let mut remaining = p.max_orders;
+        let mut cold = true;
         for a in ordered(orders) {
             if let AuthenticatedAction::Trade { order, payer, txid } = a.0
                 && order.tag() == TAG
@@ -314,6 +321,12 @@ pub(in crate::palw_state_v2) fn fold_orders(
                 if remaining == 0 {
                     refund(b, ctx, txid, payer, order.side.deposit().map_or(0, |v| v.0))?;
                     continue;
+                }
+                if cold && matches!(order.side, Side::Limit { period: CONTINUOUS, .. }) {
+                    cold = false;
+                    if remaining > 1 && open_count(&b.state) != 0 {
+                        books = independent::warm(b, ctx, p, orders).unwrap_or_default();
+                    }
                 }
                 remaining -= 1;
                 apply_cached(b, ctx, order, payer, txid, &mut books)?;
