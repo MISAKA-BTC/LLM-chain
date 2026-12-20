@@ -292,6 +292,7 @@ pub struct PalwHeartbeatMinerService {
     #[cfg(feature = "private-integration-clock")]
     close_wait: exec_close_wait::CloseWait,
     local_mad2_path: Option<std::path::PathBuf>,
+    packet_reader: local_mad2::PacketReader,
     consensus_manager: Arc<ConsensusManager>,
     mining_manager: MiningManagerProxy,
     flow_context: Arc<FlowContext>,
@@ -371,6 +372,7 @@ impl PalwHeartbeatMinerService {
             close_wait: Default::default(),
             local_publish: None,
             local_mad2_path,
+            packet_reader: local_mad2::PacketReader::new(flow_context.config.clone()),
             config,
             consensus_manager,
             mining_manager,
@@ -982,7 +984,7 @@ impl PalwHeartbeatMinerService {
                 }
                 let Some(path) = self.local_mad2_path.as_deref() else { return false };
                 let Ok(block) = candidate.into_immutable_v3() else { return false };
-                packet.current(session, path, &self.flow_context.config.params, parent, &block).await.unwrap_or(false)
+                packet.current(session, path, &self.packet_reader, parent, &block).await.unwrap_or(false)
             });
             // Only request a fresh pass. The normal pass rereads and verifies
             // the packet and still owns all submission and journaling decisions.
@@ -1008,6 +1010,18 @@ impl PalwHeartbeatMinerService {
                 return Ok(PassOutcomeV1::Superseded);
             }
         }
+        // Parent, DAA, coinbase and signed body are independent of the
+        // nonce. Check the large packet before taking the local turn. The
+        // original digest, import epoch and parents are still rechecked on
+        // both sides of the submission journal below.
+        if local_packet {
+            let path = self.local_mad2_path.as_deref().expect("operator packet path");
+            let packet = self.packet_reader.reread(path, template.block.header.daa_score)
+                .await.map_err(|e| e.to_string())?;
+            if !packet.is_some_and(|packet| packet.matches(&template)) {
+                return Ok(PassOutcomeV1::Superseded);
+            }
+        }
         // No turn is held while waiting for a slot, building or grinding.
         // Serialize only the final local publication, before any child journal.
         let local_turn = if let Some(gate) = &self.local_publish {
@@ -1028,9 +1042,7 @@ impl PalwHeartbeatMinerService {
         template.block.header.finalize();
         crate::palw_producer::generation::record(&template.block.header, "heartbeat", None);
         if local_packet {
-            let path = self.local_mad2_path.as_deref().expect("operator packet path");
-            if !local_mad2::LocalMad2::read(path, &self.flow_context.config.params, template.block.header.daa_score).map_err(|e| e.to_string())?.is_some_and(|packet| packet.matches(&template))
-                || session.async_get_sink().await != template.selected_parent_hash
+            if session.async_get_sink().await != template.selected_parent_hash
                 || session.get_virtual_parents() != template.block.header.direct_parents().iter().copied().collect::<kaspa_consensus_core::BlockHashSet>()
             {
                 return Ok(PassOutcomeV1::Superseded);
@@ -1095,7 +1107,7 @@ impl PalwHeartbeatMinerService {
             // Any local carrier can be withdrawn while the child pointer is
             // written. Check the same packet, import and parents on both sides.
             let current = || async {
-                if !publication.current(session, path, &self.flow_context.config.params, carrier_parent, &block).await? {
+                if !publication.current(session, path, &self.packet_reader, carrier_parent, &block).await? {
                     return Ok(false);
                 }
                 #[cfg(feature = "private-integration-clock")]

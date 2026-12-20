@@ -323,13 +323,18 @@ pub fn check_scripts_par_iter(
     policy: ScriptPolicy,
 ) -> TxResult<()> {
     let reused_values = SigHashReusedValuesSync::new();
-    (0..tx.inputs().len()).into_par_iter().try_for_each(|idx| {
+    // Independent verification can finish in either order. Report the
+    // lowest failing input exactly as the sequential validator does, with
+    // no per-input result vector and no additional pool.
+    let first_error = (0..tx.inputs().len()).into_par_iter().find_map_first(|idx| {
         let (input, utxo) = tx.populated_input(idx);
         TxScriptEngine::from_transaction_input(tx, input, idx, utxo, &reused_values, sig_cache)
             .with_script_policy(policy)
             .execute()
-            .map_err(|err| map_script_err(err, input))
-    })
+            .err()
+            .map(|err| map_script_err(err, input))
+    });
+    first_error.map_or(Ok(()), Err)
 }
 
 pub fn check_scripts_par_iter_pool(
@@ -861,6 +866,32 @@ mod conservation_tests {
         let dummy_spk = ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x51])); // OP_TRUE
         let outputs = output_values.iter().map(|&value| TransactionOutput { value, script_public_key: dummy_spk.clone() }).collect();
         Transaction::new(0, vec![], outputs, 0, subnetwork_id, 0, vec![])
+    }
+
+    #[test]
+    fn parallel_scripts_report_the_same_first_error_with_multiple_failures() {
+        use kaspa_consensus_core::tx::{TransactionInput, TransactionOutpoint, UtxoEntry};
+        use kaspa_txscript::ScriptPolicy;
+        let validator = test_validator();
+        let pools = [1, 2, 4].map(|n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap());
+        for first_empty in [false, true] {
+            let mut tx = outputs_only_tx(native_subnet(), &[1]);
+            let mut entries = vec![];
+            for i in 0..8 {
+                let script = if (i == 0) == first_empty { vec![] } else { vec![0x51] };
+                tx.inputs.push(TransactionInput::new(TransactionOutpoint::new(Default::default(), i), script, 0, 0));
+                entries.push(UtxoEntry::new(1, ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x00])), 0, false));
+            }
+            tx.finalize();
+            let tx = PopulatedTransaction::new(&tx, entries);
+            let expected = super::check_scripts_sequential(&validator.sig_cache, &tx, ScriptPolicy::LEGACY);
+            assert!(expected.is_err());
+            assert_eq!(matches!(expected, Err(TxRuleError::SignatureEmpty(_))), first_empty);
+            for pool in &pools {
+                let result = super::check_scripts_par_iter_pool(&validator.sig_cache, &tx, pool, ScriptPolicy::LEGACY);
+                assert_eq!(result, expected);
+            }
+        }
     }
 
     #[test]

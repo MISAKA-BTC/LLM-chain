@@ -11,7 +11,7 @@ use first_submission::Enrollment;
 use borsh::BorshDeserialize;
 use kaspa_consensus_core::{
     BlockHash, Hash64,
-    config::params::Params,
+    config::{Config, params::Params},
     block::BlockTemplate,
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
     hashing::tx::hash,
@@ -24,6 +24,7 @@ use std::{
     fs,
     io::{self, Read},
     path::Path,
+    sync::Arc,
 };
 
 #[derive(Deserialize)]
@@ -349,17 +350,55 @@ impl Publication {
     }
 
     pub(super) async fn current(
-        &self, session: &kaspa_consensusmanager::ConsensusProxy, path: &Path, params: &Params,
+        &self, session: &kaspa_consensusmanager::ConsensusProxy, path: &Path, reader: &PacketReader,
         parent: BlockHash, block: &kaspa_consensus_core::block::Block,
     ) -> io::Result<bool> {
-        let digest = LocalMad2::read_bytes(path, params, block.header.daa_score)?.as_deref().map(blake2b_simd::blake2b);
+        let digest = reader.inspect_packet(path, block.header.daa_score, |bytes, _, _| {
+            Ok(Some(blake2b_simd::blake2b(bytes)))
+        }).await?;
         let epoch = stable_epoch(session).await;
         let parents_current = crate::palw_producer::local_template_current(session, parent, block.header.direct_parents()).await;
         Ok(self.matches(digest, epoch, parents_current))
     }
 }
 
+pub(super) struct PacketReader {
+    config: Arc<Config>,
+    slot: Arc<tokio::sync::Semaphore>,
+}
+
+impl PacketReader {
+    pub(super) fn new(config: Arc<Config>) -> Self {
+        Self { config, slot: Arc::new(tokio::sync::Semaphore::new(1)) }
+    }
+
+    // Never run a large packet read, JSON decode or digest on the
+    // asynchronous heartbeat executor. The entire owned buffer stays with
+    // one blocking operation. Its output carries no publication authority.
+    async fn inspect_packet<T: Send + 'static>(
+        &self, path: &Path, daa: u64,
+        inspect: impl FnOnce(&[u8], &Params, u64) -> io::Result<Option<T>> + Send + 'static,
+    ) -> io::Result<Option<T>> {
+        let path = path.to_owned();
+        let config = Arc::clone(&self.config);
+        // An interrupted mailbox watch can cancel its future but cannot
+        // cancel a blocking filesystem operation. The permit follows the
+        // operation, preventing overlapping reads of the same local slot.
+        let permit = self.slot.clone().acquire_owned().await.map_err(io::Error::other)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let Some(bytes) = LocalMad2::read_bytes(&path, &config.params, daa)? else { return Ok(None) };
+            inspect(&bytes, &config.params, daa)
+        }).await.map_err(io::Error::other)?
+    }
+
+    pub(super) async fn reread(&self, path: &Path, daa: u64) -> io::Result<Option<LocalMad2>> {
+        self.inspect_packet(path, daa, LocalMad2::decode).await
+    }
+}
+
 impl LocalMad2 {
+    #[cfg(test)]
     pub fn read(path: &Path, params: &Params, daa: u64) -> io::Result<Option<Self>> {
         let Some(bytes) = Self::read_bytes(path, params, daa)? else { return Ok(None) };
         Self::decode(&bytes, params, daa)
@@ -597,10 +636,9 @@ impl super::PalwHeartbeatMinerService {
         let Some(path) = self.local_mad2_path.as_deref() else { return Ok(None) };
         let params = &self.flow_context.config.params;
         let daa = ordinary.block.header.daa_score;
-        let loaded = LocalMad2::read_bytes(path, params, daa).and_then(|bytes| {
-            let Some(bytes) = bytes else { return Ok(None) };
-            Ok(LocalMad2::decode(&bytes, params, daa)?.map(|packet| (packet, blake2b_simd::blake2b(&bytes))))
-        });
+        let loaded = self.packet_reader.inspect_packet(path, daa, |bytes, params, daa| {
+            Ok(LocalMad2::decode(bytes, params, daa)?.map(|packet| (packet, blake2b_simd::blake2b(bytes))))
+        }).await;
         let (packet, digest) = match loaded {
             Ok(Some(pair)) => pair,
             Ok(None) => return Ok(None),
@@ -799,8 +837,32 @@ mod tests {
         assert!(check_stop(&stop[..stop.len()-1],h(4),42).is_err());
     }
 
-    #[test]
-    fn single_vote_packet_requires_exact_signed_carrier_and_open_deadline() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn canceled_packet_watch_does_not_detach_its_io_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packet.json");
+        fs::write(&path, b"only the blocking callback reads this").unwrap();
+        let reader = Arc::new(PacketReader::new(Arc::new(Config::new(palw_t12_shipped_params()))));
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, hold) = std::sync::mpsc::channel();
+        let other = reader.clone();
+        let watcher = tokio::spawn(async move {
+            other.inspect_packet(&path, 8, move |_, _, _| {
+                started.send(()).unwrap();
+                hold.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                Ok(Some(()))
+            }).await
+        });
+        ready.await.unwrap();
+        watcher.abort();
+        assert!(watcher.await.unwrap_err().is_cancelled());
+        assert_eq!(reader.slot.available_permits(), 0);
+        release.send(()).unwrap();
+        let _permit = tokio::time::timeout(std::time::Duration::from_secs(5), reader.slot.acquire()).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn single_vote_packet_requires_exact_signed_carrier_and_open_deadline() {
         use kaspa_consensus_core::palw_tb1::mad2_admission::QUORUM_TAG;
         let mut vote = carrier(QUORUM_TAG);
         vote.inputs.push(TransactionInput::new(Default::default(), vec![1], 0, 0));
@@ -815,14 +877,17 @@ mod tests {
             "transaction":kaspa_rpc_core::RpcTransaction::from(&vote)
         });
         fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-        let packet = LocalMad2::read(&path, &palw_t12_shipped_params(), 8).unwrap().unwrap();
+        let reader = PacketReader::new(Arc::new(Config::new(palw_t12_shipped_params())));
+        let packet = reader.reread(&path, 8).await.unwrap().unwrap();
         assert!(packet.matches_admission(parent, 8, Some(marker.as_bytes()), std::slice::from_ref(&vote)));
         assert!(!packet.matches_admission(parent, 9, Some(marker.as_bytes()), std::slice::from_ref(&vote)));
         assert!(!packet.matches_admission(parent, 8, None, std::slice::from_ref(&vote)));
         json["stage"] = serde_json::json!("enrollment");
         json.as_object_mut().unwrap().remove("deadlineExclusive");
         fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-        assert!(LocalMad2::read(&path, &palw_t12_shipped_params(), 8).is_err());
+        assert!(reader.reread(&path, 8).await.is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(reader.reread(&path, 8).await.unwrap().is_none());
     }
 
     #[test]
