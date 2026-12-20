@@ -388,6 +388,51 @@ class PremineTest(TestCase):
             with patch.dict(obj, patching), self.assertRaises(ValueError):
                 check()
 
+    def test_account_for_isolated_splits_before_recovery_and_bindings(self):
+        from copy import deepcopy
+        seats = [r['outpoint'] for r in self.rows[:4]]
+        held = [r['outpoint'] for r in self.rows[9:13]]
+        caps = dict(recovery_cap=120, binding_cap=140)
+        current = deepcopy(self.rows)
+        receipts = {}
+
+        def check(mode=True):
+            return h.reconcile_initial(self.wire, self.profile, self.rows, current, receipts, seats, held,
+                                       **caps, split_mode=mode)
+
+        for i, source in enumerate(self.rows[9:13]):
+            txid = f'{30+i:02x}'*64
+            tx = dict(subnetworkId='00'*20, payload='', inputs=[dict(previousOutpoint=source['outpoint'])], outputs=[])
+            receipts[f'split-{i}'] = dict(transactionId=txid, transaction=tx, acceptingDaa=10+i)
+            current.remove(source)
+            for k in range(16):
+                coin = dict(source['utxoEntry'], amount=624937500, blockDaaScore=10+i)
+                tx['outputs'].append(dict(value=coin['amount'], scriptPublicKey=coin['scriptPublicKey']))
+                current.append(dict(outpoint=dict(transactionId=txid, index=k), utxoEntry=coin))
+            self.assertEqual(check()['totalSompi'], 10**18-(1+i)*10**6)
+            with self.assertRaises(ValueError):
+                check(False)
+            if i < 3:
+                with patch.dict(receipts, recovery={}), self.assertRaises(ValueError):
+                    check()
+        plan = h.initial_payments(self.wire, self.profile, self.rows, seats, held, **caps)
+        for i, (name, item) in enumerate(plan.items()):
+            new_id = f'{50+i:02x}'*64
+            value = item['output']['value']-120
+            paid = dict(subnetworkId='4b'+'00'*19, inputs=[dict(previousOutpoint=item['point'])],
+                        outputs=[dict(item['output'], value=value)], payload=(b'TB1KEY02' if i else b'TB1RCV03').hex())
+            receipts[name] = dict(transactionId=new_id, transaction=paid, acceptingDaa=141+i)
+            row, = (r for r in current if r['outpoint'] == item['point'])
+            row.update(outpoint=dict(transactionId=new_id, index=0), utxoEntry=dict(row['utxoEntry'], amount=value, blockDaaScore=141+i))
+        self.assertEqual(check()['totalSompi'], 10**18-4000600)
+        self.assertEqual(check()['payments'], 9)
+        for obj, changes in [(tx['outputs'][0], dict(value=624937499)), (tx['inputs'][0], dict(previousOutpoint=held[0])),
+                             (tx['outputs'][1], dict(scriptPublicKey=tx['outputs'][1]['scriptPublicKey']+'00')),
+                             (receipts['split-3'], dict(transactionId=new_id)), (receipts['split-3'], dict(acceptingDaa=145)),
+                             (current[-1], dict(outpoint=current[-2]['outpoint']))]:
+            with patch.dict(obj, changes), self.assertRaises(ValueError):
+                check()
+
     def test_separate_selected_worker_reward_from_recovery_change(self):
         seats = [r['outpoint'] for r in self.rows[:4]]
         held = [r['outpoint'] for r in self.rows[9:13]]

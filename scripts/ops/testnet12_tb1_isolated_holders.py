@@ -424,19 +424,46 @@ def initial_payments(manifest, installed, rows, seats, reserved, *, recovery_cap
     return plan
 
 
-def reconcile_initial(manifest, installed, original, current, receipts, seats, reserved, *, recovery_cap, binding_cap):
+def reconcile_initial(manifest, installed, original, current, receipts, seats, reserved, *, recovery_cap, binding_cap, split_mode=False):
     """Match the private genesis balances to independently confirmed initial payments.
 
     The caller must supply the exact retained transactions with their selected-chain
-    acceptance DAAs. This accounting check alone never authorizes a payment or retry.
+    acceptance DAAs. In split mode the four native splits precede recovery.
+    This accounting check alone never authorizes a payment or retry.
     """
     baseline = intact_premine(manifest, installed, original)
     plan = initial_payments(manifest, installed, original, seats, reserved, recovery_cap=recovery_cap, binding_cap=binding_cap)
-    require(len(current) == len(original) and set(receipts) <= set(plan)
-            and (not receipts or 'recovery' in receipts), 'incomplete allocation or unexpected payment')
+    require(type(split_mode) is bool, 'invalid isolated funding mode')
+    split_inputs = {f"split-{s['index']}": 41+s['index'] for s in seats} if split_mode else {}
+    admission = set(receipts) & set(plan)
+    processed = set(receipts) & set(split_inputs)
+    require(set(receipts) == admission | processed and len(current) == len(original)+15*len(processed)
+            and (not admission or ('recovery' in admission and processed == set(split_inputs))),
+            'incomplete allocation or unexpected payment')
     expected = {(installed['premineTxid'], r['outpoint']['index']): r['utxoEntry'] for r in original}
     spent, txids, fees = set(), set(), {}
-    for action, receipt in receipts.items():
+    for action in processed:
+        receipt = receipts[action]
+        source = installed['premineTxid'], split_inputs[action]
+        txid, tx = receipt['transactionId'], receipt['transaction']
+        daa = tb.uint(receipt['acceptingDaa'])
+        entry = expected.pop(source)
+        require(any(tb.digest(txid, 64)) and txid == txid.lower() and txid not in txids
+                and txid != installed['premineTxid'] and daa > 0
+                and (not admission or daa <= tb.uint(receipts['recovery']['acceptingDaa']))
+                and tx['subnetworkId'] == '00'*20 and tx['payload'] == ''
+                and len(tx['inputs']) == 1 and len(tx['outputs']) == 16
+                and tx['inputs'][0]['previousOutpoint'] == dict(transactionId=source[0], index=source[1]),
+                'unexpected isolated split transaction')
+        for index, output in enumerate(tx['outputs']):
+            require(output['scriptPublicKey'] == entry['scriptPublicKey'] and tb.uint(output['value']) == 624937500,
+                    'split recipient or amount changed')
+            expected[txid, index] = dict(entry, amount=output['value'], blockDaaScore=daa)
+        spent.add(source)
+        txids.add(txid)
+        fees[action] = 10**6
+    for action in admission:
+        receipt = receipts[action]
         row = plan[action]
         source = row['point']['transactionId'], tb.uint(row['point']['index'], 32)
         txid, tx = receipt['transactionId'], receipt['transaction']
@@ -469,7 +496,7 @@ def reconcile_initial(manifest, installed, original, current, receipts, seats, r
 
 
 def reconcile_initial_rewards(manifest, installed, original, current, receipts, children, seats, reserved,
-                              *, recovery_cap, binding_cap):
+                              *, recovery_cap, binding_cap, split_mode=False):
     """Account for the worker outputs in the private one-carrier, one-child trial.
 
     The caller authenticates each retained transaction and selected inclusion block.
@@ -477,7 +504,7 @@ def reconcile_initial_rewards(manifest, installed, original, current, receipts, 
     """
     ordinary = [r for r in current if r['utxoEntry']['isCoinbase'] is False]
     totals = reconcile_initial(manifest, installed, original, ordinary, receipts, seats, reserved,
-                               recovery_cap=recovery_cap, binding_cap=binding_cap)
+                               recovery_cap=recovery_cap, binding_cap=binding_cap, split_mode=split_mode)
     require(set(children) == set(receipts) and len(current) == len(ordinary)+len(children),
             'unexpected reward count or missing block')
     treasury, = (r['utxoEntry']['scriptPublicKey'] for r in original if r['outpoint']['index'] == 40)
