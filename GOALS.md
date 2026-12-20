@@ -2,13 +2,15 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+[隔離v6の実装・検査](docs/maintenance/listing-clob-1220.md#v6)と[コマンド・ログ指紋](docs/evidence/palw/mainnet-v6-checks-1220.json)。Rust `3eaa4ff311`、照会器 `53a6e26b2b`。BFT新設市場の第40回清算・予約解放・空板への移行、取消優先と価格・時間優先、復元、最適化8項目を対象に検査。core 206件、MDC長期と旧台帳移行各1件、CLI 45件、EVM 2件、Python 172件と型検査が合格。64注文の合成負荷で清算p99 5.7685→0.4880 ms、連続板照合0.2010→0.1755 ms。連続板DBは0.2625→0.7463 ms。乱数欠落時の750秒受付終了を使用。認証済み乱数、既存市場の明示移行、実推論、実ノード4台・両同期の確認は未達。公開配備・発効は行わない。
+
 [現行の市場計画](docs/maintenance/listing-clob-1220.md)を `dc61764c97` に更新。市場ごとに上場15分×40回から価格・時間優先の連続板へ移行する。最適化8項目は両段階で必須。以下の6分版の数値は旧契約の記録に限定する。
 
 [隔離v5の実装・再現手順と実測](docs/maintenance/mainnet-market-1220.md#mdc-rolling)。Rust `4cb13cbe74` と照会器 `df5579fc6a`。MDC-24の累計件数制限を世代管理・時刻別集計へ変更。core 201件、旧台帳移行、型検査とPython 164件合格。市場の清算p99は6.180 → 0.628 ms。4台照会は模擬。実モデル併走・実ノード・発効は未達。
 
 [候補 `040bba0cd1` の検査記録](docs/maintenance/mainnet-market-1220.md#round-checks)を追加。後続Jobの費用上限、注文群の独立再計算、返金・売却代金をUTXOまで追う照会器を実装。型検査、core 196件、DAA 22933移行、上限2件、Python 157件が合格。清算p99は5.812 → 0.477 ms。4台応答・実出力は模擬。実ノードでの通常運転と初回公開判定は未達。
 
-[6分市場と最適化8項目](docs/maintenance/mainnet-market-1220.md)は全件必須。単体比較と公開判定を分離する。実運転の合格、公開配備と発効は未成立。
+[旧6分市場と最適化8項目](docs/maintenance/mainnet-market-1220.md)は旧版の検査記録。単体比較と公開判定を分離する。実運転の合格、公開配備と発効は未成立。
 
 [LLMarket初回公開の必須5項目と同期](docs/maintenance/mainnet-initial-1220.md)を独立worktreeで実装し、ローカル・隔離Devnetの証跡を公開担当に渡す。
 

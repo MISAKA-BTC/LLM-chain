@@ -7,7 +7,7 @@
 | RFC-0012 初回配賦保護 | 要件決定 | 試算・署名保留・再配賦を実装 | 未実証 | 未実証 | 未発効 |
 | RFC-0015 低活動時の成熟・拘束回復 | 要件決定、原契約を維持 | GC2用後続Jobの保留・再開条件を追加 | 未実証 | 未実証 | 未発効 |
 | RFC-0001・0015 固定署名 | 方式採択、suiteと境界は未設定 | 口座登録・支出・受付の候補 | 未実証 | 未実証 | 未発効 |
-| RFC-0016 上場・連続市場 | 15分×40回と10合意時間後の連続注文板を採択 | 旧6分版の検査記録を分離 | 未実証 | 未実証 | 未発効 |
+| RFC-0016 上場・連続市場 | 15分×40回と10合意時間後の連続注文板を採択 | [隔離v6の実装とローカル照合](listing-clob-1220.md#v6) | 未実証 | 未実証 | 未発効 |
 | MDC-24 | 必須化、数値と経済条件は採択待ち | 隔離用の清算・保護済み祖先・受賞時発行を接続 | 未実証 | 未実証 | 未発効 |
 | RFC-0018 同期・旧DB | 初回経路決定 | 既存経路を再検査 | 未実証 | 未実証 | 未発効 |
 
@@ -18,7 +18,7 @@
 | Genesis・ROLE → MAD2 → 採掘認可 → 配賦 | 選択親のBFT決定、停止、bond所有者、通番、上限、既存pending、全対象Job。CLI bond assign-capital → op 227 → 手数料署名 → tag 140 | 期更新前に assign せず、通常tick後に受付。budget差分190/191とcarriage 0xEFを再生。初回の直前・当期・直後、第三者先行、部分成立、置換、再編、7モデルの枠と既予約を照合 |
 | 有償Job → Ticket → Claim → G14 → Final → 自然受賞 → 拘束 | 元契約の役務と原期限、TB1・ROLE世代、Mass・資料・Court枠、独立した後続費用と支払権限。落選・係争中の自動増額なし | moe3-award、受賞UTXO、公開反証・Court、未決元本を追跡。新旧の認証を混ぜない |
 | 認証不足 → 後続Job → 成熟 → 決済 → 予約解放 | 通常workerで実需・所有者の件数/金額/期限・担保外UTXOと手数料を再確認。資料欠落時は探索再開。新規発行に依存しない適格仕事を優先 | 署名journalと選択枝を照合して再送。advance_deferred_maturity_with_gc2、支払先・frontier・出力・消費を突合。応答消失、再起動、reorgをまたいで一回だけ。時間のみの解除なし |
-| 鍵登録 → 通常取引 → 注文・取消 → 予約・清算 → 残余返却 | 既存管理両署名と所持確認、世代・nonce・独立復旧。通常EVMはFalcon-padded-512、UTXOはML-DSA-87。注文の指値、期限、実在庫、seed、所有者別競合を検査 | ウォレット、RPC、mempool、ブロック、口座と市場journalで照合。高保護・旧履歴と新規受付を分離。359999/360000/360001 msの価格・約定・手数料・資産保存を照合 |
+| 鍵登録 → 通常取引 → 注文・取消 → 予約・清算 → 残余返却 | 既存管理両署名と所持確認、世代・nonce・独立復旧。通常EVMはFalcon-padded-512、UTXOはML-DSA-87。注文の指値、期限、実在庫、seed、所有者別競合を検査 | ウォレット、RPC、mempool、ブロック、口座と市場journalで照合。高保護・旧履歴と新規受付を分離。上場各回の600秒、受付終了、900秒と10時間の切替前後で価格・約定・手数料・資産保存を照合 |
 | 確定かつ成熟したBurn → Credit → 原資予約 → 発行 → MOE3 | MDC案の4/5、120秒、720期、5倍、30日基礎30M LMCを隔離検査。分割不変、平準化、厳密な移動窓のため。起算時計・繰延べと既債務は候補固定前に決定 | 明細ID、世代、残額、失効、予約と発行を同時復元。正常参加との差を共謀、価格、検閲、再編で比較。正の差と原因を保留条件として記録 |
 | 復元・同期 → 後継運転 | 認証済み起点、同一profile、旧DB、Pruned/Archival、未決資料と署名journal | 再編前後にroot・残高・元期限・二重払い防止・次Job・次ROLEを照合。統合commit・設定・実行物・実測を公開担当と共有 |
 
@@ -47,6 +47,10 @@ macOS arm64、Rust 1.93.0。外部の専用target、並列数3、dev/testのdebu
 - 配賦の読取専用入口は `misaka bond capital-preflight --request <JSON>`。op 227の `capital-preflight` にbond、primary、amountSompi、sequence、continuityを指定する。各対象にmodel、splitSompi、rewardSompi、blockUnits、userEscrowを設定する。splitSompiは単独案を保留した場合にその対象へ移す許可額。主対象には0を指定し残額を配賦する。`assign-capital --continuity <配列JSON>` と手数料側termsの対象を一致させる。次期収入を見込まないため期首の発行原資不足は保留になる。利用者負担の仕事は別途エスクロー残高と役務を確認する。
 - `mining mine-paid-series` のfollow-onは元Original・claim・until_daaと各Jobの公開許可を固定する。探索途中、係争、元証明書なし、既発注未決のいずれかなら署名しない。元のGC2探索が一巡して認証不足の間だけ別原資・役務・容量を検査する。時間とJob数は支出制限。成熟は台帳の元規則が判定する。非対応の旧契約、最終Jobに新規発行を伴わない適格な実需を継続確保すること、全予約の一回解放までの実動は未完。
 - `wallet falcon generate` は0600の専用鍵を新規作成。`prepare` は選択親の管理用digestを表示し、`register` は両署名・新鍵所持署名と独立手数料を検証して登録packetを保存する。`call` はnonce、expires、destination、32バイトのvalue、gasLimit、maxFee、priorityFee、calldataを受け取り、明示的な `--submit` でeth_sendRawTransactionに送る。鍵の登録開始DAAと取引切替DAAを分離し、suite・policy世代・genesisをprofileに結合する。旧登録の巻戻し、未登録での通常V1復帰を認めない。鍵は暗号化されていないため保管先を保護する。
+- [隔離第6版の注文と照会](listing-clob-1220.md#v6)では `palw auction-status --model MODEL` から得た `signedPeriod` を使う。市場別時計と段階を署名に結合し、旧版の回番号を流用しない。
+
+### 旧6分版の隔離試験手順（互換確認用）
+
 - `palw position-limit` と `palw position-cancel` は通常のML-DSA-87支払鍵を使う。periodは発効点からの合意経過ミリ秒を360000で切り捨てた回番号。nonceは対象市場の次通番。tickは価格刻み、lotsは整数ロット、max-fee-sompiは市場手数料上限、expires-msは同じ合意時計の期限。別に受付用のDAA期限と通常の搬送費を確認する。価格刻み上限、1ロットの原子数、注文・数量上限、時計の前進上限は隔離実測後に決定する。
 - 隔離専用の市場試験はprivate nodeとCLIの `--minimal-gc2-activation FILE SHA256` に同一ファイルを渡す。第4版のJSONは `version` を4、`release` を従来の第2版または第3版の完全な設定、`market` を `activation_daa, max_step_ms, lot_atoms, max_tick, max_orders, max_lots, mdc` とする。MinimalGC2、provisional TX、売買burn、清算の境界を揃えた新規のpaid Devnet専用。公開設定への上書き不可。Nodeの起動要約でmarketTrialとparamsId、scheduleIdを照合する。保護済み祖先は市場出口と同じ選択Work・深さを用い、祖先と同DAAを除外する。
 - [隔離第5版の長期会計と照会](mainnet-market-1220.md#mdc-rolling)ではMDCを必須とし、`max_events=0` を使う。
@@ -122,4 +126,4 @@ EVMテスト実行物のSHA256は `c9750eb107a5fed71b30a4eb031a836b55585ed012e3e
 - 登録、採掘、Panel方向指定、供給者の公開、PLAN6、DEAL2、C1のキャリアは個別の許可額と入力額の小さい方。GC2役務用の入力元本は全額を1回。資料応答は再利用される釣銭も含む供給者の総許可額を1回。採掘報酬、未払い資金、将来の入金、販売見込み、既存の担保は原資に加えない。これは既知の費用と役務入力の保守的な合計で、実際の支出額とは区別する。役務担当者の別許可や担保拘束の総額は対象外。
 - `--quote` の `fundingLimitSompi` が設定時の総上限。`jobs[].prerequisites.fundingEnvelope` は既知の合計・不足額、Court予約、未入手記録、再開条件を返す。未入手分を無料扱いしない。上限超過時、資料応答に既に予約された入力、未入手の役務記録があれば新しい登録署名を保留する。正規の契約判定、観測した役務枠、登録見積と最終署名前検査も必要。
 - 各枠はmanifestのSHA256と元の位置に固定し、未消化分を繰り越さない。公開許可の読み直しで内容が変わったら停止する。成立可能なJobで `.follow-on-funding-bound.json` を費目・原本とともに保持する。署名済みの再開には既存の登録・Originalのjournalを使う。この制限は新規登録前のMiner側の検査であり、他の役務担当者が既に支出した費用の取消や独立した署名権限を与えない。
-- 旧manifest、供給者応答、同一入力の重複拒否、上限ちょうど・1 sompi超過・未使用枠非流用・桁あふれを試験項目に追加。CLI全体の再リンクと独立実需での後続認証・成熟・一回決済・担保の解放までの実動は未達。[同一候補の検査範囲](mainnet-market-1220.md#round-checks)を参照。
+- 旧manifest、供給者応答、同一入力の重複拒否、上限ちょうど・1 sompi超過・未使用枠非流用・桁あふれを試験項目に追加。当時のCLI再リンクは[隔離第6版の対象試験](listing-clob-1220.md#v6)で実施。独立実需での後続認証・成熟・一回決済・担保の解放までの実動は未達。[同一候補の検査範囲](mainnet-market-1220.md#round-checks)を参照。
