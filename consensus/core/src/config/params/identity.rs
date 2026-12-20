@@ -2548,7 +2548,7 @@ impl Params {
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(policy) = self.palw_batch_auction {
-            h.write(b"palw/auction/6m/v1");
+            h.write(b"palw/auction/6m/indexed/v2");
             h.write(borsh::to_vec(&policy).expect("fixed market profile"));
         }
         if let Some(at) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {
@@ -6214,7 +6214,7 @@ impl Params {
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(policy) = palw_batch_auction {
-            h.write(b"palw/auction/6m/v1");
+            h.write(b"palw/auction/6m/indexed/v2");
             h.write(borsh::to_vec(&policy).expect("fixed market profile"));
         }
         if let Some(at) = palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {

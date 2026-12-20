@@ -185,7 +185,7 @@ fn compare_market_load() {
                     (c.fills, c.proceeds, c.burn, c.creator, c.after),
                 ))
                 .unwrap();
-                fingerprint = digest(b"LLMarket/output/v1", &[fingerprint.as_byte_slice(), &raw].concat());
+                fingerprint = digest(b"LLMarket/output/v1", &[&fingerprint.as_byte_slice()[..], raw.as_slice()].concat());
                 batch.put(borsh::to_vec(&(round, m)).unwrap(), raw);
             }
             assert_eq!(closed, list.iter().filter(|r| !r.3).count());

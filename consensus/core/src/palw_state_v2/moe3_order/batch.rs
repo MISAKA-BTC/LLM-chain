@@ -518,6 +518,9 @@ fn advance_at(
         {
             return Err(DeltaMismatch("wrong auction index count"));
         }
+        for (book, _) in books.values() {
+            reservations::verify_levels(&builder.state, book)?;
+        }
         reservations::drain(builder, profile)?;
         for (model, (book, creator)) in books {
             close(builder, ctx, model, book, creator, now)?;

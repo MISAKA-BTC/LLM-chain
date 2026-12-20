@@ -255,6 +255,10 @@ impl Book {
         })
     }
 
+    pub(crate) fn totals(&self) -> &BTreeMap<u32, (u64, u64)> {
+        &self.depth.prices
+    }
+
     pub fn orders(&self) -> &BTreeMap<Hash64, Limit> {
         &self.orders
     }

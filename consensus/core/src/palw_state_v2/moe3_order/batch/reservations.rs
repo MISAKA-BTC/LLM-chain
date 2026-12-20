@@ -23,16 +23,30 @@ fn cash(owner: Hash64) -> Vec<u8> {
 
 pub(super) fn recognizes(key: &[u8]) -> bool {
     key.strip_prefix(PREFIX).is_some_and(|v| {
-        matches!((v.first().copied(), v.len()), (Some(b'n'), 1) | (Some(b'm' | b'c'), 65) | (Some(b'p'), 69) | (Some(b'a'), 129))
+        matches!(
+            (v.first().copied(), v.len()),
+            (Some(b'n'), 1) | (Some(b'm' | b'c'), 65) | (Some(b'p'), 69) | (Some(b'a'), 129)
+        )
     })
 }
 pub(super) fn count(state: &PalwChainStateV2) -> usize {
-    state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, TOTAL.to_vec()))).map_or(0, |raw| {
-        borsh::from_slice::<Row>(raw).ok().and_then(|r| usize::try_from(r.0).ok()).unwrap_or(PALW_V2_MAX_PENDING_PAYOUTS + 1)
-    })
+    state
+        .kernel_route
+        .as_ref()
+        .and_then(|r| r.aux.get(&(TABLE, TOTAL.to_vec())))
+        .map_or(0, |raw| {
+            borsh::from_slice::<Row>(raw)
+                .ok()
+                .and_then(|r| usize::try_from(r.0).ok())
+                .unwrap_or(PALW_V2_MAX_PENDING_PAYOUTS + 1)
+        })
 }
 
-pub(super) fn balances(state: &PalwChainStateV2, model: Hash64, owner: Hash64) -> Result<(u128, u128), PalwStateV2Error> {
+pub(super) fn balances(
+    state: &PalwChainStateV2,
+    model: Hash64,
+    owner: Hash64,
+) -> Result<(u128, u128), PalwStateV2Error> {
     let funds: Row = state.position_value(&cash(owner))?;
     let tokens: Row = state.position_value(&account(model, owner))?;
     Ok((funds.2, tokens.2))
@@ -56,25 +70,46 @@ fn modify(
 ) -> Result<Option<Changes>, PalwStateV2Error> {
     let ((model, owner, _, buy), (tick, lots, _, _), (_, registered)) = row;
     let o = limit(row);
-    let assets = o.reservation(profile.rules()).map_err(|_| DeltaMismatch("invalid indexed reservation"))?;
+    let assets = o
+        .reservation(profile.rules())
+        .map_err(|_| DeltaMismatch("invalid indexed reservation"))?;
     let (b, s) = if buy { (lots, 0) } else { (0, lots) };
     let mut out = Changes::new();
     let mut change = |k: Vec<u8>, d: Row| -> Result<Row, PalwStateV2Error> {
         let (a, b, c) = read(&k)?;
         let err = || DeltaMismatch("auction index overflow or missing reservation");
         let v = if add {
-            (a.checked_add(d.0).ok_or_else(err)?, b.checked_add(d.1).ok_or_else(err)?, c.checked_add(d.2).ok_or_else(err)?)
+            (
+                a.checked_add(d.0).ok_or_else(err)?,
+                b.checked_add(d.1).ok_or_else(err)?,
+                c.checked_add(d.2).ok_or_else(err)?,
+            )
         } else {
-            (a.checked_sub(d.0).ok_or_else(err)?, b.checked_sub(d.1).ok_or_else(err)?, c.checked_sub(d.2).ok_or_else(err)?)
+            (
+                a.checked_sub(d.0).ok_or_else(err)?,
+                b.checked_sub(d.1).ok_or_else(err)?,
+                c.checked_sub(d.2).ok_or_else(err)?,
+            )
         };
         out.insert(k, v);
         Ok(v)
     };
     let n = change(TOTAL.to_vec(), (1, 0, 0))?.0;
     // Split totals by creator contract to forbid a mid-round policy change.
-    let m = change(market(model), if registered { (lots, 0, 0) } else { (0, lots, 0) })?;
+    let m = change(
+        market(model),
+        if registered {
+            (lots, 0, 0)
+        } else {
+            (0, lots, 0)
+        },
+    )?;
     let a = change(account(model, owner), (b, s, assets.atoms))?;
-    if n > u64::from(profile.max_orders) || m.0.max(m.1) > profile.max_lots || m.0.min(m.1) > 0 || a.0.min(a.1) > 0 {
+    if n > u64::from(profile.max_orders)
+        || m.0.max(m.1) > profile.max_lots
+        || m.0.min(m.1) > 0
+        || a.0.min(a.1) > 0
+    {
         return Ok(None);
     }
     change(price(model, tick), (b, s, 0))?;
@@ -83,26 +118,49 @@ fn modify(
     }
     Ok(Some(out))
 }
-pub(super) fn plan(state: &PalwChainStateV2, p: Profile, row: Pending, add: bool) -> Result<Option<Changes>, PalwStateV2Error> {
+pub(super) fn plan(
+    state: &PalwChainStateV2,
+    p: Profile,
+    row: Pending,
+    add: bool,
+) -> Result<Option<Changes>, PalwStateV2Error> {
     modify(|k| state.position_value(k), p, row, add)
 }
-pub(super) fn apply(b: &mut TransitionBuilder<'_>, changes: Changes) -> Result<(), PalwStateV2Error> {
+pub(super) fn apply(
+    b: &mut TransitionBuilder<'_>,
+    changes: Changes,
+) -> Result<(), PalwStateV2Error> {
     for (k, v) in changes {
         b.write_kernel_row_encoded_v1(TABLE, &k, (v != (0, 0, 0)).then_some(&v))?;
     }
     Ok(())
 }
-pub(super) fn rebuild(out: &mut Changes, profile: Profile, row: Pending) -> Result<(), PalwStateV2Error> {
-    let patch = modify(|k| Ok(out.get(k).copied().unwrap_or_default()), profile, row, true)?
-        .ok_or(DeltaMismatch("conflicting restored reservations"))?;
+pub(super) fn rebuild(
+    out: &mut Changes,
+    profile: Profile,
+    row: Pending,
+) -> Result<(), PalwStateV2Error> {
+    let patch = modify(
+        |k| Ok(out.get(k).copied().unwrap_or_default()),
+        profile,
+        row,
+        true,
+    )?
+    .ok_or(DeltaMismatch("conflicting restored reservations"))?;
     out.extend(patch);
     Ok(())
 }
 pub(super) fn matches(route: &Route, expected: &Changes) -> bool {
-    rows(route).map(|(k, v)| (k, borsh::from_slice::<Row>(v).ok())).eq(expected.iter().map(|(k, v)| (k, Some(*v))))
+    rows(route)
+        .map(|(k, v)| (k, borsh::from_slice::<Row>(v).ok()))
+        .eq(expected.iter().map(|(k, v)| (k, Some(*v))))
 }
 pub(super) fn drain(b: &mut TransitionBuilder<'_>, p: Profile) -> Result<(), PalwStateV2Error> {
-    let route = b.state.kernel_route.as_ref().ok_or(DeltaMismatch("missing auction journal"))?;
+    let route = b
+        .state
+        .kernel_route
+        .as_ref()
+        .ok_or(DeltaMismatch("missing auction journal"))?;
     let max = 4 * p.max_orders as usize + 1;
     let keys: Vec<_> = rows(route).take(max + 1).map(|(k, _)| k.clone()).collect();
     if keys.len() > max {
@@ -116,7 +174,15 @@ pub(super) fn drain(b: &mut TransitionBuilder<'_>, p: Profile) -> Result<(), Pal
 
 #[test]
 fn cross_market_and_cancel_do_not_net_unsettled_income() {
-    let p = Profile { activation_daa: 10, max_step_ms: 10, lot_atoms: 3, max_tick: 300, max_orders: 3, max_lots: 30, mdc: None };
+    let p = Profile {
+        activation_daa: 10,
+        max_step_ms: 10,
+        lot_atoms: 3,
+        max_tick: 300,
+        max_orders: 3,
+        max_lots: 30,
+        mdc: None,
+    };
     let h = Hash64::from_u64_word;
     let row = |n, buy| ((h(n), h(9), 0, buy), (5, 2, 1000, PERIOD_MS), (22, true));
     let mut index = Changes::new();
@@ -129,7 +195,21 @@ fn cross_market_and_cancel_do_not_net_unsettled_income() {
     rebuild(&mut index, p, row(3, false)).unwrap();
     assert_eq!(index[&account(h(3), h(9))].2, 6);
     assert!(rebuild(&mut index, p, row(4, true)).is_err());
-    let cancel = modify(|k| Ok(index[k]), p, row(1, true), false).unwrap().unwrap();
+    let cancel = modify(|k| Ok(index[k]), p, row(1, true), false)
+        .unwrap()
+        .unwrap();
     assert_eq!(cancel[&cash(h(9))].2, 1000);
     assert_eq!(cancel[&price(h(1), 5)], (0, 0, 0));
+}
+
+// Validate the price rows before consuming their cumulative sums. Work
+// scales with occupied levels, never with the largest allowed tick.
+pub(super) fn verify_levels(state: &PalwChainStateV2, book: &Book) -> Result<(), PalwStateV2Error> {
+    for (&tick, &(b, s)) in book.totals() {
+        let saved: Row = state.position_value(&price(book.model, tick))?;
+        if saved != (b, s, 0) {
+            return Err(DeltaMismatch("auction price depth does not match orders"));
+        }
+    }
+    Ok(())
 }
