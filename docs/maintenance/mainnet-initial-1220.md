@@ -6,7 +6,7 @@
 |---|---|---|---|---|---|
 | RFC-0012 初回配賦保護 | 要件決定 | 試算・署名保留・再配賦と署名時の世代照合を実装 | 未発効時の保留のみ確認 | 未実証 | 未発効 |
 | RFC-0015 低活動時の成熟・拘束回復 | 要件決定、原契約を維持 | GC2用後続Jobの保留・再開条件を追加 | 未実証 | 未実証 | 未発効 |
-| RFC-0001・0015 固定署名 | 方式採択、suiteと境界は未設定 | 口座登録・支出・受付の候補 | 未実証 | 未実証 | 未発効 |
+| RFC-0001・0015 固定署名 | 方式採択、suiteと境界は未設定 | 口座登録・支出・受付、隔離設定とCLI | [発効前4台とオフライン署名](#falcon-trial)のみ確認 | 未実証 | 未発効 |
 | RFC-0016 上場・連続市場 | 15分×40回と10合意時間後の連続注文板を採択 | [隔離v6の実装とローカル照合](listing-clob-1220.md#v6) | 未実証 | 未実証 | 未発効 |
 | MDC-24 | 必須化、数値と経済条件は採択待ち | 隔離用の清算・保護済み祖先・受賞時発行を接続 | 未実証 | 未実証 | 未発効 |
 | RFC-0018 同期・旧DB | 初回経路決定 | 既存経路を再検査 | [4台の短いDB再開](#four-reopen)を確認、両IBD・旧DBは未実証 | 未実証 | 未発効 |
@@ -168,3 +168,47 @@ env -u PYTHONOPTIMIZE python3 -B scripts/drills/paid_devnet_checkpoint_four.py \
 - 連結時の一時ファイル増加で実空きが12,290,616 KiBまで低下し、容量監視がCargoを停止した。終了−2、243.01秒。停止後12,838,088 KiB。リンクされたノードとCLIのコード署名・SHA256・埋込commitを照合し、隔離診断だけに使用した。配布ビルドは未合格。作業前の実空き13,554,360,320 B。用途終了済みの試験中間物を整理し、使用していない型検査用242件とライブラリを検証付きで圧縮保管。対象は専用target内で、記録は `../checks/cleanup.log`。起動器の再試験開始時13,787,028 KiB。ノード内部の履歴保持容量警告もあり、長期運転の性能判定から除外する。
 - 4台の実ノードで試作版と起動器版を別Genesisで実行。いずれもBlue 1、DAA 0、親はGenesis。各回の再開前後に4台で42,727 Bの親状態と9出力の合計999,999,920,000,000,000 sompiが一致。3・4号だけpeer IDが変化した。試作版では別にCLIから担保8件751,250,568,008,320 sompiと担保外1件999,248,669,431,991,680 sompiを照合。起動器は終了0、子プロセスと待受の終了を確認。終了時の実空き13,729,052 KiB。
 - 初回の実CLIで `capital-preflight` は未発効により保留、`auction-status` は市場状態なしで終了1。`palw budget` は隔離CLIの対象外。このGenesisで有効な配賦・上場注文・支払いを実証した扱いにしない。Heartbeatは通信・保存の確認だけに使用。経済的成熟、後続Job、署名発注、再編、pruning pointをまたぐIBD、Archivalの長期履歴、旧DBの現物復元は別試験。公開配備とFence操作なし。
+
+<a id="falcon-trial"></a>
+## 新規paid DevnetのFalcon設定とウォレット照合
+
+[ビルド、試験コマンド、設定、4台の観測とハッシュ](../evidence/palw/mainnet-falcon-1220.json)。RFC-0001 §10.5・RFC-0015 §9.2。ソース `15845020c1230a955c246bceb47a582635de5a2e`。この検査の対象は設定の識別、発効前の選択親の復元、オフラインの口座コマンド。実口座の発効後の受理を含まない。
+
+### 境界と互換性
+
+- `consensus/core/src/config/paid_falcon.rs` は隔離用の新規 paid devnet-1 専用。ノードとCLIで `--paid-falcon FILE SHA256` を指定。16 KiB以内の絶対パス。元のGenesis、paramsId、scheduleIdが一致し、従来の復旧・EVM・共通規約の開始点に達した後に有効化する。元設定からGC2、ROLE、TB1を重ねる場合はFalcon設定後の識別子に合わせる。復旧席の順序も固定する。単一プロセスに別の復旧鍵集合を後付けしない。
+- `config/params/identity.rs` はFalcon設定時に登録開始と支出切替をscheduleIdに含める。未指定時の従来のID形式は維持する。既設の隔離DB識別ファイルは完全なparamsIdを照合する。旧口座・コントラクトの予約を持たない新設台帳に限定。既存DBへの適用、旧債務の消去、公開profileの変更は行わない。公開RPCと保存形式に追加なし。
+- `kaspad/src/bin/misaka-rfc12-private-node.rs` と `misaka/apps/cli/src/{main,paid_submission/falcon}.rs` が共通設定を使用。`wallet falcon status [--owner OWNER]` は同期済みの選択ヘッダーと親状態を照合し、世代と受付段階を返す。所有者指定時の保護方針と鍵登録の照会は残高・nonce照合とは別。隔離EVM送信先は数値のloopbackに限定。
+- 試験値は `activation_daa=41, register_from=42, spend_from=48, generation=4, suite=42, slh_verify_gas=500000, recovery_generation=1`。これに `recovery_roster` としてこの会期用のSLH-DSA-SHAKE-256s公開鍵4本を席順に各128桁hexで格納したJSONがTERMS。鍵は同じMacで別々に生成した。独立した管理者による保管・承認は未実証。これらの値は公開採択していない。起動器が元設定からversion 1と3識別子を補って `paid-falcon.json` を作る。
+
+### 再現手順
+
+実行物はmacOS arm64の隔離dev用。Rust 1.93.0、オフライン、固定Cargo.lock。実空き12 GiBを監視し、ディスク消費抑制のためこのビルドは並列2、最終実行物のシンボルを除去。既存の署名・source digest・EVM・検査条件を維持。旧診断用の実行物とcore試験実行物を圧縮してハッシュ照合し、空き14,121,820,160 Bから14,869,856,256 B。以前のcore中間物の旧圧縮控えだけを参照・使用状況を確認して整理し、14,563,684,352 Bから14,751,977,472 B。最低空き13,377,675,264 B。Cargo終了0、310.37秒。両実行物の署名、埋込40桁、SHA256を照合。配布版や性能判定には使用しない。
+
+ソース版のクリーンな専用checkoutを使用。CHECKSはcheckout外の専用領域、PROBEは同じutils/build.rsから作成済みの検査用実行物、RUNは未作成の絶対パス。TERMSのSHA256を独立に固定する。後半の追加検査は `c40199e0cb` のPythonから同じ実行物を参照する。
+
+```sh
+set -eu
+export CARGO_TARGET_DIR="$CHECKS/target" CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
+export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 RUST_MIN_STACK=67108864
+export RUSTY_KASPA_EXPECTED_COMMIT=15845020c1230a955c246bceb47a582635de5a2e
+python3 utils/tests/build_commit.py --source . --build-script "$PROBE" --expected-commit "$RUSTY_KASPA_EXPECTED_COMMIT"
+cargo build --offline --locked --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' --config 'profile.dev.package.kaspa-consensus.opt-level=0' --config 'profile.dev.package.kaspad.strip="symbols"' --config 'profile.dev.package.misaka-cli.strip="symbols"' -p kaspad --bin misaka-rfc12-private-node -p misaka-cli --bin misaka --features kaspad/private-integration-config,misaka-cli/paid-devnet,kaspa-consensus/evm --timings
+ulimit -s 65520
+ulimit -c 0
+NODE="$CARGO_TARGET_DIR/debug/misaka-rfc12-private-node"
+CLI="$CARGO_TARGET_DIR/debug/misaka"
+python3 -B scripts/drills/paid_devnet_checkpoint_four.py --directory "$RUN" --port-base 41450 \
+  --commit "$RUSTY_KASPA_EXPECTED_COMMIT" --node "$NODE" --cli "$CLI" --falcon-terms "$TERMS" "$TERMS_SHA256"
+python3 -B scripts/drills/paid_falcon_profiles.py --node "$NODE" --directory "$RUN" \
+  --economics "$PWD/misaka/apps/dnsseeder/tests/t12-24618.json"
+python3 -B scripts/drills/paid_falcon_wallet.py --cli "$CLI" --openssl /opt/homebrew/opt/openssl@3/bin/openssl --scratch "$CHECKS"
+```
+
+### 検査範囲
+
+- `f9301ccf6d` で同一実行物の通常の設定読込を14通り確認。元の設定、登録開始だけを41にした設定、支出切替だけを49にした設定、復旧席の逆順の4件で同じGenesisとUTXO commitmentを確認。時点変更で両IDが変わり、席順変更ではparamsIdだけが変わった。別Genesis・元paramsId・元scheduleId、登録・支出順序、suiteゼロ、重複席、ゼロ鍵、未知フィールド、SHA256不一致の10件は各々期待理由で終了1。検査全体は終了0。
+- `3e0a8b96bb` でOpenSSL 3.6.3と実CLIを相互照合。試験専用の別ドメイン、新規の一時鍵を使用。Falcon公開鍵897 B、秘密鍵ファイル0600、既存ファイル上書き拒否。口座登録・交代・復旧の署名対象を独立に再計算し、従来の管理鍵と後継鍵の署名を `wallet auth assemble` で検証した。世代0・1・2、元の所有者を維持し、交代時に両署名保護を有効にして復旧にも維持。登録37,149 B、交代74,224 B、復旧69,597 Bの全バイト一致、別ドメインは全て拒否。送信なし。通常Falcon支出の署名検査とは別。
+- 当初のPython回帰190件、[市場の順序照合](listing-clob-1220.md#priority)を追加した版193件、いずれも終了0。後者は前者を含む。
+- 新規短窓devnet-1、同一MacのloopbackにArchival 2台とPruned 2台。ノード1で通常のHeartbeatを1件選択した後、採掘を止めた同じDBで再開。自動再接続後に4台のCLIを照合し、さらに3・4番を再起動して再照合。両観測でBlue 1、親DAA 0、同じ選択ヘッダー、PALW親状態、UTXO commitmentと初期資金9出力（合計999,999,920,000,000,000 sompi）が一致。全8回の `wallet falcon status` が同じ `before-pq` を返した。ローカル保存の余裕がノードの保持目標を下回る警告あり。12 GiBの停止基準は維持。長期保管、剪定点を越える同期、実際の再編や低活動時の成熟をこの検査に含めない。
+- 次の受入条件は通常口座の署名済み `LMCAUTH1` を手数料原資付きでRPC送信し、EVMアカウントと入金ロックの予約済みアドレスを除外、選択親の既登録口座からFalcon登録、発効後の通常支出、旧履歴と高保護、凍結下の独立復旧まで追うこと。口座のアドレス、残高、nonce、各世代、発効点でのmempool再判定と再編後の再実行は未実証。

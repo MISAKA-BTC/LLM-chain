@@ -2,6 +2,10 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+[上場15分×40回からの連続板](docs/maintenance/listing-clob-1220.md#priority)の価格・時間優先の照合を強化。4台の観測器 `c40199e0cb` は同値の逆順、優先注文の飛ばし、部分約定後の不正な再約定を検出。Python 193件合格。実注文の4台一致・同時推論は未実証。
+
+[隔離Falcon設定と手順](docs/maintenance/mainnet-initial-1220.md#falcon-trial)と[結果](docs/evidence/palw/mainnet-falcon-1220.json)。Mac隔離ビルド `15845020c1` 終了0。新規devnet-1の4台で発効前のCLI・親状態・初期資金9出力がDB再開前後で一致。`f9301ccf6d` で正常4件と拒否10件、`3e0a8b96bb` で登録・交代・復旧のオフライン署名を確認。次は口座登録の資金付き送信と発効後の取引・独立復旧。公開配備・Fenceは実施していない。
+
 RFC-0001 §10.5・0015 §9.2。基準 `0e1992d1a9`。隔離専用の新規paid DevnetでノードとCLIの両方が固定したFalcon設定を読み込む。通常のpaid manifest組立直後、GC2・ROLE・TB1の前にgenesis・元paramsId・元scheduleId・復旧rosterと費用・発効順を照合。元DBに後付けしない。異なる設定・重複鍵・境界逆転を拒否し、登録開始と支出切替をスケジュールに反映。4台の起動・再開時の設定と親状態を照合する。発効後の鍵登録・移行・取引・復旧は別の受入検査。公開設定は対象外。
 
 [連続板の売却可能量と内部購入単価](docs/maintenance/listing-clob-1220.md#depth)。`68d083d3e2` の合成試算で30ロット中12ロットの部分約定と、同量の買いが5件に分かれ対向上限4件で全体拒否となる場合を区別。4台の観測を入力するCLIを含めPython 189件合格。実需、発効後の実売買と同時負荷は未実証。
