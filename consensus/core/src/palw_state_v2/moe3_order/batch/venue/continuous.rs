@@ -1,6 +1,9 @@
 use super::*;
 
 pub(super) fn resting(r: &Route, key: Hash64, row: Pending) -> ResultV<Resting> {
+    Ok(resting_history(r, key, row)?.0)
+}
+fn resting_history(r: &Route, key: Hash64, row: Pending) -> ResultV<(Resting, History)> {
     let (priority, lots, gross): Rank = read(r, RANK, key)?.ok_or_else(bad)?;
     let order = Limit { lots, ..limit(row) };
     let h: History = read(r, HISTORY, key)?.ok_or_else(bad)?;
@@ -14,7 +17,7 @@ pub(super) fn resting(r: &Route, key: Hash64, row: Pending) -> ResultV<Resting> 
     {
         return Err(bad());
     }
-    Ok(Resting { order, deadline: row.2.0, priority, left: row.1.1, gross })
+    Ok((Resting { order, deadline: row.2.0, priority, left: row.1.1, gross }, h))
 }
 pub(super) fn release(
     b: &mut TransitionBuilder<'_>,
@@ -25,8 +28,8 @@ pub(super) fn release(
     end: u8,
 ) -> ResultV<()> {
     let r = db(&b.state)?;
-    let held = resting(r, key, row)?.held(p.rules()).map_err(|_| bad())?;
-    let mut h: History = read(r, HISTORY, key)?.ok_or_else(bad)?;
+    let (item, mut h) = resting_history(r, key, row)?;
+    let held = item.held(p.rules()).map_err(|_| bad())?;
     h.1.3 = h.1.3.checked_add(held.sompi).ok_or_else(bad)?;
     h.1.4 = held.atoms;
     h.2.3 = end;
@@ -129,12 +132,11 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
     for fill in &out.fills {
         let maker = fill.maker;
         let old = read::<Pending>(r, OPEN, maker)?.ok_or_else(bad)?;
-        let mut prior: History = read(r, HISTORY, maker)?.ok_or_else(bad)?;
+        let (mut updated, mut prior) = resting_history(r, maker, old)?;
         let gross = who.fees(fill.paid).net;
         prior.1.1 = prior.1.1.checked_add(fill.lots).ok_or_else(bad)?;
         prior.1.2 = prior.1.2.checked_add(if row.0.3 { gross } else { fill.paid }).ok_or_else(bad)?;
         order_fees(&mut prior, who)?;
-        let mut updated = resting(r, maker, old)?;
         updated.left = updated.left.checked_sub(fill.lots).ok_or_else(bad)?;
         updated.gross = prior.1.2;
         if updated.left == 0 {

@@ -100,8 +100,15 @@ impl Clob {
             {
                 return Err(InvalidMarket);
             }
-            book.insert(id, r);
+            // Recovery has a complete validated input stream. Append now
+            // and sort each queue once instead of shifting every prefix.
+            let queue = if limit.side == Side::Buy { &mut book.bids } else { &mut book.asks };
+            queue.push((r.rank(), id));
+            book.record(id, r);
         }
+        // Unique priorities make this exactly the incremental ranking.
+        book.bids.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        book.asks.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         if let (Some(b), Some(a)) = book.best()
             && b >= a
         {
@@ -115,6 +122,10 @@ impl Clob {
         let rank = r.rank();
         let pos = queue.partition_point(|(key, _)| *key > rank);
         queue.insert(pos, (rank, id));
+        self.record(id, r);
+    }
+    fn record(&mut self, id: Hash64, r: Resting) {
+        let buy = r.order.side == Side::Buy;
         *self.levels.entry((buy, r.order.tick)).or_default() += r.left;
         self.volume += r.left;
         self.live.insert(id, r);
