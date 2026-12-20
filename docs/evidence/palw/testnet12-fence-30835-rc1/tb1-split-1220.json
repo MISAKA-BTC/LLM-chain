@@ -1119,5 +1119,51 @@
     ],
     "sameRoundQualificationAndFreeze": true,
     "submitted": false
+  },
+  "publicReadOnly1220": {
+    "peers": 4,
+    "selectedBlock": "ab9c4815e2fcf0a3f74465b7678b5a89f4f53c26853141154fe42717d9f81df66b2b51a068cad8766dc3dded8547b1fb932e554718436e41f2feea24b85847ee",
+    "selectedDaa": 32942,
+    "blue": 132681,
+    "miningAuthorized": 3,
+    "models": 7,
+    "smolPendingPromotionDaa": 33520,
+    "initialRecovery": "absent",
+    "nextFenceDaa": null
+  },
+  "isolatedUnifiedBuild": {
+    "commit": "9c6c51e7187bd7e8a9a93eff1204fd5e141496eb",
+    "sha256": {
+      "misaka-rfc12-private-node": "e8fa6c684c9c2a74784bac81dcf83659ab96eee58f559307a7a2721abeff0a0a",
+      "misaka": "c7b9da7290b320ce861db04d5cb31f152e34974facfa16edf35537337ce0d0c3"
+    },
+    "selected": [
+      {
+        "blue": 909,
+        "daa": 454,
+        "sink": "6759af223af69bb2cf9b5891dfaa58ed26fb8a39552f6a14ec1d746ed7ecd126b262518bc8816eb430bc931f22850d0ed972e9a51621d9ac7e0e530dd9a3d484"
+      },
+      {
+        "blue": 910,
+        "daa": 454,
+        "sink": "1120a330fb5d732e02371f9b59902ffca5dbe7a6ceb2ff09827dc800d449fbc7650b05f8045eb6d874c337ce8531b6619b0dce639ec8df08c04a72232f6582e7"
+      }
+    ],
+    "payments": [
+      {
+        "blue": 909,
+        "stage": "AwaitingRolePublication",
+        "fee": 419475,
+        "coins": 101
+      },
+      {
+        "blue": 910,
+        "stage": "AwaitingSuccessorKeys",
+        "fee": 250000,
+        "coins": 102
+      }
+    ],
+    "derivedSchedule": true,
+    "unattendedGenerations": 0
   }
 }

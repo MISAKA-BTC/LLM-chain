@@ -73,7 +73,7 @@ MDC-24の長期検査は `8fcf457ca7` から。隔離v4の履歴再生を維持�
 
 ## 2026-12-20 TB1世代交代と署名済み取引の復旧
 
-12月20日 [隔離v4の支払元分離](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-split-1220.json)。新規委任の席別原資と共同搬送原資を分離。旧台帳Blue 741は上限3件、模擬分離後12件、2席の再編後6件。運用197件合格。新規隔離4台で分割4件受理。Blue 92で再起動後にHolder 4席と69出力を照合。Blue 293・DAA 146で初回復旧、4鍵登録、計9件の会計を4台照合。Blue 628で共同Ready成立。共同用の不確定予約1件を保全、ROLE Ready支払い上限12件。隔離台帳のBlue 878でROLE Ready 16件と4台の定足数成立を確認。隔離版 `7a95936a64` でBlue 902・DAA 450のROLE freezeを4台で確認。支払いは1件、250,000 sompi。Blue 908・DAA 453で短期freezeを1件収録。Blue 909候補のrelease競合は修正実装済み、実台帳の再試験前。ROLE publicationと無人4世代は未達。公開署名・配備なし。
+12月20日 [隔離v4の支払元分離](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-split-1220.json)。新規委任の席別原資と共同搬送原資を分離。旧台帳Blue 741は上限3件、模擬分離後12件、2席の再編後6件。運用197件合格。新規隔離4台で分割4件受理。Blue 92で再起動後にHolder 4席と69出力を照合。Blue 293・DAA 146で初回復旧、4鍵登録、計9件の会計を4台照合。Blue 628で共同Ready成立。共同用の不確定予約1件を保全、ROLE Ready支払い上限12件。隔離台帳のBlue 878でROLE Ready 16件と4台の定足数成立を確認。隔離版 `7a95936a64` でBlue 902・DAA 450のROLE freezeを4台で確認。支払いは1件、250,000 sompi。Blue 908・DAA 453で短期freezeを1件収録。統合版 `9c6c51e718` で隔離4台を再起動。Blue 909でrelease、910でROLE publicationと後継日程導出を確認。後継鍵は登録待ち、無人4世代は未達。公開署名・配備なし。
 
 12月20日 [ROLE入口の支払元検査](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-role-bound-1220.json)。隔離4台はBlue 741・DAA 370で正常停止。3席の予約により3ディーラーへのReadyは最大3/必要9件。`721ebd4ad5` は原資上限と短期freeze重複候補の検査を追加。原本保全、4世代と公開署名は未達。
 
@@ -5223,3 +5223,7 @@ gate218の終了1。14:42:57に空きRAM 8,555,257,856 Bで保護停止（8 GiB�
 ### 次回通常Fenceの統合確認（12月20日）
 
 統合 `debbb5ea0d`。両親 `ed4862d6d4` と `e01efdd7d7` の祖先確認、未解決項目0、差分・設計文書構造検査合格。新しいHolderの再接続処理を含め、`python -m unittest discover -s scripts/ops -p 'test_testnet12_tb1*.py'` 197件、`python -m unittest discover -s scripts/drills/tests -p 'test_auction*.py'` 51件、再接続抜粋3件合格。[Blue 908で再開](docs/maintenance/tb1-generation-1220.md#blue-908の再接続と市場実装の統合)し、統合済み隔離ノードとCLIで既存DB、原署名、支払い1回、ROLE releaseと後継選出を検査する。公開パラメータの採択前であり配布候補の固定ではない。
+
+### 12月20日 公開4台の再照合と次回通常Fence
+
+公開4台の正規選択先はDAA 32,942、Blue 132,681で一致。採掘認可3/7。SmolLM2の配賦は第21期の33,520まで残り578。公開初回復旧は未使用。有償Job・Claim・G14 Finalは未達。[観測ブロックと隔離試験](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-split-1220.json)を参照。通常Fenceは未設定。32,942＋100＝33,042は計算例に限る。設定直前の4台一致値で取り直し、配賦の発効期とは独立に定める。
