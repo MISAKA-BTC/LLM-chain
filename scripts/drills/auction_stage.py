@@ -57,6 +57,30 @@ def stage_clock(view):
     return index
 
 
+
+def matches_fees(row, registered):
+    """Replay both fee legs in the seller's execution order, including rounding."""
+    seller_gross = 0
+    for fill in row["fills"]:
+        cost = fill["costSompi"]
+        first_burn, first_creator = cost // 20, cost // 100 if registered else 0
+        amount_due = cost - first_burn - first_creator
+        # A query for the buyer alone may omit earlier fills of this seller.
+        # Check possible rounding there. With the seller present we know the
+        # exact prior cumulative amount and require the exact fee delta.
+        def delta(divisor):
+            if row["buy"]:
+                return {amount_due // divisor, (amount_due + divisor - 1) // divisor}
+            return {(seller_gross + amount_due) // divisor - seller_gross // divisor}
+        if (fill["burnSompi"] - first_burn not in delta(20) or
+                fill["creatorSompi"] - first_creator not in (delta(100) if registered else {0})):
+            return False
+        seller_gross += amount_due
+    gross = row["grossSompi"]
+    return ((row["buy"] or gross == seller_gross) and
+            row["burnSompi"] == gross // 20 and row["creatorSompi"] == (gross // 100 if registered else 0))
+
+
 def check_stage(model, ids, order_view, market_view, positions):
     for name in ("selected", "committedBy", "root", "paramsId", "daa"):
         require(order_view[name] == market_view[name], "inconsistent committed "+name)
@@ -71,6 +95,9 @@ def check_stage(model, ids, order_view, market_view, positions):
     lot = amount(view["lotAtoms"])
     require(lot == amount(snap["rules"]["lotAtoms"]) > 0
             and unsigned(snap["elapsedMs"]) == view["elapsedMs"] + view["openedMs"], "market epoch mismatch")
+    fee_classes = {False, True}
+    priorities = set()
+    levels = {(v["buy"], v["tick"]): v["lots"] for v in view.get("levels", [])}
     for key, row in orders.items():
         owner = hash64(row["owner"])
         position = positions[owner]
@@ -102,6 +129,14 @@ def check_stage(model, ids, order_view, market_view, positions):
         tick, filled, left = unsigned(row["tick"]), unsigned(row["filledLots"]), unsigned(row["remainingLots"])
         require(tick > 0 and filled+left <= lots and (left > 0) == (status in ("resting", "partial"))
                 and (status != "filled" or filled == lots) and (not left or filled+left == lots), "bad remaining lots")
+        priority = unsigned(row["priority"])
+        require(priority and priority not in priorities and (status == "filled") == (filled == lots)
+                and (not left or (status == "partial") == (filled > 0)), "bad priority or status")
+        priorities.add(priority)
+        if left:
+            levels[buy, tick] = levels.get((buy, tick), 0) - left
+            require(levels[buy, tick] >= 0, "named order missing from price level")
+        seen = set()
         gross, executed, cost = unsigned(row["grossSompi"]), 0, 0
         for fill in row["fills"]:
             maker, taker = hash64(fill["maker"]), hash64(fill["taker"])
@@ -112,6 +147,8 @@ def check_stage(model, ids, order_view, market_view, positions):
                     and (price <= tick if buy else price >= tick) and (maker != key or price == tick)
                     and paid == sum(unsigned(fill[n]) for n in ("sellerNetSompi", "burnSompi", "creatorSompi")), "bad execution")
             other = taker if maker == key else maker
+            require(other not in seen, "duplicate execution pair")
+            seen.add(other)
             if other in orders:
                 require(orders[other]["owner"] != owner and orders[other]["buy"] is not buy and
                         orders[other]["fills"].count(fill) == 1 and
@@ -126,7 +163,10 @@ def check_stage(model, ids, order_view, market_view, positions):
         else:
             require(not cash and atoms+held[1]+filled*lot == lots*lot
                     and gross in (cost*94//100, cost*95//100), "unbalanced seller")
-        require(unsigned(row["burnSompi"]) == gross//20 and unsigned(row["creatorSompi"]) in (0, gross//100), "bad fee")
+        unsigned(row["burnSompi"])
+        unsigned(row["creatorSompi"])
+        fee_classes = {registered for registered in fee_classes if matches_fees(row, registered)}
+        require(fee_classes, "inconsistent trading fees or seller proceeds")
 
 
 def collect_stage(conn, cmd, args, start, identity, pair, committed_snapshot):

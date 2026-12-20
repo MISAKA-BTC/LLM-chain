@@ -49,6 +49,34 @@ class Stage(unittest.TestCase):
                 audit()
             row[name] = old
 
+    def test_consistent_but_misallocated_fees_and_levels(self):
+        def audit():
+            check_stage(h(1), list(self.orders), self.report, self.quote, self.positions)
+        for offset in ("sellerNetSompi", "creatorSompi"):
+            for row in self.orders.values():
+                row["fills"][0]["burnSompi"] += 1
+                row["fills"][0][offset] -= 1
+            with self.assertRaisesRegex(ValueError, "inconsistent trading fees"):
+                audit()
+            for row in self.orders.values():
+                row["fills"][0]["burnSompi"] -= 1
+                row["fills"][0][offset] += 1
+        audit()
+        self.market.update(levels=[], bestAsk=None)
+        with self.assertRaisesRegex(ValueError, "missing from price level"):
+            audit()
+
+    def test_cumulative_rounding_at_second_partial_fill(self):
+        from auction_stage import matches_fees
+        # Two fills at tick one. The second pays both carried remainders.
+        first = dict(costSompi=100, burnSompi=9, creatorSompi=1, sellerNetSompi=90)
+        second = dict(costSompi=100, burnSompi=10, creatorSompi=2, sellerNetSompi=88)
+        seller = dict(buy=False, grossSompi=188, burnSompi=9, creatorSompi=1, fills=[first, second])
+        self.assertTrue(matches_fees(seller, True))
+        self.assertFalse(matches_fees(seller, False))
+        seller["fills"].reverse()
+        self.assertFalse(matches_fees(seller, True))
+
     def test_boundaries_and_disagreement(self):
         view = {k:v for k,v in self.market.items() if k not in ("levels","bestBid","bestAsk")}
         view.update(elapsedMs=39*SPAN+750000,phase="intake-closed",signedPeriod=str(BASE+39),settledRounds=39,
