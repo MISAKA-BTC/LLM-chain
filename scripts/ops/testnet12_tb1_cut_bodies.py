@@ -89,7 +89,8 @@ def edges(trace, blocks, checked):
 
 
 def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None,
-           generation=0, parent_carriage=True, occupied=(), local_packets=False, edges=None, role_result_lag=0):
+           generation=0, parent_carriage=True, occupied=(), local_packets=False, edges=None, role_result_lag=0,
+           incoming_release=None):
     """Test EXEC publication and Original intake at exact projected closes."""
     rows = [(None, blue - deferred.get(i - 1, 0), daa, stamp)
             for i, (_, blue, daa, stamp) in enumerate(trace) if i >= start]
@@ -136,7 +137,8 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
                           for (a, b), rate in zip(pairwise(cuts), rates[name], strict=True)]
     if handover is not None:
         status = role_room(rows, by_score, plan, rates, capacity, handover, generation=generation,
-                           parent_carriage=parent_carriage, occupied=occupied, edges=edges, role_result_lag=role_result_lag)
+                           parent_carriage=parent_carriage, occupied=occupied, edges=edges, role_result_lag=role_result_lag,
+                           incoming_release=incoming_release)
         if status:
             return status
     slots = [min(values) for values in zip(*capacity.values(), strict=True)]
@@ -148,12 +150,13 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
     return "timingOnly"
 
 
-def activation_window(plan, service, generation):
+def activation_window(plan, service, generation, incoming_release=None):
     """Return [start, end) relative to the original recovery, for this fixed-stride preview."""
     # Current rounds already include the generation offset. Only the service
-    # boundary uses the original origin; the next release advances one stride.
+    # boundary uses the original origin. G1 can commit a distinct incoming
+    # release, also measured from that origin. Legacy fixed-stride calls omit it.
     start = max((generation + 1) * service, *(r["deadlineExclusiveDaa"] for r in plan.values()))
-    end = service + min(r["releaseFromDaa"] for r in plan.values())
+    end = incoming_release if incoming_release is not None else service + min(r["releaseFromDaa"] for r in plan.values())
     return start, end
 
 
@@ -168,7 +171,7 @@ def role_publication(rows, close, release, expiry, occupied, lag):
 
 
 def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=False, generation=0,
-              parent_carriage=True, occupied=(), edges=None, role_result_lag=0):
+              parent_carriage=True, occupied=(), edges=None, role_result_lag=0, incoming_release=None):
     """Necessary selected edges through the first successor. All indices share one origin."""
     first = min(r["vssAndFreezeBlue"][0] for r in plan.values())
     if not role_only and generation == 0:
@@ -203,7 +206,7 @@ def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=Fals
     # Handover::open: old duties must have expired and the successor's
     # service must have started. A later child cannot restore lost Blue lead.
     stride, service = handover
-    start, end = activation_window(plan, service, generation)
+    start, end = activation_window(plan, service, generation, incoming_release)
     active = next((rows[i] for i in range(pub + activation + delay, len(rows))
                    if i not in occupied and rows[i][2] >= base + start), None)
     if active is None:

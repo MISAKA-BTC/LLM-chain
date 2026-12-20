@@ -65,40 +65,47 @@ def service_horizon(start, generations):
 
 def plan(identity, activation, anchor, blue, daa, initial, successor, windows, *, indexed):
     """Use explicit trial windows only. Existing acceptance contracts are out of scope."""
+    return unsigned_trial(identity, activation, anchor, blue, daa, initial, successor, windows,
+                          indexed=indexed, service=368, successor_windows=windows)
+
+
+def unsigned_trial(identity, activation, anchor, blue, daa, initial, successor, windows, *, indexed, service, successor_windows):
+    """Offline envelope only. The Holder plan keeps its separate fixed service."""
+    gen.require(16 < tb.uint(service) <= 368 and tb.uint(daa)+service*7+144 < 2**64, "outside unsigned service search")
     gen.require(identity["genesis"] == tb.GENESIS and tb.uint(activation) <= tb.uint(daa)
                 and activation > review.RULES["commonRolesActivationDaa"] and tb.uint(blue)
                 and any(tb.digest(anchor, 64)) and type(indexed) is bool, "wrong candidate boundary")
     _, bindings, _, _ = review.inputs()
     baseline = review.window_rounds()
-    for name, (lo, hi) in zip(gen.PURPOSES, windows, strict=True):
+    for name, (lo, hi) in zip(gen.PURPOSES*2, windows+successor_windows, strict=True):
         ref = baseline[name]
         gen.require(tb.uint(hi) <= ref["deadlineExclusiveDaa"] and
                     hi-tb.uint(lo) == ref["deadlineExclusiveDaa"]-ref["releaseFromDaa"], "changed trial window width or later expiry")
     rules = dict(prior_params=identity["params"], prior_schedule=identity["schedule"],
                  genesis=tb.GENESIS, activation_daa=activation, blue_after_result=successor,
-                 daa_after_start=windows, max_shift=15)
-    terms = dict(next_suite=SUITE, next_schedule=gen.rule_id(rules), service_from_daa=daa+368,
-                 service_until_exclusive=daa+736, evidence_until_exclusive=daa+880,
+                 daa_after_start=successor_windows, max_shift=15)
+    terms = dict(next_suite=SUITE, next_schedule=gen.rule_id(rules), service_from_daa=daa+service,
+                 service_until_exclusive=daa+2*service, evidence_until_exclusive=daa+2*service+144,
                  exposure_sompi=review.EXPOSURE, max_candidates=MAXIMUM)
     raw = bytes.fromhex(SUITE+terms["next_schedule"]) + struct.pack(
-        "<4QI", daa+368, daa+736, daa+880, review.EXPOSURE, MAXIMUM)
+        "<4QI", daa+service, daa+2*service, daa+2*service+144, review.EXPOSURE, MAXIMUM)
     role = tb.hash_bytes("MISAKA/TB1/common-role/terms/v1", raw).hex()
     rounds = {k: dict(vssAndFreezeBlue=[blue+tb.uint(n) for n in cuts], freezePolicy=policy,
                       releaseFromDaa=daa+lo, deadlineExclusiveDaa=daa+hi)
               for k, cuts, policy, (lo, hi) in zip(gen.PURPOSES, initial, (EXEC, review.PANEL, role),
-                                                 rules["daa_after_start"], strict=True)}
+                                                 windows, strict=True)}
     gen.require(all(cuts[0] > 4 for cuts in initial), "no fresh custody interval")
     seats = [{k: row[k] for k in ("operator", "transactionId", "index")} for row in bindings]
     proposal = dict(ruleset=dict(review.RULES), stableAnchor=anchor, validFromDaa=daa, deadlineExclusiveDaa=daa+16,
-                    suite=SUITE, seats=seats, rounds=rounds, serviceFromDaa=daa+16, serviceUntilExclusive=daa+368,
-                    evidenceUntilExclusive=daa+512, exposureSompi=review.EXPOSURE, maxCandidates=MAXIMUM)
+                    suite=SUITE, seats=seats, rounds=rounds, serviceFromDaa=daa+16, serviceUntilExclusive=daa+service,
+                    evidenceUntilExclusive=daa+service+144, exposureSompi=review.EXPOSURE, maxCandidates=MAXIMUM)
     report = gen.prepare_review(proposal, terms, rules, identity, indexed=indexed)
-    service_end, evidence_end = service_horizon(daa, 7)
+    service_end, evidence_end = daa+7*service, daa+7*service+144
     return dict(report, generationSevenServiceEnd=service_end, generationSevenEvidenceEnd=evidence_end,
                 status="UNADOPTED_CANDIDATE", suite=SUITE, execPolicy=EXEC, panelPolicy=review.PANEL,
                 rolePolicy=role, roleTermsSha256=sha256(raw).hexdigest(), initialQuorum=3, predecessor=tb.PREDECESSOR,
-                validFromDaa=daa, deadlineExclusiveDaa=daa+16, generationFourServiceEnd=daa+4*368,
-                generationFourEvidenceEnd=daa+4*368+144, exposureSompi=review.EXPOSURE,
+                validFromDaa=daa, deadlineExclusiveDaa=daa+16, generationFourServiceEnd=daa+4*service,
+                generationFourEvidenceEnd=daa+4*service+144, exposureSompi=review.EXPOSURE,
                 requiredBindings=binding_plan(report["dutyAssignment"], bindings), storage=storage(MAXIMUM))
 
 

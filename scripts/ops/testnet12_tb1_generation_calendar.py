@@ -140,8 +140,11 @@ def capture(peer, block):
 
 def simulate(history, trial, identity, *, indexed, generations=4, role_result_lag=0, origins=None, report_origins=False):
     """Repeat one contiguous trace. The snapshot applies at the first parent only."""
-    from testnet12_tb1_generation_candidate import plan
-    report = plan(identity, **trial, indexed=indexed)
+    from testnet12_tb1_generation_candidate import unsigned_trial
+    spec = dict(trial)
+    spec.setdefault("service", 368)
+    spec.setdefault("successor_windows", trial["windows"])
+    report = unsigned_trial(identity, **spec, indexed=indexed)
     _, _, profile, _ = g.preview.inputs()
     cal = Projection(profile, history["snapshot"], 144)
     rows = [[history["snapshot"]["parent"][k] for k in ("block", "blue", "daa")] + [0]]
@@ -155,11 +158,11 @@ def simulate(history, trial, identity, *, indexed, generations=4, role_result_la
                for name, cuts, (lo, hi) in zip(g.PURPOSES, trial["initial"], trial["windows"], strict=True)}
     rules = dict(prior_params=identity["params"], prior_schedule=identity["schedule"], genesis=identity["genesis"],
                  activation_daa=trial["activation"], blue_after_result=trial["successor"],
-                 daa_after_start=trial["windows"], max_shift=15)
+                 daa_after_start=spec["successor_windows"], max_shift=15)
     require(report["ruleId"] == g.rule_id(rules), "trial mismatch")
     if "end" in history:
         require(history["end"][1:3] == rows[-1][1:3], "history end changed")
-    return g.replay(rows, occupied, initial, 368, rules, profile, 16, calendar=cal, generations=generations,
+    return g.replay(rows, occupied, initial, spec["service"], rules, profile, 16, calendar=cal, generations=generations,
                     header_deltas_ms=history.get("headerDeltasMs"), role_result_lag=role_result_lag,
                     origins=origins, report_origins=report_origins)
 
