@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+12月20日 [再編後の追加支払い保留](../evidence/palw/testnet12-fence-30835-rc1/tb1-joint-fee-guard-1220.json)。`c4c5718ef9` はHolderの署名前・送信前検査を追加。単体3件と型検査を確認。4台の実動と支払済み役務の回復は未達。公開保留。
+
 **12月20日 P0未解決**　[実測](../evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-joint-1220.json)。受理済み候補の再登場0/12。合流後の支払い1件、共同Ready記録なし。363件の回帰と公開合否を区別する。
 
 **12月20日 隔離支払**　[検査記録](../evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-admission-1220.json)。350件合格。4席の登録、支出後DB復元、短履歴の新規同期、VSS再開を確認。支出の再編、二重払いの実証、4世代継続、公開条件の採択は未達。

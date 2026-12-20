@@ -1,0 +1,48 @@
+{
+  "checkSource": "7c4b7c7ddd2ac8172ca257546fba7502de418a36",
+  "earlierCheck": {
+    "cargoExit": 0,
+    "pinStable": false
+  },
+  "liveWorkerVerified": false,
+  "lock": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+  "moduleTests": 2,
+  "publicObservation": {
+    "bootstrapPreparation": "absent",
+    "initialRecovery": "absent",
+    "peers": 4,
+    "point": {
+      "block": "8c8e86433d6830fdc42cca91b3046e400c3d5f05f483bfd3d8caf22edd8a5c37f8646e2c28372f5bad821fd70af52303b7eb0bcb676fede9e3797be793cedb4b",
+      "blue": 132473,
+      "daa": 32839,
+      "nowDaa": 32840,
+      "palwCommitment": "7221c749845e94a0c67d2ac39b78e7be22af50ba3b59028c9daa68323716fb1e999fbf19131eea3a22dc7dc569ff826dc737f9b735d63a50155c518eeb58be06",
+      "parent": "9f74afcdacaeece6aed312a50bb9e332b5ee4fc1736d2e7351943efd3dc8f1c3e8e47e5c88302c8d92c73f9bd16e6f2f64519dcdf5708e2bfb28faa8ab4dffda",
+      "utxoCommitment": "f6412f4b3df97b6fa2f946a31b14e5ad779240ccb0e750ab68b0ae3e5845488184af458e0c1e397aa1a1de511791e06af9c6e31e63da0fcb92ce0de15f2becd5",
+      "virtualDaa": 32839
+    },
+    "promotionDaa": 33520,
+    "signed": false,
+    "smolMiningAuthorized": true,
+    "submitted": false
+  },
+  "retainedInputTest": {
+    "assignment": "3698ca66fb522e0656153605b3786ffa36acf066e77ffa34fefc402479ad9614ea6cde0a5631c4c8b8d6e7d90c31b6a65affeb954ab53f24f81200ebae4d1d89",
+    "mergedPaymentHeld": true,
+    "mergingBlock": "0921eab4a982159954d9c3d65b362b1e49d1391a4aed919dd4460eccb7af6e70121bf458ff606149f17ca057dcd2e0aba286cc24a8aa2165e3d345d2f5833769",
+    "originalBlock": "db1180ade076bc5ba0e7df5433af0cd101b68c728fd4d5214c93afad3ed6ee8ad6037e55b68cc94d95aa0d743a6d2dc46b8389bc2bc6ff7e747aee6f38dadb55",
+    "position": 1,
+    "readyCutBlue": 626,
+    "source": "retained signed bytes and filtered acceptance data, mocked ConsensusApi",
+    "transactionId": "0ceeb38973e41de38bb855692bbf57bca6ef1f917e681bea490ba5456ead04f8cd34e8a2414f1c6578bc975cbed7cb99c2a9c5d456772b71b5b2b9eaa3863c80",
+    "twoParentHeld": true
+  },
+  "source": "c4c5718ef9015eb8c510edabe46cfb4280f84e33",
+  "typeCheck": {
+    "cargoExit": 0,
+    "minimumAvailableBytes": 14238593024,
+    "pinStable": true,
+    "profile": "kaspad dev evm private-integration-clock"
+  },
+  "unattendedFourGenerationPass": false
+}

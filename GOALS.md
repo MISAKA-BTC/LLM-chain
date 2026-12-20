@@ -2,6 +2,8 @@
 
 ## 2026-12-20 公開Testnet12のTB1
 
+12月20日 [再編後の追加支払い保留](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-joint-fee-guard-1220.json)。`c4c5718ef9` はHolderの署名前・送信前検査を追加。単体3件と型検査を確認。4台の実動と支払済み役務の回復は未達。公開保留。
+
 [隔離4台の共同Readyと再編](docs/maintenance/tb1-generation-1220.md)。第1世代でPANEL・EXEC各16件と共同Readyが成立。再編後の合流で支払い1件に対し役務受理なし。P0未解決。無人4世代・公開初回復旧は未達。
 
 [隔離初回受理](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-admission-1220.json)。前任3席の承認と後継4席の鍵が受理された。支払後の復元、空DBからの短履歴同期、3用途のVSS交換まで確認。無人4世代と公開実受理は未達。
