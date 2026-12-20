@@ -654,7 +654,7 @@ pub struct VirtualStateProcessor {
     tfo3_model_genesis: bool,
     tfo3_short_award: bool,
     pub(super) palw_genesis_objects_v2: Vec<kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2>,
-    autonomous_genesis_models: Option<std::sync::Arc<[(kaspa_consensus_core::Hash64, kaspa_consensus_core::Hash64)]>>,
+    autonomous_genesis_models: Option<std::sync::Arc<Vec<(kaspa_consensus_core::Hash64, kaspa_consensus_core::Hash64)>>>,
     /// The network's own name bytes — the ONE source `palw_network_domain_v2` is derived from, so
     /// the domain a payload must bind and the domain the Layer-0 digest binds are one fact.
     pub(super) network_id_bytes: Vec<u8>,
@@ -1681,12 +1681,12 @@ impl VirtualStateProcessor {
                 kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle)
                     if params.autonomous_model_governance_at(u64::MAX) => {
                     use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
-                    Some(bundle.genesis_objects.iter().filter_map(|object| match object {
+                    Some(std::sync::Arc::new(bundle.genesis_objects.iter().filter_map(|object| match object {
                         Object::ClassRegistered { class_id, artifact_root, .. }
                         | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
                         | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
                         _ => None,
-                    }).collect())
+                    }).collect()))
                 }
                 _ => None,
             },

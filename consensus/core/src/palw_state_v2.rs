@@ -22166,7 +22166,7 @@ pub struct PalwTransitionExtrasV1 {
     pub common_admission_from_daa: Option<u64>,
     /// Only an active, genesis-bound autonomous governance card supplies
     /// this immutable roster. Never sourced from a transaction or RPC.
-    pub autonomous_genesis_models: Option<std::sync::Arc<[(Hash64, Hash64)]>>,
+    pub autonomous_genesis_models: Option<std::sync::Arc<Vec<(Hash64, Hash64)>>>,
     pub model_review_limit_daa: Option<u64>,
     pub model_evidence_window_daa: Option<u64>,
     pub common_admission_kernel: Option<Hash64>,
