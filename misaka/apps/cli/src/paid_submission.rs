@@ -3698,10 +3698,13 @@ async fn submit_connected(
         let source = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?;
         let (original, _) = live.state.qf1_original_receipt(source.reference.claim).ok_or_else(|| error("missing Final Original"))?;
         let disclosure = work_disclosure(&native).map_err(error)?;
-        let close = qf1_source_body(&node, &live.state, source.reference.close).await?;
-        let original = qf1_source_body(&node, &live.state, original).await?;
+        let (close, original) = tokio::join!(
+            qf1_source_body(&node, &live.state, source.reference.close),
+            qf1_source_body(&node, &live.state, original),
+        );
+        let (close, original) = (close?, original?);
         let reviewed_marker = misaka_cli::paid_hex64::review_final(&node.params, &live.state, live.parent, daa, source, &close, &original, disclosure)
-            .map_err(error)?;
+            .map_err(selected_replay::final_review_error)?;
         if let Some(terms) = stage.public_final {
             let current = kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms::from_review(
                 &live.state, source.reference, daa, reviewed_marker,

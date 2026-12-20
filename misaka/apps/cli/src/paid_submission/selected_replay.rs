@@ -308,7 +308,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             return Ok(());
         }
         let Some(draw) = view.state.qf1_bound_panel_draw(chain, claim, view.parent) else {
-            if head.daa_score >= intake.deadline {
+            if view.parent_daa >= intake.deadline {
                 if worker_sink(&node).await? != tip {
                     continue;
                 }
@@ -374,7 +374,9 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
         }
         if court_handoff == Some(duty) {
             let end = view.state.qf1_hard_end(claim).unwrap_or(draw.deadline);
-            if head.daa_score >= end {
+            // The head's decision becomes visible only in a committed parent.
+            if view.parent_daa >= end {
+                if worker_sink(&node).await? != tip { continue; }
                 return Err(error("G14 Court handoff reached its adjudication deadline without a selected refutation"));
             }
             continue;
@@ -467,6 +469,23 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
     }
 }
 
+// A reorg can reopen the original challenge interval after the group was
+// durably signed. Only a typed pending review may defer that validation.
+pub(super) fn final_review_error(e: Box<dyn std::error::Error>) -> CliError {
+    if e.is::<FinalNotReady>() {
+        CliError::new(crate::exit::NOT_READY, e.to_string())
+    } else {
+        error(e)
+    }
+}
+
+fn selected_marker(post: Option<Hash64>, attempt: Option<Hash64>) -> Result<Option<Hash64>, CliError> {
+    if let Some(expected) = post && attempt != Some(expected) {
+        return Err(error("selected Final subject differs from attempt ownership"));
+    }
+    Ok(attempt)
+}
+
 async fn follow_final(
     ctx: &Ctx,
     node: &wallet::NodeView,
@@ -496,9 +515,27 @@ async fn follow_final(
         {
             return Err(error("saved Final differs from selected Original"));
         }
-        marker = Some(terms.marker);
+        // A saved request is never evidence of acceptance. Use only the
+        // selected branch's full attempt owner, including GC2 bindings.
+        marker = selected_marker(marker, state.qf1_final_attempt_owner_for(job).map_err(error)?)?;
+        if marker.is_some_and(|id| id != terms.marker) {
+            return Err(error("selected Final owner differs from the signed marker"));
+        }
+    } else if marker.is_none() && approval.is_some()
+        && !state.qf1_has_post_final_contract(claim)
+        && matches!(state.qf1_court_outcome(claim), Some(Qf1CourtOutcome::ReplayVerified))
+    {
+        // A second authorized watcher can restart after another submitter
+        // succeeded. Older contracts do not create a post-Final subject row.
+        let body = qf1_source_body(node, state, original).await?;
+        let job = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|e| error(e.reason()))?;
+        if (job.claim, job.close, job.slot) != (claim, close, auth.slot) {
+            return Err(error("Final attempt differs from selected assignment"));
+        }
+        marker = selected_marker(marker, state.qf1_final_attempt_owner_for(job).map_err(error)?)?;
     }
-    if let Some((id, receipt)) = marker.and_then(|id| state.fow1_public_final_receipt(&id.as_bytes()).map(|row| (id, row))) {
+    if let Some(id) = marker {
+        let receipt = state.fow1_public_final_receipt(&id.as_bytes()).ok_or_else(|| error("Final owner missing selected receipt"))?;
         if receipt.claim != claim
             || Some(receipt.approval) != approval
             || receipt.duty != draw.duty
@@ -521,6 +558,11 @@ async fn follow_final(
         return Err(error("selected Court outcome prevents Final"));
     }
     if approval.is_none() {
+        if saved.as_ref().and_then(|s| s.public_final).is_some_and(|t| view.parent_daa >= t.deadline_exclusive)
+            && worker_sink(node).await? == head.hash
+        {
+            return Err(error("signed Final reservation expired without a selected approval"));
+        }
         return Ok(false);
     }
     if saved.is_none() {
@@ -543,6 +585,11 @@ async fn follow_final(
         return Err(error("signed Final reservation expired"));
     }
     if let Err(e) = submit_selected_claim(ctx, stage, head.hash, view.parent).await {
+        if e.code == crate::exit::NOT_READY {
+            // Pending Court review or a consensus duplicate. Reopen only
+            // on a new selected tip, never by resending on this same tip.
+            return Ok(false);
+        }
         if retry.schedule(head.hash, e.code, std::time::Instant::now()) {
             eprintln!("Final awaiting selected reconciliation: {}", e.msg);
             return Ok(false);
@@ -557,6 +604,18 @@ async fn follow_final(
 #[cfg(test)]
 mod short_close_tests {
     use super::*;
+
+    #[test]
+    fn final_recovery_uses_selected_ownership_and_defers_only_pending_review() {
+        let id = Hash64::from_u64_word;
+        assert_eq!(selected_marker(None, None).unwrap(), None);
+        assert_eq!(selected_marker(None, Some(id(1))).unwrap(), Some(id(1)));
+        assert_eq!(selected_marker(Some(id(1)), Some(id(1))).unwrap(), Some(id(1)));
+        assert!(selected_marker(Some(id(1)), None).is_err());
+        assert!(selected_marker(Some(id(1)), Some(id(2))).is_err());
+        assert_eq!(final_review_error(Box::new(FinalNotReady)).code, crate::exit::NOT_READY);
+        assert_ne!(final_review_error("invalid disclosure".into()).code, crate::exit::NOT_READY);
+    }
 
     #[test]
     fn signed_reconciliation_is_bounded_and_requires_transport_uncertainty() {
