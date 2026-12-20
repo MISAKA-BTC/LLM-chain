@@ -4314,8 +4314,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
         if request.view == kaspa_consensus_core::pq_accounts::wallet::VIEW {
-            if !self.config.params.is_paid_devnet() || self.config.params.evm_pq_launch.and_then(|r| r.falcon).is_none() {
-                return Err(RpcError::General("isolated Falcon profile required".into()));
+            if kaspa_consensus_core::pq_accounts::wallet::reader_launch(&self.config.params).is_none() {
+                return Err(RpcError::General("approved Falcon wallet profile required".into()));
             }
             let invalid = || RpcError::General("expected selected hash and owner as two full hex IDs".into());
             let (tip, owner) = request.key.split_once(':').ok_or_else(invalid)?;
