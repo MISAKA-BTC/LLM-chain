@@ -149,7 +149,7 @@ mod tests {
             transaction_hashes: [h(7), h(8)],
             fee_inputs: [TransactionOutpoint::new(h(9), 0), TransactionOutpoint::new(h(9), 1)],
         };
-        Publication { first: Some(first), epoch: 3, digest: blake2b_simd::blake2b(b"first") }
+        Publication { path: Default::default(), first: Some(first), epoch: 3, digest: blake2b_simd::blake2b(b"first") }
     }
 
     // The callback models the result of the native template checks, not

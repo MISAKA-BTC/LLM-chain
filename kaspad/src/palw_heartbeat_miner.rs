@@ -286,12 +286,32 @@ pub struct PalwHeartbeatMinerConfig {
     // because it holds on nothing a stalled chain cannot supply.
 }
 
+/// Dedicated local resident publisher. No committee path, service or key
+/// is needed. Older installations keep their explicitly shared mailbox.
+pub(crate) fn resident_mailbox() -> Option<std::path::PathBuf> {
+    std::env::var_os("MISAKA_HEARTBEAT_PALW_PACKET").map(std::path::PathBuf::from)
+}
+
+// Packet and .submitted-child files must not share a namespace. Compare
+// existing parents even when the packets have not been written yet.
+pub(crate) fn same_mailbox(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let resolve = |path: &std::path::Path| {
+        let journal = path.with_extension("submitted-child");
+        journal.parent().and_then(|dir| {
+            let parent = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
+            Some(parent.canonicalize().ok()?.join(journal.file_name()?))
+        }).unwrap_or(journal)
+    };
+    resolve(a) == resolve(b)
+}
+
 pub struct PalwHeartbeatMinerService {
     pub(crate) local_publish: Option<crate::palw_producer::local_publish::LocalPublish>,
     config: PalwHeartbeatMinerConfig,
     #[cfg(feature = "private-integration-clock")]
     close_wait: exec_close_wait::CloseWait,
     local_mad2_path: Option<std::path::PathBuf>,
+    local_resident_path: Option<std::path::PathBuf>,
     packet_reader: local_mad2::PacketReader,
     consensus_manager: Arc<ConsensusManager>,
     mining_manager: MiningManagerProxy,
@@ -360,18 +380,24 @@ impl PalwHeartbeatMinerService {
         };
         let public_testnet_12 = config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
             && flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
-        let local_mad2_path = if public_testnet_12 || flow_context.config.params.mainnet_model_profile().is_some() || flow_context.config.params.is_paid_devnet() {
+        let local_enabled = public_testnet_12 || flow_context.config.params.mainnet_model_profile().is_some() || flow_context.config.params.is_paid_devnet();
+        let local_resident_path = local_enabled.then(resident_mailbox).flatten();
+        let local_mad2_path = if local_enabled {
             std::env::var_os("MISAKA_HEARTBEAT_MAD2_PACKET")
                 .or_else(|| public_testnet_12.then(|| std::env::var_os("MISAKA_T12_HEARTBEAT_MAD2_PACKET")).flatten())
                 .map(std::path::PathBuf::from)
         } else {
             None
         };
+        let local_mad2_path = local_mad2_path.filter(|legacy| {
+            !local_resident_path.as_deref().is_some_and(|resident| same_mailbox(resident, legacy))
+        });
         Self {
             #[cfg(feature = "private-integration-clock")]
             close_wait: Default::default(),
             local_publish: None,
             local_mad2_path,
+            local_resident_path,
             packet_reader: local_mad2::PacketReader::new(flow_context.config.clone()),
             config,
             consensus_manager,
@@ -680,7 +706,7 @@ impl PalwHeartbeatMinerService {
             && self.config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
             && self.flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
         let ordinary_t12 = t12 && self.flow_context.config.params.isolated_gc2_profile_at(template.block.header.daa_score).is_none();
-        let mailbox = self.local_mad2_path.as_deref()
+        let mailbox = self.local_resident_path.as_deref().or(self.local_mad2_path.as_deref())
             .filter(|_| t12 && allow_local_packet)
             .map(template_refresh::Mailbox::before_read);
         let local_candidate = if allow_local_packet {
@@ -982,7 +1008,7 @@ impl PalwHeartbeatMinerService {
                 {
                     return false;
                 }
-                let Some(path) = self.local_mad2_path.as_deref() else { return false };
+                let path = packet.path.as_path();
                 let Ok(block) = candidate.into_immutable_v3() else { return false };
                 packet.current(session, path, &self.packet_reader, parent, &block).await.unwrap_or(false)
             });
@@ -1014,8 +1040,8 @@ impl PalwHeartbeatMinerService {
         // nonce. Check the large packet before taking the local turn. The
         // original digest, import epoch and parents are still rechecked on
         // both sides of the submission journal below.
-        if local_packet {
-            let path = self.local_mad2_path.as_deref().expect("operator packet path");
+        if let Some(source) = &publication {
+            let path = source.path.as_path();
             let packet = self.packet_reader.reread(path, template.block.header.daa_score)
                 .await.map_err(|e| e.to_string())?;
             if !packet.is_some_and(|packet| packet.matches(&template)) {
@@ -1103,7 +1129,7 @@ impl PalwHeartbeatMinerService {
             return Ok(PassOutcomeV1::Superseded);
         }
         if let Some(publication) = publication {
-            let path = self.local_mad2_path.as_deref().expect("operator packet path");
+            let path = publication.path.as_path();
             // Any local carrier can be withdrawn while the child pointer is
             // written. Check the same packet, import and parents on both sides.
             let current = || async {
