@@ -5288,3 +5288,5 @@ S2の隔離DAA 142でTB1初回復旧、DAA 143〜146で4席の鍵登録を選択
 20:37 JSTの公開4台は選択DAA 33,051・Blue 132,901、初回復旧は未使用。20:40 JSTまでに隔離台帳の24通の委任と起動前の8台同期を照合。S2の現地記録は隔離会期 `tb1-trial-1220-QCNRCgxt/replay/stager/parallel/session2`。再開時は `drive.log`、`fleet/lock` とノードPID、`fleet/<実行番号>/begin.json` および `last.json`、各 `seat-setup/holder-*/` の原本と現在の選択枝を照合する。実行中の試験を重複起動しない。新規DB4台を含む起動前の同期と、運転中の再編・IBDは分けて判定する。
 
 S2の8台運転は実行番号 `1797766923776536000`。初期4席の3用途のVSS交換、Blue 466のPANEL Ready 16件を8台で照合。Blue 480で第1世代の途中。日程導出、未採用・取消・再編後の解放、6世代の連続性をこの部分結果で合格にしない。公開20:51 JSTは4台一致、選択DAA 33,056、Blue 132,911。新しいFenceと公開復旧は未実施。
+
+S2の同一会期で共同ReadyをBlue 627に収録、628で受理。8台の選択履歴と費用の[照合結果](docs/maintenance/testnet12-final-sessions.md)を記録。公開21:02 JSTはDAA 33,061、Blue 132,921で4台一致。配賦33,520まで459。公開更新・初回復旧なし。次の一括ビルドでは `2ae5f6e78c` の署名直前検査を含める。kaspadのaction_journal、split_role、continuation、常駐費用の回帰とkaspa-consensusのEVM再編復元試験を優先する。新候補の実走では今回と別の初回台帳を使い、会期間の成績は合算しない。

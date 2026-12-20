@@ -89,3 +89,7 @@ faults の各記録は kind、genesis、p2pId、txid、before、during、after �
 replays の各ファイルは generations 配列に generation、assignment、releasableCount、pendingByBond を持つ。
 pendingByBond は bond 順の8件で各 actions、sompi。先頭6代の同一性、長さの差、重複、解放可能な残存、上限を調べる。
 反復出力のカウンタは原本と突き合わせる。再生の実行自体や将来の無期限運転はこの集計だけでは確認できない。
+
+## 稼働中の選択履歴取得
+
+[read_prefix](../../scripts/ops/testnet12_tb1_ledger_capture.py) は隔離ノード1台の指定した始点から終点までを読み、peer IDとledgerを返す。始点を含む本文、次ブロックからの受理列、各取引のIDと完全なハッシュ、本文root、累積受理root、親、import世代を確認する。RPC付加情報の浮動小数difficultyは取り除き、ヘッダのbitsを保存する。終点以後の進行は許容する。各台の履歴を独立に取得し、8個の異なるpeer IDと一致する履歴を確認する。過去の履歴は最終観測点のstatus、info、dagや署名原本に代用しない。

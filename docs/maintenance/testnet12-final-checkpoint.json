@@ -11,18 +11,18 @@
     "S6": "pending"
   },
   "public": {
-    "observedAt": "2026-12-20T20:51:00+09:00",
-    "comparisonSha256": "749b19ebc9f2cfedc9a9f905c4a40b3aa4bce5a68351c35295a548b4faeaee1b",
+    "observedAt": "2026-12-20T21:02:25+09:00",
+    "comparisonSha256": "8efa3c6202614e5812de979a11e0dc8e0387a139632273a1153d2482151b0d42",
     "matchingPeers": 4,
     "point": {
-      "block": "1423d27dea45b3e4ba866e10d2684fb7f32d19122bb9758ecf173888246352b0cab0b0d13d0bee8454ffcf484e5dd14e9a0769eac37238f9c610fee5305af241",
-      "parent": "8027dcd4b58e79f1379d6fcc587ff7e477330b175c8d065304a26729b3bb8a79f4b57c352cb47cc658ae961d37fed1b9f1b0ff64e3df570024a354e5a02b42b2",
-      "daa": 33056,
-      "blue": 132911,
-      "palwCommitment": "c7d116db17be50061b6277d9d768d3b24b6731447e720142c40251fb71641980a32b4025ba377371c6ca2723f0330e7d261d5527fd3e95f88958c9de37a07f36",
+      "block": "eb01f155656eee32d1058f29c1ec98498ac14f821d2195ce72455f6d1500f796ad4f7248650fc6fd4c5c494124aa65a785866b3a91e7151a39a3ddeb3954d3a8",
+      "parent": "abb3594df7386ac245e2d71829a3647753fc70897c992f14eaf892e668e86f2846ecc186e21b90dd0b78a9cf9629aee6a647e4c292a09db5072cf5990c072b4e",
+      "daa": 33061,
+      "blue": 132921,
+      "palwCommitment": "00132e87977edaa87d8079932dc1975561399e4f2cffe725dc0aa753bd035e0ffa617f5b6b51fd875acbad72490ae84661ddd58f7dbba017e74abc560bae723c",
       "utxoCommitment": "28634fa5edcbc7e41568d2a02def7985fd831c03fbcd6efc90ded0e94d61894160b6312d1fd7026132a45116d69b73dcf31c7e576bd4289758f15f351991bd08",
-      "virtualDaa": 33056,
-      "nowDaa": 33057
+      "virtualDaa": 33061,
+      "nowDaa": 33062
     },
     "initialRecovery": "absent",
     "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
@@ -92,8 +92,8 @@
     "unattendedGenerationsVerified": 0,
     "seventhPreparationVerified": false,
     "previewSource": "942bf1834b645dda1d659c9380700d659920f101",
-    "pythonPassed": 225,
-    "regressionSha256": "7354846bda642da850973a32ca6825620ca5fa9b787f27d2299deda64e65d3b1",
+    "pythonPassed": 230,
+    "regressionSha256": "825f047f4f67b16da2b73d2aff1583d5e976616f157c5690404753c72879fb2d",
     "dutyHorizon": 6,
     "dutyInspectionSha256": "d4cd6af952237ea07ac7976acf92a9c0f15def88bfc236e2f616025c9bff0326",
     "bootstrapBlue": 84,
@@ -144,12 +144,12 @@
     "beginSha256": "af3e8df3fc0812fc1f2f2988d36720db53d2b427337924fab118b5699168fea1",
     "driverSha256": "a69b4a11edf84f7ee879a587c1086b62f0e34abdb749e98720b9f9d3235742d7",
     "latestCommittee": {
-      "blue": 480,
-      "daa": 239,
+      "blue": 780,
+      "daa": 389,
       "generation": 1,
       "stage": "AwaitingRoleFreeze",
       "keys": 4,
-      "sha256": "cf65be3dfa43090c0aa40ed7888d7b1e4bcd8adba2381052bdf60f9006849f30"
+      "sha256": "7ee01669454859822758eb70ca2270ab7280108a8fc15671023ee72302bc9241"
     },
     "panelReady": {
       "blue": 466,
@@ -165,7 +165,60 @@
       "distinctInputs": 16,
       "feeSompi": 4608000,
       "reportSha256": "968c6584540c00f3f66eedb5c6b3f2b96f660c30d9b1882651306db9c9b72e73"
-    }
+    },
+    "execReady": {
+      "blue": 629,
+      "daa": 314,
+      "peerCount": 8,
+      "holdersByDealer": [
+        4,
+        2,
+        4,
+        4
+      ],
+      "quorum": true,
+      "reportSha256": "74ea6e44c70a5fd611bbbbe66d366261daf6fc701f84d7be0222f389d7c89f7a"
+    },
+    "jointReady": {
+      "observedBlue": 675,
+      "observedDaa": 337,
+      "carrierBlue": 627,
+      "acceptingBlue": 628,
+      "transactionId": "24248349eede3b9eebcb28efa9e8104057a82324e9a7e7cd6a989c04bdd7be55986c7df83635d89e9387bebbba327f31f453f5d471408d1e368acb3dc4adbf4d",
+      "reportSha256": "7384d20b390a0b2e2ece38da52928dbe154b4ce08ef8c9cc17786907d00c7933"
+    },
+    "selectedHistory": {
+      "throughBlue": 680,
+      "matchingPeers": 8,
+      "blocks": 681,
+      "ledgerSha256": "8cea3afd8c5fad0e4bb5e6ebd23e73b9c5a183d4d24885f4d35cf1958a98e700",
+      "reportSha256": "5cf592eeb6086b73098dbd858dd5ce4f585ef67bcce3423f99cfe2ee824317a5",
+      "afterStartupPayments": 31,
+      "paidFeesSompi": 8890000,
+      "tags": {
+        "TB1JRD02": 1,
+        "TB1RDY03": 30
+      }
+    },
+    "execAndPanelJobVerified": false,
+    "reservationAudit": {
+      "blue": 760,
+      "recorded": 33,
+      "matchingSigned": 31,
+      "uncertainIntents": 2,
+      "unspentHeldSompi": 1249875000,
+      "reportSha256": "426e64d553b5de89beba6f8263e25535c705314d8312fdaec8426f82ad94f0c1",
+      "retryFix": "2ae5f6e78c",
+      "retryFixTested": false
+    },
+    "extraCore": {
+      "source": "8e6580f3fcd0aac49c082fae6488a4a0bd9c84ca",
+      "passed": 44,
+      "overlapWithS1": 11,
+      "ignored": 3,
+      "logSha256": "228ac46fba4e8a6bd816e057d05a2044036d5cd3346ed78ea348dbe1b1b3323c"
+    },
+    "pythonLedgerTestsIncluded": 5
   },
   "otherRecoveryRun": {
     "source": "055c00289b701af443ff0ccd4cc5c1ad3ad8b6e6",
