@@ -404,6 +404,11 @@ impl Exchange {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown TB1 publication policy"));
             }
             if epoch.capacity_policy == self.short_freeze_policy {
+                // A short certificate remains in history after ROLE publication.
+                // Recheck the live assignment on every branch before relaying.
+                if purpose == RecoveryPurpose::Role && native.palw_tb1_open_role_freeze(tip, epoch.round_ref(purpose))?.is_none() {
+                    return Ok(None);
+                }
                 return Ok(native.palw_tb1_short_freeze(tip, epoch.round_ref(purpose))?
                     .map(|[certificate, block, _]| release_packets::Close { block, certificate: Some(certificate) }));
             }
