@@ -242,6 +242,20 @@ impl Params {
         if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some() {
             return self.before_t12_pq().validate_public_predecessor_pins();
         }
+        if let Some(fence) = self.palw_first_lead_t12 {
+            let mut prior = self.clone();
+            prior.palw_first_lead_t12 = None;
+            prior.sync_palw_bond_budget_v1();
+            // A grouped update shares one preimage with the ROLE rules.
+            if prior.palw_tb1_generation.is_some_and(|r| r.activation_daa == fence.activation_daa) {
+                prior.validate_public_predecessor_pins()?;
+                prior.palw_tb1_generation = None;
+            }
+            if !fence.valid(self, &prior) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid Testnet12 first Lead policy or predecessor"));
+            }
+            return prior.validate_public_predecessor_pins();
+        }
         if let Some(rules) = self.palw_tb1_generation {
             let mut prior = self.clone();
             prior.palw_tb1_generation = None;

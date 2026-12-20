@@ -1,4 +1,4 @@
-//! Fresh-chain allocation profile only. No existing allocation epoch can
+//! Genesis allocation profile and versioned Testnet12 migration. No existing allocation epoch can
 //! acquire this schedule from an RPC quote, a roster or an operator switch.
 use super::*;
 use crate::palw_state_v2::{PalwChainStateV2, PalwStateParamsV2};
@@ -53,7 +53,7 @@ impl Policy {
         Ok(())
     }
 
-    fn plan(&self, model: Hash64, position: u64, epoch: u64) -> Result<Plan, &'static str> {
+    pub(super) fn plan(&self, model: Hash64, position: u64, epoch: u64) -> Result<Plan, &'static str> {
         let start =
             epoch.checked_mul(self.epoch_daa).and_then(|n| self.activation.checked_add(n)).ok_or("first Lead epoch overflow")?;
         Ok(Plan {
@@ -76,6 +76,17 @@ impl Policy {
         now: u64,
         mut opening: impl FnMut(Hash64) -> Option<u64>,
     ) -> Result<Rule, &'static str> {
+        self.derive_scoped(mirror, budget, now, false, &mut opening)
+    }
+
+    fn derive_scoped(
+        &self,
+        mirror: &PalwBondBudgetMirrorV1,
+        budget: &PalwBondBudgetStateV1,
+        now: u64,
+        skip_legacy: bool,
+        mut opening: impl FnMut(Hash64) -> Option<u64>,
+    ) -> Result<Rule, &'static str> {
         self.validate(mirror)?;
         let epoch = mirror.allocation_epoch_at(now).ok_or("inactive first Lead allocation")?;
         if budget.header.allocation.is_none_or(|e| e.index != epoch) {
@@ -93,7 +104,11 @@ impl Policy {
             if old.is_none() && (row.capital == 0 || row.weight.is_zero()) {
                 continue;
             }
-            let position = opening(model).ok_or("missing market opening for first Lead")?;
+            let position = match opening(model) {
+                Some(rank) => rank,
+                None if skip_legacy && old.is_none() => continue,
+                None => return Err("missing market opening for first Lead"),
+            };
             plans.push(self.plan(model, position, old.map_or(epoch, |r| r.epoch))?);
         }
         Ok(Rule {
@@ -111,10 +126,25 @@ pub(crate) fn approved_rule(
     state: &PalwChainStateV2,
     budget: &PalwBondBudgetStateV1,
     now: u64,
+    pending: Option<&BTreeMap<Hash64, u64>>,
 ) -> Result<Option<Rule>, &'static str> {
     let Some(card) = params.first_lead_policy.filter(|p| now >= p.activation) else { return Ok(None) };
+    if params.first_lead_testnet12.is_some() && now < t12::FROM {
+        return Ok(None);
+    }
     let mirror = params.bond_budget().ok_or("first Lead without budget")?;
-    let mut rule = card.derive(mirror, budget, now, |model| state.first_lead_market_position(model))?;
+    let position = |model| {
+        if params.first_lead_testnet12.is_some() {
+            t12::position(state, budget, model, pending.and_then(|m| m.get(&model).copied()), card)
+        } else {
+            state.first_lead_market_position(model)
+        }
+    };
+    let mut rule = if params.first_lead_testnet12.is_some() {
+        card.derive_scoped(mirror, budget, now, true, position)?
+    } else {
+        card.derive(mirror, budget, now, position)?
+    };
     if budget.models.values().any(|r| is_record(r) && r.capital == HELD && r.epoch < rule.epoch) {
         // Only an epoch change may remove a held model's live allocation
         // row. Its history must still be released, including after a DAA gap.
@@ -123,7 +153,7 @@ pub(crate) fn approved_rule(
                 continue;
             }
             if let Some(old) = budget.models.get(&Plan::model_key(model)).filter(|r| is_record(r) && r.capital == HELD) {
-                let pos = state.first_lead_market_position(model).ok_or("missing old first Lead opening")?;
+                let pos = position(model).ok_or("missing old first Lead opening")?;
                 rule.plans.push(card.plan(model, pos, old.epoch)?);
             }
         }
@@ -142,7 +172,14 @@ pub(crate) fn selected_plan(
 ) -> Result<Option<Plan>, &'static str> {
     let Some(card) = params.first_lead_policy.filter(|p| now >= p.activation) else { return Ok(None) };
     let Some(old) = budget.models.get(&Plan::model_key(model)) else { return Ok(None) };
-    let pos = state.first_lead_market_position(model).ok_or("missing first Lead opening")?;
+    if params.first_lead_testnet12.is_some() && now < t12::FROM {
+        return Ok(None);
+    }
+    let pos = if params.first_lead_testnet12.is_some() {
+        t12::position(state, budget, model, None, card)
+    } else {
+        state.first_lead_market_position(model)
+    }.ok_or("missing first Lead opening")?;
     let plan = card.plan(model, pos, old.epoch)?;
     if !is_record(old) || old.capital == SPLIT || plan.row(old.capital) != *old {
         return Err("invalid first Lead history");

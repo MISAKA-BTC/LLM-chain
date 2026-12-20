@@ -541,8 +541,8 @@ impl PalwChainStateV2 {
     }
 }
 
-const OPENING_PREFIX: &[u8] = b"FIRSTL01/market/";
-const OPENING_HEAD: &[u8] = b"FIRSTL01/head";
+pub(super) const OPENING_PREFIX: &[u8] = b"FIRSTL01/market/";
+pub(super) const OPENING_HEAD: &[u8] = b"FIRSTL01/head";
 
 impl PalwChainStateV2 {
     pub(crate) fn first_lead_market_position(&self, model: Hash64) -> Option<u64> {
@@ -553,7 +553,11 @@ impl PalwChainStateV2 {
 /// Selected block order, independent of node time and DAA jumps. Models
 /// opened by a single block share a rank. Re-registration cannot move it.
 pub(super) fn note_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, model: Hash64) -> Result<(), PalwStateV2Error> {
-    if builder.params.first_lead_policy.is_none() { return Ok(()); }
+    if builder.params.first_lead_policy.is_none()
+        || builder.params.first_lead_testnet12.is_some_and(|f| point.daa_score < f.activation_daa)
+    {
+        return Ok(());
+    }
     let route = builder.state.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing market opening ledger"))?;
     let key = [OPENING_PREFIX, model.as_byte_slice()].concat();
     if route.aux.contains_key(&(TABLE, key.clone())) {

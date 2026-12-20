@@ -635,11 +635,24 @@ pub fn palw_model_allocation_with_network_v1(
             && params.bond_budget().and_then(|b| b.allocation_at(e.start_daa)).is_some_and(|p| p.average.is_some())
             && network.is_some_and(|p| p.palw_common_admission_active_at(e.start_daa))
     });
+    // Return only a split actually committed by the selected parent.
+    // An upcoming roll is never an existing grant.
+    let first_pool = epoch.and_then(|e| {
+        use crate::palw_bond_budget_v1::first_lead;
+        let b = engine?;
+        let (blocks, dedicated) = first_lead::split(b, e.index, true)?;
+        let (reward, reserved) = first_lead::split(b, e.index, false)?;
+        Some(json!({
+            "epoch": e.index, "totalBlockUnits": blocks, "firstBlockUnits": dedicated,
+            "totalRewardSompi": reward, "firstRewardSompi": reserved,
+            "ordinaryAccruedSompi": first_lead::ordinary(b, e.index, e.accrued_sompi, false),
+        }))
+    });
     let model_json = |id: &Hash64, row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
         let tier = crate::palw_model_tier_v1::palw_model_tier_of_model_v1(state, params, id, now);
         let raw_coefficient = crate::palw_model_tier_v1::palw_model_tier_coefficient_permille_v1(params.model_tier_v1(), tier, now);
         let uniform = uniform_epoch.is_some_and(|e| row.epoch == e.index);
-        json!({
+        let mut value = json!({
             "model": id.to_string(),
             "epoch": row.epoch,
             "capitalSompi": row.capital.to_string(),
@@ -651,7 +664,21 @@ pub fn palw_model_allocation_with_network_v1(
             "historicalTierCPermille": raw_coefficient,
             "cPermille": if uniform { crate::palw_model_tier_v1::PALW_MODEL_TIER_APPROVED_PERMILLE_V1 } else { raw_coefficient },
             "coefficientSource": if uniform { "commonAdmissionEpoch" } else { "historicalTierView" },
-        })
+        });
+        if first_pool.is_some() && let Some(b) = engine {
+            use crate::palw_bond_budget_v1::first_lead;
+            value["firstLead"] = match first_lead::selected_plan(params, state, b, now, *id) {
+                Ok(Some(plan)) => json!({
+                    "decision": plan.decision(b), "firstId": plan.first_id.to_string(),
+                    "ownerEpoch": plan.owner_epoch, "expiresExclusive": plan.expires_exclusive,
+                    "marketPosition": plan.market_position, "rewardSompi": plan.reward_sompi,
+                    "usable": !roll_pending && plan.held(b, now),
+                }),
+                Ok(None) => Value::Null,
+                Err(_) => json!({"decision": "inconsistent", "usable": false}),
+            };
+        }
+        value
     };
     let (rows, total): (Vec<Value>, usize) = match (engine, model) {
         (Some(b), Some(m)) => (b.models.get(m).filter(|r| is_model(r)).map(|r| vec![model_json(m, r)]).unwrap_or_default(), 1),
@@ -671,7 +698,7 @@ pub fn palw_model_allocation_with_network_v1(
     if model.is_some() && rows.is_empty() && engine.is_some() {
         return None;
     }
-    Some(budget_doc(
+    let mut result = budget_doc(
         "palwModelAllocation",
         params,
         now,
@@ -690,7 +717,11 @@ pub fn palw_model_allocation_with_network_v1(
             "truncated": total > rows.len(),
             "models": rows,
         }),
-    ))
+    );
+    if let Some(pool) = first_pool {
+        result["firstLeadPool"] = pool;
+    }
+    Some(result)
 }
 
 /// **View `capital-assignment`**: a bond's effective and pending assignments and their sequence. `None` for a bond the

@@ -2549,6 +2549,12 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
     builder.rearm_material_retirements_v1(now)?;
     if let (Some(policy), Some(epoch)) = (mirror.allocation_at(now).cloned(), mirror.allocation_epoch_at(now)) {
         let rolled = builder.state.bond_budget.as_ref().and_then(|b| b.header.allocation).is_some_and(|a| a.index >= epoch);
+        let pending = if let Some(fence) = builder.params.first_lead_testnet12.filter(|_| !rolled && now >= first_lead::t12::FROM) {
+            let prior = builder.state.bond_budget.as_ref().ok_or(PalwStateV2Error::InvalidParams("missing budget"))?;
+            Some(first_lead::t12::migration(&builder.state, prior, &mirror, epoch, fence).map_err(PalwStateV2Error::InvalidParams)?)
+        } else {
+            None
+        };
         if !rolled {
             // ADR-0177 as decided 2026-10-14 (a V3 policy): the 30-day average of miner + claim-bound verifier capital.
             let verifier = if policy.average.is_some_and(|a| a.verifier_capital) {
@@ -2622,7 +2628,7 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
         let model_rows = builder.state.bond_budget.as_ref().map_or(0, |b| b.models.len());
         builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows), |budget, _, j| budget.accrue(carve, j))?;
         let rule = builder.state.bond_budget.as_ref()
-            .map(|book| first_lead::approved_rule(builder.params, &builder.state, book, now))
+            .map(|book| first_lead::approved_rule(builder.params, &builder.state, book, now, pending.as_ref()))
             .transpose().map_err(PalwStateV2Error::InvalidParams)?.flatten();
         if let Some(rule) = rule {
             let cut = builder.extras.current_protocol_cut;

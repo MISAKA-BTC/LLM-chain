@@ -1075,8 +1075,11 @@ impl Params {
                     .filter(|a| a.activation != ForkActivation::never())
                     .map(|a| (a.activation.daa_score().max(f.activation.daa_score()), a.policy.clone())),
             });
+        let first_fence = self.palw_first_lead_t12;
+        let t12 = mirror.as_ref().and_then(|m| first_lead::t12::policy(self, m));
         if let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &mut self.palw_consensus_mode {
-            bundle.state.first_lead_policy = first_lead;
+            bundle.state.first_lead_testnet12 = first_fence.filter(|_| t12.is_some());
+            bundle.state.first_lead_policy = t12.or(first_lead);
             bundle.state = bundle
                 .state
                 .clone()

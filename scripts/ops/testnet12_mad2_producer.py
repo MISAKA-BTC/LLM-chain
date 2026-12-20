@@ -28,7 +28,15 @@ def share(accrued, numerator, denominator):
     return product // denominator if denominator and product < 2**512 else 0
 
 
-def lead_room_lower_bound(base, now, numerator, denominator, units):
+FIRST_FROM = 33520
+FIRST_PRICE = 320_084_650_080
+
+
+def ordinary(gross, total, dedicated):
+    return min(gross, total) * (total - dedicated) // total
+
+
+def lead_room_lower_bound(base, now, numerator, denominator, units, *, dedicated=0):
     """First possible full lead within this epoch, never a permit or an ETA.
 
     Zero visible units can hide excess reservations. Use the smallest reserve
@@ -37,14 +45,18 @@ def lead_room_lower_bound(base, now, numerator, denominator, units):
     require(all(gate.uint(x) for x in (base, now, units)) and base <= now < base + SPAN
             and 0 <= numerator <= denominator and 0 < denominator < 2**512,
             "invalid lead block window")
-    accrued = share((now - base + 1) * UNIT, numerator, denominator)
+    require(dedicated in (0, UNIT), "unexpected dedicated allowance")
+    total = SPAN * UNIT
+    accrued = share(ordinary((now - base + 1) * UNIT, total, dedicated), numerator, denominator)
     require(units <= accrued, "lead room exceeds accrued opportunity")
     if not numerator:
         return None
     required = accrued - units + UNIT
-    ticks = (required * denominator + numerator * UNIT - 1) // (numerator * UNIT)
+    net = (required * denominator + numerator - 1) // numerator
+    gross = (net * total + total - dedicated - 1) // (total - dedicated)
+    ticks = (gross + UNIT - 1) // UNIT
     candidate = max(now, base + ticks - 1)
-    if candidate >= base + SPAN or share((candidate - base + 1) * UNIT, numerator, denominator) < required:
+    if candidate >= base + SPAN or share(ordinary((candidate - base + 1) * UNIT, total, dedicated), numerator, denominator) < required:
         return None
     return candidate
 
@@ -79,6 +91,36 @@ def allocation(cp, model, view):
         averaged = min(amount(r.get("capitalSompi")), (1 << 64) - 1)
         require(weight(r["weight"]) == isqrt(averaged**3), "wrong allocation capital weight")
     require(sum(weight(r["weight"]) for r in current.values()) == total, "wrong allocation weight sum")
+    pool = view.get("firstLeadPool")
+    dedicated = 0
+    reward = e["accruedSompi"]
+    usable = False
+    if pool is not None:
+        dedicated = UNIT
+        reward = ordinary(reward, SPAN * FIRST_PRICE, FIRST_PRICE)
+        require(base >= FIRST_FROM and same(pool, dict(epoch=index, totalBlockUnits=SPAN*UNIT, firstBlockUnits=UNIT,
+                totalRewardSompi=SPAN*FIRST_PRICE, firstRewardSompi=FIRST_PRICE, ordinaryAccruedSompi=reward)),
+                "inconsistent initial Lead pool")
+        debits = 0
+        for r in current.values():
+            grant = r.get("firstLead")
+            if grant is None:
+                continue
+            decision = grant["decision"]
+            owner = grant["ownerEpoch"]
+            require(decision in ("assigned", "reserved", "ordinary", "expired", "blocks", "reward", "blocksAndReward")
+                    and gate.digest64(grant["firstId"]) and gate.uint(grant["marketPosition"])
+                    and gate.uint(owner) and epoch(FIRST_FROM) <= owner <= index
+                    and grant["expiresExclusive"] == START + (owner+1)*SPAN
+                    and grant["rewardSompi"] == FIRST_PRICE
+                    and (decision != "reserved" or owner == index)
+                    and grant["usable"] is (decision == "reserved" and not rolling), "invalid first Lead record")
+            debits += int(owner == index and decision in ("reserved", "assigned"))
+            if r["model"] == c.CLASS:
+                usable = grant["usable"]
+        require(debits <= 1, "overcommitted first Lead pool")
+    else:
+        require(all(r.get("firstLead") is None for r in rows), "missing initial Lead pool")
     selected = model["selectedEpochAllocation"]
     row = current.get(c.CLASS)
     require((row is None) == (selected is None), "missing selected model allocation")
@@ -87,7 +129,7 @@ def allocation(cp, model, view):
     if row is not None:
         numerator = weight(row["weight"])
         require(gate.uint(row["reservedSompi"]), "wrong allocation reserve")
-        available = max(0, share(e["accruedSompi"], numerator, total) - row["reservedSompi"])
+        available = max(0, share(reward, numerator, total) - row["reservedSompi"])
         require(same(row["availableSompi"], available) and selected["epoch"] == index
                 and selected["epochStartDaa"] == base and selected["weight"] == row["weight"]
                 and same(selected["availableSompi"], available), "inconsistent model reward room")
@@ -96,19 +138,25 @@ def allocation(cp, model, view):
         if not total:
             require(held is units is None, "unexpected model cap during bootstrap")
         else:
-            prior = share((cp["daa"]-base+1)*UNIT, numerator, total)
+            prior = share(ordinary((cp["daa"]-base+1)*UNIT, SPAN*UNIT, dedicated), numerator, total)
             require(gate.uint(held) and held <= prior, "wrong selected block room")
             if rolling:
                 require(units is None, "quoted across allocation boundary")
             else:
-                increase = share((cp["nowDaa"]-base+1)*UNIT, numerator, total)-prior
+                increase = share(ordinary((cp["nowDaa"]-base+1)*UNIT, SPAN*UNIT, dedicated), numerator, total)-prior
                 # When the selected room is zero, the exact outstanding reserve is not exposed.
                 require(gate.uint(units) and held <= units <= held+increase
                         and (not held or units == held+increase), "wrong candidate block room")
     mode = "rollPending" if rolling else "bootstrap" if not total else "funded"
-    earliest = None if units is None else lead_room_lower_bound(base, cp["nowDaa"], numerator, total, units)
-    return dict(mode=mode, leadRoomLowerBoundDaa=earliest, selectedWeightSum=e["sumA"], selectedRewardRoomSompi=available,
-                candidateBlockUnits=units, oneLeadBlockFits=None if units is None else units >= UNIT)
+    earliest = None if units is None else lead_room_lower_bound(base, cp["nowDaa"], numerator, total, units, dedicated=dedicated)
+    result = dict(mode=mode, leadRoomLowerBoundDaa=earliest, selectedWeightSum=e["sumA"], selectedRewardRoomSompi=available,
+                candidateBlockUnits=units, oneLeadBlockFits=None if units is None else (usable or units >= UNIT))
+    if pool is not None:
+        result.update(firstLeadUsable=usable, ordinaryLeadLowerBoundDaa=earliest)
+        if usable:
+            require(units is not None and numerator > 0, "held first Lead without active allocation")
+            result["leadRoomLowerBoundDaa"] = cp["nowDaa"]
+    return result
 
 
 def bond_window(view, cp, collateral):

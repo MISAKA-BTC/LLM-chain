@@ -1501,6 +1501,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
             _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid MOE3 award row key")),
         };
     }
+    if key == super::common_admission::OPENING_HEAD {
+        return <(Hash64, u64)>::scan_native_wire_v1(frame);
+    }
     use super::common_admission::{CONFLICT, FIRST_DECISION, LIVE_HEAD, NEXT_YES, PRIOR_YES};
     if let Some(prefix) = key.len().checked_sub(64).map(|len| &key[..len]) {
         match prefix {
@@ -1508,7 +1511,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
             super::common_admission::FROZEN_AUTHORITY => return AdmissionAuthorityReceipt::scan_native_wire_v1(frame),
             super::bmr1::model_service::GENERATION => return <(u64, Hash64, Hash64, u64)>::scan_native_wire_v1(frame),
             super::common_admission::EVIDENCE_PAIR | super::bmr1::model_service::OPENING => return Vec::<u8>::scan_native_wire_v1(frame),
-            super::common_admission::EVIDENCE_END => return u64::scan_native_wire_v1(frame),
+            super::common_admission::OPENING_PREFIX | super::common_admission::EVIDENCE_END => return u64::scan_native_wire_v1(frame),
             super::common_admission::TIMELY => return Hash64::scan_native_wire_v1(frame),
             BURN_RESUME_QUORUM => return <(Hash64, Vec<u8>)>::scan_native_wire_v1(frame),
             super::common_admission::DECISION_WITNESS => return Vec::<u8>::scan_native_wire_v1(frame),

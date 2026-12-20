@@ -224,7 +224,8 @@ impl Report {
 type Verifier = BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>>;
 
 struct Projection<'a> {
-    rule: &'a dyn Fn(&PalwBondBudgetStateV1, u64) -> Result<Option<first_lead::Rule>, &'static str>,
+    migration: &'a dyn Fn(&PalwBondBudgetStateV1, u64) -> Result<Option<BTreeMap<Hash64, u64>>, &'static str>,
+    rule: &'a dyn Fn(&PalwBondBudgetStateV1, u64, Option<&BTreeMap<Hash64, u64>>) -> Result<Option<first_lead::Rule>, &'static str>,
     mirror: &'a PalwBondBudgetMirrorV1,
     policy: &'a PalwModelAllocationPolicyV1,
     models: BTreeSet<Hash64>,
@@ -239,7 +240,7 @@ impl Projection<'_> {
         let e = b.header.allocation.ok_or("missing selected allocation")?;
         let bootstrap = e.sum_a.is_zero();
         let normal_reward = first_lead::ordinary(b, e.index, e.accrued_sompi, false);
-        let rule = (self.rule)(b, daa)?;
+        let rule = (self.rule)(b, daa, None)?;
         let plan = |model| rule.as_ref().and_then(|r| r.plans.iter().find(|p| p.model == model));
         let dedicated = |t: &Target| {
             !t.user_escrow
@@ -397,7 +398,9 @@ impl Projection<'_> {
         let mut journal = vec![];
         let mut daa = now;
         for index in at..=due {
+            let mut pending = None;
             if index != epoch.index {
+                pending = (self.migration)(&b, index)?;
                 b.roll_epoch_v3(
                     self.policy,
                     index,
@@ -409,7 +412,7 @@ impl Projection<'_> {
                 );
                 journal.clear();
             }
-            if let Some(rule) = (self.rule)(&b, daa)? {
+            if let Some(rule) = (self.rule)(&b, daa, pending.as_ref())? {
                 rule.apply(&mut b, self.mirror, daa, |m| (self.authorized)(m, daa), &mut journal)?;
             }
             if index == at {
@@ -549,7 +552,12 @@ fn inspect_at(
         |bond: &PalwBondKeyV2| state.bond(bond).map_or((0, false), |b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active)));
     let authorized = |model, daa| state.model_mining_authorized_at_cut(model, daa, network.palw_current_protocol_cut());
     let projection = Projection {
-        rule: &|book, daa| first_lead::approved_rule(params, state, book, daa),
+        migration: &|book, index| if let Some(fence) = params.first_lead_testnet12 {
+            first_lead::t12::migration(state, book, mirror, index, fence).map(Some)
+        } else {
+            Ok(None)
+        },
+        rule: &|book, daa, pending| first_lead::approved_rule(params, state, book, daa, pending),
         mirror,
         policy,
         models,
@@ -588,7 +596,7 @@ impl Projection<'_> {
         }
         next.assignments.clone_from(&budget.assignments);
         next.accrue(carve, &mut vec![]);
-        if let Some(rule) = (self.rule)(&next, daa)? {
+        if let Some(rule) = (self.rule)(&next, daa, None)? {
             rule.apply(&mut next, self.mirror, daa, |m| (self.authorized)(m, daa), &mut vec![])?;
         }
         self.report(&next, block, daa, now)
@@ -669,7 +677,8 @@ mod tests {
     }
     fn project<'a>(m: &'a PalwBondBudgetMirrorV1, req: &'a Request) -> Projection<'a> {
         Projection {
-            rule: &|_, _| Ok(None),
+            migration: &|_, _| Ok(None),
+            rule: &|_, _, _| Ok(None),
             mirror: m,
             policy: m.allocation_at(0).unwrap(),
             models: (1..=7).map(h).collect(),
@@ -751,7 +760,7 @@ mod tests {
                 reward_sompi: 23,
             })
             .collect();
-        let rule = |_: &PalwBondBudgetStateV1, daa| {
+        let rule = |_: &PalwBondBudgetStateV1, daa, _: Option<&BTreeMap<Hash64, u64>>| {
             Ok((1440..2160).contains(&daa).then_some(first_lead::Rule {
                 epoch: 2,
                 plans: plans.clone(),

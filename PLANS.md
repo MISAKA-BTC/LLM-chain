@@ -5331,3 +5331,9 @@ S2の同一会期で共同ReadyをBlue 627に収録、628で受理。8台の選�
 - core lib試験実行物のSHA256は `61d046c2701fa0c41a161d6f071e617f76bd64b0c39de393f42fdae0cc1793f0`。full commit文字列の埋め込みを確認できず、checkoutとビルド記録のみで対応。フィルタ `tb1 moe3 mad2 common_admission first_lead preflight autonomous_` は344件合格、7件除外。runtime/core.log SHA256 `12ceb268998522eb897590675e7c1a8035a042b0734b5b30f3f706aef4bec725`。除外は既存市場carriage、別途固定する隔離世代、容量・市場測定の5件。
 - consensus lib試験実行物のSHA256は `d5cbcc877fe372ca72937cbc2cdd1cd4916404ed2fc1a1883db166db96857d06`。full commit文字列あり。フィルタ `history_read_tests tb1_template_cuts moe3_tip_and_reservation paid_final_and_moe3_award mad2_ballot` は7件合格。runtime/cons.log SHA256 `258ee5c6f670785ba43761966246e12214c281994e01d61287e268ce40c37cc2`。
 - 委員未登録の市場生成とundo/redo・snapshot、委員欠席時の役務plan整合、旧権限分岐、予約両軸・同時発効・期限・既存履歴を部分確認。カードは未発効で実予算と1件の価格の較正、旧初回履歴移行、委員停止下の4台実運転と負荷比較は未達。7項目の最終合格に含めない。
+
+### 2026-12-20 22:53 JST　初回枠移行の引き継ぎ・再観測
+
+- codex/mainnet-parallelism、8b063edc1c。引き継ぎ21件のSHA256一致を変更前に確認。status1551/1797774783410816000.compare.json（SHA256 9f4aa096305fb0b77e1a474d691976cfe23230e5347f19d9e3dbf3fc37d27ac6）で公開4台の選択先 a95c1ee0d7003168…、DAA 33,102、Blue 133,003、PALW・UTXO commitment が一致。認可3/7、初回復旧 absent。SmolLM2の配賦予定33,520、現在の報酬・ブロック余力とも0。Qwenは5/5。配備版の再照合は別途必要。
+- 4台一致でも開設世代の型違い、タグ文字列、選択順と矛盾するDAA、同一ブロックのDAA違い、同一pending内のモデル重複を拒否。test_testnet12_first_lead と test_testnet12_mad2_producer 計15件終了0。保存したfirst-readsから試験profileの初回枠欄が一致。33,199は試験専用。公開Fence未設定。
+- Rust候補は未検証。旧profileと新profile、epoch 20→21のfold・予測・Job予約・振替と通常枠、再編と再読を照合する。公開Final未確認。

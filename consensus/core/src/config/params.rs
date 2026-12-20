@@ -333,6 +333,8 @@ pub struct OverrideParams {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_tb1_generation: Option<crate::palw_tb1::common_role::handover::generation::Rules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_first_lead_t12: Option<crate::palw_bond_budget_v1::first_lead::Testnet12Fence>,
 
     /// Explicit public T12 MAD2 first enrollment. Unset on all shipped presets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,6 +434,7 @@ impl From<Params> for OverrideParams {
             palw_exec_schedule: p.palw_exec_schedule,
             palw_tx_profile: p.palw_tx_profile,
             palw_tb1_generation: p.palw_tb1_generation,
+            palw_first_lead_t12: p.palw_first_lead_t12,
             palw_mad2_first: p.palw_mad2_first,
             palw_public_court: p.palw_public_court,
             palw_public_gc2: p.palw_public_gc2.and_then(|profile| profile.public_activation()),
@@ -2667,6 +2670,7 @@ pub struct Params {
     /// Validated public T12 capability, supplied only through explicit adoption.
     pub palw_public_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
     pub palw_tb1_generation: Option<crate::palw_tb1::common_role::handover::generation::Rules>,
+    pub palw_first_lead_t12: Option<crate::palw_bond_budget_v1::first_lead::Testnet12Fence>,
     /// One-time public T12 MAD2 enrollment, enabled only by an adopted descriptor.
     pub palw_mad2_first: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
     /// Exact pre-enrollment settings authenticated by the adopted descriptor.
@@ -7163,6 +7167,13 @@ impl Params {
 
     pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
         let release = overrides.palw_common_duty.and_then(|duty| duty.common_role_release_v2);
+        let first_lead = overrides.palw_first_lead_t12.or(self.palw_first_lead_t12);
+        if self.palw_first_lead_t12.is_some() && first_lead != self.palw_first_lead_t12 {
+            return Err("cannot replace an installed Testnet12 first Lead rule".into());
+        }
+        if self.palw_first_lead_t12.take().is_some() {
+            self.sync_palw_bond_budget_v1();
+        }
         let generation = overrides.palw_tb1_generation.or(self.palw_tb1_generation);
         if self.palw_tb1_generation.is_some() && generation != self.palw_tb1_generation {
             return Err("cannot replace an installed TB1 generation rule".into());
@@ -7405,6 +7416,7 @@ impl Params {
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
             palw_tb1_generation: None,
+            palw_first_lead_t12: None,
             palw_mad2_first: self.palw_mad2_first,
             palw_mad2_first_predecessor: self.palw_mad2_first_predecessor.clone(),
             palw_public_court: self.palw_public_court,
@@ -7661,6 +7673,11 @@ impl Params {
         }
         if let Some(rules) = generation {
             configured.palw_tb1_generation = Some(rules);
+            configured.validate_palw_v2().map_err(|error| error.to_string())?;
+        }
+        if let Some(fence) = first_lead {
+            configured.palw_first_lead_t12 = Some(fence);
+            configured.sync_palw_bond_budget_v1();
             configured.validate_palw_v2().map_err(|error| error.to_string())?;
         }
         Ok(configured)
@@ -8697,6 +8714,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_tx_profile: None,
     palw_tb1_generation: None,
+    palw_first_lead_t12: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,
@@ -9123,6 +9141,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_tx_profile: None,
     palw_tb1_generation: None,
+    palw_first_lead_t12: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,
@@ -9531,6 +9550,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_tx_profile: None,
     palw_tb1_generation: None,
+    palw_first_lead_t12: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,
@@ -15376,6 +15396,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_tx_profile: None,
     palw_tb1_generation: None,
+    palw_first_lead_t12: None,
     palw_mad2_first: None,
     palw_mad2_first_predecessor: None,
     palw_public_court: None,

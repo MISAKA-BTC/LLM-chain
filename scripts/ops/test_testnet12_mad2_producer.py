@@ -125,3 +125,28 @@ class Producer(TestCase):
         for changes in (dict(openClaims=1), dict(liabilityHoldUntil=31362)):
             with patch.dict(self.budget, changes):
                 self.assertRaises(ValueError, p.bond_window, self.budget, self.cp, 400)
+
+    def test_first_lead_does_not_add_to_ordinary_balance(self):
+        self.cp.update(daa=33520, virtualDaa=33520, nowDaa=33521)
+        self.view.update(nowDaa=33521, nextAllocationEpochDaa=34240)
+        self.view["fence"].update(allocationEpoch=21)
+        self.view["epoch"].update(index=21, startDaa=33520, accruedSompi=0)
+        self.model.update(selectedAllocationEpoch=21, nextAllocationBoundaryDaa=34240)
+        self.selected.update(epoch=21, epochStartDaa=33520, availableBlockUnits=0, availableSompi=0)
+        self.row.update(epoch=21, availableBlockUnits=0, reservedSompi=0, availableSompi=0)
+        self.view["firstLeadPool"] = dict(epoch=21, totalBlockUnits=720*p.UNIT, firstBlockUnits=p.UNIT,
+            totalRewardSompi=720*p.FIRST_PRICE, firstRewardSompi=p.FIRST_PRICE, ordinaryAccruedSompi=0)
+        grant = dict(firstId="81"*64, ownerEpoch=21, marketPosition=0, rewardSompi=p.FIRST_PRICE,
+                     decision="reserved", usable=True, expiresExclusive=34240)
+        self.row["firstLead"] = grant
+        result = self.check()
+        self.assertTrue(result["firstLeadUsable"] and result["oneLeadBlockFits"])
+        self.assertEqual(result["leadRoomLowerBoundDaa"], 33521)
+        self.assertEqual(result["candidateBlockUnits"], 0)
+        with patch.dict(grant, decision="assigned", usable=False):
+            self.assertFalse(self.check()["oneLeadBlockFits"])
+        for wrong in [dict(ownerEpoch=20), dict(usable=False), dict(rewardSompi=1), dict(expiresExclusive=34241)]:
+            with patch.dict(grant, **wrong), self.assertRaises(ValueError):
+                self.check()
+        with patch.dict(self.view["firstLeadPool"], firstBlockUnits=0), self.assertRaises(ValueError):
+            self.check()

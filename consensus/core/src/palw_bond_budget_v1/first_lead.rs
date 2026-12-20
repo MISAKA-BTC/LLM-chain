@@ -1,7 +1,6 @@
 //! RFC-0012 §3.2. One non-transferable first opportunity per model.
 //! The authenticated activation/migration must supply the immutable plan,
-//! including the historical first identity. Only a fresh, authenticated
-//! genesis card can enable this variant. A CLI quote is never a plan.
+//! including the historical first identity. A CLI quote is never a plan.
 
 use super::*;
 
@@ -42,6 +41,9 @@ pub(crate) struct Rule {
 
 #[path = "first_lead_policy.rs"]
 mod policy;
+#[path = "first_lead_t12.rs"]
+pub(crate) mod t12;
+pub use t12::Testnet12Fence;
 pub use policy::Policy;
 pub(crate) use policy::{approved_rule, selected_plan};
 
@@ -51,7 +53,7 @@ fn split_key() -> Hash64 {
 
 /// Apply the legacy curve to only the ordinary fraction. Round down on
 /// each axis. An expired first grant cannot increase this fraction.
-pub(super) fn ordinary(b: &PalwBondBudgetStateV1, epoch: u64, gross: u64, blocks: bool) -> u64 {
+pub(crate) fn ordinary(b: &PalwBondBudgetStateV1, epoch: u64, gross: u64, blocks: bool) -> u64 {
     let Some((total, first)) = split(b, epoch, blocks) else { return gross };
     if total == 0 {
         return 0;
@@ -71,7 +73,7 @@ pub(super) fn required_gross(b: &PalwBondBudgetStateV1, epoch: u64, net: u64, bl
     Some((u128::from(net) * u128::from(total)).div_ceil(u128::from(available)) as u64)
 }
 
-fn split(b: &PalwBondBudgetStateV1, epoch: u64, blocks: bool) -> Option<(u64, u64)> {
+pub(crate) fn split(b: &PalwBondBudgetStateV1, epoch: u64, blocks: bool) -> Option<(u64, u64)> {
     let r = b.models.get(&split_key()).filter(|r| r.epoch == epoch && r.capital == SPLIT && r.reserved_sompi == MARKER)?;
     let bytes = r.weight.to_le_bytes();
     let at = if blocks { 0 } else { 16 };
@@ -206,7 +208,7 @@ impl Plan {
             self.record(state, ORDINARY, j);
         }
     }
-    pub(super) fn decision(&self, b: &PalwBondBudgetStateV1) -> Option<&'static str> {
+    pub(crate) fn decision(&self, b: &PalwBondBudgetStateV1) -> Option<&'static str> {
         Some(match b.models.get(&self.key())?.capital {
             HELD => "reserved",
             ASSIGNED => "assigned",
