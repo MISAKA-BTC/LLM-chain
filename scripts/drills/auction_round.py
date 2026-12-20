@@ -83,39 +83,65 @@ def check_snapshot(row, stage, *, listing=False):
     return pool
 
 
+def check_reservations(orders, rules, open_count):
+    """Cash is global per owner, POSITION is local to the model.
+
+    An ID query may omit other live orders. Require identical totals on
+    repeated rows and exact equality only if all live orders are present.
+    """
+    cap = unsigned(rules["maxTick"], 32)
+    lot = decimal(rules["lotAtoms"])
+    limit = unsigned(rules["maxLots"])
+    require(0 < len(orders) <= unsigned(open_count) <= unsigned(rules["maxOrders"], 32)
+            and 0 < cap and 0 < lot and 0 < limit and limit * cap * 100 < 2**64
+            and limit * lot < 2**128, "invalid listing capacity")
+    registered = next(iter(orders.values()))["registered"]
+    unit = 94 if registered else 95
+    known = defaultdict(int)
+    totals = {}
+    sides = {}
+    volume = 0
+    for o in orders.values():
+        owner, buy = hash64(o["owner"]), o["buy"]
+        lots, tick = unsigned(o["lots"]), unsigned(o["tick"], 32)
+        volume += lots
+        require(type(registered) is bool and o["registered"] is registered and type(buy) is bool
+                and lots and volume <= limit and 0 < tick <= cap, "invalid listing order")
+        require(sides.setdefault(owner, buy) is buy, "same owner on both sides")
+        gross = lots * (tick * 100 if buy else cap * unit)
+        # A seller may receive the rounding remainder of an aggregated fee.
+        fee = gross // 20 if buy else (gross + 19) // 20
+        if registered:
+            fee += gross // 100 if buy else (gross + 99) // 100
+        require(unsigned(o["maxFeeSompi"]) >= fee, "fee exceeds authority")
+        known[owner] += gross if buy else lots * lot
+        pair = decimal(o["ownerReservedSompi"]), decimal(o["ownerReservedModelAtoms"])
+        require(totals.setdefault(owner, pair) == pair, "different totals for one owner")
+    for owner, n in known.items():
+        cash, atoms = totals[owner]
+        expected = (n, 0) if sides[owner] else (0, n)
+        require(cash % 100 == 0 and atoms % lot == 0 and (not sides[owner] or not atoms)
+                and cash >= expected[0] and atoms >= expected[1]
+                and (len(orders) < open_count or (cash, atoms) == expected), "reservation mismatch")
+    return registered
+
+
 def book_commitment(snap, pool, *, next_clock=b"", listing_period=None):
     orders, rules = snap["orders"], snap["rules"]
     first = next(iter(orders.values()))
     model = raw(first["model"])
     period = le(snap["period"] if listing_period is None else listing_period)
-    registered = first["registered"]
+    registered = check_reservations(orders, rules, snap["openOrders"])
     lot = decimal(rules["lotAtoms"])
-    require(lot > 0 and sum(o["lots"] for o in orders.values()) <= rules["maxLots"], "invalid lot capacity")
     book = bytearray(model + period + le(lot, 16) + le(rules["maxTick"], 4)
                      + le(rules["maxOrders"], 4) + le(rules["maxLots"]) + le(len(orders), 4))
     pending = bytearray()
-    cash, atoms = defaultdict(int), defaultdict(int)
-    unit = 94 if registered else 95
     for key, o in sorted(orders.items()):
-        require(o["registered"] == registered, "different creator terms")
         owner, buy = raw(o["owner"]), o["buy"]
         lots, tick, fee, expires = le(o["lots"]), le(o["tick"], 4), le(o["maxFeeSompi"]), le(o["expiresMs"])
         book += raw(key) + owner + bytes([not buy]) + lots + tick + expires + fee
         pending += model + owner + le(o["period"]) + bytes([buy]) + tick + lots + fee + expires
         pending += le(o["deadlineDaa"]) + bytes([registered])
-        gross = o["lots"] * (o["tick"] * 100 if buy else rules["maxTick"] * unit)
-        # A seller may receive the rounding remainder of an aggregated fee.
-        margin = 0 if buy else 1
-        require(o["maxFeeSompi"] >= (gross + margin * 19) // 20
-                + registered * ((gross + margin * 99) // 100), "fee exceeds authority")
-        if buy:
-            cash[o["owner"]] += gross
-        else:
-            atoms[o["owner"]] += o["lots"] * lot
-    require(set(cash).isdisjoint(atoms), "same owner on both sides")
-    for o in orders.values():
-        require(cash[o["owner"]] == decimal(o["ownerReservedSompi"])
-                and atoms[o["owner"]] == decimal(o["ownerReservedModelAtoms"]), "reservation mismatch")
     return digest(b"input", book + pending + b"".join(le(v, 16) for v in pool) + next_clock)
 
 
@@ -227,7 +253,18 @@ def audit(before, after, *, switch=False):
                 "ambiguous expiry, observe at close or extend the trial order window before signing")
         eligible[key] = o
     unit = 94 if registered else 95
-    tick, cross, delta = price_grid(eligible, pool, lot, high, unit, low, allow_empty=switch)
+    if switch:
+        # The display removes orders expiring before the scheduled close.
+        # Actual settlement also sees DAA expiry and any clock overshoot.
+        quoted = {k: o for k, o in orders.items() if o["expiresMs"] >= (period + 1) * duration}
+        quote = price_grid(quoted, pool, lot, high, unit, low, allow_empty=True)
+        k, m, n = quote
+        require((old["indication"]["tick"], old["indication"]["lots"]) == (k or None, m + abs(n)),
+                "incorrect aggregate indication")
+        result = quote if quoted == eligible else price_grid(eligible, pool, lot, high, unit, low, allow_empty=True)
+    else:
+        result = price_grid(eligible, pool, lot, high, unit, low)
+    tick, cross, delta = result
     price = unit * tick
     require((unsigned(c["priceSompi"]), unsigned(c["crossedLots"]), unsigned(c["poolLots"]))
             == (price, cross, abs(delta)), "wrong clearing price or volume")

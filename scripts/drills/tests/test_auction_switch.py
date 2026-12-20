@@ -128,6 +128,87 @@ class SwitchSettlement(unittest.TestCase):
         self.assertEqual(credit["observations"][-1]["generated"], 780)
         self.assertEqual(credit["observations"][-1]["extra"], 1)
 
+    def audit_stage(self, image):
+        from auction_stage import check_stage
+        order = image["order"]
+        check_stage(h(10), list(order["auction"]["orders"]), order, image["market"], image["position"])
+
+    def test_open_owners_include_omitted_orders_without_double_reservation(self):
+        image = self.a["observations"][0]
+        snap = image["order"]["auction"]
+        self.audit_stage(image)
+        key, buyer = next((k, r) for k, r in snap["orders"].items() if r["buy"])
+        second = dict(buyer, tick=100)
+        snap["orders"][h(77)] = second
+        snap["openOrders"] = 3
+        with self.assertRaisesRegex(ValueError, "reservation mismatch"):
+            self.audit_stage(image)
+        buyer["ownerReservedSompi"] = "20100"
+        with self.assertRaisesRegex(ValueError, "different totals"):
+            self.audit_stage(image)
+        second["ownerReservedSompi"] = "20100"
+        self.audit_stage(image)
+        # Omit a buy of this owner. Cash may include omitted orders on
+        # other markets but must cover the visible orders in this market.
+        del snap["orders"][key]
+        self.audit_stage(image)
+        second["ownerReservedSompi"] = "9999"
+        with self.assertRaisesRegex(ValueError, "reservation mismatch"):
+            self.audit_stage(image)
+        second["ownerReservedSompi"] = "20100"
+        snap["openOrders"] = 2
+        with self.assertRaisesRegex(ValueError, "reservation mismatch"):
+            self.audit_stage(image)
+
+    def test_open_quote_and_fee_bounds(self):
+        image = self.a["observations"][0]
+        snap = image["order"]["auction"]
+        buyer = next(row for row in snap["orders"].values() if row["buy"])
+        seller = next(row for row in snap["orders"].values() if not row["buy"])
+        indication = image["market"]["auction"]["indication"]
+        for row, field, wrong in [(seller, "tick", 94), (seller, "ownerReservedModelAtoms", "1"),
+                                  (buyer, "maxFeeSompi", 504), (buyer, "registered", True),
+                                  (buyer, "owner", seller["owner"]), (indication, "priceSompi", 9400)]:
+            old = row[field]
+            row[field] = wrong
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.audit_stage(image)
+            row[field] = old
+        buyer["maxFeeSompi"] = 505
+        self.audit_stage(image)
+
+    def test_indication_recalculated_even_on_unanimous_peers(self):
+        for image in self.a["observations"]:
+            # An in-band and correctly denominated quote at the wrong tick.
+            image["market"]["auction"]["indication"].update(tick=101, priceSompi=9595)
+        with self.assertRaisesRegex(ValueError, "aggregate indication"):
+            verify_pair(self.a, self.b)
+
+    def test_closed_rows_without_opening_capture(self):
+        image = self.b["observations"][0]
+        orders = image["order"]["auction"]["orders"]
+        buyer = next(row for row in orders.values() if row["buy"])
+        seller = next(row for row in orders.values() if not row["buy"])
+        self.audit_stage(image)
+        for row, field, wrong in [(buyer, "releasedSompi", 101), (buyer, "releasedAtoms", "1"),
+                                  (seller, "releasedSompi", 1), (seller, "releasedAtoms", "0"),
+                                  (buyer["clearing"], "receipt", h(80)), (seller["clearing"], "burnSompi", 974)]:
+            old = row[field]
+            row[field] = wrong
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.audit_stage(image)
+            row[field] = old
+        # No volume implies no price. All assets must be returned.
+        for row in orders.values():
+            row.update(filledLots=0, releasedSompi=10100 if row["buy"] else 0,
+                       releasedAtoms="0" if row["buy"] else "2")
+            row["clearing"].update(priceSompi=0, crossedLots=0, burnSompi=0)
+        self.audit_stage(image)
+        for row in orders.values():
+            row["clearing"]["priceSompi"] = 9500
+        with self.assertRaisesRegex(ValueError, "volume"):
+            self.audit_stage(image)
+
     def test_never_mix_periods_or_replay_a_duplicate_credit(self):
         view = self.views[h(220)]["auction"]
         view["period"] = 101

@@ -72,11 +72,39 @@ class Stage(unittest.TestCase):
                 check_priority({h(9):row, h(5):earlier})
             check_priority({h(9):row, h(5):dict(earlier, priority=6)})
 
+    def test_fully_consumed_maker_was_still_live_at_earlier_hit(self):
+        from auction_stage import check_priority
+        for buy in (True, False):
+            def match(m, t, tick):
+                return dict(maker=h(m), taker=h(t), tick=tick, block=h(50+t))
+            for tick in (100, 99 if buy else 101):
+                with self.subTest(buy=buy, tick=tick):
+                    later, earlier = match(1, 4, tick), match(2, 3, 100)
+                    rows = {h(i):dict(priority=i, tick=f["tick"], buy=buy if i >= 3 else not buy,
+                                      remainingLots=0, fills=[f])
+                            for i, f in enumerate([later, earlier, earlier, later], 1)}
+                    with self.assertRaisesRegex(ValueError, "skipped better"):
+                        check_priority(rows)
+                    # With no current fill, a crossing limit cannot rest
+                    # across the better maker either.
+                    rows[h(3)].update(remainingLots=1, fills=[])
+                    rows[h(2)]["fills"] = []
+                    with self.assertRaisesRegex(ValueError, "rested across"):
+                        check_priority(rows)
+                    rows[h(3)]["tick"] = tick-1 if buy else tick+1
+                    check_priority(rows)
+                    # Put both trades in the legal order. Each maker ceases
+                    # to constrain subsequent takers at its own last hit.
+                    rows[h(3)].update(fills=[earlier], remainingLots=0, tick=100, priority=4)
+                    rows[h(2)]["fills"] = [earlier]
+                    rows[h(4)]["priority"] = 3
+                    check_priority(rows)
+
     def test_rested_remainder_cannot_become_taker_or_reorder_hits(self):
         from auction_stage import check_priority
         prior = dict(maker=h(12), taker=h(9), tick=99, block=h(19))
         hits = [dict(maker=h(9), taker=h(i), tick=100, block=h(i+20)) for i in (10, 11)]
-        row = dict(priority=1, buy=True, remainingLots=0, fills=[prior, *hits])
+        row = dict(priority=1, buy=True, tick=100, remainingLots=0, fills=[prior, *hits])
         orders = {h(i):dict(priority=i, buy=False, remainingLots=0, fills=[]) for i in (10, 11)}
         orders[h(9)] = row
         check_priority(orders)
@@ -116,6 +144,22 @@ class Stage(unittest.TestCase):
         audit()
         self.market.update(levels=[], bestAsk=None)
         with self.assertRaisesRegex(ValueError, "missing from price level"):
+            audit()
+
+    def test_counterpart_index_is_independent_of_response_order(self):
+        def audit():
+            check_stage(h(1), list(self.orders), self.report, self.quote, self.positions)
+        self.report["auction"]["orders"] = dict(reversed(self.orders.items()))
+        audit()
+        maker, taker = self.orders[h(10)], self.orders[h(11)]
+        maker["fills"][0]["block"] = h(51)
+        with self.assertRaisesRegex(ValueError, "inconsistent counterpart"):
+            audit()
+        # The maker still names a fill. A fully refunded cancellation
+        # is locally balanced on the other side, but cannot match it.
+        taker.update(fills=[], status="cancelled", filledLots=0, releasedSompi=10500,
+                     grossSompi=0, burnSompi=0, creatorSompi=0)
+        with self.assertRaisesRegex(ValueError, "missing counterpart"):
             audit()
 
     def test_cumulative_rounding_at_second_partial_fill(self):
@@ -240,7 +284,7 @@ class Stage(unittest.TestCase):
         initial.update(phase="intake-closed",elapsedMs=40*SPAN-1,round=39,roundNumber=40,
                        settledRounds=39,clockAllowsOrders=False,clockAllowsCancel=False,
                        cutoffElapsedMs=39*SPAN+750000,closeMs=111+40*SPAN,
-                       referenceTick=100,priceBand=[95,105],signedPeriod=str(BASE+39),indication=dict(tick=100,lots=1))
+                       referenceTick=100,priceBand=[95,105],signedPeriod=str(BASE+39),indication=dict(tick=100,lots=1,priceSompi=9500))
         for image, view in ((a,initial),(b,current)):
             image["market"]=dict(image["order"], auction=view)
             image["order"]["auction"].update(contract="listing-clob-v1",period=None,elapsedMs=111+view["elapsedMs"])

@@ -1,4 +1,5 @@
 """Read-only v6 check of named orders, aggregate market state and selected balances."""
+import heapq
 import json
 import subprocess
 
@@ -84,13 +85,17 @@ def matches_fees(row, registered):
 def check_priority(orders):
     """Only draw inferences supported by named orders and their complete fill lists.
 
-    A still-resting older order was available when a newer order arrived.
-    Cancelled and expired orders have no cancellation timestamp in this view.
+    A live order, or a maker hit by a later known taker, still had
+    quantity after the current taker. Cancellation times are not visible.
     """
-    best = {}
+    active = {True: [], False: []}
     for rank, key, row in sorted((r["priority"], k, r) for k, r in orders.items() if "priority" in r):
         buy = row["buy"]
-        opposite = best.get(not buy)
+        opposite = active[not buy]
+        # If the last known hit is this taker, it might consume the maker
+        # completely. Its execution order is checked in the fill loop below.
+        while opposite and opposite[0][2] <= rank:
+            heapq.heappop(opposite)
         resting = False
         last_taker = 0
         last_price = None
@@ -118,14 +123,80 @@ def check_priority(orders):
             if previous:
                 require(previous["priority"] > last_rank, "same-price FIFO violation")
                 last_rank = previous["priority"]
-            if opposite is not None:
-                top, first = opposite
+            if opposite:
+                top, first, _ = opposite[0]
                 require(price < top or (price == top and (not previous or last_rank <= first)),
                         "skipped better resting order")
             last_price = price
-        if row["remainingLots"]:
-            level = (-row["tick"] if buy else row["tick"], rank)
-            best[buy] = min(best.get(buy, level), level)
+        if row["remainingLots"] or last_taker:
+            if opposite:
+                limit = row["tick"] if buy else -row["tick"]
+                require(limit < opposite[0][0], "rested across a known maker")
+            until = 1 << 64 if row["remainingLots"] else last_taker
+            heapq.heappush(active[buy], (-row["tick"] if buy else row["tick"], rank, until))
+
+
+def check_listing_rows(snap, view, settled, lot):
+    """Check named listing rows without assuming a complete closing book."""
+    from auction_round import check_reservations, digest, raw
+    rules = snap["rules"]
+    live = {k:r for k, r in snap["orders"].items() if r["status"] == "open"}
+    if live:
+        registered = check_reservations(live, rules, snap["openOrders"])
+        low, high = view["priceBand"]
+        require(high <= rules["maxTick"] and all(low <= o["tick"] <= high for o in live.values()),
+                "outside listing price band")
+        for row in live.values():
+            unsigned(row["expiresMs"])
+            unsigned(row["deadlineDaa"])
+        indication = view["indication"]
+        expected = indication["tick"] * (94 if registered else 95) if indication["lots"] else None
+        price = indication["priceSompi"]
+        require((price is None or unsigned(price)) and price == expected and indication["lots"] <= rules["maxLots"],
+                "incorrect indicative price or size")
+
+    # A receipt is shared by all orders of a model in a single round.
+    # Without the opening limits the refund must at least reconstruct a
+    # possible integer bid. The paired replay checks the actual signed limit.
+    groups = {}
+    for row in snap["orders"].values():
+        if row["status"] != "closed":
+            continue
+        c = row["clearing"]
+        period = unsigned(c["period"])
+        require(period < settled and c["model"] == view["model"], "unsettled listing")
+        if period not in groups:
+            hash64(c["fillsRoot"])
+            preimage = raw(c["block"]) + raw(c["model"]) + period.to_bytes(8, "big") + raw(c["inputRoot"])
+            require(c["receipt"] == digest(b"receipt", preimage), "invalid listing receipt")
+            price = unsigned(c["priceSompi"])
+            crossed, pool = unsigned(c["crossedLots"]), unsigned(c["poolLots"])
+            require(bool(price) == bool(crossed + pool) and 2*crossed + pool <= unsigned(rules["maxLots"]),
+                    "invalid clearing volume")
+            creator = unsigned(c["creatorSompi"])
+            burn = unsigned(c["burnSompi"])
+            require(price or not (creator or burn), "fees without trades")
+            units = {u for u in (94, 95) if (u == 94 or not creator) and price % u == 0
+                     and price // u <= unsigned(rules["maxTick"], 32)}
+            groups[period] = (c, units, [0, 0])
+        receipt, units, fills = groups[period]
+        require(receipt == c and all(type(c[k]) is type(v) for k, v in receipt.items()), "different receipts for one listing round")
+        buy, lots, filled = row["buy"], row["lots"], unsigned(row["filledLots"])
+        fills[int(buy)] += filled
+        cross = c["crossedLots"]
+        require(filled <= lots <= rules["maxLots"] and min(fills) <= cross
+                and max(fills) <= cross + c["poolLots"], "too many listing fills")
+        cash, atoms = unsigned(row["releasedSompi"]), amount(row["releasedAtoms"])
+        if buy:
+            require(not atoms, "wrong buyer release asset")
+            for unit in tuple(units):
+                tick = c["priceSompi"] // unit
+                limit, remainder = divmod(cash + filled * tick * 100, lots * 100)
+                if remainder or not 0 < limit <= rules["maxTick"] or (filled and limit < tick):
+                    units.remove(unit)
+        else:
+            require(not cash and atoms == (lots - filled)*lot, "wrong listing release")
+        require(units, "impossible listing price or refund")
 
 
 def check_stage(model, ids, order_view, market_view, positions):
@@ -144,8 +215,10 @@ def check_stage(model, ids, order_view, market_view, positions):
             and unsigned(snap["elapsedMs"]) == view["elapsedMs"] + view["openedMs"], "market epoch mismatch")
     fee_classes = {False, True}
     priorities = set()
+    unmatched = {}
     levels = {(v["buy"], v["tick"]): v["lots"] for v in view.get("levels", [])}
     for key, row in orders.items():
+        hash64(key)
         owner = hash64(row["owner"])
         position = positions[owner]
         require(position["parent"] == order_view["selected"] and position["root"] == order_view["root"]
@@ -159,13 +232,6 @@ def check_stage(model, ids, order_view, market_view, positions):
         require(type(buy) is bool and lots > 0, "bad side or quantity")
         status = row["status"]
         if status == "closed":
-            receipt = row["clearing"]
-            require(receipt["model"] == model and unsigned(receipt["period"]) < settled
-                    and unsigned(row["filledLots"]) <= lots, "unsettled listing")
-            for name in ("receipt", "block", "inputRoot", "fillsRoot"):
-                hash64(receipt[name])
-            if not buy:
-                require(amount(row["releasedAtoms"]) == (lots-row["filledLots"])*lot, "wrong listing release")
             continue
         require(row["model"] == model, "wrong order model")
         if status == "open":
@@ -198,8 +264,15 @@ def check_stage(model, ids, order_view, market_view, positions):
             seen.add(other)
             if other in orders:
                 require(orders[other]["owner"] != owner and orders[other]["buy"] is not buy and
-                        orders[other]["fills"].count(fill) == 1 and
+                        "priority" in orders[other] and
                         unsigned(orders[maker]["priority"]) < unsigned(orders[taker]["priority"]), "inconsistent counterpart")
+                # Each side occurs at most once per pair. Compare the complete
+                # records as they arrive without rescanning a long maker history.
+                pair = maker, taker
+                if pair in unmatched:
+                    require(unmatched.pop(pair) == fill, "inconsistent counterpart")
+                else:
+                    unmatched[pair] = fill
             cost += paid
             executed += qty
         held = unsigned(row.get("heldSompi", 0)), amount(row.get("heldAtoms", "0"))
@@ -214,6 +287,8 @@ def check_stage(model, ids, order_view, market_view, positions):
         unsigned(row["creatorSompi"])
         fee_classes = {registered for registered in fee_classes if matches_fees(row, registered)}
         require(fee_classes, "inconsistent trading fees or seller proceeds")
+    require(not unmatched, "missing counterpart execution")
+    check_listing_rows(snap, view, settled, lot)
     if settled == 40:
         check_priority(orders)
 
