@@ -2,6 +2,8 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+[隔離v6の上場と連続板の履歴照合](docs/maintenance/listing-clob-1220.md#stage-audit)。`1925243d61` は指定注文の予約、予想価格・数量、返却、後続の約定から判明する優先順違反を検査。Python回帰201件合格。既存の第40回出力と合成観測を使用。実注文の4台間照合は未実証。
+
 [口座登録・交代の通常入口と検査手順](docs/maintenance/mainnet-initial-1220.md#account-carrier)と[結果](docs/evidence/palw/mainnet-account-1220.json)。本体 `cad21c2d1f`、検査 `91d667e0af`。隔離4台で発効前の旧版DBを再開、選択枝・資金が一致。合成支払入力での登録・交代と復元を含むRust 2件、Python 195件合格。発効済み口座の送信・選択、通常支出と復旧は未実証。
 
 [上場15分×40回からの連続板](docs/maintenance/listing-clob-1220.md#priority)の価格・時間優先の照合を強化。4台の観測器 `c40199e0cb` は同値の逆順、優先注文の飛ばし、部分約定後の不正な再約定を検出。Python 193件合格。実注文の4台一致・同時推論は未実証。
