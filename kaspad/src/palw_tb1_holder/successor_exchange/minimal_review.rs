@@ -4,7 +4,7 @@ use super::super::claim_scan::Lane;
 use super::{funding::{bounded_packet,action_journal},handover_votes,retain_once};
 use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,
     palw_minimal_review_v1::{self as review,ReplayVerdictV1}};
-use std::{io::{self,Read},path::{Path,PathBuf}};
+use std::{io::{self,Read,Write},path::{Path,PathBuf}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) enum Disposition{Waiting,Ready,Complete,Obsolete}
 pub(super) const TAG:&[u8;4]=b"MNR3";
@@ -203,7 +203,7 @@ impl Worker{
         })?;
         handover_votes::current(native,tip,epoch)?;result.ok_or(io::ErrorKind::WouldBlock.into())
     }
-    pub(super) fn receive(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,header:&[u8;4],stream:&mut impl Read)->io::Result<()>{
+    pub(super) fn receive(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,header:&[u8;4],stream:&mut (impl Read+Write))->io::Result<()>{
         let mut n=[0;4];stream.read_exact(&mut n)?;let n=u32::from_le_bytes(n)as usize;
         let maximum=if header==MINER_TAG{self.max_facts as usize+review::MAX_APPROVAL_BYTES+12}else{review::MAX_APPROVAL_BYTES};
         if n==0||n>maximum{return Err(invalid("oversized minimal statement transport"));}
@@ -214,7 +214,7 @@ impl Worker{
         if self.disposition(native,tip,epoch,&payload,false)?!=Disposition::Ready{return Ok(());}
         let(action,_)=self.identity(&payload)?;
         if let Some(old)=self.rows.iter().find(|p|p.action==action){
-            return if old.payload==payload{Ok(())}else{Err(invalid("minimal approval action changed original bytes"))};
+            return if old.payload==payload{stream.write_all(&[super::super::gateway_delivery::RETAINED])}else{Err(invalid("minimal approval action changed original bytes"))};
         }
         if self.rows.len()>=self.settings.maximum_packets as usize{return Err(invalid("minimal collector packet authority exhausted"));}
         let new_bytes=self.bytes.checked_add(n as u64).filter(|n|*n<=self.settings.maximum_bytes).ok_or_else(||invalid("minimal collector bytes exhausted"))?;
@@ -222,7 +222,8 @@ impl Worker{
         if timing::enabled() {
             self.observations.insert(action, Observation::queued(epoch));
         }
-        self.rows.push(Pending{action,payload});self.bytes=new_bytes;Ok(())
+        self.rows.push(Pending{action,payload});self.bytes=new_bytes;
+        stream.write_all(&[super::super::gateway_delivery::RETAINED])
     }
     fn next_index(&self,lane:Lane,cursor:Option<usize>,native:&dyn ConsensusApi,tip:Hash64)->io::Result<usize>{
         let next=match cursor {

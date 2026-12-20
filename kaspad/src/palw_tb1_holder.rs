@@ -28,6 +28,8 @@ use misaka_palw_remote::tb1_exposure::holder_key;
 pub use misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery;
 #[cfg(feature = "private-integration-config")]
 pub use misaka_palw_remote::tb1_exposure::recovery_review::review_common_recovery_funding;
+mod gateway_delivery;
+mod material_lane;
 mod gc2_panel_gateway;
 mod minimal_review_gateway;
 mod minimal_miner_gateway;
@@ -45,7 +47,6 @@ use ready_fees::{MaterialTask, ReadyFees};
 use vss_exchange::VssExchange;
 
 pub(super) struct Holder {
-    fees: Option<ReadyFees>,
     exchange: Option<VssExchange>,
     last_exchange_warning: Option<Instant>,
     duties: [BootstrapReleaseDuty; 2],
@@ -292,12 +293,12 @@ impl Holder {
     #[cfg(test)]
     fn open(params: &Params, root: &Path) -> io::Result<Self> {
         match ConfiguredHolder::open(params, root)?.worker {
-            Worker::Bootstrap(holder) => Ok(holder),
+            Worker::Bootstrap { release, .. } => Ok(Arc::into_inner(release).unwrap().into_inner().unwrap()),
             _ => Err(io::ErrorKind::InvalidInput.into()),
         }
     }
 
-    fn open_bootstrap(params: &Params, root: &Path, fees: Option<ReadyFees>) -> io::Result<Self> {
+    fn open_bootstrap(params: &Params, root: &Path, fees: &Option<ReadyFees>) -> io::Result<Self> {
         let plan: Tb1BootstrapPlan = read_configuration(&root.join("plan.borsh"))?;
         if holder_plan_at(params, u64::MAX) != Some(plan.id()) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "TB1 holder plan differs from configured schedule"));
@@ -315,7 +316,7 @@ impl Holder {
         if fees.as_ref().is_some_and(ReadyFees::requires_exchange) && exchange.is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Ready fee publication requires VSS peers"));
         }
-        Ok(Self { fees, duties, key, storage, plan, outbox, exchange, last_exchange_warning: None, errors: [None, None] })
+        Ok(Self { duties, key, storage, plan, outbox, exchange, last_exchange_warning: None, errors: [None, None] })
     }
 }
 
@@ -331,7 +332,7 @@ enum Worker {
     Panel(gc2_panel_gateway::Gateway),
     Minimal(minimal_review_gateway::Gateway),
     MinimalMiner(minimal_miner_gateway::Gateway),
-    Bootstrap(Holder),
+    Bootstrap { release: Arc<Mutex<Holder>>, fees: Option<ReadyFees> },
     Material { fees: ReadyFees },
 }
 
@@ -445,7 +446,7 @@ impl ConfiguredHolder {
             }
             Worker::Material { fees: material }
         } else {
-            Worker::Bootstrap(Holder::open_bootstrap(params, root, fees)?)
+            Worker::Bootstrap { release: Arc::new(Mutex::new(Holder::open_bootstrap(params, root, &fees)?)), fees }
         };
         Ok(Self { service_name: "palw-tb1-holder", worker, managed_gc, _directory_lease: lease })
     }
@@ -456,7 +457,7 @@ impl ConfiguredHolder {
     ) -> io::Result<successor_exchange::SendPermit> {
         let fees = match &self.worker {
             Worker::Material { fees } => fees,
-            Worker::Bootstrap(holder) => holder.fees.as_ref().ok_or(io::ErrorKind::NotFound)?,
+            Worker::Bootstrap { fees, .. } => fees.as_ref().ok_or(io::ErrorKind::NotFound)?,
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         fees.reserve_funded_send(transactions, kaspa_core::time::unix_now())
@@ -490,6 +491,9 @@ impl AsyncService for HolderService {
             });
             let mut last_fee_warning = None;
             let mut pending = reconnect::Pending::default();
+            let mut lane = material_lane::MaterialLane::default();
+            let mut material_warning = None;
+            let (warnings, mut received) = tokio::sync::mpsc::channel(1);
             loop {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
@@ -499,33 +503,32 @@ impl AsyncService for HolderService {
                 // admission without holding up already accepted obligations.
                 let archive_admission = self.managed_gc.as_ref()
                     .and_then(|gc|gc.try_lock().ok().map(|gc|gc.admission_available())).unwrap_or(false);
-                let (exchange_open, fees_open, material_tasks, transfer_work) = session
+                let collect_material = lane.idle();
+                let (exchange_open, fees_open, material_tasks, transfer_work, delivery) = lane.drive(session
                     .spawn_blocking(move |api| {
                         if api.is_consensus_in_transitional_ibd_state() {
-                            return (false, false, Vec::new(), None);
+                            return (false, false, Vec::new(), None, None);
                         }
                         let Ok(head) = api.get_header(api.get_sink()) else {
-                            return (false, false, Vec::new(), None);
+                            return (false, false, Vec::new(), None, None);
                         };
                         let mut holder = holder.lock().unwrap();
-                        let holder = match &mut holder.worker {
+                        let (release, fees) = match &mut holder.worker {
                             Worker::MinimalMiner(worker) => {
-                                worker.poll(api, &config.params, head.hash);
-                                return (false, false, Vec::new(), None);
+                                return (false, false, Vec::new(), None, worker.poll(api, &config.params, head.hash));
                             }
                             Worker::Minimal(worker) => {
-                                worker.poll(api, &config.params, head.hash);
-                                return (false, false, Vec::new(), None);
+                                return (false, false, Vec::new(), None, worker.poll(api, &config.params, head.hash));
                             }
                             Worker::Panel(panel) => {
-                                panel.poll(api, &config.params, head.hash);
-                                return (false, false, Vec::new(), None);
+                                return (false, false, Vec::new(), None, panel.poll(api, &config.params, head.hash));
                             }
                             Worker::Material { fees } => {
                                 let tasks = holder_panel_policy_at(&config.params, head.daa_score)
+                                    .filter(|_| collect_material)
                                     .map(|_| fees.material_tasks())
                                     .unwrap_or_default();
-                                return (false, false, tasks, None);
+                                return (false, false, tasks, None, None);
                             }
                             Worker::Successor(exchange) => {
                                 exchange.set_new_payload_admission(archive_admission);
@@ -538,17 +541,18 @@ impl AsyncService for HolderService {
                                     #[cfg(not(feature = "private-integration-clock"))]
                                     let measured = false;
                                     let transfer = exchange.poll(api, measured);
-                                    return (false, exchange.has_funding(), Vec::new(), transfer);
+                                    return (false, exchange.has_funding(), Vec::new(), transfer, None);
                                 }
-                                return (false, false, Vec::new(), None);
+                                return (false, false, Vec::new(), None, None);
                             }
-                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => return (false, false, Vec::new(), None),
-                            Worker::Bootstrap(holder) => holder,
+                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => return (false, false, Vec::new(), None, None),
+                            Worker::Bootstrap { release, fees } => (release, fees.as_ref()),
                         };
+                        let mut holder = release.lock().unwrap();
                         holder.poll(api);
                         (
                             holder.exchange.is_some() && head.blue_score < holder.plan.exchange_blue,
-                            holder.fees.as_ref().is_some_and(|fees| {
+                            fees.is_some_and(|fees| {
                                 (fees.requires_exchange()
                                     && (holder.plan.consistent_blue..holder.plan.ready_blue).contains(&head.blue_score))
                                     || (head.blue_score == holder.plan.ready_blue && fees.preparation.is_some())
@@ -557,31 +561,67 @@ impl AsyncService for HolderService {
                                         fees.batch_point(i).is_some() && (times[1]..times[2]).contains(&head.daa_score)
                                     })
                             }),
-                            holder.fees.as_ref().map(ReadyFees::material_tasks).unwrap_or_default(),
+                            fees.filter(|_| collect_material).map(ReadyFees::material_tasks).unwrap_or_default(),
+                            None,
                             None,
                         )
-                    })
-                    .await;
-                if fees_open {
-                    if let Some(notice) = pending.next(self.flow.hub().has_peers()) {
-                        self.announce_on_connect(notice, &mut pending).await;
+                    })).await;
+                if let Some(delivery) = delivery {
+                    if let Err(e) = delivery.send(&self.manager).await {
+                        warn!("[palw-tb1-holder] gateway delivery: {e}");
                     }
-                    self.publish_funded(&mut last_fee_warning, &mut pending).await;
                 }
-                for task in material_tasks {
-                    if let Err(e) = self.publish_material(task).await {
-                        if last_fee_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
-                            warn!("[palw-tb1-holder] PANEL material: {e}");
-                            last_fee_warning = Some(Instant::now());
+                if let Ok(at) = received.try_recv() {
+                    material_warning = Some(at);
+                }
+                if !material_tasks.is_empty() {
+                    let service = self.clone();
+                    let warnings = warnings.clone();
+                    lane.start(async move {
+                        let mut last = material_warning;
+                        for task in material_tasks {
+                            if service.shutdown.listener.is_triggered() { break; }
+                            if let Err(e) = service.publish_material(task).await {
+                                if last.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(30)) {
+                                    warn!("[palw-tb1-holder] PANEL material: {e}");
+                                    let now = Instant::now();
+                                    last = Some(now);
+                                    let _ = warnings.try_send(now);
+                                }
+                            }
                         }
-                    }
+                    });
+                }
+                if fees_open {
+                    lane.drive(async {
+                        if let Some(notice) = pending.next(self.flow.hub().has_peers()) {
+                            // A new offline submission supersedes old-branch notices.
+                            // Reconcile in observation order, never socket completion order.
+                            let mut fresh = reconnect::Pending::default();
+                            tokio::join!(
+                                self.announce_on_connect(notice, &mut pending),
+                                self.publish_funded(&mut last_fee_warning, &mut fresh, Some(notice)),
+                            );
+                            while let Some(next) = fresh.next(true) {
+                                pending.remember(next);
+                            }
+                        } else {
+                            self.publish_funded(&mut last_fee_warning, &mut pending, None).await;
+                        }
+                    }).await;
                 }
                 let delay = if exchange_open {
                     let holder = self.holder.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let mut holder = holder.lock().unwrap();
-                        let Worker::Bootstrap(holder) = &mut holder.worker else { unreachable!() };
-                        let Holder { duties, key, storage, plan, exchange, last_exchange_warning, .. } = holder;
+                    lane.drive(tokio::task::spawn_blocking(move || {
+                        // Sole owner of the release journals during VSS. The fee and
+                        // material state stays available throughout socket I/O.
+                        let release = {
+                            let h = holder.lock().unwrap();
+                            let Worker::Bootstrap { release, .. } = &h.worker else { unreachable!() };
+                            release.clone()
+                        };
+                        let mut state = release.lock().unwrap();
+                        let Holder { duties, key, storage, plan, exchange, last_exchange_warning, .. } = &mut *state;
                         let exchange = exchange.as_mut().unwrap();
                         if let Err(e) = exchange.tick(plan, duties, key, storage) {
                             // A missing peer and its missing dealer records can alternate on
@@ -596,14 +636,17 @@ impl AsyncService for HolderService {
                         } else {
                             Duration::from_millis(25)
                         }
-                    })
+                    }))
                     .await
                     .unwrap()
                 } else {
                     successor_exchange::after_transfer(transfer_work)
                 };
-                tokio::select! {_=self.shutdown.listener.clone()=>break,_=tokio::time::sleep(delay)=>()}
+                if lane.drive(async {
+                    tokio::select! {_=self.shutdown.listener.clone()=>true,_=tokio::time::sleep(delay)=>false}
+                }).await { break; }
             }
+            lane.drain().await;
             if let Some(task) = gc_task {
                 task.await.map_err(|error| kaspa_core::task::service::AsyncServiceError::Service(format!("managed archive task failed: {error}")))?;
             }
@@ -652,8 +695,8 @@ impl HolderService {
                 let fees = match &mut h.worker {
                     Worker::Material { fees, .. } => fees,
                     Worker::Successor(_) | Worker::Panel(_) | Worker::Minimal(_) | Worker::MinimalMiner(_) => return Ok(None),
-                    Worker::Bootstrap(holder) => {
-                        let Some(fees) = &mut holder.fees else { return Ok(None) };
+                    Worker::Bootstrap { fees, .. } => {
+                        let Some(fees) = fees else { return Ok(None) };
                         fees
                     }
                 };
@@ -680,15 +723,21 @@ impl HolderService {
                     MaterialTask::Request => fees.material_pair(api, &config, tip)?,
                     MaterialTask::Answer(i) => fees.answer_pair(i, api, &config, tip)?,
                 };
-                Ok::<_, io::Error>(pair.map(|pair| (tip, status.epoch, pair)))
+                let Some(pair) = pair else { return Ok(None) };
+                if api.get_sink() != tip || !api.pruning_import_status().is_ok_and(|(s, stable)| {
+                    stable && s.epoch == status.epoch && s.active.is_none() && !s.utxos_started && !s.utxos_imported
+                }) || api.is_consensus_in_transitional_ibd_state() {
+                    return Ok(None);
+                }
+                // Journal the pair once on the blocking worker before any socket exposure.
+                match fees.reserve_funded_send(&[&pair[0], &pair[1]], kaspa_core::time::unix_now())? {
+                    successor_exchange::SendPermit::Ready => Ok(Some((tip, status.epoch, pair))),
+                    successor_exchange::SendPermit::Backoff => Ok(None),
+                    successor_exchange::SendPermit::Exhausted => Err(io::Error::other("RetryBudgetExhausted: material duty retained")),
+                }
             })
             .await?;
         let Some((tip, epoch, pair)) = prepared else { return Ok(()) };
-        match self.holder.lock().unwrap().reserve_legacy_send(&[&pair[0], &pair[1]])? {
-            successor_exchange::SendPermit::Ready => (),
-            successor_exchange::SendPermit::Backoff => return Ok(()),
-            successor_exchange::SendPermit::Exhausted => return Err(io::Error::other("RetryBudgetExhausted: material duty retained")),
-        }
         // The flow checks selected tip/import again after the durable send reservation.
         self.flow.submit_qf1_material_pair(&session, tip, epoch, pair).await
     }
@@ -707,10 +756,13 @@ impl HolderService {
             pending.remember(notice);
             return;
         }
+        let send_daa = session.with_consensus_api_v1(|api| api.get_virtual_daa_score());
         let permit = {
-            let holder = self.holder.lock().unwrap();
+            let Ok(holder) = self.holder.try_lock() else {
+                return pending.remember(notice);
+            };
             let Worker::Successor(exchange) = &holder.worker else { return };
-            exchange.reserve_funded_send(row.tx.as_ref(), kaspa_core::time::unix_now())
+            exchange.reserve_funded_send(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa)
         };
         match permit {
             Ok(SendPermit::Ready) => (),
@@ -733,7 +785,9 @@ impl HolderService {
         self.flow.broadcast_transactions([notice.id], true).await;
     }
 
-    async fn publish_funded(&self, last_warning: &mut Option<Instant>, pending: &mut reconnect::Pending) {
+    async fn publish_funded(
+        &self, last_warning: &mut Option<Instant>, pending: &mut reconnect::Pending, announcing: Option<reconnect::Notice>,
+    ) {
         let mut warn_pending = |reason: std::fmt::Arguments<'_>| {
             if last_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
                 warn!("[palw-tb1-holder] publication: {reason}");
@@ -766,6 +820,9 @@ impl HolderService {
                         Some(tx) => flow.mining_manager().conflicts_with_saved_spend(&point, tx),
                         None => flow.mining_manager().outpoint_is_spent_in_mempool(&point),
                     })? else { return Ok(None) };
+                    if announcing.is_some_and(|n| n.id == tx.id() && n.current(api)) {
+                        return Ok(None);
+                    }
                     let clock = successor_exchange::funding::CandidateGuard::for_packet(&tx.payload, generation)?;
                     clock.check(api)?;
                     Ok::<_, io::Error>(Some((tip, epoch, tx, clock, generation)))
@@ -800,10 +857,11 @@ impl HolderService {
                                 stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
                             })
                     }) {
+                        let send_daa = session.with_consensus_api_v1(|api| api.get_virtual_daa_score());
                         let permit = {
                             let holder = self.holder.lock().unwrap();
                             let Worker::Successor(exchange) = &holder.worker else { return };
-                            exchange.reserve_funded_send(&tx, kaspa_core::time::unix_now())
+                            exchange.reserve_funded_send(&tx, kaspa_core::time::unix_now(), send_daa)
                         };
                         match permit {
                             Ok(successor_exchange::SendPermit::Ready) => (),
@@ -886,8 +944,9 @@ impl HolderService {
                 .clone()
                 .spawn_blocking(move |api| {
                     let mut h = holder.lock().unwrap();
-                    let Worker::Bootstrap(holder) = &mut h.worker else { return Ok(None) };
-                    let Holder { fees, plan, duties, storage, outbox, .. } = holder;
+                    let Worker::Bootstrap { release, fees } = &mut h.worker else { return Ok(None) };
+                    let mut state = release.lock().unwrap();
+                    let Holder { plan, duties, storage, outbox, .. } = &mut *state;
                     let Some(fees) = fees else { return Ok(None) };
                     let tip = api.get_sink();
                     let (status, stable) = api.pruning_import_status().map_err(io::Error::other)?;

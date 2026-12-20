@@ -102,6 +102,56 @@ class HolderTest(TestCase):
         del mats[6]
         self.assertRaises(ValueError, prepare)
 
+    def test_continuing_candidate_drafts_cover_the_next_generation_only_when_requested(self):
+        mats = {i: material(i) for i in range(8)}
+        def requests(n):
+            return h.candidate_requests(self.wire, self.before, self.after, self.previous, mats, self.proposal, self.role,
+                                        successors=n)
+        for n in (6, 7, 31):
+            rows = requests(n)
+            self.assertEqual(len(rows), 8)
+            for row in rows.values():
+                self.assertEqual(row['maximum_bindings'], n)
+                self.assertEqual(row['maximum_signed_bytes'], n*h.BINDING_LIMIT)
+                self.assertEqual(row['maximum_retained_bytes'], 2*n*h.BINDING_LIMIT)
+                self.assertEqual(row['maximum_service_until_daa'], 509+368*n)
+                self.assertEqual(row['maximum_evidence_until_daa'], 653+368*n)
+        for n in (0, False, 256):
+            self.assertRaises(ValueError, requests, n)
+        self.assertEqual(self.prepare()[0]['maximum_bindings'], 3)
+
+    def test_isolated_continuation_needs_all_original_budgets_and_eight_roots(self):
+        duties = h.candidate_requests(self.wire, self.before, self.after, self.previous,
+                                      {i: material(i) for i in range(8)}, self.proposal, self.role, successors=6)
+        def inspected(kind, tag, terms):
+            return dict(kind=kind, authorityId=f'{tag:02x}'*64, terms=terms, signaturesVerified=kind!='common-fees')
+        candidates = {}
+        for i, d in duties.items():
+            fee_id, payer = f'{i+12:02x}'*64, f'{i+45:02x}'*64
+            duty = inspected('duty-keys', i+80, d)
+            parent = dict(version=1, payer=payer, change_recipient=payer, maximum_actions=300, maximum_reserved_input_sompi=5000,
+                          fee_plan=fee_id, service_income=None, confirmed_change=dict(maximum_depth=99),
+                          authorized_sources=[dict(transactionId=f'{i+90:02x}'*64, index=j) for j in range(3)])
+            for k in ('genesis','consensus_params','consensus_schedule','not_before_daa','expires_daa','drain_until_daa'):
+                parent[k] = d[k]
+            plan = dict(genesis=d['genesis'], entries=[dict(packet='isolated-role-split-v4.packet',
+                        outpoint='ordinary-policy', assignment=duty['authorityId'])])
+            candidates[i] = {r['kind']: r for r in [duty, inspected('common-fees', i+12, plan),
+                                                      inspected('operation-policy', i+20, parent)]}
+        def draft(fleet_input=32000):
+            return h.continuation_requests(self.after, candidates, pending_actions=3, pending_input=4000,
+                                           protected_input=1000, fleet_actions=24, fleet_input=fleet_input)
+        self.assertEqual(len(draft()), 8)
+        self.assertEqual(draft()[7]['expires_daa'], duties[7]['expires_daa'])
+        self.assertRaises(ValueError, draft, 31999)
+        for obj, change in [(duties[1], dict(maximum_bindings=3)), (self.after, dict(network='testnet-12')),
+                            (candidates[4]['operation-policy'], dict(signaturesVerified=False)),
+                            (candidates[7]['operation-policy']['terms'], dict(expires_daa=300)),
+                            (candidates[5]['operation-policy']['terms'],
+                             dict(authorized_sources=candidates[0]['operation-policy']['terms']['authorized_sources']))]:
+            with patch.dict(obj, change):
+                self.assertRaises(ValueError, draft)
+
     def test_standby_payer_binds_spent_original_and_consistent_unspent_change(self):
         from copy import deepcopy
         from smol_admission_carriers import point
@@ -293,8 +343,9 @@ class HolderTest(TestCase):
                 self.payer(dict(duty, terms=dict(duty['terms'], **{field:value})), coin)
 
 
-    def candidate(self, *, mutate=None, first=None, second=None, overrides=None):
-        requests = self.prepare()
+    def candidate(self, *, mutate=None, first=None, second=None, overrides=None, signed=3, **plan):
+        requests = h.prepare(self.wire, self.before, self.after, self.previous, self.materials,
+                             self.proposal, self.role, successors=signed)
         expected = requests[0]['initial_authority']
         duties = {i: dict(kind='duty-keys', terms=t, signaturesVerified=True, authorityId=f'{i+1:02x}'*64)
                   for i, t in requests.items()}
@@ -314,12 +365,24 @@ class HolderTest(TestCase):
             for peer in peers:
                 peer.call.return_value = dict(entries=[])
             return h.review_initial(peers, self.wire, self.before, self.after, self.previous,
-                                    self.materials, self.proposal, self.role, duties, ['misakadev:1'], 'misakadev:1')
+                                    self.materials, self.proposal, self.role, duties, ['misakadev:1'], 'misakadev:1', **plan)
 
     def test_actual_candidate_may_cross_fence_but_does_not_grant_authority(self):
         row = self.candidate()
         self.assertEqual(row['native']['candidateClock'], [141, 283])
         self.assertFalse(row['nativeAdmissionConfirmed'] or row['signingAuthorized'] or row['submitted'])
+
+    def test_initial_preview_requires_exact_planned_horizon_on_all_four_seats(self):
+        for n in (6, 7, 31):
+            preview = self.candidate(signed=n, successors=n)
+            self.assertFalse(preview['signingAuthorized'] or preview['nativeAdmissionConfirmed'])
+            with self.assertRaisesRegex(ValueError, 'different Holder mandate'):
+                self.candidate(signed=n)
+            with self.assertRaisesRegex(ValueError, 'different Holder mandate'):
+                self.candidate(successors=n)
+        old = self.prepare()[0]
+        with self.assertRaisesRegex(ValueError, 'different Holder mandate'):
+            self.candidate(signed=6, successors=6, mutate=lambda views: views[0].update(terms=old))
 
     def test_no_clock_substitution_or_recovery_after_previous_use(self):
         for cut in [dict(virtualDaa=140), dict(virtualDaa=157), dict(recovery='authorized'), dict(preparation='prepared')]:

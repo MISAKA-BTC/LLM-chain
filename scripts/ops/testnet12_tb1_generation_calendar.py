@@ -138,7 +138,7 @@ def capture(peer, block):
     return dict(child=child, parent=parent, table212Count=len(state), rows=rows)
 
 
-def simulate(history, trial, identity, *, indexed):
+def simulate(history, trial, identity, *, indexed, generations=4):
     """Repeat one contiguous trace. The snapshot applies at the first parent only."""
     from testnet12_tb1_generation_candidate import plan
     report = plan(identity, **trial, indexed=indexed)
@@ -159,7 +159,7 @@ def simulate(history, trial, identity, *, indexed):
     require(report["ruleId"] == g.rule_id(rules), "trial mismatch")
     if "end" in history:
         require(history["end"][1:3] == rows[-1][1:3], "history end changed")
-    return g.replay(rows, occupied, initial, 368, rules, profile, 16, calendar=cal,
+    return g.replay(rows, occupied, initial, 368, rules, profile, 16, calendar=cal, generations=generations,
                     header_deltas_ms=history.get("headerDeltasMs"))
 
 
@@ -169,10 +169,15 @@ if __name__ == "__main__":
     from testnet12_mad2_payments import canonical, document
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence", type=Path)
+    parser.add_argument("--generations", type=int, default=6, help="4 reproduces the original recorded evidence")
     args = parser.parse_args()
     data = document(args.evidence.read_bytes())
-    results = {name: {label: simulate(h, trial, data["identity"], indexed=data["indexed"])
-                      for label, h in data["histories"].items()} for name, trial in data["trials"].items()}
+    def replay_all(generations):
+        return {name: {label: simulate(h, trial, data["identity"], indexed=data["indexed"], generations=generations)
+                       for label, h in data["histories"].items()} for name, trial in data["trials"].items()}
+
+    # Prior four-generation evidence stays reproducible even for a longer run.
     if "results" in data:
-        require(canonical(results) == canonical(data["results"]), "historical replay changed")
+        require(canonical(replay_all(4)) == canonical(data["results"]), "historical replay changed")
+    results = data["results"] if args.generations == 4 and "results" in data else replay_all(args.generations)
     print(canonical(results).decode())

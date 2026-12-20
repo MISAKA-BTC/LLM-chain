@@ -104,10 +104,31 @@ impl ScheduleOpening {
         &self, state: &PalwChainStateV2, assignment: Hash64, terms: &CommonRoleTerms,
     ) -> io::Result<Option<CommonRoleTerms>> {
         if let Some(decision) = state.tb1_generation_decision(assignment)? {
-            if decision.rules != terms.next_schedule || borsh::to_vec(decision.opening()?)? != borsh::to_vec(self)? {
+            // A historical decision can survive many rotations. A restart must
+            // resume the selected handover, never an earlier retained opening.
+            use super::super::vss_public::successor_ready::common_round_ref;
+            let round = common_round_ref(assignment, RecoveryPurpose::Role);
+            let source = common_round_ref(decision.predecessor, RecoveryPurpose::Role);
+            let expected = borsh::to_vec(self)?;
+            if state.tb1_current_common_handover()? != Some(round)
+                || decision.rules != terms.next_schedule
+                || state.tb1_successor_schedule(assignment)?.is_some()
+                || borsh::to_vec(decision.opening()?)? != expected
+            {
                 return Ok(None);
             }
-            return Ok(generation::next_terms(terms));
+            let Some(receipt) = state.tb1_common_handover(round)? else { return Ok(None) };
+            let Some(selected) = state.tb1_common_role_assignment(source)? else { return Ok(None) };
+            let Some(next) = generation::next_terms(terms) else { return Ok(None) };
+            if receipt.assignment != assignment || receipt.source_round != source
+                || selected.round != source || selected.freeze != assignment
+                || selected.block != decision.source || receipt.seats != selected.seats
+                || receipt.plan.suite != terms.next_suite || receipt.plan.rounds[2].freeze_policy != next.policy_root()
+                || borsh::to_vec(&receipt.opening)? != expected
+            {
+                return Ok(None);
+            }
+            return Ok(Some(next));
         }
         Ok(self.successor_for_assignment(state, assignment, terms)?.map(|(_, terms)| terms))
     }

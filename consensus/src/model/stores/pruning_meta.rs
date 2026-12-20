@@ -51,7 +51,16 @@ impl PruningMetaStores {
     }
 
     pub fn import_session(&self) -> StoreResult<PruningImportSessionStateV1> {
-        Ok(self.import_session_access.read().optional()?.unwrap_or_default())
+        if let Some(state) = self.import_session_access.read().optional()? {
+            return Ok(state);
+        }
+        // An absent import record is exactly epoch zero on a fresh or
+        // historical DB. Cache that logical value too: otherwise every UTXO
+        // page would issue two negative RocksDB reads. All changes require
+        // the exclusive metadata guard and replace this same cached item.
+        let state = PruningImportSessionStateV1::default();
+        self.import_session_access.cache_committed(state.clone());
+        Ok(state)
     }
 
     pub fn set_import_session(&mut self, batch: &mut WriteBatch, state: &PruningImportSessionStateV1) -> StoreResult<()> {
@@ -88,5 +97,35 @@ impl PruningMetaStores {
 
     pub fn is_in_transitional_ibd_state(&self) -> bool {
         !self.is_anticone_fully_synced() || !self.pruning_utxoset_stable_flag()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::pruning::PruningImportSessionV1;
+    use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+
+    #[test]
+    fn cached_empty_import_epoch_is_replaced_and_survives_store_reopen() {
+        let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let mut meta = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+        assert_eq!(meta.import_session().unwrap().epoch, 0);
+        assert_eq!(meta.import_session().unwrap().epoch, 0);
+        let point = BlockHash::from_u64_word(12);
+        for epoch in [1, 2] {
+            for active in [Some(PruningImportSessionV1 { point, epoch }), None] {
+                let mut batch = WriteBatch::default();
+                meta.set_import_session(&mut batch, &PruningImportSessionStateV1 { epoch, active, ..Default::default() }).unwrap();
+                meta.set_pruning_utxoset_stable_flag(&mut batch, active.is_none()).unwrap();
+                db.write(batch).unwrap();
+                let live = meta.import_session().unwrap();
+                assert_eq!((live.epoch, live.active), (epoch, active));
+                meta = PruningMetaStores::new(db.clone(), CachePolicy::Empty);
+                let reopened = meta.import_session().unwrap();
+                assert_eq!((reopened.epoch, reopened.active), (epoch, active));
+                assert_eq!(meta.try_pruning_utxoset_stable_flag().unwrap(), active.is_none());
+            }
+        }
     }
 }

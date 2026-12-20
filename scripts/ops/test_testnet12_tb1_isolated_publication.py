@@ -269,3 +269,110 @@ class RemovedJointTest(TestCase):
             review(observation)
         coins[1]['present'] = False
         self.assertFalse(review(observation)['resendAuthorized'])
+
+
+class SuccessorTest(TestCase):
+    def setUp(self):
+        from hashlib import blake2b, sha256
+        import testnet12_tb1_isolated_holders as h
+        self.manifest = b'MSKPDV02' + bytes(h.BOND_START-8) + b''.join(bytes([i+1])*h.KEY_WIDTH for i in range(16))
+        self.installed = dict(network='devnet-1', genesis='11'*64, manifestSha256=sha256(self.manifest).hexdigest(),
+                              build=dict(privateIntegrationConfig=True), shortCourtProfile=False, bondCount=8,
+                              premineTxid='22'*64, capacityPolicy=h.tb.ADOPTED_STAGE_POLICY_ID,
+                              tb1Generation=dict(rules=dict(genesis='11'*64)))
+        network = blake2b(struct.pack('<Q', 8)+b'devnet-1'+bytes.fromhex(self.installed['genesis']),
+                          key=b'misaka-palw/attempt-v2/network-domain/v1').digest()
+        old, new = bytes([51])*64, bytes([68])*64
+        selected = (7, 6, 0, 2)
+        seats, _ = h.roster(self.manifest, self.installed, dict.fromkeys(selected))
+        operators = {r['index']: bytes.fromhex(r['operator']) for r in seats}
+        packets = [(b'TB1KEY02'+network+new+operators[i]+bytes.fromhex(self.installed['premineTxid'])
+                    +struct.pack('<IB', i, j)).ljust(33964, b'\0') for j, i in enumerate(selected)]
+        opening = b''.join(struct.pack('<8Q', a, a+64, a+88, a+112, a+136, a+160, b, b+8)+bytes([2])*64
+                           for a, b in ((1231, 701), (1071, 709), (1483, 821))) + struct.pack('<2Q', 0, 368)
+
+        def role(a):
+            return sha3_512(b'MISAKA/TB1/testnet12/common-duty-round/v2'+a+struct.pack('<Q', 2)).digest()
+
+        packets.extend([b'TB1HCR01'+opening+bytes(4628*3), b'TB1CHO01'+role(old)+opening])
+        records = [dict(payload=p.hex(), selectedBlock=f'{i+10:0128x}', txid=f'{i+20:0128x}', blue=b, daa=b//2)
+                   for i, (p, b) in enumerate(zip(packets, (911, 912, 921, 922, 923, 1019)))]
+        nxt = dict(assignment=new.hex(), keysRegistered=4, serviceFromDaa=509, serviceUntilExclusive=877,
+                   derivedSchedule=sha3_512(b'MISAKA/TB1/common-role/rolling-schedule/v1'+opening).hexdigest())
+        prior = dict(generation=1, assignment=old.hex(), roleRound=role(old).hex(), roleDeadlineExclusiveDaa=485,
+                     stage='WaitingForService', successor=nxt)
+        self.generation = dict(generation=2, assignment=new.hex(), authority='77'*64, keysRegistered=4,
+                               startBlock=records[-1]['selectedBlock'], roleRound=role(new).hex(),
+                               roleDeadlineExclusiveDaa=829, stage='AwaitingRoleFreeze')
+        self.history = dict(predecessor=prior, records=records)
+
+    def proposal(self):
+        from testnet12_tb1_isolated_publication import successor_proposal
+        return successor_proposal(self.manifest, self.installed, self.generation, self.history)
+
+    def test_selected_order_and_schedule(self):
+        plan = self.proposal()
+        self.assertEqual([r['index'] for r in plan['seats']], [7, 6, 0, 2])
+        self.assertEqual(plan['rounds']['PANEL']['vssAndFreezeBlue'][4], 1207)
+        with self.assertRaises(ValueError):
+            inspect_publication(self.installed, self.generation, plan, {}, {}, {}, 1184, 592, 1000000)
+
+    def test_cannot_substitute_binding_opening_or_predecessor(self):
+        records = self.history['records']
+        for i, byte in [(0, 8), (1, 72), (2, 136), (3, 264), (2, 268), (4, 8), (5, 8), (5, 72)]:
+            wire = bytearray.fromhex(records[i]['payload'])
+            wire[byte] ^= 1
+            with self.subTest(i=i, byte=byte), patch.dict(records[i], payload=wire.hex()), self.assertRaises(ValueError):
+                self.proposal()
+
+    def test_activation_deadline_and_reorg(self):
+        records = self.history['records']
+        for row, changes in [(records[-2], dict(daa=485)), (records[-1], dict(daa=508)),
+                             (records[-1], dict(selectedBlock='55'*64)), (self.generation, dict(generation=3)),
+                             (self.history['predecessor']['successor'], dict(derivedSchedule='ab'*64))]:
+            with patch.dict(row, changes), self.assertRaises(ValueError):
+                self.proposal()
+
+    def test_successor_joint_pins_payer_window_and_unspent_shared_input(self):
+        from testnet12_tb1_isolated_publication import inspect_first_split_joint, inspect_successor_split_joint
+        self.installed.update(consensusParamsId='12'*32, consensusScheduleId='23'*32)
+        roots = [dict(transactionId='90'*64, index=i) for i in range(3)]
+        payer = '71'*64
+        script = '000076c440'+payer+'88a6'
+        plan = dict(entries=[dict(packet='isolated-role-split-v4.packet', outpoint='ordinary-policy')],
+                    genesis=self.installed['genesis'], maximum_fee_sompi=100)
+        terms = dict(genesis=plan['genesis'], consensus_params='12'*32, consensus_schedule='23'*32, version=1,
+                     payer=payer, change_recipient=payer, service_income=None, not_before_daa=140,
+                     expires_daa=900, authorized_sources=roots, maximum_fee_per_action_sompi=100)
+        plans = {7: (plan, terms), 6: (plan, dict(terms, authorized_sources=[
+            dict(transactionId='91'*64, index=i) for i in range(3)]))}
+        rows = [dict(outpoint=p, utxoEntry=dict(amount=10000, blockDaaScore=42, isCoinbase=False,
+                                                scriptPublicKey=script)) for p in roots]
+        tx = dict(subnetworkId='4b'+'00'*19, inputs=[dict(previousOutpoint=roots[2])],
+                  payload=b'TB1JRD02'.hex()+self.generation['assignment'],
+                  outputs=[dict(value=9900, scriptPublicKey=script)])
+
+        def check(blue=1367, daa=683, coins=rows):
+            return inspect_successor_split_joint(self.manifest, self.installed, self.generation, self.history,
+                                                 tx, plans, coins, blue, daa)
+
+        self.assertEqual(check(), dict(bond=7, seat=0, source=roots[2], feeSompi=100, changeSompi=9900))
+        with self.assertRaises(ValueError):
+            inspect_first_split_joint(self.installed, self.generation, self.proposal(), tx, plans, rows, 1367, 683)
+        for kw in [dict(blue=1366), dict(blue=1368), dict(blue=1390), dict(daa=701),
+                   dict(coins=rows[:2]), dict(coins=rows*2)]:
+            with self.subTest(kw=kw), self.assertRaises(ValueError):
+                check(**kw)
+        for obj, changes in [(tx['inputs'][0], dict(previousOutpoint=roots[0])), (tx['outputs'][0], dict(value=9899)),
+                             (terms, dict(expires_daa=683)), (self.history['records'][-1], dict(daa=508))]:
+            with patch.dict(obj, changes), self.assertRaises(ValueError):
+                check()
+
+
+    def test_successor_schedule_is_independent_of_absolute_generation(self):
+        original = self.proposal()
+        for previous in (4, 5, 6, 256, 10000):
+            with patch.dict(self.history['predecessor'], generation=previous), patch.dict(self.generation, generation=previous+1):
+                self.assertEqual(self.proposal(), original)
+        with patch.dict(self.history['predecessor'], generation=2**64-1), patch.dict(self.generation, generation=2**64):
+            self.assertRaises(ValueError, self.proposal)

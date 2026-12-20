@@ -85,9 +85,28 @@ fn check_peers(peers: &[SocketAddr; 4]) -> io::Result<()> {
 }
 
 impl CommonPeers {
+    // A standby may not yet know its seat. Check all possible routes before
+    // allowing a new binding. The directory never confers a ROLE seat.
+    fn check_standby(&self, local: Hash64) -> io::Result<()> {
+        let mut addresses = std::collections::BTreeSet::from([self.listen]);
+        for (&key, &address) in &self.endpoints {
+            let conflict = if key == local { address != self.listen } else { !addresses.insert(address) };
+            if address.port() == 0 || conflict {
+                return Err(io::Error::other("conflicting TB1 standby endpoints"));
+            }
+        }
+        if self.listen.port() == 0 || addresses.len() < 4 {
+            return Err(io::Error::other("incomplete TB1 standby endpoints"));
+        }
+        Ok(())
+    }
+
     fn route(&self, keys: &[[u8; 2592]; 4], local: &[u8]) -> io::Result<Option<(usize, [SocketAddr; 4])>> {
         use kaspa_consensus_core::palw_tb1::common_keys::channel_commitment;
         let Some(slot) = keys.iter().position(|key| key.as_slice() == local) else { return Ok(None) };
+        if keys.iter().enumerate().any(|(i, key)| keys[..i].contains(key)) {
+            return Err(io::Error::other("repeated operational key in selected TB1 seats"));
+        }
         let mut peers = [self.listen; 4];
         for (i, key) in keys.iter().enumerate().filter(|(i, _)| *i != slot) {
             peers[i] = *self.endpoints.get(&channel_commitment(key)).ok_or_else(|| io::Error::other("missing selected TB1 peer endpoint"))?;
@@ -99,10 +118,17 @@ impl CommonPeers {
 
 #[derive(Clone, Copy)]
 struct AssignmentStart {
+    activation: Hash64,
     assignment: Hash64,
     tip: Hash64,
     import_epoch: u64,
     observed: Instant,
+}
+
+impl AssignmentStart {
+    fn matches(self, assignment: Hash64, activation: Hash64, import_epoch: u64) -> bool {
+        self.assignment == assignment && self.activation == activation && self.import_epoch == import_epoch
+    }
 }
 
 /// Continuity of the first successful transfer on each directed route for one purpose.
@@ -147,6 +173,7 @@ pub(super) struct Exchange {
     fast_cycle: Option<fast_cycle::Worker>,
     minimal_review: Option<minimal_review::Worker>,
     resident_mining: Option<resident_mining::Worker>,
+    standby_ready: bool,
     duty_keys: Option<duty_keys::Worker>,
     deferred_duty: Option<duty_keys::deferred::Pending>,
     additional_successor: Option<AdditionalSuccessor>,
@@ -238,6 +265,22 @@ impl Exchange {
                 Ok(additional)
             }).transpose()?;
         let duty_keys = duty_keys::Worker::open(root, params)?;
+        let standby_ready = match duty_keys.as_ref().filter(|worker| worker.isolated_generation()) {
+            None => true,
+            Some(worker) => {
+                let checked = match &settings {
+                    Settings::Follow(peers) => peers.check_standby(worker.endpoint_id()),
+                    Settings::Pinned(_) => Err(io::Error::other("isolated standby needs rotating TB1 peers")),
+                };
+                if let Err(error) = &checked {
+                    // Existing signed packets and mining closes must still drain.
+                    kaspa_core::warn!("[palw-tb1-holder] fresh duty binding disabled: {error}");
+                } else {
+                    kaspa_core::info!("[palw-tb1-holder] standby listener bound policy={} listen={listen}", worker.id());
+                }
+                checked.is_ok()
+            }
+        };
         let v7 = duty_keys.as_ref().filter(|worker| worker.uses_v7_fee_pools()).map(|worker| worker.initial_fee_scope());
         let initial_fees = match &deferred_duty {
             Some(pending) => pending.has_initial_fee_entries()?,
@@ -257,6 +300,7 @@ impl Exchange {
             fast_cycle: fast_cycle::Worker::open(root, params)?,
             minimal_review: minimal_review::Worker::open(root, params)?,
             resident_mining: resident_mining::Worker::open(root, params)?,
+            standby_ready,
             duty_keys,
             deferred_duty,
             additional_successor,
@@ -293,14 +337,25 @@ impl Exchange {
         }))
     }
 
-    fn begin_assignment(&mut self, assignment: Hash64, tip: Hash64, import_epoch: u64) {
-        if self.current_assignment.is_some_and(|start| start.assignment == assignment) { return; }
-        self.current_assignment = Some(AssignmentStart { assignment, tip, import_epoch, observed: Instant::now() });
+    fn standby(&mut self) {
+        self.selected_seat = None;
         self.last_ballot_tip = None;
         self.ballot = None;
+    }
+
+    fn begin_assignment(&mut self, assignment: Hash64, activation: Hash64, tip: Hash64, import_epoch: u64, seat: usize) {
+        if self.selected_seat == Some(seat)
+            && self.current_assignment.is_some_and(|start| start.matches(assignment, activation, import_epoch)) {
+            return;
+        }
+        let interrupted = self.current_assignment.is_some_and(|start| start.assignment == assignment);
+        self.standby();
+        self.selected_seat = Some(seat);
+        self.current_assignment = Some(AssignmentStart { assignment, activation, tip, import_epoch, observed: Instant::now() });
+        self.vote_exchange = Default::default();
         self.routes = Default::default();
         self.done.fill(false);
-        self.transfer_history = Default::default();
+        self.transfer_history = [TransferHistory { last_tip: None, interrupted }; 3];
         self.ready_cuts = [[None; 4]; 3];
         self.released = [None; 3];
         self.common_public_cuts = Default::default();
@@ -544,6 +599,7 @@ impl Exchange {
             statement.verify_vote(&epoch.keys, seat, &bytes)?;
             bytes.to_vec()
         } else {
+            current()?;
             let sig = ml_dsa_87::sign(&key.signing_key, &statement.message(), DOMAIN, [0; 32])
                 .map_err(|_| io::Error::other("TB1 handover signing failed"))?;
             let mut vote = vec![seat as u8];
@@ -560,6 +616,7 @@ impl Exchange {
     fn tick(&mut self, native: &dyn ConsensusApi, timing: &mut Option<PollTiming>) -> io::Result<()> {
         let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
         if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported {
+            self.standby();
             return Ok(());
         }
         let tip = native.get_sink();
@@ -669,6 +726,10 @@ impl Exchange {
         }
         use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
         let active = native.palw_tb1_role_source(tip)?;
+        if !matches!(&active, Some(RoleSource::Common(epoch)) if self.current_assignment
+            .is_some_and(|start| start.matches(epoch.assignment, epoch.activated_at, status.epoch))) {
+            self.standby();
+        }
         let current = match &active { Some(RoleSource::Common(epoch)) => Some(epoch.assignment), _ => None };
         let head = native.get_header(tip).map_err(io::Error::other)?;
         if let Err(e) = self.relay_original_release(native, (tip, status.epoch), head.daa_score, current) {
@@ -685,6 +746,7 @@ impl Exchange {
             native.is_chain_ancestor_of(epoch.activated_at, native.finality_point()).map_err(io::Error::other)?
         };
         if !ready {
+            self.standby();
             return Ok(());
         }
         let key = ml_dsa_87::generate_key_pair(read_key(&self.root.join("common-87-keys/common-signing-87.seed"))?);
@@ -693,17 +755,27 @@ impl Exchange {
             Settings::Pinned(_) => return Ok(()),
             Settings::Follow(directory) => match directory.route(&epoch.keys, key.verification_key.as_slice())? {
                 Some(route) => route,
-                None => return Ok(()),
+                None => { self.standby(); return Ok(()); },
             },
         };
         if key.verification_key.as_slice() != epoch.keys[slot].as_slice() {
             return Err(io::Error::other("operational key differs from selected common duty"));
         }
-        self.begin_assignment(epoch.assignment, tip, status.epoch);
-        self.selected_seat = Some(slot);
+        if let Some(worker) = self.duty_keys.as_ref().filter(|worker| worker.isolated_generation())
+            && !worker.matches_operational_keys(&epoch.keys[slot], &epoch.channels[slot]) {
+            self.standby();
+            return Err(io::Error::other("selected TB1 seat differs from isolated custody keys"));
+        }
+        handover_votes::current(native, tip, status.epoch)?;
         let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common;
         common::prepare(&self.root, epoch, slot, &storage, head.blue_score, self.short_freeze_policy)?;
+        handover_votes::current(native, tip, status.epoch)?;
+        if self.selected_seat != Some(slot) && self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation()) {
+            kaspa_core::info!("[palw-tb1-holder] selected common duty prepared generation={} assignment={} activation={} seat={slot} tip={tip} import={}",
+                epoch.epoch_number, epoch.assignment, epoch.activated_at, status.epoch);
+        }
+        self.begin_assignment(epoch.assignment, epoch.activated_at, tip, status.epoch, slot);
         if epoch.uses_authenticated_policy(self.authenticated_policy)? && self.last_ballot_tip != Some((tip, status.epoch)) {
             self.ballot = None;
             match self.prepare_handover_vote(native, tip, status.epoch, epoch, slot, &key) {
@@ -997,6 +1069,46 @@ mod common_peer_tests {
     use kaspa_consensus_core::palw_tb1::common_keys::channel_commitment;
 
     #[test]
+    fn standby_routes_six_rotations_and_rejects_conflicting_endpoints() {
+        let keys: [[u8; 2592]; 8] = std::array::from_fn(|i| [(i + 1) as u8; 2592]);
+        let addresses: [SocketAddr; 8] = std::array::from_fn(|i| SocketAddr::from(([127, 0, 0, 1], 9100 + i as u16)));
+        for (i, key) in keys.iter().enumerate() {
+            let local = channel_commitment(key);
+            let mut directory = CommonPeers {
+                listen: addresses[i],
+                legacy_journal_slot: None,
+                endpoints: keys.iter().zip(addresses).map(|(key, addr)| (channel_commitment(key), addr)).collect(),
+            };
+            directory.check_standby(local).unwrap();
+            for generation in 0..=6 {
+                let seats: [usize; 4] = std::array::from_fn(|seat| (generation + seat) % keys.len());
+                let expected = seats.iter().position(|&candidate| candidate == i)
+                    .map(|seat| (seat, seats.map(|index| addresses[index])));
+                assert_eq!(directory.route(&seats.map(|index| keys[index]), key).unwrap(), expected);
+            }
+            assert!(directory.route(&[*key; 4], key).is_err());
+            directory.endpoints.insert(local, addresses[(i + 1) % keys.len()]);
+            assert!(directory.check_standby(local).is_err());
+            directory.endpoints.remove(&local);
+            directory.check_standby(local).unwrap();
+            directory.endpoints.insert(channel_commitment(&keys[(i + 1) % keys.len()]), directory.listen);
+            assert!(directory.check_standby(local).is_err());
+            directory.endpoints.clear();
+            assert!(directory.check_standby(local).is_err());
+        }
+    }
+
+    #[test]
+    fn same_assignment_requires_same_activation_and_import_epoch() {
+        let id = Hash64::from_u64_word;
+        let start = AssignmentStart { assignment: id(1), activation: id(2), tip: id(3), import_epoch: 4, observed: Instant::now() };
+        assert!(start.matches(id(1), id(2), 4));
+        assert!(!start.matches(id(1), id(5), 4));
+        assert!(!start.matches(id(1), id(2), 5));
+        assert!(!start.matches(id(6), id(2), 4));
+    }
+
+    #[test]
     fn selected_key_follows_seat_rotation_and_new_peer() {
         let keys = [[1; 2592], [2; 2592], [3; 2592], [4; 2592], [5; 2592]];
         let addresses = [9101, 9102, 9103, 9104, 9105].map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
@@ -1034,7 +1146,7 @@ mod route_tests {
     #[test]
     fn returning_to_the_original_branch_or_import_does_not_repair_a_sample() {
         let id = super::Hash64::from_u64_word;
-        let start = super::AssignmentStart { assignment: id(1), tip: id(2), import_epoch: 4, observed: super::Instant::now() };
+        let start = super::AssignmentStart { activation: id(3), assignment: id(1), tip: id(2), import_epoch: 4, observed: super::Instant::now() };
         for (epoch, same_branch) in [(4, false), (5, true), (4, true)] {
             let mut history = super::TransferHistory::default();
             history.record(start, id(3), 4, |from, to| (from, to) == (id(2), id(3)));

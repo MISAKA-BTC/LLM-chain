@@ -1,0 +1,195 @@
+"""Synthetic negative and wire-level tests. No captures, signing or network access."""
+from copy import deepcopy
+from hashlib import sha256, blake2b
+from pathlib import Path
+import json
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import testnet12_tb1_continuous_audit as audit
+
+
+def h(n):
+    return bytes([n]).hex()*64
+
+
+def sample():
+    source = dict(transactionId=h(8), index=3)
+    tx = dict(verboseData=dict(transactionId=h(9)), subnetworkId=audit.LIFECYCLE, payload='abcd',
+              inputs=[dict(previousOutpoint=source)])
+    blocks = []
+    for i, blue in enumerate((5, 7, 9), 1):
+        ids = [h(10+i)] + ([h(9)] if i == 2 else [])
+        blocks.append(dict(header=dict(hash=h(i), daaScore=4, blueScore=blue),
+                           verboseData=dict(hash=h(i), selectedParentHash=h(i-1), isChainBlock=True,
+                                            transactionIds=ids), transactions=[{}]+([tx] if i == 2 else [])))
+    accepted = [dict(acceptingBlockHash=h(i), acceptedTransactionIds=[h(9)] if i == 3 else [])
+                for i in (2, 3)]
+    return dict(blocks=blocks, acceptedTransactionIds=accepted)
+
+
+def grant():
+    parent = dict(genesis=h(1), payer=h(2), not_before_daa=3, expires_daa=9, maximum_actions=7,
+                  maximum_reserved_input_sompi=200)
+    child = dict(version=1, genesis=h(1), payer=h(2), operation_policy=h(3), duty_policy=h(4),
+                 not_before_daa=4, expires_daa=8, maximum_pending_actions=4,
+                 maximum_pending_input_sompi=70, protected_input_sompi=20)
+    def signed(terms):
+        return dict(terms=terms, verification_key_hex='01'*2592, signature_hex='03'*4627)
+    return dict(parent=signed(parent), continuation=signed(child))
+
+
+def journal(prefix):
+    raw = struct.pack('<64s64sI64sIBQQQ64sQQ', bytes.fromhex(h(5)), bytes.fromhex(h(7)),
+                      1, bytes.fromhex(h(8)), 3, 0, 2, 20, 600, bytes.fromhex(h(1)), 1, 4)
+    return dict(rawHex=raw.hex(), assignment=h(6), childHex=prefix+h(6)+h(5), txid=h(9))
+
+
+class ContinuousAuditTest(unittest.TestCase):
+    def test_no_public_or_self_declared_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'index.json'
+            for index, status in ((dict(unattended=False), 'REJECTED'),
+                                  (dict(unattended=True, success=True), 'INCOMPLETE'),
+                                  (dict(synthetic=True, success=True), 'REJECTED'),
+                                  (dict(schema='tb1-continuous-audit-v1', unattended=True), 'INCOMPLETE')):
+                raw = json.dumps(index).encode()
+                path.write_bytes(raw)
+                result = audit.audit(path, sha256(raw).hexdigest())
+                self.assertEqual(result['status'], status)
+                self.assertFalse(any(result[k] for k in ('publicAccepted', 'activated', 'signingAuthorized')))
+            self.assertEqual(audit.audit(path, '01'*32)['status'], 'REJECTED')
+            with patch.object(audit, 'review', return_value=dict(generations=6)):
+                result = audit.audit(path, sha256(raw).hexdigest())
+                self.assertEqual(result['status'], 'ISOLATED_CONSISTENCY_ONLY')
+                self.assertFalse(result['publicAccepted'])
+
+    def test_ambiguous_json_and_escape(self):
+        for raw in ('{"a":1,"a":2}', '{"a":1.5}', '{"a":NaN}'):
+            with self.assertRaises(ValueError):
+                audit.json_bytes(raw)
+        with self.assertRaises(ValueError):
+            audit.pinned(Path.cwd(), dict(file='../manual', sha256='01'*32))
+
+    def test_blue_gap_daa_plateau_and_pending(self):
+        chain = audit.Selected(sample())
+        self.assertEqual(chain.carrier(h(9)), (h(2), b'\xab\xcd'))
+        prefix = audit.mandate(grant(), h(1))[2]
+        record = audit.reservation(journal(prefix), prefix)
+        self.assertEqual(record['source'], (h(8), 3))
+        before = audit.exposure([record], chain, 7, 10)
+        after = audit.exposure([record], chain, 9, 10)
+        self.assertEqual(before, dict(pendingActions=1, pendingInputSompi=20, oldestPendingDaa=4,
+                                     confirmedFeesSompi=0, remainingLifetimeFeesSompi=8))
+        self.assertEqual(after, dict(pendingActions=0, pendingInputSompi=0, oldestPendingDaa=None,
+                                    confirmedFeesSompi=2, remainingLifetimeFeesSompi=8))
+
+    def test_double_spend_and_missing_scans(self):
+        view = sample()
+        body = view['blocks'][1]
+        other = deepcopy(body['transactions'][1])
+        other['verboseData']['transactionId'] = h(20)
+        body['transactions'].append(other)
+        body['verboseData']['transactionIds'].append(h(20))
+        view['acceptedTransactionIds'][1]['acceptedTransactionIds'].append(h(20))
+        with self.assertRaisesRegex(ValueError, 'double spend'):
+            audit.Selected(view)
+        view = sample()
+        view['acceptedTransactionIds'].pop()
+        with self.assertRaises(audit.Missing):
+            audit.Selected(view)
+        view = sample()
+        view['blocks'][2]['verboseData']['selectedParentHash'] = h(1)
+        with self.assertRaisesRegex(ValueError, 'gap'):
+            audit.Selected(view)
+
+    def test_continuation_borsh_and_parent(self):
+        holder = grant()
+        _, _, prefix = audit.mandate(holder, h(1))
+        body = bytes.fromhex('0100'+h(1)+h(2)+h(3)+h(4))+struct.pack('<QQIQQ', 4, 8, 4, 70, 20)
+        self.assertEqual(prefix, blake2b(b'MISAKA/TB1/isolated/continuation/v1'+body).hexdigest()+h(3)+h(4))
+        with self.assertRaisesRegex(ValueError, 'scope'):
+            audit.reservation(dict(journal(prefix), assignment=h(7)), prefix)
+        for change in (dict(not_before_daa=2), dict(expires_daa=10), dict(expires_daa=4),
+                       dict(maximum_pending_actions=8), dict(protected_input_sompi=70), dict(payer=h(5))):
+            with patch.dict(holder['continuation']['terms'], change), self.assertRaises(ValueError):
+                audit.mandate(holder, h(1))
+
+    def test_authority_ids_commit_original_horizon_and_sources(self):
+        core = dict(genesis=h(1), consensus_params='ab'*32, consensus_schedule='cd'*32,
+                    not_before_daa=10, expires_daa=50, drain_until_daa=80)
+        duty = dict(core, version=4, profile=h(2), initial_assignment=h(3), initial_authority=h(4),
+                    owner=h(5), worker=h(6), channels=[h(7), h(8), h(9)], maximum_successor_generations=6,
+                    maximum_bindings=6, maximum_signed_bytes=10**6, maximum_retained_bytes=10**7,
+                    maximum_role_exposure_sompi=400, maximum_service_until_daa=50, maximum_evidence_until_daa=80)
+        parent = dict(core, version=1, network=h(10), gc2_profile=None, fast_final_profile=None, payer=h(11),
+                      change_recipient=h(11), fee_plan=h(12), maximum_actions=40, maximum_fee_per_action_sompi=5,
+                      maximum_total_fees_sompi=200, maximum_reserved_input_sompi=1000,
+                      maximum_signed_bytes=10**6, maximum_retry_bytes=5*10**6, service_income=None,
+                      authorized_sources=[dict(transactionId=h(13), index=i) for i in range(3)],
+                      confirmed_change=dict(maximum_depth=12, maximum_outputs=18, maximum_total_sompi=600))
+        original = audit.authority_ids(duty, parent)
+        self.assertNotEqual(audit.authority_ids(dict(duty, maximum_evidence_until_daa=81), parent), original)
+        self.assertNotEqual(audit.authority_ids(duty, dict(parent, expires_daa=51)), original)
+        parent['authorized_sources'].reverse()
+        self.assertNotEqual(audit.authority_ids(duty, parent), original)
+
+    def test_repetition_needs_longer_and_bounded_replay(self):
+        trace = [dict(assignment=h(i)) for i in range(1, 7)]
+        limits = {i: grant()['continuation']['terms'] for i in range(8)}
+        rows = [dict(assignment=h(i), generation=i, releasableCount=0,
+                     pendingByBond=[dict(actions=1, sompi=10) for _ in range(8)]) for i in range(1, 8)]
+        audit.repetitions([rows[:6], rows], trace, limits)
+        with self.assertRaises(audit.Missing):
+            audit.repetitions([rows, rows], trace, limits)
+        with patch.dict(rows[-1], releasableCount=1), self.assertRaises(ValueError):
+            audit.repetitions([rows[:6], rows], trace, limits)
+        with patch.dict(rows[-1]['pendingByBond'][7], actions=5), self.assertRaises(ValueError):
+            audit.repetitions([rows[:6], rows], trace, limits)
+
+    def test_expiry_and_restart_keep_original(self):
+        holder = grant()
+        prefix = audit.mandate(holder, h(1))[2]
+        raw = journal(prefix)
+        holder.update(reservations=[raw], configSha256='a1'*32)
+        step = dict(reservation=raw, configSha256='a1'*32, newSignatures=[], releasedInputs=[],
+                    selectedTip=h(1), stateRoot=h(8), daa=4, importEpoch=1, bootId='a', isSynced=True,
+                    signedSha256='b2'*32, sentTxids=[])
+        event = dict(txid=h(9), p2pId='a', genesis=h(1), before=step, during=dict(step, isSynced=False),
+                     after=dict(step, bootId='b'))
+        def run(kind):
+            audit.incident(kind, event, audit.Selected(sample()), [], {'a': holder},
+                           {h(9): audit.reservation(raw, prefix)})
+        run('restart')
+        for change in (dict(bootId='a'), dict(stateRoot=h(7)), dict(releasedInputs=['r']),
+                       dict(newSignatures=['s']), dict(signedSha256='c3'*32)):
+            with patch.dict(event['after'], change), self.assertRaises(ValueError):
+                run('restart')
+        for name in ('during', 'after'):
+            event[name].update(daa=8, error='PolicyExpired')
+        run('expired')
+        with patch.dict(event['during'], daa=7), self.assertRaises(ValueError):
+            run('expired')
+
+    def test_release_and_certificate_quorums(self):
+        def batch(seats):
+            data = b'TB1REL03'+struct.pack('>I', len(seats))
+            for seat in seats:
+                message = struct.pack('>I', 64)+bytes.fromhex(h(1)+h(2)+h(3))+struct.pack('>II', seat, 3)
+                message += b''.join(struct.pack('>I', i)+bytes(66) for i in range(3))
+                data += struct.pack('>I', len(message))+message+b'\x01'*4627
+            return data
+        audit.check_batch(batch([0, 1, 2]), h(1))
+        for seats in ([0, 1], [0, 1, 1], [0, 2, 4]):
+            with self.assertRaises(ValueError):
+                audit.check_batch(batch(seats), h(1))
+        cert = b'TB1HCR01'+bytes(400)+b''.join(bytes([i])+b'\x01'*4627 for i in (0, 2, 3))
+        audit.check_votes(cert)
+        with self.assertRaises(ValueError):
+            audit.check_votes(cert[:-4628]+cert[-9256:-4628])
+
+
+if __name__ == '__main__':
+    unittest.main()

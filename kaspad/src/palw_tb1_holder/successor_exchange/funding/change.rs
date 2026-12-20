@@ -41,11 +41,15 @@ fn signed(root: &Path, action: Hash64) -> io::Result<Option<Transaction>> {
 impl Policy {
     /// Follow the restored, signed change journal. Output zero on a change
     /// transaction does not identify the original fee pool.
-    pub(super) fn from_seat_source(&self, mut point: TransactionOutpoint) -> io::Result<bool> {
+    pub(super) fn from_seat_source(&self, point: TransactionOutpoint) -> io::Result<bool> {
+        Ok(self.source_root(point)?.index == 0)
+    }
+
+    pub(super) fn source_root(&self, mut point: TransactionOutpoint) -> io::Result<TransactionOutpoint> {
         let bad = || invalid("invalid split ROLE funding ancestry");
         for _ in 0..=self.change.candidates.len() {
             if self.terms.authorized_sources.contains(&point) {
-                return Ok(point.index == 0);
+                return Ok(point);
             }
             let child = self.change.candidates.get(&(point.transaction_id, point.index)).ok_or_else(bad)?;
             let parent = self.reservations.get(&child.parent_action).ok_or_else(bad)?;
@@ -251,5 +255,48 @@ impl Policy {
             }
         }
         super::super::super::handover_votes::current(native, tip, epoch)
+    }
+}
+
+impl Policy {
+    /// A selected unspent change is evidence of its ancestors' payments,
+    /// not of the corresponding ROLE services. A vanished output alone is
+    /// never positive evidence. Rebuild even after a payment-only reorg.
+    pub(super) fn selected_payments(&self, native: &dyn ConsensusApi) -> io::Result<HashSet<Hash64>> {
+        let mut selected = HashSet::new();
+        let mut roots = HashSet::new();
+        for candidate in self.change.candidates.values() {
+            let Some(entry) = native.get_virtual_utxo_entry(candidate.point) else { continue };
+            if entry.is_coinbase
+                || entry.amount != candidate.amount
+                || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
+                    != Some(self.terms.change_recipient)
+            {
+                return Err(invalid("SigningStateUncertain: selected TB1 change differs"));
+            }
+            let mut child = candidate;
+            loop {
+                let parent = self.reservations.get(&child.parent_action).ok_or_else(|| invalid("missing TB1 change reservation"))?;
+                let [input] = parent.sources.as_slice() else { return Err(invalid("unexpected multi-input TB1 change")) };
+                if parent.binding != child.parent_binding
+                    || !selected.insert(parent.action)
+                    || native.get_virtual_utxo_entry(*input).is_some()
+                {
+                    return Err(invalid("SigningStateUncertain: contradictory TB1 payment ancestry"));
+                }
+                if self.terms.authorized_sources.contains(input) {
+                    if !roots.insert(*input) {
+                        return Err(invalid("two live TB1 change chains for one root"));
+                    }
+                    break;
+                }
+                child = self
+                    .change
+                    .candidates
+                    .get(&(input.transaction_id, input.index))
+                    .ok_or_else(|| invalid("unknown TB1 change ancestor"))?;
+            }
+        }
+        Ok(selected)
     }
 }

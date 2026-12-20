@@ -80,7 +80,7 @@
     "job_finished": "Same numerical worker return after numerical-result retention, before external signing in poll_inner; success/error or incomplete/panicked.",
     "inference_started": "Inside execution::run, after artifact/weights/input/executor and archive setup, immediately before the ordinary decoder loop.",
     "inference_finished": "After ordinary decoder result/count checks and unchanged-weights check, before target qualification and archive/numerical retention. The ordinary loop includes its existing trace/journal I/O; this is elapsed execution, not pure CPU time.",
-    "review": "Inside ReplayWorker closure directly around replay_selected_minimal_facts, including its normal artifact validation and full numerical replay. End outcome ok/mismatch/error/incomplete/panicked; not approval signing or native acceptance.",
+    "review": "Inside the bounded review task directly around replay_selected_minimal_facts, including its normal artifact validation and full numerical replay. End outcome ok/mismatch/error/incomplete/panicked; not approval signing or native acceptance.",
     "natural_trial_finished": "Observe the existing r.ticket_qualifies result once. Log winning and losing computed tickets. A source trial does not assert a native accepted/selected Original.",
     "cached_work": "No job/inference/natural-trial/review-start event is emitted by retained numerical/outcome/approval or finished replay cache reuse.",
     "attempt_id": "Unique telemetry session plus per-process actual worker instance. Retry/restart must not be collapsed into a new logical accepted offer. job_id remains accepted offer ID.",

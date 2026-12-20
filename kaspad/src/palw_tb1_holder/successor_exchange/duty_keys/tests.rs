@@ -357,3 +357,43 @@ fn ordinary_t12_changed_candidate_cannot_create_a_binding_intent() {
     assert!(source.intents.is_empty());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn six_successor_intents_restore_without_reopening_the_signed_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let reopen = || {
+        let mut source = ordinary_worker(dir.path());
+        let width = common_keys::SCHEDULE_PAYLOAD_LEN as u64;
+        source.terms.maximum_successor_generations = 6;
+        source.terms.maximum_bindings = 6;
+        source.terms.maximum_signed_bytes = 6 * width;
+        source.terms.maximum_retained_bytes = 12 * width;
+        source.id = source.terms.id().unwrap();
+        source.restore_intents().unwrap();
+        source
+    };
+    let rotation = |generation: u16| Intent {
+        parent_assignment: h(99 + u64::from(generation)),
+        parent_authority: h(199 + u64::from(generation)),
+        generation,
+        assignment: h(100 + u64::from(generation)),
+        seat: (generation % 4) as u8,
+        terms: Hash64::default(),
+        proposal: Vec::new(),
+    };
+    for generation in 1..=6 {
+        let next = rotation(generation);
+        let index = usize::from(generation - 1);
+        let mut current = reopen();
+        assert_eq!(current.intents.len(), index);
+        assert_eq!(current.reserve_intent(&next, 32_150).unwrap(), index);
+        let mut restored = reopen();
+        assert_eq!(restored.reserve_intent(&next, 32_150).unwrap(), index);
+        let conflict = Intent { seat: (next.seat + 1) % 4, ..next };
+        assert!(restored.reserve_intent(&conflict, 32_150).is_err());
+    }
+    let mut exhausted = reopen();
+    assert_eq!(exhausted.intents.len(), 6);
+    assert!(exhausted.reserve_intent(&rotation(7), 32_150).is_err());
+    assert!(exhausted.reserve_intent(&rotation(6), 33_100).is_err());
+}

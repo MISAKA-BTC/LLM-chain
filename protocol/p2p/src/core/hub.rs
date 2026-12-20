@@ -1,11 +1,13 @@
 use crate::{ConnectionInitializer, Peer, Router, common::ProtocolError, pb::KaspadMessage};
+use futures::StreamExt;
 use kaspa_core::{debug, info, warn};
 use parking_lot::RwLock;
 use std::{
     collections::{HashMap, hash_map::Entry::Occupied},
     sync::Arc,
 };
-use tokio::sync::mpsc::Receiver as MpscReceiver;
+use tokio::sync::mpsc::{Receiver as MpscReceiver, Sender as MpscSender};
+use tokio_stream::wrappers::ReceiverStream;
 
 use super::peer::PeerKey;
 use rand::prelude::IteratorRandom;
@@ -30,6 +32,46 @@ impl Hub {
         Self { peers: Arc::new(RwLock::new(HashMap::new())) }
     }
 
+    /// One bounded poller handles inbound VERSION/READY without occupying
+    /// the registry loop. Only established connections reach NewPeer.
+    pub(crate) fn start_handshakes(
+        incoming: MpscReceiver<Arc<Router>>,
+        hub: MpscSender<HubEvent>,
+        initializer: Arc<dyn ConnectionInitializer>,
+    ) {
+        tokio::spawn(async move {
+            ReceiverStream::new(incoming)
+                .for_each_concurrent(Self::HANDSHAKES, |router| {
+                    let initializer = initializer.clone();
+                    let hub = hub.clone();
+                    async move {
+                        match initializer.initialize_connection(router.clone()).await {
+                            Ok(()) => {
+                                hub.send(HubEvent::NewPeer(router)).await.expect("router keeps the hub alive");
+                            }
+                            Err(err) => {
+                                router.try_sending_reject_message(&err).await;
+                                router.close().await;
+                                match err {
+                                    ProtocolError::LoopbackConnection(_)
+                                    | ProtocolError::PeerAlreadyExists(_)
+                                    | ProtocolError::VersionMismatch(_, ..=6) => {
+                                        debug!("P2P, handshake failed for inbound peer {}: {}", router, err);
+                                    }
+                                    _ => {
+                                        warn!("P2P, handshake failed for inbound peer {}: {}", router, err);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+                .await;
+        });
+    }
+
+    pub(crate) const HANDSHAKES: usize = 2;
+
     /// Starts a loop for receiving central hub events from all peer routers. This mechanism is used for
     /// managing a collection of active peers and for supporting a broadcast operation.
     pub(crate) fn start_event_loop(self, mut hub_receiver: MpscReceiver<HubEvent>, initializer: Arc<dyn ConnectionInitializer>) {
@@ -37,41 +79,17 @@ impl Hub {
             while let Some(new_event) = hub_receiver.recv().await {
                 match new_event {
                     HubEvent::NewPeer(new_router) => {
-                        // If peer is outbound then connection initialization was already performed as part of the connect logic
-                        if new_router.is_outbound() {
-                            // The receive task can send PeerClosing before connect() queues NewPeer.
-                            // A late insertion would retain the closed router and its outgoing socket.
-                            // A close after this check is handled by the same serial event loop.
-                            if new_router.is_closed() {
-                                continue;
-                            }
-                            info!("P2P Connected to outgoing peer {} (outbound: {})", new_router, self.peers_query(true) + 1);
-                            self.insert_new_router(new_router, initializer.as_ref());
-                        } else {
-                            match initializer.initialize_connection(new_router.clone()).await {
-                                Ok(()) => {
-                                    info!("P2P Connected to incoming peer {} (inbound: {})", new_router, self.peers_query(false) + 1);
-                                    self.insert_new_router(new_router, initializer.as_ref());
-                                }
-                                Err(err) => {
-                                    new_router.try_sending_reject_message(&err).await;
-                                    // Ignoring the new router
-                                    new_router.close().await;
-
-                                    match err {
-                                        ProtocolError::LoopbackConnection(_)
-                                        | ProtocolError::PeerAlreadyExists(_)
-                                        | ProtocolError::VersionMismatch(_, ..=6) => {
-                                            // version 6 and below is prior crescendo, silencing logs on deprecated versions
-                                            debug!("P2P, handshake failed for inbound peer {}: {}", new_router, err);
-                                        }
-                                        _ => {
-                                            warn!("P2P, handshake failed for inbound peer {}: {}", new_router, err);
-                                        }
-                                    }
-                                }
-                            }
+                        // A receive task may have queued PeerClosing before either
+                        // direction completed initialization. The registry is serial.
+                        if new_router.is_closed() {
+                            continue;
                         }
+                        if new_router.is_outbound() {
+                            info!("P2P Connected to outgoing peer {} (outbound: {})", new_router, self.peers_query(true) + 1);
+                        } else {
+                            info!("P2P Connected to incoming peer {} (inbound: {})", new_router, self.peers_query(false) + 1);
+                        }
+                        self.insert_new_router(new_router, initializer.as_ref());
                     }
                     HubEvent::PeerClosing(router) => {
                         if let Occupied(entry) = self.peers.write().entry(router.key()) {
@@ -102,7 +120,9 @@ impl Hub {
                 if !old.is_closed() {
                     drop(peers);
                     warn!("P2P, Hub event loop, refusing duplicate key: {}", key);
-                    tokio::spawn(async move { new_router.close().await; });
+                    tokio::spawn(async move {
+                        new_router.close().await;
+                    });
                     return;
                 }
             }
@@ -118,7 +138,9 @@ impl Hub {
             }
             warn!("P2P, registration rejected for {}: {}", new_router, err);
             // close sends PeerClosing to this same loop, which might be full.
-            tokio::spawn(async move { new_router.close().await; });
+            tokio::spawn(async move {
+                new_router.close().await;
+            });
         }
     }
 

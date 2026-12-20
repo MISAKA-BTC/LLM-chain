@@ -46,13 +46,16 @@ def fixed_preview(receipt, point, boundary, baseline, identity, mode):
 def repeat_scores(rows, service, generations):
     deltas = [(b[1]-a[1], b[2]-a[2]) for a, b in pairwise(rows)]
     span = sum(y for _, y in deltas)
-    require(uint(generations) and 1 <= generations <= 4 and uint(service) and service > 0 and span > 0
+    require(uint(generations) and generations >= 1 and uint(service) and service > 0 and span > 0
             and all(uint(r[1]) and uint(r[2]) for r in rows)
             and all(x > 0 and y in (0, 1) for x, y in deltas), "invalid score cycle")
     trace = [(None, 0, 0, 0)]
     # The last coordinate is a position, not a time. Only presence of a
     # possible intake matters, never a synthetic wall-clock margin.
-    for _ in range(1 + (generations*service+span-1)//span):
+    cycles = 1 + (generations*service+span-1)//span
+    # Bound memory for a single offline replay, independent of protocol lifetime.
+    require(cycles * len(deltas) <= 1_000_000, "score replay exceeds local trace budget")
+    for _ in range(cycles):
         for b, d in deltas:
             trace.append((None, trace[-1][1]+b, trace[-1][2]+d, len(trace)))
     return trace, deltas, span

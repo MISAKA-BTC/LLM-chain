@@ -51,7 +51,10 @@ class GenerationTest(TestCase):
         trace = [(None, 0, 0, 0), (None, 2, 0, 1), (None, 4, 1, 2)]
         rounds = {p:dict(vssAndFreezeBlue=[1,2,3,4,5,6], releaseFromDaa=100) for p in g.PURPOSES}
         result = g.replay(trace, [False, False], rounds, 200, v, g.preview.inputs()[2], 16)
-        self.assertEqual(result["outcomes"], [{"missingCutByServiceEnd":2}, {}, {}, {}])
+        self.assertEqual(result["outcomes"], [{"missingCutByServiceEnd":2}] + [{}]*5)
+        for n in (4, 7, 12):
+            out = g.replay(trace, [False, False], rounds, 200, v, g.preview.inputs()[2], 16, generations=n)
+            self.assertEqual(out["outcomes"], [{"missingCutByServiceEnd":2}] + [{}]*(n-1))
 
     def test_unsigned_generation_review_checks_seats_and_both_paid_windows(self):
         v = dict(rules(), genesis=g.tb.GENESIS, activation_daa=40000)

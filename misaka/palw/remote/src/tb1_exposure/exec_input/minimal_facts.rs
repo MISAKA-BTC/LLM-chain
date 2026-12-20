@@ -54,12 +54,15 @@ pub fn poll(native:&dyn ConsensusApi,tip:Hash64,w:&FactsWorkV1,cursor:&mut Curso
             let q=PublicOpening{tree:TreeKind::Answer,index:cursor.index,tile:None};
             let Some((record,path))=acquire(native,tip,w.claim,h,Some(directory),q)? else{return Ok(Probe::Request(q))};
             let chosen=u32::from_le_bytes(record.as_slice().try_into().map_err(|_|invalid("invalid committed answer token"))?);
-            cursor.index=cursor.index.checked_add(1).ok_or_else(||invalid("answer probe cursor overflow"))?;
-            if Some(chosen)!=h.eos{return Ok(Probe::Waiting)}
+            let next=cursor.index.checked_add(1).ok_or_else(||invalid("answer probe cursor overflow"))?;
+            if Some(chosen)!=h.eos{cursor.index=next;return Ok(Probe::Waiting)}
             let mut opening=b"PALWEOS1".to_vec();headers(w,&mut opening);descriptor(w,&mut opening);
             opening.extend(u32::try_from(q.index).map_err(invalid)?.to_le_bytes());opening.extend(chosen.to_le_bytes());
             for x in path{opening.extend(x)}
-            prove(native,tip,w,WorkFactsEvidenceV1::InteriorEos{opening})
+            // An objective fault remains retryable until its selected record exists.
+            let result=prove(native,tip,w,WorkFactsEvidenceV1::InteriorEos{opening})?;
+            if !matches!(result,Probe::Proof(_)){cursor.index=next;}
+            Ok(result)
         },
         2=>{
             use kaspa_consensus_core::palw_qf1::{hex64_terminal::MAX_READOUT_OPENING_BYTES,hex64_tiles::greedy::DecisionLogits};

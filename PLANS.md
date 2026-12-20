@@ -5247,3 +5247,46 @@ gate218の終了1。14:42:57に空きRAM 8,555,257,856 Bで保護停止（8 GiB�
 
 - `ac42263dd6` [SmolLM2の公開4台](docs/evidence/palw/testnet12-fence-30835-rc1/lead-room-32945.json)。DAA 32,945はモデル枠0、Qwen2.5 A16 8Kも処理中5/5。第21期は33,520の実選択後に重み・予約・担保・報酬を再照会する。34,026は他モデルの重み不変の例で、固定した待機先ではない。通常Fenceの設定時期と分ける。
 - [隔離台帳](docs/maintenance/tb1-generation-1220.md)で初代4席から後継に継続できたのは2席。候補8件を保全し、Bond 4〜7の非初代向け委任・手数料出力・保管・通信・待機中の自動起動と、選出時のみ引き継ぐ経路を検査する。現台帳の手動補完を無人実証に数えない。公開24候補の対応状況も別に確認する。
+
+## Mainnet P0 独立処理の測定計画（2026-12-20）
+
+基準 d8958f7423206d943c6be9db3f6638ce3a269cbd、専用 codex/mainnet-parallelism。RFC-0001、ADR-0001、RFC-0020 parallel-acceptance。公開環境から分離。各行は実動待ち。
+
+|対象・通常入口|阻害条件・保護対象|原期限、再開と対照測定|
+|---|---|---|
+|TB1 HolderService::start|資料送信待ち、同一dutyの署名記録|選択親とimport世代を再確認、Blue/DAA内VSS開始・完了|
+|G14 minimal_review_vote|重い再実行、選出席と実行容量|原Claimの検証窓で別Claim完了、再起動後に再照合|
+|PANEL gc2_panel_gateway|遅い先頭、返信喪失、送信許可|原資料期限内の健全先保存、未達だけ再試行|
+|P2P Hub::broadcast_many|満杯peer、個別outgoing_route|接続世代別try_sendと健全先受信、再接続|
+|採掘 minimal_miner_vote|モデル飽和、Ticketと支払元|元Job窓、他モデル受付と親交代時の破棄|
+|Court publish_material|資料欠落、対の入力と保管|原反証期限、別案件の受理と復帰|
+|決済 native_settlement|未成熟債務、UTXOと発行予算|元成熟条件、別支払と再編後残高|
+|BFT local_mad2|未成立票、投票記録|案件別原期限、別決議と再読込|
+|市場 palw_validate/model_market|集中注文、資本と順位|元注文期限、別市場約定と再編後の正規順|
+|署名検証 tx_validation|大量入力、同一消費|受付時契約、逐次結果と棄却位置|
+|DB・同期 pruning_import_status|遅延、同期世代とjournal|再起動・reorg・Pruned IBD後に同一選択点の4台root、予約、義務、決済を照合|
+
+arm64 10 CPU 32 GiB、既存上限。事前固定した局所比較は逐次と候補で先頭遅延0/100ms、各5回、独立業務開始と全完了時間を測る。
+統合比較は各行同じ4台・同じ入力列と障害時刻で通常1組/秒、混雑4組/秒を60秒、開始10秒で先頭に100ms遅延、順序反転と切断を別試行。逐次・上限で各5回、残件ゼロまで測定。中央値でCPU時間、ピークCPU、ピークRSSの許容差各2%、送受信量、DB読書き、接続数・待機列上限、拒否・期限逸失の追加は0。総量と完了当たり、投入/拒否/完了/残件、最長待機、p95/p99、PALW処理量を記録。既定の誤差幅を超えて基準が揺れる場合は判定保留。局所比較だけで合格にしない。
+
+### 統合候補 055c00289b の検証結果
+
+[実測・テスト名と残件](docs/maintenance/parallel-1220.md)。隔離8台でBlue 1019、DAA 509に第2世代開始。複製からの復元2台と空DB同期2台で後継割当と172出力を確認。途中介入あり。4世代無人運転、変更前後の負荷、公開発効は未達。試験準備は[比較器](scripts/ops/mainnet_parallel_compare.md)、[台帳処理](docs/maintenance/parallel-ledger.md)、[接続・同期](docs/maintenance/parallel-p2p.md)を参照。
+
+### TB1無人6世代・第7世代準備 86432780fb
+
+[進捗と隔離版](docs/maintenance/parallel-1220.md)。入力は全候補の正規委任、固定Genesis、選択親、独立した支払入力。Holderで選出、鍵登録、署名前予約、VSS・Ready、認証、開始を追い、選択枝のEXEC・PANEL実受理を照合する。各席の署名原本、支払予約、釣銭、役務資料と原期限を再起動・再編・IBD後も再照合。初回から6世代と第7準備、未解決上限、解放可能残存ゼロ、二重起動・二重支出ゼロを同じ会期で検査。既存8台の手動診断は別の証跡。公開署名は保留。
+
+### 2026-12-20 公開Testnet12のSmolLM2有償Finalまで
+
+[6セッションの実施順・中断時の復元条件・合格証跡](docs/maintenance/testnet12-final-sessions.md) と [観測記録](docs/maintenance/testnet12-final-checkpoint.json)。S1は `8e6580f3fc` の隔離用MacノードとCLIで回帰・版照合済み。S2の8候補の役務鍵委任は隔離環境内で検証。費用・継続委任、6世代無人と第7準備、復元、実受理は未合格。20:03 JSTに公開4台の選択DAA 33,037、Blue 132,873、配賦境界33,520、初回復旧未使用を確認。新しいFenceの基準はS3で再取得する。
+
+S2の事前照合は `942bf1834b` のPython版。実CLIで8候補のv4署名・ROLE・保管・通信設定を確認。実装差分はPythonのみで、隔離実行物は `8e6580f3fc` を再利用。20:13の公開4台はDAA 33,041、Blue 132,881。保存領域の警告を受け、12月16日の未使用テスト実行物4本（misaka_cli、misaka、kaspa_rpc_service、kaspa_wallet_core）を生成記録・使用状況照合後に整理。論理550,839,328 B、直前の実空き24,405,336,064 B、直後24,525,668,352 B。12 GiBの停止基準を維持。
+
+S2の隔離DAA 142でTB1初回復旧、DAA 143〜146で4席の鍵登録を選択受理。同じ4台でBlue 301の役務原資128本と残高を照合。別の旧候補復旧回帰は9件合格・1件失敗。EVM試験の待機単位の修正は試験コードのみ。次の統合試験ビルドで `kaspa-consensus` のEVM有効版に含め、初回の正の発行、根拠喪失時の撤回、再起動と実pruned同期を実測する。旧候補の未実行分を合格に含めない。
+
+20:37 JSTの公開4台は選択DAA 33,051・Blue 132,901、初回復旧は未使用。20:40 JSTまでに隔離台帳の24通の委任と起動前の8台同期を照合。S2の現地記録は隔離会期 `tb1-trial-1220-QCNRCgxt/replay/stager/parallel/session2`。再開時は `drive.log`、`fleet/lock` とノードPID、`fleet/<実行番号>/begin.json` および `last.json`、各 `seat-setup/holder-*/` の原本と現在の選択枝を照合する。実行中の試験を重複起動しない。新規DB4台を含む起動前の同期と、運転中の再編・IBDは分けて判定する。
+
+S2の8台運転は実行番号 `1797766923776536000`。初期4席の3用途のVSS交換、Blue 466のPANEL Ready 16件を8台で照合。Blue 480で第1世代の途中。日程導出、未採用・取消・再編後の解放、6世代の連続性をこの部分結果で合格にしない。公開20:51 JSTは4台一致、選択DAA 33,056、Blue 132,911。新しいFenceと公開復旧は未実施。
+
+S2の同一会期で共同ReadyをBlue 627に収録、628で受理。8台の選択履歴と費用の[照合結果](docs/maintenance/testnet12-final-sessions.md)を記録。公開21:02 JSTはDAA 33,061、Blue 132,921で4台一致。配賦33,520まで459。公開更新・初回復旧なし。次の一括ビルドでは `2ae5f6e78c` の署名直前検査を含める。kaspadのaction_journal、split_role、continuation、常駐費用の回帰とkaspa-consensusのEVM再編復元試験を優先する。新候補の実走では今回と別の初回台帳を使い、会期間の成績は合算しない。

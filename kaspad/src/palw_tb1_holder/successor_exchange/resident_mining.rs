@@ -94,6 +94,20 @@ fn next_owned_offer<'a>(
     Ok(next.map(|(_, offer)| offer))
 }
 
+// Probe one claim with a private cursor. Only publish progress on a stable
+// parent. A missing opening cannot occupy a new slot before any work is done.
+fn poll_probe<T:Clone+Default>(
+    checks:&mut BTreeMap<Hash64,T>,claim:Hash64,
+    poll:impl FnOnce(&mut T)->io::Result<Probe>,
+    current:impl FnOnce()->io::Result<()>,
+)->io::Result<Probe>{
+    let mut next=checks.get(&claim).cloned().unwrap_or_default();
+    let result=poll(&mut next)?;
+    current()?;
+    if !matches!(result,Probe::Request(_)|Probe::Proof(_)){checks.insert(claim,next);}
+    Ok(result)
+}
+
 // The live page omits closed claims. Under saturation explicitly check one
 // cached probe per turn so a disappeared claim cannot pin the last slot.
 // This reclaims a local scan cursor only, never a payment or a Court pin.
@@ -356,8 +370,9 @@ impl Worker{
                         self.fault_checks.len())));
                 }
             }
-            let result=minimal_facts::poll(native,tip,&work,self.fault_checks.entry(claim).or_default(),&self.root)?;
-            handover_votes::current(native,tip,epoch)?;
+            let result=poll_probe(&mut self.fault_checks,claim,
+                |cursor|minimal_facts::poll(native,tip,&work,cursor,&self.root),
+                ||handover_votes::current(native,tip,epoch))?;
             let payloads=match result{
                 Probe::Proof(bytes)=>vec![bytes],
                 Probe::Request(q)=>{
@@ -500,6 +515,20 @@ impl Worker{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn failed_material_and_stale_parent_do_not_occupy_or_advance_another_claim() {
+        let h=Hash64::from_u64_word;
+        let mut checks=BTreeMap::from([(h(1),2u64)]);
+        let step=|c:&mut u64|{*c+=1;Ok(Probe::Waiting)};
+        assert!(poll_probe(&mut checks,h(1),step,||Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert!(poll_probe(&mut checks,h(2),|_|Err(io::ErrorKind::NotFound.into()),||Ok(())).is_err());
+        assert_eq!(checks, BTreeMap::from([(h(1),2)]));
+        poll_probe(&mut checks,h(1),|c|{*c+=1;Ok(Probe::Proof(vec![9]))},||Ok(())).unwrap();
+        assert_eq!(checks[&h(1)],2);
+        poll_probe(&mut checks,h(2),step,||Ok(())).unwrap();
+        assert_eq!(checks[&h(2)],1);
+    }
+
     #[test]
     fn objective_capacity_rechecks_one_retired_probe_and_keeps_live_work() {
         let h = Hash64::from_u64_word;

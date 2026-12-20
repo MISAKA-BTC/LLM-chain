@@ -2,6 +2,7 @@
 //! implicit adoption of a genesis or pre-existing market. Rolling clock rows
 //! leave the active set after the last auction, even when the book is empty.
 use super::*;
+use std::collections::btree_map::Entry;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
 pub use crate::palw_model_market_v1::moe3::auction::listing::Policy;
 use crate::palw_model_market_v1::moe3::auction::{
@@ -160,6 +161,9 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     }
     let mut closing = BTreeMap::new();
     let mut releases = Vec::new();
+    // Constant space for runs of concentrated orders. Discard before
+    // releases or any transition that could change the selected clock.
+    let mut prior_run: Option<(Hash64, Listing)> = None;
     for (i, ((_, k), raw)) in pending(&b.state).enumerate() {
         if i >= p.max_orders as usize {
             return Err(bad());
@@ -169,14 +173,26 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
         let model = row.0.0;
         if let Some(&(old, next)) = updates.get(&model) {
             if old.settled != next.settled {
-                let (book, who) = closing.entry(model).or_insert((restored(model, old, p)?, creator(row)));
+                // Restoration validates the same immutable listing and
+                // rules for every row of this market. Do it once per book.
+                let (book, who) = match closing.entry(model) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert((restored(model, old, p)?, creator(row))),
+                };
                 if *who != creator(row) {
                     return Err(bad());
                 }
                 restore_order(book, old, p, key, row)?;
             }
         } else {
-            let (c, _) = state(r, model, now)?.ok_or_else(bad)?;
+            let c = match prior_run {
+                Some((id, clock)) if id == model => clock,
+                _ => {
+                    let (clock, _) = state(r, model, now)?.ok_or_else(bad)?;
+                    prior_run = Some((model, clock));
+                    clock
+                }
+            };
             if slot(c) != CONTINUOUS || row.0.2 != CONTINUOUS {
                 return Err(bad());
             }
@@ -257,7 +273,10 @@ pub(super) fn snapshot(
             orders.push((key, continuous::resting(r, key, row)?));
             ranks += 1;
         } else {
-            let book = auctions.entry(model).or_insert(restored(model, c, p)?);
+            let book = match auctions.entry(model) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(restored(model, c, p)?),
+            };
             restore_order(book, c, p, key, row)?;
         }
     }

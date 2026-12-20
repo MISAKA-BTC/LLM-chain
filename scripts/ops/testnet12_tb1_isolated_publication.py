@@ -1,4 +1,4 @@
-"""Read-only checks on funded first-generation VSS and Ready observations.
+"""Read-only checks on funded isolated VSS and Ready observations.
 
 A template match is not selected acceptance. The caller supplies the native
 verified assignment, seats, schedule, selected phase cuts and confirmed inputs.
@@ -13,10 +13,15 @@ PURPOSES = ('EXEC', 'PANEL', 'ROLE')
 
 
 def inspect_publication(installed, generation, proposal, transaction, confirmed_by_bond, cuts, blue, daa, fee_cap):
+    require(tb.uint(generation['generation']) == 1, 'expected selected private initial duties')
+    return _inspect(installed, generation, proposal, transaction, confirmed_by_bond, cuts, blue, daa, fee_cap)
+
+
+def _inspect(installed, generation, proposal, transaction, confirmed_by_bond, cuts, blue, daa, fee_cap):
     require(installed['network'] == 'devnet-1' and installed['build']['privateIntegrationConfig'] is True
             and installed['shortCourtProfile'] is False and installed['genesis'] != tb.GENESIS
             and installed['tb1Generation']['rules']['genesis'] == installed['genesis']
-            and tb.uint(generation['generation']) == 1 and tb.uint(generation['keysRegistered']) == 4
+            and tb.uint(generation['keysRegistered']) == 4
             and generation['stage'] == 'AwaitingRoleFreeze', 'expected selected private initial duties')
     assignment = tb.digest(generation['assignment'], 64)
     require(any(assignment) and any(tb.digest(generation['authority'], 64)), 'empty assignment or authority')
@@ -71,9 +76,14 @@ def inspect_publication(installed, generation, proposal, transaction, confirmed_
 
 def check_ready_cut(views, generation, proposal, purpose, selected, cuts):
     """Recount an isolated four-peer Ready observation. Never infer joint PREPARED."""
+    require(tb.uint(generation['generation']) == 1, 'wrong initial duty')
+    return _check_ready(views, generation, proposal, purpose, selected, cuts)
+
+
+def _check_ready(views, generation, proposal, purpose, selected, cuts):
     require(len(views) == 4 and all(isolated.canonical(v) == isolated.canonical(views[0]) for v in views),
             'different Ready observations')
-    require(purpose in PURPOSES and tb.uint(generation['generation']) == 1
+    require(purpose in PURPOSES
             and tb.uint(generation['keysRegistered']) == 4, 'wrong initial duty')
     assignment = tb.digest(generation['assignment'], 64)
     ref = sha3_512(b'MISAKA/TB1/testnet12/common-duty-round/v2'+assignment
@@ -103,7 +113,7 @@ def check_ready_cut(views, generation, proposal, purpose, selected, cuts):
                 dealerQuorumMet=len(qualified) >= 3, jointPreparationConfirmed=False)
 
 
-def _observe(peers, manifest, installed, generation, proposal, purpose, joint_txid):
+def _observe(peers, manifest, installed, generation, proposal, purpose, joint_txid, *, history=None):
     """Pin native Ready reads to a single selected point and four stable imports."""
     from concurrent.futures import ThreadPoolExecutor
     from hashlib import sha256
@@ -118,10 +128,14 @@ def _observe(peers, manifest, installed, generation, proposal, purpose, joint_tx
     plan = manifest[PLAN_START:PLAN_START+PLAN_LEN]
     require(len(plan) == PLAN_LEN and tb.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', plan).hex()
             == installed['predecessorPlan'], 'wrong isolated bootstrap')
-    old_release, = struct.unpack_from('<Q', plan, 64+4*KEY_WIDTH+48)
-    body = tb.body_for(proposal, old_release, genesis=installed['genesis'], predecessor=installed['predecessorPlan'])
-    require(tb.hash_bytes(tb.COMMON_RECOVERY_CONTEXT, body).hex() == generation['assignment'],
-            'schedule differs from the original assignment')
+    if history is None:
+        require(tb.uint(generation['generation']) == 1, 'missing selected handover')
+        old_release, = struct.unpack_from('<Q', plan, 64+4*KEY_WIDTH+48)
+        body = tb.body_for(proposal, old_release, genesis=installed['genesis'], predecessor=installed['predecessorPlan'])
+        require(tb.hash_bytes(tb.COMMON_RECOVERY_CONTEXT, body).hex() == generation['assignment'],
+                'schedule differs from the original assignment')
+    else:
+        proposal = successor_proposal(manifest, installed, generation, history)
     purposes = (purpose,) if joint_txid is None else ('EXEC', 'PANEL')
     if joint_txid is not None:
         require(any(tb.digest(joint_txid, 64)), 'empty joint transaction ID')
@@ -145,6 +159,14 @@ def _observe(peers, manifest, installed, generation, proposal, purpose, joint_tx
                 and committee['selectedTip'] == first[2] and all(committee['selectedTipBlueScore'] >= proposal['rounds'][p]['vssAndFreezeBlue'][4] for p in purposes)
                 and all(active[k] == generation[k] for k in ('assignment', 'authority', 'generation', 'keysRegistered')),
                 'different generation or Ready cut not yet reached')
+        if history is not None:
+            for record in history['records']:
+                block = peer.call('getBlock', dict(hash=record['selectedBlock'], includeTransactions=True))['block']
+                header, meta = block['header'], block['verboseData']
+                require(meta['isChainBlock'] is True and header['hash'] == record['selectedBlock']
+                        and header['blueScore'] == record['blue'] and header['daaScore'] == record['daa']
+                        and meta['transactionIds'][1:] == [record['txid']] and len(block['transactions']) == 2
+                        and block['transactions'][1]['payload'] == record['payload'], 'handover history changed')
         rounds = {p: ready(peer, p) for p in purposes}
         joint = None
         if joint_txid is not None:
@@ -182,7 +204,7 @@ def _observe(peers, manifest, installed, generation, proposal, purpose, joint_tx
     common = dict(matchingPeers=4, selected=pin_data[2], blue=committee['selectedTipBlueScore'], daa=committee['nowDaa'])
     reports = {}
     for p, (report, cuts) in rounds.items():
-        result = check_ready_cut([s[2][p][0] for s in samples], generation, proposal, p, pin_data[2], cuts)
+        result = _check_ready([s[2][p][0] for s in samples], generation, proposal, p, pin_data[2], cuts)
         if joint is not None:
             require(result['dealerQuorumMet'], 'one service lacks quorum')
             check_retained_round(joint[p.lower()], report)
@@ -307,11 +329,27 @@ def inspect_first_split_joint(installed, generation, proposal, transaction, plan
     spends. Only original shared roots are expected before the first joint payment.
     Existing retries must be checked against their original reservation separately.
     """
+    require(tb.uint(generation['generation']) == 1, 'expected initial generation')
+    return _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa)
+
+
+def inspect_successor_split_joint(manifest, installed, generation, history, transaction, plans, selected_rows,
+                                  parent_blue, virtual_daa):
+    """Use the accepted successor roster and schedule with unspent shared roots only.
+
+    The caller checks the original signed plans and the absence of earlier joint
+    payments on the pinned branch. Reorg retries require separate reconciliation.
+    """
+    proposal = successor_proposal(manifest, installed, generation, history)
+    return _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa)
+
+
+def _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa):
     assignment = generation['assignment']
     require(installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
             and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
             and installed['tb1Generation']['rules']['genesis'] == installed['genesis']
-            and tb.uint(generation['generation']) == 1 and tb.uint(generation['keysRegistered']) == 4
+            and tb.uint(generation['keysRegistered']) == 4
             and generation['stage'] == 'AwaitingRoleFreeze' and any(tb.digest(assignment, 64))
             and transaction['subnetworkId'] == '4b'+'00'*19
             and transaction['payload'] == b'TB1JRD02'.hex()+assignment
@@ -354,3 +392,82 @@ def inspect_first_split_joint(installed, generation, proposal, transaction, plan
                                                       tb.uint(terms['maximum_fee_per_action_sompi'])),
             'wrong shared input or change')
     return dict(bond=bond, seat=elapsed % 4, source=source, feeSompi=fee, changeSompi=output['value'])
+
+
+def successor_proposal(manifest, installed, generation, history):
+    """Reconstruct the schedule from selected v4 private records, never from the initial proposal.
+
+    The node validates signatures. Callers must pin the records to the selected
+    branch. observe_successor does this again on all four peers.
+    """
+    from hashlib import blake2b, sha256
+    from testnet12_tb1_isolated_holders import roster
+
+    previous = history['predecessor']
+    next_duty = previous['successor']
+    require(installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
+            and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
+            and sha256(manifest).hexdigest() == installed['manifestSha256']
+            and 1 <= tb.uint(previous['generation'])
+            and tb.uint(generation['generation']) == previous['generation'] + 1
+            and tb.uint(next_duty['keysRegistered']) == tb.uint(generation['keysRegistered']) == 4
+            and generation['assignment'] == next_duty['assignment']
+            and previous['stage'] == 'WaitingForService', 'different successor or private profile')
+    assignment = tb.digest(generation['assignment'], 64)
+    prior = tb.digest(previous['assignment'], 64)
+    require(any(assignment) and any(prior) and prior != assignment
+            and any(tb.digest(generation['authority'], 64)), 'invalid successor identity')
+
+    def role(identity):
+        return sha3_512(b'MISAKA/TB1/testnet12/common-duty-round/v2'+identity+struct.pack('<Q', 2)).digest()
+
+    records = history['records']
+    require(len(records) == 6 and len({r['txid'] for r in records}) == 6
+            and len({r['selectedBlock'] for r in records}) == 6
+            and all(any(tb.digest(r[k], 64)) for r in records for k in ('txid', 'selectedBlock'))
+            and all(tb.uint(a['blue']) < tb.uint(b['blue']) and tb.uint(a['daa']) <= tb.uint(b['daa'])
+                    for a, b in zip(records, records[1:]))
+            and records[-1]['selectedBlock'] == generation['startBlock']
+            and records[-2]['daa'] < tb.uint(previous['roleDeadlineExclusiveDaa']) <= records[-1]['daa']
+            and tb.uint(next_duty['serviceFromDaa']) <= records[-1]['daa'] < tb.uint(next_duty['serviceUntilExclusive']),
+            'wrong selected handover history or deadline')
+    cert, start = (bytes.fromhex(r['payload']) for r in records[-2:])
+    opening = start[72:]
+    require(len(cert) == 408+3*4628 and cert[:8] == b'TB1HCR01' and cert[8:408] == opening
+            and len(opening) == 400 and start[:8] == b'TB1CHO01'
+            and start[8:72] == role(prior) and previous['roleRound'] == role(prior).hex()
+            and generation['roleRound'] == role(assignment).hex()
+            and sha3_512(b'MISAKA/TB1/common-role/rolling-schedule/v1'+opening).hexdigest() == next_duty['derivedSchedule'],
+            'different predecessor certificate or schedule')
+    network = blake2b(struct.pack('<Q', 8)+b'devnet-1'+tb.digest(installed['genesis'], 64),
+                      key=b'misaka-palw/attempt-v2/network-domain/v1').digest()
+    seats = {}
+    for record in records[:4]:
+        raw = bytes.fromhex(record['payload'])
+        require(len(raw) == 33964 and raw[:8] == b'TB1KEY02' and raw[8:72] == network and raw[72:136] == assignment
+                and raw[200:264].hex() == installed['premineTxid'] and raw[268] < 4 and raw[268] not in seats,
+                'different key binding or duplicate seat')
+        seats[raw[268]] = dict(operator=raw[136:200].hex(), transactionId=raw[200:264].hex(),
+                               index=struct.unpack_from('<I', raw, 264)[0])
+    ordered = [seats[i] for i in range(4)]
+    expected, _ = roster(manifest, installed, {s['index']: None for s in ordered})
+    require(sorted(ordered, key=lambda s: s['operator']) == expected, 'selected operator differs from genesis bond')
+    rounds = {}
+    for i, purpose in enumerate(PURPOSES):
+        scores = struct.unpack_from('<8Q', opening, i*128)
+        require(all(a < b for a, b in zip(scores[:5], scores[1:6]))
+                and records[-1]['blue'] + 2 <= scores[0] and records[-1]['daa'] < scores[6] < scores[7],
+                'invalid successor phase or service start')
+        rounds[purpose] = dict(vssAndFreezeBlue=list(scores[:6]), releaseFromDaa=scores[6],
+                               deadlineExclusiveDaa=scores[7], freezePolicy=opening[i*128+64:i*128+128].hex())
+    require(rounds['ROLE']['deadlineExclusiveDaa'] == generation['roleDeadlineExclusiveDaa'], 'ROLE deadline mismatch')
+    return dict(seats=ordered, rounds=rounds)
+
+
+def inspect_successor(manifest, installed, generation, history, transaction, confirmed_by_bond, cuts, blue, daa, fee_cap):
+    proposal = successor_proposal(manifest, installed, generation, history)
+    return _inspect(installed, generation, proposal, transaction, confirmed_by_bond, cuts, blue, daa, fee_cap)
+
+
+def observe_successor(peers, manifest, installed, generation, history, purpose, joint_txid=None):
+    return _observe(peers, manifest, installed, generation, None, purpose, joint_txid, history=history)

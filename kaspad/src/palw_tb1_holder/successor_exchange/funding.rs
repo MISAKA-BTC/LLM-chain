@@ -207,6 +207,9 @@ impl Fees {
         }
         let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&custody.join("ready-fee.seed"))?);
         let policy = autonomy_policy::Policy::open(journal, genesis, plan_id, &payer.verification_key)?;
+        if policy.as_ref().is_some_and(|p| p.has_continuation() && (!split_role || !p.supports_three_lanes())) {
+            return Err(invalid("TB1 continuation requires the isolated split fee token"));
+        }
         if split_role && !policy.as_ref().is_some_and(|p| p.has_split_sources()) {
             return Err(invalid("split ROLE requires contiguous outputs of one payer transaction and change authority"));
         }
@@ -639,7 +642,7 @@ impl Exchange {
             let tx = if let Some(previous) = saved {
                 action_journal::restore_group_member(&self.root, *action, binding, prepared, &previous[index])?
             } else {
-                action_journal::sign_once(&self.root,*action,binding,&format!("resident-group-member-{action}.borsh"),false,
+                action_journal::sign_reserved(&self.root,*action,binding,&format!("resident-group-member-{action}.borsh"),
                     prepared,&fees.payer,&all_unspent)?
             };
             if *class==SourceClass::NativeOriginalReservation{
@@ -689,7 +692,7 @@ impl Exchange {
             quote.input,&entry,quote.payer_key,quote.recipient,quote.service_sompi,quote.transaction_fee_sompi,quote.change_sompi,
             quote.envelope,cap,prepared.unsigned_transaction()))?;
         let action=policy.reserve(&self.root,&config.params,lease,&quote,&binding,&prepared,native.get_virtual_daa_score(),native,tip,epoch)?;
-        let tx=action_journal::sign_once(&self.root,action,&binding,&format!("minimal-review-payment-{action}.borsh"),false,
+        let tx=action_journal::sign_reserved(&self.root,action,&binding,&format!("minimal-review-payment-{action}.borsh"),
             &prepared,&fees.payer,||{
                 handover_votes::current(native,tip,epoch)?;
                 if spent(quote.input)||native.get_virtual_utxo_entry(quote.input).as_ref()!=Some(&entry)
@@ -725,7 +728,7 @@ impl Exchange {
             worker_policy,&packet,point,&entry,fees.cap,prepared.unsigned_transaction()))?;
         policy.reserve(&self.root,config,autonomy_policy::reservation(action,&binding,&[(point,entry.clone())],source_class,
             &prepared,tip,epoch,native.get_virtual_daa_score())?)?;
-        let tx=action_journal::sign_once(&self.root,action,&binding,&format!("minimal-review-funded-{action}.borsh"),false,
+        let tx=action_journal::sign_reserved(&self.root,action,&binding,&format!("minimal-review-funded-{action}.borsh"),
             &prepared,&fees.payer,||{
                 handover_votes::current(native,tip,epoch)?;
                 if spent(point)||native.get_virtual_utxo_entry(point).as_ref()!=Some(&entry)
@@ -796,12 +799,11 @@ impl Exchange {
                 native.get_virtual_daa_score(),
             )?,
         )?;
-        let tx = action_journal::sign_once(
+        let tx = action_journal::sign_reserved(
             &self.root,
             action,
             &binding,
             &format!("resident-cycle-lease-funded-{action}.borsh"),
-            false,
             &prepared,
             &fees.payer,
             || {
@@ -883,12 +885,11 @@ impl Exchange {
                 native.get_virtual_daa_score(),
             )?,
         )?;
-        let tx = action_journal::sign_once(
+        let tx = action_journal::sign_reserved(
             &self.root,
             action,
             &binding,
             &format!("resident-job-funded-{action}.borsh"),
-            false,
             &prepared,
             &fees.payer,
             || {
@@ -972,12 +973,11 @@ impl Exchange {
             native.get_virtual_daa_score(),
         )?;
         policy.reserve(&self.root, config, record)?;
-        let tx = action_journal::sign_once(
+        let tx = action_journal::sign_reserved(
             &self.root,
             action,
             &binding,
             &format!("resident-funded-{action}.borsh"),
-            false,
             &prepared,
             &fees.payer,
             || {
@@ -1040,7 +1040,13 @@ impl Exchange {
 
     // Dispatch is throttled by complete transaction bytes across all ROLE
     // scopes. Restarting or selecting another scope cannot reset this budget.
-    pub(in crate::palw_tb1_holder) fn reserve_funded_send(&self, tx: &Transaction, now_ms: u64) -> io::Result<SendPermit> {
+    pub(in crate::palw_tb1_holder) fn reserve_funded_send(&self, tx: &Transaction, now_ms: u64, daa: u64) -> io::Result<SendPermit> {
+        let additional = self.additional_successor.as_ref().and_then(|s| s.active.as_ref()).map(|(_, fees)| fees);
+        for fees in self.fees.iter().chain(additional) {
+            if let Some(policy) = &fees.policy {
+                policy.check_role_send(&fees.journal, tx, daa)?;
+            }
+        }
         action_journal::reserve_send(&self.root, tx, now_ms)
     }
 
