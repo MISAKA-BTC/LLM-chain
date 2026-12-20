@@ -171,7 +171,7 @@ RFCの番号を変えてもwire・署名domain・既存enum値・block/claim ID�
 | 13 | audit meshの追加当番：`palw_mesh_v1.rs`、`palw_mesh_fold_v1.rs`、`palw_panel/mesh.rs` | 専用当番・新規拘束・旧報酬sweepを`REMOVE` | 自由参加の監視、正規Court、客観的違反の立証報酬を`KEEP` |
 | 14 | Capped onboarding：旧model registry、`palw_onboarding_fold_v1.rs` | 試験採掘・追加席・準採用を作る経路を`REMOVE` | 登録artifactの技術互換検査とMAD2決定recordを`KEEP` |
 | 15 | interactive paid rounds V3：`palw_claim_interactive_v3.rs`、`palw_claim_challenge_fold_v2.rs`、SDK `claim_paid_v2.rs` | StageMessage/FundRound/LockRound/RoundReceiptと新規対話Finalを`REMOVE` | 旧enrollment・lock・原資・refundの完結を`HISTORY`。共有署名検査を`MOVE_SHARED` |
-| 16 | trap-or-nullと専用bounty：`palw_paid_claim_trap_v1.rs`、`palw_paid_claim_trap_fold_v1.rs` | 新規trap登録・deposit・抽選条件・専用報酬を`REMOVE` | 既受理deposit・held feeを元契約で清算。通常の不正反証・49/51回収を`KEEP` |
+| 16 | trap-or-nullと専用bounty：`palw_paid_claim_trap_v1.rs`、`palw_paid_claim_trap_fold_v1.rs` | 新規trap登録・deposit・抽選条件・専用報酬を`REMOVE` | 既受理deposit・held feeを元契約で清算。通常の不正反証・40/60回収を`KEEP` |
 | 17 | SWC1/CAD1等の追加抽選 | 新規の別consumer・追加credit・再当選を`REMOVE` | 共通仕事identity、一回会計、使用中の算術・符号化部品を保全 |
 | 18 | WorkBeacon・opt-in・seal-reveal：`palw_beacon_source_*`、`palw_claim_challenge_fold_v2.rs` | 新規の代替乱数source・専用役務・workerを`REMOVE` | 現行TB1・VSS・ML-KEM・公開復元を`KEEP`。旧releaseと資金義務は`HISTORY` |
 | 19 | MAS1全PASS自動採用：`palw_mas1.rs`、remote `tb1_exposure/qf1.rs` | 全PASSによる採用と常時不成立の旧NewMining入口を`REMOVE` | 現行技術互換・MAD2採否を`KEEP`。旧停止証明の型・domainは用途分離 |
@@ -245,7 +245,7 @@ GC2証明書に全TRACE・全モデル重みを添付させることを正常経
 監視者の直接取得、相手と対話しない自己完結した局所反証、Nodeの決定論的局所裁定を維持する。
 資料不足時の有界な公開要求と、公開資料Open/Part/Finishは、旧二者対話とは別機能として`KEEP`に分類する。
 独立した分割反証の保護容量を通常資料要求から隔離し、先着要求で元の反証権を失わせない。
-Court判定・個別実回収・49%立証報酬/51%burn・二重回収拒否を削除前後で照合する。
+Court判定・個別実回収・40%立証報酬/60%burn・二重回収拒否を削除前後で照合する。
 
 共通モデル資材はartifact root等の正規identityで共有し、参照中の別Claimがある間は削除しない。
 Claim固有TRACEは元Originalのcommitment、保持義務、期限、責任主体と結合する。
@@ -418,7 +418,7 @@ Header型、Borsh、binary serde、WRPC、P2P/RPC、独自import reader、native
 5. 正規経路から資料を取得し、攻撃fixtureの正解や秘密鍵を使わず完全再計算する。
 6. opening・局所反証を提出し、元Panelの同意なしでCourtが受理する。
 7. Miner・G14それぞれの元義務を判定し、実Bond残額を減らす。
-8. 発見報酬49%、burn51%、責任解除、未成熟原資の処分を全会計で確認する。
+8. 新版の発見報酬40%、burn60%、責任解除、未成熟原資の処分を全会計で確認する。最小単位で2と3に分割回収した場合、報酬増分は0と2、累計burnは3となる。発効境界前後の各100単位で旧版49/51・新版40/60を照合し、再編・再適用・IBDで支払総額と残余が一致すること。
 
 資料隠蔽・改変・一部欠落は別branchまたは別実行で試し、計算不正と供給義務違反を区別する。ROLE世代交代後の後参加検証者も含める。
 
@@ -437,7 +437,7 @@ Header型、Borsh、binary serde、WRPC、P2P/RPC、独自import reader、native
 | CT09 | 反証検閲・想定超過負荷 | 保証外を明示、未認証creditの解禁なし |
 | CT10 | 同じ不正を別立証者が再提出 | 二重回収・報酬の盗用なし |
 | CT11 | 正常受賞の完全成熟 | 診断フラグだけでなく実UTXOを一回支出 |
-| CT12 | 攻撃者への49%還流 | 純損失0.51Sのケースを経済評価へ反映 |
+| CT12 | 攻撃者への40%還流 | 純損失0.60Sのケースを経済評価へ反映 |
 | CT13 | Court中の別正常Claim | 正常採掘・認証・受賞を継続 |
 | CT14 | 回収/解放途中のcrash | 原子的復元と会計保存 |
 | CT15 | reorg、cold restore、pruned IBD | lot、receipt、権利、選択親、state root一致 |
@@ -515,7 +515,7 @@ VirtualState と GC2 sidecar は UTXO/PALW/EVM と同じ DB batch へ stage し�
 
 P2は明示採用した新規隔離manifestのversion=2、外部magic `MSKGC202`、全体ID domain `MISAKA/PALW/GC2/isolated-protocol-profile/v2` に限る。元のmanifest数量・上限・期限とdealer限定profile IDの導出を維持する。P1用の版1manifest・登録・未終端義務は元のbytesと署名で完結する。P2登録と元本・資源予約にはRFC-0011のP2規則を用いる。公開網の発効点や既存DBの移行時点はこの隔離契約から導出しない。
 
-For a P2 close, retain the original registration, native accepted enrollment locators, complete booked common pool, combined native stock/service and separate G14 and Gate C lot indices. Replay two valid threshold subsets with overlap through selected acceptance. Observe one stable work credit, the union of actual signers, signed position multiplicity and selected receipt identities. A timely public computational ruling must debit only those proven positions. Compare the cumulative 49 percent amount, burn, untouched bystanders, recovered source and restored journal across disconnect and restart. A late filing, forged vote, unfinished upload, or gossip-only subset supplies no such debit.
+For a P2 close, retain the original registration, native accepted enrollment locators, complete booked common pool, combined native stock/service and separate G14 and Gate C lot indices. Replay two valid threshold subsets with overlap through selected acceptance. Observe one stable work credit, the union of actual signers, signed position multiplicity and selected receipt identities. A timely public computational ruling must debit only those proven positions. Compare the cumulative amount at the original contract rate, burn, untouched bystanders, recovered source and restored journal across disconnect and restart. A late filing, forged vote, unfinished upload, or gossip-only subset supplies no such debit.
 
 An independent P2 replay worker uses the ordinary node option `--palw-tb1-custody-dir=<directory>`. In that directory, `gc2-panel-worker.json` contains `version` (2), `genesis`, `profile`, `panel`, `workerSeed`, and `model`. Supply the enrolled P2 panel ID and the real HEX64 TIR artifact path. For a continuous worker, substitute `workerActor` for `panel` using the public `workerActor` reported by P2 enrollment inspection. This selects the same enrolled signing identity across new registration IDs. Supply exactly one selector. The identities use the standard full-width hexadecimal encoding. The worker seed is the enrolled ML-DSA-87 signing seed in an owner-only regular file (raw 32 bytes or 64 hex digits). Relative paths resolve from the worker directory. Keep the seed and its sibling `gc2-positive-*.intent` and `.vote` files together on durable storage across restart and branch changes. Moving or cloning a seed into a different independent journal breaks the operator's non-equivocation guarantee.
 
@@ -601,7 +601,7 @@ DAA、blue、選択親辺数、壁時計を相互代用しない。採択済みp
 | GC2 | 共通Panelの両役務、同一ClaimのG14除外、定足数、資料、Bond、証明書、creditとfrontierの接続を確認する |
 | ROLE/TB1 | 既存Court予約を保ったまま、通常の後継ROLE計画・署名・release・certificate・発効が完結する |
 | 待機・期限 | 人数・資金・容量不足、資料欠落、期限不足で新規受付を保留し、既存義務を壊さず再開又は正規終端する |
-| 反証・回収 | G12の同一共謀Claimで第三者再実行、直接/分割証拠、両責任への実回収、49/51配分、二重回収拒否を確認する |
+| 反証・回収 | G12の同一共謀Claimで第三者再実行、直接/分割証拠、両責任への実回収、40/60配分、二重回収拒否を確認する |
 | 原資と返金 | 受賞原資、reservations、返金、未払い報酬、未消費権利が増殖・消失せず元契約どおり完結する |
 | 資料 | 共有資材、Claim別TRACE、公開要求、Court資料、保持・解放の上限と参照を確認する |
 | 障害と復旧 | 再起動、異常終了、遅延、分断・再合流、reorg、pruned/archival IBDから同じ状態を再現する |
@@ -698,7 +698,7 @@ T12のPQ化には§12.4の同一履歴継続を採用する。T13自体の移行
 -  [palw_security_certification_v1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_security_certification_v1.rs)、[palw_security_certification_fold_v1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_security_certification_fold_v1.rs)。旧Gate Cの抽選・承認・責任・公開待ち・取消し。
 -  [palw_fork_choice.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_fork_choice.rs)。frontier、safe weight、live total、hashの現行比較。
 -  [split_cases.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases.rs)、[split_filing.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_tb1/split_filing.rs)。累積used、active、断片費、完成時裁定。
--  [bmr1/qf1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_state_v2/bmr1/qf1.rs)。責任予約、回収、累積49%、解除索引。
+-  [bmr1/qf1.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_state_v2/bmr1/qf1.rs)。責任予約、回収、元契約の累積配分、解除索引。
 -  [RFC-0004](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/rfc/0004-fow1-execution-and-ticket.md)、[RFC-0013](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/rfc/0013-model-work-accounting.md)、[PRINCIPLES.md](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/docs/PRINCIPLES.md)。仕事・費用の区別、MWA1のPROPOSED状態、共通runtime方針。
 -  [common_role.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/consensus/core/src/palw_tb1/common_role.rs)、[tb1_exposure.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/misaka/palw/remote/src/tb1_exposure.rs)。候補・曝露journal。
 -  [eth_rpc.rs](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/kaspad/src/eth_rpc.rs)、[PLANS.md](sandbox:/workspace/scratch/d6d86c4a0975/review/LLM-chain-pre/PLANS.md)。確定表示と既存作業記録。PLANS記載を本RFCでの再実行結果とは扱わない。
@@ -929,7 +929,7 @@ Mainnet相当の規則で次の6項目を検証する。既受理の配賦、原
 
 各ケースで、健全な対照の通常送金、Jobと認証の進捗、停止理由・開始点・再開点、再開に必要な時間とDAAを記録する。全モデル停止を含む確定保留のケースでは、通常の検証試験で競合支払いの片方だけが確定し、再起動・reorg後も二重消費が発生しないことを確認する。
 
-事後Courtの試験では、Finalと責任確定を分離し、支出可能時期に[RFC-0015の経済成熟規則](0015-dag-blocks-and-settlement.md#11-事後court付き有償g14の受賞と経済成熟2026-12-05-採択公開未有効化)を適用する。[RFC-0012の経済評価](0012-bonds-budgets-and-slashing.md#gc2-経済評価)と照合し、実回収可能Bond B、成立確率の下限 p、別IDへの最大還流率 r（保守ケース49%）、不正報酬 R、市場等の追加利益 M を記録して `p × (1-r) × B > R+M` を評価する。複数Jobの未決lotが同じ元本を重複消費せず合計をカバーすることを確認する。この経済評価に必要な上限・下限が未確定なら抑止は未実証とし、DAG選択と二重支払い防止はG15及び既存の合意試験で独立に判定する。
+事後Courtの試験では、Finalと責任確定を分離し、支出可能時期に[RFC-0015の経済成熟規則](0015-dag-blocks-and-settlement.md#11-事後court付き有償g14の受賞と経済成熟2026-12-05-採択公開未有効化)を適用する。[RFC-0012の経済評価](0012-bonds-budgets-and-slashing.md#gc2-経済評価)と照合し、実回収可能Bond B、成立確率の下限 p、別IDへの最大還流率 r（保守ケース40%）、不正報酬 R、市場等の追加利益 M を記録して `p × (1-r) × B > R+M` を評価する。複数Jobの未決lotが同じ元本を重複消費せず合計をカバーすることを確認する。この経済評価に必要な上限・下限が未確定なら抑止は未実証とし、DAG選択と二重支払い防止はG15及び既存の合意試験で独立に判定する。
 
 
 <a id="palw-exec-tx-market-acceptance"></a>

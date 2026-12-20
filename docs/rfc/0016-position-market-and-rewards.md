@@ -96,7 +96,7 @@ FはBFT5%、PはPanel5%、AはMISAKA側LP20%、JはLP用POSITION購入20%、Dは
 
 各市場は `B_i=D_i+J_i` で購入し、その実予算比 `J_i/B_i` でLP数量を決める。個々のmodelで5%/5%をもう一度引かない。単一モデルの場合は添字を省略できる。global Cが正でも、あるmodelの `B_i=A_i=0` は起こり得る。このmodelはquote・除算より前にno-opとして扱い、receiptを作らない。0/0を評価せず、正の配分だけをdust検査する。
 
-Pの全額はPanel役務のMISAKA原資とする。元assignment、完全再実行承認、成熟、受取先、整数端数を版付き支払planに結ぶ。選出外の公開反証は個別Courtの49%枠から元offenceに結び付けて精算する。D内の採掘役割にはPOSITIONで支払い、P・Fの役務を重複計上しない。
+Pの全額はPanel役務のMISAKA原資とする。元assignment、完全再実行承認、成熟、受取先、整数端数を版付き支払planに結ぶ。選出外の公開反証は個別Courtの40%枠から元offenceに結び付けて精算する。D内の採掘役割にはPOSITIONで支払い、P・Fの役務を重複計上しない。
 
 Fは[RFC-0017](0017-model-stop-and-retirement.md)のBFT継続役務planでMISAKA配布する。未設定の受取資格・planをcallerが選べず、元の有限予約・期限・責任を満たしてから支払う。MainnetではFの確定済み権利と未設定分を分け、未設定分は元の期限・残余規則で一度だけ処理する。委員不在、plan未設定、受取遅延でも他の配分・次Jobを進める。再配分、追加発行、委員署名待ちによる全体保留を禁止する。
 
@@ -143,7 +143,7 @@ burn=\lfloor50G/1000\rfloor,
 
 購入はnetをcurveへ、売却はcurve算出grossをreal reserveから一度出して三項へ分ける。実reserve・旧seed制約を守り、virtualを現金化しない。直接POSITION移転にAMM feeを課さず、通常network fee・署名・nonce・allowance・lockを適用する。送金で登録者権、bond、claim責任、EXEC creditは移動しない。
 
-Courtによる個別不正の確定slashは、実回収MISAKAの49%を正規の選出内外の発見・立証者へ配り、残り51%をburnする。これはcoinbaseの検証報酬5%に加える別原資であり、BFT恒久廃止100%burnからの報酬ではない。受取資格と一回性はRFC-0017に従う。
+Courtによる個別不正の確定slashは、実回収MISAKAの40%を正規の選出内外の発見・立証者へ配り、残り60%をburnする。これはcoinbaseの検証報酬5%に加える別原資であり、BFT恒久廃止100%burnからの報酬ではない。受取資格と一回性はRFC-0017に従う。
 
 ## 7. 永久LPと恒久廃止の限定例外
 
@@ -243,7 +243,7 @@ RFC-0009の事後Court契約による正規Final・受賞は通常のMOE3決済�
 
 適用は、新しいGC2 owner署名が独立full profile内の版1失権規則と将来のfrom_daaを承諾し、その元Original受付と同じ遷移でimmutable contract-sourceを保存した契約だけとする。後から到達したDAA、旧registrationの包み直し、既存LockedAwardへのmarker追加による昇格を認めない。GC2 markerの読者は、full profile、署名対象登録、元Original、EXEC close・slot・reservationと原認証文脈を再照合する。marker不在は旧契約として扱い、矛盾したmarkerを旧契約へ降格して受け入れない。
 
-元Claimについて最初の正規Court反証が確定し、まだ経済成熟・市場執行されていない場合に限り、workerのPOSITION購入予算Dだけを失権burnする。単一modelの元AwardReceiptから `D = purchase - lp_cash` をchecked arithmeticで計算する。LP購入JとLP現金Aはそれぞれ元lp_cashであり、反証後も `J+A = 2*lp_cash` を元custodyへ残す。C=100、元fee等7なら、D=50だけを実元UTXOから引き、残額57（LP40、P5、F5、その他7）を保持する。責任bond回収、Courtの49%/51%配分、通常取引feeとは別原資であり混算しない。
+元Claimについて最初の正規Court反証が確定し、まだ経済成熟・市場執行されていない場合に限り、workerのPOSITION購入予算Dだけを失権burnする。単一modelの元AwardReceiptから `D = purchase - lp_cash` をchecked arithmeticで計算する。LP購入JとLP現金Aはそれぞれ元lp_cashであり、反証後も `J+A = 2*lp_cash` を元custodyへ残す。C=100、元fee等7なら、D=50だけを実元UTXOから引き、残額57（LP40、P5、F5、その他7）を保持する。責任bond回収、Courtの40%/60%配分、通常取引feeとは別原資であり混算しない。
 
 この処理は元AwardReceipt、LockedAward、IssuedFundingのbyte列を変更しない。新しいimmutable loss receiptが元市場注文の終端を示し、縮小quoteの作成、LP注文への付替え、worker POSITION発行、既発行POSITIONや確定済みreserveの逆仕訳を許可しない。G05の同じ親L/cursorから選ぶ一件だけが処理対象であり、新しく同候補にできたLをその場で失権・成熟させない。候補Court後に原資格を照合し、別carrier・duplicate・同じClaimの再訪ではDを再処分しない。
 

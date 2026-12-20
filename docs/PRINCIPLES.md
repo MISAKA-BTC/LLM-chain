@@ -73,7 +73,7 @@ testnet-12 の新規公開契約では全モデルの停止・解除に用途別
 
 MainnetではBFTの停止権を対象モデルの新規受付停止に限定する。T12の解除、BMR1の廃止決議、PQ専用暗号更新は対象profile限定で扱う。既受理契約の原期限・資産・責任と過去の正規決定は元規則で再生する。
 
-BMR1適用契約の恒久廃止は対象のactual reserve、登録責任lot、MINING lot、未確定mining報酬を規定scopeで100%burn/失効する。全Panel検証lotと正当な検証報酬を一括没収しない。個人不正はCourtで別に扱い、実回収MISAKAの49%を有資格の発見・立証者合計へ、残りをburnする。二重配分・自己slash報酬を認めない。[RFC-0012](rfc/0012-bonds-budgets-and-slashing.md)、[RFC-0017](rfc/0017-model-stop-and-retirement.md)。
+BMR1適用契約の恒久廃止は対象のactual reserve、登録責任lot、MINING lot、未確定mining報酬を規定scopeで100%burn/失効する。全Panel検証lotと正当な検証報酬を一括没収しない。個人不正はCourtで別に扱い、実回収MISAKAの40%を有資格の発見・立証者合計へ、残りをburnする。二重配分・自己slash報酬を認めない。[RFC-0012](rfc/0012-bonds-budgets-and-slashing.md)、[RFC-0017](rfc/0017-model-stop-and-retirement.md)。
 
 ## 6. claimから台帳へ
 
