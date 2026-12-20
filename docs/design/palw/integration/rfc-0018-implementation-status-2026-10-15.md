@@ -1,6 +1,6 @@
 # RFC-0018 実装状況 — 2026-10-15
 
-> **更新記録 (2026-10-31):** 以下の表は初回実装時の履歴である。DAG 幅 reader の接続、既存 gap の後続修正、現在のモデル別生成・遅延統合・再起動・replay 検証と現行 RPC driver の修正は [2026-10-31 の検証記録](../../../evidence/rfc/0018-parallel-dag-2026-10-31.md) を参照する。初回の「未 build / 未試験 / reader なし」を現在の実装状態として用いない。有効化と実プロセス受入は別に扱う。
+> **更新記録 (2026-10-31):** 以下の表は初回実装時の履歴である。DAG 幅 reader の接続、既存 gap の後続修正、現在のモデル別生成・遅延統合・再起動・replay 検証と現行 RPC driver の修正は [2026-10-31 の検証記録](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/rfc/0018-parallel-dag-2026-10-31.md) を参照する。初回の「未 build / 未試験 / reader なし」を現在の実装状態として用いない。有効化と実プロセス受入は別に扱う。
 
 [RFC-0018](../../../rfc/0011-gate-c-and-consensus-credit.md) の各項目を、規則・fence・コード位置・試験sourceへ対応させる。branch `integ/rfc0018-dag`。**build・test・実node試験はいずれも未実施であり、どの行もPASSではない。** 「実装(休眠)」は規則のコードが書かれ、fenceの下で既定では動かないこと、「試験source」は試験が書かれて未実行であることを意味する。
 

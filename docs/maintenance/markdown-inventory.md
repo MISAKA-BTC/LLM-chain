@@ -9,38 +9,54 @@
 
 ## 棚卸しの範囲
 
-基準commit `7461628a688fa38b0ebd4d3f9934898d3e48a3b8` のGit追跡Markdown 703件を列挙した。ルート直下とエージェント指示ファイルは対象外。分類は文書を読む目的を示す。個々の例の再実行、外部URLの疎通、公開有効化は今回の文書検査の対象外である。
+Gitで追跡するMarkdown全823件を、ルート直下・コンポーネント・同梱依存まで含めて各1回掲載する。分類は読む目的を示す。試験・計画・引き継ぎの記録には作業機にだけ保存した資料のパスもある。公開版の参加手順と配布物は[ノードの起動ガイド](../getting-started/run-node.md)で確認する。
+
+Markdown以外のファイルは[非Rustファイル索引](index_nonrust_files.py)、Rustの試験宣言は[Rust試験索引](index_test_conditions.py)から調べられる。[索引の更新・検査手順](README.md)。
 
 | 分類 | 件数 |
 | --- | ---: |
-| コンポーネント・ツール別資料 | 42 |
+| コンポーネント・ツール別資料 | 47 |
 | 分野別の補助資料 | 83 |
 | 参加・運用の入口 | 7 |
-| 同梱依存の資料 | 2 |
-| 版別の試験・計画・履歴 | 200 |
-| 版別の運用・設計資料 | 11 |
+| 参加・開発の入口と規約 | 9 |
+| 同梱依存の資料 | 5 |
+| 版別の試験・計画・履歴 | 289 |
+| 版別の運用・設計資料 | 12 |
 | 現行仕様・採否判断 | 41 |
-| 索引・状態・文書管理 | 16 |
+| 索引・状態・文書管理 | 17 |
+| 設計案・採択経緯（適用状態は担当RFCを参照） | 12 |
 | 設計補助・旧提案 | 301 |
 
-## 棚卸しで追加した文書
+## ルート直下 (26)
 
-基準commitの703件と下記の開発入口10件に加え、この索引、[Rust試験の契約](../devnet/palw-rust-test-contracts.md)、[有償ドリル・CIの合格条件](../../scripts/drills/PALW_TEST_ORACLES.md)が今回の追加分。計716件。過去の試験報告は取得時のprofile、commit、台帳を保持する。
-
-## 開発入口と規約（上表の集計外）
-
-- [AGENTS.md](../../AGENTS.md)
-- [AGENTS_PALW_ADDENDUM.md](../../AGENTS_PALW_ADDENDUM.md)
-- [CLAUDE.md](../../CLAUDE.md)
-- [GOALS.md](../../GOALS.md)
-- [PALW_TESTNET_GOAL.md](../../PALW_TESTNET_GOAL.md)
-- [PLANS.md](../../PLANS.md)
-- [README.md](../../README.md)
-- [CONTRIBUTING.md](../../CONTRIBUTING.md)
-- [SECURITY.md](../../SECURITY.md)
-- [docs/AGENTS.md](../../docs/AGENTS.md)
-
-上記10件を含め、基準commitのMarkdownは713件。本文書そのものと後から追加した台帳は作成commit以降の資料として扱う。
+| ファイル | 用途 |
+| --- | --- |
+| [AGENTS.md](../../AGENTS.md) | 参加・開発の入口と規約 |
+| [AGENTS_PALW_ADDENDUM.md](../../AGENTS_PALW_ADDENDUM.md) | 参加・開発の入口と規約 |
+| [CLAUDE.md](../../CLAUDE.md) | 参加・開発の入口と規約 |
+| [CONTRIBUTING.md](../../CONTRIBUTING.md) | 参加・開発の入口と規約 |
+| [CURSOR_HANDOFF.md](../../CURSOR_HANDOFF.md) | 版別の試験・計画・履歴 |
+| [GOAL.md](../../GOAL.md) | 版別の試験・計画・履歴 |
+| [GOALS.md](../../GOALS.md) | 参加・開発の入口と規約 |
+| [PALW_AUTONOMOUS_MINING_RFC_POLICY.md](../../PALW_AUTONOMOUS_MINING_RFC_POLICY.md) | 版別の試験・計画・履歴 |
+| [PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md](../../PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md) | 版別の試験・計画・履歴 |
+| [PALW_MINIMAL_GC2_COMPLETION_DECISIONS.ja.md](../../PALW_MINIMAL_GC2_COMPLETION_DECISIONS.ja.md) | 版別の試験・計画・履歴 |
+| [PALW_MINIMAL_GC2_FEE_SETTLEMENT_DECISION.ja.md](../../PALW_MINIMAL_GC2_FEE_SETTLEMENT_DECISION.ja.md) | 版別の試験・計画・履歴 |
+| [PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md](../../PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md) | 版別の試験・計画・履歴 |
+| [PALW_MINIMAL_GC2_WORKERS_IMPLEMENTATION.ja.md](../../PALW_MINIMAL_GC2_WORKERS_IMPLEMENTATION.ja.md) | 版別の試験・計画・履歴 |
+| [PALW_RFC_IMPLEMENTATION_HANDOFF.ja.md](../../PALW_RFC_IMPLEMENTATION_HANDOFF.ja.md) | 版別の試験・計画・履歴 |
+| [PALW_TESTNET_GOAL.md](../../PALW_TESTNET_GOAL.md) | 版別の試験・計画・履歴 |
+| [PLANS.md](../../PLANS.md) | 参加・開発の入口と規約 |
+| [PUBLIC_RELEASE_HANDOFF.ja.md](../../PUBLIC_RELEASE_HANDOFF.ja.md) | 版別の試験・計画・履歴 |
+| [PUBLIC_RELEASE_IMPLEMENTATION.ja.md](../../PUBLIC_RELEASE_IMPLEMENTATION.ja.md) | 版別の試験・計画・履歴 |
+| [PUBLIC_RELEASE_REMAINING.ja.md](../../PUBLIC_RELEASE_REMAINING.ja.md) | 版別の試験・計画・履歴 |
+| [README.md](../../README.md) | 参加・開発の入口と規約 |
+| [SECURITY.md](../../SECURITY.md) | 参加・開発の入口と規約 |
+| [T12_CODEX_HANDOFF.md](../../T12_CODEX_HANDOFF.md) | 版別の試験・計画・履歴 |
+| [T12_PENDING_PROTOCOL_DECISIONS.md](../../T12_PENDING_PROTOCOL_DECISIONS.md) | 版別の試験・計画・履歴 |
+| [T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md](../../T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md) | 版別の試験・計画・履歴 |
+| [T12_REMAINING_IMPLEMENTATION.ja.md](../../T12_REMAINING_IMPLEMENTATION.ja.md) | 版別の試験・計画・履歴 |
+| [T12_REWARD_FORFEITURE_PROPOSAL.md](../../T12_REWARD_FORFEITURE_PROPOSAL.md) | 版別の試験・計画・履歴 |
 
 ## .github (2)
 
@@ -82,10 +98,17 @@
 | [contrib/t12-drill-kit/legacy-005e5c5f/CHECKLIST.md](../../contrib/t12-drill-kit/legacy-005e5c5f/CHECKLIST.md) | コンポーネント・ツール別資料 |
 | [contrib/t12-monitor/README.md](../../contrib/t12-monitor/README.md) | コンポーネント・ツール別資料 |
 
-## docs (622)
+## deploy (1)
 
 | ファイル | 用途 |
 | --- | --- |
+| [deploy/systemd/misaka-dnsseeder-t12.md](../../deploy/systemd/misaka-dnsseeder-t12.md) | コンポーネント・ツール別資料 |
+
+## docs (669)
+
+| ファイル | 用途 |
+| --- | --- |
+| [docs/AGENTS.md](../AGENTS.md) | 参加・開発の入口と規約 |
 | [docs/INDEX.md](../INDEX.md) | 索引・状態・文書管理 |
 | [docs/PRINCIPLES.md](../PRINCIPLES.md) | 現行仕様・採否判断 |
 | [docs/README.md](../README.md) | 索引・状態・文書管理 |
@@ -503,13 +526,32 @@
 | [docs/design/serving/rfc1-serving-surface.md](../design/serving/rfc1-serving-surface.md) | 設計補助・旧提案 |
 | [docs/design/tools/README.md](../design/tools/README.md) | 設計補助・旧提案 |
 | [docs/design/tools/misaka-probe-dev-handoff-ja.md](../design/tools/misaka-probe-dev-handoff-ja.md) | 設計補助・旧提案 |
+| [docs/devnet/RDC_NATIVE_QUALIFICATION_20261210.ja.md](../devnet/RDC_NATIVE_QUALIFICATION_20261210.ja.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/RDC_REMAINING_WORK.ja.md](../devnet/RDC_REMAINING_WORK.ja.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/palw-autonomous-four.md](../devnet/palw-autonomous-four.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/palw-award-anchor-liability-analysis.md](../devnet/palw-award-anchor-liability-analysis.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/palw-public-model-changes.md](../devnet/palw-public-model-changes.md) | 版別の試験・計画・履歴 |
 | [docs/devnet/palw-release-readiness.md](../devnet/palw-release-readiness.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/palw-rust-test-contracts.md](../devnet/palw-rust-test-contracts.md) | 版別の試験・計画・履歴 |
 | [docs/devnet/palw-testnet-fleet.md](../devnet/palw-testnet-fleet.md) | 版別の試験・計画・履歴 |
 | [docs/devnet/palw-testnet-holder.md](../devnet/palw-testnet-holder.md) | 版別の試験・計画・履歴 |
 | [docs/devnet/palw-testnet-legacy-routes.md](../devnet/palw-testnet-legacy-routes.md) | 版別の試験・計画・履歴 |
 | [docs/devnet/palw-testnet-mad2.md](../devnet/palw-testnet-mad2.md) | 版別の試験・計画・履歴 |
 | [docs/devnet/palw-testnet-spec-audit.md](../devnet/palw-testnet-spec-audit.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/seven-model-autonomy.md](../devnet/seven-model-autonomy.md) | 版別の試験・計画・履歴 |
 | [docs/devnet/testnet-launch-execution-plan.md](../devnet/testnet-launch-execution-plan.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-cycle-dependencies.md](../devnet/testnet12-cycle-dependencies.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-dag-parallel.md](../devnet/testnet12-dag-parallel.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-exec-tx.md](../devnet/testnet12-exec-tx.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-integration-readiness.md](../devnet/testnet12-integration-readiness.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-lifecycle-contracts.md](../devnet/testnet12-lifecycle-contracts.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-linux-db-migration.md](../devnet/testnet12-linux-db-migration.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-model-throughput.md](../devnet/testnet12-model-throughput.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-next-codex-handoff.md](../devnet/testnet12-next-codex-handoff.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-public-capacity-evidence.md](../devnet/testnet12-public-capacity-evidence.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-release-remaining.md](../devnet/testnet12-release-remaining.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-resolution-and-release-plan.md](../devnet/testnet12-resolution-and-release-plan.md) | 版別の試験・計画・履歴 |
+| [docs/devnet/testnet12-role-v2-verification.md](../devnet/testnet12-role-v2-verification.md) | 版別の試験・計画・履歴 |
 | [docs/evidence/palw/accepted-declaration-atomic-commit-2026-11-11/README.md](../evidence/palw/accepted-declaration-atomic-commit-2026-11-11/README.md) | 版別の試験・計画・履歴 |
 | [docs/evidence/palw/batch-plain-output-consumers-2026-11-11/README.md](../evidence/palw/batch-plain-output-consumers-2026-11-11/README.md) | 版別の試験・計画・履歴 |
 | [docs/evidence/palw/batch-plain-output-paid-terminal-2026-11-11/README.md](../evidence/palw/batch-plain-output-paid-terminal-2026-11-11/README.md) | 版別の試験・計画・履歴 |
@@ -540,6 +582,7 @@
 | [docs/evidence/palw/studio-main-claim-2026-11-20/README.md](../evidence/palw/studio-main-claim-2026-11-20/README.md) | 版別の試験・計画・履歴 |
 | [docs/evidence/palw/studio-winning-receipt-2026-11-20/README.md](../evidence/palw/studio-winning-receipt-2026-11-20/README.md) | 版別の試験・計画・履歴 |
 | [docs/evidence/palw/tb1-moe2-native-2026-11-21/README.md](../evidence/palw/tb1-moe2-native-2026-11-21/README.md) | 版別の試験・計画・履歴 |
+| [docs/evidence/palw/testnet12-tb1-capacity-adoption-review.md](../evidence/palw/testnet12-tb1-capacity-adoption-review.md) | 版別の試験・計画・履歴 |
 | [docs/evidence/palw/tfo3-genesis-award-2026-11-24/s3-difficulty.md](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-difficulty.md) | 版別の試験・計画・履歴 |
 | [docs/evidence/palw/tfo3-native-pairing-2026-11-11/README.md](../evidence/palw/tfo3-native-pairing-2026-11-11/README.md) | 版別の試験・計画・履歴 |
 | [docs/evidence/palw/tfo3-native-pairing-2026-11-11/complete-profile-gaps.md](../evidence/palw/tfo3-native-pairing-2026-11-11/complete-profile-gaps.md) | 版別の試験・計画・履歴 |
@@ -573,6 +616,7 @@
 | [docs/evidence/palw/tokenizer-registration-mass-2026-11-11/README.md](../evidence/palw/tokenizer-registration-mass-2026-11-11/README.md) | 版別の試験・計画・履歴 |
 | [docs/evidence/palw/tokenizer-registration-native-candidate-2026-11-11/README.md](../evidence/palw/tokenizer-registration-native-candidate-2026-11-11/README.md) | 版別の試験・計画・履歴 |
 | [docs/evidence/palw/tokenizer-registration-physical-db-actual-2026-11-11/README.md](../evidence/palw/tokenizer-registration-physical-db-actual-2026-11-11/README.md) | 版別の試験・計画・履歴 |
+| [docs/evidence/pq-hardening-2026-12-03.md](../evidence/pq-hardening-2026-12-03.md) | 版別の試験・計画・履歴 |
 | [docs/getting-started/README.md](../getting-started/README.md) | 参加・運用の入口 |
 | [docs/getting-started/build.md](../getting-started/build.md) | 参加・運用の入口 |
 | [docs/getting-started/mining.md](../getting-started/mining.md) | 参加・運用の入口 |
@@ -601,9 +645,21 @@
 | [docs/guides/t12-participation-guide.md](../guides/t12-participation-guide.md) | 版別の運用・設計資料 |
 | [docs/maintenance/README.md](README.md) | 索引・状態・文書管理 |
 | [docs/maintenance/catalog.md](catalog.md) | 索引・状態・文書管理 |
+| [docs/maintenance/markdown-inventory.md](markdown-inventory.md) | 索引・状態・文書管理 |
 | [docs/maintenance/numbering.md](numbering.md) | 索引・状態・文書管理 |
 | [docs/maintenance/path-map.md](path-map.md) | 索引・状態・文書管理 |
 | [docs/maintenance/reorganization-summary.md](reorganization-summary.md) | 索引・状態・文書管理 |
+| [docs/maintenance/t12-pq-crypto-inventory.md](t12-pq-crypto-inventory.md) | 版別の試験・計画・履歴 |
+| [docs/maintenance/testnet12-feedback-1216.md](testnet12-feedback-1216.md) | 版別の試験・計画・履歴 |
+| [docs/maintenance/testnet12-independent-audit.md](testnet12-independent-audit.md) | 版別の試験・計画・履歴 |
+| [docs/maintenance/testnet12-mad2-first-1217.md](testnet12-mad2-first-1217.md) | 版別の試験・計画・履歴 |
+| [docs/maintenance/testnet12-palw-sessions-1218.md](testnet12-palw-sessions-1218.md) | 版別の試験・計画・履歴 |
+| [docs/maintenance/testnet12-pq-cut-30236.md](testnet12-pq-cut-30236.md) | 版別の試験・計画・履歴 |
+| [docs/maintenance/testnet12-pq-enrollment.md](testnet12-pq-enrollment.md) | 版別の試験・計画・履歴 |
+| [docs/maintenance/testnet12-pq-execution-1217.md](testnet12-pq-execution-1217.md) | 版別の試験・計画・履歴 |
+| [docs/maintenance/testnet12-public-cycles-1217.md](testnet12-public-cycles-1217.md) | 版別の試験・計画・履歴 |
+| [docs/maintenance/testnet12-release-checks-1216.md](testnet12-release-checks-1216.md) | 版別の試験・計画・履歴 |
+| [docs/maintenance/testnet12-sessions-1216.md](testnet12-sessions-1216.md) | 版別の試験・計画・履歴 |
 | [docs/operations/README.md](../operations/README.md) | 分野別の補助資料 |
 | [docs/operations/evm/README.md](../operations/evm/README.md) | 分野別の補助資料 |
 | [docs/operations/evm/connecting-ethereum-tooling.md](../operations/evm/connecting-ethereum-tooling.md) | 分野別の補助資料 |
@@ -615,6 +671,7 @@
 | [docs/operations/models/model-requests.md](../operations/models/model-requests.md) | 版別の運用・設計資料 |
 | [docs/operations/models/palw-add-a-model-runbook.md](../operations/models/palw-add-a-model-runbook.md) | 版別の運用・設計資料 |
 | [docs/operations/models/palw-model-onboarding-sdk.md](../operations/models/palw-model-onboarding-sdk.md) | 版別の運用・設計資料 |
+| [docs/operations/models/testnet12-smol-binding.md](../operations/models/testnet12-smol-binding.md) | 版別の運用・設計資料 |
 | [docs/operations/node/README.md](../operations/node/README.md) | 分野別の補助資料 |
 | [docs/operations/node/archival.md](../operations/node/archival.md) | 分野別の補助資料 |
 | [docs/operations/node/misaka-miner-address-check-ja.md](../operations/node/misaka-miner-address-check-ja.md) | 分野別の補助資料 |
@@ -680,6 +737,18 @@
 | [docs/rfc/MAPPING.md](../rfc/MAPPING.md) | 索引・状態・文書管理 |
 | [docs/rfc/README.md](../rfc/README.md) | 索引・状態・文書管理 |
 | [docs/rfc/TOPICS.md](../rfc/TOPICS.md) | 索引・状態・文書管理 |
+| [docs/rfc/proposals/RFC-600s-Final-Court6h.ja.md](../rfc/proposals/RFC-600s-Final-Court6h.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-Autonomous-Mining-Network.ja.md](../rfc/proposals/RFC-Autonomous-Mining-Network.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-Isolated-GC2-EXEC-Annex.ja.md](../rfc/proposals/RFC-Isolated-GC2-EXEC-Annex.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-Isolated-Market-External-Lock.ja.md](../rfc/proposals/RFC-Isolated-Market-External-Lock.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-Isolated-Market-LMC-Payout.ja.md](../rfc/proposals/RFC-Isolated-Market-LMC-Payout.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Fee-V1.ja.md](../rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Fee-V1.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Transport-V1.ja.md](../rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Transport-V1.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-Public-T12-GC2-Calendar.ja.md](../rfc/proposals/RFC-Public-T12-GC2-Calendar.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-Public-T12-Minimal-GC2-Activation.ja.md](../rfc/proposals/RFC-Public-T12-Minimal-GC2-Activation.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-Public-T12-Staged-Cutover.ja.md](../rfc/proposals/RFC-Public-T12-Staged-Cutover.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-T12-PQ-Precut-Inventory-V1.ja.md](../rfc/proposals/RFC-T12-PQ-Precut-Inventory-V1.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
+| [docs/rfc/proposals/RFC-T12-PQ-Recovery-Transport-V2.ja.md](../rfc/proposals/RFC-T12-PQ-Recovery-Transport-V2.ja.md) | 設計案・採択経緯（適用状態は担当RFCを参照） |
 | [docs/security/README.md](../security/README.md) | 分野別の補助資料 |
 | [docs/security/palw/palw-rc-threat-model.md](../security/palw/palw-rc-threat-model.md) | 分野別の補助資料 |
 | [docs/security/public-deployment-hardening.md](../security/public-deployment-hardening.md) | 分野別の補助資料 |
@@ -770,12 +839,55 @@
 | --- | --- |
 | [rpc/core/src/api/Extending RpcApi.md](../../rpc/core/src/api/Extending%20RpcApi.md) | コンポーネント・ツール別資料 |
 
-## scripts (3)
+## scripts (46)
 
 | ファイル | 用途 |
 | --- | --- |
 | [scripts/README.md](../../scripts/README.md) | コンポーネント・ツール別資料 |
+| [scripts/drills/PALW_TEST_ORACLES.md](../../scripts/drills/PALW_TEST_ORACLES.md) | コンポーネント・ツール別資料 |
+| [scripts/drills/isolated-resident-controller/CONTROL_INDEPENDENCE_BOUNDARY.ja.md](../../scripts/drills/isolated-resident-controller/CONTROL_INDEPENDENCE_BOUNDARY.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/PACKET_PATH_PROJECTION.ja.md](../../scripts/drills/isolated-resident-controller/PACKET_PATH_PROJECTION.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/README.ja.md](../../scripts/drills/isolated-resident-controller/README.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/acceptance/README.ja.md](../../scripts/drills/isolated-resident-controller/acceptance/README.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/activation/ACTIVATION_PLAN.ja.md](../../scripts/drills/isolated-resident-controller/activation/ACTIVATION_PLAN.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/fixed-candidate/README.ja.md](../../scripts/drills/isolated-resident-controller/fixed-candidate/README.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/registration-funding-repair-v2-evidence/batch_registration_v11/NATIVE_REGISTRATION_CONTINUATION_V11.ja.md](../../scripts/drills/isolated-resident-controller/registration-funding-repair-v2-evidence/batch_registration_v11/NATIVE_REGISTRATION_CONTINUATION_V11.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/registration-funding-repair-v2-evidence/registration_mass_audit_01/REGISTRATION_STORAGE_MASS_SOURCE_BOUNDARY.ja.md](../../scripts/drills/isolated-resident-controller/registration-funding-repair-v2-evidence/registration_mass_audit_01/REGISTRATION_STORAGE_MASS_SOURCE_BOUNDARY.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/registration-funding-repair-v2-evidence/registration_mass_repair_01/INDEPENDENT_REGISTRATION_REPAIR_FINAL_REVIEW_01.ja.md](../../scripts/drills/isolated-resident-controller/registration-funding-repair-v2-evidence/registration_mass_repair_01/INDEPENDENT_REGISTRATION_REPAIR_FINAL_REVIEW_01.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/registration-funding-repair-v2-evidence/registration_mass_repair_01/REGISTRATION_FUNDING_REPAIR_V2.ja.md](../../scripts/drills/isolated-resident-controller/registration-funding-repair-v2-evidence/registration_mass_repair_01/REGISTRATION_FUNDING_REPAIR_V2.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/retired-producer-recovery.ja.md](../../scripts/drills/isolated-resident-controller/retired-producer-recovery.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/BOUNDED_FEE_RUNNER_REVIEW_01.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/BOUNDED_FEE_RUNNER_REVIEW_01.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/CAPACITY_RETRY_LINEAGE_V1.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/CAPACITY_RETRY_LINEAGE_V1.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/FUTURE_COHORT_NATIVE_SEQUENCE_V2.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/FUTURE_COHORT_NATIVE_SEQUENCE_V2.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/INDEPENDENT_CAPACITY_RETRY_LINEAGE_REVIEW_01.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/INDEPENDENT_CAPACITY_RETRY_LINEAGE_REVIEW_01.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/INDEPENDENT_READ_RETRY_REVIEW_01.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/INDEPENDENT_READ_RETRY_REVIEW_01.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/NATIVE_FEE_PENDING_V3.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/NATIVE_FEE_PENDING_V3.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/NATIVE_PRODUCER_V9.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/NATIVE_PRODUCER_V9.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/NATIVE_REPLACEMENT_RESERVE_V10.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/NATIVE_REPLACEMENT_RESERVE_V10.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/README.batch-reserve-v10-source-only.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/README.batch-reserve-v10-source-only.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/README.capacity-lineage-source-only.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/README.capacity-lineage-source-only.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/README.gc2-integration.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/README.gc2-integration.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/README.native-pending-v3-result.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/README.native-pending-v3-result.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/README.native-producer-v9-result.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/README.native-producer-v9-result.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/README.worker-recovery-integration.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/README.worker-recovery-integration.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/RETIREMENT_WALLET_RESERVATIONS_V2.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/RETIREMENT_WALLET_RESERVATIONS_V2.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/native-gc2-worker-integration-v1.md](../../scripts/drills/isolated-resident-controller/same-claim/native-gc2-worker-integration-v1.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/review-sources/batch-reserve-v10/batch_reserve_v10/INDEPENDENT_REVIEW_01.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/review-sources/batch-reserve-v10/batch_reserve_v10/INDEPENDENT_REVIEW_01.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/review-sources/batch-reserve-v10/batch_reserve_v10/NATIVE_REPLACEMENT_RESERVE_V10.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/review-sources/batch-reserve-v10/batch_reserve_v10/NATIVE_REPLACEMENT_RESERVE_V10.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/FIRST_GEN6_KEY06_GUIDE.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/FIRST_GEN6_KEY06_GUIDE.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/INDEPENDENT_FIRST_GEN6_KEY06_REVIEW_01.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/INDEPENDENT_FIRST_GEN6_KEY06_REVIEW_01.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/FUTURE_GC2_PRODUCER_V1.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/FUTURE_GC2_PRODUCER_V1.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/INDEPENDENT_FUNCTION_GRAPH_REVIEW_01.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/INDEPENDENT_FUNCTION_GRAPH_REVIEW_01.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/review-sources/key06-authority-v2/workspace/downstream_p2_audit_01/key06_primary_authority_v2_01/INDEPENDENT_KEY06_AUTHORITY_V2_REVIEW_01.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/review-sources/key06-authority-v2/workspace/downstream_p2_audit_01/key06_primary_authority_v2_01/INDEPENDENT_KEY06_AUTHORITY_V2_REVIEW_01.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/review-sources/key06-authority-v2/workspace/downstream_p2_audit_01/key06_primary_authority_v2_01/KEY06_AUTHORITY_V2.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/review-sources/key06-authority-v2/workspace/downstream_p2_audit_01/key06_primary_authority_v2_01/KEY06_AUTHORITY_V2.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/review-sources/retirement-wallet-v2/INDEPENDENT_RETIREMENT_PREFLIGHT_V2_REVIEW_01.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/review-sources/retirement-wallet-v2/INDEPENDENT_RETIREMENT_PREFLIGHT_V2_REVIEW_01.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/same-claim/review-sources/retirement-wallet-v2/RETIREMENT_WALLET_RESERVATIONS_V2.ja.md](../../scripts/drills/isolated-resident-controller/same-claim/review-sources/retirement-wallet-v2/RETIREMENT_WALLET_RESERVATIONS_V2.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/setup/README.combined-runtime-integration.ja.md](../../scripts/drills/isolated-resident-controller/setup/README.combined-runtime-integration.ja.md) | 版別の試験・計画・履歴 |
+| [scripts/drills/isolated-resident-controller/setup/README.ja.md](../../scripts/drills/isolated-resident-controller/setup/README.ja.md) | 版別の試験・計画・履歴 |
 | [scripts/drills/payload_load/README.md](../../scripts/drills/payload_load/README.md) | コンポーネント・ツール別資料 |
+| [scripts/drills/tb1_default_schedule.md](../../scripts/drills/tb1_default_schedule.md) | コンポーネント・ツール別資料 |
+| [scripts/drills/tb1_recovery_signing.md](../../scripts/drills/tb1_recovery_signing.md) | コンポーネント・ツール別資料 |
+| [scripts/drills/testnet_rfc_qualification.md](../../scripts/drills/testnet_rfc_qualification.md) | コンポーネント・ツール別資料 |
 | [scripts/models/README.md](../../scripts/models/README.md) | コンポーネント・ツール別資料 |
 
 ## testing (9)
@@ -799,10 +911,13 @@
 | [tools/drills/tir/README.md](../../tools/drills/tir/README.md) | コンポーネント・ツール別資料 |
 | [tools/tokenizer-registration-probe/README.md](../../tools/tokenizer-registration-probe/README.md) | コンポーネント・ツール別資料 |
 
-## vendor (2)
+## vendor (5)
 
 | ファイル | 用途 |
 | --- | --- |
+| [vendor/libcrux-platform/CHANGELOG.md](../../vendor/libcrux-platform/CHANGELOG.md) | 同梱依存の資料 |
+| [vendor/libcrux-platform/README.compat.md](../../vendor/libcrux-platform/README.compat.md) | 同梱依存の資料 |
+| [vendor/libcrux-platform/Readme.md](../../vendor/libcrux-platform/Readme.md) | 同梱依存の資料 |
 | [vendor/tonic/MISAKA-DECODE-MEMORY.md](../../vendor/tonic/MISAKA-DECODE-MEMORY.md) | 同梱依存の資料 |
 | [vendor/tonic/README.md](../../vendor/tonic/README.md) | 同梱依存の資料 |
 

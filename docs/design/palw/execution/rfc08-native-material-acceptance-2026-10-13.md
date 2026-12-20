@@ -70,7 +70,7 @@ and run remains pending. Formatting and diff checks passed.
 
 The EVM/private-integration consensus build succeeded in 16m23s. The three-case native selection then terminated
 after 2495.04 seconds: the funded-Final/DB-reopen/public-conviction control and the actual reorg/reapplication control
-passed; the positive-fund control failed. [The complete failed command log](../../../evidence/palw/design-records/rfc08-native-final-2026-10-13-failed.log)
+passed; the positive-fund control failed. [The complete failed command log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc08-native-final-2026-10-13-failed.log)
 is preserved. No full positive settlement or post-payment material PASS is assigned to this run.
 
 The positive case reached its two native Finals and passed the new unknown-payment material/Consensus API checks.
@@ -110,15 +110,15 @@ The first core command compiled successfully in 9m05s but its new test failed be
 the private fixture retained the numeric probe's B rate of one while increasing its capital unit to 100 million.
 Ten units of that bond therefore had only ten block units, below one whole block's required one million. Native
 attempt admission correctly refused the underfunded fixture and the subsequent Panel bind found no claim.
-[The failed core log](../../../evidence/palw/design-records/rfc08-paid-material-core-fixture-failure-2026-10-13.log) is retained. The fixture now fixes
+[The failed core log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc08-paid-material-core-fixture-failure-2026-10-13.log) is retained. The fixture now fixes
 its B rate and open-claim ceiling to the same adequate pre-genesis mechanics values as the native control. The
 production material guard is unchanged. Fresh execution remains required; the failed fixture is not a guard PASS.
 
 The corrected command terminated successfully: fresh build 7m53s, one focused test passed in 0.06s. It used the existing
 node target, jobs2, debug0, `CARGO_INCREMENTAL=1` and `evm,private-integration-config,legacy-secp256k1`, with `--lib`.
-[The passing core log](../../../evidence/palw/design-records/rfc08-paid-material-core-pass-2026-10-13.log) retains the exact test and executable.
-That same fresh executable then passed [90 EXEC-fold cases](../../../evidence/palw/design-records/rfc08-paid-material-exec-regressions-2026-10-13.log)
-with one existing ignored resource case, and [64 budget cases](../../../evidence/palw/design-records/rfc08-paid-material-budget-regressions-2026-10-13.log)
+[The passing core log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc08-paid-material-core-pass-2026-10-13.log) retains the exact test and executable.
+That same fresh executable then passed [90 EXEC-fold cases](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc08-paid-material-exec-regressions-2026-10-13.log)
+with one existing ignored resource case, and [64 budget cases](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc08-paid-material-budget-regressions-2026-10-13.log)
 with none ignored. The focused case is included in those 90, not an additional independent case. These runs cover the
 new paid-material admission/restore guard and existing no-contract accounting/recovery controls; the actual ML-DSA
 provider/native carrier control still requires the root's later consensus build/run.

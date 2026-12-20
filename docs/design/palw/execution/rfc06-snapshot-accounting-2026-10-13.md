@@ -29,8 +29,8 @@ matches actual serialization. Numerical controls cover the exact cap and one-byt
 excess, extra empty declarations, 1,024 empty headers, zero state, integer overflow
 and impossible Borsh lengths without allocating a near-cap buffer.
 
-[Raw results](../../../evidence/palw/design-records/rfc06-snapshot-accounting-2026-10-13-tests.log) and
-[source/executable/dependency hashes](../../../evidence/palw/design-records/rfc06-snapshot-accounting-2026-10-13.json)
+[Raw results](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-snapshot-accounting-2026-10-13-tests.log) and
+[source/executable/dependency hashes](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-snapshot-accounting-2026-10-13.json)
 are retained. Full sender/requester flow type checking awaits the integrated node
 build; these module tests are not a genuine multiprocess pruned-network result.
 

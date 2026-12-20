@@ -1,7 +1,7 @@
 # Testnet12 リリース情報
 
 - [公開ノード用の配布物・起動設定・識別子](../../getting-started/run-node.md)
-- [次回の段階的発効と保留条件](release-notes-pending.md)
+- [配布版・発効の履歴と当時の保留条件](release-notes-pending.md)
 - [移行・復元手順](release-process.md)
 - [Mainnet公開条件](mainnet-readiness.md)
 

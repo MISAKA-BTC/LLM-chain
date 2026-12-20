@@ -118,7 +118,7 @@ The pipeline fixture now targets A5 `30f3fd23e4db6d494d4f511a2addad5e736df851`
 changes are not merged by this A7 fixture update. Rust typechecking and runtime
 verification await the accepted full candidate; historical PASS evidence does
 not cover this source change.
-The current [source-ready handoff](../../handoff/positive-court/A7-entitlement-source-ready-2026-11-01.md)
+The current [source-ready handoff](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/handoff/positive-court/A7-entitlement-source-ready-2026-11-01.md)
 supersedes the retained, historical pending-patch note for application status.
 
 Existing primary rights are an explicit private oracle for the original seven

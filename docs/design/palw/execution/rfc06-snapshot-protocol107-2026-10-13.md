@@ -48,8 +48,8 @@ compressed canonical equality/filtering, negotiation/caps, nonce/point/profile
 binding, CRC/truncate/bomb/trailing-stream/exact-length refusals, and a genuine
 multi-chunk compressed resume on an independently reconstructed identical peer.
 A changed nonce refuses that resume. These are codec/consumer unit controls, not
-actual multi-process network acceptance. [Raw results](../../../evidence/palw/design-records/rfc06-snapshot-protocol107-2026-10-13-tests.log)
-and [source/executable/library hashes](../../../evidence/palw/design-records/rfc06-snapshot-protocol107-2026-10-13.json)
+actual multi-process network acceptance. [Raw results](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-snapshot-protocol107-2026-10-13-tests.log)
+and [source/executable/library hashes](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-snapshot-protocol107-2026-10-13.json)
 are retained. Full requester/server/proto flow type checking awaits the matching
 node build.
 

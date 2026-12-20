@@ -11,8 +11,8 @@
 指示書更新時の確定HEADは `78277650f034f2a1416306b3da741dde10f78b82`。監査snapshotの判定と、その後の個別進展を区別する。以下を既存成果として引き継ぎ、再実装しない。
 
 - `bc2217cc6`：Legacy court ingress事前予約の実装・検証。
-- `4890b70dd`：[native claim/court membershipの予約所有権](../../../evidence/rfc/0006-native-claim-court-membership-owner-2026-10-25.md)。局所24テストPASS。
-- `a4973592d`：[署名provider→実checker→資金付きnative challenge](../../../evidence/rfc/0007-signed-provider-native-funded-challenge-2026-10-25.md)。局所21親テストPASS。独立sourceやpaid Final承認の成立を意味しない。
+- `4890b70dd`：[native claim/court membershipの予約所有権](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/rfc/0006-native-claim-court-membership-owner-2026-10-25.md)。局所24テストPASS。
+- `a4973592d`：[署名provider→実checker→資金付きnative challenge](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/rfc/0007-signed-provider-native-funded-challenge-2026-10-25.md)。局所21親テストPASS。独立sourceやpaid Final承認の成立を意味しない。
 
 開始時に再確認すべき進行中作業は、GDN held-answer認証workspace、mesh一回決済の失敗原子性、paid-check authorityのtyped Resource伝播、normal-source typed読取draft、公開履歴collectorのbaseline照合。これらの未コミット差分を受入済みと数えず、既存担当と所有権を調整する。特に実行中ビルドが参照するRustは編集しない。
 

@@ -58,7 +58,7 @@ DAA 3438 の通知期限を通過し、DAA 3439 で3ピアが claim `9d08847f…
 
 生成を止め、3台それぞれの保存済みデータベースを同一バイナリで開き直した。3ピアとも同じ DAA 3616 の先端に復帰し、元の claim、Final、Gate C 認証、抽選ブロック、未消費 21/21 を読み戻した。[再起動後の3ピアの状態](draw-restart.json)
 
-同じ claim の row 0・tile 0 に対する公開回答を3ピアの取引本体と照合した。登録済みの開示者の鍵で署名を検証し、登録された TIR program を補って元の trace root と execution root に対する局所開示を検証できた。各 root を一つずつゼロに置換すると同じ検査がそれぞれ拒否した。[署名済み回答](court-answer.bin)・[固定したチェーン状態](draw-state.borsh.zst)
+同じ claim の row 0・tile 0 に対する公開回答を3ピアの取引本体と照合した。登録済みの開示者の鍵で署名を検証し、登録された TIR program を補って元の trace root と execution root に対する局所開示を検証できた。各 root を一つずつゼロに置換すると同じ検査がそれぞれ拒否した。[署名済み回答](court-answer.bin)・[固定したチェーン状態](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/studio-winning-receipt-2026-11-20/draw-state.borsh.zst)
 
 リポジトリのルートから次のコマンドで読み取りを再検査できる。
 

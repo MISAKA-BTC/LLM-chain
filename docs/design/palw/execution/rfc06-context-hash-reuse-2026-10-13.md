@@ -34,16 +34,16 @@ latency, worst court cost, resource acceptance or approved fees.
 
 The helper was compiled with `rustc --edition=2024 -C opt-level=2 --test` against
 existing compiled consensus-core and hashes rlibs in the shared node target, avoiding
-another full target. [Machine evidence](../../../evidence/palw/design-records/rfc06-context-hash-reuse-2026-10-13.json)
+another full target. [Machine evidence](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-context-hash-reuse-2026-10-13.json)
 records every changed Rust source, canonical source, executable and linked-library
-SHA256, plus [ordinary results](../../../evidence/palw/design-records/rfc06-context-hash-reuse-2026-10-13-tests.log)
+SHA256, plus [ordinary results](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-context-hash-reuse-2026-10-13-tests.log)
 and the three raw measurement logs. A narrow Cargo build encountered a different
 core feature graph and was stopped rather than allocating another large core variant.
 The integrated BASE0 library subsequently compiled in the central matching-feature
 consensus test graph. The existing inherited-prefix end-to-end test passed (1/1,
 2.96 seconds): actual floor backend execution, seat replay, public conviction of
 a lying prefix, and preservation of version-2 job-bound leaves.
-[Raw consumer result](../../../evidence/palw/design-records/rfc06-context-hash-inheritance-2026-10-13-tests.log)
+[Raw consumer result](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-context-hash-inheritance-2026-10-13-tests.log)
 and the linked-library/executable/source hashes are in the machine evidence above.
 It was compiled directly against that newly built BASE0 rlib, without another Cargo
 feature graph. Broader sparse/dense and all-family backend certification remain

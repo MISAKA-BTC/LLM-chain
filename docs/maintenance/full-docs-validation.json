@@ -1,23 +1,24 @@
 {
-  "mode": "no-new-regressions",
+  "mode": "strict",
   "passed": true,
-  "markdown_files": 615,
+  "markdown_files": 669,
   "targets": {
-    "ok": 4312,
-    "outside-package-unchecked": 336,
-    "external-unchecked": 158,
-    "missing-doc-file": 763
+    "ok": 6482,
+    "outside-package-unchecked": 1855,
+    "external-unchecked": 1204,
+    "fragment-unchecked": 2
   },
   "primary_documents": {
     "adr": 20,
     "rfc": 20
   },
-  "known_issue_occurrences": 763,
+  "known_issue_occurrences": 0,
   "new_issue_occurrences": 0,
   "failures": [],
   "limitations": [
     "Offline, limited Markdown parser; not a full CommonMark renderer.",
     "External URLs, code outside docs, protocol semantics and actual runtime/activation are not verified.",
     "Release-scope checks validate documentation only, not node disablement."
-  ]
+  ],
+  "tracked_markdown_files": 823
 }

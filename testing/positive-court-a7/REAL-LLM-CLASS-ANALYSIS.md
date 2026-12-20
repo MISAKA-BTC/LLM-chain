@@ -2,7 +2,7 @@
 
 Source base: Root `07d7eaebad0021164476c6289d8ccbbcbc45862c`.
 [real_llm_class_analysis.rs](src/bin/real_llm_class_analysis.rs) implements the
-[reviewed plan](evidence/pure-admission-plan-cc22-2026-11-01/PLAN.md) as a
+[reviewed plan](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/testing/positive-court-a7/evidence/pure-admission-plan-cc22-2026-11-01/PLAN.md) as a
 separate binary. At source freeze it has not been typechecked, built or run.
 A7 Cargo and large runtimes remain on hold while A6 owns the heavy build slot.
 

@@ -24,6 +24,6 @@ source dueはfirst unique receiptで一度発生し、実支払とは区別す�
 fixtureのorigin/row/UTXO entryはDATAで、native acceptanceや通常script検証を成立させたものではない。
 
 採用案の具体API・actual VP/A4/A6の接続箇所は
-[A5-positive-funds-proposal.md](../../../../../handoff/positive-court/A5-positive-funds-proposal.md) を参照。
+[A5-positive-funds-proposal.md](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/handoff/positive-court/A5-positive-funds-proposal.md) を参照。
 accepted-prefix/import世代、canonical rate/recipient、全未精算due/返還可能額、live UTXO/lock、
 Court全体の一回払いmarker、native single-batch/undoはactual ownerの接続が必要である。

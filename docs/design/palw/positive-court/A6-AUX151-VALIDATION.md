@@ -22,7 +22,7 @@ SourceUnion.completed_units は保持する ServiceReceipt literal 数と一致�
 
 最終候補 `d2bdb174c` の core は **101 passed / 0 failed**（新規row15、native資源61、route25）。資源61は32MiB stack、それ以外は標準stackで実行した。共通契約30、DB30、private production13の先行成功は別欄とし、この101件へ合算しない。
 
-最終ログ、source snapshot、再実行コマンドは [aux151 evidence](../../../evidence/positive-court-a6-aux151-2026-10-31/) に保存する。過去の R2/tail-audit evidence は上書きしない。最終件数と実行条件は evidence の `validation.json` を正とする。
+最終ログ、source snapshot、再実行コマンドは [aux151 evidence](https://github.com/MISAKA-BTC/LLM-chain/tree/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-aux151-2026-10-31) に保存する。過去の R2/tail-audit evidence は上書きしない。最終件数と実行条件は evidence の `validation.json` を正とする。
 
 core は低容量の検証用 override `profile.dev.package.kaspa-consensus-core.opt-level=0` / `debug=0` で検証する。初回の既存 native resource suite は標準 test stack で `direct_restore_success_keeps_native_owner_and_default_off_state_parity` が stack overflow で停止し、32MiB stack では61件通過した。これは成功件数へ合算しない。前候補 binary の保護 copy がなく、新旧原因を断定しない。元の失敗ログも evidence に保持する。
 

@@ -6,7 +6,7 @@ built, checked, tested or run for this record (user rule: code first, validation
 every armed height outside an isolated calibration genesis, now through an authenticated activation gate record whose pin list
 is empty. Live testnet-12 behaviour is unchanged (no preset value, no params / schedule id, no wire tag moves).
 
-Earlier record (kernel reference level, 2026-10-08): [rfc-0015-panel-free-record.md](../../../evidence/palw/implementation-records/rfc-0015-panel-free-record.md). Values
+Earlier record (kernel reference level, 2026-10-08): [rfc-0015-panel-free-record.md](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/implementation-records/rfc-0015-panel-free-record.md). Values
 that need the user: [rfc-0006-0012-user-decisions-2026-10-15.md §RFC15](https://github.com/MISAKA-BTC/misakas/blob/f839ef0dc0307b58ed6cc280e631b1e1d34f733c/docs/history/decisions/2026-10/rfc-0006-0012-user-decisions-2026-10-15.md).
 
 Status words: **implemented** = code exists on this branch (dormant, unbuilt in this round, unverified); **test source only** =

@@ -35,7 +35,7 @@ Complete TIR-original T08 still needs funded third-party carriers through its me
 
 Assertions cover unchanged signed payload in carrying blocks, newcomer funding rather than producer funding, unchanged producer collateral/funding, duty discharge and the independent filer's authenticated binding read. This is the legacy MaterialDisclosedV2 path, not TIR original/TFP1 acceptance or full T08. It uses the documented LG14-A harness differences (isolated test genesis/cards, skipped PoW and directly configured dormant legacy fence); no network preset or live fence is armed. It does not represent an external process PC shutdown or guarantee fresh adaptive signatures after signer loss.
 
-The funded legacy test passed, as did the existing producer-paid non-seat pursuit case on the same freshly built node test executable. Its exact evidence scope and logs are in the [release evidence record](../../../evidence/palw/g14-completion-2026-10-20/README.md). Thus funded legacy third-party carriage has direct node evidence; TIR original/TFP1 and complete T08 remain open.
+The funded legacy test passed, as did the existing producer-paid non-seat pursuit case on the same freshly built node test executable. Its exact evidence scope and logs are in the [release evidence record](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-completion-2026-10-20/README.md). Thus funded legacy third-party carriage has direct node evidence; TIR original/TFP1 and complete T08 remain open.
 
 ## Real UTXO and full-IBD extension
 

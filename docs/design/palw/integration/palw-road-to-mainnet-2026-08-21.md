@@ -224,7 +224,7 @@ What remains is not implementation:
   the gains that make Qwen worth carrying weight are a converter output, and the class stays
   weightless until they justify activation.
 * **Gate 4** — **the code half closed after this was written; what is left is operational.** See
-  [the launch runbook](../../../palw-rc-testnet12-launch-runbook.md). Three things changed the shape of this
+  [the launch runbook](https://github.com/MISAKA-BTC/LLM-chain/blob/87944fc6c775a862101302035afb21047cd8cdb0/docs/palw-rc-testnet12-launch-runbook.md). Three things changed the shape of this
   gate:
     * *The genesis artifact is derived, not hosted.* "The one input code cannot mint" was half
       wrong — BASE-0 has no file, it is a specification, so its artifact is produced by a rule and

@@ -142,7 +142,7 @@ bridge notices report native evidence availability instead of DNS funding/quorum
 ## Activation work still required
 
 This is dormant engineering support, **not a completed production migration or a PALW common-prefix security proof**. Status after lane X12
-([record](../../../evidence/palw/implementation-records/rfc-0012-implementation-record.md), [policy proposal](../execution/rfc-0012-policy-proposal.md)):
+([record](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/implementation-records/rfc-0012-implementation-record.md), [policy proposal](../execution/rfc-0012-policy-proposal.md)):
 
 * **Policy.** D, W, concentration caps, evidence horizon and trusted-sync assumptions are *proposed with measurements*, not assigned.
   2026-10-11 user ruling (drill only): D = 3, W = 6,331,093,440 pwu, operator cap 400 ‰, class cap 1000 ‰ (re-evaluate 600 ‰ at ≥ 3

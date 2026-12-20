@@ -81,7 +81,7 @@ Rustはリポジトリ指定の1.93.0、依存関係はlockfile固定で検証�
 
 full core unit harnessおよびEVM/private機能を統合したconsensus integrationのcodegenはSIGKILLとなり、これらの全体試験は完了していない。そこで上表の最後の5対象・計17件は、リポジトリ内の**同じtest.rsを直接参照する外部Cargo project**から、通常のproduction public APIに対して実行した。テスト本体のコピーやassertion変更、検証規則の無効化は行っていない。外部projectはEVM/private integration機能を要求しない。EVMを含むノード側の確認は上記のcargo checkに限られる。
 
-[pq-isolated-tests.py](../../scripts/verify/pq-isolated-tests.py) は元workspaceの依存関係・patch・toolchainを継承する。元lockfileから除外対象を整理した後、新しい依存version/source/checksumや不許可の依存edgeが増えていないことと、元testファイルのhash不変を機械検査した。[provenance](pq-hardening-2026-12-03/isolated-provenance.json)、[lock検査結果](pq-hardening-2026-12-03/isolated-lock-check.json)、[使用lockfile](pq-hardening-2026-12-03/isolated-Cargo.lock) を同梱する。
+[pq-isolated-tests.py](../../scripts/verify/pq-isolated-tests.py) は元workspaceの依存関係・patch・toolchainを継承する。元lockfileから除外対象を整理した後、新しい依存version/source/checksumや不許可の依存edgeが増えていないことと、元testファイルのhash不変を機械検査した。[provenance](pq-hardening-2026-12-03/isolated-provenance.json)、[lock検査結果](pq-hardening-2026-12-03/isolated-lock-check.json)、[使用lockfile](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/pq-hardening-2026-12-03/isolated-Cargo.lock) を同梱する。
 
 以下はリポジトリrootを `REPO` とした再現例。offline実行には、lockfileで指定する依存と必要なnative build toolsが事前に必要である。
 
@@ -114,7 +114,7 @@ TB1の初回試験で、旧ML-DSA-65用のcontext hash期待値が残ってい�
 
 ### 配布物の整合性
 
-元ZIPが記録していた170ファイルの実行属性を維持した。[zip-file-mode-preservation.json](pq-hardening-2026-12-03/zip-file-mode-preservation.json) に比較条件を記録する。最終の差分一覧・全file hash・patch適用検査・ZIP再展開照合・配布物SHA-256は、別添 `PQ-hardening-verification.json` を確認する。patchは元ZIPに相当する独立コピーへの適用を検査し、ZIPは全entryの内容と実行属性を完成ソースと照合した。
+元ZIPが記録していた170ファイルの実行属性を維持した。[zip-file-mode-preservation.json](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/pq-hardening-2026-12-03/zip-file-mode-preservation.json) に比較条件を記録する。最終の差分一覧・全file hash・patch適用検査・ZIP再展開照合・配布物SHA-256は、別添 `PQ-hardening-verification.json` を確認する。patchは元ZIPに相当する独立コピーへの適用を検査し、ZIPは全entryの内容と実行属性を完成ソースと照合した。
 
 ## 5. 公開有効化と残る評価
 

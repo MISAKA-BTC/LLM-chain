@@ -92,7 +92,7 @@ RFC06〜08 の 7 fence も測定記録が空のため休眠のまま載せるこ
 
 | 対象外 | source で確かめたこと | 判定 |
 |---|---|---|
-| 画像・MTP の経路(genesis model は text-only class として扱う) | genesis の text class は画像 slot を持たないので、V5 job は構造的に拒否される(`palw_fp_job_version_offered_v1`、`palw_fp_job_v5.rs:303-309`・`:361-375`)。vision tower と MTP head は frontend が lower しないか名前で落とす([coverage-p1p2-record](../../../evidence/palw/implementation-records/coverage-p1p2-record.md)、[genesis8-status](../../../design/palw/integration/genesis8-status.md))ので、class program に含まれず claim できない(明示の拒否文は無い)。**しかし、画像 slot を持つ他の登録 class の FP Job V5 は t12 で DAA 5,300 から受理され報酬を得る**(`PALW_DRILL_FP_V5_ENTRY` `palw_fp_job_v5.rs:457` が `PALW_T12_INT11_FENCES_V1` に入る)。画像 bytes と source id は worker と Panel にしか渡らない(`palw_fp_job_v5.rs:15-17`)。除外の fence(N4)は武装できない。 | **不成立**(G-02) |
+| 画像・MTP の経路(genesis model は text-only class として扱う) | genesis の text class は画像 slot を持たないので、V5 job は構造的に拒否される(`palw_fp_job_version_offered_v1`、`palw_fp_job_v5.rs:303-309`・`:361-375`)。vision tower と MTP head は frontend が lower しないか名前で落とす([coverage-p1p2-record](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/implementation-records/coverage-p1p2-record.md)、[genesis8-status](../../../design/palw/integration/genesis8-status.md))ので、class program に含まれず claim できない(明示の拒否文は無い)。**しかし、画像 slot を持つ他の登録 class の FP Job V5 は t12 で DAA 5,300 から受理され報酬を得る**(`PALW_DRILL_FP_V5_ENTRY` `palw_fp_job_v5.rs:457` が `PALW_T12_INT11_FENCES_V1` に入る)。画像 bytes と source id は worker と Panel にしか渡らない(`palw_fp_job_v5.rs:15-17`)。除外の fence(N4)は武装できない。 | **不成立**(G-02) |
 | seeded Float32 | Constraint job は staged route で全高さ拒否(`palw_staged_preclaim_v1.rs:155-161`、`palw_float_decode_v1.rs:227-228`)。ただしこの検査は staged court が武装されたときだけ受理時に走る。**Constraint 以外の seeded Float32 job を拒否する受理規則は見つからない。** native lane は greedy しか表現できない(`DecodeRuleV1::Greedy` のみ、`palw_flat_execution_v11.rs:959`)。 | **部分的** |
 | frame 上の V3/V4 typed receipt | frame を持つ claim では名指しで拒否(`require_qualified_typed_receipts_v1`、`palw_tir_public_fold_v1.rs:1086-1093`、呼び出し `objects.rs:57-65`、`palw_state_v2.rs:18104`)。V2 の licence は exact な atomic credit を要する(`:1073-1084`)。 | 成立(frame 武装時) |
 | Kimi | class 受理で拒否(`palw_class_admission_v2.rs:2662-2664`、`palw_kimi_k3` は全 preset で `None`)、attempt 規則でも拒否(`palw_attempt_rules_v1.rs:213-215`)。coverage 上の扱いが 2 か所で食い違う(G-16)。 | 成立 |
@@ -2405,7 +2405,7 @@ remained live. Its final report does not yet exist; no upload eligibility is est
 The state file was saved at 03:36 JST, before the 03:39 short-fit report, consistent with
 the parent pipeline saving the completed fit only after the long fit returns.
 
-[Identity snapshot](../../../evidence/palw/implementation-records/genesis02-preupload-identity-2026-10-18.json)
+[Identity snapshot](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/implementation-records/genesis02-preupload-identity-2026-10-18.json)
 records a read-only check of the existing PALWART3 index: exact header framing, index SHA-256,
 trailing artifact root, embedded program's plain BLAKE2b-512 against the short-fit report,
 kernel ID/version, tokenizer ID and both on-disk segment sizes all agree with the retained

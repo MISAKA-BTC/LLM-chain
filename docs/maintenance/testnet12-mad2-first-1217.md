@@ -157,6 +157,8 @@ Smol用補助の EnrollmentCli は旧RC1のSHA256に固定されている。新C
 
 4台の出力はunitとpeerの重複がなく、同じ入力・block・profile・発効点であることを確認する。サービスが交代した場合は観測し直す。先端の再取得は複数台にまたがる原子的な検査ではない。実際の選択親が変われば前提が崩れる。実親と未使用履歴の最終判定は発効時の合意処理で行う。Macの模擬回帰は46件成功。公開4台の統合版による実行、発効と登録は未実施。
 
+<a id="four-node-review-1217"></a>
+
 ## 12月17日 12:33 JST　4台の検査を一括照合
 
 [一括照合](../../scripts/ops/testnet12_mad2_fleet.py)は保存済みの観測だけを読む。通常更新後の4台で [inspect_running](../../scripts/ops/testnet12_ordinary_launcher.py) の出力をunit名をキーとする1つのJSONにまとめる。先端観測と各台での起動前検査を挟み、再び4台で同じ観測を行う。前後のJSONを --before と --after、各台の起動前検査の出力4ファイルを --previews に渡す。--original に固定元設定、--profile に後継設定、--native にそのネイティブ検査結果、--tip に4台の先端観測を指定し、node・seeder・profile・native・tip の各 --*-sha256 は独立に固定したものを指定する。

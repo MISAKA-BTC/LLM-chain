@@ -41,7 +41,7 @@ Preserve existing databases and keys. Verify sync and the selected chain before 
 
 Start at the [documentation map](docs/README.md): architecture ([overview](docs/architecture/overview.md), [what is different from
 Kaspa](docs/architecture/differences-from-kaspa.md)), the [20 ADRs](docs/adr/README.md), [20 RFCs](docs/rfc/README.md), specs, design
-records, operations and retained history.
+records, operations and retained history. The [repository-wide Markdown inventory](docs/maintenance/markdown-inventory.md) also covers component guides and dated handoffs outside `docs/`.
 
 ## Repository layout
 

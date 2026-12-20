@@ -3,7 +3,7 @@
 Lane L2FC · branch `rfc9/l2-fork-choice` (from the integration head `b676927de`; integration `b8ae9412b` merged 2026-10-10, with the
 user's design changes 旧ADR-0175–0177 and rule E renumbered 旧ADR-0178; integration `589d9aa3e` merged 2026-10-10 — the Lead's live-drill
 E2E of `palw-remote-miner`, BUDGET round 3 — and the issuer channel wired into the miner, §8) · closes the L2 DESIGN_GAP left by C1r2
-([`rfc-0009-remote-record.md`](../../../evidence/palw/implementation-records/rfc-0009-remote-record.md), round 2) · RFC: [0009 §「検証の 3 層と fork-choice gate」](../../../rfc/0019-clients-rpc-and-diagnostics.md).
+([`rfc-0009-remote-record.md`](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/implementation-records/rfc-0009-remote-record.md), round 2) · RFC: [0009 §「検証の 3 層と fork-choice gate」](../../../rfc/0019-clients-rpc-and-diagnostics.md).
 
 Words as in the RFC-0012 record: **MEASURED** (printed by a test on this branch, named), **DERIVED** (arithmetic on shipped constants or
 on a MEASURED number), **ESTIMATE** (a stated assumption), **PROPOSED**, **GAP**. Status words as in the integration matrix.

@@ -41,4 +41,4 @@ restartではraw eventを独立に再生してlocal checked factを作る。そ�
 
 aux151のCourt/Source/Funding/JournalHeadは既存KernelRouteRowのold/new deltaを用い、実UTXO・acceptanceと既存per-block caller WriteBatchで確定する。追加のtyped material-storeもcaller-owned batchへstageし、DB commit前にcache・terminalを公開しない。A2のlocal spent I/O storeは別寿命であり、このchain undoへ含めない。
 
-実装と検証の状態は [A0 checkpoint](../../../../handoff/positive-court/A0-integration-status.md) を参照する。
+実装と検証の状態は [A0 checkpoint](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/handoff/positive-court/A0-integration-status.md) を参照する。

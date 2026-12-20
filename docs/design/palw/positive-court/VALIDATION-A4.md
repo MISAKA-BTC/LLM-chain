@@ -16,7 +16,7 @@
 
 計198件。core/Nodeの両driverから同じ公開API試験を実行するものも含むため、198件すべてが独立のセキュリティ仮定・別シナリオという意味ではない。独立担当は別のscalar期待値と不正入力を用い、実A1 checker・正式A0 frame署名・production carrier・実A5 private storeでrole/根拠の境界を試験した。
 
-[raw CI log](../../../evidence/positive-court-a4-integration-2026-10-31/ci.log)、[使用環境・source hash・command](../../../evidence/positive-court-a4-integration-2026-10-31/validation.json)、[A1取込時snapshot](../../../evidence/positive-court-a4-integration-2026-10-31/a1-import-snapshot.json) を保存した。再実行は `scripts/ci/positive-court-a4-ci.sh`。
+[raw CI log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-integration-2026-10-31/ci.log)、[使用環境・source hash・command](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-integration-2026-10-31/validation.json)、[A1取込時snapshot](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-integration-2026-10-31/a1-import-snapshot.json) を保存した。再実行は `scripts/ci/positive-court-a4-ci.sh`。
 
 native RocksDBの既存互換archiveだけを`ROCKSDB_LIB_DIR`で最終linkに使用し、Rustのcore/checker実装を外部成果物で代用していない。途中のdisk-fullと旧assertの失敗は診断用targetログに残し、成功回のsource/原ログを上記で識別する。
 

@@ -1,6 +1,6 @@
 # Hugging Faceモデルの登録準備
 
-規範入口は [RFC-v2-0002](../../docs/rfc-v2/0002-tensor-ir-and-shared-query-data.md) と [RFC-v2-0003](../../docs/rfc-v2/0003-model-onboarding-and-artifacts.md)。登録は不変なIdentityの記録であり、モデル資格審査・階層昇格・claim認証の代替ではない。
+規範入口は [実行・技術互換（RFC-0002）](../../docs/rfc/0002-tensor-ir-kernels-and-runtime.md) と [モデル採用（RFC-0007）](../../docs/rfc/0007-bft-model-admission.md)。登録は不変なIdentityの記録であり、モデル資格審査・階層昇格・claim認証の代替ではない。
 
 `fetch_hf_checkpoint.py` は完全commit SHAを指定したHF checkpointのデータだけを取得する。全計画の容量上限を重み取得前に検査し、各fileの長さとLFS SHA-256（通常のgit fileはblob SHA-1）を照合する。これはデータの同一性確認である。失敗時は `source-manifest.json` の `complete` がfalseのまま残る。出力先には新しいdirectoryを使う。
 
@@ -56,7 +56,7 @@ python3 scripts/models/onboard_hf_checkpoint.py \
 
 このdriverは既存のadmission・登録実装を接続する。モデル資格審査、tier変更、新kernelの有効化、claim認証の免除は追加しない。
 
-実際の学習済みモデルを扱う場合は `--stream` を指定できる。converterに加え、3実装のconformanceでもtensorを必要時に読み、複数の全量i128展開を避ける。全重み・sourceのcontext・3実装の比較は維持する。[学習済み3モデルの検証記録](../../docs/evidence/models/trained-llm-cohort-2026-10-31.md)。
+実際の学習済みモデルを扱う場合は `--stream` を指定できる。converterに加え、3実装のconformanceでもtensorを必要時に読み、複数の全量i128展開を避ける。全重み・sourceのcontext・3実装の比較は維持する。[学習済み3モデルの検証記録](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/models/trained-llm-cohort-2026-10-31.md)。
 
 ## 採択済み wide Q24 profile の私設試験
 

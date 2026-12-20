@@ -2,7 +2,7 @@
 
 第2候補の実装commitは `1b7fff400`。A0指定のcommon-journal基盤に、A2実装のSourceLedger・G14 geometry・journal preparationを取り込んだ。前提commitは `f2779028e`（A0 `608f0d38d`）、`6e29c7e8a`（A0 `ec52d329f`）、`44b667891`（A2 `b4499397f`）。[第1候補の38件](A6-COMMON-JOURNAL-VALIDATION.md)とは試験範囲・候補を分ける。
 
-最終code候補は `199ae602f`。料金分離修正 `cb4538ac4` と、実4unit fixture・失敗隔離回帰を含む。対象 **53件成功 / 最終失敗0 / ignored0**。内訳はcore helper2、A2 SourceLedger/G14 geometry37、actual TIR common replay14（既存8＋新source6）。前候補38件へ加算しない。rawログ・source hash・再実行手順は [source replay evidence](../../../evidence/positive-court-a6-source-replay-2026-11-01/) に保存する。
+最終code候補は `199ae602f`。料金分離修正 `cb4538ac4` と、実4unit fixture・失敗隔離回帰を含む。対象 **53件成功 / 最終失敗0 / ignored0**。内訳はcore helper2、A2 SourceLedger/G14 geometry37、actual TIR common replay14（既存8＋新source6）。前候補38件へ加算しない。rawログ・source hash・再実行手順は [source replay evidence](https://github.com/MISAKA-BTC/LLM-chain/tree/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-source-replay-2026-11-01) に保存する。
 
 最初のcompileでは試験のAggregateUsage importが不足し、次の試行ではfixtureのartifact unit数を1としたassertが実geometryの4と一致しなかった。両ログを保持し、最終候補では全4artifact＋1inputを完了させた。0件だった誤ったlib filterも成功件数へ含めず、正しいintegration targetの37件を実行した。A0レビューで発見したmapperからCase feeへの混入も修正し、最終helper2件を再実行した。
 
@@ -38,7 +38,7 @@ local projection全体をpoisonする。wire/schema/rate/既存署名予算は�
 
 実G14応答とA1を使う統合targetの40件が標準stackで成功し、未完source要求の間へ
 実Court relationを挿入し、Court単体なら収まる消費が残応答枠を奪う反例も拒否した。
-raw/source hashと検証範囲は [残予約保護の記録](../../../../handoff/positive-court/remaining-capacity-20261102/README.md)
+raw/source hashと検証範囲は [残予約保護の記録](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/handoff/positive-court/remaining-capacity-20261102/README.md)
 へ保存する。40件は旧53件との合算ではない。
 
 これはlocal replayの必須検査接続であり、actual native mapper・役割別残予約・物理lease・

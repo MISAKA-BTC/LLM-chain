@@ -13,7 +13,7 @@ namespaceはA0 `42a60b840` で予約済みだが、native新claimの受付、roo
 `native_funds` は新FundingRowの三勘定、old/new/provisional共通lock分類、actual Transactionの出力・burnを検査する。
 どちらもnode-local DATA提案で、state writerやnative権限を持たない。
 actual accepted-prefix・canonical recipient/rate・live UTXO/lock・一回払い・責任・同一batchはnative ownerの接続が必要である。
-具体APIと採用箇所は [A5-positive-funds-proposal.md](../../../handoff/positive-court/A5-positive-funds-proposal.md) を参照。
+具体APIと採用箇所は [A5-positive-funds-proposal.md](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/handoff/positive-court/A5-positive-funds-proposal.md) を参照。
 旧FundingTerms/escrowのID、global key/domain、公開presetは変更しない。
 
 ## 実coreのtyped rowsから信用入力を読む

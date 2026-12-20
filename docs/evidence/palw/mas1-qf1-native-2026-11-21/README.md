@@ -151,7 +151,7 @@ python3 -B docs/evidence/palw/mas1-qf1-native-2026-11-21/check_output_head.py "$
 
 同一バイナリの隔離3ピアで、TB1 EXEC から得た同じ111入力位置を第0層の末端まで実行した。12か所の中間値を独立した整数計算と照合した。最後の位置の Q/K/V を固定して過去の KV を除くと、attention 出力の4,096成分中3,667成分が変化した。[3ピアの入力と段階別ハッシュ](decoder-run.txt)・[第0層の照合結果](decoder-check.json)
 
-次に単独の Rust evaluator で固定 revision の整数化済み399テンソルを読み、同じ111入力位置から全36層、最終 norm、151,936語の出力 head を実行した。回答上限を3とし、各位置の最大 logit から順に生成した ID は 8820、67942、21856、停止理由は Limit。各予測位置から36層の第二残差と最終 norm を取得した。3位置分の readout 入力は計909,312バイトだった。この全層実行は隔離計測で、署名済みの合成モデルの Original・Panel・Stop Court とは対象が異なる。[全層の入力](full-replay-input.json)・[native の結果](full-replay.json)・[生の readout 入力、i16 little-endian、zstd 圧縮](full-readout.i16le.zst)
+次に単独の Rust evaluator で固定 revision の整数化済み399テンソルを読み、同じ111入力位置から全36層、最終 norm、151,936語の出力 head を実行した。回答上限を3とし、各位置の最大 logit から順に生成した ID は 8820、67942、21856、停止理由は Limit。各予測位置から36層の第二残差と最終 norm を取得した。3位置分の readout 入力は計909,312バイトだった。この全層実行は隔離計測で、署名済みの合成モデルの Original・Panel・Stop Court とは対象が異なる。[全層の入力](full-replay-input.json)・[native の結果](full-replay.json)・[生の readout 入力、i16 little-endian、zstd 圧縮](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/full-readout.i16le.zst)
 
 リポジトリのルートから次のコマンドで全層の生成を再現できる。Python は numpy、requests、huggingface-hub を使用する。SHARDS は保存済み上流 shard のディレクトリで、不足する shard は固定 revision から取得する。OUT は生成先の空ディレクトリを指定する。
 
@@ -436,7 +436,7 @@ python -B "$p/check_qf1_tile_transfer.py" "$MISAKA_PRIVATE_QF1_FULL" "$MISAKA_PR
 
 署名済み MODEL_AUDIT を含む既存の [DAA 5,040 の履歴](legacy-work.json)を延長した。手元の Qwen2.5-1.5B A16 / graph-v7 @8192 は 1,799,359,436 バイト。通常の class manifest 検査で genesis の class と inventory root を再導出した。生成側はこのファイルの実データから、隔離 genesis の8個の異なる bond に当たった葉を開き、各 bond の鍵で V2 readiness に署名した。対象は既存の genesis class で、Qwen3 の監査判定とは別である。
 
-通常の手数料を支払う8取引を16ブロックに収録した。DAA 5,048 に8席すべてが ready となり、class は `Probation { probes_passed: 0 }` に移った。さらに4個の heartbeat を検証した DAA 5,050 でも8席の証明は新鮮で、各席の producer preflight は通った。panel room は5、モデル別の利用可能枠は0 microblocks、claim は0件。3プロセスはそれぞれの native DB で同じ選択先端・状態 root・各席の span と開示数を得た。8鍵は隔離試験用である。[3ピア照合](genesis-seat-boundary.json)・[20個の raw block](genesis-seat-blocks.json.zst)
+通常の手数料を支払う8取引を16ブロックに収録した。DAA 5,048 に8席すべてが ready となり、class は `Probation { probes_passed: 0 }` に移った。さらに4個の heartbeat を検証した DAA 5,050 でも8席の証明は新鮮で、各席の producer preflight は通った。panel room は5、モデル別の利用可能枠は0 microblocks、claim は0件。3プロセスはそれぞれの native DB で同じ選択先端・状態 root・各席の span と開示数を得た。8鍵は隔離試験用である。[3ピア照合](genesis-seat-boundary.json)・[20個の raw block](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-seat-blocks.json.zst)
 
 ```sh
 zstd -dc "$p/genesis-seat-blocks.json.zst" > "$OUT/genesis-seats.json"
@@ -446,14 +446,14 @@ MISAKA_PRIVATE_TB1_GENESIS8K="$held_qwen25" MISAKA_PRIVATE_GENESIS_SEATS_READ="$
   "$bin" private_registered_audit_legacy_work --ignored --nocapture
 ```
 
-同じ選択先端から、別の genesis bond が自分の担保 46,953,160,500,520 sompi を 8K class に割り当てた。元の Studio 向け割当と監査期限 DAA 15,121 はこの分岐に残っている。8席の最後の手数料取引の釣銭で通常の署名付き carrier を支払い、DAA 5,051 の native 親状態遷移で pending となった。続く最初の利用可能額を3プロセスが確認した位置は DAA 6,481（epoch 9）。利用枠は152,530 microblocks、旧証明の有効席数は0、class は Held、claim 数は0だった。1ブロックは1,000,000 microblocks である。[署名・成熟・3ピアの照合](genesis-capital.json)・[割当から成熟までの2,862ブロック](genesis-capital-blocks.json.zst)
+同じ選択先端から、別の genesis bond が自分の担保 46,953,160,500,520 sompi を 8K class に割り当てた。元の Studio 向け割当と監査期限 DAA 15,121 はこの分岐に残っている。8席の最後の手数料取引の釣銭で通常の署名付き carrier を支払い、DAA 5,051 の native 親状態遷移で pending となった。続く最初の利用可能額を3プロセスが確認した位置は DAA 6,481（epoch 9）。利用枠は152,530 microblocks、旧証明の有効席数は0、class は Held、claim 数は0だった。1ブロックは1,000,000 microblocks である。[署名・成熟・3ピアの照合](genesis-capital.json)・[割当から成熟までの2,862ブロック](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-capital-blocks.json.zst)
 
 ```sh
 zstd -dc "$p/genesis-capital-blocks.json.zst" > "$OUT/genesis-capital.json"
 python3 -B "$p/check_genesis_capital.py" "$OUT/genesis-capital.json" "$p"/genesis-capital-{a,b,c}.txt
 ```
 
-成熟位置から同じ class と8個の bond に対し、新しい span の開示と署名を生成した。追加20ブロックを独立に検証した3ピアでは、DAA 6,491 に全8席が再び ready、class は Probation、panel room は5、利用可能な仕事枠は1,677,832 microblocks となった。この位置の claim は0件。監査期限内に既存クラスの通常の実仕事を試せる位置である。readout の `target` は registry の値で、実行時の draw は producer facts から target を読む。[更新後の3ピア照合](genesis-renew.json)・[更新の raw block](genesis-renew-blocks.json.zst)
+成熟位置から同じ class と8個の bond に対し、新しい span の開示と署名を生成した。追加20ブロックを独立に検証した3ピアでは、DAA 6,491 に全8席が再び ready、class は Probation、panel room は5、利用可能な仕事枠は1,677,832 microblocks となった。この位置の claim は0件。監査期限内に既存クラスの通常の実仕事を試せる位置である。readout の `target` は registry の値で、実行時の draw は producer facts から target を読む。[更新後の3ピア照合](genesis-renew.json)・[更新の raw block](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-renew-blocks.json.zst)
 
 ```sh
 zstd -dc "$p/genesis-renew-blocks.json.zst" > "$OUT/genesis-renew.json"
@@ -493,7 +493,7 @@ python3 -B "$p/check_real_lifecycle.py" "$p/qf1-native-tile-registered-freeze.tx
 
 単一ファイル class `b1da96d1…` の非報酬 EXEC で、生成上限16を登録時に署名し、隔離3プロセスで同じ入力を実行した。回答は `2 + 2 = 4.` と EOS の9 tokens、prefill を含む処理位置は119。独立な PANEL seed で選んだ2名が同じ Original `da14cf2d…` を完全再実行して署名した。3ピアとも最後の回答と Stop の局所証拠 1,622 bytes を検査し、異議不成立となった。この試験は private の成熟済み仕事 fixture で EXEC/PANEL の release を進める。報酬付きの Final・Gate C を測定した試験ではない。[3ピア生ログ](qf1-native-tile-three-peer.txt)・[独立照合](qf1-native-tile-lifecycle.json)
 
-旧規則の Qwen2.5 A16 8K は上記と別の試行である。更新済みの担当席を置いた署名済み監査枝上で最初の実行を行い、claim `8748971c…` を native が受理した。生ヘッダから再計算した block は `3250abac…`（DAA 6,491）、class ticket は `cb1449dab7180d9863dae3a062f54dea`。このテンプレートの native target は `ffffffffffffffffffffffffffffffff`。下記の検査では、登録済み inventory、親の state、header challenge、execution anchor、claim ID、ticket を元 bytes に結び付ける。保管資料は 2,409,131 bytes。署名・算術の検査は native の担当である。[受理記録](genesis-draw-receipt.txt)・[生ヘッダを含むブロック](genesis-draw-block.json.zst)・[保管資料](genesis-draw-material.bin.zst)・[照合結果](genesis-draw.json)
+旧規則の Qwen2.5 A16 8K は上記と別の試行である。更新済みの担当席を置いた署名済み監査枝上で最初の実行を行い、claim `8748971c…` を native が受理した。生ヘッダから再計算した block は `3250abac…`（DAA 6,491）、class ticket は `cb1449dab7180d9863dae3a062f54dea`。このテンプレートの native target は `ffffffffffffffffffffffffffffffff`。下記の検査では、登録済み inventory、親の state、header challenge、execution anchor、claim ID、ticket を元 bytes に結び付ける。保管資料は 2,409,131 bytes。署名・算術の検査は native の担当である。[受理記録](genesis-draw-receipt.txt)・[生ヘッダを含むブロック](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-draw-block.json.zst)・[保管資料](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-draw-material.bin.zst)・[照合結果](genesis-draw.json)
 
 ```sh
 p=docs/evidence/palw/mas1-qf1-native-2026-11-21
@@ -507,7 +507,7 @@ python3 -B "$p/check_genesis_draw.py" "$out/winning.json" "$out/capture.bin" "$p
 
 QF1 の trace を一回ストリーム処理する間に、指定された tile と Stop の両方の Merkle path を収集した。通常の署名済み Original と一緒に最後の回答・Stop の資料を渡し、各ピアが独立再実行した値と照合してディスクへ保存した。その後の Court は各ピアのローカルファイルから両方の opening を検証する。この順序では、Court のために Miner へ再照会したり、Miner がもう一度推論を実行したりする手順がない。
 
-この実行では3ピアが同じバイナリで Original `87f8603b…` の資料 1,622 bytes を receipt **より前**に保存した。事後に抽選した2名が完全再実行して署名し、3ピアは全て正しい EOS に対する異議を退けた。照合スクリプトは保存時点、署名済み Original、回答・trace の2本の opening、局所裁定、ピアの集合を照合する。対象は非報酬 EXEC と Stop 関係。全演算の反証 coverage、任意資料の可用性、G-COST はこの実行の対象外。[生ログ](qf1-held-stop-three-peer.txt.zst)・[照合結果](qf1-held-stop-lifecycle.json)
+この実行では3ピアが同じバイナリで Original `87f8603b…` の資料 1,622 bytes を receipt **より前**に保存した。事後に抽選した2名が完全再実行して署名し、3ピアは全て正しい EOS に対する異議を退けた。照合スクリプトは保存時点、署名済み Original、回答・trace の2本の opening、局所裁定、ピアの集合を照合する。対象は非報酬 EXEC と Stop 関係。全演算の反証 coverage、任意資料の可用性、G-COST はこの実行の対象外。[生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-held-stop-three-peer.txt.zst)・[照合結果](qf1-held-stop-lifecycle.json)
 
 ```sh
 zstd -dc "$p/qf1-held-stop-three-peer.txt.zst" > "$out/held-stop.txt"
@@ -538,7 +538,7 @@ python3 -B "$p/check_genesis_draw.py" "$out/winning.json" "$out/capture.bin" "$p
 
 同じ試験で Final 後にも BASE-0 を実行し、異なる実行済み attempt を含む64ブロックを受理した。各回の8 heartbeat 後に元の 8K claim の認証行を確認したが、64回の上限でも抽選アンカーが空だった。試験は Gate C 承認の署名前で失敗した。[受理した64件と停止箇所](genesis-post-final-draw.txt)
 
-試験終了前に保存した隔離 DB のコピーを読み取り専用で開き、元の受付ブロックから DAA 6,857 までの選択鎖789ブロックを取り出した。各ヘッダのハッシュを保存済みキーと照合し、ブロック本体を raw 形式に往復した。収録した Final 後の attempt ブロックのうち、後続ブロックも収録した56件では、すべて後続ヘッダの DAA が元と同じだった。保存した範囲は64回の試験の途中までである。[raw ブロック](genesis-exported-suffix.json.zst)・[範囲と SHA-256](genesis-exported-suffix.json)
+試験終了前に保存した隔離 DB のコピーを読み取り専用で開き、元の受付ブロックから DAA 6,857 までの選択鎖789ブロックを取り出した。各ヘッダのハッシュを保存済みキーと照合し、ブロック本体を raw 形式に往復した。収録した Final 後の attempt ブロックのうち、後続ブロックも収録した56件では、すべて後続ヘッダの DAA が元と同じだった。保存した範囲は64回の試験の途中までである。[raw ブロック](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-exported-suffix.json.zst)・[範囲と SHA-256](genesis-exported-suffix.json)
 
 新しい DB で署名済み監査枝と Qwen2.5 の元の仕事を再実行した1プロセスが、この789ブロックを通常どおり受理し、保存元と同じ tip・state root を得た。DAA 6,857 で元 claim は Final、Gate C の抽選0・承認0、認証期限は DAA 8,793。認証行に終局結果はまだなかった。[独立再生時の認証行と state root](genesis-recovered-peer.txt)
 
@@ -552,7 +552,7 @@ python3 -B "$p/check_genesis_draw.py" "$out/winning.json" "$out/capture.bin" "$p
 
 Stop 資料を保管する際は、owner 署名、対象の attempt、答えと trace の opening を検査する。局所関係に矛盾がある場合も認証済みの資料として受け取れる。開示が空、長さが不正、または opening が root に一致しない場合には拒否する。数値再実行の結果との一致を検査する前にファイルと親ディレクトリを同期する。[受付・裁定の実装](../../../../misaka/palw/remote/src/tb1_exposure/exec_input/stop_case.rs)・[関連6試験](qf1-stop-intake-test.txt)
 
-Qwen3-8B の全重みを使った隔離3ピアの非報酬試験では、Original `c90c2128…` の1,622 bytesを3ピアが receipt 前に保持した。選出された2名が独立に完全再実行し、3ピアは保存済み資料から EOS への異議を退けた。答えは `2 + 2 = 4.` と EOS。対象はこの Original の Stop 関係である。[3ピアの生ログ](qf1-stop-intake-three-peer.txt.zst)・[独立照合](qf1-stop-intake-lifecycle.json)
+Qwen3-8B の全重みを使った隔離3ピアの非報酬試験では、Original `c90c2128…` の1,622 bytesを3ピアが receipt 前に保持した。選出された2名が独立に完全再実行し、3ピアは保存済み資料から EOS への異議を退けた。答えは `2 + 2 = 4.` と EOS。対象はこの Original の Stop 関係である。[3ピアの生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-stop-intake-three-peer.txt.zst)・[独立照合](qf1-stop-intake-lifecycle.json)
 
 ```sh
 zstd -dc "$p/qf1-stop-intake-three-peer.txt.zst" > "$out/stop-intake.txt"
@@ -565,7 +565,7 @@ python3 -B "$p/check_real_lifecycle.py" "$out/stop-intake.txt" "$p/qf1-native-ti
 
 単体試験では、認証済みの誤った counter・終端フラグ・digest・End を反証として裁定し、開示の改変・欠落を裁定前に拒否した。[関連7試験の結果](qf1-readout-end-unit.txt)
 
-Qwen3-8B の非報酬 Original `3c484ceb…` で、同じ実行ファイルの3ピアが receipt 前に End 資料を各3,069 bytes 保持した。選出された2名が固定入力から回答・四 root・Ticket を独立に再現した。回答は `2 + 2 = 4.` と EOS。3ピアは、同じ署名済み Original に対する Stop と End の異議をそれぞれの資料から直接裁定し、両方とも棄却した。独立した照合では、2,728,013 bytes の Readout の最終 chunk（77 bytes）・End の両方から trace root を再現し、末尾の digest と署名済み Readout root も照合した。この実行は正しい Original に対する異議を対象とする。[3ピアの生ログ](qf1-stop-end-three-peer.txt.zst)・[独立照合](qf1-stop-end-lifecycle.json)
+Qwen3-8B の非報酬 Original `3c484ceb…` で、同じ実行ファイルの3ピアが receipt 前に End 資料を各3,069 bytes 保持した。選出された2名が固定入力から回答・四 root・Ticket を独立に再現した。回答は `2 + 2 = 4.` と EOS。3ピアは、同じ署名済み Original に対する Stop と End の異議をそれぞれの資料から直接裁定し、両方とも棄却した。独立した照合では、2,728,013 bytes の Readout の最終 chunk（77 bytes）・End の両方から trace root を再現し、末尾の digest と署名済み Readout root も照合した。この実行は正しい Original に対する異議を対象とする。[3ピアの生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-stop-end-three-peer.txt.zst)・[独立照合](qf1-stop-end-lifecycle.json)
 
 ```sh
 zstd -dc "$p/qf1-stop-end-three-peer.txt.zst" > "$out/qf1-stop-end.log"
@@ -576,20 +576,20 @@ python3 -B "$p/check_real_lifecycle.py" "$out/qf1-stop-end.log" "$p/qf1-native-t
 
 隔離用の負例では、Qwen3-8B を実行して得た trace と最終 chunk と End を使い、試験用 owner がゼロの採掘値に対応する Readout root を含む Original に署名した。各ピアは署名・Ticket と開示の包含を受付時に検査し、同じ Original `5c929e66…` の資料を保存した。回答は `2 + 2 = 4.` と EOS。抽選された2名はいずれも完全再実行後に不一致を検出し、承認用メッセージの生成が拒否された。3ピアとも空の承認集合を拒否した。
 
-3ピアが非対話で裁定した結果、正しい Stop への異議は棄却され、Readout と End の不一致は `ComputationRefuted` となった。照合器は固定した入力・回答、実行結果に対応する Readout root と署名された root の差、2本の trace opening、Panel の抽選順、個別の case と verdict のブロックを照合した。対象は非報酬の隔離経路で、実行費用の下界・決済を検査する試験ではない。[3ピアの生ログ](qf1-signed-readout-refuted.txt.zst)・[直接反証の照合](qf1-signed-readout-refuted.json)
+3ピアが非対話で裁定した結果、正しい Stop への異議は棄却され、Readout と End の不一致は `ComputationRefuted` となった。照合器は固定した入力・回答、実行結果に対応する Readout root と署名された root の差、2本の trace opening、Panel の抽選順、個別の case と verdict のブロックを照合した。対象は非報酬の隔離経路で、実行費用の下界・決済を検査する試験ではない。[3ピアの生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-signed-readout-refuted.txt.zst)・[直接反証の照合](qf1-signed-readout-refuted.json)
 
 ```sh
 zstd -dc "$p/qf1-signed-readout-refuted.txt.zst" > "$out/refuted.log"
 python3 -B "$p/check_real_lifecycle.py" "$out/refuted.log" "$p/qf1-native-tile-artifacts.json" --decode-limit 16 --retained-stop --retained-end --inconsistent-readout
 ```
 
-同じバイナリ・モデルで、正しい Readout root に署名する対照試験も実施した。各試験で EXEC・PANEL を新しく抽選した。対照試験の選出2名は完全再実行後に承認を署名し、3ピアすべてが承認の受付と End への異議棄却を確認した。[同一バイナリの対照試験](qf1-signed-readout-control.json)・[生ログ](qf1-signed-readout-control.txt.zst)
+同じバイナリ・モデルで、正しい Readout root に署名する対照試験も実施した。各試験で EXEC・PANEL を新しく抽選した。対照試験の選出2名は完全再実行後に承認を署名し、3ピアすべてが承認の受付と End への異議棄却を確認した。[同一バイナリの対照試験](qf1-signed-readout-control.json)・[生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-signed-readout-control.txt.zst)
 
 ### 元の Final から BASE-0 の機会を確保して Gate C を抽選
 
-上記の DAA 6,857 の枝から続けて、試験用 bond 5 が通常の資本割当を署名した。DAA 7,932 で BASE-0 の未使用枠が 1,021,082 microblocks に達した。登録済みの BASE-0 で実行した claim `614d0f9a…` が通常の価格でこの枠から受理され、ブロック `066986fa…` を抽選用アンカーとして状態に記録した。元の Qwen2.5 claim `8748971c…` は、原期限 DAA 8,793 より前の DAA 7,932 で Gate C の75枠を抽選した。75は重複を許す抽選枠数である。この記録の終点は抽選である。[割当と抽選](genesis-funded-draw.txt)・[ヘッダと元 claim の照合](genesis-funded-draw.json)・[追加の raw ブロック](genesis-funded-draw-blocks.json.zst)
+上記の DAA 6,857 の枝から続けて、試験用 bond 5 が通常の資本割当を署名した。DAA 7,932 で BASE-0 の未使用枠が 1,021,082 microblocks に達した。登録済みの BASE-0 で実行した claim `614d0f9a…` が通常の価格でこの枠から受理され、ブロック `066986fa…` を抽選用アンカーとして状態に記録した。元の Qwen2.5 claim `8748971c…` は、原期限 DAA 8,793 より前の DAA 7,932 で Gate C の75枠を抽選した。75は重複を許す抽選枠数である。この記録の終点は抽選である。[割当と抽選](genesis-funded-draw.txt)・[ヘッダと元 claim の照合](genesis-funded-draw.json)・[追加の raw ブロック](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-funded-draw-blocks.json.zst)
 
-同じバイナリの2つの別プロセスが、新しいDBで元の8Kジョブを読み込み、数値実行とその後の2,941ブロックを再生した。両ピアで元の Final DAA 6,633、抽選 DAA 7,932、75枠、抽選時点の承認0枠、選択鎖先端と状態 root が一致した。[再生結果](genesis-funded-draw-replicas.json)・[読取ピアA](genesis-funded-draw-reader-a.txt.zst)・[読取ピアB](genesis-funded-draw-reader-b.txt.zst)
+同じバイナリの2つの別プロセスが、新しいDBで元の8Kジョブを読み込み、数値実行とその後の2,941ブロックを再生した。両ピアで元の Final DAA 6,633、抽選 DAA 7,932、75枠、抽選時点の承認0枠、選択鎖先端と状態 root が一致した。[再生結果](genesis-funded-draw-replicas.json)・[読取ピアA](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-funded-draw-reader-a.txt.zst)・[読取ピアB](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-funded-draw-reader-b.txt.zst)
 
 ```sh
 zstd -dc "$p/genesis-exported-suffix.json.zst" > "$out/final.json"
@@ -602,7 +602,7 @@ python3 -B "$p/check_funded_draw_recovery.py" "$out/final.json" "$out/draw.json"
 
 Qwen3-8B の非報酬 Original `6a0b74fd…` では、抽選後、各選出者が署名用ディレクトリから登録済み scale section を取得する。先頭の席にはこのファイルを配布せず、読み取りは `NotFound` となった。もう1席は親 artifact と section の組を確認し、完全再実行に一致して署名した。Original を準備したときのモデルはホストにある。この試験で欠落させたのは1席の署名用ストアの資料である。
 
-3ピアとも1署名を検証し、同じ署名の二重計上と別の席の鍵への付け替えを拒否した。DAA 59 では残り1席の署名を待ち、元期限 DAA 60 に到達すると、新しい署名と承認集合の確定を拒否した。計算不正の裁定は発生していない。この試験は隔離 Panel の署名と期限を対象とする。資料供給契約の責任裁定、合意状態の未検証終了、Final・決済は別途検証を要する。[3ピアで照合した席と期限](qf1-missing-replay-material.json)・[生ログ](qf1-missing-replay-material.txt.zst)
+3ピアとも1署名を検証し、同じ署名の二重計上と別の席の鍵への付け替えを拒否した。DAA 59 では残り1席の署名を待ち、元期限 DAA 60 に到達すると、新しい署名と承認集合の確定を拒否した。計算不正の裁定は発生していない。この試験は隔離 Panel の署名と期限を対象とする。資料供給契約の責任裁定、合意状態の未検証終了、Final・決済は別途検証を要する。[3ピアで照合した席と期限](qf1-missing-replay-material.json)・[生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-missing-replay-material.txt.zst)
 
 ```sh
 MISAKA_PRIVATE_QF1_MISSING_REPLAY_MATERIAL=1 "$TEST_BINARY" private_tb1_stable_panel --ignored --nocapture
@@ -610,7 +610,7 @@ zstd -dc "$p/qf1-missing-replay-material.txt.zst" > "$out/missing.log"
 python3 -B "$p/check_real_lifecycle.py" "$out/missing.log" "$p/qf1-native-tile-artifacts.json" --decode-limit 16 --missing-material
 ```
 
-正常系の Original `2e5e95f3…` では、選出2席がそれぞれ全入力から再実行し、追加質問や Court を開かずに署名した。3ピアが DAA 27 に承認集合を収録し、元期限の DAA 60 でも当時の有効な記録を読み取れた。同じ承認集合を DAA 60 の別ブロックに載せた場合、3ピアとも期限後の新規受付を拒否した。比較にはブロックヘッダーの実際の DAA を使う。検証対象は稼働中のピアが保持した抽選情報に基づく承認記録である。[正常系の照合結果](qf1-undisputed-replay.json)・[生ログ](qf1-undisputed-replay.txt.zst)
+正常系の Original `2e5e95f3…` では、選出2席がそれぞれ全入力から再実行し、追加質問や Court を開かずに署名した。3ピアが DAA 27 に承認集合を収録し、元期限の DAA 60 でも当時の有効な記録を読み取れた。同じ承認集合を DAA 60 の別ブロックに載せた場合、3ピアとも期限後の新規受付を拒否した。比較にはブロックヘッダーの実際の DAA を使う。検証対象は稼働中のピアが保持した抽選情報に基づく承認記録である。[正常系の照合結果](qf1-undisputed-replay.json)・[生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-undisputed-replay.txt.zst)
 
 ```sh
 MISAKA_PRIVATE_QF1_NO_DISPUTE=1 "$TEST_BINARY" private_tb1_stable_panel --ignored --nocapture
@@ -618,11 +618,11 @@ zstd -dc "$p/qf1-undisputed-replay.txt.zst" > "$out/undisputed.log"
 python3 -B "$p/check_real_lifecycle.py" "$out/undisputed.log" "$p/qf1-native-tile-artifacts.json" --decode-limit 16 --undisputed
 ```
 
-期限境界を検査した同一バイナリ（SHA-256 `1ff0718d227c8fe777e425225a13b8e8029360c59a1ef8ae84159020429e3c29`）で、署名済みの Readout が矛盾する Original `9a50bf6b…` も実行した。選出2席が完全再実行して承認を拒否し、3ピアは元の開示から、正しい Stop に対する異議を棄却し、End との不一致を `ComputationRefuted` と裁定した。正常・資料不足・不一致の3試験は、それぞれ新しい Original と3つの独立プロセスで実行した。[不一致の照合結果](qf1-replay-deadline-refuted.json)・[生ログ](qf1-replay-deadline-refuted.txt.zst)
+期限境界を検査した同一バイナリ（SHA-256 `1ff0718d227c8fe777e425225a13b8e8029360c59a1ef8ae84159020429e3c29`）で、署名済みの Readout が矛盾する Original `9a50bf6b…` も実行した。選出2席が完全再実行して承認を拒否し、3ピアは元の開示から、正しい Stop に対する異議を棄却し、End との不一致を `ComputationRefuted` と裁定した。正常・資料不足・不一致の3試験は、それぞれ新しい Original と3つの独立プロセスで実行した。[不一致の照合結果](qf1-replay-deadline-refuted.json)・[生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-replay-deadline-refuted.txt.zst)
 
 ### 8K の元の Final に対する Gate C 認証
 
-Qwen2.5 の claim `8748971c…` では、producer を除く抽選済み7名が元の計算を個別に再実行した。署名付き承認は DAA 7,933〜7,939 に収録され、75の抽選枠が承認された。元の Final DAA 6,633 から訴追期間 5,040 DAA が経過した DAA 11,673 で、書き込みピアの native 状態が `Certified` を返した。照合器は抽選後の7,481ブロックの親・ヘッダーハッシュ、7件の取引の署名形式・bond・対象 claim・実行 transcript を照合する。署名自体と承認の合意判定は native 実行で検査される。これは隔離チェーン上の旧形式の計算である。[認証結果と7件の収録位置](genesis-funded-certificate.json)・[書き込みピアのログ](genesis-funded-certificate-writer.txt.zst)・[追加の raw ブロック](genesis-funded-certificate-blocks.json.zst)
+Qwen2.5 の claim `8748971c…` では、producer を除く抽選済み7名が元の計算を個別に再実行した。署名付き承認は DAA 7,933〜7,939 に収録され、75の抽選枠が承認された。元の Final DAA 6,633 から訴追期間 5,040 DAA が経過した DAA 11,673 で、書き込みピアの native 状態が `Certified` を返した。照合器は抽選後の7,481ブロックの親・ヘッダーハッシュ、7件の取引の署名形式・bond・対象 claim・実行 transcript を照合する。署名自体と承認の合意判定は native 実行で検査される。これは隔離チェーン上の旧形式の計算である。[認証結果と7件の収録位置](genesis-funded-certificate.json)・[書き込みピアのログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-funded-certificate-writer.txt.zst)・[追加の raw ブロック](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-funded-certificate-blocks.json.zst)
 
 ```sh
 zstd -dc "$p/genesis-funded-certificate-blocks.json.zst" > "$out/certification.json"
@@ -633,18 +633,18 @@ python3 -B "$p/check_funded_certificate.py" "$out/certification.json" "$out/cert
 
 ### MODEL_AUDIT の公開期限と holder の署名予約
 
-登録済みモデルの非報酬監査で、close は DAA 6、公開窓は DAA 9 以上 21 未満だった。DAA 9 で両方の操作が公開を保留した。元期限後の DAA 33 でも finality は未成立で、3ピアすべてが未公開 holder の署名予約と監査の公開判定の両方で `TimedOut` を返した。同じビルドで、すでに公開した holder が finality 撤回後と再起動後も停止する回帰試験に合格した。[3ピアの期限境界](registered-audit-exclusive-deadline.txt.zst)
+登録済みモデルの非報酬監査で、close は DAA 6、公開窓は DAA 9 以上 21 未満だった。DAA 9 で両方の操作が公開を保留した。元期限後の DAA 33 でも finality は未成立で、3ピアすべてが未公開 holder の署名予約と監査の公開判定の両方で `TimedOut` を返した。同じビルドで、すでに公開した holder が finality 撤回後と再起動後も停止する回帰試験に合格した。[3ピアの期限境界](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/registered-audit-exclusive-deadline.txt.zst)
 
 ### 認証の独立再生と元の Qwen3 監査の期限
 
-書き込みピアと同じバイナリの別の2プロセスが、それぞれ新規 DB で隔離チェーンを再生した。旧 Qwen2.5 claim `8748971c…` について、両者が同じ Final、75枠の Gate C 認証、対象ブロック、状態 root を読み出した。DAA 11,673 の両ピアで、別の Qwen3 監査の署名済み close `653ff4fa…` は公開保留だった。状態が示す未成熟の仕事量は 1,388,926,972,416、成熟済みの仕事量は 0。最も早い成熟 DAA 17,931 は、監査の元期限 15,121 を 2,810 DAA 過ぎる。[認証と監査状態](genesis-funded-certificate-replicas.json)・[読取ピア B](genesis-funded-certificate-reader-b.txt.zst)・[読取ピア C](genesis-funded-certificate-reader-c.txt.zst)
+書き込みピアと同じバイナリの別の2プロセスが、それぞれ新規 DB で隔離チェーンを再生した。旧 Qwen2.5 claim `8748971c…` について、両者が同じ Final、75枠の Gate C 認証、対象ブロック、状態 root を読み出した。DAA 11,673 の両ピアで、別の Qwen3 監査の署名済み close `653ff4fa…` は公開保留だった。状態が示す未成熟の仕事量は 1,388,926,972,416、成熟済みの仕事量は 0。最も早い成熟 DAA 17,931 は、監査の元期限 15,121 を 2,810 DAA 過ぎる。[認証と監査状態](genesis-funded-certificate-replicas.json)・[読取ピア B](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-funded-certificate-reader-b.txt.zst)・[読取ピア C](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-funded-certificate-reader-c.txt.zst)
 
 ```sh
 for k in b c; do zstd -dc "$p/genesis-funded-certificate-reader-$k.txt.zst" > "$out/cert-reader-$k.log"; done
 python3 -B "$p/check_funded_certificate.py" "$out/certification.json" "$out/cert-writer.log" "$out/original-attempt.json" --readers "$out/cert-reader-b.log" "$out/cert-reader-c.log"
 ```
 
-同じ署名済み close を保持した追加の native プロセスで、認証先端から通常の heartbeat だけを 6,896 ブロック追加した。ノードは DAA 15,120 の最後の2ブロックで公開を保留し、元期限 DAA 15,121 の最初のブロックで `TimedOut` を返した。全ヘッダーの親とハッシュ、pruning point を照合した。終了時の blue score は 30,302、検証済み pruning point は genesis で、safe・finalized ともに空だった。DAA 15,120 と 15,121 の停止位置では未成熟の仕事も 0 件だった。DAA 17,931 は認証直後の状態で表示された最早成熟時刻であり、そこで公開できることを確認した値ではない。監査 seed の公開・採点には至らなかった。[期限前後の照合](genesis-audit-release-window.json)・[native ログ](genesis-audit-release-window.txt.zst)・[追加ブロック](genesis-audit-release-window-blocks.jsonl.zst)
+同じ署名済み close を保持した追加の native プロセスで、認証先端から通常の heartbeat だけを 6,896 ブロック追加した。ノードは DAA 15,120 の最後の2ブロックで公開を保留し、元期限 DAA 15,121 の最初のブロックで `TimedOut` を返した。全ヘッダーの親とハッシュ、pruning point を照合した。終了時の blue score は 30,302、検証済み pruning point は genesis で、safe・finalized ともに空だった。DAA 15,120 と 15,121 の停止位置では未成熟の仕事も 0 件だった。DAA 17,931 は認証直後の状態で表示された最早成熟時刻であり、そこで公開できることを確認した値ではない。監査 seed の公開・採点には至らなかった。[期限前後の照合](genesis-audit-release-window.json)・[native ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-audit-release-window.txt.zst)・[追加ブロック](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-audit-release-window-blocks.jsonl.zst)
 
 ```sh
 zstd -dc "$p/genesis-audit-release-window-blocks.jsonl.zst" > "$out/window.jsonl"
@@ -658,9 +658,9 @@ python3 -B "$p/check_audit_release_window.py" "$out/window.jsonl" "$out/window.l
 
 認証ブロックとその次のブロックはいずれも DAA 11,673 だった。後者でも元のclaimと1件の未成熟仕事（1,388,926,972,416）が存在した。最初の DAA 11,674 のブロックで、元の仕事IDのclaim削除が native delta に記録された。bondと保存台帳の行は残った。readiness が示す0件は、その時点の先頭の未決済ブロックについての件数である。
 
-元の監査は成熟時点でも `TimedOut` を返した。後続5,621ブロックには、成熟時の状態rootをヘッダーに固定した直後の1ブロックを含む。再現にはこの節の前で使った署名済み監査・資本・認証の履歴一式を用いる。[追加ブロック](genesis-work-maturity-blocks.jsonl.zst)・[生成側ログ](genesis-work-maturity-writer.txt.zst)
+元の監査は成熟時点でも `TimedOut` を返した。後続5,621ブロックには、成熟時の状態rootをヘッダーに固定した直後の1ブロックを含む。再現にはこの節の前で使った署名済み監査・資本・認証の履歴一式を用いる。[追加ブロック](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-work-maturity-blocks.jsonl.zst)・[生成側ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-work-maturity-writer.txt.zst)
 
-生成側は `7120c11d…`、削除直後の観測と保存ブロックの読み戻しを加えた読取側は `43b452fc…` を使用した。読み取り側は別の新規DBで、認証履歴、元期限までの6,896ブロック、成熟時点を含む追加ブロックを順に検証した。照合器はヘッダーの親とハッシュ、状態を観測した各ブロックの直後のヘッダーに入る状態root、両プロセスの成熟時の観測を比較する。[削除・成熟の照合結果](genesis-work-maturity.json)・[読取側ログ](genesis-work-maturity-reader.txt.zst)
+生成側は `7120c11d…`、削除直後の観測と保存ブロックの読み戻しを加えた読取側は `43b452fc…` を使用した。読み取り側は別の新規DBで、認証履歴、元期限までの6,896ブロック、成熟時点を含む追加ブロックを順に検証した。照合器はヘッダーの親とハッシュ、状態を観測した各ブロックの直後のヘッダーに入る状態root、両プロセスの成熟時の観測を比較する。[削除・成熟の照合結果](genesis-work-maturity.json)・[読取側ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/genesis-work-maturity-reader.txt.zst)
 
 ```sh
 p=docs/evidence/palw/mas1-qf1-native-2026-11-21
@@ -725,7 +725,7 @@ python3 -B "$p/check_g_cost_shared_prefix.py" --log "$out/run.jsonl"
 
 生成側は用途ごとに9件の署名済み READY を記録し、holder 3人それぞれに元の share と署名予約の journal を保存した。同じ実行ファイルの別々の3プロセスが新規 DB で登録と close を再生し、各自の2用途の資料を開き直した。各プロセスで元の READY 署名から同じ資格を再構成でき、署名を1件変えた対照は失敗した。DAA 6 では監査の finality が未成立で、監査の公開判定と署名予約はともに `WouldBlock` だった。試験用の dealer・署名鍵・予約を使っており、分散した dealer 間通信と実予算の保証はこの試験の対象外である。
 
-同じ枝上で旧規則の Qwen2.5-1.5B 8K の仕事を1回実行し、通常の native テンプレートが新規 claim `50f0da2d…` を DAA 6,491 のブロック `5292996b…` で受理した。3プロセスが同じ2,409,131バイトの計算資料を読み、数値を再計算して trace・出力・実行 root と受付後の状態 root の一致を確認した。観測した claim の状態は `Provisional`。Qwen3 の監査 seed 公開、実用性・費用の判定、新規 FOW1 の受賞ブロックは引き続き未確認である。[照合結果](fresh-retained-audit.json)・[ブロック・計算資料・4プロセスの記録](fresh-retained-audit-public.tar.zst)
+同じ枝上で旧規則の Qwen2.5-1.5B 8K の仕事を1回実行し、通常の native テンプレートが新規 claim `50f0da2d…` を DAA 6,491 のブロック `5292996b…` で受理した。3プロセスが同じ2,409,131バイトの計算資料を読み、数値を再計算して trace・出力・実行 root と受付後の状態 root の一致を確認した。観測した claim の状態は `Provisional`。Qwen3 の監査 seed 公開、実用性・費用の判定、新規 FOW1 の受賞ブロックは引き続き未確認である。[照合結果](fresh-retained-audit.json)・[ブロック・計算資料・4プロセスの記録](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/fresh-retained-audit-public.tar.zst)
 
 公開記録のみでヘッダー・Ticket・各プロセスの記録を照合できる。
 
@@ -751,7 +751,7 @@ RUST_MIN_STACK=67108864 RAYON_NUM_THREADS=3 "$test_binary" private_fresh_audit_c
 
 ### 新しい監査 close と同じ枝での 8K claim の Final
 
-11月22日の隔離試験で、上記の Qwen2.5-1.5B 8K claim `50f0da2d…` が DAA 6,633 のブロック `a615adb3…` で Final に到達した。選出に先立ち8席が readiness を更新し、DAA 6,511 の実行ブロック `a63633f0…` が Panel 抽選の起点になった。選出されたカード0・3・4は、元の計算資料から各自で数値を再実行し、それぞれ有効の receipt に署名した。受付ブロック `5292996b…` から Final までの285ブロックで元の claim ID、3件の署名付き receipt、選択親とハッシュを照合した。Final 時点の仕事は Gate C の承認待ちだった。[Final の照合結果](fresh-8k-final.json)・[署名済みブロックとログ](fresh-8k-final.tar.zst)
+11月22日の隔離試験で、上記の Qwen2.5-1.5B 8K claim `50f0da2d…` が DAA 6,633 のブロック `a615adb3…` で Final に到達した。選出に先立ち8席が readiness を更新し、DAA 6,511 の実行ブロック `a63633f0…` が Panel 抽選の起点になった。選出されたカード0・3・4は、元の計算資料から各自で数値を再実行し、それぞれ有効の receipt に署名した。受付ブロック `5292996b…` から Final までの285ブロックで元の claim ID、3件の署名付き receipt、選択親とハッシュを照合した。Final 時点の仕事は Gate C の承認待ちだった。[Final の照合結果](fresh-8k-final.json)・[署名済みブロックとログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/fresh-8k-final.tar.zst)
 
 ```sh
 p=docs/evidence/palw/mas1-qf1-native-2026-11-21
@@ -767,7 +767,7 @@ native の生成側は前節の再生設定に `MISAKA_PRIVATE_GENESIS_FINAL_WRI
 
 前節の Final を新規 DB で再生した時点では、Gate C の抽選・承認はともに0枠だった。カード5が floor 用に 46,953,160,500,520 sompi の資本を割り当てた。DAA 7,932 に予算が 1,021,082 microblocks となり、通常の実行ブロック `89e2e2f3…` から75枠が抽選された。元の抽選期限は DAA 8,793。採掘者を除く7枚のカードが、それぞれ元の8K仕事を再実行し、同じ transcript に署名した。DAA 11,673 のブロック `0b30c252…` が claim `50f0da2d…` を75枠の承認で `Certified` とした。
 
-2つの別の新規 DB が受付から認証までの10,366ブロックを受理した。生成側を含む3プロセスが同じバイナリを使った。照合器は3席の Panel receipt、資本割当、7件の Gate C 取引の対象・署名者・transcript を確認し、2つの読み取り側の状態 root と監査の公開判定を比較する。各署名者の再実行には隔離試験鍵を用いた。[照合結果](fresh-8k-certificate.json)・[抽選・認証ブロックと各プロセスの記録](fresh-8k-certificate.tar.zst)
+2つの別の新規 DB が受付から認証までの10,366ブロックを受理した。生成側を含む3プロセスが同じバイナリを使った。照合器は3席の Panel receipt、資本割当、7件の Gate C 取引の対象・署名者・transcript を確認し、2つの読み取り側の状態 root と監査の公開判定を比較する。各署名者の再実行には隔離試験鍵を用いた。[照合結果](fresh-8k-certificate.json)・[抽選・認証ブロックと各プロセスの記録](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/fresh-8k-certificate.tar.zst)
 
 認証直後の2つの読み取り側で、当該 prefix の仕事 1,388,926,972,416 は1件の成熟待ちだった。台帳が示した最早成熟 DAA は 17,931（残り6,258 DAA）。今回の監査の署名済み期限 DAA 90,641 より前である。DAA 11,673 では `safe` と `finalized` はともに空、監査 seed の公開判定は保留だった。
 
@@ -808,7 +808,7 @@ PYTHON
 
 ### 監査 close を含む最初の pruning point
 
-隔離チェーンで、8K claim の Gate C 認証ブロック `0b30c252…` から通常の heartbeat を52,170個受理した。最後のヘッダー `50f5791a…` は DAA 37,758、blue score 75,520。ヘッダーに記録された pruning point `98da02e7…` は blue score 600 で、同じ選択鎖上の監査 close `67a7b2b0…`（blue score 5）を含む。照合器は各ヘッダーのハッシュと親を再計算し、この包含関係を登録時の公開ブロックまで遡って検査する。[照合結果](fresh-pruning-transition.json)・[公開ブロックと生成ログ](fresh-pruning-transition.tar.zst)
+隔離チェーンで、8K claim の Gate C 認証ブロック `0b30c252…` から通常の heartbeat を52,170個受理した。最後のヘッダー `50f5791a…` は DAA 37,758、blue score 75,520。ヘッダーに記録された pruning point `98da02e7…` は blue score 600 で、同じ選択鎖上の監査 close `67a7b2b0…`（blue score 5）を含む。照合器は各ヘッダーのハッシュと親を再計算し、この包含関係を登録時の公開ブロックまで遡って検査する。[照合結果](fresh-pruning-transition.json)・[公開ブロックと生成ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/fresh-pruning-transition.tar.zst)
 
 次のテンプレートを要求した時点でノードが `LocalNativeStateContextUnavailable(HistoryUnavailable)` を返し、生成試験は失敗した。生成側が最後に観測した公開判定は認証直後の保留で、先端での holder の署名可否はこのログからは確定できない。署名済み期限は DAA 90,641。この記録は非報酬監査の履歴である。
 
@@ -852,7 +852,7 @@ python3 -B "$p/check_fresh_qualification.py" --openssl "$(brew --prefix openssl@
 
 同じ holder 0 を新しい DB から再起動し、元の52,170ブロックと pruning checkpoint を再検証した。先端 `50f5791a…` では、署名時の settlement snapshot の finalized は空だった。通常の後続ブロック `0f1fb6bf…` を追加すると、DAA は同じ37,758、blue score は75,520から75,521となり、次の snapshot に finalized `98da02e7…` が記録された。元期限 DAA 90,641 の内側で holder 0 は元の3 dealer に対する share に署名した。
 
-署名メッセージの round・qualification・freeze ID・slot・3つの share を再構成し、元の holder 公開鍵と release 専用の署名 domain で ML-DSA-65 を独立検証した。各 share を含む登録時の custody seal も一致した。この記録の公開者は1人。seed の採用には残り2人の公開とネイティブの batch・certificate 検証が必要になる。[後続ブロック・公開された署名行・連続ログ](fresh-holder-0-release.tar.zst)・[検証結果](fresh-holder-0-release.json)
+署名メッセージの round・qualification・freeze ID・slot・3つの share を再構成し、元の holder 公開鍵と release 専用の署名 domain で ML-DSA-65 を独立検証した。各 share を含む登録時の custody seal も一致した。この記録の公開者は1人。seed の採用には残り2人の公開とネイティブの batch・certificate 検証が必要になる。[後続ブロック・公開された署名行・連続ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/fresh-holder-0-release.tar.zst)・[検証結果](fresh-holder-0-release.json)
 
 ```sh
 p=docs/evidence/palw/mas1-qf1-native-2026-11-21
@@ -865,7 +865,7 @@ python3 -B "$p/check_fresh_holder_release.py" "$out" --holder 0 --openssl "$(bre
 
 監査 holder 0 の署名試験と同じバイナリ `8b08e725…` で、別の隔離3プロセスが Studio モデルを登録し、同じ精算帳簿（1,789 bytes）と巻き戻し記録（1,219 bytes）を保存した。照合器は3者の checkpoint root と帳簿の Borsh bytes を結び、登録直後の仮想 reserve・Position 在庫と元の予約条件から両方の市場取引を再計算する。対象は隔離用に成熟条件を与えた160単位の予約である。
 
-買付48で2 Position を取得し、永久 LP へ32と1 Position を入れ、余剰1 Position を burn した。残り80は miner 64、Panel 16。登録市場の実 reserve は80増加し、元の seed・owner 手数料は同額だった。同じ帳簿の claim に、LP receipt、モデル ID と artifact root の永久 LP 履歴、元の巻き戻し記録が結び付いた。新規 FOW1 の受賞に起因する支払はこの試験の対象外である。[3ピアの帳簿・巻き戻し記録・ログ](studio-moe2-book.tar.zst)・[再計算結果](studio-moe2-book.json)
+買付48で2 Position を取得し、永久 LP へ32と1 Position を入れ、余剰1 Position を burn した。残り80は miner 64、Panel 16。登録市場の実 reserve は80増加し、元の seed・owner 手数料は同額だった。同じ帳簿の claim に、LP receipt、モデル ID と artifact root の永久 LP 履歴、元の巻き戻し記録が結び付いた。新規 FOW1 の受賞に起因する支払はこの試験の対象外である。[3ピアの帳簿・巻き戻し記録・ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/studio-moe2-book.tar.zst)・[再計算結果](studio-moe2-book.json)
 
 ```sh
 p=docs/evidence/palw/mas1-qf1-native-2026-11-21
@@ -876,7 +876,7 @@ python3 -B "$p/check_studio_moe2_book.py" "$out" | cmp - "$p/studio-moe2-book.js
 
 ### 同じ確定ブロックでの2人目の監査 share 公開
 
-holder 1 は新しい native DB で元の認証と成熟を再生し、52,171 個の後続ブロックを受理した。DAA 37,758 の先端 `0f1fb6bf…` で確定点 `98da02e7…` を読み、監査 close `67a7b2b0…` に対して署名した。holder 0 と holder 1 は別プロセス・別鍵で、同じバイナリ、先端、確定点、状態 Root に到達した。2件とも元の custody seal と ML-DSA-65 署名を照合できた。最後の heartbeat は coinbase 全体からヘッダーの取引 Merkle root も再計算した。この時点で公開済みは2人。seed の公開条件は3人である。[holder 1 の公開行と連続ログ](fresh-holder-1-release.tar.zst)・[照合結果](fresh-holder-1-release.json)
+holder 1 は新しい native DB で元の認証と成熟を再生し、52,171 個の後続ブロックを受理した。DAA 37,758 の先端 `0f1fb6bf…` で確定点 `98da02e7…` を読み、監査 close `67a7b2b0…` に対して署名した。holder 0 と holder 1 は別プロセス・別鍵で、同じバイナリ、先端、確定点、状態 Root に到達した。2件とも元の custody seal と ML-DSA-65 署名を照合できた。最後の heartbeat は coinbase 全体からヘッダーの取引 Merkle root も再計算した。この時点で公開済みは2人。seed の公開条件は3人である。[holder 1 の公開行と連続ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/fresh-holder-1-release.tar.zst)・[照合結果](fresh-holder-1-release.json)
 
 上の holder 0 のファイルを展開した同じディレクトリで検証できる。
 
@@ -889,7 +889,7 @@ python3 -B "$p/check_fresh_holder_release.py" "$out" --holder 1 --openssl "$(bre
 
 holder 2 も独立した DB で先端 `0f1fb6bf…` と確定点 `98da02e7…` を再現し、元の監査 close に署名した。3人の公開行をまとめた batch は blue score 75,522、その直後の certificate は 75,523 で受理された。いずれも隔離チェーンの DAA 37,759 で、監査の公開期限 DAA 90,641 の内側にある。
 
-公開行の署名と元の custody seal を照合し、3 dealer の多項式を復元して、各 dealer が登録時に固定した値と比較した。coinbase の marker と両ヘッダー、batch から certificate への親子関係を再計算した。独立に導出した seed は `295579de916fffa6989aa64670953af0006f33add45becb3084916439d0267a5`。1候補に割り当てた2件の challenge も、certificate を受理した peer 2 の native 結果と一致した。公開行を2件に減らす、署名を変える、certificate の coinbase を変える各対照は拒否された。[署名行・両ブロック・連続ログ](fresh-audit-publication.tar.zst)・[seed・各 challenge・照合したプロセス](fresh-audit-publication.json)
+公開行の署名と元の custody seal を照合し、3 dealer の多項式を復元して、各 dealer が登録時に固定した値と比較した。coinbase の marker と両ヘッダー、batch から certificate への親子関係を再計算した。独立に導出した seed は `295579de916fffa6989aa64670953af0006f33add45becb3084916439d0267a5`。1候補に割り当てた2件の challenge も、certificate を受理した peer 2 の native 結果と一致した。公開行を2件に減らす、署名を変える、certificate の coinbase を変える各対照は拒否された。[署名行・両ブロック・連続ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/fresh-audit-publication.tar.zst)・[seed・各 challenge・照合したプロセス](fresh-audit-publication.json)
 
 この記録で certificate を読んだ native プロセスは1件。残る2ピアでの再生は別に記録する。対象は非報酬の監査抽選で、監査 suite の採点や新規 claim の採掘資格は未確定である。
 
@@ -916,7 +916,7 @@ python3 -B "$p/check_g_cost_predicted_length.py" "$p/g-cost-predicted-length-run
 
 新しい3問の EXEC 抽選前に、仕事の本文・生成上限16・比較方法・固定予測長9を記録した。隔離試験では各本文を元の tokenizer で符号化し、EXEC 受付の署名対象へ含める。[事前に固定した3問と測定手順](g-cost-varied-jobs-schedule.json)
 
-この試験用の native バイナリ（SHA-256 `ad5f222a…`）で Studio モデルの登録・市場生成・報酬配分と巻き戻しを3プロセスから再検証した。3者が保存した帳簿から、対象160に対する買付48・永久LP向け32・worker残額80、Position 2単位のうち1単位を永久LPに、1単位をburn、残額のうちminer64・Panel16を再計算できた。原資は隔離試験の worker 予算である。[3者の結果](varied-jobs-moe2-book.json)・[生ログと両方の帳簿](varied-jobs-moe2-book.tar.zst)
+この試験用の native バイナリ（SHA-256 `ad5f222a…`）で Studio モデルの登録・市場生成・報酬配分と巻き戻しを3プロセスから再検証した。3者が保存した帳簿から、対象160に対する買付48・永久LP向け32・worker残額80、Position 2単位のうち1単位を永久LPに、1単位をburn、残額のうちminer64・Panel16を再計算できた。原資は隔離試験の worker 予算である。[3者の結果](varied-jobs-moe2-book.json)・[生ログと両方の帳簿](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/varied-jobs-moe2-book.tar.zst)
 
 ```sh
 tar -xf "$p/varied-jobs-moe2-book.tar.zst" -C "$out"
@@ -925,7 +925,7 @@ python3 -B "$p/check_studio_moe2_book.py" "$out" | cmp - "$p/varied-jobs-moe2-bo
 
 ### MODEL_AUDIT の certificate を隔離3ピアで再生
 
-公開した peer 2 に続き、peer 0 と peer 1 が別々の新しい DB で元の認証・成熟・後続ブロックを再生し、同じ batch と certificate を受理した。3者は同一バイナリ（SHA-256 `8b08e725…`）で、公開済みの3署名から、同じ seed `295579de…`、2ケースの challenge、受理後の状態 Root `0ca846c3…` を得た。再生した2者は新たな share 公開に署名していない。再生側ログに署名行を加える、seed または状態 Root を変える対照は、いずれも照合器が拒否した。この段階で確定したのは非報酬評価の検査入力である。[3ピアの照合結果](fresh-audit-readback.json)・[追加2ピアの連続ログ](fresh-audit-readback.tar.zst)
+公開した peer 2 に続き、peer 0 と peer 1 が別々の新しい DB で元の認証・成熟・後続ブロックを再生し、同じ batch と certificate を受理した。3者は同一バイナリ（SHA-256 `8b08e725…`）で、公開済みの3署名から、同じ seed `295579de…`、2ケースの challenge、受理後の状態 Root `0ca846c3…` を得た。再生した2者は新たな share 公開に署名していない。再生側ログに署名行を加える、seed または状態 Root を変える対照は、いずれも照合器が拒否した。この段階で確定したのは非報酬評価の検査入力である。[3ピアの照合結果](fresh-audit-readback.json)・[追加2ピアの連続ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/fresh-audit-readback.tar.zst)
 
 ```sh
 p=docs/evidence/palw/mas1-qf1-native-2026-11-21
@@ -942,9 +942,9 @@ python3 -B "$p/check_fresh_audit_seed.py" "$out" --openssl "$(brew --prefix open
 
 | 仕事 | 生成token数（EOSを含む場合あり） | 停止理由 | 署名済みOriginalとPanelのログ |
 | --- | ---: | --- | --- |
-| 日本の首都を都市名だけで答える | 2 | EOS | [第1問](varied-job-0.txt.zst) |
-| 3から2を引き、数字一つで答える | 2 | EOS | [第2問](varied-job-1.txt.zst) |
-| 葉が緑色に見える理由を英文1文で説明する | 16 | 生成上限 | [第3問](varied-job-2.txt.zst) |
+| 日本の首都を都市名だけで答える | 2 | EOS | [第1問](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/varied-job-0.txt.zst) |
+| 3から2を引き、数字一つで答える | 2 | EOS | [第2問](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/varied-job-1.txt.zst) |
+| 葉が緑色に見える理由を英文1文で説明する | 16 | 生成上限 | [第3問](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/varied-job-2.txt.zst) |
 
 過去の算術の仕事で固定した長さ9は、この3問では一度も一致しなかった。各問は1回の独立抽選で、回答の実用性の採点は行っていない。完全な元の入力とTicketを含む計時用planを再構成するには、元のQF1 tokenizerと以下を使う。計時用planのSHA-256は `ebf752802d705f92fe4657a5911f15c7d311e0adfb95bd625597fed45fe2e33f`。
 
@@ -960,20 +960,20 @@ uv run --offline --no-project --with tokenizers==0.23.3 python -B "$p/check_g_co
 RAYON_NUM_THREADS=3 "$CARGO_TARGET_DIR/debug/examples/qf1-paired-cost" --predict-length "$parent" "$out/scales.section" "$out/varied-plan.json" > "$out/varied-run.jsonl"
 ```
 
-同じバイナリの別の隔離3ピアで、正しい算術のOriginalを選出Panelが承認した後にStopとEndの両方を直接Courtへ提出した。受付前に保持した証拠はそれぞれ1,622 bytes、3,069 bytesで、3者の裁定はいずれも `ChallengeNotEstablished` だった。これは上の3問の費用集計から独立した非報酬試験である。[3ピアと裁定結果](varied-build-direct-court.json)・[元のログ](varied-build-direct-court.txt.zst)
+同じバイナリの別の隔離3ピアで、正しい算術のOriginalを選出Panelが承認した後にStopとEndの両方を直接Courtへ提出した。受付前に保持した証拠はそれぞれ1,622 bytes、3,069 bytesで、3者の裁定はいずれも `ChallengeNotEstablished` だった。これは上の3問の費用集計から独立した非報酬試験である。[3ピアと裁定結果](varied-build-direct-court.json)・[元のログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/varied-build-direct-court.txt.zst)
 
 ```sh
 zstd -dc "$p/varied-build-direct-court.txt.zst" > "$out/varied-build-direct-court.log"
 python3 -B "$p/check_real_lifecycle.py" "$out/varied-build-direct-court.log" "$p/qf1-native-tile-artifacts.json" --decode-limit 16 --retained-stop --retained-end | cmp - "$p/varied-build-direct-court.json"
 ```
 
-同じバイナリで、日本の首都を問う仕事を新たに登録し、選出2席のうち1席で再実行資料を取得できない場合も検査した。3ピアが同じEXECのbatch・certificate・seedと同じ期限ブロックを読み取った。署名は1件で、DAA 59では承認集合が不足し、元の排他期限DAA 60で新規受付が終了した。これはローカルな承認受付の締切までの観測で、未検証終了の合意状態への記録は残る。[3ピアと期限の照合](varied-build-missing-material.json)・[元ログ](varied-build-missing-material.txt.zst)
+同じバイナリで、日本の首都を問う仕事を新たに登録し、選出2席のうち1席で再実行資料を取得できない場合も検査した。3ピアが同じEXECのbatch・certificate・seedと同じ期限ブロックを読み取った。署名は1件で、DAA 59では承認集合が不足し、元の排他期限DAA 60で新規受付が終了した。これはローカルな承認受付の締切までの観測で、未検証終了の合意状態への記録は残る。[3ピアと期限の照合](varied-build-missing-material.json)・[元ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/varied-build-missing-material.txt.zst)
 
 ### 期限後にPANELの承認集合を再構成する
 
-隔離3ピアで、元の排他期限DAA 60に達した後、保持したcut・公開時のgate・batch・certificate・公開行から抽選を組み直し、期限内に収録した承認を読み取った。署名を1件に減らした集合、同じcommitmentを期限に再収録したブロック、期限後の新規抽選受付はいずれも拒否された。履歴の読み取りでも選択鎖・確定点・各署名を検査する。この試験では公開資料とgateをメモリに保持しており、プロセス再起動からの再構成は未検証である。[3ピアの結果](historical-replies.json)・[生ログ](historical-replies.txt.zst)
+隔離3ピアで、元の排他期限DAA 60に達した後、保持したcut・公開時のgate・batch・certificate・公開行から抽選を組み直し、期限内に収録した承認を読み取った。署名を1件に減らした集合、同じcommitmentを期限に再収録したブロック、期限後の新規抽選受付はいずれも拒否された。履歴の読み取りでも選択鎖・確定点・各署名を検査する。この試験では公開資料とgateをメモリに保持しており、プロセス再起動からの再構成は未検証である。[3ピアの結果](historical-replies.json)・[生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/historical-replies.txt.zst)
 
-同じ実行ファイルでStudioの登録市場・160単位の配分・巻き戻しも隔離3プロセスで再照合した。[精算結果](historical-replies-market.json)・[帳簿・巻き戻し・ログ](historical-replies-market.tar.zst)
+同じ実行ファイルでStudioの登録市場・160単位の配分・巻き戻しも隔離3プロセスで再照合した。[精算結果](historical-replies-market.json)・[帳簿・巻き戻し・ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/historical-replies-market.tar.zst)
 
 ```sh
 zstd -dc "$p/historical-replies.txt.zst" > "$out/historical-replies.log"
@@ -982,7 +982,7 @@ python3 -B "$p/check_real_lifecycle.py" "$out/historical-replies.log" "$p/qf1-na
 
 ### ディスクから読み戻したPanel承認署名の独立検証
 
-Qwen3-8Bの隔離3ピアは、DAA 27で受理した2席の公開鍵と署名（計10,522 bytes）を各自のファイルに保存し、DAA 60で開き直して履歴に照合した。別プロセスの検証器は試行・受付・PANEL certificate・seedから署名対象を再計算し、2件のML-DSA-65署名、抽選順、nativeで収録を確認したcommitmentを照合した。切り詰め、末尾への追加、席の入れ替え、署名の1ビット変更を個別に拒否した。抽選時の確定状態はnativeの観測を使用しており、ノード自体を終了してからの履歴再構成は未検証である。[照合結果](public-reply-evidence.json)・[公開署名を含む3ピアログ](public-reply-evidence.txt.zst)・[同じバイナリでのMOE2帳簿と巻き戻し](public-reply-evidence-market.tar.zst)
+Qwen3-8Bの隔離3ピアは、DAA 27で受理した2席の公開鍵と署名（計10,522 bytes）を各自のファイルに保存し、DAA 60で開き直して履歴に照合した。別プロセスの検証器は試行・受付・PANEL certificate・seedから署名対象を再計算し、2件のML-DSA-65署名、抽選順、nativeで収録を確認したcommitmentを照合した。切り詰め、末尾への追加、席の入れ替え、署名の1ビット変更を個別に拒否した。抽選時の確定状態はnativeの観測を使用しており、ノード自体を終了してからの履歴再構成は未検証である。[照合結果](public-reply-evidence.json)・[公開署名を含む3ピアログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/public-reply-evidence.txt.zst)・[同じバイナリでのMOE2帳簿と巻き戻し](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/public-reply-evidence-market.tar.zst)
 
 ```sh
 zstd -dc "$p/public-reply-evidence.txt.zst" > "$out/public-reply-evidence.log"
@@ -991,9 +991,9 @@ python3 -B "$p/check_recorded_reply_signatures.py" "$out/public-reply-evidence.l
 
 ### 公開時と原期限の native データベースからの復元
 
-隔離3ピアはそれぞれ、PANEL share を公開する前と、Original の排他期限DAA 60で、RocksDB の一貫したチェックポイントを作成した。期限到達後、別の consensus インスタンスで公開前のDBを開き、保存された選択鎖・決済状態から close の確定を再確認した。期限側のDBも新たに開き、前者から再構成した公開条件と保存済みの2署名を使って、DAA 27で収録した承認を検証できた。期限側のDBから新しい公開条件を取得する試みと、期限ブロックで同じ承認を収録する試みは拒否された。[両世代と署名の照合結果](checkpoint-panel-replies.json)・[3ピアの元ログ](checkpoint-panel-replies.txt.zst)
+隔離3ピアはそれぞれ、PANEL share を公開する前と、Original の排他期限DAA 60で、RocksDB の一貫したチェックポイントを作成した。期限到達後、別の consensus インスタンスで公開前のDBを開き、保存された選択鎖・決済状態から close の確定を再確認した。期限側のDBも新たに開き、前者から再構成した公開条件と保存済みの2署名を使って、DAA 27で収録した承認を検証できた。期限側のDBから新しい公開条件を取得する試みと、期限ブロックで同じ承認を収録する試みは拒否された。[両世代と署名の照合結果](checkpoint-panel-replies.json)・[3ピアの元ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/checkpoint-panel-replies.txt.zst)
 
-この試験は各ピアのプロセス内でDBを開き直した。元のcut・qualification・公開行は試験プロセスが保持しており、DB単独から全資料を復元したという結果ではない。隔離fixtureは成熟仕事を供給する。同じバイナリでStudioの市場生成・配分・巻き戻しも再検証した。[MOE2の帳簿とログ](checkpoint-panel-market.tar.zst)
+この試験は各ピアのプロセス内でDBを開き直した。元のcut・qualification・公開行は試験プロセスが保持しており、DB単独から全資料を復元したという結果ではない。隔離fixtureは成熟仕事を供給する。同じバイナリでStudioの市場生成・配分・巻き戻しも再検証した。[MOE2の帳簿とログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/checkpoint-panel-market.tar.zst)
 
 ```sh
 zstd -dc "$p/checkpoint-panel-replies.txt.zst" > "$out/checkpoint-panel-replies.log"
@@ -1002,9 +1002,9 @@ python3 -B "$p/check_recorded_reply_signatures.py" "$out/checkpoint-panel-replie
 
 ### 元の3プロセス終了後のPANEL承認ブロックの照合
 
-各peerはPANEL公開前と期限時のRocksDBチェックポイント、公開鍵・署名、参照するブロックIDを保存した。元の3プロセスが終了した後、同一バイナリの別の3プロセスが各peerのファイルを開いた。各readerは公開前と期限時の両DBでcloseが確定点の祖先であること、選択鎖上に公開前世代・batch・certificate・承認・期限ブロックが順に存在することを確認した。DAA 27の承認とDAA 60の期限ブロックに同じ承認集合のcommitmentが入っていた。元の排他期限を満たしたのは前者である。独立照合器はディスクから読み出した10,522 bytesを元の公開記録と照合し、選出2席の署名を検証した。markerの変更、期限ブロックの承認への差し替え、二つのDBの交換はnative readerが拒否した。[プロセスと照合結果](cold-panel-receipts.json)・[元のログ、否定例、同一バイナリのMOE2帳簿](cold-panel-run.tar.zst)
+各peerはPANEL公開前と期限時のRocksDBチェックポイント、公開鍵・署名、参照するブロックIDを保存した。元の3プロセスが終了した後、同一バイナリの別の3プロセスが各peerのファイルを開いた。各readerは公開前と期限時の両DBでcloseが確定点の祖先であること、選択鎖上に公開前世代・batch・certificate・承認・期限ブロックが順に存在することを確認した。DAA 27の承認とDAA 60の期限ブロックに同じ承認集合のcommitmentが入っていた。元の排他期限を満たしたのは前者である。独立照合器はディスクから読み出した10,522 bytesを元の公開記録と照合し、選出2席の署名を検証した。markerの変更、期限ブロックの承認への差し替え、二つのDBの交換はnative readerが拒否した。[プロセスと照合結果](cold-panel-receipts.json)・[元のログ、否定例、同一バイナリのMOE2帳簿](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/cold-panel-run.tar.zst)
 
-[再現用の6つのDB](cold-panel-databases.tar.zst)を新しいディレクトリに展開し、さらに別の3プロセスでも同じ承認と期限を再現した。新しいreaderが直接確かめた範囲はnativeの確定状態、選択鎖、commitment、期限と保存された承認である。抽選前の全資料からqualificationとseedを構築し直す部分は元の実行記録を参照する。
+[再現用の6つのDB](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/cold-panel-databases.tar.zst)を新しいディレクトリに展開し、さらに別の3プロセスでも同じ承認と期限を再現した。新しいreaderが直接確かめた範囲はnativeの確定状態、選択鎖、commitment、期限と保存された承認である。抽選前の全資料からqualificationとseedを構築し直す部分は元の実行記録を参照する。
 
 ```sh
 out=$(mktemp -d)
@@ -1020,9 +1020,9 @@ python3 -B "$p/check_recorded_reply_signatures.py" "$out/native.log" --openssl "
 
 非報酬のQwen3-8B試験で、署名時の9件のREADY、holder公開鍵、dealerのtranscript root、公開済みの3件の署名行を保存した。元の3プロセスの終了後、各peerの新しいreaderは元のREADYからqualificationを構築し、公開前DBの確定状態とcloseのcommitmentを検査した。期限側DBのbatch・certificateと署名行から導出したseedは、元の3ピアと一致した。各dealerの復元多項式も保存したtranscriptと一致した。署名2席の承認はDAA 27、排他期限はDAA 60だった。[元プロセスとreaderの照合](recovered-panel-seed.json)
 
-READY署名の変更、公開行の署名変更、公開行を2件へ削減、consumer集合のroot変更、dealer transcriptの変更を個別に拒否した。consumer集合のrootはcloseのpreimageとして検査しており、受付した全Originalからこの集合を再集計する部分は残る。あわせて同じバイナリでMOE2の登録市場と巻き戻しを再照合した。初回の市場試験は並行出力が混在して照合器が完了行を認識できなかったため、独立に取り直した実行を収録した。[実行ログ・否定例・市場帳簿](recovered-panel-seed-run.tar.zst)
+READY署名の変更、公開行の署名変更、公開行を2件へ削減、consumer集合のroot変更、dealer transcriptの変更を個別に拒否した。consumer集合のrootはcloseのpreimageとして検査しており、受付した全Originalからこの集合を再集計する部分は残る。あわせて同じバイナリでMOE2の登録市場と巻き戻しを再照合した。初回の市場試験は並行出力が混在して照合器が完了行を認識できなかったため、独立に取り直した実行を収録した。[実行ログ・否定例・市場帳簿](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/recovered-panel-seed-run.tar.zst)
 
-[再現用チェックポイントと公開資料](recovered-panel-seed-databases.tar.zst)を展開し、別の3プロセスからも再検証できた。
+[再現用チェックポイントと公開資料](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/recovered-panel-seed-databases.tar.zst)を展開し、別の3プロセスからも再検証できた。
 
 ```sh
 out=$(mktemp -d)
@@ -1038,7 +1038,7 @@ python3 -B "$p/check_recorded_reply_signatures.py" "$out/native.log" --openssl "
 
 隔離3ピアの各writerが終了してから、各DBを開いたreaderが、提出済みOriginal 1件の受付行と3候補の重みからconsumer集合のrootを再計算した。元のcloseに一致することを確認し、復元したseedで2席を引き直して、それぞれの完全再実行承認署名と受付ブロックのcommitmentを照合した。承認はDAA 27、排他期限はDAA 60。公開資料のアーカイブを展開した別の3プロセスでも同じ結果を得た。この試験は受付済みの1件を対象とし、readerがQwen推論をもう一度実行する試験や、新しいclaimの報酬決済は含まない。[照合結果](recovered-panel-intake.json)
 
-受付行の除去、資料予約の変更、候補の重み変更、2席の承認の入れ替えを個別に拒否した。[実行ログ](recovered-panel-intake-run.tar.zst)・[DBと公開資料](recovered-panel-intake-databases.tar.zst)
+受付行の除去、資料予約の変更、候補の重み変更、2席の承認の入れ替えを個別に拒否した。[実行ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/recovered-panel-intake-run.tar.zst)・[DBと公開資料](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/recovered-panel-intake-databases.tar.zst)
 
 ```sh
 out=$(mktemp -d)
@@ -1067,7 +1067,7 @@ uv run --offline --no-project --with tokenizers==0.23.3 python -B "$p/check_g_co
 
 正常系では承認がDAA 27で受理され、元の排他期限DAA 60でも参照できた。別の試行で、保持していたStop・EndをCourtが直接検査し、両caseで反証不成立となった。負の対照では、producerがReadoutだけを差し替えて署名すると、Panelが完全承認を出せず、Endの裁定が計算を反証した。各試行のOriginal・PANEL・caseは独立であり、それぞれの結果を[正常系](native-one-pass-accepted.json)・[正規Originalの直接裁定](native-one-pass-court.json)・[矛盾したOriginalの直接裁定](native-one-pass-refuted.json)に収録した。
 
-[実行ログとMOE2の帳簿](native-one-pass-run.tar.zst)には同一バイナリの隔離市場試験も含む。市場生成・永久LP・余剰burn・MinerとPanelへの配分はこの市場試験の決済で確認した。[帳簿の検算](native-one-pass-book.json)。新規Qwen claimのFinal・採掘資格・受賞・決済は未検証である。
+[実行ログとMOE2の帳簿](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/native-one-pass-run.tar.zst)には同一バイナリの隔離市場試験も含む。市場生成・永久LP・余剰burn・MinerとPanelへの配分はこの市場試験の決済で確認した。[帳簿の検算](native-one-pass-book.json)。新規Qwen claimのFinal・採掘資格・受賞・決済は未検証である。
 
 ```sh
 out=$(mktemp -d)
@@ -1085,7 +1085,7 @@ python3 -B "$p/check_studio_moe2_book.py" "$out/moe2-original-book" | cmp - "$p/
 
 ### 資料不足で元期限に到達したPANELの終端
 
-新しいQwenのOriginalに対し、選出2席のうち1席は登録scaleを取得できず、もう1席は完全再実行に署名した。各ピアは元の排他期限DAA 60に達すると、最初に期限へ到達したブロックのselected parentからPANEL certificateまでの区間を走査した。各ブロックのcoinbaseをnative codecで読み、期限内の完全承認を格納し得る64バイトのcommitmentがないことを確認した。その後のブロックに、元のduty・期限・境界ブロックに束縛した未検証終了markerを格納した。各ピアは公開前と終端側のDBを開き直し、PANELのdrawを復元して同じ終端を照合した。[未検証終了の記録](native-unverified-expiry.json)・[DBと公開資料](native-unverified-expiry-databases.tar.zst)
+新しいQwenのOriginalに対し、選出2席のうち1席は登録scaleを取得できず、もう1席は完全再実行に署名した。各ピアは元の排他期限DAA 60に達すると、最初に期限へ到達したブロックのselected parentからPANEL certificateまでの区間を走査した。各ブロックのcoinbaseをnative codecで読み、期限内の完全承認を格納し得る64バイトのcommitmentがないことを確認した。その後のブロックに、元のduty・期限・境界ブロックに束縛した未検証終了markerを格納した。各ピアは公開前と終端側のDBを開き直し、PANELのdrawを復元して同じ終端を照合した。[未検証終了の記録](native-unverified-expiry.json)・[DBと公開資料](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/native-unverified-expiry-databases.tar.zst)
 
 同じバイナリで両席の承認が期限内に入った別のOriginalでは、承認署名を渡さずに終了を提案しても走査が承認の入ったブロックを特定し、未検証終了を保留した。そのブロックの署名を渡すと期限後も元の承認を検証できた。[期限内承認の対照](native-unverified-expiry-positive.json)
 
@@ -1104,7 +1104,7 @@ python3 -B "$p/check_real_lifecycle.py" "$out/positive.log" "$p/qf1-native-tile-
 
 非報酬の算術2問に専用のMODEL_AUDIT（round 15）と評価PANEL（round 16）を準備した。challengeの先頭2バイトからそれぞれ0〜4の値を得て、1問目は加算、2問目は和から第2項を引く減算とする。HEX64を含む登録済みQF1入力を使う。正解は登録tokenizerの数字1 tokenにQF1 EOS 1 tokenが続く場合で、2問中2問を試験用の基準とした。問題文・演算・採点・最大16出力token・最大32,000,000 leafを固定したsuiteのdigestは `0ae87bea…`。この閾値と用途は隔離試験のもので、公開の採掘基準は未採択である。
 
-登録済みQwen3-8Bのclass・inventory・descriptorとこのsuiteを束縛したclose `8f9e2d10…` を生成し、3つの新規DBで元のREADY署名とブロックを再検証した。DAA 6で全holderが署名・公開を保留した。この記録は抽選前の条件を検証する。旧監査の既知seedからこのsuiteの採点結果を作ることはできない。新しい監査のseed公開、実出力の固定と採点、後続Panelによる独立再実行が残る。[登録・close・各holderの結果](qf1-arithmetic-audit-close.json)・[公開ブロックと4プロセスのログ](qf1-arithmetic-audit-close-public.tar.zst)
+登録済みQwen3-8Bのclass・inventory・descriptorとこのsuiteを束縛したclose `8f9e2d10…` を生成し、3つの新規DBで元のREADY署名とブロックを再検証した。DAA 6で全holderが署名・公開を保留した。この記録は抽選前の条件を検証する。旧監査の既知seedからこのsuiteの採点結果を作ることはできない。新しい監査のseed公開、実出力の固定と採点、後続Panelによる独立再実行が残る。[登録・close・各holderの結果](qf1-arithmetic-audit-close.json)・[公開ブロックと4プロセスのログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-audit-close-public.tar.zst)
 
 ```sh
 out=$(mktemp -d)
@@ -1114,7 +1114,7 @@ python3 -B "$p/check_fresh_audit.py" "$out" --arithmetic-close | cmp - "$p/qf1-a
 
 ### 算術試験用の枝で旧規則の仕事を受理
 
-上記のcloseから進めた隔離枝で検証者8席を準備し、DAA 6491で旧規則のQwen2.5-1.5B 8Kのclaim `de2c19ea…` がProvisionalになった。1回の実行で得たticketは `715025e5aa3875b700f4853b2124d35a`。ノードが提示した元の閾値で受理し、同じnativeプロセスが数値記録を再実行した。Qwen3の算術採点は後続のMODEL_AUDIT抽選を必要とする。[受理・ticket・再実行記録](qf1-arithmetic-audit-work.json)・[追加のブロック・採掘記録](qf1-arithmetic-audit-work-public.tar.zst)
+上記のcloseから進めた隔離枝で検証者8席を準備し、DAA 6491で旧規則のQwen2.5-1.5B 8Kのclaim `de2c19ea…` がProvisionalになった。1回の実行で得たticketは `715025e5aa3875b700f4853b2124d35a`。ノードが提示した元の閾値で受理し、同じnativeプロセスが数値記録を再実行した。Qwen3の算術採点は後続のMODEL_AUDIT抽選を必要とする。[受理・ticket・再実行記録](qf1-arithmetic-audit-work.json)・[追加のブロック・採掘記録](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-audit-work-public.tar.zst)
 
 上記closeの展開先に追加記録を展開して照合する。対照試験では、展開した `accepted/capture.bin` の先頭1ビットを変更すると、nativeが記録したSHA-256と一致せず検査に失敗した。
 
@@ -1123,7 +1123,7 @@ tar -xf "$p/qf1-arithmetic-audit-work-public.tar.zst" -C "$out"
 python3 -B "$p/check_fresh_audit.py" "$out" --arithmetic-work | cmp - "$p/qf1-arithmetic-audit-work.json"
 ```
 
-算術試験と同じバイナリ（SHA-256 `deb86d2b…`）でStudioの登録・市場生成・MOE2配分を3プロセスで再現した。試験用160 MSKから買付48、永久LP32、Miner64、Panel16となり、余剰の1 Positionをburnした。3プロセスとも巻き戻しと再適用で同じ市場・LP・worker権利を復元した。別試験ではholderがnative finalityの撤回を受け、再起動後も公開停止を維持した。[同じビルドの実行ログ](qf1-arithmetic-build-regressions.tar.zst)
+算術試験と同じバイナリ（SHA-256 `deb86d2b…`）でStudioの登録・市場生成・MOE2配分を3プロセスで再現した。試験用160 MSKから買付48、永久LP32、Miner64、Panel16となり、余剰の1 Positionをburnした。3プロセスとも巻き戻しと再適用で同じ市場・LP・worker権利を復元した。別試験ではholderがnative finalityの撤回を受け、再起動後も公開停止を維持した。[同じビルドの実行ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-build-regressions.tar.zst)
 
 FinalとGate Cの公開記録の照合器は、各ブロックの署名を含む全取引からヘッダーの取引Merkle rootを再計算する。既存の8K claim `50f0da2d…` の受付後10,366ブロックで照合し、Panel receiptとGate C attestationの署名を各1ビット変えた対照では、いずれも元ヘッダーとの不一致を検出した。[取引のシリアライズと照合](check_transaction_root.py)
 
@@ -1137,11 +1137,11 @@ python3 -B "$p/check_fresh_qualification.py" --arithmetic --openssl "$(brew --pr
 
 隔離用の提出処理では、監査seed公開後に各問を1回推論し、出力token列、停止理由、処理位置数、数値Readout、四Rootの件数・digest、Ticketを記録する。2件を出題順に並べてsuiteと元の監査証明書に結び付け、証明書の直後のブロックに格納したdigestを照合する。読み取り側は同じ登録モデルから全件再実行し、保存した全フィールドとブロックの一致を確認する。署名済み監査seedによる実測と後続の選出Panelによる判定は別途記録する。
 
-提出形式の回帰試験では、問題順の逆転を拒否し、証明書・回答・Rootの変更で別のdigestになることを確認した。remoteライブラリの試験は213件成功・1件ignored。提出処理を含むnativeビルド `456ec675…` でも、独立したStudio市場試験の3プロセスとholderのfinality撤回試験を再実行した。[検査ログ](qf1-arithmetic-submission-tests.tar.zst)
+提出形式の回帰試験では、問題順の逆転を拒否し、証明書・回答・Rootの変更で別のdigestになることを確認した。remoteライブラリの試験は213件成功・1件ignored。提出処理を含むnativeビルド `456ec675…` でも、独立したStudio市場試験の3プロセスとholderのfinality撤回試験を再実行した。[検査ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-submission-tests.tar.zst)
 
 ### 算術監査の枝で8K claimがFinalに到達
 
-DAA 6491で受理した旧規則のQwen2.5-1.5B 8K claim `de2c19ea…` について、DAA 6511の抽選で選ばれたカード4・6・2がそれぞれ元の数値資料を再実行し、同じtranscriptで承認した。別のnativeプロセスが受付ブロックから285ブロック進め、DAA 6633のブロック `dd51ac1f…` でFinalを記録した。3席の再実行はこのプロセス内で行った。公開アーカイブを展開して全取引とヘッダーを照合し、Panel receipt末尾を1ビット変えた対照では元ヘッダーとの不一致を検出した。[Finalの照合結果](qf1-arithmetic-8k-final.json)・[285ブロックとnativeログ](qf1-arithmetic-8k-final.tar.zst)
+DAA 6491で受理した旧規則のQwen2.5-1.5B 8K claim `de2c19ea…` について、DAA 6511の抽選で選ばれたカード4・6・2がそれぞれ元の数値資料を再実行し、同じtranscriptで承認した。別のnativeプロセスが受付ブロックから285ブロック進め、DAA 6633のブロック `dd51ac1f…` でFinalを記録した。3席の再実行はこのプロセス内で行った。公開アーカイブを展開して全取引とヘッダーを照合し、Panel receipt末尾を1ビット変えた対照では元ヘッダーとの不一致を検出した。[Finalの照合結果](qf1-arithmetic-8k-final.json)・[285ブロックとnativeログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-8k-final.tar.zst)
 
 ```sh
 out=$(mktemp -d)
@@ -1167,7 +1167,7 @@ RAYON_NUM_THREADS=3 "$CARGO_TARGET_DIR/debug/examples/qf1-paired-cost" --online-
 uv run --offline --no-project --with tokenizers==0.23.3 python -B "$p/check_g_cost_varied_jobs.py" "$MISAKA_PRIVATE_QF1_TOKENIZER" "$p" --reverse-online --online-log "$out/repeat-run.jsonl"
 ```
 
-算術監査枝のFinalを新しいDBで再生した時点ではGate Cの抽選・承認は0件だった。カード5の割当46,953,160,500,520 sompiが反映され、DAA 7932で1,021,082 microblocksを使用可能になった。同じDAAで実行ブロック `81a50221…` を起点に、元claim `de2c19ea…` のGate Cが75枠を抽選した。期限はDAA 8793。Finalからの2,600ブロックの取引とヘッダー、割当のbond、実行ブロックから導いたanchor claimを照合した。抽選記録のanchor claimだけを書き換えた対照は拒否した。[Gate C抽選の照合結果](qf1-arithmetic-8k-draw.json)・[抽選までのブロックと実行ログ](qf1-arithmetic-8k-draw.tar.zst)
+算術監査枝のFinalを新しいDBで再生した時点ではGate Cの抽選・承認は0件だった。カード5の割当46,953,160,500,520 sompiが反映され、DAA 7932で1,021,082 microblocksを使用可能になった。同じDAAで実行ブロック `81a50221…` を起点に、元claim `de2c19ea…` のGate Cが75枠を抽選した。期限はDAA 8793。Finalからの2,600ブロックの取引とヘッダー、割当のbond、実行ブロックから導いたanchor claimを照合した。抽選記録のanchor claimだけを書き換えた対照は拒否した。[Gate C抽選の照合結果](qf1-arithmetic-8k-draw.json)・[抽選までのブロックと実行ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-8k-draw.tar.zst)
 
 上記のFinalまでのアーカイブを展開したディレクトリで抽選を照合できる。
 
@@ -1180,11 +1180,11 @@ python3 -B "$p/check_fresh_certificate.py" "$out" "$out/accepted/winning.json" -
 
 算術提出物の読込では、監査証明書を選択親とする提出ブロックを先に受理し、元の期限、後続Panelの締切blue score、選択鎖上の位置、提出digestを検査する。生成側は停止位置を推論しながら記録を保持する。読込側は提出された回答長でMerkle木を準備し、登録モデルと抽選された入力から全演算を再実行して記録を順次処理する。回答・停止理由・位置数・Readout・四Root・Ticketの全フィールドを元の提出物と照合し、各問の実行後も監査challengeと提出ブロックの有効性を確認する。
 
-この読込処理を含むビルド `5aea69b7…` で、remote試験213件成功・1件ignored、別途Studioの3プロセス市場試験とholder撤回試験が成功した。実際の算術roundの読み取り結果はseed公開後に記録する。[ビルドの回帰試験](qf1-arithmetic-stream-replay-tests.tar.zst)
+この読込処理を含むビルド `5aea69b7…` で、remote試験213件成功・1件ignored、別途Studioの3プロセス市場試験とholder撤回試験が成功した。実際の算術roundの読み取り結果はseed公開後に記録する。[ビルドの回帰試験](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-stream-replay-tests.tar.zst)
 
-同じ算術提出物読込ビルドで、隔離した3プロセスから決済台帳（1,789バイト）と切断時の復元記録（1,219バイト）を取得し、それぞれのバイト列の一致を確認した。追加モデル登録で開いた市場の元の価格曲線から、予約額16,000,000,000 sompiのうち購入4,800,000,000、永久LP 3,200,000,000、miner 6,400,000,000、Panel 1,600,000,000を再計算した。購入2単位のうち1単位が永久LPに入り、余剰1単位がburnされた。決済と復元記録の先頭1ビットを個別に変えた場合、照合は両方失敗した。これはStudio市場の隔離試験用claimによる決済で、Qwen3の算術監査は別の非報酬実行である。[照合結果](qf1-arithmetic-stream-moe2-book.json)・[元の台帳・復元記録・実行ログ](qf1-arithmetic-stream-moe2-book.tar.zst)
+同じ算術提出物読込ビルドで、隔離した3プロセスから決済台帳（1,789バイト）と切断時の復元記録（1,219バイト）を取得し、それぞれのバイト列の一致を確認した。追加モデル登録で開いた市場の元の価格曲線から、予約額16,000,000,000 sompiのうち購入4,800,000,000、永久LP 3,200,000,000、miner 6,400,000,000、Panel 1,600,000,000を再計算した。購入2単位のうち1単位が永久LPに入り、余剰1単位がburnされた。決済と復元記録の先頭1ビットを個別に変えた場合、照合は両方失敗した。これはStudio市場の隔離試験用claimによる決済で、Qwen3の算術監査は別の非報酬実行である。[照合結果](qf1-arithmetic-stream-moe2-book.json)・[元の台帳・復元記録・実行ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-stream-moe2-book.tar.zst)
 
-算術監査枝の8K claim `de2c19ea…` は生成ノードでDAA 11673にGate C認証を得た。DAA 7932の抽選から認証先端 `0225310e…` までの7,481ブロックについて親・取引Rootを再計算し、カード0・2・3・4・5・6・7の8K再実行結果、各bondに結び付くML-DSA-87署名、75枠の賛成を照合した。これは算術監査枝を進める8K仕事の認証である。Qwen3-8Bの算術評価と採掘適格性には別の検査が残る。[生成ノードの認証結果](qf1-arithmetic-8k-certificate-writer.json)・[認証までのブロック・実行ログ](qf1-arithmetic-8k-certificate-writer.tar.zst)
+算術監査枝の8K claim `de2c19ea…` は生成ノードでDAA 11673にGate C認証を得た。DAA 7932の抽選から認証先端 `0225310e…` までの7,481ブロックについて親・取引Rootを再計算し、カード0・2・3・4・5・6・7の8K再実行結果、各bondに結び付くML-DSA-87署名、75枠の賛成を照合した。これは算術監査枝を進める8K仕事の認証である。Qwen3-8Bの算術評価と採掘適格性には別の検査が残る。[生成ノードの認証結果](qf1-arithmetic-8k-certificate-writer.json)・[認証までのブロック・実行ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-8k-certificate-writer.tar.zst)
 
 抽選までの記録を展開したディレクトリで生成ノードの認証記録を再検証する。
 
@@ -1199,7 +1199,7 @@ Qwen3-8Bで同じ4問の実行順と各問の経路順を反転して再測定�
 uv run --offline --no-project --with tokenizers==0.23.3 python -B "$p/check_g_cost_varied_jobs.py" "$MISAKA_PRIVATE_QF1_TOKENIZER" "$p" --online-repeat | cmp - "$p/g-cost-online-repeat.json"
 ```
 
-8K認証の生成ノードを終了した後、同じ実行ファイルを使う別プロセス（PID 38620）が元のブロック列を再読込した。認証DAA 11673、75枠の賛成、再実行結果、先端 `0225310e…` が生成側と一致し、frontier は元の受付ブロック `3f2aca47…`（blue score 12984）を指した。認証時の監査seed公開は保留で、readinessには未成熟の仕事1件と最早成熟DAA 17931が記録された。frontierの高さ、readinessが返す先端のblue scoreを個別に変更した記録は拒否された。[1台目の再読込結果](qf1-arithmetic-8k-certification-reader-0.json)・[完走ログ](qf1-arithmetic-8k-certification-reader-0.tar.zst)
+8K認証の生成ノードを終了した後、同じ実行ファイルを使う別プロセス（PID 38620）が元のブロック列を再読込した。認証DAA 11673、75枠の賛成、再実行結果、先端 `0225310e…` が生成側と一致し、frontier は元の受付ブロック `3f2aca47…`（blue score 12984）を指した。認証時の監査seed公開は保留で、readinessには未成熟の仕事1件と最早成熟DAA 17931が記録された。frontierの高さ、readinessが返す先端のblue scoreを個別に変更した記録は拒否された。[1台目の再読込結果](qf1-arithmetic-8k-certification-reader-0.json)・[完走ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-8k-certification-reader-0.tar.zst)
 
 生成側の認証まで展開したディレクトリで再現できる。
 
@@ -1208,7 +1208,7 @@ tar -xf "$p/qf1-arithmetic-8k-certification-reader-0.tar.zst" -C "$out"
 python3 -B "$p/check_fresh_certificate.py" "$out" "$out/accepted/winning.json" --arithmetic-work --first-reader --openssl "$(brew --prefix openssl@3)/bin/openssl" | cmp - "$p/qf1-arithmetic-8k-certification-reader-0.json"
 ```
 
-3台目（PID 39253）も元のブロック列から同じ8K認証を復元した。2台の再読込結果はclaim、再実行結果、frontier、認証DAA 11673、75枠の賛成、認証時の監査状態で一致した。両者が計算した認証後の状態root `15417af4…` は、3台目が生成した直後のブロック `b18b5444…`（blue score 23351）の親状態commitmentとも一致した。子ブロックの親、親状態root、取引Rootを個別に置換した対照はすべて拒否された。認証時には3台目でも監査公開は保留だった。保存したログはその時点までの抜粋である。[3プロセスの照合結果](qf1-arithmetic-8k-certified-parent.json)・[子ブロックと3台目のログ](qf1-arithmetic-8k-certified-parent.tar.zst)
+3台目（PID 39253）も元のブロック列から同じ8K認証を復元した。2台の再読込結果はclaim、再実行結果、frontier、認証DAA 11673、75枠の賛成、認証時の監査状態で一致した。両者が計算した認証後の状態root `15417af4…` は、3台目が生成した直後のブロック `b18b5444…`（blue score 23351）の親状態commitmentとも一致した。子ブロックの親、親状態root、取引Rootを個別に置換した対照はすべて拒否された。認証時には3台目でも監査公開は保留だった。保存したログはその時点までの抜粋である。[3プロセスの照合結果](qf1-arithmetic-8k-certified-parent.json)・[子ブロックと3台目のログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-8k-certified-parent.tar.zst)
 
 1台目の再読込記録まで展開したディレクトリで照合する。
 
@@ -1217,7 +1217,7 @@ tar -xf "$p/qf1-arithmetic-8k-certified-parent.tar.zst" -C "$out"
 python3 -B "$p/check_fresh_certificate.py" "$out" "$out/accepted/winning.json" --arithmetic-work --openssl "$(brew --prefix openssl@3)/bin/openssl" --certified-successor "$out/first-child.json" | cmp - "$p/qf1-arithmetic-8k-certified-parent.json"
 ```
 
-算術監査のclose `8f9e2d10…`（blue score 5）は、認証先端から52,171ブロック後のDAA 37,758で、holderが署名できる確定範囲に入った。52,170ブロック目（blue score 75,520）ではpruning pointがcloseを覆っていても、確定状態は空で公開は保留だった。次のブロック（blue score 75,521）で決済snapshotのfinalizedが `bf4d6fc1…` となり、ノードがreadyを返した。元期限はDAA 90,641。genesisから認証先端までの23,350ブロックと後続52,171ブロックの親・取引Rootを再計算し、finalizedが元closeの子孫であることを確認した。この記録は公開条件の成立までを扱う。実際のseed・算術結果はholderの署名と再実行から別に確認する。[公開条件の遷移](qf1-arithmetic-release-window.json)・[認証後の全ブロック](qf1-arithmetic-release-window-blocks.jsonl.zst)・[独立2台の認証照合](qf1-arithmetic-8k-certification-readers.json)・[完走ログ](qf1-arithmetic-8k-certification-readers.tar.zst)
+算術監査のclose `8f9e2d10…`（blue score 5）は、認証先端から52,171ブロック後のDAA 37,758で、holderが署名できる確定範囲に入った。52,170ブロック目（blue score 75,520）ではpruning pointがcloseを覆っていても、確定状態は空で公開は保留だった。次のブロック（blue score 75,521）で決済snapshotのfinalizedが `bf4d6fc1…` となり、ノードがreadyを返した。元期限はDAA 90,641。genesisから認証先端までの23,350ブロックと後続52,171ブロックの親・取引Rootを再計算し、finalizedが元closeの子孫であることを確認した。この記録は公開条件の成立までを扱う。実際のseed・算術結果はholderの署名と再実行から別に確認する。[公開条件の遷移](qf1-arithmetic-release-window.json)・[認証後の全ブロック](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-release-window-blocks.jsonl.zst)・[独立2台の認証照合](qf1-arithmetic-8k-certification-readers.json)・[完走ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-8k-certification-readers.tar.zst)
 
 生成ノードの認証まで展開したディレクトリで、独立2台の結果と公開条件を照合する。
 
@@ -1228,7 +1228,7 @@ zstd -dc "$p/qf1-arithmetic-release-window-blocks.jsonl.zst" > "$out/after-cert.
 python3 -B "$p/check_arithmetic_release_window.py" "$out" "$out/after-cert.jsonl" "$out/read-cert-2.log" | cmp - "$p/qf1-arithmetic-release-window.json"
 ```
 
-holder 0は元のブロック列を再読込し、認証後12,516ブロック目のDAA 17,931で、元の8K claimに対応する仕事ID `07d21a9f…` を成熟済み台帳から復元した。状態root `84ce51fd…` は次ブロックの親状態commitmentと一致した。この時点でsafeは元の受付ブロックに達したが、finalizedは空で公開は保留だった。さらに同じ枝を再読込し、DAA 37,758（認証後52,171ブロック目）で元の登録時に保持したshareに署名した。元の監査round・qualification・freeze・slotでメッセージを組み直し、登録時のsealとML-DSA-65署名を検証した。仕事ID、成熟時の状態root、成熟時の公開判断をそれぞれ変更した対照は拒否した。[holder 0の照合結果](qf1-arithmetic-holder-0.json)・[署名済みrelease・完走ログ](qf1-arithmetic-holder-0.tar.zst)
+holder 0は元のブロック列を再読込し、認証後12,516ブロック目のDAA 17,931で、元の8K claimに対応する仕事ID `07d21a9f…` を成熟済み台帳から復元した。状態root `84ce51fd…` は次ブロックの親状態commitmentと一致した。この時点でsafeは元の受付ブロックに達したが、finalizedは空で公開は保留だった。さらに同じ枝を再読込し、DAA 37,758（認証後52,171ブロック目）で元の登録時に保持したshareに署名した。元の監査round・qualification・freeze・slotでメッセージを組み直し、登録時のsealとML-DSA-65署名を検証した。仕事ID、成熟時の状態root、成熟時の公開判断をそれぞれ変更した対照は拒否した。[holder 0の照合結果](qf1-arithmetic-holder-0.json)・[署名済みrelease・完走ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-holder-0.tar.zst)
 
 ```sh
 tar -xf "$p/qf1-arithmetic-holder-0.tar.zst" -C "$out"
@@ -1239,7 +1239,7 @@ python3 -B "$p/check_fresh_holder_release.py" "$out" --arithmetic --holder 0 --o
 
 G-COSTのローカル判定では、元の計測IDと、現在のcase履歴から求めた回帰対象（入力・経路）の集合を照合する。集合が変わると以前のPASSでは新規採掘は保留となる。修正後の元経路と新しい2入力を含む測定で再判定したときに、当該の費用条件を満たせる。集合の順序と重複は判定を変えない。MAS1の採掘入口を含む対象テスト4件が成功。実機Qwen3の費用閾値は未採択で、実モデルの判定はUNKNOWN。[対象テストの実行記録](g-cost-regression-admission.log)
 
-holder 1も別プロセスで元の枝を再読込し、同じ仕事IDがDAA 17,931で成熟した後、DAA 37,758の同じ確定位置で自身のshareに署名した。holder 0と照合すると、先端・close・finalized・再生ブロック数は一致し、slot・登録時のseal・署名メッセージ・署名値は個別だった。署名を登録済みのholder 1の公開鍵で検証した。[holder 1の照合結果](qf1-arithmetic-holder-1.json)・[署名済みreleaseと完走ログ](qf1-arithmetic-holder-1.tar.zst)
+holder 1も別プロセスで元の枝を再読込し、同じ仕事IDがDAA 17,931で成熟した後、DAA 37,758の同じ確定位置で自身のshareに署名した。holder 0と照合すると、先端・close・finalized・再生ブロック数は一致し、slot・登録時のseal・署名メッセージ・署名値は個別だった。署名を登録済みのholder 1の公開鍵で検証した。[holder 1の照合結果](qf1-arithmetic-holder-1.json)・[署名済みreleaseと完走ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-holder-1.tar.zst)
 
 holder 0の再現用ディレクトリにholder 1のアーカイブを展開し、同じコマンドの `--holder` を `1` にすると照合できる。
 
@@ -1247,7 +1247,7 @@ holder 0の再現用ディレクトリにholder 1のアーカイブを展開し�
 
 3台目のholderもDAA 37,758で元のshareに署名した。公開した3行について、各slotの登録時のsealとML-DSA-65署名を照合し、3つのdealerの多項式を復元して登録時のcommitmentと照合した。元の監査closeから得たseedは `5bc8ab05262ae3fa1780c6e41c90ab4faca1690355f30846e8a165e14f25a04b`。3台目の署名・share・certificateのcoinbaseを各1ビット変えた対照は、それぞれの照合で拒否された。[3台目の署名](qf1-arithmetic-holder-2.json)・[seedと2件のchallenge](qf1-arithmetic-publisher-seed.json)
 
-Round 15で抽選した2問に対し、登録済みQwen3-8Bは「1 + 3」に `4`、「2 - 1」に `1` を返し、いずれも次のトークンでEOSとなった。提出ブロック `050f2fd1…` はcertificate `21ed83ef…` の直接の子。公開資料から問題・期待token・入力列・回答・ReadoutのRoot・Ticket・提出ブロックのcommitmentを照合し、提出側では事前条件の2問中2問正答を確認した。問題文、期待token、Ticket、Readoutを個別に変更すると、各検査と提出commitmentの一致が失われた。選出されたRound 16のPanelによる評価、新規採掘資格、受賞は未確認。[出題・回答・採点結果](qf1-arithmetic-publisher.json)・[公開済みrelease・提出ブロック・実行ログ](qf1-arithmetic-publisher.tar.zst)
+Round 15で抽選した2問に対し、登録済みQwen3-8Bは「1 + 3」に `4`、「2 - 1」に `1` を返し、いずれも次のトークンでEOSとなった。提出ブロック `050f2fd1…` はcertificate `21ed83ef…` の直接の子。公開資料から問題・期待token・入力列・回答・ReadoutのRoot・Ticket・提出ブロックのcommitmentを照合し、提出側では事前条件の2問中2問正答を確認した。問題文、期待token、Ticket、Readoutを個別に変更すると、各検査と提出commitmentの一致が失われた。選出されたRound 16のPanelによる評価、新規採掘資格、受賞は未確認。[出題・回答・採点結果](qf1-arithmetic-publisher.json)・[公開済みrelease・提出ブロック・実行ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-publisher.tar.zst)
 
 holder 0・1の再現に使用したディレクトリで、以下の手順により提出時点までを照合できる。
 
@@ -1268,7 +1268,7 @@ python3 -B check_arithmetic_control_population.py "$out" --openssl "$(brew --pre
 
 ### Round 15 の算術評価を別の2プロセスで再実行
 
-同一バイナリの提出ノードと、空のDBから起動した2つのノードで、元の提出ブロック `050f2fd1…` を照合した。各再実行ノードは履歴、登録済みshareからのseed、2問のchallengeを復元し、個別に取得した提出資料を照合してQwen3-8Bの整数推論を実行した。「1 + 3?」の出力は `[19, 151645]`、「2 - 1?」は `[16, 151645]`。両問とも、4つのRoot、Readout、Ticket、出力と停止位置が提出時と一致した。履歴再生を含む各テストの所要時間は2,196.74秒と2,099.26秒。2台目の資料digestの先頭1桁を変えたログは照合時に拒否された。[照合結果](qf1-arithmetic-replicas.json)・[元のseed](qf1-arithmetic-replicas-seed.json)・[2プロセスのログ](qf1-arithmetic-replicas.tar.zst)
+同一バイナリの提出ノードと、空のDBから起動した2つのノードで、元の提出ブロック `050f2fd1…` を照合した。各再実行ノードは履歴、登録済みshareからのseed、2問のchallengeを復元し、個別に取得した提出資料を照合してQwen3-8Bの整数推論を実行した。「1 + 3?」の出力は `[19, 151645]`、「2 - 1?」は `[16, 151645]`。両問とも、4つのRoot、Readout、Ticket、出力と停止位置が提出時と一致した。履歴再生を含む各テストの所要時間は2,196.74秒と2,099.26秒。2台目の資料digestの先頭1桁を変えたログは照合時に拒否された。[照合結果](qf1-arithmetic-replicas.json)・[元のseed](qf1-arithmetic-replicas-seed.json)・[2プロセスのログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-replicas.tar.zst)
 
 この非報酬試験は提出物の再現性を確認した。Round 16で選出された担当者の評価は `pending`。上記の提出ブロックを再現したディレクトリにログを加えて実行する。
 
@@ -1279,7 +1279,7 @@ uv run --offline --no-project --with tokenizers==0.23.3 python -B "$p/check_arit
 
 ### 同じ仕事の停止長予測を1回推論と照合
 
-事前に固定した「2 + 2?」の6件すべてで、同じ登録モデルから各試行固有の正規Ticketを生成した。Apple M1 Max・3スレッドで、1回推論と停止長予測を順に別プロセスで走らせた。最初の1枚は準備込みで65.052秒と102.921秒、残る5枚は206.982秒と206.217秒。合計は272.034秒と309.138秒だった。長さを意図的に外した対照は再試行込み120.352秒で正しいTicketに戻った。対照は6枚の合計から分けた。混合経路、測定順の影響、他の機材は未検査。費用閾値と誤差幅は未採択で、判定はUNKNOWN。[事前計画](g-cost-repeated-job-one-pass-schedule.json)・[比較結果](g-cost-repeated-job-one-pass.json)・[計時・資源ログ](g-cost-repeated-job-one-pass.tar.zst)
+事前に固定した「2 + 2?」の6件すべてで、同じ登録モデルから各試行固有の正規Ticketを生成した。Apple M1 Max・3スレッドで、1回推論と停止長予測を順に別プロセスで走らせた。最初の1枚は準備込みで65.052秒と102.921秒、残る5枚は206.982秒と206.217秒。合計は272.034秒と309.138秒だった。長さを意図的に外した対照は再試行込み120.352秒で正しいTicketに戻った。対照は6枚の合計から分けた。混合経路、測定順の影響、他の機材は未検査。費用閾値と誤差幅は未採択で、判定はUNKNOWN。[事前計画](g-cost-repeated-job-one-pass-schedule.json)・[比較結果](g-cost-repeated-job-one-pass.json)・[計時・資源ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/g-cost-repeated-job-one-pass.tar.zst)
 
 ```sh
 out=$(mktemp -d)
@@ -1289,7 +1289,7 @@ uv run --offline --no-project --with tokenizers==0.23.3 python -B "$p/check_g_co
 
 ### Round 16 の元の準備記録と公開期限
 
-空のDBから起動した同一バイナリの3プロセスが、登録と元の準備ブロックを再生し、そこで固定された評価Panelの資格と日程を復元した。Panel用READY署名9件は元の公開資料からも照合した。close は blue score 181382、share公開開始は DAA 90741、期限は DAA 256802 未満。監査用の資格と、同じRound 16で別の準備記録に署名した資格は、いずれも元の評価Panelの読み出しで拒否された。この試験で確認したのは抽選前の日程で、実際の担当者の選出・承認は未完了。[3プロセスの照合結果](qf1-arithmetic-panel-preparation.json)・[nativeログ](qf1-arithmetic-panel-preparation.tar.zst)
+空のDBから起動した同一バイナリの3プロセスが、登録と元の準備ブロックを再生し、そこで固定された評価Panelの資格と日程を復元した。Panel用READY署名9件は元の公開資料からも照合した。close は blue score 181382、share公開開始は DAA 90741、期限は DAA 256802 未満。監査用の資格と、同じRound 16で別の準備記録に署名した資格は、いずれも元の評価Panelの読み出しで拒否された。この試験で確認したのは抽選前の日程で、実際の担当者の選出・承認は未完了。[3プロセスの照合結果](qf1-arithmetic-panel-preparation.json)・[nativeログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-panel-preparation.tar.zst)
 
 ```sh
 out=$(mktemp -d)
@@ -1299,7 +1299,7 @@ python3 -B "$p/check_fresh_qualification.py" --openssl "$(brew --prefix openssl@
 
 ### close 直前の状態を子ヘッダーで照合
 
-隔離ノードは準備ブロックを受理した時点で、そのブロックを処理した後の状態から検証者候補集合を取得した。次に元のcloseブロックを受理し、そのヘッダーに含まれる親の状態rootと照合した。3回とも起点・DAA・状態root・候補集合が一致し、元の登録時点（DAA 1）には対象bondが0件だった。1台の事前観測のDAAだけを変えた対照は拒否された。Round 16でも同じ読み方で選出直前の親自身の状態を取得する。Round 16の実際の候補数はこの早い時点の件数からは決まらない。[3回の照合結果](qf1-arithmetic-preclose-population.json)・[受理前後のnativeログ](qf1-arithmetic-preclose-population.tar.zst)
+隔離ノードは準備ブロックを受理した時点で、そのブロックを処理した後の状態から検証者候補集合を取得した。次に元のcloseブロックを受理し、そのヘッダーに含まれる親の状態rootと照合した。3回とも起点・DAA・状態root・候補集合が一致し、元の登録時点（DAA 1）には対象bondが0件だった。1台の事前観測のDAAだけを変えた対照は拒否された。Round 16でも同じ読み方で選出直前の親自身の状態を取得する。Round 16の実際の候補数はこの早い時点の件数からは決まらない。[3回の照合結果](qf1-arithmetic-preclose-population.json)・[受理前後のnativeログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-arithmetic-preclose-population.tar.zst)
 
 ```sh
 out=$(mktemp -d)
@@ -1311,13 +1311,13 @@ Round 16 の close は share 公開開始（DAA 90741）より前のブロック
 
 ### 短日程での新規 Original と Panel・Court の再検査
 
-同じ実行ファイルの隔離3ピアで、新しい EXEC seed から Qwen3-8B の Original を生成した。選出された2席が完全再実行し、3ピアで承認集合と Stop・End の裁定が一致した。生成側は179.60秒で完了した。Panel の finality には隔離用の成熟済み仕事と pruning の試験入力を使用した。追加モデルの登録から自然に成立する finality、合意上の Final、新規受賞ブロックによる決済は別途検証が必要。[照合結果](qf1-compact-panel-court.json)・[実行ファイルのハッシュを含む生ログ](qf1-compact-panel-court.txt.zst)
+同じ実行ファイルの隔離3ピアで、新しい EXEC seed から Qwen3-8B の Original を生成した。選出された2席が完全再実行し、3ピアで承認集合と Stop・End の裁定が一致した。生成側は179.60秒で完了した。Panel の finality には隔離用の成熟済み仕事と pruning の試験入力を使用した。追加モデルの登録から自然に成立する finality、合意上の Final、新規受賞ブロックによる決済は別途検証が必要。[照合結果](qf1-compact-panel-court.json)・[実行ファイルのハッシュを含む生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/qf1-compact-panel-court.txt.zst)
 
 ### share 公開開始境界の修正後の回帰検査
 
-実行ファイル 5a294da8ad8c7afe2e770cf277caf7c3243e73ea53bf492d8f3bf3f53b90a541 で、予定 close より前の履歴の再読込、share 公開開始に達した親の拒否、元の登録履歴を3プロセスで再読込した際の状態一致を確認した。同じビルドで、finality 撤回時の holder 停止と、Studio モデルを使った隔離3プロセスの MOE2 市場登録・再編成も通過した。各試験は固有の隔離台帳で実行した。[実行ログと照合結果](native-release-boundary-regressions.tar.zst)
+実行ファイル 5a294da8ad8c7afe2e770cf277caf7c3243e73ea53bf492d8f3bf3f53b90a541 で、予定 close より前の履歴の再読込、share 公開開始に達した親の拒否、元の登録履歴を3プロセスで再読込した際の状態一致を確認した。同じビルドで、finality 撤回時の holder 停止と、Studio モデルを使った隔離3プロセスの MOE2 市場登録・再編成も通過した。各試験は固有の隔離台帳で実行した。[実行ログと照合結果](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/native-release-boundary-regressions.tar.zst)
 
-同じビルドで Qwen3-8B の追加モデル登録と EXEC close も再検査した。元の算術監査の記録から実 artifact の class・inventory を照合し、3ピアとも DAA 5、公開期限 DAA 33 で、公開と署名を WouldBlock と記録した。別の隔離台帳で実行した native funded job の回帰試験では、必要な承認を欠く Final の後も計算 credit が作られなかった。正規の finality、支払い可能な FOW1 claim と決済を同じ枝で通すことが残っている。[ログと照合結果](registered-qf1-finality-hold.tar.zst)
+同じビルドで Qwen3-8B の追加モデル登録と EXEC close も再検査した。元の算術監査の記録から実 artifact の class・inventory を照合し、3ピアとも DAA 5、公開期限 DAA 33 で、公開と署名を WouldBlock と記録した。別の隔離台帳で実行した native funded job の回帰試験では、必要な承認を欠く Final の後も計算 credit が作られなかった。正規の finality、支払い可能な FOW1 claim と決済を同じ枝で通すことが残っている。[ログと照合結果](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/registered-qf1-finality-hold.tar.zst)
 
 ### 生成中の履歴を独立ノードで再生する場合
 
@@ -1328,7 +1328,7 @@ mkfifo "$fifo"
 python3 -B "$p/stream_arithmetic_panel_prefix.py" "$prefix" "$writer_log" "$writer_pid" "$parent_report" > "$fifo"
 ```
 
-並行再生用のビルドでは、照合済み親の報告を使う native 再生と share 公開開始の境界拒否が通過した。FIFO では、生成継続中にも完全な行が届くこと、途中の行が保留されること、最終報告が EOF より先に作られることを確認した。[境界試験ログ](round16-stream-regressions.tar.zst)
+並行再生用のビルドでは、照合済み親の報告を使う native 再生と share 公開開始の境界拒否が通過した。FIFO では、生成継続中にも完全な行が届くこと、途中の行が保留されること、最終報告が EOF より先に作られることを確認した。[境界試験ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/round16-stream-regressions.tar.zst)
 
 評価 PANEL 用の抽選処理では、close を作る前に MISAKA_PRIVATE_ARITHMETIC_CONTROL_SEATS で席数を固定し、親の native 状態から得た候補の重みとともにコミットする。隔離ノードは MISAKA_PRIVATE_ARITHMETIC_ASSESSMENT_CLOSE_WRITE で予定位置の close を保存し、独立ノードは MISAKA_PRIVATE_ARITHMETIC_ASSESSMENT_CLOSE_READ で同じブロックを再受理する。照合器の --close、--writer-log、--peer-log で親状態、close と同一ビルドを確認できる。この時点の試験は席数・候補集合・提出物の照合を対象とする。[Rust の試験ログ](arithmetic-panel-seed-draw-tests.log)
 
@@ -1336,7 +1336,7 @@ python3 -B "$p/stream_arithmetic_panel_prefix.py" "$prefix" "$writer_log" "$writ
 
 算術採点付き承認を含む remote 全試験は217件成功・1件ignoredだった。これとは別に、post-close work の読込経路を含む native ビルドで予定親までの再生と share 公開開始境界の2件が通過した。
 
-Round 16 の生成ノードは、元の評価提出から105,857ブロックを受理・保存し、予定 close の親である blue 181381・DAA 90688 に達した。別の照合器で全ブロックの親参照と取引コミットメントを検査した。親で元の監査証明書を再照合すると、native gate は TB1 publication outside stabilized selected history を返した。そこで生成ノードの試験を停止した。close 自体の生成・受理、Panel の share 公開と抽選は未確認。生成ログは、保存した履歴の12,597ブロック目（blue 88121・DAA 44058）で、対象の確定済みブロックが選択鎖に残る状態で native finality が `FrontierNotCovered` により撤回されたことも記録している。撤回時の sink は保存済みヘッダーから再計算して照合した。 直前に取り込まれた pruning point は blue 13200（DAA 6598）、撤回された確定点は blue 12600（DAA 6299）だった。それぞれ元の履歴のヘッダーからハッシュを再計算した。監査 seed 公開前の保存済み観測では、確定条件が参照する frontier は blue 12984 だった。予定 close の親で返った拒否の詳細条件は、当時の snapshot が保存されていないため未確定。 予定親のヘッダーにある pruning point は blue 106200（DAA 53098）。その checkpoint を native finality の対象にするには、少なくともそこを覆う frontier と、規則が求める成熟 work が必要になる。これはヘッダーの位置から得た必要条件で、予定親での実測 snapshot ではない。撤回までの保存済み履歴で原因を調べる段階では、後続93,260ブロックの再生成・再生と Qwen 推論の再実行を省ける。[到達点と失敗](round16-writer-parent-refusal.json)・[生ログ](round16-writer-parent-refusal.log.zst)
+Round 16 の生成ノードは、元の評価提出から105,857ブロックを受理・保存し、予定 close の親である blue 181381・DAA 90688 に達した。別の照合器で全ブロックの親参照と取引コミットメントを検査した。親で元の監査証明書を再照合すると、native gate は TB1 publication outside stabilized selected history を返した。そこで生成ノードの試験を停止した。close 自体の生成・受理、Panel の share 公開と抽選は未確認。生成ログは、保存した履歴の12,597ブロック目（blue 88121・DAA 44058）で、対象の確定済みブロックが選択鎖に残る状態で native finality が `FrontierNotCovered` により撤回されたことも記録している。撤回時の sink は保存済みヘッダーから再計算して照合した。 直前に取り込まれた pruning point は blue 13200（DAA 6598）、撤回された確定点は blue 12600（DAA 6299）だった。それぞれ元の履歴のヘッダーからハッシュを再計算した。監査 seed 公開前の保存済み観測では、確定条件が参照する frontier は blue 12984 だった。予定 close の親で返った拒否の詳細条件は、当時の snapshot が保存されていないため未確定。 予定親のヘッダーにある pruning point は blue 106200（DAA 53098）。その checkpoint を native finality の対象にするには、少なくともそこを覆う frontier と、規則が求める成熟 work が必要になる。これはヘッダーの位置から得た必要条件で、予定親での実測 snapshot ではない。撤回までの保存済み履歴で原因を調べる段階では、後続93,260ブロックの再生成・再生と Qwen 推論の再実行を省ける。[到達点と失敗](round16-writer-parent-refusal.json)・[生ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/round16-writer-parent-refusal.log.zst)
 
 ### Round 16 の確定範囲と固定日程
 
@@ -1344,4 +1344,4 @@ Round 16 の生成ノードは、元の評価提出から105,857ブロックを�
 
 ### Qwen3-8B の停止位置予測を同じ試行で再測定
 
-最初の Ticket で観測した出力長から、残り5試行の停止位置を予測した。同じバイナリ・計画・試行ごとに、予測経路と通常経路が元の Ticket と全件一致した。準備と最初の Ticket を含む6件の合計は通常273.393秒、予測271.744秒（約0.60%短縮）。意図的に予測を外した対照は、通常経路へのやり直しを含め122.721秒。同じホストで、終盤は隔離試験用バイナリのビルドと重なった。G-COST の判定は `UNKNOWN`。[照合結果](g-cost-online-calibrated-repeat.json)・[元の計画と計測ログ](g-cost-online-calibrated-repeat.tar.zst)
+最初の Ticket で観測した出力長から、残り5試行の停止位置を予測した。同じバイナリ・計画・試行ごとに、予測経路と通常経路が元の Ticket と全件一致した。準備と最初の Ticket を含む6件の合計は通常273.393秒、予測271.744秒（約0.60%短縮）。意図的に予測を外した対照は、通常経路へのやり直しを含め122.721秒。同じホストで、終盤は隔離試験用バイナリのビルドと重なった。G-COST の判定は `UNKNOWN`。[照合結果](g-cost-online-calibrated-repeat.json)・[元の計画と計測ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/mas1-qf1-native-2026-11-21/g-cost-online-calibrated-repeat.tar.zst)

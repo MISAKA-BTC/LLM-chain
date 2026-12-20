@@ -11,7 +11,7 @@
 > 固定モデル同一性とclaim固有証拠の裁定は維持する。外部検証は正しいモデルを入手できた条件で成立し、公開参加の経済優位は倍率式・敵対的評価で立証する未完の目標である。過去の実装/試験/旧規則は保持し、新配分は未実装・未有効化である。
 
 
-> **Current operator entry point (Testnet-11 Relaunch 5f):** use
+> **Operator entry point at Testnet-11 Relaunch 5f:** use
 > `misaka --network testnet-11 model add` to inspect the catalog, then
 > `misaka --network testnet-11 model add <catalog-model> --artifact <file>` to run the resumable
 > registration and lane-certification flow. The lower-level SDK and `kaspad` flags documented

@@ -59,7 +59,7 @@ release 試験 `palw_court_shared_frontier_volume` は上の geometry を `N = 2
 
 ## 現統合候補との対応 — 2026-10-21
 
-進捗記録では既に旧mainとX3の違いを区別していたが、この単独調査文書にはsource commitの明示が不足していた。上の旧式・値は履歴として保持し、現候補 `0988d4279` へ適用しない。[旧/現sourceのhashと監査範囲](../../../evidence/palw/g14-integration-candidate-2026-10-20/preparation-source-scope-audit.json)。
+進捗記録では既に旧mainとX3の違いを区別していたが、この単独調査文書にはsource commitの明示が不足していた。上の旧式・値は履歴として保持し、現候補 `0988d4279` へ適用しない。[旧/現sourceのhashと監査範囲](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-integration-candidate-2026-10-20/preparation-source-scope-audit.json)。
 
 現行 `derive_tir_public_preparation_plan_v1` は `passes = maximum_restarts + 1`、`maximum_slices_per_actor = passes × PALW_TIR_FRAME_PREPARATION_DEBITS_PER_PASS_V1` とし、定数は1。grant数を論理leaf数や16KiB durable slice数と同一視しない。workの総量、公開・再読込・IO、各actorのlane限度、restart限度は別途保持される。grantをまとめたことはその計算や保持を無料にすることではない。
 

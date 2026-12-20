@@ -4,17 +4,17 @@ The native four-population 100k test reached all 99,993 extra worker keys in
 45.450 seconds under its predeclared opt3 crypto profile. Its whole native test
 then exceeded the unchanged 900-second deadline (exit 124, 900.022 seconds),
 without producing a carriage dump. It has not passed native100k, snapshot wire
-capacity or real P2P acceptance. [Plan](../../../evidence/palw/design-records/rfc06-native-four-100k-opt3-2026-10-13-plan.json),
-[result](../../../evidence/palw/design-records/rfc06-native-four-100k-opt3-2026-10-13-result.json) and
-[raw log](../../../evidence/palw/design-records/rfc06-native-four-100k-opt3-2026-10-13-log) are retained.
+capacity or real P2P acceptance. [Plan](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-four-100k-opt3-2026-10-13-plan.json),
+[result](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-four-100k-opt3-2026-10-13-result.json) and
+[raw log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-four-100k-opt3-2026-10-13-log) are retained.
 
 A three-second macOS process sample taken during this run located 809 samples
 under native `heartbeat` → block template → `compute_overlay_snapshot` →
 `selected_chain_overlay_window` → `CachedDbAccess::read` → RocksDB SST block read
 and checksum. The sample reports physical footprint 9.7 GiB / peak 10.8 GiB;
 these are sampled OS footprint numbers, **not** the whole-run maximum RSS.
-[Sample](../../../evidence/palw/design-records/rfc06-native-four-100k-opt3-2026-10-13-genesis-sample.txt)
-and [sampling command](../../../evidence/palw/design-records/rfc06-native-four-100k-opt3-2026-10-13-genesis-sample-command.log)
+[Sample](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-four-100k-opt3-2026-10-13-genesis-sample.txt)
+and [sampling command](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-four-100k-opt3-2026-10-13-genesis-sample-command.log)
 are retained. This isolates a real native-path bottleneck; it is not a complete
 per-stage CPU/IO attribution or a completed four-seal resource measurement.
 
@@ -61,8 +61,8 @@ row stores and singleton; late read/direct-write race; delete/same-hash restore;
 new-cache/disabled-cache sibling writes; reopen; failed writes; count bound;
 pending saturation; and retried non-missing errors. The included modules are the
 production source files, linked to the native test's matching database/core/hashes
-libraries. [Results](../../../evidence/palw/design-records/rfc06-overlay-negative-cache-2026-10-13-tests.log)
-and [source/library/binary hashes](../../../evidence/palw/design-records/rfc06-overlay-negative-cache-2026-10-13.json)
+libraries. [Results](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-overlay-negative-cache-2026-10-13-tests.log)
+and [source/library/binary hashes](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-overlay-negative-cache-2026-10-13.json)
 are retained. Full integrated compilation and renewed native100k resource and
 wire-cap trials remain required; no model-size, fleet or security approval follows.
 
@@ -89,10 +89,10 @@ performance once pending-key saturation disables this minimum cache. The whole
 benchmark maximum RSS was 691,978,240 bytes, including DB/write/compaction setup;
 it is not decoder/model/node RSS. Its owned DB totaled 167,821,131 bytes and was
 removed after recording its file sizes. No other cache was touched.
-[Plan](../../../evidence/palw/design-records/rfc06-overlay-negative-cache-bench-2026-10-13-plan.json),
-[raw timing/RSS](../../../evidence/palw/design-records/rfc06-overlay-negative-cache-bench-2026-10-13-log),
-[fixture source](../../../evidence/palw/design-records/rfc06-overlay-negative-cache-bench-2026-10-13-source.rs)
-and [source hashes/results](../../../evidence/palw/design-records/rfc06-overlay-negative-cache-bench-2026-10-13.json)
+[Plan](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-overlay-negative-cache-bench-2026-10-13-plan.json),
+[raw timing/RSS](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-overlay-negative-cache-bench-2026-10-13-log),
+[fixture source](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-overlay-negative-cache-bench-2026-10-13-source.rs)
+and [source hashes/results](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-overlay-negative-cache-bench-2026-10-13.json)
 are retained. A rebuilt, independently predeclared native100k run remains necessary.
 
 The subsequent [tracked post-commit follow-up](rfc06-overlay-commit-tickets-2026-10-13.md)

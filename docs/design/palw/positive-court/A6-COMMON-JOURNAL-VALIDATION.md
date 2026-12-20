@@ -6,7 +6,7 @@
 
 ## この候補で確認した範囲
 
-**対象38件成功 / 最終失敗0 / ignored0**。shared codec9、core wire/link9、直接Borsh1、実TIR local replay8、native store/reader11。旧native61/route25や前候補30、他担当の件数は加算しない。core・native nodeは検証用opt0/debug0/incremental0/jobs2、stackは標準。core/consensusのlibrary型検査も成功した。rawログ、source hash、再実行条件は [common-journal evidence](../../../evidence/positive-court-a6-common-journal-2026-11-01/) に保存する。
+**対象38件成功 / 最終失敗0 / ignored0**。shared codec9、core wire/link9、直接Borsh1、実TIR local replay8、native store/reader11。旧native61/route25や前候補30、他担当の件数は加算しない。core・native nodeは検証用opt0/debug0/incremental0/jobs2、stackは標準。core/consensusのlibrary型検査も成功した。rawログ、source hash、再実行条件は [common-journal evidence](https://github.com/MISAKA-BTC/LLM-chain/tree/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-common-journal-2026-11-01) に保存する。
 
 最初のcore testではA0 baseのaccounting dev依存不足、次のcore checkではgetter重複、実TIR試験では後述のreadonly callback件数assertを修正した。native nodeのdefault opt2試行は実行前に中断し、opt0/debug0候補の11成功だけを数える。過去の失敗・中断ログも別名で保持する。
 

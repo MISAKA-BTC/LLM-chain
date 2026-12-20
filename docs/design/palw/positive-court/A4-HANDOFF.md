@@ -45,10 +45,10 @@ Miner資料応答とPanel witnessの状態分離、Gate C、会計、journalの�
 
 ## 実行した試験と結果
 
-- 対象harness: Positive関連52件＋旧TIR裁定/資料2件、計54 PASS / 0 FAIL（91.76秒）。[raw log](../../../evidence/positive-court-a4-2026-10-31/optimized-tests.log)。
-- 同branchで`cargo test -p misaka-palw-positive-contract --offline --locked`: 13 PASS / 0 FAIL。[raw log](../../../evidence/positive-court-a4-2026-10-31/common-contract-tests.log)。
+- 対象harness: Positive関連52件＋旧TIR裁定/資料2件、計54 PASS / 0 FAIL（91.76秒）。[raw log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-2026-10-31/optimized-tests.log)。
+- 同branchで`cargo test -p misaka-palw-positive-contract --offline --locked`: 13 PASS / 0 FAIL。[raw log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-2026-10-31/common-contract-tests.log)。
 - `rustfmt --check` / 実装source・本引継ぎの`git diff --check`: PASS。文書検査: 新規欠落0、既知43。raw log 3本の末尾空行は採取時のまま保存し、全差分のwhitespace検査ではその3件を報告する。
 
-対象module検証は既存consensus-core rlibを使う最適化harnessで行った。元tiny fixtureの不変artifact openingだけをharness内でmemoizeし、算術・checker・合否条件は変えていない。全文workspaceの新規build、native/G14全回帰の成功を意味しない。raw logと使用source hashは[検証記録](../../../evidence/positive-court-a4-2026-10-31/validation.json)を参照。追加試験は分割正常証拠、再送、gap/conflict/overflow、破損、Nodeによる不正part拒否、wire/packet上限、締切、Panel交代、lane共存・隔離・冪等性・提案stateの破棄を対象とする。
+対象module検証は既存consensus-core rlibを使う最適化harnessで行った。元tiny fixtureの不変artifact openingだけをharness内でmemoizeし、算術・checker・合否条件は変えていない。全文workspaceの新規build、native/G14全回帰の成功を意味しない。raw logと使用source hashは[検証記録](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-2026-10-31/validation.json)を参照。追加試験は分割正常証拠、再送、gap/conflict/overflow、破損、Nodeによる不正part拒否、wire/packet上限、締切、Panel交代、lane共存・隔離・冪等性・提案stateの破棄を対象とする。
 
 残っている仮実装: native成功を返すstubはない。transport headerの192 bytesはprivateの保守的な予約値であり、native codec割当・性能測定・mainnetパラメーターではない。

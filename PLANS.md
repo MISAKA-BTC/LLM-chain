@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月20日 文書整理**　公開main `0ab3bb21f9eca57f3dec72662baa2879416084bc` を基準に、Markdown 823件をGitの一覧と照合。Testnet-12の参加案内を統一し、過去の証跡リンクを収録コミットに固定した。[厳格検査の結果](docs/maintenance/full-docs-validation.json)・[作業機固有の参照と検査範囲](docs/maintenance/README.md)。
+
 **12月18日 16:34 JST**　[VPS 4席の監視と1.7Bの紐付けを確認](docs/maintenance/testnet12-palw-sessions-1218.md#seats321)。手数料469,687 sompi。公開4台の選択DAA 31,895、委員未登録、採掘認可0/7。次は初回発効と4所有者同意の同時収録を準備。
 
 **12月18日 16:03 JST**　[参加用Linux RC2を公開](docs/maintenance/testnet12-palw-sessions-1218.md#main320)。main 8924d9f1a2、配布元 26398fcac8。7件の取得・照合と2台への接続を確認。初期同期は検証中。公開4台は7ad4e4638、DAA 31,883一致、採掘認可0/7。

@@ -35,4 +35,4 @@ PalwKernelRouteStateV1をmanual wire PINNED registryのowner adapterへ登録し
 
 隔離したsource copyでgenerator全体を実行したが、NumericalManifestV1の既存PIN不一致で **exit 1**。現行body hash `9bc64e…` がA6以前の `a5800d2dd` と一致することを確認し、旧PIN `2f0c22…` は変更していない。実treeの生成Rustは不変であり、隔離側に生じた生成差分も持ち帰っていない。Route登録漏れは修正済みだが、全体roundtrip成功とは扱わない。
 
-原ログ、source hash、再実行条件は [order/counter evidence](../../../evidence/positive-court-a6-order-counters-2026-10-31/) に保存する。標準stackでの旧native復元overflow、native履歴preimage/funding接続など別の境界は [前候補の記録](A6-AUX151-VALIDATION.md) に保持する。rawログの末尾空白・空行は整形せず、source/Markdownのwhitespace検査から除外する。
+原ログ、source hash、再実行条件は [order/counter evidence](https://github.com/MISAKA-BTC/LLM-chain/tree/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-order-counters-2026-10-31) に保存する。標準stackでの旧native復元overflow、native履歴preimage/funding接続など別の境界は [前候補の記録](A6-AUX151-VALIDATION.md) に保持する。rawログの末尾空白・空行は整形せず、source/Markdownのwhitespace検査から除外する。

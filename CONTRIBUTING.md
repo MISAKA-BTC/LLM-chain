@@ -1,10 +1,10 @@
-# Contributing to misakas
+# Contributing to LLM-chain
 
-Thanks for your interest in contributing to misakas — the post-quantum (PQ-only, ML-DSA-87) fork of [rusty-kaspa](https://github.com/kaspanet/rusty-kaspa)!
+LLM-chain is the LLMarket coin (LMC) fork of [rusty-kaspa](https://github.com/kaspanet/rusty-kaspa).
 
 We welcome contributions of all sizes and there are many opportunities to contribute at any level — from clarifying documentation and fixing small bugs to implementing full features and reviewing pull requests.
 
-Open a [GitHub Issue or Pull Request](https://github.com/MISAKA-BTC/misakas/issues) to start any discussion. For upstream Kaspa-protocol questions unrelated to the PQ migration, please refer to the rusty-kaspa project.
+Open a [GitHub issue](https://github.com/MISAKA-BTC/LLM-chain/issues) or [pull request](https://github.com/MISAKA-BTC/LLM-chain/pulls) to start any discussion. For upstream Kaspa-protocol questions unrelated to the PQ migration, please refer to the rusty-kaspa project.
 
 ## Quick summary
 
@@ -25,8 +25,8 @@ If you can meaningfully review a pull request, please do so even if you have not
 ## How to get started
 
 1. Find an issue (or open one) — good first issues are a great first step.
-2. Fork the repo (see the [Building from source](https://github.com/MISAKA-BTC/misakas?tab=readme-ov-file#building-from-source) guide) and create a feature branch with a short, descriptive name.
-3. Implement your change and include tests where appropriate.
+2. Fork the repo (see the [Building from source](docs/getting-started/build.md) guide) and create a feature branch with a short, descriptive name.
+3. Implement your change and include tests where appropriate. For documentation changes, follow the [index and link checks](docs/maintenance/README.md).
 4. Make each commit atomic and focused. Update tests or add new ones in the same commit that changes behaviour.
 5. Push to your fork and open a Pull Request against the `main` branch (or the branch named in the issue).
 

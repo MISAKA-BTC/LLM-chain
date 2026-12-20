@@ -27,12 +27,12 @@ unique valid public keys with the current debug libcrux dependency and an opt2
 harness: minimum/median/maximum keygen 6,375 / 7,971 / 15,351 microseconds, total
 543 ms. No 100k latency or upper bound is inferred from these shared-host samples.
 The next main resource run uses a separately predeclared optimized crypto profile.
-[Component plan](../../../evidence/palw/design-records/rfc06-native-components-2026-10-13-plan.json),
-[component results](../../../evidence/palw/design-records/rfc06-native-components-2026-10-13-result.log),
-[probe source](../../../evidence/palw/design-records/rfc06-native-components-2026-10-13.rs),
-[900-second plan](../../../evidence/palw/design-records/rfc06-native-four-100k-timeout-2026-10-13-plan.json),
-[timeout log](../../../evidence/palw/design-records/rfc06-native-four-100k-timeout-2026-10-13.log) and
-[small native control](../../../evidence/palw/design-records/rfc06-native-four-small-2026-10-13.log) are retained.
+[Component plan](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-components-2026-10-13-plan.json),
+[component results](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-components-2026-10-13-result.log),
+[probe source](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-components-2026-10-13.rs),
+[900-second plan](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-four-100k-timeout-2026-10-13-plan.json),
+[timeout log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-four-100k-timeout-2026-10-13.log) and
+[small native control](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-native-four-small-2026-10-13.log) are retained.
 
 For the next native transport measurement, extra worker outpoints use canonical
 ordinary transaction hashes containing their high-entropy public-key owner scripts,

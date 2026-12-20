@@ -1,13 +1,13 @@
 # A6 検証記録 — 2026-10-31
 
-Branch: `codex/rfc42-a6-recovery`。A0共通契約 `a85152edc` / v2/r1をmerge。実装は [A6-RECOVERY.md](A6-RECOVERY.md)。[試験対象sourceのSHA-256](../../../evidence/positive-court-a6-2026-10-31/source-snapshot.json) を固定した。
+Branch: `codex/rfc42-a6-recovery`。A0共通契約 `a85152edc` / v2/r1をmerge。実装は [A6-RECOVERY.md](A6-RECOVERY.md)。[試験対象sourceのSHA-256](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-2026-10-31/source-snapshot.json) を固定した。
 
 ## 同じcandidateでの結果
 
-- Positive Court: **48 passed / 0 failed**。追加した復旧10件を全て含む。[raw log](../../../evidence/positive-court-a6-2026-10-31/tests.log)
-- 既存security certificationとTIR courtのunit回帰: [security](../../../evidence/positive-court-a6-2026-10-31/security-regression.log)、[TIR court](../../../evidence/positive-court-a6-2026-10-31/tir-court-regression.log)。同じCargo生成test executableを使用。
+- Positive Court: **48 passed / 0 failed**。追加した復旧10件を全て含む。[raw log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-2026-10-31/tests.log)
+- 既存security certificationとTIR courtのunit回帰: [security](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-2026-10-31/security-regression.log)、[TIR court](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-2026-10-31/tir-court-regression.log)。同じCargo生成test executableを使用。
 - `rustfmt --edition 2024 --check`（A6の2 Rust module）と `git diff --check`: pass。
-- `python3 docs/maintenance/check_docs.py`: [raw log](../../../evidence/positive-court-a6-2026-10-31/docs-check.log)。既知のmissing referencesをbaselineで隠し直していない。strictな全リンク正常性とは別のno-new-regressions検査。
+- `python3 docs/maintenance/check_docs.py`: [raw log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-2026-10-31/docs-check.log)。既知のmissing referencesをbaselineで隠し直していない。strictな全リンク正常性とは別のno-new-regressions検査。
 
 ```sh
 CARGO_TARGET_DIR=/Users/wata/Downloads/MISAKA-testnet/target CARGO_INCREMENTAL=0 \

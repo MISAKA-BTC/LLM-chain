@@ -6,14 +6,14 @@
 
 対象実装commit: `66bef38cc`。**184 passed / 0 failed**（core 84、database 30、production結合11、共通contract 13、A5基盤29、既存court/security回帰17）。
 
-結果とsource hashは [R2 evidence](../../../evidence/positive-court-a6-r2-2026-10-31/) に保存する。前のcandidateや別branchの結果を最終成功件数へ合算しない。
+結果とsource hashは [R2 evidence](https://github.com/MISAKA-BTC/LLM-chain/tree/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-r2-2026-10-31) に保存する。前のcandidateや別branchの結果を最終成功件数へ合算しない。
 
-- Positive Court全回帰: [core-tests.log](../../../evidence/positive-court-a6-r2-2026-10-31/core-tests.log)。8,193語彙caseをskipせず実行し、最終候補で217.48秒、全84件成功。
-- production adapterと全database試験: [storage-tests.log](../../../evidence/positive-court-a6-r2-2026-10-31/storage-tests.log)。database全30件、production結合11件が成功。実RocksDB、実TIR、実process exit、二つのDBへの再検査importを含む。
-- 共通contractとA5会計基盤: [contract-accounting-tests.log](../../../evidence/positive-court-a6-r2-2026-10-31/contract-accounting-tests.log)。
-- 既存TIR courtとsecurity certification: [legacy-tests.log](../../../evidence/positive-court-a6-r2-2026-10-31/legacy-tests.log)。最終候補の同じCargo test executableで実行。
+- Positive Court全回帰: [core-tests.log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-r2-2026-10-31/core-tests.log)。8,193語彙caseをskipせず実行し、最終候補で217.48秒、全84件成功。
+- production adapterと全database試験: [storage-tests.log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-r2-2026-10-31/storage-tests.log)。database全30件、production結合11件が成功。実RocksDB、実TIR、実process exit、二つのDBへの再検査importを含む。
+- 共通contractとA5会計基盤: [contract-accounting-tests.log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-r2-2026-10-31/contract-accounting-tests.log)。
+- 既存TIR courtとsecurity certification: [legacy-tests.log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-r2-2026-10-31/legacy-tests.log)。最終候補の同じCargo test executableで実行。
 - format、`git diff --check`、workspace metadata登録を確認。Nodeは新しいcrateを依存として登録し、そのAPIをreexportする。full kaspad link/node network drillの成功とは数えない。
-- 文書検査: [docs-check.log](../../../evidence/positive-court-a6-r2-2026-10-31/docs-check.log)。既知baselineは更新しない。
+- 文書検査: [docs-check.log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-r2-2026-10-31/docs-check.log)。既知baselineは更新しない。
 
 ```sh
 CARGO_TARGET_DIR=/Users/wata/Downloads/MISAKA-testnet/target CARGO_INCREMENTAL=0 \
@@ -27,7 +27,7 @@ CARGO_TARGET_DIR=/Users/wata/Downloads/MISAKA-testnet/target CARGO_INCREMENTAL=0
   --config 'profile.dev.package.kaspa-consensus-core.debug=0' -- --test-threads=2
 ```
 
-source hashは [source-snapshot.json](../../../evidence/positive-court-a6-r2-2026-10-31/source-snapshot.json)、workspace/Node依存登録は [metadata-summary.json](../../../evidence/positive-court-a6-r2-2026-10-31/metadata-summary.json) を参照。
+source hashは [source-snapshot.json](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-r2-2026-10-31/source-snapshot.json)、workspace/Node依存登録は [metadata-summary.json](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-r2-2026-10-31/metadata-summary.json) を参照。
 
 ignoredにした2つのcrash workerは親testが別processとして実行し、sync commit直後のexit code 86と再起動後の状態を検査する。既存database doc例のignoredは実行成功に数えない。
 

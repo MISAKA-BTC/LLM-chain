@@ -1,6 +1,6 @@
 # A6 — 未anchor tailとcrash時quotaの追加監査
 
-2026-10-31。基準 `e865ca36c`、runtime実装 `66bef38cc`。A0から共有されたA2のchecksum-valid未anchor tail所見を受け、A6を独立に確認した。**A6 runtime変更なし、回帰2件を追加し、production結合13件が成功した。** [raw log](../../../evidence/positive-court-a6-tail-audit-2026-10-31/tests.log) / [source hash](../../../evidence/positive-court-a6-tail-audit-2026-10-31/source-snapshot.json)。以前の184件とは別の追加runとして記録する。
+2026-10-31。基準 `e865ca36c`、runtime実装 `66bef38cc`。A0から共有されたA2のchecksum-valid未anchor tail所見を受け、A6を独立に確認した。**A6 runtime変更なし、回帰2件を追加し、production結合13件が成功した。** [raw log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-tail-audit-2026-10-31/tests.log) / [source hash](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a6-tail-audit-2026-10-31/source-snapshot.json)。以前の184件とは別の追加runとして記録する。
 
 ## 外部protected headと全event再認証
 

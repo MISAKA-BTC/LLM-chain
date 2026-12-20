@@ -8,13 +8,13 @@
 
 ## 12月19日　Linux x86-64 参加用 RC3
 
-[配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
+[当時の配布物](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc3) ・ [この版のSHA256SUMS](https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-ordinary-31560-rc3/SHA256SUMS)
 
 ビルド元は `d5390e9316250a653c6dcc225e08e7c2f62485cf`。Heartbeatの選択確認、リモート採掘の支払先と本文の照合、送信記録の復旧を更新しました。Linux回帰327件、保存DBを使った旧版とRC3の起動・再起動・旧版復帰、通常設定での隔離起動を確認しました。公開4台の稼働版は配布時点でRC1です。MAD2の発効、通常のLLM採掘、空DBからの全履歴同期は未確認です。
 
 ## 12月18日　Linux x86-64 参加用 RC2
 
-[配布先](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc2) ・ [参加手順](../../getting-started/run-node.md) ・ [配布物とSHA256](testnet12-linux-x86_64.json)
+[当時の配布物](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-ordinary-31560-rc2) ・ [この版のSHA256SUMS](https://github.com/MISAKA-BTC/LLM-chain/releases/download/testnet12-ordinary-31560-rc2/SHA256SUMS)
 
 ビルド元は `26398fcac8c839ce9d892dd6d7114d800e0df543`。履歴整理中の再試行、状態復旧時のメモリ見積もり、Wallet走査と同時刻の取引履歴を修正しました。Linux回帰101件・Wallet検査72件、通常設定での隔離起動、公開後に取得した全7ファイルのサイズとSHA256を確認しました。公開4台は引き続きRC1です。今回の配布で新しいFenceは発効しません。初回同期の完了、通常のLLM採掘、報酬決済は未実証です。
 
@@ -32,7 +32,7 @@ Linux x86-64 で空のDBを使い、現行配布版の genesis・params・schedu
 
 同日17:41 JST に公開1台の選択親を128ブロックさかのぼると全件が Heartbeat でした。これは特定区間の観測です。最初の切り替えで新規 P2 受付や隔離用 EXEC_TX 100枠は開きません。Claim 数だけから Heartbeat の比率は予測できません。[観測内容](../../evidence/palw/testnet12-join-20261213.json)
 
-## 次の候補は未配備
+## 12月17日時点の候補計画
 
 **12月17日の通常更新候補は `7ad4e4638` です。** [公開4台の選択DAA 31,460](../../evidence/palw/testnet12-fence-30835-rc1/selected-31460.json) を起点に、31,560 通過後の切り替えを予定しています。Linux配布物の検査と復元準備が条件です。MAD2初回登録は別途発効が必要です。既存DBを削除しないでください。
 

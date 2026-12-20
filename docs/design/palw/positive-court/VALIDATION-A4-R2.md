@@ -14,7 +14,7 @@
 
 計271件。重複する公開API driverを含み、271個の独立した安全性主張ではない。通常CargoでRust sourceをビルドした。native RocksDB archiveだけを既存互換成果物からlinkし、外部consensus Rust rlibを使っていない。
 
-[原ログ](../../../evidence/positive-court-a4-integration-2026-10-31/review-r2/ci.log)と[実行command・commit/tree・変更source SHA256](../../../evidence/positive-court-a4-integration-2026-10-31/review-r2/validation.json)を保存した。文書検査は新規欠落0、既知43。初回の再実行では移動前テストの旧`encode_payload`参照がcompileに失敗し、A1の正本テストとA0 `ExactPart`へ更新した後に全対象を再実行した。途中ログは診断用targetに保持する。
+[原ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-integration-2026-10-31/review-r2/ci.log)と[実行command・commit/tree・変更source SHA256](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-integration-2026-10-31/review-r2/validation.json)を保存した。文書検査は新規欠落0、既知43。初回の再実行では移動前テストの旧`encode_payload`参照がcompileに失敗し、A1の正本テストとA0 `ExactPart`へ更新した後に全対象を再実行した。途中ログは診断用targetに保持する。
 
 この後のA7レビューで未受付future frameの反復課金を検出し、`488317d3e`で受付順序確認を課金前へ移した。この271件のsourceだけをその追加問題の修正証拠とはしない。
 

@@ -13,8 +13,8 @@
 >
 > Source: RFC-0002 (PALW Canonical Tensor IR v1), Gate 1 of its implementation. Applies to IR
 > classes past the dormant fence `palw_tir_v1`. Legacy `PalwShapeProfileV3` classes keep chapter 04
-> and 04a unchanged. The integer rules of [04a](04a-integer-arithmetic.md) are reused exactly where
-> the legacy kernels use them; §10 shows how each legacy rule is an IR segment.
+> and 04a unchanged. The legacy kernels reuse the integer rules of chapter 04a. That chapter is absent from this tree.
+> [Section 11.1](#111-the-legacy-rounding-rules-as-segments) gives the IR segments for legacy rounding.
 >
 > Status: **Draft for review (Gate 2)**, revision 2: the findings F1–F15 of the independent second
 > implementation (`docs/design/palw/tir/ref2-findings.md`) are applied — the cone environment (§9.2),
@@ -3887,10 +3887,10 @@ already-live claim without another heavy verifier on Close. It shall pin the
 original finder and check operator independence for that claim; same-operator
 collection refunds the requester and burns the entire actual slash.
 
-[26 pure component tests](../../design/palw/tir/evidence/rfc02-execution11-native-headers-verdict.json)
+[26 pure component tests](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-execution11-native-headers-verdict.json)
 cover these fixed-record/money rules with owned-source preimages and immutable
 replay. They are not actual native coin/Final/redemption evidence. The
-[12 streaming outsider controls](../../design/palw/tir/evidence/rfc02-mapped-R-ordinary9-local-consumer-verdict.json)
+[12 streaming outsider controls](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-mapped-R-ordinary9-local-consumer-verdict.json)
 are SDK controls; a distinct actual fresh-node diagnostic now authenticates
 complete original R/PC, runs its own model, locates an unknown ordinary fault
 through public DA and obtains original-collateral finder payout plus IBD replay.

@@ -10,7 +10,7 @@ maximum-context coverage.
 The Rust entry point is [src/bin/real_llm_repro.rs](src/bin/real_llm_repro.rs).
 The process driver is [real_llm_process.py](real_llm_process.py). Input provenance
 is [real-llm-inputs/manifest.json](real-llm-inputs/manifest.json). The previous
-[inventory and proposal](evidence/real-llm-inventory-4753-2026-11-01/README.md)
+[inventory and proposal](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/testing/positive-court-a7/evidence/real-llm-inventory-4753-2026-11-01/README.md)
 remain unchanged.
 
 ## Execution boundary

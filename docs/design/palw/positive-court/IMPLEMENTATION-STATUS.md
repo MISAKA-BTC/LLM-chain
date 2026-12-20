@@ -11,7 +11,7 @@
 
 独立した `misaka-palw-positive-contract` crateに、Miner結果とPanel証拠の別型、case/result/claim/witness/request/planのID、実ML-DSA-87の役割別認証、登録rootとbranch/rulesetの照合、有限資料契約、bounded framing、六系統の接続portを置いた。署名付きframe認証、循環しないpayer funding scope、176番object・aux151・P subjectの予約、固定row valueとtyped readerを追加した。[native契約](NATIVE-CONTRACT-R1.md)を正本とする。公開有効化は行っていない。
 
-これはnative受付・実資金hold・支払・IBDの完成報告ではない。A1のpure core検査器、A3の実Panel生成・primitive record接続、A2初期有限応答、A4の認証付きCourt/coordinator、A5の会計・typed reader・資金差分計算、A6のbounded scanner/構造restore、A7の独立検証runnerを選択統合した。各候補の検証を全機能が同じcandidateで通った実績へ合算しない。共通型の状態enumをnativeの合格権限として扱わない。[担当別の現状](../../../../handoff/positive-court/A0-integration-status.md)を参照。
+これはnative受付・実資金hold・支払・IBDの完成報告ではない。A1のpure core検査器、A3の実Panel生成・primitive record接続、A2初期有限応答、A4の認証付きCourt/coordinator、A5の会計・typed reader・資金差分計算、A6のbounded scanner/構造restore、A7の独立検証runnerを選択統合した。各候補の検証を全機能が同じcandidateで通った実績へ合算しない。共通型の状態enumをnativeの合格権限として扱わない。[担当別の現状](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/handoff/positive-court/A0-integration-status.md)を参照。
 
 ## 前workspaceとの関係
 

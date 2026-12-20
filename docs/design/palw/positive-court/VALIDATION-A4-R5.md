@@ -17,7 +17,7 @@
 
 **同一sourceで計300件成功、失敗0。** `cargo check -p kaspa-consensus --tests`も成功した。文書検査は新規欠落0、既知43。core/Nodeから同じ公開APIを試すdriverも含むため、300件がすべて独立した安全性主張ではない。過去の候補の件数は加算していない。
 
-[原ログ](../../../evidence/positive-court-a4-integration-2026-10-31/final-r5/ci.log)、[command・commit/tree・118変更sourceのSHA256](../../../evidence/positive-court-a4-integration-2026-10-31/final-r5/validation.json)、[独立監査の範囲](../../../evidence/positive-court-a4-integration-2026-10-31/final-r5/independent-review.json)を保存した。再実行は`scripts/ci/positive-court-a4-ci.sh`。通常CargoのRust source buildであり、任意再使用したのは既存互換native RocksDB archiveだけである。
+[原ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-integration-2026-10-31/final-r5/ci.log)、[command・commit/tree・118変更sourceのSHA256](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-integration-2026-10-31/final-r5/validation.json)、[独立監査の範囲](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-integration-2026-10-31/final-r5/independent-review.json)を保存した。再実行は`scripts/ci/positive-court-a4-ci.sh`。通常CargoのRust source buildであり、任意再使用したのは既存互換native RocksDB archiveだけである。
 
 ## 確認した境界
 
@@ -32,4 +32,4 @@
 
 actual176 one-writer、実UTXO lock、native完全case journalの再生、native具体readonly store、T12・DB reopen・reorg・IBDは未完了である。A0は新job授権のRFC/ADRを未採択としており、旧header/jobの無断流用や仮の成功で埋めない。global176 live登録とKindFence ALLも保留、公開presetはNoneのままである。
 
-`488317d3e`の284件と`0c7c2bcf3`の295件は、それぞれ[native-ports-r3](../../../evidence/positive-court-a4-integration-2026-10-31/native-ports-r3/validation.json)、[recovery-r4](../../../evidence/positive-court-a4-integration-2026-10-31/recovery-r4/validation.json)に別候補として保存した。初回198件・271件の記録も履歴として保持する。
+`488317d3e`の284件と`0c7c2bcf3`の295件は、それぞれ[native-ports-r3](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-integration-2026-10-31/native-ports-r3/validation.json)、[recovery-r4](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a4-integration-2026-10-31/recovery-r4/validation.json)に別候補として保存した。初回198件・271件の記録も履歴として保持する。

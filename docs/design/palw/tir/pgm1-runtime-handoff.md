@@ -45,7 +45,7 @@ comm -12 <(git diff --name-only "$base" "$src" | LC_ALL=C sort) \
 
 この条件では CPU が速い。非最適化ビルドの速度比を採用判断に流用しない。実行時の外部負荷は制御していないため、期限適合は未判定。幅 32 の比較は途中で一時停止した。同じ Mac では親 PID 39277・子 PID 39512 が停止状態だった。再開・終了の際は PID とコマンドを再確認する。別担当のジョブを停止せず、単独測定の時間を調整する。引き継ぎ時の実空きは約 28 GiB。共有成果物を維持し、実空き 12 GiB の下限を守る。
 
-[release の設定・計測値](../../../evidence/palw/pgm1-qf1-runtime/resident-33-token-release.json) ／ [原ログ](../../../evidence/palw/pgm1-qf1-runtime/resident-33-token-release.zip)
+[release の設定・計測値](../../../evidence/palw/pgm1-qf1-runtime/resident-33-token-release.json) ／ [原ログ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/pgm1-qf1-runtime/resident-33-token-release.zip)
 
 ## 受け側の作業順
 

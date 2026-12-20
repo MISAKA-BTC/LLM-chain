@@ -28,7 +28,7 @@ RFC-0037の採択とversion割当、およびRFC-0042/旧ADR-0210の新双方署
 | RFC-0041無genesis bond起動 | 外部C（⑩） | 実BASE回復、支出可能資金、通常bond登録・成熟、最初のPALWとclaim認証、再起動・reorg |
 | 同一候補の全体検証 | 統合担当 | 本番node/CLI/SDK/P2P/EVMを含むビルド、厳密な対象試験、ソースとbinaryのSHA、前後一致 |
 
-詳細な既存受入条件は[完了条件台帳](../../../../evidence/palw/mainnet-adopted-connections-2026-10-30/completion-requirements.json)にある。台帳の過去の診断結果を最終同一候補PASSへ自動昇格しない。
+詳細な既存受入条件は[完了条件台帳](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/mainnet-adopted-connections-2026-10-30/completion-requirements.json)にある。台帳の過去の診断結果を最終同一候補PASSへ自動昇格しない。
 
 ## 現時点の確認
 

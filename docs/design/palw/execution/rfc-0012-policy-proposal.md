@@ -1,7 +1,7 @@
 # RFC-0012 — settlement policy proposal and the go / no-go list for arming it on testnet-12
 
 Lane X12 · branch `rfc12/x12-dns-retirement` · written 2026-10-08 against the tree at that branch's head.
-Companion: [implementation record](../../../evidence/palw/implementation-records/rfc-0012-implementation-record.md) (requirement → code → test → status).
+Companion: [implementation record](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/implementation-records/rfc-0012-implementation-record.md) (requirement → code → test → status).
 
 **Status: a PROPOSAL. Nothing here is assigned.** `Params::palw_dns_retirement` is `None` on every preset and stays so. Whether RFC-0012
 is armed at DAA 9,000 is the user's decision, after the evidence below. Words used exactly:

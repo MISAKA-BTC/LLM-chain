@@ -273,7 +273,7 @@ PAV3's custody/eligibility requirements to ordinary PAV2.
 
 An independent Python serializer and fixed vectors are in
 [the verifier](../../../../scripts/verify/positive-notice-projection-v2.py) and
-[the vector artifact](../../../evidence/positive-court-a0-2026-10-31/integration/panel-root-pav2-projection-vectors.json).
+[the vector artifact](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/positive-court-a0-2026-10-31/integration/panel-root-pav2-projection-vectors.json).
 It checks the actual Rust field order/domain spellings, exercises both witness
 branches and performs 32 assertions. Synthetic roots make this a
 serialization/hash check, not an LLM execution test. The corresponding Rust

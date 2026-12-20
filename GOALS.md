@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月20日 文書整理**　ルート直下とコンポーネントを含む全Markdownを[用途別一覧](docs/maintenance/markdown-inventory.md)でたどれること、公開参加手順が現行配布版を指すこと、文書検査でRFC・ADR各20本とdocs内参照が通ることを完了条件とする。
+
 **12月18日 16:34 JST**　[VPS 4席の監視と1.7Bの紐付けを確認](docs/maintenance/testnet12-palw-sessions-1218.md#seats321)。手数料469,687 sompi。公開4台の選択DAA 31,895、委員未登録、採掘認可0/7。次は初回発効と4所有者同意の同時収録を準備。
 
 **12月18日 16:03 JST**　[参加用Linux RC2を公開](docs/maintenance/testnet12-palw-sessions-1218.md#main320)。main 8924d9f1a2、配布元 26398fcac8。7件の取得・照合と2台への接続を確認。初期同期は検証中。公開4台は7ad4e4638、DAA 31,883一致、採掘認可0/7。

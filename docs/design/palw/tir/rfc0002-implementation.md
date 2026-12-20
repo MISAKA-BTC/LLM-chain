@@ -847,7 +847,7 @@ or provide an immutable-source guarantee. Source SHA-256 observations before and
 completed measurement both match the established real artifact.
 
 The protocol was fixed before execution in
-[evidence/qwen25-real-node-execution-protocol.json](evidence/qwen25-real-node-execution-protocol.json).
+[evidence/qwen25-real-node-execution-protocol.json](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-real-node-execution-protocol.json).
 It fixes two positions, tokens `[13, 7932]`, a 64-MiB hash-workspace cap, 4-GiB total model payload
 cap and 8-GiB reference-tensor cap. The latter covers the largest raw tensor plus its i128
 expansion and a small allocation allowance, **not** total process/verifier RAM. Acceptance
@@ -894,7 +894,7 @@ weight rejected by position, deterministic in-range prompts, and invalid context
 refused before reference acquisition. The measurement's result, raw run log, tests, build,
 source observations and code/binary hashes are saved under `evidence/qwen25-real-node-execution-*`.
 The verdict is
-[evidence/qwen25-real-node-execution-verdict.json](evidence/qwen25-real-node-execution-verdict.json).
+[evidence/qwen25-real-node-execution-verdict.json](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-real-node-execution-verdict.json).
 
 **Full RFC02 scope remains open.** These two positions prove local actual-weight integer
 execution agreement. They do not prove the complete 32-position pilot context, task quality,
@@ -945,7 +945,7 @@ private position values or raw weights. It is off-chain reproduction data, not a
 object, an attestation or proof of registration.
 
 The actual-weight protocol was fixed before execution in
-[evidence/qwen25-real-native-court-protocol.json](evidence/qwen25-real-native-court-protocol.json):
+[evidence/qwen25-real-native-court-protocol.json](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-real-native-court-protocol.json):
 32 positions of the established lowered pilot, one Greedy output, a 64-MiB hash-workspace cap,
 1-GiB trace-workspace cap and 4-GiB aggregate parameter payload cap. The tokens are fixed in the
 protocol; no lengths or limits were substituted during execution. Every actual model instance
@@ -971,7 +971,7 @@ actual inventory root is `5c02fc51ad06f17066c64dca3b79c4bbf986fdd399b7e583a6384f
 it is a distinct domain from the kernel parameter root. The resulting claim root is
 `06f55704be0edec0b0b5d6e4f83a1b791037259d222aef829d1ba5f907977779ea99209d14f92ebde51e1f8e443be3cae1a0a2e9052fa0c1b41f65b769bf69d9`.
 Full roots, source/code/binary hashes and raw observations are recorded in
-[evidence/qwen25-real-native-court-verdict.json](evidence/qwen25-real-native-court-verdict.json).
+[evidence/qwen25-real-native-court-verdict.json](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-real-native-court-verdict.json).
 
 The selecting logits are not normally withheld by this program's existing scope. The existing
 court convicts the substituted delivered token and dismisses a weaker-rival filing against the
@@ -1077,8 +1077,8 @@ kernel/node checks cover the pricing change. The final node trial passed in **10
 including independent replay and redemption. Node-package incremental caching was disabled
 locally after confirmed terminal disk failures; optimizations and node limits were preserved.
 Commands, code/binary hashes, diagnostic failures and scoped results are saved in
-[evidence/qwen25-real-node-delivery-verdict.json](evidence/qwen25-real-node-delivery-verdict.json).
-The protocol is [evidence/qwen25-real-node-delivery-protocol.json](evidence/qwen25-real-node-delivery-protocol.json).
+[evidence/qwen25-real-node-delivery-verdict.json](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-real-node-delivery-verdict.json).
+The protocol is [evidence/qwen25-real-node-delivery-protocol.json](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-real-node-delivery-protocol.json).
 
 Initial diagnostics are described separately from successful evidence. The first trial used a
 100,000-byte registration chunk and was refused at block transient storage mass 614,992 over
@@ -1190,7 +1190,7 @@ manual hash benchmark ignored), 22 route/state tests, 28 OPV tests, 15 segmented
 are not counted twice. The corrected final suites all exited successfully.
 
 Final results and exact source digests are in
-[`rfc02-conformance-candidate-verdict.json`](evidence/rfc02-conformance-candidate-verdict.json).
+[`rfc02-conformance-candidate-verdict.json`](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-conformance-candidate-verdict.json).
 The full RFC02 goal remains open: large/stateful release conformance and actual-weight
 onboarding; original-checkpoint/full-task/full-context fidelity; all required common features
 and independent G14 paths; complete shared resource/capital accounting and honest liveness;
@@ -1292,7 +1292,7 @@ compilation objects in this checkout were removed to reclaim disk space; archive
 compiler output, other checkouts, model sources and private traces were preserved.
 
 The protocol, source digests, raw final logs, witness hash and limitations are recorded in
-[`rfc02-artifact-tile-verdict.json`](evidence/rfc02-artifact-tile-verdict.json).
+[`rfc02-artifact-tile-verdict.json`](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-artifact-tile-verdict.json).
 Full RFC02 remains open: large/stateful release conformance (GAP-70), the v5 bridge's explicit
 model-weight/job-input role contract, complete real-computation G14, original-checkpoint
 full-task/full-context fidelity, all required common features and shared capital/resource
@@ -1857,7 +1857,7 @@ tests pass. Production consensus-core compilation, formatting and diff checks
 pass. Commands use `CARGO_INCREMENTAL=0` for compiler caching only, with unchanged
 arithmetic, build profile, runtime stack and network policy. Exact test names,
 logs and source/binary hashes are in the
-[verdict](evidence/rfc02-flat-stream-v5-verdict.json).
+[verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-flat-stream-v5-verdict.json).
 
 The linear node scan, reference hashing, full own operand trees, extra previous
 position copy and replay after each demand must still be priced in the complete
@@ -1889,7 +1889,7 @@ identity and 13 actual-node model-conformance tests. Production consensus-core
 compilation, formatting and diff checks pass. Compiler caching alone is disabled
 with `CARGO_INCREMENTAL=0`; arithmetic, profiles, stack and network policy are
 unchanged. Exact commands, logs, source/binary hashes and build provenance are
-in the [verdict](evidence/rfc02-flat-replay-v6-verdict.json). The final native run
+in the [verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-flat-replay-v6-verdict.json). The final native run
 was repeated after the metadata guard changed; earlier runs are not added to the
 count. Core codec tests cover unchanged wire/identity code, not that replay guard.
 
@@ -1925,7 +1925,7 @@ payout acceptance claim.
 pre-existing ignored manual hardware benchmark; all 14 native model-conformance
 tests pass. Production consensus-core compilation, formatting and diff checks
 pass. Final commands, exact test names, logs, source/binary hashes and limits are
-in the [verdict](evidence/rfc02-flat-seal-v6-verdict.json). Earlier filtered runs
+in the [verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-flat-seal-v6-verdict.json). Earlier filtered runs
 are excluded. Compiler caching alone is disabled with `CARGO_INCREMENTAL=0`.
 
 The next required change is a versioned protected consensus statement and
@@ -2156,7 +2156,7 @@ and one small integration codec/identity/fence test. The kernel's pre-existing
 manual hardware benchmark remains ignored. Production consensus-core checking,
 changed-file formatting and diff checks pass. Final commands, exact names,
 logs, binary/source hashes, earlier corrected test failures and build provenance
-are in the [verdict](evidence/rfc02-protected-native-v6-verdict.json).
+are in the [verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-protected-native-v6-verdict.json).
 
 The three new native trials verify both encoder and decoder candidate courts,
 old-refute bypass refusal, copied seals, alternate equivalent carriers, late
@@ -2212,7 +2212,7 @@ Production SDK/CLI checking and four-file targeted formatting pass. The two
 pre-existing SDK entry-file formatting differences match the baseline exactly;
 diff whitespace checks pass. Final commands, exact test names, source/binary/log
 hashes and corrected development compile errors are in
-[the verdict](evidence/rfc02-flat-sdk-v6-verdict.json).
+[the verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-flat-sdk-v6-verdict.json).
 
 The unchanged kernel's 153 passes and the core codec's one pass remain recorded
 in the preceding protected-native verdict; they were not rerun for SDK-only
@@ -2267,7 +2267,7 @@ core/SDK/CLI checking, seven-file targeted formatting and diff whitespace checks
 pass. The unchanged kernel evidence contributes 153 passes and one ignored
 hardware benchmark; the combined recorded component total is 182 distinct
 passes, not full RFC02 acceptance. Final validation is recorded in
-[the verdict](evidence/rfc02-flat-chunk-v6-verdict.json). The native synthetic
+[the verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-flat-chunk-v6-verdict.json). The native synthetic
 trial forces a valid bounded court into multiple 1-KiB parts, holds all eight
 generic groups open, refuses missing/borrowed actors, holds/releases original
 chunk deposits, convicts and pays once, and agrees on independent replay. The
@@ -2312,7 +2312,7 @@ RAM, whole-job consensus capacity or a producer constraint.
 new snapshot/CLI tests, seven protected SDK/CLI tests and seven existing
 onboarding-snapshot regressions. Production SDK/CLI checking, seven-file targeted
 formatting, CLI help and whitespace checks pass. Final validation is recorded in
-[the verdict](evidence/rfc02-flat-snapshot-v6-verdict.json). The protected native
+[the verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-flat-snapshot-v6-verdict.json). The protected native
 chunk trial now reconstructs its candidate and mature seal from the actual op-211
 response builder and JSON wire grammar, with its separately authenticated local
 consensus anchor, before conviction, capital settlement and independent replay.
@@ -2368,7 +2368,7 @@ programs, 600 mid-run programs and 300 post-write cases agree with the reference
 Independent ref2 includes 1,786 TopK cases. Targeted seven-file formatting and
 whitespace checks pass. Exact commands, names, source/binary/log hashes, measured
 material, corrected development fixture failures and limits are in
-[the verdict](evidence/rfc02-topk-point-v7-verdict.json).
+[the verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-topk-point-v7-verdict.json).
 
 The synthetic N=10,485,760, K=2, one-position source has 41,943,040 logical i32
 bytes (167,772,160 bytes in the reference's i128 Tensor representation). The
@@ -2445,7 +2445,7 @@ layouts; initial/per-layer prior-state writer court selection; decode and exact
 one-position public encoder inputs. Ten-file formatting and whitespace checks
 pass. Test names, commands, source/doc/binary/log hashes, measured material and
 development fixture corrections are in
-[the verdict](evidence/rfc02-flat-graph-v7-verdict.json).
+[the verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-flat-graph-v7-verdict.json).
 
 The actual synthetic N=10,485,760, K=2 **one-position graph** replays honestly and
 prosecutes a wrong committed selection. Its mixed filing is 17,488 bytes, while
@@ -2520,7 +2520,7 @@ Do not imply one uniform native build of all parallel work from these separate
 runs. The protected component pool gains 26 new tests to 258; this is not
 checkpoint/task/Final coverage. Source preimages, build/run commands, logs and
 binary hashes are preserved in
-[the candidate/length verdict](evidence/rfc02-candidate-length-v7-verdict.json).
+[the candidate/length verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-candidate-length-v7-verdict.json).
 
 Candidate registration metadata accepts a synthetic N=10,485,760, K=2 program
 at 2,097,152 maximum positions. It contains 307 program bytes, costs 162,124,457
@@ -2554,8 +2554,8 @@ four-sequence context-32 protocol meets every predeclared source-fidelity
 threshold: top1 96.747967%, mean KL 0.001367878, slope 0.998682249, correlation
 0.999847941, maxabs 1.506592512, RMSE 0.070122785. The exact source and integer
 commands, protocol/artifact/source/logit hashes and measured code/binary
-identities are in [the source observation](evidence/qwen25-independent-source-reference.json)
-and [the result](evidence/qwen25-independent-source-fidelity-result.json).
+identities are in [the source observation](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-independent-source-reference.json)
+and [the result](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-independent-source-fidelity-result.json).
 
 Whole-process time/RSS: HF source 26.67s / 6,366,314,496B; integer comparison
 242.18s / 2,151,088,128B. Import/load/hash and concurrent builds may affect these
@@ -2564,9 +2564,9 @@ or execution/proof/hash/store/delivery economics. This run establishes empirical
 fidelity for diagnostic next-token logits only, not integer bit equality,
 original 32K context or a complete chat/code/translation task. Its actual v7
 metadata refusal is retained in
-[the admission audit](evidence/qwen25-flat7-metadata-audit.json).
+[the admission audit](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-flat7-metadata-audit.json).
 
-[The checkpoint/cohort audit](evidence/rfc02-checkpoint-cohort-acceptance-audit.json)
+[The checkpoint/cohort audit](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-checkpoint-cohort-acceptance-audit.json)
 retains D_all=3,117,871, D_files_listing=2,247,414 (72.081687%) and all missing/
 gated/nonresponding failures. Shape-ready figures cannot become admission/Final
 passes. Original A6 confidence/sustained participation conditions and A8's
@@ -2595,7 +2595,7 @@ tests also pass on the staged tariff; their earlier log predates a later
 diagnostic-label update and redundant-borrow cleanup. The latter cleanup is
 included in the final five-test run. Compiled binaries are retained and hashed;
 the independent source/binary/build/run/input pins and this limited build scope
-are in [the pricing verdict](evidence/rfc02-staged-price-v7-verdict.json).
+are in [the pricing verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-staged-price-v7-verdict.json).
 The protected component pool gains five new tests, from 258 to 263. This count
 does not establish checkpoint/task or Final coverage.
 
@@ -2655,7 +2655,7 @@ unused point9/scope9 modules retained in the dependency preimage archive. Those
 separate module implementations are committed only with their own verification.
 Immutable binary/source hashes, 553-file compiled-source manifests and retained
 fixture failures are in
-[the native verdict](evidence/rfc02-native-mixed-v7-verdict.json).
+[the native verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-native-mixed-v7-verdict.json).
 
 Clean candidate verification still grants no execution class, eligibility,
 reward or ExecutionFinal right. Actual-model honest Final/redemption, dynamic
@@ -2684,7 +2684,7 @@ job identity and independent aggregate/answer recomputation. They add no native
 component-pool or checkpoint-task acceptance credit. The four new tool sources,
 protocol and immutable binary were frozen; raw failure outputs, commands,
 source/binary/input SHA pins and concurrent-build limits are in
-[the failed generation verdict](evidence/qwen25-independent-greedy-task-verdict.json).
+[the failed generation verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-independent-greedy-task-verdict.json).
 The passing 123-position source-logit diagnostic remains independent evidence
 for a different teacher-forced test. This free-running failure cannot be
 substituted for A6/A8, relabeled as a90% cohort pass or removed from later
@@ -2730,7 +2730,7 @@ the protected component pool from276 to302. Existing regressions are not counted
 again. The earlier native7 full155 kernel run predates these changes; an
 interrupted later broad run is not credited as a complete pass. Exact final
 source/binary pins, selected commands and limitations are recorded in
-[the resource/settlement verdict](evidence/rfc02-reference-resources10-and-settlement-verdict.json)
+[the resource/settlement verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-reference-resources10-and-settlement-verdict.json)
 and the separate point/graph/checkpoint observations. None of these local
 components creates native quota persistence, retention/transport service,
 execution-class rewards or Final. Native9/job11, full typed H/media continuity,
@@ -2763,7 +2763,7 @@ Actual model metadata scope has7,658 admitted relations at32 positions and a
 complete-API worst141,228 bytes/228,106,240 work/24,346,393 scratch, within the
 unchanged terminal caps. The actual point trial runs one position only. Frozen
 source, immutable executables/test binaries, commands, proof and all limits are
-in [the checkpoint observation](evidence/qwen25-real-courts9-observation.json).
+in [the checkpoint observation](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-real-courts9-observation.json).
 Native9/job11 integration, actual honest Final/redemption, complete tasks and
 long contexts, H/media continuity and A6/A8 remain open. The full goal is active.
 
@@ -2794,7 +2794,7 @@ and insufficient budgets refuse before callbacks; hostile images and intervals
 retain the full attempt. The protected component pool increases from302 to307;
 pending quota11/native9/new locator/SDK tests are counted in separate records.
 Exact source preimages, retained immutable test binary and command/log hashes
-are in [the component verdict](evidence/rfc02-typed-inputs12-verdict.json).
+are in [the component verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-typed-inputs12-verdict.json).
 
 This is job-constant external input acquisition, without per-position/random/
 earlier-stage sources or post-write effects. The local budget covers callback
@@ -2820,7 +2820,7 @@ same complete scope9/court9; missing evidence requests acquisition or dismisses.
 The authentic/false R-PC pair covers one actual tile, not model-wide original
 arithmetic equality. Exact source and immutable binary identities, fixture/proof
 hashes and retained pricing snapshots appear in
-[the generic observation](evidence/qwen25-real-generic9-observation.json).
+[the generic observation](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-real-generic9-observation.json).
 Native service/prosecution and honest execution Final remain independent gates.
 
 Fresh lowering produces a distinct context128 program with both history windows
@@ -2833,7 +2833,7 @@ slope=.9977334375, correlation=.9995311810. Integer auditing/execution observes
 574.41s/RSS2,438,201,344B and source inference8.61s/RSS6,544,982,016B. These are
 different diagnostic workloads, not a production speed or peak-memory contract.
 
-[The context128 observation](evidence/qwen25-borrowed-context128-observation.json)
+[The context128 observation](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-borrowed-context128-observation.json)
 retains the frozen protocol, newly canonical program, exact tokens, immutable
 executable and tool hashes, source outputs and initial scale/disk refusals.
 Full concurrently changing dependency compiler preimages are not claimed by
@@ -2864,7 +2864,7 @@ refuse all changed original roots/policy. No revocation flag creates a fault;
 fresh funded policy requires all future guarantee kinds. The initial ENOSPC
 archive build ran no tests and is retained alongside
 the passing immutable executable in
-[the execution verdict](evidence/rfc02-execution11-verdict.json). Its owned
+[the execution verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-execution11-verdict.json). Its owned
 source/binary identities are fixed; full concurrent compiler dependency preimages
 are not claimed. This receipt verifies pure trusted-boundary arithmetic/state,
 not actual original-coin authentication or native Final.
@@ -2875,7 +2875,7 @@ paid failed work, flood-resistant mature guarantees, bounded snapshot grammar,
 trusted equal-DAA/rollback behavior and expired current-ordinary terminal close.
 The late private token binds exact state/epoch and a genuine conserved book;
 failed bodies retain debit and old guarantees are never restored.
-[Its verdict](evidence/rfc02-persisted-quota11-isolated-verdict.json) preserves
+[Its verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-persisted-quota11-isolated-verdict.json) preserves
 earlier10/11/12/14/17/19 binaries and failures but counts only20 current distinct
 tests. Twelve execution plus20 quota tests increase the protected component pool
 from309 to341; pending SDK/candidate/native tests are not counted here.
@@ -2913,7 +2913,7 @@ Source12.28s/RSS6,480,707,584B and integer261.35s/RSS2,009,333,760B include diff
 workloads; integer includes all1,636 PC-instance authentication, fresh lowering
 and dev-profile execution. Neither result certifies backend performance.
 
-[The complete-task observation](evidence/qwen25-borrowed-context128-complete-task-observation.json)
+[The complete-task observation](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/qwen25-borrowed-context128-complete-task-observation.json)
 preserves the predeclared protocol, original and integer outputs, independent
 scores, immutable binary and before/after owned source identities, retained
 source replay and controls. Full concurrent Rust dependency compiler preimages
@@ -2954,11 +2954,11 @@ eight node tests; these20 increase the protected component pool from341 to361.
 Existing regression tests and previous quota snapshots are not counted again.
 Exact source preimages, immutable binaries, trial failures and test-only
 inventory corrections are retained in
-[the native milestone verdict](evidence/rfc02-native9-typed-da-node-verdict.json).
+[the native milestone verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-native9-typed-da-node-verdict.json).
 
 ## Native11 fixed headers, preparation/Fund and streaming outsider components
 
-[The native header component receipt](evidence/rfc02-execution11-native-headers-verdict.json)
+[The native header component receipt](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-execution11-native-headers-verdict.json)
 records26 pure tests (14 additional test functions relative to execution12),
 8.40s compilation and0.01s reported test runtime, plus a26-test immutable replay.
 Executable SHA256 is
@@ -2986,7 +2986,7 @@ independent. Same-operator collection burns the full slash and refunds original
 requester escrow. Pure native anchors and coins remain trusted boundary fixtures;
 no actual native funded Final/redemption is credited by this receipt.
 
-[The streaming R outsider receipt](evidence/rfc02-mapped-R-ordinary9-local-consumer-verdict.json)
+[The streaming R outsider receipt](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-mapped-R-ordinary9-local-consumer-verdict.json)
 records12 stable-owned-source SDK controls, executable SHA256
 `2174f2857d1f7112767d4b0cc6c378887399b56418f013b5ec13f20f9295b006`.
 The consumer authenticates the exact public snapshot and original R window
@@ -3007,12 +3007,12 @@ The coordinated immutable node/SDK build preserves1,442 actual local compiled
 inputs selected from Cargo JSON artifacts and .d dependency files. Full prebuild
 source preimages are archived; the unexported native11 fold is explicitly
 excluded. The actual1, SDK12 and existing35 native regressions all pass in
-[the final coherent outsider receipt](evidence/rfc02-actual-outsider9-final-verdict.json).
+[the final coherent outsider receipt](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-actual-outsider9-final-verdict.json).
 The actual-model test is selected explicitly with `--ignored --exact`; the
 ordinary regression filter cannot substitute for that run. The earlier local
 SDK8 and intermediate quota33/37 counts are superseded, not added again.
 
-[The protected quota receipt](evidence/rfc02-protected-quota11-isolated-verdict.json)
+[The protected quota receipt](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-protected-quota11-isolated-verdict.json)
 records40 passing controls,20 additional functions over the pushed quota20.
 Fixed selected rows are1500/749/1763/1716 bytes before roots/framing; an actual
 native consumer must authenticate their keys, roots and absence and apply their
@@ -3020,7 +3020,7 @@ small journal writes. The full2.4MiB map cannot be hidden under this row tariff.
 The rooted per-job retained-seal cap is4, independently of global1024/actor4.
 Source court costs include bounded PC, parameter tile/inventory and hash axes.
 
-[The native carrier receipt](evidence/rfc02-native11-bounded-carriers-verdict.json)
+[The native carrier receipt](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-native11-bounded-carriers-verdict.json)
 records five bounded-codec/identity controls. Only the carrier module is
 exported: native11 live Fund/Commit/court/DA/Final routes remain unactivated.
 The unexported fold draft has no implementation-completion credit.
@@ -3123,9 +3123,9 @@ and rechecks the final owned discovery source. The five native carrier controls
 pass separately, before new dispatch edits. These counts are overlapping
 regressions, not new model acceptance credit. Clippy including tests, Python
 syntax checks, formatter and whitespace checks pass. Exact selected output is
-retained in [discovery controls](evidence/rfc02-discovery13-2026-10-13-tests.log),
-[native carrier baseline](evidence/rfc02-discovery13-native-carrier-baseline-2026-10-13.log)
-and [Clippy](evidence/rfc02-discovery13-2026-10-13-clippy.log).
+retained in [discovery controls](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-discovery13-2026-10-13-tests.log),
+[native carrier baseline](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-discovery13-native-carrier-baseline-2026-10-13.log)
+and [Clippy](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-discovery13-2026-10-13-clippy.log).
 
 The user subsequently supplied local original weights and the historical census
 snapshot, and authorized parallel implementation. Native funded execution,
@@ -3149,7 +3149,7 @@ schedules as before. A policy at genesis changes peer identity. All shipped
 presets retain `None`, and validation refuses arming while the public discovery,
 court/DA, monetary and checkpoint acceptance conditions remain open. Three
 selected fence/identity tests pass; their complete output is
-[evidence/rfc02-native-policy-fence-tests-20261013.log](evidence/rfc02-native-policy-fence-tests-20261013.log).
+[evidence/rfc02-native-policy-fence-tests-20261013.log](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-native-policy-fence-tests-20261013.log).
 
 Native inner 63 implements an original funded job: exact prepared request,
 requester collateral debit, the shared operator nonce counter, fixed selected
@@ -3224,10 +3224,10 @@ failed answers, unchanged frozen11 subject meanings, fixed cached-quote root
 and price tampering, and public expired collection without old credit revival.
 Two intermediate test failures were zero-axis mutations in the test itself,
 corrected to actual bit changes; they were not accepted successes. The final
-selected output is [Source16 controls](evidence/rfc02-source16-controls-20261013.log).
+selected output is [Source16 controls](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-source16-controls-20261013.log).
 The independent distinct-payer protected GC control also passes, including
 owner allowance preservation and authenticated counter updates; see
-[public GC control](evidence/rfc02-public-gc-controls-20261013.log). Native must
+[public GC control](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-public-gc-controls-20261013.log). Native must
 still apply every returned row and explicit tombstone atomically.
 
 The native monetary fold control for reward role11 and capped source fee role19
@@ -3236,7 +3236,7 @@ payment leaves remaining R and the withdrawal gate held, each queue starts W
 at its actual payment, and the final release happens once. Every transition
 round-trips carriage, applies and undoes its exact delta. This is a monetary
 control using admitted fixture holds, not a native Final or court verdict; see
-[sparse income control](evidence/rfc02-native-sparse-income-controls-20261013.log).
+[sparse income control](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-native-sparse-income-controls-20261013.log).
 
 The fixed dense-checkpoint task measurements retain failures. Qwen0.5 scores
 64/96 token matches and 1/3 exact sequences; GLM78/96 and2/3; Smol96/96 and3/3;
@@ -3256,14 +3256,14 @@ passes: all151,936 logits match at every one of26 positions, the same
 have independent identities. This is integer lowering equivalence only; it
 does not fix a source model's wrong semantic answers or establish original
 context, active native checker, Final or population coverage. Its observation
-is [layout15 bitexact run](evidence/rfc02-qwen05-layout15-bitexact-observation-20261013.json),
+is [layout15 bitexact run](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-qwen05-layout15-bitexact-observation-20261013.json),
 with protocol frozen before execution in `53dd07105`.
 
 The processor now verifies borrowed, exact-length native63/64 frames without
 allocating a second body vector. Source15 preflight reads only fixed original
 pending/producer/attempt/deadline rows; the native fold then debits before nested
 decode. The coherent processor check passes, recorded in
-[snapshot2 check](evidence/rfc02-native-snapshot2-processor-check-20261013.log).
+[snapshot2 check](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-native-snapshot2-processor-check-20261013.log).
 It emitted one unused-parameter warning in the in-progress stage source fold;
 this check is compilation evidence, not native node-test or Final evidence.
 
@@ -3271,12 +3271,12 @@ Consumer-resolved NativeCarriageMassParams22 and a complete carrier envelope
 now account for actual compute/transient/contextual storage mass. Two controls
 pass: the raw128-KiB envelope refuses against actual block mass, a bounded source
 packet matches the production mass calculator, and script/sigops/dust-storage
-growth refuses. See [physical mass controls](evidence/rfc02-native-carriage-mass-controls-20261013.log).
+growth refuses. See [physical mass controls](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-native-carriage-mass-controls-20261013.log).
 The future global delivery lease and protected selector are still under
 implementation, including coexistence with original H1/readiness carriage.
 
 The subsequent frozen native/stage snapshot compiles through the consensus
-processor without warnings; see [final snapshot2 compilation](evidence/rfc02-native-snapshot2-final-check-20261013.log).
+processor without warnings; see [final snapshot2 compilation](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-native-snapshot2-final-check-20261013.log).
 Stage ordinary real-PC request/answer/default and capped fee accounting are now
 connected, while genuine Convicted quota-terminal marking, protected discovery
 lanes and independent Final remain open. The rooted stage collection path
@@ -3316,9 +3316,9 @@ derived before funding; the old protected two-request allowance is unchanged.
 
 Missing source payloads were restored without overwriting unrelated files: eight
 safetensor files for five pinned checkpoints match their original byte counts
-and SHA256 values. See [restoration evidence](evidence/rfc02-checkpoint-payload-restoration-20261013.json).
+and SHA256 values. See [restoration evidence](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-checkpoint-payload-restoration-20261013.json).
 The original Qwen8 artifact was reconstructed byte for byte and matches the
-historical whole-file SHA256; see [exact reconstruction](evidence/rfc02-qwen05-original8-exact-reconstruction-20261013.json).
+historical whole-file SHA256; see [exact reconstruction](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-qwen05-original8-exact-reconstruction-20261013.json).
 Historical manual-prompt fixed32 failures are retained. A separately frozen
 publisher-chat/first-EOS v2 run gives linear16 23/23 token agreement and3/3 exact
 jobs, but both source and integer translation fail the original English-answer

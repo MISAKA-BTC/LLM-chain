@@ -20,7 +20,7 @@ The processor uses the same cost function, drops an over-budget object and retai
 
 Release checks passed: 4 transport-filtered native/codec tests, 28 identity/activation/release regression tests, and `cargo check --release -p kaspa-consensus`. The explicit-`Never` schedule regression failed initially and passed after excluding an already-disabled fence from visitation; no expected identity was repinned.
 
-Release checks and raw logs are recorded in the [verification record](../../../evidence/palw/court-transport-2026-10-20/README.md).
+Release checks and raw logs are recorded in the [verification record](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/court-transport-2026-10-20/README.md).
 
 ## Remaining work
 

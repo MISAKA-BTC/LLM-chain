@@ -60,9 +60,9 @@ binding controls passed, no ignored tests (0.04 s test body; 14,958,592 bytes wh
 process maximum RSS). Controls construct class binding objects, not accepted native
 state. They cover authentic exact bytes, missing/unknown/duplicate classes, altered
 roots/PWU/canonical fields, a false admission-None exception, retained semantic
-identity mismatch and fused binding mismatch. [Raw control results](../../../evidence/palw/design-records/rfc06-snapshot-declarations-2026-10-13-tests.log),
-[public assembly inspection](../../../evidence/palw/design-records/rfc06-snapshot-declarations-2026-10-13-inspect.log)
-and [source/library/binary hashes](../../../evidence/palw/design-records/rfc06-snapshot-declarations-2026-10-13.json)
+identity mismatch and fused binding mismatch. [Raw control results](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-snapshot-declarations-2026-10-13-tests.log),
+[public assembly inspection](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-snapshot-declarations-2026-10-13-inspect.log)
+and [source/library/binary hashes](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-snapshot-declarations-2026-10-13.json)
 are retained. The actual native100k raw dump, matching full-snapshot wire result,
 whole-node resource bounds and multi-process P2P/pruning remain unmeasured.
 

@@ -67,4 +67,4 @@ Finalの最低時刻も通常は`licensed_daa + window_challenge_at(licensed_daa
 
 既存test `t12_mainnet_assumed_bonds`の2件と、`palw_capacity_stage2_q_s::s_the_outstanding_cap_binds_and_a_counted_licence_frees_a_slot`の1件が通過。後者は歴史的t12 fixture上でslot解放の実際のfoldを検査している。現在設定・現在のdecision predicates・class別Attempt価格照会は追加probeの3件が通過。**合計6件成功**。本番の7日連続run、実モデル計算、実効検出率、C・R・L・最大不正利得の測定は行っていない。
 
-再現用sourceは[evidence/probe](../../../evidence/palw/design-records/t12-bond-reuse-probe-2026-10-10.rs)。これを一時的に`consensus/core/tests/codex_t12_bond_reuse_probe.rs`へ置き、`cargo test -p kaspa-consensus-core --test codex_t12_bond_reuse_probe -- --nocapture`で実行する。共通fixtureを参照するため、その配置が必要。今回の一時testは実行後に除去した。
+再現用sourceは[evidence/probe](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/t12-bond-reuse-probe-2026-10-10.rs)。これを一時的に`consensus/core/tests/codex_t12_bond_reuse_probe.rs`へ置き、`cargo test -p kaspa-consensus-core --test codex_t12_bond_reuse_probe -- --nocapture`で実行する。共通fixtureを参照するため、その配置が必要。今回の一時testは実行後に除去した。

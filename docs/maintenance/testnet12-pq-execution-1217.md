@@ -6,7 +6,7 @@
 
 ## 受入条件と確認順
 
-基準は [RFC-0001 §§10–11](../rfc/0001-principles-and-governance.md)、[RFC-0007](../rfc/0007-bft-model-admission.md)、[RFC-0020 §12.7](../rfc/0020-devnet-release-and-migration.md#127)、[公開前確認表](testnet12-release-checks-1216.md)。通常版の目標は再取得したselected DAA＋100。各合意発効では個別に直前親を照合し、別親への読み替え・期限の繰越を禁止する。通常版を切り替えただけでは残りの発効は成立しない。
+基準は [RFC-0001 §§10–11](../rfc/0001-principles-and-governance.md)、[RFC-0007](../rfc/0007-bft-model-admission.md)、[RFC-0020 §12.7](../rfc/0020-devnet-release-and-migration.md#127-testnet12-専用-pq-activation-fence2026-12-14未発効)、[公開前確認表](testnet12-release-checks-1216.md)。通常版の目標は再取得したselected DAA＋100。各合意発効では個別に直前親を照合し、別親への読み替え・期限の繰越を禁止する。通常版を切り替えただけでは残りの発効は成立しない。
 
 |工程・基準版|入口と保存先|照合と停止条件|
 |---|---|---|

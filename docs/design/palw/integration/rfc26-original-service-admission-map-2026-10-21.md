@@ -1,6 +1,6 @@
 # RFC-0026 — original service admission接続のsource監査
 
-状態: 2026-10-21、実装監査。新規則の採択・完全graphの証明・容量測定ではない。対象候補 `0988d4279`。[source hash](../../../evidence/palw/g14-integration-candidate-2026-10-20/preparation-source-scope-audit.json)。[契約案](rfc26-service-shared-frontier-contract-2026-10-20.md)の原子的original acceptanceを満たすための接続点を、現コードに対応づける。
+状態: 2026-10-21、実装監査。新規則の採択・完全graphの証明・容量測定ではない。対象候補 `0988d4279`。[source hash](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-integration-candidate-2026-10-20/preparation-source-scope-audit.json)。[契約案](rfc26-service-shared-frontier-contract-2026-10-20.md)の原子的original acceptanceを満たすための接続点を、現コードに対応づける。
 
 ## 現在の原子的入口
 
@@ -45,7 +45,7 @@ source-data upper、quota book、データreceiptの各々だけではこの条�
 
 ## 確認記録
 
-既存current-clock release回帰5件と、G14 gate12・activation5・release identity9の31件が成功した。[実コマンド・生ログhashとsource hash](../../../evidence/palw/g14-integration-candidate-2026-10-20/preparation-source-scope-audit.json)。この回帰はclock version/serial witness依存/既存turn span/queue/cost recordを対象とし、この表の全対話予約・実fee統合やphysical capacityを実行したものではない。production・test source、旧wire、数値、presetは未変更。
+既存current-clock release回帰5件と、G14 gate12・activation5・release identity9の31件が成功した。[実コマンド・生ログhashとsource hash](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-integration-candidate-2026-10-20/preparation-source-scope-audit.json)。この回帰はclock version/serial witness依存/既存turn span/queue/cost recordを対象とし、この表の全対話予約・実fee統合やphysical capacityを実行したものではない。production・test source、旧wire、数値、presetは未変更。
 
 ## 最低material期限の接続修正
 
@@ -53,7 +53,7 @@ service bindingの`check_context`が署名custodyをhardだけに照合してい
 
 これは現在の元契約から確定できる最低値。全後続semantic turn・裁定後責任・delivery/inclusion・最終follow-up graphの導出を完了したものではない。別claimのbond holdをこの署名契約の代わりにしない。短い既存pledgeを書き換えず、新service bindingのwriteとcarriage context検査を拒否する。serviceを持たない旧claimの処理や全default拒否は変更しない。wire/schema/preset/実測値の変更ではない。
 
-semantic回帰は、既存のguard-only synthetic semantic rowを使い、hardへ届くpledgeでも最低materialへ1 DAA足りなければ拒否し、一致/+1なら同じcontext検査が通ることを確認する。元frameやhistory署名のnative admissionを実行したという証拠ではない。[検証・hash・native回帰の正確な範囲](../../../evidence/palw/g14-integration-candidate-2026-10-20/service-material-floor-artifact.json)。
+semantic回帰は、既存のguard-only synthetic semantic rowを使い、hardへ届くpledgeでも最低materialへ1 DAA足りなければ拒否し、一致/+1なら同じcontext検査が通ることを確認する。元frameやhistory署名のnative admissionを実行したという証拠ではない。[検証・hash・native回帰の正確な範囲](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-integration-candidate-2026-10-20/service-material-floor-artifact.json)。
 
 未解決後の保持・終了効果は別途閉じる必要がある。`d4896737c`時点の`court_service_holds_material_v1`はTIR frame/acquisition/preparation/witness/raw bytes等を扱うが、この最低horizon検査だけではClaimBundleやsemantic ownerの全保持・pruning・正当なclose後のarchiveを実装したことにならない。semantic行のあらゆる削除を一律拒否して正しい裁定まで止める修正も、その代替にしない。実契約を使うsemantic admission/close/reorg/pruned IBDと、必要な全material/担保責任を含む終了graphは未完として残す。
 
@@ -71,7 +71,7 @@ semantic/historyの無応答課金は`staged_selected_default_charge_v1`へ集�
 
 また、現original quote/prepareは`job.tail.is_some()`を拒否する。Constraint/Prefixもそのtail enumを使うため、全semantic jobのnative original経路を既に通したという根拠はない。既存の別ClaimBundle経路の成功と混同しない。未知のtailを通す一括解除や、延期済みV5画像/Gen/Evalの解放で迂回せず、対象text経路を各々の本物の契約・費用・courtで検証する必要がある。モデルの除外や数値上限変更でG14達成にしない。
 
-[検証・source/hash・範囲](../../../evidence/palw/g14-integration-candidate-2026-10-20/semantic-contract-retention-artifact.json)。原子的な全分岐予約・公開有料ingress・実供給・全依存/bond/終了graph、T01–T15、tag230と実モデルdoor≤3,120の条件は全て残る。
+[検証・source/hash・範囲](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-integration-candidate-2026-10-20/semantic-contract-retention-artifact.json)。原子的な全分岐予約・公開有料ingress・実供給・全依存/bond/終了graph、T01–T15、tag230と実モデルdoor≤3,120の条件は全て残る。
 
 
 ## 通常courtの自動期限処理の保留候補
@@ -108,25 +108,25 @@ archive key 20 / row 26は新しいprivate末尾ordinalで、既存X3/service/ta
 
 ## 借用recordによるarchive v5 kernel
 
-親`54c0081d6`後の候補は、上記の検査scratch全state copyを除き、認証した元session/phaseを共通v5 kernelへ借用する。public active入口と同じ裁定本文を使い、費用検査の順序を維持する。group/message/assembly/decodeのquoteは残す。元state rootのhashや内側のlegacy v5 allocation/CPU等は未校正で、全有料graphのper-claim上限が閉じたとはしない。[実装範囲と最終検証](../../../evidence/palw/g14-integration-candidate-2026-10-20/borrowed-v5-artifact.json)。金融writer/公開受付/期限採択は接続しない。
+親`54c0081d6`後の候補は、上記の検査scratch全state copyを除き、認証した元session/phaseを共通v5 kernelへ借用する。public active入口と同じ裁定本文を使い、費用検査の順序を維持する。group/message/assembly/decodeのquoteは残す。元state rootのhashや内側のlegacy v5 allocation/CPU等は未校正で、全有料graphのper-claim上限が閉じたとはしない。[実装範囲と最終検証](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-integration-candidate-2026-10-20/borrowed-v5-artifact.json)。金融writer/公開受付/期限採択は接続しない。
 ## Signed data envelope component
 
 Parent `49892b675`. `TirSharedRequestSetV1::signed_data_transport_upper` derives envelope bytes and control counts from the original pledge's custodian upper, grouped native source-unit bounds and actual Borsh signed codecs. It includes unique query openings, all allowed literal signer streams and fresh data responses. IDs have one FullIds stream per signer, while each logical query retains its response. No caller-provided participant number or unit price supplies this component.
 
-The output is an input to a future full profile, not permission to instantiate a funded `CourtServiceStateV2`. Conversion into work/IO/service budget and actual transaction fees is not yet derived. Repeated/coalesced/rejected packets, outer carrier wrappers, preparation/restart, semantic/court/archive, retention and physical supply still require independent accounting. The dispatcher remains absent and F02/F03 default/arming refusal stays in place. [Source/codec tests, hashes and limits](../../../evidence/palw/g14-integration-candidate-2026-10-20/shared-transport-artifact.json).
+The output is an input to a future full profile, not permission to instantiate a funded `CourtServiceStateV2`. Conversion into work/IO/service budget and actual transaction fees is not yet derived. Repeated/coalesced/rejected packets, outer carrier wrappers, preparation/restart, semantic/court/archive, retention and physical supply still require independent accounting. The dispatcher remains absent and F02/F03 default/arming refusal stays in place. [Source/codec tests, hashes and limits](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-integration-candidate-2026-10-20/shared-transport-artifact.json).
 The source audit also identifies an unpriced read path: `authenticate_body` and `read_shared_data_v1` retain/recheck the complete IDs whenever that row exists, even for StepNode/StepLeaf/StepRun. Those native source-authentication branches do not consume the rows-root/IDs closure. This is a source-level observation, not a measured CPU reduction. Required trace/ID anchoring and loaded-row integrity must stay authenticated; eliminating unneeded step-only copies and accounting remaining reauthentication is a next step before full funded admission.
 ## Query-local borrowed rows identity
 
-Parent `52c20b99e`. The previously identified complete-ID work on step-only shared reads is removed. Trace reads still validate exact IDs/rows against the original outer root but do not clone an owned ID Vec. Native authentication, complete-ID validation, loaded-ID context and owned FullIds EOF output stay unchanged. [Audit/tests and limits](../../../evidence/palw/g14-integration-candidate-2026-10-20/borrowed-rows-artifact.json).
+Parent `52c20b99e`. The previously identified complete-ID work on step-only shared reads is removed. Trace reads still validate exact IDs/rows against the original outer root but do not clone an owned ID Vec. Native authentication, complete-ID validation, loaded-ID context and owned FullIds EOF output stay unchanged. [Audit/tests and limits](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-integration-candidate-2026-10-20/borrowed-rows-artifact.json).
 
 This reduces a known source-level duplication before full-profile accounting; it is not measured CPU/RSS or a change to native resource bounds. Trace hash scratch, duplicate native reauthentication, EOF allocations, repeated ingress, transaction fees, whole branching/retention and supplied capacity still need costing and funded admission. Partial data transport plus local read optimization cannot authorize default or a production original installer.
 ## Nonexclusive numerical ranges beyond shared data
 
-Parent `65dd205cd`. The new per-fixed-root numerical frontier preserves all pinned children and shares the native shape/interval/numerical fold validators. It has no serialized/rooted authority, signer or notice/funding transition; projections retain the root's historic clock and cannot be installed as live phases. [Implementation/test scope](../../../evidence/palw/g14-integration-candidate-2026-10-20/numerical-frontier-artifact.json).
+Parent `65dd205cd`. The new per-fixed-root numerical frontier preserves all pinned children and shares the native shape/interval/numerical fold validators. It has no serialized/rooted authority, signer or notice/funding transition; projections retain the root's historic clock and cannot be installed as live phases. [Implementation/test scope](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-integration-candidate-2026-10-20/numerical-frontier-artifact.json).
 
 The next native connection must authenticate original/source/program/leaf and finalize under actual rules, establish one canonical root/signer scope independent of actor session races, and retain every admissible branch. It must not seed a public shared right by reinterpreting a legacy actor/session signature or by creating a fake challenger/session. Per-root `N-1` disclosures cannot stand in for all-leaf/all-root/all-actor cost, actual fees and atomic original reservation. The notice endpoint is separately proposed in [RFC-0031](../../../rfc/0009-court-and-claim-final.md)/[旧ADR-0198](../../../rfc/0009-court-and-claim-final.md); no equality, funding or wire rule is adopted here.
 ## Claim-bound root content without actor sessions
 
-Parent `e69fbcac4`. A named-leaf predicate checks actual retained claim/class/program and artifact/execution/trace binding, arity context and finalize without fabricating a challenger/session. The legacy session guard and root validation body are preserved. [Native corpus cases/source audit and limits](../../../evidence/palw/g14-integration-candidate-2026-10-20/named-root-artifact.json).
+Parent `e69fbcac4`. A named-leaf predicate checks actual retained claim/class/program and artifact/execution/trace binding, arity context and finalize without fabricating a challenger/session. The legacy session guard and root validation body are preserved. [Native corpus cases/source audit and limits](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-integration-candidate-2026-10-20/named-root-artifact.json).
 
 This removes the need to create a fake session merely to reuse content validation. It does not authenticate a shared signer, actual public-original/source/profile, timely notice, funds, or complete reservation. The future canonical-root adapter must separately bind all those inputs and admit construction/finalize costs before invoking the checker. No wire-supplied native rules or old session signature grant new authority. Existing numerical root/finalize validation does not certify truthful totals or whole-claim credit.

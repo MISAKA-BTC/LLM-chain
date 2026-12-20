@@ -51,10 +51,10 @@ key saturation, late-miss concurrency, delete/restore/reopen and prior store tes
 A control acknowledges 32,768 consecutive tracked mutations: pending state returns
 to zero each time, the cache stays enabled, and an unrelated missing row performs
 exactly one underlying read across all those commits.
-[Plan](../../../evidence/palw/design-records/rfc06-overlay-commit-tickets-2026-10-13-plan.json),
-[raw results](../../../evidence/palw/design-records/rfc06-overlay-commit-tickets-2026-10-13-tests.log),
-[compile command](../../../evidence/palw/design-records/rfc06-overlay-commit-tickets-2026-10-13-command.json)
-and [source/library/binary hashes](../../../evidence/palw/design-records/rfc06-overlay-commit-tickets-2026-10-13.json)
+[Plan](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-overlay-commit-tickets-2026-10-13-plan.json),
+[raw results](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-overlay-commit-tickets-2026-10-13-tests.log),
+[compile command](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-overlay-commit-tickets-2026-10-13-command.json)
+and [source/library/binary hashes](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-overlay-commit-tickets-2026-10-13.json)
 are retained. These leaf controls include production store sources; they do not
 execute the asynchronous virtual/pruning processors. Their hook sites were audited
 for successful-write-only ordering; full integrated compilation and runtime remain

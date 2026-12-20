@@ -37,12 +37,12 @@
 - 0bbdf02c6: Source専用inventory、retained Constraint/Tokenizer borrowed builder、82 parent＋worker2件。論理予約byteは物理RAM/CPU実測ではない。
 - parameter、Input0、Fixed/history、実Prefix、Tokenizer EOF/key producer、signed terminal/fresh recheck等の段階実装は台帳と各evidenceにある。
 - pruning: **2883727b6** が既存harnessのpostprune pacingを修正。production tick/deadline/cap/assertionを弱めず対象1件118.49秒＋既存実サービス6件275.94秒成功。全shared funded T14は未完。
-- payload: [2026-10-22測定](../../../measurements/2026-10-22-devnet-payload-carrier.md) は4loopback nodeで600RPC受理/600.028秒、観測したselected chain受理90、未観測510、最後mempool505。一般的飽和・予約service・G14全体・door達成を意味しない。旧7tx quiet devnet記録と区別する。owned node/appdir/keyは片付け済み。
+- payload: [2026-10-22測定](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/measurements/2026-10-22-devnet-payload-carrier.md) は4loopback nodeで600RPC受理/600.028秒、観測したselected chain受理90、未観測510、最後mempool505。一般的飽和・予約service・G14全体・door達成を意味しない。旧7tx quiet devnet記録と区別する。owned node/appdir/keyは片付け済み。
 - RFC-0027/旧ADR-0193のZIP反映は資料として完了。新Account Bond実node、実Panel利益、heartbeat増加率は未測定。10万MSKが十分とはしていない。
 
 ## 3. 今回pushするWIPと直近の失敗
 
-[material-family-closure](../../../evidence/palw/g14-completion-2026-10-22/material-family-closure.md) と同名directoryが正本。
+[material-family-closure](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/g14-completion-2026-10-22/material-family-closure.md) と同名directoryが正本。
 
 実装内容: Constraint既知codec/preflightとD×V×(V+1)潜在domain、Prefix version11の実境界、数値全root/input→全role Finish、Tokenizer実raw/EOF/Generated key-bound provenance、selected-root runtime material。認証済みmaterialは既存native primitive/current signed intent/fresh recheckへ渡す。新しいsemantic provider namespaceは捏造せず未解決に残す。Prefix生成token selection/stopやexact selected-path最小readsetも未完。
 

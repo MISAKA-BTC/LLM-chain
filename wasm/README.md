@@ -104,8 +104,7 @@ NOTES:
 - `node init` creates a local `examples/data/config.json` that contains a private key (mnemonic) use across NodeJS examples. You can override address used in some examples by specifying the address as a command line argument.
 - Majority of examples will accept following arguments: `node <script> [address] [mainnet|testnet-10|testnet-11] [--address <address>] [--network <mainnet|testnet-10|testnet-11>] [--encoding <borsh|json>]`.
 
-  The current public network is `testnet-11`; `testnet-10` remains a parseable historical preset
-  but has no supported public entry point.
+  The Testnet-10 and Testnet-11 arguments in these examples are historical. See the [Testnet-12 node guide](../docs/getting-started/run-node.md) for the public release and its connection settings.
 
     By default all wRPC connections use Borsh binary encoding.
 

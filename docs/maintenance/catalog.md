@@ -429,6 +429,8 @@
 
 ## devnet
 
+- [devnet/RDC_NATIVE_QUALIFICATION_20261210.ja.md](../devnet/RDC_NATIVE_QUALIFICATION_20261210.ja.md)
+- [devnet/RDC_REMAINING_WORK.ja.md](../devnet/RDC_REMAINING_WORK.ja.md)
 - [devnet/palw-autonomous-four.md](../devnet/palw-autonomous-four.md)
 - [devnet/palw-award-anchor-liability-analysis.md](../devnet/palw-award-anchor-liability-analysis.md)
 - [devnet/palw-public-model-changes.md](../devnet/palw-public-model-changes.md)
@@ -439,7 +441,20 @@
 - [devnet/palw-testnet-legacy-routes.md](../devnet/palw-testnet-legacy-routes.md)
 - [devnet/palw-testnet-mad2.md](../devnet/palw-testnet-mad2.md)
 - [devnet/palw-testnet-spec-audit.md](../devnet/palw-testnet-spec-audit.md)
+- [devnet/seven-model-autonomy.md](../devnet/seven-model-autonomy.md)
 - [devnet/testnet-launch-execution-plan.md](../devnet/testnet-launch-execution-plan.md)
+- [devnet/testnet12-cycle-dependencies.md](../devnet/testnet12-cycle-dependencies.md)
+- [devnet/testnet12-dag-parallel.md](../devnet/testnet12-dag-parallel.md)
+- [devnet/testnet12-exec-tx.md](../devnet/testnet12-exec-tx.md)
+- [devnet/testnet12-integration-readiness.md](../devnet/testnet12-integration-readiness.md)
+- [devnet/testnet12-lifecycle-contracts.md](../devnet/testnet12-lifecycle-contracts.md)
+- [devnet/testnet12-linux-db-migration.md](../devnet/testnet12-linux-db-migration.md)
+- [devnet/testnet12-model-throughput.md](../devnet/testnet12-model-throughput.md)
+- [devnet/testnet12-next-codex-handoff.md](../devnet/testnet12-next-codex-handoff.md)
+- [devnet/testnet12-public-capacity-evidence.md](../devnet/testnet12-public-capacity-evidence.md)
+- [devnet/testnet12-release-remaining.md](../devnet/testnet12-release-remaining.md)
+- [devnet/testnet12-resolution-and-release-plan.md](../devnet/testnet12-resolution-and-release-plan.md)
+- [devnet/testnet12-role-v2-verification.md](../devnet/testnet12-role-v2-verification.md)
 
 ## evidence
 
@@ -552,6 +567,16 @@
 - [maintenance/path-map.md](path-map.md)
 - [maintenance/reorganization-summary.md](reorganization-summary.md)
 - [maintenance/t12-pq-crypto-inventory.md](t12-pq-crypto-inventory.md)
+- [maintenance/testnet12-feedback-1216.md](testnet12-feedback-1216.md)
+- [maintenance/testnet12-independent-audit.md](testnet12-independent-audit.md)
+- [maintenance/testnet12-mad2-first-1217.md](testnet12-mad2-first-1217.md)
+- [maintenance/testnet12-palw-sessions-1218.md](testnet12-palw-sessions-1218.md)
+- [maintenance/testnet12-pq-cut-30236.md](testnet12-pq-cut-30236.md)
+- [maintenance/testnet12-pq-enrollment.md](testnet12-pq-enrollment.md)
+- [maintenance/testnet12-pq-execution-1217.md](testnet12-pq-execution-1217.md)
+- [maintenance/testnet12-public-cycles-1217.md](testnet12-public-cycles-1217.md)
+- [maintenance/testnet12-release-checks-1216.md](testnet12-release-checks-1216.md)
+- [maintenance/testnet12-sessions-1216.md](testnet12-sessions-1216.md)
 
 ## operations
 
@@ -638,6 +663,18 @@
 - [rfc/MAPPING.md](../rfc/MAPPING.md)
 - [rfc/README.md](../rfc/README.md)
 - [rfc/TOPICS.md](../rfc/TOPICS.md)
+- [rfc/proposals/RFC-600s-Final-Court6h.ja.md](../rfc/proposals/RFC-600s-Final-Court6h.ja.md)
+- [rfc/proposals/RFC-Autonomous-Mining-Network.ja.md](../rfc/proposals/RFC-Autonomous-Mining-Network.ja.md)
+- [rfc/proposals/RFC-Isolated-GC2-EXEC-Annex.ja.md](../rfc/proposals/RFC-Isolated-GC2-EXEC-Annex.ja.md)
+- [rfc/proposals/RFC-Isolated-Market-External-Lock.ja.md](../rfc/proposals/RFC-Isolated-Market-External-Lock.ja.md)
+- [rfc/proposals/RFC-Isolated-Market-LMC-Payout.ja.md](../rfc/proposals/RFC-Isolated-Market-LMC-Payout.ja.md)
+- [rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Fee-V1.ja.md](../rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Fee-V1.ja.md)
+- [rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Transport-V1.ja.md](../rfc/proposals/RFC-Isolated-T12-PQ-Recovery-Transport-V1.ja.md)
+- [rfc/proposals/RFC-Public-T12-GC2-Calendar.ja.md](../rfc/proposals/RFC-Public-T12-GC2-Calendar.ja.md)
+- [rfc/proposals/RFC-Public-T12-Minimal-GC2-Activation.ja.md](../rfc/proposals/RFC-Public-T12-Minimal-GC2-Activation.ja.md)
+- [rfc/proposals/RFC-Public-T12-Staged-Cutover.ja.md](../rfc/proposals/RFC-Public-T12-Staged-Cutover.ja.md)
+- [rfc/proposals/RFC-T12-PQ-Precut-Inventory-V1.ja.md](../rfc/proposals/RFC-T12-PQ-Precut-Inventory-V1.ja.md)
+- [rfc/proposals/RFC-T12-PQ-Recovery-Transport-V2.ja.md](../rfc/proposals/RFC-T12-PQ-Recovery-Transport-V2.ja.md)
 
 ## security
 

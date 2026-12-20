@@ -884,7 +884,7 @@ node/hash-only read provider, first divergent relation localization and existing
 whole/leaf/decode court construction. The actual-node late-leaf trial uses this
 generic detector through native public reads and demand/answer transactions.
 
-The [component verdict](../tir/evidence/rfc02-flat-stream-v5-verdict.json) records
+The [component verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-flat-stream-v5-verdict.json) records
 138 full-kernel passes (one existing manual benchmark ignored), 13 native-node
 passes and production compilation. Six new detector tests cover all 25 primitives,
 state/history/generated-token feedback, I128 and small values, encoder input
@@ -903,7 +903,7 @@ session independently derive/check it. Retry/hash/read quotas include cached
 and withheld responses. Acquired tensor metadata now has to match the program
 before full canonical-value scanning and commitment hashing.
 
-The [component verdict](../tir/evidence/rfc02-flat-replay-v6-verdict.json) records
+The [component verdict](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/design/palw/tir/evidence/rfc02-flat-replay-v6-verdict.json) records
 77 distinct passes: 51 related kernel, one legacy descent, 12 core codec/identity
 and 13 native-node tests, plus production compilation. Seven new tests and the
 updated native late-leaf trial cover budget refusal, replay/resource forgery,

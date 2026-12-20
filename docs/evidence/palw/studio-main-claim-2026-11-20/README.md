@@ -19,7 +19,7 @@
 | 予約の返上 | 資料要求を開いていなかった6件について、各所有者が元の署名済み取引・prompt・実行・出力・停止条件・tokenizer を照合して返上した。DAA 7607、7613、7614 の返上取引と包含順が隔離3ピアで一致した。3件の再送も選択鎖に入ったが、返上済み件数は増えていない。[所有者・受付取引・前後の状態](unused-reservation-releases.json) |
 | Final | DAA 7615 で3ピアが同じ claim の Final を返した。未処理の予約と Court はともに0、認証は pending、21 quanta の消費数は0だった。[Final のノード応答](final.json) |
 | Gate C | DAA 7685 で3ピアが同じ元取引について `certified` を返した。抽選された7つの bond が合計75の抽選位置に対して再実行結果を提出し、DAA 7623 に承認が記録された。認証時点の消費数は0。[認証](gate-c-certification.json)・[3ピアの照会](gate-c-peers.json)・[検証者の記録](gate-c-worker.log) |
-| 当落 | 認証後40 DAA の slot 7725 以降で最初の attempt は DAA 7730 の `6e09a6dc…fd01974`。3ピアが同じブロックで同一の状態 7,631,437 バイトを返した。全21枚が通常 target と期限内の上限を上回った。[全 ticket・検証者別の判定](draw.json)・[3ピアの照会](draw-capture.json)・[再検算用の状態](draw-state.borsh.zst) |
+| 当落 | 認証後40 DAA の slot 7725 以降で最初の attempt は DAA 7730 の `6e09a6dc…fd01974`。3ピアが同じブロックで同一の状態 7,631,437 バイトを返した。全21枚が通常 target と期限内の上限を上回った。[全 ticket・検証者別の判定](draw.json)・[3ピアの照会](draw-capture.json)・[再検算用の状態](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/studio-main-claim-2026-11-20/draw-state.borsh.zst) |
 
 別入力 “Hi” も Studio main の queue で実行した。入力は10トークン、価格は同じ21 quanta だった。この比較用 claim の処理は outbox までで、上表はすべて元の claim を追跡している。[比較用の実行記録](short-prompt-price.json)
 
@@ -45,7 +45,7 @@ DAA 4689 で同じ親の子ブロック2件が全ピアに到着し、各ピア�
 
 異議申立期間中の DAA 4859 で隔離VMを正常停止し、検証用ディスクの上限を42 GiBから54 GiBに拡張した。同じノードバイナリと3つのデータベースで再開し、DAA 4864 に全ピアが元の受付ブロック、Panel 承認と未消費の権利を返した。[再起動後の3ピアの照会](notice-window-restart.json)
 
-DAA 5213 の状態を同じブロックに固定して再読した。3ピアとも7,147,447バイトが一致し、Panel 承認済みの claim は `receipt_licensed`、Gate C は `pending` だった。抽選の照合器はこの状態を `claim is not Final` で終了した。この時点では当落を判定できなかった。[3ピアの固定ブロックと照会結果](before-final-capture.json)・[固定した状態（Borsh、zstd）](before-final-state.borsh.zst)
+DAA 5213 の状態を同じブロックに固定して再読した。3ピアとも7,147,447バイトが一致し、Panel 承認済みの claim は `receipt_licensed`、Gate C は `pending` だった。抽選の照合器はこの状態を `claim is not Final` で終了した。この時点では当落を判定できなかった。[3ピアの固定ブロックと照会結果](before-final-capture.json)・[固定した状態（Borsh、zstd）](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/studio-main-claim-2026-11-20/before-final-state.borsh.zst)
 
 この検査はリポジトリのルートから次のコマンドで再現できる。照合器は当該 claim の Final、Gate C の行、異議申立中の時計停止を照合し、成熟後に各 ticket と target を計算する。Court への申立てがない claim にも使える。 保存済みの旧抽選では、従来の署名付き Court 応答の照合と全21枚の ticket 再現も通った。同じ資料の network domain、価格基準クラス、成熟期間、親ブロックの DAA、単一ピアの attempt 列をそれぞれ差し替えると、照合器は全5件を拒否した。
 
@@ -102,7 +102,7 @@ drill は queue の job ID から gateway のファイルを開き、claim、exe
 
 MOE2 の経済処理は、受付条件が指定した履歴上の市場から、決済時と同額の買付で得られる Position 数を計算する。この隔離実装では、その数量に対する不足率を slippage、実際の平均買値 `B/q` が買付直前の価格 `X/U` を上回る率を price impact とした。両方の許容幅を claim の受付時に固定し、整数の積で比較する。
 
-RFC の初期市場で 300 を買い付けると 2,307 Position となり、その後の同額の買付では 1,479 となった。後者は元の見積もりに対する許容幅が 3,589 basis points なら保留、3,590 なら成立する。保留時には市場、永久 LP receipt、worker の報酬権利のどれにも書き込みがなかった。独立した有理数計算と Rust の照合に使った 1,024 件の入力・期待値と列定義を保存した。[比較データ](moe2-quote-price-vectors.txt.gz)・[試験条件と結果](targeted-tests.json)
+RFC の初期市場で 300 を買い付けると 2,307 Position となり、その後の同額の買付では 1,479 となった。後者は元の見積もりに対する許容幅が 3,589 basis points なら保留、3,590 なら成立する。保留時には市場、永久 LP receipt、worker の報酬権利のどれにも書き込みがなかった。独立した有理数計算と Rust の照合に使った 1,024 件の入力・期待値と列定義を保存した。[比較データ](https://github.com/MISAKA-BTC/LLM-chain/blob/e26eb19452da7ee0a88d34316dd4f8c2e82b3a87/docs/evidence/palw/studio-main-claim-2026-11-20/moe2-quote-price-vectors.txt.gz)・[試験条件と結果](targeted-tests.json)
 
 この試験の原資・参照市場は隔離用に与えた。実際の Studio claim の観測結果は、受付時の TFO3 規則による[抽選記録](result.json)にある。
 

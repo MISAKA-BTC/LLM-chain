@@ -12,7 +12,7 @@ No activation height, runtime change, deployment or fingerprint change is author
 The type and fence names below are proposed names, not declarations that exist in main.
 
 This document implements the direction of [revised RFC-0008](../../../rfc/0014-exec-schedule-and-capacity.md).
-The former algo-11 design body has been deleted. Only its [v0 test results and unrun cases](../../../evidence/palw/implementation-records/rfc-0008-v0-test-record.md)
+The former algo-11 design body has been deleted. Only its [v0 test results and unrun cases](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/implementation-records/rfc-0008-v0-test-record.md)
 are preserved; they are not v1 requirements or v1 validation evidence. Main's active heartbeat, BASE-0, clock, REAL admission and transaction-permit rules are the baseline.
 
 **2026-10-10後続改定 acceptance boundary:** [旧ADR-0177](../../../rfc/0013-model-work-accounting.md)
@@ -25,7 +25,7 @@ Open-versus-closed economics, allocation/recovery and non-interference gates are
 
 **Implementation record (lane X8/X8R; non-normative — the design above wins).** Dormant code for an earlier reading of this spec
 exists on branch `rfc8/x8r-review` behind the unarmable fence `palw_exec_payload_v2`. What is built, what proves it and which gates
-remain open are in [rfc-0008-v2-implementation-record.md](../../../evidence/palw/implementation-records/rfc-0008-v2-implementation-record.md) and in the labelled section 10 at the
+remain open are in [rfc-0008-v2-implementation-record.md](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/implementation-records/rfc-0008-v2-implementation-record.md) and in the labelled section 10 at the
 end of this document. That record does not close any gate of section 9; every gate stays open until the gate's own evidence exists.
 
 ## 1. Invariants and rollout boundary

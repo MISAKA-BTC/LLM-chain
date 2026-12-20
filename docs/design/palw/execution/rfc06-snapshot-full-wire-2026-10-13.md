@@ -40,8 +40,8 @@ core types. All **20 controls** passed, no ignored tests (2.41 s body;
 41,189,376 bytes process maximum RSS): the four authentic binding controls plus
 sixteen production snapshot accounting/CRC/bomb/truncate/cap/nonce/point/resume/
 session/cleanup controls. These are fresh matching-codec controls, not the 100k
-wire result. [Raw controls](../../../evidence/palw/design-records/rfc06-snapshot-full-wire-controls-2026-10-13-tests.log),
-[compile command](../../../evidence/palw/design-records/rfc06-snapshot-full-wire-controls-2026-10-13-command.json)
-and [source/library/producer/executable hashes](../../../evidence/palw/design-records/rfc06-snapshot-full-wire-controls-2026-10-13.json)
+wire result. [Raw controls](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-snapshot-full-wire-controls-2026-10-13-tests.log),
+[compile command](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-snapshot-full-wire-controls-2026-10-13-command.json)
+and [source/library/producer/executable hashes](https://github.com/MISAKA-BTC/LLM-chain/blob/8b66607a30f3b3878b9ec4c2ae9dcf74c1845c35/docs/evidence/palw/design-records/rfc06-snapshot-full-wire-controls-2026-10-13.json)
 are retained. The renewed native100k run and actual full-fixture byte measurement
 are still pending; no failed or incomplete native run is relabelled accepted.
