@@ -315,6 +315,30 @@ mod tests {
             assert_eq!(evaluate_fork_id_v1(&next, daa, &old_id.fired.as_bytes(), old_id.next).refuses(), crossed);
             assert_eq!(evaluate_fork_id_v1(&prior, daa, &new_id.fired.as_bytes(), new_id.next).refuses(), crossed);
         }
+        use crate::palw_tb1::common_role::handover::generation::Rules;
+        for (delay, base) in [(0, &prior), (100, &next)] {
+            let rules = Rules {
+                genesis: base.genesis.hash,
+                prior_params: base.consensus_params_id(),
+                prior_schedule: base.consensus_schedule_id(),
+                activation_daa: f.activation_daa + delay,
+                blue_after_result: [[321, 385, 409, 433, 457, 474], [161, 225, 249, 273, 297, 491], [573, 637, 661, 685, 709, 733]],
+                daa_after_start: [[180, 187], [188, 196], [312, 344]],
+                max_shift: 15,
+            };
+            let with_generation = |r| {
+                let bytes = std::fs::read(std::env::var("T12_FIRST_PROFILE").unwrap()).unwrap();
+                let mut config = serde_json::from_slice::<OverrideParams>(&bytes).unwrap();
+                config.palw_tb1_generation = Some(r);
+                palw_t12_shipped_params().override_params(config)
+            };
+            let combined = with_generation(rules).unwrap();
+            assert_eq!(combined.consensus_params_id_at_role_cut(f.activation_daa - 1), f.prior_params);
+            assert_eq!(combined.consensus_params_id_at_role_cut(rules.activation_daa - 1), rules.prior_params);
+            assert_eq!(combined.consensus_params_id_at_role_cut(rules.activation_daa), combined.consensus_params_id());
+            let other = if delay == 0 { &next } else { &prior };
+            assert!(with_generation(Rules { prior_schedule: other.consensus_schedule_id(), ..rules }).is_err());
+        }
         let mut bad = f;
         bad.activation_daa = FROM;
         assert!(!bad.valid(&next, &prior));

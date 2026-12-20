@@ -5385,3 +5385,6 @@ d0fa82bec0266406683de81899108f5b1370a4de、Mac session2/first-core-06。checkout
 - [親検査](consensus/core/src/palw_state_v2/tests/first_lead_capture.rs)はDAA 33,240の公開親を新旧設定で復元、rootと再符号化一致。予算tickを33,520に進めて初回対象を抽出。再読とdeltaのundo/redo、通常予約を増やさない初回振替、縮小時の通常枠保全、モデル帰属と再取得拒否、RPCのreserved→assigned、次の通常要求の拒否理由を照合。実Claim全体やIBD、実運転された33,520ではない。
 - 資本入力固定・1 DAAに1件分の原資を足す条件で第21期のSmolLM2重み154618351126956、総和181245787059579367。1,000,000単位に対し34,026で431,914、34,239で613,369。移動平均を再計算すると第22期34,949で通常受付可能。旧試算の506 DAAを実測短縮量と扱わない。
 - 公開4台再照合 first-core-02/1797801296357174000.census.json。DAA 33,268、Blue 133,339、認可3/7、33,520予定維持。33,368は計算例。公開切替前に再測定し、33,420以降は旧境界に遡及しない。Linux配布・TB1・有償JobからFinalの実証は未了。
+
+### Testnet12 初回枠と後続 TB1 の設定回帰
+公開4台の観測 1797801503807035000.census.json は selected DAA 33269。＋100 は試算のみ。初回枠を含む設定全体を読み、最新の Fence から直前の params・schedule を検証する。同時発効では共通の直前設定、段階発効では初回枠適用版を TB1 が参照する。G1 公開復旧は保留。Mac first-core-07/input.json に対象 HEAD・環境、job.log／monitor.log／exit に試験と容量を記録し、終了後に selected-roll-05 の親・設定で明示試験と拡張回帰を行う。配布物には使わない。

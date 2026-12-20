@@ -242,7 +242,10 @@ impl Params {
         if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some() {
             return self.before_t12_pq().validate_public_predecessor_pins();
         }
-        if let Some(fence) = self.palw_first_lead_t12 {
+        // Remove the latest cut first. Same-height rules share their predecessor.
+        if let Some(fence) = self.palw_first_lead_t12
+            && self.palw_tb1_generation.is_none_or(|r| r.activation_daa <= fence.activation_daa)
+        {
             let mut prior = self.clone();
             prior.palw_first_lead_t12 = None;
             prior.sync_palw_bond_budget_v1();

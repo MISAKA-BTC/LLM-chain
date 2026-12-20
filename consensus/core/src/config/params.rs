@@ -7673,11 +7673,13 @@ impl Params {
         }
         if let Some(rules) = generation {
             configured.palw_tb1_generation = Some(rules);
-            configured.validate_palw_v2().map_err(|error| error.to_string())?;
         }
         if let Some(fence) = first_lead {
             configured.palw_first_lead_t12 = Some(fence);
             configured.sync_palw_bond_budget_v1();
+        }
+        // A later generation can pin the first Lead profile.
+        if generation.is_some() || first_lead.is_some() {
             configured.validate_palw_v2().map_err(|error| error.to_string())?;
         }
         Ok(configured)
