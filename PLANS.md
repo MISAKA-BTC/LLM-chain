@@ -5419,3 +5419,9 @@ d0fa82bec0266406683de81899108f5b1370a4de、Mac session2/first-core-06。checkout
 |8|9b8e58537b|③WASM/RPC/署名前検査。falcon_reader_rejects_an_unapproved_testnet_override、registered_call_cutover_and_external_verification、wasm/tests/t12-falcon.cjs。移行台帳・承認descriptor・追加単価未確定|
 
 追加統合 9da0d5e121。Agent 1 の 22839bcbb3 と 3493afa382 は期限切れ時に原本を保持して再署名を保留。Python 239件合格、duty_keys::tests 待ち。登録後の公開履歴は初回搬送に最低375 Blue、隔離両位相は上限374で共通候補なし。Agent 2 の a6c603795c は予約後の障害で一致する intent だけを復元。fast_cycle::authority::tests と fast_cycle::jobs::tests 待ち。第1候補はLinux型検査終了、同一ジョブの regression322 実行中。公開切替なし。
+
+### 追加統合 27f09806a3
+- TB1 b0fc621add・c52a8098f5。旧368 DAA試案の必要差160と上限157の矛盾を確認。未署名316 DAAの共通窓・分離窓を[保存時計で再生](docs/maintenance/tb1-clock-limits.md)。Python TB1 245件、親で統合後 test_testnet12_tb1_common_search と test_testnet12_first_lead 8件合格。a5508f2e39 の unsigned_316_schedule_fits_native_vss_and_six_successor_plans は未実行。実推論・原本搬送・権限・役務・保管・6世代実動は未確認。既存期限・公開設定変更なし。
+- Job 02a6279849・47b715a605 の資源別保留と走査枠、Final 7ec897a41f の再編再照合。unsigned_capacity、independent_stock_shortfalls、capacity_wait_defers、short_close_tests と実動回帰待ち。
+- BFT ecb9e1de84 まで。専用packet、5%残余と旧保留を区別。autonomous_archive_only_accepts_a_filled_remainder_with_no_original_plan、local_mad2、resident_mining と不在時実動待ち。
+- QF1 39b133a007 の受付時版と回収差分。timely_post_final_filing_collects_both_retained_lots_once、資源・IBD待ち。発効設定・合意ID未統合。全項目⑥⑦未達。
