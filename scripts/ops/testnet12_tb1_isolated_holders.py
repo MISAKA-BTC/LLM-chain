@@ -270,7 +270,18 @@ def intact_premine(manifest, installed, rows):
                 allocationSha256=sha256(isolated.canonical(allocation)).hexdigest())
 
 
-def observe_unspent(peers, manifest, installed, addresses):
+def _preview_balance(manifest, installed, entries, split_history):
+    if split_history is None:
+        return intact_premine(manifest, installed, entries)
+    original, receipts, children, seats, caps = split_history
+    held = [dict(transactionId=installed['premineTxid'], index=41+tb.uint(seat['index'])) for seat in seats]
+    require(set(receipts) == {f"split-{seat['index']}" for seat in seats}, 'need all four selected splits')
+    # No recovery or key registration is permitted in the pre-admission balance.
+    return reconcile_initial_rewards(manifest, installed, original, entries, receipts, children, seats, held,
+                                     split_mode=True, **caps)
+
+
+def observe_unspent(peers, manifest, installed, addresses, *, split_history=None):
     """Pin four independent devnet reads around the UTXO index and verified TB1 plan."""
     from concurrent.futures import ThreadPoolExecutor
     from paid_devnet_resume import read_view
@@ -300,7 +311,7 @@ def observe_unspent(peers, manifest, installed, addresses):
                 and view['selectedTip'] == before[2] and view['tb1BootstrapPlanId'] == installed['predecessorPlan'],
                 'committee and selection differ')
         data = peer.call('getUtxosByAddresses', {'addresses': addresses})
-        allocation = intact_premine(manifest, installed, data['entries'])
+        allocation = _preview_balance(manifest, installed, data['entries'], split_history)
         require(before == pin(peer), 'observer changed during inspection')
         return before, view, allocation
 
@@ -321,7 +332,7 @@ def observe_unspent(peers, manifest, installed, addresses):
 
 
 def review_initial(peers, manifest, before, installed, predecessor, materials, proposal, role_terms,
-                   duties, addresses, pay_address):
+                   duties, addresses, pay_address, *, split_history=None):
     """Review a live candidate at four peers. No hypothetical clock or signing fallback."""
     from concurrent.futures import ThreadPoolExecutor
     from paid_devnet_resume import read_view
@@ -341,7 +352,9 @@ def review_initial(peers, manifest, before, installed, predecessor, materials, p
     packet = body + b''.join(tb.digest(row['keyCommitment'], 64) for row in bindings)
     expected = tb.hash_bytes(tb.KEY_BOUND_RECOVERY_CONTEXT, packet).hex()
     require(all(row['initial_authority'] == expected for row in requests.values()), 'different key-bound assignment')
-    first = observe_unspent(peers, manifest, installed, addresses)
+    if split_history is not None:
+        require(split_history[3] == proposal['seats'], 'different split roster')
+    first = observe_unspent(peers, manifest, installed, addresses, split_history=split_history)
     require(first['recovery'] == first['preparation'] == 'absent', 'initial recovery is unavailable or already used')
     require(proposal['validFromDaa'] <= tb.uint(first['virtualDaa']) < proposal['deadlineExclusiveDaa'],
             'candidate outside the original admission interval')
@@ -349,8 +362,8 @@ def review_initial(peers, manifest, before, installed, predecessor, materials, p
 
     def review(peer):
         outputs = peer.call('getUtxosByAddresses', {'addresses': addresses})['entries']
-        require(intact_premine(manifest, installed, outputs) == first['allocation'], 'fee allocation changed')
-        checked = check_fee_sources(peer, first, outputs)
+        require(_preview_balance(manifest, installed, outputs, split_history) == first['allocation'], 'fee allocation changed')
+        checked = check_fee_sources(peer, first, outputs, split_history=split_history)
         anchor = read_view(peer, 'tb1-recovery-anchor', tip+'/'+proposal['stableAnchor'])
         require(anchor['point'] == tip and anchor['anchor'] == proposal['stableAnchor']
                 and anchor['stable'] is True, 'recovery anchor not stable')
@@ -364,34 +377,56 @@ def review_initial(peers, manifest, before, installed, predecessor, materials, p
     with ThreadPoolExecutor(4) as pool:
         reviews = list(pool.map(review, peers))
     require(all(review == reviews[0] for review in reviews)
-            and first == observe_unspent(peers, manifest, installed, addresses), 'candidate changed during review')
+            and first == observe_unspent(peers, manifest, installed, addresses, split_history=split_history), 'candidate changed during review')
     return dict(first, **reviews[0], status='UNSIGNED_ISOLATED_PREVIEW', nativeAdmissionConfirmed=False)
 
 
-def check_fee_sources(peer, snapshot, rows):
+def check_fee_sources(peer, snapshot, rows, *, split_history=None):
     """Check all non-collateral MSKPDV02 outputs at this cut, without reserving them."""
     from smol_admission_carriers import point
     from testnet12_registrant_observation import index
 
-    candidates = sorted((r for r in rows if r['outpoint']['index'] >= 40), key=lambda r: r['outpoint']['index'])
-    require([r['outpoint']['index'] for r in candidates] == list(range(40, 49))
-            and len({r['address'] for r in candidates}) == 9
+    if split_history is None:
+        candidates = sorted((r for r in rows if r['outpoint']['index'] >= 40), key=lambda r: r['outpoint']['index'])
+        require([r['outpoint']['index'] for r in candidates] == list(range(40, 49)), 'wrong private float indices')
+    else:
+        # Caller has matched the entire index with _preview_balance at this cut.
+        _, receipts, _, seats, _ = split_history
+        children = {r['transactionId'] for r in receipts.values()}
+        candidates = [r for r in rows if r['utxoEntry']['isCoinbase'] is False
+                      and (r['outpoint']['index'] >= 40 or r['outpoint']['transactionId'] in children)]
+        require(len(children) == len(seats) == 4 and len(candidates) == 69
+                and all({r['outpoint']['index'] for r in candidates if r['outpoint']['transactionId'] == txid}
+                        == set(range(16)) for txid in children), 'wrong private split outputs')
+    require(len({r['address'] for r in candidates}) == 9
             and all(r['address'].startswith('misakadev:') for r in candidates), 'wrong private fee candidates')
     sources = [point(r['outpoint']) for r in candidates]
+    require(len(set(sources)) == len(sources), 'duplicate fee source')
     locks = peer.call('getPalwProducerFacts', dict(classId='', bondTransactionId='', bondIndex=0, withBond=False))
-    coins = peer.call('getPalwAcceptanceReads', dict(reserveBlocks=[], outpoints=sources))
-    require(locks['available'] is True and coins['available'] is True
-            and locks['chainPoint'] == coins['sink'] == snapshot['selected']
-            and coins['virtualDaa'] == snapshot['virtualDaa'], 'fee source selection changed')
-    for row, coin in zip(candidates, coins['outpoints'], strict=True):
+    require(locks['available'] is True and locks['chainPoint'] == snapshot['selected'], 'fee locks changed')
+    observed = []
+    for offset in range(0, len(sources), 64):
+        batch = sources[offset:offset+64]
+        coins = peer.call('getPalwAcceptanceReads', dict(reserveBlocks=[], outpoints=batch))
+        require(coins['available'] is True and coins['sink'] == snapshot['selected']
+                and coins['virtualDaa'] == snapshot['virtualDaa'] and len(coins['outpoints']) == len(batch),
+                'fee source selection changed')
+        observed.extend(coins['outpoints'])
+    indexes = {}
+    for row, coin in zip(candidates, observed, strict=True):
         expected, key = row['utxoEntry'], point(row['outpoint'])
         require(coin['outpoint'] == key and coin['present'] is True and coin['isCoinbase'] is False
-                and tb.uint(coin['amount']) == expected['amount'] and tb.uint(coin['blockDaaScore']) == 0
+                and tb.uint(coin['amount']) == expected['amount']
+                and tb.uint(coin['blockDaaScore']) == (expected['blockDaaScore'] if split_history is not None else 0)
+                and coin['blockDaaScore'] <= snapshot['virtualDaa']
                 and format(tb.uint(coin['scriptVersion'], 16), '04x')+coin['scriptHex'] == expected['scriptPublicKey'],
                 'fee output differs from acceptance view')
         require(key not in locks['lockedBondOutpoints']
                 and peer.call('getStakeBond', dict(bondOutpoint=key))['available'] is False, 'locked fee output')
-        listed, spent = index(peer, row['address'], expected['scriptPublicKey'])
+        account = row['address'], expected['scriptPublicKey']
+        if account not in indexes:
+            indexes[account] = index(peer, *account)
+        listed, spent = indexes[account]
         require(listed.get(key) == expected and key not in spent, 'changed fee index or pending spend')
     return len(sources)
 

@@ -415,6 +415,7 @@ class PremineTest(TestCase):
             if i < 3:
                 with patch.dict(receipts, recovery={}), self.assertRaises(ValueError):
                     check()
+        self.check_split_preview(seats, current, receipts, caps)
         plan = h.initial_payments(self.wire, self.profile, self.rows, seats, held, **caps)
         for i, (name, item) in enumerate(plan.items()):
             new_id = f'{50+i:02x}'*64
@@ -432,6 +433,56 @@ class PremineTest(TestCase):
                              (current[-1], dict(outpoint=current[-2]['outpoint']))]:
             with patch.dict(obj, changes), self.assertRaises(ValueError):
                 check()
+
+    def check_split_preview(self, seats, current, receipts, caps):
+        from copy import deepcopy
+        from smol_admission_carriers import point
+        rows, receipts = deepcopy((current, receipts))
+        children = {}
+        treasury = self.rows[8]['utxoEntry']
+        for i, (name, r) in enumerate(receipts.items()):
+            parent, block, reward = [f'{v+i:02x}'*64 for v in (70, 80, 90)]
+            r['inclusionBlock'] = parent
+            cb = dict(subnetworkId='01'+'00'*19, inputs=[],
+                      outputs=[dict(value=900000, scriptPublicKey=treasury['scriptPublicKey'])])
+            children[name] = dict(header=dict(hash=block, daaScore=r['acceptingDaa']), transactions=[cb],
+                                  verboseData=dict(hash=block, isChainBlock=True, selectedParentHash=parent, transactionIds=[reward]))
+            rows.append(dict(outpoint=dict(transactionId=reward, index=0),
+                             utxoEntry=dict(treasury, isCoinbase=True, blockDaaScore=r['acceptingDaa'], amount=900000)))
+        history = (self.rows, receipts, children, seats, caps)
+        report = h._preview_balance(self.wire, self.profile, rows, history)
+        self.assertEqual(report['indexedSompi'], 10**18-400000)
+        with self.assertRaises(ValueError):
+            h._preview_balance(self.wire, self.profile, rows[:-1], history)
+        scripts = {r['utxoEntry']['scriptPublicKey']:a for r, a in zip(self.rows[8:], self.addresses, strict=True)}
+        listed = {}
+        for row in rows:
+            row['address'] = scripts[row['utxoEntry']['scriptPublicKey']]
+            listed[point(row['outpoint'])] = row['utxoEntry']
+        batches = []
+
+        def call(method, args):
+            if method == 'getPalwProducerFacts':
+                return dict(available=True, chainPoint='tip', lockedBondOutpoints=[])
+            if method == 'getStakeBond':
+                return dict(available=False)
+            self.assertEqual(method, 'getPalwAcceptanceReads')
+            batches.append(len(args['outpoints']))
+            return dict(available=True, sink='tip' if len(batches) < 4 else 'other', virtualDaa=144, outpoints=[
+                dict(outpoint=k, present=True, isCoinbase=False, blockDaaScore=listed[k]['blockDaaScore'],
+                     amount=listed[k]['amount'], scriptVersion=0, scriptHex=listed[k]['scriptPublicKey'][4:])
+                for k in args['outpoints']])
+
+        def inspect():
+            return h.check_fee_sources(peer, dict(selected='tip', virtualDaa=144), rows, split_history=history)
+
+        peer = Mock()
+        peer.call.side_effect = call
+        with patch('testnet12_registrant_observation.index', return_value=(listed, ())):
+            self.assertEqual(inspect(), 69)
+            self.assertEqual(batches, [64, 5])
+            with self.assertRaisesRegex(ValueError, 'selection changed'):
+                inspect()
 
     def test_separate_selected_worker_reward_from_recovery_change(self):
         seats = [r['outpoint'] for r in self.rows[:4]]
