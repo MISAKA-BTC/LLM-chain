@@ -381,6 +381,7 @@ pub(super) struct PalwBudgetPlanV1 {
     consume_blocks_now: u64,
     /// ユーザー方針 2026-10-15: the claim's verification mode (Panel=1 day view / Panel=0), fixed at acceptance.
     mode: PalwHoldModeV1,
+    first_lead: Option<first_lead::Plan>,
     /// Local planning choice only, not a row/wire change. Native fixed block
     /// rewards have reduction_allowed=false under the adopted formula.
     native_unreduced_reward: bool,
@@ -1087,12 +1088,22 @@ impl TransitionBuilder<'_> {
                 &empty
             }
         };
-        let reservation = if native_unreduced_reward {
+        let first_lead = model.filter(|_| origin == PalwBudgetOriginV1::Attempt && !native_unreduced_reward)
+            .and_then(|m| first_lead::approved_plans(self.params, ctx.daa_score).iter()
+                .find(|p| p.model == m && p.matches(budget, ctx.daa_score, ask)).copied());
+        let reservation = if first_lead.is_some() {
+            // Model counters were charged at the first eligible tick. The
+            // producer must still pass every bond, liability and hold check.
+            budget.preview_claim_moded_v1(&mirror.policy, capital, bond, None, ask, mode)
+        } else if native_unreduced_reward {
             budget.preview_native_mining_unreduced_v39(&mirror.policy, capital, bond, model, ask, mode)
         } else {
             budget.preview_claim_for_origin_moded_v1(&mirror.policy, capital, bond, model, ask, origin, mode)
         }
         .map_err(|why| budget_refused(bond, why))?;
+        if first_lead.is_some_and(|p| p.reward_sompi != reservation.reward_sompi) {
+            return Err(budget_refused(bond, PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::Reward }));
+        }
         if consume_blocks_now > reservation.block_units {
             return Err(budget_refused(bond, PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::BlockUnits }));
         }
@@ -1100,11 +1111,13 @@ impl TransitionBuilder<'_> {
         // lead's acceptance counted). Refused, never clipped: a block opportunity is a whole block.
         if let (Some(m), Some(alloc)) = (model, mirror.allocation_at(ctx.daa_score))
             && origin != PalwBudgetOriginV1::Rider
+            && first_lead.is_none()
             && budget.model_block_room_v1(alloc, &m, ctx.daa_score).is_some_and(|room| reservation.block_units > room)
         {
             return Err(budget_refused(bond, PalwBudgetRefusalV1::ModelBlockOpportunity));
         }
         Ok(Some(PalwBudgetPlanV1 {
+            first_lead,
             policy: mirror.policy,
             capital,
             bond,
@@ -1148,7 +1161,9 @@ impl TransitionBuilder<'_> {
             .bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, j| {
                 // Allocation bootstrap (option (b)): an empty allocation reserves no block opportunity either.
                 let bootstrapping = budget.allocation_bootstrapping_v1();
-                let reserved = if plan.native_unreduced_reward {
+                let reserved = if let Some(first) = plan.first_lead {
+                    first.transfer(budget, &plan.policy, plan.capital, claim_id, bond, plan.accepted_daa, plan.ask, plan.mode, j)?
+                } else if plan.native_unreduced_reward {
                     budget.reserve_native_mining_unreduced_v39(
                         &plan.policy,
                         plan.capital,
@@ -1179,6 +1194,7 @@ impl TransitionBuilder<'_> {
                 if let Some(m) = plan.model
                     && plan.origin != PalwBudgetOriginV1::Rider
                     && block_opportunity
+                    && plan.first_lead.is_none()
                     && !bootstrapping
                 {
                     budget.reserve_model_blocks_v1(&m, reserved.block_units, j);
@@ -2599,6 +2615,13 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
         let carve = builder.params.worker_carve_at(ctx.subsidy, builder.extras.escrow_carve);
         let model_rows = builder.state.bond_budget.as_ref().map_or(0, |b| b.models.len());
         builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows), |budget, _, j| budget.accrue(carve, j))?;
+        for first in first_lead::approved_plans(builder.params, now) {
+            let eligible = builder.state.model_mining_authorized_at_cut(first.model, now, builder.extras.current_protocol_cut);
+            builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, j| {
+                first.update(budget, &mirror, now, eligible, j)
+            })?.ok_or(PalwStateV2Error::InvalidParams("missing first Lead budget"))?
+                .map_err(PalwStateV2Error::InvalidParams)?;
+        }
     }
     // RFC07 R7-ECON (`palw_model_verification_gate_v1`, round 3): the closed epochs' OPVB contexts frozen, locked beacons' tallies
     // opened, decided tallies taken and deferred Final rewards released or withheld — after the roll, before the sweeps that Final

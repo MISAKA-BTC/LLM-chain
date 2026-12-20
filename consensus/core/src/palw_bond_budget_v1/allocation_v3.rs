@@ -168,9 +168,10 @@ pub fn palw_allocation_snapshot_v3(
 }
 
 impl PalwBondBudgetStateV1 {
-    /// Whether a `models` row is a V3 history or block-reservation row (never a live model row).
+    /// Whether a `models` row is history, a block reservation or a first Lead record (never a live model row).
     pub fn is_allocation_aux_row_v1(row: &PalwModelBudgetRowV1) -> bool {
         matches!(row.reserved_sompi, PALW_ALLOCATION_HISTORY_MARKER_V1 | PALW_ALLOCATION_BLOCKS_MARKER_V1)
+            || first_lead::is_record(row)
     }
 
     /// **Open allocation epoch `index` under a V3 policy** (the 2026-10-14 decision): promote seasoned assignments, take the

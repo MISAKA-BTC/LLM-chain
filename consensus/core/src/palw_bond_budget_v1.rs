@@ -108,6 +108,7 @@ pub use hold::*;
 mod allocation_v3;
 pub use allocation_v3::*;
 pub mod preflight;
+pub mod first_lead;
 
 /// The user's rulings of 2026-10-15 on ADR-0176/0177 (C1–C5), dormant.
 mod decisions_1015;

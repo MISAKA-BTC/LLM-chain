@@ -36,6 +36,13 @@ pub fn palw_lead_model_opportunity_v1(
 ) -> Result<(), crate::palw_bond_budget_v1::PalwBudgetRefusalV1> {
     let (Some(budget), Some(mirror)) = (state.bond_budget(), params.bond_budget()) else { return Ok(()) };
     let model = state.artifact_line_of_root(class, artifact, ownership_active).unwrap_or(*class);
+    // This is only the block-unit test. The fold checks the actual price,
+    // regular attempt, eligibility, liability and unspent grant again.
+    if crate::palw_bond_budget_v1::first_lead::approved_plans(params, candidate_daa).iter().any(|p| {
+        p.model == model && p.held(budget, candidate_daa) && mirror.allocation_epoch_at(candidate_daa) == Some(p.owner_epoch)
+    }) {
+        return Ok(());
+    }
     budget.check_model_block_room_v1(mirror, &model, candidate_daa, crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1)
 }
 

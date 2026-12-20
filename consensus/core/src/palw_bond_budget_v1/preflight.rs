@@ -1,4 +1,4 @@
-//! Read-only RFC-0012 §3.1 projection on one selected common-admission state.
+//! Read-only RFC-0012 §§3.1–3.2 projection on one selected common-admission state.
 //! Keep the real assignment and epoch writers. Only their scratch journal is discarded.
 use super::*;
 use crate::palw_state_v2::{PalwBondStatusV2, PalwChainStateV2, PalwStateParamsV2};
@@ -110,6 +110,20 @@ fn room(accrued: u64, weight: PalwAllocationWeightV1, sum: PalwAllocationWeightV
     Room { reserved, available, shortage, required_accrual, reason }
 }
 
+/// Both axes must be reached in the same epoch. Future carves are unknown:
+/// never turn a reward threshold into a predicted DAA or a spend authorization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstLead {
+    pub block_units: u64,
+    pub reward_sompi: u64,
+    pub blocks: Room,
+    pub reward: Room,
+    pub earliest_conditional_daa: Option<u64>,
+    pub required_epoch_reward_sompi: Option<u64>,
+    pub recheck: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
@@ -121,6 +135,8 @@ pub struct Model {
     pub reward: Option<Room>,
     pub blocks: Option<Room>,
     pub holds_continuity: bool,
+    #[serde(default)]
+    pub first_lead: Option<FirstLead>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +169,21 @@ pub struct Scenario {
     pub hold: bool,
 }
 
+/// Independent snapshot of the *named* bond. Only current, settled
+/// capacity is included; another producer must supply its own bond facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadCapacity {
+    pub open_slots: u32,
+    pub claims: u64,
+    pub block_units: u64,
+    pub reward_sompi: u64,
+    pub uncommitted_liability_sompi: u64,
+    /// An assignment contains neither a signed service reservation nor
+    /// its deadlines. Unknown must never be interpreted as an available slot.
+    pub service_slots: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -162,6 +193,7 @@ pub struct Report {
     pub policy_version: u16,
     pub policy_digest: Hash64,
     pub current: Snapshot,
+    pub current_bond: LeadCapacity,
     pub original: Scenario,
     pub replanned: Option<Scenario>,
 }
@@ -236,7 +268,45 @@ impl Projection<'_> {
                 || (self.request.continuity.is_empty() && mining_authorized && !bootstrap && weight.is_zero())
                 || reward.as_ref().is_some_and(|r| r.shortage > 0)
                 || blocks.as_ref().is_some_and(|r| r.shortage > 0);
+            let first_lead = match (target, &blocks, &reward) {
+                (Some(t), Some(units), Some(funds)) if !t.user_escrow => {
+                    let block_units = PALW_BUDGET_BLOCK_UNIT_V1;
+                    let accrued = daa.saturating_sub(e.start_daa).saturating_add(1).saturating_mul(block_units);
+                    let blocks = room(accrued, weight, e.sum_a, units.reserved, block_units);
+                    let boundary = self.mirror.next_allocation_boundary(daa).ok_or("allocation boundary overflow")?;
+                    let first = blocks
+                        .required_accrual
+                        .and_then(|n| e.start_daa.checked_add(n.div_ceil(block_units).checked_sub(1)?))
+                        .map(|d| d.max(daa))
+                        .filter(|&d| d < boundary);
+                    let recheck = if !mining_authorized {
+                        "miningAuthorization"
+                    } else if t.reward_sompi == 0 {
+                        "missingLeadPrice"
+                    } else if weight.is_zero() {
+                        "allocationRoll"
+                    } else if first.is_none() || funds.required_accrual.is_none() {
+                        "newAllocationOrRelease"
+                    } else if blocks.shortage != 0 || funds.shortage != 0 {
+                        "accrualOrRelease"
+                    } else {
+                        "verifyIndependentBondAndService"
+                    };
+                    Some(FirstLead {
+                        block_units,
+                        reward_sompi: t.reward_sompi,
+                        blocks,
+                        reward: funds.clone(),
+                        earliest_conditional_daa: first
+                            .filter(|_| mining_authorized && t.reward_sompi != 0 && funds.required_accrual.is_some()),
+                        required_epoch_reward_sompi: funds.required_accrual,
+                        recheck: recheck.to_string(),
+                    })
+                }
+                _ => None,
+            };
             models.push(Model {
+                first_lead,
                 model,
                 mining_authorized,
                 capital_sompi: row.map_or(0, |r| r.capital).to_string(),
@@ -480,9 +550,27 @@ impl Projection<'_> {
         }
         let mut next = PalwBondBudgetStateV1::from_header(budget.header.clone());
         next.models.clone_from(&budget.models);
+        if let Some(row) = budget.bonds.get(&self.request.bond) {
+            next.bonds.insert(self.request.bond, *row);
+        }
         next.assignments.clone_from(&budget.assignments);
         next.accrue(carve, &mut vec![]);
         self.report(&next, block, daa, now)
+    }
+
+    fn capacity(&self, budget: &PalwBondBudgetStateV1) -> LeadCapacity {
+        let (capital, active) = (self.capital)(&self.request.bond);
+        let capital = if active { capital } else { 0 };
+        let caps = palw_bond_budget_caps_v1(&self.mirror.policy, capital);
+        let row = budget.bonds.get(&self.request.bond).copied().unwrap_or_default();
+        LeadCapacity {
+            open_slots: if active { self.mirror.policy.max_open_claims_per_bond.saturating_sub(row.open_claims) } else { 0 },
+            claims: caps.claims.saturating_sub(row.window.claims),
+            block_units: caps.block_units.saturating_sub(row.window.block_units),
+            reward_sompi: caps.reward_sompi.saturating_sub(row.window.reward_sompi),
+            uncommitted_liability_sompi: (capital as u128).saturating_sub(row.open_liability_sompi) as u64,
+            service_slots: None,
+        }
     }
 
     fn report(&self, budget: &PalwBondBudgetStateV1, block: Hash64, daa: u64, now: u64) -> Result<Report, &'static str> {
@@ -497,6 +585,7 @@ impl Projection<'_> {
             policy_version: self.policy.version,
             policy_digest: policy_digest(self.policy)?,
             current: self.snapshot(budget, daa)?,
+            current_bond: self.capacity(budget),
             original,
             replanned,
         })
@@ -594,6 +683,7 @@ mod tests {
             policy_version: 3,
             policy_digest: h(55),
             current: p.snapshot(&b, 718).unwrap(),
+            current_bond: p.capacity(&b),
             original,
             replanned: Some(split),
         };
@@ -605,6 +695,45 @@ mod tests {
         assert!(decoded.checked_vector(&req, h(99)).is_err());
         // At the boundary the tag follows, never precedes, the tick.
         assert_eq!(p.simulate(&b, 720, req.vector(true).unwrap()).unwrap().promotion_daa, 2160);
+    }
+    #[test]
+    fn first_lead_requires_both_axes_in_one_epoch() {
+        let m = mirror();
+        let mut req = owner();
+        for t in &mut req.continuity {
+            t.block_units = PALW_BUDGET_BLOCK_UNIT_V1;
+            t.reward_sompi = 23;
+        }
+        let p = project(&m, &req);
+        let mut budget = setup(&m);
+        let mut used = PalwBudgetBondRowV1::default();
+        used.window.block_units = 99;
+        used.open_liability_sompi = 300;
+        budget.bonds.insert(req.bond, used);
+        let report = p.report(&budget, h(8), 718, 719).unwrap();
+        assert_eq!(report.current_bond.block_units, 6901);
+        assert_eq!(report.current_bond.uncommitted_liability_sompi, 6700);
+        assert!(report.current_bond.service_slots.is_none());
+        assert_eq!(p.after_tick(&budget, h(9), 719, 0, 720).unwrap().current_bond, report.current_bond);
+        let split = report.replanned.as_ref().unwrap();
+        let due = &split.observations[3];
+        assert!(split.hold && report.checked_vector(&req, h(8)).is_err());
+        for model in &due.models {
+            let lead = model.first_lead.as_ref().unwrap();
+            assert_eq!(lead.earliest_conditional_daa, Some(1446));
+            assert_eq!(lead.required_epoch_reward_sompi, Some(161));
+            assert_eq!(lead.blocks.shortage, 857143);
+            assert_eq!(lead.reward.shortage, 23);
+            assert_eq!(lead.recheck, "accrualOrRelease");
+        }
+        assert_eq!(
+            report.original.observations[3]
+                .models
+                .iter()
+                .filter(|m| m.first_lead.as_ref().unwrap().earliest_conditional_daa.is_none())
+                .count(),
+            6
+        );
     }
     #[test]
     fn authenticated_parent_and_post_tip_are_distinct_generations() {
