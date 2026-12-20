@@ -4,7 +4,13 @@
 
 [遷移・依存・事前検査・公開実測](docs/maintenance/tb1-generation-1220.md)。
 
-Rust候補 `62a833c4b8`、静的な未署名検査 `caf2101bf0`。RC3で初回復旧未受理。公開規則と初回案の採択、4席の費用・保管・委任、隔離台帳での4世代・DB復元・再編、公開の実受理を区別する。
+Rust候補 `62a833c4b8` と同じRustソースでremoteライブラリ317件合格・4件除外。`3f9728138d` の公開RC3照合は初回未使用。構造採択済み。公開の定数・署名・配備は保留。
+
+| 工程 | 入口・保存先 | 次の確認 |
+|---|---|---|
+| 日程・予約 | `testnet12_tb1_generation_calendar.py`、[履歴](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-calendar-1220.json) | 4案×3系列の必要条件を再現済み。実台帳で共有枠・受付と実処理時間を照合 |
+| 4席の設定・復元 | `testnet12_tb1_startup.py --holders`、`testnet12_tb1_holder_authority.py`、所有者・役務者の各journal | Bond 6の別保管、運転費用、資料保存の実接続。同一割当で切断・再起動・二重支出防止を確認 |
+| 発効 | [公開計画](docs/maintenance/testnet12-public-cycles-1217.md)、[検査表](docs/maintenance/testnet12-release-checks-1216.md) | 隔離4世代、再編、DB復元、IBD、資産保護、採択後に統合候補を固定。独立Fenceと初回復旧を別判定 |
 
 ## 2026-12-19 21:12 JST SmolLM2-1.7B資本配賦受理、TB1復旧未成立
 
