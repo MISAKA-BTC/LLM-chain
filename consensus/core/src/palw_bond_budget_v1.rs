@@ -1462,6 +1462,8 @@ pub struct PalwBudgetBondRowV1 {
 pub struct PalwBudgetClaimRowV1 {
     pub bond: PalwBondKeyV2,
     /// ADR-0177: `(model, allocation epoch)` fixed at acceptance; `None` below the allocation fence.
+    /// Testnet12 first Lead v3 keeps the model with DEDICATED_DEBIT for
+    /// verifier capital, without conferring an ordinary reward refund.
     pub model: Option<(Hash64, u64)>,
     pub accepted_daa: u64,
     pub reuse_not_before: u64,
@@ -3389,6 +3391,7 @@ impl PalwBondBudgetStateV1 {
         self.put_bond(&claim.bond.clone(), bond, j);
         // A model reservation follows its claim's reward down (same epoch, same block).
         if let Some((model, epoch)) = claim.model
+            && !(epoch == first_lead::DEDICATED_DEBIT && epoch > claim.accepted_daa)
             && freed.reward_sompi > 0
             && let Some(mut row) = self.models.get(&model).copied().filter(|row| row.epoch == epoch)
         {
@@ -3468,6 +3471,7 @@ impl PalwBondBudgetStateV1 {
             bond.window = bond.window.checked_sub(freed).ok_or(PalwBudgetRefusalV1::Overflow)?;
         }
         if let Some((model, epoch)) = claim.model
+            && !(epoch == first_lead::DEDICATED_DEBIT && epoch > claim.accepted_daa)
             && let Some(mut row) = self.models.get(&model).copied().filter(|row| row.epoch == epoch)
         {
             row.reserved_sompi = row.reserved_sompi.checked_sub(released).ok_or(PalwBudgetRefusalV1::Overflow)?;

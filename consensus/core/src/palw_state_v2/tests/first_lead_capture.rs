@@ -111,6 +111,14 @@ fn first_lead_t12_selected_parent_budget_fold() {
     assert_eq!(budget.models[&model].reserved_sompi, 0);
     assert_eq!(first.decision(&budget), Some("assigned"));
     assert!(!first.matches(&budget, at, ask));
+    let debit = budget.claim_row(&h64(9001)).unwrap();
+    assert_eq!(debit.model, Some((model, u64::MAX)));
+    let mut reduced = debit.reserved;
+    reduced.reward_sompi -= 1;
+    let mut shrink = budget.clone();
+    shrink.models.get_mut(&model).unwrap().reserved_sompi = 7;
+    shrink.shrink_same_block(&h64(9001), reduced, at, &mut vec![]).unwrap();
+    assert_eq!(shrink.models[&model].reserved_sompi, 7);
     let accepted = budget.clone();
     let count = journal.len();
     assert!(first.transfer(&mut budget, &mirror.policy, capital, h64(9002), bond, at, ask, mode, &mut journal).is_err());
@@ -132,11 +140,43 @@ fn first_lead_t12_selected_parent_budget_fold() {
     let used = view(&second.state);
     assert_eq!(used["models"][0]["firstLead"]["usable"], false);
     assert_eq!(used["models"][0]["firstLead"]["decision"], "assigned");
-    // Sensitivity check only. Hold weights constant and add one actual carve per DAA.
+    // Hold assignment and verifier inputs fixed, not the moving average.
+    // This checks ordinary admission, not future rewards or service availability.
+    let policy = mirror.allocation_at(at).unwrap();
+    let verifier = rolled.bond_budget_verifier_capital_v1();
+    let capital_of =
+        |k: &PalwBondKeyV2| rolled.bond(k).map_or((0, false), |b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active)));
     let mut ready = None;
-    for daa in at + 1..at + 720 {
+    for daa in at + 1..at + 720 * 8 {
         let budget = second.state.bond_budget.as_mut().unwrap();
+        let index = mirror.allocation_epoch_at(daa).unwrap();
+        if budget.header.allocation.unwrap().index != index {
+            let authorized = |m| rolled.model_mining_authorized_at_cut(m, daa, next.palw_current_protocol_cut());
+            budget.roll_epoch_v3(
+                policy,
+                index,
+                daa,
+                capital_of,
+                &verifier,
+                |m, value| if authorized(*m) { value } else { 0 },
+                &mut vec![],
+            );
+            let rule = first_lead::approved_rule(params, &rolled, budget, daa, None).unwrap().unwrap();
+            rule.apply(budget, mirror, daa, authorized, &mut vec![]).unwrap();
+            let plan = first_lead::selected_plan(params, &rolled, budget, daa, model).unwrap().unwrap();
+            assert_eq!(plan.first_id, first.first_id);
+            assert_eq!(plan.decision(budget), Some("assigned"));
+            assert!(!plan.usable(budget, daa));
+        }
         budget.accrue(price, &mut vec![]);
+        if daa == at + 506 || (daa - at) % 720 == 719 {
+            eprintln!(
+                "DAA {daa} epoch {index} weight {} sum {} units {}",
+                budget.models[&model].weight,
+                budget.header.allocation.unwrap().sum_a,
+                budget.model_blocks_available_v1(&model, daa)
+            );
+        }
         let room = budget.model_blocks_available_v1(&model, daa);
         let available = budget.model_available(&model);
         let later = PalwBlockContextV2 { daa_score: daa, ..point };
@@ -151,6 +191,6 @@ fn first_lead_t12_selected_parent_budget_fold() {
             break;
         }
     }
-    eprintln!("selected parent: first Lead at {at}, ordinary block threshold with frozen weights {ready:?}");
-    assert!(ready.is_some());
+    eprintln!("selected parent: first Lead at {at}, ordinary block threshold with fixed capital inputs {ready:?}");
+    assert!(ready.is_some_and(|daa| daa >= at + 720));
 }

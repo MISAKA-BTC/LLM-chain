@@ -53,7 +53,12 @@ fn split_key() -> Hash64 {
 }
 
 // Bytes 32..40 were zero for fixed genesis cards. Keep those rows byte-identical.
-const ACTUAL_CARVE: &[u8; 8] = b"T12CARV2";
+const ACTUAL_CARVE: &[u8; 8] = b"T12CARV3";
+
+// A Testnet12 allocation epoch starts at 18,400 and spans 720 DAA.
+// This tag cannot name an ordinary epoch on that schedule. The original
+// allocation epoch remains in the model's immutable first Lead record.
+pub(super) const DEDICATED_DEBIT: u64 = u64::MAX;
 
 pub(crate) fn actual_carve(b: &PalwBondBudgetStateV1, epoch: u64) -> bool {
     b.models.get(&split_key()).is_some_and(|r| {
@@ -279,12 +284,15 @@ impl Plan {
         if grant.reward_sompi != self.reward_sompi {
             return Err(PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::Reward });
         }
+        // Retain the model for Panel exposure attribution. A dedicated
+        // reward never debits the ordinary model reservation counter.
+        let attribution = actual_carve(state, self.owner_epoch).then_some((self.model, DEDICATED_DEBIT));
         state.reserve_liable_moded_v1(
             policy,
             capital,
             id,
             bond,
-            None, // dedicated pool: shrink/close must never credit the ordinary model row
+            attribution,
             now,
             grant,
             ask.liability_sompi,

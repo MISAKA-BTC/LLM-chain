@@ -5371,3 +5371,9 @@ b292c5fadbに対するPython変更。session2/role-replay-04/mixed-public.json�
 ### 12月21日　first-core-04 診断
 
 9cd5c274511b0fcbbaaf87f41450ffc0e5718db4。Mac checkout照合・134件終了0、4除外。テスト実行物 SHA256 0ccc768bd13d1a550d0bbb85b2b3a4b6d9cde9e6f703a4affedcc36fd1756705（full commit未確認）。追加2件中profile合格、公開親検査は2件目の期待型で失敗、終了101。受付時のbudget_refusedはBondBudgetExhaustedで、commit時のBondBudgetRefusedとは異なる。first-core-05ではbond・理由と通常累積による再受付、モデルRPCの予約前後を追加し同じ保存入力で再検査する。
+
+### 12月21日　first-core-05 と候補v3
+
+1b7a02a9268beda631cd7699869db45d98f983ce、テスト実行物c67bc25da30b119e8b13c4e57eaed3674707116ed24e5767c4c70ca42326b06b、checkout照合成功、full commit未確認。134件終了0、4除外。追加2件のうち新旧profile合格。親検査はRPC・予約振替と2件目の通常枠不足による拒否を確認し、全720 DAAで通常枠不足。期内に必ず1件との試験仮定が誤りで終了101。第20期の他モデル重みを固定した34,026の試算は第21期に使えない。
+
+first-core-06では同じ親を使い、資本入力固定、移動平均の更新、毎DAAに1件分の原資を加算する条件で8期まで検査。初回のモデル帰属、通常枠の独立、次期の再取得防止を含む。公開時の予測・認可や停止解除として扱わない。

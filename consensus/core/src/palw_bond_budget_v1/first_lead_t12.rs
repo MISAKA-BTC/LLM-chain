@@ -26,7 +26,7 @@ pub struct Testnet12Fence {
 
 impl Testnet12Fence {
     pub fn id(&self) -> Hash64 {
-        keyed64(b"MISAKA/Testnet12/first-lead/v2", &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))])
+        keyed64(b"MISAKA/Testnet12/first-lead/v3", &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))])
     }
 
     fn canonical(&self) -> bool {
