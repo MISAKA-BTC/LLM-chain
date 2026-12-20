@@ -280,11 +280,21 @@ def review_removed_joint(selected, virtual_daa, original_block, transaction_id, 
         coins = assets['outpoints']
         require([c['outpoint'] for c in coins] == inputs and all(type(c['present']) is bool for c in coins),
                 'wrong payment or change lookup')
-        accepted = sum(r['acceptedTransactionIds'].count(transaction_id) for r in changes['acceptedTransactionIds'])
+        # A count alone cannot distinguish acceptance on another branch or
+        # a truncated RPC response from the pinned replacement chain.
+        added = changes['addedChainBlockHashes']
+        removed = changes['removedChainBlockHashes']
+        acceptance = changes['acceptedTransactionIds']
+        require(added[-1] == selected and removed[0] == original_block
+                and len(set(added + removed)) == len(added) + len(removed)
+                and [row['acceptingBlockHash'] for row in acceptance] == added,
+                'incomplete or mismatched joint payment history')
+        accepted = sum(r['acceptedTransactionIds'].count(transaction_id) for r in acceptance)
+        require(not accepted or not coins[0]['present'], 'accepted payment still has an unspent input')
         require(accepted <= 1 and not all(c['present'] for c in coins), 'ambiguous joint payment')
-        results.append((parents, accepted, coins))
+        results.append((parents, accepted, coins, changes))
     require(results.count(results[0]) == 4, 'different peer views of the removed payment')
-    parents, accepted, coins = results[0]
+    parents, accepted, coins, _ = results[0]
     return dict(selected=selected, parents=parents, matchingPeers=4, jointReceipt=False, acceptedCount=accepted,
                 inputPresent=coins[0]['present'], changePresent=coins[1]['present'], resendAuthorized=False,
                 phase='PaymentWithoutJointReceipt' if accepted or coins[1]['present'] else 'AcceptanceUnknown')

@@ -211,8 +211,21 @@ class RemovedJointTest(TestCase):
             self.assertEqual(result['phase'], 'PaymentWithoutJointReceipt')
         with self.assertRaises(ValueError):
             review(dict(observation, nextParents=[tip]))
+        changes = observation['changes']
+        other = '05'*64
+        for delta in [dict(acceptedTransactionIds=[]),
+                      dict(acceptedTransactionIds=[dict(added, acceptingBlockHash=other)]),
+                      dict(addedChainBlockHashes=[tip, other]),
+                      dict(removedChainBlockHashes=[other, old]),
+                      dict(removedChainBlockHashes=[old, tip]),
+                      dict(removedChainBlockHashes=[old, other])]:
+            with self.subTest(delta=delta), self.assertRaises(ValueError):
+                review(dict(observation, changes=dict(changes, **delta)))
+        coins[0]['present'], coins[1]['present'] = True, False
+        with self.assertRaises(ValueError):
+            review(observation)
         added['acceptedTransactionIds'] = []
-        coins[0]['present'] = True
+        coins[1]['present'] = True
         with self.assertRaises(ValueError):
             review(observation)
         coins[1]['present'] = False
