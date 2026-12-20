@@ -5425,3 +5425,7 @@ d0fa82bec0266406683de81899108f5b1370a4de、Mac session2/first-core-06。checkout
 - Job 02a6279849・47b715a605 の資源別保留と走査枠、Final 7ec897a41f の再編再照合。unsigned_capacity、independent_stock_shortfalls、capacity_wait_defers、short_close_tests と実動回帰待ち。
 - BFT ecb9e1de84 まで。専用packet、5%残余と旧保留を区別。autonomous_archive_only_accepts_a_filled_remainder_with_no_original_plan、local_mad2、resident_mining と不在時実動待ち。
 - QF1 39b133a007 の受付時版と回収差分。timely_post_final_filing_collects_both_retained_lots_once、資源・IBD待ち。発効設定・合意ID未統合。全項目⑥⑦未達。
+
+### Linux第1候補と次回候補の適用範囲
+d153a6f22a の gate407-d153a6f22。回帰103、初回枠関連120、wallet72、combined node31 / CLI65 / core7 / consensus19 合格（フィルタ間の重複あり）。first407 の除外3件中、replay33240.log で同一Linuxテスト実行物に公開親と設定を渡し2件合格。Mac first-core-07/isolated.log で残る隔離generation試験1件合格。配布版・公開適用の証拠には使用しない。ビルド中3台 DAA33321 一致、4台再測定が必要。
+727f85a602 では b00798a087 の時間予算検査を含め親がPython TB1 247件合格。保存実測によるOriginal残余10.787秒。署名・通信実測なしの運転判定不可。eccf39b14a の市場板再構成・滞留計測と 63169a7e8c のP2P読込共有・再開保護を統合。full_book_bulk_restore_matches_incremental_fifo_and_releases、burst_tracks_uncommitted_actions_across_rounds、palw_gossip、palw_snapshot_chunks は一括回帰待ち。
