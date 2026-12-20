@@ -1464,7 +1464,9 @@ pub(super) async fn run_native39_node_e2e_on_net_v3(
 
     if evm_settlement {
         let maturity = b_settlement.iter().map(|fact| fact.matured_daa).max().unwrap();
-        net.beat_to((maturity + 2).max(params.pruning_depth().saturating_add(2))).await;
+        // Liability maturity is a DAA boundary. Pruning depth is measured in Blue
+        // score. Waiting that many DAA can skip the entire covered prefix.
+        net.beat_to(maturity.checked_add(2).unwrap()).await;
         let settlement_policy = params.palw_dns_retirement.unwrap().settlement;
         if settlement_policy.settled_anchor_depth == 2 {
             use kaspa_consensus_core::palw_native_settlement_v1::certify_native_effect_v1;
@@ -1488,13 +1490,25 @@ pub(super) async fn run_native39_node_e2e_on_net_v3(
             certify_native_effect_v1(settlement_policy, order, net.daa(), true, true, true, true, &b_settlement)
                 .expect("the real pair satisfies the same depth/work arithmetic consumed by production evaluation");
         }
-        for _ in 0..64 {
-            if net.chain.ctx.consensus.get_native_settlement_snapshot().unwrap().is_some_and(|s| s.finalized.is_some()) {
+        // Observe the live publication at a real pruning point. Never substitute
+        // a historical publication for the current heads after a withdrawal.
+        let max_beats = params.pruning_depth().checked_mul(2).and_then(|n| n.checked_add(10_000)).unwrap();
+        for _ in 0..max_beats {
+            if net.chain.ctx.consensus.pruning_point() != params.genesis.hash
+                && net.chain.ctx.consensus.get_native_settlement_snapshot().unwrap().is_some_and(|s| s.finalized.is_some())
+            {
                 break;
             }
             net.chain.heartbeat(ttpb, Vec::new()).await;
         }
         let sink = net.chain.sink();
+        let pruning = net.chain.ctx.consensus.pruning_point();
+        assert_ne!(pruning, params.genesis.hash, "actual pruning must advance after liability maturity");
+        eprintln!(
+            "[n39] settlement maturity {maturity}, DAA {}, Blue {}, actual PP {pruning}",
+            net.daa(),
+            net.chain.ctx.consensus.get_header(sink).unwrap().blue_score
+        );
         let evaluated = net.chain.vp().native_evaluate(sink).snapshot;
         let published = net
             .chain
