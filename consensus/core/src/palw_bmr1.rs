@@ -316,11 +316,30 @@ pub struct CourtCollection {
     pub initial_burn: u64,
 }
 
+/// Bound by the original contract, never selected by the recovery date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CourtSplit {
+    Legacy49,
+    Finder40,
+}
+
+impl CourtSplit {
+    /// Cumulative actual debit across all eligible sources of one offence.
+    pub fn reserve(self, collected: u128) -> u128 {
+        let pct = match self {
+            Self::Legacy49 => 49,
+            Self::Finder40 => 40,
+        };
+        collected / 100 * pct + collected % 100 * pct / 100
+    }
+}
+
 /// The selected Court judgement and distribution terms commit to the authorized
 /// fraction of each liability lot. Another lot of the same owner, model and role
 /// cannot stand in for a named source.
 #[derive(Debug)]
 pub struct RecoveryPlan {
+    split: CourtSplit,
     offence: Offence,
     // Outpoint and immutable lot index -> (balance at judgement, protected remainder).
     limits: std::collections::BTreeMap<(PalwBondKeyV2, u64), (u64, u64)>,
@@ -329,6 +348,13 @@ pub struct RecoveryPlan {
 impl RecoveryPlan {
     pub(crate) fn open(
         judgement: Hash64, distribution: Hash64, claim: Hash64, model: Hash64, defendant: Hash64, purpose: Purpose,
+        ceiling: u64, liabilities: impl IntoIterator<Item = (Lot, u64)>,
+    ) -> Result<(Self, Offence), Refusal> {
+        Self::open_for_contract(CourtSplit::Legacy49, judgement, distribution, claim, model, defendant, purpose, ceiling, liabilities)
+    }
+
+    pub(crate) fn open_for_contract(
+        split: CourtSplit, judgement: Hash64, distribution: Hash64, claim: Hash64, model: Hash64, defendant: Hash64, purpose: Purpose,
         ceiling: u64, liabilities: impl IntoIterator<Item = (Lot, u64)>,
     ) -> Result<(Self, Offence), Refusal> {
         use sha3::{Digest, Sha3_512};
@@ -343,14 +369,18 @@ impl RecoveryPlan {
         }
         if ceiling == 0 || limits.is_empty() { return Err(Refusal::InsufficientCollateral); }
         let terms = (judgement, distribution, claim, model, defendant, purpose, ceiling);
-        let mut hash = Sha3_512::new().chain_update(b"MISAKA/private/BMR1/court-recovery-sources/v1")
+        let domain = match split {
+            CourtSplit::Legacy49 => b"MISAKA/private/BMR1/court-recovery-sources/v1",
+            CourtSplit::Finder40 => b"MISAKA/private/BMR1/court-recovery-sources/v2",
+        };
+        let mut hash = Sha3_512::new().chain_update(domain)
             .chain_update(borsh::to_vec(&terms).expect("fixed Court recovery terms"));
         for (key, bounds) in &limits {
             hash.update(borsh::to_vec(&(key, bounds)).expect("fixed Court recovery source"));
         }
         let commitment = Hash64::from_bytes(hash.finalize().into());
         let offence = Offence { model, defendant, purpose, ceiling, collected: 0, plan: commitment };
-        Ok((Self { offence, limits }, offence))
+        Ok((Self { split, offence, limits }, offence))
     }
 }
 
@@ -368,7 +398,7 @@ impl Offence {
             return Err(Refusal::InsufficientCollateral);
         }
         let (source, lot) = source.debit(lot, expected, amount)?;
-        let finder = |s: u64| ((u128::from(s) * 49) / 100) as u64;
+        let finder = |s: u64| plan.split.reserve(u128::from(s)) as u64;
         let finder_reserve = finder(collected) - finder(self.collected);
         Ok((Self { collected, ..self }, source, lot, Collection { finder_reserve, burn: amount - finder_reserve }))
     }
@@ -446,6 +476,15 @@ mod tests {
         let open = |judgement, distribution, lots| RecoveryPlan::open(judgement, distribution, id(6), model, first.owner, purpose, 100, lots);
         let lots = [(first, 1), (second, 99)];
         let (plan, offence) = open(id(2), id(3), lots).unwrap();
+        let (current, accepted) = RecoveryPlan::open_for_contract(
+            CourtSplit::Finder40, id(2), id(3), id(6), model, first.owner, purpose, 100, lots,
+        ).unwrap();
+        assert_ne!(offence.plan, accepted.plan);
+        assert_eq!(offence.collect(&current, source, first, 0, 1), Err(Refusal::WrongSource));
+        let (partial, _, _, left) = accepted.collect(&current, source, first, 0, 1).unwrap();
+        assert_eq!(partial.collect(&plan, other, second, 0, 99), Err(Refusal::WrongSource));
+        let (done, _, _, right) = partial.collect(&current, other, second, 0, 99).unwrap();
+        assert_eq!((done.collected, left.finder_reserve + right.finder_reserve, left.burn + right.burn), (100, 40, 60));
         let (reordered, _) = open(id(2), id(3), [(second, 99), (first, 1)]).unwrap();
         assert_eq!(plan.offence, reordered.offence);
         assert_eq!(Offence { ceiling: 101, ..offence }.collect(&plan, source, first, 0, 1), Err(Refusal::WrongSource));
