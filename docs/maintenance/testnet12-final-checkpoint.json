@@ -218,7 +218,74 @@
       "ignored": 3,
       "logSha256": "228ac46fba4e8a6bd816e057d05a2044036d5cd3346ed78ea348dbe1b1b3323c"
     },
-    "pythonLedgerTestsIncluded": 5
+    "pythonLedgerTestsIncluded": 5,
+    "stoppedRun": {
+      "run": "1797766923776536000",
+      "interrupted": true,
+      "lastFullObservation": {
+        "sink": "12742c0be4ed8439b4b2ed2d6dcfbe4e08b1991b2a4d89f4839909c77108150b4ea04c5420cc0c9e436999220c7f0cbdbcef22891e4480d0c0240edefe9d9565",
+        "daa": 398,
+        "blue": 797,
+        "virtual": 398,
+        "timestamp": 1797938560914,
+        "parentRoot": "b045551909a786973671616453228699782b3e24450b07a0453da3339524e471449886d06c5c3574d6030f7f0fefc67d9a238481e249a12f21dd3d6a125ca5cf",
+        "parent": "aa130480e344ad520d2b07922ad4ab52e32b63a5a9eb788d9f40df50ef2431eddf4d743c7ebcaca03068a882baa703b5dd4b2c8be9b4839436e23e7b61c87374"
+      },
+      "stoppedAt": "2026-12-20T21:03:17+09:00",
+      "nodeExitCodes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "transportExitCode": 1,
+      "reason": "getBlockTemplate / own bootstrap selected-chain history is unavailable",
+      "submittedChildSha256": "25110b86babc0722bb7d84cdff22ac52562fac9edb570a9b25ee0e09aeb9650b",
+      "logSha256": "105db9d7c3483b4ac6718d9f911c7b6a26382287378e434cef0035cc3cea984a",
+      "eligibleAsUnattended": false
+    },
+    "diagnosticRestart": {
+      "run": "1797768262494348000",
+      "blue": 798,
+      "daa": 398,
+      "matchingPeers": 8,
+      "outputs": 157,
+      "reportSha256": "402c06756261d3ec81313e96e78a23b032e7e28ef1148e16c8cb814731313a79",
+      "ledgerSha256": "9ab031c70007f5294b7fbf43bd6c5b0470e7a2fdf151767c71305d57ada22afd",
+      "eligibleAsUnattended": false,
+      "manualRelayOfRecordedChild": 5,
+      "firstHandover": {
+        "blue": 1019,
+        "daa": 509,
+        "generation": 2,
+        "predecessorViewSha256": "b5fb4acda5e1dacbf5cb640060d0c36110f5b3e873e8ba0defe6c9e1a9cdf4f2",
+        "successorViewSha256": "2ef376548254991398227b32622bb872efce69c3ab79b36aedafd99d4f6f6737",
+        "keys": 4
+      },
+      "capture1020": {
+        "reportSha256": "0d05218bee03595fa825ccf56c582e971bab00d1cdc2759576980564dee6f56f",
+        "blocks": 1021,
+        "count": 56,
+        "fees": 17799860,
+        "ledgerSha256": "3abe30dcc07b2093ea11ee3cd171f63cbe79b38300a8f9ec0390d34ef12911de",
+        "selected": "8b2fa25b861d501d91642dd06776b8963ef77adcb3057de08aadef125d77ec4f6f9d63e97a29dfc553c8f3189b94067c9099276d3eff513f988aeedb05bf6497",
+        "tags": {
+          "TB1CHO01": 1,
+          "TB1CRA01": 1,
+          "TB1CRF01": 1,
+          "TB1HCR01": 1,
+          "TB1JRD02": 1,
+          "TB1KEY02": 4,
+          "TB1RDY03": 45,
+          "TB1REL03": 1,
+          "TB1SFR01": 1
+        }
+      }
+    }
   },
   "otherRecoveryRun": {
     "source": "055c00289b701af443ff0ccd4cc5c1ad3ad8b6e6",

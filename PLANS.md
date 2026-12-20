@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+[公開FinalのS2復旧記録](docs/maintenance/testnet12-final-sessions.md) で隔離8台の第2世代起動と支払い56件を照合。ブロック手動中継を含むため無人判定は未達。公開初回権は未使用。
+
 ## 2026-12-20 Testnet12 次回通常Fenceの統合
 
 [引き継ぎ指示書](docs/maintenance/tb1-next-fence-1220.md)に従い、TB1担当が統合と公開検証を一元管理する。TB1側 `ed4862d6d4` と市場側 `e01efdd7d7`（実装 `d1d60494bb`）が統合元。EVMのPQ移行だけを除外し、既存EVM署名・残高・nonce・入出金を維持する。UTXO、市場、独立したネイティブAccountの対象署名は含める。Mainnet発効は対象外。
