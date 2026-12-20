@@ -235,11 +235,20 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut options = options.to_vec();
         let mut isolated = None;
         let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
+        let mut generation_input: Option<(std::path::PathBuf, String)> = None;
         let mut role_release_input: Option<(std::path::PathBuf, String)> = None;
         let mut minimal_input: Option<(std::path::PathBuf, String)> = None;
         let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
         let mut index = 0;
         while index < options.len() {
+            if options[index] == "--tb1-generation-rules" {
+                if generation_input.is_some() || options.len() < index + 3 {
+                    return Err("expected one --tb1-generation-rules ABSOLUTE_JSON SHA256".into());
+                }
+                generation_input = Some((options[index + 1].clone().into(), options[index + 2].clone()));
+                options.drain(index..index + 3);
+                continue;
+            }
             if options[index] == "--common-role-release-v2" {
                 if role_release_input.is_some() || options.len() < index + 3 {
                     return Err("expected one --common-role-release-v2 ABSOLUTE_JSON SHA256".into());
@@ -326,6 +335,11 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 "descriptor": params.palw_common_role_release_v2,
                 "inputSha256": pin,
             });
+        }
+        if let Some((path, pin)) = generation_input {
+            params.install_isolated_tb1_generation_file(&path, &pin)?;
+            let rules = params.palw_tb1_generation.ok_or("missing installed TB1 rules")?;
+            summary["tb1Generation"] = serde_json::json!({"rules": rules, "id": rules.id(), "inputSha256": pin});
         }
         if let Some(capacity) = params.isolated_gc2_profile().and_then(|p| p.capacity()) {
             summary["prospectiveCapacity"] = capacity.view().map_err(|e| e.to_string())?;

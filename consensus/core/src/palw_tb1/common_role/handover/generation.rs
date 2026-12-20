@@ -27,6 +27,27 @@ pub struct Rules {
     pub max_shift: u8,
 }
 
+#[cfg(feature = "private-integration-config")]
+impl Params {
+    /// The same pinned descriptor must be loaded by all isolated readers,
+    /// after manifest assembly. Failure leaves the complete predecessor intact.
+    pub fn install_isolated_tb1_generation_file(&mut self, path: &std::path::Path, pin: &str) -> Result<(), String> {
+        if !self.is_paid_devnet() || self.palw_tb1_generation.is_some() {
+            return Err("TB1 generation input requires a fresh paid devnet predecessor".into());
+        }
+        let bytes = crate::config::gc2_input::read_pinned_bytes(path, pin, 4096)?;
+        let rules: Rules = serde_json::from_slice(&bytes).map_err(|e| format!("invalid isolated TB1 generation rules: {e}"))?;
+        if !rules.valid(self) {
+            return Err("isolated TB1 generation differs from its exact predecessor or capacity contract".into());
+        }
+        let mut next = self.clone();
+        next.palw_tb1_generation = Some(rules);
+        next.validate_palw_v2().map_err(|error| error.to_string())?;
+        *self = next;
+        Ok(())
+    }
+}
+
 impl Rules {
     pub fn id(&self) -> Hash64 {
         digest(b"MISAKA/TB1/selected-generation/rules/v1", &borsh::to_vec(self).expect("fixed generation rules"))
@@ -52,9 +73,14 @@ impl Rules {
     }
 
     pub(crate) fn valid(&self, prior: &Params) -> bool {
-        prior.is_palw_testnet12_genesis()
+        let public = prior.is_palw_testnet12_genesis()
+            && prior.palw_mad2_first.is_some_and(|s| s.activation_daa < self.activation_daa);
+        #[cfg(feature = "private-integration-config")]
+        let network = public || self.isolated_predecessor(prior);
+        #[cfg(not(feature = "private-integration-config"))]
+        let network = public;
+        network
             && prior.genesis.hash == self.genesis
-            && prior.palw_mad2_first.is_some_and(|s| s.activation_daa < self.activation_daa)
             && prior.palw_public_gc2.is_none()
             && prior.palw_public_court.is_none()
             && prior.t12_pq_rules.is_none()
@@ -69,6 +95,22 @@ impl Rules {
             && !prior.palw_annual_catalog_activations_v1().contains(&self.activation_daa)
             && prior.palw_common_role_release_v2.is_none_or(|v| v.activation_daa < self.activation_daa)
             && self.ordered()
+    }
+
+    // A paid devnet has its own genesis, predecessor and MAD2 manifest.
+    // Never synthesize a public FirstEnrollmentV1 adoption there. Only the
+    // ordinary funded stage table can exercise this isolated contract.
+    #[cfg(feature = "private-integration-config")]
+    fn isolated_predecessor(&self, prior: &Params) -> bool {
+        prior.is_paid_devnet()
+            && prior.genesis.hash != crate::config::genesis::PALW_T12_GENESIS.hash
+            && prior.palw_mad2_first.is_none()
+            && prior.isolated_gc2_profile().is_none()
+            && prior.palw_fast_final600.is_none()
+            && prior.palw_common_recovery_cut().is_some_and(|cut| cut < self.activation_daa)
+            && prior.palw_common_admission_active_at(self.activation_daa)
+            && crate::palw_tb1::common_rebootstrap::authorized_ruleset(prior).is_some()
+            && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| p.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id())
     }
 
     pub(crate) fn fits(&self, terms: &CommonRoleTerms) -> bool {
@@ -395,6 +437,47 @@ mod tests {
         assert!(!invalid.ordered());
         assert_ne!(invalid.id(), rules().id());
         assert!(next_terms(&CommonRoleTerms { evidence_until_exclusive: u64::MAX, ..terms() }).is_none());
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    #[test]
+    #[ignore = "requires a separate, operator-pinned paid devnet genesis and its release profile"]
+    fn isolated_generation_roundtrip() {
+        use crate::{config::paid_devnet::GenesisManifest, fork_id_v1::fork_id_v1};
+        use std::path::PathBuf;
+        let input = |name| PathBuf::from(std::env::var_os(name).unwrap());
+        let manifest = input("TB1_TEST_MANIFEST");
+        let pin = std::env::var("TB1_TEST_MANIFEST_SHA256").unwrap();
+        let load = || GenesisManifest::load_pinned("devnet-1", &manifest, &pin).unwrap()
+            .assemble(&input("TB1_TEST_ECONOMICS")).unwrap();
+        let prior = load();
+        let file = input("TB1_TEST_RULES");
+        let digest = std::env::var("TB1_TEST_RULES_SHA256").unwrap();
+        let mut next = prior.clone();
+        assert!(next.install_isolated_tb1_generation_file(&file, &"00".repeat(32)).is_err());
+        assert!(next.palw_tb1_generation.is_none());
+        let (mut public, enrollment) = crate::palw_tb1::mad2_first::fixture();
+        public.install_mad2_first_activation(enrollment).unwrap();
+        assert!(public.install_isolated_tb1_generation_file(&file, &digest).is_err());
+        next.install_isolated_tb1_generation_file(&file, &digest).unwrap();
+        let rule = next.palw_tb1_generation.unwrap();
+        assert!(!rule.valid(&public));
+        assert!(!Rules { genesis: public.genesis.hash, ..rule }.valid(&prior));
+        assert!(!Rules { prior_params: Hash::default(), ..rule }.valid(&prior));
+        assert!(!Rules { activation_daa: prior.palw_common_recovery_cut().unwrap(), ..rule }.valid(&prior));
+        assert!(next.install_isolated_tb1_generation_file(&file, &digest).is_err());
+        let at = rule.activation_daa;
+        assert_eq!(next.consensus_identity_id(), prior.consensus_identity_id());
+        assert_eq!(next.consensus_params_id_at_role_cut(at-1), prior.consensus_params_id());
+        assert_ne!(next.consensus_params_id_at_role_cut(at), prior.consensus_params_id());
+        assert_eq!(fork_id_v1(&next, at-1).fired, fork_id_v1(&prior, at-1).fired);
+        assert_ne!(fork_id_v1(&next, at).fired, fork_id_v1(&prior, at).fired);
+        let mut restored = load();
+        restored.install_isolated_tb1_generation_file(&file, &digest).unwrap();
+        assert_eq!(restored.consensus_params_id(), next.consensus_params_id());
+        assert_eq!(restored.consensus_schedule_id(), next.consensus_schedule_id());
+        assert_eq!(restored.palw_tb1_generation.unwrap().id(), rule.id());
+        println!("isolated TB1 {} {} {}", rule.id(), next.consensus_params_id(), next.consensus_schedule_id());
     }
 
     #[test]

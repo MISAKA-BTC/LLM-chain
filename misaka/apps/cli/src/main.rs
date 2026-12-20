@@ -256,6 +256,11 @@ struct Cli {
     #[arg(long, global = true, action = clap::ArgAction::Set, num_args = 2, value_names = ["FILE", "SHA256"], requires = "paid_devnet_profile")]
     common_role_release_v2: Vec<String>,
 
+    /// Pinned generation schedule for the ordinary isolated paid Devnet only.
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    #[arg(long, global = true, action = clap::ArgAction::Set, num_args = 2, value_names = ["FILE", "SHA256"], requires = "paid_devnet_profile")]
+    tb1_generation_rules: Vec<String>,
+
     /// Independently pinned prospective rules on that same isolated paid genesis.
     #[cfg(all(unix, feature = "paid-devnet"))]
     #[arg(long, global = true, num_args = 2, value_names = ["FILE", "SHA256"],
@@ -4394,6 +4399,11 @@ async fn run_cli() -> std::process::ExitCode {
                 if let [path, pin] = cli.common_role_release_v2.as_slice() {
                     params.install_isolated_role_release_v2_file(path.as_ref(), pin)?;
                 }
+                if let [path, pin] = cli.tb1_generation_rules.as_slice() {
+                    params.install_isolated_tb1_generation_file(path.as_ref(), pin)?;
+                } else if !cli.tb1_generation_rules.is_empty() {
+                    return Err("expected --tb1-generation-rules FILE SHA256".into());
+                }
                 params.check_isolated_exec_annex_binding()?;
                 Ok(params)
             }) {
@@ -6197,6 +6207,9 @@ mod cli_surface_tests {
         };
         let parsed = parse(&[]).expect("one pinned profile and release");
         assert_eq!(parsed.common_role_release_v2, ["role.json", "digest"]);
+        let option = ["--tb1-generation-rules", "generation.json", "digest"];
+        assert_eq!(parse(&option).unwrap().tb1_generation_rules, ["generation.json", "digest"]);
+        assert!(parse(&[option, option].concat()).is_err());
         assert!(parse(&profile).is_err());
         assert!(parse(&role).is_err());
     }
