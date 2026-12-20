@@ -37,7 +37,7 @@ pub(super) struct JobSource {
     keys: [MLDSA87KeyPair; 3],
     trials: BTreeMap<u64, Trial>,
     pending: BTreeSet<u64>,
-    pending_cursor: usize,
+    pending_cursor: u64,
     reserved_reward: u64,
     reserved_original_fees: u64,
     reserved_review_fees: u64,
@@ -173,6 +173,14 @@ fn check_frozen_trial(old: &Trial, next: &Trial) -> io::Result<()> {
     }
     Ok(())
 }
+// Seek by ordinal rather than by rank. Completing a retained intent removes
+// it from the pending set and must not shift the next eligible Job past us.
+fn next_pending(pending: &BTreeSet<u64>, cursor: &mut u64) -> Option<u64> {
+    let ordinal = *pending.range(*cursor..).next().or_else(|| pending.first())?;
+    *cursor = ordinal.wrapping_add(1);
+    Some(ordinal)
+}
+
 impl JobSource {
     pub(super) fn protects_source(&self, point: TransactionOutpoint) -> bool {
         self.terms.original_fee_inputs.contains(&point)
@@ -445,8 +453,7 @@ impl JobSource {
     pub(super) fn complete_pending(&mut self,root:&Path,authority:&authority::Authority,
         native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<()> {
         for _ in 0..8.min(self.pending.len()) {
-            let ordinal=*self.pending.iter().nth(self.pending_cursor%self.pending.len()).ok_or_else(||bad("pending Job cursor changed"))?;
-            self.pending_cursor=self.pending_cursor.wrapping_add(1);
+            let ordinal = next_pending(&self.pending, &mut self.pending_cursor).ok_or_else(|| bad("pending Job cursor changed"))?;
             let trial=self.trials.get(&ordinal).ok_or_else(||bad("pending Job lost its original intent"))?;
             authority.check_job_reservation(self.id,ordinal,trial.offer.cycle_sequence,&trial.offer.message()?)?;
             authority.check_dispatch(native.get_virtual_daa_score())?;
@@ -471,11 +478,10 @@ impl JobSource {
             return Ok(None);
         }
         for _ in 0..64.min(self.trials.len()) {
-            let ordinal =
-                *self.trials.keys().nth(self.cursor as usize % self.trials.len()).ok_or_else(|| bad("trial cursor changed"))?;
-            self.cursor = self.cursor.wrapping_add(1);
+            let (&ordinal, trial) = self.trials.range(self.cursor..).next().or_else(|| self.trials.first_key_value())
+                .ok_or_else(|| bad("trial cursor changed"))?;
+            self.cursor = ordinal.wrapping_add(1);
             if self.pending.contains(&ordinal){continue;}
-            let trial = &self.trials[&ordinal];
             let payload = bounded_packet(&root.join(trial_name(self.id, ordinal, "signed")), offer::MAX_PAYLOAD_BYTES)?
                 .ok_or_else(|| bad("SigningStateUncertain: resident job lost its signed packet"))?;
             let packet =
@@ -546,6 +552,21 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completing_a_pending_job_does_not_skip_the_next_retained_intent() {
+        let mut pending = BTreeSet::from([2, 8, 21, u64::MAX]);
+        let mut cursor = 0;
+        assert_eq!(next_pending(&pending, &mut cursor), Some(2));
+        pending.remove(&2);
+        assert_eq!(next_pending(&pending, &mut cursor), Some(8));
+        pending.insert(1);
+        for ordinal in [21, u64::MAX, 1, 8] {
+            assert_eq!(next_pending(&pending, &mut cursor), Some(ordinal));
+        }
+        pending.clear();
+        assert_eq!(next_pending(&pending, &mut cursor), None);
+    }
+
     #[test]
     fn an_unaccepted_intent_still_consumes_the_finite_financial_allowance() {
         let first = checked_budget(0, 0, 60, 4, 100, 10).unwrap();
