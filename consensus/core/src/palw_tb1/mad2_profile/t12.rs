@@ -53,6 +53,37 @@ mod tests {
     use crate::config::params::{OverrideParams, palw_t12_shipped_params};
 
     #[test]
+    fn autonomous_t12_preserves_history_and_fires_after_mad2() {
+        use crate::fork_id_v1::fork_id_v1;
+        let (mut prior, enrollment) = crate::palw_tb1::mad2_first::fixture();
+        prior.install_mad2_first_activation(enrollment).unwrap();
+        let at = enrollment.activation_daa + 100;
+        let fence = Fence {
+            genesis: prior.genesis.hash,
+            activation_daa: at,
+            prior_params: prior.consensus_params_id(),
+            prior_schedule: prior.consensus_schedule_id(),
+        };
+        assert!(fence.valid(&prior));
+        assert!(!Fence { activation_daa: enrollment.activation_daa, ..fence }.valid(&prior));
+        assert!(!Fence { prior_schedule: Hash::default(), ..fence }.valid(&prior));
+        let mut next = prior.clone();
+        next.palw_t12_model_authority = Some(fence);
+        next.validate_palw_v2().unwrap();
+        assert_eq!(next.consensus_identity_id(), prior.consensus_identity_id());
+        assert_eq!(next.consensus_params_id_at_role_cut(at - 1), fence.prior_params);
+        assert_eq!(fork_id_v1(&next, at - 1).fired, fork_id_v1(&prior, at - 1).fired);
+        assert_ne!(fork_id_v1(&next, at).fired, fork_id_v1(&prior, at).fired);
+        assert!(next.model_rotation_profile_at(at - 1).is_some());
+        assert!(next.model_rotation_profile_at(at).is_none());
+        assert!(next.restricted_model_authority_at(enrollment.end().unwrap()));
+        assert!(!next.autonomous_model_governance_at(at));
+        let wire = serde_json::to_vec(&OverrideParams::from(next.clone())).unwrap();
+        let restored = prior.override_params(serde_json::from_slice(&wire).unwrap()).unwrap();
+        assert_eq!(restored.consensus_params_id(), next.consensus_params_id());
+    }
+
+    #[test]
     #[ignore = "requires the actual T12 predecessor profile"]
     fn autonomous_t12_pins_existing_ledger_without_genesis_activation() {
         let bytes = std::fs::read(std::env::var("T12_FIRST_PROFILE").unwrap()).unwrap();
