@@ -100,3 +100,9 @@ Blue 92の4台で81出力、索引合計999,999,999,999,600,000 sompi。初期�
 ## 再開用の観測点
 
 S4は [TB1委員状態](../../scripts/ops/testnet12_tb1_startup.py)、[資本と採掘枠](../evidence/palw/testnet12-fence-30835-rc1/lead-room-32945.json) を再照会する。S5〜S6は [通常のClaim走査](../../scripts/drills/paid_ordinary_work.py) の executor-claims-page、claim-lifecycle を同一の選択点で照合し、元Ticket・伝票と実行記録を別途確認する。旧履歴の34,026は他の重みが変わらない例に限る。旧版の隔離8台はBlue 1,483、仮想DAA 741で全台停止を確認。人の介入があり、無人合格は0件。
+
+### 未確定予約と選択枝の釣銭照合
+
+隔離8台のBlue 1,706までの履歴と、最後の残高読取点1,700までの接頭部を使用。1,700〜1,706はcoinbaseのみ。[原資検査](../../scripts/ops/testnet12_tb1_isolated_holders.py)から[署名原本照合](../../scripts/ops/testnet12_tb1_ledger_capture.py)を呼び、受理済み104件のBorsh原本、署名、支払元・釣銭・手数料を照合した。全108件の予約手数料32,737,860 sompiのうち、未確定4件は1,152,000 sompi。Bond 2・3の共同分割元と1・4の席別釣銭、計2,499,133,248 sompiは引き続き拘束。解放・再署名なし。
+
+別に4件で、釣銭の元取引が予約時のtipに収録され、支払いの収録時に元取引の受理が記録された。予約前の受理を要求する無人合格検査の証跡には使わない。再編・支払原本の変更・未観測の受理を拒否する回帰を含めPython TB1 234件合格。結果はS2.heldInputsReview。公開網への適用なし。

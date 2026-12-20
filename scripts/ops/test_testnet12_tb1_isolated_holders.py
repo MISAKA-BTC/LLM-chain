@@ -853,3 +853,73 @@ class ReservedFloatTest(TestCase):
         _, _, _, individual, intent, _ = struct.unpack('<64sIQ64s64sI', journals[0][2].pop())
         with self.assertRaises(ValueError):
             scan({**gaps, individual:intent})
+
+    def selected_change(self):
+        import testnet12_selected_carrier as carrier
+        from testnet12_tb1_ledger_capture import Selected, signed_record
+        _, books, rows, splits = self.split_books()
+        rows = rows[-3:]
+        policy, records, changes = books[0]
+        records.clear()
+        changes.clear()
+        original = rows[0]['outpoint']
+        source = original['transactionId']
+        split = splits[0]['transaction']
+        amount = rows[0]['utxoEntry']['amount']
+        output = dict(split['outputs'][0], value=amount-250000)
+        tx = dict(inputs=[dict(previousOutpoint=original, signatureScript='0102', sequence=12, sigOpCount=1)],
+                  outputs=[output], subnetworkId='4b'+'00'*19, gas=0, version=0, mass=3, payload='ab', lockTime=0)
+        tid = carrier.transaction_hash(tx, identifier=True)
+        tx['verboseData'] = dict(transactionId=tid, hash=carrier.transaction_hash(tx))
+        blocks, accepts = [], []
+        for i in range(1, 7):
+            key = f'{i:02x}'*64
+            ids, txs = ['ff'*64], [{}]
+            if i in (2, 4):
+                ids.append(source if i == 2 else tid)
+                txs.append(split if i == 2 else tx)
+            if i > 1:
+                accepts.append(dict(acceptingBlockHash=key, acceptedTransactionIds=blocks[-1]['verboseData']['transactionIds'][1:]))
+            blocks.append(dict(header=dict(hash=key, blueScore=i, daaScore=194+i), transactions=txs,
+                               verboseData=dict(hash=key, selectedParentHash=f'{i-1:02x}'*64, isChainBlock=True, transactionIds=ids)))
+        chain = Selected(dict(blocks=blocks, acceptedTransactionIds=accepts))
+        for action, parent, value, tip in [(b'a'*64, source, amount, 3), (b'c'*64, tid, output['value'], 6)]:
+            records.append(struct.pack('<64s64sI64sIBQQQ64sQQ', action, b'b'*64, 1, bytes.fromhex(parent),
+                                       0, 0, 250000, value, 500, bytes([tip])*64, 0, 200))
+        changes.append(struct.pack('<64sIQ64s64sI', bytes.fromhex(tid), 0, output['value'], b'a'*64, b'b'*64, 1))
+        rows[0] = dict(outpoint=dict(transactionId=tid, index=0),
+                       utxoEntry=dict(rows[0]['utxoEntry'], amount=output['value'], blockDaaScore=198))
+        signed = {b'a'*64: signed_record(tx)}
+
+        def check(evidence=True):
+            return h.inspect_reserved_float(self.installed, policy, records, changes, rows, 201, split=splits[0],
+                                            uncertain_intents={b'c'*64: b'b'*64},
+                                            selected_journal=(chain, key, signed) if evidence else None)
+        return check, chain, tid, signed, rows
+
+    def test_held_individual_change_requires_receipt_and_original(self):
+        check, chain, tid, signed, rows = self.selected_change()
+        report = check()
+        self.assertTrue(report['diagnosticOnly'] and report['selectedInputReserved'])
+        self.assertEqual(report['heldInputSompi'], rows[0]['utxoEntry']['amount'])
+        self.assertEqual(report['heldFeesSompi'], 250000)
+        self.assertEqual(report['heldChangeInputs'], 1)
+        self.assertEqual(report['uncertainSharedReservations'], 0)
+        self.assertEqual(report, check())
+        with self.assertRaises(ValueError):
+            check(False)
+        for target, updates in [(signed, {b'a'*64: signed[b'a'*64][:-1]}), (signed, {b'd'*64: b'x'}),
+                                (chain.spent, {(tid, 0): 'ab'*64}), (chain.accepted, {'ab'*64: '06'*64}),
+                                (chain.transactions[tid][1]['inputs'][0], dict(signatureScript='0103'))]:
+            with patch.dict(target, updates), self.assertRaises(ValueError):
+                check()
+
+    def test_held_change_rejects_rollback_or_unconfirmed_ancestor(self):
+        check, chain, tid, _, rows = self.selected_change()
+        with patch.dict(chain.accepted, {'14'*64:'04'*64}):
+            self.assertEqual(check()['acceptedAfterReservation'], 1)
+        with patch.dict(chain.accepted, {'14'*64:'05'*64}), self.assertRaises(ValueError):
+            check()
+        rows[0] = self.split_books()[2][-3]
+        with self.assertRaisesRegex(ValueError, 'not selected'):
+            check()

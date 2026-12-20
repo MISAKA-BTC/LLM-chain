@@ -471,6 +471,26 @@
         }
       },
       "accepted": false
+    },
+    "heldInputsReview": {
+      "balanceBlue": 1700,
+      "historyBlue": 1706,
+      "ledgerSha256": "c0de17d3f591bdcc108d443ee73b3190daa69f706f07476a12869d78b7db6be2",
+      "reportSha256": "d7b798c0b64b3f4cf6f4b196f586c7003a8ff0b65906c2f465ff684ad83d617a",
+      "testLogSha256": "101cb7c9be019d8d19c8ce2a5222f5521bde0f10d9aaf03e51c630f616ffba7a",
+      "matchedOriginals": 104,
+      "heldBonds": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "heldInputSompi": 2499133248,
+      "heldFeesSompi": 1152000,
+      "heldChangeInputs": 2,
+      "acceptedAfterReservation": 4,
+      "reservedFeesSompi": 32737860,
+      "diagnosticOnly": true
     }
   },
   "otherRecoveryRun": {

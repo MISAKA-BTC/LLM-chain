@@ -658,7 +658,8 @@ def reconcile_initial_rewards(manifest, installed, original, current, receipts, 
     return dict(totals, workerCoinbaseSompi=rewards, indexedSompi=totals['totalSompi']+sum(rewards.values()))
 
 
-def inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, virtual_daa, *, split=None, uncertain_intents=None):
+def inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, virtual_daa, *, split=None, uncertain_intents=None,
+                           selected_journal=None):
     """Read one isolated ordinary payer's closed journals and selected UTXOs.
 
     Inputs are the already verified payer_request terms, contiguous native
@@ -696,7 +697,15 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
     require(root['transactionId'] == installed['premineTxid'] and tb.uint(root['index']) in range(41, 49),
             'not an isolated operating float')
     limit = policy['confirmed_change']
-    # Optional diagnostic only for missing Signed bytes on a shared root.
+    # A held descendant also needs the original payments on the selected branch.
+    receipts = None
+    if selected_journal is not None:
+        from testnet12_tb1_ledger_capture import SelectedPayments
+        chain, sink, originals = selected_journal
+        receipts = SelectedPayments(installed, chain, sink, originals)
+        require(chain.daa(sink) <= tb.uint(virtual_daa), 'ledger beyond selected balance')
+    held = {}
+    # Without receipts, only the original shared root diagnostic is available.
     # The closed journal reader supplies the exact retained action -> intent
     # digest. Never create a change candidate or release this reservation.
     uncertain = {} if uncertain_intents is None else dict(uncertain_intents)
@@ -726,9 +735,13 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
                 and policy['not_before_daa'] <= daa < policy['expires_daa']
                 and 0 < fee <= policy['maximum_fee_per_action_sompi'], 'different ordinary reservation')
         spent.add(point)
+        if receipts is not None:
+            require(chain.daa(tip.hex()) <= daa <= virtual_daa, 'reservation outside selected history')
+            receipts.check(action, point, tip, amount, '000076c440'+policy['payer']+'88a6', candidates.get(action))
         if action in uncertain:
-            require(branch > 0 and depth == 0 and uncertain[action] == binding and amount > fee,
-                    'uncertain intent must match a shared root reservation')
+            require(((branch > 0 and depth == 0) or (receipts is not None and depth > 0))
+                    and uncertain[action] == binding and amount > fee, 'unverified uncertain input or intent')
+            held[branch] = point, amount, fee, depth
         else:
             dest, slot, value, origin, intent, level = candidates[action]
             require((origin, intent, level) == (action, binding, depth+1) and level <= limit['maximum_depth'] and slot == 0
@@ -761,7 +774,12 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
     report = dict(bond=root['index']-41, reservations=len(actions), reservedFeesSompi=fees,
                   selectedInputReserved=live[0][0] in spent, selectedDepth=live[0][1])
     if uncertain:
-        report['uncertainSharedReservations'] = len(uncertain)
+        require(all(live[i] == (p, depth) for i, (p, _, _, depth) in held.items()),
+                'uncertain source not selected')
+        report['uncertainSharedReservations'] = sum(i != 0 for i in held)
+    if receipts is not None:
+        report.update(receipts.finish(), heldInputSompi=sum(v[1] for v in held.values()),
+                      heldFeesSompi=sum(v[2] for v in held.values()), heldChangeInputs=sum(v[3] > 0 for v in held.values()))
     if split is not None:
         report['sharedInputsReserved'] = sum(live[i][0] in spent for i in range(1, len(roots)))
     return report

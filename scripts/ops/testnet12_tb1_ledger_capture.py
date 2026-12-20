@@ -64,3 +64,70 @@ def read_prefix(peer, installed, start, through, *, page_limit=64):
                         'changed observer or target')
                 return identity[0], ledger
     raise ValueError('selected prefix exceeds page limit')
+
+
+def signed_record(tx):
+    """Recreate the holder's Borsh Transaction (including witnesses, mass and cached ID)."""
+    from hashlib import blake2b
+    number, raw = carrier.number, carrier.raw
+
+    def vec(data):
+        return number(len(data), 4) + data
+
+    require(len(tx['inputs']) == len(tx['outputs']) == 1, 'expected one native input and one change')
+    entry, output = tx['inputs'][0], tx['outputs'][0]
+    key = entry['previousOutpoint']
+    script = raw(output['scriptPublicKey'])
+    tid = carrier.transaction_hash(tx, identifier=True)
+    require(len(script) >= 2 and tid == tx['verboseData']['transactionId']
+            and carrier.transaction_hash(tx) == tx['verboseData']['hash'], 'different transaction witness or ID')
+    body = (number(tx['version'], 2) + number(1, 4) + raw(key['transactionId'], 64) + number(key['index'], 4)
+            + vec(raw(entry['signatureScript'])) + number(entry['sequence']) + number(entry['sigOpCount'], 1)
+            + number(1, 4) + number(output['value']) + script[:2][::-1] + vec(script[2:])
+            + number(tx['lockTime']) + raw(tx['subnetworkId'], 20) + number(tx['gas']) + vec(raw(tx['payload']))
+            + number(tx['mass']) + raw(tid, 64))
+    return blake2b(body).digest() + body
+
+
+class SelectedPayments:
+    """Diagnostic only. A captured prefix and pinned address index cannot authorize reuse."""
+    def __init__(self, installed, chain, sink, originals):
+        require(installed['network'] == 'devnet-1' and installed['build']['privateIntegrationConfig'] is True
+                and installed['genesis'] != tb.GENESIS and next(iter(chain.blocks)) == installed['genesis']
+                and next(reversed(chain.blocks)) == sink, 'wrong isolated ledger or balance point')
+        # Selected indexes do not include inputs of unobserved merge bodies.
+        known = set(chain.transactions) | {b['verboseData']['transactionIds'][0] for b in chain.blocks.values()}
+        require(chain.accepted.keys() <= known, 'unobserved accepted body')
+        self.chain = chain
+        self.originals = dict(originals)
+        self.waiting = 0
+
+    def check(self, action, source, tip, amount, script, change):
+        chain = self.chain
+        tid, index = source[0].hex(), source[1]
+        cut = chain.blue(tip.hex())
+        require(tid in chain.transactions and tid in chain.accepted, 'missing selected source')
+        key, tx = chain.transactions[tid]
+        require(chain.blue(key) <= cut and index < len(tx['outputs']), 'source after reservation')
+        output = tx['outputs'][index]
+        require(output['value'] == amount and output['scriptPublicKey'] == script, 'different selected source')
+        accepted = chain.blue(chain.accepted[tid])
+        if change is None:
+            require(accepted <= cut and (tid, index) not in chain.spent and action not in self.originals,
+                    'unresolved input not confirmed and unspent')
+            return
+        dest, slot, value = change[:3]
+        payment = dest.hex()
+        owner, _ = chain.carrier(payment)
+        paid = chain.transactions[payment][1]
+        require(chain.spent.get((tid, index)) == payment and cut < chain.blue(owner) < chain.blue(chain.accepted[payment])
+                and accepted <= chain.blue(owner) and slot == 0 and paid['outputs'][0]['value'] == value
+                and paid['outputs'][0]['scriptPublicKey'] == script
+                and self.originals.pop(action, None) == signed_record(paid), 'different signed payment or acceptance order')
+        # The native holder can see a virtual coin before the selected child
+        # commits its acceptance. Do not claim a pre-reservation receipt here.
+        self.waiting += int(accepted > cut)
+
+    def finish(self):
+        require(not self.originals, 'unmatched signed record')
+        return dict(acceptedAfterReservation=self.waiting, diagnosticOnly=True)
