@@ -1,5 +1,6 @@
 //! Authenticated minimal replay collector. Receipt previews grant no signing authority.
 use super::timing;
+use super::super::claim_scan::Lane;
 use super::{funding::{bounded_packet,action_journal},handover_votes,retain_once};
 use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,
     palw_minimal_review_v1::{self as review,ReplayVerdictV1}};
@@ -12,7 +13,7 @@ use misaka_palw_remote::tb1_exposure::resident_authority::MinimalCollectorSettin
 #[derive(Clone,borsh::BorshDeserialize,borsh::BorshSerialize)]
 pub(super) struct Pending{pub action:Hash64,pub payload:Vec<u8>}
 impl Pending{pub(super) fn is_miner(&self)->bool{self.payload.starts_with(review::miner::MINER_ADMISSION_TAG)}}
-pub(super) struct Worker{root:PathBuf,id:Hash64,settings:Settings,max_facts:u32,rows:Vec<Pending>,credits:Vec<Vec<u8>>,bytes:u64,cursor:usize,credit_cursor:usize,
+pub(super) struct Worker{root:PathBuf,id:Hash64,settings:Settings,max_facts:u32,rows:Vec<Pending>,credits:Vec<Vec<u8>>,bytes:u64,cursor:Option<usize>,credit_cursor:Option<usize>,
     // Parallel to the bounded journal. Never persisted or used for admission.
     observations: std::collections::BTreeMap<Hash64, Observation>,
 }
@@ -102,6 +103,11 @@ impl Observation {
 
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 fn hash(b:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array())}
+// Journal entries are append-only. Restore by authenticated action identity,
+// never by a raw file index. Missing anchors wrap to the first retained row.
+fn resume_index(rows:&[Pending],after:Option<Hash64>)->usize{
+    after.and_then(|a|rows.iter().position(|r|r.action==a)).map_or(0,|i|i+1)
+}
 impl Worker{
     pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
         let Some(raw)=bounded_packet(&root.join("minimal-review-collector-v2.json"),4096)? else{return Ok(None)};
@@ -114,7 +120,7 @@ impl Worker{
         cfg.validate()?;
         let id=cfg.configuration_id(params.consensus_params_id(),params.consensus_schedule_id())?;
         let max_facts=params.palw_fast_final600.and_then(|p|p.meter).ok_or_else(||invalid("minimal collector canonical meter unavailable"))?.max_facts_bytes;
-        let mut me=Self{root:root.into(),id,settings:cfg,max_facts,rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:0,credit_cursor:0,observations:Default::default()};
+        let mut me=Self{root:root.into(),id,settings:cfg,max_facts,rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:None,credit_cursor:None,observations:Default::default()};
         for kind in ["approval","credit"]{
             let mut missing=false;
             for i in 0..me.settings.maximum_packets{
@@ -218,9 +224,20 @@ impl Worker{
         }
         self.rows.push(Pending{action,payload});self.bytes=new_bytes;Ok(())
     }
+    fn next_index(&self,lane:Lane,cursor:Option<usize>,native:&dyn ConsensusApi,tip:Hash64)->io::Result<usize>{
+        let next=match cursor {
+            Some(index)=>index,
+            None=>resume_index(&self.rows,lane.resume(&self.root,self.id,native,tip)?),
+        }%self.rows.len();
+        if self.rows.len()>1 {
+            lane.save(&self.root,self.id,tip,Some(self.rows[next].action))?;
+        }
+        Ok(next)
+    }
     pub(super) fn fundable_packet(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<Option<Pending>>{
         if self.rows.is_empty(){return Ok(None)}
-        self.cursor%=self.rows.len();let row=self.rows[self.cursor].clone();self.cursor=(self.cursor+1)%self.rows.len();
+        let index=self.next_index(Lane::Collector,self.cursor,native,tip)?;
+        let row=self.rows[index].clone();self.cursor=Some(index+1);
         let result = self.disposition(native,tip,epoch,&row.payload,true);
         if let Some(sample) = self.observations.get_mut(&row.action)
             && sample.observe_scan(epoch, &result)
@@ -234,7 +251,7 @@ impl Worker{
     // attempt to exact bytes. Retrying must not reset the first start.
     pub(super) fn observe_submit(&mut self, payload: &[u8], epoch: u64) {
         if !timing::enabled() { return; }
-        let Some(index) = self.cursor.checked_sub(1).or_else(|| self.rows.len().checked_sub(1)) else { return };
+        let Some(index) = self.cursor.and_then(|i|i.checked_sub(1)) else { return };
         let Some(row) = self.rows.get(index).filter(|row| row.payload.as_slice() == payload) else { return };
         let sample = self.observations.entry(row.action).or_insert_with(|| Observation { epoch, ..Default::default() });
         if sample.epoch != epoch {
@@ -245,8 +262,9 @@ impl Worker{
     }
     pub(super) fn poll_credit(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<()>{
         if self.rows.is_empty(){return Ok(())}
-        self.credit_cursor%=self.rows.len();let(_,claim)=self.identity(&self.rows[self.credit_cursor].payload)?;
-        self.credit_cursor=(self.credit_cursor+1)%self.rows.len();
+        let index=self.next_index(Lane::Credit,self.credit_cursor,native,tip)?;
+        self.credit_cursor=Some(index+1);
+        let(_,claim)=self.identity(&self.rows[index].payload)?;
         let mut credit=None;
         timing::timed("court_credit_read_us", || native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
             if let Some(proof)=state.minimal_confirmed_credit(claim)?{credit=Some((proof.original_block(),proof.frame_bytes()?));}Ok(())
@@ -278,6 +296,17 @@ impl Drop for Worker {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn collector_resumes_after_exact_action_across_append_and_wrap() {
+        let h=Hash64::from_u64_word;
+        let rows=[4,1,3].map(|i|Pending{action:h(i),payload:vec![]});
+        assert_eq!(resume_index(&rows,None),0);
+        assert_eq!(resume_index(&rows,Some(h(12))),0);
+        let next=resume_index(&rows[..2],Some(h(1)));
+        assert_eq!(next%2,0);
+        assert_eq!(rows[next%rows.len()].action,h(3));
+    }
 
     fn queued_observation() -> Observation {
         let mut wait = timing::Wait::default();

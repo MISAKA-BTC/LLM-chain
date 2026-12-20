@@ -22,6 +22,8 @@ pub(super) enum Lane {
     Final,
     Job,
     Archive,
+    Collector,
+    Credit,
 }
 
 impl Lane {
@@ -34,6 +36,8 @@ impl Lane {
             Self::Final => "final",
             Self::Job => "job",
             Self::Archive => "archive",
+            Self::Collector => "collector",
+            Self::Credit => "credit",
         }
     }
     fn file(self) -> String {
