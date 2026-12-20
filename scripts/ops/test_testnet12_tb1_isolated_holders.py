@@ -165,6 +165,48 @@ class HolderTest(TestCase):
                 self.payer(dict(duty, terms=dict(duty['terms'], **{field:value})), coin)
 
 
+    def candidate(self, *, mutate=None, first=None, second=None, overrides=None):
+        from unittest.mock import patch
+        requests = self.prepare()
+        expected = requests[0]['initial_authority']
+        duties = {i: dict(kind='duty-keys', terms=t, signaturesVerified=True, authorityId=f'{i+1:02x}'*64)
+                  for i, t in requests.items()}
+        if mutate:
+            mutate(duties)
+        pin = dict(selected='tip', recovery='absent', preparation='absent', virtualDaa=141, daa=140, blue=282,
+                   matchingPeers=4, signingAuthorized=False, submitted=False)
+        anchor = dict(point='tip', anchor=self.proposal['stableAnchor'], parentFinalityPoint='root', stable=True)
+        native = dict(point='tip', assignment=expected, daa=140, candidateClock=[141, 283], lifecycleSlotClear=True,
+                      committedRoot='root')
+        with patch.object(h, 'observe_unspent', side_effect=[dict(pin, **(first or {})), dict(pin, **(second or {}))]), \
+                patch('paid_devnet_resume.read_view', return_value=anchor), \
+                patch.object(tb, 'review_selected_assignment', side_effect=[native]*3+[dict(native, **(overrides or {}))]):
+            return h.review_initial([object() for _ in range(4)], self.wire, self.before, self.after, self.previous,
+                                    self.materials, self.proposal, self.role, duties, ['misakadev:1'], 'misakadev:1')
+
+    def test_actual_candidate_may_cross_fence_but_does_not_grant_authority(self):
+        row = self.candidate()
+        self.assertEqual(row['native']['candidateClock'], [141, 283])
+        self.assertFalse(row['nativeAdmissionConfirmed'] or row['signingAuthorized'] or row['submitted'])
+
+    def test_no_clock_substitution_or_recovery_after_previous_use(self):
+        for cut in [dict(virtualDaa=140), dict(virtualDaa=157), dict(recovery='authorized'), dict(preparation='prepared')]:
+            with self.assertRaises(ValueError):
+                self.candidate(first=cut)
+
+    def test_drop_changed_ledger_unverified_or_disagreeing_candidate(self):
+        with self.assertRaises(ValueError):
+            self.candidate(mutate=lambda views: views[0].update(signaturesVerified=False))
+        with self.assertRaises(ValueError):
+            self.candidate(mutate=lambda views: views[0]['terms'].update(maximum_signed_bytes=1))
+        for final in [dict(selected='other'), dict(observerSessionsSha256='other')]:
+            with self.assertRaises(ValueError):
+                self.candidate(second=final)
+        for fields in [dict(committedRoot='other'), dict(lifecycleSlotClear=False), dict(candidateClock=[142, 283])]:
+            with self.assertRaises(ValueError):
+                self.candidate(overrides=fields)
+
+
 class PremineTest(TestCase):
     def setUp(self):
         owner = lambda i: bytes([i])*h.KEY_WIDTH

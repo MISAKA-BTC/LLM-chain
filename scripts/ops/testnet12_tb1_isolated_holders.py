@@ -1,7 +1,7 @@
 """Assemble four local v4 Holder requests from a pinned MSKPDV02 inspection.
 
-Only public keys enter this module. The caller must review the actual selected
-assignment, money and archive settings separately before enabling the Holder.
+Only public data enters this module. Native signature inspection, runtime
+funding and archive admission are separate checks. No private keys or signing.
 """
 from hashlib import blake2b, sha256
 import struct
@@ -260,7 +260,55 @@ def observe_unspent(peers, manifest, installed, addresses):
             'duplicate observer or different isolated selection')
         require(list(pool.map(pin, peers)) == [r[0] for r in rows], 'fleet changed after inspection')
     point, view, balance = rows[0]
-    return dict(matchingPeers=4, selected=point[2], virtualParents=point[3], virtualDaa=point[4],
+    # Preserve identity and import epochs across the entire preview, including
+    # a restart that returns to the same tip and parent set.
+    sessions = sha256(isolated.canonical([row[0][:2] for row in rows])).hexdigest()
+    return dict(matchingPeers=4, observerSessionsSha256=sessions, selected=point[2], virtualParents=point[3], virtualDaa=point[4],
                 daa=view['nowDaa'], blue=view['selectedTipBlueScore'], allocation=balance,
                 preparation=view['bootstrapPreparation']['state'], recovery=view['initialRecovery']['state'],
                 signingAuthorized=False, submitted=False)
+
+
+def review_initial(peers, manifest, before, installed, predecessor, materials, proposal, role_terms,
+                   duties, addresses, pay_address):
+    """Review a live candidate at four peers. No hypothetical clock or signing fallback."""
+    from concurrent.futures import ThreadPoolExecutor
+    from paid_devnet_resume import read_view
+
+    requests = prepare(manifest, before, installed, predecessor, materials, proposal, role_terms)
+    require(set(duties) == set(requests) and pay_address in addresses, 'different seats or funding address')
+    for i, request in requests.items():
+        inspection = duties[i]
+        require(inspection['kind'] == 'duty-keys' and inspection['signaturesVerified'] is True
+                and isolated.canonical(inspection['terms']) == isolated.canonical(request)
+                and any(tb.digest(inspection['authorityId'], 64)), 'unverified or different Holder mandate')
+    require(len({v['authorityId'] for v in duties.values()}) == 4, 'repeated Holder authority')
+    plan = manifest[PLAN_START:PLAN_START+PLAN_LEN]
+    body = tb.body_for(proposal, struct.unpack_from('<Q', plan, 64+4*KEY_WIDTH+48)[0],
+                       genesis=before['genesis'], predecessor=before['predecessorPlan'])
+    bindings = tb.paid_devnet_successor_key_bindings(proposal['seats'], [materials[i] for i in requests], before['genesis'])
+    packet = body + b''.join(tb.digest(row['keyCommitment'], 64) for row in bindings)
+    expected = tb.hash_bytes(tb.KEY_BOUND_RECOVERY_CONTEXT, packet).hex()
+    require(all(row['initial_authority'] == expected for row in requests.values()), 'different key-bound assignment')
+    first = observe_unspent(peers, manifest, installed, addresses)
+    require(first['recovery'] == first['preparation'] == 'absent', 'initial recovery is unavailable or already used')
+    require(proposal['validFromDaa'] <= tb.uint(first['virtualDaa']) < proposal['deadlineExclusiveDaa'],
+            'candidate outside the original admission interval')
+    tip = first['selected']
+
+    def review(peer):
+        anchor = read_view(peer, 'tb1-recovery-anchor', tip+'/'+proposal['stableAnchor'])
+        require(anchor['point'] == tip and anchor['anchor'] == proposal['stableAnchor']
+                and anchor['stable'] is True, 'recovery anchor not stable')
+        native = tb.review_selected_assignment(peer, packet, plan, b'', pay_address=pay_address,
+                                               network='devnet-1', genesis=before['genesis'])
+        require(native['point'] == tip and native['daa'] == first['daa'] and native['assignment'] == expected
+                and native['candidateClock'][0] == first['virtualDaa'] and native['candidateClock'][1] > first['blue']
+                and native['lifecycleSlotClear'] is True, 'different native recovery candidate')
+        return dict(anchor=anchor, native=native)
+
+    with ThreadPoolExecutor(4) as pool:
+        reviews = list(pool.map(review, peers))
+    require(all(review == reviews[0] for review in reviews)
+            and first == observe_unspent(peers, manifest, installed, addresses), 'candidate changed during review')
+    return dict(first, **reviews[0], status='UNSIGNED_ISOLATED_PREVIEW', nativeAdmissionConfirmed=False)
