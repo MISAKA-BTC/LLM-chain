@@ -4,6 +4,8 @@ use crate::{Hash64, config::params::Params, network::NetworkType, palw_model_pau
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::num::NonZeroU64;
 
+pub mod t12;
+
 #[derive(Clone, Copy, Debug, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
 pub struct ModelGovernanceProfile {
     pub activation_daa: u64,
@@ -122,7 +124,7 @@ impl Params {
     }
 
     pub fn model_rotation_profile_at(&self, daa: u64) -> Option<ModelGovernanceProfile> {
-        if self.autonomous_model_governance_at(daa) { return None; }
+        if self.restricted_model_authority_at(daa) { return None; }
         self.public_model_profile_at(daa)
     }
 

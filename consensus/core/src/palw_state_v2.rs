@@ -16298,6 +16298,9 @@ fn apply_palw_transition_v7_inner(
         Some(Qf1TerminalUpdate::Moe3Award(award)) => (Some(award), None),
         other => (None, other),
     };
+    if extras.t12_model_authority_cut.is_some_and(|cut| ctx.daa_score >= cut) {
+        common_admission::check_migrated_authority(private_qf1_court.as_ref())?;
+    }
     if extras.autonomous_genesis_models.is_some() {
         use crate::palw_tb1::mad2_admission::control::Action;
         let prohibited = match &private_qf1_court {
@@ -22166,6 +22169,8 @@ pub struct PalwTransitionExtrasV1 {
     /// taken under it. A public fence uses its own height, so a reservation bound
     /// before the fence stays on the ordinary exposure ledger.
     pub common_admission_from_daa: Option<u64>,
+    /// Prospective authority restriction on the existing Testnet12 registry.
+    pub t12_model_authority_cut: Option<u64>,
     /// Only an active, genesis-bound autonomous governance card supplies
     /// this immutable roster. Never sourced from a transaction or RPC.
     pub autonomous_genesis_models: Option<std::sync::Arc<Vec<(Hash64, Hash64)>>>,
