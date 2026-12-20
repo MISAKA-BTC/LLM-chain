@@ -61,6 +61,7 @@ impl PalwChainStateV2 {
         if lease.closed() || parent.daa_score>snapshot.original_deadline_daa
             || now.checked_add(snapshot.policy.randomness.certificate_end_ms).is_none_or(|n|n>=snapshot.original_deadline_ms)
             || !active_room(self,snapshot.policy.max_active_reviews)?
+            || !self.fast_review_owns_court(offer.id(),claim)?
             || !super::super::minimal_review_fee::claim_room(self,offer.id(),claim)? {return Ok(false)}
         // Fixed-width points and hash stand in only for lengths. Candidates,
         // execution facts and signed bytes have their actual Borsh lengths.

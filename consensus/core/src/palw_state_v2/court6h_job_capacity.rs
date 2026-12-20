@@ -1,6 +1,8 @@
 //! Prior funded job offers own their ms Court service before EXEC exists.
 //! Rekeying preserves the same allocation; no DAA reservation is reinterpreted.
 use super::*;
+#[path = "court6h_scope_review.rs"]
+mod scope_review;
 use crate::palw_fast_final600::offer::JobOfferV1;
 use crate::palw_state_v2::fast_jobs::JobPhaseV1;
 use crate::palw_tb1::winner_capacity::{ServiceVector, fast_court::FastCourtPolicyV1};
@@ -131,12 +133,20 @@ pub(in crate::palw_state_v2) fn check_job_capacity(
     let (count, used) = state.fast_court_reserved_service().map_err(bad)?;
     let (legacy, marker) = state.fast_court_legacy_service(daa).map_err(bad)?;
     let after = add_service(used, policy.per_turn).map_err(bad)?;
-    if marker
-        || count >= usize::from(policy.max_active_claims)
-        || !fits_service(after, policy.aggregate_per_interval)
-        || !fits_service(add_service(legacy, after).map_err(bad)?, native)
-    {
-        return Err(bad("prior Court capacity cannot preserve native legacy marker and resource promises"));
+    if marker { return Err(bad("legacy Court marker held; wait for selected release")); }
+    if count >= usize::from(policy.max_active_claims) {
+        return Err(bad(format!("Court phases full: used={count} limit={} need=1; wait for selected release",policy.max_active_claims)));
+    }
+    for (name, demand, limit) in [
+        ("Court interval",after,policy.aggregate_per_interval),
+        ("shared native service",add_service(legacy,after).map_err(bad)?,native),
+    ] {
+        if !fits_service(demand,limit) {
+            return Err(bad(format!("{name} shortage: compute={} transient={} verification={}; wait for selected release",
+                demand.compute_mass.saturating_sub(limit.compute_mass),
+                demand.transient_mass.saturating_sub(limit.transient_mass),
+                demand.verification_units.saturating_sub(limit.verification_units))));
+        }
     }
     state
         .check_winner_material_stock(
