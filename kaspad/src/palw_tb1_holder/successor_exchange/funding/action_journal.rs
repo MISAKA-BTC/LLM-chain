@@ -81,6 +81,36 @@ pub(in crate::palw_tb1_holder) fn sign_once(
     payer: &ml_dsa_87::MLDSA87KeyPair,
     reserve_sources: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Transaction> {
+    sign_checked(root, action, binding, legacy_name, legacy_reserved, prepared, payer, || Ok(()), reserve_sources)
+}
+
+/// The caller has already durably reserved the exact binding and inputs.
+/// A read-only check of the selected view may race a new tip. Run it before
+/// creating Intent, so a stale read cannot strand an unsigned reservation.
+/// Never use this path for callbacks which create legacy input locks.
+pub(in crate::palw_tb1_holder) fn sign_reserved(
+    root: &Path,
+    action: Hash64,
+    binding: &[u8],
+    legacy_name: &str,
+    prepared: &PreparedFeeCarrier,
+    payer: &ml_dsa_87::MLDSA87KeyPair,
+    check_view: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Transaction> {
+    sign_checked(root, action, binding, legacy_name, false, prepared, payer, check_view, || Ok(()))
+}
+
+fn sign_checked(
+    root: &Path,
+    action: Hash64,
+    binding: &[u8],
+    legacy_name: &str,
+    legacy_reserved: bool,
+    prepared: &PreparedFeeCarrier,
+    payer: &ml_dsa_87::MLDSA87KeyPair,
+    check_view: impl FnOnce() -> io::Result<()>,
+    reserve_sources: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Transaction> {
     let intent_name = format!("funded-action-{action}.intent");
     let signed_name = format!("funded-action-{action}.signed");
     let expected = digest(binding);
@@ -94,6 +124,7 @@ pub(in crate::palw_tb1_holder) fn sign_once(
         let tx = decode_signed(&signed, prepared)?;
         // Recheck the live source context and restore only reservation records
         // proven by the exact verified Signed bytes. This never invokes sign.
+        check_view()?;
         reserve_sources()?;
         return Ok(tx);
     }
@@ -110,6 +141,7 @@ pub(in crate::palw_tb1_holder) fn sign_once(
         }
         None
     };
+    check_view()?;
     super::super::retain_once(root, &intent_name, &expected)?;
     reserve_sources()?;
     let tx = match restored {
@@ -321,6 +353,29 @@ mod tests {
         }
         assert!(!group_ready(root, txs, u64::MAX).unwrap());
         assert_eq!(reserve_group(root, &[&tx], u64::MAX, 1).unwrap(), SendPermit::Exhausted);
+    }
+
+    #[test]
+    fn stale_reserved_view_retries_before_intent_and_never_replaces_signed_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (key, prepared) = fixture();
+        let action = Hash64::from_u64_word(7);
+        let intent = root.join(format!("funded-action-{action}.intent"));
+        let signed = root.join(format!("funded-action-{action}.signed"));
+        let submit = |live: bool| {
+            sign_reserved(root, action, b"binding", "role.borsh", &prepared, &key, || {
+                if live { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) }
+            })
+        };
+        assert_eq!(submit(false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!intent.exists() && !signed.exists() && !root.join("role.borsh").exists());
+        let tx = submit(true).unwrap();
+        assert_eq!(submit(false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(borsh::to_vec(&submit(true).unwrap()).unwrap(), borsh::to_vec(&tx).unwrap());
+        assert!(sign_reserved(root, action, b"other", "role.borsh", &prepared, &key, || panic!()).is_err());
+        std::fs::remove_file(signed).unwrap();
+        assert!(submit(true).unwrap_err().to_string().contains("SigningStateUncertain"));
     }
 
     #[test]

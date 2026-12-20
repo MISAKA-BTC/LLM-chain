@@ -161,8 +161,8 @@ impl Exchange {
         policy.reserve(&fees.journal, config, autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
             source_class, &prepared, tip, import, native.get_virtual_daa_score())?)?;
         clock.check(native)?;
-        let tx = action_journal::sign_once(&fees.journal, action, &binding, &format!("resident-duty-key-funded-{action}.borsh"),
-            false, &prepared, &fees.payer, || {
+        let tx = action_journal::sign_reserved(&fees.journal, action, &binding, &format!("resident-duty-key-funded-{action}.borsh"),
+            &prepared, &fees.payer, || {
                 handover_votes::current(native, tip, import)?;
                 if policy.has_continuation() {
                     policy.check_continuation_send(native.get_virtual_daa_score())?;
@@ -302,8 +302,8 @@ impl Exchange {
             policy.pin_role_input(&fees.journal, native, tip, import, action, point, entry.amount, purpose)?;
         }
         policy.reserve(&fees.journal, config, reservation)?;
-        let tx = action_journal::sign_once(&fees.journal, action, &binding, &format!("resident-role-funded-{action}.borsh"),
-            false, &prepared, &fees.payer, || {
+        let tx = action_journal::sign_reserved(&fees.journal, action, &binding, &format!("resident-role-funded-{action}.borsh"),
+            &prepared, &fees.payer, || {
                 handover_votes::current(native, tip, import)?;
                 if policy.has_continuation() {
                     policy.check_continuation_send(native.get_virtual_daa_score())?;

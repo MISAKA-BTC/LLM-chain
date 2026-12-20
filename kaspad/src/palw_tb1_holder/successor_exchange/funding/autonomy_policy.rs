@@ -867,8 +867,24 @@ mod tests {
         ).unwrap();
         let row = reservation(action, b"joint", &[(shared, entry)], SourceClass::SpendableNative,
             &prepared, ledger.get_sink(), 0, 10).unwrap();
-        policy.reserve(dir, &config, row).unwrap();
-        let tx = super::super::action_journal::sign_once(dir, action, b"joint", "split-test.borsh", false, &prepared, &key, || Ok(())).unwrap();
+        policy.reserve(dir, &config, row.clone()).unwrap();
+        let reserved = (policy.reserved_fees, policy.reserved_input, policy.signed_bytes);
+        let stale = super::super::action_journal::sign_reserved(dir, action, b"joint", "split-test.borsh", &prepared, &key,
+            || Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+        assert_eq!(stale.kind(), io::ErrorKind::WouldBlock);
+        drop(policy);
+        let mut policy = reopen();
+        assert_eq!(select(&mut policy, &ledger, false, next), None);
+        assert_eq!(select(&mut policy, &ledger, false, action), Some(shared));
+        let mut retry = row;
+        retry.admitted_daa = 11;
+        let mut changed = retry.clone();
+        changed.binding = digest(b"changed");
+        assert!(policy.reserve(dir, &config, changed).is_err());
+        policy.reserve(dir, &config, retry).unwrap();
+        assert_eq!(reserved, (policy.reserved_fees, policy.reserved_input, policy.signed_bytes));
+        let tx = super::super::action_journal::sign_reserved(dir, action, b"joint", "split-test.borsh", &prepared, &key,
+            || Ok(())).unwrap();
         drop(policy);
         let mut policy = reopen();
         // Unselected shared payment stays reserved. Its retry cannot consume the seat output.
