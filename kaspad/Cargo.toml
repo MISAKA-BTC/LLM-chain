@@ -165,3 +165,7 @@ required-features = ["private-integration-clock"]
 [[example]]
 name = "tb1-ready-fixture"
 required-features = ["private-integration-clock"]
+
+[[example]]
+name = "tb1-isolated-split"
+required-features = ["private-integration-clock"]
