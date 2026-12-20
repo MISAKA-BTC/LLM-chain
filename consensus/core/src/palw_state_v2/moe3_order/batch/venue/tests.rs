@@ -118,10 +118,11 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
             serde_json::json!({"key":k,"owner":v.payload,"sompi":v.amount,"scheduled":i<PALW_V2_MAX_PAYOUTS_PER_BLOCK})
         }).collect();
         snap["payouts"] = serde_json::json!(queue);
+        let wallets = [a, s].map(|owner| {
+            (owner, state.moe3_wallet_atoms(model, owner).to_string(), state.moe3_next_nonce(model, owner).unwrap().to_string())
+        });
         serde_json::json!({"auction":snap,"market":state.listing_status(model).unwrap(),
-            "block":ctx(n).block,"daa":n,"root":state.state_root(),
-            "wallets":[a,s].map(|owner| (owner, state.moe3_wallet_atoms(model, owner).to_string(),
-                state.moe3_next_nonce(model, owner).unwrap().to_string()))})
+            "block":ctx(n).block,"daa":n,"root":state.state_root(),"wallets":wallets})
     };
     let opening = image(&b.state, 15);
     let split = b.entries.len();
