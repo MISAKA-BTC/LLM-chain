@@ -5403,3 +5403,17 @@ d0fa82bec0266406683de81899108f5b1370a4de、Mac session2/first-core-06。checkout
 |6|MDC-24・Slash|発行枠・旧49/51互換を調査|
 |7|市場|オークション・CLOB・資産予約の接続を調査|
 |8|Falcon|次の空き枠。UTXOはML-DSA-87を維持|
+
+### 次回候補 fdbe210ed4 の統合記録
+親の第1候補 d153a6f22a とは別checkout。下記の到達点は部分実装の範囲。全行で⑤作業ブランチ取込済み、④Rust回帰と⑥⑦未達。git diff --check 合格。公開適用は試験後に判断する。
+
+|担当|取り込んだ末尾|接続と残件・試験|
+|---|---|---|
+|1|c55ad0999b|事前検査のみ。公開時計・期限切れ復旧・6世代実動待ち|
+|2|42c5b45415|v1/v2再検査、巡回64件。署名直前障害、独立原資の未決着継続を確認|
+|3|1f430da86f|G14/Final同一tip再照合、資料2件取得。予備条件・中継授権を要確認|
+|4|b96e288147|事前検査128件窓。直列とエラー順・root・会計の照合待ち|
+|5|ad2dfa6b35|旧契約を維持する将来境界。autonomous_t12、mad2、moe3、common_admission、history_read_tests。初回登録・既債務・役務と前版pinが必要|
+|6|823663cb03|②移行会計とFinder40。mdc24、court_recovery_binds_individual_lots_and_rounds_across_sources。認証済30日履歴・契約別選択・発行全経路未接続|
+|7|ea8f41ce47|③隔離v6板復元。moe3_order::batch::venue、auction、resources。開設点・乱数源・性能測定が必要|
+|8|9b8e58537b|③WASM/RPC/署名前検査。falcon_reader_rejects_an_unapproved_testnet_override、registered_call_cutover_and_external_verification、wasm/tests/t12-falcon.cjs。移行台帳・承認descriptor・追加単価未確定|
