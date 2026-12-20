@@ -199,12 +199,37 @@ def replay_switch(cmd, opening, closing):
     """Re-read retained v6 market and order rows against the actual committing headers."""
     if opening["stage"] != "listing":
         return
+    for image in (opening, closing):
+        replay_at_header(cmd, image["observations"][0])
+
+
+def replay_at_header(cmd, saved):
     from auction_round import canonical
     prefix = cmd[:cmd.index("--round")]
-    for image in (opening, closing):
-        saved = image["observations"][0]
-        pin = hash64(saved["order"]["committedBy"])
-        model = hash64(saved["market"]["auction"]["model"])
-        for key, query in (("order", cmd), ("market", [*prefix, "--model", model])):
-            view = json.loads(subprocess.check_output([*query, "--commitment-block", pin], timeout=60))
-            require(canonical(view) == canonical(saved[key]), "retained switch differs from authenticated "+key)
+    pin = hash64(saved["order"]["committedBy"])
+    model = hash64(saved["market"]["auction"]["model"])
+    for key, query in (("order", cmd), ("market", [*prefix, "--model", model])):
+        view = json.loads(subprocess.check_output([*query, "--commitment-block", pin], timeout=60))
+        require(canonical(view) == canonical(saved[key]), "retained switch differs from authenticated "+key)
+
+
+def replay_stage(conn, cmd, args, start, identity, pair):
+    """Reopen the same committed parent, even if the tip or node identities have advanced."""
+    from palw_devnet_spent import pinned_carriage
+    from palw_fleet_pin import selected
+    row = args.retained
+    view = row["order"]
+    pin = hash64(view["committedBy"])
+    header = selected(conn, pin)
+    require(header["parent"] == view["selected"] and start[2:] == (row["genesis"], view["paramsId"]),
+            "retained market is not on this selected branch")
+    query = [*cmd, "--round"]
+    for key in args.order:
+        query.extend(["--order", hash64(key)])
+    replay_at_header(query, row)
+    data = pinned_carriage(conn, pin)
+    require(data["parent"] == header["parent"] and data["root"] == view["root"],
+            "reconstructed parent differs from market snapshot")
+    require(selected(conn, pin) == header and read_generation(conn)[0][3:] == start[0][3:]
+            and conn.call("getInfo")["p2pId"] == identity, "selection, import or peer changed during reread")
+    return dict(peer=identity, ports=pair, checkpoint=dict(header=header, carriage=data))

@@ -92,6 +92,53 @@ class Stage(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(rows)
 
+    def test_history_replay_checks_pinned_carriage_and_can_change_peer_ids(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from auction_four import retained_stage, replay_result
+        from auction_stage import replay_stage
+
+        genesis, params, model = h(9), self.report["paramsId"], h(1)
+        rows = [dict(peer=f"old-{i}", genesis=genesis, order=self.report, market=self.quote,
+                     position=self.positions) for i in range(4)]
+        image = compare(rows)
+        args = SimpleNamespace(genesis=genesis, params=params, stage_model=model, order=list(self.orders))
+        args.retained = retained_stage(image, genesis, params, model, args.order)
+        for field, value in (("stage", "listing"), ("genesis", h(30))):
+            with self.assertRaises(ValueError):
+                retained_stage(dict(image, **{field:value}), genesis, params, model, args.order)
+        changed = deepcopy(image)
+        changed["observations"][2] = dict(rows[2], order=dict(self.report, root=h(99)))
+        with self.assertRaises(ValueError):
+            retained_stage(changed, genesis, params, model, args.order)
+
+        stamp = (h(90), h(6), 130, genesis, params, 3)
+        start = (stamp, h(90), genesis, params)
+        header = dict(parent=h(21), block=h(22))
+        receipt = dict(parent=h(21), root=h(12), bytes=1, sha256="0"*64)
+        def replay(i, *, selected=header, end=stamp, data=receipt, quote=None):
+            rpc = Mock()
+            rpc.call.return_value = dict(p2pId=f"new-{i}")
+            with patch("palw_fleet_pin.selected", side_effect=[header, selected]), \
+                 patch("palw_devnet_spent.pinned_carriage", return_value=data), \
+                 patch("auction_stage.read_generation", return_value=(end, h(91), genesis, params)), \
+                 patch("auction_stage.subprocess.check_output",
+                       side_effect=map(json.dumps, (self.report, quote or self.quote))) as cli:
+                result = replay_stage(rpc, ["cli", "auction-status"], args, start, f"new-{i}", [2*i+1, 2*i+2])
+                for call in cli.call_args_list:
+                    self.assertEqual(call.args[0][-2:], ["--commitment-block", h(22)])
+                return result
+        restored = [replay(i) for i in range(4)]
+        self.assertEqual(replay_result(restored, args)["stage"], "replay")
+        for scenario in (dict(selected=dict(header, parent=h(20))), dict(end=stamp[:-1]+(4,)),
+                         dict(data=dict(receipt, root=h(44))), dict(quote=dict(self.quote, daa=111))):
+            with self.assertRaises(ValueError):
+                replay(0, **scenario)
+        for fourth in [restored[0], replay(3, data=dict(receipt, sha256="1"*64))]:
+            with self.assertRaises(ValueError):
+                replay_result(restored[:3]+[fourth], args)
+
     def test_named_orders_and_market_use_identical_witness(self):
         import auction_four as probe
         import auction_stage as stage

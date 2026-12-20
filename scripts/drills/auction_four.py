@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from auction_stage import collect_stage
+from auction_stage import collect_stage, check_stage, replay_stage
 from auction_round import canonical, verify_capture, verify_pair
 from auction_payments import verify_payments
 from auction_mdc import trial, verify_credit
@@ -93,6 +93,8 @@ def collect(args, pair):
                 require(all(not s.startswith("-") for s in values), "invalid parameter")
                 cmd.extend(["--"+name.replace("_", "-"), *values])
         cmd.extend(["palw", "auction-status"])
+        if isinstance(getattr(args, "retained", None), dict):
+            return replay_stage(conn, cmd, args, start, identity, pair)
         if isinstance(getattr(args,"stage_model",None),str):
             return collect_stage(conn,cmd,args,start,identity,pair,committed_snapshot)
         multiple = isinstance(args.order, list)
@@ -164,6 +166,27 @@ def compare(rows):
     return result
 
 
+def retained_stage(image, genesis, params, model, orders):
+    rows = image["observations"]
+    prior = compare(rows)
+    require(prior.get("stage") in ("listing", "continuous") and prior["stage"] == image["stage"]
+            and image["genesis"] == prior["genesis"] == genesis, "wrong retained listing or chain")
+    saved = rows[0]
+    view = saved["order"]
+    require(view["paramsId"] == params and view["selected"] != view["committedBy"], "wrong retained profile or header")
+    check_stage(model, orders, view, saved["market"], saved["position"])
+    return saved
+
+
+def replay_result(rows, args):
+    require(len(rows) == 4 and len({r["peer"] for r in rows if r["peer"]}) == 4
+            and len({canonical(r["checkpoint"]) for r in rows}) == 1, "different peers or reconstructed market state")
+    return dict(stage="replay", genesis=args.genesis, params=args.params, model=args.stage_model,
+                orders=args.order, observations=rows,
+                scope="selected header, full parent carriage, named orders, reservations, queue and market. "
+                      "No assertion of process restart, live balances or settlement")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cli", type=Path, required=True)
@@ -186,7 +209,13 @@ def main():
     previous = p.add_mutually_exclusive_group()
     previous.add_argument("--verify-listing", type=Path, help="audit the immediate close of a saved --stage-model auction")
     previous.add_argument("--verify-switch", type=Path, help="audit the first continuous parent against a saved --stage-model round 40")
+    previous.add_argument("--replay-stage", type=Path,
+                          help="reread a saved v6 --stage-model witness after restart or branch change")
     args = p.parse_args()
+    if args.replay_stage:
+        require(args.stage_model, "historical replay requires --stage-model")
+        args.retained = retained_stage(json.loads(args.replay_stage.read_text()), args.genesis,
+                                       args.params, args.stage_model, args.order)
     if args.verify_listing or args.verify_switch:
         require(args.stage_model, "listing replay requires --stage-model")
         args.opening = json.loads((args.verify_listing or args.verify_switch).read_text())
@@ -223,7 +252,9 @@ def main():
     require(len(args.peer)==4 and len(ports)==8 and all(0<v<65536 for v in ports), "invalid peer ports")
     with ThreadPoolExecutor(max_workers=4) as pool:
         rows = list(pool.map(lambda pair: collect(args, pair),args.peer))
-    if args.verify_credit:
+    if args.replay_stage:
+        result = replay_result(rows, args)
+    elif args.verify_credit:
         require(len({r["peer"] for r in rows}) == 4 and len({canonical(r["credit"]) for r in rows}) == 1,
                 "inconsistent credit observations")
         result = dict(stage="credit", genesis=args.genesis, observations=rows,
