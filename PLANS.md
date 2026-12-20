@@ -5290,3 +5290,20 @@ S2の隔離DAA 142でTB1初回復旧、DAA 143〜146で4席の鍵登録を選択
 S2の8台運転は実行番号 `1797766923776536000`。初期4席の3用途のVSS交換、Blue 466のPANEL Ready 16件を8台で照合。Blue 480で第1世代の途中。日程導出、未採用・取消・再編後の解放、6世代の連続性をこの部分結果で合格にしない。公開20:51 JSTは4台一致、選択DAA 33,056、Blue 132,911。新しいFenceと公開復旧は未実施。
 
 S2の同一会期で共同ReadyをBlue 627に収録、628で受理。8台の選択履歴と費用の[照合結果](docs/maintenance/testnet12-final-sessions.md)を記録。公開21:02 JSTはDAA 33,061、Blue 132,921で4台一致。配賦33,520まで459。公開更新・初回復旧なし。次の一括ビルドでは `2ae5f6e78c` の署名直前検査を含める。kaspadのaction_journal、split_role、continuation、常駐費用の回帰とkaspa-consensusのEVM再編復元試験を優先する。新候補の実走では今回と別の初回台帳を使い、会期間の成績は合算しない。
+
+## MainnetのPALW自律運転（2026-12-20）
+
+専用ブランチ `codex/mainnet-palw-liveness`。設計 `8381efd577` と先行並列化・TB1 `bfcde64025` を `e4d1d150b6` に統合。[原則](docs/PRINCIPLES.md#palw-independence)、[指示書](docs/maintenance/mainnet-palw-liveness-codex.md)、[受入条件](docs/rfc/0020-devnet-release-and-migration.md#palw-liveness) を使う。単独実装。公開Testnetの署名・VPS・資産・稼働DBを使わず、旧契約を元のprofileで検証する。
+
+| 対象 | 実装入口と権限・入力 | 共有状態・原期限・停止と復元 | 判定と必要な試験 |
+|---|---|---|---|
+| BFT境界 | mad2_profile、common_admission、mad2_rotation、utxo_validation、private_tb1_close。Genesisの版、署名、定足数 | 追加・停止以外は新規決議を拒否。旧認可、停止、対立証拠、MOE3の既存権利と未設定5%を選択履歴で管理 | 調査中。無委員、全席停止、plan失効、権限外票、既存停止 |
+| 7 初回枠 | first_lead、budget fold、preflight、producer。会計期・市場順・全モデル履歴 | 両予算を同時に拘束。失効・既消費は再取得不可。欠落時は導入保留、undoで復元 | 未達。実設定の境界・同時配賦・期替わり・旧予約 |
+| 5 期限 | EXEC受付、実行profile、検証と搬送の上界 | 依存区間と競合を積算、BlueとDAAを分離。期限不足は新規分だけ拒否 | 未達。最遅点前後、最大入力、予備、遅延 |
+| 3 資源 | palw_state_v2、未決着索引、Claim別予約 | 検証・保管・搬送・担保を終端別に解放。未決件数とCourt責任を保持、再編で再予約 | 未達。上限下の既存終端、重複解放、復元 |
+| 1 TB1 | successor_exchange、前任署名・唯一の割当と復旧枠 | 失効・相反・定足数不足は停止。原署名と開始記録の再照合 | 未達。初回後の担当断、6世代と第7準備 |
+| 6 通信 | TB1、PANEL、G14の既存gatewayと送信記録 | 独立先の待機を分離し、総予算とキュー上限を維持。再送は保存済み原本 | 未達。低速先を含む同一入力でCPU・RSS・通信・DB・p95/p99・期限・残件を比較 |
+| 2 G14 | 抽選、原契約、正規席と予備順位、資料・責任lot | 無応答の確定時だけ交代。棄権・検閲評価。不一致・欠落は別終端、受理は一度 | 未達。区間境界、遅着、全席停止、再編。人数と期間は未確定 |
+| 4 Final | selected_replay::follow_final、permits_early_paid_final、通常worker | 同一原本を許可済み経路で搬送。通知・反証・事後Court・支払いを原契約で照合 | 未達。署名前後の停止・同時反証・枝変更・二重提出 |
+
+各試験を固定版で集約する。隔離4台以上で委員状況3通りの各履歴につき、Jobから完全再実行、Final、自然受賞、成熟、支払い、後続Job、再起動・再編・Pruned IBDのrootと資産を照合する。未確定値、未測定、旧環境の成功を新規則の合格に数えない。
