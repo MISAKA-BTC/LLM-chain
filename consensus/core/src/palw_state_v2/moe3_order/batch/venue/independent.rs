@@ -3,6 +3,9 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+// The v6 trial admits 64 orders across all markets. Keep small batches
+// serial while allowing its half-full and full cases to exercise both lanes.
+const PARALLEL_ROWS: usize = 32;
 static BUSY: AtomicBool = AtomicBool::new(false);
 struct Permit;
 impl Drop for Permit {
@@ -18,7 +21,7 @@ pub(super) fn rebuild<T: Sync, U: Send>(
 ) -> ResultV<BTreeMap<Hash64, U>> {
     let parallel = !cfg!(target_arch = "wasm32")
         && inputs.len() >= 2
-        && count >= 128
+        && count >= PARALLEL_ROWS
         && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2)
         && BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok();
     let _permit = parallel.then(|| Permit);
@@ -113,10 +116,10 @@ mod tests {
     #[test]
     fn fifo_and_rejection_match_serial_across_uneven_shards() {
         let h = Hash64::from_u64_word;
-        let rules = Rules { max_orders: 128, max_lots: 500, max_tick: 100, lot_atoms: 1 };
+        let rules = Rules { max_orders: 64, max_lots: 100, max_tick: 100, lot_atoms: 1 };
         let mut rows = BTreeMap::new();
         for model in 1..=5 {
-            let orders = (1..=model * 8)
+            let orders = (1..=model * 4)
                 .rev()
                 .map(|n| {
                     let order = Limit { owner: h(n), side: Direction::Sell, lots: 1, tick: 50, expires_ms: 900, max_fee: 1000 };
@@ -125,8 +128,11 @@ mod tests {
                 .collect::<Vec<_>>();
             rows.insert(h(model), orders);
         }
-        let build = |_, orders: &Vec<_>| Clob::restore(rules, Creator::Genesis, 40, orders.iter().copied()).ok();
+        let build = |_, orders: &Vec<_>| Clob::restore(rules, Creator::Genesis, 20, orders.iter().copied()).ok();
+        let count = rows.values().map(Vec::len).sum::<usize>();
+        assert!((PARALLEL_ROWS..=rules.max_orders as usize).contains(&count));
         let serial = partition(&rows, false, build).unwrap();
+        assert_eq!(serial, rebuild(&rows, count, build).unwrap());
         assert_eq!(serial, partition(&rows, true, build).unwrap());
         rows.get_mut(&h(2)).unwrap()[0].1.priority = 1;
         assert!(partition(&rows, false, build).is_none());
