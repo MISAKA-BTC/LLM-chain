@@ -298,3 +298,59 @@ def review_removed_joint(selected, virtual_daa, original_block, transaction_id, 
     return dict(selected=selected, parents=parents, matchingPeers=4, jointReceipt=False, acceptedCount=accepted,
                 inputPresent=coins[0]['present'], changePresent=coins[1]['present'], resendAuthorized=False,
                 phase='PaymentWithoutJointReceipt' if accepted or coins[1]['present'] else 'AcceptanceUnknown')
+
+
+def inspect_first_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa):
+    """Check the first fresh v4 joint payment against previously verified signed plans.
+
+    The caller pins the index, checks native readiness and excludes other pending
+    spends. Only original shared roots are expected before the first joint payment.
+    Existing retries must be checked against their original reservation separately.
+    """
+    assignment = generation['assignment']
+    require(installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
+            and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
+            and installed['tb1Generation']['rules']['genesis'] == installed['genesis']
+            and tb.uint(generation['generation']) == 1 and tb.uint(generation['keysRegistered']) == 4
+            and generation['stage'] == 'AwaitingRoleFreeze' and any(tb.digest(assignment, 64))
+            and transaction['subnetworkId'] == '4b'+'00'*19
+            and transaction['payload'] == b'TB1JRD02'.hex()+assignment
+            and len(transaction['inputs']) == len(transaction['outputs']) == 1, 'wrong private joint packet')
+    rounds = [proposal['rounds'][p] for p in ('EXEC', 'PANEL')]
+    elapsed = tb.uint(parent_blue)-max(tb.uint(r['vssAndFreezeBlue'][4]) for r in rounds)
+    require(elapsed >= 0 and parent_blue+1 < tb.uint(rounds[0]['vssAndFreezeBlue'][5])
+            and tb.uint(virtual_daa) < min(tb.uint(r['releaseFromDaa']) for r in rounds),
+            'outside joint payment window')
+    seats = proposal['seats']
+    require(len(seats) == len({tb.uint(s['index']) for s in seats}) == 4
+            and all(s['transactionId'] == installed['premineTxid'] and s['index'] < 8 for s in seats),
+            'unexpected joint roster')
+    bond = seats[elapsed % 4]['index']
+    plan, terms = plans[bond]
+    row = plan['entries']
+    require(len(row) == 1 and row[0]['packet'] == 'isolated-role-split-v4.packet'
+            and row[0]['outpoint'] == 'ordinary-policy' and terms['version'] == 1
+            and terms['genesis'] == plan['genesis'] == installed['genesis']
+            and terms['consensus_params'] == installed['consensusParamsId']
+            and terms['consensus_schedule'] == installed['consensusScheduleId']
+            and terms['payer'] == terms['change_recipient'] and terms['service_income'] is None
+            and tb.uint(terms['not_before_daa']) <= virtual_daa < tb.uint(terms['expires_daa']),
+            'wrong split authority')
+    roots = terms['authorized_sources']
+    require(2 <= len(roots) <= 64, 'invalid split width')
+    txid = roots[0]['transactionId']
+    source = transaction['inputs'][0]['previousOutpoint']
+    slot = tb.uint(source['index'], 32)
+    require(any(tb.digest(txid, 64)) and txid != installed['premineTxid']
+            and roots == [dict(transactionId=txid, index=i) for i in range(len(roots))]
+            and 0 < slot < len(roots) and source == roots[slot], 'not the scheduled shared input')
+    matches = [r['utxoEntry'] for r in selected_rows if r['outpoint'] == source]
+    require(len(matches) == 1, 'missing or duplicate shared input')
+    coin, output = matches[0], transaction['outputs'][0]
+    fee = tb.uint(coin['amount'])-tb.uint(output['value'])
+    require(coin['isCoinbase'] is False and 0 < tb.uint(coin['blockDaaScore']) <= virtual_daa
+            and output['scriptPublicKey'] == coin['scriptPublicKey'] == '000076c440'+terms['payer']+'88a6'
+            and output['value'] > 0 and 0 < fee <= min(tb.uint(plan['maximum_fee_sompi']),
+                                                      tb.uint(terms['maximum_fee_per_action_sompi'])),
+            'wrong shared input or change')
+    return dict(bond=bond, seat=elapsed % 4, source=source, feeSompi=fee, changeSompi=output['value'])

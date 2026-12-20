@@ -48,6 +48,45 @@ class PublicationTest(TestCase):
             with patch.dict(obj, changes), self.assertRaises(ValueError):
                 self.check()
 
+    def test_first_split_joint_uses_only_scheduled_shared_roots(self):
+        from testnet12_tb1_isolated_publication import inspect_first_split_joint
+        self.installed.update(consensusParamsId='12'*32, consensusScheduleId='23'*32)
+        self.proposal['rounds']['EXEC']['vssAndFreezeBlue'] = [490, 554, 578, 602, 626, 642]
+        plans, rows = {}, []
+        for i in range(4):
+            payer = f'{50+i:02x}'*64
+            roots = [dict(transactionId=f'{90+i:02x}'*64, index=k) for k in range(3)]
+            plan = dict(entries=[dict(packet='isolated-role-split-v4.packet', outpoint='ordinary-policy')],
+                        genesis='11'*64, maximum_fee_sompi=100)
+            terms = dict(genesis='11'*64, consensus_params='12'*32, consensus_schedule='23'*32, version=1,
+                         payer=payer, change_recipient=payer, service_income=None, not_before_daa=140,
+                         expires_daa=400, authorized_sources=roots, maximum_fee_per_action_sompi=100)
+            plans[i] = plan, terms
+            for root in roots:
+                rows.append(dict(outpoint=root, utxoEntry=dict(amount=10000, blockDaaScore=42, isCoinbase=False,
+                                                               scriptPublicKey='000076c440'+payer+'88a6')))
+        tx = self.tx
+        tx['payload'] = b'TB1JRD02'.hex()+self.generation['assignment']
+        tx['inputs'][0]['previousOutpoint'] = rows[-1]['outpoint']
+        tx['outputs'][0]['scriptPublicKey'] = rows[-1]['utxoEntry']['scriptPublicKey']
+
+        def check(blue=626, daa=313):
+            return inspect_first_split_joint(self.installed, self.generation, self.proposal, tx, plans, rows, blue, daa)
+
+        self.assertEqual(check()['bond'], 3)
+        self.assertEqual(check(630)['feeSompi'], 100)
+        for blue, daa in [(625, 313), (627, 313), (626, 321), (642, 319)]:
+            with self.assertRaises(ValueError):
+                check(blue, daa)
+        for obj, args in [(tx['inputs'][0], dict(previousOutpoint=rows[-3]['outpoint'])),
+                          (plans[3][1], dict(expires_daa=313)), (tx['outputs'][0], dict(value=9899)),
+                          (tx, dict(payload='00')), (rows[-1]['utxoEntry'], dict(isCoinbase=True))]:
+            with patch.dict(obj, args), self.assertRaises(ValueError):
+                check()
+        rows.append(rows[-1])
+        with self.assertRaises(ValueError):
+            check()
+
     def test_recount_per_dealer_before_counting_the_quorum(self):
         from testnet12_tb1_isolated_publication import check_ready_cut
         from copy import deepcopy
