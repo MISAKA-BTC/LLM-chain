@@ -460,5 +460,96 @@
       "compressed": 67697239,
       "sha256": "0106ab47449671a4cee872efab21c81fe06206aaf3d5878c3466eb5226f0bcd7"
     }
-  ]
+  ],
+  "isolatedAdmission": {
+    "blue": 293,
+    "daa": 146,
+    "feesSompi": {
+      "bond-0": 652062,
+      "bond-1": 652062,
+      "bond-2": 652062,
+      "bond-3": 652062,
+      "recovery": 554025,
+      "split-0": 1000000,
+      "split-1": 1000000,
+      "split-2": 1000000,
+      "split-3": 1000000
+    },
+    "indexedSompi": 999999999999283774,
+    "keys": 4,
+    "payments": 9,
+    "peers": 4,
+    "selected": "3cbf8f66ea443a0fb6c26c4cef559761163b087b9990f00933958f8f0dfa5460d03b274f2e8a6b00883d31be945694801a22068e5e147184eb45378a082cdc1e",
+    "totalSompi": 999999999992837727,
+    "workerCoinbaseSompi": {
+      "bond-0": 586856,
+      "bond-1": 586856,
+      "bond-2": 586856,
+      "bond-3": 586856,
+      "recovery": 498623,
+      "split-0": 900000,
+      "split-1": 900000,
+      "split-2": 900000,
+      "split-3": 900000
+    },
+    "workers": [
+      498623,
+      586856,
+      586856,
+      586856,
+      586856
+    ],
+    "matchingPeers": 4,
+    "checkedFeeSources": 69,
+    "status": "UNSIGNED_ISOLATED_PREVIEW",
+    "previewDaa": 141,
+    "previewBlue": 283,
+    "candidateClock": [
+      141,
+      284
+    ],
+    "recovery": "authorized",
+    "stages": [
+      {
+        "name": "recovery",
+        "txid": "0a4ca14bbebcbc47c31ec3d5a8eedfdfebbf7ec7867bc3336d04e73b4ceedbd4e4875792a39ae6ab57e31528f949e882d74e7fb590b1011ffc9dff57577fc1e0",
+        "blue": 284,
+        "acceptance": "6f8bff86e8ca1e5844d65d2b3dc230f727a1ced885dcc5b69f1a352d401706823748cd16859a34b16bb0a4c5bdd774c8e081f52cff47ab3dfffdb9457e4340b1",
+        "daa": 142,
+        "rewardDaa": 142
+      },
+      {
+        "name": "bond-3",
+        "txid": "3cae6d316415e2278cc5402b80b2796356eba0650c9d704d1ccf301e8c22ff04b587c3ecfdafae601bdd7bf9c42e819b4a93dddbad869a98510f640929340671",
+        "blue": 286,
+        "acceptance": "93c75ec84ba130e652d4a5331edcdda5681506dabcde7e45cb28c8aabe2d21c66ab8627c8b09700e16a16314a93ca1be33ffdace333b90651a1e64f097fea251",
+        "daa": 143,
+        "rewardDaa": 143
+      },
+      {
+        "name": "bond-2",
+        "txid": "2addc8b31d143744bee9b3403bddc95dd93e625268c017ec2f6ccb99390bdf46c06530b8d76c385f11afb7158e745ca1ee0d78e0a7630509494a907d1a53d50f",
+        "blue": 288,
+        "acceptance": "bd89a52ee27a42a22746a678e4ea6818e587c4945d61298e1b1342fdb9052ab3c531b8d187b314449d91d51751ff7bc7c1e8ea0b84bb5c1ea20ed43d639fc2bd",
+        "daa": 144,
+        "rewardDaa": 144
+      },
+      {
+        "name": "bond-1",
+        "txid": "cdc148296bdb3e2ded4a75c86d41ab3ad0d39d191ae1938f5224b1b2c271b98d378e6f693e4cd723b07b8b43224492d496163d22f3bc88bc2556969463c98ed2",
+        "blue": 290,
+        "acceptance": "22ff720f9c4dd76a7ab2e29d8b5d6fd9e886733b414eae39976b81f98cb7bca4de50b0825d8014d7817995fe425ca080b1d1572d49257261c8c80a4e022200c8",
+        "daa": 145,
+        "rewardDaa": 145
+      },
+      {
+        "name": "bond-0",
+        "txid": "61ba24706af600921c8ad4fa32b942adcdf412a9c754d0fbcb207f67349eca0bac685e6cd942b26e9a36a92c49c3c66d8fcfc2a3805c0a47d7b9765f11a1bb7a",
+        "blue": 292,
+        "acceptance": "3cbf8f66ea443a0fb6c26c4cef559761163b087b9990f00933958f8f0dfa5460d03b274f2e8a6b00883d31be945694801a22068e5e147184eb45378a082cdc1e",
+        "daa": 146,
+        "rewardDaa": 146
+      }
+    ]
+  }
 }
