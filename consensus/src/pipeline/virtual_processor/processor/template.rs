@@ -511,6 +511,30 @@ impl VirtualStateProcessor {
         let mut provisional_market = self.market_template_window_v1(&warm_virtual);
         let pruning = self.template_parent_pruning_guard_v1();
         self.seed_template_sink_reader_v1(&warm_virtual, &prepared).map_err(template_parent_fault_v1)?;
+        // Pin the paid-action scan to the same immutable virtual generation
+        // as selection. Do not read historical stores under virtual_read.
+        let unpaid_joint = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
+            use kaspa_consensus_core::palw_tb1::vss_public::{joint_fee, successor_ready::CommonVssEpoch};
+            let daa = warm_virtual.daa_score;
+            if !self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
+                || warm_virtual.parents.as_slice() != [*tip] {
+                return None;
+            }
+            let epoch = CommonVssEpoch::from_state(state).ok()??;
+            let [exec, panel, _] = &epoch.plan.rounds;
+            let ready = exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4]);
+            let blue = warm_virtual.ghostdag_data.blue_score;
+            if blue <= ready || blue >= exec.vss_and_freeze_blue[5] || daa >= exec.release_from_daa
+                || state.tb1_common_joint_ready(epoch.assignment).ok()?.is_some() {
+                return None;
+            }
+            joint_fee::history_unpaid(*tip, epoch.assignment, ready,
+                |id| self.headers_store.get_blue_score(id).map_err(std::io::Error::other),
+                |id| self.ghostdag_store.get_selected_parent(id).map_err(std::io::Error::other),
+                |id| self.acceptance_data_store.get(id).map_err(std::io::Error::other),
+                |id| self.block_transactions_store.get(id).map_err(std::io::Error::other),
+            ).ok()?.then_some(epoch.assignment)
+        });
         let virtual_read = self.virtual_stores.read();
         let virtual_state = virtual_read.state.get().unwrap();
         if !Arc::ptr_eq(&warm_virtual, &virtual_state) {
@@ -955,7 +979,7 @@ impl VirtualStateProcessor {
                 Ok(fee) => {
                     let primary = primary_tx(tx);
                     if !original_packet_permits(tx) || !exec_packet_permits(tx) || exec_waiting(tx) || (booked_reply.is_none() && hold_court(tx, defer_court_now))
-                        || role_selection.deferred_at(tx, role_parent)
+                        || role_selection.deferred_at(tx, role_parent, unpaid_joint)
                         || role_selection.conflicts(tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                         || (primary && primary_kept && !(paid_primary_kept && paid_primary(tx)))
                         || booked_reply.is_some_and(|pair| pair.conflicts(tx, primary)) {
@@ -1040,7 +1064,7 @@ impl VirtualStateProcessor {
                     Ok(fee) => {
                         let primary = primary_tx(&tx);
                         if !original_packet_permits(&tx) || !exec_packet_permits(&tx) || exec_waiting(&tx) || (booked_reply.is_none() && hold_court(&tx, defer_court_refill))
-                            || role_selection.deferred_at(&tx, role_parent)
+                            || role_selection.deferred_at(&tx, role_parent, unpaid_joint)
                             || role_selection.conflicts(&tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                             || (primary && primary_kept && !(paid_primary_kept && paid_primary(&tx)))
                             || booked_reply.is_some_and(|pair| pair.conflicts(&tx, primary)) {

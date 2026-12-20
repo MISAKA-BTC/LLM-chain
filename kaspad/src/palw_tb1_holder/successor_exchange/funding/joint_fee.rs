@@ -1,14 +1,7 @@
 //! Joint Ready is a selected-chain receipt, but ordinary fees can also
 //! arrive from a side block. Check both before spending another input.
-use kaspa_consensus_core::{
-    Hash64, api::ConsensusApi, palw_tb1::vss_public::successor_ready::COMMON_JOINT_TAG, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-    tx::Transaction,
-};
+use kaspa_consensus_core::{Hash64, api::ConsensusApi, palw_tb1::vss_public::joint_fee::history_unpaid};
 use std::io;
-
-fn matches(tx: &Transaction, assignment: Hash64) -> bool {
-    tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.strip_prefix(COMMON_JOINT_TAG) == Some(assignment.as_byte_slice())
-}
 
 pub(super) fn unpaid(native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, ready: u64) -> io::Result<bool> {
     let stable = || {
@@ -19,36 +12,16 @@ pub(super) fn unpaid(native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
     if !stable() {
         return Ok(false);
     }
-    let mut cursor = tip;
-    let mut blue = native.get_header_blue_score(cursor).map_err(io::Error::other)?;
-    // The tip itself is not in its own acceptance data.
-    if blue > ready && native.get_block_transactions(tip, None).map_err(io::Error::other)?.iter().any(|t| matches(t, assignment)) {
-        return Ok(false);
-    }
-    // Walk only the open joint interval, already checked against the signed
-    // freeze Blue and release DAA by authorized_packet. Never infer a receipt.
-    while blue > ready {
-        let data = native.get_block_acceptance_data(cursor).map_err(io::Error::other)?;
-        for block in data.iter().filter(|b| !b.accepted_transactions.is_empty()) {
-            let body = native.get_block_transactions(block.block_hash, None).map_err(io::Error::other)?;
-            for entry in &block.accepted_transactions {
-                let tx = body
-                    .get(entry.index_within_block as usize)
-                    .filter(|tx| tx.id() == entry.transaction_id)
-                    .ok_or_else(|| io::Error::other("inconsistent joint fee acceptance history"))?;
-                if matches(tx, assignment) {
-                    return Ok(false);
-                }
-            }
-        }
-        cursor = native.get_selected_parent_hash(cursor).map_err(io::Error::other)?;
-        let prior = native.get_header_blue_score(cursor).map_err(io::Error::other)?;
-        if prior >= blue {
-            return Err(io::Error::other("inconsistent joint fee ancestry"));
-        }
-        blue = prior;
-    }
-    Ok(blue == ready && stable())
+    let clear = history_unpaid(
+        tip,
+        assignment,
+        ready,
+        |id| native.get_header_blue_score(id).map_err(io::Error::other),
+        |id| native.get_selected_parent_hash(id).map_err(io::Error::other),
+        |id| native.get_block_acceptance_data(id).map_err(io::Error::other),
+        |id| native.get_block_body(id).map_err(io::Error::other),
+    )?;
+    Ok(clear && stable())
 }
 
 #[cfg(test)]
@@ -57,7 +30,11 @@ mod tests {
     use kaspa_consensus_core::{
         BlockHashSet,
         acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData},
+        block::BlockTransactionsV3,
         errors::consensus::ConsensusResult,
+        palw_tb1::vss_public::successor_ready::COMMON_JOINT_TAG,
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        tx::Transaction,
     };
     use std::sync::Arc;
     fn h(n: u64) -> Hash64 {
@@ -90,8 +67,8 @@ mod tests {
         fn get_selected_parent_hash(&self, _: Hash64) -> ConsensusResult<Hash64> {
             Ok(h(626))
         }
-        fn get_block_transactions(&self, id: Hash64, _: Option<Vec<u32>>) -> ConsensusResult<Vec<Transaction>> {
-            Ok(if self.at_tip || id == h(627) { vec![self.tx()] } else { vec![] })
+        fn get_block_body(&self, id: Hash64) -> ConsensusResult<BlockTransactionsV3> {
+            Ok(if self.at_tip || id == h(627) { vec![self.tx()] } else { vec![] }.into())
         }
         fn get_block_acceptance_data(&self, _: Hash64) -> ConsensusResult<Arc<AcceptanceData>> {
             let mut rows = vec![];

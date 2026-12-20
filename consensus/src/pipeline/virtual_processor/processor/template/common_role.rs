@@ -18,6 +18,13 @@ enum PaidAction {
 }
 
 impl PaidAction {
+    fn history_allows(self, unpaid_joint: Option<Hash64>) -> bool {
+        match self {
+            Self::Joint(id) => unpaid_joint == Some(id),
+            Self::Binding(..) | Self::Initial => true,
+        }
+    }
+
     fn unused_at(self, parent: &PalwChainStateV2) -> std::io::Result<bool> {
         Ok(match self {
             Self::Initial => parent.tb1_initial_recovery()?.is_none() && parent.tb1_common_initial_recovery()?.is_none(),
@@ -69,8 +76,10 @@ impl RoleSelection {
 
     /// Apply on the first selection and every refill. A missing or
     /// unreadable parent defers the control without evicting it on reorg.
-    pub(super) fn deferred_at(&self, tx: &Transaction, parent: Option<&PalwChainStateV2>) -> bool {
-        self.defer_paid(tx, |action| parent.is_some_and(|p| action.unused_at(p).unwrap_or(false)))
+    pub(super) fn deferred_at(&self, tx: &Transaction, parent: Option<&PalwChainStateV2>, unpaid_joint: Option<Hash64>) -> bool {
+        self.defer_paid(tx, |action| {
+            action.history_allows(unpaid_joint) && parent.is_some_and(|p| action.unused_at(p).unwrap_or(false))
+        })
     }
 
     fn defer_paid(&self, tx: &Transaction, unused: impl FnOnce(PaidAction) -> bool) -> bool {
@@ -122,15 +131,31 @@ mod tests {
         let selection = RoleSelection::new(true);
         for tx in [&first, &other] {
             assert!(selection.defer_paid(tx, |a| a != PaidAction::Joint(assignment)));
-            assert!(selection.deferred_at(tx, None));
+            assert!(selection.deferred_at(tx, None, None));
             assert!(!selection.defer_paid(tx, |a| a == PaidAction::Joint(assignment)));
-            assert!(!RoleSelection::new(false).deferred_at(tx, None));
+            assert!(!RoleSelection::new(false).deferred_at(tx, None, None));
         }
         assert!(selection.defer_paid(&carrier(COMMON_JOINT_TAG, 3), |_| panic!("short assignment")));
         assert!(!selection.defer_paid(&carrier(b"TB1RDY03", 4), |_| panic!("individual Ready")));
         let mut ordinary = first;
         ordinary.subnetwork_id = SUBNETWORK_ID_NATIVE;
-        assert!(!selection.deferred_at(&ordinary, None));
+        assert!(!selection.deferred_at(&ordinary, None, None));
+    }
+
+    #[test]
+    fn missing_or_different_history_holds_both_candidate_passes_without_charging_the_slot() {
+        let id = Hash64::from_bytes([8; 64]);
+        let payload = [COMMON_JOINT_TAG.as_slice(), id.as_byte_slice()].concat();
+        let selection = RoleSelection::new(true);
+        for nonce in [1, 2] {
+            let tx = carrier(&payload, nonce);
+            assert!(selection.defer_paid(&tx, |a| a.history_allows(None)));
+            assert!(selection.defer_paid(&tx, |a| a.history_allows(Some(Hash64::default()))));
+            assert!(!selection.defer_paid(&tx, |a| a.history_allows(Some(id))));
+            assert!(!selection.has_exclusive());
+        }
+        assert!(PaidAction::Initial.history_allows(None));
+        assert!(PaidAction::Binding(id, 0).history_allows(None));
     }
 
     #[test]
@@ -147,7 +172,7 @@ mod tests {
             let id = Hash64::from_bytes([7; 64]);
             assert!(selection.defer_paid(&tx, |a| a != PaidAction::Binding(id, 2)));
             assert!(!selection.defer_paid(&tx, |a| a != PaidAction::Binding(id, 1)));
-            assert!(selection.deferred_at(&tx, None));
+            assert!(selection.deferred_at(&tx, None, None));
         }
     }
 
