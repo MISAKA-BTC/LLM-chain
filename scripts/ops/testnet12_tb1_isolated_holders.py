@@ -413,12 +413,15 @@ def observe_unspent(peers, manifest, installed, addresses, *, split_history=None
 
 
 def review_initial(peers, manifest, before, installed, predecessor, materials, proposal, role_terms,
-                   duties, addresses, pay_address, *, split_history=None):
+                   duties, addresses, pay_address, *, split_history=None, successors=3):
     """Review a live candidate at four peers. No hypothetical clock or signing fallback."""
     from concurrent.futures import ThreadPoolExecutor
     from paid_devnet_resume import read_view
 
-    requests = prepare(manifest, before, installed, predecessor, materials, proposal, role_terms)
+    # Reconstruct from the reviewed plan, never infer or widen scope from a signer.
+    # Existing finite callers keep their original three-successor contract.
+    requests = prepare(manifest, before, installed, predecessor, materials, proposal, role_terms,
+                       successors=successors)
     require(set(duties) == set(requests) and pay_address in addresses, 'different seats or funding address')
     for i, request in requests.items():
         inspection = duties[i]

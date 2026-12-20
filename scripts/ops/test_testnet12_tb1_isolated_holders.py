@@ -343,8 +343,9 @@ class HolderTest(TestCase):
                 self.payer(dict(duty, terms=dict(duty['terms'], **{field:value})), coin)
 
 
-    def candidate(self, *, mutate=None, first=None, second=None, overrides=None):
-        requests = self.prepare()
+    def candidate(self, *, mutate=None, first=None, second=None, overrides=None, signed=3, **plan):
+        requests = h.prepare(self.wire, self.before, self.after, self.previous, self.materials,
+                             self.proposal, self.role, successors=signed)
         expected = requests[0]['initial_authority']
         duties = {i: dict(kind='duty-keys', terms=t, signaturesVerified=True, authorityId=f'{i+1:02x}'*64)
                   for i, t in requests.items()}
@@ -364,12 +365,24 @@ class HolderTest(TestCase):
             for peer in peers:
                 peer.call.return_value = dict(entries=[])
             return h.review_initial(peers, self.wire, self.before, self.after, self.previous,
-                                    self.materials, self.proposal, self.role, duties, ['misakadev:1'], 'misakadev:1')
+                                    self.materials, self.proposal, self.role, duties, ['misakadev:1'], 'misakadev:1', **plan)
 
     def test_actual_candidate_may_cross_fence_but_does_not_grant_authority(self):
         row = self.candidate()
         self.assertEqual(row['native']['candidateClock'], [141, 283])
         self.assertFalse(row['nativeAdmissionConfirmed'] or row['signingAuthorized'] or row['submitted'])
+
+    def test_initial_preview_requires_exact_planned_horizon_on_all_four_seats(self):
+        for n in (6, 7, 31):
+            preview = self.candidate(signed=n, successors=n)
+            self.assertFalse(preview['signingAuthorized'] or preview['nativeAdmissionConfirmed'])
+            with self.assertRaisesRegex(ValueError, 'different Holder mandate'):
+                self.candidate(signed=n)
+            with self.assertRaisesRegex(ValueError, 'different Holder mandate'):
+                self.candidate(successors=n)
+        old = self.prepare()[0]
+        with self.assertRaisesRegex(ValueError, 'different Holder mandate'):
+            self.candidate(signed=6, successors=6, mutate=lambda views: views[0].update(terms=old))
 
     def test_no_clock_substitution_or_recovery_after_previous_use(self):
         for cut in [dict(virtualDaa=140), dict(virtualDaa=157), dict(recovery='authorized'), dict(preparation='prepared')]:

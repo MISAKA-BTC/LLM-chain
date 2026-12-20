@@ -1,7 +1,9 @@
 """Prepare or verify one private eight-Holder fleet without reading keys or signing.
 
 Run PHASE --cli /absolute/misaka --plan /absolute/plan.json --out /private/staging.
-Phases: prepare-duty, prepare-operation, prepare-continuation, verify. Each
+Phases: prepare-duty, verify-duty, prepare-operation, prepare-continuation, verify.
+verify-duty checks all eight signed key mandates before binding change exists.
+It neither authorizes a payment nor completes the fleet verification. Each
 preparation produces unsigned native requests under staging/<bond>/ and
 never writes to an operational Holder. Owner-approved documents must be in
 each root before the next phase. Install the settings alongside duty keys
@@ -32,6 +34,7 @@ import testnet12_tb1_isolated_holders as holders
 from testnet12_mad2_payments import canonical, private_directory, retained
 
 require = holders.require
+VERIFY_DUTY = 'verify-duty'
 PHASES = ('prepare-duty', 'prepare-operation', 'prepare-continuation', 'verify')
 DUTY = 'duty-keys'
 POLICY = 'operation-policy'
@@ -110,8 +113,16 @@ class Authority:
 
 
 def review(phase, plan, manifest, authority):
-    require(phase in PHASES, 'unknown phase')
-    stage = PHASES.index(phase)
+    if phase == VERIFY_DUTY:
+        _, report = _review(phase, plan, manifest, authority)
+        return {i: {} for i in range(8)}, report
+    return _review(phase, plan, manifest, authority)
+
+
+def _review(phase, plan, manifest, authority):
+    duty_only = phase == VERIFY_DUTY
+    require(duty_only or phase in PHASES, 'unknown phase')
+    stage = 0 if duty_only else PHASES.index(phase)
     installed = plan['installed']
     successors = holders.tb.uint(plan.get('successors', 6), 16)
     rows = {c['bond']: c for c in plan['candidates']}
@@ -164,7 +175,7 @@ def review(phase, plan, manifest, authority):
         if 'virtualDaa' in plan:
             require(holders.tb.uint(plan['virtualDaa']) < duty['expires_daa'], 'setup reached original expiry')
         archive = settings[i][FILES['managed-archives']]
-        if stage == 0:
+        if stage == 0 and not duty_only:
             authority.call('inspect', 'managed-archives', archive, canonical(archive))
             outputs[i].update({name: canonical(value) for name, value in settings[i].items()})
             outputs[i][ROLE] = role
@@ -176,6 +187,9 @@ def review(phase, plan, manifest, authority):
                 f'bond {i}: different ROLE commitment or peer directory')
         inspect(i, 'managed-archives', archive)
         inspected = inspect(i, DUTY, duty)
+        if duty_only:
+            records[i] = inspected
+            continue
         split = row['split']
         require(isinstance(split, dict) and len(split['transaction']['outputs']) >= 3
                 and holders.tb.uint(split['virtualDaa']) < duty['expires_daa']
@@ -213,14 +227,26 @@ def review(phase, plan, manifest, authority):
                 'continuation stopped during review')
     for path, snapshot in seen.items():
         require(read(path, private=True) == snapshot, 'installed document changed during fleet inspection')
-    return outputs, dict(phase=phase, network=installed['network'], genesis=installed['genesis'],
+    return (records if duty_only else outputs), dict(phase=phase, network=installed['network'], genesis=installed['genesis'],
                          successors=successors, authorities=identities, allSignaturesVerified=stage == 3,
                          nativeAdmissionConfirmed=False, runtimeConfigurationInstalled=False)
 
 
+def review_initial(peers, plan, manifest, authority, addresses, pay_address, *, split_history):
+    """Preview only. Require all eight signed duties before using the four initial seats."""
+    require(split_history is not None, 'missing selected split history')
+    duties, report = _review(VERIFY_DUTY, plan, manifest, authority)
+    initial = {seat['index'] for seat in plan['proposal']['seats']}
+    materials = {c['bond']: c['material'] for c in plan['candidates'] if c['bond'] in initial}
+    return holders.review_initial(peers, manifest, plan['before'], plan['installed'], plan['predecessor'],
+                                  materials, plan['proposal'], holders.tb.digest(plan['roleTermsHex'], 164),
+                                  {i: duties[i] for i in initial}, addresses, pay_address,
+                                  successors=report['successors'], split_history=split_history)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('phase', choices=PHASES)
+    parser.add_argument('phase', choices=(*PHASES, VERIFY_DUTY))
     parser.add_argument('--plan', required=True, type=Path)
     parser.add_argument('--cli', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)

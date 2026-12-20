@@ -123,6 +123,39 @@ class ContinuousSetupTest(TestCase):
                         data = setup.canonical(dict(terms=doc['terms'], **public))
                     setup.retained(root/name, data)
 
+    def test_duty_only_preview_uses_planned_horizon_before_change_exists(self):
+        self.plan['successors'] = 7
+        for row in self.plan['candidates']:
+            del row['split'], row['source']
+        self.stage(1)
+        self.calls.clear()
+        outputs, report = self.review(setup.VERIFY_DUTY)
+        self.assertEqual(outputs, {i: {} for i in range(8)})
+        self.assertEqual(self.calls.count(('inspect', setup.DUTY)), 8)
+        self.assertFalse(report['allSignaturesVerified'] or report['nativeAdmissionConfirmed'])
+        self.assertEqual(report['successors'], 7)
+        with patch.object(h, 'review_initial') as preview:
+            args = ([], self.plan, self.manifest, self.authority, ['address'], 'address')
+            history = object()
+            setup.review_initial(*args, split_history=history)
+            self.assertEqual(preview.call_args.kwargs, dict(split_history=history, successors=7))
+            initial = {row['index'] for row in self.plan['proposal']['seats']}
+            self.assertEqual(set(preview.call_args.args[5]), initial)
+            self.assertEqual(set(preview.call_args.args[8]), initial)
+            standby = min(set(range(8)) - initial)
+            with self.assertRaises(ValueError):
+                setup.review_initial(*args, split_history=None)
+            with patch.dict(self.plan, successors=6), self.assertRaises(ValueError):
+                setup.review_initial(*args, split_history=history)
+            def reject_standby(report):
+                if report['kind'] == setup.DUTY and report['terms']['worker'] == blake2b(
+                        bytes.fromhex(fixtures.material(standby)['signingKeyHex'])).hexdigest():
+                    report['signaturesVerified'] = False
+            self.alter = reject_standby
+            with self.assertRaises(ValueError):
+                setup.review_initial(*args, split_history=history)
+            preview.assert_called_once()
+
     def test_prepare_and_verify_eight_independent_holders(self):
         self.stage()
         self.calls.clear()
