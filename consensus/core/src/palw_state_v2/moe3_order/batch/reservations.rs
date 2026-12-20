@@ -108,7 +108,7 @@ fn modify(
     if n > u64::from(profile.max_orders)
         || m.0.max(m.1) > profile.max_lots
         || m.0.min(m.1) > 0
-        || a.0.min(a.1) > 0
+        || (a.0.min(a.1) > 0 && (profile.listing.is_none() || row.0.2!=super::venue::CONTINUOUS))
     {
         return Ok(None);
     }
@@ -181,7 +181,7 @@ fn cross_market_and_cancel_do_not_net_unsettled_income() {
         max_tick: 300,
         max_orders: 3,
         max_lots: 30,
-        mdc: None,
+        listing: None, mdc: None,
     };
     let h = Hash64::from_u64_word;
     let row = |n, buy| ((h(n), h(9), 0, buy), (5, 2, 1000, PERIOD_MS), (22, true));

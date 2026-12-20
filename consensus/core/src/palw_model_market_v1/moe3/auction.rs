@@ -8,6 +8,8 @@ use kaspa_math::Uint256;
 use std::{cmp::Reverse, collections::BTreeMap};
 
 mod engine;
+pub mod listing;
+pub mod clob;
 pub const PERIOD_MS: u64 = 360_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshDeserialize, BorshSerialize)]
@@ -273,8 +275,12 @@ impl Book {
         order: Limit,
         creator: Creator,
     ) -> Result<Assets, Refusal> {
+        self.admit_timed(ms, id, order, creator, PERIOD_MS)
+    }
+
+    fn admit_timed(&mut self, ms: u64, id: Hash64, order: Limit, creator: Creator, period_ms: u64) -> Result<Assets, Refusal> {
         let reserve = order.checked(self.rules, creator)?;
-        if ms / PERIOD_MS != self.period
+        if ms / period_ms != self.period
             || order.expires_ms < ms
             || self.orders.contains_key(&id)
             || self.orders.len() >= self.rules.max_orders as usize
@@ -316,8 +322,15 @@ impl Book {
         creator: Creator,
         eligible: impl Fn(Hash64, Hash64) -> bool,
     ) -> Result<Clearing, Refusal> {
-        let start = self.period.checked_mul(PERIOD_MS).ok_or(Overflow)?;
-        let end = start.checked_add(PERIOD_MS).ok_or(Overflow)?;
+        self.clear_timed(ms, market, creator, eligible, PERIOD_MS, 1, self.rules.max_tick)
+    }
+
+    fn clear_timed(
+        &self, ms: u64, market: MarketAmounts, creator: Creator,
+        eligible: impl Fn(Hash64, Hash64) -> bool, period_ms: u64, low: u32, high: u32,
+    ) -> Result<Clearing, Refusal> {
+        let start = self.period.checked_mul(period_ms).ok_or(Overflow)?;
+        let end = start.checked_add(period_ms).ok_or(Overflow)?;
         if ms < end {
             return Err(OutsideQuote);
         }
@@ -368,7 +381,7 @@ impl Book {
         if changes.is_empty() {
             return Ok(out);
         }
-        let c = engine::select(market, self.rules, creator, &changes)?;
+        let c = engine::select_band(market, self.rules, creator, &changes, low, high)?;
         if c.m + c.n == 0 {
             return Ok(out);
         }
@@ -637,3 +650,6 @@ mod reference;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod load;
+
+#[cfg(test)]
+mod stage_tests;

@@ -1,0 +1,236 @@
+//! Selected-order limit matching. Only authenticated and funded instructions
+//! enter this book. The caller journals debit, owner nonce and outputs together.
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Resting {
+    pub order: Limit,
+    pub deadline: u64,
+    pub priority: u64,
+    pub left: u64,
+    pub gross: u64,
+}
+impl Resting {
+    pub fn held(self, rules: Rules) -> Result<Assets, Refusal> {
+        if self.left == 0 {
+            return Ok(Assets::default());
+        }
+        Limit { lots: self.left, ..self.order }.reservation(rules)
+    }
+    fn rank(self) -> (u32, u64) {
+        let tick = self.order.tick;
+        (if self.order.side == Side::Buy { u32::MAX - tick } else { tick }, self.priority)
+    }
+    fn apply(&mut self, qty: u64, gross: u64, c: Creator) -> Result<(u64, u64), Refusal> {
+        let old = c.fees(self.gross);
+        self.gross = self.gross.checked_add(gross).ok_or(Overflow)?;
+        self.left = self.left.checked_sub(qty).ok_or(InvalidMarket)?;
+        let new = c.fees(self.gross);
+        if new.burn + new.registrant > self.order.max_fee {
+            return Err(OutsideQuote);
+        }
+        Ok((new.burn - old.burn, new.registrant - old.registrant))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Match {
+    pub maker: Hash64,
+    pub buyer: Hash64,
+    pub seller: Hash64,
+    pub tick: u32,
+    pub lots: u64,
+    pub paid: u64,
+    pub proceeds: u64,
+    pub burn: u64,
+    pub creator: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Execution {
+    pub fills: Vec<Match>,
+    pub released: Assets,
+    pub self_cancel: bool,
+    pub residual: Option<Resting>,
+}
+type Queue = BTreeMap<(u32, u64), Hash64>;
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Clob {
+    live: BTreeMap<Hash64, Resting>,
+    bids: Queue,
+    asks: Queue,
+    levels: BTreeMap<(bool, u32), u64>,
+    volume: u64,
+    last: u64,
+}
+impl Clob {
+    pub fn orders(&self) -> &BTreeMap<Hash64, Resting> {
+        &self.live
+    }
+    pub fn levels(&self) -> &BTreeMap<(bool, u32), u64> {
+        &self.levels
+    }
+    pub fn last(&self) -> u64 {
+        self.last
+    }
+    pub fn best(&self) -> (Option<u32>, Option<u32>) {
+        (self.bids.first_key_value().map(|(&(p, _), _)| u32::MAX - p), self.asks.first_key_value().map(|(&(p, _), _)| p))
+    }
+    pub fn restore(rules: Rules, c: Creator, last: u64, rows: impl IntoIterator<Item = (Hash64, Resting)>) -> Result<Self, Refusal> {
+        rules.validate()?;
+        let mut book = Self { last, ..Default::default() };
+        let mut ranks = std::collections::BTreeSet::new();
+        for (id, r) in rows {
+            r.order.checked(rules, c)?;
+            let limit = r.order;
+            let done = limit.lots.checked_sub(r.left).ok_or(InvalidMarket)?;
+            let unit = if limit.side == Side::Buy { 100 } else { c.fees(100).net };
+            let (lo, hi) = if limit.side == Side::Buy { (1, limit.tick) } else { (limit.tick, rules.max_tick) };
+            if r.left == 0
+                || r.priority == 0
+                || r.priority > last
+                || !ranks.insert(r.priority)
+                || r.gross % unit != 0
+                || !(done * u64::from(lo)..=done * u64::from(hi)).contains(&(r.gross / unit))
+                || book.live.contains_key(&id)
+                || book.live.len() >= rules.max_orders as usize
+                || r.left > rules.max_lots - book.volume
+            {
+                return Err(InvalidMarket);
+            }
+            book.insert(id, r);
+        }
+        if let (Some(b), Some(a)) = book.best()
+            && b >= a
+        {
+            return Err(InvalidMarket);
+        }
+        Ok(book)
+    }
+    fn insert(&mut self, id: Hash64, r: Resting) {
+        let buy = r.order.side == Side::Buy;
+        let queue = if buy { &mut self.bids } else { &mut self.asks };
+        queue.insert(r.rank(), id);
+        *self.levels.entry((buy, r.order.tick)).or_default() += r.left;
+        self.volume += r.left;
+        self.live.insert(id, r);
+    }
+    fn remove(&mut self, id: Hash64) -> Resting {
+        let r = self.live.remove(&id).expect("live order");
+        let buy = r.order.side == Side::Buy;
+        let queue = if buy { &mut self.bids } else { &mut self.asks };
+        queue.remove(&r.rank());
+        let k = (buy, r.order.tick);
+        let level = self.levels.get_mut(&k).expect("live price");
+        *level -= r.left;
+        if *level == 0 {
+            self.levels.remove(&k);
+        }
+        self.volume -= r.left;
+        r
+    }
+    pub fn cancel(&mut self, id: Hash64, owner: Hash64) -> Result<Resting, Refusal> {
+        if !self.live.get(&id).is_some_and(|r| r.order.owner == owner) {
+            return Err(OutsideQuote);
+        }
+        Ok(self.remove(id))
+    }
+    pub fn expire(&mut self, now: u64, daa: u64) -> Vec<(Hash64, Resting)> {
+        let ids: Vec<_> = self.live.iter().filter(|(_, r)| r.order.expires_ms < now || r.deadline < daa).map(|(&id, _)| id).collect();
+        ids.into_iter().map(|id| (id, self.remove(id))).collect()
+    }
+    /// Stage at most max_matches maker edits. A failure (including the next
+    /// crossing beyond that budget) leaves every original rank and lot intact.
+    pub fn submit(
+        &mut self,
+        rules: Rules,
+        c: Creator,
+        cap: u32,
+        id: Hash64,
+        order: Limit,
+        deadline: u64,
+        now: u64,
+        daa: u64,
+        eligible: impl Fn(Hash64) -> bool,
+    ) -> Result<Execution, Refusal> {
+        order.checked(rules, c)?;
+        if self.live.contains_key(&id)
+            || order.expires_ms < now
+            || deadline < daa
+            || !eligible(order.owner)
+            || cap == 0
+            || cap > rules.max_orders
+        {
+            return Err(OutsideQuote);
+        }
+        let mut taker = Resting { order, deadline, priority: self.last.checked_add(1).ok_or(Overflow)?, left: order.lots, gross: 0 };
+        let buy = order.side == Side::Buy;
+        let queue = if buy { &self.asks } else { &self.bids };
+        let mut changes = Vec::new();
+        let mut out = Execution { fills: vec![], released: Assets::default(), self_cancel: false, residual: None };
+        let mut remaining_orders = self.live.len();
+        for &maker in queue.values() {
+            if taker.left == 0 {
+                break;
+            }
+            let mut other = self.live[&maker];
+            let k = other.order.tick;
+            if if buy { k > order.tick } else { k < order.tick } {
+                break;
+            }
+            if other.order.owner == order.owner {
+                out.self_cancel = true;
+                out.released = taker.held(rules)?;
+                break;
+            }
+            if changes.len() >= cap as usize || other.order.expires_ms < now || other.deadline < daa || !eligible(other.order.owner) {
+                return Err(OutsideQuote);
+            }
+            let lots = taker.left.min(other.left);
+            let paid = lots * u64::from(k) * 100;
+            let gross = c.fees(paid).net;
+            let (bid, ask) = if buy { (&mut taker, &mut other) } else { (&mut other, &mut taker) };
+            let (bb, bc) = bid.apply(lots, paid, c)?;
+            let (sb, sc) = ask.apply(lots, gross, c)?;
+            let burn = bb + sb;
+            let creator = bc + sc;
+            let proceeds = gross.checked_sub(sb + sc).ok_or(InvalidMarket)?;
+            if proceeds.checked_add(burn).and_then(|v| v.checked_add(creator)) != Some(paid) {
+                return Err(InvalidMarket);
+            }
+            out.fills.push(Match {
+                maker,
+                buyer: bid.order.owner,
+                seller: ask.order.owner,
+                tick: k,
+                lots,
+                paid,
+                proceeds,
+                burn,
+                creator,
+            });
+            remaining_orders -= usize::from(other.left == 0);
+            changes.push((maker, other));
+        }
+        if buy {
+            let improvement = (order.lots - taker.left) * 100 * u64::from(order.tick) - taker.gross;
+            out.released.sompi = out.released.sompi.checked_add(improvement).ok_or(Overflow)?;
+        }
+        if !out.self_cancel && taker.left != 0 {
+            if remaining_orders >= rules.max_orders as usize || self.volume - (order.lots - taker.left) > rules.max_lots - taker.left {
+                return Err(OutsideQuote);
+            }
+            out.residual = Some(taker);
+        }
+        for (key, r) in changes {
+            self.remove(key);
+            if r.left != 0 {
+                self.insert(key, r);
+            }
+        }
+        self.last = taker.priority;
+        if let Some(r) = out.residual {
+            self.insert(id, r);
+        }
+        Ok(out)
+    }
+}

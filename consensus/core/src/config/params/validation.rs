@@ -297,6 +297,7 @@ impl Params {
         }
         if let Some(profile)=self.palw_batch_auction {
             use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+            if profile.listing.is_some() && !self.is_paid_devnet() { return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("listing trial requires isolated paid Devnet")); }
             if profile.mdc.is_some() && (self.net.network_type() != NetworkType::Devnet
                 || self.isolated_gc2_profile_at(profile.activation_daa).is_none()
                 || self.palw_tx_profile_at(profile.activation_daa).is_none())

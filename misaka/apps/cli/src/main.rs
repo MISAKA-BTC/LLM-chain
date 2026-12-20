@@ -3193,6 +3193,9 @@ enum PalwCmd {
     },
     /// Inspect one selected auction, optionally including a signed order id.
     AuctionStatus {
+        /// Read aggregate opening stage or CLOB depth for this model.
+        #[arg(long, conflicts_with_all = ["order", "round"])]
+        model: Option<kaspa_consensus_core::Hash64>,
         #[arg(long)]
         order: Vec<kaspa_consensus_core::Hash64>,
         /// Read multiple orders against a single authenticated snapshot.
@@ -5639,8 +5642,8 @@ async fn run_cli() -> std::process::ExitCode {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::TransferFrom { owner, recipient, atoms, nonce };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
         }
-        Command::Palw(PalwCmd::AuctionStatus { order, round, commitment_block }) => {
-            Box::pin(palw_position::auction_status(ctx, order, round, commitment_block))
+        Command::Palw(PalwCmd::AuctionStatus { model, order, round, commitment_block }) => {
+            Box::pin(palw_position::auction_status(ctx, model, order, round, commitment_block))
         }
         Command::Palw(PalwCmd::PositionLimit {key,model,side,period,lots,tick,max_fee_sompi,expires_ms,nonce,deadline,yes})=>{
             let side=kaspa_consensus_core::palw_state_v2::moe3_order::Side::Limit{

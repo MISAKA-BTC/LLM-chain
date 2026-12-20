@@ -76,12 +76,25 @@ fn lower(mut lo: u32, mut hi: u32, test: impl Fn(u32) -> bool) -> u32 {
     }
     lo
 }
+#[cfg(test)]
 pub(super) fn select(
     market: MarketAmounts,
     rules: Rules,
     creator: Creator,
     levels: &BTreeMap<u32, (u64, u64)>,
 ) -> Result<Candidate, Refusal> {
+    select_band(market, rules, creator, levels, 1, rules.max_tick)
+}
+
+pub(super) fn select_band(
+    market: MarketAmounts, rules: Rules, creator: Creator,
+    levels: &BTreeMap<u32, (u64, u64)>, low: u32, high: u32,
+) -> Result<Candidate, Refusal> {
+    if low == 0 || low > high || high > rules.max_tick
+        || levels.first_key_value().is_some_and(|(&tick,_)|tick < low)
+        || levels.last_key_value().is_some_and(|(&tick,_)|tick > high) {
+        return Err(OutsideQuote);
+    }
     let lot = rules.lot_atoms;
     let xl = wide(market.effective_reserve()?, lot);
     let u = market.inventory;
@@ -89,12 +102,12 @@ pub(super) fn select(
     let p = |k: u32| unit * u128::from(k);
     // Closest tick to XL/U, smaller tick on equality. When n=0, this is
     // the only ranking component that can change inside a flat interval.
-    let above = lower(1, rules.max_tick, |k| wide(p(k), u) >= xl);
+    let above = lower(low, high, |k| wide(p(k), u) >= xl);
     let gap = |k| {
         let a = wide(p(k), u);
         if a >= xl { a - xl } else { xl - a }
     };
-    let nearest = if above > 1 && gap(above - 1) <= gap(above) { above - 1 } else { above };
+    let nearest = if above > low && gap(above - 1) <= gap(above) { above - 1 } else { above };
     let mut best = None;
     let mut consider = |lo: u32, hi: u32, d: u64, s: u64| -> Result<(), Refusal> {
         if lo > hi || (d == 0 && s == 0) {
@@ -125,18 +138,18 @@ pub(super) fn select(
     };
     let mut d = levels.values().map(|l| l.0).sum::<u64>();
     let mut s = 0;
-    let mut lo = 1;
+    let mut lo = low;
     for (&tick, &(buy, sell)) in levels {
         consider(lo, tick - 1, d, s)?;
         s += sell;
         consider(tick, tick, d, s)?;
         d -= buy;
-        if tick == rules.max_tick {
+        if tick == high {
             return best.ok_or(InvalidMarket);
         }
         lo = tick + 1;
     }
-    consider(lo, rules.max_tick, d, s)?;
+    consider(lo, high, d, s)?;
     best.ok_or(InvalidMarket)
 }
 

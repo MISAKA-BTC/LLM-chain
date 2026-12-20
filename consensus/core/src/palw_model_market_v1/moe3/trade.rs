@@ -18,7 +18,7 @@ pub enum Creator {
 }
 
 impl Creator {
-    pub(super) fn fees(self, gross: u64) -> PalwModelFeeSplitV1 {
+    pub(crate) fn fees(self, gross: u64) -> PalwModelFeeSplitV1 {
         let fees = PalwModelFeesV1 {
             leg_permille: match self { Self::Genesis => 0, Self::Registered => PalwModelFeesV1::V1.leg_permille },
             ..PalwModelFeesV1::V1

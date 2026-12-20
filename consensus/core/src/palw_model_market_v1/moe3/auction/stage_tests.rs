@@ -1,0 +1,227 @@
+use super::*;
+use clob::{Clob, Execution, Match, Resting};
+use listing::*;
+use std::time::Instant;
+const RULES: Rules = Rules { lot_atoms: 1, max_tick: 512, max_orders: 64, max_lots: 4096 };
+const POOL: MarketAmounts = MarketAmounts {
+    real_cash: 2_000_000,
+    virtual_cash: 22_000_000,
+    seed_floor: 20_000,
+    inventory: 1000,
+    holders: 5000,
+    issued: 6000,
+    retired: 0,
+};
+const POLICY: Policy = Policy { low: 100, high: 385, reference: 255, max_matches: 64 };
+fn h(i: u64) -> Hash64 {
+    Hash64::from_u64_word(i)
+}
+fn limit(i: u64, side: Side, tick: u32, lots: u64) -> Limit {
+    Limit { owner: h(i), side, tick, lots, max_fee: u64::MAX, expires_ms: 1_000_000 }
+}
+#[test]
+fn every_boundary_jump_restart_and_missing_draw() {
+    let a = Clock::new(h(1), h(2), 50).unwrap();
+    let b = Clock::new(h(3), h(4), 50 + ROUND_MS).unwrap();
+    assert!(a.advance(49, |_| None).is_err());
+    let mut c = a;
+    for round in 0..ROUNDS {
+        let at = 50 + u64::from(round) * ROUND_MS;
+        for (offset, expected) in [
+            (0, Phase::Open(round)),
+            (1, Phase::Open(round)),
+            (599999, Phase::Open(round)),
+            (600000, Phase::Locked(round)),
+            (749999, Phase::Locked(round)),
+            (750000, Phase::Locked(round)),
+            (884999, Phase::Locked(round)),
+            (885000, Phase::Closed(round)),
+            (899999, Phase::Closed(round)),
+        ] {
+            c = c
+                .advance(at + offset, |req| {
+                    assert_eq!((req.round, req.model, req.listing), (round, h(1), h(2)));
+                    Some(req.remaining - 1)
+                })
+                .unwrap();
+            assert_eq!(c.phase(), expected);
+            c = borsh::from_slice(&borsh::to_vec(&c).unwrap()).unwrap();
+            c.validate().unwrap();
+        }
+    }
+    c = c.advance(50 + SWITCH_MS, |_| panic!()).unwrap();
+    assert_eq!(c.phase(), Phase::Continuous);
+    assert_eq!(a.advance(50 + SWITCH_MS, |req| Some(req.remaining - 1)).unwrap(), c);
+    assert_eq!(c.advance(51 + SWITCH_MS, |_| panic!()).unwrap().phase(), Phase::Continuous);
+    assert_eq!(b.advance(50 + SWITCH_MS, |_| None).unwrap().phase(), Phase::Open(39));
+    let missing = a.advance(750050, |_| None).unwrap();
+    assert!(!missing.admits(0, false));
+    assert_eq!(missing.advance(850050, |_| panic!()).unwrap().phase(), Phase::Closed(0));
+    assert!(a.advance(750050, |_| Some(10)).is_err());
+    for i in 0..10 {
+        let end = 750050 + u64::from(i) * SLOT_MS;
+        let clock = a.advance(end, |x| Some(u8::from(x.slot != i))).unwrap();
+        assert_eq!(clock.cutoff, Some(end - 50));
+    }
+}
+
+#[test]
+fn capped_fifo_prevents_self_trade_and_keeps_partial_priority() {
+    let mut b = Clob::default();
+    let apply =
+        |b: &mut Clob, id: u64, order: Limit, cap: u32| b.submit(RULES, Creator::Registered, cap, h(id), order, 20, 0, 1, |_| true);
+    for (id, owner, k, n) in [(10, 1, 100, 3), (2, 2, 100, 1), (3, 3, 99, 2), (4, 4, 101, 5)] {
+        apply(&mut b, id, limit(owner, Side::Sell, k, n), 4).unwrap();
+    }
+    let prev = b.clone();
+    assert!(apply(&mut b, 20, limit(5, Side::Buy, 101, 7), 2).is_err());
+    assert!(b.cancel(h(10), h(2)).is_err());
+    assert_eq!(b, prev);
+    let t = apply(&mut b, 20, limit(5, Side::Buy, 101, 3), 4).unwrap();
+    assert_eq!(t.fills.iter().map(|f| f.maker).collect::<Vec<_>>(), [h(3), h(10)]);
+    assert_eq!(t.released.sompi, 500);
+    b = Clob::restore(RULES, Creator::Registered, b.last(), b.orders().iter().map(|(&id, &r)| (id, r))).unwrap();
+    let t = apply(&mut b, 21, limit(2, Side::Buy, 101, 4), 4).unwrap();
+    assert!(t.self_cancel);
+    assert_eq!(t.fills.len(), 1);
+    assert_eq!(t.fills[0].maker, h(10));
+    assert_eq!(t.released.sompi, 20400);
+    assert_eq!(b.orders()[&h(2)].left, 1);
+    assert!(b.expire(20, 20).is_empty());
+    assert_eq!(b.expire(21, 21).len(), 2);
+    assert_eq!(b.best(), (None, None));
+}
+
+// Independent linear scan. No price map or cached depth, recompute the
+// best crossing on every fill and evaluate both fee floors directly.
+#[derive(Default)]
+struct Linear {
+    rows: BTreeMap<Hash64, Resting>,
+    rank: u64,
+}
+impl Linear {
+    fn submit(&mut self, key: Hash64, o: Limit) -> Execution {
+        self.rank += 1;
+        let mut order = Resting { order: o, deadline: 20, priority: self.rank, left: o.lots, gross: 0 };
+        let mut result = Execution { fills: vec![], released: Assets::default(), self_cancel: false, residual: None };
+        let buy = o.side == Side::Buy;
+        while order.left > 0 {
+            let best = self
+                .rows
+                .iter()
+                .filter(|(_, r)| r.order.side != o.side && if buy { r.order.tick <= o.tick } else { r.order.tick >= o.tick })
+                .min_by_key(|(_, r)| (if buy { r.order.tick } else { u32::MAX - r.order.tick }, r.priority));
+            let Some((&maker, &mut_copy)) = best else { break };
+            let mut other = mut_copy;
+            if other.order.owner == o.owner {
+                result.self_cancel = true;
+                if buy {
+                    result.released.sompi += order.left * u64::from(o.tick) * 100;
+                } else {
+                    result.released.atoms = u128::from(order.left);
+                }
+                break;
+            }
+            let lots = order.left.min(other.left);
+            let tick = other.order.tick;
+            let value = lots * u64::from(tick);
+            let paid = 100 * value;
+            let gross = 94 * value;
+            let (bid, ask) = if buy { (&mut order, &mut other) } else { (&mut other, &mut order) };
+            let burn = 5 * value + (ask.gross + gross) / 20 - ask.gross / 20;
+            let creator = value + (ask.gross + gross) / 100 - ask.gross / 100;
+            let proceeds = paid - burn - creator;
+            result.fills.push(Match {
+                maker,
+                buyer: bid.order.owner,
+                seller: ask.order.owner,
+                tick,
+                lots,
+                paid,
+                proceeds,
+                burn,
+                creator,
+            });
+            if buy {
+                result.released.sompi += u64::from(o.tick - tick) * 100 * lots;
+            }
+            ask.gross += gross;
+            bid.gross += paid;
+            other.left -= lots;
+            order.left -= lots;
+            if other.left == 0 {
+                self.rows.remove(&maker);
+            } else {
+                self.rows.insert(maker, other);
+            }
+        }
+        if !result.self_cancel && order.left > 0 {
+            self.rows.insert(key, order);
+            result.residual = Some(order);
+        }
+        result
+    }
+}
+
+#[test]
+fn same_inputs_banded_auctions_and_sequential_clob() {
+    let creator = Creator::Registered;
+    let mut timings: [Vec<u128>; 4] = Default::default();
+    let mut fills = 0;
+    let mut orders = 0;
+    let mut prevented = 0;
+    for round in 0..120 {
+        let input = reference::history(round, 1);
+        let clock = Clock::new(h(1), h(2), 0).unwrap().advance((round % 40) * ROUND_MS, |_| None).unwrap();
+        let mut book = Book::listing(clock, RULES).unwrap();
+        let end = clock.elapsed() + ROUND_MS;
+        for &(_, id, mut order, cancel) in &input {
+            order.expires_ms = end;
+            let accepted = book.submit_listing(clock, POLICY, id, order, creator);
+            assert_eq!(accepted.is_ok(), (POLICY.low..=POLICY.high).contains(&order.tick));
+            if accepted.is_ok() && cancel {
+                book.cancel(book.period * PERIOD_MS, id, order.owner).unwrap();
+            }
+        }
+        let next = clock.advance(end, |_| None).unwrap();
+        let t = Instant::now();
+        let grid = book.reference_band(end, POOL, creator, |_, _| true, ROUND_MS, POLICY.low, POLICY.high).unwrap();
+        timings[0].push(t.elapsed().as_nanos());
+        let t = Instant::now();
+        let fast = book.clear_listing(next, POLICY, POOL, creator, |_, _| true).unwrap();
+        timings[1].push(t.elapsed().as_nanos());
+        assert_eq!(grid, fast);
+        assert_eq!(book.indication(POLICY, POOL, creator).unwrap(), (fast.tick, fast.matched + fast.pool_lots));
+        let mut b = Clob::default();
+        let mut linear = Linear::default();
+        let mut list: Vec<_> = input
+            .iter()
+            .map(|&(_, id, mut o, _)| {
+                if round % 9 == 0 {
+                    o.owner = h(1);
+                }
+                (id, o)
+            })
+            .collect();
+        // Same list for the independent scan and price-indexed book.
+        if round % 3 == 0 {
+            list.reverse();
+        }
+        let t = Instant::now();
+        let expected: Vec<_> = list.iter().map(|&(id, o)| linear.submit(id, o)).collect();
+        timings[2].push(t.elapsed().as_nanos());
+        let t = Instant::now();
+        let actual: Vec<_> = list.iter().map(|&(id, o)| b.submit(RULES, creator, 64, id, o, 20, 0, 0, |_| true).unwrap()).collect();
+        timings[3].push(t.elapsed().as_nanos());
+        assert_eq!(actual, expected);
+        assert_eq!(b.orders(), &linear.rows);
+        orders += actual.len();
+        fills += actual.iter().map(|x| x.fills.len()).sum::<usize>();
+        prevented += actual.iter().filter(|x| x.self_cancel).count();
+    }
+    let metrics = timings.map(|mut values| {
+        values.sort_unstable();
+        (values[113], values[118], values.iter().sum::<u128>())
+    });
+    println!("LISTING_CLOB orders={orders} trades={fills} self_stop={prevented} p95_p99_total_ns={metrics:?}");
+}

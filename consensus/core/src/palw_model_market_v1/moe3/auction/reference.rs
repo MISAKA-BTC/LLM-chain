@@ -69,18 +69,25 @@ impl Book {
         creator: Creator,
         eligible: impl Fn(Hash64, Hash64) -> bool,
     ) -> Result<Clearing, Refusal> {
-        let start = self.period.checked_mul(PERIOD_MS).ok_or(Overflow)?;
-        let end = start.checked_add(PERIOD_MS).ok_or(Overflow)?;
+        self.reference_band(ms, market, creator, eligible, PERIOD_MS, 1, self.rules.max_tick)
+    }
+    pub(super) fn reference_band(&self, ms:u64, market:MarketAmounts, creator:Creator,
+        eligible:impl Fn(Hash64,Hash64)->bool, duration:u64, low:u32, high:u32)->Result<Clearing,Refusal> {
+        let start = self.period.checked_mul(duration).ok_or(Overflow)?;
+        let end = start.checked_add(duration).ok_or(Overflow)?;
+        if low==0 || low>high || high>self.rules.max_tick {return Err(OutsideQuote);}
         if ms < end {
             return Err(OutsideQuote);
         }
         market.effective_reserve()?;
-        let mut validated = Self::open(self.model, start, self.rules)?;
+        let mut validated = Self::open(self.model, 0, self.rules)?;
+        validated.period = self.period;
         let mut fills = BTreeMap::new();
         let mut levels = [Levels::new(), Levels::new()];
         let mut valid = Vec::new();
         for (&id, &o) in &self.orders {
-            let release = validated.admit(start, id, o, creator)?;
+            if !(low..=high).contains(&o.tick) {return Err(OutsideQuote);}
+            let release = validated.admit_timed(start, id, o, creator, duration)?;
             fills.insert(id, Fill { lots: 0, release });
             if o.expires_ms < ms || !eligible(id, o.owner) {
                 continue;
@@ -109,7 +116,7 @@ impl Book {
 
         let mut best = None;
         let score = |v: Candidate| (v.m + v.n, v.m, Reverse(v.gap), Reverse(v.tick));
-        for tick in 1..=self.rules.max_tick {
+        for tick in low..=high {
             let demand = valid.iter().filter(|o| o.side == Side::Buy && o.tick >= tick).map(|o| o.lots).sum();
             let supply = valid.iter().filter(|o| o.side == Side::Sell && o.tick <= tick).map(|o| o.lots).sum();
             let v = reference_quote(market, self.rules.lot_atoms, tick, creator, demand, supply)?;

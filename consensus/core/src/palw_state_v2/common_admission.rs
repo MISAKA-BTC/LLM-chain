@@ -591,6 +591,7 @@ pub(super) fn apply_registration(
             key(b'n', &model.as_bytes()),
             Some(borsh::to_vec(&MarketAmounts::at_registration()).expect("fixed market")),
         )?;
+        super::moe3_order::batch::venue::opened(builder, point, model)?;
     }
     if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
         link_live_approval(builder, model, block)?;
@@ -647,6 +648,7 @@ pub(super) fn record_decision(
             } else {
                 super::moe3_migration::close_unused_whole_market(builder, point, model)?;
                 builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&MarketAmounts::at_registration()))?;
+                super::moe3_order::batch::venue::opened(builder, point, model)?;
             }
         }
         // Reapproval on an already initialized market leaves inventory, balances,

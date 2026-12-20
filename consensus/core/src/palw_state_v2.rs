@@ -17153,7 +17153,7 @@ fn apply_palw_transition_v7_inner(
         if let Some(profile) = extras.batch_auction {
             moe3_order::batch::advance(&mut builder,ctx,profile)?;
         }
-        for order in &extras.private_moe3_orders { moe3_order::fold(&mut builder, ctx, *order)?; }
+        moe3_order::batch::venue::fold_orders(&mut builder,ctx,&extras.private_moe3_orders)?;
         moe3_award::retry_market(&mut builder, ctx)?;
         moe3_award::market_expiry::advance(&mut builder, parent, ctx)?;
     }

@@ -1,6 +1,7 @@
 //! RFC-0016 §11 selected branch adapter. Bounded fixed rows keep reservations
 //! on the ordinary kernel journal and use the existing payout/refund queues.
 pub mod mdc;
+pub mod venue;
 mod reservations;
 pub mod resources;
 mod status;
@@ -42,8 +43,6 @@ pub(crate) type Receipt = (
     Debug,
     PartialEq,
     Eq,
-    borsh::BorshSerialize,
-    borsh::BorshDeserialize,
     serde::Serialize,
     serde::Deserialize,
 )]
@@ -56,9 +55,11 @@ pub struct Profile {
     pub max_orders: u32,
     pub max_lots: u64,
     pub mdc: Option<mdc::Trial>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub listing: Option<venue::Policy>,
 }
-crate::palw_native_resource_v1::wire::wire_struct!(Profile;u64,u64,u128,u32,u32,u64,Option<mdc::Trial>);
-native_struct!(Profile;activation_daa,max_step_ms,lot_atoms,max_tick,max_orders,max_lots,mdc);
+native_struct!(venue::Policy;reference,low,high,max_matches);
+native_struct!(Profile;activation_daa,max_step_ms,lot_atoms,max_tick,max_orders,max_lots,mdc,listing);
 
 impl Profile {
     pub fn rules(self) -> Rules {
@@ -73,6 +74,7 @@ impl Profile {
         self.activation_daa != u64::MAX
             && self.max_step_ms > 0
             && self.mdc.is_none_or(mdc::Trial::valid)
+            && self.listing.is_none_or(|p| p.valid(self.rules()) && self.mdc.is_none_or(mdc::Trial::rolling))
             && self.rules().validate().is_ok()
             && self.max_orders as usize <= PALW_V2_MAX_PENDING_PAYOUTS / 4
             && self.budget(self.max_orders.into()).is_some()
@@ -98,7 +100,7 @@ pub(crate) fn scan<R: io::Read>(
     } else if suffix(CLOSE) {
         Some(Receipt::scan_native_wire_v1(frame))
     } else {
-        mdc::scan(key, frame)
+        venue::scan(key, frame).or_else(||mdc::scan(key, frame))
     }
 }
 
@@ -124,6 +126,8 @@ pub(super) fn check_snapshot(
         return Err(bad());
     }
     mdc::restore(route, clock).map_err(|_| bad())?;
+    venue::snapshot(route,clock,refunded,payouts).map_err(|_|bad())?;
+    if clock.is_some_and(|c|c.2.listing.is_some()){return Ok(());}
     let mut expected = BTreeMap::new();
     let mut books = BTreeMap::new();
     for (count, ((_, key), v)) in route
@@ -310,12 +314,18 @@ impl PalwChainStateV2 {
             || order.bond.is_some()
             || nonce == u64::MAX
             || nonce != self.moe3_next_nonce(order.model, payer)?
-            || period != now / PERIOD_MS
+            || (profile.listing.is_none() && period != now / PERIOD_MS)
         {
             return Ok(None);
         }
+        let local=if let Some(policy)=profile.listing {
+            let Some((signed,elapsed,allowed,_))=self.market_phase(order.model)? else {return Ok(None)};
+            let Side::Limit{tick,..}=order.side else{return Ok(None)};
+            if !allowed || period!=signed || (period!=venue::CONTINUOUS && !(policy.low..=policy.high).contains(&tick)){return Ok(None);}
+            elapsed
+        }else{now};
         Ok(self
-            .prepare_limit(profile, order, payer, daa, cut, now)?
+            .prepare_limit(profile, order, payer, daa, cut, local)?
             .map(|r| (r.assets, r.creator)))
     }
 
@@ -475,13 +485,25 @@ fn accept_order(
         Side::Limit { period, nonce, .. } | Side::Cancel { period, nonce, .. } => (period, nonce),
         _ => return Err(DeltaMismatch("wrong auction tag")),
     };
-    if period != now / PERIOD_MS
-        || nonce == u64::MAX
+    let now=if let Some(policy)=profile.listing {
+        let Some((signed,elapsed,limits,cancels))=builder.state.market_phase(model)? else{return reject(builder)};
+        if period!=signed || !limits || (matches!(order.side,Side::Cancel{..}) && !cancels)
+            || (period!=venue::CONTINUOUS && matches!(order.side,Side::Limit{tick,..} if !(policy.low..=policy.high).contains(&tick))) {
+            return reject(builder);
+        }
+        elapsed
+    } else {
+        if period != now / PERIOD_MS {return reject(builder);}
+        now
+    };
+    if nonce == u64::MAX
         || builder.state.moe3_next_nonce(model, payer)? != nonce
     {
         return reject(builder);
     }
-    match order.side {
+    if profile.listing.is_some() && period==venue::CONTINUOUS {
+        if !venue::execute(builder,ctx,profile,order,payer,txid,now)? {return reject(builder);}
+    } else { match order.side {
         Side::Cancel { target, .. } => {
             let k = index(OPEN, target);
             let Some(raw) = builder
@@ -546,7 +568,7 @@ fn accept_order(
             builder.write_kernel_row_encoded_v1(TABLE, &index(OPEN, txid), Some(&row))?;
         }
         _ => unreachable!(),
-    }
+    }}
     builder.write_kernel_row_encoded_v1(
         TABLE,
         &account_key(b'N', model, payer),
@@ -597,7 +619,9 @@ fn advance_at(
     if let Some(trial) = profile.mdc {
         mdc::mature(builder, trial, now, ctx.daa_score)?;
     }
-    if now / PERIOD_MS != (last - origin) / PERIOD_MS {
+    if profile.listing.is_some(){
+        venue::advance(builder,ctx,profile,now)?;
+    }else if now / PERIOD_MS != (last - origin) / PERIOD_MS {
         let books = group(&builder.state, profile, last - origin)?;
         if books
             .values()
@@ -612,7 +636,7 @@ fn advance_at(
         }
         reservations::drain(builder, profile)?;
         for (model, (book, creator)) in books {
-            close(builder, ctx, model, book, creator, now)?;
+            close(builder, ctx, model, book, creator, now,None)?;
         }
     }
     builder.write_kernel_row_encoded_v1(TABLE, CLOCK, Some(&(origin, time, profile)))?;
@@ -638,6 +662,7 @@ fn close(
     book: Book,
     creator: Creator,
     ms: u64,
+    stage: Option<crate::palw_model_market_v1::moe3::auction::listing::Clock>,
 ) -> Result<(), PalwStateV2Error> {
     use kaspa_hashes::blake2b_512_keyed;
     let market = builder
@@ -670,12 +695,18 @@ fn close(
         }
     }
     input.extend(borsh::to_vec(&market).map_err(|_| DeltaMismatch("pool encoding"))?);
+    if let Some(stage)=stage {
+        input.extend(borsh::to_vec(&stage).map_err(|_|DeltaMismatch("listing opening"))?);
+    }
     let root = blake2b_512_keyed(b"MISAKA/auction/input/v1", &input);
     let digest = receipt_id(ctx.block, model, book.period, root);
+    let listing_policy=builder.extras.batch_auction.and_then(|p|p.listing);
     let settle = |enabled: bool| {
-        book.clear_orders(ms, market, creator, |id, _| {
-            enabled && !expired.contains(&id)
-        })
+        let eligible=|id:Hash64,_:Hash64|enabled && !expired.contains(&id);
+        if let Some(clock)=stage {
+            let policy=listing_policy.ok_or(DeltaMismatch("missing listing policy"))?;
+            book.clear_listing(clock,policy,market,creator,eligible)
+        }else{book.clear_orders(ms,market,creator,eligible)}
         .map_err(|_| DeltaMismatch("invalid auction settlement"))
     };
     let mut result = settle(live)?;
@@ -835,6 +866,7 @@ mod tests {
             max_tick: 150,
             max_orders: 8,
             max_lots: 50,
+            listing: None,
             mdc: Some(mdc::Trial {
                 base_30_days: 30_000_000 * 100_000_000,
                 supply_limit: u64::MAX,

@@ -183,7 +183,7 @@ fn fund_order(
 }
 
 pub(crate) async fn auction_status(
-    ctx: &Ctx, orders: Vec<Hash64>, round: bool, commitment_block: Option<Hash64>,
+    ctx: &Ctx, model: Option<Hash64>, orders: Vec<Hash64>, round: bool, commitment_block: Option<Hash64>,
 ) -> CliResult {
     if !round && orders.len() > 1 {
         return Err(CliError::generic("use --round for multiple orders"));
@@ -197,7 +197,9 @@ pub(crate) async fn auction_status(
     };
     let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pin)
         .await.map_err(CliError::generic)?;
-    let mut snapshot = if round {
+    let mut snapshot = if let Some(m)=model {
+        view.state.listing_status(m)
+    } else if round {
         view.state.auction_orders(&orders)
     } else {
         view.state.auction_status(orders.first().copied())
@@ -265,7 +267,11 @@ pub(crate) async fn trade(
         node.virtual_daa = refreshed_daa(&node, parent, deadline, Some(node.virtual_daa)).await?;
         let now=state.batch_elapsed_ms().map_err(|e|CliError::generic(format!("{e:?}")))?
             .ok_or_else(||CliError::generic("missing selected batch clock"))?;
-        if period!=now/PERIOD_MS || state.moe3_next_nonce(model,payer).ok()!=Some(nonce) || bond.is_some(){
+        let admissible=if profile.listing.is_some(){
+            state.market_phase(model).map_err(|e|CliError::generic(format!("{e:?}")))?
+                .is_some_and(|(signed,_,limits,cancels)|signed==period && limits && (cancels || !matches!(side,Side::Cancel{..})))
+        }else{period==now/PERIOD_MS};
+        if !admissible || state.moe3_next_nonce(model,payer).ok()!=Some(nonce) || bond.is_some(){
             return Err(CliError::generic("check the auction period, signer nonce and wallet POSITION source"))
         }
         let what=match side {

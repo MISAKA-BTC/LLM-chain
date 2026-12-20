@@ -78,6 +78,11 @@ fn posted(route: &PalwKernelRouteStateV1, id: Hash64, amount: u64) -> Result<u64
     if price == 0 || (matched == 0 && pool == 0) || amount == 0 || amount != burn || receipt_id(block, model, period, root) != id {
         return Err(DeltaMismatch("MDC leg does not match settled burn"));
     }
+    // Per-model round numbers are not comparable. v6 credits in original
+    // selected DAA order across all auctions and continuous executions.
+    if let Some(raw)=route.aux.get(&(TABLE,index(venue::HEIGHT,id))) {
+        return borsh::from_slice(raw).map_err(|_|DeltaMismatch("invalid MDC source DAA"));
+    }
     Ok(period)
 }
 
@@ -168,6 +173,11 @@ pub(super) fn enqueue(
 ) -> Result<(), PalwStateV2Error> {
     if burn == 0 {
         return Ok(());
+    }
+    if builder.extras.batch_auction.is_some_and(|p|p.listing.is_some()) {
+        let key=index(venue::HEIGHT,id);
+        if route(&builder.state)?.aux.contains_key(&(TABLE,key.clone())) {return Err(DeltaMismatch("duplicate MDC source")); }
+        builder.write_kernel_row_encoded_v1(TABLE,&key,Some(&daa))?;
     }
     let route = route(&builder.state)?;
     let period = posted(route, id, burn)?;

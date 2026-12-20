@@ -55,7 +55,7 @@ impl Profile {
 }
 #[test]
 fn all_markets_reserve_before_admission() {
-    let p = Profile { activation_daa: 10, max_step_ms: 500, lot_atoms: 1, max_tick: 512, max_orders: 64, max_lots: 4096, mdc: None };
+    let p = Profile { activation_daa: 10, max_step_ms: 500, lot_atoms: 1, max_tick: 512, max_orders: 64, max_lots: 4096, listing: None, mdc: None };
     let mut limits = MarketLimitsV1 {
         max_blocks: 100,
         max_orders: 64,

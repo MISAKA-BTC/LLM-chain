@@ -2548,7 +2548,11 @@ impl Params {
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(policy) = self.palw_batch_auction {
-            h.write(b"palw/auction/6m/indexed/v2");
+            if policy.listing.is_some() {
+                h.write(b"palw/market/listing-40-clob/v1");
+            } else {
+                h.write(b"palw/auction/6m/indexed/v2");
+            }
             if policy.mdc.is_some_and(|m| m.rolling()) {
                 h.write(b"palw/mdc24/rolling/v1");
             }
@@ -6217,7 +6221,11 @@ impl Params {
             h.write(at.daa_score().to_le_bytes());
         }
         if let Some(policy) = palw_batch_auction {
-            h.write(b"palw/auction/6m/indexed/v2");
+            if policy.listing.is_some() {
+                h.write(b"palw/market/listing-40-clob/v1");
+            } else {
+                h.write(b"palw/auction/6m/indexed/v2");
+            }
             if policy.mdc.is_some_and(|m| m.rolling()) {
                 h.write(b"palw/mdc24/rolling/v1");
             }

@@ -11,6 +11,10 @@ impl PalwChainStateV2 {
         let (_, _, profile): Clock =
             borsh::from_slice(route.aux.get(&(TABLE, CLOCK.to_vec())).ok_or(DeltaMismatch("missing auction clock"))?)
                 .map_err(|_| DeltaMismatch("bad auction clock"))?;
+        if profile.listing.is_some() {
+            value["period"]=Value::Null;
+            value["contract"]=json!("listing-clob-v1");
+        }
         value["reservedBudget"] = json!(profile.budget(open_count(self) as u64));
         if let Some(ledger) = self.mdc_trial()? {
             let (generated, used, expired, remainder) = ledger.credit();
@@ -49,6 +53,7 @@ impl PalwChainStateV2 {
 
     fn auction_order_row(&self, id: Hash64) -> Result<Value, PalwStateV2Error> {
         let route = self.kernel_route.as_ref().ok_or(DeltaMismatch("missing auction state"))?;
+        if let Some(result)=venue::order_view(route,id)? {return Ok(result);}
         let row = |prefix: &[u8]| route.aux.get(&(TABLE, index(prefix, id)));
         let corrupt = || DeltaMismatch("inconsistent auction result");
         Ok(match (row(OPEN), row(CANCEL), row(FILL)) {

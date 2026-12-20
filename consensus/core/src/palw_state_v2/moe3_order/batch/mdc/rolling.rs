@@ -147,7 +147,7 @@ pub(super) fn mature(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, read
     let mut ordered = Vec::with_capacity(ready.len());
     for (id, burn) in ready {
         let period = posted(r, id, burn)?;
-        if h.1.is_some_and(|p| period <= p) || period >= now / PERIOD_MS {
+        if h.1.is_some_and(|p| period <= p) || (!r.aux.contains_key(&(TABLE,index(venue::HEIGHT,id))) && period >= now / PERIOD_MS) {
             return Err(DeltaMismatch("MDC clearing already credited or still open"));
         }
         ordered.push((period, id, burn));
@@ -261,14 +261,16 @@ pub(super) fn restore(r: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Che
     let (h, _) = load(r, trial, now)?;
     audit_splits(r, &h)?;
     let bad = || DeltaMismatch("invalid MDC credited clearing");
+    let venue=r.aux_row::<Clock>(TABLE,CLOCK).is_some_and(|c|c.2.listing.is_some());
     let mut waiting = BTreeMap::new();
+    let mut markers=0;
     for (key, raw) in rows(r, PENDING) {
         let (daa, id, burn): Waiting = decode_row(raw)?;
         if id.as_byte_slice() != key {
             return Err(bad());
         }
         let p = posted(r, id, burn)?;
-        if h.1.is_some_and(|last| p <= last) || waiting.insert(p, daa).is_some_and(|v| v != daa) {
+        if (venue && p!=daa) || h.1.is_some_and(|last| p <= last) || waiting.insert(p, daa).is_some_and(|v| v != daa) {
             return Err(bad());
         }
     }
@@ -280,20 +282,24 @@ pub(super) fn restore(r: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Che
     for (key, raw) in rows(r, CLOSE) {
         let ((block, model, period, root), (_, _, _, burn, _), _): Receipt = decode_row(raw)?;
         let id = receipt_id(block, model, period, root);
-        if key != id.as_byte_slice() || period >= now / PERIOD_MS {
+        if key != id.as_byte_slice() || (!venue && period >= now / PERIOD_MS) {
             return Err(bad());
+        }
+        if venue && burn>0 {
+            if !r.aux.contains_key(&(TABLE,index(venue::HEIGHT,id))) {return Err(bad());}
+            markers+=1;
         }
         if burn == 0 || r.aux.contains_key(&(TABLE, index(PENDING, id))) {
             continue;
         }
-        posted(r, id, burn)?;
-        if period >= h.0.ms / PERIOD_MS {
+        let period=posted(r, id, burn)?;
+        if !venue && period >= h.0.ms / PERIOD_MS {
             return Err(bad());
         }
         gross = gross.checked_add(burn.into()).ok_or_else(bad)?;
         last = last.max(Some(period));
     }
-    if gross != h.3 || last != h.1 {
+    if gross != h.3 || last != h.1 || rows(r,venue::HEIGHT).count()!=markers {
         return Err(bad());
     }
     Ok(())
