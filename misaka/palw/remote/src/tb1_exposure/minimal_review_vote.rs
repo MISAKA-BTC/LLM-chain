@@ -159,41 +159,34 @@ impl ReplayStatus {
     }
 }
 type ReplayResult=io::Result<ReplayStatus>;
-#[derive(Default)]
-struct ReplayWorker{
-    running:Option<(Hash64,std::thread::JoinHandle<ReplayResult>)>,
-    finished:std::collections::VecDeque<(Hash64,ReplayResult)>,
-}
-impl ReplayWorker{
-    fn poll(&mut self,native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,
+fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,policy:&MinimalWorkerScopeV1,
         retain:impl FnOnce() -> io::Result<bool> + Send + 'static)->ReplayResult{
-        if self.running.as_ref().is_some_and(|(_,h)|h.is_finished()){
-            let(id,h)=self.running.take().expect("completed replay");
-            if self.finished.len()==32{self.finished.pop_front();}
-            self.finished.push_back((id,h.join().unwrap_or_else(|_|Err(io::Error::other("minimal replay worker stopped")))));
-        }
-        let id=approval(s).id();
-        if let Some(i)=self.finished.iter().position(|(k,_)|*k==id){
-            if let Ok(facts) = &mut self.finished[i].1 {
-                return Ok(match facts {
-                    ReplayStatus::Mismatch(notice) => ReplayStatus::Mismatch(notice.take()),
-                    _ => facts.clone(),
-                });
-            }
-            return self.finished.remove(i).expect("finished replay").1;
-        }
-        if self.running.is_some(){return Ok(ReplayStatus::Pending)}
+        use super::replay_slots::{Cache,Task,Next};
+        static CACHE:Cache<ReplayStatus>=Cache::new();
+        let key=(approval(s).id(),policy.worker_configuration,policy.import_epoch);
+        let permit=match CACHE.poll(key,Task::Review{model:s.source.model},|status|match status{
+            ReplayStatus::Mismatch(notice)=>ReplayStatus::Mismatch(notice.take()),
+            other=>other.clone(),
+        })?{
+            Next::Ready(result)=>return Ok(result),
+            Next::Busy=>return Ok(ReplayStatus::Pending),
+            Next::Start(permit)=>permit,
+        };
         let Some(work)=native.palw_minimal_review_replay_work_v1(tip,s.source.claim,s.allocation.role,s.allocation.id())?
             else{return Ok(ReplayStatus::Pending)};
+        if work.claim!=s.source.claim || work.role!=s.allocation.role || work.allocation!=s.allocation.id()
+            || work.original_block!=s.source.original_block || work.context.registration_id!=s.source.registration_id{
+            return Err(invalid("minimal replay lost original selected duty"));
+        }
+        kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,policy.import_epoch)?;
         let observation=super::runtime_events::review(native,tip,&work);
-        let h=std::thread::Builder::new().name("palw-minimal-replay".into())
-            .spawn(move||{
+        CACHE.launch(permit,key,"palw-minimal-replay",move||{
                 let(start,end)=match work.role{
                     ReviewRoleV1::G14=>("g14_started","g14_finished"),
                     ReviewRoleV1::GateC=>("gate_c_started","gate_c_finished"),
                 };
                 let phase=observation.begin(start,end,
-                    concat!(file!(),"::ReplayWorker::poll::worker"));
+                    concat!(file!(),"::replay::worker"));
                 let result=replay_selected_minimal_facts(&model,&work);
                 let result = result.map(|facts| ReplayStatus::completed(facts, retain));
                 let outcome=match &result{Ok(ReplayStatus::Matched(_))=>"ok",Ok(ReplayStatus::Mismatch(_))=>"mismatch",_=>"error"};
@@ -207,14 +200,7 @@ impl ReplayWorker{
                 phase.finish(outcome, Some(work.claim), failure);
                 result
             })?;
-        self.running=Some((id,h));Ok(ReplayStatus::Pending)
-    }
-}
-fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,
-        retain:impl FnOnce() -> io::Result<bool> + Send + 'static)->ReplayResult{
-    static WORKER:std::sync::OnceLock<std::sync::Mutex<ReplayWorker>>=std::sync::OnceLock::new();
-    WORKER.get_or_init(Default::default).lock().map_err(|_|io::Error::other("minimal replay worker unavailable"))?
-        .poll(native,tip,s,model,retain)
+        Ok(ReplayStatus::Pending)
 }
 /// Both roles require an actual full replay, exact original CCU and finite authority.
 pub fn poll_local_approval(
@@ -291,7 +277,7 @@ pub fn poll_local_review(
     };
     let journal = directory.to_owned();
     let filename = diagnostic.clone();
-    let facts = match replay(native,tip,&scope,root.join(&cfg.model),
+    let facts = match replay(native,tip,&scope,root.join(&cfg.model),&policy,
         move || record.retain(&journal, &filename))? {
         ReplayStatus::Pending => return Ok(MinimalReviewPoll::Pending),
         ReplayStatus::Mismatch(notice) => {

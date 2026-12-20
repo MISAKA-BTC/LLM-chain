@@ -39,28 +39,24 @@ fn statement(native:&dyn ConsensusApi,tip:Hash64,epoch:u64,s:&OwnerScopeV1,facts
     })?;
     kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;row.ok_or(io::ErrorKind::WouldBlock.into())
 }
-type ResultFacts=io::Result<Option<CanonicalExecutionFactsV1>>;
-#[derive(Default)]
-struct Worker{running:Option<(Hash64,std::thread::JoinHandle<ResultFacts>)>,done:std::collections::VecDeque<(Hash64,ResultFacts)>}
-impl Worker{
-    fn poll(&mut self,native:&dyn ConsensusApi,tip:Hash64,s:&OwnerScopeV1,model:PathBuf)->ResultFacts{
-        if self.running.as_ref().is_some_and(|(_,h)|h.is_finished()){
-            let(id,h)=self.running.take().expect("finished numerical replay");
-            if self.done.len()==32{self.done.pop_front();}
-            self.done.push_back((id,h.join().unwrap_or_else(|_|Err(io::Error::other("owner numerical replay stopped")))));
-        }
-        let id=hash(&borsh::to_vec(s)?);
-        if let Some(i)=self.done.iter().position(|(n,_)|*n==id){
-            if let Ok(v)=&self.done[i].1{return Ok(v.clone())}
-            return self.done.remove(i).expect("replay result").1;
-        }
-        if self.running.is_some(){return Ok(None)}
+pub use super::replay_slots::InstalledOwner;
+fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&OwnerScopeV1,model:PathBuf,authority:&MinimalWorkerScopeV1)
+    ->io::Result<Option<CanonicalExecutionFactsV1>>{
+        use super::replay_slots::{Cache,Task,Next};
+        static CACHE:Cache<Option<CanonicalExecutionFactsV1>>=Cache::new();
+        let key=(authority.binding,authority.worker_configuration,authority.import_epoch);
+        let permit=match CACHE.poll(key,Task::Owner,|v|v.clone())?{
+            Next::Ready(result)=>return Ok(result),
+            Next::Busy=>return Ok(None),
+            Next::Start(permit)=>permit,
+        };
         let Some(work)=native.palw_minimal_original_replay_work_v1(tip,s.claim)? else{return Ok(None)};
         if work.owner!=s.owner||work.offer!=s.offer||work.lease!=s.lease||work.miner_operator!=s.miner_operator
-            ||work.original_block!=s.original_block||work.context.registration_id!=s.registration_id{return Err(invalid("owner replay source changed"));}
-        self.running=Some((id,std::thread::Builder::new().name("palw-owner-ccu-replay".into()).spawn(move||replay_minimal_original_facts(&model,&work))?));
+            ||work.original_block!=s.original_block||work.context.registration_id!=s.registration_id||work.claim!=s.claim{
+            return Err(invalid("owner replay source changed"));}
+        kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,authority.import_epoch)?;
+        CACHE.launch(permit,key,"palw-owner-ccu-replay",move||replay_minimal_original_facts(&model,&work))?;
         Ok(None)
-    }
 }
 pub fn poll_local_miner_admission(native:&dyn ConsensusApi,params:&Params,tip:Hash64,claim:Hash64,root:&Path,
     authorize:&mut dyn FnMut(&MinimalWorkerScopeV1)->io::Result<()>,
@@ -107,9 +103,7 @@ pub fn poll_local_miner_admission(native:&dyn ConsensusApi,params:&Params,tip:Ha
         }
         recheck()?;return Ok(Some(SignedMinerAdmissionV1{claim,offer:scope.offer,payload}));
     }
-    static REPLAY:std::sync::OnceLock<std::sync::Mutex<Worker>>=std::sync::OnceLock::new();
-    let Some(facts)=REPLAY.get_or_init(Default::default).lock().map_err(|_|io::Error::other("owner replay lock unavailable"))?
-        .poll(native,tip,&scope,root.join(&cfg.model))? else{return Ok(None)};
+    let Some(facts)=replay(native,tip,&scope,root.join(&cfg.model),&authority)? else{return Ok(None)};
     recheck()?;
     let row=statement(native,tip,epoch,&scope,&facts)?;let message=miner::miner_work_message(&row);
     retain_once(directory,&format!("{name}.intent"),&message)?;

@@ -32,6 +32,7 @@ struct Duty {
 
 pub(super) struct Authority {
     policy: Option<Policy>,
+    _owner_slot: Option<misaka_palw_remote::tb1_exposure::minimal_miner_vote::InstalledOwner>,
 }
 struct Policy {
     terms: Terms,
@@ -76,7 +77,7 @@ impl Authority {
             if params.palw_fast_final600.is_some() && worker.is_some() {
                 return Err(invalid("FastFinal600 replay worker requires its signed finite operation policy"));
             }
-            return Ok(Self { policy: None });
+            return Ok(Self { policy: None, _owner_slot: None });
         };
         let signed: Signed = serde_json::from_slice(&raw)?;
         signed.terms.check(params)?;
@@ -108,7 +109,8 @@ impl Authority {
                 None => missing = true,
             }
         }
-        Ok(Self { policy: Some(policy) })
+        let owner = (kind == 3).then(misaka_palw_remote::tb1_exposure::minimal_miner_vote::InstalledOwner::register);
+        Ok(Self { policy: Some(policy), _owner_slot: owner })
     }
 
     pub(super) fn poll(
