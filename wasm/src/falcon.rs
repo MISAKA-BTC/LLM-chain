@@ -2,7 +2,7 @@
 //! high-protection account signing, no key export and no RPC submission.
 use kaspa_consensus_core::{
     Hash64,
-    evm::{EVM_CHAIN_ID, EvmExecutionPayload, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK},
+    evm::{EVM_CHAIN_ID, EvmExecutionPayload, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK},
     pq_accounts::internal_address,
 };
 use misaka_pq_auth::{
@@ -97,6 +97,9 @@ impl FalconEvmWallet {
         let fee = |bytes: &[u8]| -> Result<u128, JsError> {
             Ok(u128::from_be_bytes(bytes.try_into().map_err(|_| JsError::new("expected 16-byte fee"))?))
         };
+        if gas_limit > MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK {
+            return Err(JsError::new("gas limit exceeds chain block capacity"));
+        }
         let request = EvmRequest {
             nonce,
             destination: Some(destination.try_into().map_err(|_| JsError::new("expected 20-byte destination"))?),

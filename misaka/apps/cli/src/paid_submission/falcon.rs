@@ -6,7 +6,7 @@ use crate::{CliError, CliResult, keys, node::Ctx, wallet};
 use kaspa_consensus_core::{
     Hash64,
     config::Config,
-    evm::{EVM_CHAIN_ID, EvmExecutionPayload, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK},
+    evm::{EVM_CHAIN_ID, EvmExecutionPayload, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK},
     pq_accounts::internal_address,
 };
 use kaspa_rpc_core::api::rpc::RpcApi;
@@ -381,6 +381,10 @@ impl Command {
                 let limit = MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK
                     - EvmExecutionPayload::default().payload_bytes().len()
                     - 4;
+                let cost = CallResources::measure(&request, limit).ok_or_else(|| error("invalid Falcon size or fees"))?;
+                if !(cost.intrinsic_gas..=MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).contains(&request.gas_limit) {
+                    return Err(error("invalid Falcon gas limit"));
+                }
                 if submit {
                     use crate::eth::{parse_hex_u128, rpc_call};
                     if node.params.is_paid_devnet() && !ctx.evm_rpc.strip_prefix("http://")
