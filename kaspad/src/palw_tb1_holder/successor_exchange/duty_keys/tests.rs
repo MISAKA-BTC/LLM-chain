@@ -294,6 +294,27 @@ fn ordinary_t12_unsigned_intent_cannot_reopen_intake_after_restart() {
 }
 
 #[test]
+fn expired_predecessor_keeps_the_original_intent_for_a_selected_reorg() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = ordinary_worker(dir.path());
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let end = Some(32_460);
+    assert_eq!(worker.reserve_intent(&original, 32_101).unwrap(), 0);
+    let saved = original.quote_packet();
+    retain_once(dir.path(), &worker.name(0, "packet"), &saved).unwrap();
+    let mut restarted = ordinary_worker(dir.path());
+    restarted.restore_intents().unwrap();
+    for (parent, candidate) in [(32_459, 32_460), (32_460, 32_460), (32_461, 32_459)] {
+        assert_eq!(Worker::binding_open(end, parent, candidate).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+    assert!(restarted.incoming_phase([32_302, 32_310, 32_460], 32_460));
+    Worker::binding_open(end, 32_459, 32_459).unwrap();
+    assert_eq!(restarted.signing_record(&original, 32_459, false).unwrap(), (0, Some(saved)));
+    assert_eq!(restarted.intents, vec![original]);
+    Worker::binding_open(None, 32_460, 32_460).unwrap();
+}
+
+#[test]
 fn ordinary_t12_activation_waits_for_all_predecessor_windows_without_extending_them() {
     let dir = tempfile::tempdir().unwrap();
     let mut source = ordinary_worker(dir.path());
