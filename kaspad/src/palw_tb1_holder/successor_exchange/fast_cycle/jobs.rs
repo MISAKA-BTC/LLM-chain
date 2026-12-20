@@ -134,6 +134,38 @@ fn trial_records(root: &Path, id: Hash64, ordinal: u64) -> io::Result<Option<(Ve
         (None, Some(_)) => Err(bad("SigningStateUncertain: signed Job packet lost its original intent")),
     }
 }
+// The action journal stores a digest, not the frozen offer. Sync one
+// unsigned scratch record before the debit so a stop between the debit
+// and the no-clobber intent write cannot strand this slot. No action
+// means no permission to restore or sign any scratch bytes.
+fn scratch_name(template: Hash64) -> String {
+    format!("resident-job-{template}.preparing")
+}
+
+fn stage_unsigned(root: &Path, template: Hash64, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    if bytes.len() > offer::MAX_BODY_BYTES + 128 {
+        return Err(bad("Job trial exceeds recovery reader bound"));
+    }
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(root.join(scratch_name(template))).map_err(|e| e.error)?;
+    std::fs::File::open(root)?.sync_all()
+}
+
+fn needs_intent_repair(
+    opening: bool, known: bool, reserved: bool, staged: &[u8], recorded: Option<&[u8]>,
+) -> io::Result<bool> {
+    match recorded {
+        Some(original) if !reserved || original != staged => Err(bad("SigningStateUncertain: Job recovery bytes or action differ")),
+        Some(_) if !opening && !known => Err(bad("SigningStateUncertain: reopen Job source to account its reserved trial")),
+        Some(_) => Ok(false),
+        None if known || (reserved && !opening) => Err(bad("SigningStateUncertain: reopen Job source before replacing preparation")),
+        None => Ok(reserved),
+    }
+}
+
 fn checked_budget(reward: u64, fees: u64, next_reward: u64, next_fee: u64, max_reward: u64, max_fees: u64) -> io::Result<(u64, u64)> {
     let reward = reward.checked_add(next_reward).ok_or_else(|| bad("job reward budget overflow"))?;
     let fees = fees.checked_add(next_fee).ok_or_else(|| bad("Original fee budget overflow"))?;
@@ -243,6 +275,7 @@ impl JobSource {
         }
         let profile = params.palw_fast_final600.ok_or_else(|| bad("missing job profile"))?;
         let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), pending_cursor: 0, source_cursors: BTreeMap::new(), reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0, cursor: 0 };
+        out.reconcile_preparing(root, authority, true)?;
         let mut retained_bytes = 0u64;
         for ordinal in 0..count as u64 {
             if let Some((intent, packet)) = trial_records(root, id, ordinal)? {
@@ -270,6 +303,29 @@ impl JobSource {
         }
         Ok(Some(out))
     }
+    fn reconcile_preparing(&self, root: &Path, authority: &authority::Authority, opening: bool) -> io::Result<()> {
+        let Some(bytes) = bounded_packet(&root.join(scratch_name(self.id)), offer::MAX_BODY_BYTES + 128)? else {
+            return Ok(());
+        };
+        let trial: Trial = borsh::from_slice(&bytes)?;
+        if trial.template != self.id || trial.ordinal >= self.terms.original_fee_inputs.len() as u64 {
+            return Err(bad("SigningStateUncertain: scratch Job leaves its template"));
+        }
+        let recorded = trial_records(root, self.id, trial.ordinal)?;
+        let reserved = authority.has_job_action(self.id, trial.ordinal)?;
+        if reserved {
+            authority.check_job_reservation(self.id, trial.ordinal, trial.offer.cycle_sequence, &trial.offer.message()?)?;
+        }
+        if needs_intent_repair(
+            opening, self.trials.contains_key(&trial.ordinal), reserved, &bytes,
+            recorded.as_ref().map(|(raw, _)| raw.as_slice()),
+        )? {
+            self.check_trial(&trial)?;
+            retain_once(root, &trial_name(self.id, trial.ordinal, "intent"), &bytes)?;
+        }
+        Ok(())
+    }
+
     fn projected_budget(&self, trial: &Trial) -> io::Result<(u64, u64)> {
         let reward = trial.offer.job.economics.ok_or_else(|| bad("trial has no native economics snapshot"))?.reserved_reward;
         checked_budget(
@@ -430,11 +486,15 @@ impl JobSource {
         if !review_preflight(trial.offer.version, trial.offer.review.is_some(),
             || native.palw_fast_job_preflight_v1(tip, &trial.offer))? { return Ok(()); }
         view::current(native, tip, epoch)?;
-        authority.job(root, daa, self.id, trial.ordinal, trial.offer.cycle_sequence, &message)?;
-        if trial_records(root, self.id, trial.ordinal)?.is_some() {
+        self.reconcile_preparing(root, authority, false)?;
+        if authority.has_job_action(self.id, trial.ordinal)? || trial_records(root, self.id, trial.ordinal)?.is_some() {
             return Err(bad("SigningStateUncertain: job trial already has an un-restored signing record"));
         }
-        retain_once(root, &trial_name(self.id, trial.ordinal, "intent"), &borsh::to_vec(&trial)?)?;
+        let frozen = borsh::to_vec(&trial)?;
+        stage_unsigned(root, self.id, &frozen)?;
+        view::current(native, tip, epoch)?;
+        authority.job(root, daa, self.id, trial.ordinal, trial.offer.cycle_sequence, &message)?;
+        retain_once(root, &trial_name(self.id, trial.ordinal, "intent"), &frozen)?;
         // The native source and exact action are already frozen. Once intent is
         // durable a moving selected tip must never create a different message.
         self.reserved_reward = budget.0;
@@ -623,6 +683,29 @@ fn selected_offer_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_only_promotes_one_reserved_job_before_rebuilding_accounting() {
+        let frozen = b"frozen";
+        assert!(!needs_intent_repair(true, false, false, frozen, None).unwrap());
+        assert!(needs_intent_repair(true, false, true, frozen, None).unwrap());
+        assert!(!needs_intent_repair(true, false, true, frozen, Some(frozen)).unwrap());
+        assert!(!needs_intent_repair(false, true, true, frozen, Some(frozen)).unwrap());
+        assert!(needs_intent_repair(true, false, true, frozen, Some(b"requoted")).is_err());
+        assert!(needs_intent_repair(true, false, false, frozen, Some(frozen)).is_err());
+        assert!(needs_intent_repair(false, false, true, frozen, None).is_err());
+        assert!(needs_intent_repair(false, true, true, frozen, None).is_err());
+    }
+
+    #[test]
+    fn unsigned_stage_is_bounded_and_never_counts_as_a_signing_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Hash64::from_u64_word(7);
+        stage_unsigned(dir.path(), id, &[1, 2, 3]).unwrap();
+        assert!(trial_records(dir.path(), id, 0).unwrap().is_none());
+        assert!(stage_unsigned(dir.path(), id, &vec![0; offer::MAX_BODY_BYTES + 129]).is_err());
+        assert_eq!(std::fs::read(dir.path().join(scratch_name(id))).unwrap(), vec![1, 2, 3]);
+    }
+
     #[test]
     fn sparse_source_pass_is_bounded_and_revisits_a_blocked_slot() {
         let mut seen = BTreeSet::new();
