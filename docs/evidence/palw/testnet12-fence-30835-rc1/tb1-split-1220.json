@@ -878,5 +878,30 @@
     "outputDigest": "060926c7881da44795f7007a2cb34a05ad5dedf3cd15debf24ee31b19f6c0d3f",
     "jointRechecked": true,
     "verifiedGenerations": 0
+  },
+  "isolatedFreezeConflict": {
+    "point": {
+      "sink": "41e59e3d1c79f6638c7b844e1fff26a12983da4663c56b5ca39a120243a08fe3b400751e8e2d92099a899b2e0b73a857451d66a6c015b265282bab0cabc981ac",
+      "daa": 450,
+      "blue": 901,
+      "virtual": 450,
+      "timestamp": 1797930959154,
+      "parentRoot": "28162381ed428146baa5c56bb23956ee65a7de92c9c7267a38ba7ecf538d9c608e741dd4ae22aba67557717ebd556bd8341d41263cd1af4a29536a15bd899798",
+      "parent": "f2dc06913a60dd466c2bc91bab0c5a9c558a222200944f6ec6b95363e02d76d6a687218522b0372054e44be9741638b315dfa9e2ca592e00b43a3a22514d2d04"
+    },
+    "candidateBlue": 902,
+    "candidateDaa": 450,
+    "templateSha256": "d20cf48368ecba00c8f1980f71d6c79b8452dfc987a34741b1c9263866733573",
+    "payloadSha256": "9aceed4d3da31f3ae9bebf2fde42ca8e418c8e7dea27b3a78dbde58b21cd4d9f",
+    "matchingTerms": 4,
+    "templateCounts": [
+      4,
+      4,
+      4,
+      4
+    ],
+    "distinctInputsPerTemplate": 4,
+    "feePerTransactionSompi": 250000,
+    "submitted": false
   }
 }

@@ -43,9 +43,63 @@ pub(super) struct RoleSelection {
     active: bool,
     has_lifecycle: bool,
     exclusive: bool,
+    freeze: Option<FreezeWindow>,
+}
+
+const FREEZE_TAG: &[u8; 8] = b"TB1CRF01";
+
+#[derive(Clone, Copy)]
+pub(super) struct FreezeWindow {
+    cut: Hash64,
+    policy: Hash64,
+}
+
+impl FreezeWindow {
+    // Called before locking the virtual store. No branch-local result is
+    // reused after the candidate generation changes.
+    pub(super) fn selected(
+        state: &PalwChainStateV2, tip: Hash64, blue: u64, daa: u64,
+        history: &dyn kaspa_consensus_core::api::ConsensusApi,
+    ) -> Option<Self> {
+        use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
+        let source = RoleSource::selected(state).ok()??;
+        let schedule = source.schedule();
+        if !schedule.accepts_role_freeze_at(blue, daa)
+            || state.tb1_common_role_freeze(source.round()).ok()?.is_some()
+            || state.tb1_common_role_assignment(source.round()).ok()?.is_some()
+        {
+            return None;
+        }
+        let scores = schedule.vss_and_freeze_blue;
+        let mut cut = tip;
+        let mut score = history.get_header_blue_score(tip).ok()?;
+        if score >= blue { return None; }
+        while score > scores[4] {
+            cut = history.get_selected_parent_hash(cut).ok()?;
+            let prior = history.get_header_blue_score(cut).ok()?;
+            if prior >= score { return None; }
+            score = prior;
+        }
+        if score != scores[4] { return None; }
+        let ready = source.read_ready(history, tip, cut, scores[4].checked_sub(scores[0])?).ok()?;
+        if ready.round != source.round() || ready.qualified_dealers().count() < 3 { return None; }
+        Some(Self { cut, policy: schedule.freeze_policy })
+    }
+
+    fn matches(self, body: &[u8]) -> bool {
+        use kaspa_consensus_core::palw_tb1::common_role::CommonRoleTerms;
+        body.strip_prefix(self.cut.as_byte_slice()).is_some_and(|terms| {
+            borsh::from_slice::<CommonRoleTerms>(terms).is_ok_and(|t| t.policy_root() == self.policy)
+        })
+    }
 }
 
 impl RoleSelection {
+    pub(super) fn with_freeze(mut self, window: Option<FreezeWindow>) -> Self {
+        self.freeze = window;
+        self
+    }
+
     pub(super) fn new(active: bool) -> Self {
         Self { active, ..Self::default() }
     }
@@ -63,6 +117,8 @@ impl RoleSelection {
                 handover::TAG,
                 short_freeze::TAG,
                 COMMON_JOINT_TAG,
+                FREEZE_TAG,
+                b"TB1CRA01",
             ]
             .iter()
             .any(|tag| tx.payload.starts_with(*tag))
@@ -89,6 +145,9 @@ impl RoleSelection {
             return false;
         }
         let payload = tx.payload.as_slice();
+        if let Some(body) = payload.strip_prefix(FREEZE_TAG) {
+            return !self.freeze.is_some_and(|window| window.matches(body));
+        }
         if let Some(id) = payload.strip_prefix(COMMON_JOINT_TAG) {
             let Ok(id) = id.try_into() else { return true };
             return !unused(PaidAction::Joint(Hash64::from_bytes(id)));
@@ -134,6 +193,36 @@ mod tests {
 
     fn carrier(tag: &[u8], nonce: u64) -> Transaction {
         Transaction::new(0, vec![], vec![], nonce, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec())
+    }
+
+    #[test]
+    fn freeze_selects_one_of_four_fees_and_defers_stale_rows_on_refill() {
+        use kaspa_consensus_core::palw_tb1::common_role::CommonRoleTerms;
+        let cut = Hash64::from_bytes([3; 64]);
+        let terms = CommonRoleTerms {
+            next_suite: cut, next_schedule: cut, service_from_daa: 500, service_until_exclusive: 600,
+            evidence_until_exclusive: 700, exposure_sompi: 1, max_candidates: 24,
+        };
+        let window = FreezeWindow { cut, policy: terms.policy_root() };
+        let payload = [FREEZE_TAG.as_slice(), cut.as_byte_slice(), &borsh::to_vec(&terms).unwrap()].concat();
+        let mut selection = RoleSelection::new(true).with_freeze(Some(window));
+        for nonce in 0..4 {
+            let tx = carrier(&payload, nonce);
+            assert!(RoleSelection::new(true).deferred_at(&tx, None, None));
+            assert!(!selection.deferred_at(&tx, None, None));
+            assert_eq!(selection.conflicts(&tx, false), nonce != 0);
+            if nonce == 0 { selection.kept(&tx); }
+        }
+        let next = RoleSelection::new(true).with_freeze(Some(window));
+        for offset in [8, 72] {
+            let mut changed = payload.clone();
+            changed[offset] ^= 1;
+            assert!(next.deferred_at(&carrier(&changed, 1), None, None));
+        }
+        assert!(next.deferred_at(&carrier(FREEZE_TAG, 1), None, None));
+        assert!(next.conflicts(&carrier(&payload, 1), true));
+        assert!(!next.conflicts(&carrier(&payload, 1), false));
+        assert!(!RoleSelection::new(false).deferred_at(&carrier(&payload, 1), None, None));
     }
 
     #[test]

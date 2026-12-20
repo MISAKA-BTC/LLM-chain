@@ -11,16 +11,21 @@ pub(super) fn scheduled(
     parent_blue: u64,
     exec_ready: u64,
     panel_ready: u64,
+    epoch: u64,
 ) -> bool {
+    // A freeze has just one candidate Blue, so a parent-based retry
+    // would miss the signed close. Rotate the sponsor by the selected
+    // epoch, consistently across restarts and across different parents.
+    if isolated && packet == "role-freeze.packet" {
+        return epoch.checked_sub(1).is_some_and(|n| seat == (n % 4) as usize);
+    }
     if !isolated || packet != "joint-ready.packet" {
         return true;
     }
     // A stalled DAA does not prevent failover. A skipped Blue does not
     // create a backlog of turns. Keep the native checks on both exact cuts,
     // quorum, the candidate Blue, release DAA and selected receipt.
-    parent_blue
-        .checked_sub(exec_ready.max(panel_ready))
-        .is_some_and(|elapsed| seat == (elapsed % 4) as usize)
+    parent_blue.checked_sub(exec_ready.max(panel_ready)).is_some_and(|elapsed| seat == (elapsed % 4) as usize)
 }
 
 #[cfg(test)]
@@ -28,23 +33,13 @@ mod tests {
     use super::*;
 
     fn payers(parent: u64, exec: u64, panel: u64) -> Vec<usize> {
-        (0..4)
-            .filter(|&i| scheduled(true, "joint-ready.packet", i, parent, exec, panel))
-            .collect()
+        (0..4).filter(|&i| scheduled(true, "joint-ready.packet", i, parent, exec, panel, 1)).collect()
     }
 
     #[test]
     fn one_payer_for_each_observed_parent_even_after_restart_or_skip() {
         assert!(payers(625, 626, 466).is_empty());
-        for (parent, seat) in [
-            (626, 0),
-            (626, 0),
-            (627, 1),
-            (628, 2),
-            (629, 3),
-            (631, 1),
-            (626, 0),
-        ] {
+        for (parent, seat) in [(626, 0), (626, 0), (627, 1), (628, 2), (629, 3), (631, 1), (626, 0)] {
             assert_eq!(payers(parent, 626, 466), vec![seat]);
             assert_eq!(payers(parent, 466, 626), vec![seat]);
         }
@@ -52,15 +47,24 @@ mod tests {
     }
 
     #[test]
+    fn freeze_has_one_stable_sponsor_across_skips_and_restarts() {
+        for (epoch, expected) in [(0, vec![]), (1, vec![0]), (2, vec![1]), (4, vec![3]), (5, vec![0])] {
+            for parent in [901, 900, 901, u64::MAX] {
+                let seats = (0..4).filter(|&i| scheduled(true, "role-freeze.packet", i, parent, 626, 466, epoch)).collect::<Vec<_>>();
+                assert_eq!(seats, expected);
+            }
+        }
+        for i in 0..4 {
+            assert!(scheduled(false, "role-freeze.packet", i, 901, 626, 466, 1));
+        }
+    }
+
+    #[test]
     fn static_and_public_mandates_and_individual_duties_keep_their_own_checks() {
         for i in 0..4 {
-            assert!(scheduled(false, "joint-ready.packet", i, 626, 626, 466));
-            for name in [
-                "ready-packet-ref-0-1",
-                "epoch-start.packet",
-                "role-freeze.packet",
-            ] {
-                assert!(scheduled(true, name, i, 626, 626, 466));
+            assert!(scheduled(false, "joint-ready.packet", i, 626, 626, 466, 1));
+            for name in ["ready-packet-ref-0-1", "epoch-start.packet"] {
+                assert!(scheduled(true, name, i, 626, 626, 466, 1));
             }
         }
     }

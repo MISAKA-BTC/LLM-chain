@@ -5132,3 +5132,7 @@ gate218の終了1。14:42:57に空きRAM 8,555,257,856 Bで保護停止（8 GiB�
 ### 12月20日　隔離専用日程入力
 
 公開初回署名の保留を維持。従来の公開MAD2初回発効条件を隔離網へ転用できないため、`private-integration-config` のpaid devnet-1だけに、manifest組立後の独立した `--tb1-generation-rules FILE SHA256` を追加する。専用ノードとpaid-devnet CLIで同じ読込を使う。普通の段階容量表、独自genesisと直前のparams・schedule、発効点、旧契約の識別子、再読込を照合する。既設の公開条件、GC2、公開資金と一回限りの復旧権には触れない。4台の実運転とDB復元はこの読込試験と別に記録する。
+
+### TB1 隔離Blue 901からの再開
+
+[競合の証跡](docs/maintenance/tb1-generation-1220.md#blue-901でのrole-freeze支払い競合)。隔離4台の閉鎖DB・費用journalと元のtermsを維持。Holderの支払担当と通常テンプレートの初回選別・補充を修正。隔離ノードのみ一括ビルドし、同じDBから4台再開、Blue 902で元の署名と支払入力1件、選択枝でのfreeze、釣銭・残高、後続での重複除外を確認する。署名の再作成、期限変更、公開発効は行わない。4世代連続合格には新しい無人実走を要する。

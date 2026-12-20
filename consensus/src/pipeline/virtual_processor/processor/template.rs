@@ -513,6 +513,16 @@ impl VirtualStateProcessor {
         self.seed_template_sink_reader_v1(&warm_virtual, &prepared).map_err(template_parent_fault_v1)?;
         // Pin the paid-action scan to the same immutable virtual generation
         // as selection. Do not read historical stores under virtual_read.
+        let freeze_window = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
+            let daa = warm_virtual.daa_score;
+            if !self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
+                || warm_virtual.ghostdag_data.selected_parent != *tip {
+                return None;
+            }
+            self.with_carrier_history(state, |history| {
+                common_role::FreezeWindow::selected(state, *tip, warm_virtual.ghostdag_data.blue_score, daa, history)
+            })
+        });
         let unpaid_joint = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
             use kaspa_consensus_core::palw_tb1::vss_public::{joint_fee, successor_ready::CommonVssEpoch};
             let daa = warm_virtual.daa_score;
@@ -710,7 +720,7 @@ impl VirtualStateProcessor {
         // non-primary lifecycle rows. Preserve selection across refills.
         let mut role_selection = common_role::RoleSelection::new(
             self.native_redemption_params_v33.palw_tb1_common_roles_active_at(marker_daa),
-        );
+        ).with_freeze(freeze_window);
         // Reuse the checked state captured for this virtual generation. Do
         // not restore historical state under the virtual store read guard.
         let role_parent: Option<&PalwChainStateV2> = prepared.state.as_ref()

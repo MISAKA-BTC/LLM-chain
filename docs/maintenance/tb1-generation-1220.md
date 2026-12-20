@@ -354,3 +354,11 @@ Blue 293・DAA 146で4鍵登録済み。分割を含めて9取引、手数料7,1
 隔離候補 `38c16241bc` の同一台帳でBlue 855〜858にROLE Ready 16件を収録した。Blue 878（selected DAA 438、virtual DAA 439）で全4ディーラー各4席のReadyとjoint成立を4台で再確認した。PANEL・EXEC・ROLEのReady計48件とjoint 1件の登録後手数料は計14,074,000 sompi。4台の索引99件と非coinbase残高を照合した。Bond 3の署名状態が不明な共有入力1件は引き続き予約し、再使用していない。
 
 [検証記録](../evidence/palw/testnet12-fence-30835-rc1/tb1-split-1220.json) の `isolatedRoleReady` に記録した。この時点でROLE freezeは未確認、無人世代完了は0。公開初回復旧の署名・送信は行っていない。
+
+### Blue 901でのROLE freeze支払い競合
+
+隔離4台のBlue 901で停止。Blue 902、DAA 450の通常テンプレートは各台とも同一のTB1CRF01に異なる4入力を使用し、各250,000 sompiの手数料を含んだ。全4席の元のtermsと一致し、釣銭の所有者は不変。複数のcontrolが同居すると `private_tb1_close.rs` は遷移を返さない。該当ブロックは生成・送信していない。既存の署名・予約は保持する。証跡は `isolatedFreezeConflict`。
+
+- 隔離v4の自律費用委任ではepoch 1から席0〜3の順にfreeze担当を交代する。担当不在時に別席が同じBlueで再署名する規則は設けない。公開用の担当選択は未確定。
+- 通常テンプレートでfreezeとROLE assignmentを単独のlifecycle枠に限定。freezeは候補BlueとDAA、選択枝のReady cut、定足数、元のtermsのpolicy、既受理状態を照合する。初回選別と補充で同じ枠を使い、候補ごとに再評価する。合意受付・原期限は変更しない。
+- 抜粋回帰は担当選択3件、テンプレート9件。保存した4件のpayloadと元termsを使った追加試験1件で1件のみ選別。台帳での収録・受理と再編後の実動は未確認。
