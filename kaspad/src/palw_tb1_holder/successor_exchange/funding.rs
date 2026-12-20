@@ -730,7 +730,7 @@ impl Exchange {
                 handover_votes::current(native,tip,epoch)?;
                 if spent(point)||native.get_virtual_utxo_entry(point).as_ref()!=Some(&entry)
                     ||native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
-                    ||worker.disposition(native,tip,epoch,&packet.payload)?!=super::minimal_review::Disposition::Ready {
+                    ||worker.disposition(native,tip,epoch,&packet.payload,true)?!=super::minimal_review::Disposition::Ready {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
                 handover_votes::current(native,tip,epoch)

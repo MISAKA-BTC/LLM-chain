@@ -112,6 +112,11 @@ pub(super) fn bind_reserve(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV
     finalization::reserve(b,a)?;
     super::moe3_award::minimal_review::reserve(b,a.offer,a.lease)
 }
+pub(super) fn claim_room(state:&PalwChainStateV2,offer:Hash64,claim:Hash64)->io::Result<bool>{
+    // The fee account owns a fixed-size ClaimSlot already charged at offer admission.
+    let Some(a)=read::<FeeAccount>(state,key(ACCOUNT,offer))? else{return Ok(false)};
+    Ok(a.released.value.is_none() && claim!=Hash64::default() && a.claim.value.is_none_or(|old|old==claim))
+}
 pub(super) fn bind_claim(b:&mut TransitionBuilder<'_>,offer:Hash64,claim:Hash64)->Result<(),PalwStateV2Error>{
     let mut a=read::<FeeAccount>(&b.state,key(ACCOUNT,offer)).map_err(|_|INVALID)?.ok_or(INVALID)?;
     if a.released.value.is_some() || claim==Hash64::default() || a.claim.value.is_some_and(|old|old!=claim){return Err(INVALID)}

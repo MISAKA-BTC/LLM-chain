@@ -7,7 +7,7 @@ fn context_clock(b:&TransitionBuilder<'_>,point:&PalwBlockContextV2,lease:Hash64
     let carrier=b.extras.exec_carrier.as_ref().and_then(|r|r.as_ref().ok()).filter(|r|r.block()==point.block).ok_or(INVALID)?;
     lease.profile.origin_ms.checked_add(carrier.inclusion_window().rate_clock_ms).ok_or(INVALID)
 }
-fn active_room(state:&PalwChainStateV2,proposed:u32)->io::Result<bool>{
+pub(super) fn active_room(state:&PalwChainStateV2,proposed:u32)->io::Result<bool>{
     let Some(route)=&state.kernel_route else{return Ok(proposed>0)};
     let mut count=0u32;let mut limit=proposed;
     for ((table,k),_) in route.aux.range((TABLE,ACTIVE.to_vec())..){
@@ -16,6 +16,59 @@ fn active_room(state:&PalwChainStateV2,proposed:u32)->io::Result<bool>{
         let work=work_from_route(route,claim)?.ok_or_else(||invalid("active review lost source"))?;
         limit=limit.min(work.set.policy.max_active_reviews);count=count.checked_add(1).ok_or_else(||invalid("active review count overflow"))?;
     }Ok(count<limit)
+}
+fn review_set(
+    checked:&crate::palw_canonical_ccu_v1::VerifiedCanonicalJobWorkV1,
+    snapshot:&MinimalCandidateSnapshotV1,original_admission:Hash64,result_commitment:Hash64,
+    accepted:PalwBlockContextV2,point:PalwBlockContextV2,
+)->MinimalCandidateSetV1{
+    let s=checked.source();
+    let source=SelectedMinimalWorkV1 {
+        version:VERSION,network:s.network,profile:s.profile,
+        original_admission,
+        claim:s.claim,original_block:s.original_block,registration_id:s.registration_id,model:s.model,
+        review_policy:snapshot.policy.id(),review_candidates:snapshot.commitment(),work_key:s.work_key,
+        execution_contract:s.execution_contract,four_roots:s.four_roots,result_commitment,
+        miner_operator:snapshot.miner_operator,work:checked.binding(),accepted,
+    };
+    MinimalCandidateSetV1 {version:VERSION,source,policy:snapshot.policy,frozen_at:point,
+        original_deadline_ms:snapshot.original_deadline_ms,original_deadline_daa:snapshot.original_deadline_daa,
+        miner_control_group:snapshot.miner_control_group,candidates:snapshot.candidates.clone()}
+}
+
+pub(super) fn work_growth(work:&ReviewRecord)->io::Result<u64>{
+    let claim=work.set.source.claim;
+    let active=frame_bytes(&key(ACTIVE,claim),&work.lease)?;
+    frame_bytes(&key(WORK,claim),work)?.checked_add(active).ok_or_else(||invalid("review admission storage overflow"))
+}
+
+impl PalwChainStateV2 {
+    /// Funding preflight only. No reservation, vote or admission can be derived
+    /// from this preview. Native verification repeats all checks at inclusion.
+    pub fn minimal_review_funding_room(
+        &self,checked:&crate::palw_canonical_ccu_v1::VerifiedCanonicalJobWorkV1,
+        admission:&MinimalMinerAdmissionV1,
+    )->io::Result<bool>{
+        let claim=checked.source().claim;
+        if self.minimal_failed_review(claim)?.is_some() || self.minimal_work_record(claim)?.is_some(){return Ok(false)}
+        let offer=self.minimal_review_original_offer(claim)?.ok_or_else(||invalid("review funding lost original offer"))?;
+        let terms=offer.offer.review.as_ref().ok_or_else(||invalid("review funding lost terms"))?;
+        let snapshot=self.minimal_review_candidate_snapshot(terms.candidate_snapshot)?.ok_or_else(||invalid("review funding lost candidates"))?;
+        let lease=self.fast_cycle_lease(snapshot.lease)?.ok_or_else(||invalid("review funding lost lease"))?;
+        let parent=*self.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+        let now=lease.profile.origin_ms.checked_add(self.selected_rate_clock_ms()?.ok_or(io::ErrorKind::WouldBlock)?)
+            .ok_or_else(||invalid("review funding clock overflow"))?;
+        if lease.closed() || parent.daa_score>snapshot.original_deadline_daa
+            || now.checked_add(snapshot.policy.randomness.certificate_end_ms).is_none_or(|n|n>=snapshot.original_deadline_ms)
+            || !active_room(self,snapshot.policy.max_active_reviews)?
+            || !super::super::minimal_review_fee::claim_room(self,offer.id(),claim)? {return Ok(false)}
+        // Fixed-width points and hash stand in only for lengths. Candidates,
+        // execution facts and signed bytes have their actual Borsh lengths.
+        let work=ReviewRecord {lease:snapshot.lease,offer:offer.id(),snapshot:snapshot.id(),frozen_clock_ms:now,
+            set:review_set(checked,&snapshot,Hash64::default(),claim,parent,parent),
+            facts:admission.facts.clone(),miner_signed:admission.signed_statement.clone()};
+        can_retain(self,snapshot.lease,&snapshot.policy,work_growth(&work)?)
+    }
 }
 pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,point:PalwBlockContextV2,payload:&[u8])
     ->io::Result<VerifiedMinimalUpdateV1>{
@@ -56,18 +109,8 @@ pub fn verify_admission(params:&Params,native:&dyn ConsensusApi,state:&PalwChain
             || !active_room(state,snapshot.policy.max_active_reviews)?
             || now.checked_add(snapshot.policy.randomness.certificate_end_ms).is_none_or(|n|n>=snapshot.original_deadline_ms)
         {return Err(invalid("Miner facts change the frozen Job, native producer, result or finite review capacity"));}
-        let s=checked.source();
-        let source=SelectedMinimalWorkV1 {
-            version:VERSION,network:s.network,profile:s.profile,
-            original_admission:digest(b"MISAKA/PALW/MinimalGC2/native-original-admission/v2",&(original,offer.id(),snapshot.id(),statement.id())),
-            claim:s.claim,original_block:s.original_block,registration_id:s.registration_id,model:s.model,
-            review_policy:snapshot.policy.id(),review_candidates:snapshot.commitment(),work_key:s.work_key,
-            execution_contract:s.execution_contract,four_roots:s.four_roots,result_commitment:statement.result_commitment,
-            miner_operator:snapshot.miner_operator,work:checked.binding(),accepted,
-        };
-        let set=MinimalCandidateSetV1 {version:VERSION,source,policy:snapshot.policy,frozen_at:point,
-            original_deadline_ms:snapshot.original_deadline_ms,original_deadline_daa:snapshot.original_deadline_daa,
-            miner_control_group:snapshot.miner_control_group,candidates:snapshot.candidates.clone()};
+        let original_admission=digest(b"MISAKA/PALW/MinimalGC2/native-original-admission/v2",&(original,offer.id(),snapshot.id(),statement.id()));
+        let set=review_set(&checked,&snapshot,original_admission,statement.result_commitment,accepted,point);
         set.validate()?;
         MinimalUpdate::Work(ReviewRecord {lease:snapshot.lease,offer:offer.id(),snapshot:snapshot.id(),frozen_clock_ms:now,
             set,facts:admission.facts,miner_signed:admission.signed_statement})

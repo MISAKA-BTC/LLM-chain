@@ -70,6 +70,14 @@ fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
             frozen_clock_ms: 100, set: set.clone(), facts: facts.clone(), miner_signed: Vec::new() };
         route.aux.insert((TABLE, key(WORK, claim)), borsh::to_vec(&work).unwrap());
         route.aux.insert((TABLE, key(ACTIVE, claim)), borsh::to_vec(&lease).unwrap());
+        let extent = [WORK, ACTIVE].iter().map(|prefix| {
+            let k = key(prefix, claim);
+            (9 + k.len() + route.aux[&(TABLE, k)].len()) as u64
+        }).sum::<u64>();
+        assert_eq!(admission::work_growth(&work).unwrap(), extent);
+        let mut larger = work.clone();
+        larger.miner_signed.resize(100, 0);
+        assert_eq!(admission::work_growth(&larger).unwrap(), extent + 100);
         for (j, prototype) in template.iter().enumerate() {
             let mut allocation = prototype.clone();
             allocation.claim = claim;
@@ -101,6 +109,15 @@ fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
         assert_eq!(state.minimal_review_signed_approval(*claim, *role).unwrap(), Some(signed.clone()));
         assert!(state.verified_minimal_approval(*claim).unwrap().is_none());
     }
+    // Existing approvals remain readable even at saturation. Only the
+    // selected active index can free a slot. Reorg restores the previous cap.
+    assert!(!admission::active_room(&state, 2).unwrap());
+    let k = (TABLE, key(ACTIVE, expected[0].0));
+    let active = state.kernel_route.as_mut().unwrap().aux.remove(&k).unwrap();
+    assert_eq!(admission::active_room(&state, 2).unwrap(), base.policy.max_active_reviews > 1);
+    assert!(!admission::active_room(&state, 1).unwrap());
+    state.kernel_route.as_mut().unwrap().aux.insert(k, active);
+    assert!(!admission::active_room(&state, 2).unwrap());
     // A corrupted current pointer must not silently alias the other winner.
     let (claim, role, _, _) = expected[0];
     let other_id = expected[2].2;

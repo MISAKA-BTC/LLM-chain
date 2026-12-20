@@ -149,7 +149,7 @@ impl Worker{
             Ok((row.id(),row.claim))
         }else{let(row,_)=review::decode_approval(payload)?;Ok((row.id(),row.claim))}
     }
-    fn miner_disposition(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,payload:&[u8])->io::Result<Disposition>{
+    fn miner_disposition(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,payload:&[u8],funding:bool)->io::Result<Disposition>{
         let body=review::miner::MinimalMinerAdmissionV1::decode(payload,self.max_facts)?;
         let row=body.unverified_statement()?;let mut result=None;
         native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
@@ -162,14 +162,19 @@ impl Worker{
                 ||review::miner::verify_miner_work(&body.signed_statement,&scope.owner)?!=row{
                 return Err(invalid("owner accounting changes exact Original signing key or result"));
             }
-            row.check_node_work(&state.verify_retained_canonical_job_work(row.claim,&body.facts)?)?;
-            result=Some(Disposition::Ready);Ok(())
+            let checked=state.verify_retained_canonical_job_work(row.claim,&body.facts)?;
+            row.check_node_work(&checked)?;
+            // Preserve valid signed bytes while full. Defer new owner funding
+            // only, so pending approvals can release their own native slots.
+            result=Some(if funding && !state.minimal_review_funding_room(&checked,&body)? {
+                Disposition::Waiting
+            }else{Disposition::Ready});Ok(())
         })?;
         handover_votes::current(native,tip,epoch)?;result.ok_or(io::ErrorKind::WouldBlock.into())
     }
-    pub(super) fn disposition(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,payload:&[u8])->io::Result<Disposition>{
+    pub(super) fn disposition(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,payload:&[u8],funding:bool)->io::Result<Disposition>{
         handover_votes::current(native,tip,epoch)?;
-        if payload.starts_with(review::miner::MINER_ADMISSION_TAG){return self.miner_disposition(native,tip,epoch,payload)}
+        if payload.starts_with(review::miner::MINER_ADMISSION_TAG){return self.miner_disposition(native,tip,epoch,payload,funding)}
         let(row,_)=review::decode_approval(payload)?;
         let mut result=None;
         native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
@@ -200,7 +205,7 @@ impl Worker{
         timing::timed("minimal_material_read_us", || stream.read_exact(&mut payload))?;
         timing::sample("minimal_material_bytes", n as u128);
         if (header==MINER_TAG)!=payload.starts_with(review::miner::MINER_ADMISSION_TAG){return Err(invalid("minimal transport signing purpose differs"));}
-        if self.disposition(native,tip,epoch,&payload)?!=Disposition::Ready{return Ok(());}
+        if self.disposition(native,tip,epoch,&payload,false)?!=Disposition::Ready{return Ok(());}
         let(action,_)=self.identity(&payload)?;
         if let Some(old)=self.rows.iter().find(|p|p.action==action){
             return if old.payload==payload{Ok(())}else{Err(invalid("minimal approval action changed original bytes"))};
@@ -216,7 +221,7 @@ impl Worker{
     pub(super) fn fundable_packet(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<Option<Pending>>{
         if self.rows.is_empty(){return Ok(None)}
         self.cursor%=self.rows.len();let row=self.rows[self.cursor].clone();self.cursor=(self.cursor+1)%self.rows.len();
-        let result = self.disposition(native,tip,epoch,&row.payload);
+        let result = self.disposition(native,tip,epoch,&row.payload,true);
         if let Some(sample) = self.observations.get_mut(&row.action)
             && sample.observe_scan(epoch, &result)
         {
