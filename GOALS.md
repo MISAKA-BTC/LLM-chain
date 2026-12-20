@@ -2,6 +2,8 @@
 
 ## 2026-12-20 公開Testnet12のTB1
 
+[隔離初回受理](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-admission-1220.json)。前任3席の承認と後継4席の鍵が受理された。支払後の復元、空DBからの短履歴同期、3用途のVSS交換まで確認。無人4世代と公開実受理は未達。
+
 [新規の世代日程、通常運転・復旧、送信の一回性](docs/maintenance/tb1-generation-1220.md)を検証する。公開実受理は未成立。
 
 [隔離実動の記録](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-runtime-1220.json)。専用4席で役務・費用の委任を作成し、ノードで読込と再開を確認。短い履歴でDB復元、新規同期、再編、17出力の保全を確認。公開4台はDAA 32,808で初回復旧権未使用。4世代の連続受理、実際の支出と決済、公開規則の確定は残る。 隔離DAA 141・Blue 283で4台の実候補（DAA 141・Blue 284）の署名前検査に合格。復旧取引の受理は未成立。

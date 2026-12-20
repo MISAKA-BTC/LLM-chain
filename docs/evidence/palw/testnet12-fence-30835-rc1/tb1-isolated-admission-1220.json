@@ -1,0 +1,292 @@
+{
+  "accounting": {
+    "feesSompi": {
+      "bond-0": 652062,
+      "bond-1": 652062,
+      "bond-2": 652062,
+      "bond-3": 652062,
+      "recovery": 554025
+    },
+    "indexedSompi": 999999999999683774,
+    "payments": 5,
+    "totalSompi": 999999999996837727,
+    "workerCoinbaseSompi": {
+      "bond-0": 586856,
+      "bond-1": 586856,
+      "bond-2": 586856,
+      "bond-3": 586856,
+      "recovery": 498623
+    }
+  },
+  "accountingCommit": "3e129ec3af2693b7375d4e7fd0d4896f8282e84e",
+  "assignment": "3698ca66fb522e0656153605b3786ffa36acf066e77ffa34fefc402479ad9614ea6cde0a5631c4c8b8d6e7d90c31b6a65affeb954ab53f24f81200ebae4d1d89",
+  "authority": "2f0d2e6495f557e3b61b3597185cadb5060904e43024481d3aa9483529530809b4875a7642d3956c1d06e41adf061599afcdcc2a3c2f148cbe5585204faa23af",
+  "beforeRestartVss": [
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 32873,
+      "purpose": "PANEL",
+      "seat": 2,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 30336,
+      "purpose": "PANEL",
+      "seat": 1,
+      "usable": true
+    }
+  ],
+  "binaryCommit": "84612a6d45804ce7101e86e3b0b8fd44bbb4e6f5",
+  "certificateSha256": "21830601c19ad32c70648636ea7ac56a4de65d901391a0d16d9033eec2fd274c",
+  "checks": {
+    "finalSettlement": false,
+    "liveAdvancingClockDuringPrivateExchange": false,
+    "originalPaymentsRestored": true,
+    "paidReorg": false,
+    "repeatSpendAttempt": false,
+    "selectedAcceptance": true
+  },
+  "fourGenerationsPassed": false,
+  "freshPrunedObserver": {
+    "endBlue": 293,
+    "endDaa": 146,
+    "genesisSync": true,
+    "matchingPeers": 5,
+    "outputs": 22,
+    "pruningPointImportTested": false,
+    "startDaa": 0
+  },
+  "genesis": "9f606471669e568dfa469f85e925c35a8af3c6d6e51ffcc3492e3343ec38e1bc7266673897d41241254bd072e7844eba5763715e54edf6fbb4abdf133558920b",
+  "originalWindowDaa": [
+    141,
+    157
+  ],
+  "perInputCapSompi": 1000000,
+  "profile": "MSKPDV02 devnet-1 private integration clock",
+  "publicTestnet12": {
+    "fence": false,
+    "signed": false,
+    "submitted": false
+  },
+  "quorumVerified": 3,
+  "receiptPeers": 4,
+  "receiptReviewSha256": "d7889319a73e4b416ed7ef92c2ef51bc851360092e63aba2430da243e00cb318",
+  "reservedResidentInputs": [
+    41,
+    42,
+    43,
+    44
+  ],
+  "restoredDbFiles": 62,
+  "restoredDbInventory": "0346bf30de5ac3ba226dbe3efe574432b43e31429b1fc0cfb1733e350b7dc687",
+  "restoredOutputCount": 22,
+  "restoredPeerCount": 4,
+  "restoredSeatCount": 4,
+  "restoredVss": [
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 33248,
+      "purpose": "PANEL",
+      "seat": 3,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 54217,
+      "purpose": "EXEC",
+      "seat": 3,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 64973,
+      "purpose": "ROLE",
+      "seat": 3,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 32722,
+      "purpose": "PANEL",
+      "seat": 2,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 53188,
+      "purpose": "EXEC",
+      "seat": 2,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 64455,
+      "purpose": "ROLE",
+      "seat": 2,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 30776,
+      "purpose": "PANEL",
+      "seat": 1,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 52788,
+      "purpose": "EXEC",
+      "seat": 1,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 64054,
+      "purpose": "ROLE",
+      "seat": 1,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 33242,
+      "purpose": "PANEL",
+      "seat": 0,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 54211,
+      "purpose": "EXEC",
+      "seat": 0,
+      "usable": true
+    },
+    {
+      "blue": 293,
+      "contiguous": true,
+      "daa": 146,
+      "elapsedMs": 64967,
+      "purpose": "ROLE",
+      "seat": 0,
+      "usable": true
+    }
+  ],
+  "rules": "33d3c1483e08adec21ebe7e587d98980ecce5d9519ff08ac64f27524b8b1ec0672416f41c1a2b4be8fc70ba12b63bc38a53c6e7b20db6846fa84c71577e08ee1",
+  "selectedStage": "AwaitingRoleFreeze",
+  "tests": {
+    "commonRecoveryRequest": 67,
+    "lifecyclePreflight": 31,
+    "paidAutonomousFour": 62,
+    "roleRecovery": 14,
+    "tb1Ops": 176
+  },
+  "transactions": [
+    {
+      "acceptingDaa": 142,
+      "action": "recovery",
+      "block": "981ad5e6acdb5c6e3aa2ef0172f16ddb18ef4ea52ac9ff6cad7de965cb3c2493a320f528c540771eac79174a5b5ab389f356df33fc3d915fe7a2a640006a0e53",
+      "blue": 284,
+      "childBlue": 285,
+      "daa": 141,
+      "feeSompi": 554025,
+      "input": 40,
+      "packetSha256": "cb157fe64317df09156003fddea90ff567447969d72719a5cb1e13357ee8c51f",
+      "payloadBytes": 26121,
+      "registeredSeats": 0,
+      "selectedChild": "ca6becd9ac86c94ee8f83a0077a3c7baec83b85455559300e4b45a0cbcb282dcf49ff7247bdf45f06dc9dcc45a6871e9a6a6a8b78b69eab8f3d2d8b7b9feb4b6",
+      "txid": "2f0c3c9d89535f392bbd700d172e1b7f5a7aef41997e7b456e9c4b1006e6bd25e9fb6d103de4e41a8f3a54b01dd2640a597939d48599209aaf6ee7b8ae34f48d",
+      "utxoIndexSha256": "c62470a1cb18683f372ddc92319efdb9eb1fbae445c6a461f151a0b4321e77b0"
+    },
+    {
+      "acceptingDaa": 143,
+      "action": "bond-3",
+      "block": "8025ab102a6712d29538a15f552ab57f952723c97e0bc0eea5302b56bc461ccb351f4caaa9426cbf2af70f174bdc3392d78fbbace69b70d35143a5c9e8e703f6",
+      "blue": 286,
+      "childBlue": 287,
+      "daa": 142,
+      "feeSompi": 652062,
+      "input": 48,
+      "packetSha256": "6319752ef35154a5d0c509384b662635e098aacfbdecc202efe2c580e2724f03",
+      "payloadBytes": 33964,
+      "registeredSeats": 1,
+      "selectedChild": "928f6c02da2e53c24d4dbaa8a403ea91d05e367b614c1a43418d015c3d4551d9ca01c1ceaac949b624f6b61eb6a13566aef35ba49dc3729960ffafe93489abc3",
+      "txid": "2d8ff2f25b19279cbdefc487b30ffcb927986caa6e5a0ea67159e47971bd2c642ea9ecc28224b982161a7340a043fd659d92ac7166d3ea8fb55e23fb27905b23",
+      "utxoIndexSha256": "673caee4eeda86233f49cd62d8a30c7b16754074548ca6311f9135df884b485c"
+    },
+    {
+      "acceptingDaa": 144,
+      "action": "bond-2",
+      "block": "5ebc1a7ebca97866675057d6eec46170900cf34baf76682060707e7b9cfb77b9a0e54656ccbc239a825b5846b5f3dc58cf8afdd755a1b9566addf1d09ebd72cb",
+      "blue": 288,
+      "childBlue": 289,
+      "daa": 143,
+      "feeSompi": 652062,
+      "input": 47,
+      "packetSha256": "5a92b63401ea711fad9e9fdb8a9229e38124344aec969bc8914a409c711505df",
+      "payloadBytes": 33964,
+      "registeredSeats": 2,
+      "selectedChild": "3c26de48b9601eb05e9977c6a6a4d27b56c6e6f427d0e7622250f99be66e60490e1f3878764073bee93eb1e94469ba16f926cc1fa31fe96b7cb1ee131ed8b7af",
+      "txid": "dfa7de75bd51bcd6bd23f52d119dbc8b17fb20a23914ff6fd3b0890659114efa3bafe8fffdb72df456b3899af8a959207aba5ee0c9ef90231107b17a573f26af",
+      "utxoIndexSha256": "7d8f4d55cd331792c36b8f7d4032a620d8cf2e8902d9a8c2b0d4b7fd87763922"
+    },
+    {
+      "acceptingDaa": 145,
+      "action": "bond-1",
+      "block": "3860e288a1ade0ab37f319879048960c5826afc5a1a37d2d6837553535235ea27b72b88a665d9c05147adbee94c3dfd3149ed5e196f2a74a3524b1f82cc8a735",
+      "blue": 290,
+      "childBlue": 291,
+      "daa": 144,
+      "feeSompi": 652062,
+      "input": 46,
+      "packetSha256": "2b7c8693e369b97dae6aefa0122abee3a2709ecd88b6a4ac97291544d327b77d",
+      "payloadBytes": 33964,
+      "registeredSeats": 3,
+      "selectedChild": "a02537a45e3d3d4f9c75bbe9cd185e6b51703e4d24e00170dcf951ce802f7c7cd8ad5d2f0f3f0b5cba1ec061bc8e432b077a6a078a613bc2405094e56eada234",
+      "txid": "81a8bfc0d96f4349d83cc306843c1c7db03c51d4a557833729a6a0299179028337cc78ec5b5d8fa4dbd344958bfeb0ce58d5512e9827ac1cc3b9375e789ccdd1",
+      "utxoIndexSha256": "cce26610ec845d4ba6a9fb0f9f38dc2a4f4a9fd200e67b0323ecf8bcabd37831"
+    },
+    {
+      "acceptingDaa": 146,
+      "action": "bond-0",
+      "block": "c67f1827ec0f592d6e599da2d12b8f42b74695983c0c0216c36725c9016f1cfe1015039758ec8598f95c3d25f952a29a8570c6eac7f141d22197e1e2bd00ab3f",
+      "blue": 292,
+      "childBlue": 293,
+      "daa": 145,
+      "feeSompi": 652062,
+      "input": 45,
+      "packetSha256": "366f23e8eaf2c04c481c8b91ecde0e3c7763dca14cb0a7b2b4e4823d6880a963",
+      "payloadBytes": 33964,
+      "registeredSeats": 4,
+      "selectedChild": "8a9f18501ae92c86b5255c6d2d2f589293dc12dbb0698e1e27e03f6476670b11f36bcca797f4b9a8c145103b60a79d1de97e6cecf4f8fd8b5672c2b5026a4045",
+      "txid": "b23f1620dbd30dcc5c36d7f3b9fe1d83e2a75a5c64e93ac155f3769244b7d1122aa7b08bf7f24062f9095414f9a0e12077ed6e9b43f8d596da3a0859711793d9",
+      "utxoIndexSha256": "3eb9aacb64584ef4bc90291b5f2f1b41a3ee98882222f46e01ac2f837e110b16"
+    }
+  ],
+  "unattendedQualified": false
+}
