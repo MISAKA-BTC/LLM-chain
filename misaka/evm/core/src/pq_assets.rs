@@ -227,6 +227,7 @@ mod tests {
         });
         snapshot.accounts.sort_by_key(|row| row.address.as_bytes());
         let mut auth = PqExecutionAuthority {
+            falcon: None,
             legacy_reserved: &[],
             registry: &registry,
             genesis,

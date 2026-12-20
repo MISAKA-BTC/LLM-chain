@@ -1249,6 +1249,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key == crate::pq_accounts::FREEZE {
         return <(u64, Hash64, u64, Hash64)>::scan_native_wire_v1(frame);
     }
+    if key.strip_prefix(crate::pq_accounts::falcon::PREFIX).is_some_and(|address| address.len() == 20) {
+        return crate::pq_accounts::falcon::Row::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(crate::pq_accounts::PREFIX).is_some_and(|address| address.len() == 20) {
         return <(Hash64, u64, Hash64, bool)>::scan_native_wire_v1(frame);
     }

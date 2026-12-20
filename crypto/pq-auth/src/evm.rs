@@ -3,6 +3,8 @@
 use crate::account::AccountPolicy;
 use kaspa_hashes::{Hash64, blake2b_512_keyed};
 
+pub mod falcon512;
+
 pub const DOMAIN: &[u8] = b"MISAKA/evm/spend/v1";
 const MAGIC: &[u8; 8] = b"LMC-EVM1";
 const KEYS: usize = 2592 + 64;
@@ -22,18 +24,28 @@ pub struct SpendContext {
     pub sender: [u8; 20],
     pub policy: AccountPolicy,
     pub normal_active: bool,
+    pub falcon: Option<falcon512::Schedule>,
+    pub falcon_key: Option<falcon512::Binding>,
 }
 
 /// Read the claimed owner and internal address for a branch registry lookup.
 /// Returned values are lookup keys only. Execution still requires authorize.
 pub fn claimed_binding(raw: &[u8]) -> Option<(Hash64, [u8; 20])> {
     let mut bytes = raw;
-    if take(&mut bytes)? != MAGIC {
+    let magic = take(&mut bytes)?;
+    let v2 = magic == falcon512::MAGIC;
+    if !v2 && magic != MAGIC {
         return None;
     }
     take::<64>(&mut bytes)?; // genesis
     take::<8>(&mut bytes)?; // chain ID
+    if v2 {
+        take::<12>(&mut bytes)?;
+    }
     let owner = Hash64::from_bytes(*take(&mut bytes)?);
+    if v2 {
+        take::<8>(&mut bytes)?;
+    }
     take::<8>(&mut bytes)?; // generation
     Some((owner, *take(&mut bytes)?))
 }
@@ -51,15 +63,70 @@ pub struct EvmRequest<'a> {
 /// Validate the self-contained envelope at body admission. This proves
 /// possession of the presented keys only. Execution also requires the branch
 /// registry to bind those keys to this owner, generation and sender.
-pub fn verify_payload<'a>(raw: &'a [u8], genesis: Hash64, chain_id: u64, daa: u64, payload_limit: usize) -> Option<EvmRequest<'a>> {
-    check(raw, genesis, chain_id, daa, payload_limit, None)
+pub fn verify_payload<'a>(
+    raw: &'a [u8],
+    genesis: Hash64,
+    chain_id: u64,
+    daa: u64,
+    payload_limit: usize,
+) -> Option<EvmRequest<'a>> {
+    check(raw, genesis, chain_id, daa, payload_limit, None, false)
 }
 
-pub fn authorize<'a>(raw: &'a [u8], ctx: &SpendContext, payload_limit: usize) -> Option<EvmRequest<'a>> {
+pub fn verify_at<'a>(
+    raw: &'a [u8],
+    genesis: Hash64,
+    chain_id: u64,
+    daa: u64,
+    payload_limit: usize,
+    schedule: Option<falcon512::Schedule>,
+) -> Option<EvmRequest<'a>> {
+    if raw.len() > payload_limit {
+        return None;
+    }
+    if let Some(s) = schedule {
+        if s.genesis != genesis {
+            return None;
+        }
+        if daa >= s.spend_from {
+            if raw.starts_with(falcon512::MAGIC) {
+                return falcon512::parse(raw, s, chain_id, daa, None);
+            }
+            // Only a V1 dual witness can still authorize high-protection accounts.
+            return check(raw, genesis, chain_id, daa, payload_limit, None, true);
+        }
+    }
+    verify_payload(raw, genesis, chain_id, daa, payload_limit)
+}
+
+pub fn authorize<'a>(
+    raw: &'a [u8],
+    ctx: &SpendContext,
+    payload_limit: usize,
+) -> Option<EvmRequest<'a>> {
     if !ctx.normal_active {
         return None;
     }
-    check(raw, ctx.genesis, ctx.chain_id, ctx.daa, payload_limit, Some(ctx))
+    if raw.len() > payload_limit {
+        return None;
+    }
+    if let Some(s) = ctx.falcon {
+        if ctx.genesis != s.genesis {
+            return None;
+        }
+        if ctx.daa >= s.spend_from && !ctx.policy.require_both_for_spend {
+            return falcon512::parse(raw, s, ctx.chain_id, ctx.daa, Some(ctx));
+        }
+    }
+    check(
+        raw,
+        ctx.genesis,
+        ctx.chain_id,
+        ctx.daa,
+        payload_limit,
+        Some(ctx),
+        false,
+    )
 }
 
 fn check<'a>(
@@ -69,12 +136,16 @@ fn check<'a>(
     daa: u64,
     payload_limit: usize,
     authority: Option<&SpendContext>,
+    dual_only: bool,
 ) -> Option<EvmRequest<'a>> {
     if raw.len() > payload_limit {
         return None;
     }
     let mut bytes = raw;
-    if take(&mut bytes)? != MAGIC || take(&mut bytes)? != &genesis.as_bytes() || u64::from_be_bytes(*take(&mut bytes)?) != chain_id {
+    if take(&mut bytes)? != MAGIC
+        || take(&mut bytes)? != &genesis.as_bytes()
+        || u64::from_be_bytes(*take(&mut bytes)?) != chain_id
+    {
         return None;
     }
     let owner = Hash64::from_bytes(*take(&mut bytes)?);
@@ -99,23 +170,30 @@ fn check<'a>(
     let (keys, signature) = witness.split_at_checked(KEYS)?;
     let digest = blake2b_512_keyed(DOMAIN, &raw[..raw.len() - witness.len()]);
     let require_both_for_spend = match signature.len() {
-        4627 => false,
+        4627 if !dual_only => false,
         n if n == 4627 + 29792 => true,
         _ => return None,
     };
-    let policy = AccountPolicy { owner, generation, key_commitment: crate::account::commitment(keys)?, require_both_for_spend };
+    let policy = AccountPolicy {
+        owner,
+        generation,
+        key_commitment: crate::account::commitment(keys)?,
+        require_both_for_spend,
+    };
     if authority.is_some_and(|ctx| ctx.sender != sender || ctx.policy != policy) {
         return None;
     }
-    policy.authorizes_spend(keys, signature, digest, DOMAIN, true).then_some(EvmRequest {
-        nonce,
-        destination,
-        value,
-        gas_limit,
-        max_fee,
-        priority_fee,
-        data,
-    })
+    policy
+        .authorizes_spend(keys, signature, digest, DOMAIN, true)
+        .then_some(EvmRequest {
+            nonce,
+            destination,
+            value,
+            gas_limit,
+            max_fee,
+            priority_fee,
+            data,
+        })
 }
 
 #[cfg(test)]
@@ -131,7 +209,16 @@ mod tests {
         let owner = blake2b_512_address_payload(key.verification_key.as_slice());
         let genesis = Hash64::from_bytes([42; 64]);
         let (policy, _) = AccountPolicy::prepare(genesis, owner, None, &keys, false).unwrap();
-        let mut ctx = SpendContext { genesis, chain_id: 12, daa: 120, sender: [7; 20], policy, normal_active: true };
+        let mut ctx = SpendContext {
+            genesis,
+            chain_id: 12,
+            daa: 120,
+            sender: [7; 20],
+            policy,
+            falcon: None,
+            falcon_key: None,
+            normal_active: true,
+        };
         let mut raw = MAGIC.to_vec();
         raw.extend(genesis.as_bytes());
         raw.extend(ctx.chain_id.to_be_bytes());
@@ -163,7 +250,10 @@ mod tests {
         assert!(authorize(&raw, &ctx, limit).is_none());
         ctx.normal_active = true;
         let request = authorize(&raw, &ctx, limit).unwrap();
-        assert_eq!((request.nonce, request.destination, request.data), (7, Some([8; 20]), b"abc".as_slice()));
+        assert_eq!(
+            (request.nonce, request.destination, request.data),
+            (7, Some([8; 20]), b"abc".as_slice())
+        );
         assert!(authorize(&raw, &ctx, limit - 1).is_none());
         ctx.daa += 1;
         assert!(authorize(&raw, &ctx, limit).is_none());

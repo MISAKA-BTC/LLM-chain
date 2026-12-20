@@ -1809,7 +1809,9 @@ impl ConsensusApi for Consensus {
                 .ok_or_else(|| std::io::Error::other("missing PQ state at selected parent"))?;
             let registry = state.kernel_route().ok_or_else(|| std::io::Error::other("missing PQ registry"))?;
             let normal_active = registry.pq_normal_active(daa)?;
-            Ok(registry.pq_account(owner, sender)?.map(|policy| kaspa_consensus_core::pq_accounts::SpendContext {
+            let falcon = self.config.params.evm_pq_launch.and_then(|p| p.falcon);
+            Ok(registry.evm_binding(owner, sender, falcon)?.map(|(policy, falcon_key)| kaspa_consensus_core::pq_accounts::SpendContext {
+                falcon, falcon_key,
                 genesis: self.config.params.genesis.hash,
                 chain_id: kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, sender, policy, normal_active,
             }))

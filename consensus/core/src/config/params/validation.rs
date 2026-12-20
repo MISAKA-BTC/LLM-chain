@@ -301,6 +301,9 @@ impl Params {
         if let Some(profile) = &self.evm_pq_launch {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;
             profile.validate_pins().map_err(Invalid)?;
+            if profile.falcon.is_some_and(|f| f.genesis != self.genesis.hash) {
+                return Err(Invalid("Falcon profile genesis mismatch"));
+            }
             if self.is_palw_testnet12_genesis() {
                 pq_fence::checked_t12_fence(self).map_err(Invalid)?;
                 // A pinned descriptor still needs a normal-node source of the

@@ -1067,6 +1067,7 @@ mod tests {
         registry: &kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
     ) -> crate::executor::PqExecutionAuthority<'_> {
         crate::executor::PqExecutionAuthority {
+            falcon: None,
             legacy_reserved: &[],
             registry,
             genesis: Hash64::from_bytes(SELECTED_PARENT),

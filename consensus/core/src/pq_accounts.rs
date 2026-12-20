@@ -7,6 +7,8 @@ use misaka_pq_auth::account::AccountPolicy;
 use std::io::{Error, ErrorKind, Result};
 
 pub mod native;
+pub(crate) mod falcon;
+pub use misaka_pq_auth::evm::falcon512::Schedule as FalconSchedule;
 
 pub use misaka_pq_auth::evm::{SpendContext, claimed_binding};
 
@@ -21,6 +23,8 @@ pub struct ContractPin {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaunchRules {
+    /// No implicit upgrade on historical V1 networks.
+    pub falcon: Option<FalconSchedule>,
     pub activation_daa: u64,
     pub slh_verify_gas: std::num::NonZeroU64,
     pub contracts: &'static [ContractPin],
@@ -38,6 +42,9 @@ impl LaunchRules {
     /// runtime code and branch occupancy still require selected-state checks.
     pub fn validate_pins(&self) -> std::result::Result<(), &'static str> {
         use std::collections::BTreeSet;
+        if self.falcon.is_some_and(|f| !f.valid(self.activation_daa)) {
+            return Err("invalid Falcon registration and spending boundaries");
+        }
 
         if !misaka_pq_auth::freeze::valid_roster(self.recovery_roster) || self.recovery_roster.contains(&[0; 64]) {
             return Err("PQ launch requires a fixed 3f+1 recovery roster with distinct nonzero SLH keys");
@@ -82,7 +89,7 @@ const FREEZE_MAGIC: &[u8; 8] = b"LMCFRZ01";
 
 /// Accepted-order native lifecycle carriers recognized by the launch profile.
 pub fn is_authority_carrier(payload: &[u8]) -> bool {
-    payload.starts_with(FREEZE_MAGIC) || payload.starts_with(misaka_pq_auth::account::COMMAND_MAGIC)
+    payload.starts_with(misaka_pq_auth::evm::falcon512::BIND) || payload.starts_with(FREEZE_MAGIC) || payload.starts_with(misaka_pq_auth::account::COMMAND_MAGIC)
 }
 
 /// Locate a structurally complete enrollment for batched vacancy lookups. The
@@ -217,6 +224,9 @@ pub(crate) fn check_adoption(
 
 /// Validate a journal's forward transition, including while reverting it.
 pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Result<()> {
+    if table == TABLE && key.starts_with(falcon::PREFIX) {
+        return falcon::check_delta(network,key,old,new);
+    }
     if table == TABLE && key == T12_RECEIPT {
         if old.is_some() {
             return Err(invalid("immutable PQ adoption"));
@@ -276,6 +286,9 @@ impl PalwKernelRouteStateV1 {
         }
         if payload.starts_with(FREEZE_MAGIC) {
             return self.pq_freeze_certificate(profile, parent, daa, payload);
+        }
+        if let Some(schedule) = profile.falcon && payload.starts_with(misaka_pq_auth::evm::falcon512::BIND) {
+            return self.register_falcon(schedule, daa, payload);
         }
         self.pq_account_command(daa, payload, |address| {
             if profile.legacy_reserved.binary_search(&address).is_ok() || profile.contracts.iter().any(|pin| pin.address == address) {
@@ -365,6 +378,7 @@ impl PalwKernelRouteStateV1 {
     pub(crate) fn check_pq_accounts(&self) -> Result<()> {
         self.pq_normal_active(0)?;
         self.pq_t12_receipt()?;
+        self.check_falcon_rows()?;
         let network = Hash64::from_bytes(self.header.policy.network_domain);
         for ((table, key), value) in self.aux.range((TABLE, PREFIX.to_vec())..) {
             if *table != TABLE || !key.starts_with(PREFIX) {
@@ -489,6 +503,7 @@ mod tests {
         const TARGET: ContractPin = ContractPin { address: [12; 20], runtime_hash: [1; 32], delegates: &[] };
         const PROXY: ContractPin = ContractPin { address: [13; 20], runtime_hash: [2; 32], delegates: &[TARGET.address] };
         let profile = LaunchRules {
+            falcon: None,
             activation_daa: 50,
             slh_verify_gas: 100u64.try_into().unwrap(),
             contracts: &[PROXY, TARGET],

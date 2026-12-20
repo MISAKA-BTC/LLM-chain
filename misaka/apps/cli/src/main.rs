@@ -1958,6 +1958,10 @@ impl KeyArgs {
 
 #[derive(Subcommand, Debug)]
 enum WalletCmd {
+    /// Register or rotate a dedicated EVM key and sign ordinary calls.
+    #[cfg(unix)]
+    #[command(subcommand)]
+    Falcon(paid_submission::falcon::Command),
     /// Prepare or assemble an offline native account policy change.
     #[command(subcommand)]
     Auth(wallet_auth::AuthCmd),
@@ -4366,7 +4370,8 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::PrepareTb1PanelAssignments { .. } | MiningCmd::ServePaidPanelArchives { .. } | MiningCmd::ReviewTb1KeyTerms { .. } | MiningCmd::ProveTb1Keys { .. } | MiningCmd::BindTb1Keys { .. }
                 | MiningCmd::ProveScheduleChannel { .. } | MiningCmd::PrepareScheduleReservation { .. } | MiningCmd::FundSchedulePlan { .. } | MiningCmd::ReviewG14Claim { .. } | MiningCmd::FollowPaidClaim { .. } | MiningCmd::ReviewContinuousAwards { .. }
                 | MiningCmd::AssemblePaidExec { .. } | MiningCmd::SignPaidPanelDirection { .. } | MiningCmd::MinePaidSeries { .. } | MiningCmd::MinePaidAssignment { .. } | MiningCmd::FollowPaidRegistration { .. } | MiningCmd::RegisterPaidHex64 { .. } | MiningCmd::PaidHex64 { .. } | MiningCmd::Moe3SourceTemplate { .. })
-                | Command::Bond(BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
+                | Command::Wallet(WalletCmd::Falcon(_))
+                | Command::Bond(BondCmd::CapitalPreflight { .. } | BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
                     | BondCmd::RegisterExport { .. } | BondCmd::RegisterSign { .. } | BondCmd::RegisterSubmit { .. }
                     | BondCmd::Status { .. } | BondCmd::Capability { .. } | BondCmd::Retire { .. })
                 | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. })
@@ -5734,6 +5739,8 @@ async fn run_cli() -> std::process::ExitCode {
                 }
             })
         }
+        #[cfg(unix)]
+        Command::Wallet(WalletCmd::Falcon(command)) => Box::pin(async move { command.run(ctx).await }),
         Command::Wallet(WalletCmd::Auth(command)) => Box::pin(async move { command.run() }),
         Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { address, recent, key })) => {
             Box::pin(async move { wallet::utxo_list(ctx, address.as_deref(), &key.source(), recent).await })

@@ -5586,6 +5586,14 @@ impl Params {
             h.write(pin.as_byte_slice());
         }
         if let Some(profile) = evm_pq_launch {
+            if let Some(f) = profile.falcon {
+                h.write(b"evm-pq-auth/falcon-padded-512/v2");
+                h.write(f.genesis.as_byte_slice());
+                h.write(f.generation.to_le_bytes());
+                h.write(f.suite.to_le_bytes());
+                h.write(f.register_from.to_le_bytes());
+                h.write(f.spend_from.to_le_bytes());
+            }
             h.write(b"evm-pq-auth/v1");
             h.write(profile.activation_daa.to_le_bytes());
             h.write(profile.slh_verify_gas.get().to_le_bytes());
