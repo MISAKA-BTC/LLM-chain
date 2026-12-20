@@ -4426,9 +4426,7 @@ async fn run_cli() -> std::process::ExitCode {
                     return Err("expected --gc2-capacity FILE SHA256".into());
                 }
                 if let [path, digest] = cli.minimal_gc2_activation.as_slice() {
-                    let (descriptor, tx) = kaspa_consensus_core::palw_gc2::minimal_activation_v1::load_isolated_policy(
-                        path.as_ref(), digest)?;
-                    params.install_isolated_minimal_with_tx(descriptor, tx)?;
+                    params.install_isolated_policy_file(path.as_ref(), digest)?;
                     params.validate_palw_v2().map_err(|e| e.to_string())?;
                 } else if !cli.minimal_gc2_activation.is_empty() {
                     return Err("expected --minimal-gc2-activation FILE SHA256".into());

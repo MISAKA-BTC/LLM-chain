@@ -32,6 +32,8 @@ pub(crate) type Receipt = (
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[derive(serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub activation_daa: u64,
     pub max_step_ms: u64,

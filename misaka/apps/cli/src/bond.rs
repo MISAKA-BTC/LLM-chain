@@ -748,7 +748,21 @@ async fn capital_report(
 pub(crate) async fn capital_vector(
     node: &NodeView, sink: kaspa_consensus_core::Hash64, request: &CapitalRequest,
 ) -> Result<Assignment, CliError> {
-    capital_report(node, sink, request).await?.checked_vector(request, sink).map_err(CliError::generic)
+    let report = capital_report(node, sink, request).await?;
+    let assignment = report.checked_vector(request, sink).map_err(CliError::generic)?;
+    // A projection is diagnostic. Recompute from the authenticated carriage
+    // before either the owner or the fee wallet opens a key.
+    let carriage = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, sink)
+        .await.map_err(CliError::generic)?;
+    let PalwConsensusMode::ConsensusV2(bundle) = &node.params.palw_consensus_mode else {
+        return Err(CliError::generic("missing PALW V2"));
+    };
+    let expected = preflight::inspect(&carriage.state, &bundle.state, &node.params, report.candidate_daa, request)
+        .map_err(CliError::generic)?;
+    if report != expected || node.client.get_sink().await.map_err(|e| CliError::generic(e.to_string()))?.sink != sink {
+        return Err(CliError::generic("capital projection differs from recomputed selected state"));
+    }
+    Ok(assignment)
 }
 
 fn read_capital_input<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T, CliError> {

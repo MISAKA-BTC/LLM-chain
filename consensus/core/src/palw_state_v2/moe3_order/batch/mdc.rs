@@ -15,6 +15,8 @@ type Debit = ((Hash64, Hash64, Hash64, Hash64), (Hash64, u64, u64));
 type Event = (u64, Option<(Hash64, u64)>, Option<Debit>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[derive(serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Trial {
     pub base_30_days: u64,
     pub supply_limit: u64,

@@ -147,6 +147,9 @@ pub struct Scenario {
     /// Still in bootstrap after promotion. Even the first denominator
     /// cannot be predicted from these observations.
     pub unresolved_bootstrap: bool,
+    /// This alternative is illustrative only. Signing it would replace an
+    /// existing effective or pending allocation with a smaller amount.
+    pub reduces_existing: bool,
     pub hold: bool,
 }
 
@@ -172,6 +175,7 @@ impl Report {
         let selected = if split { self.replanned.as_ref().ok_or("capital continuity hold")? } else { &self.original };
         let v = request.vector(split)?;
         if selected.hold
+            || selected.reduces_existing
             || selected.unresolved_bootstrap
             || selected.assignments != v
             || selected.observations.is_empty()
@@ -288,6 +292,7 @@ impl Projection<'_> {
         if at < epoch.index || due.checked_sub(epoch.index).is_none_or(|n| n > MAX_ROLLS) {
             return Err("allocation horizon outside projection bounds");
         }
+        let mut reduces_existing = false;
         let mut first_positive_daa = None;
         let mut observations = vec![];
         let mut journal = vec![];
@@ -310,7 +315,12 @@ impl Projection<'_> {
                 if let Some(prior) = b.assignment_row(&req.bond) {
                     for (id, amount) in prior.pending.iter().flatten().chain(&prior.effective) {
                         if !assignments.iter().any(|(m, a)| m == id && a >= amount) {
-                            return Err("would reduce existing or pending allocation");
+                            // Still calculate the denied single-model counterfactual
+                            // if the owner supplied an alternative preserving the row.
+                            if assignments == req.vector(true)? {
+                                return Err("would reduce existing or pending allocation");
+                            }
+                            reduces_existing = true;
                         }
                     }
                 }
@@ -334,11 +344,11 @@ impl Projection<'_> {
             daa = next;
         }
         let unresolved_bootstrap = b.allocation_bootstrapping_v1();
-        let hold = unresolved_bootstrap
+        let hold = reduces_existing || unresolved_bootstrap
             || observations
                 .iter()
                 .any(|s| s.epoch_room.as_ref().is_some_and(|r| r.shortage != 0) || s.models.iter().any(|m| m.holds_continuity));
-        Ok(Scenario { assignments, first_positive_daa, promotion_daa: daa, observations, unresolved_bootstrap, hold })
+        Ok(Scenario { assignments, first_positive_daa, promotion_daa: daa, observations, unresolved_bootstrap, reduces_existing, hold })
     }
 }
 
@@ -542,6 +552,9 @@ mod tests {
         assert!(req.vector(true).is_err());
         req.continuity.pop();
         assert!(run(&req).is_ok());
+        let denied = project(&m, &req).simulate(&b, 1, req.vector(false).unwrap()).unwrap();
+        assert!(denied.reduces_existing && denied.hold);
+        assert!(!run(&req).unwrap().reduces_existing);
         req.continuity.push(req.continuity[0].clone());
         assert!(req.vector(true).is_err());
     }

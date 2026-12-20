@@ -228,7 +228,63 @@ impl IsolatedMinimalActivationV1 {
     }
 }
 
+/// The optional v4 wrapper is itself digest-pinned. The embedded v2/v3
+/// document still authenticates the existing MinimalGC2 descriptor and TX
+/// policy. The extra rules are part of both consensus fingerprints.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarketTrialFile {
+    version: u16,
+    release: TxEnvelope,
+    market: crate::palw_state_v2::moe3_order::batch::Profile,
+}
+
 impl Params {
+    pub fn install_isolated_policy_file(&mut self, path: &Path, pin: &str)
+        -> Result<(IsolatedMinimalActivationV1, Option<TxProfile>), String>
+    {
+        let bytes = crate::config::gc2_input::read_pinned_bytes(path, pin, MAX_BYTES)?;
+        let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if raw.get("version").and_then(|v| v.as_u64()) != Some(4) {
+            let (value, tx) = parse_policy(&bytes).map_err(|e| e.to_string())?;
+            if self.palw_batch_auction.is_some() {
+                return Err("cannot replace installed batch rules with a legacy policy".into());
+            }
+            self.install_isolated_minimal_with_tx(value, tx)?;
+            return Ok((value, tx));
+        }
+        let trial: MarketTrialFile = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let canonical = serde_json::to_value(&trial).map_err(|e| e.to_string())?;
+        known_json_fields(&raw, &canonical).map_err(|e| e.to_string())?;
+        let (value, tx) = parse_policy(&serde_json::to_vec(&trial.release).map_err(|e|e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let market = trial.market;
+        if !self.is_paid_devnet() || !market.valid() || market.activation_daa != value.activation_daa
+            || !tx.is_some_and(|p| p.provisional && p.activation_daa == market.activation_daa
+                && u64::from(market.max_orders) <= p.market.max_orders)
+        {
+            return Err("market trial requires a fresh paid Devnet and the matching provisional TX cut".into());
+        }
+        let burn = crate::config::params::ForkActivation::new(market.activation_daa);
+        if self.palw_batch_auction.is_some() {
+            if self.palw_batch_auction != Some(market) || self.palw_moe3_market_burn_v2 != Some(burn) {
+                return Err("installed trial differs from pinned market or burn activation".into());
+            }
+            self.install_isolated_minimal_with_tx(value, tx)?;
+            return Ok((value, tx));
+        }
+        if self.palw_moe3_market_burn_v2.is_some() || self.palw_tx_profile.is_some() {
+            return Err("cannot reinterpret an existing burn fence or TX profile".into());
+        }
+        let mut configured = self.clone();
+        configured.install_isolated_minimal_with_tx(value, tx)?;
+        configured.palw_moe3_market_burn_v2 = Some(burn);
+        configured.palw_batch_auction = Some(market);
+        configured.validate_palw_v2().map_err(|e| e.to_string())?;
+        *self = configured;
+        Ok((value, tx))
+    }
+
     /// Only this first-addition descriptor can have installed the two fields.
     /// Removing these exact additions preserves every existing P2/capacity byte;
     /// the complete prior fingerprints are checked again before startup.
@@ -239,6 +295,14 @@ impl Params {
             prior.isolated_gc2 = Some(profile.without_minimal_activation());
             prior.palw_fast_final600 = None;
             prior.palw_exec_schedule = None;
+            if let Some(market) = prior.palw_batch_auction
+                && prior.is_paid_devnet()
+                && prior.palw_tx_profile.is_some_and(|tx| tx.activation_daa == market.activation_daa)
+                && prior.palw_moe3_market_burn_v2 == Some(crate::config::params::ForkActivation::new(market.activation_daa))
+            {
+                prior.palw_batch_auction = None;
+                prior.palw_moe3_market_burn_v2 = None;
+            }
             prior.palw_tx_profile = None;
         }
         prior
