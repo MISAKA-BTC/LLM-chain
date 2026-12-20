@@ -4,12 +4,12 @@
 
 | 初回必須 | 設計採択 | 実装 | 隔離実証 | 公開Testnet | Mainnet発効 |
 |---|---|---|---|---|---|
-| RFC-0012 初回配賦保護 | 要件決定 | 試算・署名保留・再配賦を実装 | 未実証 | 未実証 | 未発効 |
+| RFC-0012 初回配賦保護 | 要件決定 | 試算・署名保留・再配賦と署名時の世代照合を実装 | 未発効時の保留のみ確認 | 未実証 | 未発効 |
 | RFC-0015 低活動時の成熟・拘束回復 | 要件決定、原契約を維持 | GC2用後続Jobの保留・再開条件を追加 | 未実証 | 未実証 | 未発効 |
 | RFC-0001・0015 固定署名 | 方式採択、suiteと境界は未設定 | 口座登録・支出・受付の候補 | 未実証 | 未実証 | 未発効 |
 | RFC-0016 上場・連続市場 | 15分×40回と10合意時間後の連続注文板を採択 | [隔離v6の実装とローカル照合](listing-clob-1220.md#v6) | 未実証 | 未実証 | 未発効 |
 | MDC-24 | 必須化、数値と経済条件は採択待ち | 隔離用の清算・保護済み祖先・受賞時発行を接続 | 未実証 | 未実証 | 未発効 |
-| RFC-0018 同期・旧DB | 初回経路決定 | 既存経路を再検査 | 未実証 | 未実証 | 未発効 |
+| RFC-0018 同期・旧DB | 初回経路決定 | 既存経路を再検査 | [4台の短いDB再開](#four-reopen)を確認、両IBD・旧DBは未実証 | 未実証 | 未発効 |
 
 ## 通常経路と検証順序
 
@@ -127,3 +127,44 @@ EVMテスト実行物のSHA256は `c9750eb107a5fed71b30a4eb031a836b55585ed012e3e
 - `--quote` の `fundingLimitSompi` が設定時の総上限。`jobs[].prerequisites.fundingEnvelope` は既知の合計・不足額、Court予約、未入手記録、再開条件を返す。未入手分を無料扱いしない。上限超過時、資料応答に既に予約された入力、未入手の役務記録があれば新しい登録署名を保留する。正規の契約判定、観測した役務枠、登録見積と最終署名前検査も必要。
 - 各枠はmanifestのSHA256と元の位置に固定し、未消化分を繰り越さない。公開許可の読み直しで内容が変わったら停止する。成立可能なJobで `.follow-on-funding-bound.json` を費目・原本とともに保持する。署名済みの再開には既存の登録・Originalのjournalを使う。この制限は新規登録前のMiner側の検査であり、他の役務担当者が既に支出した費用の取消や独立した署名権限を与えない。
 - 旧manifest、供給者応答、同一入力の重複拒否、上限ちょうど・1 sompi超過・未使用枠非流用・桁あふれを試験項目に追加。当時のCLI再リンクは[隔離第6版の対象試験](listing-clob-1220.md#v6)で実施。独立実需での後続認証・成熟・一回決済・担保の解放までの実動は未達。[同一候補の検査範囲](mainnet-market-1220.md#round-checks)を参照。
+
+<a id="four-reopen"></a>
+## 初回配賦と短い履歴でのDB再開
+
+市場ブランチのRust `951c0da491c9e73a860bae5af343c8dfe8c401b3`、市場履歴照合器 `49060a24ba`、隔離起動器 `d1973928cc`。ログの指紋・完全な検査引数・各回の観測値は[検査記録](../evidence/palw/mainnet-four-1220.json)に収録。対象はmacOS arm64のローカル診断。
+
+### 署名する世代の照合
+
+選択先端Hに固定したop 227はHを適用した予算を返す。op 243でHのヘッダーから認証できるのは親の台帳なので、そのまま比較すると通常の予算加算でも保留になる。所有者側の `bond assign-capital` と後続処理の手数料署名前に同じ `mad2_intake_carriage` を使い、親・選択ヘッダー・所有者・担保を確認する。親だけでも許可範囲の配賦が成立することを確認し、同一配賦期に限り複製した予算に正規の補助金と役務分を反映する。配賦案の一致と、更新後の全試算とop 227の一致を要求する。期境界、第三者の先行配賦や予約による試算変更、選択先端変更は再取得する。Hの全取引の再実行ではない。既受理の予約、合意受付、RPCの形式、DBの形式は変更しない。
+
+### 再現条件
+
+Rustの固定ソースで `utils/tests/build_commit.py` によるHEAD照合、Cargo.lockとtoolchain確認後に実行する。検査の引数はJSONの `tests` に記載。試験実行物は配布対象外。下の起動器は別の作業ツリーで取得した固定実行物も指定できる。既存ディレクトリと公開設定を使用しない。
+
+```sh
+export CARGO_TARGET_DIR="$(cd ../checks && pwd)/target"
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3
+export RUST_MIN_STACK=67108864 RUSTY_KASPA_EXPECTED_COMMIT=951c0da491c9e73a860bae5af343c8dfe8c401b3
+cargo build --offline --locked --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' \
+  --config 'profile.dev.package.kaspa-consensus.opt-level=0' -p kaspad --bin misaka-rfc12-private-node \
+  -p misaka-cli --bin misaka --features kaspad/private-integration-config,misaka-cli/paid-devnet,kaspa-consensus/evm --timings
+```
+
+macOSのdebug版では既定のスタックでGenesis表示時に異常終了したため、親シェルのスタックも拡張した。起動器のある版で以下を実行する。`NODE` と `CLI` は事前にSHA256と埋込commitを確認したファイルのパス。今回の診断に使った実行物はJSONの `diagnosticArtifacts` に記載。
+
+```sh
+ulimit -s 65520
+ulimit -c 0
+env -u PYTHONOPTIMIZE python3 -B scripts/drills/paid_devnet_checkpoint_four.py \
+  --node "$NODE" --cli "$CLI" --commit 951c0da491c9e73a860bae5af343c8dfe8c401b3 \
+  --directory "$NEW_DIRECTORY" --port-base 41350
+```
+
+`devnet-1` の短縮Courtと新規Genesis、隔離鍵、専用DBを使う。初期経済条件のみ同梱の `t12-24618.json` を参照する。1・3号はArchival、2・4号は既定のPruned。外部自動接続を無効化し、同一ホストのloopbackで2〜4号から1号へ接続する。初回の `--connect` 指定は隔離構成で拒否されたため `addPeer` を使用した。起動待ち70秒で不足したため、各待機に最大900秒を設定。1号のHeartbeatが伝播したら1号を採掘なしで開き直す。全4台で採取後に3・4号を同じDBで再起動する。再取得時のpeer ID、選択ヘッダー、認証済み親の全ページ、UTXO commitmentと初期資金の9出力を照合する。終了時に子プロセスを停止する。秘密情報、起動引数一式、鍵を含み得る作業ディレクトリは共有しない。
+
+### 検査の範囲と残件
+
+- core 207件合格、個別指定3件。保存済みのDAA 22933の認証済み入力を指定し忘れた初回の移行試験は終了101。同じ実行物に `PALW_MARKET_CARRIAGE` を渡して1件合格。MDCの60日分も別に1件合格。負荷測定用2件は今回未実行。Pythonは181件から履歴再取得と隔離起動器の検査を追加し、最終版185件合格。
+- 連結時の一時ファイル増加で実空きが12,290,616 KiBまで低下し、容量監視がCargoを停止した。終了−2、243.01秒。停止後12,838,088 KiB。リンクされたノードとCLIのコード署名・SHA256・埋込commitを照合し、隔離診断だけに使用した。配布ビルドは未合格。作業前の実空き13,554,360,320 B。用途終了済みの試験中間物を整理し、使用していない型検査用242件とライブラリを検証付きで圧縮保管。対象は専用target内で、記録は `../checks/cleanup.log`。起動器の再試験開始時13,787,028 KiB。ノード内部の履歴保持容量警告もあり、長期運転の性能判定から除外する。
+- 4台の実ノードで試作版と起動器版を別Genesisで実行。いずれもBlue 1、DAA 0、親はGenesis。各回の再開前後に4台で42,727 Bの親状態と9出力の合計999,999,920,000,000,000 sompiが一致。3・4号だけpeer IDが変化した。試作版では別にCLIから担保8件751,250,568,008,320 sompiと担保外1件999,248,669,431,991,680 sompiを照合。起動器は終了0、子プロセスと待受の終了を確認。終了時の実空き13,729,052 KiB。
+- 初回の実CLIで `capital-preflight` は未発効により保留、`auction-status` は市場状態なしで終了1。`palw budget` は隔離CLIの対象外。このGenesisで有効な配賦・上場注文・支払いを実証した扱いにしない。Heartbeatは通信・保存の確認だけに使用。経済的成熟、後続Job、署名発注、再編、pruning pointをまたぐIBD、Archivalの長期履歴、旧DBの現物復元は別試験。公開配備とFence操作なし。

@@ -177,3 +177,19 @@ observe_listing --verify-credit "$RUN/listing.json" "$RUN/close.json" > "$RUN/cr
 - Rustの試験用JSON生成とモジュール参照を修正。ビルド前のHEAD照合後、リンク直後にディスク監視でCargoが終了−2。署名、テスト一覧、追加した観測出力、SHA256を確認し、同じ実行物で同じ対象を直接実行した。206件合格、失敗0、個別指定3件。個別のDAA 22933台帳移行と別指定のMDC 60日分43,201時点が各1件合格。残る負荷測定用2件は今回再測定していない。ノード・CLI・EVMの検査は先行版の記録を維持した。
 - Pythonは181件合格。保存した清算・残量・支払キュー・時計・MDCの5時点はRustのテスト台帳から直接出力し、ファイルの全値が一致することを照合した。第1回の入力、4台の応答、ヘッダー、Coinbase、受理、UTXOは模擬。第40回の入力は独立した合意テスト用で、実BFT採択や実ノードでの送金・署名を含まない。
 - ログは専用 `checks/` に保存。署名済みテスト実行物の利用終了後、展開時にSHA256が同一と確認して圧縮保管。リンクに使われた未使用オブジェクト17件を整理し、型検査用の一時退避242件をハッシュと元の時刻で復元した。復元後の実空き13,550,145,536 B。12 GiBの下限を維持した。
+
+### 再起動・再編後の上場注文と連続板の再照合
+
+`49060a24ba` から、上記の `observe_listing` に保存済みの通常の `--stage-model` 出力を指定できる。連続板では同じ関数にその時点の注文IDを指定し直し、約定・取消前の板も別に保存する。
+
+```sh
+observe_listing --stage-model "$MODEL" --replay-stage "$RUN/listing.json" > "$RUN/replay-listing.json"
+# 連続板の注文については先に通常の記録を採取する
+observe_listing --stage-model "$MODEL" > "$RUN/continuous.json"
+# 再起動後、同じ注文IDで再照会する
+observe_listing --stage-model "$MODEL" --replay-stage "$RUN/continuous.json" > "$RUN/replay-continuous.json"
+```
+
+4台が保存時と同じgenesis・paramsIdで動き、対象ヘッダーをまだ選択し、対応する親の全ページを保持していることが前提。CLIの `--commitment-block` で注文と市場を読み直し、予約、支払キューを含む親の全データを再構成してrootと照合する。再起動によるpeer IDの交代は許容し、読取中の交代や取込世代の変化、重複peer、再編で外れたヘッダーを拒否する。再編後の別枝は独立に記録する。
+
+`getMoe3Position` は現在の選択先端の照会なので、過去残高の独立再取得は含まない。残高は元の観測時に確認し、決済は別途 `--verify-payments` で確認する。再起動の実施はプロセスとDBのログで確認する。上場・連続板の照合器は模擬試験。実ノードで行った[短いDB復元](mainnet-initial-1220.md#four-reopen)は市場発効前。
