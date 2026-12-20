@@ -325,7 +325,8 @@ impl WalletKey {
     ) -> Option<Vec<u8>> {
         let profile = ctx.falcon?;
         let binding = ctx.falcon_key?;
-        if ctx.daa < profile.spend_from
+        if !profile.valid(0)
+            || ctx.daa < profile.spend_from
             || ctx.genesis != profile.genesis
             || !ctx.normal_active
             || ctx.policy.require_both_for_spend
@@ -450,7 +451,21 @@ mod tests {
             priority_fee: 1,
             data: b"bid",
         };
+        for invalid in [
+            Schedule { suite: 0, ..schedule },
+            Schedule { register_from: 10, ..schedule },
+            Schedule { spend_from: u64::MAX, ..schedule },
+        ] {
+            ctx.falcon = Some(invalid);
+            assert!(key.sign_call(&ctx, &request, 11, 4096).is_none());
+        }
+        ctx.falcon = Some(schedule);
         let raw = key.sign_call(&ctx, &request, 11, 4096).unwrap();
+        assert!(key.sign_call(&ctx, &request, 11, raw.len() - 1).is_none());
+        assert!(key.sign_call(&ctx, &request, 9, 4096).is_none());
+        ctx.falcon_key = Some(Binding { generation: 0, key_digest: Hash64::default() });
+        assert!(key.sign_call(&ctx, &request, 11, 4096).is_none());
+        ctx.falcon_key = Some(binding);
         assert_eq!(
             crate::evm::claimed_binding(&raw),
             Some((owner, reg.address))
