@@ -157,3 +157,36 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def opening_requirements(report, service):
+    """Retained Testnet reference only. These outpoints never fund the private exercise."""
+    from smol_admission_carriers import CONSENT_FEE_INPUT, point
+    from testnet12_tb1_isolated_holders import BINDING_LIMIT
+    _, roster, funding, _ = review.sources()
+    rows = funding['transactions']
+    seats = report['requiredBindings']
+    excluded = {point(s) for s in roster['seats']} | {CONSENT_FEE_INPUT}
+    fees = {row['stage']: row for row in rows}
+    gen.require(funding['genesis'] == tb.GENESIS and len(rows) == len(fees) == len({r['outpoint'] for r in rows}) == 5
+                and 'recovery' in fees and len(seats) == len({s['bond'] for s in seats}) == 4
+                and all(r['outpoint'] not in excluded and 0 < tb.uint(r['feeCapSompi']) <= tb.uint(r['amountSompi'])
+                        for r in rows) and sum(r['feeCapSompi'] for r in rows) == funding['totalFeeCapSompi'],
+                'invalid reference recovery funding')
+    for seat in seats:
+        row = fees.get(f"bond-{seat['bond']}")
+        gen.require(row and (seat['feeOutpoint'], seat['feeCapSompi']) == (row['outpoint'], row['feeCapSompi']),
+                    'different seat funding')
+    start = report['validFromDaa']
+    end = tb.uint(start+tb.uint(service)*7)
+    gen.require((end, end+144) == (report['generationSevenServiceEnd'], report['generationSevenEvidenceEnd'])
+                and report['storage']['indexedFree'] >= 0, 'invalid duty or storage horizon')
+    return dict(referenceOnly=True, initialQuorum=report['initialQuorum'], bindings=seats,
+                recoveryCapSompi=fees['recovery']['feeCapSompi'], openingCapSompi=funding['totalFeeCapSompi'],
+                storage=report['storage'], keyBoundAssignment=report['keyBoundAssignment'],
+                dutyFloor=dict(maximum_successor_generations=6, maximum_bindings=6,
+                               maximum_service_until_daa=end, maximum_evidence_until_daa=end+144,
+                               maximum_signed_bytes=6*BINDING_LIMIT, maximum_retained_bytes=12*BINDING_LIMIT,
+                               maximum_role_exposure_sompi=report['exposureSompi']),
+                recurringFeeQuoteSompi=None, payerVerified=False, archiveVerified=False,
+                selectedSourcesVerified=False, paymentAuthorized=False, signingAuthorized=False)

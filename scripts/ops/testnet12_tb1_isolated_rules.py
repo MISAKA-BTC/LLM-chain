@@ -21,16 +21,19 @@ def descriptor(summary, manifest_sha256, trial, activation):
             and "tb1Generation" not in summary and tb.uint(summary["recoveryDaa"]) < tb.uint(activation) < 2**64-1,
             "expected an unmodified ordinary paid devnet predecessor")
     tb.digest(summary["predecessorPlan"], 64)
+    windows = trial.get("successor_windows", trial["windows"])
+    service = tb.uint(trial.get("service", 368))
+    require(16 < service <= 368 and tb.uint(trial["windows"][-1][-1]) <= service, "outside initial duty")
     rules = dict(genesis=summary["genesis"], prior_params=summary["consensusParamsId"],
                  prior_schedule=summary["consensusScheduleId"], activation_daa=activation,
-                 blue_after_result=trial["successor"], daa_after_start=trial["windows"], max_shift=15)
+                 blue_after_result=trial["successor"], daa_after_start=windows, max_shift=15)
     gen.rule_id(rules)
     _, _, profile, _ = gen.preview.inputs()
     rounds = {name: dict(vssAndFreezeBlue=cuts, releaseFromDaa=lo, deadlineExclusiveDaa=hi)
-              for name, cuts, (lo, hi) in zip(gen.PURPOSES, trial["successor"], trial["windows"], strict=True)}
-    require(rounds["ROLE"]["deadlineExclusiveDaa"] <= 368, "outside candidate duty")
+              for name, cuts, (lo, hi) in zip(gen.PURPOSES, trial["successor"], windows, strict=True)}
+    require(rounds["ROLE"]["deadlineExclusiveDaa"] <= service, "outside candidate duty")
     tb.check_public_carriers(profile, dict(rounds=rounds))
-    tb.single_assignment_capacity(profile, dict(rounds=rounds, validFromDaa=0, evidenceUntilExclusive=512))
+    tb.single_assignment_capacity(profile, dict(rounds=rounds, validFromDaa=0, evidenceUntilExclusive=service+144))
     return rules
 
 

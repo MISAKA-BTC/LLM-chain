@@ -6,7 +6,7 @@ from pathlib import Path
 
 import testnet12_tb1_generation_calendar as calendar
 from testnet12_tb1_clock_limits import Trace, BLUE_STRIDE
-from testnet12_tb1_generation_candidate import unsigned_trial
+from testnet12_tb1_generation_candidate import unsigned_trial, opening_requirements
 from testnet12_mad2_payments import canonical, document
 
 require = calendar.require
@@ -186,7 +186,7 @@ def verify(data, trial, origins, budget, timing=None):
             if name != "s2":
                 margin = min(result["minIntakeMs"])
                 margins[name] = min(margins.get(name, margin), margin)
-    return dict(timeBudget=review.report() if review else None, ruleId=report["ruleId"], rolePolicy=report["rolePolicy"],
+    return dict(requirements=opening_requirements(report, trial["service"]), timeBudget=review.report() if review else None, ruleId=report["ruleId"], rolePolicy=report["rolePolicy"],
                 dutyAssignment=report["dutyAssignment"], reviewPacketSha256=report["reviewPacketSha256"],
                 minIntakeMs=margins, patternsPerTrace=64)
 
