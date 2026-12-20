@@ -38,6 +38,7 @@ pub(super) struct JobSource {
     trials: BTreeMap<u64, Trial>,
     pending: BTreeSet<u64>,
     pending_cursor: u64,
+    source_cursors: BTreeMap<u64, u64>,
     reserved_reward: u64,
     reserved_original_fees: u64,
     reserved_review_fees: u64,
@@ -181,6 +182,12 @@ fn next_pending(pending: &BTreeSet<u64>, cursor: &mut u64) -> Option<u64> {
     Some(ordinal)
 }
 
+// A missing UTXO must not force a complete template walk on every
+// heartbeat. Each sequence keeps a local cursor across bounded passes.
+fn source_slots(start: u64, count: u64) -> impl Iterator<Item = u64> {
+    (start..count).chain(0..start).take(64)
+}
+
 impl JobSource {
     pub(super) fn protects_source(&self, point: TransactionOutpoint) -> bool {
         self.terms.original_fee_inputs.contains(&point)
@@ -235,7 +242,7 @@ impl JobSource {
             return Err(bad("job template runtime signer differs from its original owner"));
         }
         let profile = params.palw_fast_final600.ok_or_else(|| bad("missing job profile"))?;
-        let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), pending_cursor: 0, reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0, cursor: 0 };
+        let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), pending_cursor: 0, source_cursors: BTreeMap::new(), reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0, cursor: 0 };
         let mut retained_bytes = 0u64;
         for ordinal in 0..count as u64 {
             if let Some((intent, packet)) = trial_records(root, id, ordinal)? {
@@ -352,6 +359,7 @@ impl JobSource {
             let end = last.min(self.terms.end_sequence_exclusive - 1);
             if first > end { return Ok(()); }
             let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
+            self.source_cursors.retain(|sequence, _| (first..=end).contains(sequence));
             for sequence in first..=end {
                 let lease = match &self.minimal {
                     Some(m) => m.selected_lease(state, sequence)?,
@@ -363,7 +371,12 @@ impl JobSource {
                     || state.fast_cycle_queue(lease.id(), sequence)?.is_some() { continue; }
                 let collected = state.fast_cycle_collected_offers(lease.id(), sequence)?;
                 if collected.len() as u64 >= profile.max_jobs_per_cycle { continue; }
-                for slot in 0..self.terms.jobs_per_cycle {
+                let start = self.source_cursors.get(&sequence).copied().unwrap_or(0);
+                let count = self.terms.jobs_per_cycle;
+                for slot in source_slots(start, count) {
+                    // Advance before snapshot/preflight. Temporary refusal
+                    // leaves the slot unsigned and cannot monopolize retries.
+                    self.source_cursors.insert(sequence, (slot + 1) % count);
                     let ordinal = ordinal(self.terms.first_sequence, self.terms.end_sequence_exclusive,
                         self.terms.jobs_per_cycle, sequence, slot)?;
                     if self.trials.contains_key(&ordinal) { continue; }
@@ -610,6 +623,21 @@ fn selected_offer_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sparse_source_pass_is_bounded_and_revisits_a_blocked_slot() {
+        let mut seen = BTreeSet::new();
+        let mut start = 0;
+        for _ in 0..3 {
+            let slots = source_slots(start, 131).collect::<Vec<_>>();
+            assert_eq!(slots.len(), 64);
+            start = (slots.last().unwrap() + 1) % 131;
+            seen.extend(slots);
+        }
+        assert_eq!(seen.len(), 131);
+        assert_eq!(source_slots(2, 3).collect::<Vec<_>>(), vec![2, 0, 1]);
+        assert_eq!(source_slots(0, 1).collect::<Vec<_>>(), vec![0]);
+    }
+
     #[test]
     fn missing_or_overlapping_service_funds_do_not_block_independent_jobs() {
         let usable = |id: usize, min| [0u64, 10, 6][id] >= min;
