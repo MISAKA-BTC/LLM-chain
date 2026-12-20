@@ -574,7 +574,7 @@ def reconcile_initial_rewards(manifest, installed, original, current, receipts, 
     return dict(totals, workerCoinbaseSompi=rewards, indexedSompi=totals['totalSompi']+sum(rewards.values()))
 
 
-def inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, virtual_daa, *, split=None):
+def inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, virtual_daa, *, split=None, uncertain_intents=None):
     """Read one isolated ordinary payer's closed journals and selected UTXOs.
 
     Inputs are the already verified payer_request terms, contiguous native
@@ -604,7 +604,12 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
     require(root['transactionId'] == installed['premineTxid'] and tb.uint(root['index']) in range(41, 49),
             'not an isolated operating float')
     limit = policy['confirmed_change']
-    require(len(reservations) == len(changes) <= min(policy['maximum_actions'], limit['maximum_outputs']),
+    # Optional diagnostic only for missing Signed bytes on a shared root.
+    # The closed journal reader supplies the exact retained action -> intent
+    # digest. Never create a change candidate or release this reservation.
+    uncertain = {} if uncertain_intents is None else dict(uncertain_intents)
+    require((not uncertain or split is not None)
+            and len(reservations) == len(changes)+len(uncertain) <= min(policy['maximum_actions'], limit['maximum_outputs']),
             'incomplete or excessive payer journals')
     reserve = struct.Struct('<64s64sI64sIBQQQ64sQQ')
     change = struct.Struct('<64sIQ64s64sI')
@@ -622,23 +627,27 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
         require(len(raw) == reserve.size, 'unexpected journal record width')
         action, binding, count, source, index, kind, fee, amount, size, tip, _, daa = reserve.unpack(raw)
         point = source, index
-        require(point in points and point not in spent and action in candidates, 'unknown or reused fee input')
+        require(point in points and point not in spent and (action in candidates) != (action in uncertain), 'unknown or reused fee input')
         branch, depth, original = points[point]
-        dest, slot, value, origin, intent, level = candidates[action]
         require(any(action) and action not in actions and any(binding) and any(tip) and count == 1 and kind == 0
                 and amount == original and size > 0
                 and policy['not_before_daa'] <= daa < policy['expires_daa']
                 and 0 < fee <= policy['maximum_fee_per_action_sompi'], 'different ordinary reservation')
-        require((origin, intent, level) == (action, binding, depth+1) and level <= limit['maximum_depth'] and slot == 0
-                and any(dest) and (dest, slot) not in points and value == amount-fee > 0,
-                'different confirmed change lineage')
         spent.add(point)
-        points[dest, slot] = branch, level, value
+        if action in uncertain:
+            require(branch > 0 and depth == 0 and uncertain[action] == binding and amount > fee,
+                    'uncertain intent must match a shared root reservation')
+        else:
+            dest, slot, value, origin, intent, level = candidates[action]
+            require((origin, intent, level) == (action, binding, depth+1) and level <= limit['maximum_depth'] and slot == 0
+                    and any(dest) and (dest, slot) not in points and value == amount-fee > 0,
+                    'different confirmed change lineage')
+            points[dest, slot] = branch, level, value
+            total_change += value
         actions.add(action)
         fees += fee
         inputs += amount
         signed += size
-        total_change += value
     require(fees <= policy['maximum_total_fees_sompi'] and signed <= policy['maximum_signed_bytes']
             and inputs <= policy['maximum_reserved_input_sompi'] and total_change <= limit['maximum_total_sompi'],
             'payer budget exceeded')
@@ -659,12 +668,14 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
     require(len(live) == len(roots), 'missing selected payer output')
     report = dict(bond=root['index']-41, reservations=len(actions), reservedFeesSompi=fees,
                   selectedInputReserved=live[0][0] in spent, selectedDepth=live[0][1])
+    if uncertain:
+        report['uncertainSharedReservations'] = len(uncertain)
     if split is not None:
         report['sharedInputsReserved'] = sum(live[i][0] in spent for i in range(1, len(roots)))
     return report
 
 
-def role_ready_funding_bound(installed, seats, journals, selected_utxos, virtual_daa, *, splits=None):
+def role_ready_funding_bound(installed, seats, journals, selected_utxos, virtual_daa, *, splits=None, uncertain_by_bond=None):
     """Optimistic limit before any ROLE Ready reservations, for v4 individual funding.
 
     Use the verified four duty/payer bindings and one pinned UTXO index. A
@@ -683,11 +694,13 @@ def role_ready_funding_bound(installed, seats, journals, selected_utxos, virtual
         require(all(type(k) is int for k in splits) and set(splits) == set(bonds)
                 and len({tb.digest(s['transaction']['verboseData']['transactionId'], 64) for s in splits.values()}) == 4,
                 'missing or reused split')
+    gaps = {} if uncertain_by_bond is None else uncertain_by_bond
+    require(all(type(k) is int and k in bonds for k in gaps), 'unknown uncertain payer')
     capacities = []
     for bond in bonds:
         policy, reservations, changes = journals[bond]
         report = inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, now,
-                                        split=None if splits is None else splits[bond])
+                                        split=None if splits is None else splits[bond], uncertain_intents=gaps.get(bond))
         require(report['bond'] == bond, 'payer journal belongs to another bond')
         # Last payment may consume an output without authorizing another change.
         room = min(policy['maximum_actions'] - report['reservations'],

@@ -672,3 +672,26 @@ class ReservedFloatTest(TestCase):
         self.reserve_output(journals[0], rows[-3], 70, 2)
         with self.assertRaisesRegex(ValueError, 'lineage'):
             h.role_ready_funding_bound(self.installed, seats, journals, rows, 201, splits=splits)
+
+    def test_missing_signed_shared_action_remains_reserved_without_inventing_change(self):
+        seats, journals, rows, splits = self.split_books()
+        _, _, _, action, binding, _ = struct.unpack('<64sIQ64s64sI', journals[0][2].pop())
+
+        def scan(gaps):
+            return h.inspect_reserved_float(self.installed, *journals[0], rows, 201, split=splits[0], uncertain_intents=gaps)
+
+        for invalid in [None, {}, {action: bytes(64)}, {bytes(64): binding}]:
+            with self.assertRaises(ValueError):
+                scan(invalid)
+        gaps = {action: binding}
+        report = scan(gaps)
+        self.assertEqual(report['uncertainSharedReservations'], 1)
+        self.assertEqual(report['sharedInputsReserved'], 1)
+        self.assertEqual(report['reservedFeesSompi'], 250000)
+        self.assertFalse(report['selectedInputReserved'])
+        upper = h.role_ready_funding_bound(self.installed, seats, journals, rows, 201, splits=splits, uncertain_by_bond={0:gaps})
+        self.assertEqual(upper['newActionsUpperBound'], [534]*4)
+        self.reserve_output(journals[0], rows[-3], 81, 1)
+        _, _, _, individual, intent, _ = struct.unpack('<64sIQ64s64sI', journals[0][2].pop())
+        with self.assertRaises(ValueError):
+            scan({**gaps, individual:intent})
