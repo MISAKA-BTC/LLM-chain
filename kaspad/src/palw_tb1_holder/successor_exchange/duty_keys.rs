@@ -230,6 +230,22 @@ impl Worker {
         { return Err(invalid("successor owner, exposure or original duty horizon exceeds its signed authority")); }
         Ok(())
     }
+    // HCR acceptance uses the earlier predecessor boundary. A successor's
+    // much longer liability window cannot authorize a late binding. Recompute
+    // on every selected view, including when draining a restored intent.
+    fn binding_end(&self, state: &PalwChainStateV2, epoch: &CommonVssEpoch) -> io::Result<Option<u64>> {
+        if !self.staged_duty() { return Ok(None); }
+        let duty = state.tb1_common_service_duty(epoch.assignment).map_err(invalid)?
+            .ok_or_else(|| invalid("missing ROLE predecessor duty"))?;
+        Ok(Some(epoch.plan.rounds[2].deadline_exclusive_daa.min(duty.service_until_exclusive)))
+    }
+    fn binding_open(end: Option<u64>, selected: u64, candidate: u64) -> io::Result<()> {
+        if end.is_some_and(|until| selected >= until || candidate >= until) {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock,
+                "ROLE predecessor certification window closed; retain original duty intent and await selected-state recovery"));
+        }
+        Ok(())
+    }
     /// After the last predecessor window, only the certified incoming duty can
     /// authorize an ordinary holder's epoch-start fee. Never extend the old duty.
     pub(super) fn incoming_phase(&self, deadlines: [u64; 3], daa: u64) -> bool {
@@ -333,6 +349,7 @@ impl Worker {
         new_payload_allowed: bool) -> io::Result<Option<Intent>> {
         handover_votes::current(native, tip, import)?;
         let mut found = None;
+        let mut end = None;
         let mut called = false;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if called { return Err(invalid("duplicate duty key source")); } called = true;
@@ -368,6 +385,7 @@ impl Worker {
             if state.tb1_cohort_successor(parent_authority)?.is_some() {
                 return Err(invalid("certified ROLE successor lacks its expected key binding"));
             }
+            end = self.binding_end(state, &epoch)?;
             if let Some((index, old)) = self.intents.iter().enumerate().find(|(_, i)| i.parent_authority == parent_authority) {
                 if old.assignment != assignment || old.seat != seat as u8 || old.parent_assignment != epoch.assignment
                     || old.generation != generation + 1 {
@@ -413,6 +431,11 @@ impl Worker {
         })?;
         handover_votes::current(native, tip, import)?;
         if !called { return Err(io::ErrorKind::WouldBlock.into()); }
+        if found.is_some() && end.is_some() {
+            let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
+            Self::binding_open(end, native.get_virtual_daa_score(), candidate)?;
+            handover_votes::current(native, tip, import)?;
+        }
         Ok(found)
     }
     fn check_original(&self, state: &PalwChainStateV2, assignment: Hash64, daa: u64) -> io::Result<()> {
@@ -428,10 +451,14 @@ impl Worker {
         Ok(())
     }
     fn check_live(&self, native: &dyn ConsensusApi, state: &PalwChainStateV2,
-        intent: &Intent, proposal: Option<&DefaultScheduleProposal>, source: &PalwChainStateV2) -> io::Result<()> {
+        intent: &Intent, proposal: Option<&DefaultScheduleProposal>, source: &PalwChainStateV2, candidate: Option<u64>) -> io::Result<()> {
         self.check_shape(intent)?;
         self.time(native.get_virtual_daa_score(), false)?;
         let Some(epoch) = CommonVssEpoch::from_state(state)? else { return Err(io::ErrorKind::WouldBlock.into()); };
+        if self.staged_duty() {
+            Self::binding_open(self.binding_end(state, &epoch)?, native.get_virtual_daa_score(),
+                candidate.ok_or(io::ErrorKind::WouldBlock)?)?;
+        }
         if epoch.assignment != intent.parent_assignment || epoch.authority_id != Some(intent.parent_authority)
             || self.permitted_generation(state, epoch.assignment)?.and_then(|n| n.checked_add(1)) != Some(intent.generation)
         { return Err(io::ErrorKind::WouldBlock.into()); }
@@ -505,6 +532,8 @@ impl Worker {
     pub(super) fn sign(&mut self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
         intent: &Intent, admission: bool, clock: super::funding::CandidateGuard) -> io::Result<Vec<u8>> {
         clock.check(native)?;
+        let candidate = if self.staged_duty() { Some(native.palw_tb1_candidate_clock(tip)?.1) } else { None };
+        clock.check(native)?;
         let (index, saved) = self.signing_record(intent, native.get_virtual_daa_score(), admission)?;
         let proposal: Option<DefaultScheduleProposal> = if intent.proposal.is_empty() { None }
             else { Some(borsh::from_slice(&intent.proposal)?) };
@@ -512,7 +541,7 @@ impl Worker {
         let mut result = None;
         let mut sign_at = |state: &PalwChainStateV2, source: &PalwChainStateV2| {
             if result.is_some() { return Err(invalid("duplicate duty signing source")); }
-            self.check_live(native, state, intent, proposal.as_ref(), source)?;
+            self.check_live(native, state, intent, proposal.as_ref(), source, candidate)?;
             handover_votes::current(native, tip, import)?;
             let payload = if let Some(payload) = &saved {
                 let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(

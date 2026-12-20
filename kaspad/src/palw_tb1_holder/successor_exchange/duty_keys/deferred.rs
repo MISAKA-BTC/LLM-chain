@@ -264,7 +264,7 @@ impl Pending {
             let Some(selected) = state.tb1_common_role_assignment(epoch.round_ref(RecoveryPurpose::Role))? else {
                 return Ok(());
             };
-            self.worker.check_live(native, state, &intent, None, state)?;
+            self.worker.check_live(native, state, &intent, None, state, None)?;
             owned = selected.freeze == intent.assignment
                 && selected.seats[usize::from(intent.seat)].bond.0 == self.scope.bond
                 && intent.parent_assignment == self.scope.duty.initial_assignment
