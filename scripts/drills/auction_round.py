@@ -184,15 +184,21 @@ def audit(before, after, *, switch=False):
         old, new = before["market"]["auction"], after["market"]["auction"]
         for image in (before, after):
             check_stage(old["model"], list(orders), image["order"], image["market"], image["position"])
-        require(old["settledRounds"] == 39 and new["settledRounds"] == 40 and new["levels"] == []
-                and old["openedMs"] == new["openedMs"] and old["listingBlock"] == new["listingBlock"],
-                "expected the last auction and an empty continuous book")
+        period = old["settledRounds"]
+        require(period < 40 and new["settledRounds"] == period + 1 and old["openedMs"] == new["openedMs"]
+                and old["listingBlock"] == new["listingBlock"], "wrong listing interval")
+        if period == 39:
+            require(new["levels"] == [], "expected an empty continuous book")
+        else:
+            require(new["phase"] == "open" and old["priceBand"] == new["priceBand"]
+                    and old["referenceTick"] == new["referenceTick"] and new["indication"]["lots"] == 0,
+                    "expected the next empty listing round")
         # Only the immediate post-close parent authenticates the transition
         # clock. A later sample cannot be substituted even with no new fills.
         require(next(iter(results.values()))["clearing"]["block"] == b["selected"], "need the transition block")
         clock = (raw(new["model"])+raw(new["listingBlock"])+le(new["openedMs"])
-                 +le(finish["elapsedMs"])+bytes([40, 0, 0]))
-        period, duration, elapsed = 39, SPAN, new["elapsedMs"]
+                 +le(finish["elapsedMs"])+bytes([period + 1, 0, 0]))
+        duration, elapsed = SPAN, new["elapsedMs"]
         low, high = old["priceBand"]
         require(high <= rules["maxTick"] and all(low <= o["tick"] <= high for o in orders.values()), "wrong price band")
         root = book_commitment(start, pool, next_clock=clock, listing_period=period)
@@ -212,6 +218,9 @@ def audit(before, after, *, switch=False):
     # eligibility. Require the actual close parent in that case.
     eligible = {}
     for key, o in orders.items():
+        if switch and (o["expiresMs"] < elapsed or o["deadlineDaa"] < b["daa"]):
+            # Strictly pinned to the actual closing block, so both clocks are known.
+            continue
         if o["expiresMs"] < (period + 1) * duration or o["deadlineDaa"] < a["daa"]:
             continue
         require(o["expiresMs"] >= elapsed and o["deadlineDaa"] >= b["daa"],
@@ -279,25 +288,32 @@ def audit(before, after, *, switch=False):
                 refundSompi=refunded, sellerProceedsSompi=net, burnSompi=burn, creatorSompi=creator)
 
 
-def verify_capture(data, stage):
-    require(data["stage"] == stage, "unexpected capture stage")
+def verify_capture(data, stage, *, switch=False):
+    if not switch:
+        require(data["stage"] == stage, "unexpected capture stage")
     genesis = hash64(data["genesis"])
     rows = data["observations"]
     require(len(rows) == 4 and all(isinstance(r["peer"], str) and r["peer"] for r in rows)
             and len({r["peer"] for r in rows}) == 4, "need four distinct peer IDs")
     for r in rows:
         require(r["genesis"] == genesis, "wrong chain")
-        for field in ("order", "position"):
+        require(("market" in r) == switch, "mixed settlement contract")
+        for field in (("order", "position", "market") if switch else ("order", "position")):
             require(canonical(r[field]) == canonical(rows[0][field]), "different selected " + field)
-    pool = check_snapshot(rows[0], stage)
-    if stage == "open":
+    if switch:
+        phase = rows[0]["market"]["auction"]["phase"]
+        require(data["stage"] == ("continuous" if phase == "continuous" else "listing")
+                and (stage == "closed" or phase != "continuous"), "unexpected capture stage")
+    pool = check_snapshot(rows[0], stage, listing=switch)
+    if not switch and stage == "open":
         book_commitment(rows[0]["order"]["auction"], pool)
     return rows[0]
 
 
 def verify_pair(start, end):
-    a, b = verify_capture(start, "open"), verify_capture(end, "closed")
+    switch = start["stage"] == "listing"
+    a, b = verify_capture(start, "open", switch=switch), verify_capture(end, "closed", switch=switch)
     require(start["genesis"] == end["genesis"] and
             {r["peer"] for r in start["observations"]} == {r["peer"] for r in end["observations"]},
             "peer set or genesis changed")
-    return audit(a, b)
+    return audit(a, b, switch=switch)

@@ -4,6 +4,7 @@ from hashlib import blake2b
 import json
 import subprocess
 
+from auction_stage import replay_switch
 from auction_round import canonical, le, raw, verify_pair
 from protected_claim_observation import block_read, chain_read, hash64, require, unsigned
 from rfc12_acceptance_observe import rfc12_state_value
@@ -83,7 +84,8 @@ def verify_payments(conn, cmd, opening, closing, start, identity):
             last["selected"] in history and history.index(block) <= history.index(last["selected"])
             and history[history.index(last["selected"]) + 1:][:1] == [last["committedBy"]],
             "auction observation left the selected chain")
-    # Bound historical body reads independently of the 6-minute interval.
+    replay_switch(cmd, opening, closing)
+    # Bound historical body reads independently of the auction interval.
     path = chain_read(conn, block, 4096, tip=start[1])
     children = path["addedChainBlockHashes"]
     require(children == history[history.index(block) + 1:], "selected payment interval changed")
@@ -92,14 +94,22 @@ def verify_payments(conn, cmd, opening, closing, start, identity):
         for txid in row["acceptedTransactionIds"]:
             acceptance[txid].append(row["acceptingBlockHash"])
     close_daa = unsigned(block_read(conn, block)["header"]["daaScore"])
+    if opening["stage"] == "listing":
+        require(last["daa"] == close_daa, "wrong switch DAA")
     expected = obligations(report, orders, close_daa)
     parent, paid, points, batches = block, set(), {}, []
+    listing = opening["stage"] == "listing"
+    consumed_root = None
+    # For the isolated listing replay also check every subsequent accepted
+    # coinbase through the pinned interval, including empty queue prefixes.
     for pay, accepting in zip(children, children[1:]):
         snapshot = json.loads(subprocess.check_output([*cmd, "--commitment-block", pay], timeout=60))
         require(snapshot["selected"] == parent and snapshot["committedBy"] == pay
                 and snapshot["explicitHeader"] is True and snapshot["paramsId"] == start[3]
                 and canonical(snapshot["auction"]["orders"]) == canonical(orders), "wrong payout state")
         due = scheduled(snapshot, expected, paid)
+        if len(paid) == len(expected) and consumed_root is None:
+            consumed_root = hash64(snapshot["root"])
         body = block_read(conn, pay, transactions=True)
         require(body["verboseData"]["selectedParentHash"] == parent, "payment parent differs")
         txid, created = outputs(body["transactions"][0], expected, due)
@@ -113,12 +123,14 @@ def verify_payments(conn, cmd, opening, closing, start, identity):
                             accepted=accepting, due=due, outpoints=sorted(created)))
         paid.update(due)
         parent = pay
-        if len(paid) == len(expected):
+        if len(paid) == len(expected) and (not listing or accepting == children[-1]):
             after = json.loads(subprocess.check_output([*cmd, "--commitment-block", accepting], timeout=60))
             require(after["selected"] == pay and after["committedBy"] == accepting
                     and after["explicitHeader"] is True and after["paramsId"] == start[3]
                     and canonical(after["auction"]["orders"]) == canonical(orders)
                     and not scheduled(after, expected, paid), "wrong post-payment commitment")
+            if consumed_root is None:
+                consumed_root = hash64(after["root"])
             break
     require(paid == set(expected) and len(points) == len(expected), "await selected payment and acceptance")
     # Use one stable, current sink for op 246 after the historical reads.
@@ -136,4 +148,4 @@ def verify_payments(conn, cmd, opening, closing, start, identity):
     require(read_generation(conn) == current and conn.call("getInfo")["p2pId"] == identity,
             "changed peer or state during payout confirmation")
     return dict(peer=identity, observedAt=current[1], settlement=dict(receipt=report["receipt"],
-                queue=expected, batches=batches, consumedRoot=hash64(after["root"]), utxos=points))
+                queue=expected, batches=batches, consumedRoot=consumed_root, utxos=points))

@@ -8,7 +8,7 @@ import subprocess
 import time
 
 from auction_stage import collect_stage
-from auction_round import audit, canonical, verify_capture, verify_pair
+from auction_round import canonical, verify_capture, verify_pair
 from auction_payments import verify_payments
 from auction_mdc import trial, verify_credit
 from misaka_wrpc_json import WsRpc
@@ -157,7 +157,11 @@ def compare(rows):
         require(len({json.dumps(row[name], sort_keys=True) for row in rows}) == 1,
                 "inconsistent "+name)
     scope = "v6 selected stage, named orders and balances" if staged else "one selected order and POSITION only"
-    return {"scope": scope, "observations": rows}
+    result = {"scope": scope, "observations": rows}
+    if staged:
+        phase = rows[0]["market"]["auction"]["phase"]
+        result.update(genesis=rows[0]["genesis"], stage="continuous" if phase == "continuous" else "listing")
+    return result
 
 
 def main():
@@ -179,14 +183,16 @@ def main():
                       help="check the selected coinbase outputs and unspent proceeds from a retained pair")
     mode.add_argument("--verify-credit", type=Path, nargs=2, metavar=("OPEN", "CLOSED"),
                       help="audit the first selected burn from an isolated, previously empty credit ledger")
-    p.add_argument("--verify-switch", type=Path, help="audit the first continuous parent against a saved --stage-model round 40")
+    previous = p.add_mutually_exclusive_group()
+    previous.add_argument("--verify-listing", type=Path, help="audit the immediate close of a saved --stage-model auction")
+    previous.add_argument("--verify-switch", type=Path, help="audit the first continuous parent against a saved --stage-model round 40")
     args = p.parse_args()
-    if args.verify_switch:
-        require(args.stage_model, "switch replay requires --stage-model")
-        args.opening = json.loads(args.verify_switch.read_text())
-        prior = compare(args.opening["observations"])["observations"][0]
+    if args.verify_listing or args.verify_switch:
+        require(args.stage_model, "listing replay requires --stage-model")
+        args.opening = json.loads((args.verify_listing or args.verify_switch).read_text())
+        prior = verify_capture(args.opening, "open", switch=True)
         require(prior["genesis"] == args.genesis and prior["market"]["auction"]["model"] == args.stage_model
-                and prior["order"]["paramsId"] == args.params and prior["market"]["auction"]["settledRounds"] == 39,
+                and prior["order"]["paramsId"] == args.params and (not args.verify_switch or prior["market"]["auction"]["settledRounds"] == 39),
                 "wrong saved listing")
     require(len(set(map(hash64, args.order))) == len(args.order), "duplicate order ID")
     if args.stage_model:
@@ -195,7 +201,7 @@ def main():
         files = args.verify_payments or args.verify_credit
         args.opening, args.closing = (json.loads(p.read_text()) for p in files)
         if args.verify_credit:
-            args.mdc = trial(args.minimal_gc2_activation)
+            args.mdc = trial(args.minimal_gc2_activation, listing=args.opening["stage"] == "listing")
             args.verify_credit = True
         else:
             args.verify_payments = True
@@ -236,10 +242,8 @@ def main():
             verify_capture(result, "open")
     else:
         result = compare(rows)
-        if args.verify_switch:
-            prior = args.opening["observations"]
-            require({r["peer"] for r in prior} == {r["peer"] for r in rows}, "peer set changed")
-            result["verified"] = audit(prior[0], rows[0], switch=True)
+        if args.verify_switch or args.verify_listing:
+            result["verified"] = verify_pair(args.opening, result)
     print(json.dumps(result, sort_keys=True))
 
 

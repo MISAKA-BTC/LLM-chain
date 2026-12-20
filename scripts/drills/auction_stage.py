@@ -184,7 +184,7 @@ def collect_stage(conn, cmd, args, start, identity, pair, committed_snapshot):
     pin = hash64(order["committedBy"])
     market = json.loads(subprocess.check_output([*cmd, "--model", model, "--commitment-block", pin], timeout=60))
     check_stage(model, args.order, order, market, positions)
-    if getattr(args,"verify_switch",None) is not None:
+    if args.verify_switch or args.verify_listing:
         old = args.opening["observations"][0]["order"]
         path = chain_read(conn, old["selected"], 65536, tip=read_generation(conn)[1], include_transactions=False)
         blocks = path["addedChainBlockHashes"]
@@ -194,3 +194,17 @@ def collect_stage(conn, cmd, args, start, identity, pair, committed_snapshot):
     require(header["isChainBlock"] is True and header["selectedParentHash"] == start[1]
             and read_generation(conn)[0][3:] == start[0][3:] and conn.call("getInfo")["p2pId"] == identity, "branch or peer changed")
     return dict(peer=identity, ports=pair, genesis=start[2], order=order, position=positions, market=market)
+
+def replay_switch(cmd, opening, closing):
+    """Re-read retained v6 market and order rows against the actual committing headers."""
+    if opening["stage"] != "listing":
+        return
+    from auction_round import canonical
+    prefix = cmd[:cmd.index("--round")]
+    for image in (opening, closing):
+        saved = image["observations"][0]
+        pin = hash64(saved["order"]["committedBy"])
+        model = hash64(saved["market"]["auction"]["model"])
+        for key, query in (("order", cmd), ("market", [*prefix, "--model", model])):
+            view = json.loads(subprocess.check_output([*query, "--commitment-block", pin], timeout=60))
+            require(canonical(view) == canonical(saved[key]), "retained switch differs from authenticated "+key)

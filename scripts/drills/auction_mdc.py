@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 
+from auction_stage import replay_switch
 from auction_round import canonical, decimal, verify_pair
 from protected_claim_observation import block_read, chain_read, hash64, require, unsigned
 from testnet12_tx_observations import read_generation
@@ -13,26 +14,44 @@ DAY = 720
 MONTH = 30 * DAY
 
 
-def trial(pinned):
+def trial(pinned, *, listing=False):
     path, digest = pinned
     with Path(path).open("rb") as stream:
         raw = stream.read(65537)
     require(len(raw) <= 65536 and hashlib.sha256(raw).hexdigest() == digest, "wrong trial digest")
     doc = json.loads(raw)
     policy = doc["market"]["mdc"]
+    require(isinstance(policy, dict), "MDC not enabled")
     n = unsigned(policy["max_events"], 32)
-    require((doc["version"] == 4 and 1 <= n <= 4096) or (doc["version"] == 5 and n == 0),
-            "wrong MDC accounting version")
+    if listing:
+        market = doc["market"]
+        band = market.get("listing")
+        require(doc["version"] == 6 and n == 0 and isinstance(band, dict)
+                and set(band) == {"low", "reference", "high", "max_matches"},
+                "expected a v6 listing with rolling MDC")
+        require(0 < unsigned(band["low"], 32) <= unsigned(band["reference"], 32)
+                <= unsigned(band["high"], 32) <= unsigned(market["max_tick"], 32)
+                and 0 < unsigned(band["max_matches"], 32) <= unsigned(market["max_orders"], 32) <= 256,
+                "invalid listing limits")
+    else:
+        require(doc["market"].get("listing") is None and
+                ((doc["version"] == 4 and 1 <= n <= 4096) or (doc["version"] == 5 and n == 0)),
+                "wrong MDC accounting version")
     require(MONTH <= unsigned(policy["base_30_days"]) <= (2**64 - 1) // 5
             and unsigned(policy["supply_limit"]) > 0 and unsigned(policy["maturity_daa"]) > 0,
             "invalid trial limits")
     return policy
 
 
-def check_view(view, policy, burn, credited_tick):
+def check_view(view, policy, burn, credited_tick, *, listing=False):
     snap = view["auction"]
     ms = unsigned(snap["elapsedMs"])
-    require(ms // (3*TICK) == unsigned(snap["period"]), "incorrect market clock")
+    # All markets share the global MDC clock. Listing rounds have per-model
+    # epochs, and continuous trading has no auction period at all.
+    if listing:
+        require(snap.get("contract") == "listing-clob-v1" and snap["period"] is None, "wrong ledger clock")
+    else:
+        require("contract" not in snap and ms // (3*TICK) == unsigned(snap["period"]), "incorrect market clock")
     tick = ms // TICK
     row = snap["mdcTrial"]
     generated, rem = divmod(4 * burn, 5) if credited_tick is not None else (0, 0)
@@ -75,8 +94,9 @@ def verify_credit(conn, cmd, opening, closing, start, identity, policy):
     last = closing["observations"][0]["order"]
     require(burn > 0 and identity in {r["peer"] for r in opening["observations"]}
             and start[2:] == (opening["genesis"], first["paramsId"]), "wrong credit trial or peer")
-    check_view(first, policy, burn, None)
-    check_view(last, policy, burn, None)
+    listing = opening["stage"] == "listing"
+    check_view(first, policy, burn, None, listing=listing)
+    check_view(last, policy, burn, None, listing=listing)
     history = [first["selected"]] + chain_read(conn, first["selected"], 65536, tip=start[1],
                                                include_transactions=False)["addedChainBlockHashes"]
     block = next(iter(last["auction"]["orders"].values()))["clearing"]["block"]
@@ -84,8 +104,11 @@ def verify_credit(conn, cmd, opening, closing, start, identity, policy):
     right = len(history)-2
     require(history[1] == first["committedBy"] and 0 < history.index(block) <= left < right
             and history[left+1] == last["committedBy"], "clearing or witness left selected interval")
-    replay = json.loads(subprocess.check_output([*cmd, "--commitment-block", history[1]], timeout=60))
-    require(canonical(replay) == canonical(first), "retained opening differs from replay")
+    if listing:
+        replay_switch(cmd, opening, closing)
+    else:
+        replay = json.loads(subprocess.check_output([*cmd, "--commitment-block", history[1]], timeout=60))
+        require(canonical(replay) == canonical(first), "retained opening differs from replay")
     source = unsigned(block_read(conn, block)["header"]["daaScore"])
     cache = {}
 
@@ -124,7 +147,7 @@ def verify_credit(conn, cmd, opening, closing, start, identity, policy):
     tick = unsigned(admitted["auction"]["elapsedMs"]) // TICK
     prior, observed = None, []
     for i, view in sorted(cache.items()):
-        result = check_view(view, policy, burn, tick if i >= right else None)
+        result = check_view(view, policy, burn, tick if i >= right else None, listing=listing)
         if prior is not None:
             require(view["daa"] >= observed[-1]["daa"]
                     and all(prior[k] <= result[k] for k in ("tick", "issued", "expired", "used")),

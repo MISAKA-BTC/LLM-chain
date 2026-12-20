@@ -97,7 +97,7 @@ class Stage(unittest.TestCase):
         import auction_stage as stage
         import json
         from unittest.mock import Mock, patch
-        args = Mock(verify_switch=None, cli=Path(__file__), params=self.report["paramsId"], order=list(self.orders), genesis=h(9),
+        args = Mock(verify_switch=None, verify_listing=None, cli=Path(__file__), params=self.report["paramsId"], order=list(self.orders), genesis=h(9),
                     stage_model=h(1), paid_devnet_profile=None, common_role_release_v2=None,
                     tb1_generation_rules=None, gc2_isolated_profile=None, gc2_capacity=None, minimal_gc2_activation=None)
         start = (("init",), h(21), args.genesis, args.params)
