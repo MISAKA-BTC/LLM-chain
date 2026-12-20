@@ -332,3 +332,38 @@ class SuccessorTest(TestCase):
                              (self.history['predecessor']['successor'], dict(derivedSchedule='ab'*64))]:
             with patch.dict(row, changes), self.assertRaises(ValueError):
                 self.proposal()
+
+    def test_successor_joint_pins_payer_window_and_unspent_shared_input(self):
+        from testnet12_tb1_isolated_publication import inspect_first_split_joint, inspect_successor_split_joint
+        self.installed.update(consensusParamsId='12'*32, consensusScheduleId='23'*32)
+        roots = [dict(transactionId='90'*64, index=i) for i in range(3)]
+        payer = '71'*64
+        script = '000076c440'+payer+'88a6'
+        plan = dict(entries=[dict(packet='isolated-role-split-v4.packet', outpoint='ordinary-policy')],
+                    genesis=self.installed['genesis'], maximum_fee_sompi=100)
+        terms = dict(genesis=plan['genesis'], consensus_params='12'*32, consensus_schedule='23'*32, version=1,
+                     payer=payer, change_recipient=payer, service_income=None, not_before_daa=140,
+                     expires_daa=900, authorized_sources=roots, maximum_fee_per_action_sompi=100)
+        plans = {7: (plan, terms), 6: (plan, dict(terms, authorized_sources=[
+            dict(transactionId='91'*64, index=i) for i in range(3)]))}
+        rows = [dict(outpoint=p, utxoEntry=dict(amount=10000, blockDaaScore=42, isCoinbase=False,
+                                                scriptPublicKey=script)) for p in roots]
+        tx = dict(subnetworkId='4b'+'00'*19, inputs=[dict(previousOutpoint=roots[2])],
+                  payload=b'TB1JRD02'.hex()+self.generation['assignment'],
+                  outputs=[dict(value=9900, scriptPublicKey=script)])
+
+        def check(blue=1367, daa=683, coins=rows):
+            return inspect_successor_split_joint(self.manifest, self.installed, self.generation, self.history,
+                                                 tx, plans, coins, blue, daa)
+
+        self.assertEqual(check(), dict(bond=7, seat=0, source=roots[2], feeSompi=100, changeSompi=9900))
+        with self.assertRaises(ValueError):
+            inspect_first_split_joint(self.installed, self.generation, self.proposal(), tx, plans, rows, 1367, 683)
+        for kw in [dict(blue=1366), dict(blue=1368), dict(blue=1390), dict(daa=701),
+                   dict(coins=rows[:2]), dict(coins=rows*2)]:
+            with self.subTest(kw=kw), self.assertRaises(ValueError):
+                check(**kw)
+        for obj, changes in [(tx['inputs'][0], dict(previousOutpoint=roots[0])), (tx['outputs'][0], dict(value=9899)),
+                             (terms, dict(expires_daa=683)), (self.history['records'][-1], dict(daa=508))]:
+            with patch.dict(obj, changes), self.assertRaises(ValueError):
+                check()

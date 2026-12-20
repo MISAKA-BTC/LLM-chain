@@ -329,11 +329,27 @@ def inspect_first_split_joint(installed, generation, proposal, transaction, plan
     spends. Only original shared roots are expected before the first joint payment.
     Existing retries must be checked against their original reservation separately.
     """
+    require(tb.uint(generation['generation']) == 1, 'expected initial generation')
+    return _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa)
+
+
+def inspect_successor_split_joint(manifest, installed, generation, history, transaction, plans, selected_rows,
+                                  parent_blue, virtual_daa):
+    """Use the accepted successor roster and schedule with unspent shared roots only.
+
+    The caller checks the original signed plans and the absence of earlier joint
+    payments on the pinned branch. Reorg retries require separate reconciliation.
+    """
+    proposal = successor_proposal(manifest, installed, generation, history)
+    return _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa)
+
+
+def _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa):
     assignment = generation['assignment']
     require(installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
             and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
             and installed['tb1Generation']['rules']['genesis'] == installed['genesis']
-            and tb.uint(generation['generation']) == 1 and tb.uint(generation['keysRegistered']) == 4
+            and tb.uint(generation['keysRegistered']) == 4
             and generation['stage'] == 'AwaitingRoleFreeze' and any(tb.digest(assignment, 64))
             and transaction['subnetworkId'] == '4b'+'00'*19
             and transaction['payload'] == b'TB1JRD02'.hex()+assignment
