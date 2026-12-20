@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use kaspa_consensus_core::{Hash64, config::params::Params, tx::TransactionOutpoint};
 use kaspa_hashes::Hash;
 use std::{collections::HashSet, io, path::PathBuf};
+pub mod continuation;
 pub const OPERATION_DOMAIN: &[u8] = b"MISAKA/autonomous-operation-policy/v1";
 pub const MINIMAL_PAYMENT_DOMAIN: &[u8] = b"MISAKA/autonomous-minimal-review-payment-policy/v2";
 pub const WORKER_DOMAIN: &[u8] = b"MISAKA/autonomous-worker-policy/v1";

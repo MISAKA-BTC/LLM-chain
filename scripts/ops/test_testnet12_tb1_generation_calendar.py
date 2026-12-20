@@ -130,3 +130,14 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(r["outcomes"], actual["outcomes"])
         self.assertEqual(r["reservations"], actual["reservations"])
         self.assertLess(max(r["fourGenerationMinIntakeMs"]), 0)
+
+
+    def test_six_cycles_keep_the_same_origin_and_all_original_deadlines(self):
+        for label, expected in (("registration", 2), ("allocation", 12), ("joined", 2)):
+            h = self.data["histories"][label]
+            result = cal.simulate(h, self.data["trials"]["early"], self.data["identity"], indexed=False, generations=6)
+            self.assertEqual(result["outcomes"][:4], self.data["results"]["early"][label]["outcomes"])
+            self.assertEqual(result["outcomes"][5]["timingAndSlots"], expected)
+            self.assertNotIn("fourGenerationMinIntakeMs", result)
+            self.assertFalse(result["accepted"])
+            self.assertFalse(result["reservations"]["nativeAdmissionConfirmed"])

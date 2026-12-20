@@ -756,12 +756,13 @@ impl HolderService {
             pending.remember(notice);
             return;
         }
+        let send_daa = session.with_consensus_api_v1(|api| api.get_virtual_daa_score());
         let permit = {
             let Ok(holder) = self.holder.try_lock() else {
                 return pending.remember(notice);
             };
             let Worker::Successor(exchange) = &holder.worker else { return };
-            exchange.reserve_funded_send(row.tx.as_ref(), kaspa_core::time::unix_now())
+            exchange.reserve_funded_send(row.tx.as_ref(), kaspa_core::time::unix_now(), send_daa)
         };
         match permit {
             Ok(SendPermit::Ready) => (),
@@ -856,10 +857,11 @@ impl HolderService {
                                 stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
                             })
                     }) {
+                        let send_daa = session.with_consensus_api_v1(|api| api.get_virtual_daa_score());
                         let permit = {
                             let holder = self.holder.lock().unwrap();
                             let Worker::Successor(exchange) = &holder.worker else { return };
-                            exchange.reserve_funded_send(&tx, kaspa_core::time::unix_now())
+                            exchange.reserve_funded_send(&tx, kaspa_core::time::unix_now(), send_daa)
                         };
                         match permit {
                             Ok(successor_exchange::SendPermit::Ready) => (),

@@ -408,7 +408,7 @@ def successor_proposal(manifest, installed, generation, history):
     require(installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
             and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
             and sha256(manifest).hexdigest() == installed['manifestSha256']
-            and 1 <= tb.uint(previous['generation']) < 4
+            and 1 <= tb.uint(previous['generation'])
             and tb.uint(generation['generation']) == previous['generation'] + 1
             and tb.uint(next_duty['keysRegistered']) == tb.uint(generation['keysRegistered']) == 4
             and generation['assignment'] == next_duty['assignment']

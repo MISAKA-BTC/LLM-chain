@@ -43,7 +43,7 @@ def roster(manifest, summary, materials):
     return seats, owners
 
 
-def prepare(manifest, before, after, predecessor, materials, proposal, role_terms):
+def prepare(manifest, before, after, predecessor, materials, proposal, role_terms, *, successors=3):
     """Return ordered unsigned requests. No file I/O or signer access."""
     seats, owners = roster(manifest, before, materials)
     generation = after['tb1Generation']
@@ -72,8 +72,11 @@ def prepare(manifest, before, after, predecessor, materials, proposal, role_term
             and rules['daa_after_start'][-1][-1] <= end-start
             and proposal['rounds']['ROLE']['deadlineExclusiveDaa'] <= start,
             'inconsistent service, retained evidence or exposure')
-    service_end = tb.uint(end + 2*(end-start))
-    evidence_end = tb.uint(evidence + 2*(end-start))
+    # Finite owner-signed authorization. Never alter an installed mandate.
+    require(1 <= tb.uint(successors, 16) < 256, 'invalid v4 successor authority')
+    service_end = tb.uint(end + (successors-1)*(end-start))
+    evidence_end = tb.uint(evidence + (successors-1)*(end-start))
+    require(evidence_end < 2**64-1 and tb.uint(exposure*successors), 'invalid aggregate exposure or evidence horizon')
     body = tb.body_for(proposal, struct.unpack_from('<Q', origin, 64+4*KEY_WIDTH+48)[0],
                        genesis=before['genesis'], predecessor=before['predecessorPlan'])
     bindings = tb.paid_devnet_successor_key_bindings(seats, [materials[s['index']] for s in seats], before['genesis'])
@@ -83,9 +86,9 @@ def prepare(manifest, before, after, predecessor, materials, proposal, role_term
                   consensus_schedule=after['consensusScheduleId'], profile=before['capacityPolicy'],
                   initial_assignment=tb.hash_bytes(tb.COMMON_RECOVERY_CONTEXT, body).hex(),
                   initial_authority=tb.hash_bytes(tb.KEY_BOUND_RECOVERY_CONTEXT, bound).hex(),
-                  maximum_successor_generations=3, maximum_bindings=3, not_before_daa=proposal['validFromDaa'],
+                  maximum_successor_generations=successors, maximum_bindings=successors, not_before_daa=proposal['validFromDaa'],
                   expires_daa=service_end, drain_until_daa=evidence_end, maximum_role_exposure_sompi=exposure,
-                  maximum_signed_bytes=3*BINDING_LIMIT, maximum_retained_bytes=6*BINDING_LIMIT,
+                  maximum_signed_bytes=successors*BINDING_LIMIT, maximum_retained_bytes=2*successors*BINDING_LIMIT,
                   maximum_service_until_daa=service_end, maximum_evidence_until_daa=evidence_end)
     requests = {}
     for seat in seats:
@@ -98,12 +101,12 @@ def prepare(manifest, before, after, predecessor, materials, proposal, role_term
     return requests
 
 
-def candidate_requests(manifest, before, after, predecessor, materials, proposal, role_terms):
+def candidate_requests(manifest, before, after, predecessor, materials, proposal, role_terms, *, successors=3):
     """Prepare eight isolated candidates without changing the four enrolled seats."""
     initial = {s['index'] for s in proposal['seats']}
     require(len(initial) == 4 and set(materials) == set(range(8)), 'incomplete candidate set')
     requests = prepare(manifest, before, after, predecessor,
-                       {i: materials[i] for i in initial}, proposal, role_terms)
+                       {i: materials[i] for i in initial}, proposal, role_terms, successors=successors)
     owners = _candidate_owners(manifest, after, materials)
     template = next(iter(requests.values()))
     for i in sorted(set(materials) - initial):
@@ -841,3 +844,64 @@ def successor_coverage(manifest, summary, generation, court_rows, configured):
     return dict(frozenBonds=bonds, unconfiguredCandidates=sorted(set(bonds)-configured.keys()),
                 selectedBonds=selected, unconfiguredSelected=None if selected is None else
                 sorted(set(selected)-configured.keys()), signingAuthorized=False)
+
+
+def continuation_requests(installed, candidates, *, pending_actions, pending_input, protected_input,
+                          fleet_actions, fleet_input, successors=6):
+    """Prepare additional restrictions using native inspected mandates for all eight candidates.
+
+    This draft cannot authorize a renewal. Each child's lifetime spending remains
+    charged to the same payer policy. Aggregate limits use the sum of all eight
+    ceilings even though only four seats participate in a given assignment.
+    """
+    require(installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
+            and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
+            and installed['bondCount'] == 8 and set(candidates) == set(range(8))
+            and all(type(k) is int for k in candidates), 'expected complete isolated roster')
+    require(6 <= tb.uint(successors, 16) < 256 and 2 <= tb.uint(pending_actions, 32)
+            and 0 < tb.uint(protected_input) < tb.uint(pending_input)
+            and 8*pending_actions <= tb.uint(fleet_actions) and 8*pending_input <= tb.uint(fleet_input),
+            'insufficient fleet reservation limits or handover horizon')
+    drafts = {}
+    used, payers, duties, workers, owners, lineage = set(), set(), set(), set(), set(), set()
+    for i in range(8):
+        item = candidates[i]
+        duty, op, fees = (item[k] for k in ('duty-keys', 'operation-policy', 'common-fees'))
+        for kind, record in item.items():
+            require(kind in ('duty-keys', 'operation-policy', 'common-fees') and record['kind'] == kind
+                    and record['signaturesVerified'] is (kind != 'common-fees')
+                    and any(tb.digest(record['authorityId'], 64)), 'missing inspected authority')
+        d, p, f = duty['terms'], op['terms'], fees['terms']
+        require(d['version'] == 4 and p['version'] == 1 and d['genesis'] == p['genesis'] == f['genesis'] == installed['genesis']
+                and d['consensus_params'] == p['consensus_params'] == installed['consensusParamsId']
+                and d['consensus_schedule'] == p['consensus_schedule'] == installed['consensusScheduleId']
+                and p['fee_plan'] == fees['authorityId'] and p['payer'] == p['change_recipient']
+                and f['entries'] == [dict(packet='isolated-role-split-v4.packet', outpoint='ordinary-policy',
+                                         assignment=duty['authorityId'])], 'mixed duty or payer plans')
+        require(successors <= tb.uint(d['maximum_bindings'], 16) <= tb.uint(d['maximum_successor_generations'], 16)
+                and d['maximum_signed_bytes'] >= successors*BINDING_LIMIT
+                and d['maximum_retained_bytes'] >= 2*successors*BINDING_LIMIT
+                and pending_actions <= tb.uint(p['maximum_actions']) and pending_input <= tb.uint(p['maximum_reserved_input_sompi'])
+                and p['confirmed_change'] is not None and p['service_income'] is None, 'inadequate parent mandate')
+        roots = p['authorized_sources']
+        txid = roots[0]['transactionId'] if roots else None
+        require(3 <= len(roots) <= 64 and any(tb.digest(txid, 64)) and txid != installed['premineTxid']
+                and txid not in used and roots == [dict(transactionId=txid, index=j) for j in range(len(roots))],
+                'duplicate or invalid split roots')
+        used.add(txid)
+        payers.add(tb.digest(p['payer'], 64))
+        duties.add(duty['authorityId'])
+        workers.add(tb.digest(d['worker'], 64))
+        owners.add(tb.digest(d['owner'], 64))
+        lineage.add((d['initial_assignment'], d['initial_authority']))
+        start = max(tb.uint(d['not_before_daa']), tb.uint(p['not_before_daa']))
+        end = min(tb.uint(d['expires_daa']), tb.uint(p['expires_daa']))
+        require(start < end and end >= tb.uint(d['maximum_service_until_daa'])
+                and p['drain_until_daa'] >= d['maximum_evidence_until_daa'], 'payer does not cover duty horizon')
+        drafts[i] = dict(version=1, genesis=p['genesis'], payer=p['payer'], operation_policy=op['authorityId'],
+                         duty_policy=duty['authorityId'], not_before_daa=start, expires_daa=end,
+                         maximum_pending_actions=pending_actions, maximum_pending_input_sompi=pending_input,
+                         protected_input_sompi=protected_input)
+    require(len(lineage) == 1 and len(payers) == len(duties) == len(workers) == len(owners) == 8
+            and workers.isdisjoint(owners), 'different lineage or overlapping candidate identities')
+    return drafts

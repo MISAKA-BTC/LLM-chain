@@ -46,14 +46,14 @@ def review(proposal, terms, rules, identity, profile, *, indexed):
                 previewOnly=True, signingAuthorized=False, submitted=False)
 
 
-def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=None, header_deltas_ms=None):
-    """Keep each origin through four generations. Do not try a second edge after a missed cut."""
+def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=None, header_deltas_ms=None, generations=6):
+    """Keep each origin through the requested handovers. Do not try a second edge after a missed cut."""
     rule_id(rules)
     # role_room uses the same relative release floor for the incoming
     # activation bound. Do not project a different first release profile.
     require(min(r["releaseFromDaa"] for r in initial.values()) == rules["daa_after_start"][0][0],
             "different initial release floor")
-    trace, steps, _ = repeat_scores(rows, service, 4)
+    trace, steps, _ = repeat_scores(rows, service, generations)
     require(len(occupied) == len(steps) and all(type(x) is bool for x in occupied)
             and rules["daa_after_start"][2][1] <= service, "wrong occupancy or service")
     margins = []
@@ -68,7 +68,7 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
             trace[j] = (*trace[j][:3], elapsed)
     rates = {key: stage_rates(profile["phases"][key]) for key in PURPOSES}
     index = {row[1]: i for i, row in enumerate(trace)}
-    failures = [Counter() for _ in range(4)]
+    failures = [Counter() for _ in range(generations)]
     for origin in range(len(steps)):
         blue, daa = trace[origin][1:3]
         busy = {j-origin for j in range(origin, len(trace)) if occupied[(j-1) % len(steps)]}
@@ -118,11 +118,11 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
             outcome["timingAndSlots"] += 1
             plan = next_plan
             available.append(edges["intakeRoom"])
-        if len(available) == 4 and header_deltas_ms is not None:
+        if len(available) == generations and header_deltas_ms is not None:
             margins.append(min(available))
     result = dict(phases=len(steps), outcomes=[dict(row) for row in failures], firstCandidateOnly=True, accepted=False)
     if header_deltas_ms is not None:
-        result["fourGenerationMinIntakeMs"] = sorted(margins)
+        result["fourGenerationMinIntakeMs" if generations == 4 else "minIntakeMs"] = sorted(margins)
     if calendar is not None:
         result.update(reservations=calendar.report())
     return result

@@ -367,3 +367,12 @@ class SuccessorTest(TestCase):
                              (terms, dict(expires_daa=683)), (self.history['records'][-1], dict(daa=508))]:
             with patch.dict(obj, changes), self.assertRaises(ValueError):
                 check()
+
+
+    def test_successor_schedule_is_independent_of_absolute_generation(self):
+        original = self.proposal()
+        for previous in (4, 5, 6, 256, 10000):
+            with patch.dict(self.history['predecessor'], generation=previous), patch.dict(self.generation, generation=previous+1):
+                self.assertEqual(self.proposal(), original)
+        with patch.dict(self.history['predecessor'], generation=2**64-1), patch.dict(self.generation, generation=2**64):
+            self.assertRaises(ValueError, self.proposal)

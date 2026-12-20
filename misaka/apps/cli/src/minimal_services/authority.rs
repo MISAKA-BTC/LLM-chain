@@ -15,7 +15,7 @@ const MAX_DOCUMENT:usize=8<<20;
 #[serde(rename_all="kebab-case")]
 pub(crate) enum Kind {
     CycleWorker,ReviewRandomness,CycleLease,DutyKeys,JobTemplate,PublicationSuccessors,PaymentSuccessors,MinerSuccessors,
-    OriginalPolicy,OriginalTemplate,OperationPolicy,MinimalPayments,WorkerPolicy,
+    OriginalPolicy,OriginalTemplate,OperationPolicy,Tb1Continuation,MinimalPayments,WorkerPolicy,
     CommonFees,ManagedArchives,OriginalSettings,NativeLease,ResidentPublication,ReviewWorkerSettings,MinerWorkerSettings,MinimalCollector,ReviewGateway,MinerGateway,
 }
 #[derive(clap::Args, Debug)]
@@ -181,6 +181,11 @@ fn draft(kind:Kind,v:&Value,offer:Option<&JobOfferV1>,context:Option<(kaspa_hash
             let t:production::OriginalTemplateTermsV3=from(v)?;t.validate().map_err(fail)?;
             normal(&t,production::ORIGINAL_TEMPLATE_DOMAIN,vec![production::ORIGINAL_TEMPLATE_DOMAIN;3],
                 vec![Address(t.owner),Address(t.producer),Address(t.supplier)],vec!["input owner","producer","supplier"])?
+        },
+        Kind::Tb1Continuation=>{
+            use legacy::continuation::{ContinuationTermsV1, DOMAIN};
+            let t:ContinuationTermsV1=from(v)?;t.validate().map_err(fail)?;
+            normal(&t,DOMAIN,vec![DOMAIN],vec![Address(t.payer)],vec!["TB1 continuation payer"])?
         },
         Kind::OperationPolicy=>{
             let t:legacy::AutonomousOperationPolicyV1=from(v)?;t.validate().map_err(fail)?;
@@ -366,6 +371,9 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             if unsigned{show(ctx,json,kind,&d,&input,false);return Ok(())}
             if kind==Kind::DutyKeys {
                 let _:schema::duty_keys::SignedDutyKeyPolicyV1=serde_json::from_slice(&raw).map_err(fail)?;
+            }
+            if kind==Kind::Tb1Continuation {
+                let _:legacy::continuation::SignedContinuationV1=serde_json::from_slice(&raw).map_err(fail)?;
             }
             let supplied=public_key_file.iter().map(|p|public(p)).collect::<Result<Vec<_>,_>>()?;
             let (public,proofs)=match kind {
