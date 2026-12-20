@@ -36,14 +36,17 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
 
 
-def check_snapshot(row, stage):
+def check_snapshot(row, stage, *, listing=False):
     view, positions = row["order"], row["position"]
     tip, root = hash64(view["selected"]), hash64(view["root"])
     require(hash64(view["committedBy"]) != tip and view["explicitHeader"] is True, "missing witness")
     consensus_params_id(view["paramsId"])
     unsigned(view["daa"])
     snap = view["auction"]
-    require(unsigned(snap["elapsedMs"]) // PERIOD == unsigned(snap["period"]), "wrong auction clock")
+    if listing:
+        require(snap["contract"] == "listing-clob-v1" and snap["period"] is None, "wrong stage contract")
+    else:
+        require(unsigned(snap["elapsedMs"]) // PERIOD == unsigned(snap["period"]), "wrong auction clock")
     rules, orders = snap["rules"], snap["orders"]
     require(0 < len(orders) <= unsigned(rules["maxOrders"], 32), "wrong order count")
     require(unsigned(snap["openOrders"]) == (len(orders) if stage == "open" else 0),
@@ -55,7 +58,7 @@ def check_snapshot(row, stage):
         require(0 < unsigned(order["lots"]) <= unsigned(rules["maxLots"]), "invalid quantity")
         owners.add(hash64(order["owner"]))
         if stage == "open":
-            require(unsigned(order["period"]) == snap["period"], "wrong opening period")
+            require(unsigned(order["period"]) == (int(row["market"]["auction"]["signedPeriod"]) if listing else snap["period"]), "wrong opening period")
             require(type(order["registered"]) is bool, "missing creator class")
             require(0 < unsigned(order["tick"], 32) <= unsigned(rules["maxTick"], 32), "invalid limit")
             models.add(hash64(order["model"]))
@@ -80,10 +83,12 @@ def check_snapshot(row, stage):
     return pool
 
 
-def book_commitment(snap, pool):
+def book_commitment(snap, pool, *, next_clock=b"", listing_period=None):
     orders, rules = snap["orders"], snap["rules"]
     first = next(iter(orders.values()))
-    model, period, registered = raw(first["model"]), le(snap["period"]), first["registered"]
+    model = raw(first["model"])
+    period = le(snap["period"] if listing_period is None else listing_period)
+    registered = first["registered"]
     lot = decimal(rules["lotAtoms"])
     require(lot > 0 and sum(o["lots"] for o in orders.values()) <= rules["maxLots"], "invalid lot capacity")
     book = bytearray(model + period + le(lot, 16) + le(rules["maxTick"], 4)
@@ -96,7 +101,7 @@ def book_commitment(snap, pool):
         owner, buy = raw(o["owner"]), o["buy"]
         lots, tick, fee, expires = le(o["lots"]), le(o["tick"], 4), le(o["maxFeeSompi"]), le(o["expiresMs"])
         book += raw(key) + owner + bytes([not buy]) + lots + tick + expires + fee
-        pending += model + owner + period + bytes([buy]) + tick + lots + fee + expires
+        pending += model + owner + le(o["period"]) + bytes([buy]) + tick + lots + fee + expires
         pending += le(o["deadlineDaa"]) + bytes([registered])
         gross = o["lots"] * (o["tick"] * 100 if buy else rules["maxTick"] * unit)
         # A seller may receive the rounding remainder of an aggregated fee.
@@ -111,15 +116,15 @@ def book_commitment(snap, pool):
     for o in orders.values():
         require(cash[o["owner"]] == decimal(o["ownerReservedSompi"])
                 and atoms[o["owner"]] == decimal(o["ownerReservedModelAtoms"]), "reservation mismatch")
-    return digest(b"input", book + pending + b"".join(le(v, 16) for v in pool))
+    return digest(b"input", book + pending + b"".join(le(v, 16) for v in pool) + next_clock)
 
 
-def price_grid(orders, pool, lot, maximum, unit):
+def price_grid(orders, pool, lot, maximum, unit, minimum=1, *, allow_empty=False):
     # Exhaustive price oracle for the controlled fixture, never run on node threads.
     virtual, real, floor, inventory, *_ = pool
     x = virtual + real
     best = None
-    for tick in range(1, maximum + 1):
+    for tick in range(minimum, maximum + 1):
         p = tick * unit
         demand = sum(o["lots"] for o in orders.values() if o["buy"] and o["tick"] >= tick)
         supply = sum(o["lots"] for o in orders.values() if not o["buy"] and o["tick"] <= tick)
@@ -134,6 +139,8 @@ def price_grid(orders, pool, lot, maximum, unit):
         score = (crossed + abs(delta), crossed, -abs(diff), -tick)
         if best is None or score > best[0]:
             best = (score, tick, crossed, delta)
+    if best and best[0][0] == 0 and allow_empty:
+        return 0, 0, 0
     require(best and best[0][0] > 0, "expected a positive clearing")
     return best[1:]
 
@@ -161,21 +168,41 @@ def allocate(orders, buy, tick, count):
     return fills
 
 
-def audit(before, after):
-    pool = check_snapshot(before, "open")
-    end = check_snapshot(after, "closed")
+def audit(before, after, *, switch=False):
+    pool = check_snapshot(before, "open", listing=switch)
+    end = check_snapshot(after, "closed", listing=switch)
     a, b = before["order"], after["order"]
     require(a["paramsId"] == b["paramsId"] and a["selected"] != b["selected"]
             and a["root"] != b["root"] and a["daa"] <= b["daa"], "no selected transition")
     start, finish = a["auction"], b["auction"]
     orders, results = start["orders"], finish["orders"]
     rules = start["rules"]
-    require(canonical(rules) == canonical(finish["rules"]) and set(orders) == set(results)
-            and finish["period"] > start["period"], "order set, rules or period changed")
-    root = book_commitment(start, pool)
+    require(canonical(rules) == canonical(finish["rules"]) and set(orders) == set(results),
+            "order set or rules changed")
+    if switch:
+        from auction_stage import SPAN, check_stage
+        old, new = before["market"]["auction"], after["market"]["auction"]
+        for image in (before, after):
+            check_stage(old["model"], list(orders), image["order"], image["market"], image["position"])
+        require(old["settledRounds"] == 39 and new["settledRounds"] == 40 and new["levels"] == []
+                and old["openedMs"] == new["openedMs"] and old["listingBlock"] == new["listingBlock"],
+                "expected the last auction and an empty continuous book")
+        # Only the immediate post-close parent authenticates the transition
+        # clock. A later sample cannot be substituted even with no new fills.
+        require(next(iter(results.values()))["clearing"]["block"] == b["selected"], "need the transition block")
+        clock = (raw(new["model"])+raw(new["listingBlock"])+le(new["openedMs"])
+                 +le(finish["elapsedMs"])+bytes([40, 0, 0]))
+        period, duration, elapsed = 39, SPAN, new["elapsedMs"]
+        low, high = old["priceBand"]
+        require(high <= rules["maxTick"] and all(low <= o["tick"] <= high for o in orders.values()), "wrong price band")
+        root = book_commitment(start, pool, next_clock=clock, listing_period=period)
+    else:
+        require(finish["period"] > start["period"], "unchanged period")
+        period, duration, elapsed = start["period"], PERIOD, finish["elapsedMs"]
+        low, high = 1, rules["maxTick"]
+        root = book_commitment(start, pool)
     first = next(iter(orders.values()))
     model, registered = first["model"], first["registered"]
-    period = start["period"]
     c = next(iter(results.values()))["clearing"]
     receipt = digest(b"receipt", raw(c["block"]) + raw(model) + period.to_bytes(8, "big") + raw(root))
     require(c["model"] == model and unsigned(c["period"]) == period
@@ -185,13 +212,13 @@ def audit(before, after):
     # eligibility. Require the actual close parent in that case.
     eligible = {}
     for key, o in orders.items():
-        if o["expiresMs"] < (period + 1) * PERIOD or o["deadlineDaa"] < a["daa"]:
+        if o["expiresMs"] < (period + 1) * duration or o["deadlineDaa"] < a["daa"]:
             continue
-        require(o["expiresMs"] >= finish["elapsedMs"] and o["deadlineDaa"] >= b["daa"],
+        require(o["expiresMs"] >= elapsed and o["deadlineDaa"] >= b["daa"],
                 "ambiguous expiry, observe at close or extend the trial order window before signing")
         eligible[key] = o
     unit = 94 if registered else 95
-    tick, cross, delta = price_grid(eligible, pool, lot, rules["maxTick"], unit)
+    tick, cross, delta = price_grid(eligible, pool, lot, high, unit, low, allow_empty=switch)
     price = unit * tick
     require((unsigned(c["priceSompi"]), unsigned(c["crossedLots"]), unsigned(c["poolLots"]))
             == (price, cross, abs(delta)), "wrong clearing price or volume")

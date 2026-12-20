@@ -63,3 +63,87 @@ class Stage(unittest.TestCase):
         rows[-1]["market"]["auction"]["openedMs"] += 1
         with self.assertRaises(ValueError):
             compare(rows)
+
+    def test_named_orders_and_market_use_identical_witness(self):
+        import auction_four as probe
+        import auction_stage as stage
+        import json
+        from unittest.mock import Mock, patch
+        args = Mock(verify_switch=None, cli=Path(__file__), params=self.report["paramsId"], order=list(self.orders), genesis=h(9),
+                    stage_model=h(1), paid_devnet_profile=None, common_role_release_v2=None,
+                    tb1_generation_rules=None, gc2_isolated_profile=None, gc2_capacity=None, minimal_gc2_activation=None)
+        start = (("init",), h(21), args.genesis, args.params)
+        current = (("tip",), h(22), args.genesis, args.params)
+        initial = dict(self.report, selected=h(20), committedBy=h(21), explicitHeader=False)
+        def serve(method, params=None):
+            if method == "getInfo":
+                return {"p2pId": "isolated"}
+            self.assertEqual(method, "getMoe3Position")
+            self.assertEqual(params["parent"], h(21))
+            return self.positions[params["owner"]]
+        header = {"verboseData": dict(isChainBlock=True, selectedParentHash=h(21))}
+        with patch.object(probe, "WsRpc") as rpc, patch.object(probe, "read_generation", side_effect=[start,current,current]), \
+             patch.object(stage, "read_generation", side_effect=[start,current]), \
+             patch.object(probe, "chain_read", return_value={"addedChainBlockHashes":[h(22)]}), \
+             patch.object(probe, "block_read", return_value=header), patch.object(stage, "block_read", return_value=header), \
+             patch.object(probe.subprocess, "check_output", side_effect=map(json.dumps, (initial, self.report, self.quote))) as cli:
+            rpc.return_value.call.side_effect = serve
+            result = probe.collect(args, (8800, 8801))
+            self.assertEqual(result["market"], self.quote)
+            for call in cli.call_args_list[1:]:
+                self.assertEqual(call.args[0][-2:], ["--commitment-block",h(22)])
+            rpc.return_value.close.assert_called_once()
+
+    def test_last_listing_replay_rejects_stale_release_clock_and_price(self):
+        # Adapt a legacy trade pair to the v6 time encoding. Exercise the
+        # reader and arithmetic only. This is not live four-peer evidence.
+        import auction_round as oracle
+        from test_auction_round import observations
+        a,b = (data["observations"][0] for data in observations())
+        orders = a["order"]["auction"]["orders"]
+        model = next(iter(orders.values()))["model"]
+        for row in orders.values():
+            row.update(period=BASE+39,expiresMs=40*SPAN)
+        current = dict(self.market, model=model, levels=[],bestAsk=None)
+        initial = {k:v for k,v in current.items() if k not in ("levels","bestBid","bestAsk")}
+        initial.update(phase="intake-closed",elapsedMs=40*SPAN-1,round=39,roundNumber=40,
+                       settledRounds=39,clockAllowsOrders=False,clockAllowsCancel=False,
+                       cutoffElapsedMs=39*SPAN+750000,closeMs=111+40*SPAN,
+                       referenceTick=100,priceBand=[95,105],signedPeriod=str(BASE+39),indication=dict(tick=100,lots=1))
+        for image, view in ((a,initial),(b,current)):
+            image["market"]=dict(image["order"], auction=view)
+            image["order"]["auction"].update(contract="listing-clob-v1",period=None,elapsedMs=111+view["elapsedMs"])
+        clock = bytes.fromhex(model+h(4))+oracle.le(111)+oracle.le(111+40*SPAN)+bytes([40,0,0])
+        root = oracle.book_commitment(a["order"]["auction"], oracle.check_snapshot(a,"open",listing=True),
+                                      next_clock=clock,listing_period=39)
+        block = b["order"]["selected"]
+        receipt = oracle.digest(b"receipt",bytes.fromhex(block+model)+int(39).to_bytes(8,"big")+bytes.fromhex(root))
+        for row in b["order"]["auction"]["orders"].values():
+            row["clearing"].update(inputRoot=root,receipt=receipt,block=block,period=39)
+        self.assertEqual(oracle.audit(a,b,switch=True)["refundSompi"],10000)
+        for bad in ("price","release","origin","carry"):
+            trial = deepcopy(b)
+            row = next(iter(trial["order"]["auction"]["orders"].values()))
+            if bad=="price":
+                row["clearing"]["priceSompi"] += 1
+            elif bad=="release":
+                row["releasedSompi"] += 1
+            elif bad=="origin":
+                trial["market"]["auction"]["listingBlock"]=h(27)
+            else:
+                trial["market"]["auction"].update(levels=[dict(buy=True,tick=88,lots=1)],bestBid=88)
+            with self.assertRaises(ValueError):
+                oracle.audit(a,trial,switch=True)
+
+    def test_empty_book_and_visibility_comparison(self):
+        from auction_visibility import compare, indication
+        self.assertIsNone(indication({}))
+        self.assertIsNone(indication({"1":dict(owner="1",buy=False,tick=102,lots=5)}))
+        rows=compare()["rows"]
+        self.assertEqual(rows["1ms-min0"]["different_indication"],0)
+        self.assertEqual(rows["30000ms-min3"]["different_indication"],75)
+        for mark in (9800,10400):
+            baseline=rows["1ms-min0"]
+            for row in rows.values():
+                delta=(baseline["filled_lots"]-row["filled_lots"])*mark-baseline["paid_sompi"]+row["paid_sompi"]
+                self.assertEqual(row["public_minus_display_sompi"][str(mark)], delta)

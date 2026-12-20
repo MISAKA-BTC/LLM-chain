@@ -2,7 +2,7 @@
 import json
 import subprocess
 
-from protected_claim_observation import block_read, hash64, require, unsigned
+from protected_claim_observation import block_read, chain_read, hash64, require, unsigned
 from testnet12_tx_observations import read_generation
 
 BASE, CONTINUOUS = 0x4C4D060100000000, 0x4C4D060200000000
@@ -144,6 +144,12 @@ def collect_stage(conn, cmd, args, start, identity, pair, committed_snapshot):
     pin = hash64(order["committedBy"])
     market = json.loads(subprocess.check_output([*cmd, "--model", model, "--commitment-block", pin], timeout=60))
     check_stage(model, args.order, order, market, positions)
+    if getattr(args,"verify_switch",None) is not None:
+        old = args.opening["observations"][0]["order"]
+        path = chain_read(conn, old["selected"], 65536, tip=read_generation(conn)[1], include_transactions=False)
+        blocks = path["addedChainBlockHashes"]
+        require(blocks[:1] == [old["committedBy"]] and pin in blocks and start[1] in blocks
+                and blocks.index(pin) == blocks.index(start[1])+1, "last auction detached")
     header = block_read(conn, pin)["verboseData"]
     require(header["isChainBlock"] is True and header["selectedParentHash"] == start[1]
             and read_generation(conn)[0][3:] == start[0][3:] and conn.call("getInfo")["p2pId"] == identity, "branch or peer changed")
