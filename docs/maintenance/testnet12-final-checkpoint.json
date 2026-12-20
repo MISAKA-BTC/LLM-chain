@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "session": "S2",
+  "target": "testnet-12 / SmolLM2-1.7B",
+  "sessions": {
+    "S1": "passed-scoped-regression",
+    "S2": "in-progress",
+    "S3": "pending",
+    "S4": "pending",
+    "S5": "pending",
+    "S6": "pending"
+  },
+  "public": {
+    "observedAt": "2026-12-20T20:03:15+09:00",
+    "comparisonSha256": "10a8afe70aadd3d3bf6a159ebac470ca9e9c9a6e8e39a6c80487520cfdc9a5c1",
+    "matchingPeers": 4,
+    "point": {
+      "block": "399adf9bb8bb1600f72c2816811b1316e347c6a49225e3b454bcc0b44b15963e06df1c0ec2a81a8105dab903b66138330595e3fe9ebca06d72be26d03b60d705",
+      "parent": "1910599e3c3c0898d7de9b939460f882b808f55013165de35828acebd2dfb90039dae2e9816044781fa11d88a8c9731fc73ce3e8e9c619ba560641ecee77a37f",
+      "daa": 33037,
+      "blue": 132873,
+      "palwCommitment": "75426bc7ecbec2e0412961ea271f0e430d7287b833e5a8145361844f5e57ca3caf8414a892d0b39677aa38b132d5613ce25b7d53a5e4b9265c91a42893526184",
+      "utxoCommitment": "93e183ef3b09dbaab2ed17334dd3eb7443648f5a28b7eb5ea3b64abaed1a2ba7274894b27ddd2e8096e8ecbdfcfecaefa5688c8e494d9bdb7d4c308f1c3f652c",
+      "virtualDaa": 33037,
+      "nowDaa": 33038
+    },
+    "initialRecovery": "absent",
+    "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+    "miningAuthorized": true,
+    "authorizedCount": 3,
+    "modelCount": 7,
+    "pendingPromotionDaa": 33520,
+    "pendingPromotionEpoch": 21,
+    "room": {
+      "mode": "funded",
+      "leadRoomLowerBoundDaa": null,
+      "selectedWeightSum": "78224032168313952",
+      "selectedRewardRoomSompi": 0,
+      "candidateBlockUnits": 0,
+      "oneLeadBlockFits": false
+    },
+    "newFenceDaa": null,
+    "observedPaidJobId": null,
+    "observedClaimId": null,
+    "observedG14ApprovalBlock": null,
+    "observedFinalBlock": null
+  },
+  "S1": {
+    "source": "8e6580f3fcd0aac49c082fae6488a4a0bd9c84ca",
+    "cargoLockSha256": "ed86c5718fc0a8a8472cc4bdd482866822cfc79f884b55d4de8ff331cf626ab1",
+    "target": "aarch64-apple-darwin",
+    "profile": "dev",
+    "features": "kaspad/evm,kaspad/private-integration-clock,misaka-cli/paid-devnet",
+    "binaries": {
+      "misaka-rfc12-private-node": {
+        "size": 475110464,
+        "sha256": "d841b64ec8a2eacbd6401e121fa88e38485d28d386c4aefb40dd979565a2ce75",
+        "embedded": true
+      },
+      "misaka": {
+        "size": 258084560,
+        "sha256": "04cdf1bcf7ab928c65da6497ea257ca788d7ac854e1702182ec23608d2ebb141",
+        "embedded": true
+      }
+    },
+    "rustPassed": 167,
+    "explicitlyRunIgnoredPassed": 3,
+    "rustUniquePassed": 170,
+    "pythonPassed": 223,
+    "oldIsolatedGenesisAndRulesMatch": true,
+    "oldUnsignedDutyDraftsMatched": 8,
+    "localEvidenceSha256": {
+      "continuous2/build.log": "a90b6171167df11767a91b54db8605a6c8ac8e366621715f89e1d1b3089040a3",
+      "continuous2/tests.txt": "06d025a94b7ead1f0eee9c4b4de00201581c590412ae9b2dbf785e8705e160aa",
+      "continuous2/manual.log": "0daaeca166e8f1c772363929d6c54695cb5d03a70eff9e76825eb2f26cca9321",
+      "continuous2/python.log": "8900685858972e6785df7ec77dd4e24a2e0937763c4c409812faf84078ea7e5f",
+      "continuous-node2/output.json": "6ad8083a29fd14a1e6ed215049fa6d63bba4ee9af15758e4c267a49be2a8f46f",
+      "continuous-node2/identity.json": "cfff247d7c32194811d46c0af630ee9d43cfe6bd5b840846ea41acd40302a58c"
+    }
+  },
+  "S2": {
+    "network": "devnet-1",
+    "manifestSha256": "c04b037b92268516d8f8020d9fb949c3cfa4513653a1ce73d3c71590f7212c97",
+    "generationRules": "a3048ed94a04f52bd2a182faede5a459e66b26e11adc81f076e65986e77bbd8dc4180a9e97286b6d4adb8cf3833d8744a3ab19b70051225b3e84c36946cae078",
+    "activationDaa": 141,
+    "dutyDrafts": 8,
+    "verifiedDualSignedDutyPolicies": 8,
+    "dutyReportSha256": "5933f3c576778cefc9268f55a5a70ac2a3daf5987bc76ac9d5d0037683ff6070",
+    "operationPoliciesVerified": 0,
+    "continuationPoliciesVerified": 0,
+    "nativeAdmissionConfirmed": false,
+    "unattendedGenerationsVerified": 0,
+    "seventhPreparationVerified": false
+  }
+}
