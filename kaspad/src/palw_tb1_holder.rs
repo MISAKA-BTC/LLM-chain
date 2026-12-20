@@ -34,6 +34,7 @@ mod minimal_miner_gateway;
 mod managed_gc;
 mod operation;
 mod ready_fees;
+mod reconnect;
 mod successor_exchange;
 mod vss_exchange;
 mod worker_authority;
@@ -487,6 +488,7 @@ impl AsyncService for HolderService {
                 tokio::spawn(async move { service.run_managed_gc().await })
             });
             let mut last_fee_warning = None;
+            let mut pending = reconnect::Pending::default();
             loop {
                 let instance = self.manager.consensus();
                 let session = tokio::select! {_=self.shutdown.listener.clone()=>break,s=instance.session()=>s};
@@ -560,7 +562,10 @@ impl AsyncService for HolderService {
                     })
                     .await;
                 if fees_open {
-                    self.publish_funded(&mut last_fee_warning).await;
+                    if let Some(notice) = pending.next(self.flow.hub().has_peers()) {
+                        self.announce_on_connect(notice, &mut pending).await;
+                    }
+                    self.publish_funded(&mut last_fee_warning, &mut pending).await;
                 }
                 for task in material_tasks {
                     if let Err(e) = self.publish_material(task).await {
@@ -687,7 +692,47 @@ impl HolderService {
         self.flow.submit_qf1_material_pair(&session, tip, epoch, pair).await
     }
 
-    async fn publish_funded(&self, last_warning: &mut Option<Instant>) {
+    async fn announce_on_connect(&self, notice: reconnect::Notice, pending: &mut reconnect::Pending) {
+        use kaspa_mining::model::tx_query::TransactionQuery;
+        use successor_exchange::SendPermit;
+        let instance = self.manager.consensus();
+        let session = instance.session().await;
+        let current = || session.with_consensus_api_v1(|api| notice.current(api));
+        if !current() { return; }
+        let Some(row) = self.flow.mining_manager().clone().get_transaction(notice.id, TransactionQuery::TransactionsOnly).await
+            else { return };
+        if !notice.matches(row.tx.as_ref()) || !current() { return; }
+        if !self.flow.hub().has_peers() {
+            pending.remember(notice);
+            return;
+        }
+        let permit = {
+            let holder = self.holder.lock().unwrap();
+            let Worker::Successor(exchange) = &holder.worker else { return };
+            exchange.reserve_funded_send(row.tx.as_ref(), kaspa_core::time::unix_now())
+        };
+        match permit {
+            Ok(SendPermit::Ready) => (),
+            Ok(SendPermit::Backoff) => return pending.remember(notice),
+            Ok(SendPermit::Exhausted) => return,
+            Err(e) => {
+                warn!("[palw-tb1-holder] reconnect send journal: {e}");
+                return;
+            }
+        }
+        // Re-read after the journal sync. An inventory announcement cannot
+        // reinsert, sign or fund a transaction dropped from the live pool.
+        let Some(still) = self.flow.mining_manager().clone().get_transaction(notice.id, TransactionQuery::TransactionsOnly).await
+            else { return };
+        if !notice.matches(still.tx.as_ref()) || !current() { return; }
+        if !self.flow.hub().has_peers() {
+            pending.remember(notice);
+            return;
+        }
+        self.flow.broadcast_transactions([notice.id], true).await;
+    }
+
+    async fn publish_funded(&self, last_warning: &mut Option<Instant>, pending: &mut reconnect::Pending) {
         let mut warn_pending = |reason: std::fmt::Arguments<'_>| {
             if last_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
                 warn!("[palw-tb1-holder] publication: {reason}");
@@ -722,11 +767,11 @@ impl HolderService {
                     })? else { return Ok(None) };
                     let clock = successor_exchange::funding::CandidateGuard::for_packet(&tx.payload, generation)?;
                     clock.check(api)?;
-                    Ok::<_, io::Error>(Some((tip, epoch, tx, clock)))
+                    Ok::<_, io::Error>(Some((tip, epoch, tx, clock, generation)))
                 })
                 .await;
             match prepared {
-                Ok(Some((tip, epoch, tx, clock))) => {
+                Ok(Some((tip, epoch, tx, clock, generation))) => {
                     let tx = if tx.payload.starts_with(kaspa_consensus_core::palw_gc2::certificate::MAGIC) {
                         let config = self.config.clone();
                         match session
@@ -792,6 +837,8 @@ impl HolderService {
                                     "palw-holder-sample-v1 metric=holder_submit_observation_missed_count value=1");
                             }
                         }
+                        let notice = generation.map(|g| reconnect::Notice::new(&tx, tip, epoch, g));
+                        let offline = !self.flow.hub().has_peers();
                         match tokio::time::timeout(
                             Duration::from_secs(2),
                             self.flow.submit_rpc_transaction(&session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden),
@@ -801,6 +848,9 @@ impl HolderService {
                             Ok(Ok(())) => (),
                             Ok(Err(e)) => warn_pending(format_args!("funded common duty relay: {e}")),
                             Err(_) => warn_pending(format_args!("funded common duty relay timed out")),
+                        }
+                        if (offline || !self.flow.hub().has_peers()) && let Some(notice) = notice {
+                            pending.remember(notice);
                         }
                     }
                 }

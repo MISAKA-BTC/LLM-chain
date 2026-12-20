@@ -5219,3 +5219,7 @@ gate218の終了1。14:42:57に空きRAM 8,555,257,856 Bで保護停止（8 GiB�
 ### 隔離時計付き候補の口座発効試験
 
 基準 `6ea814c823`、前回の `cad21c2d1f` は壁時計でDAA 0まで。後続試験はMacの隔離ビルドで `kaspad/private-integration-clock` を有効にする。公開設定と検証条件は不変。隔離用Genesisと新規鍵・DB、loopbackの4台、2 Archivalと2 Pruned、全員同一の時計指令を使用。時計は既存の100倍上限以内で単調に進め、通常HeartbeatのPoW・受理・同じ選択枝を毎回確認。必要なTB1・役務・署名などが成立しない場合はその条件を記録する。未発効、口座登録、Falcon登録・支出の各境界で親のcommitment、口座権限、残高とnonce、独立の手数料入力を照合する。署名済み取引の再開では保存済みファイルを再利用する。再起動・再編後は同じ取引IDと支払結果を検査する。台帳・時刻の直接変更、Heartbeatによる報酬成熟は行わない。ログは専用checkout外の `../checks/` に保存。
+
+### 次回通常Fenceの統合確認（12月20日）
+
+統合 `debbb5ea0d`。両親 `ed4862d6d4` と `e01efdd7d7` の祖先確認、未解決項目0、差分・設計文書構造検査合格。新しいHolderの再接続処理を含め、`python -m unittest discover -s scripts/ops -p 'test_testnet12_tb1*.py'` 197件、`python -m unittest discover -s scripts/drills/tests -p 'test_auction*.py'` 51件、再接続抜粋3件合格。[Blue 908で再開](docs/maintenance/tb1-generation-1220.md#blue-908の再接続と市場実装の統合)し、統合済み隔離ノードとCLIで既存DB、原署名、支払い1回、ROLE releaseと後継選出を検査する。公開パラメータの採択前であり配布候補の固定ではない。
