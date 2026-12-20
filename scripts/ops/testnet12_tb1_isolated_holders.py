@@ -297,6 +297,9 @@ def review_initial(peers, manifest, before, installed, predecessor, materials, p
     tip = first['selected']
 
     def review(peer):
+        outputs = peer.call('getUtxosByAddresses', {'addresses': addresses})['entries']
+        require(intact_premine(manifest, installed, outputs) == first['allocation'], 'fee allocation changed')
+        checked = check_fee_sources(peer, first, outputs)
         anchor = read_view(peer, 'tb1-recovery-anchor', tip+'/'+proposal['stableAnchor'])
         require(anchor['point'] == tip and anchor['anchor'] == proposal['stableAnchor']
                 and anchor['stable'] is True, 'recovery anchor not stable')
@@ -305,10 +308,38 @@ def review_initial(peers, manifest, before, installed, predecessor, materials, p
         require(native['point'] == tip and native['daa'] == first['daa'] and native['assignment'] == expected
                 and native['candidateClock'][0] == first['virtualDaa'] and native['candidateClock'][1] > first['blue']
                 and native['lifecycleSlotClear'] is True, 'different native recovery candidate')
-        return dict(anchor=anchor, native=native)
+        return dict(anchor=anchor, native=native, checkedFeeSources=checked)
 
     with ThreadPoolExecutor(4) as pool:
         reviews = list(pool.map(review, peers))
     require(all(review == reviews[0] for review in reviews)
             and first == observe_unspent(peers, manifest, installed, addresses), 'candidate changed during review')
     return dict(first, **reviews[0], status='UNSIGNED_ISOLATED_PREVIEW', nativeAdmissionConfirmed=False)
+
+
+def check_fee_sources(peer, snapshot, rows):
+    """Check all non-collateral MSKPDV02 outputs at this cut, without reserving them."""
+    from smol_admission_carriers import point
+    from testnet12_registrant_observation import index
+
+    candidates = sorted((r for r in rows if r['outpoint']['index'] >= 40), key=lambda r: r['outpoint']['index'])
+    require([r['outpoint']['index'] for r in candidates] == list(range(40, 49))
+            and len({r['address'] for r in candidates}) == 9
+            and all(r['address'].startswith('misakadev:') for r in candidates), 'wrong private fee candidates')
+    sources = [point(r['outpoint']) for r in candidates]
+    locks = peer.call('getPalwProducerFacts', dict(classId='', bondTransactionId='', bondIndex=0, withBond=False))
+    coins = peer.call('getPalwAcceptanceReads', dict(reserveBlocks=[], outpoints=sources))
+    require(locks['available'] is True and coins['available'] is True
+            and locks['chainPoint'] == coins['sink'] == snapshot['selected']
+            and coins['virtualDaa'] == snapshot['virtualDaa'], 'fee source selection changed')
+    for row, coin in zip(candidates, coins['outpoints'], strict=True):
+        expected, key = row['utxoEntry'], point(row['outpoint'])
+        require(coin['outpoint'] == key and coin['present'] is True and coin['isCoinbase'] is False
+                and tb.uint(coin['amount']) == expected['amount'] and tb.uint(coin['blockDaaScore']) == 0
+                and format(tb.uint(coin['scriptVersion'], 16), '04x')+coin['scriptHex'] == expected['scriptPublicKey'],
+                'fee output differs from acceptance view')
+        require(key not in locks['lockedBondOutpoints']
+                and peer.call('getStakeBond', dict(bondOutpoint=key))['available'] is False, 'locked fee output')
+        listed, spent = index(peer, row['address'], expected['scriptPublicKey'])
+        require(listed.get(key) == expected and key not in spent, 'changed fee index or pending spend')
+    return len(sources)

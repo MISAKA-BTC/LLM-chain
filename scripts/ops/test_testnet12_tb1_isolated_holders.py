@@ -2,6 +2,7 @@ import json
 import struct
 from hashlib import sha256
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 import testnet12_tb1_isolated_holders as h
 
@@ -166,22 +167,26 @@ class HolderTest(TestCase):
 
 
     def candidate(self, *, mutate=None, first=None, second=None, overrides=None):
-        from unittest.mock import patch
         requests = self.prepare()
         expected = requests[0]['initial_authority']
         duties = {i: dict(kind='duty-keys', terms=t, signaturesVerified=True, authorityId=f'{i+1:02x}'*64)
                   for i, t in requests.items()}
         if mutate:
             mutate(duties)
-        pin = dict(selected='tip', recovery='absent', preparation='absent', virtualDaa=141, daa=140, blue=282,
+        pin = dict(allocation='17 outputs', selected='tip', recovery='absent', preparation='absent', virtualDaa=141, daa=140, blue=282,
                    matchingPeers=4, signingAuthorized=False, submitted=False)
         anchor = dict(point='tip', anchor=self.proposal['stableAnchor'], parentFinalityPoint='root', stable=True)
         native = dict(point='tip', assignment=expected, daa=140, candidateClock=[141, 283], lifecycleSlotClear=True,
                       committedRoot='root')
         with patch.object(h, 'observe_unspent', side_effect=[dict(pin, **(first or {})), dict(pin, **(second or {}))]), \
+                patch.object(h, 'intact_premine', return_value=pin['allocation']), \
+                patch.object(h, 'check_fee_sources', return_value=9), \
                 patch('paid_devnet_resume.read_view', return_value=anchor), \
                 patch.object(tb, 'review_selected_assignment', side_effect=[native]*3+[dict(native, **(overrides or {}))]):
-            return h.review_initial([object() for _ in range(4)], self.wire, self.before, self.after, self.previous,
+            peers = [Mock() for _ in range(4)]
+            for peer in peers:
+                peer.call.return_value = dict(entries=[])
+            return h.review_initial(peers, self.wire, self.before, self.after, self.previous,
                                     self.materials, self.proposal, self.role, duties, ['misakadev:1'], 'misakadev:1')
 
     def test_actual_candidate_may_cross_fence_but_does_not_grant_authority(self):
@@ -278,3 +283,30 @@ class PremineTest(TestCase):
         for option in ['aliases', 'drift', 'other_parent']:
             with self.assertRaises(ValueError):
                 self.observe(**{option: True})
+
+    def test_check_every_spendable_output_and_reject_conflicts(self):
+        from smol_admission_carriers import point
+        rows = self.rows[8:]
+        for i, row in enumerate(rows):
+            row['address'] = self.addresses[i]
+        listed = {point(r['outpoint']): r['utxoEntry'] for r in rows}
+        locks = dict(available=True, chainPoint='tip', lockedBondOutpoints=[])
+        coins = dict(available=True, sink='tip', virtualDaa=144, outpoints=[
+            dict(outpoint=k, present=True, isCoinbase=False, blockDaaScore=0, amount=c['amount'],
+                 scriptVersion=0, scriptHex=c['scriptPublicKey'][4:]) for k, c in listed.items()])
+        stake = dict(available=False)
+
+        def check(pending=()):
+            rpc = Mock()
+            responses = {'getPalwProducerFacts': locks, 'getPalwAcceptanceReads': coins, 'getStakeBond': stake}
+            rpc.call.side_effect = lambda method, args: responses[method]
+            with patch('testnet12_registrant_observation.index', return_value=(listed, pending)):
+                return h.check_fee_sources(rpc, dict(selected='tip', virtualDaa=144), self.rows)
+        self.assertEqual(check(), 9)
+        last = point(rows[-1]['outpoint'])
+        with self.assertRaises(ValueError):
+            check([last])
+        for record, changes in [(locks, dict(lockedBondOutpoints=[last])), (stake, dict(available=True)),
+                                (coins, dict(virtualDaa=145)), (coins['outpoints'][-1], dict(present=False))]:
+            with patch.dict(record, changes), self.assertRaises(ValueError):
+                check()
