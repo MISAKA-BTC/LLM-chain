@@ -2,6 +2,8 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+[候補 `040bba0cd1` の検査記録](docs/maintenance/mainnet-market-1220.md#round-checks)を追加。後続Jobの費用上限、注文群の独立再計算、返金・売却代金をUTXOまで追う照会器を実装。型検査、core 196件、DAA 22933移行、上限2件、Python 157件が合格。清算p99は5.812 → 0.477 ms。4台応答・実出力は模擬。実ノードでの通常運転と初回公開判定は未達。
+
 後続Jobの上限を `b0e01f31ca` から追加。mine-paid-series が所有者の登録・採掘許可、Panel、PLAN6・DEAL2・C1、GC2役務原資、供給者の全応答許可を各Jobの枠と照合する。未消化枠は別Jobへ移さない。manifestのSHA256・費目別記録・署名journalと選択枝を再検査し、超過・Court予約中は新規署名を保留。既署名の義務・旧manifestの復元と一回決済の確認は分ける。
 
 4台照合の拡張は `078902c4a3` から。隔離用v4の単一市場で締切前後に同じ注文ID群を `palw auction-status --round` と getMoe3Position に渡す。台帳のOPEN、価格・所有者予約、FILL、CLOSEと同じ選択親の保有残高を照合し、入力・清算・配分の各ハッシュと残余を別計算する。通常の単件照会、保存形式、合意、公開profileは維持。ネイティブ試験の再編と復元、観測の改変拒否、実ノード結果は別々に判定する。

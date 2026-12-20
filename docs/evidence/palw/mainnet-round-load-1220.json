@@ -1,0 +1,106 @@
+{
+  "machine": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+  "binary_sha256": "40f2491174489e197089738cf7e77ca2887f7d172ebd34d6a83e167010e83d61",
+  "source": "f7c766d6b96f6b2219f239c56be07e541798d470",
+  "checkout": "040bba0cd117a6a0d4ae41ecfa663ec15399dd7a",
+  "scope": "component measurements only",
+  "arms": [
+    {
+      "admit_ns": null,
+      "arm": "solo",
+      "backlog": 0,
+      "cancel_ns": null,
+      "close_ns": null,
+      "db_ns": null,
+      "hits": 0,
+      "late": 0,
+      "max_bytes": 0,
+      "output": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "seconds": 8.010152292,
+      "tokens": 23637,
+      "tokens_s": 2950.8802252869823,
+      "total_bytes": 0,
+      "verified": 0,
+      "rss_bytes": 76333056,
+      "cpu_s": 8.068403,
+      "wall_s": 8.13283700007014,
+      "exit": 0
+    },
+    {
+      "admit_ns": [
+        265375,
+        271125
+      ],
+      "arm": "reference",
+      "backlog": 0,
+      "cancel_ns": [
+        264542,
+        270041
+      ],
+      "close_ns": [
+        5756417,
+        5811875
+      ],
+      "db_ns": [
+        174791,
+        220667
+      ],
+      "hits": 0,
+      "late": 0,
+      "max_bytes": 12147,
+      "output": "01131556373f3a4c5584e071fc5df9a8afadd1f85b7f8c3954d6131ce3609034606e36f1db24708e36bcea7e1702bc41591c756ed3defbe9b2b53d774e760b47",
+      "seconds": 2.885347041,
+      "tokens": 8277,
+      "tokens_s": 2868.6323975542878,
+      "total_bytes": 820992,
+      "verified": 19200,
+      "rss_bytes": 89751552,
+      "cpu_s": 5.827167,
+      "wall_s": 2.986145041882992,
+      "exit": 0
+    },
+    {
+      "admit_ns": [
+        136708,
+        139167
+      ],
+      "arm": "fast",
+      "backlog": 0,
+      "cancel_ns": [
+        137583,
+        141333
+      ],
+      "close_ns": [
+        454958,
+        477000
+      ],
+      "db_ns": [
+        166667,
+        217584
+      ],
+      "hits": 9600,
+      "late": 0,
+      "max_bytes": 12147,
+      "output": "01131556373f3a4c5584e071fc5df9a8afadd1f85b7f8c3954d6131ce3609034606e36f1db24708e36bcea7e1702bc41591c756ed3defbe9b2b53d774e760b47",
+      "seconds": 1.3435319589999999,
+      "tokens": 3851,
+      "tokens_s": 2866.325563901231,
+      "total_bytes": 820992,
+      "verified": 9600,
+      "rss_bytes": 92028928,
+      "cpu_s": 2.743871,
+      "wall_s": 1.438125834101811,
+      "exit": 0
+    }
+  ],
+  "fixture_sha256": "ee7891db83db7fee09c9b4afbb7ec9723db8a1cb656e3018a4b307682a97b877",
+  "checks": {
+    "identical_results": true,
+    "all_verified": true,
+    "faster_close": true,
+    "latency": true,
+    "palw": true,
+    "resources": true,
+    "drain": true
+  }
+}

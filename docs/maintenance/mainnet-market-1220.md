@@ -101,3 +101,57 @@ python3 -B scripts/drills/auction_four.py --cli "$CLI" --order "$ORDER" --genesi
 ### 判定を保留した項目
 
 本番の数値採択、業務全体の最悪資源量、運転中のキャッシュ競合・キュー・CPUと実I/O、4台での清算・再編・起動中断・同期、既存DB本体、実モデルの併走を未達とする。Macの実空きは11:42に13,236,888 KiBで12 GiBの下限まで約639 MiB。先行版でcoreのrlib 557 MiBとrmeta 186 MiBを実測し、この2ファイルだけで残りの作業領域を超える。CLIリンク後にも低容量監視が作動した。今回の隔離ノードとCLIの新規リンク・運転はこの作業領域では未実施。テスト実行物は配布しない。MDCの数値、長期会計と誘因評価、独立原資からの終端可能な実需、Falconの移行・復旧台帳の課題は[初回公開計画](mainnet-initial-1220.md)で引き続き追跡する。
+
+## 清算と支払の4台照合手順
+
+基点 `078902c4a3`。この節は上記単件照会に全注文の再計算と入金確認を追加する。対象は隔離Devnetのv4、単一市場、無関係な注文・送金・内部購入を並行させない会期。全注文で元の受付期限を守る。初回の検査では支払行を特定するため、市場の先頭のmoveがこの清算になるようにし、他の報酬と同じ宛先・金額になるケースを避ける。別市場と同時締切の性能比較は別手順で行う。
+
+- `f7c766d6b9` の `palw auction-status --round --order ID --order ID` は同じ認証済みstateの時計、全要求行、予約と清算を返す。重複ID、空集合、profileの注文上限超過は拒否。MDC試験会計は一回だけ復元する。
+- `cbe80f4d09` から `selected` は状態のブロック、`committedBy` はそれを認証した子ヘッダー。op 243はピン留めした子の選択親を復元し、getMoe3Positionは照会時のsinkを要求する。先にsinkで残高を読み、次の子を待ち、`--commitment-block` にその子を渡して同じ状態を検査する。ヘッダー指定だけでは選択枝所属を保証しない。照会器は4つの異なるP2P ID、選択枝、親子関係、取込世代、paramsId、rootを照合する。注文署名前にもヘッダーが認証した親と現時点のnonceを照合する。指値では残高とプールの更新にも追従し、更新を認証できるまで保留する。
+- `b0e01f31ca` から `--verify-payments` は過去の清算行から、買いの返金と所有者別売却代金のキューキーを導出する。1ブロックの先頭8件、宛先、金額、Coinbase出力の重複度、受理ブロックと消費後のキュー、op 246の未使用出力を照合する。発行者分は手数料と資産保存まで検査する。発行者・寄与者・改善プールへの実分配、外部出金、使用後の追跡は含まない。
+
+次は各注文が未決の間、清算後、支払受理後の順に実行する。各出力の終了0を確認してから次に進む。実行ごとに未使用の保存先を指定する。追加の注文はすべて同じ引数列に加える。取消済み注文は別に単件照会する。ここで使うファイル・ポートはすべて隔離会期のものに限る。
+
+```sh
+observe_market_round() {
+  python3 -B scripts/drills/auction_four.py --cli "$CLI" --genesis "$GENESIS" --params "$PARAMS" \
+    --paid-devnet-profile "$MANIFEST" "$MANIFEST_SHA" "$ECONOMICS" \
+    --gc2-isolated-profile "$GC2" "$GC2_SHA" --gc2-capacity "$CAP" "$CAP_SHA" \
+    --minimal-gc2-activation "$POLICY" "$POLICY_SHA" \
+    --peer "$B1" "$J1" --peer "$B2" "$J2" --peer "$B3" "$J3" --peer "$B4" "$J4" \
+    --order "$BUY" --order "$SELL" "$@"
+}
+observe_market_round --capture-open > "$RUN/open.json"
+observe_market_round --verify-close "$RUN/open.json" > "$RUN/closed.json"
+observe_market_round --verify-payments "$RUN/open.json" "$RUN/closed.json" > "$RUN/payments.json"
+```
+
+締切前の全注文、元の予約とプールからBorshの順序で入力を再構成する。全価格で成立可能数量、実準備金、所有者按分・端数を独立計算し、注文別の約定と返却、所有者別の代金、手数料とBurn、在庫・持分、入力と配分のハッシュを照合する。締切後の観測までに期限を過ぎて適格性を特定できない場合は判定を保留する。入金照合は受理後かつ出力の使用前に行う。対象の選択枝が外れた場合、保留された結果を引き継いで合格としない。再編後の選択状態で採取し直す。上記は実施手順であり、4台での実測は未達。
+
+<a id="round-checks"></a>
+## 読取拡張後の再検査
+
+固定版は `040bba0cd117a6a0d4ae41ecfa663ec15399dd7a`。coreの変更は `f7c766d6b96f6b2219f239c56be07e541798d470` まで。以降の差分をCLI、Python、PLANSに限定したことを確認した。TB1との共同変更がある先行版と合わせる際は、特に `misaka/apps/cli/src/main.rs`、`palw_position.rs`、`paid_submission`、`paid_hex64.rs` を照合する。この追加分の合意、DB行、RPC wireに変更なし。CLIのJSONでは、旧候補の `selected` の意味を親状態のブロックに修正したため、照会器も同時に更新する。
+
+| 検査 | 実測と判定 |
+|---|---|
+| core | 上記の同じcargo testでリンク後に実空き監視が作動しSIGINT（子終了−2）。生成済みの実行物をcodesignで検査後、同じフィルタと引数を直接指定して196件合格、失敗0、除外3、45.42秒。SHA256 `40f2491174489e197089738cf7e77ca2887f7d172ebd34d6a83e167010e83d61`。Cargoの終了0とは区別する |
+| 除外3件 | 同じ実行物でDAA 22933の旧台帳移行1件、署名準備、同時負荷の単独・参照・高速3条件を個別実行し全て終了0。保管した既存carriage原本のSHA256も再照合 |
+| 6分清算 | [Rustの実測行](../../scripts/drills/tests/auction_round_native.json)を直接保存。359,999 msの未決2件から360,000 msの約定1ロット。価格9,500、買いの預託20,000、返却10,000、売りの受取9,025、Burn 975、発行者0 sompi。購入1ロットと売却1ロット、実準備金不変。別計算の入力・約定・受領ハッシュが全て一致 |
+| Python | 157件合格。4台のRPC、キュー、Coinbase出力、未使用残高の応答は模擬。4台同一の改変、先端・同期世代の変更、選択枝の交代、上限8件をまたぐ9件のキュー、同額の別返金、二重出力、再受理、消費済み行の再出現を含む |
+| 署名前の後続Job上限 | 実装ファイルを単独でRust試験し2件合格。CLIの署名・送信・復元の全経路は型検査まで。ユーザー指定の合計上限はmanifestの各枠の総和から求める |
+| 型検査 | 上記cargo checkを固定版で実行。ノード、CLI、RPC、consensus、EVM、各試験の型検査は警告あり、終了0、154.75秒 |
+
+[検査記録](../evidence/palw/mainnet-round-checks-1220.json)と[同一機材の再測定](../evidence/palw/mainnet-round-load-1220.json)。前回と同じ9,600件の署名原本のSHA256、入力、120回の集計、合格条件を確認した。再測定は上記比較器のrunとevaluateを直接使用し、ビルド元と検査中のcheckoutを区別した。清算p99は5.811875 → 0.477000 ms、91.79%短縮。PALWトークン選択は単独2,950.88回/秒、参照併走2,868.63回/秒、高速併走2,866.33回/秒。単独比2.87%低下。高速版のRSSは87.77 MiB、参照版85.59 MiB。締切超過・持越し0件、出力digest一致。実モデル推論、有償Job、4ノードの同時負荷は含まない。
+
+再現には上記のcore試験、型検査、旧台帳検査、比較器を使用し、次を追加する。OUTはcheckout外の空ディレクトリ。単体の算術検査は製品のソースを直接参照する。
+
+```sh
+printf '#[path = "%s"]\nmod limits;\n' "$PWD/misaka/apps/cli/src/paid_submission/follow_on_limits.rs" > "$OUT/test_limits.rs"
+rustc +1.93.0 --edition 2024 --test "$OUT/test_limits.rs" -o "$OUT/test_limits"
+"$OUT/test_limits" --test-threads=1
+(cd scripts/drills/tests && python3 -B -m unittest -v test_fast_paid_restore test_gc2_rolling_genesis test_paid_mature_checkpoint test_paid_model_settlement test_paid_post_relay_resume test_paid_replay_publication_recovery test_pruned_retention_cycles test_moe3_ordinary_trade_readback test_compare_market_load test_paid_cycle_capacity test_measure_pruned_market_failure test_paid_end_reply test_auction_four test_auction_round test_auction_payments test_paid_autonomous_four)
+python3 -B docs/maintenance/check_design_docs.py
+```
+
+実空きは検査前13,128,592 KiB。自身のRocksDBビルドの3ディレクトリで.a内とバイト一致した未使用の単体.oを整理し、前回の試験実行物はSHA256一致を確認して圧縮保管、13,676,116 KiBに回復。中断した非増分ビルドの未使用オブジェクト17件はリンク・署名確認後に整理し、13,315,268 → 13,838,508 KiB。各対象とlsof確認はcheckout外のcleanup.logで管理。再測定後は13,641,240 KiB、12 GiB下限まで約1.01 GiB。ノードとCLIの同時保管、実DBの起動・4台運転を実証できる作業領域を確保できていない。公開設定、鍵、DB、配備、Fenceに変更なし。

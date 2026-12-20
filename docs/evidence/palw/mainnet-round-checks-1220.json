@@ -1,0 +1,84 @@
+{
+  "source": "040bba0cd117a6a0d4ae41ecfa663ec15399dd7a",
+  "core": "f7c766d6b96f6b2219f239c56be07e541798d470",
+  "scope": "Local regression; native clearing and mocked four-peer RPC, queue and UTXO observations",
+  "runs": [
+    {
+      "log": "roundcore.log",
+      "sha256": "d0b451fdfdde5bf49d67d59b2178816d260e11d907f436d6fba83613f40e235f",
+      "source": "f7c766d6b96f6b2219f239c56be07e541798d470",
+      "exit": -2,
+      "seconds": 172.82,
+      "reason": "space guard SIGINT after link, ran verified binary separately"
+    },
+    {
+      "log": "roundnative.log",
+      "sha256": "c97d6c504ec4d324269bd3d0ecdbebd540fab9475d9bf6ffed2242ada5e9d583",
+      "source": "f7c766d6b96f6b2219f239c56be07e541798d470",
+      "exit": 0,
+      "seconds": 46.22,
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "nativePairSha256": "ab5c462a6405c2c4966925d9a57b80414963f2b3c73062380f2fa6374c1f9314",
+      "testBinarySha256": "40f2491174489e197089738cf7e77ca2887f7d172ebd34d6a83e167010e83d61"
+    },
+    {
+      "log": "roundcheck.log",
+      "sha256": "9cd045023740eea1485da518935fc72fae4042a0919f70f8e1ec9aab4b1f6c59",
+      "source": "f7c766d6b96f6b2219f239c56be07e541798d470",
+      "exit": 0,
+      "seconds": 158.75
+    },
+    {
+      "log": "witnesscheck.log",
+      "sha256": "081c4d3fc3264fe900d5fb61aca0dcfcb28b4644247157cf64ef447d1b1e1191",
+      "source": "cbe80f4d09cf900a89391cd736749199cc8cec02",
+      "exit": 0,
+      "seconds": 160.69
+    },
+    {
+      "log": "roundmigration.log",
+      "sha256": "396d295b659b7d237d84e6eccdc1a58c3e49847beeb435500bc8c97ba0fcc3f1",
+      "source": "f7c766d6b96f6b2219f239c56be07e541798d470",
+      "exit": 0,
+      "seconds": 2.01,
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "carriageSha256": "0c21b5dc423e87d40b5297df2b3ebb8759d276e56ed66f900ace338c7b47281e"
+    },
+    {
+      "log": "roundload.log",
+      "sha256": "58dd28faabc113adc483a91b464564f70e5025a88eb807005dbe2992e6d7a123",
+      "source": "f7c766d6b96f6b2219f239c56be07e541798d470",
+      "exit": 0,
+      "seconds": 18.09
+    },
+    {
+      "log": "followcheck.log",
+      "sha256": "18befa4b105c8ec5f0e2a0ef863fb9f4ff044648612524e9b5630bb5cf9a0449",
+      "source": "040bba0cd117a6a0d4ae41ecfa663ec15399dd7a",
+      "exit": 0,
+      "seconds": 154.75
+    },
+    {
+      "log": "followlimits.log",
+      "sha256": "a041c7cdaa8b243fb9c8f1621c1fd5a64a73c7c027c8713d774d64d641152e3b",
+      "source": "040bba0cd117a6a0d4ae41ecfa663ec15399dd7a",
+      "exit": 0,
+      "seconds": 2.01,
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0
+    },
+    {
+      "log": "followpython.log",
+      "sha256": "cf4ab4cbc467c19855c1997a57a825f0b32d23c08f6962a3ab602d59bf7df813",
+      "source": "040bba0cd117a6a0d4ae41ecfa663ec15399dd7a",
+      "exit": 0,
+      "seconds": 4.02,
+      "passed": 157
+    }
+  ]
+}

@@ -2,6 +2,8 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+[候補 `040bba0cd1` の検査記録](docs/maintenance/mainnet-market-1220.md#round-checks)を追加。後続Jobの費用上限、注文群の独立再計算、返金・売却代金をUTXOまで追う照会器を実装。型検査、core 196件、DAA 22933移行、上限2件、Python 157件が合格。清算p99は5.812 → 0.477 ms。4台応答・実出力は模擬。実ノードでの通常運転と初回公開判定は未達。
+
 [6分市場と最適化8項目](docs/maintenance/mainnet-market-1220.md)は全件必須。単体比較と公開判定を分離する。実運転の合格、公開配備と発効は未成立。
 
 [LLMarket初回公開の必須5項目と同期](docs/maintenance/mainnet-initial-1220.md)を独立worktreeで実装し、ローカル・隔離Devnetの証跡を公開担当に渡す。
