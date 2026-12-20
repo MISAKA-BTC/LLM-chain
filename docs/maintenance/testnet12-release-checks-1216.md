@@ -1,5 +1,7 @@
 # Testnet-12 公開前の確認表
 
+12月20日 [共同Readyの候補選別検査](../evidence/palw/testnet12-fence-30835-rc1/tb1-producer-1220.json)。`fded1ab5af` の隔離4台でBlue 627・629・630の追加支払い候補は計0/36。`fb11a5c381` で再編の受理履歴を照合。支払済み役務の復元と無人4世代は未達。配布・公開署名保留。
+
 12月20日 [再編後の追加支払い保留](../evidence/palw/testnet12-fence-30835-rc1/tb1-joint-fee-guard-1220.json)。`c4c5718ef9` はHolderの署名前・送信前検査を追加。単体3件と型検査を確認。4台の実動と支払済み役務の回復は未達。公開保留。
 
 **12月20日 P0未解決**　[実測](../evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-joint-1220.json)。受理済み候補の再登場0/12。合流後の支払い1件、共同Ready記録なし。363件の回帰と公開合否を区別する。

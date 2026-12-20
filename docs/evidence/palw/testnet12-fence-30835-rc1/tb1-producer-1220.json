@@ -1,0 +1,151 @@
+{
+  "profile": "isolated devnet, macOS EVM private-integration-clock",
+  "source": "fded1ab5aff5b254c6786a1733de74d754a7aa2b",
+  "node": {
+    "size": 479529864,
+    "sha256": "e077a2a337a4bcf9c36286668cc5fdc8f0309c14269f2e712ea6c26be06f55e6",
+    "embedded": true
+  },
+  "cargoCheck": 0,
+  "standaloneTests": 10,
+  "cargoBuild": "interrupted by space monitor after link; verified executable only",
+  "headAtVerification": "29545c40712a0e2423504a68a2ff44b25a3b5546",
+  "releaseQualified": false,
+  "publicRecoveryUsed": false,
+  "autonomousFourGenerations": false,
+  "receiptRecoveryVerified": false,
+  "snapshots": [
+    {
+      "blue": 627,
+      "parents": 1,
+      "receipt": true,
+      "acceptedOnReplacement": null,
+      "matchingPeers": 4,
+      "retainedPerPeer": 3,
+      "duplicatesInTemplates": [
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "unchangedUtxos": 30,
+      "indexDigest": "026defecb28f358f4953e436b8522807de3fb6d0cd62c2d50cb1a10348fa5a0d",
+      "newBlocks": 0
+    },
+    {
+      "blue": 629,
+      "parents": 2,
+      "receipt": false,
+      "acceptedOnReplacement": 0,
+      "matchingPeers": 4,
+      "retainedPerPeer": 3,
+      "duplicatesInTemplates": [
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "unchangedUtxos": 30,
+      "indexDigest": "c43b4c3aa7aaede0545d8d7b4844543c9a5dd6b165f52ea13f10d3ce750c962c",
+      "newBlocks": 0
+    },
+    {
+      "blue": 630,
+      "parents": 1,
+      "receipt": false,
+      "acceptedOnReplacement": 1,
+      "matchingPeers": 4,
+      "retainedPerPeer": 3,
+      "duplicatesInTemplates": [
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "unchangedUtxos": 30,
+      "indexDigest": "c43b4c3aa7aaede0545d8d7b4844543c9a5dd6b165f52ea13f10d3ce750c962c",
+      "newBlocks": 0
+    }
+  ],
+  "unpaidControl": {
+    "blue": 626,
+    "matchingPeers": 4,
+    "indexDigest": "53d49b3cc2152c7e3ecc87240ff020bf98dcebf87bf27107ff63e6647f17b793",
+    "unchangedUtxos": 30,
+    "retainedPerPeer": 3,
+    "selectedPerTemplate": [
+      [
+        1,
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        1,
+        1
+      ],
+      [
+        1,
+        1,
+        1,
+        1
+      ]
+    ],
+    "newBlocks": 0,
+    "historyFromBlue": 293,
+    "replayed": 333,
+    "manualBlockRelay": true,
+    "autonomousSyncVerified": false,
+    "laggingPeersAtBlue305": 3
+  },
+  "removedPaymentAudit": {
+    "source": "fb11a5c381",
+    "operationsTests": 189,
+    "savedObservations": 3,
+    "resendAuthorized": false
+  }
+}
