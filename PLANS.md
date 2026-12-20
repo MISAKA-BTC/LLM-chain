@@ -5363,3 +5363,7 @@ S2の同一会期で共同ReadyをBlue 627に収録、628で受理。8台の選�
 ### 12月21日　TB1後継の遅延と起点の照合
 
 b292c5fadbに対するPython変更。session2/role-replay-04/mixed-public.json（SHA256 34a626f962b3a8086a4d4b9be50f37ee74c28d8c22d14160ed1cef41ce259e3d）と[再現手順・結果](docs/maintenance/testnet12-final-sessions.md)。旧4世代結果の照合と世代別遅延検査は終了0。TB1 Python236件合格。初代と後継の複合日程でも履歴別に成立起点が変わる。未採択の日程で鍵・原資・復旧権は使用しない。Job入口はplan_attempt_budget_v1からモデル両軸と個別bond検査を経てfirst.transferへ移る。通常の2件目と保存・復元を含む公開履歴での移行は未検証。
+
+### 12月21日 05:08 JST　公開親の予算移行検査
+
+公開4台のDAA 33,241で親33,240の状態root一致。session2/selected-roll-05にcheckpoint.json、parent.bin（884,938 B、SHA256 6a3319de242aa7ff7722cd6a7d21e32e9f913235d6a572bebcf8c726d5632148）と試験専用候補を保存。通常設定をT12_PRIOR_PROFILE、候補をT12_FIRST_PROFILE、親をT12_FIRST_PARENTとしてcore libの --ignored first_lead_t12_selected_parent_budget_fold を実行する。承認済みの初回配賦の抽出、親の新旧復元と同一バイト、予算tick、delta往復、予約振替・二重使用拒否・2件目の通常枠を検査する。試験のDAA 33,341は公開Fenceとしない。実際のJobとClaim・公開での経過・IBDは別途。Mac検査先 first-core-04。

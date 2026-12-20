@@ -1,0 +1,125 @@
+//! Offline Testnet12 parent replay. No public block, transaction or award is produced.
+use super::*;
+use crate::{
+    config::params::{
+        palw_t12_shipped_params, OverrideParams, Params, PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI, PALW_T12_GENESIS_CLAIM_ESCROW_SOMPI,
+    },
+    palw_bond_budget_v1::{
+        first_lead, PalwBudgetAskV1, PalwBudgetOriginV1, PalwBudgetWriteV1, PalwHoldModeV1, PALW_BUDGET_BLOCK_UNIT_V1,
+    },
+    palw_mode_v2::PalwConsensusMode,
+    palw_native_resource_v1::NativeRetainedV1,
+};
+use sha2::{Digest, Sha256};
+
+fn profile(key: &str) -> Params {
+    let bytes = std::fs::read(std::env::var(key).unwrap()).unwrap();
+    palw_t12_shipped_params().override_params(serde_json::from_slice::<OverrideParams>(&bytes).unwrap()).unwrap()
+}
+
+fn restore(p: &Params, bytes: &[u8], root: Hash64) -> PalwChainStateV2 {
+    let PalwConsensusMode::ConsensusV2(bundle) = &p.palw_consensus_mode else { panic!() };
+    let car: PalwStateCarriageV2 = borsh::from_slice(bytes).unwrap();
+    let point = car.last_point.unwrap();
+    let state = NativeRetainedV1::retain_existing_v1(car)
+        .unwrap()
+        .try_restore_checked_v1(
+            point.block,
+            &bundle.state,
+            Some(root),
+            p.palw_uncertified_weightless.is_some_and(|f| f.is_active(point.daa_score)),
+            p.palw_canonical_work_daa(),
+            |s| s.check_gc2_configured_state(p).map_err(|e| PalwStateV2Error::CarriageInconsistent(e.to_string())),
+        )
+        .unwrap()
+        .into_unreserved_legacy_v1()
+        .unwrap();
+    assert_eq!(state.state_root(), root);
+    assert!(borsh::to_vec(&PalwStateCarriageV2::from_state(&state)).unwrap() == bytes);
+    state
+}
+
+#[test]
+#[ignore = "requires pinned DAA 33240 parent and the corresponding two profiles"]
+fn first_lead_t12_selected_parent_budget_fold() {
+    use super::super::palw_bond_budget_fold_v1::tick_bond_budget_v1;
+    let bytes = std::fs::read(std::env::var("T12_FIRST_PARENT").unwrap()).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), "6a3319de242aa7ff7722cd6a7d21e32e9f913235d6a572bebcf8c726d5632148");
+    let root: Hash64 = "258fbd35c4cb2af10ea03b2e998fb16542c7de6790bcb0ae4903f70d4dae136c97d2b05e163ffbf7bff4a130841a781cdd964ba5b62f7b5a5532fccec3a29128".parse().unwrap();
+    let model: Hash64 = "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370".parse().unwrap();
+    let prior = profile("T12_PRIOR_PROFILE");
+    let next = profile("T12_FIRST_PROFILE");
+    let parent = restore(&next, &bytes, root);
+    assert!(restore(&prior, &bytes, root) == parent);
+    assert_eq!(parent.last_point().unwrap().daa_score, 33240);
+    let PalwConsensusMode::ConsensusV2(bundle) = &next.palw_consensus_mode else { panic!() };
+    let params = &bundle.state;
+    let mirror = params.bond_budget().unwrap();
+    let fence = next.palw_first_lead_t12.unwrap();
+    let book = parent.bond_budget().unwrap();
+    let (&bond, row) = book.assignments.iter().find(|(_, r)| r.pending.iter().flatten().any(|(m, _)| *m == model)).unwrap();
+    assert_eq!(row.pending.as_deref(), Some(&[(model, 20_165_333_013)][..]));
+    assert_eq!(first_lead::t12::migration(&parent, book, mirror, 21, fence).unwrap().get(&model), Some(&0));
+
+    // Only advance the budget clock. This is not a prediction of intervening blocks.
+    let at = first_lead::t12::FROM;
+    let point = PalwBlockContextV2 {
+        subsidy: PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI,
+        ..ctx(33520, at, parent.last_point().unwrap().blue_score + 1)
+    };
+    let mut extras = PalwTransitionExtrasV1::default();
+    extras.private_common_admission = next.palw_common_admission_active_at(at);
+    extras.current_protocol_cut = next.palw_current_protocol_cut();
+    extras.escrow_carve = if next.palw_dns_retired_at(at) {
+        Some(crate::palw_reward_v2::PalwRewardParamsV2::new(920).unwrap())
+    } else {
+        crate::config::params::palw_overlay_escrow_carve_at_v1(next.palw_overlay_carve_fence(), at, at)
+    };
+    let price = params.worker_carve_at(point.subsidy, extras.escrow_carve);
+    assert_eq!(price, PALW_T12_GENESIS_CLAIM_ESCROW_SOMPI);
+    let mut b = TransitionBuilder::new(&parent, params, false, false, true, false, &extras);
+    tick_bond_budget_v1(&mut b, &point).unwrap();
+    b.entries.push(PalwDeltaEntryV2::LastPoint { old: parent.last_point, new: Some(point) });
+    b.state.last_point = Some(point);
+    let delta = PalwStateDeltaV2 { point, entries: b.entries };
+    let child = b.state;
+    let rolled = restore(&next, &borsh::to_vec(&PalwStateCarriageV2::from_state(&child)).unwrap(), child.state_root());
+    let back = revert_delta_v2(&rolled, &delta, params).unwrap();
+    assert_eq!(back.state_root(), root);
+    assert!(back == parent);
+    assert!(apply_delta_v2(&back, &delta, params).unwrap() == rolled);
+    let mut budget = rolled.bond_budget().unwrap().clone();
+    let first = first_lead::selected_plan(params, &rolled, &budget, at, model).unwrap().unwrap();
+    assert!(first.usable(&budget, at));
+    let units = PALW_BUDGET_BLOCK_UNIT_V1;
+    assert!(budget.model_blocks_available_v1(&model, at) < units);
+    let ask = PalwBudgetAskV1 { block_units: units, reward_sompi: price, liability_sompi: u128::from(price), ..Default::default() };
+    let origin = PalwBudgetOriginV1::Attempt;
+    let builder = TransitionBuilder::new(&rolled, params, false, false, true, false, &extras);
+    builder.plan_bond_budget_v1(&point, bond, Some(model), ask, origin, units).unwrap().unwrap();
+    // Exercise the exact reservation writer independently of creating a signed claim.
+    let mode = PalwHoldModeV1::for_origin(origin);
+    let capital = rolled.bond(&bond).unwrap().collateral;
+    let mut journal = Vec::new();
+    first.transfer(&mut budget, &mirror.policy, capital, h64(9001), bond, at, ask, mode, &mut journal).unwrap();
+    assert_eq!(budget.models[&model].reserved_sompi, 0);
+    assert_eq!(first.decision(&budget), Some("assigned"));
+    assert!(!first.matches(&budget, at, ask));
+    let accepted = budget.clone();
+    let count = journal.len();
+    assert!(first.transfer(&mut budget, &mirror.policy, capital, h64(9002), bond, at, ask, mode, &mut journal).is_err());
+    assert!(count == journal.len() && budget == accepted);
+    for undo in [true, false] {
+        for i in 0..count {
+            let PalwBudgetWriteV1::Row { table, key, old, new } = &journal[if undo { count - i - 1 } else { i }] else { panic!() };
+            budget.apply_row(*table, key, old, new, undo).unwrap();
+        }
+        assert!(&budget == if undo { rolled.bond_budget().unwrap() } else { &accepted });
+    }
+    let mut second = TransitionBuilder::new(&rolled, params, false, false, true, false, &extras);
+    second.state.bond_budget = Some(budget);
+    assert!(matches!(
+        second.plan_bond_budget_v1(&point, bond, Some(model), ask, origin, units),
+        Err(PalwStateV2Error::BondBudgetRefused(_))
+    ));
+}
