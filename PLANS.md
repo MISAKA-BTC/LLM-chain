@@ -5353,3 +5353,9 @@ S2の同一会期で共同ReadyをBlue 627に収録、628で受理。8台の選�
 ### 12月21日　Testnet12初回枠候補v2
 
 第20期の実測から720件分で通常累積を打ち切る処理を修正。固定Genesisのsplitを維持し、Testnet12は版別のsplit行で実累積から初回専用額を控除。原資到達前の予約と使用可否を区別する。通常producer・RPC・fold・preflight・逆算を照合。Python17件終了0。Mac session2/first-core-03で境界、実測、再編、設定と既存回帰を検査する。公開版は未変更。
+
+### 12月21日 04:56 JST　候補v2の検査結果
+
+- 9116452f16343fec9c6603290ec807ed9092913d、Mac session2/first-core-03、checkout照合成功。core lib SHA256 3ae99d76206119c14609ed13062d80c1c8b9b802b0dfc3e2ca2491fd5114f660、job.log 8a9eff0bd3bedf4f64314cd09d7184e7e0328b3cfd8c0207447de4f717f91d75。対象134件（3除外）、追加269件、33,229観測profileの境界1件が各終了0。初回配賦の競合・原資・逆算・undo/redoを含む。旧市場carriageと隔離世代の2件は対象外。テスト実行物のfull commit文字列未確認、配布用に使わない。
+- running.jsonで4サービスactive、前後PID固定、実行中SHA256 9404b82b9a66935441be6f0829adb6f0311486d1808d5bde588654c0050031b9 で一致。読み取り途中の選択先変更を拒否し、再取得したsession2/first-core-02/1797796574539086000.census.jsonで4台の親・先端47e6f3c3e37fc6ea…、DAA 33,239・Blue 133,280、認可3/7、配賦33,520一致。33,339は診断値。候補の公開適用なし。
+- 残件は公開履歴からの移行・実Job振替と後続枠・DB再読・IBD、TB1後継の期限、G14とFinal、Linux統合配布と公開境界の再計測。既存配備版の一致を候補版の合格に数えない。
