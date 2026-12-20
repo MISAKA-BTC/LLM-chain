@@ -1,5 +1,9 @@
 # 開発目標
 
+## 2026-12-20 Mainnet初回公開
+
+[LLMarket初回公開の必須5項目と同期](docs/maintenance/mainnet-initial-1220.md)を独立worktreeで実装し、ローカル・隔離Devnetの証跡を公開担当に渡す。
+
 ## 2026-12-20 公開Testnet12のTB1
 
 [新規の世代日程、通常運転・復旧、送信の一回性](docs/maintenance/tb1-generation-1220.md)を検証する。公開実受理は未成立。

@@ -1,5 +1,9 @@
 # 実装計画と進捗
 
+## 2026-12-20 Mainnet初回公開
+
+[LLMarket初回公開の工程・依存・合格条件・引継ぎ](docs/maintenance/mainnet-initial-1220.md)を基準とする。
+
 ## 2026-12-20 TB1世代交代と署名済み取引の復旧
 
 [遷移・依存・事前検査・公開実測](docs/maintenance/tb1-generation-1220.md)。

@@ -37,6 +37,10 @@ On December 19, 2026 the four public nodes were running `7ad4e4638`. RC3 uses th
 | 4. Panel verification and model governance | [docs/getting-started/validator.md](docs/getting-started/validator.md) |
 | 5. Benchmarks and tests | [docs/getting-started/testing.md](docs/getting-started/testing.md) |
 
+### Mainnet synchronization requirements (pending activation)
+
+For the initial release, obtain a recent authenticated checkpoint using the published network procedure. Match the network, genesis, profile, block, state and index roots, unresolved obligations and retention commitments. An untrusted peer cannot select its own trust anchor. A joining node trusts that accepted history through the checkpoint is valid. It must authenticate the imported rows against those roots, retain open obligations and verify subsequent transitions under their original contracts. Archival storage alone does not re-execute every historical Work. Stop sync and external settlement if the checkpoint is stale, unapproved or missing required material. See [RFC-0018](docs/rfc/0018-storage-pruning-and-ibd.md) and the [release plan](docs/maintenance/mainnet-initial-1220.md).
+
 ## Documentation
 
 Start at the [documentation map](docs/README.md): architecture ([overview](docs/architecture/overview.md), [what is different from
