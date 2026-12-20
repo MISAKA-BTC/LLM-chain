@@ -6,10 +6,10 @@
 |---|---|---|---|---|---|
 | RFC-0012 初回配賦保護 | 要件決定 | 試算・署名保留・再配賦と署名時の世代照合を実装 | 未発効時の保留のみ確認 | 未実証 | 未発効 |
 | RFC-0015 低活動時の成熟・拘束回復 | 要件決定、原契約を維持 | GC2用後続Jobの保留・再開条件を追加 | 未実証 | 未実証 | 未発効 |
-| RFC-0001・0015 固定署名 | 方式採択、suiteと境界は未設定 | 口座登録・支出・受付、隔離設定とCLI | [発効前4台とオフライン署名](#falcon-trial)のみ確認 | 未実証 | 未発効 |
+| RFC-0001・0015 固定署名 | 方式採択、suiteと境界は未設定 | 口座登録・支出・受付、隔離設定とCLI | [発効前4台の旧DB再開とオフライン署名](#account-carrier)のみ確認 | 未実証 | 未発効 |
 | RFC-0016 上場・連続市場 | 15分×40回と10合意時間後の連続注文板を採択 | [隔離v6の実装とローカル照合](listing-clob-1220.md#v6) | 未実証 | 未実証 | 未発効 |
 | MDC-24 | 必須化、数値と経済条件は採択待ち | 隔離用の清算・保護済み祖先・受賞時発行を接続 | 未実証 | 未実証 | 未発効 |
-| RFC-0018 同期・旧DB | 初回経路決定 | 既存経路を再検査 | [4台の短いDB再開](#four-reopen)を確認、両IBD・旧DBは未実証 | 未実証 | 未発効 |
+| RFC-0018 同期・旧DB | 初回経路決定 | 既存経路を再検査 | [4台の短いDB再開](#four-reopen)を確認、両IBD・長履歴は未実証 | 未実証 | 未発効 |
 
 ## 通常経路と検証順序
 
@@ -212,3 +212,32 @@ python3 -B scripts/drills/paid_falcon_wallet.py --cli "$CLI" --openssl /opt/home
 - 当初のPython回帰190件、[市場の順序照合](listing-clob-1220.md#priority)を追加した版193件、いずれも終了0。後者は前者を含む。
 - 新規短窓devnet-1、同一MacのloopbackにArchival 2台とPruned 2台。ノード1で通常のHeartbeatを1件選択した後、採掘を止めた同じDBで再開。自動再接続後に4台のCLIを照合し、さらに3・4番を再起動して再照合。両観測でBlue 1、親DAA 0、同じ選択ヘッダー、PALW親状態、UTXO commitmentと初期資金9出力（合計999,999,920,000,000,000 sompi）が一致。全8回の `wallet falcon status` が同じ `before-pq` を返した。ローカル保存の余裕がノードの保持目標を下回る警告あり。12 GiBの停止基準は維持。長期保管、剪定点を越える同期、実際の再編や低活動時の成熟をこの検査に含めない。
 - 次の受入条件は通常口座の署名済み `LMCAUTH1` を手数料原資付きでRPC送信し、EVMアカウントと入金ロックの予約済みアドレスを除外、選択親の既登録口座からFalcon登録、発効後の通常支出、旧履歴と高保護、凍結下の独立復旧まで追うこと。口座のアドレス、残高、nonce、各世代、発効点でのmempool再判定と再編後の再実行は未実証。
+
+<a id="account-carrier"></a>
+## 隔離口座の登録・鍵交代と旧DBの照合
+
+基準 `a0e31990db`、本体 `cad21c2d1fcaa70b4ee550264c1ca563b51d72d7`、検査 `91d667e0afe020464ea045f1a4056380f7f5cbe5`。[実行条件・結果・SHA256](../evidence/palw/mainnet-account-1220.json)。公開設定、保存形式、既存の口座署名条件に変更なし。
+
+- `consensus/core/src/{api/mod,palw_state_v2,pq_accounts,pq_accounts/wallet}.rs`、`consensus/src/consensus/mod.rs`、virtual_processorの `processor/pq_enrollment.rs` と `rpc/service/src/service.rs` が共有箇所。既存のgetPalwFenceScheduleに隔離用の `paid-pq-account-v1` を追加した。選択先端と所有者をコロンで区切り指定する。先端変更、発効前、親の不一致、欠落は拒否。残高がゼロの既存EVM口座も使用済みとし、入金拘束、POSITIONと決済の予約も照合する。取得結果を親ヘッダーの認証や管理署名の代用にしない。
+- CLIの `paid_submission/falcon{.rs,/account.rs}` と `paid_hex64.rs` が手数料支払元・署名・再開の照合箇所。前節と同じ隔離設定で `wallet falcon status --owner OWNER`、`wallet auth assemble`、`wallet falcon account --owner OWNER --operation register --payload HEX_FILE --funding INPUT_JSON --out NEW_FILE` の順。交代時は `rotate`。管理両署名と独立した未登録ML-DSA-87の手数料入力が必要。既存の登録済み支払元の追加証人や凍結中の管理復旧にこの経路は使えない。送信には `--submit` が必要。応答消失時は選択状態と既存の取引を確認し、同一引数に `--resume` を付けて保存済み取引を再検証する。新しい手数料署名を生成しない。
+- `paid_autonomous_four.py` ではmanifestとtopologyに同じ `paidFalcon`（絶対pathとsha256）を置く。node、CLI、初期検査、後続workerで共通の指定を使う。ROLE・TB1の指定より前に適用する。
+
+### 再現と検査結果
+
+前節の条件で本体のCargo buildに `--test paid_falcon_account` を追加。最初のリンク中に容量監視で終了−2。12 GiBを維持し、この作業の旧生成物を整理後、同一設定で再開して終了0。署名と埋め込みcommitを確認。初回の合成入力は鍵交代で100万sompiの試験上限を超え、手数料署名前に停止した。試験のみ正規の未署名見積額を上限とし、Cargoの依存指紋が一致する上記本体のライブラリにrustcで再リンクした。再現時は検査版から同じCargoコマンドでテストを作成できる。新規に作ったバイナリにはそのソースのcommitを指定する。
+
+```sh
+python3 -B scripts/drills/paid_falcon_wallet.py --cli "$CLI" --openssl /opt/homebrew/opt/openssl@3/bin/openssl \
+  --scratch "$CHECKS" --native-test "$ACCOUNT_TEST"
+python3 -B scripts/drills/paid_devnet_checkpoint_four.py --node "$NODE" --cli "$CLI" --commit "$BINARY_COMMIT" \
+  --directory "$NEW_RUN" --port-base 41550 --falcon-terms "$TERMS" "$TERMS_SHA256" --reopen-falcon "$RUN"
+```
+
+| オフライン署名 | 本文B | 手数料sompi | compute | transient | storage |
+|---|---:|---:|---:|---:|---:|
+| 登録 | 37,149 | 691,875 | 55,350 | 178,560 | 278 |
+| 交代 | 74,224 | 1,155,312 | 92,425 | 326,860 | 467 |
+
+- 実CLIとOpenSSLによる一時鍵の署名、合成支払入力での見積額ちょうどの成功と1 sompi不足の拒否、取引の復号、改変拒否、口座の世代0→1、登録済みと再利用の拒否、復旧の凍結前拒否、行の符号化・逆適用・再適用を確認。Rust 2件、Python 195件合格。試験中に署名した支払入力は実台帳には存在しない。
+- `15845020c1` の停止済み4台の短いDBを別ディレクトリへ複写し、元のファイルと全件照合。鍵をコピーせず、採掘なしでArchival 2台・Pruned 2台を起動。Blue 1、DAA 0、初期9出力、親状態と両commitment、4件のCLI状態が一致。全台で形式不正とPQ未発効を別々に拒否。終了0、待受停止確認。
+- 発効後の登録と通常支出のRPC・mempool・ブロック受理、応答消失、実再編、凍結下の独立復旧、長履歴のIBDは未実証。公開TestnetやMainnetの発効判定に使わない。
