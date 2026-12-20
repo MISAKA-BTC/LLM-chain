@@ -27,6 +27,25 @@ class Producer(TestCase):
     def check(self):
         return p.allocation(self.cp, self.model, self.view)
 
+    def test_lead_bound_uses_candidate_reserve_and_does_not_cross_epoch(self):
+        self.assertEqual(self.check()["leadRoomLowerBoundDaa"], 31361)
+        self.selected.update(availableBlockUnits=0)
+        self.row.update(availableBlockUnits=0)
+        self.assertEqual(self.check()["leadRoomLowerBoundDaa"], 31362)
+        bound = p.lead_room_lower_bound
+        self.assertIsNone(bound(31360, 32079, 1, 1, 999999))
+        self.assertIsNone(bound(31360, 31361, 0, 1, 0))
+        self.assertRaises(ValueError, bound, 31360, 32080, 1, 1, 0)
+        self.assertRaises(ValueError, bound, 31360, 31360, 1, 2, 500001)
+
+    def test_lead_bound_with_competing_weight_and_integer_rounding(self):
+        n = 154618351126956
+        total = 78224032168313952 + n
+        first = p.lead_room_lower_bound(33520, 33520, n, total, p.share(p.UNIT, n, total))
+        self.assertEqual(first, 34026)
+        self.assertLess(p.share((first - 33520) * p.UNIT, n, total), p.UNIT)
+        self.assertGreaterEqual(p.share((first - 33519) * p.UNIT, n, total), p.UNIT)
+
     def test_selected_and_candidate_differ_by_accrual(self):
         self.assertTrue(self.check()["oneLeadBlockFits"])
         for n in (0, 500000, 1499999, 1500001, True):
@@ -41,6 +60,7 @@ class Producer(TestCase):
         self.view["epoch"]["sumA"] = "0"
         self.assertEqual(self.check()["mode"], "bootstrap")
         self.assertIsNone(self.check()["oneLeadBlockFits"])
+        self.assertIsNone(self.check()["leadRoomLowerBoundDaa"])
 
     def test_epoch_roll_cannot_carry_previous_room(self):
         self.cp.update(daa=32079, virtualDaa=32079, nowDaa=32080)
@@ -50,6 +70,7 @@ class Producer(TestCase):
         self.row["availableBlockUnits"] = None
         self.assertEqual(self.check()["mode"], "rollPending")
         self.assertIsNone(self.check()["oneLeadBlockFits"])
+        self.assertIsNone(self.check()["leadRoomLowerBoundDaa"])
 
     def test_wrong_profile_roster_and_reward(self):
         for target, change in ((self.view, dict(truncated=True)), (self.view, dict(tipBlock="33"*64)),

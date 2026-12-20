@@ -1,0 +1,44 @@
+{
+  "selected": {
+    "block": "63ec64c0ff8f9cfa4fadb01d5731d2d854777fe59b72bd0376d64714049d9264c04e0b411e5c4ba0cd2c81545915e5cf43462b2a0fcdbe12a71589dd7aead2e8",
+    "blue": 132687,
+    "daa": 32945,
+    "virtualDaa": 32945
+  },
+  "matchingPeers": 4,
+  "smol": {
+    "room": {
+      "mode": "funded",
+      "leadRoomLowerBoundDaa": null,
+      "selectedWeightSum": "78224032168313952",
+      "selectedRewardRoomSompi": 0,
+      "candidateBlockUnits": 0,
+      "oneLeadBlockFits": false
+    },
+    "producerHold": "the model registry admits no new claim of this class now [the model's block opportunity P_m is used up this allocation epoch (ADR-0177, RFC-0015 \u00a78.5.5)]",
+    "floorShortfallSompi": 0,
+    "miningAuthorized": true,
+    "pendingPromotionDaa": 33520
+  },
+  "qwen8k": {
+    "allocation": {
+      "availableBlockUnits": 144000000,
+      "availableSompi": 92504463873120,
+      "epoch": 20,
+      "epochStartDaa": 32800,
+      "weight": "78224032168313952"
+    },
+    "hold": "the model registry admits no new claim of this class now [class ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01 has 5 claims in flight against the registry's cap of 5]"
+  },
+  "scenarioOnly": {
+    "otherWeightUnchanged": "78224032168313952",
+    "smolFirstEpochWeight": "154618351126956",
+    "assignmentSompi": 20165333013,
+    "newReservations": 0,
+    "oneLeadBlockFirstDaa": 34026,
+    "previousUnits": 998191,
+    "firstUnits": 1000163
+  },
+  "jobVerified": false,
+  "signingAuthorized": false
+}

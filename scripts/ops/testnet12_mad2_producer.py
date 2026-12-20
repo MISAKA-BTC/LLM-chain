@@ -28,6 +28,27 @@ def share(accrued, numerator, denominator):
     return product // denominator if denominator and product < 2**512 else 0
 
 
+def lead_room_lower_bound(base, now, numerator, denominator, units):
+    """First possible full lead within this epoch, never a permit or an ETA.
+
+    Zero visible units can hide excess reservations. Use the smallest reserve
+    consistent with the read and recheck on the actual parent before signing.
+    """
+    require(all(gate.uint(x) for x in (base, now, units)) and base <= now < base + SPAN
+            and 0 <= numerator <= denominator and 0 < denominator < 2**512,
+            "invalid lead block window")
+    accrued = share((now - base + 1) * UNIT, numerator, denominator)
+    require(units <= accrued, "lead room exceeds accrued opportunity")
+    if not numerator:
+        return None
+    required = accrued - units + UNIT
+    ticks = (required * denominator + numerator * UNIT - 1) // (numerator * UNIT)
+    candidate = max(now, base + ticks - 1)
+    if candidate >= base + SPAN or share((candidate - base + 1) * UNIT, numerator, denominator) < required:
+        return None
+    return candidate
+
+
 def allocation(cp, model, view):
     """Compare the selected allocation with the prospective clock. Never extrapolate across a roll."""
     index, next_index = epoch(cp["daa"]), epoch(cp["nowDaa"])
@@ -61,7 +82,7 @@ def allocation(cp, model, view):
     selected = model["selectedEpochAllocation"]
     row = current.get(c.CLASS)
     require((row is None) == (selected is None), "missing selected model allocation")
-    available = 0
+    numerator = available = 0
     units = None if rolling or not total else 0
     if row is not None:
         numerator = weight(row["weight"])
@@ -85,7 +106,8 @@ def allocation(cp, model, view):
                 require(gate.uint(units) and held <= units <= held+increase
                         and (not held or units == held+increase), "wrong candidate block room")
     mode = "rollPending" if rolling else "bootstrap" if not total else "funded"
-    return dict(mode=mode, selectedWeightSum=e["sumA"], selectedRewardRoomSompi=available,
+    earliest = None if units is None else lead_room_lower_bound(base, cp["nowDaa"], numerator, total, units)
+    return dict(mode=mode, leadRoomLowerBoundDaa=earliest, selectedWeightSum=e["sumA"], selectedRewardRoomSompi=available,
                 candidateBlockUnits=units, oneLeadBlockFits=None if units is None else units >= UNIT)
 
 
