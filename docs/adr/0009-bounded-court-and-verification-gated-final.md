@@ -90,3 +90,7 @@ Rootが違う方を即有罪にする方式、任意質問への未応答だけ�
 [資料配送の判断](0010-public-materials-and-funded-service.md#material-delivery-optimization-rationale)も同じ期限評価に含める。固定turnを過ぎた直後やTB1 closeに重なる場合を、都合のよい開始位相へ移さない。必要な具体値、上界、配置又は実履行の証跡が欠ける場合は、その項目を未確定として残す。正規の保留・未成功終端が動くことは安全な処理の根拠であり、保護義務の期限内搬送を確認した証拠とは分ける。
 
 無制限の検閲・全供給停止まで保証を拡張せず、元の保証前提と逸脱を明記する。反証権・元期限・保護枠の削減、条件付きPLAN6の占有予約への読み替え、blue・DAA・選択親辺数の混同を解決手段にしない。3課題をまとめた判断は[ADR-0020](0020-devnet-activation-and-document-governance.md#capacity-resolution-decision)による。
+
+## Finalの中継（Mainnet初回必須・未発効）
+
+提出者の通信障害で有効な署名が失効するリスクを抑えるため、保存済みの同一本文を複数の経路で届ける。中継の冗長化と署名権限を分け、未決の反証や別枝の署名を正常な承認として扱う危険を抑える。 [公開前の実証](../rfc/0020-devnet-release-and-migration.md#palw-liveness)

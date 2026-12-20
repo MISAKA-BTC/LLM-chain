@@ -1,5 +1,7 @@
 # MISAKA RFC — 実装設計
 
+MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律運転の原則](../PRINCIPLES.md#palw-independence)・[公開前の必須7項目](../rfc/0020-devnet-release-and-migration.md#palw-liveness)
+
 現行の設計仕様は **0001〜0020の20本**です。旧71本文・旧本文の複製・RFC-v1/RFC-v2の別体系はこの配布物に含めません。
 
 **Testnet12の耐量子認可とT13移行の入口（2026-12-14、未発効）：** [RFC-0001 §10・§11：PQ-only認可・BFT暗号更新](0001-principles-and-governance.md)と[RFC-0020 §12.7：T12専用境界・移行前精算と復旧](0020-devnet-release-and-migration.md)。コードの存在、試験、公開発効は別に判定します。

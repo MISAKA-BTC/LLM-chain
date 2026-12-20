@@ -44,13 +44,22 @@ Panelによる再実行、必要な範囲の確率的検査、公開資料、局
 
 以前の「実際のFinal間隔は最大600秒」という保証と合格条件は撤回する。自然当選間隔と正規Native Final間隔を別々に実測し、空振り・遅延・停止を記録する。G14と独立Gate Cの各1席、6時間の公開反証、帰責に基づくSlash、報酬成熟、既存契約・資産・責任の保全を維持する。
 
+<a id="palw-independence"></a>
+### PALWの自律運転とモデルBFTの権限境界（Mainnet初回必須）
+
+**MainnetでモデルBFTが決定できるのはモデルの追加と停止のみ。** この制限を各RFC・ADRの旧権限記述に優先する。追加には既定の技術互換と正規の採用決議、停止には対象と世代を固定した正規の停止決議を要する。委員の無応答、期限経過、別名登録から採否や停止解除を導出しない。
+
+genesisに固定された稼働可能なモデルと発効済みの認可は、各ノードが選択台帳から検証する。委員会未起動、全席停止、委員交代不能、役務報酬の受取先未確定でも、既存の有効なモデルでPALWを開始・継続・復旧できること。全モデルが停止済みなら、既存債務を処理し、新規採掘は適格なモデルの出現を待つ。
+
+TB1の通常交代・非常復旧、資本配賦、Job、Ticket、Claim、G14、Court、Final、発行・成熟・決済、DAG選択、同期・再編のいずれにもBFTの稼働、追加投票、署名、承認済みモデルの再認可を要求しない。各役務固有の適格性、定足数、署名、原期限、証拠と資産保護は必須とする。障害時の代行権もBFTに与えない。[RFC-0001](rfc/0001-principles-and-governance.md#palw-independence)・[公開前の実証](rfc/0020-devnet-release-and-migration.md#palw-liveness)
+
 ## 3. モデル追加はBFTのみ
 
 新規モデルの正式追加は、共通技術互換と有効なBFT YES定足数に基づく。kernel自動解析のPASS、timeout、別経路のfallbackでは追加しない。BFT採否に数学的証明・品質証明・費用測定の提出を必須としない。未評価はUNKNOWNとして保持する。
 
 未知kernel、未定義codec、資料identityの不一致、有界checkerの欠落をYESで免除しない。モデル追加時に市場も原子的に作る。BFTモデル承認は個別claimの検証を代替しない。[RFC-0007](rfc/0007-bft-model-admission.md)。
 
-Miner・Panelの計算省略経路が発見された場合、BFTは専用のモデル別ルール更新決議により、既知の演算・checkerで表せる実行・Readout・trace・検証義務を新しい不変契約として追加できる。新規試行の契約はEXEC乱数公開前に固定し、旧claimは元契約で裁く。新primitiveや未定義の数値意味を追加するには明示的なprotocol upgradeが必要であり、BFT票だけで補わない。
+モデル別ルール更新は将来候補とする。MainnetのBFTに規則変更権は与えない。実行意味を変える場合は版付きprotocol upgradeと新規契約を要し、旧Claimは元契約で裁く。
 
 ## 4. 全モデル共通の管理・経済
 
@@ -62,9 +71,9 @@ coinbase CはMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA永久LP
 
 testnet-12 の新規公開契約では全モデルの停止・解除に用途別のBFT定足数を要求する。個別Claimの成功保留・未成功終端・反証裁定は元のCourt契約に従う。旧burn-pause契約の履歴では、正規解除には登録者の認証又は専用BFT承認と、所定の解除burnを要する。creator不在のgenesisの解除は専用BFT経路を用いる。
 
-BFTはモデル採用・モデル別ルール更新・専用停止・専用解除・規定恒久廃止を扱う。T12のPQ境界以後の暗号更新はRFC-0001 §11の明示された別用途authorityに限る。更新承認は停止解除と別であり、旧規則に適合した正しい計算を遡及的な個人不正にしない。台帳finality・fork choice・reorg vetoの権限を持たない。
+MainnetではBFTの停止権を対象モデルの新規受付停止に限定する。T12の解除、BMR1の廃止決議、PQ専用暗号更新は対象profile限定で扱う。既受理契約の原期限・資産・責任と過去の正規決定は元規則で再生する。
 
-恒久廃止は対象のactual reserve、登録責任lot、MINING lot、未確定mining報酬を規定scopeで100%burn/失効する。全Panel検証lotと正当な検証報酬を一括没収しない。個人不正はCourtで別に扱い、実回収MISAKAの49%を有資格の発見・立証者合計へ、残りをburnする。二重配分・自己slash報酬を認めない。[RFC-0012](rfc/0012-bonds-budgets-and-slashing.md)、[RFC-0017](rfc/0017-model-stop-and-retirement.md)。
+BMR1適用契約の恒久廃止は対象のactual reserve、登録責任lot、MINING lot、未確定mining報酬を規定scopeで100%burn/失効する。全Panel検証lotと正当な検証報酬を一括没収しない。個人不正はCourtで別に扱い、実回収MISAKAの49%を有資格の発見・立証者合計へ、残りをburnする。二重配分・自己slash報酬を認めない。[RFC-0012](rfc/0012-bonds-budgets-and-slashing.md)、[RFC-0017](rfc/0017-model-stop-and-retirement.md)。
 
 ## 6. claimから台帳へ
 

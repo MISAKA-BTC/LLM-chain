@@ -25,7 +25,7 @@
 
 ### 2.2 採用・管理とfork廃止
 
-genesis由来・後日登録・旧fork由来は認証された来歴として保持し、全モデルへ同じBFT管理・停止・正規解除・恒久廃止の範囲を適用する。新しいFORK_DESIGNATED分類とfork昇格を設けない。旧origin・停止・採用根拠は移行するが、旧policyで権限外だった票を遡及有効化しない。
+genesis由来・後日登録・旧fork由来は認証された来歴として保持し、全モデルへ同じprofileの管理規則を適用する。MainnetでのBFT決議は追加と停止に限定し、解除・恒久廃止は旧権限を持つprofileの規則に従う。新しいFORK_DESIGNATED分類とfork昇格を設けない。旧origin・停止・採用根拠は移行するが、旧policyで権限外だった票を遡及有効化しない。
 
 廃止するforkはモデルの特別区分であり、network genesis hashの認証domain、chain fork/reorg、protocol upgradeではない。不変rootをBFT票で上書きせず、変更モデルは別instanceとして登録する。共通技術互換、未知kernel拒否、個別claim検証は全モデル必須。
 
@@ -98,7 +98,7 @@ FはBFT5%、PはPanel5%、AはMISAKA側LP20%、JはLP用POSITION購入20%、Dは
 
 Pの全額はPanel役務のMISAKA原資とする。元assignment、完全再実行承認、成熟、受取先、整数端数を版付き支払planに結ぶ。選出外の公開反証は個別Courtの49%枠から元offenceに結び付けて精算する。D内の採掘役割にはPOSITIONで支払い、P・Fの役務を重複計上しない。
 
-Fは[RFC-0017](0017-model-stop-and-retirement.md)のBFT継続役務planでMISAKA配布する。未設定の受取資格・planをcallerが選べず、元の有限予約・期限・責任を満たしてから支払う。
+Fは[RFC-0017](0017-model-stop-and-retirement.md)のBFT継続役務planでMISAKA配布する。未設定の受取資格・planをcallerが選べず、元の有限予約・期限・責任を満たしてから支払う。MainnetではFの確定済み権利と未設定分を分け、未設定分は元の期限・残余規則で一度だけ処理する。委員不在、plan未設定、受取遅延でも他の配分・次Jobを進める。再配分、追加発行、委員署名待ちによる全体保留を禁止する。
 
 ### 4.4 検証報酬の分離
 
