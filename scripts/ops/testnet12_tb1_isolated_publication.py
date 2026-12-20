@@ -101,3 +101,126 @@ def check_ready_cut(views, generation, proposal, purpose, selected, cuts):
             and row['dealerQuorumMet'] is (len(qualified) >= 3), 'inconsistent Ready quorum')
     return dict(purpose=purpose, readyHolders=counts, qualifiedDealers=qualified,
                 dealerQuorumMet=len(qualified) >= 3, jointPreparationConfirmed=False)
+
+
+def _observe(peers, manifest, installed, generation, proposal, purpose, joint_txid):
+    """Pin native Ready reads to a single selected point and four stable imports."""
+    from concurrent.futures import ThreadPoolExecutor
+    from hashlib import sha256
+    from paid_devnet_resume import read_view
+    from testnet12_tb1_isolated_holders import PLAN_START, PLAN_LEN, KEY_WIDTH
+
+    require(len(peers) == len({id(peer) for peer in peers}) == 4 and purpose in PURPOSES
+            and installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
+            and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
+            and manifest.startswith(b'MSKPDV02') and sha256(manifest).hexdigest() == installed['manifestSha256'],
+            'expected four private observers on the installed manifest')
+    plan = manifest[PLAN_START:PLAN_START+PLAN_LEN]
+    require(len(plan) == PLAN_LEN and tb.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', plan).hex()
+            == installed['predecessorPlan'], 'wrong isolated bootstrap')
+    old_release, = struct.unpack_from('<Q', plan, 64+4*KEY_WIDTH+48)
+    body = tb.body_for(proposal, old_release, genesis=installed['genesis'], predecessor=installed['predecessorPlan'])
+    require(tb.hash_bytes(tb.COMMON_RECOVERY_CONTEXT, body).hex() == generation['assignment'],
+            'schedule differs from the original assignment')
+    purposes = (purpose,) if joint_txid is None else ('EXEC', 'PANEL')
+    if joint_txid is not None:
+        require(any(tb.digest(joint_txid, 64)), 'empty joint transaction ID')
+
+    def pin(peer):
+        status = peer.call('getPalwNodeStatus', {})
+        info = peer.call('getInfo', {})
+        dag = peer.call('getBlockDagInfo', {})
+        require(info['p2pId'] and info['isSynced'] is True and status['importSessionAvailable'] is True
+                and status['pruningImportStable'] is True and status['genesisHash'] == installed['genesis']
+                and status['consensusParamsId'] == installed['consensusParamsId']
+                and status['consensusScheduleId'] == installed['consensusScheduleId'], 'wrong or unstable observer')
+        return info['p2pId'], status['importSessionEpoch'], dag['sink'], sorted(dag['virtualParentHashes']), dag['virtualDaaScore']
+
+    def sample(peer):
+        first = pin(peer)
+        committee = read_view(peer, 'tb1-committee', plan.hex())
+        active = committee['currentGeneration']
+        require(committee['network'] == 'devnet-1' and committee['timingInput'] == 'verified_plan'
+                and committee['tb1BootstrapPlanId'] == installed['predecessorPlan']
+                and committee['selectedTip'] == first[2] and all(committee['selectedTipBlueScore'] >= proposal['rounds'][p]['vssAndFreezeBlue'][4] for p in purposes)
+                and all(active[k] == generation[k] for k in ('assignment', 'authority', 'generation', 'keysRegistered')),
+                'different generation or Ready cut not yet reached')
+        rounds = {p: ready(peer, p) for p in purposes}
+        joint = None
+        if joint_txid is not None:
+            response = read_view(peer, 'tb1-successor-joint-ready', first[2])
+            require(response['point'] == first[2] and response['jointReady'] is not None, 'joint Ready not selected')
+            joint = response['jointReady']
+            block = peer.call('getBlock', dict(hash=joint['block'], includeTransactions=True))['block']
+            check_joint_body(block, joint, generation, proposal, joint_txid)
+        require(first == pin(peer), 'observer changed during Ready scan')
+        return first, committee, rounds, joint
+
+    def ready(peer, purpose):
+        scores = proposal['rounds'][purpose]['vssAndFreezeBlue']
+        view = read_view(peer, 'tb1-successor-ready', purpose+'/selected')
+        anchors = {d['vssEnd']['anchor'] for d in view['dealers'] if d['vssEnd'] is not None}
+        require(len(anchors) <= 1, 'inconsistent VSS anchors')
+        cuts = {scores[4]: view['readyCut']}
+        if anchors:
+            cuts[scores[3]] = anchors.pop()
+        for blue, block in cuts.items():
+            require(any(tb.digest(block, 64)), 'empty cut')
+            data = peer.call('getBlock', dict(hash=block, includeTransactions=False))['block']
+            require(data['verboseData']['isChainBlock'] is True
+                    and data['verboseData']['hash'] == data['header']['hash'] == block
+                    and data['header']['blueScore'] == blue, 'cut absent from selected history')
+        return view, cuts
+
+    with ThreadPoolExecutor(4) as pool:
+        samples = list(pool.map(sample, peers))
+        require(len({s[0][0] for s in samples}) == 4 and all(
+            s[0][2:] == samples[0][0][2:] and s[1:] == samples[0][1:] for s in samples),
+            'duplicate observer or different committee, selection or round')
+        require(list(pool.map(pin, peers)) == [s[0] for s in samples], 'fleet changed after Ready scan')
+    pin_data, committee, rounds, joint = samples[0]
+    common = dict(matchingPeers=4, selected=pin_data[2], blue=committee['selectedTipBlueScore'], daa=committee['nowDaa'])
+    reports = {}
+    for p, (report, cuts) in rounds.items():
+        result = check_ready_cut([s[2][p][0] for s in samples], generation, proposal, p, pin_data[2], cuts)
+        if joint is not None:
+            require(result['dealerQuorumMet'], 'one service lacks quorum')
+            check_retained_round(joint[p.lower()], report)
+        reports[p] = dict(result, readyCut=report['readyCut'], roundRef=report['roundRef'])
+    if joint is None:
+        return dict(common, **reports[purpose])
+    return dict(common, rounds=reports, jointPreparationConfirmed=True, jointBlock=joint['block'], transactionId=joint_txid)
+
+
+def observe_ready(peers, manifest, installed, generation, proposal, purpose):
+    return _observe(peers, manifest, installed, generation, proposal, purpose, None)
+
+
+def observe_joint(peers, manifest, installed, generation, proposal, transaction_id):
+    require(transaction_id is not None, 'expected the retained joint payment')
+    return _observe(peers, manifest, installed, generation, proposal, 'EXEC', transaction_id)
+
+
+def check_retained_round(retained, report):
+    """Compare all retained VSS ends and masks, including unqualified dealers."""
+    masks, ends = [], []
+    for dealer in report['dealers']:
+        masks.append(sum(1 << i for i in dealer['readyHolders']))
+        end = dealer['vssEnd']
+        ends.append(None if end is None else [end['transcriptRoot'], end['anchor']])
+    expected = dict(round=report['roundRef'], cut=report['readyCut'], holderMasks=masks, ends=ends)
+    require(isolated.canonical(retained) == isolated.canonical(expected), 'retained Ready differs from selected evidence')
+
+
+def check_joint_body(block, joint, generation, proposal, transaction_id):
+    header, meta = block['header'], block['verboseData']
+    require(meta['isChainBlock'] is True and header['hash'] == meta['hash'] == joint['block']
+            and meta['selectedParentHash'] == joint['parent'] and joint['plan'] == generation['assignment'],
+            'joint receipt differs from selected assignment or block')
+    rounds = proposal['rounds']
+    require(max(rounds[p]['vssAndFreezeBlue'][4] for p in ('EXEC','PANEL')) < tb.uint(header['blueScore'])
+            < rounds['EXEC']['vssAndFreezeBlue'][5] and tb.uint(header['daaScore']) < rounds['EXEC']['releaseFromDaa'],
+            'joint receipt outside original window')
+    controls = [(txid, tx['payload']) for txid, tx in zip(meta['transactionIds'], block['transactions'], strict=True)
+                if tx['subnetworkId'] == '4b'+'00'*19]
+    require(controls == [(transaction_id, b'TB1JRD02'.hex()+generation['assignment'])], 'different joint Ready payment')

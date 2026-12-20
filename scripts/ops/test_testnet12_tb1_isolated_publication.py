@@ -71,3 +71,85 @@ class PublicationTest(TestCase):
         dealers[2]['readyHolders'] = [0,1]
         view.update(qualifiedDealers=[0,1], dealerQuorumMet=False)
         self.assertFalse(check()['dealerQuorumMet'])
+
+    def test_live_ready_scan_tracks_import_epoch_and_both_selected_cuts(self):
+        from hashlib import sha256
+        import json
+        from testnet12_tb1_isolated_holders import PLAN_LEN, PLAN_START, tb
+        from testnet12_tb1_isolated_publication import observe_ready
+        wire = b'MSKPDV02'+bytes(PLAN_START-8+PLAN_LEN)
+        profile = dict(self.installed, consensusParamsId='A', consensusScheduleId='B',
+                       manifestSha256=sha256(wire).hexdigest(),
+                       predecessorPlan=tb.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', wire[PLAN_START:]).hex())
+        self.generation['assignment'] = tb.hash_bytes(tb.COMMON_RECOVERY_CONTEXT, b'fixture').hex()
+        self.ref = sha3_512(b'MISAKA/TB1/testnet12/common-duty-round/v2'+bytes.fromhex(self.generation['assignment'])
+                            +struct.pack('<Q', 1)).digest()
+        state = dict(network='devnet-1', timingInput='verified_plan', selectedTip='08'*64, nowDaa=240,
+                     selectedTipBlueScore=480, tb1BootstrapPlanId=profile['predecessorPlan'], currentGeneration=self.generation)
+        end = dict(anchor=self.cut.hex(), transcriptRoot='67'*64)
+        view = dict(selectedTip='08'*64, readyCut='07'*64, purpose='PANEL', roundRef=self.ref.hex(),
+                    qualifiedDealers=list(range(4)), dealerQuorumMet=True,
+                    dealers=[dict(dealer=i, readyHolders=[0,1,2], vssEnd=end) for i in range(4)])
+
+        class Peer:
+            def __init__(self, i):
+                self.i, self.n = i, 0
+
+            def call(self, method, args):
+                if method == 'getPalwNodeStatus':
+                    self.n += 1
+                    return dict(genesisHash=profile['genesis'], consensusParamsId='A', consensusScheduleId='B',
+                                importSessionAvailable=True, pruningImportStable=True,
+                                importSessionEpoch=int(self.n == 3 and fault == 'import'))
+                if method == 'getInfo':
+                    return dict(isSynced=True, p2pId='alias' if fault == 'duplicate' else str(self.i))
+                if method == 'getBlockDagInfo':
+                    return dict(sink=state['selectedTip'], virtualParentHashes=[state['selectedTip']], virtualDaaScore=240)
+                if method == 'getPalwFenceSchedule':
+                    row = state if args['view'] == 'tb1-committee' else view
+                    return dict(available=True, found=True, viewJson=json.dumps(row))
+                if method == 'getBlock':
+                    blue = 466 if args['hash'] == view['readyCut'] else 442
+                    return dict(block=dict(header=dict(hash=args['hash'], blueScore=blue+int(fault == 'score')),
+                                           verboseData=dict(hash=args['hash'], isChainBlock=fault != 'orphan')))
+                raise AssertionError(method)
+
+        def scan():
+            with patch.object(tb, 'body_for', return_value=b'other' if fault == 'schedule' else b'fixture'):
+                return observe_ready([Peer(i) for i in range(4)], wire, profile, self.generation, self.proposal, 'PANEL')
+        fault = None
+        self.assertEqual(scan()['matchingPeers'], 4)
+        for fault in ('import', 'duplicate', 'score', 'orphan', 'schedule'):
+            with self.assertRaises(ValueError):
+                scan()
+
+    def test_joint_must_use_the_reviewed_transaction_and_original_cuts(self):
+        from testnet12_tb1_isolated_publication import check_joint_body
+        self.proposal['rounds']['EXEC']['vssAndFreezeBlue'] = [490,554,578,602,626,642]
+        joint = dict(plan=self.generation['assignment'], block='12'*64, parent='13'*64)
+        txid = '99'*64
+        header = dict(hash=joint['block'], blueScore=627, daaScore=313)
+        meta = dict(isChainBlock=True, hash=joint['block'], selectedParentHash=joint['parent'], transactionIds=[txid])
+        control = dict(subnetworkId='4b'+'00'*19, payload=b'TB1JRD02'.hex()+joint['plan'])
+        block = dict(header=header, verboseData=meta, transactions=[control])
+
+        def check():
+            check_joint_body(block, joint, self.generation, self.proposal, txid)
+        check()
+        for obj, bad in [(header, dict(blueScore=626)), (header, dict(blueScore=642)), (header, dict(daaScore=321)),
+                         (meta, dict(transactionIds=['09'*64])), (meta, dict(isChainBlock=False)),
+                         (control, dict(payload=control['payload']+'00')), (joint, dict(parent='09'*64))]:
+            with patch.dict(obj, bad), self.assertRaises(ValueError):
+                check()
+
+    def test_compare_retained_masks_even_for_unqualified_dealers(self):
+        from testnet12_tb1_isolated_publication import check_retained_round
+        end = dict(transcriptRoot='12'*64, anchor='34'*64)
+        report = dict(roundRef='44'*64, readyCut='55'*64,
+                      dealers=[dict(readyHolders=list(range(n)), vssEnd=end) for n in (4,3,3,1)])
+        expected = dict(round=report['roundRef'], cut=report['readyCut'], holderMasks=[15,7,7,1],
+                        ends=[[end['transcriptRoot'], end['anchor']]]*4)
+        check_retained_round(expected, report)
+        for changes in [dict(holderMasks=[15,7,7,0]), dict(cut='56'*64), dict(ends=[None]*4)]:
+            with self.assertRaises(ValueError):
+                check_retained_round(dict(expected, **changes), report)

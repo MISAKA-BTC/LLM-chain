@@ -1,0 +1,125 @@
+{
+  "afterRestartVerified": true,
+  "assignment": "3698ca66fb522e0656153605b3786ffa36acf066e77ffa34fefc402479ad9614ea6cde0a5631c4c8b8d6e7d90c31b6a65affeb954ab53f24f81200ebae4d1d89",
+  "binaryCommit": "84612a6d45804ce7101e86e3b0b8fd44bbb4e6f5",
+  "checks": [
+    62,
+    31,
+    14,
+    67,
+    179
+  ],
+  "checksCommit": "2dffcb83228822955f5806155ee4ea199563d5ef",
+  "feesSompi": 4608000,
+  "fourGenerations": false,
+  "genesis": "9f606471669e568dfa469f85e925c35a8af3c6d6e51ffcc3492e3343ec38e1bc7266673897d41241254bd072e7844eba5763715e54edf6fbb4abdf133558920b",
+  "network": "devnet-1",
+  "observations": {
+    "330": {
+      "block": "e24436b13d7092b074f9753649069f253a3f04e0768377d11428ba79e3403980053de3a3904c296a42bf8f3e86da78c54a4722446ad8a1072eb3f3f00f0dcbf7",
+      "daa": 164
+    },
+    "394": {
+      "block": "34005cd44420a43c04a032950db274486228631798515492c06a345edcbac384730dc5712cbfc4c165235e9103c04fb549a70e09bd54c866bf32fafea1b73a3d",
+      "daa": 196
+    },
+    "418": {
+      "block": "35c68d0a5e0500588747c4ad0362ff9f9ba7bdf6e50cfee256cc457ee1b5b59a52161b4dd616c5a02c29ca5564a25731208341e428577e7435529b97df278fa3",
+      "daa": 208
+    },
+    "442": {
+      "block": "e48a0c4dacda676067c9ae60ff768000b14ae845af7d90d568f5521ed62e41b6b48ff541c0ff393d8a15ebc2aed5ec3939b85a74b246e211a1a974a7a014fbf7",
+      "daa": 220
+    },
+    "466": {
+      "block": "f8cc319ed893305ce87eebb463e63903565dc8172cc441cbba4e358c94615290bc69f28ea1e6fba9fc6a97c97e8046e8579993e743e46e95e5c490d7dc9e69fd",
+      "daa": 232
+    }
+  },
+  "peers": 4,
+  "publicObservation": {
+    "peers": 4,
+    "pendingPromotionDaa": 33520,
+    "point": {
+      "block": "409b6f34aa8dab1532e8f01c2e926646c9152e4140d6a9abd2f76588b752f973f495c60d382f609b26b571b2057ab5470611a4cc60d4faabfb3c0884995f97d5",
+      "blue": 132439,
+      "daa": 32823,
+      "nowDaa": 32824,
+      "palwCommitment": "5fde9c9eafc5e120e545b6d5c51964b5eddd384c806123cc0c17330364c9c94a378e617cd154961d0b4bdba535a07808c6b01f54deb0892264e2b25f23984309",
+      "parent": "37a7daf772fa516b255fe0fd1ff7d628296296123dfdb9b51b45b25f0f5e88eed65ccd5e2c16f27ec026c1a7e587d06778a0c711530aed2dbb9f8eb97deeae40",
+      "utxoCommitment": "b7ddbe716888a334c38b9faa63b14b6f58410ea02a87d6352ba0fb6b645ff2fb359a732e13f3402541141ccedc35b7968188497be72a6d8e8bc3312563cb7367",
+      "virtualDaa": 32823
+    },
+    "preparation": "absent",
+    "recovery": "absent",
+    "signed": false,
+    "smolAuthorized": true,
+    "submitted": false
+  },
+  "readyBlocks": [
+    {
+      "block": "aee60ccf4b4d01eba1c596409b9f8a9e535caa7846a2df749c07697b93aad515ae2a7bc3bf4f3c39059119646de42ea2cbb098f70b4641d54827e1d469e4f058",
+      "blue": 443,
+      "daa": 221,
+      "txids": [
+        "18a06bef895312d343400b29daf2d4d62bf81823a360f80d279545399c559bb8f1e8b4307837812372c49af2e295758164bc58d8a9b2d8510b8efd1e6a4149ce",
+        "54299e73fef46e2269fb76fb63c56deeca254c138fe0876ae47158f6f24e871b3bc57fe634d1d7f7192d8a5ea4054ed15d56719f522184e2ca64ef8ecb75b135",
+        "a87d5f9b2537a92f2ac565a4f5a6348abedf3bd6c7f078efef9c9c3b66f6da41497436fcd7fae27433330ccd5f610b84589e77a965062109d1521a984a782dde",
+        "f2c52376424fcf467136bf09e577b45b9e1ff18421570420e9665193c8810fa8a7b21adfed1030940686363935b34bd17c51344f4e9c86fc85755ae414b32328"
+      ]
+    },
+    {
+      "block": "66593e85cf77535686418a61cc20bc86600ab3561b934b7627f051e004918c558f036af4dcbe6e835194509c43f8db0cedecaf53f7f75ba8f3068d035d1f9f65",
+      "blue": 444,
+      "daa": 221,
+      "txids": [
+        "4b8fc4961cfd657e27ab9e645510fd0a38989bf0ea55dbedf9a00ba1adbe6e04ff5d0313e27a40dc7cffc2c0e8017250d92d587e41995ede820173b4e3b9b238",
+        "9433a219188f24031ab1ebc73c285eadea110842820639298bd892ee1cd269af48dd6611b90069054b61ab0a8f10fb9519ce3b653412b3e0f4238d6f994f6a1e",
+        "ad629881a4dff81dadda45eae90f8eb0dffb52004694aff968a2d5f6ebb412bba2b8f82cb0b198ceb314f4e0b57bbbd0f0abad02e17911887ac1b810aa8ec618",
+        "c5bbeaa35bfdd2b9783e9ab4049086f58f60a55288157066fca40a63e66e7d86f108086507efa74a67b6712caa78b2cfd6c1556b09d4d7b4872094c5a0c12a66"
+      ]
+    },
+    {
+      "block": "0f515a2053c75ecde08096fdcd6975a4e6f6fb1e5d7cc7a7814783c44e943ef42f7d22220fd809d36552d941811a09fdceb206086e017db51130e488e41c3446",
+      "blue": 445,
+      "daa": 222,
+      "txids": [
+        "295b3d36882fba64e392c615ce852d28904fd45bad74c1001e84b7fb3020a6f3874fcb2b1ea50302a3c290a889c3b5fedcd14cdfe81bc89de505fc438ce16999",
+        "8ed5b70df1894167ca04f093eb1caeaaba41faec76b1a65410c342ed046b7ea04baf57c36bafe5ae97ea2d7190baf1579e2d5d6e6717ce0f1db76094817963d5",
+        "a6d7e34152518d39b636c3b5f7c8d775d19a354d8af7903f083c4d76de247a60a24b5b8b8a1f52d0c6847d23272213e0f442cb1a9f80ad1cbea537654c366f02",
+        "dc9667d4aea80ac1b5538622c69982fb807a5f0c690774821a129e1b6093a2e4d34f8a6309ef707a2be80e8be2581ba391de542ea1737ab4abc348762fd4fdbc"
+      ]
+    },
+    {
+      "block": "6c4f5ba91d17e80e6d76debec08580de6b7e63ea58bd18d811cf99d807e6bb4990b27a42b2884df279792499061a8d6a16ceaf30690640280f2d35baedee2d3d",
+      "blue": 446,
+      "daa": 222,
+      "txids": [
+        "2b5bf4679ab2ae2ffa3d0a71e95770f54ecc563767c7ed525ad959c4eef54708281c039ea47791449a20991e8704cf113b9e118029ce784fb9c3d7a35e93a517",
+        "6cb93849394975cd91eaff2e27ec6a32de9538f10d060d5a0e389aa0428866e7592d308e645ace2f720b8f8d31336789a9bd4f57fbda27beb538063da2da3c97",
+        "c6f6e34590cb778f682e15c4774dccff368e8f5c9d38bcc1bfcd6946a16f1d1c58d02855df8b2ad570ccce9932dc225174574f34da99d4a28ffd043699666685",
+        "dc6248c507dc2a9e294501d08b65a99951854211003597b010b02b92dd502a8f19cdebb540ca52d33643b0a51c53c86c60872dc5269b7b71e8e9d35bf2c684bc"
+      ]
+    }
+  ],
+  "readyViewSha256": "6a56e5a5eb3e0966cbbd9b8b0fdc586e06489e9bdce3f0c8e5d4fb86577a1def",
+  "residentConfirmedChangeReused": true,
+  "selectedReady": {
+    "dealerQuorumMet": true,
+    "jointPreparationConfirmed": false,
+    "purpose": "PANEL",
+    "qualifiedDealers": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "readyHolders": [
+      4,
+      4,
+      4,
+      4
+    ]
+  },
+  "unattendedQualification": false
+}
