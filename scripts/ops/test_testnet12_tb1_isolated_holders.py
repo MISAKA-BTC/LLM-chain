@@ -427,3 +427,40 @@ class ReservedFloatTest(TestCase):
                              ('consensus_params', '00'*32), ('payer', '00'*64)]:
             with self.assertRaises(ValueError):
                 h.inspect_reserved_float(self.installed, dict(self.policy, **{field:value}), [self.res], [self.change], [self.after], 201)
+
+    def role_inputs(self):
+        seats, journals, rows = [], {}, []
+        for i in (3, 2, 1, 0):
+            point = dict(self.root, index=41+i)
+            seats.append(dict(transactionId=point['transactionId'], index=i))
+            journals[i] = (dict(self.policy, authorized_sources=[point]), [], [])
+            rows.append(dict(self.before, outpoint=point))
+        return seats, journals, rows
+
+    def test_role_ready_bound_follows_reservations_in_selected_order(self):
+        seats, journals, rows = self.role_inputs()
+
+        def inspect():
+            return h.role_ready_funding_bound(self.installed, seats, journals, rows, 201)
+
+        self.assertEqual(inspect()['newActionsUpperBound'], [4]*4)
+        journals[0] = (self.policy, [self.res], [self.change])
+        self.assertEqual(inspect()['newActionsUpperBound'], [4, 4, 4, 0])
+        self.assertFalse(inspect()['insufficientForFreshRoleReady'])
+        journals[1][0]['expires_daa'] = 201
+        self.assertTrue(inspect()['insufficientForFreshRoleReady'])
+        rows[-1] = self.after
+        self.assertEqual(inspect()['newActionsUpperBound'], [4, 4, 0, 3])
+        self.assertFalse(inspect()['insufficientForFreshRoleReady'])
+        journals[2][0]['maximum_actions'] = 2
+        self.assertEqual(inspect()['usableReadyUpperBound'], 8)
+        self.assertTrue(inspect()['insufficientForFreshRoleReady'])
+
+    def test_role_ready_bound_rejects_missing_swapped_or_duplicate_seats(self):
+        seats, journals, rows = self.role_inputs()
+        for roster, book in [(seats, {i:journals[i] for i in range(3)}),
+                             (seats, {**journals, 0:journals[1], 1:journals[0]}),
+                             (seats[:3]+seats[:1], journals),
+                             (seats[:3]+[dict(seats[3], transactionId='03'*64)], journals)]:
+            with self.assertRaises(ValueError):
+                h.role_ready_funding_bound(self.installed, roster, book, rows, 201)

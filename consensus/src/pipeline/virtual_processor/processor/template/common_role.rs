@@ -15,13 +15,14 @@ enum PaidAction {
     Initial,
     Binding(Hash64, u8),
     Joint(Hash64),
+    ShortFreeze(Hash64),
 }
 
 impl PaidAction {
     fn history_allows(self, unpaid_joint: Option<Hash64>) -> bool {
         match self {
             Self::Joint(id) => unpaid_joint == Some(id),
-            Self::Binding(..) | Self::Initial => true,
+            Self::Binding(..) | Self::Initial | Self::ShortFreeze(_) => true,
         }
     }
 
@@ -32,6 +33,7 @@ impl PaidAction {
                 parent.tb1_common_key_point(assignment, seat)?.is_none() && parent.tb1_common_duty_keys(assignment, seat)?.is_none()
             }
             Self::Joint(assignment) => parent.tb1_common_joint_ready(assignment)?.is_none(),
+            Self::ShortFreeze(round) => parent.tb1_short_freeze(round)?.is_none(),
         })
     }
 }
@@ -91,6 +93,18 @@ impl RoleSelection {
             let Ok(id) = id.try_into() else { return true };
             return !unused(PaidAction::Joint(Hash64::from_bytes(id)));
         }
+        if let Some(body) = payload.strip_prefix(short_freeze::TAG) {
+            // ShortFreeze::message encodes network, ruleset, assignment and
+            // purpose before the round. The fee input and the three votes may
+            // differ. Only the round keys the selected certificate receipt.
+            if payload.len() != short_freeze::CERTIFICATE_BYTES {
+                return true;
+            }
+            let Some((round, _)) = body.get(3 * 64 + 1..).and_then(|tail| tail.split_first_chunk::<64>()) else {
+                return true;
+            };
+            return !unused(PaidAction::ShortFreeze(Hash64::from_bytes(*round)));
+        }
         if payload.starts_with(common_rebootstrap::TAG) || payload.starts_with(common_rebootstrap::KEY_BOUND_TAG) {
             return !unused(PaidAction::Initial);
         }
@@ -140,6 +154,36 @@ mod tests {
         let mut ordinary = first;
         ordinary.subnetwork_id = SUBNETWORK_ID_NATIVE;
         assert!(!selection.deferred_at(&ordinary, None, None));
+    }
+
+    #[test]
+    fn short_freeze_receipt_follows_round_across_payers_vote_sets_and_refill() {
+        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+        let selection = RoleSelection::new(true);
+        let hash = |n| Hash64::from_bytes([n; 64]);
+        for purpose in RecoveryPurpose::ORDERED {
+            let statement = short_freeze::ShortFreeze {
+                network: hash(1),
+                ruleset: hash(2),
+                assignment: hash(3),
+                purpose,
+                round: hash(4 + purpose.ordinal() as u8),
+                close: hash(7),
+                freeze_id: hash(8),
+            };
+            for payer in [1, 2] {
+                let mut payload = [short_freeze::TAG.as_slice(), &statement.message()].concat();
+                payload.resize(short_freeze::CERTIFICATE_BYTES, payer);
+                let tx = carrier(&payload, payer.into());
+                assert!(selection.defer_paid(&tx, |a| a != PaidAction::ShortFreeze(statement.round)));
+                assert!(!selection.defer_paid(&tx, |a| a != PaidAction::ShortFreeze(statement.close)));
+                assert!(selection.deferred_at(&tx, None, None));
+                assert!(!RoleSelection::new(false).deferred_at(&tx, None, None));
+                assert!(!selection.has_exclusive());
+                payload.pop();
+                assert!(selection.defer_paid(&carrier(&payload, 0), |_| panic!("truncated certificate")));
+            }
+        }
     }
 
     #[test]

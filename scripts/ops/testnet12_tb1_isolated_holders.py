@@ -520,3 +520,37 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
     require(len(live) == 1, 'ambiguous or missing selected payer output')
     return dict(bond=root['index']-41, reservations=len(actions), reservedFeesSompi=fees,
                 selectedInputReserved=live[0] != point, selectedDepth=list(points).index(live[0]))
+
+
+def role_ready_funding_bound(installed, seats, journals, selected_utxos, virtual_daa):
+    """Optimistic limit before any ROLE Ready reservations, for v4 single-source seats.
+
+    Use the verified four duty/payer bindings and one pinned UTXO index. A
+    journal is (policy, reservations, changes) in native order. A prior signed
+    spend blocks its input even after a reorg. Assume immediate confirmation
+    and ignore future competition, fees and transport when bounding new work.
+    This never authorizes payment or establishes that Ready will succeed.
+    """
+    now = tb.uint(virtual_daa)
+    bonds = [tb.uint(s['index']) for s in seats]
+    require(len(bonds) == len(set(bonds)) == 4 and all(i < 8 for i in bonds)
+            and all(s['transactionId'] == installed['premineTxid'] for s in seats)
+            and all(type(k) is int for k in journals) and set(bonds) == set(journals),
+            'different or missing isolated ROLE seats')
+    capacities = []
+    for bond in bonds:
+        policy, reservations, changes = journals[bond]
+        report = inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, now)
+        require(report['bond'] == bond, 'payer journal belongs to another bond')
+        # Last payment may consume an output without authorizing another change.
+        room = min(policy['maximum_actions'], 1 + policy['confirmed_change']['maximum_depth'],
+                   1 + policy['confirmed_change']['maximum_outputs']) - report['reservations']
+        if (report['selectedInputReserved'] or not policy['not_before_daa'] <= now < policy['expires_daa']
+                or report['reservedFeesSompi'] >= policy['maximum_total_fees_sompi']):
+            room = 0
+        capacities.append(room)
+    # Each of three qualified dealers needs three different seats. A seat
+    # cannot supply a second signature for the same dealer.
+    bound = sum(min(3, room) for room in capacities)
+    return dict(bonds=bonds, newActionsUpperBound=capacities, usableReadyUpperBound=bound,
+                requiredReady=9, insufficientForFreshRoleReady=bound < 9)
