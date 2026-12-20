@@ -128,3 +128,24 @@ uv run --offline --no-project --with 'cryptography>=47' python3 scripts/ops/test
 - `cargo test --locked --offline -p misaka-palw-remote --lib`。coreの試験時最適化0、debug情報・incrementalなし、2ジョブ、試験1スレッド、64 MiBスタック。ビルド3分03秒、試験12.66秒、317合格・失敗0・既定除外4、終了0。前回単体で確認した短期投票3件を含む。除外はL2とSmolのベンチマーク、モデル取得2件。実ノード間の投票・署名・復元は別検査。
 - 運用側741件、TB1ドリル73件、各終了0。既存の合格数とは合算しない。再起動時の公開照会は旧初回義務を復活させない。合意コード・配布物と公開4台の設定はこの差分で変更していない。
 - 必須残件は予定時刻に依存しない4席の自動引継ぎ、別保管先の所有者による正規の認証、実際の委任と費用・保管、隔離台帳での4世代、全台再起動・再編・DB復元・IBD、資産保存・二重支出防止。公開用の規則・数値確定後に統合版を固定しLinuxビルドを集約。独立Fenceは計画時の正規selected DAA＋100が基準。初回復旧・有償Job・同一ClaimのG14 Finalは公開未成立。
+
+## 隔離genesisでの世代規則読込
+
+12月20日、Rust `82f71f332e`。[専用genesisとRust検査の識別子](../evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-generation-1220.json)。公開RC3のMAD2初回発効はDevnetには存在しない。隔離用の入力は `private-integration-config` のpaid devnet-1、独立したgenesis、通常の段階容量表、資金付き共通復旧の規則、固有の前版params・scheduleが一致する場合に限る。既設の規則は上書きできない。公開Testnet12の認可条件は変更していない。
+
+1. `mac_paid_devnet_genesis.prepare` で独立した4席の鍵・8担保・SmolLM2用のMSKPDV02 manifestを作成。12月17日の隔離承認の範囲で、準備のみを実施した。実ノードの起動・支払・投票なし。旧バイナリのgenesis読取で得た前版IDを新しいRust実装でも独立に照合した。
+2. `misaka-rfc12-private-node --print-paid-devnet-genesis devnet-1 MANIFEST SHA256 ECONOMICS` のJSONを使う。公開の初回復旧計画、資金、署名用suiteを取り込まない。比較資料の `trials.early` から相対日程だけを使用した。下記の141は隔離検査点。公開Fenceの予定値にはしない。
+3. `--tb1-generation-rules ABSOLUTE_JSON SHA256` は隔離専用ノードのgenesis照会または起動時、paid-devnet CLIの同一manifest指定時に渡す。導入前後の照会には同じビルドを用いる。導入後のJSONを下記コマンドに `--installed AFTER_JSON` として追加すると、規則本体、規則ID、ファイルのSHA256、params・schedule以外の設定が不変であることを確認する。
+
+```sh
+uv run --offline --no-project --with 'cryptography>=47' python3 scripts/ops/testnet12_tb1_isolated_rules.py \
+  --summary "$private_dir/before.json" --manifest-sha256 "$manifest_sha256" \
+  --trial "$private_dir/early.json" --activation-daa 141 --out "$private_dir/generation.json"
+```
+
+4. `TB1_TEST_MANIFEST`、`TB1_TEST_MANIFEST_SHA256`、`TB1_TEST_ECONOMICS`、`TB1_TEST_RULES`、`TB1_TEST_RULES_SHA256` を同じ資料の絶対パスと対応するSHA256に設定する。RustとPythonで規則IDを照合した。検査時のRust入力とソート済みJSONはキー順が違い、ファイルSHA256も異なる。入力ファイル固有のSHA256を指定する。試験は `cargo test --locked --offline -p kaspa-consensus-core --lib --features evm,private-integration-config -- palw_tb1::common_role::handover::generation:: --include-ignored --test-threads=1`。Macでは既存キャッシュ、core試験最適化0、スタック64 MiB、ビルド同時数2で実施した。
+5. 世代規則6件、他のTB1・MAD2・関連互換187件、個別の負荷計測3件を同じバイナリで実行。すべて終了0。最適化0の測定値を公開性能の根拠に使わない。旧profileの拒否、発効点前後のfork ID、異なる親設定、二重導入拒否、同じmanifestからの再構成を検査した。
+
+6. 同一ソースで `cargo check --locked --offline -p kaspad -p misaka-cli --features kaspad/evm,kaspad/private-integration-clock,misaka-cli/paid-devnet --bin misaka-rfc12-private-node --bin misaka` は2分20秒、警告あり、終了0。Pythonの隔離規則2件を含む関連20件が合格。CLI・ノード実行ファイルの新規リンク、実起動は未実施。
+
+この確認は設定の再構成まで。実DBの復元・再編・IBDではない。常駐Holderの公開用委任v3は公開genesisを要求し、既存の隔離用v2はrolling Court v7限定。MSKPDV02で自動費用委任から運転するには、公開用委任と混用しない隔離用の接続が必要。Bond 6の別保管、実際の4世代、G14・Final・資産検査も残る。公開用署名・発効なし。
