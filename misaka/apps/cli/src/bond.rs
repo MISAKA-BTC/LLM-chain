@@ -714,11 +714,11 @@ pub(crate) fn capability_carrier(
 
 use kaspa_consensus_core::palw_bond_budget_v1::preflight::{self, Assignment, Report, Request as CapitalRequest};
 
-pub(crate) async fn capital_vector(
+async fn capital_report(
     node: &NodeView,
     sink: kaspa_consensus_core::Hash64,
     request: &CapitalRequest,
-) -> Result<Assignment, CliError> {
+) -> Result<Report, CliError> {
     let err = |reason: String| CliError::generic(reason);
     let key = serde_json::to_string(request).map_err(|e|err(e.to_string()))?;
     if key.len() > preflight::REQUEST_BYTES { return Err(CliError::generic("capital request too large")); }
@@ -733,7 +733,40 @@ pub(crate) async fn capital_vector(
     if report.candidate_daa != response.now_daa || node.client.get_sink().await.map_err(|e|err(e.to_string()))?.sink != sink {
         return Err(CliError::generic("capital projection moved before signature"));
     }
-    report.checked_vector(request, sink).map_err(CliError::generic)
+    let PalwConsensusMode::ConsensusV2(bundle) = &node.params.palw_consensus_mode else {
+        return Err(CliError::generic("missing PALW V2"));
+    };
+    let policy = bundle.state.bond_budget().and_then(|m| m.allocation_at(response.now_daa))
+        .ok_or_else(|| CliError::generic("allocation policy inactive"))?;
+    if report.tip_block != sink || &report.request != request || policy.version != report.policy_version
+        || preflight::policy_digest(policy).map_err(CliError::generic)? != report.policy_digest {
+        return Err(CliError::generic("capital projection tip, intent or profile mismatch"));
+    }
+    Ok(report)
+}
+
+pub(crate) async fn capital_vector(
+    node: &NodeView, sink: kaspa_consensus_core::Hash64, request: &CapitalRequest,
+) -> Result<Assignment, CliError> {
+    capital_report(node, sink, request).await?.checked_vector(request, sink).map_err(CliError::generic)
+}
+
+fn read_capital_input<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T, CliError> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| CliError::generic(e.to_string()))?;
+    let mut bytes = Vec::new();
+    file.take(preflight::REQUEST_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| CliError::generic(e.to_string()))?;
+    if bytes.len() > preflight::REQUEST_BYTES { return Err(CliError::generic("capital input too large")); }
+    serde_json::from_slice(&bytes).map_err(|e|CliError::generic(e.to_string()))
+}
+
+pub async fn preview_capital(ctx: &Ctx, path: &std::path::Path) -> CliResult {
+    let request = read_capital_input(path)?;
+    let node = connect(ctx).await?;
+    let sink = node.client.get_sink().await.map_err(|e| CliError::generic(e.to_string()))?.sink;
+    let report = capital_report(&node, sink, &request).await?;
+    println!("{}", serde_json::to_string(&report).map_err(|e|CliError::generic(e.to_string()))?);
+    Ok(())
 }
 
 /// Export sequence one only. A later assignment replaces the entire allocation vector.
@@ -780,23 +813,16 @@ pub async fn assign_capital(
         || row["fence"]["allocationEpoch"].as_u64().is_none() {
         return Err(CliError::generic("first assignment requires a stable tip, active allocation policy and active unassigned bond"));
     }
+    let targets = continuity.map(read_capital_input).transpose()?.unwrap_or_default();
+    let request = CapitalRequest { bond, primary:class, amount_sompi:amount, sequence:1, continuity:targets };
+    let assignments = capital_vector(&node, sink, &request).await?;
     let key = ks.load_key()?;
     if !facts.bond_registered_pubkey.eq_ignore_ascii_case(&faster_hex::hex_string(key.public_key())) {
         return Err(CliError::generic("the signing key does not own the selected bond"));
     }
-    let targets = match continuity {
-        Some(path) => {
-            let file = std::fs::File::open(path).map_err(|e|error(e.to_string()))?;
-            let mut bytes = Vec::new();
-            use std::io::Read;
-            file.take(preflight::REQUEST_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e|error(e.to_string()))?;
-            if bytes.len() > preflight::REQUEST_BYTES { return Err(CliError::generic("continuity file too large")); }
-            serde_json::from_slice(&bytes).map_err(|e|error(e.to_string()))?
-        }
-        None => vec![],
-    };
-    let request = CapitalRequest { bond, primary:class, amount_sompi:amount, sequence:1, continuity:targets };
-    let assignments = capital_vector(&node, sink, &request).await?;
+    if node.client.get_sink().await.map_err(|e| error(e.to_string()))?.sink != sink {
+        return Err(CliError::generic("selected tip changed while opening bond key"));
+    }
     let message = palw_capital_assignment_message_v1(network_domain(&node), &bond, &assignments, 1);
     let signature = key.sign_with_context(message.as_byte_slice(), PALW_CAPITAL_ASSIGNMENT_MLDSA87_CONTEXT_V1).to_vec();
     let object = PalwConsensusObjectV2::BondCapitalAssignedV1 { bond, assignments: assignments.clone(), sequence: 1, signature };

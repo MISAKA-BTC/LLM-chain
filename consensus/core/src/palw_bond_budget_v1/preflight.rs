@@ -129,6 +129,9 @@ pub struct Snapshot {
     pub daa: u64,
     pub epoch: u64,
     pub accrued_sompi: u64,
+    /// Aggregate current-epoch reward headroom, excluding user escrow.
+    /// This is not a grant against a particular producer's bond window.
+    pub epoch_room: Option<Room>,
     pub sum_weight: String,
     pub bootstrap: bool,
     pub models: Vec<Model>,
@@ -141,6 +144,9 @@ pub struct Scenario {
     pub first_positive_daa: Option<u64>,
     pub promotion_daa: u64,
     pub observations: Vec<Snapshot>,
+    /// Still in bootstrap after promotion. Even the first denominator
+    /// cannot be predicted from these observations.
+    pub unresolved_bootstrap: bool,
     pub hold: bool,
 }
 
@@ -166,6 +172,7 @@ impl Report {
         let selected = if split { self.replanned.as_ref().ok_or("capital continuity hold")? } else { &self.original };
         let v = request.vector(split)?;
         if selected.hold
+            || selected.unresolved_bootstrap
             || selected.assignments != v
             || selected.observations.is_empty()
             || !selected.observations.iter().any(|s| s.daa == selected.promotion_daa)
@@ -236,7 +243,34 @@ impl Projection<'_> {
                 holds_continuity,
             });
         }
-        Ok(Snapshot { daa, epoch: e.index, accrued_sompi: e.accrued_sompi, sum_weight: e.sum_a.to_string(), bootstrap, models })
+        let epoch_room = if bootstrap {
+            None
+        } else {
+            let reserved = b
+                .models
+                .values()
+                .filter(|r| r.epoch == e.index && !PalwBondBudgetStateV1::is_allocation_aux_row_v1(r))
+                .try_fold(0u64, |n, r| n.checked_add(r.reserved_sompi))
+                .ok_or("epoch reservation overflow")?;
+            let ask = self
+                .request
+                .continuity
+                .iter()
+                .filter(|t| !t.user_escrow)
+                .try_fold(0u64, |n, t| n.checked_add(t.reward_sompi))
+                .ok_or("total demand overflow")?;
+            let one = PalwAllocationWeightV1::from_u64(1);
+            Some(room(e.accrued_sompi, one, one, reserved, ask))
+        };
+        Ok(Snapshot {
+            daa,
+            epoch_room,
+            epoch: e.index,
+            accrued_sompi: e.accrued_sompi,
+            sum_weight: e.sum_a.to_string(),
+            bootstrap,
+            models,
+        })
     }
 
     fn simulate(&self, base: &PalwBondBudgetStateV1, now: u64, assignments: Assignment) -> Result<Scenario, &'static str> {
@@ -299,9 +333,17 @@ impl Projection<'_> {
             }
             daa = next;
         }
-        let hold = observations.iter().any(|s| s.models.iter().any(|m| m.holds_continuity));
-        Ok(Scenario { assignments, first_positive_daa, promotion_daa: daa, observations, hold })
+        let unresolved_bootstrap = b.allocation_bootstrapping_v1();
+        let hold = unresolved_bootstrap
+            || observations
+                .iter()
+                .any(|s| s.epoch_room.as_ref().is_some_and(|r| r.shortage != 0) || s.models.iter().any(|m| m.holds_continuity));
+        Ok(Scenario { assignments, first_positive_daa, promotion_daa: daa, observations, unresolved_bootstrap, hold })
     }
+}
+
+pub fn policy_digest(policy: &PalwModelAllocationPolicyV1) -> Result<Hash64, &'static str> {
+    Ok(keyed64(b"MISAKA/capital-preview/v1", &[&borsh::to_vec(policy).map_err(|_| "allocation encoding")?]))
 }
 
 pub fn inspect(
@@ -351,7 +393,7 @@ pub fn inspect(
         tip_block: tip.block,
         candidate_daa: now,
         policy_version: policy.version,
-        policy_digest: keyed64(b"MISAKA/capital-preview/v1", &[&borsh::to_vec(policy).map_err(|_| "allocation encoding")?]),
+        policy_digest: policy_digest(policy)?,
         current: projection.snapshot(budget, tip.daa_score)?,
         original,
         replanned,
@@ -504,6 +546,16 @@ mod tests {
         assert!(req.vector(true).is_err());
     }
     #[test]
+    fn tiny_allocations_are_conditional_and_never_auto_signed() {
+        let m = mirror();
+        let mut req = owner();
+        req.continuity.clear();
+        req.amount_sompi = 1;
+        let case = project(&m, &req).simulate(&setup(&m), 719, req.vector(false).unwrap()).unwrap();
+        assert!(case.unresolved_bootstrap && case.hold);
+        assert_eq!(case.first_positive_daa, None);
+    }
+    #[test]
     fn reservations_do_not_move_to_new_epoch_or_charge_escrow() {
         let m = mirror();
         let mut req = owner();
@@ -522,6 +574,7 @@ mod tests {
         let case = run(&req);
         let row = case.observations[0].models.iter().find(|r| r.model == h(1)).unwrap();
         assert_eq!(row.reward.as_ref().unwrap().shortage, 2);
+        assert_eq!(case.observations[0].epoch_room.as_ref().unwrap().shortage, 2);
         assert_eq!(row.blocks.as_ref().unwrap().reserved, 123);
         assert!(case.hold);
         assert!(case.observations.last().unwrap().models.iter().all(|r| r.reward.as_ref().unwrap().reserved == 0));

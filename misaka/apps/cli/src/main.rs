@@ -3743,6 +3743,11 @@ enum BondCmd {
         #[arg(long)]
         output_packet: std::path::PathBuf,
     },
+    /// Inspect the selected allocation and owner-approved alternatives without a key.
+    CapitalPreflight {
+        #[arg(long)]
+        request: std::path::PathBuf,
+    },
     /// Sign a bond's first model-capital assignment for a separate lifecycle carrier submission.
     AssignCapital {
         /// Require the owner's separately reviewed block for the sequence-one declaration.
@@ -5759,6 +5764,9 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Bond(BondCmd::FundCapitalAssignment { reviewed, terms, descriptor, object, funding, output_packet }) => Box::pin(async move {
             paid_submission::capital::prepare(ctx, reviewed, &terms, descriptor, &object, &funding, &output_packet).await
+        }),
+        Command::Bond(BondCmd::CapitalPreflight { request }) => Box::pin(async move {
+            bond::preview_capital(ctx, &request).await
         }),
         Command::Bond(BondCmd::AssignCapital { key, bond, class_id, amount_sompi, continuity, out,
             #[cfg(unix)] pinned_block, #[cfg(unix)] pinned_block_file }) => Box::pin(async move {
