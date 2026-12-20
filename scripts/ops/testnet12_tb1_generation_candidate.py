@@ -102,6 +102,27 @@ def plan(identity, activation, anchor, blue, daa, initial, successor, windows, *
                 requiredBindings=binding_plan(report["dutyAssignment"], bindings), storage=storage(MAXIMUM))
 
 
+def preflight(identity, trial, *, indexed):
+    """Replay the isolated S2 clock before Holder preparation, without signing.
+
+    No occupancy or foreign reservations are inferred from this synthetic
+    clock. Observed public branches and the actual acceptance parent still
+    need independent checks. No phase can borrow a different signed opening.
+    """
+    from testnet12_tb1_generation_calendar import mixed_role_delays
+    report = plan(identity, **trial, indexed=indexed)
+    parent = dict(block=trial["anchor"], blue=trial["blue"], daa=trial["daa"])
+    child = dict(parent=parent["block"], blue=tb.uint(parent["blue"]+1), daa=parent["daa"])
+    history = dict(snapshot=dict(parent=parent, child=child, rows={}),
+                   steps=[[1, 0, False], [1, 1, False]])
+    result = mixed_role_delays(history, trial, identity, indexed=indexed)
+    report["isolatedAlternatingClock"] = dict(
+        completedOrigins=result["completedOrigins"], checkedPatterns=len(result["checks"]),
+        fitsBothPhases=result["allPatternsChecked"] and result["completedOrigins"] == [0, 1],
+        nativeAdmissionConfirmed=False, publicTimingConfirmed=False)
+    return report
+
+
 def main():
     import argparse
     from pathlib import Path
@@ -118,7 +139,7 @@ def main():
     tb.fields(trial, "activation anchor blue daa initial successor windows")
     gen.require(tb.uint(trial["activation"]) > stage["activation_daa"], "requires independent Fence")
     indexed = document(raw)["palw_common_duty"].get("common_role_release_v2") is not None
-    raw = canonical(plan(identity, **trial, indexed=indexed))
+    raw = canonical(preflight(identity, trial, indexed=indexed))
     if args.out:
         path = args.out.absolute()
         private_directory(path.parent)

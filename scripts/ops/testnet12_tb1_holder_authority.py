@@ -145,7 +145,7 @@ def main():
     tb.fields(trial, "activation anchor blue daa initial successor windows")
     require(tb.uint(trial["activation"]) > stage["activation_daa"], "requires independent Fence")
     indexed = document(raw)["palw_common_duty"].get("common_role_release_v2") is not None
-    report = candidate.plan(identity, **trial, indexed=indexed)
+    report = candidate.preflight(identity, trial, indexed=indexed)
     inventory = document(args.holders.read_bytes())
     peers = document(args.peers.read_bytes())["peers"]
     copies = {}
@@ -155,7 +155,9 @@ def main():
         for kind, name in DOCS.items():
             with (args.copies/f"bond-{bond}"/name).open("rb") as file:
                 copies[bond][kind] = file.read(local.CONFIGS[name]+1)
-    print(canonical(fleet(args.cli, inventory, peers, copies, identity, report, args.daa)).decode())
+    review = fleet(args.cli, inventory, peers, copies, identity, report, args.daa)
+    review["isolatedAlternatingClock"] = report["isolatedAlternatingClock"]
+    print(canonical(review).decode())
 
 
 if __name__ == "__main__":
