@@ -147,5 +147,70 @@
     "operationsTests": 189,
     "savedObservations": 3,
     "resendAuthorized": false
-  }
+  },
+  "coldReconnect": [
+    {
+      "fromBlue": 293,
+      "blue": 626,
+      "matchingPeers": 4,
+      "observedAfterSeconds": 1.36,
+      "manualBlockRelay": false,
+      "ibdBodiesPerFollower": [
+        [
+          333
+        ],
+        [
+          333
+        ],
+        [
+          333
+        ]
+      ],
+      "matchingUtxos": 30,
+      "receipt": false
+    },
+    {
+      "fromBlue": 293,
+      "blue": 627,
+      "matchingPeers": 4,
+      "observedAfterSeconds": 1.36,
+      "manualBlockRelay": false,
+      "ibdBodiesPerFollower": [
+        [
+          334
+        ],
+        [
+          334
+        ],
+        [
+          334
+        ]
+      ],
+      "matchingUtxos": 30,
+      "receipt": true,
+      "matchesOriginalIndex": true
+    },
+    {
+      "fromBlue": 293,
+      "blue": 630,
+      "matchingPeers": 4,
+      "observedAfterSeconds": 1.34,
+      "manualBlockRelay": false,
+      "ibdBodiesPerFollower": [
+        [
+          338
+        ],
+        [
+          338
+        ],
+        [
+          338
+        ]
+      ],
+      "matchingUtxos": 30,
+      "receipt": false,
+      "matchesOriginalIndex": true,
+      "paymentAccepted": 1
+    }
+  ]
 }
