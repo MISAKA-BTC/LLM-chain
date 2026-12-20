@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import time
 
+from auction_stage import collect_stage
 from auction_round import canonical, verify_capture, verify_pair
 from auction_payments import verify_payments
 from auction_mdc import trial, verify_credit
@@ -92,6 +93,8 @@ def collect(args, pair):
                 require(all(not s.startswith("-") for s in values), "invalid parameter")
                 cmd.extend(["--"+name.replace("_", "-"), *values])
         cmd.extend(["palw", "auction-status"])
+        if isinstance(getattr(args,"stage_model",None),str):
+            return collect_stage(conn,cmd,args,start,identity,pair,committed_snapshot)
         multiple = isinstance(args.order, list)
         if multiple:
             cmd.append("--round")
@@ -147,10 +150,14 @@ def collect(args, pair):
 def compare(rows):
     require(len(rows) == 4 and all(isinstance(r["peer"], str) and r["peer"] for r in rows)
             and len({r["peer"] for r in rows}) == 4, "need four distinct peer IDs")
-    for name in ("order", "position"):
+    staged = any("market" in row for row in rows)
+    if staged:
+        require(all("market" in row for row in rows), "incomplete stage comparison")
+    for name in (("order","position","market","genesis") if staged else ("order", "position")):
         require(len({json.dumps(row[name], sort_keys=True) for row in rows}) == 1,
                 "inconsistent "+name)
-    return {"scope": "one selected order and POSITION only", "observations": rows}
+    scope = "v6 selected stage, named orders and balances" if staged else "one selected order and POSITION only"
+    return {"scope": scope, "observations": rows}
 
 
 def main():
@@ -159,6 +166,7 @@ def main():
     p.add_argument("--peer", type=int, action="append", nargs=2, metavar=("BORSH_PORT","JSON_PORT"), required=True)
     p.add_argument("--order", required=True, action="append")
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--stage-model", help="v6 model ID for phase, named orders and reserved assets at one committed parent")
     mode.add_argument("--capture-open", action="store_true", help="capture every open order before the cutoff")
     mode.add_argument("--verify-close", type=Path, help="compare against the retained --capture-open JSON")
     for flag in ("genesis", "params"):
@@ -173,7 +181,9 @@ def main():
                       help="audit the first selected burn from an isolated, previously empty credit ledger")
     args = p.parse_args()
     require(len(set(map(hash64, args.order))) == len(args.order), "duplicate order ID")
-    if args.verify_payments or args.verify_credit:
+    if args.stage_model:
+        hash64(args.stage_model)
+    elif args.verify_payments or args.verify_credit:
         files = args.verify_payments or args.verify_credit
         args.opening, args.closing = (json.loads(p.read_text()) for p in files)
         if args.verify_credit:

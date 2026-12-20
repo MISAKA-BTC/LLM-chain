@@ -234,3 +234,82 @@ fn same_inputs_banded_auctions_and_sequential_clob() {
     });
     println!("LISTING_CLOB orders={orders} trades={fills} self_stop={prevented} p95_p99_total_ns={metrics:?}");
 }
+
+#[test]
+fn controls_compare_same_arrivals_thin_depth_and_visibility() {
+    // Deterministic fixtures exercise each possible closing slot equally.
+    // The provider below is a test double, never a production randomness input.
+    let mut totals = [[0u64; 10]; 3];
+    for round in 0..120u64 {
+        let market = h(1);
+        let t0 = (round % 40) * ROUND_MS;
+        let clock = Clock::new(market, h(2), 0).unwrap().advance(t0, |_| None).unwrap();
+        let input = reference::history(round, 1);
+        let draw = |b: Boundary| Some(u8::from(u64::from(b.slot) != round % 10));
+        let mut books: [Book; 3] = std::array::from_fn(|_| Book::listing(clock, RULES).unwrap());
+        let mut c = clock;
+        for (i, &(_, id, mut order, cancel)) in input.iter().enumerate() {
+            // Include a burst over the last 150s and single-sided histories.
+            if round % 11 == 0 && order.side == Side::Buy {
+                continue;
+            }
+            order.expires_ms = t0 + ROUND_MS;
+            let now = t0 + if i < 32 { i as u64 * 23000 } else { 750000 + (i as u64 - 32) * 4800 };
+            c = c.advance(now, draw).unwrap();
+            for (arm, book) in books.iter_mut().enumerate() {
+                let accepted = if arm == 0 {
+                    book.admit_timed(now, id, order, Creator::Registered, ROUND_MS)
+                } else {
+                    book.submit_listing(
+                        c,
+                        if arm == 1 { Policy { low: 1, high: 512, ..POLICY } } else { POLICY },
+                        id,
+                        order,
+                        Creator::Registered,
+                    )
+                };
+                if accepted.is_err() {
+                    continue;
+                }
+                totals[arm][0] += 1;
+                if now >= t0 + RANDOM_MS {
+                    totals[arm][1] += 1;
+                }
+                if cancel {
+                    let result = if arm == 0 { book.cancel_owner(id, order.owner) } else { book.cancel_listing(c, id, order.owner) };
+                    if result.is_ok() {
+                        totals[arm][2] += 1;
+                    }
+                }
+            }
+        }
+        let end = t0 + ROUND_MS;
+        let final_clock = c.advance(end, draw).unwrap();
+        for (arm, book) in books.iter().enumerate() {
+            let policy = if arm == 2 { POLICY } else { Policy { low: 1, high: 512, ..POLICY } };
+            let close = book.clear_listing(final_clock, policy, POOL, Creator::Registered, |_, _| true).unwrap();
+            assert_eq!(
+                close,
+                book.reference_band(end, POOL, Creator::Registered, |_, _| true, ROUND_MS, policy.low, policy.high).unwrap()
+            );
+            totals[arm][3] += close.matched;
+            totals[arm][4] += close.pool_lots;
+            totals[arm][5] += u64::from(close.matched != 0);
+            totals[arm][6] += u64::from(close.tick.is_none());
+            totals[arm][7] += book.orders().values().map(|v| v.lots).sum::<u64>();
+            totals[arm][8] += close.fills.values().map(|v| v.lots).sum::<u64>();
+            totals[arm][9] += if arm == 0 { ROUND_MS } else { c.cutoff.unwrap() - t0 };
+            assert_eq!(close.matched * 2 + close.pool_lots, close.fills.values().map(|v| v.lots).sum::<u64>());
+        }
+    }
+    assert!(totals[0][0] > totals[1][0] && totals[1][0] > totals[2][0]);
+    assert_eq!(totals[1][9], 120 * 817500);
+    // No counterparty during continuous trading. Do not sell to the pool.
+    let mut book = Clob::default();
+    let sale = limit(4, Side::Sell, 1, 30);
+    let out = book.submit(RULES, Creator::Registered, 64, h(17), sale, 12, 0, 9, |_| true).unwrap();
+    assert!(out.fills.is_empty());
+    assert_eq!(out.residual.unwrap().held(RULES).unwrap().atoms, 30);
+    assert_eq!(book.expire(0, 13)[0].1.held(RULES).unwrap().atoms, 30);
+    println!("LISTING_CONTROLS accepted late cancelled crossed pool both empty offered filled intake_ms {totals:?}");
+}

@@ -34,7 +34,11 @@ impl PalwChainStateV2 {
                     return Err(bad());
                 }
                 if let Some(book) = &mut auction {
-                    restore_order(book, c, p, id(k)?, row)?;
+                    // A signed expiry before this round's close can never
+                    // execute. Its reservation still exists until settlement.
+                    if row.1.3 >= (u64::from(c.settled) + 1) * ROUND_MS {
+                        restore_order(book, c, p, id(k)?, row)?;
+                    }
                 }
             }
         }

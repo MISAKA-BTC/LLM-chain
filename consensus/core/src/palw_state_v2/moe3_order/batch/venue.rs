@@ -8,6 +8,7 @@ use crate::palw_model_market_v1::moe3::auction::{
     clob::{Clob, Match as TradeRow, Resting},
     listing::{Clock as Listing, Phase, ROUND_MS, ROUNDS},
 };
+mod audit;
 mod codec;
 mod continuous;
 pub(super) use continuous::execute;
@@ -266,7 +267,7 @@ pub(super) fn snapshot(
     if ranks != entries(r, RANK).count() || !reservations::matches(r, &totals) {
         return Err(bad());
     }
-    Ok(())
+    audit::verify(r, p)
 }
 
 // No cache survives a block, rollback, expiry pass or selected-branch change.

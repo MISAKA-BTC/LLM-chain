@@ -52,7 +52,10 @@ pub struct Execution {
     pub self_cancel: bool,
     pub residual: Option<Resting>,
 }
-type Queue = BTreeMap<(u32, u64), Hash64>;
+// At most 256 orders (private listing policy). Worst first so that
+// consuming the best price-time prefix is a single truncate. Only ranking
+// keys and IDs move, never the owner, fees or original reservation records.
+type Queue = Vec<((u32, u64), Hash64)>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Clob {
     live: BTreeMap<Hash64, Resting>,
@@ -73,7 +76,7 @@ impl Clob {
         self.last
     }
     pub fn best(&self) -> (Option<u32>, Option<u32>) {
-        (self.bids.first_key_value().map(|(&(p, _), _)| u32::MAX - p), self.asks.first_key_value().map(|(&(p, _), _)| p))
+        (self.bids.last().map(|&((p, _), _)| u32::MAX - p), self.asks.last().map(|&((p, _), _)| p))
     }
     pub fn restore(rules: Rules, c: Creator, last: u64, rows: impl IntoIterator<Item = (Hash64, Resting)>) -> Result<Self, Refusal> {
         rules.validate()?;
@@ -109,7 +112,9 @@ impl Clob {
     fn insert(&mut self, id: Hash64, r: Resting) {
         let buy = r.order.side == Side::Buy;
         let queue = if buy { &mut self.bids } else { &mut self.asks };
-        queue.insert(r.rank(), id);
+        let rank = r.rank();
+        let pos = queue.partition_point(|(key, _)| *key > rank);
+        queue.insert(pos, (rank, id));
         *self.levels.entry((buy, r.order.tick)).or_default() += r.left;
         self.volume += r.left;
         self.live.insert(id, r);
@@ -118,15 +123,21 @@ impl Clob {
         let r = self.live.remove(&id).expect("live order");
         let buy = r.order.side == Side::Buy;
         let queue = if buy { &mut self.bids } else { &mut self.asks };
-        queue.remove(&r.rank());
-        let k = (buy, r.order.tick);
+        let rank = r.rank();
+        let pos = queue.partition_point(|(key, _)| *key > rank);
+        let removed = queue.remove(pos);
+        debug_assert_eq!(removed, (rank, id));
+        self.decrease(r);
+        r
+    }
+    fn decrease(&mut self, r: Resting) {
+        let k = (r.order.side == Side::Buy, r.order.tick);
         let level = self.levels.get_mut(&k).expect("live price");
         *level -= r.left;
         if *level == 0 {
             self.levels.remove(&k);
         }
         self.volume -= r.left;
-        r
     }
     pub fn cancel(&mut self, id: Hash64, owner: Hash64) -> Result<Resting, Refusal> {
         if !self.live.get(&id).is_some_and(|r| r.order.owner == owner) {
@@ -170,7 +181,7 @@ impl Clob {
         let mut partial = None;
         let mut out = Execution { fills: vec![], released: Assets::default(), self_cancel: false, residual: None };
         let mut remaining_orders = self.live.len();
-        for (&(price, _), &maker) in queue {
+        for &((price, _), maker) in queue.iter().rev() {
             if taker.left == 0 {
                 break;
             }
@@ -227,8 +238,13 @@ impl Clob {
             out.residual = Some(taker);
         }
         let n = out.fills.len() - usize::from(partial.is_some());
-        for fill in &out.fills[..n] {
-            self.remove(fill.maker);
+        if n != 0 {
+            let makers = if buy { &mut self.asks } else { &mut self.bids };
+            makers.truncate(makers.len() - n);
+            for fill in &out.fills[..n] {
+                let r = self.live.remove(&fill.maker).expect("executed maker");
+                self.decrease(r);
+            }
         }
         if let Some(r) = partial {
             let fill = &out.fills[n];

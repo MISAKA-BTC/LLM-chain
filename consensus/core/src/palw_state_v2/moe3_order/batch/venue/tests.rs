@@ -129,6 +129,17 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     assert_eq!(b.state.auction_status(Some(h(55))).unwrap()["order"]["remainingLots"], 1);
     assert_eq!(b.state.auction_status(Some(h(57))).unwrap()["order"]["releasedSompi"], 2000);
     assert_eq!(b.state.moe3_market(model), Some(market));
+    {
+        let mut corrupt = db(&b.state).unwrap().clone();
+        let key = [TRADE, h(55).as_byte_slice(), h(57).as_byte_slice()].concat();
+        assert!(corrupt.aux.remove(&(TABLE, key)).is_some());
+        assert!(check_snapshot(&corrupt, &BTreeSet::new(), None).is_err());
+        let mut corrupt = db(&b.state).unwrap().clone();
+        let mut hst: History = read(&corrupt, HISTORY, h(57)).unwrap().unwrap();
+        hst.1.3 += 1;
+        corrupt.aux.insert((TABLE, index(HISTORY, h(57))), borsh::to_vec(&hst).unwrap());
+        assert!(check_snapshot(&corrupt, &BTreeSet::new(), None).is_err());
+    }
     let mid = b.state.state_root();
     let bytes = borsh::to_vec(&b.entries).unwrap();
     #[cfg(not(target_arch = "wasm32"))]
