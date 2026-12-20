@@ -251,6 +251,11 @@ struct Cli {
         conflicts_with_all = ["palw_drill_genesis_salt", "override_params_file"])]
     paid_devnet_profile: Vec<String>,
 
+    /// Match the private node's pinned Falcon schedule on a fresh paid genesis.
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    #[arg(long, global = true, action = clap::ArgAction::Set, num_args = 2, value_names = ["FILE", "SHA256"], requires = "paid_devnet_profile")]
+    paid_falcon: Vec<String>,
+
     /// Apply the isolated ROLE release contract to the complete paid-devnet profile.
     #[cfg(all(unix, feature = "paid-devnet"))]
     #[arg(long, global = true, action = clap::ArgAction::Set, num_args = 2, value_names = ["FILE", "SHA256"], requires = "paid_devnet_profile")]
@@ -4428,6 +4433,11 @@ async fn run_cli() -> std::process::ExitCode {
         match kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(&network, manifest.as_ref(), pin)
             .and_then(|manifest| manifest.assemble(economics.as_ref()))
             .and_then(|mut params| {
+                if let [path, digest] = cli.paid_falcon.as_slice() {
+                    params.install_paid_falcon(path.as_ref(), digest)?;
+                } else if !cli.paid_falcon.is_empty() {
+                    return Err("expected --paid-falcon FILE SHA256".into());
+                }
                 if let [path, digest] = cli.gc2_isolated_profile.as_slice() {
                     let manifest = kaspa_consensus_core::config::gc2_isolated::load_pinned(path.as_ref(), digest)?;
                     params.install_isolated_gc2_profile(manifest)?;

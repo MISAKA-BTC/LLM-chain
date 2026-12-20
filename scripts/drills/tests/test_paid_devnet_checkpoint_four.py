@@ -59,3 +59,22 @@ class Reopen(unittest.TestCase):
             peer.call.return_value["entries"][-1][path][key] = value
             with self.assertRaises(ValueError):
                 self.read()
+
+
+class FalconProbe(unittest.TestCase):
+    def test_wallet_binds_profile_and_parent(self):
+        trial = dict(activationDaa=41, registerFrom=42, spendFrom=48, generation=4, suite=42,
+                     recoveryGeneration=1, recoverySeats=4, publicDeployment=False)
+        point = dict(genesis="g", params="p", schedule="s", parent="a", block="b",
+                     parentDaa=0, parentStateRoot="r", palwCommitment="c")
+        row = dict(trial, phase="before-pq", genesis="g", paramsId="p", scheduleId="s", selectedParent="a",
+                   committedBy="b", parentDaa=0, root="r", committedRoot="c")
+        def check(rows):
+            probe.check_falcon(dict(falconTrial=trial), point, rows)
+        check([row]*4)
+        for change in (dict(spendFrom=49), dict(selectedParent="b"), dict(committedRoot="r"),
+                       dict(phase="spending"), dict(paramsId="other")):
+            with self.assertRaises(ValueError):
+                check([dict(row, **change)]*4)
+        with self.assertRaises(ValueError):
+            check([row]*3+[dict(row, root="other")])

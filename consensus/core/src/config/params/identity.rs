@@ -2055,6 +2055,11 @@ impl Params {
         let mut h = ConsensusParamsId::new();
         h.write(CONSENSUS_FINGERPRINT_DOMAIN_V1);
         h.write(b"schedule");
+        if let Some(f) = self.evm_pq_launch.and_then(|p| p.falcon) {
+            h.write(b"evm-pq-auth/falcon-padded-512/cuts/v2");
+            h.write(f.register_from.to_le_bytes());
+            h.write(f.spend_from.to_le_bytes());
+        }
         let mut scores = self.clone();
         scores.for_each_fence(&mut |score| h.write(score.to_le_bytes()));
         if let Some(activation) = self.utxo_commitment_v2 {

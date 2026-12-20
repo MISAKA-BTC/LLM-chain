@@ -29,6 +29,11 @@ pub enum Command {
         #[arg(long)]
         out: String,
     },
+    /// Read the authenticated parent and the pinned Falcon boundaries. Does not load a key.
+    Status {
+        #[arg(long)]
+        owner: Option<Hash64>,
+    },
     /// Produce the digest for the existing two management signers.
     Prepare {
         #[arg(long)]
@@ -113,7 +118,7 @@ fn open(path: &std::path::Path) -> Result<WalletKey, CliError> {
 
 impl Command {
     pub async fn run(self, ctx: &Ctx) -> CliResult {
-        let owner = match &self {
+        let requested = match &self {
             Self::Generate { out } => {
                 let key =
                     WalletKey::generate().ok_or_else(|| error("Falcon key generation failed"))?;
@@ -121,16 +126,14 @@ impl Command {
                 println!("{}", faster_hex::hex_string(key.public()));
                 return Ok(());
             }
+            Self::Status { owner } => *owner,
             Self::Prepare { owner, .. }
             | Self::Register { owner, .. }
-            | Self::Call { owner, .. } => *owner,
+            | Self::Call { owner, .. } => Some(*owner),
         };
         let node = wallet::connect(ctx).await?;
-        let schedule = node
-            .params
-            .evm_pq_launch
-            .and_then(|r| r.falcon)
-            .ok_or_else(|| error("no Falcon profile installed"))?;
+        let launch = node.params.evm_pq_launch.ok_or_else(|| error("no PQ profile installed"))?;
+        let schedule = launch.falcon.ok_or_else(|| error("no Falcon profile installed"))?;
         let info = node.client.get_palw_node_status().await.map_err(error)?;
         if info.genesis_hash != schedule.genesis.to_string()
             || info.consensus_params_id != node.params.consensus_params_id().to_string()
@@ -148,6 +151,45 @@ impl Command {
         }
         let pinned = node.client.get_sink().await.map_err(error)?.sink;
         let (view, head) = selected_carriage(&node, pinned).await?;
+        if matches!(&self, Self::Status { .. }) {
+            // The committing header authenticates the parent, not its own post-state.
+            let daa = view.parent_daa;
+            let registry = view.state.kernel_route();
+            if daa >= launch.activation_daa && registry.is_none() {
+                return Err(error("missing selected registry after PQ activation"));
+            }
+            let phase = if daa < launch.activation_daa { "before-pq" }
+                else if daa < schedule.register_from { "before-registration" }
+                else if daa < schedule.spend_from { "registration" }
+                else { "spending" };
+            let mut result = json!({
+                "genesis":schedule.genesis, "paramsId":info.consensus_params_id, "scheduleId":info.consensus_schedule_id,
+                "committedBy":pinned, "selectedParent":view.parent, "parentDaa":daa,
+                "root":view.state_root, "committedRoot":view.committed_root,
+                "activationDaa":launch.activation_daa, "registerFrom":schedule.register_from, "spendFrom":schedule.spend_from,
+                "generation":schedule.generation, "suite":schedule.suite, "phase":phase,
+                "recoveryGeneration":launch.recovery_generation, "recoverySeats":launch.recovery_roster.len(),
+                "registryAvailable":registry.is_some(), "owner":requested,
+            });
+            if let Some(registry) = registry {
+                result["normalActive"] = json!(daa >= launch.activation_daa && registry.pq_normal_active(daa).map_err(error)?);
+                if let Some(owner) = requested {
+                    let address = internal_address(Hash64::from_bytes(registry.header.policy.network_domain), owner);
+                    let account = registry.evm_binding(owner, address, Some(schedule)).map_err(error)?;
+                    result["address"] = json!(faster_hex::hex_string(&address));
+                    result["account"] = json!(account.map(|(a, key)| json!({
+                        "generation":a.generation, "dualRequired":a.require_both_for_spend,
+                        "falcon":key.map(|b| json!({"generation":b.generation, "digest":b.key_digest})),
+                    })));
+                }
+            }
+            if node.client.get_sink().await.map_err(error)?.sink != pinned {
+                return Err(error("selected header changed during Falcon status read"));
+            }
+            println!("{result}");
+            return Ok(());
+        }
+        let owner = requested.ok_or_else(|| error("missing owner"))?;
         let registry = view
             .state
             .kernel_route()
@@ -181,7 +223,7 @@ impl Command {
             Ok(())
         };
         match self {
-            Self::Generate { .. } => unreachable!(),
+            Self::Generate { .. } | Self::Status { .. } => unreachable!(),
             Self::Prepare {
                 public, expires, ..
             } => {
@@ -295,6 +337,10 @@ impl Command {
                     - 4;
                 if submit {
                     use crate::eth::{parse_hex_u128, rpc_call};
+                    if node.params.is_paid_devnet() && !ctx.evm_rpc.strip_prefix("http://")
+                        .is_some_and(|s| crate::node::paid_devnet_rpc_is_loopback(s.strip_suffix('/').unwrap_or(s))) {
+                        return Err(error("isolated Falcon submission requires a numeric loopback EVM RPC"));
+                    }
                     let sender = format!("0x{}", faster_hex::hex_string(&address));
                     if parse_hex_u128(&rpc_call(ctx, "eth_chainId", json!([]))?)?
                         != u128::from(EVM_CHAIN_ID)

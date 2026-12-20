@@ -32,6 +32,7 @@ use kaspad_lib::{
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
 Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NETWORK MANIFEST SHA256 RELEASE_PROFILE
+  --paid-falcon FILE SHA256 pins the PQ account and Falcon schedule from first startup on a fresh paid genesis.
   --gc2-isolated-profile FILE SHA256 retains its independently audited P2 capability.
   --common-role-release-v2 ABSOLUTE_JSON SHA256 installs a genesis-bound ROLE release fence.
   --minimal-gc2-activation ABSOLUTE_JSON SHA256 adds the first explicit native schedule and MinimalGC2 profile.
@@ -234,6 +235,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut params = manifest.assemble(Path::new(economics))?;
         let mut options = options.to_vec();
         let mut isolated = None;
+        let mut falcon_input = None;
         let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
         let mut generation_input: Option<(std::path::PathBuf, String)> = None;
         let mut role_release_input: Option<(std::path::PathBuf, String)> = None;
@@ -241,6 +243,14 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
         let mut index = 0;
         while index < options.len() {
+            if options[index] == "--paid-falcon" {
+                if falcon_input.is_some() || options.len() < index + 3 || !cfg!(feature = "evm") {
+                    return Err("expected one --paid-falcon ABSOLUTE_JSON SHA256 on an EVM build".into());
+                }
+                falcon_input = Some((options[index + 1].clone(), options[index + 2].clone()));
+                options.drain(index..index + 3);
+                continue;
+            }
             if options[index] == "--tb1-generation-rules" {
                 if generation_input.is_some() || options.len() < index + 3 {
                     return Err("expected one --tb1-generation-rules ABSOLUTE_JSON SHA256".into());
@@ -282,6 +292,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 Path::new(&options[index + 1]), &options[index + 2],
             )?);
             options.drain(index..index + 3);
+        }
+        if let Some((path, pin)) = falcon_input {
+            summary["falconTrial"] = params.install_paid_falcon(Path::new(&path), &pin)?;
         }
         if audit_sources.is_some() && isolated.is_none(){return Err("four-DB source inventory requires a pinned GC2 profile".into())}
         if capacity_input.is_some() && isolated.is_none() { return Err("prospective capacity requires its pinned base P2 profile".into()); }

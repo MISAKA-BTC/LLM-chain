@@ -77,12 +77,38 @@ def space(home):
     require(shutil.disk_usage(home).free >= 12 * 2**30 + 80 * 2**20, "low disk, stopping private trial")
 
 
+def falcon_file(home, base, terms):
+    expected = {"activation_daa", "register_from", "spend_from", "generation", "suite",
+                "slh_verify_gas", "recovery_generation", "recovery_roster"}
+    require(set(terms) == expected, "expected exactly the Falcon trial settings and public roster")
+    path = home / "paid-falcon.json"
+    save(path, dict(version=1, genesis=base["genesis"], prior_params_id=base["consensusParamsId"],
+                    prior_schedule_id=base["consensusScheduleId"], **terms))
+    return ["--paid-falcon", str(path), digest(path)]
+
+
+def check_falcon(manifest, point, readings):
+    trial = manifest["falconTrial"]
+    require(len(readings) == 4 and all(row == readings[0] for row in readings), "wallet status differs")
+    row = readings[0]
+    for k in ("activationDaa", "registerFrom", "spendFrom", "generation", "suite", "recoveryGeneration", "recoverySeats"):
+        require(row[k] == trial[k], "Falcon profile mismatch "+k)
+    for key, expected in (("genesis", "genesis"), ("paramsId", "params"), ("scheduleId", "schedule"),
+                          ("committedBy", "block"), ("selectedParent", "parent"), ("parentDaa", "parentDaa"),
+                          ("root", "parentStateRoot"), ("committedRoot", "palwCommitment")):
+        require(row[key] == point[expected], "wrong Falcon header or identity "+key)
+    require(row["phase"] == "before-pq" and point["parentDaa"] < trial["activationDaa"]
+            and trial["publicDeployment"] is False, "not a pre-activation trial")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True, help="new directory outside checkout")
     parser.add_argument("--node", type=Path, required=True, help="misaka-rfc12-private-node")
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--falcon-terms", nargs=2, metavar=("FILE", "SHA256"),
+                        help="opt in to fresh paid Falcon profile and four authenticated wallet status reads")
     parser.add_argument("--port-base", type=int, default=41250)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per startup or convergence wait")
     args = parser.parse_args()
@@ -116,6 +142,22 @@ def main():
     require(manifest["network"] == "devnet-1" and manifest["manifestSha256"] == pin
             and manifest["build"]["privateIntegrationConfig"] is True
             and manifest["build"]["sourceCommit"] == args.commit, "wrong node build or genesis")
+    if args.falcon_terms:
+        source, expected = args.falcon_terms
+        with Path(source).open("rb") as stream:
+            raw = stream.read(16385)
+        require(len(raw) <= 16384 and hashlib.sha256(raw).hexdigest() == expected, "wrong Falcon terms pin")
+        base = manifest
+        profile.extend(falcon_file(home, base, json.loads(raw)))
+        manifest = json.loads(subprocess.check_output([node, "--print-paid-devnet-genesis", *profile],
+                                                      cwd=home, env=env, timeout=args.timeout))
+        trial = manifest["falconTrial"]
+        require(trial["inputSha256"] == profile[-1] and trial["genesis"] == base["genesis"]
+                and trial["priorParamsId"] == base["consensusParamsId"]
+                and trial["priorScheduleId"] == base["consensusScheduleId"]
+                and all(base[k] == manifest[k] for k in ("network","genesis","manifestSha256","utxoCommitment","build"))
+                and all(base[k] != manifest[k] for k in ("consensusParamsId", "consensusScheduleId")),
+                "Falcon trial changed genesis or missed a consensus binding")
     save(home / "inspection.json", dict(manifest=manifest, node=digest(node), cli=digest(cli)))
     key = stores[0] / "keys/treasury.seed"
     address = json.loads(subprocess.check_output(
@@ -199,6 +241,15 @@ def main():
         block = converge(name)
         with ExitStack() as stack:
             rows = checkpoint([stack.enter_context(closing(connect(i))) for i in range(4)], block, manifest, address)
+        if args.falcon_terms:
+            def inspect(i):
+                command = [cli, "--network", "devnet-1", "--output", "json", "--rpc", f"127.0.0.1:{ports[i][2]}",
+                           "--paid-devnet-profile", *profile[1:], "wallet", "falcon", "status"]
+                return json.loads(subprocess.check_output(command, cwd=home, env=env, timeout=args.timeout))
+            with ThreadPoolExecutor(4) as pool:
+                readings = list(pool.map(inspect, range(4)))
+            check_falcon(manifest, rows["checkpoint"], readings)
+            save(home / f"{name}-wallets.json", readings)
         save(home / f"{name}-checkpoint.json", rows)
         return rows
 
