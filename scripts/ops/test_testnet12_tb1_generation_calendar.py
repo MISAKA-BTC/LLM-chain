@@ -169,3 +169,27 @@ class CandidateTests(unittest.TestCase):
             self.assertNotIn("fourGenerationMinIntakeMs", result)
             self.assertFalse(result["accepted"])
             self.assertFalse(result["reservations"]["nativeAdmissionConfirmed"])
+
+    def test_mixed_lag_cannot_pool_distinct_starting_phases(self):
+        history = self.data["histories"]["registration"]
+        trial = self.data["trials"]["early"]
+        args = (history, trial, self.data["identity"])
+        result = cal.mixed_role_delays(*args, indexed=False)
+        self.assertEqual([r["surviving"] for r in result["checks"]], [2, 2, 1, 1, 0])
+        self.assertEqual(result["completedOrigins"], [])
+        self.assertFalse(result["allPatternsChecked"] or result["accepted"])
+        for check in result["checks"]:
+            full = cal.simulate(*args, indexed=False, generations=6, role_result_lag=check["lags"], report_origins=True)
+            phases = set(full["completedOrigins"])
+            self.assertEqual(len(phases), full["outcomes"][-1].get("timingAndSlots", 0))
+            if not any(check["lags"]):
+                common = phases
+            common &= phases
+            self.assertEqual(len(common), check["surviving"])
+
+    def test_reject_incomplete_or_invalid_generation_inputs(self):
+        args = self.data["histories"]["registration"], self.data["trials"]["early"], self.data["identity"]
+        for changes in (dict(role_result_lag=[0]*5), dict(role_result_lag=[0]*5+[True]),
+                        dict(role_result_lag=[0]*5+[-1]), dict(origins=[0, 0]), dict(origins=[-1])):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                cal.simulate(*args, indexed=False, generations=6, **changes)

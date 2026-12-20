@@ -47,14 +47,18 @@ def review(proposal, terms, rules, identity, profile, *, indexed):
                 previewOnly=True, signingAuthorized=False, submitted=False)
 
 
-def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=None, header_deltas_ms=None, generations=6, role_result_lag=0):
+def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=None, header_deltas_ms=None, generations=6, role_result_lag=0,
+           origins=None, report_origins=False):
     """Keep each origin through the requested handovers. Do not try a second edge after a missed cut."""
     rule_id(rules)
+    trace, steps, _ = repeat_scores(rows, service, generations)
+    lags = role_result_lag if isinstance(role_result_lag, list) else [role_result_lag] * generations
+    require(len(lags) == generations and generations > 0 and all(type(x) is int and x >= 0 for x in lags),
+            "invalid per-generation ROLE lag")
     # role_room uses the same relative release floor for the incoming
     # activation bound. Do not project a different first release profile.
     require(min(r["releaseFromDaa"] for r in initial.values()) == rules["daa_after_start"][0][0],
             "different initial release floor")
-    trace, steps, _ = repeat_scores(rows, service, generations)
     require(len(occupied) == len(steps) and all(type(x) is bool for x in occupied)
             and rules["daa_after_start"][2][1] <= service, "wrong occupancy or service")
     margins = []
@@ -70,7 +74,11 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
     rates = {key: stage_rates(profile["phases"][key]) for key in PURPOSES}
     index = {row[1]: i for i, row in enumerate(trace)}
     failures = [Counter() for _ in range(generations)]
-    for origin in range(len(steps)):
+    selected = range(len(steps)) if origins is None else sorted(origins)
+    require(all(type(x) is int and 0 <= x < len(steps) for x in selected) and len(set(selected)) == len(selected),
+            "invalid replay origins")
+    completed = []
+    for origin in selected:
         blue, daa = trace[origin][1:3]
         busy = {j-origin for j in range(origin, len(trace)) if occupied[(j-1) % len(steps)]}
         plan = initial
@@ -86,7 +94,7 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
             role = plan["ROLE"]
             close = index[blue+role["vssAndFreezeBlue"][-1]]
             pub = role_publication(trace, close, daa+role["releaseFromDaa"], daa+role["deadlineExclusiveDaa"],
-                                   {origin+j for j in busy}, role_result_lag)
+                                   {origin+j for j in busy}, lags[g])
             if pub is None:
                 outcome["noRolePublication"] += 1
                 break
@@ -105,7 +113,7 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
                 return min(r["vssAndFreezeBlue"][0] for r in rounds.values())
             stats = Counter()
             status = intake(trace, origin, {}, plan, stats, rates, width, handover=(first(next_plan)-first(plan), service),
-                            generation=g, parent_carriage=False, occupied=busy, local_packets=True, edges=edges, role_result_lag=role_result_lag)
+                            generation=g, parent_carriage=False, occupied=busy, local_packets=True, edges=edges, role_result_lag=lags[g])
             if status != "timingOnly" or not stats["fits_independentMaxima"]:
                 outcome[status if status != "timingOnly" else "insufficientStageSlots"] += 1
                 break
@@ -119,9 +127,13 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
             outcome["timingAndSlots"] += 1
             plan = next_plan
             available.append(edges["intakeRoom"])
-        if len(available) == generations and header_deltas_ms is not None:
-            margins.append(min(available))
+        if len(available) == generations:
+            completed.append(origin)
+            if header_deltas_ms is not None:
+                margins.append(min(available))
     result = dict(phases=len(steps), outcomes=[dict(row) for row in failures], firstCandidateOnly=True, accepted=False)
+    if report_origins or origins is not None:
+        result.update(testedPhases=len(selected), completedOrigins=completed)
     if role_result_lag:
         result["roleResultExtraBlocks"] = role_result_lag
     if header_deltas_ms is not None:

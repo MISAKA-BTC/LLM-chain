@@ -5359,3 +5359,7 @@ S2の同一会期で共同ReadyをBlue 627に収録、628で受理。8台の選�
 - 9116452f16343fec9c6603290ec807ed9092913d、Mac session2/first-core-03、checkout照合成功。core lib SHA256 3ae99d76206119c14609ed13062d80c1c8b9b802b0dfc3e2ca2491fd5114f660、job.log 8a9eff0bd3bedf4f64314cd09d7184e7e0328b3cfd8c0207447de4f717f91d75。対象134件（3除外）、追加269件、33,229観測profileの境界1件が各終了0。初回配賦の競合・原資・逆算・undo/redoを含む。旧市場carriageと隔離世代の2件は対象外。テスト実行物のfull commit文字列未確認、配布用に使わない。
 - running.jsonで4サービスactive、前後PID固定、実行中SHA256 9404b82b9a66935441be6f0829adb6f0311486d1808d5bde588654c0050031b9 で一致。読み取り途中の選択先変更を拒否し、再取得したsession2/first-core-02/1797796574539086000.census.jsonで4台の親・先端47e6f3c3e37fc6ea…、DAA 33,239・Blue 133,280、認可3/7、配賦33,520一致。33,339は診断値。候補の公開適用なし。
 - 残件は公開履歴からの移行・実Job振替と後続枠・DB再読・IBD、TB1後継の期限、G14とFinal、Linux統合配布と公開境界の再計測。既存配備版の一致を候補版の合格に数えない。
+
+### 12月21日　TB1後継の遅延と起点の照合
+
+b292c5fadbに対するPython変更。session2/role-replay-04/mixed-public.json（SHA256 34a626f962b3a8086a4d4b9be50f37ee74c28d8c22d14160ed1cef41ce259e3d）と[再現手順・結果](docs/maintenance/testnet12-final-sessions.md)。旧4世代結果の照合と世代別遅延検査は終了0。TB1 Python236件合格。初代と後継の複合日程でも履歴別に成立起点が変わる。未採択の日程で鍵・原資・復旧権は使用しない。Job入口はplan_attempt_budget_v1からモデル両軸と個別bond検査を経てfirst.transferへ移る。通常の2件目と保存・復元を含む公開履歴での移行は未検証。
