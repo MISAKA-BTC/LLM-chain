@@ -1207,5 +1207,53 @@
     "rosterParentRootReaders": 2,
     "unattendedGenerations": 0,
     "feeSompiPerKey": 652062
+  },
+  "standbyAndPredecessor": {
+    "nodeCommit": "9c6c51e7187bd7e8a9a93eff1204fd5e141496eb",
+    "helperCommit": "219bae097b",
+    "matchingNodes": 8,
+    "freshIbdNodes": 4,
+    "ibdBlue": 912,
+    "ibdDaa": 455,
+    "splitFeesSompi": 4000000,
+    "unattendedGenerations": 0,
+    "staleTemplatesAfterCertificate": 8,
+    "templateFix": "ef4193a1c6",
+    "templateFixRetestedOnLedger": false,
+    "receipts": [
+      {
+        "kind": "incoming3",
+        "txid": "5bdf29a42f465881c4d36836aec9a72a23f5f9e89323c8d7697f2732a8e9a8b8a8c965d45e7c4d84426c61cebd17dac32de821f57fb7dfa482a088d0a4d66236",
+        "feeSompi": 652062,
+        "selected": "bf8c727799cba82024c4011c43ca84dcaec642486031b58993fd93785bb62a05c4add9051eb9ca7b917fbb765cc7f354ea5a64a539cd7b81db5fb338fdac9896",
+        "daa": 460,
+        "blue": 921,
+        "stage": "AwaitingSuccessorKeys",
+        "registered": 3,
+        "serviceFromDaa": 509
+      },
+      {
+        "kind": "incoming4",
+        "txid": "8b718e4878230cf589705cf17b365dfae12d14f3cd9c85505b335a9966256b17bf2f0f85100c9e3bacad8152315498b3c49f8af6857b2764f39574057b773713",
+        "feeSompi": 652062,
+        "selected": "17c24e85e848a7318629eb4e003432eb0beef3b7cbf71d44ede5ebed0107945b908461818b41d56e2166b1844b35e6bd6364a4d1deb0cb4403e2c5d2e67b8554",
+        "daa": 460,
+        "blue": 922,
+        "stage": "AwaitingCertificate",
+        "registered": 4,
+        "serviceFromDaa": 509
+      },
+      {
+        "kind": "certificate",
+        "txid": "84bd62024a9101bb24fe5a8194e78da8aae6b350dbfbdd8251cdcc4082f459a4c26db9e819290d232c3132f68fb3d7f6929487087af005c967677deeb760be5d",
+        "feeSompi": 406162,
+        "selected": "7fda16344da9adf6231c0d9cc940f3ab4239dae5b97ed61fc6db383ef52750d487cdb1933ba4a17b7b6141e02efdfc5c3f588bfbf19ab3030f375f6a0616a60d",
+        "daa": 461,
+        "blue": 923,
+        "stage": "WaitingForService",
+        "registered": 4,
+        "serviceFromDaa": 509
+      }
+    ]
   }
 }
