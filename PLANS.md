@@ -5417,3 +5417,5 @@ d0fa82bec0266406683de81899108f5b1370a4de、Mac session2/first-core-06。checkout
 |6|823663cb03|②移行会計とFinder40。mdc24、court_recovery_binds_individual_lots_and_rounds_across_sources。認証済30日履歴・契約別選択・発行全経路未接続|
 |7|ea8f41ce47|③隔離v6板復元。moe3_order::batch::venue、auction、resources。開設点・乱数源・性能測定が必要|
 |8|9b8e58537b|③WASM/RPC/署名前検査。falcon_reader_rejects_an_unapproved_testnet_override、registered_call_cutover_and_external_verification、wasm/tests/t12-falcon.cjs。移行台帳・承認descriptor・追加単価未確定|
+
+追加統合 9da0d5e121。Agent 1 の 22839bcbb3 と 3493afa382 は期限切れ時に原本を保持して再署名を保留。Python 239件合格、duty_keys::tests 待ち。登録後の公開履歴は初回搬送に最低375 Blue、隔離両位相は上限374で共通候補なし。Agent 2 の a6c603795c は予約後の障害で一致する intent だけを復元。fast_cycle::authority::tests と fast_cycle::jobs::tests 待ち。第1候補はLinux型検査終了、同一ジョブの regression322 実行中。公開切替なし。
