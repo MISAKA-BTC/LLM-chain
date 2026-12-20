@@ -344,11 +344,20 @@ impl Projection<'_> {
             daa = next;
         }
         let unresolved_bootstrap = b.allocation_bootstrapping_v1();
-        let hold = reduces_existing || unresolved_bootstrap
+        let hold = reduces_existing
+            || unresolved_bootstrap
             || observations
                 .iter()
                 .any(|s| s.epoch_room.as_ref().is_some_and(|r| r.shortage != 0) || s.models.iter().any(|m| m.holds_continuity));
-        Ok(Scenario { assignments, first_positive_daa, promotion_daa: daa, observations, unresolved_bootstrap, reduces_existing, hold })
+        Ok(Scenario {
+            assignments,
+            first_positive_daa,
+            promotion_daa: daa,
+            observations,
+            unresolved_bootstrap,
+            reduces_existing,
+            hold,
+        })
     }
 }
 
@@ -362,6 +371,57 @@ pub fn inspect(
     network: &Params,
     now: u64,
     req: &Request,
+) -> Result<Report, &'static str> {
+    inspect_at(state, params, network, now, req, None)
+}
+
+/// The pinned header authenticates the parent. A post-tip RPC report may
+/// confirm an independently safe assignment, never grant additional capacity.
+pub fn checked_first_assignment(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    network: &Params,
+    req: &Request,
+    selected: &Report,
+    header: &crate::header::Header,
+    subsidy: u64,
+) -> Result<Assignment, &'static str> {
+    let parent = state.last_point().ok_or("missing authenticated parent")?;
+    if req.sequence != 1 || state.bond_budget().and_then(|b| b.assignment_row(&req.bond)).is_some() {
+        return Err("first assignment requires an unassigned parent bond");
+    }
+    let sink = crate::hashing::header::hash(header);
+    let now = selected.candidate_daa;
+    let assignment = selected.checked_vector(req, sink)?;
+    let prior = inspect(state, params, network, now, req)?;
+    if prior.checked_vector(req, parent.block)? != assignment {
+        return Err("assignment differs between authenticated parent and selected tip");
+    }
+    // Mirror palw_escrow_for_carrier_at. This is the already selected
+    // carrier's carve, never a projection of the next block subsidy.
+    let daa = header.daa_score;
+    let base = crate::palw_attempt_material_v3::native_attempt_base_v3(&header.palw_commitment)
+        .is_ok_and(|e| e.attempt.class_id == params.base_class_id());
+    let escrow = if network.palw_dns_retired_at(daa) && !base {
+        Some(crate::palw_reward_v2::PalwRewardParamsV2::new(920).expect("fixed schedule"))
+    } else {
+        crate::config::params::palw_overlay_escrow_carve_at_v1(network.palw_overlay_carve_fence(), daa, daa)
+    };
+    let carve = params.worker_carve_at(subsidy, escrow);
+    let expected = inspect_at(state, params, network, now, req, Some((sink, daa, carve)))?;
+    if &expected != selected {
+        return Err("capital state changed at selected tip; retry with the next authenticated parent");
+    }
+    Ok(assignment)
+}
+
+fn inspect_at(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    network: &Params,
+    now: u64,
+    req: &Request,
+    child: Option<(Hash64, u64, u64)>,
 ) -> Result<Report, &'static str> {
     let tip = state.last_point().ok_or("no selected PALW tip")?;
     let mirror = params.bond_budget().ok_or("missing bond policy")?;
@@ -395,19 +455,52 @@ pub fn inspect(
         authorized: &authorized,
         request: req,
     };
-    let original = projection.simulate(budget, now, req.vector(false)?)?;
-    let split = req.vector(true)?;
-    let replanned = if original.hold && split != original.assignments { Some(projection.simulate(budget, now, split)?) } else { None };
-    Ok(Report {
-        request: req.clone(),
-        tip_block: tip.block,
-        candidate_daa: now,
-        policy_version: policy.version,
-        policy_digest: policy_digest(policy)?,
-        current: projection.snapshot(budget, tip.daa_score)?,
-        original,
-        replanned,
-    })
+    if let Some((block, daa, carve)) = child {
+        if block == tip.block || daa < tip.daa_score || daa > now || !network.palw_common_admission_active_at(daa) {
+            return Err("invalid selected capital successor");
+        }
+        projection.after_tick(budget, block, daa, carve, now)
+    } else {
+        projection.report(budget, tip.block, tip.daa_score, now)
+    }
+}
+
+impl Projection<'_> {
+    fn after_tick(
+        &self,
+        budget: &PalwBondBudgetStateV1,
+        block: Hash64,
+        daa: u64,
+        carve: u64,
+        now: u64,
+    ) -> Result<Report, &'static str> {
+        let epoch = budget.header.allocation.ok_or("missing allocation epoch")?;
+        if self.mirror.allocation_epoch_at(daa) != Some(epoch.index) {
+            return Err("allocation epoch changed; retry with the next authenticated parent");
+        }
+        let mut next = PalwBondBudgetStateV1::from_header(budget.header.clone());
+        next.models.clone_from(&budget.models);
+        next.assignments.clone_from(&budget.assignments);
+        next.accrue(carve, &mut vec![]);
+        self.report(&next, block, daa, now)
+    }
+
+    fn report(&self, budget: &PalwBondBudgetStateV1, block: Hash64, daa: u64, now: u64) -> Result<Report, &'static str> {
+        let req = self.request;
+        let original = self.simulate(budget, now, req.vector(false)?)?;
+        let split = req.vector(true)?;
+        let replanned = if original.hold && split != original.assignments { Some(self.simulate(budget, now, split)?) } else { None };
+        Ok(Report {
+            request: req.clone(),
+            tip_block: block,
+            candidate_daa: now,
+            policy_version: self.policy.version,
+            policy_digest: policy_digest(self.policy)?,
+            current: self.snapshot(budget, daa)?,
+            original,
+            replanned,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -513,6 +606,26 @@ mod tests {
         // At the boundary the tag follows, never precedes, the tick.
         assert_eq!(p.simulate(&b, 720, req.vector(true).unwrap()).unwrap().promotion_daa, 2160);
     }
+    #[test]
+    fn authenticated_parent_and_post_tip_are_distinct_generations() {
+        let m = mirror();
+        let req = owner();
+        let p = project(&m, &req);
+        let mut b = setup(&m);
+        let parent = p.report(&b, h(98), 717, 719).unwrap();
+        let projected = p.after_tick(&b, h(99), 718, 123, 719).unwrap();
+        assert_ne!(parent, projected);
+        assert_eq!(parent.checked_vector(&req, h(98)), projected.checked_vector(&req, h(99)));
+        assert_eq!(projected.checked_vector(&req, h(99)).unwrap(), req.vector(true).unwrap());
+        assert_eq!(parent, p.report(&b, h(98), 717, 719).unwrap());
+        assert!(p.after_tick(&b, h(100), 720, 123, 721).is_err());
+        b.accrue(123, &mut vec![]);
+        assert_eq!(projected, p.report(&b, h(99), 718, 719).unwrap());
+        assert_ne!(projected, p.report(&b, h(101), 718, 719).unwrap());
+        b.assign(p.policy, bond(2), &[(h(1), 7000)], 1, 7000, 0, |_| true, &mut vec![]).unwrap();
+        assert_ne!(projected, p.report(&b, h(99), 718, 719).unwrap());
+    }
+
     #[test]
     fn earlier_third_party_partial_success_and_reorg() {
         let m = mirror();

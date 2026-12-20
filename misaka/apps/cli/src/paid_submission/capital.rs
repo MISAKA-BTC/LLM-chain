@@ -161,7 +161,7 @@ pub(crate) async fn prepare(
     let request = kaspa_consensus_core::palw_bond_budget_v1::preflight::Request {
         bond, primary: model, amount_sompi: terms.assignment_sompi, sequence: 1, continuity: terms.continuity.clone(),
     };
-    let assignments = crate::bond::capital_vector(&node, pinned, &request).await?;
+    let assignments = crate::bond::capital_vector(&node, pinned, &request, &view, &head).await?;
     let signature = check_assignment(&object, bond, &assignments)?;
     let message = palw_capital_assignment_message_v1(crate::bond::network_domain(&node), &bond, &assignments, 1);
     if !kaspa_txscript::verify_mldsa87_with_context(
@@ -187,7 +187,7 @@ pub(crate) async fn prepare(
         return Err(error("fee input or change address differs from the reviewed terms"));
     }
     paid_hex64::check_fee_inputs(state, std::slice::from_ref(&input)).map_err(error)?;
-    if crate::bond::capital_vector(&node, pinned, &request).await? != assignments {
+    if crate::bond::capital_vector(&node, pinned, &request, &view, &head).await? != assignments {
         return Err(error("capital projection changed before fee signature"));
     }
     let payload = PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object };

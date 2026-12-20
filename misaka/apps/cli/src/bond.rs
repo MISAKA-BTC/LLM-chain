@@ -747,20 +747,30 @@ async fn capital_report(
 
 pub(crate) async fn capital_vector(
     node: &NodeView, sink: kaspa_consensus_core::Hash64, request: &CapitalRequest,
+    carriage: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    head: &kaspa_rpc_core::RpcHeader,
 ) -> Result<Assignment, CliError> {
+    use kaspa_consensus::processes::coinbase::CoinbaseManager;
     let report = capital_report(node, sink, request).await?;
-    let assignment = report.checked_vector(request, sink).map_err(CliError::generic)?;
-    // A projection is diagnostic. Recompute from the authenticated carriage
-    // before either the owner or the fee wallet opens a key.
-    let carriage = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, sink)
-        .await.map_err(CliError::generic)?;
-    let PalwConsensusMode::ConsensusV2(bundle) = &node.params.palw_consensus_mode else {
+    let params = &node.params;
+    let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err(CliError::generic("missing PALW V2"));
     };
-    let expected = preflight::inspect(&carriage.state, &bundle.state, &node.params, report.candidate_daa, request)
-        .map_err(CliError::generic)?;
-    if report != expected || node.client.get_sink().await.map_err(|e| CliError::generic(e.to_string()))?.sink != sink {
-        return Err(CliError::generic("capital projection differs from recomputed selected state"));
+    // The caller pins both inputs with mad2_intake_carriage. Op 243 is
+    // authenticated by H but describes its parent, whereas op 227 includes H.
+    if head.hash != sink || carriage.committed_root != head.palw_state_root
+        || carriage.state.last_point().is_none_or(|p| p.block != carriage.parent || p.daa_score != carriage.parent_daa) {
+        return Err(CliError::generic("capital carriage differs from selected header"));
+    }
+    let header = kaspa_consensus_core::header::Header::try_from(head).map_err(|e| CliError::generic(e.to_string()))?;
+    let subsidy = CoinbaseManager::new(params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len,
+        params.deflationary_phase_daa_score, params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history())
+        .calc_block_subsidy(head.daa_score);
+    let assignment = preflight::checked_first_assignment(
+        &carriage.state, &bundle.state, params, request, &report, &header, subsidy,
+    ).map_err(CliError::generic)?;
+    if node.client.get_sink().await.map_err(|e| CliError::generic(e.to_string()))?.sink != sink {
+        return Err(CliError::generic("selected tip changed during capital projection"));
     }
     Ok(assignment)
 }
@@ -829,7 +839,13 @@ pub async fn assign_capital(
     }
     let targets = continuity.map(read_capital_input).transpose()?.unwrap_or_default();
     let request = CapitalRequest { bond, primary:class, amount_sompi:amount, sequence:1, continuity:targets };
-    let assignments = capital_vector(&node, sink, &request).await?;
+    let (view, head) = crate::paid_submission::mad2_intake_carriage(&node, sink).await?;
+    let owner = view.state.bond(&bond).ok_or_else(|| CliError::generic("missing authenticated assignment bond"))?;
+    if !facts.bond_registered_pubkey.eq_ignore_ascii_case(&faster_hex::hex_string(&owner.pubkey))
+        || facts.bond_collateral != owner.collateral {
+        return Err(CliError::generic("selected owner or collateral differs from authenticated parent"));
+    }
+    let assignments = capital_vector(&node, sink, &request, &view, &head).await?;
     let key = ks.load_key()?;
     if !facts.bond_registered_pubkey.eq_ignore_ascii_case(&faster_hex::hex_string(key.public_key())) {
         return Err(CliError::generic("the signing key does not own the selected bond"));
