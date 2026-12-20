@@ -197,40 +197,54 @@ mod tests {
         let slow = "127.0.0.1:1".parse().unwrap();
         let peers = [slow, healthy];
         let frame = vec![7; 8192];
-        let slow_done = std::cell::Cell::new(false);
-        let transmit = |peer| {
-            let frame = &frame;
-            let slow_done = &slow_done;
-            async move {
-                if peer == slow {
-                    tokio::time::sleep(Duration::from_millis(80)).await;
-                    slow_done.set(true);
-                    Err(io::ErrorKind::ConnectionRefused.into())
-                } else {
-                    send(healthy, frame, &|| Ok(())).await
+        for delay_ms in [0, 100] {
+            for trial in 1..=5 {
+                let slow_done = std::cell::Cell::new(false);
+                let transmit = |peer| {
+                    let frame = &frame;
+                    let slow_done = &slow_done;
+                    async move {
+                        if peer == slow {
+                            if delay_ms != 0 {
+                                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                            }
+                            slow_done.set(true);
+                            Err(io::ErrorKind::ConnectionRefused.into())
+                        } else {
+                            send(healthy, frame, &|| Ok(())).await
+                        }
+                    }
+                };
+                let measure = || async {
+                    let at = collector(&listener, &frame).await;
+                    (at, slow_done.get())
+                };
+                let start = std::time::Instant::now();
+                let (_, (serial, finished)) = tokio::join!(
+                    async {
+                        for peer in peers {
+                            let _ = transmit(peer).await;
+                        }
+                    },
+                    measure()
+                );
+                assert!(finished);
+                slow_done.set(false);
+                let next = std::time::Instant::now();
+                let (results, (parallel, finished)) = tokio::join!(fanout(&peers, transmit), measure());
+                if delay_ms != 0 {
+                    assert!(!finished);
                 }
+                assert_eq!(results.iter().filter(|(_, r)| r.is_ok()).count(), 1);
+                eprintln!(
+                    "gateway delay_ms={delay_ms} trial={trial} healthy_us_serial={} total_us_serial={} healthy_us_parallel={} total_us_parallel={}",
+                    (serial - start).as_micros(),
+                    (next - start).as_micros(),
+                    (parallel - next).as_micros(),
+                    next.elapsed().as_micros()
+                );
             }
-        };
-        let measure = || async {
-            let at = collector(&listener, &frame).await;
-            (at, slow_done.get())
-        };
-        let start = std::time::Instant::now();
-        let (_, (serial, finished)) = tokio::join!(
-            async {
-                for peer in peers {
-                    let _ = transmit(peer).await;
-                }
-            },
-            measure()
-        );
-        assert!(finished);
-        slow_done.set(false);
-        let next = std::time::Instant::now();
-        let (results, (parallel, finished)) = tokio::join!(fanout(&peers, transmit), measure());
-        assert!(!finished);
-        assert_eq!(results.iter().filter(|(_, r)| r.is_ok()).count(), 1);
-        eprintln!("gateway healthy receipt us serial={} parallel={}", (serial - start).as_micros(), (parallel - next).as_micros());
+        }
     }
 
     #[tokio::test]
