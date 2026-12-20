@@ -86,7 +86,7 @@ fn check_record(state:&PalwChainStateV2,row:&FaultRecord)->io::Result<()> {
             || receipt.evidence_case!=row.accepted.block || receipt.evidence!=row.fault.evidence
             || receipt.funding!=actor.responsibility_source || receipt.lot!=actor.liability_lot
             || receipt.filing_daa!=row.accepted.daa_score || receipt.principal_debit>receipt.cap
-            || receipt.finder_reserve!=((u128::from(receipt.principal_debit)*49)/100) as u64
+            || receipt.finder_reserve!=super::super::bmr1::qf1::claim_split(state,row.case.claim).map_err(io::Error::other)?.reserve(u128::from(receipt.principal_debit)) as u64
             || receipt.initial_burn!=receipt.principal_debit-receipt.finder_reserve
             || used.kind!=PalwOffenceKindV1::CourtConviction || used.accused!=actor.responsibility_source.0
             || used.amount!=receipt.cap || used.collected!=receipt.principal_debit || used.accepted_daa!=row.accepted.daa_score

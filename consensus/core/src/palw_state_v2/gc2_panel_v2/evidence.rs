@@ -522,6 +522,7 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
             return Err(invalid("P2 archive has another Court filing"));
         }
         let mut cumulative = super::super::bmr1::qf1::filing_debits_from_route(route, claim, filing.0)?;
+        let split = super::super::bmr1::qf1::split_from_route(route, claim)?;
         let mut bytes = pool_stock() as u64;
         let mut count = 0usize;
         for (_, v) in rows(route, key(VOTE, claim)) {
@@ -530,8 +531,7 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
             for j in 0..r.vote.positions.len() {
                 let debit = detail(route, &src, &r, j)?.ok_or_else(|| invalid("missing P2 signer recovery"))?;
                 let next = cumulative.checked_add(u128::from(debit.principal_debit)).ok_or_else(|| invalid("P2 cumulative debit overflow"))?;
-                let share = next.checked_mul(49).ok_or_else(|| invalid("P2 reward overflow"))? / 100
-                    - cumulative.checked_mul(49).ok_or_else(|| invalid("P2 reward overflow"))? / 100;
+                let share = split.reserve(next) - split.reserve(cumulative);
                 if (debit.evidence, debit.evidence_case, debit.filing_daa) != filing || debit.decision != refutation.decision
                     || debit.case != refutation.case || u128::from(debit.finder_reserve) != share {
                     return Err(invalid("P2 Court recovery or cumulative reporter entitlement differs on restore"));

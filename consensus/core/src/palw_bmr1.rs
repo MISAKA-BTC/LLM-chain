@@ -316,6 +316,17 @@ pub struct CourtCollection {
     pub initial_burn: u64,
 }
 
+/// Parent integration pins these three fields in the network's consensus
+/// identity and Fence together. Never infer activation from a verdict block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Finder40Fence {
+    pub network_domain: Hash64,
+    pub responsibility_profile: Hash64,
+    pub activation_daa: u64,
+}
+
+pub const APPROVED_FINDER40: Option<Finder40Fence> = None;
+
 /// Bound by the original contract, never selected by the recovery date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CourtSplit {
