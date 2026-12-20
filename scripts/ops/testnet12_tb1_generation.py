@@ -55,10 +55,6 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
     lags = role_result_lag if isinstance(role_result_lag, list) else [role_result_lag] * generations
     require(len(lags) == generations and generations > 0 and all(type(x) is int and x >= 0 for x in lags),
             "invalid per-generation ROLE lag")
-    # role_room uses the same relative release floor for the incoming
-    # activation bound. Do not project a different first release profile.
-    require(min(r["releaseFromDaa"] for r in initial.values()) == rules["daa_after_start"][0][0],
-            "different initial release floor")
     require(len(occupied) == len(steps) and all(type(x) is bool for x in occupied)
             and rules["daa_after_start"][2][1] <= service, "wrong occupancy or service")
     margins = []
@@ -113,7 +109,8 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
                 return min(r["vssAndFreezeBlue"][0] for r in rounds.values())
             stats = Counter()
             status = intake(trace, origin, {}, plan, stats, rates, width, handover=(first(next_plan)-first(plan), service),
-                            generation=g, parent_carriage=False, occupied=busy, local_packets=True, edges=edges, role_result_lag=lags[g])
+                            generation=g, parent_carriage=False, occupied=busy, local_packets=True, edges=edges, role_result_lag=lags[g],
+                            incoming_release=min(r["releaseFromDaa"] for r in next_plan.values()))
             if status != "timingOnly" or not stats["fits_independentMaxima"]:
                 outcome[status if status != "timingOnly" else "insufficientStageSlots"] += 1
                 break
