@@ -280,6 +280,28 @@ pub fn verify_admission(
     Ok(proof)
 }
 
+/// Only selected-ledger capacity holds are retryable on another pass.
+/// Invalid contracts, missing proofs and arithmetic faults remain errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ClaimCapacityHold {
+    #[error("legacy Court marker held; wait for selected release")]
+    Legacy,
+    #[error("Court phases full: used={used} limit={limit} need=1; wait for selected release")]
+    Count { used: usize, limit: u16 },
+    #[error("{scope} shortage: compute={compute} transient={transient} verification={verification}; wait for selected release")]
+    Service { scope: &'static str, compute: u64, transient: u64, verification: u64 },
+    #[error("insufficient winner material stock: missing={bytes} bytes")]
+    Material { bytes: u128 },
+    #[error("original lease has no room for protected fault and terminal receipts: lease={lease} retained={retained} review={review}")]
+    Lease { lease: Hash64, retained: u64, review: u64 },
+}
+
+impl ClaimCapacityHold {
+    pub fn into_error(self) -> io::Error {
+        io::Error::new(io::ErrorKind::WouldBlock, self)
+    }
+}
+
 /// Read-only native funding, Court capacity and exact initial-byte preflight for
 /// one prospective Job at its exact selected source. This returns no admission
 /// token, reserves no funds and cannot prove a multi-Job or future horizon.
@@ -297,7 +319,6 @@ pub fn preflight_unsigned(
     // accepting block. validate() and bind() cannot accept this projection.
     let point=PalwBlockContextV2{block:Hash64::default(),daa_score:candidate_daa,blue_score:candidate_blue,subsidy:0};
     let (row,_,_,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)?;
-    check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref())?;
     let lease=state.fast_cycle_lease(body.lease)?.ok_or_else(||invalid("Court capacity lease missing"))?;
     let policy=lease.profile.court;
     policy.check_native_terms(body.job.court,body.job.local,body.job.split,policy.per_turn).map_err(invalid)?;
@@ -305,7 +326,17 @@ pub fn preflight_unsigned(
     // No signature/admission receipt is synthesized and no capacity is reserved.
     let supply=params.palw_winner_service_capacity_at(point.daa_score)
         .ok_or_else(||invalid("missing actual native Court supply"))?;
-    super::court6h::check_job_capacity(state,point.daa_score,policy,supply).map_err(io::Error::other)
+    // Check count before sizing the book: a full phase table would
+    // otherwise fail free_phase() as an invalid row and stall the worker.
+    if let Some(hold) = super::court6h::job_capacity_hold(state,point.daa_score,policy,supply).map_err(io::Error::other)? {
+        return Err(hold.into_error());
+    }
+    check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref()).map_err(|error| {
+        match error.get_ref().and_then(|cause| cause.downcast_ref::<ClaimCapacityHold>()).copied() {
+            Some(hold) => hold.into_error(),
+            None => error,
+        }
+    })
 }
 
 fn project_offer(

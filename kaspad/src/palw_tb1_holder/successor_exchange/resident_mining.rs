@@ -119,6 +119,27 @@ fn poll_probe<T:Clone+Default>(
     Ok(result)
 }
 
+fn permitted_work<T>(
+    work: Option<T>,
+    permits: impl FnOnce(&T) -> io::Result<bool>,
+    current: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Option<T>> {
+    let permitted = match work {
+        Some(row) if permits(&row)? => Some(row),
+        _ => None,
+    };
+    // A negative snapshot cannot retire a cursor after a branch change.
+    current()?;
+    Ok(permitted)
+}
+
+fn scope_permits(settings: &Settings, successors: Option<&super::successor_scope::SignedPublication>,
+    native: &dyn ConsensusApi, tip: Hash64, epoch: u64, lease: Hash64) -> io::Result<bool> {
+    if settings.leases.contains(&lease) { return Ok(true); }
+    successors.map(|s| s.terms.scope.permits(native, tip, epoch, settings.profile, lease))
+        .transpose().map(|v| v.unwrap_or(false))
+}
+
 // The live page omits closed claims. Under saturation explicitly check one
 // cached probe per turn so a disappeared claim cannot pin the last slot.
 // This reclaims a local scan cursor only, never a payment or a Court pin.
@@ -255,8 +276,7 @@ impl Worker{
         }Ok(())
     }
     fn permits_lease(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,lease:Hash64)->io::Result<bool>{
-        if self.settings.leases.contains(&lease){return Ok(true);}
-        self.successors.as_ref().map(|s|s.terms.scope.permits(native,tip,epoch,self.settings.profile,lease)).transpose().map(|v|v.unwrap_or(false))
+        scope_permits(&self.settings, self.successors.as_ref(), native, tip, epoch, lease)
     }
     fn allows(&self,kind:u8)->bool{Purpose::for_kind(kind).is_some_and(|p|self.settings.purposes.contains(&p))}
     pub(super) fn set_new_payload_admission(&mut self,allowed:bool){self.new_payload_admission=allowed;}
@@ -400,13 +420,20 @@ impl Worker{
             let offset = if self.fault_page.len() > 1 { self.fault_page.front().copied() } else { self.fault_cursor };
             Lane::Fault.save(&self.root, self.id, tip, offset)?;
             let Some(claim)=self.fault_page.pop_front() else{return Ok(None)};
-            let Some(work)=native.palw_minimal_facts_work_v1(tip,claim)? else{self.fault_checks.remove(&claim);return Ok(None)};
-            if !self.permits_lease(native,tip,epoch,work.lease)?{return Ok(None)}
+            let settings = &self.settings;
+            let successors = self.successors.as_ref();
+            let selected_work = |id| permitted_work(
+                native.palw_minimal_facts_work_v1(tip, id)?,
+                |work| scope_permits(settings, successors, native, tip, epoch, work.lease),
+                || handover_votes::current(native, tip, epoch),
+            );
+            let Some(work) = selected_work(claim)? else {
+                self.fault_checks.remove(&claim);
+                return Ok(None);
+            };
             if !self.fault_checks.contains_key(&claim)&&self.fault_checks.len()>=self.settings.maximum_tracked_claims as usize{
                 if !reap_probe(&mut self.fault_checks, &mut self.reap_after, Cursor::complete, |id| {
-                    let live = native.palw_minimal_facts_work_v1(tip, id)?.is_some();
-                    handover_votes::current(native,tip,epoch)?;
-                    Ok(live)
+                    Ok(selected_work(id)?.is_some())
                 })? {
                     return Err(io::Error::new(io::ErrorKind::WouldBlock,format!(
                         "objective probe claim={claim} tip={tip} used={} missing=1 retry after completed or retired probe",
@@ -572,6 +599,22 @@ mod tests{
         assert_eq!(checks[&h(1)],2);
         poll_probe(&mut checks,h(2),step,||Ok(())).unwrap();
         assert_eq!(checks[&h(2)],1);
+    }
+
+    #[test]
+    fn objective_capacity_retires_only_stable_out_of_scope_work() {
+        let id = Hash64::from_u64_word(7);
+        let mut rows = BTreeMap::from([(id, false)]);
+        let mut cursor = None;
+        for (allowed, stable) in [(true, true), (false, false), (false, true)] {
+            let result = reap_probe(&mut rows, &mut cursor, |done| *done, |claim| {
+                Ok(permitted_work(Some(claim), |_| Ok(allowed), || {
+                    if stable { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) }
+                })?.is_some())
+            });
+            if stable { assert_eq!(result.unwrap(), !allowed); } else { assert!(result.is_err()); }
+            assert_eq!(rows.contains_key(&id), allowed || !stable);
+        }
     }
 
     #[test]

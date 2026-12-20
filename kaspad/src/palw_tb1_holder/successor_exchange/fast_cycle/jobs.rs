@@ -427,6 +427,9 @@ impl JobSource {
                     || state.fast_cycle_queue(lease.id(), sequence)?.is_some() { continue; }
                 let collected = state.fast_cycle_collected_offers(lease.id(), sequence)?;
                 if collected.len() as u64 >= profile.max_jobs_per_cycle { continue; }
+                // The native bound spans all leases of this profile.
+                let limit = usize::try_from(profile.max_jobs_per_cycle).map_err(|_| bad("profile job bound overflow"))?;
+                if state.fast_cycle_profile_occupancy(&profile, sequence, limit)?.len() >= limit { continue; }
                 let start = self.source_cursors.get(&sequence).copied().unwrap_or(0);
                 let count = self.terms.jobs_per_cycle;
                 for slot in source_slots(start, count) {
@@ -588,7 +591,16 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn ready(
 fn review_preflight(version: u16, review: bool, check: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
     match (version, review) {
         (1, false) => Ok(true),
-        (2, true) => check(),
+        (2, true) => match check() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock
+                && error.get_ref().is_some_and(|cause| cause.is::<kaspa_consensus_core::palw_state_v2::fast_jobs::ClaimCapacityHold>()) =>
+            {
+                // No local refund, intent removal or replacement. The next
+                // bounded pass reads capacity from the selected ledger again.
+                Ok(false)
+            }
+            other => other,
+        },
         _ => Err(bad("Job review does not match the original offer version")),
     }
 }
@@ -641,6 +653,12 @@ fn selected_offer_ready(
             || state.fast_cycle_queue(body.lease, body.cycle_sequence)?.is_some()
             || !native.is_chain_ancestor_of(body.source_anchor, tip).map_err(io::Error::other)?
         {
+            return Ok(());
+        }
+        // A sibling lease can fill this cycle after the intent was retained.
+        // Re-read the selected profile index before native preflight.
+        let limit = usize::try_from(profile.max_jobs_per_cycle).map_err(|_| bad("profile job bound overflow"))?;
+        if state.fast_cycle_profile_occupancy(&profile, body.cycle_sequence, limit)?.len() >= limit {
             return Ok(());
         }
         // A sibling may consume one fee input, remove the reward bond,
@@ -729,6 +747,16 @@ mod tests {
         assert!(!distinct_fee_sources((1, 4), Some((2, 7)), usable));
         assert!(distinct_fee_sources((1, 10), Some((2, 6)), usable));
         assert!(distinct_fee_sources((2, 6), None, usable));
+    }
+
+    #[test]
+    fn capacity_wait_defers_only_typed_holds_and_retries_after_release() {
+        use kaspa_consensus_core::palw_state_v2::fast_jobs::ClaimCapacityHold;
+        let hold = ClaimCapacityHold::Count { used: 2, limit: 2 };
+        assert!(!review_preflight(2, true, || Err(hold.into_error())).unwrap());
+        assert!(review_preflight(2, true, || Err(io::Error::new(io::ErrorKind::WouldBlock, hold.to_string()))).is_err());
+        assert!(review_preflight(2, true, || Err(io::Error::new(io::ErrorKind::InvalidData, hold))).is_err());
+        assert!(review_preflight(2, true, || Ok(true)).unwrap());
     }
 
     #[test]

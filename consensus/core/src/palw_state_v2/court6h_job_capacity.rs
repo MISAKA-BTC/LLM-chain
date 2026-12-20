@@ -4,7 +4,7 @@ use super::*;
 #[path = "court6h_scope_review.rs"]
 mod scope_review;
 use crate::palw_fast_final600::offer::JobOfferV1;
-use crate::palw_state_v2::fast_jobs::JobPhaseV1;
+use crate::palw_state_v2::fast_jobs::{ClaimCapacityHold, JobPhaseV1};
 use crate::palw_tb1::winner_capacity::{ServiceVector, fast_court::FastCourtPolicyV1};
 
 pub(super) const BOOK: &[u8] = b"fast600/job-court-book/v1/";
@@ -123,39 +123,49 @@ pub(in crate::palw_state_v2) fn job_capacity_row_growth(state:&PalwChainStateV2,
 /// The signed owner/point and row mutation remain exclusive to the fold below.
 /// `native` comes from the same configured Court slice in both callers; no TB1
 /// or ordinary protected supply is added by this projection.
-pub(in crate::palw_state_v2) fn check_job_capacity(
+pub(in crate::palw_state_v2) fn job_capacity_hold(
     state: &PalwChainStateV2,
     daa: u64,
     policy: FastCourtPolicyV1,
     native: ServiceVector,
-) -> Result<(), PalwStateV2Error> {
+) -> Result<Option<ClaimCapacityHold>, PalwStateV2Error> {
     policy.validate().map_err(bad)?;
     let (count, used) = state.fast_court_reserved_service().map_err(bad)?;
     let (legacy, marker) = state.fast_court_legacy_service(daa).map_err(bad)?;
     let after = add_service(used, policy.per_turn).map_err(bad)?;
-    if marker { return Err(bad("legacy Court marker held; wait for selected release")); }
+    if marker { return Ok(Some(ClaimCapacityHold::Legacy)); }
     if count >= usize::from(policy.max_active_claims) {
-        return Err(bad(format!("Court phases full: used={count} limit={} need=1; wait for selected release",policy.max_active_claims)));
+        return Ok(Some(ClaimCapacityHold::Count { used: count, limit: policy.max_active_claims }));
     }
     for (name, demand, limit) in [
         ("Court interval",after,policy.aggregate_per_interval),
         ("shared native service",add_service(legacy,after).map_err(bad)?,native),
     ] {
         if !fits_service(demand,limit) {
-            return Err(bad(format!("{name} shortage: compute={} transient={} verification={}; wait for selected release",
-                demand.compute_mass.saturating_sub(limit.compute_mass),
-                demand.transient_mass.saturating_sub(limit.transient_mass),
-                demand.verification_units.saturating_sub(limit.verification_units))));
+            return Ok(Some(ClaimCapacityHold::Service {
+                scope: name,
+                compute: demand.compute_mass.saturating_sub(limit.compute_mass),
+                transient: demand.transient_mass.saturating_sub(limit.transient_mass),
+                verification: demand.verification_units.saturating_sub(limit.verification_units),
+            }));
         }
     }
-    state
-        .check_winner_material_stock(
-            daa,
-            std::iter::once(policy.work_material_cap().map_err(bad)?),
-            Some(policy.network_stock_bytes),
-        )
-        .map_err(bad)
+    let bytes = state.winner_material_shortfall(
+        daa, std::iter::once(policy.work_material_cap().map_err(bad)?), Some(policy.network_stock_bytes),
+    ).map_err(bad)?;
+    Ok((bytes != 0).then_some(ClaimCapacityHold::Material { bytes }))
 }
+
+pub(in crate::palw_state_v2) fn check_job_capacity(
+    state: &PalwChainStateV2, daa: u64, policy: FastCourtPolicyV1, native: ServiceVector,
+) -> Result<(), PalwStateV2Error> {
+    match job_capacity_hold(state, daa, policy, native)? {
+        Some(ClaimCapacityHold::Material { .. }) => Err(bad("insufficient winner material stock")),
+        Some(hold) => Err(bad(hold)),
+        None => Ok(()),
+    }
+}
+
 pub(in crate::palw_state_v2) fn reserve_job_capacity(
     b: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,
@@ -171,7 +181,7 @@ pub(in crate::palw_state_v2) fn reserve_job_capacity(
     let policy = lease.profile.court;
     policy.check_native_terms(offer.job.court, offer.job.local, offer.job.split, policy.per_turn).map_err(bad)?;
     let native = b.extras.winner_service_capacity.ok_or_else(|| bad("missing actual native Court supply"))?;
-    check_job_capacity(&b.state, point.daa_score, policy, native)?;
+    super::check_job_capacity(&b.state, point.daa_score, policy, native)?;
     let record=prospective_book(&b.state,point,offer).map_err(bad)?;
     let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing route"))?;
     if read::<Book>(route, BOOK, offer.id()).map_err(bad)?.is_some() {
@@ -458,6 +468,7 @@ mod capacity_preflight_tests {
         let state = legacy_window(5, 12, 18, 1);
         let before = state.kernel_route.clone();
         assert_eq!(state.fast_court_legacy_service(12).unwrap().1, true);
+        assert_eq!(job_capacity_hold(&state, 12, policy, policy.aggregate_per_interval).unwrap(), Some(ClaimCapacityHold::Legacy));
         assert!(check_job_capacity(&state, 12, policy, policy.aggregate_per_interval).is_err());
         assert_eq!(state.fast_court_legacy_service(13).unwrap().1, false);
         check_job_capacity(&state, 13, policy, policy.aggregate_per_interval).unwrap();
@@ -471,6 +482,9 @@ mod capacity_preflight_tests {
         let before = state.kernel_route.clone();
         assert_eq!(state.fast_court_legacy_service(10).unwrap().1, false);
         assert_eq!(state.winner_work_material_totals(10).unwrap(), (u128::from(policy.network_stock_bytes), 0));
+        let shortage = ClaimCapacityHold::Material { bytes: u128::from(policy.work_material_cap().unwrap()) };
+        assert_eq!(job_capacity_hold(&state, 10, policy, policy.aggregate_per_interval).unwrap(), Some(shortage));
+        assert_eq!(job_capacity_hold(&state, 19, policy, policy.aggregate_per_interval).unwrap(), None);
         let error = check_job_capacity(&state, 10, policy, policy.aggregate_per_interval).unwrap_err();
         assert!(error.to_string().contains("insufficient winner material stock"));
         assert!(check_job_capacity(&state, 18, policy, policy.aggregate_per_interval).is_err());
@@ -490,6 +504,10 @@ mod capacity_preflight_tests {
                 1 => native.transient_mass -= 1,
                 _ => native.verification_units -= 1,
             }
+            assert_eq!(job_capacity_hold(&state, 10, policy, native).unwrap(), Some(ClaimCapacityHold::Service {
+                scope: "shared native service", compute: u64::from(axis == 0),
+                transient: u64::from(axis == 1), verification: u64::from(axis == 2),
+            }));
             assert!(check_job_capacity(&state, 10, policy, native).is_err(), "native axis {axis}");
         }
         assert!(state.kernel_route.is_none(), "a read-only check cannot install a reservation table");
@@ -504,6 +522,8 @@ mod capacity_preflight_tests {
         check_job_capacity(&state, 30, policy, policy.aggregate_per_interval).unwrap();
         let mut bounded = policy;
         bounded.max_active_claims = 1;
+        assert_eq!(job_capacity_hold(&state, 30, bounded, policy.aggregate_per_interval).unwrap(),
+            Some(ClaimCapacityHold::Count { used: 1, limit: 1 }));
         assert!(check_job_capacity(&state, 30, bounded, policy.aggregate_per_interval).is_err());
         for axis in 0..3 {
             let mut bounded = policy;
