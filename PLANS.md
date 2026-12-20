@@ -2,6 +2,15 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+MDC-24の長期検査は `8fcf457ca7` から。隔離v4の履歴再生を維持し、新設の隔離v5で累計件数による清算停止を解消する。発効前債務なしの専用genesisに限定する。公開profile、旧補助金、受取権とWork条件は変更しない。
+
+| 入力と通常入口 | 保存と再開 | 事前検査・受入試験 |
+|---|---|---|
+| v5 MarketTrialFile → CLI / private node → Params | market.mdc、両fingerprint、CLOCK | v4と混用不可。未成熟と新規予約、作業量と差分に上限 |
+| position-limit → prepare_limit → close | OPEN、CLOSE、PENDING | 未成熟余力を受付前に確認。枠不足なら新規のみ保留、既予約を解放。取消・受賞で清算枠を流用しない |
+| 保護済みかつ成熟 → mature → 120秒周期 | 最終計上回、全市場の端数、当期と前720世代 | 境界直前・直後、時計飛越、重複、失効、旧版と同値 |
+| 正規受賞 → issue → auction-status | 元の原資・Work・Ticket、世代別消費、時刻別累計と30日窓 | 同時刻、30日左端、5倍、長期再生、過去世代の再計上拒否、再起動・破損・逆適用・再適用 |
+
 [候補 `040bba0cd1` の検査記録](docs/maintenance/mainnet-market-1220.md#round-checks)を追加。後続Jobの費用上限、注文群の独立再計算、返金・売却代金をUTXOまで追う照会器を実装。型検査、core 196件、DAA 22933移行、上限2件、Python 157件が合格。清算p99は5.812 → 0.477 ms。4台応答・実出力は模擬。実ノードでの通常運転と初回公開判定は未達。
 
 後続Jobの上限を `b0e01f31ca` から追加。mine-paid-series が所有者の登録・採掘許可、Panel、PLAN6・DEAL2・C1、GC2役務原資、供給者の全応答許可を各Jobの枠と照合する。未消化枠は別Jobへ移さない。manifestのSHA256・費目別記録・署名journalと選択枝を再検査し、超過・Court予約中は新規署名を保留。既署名の義務・旧manifestの復元と一回決済の確認は分ける。

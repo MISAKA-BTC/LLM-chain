@@ -240,6 +240,8 @@ impl PalwChainStateV2 {
         let count = open_count(self);
         if expires_ms < now
             || profile.budget(count as u64 + 1).is_none()
+            || (profile.mdc.is_some_and(|t| t.rolling())
+                && !mdc::room(self.kernel_route.as_ref().ok_or(DeltaMismatch("missing MDC route"))?, count + 1)?)
             || !self.model_mining_authorized_at_cut(model, daa, cut)
             || self.read_moe3_market(model)?.is_none()
             || !self.moe3_trade_payees_admitted(model, creator, daa, cut)
@@ -754,6 +756,10 @@ fn close(
         ),
         blake2b_512_keyed(b"MISAKA/auction/fills/v1", &fills),
     );
+    if builder.extras.batch_auction.and_then(|p| p.mdc).is_some_and(|t| t.rolling())
+        && builder.state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, index(CLOSE, digest)))) {
+        return Err(DeltaMismatch("duplicate MDC clearing"));
+    }
     builder.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, digest), Some(&receipt))?;
     if let Some(trial) = builder.extras.batch_auction.and_then(|p| p.mdc) {
         mdc::enqueue(builder, trial, ctx.daa_score, digest, result.burn)?;
@@ -770,7 +776,12 @@ mod tests {
     use misaka_palw_kernel::rows::LedgerScalarsV1;
 
     #[test]
-    fn selected_orders_reserve_cancel_close_and_replay() {
+    fn selected_orders_reserve_cancel_close_and_replay() { selected_round(16); }
+
+    #[test]
+    fn rolling_orders_reserve_cancel_close_and_replay() { selected_round(0); }
+
+    fn selected_round(max_events: u32) {
         let h = Hash64::from_u64_word;
         let (model, a, b) = (h(10), h(21), h(22));
         let params =
@@ -827,7 +838,7 @@ mod tests {
             mdc: Some(mdc::Trial {
                 base_30_days: 30_000_000 * 100_000_000,
                 supply_limit: u64::MAX,
-                max_events: 16,
+                max_events,
                 maturity_daa: 2,
             }),
         };
@@ -949,7 +960,9 @@ mod tests {
         let closed = builder.state.auction_orders(&ids).unwrap();
         assert_eq!(closed["orders"][h(54).to_string()]["filledLots"], 1);
         assert_eq!(closed["orders"][h(53).to_string()]["clearing"], closed["orders"][h(54).to_string()]["clearing"]);
-        println!("auction-pair {}", serde_json::json!({"before":active,"after":closed}));
+        if max_events != 0 {
+            println!("auction-pair {}", serde_json::json!({"before":active,"after":closed}));
+        }
         let mut with_bound = extras.clone();
         with_bound.batch_protected_before = Some(13);
         let mut resumed = TransitionBuilder::new(

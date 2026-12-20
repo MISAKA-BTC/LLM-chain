@@ -1,12 +1,15 @@
 //! Isolated fresh-genesis accounting trial. All events originate in the selected
 //! fold. No message carries an amount to credit or a "confirmed" flag.
-//! The event ceiling bounds replay and storage for a short drill. No compaction
-//! or authenticated pre-fence issuance import is assumed.
+//! v4 replays a fixed event journal. v5 uses current credit generations and
+//! an exact selected-clock prefix sum. Neither imports pre-fence issuance.
+mod rolling;
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
+use crate::palw_model_market_v1::moe3::mdc24::checkpoint::View;
 use crate::palw_model_market_v1::moe3::mdc24::{BurnId, Ledger, Profile as Budget, Source};
 use crate::palw_state_v2::moe3_award::AwardReceipt;
 use kaspa_hashes::blake2b_512_keyed;
+pub(super) use rolling::room;
 const PENDING: &[u8] = b"MOE3/batch/v1/unconfirmed/";
 const EVENTS: &[u8] = b"MOE3/batch/v1/accounting/";
 const MAX_EVENTS: u32 = 4096;
@@ -14,8 +17,7 @@ type Waiting = (u64, Hash64, u64); // original DAA, receipt, posted burn
 type Debit = ((Hash64, Hash64, Hash64, Hash64), (Hash64, u64, u64));
 type Event = (u64, Option<(Hash64, u64)>, Option<Debit>);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-#[derive(serde::Serialize,serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trial {
     pub base_30_days: u64,
@@ -26,39 +28,39 @@ pub struct Trial {
 native_struct!(Trial;base_30_days,supply_limit,max_events,maturity_daa);
 crate::palw_native_resource_v1::wire::wire_struct!(Trial;u64,u64,u32,u64);
 impl Trial {
+    /// Zero was invalid in v4 and is reserved to the digest-pinned v5 wrapper.
+    pub fn rolling(self) -> bool {
+        self.max_events == 0
+    }
+    fn budget(self) -> Budget {
+        Budget {
+            base_30_days: self.base_30_days,
+            supply_limit: self.supply_limit,
+            max_records: if self.rolling() { rolling::MAX_PENDING } else { self.max_events },
+        }
+    }
     fn open(self) -> Result<Ledger, PalwStateV2Error> {
         if self.maturity_daa == 0 || self.max_events > MAX_EVENTS {
             return Err(DeltaMismatch("invalid MDC trial bounds"));
         }
-        Ledger::genesis(Budget {
-            base_30_days: self.base_30_days,
-            supply_limit: self.supply_limit,
-            max_records: self.max_events,
-        })
-        .map_err(|_| DeltaMismatch("invalid MDC trial budget"))
+        Ledger::genesis(self.budget()).map_err(|_| DeltaMismatch("invalid MDC trial budget"))
     }
     pub(super) fn valid(self) -> bool {
         self.open().is_ok()
     }
 }
 
-pub(super) fn scan<R: io::Read>(
-    key: &[u8],
-    frame: &mut NativeWireReaderV1<R>,
-) -> Option<io::Result<NativeWireShapeV1>> {
+pub(super) fn scan<R: io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> Option<io::Result<NativeWireShapeV1>> {
     if key.strip_prefix(PENDING).is_some_and(|k| k.len() == 64) {
         Some(Waiting::scan_native_wire_v1(frame))
     } else if key.strip_prefix(EVENTS).is_some_and(|k| k.len() == 4) {
         Some(Event::scan_native_wire_v1(frame))
     } else {
-        None
+        rolling::scan(key, frame)
     }
 }
 
-fn rows<'a>(
-    route: &'a PalwKernelRouteStateV1,
-    prefix: &'static [u8],
-) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
+fn rows<'a>(route: &'a PalwKernelRouteStateV1, prefix: &'static [u8]) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
     route
         .aux
         .range((TABLE, prefix.to_vec())..)
@@ -66,77 +68,44 @@ fn rows<'a>(
         .map(move |((_, k), v)| (&k[prefix.len()..], v.as_slice()))
 }
 fn route(s: &PalwChainStateV2) -> Result<&PalwKernelRouteStateV1, PalwStateV2Error> {
-    s.kernel_route
-        .as_ref()
-        .ok_or(DeltaMismatch("MDC market registry unavailable"))
+    s.kernel_route.as_ref().ok_or(DeltaMismatch("MDC market registry unavailable"))
 }
 
-fn posted(route: &PalwKernelRouteStateV1, id: Hash64, amount: u64) -> Result<(), PalwStateV2Error> {
-    let raw = route
-        .aux
-        .get(&(TABLE, index(CLOSE, id)))
-        .ok_or(DeltaMismatch("missing MDC clearing"))?;
+fn posted(route: &PalwKernelRouteStateV1, id: Hash64, amount: u64) -> Result<u64, PalwStateV2Error> {
+    let raw = route.aux.get(&(TABLE, index(CLOSE, id))).ok_or(DeltaMismatch("missing MDC clearing"))?;
     let ((block, model, period, root), (price, matched, pool, burn, _), _): Receipt =
         borsh::from_slice(raw).map_err(|_| DeltaMismatch("invalid MDC clearing"))?;
-    if price == 0
-        || (matched == 0 && pool == 0)
-        || amount == 0
-        || amount != burn
-        || receipt_id(block, model, period, root) != id
-    {
+    if price == 0 || (matched == 0 && pool == 0) || amount == 0 || amount != burn || receipt_id(block, model, period, root) != id {
         return Err(DeltaMismatch("MDC leg does not match settled burn"));
     }
-    Ok(())
+    Ok(period)
 }
 
-fn apply_event(
-    route: &PalwKernelRouteStateV1,
-    ledger: &mut Ledger,
-    event: Event,
-) -> Result<(), PalwStateV2Error> {
+fn apply_event(route: &PalwKernelRouteStateV1, ledger: &mut Ledger, event: Event) -> Result<(), PalwStateV2Error> {
     let (time, credit, debit) = event;
-    ledger
-        .advance(time)
-        .map_err(|_| DeltaMismatch("MDC time reversal"))?;
+    ledger.advance(time).map_err(|_| DeltaMismatch("MDC time reversal"))?;
     match (credit, debit) {
         (Some((id, burn)), None) => {
             posted(route, id, burn)?;
             ledger
-                .credit_burn(
-                    BurnId {
-                        transaction: id,
-                        leg: 0,
-                    },
-                    burn,
-                )
+                .credit_burn(BurnId { transaction: id, leg: 0 }, burn)
                 .map_err(|_| DeltaMismatch("invalid or duplicate MDC burn"))?;
         }
         (None, Some(((id, work, ticket, recipient), (model, amount, cap)))) => {
-            let source = Source {
-                id,
-                work,
-                ticket,
-                recipient,
-            };
+            let source = Source { id, work, ticket, recipient };
             // Actual issuance and the coinbase debit coincide for this trial.
             // Custody and maturity of the issued amount are not a second issue.
             ledger
                 .reserve(source, amount, cap, time, &[(model, 1)])
                 .map_err(|_| DeltaMismatch("MDC source exceeds available award budget"))?;
-            ledger
-                .issue(source)
-                .map_err(|_| DeltaMismatch("MDC issuance window exceeded"))?;
+            ledger.issue(source).map_err(|_| DeltaMismatch("MDC issuance window exceeded"))?;
         }
         _ => return Err(DeltaMismatch("ambiguous MDC event")),
     }
     Ok(())
 }
 
-fn replay(
-    route: &PalwKernelRouteStateV1,
-    trial: Trial,
-    now: u64,
-) -> Result<(Ledger, u32), PalwStateV2Error> {
+fn replay(route: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Result<(Ledger, u32), PalwStateV2Error> {
     let mut ledger = trial.open()?;
     let mut n = 0u32;
     for (k, raw) in rows(route, EVENTS) {
@@ -147,45 +116,26 @@ fn replay(
         apply_event(route, &mut ledger, event)?;
         n += 1;
     }
-    ledger
-        .advance(now)
-        .map_err(|_| DeltaMismatch("MDC checkpoint is ahead of clock"))?;
+    ledger.advance(now).map_err(|_| DeltaMismatch("MDC checkpoint is ahead of clock"))?;
     Ok((ledger, n))
 }
-pub(super) fn restore(
-    route: &PalwKernelRouteStateV1,
-    clock: Option<Clock>,
-) -> Result<(), PalwStateV2Error> {
-    let Some((
-        start,
-        current,
-        Profile {
-            mdc: Some(trial), ..
-        },
-    )) = clock
-    else {
-        if rows(route, PENDING).next().is_some() || rows(route, EVENTS).next().is_some() {
+pub(super) fn restore(route: &PalwKernelRouteStateV1, clock: Option<Clock>) -> Result<(), PalwStateV2Error> {
+    let Some((start, current, Profile { mdc: Some(trial), .. })) = clock else {
+        if rolling::present(route) || rows(route, PENDING).next().is_some() || rows(route, EVENTS).next().is_some() {
             return Err(DeltaMismatch("orphan MDC journal"));
         }
         return Ok(());
     };
-    let (ledger, n) = replay(
-        route,
-        trial,
-        current
-            .checked_sub(start)
-            .ok_or(DeltaMismatch("MDC clock underflow"))?,
-    )?;
+    if trial.rolling() {
+        return rolling::restore(route, trial, current.checked_sub(start).ok_or(DeltaMismatch("bad MDC clock"))?);
+    }
+    if rolling::present(route) {
+        return Err(DeltaMismatch("mixed MDC versions"));
+    }
+    let (ledger, n) = replay(route, trial, current.checked_sub(start).ok_or(DeltaMismatch("MDC clock underflow"))?)?;
     for (i, (k, raw)) in rows(route, PENDING).enumerate() {
-        let (_, id, burn): Waiting =
-            borsh::from_slice(raw).map_err(|_| DeltaMismatch("MDC pending burn decode"))?;
-        if i >= (trial.max_events - n) as usize
-            || k != id.as_byte_slice()
-            || ledger.has_burn(BurnId {
-                transaction: id,
-                leg: 0,
-            })
-        {
+        let (_, id, burn): Waiting = borsh::from_slice(raw).map_err(|_| DeltaMismatch("MDC pending burn decode"))?;
+        if i >= (trial.max_events - n) as usize || k != id.as_byte_slice() || ledger.has_burn(BurnId { transaction: id, leg: 0 }) {
             return Err(DeltaMismatch("MDC pending count or duplicate"));
         }
         posted(route, id, burn)?;
@@ -194,27 +144,18 @@ pub(super) fn restore(
 }
 
 impl PalwChainStateV2 {
-    pub fn mdc_trial(&self) -> Result<Option<Ledger>, PalwStateV2Error> {
-        let Some(raw) = self
-            .kernel_route
-            .as_ref()
-            .and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec())))
-        else {
+    pub fn mdc_trial(&self) -> Result<Option<View>, PalwStateV2Error> {
+        let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec()))) else {
             return Ok(None);
         };
-        let (start, current, profile): Clock =
-            borsh::from_slice(raw).map_err(|_| DeltaMismatch("invalid auction clock"))?;
+        let (start, current, profile): Clock = borsh::from_slice(raw).map_err(|_| DeltaMismatch("invalid auction clock"))?;
         let Some(trial) = profile.mdc else {
             return Ok(None);
         };
-        let (ledger, _) = replay(
-            route(self)?,
-            trial,
-            current
-                .checked_sub(start)
-                .ok_or(DeltaMismatch("invalid MDC clock"))?,
-        )?;
-        Ok(Some(ledger))
+        let now = current.checked_sub(start).ok_or(DeltaMismatch("invalid MDC clock"))?;
+        let r = route(self)?;
+        let ledger = if trial.rolling() { rolling::load(r, trial, now)?.1 } else { replay(r, trial, now)?.0 };
+        Ok(Some(View::from(&ledger)))
     }
 }
 
@@ -229,13 +170,15 @@ pub(super) fn enqueue(
         return Ok(());
     }
     let route = route(&builder.state)?;
-    posted(route, id, burn)?;
+    let period = posted(route, id, burn)?;
+    if trial.rolling() {
+        if !room(route, 1)? || route.aux.contains_key(&(TABLE, index(PENDING, id))) || rolling::credited(route, period)? {
+            return Err(DeltaMismatch("duplicate or unreserved MDC burn"));
+        }
+        return builder.write_kernel_row_encoded_v1(TABLE, &index(PENDING, id), Some(&(daa, id, burn)));
+    }
     let room = trial.max_events as usize;
-    if rows(route, EVENTS)
-        .chain(rows(route, PENDING))
-        .take(room)
-        .count()
-        == room
+    if rows(route, EVENTS).chain(rows(route, PENDING)).take(room).count() == room
         || route.aux.contains_key(&(TABLE, index(PENDING, id)))
     {
         return Err(DeltaMismatch("MDC trial capacity or duplicate burn"));
@@ -258,33 +201,26 @@ fn append(
     *n += 1;
     Ok(())
 }
-pub(super) fn mature(
-    builder: &mut TransitionBuilder<'_>,
-    trial: Trial,
-    now: u64,
-    daa: u64,
-) -> Result<(), PalwStateV2Error> {
+pub(super) fn mature(builder: &mut TransitionBuilder<'_>, trial: Trial, now: u64, daa: u64) -> Result<(), PalwStateV2Error> {
     let Some(bound) = builder.extras.batch_protected_before else {
         return Ok(());
     };
     let r = route(&builder.state)?;
     let mut ready = Vec::new();
     for (i, (k, raw)) in rows(r, PENDING).enumerate() {
-        let (source, id, burn): Waiting =
-            borsh::from_slice(raw).map_err(|_| DeltaMismatch("MDC pending burn"))?;
-        if i >= trial.max_events as usize || k != id.as_byte_slice() {
+        let (source, id, burn): Waiting = borsh::from_slice(raw).map_err(|_| DeltaMismatch("MDC pending burn"))?;
+        if i >= trial.budget().max_records as usize || k != id.as_byte_slice() {
             return Err(DeltaMismatch("MDC pending key"));
         }
-        if source < bound
-            && daa
-                .checked_sub(source)
-                .is_some_and(|age| age >= trial.maturity_daa)
-        {
+        if source < bound && daa.checked_sub(source).is_some_and(|age| age >= trial.maturity_daa) {
             ready.push((id, burn))
         }
     }
     if ready.is_empty() {
         return Ok(());
+    }
+    if trial.rolling() {
+        return rolling::mature(builder, trial, now, ready);
     }
     let (mut ledger, mut n) = replay(r, trial, now)?;
     for item in ready {
@@ -306,32 +242,16 @@ pub(in crate::palw_state_v2) fn issue(
     if issued == 0 {
         return Ok(());
     }
-    let now = builder
-        .state
-        .batch_elapsed_ms()?
-        .ok_or(DeltaMismatch("missing MDC clock"))?;
+    let now = builder.state.batch_elapsed_ms()?.ok_or(DeltaMismatch("missing MDC clock"))?;
+    let recipient = blake2b_512_keyed(b"MISAKA/mdc/miner/v1", &borsh::to_vec(&receipt.miner).map_err(|_| DeltaMismatch("MDC miner"))?);
+    let debit = ((receipt.source, receipt.work, receipt.reservation, recipient), (receipt.model, issued, work_cap));
+    if trial.rolling() {
+        return rolling::issue(builder, trial, now, debit);
+    }
     let r = route(&builder.state)?;
     let (mut ledger, mut n) = replay(r, trial, now)?;
-    if rows(r, PENDING)
-        .take((trial.max_events - n) as usize)
-        .count()
-        >= (trial.max_events - n) as usize
-    {
+    if rows(r, PENDING).take((trial.max_events - n) as usize).count() >= (trial.max_events - n) as usize {
         return Err(DeltaMismatch("MDC pending events reserved"));
     }
-    let recipient = blake2b_512_keyed(
-        b"MISAKA/mdc/miner/v1",
-        &borsh::to_vec(&receipt.miner).map_err(|_| DeltaMismatch("MDC miner"))?,
-    );
-    let debit = (
-        (receipt.source, receipt.work, receipt.reservation, recipient),
-        (receipt.model, issued, work_cap),
-    );
-    append(
-        builder,
-        trial,
-        &mut ledger,
-        &mut n,
-        (now, None, Some(debit)),
-    )
+    append(builder, trial, &mut ledger, &mut n, (now, None, Some(debit)))
 }

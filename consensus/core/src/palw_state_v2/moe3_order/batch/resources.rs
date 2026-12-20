@@ -21,13 +21,16 @@ impl Profile {
         // market. At most 64 quantity bisections and 32 price bisections
         // per interval plus the nearest-curve search per market.
         let probes = n * (3 * (64 + 32 + 1) + 32);
+        // Include one compact checkpoint, the time index and split, and
+        // retirement of up to 256 waiting burns. Keep the same node limits.
+        let fixed = u64::from(self.mdc.is_some_and(|t| t.rolling()));
         let q = Budget {
             orders: n,
             signature_checks: n * 2,
-            max_price_probes: probes,
-            workspace_bytes: 65536 + n * 16384,
-            delta_bytes: n * 16384,
-            changed_keys: n * 32,
+            max_price_probes: probes + fixed * 5000,
+            workspace_bytes: 65536 + n * 16384 + fixed * 524288,
+            delta_bytes: n * 16384 + fixed * 393216,
+            changed_keys: n * 32 + fixed * 280,
         };
         (q.signature_checks <= 512
             && q.max_price_probes <= 90_000
@@ -38,6 +41,7 @@ impl Profile {
     }
     pub fn fits(self, l: MarketLimitsV1) -> bool {
         let Some(total) = self.budget(self.max_orders.into()) else { return false };
+        let Some(fixed) = self.budget(0) else { return false };
         let Some(one) = self.budget(1) else { return false };
         l.valid()
             && l.max_orders >= total.orders
@@ -45,8 +49,8 @@ impl Profile {
             && l.max_delta_bytes >= total.delta_bytes
             && l.max_changed_keys >= total.changed_keys
             && l.max_replay_ops >= total.max_price_probes + total.signature_checks
-            && l.reserve_bytes_per_order >= one.delta_bytes
-            && l.reserve_keys_per_order >= one.changed_keys
+            && l.reserve_bytes_per_order >= one.delta_bytes - fixed.delta_bytes
+            && l.reserve_keys_per_order >= one.changed_keys - fixed.changed_keys
     }
 }
 #[test]

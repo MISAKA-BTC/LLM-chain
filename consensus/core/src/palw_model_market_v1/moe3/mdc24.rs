@@ -9,6 +9,7 @@ use Refusal::{InvalidMarket, OutsideQuote, Overflow};
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod checkpoint;
 pub const TICK: u64 = 120_000;
 pub const HORIZON: u64 = 720;
 pub const MONTH: u64 = 21_600;

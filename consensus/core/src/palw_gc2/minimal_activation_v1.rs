@@ -228,7 +228,7 @@ impl IsolatedMinimalActivationV1 {
     }
 }
 
-/// The optional v4 wrapper is itself digest-pinned. The embedded v2/v3
+/// The optional v4/v5 wrapper is itself digest-pinned. The embedded v2/v3
 /// document still authenticates the existing MinimalGC2 descriptor and TX
 /// policy. The extra rules are part of both consensus fingerprints.
 #[derive(Serialize, Deserialize)]
@@ -245,7 +245,7 @@ impl Params {
     {
         let bytes = crate::config::gc2_input::read_pinned_bytes(path, pin, MAX_BYTES)?;
         let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if raw.get("version").and_then(|v| v.as_u64()) != Some(4) {
+        if !matches!(raw.get("version").and_then(|v| v.as_u64()), Some(4 | 5)) {
             let (value, tx) = parse_policy(&bytes).map_err(|e| e.to_string())?;
             if self.palw_batch_auction.is_some() {
                 return Err("cannot replace installed batch rules with a legacy policy".into());
@@ -259,6 +259,9 @@ impl Params {
         let (value, tx) = parse_policy(&serde_json::to_vec(&trial.release).map_err(|e|e.to_string())?)
             .map_err(|e| e.to_string())?;
         let market = trial.market;
+        if (trial.version == 5) != market.mdc.is_some_and(|m| m.rolling()) {
+            return Err("v5 requires rolling MDC, v4 retains the original event journal".into());
+        }
         if !self.is_paid_devnet() || !market.valid() || market.activation_daa != value.activation_daa
             || !tx.is_some_and(|p| p.provisional && p.activation_daa == market.activation_daa
                 && market.fits(p.market))

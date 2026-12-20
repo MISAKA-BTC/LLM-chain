@@ -2549,6 +2549,9 @@ impl Params {
         }
         if let Some(policy) = self.palw_batch_auction {
             h.write(b"palw/auction/6m/indexed/v2");
+            if policy.mdc.is_some_and(|m| m.rolling()) {
+                h.write(b"palw/mdc24/rolling/v1");
+            }
             h.write(borsh::to_vec(&policy).expect("fixed market profile"));
         }
         if let Some(at) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {
@@ -6215,6 +6218,9 @@ impl Params {
         }
         if let Some(policy) = palw_batch_auction {
             h.write(b"palw/auction/6m/indexed/v2");
+            if policy.mdc.is_some_and(|m| m.rolling()) {
+                h.write(b"palw/mdc24/rolling/v1");
+            }
             h.write(borsh::to_vec(&policy).expect("fixed market profile"));
         }
         if let Some(at) = palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {
