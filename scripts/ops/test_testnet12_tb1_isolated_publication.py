@@ -187,3 +187,33 @@ class JointTemplateTest(TestCase):
                       dict(parentsByLevel=[['01'*64, '02'*64]])]:
             with patch.dict(self.header, delta), self.assertRaises(ValueError):
                 self.scan()
+
+
+class RemovedJointTest(TestCase):
+    def test_virtual_change_and_accepted_payment_both_inhibit_retry(self):
+        import json
+        from testnet12_tb1_isolated_publication import review_removed_joint
+        tip, old, txid, payer = [f'{x:02x}'*64 for x in range(1, 5)]
+        added = dict(acceptingBlockHash=tip, acceptedTransactionIds=[])
+        coins = [dict(outpoint=payer+':0', present=False), dict(outpoint=txid+':0', present=True)]
+        observation = dict(parents=[tip, old], nextParents=[old, tip],
+                           receipt=dict(available=True, found=False, viewJson=json.dumps(dict(point=tip, jointReady=None))),
+                           changes=dict(removedChainBlockHashes=[old], addedChainBlockHashes=[tip], acceptedTransactionIds=[added]),
+                           assets=dict(available=True, sink=tip, virtualDaa=314, outpoints=coins))
+
+        def review(last):
+            return review_removed_joint(tip, 314, old, txid, dict(transactionId=payer, index=0), [observation]*3+[last])
+
+        for received in [[], [txid]]:
+            added['acceptedTransactionIds'] = received
+            result = review(observation)
+            self.assertFalse(result['resendAuthorized'])
+            self.assertEqual(result['phase'], 'PaymentWithoutJointReceipt')
+        with self.assertRaises(ValueError):
+            review(dict(observation, nextParents=[tip]))
+        added['acceptedTransactionIds'] = []
+        coins[0]['present'] = True
+        with self.assertRaises(ValueError):
+            review(observation)
+        coins[1]['present'] = False
+        self.assertFalse(review(observation)['resendAuthorized'])

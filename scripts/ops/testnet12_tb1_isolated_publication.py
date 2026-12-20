@@ -253,3 +253,38 @@ def check_joint_templates(receipt, generation, templates):
                 packet = bytes.fromhex(tx['payload'])
                 if packet.startswith(b'TB1JRD02'):
                     require(len(packet) == 72 and packet[8:] != assignment, 'repeated or malformed joint Ready')
+
+
+def review_removed_joint(selected, virtual_daa, original_block, transaction_id, source, observations):
+    """Reconcile a removed joint block with the virtual UTXO view on four pinned private peers.
+
+    Caller pins peer identity, network and tips around the RPC reads. Neither
+    loss of a receipt nor a returned input releases a signed reservation.
+    """
+    import json
+    from smol_admission_carriers import point
+
+    require(len(observations) == 4 and all(any(tb.digest(x, 64)) for x in (selected, original_block, transaction_id))
+            and selected != original_block, 'expected a removed joint block and four observations')
+    inputs = [point(source), point(dict(transactionId=transaction_id, index=0))]
+    results = []
+    for sample in observations:
+        receipt, assets, changes = sample['receipt'], sample['assets'], sample['changes']
+        parents = sorted(sample['parents'])
+        require(selected in parents and len(set(parents)) == len(parents) and parents == sorted(sample['nextParents'])
+                and receipt['available'] is True and receipt['found'] is False
+                and json.loads(receipt['viewJson']) == dict(jointReady=None, point=selected)
+                and original_block in changes['removedChainBlockHashes'] and selected in changes['addedChainBlockHashes']
+                and assets['available'] is True and assets['sink'] == selected and assets['virtualDaa'] == virtual_daa,
+                'different joint removal or virtual state')
+        coins = assets['outpoints']
+        require([c['outpoint'] for c in coins] == inputs and all(type(c['present']) is bool for c in coins),
+                'wrong payment or change lookup')
+        accepted = sum(r['acceptedTransactionIds'].count(transaction_id) for r in changes['acceptedTransactionIds'])
+        require(accepted <= 1 and not all(c['present'] for c in coins), 'ambiguous joint payment')
+        results.append((parents, accepted, coins))
+    require(results.count(results[0]) == 4, 'different peer views of the removed payment')
+    parents, accepted, coins = results[0]
+    return dict(selected=selected, parents=parents, matchingPeers=4, jointReceipt=False, acceptedCount=accepted,
+                inputPresent=coins[0]['present'], changePresent=coins[1]['present'], resendAuthorized=False,
+                phase='PaymentWithoutJointReceipt' if accepted or coins[1]['present'] else 'AcceptanceUnknown')
