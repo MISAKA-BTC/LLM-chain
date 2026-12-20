@@ -1,6 +1,6 @@
 # Mac Studio への作業指示 (2) — 値と実測をすべて揃える（2026-10-22）
 
-前の指示書 [mac-studio-handoff-2026-10-22.md](mac-studio-handoff-2026-10-22.md) の §1 の規則（push は `studio/*` だけ／live の t12・VPS には接続しない／実行していないことを実行済みと書かない／ハードウェアを併記）は、この指示書でもすべて守ってください。準備（§2）も同じです。branch は `g14/integration-r7` を最新まで fetch してください。
+前の指示書 [mac-studio-handoff-2026-10-22.md](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/mac-studio-handoff-2026-10-22.md) の §1 の規則（push は `studio/*` だけ／live の t12・VPS には接続しない／実行していないことを実行済みと書かない／ハードウェアを併記）は、この指示書でもすべて守ってください。準備（§2）も同じです。branch は `g14/integration-r7` を最新まで fetch してください。
 
 ## 0. この指示書の目的
 

@@ -22,6 +22,6 @@
 
 ## 検査範囲
 
-新規宣言と実deltaの対応、batch破棄時の旧行保持、成功commit時のPALW deltaとの同時可視化を回帰コードにする。コードの整形・独立静的レビュー・文書検査を行い、結果をvalidation.jsonへ記録する。Rust実行は[採択計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の通し実装後であり、回帰は **WRITTEN_NOT_RUN**。
+新規宣言と実deltaの対応、batch破棄時の旧行保持、成功commit時のPALW deltaとの同時可視化を回帰コードにする。コードの整形・独立静的レビュー・文書検査を行い、結果をvalidation.jsonへ記録する。Rust実行は[採択計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の通し実装後であり、回帰は **WRITTEN_NOT_RUN**。
 
 G14全枝の費用/予約/期限、FpTokenizer route、完全TFO3のclaim/frame/book/escrow/198/204/206接続、公開quote/署名/受付→Panel/Final→当選権利消費/blockは残る。モデル取得証明は作業対象外。今回配備・送信・公開probeは行っていない。

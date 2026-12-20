@@ -471,8 +471,8 @@ R7の予算・期限条件はR1の元契約に必要なので、後付けで元h
 
 ## 7. コードと関連記録
 
-- [これまでの実装記録と未検証境界](g14-integration-followup-2026-10-15.md)
-- [activation readiness matrix](activation-readiness-matrix.md): 過去の結果・他laneの状況を含む。新経路の完了証拠として無条件に転用しない。
+- [これまでの実装記録と未検証境界](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/g14-integration-followup-2026-10-15.md)
+- [activation readiness matrix](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/activation-readiness-matrix.md): 過去の結果・他laneの状況を含む。新経路の完了証拠として無条件に転用しない。
 - Source／work／Ready: `consensus/core/src/palw_tir_public_{source,owned,state,allocation}_v1.rs`
 - 元claim frame／署名搬送／元FP envelope／native fold候補: `consensus/core/src/palw_tir_public_{claim,carriage,fp_envelope,fold}_v1.rs`（WIP）
 - 共通 conviction filing と fold 水準 E2E ソース: `consensus/core/src/palw_tir_public_fold_v1.rs`（`apply_conviction_v1`、`conviction_e2e_tests`）

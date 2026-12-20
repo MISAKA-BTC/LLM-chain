@@ -16,7 +16,7 @@
 
 ## 回帰と制限
 
-[回帰コード](../../../../consensus/core/src/palw_state_v2/tests/native_writers_v1.rs)に、部分状態・prefix欠落/別root・escrow不整合による途中失敗の巻戻し・LastPoint更新前の保存・三行の冪等性・片側を落とした順/逆再生・headerなしの構造検査・不正な履歴cut・snapshot復元・資源不足を記述した。[準備側](../../../../consensus/core/src/palw_positive_contract_v2/tfp1_original.rs)には受理点差替え、zero reservation、frame/escrow未設置、二段階と既存delegateの一致を記述。**WRITTEN_NOT_RUN**。Rust実行は[採択済み通し実装計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の後段に置く。実行結果はvalidation.jsonに分離する。
+[回帰コード](../../../../consensus/core/src/palw_state_v2/tests/native_writers_v1.rs)に、部分状態・prefix欠落/別root・escrow不整合による途中失敗の巻戻し・LastPoint更新前の保存・三行の冪等性・片側を落とした順/逆再生・headerなしの構造検査・不正な履歴cut・snapshot復元・資源不足を記述した。[準備側](../../../../consensus/core/src/palw_positive_contract_v2/tfp1_original.rs)には受理点差替え、zero reservation、frame/escrow未設置、二段階と既存delegateの一致を記述。**WRITTEN_NOT_RUN**。Rust実行は[採択済み通し実装計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の後段に置く。実行結果はvalidation.jsonに分離する。
 
 writerのrollbackは明示的に資源計上した全stateコピーであり、限定された行だけのundoへの置換は残る。三行だけの原子性を、claim/frame/book/escrow全体の原子性やproduction intakeの完成と数えない。実受付からの呼出しは未接続で、未対応profileの拒否は維持する。
 

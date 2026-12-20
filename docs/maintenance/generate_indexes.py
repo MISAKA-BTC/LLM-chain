@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Generate current RFC20/ADR indexes without upgrading proposal or runtime status."""
 from pathlib import Path
-from collections import defaultdict
-import json,re,posixpath,sys
+import json,re,sys
 sys.dont_write_bytecode=True
 D=Path(__file__).resolve().parents[1];ROOT=D.parent
 def title(p):
@@ -28,13 +27,4 @@ for kind in ['rfc','adr']:
             out+='\n'.join(f'- [{label(title(p))}]({p.name})' for p in files if a<=int(p.name[:4])<=b)+'\n\n'
     (D/kind/'TOPICS.md').write_text(out)
 (D/'maintenance/decision-catalog.json').write_text(json.dumps({'schema_version':1,'records':records},ensure_ascii=False,indent=2)+'\n')
-out='# 文書カタログ\n\n[総合入口](../README.md) · [現行RFC](../rfc/README.md)\n\n'
-groups=defaultdict(list)
-for p in sorted(D.rglob('*.md')):
-    if p.name=='catalog.md':continue
-    rel=p.relative_to(D);groups[rel.parts[0] if len(rel.parts)>1 else '入口'].append(p)
-for topic,items in sorted(groups.items()):
-    out+='## '+topic+'\n\n'
-    out+='\n'.join(f'- [{p.relative_to(D).as_posix()}]({posixpath.relpath(p.as_posix(),(D/"maintenance").as_posix())})' for p in items)+'\n\n'
-(D/'maintenance/catalog.md').write_text(out.rstrip()+'\n')
 print(json.dumps({'rfc':sum(r['kind']=='rfc' for r in records),'adr':sum(r['kind']=='adr' for r in records)},ensure_ascii=False))

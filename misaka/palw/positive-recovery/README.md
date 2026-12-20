@@ -1,8 +1,8 @@
 # A6 Positive Court recovery
 
 Node-facing checked recovery and synchronous RocksDB transactions. See
-[implementation](../../../docs/design/palw/positive-court/A6-RECOVERY.md)
-and [native connection contract](../../../docs/design/palw/positive-court/A6-NATIVE-CONNECTION.md).
+[implementation](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/positive-court/A6-RECOVERY.md)
+and [native connection contract](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/positive-court/A6-NATIVE-CONNECTION.md).
 
 The API persists real archive/head/clock/related-row/undo transactions. It does
 not provide native UTXO funding authority, a new consensus/P2P wire format, or

@@ -1,6 +1,6 @@
 //! **RFC-0007 Part I and Part III — verification vertices, licence by tally, equivocation, `Held` leaves, and the
-//! security parameters** (`Params::palw_verification_vertex_v1`; dormant on every shipped preset). Spec
-//! `docs/spec/palw/18-verification-certificates.md` is normative.
+//! security parameters** (`Params::palw_verification_vertex_v1`; dormant on every shipped preset). See the
+//! [historical profile specification](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/spec/palw/18-verification-certificates.md).
 //!
 //! # What a vertex is
 //!

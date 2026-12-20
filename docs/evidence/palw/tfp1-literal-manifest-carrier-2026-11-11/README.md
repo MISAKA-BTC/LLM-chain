@@ -16,7 +16,7 @@
 
 旧wire互換、新版のexact EOF・サイズ上限、bare / FPA1 / FPR2+FPA1実取引からのborrow、署名済み目録と参照の差し替え拒否の回帰コードを追加。実登録tokenizerを使う既存fixtureに、各scopeの長さ変更、root / chunk変更、別Original ID、等長prompt差し替えの拒否を追加した。fixtureのFP署名・資金は既存の構造fixtureであり、公開受付の実証ではない。
 
-採択済み[実装計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md) §1に従い、Cargo check / build / test は縦接続の完成後にまとめる。現段階ではコード読解、rustfmt、差分確認のみ。文書検査の結果は [validation.json](validation.json) に記録する。
+採択済み[実装計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md) §1に従い、Cargo check / build / test は縦接続の完成後にまとめる。現段階ではコード読解、rustfmt、差分確認のみ。文書検査の結果は [validation.json](validation.json) に記録する。
 
 ## 残作業
 

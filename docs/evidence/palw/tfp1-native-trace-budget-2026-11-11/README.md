@@ -22,7 +22,7 @@
 - Traceが収まらない予約枠ではgraph構築・book変更が起きないことを検査する。
 - 正しく再署名したmanifestでもTrace宣言が4 bytes短い/長い場合に拒否する。provider/capture/reservationへ到達すると失敗するfixtureを使う。
 
-すべて **WRITTEN_NOT_RUN**。[採択計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従いRustの実行は通し実装後。静的レビュー・整形・文書検査の結果はvalidation.jsonに分離する。
+すべて **WRITTEN_NOT_RUN**。[採択計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従いRustの実行は通し実装後。静的レビュー・整形・文書検査の結果はvalidation.jsonに分離する。
 
 ## 最新のユーザー優先順位
 

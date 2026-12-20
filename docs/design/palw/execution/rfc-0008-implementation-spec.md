@@ -1396,7 +1396,7 @@ cases (one existing ignored resource case). `plan_kernel_claim_budget_v1`, `hold
 EXEC transfer share the kernel fee's Q/R maximum without creating B/F or a second fee. `bond_budget_round_draw_v1`
 caps candidates by remaining rights before drawing and atomically refuses all tickets when any reservation fails.
 Those fresh leaf/fold results establish their tested scope, not complete composed native consumer acceptance. Raw logs
-and the new consumer's exact evidence boundary are retained in [the material acceptance record](rfc08-native-material-acceptance-2026-10-13.md).
+and the new consumer's exact evidence boundary are retained in [the material acceptance record](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/execution/rfc08-native-material-acceptance-2026-10-13.md).
 
 Root-exact payment provenance does not supply signed provider consent beyond a finite TTL, a funded minimum worker
 price, worst-population resources or pruned public-material availability. The shortest-dependency native-session guard
@@ -1418,7 +1418,7 @@ and EXEC release occur in separate ticks; a partially consumed queue is not a co
 rejects any excess R and waits for the exact predeclared aggregate to physically drain before assigning completion.
 Exact coinbase cash, all payment+W clocks, material release, DB reopen and replay remain mandatory. It additionally
 logs frozen deadlines and actual heartbeat progress with finite stall guards. The corrected positive-money run is
-pending; [the full failure and evidence boundary](rfc08-native-material-acceptance-2026-10-13.md) are retained.
+pending; [the full failure and evidence boundary](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/execution/rfc08-native-material-acceptance-2026-10-13.md) are retained.
 
 ### 15.11 Paid native material terms cannot exceed signed EXEC retention
 
@@ -1451,7 +1451,7 @@ The corrected core control passed on 2026-10-13 after a 7m53s incremental build 
 executable passed 90 EXEC-fold cases, including this control, with one existing ignored resource case, and 64 budget
 cases with none ignored. The first fixture had failed before the guard because its unapproved B rate could not admit
 one whole block; the corrected fixture preserves the native block charge and funds that declared requirement before
-genesis. Raw failed/passing logs are linked in [the material acceptance record](rfc08-native-material-acceptance-2026-10-13.md).
+genesis. Raw failed/passing logs are linked in [the material acceptance record](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/execution/rfc08-native-material-acceptance-2026-10-13.md).
 The native signed-provider control remains pending, so these core results do not establish full cryptographic/node,
 physical-payment or pruned transport acceptance of this guard.
 
@@ -1474,4 +1474,4 @@ income, complete retired-generation fee history and reviewed actual costs; futur
 payment/recovery time remains unknown, so public activation is refused. Source is
 prepared but uncompiled/unexecuted under the user's code-first order. The complete
 scope, test seams and still-required acceptance are recorded in
-[the covenant checkpoint](rfc08-monetary-material-covenant-2026-10-14.md).
+[the covenant checkpoint](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/execution/rfc08-monetary-material-covenant-2026-10-14.md).

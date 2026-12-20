@@ -6,7 +6,7 @@
 
 ### 11月28日　PGM1 共通ランタイムの受け入れ
 
-`35cca6198` は受け側 `ce486548a` とランタイム `818d49345` のマージ。取り込み範囲は PALW ランタイム、QF1 のストリーミング用補助 API、依存関係、[引き継ぎ書](../design/palw/tir/pgm1-runtime-handoff.md)と計測資料。QF1 の 8,192 入力の独立照合は元ブランチの成績。統合時に計測資料の JSON 206 件を解釈し、ZIP 22 件の CRC を確認した。受け側の macOS arm64 依存解決は `cargo metadata --offline --locked --format-version 1 --filter-platform aarch64-apple-darwin` で終了0。
+`35cca6198` は受け側 `ce486548a` とランタイム `818d49345` のマージ。取り込み範囲は PALW ランタイム、QF1 のストリーミング用補助 API、依存関係、[引き継ぎ書](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/tir/pgm1-runtime-handoff.md)と計測資料。QF1 の 8,192 入力の独立照合は元ブランチの成績。統合時に計測資料の JSON 206 件を解釈し、ZIP 22 件の CRC を確認した。受け側の macOS arm64 依存解決は `cargo metadata --offline --locked --format-version 1 --filter-platform aarch64-apple-darwin` で終了0。
 
 Dense・MoE の現行 worker は Hex64Work の descriptor・Ticket・Readout を使う。QF1 の有償 Original は異なる Ticket 計算と Readout の葉数を要求する。受け側で求める実証は、割当元とモデル・target を固定した独立再実行、対応する Court 検査、同じ有償台帳での G14 選出・受賞・決済。前二者のローカル実測と後者の合意上の成績を個別に記録する。新 genesis の合格は **0/5**。
 

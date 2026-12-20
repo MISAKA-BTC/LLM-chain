@@ -4,4 +4,4 @@
 
 MOE3ではgenesisを含む全モデルの係数は1.0、モデルごとに市場は一つ。移行前の残高・支払・責任は元契約に従う。登録、配分枠、採掘資格、claimの成功、報酬決済はそれぞれの状態を確認する。[市場](../../rfc/0016-position-market-and-rewards.md) · [停止・廃止](../../rfc/0017-model-stop-and-retirement.md)
 
-旧profileの変換例・入力形式は[追加runbook](palw-add-a-model-runbook.md)、[SDK](palw-model-onboarding-sdk.md)、[モデル要求](model-requests.md)に保存している。旧版の審査・MOE2市場・画像や動画profileを新規採用手順に用いない。[提供範囲](../../governance/post-mainnet-scope.md)
+新しいモデルの提案方法は[モデルのリクエストと採用までの流れ](model-requests.md)を参照してください。

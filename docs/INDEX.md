@@ -23,4 +23,4 @@
 - [RFC-0019](rfc/0019-clients-rpc-and-diagnostics.md) — Studio・Miner・RPC・原因診断
 - [RFC-0020](rfc/0020-devnet-release-and-migration.md) — ローカルdevnet・公開条件・移行
 
-[技術仕様](spec/README.md) · [設計補助](design/README.md) · [運用](operations/README.md) · [文書カタログ](maintenance/catalog.md)
+[技術仕様](spec/README.md) · [設計補助](design/README.md) · [運用](operations/README.md) · [全Markdown一覧](maintenance/markdown-inventory.md)

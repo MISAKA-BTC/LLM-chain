@@ -10,7 +10,7 @@ Statuses below describe inspected code/evidence, not assumed results from earlie
 
 The current detailed backlog, validation order, seven-model status and the user's
 hard-fork/soft-fork policy for unsupported models are tracked in
-[RFC02 remaining work (2026-10-15)](rfc0002-remaining-work-2026-10-15.md).
+[RFC02 remaining work (2026-10-15)](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/tir/rfc0002-remaining-work-2026-10-15.md).
 
 | Requirement | Existing evidence / current action | Completion evidence still required |
 | --- | --- | --- |
@@ -3674,7 +3674,7 @@ paid resources and deadlines remain mandatory. This correction is unfinished.
 
 ## Owning39 remaining rows (2026-10-15, `integ/rfc02-remaining`) — unbuilt source
 
-The fourteen rows of [the remaining-work list](rfc0002-remaining-work-2026-10-15.md) were coded on
+The fourteen rows of [the remaining-work list](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/tir/rfc0002-remaining-work-2026-10-15.md) were coded on
 `integ/rfc02-remaining` (branched from `integ/rfc02-rfc06-12-g14`, merged from it periodically). The
 per-row file:line status is in that list. Nothing was compiled, tested, converted or run; nothing is a
 PASS; every new consensus path is dormant behind `palw_native_execution_v39` or the new
@@ -3700,7 +3700,7 @@ PASS; every new consensus path is dormant behind `palw_native_execution_v39` or 
   table 131 is not consulted.
 - **Activation readiness:** explicit policy with the honest-fraction premise, fork fingerprint and probe,
   SDK retention release 71 and expired consent-hold collection 72, signed 73–79 frames, operating
-  procedures ([native39-operations.md](launch/native39-operations.md)), and the anchor exporter's Rule-E
+  procedures ([native39-operations.md](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/tir/launch/native39-operations.md)), and the anchor exporter's Rule-E
   V2 leaf. Activation stays OFF.
 
 Blocked items: generated scanner arms (the wire generator stops on six missing shape-review pins that

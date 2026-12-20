@@ -1,6 +1,6 @@
 //! **RFC-0007 Part II (consensus half), Part IV.1 and Part IV.2 — the witness manifest, the global audit mesh and staged
 //! onboarding** (`Params::palw_witness_manifest_v1`, `palw_audit_mesh_v1`, `palw_capped_onboarding_v1`; each dormant on every
-//! shipped preset). Spec `docs/spec/palw/18-verification-certificates.md` is normative; the decisions of 2026-10-03 on RFC-0007's
+//! shipped preset). The [historical profile specification](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/spec/palw/18-verification-certificates.md) records this contract; the decisions of 2026-10-03 on RFC-0007's
 //! open questions 5 to 10 are recorded in its Decision section.
 //!
 //! # The witness manifest (Part II)

@@ -8,5 +8,3 @@
 
 - [archival.md](archival.md)
 - [misaka-miner-address-check-ja.md](misaka-miner-address-check-ja.md)
-- [misaka-probe-usage-ja.md](misaka-probe-usage-ja.md)
-- [node-liveness-probe.md](node-liveness-probe.md)

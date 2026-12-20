@@ -7,7 +7,7 @@ The header it used to carry — "specification; nothing here is implemented" —
 warning about. What the page still is: the reasoning, in the order it was found, for why the FP
 lane runs on a class the chain already registers instead of bringing its own. Read the dated
 sections from the bottom for the current shape, and
-[palw-freeprompt-gateway.md](../../operations/serving/palw-freeprompt-gateway.md) for the protocol.
+[palw-freeprompt-gateway.md](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/operations/serving/palw-freeprompt-gateway.md) for the protocol.
 
 **What is still narrow, and what a reader should not conclude from "implemented":** a registered
 class's context is 8–16 tokens for prompt and answer TOGETHER, so the lane runs end to end at a

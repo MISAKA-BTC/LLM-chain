@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月20日 文書の役割整理**　整理前の [main a5fb791](https://github.com/MISAKA-BTC/LLM-chain/tree/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f) を基準に旧手順・草案・引き継ぎを削除した。公開参加の入口をTestnet-12に統一し、互換試験の入力・生ログを維持した。[検査記録](docs/maintenance/full-docs-validation.json)。
+
 **12月20日 文書整理**　公開main `0ab3bb21f9eca57f3dec72662baa2879416084bc` を基準に、Markdown 823件をGitの一覧と照合。Testnet-12の参加案内を統一し、過去の証跡リンクを収録コミットに固定した。[厳格検査の結果](docs/maintenance/full-docs-validation.json)・[作業機固有の参照と検査範囲](docs/maintenance/README.md)。
 
 **12月18日 16:34 JST**　[VPS 4席の監視と1.7Bの紐付けを確認](docs/maintenance/testnet12-palw-sessions-1218.md#seats321)。手数料469,687 sompi。公開4台の選択DAA 31,895、委員未登録、採掘認可0/7。次は初回発効と4所有者同意の同時収録を準備。
@@ -3772,7 +3774,7 @@ Mac Studio容量整理。RocksDBの完成アーカイブとバイト一致し、
 - Ticket `48f44f4291b7c7d77cb75f920385607eea0d8c01e31d016d128bf9016855e86b`。受賞前に未登録だったattempt・work・予約slotの消費行が、受賞後に同じClaimを指した。元の原資要求を4台の `getBlockTemplate` で再照会すると、全台が `AlreadyConsumed`、再試行指定 `Never` を返した。候補ブロック自体の受理時における重複拒否は未試験。[Ticket消費の遷移](../mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-ticket-transition.json) ／ [再要求照会](../mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-repeat-source-preview.json)
 - 元MinerとG14 Panelの責任lotの残額は受賞後も各1,778,248,056,000 sompi、supplierは20,165,333,013 sompi。元の受付条件に基づく責任期限はDAA 170,725を含む。Original、G14、Final、受賞の各直後に4台の状態証明を照合した。[責任lotの履歴](../mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-responsibility-lots.json)
 - 受賞時の拘束内訳は、Miner購入160,042,325,040、LP購入64,016,930,016、LP現金64,016,930,016、Panel・BFT各16,004,232,504 sompi。市場支出と役務支出は各0。blue 3,708と3,709の状態をそれぞれ直後の子ヘッダーに結び付け、受賞者のPOSITIONは0→0 atoms、市場の実reserveは0→0 sompiと確認した。仮想reserveは1,000,000,000,000,000 sompi、在庫は50,000,000,000,000 atomsで両時点とも同じ。[市場の前後照合](../mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-market-edges.json)
-- 元契約の適格後続アンカーは0/30、Court条件とsafe frontierの受賞位置到達は未成立。成熟receipt、市場終端、支出可能残高、成熟後の役務支払UTXOは未確認。4台とも `isolated-gc2-profile-v1` の `profileId`、`activationDaa`、`maturityRulesId`、`maturityFromDaa` はnull。P2の切替は採択原本を確認してから検証する。[公開までの残作業](PUBLIC_RELEASE_REMAINING.ja.md)
+- 元契約の適格後続アンカーは0/30、Court条件とsafe frontierの受賞位置到達は未成立。成熟receipt、市場終端、支出可能残高、成熟後の役務支払UTXOは未確認。4台とも `isolated-gc2-profile-v1` の `profileId`、`activationDaa`、`maturityRulesId`、`maturityFromDaa` はnull。P2の切替は採択原本を確認してから検証する。[公開までの残作業](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/PUBLIC_RELEASE_REMAINING.ja.md)
 
 
 ## 12月9日　隔離P2をblue 3,710の保存点から採択
@@ -3939,7 +3941,7 @@ RFC-0001を全EVM PQ認可・共通suite/owner台帳・専用BFT暗号更新・�
 
 ## 2026-12-09 — T12残実装の統合・静的確認完了
 
-[今回の実装記録](T12_REMAINING_IMPLEMENTATION.ja.md) に、通常公開設定のprepare／inspect、Node内4-source監査、有限後続Workと資金quote、I17、保存・復旧、ビルド後の試験入口をまとめた。T13と未採択の600秒Final・6時間Court・7日無人運転は含めない。公開配備・Fence有効化は保留し、実運転の主担当は利用者が指定した既存側のままである。
+[今回の実装記録](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/T12_REMAINING_IMPLEMENTATION.ja.md) に、通常公開設定のprepare／inspect、Node内4-source監査、有限後続Workと資金quote、I17、保存・復旧、ビルド後の試験入口をまとめた。T13と未採択の600秒Final・6時間Court・7日無人運転は含めない。公開配備・Fence有効化は保留し、実運転の主担当は利用者が指定した既存側のままである。
 
 - 公開経路は通常featureから到達するPublicActivationV1、正確な前任Params、同一プロセスのnative bootstrap監査、KEY06／PLAN6、可逆public row、retained Originalのscopeを接続した。設定の型・構成・親・rule・費用の変更を検査し、発効前のidentityを保つ。オフラインCLIのbounded読込と完全override保存、起動前のdrill/keyring混在拒否も統合した。
 - 後続Workは実際のtarget Original／Claim／Awardと実assignmentを固定し、native first maturity・実決済・POSITION保存則を確認する。saved registrationを先に復旧し、Waitでも元期限を確認する。型付きcustodyで終端を判定し、元Awardのgross・LP・Miner配分と実reserve debitを報告する。
@@ -3995,7 +3997,7 @@ Mac型検査はexit0、318.1秒、固定HEADと全source input不変。結果 `p
 
 ## 2026-12-09 JST — POSITION初回決済の容量経路を実装
 
-利用者の「Remote Desktopを使用してPOSITION配分まで成立させるための容量問題の解決の実装完了まで」に対応した。基点は `88501446af6a73820979581c89bbf532aecb8577` と作業開始時の統合ソース。今回の実装は [T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md](T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md) に整理した。
+利用者の「Remote Desktopを使用してPOSITION配分まで成立させるための容量問題の解決の実装完了まで」に対応した。基点は `88501446af6a73820979581c89bbf532aecb8577` と作業開始時の統合ソース。今回の実装は [T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md) に整理した。
 
 | 仕様 | 実装入口 | 保存・復元と試験準備 |
 | --- | --- | --- |
@@ -4026,13 +4028,13 @@ capacity値・adoption親・発効DAAは未採択、既定None。現在の4台�
 
 対象は `codex/rdc-integration-20261209`、基点HEAD `c9dfe91db1a66615bd4e34980598cab93c96586d` の未コミット差分。利用者は `PALW_MINIMAL_GC2_COMPLETION_DECISIONS.ja.md` の5項目と `PALW_MINIMAL_GC2_FEE_SETTLEMENT_DECISION.ja.md` の実費・Panel 5%精算を明示採択した。既存T12/P2の容量工程と、新規Jobの版付き最小検証を分離して実装する。
 
-仕様節→通常入口→保存／復元→試験準備の対応は [PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md](PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md)、常駐workerの設定と署名権限は [PALW_MINIMAL_GC2_WORKERS_IMPLEMENTATION.ja.md](PALW_MINIMAL_GC2_WORKERS_IMPLEMENTATION.ja.md) を正本とする。RFC-0007/0008/0009/0011/0013/0014/0015/0016とADR-0014/0015に採択内容を具体化した。新しい公開preset・発効値は設定していない。
+仕様節→通常入口→保存／復元→試験準備の対応は [PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md)、常駐workerの設定と署名権限は [PALW_MINIMAL_GC2_WORKERS_IMPLEMENTATION.ja.md](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/PALW_MINIMAL_GC2_WORKERS_IMPLEMENTATION.ja.md) を正本とする。RFC-0007/0008/0009/0011/0013/0014/0015/0016とADR-0014/0015に採択内容を具体化した。新しい公開preset・発効値は設定していない。
 
 今回の主要接続は、元BFT開示のCanonical CCU・model target、本人署名operator/control snapshot、元Jobの料金・責任・実UTXO、FFEXE002とFastExecBound、独立二役の実VSSと再実行、実供給からの6時間、局所虚偽CCU反証から本人lot回収、Court確認済みWork、実Final起点の発行前成熟、MNRISS02のC−U実出力とpayer一回精算、元authorityに拘束した無人workerである。新sourceのsubsidyに旧carveを重ねず、通常feeと旧sourceは元規則を保つ。I17、新EXECの実一回消費、0額報酬と元expiry、旧G14 anchorを作らない新Finalの復元も接続した。
 
 静的確認はrustfmtの `--emit stdout --config skip_children=true` によるparse-onlyと、前後SHA256、git差分形式、参照先の存在確認。**型検査・Rust回帰実行・候補build・ノード起動・実鍵署名・実UTXO操作・4台実証・commit/pushは未実施**。過去の682件等の成功を今回の差分へ流用しない。
 
-package・feature・toolchain・target・既存cache・対象回帰と候補binaryを [PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md](PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md) に準備した。AGENTSの明示build許可はこの固定差分についてまだ受けていない。主担当の最終source manifest・全変更Rust parse・リンク確認結果は、同文書の固定記録とcheckout外の `rdc-implementation-completion-20261209T142505Z` へ記録する。
+package・feature・toolchain・target・既存cache・対象回帰と候補binaryを [PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md) に準備した。AGENTSの明示build許可はこの固定差分についてまだ受けていない。主担当の最終source manifest・全変更Rust parse・リンク確認結果は、同文書の固定記録とcheckout外の `rdc-implementation-completion-20261209T142505Z` へ記録する。
 
 ### 上記固定版の主担当確認
 
@@ -4659,7 +4661,7 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 - Seat5 root@5.104.81.23の新規/root/misaka-e8-public-smoke-1796991971173796000へ44ファイルを送る静的転送計画（SHA256 8d1ddc2cabb5503b2ce63bfaec6bfcc7332f7502a9c85e826c23c6eab3f01096）は、自動承認審査に具体的payload/宛先への利用者承認不足として拒否された。転送未実行、具体的転送と90秒上限の隔離起動確認を利用者へ承認依頼中。秘密鍵/DB/journalを送信対象にしない。公開配備・サービス再起動はこの承認依頼の対象外。
 - 凍結Linux smokeのRUST_MIN_STACK=67108864と実機RLIMIT_STACK/CORE・メモリを記録する最小入口を準備し静的レビューした。入口はHOME/env/limitsを変更せず既存controllerへexecする。Mac8台の16777216と区別し、未実行のLinux smokeを合格に数えない。公開候補の設定照合・実Linux実行・3段階合格・公開切替の適用承認は残る。
 
-証跡の共通親は `/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P`。最新の残件と操作境界は[公開までの残作業](docs/devnet/testnet12-release-remaining.md)・[次のCodexへの引き継ぎ](docs/devnet/testnet12-next-codex-handoff.md)へ反映した。公開4ノードの変更、tag/push/Releaseは行っていない。
+証跡の共通親は `/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P`。最新の残件と操作境界は[公開までの残作業](docs/devnet/testnet12-release-remaining.md)・[次のCodexへの引き継ぎ](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md)へ反映した。公開4ノードの変更、tag/push/Releaseは行っていない。
 
 ### 2026-12-11 21:55 JST — Linux実機起動PASS、資本の部分合格、Preflight重複除去
 
@@ -4681,7 +4683,7 @@ E9の資本確認からPreflight拒否まで128.799秒。通常権限検査はse
 
 新規の1〜5をユーザーが承認した。RDC側の実行担当は /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5 の series.py に一元化する。別の準備担当は実行前に競合の有無と、唯一の開始票 /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/new-series-01.started.json、/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-preparation-0KpJ9ybS/preparation.lock と選択状態を確認する。同じ対象を別の会期として二重起動しない。承認記録 /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5/approval.json SHA256 8488423300aef40cdf92b9d324f66ad3d8acb86a71d77d956c12bf5339857a52。署名・送信は各段階で照合後の既存native処理に限る。
 固定 e8e76898e、隔離07f13、旧321配賦・署名journal・時計・8 DB・元期限を保全。旧1482は失効。新規208本20.8 BILIと分割上限1.04、役務料は内数、追加ROLE責任4と2 Claim責任71533.22890026は別枠。旧4釣銭、40 Job、2 providerを元用途に限定。新launchから最長7200秒、setup残748秒、旧HCR<1629・追加scope起動blue<3330・EXEC1822・次HCR<1969・EXEC2162・drain2374を維持。
-[状態遷移](docs/devnet/testnet12-lifecycle-contracts.md) と [引継ぎ](docs/devnet/testnet12-next-codex-handoff.md) のRFC-0004/0006/0008/0011/0012/0015/0020対応を継承。資金は funding、正規継承は succession / second、同一cutは live_review、通常実行は workers、終了観測は series_obligations が担当。標準の署名・Native受付・責任・Mass・容量・再開条件を保ち、登録時の未来の値は実台帳で再検査する。準備時点で新しい合格数は0。
+[状態遷移](docs/devnet/testnet12-lifecycle-contracts.md) と [引継ぎ](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md) のRFC-0004/0006/0008/0011/0012/0015/0020対応を継承。資金は funding、正規継承は succession / second、同一cutは live_review、通常実行は workers、終了観測は series_obligations が担当。標準の署名・Native受付・責任・Mass・容量・再開条件を保ち、登録時の未来の値は実台帳で再検査する。準備時点で新しい合格数は0。
 
 
 ## 2026-12-11 22:29 JST — 新契約の実行準備と公開設定への証跡接続
@@ -4710,15 +4712,15 @@ E9の資本確認からPreflight拒否まで128.799秒。通常権限検査はse
 
 ## 2026-12-12 02:55 JST　旧HCR期限到達と登録競合の修正
 
-旧07f13の8台は停止。DAA 1629、3席のKEY未登録、追加208出力確認済み、新規Claim 0件。通常テンプレートの競合防止を修正した。新しい隔離eb73ca4eの作成は承認された1回を消費済み。再作成と旧台帳の再使用を禁止する。候補 2d2dd1379124 の検証と初期設定を進める。[経緯と証跡](docs/devnet/testnet12-next-codex-handoff.md)
+旧07f13の8台は停止。DAA 1629、3席のKEY未登録、追加208出力確認済み、新規Claim 0件。通常テンプレートの競合防止を修正した。新しい隔離eb73ca4eの作成は承認された1回を消費済み。再作成と旧台帳の再使用を禁止する。候補 2d2dd1379124 の検証と初期設定を進める。[経緯と証跡](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md)
 
 ## 2026-12-12 03:31 JST　隔離eb73ca4eの初期KEY署名後に停止
 
-初期復旧とモデルコンテナ結合が成立。初期配賦は14件送信、12件出力確認。DAA 75で全8台停止。席0のKEYは署名後、送信・保存前に先端が変化した。支払いを重複させずに同一署名を復元できるかの判断が必要。CLI保存順序の修正は作業ツリー内で型検査と試験12件に合格した。公開判定、無人運転、推論間隔は未達。[停止状態と証跡](docs/devnet/testnet12-next-codex-handoff.md)
+初期復旧とモデルコンテナ結合が成立。初期配賦は14件送信、12件出力確認。DAA 75で全8台停止。席0のKEYは署名後、送信・保存前に先端が変化した。支払いを重複させずに同一署名を復元できるかの判断が必要。CLI保存順序の修正は作業ツリー内で型検査と試験12件に合格した。公開判定、無人運転、推論間隔は未達。[停止状態と証跡](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md)
 
 ## 2026-12-12 03:53 JST　隔離eb73ca4eの初期設定完了
 
-同一内容での署名再生成は席0だけに実施し、4席の登録、321件の配賦、モデル採択、資本の収録を確認した。後継208入力と初期未使用61入力を照合済み。実効化と無人運転の結果は[引き継ぎ](docs/devnet/testnet12-next-codex-handoff.md)の最新記録を参照する。
+同一内容での署名再生成は席0だけに実施し、4席の登録、321件の配賦、モデル採択、資本の収録を確認した。後継208入力と初期未使用61入力を照合済み。実効化と無人運転の結果は[引き継ぎ](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md)の最新記録を参照する。
 
 ## 2026-12-12 04:47 JST　初回EXECが原期限を通過、全台停止・再起動不可
 

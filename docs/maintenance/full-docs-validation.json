@@ -1,11 +1,11 @@
 {
   "mode": "strict",
   "passed": true,
-  "markdown_files": 669,
+  "markdown_files": 432,
   "targets": {
-    "ok": 6482,
-    "outside-package-unchecked": 1855,
-    "external-unchecked": 1204,
+    "ok": 4280,
+    "outside-package-unchecked": 1599,
+    "external-unchecked": 566,
     "fragment-unchecked": 2
   },
   "primary_documents": {
@@ -20,5 +20,5 @@
     "External URLs, code outside docs, protocol semantics and actual runtime/activation are not verified.",
     "Release-scope checks validate documentation only, not node disablement."
   ],
-  "tracked_markdown_files": 823
+  "tracked_markdown_files": 554
 }

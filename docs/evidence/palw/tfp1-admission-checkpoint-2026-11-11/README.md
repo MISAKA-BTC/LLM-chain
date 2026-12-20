@@ -16,7 +16,7 @@
 
 ## 検証と残作業
 
-回帰コードは、既存court serviceがある状態での受付後半のdeposit不足、コピー予約が1 byte不足する早期拒否、保存用予約の反復解放と同時二重予約拒否を扱う。いずれも **WRITTEN_NOT_RUN**。静的レビュー、整形・文書検査の結果はvalidation.jsonに記録する。[採択計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の順序に従い、Rust実行は通し実装後とする。今回の静的確認を実行成功として扱わない。
+回帰コードは、既存court serviceがある状態での受付後半のdeposit不足、コピー予約が1 byte不足する早期拒否、保存用予約の反復解放と同時二重予約拒否を扱う。いずれも **WRITTEN_NOT_RUN**。静的レビュー、整形・文書検査の結果はvalidation.jsonに記録する。[採択計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の順序に従い、Rust実行は通し実装後とする。今回の静的確認を実行成功として扱わない。
 
 TFO3の新profileには、完全なnative plannerからのclaim/frame/book/escrowと198/204/206の一括接続が残る。G14の費用・資源・期限の全枝計算、FpTokenizer経路、本番候補filterも未完成。typed profile refusalは維持する。
 

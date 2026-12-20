@@ -69,7 +69,7 @@ small codec tests certify the 100k/pruned-P2P acceptance condition.
 
 ## Experimental protocol107 compressed profile
 
-The [native capacity analysis](../execution/rfc06-native-snapshot-capacity-2026-10-13.md) proves that 100k one-capability bonds
+The [native capacity analysis](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/execution/rfc06-native-snapshot-capacity-2026-10-13.md) proves that 100k one-capability bonds
 and four 100k retained candidate populations need at least 424,900,000 canonical bytes, already over 384 MiB.
 Protocol107 carries exactly the same canonical format-1 envelope through one zlib stream (codec1). It retains
 the 384 MiB wire cap and sets a separate experimental 512 MiB canonical encoded cap, 111,970,912 bytes above that
@@ -89,6 +89,6 @@ inflater enforces the declared byte count, requires exact EOF/CRC and rejects tr
 second zlib stream. Native adoption still validates the unchanged consensus root. Serving charges the larger
 canonical traversal/wire total, so compressed data cannot make a large reconstruction cheap to repeat.
 
-The [protocol107 record](../execution/rfc06-snapshot-protocol107-2026-10-13.md) retains scoped tests and hashes. The
+The [protocol107 record](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/execution/rfc06-snapshot-protocol107-2026-10-13.md) retains scoped tests and hashes. The
 actual high-entropy native 100k carriage must be captured and measured by `scripts/drills/rfc06_snapshot_wire_probe.rs`
 with its declarations. A fixture whose public keys/outpoints repeat cannot approve this wire cap.

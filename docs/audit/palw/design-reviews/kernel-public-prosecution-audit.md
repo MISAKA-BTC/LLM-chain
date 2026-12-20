@@ -2,7 +2,7 @@
 
 Status (revised 2026-10-08): **reference level only.** The in-process ledger below is not wired into the node; the real-node
 path, the carrier-size fit of every bound and the shared exposure ledger are tracked as GAP in
-[`g14-integration-matrix.md`](../../../design/palw/integration/g14-integration-matrix.md), which supersedes the earlier "repository-level complete" line.
+[`g14-integration-matrix.md`](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/g14-integration-matrix.md), which supersedes the earlier "repository-level complete" line.
 
 This audit traces the property 旧ADR-0173 and RFC-0015 §1.1 (G14) ask of the kernel route, as code in this repository:
 

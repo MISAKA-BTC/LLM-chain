@@ -29,7 +29,7 @@ fee handoffはvalidated transactionの実入力・出力差額とcalculated fee�
 
 ## 検査範囲と残件
 
-回帰コードは、初回枠不足・後段拒否のrollback、順位入替え、同じ締切でreadinessだけ変えた実署名入力、notice最終枠・幅ゼロ・carrier下限不足、実fee不一致・先行控除・二重chargeを追加した。静的監査でreadinessと順位照合の欠落を見つけ、修正した。Rustのbuild/testは[元の実装計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従い未実行。
+回帰コードは、初回枠不足・後段拒否のrollback、順位入替え、同じ締切でreadinessだけ変えた実署名入力、notice最終枠・幅ゼロ・carrier下限不足、実fee不一致・先行控除・二重chargeを追加した。静的監査でreadinessと順位照合の欠落を見つけ、修正した。Rustのbuild/testは[元の実装計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従い未実行。
 
 残件は、実requestの署名・rooted original/draw・実行中の包含順・book slot・供給義務を再照合するnative writer、pending caseと順位別paid receipt・物理枠消費の原子的保存、同じfeeのcollectible側控除、rollback/reorgである。同一取引からhandoffを作り直して二重支払認定しない一意性は、このwriterが保存状態とともに強制する。単なるfee割当やcodec成功をpaid receiptとしない。
 

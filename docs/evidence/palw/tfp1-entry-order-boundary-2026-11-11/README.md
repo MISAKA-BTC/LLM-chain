@@ -12,7 +12,7 @@
 
 [Nodeのliteral順序処理](../../../../consensus/src/pipeline/virtual_processor/processor/palw_accept.rs)は、ordinary carrierが完全AcceptanceDataに存在することとordinal+1の非overflowを並べ替え前に検査する。未知carrierをusize::MAXへ置くfallbackを廃止し、localなcontext/resource faultとして返す。派生objectの先頭配置、重複IDの初出順、decoderから消えた取引によるordinalの隙間、旧非TKR経路は維持する。Batch/TKR挿入位置とstable sortは同じ検査済みkeyを使う。activationは変更しない。
 
-回帰コードはTFO3の準備前拒否・legacy view欠落時の拒否・旧frame持込時のcoordinator拒否・state/journal無変更、拒否位置の分類、unknown/overflow ordinal、派生先頭・duplicate・ordinary除外後のnative位置を記述。Rust実行は[通し実装後](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)。検証結果はvalidation.jsonに記録する。
+回帰コードはTFO3の準備前拒否・legacy view欠落時の拒否・旧frame持込時のcoordinator拒否・state/journal無変更、拒否位置の分類、unknown/overflow ordinal、派生先頭・duplicate・ordinary除外後のnative位置を記述。Rust実行は[通し実装後](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)。検証結果はvalidation.jsonに記録する。
 
 ## 次に接続する実経路
 

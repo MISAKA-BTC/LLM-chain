@@ -6,7 +6,7 @@
 | EVM・wallet | [evm](evm/README.md) |
 | 設定・設計値 | [configuration](configuration/README.md) / [台帳](../governance/parameter-register.md) |
 | manifest・モデル登録 | [manifests](manifests/README.md) / [PALW](palw/README.md) |
-| artifact | [models](models/README.md) |
+| artifact | [登録済み資材とモデル採用](../operations/models/README.md) |
 | explorer | [explorer](explorer/README.md) |
 
 各資料の版と適用対象を確認します。画像・動画APIや改善経路が文書に登場しても、当面の提供は [無効](../governance/post-mainnet-scope.md)。採用理由は[ADR](../adr/README.md)、技術検討は[RFC](../rfc/README.md)。

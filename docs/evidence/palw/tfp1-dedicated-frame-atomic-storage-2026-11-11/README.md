@@ -10,7 +10,7 @@ frameのFP/headerはそれぞれ既存の48 KiB / 2 KiB上限を持つ。decode�
 
 順方向・逆方向のjournalは四行の隣接、claim/Source/予約/保持期限を照合し、履歴境界に当該frame自身を含めない。snapshotでもframeの孤立を拒否する。静的レビューで判明したclaim/class/旧frame単独変更時の再検査漏れも修正した。claimと旧frameは対象claimだけをlookupし、class変更時は専用frame範囲をdelta当たり一度検査する。
 
-回帰コードには、実署名pairing fixtureからの四行保存、escrow不足・prefix不足の正確な失敗箇所と完全巻戻し、tracked owner必須、旧新wire tag、全行の一行欠落、履歴境界差替え、claim/root/保持期限/classの差替え、旧frame併存、snapshot復元、streaming hashのV3/V4既存値との一致を追加した。**実行済みではない**。Rust build/check/testは[採択計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の通し実装後に行う。
+回帰コードには、実署名pairing fixtureからの四行保存、escrow不足・prefix不足の正確な失敗箇所と完全巻戻し、tracked owner必須、旧新wire tag、全行の一行欠落、履歴境界差替え、claim/root/保持期限/classの差替え、旧frame併存、snapshot復元、streaming hashのV3/V4既存値との一致を追加した。**実行済みではない**。Rust build/check/testは[採択計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の通し実装後に行う。
 
 残件は完全なG14費用・資源・期限planner、本番profile resolver、claim/book/escrowと四行writerの受付本経路への接続、court service consumer、有限retirement/release。現frameは単独TTL削除を禁止しており、期限indexに残るframeの掃引費用を有界化するreleaseも公開有効化前に必要。既存の永続holdを完成した保持制度とは扱わない。
 

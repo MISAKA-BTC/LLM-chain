@@ -12,6 +12,6 @@
 
 回帰コードは2選出＋1第三者＋1防御のscope分離、各役割だけの容量不足、packet/費用不足時のbook不変、保存料ちょうど、署名前後の共通予約一致、第三者0枠を扱う。専用frameには既存の実署名draw/request fixtureを通し、service scopeの差替え拒否、native service writerの保存・apply/undo、有料要求writerと継続を接続した。このfixtureのサービス単価・packet・fundingはfixtureであり、完全plannerで生成したprotected TFO3の通し受付ではない。新role-domainのpaid入口と継続を同じ完全候補で通す回帰は、そのcoordinatorとの接続時に必要。
 
-Rust build/check/testは[採択計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従い通し実装後にまとめる。整形・静的レビュー・文書検査のみ実施し、結果はvalidation.jsonに記録する。公開T12へ配備・送信・probeは行っていない。
+Rust build/check/testは[採択計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従い通し実装後にまとめる。整形・静的レビュー・文書検査のみ実施し、結果はvalidation.jsonに記録する。公開T12へ配備・送信・probeは行っていない。
 
 次の本経路接続には、完全plannerと実fee/capital、受付前の同一候補book、frame/claim/escrow/履歴の一括install、Nodeのminimum-rent/全prefix再演、RPC quoteを同じprofileで結ぶ必要がある。有限retirement/release、FpTokenizer route、公開同一claimのquote/受付→Panel→Final→当選権利消費・対応blockは未完・**NOT_PROVEN**。モデル取得証明やMinerのモデル全量配信は追加していない。

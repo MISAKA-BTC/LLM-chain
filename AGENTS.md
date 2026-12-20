@@ -112,7 +112,7 @@ Courtの中心は、元Originalに結び付いた局所反証をNodeが決定論
 
 ## PALW自律採掘のRFC改訂・実装（本Goal限定）
 
-本節は `PALW_AUTONOMOUS_MINING_RFC_POLICY.md` に基づく自律採掘Goalに適用する。共通の安全規約は維持する。本Goalは単一worktreeと既存の隔離4ノードDevnetで進める。エージェントへの委任は共通規定に従い、重いビルド、鍵・台帳の操作、Devnet運転は主担当が管理して直列に行う。公開配備には別途明示承認を要する。既存worktreeの最新AGENTS.mdに本節を統合し、添付時点以降の規約を消さない。
+本節は [当時の自律採掘方針](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/PALW_AUTONOMOUS_MINING_RFC_POLICY.md) に基づく自律採掘Goalに適用する。共通の安全規約は維持する。本Goalは単一worktreeと既存の隔離4ノードDevnetで進める。エージェントへの委任は共通規定に従い、重いビルド、鍵・台帳の操作、Devnet運転は主担当が管理して直列に行う。公開配備には別途明示承認を要する。既存worktreeの最新AGENTS.mdに本節を統合し、添付時点以降の規約を消さない。
 
 ### 仕様を先に確定する
 

@@ -22,7 +22,7 @@ rollback用の全状態copyは試行中だけのnative leaseにした。失敗�
 
 [既存の実署名paired original/draw fixture](../../../../consensus/core/src/palw_positive_contract_v2/tfp1_original.rs)から受理準備を呼び、実UTXO差額からのcharge、署名改変・未rooted companion・予約表欠落・費用不足の拒否を記述した。[writer回帰](../../../../consensus/core/src/palw_state_v2/tests/native_writers_v1.rs)は同一/再構築handoffの再実行、最後のfee割当失敗、旧pendingのみ、汎用writer拒否、delta forward/revert、snapshot復元を対象にする。
 
-このfixtureの物理bookと料金は明示的な試験入力であり、新resource termsからbookをrooted保存するproduction coordinatorを通した試験ではない。署名前後のterms同値・予約失敗は別のpreclaim回帰コードで扱う。fixtureの存在を通し成功としない。Rust build/testは[作業計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)どおり未実行。整形・差分・文書参照検査のみ実行する。
+このfixtureの物理bookと料金は明示的な試験入力であり、新resource termsからbookをrooted保存するproduction coordinatorを通した試験ではない。署名前後のterms同値・予約失敗は別のpreclaim回帰コードで扱う。fixtureの存在を通し成功としない。Rust build/testは[作業計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)どおり未実行。整形・差分・文書参照検査のみ実行する。
 
 ## 次の接続と公開状態
 

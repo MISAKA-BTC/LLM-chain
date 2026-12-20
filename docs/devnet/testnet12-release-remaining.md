@@ -205,7 +205,7 @@ Seat5・Seat7の停止DBは2台合計1,903ファイル・13,079,634,641 B。各�
 
 DAA 2038に4台でworker用40出力の全額未使用を照合。[ROLEの12件の証明](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-local-publish-verification-01/role-sweep-final.json) は親DAA 2033・2034・2035で全て一致。係争0件でも8 BILIの拘束が残存した。解除の事前判定が実際の確定経路に接続されていない。経済的精算、責任解放、資料削除を認める証跡はない。既存rootを変える変更や遡及解除は禁止。旧資金の再利用・公開操作・外部入金は実施していない。
 
-公開判定に進む前に、初回の選択枝の欠落と後継の交換未完了を別々に検査し、無人で新規2件、完全再実行から報酬拘束、次Job、600秒間隔の実測を行う。[実走の詳細](testnet12-next-codex-handoff.md) を確認。
+公開判定に進む前に、初回の選択枝の欠落と後継の交換未完了を別々に検査し、無人で新規2件、完全再実行から報酬拘束、次Job、600秒間隔の実測を行う。[実走の詳細](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md) を確認。
 
 ## 2026-12-12 06:25 JST　隔離実走 bb5862d1 の初期設定と復旧条件
 
@@ -237,25 +237,25 @@ DAA 2038に4台でworker用40出力の全額未使用を照合。[ROLEの12件�
 
 ## 2026-12-12 03:53 JST　隔離eb73ca4eの初期設定完了
 
-同一内容での署名再生成は席0だけに実施し、4席の登録、321件の配賦、モデル採択、資本の収録を確認した。後継208入力と初期未使用61入力を照合済み。実効化と無人運転の結果は[引き継ぎ](testnet12-next-codex-handoff.md)の最新記録を参照する。
+同一内容での署名再生成は席0だけに実施し、4席の登録、321件の配賦、モデル採択、資本の収録を確認した。後継208入力と初期未使用61入力を照合済み。実効化と無人運転の結果は[引き継ぎ](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md)の最新記録を参照する。
 
 ## 2026-12-12 03:31 JST　隔離eb73ca4eの初期KEY署名後に停止
 
-初期復旧とモデルコンテナ結合が成立。初期配賦は14件送信、12件出力確認。DAA 75で全8台停止。席0のKEYは署名後、送信・保存前に先端が変化した。支払いを重複させずに同一署名を復元できるかの判断が必要。CLI保存順序の修正は作業ツリー内で型検査と試験12件に合格した。公開判定、無人運転、推論間隔は未達。[停止状態と証跡](testnet12-next-codex-handoff.md)
+初期復旧とモデルコンテナ結合が成立。初期配賦は14件送信、12件出力確認。DAA 75で全8台停止。席0のKEYは署名後、送信・保存前に先端が変化した。支払いを重複させずに同一署名を復元できるかの判断が必要。CLI保存順序の修正は作業ツリー内で型検査と試験12件に合格した。公開判定、無人運転、推論間隔は未達。[停止状態と証跡](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md)
 
 ## 2026-12-12 02:55 JST　旧HCR期限到達と登録競合の修正
 
-旧07f13の8台は停止。DAA 1629、3席のKEY未登録、追加208出力確認済み、新規Claim 0件。通常テンプレートの競合防止を修正した。新しい隔離eb73ca4eの作成は承認された1回を消費済み。再作成と旧台帳の再使用を禁止する。候補 2d2dd1379124 の検証と初期設定を進める。[経緯と証跡](testnet12-next-codex-handoff.md)
+旧07f13の8台は停止。DAA 1629、3席のKEY未登録、追加208出力確認済み、新規Claim 0件。通常テンプレートの競合防止を修正した。新しい隔離eb73ca4eの作成は承認された1回を消費済み。再作成と旧台帳の再使用を禁止する。候補 2d2dd1379124 の検証と初期設定を進める。[経緯と証跡](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md)
 
-**2026-12-12 02:26 JST 更新**　追加の時間枠を承認済み。隔離8台の新しい実行枠を1回開始し、4台の資金照合後に追加配賦を開始した。[実行記録](testnet12-next-codex-handoff.md)を優先する。公開網への適用は対象外。
+**2026-12-12 02:26 JST 更新**　追加の時間枠を承認済み。隔離8台の新しい実行枠を1回開始し、4台の資金照合後に追加配賦を開始した。[実行記録](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md)を優先する。公開網への適用は対象外。
 
-**2026-12-11 22:43 JST 更新**　新しい隔離2 Jobは承認済み。8台が復旧し、同一のDAA 1498を4台で確認した。復旧時の実行元照合で追加配賦前に全台停止。新規Claim 0件。累積setupの判断待ち。実行再開時は[最新の引き継ぎ](testnet12-next-codex-handoff.md)を参照。
+**2026-12-11 22:43 JST 更新**　新しい隔離2 Jobは承認済み。8台が復旧し、同一のDAA 1498を4台で確認した。復旧時の実行元照合で追加配賦前に全台停止。新規Claim 0件。累積setupの判断待ち。実行再開時は[最新の引き継ぎ](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md)を参照。
 
 ## 以前の確認記録
 
 **2026-12-11 21:55 JST：固定版の一括検証、4台一致の資本実効化、Linux通常版のビルド・隔離起動はPASS。隔離ランは初代EXECの元期限超過でPreflightが拒否し、8ノードを終了。公開更新は正式Preflightと2 Claimの無人合格証跡待ち。** 最新の公開条件は、固定版の一括検証、4ノードの起動条件確認、新規Claim 2件以上の無人連続運転の3段階。隔離devnetでの無人連続運転の合格件数は **0件**。この文書は [統合準備計画](testnet12-integration-readiness.md) と [全状態遷移・依存関係](testnet12-lifecycle-contracts.md) に基づく残作業表。
 
-最新の稼働状態、プロセス、停止条件、次の作業指示は[次のCodexへの引き継ぎ](testnet12-next-codex-handoff.md)を参照。
+最新の稼働状態、プロセス、停止条件、次の作業指示は[次のCodexへの引き継ぎ](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/devnet/testnet12-next-codex-handoff.md)を参照。
 
 ## 現在の到達点
 

@@ -37,4 +37,4 @@
 - 観測DAA: **21239**。`available=true`、`quoted=false`、`hasPlan=false`、拒否は **G14_ROUTE_ABSENT(FpTokenizer)**。
 - 稼働binary: `151f9ce7b/kaspad`。SHA-256は`binary.txt`に保存。
 
-この観測は受付・Final・権利消費・生成ブロックの証拠ではない。`validation.json`はRust実行なしと文書検査の既存エラーを区別する。[元実装計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従い、実装途中の小刻みなCargo実行は行っていない。
+この観測は受付・Final・権利消費・生成ブロックの証拠ではない。`validation.json`はRust実行なしと文書検査の既存エラーを区別する。[元実装計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従い、実装途中の小刻みなCargo実行は行っていない。

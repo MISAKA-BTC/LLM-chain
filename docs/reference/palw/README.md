@@ -6,7 +6,5 @@
 
 ## 資料
 
-- [palw-derived-artifacts.md](palw-derived-artifacts.md)
-- [palw-extension-envelope.md](palw-extension-envelope.md)
 - [palw-fp-on-registered-classes.md](palw-fp-on-registered-classes.md)
 - [palw-registry-map.md](palw-registry-map.md)

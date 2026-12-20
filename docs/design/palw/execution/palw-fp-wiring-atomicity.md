@@ -328,7 +328,7 @@ follows are elsewhere and this one should not be competing with them:
 
 * [testnet11-join-mining.md](https://github.com/MISAKA-BTC/misakas/blob/f839ef0dc0307b58ed6cc280e631b1e1d34f733c/docs/history/networks/testnet-11/testnet11-join-mining.md) — joining, bonding, producing, and §7 for
   the free-prompt lane end to end.
-* [palw-freeprompt-gateway.md](../../../operations/serving/palw-freeprompt-gateway.md) — the gateway and the worker protocol
+* [palw-freeprompt-gateway.md](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/operations/serving/palw-freeprompt-gateway.md) — the gateway and the worker protocol
   as they are.
 * [testnet11-ask-for-a-file.md](https://github.com/MISAKA-BTC/misakas/blob/f839ef0dc0307b58ed6cc280e631b1e1d34f733c/docs/history/networks/testnet-11/testnet11-ask-for-a-file.md) — the artifact path, and the widths
   that bound it today.

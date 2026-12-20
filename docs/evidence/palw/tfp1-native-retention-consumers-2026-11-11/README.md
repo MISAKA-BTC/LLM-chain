@@ -20,4 +20,4 @@
 - Node minimum-rentは旧quote、候補rehearsalはsingleton。専用quoteと全prefix再演への接続が必要。
 - 独立Panel approval、PublicOriginal terminal/dispositionと有限決済・release、FpTokenizer公開routeは未完。
 
-Rust build/check/testは[採択計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の順序どおり未実行。整形・静的レビュー・文書検査のみ。モデル取得証明・モデル重みのMiner全量配信は追加しない。公開配備/送信/probeなし。同一Studio claimの公開quote/受付→Panel→Final→当選権利消費・対応blockは引き続き **NOT_PROVEN**。
+Rust build/check/testは[採択計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の順序どおり未実行。整形・静的レビュー・文書検査のみ。モデル取得証明・モデル重みのMiner全量配信は追加しない。公開配備/送信/probeなし。同一Studio claimの公開quote/受付→Panel→Final→当選権利消費・対応blockは引き続き **NOT_PROVEN**。

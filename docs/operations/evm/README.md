@@ -6,7 +6,6 @@
 
 ## 資料
 
-- [connecting-ethereum-tooling.md](connecting-ethereum-tooling.md)
 - [misaka-evm-flat-backend-runbook-v0.1.md](misaka-evm-flat-backend-runbook-v0.1.md)
 
 ### Offline preparation of a native PQ policy

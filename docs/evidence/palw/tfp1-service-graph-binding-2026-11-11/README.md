@@ -20,4 +20,4 @@
 
 公開T12へ配備・quote・署名送信はしていない。同一claimのPanel・Final・当選権利消費・対応block生成は未証明。モデル取得証明・モデル重み配信は追加しない。hashは予約内容の同一性のためであり、モデル計算の正しさや取得可能性の証明ではない。
 
-採択済み[実装計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md) §1に従いCargo check/build/testは縦接続完成後。静的レビュー・整形・差分確認と文書検査の結果は [validation.json](validation.json)。
+採択済み[実装計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md) §1に従いCargo check/build/testは縦接続完成後。静的レビュー・整形・差分確認と文書検査の結果は [validation.json](validation.json)。

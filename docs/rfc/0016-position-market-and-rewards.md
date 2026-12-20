@@ -273,7 +273,7 @@ GC2のAwardLockedと派生POSITIONは[RFC-0015](0015-dag-blocks-and-settlement.m
 
 ### 最小検証GC2版2の固定役務料金と5%枠の精算
 
-利用者が採択した追加判断 [固定役務料金とPanel 5%原資の精算](../../PALW_MINIMAL_GC2_FEE_SETTLEMENT_DECISION.ja.md) を、新規 `JobOfferV1.version=2` とその署名済み review terms に適用する。既存T12・P2・旧Jobの署名、配分、発行・支払時点、保存形式は変更しない。
+利用者が採択した追加判断 [固定役務料金とPanel 5%原資の精算](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/PALW_MINIMAL_GC2_FEE_SETTLEMENT_DECISION.ja.md) を、新規 `JobOfferV1.version=2` とその署名済み review terms に適用する。既存T12・P2・旧Jobの署名、配分、発行・支払時点、保存形式は変更しない。
 
 名目報酬 `C` は、当該Jobの元profileの基準額 `R_base`、元 `W_ref[m]`、Minerと両席についてNodeが完全一致を確認した実CCUから計算する。最新target、最新モデルmeter、現在のスケジュールsubsidyへ差し替えない。元の最大CCUに対する予約と、実CCUに対する報酬の差は未消費予約であり、役務へ追加支出できる資金ではない。
 

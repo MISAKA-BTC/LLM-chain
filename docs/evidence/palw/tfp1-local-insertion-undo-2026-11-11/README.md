@@ -18,7 +18,7 @@
 
 [実writer fixture](../../../../consensus/core/src/palw_state_v2/tests/native_writers_v1.rs)で、3行成功時の追加予約量と最初の行を書いた後の拒否量を記録する回帰を追加した。成功予約量より1 byte少ない枠で途中拒否・全state/journal復元を検査し、無関係な払出行32件を増やしてもwriterの追加予約量が同じことを検査する。これはwriter開始後の増分だけの検査で、prefix構築・root計算やプロセスpeakの測定ではない。prefixは明示fixtureであり、別rootを持つ本物の受付の成功を示さない。
 
-専用inverseの回帰では0〜3件の各prefixの巻戻し、既存行拒否、順序・key・値・old行の不整合、journalにない対象行を検査する。不整合はどの行も削除する前に拒否する。raw行を注入するinverse単体fixtureは有効なTFO3受付ではない。**これらはWRITTEN_NOT_RUN**。Rust実行は[採択計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の通し実装後に行う。
+専用inverseの回帰では0〜3件の各prefixの巻戻し、既存行拒否、順序・key・値・old行の不整合、journalにない対象行を検査する。不整合はどの行も削除する前に拒否する。raw行を注入するinverse単体fixtureは有効なTFO3受付ではない。**これらはWRITTEN_NOT_RUN**。Rust実行は[採択計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の通し実装後に行う。
 
 ## 完全受付の予約計算について確認した事項
 

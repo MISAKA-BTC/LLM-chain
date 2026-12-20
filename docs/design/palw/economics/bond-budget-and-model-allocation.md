@@ -4,7 +4,7 @@
 **Specification:** [旧ADR-0176](../../../rfc/0012-bonds-budgets-and-slashing.md#8-claim予約の分解と期間上限),
 [旧ADR-0177](../../../rfc/0013-model-work-accounting.md),
 [RFC-0015 §8.3–8.5](../../../rfc/0008-g14-panel-and-verification.md), [RFC-0014 §16.5–16.8](../../../rfc/0009-court-and-claim-final.md),
-[PRINCIPLES](../../../PRINCIPLES.md) §4/§6, [readiness matrix §3c](../integration/activation-readiness-matrix.md).
+[PRINCIPLES](../../../PRINCIPLES.md) §4/§6, [readiness matrix §3c](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/activation-readiness-matrix.md).
 **Fences:** `palw_bond_budget_v1` (旧ADR-0176) and `palw_model_bond_allocation_v1` (旧ADR-0177 D3–D5). Both are dormant: `None` on
 every preset, hashed Some-only, collapsed from `Some(never())`, listed in `palw_fences_v1()`, probed by the fork-id gate, and
 refused by validation when armed. **Nothing here is armable.**

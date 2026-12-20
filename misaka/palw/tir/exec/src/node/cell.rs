@@ -1,5 +1,5 @@
 //! **RFC-0006: a seat verifies a CELL — a layer shard over a position segment — from the claim's committed boundary rows
-//! and only that shard's weights** (`docs/rfc/0006-palw-layer-sharded-panels.md` §1–§3, `docs/spec/palw/18-layer-sharded-panels.md`).
+//! and only that shard's weights** ([historical sharded-panel profile](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/spec/palw/18-layer-sharded-panels.md)).
 //!
 //! A cell is a contiguous range of occurrences (`pre` on shard 0, a range of layers, `post` on the last shard) crossed with a
 //! position range. The verifier walks the cell's positions in order. At each it:

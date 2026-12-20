@@ -15,7 +15,7 @@ backend側の重み変更検出、inventory再計算、program/tokenizer、promp
 
 ## 検証と残件
 
-canonical wireの不正長・改変、native root差替え、binding欠落、別layout/claim、署名manifestへのrecipe束縛、remote拒否境界を回帰コードに記述する。Rustのbuild/testは[採択済み作業順](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従い通し接続後に実行する。整形・差分・文書検査の結果は `validation.json` に保存する。
+canonical wireの不正長・改変、native root差替え、binding欠落、別layout/claim、署名manifestへのrecipe束縛、remote拒否境界を回帰コードに記述する。Rustのbuild/testは[採択済み作業順](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従い通し接続後に実行する。整形・差分・文書検査の結果は `validation.json` に保存する。
 
 これは**model取得・変換runnerを接続し終えた状態ではない**。source manifest/recipeの実preimage、HF file hash、変換依存、PALWART3 container/bindingへの再構成を同じ参照に照合し、daemonのbackend missからこのconsumerへ渡す必要がある。[過去の固定HF取得と同一Studio候補のlocal再計算](../hf-cold-model-replay-2026-11-11/README.md)はその部分的証拠であり、今回のコード実行や遠隔選出Panel承認の証拠ではない。
 

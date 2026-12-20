@@ -95,7 +95,7 @@ Next primary integration work is the original coordinator: derive canonical comp
 
 ## Claude handover — 2026-10-22
 
-[Handover and full remaining scope](claude-handover-g14-2026-10-22.md). Material-family WIP retry2 builds core and passes 97 unique parent tests plus two isolated quota executions, but fails two Constraint selected-material finding comparisons (seed_id differs). Runner exit1; native build/test not reached. Source/initial/interrupted logs are preserved. Unapplied preclaim/role catalog/test-index candidates are included for review and resumption. No complete T-item, funded admission, activation or new pre integration is claimed.
+[Handover and full remaining scope](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/claude-handover-g14-2026-10-22.md). Material-family WIP retry2 builds core and passes 97 unique parent tests plus two isolated quota executions, but fails two Constraint selected-material finding comparisons (seed_id differs). Runner exit1; native build/test not reached. Source/initial/interrupted logs are preserved. Unapplied preclaim/role catalog/test-index candidates are included for review and resumption. No complete T-item, funded admission, activation or new pre integration is claimed.
 
 ## F03b2 shared-frontier capacity (2026-10-26, provisional; the user may change it)
 

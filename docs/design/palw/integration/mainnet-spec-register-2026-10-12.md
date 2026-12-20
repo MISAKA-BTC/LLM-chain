@@ -10,7 +10,7 @@
 | 記号 | ruleset | 何が有効か（このSHAのコードで確認） |
 | --- | --- | --- |
 | **L** | 稼働中のtestnet-12（int-12 release、params `5ee7fd8e…`・schedule `1678e073…`） | `palw_t12_shipped_params()`（`params.rs:15276`）。`palw_t12_arm_every_rule_from_genesis()`（`:23553`）が `never()` 以外の全fenceをDAA 0に、`PALW_T12_INT11_FENCES_V1`（`:22593`、19件）がDAA 5,300（`PALW_T12_INT11_FLAG_DAY_DAA`）に置く。int-13・post-launch V4は `None`。固定テストは `palw_t12_flag_day_int11.rs`。 |
-| **F** | full-activation目標（RFC-0008/0010/0011 K2/0012/0014/0015＋旧int-13の4件、[activation-readiness-matrix](activation-readiness-matrix.md)） | すべて休眠fence。多くは `validate_*` が有効化自体を拒否する。armableなfenceは0。 |
+| **F** | full-activation目標（RFC-0008/0010/0011 K2/0012/0014/0015＋旧int-13の4件、[activation-readiness-matrix](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/activation-readiness-matrix.md)） | すべて休眠fence。多くは `validate_*` が有効化自体を拒否する。armableなfenceは0。 |
 | **H** | 撤回・履歴 | 撤回された判断、過去ネットワークの記述。 |
 
 分類: **A** = Lの現行規則同士またはLの挙動と現行文書の矛盾（稼働中のチェーンに関わる）／**B** = F（将来仕様）の中の矛盾・未設計／**C** = 撤回・履歴。
@@ -155,4 +155,4 @@
 
 - [mainnet-readiness.md](../../../operations/releases/mainnet-readiness.md) の各行は「最終確認 2026-09-25 / `0e8ec984e`」のままで、冒頭の2026-10-10の設計注記は別基準である。これを単一の「現在のPASS表」として読まない。
 - 今後は行ごとに **検証SHA** と **テスト実行への参照**（CI run または `cargo test` の対象とSHA）を付け、ページ全体の更新日だけで状態を表さない。
-- [activation-readiness-matrix.md](activation-readiness-matrix.md) の Implemented / Verified / Armable はこの台帳の 実装 / 検証 と同じ意味で使い、「実証」（本番条件での第三者による検証・訴追）を別の段として加える。
+- [activation-readiness-matrix.md](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/activation-readiness-matrix.md) の Implemented / Verified / Armable はこの台帳の 実装 / 検証 と同じ意味で使い、「実証」（本番条件での第三者による検証・訴追）を別の段として加える。

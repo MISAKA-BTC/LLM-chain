@@ -2,6 +2,10 @@
 
 公開ノードの参加手順は[起動ガイド](../getting-started/run-node.md)、設計と採択理由は[RFC](../rfc/README.md)・[ADR](../adr/README.md)を参照してください。
 
+## 文書を置く場所
+
+参加者向けの起動・接続手順は `getting-started/`、採択した設計と判断理由は `rfc/` と `adr/` で更新します。ツールの使い方は担当コンポーネントに置きます。観測結果は日時・commit・profileを付けて試験記録に残します。同じ内容の引き継ぎを個別に作らず、開発目標は [GOALS.md](../../GOALS.md)、進捗は [PLANS.md](../../PLANS.md) の該当箇所を更新してください。
+
 ## Markdownを追加・移動したとき
 
 [リポジトリ全体の一覧](markdown-inventory.md)にパスと用途を1行ずつ記載し、分類別・ディレクトリ別の件数を更新します。次のコマンドをリポジトリのルートで実行します。新規ファイルと移動は先にGitのindexに追加してください。
@@ -13,11 +17,13 @@ python3 docs/maintenance/check_design_docs.py
 python3 docs/maintenance/check_docs.py --strict --check-inventory
 ```
 
-生成コマンドはRFC・ADRの索引と[docs内のカタログ](catalog.md)を更新します。最後の検査は、Gitで追跡する全Markdownと用途一覧を照合し、未掲載・重複・誤った参照先を検出します。`--strict` は `docs/` 内を指すローカルリンクと見出しを、既知の欠落も含めて検査します。[検査結果](full-docs-validation.json)
+生成コマンドはRFC・ADRの索引と決定一覧を更新します。最後の検査は、Gitで追跡する全Markdownと用途一覧を照合し、未掲載・重複・誤った参照先を検出します。`--strict` は `docs/` 内を指すローカルリンクと見出しを、既知の欠落も含めて検査します。[検査結果](full-docs-validation.json)
 
 ## 過去の資料を参照するとき
 
-配布サイズ削減で取り除かれた証跡には、元のファイルを保持するGitコミットへの固定リンクを使います。試験・引き継ぎ記録内には、当時の作業機にある絶対パスやチェックアウト外の相対パスもあります。これらのパスはチェックアウト単体では解決できません。12月20日の全Markdown点検では、作業機の絶対パス525件、リポジトリ外への相対パス326件、同梱依存のREADMEから配布に含まれない参照先13件を確認しました。件数は参照の出現回数です。
+配布サイズ削減で取り除かれた証跡には、元のファイルを保持するGitコミットへの固定リンクを使います。試験・引き継ぎ記録内には、当時の作業機にある絶対パスやチェックアウト外の相対パスもあります。これらのパスはチェックアウト単体では解決できません。全件の棚卸しは[Markdown一覧](markdown-inventory.md)、現行の検査件数は[検査結果](full-docs-validation.json)に記録します。
+
+設計草案と旧Testnetの手順を参照する必要がある場合は、[整理直前の版](https://github.com/MISAKA-BTC/LLM-chain/tree/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f)を使用してください。
 
 ## 過去の文書差替え
 

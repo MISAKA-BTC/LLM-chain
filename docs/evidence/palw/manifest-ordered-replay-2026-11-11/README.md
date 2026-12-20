@@ -24,7 +24,7 @@
 - [seed・料金回帰](../../../../consensus/core/src/palw_positive_contract_v2/tfp1_original/manifest_carrier/replay/tests.rs)は、別parent候補、消費済みseed化、purpose違い、原資・先行控除・source block改変、同額での取引差替え、重複txid、総額overflowを扱う。
 - [既存の実署名native writer fixture](../../../../consensus/core/src/palw_state_v2/tests/native_writers_v1.rs)に、previewを破棄して同じseedからactualを再演し、state・charge・collectible結果を一致させるコードを追加した。同一prefixでの再実行はchargeゼロになり、初回chargeの投影と取り違えるとreconciliationを拒否する。V2 iterator経由でshared writerを呼ぶが、ordinaryは順序検査用markerであり、本番の複数carrierを含むRound/body通し試験ではない。
 
-Rust build/testは[元計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従い未実行。整形・差分・文書検査だけを実行する。
+Rust build/testは[元計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)に従い未実行。整形・差分・文書検査だけを実行する。
 
 ## 残る本番接続
 

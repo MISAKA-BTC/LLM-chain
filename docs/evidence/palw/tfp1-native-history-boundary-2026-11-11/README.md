@@ -2,7 +2,7 @@
 
 状態: **IMPLEMENTATION_IN_PROGRESS / Rust build・test NOT_RUN / 公開有効化なし**。
 
-前ターンは`3302fe592`でpaired originalの再照合と有料資料caseの継続条件を変更しており、progressと分類する。今回も[元計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の通し実装を継続する。Studioの同一claimの公開受付・Final・当選時権利消費・対応blockは **NOT_PROVEN**。
+前ターンは`3302fe592`でpaired originalの再照合と有料資料caseの継続条件を変更しており、progressと分類する。今回も[元計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md)の通し実装を継続する。Studioの同一claimの公開受付・Final・当選時権利消費・対応blockは **NOT_PROVEN**。
 
 ## 保存と復元
 

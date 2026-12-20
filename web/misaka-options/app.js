@@ -3220,7 +3220,7 @@ async function pageAdd(arg) {
           <pre class="cmd"># 0. a bonded key with funds (docs/history/networks/testnet-11/testnet11-join-mining.md, section 3); keep the outpoint the node prints
 kaspad --testnet --netsuffix=11 --appdir=~/.t11 --palw-register-bond --palw-producer-key=~/.misaka/miner.seed
 
-# 1. pair the artifact with a class and run the admission gate: no node, no key, no coin (docs/operations/models/palw-model-onboarding-sdk.md)
+# 1. pair the artifact with a class and run the admission gate: no node, no key, no coin (Testnet-11 model-onboarding SDK)
 palw-class inspect   --network ${CFG.NETWORK_NAME} /path/to/artifact.palwart
 palw-class preflight --network ${CFG.NETWORK_NAME} /path/to/artifact.palwart --model-id "&lt;model id&gt;"
 
@@ -3229,7 +3229,7 @@ kaspad --testnet --netsuffix=11 --appdir=~/.t11 \\
   --palw-class-artifact /path/to/artifact.palwart --palw-register-class "&lt;model id&gt;" \\
   --palw-producer-key=~/.misaka/miner.seed --palw-producer-bond=&lt;txid&gt;:&lt;index&gt; --palw-fee-outpoint=&lt;txid&gt;:&lt;index&gt;</pre>
           <p class="small">The class registers <b>weightless</b> (<code>Registered</code>) at a share of 1 ‰ pending, with an activation DAA (ADR-0056 D6); the class id the node prints is the founding line's id. Its share then follows its own production (ADR-0054). A new architecture, one whose graph reaches a kernel no shipped family drills, needs a build whose court serves it; a new checkpoint of a known lineage is a table row plus the conversion (the onboarding SDK).</p>
-          <p class="small dim">Runbooks: <a href="${docs}/palw-model-onboarding-sdk.md" target="_blank" rel="noopener">the model-onboarding SDK</a> · <a href="${docs}/testnet11-join-mining.md" target="_blank" rel="noopener">joining testnet-11 (bond, key, funds)</a> · <a href="${docs}/palw-certify-a-new-model.md" target="_blank" rel="noopener">certifying a new model (ADR-0075)</a> · <a href="${adr}/0056-palw-permissionless-class-admission-and-share-economy.md" target="_blank" rel="noopener">ADR-0056</a> · <a href="${adr}/0054-palw-share-follows-production.md" target="_blank" rel="noopener">ADR-0054</a>.</p>
+          <p class="small dim">Runbooks: <a href="https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/operations/models/palw-model-onboarding-sdk.md" target="_blank" rel="noopener">historical model-onboarding SDK</a> · <a href="${docs}/testnet11-join-mining.md" target="_blank" rel="noopener">joining testnet-11 (bond, key, funds)</a> · <a href="${docs}/palw-certify-a-new-model.md" target="_blank" rel="noopener">certifying a new model (ADR-0075)</a> · <a href="${adr}/0056-palw-permissionless-class-admission-and-share-economy.md" target="_blank" rel="noopener">ADR-0056</a> · <a href="${adr}/0054-palw-share-follows-production.md" target="_blank" rel="noopener">ADR-0054</a>.</p>
           <dl class="kv small">
             <dt>Class on this chain</dt><dd>${f == null ? (st.id ? 'checking' : '—') : f.exists === false ? 'no' : f.exists ? 'yes' : '—'}${f && f.source && f.source.length ? raw(' <span class="dim">(' + esc(f.source.join(', ')) + ')</span>') : ''}</dd>
             <dt>Status</dt><dd>${cs ? cs.head : '—'}</dd>

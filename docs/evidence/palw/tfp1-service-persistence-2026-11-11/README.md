@@ -20,4 +20,4 @@
 
 公開配備・quote・署名送信は行っていない。同一Studio claimのPanel・Final・当選権利消費・対応block生成は未証明。モデル取得証明は実装しない。
 
-採択済み[実装計画](../../../design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md) §1に従いCargo check/build/testは縦接続完成後とする。静的レビュー・整形・差分確認・文書検査を [validation.json](validation.json) に記録する。
+採択済み[実装計画](https://github.com/MISAKA-BTC/LLM-chain/blob/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f/docs/design/palw/integration/public-one-honest-vertical-implementation-plan-2026-11-10.md) §1に従いCargo check/build/testは縦接続完成後とする。静的レビュー・整形・差分確認・文書検査を [validation.json](validation.json) に記録する。
