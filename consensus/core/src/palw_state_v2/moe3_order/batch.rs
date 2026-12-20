@@ -432,7 +432,7 @@ fn accept_order(
     Ok(())
 }
 
-pub(super) fn advance(
+pub(in crate::palw_state_v2) fn advance(
     builder: &mut TransitionBuilder<'_>,
     ctx: &PalwBlockContextV2,
     profile: Profile,
@@ -524,7 +524,7 @@ fn close(
     let digest = blake2b_512_keyed(
         b"MISAKA/auction/receipt/v1",
         &[
-            ctx.block.as_byte_slice(),
+            ctx.block.as_byte_slice().as_slice(),
             model.as_byte_slice(),
             &book.period.to_be_bytes(),
             root.as_byte_slice(),
