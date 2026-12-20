@@ -115,3 +115,67 @@ def local_settings(manifest, summary, materials, ports, *, total, live, payload)
                 maximum_payload_bytes_per_claim=payload, pairs=[dict(directory='archive', backup='backup')]),
         } for i, m in materials.items()
     }
+
+
+def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, bytes_per_action):
+    """Build unsigned MSKPDV02 fee terms for one verified v4 Holder and its own fee float.
+
+    The caller must check the same current UTXO on every observer and check other
+    reservations. Neither draft authorizes spending before native admission.
+    """
+    require(type(bond) is int and 0 <= bond < 8 and manifest.startswith(b'MSKPDV02')
+            and sha256(manifest).hexdigest() == installed['manifestSha256']
+            and installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
+            and installed['bondCount'] == 8 and installed['shortCourtProfile'] is False
+            and installed['build']['privateIntegrationConfig'] is True, 'expected an isolated paid bond')
+    terms = duty['terms']
+    rules = installed['tb1Generation']
+    require(duty['kind'] == 'duty-keys' and duty['signaturesVerified'] is True
+            and terms['version'] == 4 and any(tb.digest(duty['authorityId'], 64))
+            and terms['genesis'] == installed['genesis'] == rules['rules']['genesis']
+            and rules['id'] == tb.generation_rule_id(rules['rules'])
+            and terms['profile'] == installed['capacityPolicy'] == tb.ADOPTED_STAGE_POLICY_ID
+            and terms['consensus_params'] == installed['consensusParamsId']
+            and terms['consensus_schedule'] == installed['consensusScheduleId']
+            and 0 < tb.uint(rules['rules']['activation_daa']) <= tb.uint(terms['not_before_daa'])
+            < tb.uint(terms['expires_daa']) <= tb.uint(terms['drain_until_daa']) < 2**64-1,
+            'different isolated Holder authority')
+    offset = BOND_START + 2*KEY_WIDTH*bond
+    owner = manifest[offset:offset+KEY_WIDTH]
+    require(len(owner) == KEY_WIDTH and any(owner) and blake2b(owner).hexdigest() == terms['owner'],
+            'different bond owner')
+    payer = blake2b(owner, key=b'kaspa-pq-v2/address/mldsa87').hexdigest()
+    # bonded_genesis_utxos_on reserves 0..7 as collateral and 40 for the treasury.
+    point = dict(transactionId=installed['premineTxid'], index=41+bond)
+    coin = source['utxoEntry']
+    amount = tb.uint(coin['amount'])
+    require(any(tb.digest(point['transactionId'], 64)) and point == source['outpoint']
+            and type(source['outpoint']['index']) is int and amount == 100*10**8
+            and coin['isCoinbase'] is False and tb.uint(coin['blockDaaScore']) == 0
+            and coin['scriptPublicKey'] == '000076c440'+payer+'88a6', 'different genesis fee float')
+    require(1 < tb.uint(actions) <= 131072 and 0 < tb.uint(fee_cap)*actions < amount
+            and 0 < tb.uint(bytes_per_action) and 5*bytes_per_action*actions < 2**64,
+            'invalid lifetime fee or byte budget')
+    row = dict(packet='resident-role-publication-v1.packet', outpoint='ordinary-policy', assignment=duty['authorityId'])
+    fees = dict(genesis=terms['genesis'], maximum_fee_sompi=fee_cap, entries=[row])
+
+    def string(value):
+        raw = value.encode('ascii')
+        return struct.pack('<I', len(raw)) + raw
+
+    body = (tb.digest(terms['genesis'], 64) + struct.pack('<QI', fee_cap, 1)
+            + tb.digest(row['assignment'], 64) + string(row['packet']) + string(row['outpoint']))
+    fee_id = blake2b(b'MISAKA/autonomous-fee-plan/v1'+body).hexdigest()
+    network = blake2b(struct.pack('<Q', 8) + b'devnet-1' + tb.digest(terms['genesis'], 64),
+                      key=b'misaka-palw/attempt-v2/network-domain/v1').hexdigest()
+    common = {k: terms[k] for k in ('genesis', 'consensus_params', 'consensus_schedule',
+                                   'not_before_daa', 'expires_daa', 'drain_until_daa')}
+    # A change output is usable only after the native policy has seen its confirmed parent.
+    change = dict(maximum_depth=actions-1, maximum_outputs=actions-1, maximum_total_sompi=(actions-1)*amount)
+    policy = dict(common, version=1, network=network, gc2_profile=None, fast_final_profile=None,
+                  payer=payer, change_recipient=payer, fee_plan=fee_id, maximum_actions=actions,
+                  maximum_fee_per_action_sompi=fee_cap, maximum_total_fees_sompi=fee_cap*actions,
+                  maximum_reserved_input_sompi=amount*actions, maximum_signed_bytes=bytes_per_action*actions,
+                  maximum_retry_bytes=5*bytes_per_action*actions, authorized_sources=[point],
+                  service_income=None, confirmed_change=change)
+    return fees, policy

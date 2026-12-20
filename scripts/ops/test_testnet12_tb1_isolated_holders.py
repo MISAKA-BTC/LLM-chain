@@ -115,3 +115,51 @@ class HolderTest(TestCase):
         ports[0] = ports[4]
         with self.assertRaises(ValueError):
             settings()
+
+    def fee_inputs(self):
+        owner = self.wire[h.BOND_START:h.BOND_START+h.KEY_WIDTH]
+        payload = h.blake2b(owner, key=b'kaspa-pq-v2/address/mldsa87').hexdigest()
+        duty = dict(terms=self.prepare()[0], kind='duty-keys', signaturesVerified=True, authorityId='ab'*64)
+        coin = dict(amount=10**10, blockDaaScore=0, isCoinbase=False, scriptPublicKey='000076c440'+payload+'88a6')
+        return duty, dict(outpoint=dict(transactionId=self.after['premineTxid'], index=41), utxoEntry=coin)
+
+    def payer(self, duty, coin, actions=535):
+        return h.payer_request(self.wire, self.after, 0, duty, coin, fee_cap=10**6,
+                               actions=actions, bytes_per_action=2**20)
+
+    def test_payer_is_bound_to_native_fee_scope_and_only_confirmed_change(self):
+        duty, coin = self.fee_inputs()
+        fees, policy = self.payer(duty, coin)
+        self.assertEqual(policy['authorized_sources'], [coin['outpoint']])
+        self.assertEqual(policy['payer'], policy['change_recipient'])
+        self.assertIsNone(policy['service_income'])
+        self.assertEqual(policy['confirmed_change']['maximum_outputs'], 534)
+        self.assertEqual(policy['maximum_total_fees_sompi'], 535*10**6)
+        self.assertEqual(policy['drain_until_daa'], duty['terms']['drain_until_daa'])
+        self.assertEqual(fees['entries'], [dict(packet='resident-role-publication-v1.packet',
+                                                assignment=duty['authorityId'], outpoint='ordinary-policy')])
+        duty['authorityId'] = 'cd'*64
+        self.assertNotEqual(policy['fee_plan'], self.payer(duty, coin)[1]['fee_plan'])
+
+    def test_resists_bond_treasury_and_other_payer_substitution(self):
+        duty, coin = self.fee_inputs()
+        for index in [0, 7, 40, 42, 41.0]:
+            coin['outpoint']['index'] = index
+            with self.assertRaises(ValueError):
+                self.payer(duty, coin)
+        for field, value in [('amount', 1), ('blockDaaScore', 1), ('isCoinbase', True), ('scriptPublicKey', '00')]:
+            duty, coin = self.fee_inputs()
+            coin['utxoEntry'][field] = value
+            with self.assertRaises(ValueError):
+                self.payer(duty, coin)
+
+    def test_rejects_overbudget_and_unverified_or_other_duty(self):
+        duty, coin = self.fee_inputs()
+        for actions in [True, 1, 10**4, 2**32]:
+            with self.assertRaises(ValueError):
+                self.payer(duty, coin, actions)
+        with self.assertRaises(ValueError):
+            self.payer(dict(duty, signaturesVerified=False), coin)
+        for field, value in [('version', 3), ('consensus_schedule', '11'*32), ('owner', '12'*64)]:
+            with self.assertRaises(ValueError):
+                self.payer(dict(duty, terms=dict(duty['terms'], **{field:value})), coin)
