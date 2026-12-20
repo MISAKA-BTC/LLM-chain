@@ -1077,6 +1077,70 @@ mod tests {
     }
 
     #[test]
+    fn falcon_cutover_preserves_sender_and_nonce_and_replays_once(){
+        use crate::snapshot::execute_block_from_snapshot;
+        use misaka_pq_auth::evm::{EvmRequest,SpendContext,falcon512::{WalletKey,Schedule,key_digest}};
+        let genesis=Hash64::from_bytes(SELECTED_PARENT);
+        let (mut registry,sender,legacy)=pq_fixture();
+        let schedule=Schedule{genesis,generation:4,suite:77,register_from:1,spend_from:2};
+        let owner=kaspa_hashes::blake2b_512_address_payload(
+            libcrux_ml_dsa::ml_dsa_87::generate_key_pair([17;32]).verification_key.as_slice());
+        let key=WalletKey::generate().unwrap();
+        // Reopen the fixed account and registration rows, just as after IBD.
+        let k=(212,[b"PQ/evm/falcon512/v2/".as_slice(),&sender].concat());
+        registry.aux.insert(k.clone(),borsh::to_vec(&((owner,0u64,4u64,77u32),(0u64,key_digest(key.public())))).unwrap());
+        let (policy,falcon_key)=registry.evm_binding(owner,sender,Some(schedule)).unwrap().unwrap();
+        let ctx=SpendContext{genesis,chain_id:EVM_CHAIN_ID,daa:2,sender,policy,normal_active:true,
+            falcon:Some(schedule),falcon_key};
+        let address=EvmAddress::from_bytes(sender);
+        let initial=fund(Address::from(sender));
+        let payload=EvmExecutionPayload{evm_coinbase:address,..Default::default()};
+        let execute=|state:&EvmStateSnapshot, branch:&_, daa:u64, raw:Vec<Vec<u8>>|{
+            let mut authority=pq_authority(branch);
+            authority.falcon=Some(schedule);
+            let candidates=raw.into_iter().map(|raw|AcceptedTxCandidate{raw,payload_coinbase:address}).collect::<Vec<_>>();
+            let input=EvmBlockInput{
+                market:crate::EvmMarketInput{pq:Some(authority),..Default::default()},
+                parent:None,header_timestamp_ms:1000,selected_parent_hash:SELECTED_PARENT,
+                blue_work_be:Vec::new(),daa_score:daa,payload:&payload,accepted_txs:&candidates,
+                gas_pool_v2_activation_daa_score:0,f002_withdraw_cap_activation_daa_score:u64::MAX,
+                bridge_ledger_activation_daa_score:u64::MAX,f003_mldsa_verify_activation_daa_score:u64::MAX,
+                typed_receipt_root_activation_daa_score:u64::MAX,
+                user_gas_cap:kaspa_consensus_core::evm::EVM_CHAIN_BLOCK_GAS_CEILING_V1,
+            };
+            execute_block_from_snapshot(state,&input).unwrap()
+        };
+        let old=legacy(0,Address::from(sender),0);
+        assert!(crate::tx::check_pq_payload(&old,genesis,1,Some(schedule)).is_ok());
+        assert!(crate::tx::check_pq_payload(&old,genesis,2,Some(schedule)).is_err());
+        let (_,at_cut)=execute(&initial,&registry,1,vec![old]);
+        assert_eq!(at_cut.accounts[0].nonce,1);
+        let request=EvmRequest{nonce:1,destination:Some(sender),value:[0;32],gas_limit:50_000,
+            max_fee:u128::from(EVM_INITIAL_BASE_FEE)*4,priority_fee:0,data:&[]};
+        let sign=||key.sign_call(&ctx,&request,4,8192).unwrap();
+        let raw=sign();
+        let second=sign();
+        assert_ne!(raw,second);
+        assert!(crate::tx::check_pq_payload(&raw,genesis,1,Some(schedule)).is_err());
+        assert!(crate::tx::check_pq_payload(&raw,genesis,2,Some(schedule)).is_ok());
+        let info=crate::tx::admit_pq_tx_info(&raw,|_,_|Some(ctx)).unwrap();
+        assert_eq!((info.sender,info.nonce),(address,1));
+        let once=execute(&at_cut,&registry,2,vec![raw.clone()]);
+        assert_eq!(once.0.receipts.len(),1);
+        assert!(once.0.receipts[0].succeeded);
+        assert_eq!((once.1.accounts[0].address,once.1.accounts[0].nonce),(address,2));
+        let first=at_cut.accounts[0].balance.try_to_u128().unwrap();
+        let last=once.1.accounts[0].balance.try_to_u128().unwrap();
+        assert_eq!(first-last,21_000*u128::from(EVM_INITIAL_BASE_FEE));
+        let duplicate=execute(&at_cut,&registry,2,vec![raw.clone(),second]);
+        assert_eq!(duplicate.1,once.1);
+        let mut orphan=registry.clone();
+        orphan.aux.remove(&k);
+        assert_eq!(execute(&at_cut,&orphan,2,vec![raw.clone()]).1,at_cut);
+        assert_eq!(execute(&at_cut,&registry,2,vec![raw]),once);
+    }
+
+    #[test]
     fn pq_positive_tip_rejects_the_whole_merge_without_changing_the_parent() {
         use crate::snapshot::execute_block_from_snapshot;
         use kaspa_consensus_core::pq_accounts::internal_address;

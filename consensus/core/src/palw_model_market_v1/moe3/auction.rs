@@ -24,7 +24,10 @@ impl Rules {
             || self.max_orders == 0
             || self.max_lots == 0
             || self.lot_atoms.checked_mul(self.max_lots.into()).is_none()
-            || self.max_lots.checked_mul(u64::from(self.max_tick) * 100).is_none()
+            || self
+                .max_lots
+                .checked_mul(u64::from(self.max_tick) * 100)
+                .is_none()
         {
             return Err(InvalidMarket);
         }
@@ -57,12 +60,22 @@ pub struct Assets {
 impl Limit {
     pub fn reservation(self, rules: Rules) -> Result<Assets, Refusal> {
         rules.validate()?;
-        if self.tick == 0 || self.tick > rules.max_tick || self.lots == 0 || self.lots > rules.max_lots {
+        if self.tick == 0
+            || self.tick > rules.max_tick
+            || self.lots == 0
+            || self.lots > rules.max_lots
+        {
             return Err(OutsideQuote);
         }
         Ok(match self.side {
-            Side::Buy => Assets { sompi: self.lots * 100 * u64::from(self.tick), atoms: 0 },
-            Side::Sell => Assets { sompi: 0, atoms: u128::from(self.lots) * rules.lot_atoms },
+            Side::Buy => Assets {
+                sompi: self.lots * 100 * u64::from(self.tick),
+                atoms: 0,
+            },
+            Side::Sell => Assets {
+                sompi: 0,
+                atoms: u128::from(self.lots) * rules.lot_atoms,
+            },
         })
     }
 }
@@ -109,7 +122,14 @@ fn wide(x: u128, y: u128) -> Uint256 {
     Uint256::from_u128(x) * Uint256::from_u128(y)
 }
 
-fn quote(market: MarketAmounts, lot: u128, tick: u32, creator: Creator, d: u64, s: u64) -> Result<Candidate, Refusal> {
+fn quote(
+    market: MarketAmounts,
+    lot: u128,
+    tick: u32,
+    creator: Creator,
+    d: u64,
+    s: u64,
+) -> Result<Candidate, Refusal> {
     let x = market.effective_reserve()?;
     let u = market.inventory;
     let p = u64::from(tick) * creator.fees(100).net;
@@ -121,7 +141,10 @@ fn quote(market: MarketAmounts, lot: u128, tick: u32, creator: Creator, d: u64, 
     if sells {
         hi = hi.min(u64::try_from((u - 1) / lot).unwrap_or(u64::MAX));
     } else {
-        hi = hi.min(u64::try_from((market.real_cash - market.seed_floor) / u128::from(p)).unwrap_or(u64::MAX));
+        hi = hi.min(
+            u64::try_from((market.real_cash - market.seed_floor) / u128::from(p))
+                .unwrap_or(u64::MAX),
+        );
     }
     // For n>0 divide the constant-product inequality by n. The predicate
     // is monotone and the full products fit in 256 bits.
@@ -129,16 +152,31 @@ fn quote(market: MarketAmounts, lot: u128, tick: u32, creator: Creator, d: u64, 
     while lo < hi {
         let n = lo + (hi - lo).div_ceil(2);
         let atoms = u128::from(n).checked_mul(lot).ok_or(Overflow)?;
-        let allowed =
-            if sells { wide(p.into(), u - atoms) >= xl } else { u.checked_add(atoms).is_some_and(|v| wide(p.into(), v) <= xl) };
+        let allowed = if sells {
+            wide(p.into(), u - atoms) >= xl
+        } else {
+            u.checked_add(atoms)
+                .is_some_and(|v| wide(p.into(), v) <= xl)
+        };
         if allowed { lo = n } else { hi = n - 1 }
     }
-    Ok(Candidate { tick, p, m: d.min(s), n: lo, sells, gap })
+    Ok(Candidate {
+        tick,
+        p,
+        m: d.min(s),
+        n: lo,
+        sells,
+        gap,
+    })
 }
 
 type Levels = BTreeMap<u32, BTreeMap<Hash64, Vec<(Hash64, u64)>>>;
 
-fn allocate(levels: Levels, mut left: u64, fills: &mut BTreeMap<Hash64, Fill>) -> Result<(), Refusal> {
+fn allocate(
+    levels: Levels,
+    mut left: u64,
+    fills: &mut BTreeMap<Hash64, Fill>,
+) -> Result<(), Refusal> {
     for owners in levels.into_values() {
         if left == 0 {
             break;
@@ -182,7 +220,12 @@ fn allocate(levels: Levels, mut left: u64, fills: &mut BTreeMap<Hash64, Fill>) -
 impl Book {
     pub fn open(model: Hash64, elapsed_ms: u64, rules: Rules) -> Result<Self, Refusal> {
         rules.validate()?;
-        Ok(Self { model, period: elapsed_ms / PERIOD_MS, rules, orders: BTreeMap::new() })
+        Ok(Self {
+            model,
+            period: elapsed_ms / PERIOD_MS,
+            rules,
+            orders: BTreeMap::new(),
+        })
     }
 
     pub fn orders(&self) -> &BTreeMap<Hash64, Limit> {
@@ -192,7 +235,13 @@ impl Book {
     /// The caller debits exactly these assets and the order row atomically.
     /// Require a fee ceiling sufficient at every executable price so that
     /// fee exclusions cannot recursively change the winning tick.
-    pub fn admit(&mut self, ms: u64, id: Hash64, order: Limit, creator: Creator) -> Result<Assets, Refusal> {
+    pub fn admit(
+        &mut self,
+        ms: u64,
+        id: Hash64,
+        order: Limit,
+        creator: Creator,
+    ) -> Result<Assets, Refusal> {
         let reserve = order.reservation(self.rules)?;
         if ms / PERIOD_MS != self.period
             || order.expires_ms < ms
@@ -208,7 +257,8 @@ impl Book {
         let fees = creator.fees(max_gross);
         // Round each leg up for the worst marginal share of an aggregated sell.
         let margin = if order.side == Side::Sell {
-            u64::from(max_gross % 20 != 0) + u64::from(creator == Creator::Registered && max_gross % 100 != 0)
+            u64::from(max_gross % 20 != 0)
+                + u64::from(creator == Creator::Registered && max_gross % 100 != 0)
         } else {
             0
         };
@@ -248,6 +298,16 @@ impl Book {
         creator: Creator,
         eligible: impl Fn(Hash64) -> bool,
     ) -> Result<Clearing, Refusal> {
+        self.clear_orders(ms, market, creator, |_, owner| eligible(owner))
+    }
+
+    pub fn clear_orders(
+        &self,
+        ms: u64,
+        market: MarketAmounts,
+        creator: Creator,
+        eligible: impl Fn(Hash64, Hash64) -> bool,
+    ) -> Result<Clearing, Refusal> {
         let start = self.period.checked_mul(PERIOD_MS).ok_or(Overflow)?;
         let end = start.checked_add(PERIOD_MS).ok_or(Overflow)?;
         if ms < end {
@@ -262,7 +322,7 @@ impl Book {
         for (&id, &o) in &self.orders {
             let release = validated.admit(start, id, o, creator)?;
             fills.insert(id, Fill { lots: 0, release });
-            if o.expires_ms < ms || !eligible(o.owner) {
+            if o.expires_ms < ms || !eligible(id, o.owner) {
                 continue;
             }
             let totals = changes.entry(o.tick).or_default();
@@ -277,7 +337,12 @@ impl Book {
                     (1, o.tick)
                 }
             };
-            levels[side].entry(rank).or_default().entry(o.owner).or_default().push((id, o.lots));
+            levels[side]
+                .entry(rank)
+                .or_default()
+                .entry(o.owner)
+                .or_default()
+                .push((id, o.lots));
         }
         let mut out = Clearing {
             tick: None,
@@ -355,7 +420,10 @@ impl Book {
             out.proceeds.entry(owner).or_default().sompi = fee.net;
             received += fee.net;
         }
-        let (cash, atoms) = (u128::from(c.p) * u128::from(c.n), self.rules.lot_atoms * u128::from(c.n));
+        let (cash, atoms) = (
+            u128::from(c.p) * u128::from(c.n),
+            self.rules.lot_atoms * u128::from(c.n),
+        );
         let pool = &mut out.after;
         if c.sells {
             pool.real_cash = pool.real_cash.checked_add(cash).ok_or(Overflow)?;
@@ -366,11 +434,19 @@ impl Book {
             pool.inventory = pool.inventory.checked_add(atoms).ok_or(Overflow)?;
             pool.holders = pool.holders.checked_sub(atoms).ok_or(InvalidMarket)?;
         }
-        if wide(pool.effective_reserve()?, pool.inventory) < wide(market.effective_reserve()?, market.inventory)
+        if wide(pool.effective_reserve()?, pool.inventory)
+            < wide(market.effective_reserve()?, market.inventory)
             || u128::from(paid) + if c.sells { 0 } else { cash }
-                != u128::from(received) + u128::from(out.burn) + u128::from(out.creator) + if c.sells { cash } else { 0 }
-            || bought.checked_add(if c.sells { 0 } else { atoms }).ok_or(Overflow)?
-                != delivered.checked_add(if c.sells { atoms } else { 0 }).ok_or(Overflow)?
+                != u128::from(received)
+                    + u128::from(out.burn)
+                    + u128::from(out.creator)
+                    + if c.sells { cash } else { 0 }
+            || bought
+                .checked_add(if c.sells { 0 } else { atoms })
+                .ok_or(Overflow)?
+                != delivered
+                    .checked_add(if c.sells { atoms } else { 0 })
+                    .ok_or(Overflow)?
         {
             return Err(InvalidMarket);
         }
@@ -398,32 +474,58 @@ mod tests {
         }
     }
     fn rules() -> Rules {
-        Rules { lot_atoms: 1, max_tick: 200, max_orders: 32, max_lots: 500 }
+        Rules {
+            lot_atoms: 1,
+            max_tick: 200,
+            max_orders: 32,
+            max_lots: 500,
+        }
     }
     fn book() -> Book {
         Book::open(h(8), 0, rules()).unwrap()
     }
     fn order(owner: u64, side: Side, lots: u64, tick: u32) -> Limit {
-        Limit { owner: h(owner), side, lots, tick, expires_ms: 2 * PERIOD_MS, max_fee: 1000000 }
+        Limit {
+            owner: h(owner),
+            side,
+            lots,
+            tick,
+            expires_ms: 2 * PERIOD_MS,
+            max_fee: 1000000,
+        }
     }
     #[test]
     fn price_and_fee_example_at_the_exact_boundary() {
         let mut b = book();
         for (i, side) in [(1, Buy), (2, Sell)] {
-            b.admit(359999, h(i), order(i, side, 1, 100), Registered).unwrap();
+            b.admit(359999, h(i), order(i, side, 1, 100), Registered)
+                .unwrap();
         }
         assert!(b.clear(359999, market(), Registered, |_| true).is_err());
         assert!(b.cancel(360000, h(1), h(1)).is_err());
-        assert!(b.admit(360000, h(5), order(5, Buy, 1, 100), Registered).is_err());
+        assert!(
+            b.admit(360000, h(5), order(5, Buy, 1, 100), Registered)
+                .is_err()
+        );
         let out = b.clear(360000, market(), Registered, |_| true).unwrap();
-        assert_eq!((out.tick, out.price, out.matched, out.pool_lots), (Some(100), 9400, 1, 0));
+        assert_eq!(
+            (out.tick, out.price, out.matched, out.pool_lots),
+            (Some(100), 9400, 1, 0)
+        );
         assert_eq!((out.burn, out.creator), (970, 194));
         assert_eq!(out.proceeds[&h(2)].sompi, 8836);
         assert_eq!(out.proceeds[&h(1)].atoms, 1);
         assert_eq!(out.after, market());
         let restored: Book = borsh::from_slice(&borsh::to_vec(&b).unwrap()).unwrap();
-        assert_eq!(restored.clear(360001, market(), Registered, |_| true).unwrap(), out);
-        let expired = b.clear(3 * PERIOD_MS, market(), Registered, |_| true).unwrap();
+        assert_eq!(
+            restored
+                .clear(360001, market(), Registered, |_| true)
+                .unwrap(),
+            out
+        );
+        let expired = b
+            .clear(3 * PERIOD_MS, market(), Registered, |_| true)
+            .unwrap();
         assert_eq!((expired.tick, expired.burn, expired.creator), (None, 0, 0));
         assert_eq!(expired.fills[&h(1)].release.sompi, 10000);
         assert_eq!(expired.fills[&h(2)].release.atoms, 1);
@@ -445,11 +547,19 @@ mod tests {
             reverse.admit(0, id, o, Registered).unwrap();
         }
         let out = b.clear(PERIOD_MS, market(), Registered, |_| true).unwrap();
-        assert_eq!(out, reverse.clear(PERIOD_MS, market(), Registered, |_| true).unwrap());
+        assert_eq!(
+            out,
+            reverse
+                .clear(PERIOD_MS, market(), Registered, |_| true)
+                .unwrap()
+        );
         assert_eq!(out.fills[&h(1)].lots, 1);
         assert_eq!(out.fills[&h(2)].lots, 1);
         assert_eq!(out.fills[&h(3)].release.sompi, 20000);
-        assert!(b.admit(0, h(42), order(10, Sell, 1, 100), Registered).is_err());
+        assert!(
+            b.admit(0, h(42), order(10, Sell, 1, 100), Registered)
+                .is_err()
+        );
         assert!(b.cancel(1, h(1), h(20)).is_err());
         assert_eq!(b.cancel(359999, h(1), h(10)).unwrap().sompi, 10000);
         assert!(b.cancel(359999, h(1), h(10)).is_err());
@@ -459,17 +569,30 @@ mod tests {
     #[test]
     fn pool_uses_actual_backing_and_never_reduces_product() {
         let mut b = book();
-        b.admit(0, h(1), order(1, Sell, 10, 50), Registered).unwrap();
-        assert_eq!(b.clear(PERIOD_MS, market(), Registered, |_| true).unwrap().tick, None);
-        let market = MarketAmounts { seed_floor: 300, ..market() };
+        b.admit(0, h(1), order(1, Sell, 10, 50), Registered)
+            .unwrap();
+        assert_eq!(
+            b.clear(PERIOD_MS, market(), Registered, |_| true)
+                .unwrap()
+                .tick,
+            None
+        );
+        let market = MarketAmounts {
+            seed_floor: 300,
+            ..market()
+        };
         let out = b.clear(PERIOD_MS, market, Registered, |_| true).unwrap();
         assert_eq!(out.pool_lots, 2);
         assert!(out.after.real_cash >= market.seed_floor);
         assert_eq!(out.fills[&h(1)].release.atoms, 8);
         let mut b = book();
-        b.admit(10, h(1), order(1, Buy, 100, 200), Registered).unwrap();
+        b.admit(10, h(1), order(1, Buy, 100, 200), Registered)
+            .unwrap();
         let out = b.clear(PERIOD_MS, market, Registered, |_| true).unwrap();
-        assert_eq!((out.tick, out.pool_lots, out.after.inventory), (Some(200), 50, 50));
+        assert_eq!(
+            (out.tick, out.pool_lots, out.after.inventory),
+            (Some(200), 50, 50)
+        );
         assert_eq!(out.fills[&h(1)].release.sompi, 1000000);
     }
     #[test]
@@ -496,7 +619,8 @@ mod tests {
                                     if d > s {
                                         u > atoms && (x + cash) * (u - atoms) >= x * u
                                     } else {
-                                        cash <= x - a.seed_floor && (x - cash) * (u + atoms) >= x * u
+                                        cash <= x - a.seed_floor
+                                            && (x - cash) * (u + atoms) >= x * u
                                     }
                                 })
                                 .max()

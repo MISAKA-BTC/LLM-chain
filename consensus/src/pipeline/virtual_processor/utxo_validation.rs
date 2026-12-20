@@ -1560,10 +1560,12 @@ impl VirtualStateProcessor {
             // Reserve before accepting a deposit. A skipped buy contributes no fee, input spend,
             // output or MuHash. Transactions in one body are already validated as independent.
             let mut body_slots = available_refund_slots;
-            if current_market && validated_transactions.iter().any(|(tx, _)| buy_candidate(tx.tx, self.genesis.hash)) {
+            let batch_active=self.native_redemption_params_v33.palw_batch_auction.is_some_and(|p|pov_daa_score>=p.activation_daa);
+            if current_market && validated_transactions.iter().any(|(tx, _)| buy_candidate(tx.tx, self.genesis.hash)
+                || (batch_active && tx.tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG))) {
                 let state = case_source_state.ok_or_else(|| NativeCoverageV1::unsupported::<Self>("MOE3 refund admission", "selected PALW state unavailable"))?;
                 let slots = body_slots.get_or_insert_with(|| RefundSlots::at_parent(state));
-                reserve_funded_buys(&mut validated_transactions, &mut inner_multiset, pov_daa_score, self.genesis.hash, slots);
+                reserve_funded_buys(&mut validated_transactions, &mut inner_multiset, pov_daa_score, self.genesis.hash, slots,batch_active);
             }
 
             // TKR fee effects are evaluated on a body-local branch. The
@@ -1953,8 +1955,8 @@ impl VirtualStateProcessor {
                     ctx.external_payouts.push(*event);
                 }
                 if self.palw_common_admission_active_at(pov_daa_score)
-                    && let Some(order) = kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_at(
-                        validated_tx, self.genesis.hash, current_market,
+                    && let Some(order) = kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_for_market(
+                        validated_tx, self.genesis.hash, current_market,batch_active,
                     )
                 {
                     if self.native_redemption_params_v33.moe3_market_burn_active(pov_daa_score)
@@ -5216,9 +5218,11 @@ fn reserve_funded_buys(
     score: u64,
     genesis: kaspa_consensus_core::Hash64,
     slots: &mut kaspa_consensus_core::palw_state_v2::moe3_order::RefundSlots,
+    batch_active:bool,
 ) {
     let before = txs.len();
-    txs.retain(|(tx, _)| !kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy(tx, genesis) || slots.reserve().is_ok());
+    txs.retain(|(tx, _)| kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_for_market(tx,genesis,true,batch_active)
+        .and_then(|o|o.buy_deposit()).is_none() || slots.reserve().is_ok());
     if txs.len() != before {
         let scheme = multiset.scheme();
         *multiset = multiset.empty_like();
@@ -5271,7 +5275,7 @@ mod tests {
         let expected = hash.clone().finalize();
         hash.combine(&MuHash::from_transaction(&body[0].0, 13));
         let mut unavailable = RefundSlots::at_parent(&PalwChainStateV2::genesis());
-        reserve_funded_buys(&mut body, &mut hash, 13, genesis, &mut unavailable);
+        reserve_funded_buys(&mut body, &mut hash, 13, genesis, &mut unavailable,false);
         assert_eq!(hash.finalize(), expected);
         assert_eq!(body.iter().map(|(tx, index)| (tx.tx.id(), *index, tx.calculated_fee)).collect::<Vec<_>>(), vec![(foreign.id(), 2, 400_000)]);
     }

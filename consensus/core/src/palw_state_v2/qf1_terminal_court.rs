@@ -1325,6 +1325,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         || key.strip_prefix(LOCK).is_some_and(|id| id.len() == 128) {
         return Hash64::scan_native_wire_v1(frame);
     }
+    if let Some(result)=super::moe3_order::batch::scan(key,frame) {return result}
     if key == super::moe3_order::DEFERRED_COUNT { return u32::scan_native_wire_v1(frame); }
     if key.strip_prefix(super::moe3_order::DEFERRED).is_some_and(|s| s.len() == 72) {
         return PalwPayoutV2::scan_native_wire_v1(frame);

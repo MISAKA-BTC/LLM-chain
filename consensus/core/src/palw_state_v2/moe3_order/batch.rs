@@ -1,0 +1,775 @@
+//! RFC-0016 §11 selected branch adapter. Bounded fixed rows keep reservations
+//! on the ordinary kernel journal and use the existing payout/refund queues.
+use super::*;
+use crate::{
+    palw_model_market_v1::moe3::auction::{Book, Limit, PERIOD_MS, Rules, Side as Direction},
+    palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
+};
+use PalwStateV2Error::DeltaMismatch;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+pub const TAG: &[u8; 8] = b"MOE3BA01";
+const OPEN: &[u8] = b"MOE3/batch/v1/open/";
+const CLOSE: &[u8] = b"MOE3/batch/v1/close/";
+const CLOCK: &[u8] = b"MOE3/batch/v1/clock";
+const CANCEL: &[u8] = b"MOE3/batch/v1/cancel/";
+const FILL: &[u8] = b"MOE3/batch/v1/fill/";
+type Outcome = ((Hash64, Hash64, bool), (u64, u64, u64, u128));
+type Clock = (u64, u64, Profile);
+type Pending = (
+    (Hash64, Hash64, u64, bool),
+    (u32, u64, u64, u64),
+    (u64, bool),
+);
+/// Block, model, period, input root, price, matched lots, pool lots, fees, fill root.
+pub(crate) type Receipt = (
+    (Hash64, Hash64, u64, Hash64),
+    (u64, u64, u64, u64, u64),
+    Hash64,
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct Profile {
+    pub activation_daa: u64,
+    pub max_step_ms: u64,
+    pub lot_atoms: u128,
+    pub max_tick: u32,
+    pub max_orders: u32,
+    pub max_lots: u64,
+}
+crate::palw_native_resource_v1::wire::wire_struct!(Profile;u64,u64,u128,u32,u32,u64);
+native_struct!(Profile;activation_daa,max_step_ms,lot_atoms,max_tick,max_orders,max_lots);
+
+impl Profile {
+    pub fn rules(self) -> Rules {
+        Rules {
+            lot_atoms: self.lot_atoms,
+            max_tick: self.max_tick,
+            max_orders: self.max_orders,
+            max_lots: self.max_lots,
+        }
+    }
+    pub fn valid(self) -> bool {
+        self.activation_daa != u64::MAX
+            && self.max_step_ms > 0
+            && self.rules().validate().is_ok()
+            && self.max_orders as usize <= PALW_V2_MAX_PENDING_PAYOUTS / 4
+            && self.max_tick.checked_mul(self.max_orders).is_some()
+    }
+}
+
+pub(crate) fn scan<R: io::Read>(
+    key: &[u8],
+    frame: &mut NativeWireReaderV1<R>,
+) -> Option<io::Result<NativeWireShapeV1>> {
+    let suffix = |prefix: &[u8]| key.strip_prefix(prefix).is_some_and(|v| v.len() == 64);
+    if key == CLOCK {
+        Some(Clock::scan_native_wire_v1(frame))
+    } else if suffix(OPEN) {
+        Some(Pending::scan_native_wire_v1(frame))
+    } else if suffix(FILL) {
+        Some(Outcome::scan_native_wire_v1(frame))
+    } else if suffix(CANCEL) {
+        Some(<(Hash64, Hash64)>::scan_native_wire_v1(frame))
+    } else if suffix(CLOSE) {
+        Some(Receipt::scan_native_wire_v1(frame))
+    } else {
+        None
+    }
+}
+
+/// The authenticated checkpoint retains the exact rules which priced each
+/// outstanding reservation. Never reconstruct a deposit using a new lot size.
+pub(super) fn check_snapshot(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    refunded: &BTreeSet<Hash64>,
+    payouts: Option<&BTreeMap<Hash64, PalwPayoutV2>>,
+) -> io::Result<()> {
+    let bad = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid batch reservation checkpoint",
+        )
+    };
+    let clock = route
+        .aux
+        .get(&(TABLE, CLOCK.to_vec()))
+        .map(|v| borsh::from_slice::<Clock>(v))
+        .transpose()?;
+    if clock.is_some_and(|(a, b, p)| b < a || !p.valid()) {
+        return Err(bad());
+    }
+    let mut books = BTreeMap::new();
+    for (count, ((_, key), v)) in route
+        .aux
+        .range((TABLE, OPEN.to_vec())..)
+        .take_while(|((table, k), _)| *table == TABLE && k.starts_with(OPEN))
+        .enumerate()
+    {
+        let (start, now, profile) = clock.ok_or_else(bad)?;
+        if key.len() != OPEN.len() + 64 || count >= profile.max_orders as usize {
+            return Err(bad());
+        }
+        let id = Hash64::from_slice(&key[OPEN.len()..]);
+        if [FILL, CANCEL]
+            .into_iter()
+            .any(|prefix| route.aux.contains_key(&(TABLE, index(prefix, id))))
+            || refunded.contains(&id)
+            || payouts.is_some_and(|p| p.contains_key(&palw_model_refund_payout_key_v1(&id)))
+        {
+            return Err(bad());
+        }
+        let row = decode(v).map_err(|_| bad())?;
+        let ((model, _, period, _), _, (_, registered)) = row;
+        let (book, old) = books.entry(model).or_insert((
+            Book::open(model, now - start, profile.rules()).map_err(|_| bad())?,
+            registered,
+        ));
+        if *old != registered || period != book.period {
+            return Err(bad());
+        }
+        book.admit(
+            period * PERIOD_MS,
+            id,
+            limit(row),
+            if registered {
+                Creator::Registered
+            } else {
+                Creator::Genesis
+            },
+        )
+        .map_err(|_| bad())?;
+    }
+    Ok(())
+}
+
+fn index(prefix: &[u8], id: Hash64) -> Vec<u8> {
+    [prefix, id.as_byte_slice()].concat()
+}
+fn pending(state: &PalwChainStateV2) -> impl Iterator<Item = (&(u8, Vec<u8>), &Vec<u8>)> {
+    state.kernel_route.iter().flat_map(|route| {
+        route
+            .aux
+            .range((TABLE, OPEN.to_vec())..)
+            .take_while(|((t, k), _)| *t == TABLE && k.starts_with(OPEN))
+    })
+}
+pub(super) fn open_count(state: &PalwChainStateV2) -> usize {
+    pending(state).take(PALW_V2_MAX_PENDING_PAYOUTS + 1).count()
+}
+fn decode(raw: &[u8]) -> Result<Pending, PalwStateV2Error> {
+    borsh::from_slice(raw).map_err(|_| DeltaMismatch("invalid batch reservation"))
+}
+fn limit(row: Pending) -> Limit {
+    let ((_, owner, _, buy), (tick, lots, max_fee, expires_ms), _) = row;
+    Limit {
+        owner,
+        side: if buy { Direction::Buy } else { Direction::Sell },
+        tick,
+        lots,
+        max_fee,
+        expires_ms,
+    }
+}
+
+impl PalwChainStateV2 {
+    pub fn batch_order_owned_by(
+        &self,
+        model: Hash64,
+        id: Hash64,
+        owner: Hash64,
+        period: u64,
+    ) -> bool {
+        self.kernel_route
+            .as_ref()
+            .and_then(|r| r.aux.get(&(TABLE, index(OPEN, id))))
+            .and_then(|v| decode(v).ok())
+            .is_some_and(|((m, p, k, _), _, _)| (m, p, k) == (model, owner, period))
+    }
+    pub fn batch_elapsed_ms(&self) -> Result<Option<u64>, PalwStateV2Error> {
+        self.kernel_route
+            .as_ref()
+            .and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec())))
+            .map(|v| {
+                let (start, current, _): Clock =
+                    borsh::from_slice(v).map_err(|_| DeltaMismatch("invalid auction clock"))?;
+                current
+                    .checked_sub(start)
+                    .ok_or(DeltaMismatch("negative auction time"))
+            })
+            .transpose()
+    }
+}
+
+fn refund(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    id: Hash64,
+    payer: Hash64,
+    amount: u64,
+) -> Result<(), PalwStateV2Error> {
+    if amount != 0 {
+        queue_refund(
+            builder,
+            ctx,
+            id,
+            PalwPayoutV2 {
+                payload: payer,
+                amount,
+            },
+        )?;
+    }
+    Ok(())
+}
+fn credit(
+    builder: &mut TransitionBuilder<'_>,
+    model: Hash64,
+    owner: Hash64,
+    atoms: u128,
+) -> Result<(), PalwStateV2Error> {
+    if atoms != 0 {
+        let k = wallet_position(model, owner);
+        let held: u128 = builder.state.position_value(&k)?;
+        write_atoms(
+            builder,
+            k,
+            held.checked_add(atoms)
+                .ok_or(DeltaMismatch("auction atom overflow"))?,
+        )?;
+    }
+    Ok(())
+}
+
+fn group(
+    state: &PalwChainStateV2,
+    profile: Profile,
+    now: u64,
+) -> Result<BTreeMap<Hash64, (Book, Creator)>, PalwStateV2Error> {
+    let mut books = BTreeMap::new();
+    for (count, ((_, k), v)) in pending(state).enumerate() {
+        if count >= profile.max_orders as usize || k.len() != OPEN.len() + 64 {
+            return Err(DeltaMismatch("auction order bound"));
+        }
+        let row = decode(v)?;
+        let ((model, _, period, _), _, (_, registered)) = row;
+        let creator = if registered {
+            Creator::Registered
+        } else {
+            Creator::Genesis
+        };
+        let (book, old) = books.entry(model).or_insert((
+            Book::open(model, now, profile.rules()).map_err(|_| DeltaMismatch("batch rules"))?,
+            creator,
+        ));
+        if *old != creator || period != book.period {
+            return Err(DeltaMismatch("mixed auction contracts"));
+        }
+        let id = Hash64::from_slice(&k[OPEN.len()..]);
+        book.admit(period * PERIOD_MS, id, limit(row), creator)
+            .map_err(|_| DeltaMismatch("invalid restored batch order"))?;
+    }
+    Ok(books)
+}
+
+pub(super) fn apply(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    order: Order,
+    payer: Hash64,
+    txid: Hash64,
+) -> Result<(), PalwStateV2Error> {
+    let exec = builder
+        .extras
+        .exec_carrier
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|c|c.spend()).is_some_and(|s|s.purpose==crate::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Transactions);
+    if !exec {
+        return refund(
+            builder,
+            ctx,
+            txid,
+            payer,
+            order.side.deposit().map_or(0, |v| v.0),
+        );
+    }
+    accept_order(builder, ctx, order, payer, txid)
+}
+
+fn accept_order(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    order: Order,
+    payer: Hash64,
+    txid: Hash64,
+) -> Result<(), PalwStateV2Error> {
+    let profile = builder
+        .extras
+        .batch_auction
+        .ok_or(DeltaMismatch("inactive batch"))?;
+    let reject = |builder: &mut TransitionBuilder<'_>| {
+        refund(
+            builder,
+            ctx,
+            txid,
+            payer,
+            order.side.deposit().map_or(0, |v| v.0),
+        )
+    };
+    if order.bond.is_some() || ctx.daa_score > order.deadline {
+        return reject(builder);
+    }
+    let now = builder
+        .state
+        .batch_elapsed_ms()?
+        .ok_or(DeltaMismatch("missing auction clock"))?;
+    let model = order.model;
+    let (period, nonce) = match order.side {
+        Side::Limit { period, nonce, .. } | Side::Cancel { period, nonce, .. } => (period, nonce),
+        _ => return Err(DeltaMismatch("wrong auction tag")),
+    };
+    if period != now / PERIOD_MS
+        || nonce == u64::MAX
+        || builder.state.moe3_next_nonce(model, payer)? != nonce
+    {
+        return reject(builder);
+    }
+    match order.side {
+        Side::Cancel { target, .. } => {
+            let k = index(OPEN, target);
+            let Some(raw) = builder
+                .state
+                .kernel_route
+                .as_ref()
+                .and_then(|r| r.aux.get(&(TABLE, k.clone())))
+            else {
+                return Ok(());
+            };
+            let row = decode(raw)?;
+            if (row.0.0, row.0.1, row.0.2) != (model, payer, period) {
+                return Ok(());
+            }
+            let assets = limit(row)
+                .reservation(profile.rules())
+                .map_err(|_| DeltaMismatch("invalid auction cancellation"))?;
+            builder.write_kernel_row(TABLE, k, None)?;
+            refund(builder, ctx, target, payer, assets.sompi)?;
+            credit(builder, model, payer, assets.atoms)?;
+            builder.write_kernel_row_encoded_v1(
+                TABLE,
+                &index(CANCEL, target),
+                Some(&(ctx.block, txid)),
+            )?;
+        }
+        Side::Limit {
+            buy,
+            lots,
+            tick,
+            max_fee,
+            expires_ms,
+            ..
+        } => {
+            let cut = builder.extras.current_protocol_cut;
+            let Some(creator) = builder.state.moe3_creator(model, ctx.daa_score, cut) else {
+                return reject(builder);
+            };
+            let count = open_count(&builder.state);
+            if count >= profile.max_orders as usize
+                || !builder
+                    .state
+                    .model_mining_authorized_at_cut(model, ctx.daa_score, cut)
+                || builder.state.read_moe3_market(model)?.is_none()
+                || !builder
+                    .state
+                    .moe3_trade_payees_admitted(model, creator, ctx.daa_score, cut)
+                || builder
+                    .check_model_payout_room(
+                        (count + 1) * 4 + deferred_count(&builder.state) as usize,
+                    )
+                    .is_err()
+            {
+                return reject(builder);
+            }
+            let row: Pending = (
+                (model, payer, period, buy),
+                (tick, lots, max_fee, expires_ms),
+                (order.deadline, creator == Creator::Registered),
+            );
+            let mut active = group(&builder.state, profile, now)?;
+            let (book, prior) = active.entry(model).or_insert((
+                Book::open(model, now, profile.rules())
+                    .map_err(|_| DeltaMismatch("invalid batch rules"))?,
+                creator,
+            ));
+            if *prior != creator {
+                return reject(builder);
+            }
+            let Ok(assets) = book.admit(now, txid, limit(row), creator) else {
+                return reject(builder);
+            };
+            if assets.sompi != order.side.deposit().map_or(0, |v| v.0) {
+                return Err(DeltaMismatch("batch deposit mismatch"));
+            }
+            if !buy {
+                let k = wallet_position(model, payer);
+                let held: u128 = builder.state.position_value(&k)?;
+                let Some(rest) = held.checked_sub(assets.atoms) else {
+                    return reject(builder);
+                };
+                write_atoms(builder, k, rest)?;
+            }
+            builder.write_kernel_row_encoded_v1(TABLE, &index(OPEN, txid), Some(&row))?;
+        }
+        _ => unreachable!(),
+    }
+    builder.write_kernel_row_encoded_v1(
+        TABLE,
+        &account_key(b'N', model, payer),
+        Some(&(nonce + 1)),
+    )?;
+    Ok(())
+}
+
+pub(super) fn advance(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    profile: Profile,
+) -> Result<(), PalwStateV2Error> {
+    if !profile.valid() || ctx.daa_score < profile.activation_daa {
+        return Err(DeltaMismatch("bad auction profile"));
+    }
+    let carrier = builder
+        .extras
+        .exec_carrier
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .ok_or(DeltaMismatch(
+            "auction requires authenticated carrier clock",
+        ))?;
+    let time = carrier.inclusion_window().rate_clock_ms;
+    advance_at(builder, ctx, profile, time)
+}
+fn advance_at(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    profile: Profile,
+    time: u64,
+) -> Result<(), PalwStateV2Error> {
+    let old = builder
+        .state
+        .kernel_route
+        .as_ref()
+        .and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec())));
+    let (origin, last, saved): Clock = match old {
+        Some(raw) => borsh::from_slice(raw).map_err(|_| DeltaMismatch("corrupt auction clock"))?,
+        None => (time, time, profile),
+    };
+    if saved != profile || last < origin || time < last {
+        return Err(DeltaMismatch("auction clock violation"));
+    }
+    let time = time.min(last.saturating_add(profile.max_step_ms));
+    let now = time - origin;
+    if now / PERIOD_MS != (last - origin) / PERIOD_MS {
+        let books = group(&builder.state, profile, last - origin)?;
+        for (model, (book, creator)) in books {
+            close(builder, ctx, model, book, creator, now)?;
+        }
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, CLOCK, Some(&(origin, time, profile)))?;
+    Ok(())
+}
+
+fn close(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    model: Hash64,
+    book: Book,
+    creator: Creator,
+    ms: u64,
+) -> Result<(), PalwStateV2Error> {
+    use kaspa_hashes::blake2b_512_keyed;
+    let market = builder
+        .state
+        .read_moe3_market(model)?
+        .ok_or(DeltaMismatch("missing reserved market"))?;
+    let cut = builder.extras.current_protocol_cut;
+    let live = builder
+        .state
+        .model_mining_authorized_at_cut(model, ctx.daa_score, cut)
+        && builder.state.moe3_creator(model, ctx.daa_score, cut) == Some(creator)
+        && builder
+            .state
+            .moe3_trade_payees_admitted(model, creator, ctx.daa_score, cut)
+        && builder
+            .check_model_payout_room(book.orders().len() * 2 + 2)
+            .is_ok();
+    let mut expired = BTreeSet::new();
+    let mut input = borsh::to_vec(&book).map_err(|_| DeltaMismatch("auction encoding"))?;
+    for &id in book.orders().keys() {
+        let raw = builder
+            .state
+            .kernel_route
+            .as_ref()
+            .and_then(|r| r.aux.get(&(TABLE, index(OPEN, id))))
+            .ok_or(DeltaMismatch("missing batch order"))?;
+        input.extend(raw);
+        if decode(raw)?.2.0 < ctx.daa_score {
+            expired.insert(id);
+        }
+    }
+    input.extend(borsh::to_vec(&market).map_err(|_| DeltaMismatch("pool encoding"))?);
+    let root = blake2b_512_keyed(b"MISAKA/auction/input/v1", &input);
+    let digest = blake2b_512_keyed(
+        b"MISAKA/auction/receipt/v1",
+        &[
+            ctx.block.as_byte_slice(),
+            model.as_byte_slice(),
+            &book.period.to_be_bytes(),
+            root.as_byte_slice(),
+        ]
+        .concat(),
+    );
+    let settle = |enabled: bool| {
+        book.clear_orders(ms, market, creator, |id, _| {
+            enabled && !expired.contains(&id)
+        })
+        .map_err(|_| DeltaMismatch("invalid auction settlement"))
+    };
+    let mut result = settle(live)?;
+    if result.creator != 0 {
+        if let Some(line) = builder.state.model_line_or_founding(&model) {
+            match builder.distribute_model_leg(
+                ctx,
+                &model,
+                &digest,
+                b"moe3-batch",
+                &line,
+                result.creator,
+            ) {
+                Err(PalwStateV2Error::BondBudgetRefused(_)) => result = settle(false)?,
+                Err(e) => return Err(e),
+                Ok(_) => {}
+            }
+        } else {
+            result = settle(false)?
+        }
+    }
+    for (&id, f) in &result.fills {
+        let order = book.orders()[&id];
+        let owner = order.owner;
+        let outcome: Outcome = (
+            (digest, owner, order.side == Direction::Buy),
+            (order.lots, f.lots, f.release.sompi, f.release.atoms),
+        );
+        builder.write_kernel_row_encoded_v1(TABLE, &index(FILL, id), Some(&outcome))?;
+        builder.write_kernel_row(TABLE, index(OPEN, id), None)?;
+        credit(builder, model, owner, f.release.atoms)?;
+        refund(builder, ctx, id, owner, f.release.sompi)?;
+    }
+    for (&owner, assets) in &result.proceeds {
+        credit(builder, model, owner, assets.atoms)?;
+        if assets.sompi != 0 {
+            builder.write_model_fee(
+                ctx,
+                &model,
+                &owner,
+                b"moe3-batch-sell",
+                Some(owner),
+                assets.sompi,
+            )?;
+        }
+    }
+    if result.tick.is_some() {
+        builder.write_kernel_row_encoded_v1(
+            TABLE,
+            &key(b'n', model.as_byte_slice()),
+            Some(&result.after),
+        )?;
+    }
+    let fills = borsh::to_vec(&(result.fills, result.proceeds))
+        .map_err(|_| DeltaMismatch("invalid batch output"))?;
+    let receipt: Receipt = (
+        (ctx.block, model, book.period, root),
+        (
+            result.price,
+            result.matched,
+            result.pool_lots,
+            result.burn,
+            result.creator,
+        ),
+        blake2b_512_keyed(b"MISAKA/auction/fills/v1", &fills),
+    );
+    builder.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, digest), Some(&receipt))?;
+    builder.model_moves += 1;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+    use crate::palw_model_market_v1::moe3::MarketAmounts;
+    use misaka_palw_kernel::rows::LedgerScalarsV1;
+
+    #[test]
+    fn selected_orders_reserve_cancel_close_and_replay() {
+        let h = Hash64::from_u64_word;
+        let (model, a, b) = (h(10), h(21), h(22));
+        let params =
+            PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
+                .unwrap();
+        let mut state = PalwChainStateV2::genesis();
+        let mut route = PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(h(1), h(2)),
+            None,
+            LedgerScalarsV1 { daa: 7, burned: 0 },
+        );
+        let initial = MarketAmounts {
+            virtual_cash: 950000,
+            real_cash: 0,
+            seed_floor: 0,
+            inventory: 100,
+            holders: 100,
+            issued: 200,
+            retired: 0,
+        };
+        state.classes.insert(
+            model,
+            PalwClassStateV2 {
+                artifact_root: model,
+                slash_value_per_pwu: 1,
+                pwu_rule: PalwPwuRuleV2::MaxPerAttempt(1),
+                status: PalwClassStatusV2::Active,
+                registered_daa: 0,
+                registrant_bond: None,
+                fused_attention: false,
+            },
+        );
+        route.aux.insert(
+            (TABLE, key(b'z', model.as_byte_slice())),
+            borsh::to_vec(&model).unwrap(),
+        );
+        route.aux.insert(
+            (TABLE, key(b'n', model.as_byte_slice())),
+            borsh::to_vec(&initial).unwrap(),
+        );
+        route.aux.insert(
+            (TABLE, wallet_position(model, b)),
+            borsh::to_vec(&100u128).unwrap(),
+        );
+        state.kernel_route = Some(route);
+        let before = state.state_root();
+        let profile = Profile {
+            activation_daa: 10,
+            max_step_ms: PERIOD_MS,
+            lot_atoms: 1,
+            max_tick: 150,
+            max_orders: 8,
+            max_lots: 50,
+        };
+        let extras = PalwTransitionExtrasV1 {
+            batch_auction: Some(profile),
+            current_protocol_cut: Some(1),
+            ..Default::default()
+        };
+        let point = PalwBlockContextV2 {
+            block: h(50),
+            daa_score: 11,
+            blue_score: 10,
+            subsidy: 0,
+        };
+        let mut builder =
+            TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        let order = |side| Order {
+            genesis: h(1),
+            model,
+            bond: None,
+            deadline: 20,
+            side,
+        };
+        let limit = |buy, lots, nonce| {
+            order(Side::Limit {
+                buy,
+                lots,
+                nonce,
+                tick: 100,
+                period: 0,
+                max_fee: 10000,
+                expires_ms: PERIOD_MS,
+            })
+        };
+        advance_at(&mut builder, &point, profile, 127).unwrap();
+        accept_order(&mut builder, &point, limit(false, 2, 0), b, h(51)).unwrap();
+        assert_eq!(builder.state.moe3_wallet_atoms(model, b), 98);
+        accept_order(
+            &mut builder,
+            &point,
+            order(Side::Cancel {
+                period: 0,
+                target: h(51),
+                nonce: 1,
+            }),
+            b,
+            h(52),
+        )
+        .unwrap();
+        assert_eq!(builder.state.moe3_wallet_atoms(model, b), 100);
+        accept_order(&mut builder, &point, limit(false, 1, 2), b, h(53)).unwrap();
+        accept_order(&mut builder, &point, limit(true, 2, 0), a, h(54)).unwrap();
+        advance_at(&mut builder, &point, profile, 126 + PERIOD_MS).unwrap();
+        assert_eq!(open_count(&builder.state), 2);
+        let route = builder.state.kernel_route.as_ref().unwrap();
+        check_snapshot(
+            route,
+            &BTreeSet::new(),
+            Some(&builder.state.pending_payouts),
+        )
+        .unwrap();
+        assert!(check_snapshot(route, &BTreeSet::from([h(54)]), None).is_err());
+        let mut bad = route.clone();
+        bad.aux.remove(&(TABLE, CLOCK.to_vec()));
+        assert!(check_snapshot(&bad, &BTreeSet::new(), None).is_err());
+        let mid = builder.state.state_root();
+        let split = builder.entries.len();
+        let end = PalwBlockContextV2 {
+            block: h(55),
+            daa_score: 12,
+            blue_score: 11,
+            subsidy: 0,
+        };
+        advance_at(&mut builder, &end, profile, 127 + PERIOD_MS).unwrap();
+        assert_eq!(open_count(&builder.state), 0);
+        assert_eq!(builder.state.moe3_wallet_atoms(model, a), 1);
+        assert_eq!(builder.state.moe3_wallet_atoms(model, b), 99);
+        assert_eq!(builder.state.moe3_market(model), Some(initial));
+        assert_eq!(builder.state.moe3_next_nonce(model, b), Ok(3));
+        assert_eq!(
+            builder
+                .state
+                .pending_payout(&palw_model_refund_payout_key_v1(&h(54)))
+                .unwrap()
+                .amount,
+            10000
+        );
+        let seller = model_payout_key(12, 0, &model, &b, b"moe3-batch-sell");
+        assert_eq!(builder.state.pending_payout(&seller).unwrap().amount, 9025);
+        let after = builder.state.state_root();
+        let bytes = borsh::to_vec(&builder.entries).unwrap();
+        let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&bytes).unwrap();
+        for e in journal[split..].iter().rev() {
+            apply_delta_entry(&mut builder.state, e, true).unwrap()
+        }
+        assert_eq!(builder.state.state_root(), mid);
+        assert_eq!(open_count(&builder.state), 2);
+        for e in journal[..split].iter().rev() {
+            apply_delta_entry(&mut builder.state, e, true).unwrap()
+        }
+        assert_eq!(builder.state.state_root(), before);
+        for e in &journal {
+            apply_delta_entry(&mut builder.state, e, false).unwrap()
+        }
+        assert_eq!(builder.state.state_root(), after);
+    }
+}

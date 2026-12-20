@@ -1244,6 +1244,7 @@ impl VirtualStateProcessor {
             extras.pq_authority_carriers.clone_from(&ctx.pq_authority_carriers);
             extras.external_locks.clone_from(&ctx.external_locks);
             extras.external_payouts.clone_from(&ctx.external_payouts);
+            extras.batch_auction = self.native_redemption_params_v33.palw_batch_auction.filter(|p|point.daa_score>=p.activation_daa);
             extras.private_moe3_orders.clone_from(&ctx.private_moe3_orders);
             extras.private_model_burns.clone_from(&ctx.private_model_burns);
             if kaspa_consensus_core::palw_state_v2::included_replay::protected_bound_panel_present_v1(state) {

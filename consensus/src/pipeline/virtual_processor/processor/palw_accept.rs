@@ -4423,6 +4423,7 @@ impl VirtualStateProcessor {
             pq_vacant_addresses: Default::default(),
             external_locks: Vec::new(),
             external_payouts: Vec::new(),
+            batch_auction: None,
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             protected_planning_v3: self.palw_protected_planning_v3

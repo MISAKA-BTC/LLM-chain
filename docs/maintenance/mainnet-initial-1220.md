@@ -4,11 +4,11 @@
 
 | 初回必須 | 設計採択 | 実装 | 隔離実証 | 公開Testnet | Mainnet発効 |
 |---|---|---|---|---|---|
-| RFC-0012 初回配賦保護 | 要件決定 | 着手 | 未実証 | 未実証 | 未発効 |
-| RFC-0015 低活動時の成熟・拘束回復 | 要件決定、原契約を維持 | 調査中 | 未実証 | 未実証 | 未発効 |
-| RFC-0001・0015 固定署名 | 方式採択、suiteと境界は未設定 | 未完 | 未実証 | 未実証 | 未発効 |
-| RFC-0016 バッチ清算 | 6分採択、刻み・容量・時計は未設定 | 未完 | 未実証 | 未実証 | 未発効 |
-| MDC-24 | 必須化、数値と経済条件は採択待ち | 未完 | 未実証 | 未実証 | 未発効 |
+| RFC-0012 初回配賦保護 | 要件決定 | 試算・署名保留・再配賦を実装 | 未実証 | 未実証 | 未発効 |
+| RFC-0015 低活動時の成熟・拘束回復 | 要件決定、原契約を維持 | GC2用後続Jobの保留・再開条件を追加 | 未実証 | 未実証 | 未発効 |
+| RFC-0001・0015 固定署名 | 方式採択、suiteと境界は未設定 | 口座登録・支出・受付の候補 | 未実証 | 未実証 | 未発効 |
+| RFC-0016 バッチ清算 | 6分採択、刻み・容量・時計は未設定 | 整数清算・注文台帳の候補 | 未実証 | 未実証 | 未発効 |
+| MDC-24 | 必須化、数値と経済条件は採択待ち | 整数会計のみ | 未実証 | 未実証 | 未発効 |
 | RFC-0018 同期・旧DB | 初回経路決定 | 既存経路を再検査 | 未実証 | 未実証 | 未発効 |
 
 ## 通常経路と検証順序
@@ -23,3 +23,27 @@
 | 復元・同期 → 後継運転 | 認証済み起点、同一profile、旧DB、Pruned/Archival、未決資料と署名journal | 再編前後にroot・残高・元期限・二重払い防止・次Job・次ROLEを照合。統合commit・設定・実行物・実測を公開担当と共有 |
 
 Testnet固有の債務はTestnetで追跡する。Mainnet引継ぎ対象の明細は未確定。引き継ぐ場合は受取人・残高・原期限・責任・一回決済を元契約ごとに照合し、旧認証が生成不能なら版付き移行の実証まで発効保留。MODEL_RULE_UPDATEとGenesisからの全Work再実行同期は将来候補。
+
+<a id="checks"></a>
+## ローカル検査と運転条件
+
+macOS arm64、Rust 1.93.0。外部の専用target、並列数3、dev/testのdebug情報とincrementalを無効化。メモリ・ディスクの制約からローカル検証用にconsensusとconsensus-coreの最適化を0にした。配布用の性能測定に使わない。すべて実行前に `utils/tests/build_commit.py` でHEADの40桁と埋込予定値を照合。通常・detached・linked・packed refsのfixture、空欄と不一致の拒否も確認。証跡は作業ツリーの隣の `../checks/` に保存。
+
+| 版 | 対象・コマンド | 結果 |
+|---|---|---|
+| `bafbef417e` | `cargo test --offline --locked --config 'profile.test.package.kaspa-consensus-core.opt-level=0' -p kaspa-consensus-core --lib --features evm,private-integration-config -- palw_bond_budget_v1::preflight:: --test-threads=1` | 5件合格、終了0、allocation.log |
+| `4f69b74cbd` | 上記に `palw_state_v2::moe3_award::` を追加 | 64件合格、終了0、phase1.log |
+| `4f69b74cbd` | `cargo check --offline --locked --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' --config 'profile.dev.package.kaspa-consensus.opt-level=0' -p misaka-cli --bin misaka -p kaspa-rpc-service --lib --features misaka-cli/paid-devnet,kaspa-consensus-core/evm` | 終了0、cli-rpc.log |
+| `12aa7bf3e6` | `cargo test --offline --locked -p misaka-pq-auth --lib -- evm:: --test-threads=1` | 2件合格、終了0、falcon1.log。旧V1、試験用suite、登録、固定長、期限、異実装検証 |
+| `12aa7bf3e6` | 上記checkに `-p kaspa-consensus -p kaspa-evm` を追加し `kaspa-consensus/evm` を指定 | 終了0、evm-check.log。CLI・RPC・ブロック・実行ライブラリ。実ノード間の中継は未実証 |
+| `0826e82767` | 上記64件のfilterに `palw_model_market_v1::moe3:: pq_accounts::` を追加 | 93件合格、終了0。markets.log、実行469.55秒。独立復旧7席と巻戻しを含む |
+| `0826e82767` | `cargo test --offline --locked -p misaka-cli --bin misaka --features paid-devnet,kaspa-consensus/evm -- paid_submission::follow_on:: paid_submission::capital:: paid_submission::miner_series:: paid_submission::registration_resume:: wallet_auth:: --test-threads=1`（coreとconsensusをopt-level=0） | 38件合格、終了0、cli-tests.log |
+
+### 運転者が確認する値
+
+- 配賦の読取専用入口は `misaka bond capital-preflight --request <JSON>`。op 227の `capital-preflight` にbond、primary、amountSompi、sequence、continuityを指定する。各対象にmodel、splitSompi、rewardSompi、blockUnits、userEscrowを設定する。splitSompiは単独案を保留した場合にその対象へ移す許可額。主対象には0を指定し残額を配賦する。`assign-capital --continuity <配列JSON>` と手数料側termsの対象を一致させる。次期収入を見込まないため期首の発行原資不足は保留になる。利用者負担の仕事は別途エスクロー残高と役務を確認する。
+- `mining mine-paid-series` のfollow-onは元Original・claim・until_daaと各Jobの公開許可を固定する。探索途中、係争、元証明書なし、既発注未決のいずれかなら署名しない。元のGC2探索が一巡して認証不足の間だけ別原資・役務・容量を検査する。時間とJob数は支出制限。成熟は台帳の元規則が判定する。非対応の旧契約、最終Jobに新規発行を伴わない適格な実需を継続確保すること、全予約の一回解放までの実動は未完。
+- `wallet falcon generate` は0600の専用鍵を新規作成。`prepare` は選択親の管理用digestを表示し、`register` は両署名・新鍵所持署名と独立手数料を検証して登録packetを保存する。`call` はnonce、expires、destination、32バイトのvalue、gasLimit、maxFee、priorityFee、calldataを受け取り、明示的な `--submit` でeth_sendRawTransactionに送る。鍵の登録開始DAAと取引切替DAAを分離し、suite・policy世代・genesisをprofileに結合する。旧登録の巻戻し、未登録での通常V1復帰を認めない。鍵は暗号化されていないため保管先を保護する。
+- `palw position-limit` と `palw position-cancel` は通常のML-DSA-87支払鍵を使う。periodは発効点からの合意経過ミリ秒を360000で切り捨てた回番号。nonceは対象市場の次通番。tickは価格刻み、lotsは整数ロット、max-fee-sompiは市場手数料上限、expires-msは同じ合意時計の期限。別に受付用のDAA期限と通常の搬送費を確認する。価格刻み上限、1ロットの原子数、注文・数量上限、時計の前進上限は隔離実測後に決定する。
+- MDC案の経済試算は `python3 scripts/sim/palw-mdc24-sim.py` で終了0。仮定と算例は[提案§5](../rfc/proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md#mdc24-risk)。価格の外部利用、初回収録の遅延、別Workへの再編で増益する条件が残る。既存の逐次売買の感度分析と新バッチの清算試験を区別する。全会計の合格、数値採択、Mainnet発効は保留。
+- 共有変更は `consensus/core` の照会・配賦・受賞・口座・市場、`consensus/src` の選択状態と受付、`rpc/core`・`rpc/service` のop 227、`crypto/pq-auth`、`misaka/evm/core`、`misaka/apps/cli`、`misaka/pq/validator-core`、Cargo.lock。TB1側の同じファイルと新しいprofileを統合前に照合する。旧profileを切り替えずに旧履歴・既存DBの読込を先行し、新規kernel行の保存とundo/redo・IBDの往復を別途照合する。

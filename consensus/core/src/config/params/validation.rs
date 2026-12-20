@@ -295,6 +295,15 @@ impl Params {
             ).map_err(|_| Invalid("MinimalGC2 requires active bounded source confirmation with sufficient original Work/depth capacity"))?;
             profile.court.check_native_supply(self, profile.activation_daa).map_err(Invalid)?;
         }
+        if let Some(profile)=self.palw_batch_auction {
+            use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+            if !profile.valid() || !self.moe3_market_burn_active(profile.activation_daa)
+                || !self.palw_current_protocol_active_at(profile.activation_daa)
+                || !self.palw_exec_schedule.is_some_and(|s| s.activation_daa<=profile.activation_daa
+                    && matches!(s.rate_clock,NativeRateClockPolicy::SelectedPrefixMonotonicV2{..})) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("batch market requires funded deposits, bounded limits and a monotonic EXEC clock"));
+            }
+        }
         if self.t12_pq_rules.is_some() && (!self.is_palw_testnet12_genesis() || self.evm_pq_launch.is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("orphan T12 PQ rules commitment"));
         }

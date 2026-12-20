@@ -17150,6 +17150,9 @@ fn apply_palw_transition_v7_inner(
             moe3_migration::advance(&mut builder, ctx)?;
             moe3_order::drain_refunds(&mut builder)?;
         }
+        if let Some(profile) = extras.batch_auction {
+            moe3_order::batch::advance(&mut builder,ctx,profile)?;
+        }
         for order in &extras.private_moe3_orders { moe3_order::fold(&mut builder, ctx, *order)?; }
         moe3_award::retry_market(&mut builder, ctx)?;
         moe3_award::market_expiry::advance(&mut builder, parent, ctx)?;
@@ -22190,6 +22193,7 @@ pub struct PalwTransitionExtrasV1 {
     pub pq_vacant_addresses: BTreeSet<[u8; 20]>,
     pub external_locks: Vec<external_lock::AcceptedLock>,
     pub external_payouts: Vec<external_payout::AcceptedPayout>,
+    pub batch_auction: Option<moe3_order::batch::Profile>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,
     /// Node-owned planning declaration selected at this block's inclusion DAA.

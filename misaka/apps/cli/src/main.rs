@@ -3191,6 +3191,30 @@ enum PalwCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Enter a partial-fill order in the specified six-minute MOE3 auction.
+    PositionLimit {
+        #[command(flatten)] key:KeyArgs,
+        #[arg(long)] model:String,
+        #[arg(long, value_parser = ["buy","sell"])] side:String,
+        #[arg(long)] period:u64,
+        #[arg(long)] lots:u64,
+        #[arg(long)] tick:u32,
+        #[arg(long)] max_fee_sompi:u64,
+        #[arg(long)] expires_ms:u64,
+        #[arg(long)] nonce:u64,
+        #[arg(long)] deadline:u64,
+        #[arg(long)] yes:bool,
+    },
+    /// Cancel one outstanding order on the selected branch before its deadline.
+    PositionCancel {
+        #[command(flatten)] key:KeyArgs,
+        #[arg(long)] model:String,
+        #[arg(long)] period:u64,
+        #[arg(long)] target:kaspa_consensus_core::Hash64,
+        #[arg(long)] nonce:u64,
+        #[arg(long)] deadline:u64,
+        #[arg(long)] yes:bool,
+    },
     /// Buy MOE3 POSITION atoms from a model's permanent pool with a signed native order.
     PositionBuy {
         #[command(flatten)]
@@ -4381,7 +4405,7 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. }
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_)
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
-                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. })) {
+                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
         }
@@ -5605,6 +5629,15 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::PositionTransferFrom { key, model, owner, recipient, atoms, nonce, deadline, bond, yes }) => {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::TransferFrom { owner, recipient, atoms, nonce };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
+        }
+        Command::Palw(PalwCmd::PositionLimit {key,model,side,period,lots,tick,max_fee_sompi,expires_ms,nonce,deadline,yes})=>{
+            let side=kaspa_consensus_core::palw_state_v2::moe3_order::Side::Limit{
+                buy:side=="buy",period,tick,lots,max_fee:max_fee_sompi,expires_ms,nonce};
+            Box::pin(async move {palw_position::trade(ctx,&key.source(),&model,None,side,deadline,yes).await})
+        }
+        Command::Palw(PalwCmd::PositionCancel {key,model,period,target,nonce,deadline,yes})=>{
+            let side=kaspa_consensus_core::palw_state_v2::moe3_order::Side::Cancel{period,target,nonce};
+            Box::pin(async move {palw_position::trade(ctx,&key.source(),&model,None,side,deadline,yes).await})
         }
         Command::Palw(PalwCmd::PositionBuy { key, model, gross_sompi, min_atoms, deadline, bond, yes }) => {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Buy { gross: gross_sompi, min_atoms, sink_index: 0 };

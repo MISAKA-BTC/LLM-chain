@@ -151,10 +151,7 @@ fn fund_order(
         params.mass_per_sig_op,
         params.storage_mass_parameter,
     );
-    let cash = match order.side {
-        Side::Buy { gross, .. } => gross,
-        _ => 0,
-    };
+    let cash = order.side.deposit().map_or(0,|p|p.0);
     candidates.sort_by_key(|(_, e)| std::cmp::Reverse(e.amount));
     let mut total = 0u64;
     let mut funding = Vec::new();
@@ -201,6 +198,43 @@ pub(crate) async fn trade(
         return Err(CliError::generic("order deadline outside the live DAA window"));
     }
     let key = source.load_key()?;
+    let profile=node.params.palw_batch_auction.filter(|p|node.virtual_daa>=p.activation_daa);
+    if let Side::Limit{period,nonce,..}|Side::Cancel{period,nonce,..}=side {
+        use kaspa_consensus_core::palw_model_market_v1::moe3::auction::{Book,Limit,Side as Direction,PERIOD_MS};
+        let profile=profile.ok_or_else(||CliError::generic("no active batch auction"))?;
+        let payer=Hash64::from_bytes(key.reward_spk_payload());
+        let parent=sink(&node).await?;
+        let view=misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client,&node.params,parent)
+            .await.map_err(|e|CliError::generic(e.to_string()))?;
+        let state=&view.state;
+        let now=state.batch_elapsed_ms().map_err(|e|CliError::generic(format!("{e:?}")))?
+            .ok_or_else(||CliError::generic("missing selected batch clock"))?;
+        if period!=now/PERIOD_MS || state.moe3_next_nonce(model,payer).ok()!=Some(nonce) || bond.is_some(){
+            return Err(CliError::generic("check the auction period, signer nonce and wallet POSITION source"))
+        }
+        let what=match side {
+            Side::Limit{tick,lots,buy,max_fee,expires_ms,..}=>{
+                let creator=state.moe3_creator(model,node.virtual_daa,node.params.palw_current_protocol_cut())
+                    .ok_or_else(||CliError::generic("unavailable market"))?;
+                let mut book=Book::open(model,now,profile.rules()).map_err(|_|CliError::generic("invalid auction profile"))?;
+                let assets=book.admit(now,Hash64::default(),Limit{owner:payer,side:if buy{Direction::Buy}else{Direction::Sell},
+                    tick,lots,max_fee,expires_ms},creator).map_err(|e|CliError::generic(format!("invalid limit: {e:?}")))?;
+                if state.moe3_wallet_atoms(model,payer)<assets.atoms{return Err(CliError::generic("insufficient available POSITION"))}
+                let price=u64::from(tick)*if creator==Creator::Genesis{95}else{94};
+                format!("Auction {model}, {side:?}, reserve {assets:?}, gross price {price} sompi per lot at limit")
+            }
+            Side::Cancel{target,..}=>{
+                if !state.batch_order_owned_by(model,target,payer,period){return Err(CliError::generic("missing owned limit order"))}
+                format!("Cancel auction order {target} on {model} in period {period}")
+            }
+            _=>unreachable!(),
+        };
+        let order=Order{genesis:node.params.genesis.hash,model,bond:None,deadline,side};
+        return submit(ctx,&mut node,&key,order,what,yes,Some(parent)).await;
+    }
+    if profile.is_some() && matches!(side,Side::Buy{..}|Side::Sell{..}){
+        return Err(CliError::generic("this market now accepts position-limit orders only"))
+    }
     if side == Side::ClaimLegacy {
         let owner = kaspa_consensus_core::palw_model_market_v1::palw_model_holder_of_pubkey_v1(key.public_key());
         let balance = view(&node, "moe3-legacy-position", format!("{model}/{owner}")).await?;
@@ -382,6 +416,35 @@ mod tests {
             assert_eq!(error.msg.contains("balance unknown"), code == NotFinalized);
             let detail = error.diagnostic.unwrap();
             assert_eq!((detail.code, detail.retry, detail.parent), (code, retry, Some(point)));
+        }
+    }
+
+    #[test]
+    fn batch_signed_orders_require_activation_and_buy_deposit() {
+        use kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market;
+        use kaspa_consensus_core::utxo::utxo_collection::UtxoCollection;
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let key = ValidatorKey::from_seed([7; 32]);
+        let model = Hash64::from_u64_word(22);
+        let op = TransactionOutpoint::new(Hash64::from_u64_word(8), 0);
+        let spk = kaspa_txscript::pay_to_address_script(&key.funding_address(params.prefix()));
+        let entry=UtxoEntry::new(100_000_000,spk,80,false);
+        let view=UtxoCollection::from([(op,entry.clone())]);
+        let limit=|buy| Side::Limit {buy,period:1,tick:100,lots:5000,max_fee:5_000_000,expires_ms:720000,nonce:3};
+        for side in [limit(true),limit(false),Side::Cancel{period:1,target:model,nonce:4}] {
+            let order=Order{genesis:params.genesis.hash,model,bond:None,deadline:101,side};
+            let (mut tx,fee)=fund_order(&params,&key,order,vec![(op,entry.clone())]).unwrap();
+            let pop=PopulatedTransaction::new(&tx,vec![entry.clone()]);
+            assert!(Order::accepted_at(&pop,order.genesis,true).is_none());
+            assert!(Order::accepted_for_market(&pop,order.genesis,true,true).is_some());
+            assert_eq!(entry.amount-tx.outputs.iter().map(|o|o.value).sum::<u64>(),fee);
+            assert_eq!(funded_buy_in_view_for_market(&tx,order.genesis,&view,true),side==limit(true));
+            if side==limit(true) {
+                assert_eq!(tx.outputs[0].value,50_000_000);
+                assert!(!funded_buy_in_view_for_market(&tx,order.genesis,&view,false));
+                tx.outputs[0].value-=1;
+                assert!(!funded_buy_in_view_for_market(&tx,order.genesis,&view,true));
+            }
         }
     }
 

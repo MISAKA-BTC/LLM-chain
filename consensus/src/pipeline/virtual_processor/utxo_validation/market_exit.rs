@@ -165,7 +165,10 @@ impl ExitGate {
             // authenticated sink. Refunds return through the same payout gate.
             held == 0
                 || current_market
-                    && Order::accepted_at(tx, processor.genesis.hash, true)
+                    && Order::accepted_for_market(
+                        tx, processor.genesis.hash, true,
+                        processor.native_redemption_params_v33.palw_batch_auction.is_some_and(|p| score >= p.activation_daa),
+                    )
                         .and_then(|order| order.buy_deposit())
                         .is_some_and(|(_, gross, _)| u128::from(gross) >= held)
         });
