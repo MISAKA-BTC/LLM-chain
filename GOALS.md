@@ -1,6 +1,6 @@
 # 開発目標
 
-[公開Testnet12で最初の有償ClaimをFinalにする6セッション](docs/maintenance/testnet12-final-sessions.md) を進行中。S1の対象回帰は完了。S2は新しい隔離台帳で8候補の鍵委任を検証済み。公開Finalと無人6世代は未達。
+[公開Testnet12で最初の有償ClaimをFinalにする6セッション](docs/maintenance/testnet12-final-sessions.md) を進行中。S1の対象回帰は完了。S2は新しい隔離台帳で8候補の鍵委任を検証し、4台で初回復旧と4席の鍵登録を確認。全候補の費用・継続委任と8台の起動前同期を照合済み。公開Finalと無人6世代は未達。
 
 [TB1継続運転](docs/maintenance/parallel-1220.md) は `86432780fb` の6世代無人・第7世代準備を適用。旧隔離版で第2世代の共同Readyまで確認。新候補の実走、公開条件採択と公開4台の実証は未完了。
 

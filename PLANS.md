@@ -5282,3 +5282,7 @@ arm64 10 CPU 32 GiB、既存上限。事前固定した局所比較は逐次と�
 [6セッションの実施順・中断時の復元条件・合格証跡](docs/maintenance/testnet12-final-sessions.md) と [観測記録](docs/maintenance/testnet12-final-checkpoint.json)。S1は `8e6580f3fc` の隔離用MacノードとCLIで回帰・版照合済み。S2の8候補の役務鍵委任は隔離環境内で検証。費用・継続委任、6世代無人と第7準備、復元、実受理は未合格。20:03 JSTに公開4台の選択DAA 33,037、Blue 132,873、配賦境界33,520、初回復旧未使用を確認。新しいFenceの基準はS3で再取得する。
 
 S2の事前照合は `942bf1834b` のPython版。実CLIで8候補のv4署名・ROLE・保管・通信設定を確認。実装差分はPythonのみで、隔離実行物は `8e6580f3fc` を再利用。20:13の公開4台はDAA 33,041、Blue 132,881。保存領域の警告を受け、12月16日の未使用テスト実行物4本（misaka_cli、misaka、kaspa_rpc_service、kaspa_wallet_core）を生成記録・使用状況照合後に整理。論理550,839,328 B、直前の実空き24,405,336,064 B、直後24,525,668,352 B。12 GiBの停止基準を維持。
+
+S2の隔離DAA 142でTB1初回復旧、DAA 143〜146で4席の鍵登録を選択受理。同じ4台でBlue 301の役務原資128本と残高を照合。別の旧候補復旧回帰は9件合格・1件失敗。EVM試験の待機単位の修正は試験コードのみ。次の統合試験ビルドで `kaspa-consensus` のEVM有効版に含め、初回の正の発行、根拠喪失時の撤回、再起動と実pruned同期を実測する。旧候補の未実行分を合格に含めない。
+
+20:37 JSTの公開4台は選択DAA 33,051・Blue 132,901、初回復旧は未使用。20:40 JSTまでに隔離台帳の24通の委任と起動前の8台同期を照合。S2の現地記録は隔離会期 `tb1-trial-1220-QCNRCgxt/replay/stager/parallel/session2`。再開時は `drive.log`、`fleet/lock` とノードPID、`fleet/<実行番号>/begin.json` および `last.json`、各 `seat-setup/holder-*/` の原本と現在の選択枝を照合する。実行中の試験を重複起動しない。新規DB4台を含む起動前の同期と、運転中の再編・IBDは分けて判定する。
