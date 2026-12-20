@@ -9,6 +9,7 @@ import time
 
 from auction_round import canonical, verify_capture, verify_pair
 from auction_payments import verify_payments
+from auction_mdc import trial, verify_credit
 from misaka_wrpc_json import WsRpc
 from protected_claim_observation import block_read, chain_read, consensus_params_id, hash64, require, unsigned
 from testnet12_tx_observations import read_generation
@@ -96,6 +97,8 @@ def collect(args, pair):
             cmd.append("--round")
         for key in args.order if multiple else [args.order]:
             cmd.extend(["--order", key])
+        if getattr(args, "verify_credit", None):
+            return verify_credit(conn, cmd, args.opening, args.closing, start, identity, args.mdc)
         if getattr(args, "verify_payments", None) is True:
             return verify_payments(conn, cmd, args.opening, args.closing, start, identity)
         view = json.loads(subprocess.check_output(cmd, timeout=60))
@@ -166,14 +169,20 @@ def main():
                        required=name in ("paid-devnet-profile", "gc2-isolated-profile", "minimal-gc2-activation"))
     mode.add_argument("--verify-payments", type=Path, nargs=2, metavar=("OPEN", "CLOSED"),
                       help="check the selected coinbase outputs and unspent proceeds from a retained pair")
+    mode.add_argument("--verify-credit", type=Path, nargs=2, metavar=("OPEN", "CLOSED"),
+                      help="audit the first selected burn from an isolated, previously empty credit ledger")
     args = p.parse_args()
     require(len(set(map(hash64, args.order))) == len(args.order), "duplicate order ID")
-    if args.verify_payments:
-        args.opening, args.closing = (json.loads(p.read_text()) for p in args.verify_payments)
-        args.verify_payments = True
+    if args.verify_payments or args.verify_credit:
+        files = args.verify_payments or args.verify_credit
+        args.opening, args.closing = (json.loads(p.read_text()) for p in files)
+        if args.verify_credit:
+            args.mdc = trial(args.minimal_gc2_activation)
+        else:
+            args.verify_payments = True
         verify_pair(args.opening, args.closing)
         require(set(args.order) == set(args.opening["observations"][0]["order"]["auction"]["orders"]),
-                "payment order set differs")
+                "retained order set differs")
     elif args.verify_close:
         opening = json.loads(args.verify_close.read_text())
         original = verify_capture(opening, "open")["order"]
@@ -189,7 +198,12 @@ def main():
     require(len(args.peer)==4 and len(ports)==8 and all(0<v<65536 for v in ports), "invalid peer ports")
     with ThreadPoolExecutor(max_workers=4) as pool:
         rows = list(pool.map(lambda pair: collect(args, pair),args.peer))
-    if args.verify_payments:
+    if args.verify_credit:
+        require(len({r["peer"] for r in rows}) == 4 and len({canonical(r["credit"]) for r in rows}) == 1,
+                "inconsistent credit observations")
+        result = dict(stage="credit", genesis=args.genesis, observations=rows,
+                      scope="first selected market burn, credit boundary and sampled budget totals")
+    elif args.verify_payments:
         require(len(set(r["peer"] for r in rows)) == 4 and len({canonical(r["settlement"]) for r in rows}) == 1
                 and len({r["observedAt"] for r in rows}) == 1, "inconsistent payment observations")
         result = dict(stage="payments", genesis=args.genesis, observations=rows,
