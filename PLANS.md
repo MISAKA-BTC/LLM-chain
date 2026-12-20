@@ -5337,3 +5337,9 @@ S2の同一会期で共同ReadyをBlue 627に収録、628で受理。8台の選�
 - codex/mainnet-parallelism、8b063edc1c。引き継ぎ21件のSHA256一致を変更前に確認。status1551/1797774783410816000.compare.json（SHA256 9f4aa096305fb0b77e1a474d691976cfe23230e5347f19d9e3dbf3fc37d27ac6）で公開4台の選択先 a95c1ee0d7003168…、DAA 33,102、Blue 133,003、PALW・UTXO commitment が一致。認可3/7、初回復旧 absent。SmolLM2の配賦予定33,520、現在の報酬・ブロック余力とも0。Qwenは5/5。配備版の再照合は別途必要。
 - 4台一致でも開設世代の型違い、タグ文字列、選択順と矛盾するDAA、同一ブロックのDAA違い、同一pending内のモデル重複を拒否。test_testnet12_first_lead と test_testnet12_mad2_producer 計15件終了0。保存したfirst-readsから試験profileの初回枠欄が一致。33,199は試験専用。公開Fence未設定。
 - Rust候補は未検証。旧profileと新profile、epoch 20→21のfold・予測・Job予約・振替と通常枠、再編と再読を照合する。公開Final未確認。
+
+### 12月20日 23:17 JST　初回枠のMac検査
+
+430abfc6423e92661b7086f9c9acee00f0a1a968、session2/first-core-01。ビルド前のcheckout照合成功。core lib SHA256 1fe8fe9886322791767c4c73570e3dcbaabab7f008881c67851198c23b9ec16d、実行物内のfull commit未確認、配布不可。対象134合格・3除外、終了0。保存profileのroundtripを同じ実行物で追加し1合格、終了0。残る除外はQwen市場の旧carriageと隔離世代。追加のconfig・fold・MOE3は256合格・3失敗、終了101。73535b029aの旧実行物でもretentionの同じ3件が失敗。旧IDを維持して18,640のみ追加した直前版を再構成し、実発効22,649と比較する。初回枠の新旧peer間でも発効前の接続と発効後の拒否を検査する。
+
+公開再読 status1551/1797776180142305000.compare.json、4台DAA 33,111・Blue 133,021、認可3/7、配賦33,520、初回復旧absent。公開操作なし。

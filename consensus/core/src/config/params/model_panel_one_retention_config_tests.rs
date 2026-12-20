@@ -2,8 +2,16 @@
 use super::*;
 use crate::palw_mode_v2::{PalwConsensusMode, palw_ruleset_id_v2};
 
+// Reconstruct the actual predecessor before retention and subsequent fences.
+fn before_retention() -> Params {
+    let mut params = palw_t12_pre_model_panel_one_params_v1();
+    params.palw_model_panel_one_v1 = Some(ForkActivation::new(PALW_T12_MODEL_PANEL_ONE_FENCE_DAA_V1));
+    params.sync_palw_g14_gates_v1();
+    params
+}
+
 fn with_retention_candidate() -> Params {
-    let mut params = palw_t12_shipped_params();
+    let mut params = before_retention();
     params.palw_model_panel_one_retention_v1 = Some(ForkActivation::new(PALW_T12_MODEL_PANEL_ONE_RETENTION_FENCE_DAA_V1));
     params.sync_palw_g14_gates_v1();
     params
@@ -11,7 +19,7 @@ fn with_retention_candidate() -> Params {
 
 #[test]
 fn model_panel_one_retention_none_and_never_preserve_the_shipped_old_identities() {
-    let old = palw_t12_shipped_params();
+    let old = before_retention();
     old.validate_palw_v2().unwrap();
     assert!(old.palw_model_panel_one_retention_v1_fence().is_none());
     assert_eq!(old.consensus_params_id().to_string(), "edf472294c89dab0e64e625dbdfcd039b91081b05f89eacf8ba2aa25baa3a189");
@@ -28,11 +36,12 @@ fn model_panel_one_retention_none_and_never_preserve_the_shipped_old_identities(
 
 #[test]
 fn model_panel_one_retention_future_boundary_is_independently_visited_and_mirrored() {
-    let old = palw_t12_shipped_params();
+    let old = before_retention();
     let scheduled = with_retention_candidate();
     scheduled.validate_palw_v2().unwrap();
     let at = PALW_T12_MODEL_PANEL_ONE_RETENTION_FENCE_DAA_V1;
-    assert_eq!(at, 20_000);
+    assert_eq!(at, 22_649);
+    assert_eq!(palw_t12_shipped_params().palw_model_panel_one_retention_v1_fence().unwrap().daa_score(), at);
     assert_eq!(scheduled.palw_model_panel_one_v1_fence().unwrap().daa_score(), 18_640);
     let fence = scheduled.palw_model_panel_one_retention_v1_fence().unwrap();
     assert!(!fence.is_active(at - 1));
@@ -62,7 +71,7 @@ fn model_panel_one_retention_future_boundary_is_independently_visited_and_mirror
 #[test]
 fn model_panel_one_retention_rollout_keeps_live_peers_until_the_disputed_fence() {
     use crate::fork_id_v1::{ForkIdVerdict, evaluate_fork_id_v1, fork_id_v1};
-    let old = palw_t12_shipped_params();
+    let old = before_retention();
     let scheduled = with_retention_candidate();
     let at = PALW_T12_MODEL_PANEL_ONE_RETENTION_FENCE_DAA_V1;
     // The actual public G14 build already crossed 18,640. Merely comparing

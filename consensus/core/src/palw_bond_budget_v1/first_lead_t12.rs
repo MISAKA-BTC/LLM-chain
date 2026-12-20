@@ -298,6 +298,15 @@ mod tests {
         assert_eq!(next.consensus_identity_id(), prior.consensus_identity_id());
         assert_ne!(next.consensus_params_id(), prior.consensus_params_id());
         assert_ne!(next.consensus_schedule_id(), prior.consensus_schedule_id());
+        use crate::fork_id_v1::{evaluate_fork_id_v1, fork_id_v1};
+        for daa in [f.activation_daa - 1, f.activation_daa, FROM - 1, FROM] {
+            let old_id = fork_id_v1(&prior, daa);
+            let new_id = fork_id_v1(&next, daa);
+            let crossed = daa >= f.activation_daa;
+            assert_eq!(old_id.fired != new_id.fired, crossed);
+            assert_eq!(evaluate_fork_id_v1(&next, daa, &old_id.fired.as_bytes(), old_id.next).refuses(), crossed);
+            assert_eq!(evaluate_fork_id_v1(&prior, daa, &new_id.fired.as_bytes(), new_id.next).refuses(), crossed);
+        }
         let mut bad = f;
         bad.activation_daa = FROM;
         assert!(!bad.valid(&next, &prior));
