@@ -267,3 +267,4 @@ Courtの中心は、元Originalに結び付いた局所反証をNodeが決定論
 - [RFC-0006 §9.2–9.3](docs/rfc/0006-tb1-randomness-and-release.md#tb1-generation-clock)、[RFC-0019 §5.1](docs/rfc/0019-clients-rpc-and-diagnostics.md#signed-action-recovery)、[RFC-0020の受入条件](docs/rfc/0020-devnet-release-and-migration.md#tb1-recovery-tests)の構造を採択。1 MiB、3,300候補は初期検査条件。既存の署名、原期限、定足数、資産保護を維持する。
 - 診断値での公開署名を禁止する。G1の具体値は未採択。公開初回復旧権の使用は正式条件の採択と必須検証の完了まで保留する。回帰件数や履歴試算で代替しない。実行可能な修正と検査は継続し、公開変更を集約して独立Fenceを原則selected DAA＋100で計画する。
 - 隔離用委任v4の検査手順は[4席の実動記録](docs/maintenance/tb1-generation-1220.md)を参照。専用genesis・世代規則・原期限・4席の署名済み委任を同じ識別子で再照合する。未支出の初回検査と支払後の復旧を分け、隔離版の検査を公開署名の承認に数えない。
+- [隔離での支払後再編](docs/maintenance/tb1-generation-1220.md)の検査では、選択枝の役務記録と仮想親集合、元入力・釣銭、合流後の受理一覧を分けて照合する。選択解除だけを理由に署名予約を解放せず、別の支払元で同じ役務を再作成しない。
