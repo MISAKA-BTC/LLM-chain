@@ -37,6 +37,7 @@ pub(crate) struct Rule {
     pub first_reward: u64,
     // Must come from the versioned epoch budget, never a local forecast.
     pub total_reward: u64,
+    pub actual_carve: bool,
 }
 
 #[path = "first_lead_policy.rs"]
@@ -51,10 +52,24 @@ fn split_key() -> Hash64 {
     keyed64(b"misaka-palw/bond-budget/first-lead-split/v1", &[])
 }
 
+// Bytes 32..40 were zero for fixed genesis cards. Keep those rows byte-identical.
+const ACTUAL_CARVE: &[u8; 8] = b"T12CARV2";
+
+pub(crate) fn actual_carve(b: &PalwBondBudgetStateV1, epoch: u64) -> bool {
+    b.models.get(&split_key()).is_some_and(|r| {
+        r.epoch == epoch && r.capital == SPLIT && r.reserved_sompi == MARKER
+            && &r.weight.to_le_bytes()[32..40] == ACTUAL_CARVE
+    })
+}
+
 /// Apply the legacy curve to only the ordinary fraction. Round down on
 /// each axis. An expired first grant cannot increase this fraction.
 pub(crate) fn ordinary(b: &PalwBondBudgetStateV1, epoch: u64, gross: u64, blocks: bool) -> u64 {
     let Some((total, first)) = split(b, epoch, blocks) else { return gross };
+    if !blocks && actual_carve(b, epoch) {
+        // DAA is not a block count. Reserve exactly one carve, even on a long plateau.
+        return gross.saturating_sub(first);
+    }
     if total == 0 {
         return 0;
     }
@@ -63,6 +78,9 @@ pub(crate) fn ordinary(b: &PalwBondBudgetStateV1, epoch: u64, gross: u64, blocks
 
 pub(super) fn required_gross(b: &PalwBondBudgetStateV1, epoch: u64, net: u64, blocks: bool) -> Option<u64> {
     let Some((total, first)) = split(b, epoch, blocks) else { return Some(net) };
+    if !blocks && actual_carve(b, epoch) {
+        return if net == 0 { Some(0) } else { net.checked_add(first) };
+    }
     let available = total.checked_sub(first)?;
     if net == 0 {
         return Some(0);
@@ -106,6 +124,9 @@ impl Rule {
         let mut bytes = [0; 64];
         for (chunk, x) in bytes.chunks_exact_mut(8).zip([total_blocks, self.first_blocks, self.total_reward, self.first_reward]) {
             chunk.copy_from_slice(&x.to_le_bytes());
+        }
+        if self.actual_carve {
+            bytes[32..40].copy_from_slice(ACTUAL_CARVE);
         }
         let split = PalwModelBudgetRowV1 {
             epoch: self.epoch,
@@ -226,8 +247,14 @@ impl Plan {
             && state.models.get(&self.key()) == Some(&self.row(HELD))
     }
 
+    pub(crate) fn usable(&self, state: &PalwBondBudgetStateV1, now: u64) -> bool {
+        self.held(state, now)
+            && (!actual_carve(state, self.owner_epoch)
+                || state.header.allocation.is_some_and(|e| e.accrued_sompi >= self.reward_sompi))
+    }
+
     pub(crate) fn matches(&self, state: &PalwBondBudgetStateV1, now: u64, ask: PalwBudgetAskV1) -> bool {
-        self.held(state, now) && ask.block_units == PALW_BUDGET_BLOCK_UNIT_V1 && ask.reward_sompi == self.reward_sompi
+        self.usable(state, now) && ask.block_units == PALW_BUDGET_BLOCK_UNIT_V1 && ask.reward_sompi == self.reward_sompi
     }
 
     /// The claim now owns the existing debits. No release and re-reserve
@@ -362,7 +389,7 @@ mod tests {
     }
 
     fn rule(plans: &[Plan]) -> Rule {
-        Rule { plans: plans.to_vec(), epoch: 2, first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1, first_reward: 10, total_reward: 100 }
+        Rule { plans: plans.to_vec(), epoch: 2, first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1, first_reward: 10, total_reward: 100, actual_carve: false }
     }
     #[test]
     fn simultaneous_activation_with_zero_accrual_and_independent_pools() {

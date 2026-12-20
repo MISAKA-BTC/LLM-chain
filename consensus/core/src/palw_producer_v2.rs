@@ -41,7 +41,7 @@ pub fn palw_lead_model_opportunity_v1(
     if crate::palw_bond_budget_v1::first_lead::selected_plan(params, state, budget, candidate_daa, model)
         .map_err(|_| crate::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity)?
         .is_some_and(|p| {
-        p.model == model && p.held(budget, candidate_daa) && mirror.allocation_epoch_at(candidate_daa) == Some(p.owner_epoch)
+        p.model == model && p.usable(budget, candidate_daa) && mirror.allocation_epoch_at(candidate_daa) == Some(p.owner_epoch)
     }) {
         return Ok(());
     }

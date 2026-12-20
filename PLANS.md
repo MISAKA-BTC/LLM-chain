@@ -5349,3 +5349,7 @@ S2の同一会期で共同ReadyをBlue 627に収録、628で受理。8台の選�
 - Mac固定候補 8af910c0fcfae29ef94b5f0408510246a7003516、session2/first-core-02、core lib SHA256 e99a57b24da9d089d39b795c3eeea55b1687476f156af20f480d4e75a9d4b618、job.log c822b2b61a4009af527c76504f6d5b9ec19ae3ac665a6837d6000a13aa754090。checkout検査・対象134件（3除外）終了0。config・fold・MOE3追加259件終了0、旧retentionの3失敗解消。旧profileとの境界試験は保存入力と再観測入力で各1件終了0。テスト実行物内の完全commitは確認できず配布不可。隔離世代と市場carriageの除外2件は別途。
 - 公開4台33,228・Blue 133,259で認可3/7、初回復旧absent。新しいobserve_fleetで33,229の全7モデル・市場開設・第20期配賦を再取得。1797795006587429000.census.json SHA256 a8809e717dda44f18455b5317c814d96e4785a2b1b2225f78f2c325af42ca7f8。通常producerの両軸検査を全モデルに適用して再生一致。Python17件終了0。33,329は診断用。公開設定前に取り直す。33,420以降は+100では間に合わない。
 - 要修正。第20期のaccruedSompiは274,952,714,418,720で720×320,084,650,080=230,460,948,057,600を超える。tick_bond_budget_v1は実ブロックのcarveを加算する。DAA幅で実報酬累積の上限を代用するとordinaryのminで通常枠を余分に切る。第21期の実額は未確定。総予算と初回枠の分離、通常累積、逆算とRPCを同時に検査するまで未配備。
+
+### 12月21日　Testnet12初回枠候補v2
+
+第20期の実測から720件分で通常累積を打ち切る処理を修正。固定Genesisのsplitを維持し、Testnet12は版別のsplit行で実累積から初回専用額を控除。原資到達前の予約と使用可否を区別する。通常producer・RPC・fold・preflight・逆算を照合。Python17件終了0。Mac session2/first-core-03で境界、実測、再編、設定と既存回帰を検査する。公開版は未変更。

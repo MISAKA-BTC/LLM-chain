@@ -135,10 +135,16 @@ class Producer(TestCase):
         self.selected.update(epoch=21, epochStartDaa=33520, availableBlockUnits=0, availableSompi=0)
         self.row.update(epoch=21, availableBlockUnits=0, reservedSompi=0, availableSompi=0)
         self.view["firstLeadPool"] = dict(epoch=21, totalBlockUnits=720*p.UNIT, firstBlockUnits=p.UNIT,
-            totalRewardSompi=720*p.FIRST_PRICE, firstRewardSompi=p.FIRST_PRICE, ordinaryAccruedSompi=0)
+            rewardBasis="actualCarveV2", totalRewardSompi=0, firstRewardSompi=p.FIRST_PRICE, ordinaryAccruedSompi=0)
         grant = dict(firstId="81"*64, ownerEpoch=21, marketPosition=0, rewardSompi=p.FIRST_PRICE,
                      decision="reserved", usable=True, expiresExclusive=34240)
         self.row["firstLead"] = grant
+        with self.assertRaises(ValueError):
+            self.check()
+        with patch.dict(grant, usable=False):
+            self.assertFalse(self.check()["firstLeadUsable"])
+        self.view["epoch"]["accruedSompi"] = p.FIRST_PRICE
+        self.view["firstLeadPool"]["totalRewardSompi"] = p.FIRST_PRICE
         result = self.check()
         self.assertTrue(result["firstLeadUsable"] and result["oneLeadBlockFits"])
         self.assertEqual(result["leadRoomLowerBoundDaa"], 33521)
@@ -149,4 +155,13 @@ class Producer(TestCase):
             with patch.dict(grant, **wrong), self.assertRaises(ValueError):
                 self.check()
         with patch.dict(self.view["firstLeadPool"], firstBlockUnits=0), self.assertRaises(ValueError):
+            self.check()
+        gross = 274_952_714_418_720  # Public epoch 20, selected DAA 33,229.
+        normal = gross - p.FIRST_PRICE
+        self.view["epoch"]["accruedSompi"] = gross
+        pool = self.view["firstLeadPool"]
+        pool.update(totalRewardSompi=gross, ordinaryAccruedSompi=normal)
+        self.row["availableSompi"] = self.selected["availableSompi"] = normal
+        self.assertEqual(self.check()["selectedRewardRoomSompi"], normal)
+        with patch.dict(pool, ordinaryAccruedSompi=719*p.FIRST_PRICE), self.assertRaises(ValueError):
             self.check()

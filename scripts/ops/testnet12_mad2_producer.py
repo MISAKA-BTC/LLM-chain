@@ -97,9 +97,9 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
     usable = False
     if pool is not None:
         dedicated = UNIT
-        reward = ordinary(reward, SPAN * FIRST_PRICE, FIRST_PRICE)
+        reward = max(0, reward - FIRST_PRICE)
         require(base >= FIRST_FROM and same(pool, dict(epoch=index, totalBlockUnits=SPAN*UNIT, firstBlockUnits=UNIT,
-                totalRewardSompi=SPAN*FIRST_PRICE, firstRewardSompi=FIRST_PRICE, ordinaryAccruedSompi=reward)),
+                rewardBasis="actualCarveV2", totalRewardSompi=e["accruedSompi"], firstRewardSompi=FIRST_PRICE, ordinaryAccruedSompi=reward)),
                 "inconsistent initial Lead pool")
         debits = 0
         for r in current.values():
@@ -114,7 +114,7 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
                     and grant["expiresExclusive"] == START + (owner+1)*SPAN
                     and grant["rewardSompi"] == FIRST_PRICE
                     and (decision != "reserved" or owner == index)
-                    and grant["usable"] is (decision == "reserved" and not rolling), "invalid first Lead record")
+                    and grant["usable"] is (decision == "reserved" and not rolling and e["accruedSompi"] >= FIRST_PRICE), "invalid first Lead record")
             debits += int(owner == index and decision in ("reserved", "assigned"))
             if r["model"] == class_id:
                 usable = grant["usable"]

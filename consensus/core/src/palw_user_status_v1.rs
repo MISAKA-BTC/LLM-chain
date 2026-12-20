@@ -642,11 +642,16 @@ pub fn palw_model_allocation_with_network_v1(
         let b = engine?;
         let (blocks, dedicated) = first_lead::split(b, e.index, true)?;
         let (reward, reserved) = first_lead::split(b, e.index, false)?;
-        Some(json!({
+        let mut pool = json!({
             "epoch": e.index, "totalBlockUnits": blocks, "firstBlockUnits": dedicated,
             "totalRewardSompi": reward, "firstRewardSompi": reserved,
             "ordinaryAccruedSompi": first_lead::ordinary(b, e.index, e.accrued_sompi, false),
-        }))
+        });
+        if first_lead::actual_carve(b, e.index) {
+            pool["rewardBasis"] = json!("actualCarveV2");
+            pool["totalRewardSompi"] = json!(e.accrued_sompi);
+        }
+        Some(pool)
     });
     let model_json = |id: &Hash64, row: &crate::palw_bond_budget_v1::PalwModelBudgetRowV1| {
         let tier = crate::palw_model_tier_v1::palw_model_tier_of_model_v1(state, params, id, now);
@@ -672,7 +677,7 @@ pub fn palw_model_allocation_with_network_v1(
                     "decision": plan.decision(b), "firstId": plan.first_id.to_string(),
                     "ownerEpoch": plan.owner_epoch, "expiresExclusive": plan.expires_exclusive,
                     "marketPosition": plan.market_position, "rewardSompi": plan.reward_sompi,
-                    "usable": !roll_pending && plan.held(b, now),
+                    "usable": !roll_pending && plan.usable(b, now),
                 }),
                 Ok(None) => Value::Null,
                 Err(_) => json!({"decision": "inconsistent", "usable": false}),

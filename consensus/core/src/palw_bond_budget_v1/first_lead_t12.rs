@@ -26,7 +26,7 @@ pub struct Testnet12Fence {
 
 impl Testnet12Fence {
     pub fn id(&self) -> Hash64 {
-        keyed64(b"MISAKA/Testnet12/first-lead/v1", &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))])
+        keyed64(b"MISAKA/Testnet12/first-lead/v2", &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))])
     }
 
     fn canonical(&self) -> bool {
@@ -258,7 +258,15 @@ mod tests {
         assert!(lead.held(&book, FROM));
         assert!(!lead.held(&book, FROM + SPAN));
         assert_eq!(selected(&book, late).decision(&book), Some("blocksAndReward"));
-        assert_eq!(ordinary(&book, FIRST, PRICE * SPAN, false), PRICE * (SPAN - 1));
+        for gross in [0, PRICE - 1, PRICE, PRICE + 1, PRICE * SPAN, 274_952_714_418_720, u64::MAX] {
+            let mut funded = book.clone();
+            funded.accrue(gross, &mut vec![]);
+            assert_eq!(lead.usable(&funded, FROM), gross >= PRICE);
+            let normal = ordinary(&book, FIRST, gross, false);
+            assert_eq!(normal, gross.saturating_sub(PRICE));
+            assert_eq!(required_gross(&book, FIRST, normal, false), Some(if normal == 0 { 0 } else { gross }));
+        }
+        assert_eq!(required_gross(&book, FIRST, u64::MAX, false), None);
         assert_eq!(ordinary(&book, FIRST, PALW_BUDGET_BLOCK_UNIT_V1 * SPAN, true), PALW_BUDGET_BLOCK_UNIT_V1 * (SPAN - 1));
         assert_eq!(book.models[&early].reserved_sompi, 0);
         assert_eq!(book.header.allocation.unwrap().accrued_sompi, 0);

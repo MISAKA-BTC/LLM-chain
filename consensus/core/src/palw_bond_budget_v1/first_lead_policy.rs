@@ -117,6 +117,7 @@ impl Policy {
             first_blocks: self.dedicated_leads * PALW_BUDGET_BLOCK_UNIT_V1,
             first_reward: self.dedicated_reward,
             total_reward: self.epoch_reward_limit,
+            actual_carve: false,
         })
     }
 }
@@ -141,7 +142,9 @@ pub(crate) fn approved_rule(
         }
     };
     let mut rule = if params.first_lead_testnet12.is_some() {
-        card.derive_scoped(mirror, budget, now, true, position)?
+        let mut t12_rule = card.derive_scoped(mirror, budget, now, true, position)?;
+        t12_rule.actual_carve = true;
+        t12_rule
     } else {
         card.derive(mirror, budget, now, position)?
     };

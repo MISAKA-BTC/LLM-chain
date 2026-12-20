@@ -245,7 +245,7 @@ impl Projection<'_> {
         let dedicated = |t: &Target| {
             !t.user_escrow
                 && t.block_units == PALW_BUDGET_BLOCK_UNIT_V1
-                && plan(t.model).is_some_and(|p| p.reward_sompi == t.reward_sompi && p.held(b, daa))
+                && plan(t.model).is_some_and(|p| p.reward_sompi == t.reward_sompi && p.usable(b, daa))
         };
         let mut models = Vec::new();
         for &model in &self.models {
@@ -767,6 +767,7 @@ mod tests {
                 first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1,
                 first_reward: 23,
                 total_reward: 230,
+                actual_carve: false,
             }))
         };
         let mut p = project(&m, &req);
