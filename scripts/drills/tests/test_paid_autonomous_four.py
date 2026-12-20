@@ -66,6 +66,9 @@ class PaidFourFixture(unittest.TestCase):
         opening = dict(tokenRoot="a"*128, source="b"*128, tokenizer="c"*128)
         def output(cmd, **_):
             if '--print-paid-devnet-genesis' in cmd:
+                if 'paidFalcon' in self.manifest:
+                    f = self.manifest['paidFalcon']
+                    self.assertEqual(cmd[6:9], [launch.FALCON_FLAG, f['path'], f['sha256']])
                 if 'roleReleaseV2' in self.manifest:
                     role = self.manifest['roleReleaseV2']
                     pos = cmd.index(launch.ROLE_RELEASE_FLAG)
@@ -77,7 +80,7 @@ class PaidFourFixture(unittest.TestCase):
             if '--version' in cmd:
                 return 'misaka v1 ' + 'a' * 40
             if '--help' in cmd:
-                return '--paid-devnet-profile --common-role-release-v2 --tb1-generation-rules'
+                return '--paid-devnet-profile --paid-falcon --common-role-release-v2 --tb1-generation-rules'
             self.assertEqual(cmd[-1], '--inspect-authority')
             if 'mine-paid-series' in cmd:
                 jobs = launch.read(cmd[cmd.index('--manifest') + 1])['assignments']
@@ -289,6 +292,59 @@ class PaidFourFixture(unittest.TestCase):
         self.file(path, dict(pin, predecessor='8' * 128))
         with self.assertRaisesRegex(ValueError, 'selected successor'):
             launch.series_selectors(self.root / 'series', doc, self.root)
+
+    def falcon_fixture(self):
+        descriptor = dict(version=1, genesis=self.pin['genesis'], prior_params_id='4'*64,
+                          prior_schedule_id='5'*64, activation_daa=41, register_from=42, spend_from=48,
+                          generation=4, suite=42, slh_verify_gas=500000, recovery_generation=1,
+                          recovery_roster=[str(i)*128 for i in range(1,5)])
+        pin = self.file('falcon.json', descriptor)
+        flags = [launch.FALCON_FLAG, pin['path'], pin['sha256']]
+        self.manifest['paidFalcon'] = pin
+        topology = launch.read(self.manifest['topology']['path'])
+        topology['paidFalcon'] = pin
+        for node in topology['node']:
+            node['argv'][5:5] = flags
+        self.manifest['topology'] = self.file('nodes', topology)
+        self.pin['falconTrial'] = dict(genesis=self.pin['genesis'], inputSha256=pin['sha256'], priorParamsId='4'*64,
+                                       priorScheduleId='5'*64, activationDaa=41, registerFrom=42, spendFrom=48, generation=4,
+                                       suite=42, slhVerifyGas=500000, recoveryGeneration=1, recoverySeats=4, publicDeployment=False)
+        return flags, topology
+
+    def test_falcon_precedes_role_and_generation_for_all_participants(self):
+        role, _ = self.role_release_fixture()
+        gen, _ = self.generation_fixture()
+        flags, _ = self.falcon_fixture()
+        _, _, specs, workers, _, review = self.prepare()
+        for argv in [*(spec[0] for spec in specs), *workers, review]:
+            self.assertEqual(argv.count(flags[0]), 1)
+            offset = argv.index(flags[0])
+            self.assertEqual(argv[offset:offset+3], flags)
+            self.assertLess(offset, min(argv.index(role[0]), argv.index(gen[0])))
+
+    def test_falcon_refuses_unpinned_or_inconsistent_worker_profile(self):
+        flags, topology = self.falcon_fixture()
+        argv = topology['node'][-1]['argv']
+        for replacement in ([], flags*2, [flags[0]+'='+flags[1], flags[2]], flags[:2]+['1'*64]):
+            topology['node'][-1]['argv'] = argv[:5] + replacement + argv[8:]
+            self.manifest['topology'] = self.file('nodes', topology)
+            with self.assertRaisesRegex(ValueError, 'Falcon profile'):
+                self.prepare()
+        topology['node'][-1]['argv'] = argv
+        self.manifest['topology'] = self.file('nodes', topology)
+        self.pin['falconTrial']['spendFrom'] += 1
+        with self.assertRaisesRegex(ValueError, 'native Falcon metadata'):
+            self.prepare()
+        self.file('falcon.json', {})
+        with self.assertRaisesRegex(ValueError, 'Falcon descriptor digest'):
+            self.prepare()
+        self.manifest.pop('paidFalcon')
+        with self.assertRaisesRegex(ValueError, 'Falcon pins'):
+            self.prepare()
+        topology.pop('paidFalcon')
+        self.manifest['topology'] = self.file('nodes', topology)
+        with self.assertRaisesRegex(ValueError, 'Falcon profile'):
+            self.prepare()
 
     def generation_fixture(self):
         rules = dict(genesis=self.pin['genesis'], prior_params='4'*64, prior_schedule='5'*64,

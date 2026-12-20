@@ -19,7 +19,7 @@ import subprocess
 import time
 
 from mac_paid_devnet_genesis import RELEASE_PROFILE_SHA256, prepare
-from misaka_wrpc_json import WsRpc
+from misaka_wrpc_json import WsRpc, WsRpcError
 from palw_devnet_spent import pinned_carriage
 from palw_fleet_pin import observe
 from protected_claim_observation import require
@@ -101,6 +101,66 @@ def check_falcon(manifest, point, readings):
             and trial["publicDeployment"] is False, "not a pre-activation trial")
 
 
+def restore_inputs(source, home, stores):
+    """Use only small cold copies of this drill's isolated stores. No key copy or argv replay."""
+    def read(path):
+        return json.loads(path.read_bytes())
+
+    old = read(source/"inspection.json")["manifest"]
+    require(old["network"] == "devnet-1" and old["build"]["privateIntegrationConfig"] is True
+            and old["falconTrial"]["publicDeployment"] is False, "not a private Falcon trial")
+    before = read(source/"reopened-checkpoint.json")
+    require(before["checkpoint"]["genesis"] == old["genesis"] and before["checkpoint"]["blue"] == 1
+            and before["checkpoint"]["daa"] < old["falconTrial"]["activationDaa"], "expected first checkpoint")
+    genesis = source/"paid-genesis-short-court.borsh"
+    require(digest(genesis) == old["manifestSha256"], "prior genesis digest differs")
+    shutil.copyfile(genesis, home/genesis.name)
+    miner = "--palw-heartbeat-miner-address="
+    addresses = {arg[len(miner):] for path in (source/"node-1").glob("[0-9]*.json")
+                 for arg in read(path) if isinstance(arg, str) and arg.startswith(miner)}
+    require(len(addresses) == 1, "missing original public premine address")
+    for store in stores:
+        origin = source/store.name/"db"
+        require(origin.resolve(strict=True) == origin, "unexpected database path")
+        marker = read(origin/"rfc12-private-probe-v1.json")
+        require(marker["genesis"] == old["genesis"] and marker["consensusParamsId"] == old["consensusParamsId"],
+                "prior DB owner mismatch")
+        def inventory(root):
+            files = {}
+            size = 0
+            for f in root.rglob("*"):
+                require(not f.is_symlink() and (f.is_file() or f.is_dir()), "unexpected entry in cold store")
+                if f.is_file():
+                    size += f.stat().st_size
+                    require(size <= 32*2**20, "only short-history DBs may be copied")
+                    files[str(f.relative_to(root))] = digest(f)
+            return files
+        def stopped():
+            result = subprocess.run(["lsof", "-t", "+D", origin], capture_output=True, timeout=30)
+            require(result.returncode == 1 and not result.stdout and not result.stderr, "prior store may be active")
+        stopped()
+        space(home)
+        files = inventory(origin)
+        copy = shutil.copytree(origin, store/"db", symlinks=True)
+        stopped()
+        require(files == inventory(copy) == inventory(origin), "store changed during cold copy")
+    return old, before, addresses.pop()
+
+
+def check_before_pq(conn, tip):
+    errors = []
+    for key, reason in (("bad", "expected selected hash and owner"),
+                        (tip+":"+"11"*64, "missing active PQ point")):
+        try:
+            conn.call("getPalwFenceSchedule", dict(view="paid-pq-account-v1", key=key))
+        except WsRpcError as e:
+            require(reason in str(e), "wrong account read failure "+str(e)[:300])
+            errors.append(reason)
+        else:
+            raise ValueError("unexpected account observation before activation")
+    return errors
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True, help="new directory outside checkout")
@@ -109,6 +169,7 @@ def main():
     parser.add_argument("--commit", required=True)
     parser.add_argument("--falcon-terms", nargs=2, metavar=("FILE", "SHA256"),
                         help="opt in to fresh paid Falcon profile and four authenticated wallet status reads")
+    parser.add_argument("--reopen-falcon", type=Path, help="stopped first-block Falcon drill directory; copy DBs, never mine")
     parser.add_argument("--port-base", type=int, default=41250)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per startup or convergence wait")
     args = parser.parse_args()
@@ -134,8 +195,15 @@ def main():
     stores = [home / f"node-{i+1}" for i in range(4)]
     for store in stores:
         (store / "keys").mkdir(parents=True)
-    (home / "genesis-salt").write_text(secrets.token_hex(32))
-    pin = prepare(home, smollm2=True, short_court=True)
+    if args.reopen_falcon:
+        require(args.falcon_terms, "reopen requires the same public Falcon terms")
+        source_home = args.reopen_falcon.resolve(strict=True)
+        require(not home.resolve().is_relative_to(source_home), "use a separate output directory")
+        original, retained, address = restore_inputs(source_home, home, stores)
+        pin = original["manifestSha256"]
+    else:
+        (home / "genesis-salt").write_text(secrets.token_hex(32))
+        pin = prepare(home, smollm2=True, short_court=True)
     profile = ["devnet-1", str(home / "paid-genesis-short-court.borsh"), pin, str(economics)]
     manifest = json.loads(subprocess.check_output([node, "--print-paid-devnet-genesis", *profile],
                                                   cwd=home, env=env, timeout=args.timeout))
@@ -159,10 +227,14 @@ def main():
                 and all(base[k] != manifest[k] for k in ("consensusParamsId", "consensusScheduleId")),
                 "Falcon trial changed genesis or missed a consensus binding")
     save(home / "inspection.json", dict(manifest=manifest, node=digest(node), cli=digest(cli)))
-    key = stores[0] / "keys/treasury.seed"
-    address = json.loads(subprocess.check_output(
-        [cli, "--network", "devnet-1", "--output", "json", "key", "address", "--key-stdin"],
-        input=key.read_bytes().hex()+"\n", cwd=home, env=env, text=True, timeout=30))["address"]
+    if args.reopen_falcon:
+        require(all(original[k] == manifest[k] for k in ("genesis", "manifestSha256", "consensusParamsId",
+                    "consensusScheduleId", "falconTrial", "premineTxid", "utxoCommitment")), "incompatible prior Falcon trial")
+    else:
+        key = stores[0] / "keys/treasury.seed"
+        address = json.loads(subprocess.check_output(
+            [cli, "--network", "devnet-1", "--output", "json", "key", "address", "--key-stdin"],
+            input=key.read_bytes().hex()+"\n", cwd=home, env=env, text=True, timeout=30))["address"]
     require(address.startswith("misakadev:"), "wrong receiver network")
     active, requested = {}, set()
 
@@ -259,7 +331,18 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     try:
         for i in range(4):
-            start(i, mine=i == 0)
+            start(i, mine=not args.reopen_falcon and i == 0)
+        if args.reopen_falcon:
+            result = sample("restored")
+            check_reopen(retained, result)
+            refusals = []
+            for i in range(4):
+                with closing(connect(i)) as peer:
+                    refusals.append(check_before_pq(peer, result["checkpoint"]["block"]))
+            print(json.dumps(dict(scope="pre-PQ database upgrade, no keys, no mining", refusals=refusals,
+                                  source=original["build"]["sourceCommit"], candidate=args.commit,
+                                  checkpoint=result["checkpoint"], money=result["money"], carriage=result["carriage"])))
+            return
         converge("heartbeat")
         stop([0])
         start(0)

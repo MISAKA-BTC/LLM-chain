@@ -13,7 +13,7 @@ use kaspa_consensus_core::{
         wallet::{Authority, Snapshot},
     },
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-    tx::{Transaction, TransactionOutpoint, TransactionOutput},
+    tx::{Transaction, TransactionOutpoint, TransactionOutput, UtxoEntry},
 };
 use misaka_cli::paid_hex64::{Funding, fund};
 use serde_json::json;
@@ -106,12 +106,25 @@ fn funded_commands_match_cli_and_restore() {
         assert_ne!(payer_id, owner);
         let point = TransactionOutpoint::new(Hash64::from_u64_word(32), i);
         let output = kaspa_rpc_core::RpcTransactionOutput::from(TransactionOutput::new(100_000_000, script.clone()));
-        let input: Funding =
-            serde_json::from_value(json!({"point":point,"output":output,"accepting_daa":2,"payer_seed":seed,"fee_cap":1_000_000}))
-                .unwrap();
+        let entry = UtxoEntry::new(100_000_000, script.clone(), 2, false);
+        let expected =
+            kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(&config, point, &entry, &body, entry.amount, 0).unwrap();
+        for axis in [expected.compute_mass, expected.transient_mass, expected.storage_mass] {
+            assert!(
+                axis <= kaspa_consensus_core::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS && axis <= DEVNET_PARAMS.max_block_mass
+            );
+        }
+        let input: Funding = serde_json::from_value(
+            json!({"point":point,"output":output,"accepting_daa":2,"payer_seed":seed,"fee_cap":expected.fee_sompi}),
+        )
+        .unwrap();
+        assert!(expected.fee_sompi > 0);
+        for cap in [1_000_000, expected.fee_sompi - 1] {
+            let result = input.clone().with_fee_ceiling(cap).prepare_holder_payment(&config, body.clone());
+            assert_eq!(result.is_ok(), cap >= expected.fee_sompi);
+        }
         let (plan, quote) = input.prepare_holder_payment_with_quote(&config, body.clone()).unwrap();
-        assert!(quote.fee_sompi > 0 && quote.fee_sompi <= 1_000_000);
-        assert!(input.clone().with_fee_ceiling(quote.fee_sompi - 1).prepare_holder_payment(&config, body.clone()).is_err());
+        assert_eq!(quote, expected);
         let rpc = fund(&config, input, body.clone()).unwrap();
         let stored = serde_json::to_vec(&rpc).unwrap();
         let restored: kaspa_rpc_core::RpcTransaction = serde_json::from_slice(&stored).unwrap();
