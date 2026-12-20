@@ -1800,8 +1800,8 @@ impl ConsensusApi for Consensus {
         };
         use std::io::Error;
         let params = &self.config.params;
-        let rules = params.evm_pq_launch.filter(|_| params.is_paid_devnet())
-            .ok_or_else(|| Error::other("not a paid PQ trial"))?;
+        let rules = kaspa_consensus_core::pq_accounts::wallet::reader_launch(params)
+            .ok_or_else(|| Error::other("missing approved Falcon wallet profile"))?;
         let schedule = rules.falcon.ok_or_else(|| Error::other("missing Falcon schedule"))?;
         let generation = self.lkg_virtual_state.load_versioned().0;
         let result = self.read_holder_state(tip, |state, _| {
@@ -1813,6 +1813,7 @@ impl ConsensusApi for Consensus {
             let account = Authority::read(registry, owner, schedule)?;
             let evm = match self.get_evm_flat_account_at_head(address).map_err(|e| Error::other(e.to_string()))? {
                 FlatHeadAccount::AtHead(row) => row,
+                FlatHeadAccount::Stale if !params.is_paid_devnet() => return Err(Error::other("selected EVM index unavailable")),
                 FlatHeadAccount::Stale => self.get_evm_state_snapshot_of(tip).map_err(|e| Error::other(e.to_string()))?
                     .ok_or_else(|| Error::other("missing EVM snapshot"))?.accounts.into_iter().find(|a| a.address == address),
             };
@@ -1822,7 +1823,7 @@ impl ConsensusApi for Consensus {
                 stores.state.checked_funding_parent(&current, params.isolated_gc2_profile(), tip, || {
                     self.virtual_processor.palw_committed_root_v1(state)
                 }).map_err(reader_store_io_error)?;
-                self.virtual_processor.paid_pq_deposit_locked(&stores, &current, address.as_bytes())?
+                self.virtual_processor.paid_pq_deposit_locked(&stores, &current, address.as_bytes(), params.is_paid_devnet())?
             };
             Ok(Snapshot {
                 selected: tip, daa, network, owner, address, account, deposit_locked,

@@ -6,7 +6,7 @@ use crate::{CliError, CliResult, keys, node::Ctx, wallet};
 use kaspa_consensus_core::{
     Hash64,
     config::Config,
-    evm::{EVM_CHAIN_ID, EvmExecutionPayload, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK},
+    evm::{EVM_CHAIN_ID, EvmExecutionPayload, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK},
     pq_accounts::internal_address,
 };
 use kaspa_rpc_core::api::rpc::RpcApi;
@@ -155,6 +155,12 @@ impl Command {
         let node = wallet::connect(ctx).await?;
         let launch = node.params.evm_pq_launch.ok_or_else(|| error("no PQ profile installed"))?;
         let schedule = launch.falcon.ok_or_else(|| error("no Falcon profile installed"))?;
+        let account_reader = kaspa_consensus_core::pq_accounts::wallet::reader_launch(&node.params).is_some();
+        if !account_reader && (node.params.is_paid_devnet()
+            || node.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash)
+        {
+            return Err(error("missing approved Falcon wallet profile"));
+        }
         let info = node.client.get_palw_node_status().await.map_err(error)?;
         if info.genesis_hash != schedule.genesis.to_string()
             || info.consensus_params_id != node.params.consensus_params_id().to_string()
@@ -198,7 +204,7 @@ impl Command {
                 result["normalActive"] = json!(daa >= launch.activation_daa && registry.pq_normal_active(daa).map_err(error)?);
                 if let Some(owner) = requested {
                     let address = internal_address(network, owner);
-                    if node.params.is_paid_devnet() && head.daa_score >= launch.activation_daa {
+                    if account_reader && head.daa_score >= launch.activation_daa {
                         let latest = account::selected(&node, pinned, head.daa_score, network, owner, &launch).await?;
                         result["selectedPostState"] = json!(latest);
                     }
@@ -241,7 +247,7 @@ impl Command {
         {
             return Err(error("account ineligible for Falcon at this boundary"));
         }
-        if node.params.is_paid_devnet() {
+        if account_reader {
             review.current(owner).await?;
         }
         let registration = |expires| Registration {
@@ -375,6 +381,10 @@ impl Command {
                 let limit = MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK
                     - EvmExecutionPayload::default().payload_bytes().len()
                     - 4;
+                let cost = CallResources::measure(&request, limit).ok_or_else(|| error("invalid Falcon size or fees"))?;
+                if !(cost.intrinsic_gas..=MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).contains(&request.gas_limit) {
+                    return Err(error("invalid Falcon gas limit"));
+                }
                 if submit {
                     use crate::eth::{parse_hex_u128, rpc_call};
                     if node.params.is_paid_devnet() && !ctx.evm_rpc.strip_prefix("http://")

@@ -315,6 +315,34 @@ pub(super) fn parse<'a>(
     })
 }
 
+/// Exact wire and verification counts for the ordinary V2 CALL envelope.
+/// The Shanghai intrinsic gas excludes signature verification. It must not
+/// be mistaken for a separately scheduled verification tariff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallResources {
+    pub wire_bytes: usize,
+    pub signature_bytes: usize,
+    pub verifications: u32,
+    pub intrinsic_gas: u64,
+}
+
+impl CallResources {
+    pub fn measure(request: &EvmRequest<'_>, limit: usize) -> Option<Self> {
+        request.destination?;
+        let data_len = u32::try_from(request.data.len()).ok()?;
+        // Through sender (192), nonce, expiry, destination, value, gas,
+        // both fees, calldata length and the padded authentication pair.
+        const FIXED: usize = 192 + 8 + 8 + 21 + 32 + 8 + 32 + 4 + 897 + 666;
+        let wire_bytes = FIXED.checked_add(request.data.len())?;
+        if wire_bytes > limit || request.priority_fee > request.max_fee {
+            return None;
+        }
+        let nonzero = request.data.iter().filter(|&&b| b != 0).count() as u64;
+        let intrinsic_gas = 21_000 + u64::from(data_len) * 4 + nonzero * 12;
+        Some(Self { wire_bytes, signature_bytes: 666, verifications: 1, intrinsic_gas })
+    }
+}
+
 impl WalletKey {
     pub fn sign_call(
         &self,
@@ -325,13 +353,15 @@ impl WalletKey {
     ) -> Option<Vec<u8>> {
         let profile = ctx.falcon?;
         let binding = ctx.falcon_key?;
-        if ctx.daa < profile.spend_from
+        let resources = CallResources::measure(request, limit)?;
+        if request.gas_limit < resources.intrinsic_gas
+            || !profile.valid(0)
+            || ctx.daa < profile.spend_from
             || ctx.genesis != profile.genesis
             || !ctx.normal_active
             || ctx.policy.require_both_for_spend
             || binding.key_digest != key_digest(&self.public)
             || expires < ctx.daa
-            || request.priority_fee > request.max_fee
         {
             return None;
         }
@@ -353,16 +383,11 @@ impl WalletKey {
         raw.extend(request.max_fee.to_be_bytes());
         raw.extend(request.priority_fee.to_be_bytes());
         raw.extend(u32::try_from(request.data.len()).ok()?.to_be_bytes());
-        if raw
-            .len()
-            .checked_add(request.data.len())?
-            .checked_add(897 + 666)?
-            > limit
-        {
-            return None;
-        }
         raw.extend(request.data);
         raw.extend(self.public);
+        if raw.len().checked_add(resources.signature_bytes)? != resources.wire_bytes {
+            return None;
+        }
         raw.extend(self.sign(blake2b_512_keyed(SPEND, &raw))?);
         super::authorize(&raw, ctx, limit)?;
         Some(raw)
@@ -450,7 +475,26 @@ mod tests {
             priority_fee: 1,
             data: b"bid",
         };
+        for invalid in [
+            Schedule { suite: 0, ..schedule },
+            Schedule { register_from: 10, ..schedule },
+            Schedule { spend_from: u64::MAX, ..schedule },
+        ] {
+            ctx.falcon = Some(invalid);
+            assert!(key.sign_call(&ctx, &request, 11, 4096).is_none());
+        }
+        ctx.falcon = Some(schedule);
         let raw = key.sign_call(&ctx, &request, 11, 4096).unwrap();
+        let cost = CallResources::measure(&request, raw.len()).unwrap();
+        assert_eq!((cost.wire_bytes, cost.signature_bytes, cost.verifications, cost.intrinsic_gas), (raw.len(), 666, 1, 21_048));
+        let low = EvmRequest { data: &[0, 1], gas_limit: 21_019, ..request };
+        assert_eq!(CallResources::measure(&low, 4096).unwrap().intrinsic_gas, 21_020);
+        assert!(key.sign_call(&ctx, &low, 11, 4096).is_none());
+        assert!(key.sign_call(&ctx, &request, 11, raw.len() - 1).is_none());
+        assert!(key.sign_call(&ctx, &request, 9, 4096).is_none());
+        ctx.falcon_key = Some(Binding { generation: 0, key_digest: Hash64::default() });
+        assert!(key.sign_call(&ctx, &request, 11, 4096).is_none());
+        ctx.falcon_key = Some(binding);
         assert_eq!(
             crate::evm::claimed_binding(&raw),
             Some((owner, reg.address))

@@ -150,6 +150,8 @@ For more details, please follow the [**Integrating with Kaspa**](https://kaspa.a
 ))]
 compile_error!("`kaspa-wasm` crate for WASM32 target must be built with `--features wasm32-sdk|wasm32-rpc|wasm32-core|wasm32-keygen`");
 
+#[cfg(feature = "wasm32-sdk")]
+mod falcon;
 mod version;
 pub use version::*;
 

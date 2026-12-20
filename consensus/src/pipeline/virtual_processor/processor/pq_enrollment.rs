@@ -75,10 +75,18 @@ impl VirtualStateProcessor {
     /// Inspect both the selected UTXO set and newly merged virtual locks.
     /// The same live index and read guard as the candidate path bind the diff.
     pub(crate) fn paid_pq_deposit_locked(
-        &self, stores: &VirtualStores, state: &VirtualState, address: [u8; 20],
+        &self, stores: &VirtualStores, state: &VirtualState, address: [u8; 20], allow_cold_scan: bool,
     ) -> std::io::Result<bool> {
         let mut vacant = BTreeSet::from([address]);
         let selected = (&stores.utxo_set).compose(state.utxo_diff.as_reversed());
+        if !allow_cold_scan {
+            // An external account query must not initiate a full UTXO scan.
+            let cache = self.pq_deposit_owners.lock();
+            let index = cache.as_ref().ok_or_else(|| std::io::Error::other("PQ deposit index unavailable"))?;
+            let (_, parent) = selected.parts();
+            index.exclude(&mut vacant, parent, &state.utxo_diff);
+            return Ok(vacant.is_empty());
+        }
         self.exclude_pq_deposits(&mut vacant, &selected, &state.utxo_diff)
             .map_err(|e| std::io::Error::other(format!("PQ deposit read unavailable: {e:?}")))?;
         Ok(vacant.is_empty())

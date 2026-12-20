@@ -1,4 +1,4 @@
-//! Read-only projection for isolated wallet preflight. No additional persisted rows.
+//! Read-only projection for selected wallet preflight. No additional persisted rows.
 use super::{FalconSchedule, LaunchRules, internal_address, protocol_address};
 use crate::{
     Hash64,
@@ -10,6 +10,20 @@ use serde::{Deserialize, Serialize};
 // Null is explicit absence. A missing field is an incomplete response.
 fn required_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     Option::<T>::deserialize(d)
+}
+
+/// Public wallet reads require the same approved descriptor as the node.
+/// An advertised suite or an arbitrary override alone is insufficient.
+pub fn reader_launch(params: &crate::config::params::Params) -> Option<LaunchRules> {
+    let launch = params.evm_pq_launch?;
+    let schedule = launch.falcon?;
+    if schedule.genesis != params.genesis.hash || !schedule.valid(launch.activation_daa) {
+        return None;
+    }
+    if !params.is_paid_devnet() {
+        crate::config::params::pq_fence::checked_t12_fence(params).ok()??;
+    }
+    Some(launch)
 }
 
 pub const VIEW: &str = "paid-pq-account-v1";
@@ -77,5 +91,32 @@ impl Snapshot {
             && !protocol_address(address)
             && profile.legacy_reserved.binary_search(&address).is_err()
             && !profile.contracts.iter().any(|p| p.address == address)
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    #[test]
+    fn falcon_reader_rejects_an_unapproved_testnet_override() {
+        let mut params = crate::config::params::palw_t12_shipped_params();
+        params.t12_pq_rules = None;
+        params.evm_pq_launch = Some(LaunchRules {
+            falcon: Some(FalconSchedule {
+                genesis: params.genesis.hash,
+                generation: 1,
+                suite: 42,
+                register_from: 5,
+                spend_from: 10,
+            }),
+            activation_daa: 4,
+            slh_verify_gas: std::num::NonZeroU64::new(500_000).unwrap(),
+            contracts: &[],
+            legacy_reserved: &[],
+            recovery_roster: &[],
+            recovery_generation: 0,
+        });
+        assert!(reader_launch(&params).is_none());
     }
 }
