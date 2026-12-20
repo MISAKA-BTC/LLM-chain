@@ -972,5 +972,152 @@
     "deadlineExclusiveDaa": 485,
     "verifiedGenerations": 0,
     "resultSha256": "6650ba1382d0312920623d17bed57703ba4c9e3ea2e9b1b2a7e676dc28b3a3f9"
+  },
+  "isolatedShortFreeze": {
+    "point": {
+      "sink": "b1c8b2e0615621e92b6262f7085181b2f45b136f6572d140e0993f6df87407400768698ea03aca9332c4eaa32cb7625f6f8c413d6765d77cdd585042815fe737",
+      "daa": 453,
+      "blue": 908,
+      "virtual": 454,
+      "timestamp": 1797933359478,
+      "parentRoot": "a1235daf6509e8d1d34797f9bc3009873087f6013a578b29f781514f0dd06e3a548dcbafc91a57b073aaefae3d96b6a05cbf6c70b57f80ca5c224f332c0f815d",
+      "parent": "2dd7667558da303d679863b7e75fb5598336c96881150bb019d501f656b56fd302c9696cfab00532ae2b534ad4ca027c6bcaffe776e5301299472f8173347a54"
+    },
+    "feeSompi": 405975,
+    "payment": "475b78ace73ecf2b49655d50527b88eb886c9443eee24de8132bf2b0364c76dee658f286709ce1394676b8ba7f12202c092dcd1c5cb8d0719295dd91aaa1317b",
+    "matchingPeers": 4,
+    "previousCoinbaseSompi": 225000,
+    "unchangedOutputs": 99,
+    "resultSha256": "3dc505105ee49d7fa89db28041d1896758e503dae1625d1a43fc174e60ec0d6e",
+    "stage": "AwaitingRolePublication",
+    "holders": [
+      {
+        "bond": 3,
+        "reservations": 16,
+        "reservedFeesSompi": 4781450,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "uncertainSharedReservations": 1,
+        "sharedInputsReserved": 3
+      },
+      {
+        "bond": 2,
+        "reservations": 16,
+        "reservedFeesSompi": 4781450,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 3
+      },
+      {
+        "bond": 1,
+        "reservations": 15,
+        "reservedFeesSompi": 4531450,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 3
+      },
+      {
+        "bond": 0,
+        "reservations": 15,
+        "reservedFeesSompi": 4531450,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 2
+      }
+    ]
+  },
+  "isolatedReleaseConflict": {
+    "templatesSha256": "801fdb1693df51c5166eb4486be5e9eec868d5d03708d8365c1d221461aa2024",
+    "candidateBlue": 909,
+    "templateCounts": [
+      4,
+      3,
+      3,
+      3
+    ],
+    "distinctInputsPerTemplate": [
+      4,
+      3,
+      3,
+      3
+    ],
+    "feePerTransactionSompi": 419475,
+    "holderSlotsPerTemplate": [
+      [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          3
+        ]
+      ],
+      [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      [
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ],
+        [
+          0,
+          1,
+          2
+        ]
+      ]
+    ],
+    "sameRoundQualificationAndFreeze": true,
+    "submitted": false
   }
 }

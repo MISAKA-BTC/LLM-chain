@@ -76,6 +76,10 @@ impl Exchange {
             return self.authorized_packet(native, tip, import, blue, epoch, name, seat);
         };
         let Some(purpose) = RecoveryPurpose::ORDERED.into_iter().find(|p| epoch.round_ref(*p) == round) else { return Ok(None); };
+        if worker.isolated_generation() && purpose == RecoveryPurpose::Role {
+            let offset = match stage { Publication::Freeze => 1, Publication::Batch => 2, Publication::Reference => 3 };
+            if !joint_payer::role_sponsor(epoch.epoch_number, offset, seat) { return Ok(None); }
+        }
         let service = match stage { Publication::Freeze => Service::ShortFreeze,
             Publication::Batch => Service::Release, Publication::Reference => Service::Certificate };
         let clock = if purpose != RecoveryPurpose::Role && native.palw_tb1_event_service(tip, epoch.assignment)? {

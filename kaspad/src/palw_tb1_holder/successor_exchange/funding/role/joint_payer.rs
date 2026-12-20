@@ -4,6 +4,12 @@
 //! Consult this before constructing a fresh fee reservation. This rule
 //! does not authorize a packet, unlock an input, or change a signed cut.
 
+// One local sponsor per ROLE control. The signature quorum still comes
+// from the full committee. Only the fee is assigned to this seat.
+pub(super) fn role_sponsor(epoch: u64, stage: usize, seat: usize) -> bool {
+    stage < 4 && epoch.checked_sub(1).is_some_and(|n| seat == ((n % 4) as usize + stage) % 4)
+}
+
 pub(super) fn scheduled(
     isolated: bool,
     packet: &str,
@@ -17,7 +23,7 @@ pub(super) fn scheduled(
     // would miss the signed close. Rotate the sponsor by the selected
     // epoch, consistently across restarts and across different parents.
     if isolated && packet == "role-freeze.packet" {
-        return epoch.checked_sub(1).is_some_and(|n| seat == (n % 4) as usize);
+        return role_sponsor(epoch, 0, seat);
     }
     if !isolated || packet != "joint-ready.packet" {
         return true;
@@ -44,6 +50,22 @@ mod tests {
             assert_eq!(payers(parent, 466, 626), vec![seat]);
         }
         assert_eq!(payers(u64::MAX, u64::MAX - 2, 1), vec![2]);
+    }
+
+    #[test]
+    fn role_controls_distribute_one_payment_per_seat_per_generation() {
+        for epoch in [1, 2, 3, 4, 5, u64::MAX] {
+            let mut payers = Vec::new();
+            for stage in 0..4 {
+                let choices = (0..4).filter(|&i| role_sponsor(epoch, stage, i)).collect::<Vec<_>>();
+                assert_eq!(choices.len(), 1);
+                payers.extend(choices);
+            }
+            payers.sort();
+            assert_eq!(payers, [0, 1, 2, 3]);
+        }
+        assert!(!role_sponsor(0, 1, 0));
+        assert!(!role_sponsor(1, 4, 0));
     }
 
     #[test]

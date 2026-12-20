@@ -44,6 +44,7 @@ pub(super) struct RoleSelection {
     has_lifecycle: bool,
     exclusive: bool,
     freeze: Option<FreezeWindow>,
+    release: Option<super::role_release::Window>,
 }
 
 const FREEZE_TAG: &[u8; 8] = b"TB1CRF01";
@@ -95,6 +96,11 @@ impl FreezeWindow {
 }
 
 impl RoleSelection {
+    pub(super) fn with_release(mut self, window: Option<super::role_release::Window>) -> Self {
+        self.release = window;
+        self
+    }
+
     pub(super) fn with_freeze(mut self, window: Option<FreezeWindow>) -> Self {
         self.freeze = window;
         self
@@ -119,6 +125,9 @@ impl RoleSelection {
                 COMMON_JOINT_TAG,
                 FREEZE_TAG,
                 b"TB1CRA01",
+                // successor_batch_template_marker accepts exactly one
+                // batch, even when different quorums carry the same duty.
+                kaspa_consensus_core::palw_tb1::release_batch_carrier::COMMON_BATCH_TAG,
             ]
             .iter()
             .any(|tag| tx.payload.starts_with(*tag))
@@ -135,6 +144,9 @@ impl RoleSelection {
     /// Apply on the first selection and every refill. A missing or
     /// unreadable parent defers the control without evicting it on reorg.
     pub(super) fn deferred_at(&self, tx: &Transaction, parent: Option<&PalwChainStateV2>, unpaid_joint: Option<Hash64>) -> bool {
+        if self.active && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && super::role_release::defer(tx, parent, self.release) {
+            return true;
+        }
         self.defer_paid(tx, |action| {
             action.history_allows(unpaid_joint) && parent.is_some_and(|p| action.unused_at(p).unwrap_or(false))
         })
@@ -223,6 +235,23 @@ mod tests {
         assert!(next.conflicts(&carrier(&payload, 1), true));
         assert!(!next.conflicts(&carrier(&payload, 1), false));
         assert!(!RoleSelection::new(false).deferred_at(&carrier(&payload, 1), None, None));
+    }
+
+    #[test]
+    fn different_quorums_cannot_share_a_batch_marker_or_refill_slot() {
+        use kaspa_consensus_core::palw_tb1::release_batch_carrier::COMMON_BATCH_TAG;
+        let mut choice = RoleSelection::new(true);
+        let first = carrier(&[COMMON_BATCH_TAG.as_slice(), &[0, 1, 2]].concat(), 1);
+        let other = carrier(&[COMMON_BATCH_TAG.as_slice(), &[0, 1, 3]].concat(), 2);
+        assert!(choice.conflicts(&first, true));
+        assert!(!choice.conflicts(&other, false));
+        choice.kept(&other);
+        assert!(choice.conflicts(&first, false));
+        assert!(choice.conflicts(&other, false));
+        assert!(choice.conflicts(&carrier(b"TB1CRA01", 3), false));
+        let mut inactive = RoleSelection::new(false);
+        inactive.kept(&other);
+        assert!(!inactive.conflicts(&first, false));
     }
 
     #[test]

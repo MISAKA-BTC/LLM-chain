@@ -3,6 +3,7 @@
 use super::*;
 
 mod common_role;
+mod role_release;
 mod g14_packet;
 mod market_window;
 #[cfg(test)]
@@ -513,6 +514,14 @@ impl VirtualStateProcessor {
         self.seed_template_sink_reader_v1(&warm_virtual, &prepared).map_err(template_parent_fault_v1)?;
         // Pin the paid-action scan to the same immutable virtual generation
         // as selection. Do not read historical stores under virtual_read.
+        let release_window = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
+            let daa = warm_virtual.daa_score;
+            let params = &self.native_redemption_params_v33;
+            if !params.palw_tb1_common_roles_active_at(daa) || warm_virtual.ghostdag_data.selected_parent != *tip {
+                return None;
+            }
+            self.with_carrier_history(state, |history| role_release::Window::selected(params, state, history, *tip, daa, &warm_virtual.accepted_tx_ids))
+        });
         let freeze_window = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
             let daa = warm_virtual.daa_score;
             if !self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
@@ -720,7 +729,7 @@ impl VirtualStateProcessor {
         // non-primary lifecycle rows. Preserve selection across refills.
         let mut role_selection = common_role::RoleSelection::new(
             self.native_redemption_params_v33.palw_tb1_common_roles_active_at(marker_daa),
-        ).with_freeze(freeze_window);
+        ).with_freeze(freeze_window).with_release(release_window);
         // Reuse the checked state captured for this virtual generation. Do
         // not restore historical state under the virtual store read guard.
         let role_parent: Option<&PalwChainStateV2> = prepared.state.as_ref()
