@@ -3761,6 +3761,9 @@ enum BondCmd {
         class_id: String,
         #[arg(long)]
         amount_sompi: u64,
+        /// JSON array of continuation targets and owner-approved split amounts.
+        #[arg(long)]
+        continuity: Option<std::path::PathBuf>,
         /// Create the signed Borsh object at this new path.
         #[arg(long)]
         out: std::path::PathBuf,
@@ -5757,12 +5760,12 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Bond(BondCmd::FundCapitalAssignment { reviewed, terms, descriptor, object, funding, output_packet }) => Box::pin(async move {
             paid_submission::capital::prepare(ctx, reviewed, &terms, descriptor, &object, &funding, &output_packet).await
         }),
-        Command::Bond(BondCmd::AssignCapital { key, bond, class_id, amount_sompi, out,
+        Command::Bond(BondCmd::AssignCapital { key, bond, class_id, amount_sompi, continuity, out,
             #[cfg(unix)] pinned_block, #[cfg(unix)] pinned_block_file }) => Box::pin(async move {
             #[cfg(unix)]
             let review = (pinned_block.is_some() || pinned_block_file.is_some()).then_some(
                 paid_submission::ReviewedBlock { pinned_block, pinned_block_file });
-            bond::assign_capital(ctx, &key.source(), &bond, &class_id, amount_sompi, &out, #[cfg(unix)] review).await
+            bond::assign_capital(ctx, &key.source(), &bond, &class_id, amount_sompi, continuity.as_deref(), &out, #[cfg(unix)] review).await
         }),
         Command::Bond(BondCmd::Capability { key, bond, class_id, declare, dry_run, yes }) => Box::pin(async move {
             bond::capability(ctx, &key.source(), bond.as_deref(), class_id.as_deref(), &declare, dry_run, yes).await

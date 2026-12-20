@@ -6778,13 +6778,19 @@ impl ConsensusApi for Consensus {
     ) -> std::io::Result<Option<(u64, Option<String>)>> {
         use kaspa_consensus_core::palw_user_status_v1::{self as views, PalwStatusViewV1};
         self.virtual_processor.palw_user_view_typed(|state, params, clock, _| {
+            if let PalwStatusViewV1::CapitalPreflight(request) = &view {
+                let report = kaspa_consensus_core::palw_bond_budget_v1::preflight::inspect(
+                    state, params, &self.config.params, clock.next_daa, request,
+                ).map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidInput, reason))?;
+                return Ok(Some(serde_json::to_string(&report).map_err(std::io::Error::other)?));
+            }
             if let PalwStatusViewV1::ModelAllocation(model) = view {
                 return Ok(views::palw_model_allocation_with_network_v1(
                     state, params, model.as_ref(), clock.next_daa, Some(&self.config.params),
                 ).map(|doc| doc.to_string()));
             }
             let mut doc = views::palw_status_view_checked_with_cut_v1(
-                state, params, view, clock, self.config.params.palw_current_protocol_cut(),
+                state, params, view.clone(), clock, self.config.params.palw_current_protocol_cut(),
             ).map_err(|reason| kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(
                 state.state_root(), std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())))?;
             // The model predicate can be false even on a legacy contract

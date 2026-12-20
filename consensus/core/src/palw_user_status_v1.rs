@@ -25,7 +25,7 @@ pub const PALW_USER_STATUS_VERSION_V1: u32 = 1;
 pub const PALW_USER_STATUS_ROWS_V1: usize = 200;
 
 /// What a status read is asked about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PalwStatusViewV1 {
     /// A chain claim id, or a kernel-route claim id (looked up when no chain claim has it).
     ClaimLifecycle(Hash64),
@@ -41,6 +41,8 @@ pub enum PalwStatusViewV1 {
     ModelAllocation(Option<Hash64>),
     /// View `capital-assignment` (design 253).
     CapitalAssignment(PalwBondKeyV2),
+    /// Network-aware projection only, served from the selected state.
+    CapitalPreflight(Box<crate::palw_bond_budget_v1::preflight::Request>),
     /// Lane J1: view `kernel-classes` — every kernel class (id, root, tier, attested).
     KernelClasses,
     /// Lane J1: view `kernel-job` — one kernel job's status and escrow.
@@ -758,7 +760,7 @@ pub fn palw_status_view_checked_with_cut_v1(
         _ => None,
     };
     let total = custody.as_ref().map(|_| state.moe3_total_worker_forfeit()).transpose()?;
-    let mut doc = palw_status_view_unchecked_with_cut_v1(state, params, view, clock, cut);
+    let mut doc = palw_status_view_unchecked_with_cut_v1(state, params, view.clone(), clock, cut);
     if let (Some(doc), Some(custody), Some(total)) = (doc.as_mut(), custody, total) {
         deferred_custody::apply(doc, custody, total);
     }
@@ -810,6 +812,7 @@ fn palw_status_view_unchecked_with_cut_v1(
         PalwStatusViewV1::BondBudget(b) => palw_bond_budget_json_v1(state, params, &b, now),
         PalwStatusViewV1::ClaimBudget(c) => palw_claim_budget_json_v1(state, params, &c, now),
         PalwStatusViewV1::ModelAllocation(m) => palw_model_allocation_json_v1(state, params, m.as_ref(), now),
+        PalwStatusViewV1::CapitalPreflight(_) => None, // requires network admission rules
         PalwStatusViewV1::CapitalAssignment(b) => palw_capital_assignment_json_v1(state, params, &b, now),
         PalwStatusViewV1::KernelClasses => crate::palw_user_job_views_v1::palw_kernel_classes_json_v1(state, params, clock),
         PalwStatusViewV1::KernelJob(j) => crate::palw_user_job_views_v1::palw_kernel_job_json_v1(state, &j, clock),

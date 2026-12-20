@@ -1,0 +1,532 @@
+//! Read-only RFC-0012 §3.1 projection on one selected common-admission state.
+//! Keep the real assignment and epoch writers. Only their scratch journal is discarded.
+use super::*;
+use crate::palw_state_v2::{PalwBondStatusV2, PalwChainStateV2, PalwStateParamsV2};
+use serde::{Deserialize, Serialize};
+
+// Local RPC work bounds. Refuse a partial simulation, never limit consensus.
+pub const REQUEST_BYTES: usize = 16 * 1024;
+const MAX_MODELS: usize = 64;
+const MAX_ROLLS: u64 = 8;
+const MAX_ROWS: usize = 16_384;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Target {
+    pub model: Hash64,
+    /// Amount the owner permits moving from the primary model to this model
+    /// if the single-model allocation fails. Zero means no transfer.
+    pub split_sompi: u64,
+    pub reward_sompi: u64,
+    pub block_units: u64,
+    pub user_escrow: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Request {
+    pub bond: PalwBondKeyV2,
+    pub primary: Hash64,
+    pub amount_sompi: u64,
+    pub sequence: u64,
+    pub continuity: Vec<Target>,
+}
+
+pub type Assignment = Vec<(Hash64, u64)>;
+
+impl Request {
+    /// Also used by the signer. An RPC must never choose recipients or amounts.
+    pub fn vector(&self, split: bool) -> Result<Assignment, &'static str> {
+        if self.amount_sompi == 0 || self.sequence == 0 || self.continuity.len() > MAX_MODELS {
+            return Err("invalid capital, sequence or continuity count");
+        }
+        let mut models = BTreeSet::new();
+        let mut rest = self.amount_sompi;
+        let mut v = vec![];
+        for target in &self.continuity {
+            if !models.insert(target.model)
+                || (target.model == self.primary && target.split_sompi != 0)
+                || (target.reward_sompi == 0 && target.block_units == 0)
+            {
+                return Err("duplicate model, empty demand or transfer to primary");
+            }
+            if target.split_sompi > 0 {
+                rest = rest.checked_sub(target.split_sompi).ok_or("split exceeds owner grant")?;
+                if split {
+                    v.push((target.model, target.split_sompi));
+                }
+            }
+        }
+        if rest == 0 {
+            return Err("split would remove primary allocation");
+        }
+        v.push((self.primary, if split { rest } else { self.amount_sompi }));
+        v.sort_unstable_by_key(|p| p.0);
+        Ok(v)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Room {
+    pub reserved: u64,
+    pub available: u64,
+    pub shortage: u64,
+    pub required_accrual: Option<u64>,
+    pub reason: Option<String>,
+}
+
+fn room(accrued: u64, weight: PalwAllocationWeightV1, sum: PalwAllocationWeightV1, reserved: u64, ask: u64) -> Room {
+    let available = palw_model_available_v1(accrued, &weight, &sum, reserved);
+    let required_accrual = (|| {
+        if ask == 0 || weight.is_zero() {
+            return None;
+        }
+        let (p, overflow) = sum.overflowing_mul_u64(reserved.checked_add(ask)?);
+        if overflow {
+            return None;
+        }
+        let (q, rem) = p.div_rem(weight);
+        if q > PalwAllocationWeightV1::from_u64(u64::MAX) {
+            return None;
+        }
+        q.as_u64().checked_add(u64::from(!rem.is_zero()))
+    })();
+    let shortage = ask.saturating_sub(available);
+    let reason = (shortage != 0).then(|| {
+        {
+            if weight.is_zero() {
+                "zeroWeight"
+            } else if required_accrual.is_none() {
+                "accrualOverflow"
+            } else if palw_model_available_v1(accrued, &weight, &sum, 0) >= ask {
+                "reserved"
+            } else {
+                "insufficientAccrual"
+            }
+        }
+        .to_string()
+    });
+    Room { reserved, available, shortage, required_accrual, reason }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Model {
+    pub model: Hash64,
+    pub mining_authorized: bool,
+    pub capital_sompi: String,
+    pub weight: String,
+    pub user_escrow: bool,
+    pub reward: Option<Room>,
+    pub blocks: Option<Room>,
+    pub holds_continuity: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub daa: u64,
+    pub epoch: u64,
+    pub accrued_sompi: u64,
+    pub sum_weight: String,
+    pub bootstrap: bool,
+    pub models: Vec<Model>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scenario {
+    pub assignments: Assignment,
+    pub first_positive_daa: Option<u64>,
+    pub promotion_daa: u64,
+    pub observations: Vec<Snapshot>,
+    pub hold: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub request: Request,
+    pub tip_block: Hash64,
+    pub candidate_daa: u64,
+    pub policy_version: u16,
+    pub policy_digest: Hash64,
+    pub current: Snapshot,
+    pub original: Scenario,
+    pub replanned: Option<Scenario>,
+}
+
+impl Report {
+    pub fn checked_vector(&self, request: &Request, tip: Hash64) -> Result<Assignment, &'static str> {
+        if self.tip_block != tip || &self.request != request {
+            return Err("capital projection differs from selected tip or owner intent");
+        }
+        let split = self.original.hold;
+        let selected = if split { self.replanned.as_ref().ok_or("capital continuity hold")? } else { &self.original };
+        let v = request.vector(split)?;
+        if selected.hold
+            || selected.assignments != v
+            || selected.observations.is_empty()
+            || !selected.observations.iter().any(|s| s.daa == selected.promotion_daa)
+            || selected.observations.iter().any(|s| s.models.iter().any(|r| r.holds_continuity))
+        {
+            return Err("capital continuity hold: inspect capital-preflight and recheck selected state");
+        }
+        Ok(v)
+    }
+}
+
+type Verifier = BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>>;
+
+struct Projection<'a> {
+    mirror: &'a PalwBondBudgetMirrorV1,
+    policy: &'a PalwModelAllocationPolicyV1,
+    models: BTreeSet<Hash64>,
+    verifier: Verifier,
+    capital: &'a dyn Fn(&PalwBondKeyV2) -> (u64, bool),
+    authorized: &'a dyn Fn(Hash64, u64) -> bool,
+    request: &'a Request,
+}
+
+impl Projection<'_> {
+    fn snapshot(&self, b: &PalwBondBudgetStateV1, daa: u64) -> Result<Snapshot, &'static str> {
+        let e = b.header.allocation.ok_or("missing selected allocation")?;
+        let bootstrap = e.sum_a.is_zero();
+        let mut models = Vec::new();
+        for &model in &self.models {
+            let row = b.model_row(&model).filter(|r| r.epoch == e.index && !PalwBondBudgetStateV1::is_allocation_aux_row_v1(r));
+            let weight = row.map_or(PalwAllocationWeightV1::ZERO, |r| r.weight);
+            let target = self.request.continuity.iter().find(|t| t.model == model);
+            let user_escrow = target.is_some_and(|t| t.user_escrow);
+            let mining_authorized = (self.authorized)(model, daa);
+            let reward = (!bootstrap).then(|| {
+                room(
+                    e.accrued_sompi,
+                    weight,
+                    e.sum_a,
+                    row.map_or(0, |r| r.reserved_sompi),
+                    target.filter(|t| !t.user_escrow).map_or(0, |t| t.reward_sompi),
+                )
+            });
+            let blocks = if b.model_block_room_v1(self.policy, &model, daa).is_some() {
+                let reserved = b
+                    .models
+                    .get(&palw_allocation_blocks_key_v1(&model, e.index))
+                    .map_or(0, |r| u64::try_from(r.capital).unwrap_or(u64::MAX));
+                let accrued = daa.saturating_sub(e.start_daa).saturating_add(1).saturating_mul(PALW_BUDGET_BLOCK_UNIT_V1);
+                Some(room(accrued, weight, e.sum_a, reserved, target.filter(|t| !t.user_escrow).map_or(0, |t| t.block_units)))
+            } else {
+                None
+            };
+            // With no explicit continuation set, never silently remove the last
+            // opportunity of another authorized model at the first funded roll.
+            let holds_continuity = (!mining_authorized && (model == self.request.primary || target.is_some()))
+                || (self.request.continuity.is_empty() && mining_authorized && !bootstrap && weight.is_zero())
+                || reward.as_ref().is_some_and(|r| r.shortage > 0)
+                || blocks.as_ref().is_some_and(|r| r.shortage > 0);
+            models.push(Model {
+                model,
+                mining_authorized,
+                capital_sompi: row.map_or(0, |r| r.capital).to_string(),
+                weight: weight.to_string(),
+                user_escrow,
+                reward,
+                blocks,
+                holds_continuity,
+            });
+        }
+        Ok(Snapshot { daa, epoch: e.index, accrued_sompi: e.accrued_sompi, sum_weight: e.sum_a.to_string(), bootstrap, models })
+    }
+
+    fn simulate(&self, base: &PalwBondBudgetStateV1, now: u64, assignments: Assignment) -> Result<Scenario, &'static str> {
+        let req = self.request;
+        let (capital, active) = (self.capital)(&req.bond);
+        if !active {
+            return Err("inactive bond");
+        }
+        let at = self.mirror.allocation_epoch_at(now).ok_or("inactive allocation")?;
+        let due = self.policy.assignment_promotion_epoch(at);
+        let mut b = PalwBondBudgetStateV1::from_header(base.header.clone());
+        b.models.clone_from(&base.models);
+        b.assignments.clone_from(&base.assignments);
+        let epoch = b.header.allocation.ok_or("missing allocation epoch")?;
+        if at < epoch.index || due.checked_sub(epoch.index).is_none_or(|n| n > MAX_ROLLS) {
+            return Err("allocation horizon outside projection bounds");
+        }
+        let mut first_positive_daa = None;
+        let mut observations = vec![];
+        let mut journal = vec![];
+        let mut daa = now;
+        for index in at..=due {
+            if index != epoch.index {
+                b.roll_epoch_v3(
+                    self.policy,
+                    index,
+                    daa,
+                    self.capital,
+                    &self.verifier,
+                    |m, c| if (self.authorized)(*m, daa) { c } else { 0 },
+                    &mut journal,
+                );
+                journal.clear();
+            }
+            if index == at {
+                // Tag 140 is applied AFTER this candidate's tick.
+                if let Some(prior) = b.assignment_row(&req.bond) {
+                    for (id, amount) in prior.pending.iter().flatten().chain(&prior.effective) {
+                        if !assignments.iter().any(|(m, a)| m == id && a >= amount) {
+                            return Err("would reduce existing or pending allocation");
+                        }
+                    }
+                }
+                b.assign(self.policy, req.bond, &assignments, req.sequence, capital, at, |m| self.models.contains(m), &mut journal)
+                    .map_err(|_| "invalid capital vector, amount or sequence")?;
+            }
+            if !b.allocation_bootstrapping_v1() && first_positive_daa.is_none() && epoch.sum_a.is_zero() {
+                first_positive_daa = Some(daa);
+            }
+            observations.push(self.snapshot(&b, daa)?);
+            let next = self.mirror.next_allocation_boundary(daa).ok_or("allocation boundary overflow")?;
+            if index == due {
+                if daa + 1 < next {
+                    observations.push(self.snapshot(&b, daa + 1)?);
+                }
+                break;
+            }
+            if daa < next - 1 {
+                observations.push(self.snapshot(&b, next - 1)?);
+            }
+            daa = next;
+        }
+        let hold = observations.iter().any(|s| s.models.iter().any(|m| m.holds_continuity));
+        Ok(Scenario { assignments, first_positive_daa, promotion_daa: daa, observations, hold })
+    }
+}
+
+pub fn inspect(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    network: &Params,
+    now: u64,
+    req: &Request,
+) -> Result<Report, &'static str> {
+    let tip = state.last_point().ok_or("no selected PALW tip")?;
+    let mirror = params.bond_budget().ok_or("missing bond policy")?;
+    let policy = mirror.allocation_at(now).ok_or("inactive allocation")?;
+    let budget = state.bond_budget().ok_or("missing selected budget")?;
+    if !network.palw_common_admission_active_at(now)
+        || !mirror.active_at(now)
+        || policy.average.is_none()
+        || now < tip.daa_score
+        || budget.header.policy_digest != mirror.policy.digest()
+    {
+        return Err("requires selected common-admission V3 policy");
+    }
+    policy.validate()?;
+    if budget.models.len() > MAX_ROWS || budget.assignments.len() > MAX_ROWS || budget.claims.len() > MAX_ROWS {
+        return Err("projection input exceeds local capacity");
+    }
+    let models: BTreeSet<_> = state.class_ids().into_iter().collect();
+    if models.len() > MAX_MODELS || !models.contains(&req.primary) || req.continuity.iter().any(|t| !models.contains(&t.model)) {
+        return Err("unknown or excessive projection models");
+    }
+    let capital =
+        |bond: &PalwBondKeyV2| state.bond(bond).map_or((0, false), |b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active)));
+    let authorized = |model, daa| state.model_mining_authorized_at_cut(model, daa, network.palw_current_protocol_cut());
+    let projection = Projection {
+        mirror,
+        policy,
+        models,
+        verifier: state.bond_budget_verifier_capital_v1(),
+        capital: &capital,
+        authorized: &authorized,
+        request: req,
+    };
+    let original = projection.simulate(budget, now, req.vector(false)?)?;
+    let split = req.vector(true)?;
+    let replanned = if original.hold && split != original.assignments { Some(projection.simulate(budget, now, split)?) } else { None };
+    Ok(Report {
+        request: req.clone(),
+        tip_block: tip.block,
+        candidate_daa: now,
+        policy_version: policy.version,
+        policy_digest: keyed64(b"MISAKA/capital-preview/v1", &[&borsh::to_vec(policy).map_err(|_| "allocation encoding")?]),
+        current: projection.snapshot(budget, tip.daa_score)?,
+        original,
+        replanned,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tx::TransactionOutpoint;
+    fn h(i: u64) -> Hash64 {
+        Hash64::from_u64_word(i)
+    }
+    fn bond(i: u32) -> PalwBondKeyV2 {
+        PalwBondKeyV2(TransactionOutpoint::new(h(50), i))
+    }
+    fn mirror() -> PalwBondBudgetMirrorV1 {
+        PalwBondBudgetMirrorV1 {
+            from_daa: 0,
+            policy: PalwBondBudgetPolicyV1::unapproved_probe_v1(),
+            allocation: Some((0, palw_model_bond_allocation_estimate_v1())),
+        }
+    }
+    fn owner() -> Request {
+        Request {
+            bond: bond(1),
+            primary: h(1),
+            amount_sompi: 7000,
+            sequence: 1,
+            continuity: (1..=7)
+                .map(|n| Target {
+                    model: h(n),
+                    split_sompi: if n == 1 { 0 } else { 1000 },
+                    reward_sompi: 0,
+                    block_units: 100_000,
+                    user_escrow: false,
+                })
+                .collect(),
+        }
+    }
+    fn setup(m: &PalwBondBudgetMirrorV1) -> PalwBondBudgetStateV1 {
+        let mut b = PalwBondBudgetStateV1::new(0, &m.policy);
+        b.roll_epoch_v3(m.allocation_at(0).unwrap(), 0, 0, |_| (7000, true), &BTreeMap::new(), |_, a| a, &mut vec![]);
+        b
+    }
+    fn project<'a>(m: &'a PalwBondBudgetMirrorV1, req: &'a Request) -> Projection<'a> {
+        Projection {
+            mirror: m,
+            policy: m.allocation_at(0).unwrap(),
+            models: (1..=7).map(h).collect(),
+            verifier: BTreeMap::new(),
+            capital: &|_| (7000, true),
+            authorized: &|_, _| true,
+            request: req,
+        }
+    }
+    #[test]
+    fn exact_room_and_required_accrual() {
+        let w = PalwAllocationWeightV1::from_u64;
+        assert_eq!(room(0, w(3), w(4), 1, 2).shortage, 2);
+        assert_eq!(room(11, w(3), w(4), 1, 2).available, 7);
+        let row = room(11, w(1), w(4), 1, 2);
+        assert_eq!((row.available, row.shortage, row.required_accrual), (1, 1, Some(12)));
+        assert_eq!(row.reason.as_deref(), Some("reserved"));
+        assert_eq!(room(12, w(1), w(4), 1, 2).shortage, 0);
+        assert_eq!(room(u64::MAX, w(0), w(4), 0, 2).required_accrual, None);
+        assert_eq!(room(u64::MAX, w(1), w(4), u64::MAX, 1).required_accrual, None);
+    }
+    #[test]
+    fn one_bond_seven_models_replan_without_future_income() {
+        let m = mirror();
+        let req = owner();
+        let p = project(&m, &req);
+        let b = setup(&m);
+        let before = b.root_parts();
+        let original = p.simulate(&b, 719, req.vector(false).unwrap()).unwrap();
+        let split = p.simulate(&b, 719, req.vector(true).unwrap()).unwrap();
+        assert_eq!(original.first_positive_daa, Some(1440));
+        assert!(original.hold);
+        assert!(!split.hold);
+        let points = &split.observations;
+        assert_eq!(points.iter().map(|s| s.daa).collect::<Vec<_>>(), [719, 720, 1439, 1440, 1441]);
+        assert!(points[2].bootstrap);
+        assert!(!points[3].bootstrap);
+        for r in &points[3].models {
+            assert_eq!(r.capital_sompi, "142");
+            assert_eq!(r.blocks.as_ref().unwrap().available, 142857);
+            assert_eq!(r.reward.as_ref().unwrap().available, 0);
+        }
+        assert_eq!(b.root_parts(), before);
+        let report = Report {
+            request: req.clone(),
+            tip_block: h(99),
+            candidate_daa: 719,
+            policy_version: 3,
+            policy_digest: h(55),
+            current: p.snapshot(&b, 718).unwrap(),
+            original,
+            replanned: Some(split),
+        };
+        let wire = serde_json::to_vec(&report).unwrap();
+        let mut decoded: Report = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(decoded.checked_vector(&req, h(99)).unwrap(), req.vector(true).unwrap());
+        assert!(decoded.checked_vector(&req, h(100)).is_err());
+        decoded.replanned.as_mut().unwrap().assignments[0].1 += 1;
+        assert!(decoded.checked_vector(&req, h(99)).is_err());
+        // At the boundary the tag follows, never precedes, the tick.
+        assert_eq!(p.simulate(&b, 720, req.vector(true).unwrap()).unwrap().promotion_daa, 2160);
+    }
+    #[test]
+    fn earlier_third_party_partial_success_and_reorg() {
+        let m = mirror();
+        let req = owner();
+        let p = project(&m, &req);
+        let mut b = setup(&m);
+        let before = borsh::to_vec(&b).unwrap();
+        let mut j = vec![];
+        b.assign(p.policy, bond(2), &[(h(1), 7000)], 1, 7000, 0, |_| true, &mut j).unwrap();
+        let accepted = borsh::to_vec(&b).unwrap();
+        let project = |b: &PalwBondBudgetStateV1| p.simulate(b, 720, req.vector(true).unwrap()).unwrap();
+        let pending = project(&b);
+        assert_eq!(pending.first_positive_daa, Some(1440));
+        assert_eq!(pending.promotion_daa, 2160);
+        assert!(pending.hold);
+        assert_eq!(pending, project(&borsh::from_slice(&accepted).unwrap()));
+        for reverse in [true, false] {
+            for w in &j {
+                let PalwBudgetWriteV1::Row { table, key, old, new } = w else { panic!("assignment only") };
+                b.apply_row(*table, key, old, new, reverse).unwrap();
+            }
+            assert_eq!(borsh::to_vec(&b).unwrap(), if reverse { before.clone() } else { accepted.clone() });
+            assert_eq!(project(&b).hold, !reverse);
+        }
+    }
+    #[test]
+    fn no_replacement_loss_or_unauthorized_split() {
+        let m = mirror();
+        let mut req = owner();
+        let mut b = setup(&m);
+        b.assign(m.allocation_at(0).unwrap(), bond(1), &[(h(2), 2000)], 1, 7000, 0, |_| true, &mut vec![]).unwrap();
+        let run = |r: &Request| project(&m, r).simulate(&b, 1, r.vector(true).unwrap());
+        assert!(run(&req).is_err());
+        req.sequence = 2;
+        assert!(run(&req).is_err());
+        req.continuity[1].split_sompi = 2000;
+        assert!(req.vector(true).is_err());
+        req.continuity.pop();
+        assert!(run(&req).is_ok());
+        req.continuity.push(req.continuity[0].clone());
+        assert!(req.vector(true).is_err());
+    }
+    #[test]
+    fn reservations_do_not_move_to_new_epoch_or_charge_escrow() {
+        let m = mirror();
+        let mut req = owner();
+        req.continuity.truncate(1);
+        req.continuity[0].reward_sompi = 6;
+        let mut b = setup(&m);
+        let policy = m.allocation_at(0).unwrap();
+        let mut j = vec![];
+        b.assign(policy, bond(2), &[(h(1), 7000)], 1, 7000, 0, |_| true, &mut j).unwrap();
+        b.roll_epoch_v3(policy, 2, 1440, |_| (7000, true), &BTreeMap::new(), |_, a| a, &mut j);
+        b.accrue(11, &mut j);
+        b.reserve_model_reward(&h(1), 7, &mut j);
+        b.reserve_model_blocks_v1(&h(1), 123, &mut j);
+        let before = borsh::to_vec(&b).unwrap();
+        let run = |r: &Request| project(&m, r).simulate(&b, 1441, r.vector(false).unwrap()).unwrap();
+        let case = run(&req);
+        let row = case.observations[0].models.iter().find(|r| r.model == h(1)).unwrap();
+        assert_eq!(row.reward.as_ref().unwrap().shortage, 2);
+        assert_eq!(row.blocks.as_ref().unwrap().reserved, 123);
+        assert!(case.hold);
+        assert!(case.observations.last().unwrap().models.iter().all(|r| r.reward.as_ref().unwrap().reserved == 0));
+        req.continuity[0].user_escrow = true;
+        assert!(!run(&req).hold);
+        assert_eq!(borsh::to_vec(&b).unwrap(), before);
+    }
+}

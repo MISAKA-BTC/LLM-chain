@@ -712,6 +712,30 @@ pub(crate) fn capability_carrier(
     Ok((tx, fee, funding.outpoint))
 }
 
+use kaspa_consensus_core::palw_bond_budget_v1::preflight::{self, Assignment, Report, Request as CapitalRequest};
+
+pub(crate) async fn capital_vector(
+    node: &NodeView,
+    sink: kaspa_consensus_core::Hash64,
+    request: &CapitalRequest,
+) -> Result<Assignment, CliError> {
+    let err = |reason: String| CliError::generic(reason);
+    let key = serde_json::to_string(request).map_err(|e|err(e.to_string()))?;
+    if key.len() > preflight::REQUEST_BYTES { return Err(CliError::generic("capital request too large")); }
+    request.vector(true).map_err(CliError::generic)?;
+    let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+        view: "capital-preflight".into(), key,
+    }).await.map_err(|e|err(e.to_string()))?;
+    if !response.available || !response.found || !node.params.palw_common_admission_active_at(response.now_daa) {
+        return Err(CliError::generic("missing selected common-admission capital projection"));
+    }
+    let report: Report = serde_json::from_str(&response.view_json).map_err(|e|err(e.to_string()))?;
+    if report.candidate_daa != response.now_daa || node.client.get_sink().await.map_err(|e|err(e.to_string()))?.sink != sink {
+        return Err(CliError::generic("capital projection moved before signature"));
+    }
+    report.checked_vector(request, sink).map_err(CliError::generic)
+}
+
 /// Export sequence one only. A later assignment replaces the entire allocation vector.
 pub async fn assign_capital(
     ctx: &Ctx,
@@ -719,6 +743,7 @@ pub async fn assign_capital(
     bond: &str,
     class: &str,
     amount: u64,
+    continuity: Option<&std::path::Path>,
     out: &std::path::Path,
     #[cfg(unix)] review: Option<crate::paid_submission::ReviewedBlock>,
 ) -> CliResult {
@@ -759,18 +784,34 @@ pub async fn assign_capital(
     if !facts.bond_registered_pubkey.eq_ignore_ascii_case(&faster_hex::hex_string(key.public_key())) {
         return Err(CliError::generic("the signing key does not own the selected bond"));
     }
-    let assignments = vec![(class, amount)];
+    let targets = match continuity {
+        Some(path) => {
+            let file = std::fs::File::open(path).map_err(|e|error(e.to_string()))?;
+            let mut bytes = Vec::new();
+            use std::io::Read;
+            file.take(preflight::REQUEST_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e|error(e.to_string()))?;
+            if bytes.len() > preflight::REQUEST_BYTES { return Err(CliError::generic("continuity file too large")); }
+            serde_json::from_slice(&bytes).map_err(|e|error(e.to_string()))?
+        }
+        None => vec![],
+    };
+    let request = CapitalRequest { bond, primary:class, amount_sompi:amount, sequence:1, continuity:targets };
+    let assignments = capital_vector(&node, sink, &request).await?;
     let message = palw_capital_assignment_message_v1(network_domain(&node), &bond, &assignments, 1);
     let signature = key.sign_with_context(message.as_byte_slice(), PALW_CAPITAL_ASSIGNMENT_MLDSA87_CONTEXT_V1).to_vec();
-    let object = PalwConsensusObjectV2::BondCapitalAssignedV1 { bond, assignments, sequence: 1, signature };
+    let object = PalwConsensusObjectV2::BondCapitalAssignedV1 { bond, assignments: assignments.clone(), sequence: 1, signature };
     let bytes = borsh::to_vec(&object).map_err(|e| error(e.to_string()))?;
     crate::paid_submission::persist_new(out, |file| file.write_all(&bytes).map_err(|e| error(e.to_string())))?;
     match ctx.output {
+        OutputFormat::Json if continuity.is_some() => println!("{}", serde_json::json!({
+            "bond": bond_text, "assignments": assignments, "amountSompi": amount, "sequence": 1,
+            "reviewedTip": sink.to_string(), "object": out, "submitted": false
+        })),
         OutputFormat::Json => println!("{}", serde_json::json!({
             "bond": bond_text, "class": class.to_string(), "amountSompi": amount, "sequence": 1,
             "reviewedTip": sink.to_string(), "object": out, "submitted": false
         })),
-        OutputFormat::Human => println!("Signed first assignment of {amount} sompi to {class} at {sink}. Object: {}", out.display()),
+        OutputFormat::Human => println!("Signed first assignment of {amount} sompi {assignments:?} at {sink}. Object: {}", out.display()),
     }
     Ok(())
 }

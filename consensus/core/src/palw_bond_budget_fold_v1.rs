@@ -93,6 +93,39 @@ impl PalwBudgetGrowthV1 {
 }
 
 impl PalwChainStateV2 {
+    /// **ADR-0177 (2026-10-14): claim-bound verifier capital per bond and model** — every live Panel duty's seat exposure, attributed to
+    /// the model its claim reserved against (claims without a budget model count nowhere). A waiting bond, a registration, an AMM /
+    /// Position or an unpaid reward is never here: only collateral a seat has actually bound to a live claim.
+    ///
+    /// **ADR-0177 C5 (user decision 2026-10-15):** only capital with a defined verification liability, hold period and slashable scope
+    /// counts ([`crate::palw_bond_budget_v1::palw_verifier_capital_counted_v1`]): a seat's exposure while its claim is live (not
+    /// terminal). Capital merely bonded for Panel=0 / OPV has no source here and counts 0 until OPV's verifier-liability accounting
+    /// exists ([`crate::palw_bond_budget_v1::PALW_OPV_VERIFIER_LIABILITY_ACCOUNTING_DEFINED_V1`]).
+    pub(crate) fn bond_budget_verifier_capital_v1(&self) -> BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>> {
+        let mut out: BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>> = BTreeMap::new();
+        let Some(budget) = self.bond_budget.as_ref() else { return out };
+        for (claim_id, duty) in self.panel_duties.iter() {
+            let Some((model, _)) = budget.claim_row(claim_id).and_then(|row| row.model) else { continue };
+            let claim_live = self.claims.get(claim_id).is_some_and(|claim| !claim.phase.is_terminal());
+            let counted = crate::palw_bond_budget_v1::palw_verifier_capital_counted_v1(
+                crate::palw_bond_budget_v1::PalwVerifierCapitalSourceV1::PanelSeatExposure {
+                    exposure: duty.seat_exposure,
+                    claim_live,
+                },
+            );
+            if counted == 0 {
+                continue;
+            }
+            let amount = u64::try_from(counted).unwrap_or(u64::MAX);
+            for seat in duty.seats.keys() {
+                let entry = out.entry(*seat).or_default().entry(model).or_default();
+                *entry = entry.saturating_add(amount);
+            }
+        }
+        out
+    }
+
+
     /// UTXO validation and producer preflight use the same first-fence legacy
     /// seeds and clock release as the native fold, before any fee is collected.
     /// Only a dormant budget returns `Ok(None)`.
@@ -2497,7 +2530,7 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
         if !rolled {
             // ADR-0177 as decided 2026-10-14 (a V3 policy): the 30-day average of miner + claim-bound verifier capital.
             let verifier = if policy.average.is_some_and(|a| a.verifier_capital) {
-                builder.bond_budget_verifier_capital_v1()
+                builder.state.bond_budget_verifier_capital_v1()
             } else {
                 BTreeMap::new()
             };
@@ -2623,38 +2656,6 @@ impl TransitionBuilder<'_> {
     /// **RFC-0015 §8.3 (lead default 2026-10-15, pending user review): no Panel-free claim is admitted unbudgeted.** `true` wherever
     /// the network declares the OPV policy (`palw_panel_free_v1`; the processor sets `budget_required` on every such network,
     /// calibration and test-armed worlds included — validate what ships).
-    /// **ADR-0177 (2026-10-14): claim-bound verifier capital per bond and model** — every live Panel duty's seat exposure, attributed to
-    /// the model its claim reserved against (claims without a budget model count nowhere). A waiting bond, a registration, an AMM /
-    /// Position or an unpaid reward is never here: only collateral a seat has actually bound to a live claim.
-    ///
-    /// **ADR-0177 C5 (user decision 2026-10-15):** only capital with a defined verification liability, hold period and slashable scope
-    /// counts ([`crate::palw_bond_budget_v1::palw_verifier_capital_counted_v1`]): a seat's exposure while its claim is live (not
-    /// terminal). Capital merely bonded for Panel=0 / OPV has no source here and counts 0 until OPV's verifier-liability accounting
-    /// exists ([`crate::palw_bond_budget_v1::PALW_OPV_VERIFIER_LIABILITY_ACCOUNTING_DEFINED_V1`]).
-    pub(super) fn bond_budget_verifier_capital_v1(&self) -> BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>> {
-        let mut out: BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>> = BTreeMap::new();
-        let Some(budget) = self.state.bond_budget.as_ref() else { return out };
-        for (claim_id, duty) in self.state.panel_duties.iter() {
-            let Some((model, _)) = budget.claim_row(claim_id).and_then(|row| row.model) else { continue };
-            let claim_live = self.state.claims.get(claim_id).is_some_and(|claim| !claim.phase.is_terminal());
-            let counted = crate::palw_bond_budget_v1::palw_verifier_capital_counted_v1(
-                crate::palw_bond_budget_v1::PalwVerifierCapitalSourceV1::PanelSeatExposure {
-                    exposure: duty.seat_exposure,
-                    claim_live,
-                },
-            );
-            if counted == 0 {
-                continue;
-            }
-            let amount = u64::try_from(counted).unwrap_or(u64::MAX);
-            for seat in duty.seats.keys() {
-                let entry = out.entry(*seat).or_default().entry(model).or_default();
-                *entry = entry.saturating_add(amount);
-            }
-        }
-        out
-    }
-
     /// **A V2 claim's liability collateral for the budget** (PESG §6 `K`): `claim.reserved` (its weight term) below
     /// `palw_bond_formula_v2`; past it the formula's whole decomposed reservation — weight + right + collectable-loss top-up +
     /// court/DA/retention + a free prompt's priced receipt rights ([`crate::palw_state_v2::palw_claim_bond_reservation_v1`], the V2
