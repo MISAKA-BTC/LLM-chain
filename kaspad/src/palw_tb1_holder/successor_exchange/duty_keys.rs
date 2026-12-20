@@ -126,6 +126,10 @@ impl Worker {
         (self.id(), self.terms.initial_assignment, self.terms.initial_authority)
     }
     pub(super) fn isolated_generation(&self) -> bool { self.terms.version == 4 }
+    pub(super) fn endpoint_id(&self) -> Hash64 { common_keys::channel_commitment(&self.keys[1]) }
+    pub(super) fn matches_operational_keys(&self, key: &[u8], channels: &[Hash64; 3]) -> bool {
+        self.keys[1].as_slice() == key && &self.terms.channels == channels
+    }
     pub(super) fn uses_v7_fee_pools(&self) -> bool { self.terms.version == 2 }
     pub(super) fn original_binding(&self) -> bool { self.terms.version == 2 || self.staged_duty() }
     fn name(&self, index: usize, suffix: &str) -> String { format!("resident-duty-key-{}-{index}.{suffix}", self.id) }
@@ -251,7 +255,7 @@ impl Worker {
         Ok(seat)
     }
     pub(super) fn incoming_epoch_start(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
-        epoch: &CommonVssEpoch, daa: u64) -> io::Result<Option<Vec<u8>>> {
+        epoch: &CommonVssEpoch, daa: u64) -> io::Result<Option<(usize, u16, Vec<u8>)>> {
         use kaspa_consensus_core::palw_tb1::common_role::handover;
         handover_votes::current(native, tip, import)?;
         self.time(daa, false)?;
@@ -271,35 +275,47 @@ impl Worker {
         let mut checked = None;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if checked.is_some() || state.last_point().is_none_or(|p| p.block != tip)
-                || state.tb1_cohort_authority(epoch.assignment)? != Some(parent) {
+                || state.tb1_cohort_authority(epoch.assignment)? != Some(parent)
+                || CommonVssEpoch::from_state(state)?.is_none_or(|current| current.assignment != epoch.assignment
+                    || current.authority_id != Some(parent) || current.activated_at != epoch.activated_at) {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             let [next, authority, _] = state.tb1_cohort_successor(parent)?.ok_or(io::ErrorKind::WouldBlock)?;
+            let selected = state.tb1_common_role_assignment(round)?.ok_or(io::ErrorKind::WouldBlock)?;
             if state.tb1_cohort_authority(next)? != Some(authority)
-                || state.tb1_common_role_assignment(round)?.is_none_or(|a| a.round != round || a.freeze != next) {
+                || selected.round != round || selected.freeze != next {
                 return Err(invalid("incoming activation lost its certified parent or ROLE selection"));
             }
-            let generation = self.permitted_generation(state, next)?;
+            checked = Some(None);
+            let Some(generation) = self.permitted_generation(state, next)? else { return Ok(()); };
             let mut bindings = Vec::with_capacity(4);
-            for i in 0..4 {
-                bindings.push(state.tb1_common_duty_keys(next, i)?.ok_or(io::ErrorKind::WouldBlock)?);
+            for (i, elected) in selected.seats.iter().enumerate() {
+                let binding = state.tb1_common_duty_keys(next, i as u8)?.ok_or(io::ErrorKind::WouldBlock)?;
+                if binding.operator != elected.operator || binding.bond != elected.bond {
+                    return Err(invalid("incoming key differs from the selected operator or Bond"));
+                }
+                bindings.push(binding);
             }
-            checked = Some(false);
-            let Some(seat) = self.incoming_seat(generation, next, &bindings)? else { return Ok(()); };
+            let Some(seat) = self.incoming_seat(Some(generation), next, &bindings)? else { return Ok(()); };
             self.check_duty(state, next, seat, daa)?;
-            checked = Some(state.tb1_mining_duty_backed(next, seat, daa,
-                |p| native.get_virtual_utxo_entry(*p).map(|u| u.amount)).map_err(invalid)?);
+            if state.tb1_mining_duty_backed(next, seat, daa,
+                |p| native.get_virtual_utxo_entry(*p).map(|u| u.amount)).map_err(invalid)? {
+                checked = Some(Some((seat, generation)));
+            }
             Ok(())
         })?;
         handover_votes::current(native, tip, import)?;
         if native.get_virtual_daa_score() != daa { return Err(io::ErrorKind::WouldBlock.into()); }
-        Ok(checked.ok_or(io::ErrorKind::WouldBlock)?.then_some(packet))
+        Ok(checked.ok_or(io::ErrorKind::WouldBlock)?.map(|(seat, generation)| (seat, generation, packet)))
     }
     pub(super) fn current_generation(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
         epoch: &CommonVssEpoch) -> io::Result<Option<u16>> {
         handover_votes::current(native, tip, import)?;
         self.time(native.get_virtual_daa_score(), false)?;
         let Some(seat) = epoch.keys.iter().position(|k| k == &self.keys[1]) else { return Ok(None); };
+        if !self.matches_operational_keys(&epoch.keys[seat], &epoch.channels[seat]) {
+            return Err(invalid("current ROLE channels differ from authorized custody"));
+        }
         let mut permitted = None;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if permitted.is_some() { return Err(invalid("duplicate native role publication source")); }
@@ -320,11 +336,18 @@ impl Worker {
         let mut called = false;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if called { return Err(invalid("duplicate duty key source")); } called = true;
+            if state.last_point().is_none_or(|point| point.block != tip) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             let Some(epoch) = CommonVssEpoch::from_state(state)? else { return Ok(()); };
             let Some(generation) = self.permitted_generation(state, epoch.assignment)? else { return Ok(()); };
             if generation >= self.terms.maximum_successor_generations { return Ok(()); }
             let Some(parent_authority) = epoch.authority_id else { return Ok(()); };
-            let Some(selected) = state.tb1_common_role_assignment(epoch.round_ref(RecoveryPurpose::Role))? else { return Ok(()); };
+            let round = epoch.round_ref(RecoveryPurpose::Role);
+            let Some(selected) = state.tb1_common_role_assignment(round)? else { return Ok(()); };
+            if selected.round != round || state.tb1_cohort_authority(epoch.assignment)? != Some(parent_authority) {
+                return Err(invalid("successor selection differs from its active ROLE authority"));
+            }
             let assignment = selected.freeze;
             let seats: Vec<_> = selected.seats.iter().enumerate().filter(|(_, s)|
                 state.bond(&s.bond).is_some_and(|b| b.operator_id == s.operator && b.pubkey.as_slice() == self.keys[0]))
@@ -333,10 +356,17 @@ impl Worker {
             if seats.len() != 1 { return Err(invalid("one local owner cannot bind multiple selected ROLE seats")); }
             let seat = seats[0];
             if let Some(binding) = state.tb1_common_duty_keys(assignment, seat as u8)? {
-                if binding.signing_key != self.keys[1] || binding.channels != self.terms.channels {
+                if binding.assignment != assignment || usize::from(binding.seat) != seat
+                    || binding.operator != selected.seats[seat].operator || binding.bond != selected.seats[seat].bond
+                    || !self.matches_operational_keys(&binding.signing_key, &binding.channels) {
                     return Err(invalid("native successor already bound different authorized keys"));
                 }
                 return Ok(());
+            }
+            // A predecessor certificate commits to all four keys. If this seat
+            // appears unbound, never repair the discrepancy by signing again.
+            if state.tb1_cohort_successor(parent_authority)?.is_some() {
+                return Err(invalid("certified ROLE successor lacks its expected key binding"));
             }
             if let Some((index, old)) = self.intents.iter().enumerate().find(|(_, i)| i.parent_authority == parent_authority) {
                 if old.assignment != assignment || old.seat != seat as u8 || old.parent_assignment != epoch.assignment
@@ -407,10 +437,17 @@ impl Worker {
         { return Err(io::ErrorKind::WouldBlock.into()); }
         let selected = state.tb1_common_role_assignment(epoch.round_ref(RecoveryPurpose::Role))?
             .ok_or(io::ErrorKind::WouldBlock)?;
-        if selected.freeze != intent.assignment { return Err(io::ErrorKind::WouldBlock.into()); }
+        if selected.freeze != intent.assignment || selected.round != epoch.round_ref(RecoveryPurpose::Role) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let elected = &selected.seats[usize::from(intent.seat)];
+        if state.bond(&elected.bond).is_none_or(|b| b.operator_id != elected.operator || b.pubkey.as_slice() != self.keys[0]) {
+            return Err(invalid("native ROLE selection lost the authorized owner"));
+        }
         if self.staged_duty() {
             let generation = self.permitted_generation(state, epoch.assignment)?.and_then(|g| g.checked_add(1));
-            if generation != Some(intent.generation) || state.tb1_common_duty_keys(intent.assignment, intent.seat)?.is_some() {
+            if generation != Some(intent.generation) || state.tb1_cohort_successor(intent.parent_authority)?.is_some()
+                || state.tb1_common_duty_keys(intent.assignment, intent.seat)?.is_some() {
                 return Err(invalid("staged duty intent no longer matches an unbound authorized generation"));
             }
         }
