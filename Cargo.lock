@@ -5269,11 +5269,13 @@ dependencies = [
  "kaspa-wasm-core",
  "kaspa-wrpc-client",
  "kaspa-wrpc-wasm",
+ "misaka-pq-auth",
  "num",
  "wasm-bindgen",
  "workflow-core",
  "workflow-log",
  "workflow-wasm",
+ "zeroize",
 ]
 
 [[package]]
