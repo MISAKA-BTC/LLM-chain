@@ -506,6 +506,14 @@ class PremineTest(TestCase):
             return h.reconcile_initial_rewards(self.wire, self.profile, self.rows, current, dict(recovery=receipt),
                                                dict(recovery=child), seats, held, recovery_cap=554025, binding_cap=652062)
         self.assertEqual(check()['indexedSompi'], 10**18-55402)
+        with patch.dict(reward['utxoEntry'], blockDaaScore=143):
+            with self.assertRaises(ValueError):
+                check()
+            with patch.dict(receipt, rewardAcceptingDaa=143):
+                self.assertEqual(check()['indexedSompi'], 10**18-55402)
+        with patch.dict(receipt, rewardAcceptingDaa=141), patch.dict(reward['utxoEntry'], blockDaaScore=141):
+            with self.assertRaises(ValueError):
+                check()
         for obj, changes in [(data, dict(isChainBlock=False)), (data, dict(selectedParentHash='05'*64)),
                              (data, dict(transactionIds=['06'*64])), (cb, dict(outputs=cb['outputs']*2)),
                              (reward['utxoEntry'], dict(amount=498622)), (child['header'], dict(daaScore=141))]:

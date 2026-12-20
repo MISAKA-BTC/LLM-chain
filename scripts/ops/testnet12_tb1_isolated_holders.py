@@ -557,8 +557,12 @@ def reconcile_initial_rewards(manifest, installed, original, current, receipts, 
         payment = txs[0]['outputs'][0]
         fee = totals['feesSompi'][action]
         amount = fee-fee//10
-        expected = dict(amount=amount, scriptPublicKey=treasury, isCoinbase=True,
-                        blockDaaScore=receipts[action]['acceptingDaa'])
+        # The child's coinbase enters the UTXO set at the next acceptance
+        # point. Supply its independently pinned accepting header or virtual DAA.
+        carrier_daa = tb.uint(receipts[action]['acceptingDaa'])
+        reward_daa = tb.uint(receipts[action].get('rewardAcceptingDaa', carrier_daa))
+        require(reward_daa >= carrier_daa, 'coinbase acceptance precedes the carrier')
+        expected = dict(amount=amount, scriptPublicKey=treasury, isCoinbase=True, blockDaaScore=reward_daa)
         matches = [r for r in current if r['outpoint']['transactionId'] == txid]
         require(len(matches) == 1 and tb.uint(matches[0]['outpoint']['index'], 32) == 0
                 and isolated.canonical(matches[0]['utxoEntry']) == isolated.canonical(expected)
