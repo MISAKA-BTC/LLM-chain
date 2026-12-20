@@ -11,18 +11,18 @@
     "S6": "pending"
   },
   "public": {
-    "observedAt": "2026-12-20T20:03:15+09:00",
-    "comparisonSha256": "10a8afe70aadd3d3bf6a159ebac470ca9e9c9a6e8e39a6c80487520cfdc9a5c1",
+    "observedAt": "2026-12-20T20:13:07+09:00",
+    "comparisonSha256": "60ea624f2d65a355a4103949e932e0702184bb784f2dbbfef628d962e8920b81",
     "matchingPeers": 4,
     "point": {
-      "block": "399adf9bb8bb1600f72c2816811b1316e347c6a49225e3b454bcc0b44b15963e06df1c0ec2a81a8105dab903b66138330595e3fe9ebca06d72be26d03b60d705",
-      "parent": "1910599e3c3c0898d7de9b939460f882b808f55013165de35828acebd2dfb90039dae2e9816044781fa11d88a8c9731fc73ce3e8e9c619ba560641ecee77a37f",
-      "daa": 33037,
-      "blue": 132873,
-      "palwCommitment": "75426bc7ecbec2e0412961ea271f0e430d7287b833e5a8145361844f5e57ca3caf8414a892d0b39677aa38b132d5613ce25b7d53a5e4b9265c91a42893526184",
-      "utxoCommitment": "93e183ef3b09dbaab2ed17334dd3eb7443648f5a28b7eb5ea3b64abaed1a2ba7274894b27ddd2e8096e8ecbdfcfecaefa5688c8e494d9bdb7d4c308f1c3f652c",
-      "virtualDaa": 33037,
-      "nowDaa": 33038
+      "block": "1ed8c42a9ccd8e35ea8409c5a634c63dbb6eac4e1f6ac7c8408844ae0cbf5327d80ec0a8cb69d590f325f208f41ddefee868c7543175490527a729e42db25b37",
+      "parent": "a63edf8029fdde04cbd302eb2a384675cca1d383119b371f2b76821b75b372dd2fe642781da4efc638dd50c5cbe9a0678b95d19091228379d74cfc85a3978bce",
+      "daa": 33041,
+      "blue": 132881,
+      "palwCommitment": "09337c7d91f9428988d9d184d8fb643f1e116ab9913fde716c0fd6a0f68a6fc5d8df75f5e503928a1dff0b8f91969454a1c8d04e8516f31d5f9a57629b353a3a",
+      "utxoCommitment": "7bdf8fec7f67deb2a81fe46c37985b539ae38fe52370c676cc4e24bd0c59dff91719c3dab11205ef3c7323406876cce1a9ce14c27974b97065fb521020293191",
+      "virtualDaa": 33041,
+      "nowDaa": 33042
     },
     "initialRecovery": "absent",
     "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
@@ -90,6 +90,20 @@
     "continuationPoliciesVerified": 0,
     "nativeAdmissionConfirmed": false,
     "unattendedGenerationsVerified": 0,
-    "seventhPreparationVerified": false
+    "seventhPreparationVerified": false,
+    "previewSource": "942bf1834b645dda1d659c9380700d659920f101",
+    "pythonPassed": 225,
+    "regressionSha256": "7354846bda642da850973a32ca6825620ca5fa9b787f27d2299deda64e65d3b1",
+    "dutyHorizon": 6,
+    "dutyInspectionSha256": "d4cd6af952237ea07ac7976acf92a9c0f15def88bfc236e2f616025c9bff0326",
+    "bootstrapBlue": 84,
+    "initialOutputs": 17,
+    "selectedPreSplit": "c5c376a5dd667ec2811033f35d01d76bd9ad4401cbf9b14e1eef16fff1f83ee8c77c234f0b790b2b116e181982bff6b67b1acff0ab2867495cae3aecbf0c3bb5",
+    "bootstrapSha256": "d98f7809cd284aff587f2e422daa0aebe1db440b6f1de883ece4de0d798c2426",
+    "postSplitBlue": 92,
+    "selectedPostSplit": "f389c5655b5f800467be06247e1b019becf186592b45cc40b34b858a926adbf9e0f60a143ebb372e3a5379a81ce1d4de6362618aed412ca9b33a0cddfe128402",
+    "initialSelfSplits": 4,
+    "splitReceiptSha256": "384d72eb48f38c7c448b230ad7aa8c1c9e95d55d3aa85c4bf68c1f41646ac3bc",
+    "splitReadSha256": "0e42c8e7d7cbbaa184a46760adf91da3b2d75df6c22f562ee8feb87dbadf8d4e"
   }
 }

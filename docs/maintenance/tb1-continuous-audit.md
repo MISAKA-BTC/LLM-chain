@@ -27,6 +27,12 @@ PYTHONPATH=scripts/ops:scripts/drills python3 -B -m unittest test_testnet12_tb1_
 JSONから未申告の介入や偽造を排除することもできない。運転原本、ネイティブ署名検証、実際の監視記録、保存された台帳と照合して判定する。
 回帰の合成データ、旧会期の集計、自己申告の成功フラグだけで無人合格や公開判断をしない。
 
+## 初回復旧前の照合
+
+隔離用 `testnet12_tb1_continuous_setup.py verify-duty` は、`prepare-duty` と同じ計画と実行物を指定して、全8候補の署名済み鍵委任、保管設定、ROLE原本、通信先を再照合する。支払原資の分割確認前に実行できる。`allSignaturesVerified` はこの段階では偽のままにする。
+
+初回の4席は計画の `proposal.seats` を使う。隔離用の `testnet12_tb1_continuous_setup.review_initial` は全候補を検査した後、選択枝の分割履歴と4台の観測を検査する。計画で指定した `successors` を使い、一席でも署名範囲が異なれば中止する。鍵登録の釣銭を使う候補は、元の支払いと選択受理を確認してから分割し、費用委任と継続委任を設定する。通常稼働の判定には `verify` と選択枝の証跡が必要。
+
 ## 索引 v1
 
 下記のフィールドを同一会期で揃える。収集機構はこの検査器に含まれない。

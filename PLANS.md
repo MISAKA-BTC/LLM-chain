@@ -5280,3 +5280,5 @@ arm64 10 CPU 32 GiB、既存上限。事前固定した局所比較は逐次と�
 ### 2026-12-20 公開Testnet12のSmolLM2有償Finalまで
 
 [6セッションの実施順・中断時の復元条件・合格証跡](docs/maintenance/testnet12-final-sessions.md) と [観測記録](docs/maintenance/testnet12-final-checkpoint.json)。S1は `8e6580f3fc` の隔離用MacノードとCLIで回帰・版照合済み。S2の8候補の役務鍵委任は隔離環境内で検証。費用・継続委任、6世代無人と第7準備、復元、実受理は未合格。20:03 JSTに公開4台の選択DAA 33,037、Blue 132,873、配賦境界33,520、初回復旧未使用を確認。新しいFenceの基準はS3で再取得する。
+
+S2の事前照合は `942bf1834b` のPython版。実CLIで8候補のv4署名・ROLE・保管・通信設定を確認。実装差分はPythonのみで、隔離実行物は `8e6580f3fc` を再利用。20:13の公開4台はDAA 33,041、Blue 132,881。保存領域の警告を受け、12月16日の未使用テスト実行物4本（misaka_cli、misaka、kaspa_rpc_service、kaspa_wallet_core）を生成記録・使用状況照合後に整理。論理550,839,328 B、直前の実空き24,405,336,064 B、直後24,525,668,352 B。12 GiBの停止基準を維持。
