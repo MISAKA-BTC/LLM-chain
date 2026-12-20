@@ -985,13 +985,18 @@ mod tests {
             }).collect(),
             follow_on: follow_on.then(|| follow_on::Goal {
                 original: "retained-original.json".into(), claim: Hash64::from_u64_word(2),
-                until_daa: 1000, require_exec_credit: false, funding_limits_sompi: None,
+                until_daa: 1000, require_exec_credit: false, funding_limits_sompi: None, pipeline_version: None,
             }),
         };
         // Exercise the real follow-on branch with otherwise valid public
         // prerequisites. Omitting the goal selects the legacy 4096-job bound.
         let mut bounded = series(2, true);
+        bounded.follow_on.as_mut().unwrap().pipeline_version = Some(1);
+        assert!(bounded.validate(true).is_err());
         bounded.follow_on.as_mut().unwrap().funding_limits_sompi = Some(vec![100, 200]);
+        bounded.follow_on.as_mut().unwrap().pipeline_version = Some(2);
+        assert!(bounded.validate(true).is_err());
+        bounded.follow_on.as_mut().unwrap().pipeline_version = Some(1);
         bounded.validate(true).unwrap();
         for invalid in [vec![100], vec![0, 200], vec![1, u64::MAX]] {
             bounded.follow_on.as_mut().unwrap().funding_limits_sompi = Some(invalid);

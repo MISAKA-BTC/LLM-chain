@@ -241,6 +241,10 @@ def series_selectors(series, jobs, outbox):
     entries = jobs['assignments']
     require(isinstance(entries, list) and entries, 'expected a nonempty miner series')
     goal = jobs.get('follow_on')
+    if isinstance(goal, dict) and goal.get('pipeline_version') is not None:
+        require(type(goal['pipeline_version']) is int and goal['pipeline_version'] == 1
+                and goal.get('funding_limits_sompi') is not None,
+                'independent job pipeline requires version 1 and explicit funding limits per job')
     if isinstance(goal, dict) and goal.get('funding_limits_sompi') is not None:
         limits = goal['funding_limits_sompi']
         require(isinstance(limits, list) and len(limits) == len(entries)

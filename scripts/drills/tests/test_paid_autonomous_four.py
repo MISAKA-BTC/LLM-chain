@@ -270,6 +270,20 @@ class PaidFourFixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'another series'):
             self.prepare()
 
+    def test_pipeline_requires_explicit_job_limits_and_known_version(self):
+        doc = self.relative_series(['4'*128, dict(successor_of_job=0)])
+        goal = doc['follow_on']
+        series = self.root / 'series'
+        goal['pipeline_version'] = 1
+        with self.assertRaises(ValueError):
+            launch.series_selectors(series, doc, self.root)
+        goal['funding_limits_sompi'] = [100, 200]
+        self.assertEqual(len(launch.series_selectors(series, doc, self.root)), 2)
+        for invalid in (0, True, 2, '1'):
+            goal['pipeline_version'] = invalid
+            with self.assertRaises(ValueError):
+                launch.series_selectors(series, doc, self.root)
+
     def test_owner_limits_follow_original_manifest_slots(self):
         doc = self.relative_series(['4' * 128, dict(successor_of_job=0)])
         doc['follow_on']['funding_limits_sompi'] = [100, 200]

@@ -213,19 +213,26 @@ async fn spendable_fee_input(node: &wallet::NodeView, funding: &Path) -> Result<
 }
 
 async fn check_spendable_fee_input(node: &wallet::NodeView, input: &misaka_cli::paid_hex64::Funding) -> CliResult {
+    match fee_input_hold(node, input).await? {
+        Some(reason) => Err(error(reason)),
+        None => Ok(()),
+    }
+}
+
+async fn fee_input_hold(node: &wallet::NodeView, input: &misaka_cli::paid_hex64::Funding) -> Result<Option<&'static str>, CliError> {
     let address = kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)?;
     let available = wallet::page_all(node, &address).await?;
     if !available.iter().any(|u| u.selectable() && u.outpoint == input.point && u.amount == input.output.value
         && u.entry.script_public_key == input.output.script_public_key && u.entry.block_daa_score == input.accepting_daa) {
-        return Err(error("fee input differs from a spendable wallet output"));
+        return Ok(Some("fee input differs from a spendable wallet output"));
     }
     let pending = node.client.get_mempool_entries_by_addresses(vec![address], true, false).await.map_err(error)?;
     let point = kaspa_rpc_core::RpcTransactionOutpoint::from(input.point);
     if pending.iter().flat_map(|group| group.sending.iter().chain(&group.receiving))
         .any(|entry| entry.transaction.inputs.iter().any(|tx_input| tx_input.previous_outpoint == point)) {
-        return Err(error("fee input already spent by a pending transaction"));
+        return Ok(Some("fee input already spent by a pending transaction"));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Authenticate the pinned state and ensure its committing header is still selected.
@@ -2075,13 +2082,14 @@ async fn mine_authorized_assignment(
     if registration_output == original_output { return Err(error("registration and Original require distinct packet paths")); }
     let MinerInputs { registration_bytes, miner_bytes, signer_bytes, intent, miner, mut signers, route } = inputs;
     let shared_exec = route.shared();
-    let node = wallet::connect(ctx).await?;
+    let mut node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
     if series.as_ref().is_some_and(|(id, _, _)| *id != node.params.genesis.hash) { return Err(error("miner series genesis mismatch")); }
     let checkpoint = match series.as_ref().and_then(|(_, _, checkpoint)| *checkpoint) {
         Some(pin) => Some(pin.open(&node).await?),
         None => None,
     };
+    let ordinary_series = series.is_some() && guard.is_none();
     let mut series = series;
     let mut model = None;
     let mut poll_ms = 500;
@@ -2250,6 +2258,32 @@ async fn mine_authorized_assignment(
             anchor.check(&node).await?;
             if worker_sink(&node).await? != tip { continue; }
         }
+        // A series can remain connected across many maturity boundaries.
+        // exec_candidate verified the synchronized virtual DAA and parent set.
+        node.virtual_daa = daa;
+        if ordinary_series && reserved_parent.is_none() {
+            let fees: Vec<_> = follow_on::authorized_fees(&intent, &miner, signer_bytes.as_deref())?
+                .into_iter().map(|(_, fee)| fee).collect();
+            misaka_cli::paid_hex64::check_fee_inputs(&view.state, &fees).map_err(error)?;
+            let mut held = false;
+            for fee in &fees {
+                if let Some(reason) = fee_input_hold(&node, fee).await? {
+                    println!("{}", serde_json::json!({"outcome":"job_funding_pending","assignment":assignment,
+                        "point":fee.point,"sink":tip,"candidateDaa":daa,"reason":reason,
+                        "resumeCondition":"same approved input selectable on the synchronized parent",
+                        "newSignatures":0}));
+                    held = true;
+                    break;
+                }
+            }
+            if worker_view(&node).await? != observed { continue; }
+            if held {
+                // A mempool reservation may clear at an unchanged parent.
+                last_view = None;
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                continue;
+            }
+        }
         let accepted_clock = std::time::Instant::now();
         eprintln!("EXEC candidate parent={tip} blue={blue} daa={daa} after {} ms", started.elapsed().as_millis());
         let (_, snapshot) = prepared.take().ok_or_else(|| error("missing PREPARED ledger"))?;
@@ -2287,10 +2321,15 @@ async fn mine_authorized_assignment(
             };
             match guard.before_sign(&node, &view, &head, assignment, &unsigned).await? {
                 follow_on::Decision::Stop => return Ok(()),
-                follow_on::Decision::Wait => continue,
+                follow_on::Decision::Wait => {
+                    // Wallet reservations can clear without a new DAG tip.
+                    last_view = None;
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    continue;
+                }
                 follow_on::Decision::Admit => {}
             }
-            if worker_sink(&node).await? != tip { continue; }
+            if worker_view(&node).await? != observed { continue; }
         }
         miner.check_supplier_sequence(&node.params, &view.state, daa).map_err(error)?;
         if let Some(ref mut group) = signers { panel_directions::check_sessions(group)?; }

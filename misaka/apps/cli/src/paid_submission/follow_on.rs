@@ -39,10 +39,19 @@ pub(super) struct Goal {
     /// Optional tighter local caps. Existing exact input grants remain mandatory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub funding_limits_sompi: Option<Vec<u64>>,
+    /// Version 1 authorizes overlap of selected, still unconfirmed follow-on
+    /// Originals. An old manifest never acquires additional spending authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline_version: Option<u8>,
 }
 
 impl Goal {
     pub(super) fn funding_total(&self, jobs: usize) -> Result<Option<u64>, CliError> {
+        if let Some(version) = self.pipeline_version {
+            if version != 1 || self.funding_limits_sompi.is_none() {
+                return Err(error("independent job pipeline requires version 1 and explicit funding limits per job"));
+            }
+        }
         limits::total(self.funding_limits_sompi.as_deref(), jobs).map_err(error)
     }
 }
@@ -116,16 +125,24 @@ pub(super) fn fee_description(purpose: &str, fee: &Funding) -> Value {
 /// Parse only already validated public request fields. This deliberately does
 /// not recurse through paths: a payer/owner/signer seed must never be read.
 pub(super) fn public_fees(inputs: &MinerInputs) -> Result<Vec<(String,Funding)>,CliError> {
-    let mut fees:Vec<_> = inputs.intent.fee_authorizations().into_iter().enumerate()
+    authorized_fees(&inputs.intent, &inputs.miner, inputs.signer_bytes.as_deref())
+}
+
+pub(super) fn authorized_fees(
+    intent: &misaka_cli::paid_registration::RegistrationIntent,
+    miner: &misaka_cli::paid_hex64::MinerAuthorization,
+    signer_bytes: Option<&[u8]>,
+) -> Result<Vec<(String,Funding)>,CliError> {
+    let mut fees:Vec<_> = intent.fee_authorizations().into_iter().enumerate()
         .map(|(i,f)|(format!("registration-{i}"),f.clone())).collect();
-    let miner = inputs.miner.public_funding().map_err(error)?;
+    let miner = miner.public_funding().map_err(error)?;
     for (i, fee) in miner.carriers.iter().enumerate() {
         fees.push((format!("miner-{i}"), fee.clone()));
     }
     if let Some(publication) = miner.publication {
         fees.push(("supplier-publication".into(), publication.clone()));
     }
-    if let Some(bytes)=&inputs.signer_bytes {
+    if let Some(bytes)=signer_bytes {
         let signers:Vec<Value>=serde_json::from_slice(bytes).map_err(error)?;
         for (i,signer) in signers.iter().enumerate() {
             let path:PathBuf=serde_json::from_value(signer["funding"].clone()).map_err(error)?;
@@ -200,7 +217,7 @@ impl SeriesFunding {
         Ok(spent)
     }
 
-    fn independent(&self, state:&PalwChainStateV2, claim:Hash64) -> CliResult {
+    fn independent(&self, state:&PalwChainStateV2, claim:Hash64) -> Result<HashSet<TransactionOutpoint>, CliError> {
         let custody = state.moe3_deferred_custody_view(claim).map_err(error)?
             .ok_or_else(|| error("follow-on custody is not selected"))?;
         let spent = self.inventory()?;
@@ -209,19 +226,66 @@ impl SeriesFunding {
             || spent.iter().any(|p| state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(*p)).is_some()) {
             return Err(error("follow-on needs independent inputs outside award custody and registered bonds"));
         }
-        Ok(())
+        Ok(spent)
     }
 
-    // Count a pending Original only for scheduling. A retained packet cannot
-    // increment Work, advance a frontier, or bypass a native maturity receipt.
-    fn pending(&self, index:usize, genesis:Hash64, state:&PalwChainStateV2) -> Result<Option<Hash64>,CliError> {
+    // Never promote a retained packet to Work or use it to release custody.
+    // Only the selected branch can charge the prior job to the native ledger.
+    async fn pipeline(&self, index: usize, target: &Target, node: &wallet::NodeView,
+        state: &PalwChainStateV2) -> Result<Pipeline, CliError> {
+        let mut pipeline = Pipeline::default();
+        let spent = self.independent(state, target.goal.claim)?;
+        pipeline.claims.insert(target.reference.claim);
+        pipeline.reservations.insert(target.reference.reservation);
         for path in self.originals.iter().take(index) {
             let Some(stage) = signing_journal::read::<SignedStage>(path,64<<20)? else { continue };
-            if stage.genesis != genesis {return Err(error("prior follow-on Original belongs to a different genesis"));}
+            if stage.genesis != target.genesis {return Err(error("prior follow-on Original belongs to a different genesis"));}
             let group = stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>,_>>().map_err(error)?;
             let job = Moe2AwardReference::from_transactions(&group).map_err(|why|error(why.reason()))?;
-            if !state.moe3_follow_on_resolved(job.claim).map_err(error)? {return Ok(Some(job.claim));}
+            if let Some(custody) = state.moe3_deferred_custody_view(job.claim).map_err(error)? {
+                if spent.contains(&custody.original_funding)
+                    || custody.remainder.is_some_and(|(point,_)| spent.contains(&point)) {
+                    return Err(error("series funding overlaps an earlier job's deferred award custody"));
+                }
+            }
+            let resolved = state.moe3_follow_on_resolved(job.claim).map_err(error)?;
+            let selected = state.qf1_original_receipt(job.claim);
+            let booked = state.winner_work_material_bytes(job.reservation);
+            if let Some(reason) = pipeline.hold(&job, target.goal.pipeline_version, resolved, selected.is_some(), booked)? {
+                pipeline.wait = Some((job.claim,reason));
+                break;
+            }
+            if !resolved {
+                let (block,_) = selected.ok_or_else(||error("missing selected pipeline Original"))?;
+                let body = super::qf1_source_body(node,state,block).await?;
+                if !super::contains_signed_group(&body.transactions,&group) {
+                    return Err(error("prior pipeline Original differs from selected signed bytes"));
+                }
+            }
         }
+        Ok(pipeline)
+    }
+}
+
+#[derive(Default)]
+struct Pipeline {
+    claims: HashSet<Hash64>,
+    reservations: HashSet<Hash64>,
+    pending: Vec<Hash64>,
+    wait: Option<(Hash64, &'static str)>,
+}
+
+impl Pipeline {
+    fn hold(&mut self, job: &Moe2AwardReference, version: Option<u8>, resolved: bool,
+        selected: bool, booked: Option<u64>) -> Result<Option<&'static str>,CliError> {
+        if !self.claims.insert(job.claim) || !self.reservations.insert(job.reservation) {
+            return Err(error("repeated Claim or EXEC reservation in follow-on series"));
+        }
+        if !selected { return Ok(Some("selected-original-reconciliation")); }
+        if resolved { return Ok(None); }
+        if version != Some(1) { return Ok(Some("selected certification or terminal failure")); }
+        if booked.unwrap_or_default() == 0 { return Ok(Some("selected-work-material-reservation")); }
+        self.pending.push(job.claim);
         Ok(None)
     }
 }
@@ -443,10 +507,10 @@ impl JobGuard {
             return Ok(target.decision);
         }
         let funding=self.series_funding.as_ref().ok_or_else(||error("missing follow-on funding inventory"))?;
-        funding.independent(&view.state,self.target.goal.claim)?;
-        if let Some(claim)=funding.pending(self.index,self.target.genesis,&view.state)? {
+        let pipeline = funding.pipeline(self.index, &self.target, node, &view.state).await?;
+        if let Some((claim,reason)) = pipeline.wait {
             println!("{}",json!({"outcome":"follow_on_in_flight","job":self.index,"pendingClaim":claim,
-                "selectedParent":view.parent,"newSignatureAllowed":false,"resumeCondition":"selected certification or terminal failure"}));
+                "selectedParent":view.parent,"newSignatureAllowed":false,"resumeCondition":reason}));
             return Ok(Decision::Wait);
         }
         // A committing header exposes its parent's state. If the current
@@ -474,7 +538,8 @@ impl JobGuard {
         }
         let (ready,prerequisites)=self.prerequisites(node,view,head,assignment,false).await?;
         println!("{}",json!({"outcome":"follow_on_preflight","job":self.index,"target":target.report,
-            "prerequisites":prerequisites,"newSignatureAllowed":target.decision==Decision::Admit && ready,
+            "prerequisites":prerequisites,"pipelineVersion":self.target.goal.pipeline_version,
+            "pendingOriginals":pipeline.pending,"newSignatureAllowed":target.decision==Decision::Admit && ready,
             "capacityAuthority":"actual-native-registration-quote","signatureCount":0,"privateKeyReads":0}));
         Ok(if target.decision!=Decision::Admit {target.decision}else if ready {Decision::Admit}else{Decision::Wait})
     }
@@ -503,7 +568,14 @@ impl JobGuard {
         }
         let fees=public_fees(&inputs)?;
         misaka_cli::paid_hex64::check_fee_inputs(&view.state,&fees.iter().map(|(_,f)|f.clone()).collect::<Vec<_>>()).map_err(error)?;
-        for (_,fee) in fees {super::check_spendable_fee_input(node,&fee).await?;}
+        for (_,fee) in fees {
+            if let Some(reason) = super::fee_input_hold(node,&fee).await? {
+                println!("{}",json!({"outcome":"follow_on_funding_pending","job":self.index,
+                    "point":fee.point,"selectedParent":view.parent,"reason":reason,"newSignatures":0,
+                    "resumeCondition":"same approved input selectable on the synchronized parent"}));
+                return Ok(Decision::Wait);
+            }
+        }
         let extra=panel_fee_quotes(node,view,&inputs)?;
         check_quote_group_mass(&node.params,quote,&extra)?;
         let (ready,_)=self.prerequisites(node,view,head,Some(assignment),true).await?;
@@ -833,6 +905,31 @@ fn input_binding(inputs:&MinerInputs)->Result<Value,CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pipeline_needs_selected_booked_work_and_never_reuses_a_claim_or_slot() {
+        let h = Hash64::from_u64_word;
+        let job = |id| Moe2AwardReference {
+            claim:h(id), attempt:[0;32], close:h(77), slot:id, reservation:h(id+100),
+        };
+        for (version, selected, booked) in [
+            (None,true,Some(1)),(Some(1),false,Some(1)),(Some(1),true,None),(Some(1),true,Some(0)),
+        ] {
+            let mut p=Pipeline::default();
+            assert!(p.hold(&job(1),version,false,selected,booked).unwrap().is_some());
+            assert!(p.pending.is_empty());
+        }
+        let mut p=Pipeline::default();
+        for i in 1..=6 {
+            assert!(p.hold(&job(i),Some(1),false,true,Some(1)).unwrap().is_none());
+        }
+        assert_eq!(p.pending.len(),6);
+        assert!(p.hold(&job(9),None,true,true,None).unwrap().is_none());
+        assert_eq!(p.pending.len(),6);
+        assert!(p.hold(&job(1),Some(1),false,true,Some(1)).is_err());
+        let alias = Moe2AwardReference { reservation:job(1).reservation, ..job(8) };
+        assert!(p.hold(&alias,Some(1),false,true,Some(1)).is_err());
+    }
+
     #[test]
     fn certificate_and_job_count_cannot_manufacture_maturity() {
         let profile=Hash64::from_u64_word(1);
