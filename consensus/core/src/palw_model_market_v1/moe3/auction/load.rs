@@ -106,6 +106,41 @@ fn timings(mut v: Vec<u128>) -> serde_json::Value {
     }
     serde_json::json!([quantile(&mut v, 95) as u64, quantile(&mut v, 99) as u64])
 }
+// The fixture issues synchronous bursts. Track outstanding messages
+// until the output batch is durable, independently of signature caching.
+// This is not a measurement of network backlog or asynchronous arrival.
+#[derive(Default)]
+struct Burst {
+    issued: usize,
+    durable: usize,
+    peak: usize,
+}
+impl Burst {
+    fn outstanding(&self) -> usize {
+        self.issued.checked_sub(self.durable).expect("duplicate market completion")
+    }
+    fn issue(&mut self, count: usize) {
+        self.issued += count;
+        self.peak = self.peak.max(self.outstanding());
+    }
+    fn commit(&mut self, count: usize) {
+        assert!(count <= self.outstanding());
+        self.durable += count;
+    }
+}
+
+#[test]
+fn burst_tracks_uncommitted_actions_across_rounds() {
+    let mut burst = Burst::default();
+    burst.issue(80);
+    burst.commit(75);
+    assert_eq!(burst.outstanding(), 5);
+    burst.issue(80);
+    assert_eq!(burst.peak, 85);
+    burst.commit(85);
+    assert_eq!(burst.outstanding(), 0);
+}
+
 #[test]
 #[ignore = "isolated market load with PALW decode; run one arm per process"]
 fn compare_market_load() {
@@ -132,6 +167,8 @@ fn compare_market_load() {
     let mut cancels = Vec::new();
     let mut settle = Vec::new();
     let mut writes = Vec::new();
+    let mut burst = Burst::default();
+    let mut filled_orders = 0usize;
     let mut bytes = 0;
     let mut max_bytes = 0;
     let mut verified = 0;
@@ -167,6 +204,8 @@ fn compare_market_load() {
             let network = Hash64::from_u64_word(1220);
             let list = orders(round);
             let mut msgs = messages(round).into_iter();
+            burst.issue(msgs.len());
+            let before = admits.len() + cancels.len();
             let mut books = BTreeMap::new();
             let mut verify = || {
                 let m = msgs.next().unwrap();
@@ -247,6 +286,7 @@ fn compare_market_load() {
                 let t = Instant::now();
                 db.write_opt(batch, &durable).unwrap();
                 writes.push(t.elapsed().as_nanos());
+                burst.commit(admits.len() + cancels.len() - before);
                 continue;
             }
             for &(m, id, o, _) in &list {
@@ -309,6 +349,7 @@ fn compare_market_load() {
                     b.reference(PERIOD_MS, POOL, Creator::Registered, |_, _| true)
                 }
                 .unwrap();
+                filled_orders += c.fills.values().filter(|fill| fill.lots > 0).count();
                 closed += c.fills.len();
                 let raw = borsh::to_vec(&(
                     (round, m, c.tick, c.price, c.matched, c.pool_lots),
@@ -326,13 +367,22 @@ fn compare_market_load() {
             let t = Instant::now();
             db.write_opt(batch, &durable).unwrap();
             writes.push(t.elapsed().as_nanos());
+            burst.commit(admits.len() + cancels.len() - before);
         }
         assert!(signatures.next().is_none());
         assert_eq!(db.get(b"frontier").unwrap().unwrap(), fingerprint.as_byte_slice());
     }
     stop.store(true, Ordering::Release);
     let (tokens, late, seconds) = worker.join().unwrap();
-    let result = serde_json::json!({"arm":arm,"seconds":seconds,"tokens":tokens,"tokens_s":f64::from(tokens)/seconds,"late":late,"backlog":0,
+    let rate = |n: usize| n as f64 / seconds;
+    let rates = serde_json::json!({
+        "order_attempts_s": rate(admits.len()), "cancel_attempts_s": rate(cancels.len()),
+        "successful_cancels_s": rate(removed), "durable_batches_s": rate(writes.len()),
+        "continuous_matches_s": (contract == Stage::Continuous).then(|| rate(trades)),
+        "auction_filled_orders_s": (contract != Stage::Continuous).then(|| rate(filled_orders)),
+    });
+    let result = serde_json::json!({"arm":arm,"seconds":seconds,"tokens":tokens,"tokens_s":f64::from(tokens)/seconds,"late":late,"backlog":burst.outstanding(),
+ "issued_actions":burst.issued,"durable_actions":burst.durable,"peak_burst_backlog":burst.peak,"rates":rates,
  "admit_ns":timings(admits),"cancel_ns":timings(cancels),"close_ns":timings(settle),"db_ns":timings(writes),
  "contract":std::env::var("MARKET_CONTRACT").unwrap_or_else(|_|"legacy".into()),
  "clob_ns":timings(match_ns),"trades":trades,"cancelled":removed,"total_bytes":bytes,"max_bytes":max_bytes,"verified":verified,"hits":hits,"output":fingerprint});

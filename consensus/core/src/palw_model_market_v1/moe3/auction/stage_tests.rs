@@ -313,3 +313,31 @@ fn controls_compare_same_arrivals_thin_depth_and_visibility() {
     assert_eq!(book.expire(0, 13)[0].1.held(RULES).unwrap().atoms, 30);
     println!("LISTING_CONTROLS accepted late cancelled crossed pool both empty offered filled intake_ms {totals:?}");
 }
+
+#[test]
+fn full_book_bulk_restore_matches_incremental_fifo_and_releases() {
+    let mut live = Clob::default();
+    for i in 1..=64 {
+        let offset = (i % 4) as u32;
+        let (side, tick) = if i % 2 == 0 { (Side::Buy, 200 - offset) } else { (Side::Sell, 300 + offset) };
+        live.submit(RULES, Creator::Registered, 64, h(i), limit(i, side, tick, 2), 30, 0, 1, |_| true).unwrap();
+    }
+    let mut rows: Vec<_> = live.orders().iter().rev().map(|(&id, &r)| (id, r)).collect();
+    rows.rotate_left(19);
+    let mut restored = Clob::restore(RULES, Creator::Registered, live.last(), rows.iter().copied()).unwrap();
+    assert_eq!(live, restored);
+    let priority = rows[0].1.priority;
+    rows[1].1.priority = priority;
+    assert!(Clob::restore(RULES, Creator::Registered, live.last(), rows).is_err());
+    for i in [1, 4, 29, 62] {
+        assert_eq!(live.cancel(h(i), h(i)).unwrap(), restored.cancel(h(i), h(i)).unwrap());
+    }
+    for (id, side, tick) in [(65, Side::Buy, 310), (66, Side::Sell, 190)] {
+        let cross =
+            |b: &mut Clob| b.submit(RULES, Creator::Registered, 64, h(id), limit(id, side, tick, 37), 30, 0, 1, |_| true).unwrap();
+        assert_eq!(cross(&mut live), cross(&mut restored));
+        assert_eq!(live, restored);
+    }
+    assert_eq!(live.expire(20, 31), restored.expire(20, 31));
+    assert_eq!(live, restored);
+}
