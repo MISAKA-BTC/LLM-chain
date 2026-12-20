@@ -687,6 +687,10 @@ impl VirtualStateProcessor {
         let mut role_selection = common_role::RoleSelection::new(
             self.native_redemption_params_v33.palw_tb1_common_roles_active_at(marker_daa),
         );
+        // Reuse the checked state captured for this virtual generation. Do
+        // not restore historical state under the virtual store read guard.
+        let role_parent: Option<&PalwChainStateV2> = prepared.state.as_ref()
+            .filter(|_| prepared.checked.is_ok()).map(|(_, state)| &***state);
         let mut marker_deferred_ids = std::collections::HashSet::new();
         let minimal_active = self.native_redemption_params_v33.palw_fast_final600_at(marker_daa).is_some();
         let primary_tag = |tx: &kaspa_consensus_core::tx::Transaction| -> Option<[u8; 8]> {
@@ -951,6 +955,7 @@ impl VirtualStateProcessor {
                 Ok(fee) => {
                     let primary = primary_tx(tx);
                     if !original_packet_permits(tx) || !exec_packet_permits(tx) || exec_waiting(tx) || (booked_reply.is_none() && hold_court(tx, defer_court_now))
+                        || role_selection.deferred_at(tx, role_parent)
                         || role_selection.conflicts(tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                         || (primary && primary_kept && !(paid_primary_kept && paid_primary(tx)))
                         || booked_reply.is_some_and(|pair| pair.conflicts(tx, primary)) {
@@ -1035,6 +1040,7 @@ impl VirtualStateProcessor {
                     Ok(fee) => {
                         let primary = primary_tx(&tx);
                         if !original_packet_permits(&tx) || !exec_packet_permits(&tx) || exec_waiting(&tx) || (booked_reply.is_none() && hold_court(&tx, defer_court_refill))
+                            || role_selection.deferred_at(&tx, role_parent)
                             || role_selection.conflicts(&tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                             || (primary && primary_kept && !(paid_primary_kept && paid_primary(&tx)))
                             || booked_reply.is_some_and(|pair| pair.conflicts(&tx, primary)) {

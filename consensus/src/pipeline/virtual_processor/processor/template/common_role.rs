@@ -1,10 +1,33 @@
 //! Producer policy for the common ROLE transitions that require exactly one
 //! lifecycle transaction. Consensus still checks each block independently.
 use kaspa_consensus_core::{
+    Hash64,
+    palw_state_v2::PalwChainStateV2,
     palw_tb1::{common_keys, common_rebootstrap, common_role::handover, short_freeze, vss_public::successor_ready::COMMON_JOINT_TAG},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
+
+/// Different fee inputs can pay for the same transition. Its receipt is
+/// branch-local, so never remember this decision across template parents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaidAction {
+    Initial,
+    Binding(Hash64, u8),
+    Joint(Hash64),
+}
+
+impl PaidAction {
+    fn unused_at(self, parent: &PalwChainStateV2) -> std::io::Result<bool> {
+        Ok(match self {
+            Self::Initial => parent.tb1_initial_recovery()?.is_none() && parent.tb1_common_initial_recovery()?.is_none(),
+            Self::Binding(assignment, seat) => {
+                parent.tb1_common_key_point(assignment, seat)?.is_none() && parent.tb1_common_duty_keys(assignment, seat)?.is_none()
+            }
+            Self::Joint(assignment) => parent.tb1_common_joint_ready(assignment)?.is_none(),
+        })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct RoleSelection {
@@ -44,6 +67,34 @@ impl RoleSelection {
             && (self.exclusive || ((self.has_lifecycle || packet_booked) && Self::requires_singleton(tx)))
     }
 
+    /// Apply on the first selection and every refill. A missing or
+    /// unreadable parent defers the control without evicting it on reorg.
+    pub(super) fn deferred_at(&self, tx: &Transaction, parent: Option<&PalwChainStateV2>) -> bool {
+        self.defer_paid(tx, |action| parent.is_some_and(|p| action.unused_at(p).unwrap_or(false)))
+    }
+
+    fn defer_paid(&self, tx: &Transaction, unused: impl FnOnce(PaidAction) -> bool) -> bool {
+        if !self.active || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+            return false;
+        }
+        let payload = tx.payload.as_slice();
+        if let Some(id) = payload.strip_prefix(COMMON_JOINT_TAG) {
+            let Ok(id) = id.try_into() else { return true };
+            return !unused(PaidAction::Joint(Hash64::from_bytes(id)));
+        }
+        if payload.starts_with(common_rebootstrap::TAG) || payload.starts_with(common_rebootstrap::KEY_BOUND_TAG) {
+            return !unused(PaidAction::Initial);
+        }
+        if common_keys::is_binding(payload) {
+            let Some(body) = payload.get(common_keys::TAG.len()..common_keys::TAG.len() + common_keys::BODY_LEN) else {
+                return true;
+            };
+            let Ok(binding) = borsh::from_slice::<common_keys::CommonDutyKeyBinding>(body) else { return true };
+            return binding.seat >= 4 || !unused(PaidAction::Binding(binding.assignment, binding.seat));
+        }
+        false
+    }
+
     /// Only call after every other gate admitted the row and its fee.
     pub(super) fn kept(&mut self, tx: &Transaction) {
         if self.active && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
@@ -60,6 +111,44 @@ mod tests {
 
     fn carrier(tag: &[u8], nonce: u64) -> Transaction {
         Transaction::new(0, vec![], vec![], nonce, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec())
+    }
+
+    #[test]
+    fn joint_payment_tracks_assignment_not_fee_input_and_reopens_after_reorg() {
+        let assignment = Hash64::from_bytes([7; 64]);
+        let payload = [COMMON_JOINT_TAG.as_slice(), assignment.as_byte_slice()].concat();
+        let first = carrier(&payload, 1);
+        let other = carrier(&payload, 2);
+        let selection = RoleSelection::new(true);
+        for tx in [&first, &other] {
+            assert!(selection.defer_paid(tx, |a| a != PaidAction::Joint(assignment)));
+            assert!(selection.deferred_at(tx, None));
+            assert!(!selection.defer_paid(tx, |a| a == PaidAction::Joint(assignment)));
+            assert!(!RoleSelection::new(false).deferred_at(tx, None));
+        }
+        assert!(selection.defer_paid(&carrier(COMMON_JOINT_TAG, 3), |_| panic!("short assignment")));
+        assert!(!selection.defer_paid(&carrier(b"TB1RDY03", 4), |_| panic!("individual Ready")));
+        let mut ordinary = first;
+        ordinary.subnetwork_id = SUBNETWORK_ID_NATIVE;
+        assert!(!selection.deferred_at(&ordinary, None));
+    }
+
+    #[test]
+    fn paid_initial_and_binding_use_independent_receipt_keys() {
+        let selection = RoleSelection::new(true);
+        for tag in [common_rebootstrap::TAG, common_rebootstrap::KEY_BOUND_TAG] {
+            assert!(selection.defer_paid(&carrier(tag, 1), |a| a != PaidAction::Initial));
+        }
+        let mut body = [0; common_keys::BODY_LEN];
+        body[64..128].fill(7);
+        body[64 * 3 + 68] = 2;
+        for tag in [common_keys::TAG, common_keys::SPLIT_TAG, common_keys::EVENT_TAG, common_keys::SCHEDULE_TAG] {
+            let tx = carrier(&[tag.as_slice(), &body].concat(), 2);
+            let id = Hash64::from_bytes([7; 64]);
+            assert!(selection.defer_paid(&tx, |a| a != PaidAction::Binding(id, 2)));
+            assert!(!selection.defer_paid(&tx, |a| a != PaidAction::Binding(id, 1)));
+            assert!(selection.deferred_at(&tx, None));
+        }
     }
 
     #[test]
