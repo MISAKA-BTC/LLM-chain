@@ -10,13 +10,17 @@ class Census(TestCase):
         self.prior = dict(genesis="55"*64, params="44"*32, schedule="33"*32)
         self.roster = [f"{n:02x}"*64 for n in range(1, 8)]
         self.snapshot = dict(
-            point=dict(block="aa"*64, daa=33099, blue=132997),
-            budget=dict(tipBlock="aa"*64, epoch=dict(index=20), nextAllocationEpochDaa=33520),
+            point=dict(block="aa"*64, daa=33099, blue=132997, virtualDaa=33099, nowDaa=33100),
+            budget=dict(tipBlock="aa"*64, epoch=dict(index=20, startDaa=32800, sumA="0", accruedSompi=0),
+                        kind="palwModelAllocation", version=1, engine=True, allocationRollPending=False,
+                        blockUnitsPerBlock=1000000, truncated=False, modelCount=0, models=[], nowDaa=33100,
+                        fence=dict(status="active", fromDaa=18400, allocationFromDaa=18400, allocationEpoch=20),
+                        nextAllocationEpochDaa=33520),
             allocation=dict(tipBlock="aa"*64, assigned=True, bondActive=True, effective=[], sequence=1,
                             pendingSinceEpoch=19, pendingPromotionEpoch=21, pendingPromotionDaa=33520,
                             pending=[dict(model=self.roster[1], amountSompi=12345)]),
             models={m: dict(marketExists=i < 2, effectiveAdmissionYes=i < 2, miningAuthorized=i < 2,
-                            selectedEpochAllocation=None) for i, m in enumerate(self.roster)},
+                            selectedEpochAllocation=None, selectedAllocationEpoch=20, nextAllocationBoundaryDaa=33520) for i, m in enumerate(self.roster)},
             opening=[dict(model=m, block=f"{20-i:02x}"*64, daa=32500-i, blue=131799-i, generation=1,
                           tags=["4d41443251433033"]) for i, m in enumerate(self.roster[:2])])
 
@@ -69,3 +73,71 @@ class Census(TestCase):
                     snap["allocation"]["pending"] *= 2
                 with self.assertRaises(ValueError):
                     candidate([(p, snap) for p, _ in self.observations()], self.roster, self.prior)
+
+    def test_fleet_pins_and_selected_openings(self):
+        from unittest.mock import Mock, patch
+        from testnet12_first_lead import observe_fleet
+        from testnet12_mad2_follow import model_digest
+        from smol_admission_carriers import REGISTRANT_BOND
+
+        snap = self.snapshot
+        cp = dict(snap["point"], virtualDaa=33099, nowDaa=33100)
+        peers = [p for p, _ in self.observations()]
+        clients = [Mock() for _ in peers]
+        terms = {r["model"]: dict(model=r["model"], effectiveAdmissionBlock=r["block"],
+                                  effectiveAdmissionOpening=dict(generation=1)) for r in snap["opening"]}
+        blocks = {r["block"]: dict(header=dict(hash=r["block"], blueScore=r["blue"], daaScore=r["daa"]),
+                                   verboseData=dict(hash=r["block"], isChainBlock=True),
+                                   transactions=[{}, dict(payload=r["tags"][0])]) for r in snap["opening"]}
+
+        def view(peer, name, key):
+            if name == "mad2-admission":
+                return dict(model=terms[key], selectedBlock=cp["block"], selectedDaa=cp["daa"], nowDaa=33100)
+            if name == "capital-assignment":
+                return dict(snap["allocation"], bond=REGISTRANT_BOND, nowDaa=33100)
+            return dict(snap["budget"], nowDaa=33100)
+
+        for peer, who in zip(clients, peers):
+            peer.pin = who, cp, []
+            peer.call.side_effect = lambda method, args: dict(block=blocks[args["hash"]])
+        for model, data in terms.items():
+            snap["models"][model]["modelViewSha256"] = model_digest(data)
+
+        def observe():
+            return observe_fleet(clients, peers, self.roster, self.prior)
+
+        with patch("testnet12_paid_producer._pin", side_effect=lambda peer, _: peer.pin), \
+             patch("testnet12_paid_producer._view", side_effect=view), \
+             patch("testnet12_mad2_follow.model_status",
+                   side_effect=lambda peer, key, *_: ({"epoch": 1}, snap["models"][key])):
+            rule, reads = observe()
+            self.assertEqual(rule, candidate(reads, self.roster, self.prior))
+            self.assertEqual(rule["activation_daa"], 33199)
+            with patch.dict(next(iter(blocks.values()))["verboseData"], isChainBlock=False):
+                with self.assertRaisesRegex(ValueError, "outside selected history"):
+                    observe()
+            with patch.dict(next(iter(terms.values())), effectiveAdmissionBlock="bb"*64):
+                with self.assertRaisesRegex(ValueError, "changed admission receipt"):
+                    observe()
+            with patch("testnet12_paid_producer._pin",
+                       side_effect=lambda peer, _: (peer.pin if peer is not clients[0] else next(changing))):
+                changing = iter([clients[0].pin, (peers[0], dict(cp, block="bb"*64), [])])
+                with self.assertRaisesRegex(ValueError, "chain changed"):
+                    observe()
+
+    def test_unrelated_model_must_match_both_budget_axes(self):
+        other = self.roster[-1]
+        budget = self.snapshot["budget"]
+        budget["epoch"].update(sumA="2", accruedSompi=100)
+        budget.update(modelCount=1, models=[dict(model=other, epoch=20, weight="2", capitalSompi="2",
+                      cPermille=1000, coefficientSource="commonAdmissionEpoch", reservedSompi=5,
+                      availableSompi=95, availableBlockUnits=1500000)])
+        selected = dict(epoch=20, epochStartDaa=32800, weight="2", availableSompi=95, availableBlockUnits=500000)
+        self.snapshot["models"][other]["selectedEpochAllocation"] = selected
+        candidate(self.observations(), self.roster, self.prior)
+        for field in ("availableSompi", "availableBlockUnits"):
+            with self.subTest(field=field):
+                selected[field] += 1
+                with self.assertRaises(ValueError):
+                    candidate(self.observations(), self.roster, self.prior)
+                selected[field] -= 1

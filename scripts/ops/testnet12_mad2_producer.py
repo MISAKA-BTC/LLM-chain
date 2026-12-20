@@ -61,7 +61,7 @@ def lead_room_lower_bound(base, now, numerator, denominator, units, *, dedicated
     return candidate
 
 
-def allocation(cp, model, view):
+def allocation(cp, model, view, *, class_id=c.CLASS):
     """Compare the selected allocation with the prospective clock. Never extrapolate across a roll."""
     index, next_index = epoch(cp["daa"]), epoch(cp["nowDaa"])
     base = START + index * SPAN
@@ -116,13 +116,13 @@ def allocation(cp, model, view):
                     and (decision != "reserved" or owner == index)
                     and grant["usable"] is (decision == "reserved" and not rolling), "invalid first Lead record")
             debits += int(owner == index and decision in ("reserved", "assigned"))
-            if r["model"] == c.CLASS:
+            if r["model"] == class_id:
                 usable = grant["usable"]
         require(debits <= 1, "overcommitted first Lead pool")
     else:
         require(all(r.get("firstLead") is None for r in rows), "missing initial Lead pool")
     selected = model["selectedEpochAllocation"]
-    row = current.get(c.CLASS)
+    row = current.get(class_id)
     require((row is None) == (selected is None), "missing selected model allocation")
     numerator = available = 0
     units = None if rolling or not total else 0

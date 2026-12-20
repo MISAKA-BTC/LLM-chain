@@ -5,7 +5,7 @@ or reinterpret an allocation. The native fold checks its own selected history.
 """
 from testnet12_public_fence_preflight import digest64, require, uint, validate_model_ids
 from testnet12_mad2_handoff import same
-from testnet12_mad2_producer import FIRST_FROM, SPAN, epoch
+from testnet12_mad2_producer import FIRST_FROM, SPAN, allocation as check_allocation, epoch
 
 
 def candidate(observations, roster, predecessor):
@@ -23,6 +23,11 @@ def candidate(observations, roster, predecessor):
     require(set(snap["models"]) == set(roster) and snap["budget"]["tipBlock"] == cp["block"]
             and snap["budget"]["epoch"]["index"] == epoch(daa)
             and snap["budget"]["nextAllocationEpochDaa"] == FIRST_FROM, "different allocation or model roster")
+    budget = snap["budget"]
+    require(budget.get("firstLeadPool") is None and all(r["model"] in roster for r in budget["models"]),
+            "unexpected prior grant or unknown allocation model")
+    for model, status in snap["models"].items():
+        check_allocation(cp, status, budget, class_id=model)
     a = snap["allocation"]
     require(a["tipBlock"] == cp["block"] and a["assigned"] is True and a["bondActive"] is True and a["effective"] == []
             and same(a["sequence"], 1) and a["pendingSinceEpoch"] == 19 and a["pendingPromotionEpoch"] == 21
@@ -51,3 +56,59 @@ def candidate(observations, roster, predecessor):
     return dict(prior_params=predecessor["params"], prior_schedule=predecessor["schedule"],
                 genesis=predecessor["genesis"], activation_daa=daa+100,
                 openings=[[blue, seen[blue]] for blue in sorted(seen)]+[None]*(7-len(seen)))
+
+
+def _opening(peer, model, status, point):
+    from testnet12_mad2_follow import model_digest
+    from testnet12_paid_producer import _view
+
+    row = _view(peer, "mad2-admission", model)
+    data = row["model"]
+    require(row["selectedBlock"] == point["block"] and row["selectedDaa"] == point["daa"]
+            and row["nowDaa"] == point["nowDaa"] and data["model"] == model
+            and model_digest(data) == status["modelViewSha256"], "changed admission receipt")
+    decision = data["effectiveAdmissionBlock"]
+    require(digest64(decision), "missing admission block")
+    block = peer.call("getBlock", dict(hash=decision, includeTransactions=True))["block"]
+    header, verbose = block["header"], block["verboseData"]
+    require(header["hash"] == decision == verbose["hash"] and verbose["isChainBlock"] is True,
+            "admission outside selected history")
+    return dict(model=model, block=decision, blue=header["blueScore"], daa=header["daaScore"],
+                generation=data["effectiveAdmissionOpening"]["generation"],
+                tags=[tx["payload"][:16] for tx in block["transactions"][1:]])
+
+
+def observe_fleet(clients, expected, roster, predecessor):
+    """Read four independent clients. Return unsigned terms and the exact inputs for replay."""
+    from concurrent.futures import ThreadPoolExecutor
+    from testnet12_mad2_follow import model_status
+    from testnet12_paid_producer import _pin, _view
+    from smol_admission_carriers import REGISTRANT_BOND
+
+    validate_model_ids(roster)
+    require(len(clients) == len(expected) == 4 and len(roster) == 7, "incomplete fleet or roster")
+
+    def read(peer, pin):
+        start = _pin(peer, predecessor)
+        who, cp, parents = start
+        require(same(who, pin), "unexpected peer or import generation")
+        allocation = _view(peer, "capital-assignment", REGISTRANT_BOND)
+        budget = _view(peer, "model-allocation", "")
+        require(all(r["nowDaa"] == cp["nowDaa"] for r in (allocation, budget))
+                and allocation["bond"] == REGISTRANT_BOND, "assignment owner or clock changed")
+        models, openings = {}, []
+        authority = None
+        for model in sorted(roster):
+            current, status = model_status(peer, model, cp, cp["virtualDaa"])
+            require(current is not None and (authority is None or same(authority, current)), "authority changed")
+            authority = current
+            models[model] = status
+            if status["marketExists"] and status["effectiveAdmissionYes"] is True:
+                openings.append(_opening(peer, model, status, cp))
+        require(same(_pin(peer, predecessor), start), "chain changed during census")
+        return who, dict(point=cp, parents=sorted(parents), allocation=allocation, budget=budget,
+                         models=models, opening=openings, authority=authority)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        observations = list(pool.map(read, clients, expected))
+    return candidate(observations, roster, predecessor), observations
