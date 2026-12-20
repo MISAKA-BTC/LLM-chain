@@ -363,7 +363,7 @@ mod tests {
             evidence_until_exclusive: now + 240,
             ..terms()
         };
-        for (i, blue) in [1100, 1510, 1901, 2312].into_iter().enumerate() {
+        for (i, blue) in [1100, 1510, 1901, 2312, 2719, 3122, 3537].into_iter().enumerate() {
             let assignment = id(100 + i as u64);
             let review = |candidate: &RecoveryPlan, b, d| {
                 Allocation::review(&params, &state, assignment, candidate, b, d, next.evidence_until_exclusive)
@@ -416,6 +416,81 @@ mod tests {
             terms = next_terms(&terms).unwrap();
             assert_eq!(p.rounds[2].freeze_policy, terms.policy_root());
         }
+    }
+
+    // Exercise the ordinary stored-row reader without fabricating committee
+    // signatures. These projections do not establish native ROLE acceptance.
+    #[test]
+    fn recurring_terms_reopen_only_the_selected_edge_beyond_256_generations() {
+        use crate::{
+            palw_state_v2::qf1_terminal_court::TABLE,
+            palw_tb1::{common_role::handover::{CURRENT, Handover, RECORD}, rebootstrap::RecoveryPurpose,
+                vss_public::successor_ready::common_round_ref},
+        };
+        let mut state = PalwChainStateV2::genesis();
+        let key = |prefix: &[u8], value: Hash64| [prefix, value.as_byte_slice()].concat();
+        let mut current = terms();
+        let mut previous = id(1000);
+        let mut prior: Option<(ScheduleOpening, Hash64, CommonRoleTerms)> = None;
+        let mut blue = 1200u64;
+        for generation in 2u64..=258 {
+            let source_round = common_round_ref(previous, RecoveryPurpose::Role);
+            let selected = CommonRoleAssignment {
+                block: id(2000 + generation), parent: id(3000 + generation),
+                round: source_round, freeze: id(1000 + generation), seats: seats(),
+            };
+            blue += 403 + generation % 17;
+            let shift = (generation % 4) as u8;
+            let opening = rules().candidate(&current, policies(), blue, shift).unwrap();
+            let decision = Decision { source: selected.block, predecessor: previous,
+                rules: rules().id(), refusal: 0, opening: opening.clone() };
+            let receipt = Handover {
+                epoch_number: generation, block: id(4000 + generation), parent: id(5000 + generation),
+                source_round, assignment: selected.freeze, plan: plan(&opening, &current, &selected.seats).unwrap(),
+                seats: selected.seats, opening: opening.clone(),
+            };
+            let round = receipt.round();
+            let result_key = key(b"TB1CRA01", source_round);
+            state.set_kernel_aux_row_for_tests(TABLE, result_key.clone(), Some(borsh::to_vec(&selected).unwrap()));
+            state.set_kernel_aux_row_for_tests(TABLE, key(ROW, selected.freeze), Some(borsh::to_vec(&decision).unwrap()));
+            state.set_kernel_aux_row_for_tests(TABLE, key(RECORD, round), Some(borsh::to_vec(&receipt).unwrap()));
+            state.set_kernel_aux_row_for_tests(TABLE, CURRENT.to_vec(), Some(borsh::to_vec(&round).unwrap()));
+            if let Some((old, old_id, old_terms)) = prior.as_ref() {
+                assert!(old.following_terms(&state, *old_id, old_terms).unwrap().is_none());
+            }
+            let next = opening.following_terms(&state, selected.freeze, &current).unwrap().unwrap();
+            assert_eq!(next.policy_root(), receipt.plan.rounds[2].freeze_policy);
+            assert_eq!(next.service_from_daa, current.service_until_exclusive);
+            assert_eq!(next.evidence_until_exclusive, current.evidence_until_exclusive + 200);
+            assert_eq!(next.next_schedule, rules().id());
+            assert_eq!(opening.rounds[0].vss_and_freeze_blue[0], blue + 110 + u64::from(shift));
+            if matches!(generation, 5 | 6 | 7 | 257) {
+                let mut other = selected.clone();
+                other.block = id(7000 + generation);
+                state.set_kernel_aux_row_for_tests(TABLE, result_key.clone(), Some(borsh::to_vec(&other).unwrap()));
+                assert!(opening.following_terms(&state, selected.freeze, &current).unwrap().is_none());
+                state.set_kernel_aux_row_for_tests(TABLE, result_key, Some(borsh::to_vec(&selected).unwrap()));
+                let changed = CommonRoleTerms { evidence_until_exclusive: current.evidence_until_exclusive + 1, ..current.clone() };
+                assert!(opening.following_terms(&state, selected.freeze, &changed).unwrap().is_none());
+                assert_eq!(opening.following_terms(&state, selected.freeze, &current).unwrap().unwrap().policy_root(), next.policy_root());
+            }
+            prior = Some((opening, selected.freeze, current));
+            current = next;
+            previous = selected.freeze;
+        }
+    }
+
+    #[test]
+    fn recurring_terms_stop_at_clock_overflow_without_mutating_the_signed_window() {
+        let mut last = terms();
+        last.evidence_until_exclusive = u64::MAX - 200;
+        let original = last.policy_root();
+        let next = next_terms(&last).unwrap();
+        assert_eq!(next.evidence_until_exclusive, u64::MAX);
+        assert!(next_terms(&next).is_none());
+        assert_eq!(last.policy_root(), original);
+        last.service_until_exclusive = u64::MAX;
+        assert!(next_terms(&last).is_none());
     }
 
     #[test]
