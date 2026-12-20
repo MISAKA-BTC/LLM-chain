@@ -3,6 +3,7 @@ import unittest
 from copy import deepcopy
 
 import testnet12_tb1_common_search as search
+import testnet12_tb1_service_time as timing
 from testnet12_tb1_cut_bodies import activation_window
 from testnet12_tb1_generation import preview
 from testnet12_tb1_generation_candidate import plan, unsigned_trial
@@ -15,7 +16,8 @@ class UnsignedSearch(unittest.TestCase):
 
     def test_one_opening_all_histories_and_both_s2_phases(self):
         original = deepcopy(self.data)
-        common, split = (search.search(self.data, (316,), split=s) for s in (False, True))
+        common = search.search(self.data, (316,), timing=timing.retained())
+        split = search.search(self.data, (316,), split=True)
         self.assertEqual(original, self.data)
         for result in (common, split):
             self.assertEqual(result["stop"], "witness")
@@ -38,6 +40,37 @@ class UnsignedSearch(unittest.TestCase):
         self.assertNotEqual(common["verification"]["dutyAssignment"], split["verification"]["dutyAssignment"])
         self.assertNotEqual(common["verification"]["reviewPacketSha256"], split["verification"]["reviewPacketSha256"])
         self.assertEqual(common["verification"]["minIntakeMs"], dict(registration=21944, allocation=183340, joined=151839))
+
+        measured = common["verification"]["timeBudget"]
+        self.assertEqual((measured["costsMs"]["producer"], measured["costsMs"]["inventory_and_replay"]), (11157, 13500))
+        self.assertEqual(measured["traces"]["registration"]["minima"]["original"]["slackMs"], 10787)
+        self.assertEqual(measured["traces"]["joined"]["minima"]["approval"]["slackMs"], 126505)
+        self.assertTrue(measured["fitsHistoricalLowerBound"])
+        self.assertIsNone(measured["fitsSuppliedBudget"])
+        self.assertEqual(len(measured["unmeasured"]), 3)
+        self.assertFalse(measured["publicTimingConfirmed"] or measured["signingAuthorized"])
+
+    def test_slower_worker_cannot_reselect_a_calendar(self):
+        costs = timing.Costs(267188, 267188, 0, 0, 0)
+        result = search.search(self.data, (316,), timing=(costs, dict(run="sensitivity")))
+        self.assertEqual(result["origins"]["registration"], [8])
+        report = result["verification"]["timeBudget"]
+        self.assertEqual(report["traces"]["registration"]["misses"]["original"], 384)
+        self.assertEqual(report["traces"]["allocation"]["misses"]["approval"], 160)
+        self.assertFalse(report["fitsHistoricalLowerBound"] or report["fitsSuppliedBudget"])
+
+    def test_approval_and_final_cannot_spend_the_same_interval(self):
+        rows = [(None, i, i, i*100) for i in range(10)]
+        costs = timing.Costs(100, 300, 0, 0, 200)
+        self.assertEqual(timing.panel_slots(rows, 1, 8, set(), 0, costs), (300, 200))
+        self.assertEqual(timing.panel_slots(rows, 1, 8, {8}, 0, costs), (200, 100))
+        self.assertEqual(timing.panel_slots(rows, 1, 8, {5}, 0, costs), (200, 100))
+        self.assertEqual(timing.panel_slots(rows, 1, 8, {3, 4, 5, 6}, 0, costs), (None, None))
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            timing.Review(costs, {}).report()
+        for invalid in (True, -1, 1.5):
+            with self.assertRaises(ValueError):
+                timing.Costs(100, 100, invalid, 0, 0)
 
     def test_incoming_release_controls_activation_ceiling(self):
         current = dict(EXEC=dict(releaseFromDaa=135, deadlineExclusiveDaa=142),

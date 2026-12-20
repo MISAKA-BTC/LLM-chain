@@ -48,7 +48,7 @@ def review(proposal, terms, rules, identity, profile, *, indexed):
 
 
 def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=None, header_deltas_ms=None, generations=6, role_result_lag=0,
-           origins=None, report_origins=False):
+           origins=None, report_origins=False, time_review=None):
     """Keep each origin through the requested handovers. Do not try a second edge after a missed cut."""
     rule_id(rules)
     trace, steps, _ = repeat_scores(rows, service, generations)
@@ -58,6 +58,9 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
     require(len(occupied) == len(steps) and all(type(x) is bool for x in occupied)
             and rules["daa_after_start"][2][1] <= service, "wrong occupancy or service")
     margins = []
+    if time_review is not None:
+        require(header_deltas_ms is not None and all(type(v) is int and v >= 0 for v in header_deltas_ms),
+                "nonnegative header intervals required for timing")
     if header_deltas_ms is not None:
         # Reuse signed header differences solely for measurement. Never use
         # elapsed time to select a shift, grant admission or extend a duty.
@@ -121,6 +124,9 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
                 if not calendar.reserve(next_plan, g+1, edges["activation"], commit=True):
                     outcome["activationCapacity"] += 1
                     break
+            if time_review is not None:
+                # No feedback into consensus, phase choice or the retained reservation.
+                time_review(origin, g, trace, index, busy, plan, edges["intakeRoom"], width)
             outcome["timingAndSlots"] += 1
             plan = next_plan
             available.append(edges["intakeRoom"])
