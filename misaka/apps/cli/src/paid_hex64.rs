@@ -884,7 +884,28 @@ pub struct MinerAuthorization {
     path: PathBuf,
 }
 
+/// The same public grants consumed by the Mine operation. No signer is opened.
+pub struct PublicMinerFunding<'a> {
+    pub carriers: &'a [Funding; 3],
+    pub publication: Option<&'a Funding>,
+    pub replies: Option<[TransactionOutpoint; 2]>,
+    pub reply_ceiling: u64,
+}
+
 impl MinerAuthorization {
+    pub fn public_funding(&self) -> Result<PublicMinerFunding<'_>, &'static str> {
+        let Operation::Mine { supplier, fees, .. } = &self.request.operation else {
+            return Err("expected miner authorization");
+        };
+        let offer = supplier.as_ref();
+        Ok(PublicMinerFunding {
+            carriers: fees,
+            publication: offer.map(|s| &s.publication_fee),
+            replies: offer.map(|s| s.response_inputs),
+            reply_ceiling: offer.map_or(0, |s| s.maximum_total_fee),
+        })
+    }
+
     pub fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         Self::from_bytes(path, &read(path, 64 << 10)?)
     }
@@ -2737,6 +2758,11 @@ mod miner_funding_tests {
                 "reuse_response_change":true,"publication_fee":funding(4)}}});
         let parse = |value: &serde_json::Value| MinerAuthorization::from_bytes(Path::new("mine.json"), &serde_json::to_vec(value).unwrap()).unwrap();
         let miner = parse(&request);
+        let public = miner.public_funding().unwrap();
+        assert_eq!(public.carriers.each_ref().map(|f|f.point), [point(1),point(2),point(3)]);
+        assert_eq!(public.publication.unwrap().point, point(4));
+        assert_eq!(public.replies, Some([point(5),point(6)]));
+        assert_eq!(public.reply_ceiling, 100);
         let state = PalwChainStateV2::genesis();
         assert!(miner.check_registration_funding(&state, [point(11), point(12)]).is_ok());
         for i in [1, 2, 3, 4, 5, 6, 9, 10] {

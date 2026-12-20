@@ -267,6 +267,16 @@ class PaidFourFixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'another series'):
             self.prepare()
 
+    def test_owner_limits_follow_original_manifest_slots(self):
+        doc = self.relative_series(['4' * 128, dict(successor_of_job=0)])
+        doc['follow_on']['funding_limits_sompi'] = [100, 200]
+        series = self.root / 'series'
+        self.assertEqual(len(launch.series_selectors(series, doc, self.root)), 2)
+        for limits in ([100], [0, 1], [1, 2**64-1], [1, True], [10, -1]):
+            doc['follow_on']['funding_limits_sompi'] = limits
+            with self.assertRaises(ValueError):
+                launch.series_selectors(series, doc, self.root)
+
     def test_chained_successor_requires_native_registration_binding(self):
         doc = self.relative_series(['4' * 128, dict(successor_of_job=0), dict(successor_of_job=1)])
         directory = self.root / 'successor-of-job-0'

@@ -203,6 +203,12 @@ def series_selectors(series, jobs, outbox):
     """Keep references relative until the CLI observes the selected predecessor."""
     entries = jobs['assignments']
     require(isinstance(entries, list) and entries, 'expected a nonempty miner series')
+    goal = jobs.get('follow_on')
+    if isinstance(goal, dict) and goal.get('funding_limits_sompi') is not None:
+        limits = goal['funding_limits_sompi']
+        require(isinstance(limits, list) and len(limits) == len(entries)
+                and all(unsigned(v) > 0 for v in limits) and sum(limits) < 2**64,
+                'expected one positive follow-on funding limit per job and a bounded total')
     selectors, directories, references = [], [], set()
     for index, entry in enumerate(entries):
         require(isinstance(entry, dict) and 'assignment' in entry, 'missing miner assignment')

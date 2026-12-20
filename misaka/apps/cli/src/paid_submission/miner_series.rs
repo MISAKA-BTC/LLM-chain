@@ -67,6 +67,9 @@ impl Series {
         if self.assignments.is_empty() || self.assignments.len() > max_assignments {
             return Err(error(format!("miner series requires one to {max_assignments} explicit job authorizations")));
         }
+        if let Some(goal) = &self.follow_on {
+            goal.funding_total(self.assignments.len())?;
+        }
         let mut seen = HashSet::new();
         for (index,job) in self.assignments.iter().enumerate() {
             if let SeriesAssignment::Prior{successor_of_job}=job.assignment {
@@ -465,6 +468,7 @@ pub(crate) async fn run(
             Err(e) => return Err(error(e)),
         }
     }
+    let funding_limit = series.follow_on.as_ref().map(|goal| goal.funding_total(series.assignments.len())).transpose()?.flatten();
     let target=series.follow_on.as_ref().map(|goal|Target::load(base,&root,series.genesis,goal)).transpose()?;
     let binding=serde_json::json!({"manifestSha256":follow_on::sha(&bytes),"genesis":series.genesis,
         "target":target.as_ref().map(|t|t.identity()),"workingDirectory":std::env::current_dir().map_err(error)?});
@@ -588,7 +592,7 @@ pub(crate) async fn run(
         if super::worker_sink(&node).await?!=tip {return Err(error("selected tip changed during finite-series quote"));}
         println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","genesis":series.genesis,
             "sink":tip,"stateParent":view.parent,"stateParentDaa":view.parent_daa,"manifest":binding,
-            "target":target,"jobs":jobs,"capacity":capacity,"privateKeyReads":0,"signatures":0,"submitted":false}));
+            "target":target,"fundingLimitSompi":funding_limit,"jobs":jobs,"capacity":capacity,"privateKeyReads":0,"signatures":0,"submitted":false}));
         return Ok(());
     }
     // Reserve all named fee inputs as one finite authority before any job can
@@ -981,11 +985,18 @@ mod tests {
             }).collect(),
             follow_on: follow_on.then(|| follow_on::Goal {
                 original: "retained-original.json".into(), claim: Hash64::from_u64_word(2),
-                until_daa: 1000, require_exec_credit: false,
+                until_daa: 1000, require_exec_credit: false, funding_limits_sompi: None,
             }),
         };
         // Exercise the real follow-on branch with otherwise valid public
         // prerequisites. Omitting the goal selects the legacy 4096-job bound.
+        let mut bounded = series(2, true);
+        bounded.follow_on.as_mut().unwrap().funding_limits_sompi = Some(vec![100, 200]);
+        bounded.validate(true).unwrap();
+        for invalid in [vec![100], vec![0, 200], vec![1, u64::MAX]] {
+            bounded.follow_on.as_mut().unwrap().funding_limits_sompi = Some(invalid);
+            assert!(bounded.validate(true).is_err());
+        }
         assert!(series(MAX_SERIES_JOBS, true).validate(false).is_ok());
         let error = series(MAX_SERIES_JOBS + 1, true).validate(false).unwrap_err();
         assert!(error.msg.contains("one to 64 explicit job authorizations"));

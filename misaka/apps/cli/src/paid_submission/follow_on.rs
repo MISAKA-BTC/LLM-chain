@@ -19,6 +19,8 @@ use std::{collections::HashSet, path::{Path, PathBuf}, sync::Arc};
 
 const MAX_RECORD: usize = 2 << 20;
 
+#[path = "follow_on_limits.rs"]
+mod limits;
 #[path = "follow_on_capacity.rs"]
 mod capacity;
 pub(super) use capacity::{CapacityJob, SeriesCapacity};
@@ -34,6 +36,15 @@ pub(super) struct Goal {
     /// Optional local completion requirement. It never grants or backfills credit.
     #[serde(default)]
     pub require_exec_credit: bool,
+    /// Optional tighter local caps. Existing exact input grants remain mandatory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_limits_sompi: Option<Vec<u64>>,
+}
+
+impl Goal {
+    pub(super) fn funding_total(&self, jobs: usize) -> Result<Option<u64>, CliError> {
+        limits::total(self.funding_limits_sompi.as_deref(), jobs).map_err(error)
+    }
 }
 
 /// Public authorizations and normal command inputs. Private key paths inside
@@ -107,17 +118,12 @@ pub(super) fn fee_description(purpose: &str, fee: &Funding) -> Value {
 pub(super) fn public_fees(inputs: &MinerInputs) -> Result<Vec<(String,Funding)>,CliError> {
     let mut fees:Vec<_> = inputs.intent.fee_authorizations().into_iter().enumerate()
         .map(|(i,f)|(format!("registration-{i}"),f.clone())).collect();
-    let mine:Value=serde_json::from_slice(&inputs.miner_bytes).map_err(error)?;
-    let operation=mine.get("operation").ok_or_else(||error("miner authorization lacks its operation"))?;
-    let operation=operation.get("mine").unwrap_or(operation);
-    let rows=operation.get("fees").and_then(Value::as_array)
-        .ok_or_else(||error("miner authorization omits its named fee inputs"))?;
-    for (i,row) in rows.iter().enumerate() {
-        fees.push((format!("miner-{i}"),serde_json::from_value(row.clone()).map_err(error)?));
+    let miner = inputs.miner.public_funding().map_err(error)?;
+    for (i, fee) in miner.carriers.iter().enumerate() {
+        fees.push((format!("miner-{i}"), fee.clone()));
     }
-    if let Some(supplier)=operation.get("supplier").filter(|v|!v.is_null()) {
-        let fee=supplier.get("publication_fee").ok_or_else(||error("supplier publication fee is absent"))?;
-        fees.push(("supplier-publication".into(),serde_json::from_value(fee.clone()).map_err(error)?));
+    if let Some(publication) = miner.publication {
+        fees.push(("supplier-publication".into(), publication.clone()));
     }
     if let Some(bytes)=&inputs.signer_bytes {
         let signers:Vec<Value>=serde_json::from_slice(bytes).map_err(error)?;
@@ -131,10 +137,7 @@ pub(super) fn public_fees(inputs: &MinerInputs) -> Result<Vec<(String,Funding)>,
 }
 
 pub(super) fn supplier_response_inputs(inputs:&MinerInputs)->Result<Vec<TransactionOutpoint>,CliError> {
-    let mine:Value=serde_json::from_slice(&inputs.miner_bytes).map_err(error)?;
-    let Some(supplier)=mine["operation"].get("supplier").filter(|v|!v.is_null()) else{return Ok(Vec::new())};
-    let pair:[TransactionOutpoint;2]=serde_json::from_value(supplier["response_inputs"].clone()).map_err(error)?;
-    Ok(pair.into())
+    Ok(inputs.miner.public_funding().map_err(error)?.replies.map(Vec::from).unwrap_or_default())
 }
 
 pub(super) fn check_unique_fees<'a>(fees: impl IntoIterator<Item=&'a Funding>, spent: &mut HashSet<TransactionOutpoint>) -> CliResult {
@@ -544,6 +547,22 @@ impl JobGuard {
             .map(|raw|borsh::from_slice::<FundingPolicy>(&raw).map_err(error)).transpose()?;
         let service_required=policy.as_ref().map(FundingPolicy::original_service_quote).transpose().map_err(error)?;
         let service_total=service.iter().flatten().try_fold(0u64,|s,f|s.checked_add(f.output.value).ok_or_else(||error("service funding overflows")))?;
+        let limit = self.target.goal.funding_limits_sompi.as_ref()
+            .map(|limits| limits.get(self.index).copied().ok_or_else(||error("missing follow-on funding slot")))
+            .transpose()?;
+        let cost = limits::measure(fees.iter().map(|(_,f)| (f.output.value, f.approved_fee_cap())),
+            service_total, inputs.miner.public_funding().map_err(error)?.reply_ceiling, limit).map_err(error)?;
+        let held_by_court = spent.iter().any(|point| view.state.qf1_supplier_input_reserved(*point));
+        let funding_ready = complete && cost.shortage == 0 && !held_by_court;
+        let funding = json!({"job":self.index,"limitSompi":limit,"carrierMaximumSompi":cost.fees,
+            "serviceInputsSompi":cost.service,"supplierResponseMaximumSompi":cost.supplier,
+            "knownMaximumSompi":cost.bound.to_string(),"shortageSompi":cost.shortage.to_string(),
+            "hasCourtReservation":held_by_court,"allRoleRecordsPresent":complete,
+            "resumeCondition":if cost.shortage!=0 {"authorized-inputs-within-original-job-limit"}
+                else if held_by_court {"native-court-reservation-release"}
+                else if !complete {"remaining-owner-and-service-records"}
+                else {"selected-role-and-capacity-checks"}});
+        complete = funding_ready;
         let opening_path=inputs.intent.opening_path().ok_or_else(||error("follow-on job requires an explicit normal P2 opening output path"))?;
         let opening=optional_record(opening_path)?.map(|raw|serde_json::from_slice::<misaka_cli::paid_registration::p2_opening::SignedOpening>(&raw).map_err(error)).transpose()?;
         complete &= opening.is_some();
@@ -598,13 +617,20 @@ impl JobGuard {
             } else {complete=false;}
         }
         let (unassigned,assigned)=view.state.winner_work_material_totals(view.parent_daa).map_err(error)?;
+        // Do not mix a digest from one revision with amounts from another.
+        for ((_, path), binding) in self.role.records(&self.base).into_iter().zip(&files) {
+            if json!(optional_record(&path)?.as_ref().map(|b|sha(b))) != binding["sha256"] {
+                return Err(error("follow-on public role record changed during preflight"));
+            }
+        }
         if persist && complete {
+            signing_journal::retain(&self.directory.join(".follow-on-funding-bound.json"), &funding, 4096)?;
             for point in &spent {
                 let owner=json!({"genesis":self.target.genesis,"job":self.index,"authorization":self.initial,"point":point});
                 signing_journal::retain(&self.target.root.join(format!(".follow-on-fee-{}-{}.json",point.transaction_id,point.index)),&owner,64<<10)?;
             }
         }
-        Ok((complete,json!({"files":files,"openingOutput":opening_path,"preparation":preparation,"registrationSlot":slot,
+        Ok((complete,json!({"fundingEnvelope":funding,"files":files,"openingOutput":opening_path,"preparation":preparation,"registrationSlot":slot,
             "fees":fees.iter().map(|(p,f)|fee_description(p,f)).collect::<Vec<_>>(),
             "serviceInputs":service.iter().flatten().map(|f|fee_description("gc2-service-budget",f)).collect::<Vec<_>>(),
             "serviceBudgetRequiredSompi":service_required.map(|q|q.0),"serviceInputsSompi":service_total,
