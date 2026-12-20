@@ -1202,7 +1202,10 @@ impl ResumeCache {
         Self { slot: Mutex::new(None), generation: std::sync::atomic::AtomicU64::new(0) }
     }
     fn take(&self, point: Hash64) -> Option<SnapshotReceiver> {
-        self.slot.lock().unwrap().take().and_then(|(_, receiver)| {
+        // Dropping an unneeded spill unlinks a file. Release the cache
+        // mutex before doing that on take, replacement or expiry.
+        let taken = self.slot.lock().unwrap().take();
+        taken.and_then(|(_, receiver)| {
             (receiver.point() == point && !receiver.spill.expired() && !receiver.complete()).then_some(receiver)
         })
     }
@@ -1210,16 +1213,34 @@ impl ResumeCache {
         if receiver.spill.expired() || receiver.complete() || receiver.next == 0 {
             return None;
         }
+        let mut slot = self.slot.lock().unwrap();
+        if let Some((_, parked)) = slot.as_ref()
+            && !parked.spill.expired()
+            && parked.point == receiver.point
+            && parked.root == receiver.root
+            && parked.total == receiver.total
+            && parked.count == receiver.count
+            && parked.profile == receiver.profile
+            && parked.row_expected_root() == receiver.row_expected_root()
+            && parked.next > receiver.next
+        {
+            // An older peer disconnected late. Keep the longer verified
+            // prefix and its existing timer. Never combine two files.
+            drop(slot);
+            return None;
+        }
         let ttl = receiver.remaining_ttl();
         let generation = self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *self.slot.lock().unwrap() = Some((generation, receiver));
+        let replaced = slot.replace((generation, receiver));
+        drop(slot);
+        drop(replaced);
         Some((generation, ttl))
     }
     fn expire(&self, generation: u64) {
         let mut slot = self.slot.lock().unwrap();
-        if slot.as_ref().is_some_and(|(id, _)| *id == generation) {
-            *slot = None;
-        }
+        let expired = slot.take_if(|(id, _)| *id == generation);
+        drop(slot);
+        drop(expired);
     }
 }
 fn resume_cache() -> &'static ResumeCache {
@@ -2130,6 +2151,33 @@ mod tests {
         drop(rebuilt);
         assert_eq!(budget.available_permits(), 2);
     }
+    #[test]
+    fn late_interrupted_peer_cannot_rewind_a_longer_identical_spill() {
+        let budget = Arc::new(Semaphore::new(3));
+        let cache = ResumeCache::new();
+        let value = vec![7u8; CHUNK_BYTES * 2 + 1];
+        let mut sender = SnapshotSender::encode(lease(&budget), h(1), &value).unwrap();
+        let (root, total, count) = (sender.root, sender.total, sender.count);
+        let mut a = SnapshotReceiver::new(lease(&budget), h(1), root, total, count).unwrap();
+        let mut b = SnapshotReceiver::new(lease(&budget), h(1), root, total, count).unwrap();
+        let first = sender.chunk(h(1), None, 0).unwrap();
+        for receiver in [&mut a, &mut b] {
+            receiver.accept(h(1), root, total, count, 0, chunk_hash(h(1), root, total, count, 0, &first), &first).unwrap();
+        }
+        let second = sender.chunk(h(1), Some(root), 1).unwrap();
+        a.accept(h(1), root, total, count, 1, chunk_hash(h(1), root, total, count, 1, &second), &second).unwrap();
+        cache.put(a).unwrap();
+        assert!(cache.put(b).is_none());
+        assert_eq!(budget.available_permits(), 1);
+        let mut resumed = cache.take(h(1)).unwrap();
+        assert_eq!(resumed.next_index(), 2);
+        let last = sender.chunk(h(1), Some(root), 2).unwrap();
+        resumed.accept(h(1), root, total, count, 2, chunk_hash(h(1), root, total, count, 2, &last), &last).unwrap();
+        assert_eq!(resumed.decode::<Vec<u8>>().unwrap(), value);
+        drop(sender);
+        assert_eq!(budget.available_permits(), 3);
+    }
+
     #[test]
     fn parked_receiver_point_change_replacement_and_expiry_release_only_owned_generations() {
         let budget = Arc::new(Semaphore::new(3));
