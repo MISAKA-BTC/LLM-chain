@@ -289,6 +289,13 @@ fn prepared_history_filing(
     native.palw_qf1_history_filing_for(tip, claim, &evidence, Some(payer))
 }
 
+// Change is bound to the exact pair of packets. A mismatch for one case
+// cannot rule out a later duty using these points after a restart.
+fn defer_pair_retry<V>(scan: &mut Option<(V, Option<Hash64>)>, deferred: &mut bool, view: V, original: Hash64) {
+    *scan = Some((view, Some(original)));
+    *deferred = true;
+}
+
 impl PanelAnswer {
     fn discovered_reply(&mut self, native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64) -> io::Result<Option<MaterialReply>> {
         let daa = native.get_virtual_daa_score();
@@ -855,6 +862,9 @@ impl ReadyFees {
             };
             let Some(change) = material_pair_retry_inputs(native, tip, case.request_block(), answer.points, [&reply, &reference])?
             else {
+                if answer.spec.discover_original {
+                    defer_pair_retry(&mut answer.scan, &mut answer.deferred, tip, original);
+                }
                 return Ok(None);
             };
             answer.retry_inputs = Some((tip, [change[0].0, change[1].0]));
@@ -921,6 +931,7 @@ impl ReadyFees {
                 None
             }
         };
+        let mut retry_draw = None;
         let (original_block, [packet, reference]) = if let Some(seat) = &plan.seat {
             let actor = actor_id(&seat.verification_key);
             let page = native.palw_qf1_material_duties(tip, actor, after, 64)?;
@@ -943,6 +954,9 @@ impl ReadyFees {
                 }
                 Err(e) => return Err(e),
             };
+            if plan.spec.original.is_none() {
+                retry_draw = Some(draw.original);
+            }
             (draw.original_block, [packet, reference.encode().to_vec()])
         } else {
             use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord;
@@ -1096,7 +1110,11 @@ impl ReadyFees {
         } else {
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::material_pair_retry_inputs;
             let Some(change) = material_pair_retry_inputs(native, tip, original_block, plan.points, [&packet, &reference])? else {
-                plan.scan = Some((view, None));
+                if let Some(original) = retry_draw {
+                    defer_pair_retry(&mut plan.scan, &mut plan.deferred_draw, view, original);
+                } else {
+                    plan.scan = Some((view, None));
+                }
                 return Ok(None);
             };
             plan.retry_inputs = Some((tip, [change[0].0, change[1].0]));
@@ -1346,6 +1364,18 @@ mod tests {
             assert!(resumed.material_pair(reader.as_ref(), &config, tip).unwrap().is_none());
         }
         assert_eq!(*reader.scans.lock().unwrap(), [(a, None), (b, Some(cursor)), (b, None), (a, None)]);
+    }
+
+    #[test]
+    fn unmatched_change_advances_only_the_original_cursor_and_revisits() {
+        let [tip, first, second] = [1, 2, 3].map(Hash64::from_u64_word);
+        let mut scan = None;
+        let mut deferred = false;
+        for original in [first, second] {
+            defer_pair_retry(&mut scan, &mut deferred, tip, original);
+            assert_eq!(scan, Some((tip, Some(original))));
+            assert!(deferred);
+        }
     }
 
     #[test]
