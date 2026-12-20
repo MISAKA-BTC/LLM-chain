@@ -56,6 +56,13 @@ def binding_plan(assignment, bindings):
     return jobs
 
 
+def service_horizon(start, generations):
+    """G1 trial only. Bounds on the next funded duty, never a grant."""
+    gen.require(tb.uint(generations) > 0, "empty duty horizon")
+    end = tb.uint(tb.uint(start) + generations * 368)
+    return end, tb.uint(end + 144)
+
+
 def plan(identity, activation, anchor, blue, daa, initial, successor, windows, *, indexed):
     """Use explicit trial windows only. Existing acceptance contracts are out of scope."""
     gen.require(identity["genesis"] == tb.GENESIS and tb.uint(activation) <= tb.uint(daa)
@@ -86,7 +93,9 @@ def plan(identity, activation, anchor, blue, daa, initial, successor, windows, *
                     suite=SUITE, seats=seats, rounds=rounds, serviceFromDaa=daa+16, serviceUntilExclusive=daa+368,
                     evidenceUntilExclusive=daa+512, exposureSompi=review.EXPOSURE, maxCandidates=MAXIMUM)
     report = gen.prepare_review(proposal, terms, rules, identity, indexed=indexed)
-    return dict(report, status="UNADOPTED_CANDIDATE", suite=SUITE, execPolicy=EXEC, panelPolicy=review.PANEL,
+    service_end, evidence_end = service_horizon(daa, 7)
+    return dict(report, generationSevenServiceEnd=service_end, generationSevenEvidenceEnd=evidence_end,
+                status="UNADOPTED_CANDIDATE", suite=SUITE, execPolicy=EXEC, panelPolicy=review.PANEL,
                 rolePolicy=role, roleTermsSha256=sha256(raw).hexdigest(), initialQuorum=3, predecessor=tb.PREDECESSOR,
                 validFromDaa=daa, deadlineExclusiveDaa=daa+16, generationFourServiceEnd=daa+4*368,
                 generationFourEvidenceEnd=daa+4*368+144, exposureSompi=review.EXPOSURE,
