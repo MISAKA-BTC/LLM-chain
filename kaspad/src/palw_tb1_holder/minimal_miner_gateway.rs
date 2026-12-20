@@ -5,7 +5,7 @@ use std::{io::Write, net::{SocketAddr, TcpStream}, path::PathBuf};
 use misaka_palw_remote::tb1_exposure::resident_authority::MinimalGatewaySettingsV1 as Settings;
 pub(super) struct Gateway {
     root:PathBuf, collectors:Vec<SocketAddr>, authority:super::worker_authority::Authority,
-    cursor:Option<Hash64>, polled:Option<Instant>, warned:Option<Instant>,
+    polled:Option<Instant>, warned:Option<Instant>,
 }
 impl Gateway {
     pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>> {
@@ -20,7 +20,7 @@ impl Gateway {
         if super::successor_exchange::funding::bounded_packet(&root.join("minimal-miner-worker.json"),8192)?.is_none(){
             return Err(io::Error::new(io::ErrorKind::NotFound,"minimal gateway requires exact local replay settings"));
         }
-        Ok(Some(Self{root:root.into(),collectors:cfg.collectors,authority:super::worker_authority::Authority::open_miner(root,params)?,cursor:None,polled:None,warned:None}))
+        Ok(Some(Self{root:root.into(),collectors:cfg.collectors,authority:super::worker_authority::Authority::open_miner(root,params)?,polled:None,warned:None}))
     }
     pub(super) fn poll(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64){
         if self.polled.is_some_and(|t|t.elapsed()<Duration::from_millis(500)){return;}
@@ -34,10 +34,17 @@ impl Gateway {
         let (status,stable)=native.pruning_import_status().map_err(io::Error::other)?;
         if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported { return Err(io::ErrorKind::WouldBlock.into()); }
         let epoch=status.epoch;
-        let (page,next)=native.palw_qf1_live_original_page(tip,self.cursor)?;
+        let lane=super::claim_scan::Lane::Owner;
+        let scope=params.genesis.hash;
+        let cursor=lane.resume(&self.root,scope,native,tip)?;
+        let (page,next)=native.palw_qf1_live_original_page(tip,cursor)?;
         kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
-        self.cursor=next;
-        for (claim,_) in page {
+        // A failed delivery must not skip every later row on a single-page chain.
+        // Resume after the attempted claim on error, then wrap at the page end.
+        let mut attempted=None;
+        let result=(|| -> io::Result<()> {
+            for (claim,_) in page {
+                attempted=Some(claim);
                 let Some(vote)=self.authority.poll_miner(native,params,tip,claim,&self.root)? else{continue};
                 let mut frame=b"MNM3".to_vec();
                 frame.extend_from_slice(&(vote.payload.len() as u32).to_le_bytes());frame.extend_from_slice(&vote.payload);
@@ -52,7 +59,10 @@ impl Gateway {
                     match result{Ok(())=>sent=true,Err(e)=>last=Some(e)}
                 }
                 if !sent && let Some(e)=last{return Err(e)}
-        }
-        Ok(())
+            }
+            Ok(())
+        })();
+        lane.save(&self.root,scope,tip,if result.is_err(){attempted}else{next})?;
+        result
     }
 }

@@ -1,4 +1,5 @@
 //! Bounded publication through the existing authorized local heartbeat packet.
+use super::super::claim_scan::Lane;
 use super::{funding::{bounded_packet,action_journal},handover_votes,retain_once};
 use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,tx::{Transaction, TransactionOutpoint}};
 use misaka_palw_remote::tb1_exposure::exec_input::registered_audit::minimal_facts::{self,Cursor,Probe};
@@ -14,7 +15,7 @@ pub(super) struct Plan{
 pub(super) struct Worker{
     pub(super) archive_controller:Option<std::sync::Arc<std::sync::Mutex<super::super::managed_gc::Controller>>>,
     root:PathBuf,settings:Settings,id:Hash64,successors:Option<super::successor_scope::SignedPublication>,groups:Vec<Saved>,retained:u64,claims:VecDeque<Hash64>,
-    defer_stale:bool,claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:Option<Hash64>,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
+    resume_scans:bool,reap_after:Option<Hash64>,defer_stale:bool,claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:Option<Hash64>,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
     fault_page:VecDeque<Hash64>,fault_cursor:Option<Hash64>,fault_checks:BTreeMap<Hash64,Cursor>,fault_pending:Option<(Hash64,Vec<Vec<u8>>)> ,
 }
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
@@ -93,6 +94,42 @@ fn next_owned_offer<'a>(
     Ok(next.map(|(_, offer)| offer))
 }
 
+// The live page omits closed claims. Under saturation explicitly check one
+// cached probe per turn so a disappeared claim cannot pin the last slot.
+// This reclaims a local scan cursor only, never a payment or a Court pin.
+fn reap_probe<T>(
+    checks: &mut BTreeMap<Hash64, T>,
+    after: &mut Option<Hash64>,
+    mut complete: impl FnMut(&T) -> bool,
+    mut live: impl FnMut(Hash64) -> io::Result<bool>,
+) -> io::Result<bool> {
+    let done = checks.iter().find_map(|(id, row)| complete(row).then_some(*id));
+    let next = after.and_then(|id| checks.range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded)).next())
+        .or_else(|| checks.first_key_value()).map(|(id, _)| *id);
+    let Some(id) = done.or(next) else { return Ok(false) };
+    *after = Some(id);
+    if done.is_none() && live(id)? { return Ok(false) }
+    checks.remove(&id);
+    Ok(true)
+}
+
+// An unavailable disclosure belongs to one claim. Other previews may proceed
+// only if the original selected state and import epoch are still current.
+fn final_preview<T>(
+    result: io::Result<Option<T>>,
+    unavailable: &mut Option<io::Error>,
+    current: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Option<T>> {
+    match result {
+        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => {
+            current()?;
+            *unavailable = Some(e);
+            Ok(None)
+        }
+        other => other,
+    }
+}
+
 fn active_priority(defer_stale: &mut bool, current: bool) -> bool {
     if current {
         *defer_stale = false;
@@ -138,7 +175,7 @@ impl Worker{
         // The extension consumes the original journal and group/byte limits.
         // Its payer signature is checked at the funding boundary; no new ID
         // resets already spent local or monetary authority.
-        let mut me=Self{archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),defer_stale:false,claim_cursor:None,cycle_cursor:0,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
+        let mut me=Self{archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:0,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
             match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(64<<20)as usize)?{
@@ -271,6 +308,7 @@ impl Worker{
         &mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64,
         available: impl Fn(TransactionOutpoint, &Transaction) -> bool,
     ) -> io::Result<Option<Plan>> {
+        let mut unavailable = None;
         if let Some((id, parent)) = self.active_group()? {
             let saved = self.groups.iter().find(|r| r.group == id)
                 .ok_or_else(|| invalid("active group lost immutable signed journal"))?;
@@ -280,11 +318,19 @@ impl Worker{
             if active_priority(&mut self.defer_stale, parent == tip)
                 && (parent == tip || action_journal::group_ready(&self.root, &saved.transactions, kaspa_core::time::unix_now())?)
                 && (saved.kind != 1 || saved_final_available(&saved.transactions, &available)?)
-                && let Some(plan) = self.preview(native, params, tip, epoch, saved.kind, saved.subject)?
+                && let Some(plan) = final_preview(self.preview(native, params, tip, epoch, saved.kind, saved.subject),
+                    &mut unavailable, || handover_votes::current(native,tip,epoch))?
                 && plan.id == id
             {
                 return Ok(Some(plan));
             }
+        }
+        if self.resume_scans {
+            self.claim_cursor = Lane::Final.resume(&self.root, self.id, native, tip)?;
+            self.fault_cursor = Lane::Fault.resume(&self.root, self.id, native, tip)?;
+            self.supply_cursor = Lane::Supply.resume(&self.root, self.id, native, tip)?;
+            self.job_cursor = Lane::Job.resume(&self.root, self.id, native, tip)?;
+            self.resume_scans = false;
         }
         self.turn=(self.turn+1)%5;
         if self.turn==4{
@@ -294,12 +340,21 @@ impl Worker{
                 if page.len()>256{return Err(invalid("native Original page exceeds objective polling bound"))}
                 self.fault_cursor=next;self.fault_page.extend(page.into_iter().map(|(claim,_)|claim));
             }
+            let offset = if self.fault_page.len() > 1 { self.fault_page.front().copied() } else { self.fault_cursor };
+            Lane::Fault.save(&self.root, self.id, tip, offset)?;
             let Some(claim)=self.fault_page.pop_front() else{return Ok(None)};
             let Some(work)=native.palw_minimal_facts_work_v1(tip,claim)? else{self.fault_checks.remove(&claim);return Ok(None)};
             if !self.permits_lease(native,tip,epoch,work.lease)?{return Ok(None)}
             if !self.fault_checks.contains_key(&claim)&&self.fault_checks.len()>=self.settings.maximum_tracked_claims as usize{
-                if let Some(done)=self.fault_checks.iter().find_map(|(id,c)|c.complete().then_some(*id)){self.fault_checks.remove(&done);}
-                else{return Err(io::Error::new(io::ErrorKind::WouldBlock,"local objective probe capacity is full"))}
+                if !reap_probe(&mut self.fault_checks, &mut self.reap_after, Cursor::complete, |id| {
+                    let live = native.palw_minimal_facts_work_v1(tip, id)?.is_some();
+                    handover_votes::current(native,tip,epoch)?;
+                    Ok(live)
+                })? {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock,format!(
+                        "objective probe claim={claim} tip={tip} used={} missing=1 retry after completed or retired probe",
+                        self.fault_checks.len())));
+                }
             }
             let result=minimal_facts::poll(native,tip,&work,self.fault_checks.entry(claim).or_default(),&self.root)?;
             handover_votes::current(native,tip,epoch)?;
@@ -317,6 +372,7 @@ impl Worker{
             if !self.allows(2){return Ok(None)}
             let mut claims=None;native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{claims=Some(state.minimal_pending_supply_after(self.supply_cursor,1)?);Ok(())})?;
             let claims=claims.ok_or(io::ErrorKind::WouldBlock)?;self.supply_cursor=claims.last().copied();
+            Lane::Supply.save(&self.root, self.id, tip, self.supply_cursor)?;
             let Some(claim)=claims.first().copied() else{return Ok(None)};
             return self.preview(native,params,tip,epoch,2,claim)
         }
@@ -351,9 +407,12 @@ impl Worker{
                 let Some(gc) = &self.archive_controller else { return Ok(false) };
                 let Ok(mut gc) = gc.try_lock() else { return Ok(false) };
                 gc.admit_original(bytes)
-            })?;
-            self.job_cursor = cursor;
-            let Some(packet) = packet else { return Ok(None) };
+            });
+            if self.job_cursor != cursor {
+                self.job_cursor = cursor;
+                Lane::Job.save(&self.root, self.id, tip, cursor)?;
+            }
+            let Some(packet) = packet? else { return Ok(None) };
             if Some(packet.offer) != cursor { return Err(invalid("Original polling returned another Job")) }
             return self.preview(native, params, tip, epoch, 3, packet.offer)
         }
@@ -365,8 +424,10 @@ impl Worker{
                 self.claim_cursor=next;self.claims.extend(page.into_iter().map(|(claim,_)|claim));
             }
             let mut queue = std::mem::take(&mut self.claims);
+            let last = queue.iter().take(8).last().copied();
             let choice = select_final(&mut queue, |claim| {
-                let Some(plan) = self.preview(native, params, tip, epoch, 1, claim)? else { return Ok(None) };
+                let Some(plan) = final_preview(self.preview(native, params, tip, epoch, 1, claim),
+                    &mut unavailable, || handover_votes::current(native,tip,epoch))? else { return Ok(None) };
                 if self.groups.iter().any(|g| g.kind == 1 && g.subject == claim && g.group != plan.id) {
                     // A different reference/disclosure is not a retry of this Final.
                     return Ok(None);
@@ -380,7 +441,17 @@ impl Worker{
                 Ok(Some((plan.deadline, plan)))
             });
             self.claims = queue;
-            return choice;
+            let choice = choice?;
+            handover_votes::current(native,tip,epoch)?;
+            // On restart only skip a batch when no unselected ready plan
+            // remains in its prefix. Re-run all previews on the new branch.
+            if self.claims.is_empty() {
+                Lane::Final.save(&self.root, self.id, tip, self.claim_cursor)?;
+            } else if choice.is_none() {
+                Lane::Final.save(&self.root, self.id, tip, last)?;
+            }
+            if choice.is_none() && let Some(e) = unavailable { return Err(e) }
+            return Ok(choice);
         }
         if !self.allows(0){return Ok(None)}
         let mut cycles=None;
@@ -429,6 +500,39 @@ impl Worker{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn objective_capacity_rechecks_one_retired_probe_and_keeps_live_work() {
+        let h = Hash64::from_u64_word;
+        let mut rows = BTreeMap::from([(h(1), false), (h(2), false)]);
+        let mut cursor = None;
+        assert!(!reap_probe(&mut rows, &mut cursor, |done| *done, |_| Ok(true)).unwrap());
+        let old = cursor.unwrap();
+        assert!(reap_probe(&mut rows, &mut cursor, |done| *done, |id| Ok(id == old)).unwrap());
+        assert_eq!(rows, BTreeMap::from([(old, false)]));
+        assert!(reap_probe(&mut rows, &mut cursor, |done| *done, |_| Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert_eq!(rows.len(), 1);
+        rows.insert(old, true);
+        assert!(reap_probe(&mut rows, &mut cursor, |done| *done, |_| panic!("completed")).unwrap());
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn unavailable_disclosure_yields_only_on_the_same_selection() {
+        let h = Hash64::from_u64_word;
+        let mut queue = VecDeque::from([h(1), h(2)]);
+        let mut unavailable = None;
+        let ready = select_final(&mut queue, |id| {
+            let result = if id == h(1) { Err(io::ErrorKind::NotFound.into()) } else { Ok(Some((5,id))) };
+            final_preview(result, &mut unavailable, || Ok(()))
+        }).unwrap();
+        assert_eq!(ready, Some(h(2)));
+        assert_eq!(unavailable.take().unwrap().kind(), io::ErrorKind::NotFound);
+        assert!(final_preview::<()>(Err(io::ErrorKind::WouldBlock.into()), &mut unavailable,
+            || Err(io::ErrorKind::WouldBlock.into())).is_err());
+        assert!(final_preview::<()>(Err(io::ErrorKind::InvalidData.into()), &mut unavailable, || Ok(())).is_err());
+        assert!(unavailable.is_none());
+    }
+
     #[test]
     fn dag_original_turn_ignores_other_owners_and_rotates_on_a_changing_page() {
         let h = Hash64::from_u64_word;

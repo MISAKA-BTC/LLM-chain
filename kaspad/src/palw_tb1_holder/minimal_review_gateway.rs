@@ -6,7 +6,7 @@ use misaka_palw_remote::tb1_exposure::resident_authority::MinimalGatewaySettings
 use misaka_palw_remote::tb1_exposure::minimal_review_vote::MinimalReviewPoll;
 pub(super) struct Gateway {
     root:PathBuf, collectors:Vec<SocketAddr>, authority:super::worker_authority::Authority,
-    cursor:Option<Hash64>, polled:Option<Instant>, warned:Option<Instant>,
+    polled:Option<Instant>, warned:Option<Instant>,
 }
 impl Gateway {
     pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>> {
@@ -21,7 +21,7 @@ impl Gateway {
         if super::successor_exchange::funding::bounded_packet(&root.join("minimal-review-worker.json"),8192)?.is_none(){
             return Err(io::Error::new(io::ErrorKind::NotFound,"minimal gateway requires exact local replay settings"));
         }
-        Ok(Some(Self{root:root.into(),collectors:cfg.collectors,authority:super::worker_authority::Authority::open_minimal(root,params)?,cursor:None,polled:None,warned:None}))
+        Ok(Some(Self{root:root.into(),collectors:cfg.collectors,authority:super::worker_authority::Authority::open_minimal(root,params)?,polled:None,warned:None}))
     }
     pub(super) fn poll(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64){
         if self.polled.is_some_and(|t|t.elapsed()<Duration::from_millis(500)){return;}
@@ -35,13 +35,16 @@ impl Gateway {
         let (status,stable)=native.pruning_import_status().map_err(io::Error::other)?;
         if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported { return Err(io::ErrorKind::WouldBlock.into()); }
         let epoch=status.epoch;
+        let lane=super::claim_scan::Lane::Review;
+        let scope=params.genesis.hash;
+        let cursor=lane.resume(&self.root,scope,native,tip)?;
         let mut page=None;
         native.palw_tb1_read_schedule_state(tip,tip,&mut |state|{
-            page=Some(state.minimal_pending_reviews_after(self.cursor,1)?);Ok(())
+            page=Some(state.minimal_pending_reviews_after(cursor,1)?);Ok(())
         })?;
         kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
         let page=page.ok_or(io::ErrorKind::WouldBlock)?;
-        self.cursor=page.last().map(|set|set.source.claim);
+        lane.save(&self.root,scope,tip,page.last().map(|set|set.source.claim))?;
         for set in page {
             for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
                 let vote = match self.authority.poll_minimal(native,params,tip,set.source.claim,role,&self.root)? {

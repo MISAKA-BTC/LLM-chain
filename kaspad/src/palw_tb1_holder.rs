@@ -32,6 +32,7 @@ mod gc2_panel_gateway;
 mod minimal_review_gateway;
 mod minimal_miner_gateway;
 mod managed_gc;
+mod claim_scan;
 mod operation;
 mod ready_fees;
 mod reconnect;
