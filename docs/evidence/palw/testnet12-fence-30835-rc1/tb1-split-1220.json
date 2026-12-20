@@ -801,5 +801,82 @@
       "source": "libkaspa_consensus_core-4b8dae172e3794ba.rmeta.gz",
       "xz": true
     }
-  ]
+  ],
+  "isolatedRoleReady": {
+    "report": {
+      "matchingPeers": 4,
+      "selected": "d09da0b42300911baf63a83764eecfff51f5186676f454c8fe3cf54d496e4f73b1165f97f1c5bf14e725b38279d0def1ebdfdfe889b5724622e76fbf1fd7f2d2",
+      "blue": 878,
+      "daa": 438,
+      "purpose": "ROLE",
+      "readyHolders": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "qualifiedDealers": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "dealerQuorumMet": true,
+      "jointPreparationConfirmed": false,
+      "readyCut": "d09da0b42300911baf63a83764eecfff51f5186676f454c8fe3cf54d496e4f73b1165f97f1c5bf14e725b38279d0def1ebdfdfe889b5724622e76fbf1fd7f2d2",
+      "roundRef": "72483498ecb0807d8518a2e39831b90d183c5d4574bf6cbd78ec4db6a5c9a511e9429819896613411bd95140ca5967a8687b194ac119061629879f5d6b51cb01"
+    },
+    "holders": [
+      {
+        "bond": 3,
+        "reservations": 13,
+        "reservedFeesSompi": 3706000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "uncertainSharedReservations": 1,
+        "sharedInputsReserved": 1
+      },
+      {
+        "bond": 2,
+        "reservations": 13,
+        "reservedFeesSompi": 3706000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 0
+      },
+      {
+        "bond": 1,
+        "reservations": 12,
+        "reservedFeesSompi": 3456000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 0
+      },
+      {
+        "bond": 0,
+        "reservations": 12,
+        "reservedFeesSompi": 3456000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 0
+      }
+    ],
+    "point": {
+      "blue": 878,
+      "daa": 438,
+      "parent": "f701db7d3768566c52bf08cd73025fd2f4e33d82673f9bc31e8564372dc6a2805acedae22b30c67f526bfe6b78c05b88cde02285cda04de781e15cc8e44e8711",
+      "parentRoot": "2a8ede47ec2556c8af36af1724b16a6eff742b9ae8bac6c9ca1dd1be5c5e6309c85371275810606ab907366de47f86a7dae8981ebcf53ecce397fc5c52f410a0",
+      "sink": "d09da0b42300911baf63a83764eecfff51f5186676f454c8fe3cf54d496e4f73b1165f97f1c5bf14e725b38279d0def1ebdfdfe889b5724622e76fbf1fd7f2d2",
+      "timestamp": 1797926759157,
+      "virtual": 439
+    },
+    "indexCount": 99,
+    "indexedSompi": 999999999997876374,
+    "feeTotalSinceRegistration": 14074000,
+    "confirmedReadyPayments": 48,
+    "nonCoinbaseSompi": 999999999978763727,
+    "outputDigest": "060926c7881da44795f7007a2cb34a05ad5dedf3cd15debf24ee31b19f6c0d3f",
+    "jointRechecked": true,
+    "verifiedGenerations": 0
+  }
 }
