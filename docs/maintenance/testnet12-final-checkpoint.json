@@ -11,18 +11,18 @@
     "S6": "pending"
   },
   "public": {
-    "observedAt": "2026-12-20T20:13:07+09:00",
-    "comparisonSha256": "60ea624f2d65a355a4103949e932e0702184bb784f2dbbfef628d962e8920b81",
+    "observedAt": "2026-12-20T20:26:54+09:00",
+    "comparisonSha256": "f5221a51024d4e44ec876a22b89c509d124a66ef13fe33d95178a9b389d40163",
     "matchingPeers": 4,
     "point": {
-      "block": "1ed8c42a9ccd8e35ea8409c5a634c63dbb6eac4e1f6ac7c8408844ae0cbf5327d80ec0a8cb69d590f325f208f41ddefee868c7543175490527a729e42db25b37",
-      "parent": "a63edf8029fdde04cbd302eb2a384675cca1d383119b371f2b76821b75b372dd2fe642781da4efc638dd50c5cbe9a0678b95d19091228379d74cfc85a3978bce",
-      "daa": 33041,
-      "blue": 132881,
-      "palwCommitment": "09337c7d91f9428988d9d184d8fb643f1e116ab9913fde716c0fd6a0f68a6fc5d8df75f5e503928a1dff0b8f91969454a1c8d04e8516f31d5f9a57629b353a3a",
-      "utxoCommitment": "7bdf8fec7f67deb2a81fe46c37985b539ae38fe52370c676cc4e24bd0c59dff91719c3dab11205ef3c7323406876cce1a9ce14c27974b97065fb521020293191",
-      "virtualDaa": 33041,
-      "nowDaa": 33042
+      "block": "a9063d3c69ccaca3051cec9630f13167a9fa59c08bd07ee85cc650da198578c423d517f2285a3f9aa22b295de8f245778326a6f91a67d2e25faaf01f8cdc5fdf",
+      "parent": "78dd346dea4deb7efe27e2cd3d5e903db0065917bf492be5477c5ba6f7fe834ee14c4e016b85158b8c4b63f52610912caaa6127123cdf083cd90c153e46e2996",
+      "daa": 33047,
+      "blue": 132893,
+      "palwCommitment": "3757af87142dfc3a1895da87ae470056db11a2f2c332dd6c114ab374f51ea808468e3a0fdf2950cc22a82616bf87bba6559f14ee9c10f56dd61f982b0c3d1351",
+      "utxoCommitment": "9b364f998b7613421a0b70aff2bb8d78a73be920f824fc2d579fd0a4ec9f5531432654abca7c167a8c0ffc1718e98f62b8344a964d8fc0101306716a1e67b60f",
+      "virtualDaa": 33047,
+      "nowDaa": 33048
     },
     "initialRecovery": "absent",
     "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
@@ -104,6 +104,21 @@
     "selectedPostSplit": "f389c5655b5f800467be06247e1b019becf186592b45cc40b34b858a926adbf9e0f60a143ebb372e3a5379a81ce1d4de6362618aed412ca9b33a0cddfe128402",
     "initialSelfSplits": 4,
     "splitReceiptSha256": "384d72eb48f38c7c448b230ad7aa8c1c9e95d55d3aa85c4bf68c1f41646ac3bc",
-    "splitReadSha256": "0e42c8e7d7cbbaa184a46760adf91da3b2d75df6c22f562ee8feb87dbadf8d4e"
+    "splitReadSha256": "0e42c8e7d7cbbaa184a46760adf91da3b2d75df6c22f562ee8feb87dbadf8d4e",
+    "previewDaa": 141,
+    "previewBlue": 283,
+    "matchingPeers": 4,
+    "checkedFeeSources": 69,
+    "previewSha256": "1225339012ea4ccca001fc599fed6faf8c20d1a32d952ced0873eef7a330a16d",
+    "previewFundingChecks": 69,
+    "preflightPeerCount": 4
+  },
+  "otherRecoveryRun": {
+    "source": "055c00289b",
+    "test": "rfc0012_native39_actual_evm_settlement_maturity_reorg_restart",
+    "status": "failed",
+    "logPrefixLines": 36,
+    "logPrefixSha256": "fd5559c15cfd15f48596ccde559ff081f431bf65130a7d3b55951888215199f2",
+    "includedInS1": false
   }
 }
