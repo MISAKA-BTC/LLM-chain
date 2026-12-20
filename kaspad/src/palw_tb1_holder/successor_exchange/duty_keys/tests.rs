@@ -247,15 +247,15 @@ fn ordinary_t12_payer_must_name_this_worker_and_share_a_fresh_daa() {
     let dir = tempfile::tempdir().unwrap();
     let source = ordinary_worker(dir.path());
     let ids = std::collections::HashSet::from([source.id()]);
-    let check = |window| source.check_public_funding(&ids, false, window);
+    let check = |window| source.check_staged_funding(&ids, false, window);
     assert!(check(None).is_err());
     assert!(check(Some(32_000..32_101)).is_err());
     assert!(check(Some(33_000..33_100)).is_err());
     check(Some(32_100..32_102)).unwrap();
     check(Some(32_999..33_100)).unwrap();
     let window = Some(32_101..33_000);
-    assert!(source.check_public_funding(&ids, true, window.clone()).is_err());
-    assert!(source.check_public_funding(&std::collections::HashSet::from([h(9)]), false, window).is_err());
+    assert!(source.check_staged_funding(&ids, true, window.clone()).is_err());
+    assert!(source.check_staged_funding(&std::collections::HashSet::from([h(9)]), false, window).is_err());
 }
 
 #[test]

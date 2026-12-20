@@ -14,6 +14,7 @@ pub const DUTY_KEY_FEE_TOKEN: &str = "resident-role-publication-v1.packet";
 pub struct DutyKeyPolicyTermsV1 {
     /// Local signed mandate only. 1 binds the scheduled profile, 2 the
     /// isolated rolling cohort, 3 ordinary Testnet12 and its exact stage table.
+    /// 4 requires an explicit private paid genesis with pinned generation rules.
     pub version: u16,
     pub genesis: Hash64,
     pub consensus_params: kaspa_hashes::Hash,
@@ -40,9 +41,15 @@ impl DutyKeyPolicyTermsV1 {
     pub fn check_finite(&self) -> io::Result<()> {
         let bytes = (kaspa_consensus_core::palw_tb1::common_keys::SCHEDULE_PAYLOAD_LEN as u64)
             .checked_mul(u64::from(self.maximum_bindings)).ok_or_else(|| bad("duty key budget overflows"))?;
-        if !matches!(self.version, 1 | 2 | 3)
-            || (self.version == 3 && (self.genesis != kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
-                || self.profile != kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
+        let public = self.genesis == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
+        let network_allowed = match self.version {
+            1 | 2 => true,
+            3 => public,
+            4 => cfg!(feature = "private-tb1-generation") && !public,
+            _ => false,
+        };
+        if !network_allowed
+            || (matches!(self.version, 3 | 4) && (self.profile != kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
                 || self.owner == self.worker || self.channels[0] == self.channels[1]
                 || self.channels[0] == self.channels[2] || self.channels[1] == self.channels[2]))
             || (self.version == 2 && self.profile != self.genesis)
@@ -67,6 +74,29 @@ impl DutyKeyPolicyTermsV1 {
         }
         Ok(())
     }
+    /// Used before opening signing keys and on the selected branch. A private
+    /// mandate cannot authorize even another exercise with a different schedule.
+    pub fn check_isolated_generation(&self, params: &kaspa_consensus_core::config::params::Params, daa: u64) -> io::Result<()> {
+        use kaspa_consensus_core::network::{NetworkId, NetworkType};
+        self.check_finite()?;
+        if self.version != 4 || params.net != NetworkId::with_suffix(NetworkType::Devnet, 1)
+            || !params.is_paid_devnet() || params.is_paid_rolling_court_v7()
+            || params.isolated_gc2_profile().is_some() || params.palw_fast_final600.is_some()
+            || params.palw_mad2_first.is_some()
+            || params.genesis.hash != self.genesis
+            || params.palw_tb1_generation.is_none_or(|r| r.genesis != self.genesis
+                || r.activation_daa > self.not_before_daa || r.activation_daa > daa)
+            || !params.palw_common_recovery_active_at(daa) || !params.palw_tb1_common_roles_active_at(daa)
+            || !params.palw_common_admission_active_at(daa)
+            || params.palw_tb1_stage_capacity_policy().is_none_or(|p| p.id() != self.profile)
+            || self.consensus_params != params.consensus_params_id()
+            || self.consensus_schedule != params.consensus_schedule_id()
+        {
+            return Err(bad("isolated duty requires the matching active paid devnet generation schedule"));
+        }
+        Ok(())
+    }
+
     pub fn id(&self) -> io::Result<Hash64> {
         self.check_finite()?;
         Ok(authority_id(DUTY_KEY_ID_DOMAIN, &borsh::to_vec(self)?))
@@ -106,3 +136,6 @@ impl SignedDutyKeyPolicyV1 {
         Ok(keys)
     }
 }
+
+#[cfg(test)]
+mod tests;

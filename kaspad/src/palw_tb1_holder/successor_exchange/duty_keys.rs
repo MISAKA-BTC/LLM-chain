@@ -76,6 +76,7 @@ fn check_profile(params: &Params, terms: &DutyKeyPolicyTermsV1) -> io::Result<()
             1 => params.palw_fast_final600.is_none_or(|p| p.id() != terms.profile),
             2 => !params.is_paid_rolling_court_v7() || params.palw_fast_final600.is_some() || terms.profile != terms.genesis,
             3 => !ordinary_scope(params, terms.profile, terms.not_before_daa),
+            4 => terms.check_isolated_generation(params, terms.not_before_daa).is_err(),
             _ => true,
         }
     { return Err(invalid("duty key authority changes its exact native profile")); }
@@ -125,7 +126,7 @@ impl Worker {
         (self.id(), self.terms.initial_assignment, self.terms.initial_authority)
     }
     pub(super) fn uses_v7_fee_pools(&self) -> bool { self.terms.version == 2 }
-    pub(super) fn original_binding(&self) -> bool { matches!(self.terms.version, 2 | 3) }
+    pub(super) fn original_binding(&self) -> bool { self.terms.version == 2 || self.staged_duty() }
     fn name(&self, index: usize, suffix: &str) -> String { format!("resident-duty-key-{}-{index}.{suffix}", self.id) }
     fn time(&self, daa: u64, fresh: bool) -> io::Result<()> {
         let end = if fresh { self.terms.expires_daa } else { self.terms.drain_until_daa };
@@ -134,35 +135,42 @@ impl Worker {
         }
         Ok(())
     }
-    pub(super) fn check_public_funding(&self, mandates: &std::collections::HashSet<Hash64>,
+    pub(super) fn check_staged_funding(&self, mandates: &std::collections::HashSet<Hash64>,
         isolated_pools: bool, payer_window: Option<std::ops::Range<u64>>) -> io::Result<()> {
-        if self.terms.version != 3 { return Ok(()); }
+        if !self.staged_duty() { return Ok(()); }
         if isolated_pools || self.activation.is_some() || !mandates.contains(&self.id) {
-            return Err(invalid("ordinary Testnet12 duty requires its own payer mandate without isolated ROLE reserves"));
+            return Err(invalid("staged duty requires its own payer mandate without isolated ROLE reserves"));
         }
         if payer_window.is_none_or(|window| {
             window.start.max(self.terms.not_before_daa) >= window.end.min(self.terms.expires_daa)
         }) {
-            return Err(invalid("ordinary Testnet12 duty and payer have no shared admission interval"));
+            return Err(invalid("staged duty and payer have no shared admission interval"));
         }
         Ok(())
     }
     /// The archive gate applies to new signatures, including interrupted intents.
     /// A saved payload may drain, but is still verified against the selected state.
     fn check_signing_window(&self, daa: u64, admission: bool, saved: bool) -> io::Result<()> {
-        if self.terms.version == 3 && !saved && !admission {
+        if self.staged_duty() && !saved && !admission {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         self.time(daa, self.original_binding() && !saved)
     }
-    pub(super) fn check_public_custody(&self) -> io::Result<()> {
-        if self.terms.version == 3 {
+    pub(super) fn check_staged_custody(&self) -> io::Result<()> {
+        if self.staged_duty() {
             super::read_key(&self.root.join("common-87-keys/storage.key"))?;
             self.check_local_keys()?;
         }
         Ok(())
     }
-    pub(super) fn public_duty(&self) -> bool { self.terms.version == 3 }
+    pub(super) fn staged_duty(&self) -> bool { matches!(self.terms.version, 3 | 4) }
+    fn staged_scope(&self, daa: u64) -> bool {
+        match self.terms.version {
+            3 => ordinary_scope(&self.params, self.terms.profile, daa),
+            4 => self.terms.check_isolated_generation(&self.params, daa).is_ok(),
+            _ => false,
+        }
+    }
     fn check_local_keys(&self) -> io::Result<()> {
         use libcrux_ml_dsa::ml_dsa_87;
         let owner = ml_dsa_87::generate_key_pair(local_keys::read_operator_seed(&self.root.join("resident-duty-owner-87.seed"))?);
@@ -220,12 +228,12 @@ impl Worker {
     /// After the last predecessor window, only the certified incoming duty can
     /// authorize an ordinary holder's epoch-start fee. Never extend the old duty.
     pub(super) fn incoming_phase(&self, deadlines: [u64; 3], daa: u64) -> bool {
-        self.public_duty() && deadlines.into_iter().all(|end| daa >= end)
+        self.staged_duty() && deadlines.into_iter().all(|end| daa >= end)
     }
     fn incoming_seat(&self, generation: Option<u16>, assignment: Hash64,
         bindings: &[CommonDutyKeyBinding]) -> io::Result<Option<usize>> {
         let Some(generation) = generation else { return Ok(None); };
-        if !self.public_duty() || generation == 0 || generation > self.terms.maximum_successor_generations
+        if !self.staged_duty() || generation == 0 || generation > self.terms.maximum_successor_generations
             || bindings.len() != 4 || assignment == Hash64::default() {
             return Err(invalid("incoming epoch outside the ordinary successor authority"));
         }
@@ -246,7 +254,7 @@ impl Worker {
         use kaspa_consensus_core::palw_tb1::common_role::handover;
         handover_votes::current(native, tip, import)?;
         self.time(daa, false)?;
-        if !ordinary_scope(&self.params, self.terms.profile, daa)
+        if !self.staged_scope(daa)
             || !self.incoming_phase(epoch.plan.rounds.each_ref().map(|r| r.deadline_exclusive_daa), daa) {
             return Ok(None);
         }
@@ -336,7 +344,7 @@ impl Worker {
                 }
                 let daa = native.get_virtual_daa_score();
                 self.time(daa, false)?;
-                if self.public_duty() && (!new_payload_allowed || daa >= self.terms.expires_daa) {
+                if self.staged_duty() && (!new_payload_allowed || daa >= self.terms.expires_daa) {
                     if bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::PAYLOAD_LEN)?.is_none() {
                         return Ok(());
                     }
@@ -379,7 +387,7 @@ impl Worker {
     fn check_original(&self, state: &PalwChainStateV2, assignment: Hash64, daa: u64) -> io::Result<()> {
         let valid = match self.terms.version {
             2 => self.params.is_paid_rolling_court_v7(),
-            3 => ordinary_scope(&self.params, self.terms.profile, daa),
+            3 | 4 => self.staged_scope(daa),
             _ => false,
         };
         if !valid || common_keys::BindingConsent::requested(&self.params, state, assignment, daa, None)?
@@ -399,10 +407,10 @@ impl Worker {
         let selected = state.tb1_common_role_assignment(epoch.round_ref(RecoveryPurpose::Role))?
             .ok_or(io::ErrorKind::WouldBlock)?;
         if selected.freeze != intent.assignment { return Err(io::ErrorKind::WouldBlock.into()); }
-        if self.terms.version == 3 {
+        if self.staged_duty() {
             let generation = self.permitted_generation(state, epoch.assignment)?.and_then(|g| g.checked_add(1));
             if generation != Some(intent.generation) || state.tb1_common_duty_keys(intent.assignment, intent.seat)?.is_some() {
-                return Err(invalid("public duty intent no longer matches an unbound authorized generation"));
+                return Err(invalid("staged duty intent no longer matches an unbound authorized generation"));
             }
         }
         self.check_duty(state, intent.assignment, usize::from(intent.seat), native.get_virtual_daa_score())?;
@@ -441,12 +449,12 @@ impl Worker {
         Ok(index)
     }
     fn signing_record(&mut self, intent: &Intent, daa: u64, admission: bool) -> io::Result<(usize, Option<Vec<u8>>)> {
-        if self.public_duty() && !self.intents.contains(intent) {
+        if self.staged_duty() && !self.intents.contains(intent) {
             self.check_signing_window(daa, admission, false)?;
-            self.check_public_custody()?;
+            self.check_staged_custody()?;
         }
         let index = self.reserve_intent(intent, daa)?;
-        if self.public_duty() && bounded_packet(&self.journal.join(self.name(index, "intent")), 2048)?
+        if self.staged_duty() && bounded_packet(&self.journal.join(self.name(index, "intent")), 2048)?
             != Some(borsh::to_vec(intent)?) {
             return Err(invalid("SigningStateUncertain: original duty intent missing or changed"));
         }
@@ -479,7 +487,7 @@ impl Worker {
                 { return Err(invalid("saved duty key packet changes its signed intent")); }
                 payload.clone()
             } else {
-                if self.public_duty() { self.check_public_custody()?; } else { self.check_local_keys()?; }
+                if self.staged_duty() { self.check_staged_custody()?; } else { self.check_local_keys()?; }
                 handover_votes::current(native, tip, import)?;
                 self.check_signing_window(native.get_virtual_daa_score(), admission, false)?;
                 clock.check(native)?;

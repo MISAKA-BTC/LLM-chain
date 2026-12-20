@@ -286,6 +286,19 @@ async fn native_job(ctx:&Ctx,offer:&JobOfferV1,keys:Option<&[[u8;2592]]>)->Resul
 fn read_offer(text:Option<&String>)->Result<Option<JobOfferV1>,CliError>{
     text.map(|s|decode::<JobOfferV1>(&hex(&Value::String(s.clone()),kaspa_consensus_core::palw_fast_final600::offer::MAX_BODY_BYTES)?)).transpose()
 }
+fn check_duty_context(ctx: &Ctx, kind: Kind, draft: &Draft) -> Result<(), CliError> {
+    if kind == Kind::DutyKeys {
+        let terms: schema::duty_keys::DutyKeyPolicyTermsV1 = from(&draft.terms)?;
+        if terms.version == 4 {
+            let params = ctx.paid_devnet.as_deref().ok_or_else(|| fail("isolated duty requires a pinned paid devnet"))?;
+            terms.check_isolated_generation(params, terms.not_before_daa).map_err(fail)?;
+        } else if ctx.paid_devnet.as_ref().is_some_and(|p| p.palw_tb1_generation.is_some()) {
+            return Err(fail("isolated generation requires a dedicated v4 duty mandate"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
     match args.command {
         Command::KeyIdentity{public_key_file,json}=>{
@@ -304,6 +317,7 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             let offer=read_offer(source_offer_hex.as_ref())?;
             if kind!=Kind::JobTemplate&&offer.is_some(){return Err(fail("--offer applies only to a Job template"));}
             let d=draft(kind,&terms,offer.as_ref(),settings_context(consensus_params,consensus_schedule)?)?;
+            check_duty_context(ctx, kind, &d)?;
             if let Some(offer)=&offer {native_job(ctx,offer,None).await?;}
             let bytes=if d.domains.is_empty(){d.body.clone()}else{
                 serde_json::to_vec_pretty(&Prepared{version:1,kind,terms:d.terms.clone(),source_offer_hex,
@@ -316,6 +330,7 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             let raw=crate::natural_target::read_bounded(&prepared,MAX_DOCUMENT*3)?;
             let p:Prepared=serde_json::from_slice(&raw).map_err(fail)?;
             let offer=read_offer(p.source_offer_hex.as_ref())?;let d=draft(p.kind,&p.terms,offer.as_ref(),None)?;
+            check_duty_context(ctx, p.kind, &d)?;
             if p.version!=1||p.authority_id!=d.id||p.canonical_body_hex!=faster_hex::hex_string(&d.body)||d.domains.is_empty(){
                 return Err(fail("prepared authority changed or is an unsigned configuration"));
             }
@@ -344,6 +359,7 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             let unsigned=matches!(kind,Kind::CommonFees|Kind::ManagedArchives|Kind::OriginalSettings|Kind::NativeLease
                 |Kind::ResidentPublication|Kind::ReviewWorkerSettings|Kind::MinerWorkerSettings|Kind::MinimalCollector|Kind::ReviewGateway|Kind::MinerGateway);
             let mut d=draft(kind,if unsigned{&v}else{&v["terms"]},None,settings_context(consensus_params,consensus_schedule)?)?;
+            check_duty_context(ctx, kind, &d)?;
             // Runtime worker/producer identities bind the exact existing bytes,
             // including whitespace. Inspection never substitutes reserialization.
             if let Some(actual)=settings_identity(kind,&raw){d.id=actual;}

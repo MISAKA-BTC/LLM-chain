@@ -987,15 +987,15 @@ impl Exchange {
         has_archive: bool,
     ) -> io::Result<()> {
         let policy = self.fees.as_ref().and_then(|fees| fees.policy.as_ref());
-        if let Some(worker) = self.duty_keys.as_ref().filter(|w| w.public_duty()) {
+        if let Some(worker) = self.duty_keys.as_ref().filter(|w| w.staged_duty()) {
             let fees = self.fees.as_ref().ok_or_else(|| invalid("ordinary Testnet12 duty lacks common-fees.json"))?;
-            worker.check_public_funding(&fees.role_publication_policies, !fees.v7_role_sources.is_empty(),
+            worker.check_staged_funding(&fees.role_publication_policies, !fees.v7_role_sources.is_empty(),
                 policy.map(|p| p.admission_window()))?;
             // Do not strand signed packets or earlier obligations if fresh intake is unavailable.
             if !has_archive {
                 kaspa_core::warn!("[palw-tb1-holder] no managed archive configured, new Testnet12 duty bindings disabled");
             }
-            if let Err(error) = worker.check_public_custody() {
+            if let Err(error) = worker.check_staged_custody() {
                 kaspa_core::warn!("[palw-tb1-holder] new Testnet12 duty bindings require existing custody keys: {error}");
             }
         }

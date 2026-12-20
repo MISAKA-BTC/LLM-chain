@@ -214,7 +214,7 @@ impl Exchange {
             worker.role_cursor = index + 1;
             let name = &candidates[index];
             // Ordinary activation belongs exclusively to the incoming branch above.
-            if worker.public_duty() && name == "epoch-start.packet" { continue; }
+            if worker.staged_duty() && name == "epoch-start.packet" { continue; }
             let publication_generation = native.palw_producer_read_generation_v1();
             let Some(packet) = self.role_packet(worker, native, tip, import, &epoch, blue, seat, name)? else { continue; };
             if let Some(tx) = Self::fund_role_packet(fees, native, config, tip, import, spent, &protected, worker_policy,

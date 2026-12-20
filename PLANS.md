@@ -10,6 +10,7 @@ Rust候補 `62a833c4b8` と同じRustソースでremoteライブラリ317件合�
 |---|---|---|
 | 隔離台帳 | `82f71f332e`、[専用genesis](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-isolated-generation-1220.json)、ノードとCLIの `--tb1-generation-rules` | Rust規則6件・型検査合格。MSKPDV02の委任経路と実ノード起動は未確認。v3の公開限定を維持 |
 | 日程・予約 | `testnet12_tb1_generation_calendar.py`、[履歴](docs/evidence/palw/testnet12-fence-30835-rc1/tb1-calendar-1220.json) | 4案×3系列の必要条件を再現済み。実台帳で共有枠・受付と実処理時間を照合 |
+| 隔離専用委任 | paid-devnet CLIのResidentAuthority作成・署名・検査、常駐Holderの起動・署名時、元のintentとpacket | 局所委任v4。専用genesisと規則の発効、2署名、公開用v3との混用拒否、支払元・保管・再開の同一条件を検査。実費の委任と4席の実動は別に照合 |
 | 4席の設定・復元 | `testnet12_tb1_startup.py --holders`、`testnet12_tb1_holder_authority.py`、所有者・役務者の各journal | Bond 6の別保管、運転費用、資料保存の実接続。同一割当で切断・再起動・二重支出防止を確認 |
 | 発効 | [公開計画](docs/maintenance/testnet12-public-cycles-1217.md)、[検査表](docs/maintenance/testnet12-release-checks-1216.md) | 隔離4世代、再編、DB復元、IBD、資産保護、採択後に統合候補を固定。独立Fenceと初回復旧を別判定 |
 
