@@ -477,7 +477,14 @@ impl PalwChainStateV2 {
             }
             liabilities.push((lot, maximum));
         }
-        RecoveryPlan::open(judgement, distribution, claim, model, defendant, purpose, ceiling, liabilities)
+        let split = if duties.iter().all(|lot| matches!(lot.duty,
+            Duty::Qf1Miner | Duty::Qf1Panel | Duty::Qf1Supplier | Duty::Gc2G14 | Duty::Gc2GateC))
+        {
+            qf1::split_from_route(route, claim).map_err(|_| Refusal::WrongSource)?
+        } else {
+            crate::palw_bmr1::CourtSplit::Legacy49
+        };
+        RecoveryPlan::open_for_contract(split, judgement, distribution, claim, model, defendant, purpose, ceiling, liabilities)
     }
 
     /// A claim's evidence can still be used for recovery while a duty lot is

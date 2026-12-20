@@ -31,6 +31,40 @@ const MINING_SUSPENSION: u8 = 16;
 const DEFERRED_RELEASE: u8 = 17;
 const RELEASE_CURSOR: u8 = 18;
 const MS_DUTY: u8 = 19;
+const FINDER40: u8 = 20;
+use crate::palw_bmr1::{CourtSplit, Finder40Fence, APPROVED_FINDER40};
+
+// Bind every role (including later G14 and GC2 duties) to the accepted
+// funding contract. No new row for historical obligations. A reorg removes
+// the binding together with the Original via the native kernel journal.
+fn bind_court_split(b: &mut TransitionBuilder<'_>, claim: Hash64, accepted: u64, profile: Hash64, fence: Option<Finder40Fence>)
+    -> Result<(), PalwStateV2Error>
+{
+    let Some(rule) = fence else { return Ok(()) };
+    let cut = rule.activation_daa;
+    if accepted < cut { return Ok(()) }
+    let route = b.state.kernel_route.as_ref().ok_or(INVALID)?;
+    if route.header.policy.network_domain != rule.network_domain.as_bytes() { return Ok(()) }
+    if rule.responsibility_profile != profile { return Err(INVALID) }
+    let k = row(FINDER40, claim.as_byte_slice());
+    if read::<(u64, u64)>(&b.state, k.clone())?.is_some() { return Err(INVALID) }
+    b.write_kernel_row_encoded_v1(TABLE, &k, Some(&(cut, accepted)))
+}
+
+pub(in crate::palw_state_v2) fn split_from_route(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, claim: Hash64,
+) -> std::io::Result<CourtSplit> {
+    let Some(raw) = route.aux.get(&(TABLE, row(FINDER40, claim.as_byte_slice()))) else {
+        return Ok(CourtSplit::Legacy49);
+    };
+    let (cut, accepted): (u64, u64) = borsh::from_slice(raw)?;
+    if accepted < cut { return Err(std::io::ErrorKind::InvalidData.into()); }
+    Ok(CourtSplit::Finder40)
+}
+
+pub(in crate::palw_state_v2) fn claim_split(state: &PalwChainStateV2, claim: Hash64) -> Result<CourtSplit, PalwStateV2Error> {
+    split_from_route(state.kernel_route.as_ref().ok_or(INVALID)?, claim).map_err(|_| INVALID)
+}
 use crate::palw_tb1::fast_court_consent::{DutyRoleV1,DutyTermsV1,VerifiedDutyConsentV1};
 
 fn deferred_key(claim: Hash64, role: u8) -> Vec<u8> {
@@ -191,6 +225,7 @@ wire_struct!(RecoveryReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKe
 
 pub(crate) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
     match k.strip_prefix(PREFIX).and_then(|s| s.split_first()) {
+        Some((&FINDER40, id)) if id.len() == 64 => <(u64, u64)>::scan_native_wire_v1(frame),
         Some((&(MINER | PANEL | SUPPLIER), id)) if id.len() == 64 => Contract::scan_native_wire_v1(frame),
         Some((&DEFERRED_RELEASE, id)) if id.len() == 65 && matches!(id[64], MINER | PANEL | SUPPLIER) => u64::scan_native_wire_v1(frame),
         Some((&RELEASE_CURSOR, [])) => <(Hash64,u8)>::scan_native_wire_v1(frame),
@@ -557,6 +592,7 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
             let execution = b.extras.bmr1_execution.ok_or(INVALID)?;
             let miner = Contract { block: o.block, execution,
                 model: o.class, profile: policy.id(), actor: owner, operator: owner, payout_at_acceptance, bond, index, cap, deadline: o.clocks.map_or(o.deadline, |clock| clock.liability_until + 1) };
+            bind_court_split(b, o.original, accepted, miner.profile, APPROVED_FINDER40)?;
             reserve(b, p.daa_score, o.original, MINER, miner)?;
             if let Some(cycle)=o.fast_final {
                 let registration=o.signed_local_registration.ok_or(INVALID)?.1;
@@ -724,7 +760,8 @@ fn collect_roles(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: H
         }
         let previous = cumulative;
         cumulative += u128::from(debit);
-        let reward = (cumulative * 49 / 100 - previous * 49 / 100) as u64;
+        let split = claim_split(&b.state, claim)?;
+        let reward = (split.reserve(cumulative) - split.reserve(previous)) as u64;
         let receipt = RecoveryReceipt { claim, decision: p.block, case, evidence_case, evidence, funding: c.bond, lot: c.index,
             opening_sequence: lot.sequence, cap: c.cap, principal_debit: debit, finder_reserve: reward, initial_burn: debit - reward, filing_daa, finder_output: None, awarded: 0, terminal_burn: 0 };
         if b.state.consumed_offence(&offence).is_some() { return Err(INVALID); }
@@ -1312,6 +1349,12 @@ mod suspension_tests {
 
     #[test]
     fn timely_post_final_filing_collects_both_retained_lots_once() {
+        for (cut, expected) in [(None, 98), (Some(3), 98), (Some(2), 80), (Some(1), 80)] {
+            check_post_final_split(cut, expected);
+        }
+    }
+
+    fn check_post_final_split(cut: Option<u64>, expected: u128) {
         use crate::palw_kernel_route_v1::{palw_kernel_route_policy_v1, PalwKernelRouteStateV1};
         let id = Hash64::from_u64_word;
         let claim = id(1);
@@ -1328,6 +1371,21 @@ mod suspension_tests {
         b.write_kernel_row_encoded_v1(TABLE, &[POST_FINAL_CONTRACT.as_slice(),claim.as_byte_slice()].concat(), Some(&(terms, id(5)))).unwrap();
         let pending = key(b'O', &claim.as_bytes());
         b.write_kernel_row_encoded_v1(TABLE, &pending, Some(&(1u32, false))).unwrap();
+        let foreign = Finder40Fence { network_domain: id(99), responsibility_profile: id(8), activation_daa: 1 };
+        bind_court_split(&mut b, claim, 2, id(8), Some(foreign)).unwrap();
+        assert_eq!(claim_split(&b.state, claim).unwrap(), CourtSplit::Legacy49);
+        let rule = cut.map(|activation_daa| Finder40Fence {
+            network_domain: id(3), responsibility_profile: id(8), activation_daa,
+        });
+        if expected == 80 {
+            assert!(bind_court_split(&mut b, claim, 2, id(9), rule).is_err());
+        }
+        bind_court_split(&mut b, claim, 2, id(8), rule).unwrap();
+        if expected == 80 {
+            assert_eq!(claim_split(&b.state, claim).unwrap(), CourtSplit::Finder40);
+            assert_eq!(claim_split(&state, claim).unwrap(), CourtSplit::Legacy49);
+            assert!(bind_court_split(&mut b, claim, 2, id(8), rule).is_err());
+        }
         let mut duties = Vec::new();
         for (role, cap) in [(MINER, 101), (PANEL, 99)] {
             let owner = id(u64::from(role) + 100);
@@ -1350,10 +1408,10 @@ mod suspension_tests {
             collect_roles(&mut b, &point, claim, id(10), (id(11), id(12), 7), &roles).unwrap();
         }
         let totals = b.state.bmr1_supply_totals().unwrap();
-        assert_eq!((totals.recovered, totals.finder_reserved, totals.court_burn), (200, 98, 102));
+        assert_eq!((totals.recovered, totals.finder_reserved, totals.court_burn), (200, expected, 200 - expected));
         for (role, c) in duties {
             let receipt = b.state.qf1_bmr1_recovery(offence_id(claim, role, c)).unwrap();
-            assert_eq!((receipt.principal_debit, receipt.finder_reserve, receipt.filing_daa), (c.cap, 49, 7));
+            assert_eq!((receipt.principal_debit, receipt.finder_reserve, receipt.filing_daa), (c.cap, (expected / 2) as u64, 7));
             let bond = b.state.bond(&c.bond).unwrap();
             assert_eq!((bond.collateral, bond.slashed), (100_000 - c.cap, c.cap));
             assert_eq!(b.state.bmr1_lot(c.bond, c.index).unwrap().remaining, 0);

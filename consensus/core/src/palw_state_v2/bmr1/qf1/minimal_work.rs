@@ -50,7 +50,7 @@ pub(in crate::palw_state_v2) fn collect_minimal_work_fault(b:&mut TransitionBuil
         else{super::super::panel_v2::change_balance(b,f.responsibility_source,false,debit)?;}
     }
     // Existing Court finder reserve and burn distribution, from actual debit.
-    let reward=(u128::from(debit)*49/100) as u64;
+    let reward=claim_split(&b.state,f.claim)?.reserve(u128::from(debit)) as u64;
     let receipt=RecoveryReceipt{claim:f.claim,decision:p.block,case:f.fault,evidence_case:p.block,evidence,
         funding:f.responsibility_source,lot:f.liability_lot,opening_sequence:lot.sequence,cap,principal_debit:debit,
         finder_reserve:reward,initial_burn:debit-reward,filing_daa,finder_output:None,awarded:0,terminal_burn:0};
