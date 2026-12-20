@@ -5319,3 +5319,11 @@ S2の同一会期で共同ReadyをBlue 627に収録、628で受理。8台の選�
 `FIRSTL01` は新規Genesis限定の候補で、既存の公開設定への追記は行わない。会計期・既存の予算policy digest・期の報酬上限・初回両軸上限・1 Leadの価格・DAA有効期間を結合する。既存の発行・責任・成熟処理を維持し、選択枝の市場開設順位と初回履歴を読む。配賦foldと予測は同じ導出処理を使用し、producerと予約移転は確定済みの行を照合する。履歴の分からない旧市場への途中発効と本番パラメータは未対応。試験用の額・期限には公開効力がない。
 
 第1統合検査はMacの専用checkoutからcoreとconsensusのlibを対象に実行する。コミットと使用条件は checkout 外の mainnet-palw-liveness-G4OEJ6q5 内に保存し、終了後はエラー行または対象試験の結果を確認する。公開候補・配布物のビルドは行わない。
+
+### 2026-12-20 22:06 JST 第1統合検査
+
+- Mac arm64、rustc 1.93.0、Cargo.lock SHA256 `ed86c5718fc0a8a8472cc4bdd482866822cfc79f884b55d4de8ff331cf626ab1`。新しい観測対象は `512a39acec` と `6f11a3f1a4`。初回は共有モデル一覧のNativeHeapフィールド不足でコンパイル停止。生成器の対象行とArcの容量計測を修正した `73535b029af71163fefcc476ad4cce42a0fb25aa` で再実行。checkout事前検査合格。test profile、EVM、private-integration-config、2並列、39分37秒、最大RSS 11,873,828,864 B、終了0。配布版ではない。
+- checkout外の `~/Downloads/mainnet-palw-liveness-G4OEJ6q5/run2/input.json` に完全なコマンドと環境、同階層job.logのSHA256は `825101929b683ef1a21d699ee2489fb445b74ef11f2863bb5c2a0bfc773eecdf`。初回のcore 28件は次の344件にすべて含まれる。フィルタに一致しなかったconsensusは追加実行した。
+- core lib試験実行物のSHA256は `61d046c2701fa0c41a161d6f071e617f76bd64b0c39de393f42fdae0cc1793f0`。full commit文字列の埋め込みを確認できず、checkoutとビルド記録のみで対応。フィルタ `tb1 moe3 mad2 common_admission first_lead preflight autonomous_` は344件合格、7件除外。runtime/core.log SHA256 `12ceb268998522eb897590675e7c1a8035a042b0734b5b30f3f706aef4bec725`。除外は既存市場carriage、別途固定する隔離世代、容量・市場測定の5件。
+- consensus lib試験実行物のSHA256は `d5cbcc877fe372ca72937cbc2cdd1cd4916404ed2fc1a1883db166db96857d06`。full commit文字列あり。フィルタ `history_read_tests tb1_template_cuts moe3_tip_and_reservation paid_final_and_moe3_award mad2_ballot` は7件合格。runtime/cons.log SHA256 `258ee5c6f670785ba43761966246e12214c281994e01d61287e268ce40c37cc2`。
+- 委員未登録の市場生成とundo/redo・snapshot、委員欠席時の役務plan整合、旧権限分岐、予約両軸・同時発効・期限・既存履歴を部分確認。カードは未発効で実予算と1件の価格の較正、旧初回履歴移行、委員停止下の4台実運転と負荷比較は未達。7項目の最終合格に含めない。
