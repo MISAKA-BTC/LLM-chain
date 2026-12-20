@@ -1008,6 +1008,23 @@ impl Award {
     }
 }
 
+/// The unassigned BFT leg stays in the source remainder. A missing owner
+/// cannot validate a plan, including one naming the empty receipt sentinel.
+fn service_owner(
+    autonomous: bool,
+    enrolled: Option<Hash64>,
+    planned: Option<Hash64>,
+) -> Result<Hash64, PalwStateV2Error> {
+    match (enrolled, planned) {
+        (None, None) if autonomous => Ok(Hash64::default()),
+        (None, _) => Err(PalwStateV2Error::DeltaMismatch("MOE3 BFT service owner absent")),
+        (Some(owner), Some(plan)) if owner != plan => {
+            Err(PalwStateV2Error::DeltaMismatch("MOE3 service plan differs from source authority"))
+        }
+        (Some(owner), _) => Ok(owner),
+    }
+}
+
 pub(super) fn apply(
     builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, point: &PalwBlockContextV2, award: Award,
 ) -> Result<(), PalwStateV2Error> {
@@ -1124,7 +1141,7 @@ pub(super) fn apply(
         return Err(bad("deferred MOE3 award requires bound issuance"));
     }
     let authority_state = if source_bound { parent } else { &builder.state };
-    let authority = authority_state.mad2_admission_authority().ok_or(bad("MOE3 BFT service owner absent"))?;
+    let enrolled = authority_state.mad2_admission_authority().map(|authority| authority.block);
     let source_daa = parent.last_point().ok_or(bad("MOE3 service source missing"))?.daa_score;
     let policy = builder.extras.bmr1_policy.filter(|p| source_daa >= p.from_daa);
     let period = match policy {
@@ -1132,12 +1149,15 @@ pub(super) fn apply(
         None => source_daa / crate::palw_tb1::mad2_admission::service::PERIOD_DAA,
     };
     let service = parent.read_bmr1_service_plan(policy, period)?;
-    if service.as_ref().is_some_and(|(owner, _)| *owner != authority.block) {
-        return Err(bad("MOE3 service plan differs from source authority"));
-    }
+    let bft_authority = service_owner(
+        builder.extras.autonomous_genesis_models.is_some()
+            && builder.extras.current_protocol_cut.is_some_and(|cut| source_daa >= cut),
+        enrolled,
+        service.as_ref().map(|(owner, _)| *owner),
+    )?;
     let mut receipt = AwardReceipt { source: award.source, block: point.block, work, model, reservation: reference.reservation,
         miner: payment.miner, coinbase: c, purchase: budget.purchase() as u64, lp_cash: budget.lp_leg() as u64,
-        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block, bft_paid: immediate && service.is_some(),
+        panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority, bft_paid: immediate && service.is_some(),
         deadline: slot.quote.deadline, market_terminal: None, unallocated_cash: 0, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0 };
     builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
         budget.consume_exec_slot_reward(&reference.reservation, issued, journal)
@@ -1253,6 +1273,20 @@ pub(super) fn apply(
 #[cfg(test)]
 mod funding_tests {
     use super::*;
+
+    #[test]
+    fn autonomous_missing_service_preserves_unassigned_leg_and_legacy_guard() {
+        let owner = Hash64::from_u64_word(8);
+        assert!(service_owner(false, None, None).is_err());
+        assert_eq!(service_owner(true, None, None).unwrap(), Hash64::default());
+        for autonomous in [false, true] {
+            assert!(service_owner(autonomous, None, Some(Hash64::default())).is_err());
+            assert!(service_owner(autonomous, None, Some(owner)).is_err());
+            assert!(service_owner(autonomous, Some(owner), Some(Hash64::default())).is_err());
+            assert_eq!(service_owner(autonomous, Some(owner), None).unwrap(), owner);
+            assert_eq!(service_owner(autonomous, Some(owner), Some(owner)).unwrap(), owner);
+        }
+    }
 
     #[test]
     fn deferred_economic_readiness_requires_positive_depth_and_all_conditions() {

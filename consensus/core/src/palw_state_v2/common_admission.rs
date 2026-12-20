@@ -479,6 +479,10 @@ impl PalwChainStateV2 {
                 self.last_point()?.block, daa, profile.map(|_| |control: &mad2_admission::control::Control|
                     self.model_safety_scope(control.model, params, daa)))
         {
+            if params.autonomous_model_governance_at(daa)
+                && !matches!(control.control.action, mad2_admission::control::Action::Stop { .. }) {
+                return None;
+            }
             if profile.is_some_and(|p| control.control.deadline > p.service_until_exclusive) { return None; }
             self.safety_next(&control.control)?;
             return Some((control.marker, Qf1TerminalUpdate::ModelSafety(control)));
@@ -533,6 +537,26 @@ impl PalwChainStateV2 {
         }
         Ok(())
     }
+}
+
+pub(super) fn activate_genesis_models(
+    builder: &mut TransitionBuilder<'_>,
+    parent: &PalwChainStateV2,
+    point: &PalwBlockContextV2,
+    models: &[(Hash64, Hash64)],
+) -> Result<(), PalwStateV2Error> {
+    let cut = builder.extras.current_protocol_cut.ok_or(PalwStateV2Error::DeltaMismatch("missing model activation"))?;
+    if !builder.extras.private_common_admission || point.daa_score < cut || models.is_empty() {
+        return Err(PalwStateV2Error::DeltaMismatch("incomplete autonomous genesis profile"));
+    }
+    if parent.last_point().is_some_and(|p| p.daa_score >= cut) {
+        return Ok(());
+    }
+    super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
+    for &(model, artifact) in models {
+        super::moe3_migration::begin_genesis_market(builder, point, model, artifact)?;
+    }
+    Ok(())
 }
 
 pub(super) fn install_genesis_market(

@@ -702,7 +702,7 @@ impl VirtualStateProcessor {
                 || !parents.iter().all(|hash| view.parents.contains(hash)) {
                 return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
             }
-            if let Some(profile) = self.native_redemption_params_v33.public_model_profile_at(daa)
+            if let Some(profile) = self.native_redemption_params_v33.model_rotation_profile_at(daa)
                 && let Some(rotation) = kaspa_consensus_core::palw_tb1::mad2_rotation::verify(&state, profile,
                     self.palw_network_domain_v2().as_bytes(), &template.block.transactions, template.block.header.hash, daa,
                     |point| stores.utxo_set.get(point).map(|entry| entry.amount)) {

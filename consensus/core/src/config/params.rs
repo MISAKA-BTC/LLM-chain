@@ -11592,10 +11592,14 @@ fn mainnet_card_coherence_v1(artifact_root_is_set: bool, bond_count: usize) -> R
 
 pub fn mainnet_shipped_params() -> Params {
     use crate::palw_tb1::mad2_profile::ModelGovernanceProfile;
-    let governance = if MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::TAG) {
+    let governance = if MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::AUTONOMOUS_TAG) {
+        // Older cards remain readable under their original contract. Do not
+        // silently install a new public chain with the historical grants.
         Some(ModelGovernanceProfile::from_genesis_payload(MAINNET_PARAMS.genesis.coinbase_payload)
             .expect("malformed mainnet model governance manifest"))
     } else { None };
+    assert!(!MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::TAG),
+        "new Mainnet releases require the autonomous model governance card");
     if PALW_MAINNET_GENESIS_ARTIFACT_ROOT == crate::Hash64::from_bytes([0u8; 64]) {
         // **A card is two constants and they are read by two different gates** (mainnet audit,
         // 2026-09-05). The ruleset keys off the artifact root — this branch — while the PREMINE
@@ -11653,10 +11657,8 @@ pub fn mainnet_shipped_params() -> Params {
         crate::config::premine::genesis_premine_utxos_for(MAINNET_PARAMS.net),
     )
     .unwrap_or_else(|e| panic!("the pinned mainnet PALW genesis card does not assemble: {e}"));
-    if governance.is_some() {
-        return params.with_mainnet_model_manifest().expect("incomplete mainnet model governance dependencies");
-    }
-    params
+    assert!(governance.is_some(), "funded Mainnet genesis requires the autonomous model governance card");
+    params.with_mainnet_model_manifest().expect("incomplete mainnet model governance dependencies")
 }
 
 /// **The mainnet card assembly, with its constants as ARGUMENTS** (mainnet audit 2026-09-06, M-7).

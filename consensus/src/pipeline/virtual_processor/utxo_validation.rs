@@ -3044,7 +3044,7 @@ impl VirtualStateProcessor {
         else {
             return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
         };
-        if let Some(profile) = self.native_redemption_params_v33.public_model_profile_at(header.daa_score)
+        if let Some(profile) = self.native_redemption_params_v33.model_rotation_profile_at(header.daa_score)
             && let Some(rotation) = kaspa_consensus_core::palw_tb1::mad2_rotation::verify(
                 state, profile, self.palw_network_domain_v2().as_bytes(), &candidate.transactions,
                 header.hash, header.daa_score, |point| funding_view.get(point).map(|entry| entry.amount)) {
@@ -3058,12 +3058,16 @@ impl VirtualStateProcessor {
         {
             if self.palw_common_admission_active_at(header.daa_score) {
                 use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
-                let genesis_models = self.palw_genesis_objects_v2.iter().filter_map(|object| match object {
+                // The autonomous profile installs its markets at activation, even
+                // if no committee has ever enrolled. Enrollment cannot reissue them.
+                let genesis_models = if self.native_redemption_params_v33.autonomous_model_governance_at(header.daa_score) {
+                    Vec::new()
+                } else { self.palw_genesis_objects_v2.iter().filter_map(|object| match object {
                     Object::ClassRegistered { class_id, artifact_root, .. }
                     | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
                     | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
                     _ => None,
-                }).collect();
+                }).collect() };
                 let Ok(profile) = kaspa_consensus_core::palw_tb1::mad2_first::enrollment_profile(
                     &self.native_redemption_params_v33, state, header.daa_score,
                 ) else { return Ok(None) };
