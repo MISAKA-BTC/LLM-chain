@@ -2,6 +2,8 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+市場の統合版 `3cfba080aac0434a21afd1d5a734840e15344e81` は専用ブランチ `codex/mainnet-market-optimization`。core 196件、保管済みのDAA 22933移行、署名3件、Python 80件と型検査に合格。選択枝の署名前検査を共有。120回のローカル比較で締切p99は6.077→0.545 ms。実モデル併走・実DB・4ノードの確認は未達。[8項目の詳細と再現手順](docs/maintenance/mainnet-market-1220.md)、[実測](docs/evidence/palw/mainnet-market-load-1220.json)、[移行と検査](docs/evidence/palw/mainnet-market-checks-1220.json)を参照。
+
 市場は [8項目の入口・保存・復元・事前固定した試験条件](docs/maintenance/mainnet-market-1220.md) をすべて必須とする。7c4b7c7ddd起点の専用worktreeに先行5項目を統合。公開配備・Fenceは対象外。
 
 独立試験版 `d0444a2d626b86dccc6a8c926cb89b706a7a35cf` でcore 129件、CLI 43＋19件、EVM 2＋4件。実行コマンド・中断と再開・未達・経済比較は[統合検査](docs/maintenance/mainnet-initial-1220.md#統合検査と比較試験)。MDCの外部価格・収録遅延・受取人変更に増益例あり。数値採択、長期発行の移行、隔離実動、公開照合、Mainnet発効は保留。

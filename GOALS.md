@@ -2,6 +2,8 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+[6分市場と最適化8項目](docs/maintenance/mainnet-market-1220.md)は全件必須。単体比較と公開判定を分離する。実運転の合格、公開配備と発効は未成立。
+
 [LLMarket初回公開の必須5項目と同期](docs/maintenance/mainnet-initial-1220.md)を独立worktreeで実装し、ローカル・隔離Devnetの証跡を公開担当に渡す。
 
 ## 2026-12-20 公開Testnet12のTB1
