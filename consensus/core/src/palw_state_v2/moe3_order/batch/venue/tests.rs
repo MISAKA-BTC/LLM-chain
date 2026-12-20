@@ -134,7 +134,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     // Branch with no other order. Consume the normal scheduled prefix and
     // follow the sole eligible burn through protection and its first slice.
     {
-        use crate::palw_state_v2::queue_drain_workspace_v2::drain_consumed_queues_v2;
+        use crate::palw_state_v2::block_preparation::queue_drain_workspace_v2::drain_consumed_queues_v2;
         let mut payment = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
         let closed = image(&payment.state, 16);
         assert_eq!(payment.state.pending_payouts_iter().count(), 2);
