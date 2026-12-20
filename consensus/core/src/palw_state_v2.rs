@@ -29841,6 +29841,14 @@ pub use palw_actual_fp_carrier_observation_v1::{
 mod positive_assignment_tests;
 
 impl PalwChainStateV2 {
+    /// Selected-state portion of the enrollment guard. Candidate changes are
+    /// still checked by the authority fold at acceptance.
+    pub fn pq_position_or_settlement(&self, address: crate::evm::EvmAddress) -> bool {
+        let holder = crate::evm::model_market::evm_holder_v1(crate::evm::EVM_CHAIN_ID, &address);
+        self.model_positions.iter().any(|((_, who), units)| *who == holder && *units != 0)
+            || self.evm_settlements.values().any(|settlement| settlement.account == address)
+    }
+
     /// Borrow actual registry data for the concrete P source reader. This
     /// iterator does not authenticate current lineage or create a role token.
     pub(crate) fn bonds_for_positive_p_source_v2(&self) -> impl Iterator<Item = (&PalwBondKeyV2, &PalwBondStateV2)> {

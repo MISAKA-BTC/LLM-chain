@@ -6,6 +6,7 @@ use kaspa_hashes::blake2b_512_keyed;
 use misaka_pq_auth::account::AccountPolicy;
 use std::io::{Error, ErrorKind, Result};
 
+pub mod wallet;
 pub mod native;
 pub(crate) mod falcon;
 pub use misaka_pq_auth::evm::falcon512::Schedule as FalconSchedule;

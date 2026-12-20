@@ -2370,9 +2370,16 @@ impl Funding {
     pub fn prepare_holder_payment(&self, config: &Config, payload: Vec<u8>)
         -> Result<kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier, Box<dyn std::error::Error>>
     {
+        self.prepare_holder_payment_with_quote(config, payload).map(|(prepared, _)| prepared)
+    }
+
+    pub fn prepare_holder_payment_with_quote(&self, config: &Config, payload: Vec<u8>)
+        -> Result<(kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier, kaspa_pq_validator_core::palw_carrier::CarrierFeeQuote),
+            Box<dyn std::error::Error>>
+    {
         let key = ml_dsa_87::generate_key_pair(seed(&self.payer_seed)?);
         let entry = UtxoEntry::new(self.output.value, self.output.script_public_key.clone(), self.accepting_daa, false);
-        Ok(kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+        Ok(kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
             config, &key.verification_key, self.point, &entry, payload, self.fee_cap,
         )?)
     }

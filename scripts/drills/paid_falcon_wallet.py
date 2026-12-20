@@ -19,7 +19,7 @@ def keyed(domain, data):
     return hashlib.blake2b(data, key=domain.encode(), digest_size=64).digest()
 
 
-def exercise(cli, openssl, home):
+def exercise(cli, openssl, home, native_test=None):
     def run(*cmd, reject=False):
         result = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, cwd=home,
                                 env=dict(PATH=os.defpath, HOME=str(home), RUST_MIN_STACK="67108864"), timeout=120)
@@ -100,6 +100,8 @@ def exercise(cli, openssl, home):
             args.extend(["--possession", proof])
             wire += successor + proof.read_bytes()
         require(bytes.fromhex(wallet(*args).decode()) == wire, "different payload")
+        if native_test:
+            (home/f"{tag}.command").write_bytes(wire)
         changed = home/f"{tag}-other.json"
         save(changed, dict(request, network_domain=("00"*64)))
         args[2] = changed
@@ -107,6 +109,15 @@ def exercise(cli, openssl, home):
         prior = dict(generation=tag, key_commitment=commitment.hex(), require_both_for_spend=dual, keys=request["new_keys"])
         out["results"].append(dict(operation=operation, generation=tag, dual=dual, payloadBytes=len(wire),
                                    otherDomainRefused=True))
+    if native_test:
+        (home/"domain").write_text(net.hex())
+        result = subprocess.run([native_test, "--include-ignored", "--nocapture"], cwd=home, timeout=180,
+                                env=dict(PATH=os.defpath, HOME=str(home), FALCON_FIXTURES=str(home), RUST_MIN_STACK="67108864"),
+                                capture_output=True, text=True)
+        require(result.returncode == 0 and "2 passed" in result.stdout, "native account tests failed: "+result.stderr[:400])
+        charges = [s for s in result.stdout.splitlines() if s.startswith("generation=")]
+        require(len(charges) == 2, "missing funded account results")
+        out.update(nativeTest=digest(native_test), charges=charges)
     return out
 
 
@@ -115,8 +126,10 @@ if __name__ == "__main__":
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--openssl", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
+    parser.add_argument("--native-test", type=Path, help="paid_falcon_account integration test executable")
     opts = parser.parse_args()
     os.umask(0o077)
     space(opts.scratch)
     with tempfile.TemporaryDirectory(dir=opts.scratch.resolve(strict=True)) as temp:
-        print(json.dumps(exercise(opts.cli.resolve(strict=True), opts.openssl.resolve(strict=True), Path(temp)), indent=2))
+        print(json.dumps(exercise(opts.cli.resolve(strict=True), opts.openssl.resolve(strict=True), Path(temp),
+                                  opts.native_test.resolve(strict=True) if opts.native_test else None), indent=2))

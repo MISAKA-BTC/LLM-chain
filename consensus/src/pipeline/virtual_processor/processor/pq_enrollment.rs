@@ -72,6 +72,18 @@ impl DepositOwners {
 }
 
 impl VirtualStateProcessor {
+    /// Inspect both the selected UTXO set and newly merged virtual locks.
+    /// The same live index and read guard as the candidate path bind the diff.
+    pub(crate) fn paid_pq_deposit_locked(
+        &self, stores: &VirtualStores, state: &VirtualState, address: [u8; 20],
+    ) -> std::io::Result<bool> {
+        let mut vacant = BTreeSet::from([address]);
+        let selected = (&stores.utxo_set).compose(state.utxo_diff.as_reversed());
+        self.exclude_pq_deposits(&mut vacant, &selected, &state.utxo_diff)
+            .map_err(|e| std::io::Error::other(format!("PQ deposit read unavailable: {e:?}")))?;
+        Ok(vacant.is_empty())
+    }
+
     pub(super) fn exclude_pq_deposits<D: ImmutableUtxoDiff>(
         &self,
         vacant: &mut BTreeSet<[u8; 20]>,

@@ -4313,6 +4313,30 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if request.view == kaspa_consensus_core::pq_accounts::wallet::VIEW {
+            if !self.config.params.is_paid_devnet() || self.config.params.evm_pq_launch.and_then(|r| r.falcon).is_none() {
+                return Err(RpcError::General("isolated Falcon profile required".into()));
+            }
+            let invalid = || RpcError::General("expected selected hash and owner as two full hex IDs".into());
+            let (tip, owner) = request.key.split_once(':').ok_or_else(invalid)?;
+            if tip.len() != 128 || owner.len() != 128 { return Err(invalid()); }
+            let tip = tip.parse::<kaspa_hashes::Hash64>().map_err(|_| invalid())?;
+            let owner = owner.parse::<kaspa_hashes::Hash64>().map_err(|_| invalid())?;
+            static ACCOUNT_QUERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = ACCOUNT_QUERY.try_acquire().map_err(|_| RpcError::General("account reader busy".into()))?;
+            let manager = self.consensus_manager.clone();
+            let instance = manager.consensus();
+            let session = instance.session().await;
+            let row = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("account reader changed")); }
+                let row = api.paid_pq_account_v1(tip, owner)?;
+                if !manager.is_current_consensus_v1(api) { return Err(std::io::Error::other("account reader changed")); }
+                Ok(row)
+            }).await.map_err(|e| moe3_rpc_error(e, tip, None))?;
+            let view_json = serde_json::to_string(&row).map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: row.daa, view_json });
+        }
         if matches!(request.view.as_str(), kaspa_rpc_core::market_payout::VIEW | "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1" | "mad2-model-stop-v1") {
             let query = crate::resident_observation::parse(&request.view, &request.key)
                 .map_err(|e| RpcError::General(e.to_string()))?;

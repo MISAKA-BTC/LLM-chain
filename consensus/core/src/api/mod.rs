@@ -563,6 +563,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 conflict accounting unavailable"))
     }
 
+    /// Read one owner on the selected paid trial. Does not authorize enrollment or a spend.
+    fn paid_pq_account_v1(&self, _tip: BlockHash, _owner: BlockHash) -> std::io::Result<crate::pq_accounts::wallet::Snapshot> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "isolated account reader unavailable"))
+    }
+
     fn pq_evm_simulation_state(&self, _block: BlockHash, _execution_daa: u64) -> std::io::Result<Option<crate::pq_accounts::SimulationState>> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "historical PQ simulation authority unavailable"))
     }

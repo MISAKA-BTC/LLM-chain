@@ -1,5 +1,6 @@
 //! Selected-parent Falcon management and calls. Key generation is offline.
 //! No Falcon key is accepted for UTXO fees, administration or recovery.
+mod account;
 use super::{error, save, selected_carriage, spendable_fee_input};
 use crate::{CliError, CliResult, keys, node::Ctx, wallet};
 use kaspa_consensus_core::{
@@ -33,6 +34,25 @@ pub enum Command {
     Status {
         #[arg(long)]
         owner: Option<Hash64>,
+    },
+    /// Fund a dual-authorized wallet auth assemble packet before Falcon enrollment.
+    Account {
+        #[arg(long)]
+        owner: Hash64,
+        #[arg(long, value_enum)]
+        operation: account::Operation,
+        /// Hex output of wallet auth assemble, with an optional trailing newline.
+        #[arg(long)]
+        payload: PathBuf,
+        #[arg(long)]
+        funding: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Re-verify and reuse the saved transaction without signing again.
+        #[arg(long)]
+        resume: bool,
+        #[arg(long)]
+        submit: bool,
     },
     /// Produce the digest for the existing two management signers.
     Prepare {
@@ -127,7 +147,8 @@ impl Command {
                 return Ok(());
             }
             Self::Status { owner } => *owner,
-            Self::Prepare { owner, .. }
+            Self::Account { owner, .. }
+            | Self::Prepare { owner, .. }
             | Self::Register { owner, .. }
             | Self::Call { owner, .. } => Some(*owner),
         };
@@ -172,13 +193,19 @@ impl Command {
                 "registryAvailable":registry.is_some(), "owner":requested,
             });
             if let Some(registry) = registry {
+                let network = Hash64::from_bytes(registry.header.policy.network_domain);
+                result["networkDomain"] = json!(network);
                 result["normalActive"] = json!(daa >= launch.activation_daa && registry.pq_normal_active(daa).map_err(error)?);
                 if let Some(owner) = requested {
-                    let address = internal_address(Hash64::from_bytes(registry.header.policy.network_domain), owner);
+                    let address = internal_address(network, owner);
+                    if node.params.is_paid_devnet() && head.daa_score >= launch.activation_daa {
+                        let latest = account::selected(&node, pinned, head.daa_score, network, owner, &launch).await?;
+                        result["selectedPostState"] = json!(latest);
+                    }
                     let account = registry.evm_binding(owner, address, Some(schedule)).map_err(error)?;
                     result["address"] = json!(faster_hex::hex_string(&address));
                     result["account"] = json!(account.map(|(a, key)| json!({
-                        "generation":a.generation, "dualRequired":a.require_both_for_spend,
+                        "generation":a.generation, "keyCommitment":a.key_commitment, "dualRequired":a.require_both_for_spend,
                         "falcon":key.map(|b| json!({"generation":b.generation, "digest":b.key_digest})),
                     })));
                 }
@@ -196,16 +223,26 @@ impl Command {
             .ok_or_else(|| error("missing selected registry"))?;
         let network = Hash64::from_bytes(registry.header.policy.network_domain);
         let address = internal_address(network, owner);
+        let daa = head.daa_score;
+        let review = account::Review { node:&node, view:&view, pinned, daa, launch, owner };
+        if let Self::Account { operation,payload,funding,out,resume,submit,.. } = &self {
+            if !node.params.is_paid_devnet() { return Err(error("account trial requires a paid devnet")); }
+            let body = operation.payload(owner, payload)?;
+            review.check_command(&body).await?;
+            return review.fund(body, funding, out, *resume, *submit).await;
+        }
         let (account, prior) = registry
             .evm_binding(owner, address, Some(schedule))
             .map_err(error)?
             .ok_or_else(|| error("missing owner"))?;
-        let daa = head.daa_score;
         if !registry.pq_normal_active(daa).map_err(error)?
             || account.require_both_for_spend
             || daa < schedule.register_from
         {
             return Err(error("account ineligible for Falcon at this boundary"));
+        }
+        if node.params.is_paid_devnet() {
+            review.current(owner).await?;
         }
         let registration = |expires| Registration {
             schedule,
@@ -223,7 +260,7 @@ impl Command {
             Ok(())
         };
         match self {
-            Self::Generate { .. } | Self::Status { .. } => unreachable!(),
+            Self::Generate { .. } | Self::Status { .. } | Self::Account { .. } => unreachable!(),
             Self::Prepare {
                 public, expires, ..
             } => {
@@ -255,9 +292,6 @@ impl Command {
             } => {
                 let keys = paid_hex64::read(&keys, KEY_PAIR_BYTES).map_err(error)?;
                 let approval = paid_hex64::read(&approval, SIGNATURE_PAIR_BYTES).map_err(error)?;
-                let input = spendable_fee_input(&node, &funding).await?;
-                paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input))
-                    .map_err(error)?;
                 if expires < daa || out.try_exists().map_err(error)? {
                     return Err(error("expired registration or existing packet"));
                 }
@@ -268,6 +302,12 @@ impl Command {
                     .ok_or_else(|| error("management approval or possession failed"))?;
                 reg.verify(&payload, daa)
                     .ok_or_else(|| error("invalid registration"))?;
+                check().await?;
+                if node.params.is_paid_devnet() {
+                    return review.fund(payload,&funding,&out,false,submit).await;
+                }
+                let input = spendable_fee_input(&node, &funding).await?;
+                paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
                 check().await?;
                 let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, payload)
                     .map_err(error)?;
