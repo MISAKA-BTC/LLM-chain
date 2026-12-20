@@ -2,6 +2,8 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+市場は [8項目の入口・保存・復元・事前固定した試験条件](docs/maintenance/mainnet-market-1220.md) をすべて必須とする。7c4b7c7ddd起点の専用worktreeに先行5項目を統合。公開配備・Fenceは対象外。
+
 独立試験版 `d0444a2d626b86dccc6a8c926cb89b706a7a35cf` でcore 129件、CLI 43＋19件、EVM 2＋4件。実行コマンド・中断と再開・未達・経済比較は[統合検査](docs/maintenance/mainnet-initial-1220.md#統合検査と比較試験)。MDCの外部価格・収録遅延・受取人変更に増益例あり。数値採択、長期発行の移行、隔離実動、公開照合、Mainnet発効は保留。
 
 [LLMarket初回公開の工程・依存・合格条件・引継ぎ](docs/maintenance/mainnet-initial-1220.md)を基準とする。

@@ -983,3 +983,5 @@ Minimal契約では選出の元集合、各役務の抽選、割当、実際の�
 [初回公開計画](../maintenance/mainnet-initial-1220.md)の5項目を必須とする。初回配賦保護、最後の有償Job以後も独立原資と正規認証で再開できる報酬成熟・拘束回復、通常Account／EVMのFalcon-padded-512固定、6分バッチオークション、確定・成熟Burnに連動するMDC-24を対象とする。MDC-24の数値・経済条件は実装候補固定までに採択する。未採択値を公開profileに入れない。
 
 既存債務は引継ぎ対象を明示する。旧認証が作れない引継ぎ債務は版付き移行の実証が必須。Testnet固有債務は別台帳で追跡する。RFC-0018の信頼起点認証、Pruned／Archival同期、旧DB復元、再編一致を同じ候補で試験する。MODEL_RULE_UPDATEとGenesisから全Workを再実行する同期は将来候補。設計採択、実装、公開Testnetの4台実証、Mainnet発効を別判定とする。
+
+6分市場は[RFC-0016 §11.6](../rfc/0016-position-market-and-rewards.md#batch-performance)の8項目すべてを初回必須とする。同一機材・入力で事前基準を満たし、4台の復元一致を実証するまで発効しない。

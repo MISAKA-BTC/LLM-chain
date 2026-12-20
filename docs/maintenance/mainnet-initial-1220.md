@@ -38,7 +38,6 @@ macOS arm64、Rust 1.93.0。外部の専用target、並列数3、dev/testのdebu
 | `12aa7bf3e6` | 上記checkに `-p kaspa-consensus -p kaspa-evm` を追加し `kaspa-consensus/evm` を指定 | 終了0、evm-check.log。CLI・RPC・ブロック・実行ライブラリ。実ノード間の中継は未実証 |
 | `0826e82767` | 上記64件のfilterに `palw_model_market_v1::moe3:: pq_accounts::` を追加 | 93件合格、終了0。markets.log、実行469.55秒。独立復旧7席と巻戻しを含む |
 | `0826e82767` | `cargo test --offline --locked -p misaka-cli --bin misaka --features paid-devnet,kaspa-consensus/evm -- paid_submission::follow_on:: paid_submission::capital:: paid_submission::miner_series:: paid_submission::registration_resume:: wallet_auth:: --test-threads=1`（coreとconsensusをopt-level=0） | 38件合格、終了0、cli-tests.log |
-
 | `4d3c6c7a14` → `d30ec320d3` | EVM構成のcheckに `--tests` を追加 | 初回101、関数の可視性とレシートの可変長入力を修正。再検査0、wirecheck2.log |
 | `8b6c442f48` | marketsの `pq_accounts::` を `pq_accounts::falcon:: palw_state_v2::moe3_order::` に限定 | 84件合格、終了0、journal.log。注文→取消→再注文→清算→成熟→次期Credit、巻戻しと再適用。既存の受賞経路とは個別試験 |
 | `8b6c442f48` | 同じ実行物で `fork_id_v1::tests:: palw_gc2::minimal_activation_v1::tests::` | 24件合格、発効点一覧を巡回する検査2件失敗。新しい設定を検査側の生成表に追加、fork8.log |
@@ -53,6 +52,7 @@ macOS arm64、Rust 1.93.0。外部の専用target、並列数3、dev/testのdebu
 - `market.mdc` は無効ならnull。試験値は `base_30_days`（sompi）、`supply_limit`（sompi）、`max_events`（1〜4096）、`maturity_daa`（正）を明記する。短時間試験では原資の予約・実発行を同時処理し、既存の正規受賞上限にも従う。発行枠超過時は拒否。イベント履歴の上限で検証を停止するため、長期運転には使用しない。旧補助金の全置換、競合原資の有効額、発効前30日分と既存債務の移入、長期履歴の集約、総発行量との突合は残る。MinimalGC2の現行pruned import制限を解除していない。
 - MDC案の経済試算は `python3 scripts/sim/palw-mdc24-sim.py` で終了0。仮定と算例は[提案§5](../rfc/proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md#mdc24-risk)。価格の外部利用、初回収録の遅延、別Workへの再編で増益する条件が残る。既存の逐次売買の感度分析と新バッチの清算試験を区別する。全会計の合格、数値採択、Mainnet発効は保留。
 - 共有変更は `consensus/core` の照会・配賦・受賞・口座・市場、`consensus/src` の選択状態と受付、`rpc/core`・`rpc/service` のop 227、`crypto/pq-auth`、`misaka/evm/core`、`misaka/apps/cli`、`misaka/pq/validator-core`、Cargo.lock。TB1側の同じファイルと新しいprofileを統合前に照合する。旧profileを切り替えずに旧履歴・既存DBの読込を先行し、新規kernel行の保存とundo/redo・IBDの往復を別途照合する。
+
 ### 統合検査と比較試験
 
 Mac arm64、独立worktree、`CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 RUST_MIN_STACK=67108864`。先に `utils/tests/build_commit.py` で期待する40桁と実際のビルド用commitを照合。ログはcheckout外の `../checks/` に保存した。終了コードはテストの実行結果を示す。配布物のSHA256、実DB互換、公開4台一致の証跡は別に採取する。
@@ -111,3 +111,5 @@ cargo test --offline --locked --config 'profile.test.package.kaspa-consensus-cor
 EVMテスト実行物のSHA256は `c9750eb107a5fed71b30a4eb031a836b55585ed012e3e9b1c4487b81ab742e33`、CLI binテストは `2b7b004562ad98b2ab6864341a42ad3829436089edddfcbe645cb1dc42b82905`。試験用の実行物を配布しない。中断時の使用済みオブジェクトと保管用圧縮の記録はcleanup.log。公開のDB、鍵、プロセスには変更なし。
 
 最新の読取入口は `palw auction-status --order <注文ID>`。選択親、root、回番号、成立・取消、約定量、残余、清算価格、手数料、MDC試験会計を照合する。巻戻し直後は未確定の最新観測として取り直す。`wallet falcon register --submit` は署名済みpacketを保存してから同じバイト列を一度送信する。応答消失時には保存した取引IDと選択枝を照合する。公開T12のPQ有効化には依然として選択親で認証した移行・復旧inventoryが必要。
+
+先行版 `9d5ade68d93c30545c37bd149706f56112a2c486` で上記core検査130件合格（終了0、signedcore.log）。管理両署名からの登録・配信行復元・巻戻しを含む。scripts/drills/testsの有償復元、GC2、決済照合、再送、Pruned保全と通常取引のfixture計65件も終了0（recover.log）。[市場の8項目](mainnet-market-1220.md)を追加。
