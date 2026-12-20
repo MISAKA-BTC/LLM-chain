@@ -214,7 +214,7 @@ pub(crate) async fn trade(
     let key = source.load_key()?;
     let profile=node.params.palw_batch_auction.filter(|p|node.virtual_daa>=p.activation_daa);
     if let Side::Limit{period,nonce,..}|Side::Cancel{period,nonce,..}=side {
-        use kaspa_consensus_core::palw_model_market_v1::moe3::auction::{Book,Limit,Side as Direction,PERIOD_MS};
+        use kaspa_consensus_core::palw_model_market_v1::moe3::auction::PERIOD_MS;
         let profile=profile.ok_or_else(||CliError::generic("no active batch auction"))?;
         let payer=Hash64::from_bytes(key.reward_spk_payload());
         let parent=sink(&node).await?;
@@ -227,15 +227,13 @@ pub(crate) async fn trade(
             return Err(CliError::generic("check the auction period, signer nonce and wallet POSITION source"))
         }
         let what=match side {
-            Side::Limit{tick,lots,buy,max_fee,expires_ms,..}=>{
-                let creator=state.moe3_creator(model,node.virtual_daa,node.params.palw_current_protocol_cut())
-                    .ok_or_else(||CliError::generic("unavailable market"))?;
-                let mut book=Book::open(model,now,profile.rules()).map_err(|_|CliError::generic("invalid auction profile"))?;
-                let assets=book.admit(now,Hash64::default(),Limit{owner:payer,side:if buy{Direction::Buy}else{Direction::Sell},
-                    tick,lots,max_fee,expires_ms},creator).map_err(|e|CliError::generic(format!("invalid limit: {e:?}")))?;
-                if state.moe3_wallet_atoms(model,payer)<assets.atoms{return Err(CliError::generic("insufficient available POSITION"))}
+            Side::Limit{tick,..}=>{
+                let preview=Order{genesis:node.params.genesis.hash,model,bond,deadline,side};
+                let (assets,creator)=state.preview_batch_limit(profile,preview,payer,node.virtual_daa,node.params.palw_current_protocol_cut())
+                    .map_err(|e|CliError::generic(format!("auction state: {e:?}")))?
+                    .ok_or_else(||CliError::generic("limit unavailable on selected branch; check reservations, market authority, amount, fees, expiry and capacity"))?;
                 let price=u64::from(tick)*if creator==Creator::Genesis{95}else{94};
-                format!("Auction {model}, {side:?}, reserve {assets:?}, gross price {price} sompi per lot at limit")
+                format!("Auction {model}, {side:?}, reserve {assets:?}, buyer pays {}, seller gross {price} sompi per lot at limit",100*u64::from(tick))
             }
             Side::Cancel{target,..}=>{
                 if !state.batch_order_owned_by(model,target,payer,period){return Err(CliError::generic("missing owned limit order"))}

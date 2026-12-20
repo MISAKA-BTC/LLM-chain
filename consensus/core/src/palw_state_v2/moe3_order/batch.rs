@@ -6,7 +6,9 @@ pub mod resources;
 mod status;
 use super::*;
 use crate::{
-    palw_model_market_v1::moe3::auction::{Book, Limit, PERIOD_MS, Rules, Side as Direction},
+    palw_model_market_v1::moe3::auction::{
+        Assets, Book, Limit, PERIOD_MS, Rules, Side as Direction,
+    },
     palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
 };
 use PalwStateV2Error::DeltaMismatch;
@@ -200,7 +202,121 @@ fn limit(row: Pending) -> Limit {
     }
 }
 
+struct Prepared {
+    row: Pending,
+    assets: Assets,
+    creator: Creator,
+    changes: reservations::Changes,
+    remaining: Option<u128>,
+}
 impl PalwChainStateV2 {
+    // Called by both the signing client and the accepting fold. Never
+    // quote an empty book when the selected state already has reservations.
+    fn prepare_limit(
+        &self,
+        profile: Profile,
+        order: Order,
+        payer: Hash64,
+        daa: u64,
+        cut: Option<u64>,
+        now: u64,
+    ) -> Result<Option<Prepared>, PalwStateV2Error> {
+        let model = order.model;
+        let Side::Limit {
+            buy,
+            lots,
+            tick,
+            max_fee,
+            expires_ms,
+            period,
+            ..
+        } = order.side
+        else {
+            return Ok(None);
+        };
+        let Some(creator) = self.moe3_creator(model, daa, cut) else {
+            return Ok(None);
+        };
+        let count = open_count(self);
+        if expires_ms < now
+            || profile.budget(count as u64 + 1).is_none()
+            || !self.model_mining_authorized_at_cut(model, daa, cut)
+            || self.read_moe3_market(model)?.is_none()
+            || !self.moe3_trade_payees_admitted(model, creator, daa, cut)
+            || palw_model_payout_room_v1(self) < (count + 1) * 4 + deferred_count(self) as usize
+        {
+            return Ok(None);
+        }
+        let row: Pending = (
+            (model, payer, period, buy),
+            (tick, lots, max_fee, expires_ms),
+            (order.deadline, creator == Creator::Registered),
+        );
+        let Ok(assets) = limit(row).checked(profile.rules(), creator) else {
+            return Ok(None);
+        };
+        let Some(changes) = reservations::plan(self, profile, row, true)? else {
+            return Ok(None);
+        };
+        let remaining = if buy {
+            None
+        } else {
+            let held: u128 = self.position_value(&wallet_position(model, payer))?;
+            let Some(rest) = held.checked_sub(assets.atoms) else {
+                return Ok(None);
+            };
+            Some(rest)
+        };
+        Ok(Some(Prepared {
+            row,
+            assets,
+            creator,
+            changes,
+            remaining,
+        }))
+    }
+
+    /// Selected parent preview. Authorization, funding and the actual branch
+    /// are checked again at script execution and at acceptance.
+    pub fn preview_batch_limit(
+        &self,
+        profile: Profile,
+        order: Order,
+        payer: Hash64,
+        daa: u64,
+        cut: Option<u64>,
+    ) -> Result<Option<(Assets, Creator)>, PalwStateV2Error> {
+        let Side::Limit { period, nonce, .. } = order.side else {
+            return Ok(None);
+        };
+        let Some(raw) = self
+            .kernel_route
+            .as_ref()
+            .and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec())))
+        else {
+            return Ok(None);
+        };
+        let (start, last, saved): Clock =
+            borsh::from_slice(raw).map_err(|_| DeltaMismatch("invalid auction clock"))?;
+        let now = last
+            .checked_sub(start)
+            .ok_or(DeltaMismatch("invalid auction time"))?;
+        if saved != profile
+            || !profile.valid()
+            || daa < profile.activation_daa
+            || order.deadline < daa
+            || order.bond.is_some()
+            || nonce == u64::MAX
+            || nonce != self.moe3_next_nonce(order.model, payer)?
+            || period != now / PERIOD_MS
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .prepare_limit(profile, order, payer, daa, cut, now)?
+            .map(|r| (r.assets, r.creator)))
+    }
+
     pub fn batch_order_owned_by(
         &self,
         model: Hash64,
@@ -393,65 +509,36 @@ fn accept_order(
                 Some(&(ctx.block, txid)),
             )?;
         }
-        Side::Limit {
-            buy,
-            lots,
-            tick,
-            max_fee,
-            expires_ms,
-            ..
-        } => {
-            let cut = builder.extras.current_protocol_cut;
-            let Some(creator) = builder.state.moe3_creator(model, ctx.daa_score, cut) else {
-                return reject(builder);
-            };
-            let count = open_count(&builder.state);
-            if profile.budget(count as u64 + 1).is_none()
-                || !builder
-                    .state
-                    .model_mining_authorized_at_cut(model, ctx.daa_score, cut)
-                || builder.state.read_moe3_market(model)?.is_none()
-                || !builder
-                    .state
-                    .moe3_trade_payees_admitted(model, creator, ctx.daa_score, cut)
-                || builder
-                    .check_model_payout_room(
-                        (count + 1) * 4 + deferred_count(&builder.state) as usize,
-                    )
-                    .is_err()
-            {
+        Side::Limit { .. } => {
+            if builder.state.kernel_route.as_ref().is_none_or(|r| {
+                [OPEN, FILL, CANCEL]
+                    .into_iter()
+                    .any(|prefix| r.aux.contains_key(&(TABLE, index(prefix, txid))))
+            }) {
                 return reject(builder);
             }
-            let row: Pending = (
-                (model, payer, period, buy),
-                (tick, lots, max_fee, expires_ms),
-                (order.deadline, creator == Creator::Registered),
-            );
-            if expires_ms < now
-                || builder.state.kernel_route.as_ref().is_none_or(|r| {
-                    [OPEN, FILL, CANCEL]
-                        .into_iter()
-                        .any(|prefix| r.aux.contains_key(&(TABLE, index(prefix, txid))))
-                })
-            {
-                return reject(builder);
-            }
-            let Ok(assets) = limit(row).checked(profile.rules(), creator) else {
-                return reject(builder);
-            };
-            let Some(changes) = reservations::plan(&builder.state, profile, row, true)? else {
+            let Some(Prepared {
+                row,
+                assets,
+                changes,
+                remaining,
+                ..
+            }) = builder.state.prepare_limit(
+                profile,
+                order,
+                payer,
+                ctx.daa_score,
+                builder.extras.current_protocol_cut,
+                now,
+            )?
+            else {
                 return reject(builder);
             };
             if assets.sompi != order.side.deposit().map_or(0, |v| v.0) {
                 return Err(DeltaMismatch("batch deposit mismatch"));
             }
-            if !buy {
-                let k = wallet_position(model, payer);
-                let held: u128 = builder.state.position_value(&k)?;
-                let Some(rest) = held.checked_sub(assets.atoms) else {
-                    return reject(builder);
-                };
-                write_atoms(builder, k, rest)?;
+            if let Some(rest) = remaining {
+                write_atoms(builder, wallet_position(model, payer), rest)?;
             }
             reservations::apply(builder, changes)?;
             builder.write_kernel_row_encoded_v1(TABLE, &index(OPEN, txid), Some(&row))?;
@@ -778,6 +865,17 @@ mod tests {
         advance_at(&mut builder, &point, profile, 127).unwrap();
         accept_order(&mut builder, &point, limit(false, 2, 0), b, h(51)).unwrap();
         assert_eq!(builder.state.moe3_wallet_atoms(model, b), 98);
+        let preview = |ord| {
+            builder
+                .state
+                .preview_batch_limit(profile, ord, b, point.daa_score, Some(1))
+                .unwrap()
+        };
+        assert!(preview(limit(true, 1, 1)).is_none());
+        assert!(preview(limit(false, 1, 0)).is_none());
+        assert!(preview(limit(false, 49, 1)).is_none());
+        assert_eq!(preview(limit(false, 1, 1)).unwrap().0.atoms, 1);
+        assert_eq!(open_count(&builder.state), 1);
         accept_order(
             &mut builder,
             &point,

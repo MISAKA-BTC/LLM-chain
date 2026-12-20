@@ -7,7 +7,7 @@ use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
 const PREFIX: &[u8] = b"MOE3/batch/v1/i/";
 const TOTAL: &[u8] = b"MOE3/batch/v1/i/n";
 type Row = (u64, u64, u128);
-type Changes = BTreeMap<Vec<u8>, Row>;
+pub(super) type Changes = BTreeMap<Vec<u8>, Row>;
 fn market(model: Hash64) -> Vec<u8> {
     [PREFIX, b"m", model.as_byte_slice()].concat()
 }
