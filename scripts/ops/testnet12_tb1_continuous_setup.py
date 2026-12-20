@@ -1,0 +1,251 @@
+"""Prepare or verify one private eight-Holder fleet without reading keys or signing.
+
+Run PHASE --cli /absolute/misaka --plan /absolute/plan.json --out /private/staging.
+Phases: prepare-duty, prepare-operation, prepare-continuation, verify. Each
+preparation produces unsigned native requests under staging/<bond>/ and
+never writes to an operational Holder. Owner-approved documents must be in
+each root before the next phase. Install the settings alongside duty keys
+and common-fees alongside the operation policy. Verify all eight before use.
+
+Plan JSON fields:
+  manifest, economics: absolute input paths for --paid-devnet-profile
+  before, installed, predecessor, proposal: pinned inspection/proposal objects
+  roleTermsHex: public initial-role-terms.borsh, successors: default 6
+  archive: {total, live, payload}, payer: {fee_cap, actions, bytes_per_action}
+  limits: {pending_actions, pending_input, protected_input, fleet_actions, fleet_input}
+  candidates: eight {bond, root, material, port, source, split} objects where
+    root is the absolute private Holder directory and material is public.
+    source and split (including the four acceptance reads) are only needed
+    from prepare-operation onwards. virtualDaa, if supplied at plan level,
+    is an observed setup clock, never an override of the admission clock.
+"""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+
+import testnet12_tb1_isolated_holders as holders
+from testnet12_mad2_payments import canonical, private_directory, retained
+
+require = holders.require
+PHASES = ('prepare-duty', 'prepare-operation', 'prepare-continuation', 'verify')
+DUTY = 'duty-keys'
+POLICY = 'operation-policy'
+CONTINUE = 'tb1-continuation'
+FILES = {DUTY: 'resident-duty-key-policy-v1.json', POLICY: 'autonomous-operation-policy-v1.json',
+         CONTINUE: 'tb1-continuation-v1.json', 'common-fees': 'common-fees.json',
+         'managed-archives': 'managed-court-archives-v1.json'}
+ROUTES = 'successor-peers.json'
+ROLE = 'initial-role-terms.borsh'
+PIN = 'tb1-continuation-pinned-v1'
+STOPS = ('tb1-continuation-stop-v1', 'tb1-continuation-revoked-v1')
+
+
+def decode(data):
+    def unique(pairs):
+        values = dict(pairs)
+        require(len(pairs) == len(values), 'duplicate JSON field')
+        return values
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def read(path, *, private=False):
+    require(path.is_absolute() and path.resolve(strict=True) == path and path.suffix not in ('.seed', '.key'),
+            'expected an absolute document path without aliases')
+    with os.fdopen(os.open(path, os.O_NOFOLLOW | os.O_RDONLY | os.O_NONBLOCK), 'rb') as stream:
+        meta = os.fstat(stream.fileno())
+        require(stat.S_ISREG(meta.st_mode) and (not private or (
+            meta.st_nlink == 1 and meta.st_uid == os.geteuid() and not meta.st_mode & 0o077)),
+            'expected a regular document with safe custody permissions')
+        data = stream.read((16 << 20) + 1)
+        require(0 < len(data) <= 16 << 20, 'empty or oversize document')
+        return data
+
+
+class Authority:
+    """Only two native public-document commands are available here."""
+    def __init__(self, cli, plan, scratch):
+        installed = plan['installed']
+        generation = installed['tb1Generation']
+        rules = canonical(generation['rules'])
+        require(sha256(rules).hexdigest() == generation['inputSha256'], 'wrong generation rule pin')
+        rules_file = scratch / 'rules.json'
+        retained(rules_file, rules)
+        self.scratch = scratch
+        self.prefix = [cli, '--network', 'devnet-1', '--rpc', '127.0.0.1:37970',
+                       '--paid-devnet-profile', plan['manifest'], installed['manifestSha256'], plan['economics'],
+                       '--tb1-generation-rules', rules_file, generation['inputSha256'], 'palw', 'resident-authority']
+
+    def call(self, action, kind, terms, data=None):
+        require(kind in FILES and action in ('inspect', 'prepare'), 'unexpected authority command')
+        signed = kind in (DUTY, POLICY, CONTINUE) and action == 'inspect'
+        with tempfile.TemporaryDirectory(dir=self.scratch) as work:
+            src, dst = Path(work) / 'source.json', Path(work) / 'prepared.json'
+            if action == 'inspect':
+                retained(src, data)
+                args = ['--input', src]
+            else:
+                retained(src, canonical(terms))
+                args = ['--terms', src, '--out', dst]
+            cmd = [*self.prefix, action, '--kind', kind, *args, '--json']
+            result = decode(subprocess.check_output(cmd, timeout=60, stdin=subprocess.DEVNULL))
+            require(result['version'] == 1 and result['kind'] == kind
+                    and result['path'] == str(src if action == 'inspect' else dst)
+                    and result['signaturesVerified'] is signed and result['nativeAdmissionConfirmed'] is False
+                    and result['runtimeConfigurationInstalled'] is False
+                    and any(holders.tb.digest(result['authorityId'], 64))
+                    and canonical(result['terms']) == canonical(terms), f'native {kind} inspection differs from plan')
+            if action == 'prepare':
+                data = read(dst)
+                request = decode(data)
+                require(request['version'] == 1 and request['kind'] == kind
+                        and request['authority_id'] == result['authorityId'] and request['source_offer_hex'] is None
+                        and canonical(request['terms']) == canonical(terms) and bytes.fromhex(request['canonical_body_hex']),
+                        'native signing request differs from review')
+            return result, data
+
+
+def review(phase, plan, manifest, authority):
+    require(phase in PHASES, 'unknown phase')
+    stage = PHASES.index(phase)
+    installed = plan['installed']
+    successors = holders.tb.uint(plan.get('successors', 6), 16)
+    rows = {c['bond']: c for c in plan['candidates']}
+    require(6 <= successors < 256 and len(plan['candidates']) == 8 and set(rows) == set(range(8))
+            and all(type(i) is int for i in rows), 'need all eight distinct bonds and at least six successors')
+    roots = {i: Path(c['root']) for i, c in rows.items()}
+    for root in roots.values():
+        private_directory(root)
+        require(all(root not in other.parents for other in roots.values()), 'nested Holder roots')
+    require(len(set(roots.values())) == 8, 'reused Holder directory')
+    materials = {i: c['material'] for i, c in rows.items()}
+    role = holders.tb.digest(plan['roleTermsHex'], 164)
+    duties = holders.candidate_requests(manifest, plan['before'], installed, plan['predecessor'], materials,
+                                        plan['proposal'], role, successors=successors)
+    settings = holders.local_settings(manifest, installed, materials, {i: c['port'] for i, c in rows.items()},
+                                      **plan['archive'])
+    seen, records, outputs, identities = {}, {}, {}, {}
+
+    def existing(i, name):
+        path = roots[i] / name
+        seen[path] = read(path, private=True)
+        return seen[path]
+
+    def inspect(i, kind, terms):
+        raw = existing(i, FILES[kind])
+        supplied = decode(raw)
+        if kind in (DUTY, POLICY, CONTINUE):
+            owner = holders.BOND_START + 2 * holders.KEY_WIDTH * i
+            expected = manifest[owner:owner+holders.KEY_WIDTH]
+            if kind == DUTY:
+                require(bytes.fromhex(supplied['owner_key_hex']) == expected
+                        and bytes.fromhex(supplied['worker_key_hex']) == bytes.fromhex(materials[i]['signingKeyHex']),
+                        'different public owner or worker key')
+            else:
+                require(bytes.fromhex(supplied['verification_key_hex']) == expected, 'different public payer key')
+            supplied = supplied['terms']
+        require(canonical(supplied) == canonical(terms), f'bond {i}: installed {kind} differs from plan')
+        result, _ = authority.call('inspect', kind, terms, raw)
+        identities[i][kind] = result['authorityId']
+        return result
+
+    def prepare(i, kind, terms):
+        result, request = authority.call('prepare', kind, terms)
+        outputs[i][kind + '.prepared.json'] = request
+        identities[i][kind] = result['authorityId']
+
+    for i in range(8):
+        row, duty = rows[i], duties[i]
+        outputs[i], identities[i] = {}, {}
+        if 'virtualDaa' in plan:
+            require(holders.tb.uint(plan['virtualDaa']) < duty['expires_daa'], 'setup reached original expiry')
+        archive = settings[i][FILES['managed-archives']]
+        if stage == 0:
+            authority.call('inspect', 'managed-archives', archive, canonical(archive))
+            outputs[i].update({name: canonical(value) for name, value in settings[i].items()})
+            outputs[i][ROLE] = role
+            prepare(i, DUTY, duty)
+            continue
+        for directory in ('archive', 'backup'):
+            private_directory(roots[i] / directory)
+        require(existing(i, ROLE) == role and canonical(decode(existing(i, ROUTES))) == canonical(settings[i][ROUTES]),
+                f'bond {i}: different ROLE commitment or peer directory')
+        inspect(i, 'managed-archives', archive)
+        inspected = inspect(i, DUTY, duty)
+        split = row['split']
+        require(isinstance(split, dict) and len(split['transaction']['outputs']) >= 3
+                and holders.tb.uint(split['virtualDaa']) < duty['expires_daa']
+                and ('virtualDaa' not in plan or split['virtualDaa'] <= plan['virtualDaa']),
+                'missing or expired split observations')
+        fees, policy = holders.payer_request(manifest, installed, i, inspected, row['source'], split=split, **plan['payer'])
+        if stage == 1:
+            raw = canonical(fees)
+            checked, _ = authority.call('inspect', 'common-fees', fees, raw)
+            require(checked['authorityId'] == policy['fee_plan'], 'different native fee plan')
+            outputs[i][FILES['common-fees']] = raw
+            prepare(i, POLICY, policy)
+        else:
+            records[i] = {DUTY: inspected, 'common-fees': inspect(i, 'common-fees', fees),
+                          POLICY: inspect(i, POLICY, policy)}
+    if stage >= 2:
+        drafts = holders.continuation_requests(installed, records, successors=successors, **plan['limits'])
+        for i, terms in drafts.items():
+            root = roots[i]
+            require(not any(os.path.lexists(root / stop) for stop in STOPS), 'continuation stopped or revoked')
+            pinned = os.path.lexists(root / PIN)
+            reservation = root / f"autonomous-reservation-{terms['operation_policy']}-0"
+            require(pinned or not os.path.lexists(reservation), 'cannot add a continuation after the first reservation')
+            if stage == 2:
+                require(not pinned and not os.path.lexists(root / FILES[CONTINUE]), 'continuation already installed')
+                prepare(i, CONTINUE, terms)
+            else:
+                inspect(i, CONTINUE, terms)
+                if pinned:
+                    require(existing(i, PIN) == seen[root / FILES[CONTINUE]], 'different pinned continuation')
+    for kind in (DUTY, POLICY, CONTINUE)[:min(stage + 1, 3)]:
+        require(len({ids[kind] for ids in identities.values()}) == 8, 'reused authority identity')
+    if stage >= 2:
+        require(not any(os.path.lexists(root / stop) for root in roots.values() for stop in STOPS),
+                'continuation stopped during review')
+    for path, snapshot in seen.items():
+        require(read(path, private=True) == snapshot, 'installed document changed during fleet inspection')
+    return outputs, dict(phase=phase, network=installed['network'], genesis=installed['genesis'],
+                         successors=successors, authorities=identities, allSignaturesVerified=stage == 3,
+                         nativeAdmissionConfirmed=False, runtimeConfigurationInstalled=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('phase', choices=PHASES)
+    parser.add_argument('--plan', required=True, type=Path)
+    parser.add_argument('--cli', required=True, type=Path)
+    parser.add_argument('--out', required=True, type=Path)
+    args = parser.parse_args()
+    plan = decode(read(args.plan))
+    manifest = read(Path(plan['manifest']))
+    require(args.out.is_absolute() and args.out.resolve() == args.out, 'unsafe staging directory')
+    for candidate in plan['candidates']:
+        root = Path(candidate['root'])
+        require(not args.out.is_relative_to(root) and not root.is_relative_to(args.out), 'staging overlaps custody')
+    args.out.mkdir(mode=0o700, exist_ok=True)
+    private_directory(args.out)
+    with tempfile.TemporaryDirectory(dir=args.out) as scratch:
+        authority = Authority(args.cli, plan, Path(scratch))
+        outputs, report = review(args.phase, plan, manifest, authority)
+    for i, docs in outputs.items():
+        if docs:
+            target = args.out / str(i)
+            target.mkdir(mode=0o700, exist_ok=True)
+            private_directory(target)
+            for name, data in docs.items():
+                retained(target / name, data)
+    retained(args.out / (args.phase + '.json'), canonical(report))
+    print(canonical(report).decode())
+
+
+if __name__ == '__main__':
+    main()

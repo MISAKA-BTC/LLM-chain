@@ -1,0 +1,212 @@
+"""Public data only. Simulate native CLI reports without invoking a signer."""
+import copy
+from hashlib import blake2b
+from pathlib import Path
+import struct
+import tempfile
+from unittest import TestCase
+from unittest.mock import patch
+
+import test_testnet12_tb1_isolated_holders as fixtures
+import testnet12_tb1_continuous_setup as setup
+from smol_admission_carriers import point
+
+h = setup.holders
+
+
+def identity(kind, terms):
+    if kind != 'common-fees':
+        return blake2b(setup.canonical(terms)).hexdigest()
+    entry, = terms['entries']
+    payload = bytes.fromhex(terms['genesis']) + struct.pack('<QI', terms['maximum_fee_sompi'], 1)
+    payload += bytes.fromhex(entry['assignment'])
+    for name in ('packet', 'outpoint'):
+        raw = entry[name].encode()
+        payload += struct.pack('<I', len(raw)) + raw
+    return blake2b(b'MISAKA/autonomous-fee-plan/v1' + payload).hexdigest()
+
+
+def split_plan(fixture, bond):
+    offset = h.BOND_START + bond * 2 * h.KEY_WIDTH
+    owner = fixture.wire[offset:offset+h.KEY_WIDTH]
+    script = '000076c440' + blake2b(owner, key=b'kaspa-pq-v2/address/mldsa87').hexdigest() + '88a6'
+    source = dict(outpoint=dict(transactionId=fixture.after['premineTxid'], index=41+bond),
+                  utxoEntry=dict(amount=10**10, blockDaaScore=0, isCoinbase=False, scriptPublicKey=script))
+    txid = f'{bond+101:02x}' * 64
+    tx = dict(verboseData=dict(transactionId=txid), subnetworkId='00'*20, payload='',
+              inputs=[dict(previousOutpoint=source['outpoint'])],
+              outputs=[dict(value=3333000000, scriptPublicKey=script) for _ in range(3)])
+    coins = [dict(outpoint=point(source['outpoint']), present=False)]
+    coins.extend(dict(outpoint=txid+':'+str(i), present=True, isCoinbase=False, amount=o['value'],
+                      blockDaaScore=10, scriptVersion=0, scriptHex=script[4:]) for i, o in enumerate(tx['outputs']))
+    read = dict(available=True, sink='83'*64, virtualDaa=11, outpoints=coins)
+    return source, dict(selected=read['sink'], virtualDaa=11, transaction=tx,
+                        reads=[copy.deepcopy(read) for _ in range(4)])
+
+
+class ContinuousSetupTest(TestCase):
+    def setUp(self):
+        fixture = fixtures.HolderTest()
+        fixture.setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name).resolve()
+        self.manifest = fixture.wire
+        rows = []
+        for i in range(8):
+            root = work / str(i)
+            root.mkdir(mode=0o700)
+            for name in ('archive', 'backup'):
+                (root / name).mkdir(mode=0o700)
+            source, split = split_plan(fixture, i)
+            rows.append(dict(bond=i, root=str(root), material=fixtures.material(i), port=9000+i,
+                             source=source, split=split))
+        self.plan = dict(manifest=str(work/'manifest'), economics=str(work/'economics'), before=fixture.before,
+                         installed=fixture.after, predecessor=fixture.previous, proposal=fixture.proposal,
+                         roleTermsHex=fixture.role.hex(), candidates=rows, virtualDaa=20,
+                         archive=dict(total=64, live=8, payload=1048576),
+                         payer=dict(fee_cap=10**6, actions=535, bytes_per_action=2**20),
+                         limits=dict(pending_actions=3, pending_input=10**10, protected_input=3333000000,
+                                     fleet_actions=24, fleet_input=8*10**10))
+        self.authority = setup.Authority('misaka', self.plan, work)
+        self.calls = []
+        self.alter = lambda result: None
+        mock = patch.object(setup.subprocess, 'check_output', side_effect=self.native)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def native(self, cmd, **kwargs):
+        def option(name):
+            return cmd[cmd.index(name)+1]
+        self.assertEqual(option('--network'), 'devnet-1')
+        self.assertEqual(option('--rpc'), '127.0.0.1:37970')
+        self.assertEqual(cmd[cmd.index('--paid-devnet-profile')+2], self.plan['installed']['manifestSha256'])
+        self.assertEqual(setup.decode(option('--tb1-generation-rules').read_bytes()),
+                         self.plan['installed']['tb1Generation']['rules'])
+        self.assertNotIn('--key-file', cmd)
+        action, kind = cmd[cmd.index('resident-authority')+1], option('--kind')
+        self.assertIn(action, ('prepare', 'inspect'))
+        self.calls.append((action, kind))
+        signed = action == 'inspect' and kind in (setup.DUTY, setup.POLICY, setup.CONTINUE)
+        src = option('--input' if action == 'inspect' else '--terms')
+        data = setup.decode(src.read_bytes())
+        terms = data['terms'] if signed else data
+        key = identity(kind, terms)
+        if action == 'prepare':
+            src = option('--out')
+            setup.retained(src, setup.canonical(dict(kind=kind, version=1, terms=terms, authority_id=key,
+                                                     source_offer_hex=None, canonical_body_hex='01')))
+        result = dict(version=1, kind=kind, terms=terms, authorityId=key, signaturesVerified=signed,
+                      nativeAdmissionConfirmed=False, runtimeConfigurationInstalled=False, path=str(src))
+        self.alter(result)
+        return setup.canonical(result)
+
+    def review(self, phase='verify'):
+        return setup.review(phase, self.plan, self.manifest, self.authority)
+
+    def stage(self, count=3):
+        for phase in setup.PHASES[:count]:
+            outputs, status = self.review(phase)
+            self.assertFalse(status['allSignaturesVerified'])
+            for i, documents in outputs.items():
+                root = Path(self.plan['candidates'][i]['root'])
+                for name, data in documents.items():
+                    if name.endswith('.prepared.json'):
+                        doc = setup.decode(data)
+                        name = setup.FILES[doc['kind']]
+                        # Stub the public envelope. Only the native tool checks signatures.
+                        offset = h.BOND_START + i * 2 * h.KEY_WIDTH
+                        owner = self.manifest[offset:offset+h.KEY_WIDTH].hex()
+                        public = dict(verification_key_hex=owner)
+                        if doc['kind'] == setup.DUTY:
+                            public = dict(owner_key_hex=owner, worker_key_hex=fixtures.material(i)['signingKeyHex'])
+                        data = setup.canonical(dict(terms=doc['terms'], **public))
+                    setup.retained(root/name, data)
+
+    def test_prepare_and_verify_eight_independent_holders(self):
+        self.stage()
+        self.calls.clear()
+        outputs, status = self.review()
+        self.assertEqual(outputs, {i: {} for i in range(8)})
+        self.assertTrue(status['allSignaturesVerified'])
+        self.assertFalse(status['nativeAdmissionConfirmed'])
+        self.assertEqual(status['successors'], 6)
+        for kind in setup.FILES:
+            self.assertEqual(self.calls.count(('inspect', kind)), 8)
+        self.assertEqual(len(self.calls), 40)
+
+    def test_bad_roster_alias_and_expired_clock_rejected(self):
+        rows = self.plan['candidates']
+        for change in (dict(root=rows[0]['root']), dict(port=rows[0]['port']),
+                       dict(material=rows[0]['material']), dict(bond=0)):
+            with patch.dict(rows[6], change), self.assertRaises(ValueError):
+                self.review('prepare-duty')
+        for change in (dict(successors=5), dict(virtualDaa=2**63)):
+            with patch.dict(self.plan, change), self.assertRaises(ValueError):
+                self.review('prepare-duty')
+
+    def test_reject_changed_native_claims_and_split(self):
+        self.stage()
+        for field, value in (('signaturesVerified', False), ('nativeAdmissionConfirmed', True),
+                             ('runtimeConfigurationInstalled', True), ('kind', setup.POLICY)):
+            def alter(result):
+                if result['kind'] == setup.CONTINUE:
+                    result[field] = value
+            self.alter = alter
+            with self.assertRaises(ValueError):
+                self.review()
+        self.alter = lambda result: None
+        rows = self.plan['candidates']
+        with patch.dict(rows[2], split=rows[4]['split']), self.assertRaises(ValueError):
+            self.review()
+
+    def test_no_changed_authority_scope_or_settings(self):
+        self.stage()
+        root = Path(self.plan['candidates'][3]['root'])
+        for name, delta in ((setup.FILES[setup.CONTINUE], dict(protected_input_sompi=1)),
+                            (setup.FILES[setup.CONTINUE], dict(expires_daa=999999)),
+                            (setup.FILES[setup.POLICY], dict(maximum_actions=536)),
+                            (setup.FILES[setup.DUTY], dict(maximum_bindings=3)),
+                            (setup.ROUTES, dict(endpoints={})),
+                            (setup.FILES['managed-archives'], dict(maximum_live_claims=1))):
+            path = root/name
+            original = path.read_bytes()
+            data = setup.decode(original)
+            data.get('terms', data).update(delta)
+            path.write_bytes(setup.canonical(data))
+            with self.assertRaises(ValueError):
+                self.review()
+            path.write_bytes(original)
+        (root/setup.ROLE).write_bytes(bytes(164))
+        with self.assertRaises(ValueError):
+            self.review()
+
+    def test_reject_aliased_documents_and_duplicate_fields(self):
+        self.stage()
+        root = Path(self.plan['candidates'][0]['root'])
+        path = root/setup.FILES[setup.CONTINUE]
+        path.rename(root/'saved')
+        path.symlink_to(root/'saved')
+        with self.assertRaises(ValueError):
+            self.review()
+        with self.assertRaises(ValueError):
+            setup.decode(b'{"terms":1,"terms":2}')
+
+    def test_revocation_pin_and_existing_reservation(self):
+        self.stage()
+        root = Path(self.plan['candidates'][0]['root'])
+        grant = (root/setup.FILES[setup.CONTINUE]).read_bytes()
+        parent = setup.decode(grant)['terms']['operation_policy']
+        setup.retained(root/f'autonomous-reservation-{parent}-0', b'existing')
+        with self.assertRaises(ValueError):
+            self.review()
+        setup.retained(root/setup.PIN, grant)
+        self.review()
+        for name in setup.STOPS:
+            setup.retained(root/name, b'stop')
+            with self.assertRaises(ValueError):
+                self.review()
+            (root/name).unlink()
+        (root/setup.PIN).write_bytes(grant+b' ')
+        with self.assertRaises(ValueError):
+            self.review()
