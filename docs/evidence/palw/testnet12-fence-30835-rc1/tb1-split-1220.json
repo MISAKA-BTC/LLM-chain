@@ -551,5 +551,255 @@
         "rewardDaa": 146
       }
     ]
-  }
+  },
+  "privateJoint": {
+    "receipt": {
+      "matchingPeers": 4,
+      "selected": "cd255063816d56bd120d1ae97ea144bd95a388de7dd0a98c3ed094b5add310e98172466848abd16b87b0cd052fa19735d2fc14e4a9a5dc0d6273d65abff4ba57",
+      "blue": 628,
+      "daa": 313,
+      "rounds": {
+        "EXEC": {
+          "purpose": "EXEC",
+          "readyHolders": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "qualifiedDealers": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "dealerQuorumMet": true,
+          "jointPreparationConfirmed": false,
+          "readyCut": "8c02d02ae6b9c7602b93bcff669e2079f108300705ee52af8cdb8330d484628be1c2b8c2b5b01469d66c3fabbceafeff3f6426fa89ae4e7efaab7a7b44307f47",
+          "roundRef": "b51021199a72b665ef486ac64a8b35e2825981d991db532253a2494d4732ba0ad464ea6eb67bb32e8b40de52c28f868263ff3ec3ce0ecca9e6cc9baba07c437b"
+        },
+        "PANEL": {
+          "purpose": "PANEL",
+          "readyHolders": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "qualifiedDealers": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "dealerQuorumMet": true,
+          "jointPreparationConfirmed": false,
+          "readyCut": "649e5078d24b517baba47cc359251a678f77d7e23181b8f7e251d218b556d8bd567e87f74b1251bb88878015a8ac0ad08698969384dbed04d5e3756b8e0097ef",
+          "roundRef": "af6f6d791a42ac7bd529fd32d485e63cc2def41fa7fc40e56378af61d3aedf29240912710a69a4b6cb79fed46a29a1b9f91f83562ce94a290735df2c9ab99da9"
+        }
+      },
+      "jointPreparationConfirmed": true,
+      "jointBlock": "cd255063816d56bd120d1ae97ea144bd95a388de7dd0a98c3ed094b5add310e98172466848abd16b87b0cd052fa19735d2fc14e4a9a5dc0d6273d65abff4ba57",
+      "transactionId": "a8521f3fa03c5dd3edbd6259c0e6b5b587d0b6f2f3465c077917daca066eb34833b68c3bb5f08199b9bd27e1e3c3175b16f5f14abf581bbd69671ea69e0f1e3e"
+    },
+    "firstParent": {
+      "bond": 3,
+      "slot": 1,
+      "fee": 250000,
+      "parent": "8c02d02ae6b9c7602b93bcff669e2079f108300705ee52af8cdb8330d484628be1c2b8c2b5b01469d66c3fabbceafeff3f6426fa89ae4e7efaab7a7b44307f47",
+      "reservation": "105ed2d110d30db642072546c1b27eb13374633a55abbb08a1688ef539b23c5f",
+      "originalAbsent": true
+    },
+    "rotated": {
+      "sink": "1a730abaf8b80c84fb4c716e45cff88e384710b2d2a45554e1a8e2ced44dfa9cc26f0e069b6c74b6064a24e1d49a2dd7cac2c244bef955dedd572023f65278fa",
+      "daa": 313,
+      "blue": 627,
+      "virtual": 313,
+      "timestamp": 1797881880509,
+      "parentRoot": "5c24f185240cd2b1473874e084d6d708b9814c6abb314520ea65b3236355406e310dce28a8f783dafffb7a4f9eedaa83ace2ef6f62b49c5890cc0b37650ee67c",
+      "parent": "8c02d02ae6b9c7602b93bcff669e2079f108300705ee52af8cdb8330d484628be1c2b8c2b5b01469d66c3fabbceafeff3f6426fa89ae4e7efaab7a7b44307f47"
+    },
+    "intent": {
+      "checked": {
+        "bond": 2,
+        "changeSompi": 624687500,
+        "feeSompi": 250000,
+        "seat": 1,
+        "source": {
+          "index": 1,
+          "transactionId": "d8853a1aca727dee71221712901fd6dc3607f29ec1e95776e854430f838f5812f93877ddbc6a51a53ae6762fb9438c2f76d2e920bbba59323bb087203e5af1fd"
+        }
+      },
+      "point": {
+        "blue": 627,
+        "daa": 313,
+        "parent": "8c02d02ae6b9c7602b93bcff669e2079f108300705ee52af8cdb8330d484628be1c2b8c2b5b01469d66c3fabbceafeff3f6426fa89ae4e7efaab7a7b44307f47",
+        "parentRoot": "5c24f185240cd2b1473874e084d6d708b9814c6abb314520ea65b3236355406e310dce28a8f783dafffb7a4f9eedaa83ace2ef6f62b49c5890cc0b37650ee67c",
+        "sink": "1a730abaf8b80c84fb4c716e45cff88e384710b2d2a45554e1a8e2ced44dfa9cc26f0e069b6c74b6064a24e1d49a2dd7cac2c244bef955dedd572023f65278fa",
+        "timestamp": 1797881880509,
+        "virtual": 313
+      },
+      "txid": "a8521f3fa03c5dd3edbd6259c0e6b5b587d0b6f2f3465c077917daca066eb34833b68c3bb5f08199b9bd27e1e3c3175b16f5f14abf581bbd69671ea69e0f1e3e"
+    },
+    "fundingBound": {
+      "holders": [
+        {
+          "bond": 3,
+          "reservations": 9,
+          "reservedFeesSompi": 2554000,
+          "selectedInputReserved": false,
+          "selectedDepth": 8,
+          "uncertainSharedReservations": 1,
+          "sharedInputsReserved": 1
+        },
+        {
+          "bond": 2,
+          "reservations": 9,
+          "reservedFeesSompi": 2554000,
+          "selectedInputReserved": false,
+          "selectedDepth": 8,
+          "sharedInputsReserved": 0
+        },
+        {
+          "bond": 1,
+          "reservations": 8,
+          "reservedFeesSompi": 2304000,
+          "selectedInputReserved": false,
+          "selectedDepth": 8,
+          "sharedInputsReserved": 0
+        },
+        {
+          "bond": 0,
+          "reservations": 8,
+          "reservedFeesSompi": 2304000,
+          "selectedInputReserved": false,
+          "selectedDepth": 8,
+          "sharedInputsReserved": 0
+        }
+      ],
+      "limit": {
+        "bonds": [
+          3,
+          2,
+          1,
+          0
+        ],
+        "newActionsUpperBound": [
+          526,
+          526,
+          527,
+          527
+        ],
+        "usableReadyUpperBound": 12,
+        "requiredReady": 9,
+        "insufficientForFreshRoleReady": false
+      }
+    },
+    "readyFeesSompi": 9216000,
+    "templatePeers": 4,
+    "unattended": false,
+    "tests": 197,
+    "diagnostic": "8c585d6223",
+    "initialRestartExitCodes": [
+      -2,
+      -2,
+      -2,
+      -2
+    ],
+    "secondAttemptExitCodes": [
+      -2
+    ],
+    "sequentialExitCodes": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "recompressed": [
+    {
+      "before": 13084422144,
+      "after": 13128589312,
+      "source": "kaspad_lib-ff474e5d25eaf154.gz",
+      "xz": true
+    },
+    {
+      "before": 13128572928,
+      "after": 13860823040,
+      "source": "kaspa_consensus_core-03cba9aa00147289.gz",
+      "xz": true
+    },
+    {
+      "before": 13860818944,
+      "after": 13882834944,
+      "source": "misaka_palw_remote-723f9b7a5dcab782.gz",
+      "xz": true
+    },
+    {
+      "before": 13882830848,
+      "after": 13907607552,
+      "source": "kaspa_consensus_core-962265814ffff550.gz",
+      "xz": true
+    },
+    {
+      "before": 13907603456,
+      "after": 13916606464,
+      "source": "libkaspa_consensus_core-88940b00c8ea94d8.rmeta.gz",
+      "xz": true
+    },
+    {
+      "before": 13916606464,
+      "after": 13925797888,
+      "source": "libkaspa_consensus_core-2d823435674b83ca.rmeta.gz",
+      "xz": true
+    },
+    {
+      "before": 13925793792,
+      "after": 13934784512,
+      "source": "libkaspa_consensus_core-39309137a432de86.rmeta.gz",
+      "xz": true
+    },
+    {
+      "before": 13934780416,
+      "after": 13944205312,
+      "source": "libkaspa_consensus_core-5d214544f6811089.rmeta.gz",
+      "xz": true
+    },
+    {
+      "before": 13944201216,
+      "after": 13997342720,
+      "source": "kaspa_consensus-46e86ad3be373774.gz",
+      "xz": true
+    },
+    {
+      "before": 13997338624,
+      "after": 14013652992,
+      "source": "misaka_palw_remote-55144e6ce32ed5b1.gz",
+      "xz": true
+    },
+    {
+      "before": 14013648896,
+      "after": 14044086272,
+      "source": "kaspa_p2p_flows-7415b9cb9c6e5456.gz",
+      "xz": true
+    },
+    {
+      "before": 14044082176,
+      "after": 14068240384,
+      "source": "kaspa_consensus_core-1e82c51d5e467e3e.gz",
+      "xz": true
+    },
+    {
+      "before": 14068236288,
+      "after": 14118604800,
+      "source": "libkaspa_consensus_core-4b8dae172e3794ba.rlib.gz",
+      "xz": true
+    },
+    {
+      "before": 14118600704,
+      "after": 14141542400,
+      "source": "libkaspa_consensus_core-4b8dae172e3794ba.rmeta.gz",
+      "xz": true
+    }
+  ]
 }
