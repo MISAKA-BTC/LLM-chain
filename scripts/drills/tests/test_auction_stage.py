@@ -35,6 +35,58 @@ class Stage(unittest.TestCase):
         self.report = dict(base, auction=dict(contract="listing-clob-v1", period=None, orders=self.orders,
                            elapsedMs=111+40*SPAN, rules=dict(lotAtoms="1")))
 
+    def test_priority_even_when_money_and_quantities_balance(self):
+        def audit():
+            check_stage(h(1), list(self.orders), self.report, self.quote, self.positions)
+        seller, buyer = self.orders[h(10)], self.orders[h(11)]
+        first = dict(seller["fills"][0], maker=h(12))
+        self.orders[h(12)] = dict(seller, priority=1, lots=1, status="filled", remainingLots=0, heldAtoms="0", fills=[first])
+        seller["priority"] = 2
+        buyer.update(priority=3, lots=2, filledLots=2, releasedSompi=1000, grossSompi=20000, burnSompi=1000, creatorSompi=200)
+        buyer["fills"].insert(0, first)
+        audit()
+        self.orders[h(12)]["priority"], seller["priority"] = 2, 1
+        with self.assertRaisesRegex(ValueError, "FIFO|better resting"):
+            audit()
+        self.orders[h(12)]["priority"], seller["priority"] = 1, 2
+        first["block"] = h(51)
+        with self.assertRaisesRegex(ValueError, "multiple blocks"):
+            audit()
+        first["block"] = h(50)
+        buyer["fills"].reverse()
+        with self.assertRaisesRegex(ValueError, "unfilled maker"):
+            audit()
+
+    def test_price_and_time_in_named_subset(self):
+        from auction_stage import check_priority
+        for buy, ticks in ((True, (90,100)), (False, (100,90))):
+            row = dict(priority=5, buy=buy, remainingLots=0, fills=[
+                dict(block=h(20), maker=h(i), taker=h(9), tick=tick) for i, tick in enumerate(ticks)])
+            check_priority({h(9):row})
+            row["fills"].reverse()
+            with self.assertRaisesRegex(ValueError, "worse price"):
+                check_priority({h(9):row})
+            row["fills"].reverse()
+            earlier = dict(priority=1, tick=ticks[0], buy=not buy, remainingLots=1, fills=[])
+            with self.assertRaisesRegex(ValueError, "better resting"):
+                check_priority({h(9):row, h(5):earlier})
+            check_priority({h(9):row, h(5):dict(earlier, priority=6)})
+
+    def test_rested_remainder_cannot_become_taker_or_reorder_hits(self):
+        from auction_stage import check_priority
+        prior = dict(maker=h(12), taker=h(9), tick=99, block=h(19))
+        hits = [dict(maker=h(9), taker=h(i), tick=100, block=h(i+20)) for i in (10, 11)]
+        row = dict(priority=1, buy=True, remainingLots=0, fills=[prior, *hits])
+        orders = {h(i):dict(priority=i, buy=False, remainingLots=0, fills=[]) for i in (10, 11)}
+        orders[h(9)] = row
+        check_priority(orders)
+        row["fills"] = [prior, *reversed(hits)]
+        with self.assertRaisesRegex(ValueError, "out of time order"):
+            check_priority(orders)
+        row["fills"] = [*hits, prior]
+        with self.assertRaisesRegex(ValueError, "became taker"):
+            check_priority(orders)
+
     def test_continuous_and_corrupt_ledger(self):
         def audit():
             check_stage(h(1), list(self.orders), self.report, self.quote, self.positions)
@@ -145,7 +197,7 @@ class Stage(unittest.TestCase):
         import json
         from unittest.mock import Mock, patch
         args = Mock(verify_switch=None, verify_listing=None, cli=Path(__file__), params=self.report["paramsId"], order=list(self.orders), genesis=h(9),
-                    stage_model=h(1), paid_devnet_profile=None, common_role_release_v2=None,
+                    stage_model=h(1), paid_devnet_profile=None, paid_falcon=["/private/trial.json", "b"*64], common_role_release_v2=None,
                     tb1_generation_rules=None, gc2_isolated_profile=None, gc2_capacity=None, minimal_gc2_activation=None)
         start = (("init",), h(21), args.genesis, args.params)
         current = (("tip",), h(22), args.genesis, args.params)
@@ -165,6 +217,10 @@ class Stage(unittest.TestCase):
             rpc.return_value.call.side_effect = serve
             result = probe.collect(args, (8800, 8801))
             self.assertEqual(result["market"], self.quote)
+            for call in cli.call_args_list:
+                argv = call.args[0]
+                pos = argv.index("--paid-falcon")
+                self.assertEqual(argv[pos+1:pos+3], args.paid_falcon)
             for call in cli.call_args_list[1:]:
                 self.assertEqual(call.args[0][-2:], ["--commitment-block",h(22)])
             rpc.return_value.close.assert_called_once()

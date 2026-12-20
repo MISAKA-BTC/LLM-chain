@@ -81,6 +81,53 @@ def matches_fees(row, registered):
             row["burnSompi"] == gross // 20 and row["creatorSompi"] == (gross // 100 if registered else 0))
 
 
+def check_priority(orders):
+    """Only draw inferences supported by named orders and their complete fill lists.
+
+    A still-resting older order was available when a newer order arrived.
+    Cancelled and expired orders have no cancellation timestamp in this view.
+    """
+    best = {}
+    for rank, key, row in sorted((r["priority"], k, r) for k, r in orders.items() if "priority" in r):
+        buy = row["buy"]
+        opposite = best.get(not buy)
+        resting = False
+        last_taker = 0
+        last_price = None
+        last_rank = 0
+        previous = None
+        block = None
+        for fill in row["fills"]:
+            if fill["maker"] == key:
+                resting = True
+                if other := orders.get(fill["taker"]):
+                    require(other["priority"] > last_taker, "maker fills out of time order")
+                    last_taker = other["priority"]
+                continue
+            require(not resting, "resting maker became taker again")
+            block = block or fill["block"]
+            require(block == fill["block"], "taker spans multiple blocks")
+            price = fill["tick"] if buy else -fill["tick"]
+            require(last_price is None or price >= last_price, "worse price executed first")
+            if previous:
+                require(previous["status"] == "filled" and previous["fills"][-1]["taker"] == key,
+                        "advanced past unfilled maker")
+            if price != last_price:
+                last_rank = 0
+            previous = orders.get(fill["maker"])
+            if previous:
+                require(previous["priority"] > last_rank, "same-price FIFO violation")
+                last_rank = previous["priority"]
+            if opposite is not None:
+                top, first = opposite
+                require(price < top or (price == top and (not previous or last_rank <= first)),
+                        "skipped better resting order")
+            last_price = price
+        if row["remainingLots"]:
+            level = (-row["tick"] if buy else row["tick"], rank)
+            best[buy] = min(best.get(buy, level), level)
+
+
 def check_stage(model, ids, order_view, market_view, positions):
     for name in ("selected", "committedBy", "root", "paramsId", "daa"):
         require(order_view[name] == market_view[name], "inconsistent committed "+name)
@@ -167,6 +214,8 @@ def check_stage(model, ids, order_view, market_view, positions):
         unsigned(row["creatorSompi"])
         fee_classes = {registered for registered in fee_classes if matches_fees(row, registered)}
         require(fee_classes, "inconsistent trading fees or seller proceeds")
+    if settled == 40:
+        check_priority(orders)
 
 
 def collect_stage(conn, cmd, args, start, identity, pair, committed_snapshot):

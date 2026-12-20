@@ -102,7 +102,7 @@ class RoundReplay(unittest.TestCase):
         a, b = observations()
         row = b["observations"][0]
         args = Mock(cli=Path(__file__), params="1"*64, order=[h(53), h(54)], genesis=h(1),
-                    paid_devnet_profile=None, common_role_release_v2=None, tb1_generation_rules=None,
+                    paid_devnet_profile=None, paid_falcon=None, common_role_release_v2=None, tb1_generation_rules=None,
                     gc2_isolated_profile=None, gc2_capacity=None, minimal_gc2_activation=None,
                     capture_open=False, original_parent=a["observations"][0]["order"]["selected"])
         stamp = (("stable",), row["order"]["selected"], args.genesis, args.params)

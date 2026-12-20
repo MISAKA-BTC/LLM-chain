@@ -87,7 +87,7 @@ def collect(args, pair):
         start = read_generation(conn)
         require(start[2:] == (args.genesis, args.params), "unmatched chain")
         cmd = [str(args.cli.resolve(strict=True)), "--network", "devnet-1", "--rpc", f"127.0.0.1:{borsh}"]
-        for name in ("paid_devnet_profile", "common_role_release_v2", "tb1_generation_rules",
+        for name in ("paid_devnet_profile", "paid_falcon", "common_role_release_v2", "tb1_generation_rules",
                      "gc2_isolated_profile", "gc2_capacity", "minimal_gc2_activation"):
             if values := getattr(args, name):
                 require(all(not s.startswith("-") for s in values), "invalid parameter")
@@ -198,7 +198,7 @@ def main():
     mode.add_argument("--verify-close", type=Path, help="compare against the retained --capture-open JSON")
     for flag in ("genesis", "params"):
         p.add_argument("--"+flag, required=True)
-    for name in ("paid-devnet-profile", "common-role-release-v2", "tb1-generation-rules",
+    for name in ("paid-devnet-profile", "paid-falcon", "common-role-release-v2", "tb1-generation-rules",
                  "gc2-isolated-profile", "gc2-capacity", "minimal-gc2-activation"):
         p.add_argument("--"+name, nargs=3 if name=="paid-devnet-profile" else 2,
                        required=name in ("paid-devnet-profile", "gc2-isolated-profile", "minimal-gc2-activation"))

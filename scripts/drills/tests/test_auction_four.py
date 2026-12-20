@@ -42,7 +42,7 @@ class FourPeerObservation(unittest.TestCase):
 
     def test_reject_import_or_tip_change(self):
         args = Mock(cli=Path(__file__), params=self.params, order=self.tx, genesis="f"*128,
-                    paid_devnet_profile=None, common_role_release_v2=None, tb1_generation_rules=None,
+                    paid_devnet_profile=None, paid_falcon=None, common_role_release_v2=None, tb1_generation_rules=None,
                     gc2_isolated_profile=None, gc2_capacity=None, minimal_gc2_activation=None)
         stamp = (("initial",), self.view["selected"], args.genesis, self.params)
         with patch.object(probe, "WsRpc") as wire, patch.object(probe, "read_generation",
