@@ -163,3 +163,76 @@ class HolderTest(TestCase):
         for field, value in [('version', 3), ('consensus_schedule', '11'*32), ('owner', '12'*64)]:
             with self.assertRaises(ValueError):
                 self.payer(dict(duty, terms=dict(duty['terms'], **{field:value})), coin)
+
+
+class PremineTest(TestCase):
+    def setUp(self):
+        owner = lambda i: bytes([i])*h.KEY_WIDTH
+        self.wire = (b'MSKPDV02' + bytes(h.PLAN_START-8+h.PLAN_LEN) + owner(42)
+                     + b''.join(owner(i+1) + owner(i+11) for i in range(8)))
+        plan = self.wire[h.PLAN_START:h.PLAN_START+h.PLAN_LEN]
+        digest = sha256(self.wire)
+        txid = h.blake2b(digest.digest(), key=b'misaka/paid-devnet-1/premine').hexdigest()
+        self.profile = dict(network='devnet-1', genesis='01'*64, consensusParamsId='02'*32,
+                            consensusScheduleId='03'*32, build=dict(privateIntegrationConfig=True),
+                            shortCourtProfile=False, manifestSha256=digest.hexdigest(), premineTxid=txid, bondCount=8,
+                            predecessorPlan=tb.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', plan).hex())
+        self.addresses = [f'misakadev:{i}' for i in range(9)]
+        self.rows = []
+        for i in [*range(8), *range(40, 49)]:
+            key = owner(i-40 if i > 40 else 42)
+            script = '000076c440' + h.blake2b(key, key=b'kaspa-pq-v2/address/mldsa87').hexdigest() + '88a6'
+            amount = 93_906_321_001_040 if i < 40 else 999_248_669_431_991_680 if i == 40 else 10**10
+            self.rows.append(dict(outpoint=dict(index=i, transactionId=txid),
+                                  utxoEntry=dict(scriptPublicKey=script, amount=amount, blockDaaScore=0, isCoinbase=False)))
+
+    def test_reorder_safe_but_duplicates_or_value_moves_fail(self):
+        def check(rows):
+            return h.intact_premine(self.wire, self.profile, rows)
+        self.assertEqual(check(self.rows), check(self.rows[::-1]))
+        self.assertEqual(check(self.rows)['totalSompi'], 10**18)
+        with self.assertRaises(ValueError):
+            check(self.rows[:-1]+[self.rows[0]])
+        self.rows[0]['utxoEntry']['amount'] -= 1
+        self.rows[8]['utxoEntry']['amount'] += 1
+        with self.assertRaises(ValueError):
+            check(self.rows)
+
+    def observe(self, *, aliases=False, drift=False, other_parent=False):
+        profile = self.profile
+        entries = self.rows
+
+        class Peer:
+            def __init__(self, index):
+                self.i = index
+                self.n = 0
+
+            def call(self, method, args):
+                if method == 'getPalwNodeStatus':
+                    self.n += 1
+                    return dict(genesisHash=profile['genesis'], consensusParamsId=profile['consensusParamsId'],
+                                consensusScheduleId=profile['consensusScheduleId'], importSessionAvailable=True,
+                                pruningImportStable=True, importSessionEpoch=self.i + int(drift and self.n == 3))
+                if method == 'getInfo':
+                    return dict(p2pId='same' if aliases else str(self.i), isSynced=True)
+                if method == 'getBlockDagInfo':
+                    return dict(sink='tip', virtualDaaScore=41,
+                                virtualParentHashes=['tip', 'other'] if self.i == 3 and other_parent else ['tip'])
+                if method == 'getPalwFenceSchedule':
+                    v = dict(network='devnet-1', timingInput='verified_plan', selectedTip='tip', nowDaa=40,
+                             selectedTipBlueScore=82, tb1BootstrapPlanId=profile['predecessorPlan'],
+                             bootstrapPreparation=dict(state='absent'), initialRecovery=dict(state='absent'))
+                    return dict(available=True, found=True, viewJson=json.dumps(v))
+                if method == 'getUtxosByAddresses':
+                    return dict(entries=entries)
+                raise AssertionError(method)
+
+        return h.observe_unspent([Peer(i) for i in range(4)], self.wire, profile, self.addresses)
+
+    def test_requires_stable_distinct_observers_and_virtual_parents(self):
+        result = self.observe()
+        self.assertEqual(result['matchingPeers'], 4)
+        self.assertFalse(result['signingAuthorized'] or result['submitted'])
+        for option in ['aliases', 'drift', 'other_parent']:
+            with self.assertRaises(ValueError):
+                self.observe(**{option: True})

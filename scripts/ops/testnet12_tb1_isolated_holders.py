@@ -179,3 +179,88 @@ def payer_request(manifest, installed, bond, duty, source, *, fee_cap, actions, 
                   maximum_retry_bytes=5*bytes_per_action*actions, authorized_sources=[point],
                   service_income=None, confirmed_change=change)
     return fees, policy
+
+
+def intact_premine(manifest, installed, rows):
+    """Check the entire unspent private genesis allocation before the first payment.
+
+    Do not use this predicate to decide whether to replay a payment. After any
+    accepted spending the original outpoints must be reconciled with receipts.
+    """
+    require(type(manifest) is bytes and manifest.startswith(b'MSKPDV02')
+            and installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
+            and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
+            and installed['bondCount'] == 8 and sha256(manifest).hexdigest() == installed['manifestSha256']
+            and len(rows) == 17, 'not an intact isolated eight-bond allocation')
+    txid = blake2b(sha256(manifest).digest(), key=b'misaka/paid-devnet-1/premine').hexdigest()
+    require(txid == installed['premineTxid'], 'unexpected isolated genesis transaction')
+
+    def script(offset):
+        key = manifest[offset:offset+KEY_WIDTH]
+        require(len(key) == KEY_WIDTH and any(key), 'missing isolated genesis owner')
+        return '000076c440'+blake2b(key, key=b'kaspa-pq-v2/address/mldsa87').hexdigest()+'88a6'
+
+    treasury = script(BOND_START-KEY_WIDTH)
+    collateral, allowance = 93_906_321_001_040, 100*10**8
+    expected = {i: (collateral, treasury) for i in range(8)}
+    expected[40] = (10**18-8*(collateral+allowance), treasury)
+    expected.update({41+i: (allowance, script(BOND_START+2*i*KEY_WIDTH)) for i in range(8)})
+    checked = {}
+    for row in rows:
+        coin, point = row['utxoEntry'], row['outpoint']
+        index = tb.uint(point['index'], 32)
+        require(point['transactionId'] == txid and index in expected and index not in checked
+                and coin['isCoinbase'] is False and tb.uint(coin['blockDaaScore']) == 0
+                and (tb.uint(coin['amount']), coin['scriptPublicKey']) == expected[index],
+                'missing, repeated, spent or changed genesis output')
+        checked[index] = coin
+    allocation = [[i, checked[i]['amount'], checked[i]['scriptPublicKey']] for i in sorted(checked)]
+    return dict(genesis=installed['genesis'], count=len(checked), totalSompi=sum(v['amount'] for v in checked.values()),
+                allocationSha256=sha256(isolated.canonical(allocation)).hexdigest())
+
+
+def observe_unspent(peers, manifest, installed, addresses):
+    """Pin four independent devnet reads around the UTXO index and verified TB1 plan."""
+    from concurrent.futures import ThreadPoolExecutor
+    from paid_devnet_resume import read_view
+    require(len(peers) == 4 and len({id(p) for p in peers}) == 4 and installed['network'] == 'devnet-1'
+            and installed['genesis'] != tb.GENESIS and installed['build']['privateIntegrationConfig'] is True
+            and installed['manifestSha256'] == sha256(manifest).hexdigest() and manifest.startswith(b'MSKPDV02')
+            and len(addresses) == len(set(addresses)) == 9 and all(a.startswith('misakadev:') for a in addresses),
+            'expected four private observers and nine distinct devnet addresses')
+    plan = manifest[PLAN_START:PLAN_START+PLAN_LEN]
+    require(tb.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', plan).hex() == installed['predecessorPlan'],
+            'different isolated bootstrap plan')
+
+    def pin(peer):
+        s = peer.call('getPalwNodeStatus', {})
+        require(s['genesisHash'] == installed['genesis'] and s['consensusParamsId'] == installed['consensusParamsId']
+                and s['consensusScheduleId'] == installed['consensusScheduleId'] and s['importSessionAvailable'] is True
+                and s['pruningImportStable'] is True, 'wrong isolated profile or import in progress')
+        info = peer.call('getInfo', {})
+        require(info['p2pId'] and info['isSynced'] is True, 'unsynced observer')
+        dag = peer.call('getBlockDagInfo', {})
+        return info['p2pId'], s['importSessionEpoch'], dag['sink'], sorted(dag['virtualParentHashes']), dag['virtualDaaScore']
+
+    def sample(peer):
+        before = pin(peer)
+        view = read_view(peer, 'tb1-committee', plan.hex())
+        require(view['network'] == 'devnet-1' and view['timingInput'] == 'verified_plan'
+                and view['selectedTip'] == before[2] and view['tb1BootstrapPlanId'] == installed['predecessorPlan'],
+                'committee and selection differ')
+        data = peer.call('getUtxosByAddresses', {'addresses': addresses})
+        allocation = intact_premine(manifest, installed, data['entries'])
+        require(before == pin(peer), 'observer changed during inspection')
+        return before, view, allocation
+
+    with ThreadPoolExecutor(4) as pool:
+        rows = list(pool.map(sample, peers))
+        require(len({r[0][0] for r in rows}) == 4 and all(
+            r[0][2:] == rows[0][0][2:] and r[1:] == rows[0][1:] for r in rows),
+            'duplicate observer or different isolated selection')
+        require(list(pool.map(pin, peers)) == [r[0] for r in rows], 'fleet changed after inspection')
+    point, view, balance = rows[0]
+    return dict(matchingPeers=4, selected=point[2], virtualParents=point[3], virtualDaa=point[4],
+                daa=view['nowDaa'], blue=view['selectedTipBlueScore'], allocation=balance,
+                preparation=view['bootstrapPreparation']['state'], recovery=view['initialRecovery']['state'],
+                signingAuthorized=False, submitted=False)
