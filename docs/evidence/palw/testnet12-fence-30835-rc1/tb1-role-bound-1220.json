@@ -1,0 +1,118 @@
+{
+  "network": "isolated devnet-1",
+  "runtime": "fded1ab5aff5b254c6786a1733de74d754a7aa2b",
+  "nodeSha256": "e077a2a337a4bcf9c36286668cc5fdc8f0309c14269f2e712ea6c26be06f55e6",
+  "preflightAndTemplatePatch": "721ebd4ad5",
+  "patchIncludedInRuntime": false,
+  "checkpoints": [
+    {
+      "blue": 627,
+      "daa": 313,
+      "virtual": 313
+    },
+    {
+      "blue": 628,
+      "daa": 313,
+      "virtual": 314
+    },
+    {
+      "blue": 641,
+      "daa": 320,
+      "virtual": 320
+    },
+    {
+      "blue": 642,
+      "daa": 320,
+      "virtual": 321
+    },
+    {
+      "blue": 643,
+      "daa": 321,
+      "virtual": 321
+    },
+    {
+      "blue": 655,
+      "daa": 327,
+      "virtual": 327
+    },
+    {
+      "blue": 656,
+      "daa": 327,
+      "virtual": 328
+    },
+    {
+      "blue": 661,
+      "daa": 330,
+      "virtual": 330
+    },
+    {
+      "blue": 662,
+      "daa": 330,
+      "virtual": 331
+    },
+    {
+      "blue": 663,
+      "daa": 331,
+      "virtual": 331
+    },
+    {
+      "blue": 674,
+      "daa": 336,
+      "virtual": 337
+    },
+    {
+      "blue": 675,
+      "daa": 337,
+      "virtual": 337
+    },
+    {
+      "blue": 700,
+      "daa": 349,
+      "virtual": 350
+    },
+    {
+      "blue": 720,
+      "daa": 359,
+      "virtual": 360
+    },
+    {
+      "blue": 741,
+      "daa": 370,
+      "virtual": 370
+    }
+  ],
+  "peers": 4,
+  "coinbaseOnlyBlocks": 114,
+  "nonCoinbaseUtxosUnchanged": 17,
+  "reservationsPerBond": 9,
+  "roleReadyBound": {
+    "bonds": [
+      3,
+      2,
+      1,
+      0
+    ],
+    "newActionsUpperBound": [
+      526,
+      0,
+      0,
+      0
+    ],
+    "usableReadyUpperBound": 3,
+    "requiredReady": 9,
+    "insufficientForFreshRoleReady": true
+  },
+  "originalRoleEntryBlue": 742,
+  "stage": "AwaitingRoleFreeze",
+  "normalNodeExits": 4,
+  "paidJob": false,
+  "unattendedGenerations": 0,
+  "publicRecoveryUsed": false,
+  "minimumSampledFreeBytes": 14024843264,
+  "patchChecks": {
+    "source": "721ebd4ad5d46884016cac63b3c960bc6a4551c9",
+    "macEvmPrivateNodeCargoCheck": 0,
+    "standaloneRust": 11,
+    "pythonTb1Ops": 191
+  }
+}
