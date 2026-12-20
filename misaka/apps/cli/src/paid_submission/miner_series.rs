@@ -475,6 +475,8 @@ pub(crate) async fn run(
     let mut unique_inputs=HashSet::new();
     let mut quoted_funding=Vec::new();
     let mut role_funding_files=Vec::new();
+    let mut collateral=HashSet::new();
+    let mut originals=Vec::new();
     let mut capacity_jobs=Vec::new();
     for (index,job) in series.assignments.into_iter().enumerate() {
         let miner = base.join(&job.mine_request);
@@ -490,6 +492,9 @@ pub(crate) async fn run(
             None => super::ExecDraftRoute::Individual,
         };
         if target.is_some() && let Some(role)=&job.role_inputs {
+            collateral.extend(inputs.miner.protected_bonds().map_err(error)?);
+            collateral.extend(role.dealer_bonds);
+            originals.push(root.join(job.assignment.directory_name()).join("original.json"));
             role_funding_files.extend(role.funding_files(base).into_iter().map(|path|(index,path)));
         }
         if target.is_some() || quote_only {
@@ -518,7 +523,7 @@ pub(crate) async fn run(
             inputs.miner.check_protected_bonds(&unique_inputs).map_err(error)?;
         }
     }
-    let series_funding=target.as_ref().map(|_|follow_on::SeriesFunding::new(unique_inputs,role_funding_files));
+    let series_funding=target.as_ref().map(|_|follow_on::SeriesFunding::new(unique_inputs,role_funding_files,collateral,originals));
     if let Some(funding)=&series_funding {
         // During normal execution, restore signed duties before checking future
         // jobs' mutable public prerequisites. The fresh guard checks the same inventory.

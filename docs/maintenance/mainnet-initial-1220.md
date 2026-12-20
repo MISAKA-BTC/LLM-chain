@@ -1,0 +1,113 @@
+# LLMarket 初回公開計画
+
+基準 `6b36a0f47050822e6c118b89f47ee4a0a238ea56`、独立ブランチ `codex/mainnet-initial-1220`。以下は共通採択・MOE3の新規契約を対象とする。Testnet12のTB1復旧、公開鍵運用、4台の照合、Linux配布版、配備とFenceは公開担当と合流後に実施する。公開資産やDBを開発用に使用しない。
+
+| 初回必須 | 設計採択 | 実装 | 隔離実証 | 公開Testnet | Mainnet発効 |
+|---|---|---|---|---|---|
+| RFC-0012 初回配賦保護 | 要件決定 | 試算・署名保留・再配賦を実装 | 未実証 | 未実証 | 未発効 |
+| RFC-0015 低活動時の成熟・拘束回復 | 要件決定、原契約を維持 | GC2用後続Jobの保留・再開条件を追加 | 未実証 | 未実証 | 未発効 |
+| RFC-0001・0015 固定署名 | 方式採択、suiteと境界は未設定 | 口座登録・支出・受付の候補 | 未実証 | 未実証 | 未発効 |
+| RFC-0016 バッチ清算 | 6分採択、刻み・容量・時計は未設定 | 整数清算・注文台帳の候補 | 未実証 | 未実証 | 未発効 |
+| MDC-24 | 必須化、数値と経済条件は採択待ち | 隔離用の清算・保護済み祖先・受賞時発行を接続 | 未実証 | 未実証 | 未発効 |
+| RFC-0018 同期・旧DB | 初回経路決定 | 既存経路を再検査 | 未実証 | 未実証 | 未発効 |
+
+## 通常経路と検証順序
+
+| 遷移と入口 | 事前検査と依存 | 保存・復元と合格条件 |
+|---|---|---|
+| Genesis・ROLE → MAD2 → 採掘認可 → 配賦 | 選択親のBFT決定、停止、bond所有者、通番、上限、既存pending、全対象Job。CLI bond assign-capital → op 227 → 手数料署名 → tag 140 | 期更新前に assign せず、通常tick後に受付。budget差分190/191とcarriage 0xEFを再生。初回の直前・当期・直後、第三者先行、部分成立、置換、再編、7モデルの枠と既予約を照合 |
+| 有償Job → Ticket → Claim → G14 → Final → 自然受賞 → 拘束 | 元契約の役務と原期限、TB1・ROLE世代、Mass・資料・Court枠、独立した後続費用と支払権限。落選・係争中の自動増額なし | moe3-award、受賞UTXO、公開反証・Court、未決元本を追跡。新旧の認証を混ぜない |
+| 認証不足 → 後続Job → 成熟 → 決済 → 予約解放 | 通常workerで実需・所有者の件数/金額/期限・担保外UTXOと手数料を再確認。資料欠落時は探索再開。新規発行に依存しない適格仕事を優先 | 署名journalと選択枝を照合して再送。advance_deferred_maturity_with_gc2、支払先・frontier・出力・消費を突合。応答消失、再起動、reorgをまたいで一回だけ。時間のみの解除なし |
+| 鍵登録 → 通常取引 → 注文・取消 → 予約・清算 → 残余返却 | 既存管理両署名と所持確認、世代・nonce・独立復旧。通常EVMはFalcon-padded-512、UTXOはML-DSA-87。注文の指値、期限、実在庫、seed、所有者別競合を検査 | ウォレット、RPC、mempool、ブロック、口座と市場journalで照合。高保護・旧履歴と新規受付を分離。359999/360000/360001 msの価格・約定・手数料・資産保存を照合 |
+| 確定かつ成熟したBurn → Credit → 原資予約 → 発行 → MOE3 | MDC案の4/5、120秒、720期、5倍、30日基礎30M LMCを隔離検査。分割不変、平準化、厳密な移動窓のため。起算時計・繰延べと既債務は候補固定前に決定 | 明細ID、世代、残額、失効、予約と発行を同時復元。正常参加との差を共謀、価格、検閲、再編で比較。正の差と原因を保留条件として記録 |
+| 復元・同期 → 後継運転 | 認証済み起点、同一profile、旧DB、Pruned/Archival、未決資料と署名journal | 再編前後にroot・残高・元期限・二重払い防止・次Job・次ROLEを照合。統合commit・設定・実行物・実測を公開担当と共有 |
+
+Testnet固有の債務はTestnetで追跡する。Mainnet引継ぎ対象の明細は未確定。引き継ぐ場合は受取人・残高・原期限・責任・一回決済を元契約ごとに照合し、旧認証が生成不能なら版付き移行の実証まで発効保留。MODEL_RULE_UPDATEとGenesisからの全Work再実行同期は将来候補。
+
+<a id="checks"></a>
+## ローカル検査と運転条件
+
+macOS arm64、Rust 1.93.0。外部の専用target、並列数3、dev/testのdebug情報とincrementalを無効化。メモリ・ディスクの制約からローカル検証用にconsensusとconsensus-coreの最適化を0にした。配布用の性能測定に使わない。すべて実行前に `utils/tests/build_commit.py` でHEADの40桁と埋込予定値を照合。通常・detached・linked・packed refsのfixture、空欄と不一致の拒否も確認。証跡は作業ツリーの隣の `../checks/` に保存。
+
+| 版 | 対象・コマンド | 結果 |
+|---|---|---|
+| `bafbef417e` | `cargo test --offline --locked --config 'profile.test.package.kaspa-consensus-core.opt-level=0' -p kaspa-consensus-core --lib --features evm,private-integration-config -- palw_bond_budget_v1::preflight:: --test-threads=1` | 5件合格、終了0、allocation.log |
+| `4f69b74cbd` | 上記に `palw_state_v2::moe3_award::` を追加 | 64件合格、終了0、phase1.log |
+| `4f69b74cbd` | `cargo check --offline --locked --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' --config 'profile.dev.package.kaspa-consensus.opt-level=0' -p misaka-cli --bin misaka -p kaspa-rpc-service --lib --features misaka-cli/paid-devnet,kaspa-consensus-core/evm` | 終了0、cli-rpc.log |
+| `12aa7bf3e6` | `cargo test --offline --locked -p misaka-pq-auth --lib -- evm:: --test-threads=1` | 2件合格、終了0、falcon1.log。旧V1、試験用suite、登録、固定長、期限、異実装検証 |
+| `12aa7bf3e6` | 上記checkに `-p kaspa-consensus -p kaspa-evm` を追加し `kaspa-consensus/evm` を指定 | 終了0、evm-check.log。CLI・RPC・ブロック・実行ライブラリ。実ノード間の中継は未実証 |
+| `0826e82767` | 上記64件のfilterに `palw_model_market_v1::moe3:: pq_accounts::` を追加 | 93件合格、終了0。markets.log、実行469.55秒。独立復旧7席と巻戻しを含む |
+| `0826e82767` | `cargo test --offline --locked -p misaka-cli --bin misaka --features paid-devnet,kaspa-consensus/evm -- paid_submission::follow_on:: paid_submission::capital:: paid_submission::miner_series:: paid_submission::registration_resume:: wallet_auth:: --test-threads=1`（coreとconsensusをopt-level=0） | 38件合格、終了0、cli-tests.log |
+
+| `4d3c6c7a14` → `d30ec320d3` | EVM構成のcheckに `--tests` を追加 | 初回101、関数の可視性とレシートの可変長入力を修正。再検査0、wirecheck2.log |
+| `8b6c442f48` | marketsの `pq_accounts::` を `pq_accounts::falcon:: palw_state_v2::moe3_order::` に限定 | 84件合格、終了0、journal.log。注文→取消→再注文→清算→成熟→次期Credit、巻戻しと再適用。既存の受賞経路とは個別試験 |
+| `8b6c442f48` | 同じ実行物で `fork_id_v1::tests:: palw_gc2::minimal_activation_v1::tests::` | 24件合格、発効点一覧を巡回する検査2件失敗。新しい設定を検査側の生成表に追加、fork8.log |
+
+### 運転者が確認する値
+
+- 配賦の読取専用入口は `misaka bond capital-preflight --request <JSON>`。op 227の `capital-preflight` にbond、primary、amountSompi、sequence、continuityを指定する。各対象にmodel、splitSompi、rewardSompi、blockUnits、userEscrowを設定する。splitSompiは単独案を保留した場合にその対象へ移す許可額。主対象には0を指定し残額を配賦する。`assign-capital --continuity <配列JSON>` と手数料側termsの対象を一致させる。次期収入を見込まないため期首の発行原資不足は保留になる。利用者負担の仕事は別途エスクロー残高と役務を確認する。
+- `mining mine-paid-series` のfollow-onは元Original・claim・until_daaと各Jobの公開許可を固定する。探索途中、係争、元証明書なし、既発注未決のいずれかなら署名しない。元のGC2探索が一巡して認証不足の間だけ別原資・役務・容量を検査する。時間とJob数は支出制限。成熟は台帳の元規則が判定する。非対応の旧契約、最終Jobに新規発行を伴わない適格な実需を継続確保すること、全予約の一回解放までの実動は未完。
+- `wallet falcon generate` は0600の専用鍵を新規作成。`prepare` は選択親の管理用digestを表示し、`register` は両署名・新鍵所持署名と独立手数料を検証して登録packetを保存する。`call` はnonce、expires、destination、32バイトのvalue、gasLimit、maxFee、priorityFee、calldataを受け取り、明示的な `--submit` でeth_sendRawTransactionに送る。鍵の登録開始DAAと取引切替DAAを分離し、suite・policy世代・genesisをprofileに結合する。旧登録の巻戻し、未登録での通常V1復帰を認めない。鍵は暗号化されていないため保管先を保護する。
+- `palw position-limit` と `palw position-cancel` は通常のML-DSA-87支払鍵を使う。periodは発効点からの合意経過ミリ秒を360000で切り捨てた回番号。nonceは対象市場の次通番。tickは価格刻み、lotsは整数ロット、max-fee-sompiは市場手数料上限、expires-msは同じ合意時計の期限。別に受付用のDAA期限と通常の搬送費を確認する。価格刻み上限、1ロットの原子数、注文・数量上限、時計の前進上限は隔離実測後に決定する。
+- 隔離専用の市場試験はprivate nodeとCLIの `--minimal-gc2-activation FILE SHA256` に同一ファイルを渡す。第4版のJSONは `version` を4、`release` を従来の第2版または第3版の完全な設定、`market` を `activation_daa, max_step_ms, lot_atoms, max_tick, max_orders, max_lots, mdc` とする。MinimalGC2、provisional TX、売買burn、清算の境界を揃えた新規のpaid Devnet専用。公開設定への上書き不可。Nodeの起動要約でmarketTrialとparamsId、scheduleIdを照合する。保護済み祖先は市場出口と同じ選択Work・深さを用い、祖先と同DAAを除外する。
+- `market.mdc` は無効ならnull。試験値は `base_30_days`（sompi）、`supply_limit`（sompi）、`max_events`（1〜4096）、`maturity_daa`（正）を明記する。短時間試験では原資の予約・実発行を同時処理し、既存の正規受賞上限にも従う。発行枠超過時は拒否。イベント履歴の上限で検証を停止するため、長期運転には使用しない。旧補助金の全置換、競合原資の有効額、発効前30日分と既存債務の移入、長期履歴の集約、総発行量との突合は残る。MinimalGC2の現行pruned import制限を解除していない。
+- MDC案の経済試算は `python3 scripts/sim/palw-mdc24-sim.py` で終了0。仮定と算例は[提案§5](../rfc/proposals/RFC-LLMarket-Dynamic-Coinbase.ja.md#mdc24-risk)。価格の外部利用、初回収録の遅延、別Workへの再編で増益する条件が残る。既存の逐次売買の感度分析と新バッチの清算試験を区別する。全会計の合格、数値採択、Mainnet発効は保留。
+- 共有変更は `consensus/core` の照会・配賦・受賞・口座・市場、`consensus/src` の選択状態と受付、`rpc/core`・`rpc/service` のop 227、`crypto/pq-auth`、`misaka/evm/core`、`misaka/apps/cli`、`misaka/pq/validator-core`、Cargo.lock。TB1側の同じファイルと新しいprofileを統合前に照合する。旧profileを切り替えずに旧履歴・既存DBの読込を先行し、新規kernel行の保存とundo/redo・IBDの往復を別途照合する。
+### 統合検査と比較試験
+
+Mac arm64、独立worktree、`CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 RUST_MIN_STACK=67108864`。先に `utils/tests/build_commit.py` で期待する40桁と実際のビルド用commitを照合。ログはcheckout外の `../checks/` に保存した。終了コードはテストの実行結果を示す。配布物のSHA256、実DB互換、公開4台一致の証跡は別に採取する。
+
+| ソース | 対象 | 結果 |
+|---|---|---|
+| `8e9943467f4ca2608b83505ece7cbee281e3918e` | private node、CLI、RPC、consensus、EVM、テストを含む型検査 | 終了0、172.86秒、trialcheck.log |
+| `d0444a2d626b86dccc6a8c926cb89b706a7a35cf` | 下記core回帰 | 終了0、129件合格、実行5.87秒、intcore.log。発効点2件の再検査を含む |
+| 同上 | docs/maintenance/check_design_docs.py | 終了0、20 RFCと20 ADR、リンクエラー0、design2.log |
+
+```sh
+cargo check --offline --locked --config 'profile.dev.package.kaspa-consensus-core.opt-level=0' \
+  --config 'profile.dev.package.kaspa-consensus.opt-level=0' -p kaspad --bin misaka-rfc12-private-node \
+  -p misaka-cli --bin misaka -p kaspa-rpc-service -p kaspa-consensus -p kaspa-evm --lib --tests \
+  --features kaspad/private-integration-config,misaka-cli/paid-devnet,kaspa-consensus/evm
+cargo test --locked --offline --config 'profile.test.package.kaspa-consensus-core.opt-level=0' \
+  -p kaspa-consensus-core --lib --features evm,private-integration-config -- \
+  palw_bond_budget_v1::preflight:: palw_state_v2::moe3_award:: palw_model_market_v1::moe3:: \
+  pq_accounts::falcon:: palw_state_v2::moe3_order:: fork_id_v1::tests:: palw_gc2::minimal_activation_v1::tests:: \
+  config::ibd_checkpoint:: a_pruning_point_carriage_round_trip_completes_the_group \
+  rfc23s2_checkpoint_pruned_import audit_a_reorg_and_an_ibd live_fold_da_while_valid_survives_void_retire_and_ibd \
+  pruned_schedule native39_archival --test-threads=1 --nocapture
+```
+
+#### 6分清算とMDC-24の増益比較
+
+`mdc24/tests/risks.rs` は初期プール、売買後の保有量、評価時点、利用可能な仕事量を揃えた小口の感度分析。登録者と売買両側を合算し、creator分は内部移転として相殺する。通常側は10ロットをtick 100で約定させ、正規の整数手数料と720周期の追加発行を通す。各操作で変わった追加枠がすべて対象者へ配分される場合を上限例とした。数値はsompi単位の「操作時の純利益 − 対応する通常参加の純利益」。
+
+| 条件 | 増益 | 判定の範囲 |
+|---|---:|---|
+| 共謀者同士でさらに10ロットを売買 | −1,940 | 追加枠を全額回収しても負。手数料以外の追加費用は0 |
+| 価格を1 tick引き上げる | −20 | 取引所内の差額のみ |
+| 同じ価格操作に外部契約を加える | +168 | 価格差94を2単位の外部契約で受領。価格参照を含む場合は要再評価 |
+| 同一清算の収録を1バッチ遅らせる | +28 | 最終3周期だけ追加枠を受け取る場合。費用5を控除 |
+| 保護前の別枝で第1周期の受取人が交代 | +5 | 追加枠だけの増分から費用5を控除。基礎報酬差・成功率は未算入 |
+
+外部契約、遅延、再編で増益する条件がある。価格を外部で使う場合の前提、実際の役務別の配分、検閲期間、再編成功率と費用を変えた評価が必要。数値採択と発効を保留する。支払いや認証を重複計上した場合は利益の正負にかかわらず不合格とする。
+
+同じ `d0444a2d62` のEVM・ウォレット試験は下記の組合せでリンク。Cargoはリンク後に実空きの監視で中断（intwallet.log、SIGINT、子終了−2）。CLIとEVMのテスト実行物を `codesign --verify` で確認した。下表の各フィルタを同じ実行物に直接渡して実行し、すべて終了0。Cargo全体の終了0とは区別する。
+
+```sh
+cargo test --offline --locked --config 'profile.test.package.kaspa-consensus-core.opt-level=0' \
+  --config 'profile.test.package.kaspa-consensus.opt-level=0' -p kaspa-evm --lib -p misaka-cli --bin misaka \
+  --features misaka-cli/paid-devnet,kaspa-consensus/evm --no-fail-fast -- \
+  falcon_cutover pq_positive_tip paid_submission::follow_on:: paid_submission::capital:: \
+  paid_submission::miner_series:: paid_submission::registration_resume:: wallet_auth:: palw_position:: --test-threads=1
+```
+
+| 対象 | フィルタ | 結果 |
+|---|---|---|
+| CLI bin | 上記のpaid_submission、wallet_auth、palw_position | 43件、clilive.log。発効境界と購入預託額を含む署名付き注文 |
+| CLI lib | miner_funding_tests、assignment_intent_tests、post_final_quote_bounds_tests | 19件、funds.log。原資、署名権限、手数料、期限制約 |
+| EVM | falcon_cutover、pq_positive_tip | 2件、evmlive.log。登録済み行から同じ口座を再開。nonce、残高、重複、登録取消後の拒否と再適用 |
+| EVM | pq_、上記の重複を除外 | 4件、evmpq.log。受取権限、trace、未許可の作成拒否 |
+
+EVMテスト実行物のSHA256は `c9750eb107a5fed71b30a4eb031a836b55585ed012e3e9b1c4487b81ab742e33`、CLI binテストは `2b7b004562ad98b2ab6864341a42ad3829436089edddfcbe645cb1dc42b82905`。試験用の実行物を配布しない。中断時の使用済みオブジェクトと保管用圧縮の記録はcleanup.log。公開のDB、鍵、プロセスには変更なし。
+
+最新の読取入口は `palw auction-status --order <注文ID>`。選択親、root、回番号、成立・取消、約定量、残余、清算価格、手数料、MDC試験会計を照合する。巻戻し直後は未確定の最新観測として取り直す。`wallet falcon register --submit` は署名済みpacketを保存してから同じバイト列を一度送信する。応答消失時には保存した取引IDと選択枝を照合する。公開T12のPQ有効化には依然として選択親で認証した移行・復旧inventoryが必要。

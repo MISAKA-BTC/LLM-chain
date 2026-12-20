@@ -789,6 +789,7 @@ impl Params {
         if self.palw_ticket_qualified_panel_v1 == Some(ForkActivation::never()) {
             self.palw_ticket_qualified_panel_v1 = None;
         }
+        if self.palw_batch_auction.is_some_and(|p|p.activation_daa==u64::MAX) {self.palw_batch_auction=None;}
         if self.palw_moe3_market_burn_v2 == Some(ForkActivation::never()) {
             self.palw_moe3_market_burn_v2 = None;
         }
@@ -1340,6 +1341,7 @@ impl Params {
             palw_fast_final600,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
+            palw_batch_auction,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_post_final_policy,
@@ -1875,6 +1877,7 @@ impl Params {
                 profile.manifest().forfeiture.map(|rules| ForkActivation::new(rules.from_daa)))),
             ("palw_fast_final600", palw_fast_final600.map(|p| ForkActivation::new(p.activation_daa))),
             ("palw_ticket_qualified_panel_v1", palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never())),
+            ("palw_batch_auction", palw_batch_auction.map(|p|ForkActivation::new(p.activation_daa))),
             ("palw_moe3_market_burn_v2", palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())),
             ("palw_court_clock_v2", *palw_court_clock_v2),
             ("palw_panel_da_disclosure_v1", *palw_panel_da_disclosure_v1),
@@ -2543,6 +2546,10 @@ impl Params {
             }
             h.write(b"palw_ticket_qualified_panel_v1");
             h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(policy) = self.palw_batch_auction {
+            h.write(b"palw/auction/6m/v1");
+            h.write(borsh::to_vec(&policy).expect("fixed market profile"));
         }
         if let Some(at) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_moe3_market_burn_v2");
@@ -3513,6 +3520,7 @@ impl Params {
             palw_fast_final600,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
+            palw_batch_auction,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_post_final_policy,
@@ -4687,6 +4695,7 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(profile) = palw_batch_auction.as_mut() {visit(&mut profile.activation_daa);}
         if let Some(at) = palw_moe3_market_burn_v2.as_mut()
             && *at != ForkActivation::never()
         {
@@ -5303,6 +5312,7 @@ impl Params {
             palw_fast_final600: _,
             palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1,
+            palw_batch_auction,
             palw_moe3_market_burn_v2,
             palw_qf1_supplier_attribution,
             palw_post_final_policy: _,
@@ -5586,6 +5596,14 @@ impl Params {
             h.write(pin.as_byte_slice());
         }
         if let Some(profile) = evm_pq_launch {
+            if let Some(f) = profile.falcon {
+                h.write(b"evm-pq-auth/falcon-padded-512/v2");
+                h.write(f.genesis.as_byte_slice());
+                h.write(f.generation.to_le_bytes());
+                h.write(f.suite.to_le_bytes());
+                h.write(f.register_from.to_le_bytes());
+                h.write(f.spend_from.to_le_bytes());
+            }
             h.write(b"evm-pq-auth/v1");
             h.write(profile.activation_daa.to_le_bytes());
             h.write(profile.slh_verify_gas.get().to_le_bytes());
@@ -6194,6 +6212,10 @@ impl Params {
             }
             h.write(b"palw_ticket_qualified_panel_v1");
             h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(policy) = palw_batch_auction {
+            h.write(b"palw/auction/6m/v1");
+            h.write(borsh::to_vec(&policy).expect("fixed market profile"));
         }
         if let Some(at) = palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_moe3_market_burn_v2");

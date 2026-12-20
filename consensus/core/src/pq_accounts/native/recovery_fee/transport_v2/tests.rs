@@ -71,6 +71,7 @@ fn isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply() {
     params.pq_enforcement = PqEnforcementMode::Consensus;
     params.pq_activation_daa_score = 0;
     params.evm_pq_launch = Some(LaunchRules {
+        falcon: None,
         activation_daa: 10, slh_verify_gas: 1.try_into().unwrap(), contracts: &[], legacy_reserved: &[],
         recovery_roster: enrolled_keys, recovery_generation: 3,
     });

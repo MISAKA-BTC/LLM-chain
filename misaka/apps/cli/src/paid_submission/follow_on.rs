@@ -166,14 +166,21 @@ pub(super) fn reserve_public_inputs<'a>(
 pub(super) struct SeriesFunding {
     fixed: HashSet<TransactionOutpoint>,
     role_files: Vec<(usize, PathBuf)>,
+    collateral: HashSet<TransactionOutpoint>,
+    originals: Vec<PathBuf>,
 }
 
 impl SeriesFunding {
-    pub(super) fn new(fixed: HashSet<TransactionOutpoint>, role_files: Vec<(usize, PathBuf)>) -> Arc<Self> {
-        Arc::new(Self { fixed, role_files })
+    pub(super) fn new(fixed: HashSet<TransactionOutpoint>, role_files: Vec<(usize, PathBuf)>,
+        collateral: HashSet<TransactionOutpoint>, originals: Vec<PathBuf>) -> Arc<Self> {
+        Arc::new(Self { fixed, role_files, collateral, originals })
     }
 
     pub(super) fn check(&self) -> CliResult {
+        self.inventory().map(|_| ())
+    }
+
+    fn inventory(&self) -> Result<HashSet<TransactionOutpoint>,CliError> {
         let mut spent = self.fixed.clone();
         for (job, path) in &self.role_files {
             let Some(fee) = public_fee(path)? else { continue };
@@ -184,7 +191,35 @@ impl SeriesFunding {
                 )));
             }
         }
+        if !spent.is_disjoint(&self.collateral) {
+            return Err(error("follow-on funds overlap producer, supplier or dealer collateral"));
+        }
+        Ok(spent)
+    }
+
+    fn independent(&self, state:&PalwChainStateV2, claim:Hash64) -> CliResult {
+        let custody = state.moe3_deferred_custody_view(claim).map_err(error)?
+            .ok_or_else(|| error("follow-on custody is not selected"))?;
+        let spent = self.inventory()?;
+        if spent.contains(&custody.original_funding)
+            || custody.remainder.is_some_and(|(point,_)| spent.contains(&point))
+            || spent.iter().any(|p| state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(*p)).is_some()) {
+            return Err(error("follow-on needs independent inputs outside award custody and registered bonds"));
+        }
         Ok(())
+    }
+
+    // Count a pending Original only for scheduling. A retained packet cannot
+    // increment Work, advance a frontier, or bypass a native maturity receipt.
+    fn pending(&self, index:usize, genesis:Hash64, state:&PalwChainStateV2) -> Result<Option<Hash64>,CliError> {
+        for path in self.originals.iter().take(index) {
+            let Some(stage) = signing_journal::read::<SignedStage>(path,64<<20)? else { continue };
+            if stage.genesis != genesis {return Err(error("prior follow-on Original belongs to a different genesis"));}
+            let group = stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>,_>>().map_err(error)?;
+            let job = Moe2AwardReference::from_transactions(&group).map_err(|why|error(why.reason()))?;
+            if !state.moe3_follow_on_resolved(job.claim).map_err(error)? {return Ok(Some(job.claim));}
+        }
+        Ok(None)
     }
 }
 
@@ -271,8 +306,14 @@ impl Target {
         let phase=custody.phase;
         let terminal=matches!(phase,DeferredCustodyPhase::MarketExpiredV2|DeferredCustodyPhase::MarketRetainedV1|DeferredCustodyPhase::WorkerForfeited);
         let complete=phase==DeferredCustodyPhase::MarketFilled && maturity.is_some() && (!self.goal.require_exec_credit || credit.is_some());
-        let decision=admission_decision(own.is_some(),maturity.is_some(),terminal,view.parent_daa>=self.goal.until_daa);
-        let native=state.moe3_deferred_award_status(job.claim).map_err(error)?;
+        let native=state.moe3_deferred_award_status(job.claim).map_err(error)?
+            .ok_or_else(||error("target maturity has no native status"))?;
+        let (decision, resume)=recovery_decision(&native,pin.profile,pin.award,own.is_some(),maturity.is_some(),
+            terminal,view.parent_daa>=self.goal.until_daa);
+        report["resumeCondition"]=json!(resume);
+        report["originalQuoteDeadline"]=json!(custody.original_quote_deadline);
+        report["originalFunding"]=json!(custody.original_funding);
+        report["retainedCustody"]=json!(custody.remainder);
         report["status"]=json!(phase.as_str()); report["target"]=serde_json::to_value(pin).map_err(error)?;
         report["ownCertificate"]=json!(own.map(|c|c.certificate)); report["nativeMaturityCommitted"]=json!(maturity.is_some());
         report["maturityBlock"]=json!(maturity.map(|p|p.block)); report["maturityDaa"]=json!(maturity.map(|p|p.daa));
@@ -326,8 +367,23 @@ impl Target {
     }
 }
 
-fn admission_decision(certified:bool,matured:bool,terminal:bool,limit:bool)->Decision {
-    if matured || terminal || limit {Decision::Stop} else if certified {Decision::Admit} else {Decision::Wait}
+fn recovery_decision(native:&Value, profile:Hash64, award:Hash64, certified:bool, matured:bool,
+    terminal:bool, limit:bool) -> (Decision,&'static str) {
+    if terminal {return (Decision::Stop,"original-contract-terminal");}
+    if matured {return (Decision::Stop,"native-settlement-only");}
+    if limit {return (Decision::Stop,"owner-limit-reached");}
+    let gc2=&native["gc2Confirmation"];
+    if !gc2.is_object() {return (Decision::Wait,"original-contract-or-versioned-migration-required");}
+    if gc2["profileFault"]!=false {return (Decision::Wait,"resolve-profile-fault");}
+    if !certified || gc2["ownCertificate"].is_null() {return (Decision::Wait,"await-original-certification");}
+    if native["courtReady"]!=true {return (Decision::Wait,"resolve-court-and-material-obligations");}
+    let scan=&native["confirmationSearch"];
+    if native["economicPendingReason"]!="gc2-awaiting-selected-confirmation"
+        || native["maturityCommitted"]!=false || native["custody"]!="locked"
+        || scan["passFinished"]!=true || scan["protocolProfile"]!=json!(profile) || scan["award"]!=json!(award) {
+        return (Decision::Wait,"resume-bounded-selected-history-search");
+    }
+    (Decision::Admit,"recheck-independent-funding-and-service-capacity")
 }
 
 pub(super) struct JobGuard {
@@ -361,10 +417,6 @@ impl JobGuard {
         self.series_capacity=Some(capacity);
     }
 
-    fn check_series_funding(&self)->CliResult {
-        self.series_funding.as_ref().ok_or_else(||error("finite job lacks its whole-manifest funding inventory"))?.check()
-    }
-
     pub(super) fn record_assignment(&self,state:&PalwChainStateV2,assignment:Hash64)->CliResult {
         let Some(authority)=state.tb1_cohort_authority(assignment).map_err(error)? else{return Ok(())};
         signing_journal::retain(&self.directory.join(".follow-on-assignment.json"),
@@ -387,7 +439,13 @@ impl JobGuard {
                 "newSignatureAllowed":false,"alreadySignedDuties":"normal-resume"}));
             return Ok(target.decision);
         }
-        self.check_series_funding()?;
+        let funding=self.series_funding.as_ref().ok_or_else(||error("missing follow-on funding inventory"))?;
+        funding.independent(&view.state,self.target.goal.claim)?;
+        if let Some(claim)=funding.pending(self.index,self.target.genesis,&view.state)? {
+            println!("{}",json!({"outcome":"follow_on_in_flight","job":self.index,"pendingClaim":claim,
+                "selectedParent":view.parent,"newSignatureAllowed":false,"resumeCondition":"selected certification or terminal failure"}));
+            return Ok(Decision::Wait);
+        }
         // A committing header exposes its parent's state. If the current
         // native tip has already matured/terminated this target, wait for its
         // next committed witness instead of signing one unnecessary new job.
@@ -402,7 +460,11 @@ impl JobGuard {
         if current["receipt"]["block"]!=target.report["target"]["award"]
             || current["receipt"]["source"]!=target.report["target"]["source"]
             || current["deferredAward"]["custody"]!="locked"
-            || current["deferredAward"]["maturityCommitted"]!=false {
+            || current["deferredAward"]["maturityCommitted"]!=false
+            || current["deferredAward"]["courtReady"]!=true
+            || current["deferredAward"]["gc2Confirmation"]["profileFault"]!=false
+            || current["deferredAward"]["gc2Confirmation"]["ownCertificate"]!=target.report["ownCertificate"]
+            || current["deferredAward"]["confirmationSearch"]!=target.report["confirmation"]["confirmationSearch"] {
             println!("{}",json!({"outcome":"follow_on_wait_for_committed_target","job":self.index,
                 "selectedTip":head.hash,"target":target.report,"nativeTipMaturity":current["deferredAward"],"newSignatures":0}));
             return Ok(Decision::Wait);
@@ -443,7 +505,8 @@ impl JobGuard {
         check_quote_group_mass(&node.params,quote,&extra)?;
         let (ready,_)=self.prerequisites(node,view,head,Some(assignment),true).await?;
         if !ready {return Ok(Decision::Wait);}
-        self.check_series_funding()?;
+        self.series_funding.as_ref().ok_or_else(||error("missing follow-on funding inventory"))?
+            .independent(&view.state,self.target.goal.claim)?;
         signing_journal::retain(&self.directory.join(".follow-on-inputs.json"),&self.initial,64<<10)?;
         if super::worker_sink(node).await?!=head.hash {return Ok(Decision::Wait);}
         Ok(Decision::Admit)
@@ -746,11 +809,24 @@ mod tests {
     use super::*;
     #[test]
     fn certificate_and_job_count_cannot_manufacture_maturity() {
-        assert_eq!(admission_decision(false,false,false,false),Decision::Wait);
-        assert_eq!(admission_decision(true,false,false,false),Decision::Admit);
-        assert_eq!(admission_decision(true,true,false,false),Decision::Stop);
-        assert_eq!(admission_decision(true,false,true,false),Decision::Stop);
-        assert_eq!(admission_decision(true,false,false,true),Decision::Stop);
+        let profile=Hash64::from_u64_word(1);
+        let award=Hash64::from_u64_word(2);
+        let status=json!({"gc2Confirmation":{"ownCertificate":award,"profileFault":false},
+            "courtReady":true,"confirmationSearch":{"passFinished":true,"protocolProfile":profile,"award":award},
+            "economicPendingReason":"gc2-awaiting-selected-confirmation","custody":"locked","maturityCommitted":false});
+        let decision=|s:&Value,c,m,t,l|recovery_decision(s,profile,award,c,m,t,l).0;
+        assert_eq!(decision(&status,false,false,false,false),Decision::Wait);
+        assert_eq!(decision(&status,true,false,false,false),Decision::Admit);
+        assert_eq!(decision(&status,true,true,false,false),Decision::Stop);
+        assert_eq!(decision(&status,true,false,true,false),Decision::Stop);
+        assert_eq!(decision(&status,true,false,false,true),Decision::Stop);
+        for (key,value) in [("/confirmationSearch/passFinished",json!(false)),("/confirmationSearch/award",json!(profile)),
+            ("/confirmationSearch/protocolProfile",json!(award)),("/gc2Confirmation/profileFault",json!(true)),
+            ("/gc2Confirmation",Value::Null),("/courtReady",json!(false)),("/confirmationSearch",Value::Null)] {
+            let mut changed=status.clone();
+            *changed.pointer_mut(key).unwrap()=value;
+            assert_eq!(decision(&changed,true,false,false,false),Decision::Wait);
+        }
     }
     #[test]
     fn public_fee_authority_never_opens_the_named_seed_and_rejects_cross_job_reuse() {
@@ -790,7 +866,7 @@ mod tests {
         let fixed=TransactionOutpoint::new(Hash64::from_u64_word(21),0);
         let role=TransactionOutpoint::new(Hash64::from_u64_word(22),0);
         let other=TransactionOutpoint::new(Hash64::from_u64_word(23),0);
-        let inventory=SeriesFunding::new(HashSet::from([fixed]),vec![(0,plan.clone()),(1,service.clone())]);
+        let inventory=SeriesFunding::new(HashSet::from([fixed]),vec![(0,plan.clone()),(1,service.clone())],HashSet::from([TransactionOutpoint::new(Hash64::from_u64_word(24),0)]),vec![]);
         let write=|path:&Path,point:TransactionOutpoint| {
             std::fs::write(path,serde_json::to_vec(&json!({"point":point,
                 "output":{"value":1000,"scriptPublicKey":"000051"},"accepting_daa":3,
@@ -805,6 +881,8 @@ mod tests {
         assert!(inventory.check().is_err());
         // Nor can it consume an earlier fixed registration/miner/supplier input.
         write(&service,fixed);
+        assert!(inventory.check().is_err());
+        write(&service,TransactionOutpoint::new(Hash64::from_u64_word(24),0));
         assert!(inventory.check().is_err());
         write(&service,other);
         inventory.check().unwrap();

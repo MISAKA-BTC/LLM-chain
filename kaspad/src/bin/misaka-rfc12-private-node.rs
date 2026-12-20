@@ -319,11 +319,14 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             });
         }
         if let Some((path, pin)) = minimal_input {
-            let (value, tx) = kaspa_consensus_core::palw_gc2::minimal_activation_v1::load_isolated_policy(&path, &pin)?;
-            params.install_isolated_minimal_with_tx(value, tx)?;
+            let (value, tx) = params.install_isolated_policy_file(&path, &pin)?;
             let mut view = value.view().map_err(|e| e.to_string())?;
             if let Some(profile) = tx {
                 view["txProfile"] = serde_json::json!({"id": profile.id(), "policy": profile});
+            }
+            if let Some(market) = params.palw_batch_auction {
+                view["marketTrial"] = serde_json::json!({"rules":market,"paramsId":params.consensus_params_id(),
+                    "scheduleId":params.consensus_schedule_id()});
             }
             view["inputPath"] = path.display().to_string().into();
             view["inputSha256"] = pin.into();

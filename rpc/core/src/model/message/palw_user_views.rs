@@ -147,6 +147,7 @@ impl Deserializer for GetPalwCourtStateRequest {
 /// | `bond-budget` | `<txid>:<index>`: caps, window, open claims (design op 250's reader) |
 /// | `claim-budget` | a claim id: reservation, consumption, `reuse_not_before` (design 251) |
 /// | `model-allocation` | a model id, or empty for every row: `S_m`, `A_m`, `ΣA`, available, reserved, tier (design 252) |
+/// | `capital-preflight` | JSON `preflight::Request` for one bond and its continuity targets, at most 16 KiB |
 /// | `capital-assignment` | `<txid>:<index>`: effective / pending assignments (design 253) |
 ///
 /// A node built before the view kinds refuses a version-2 request (an error, never a fence schedule mistaken for the view).

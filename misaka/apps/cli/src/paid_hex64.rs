@@ -928,6 +928,11 @@ impl MinerAuthorization {
         Ok(actor_id(&producer.verification_key))
     }
 
+    pub fn protected_bonds(&self) -> Result<impl Iterator<Item = TransactionOutpoint>, Box<dyn std::error::Error>> {
+        let Operation::Mine { producer_bond, supplier, .. } = &self.request.operation else { return Err("expected miner authorization".into()); };
+        Ok(std::iter::once(*producer_bond).chain(supplier.as_ref().map(|s| s.bond)))
+    }
+
     pub fn check_protected_bonds(&self, funds: &std::collections::HashSet<TransactionOutpoint>) -> Result<(), Box<dyn std::error::Error>> {
         let Operation::Mine { producer_bond, supplier, .. } = &self.request.operation else { return Err("expected miner authorization".into()); };
         if funds.contains(producer_bond) { return Err("producer bond used for carrier fees".into()); }

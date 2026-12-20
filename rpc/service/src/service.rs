@@ -5289,6 +5289,16 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             "model-allocation" if key.is_empty() => Some(V::ModelAllocation(None)),
             "model-allocation" => Some(V::ModelAllocation(Some(palw_user_view_hash64("model", key)?))),
             "capital-assignment" => Some(V::CapitalAssignment(palw_user_view_bond(key)?)),
+            "capital-preflight" => {
+                use kaspa_consensus_core::palw_bond_budget_v1::preflight::{Request, REQUEST_BYTES};
+                if key.len() > REQUEST_BYTES {
+                    return Err(RpcError::General("capital-preflight request too large".into()));
+                }
+                let request: Request = serde_json::from_str(key)
+                    .map_err(|_| RpcError::General("invalid capital-preflight request".into()))?;
+                request.vector(true).map_err(|why| RpcError::General(why.into()))?;
+                Some(V::CapitalPreflight(Box::new(request)))
+            }
             // Lane J1 (user journey): the kernel-route job views.
             "kernel-classes" => Some(no_key(V::KernelClasses)?),
             "kernel-job" => Some(V::KernelJob(palw_user_view_hash64("job", key)?)),
@@ -5319,7 +5329,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             other => {
                 return Err(RpcError::General(format!(
                     "unknown view '{other}' (fence-schedule, claim-lifecycle, executor-claims-page, model-tier, arming, bond-budget, claim-budget, \
-                     model-allocation, capital-assignment, kernel-classes, kernel-job, kernel-result, moe3-market, moe3-migration-claims-page, moe3-wallet, moe3-bond, moe3-legacy-position, moe3-award, bmr1-retirement, mad2-admission, \
+                     model-allocation, capital-assignment, capital-preflight, kernel-classes, kernel-job, kernel-result, moe3-market, moe3-migration-claims-page, moe3-wallet, moe3-bond, moe3-legacy-position, moe3-award, bmr1-retirement, mad2-admission, \
                      tb1-committee, pruned-storage, panelDaDisclosure/v1)"
                 )));
             }
