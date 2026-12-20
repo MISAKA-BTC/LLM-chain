@@ -89,7 +89,7 @@ def edges(trace, blocks, checked):
 
 
 def intake(trace, start, deferred, plan, result, rates, final_width, *, record_slots=False, handover=None,
-           generation=0, parent_carriage=True, occupied=(), local_packets=False, edges=None):
+           generation=0, parent_carriage=True, occupied=(), local_packets=False, edges=None, role_result_lag=0):
     """Test EXEC publication and Original intake at exact projected closes."""
     rows = [(None, blue - deferred.get(i - 1, 0), daa, stamp)
             for i, (_, blue, daa, stamp) in enumerate(trace) if i >= start]
@@ -136,7 +136,7 @@ def intake(trace, start, deferred, plan, result, rates, final_width, *, record_s
                           for (a, b), rate in zip(pairwise(cuts), rates[name], strict=True)]
     if handover is not None:
         status = role_room(rows, by_score, plan, rates, capacity, handover, generation=generation,
-                           parent_carriage=parent_carriage, occupied=occupied, edges=edges)
+                           parent_carriage=parent_carriage, occupied=occupied, edges=edges, role_result_lag=role_result_lag)
         if status:
             return status
     slots = [min(values) for values in zip(*capacity.values(), strict=True)]
@@ -157,8 +157,18 @@ def activation_window(plan, service, generation):
     return start, end
 
 
+def role_publication(rows, close, release, expiry, occupied, lag):
+    """Extra selected blocks between short freeze and ROLE result, never a new deadline."""
+    require(type(lag) is int and lag >= 0, "invalid ROLE publication lag")
+    earliest = earliest_publication(rows, close, release, expiry, len(rows), occupied=occupied)
+    if earliest is None:
+        return None
+    result = earliest + lag
+    return result if result < len(rows) and rows[result][2] < expiry else None
+
+
 def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=False, generation=0,
-              parent_carriage=True, occupied=(), edges=None):
+              parent_carriage=True, occupied=(), edges=None, role_result_lag=0):
     """Necessary selected edges through the first successor. All indices share one origin."""
     first = min(r["vssAndFreezeBlue"][0] for r in plan.values())
     if not role_only and generation == 0:
@@ -175,7 +185,7 @@ def role_room(rows, by_score, plan, rates, capacity, handover, *, role_only=Fals
     release, expiry = (base + role[k] for k in ("releaseFromDaa", "deadlineExclusiveDaa"))
     if rows[close][2] >= release:
         return "lateRoleClose"
-    pub = earliest_publication(rows, close, release, expiry, len(rows), occupied=occupied)
+    pub = role_publication(rows, close, release, expiry, occupied, role_result_lag)
     if pub is None:
         return "noRolePublication"
     # Four fresh successor bindings followed by the predecessor certificate.

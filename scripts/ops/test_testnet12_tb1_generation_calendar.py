@@ -109,6 +109,34 @@ class CandidateTests(unittest.TestCase):
         self.assertFalse(r["accepted"])
         self.assertEqual(set(r["reservations"]["checked"]), set(map(str, range(16))))
 
+    def test_selected_role_delay_keeps_original_deadline_and_cut(self):
+        # The isolated second generation's opening binds the predecessor
+        # result at 911. Blue 1644 is already at the original DAA 821 release.
+        rows = [(None, blue, (blue-1)//2, 0) for blue in range(1, 1707)]
+        close = 902-1
+        self.assertEqual(rows[g.role_publication(rows, close, 453, 485, (), 0)][1], 910)
+        result = g.role_publication(rows, close, 453, 485, (), 1)
+        self.assertEqual(rows[result][1], 911)
+        self.assertEqual(rows[result+733][2], 821)
+        self.assertTrue(all(rows[result+733+i][2] >= 821 for i in range(16)))
+        self.assertIsNone(g.role_publication(rows, close, 453, 455, (), 1))
+        self.assertIsNone(g.role_publication(rows, close, 453, 485, (), len(rows)))
+        for bad in (True, -1, 0.5):
+            with self.assertRaisesRegex(ValueError, "publication lag"):
+                g.role_publication(rows, close, 453, 485, (), bad)
+
+    def test_publication_lag_propagates_through_reservation_and_handover(self):
+        history = self.data["histories"]["registration"]
+        trial = self.data["trials"]["early"]
+        report = cal.simulate(history, trial, self.data["identity"], indexed=self.data["indexed"],
+                              generations=6, role_result_lag=1)
+        self.assertEqual(report["roleResultExtraBlocks"], 1)
+        self.assertFalse(report["accepted"])
+        baseline = cal.simulate(history, trial, self.data["identity"], indexed=self.data["indexed"], generations=6)
+        self.assertNotEqual(report["reservations"], baseline["reservations"])
+        self.assertEqual(report["outcomes"][-1].get("timingAndSlots", 0), 0)
+        self.assertEqual(set(report["reservations"]["checked"]), set(map(str, range(16))))
+
     def test_blue_gap_daa_stall_and_occupied(self):
         h = deepcopy(self.data["histories"]["registration"])
         def run():

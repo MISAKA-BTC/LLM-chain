@@ -138,7 +138,7 @@ def capture(peer, block):
     return dict(child=child, parent=parent, table212Count=len(state), rows=rows)
 
 
-def simulate(history, trial, identity, *, indexed, generations=4):
+def simulate(history, trial, identity, *, indexed, generations=4, role_result_lag=0):
     """Repeat one contiguous trace. The snapshot applies at the first parent only."""
     from testnet12_tb1_generation_candidate import plan
     report = plan(identity, **trial, indexed=indexed)
@@ -160,7 +160,7 @@ def simulate(history, trial, identity, *, indexed, generations=4):
     if "end" in history:
         require(history["end"][1:3] == rows[-1][1:3], "history end changed")
     return g.replay(rows, occupied, initial, 368, rules, profile, 16, calendar=cal, generations=generations,
-                    header_deltas_ms=history.get("headerDeltasMs"))
+                    header_deltas_ms=history.get("headerDeltasMs"), role_result_lag=role_result_lag)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ from collections import Counter
 import struct
 
 import testnet12_tb1_native_preview as preview
+from testnet12_tb1_cut_bodies import role_publication
 from testnet12_tb1_rc3_room import repeat_scores, intake, stage_rates
 from testnet12_public_fence_preflight import require
 
@@ -46,7 +47,7 @@ def review(proposal, terms, rules, identity, profile, *, indexed):
                 previewOnly=True, signingAuthorized=False, submitted=False)
 
 
-def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=None, header_deltas_ms=None, generations=6):
+def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=None, header_deltas_ms=None, generations=6, role_result_lag=0):
     """Keep each origin through the requested handovers. Do not try a second edge after a missed cut."""
     rule_id(rules)
     # role_room uses the same relative release floor for the incoming
@@ -84,8 +85,8 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
                 break
             role = plan["ROLE"]
             close = index[blue+role["vssAndFreezeBlue"][-1]]
-            pub = tb.earliest_publication(trace, close, daa+role["releaseFromDaa"], daa+role["deadlineExclusiveDaa"],
-                                          len(trace), occupied={origin+j for j in busy})
+            pub = role_publication(trace, close, daa+role["releaseFromDaa"], daa+role["deadlineExclusiveDaa"],
+                                   {origin+j for j in busy}, role_result_lag)
             if pub is None:
                 outcome["noRolePublication"] += 1
                 break
@@ -104,7 +105,7 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
                 return min(r["vssAndFreezeBlue"][0] for r in rounds.values())
             stats = Counter()
             status = intake(trace, origin, {}, plan, stats, rates, width, handover=(first(next_plan)-first(plan), service),
-                            generation=g, parent_carriage=False, occupied=busy, local_packets=True, edges=edges)
+                            generation=g, parent_carriage=False, occupied=busy, local_packets=True, edges=edges, role_result_lag=role_result_lag)
             if status != "timingOnly" or not stats["fits_independentMaxima"]:
                 outcome[status if status != "timingOnly" else "insufficientStageSlots"] += 1
                 break
@@ -121,6 +122,8 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
         if len(available) == generations and header_deltas_ms is not None:
             margins.append(min(available))
     result = dict(phases=len(steps), outcomes=[dict(row) for row in failures], firstCandidateOnly=True, accepted=False)
+    if role_result_lag:
+        result["roleResultExtraBlocks"] = role_result_lag
     if header_deltas_ms is not None:
         result["fourGenerationMinIntakeMs" if generations == 4 else "minIntakeMs"] = sorted(margins)
     if calendar is not None:

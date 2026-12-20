@@ -1,6 +1,6 @@
 # 実装計画と進捗
 
-[公開FinalのS2復旧記録](docs/maintenance/testnet12-final-sessions.md) で隔離8台の第2世代起動と支払い56件を照合。ブロック手動中継を含むため無人判定は未達。公開初回権は未使用。
+[公開FinalのS2復旧記録](docs/maintenance/testnet12-final-sessions.md) で隔離8台の第2世代起動と支払い104件を照合。Blue 1,644でDAA 821となりROLE確定条件を満たさず停止。ブロック手動中継を含むため無人判定は未達。公開初回権は未使用。
 
 ## 2026-12-20 Testnet12 次回通常Fenceの統合
 

@@ -11,18 +11,18 @@
     "S6": "pending"
   },
   "public": {
-    "observedAt": "2026-12-20T21:02:25+09:00",
-    "comparisonSha256": "8efa3c6202614e5812de979a11e0dc8e0387a139632273a1153d2482151b0d42",
+    "observedAt": "2026-12-20T22:14:21+09:00",
+    "comparisonSha256": "85dc08dfa06d400a57c3f3c39aee1a62635f3799e5b38e973017b13942f2acaf",
     "matchingPeers": 4,
     "point": {
-      "block": "eb01f155656eee32d1058f29c1ec98498ac14f821d2195ce72455f6d1500f796ad4f7248650fc6fd4c5c494124aa65a785866b3a91e7151a39a3ddeb3954d3a8",
-      "parent": "abb3594df7386ac245e2d71829a3647753fc70897c992f14eaf892e668e86f2846ecc186e21b90dd0b78a9cf9629aee6a647e4c292a09db5072cf5990c072b4e",
-      "daa": 33061,
-      "blue": 132921,
-      "palwCommitment": "00132e87977edaa87d8079932dc1975561399e4f2cffe725dc0aa753bd035e0ffa617f5b6b51fd875acbad72490ae84661ddd58f7dbba017e74abc560bae723c",
-      "utxoCommitment": "28634fa5edcbc7e41568d2a02def7985fd831c03fbcd6efc90ded0e94d61894160b6312d1fd7026132a45116d69b73dcf31c7e576bd4289758f15f351991bd08",
-      "virtualDaa": 33061,
-      "nowDaa": 33062
+      "block": "965a2dd418859a907691036f3262eb230f8794223afa67083df2b63e3dd3bc138636cbf87d1596f96f0a88040ce530c9fe08db237bd21f769f17a0652f83b326",
+      "parent": "0ec0ef6c0b342d7790887f58cdb50aadce1e9e292981ed8829123748f4813b86a84f085dbfdb7ec6792b73e05c5787dfaef2f33bc945152e21f6b3063b2bf75f",
+      "daa": 33088,
+      "blue": 132975,
+      "palwCommitment": "b91072486bee90363d83265facd35f7f2265b4f12509fbea906e42be9adb161e60bf03a6ca11a2f996db3d377bee44babf7b8873f8770e09ffd2055c03f336ff",
+      "utxoCommitment": "5c2fc74729d704509a12d989edf46748be94458bffeddc95461dd571cd6cbc8d435b9d21077a949811f0166bbdefc33e68d2166fe03116cad6e20567db92f010",
+      "virtualDaa": 33088,
+      "nowDaa": 33089
     },
     "initialRecovery": "absent",
     "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
@@ -284,7 +284,193 @@
           "TB1REL03": 1,
           "TB1SFR01": 1
         }
-      }
+      },
+      "status": "stopped-before-original-deadline",
+      "last": {
+        "sink": "7215ca9bd023bad8286164c6c4beb7379a5c5ebd811695da03a91410cb77b35e61401df19244ee436cc7f9cef43d26f97a8bd572b8cffa401197a9e4e6679a87",
+        "daa": 852,
+        "blue": 1706,
+        "virtual": 853,
+        "timestamp": 1798098040915,
+        "parentRoot": "8af9f23d841d494d673d2a5f2ad01d7ebd9964536bc443ac10bd8df4331c7eddd647e3185183e5b0a1094fac319e57413ca68771651df4425a883668d6cfa8ab",
+        "parent": "1cd854e7bc6f054d5c6258d7f55cdd70a7970c0c2eeb5a8afc5488e93e629a4e0747a396c37e17b8ad52b55ed2d0e0d8b769ea1929931c46fdcd7eecf47fc05e"
+      },
+      "capture1706": {
+        "reportSha256": "aa36c89130123a8755c1cd43f1fd77bfaa62145432247f39dfe9d7bfd70bbe0f",
+        "blocks": 1707,
+        "count": 104,
+        "fees": 31585860,
+        "ledgerSha256": "c0de17d3f591bdcc108d443ee73b3190daa69f706f07476a12869d78b7db6be2",
+        "selected": "7215ca9bd023bad8286164c6c4beb7379a5c5ebd811695da03a91410cb77b35e61401df19244ee436cc7f9cef43d26f97a8bd572b8cffa401197a9e4e6679a87",
+        "tags": {
+          "TB1CHO01": 1,
+          "TB1CRA01": 1,
+          "TB1CRF01": 1,
+          "TB1HCR01": 1,
+          "TB1JRD02": 2,
+          "TB1KEY02": 4,
+          "TB1RDY03": 92,
+          "TB1REL03": 1,
+          "TB1SFR01": 1
+        }
+      },
+      "secondRole": {
+        "readyAt1700": {
+          "EXEC": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "PANEL": [
+            4,
+            4,
+            4,
+            4
+          ],
+          "ROLE": [
+            4,
+            4,
+            4,
+            3
+          ]
+        },
+        "sourceBlue": 911,
+        "opening": "d4d87f998ee25225e1296dad45baf009778384f96f870d0152b817813212a37639bc4d1cadd4fb84602488e761d04c8f982af9b1e72150d0bf0cf51e990cb69c",
+        "shift": 0,
+        "cuts": [
+          1484,
+          1548,
+          1572,
+          1596,
+          1620,
+          1644
+        ],
+        "window": [
+          821,
+          853
+        ],
+        "closeBlock": "30fc744cb463e195a41cf8e68808be27119f1d7e59e5971e151bfdd4883e60fed42be58624f47c65af3181c77869c661cc4909c99547da0319d714378d3cacca",
+        "closeDaa": 821,
+        "allShiftDaa": [
+          821,
+          822,
+          822,
+          823,
+          823,
+          824,
+          824,
+          825,
+          825,
+          826,
+          826,
+          827,
+          827,
+          828,
+          828,
+          829
+        ],
+        "carrierCount": 0,
+        "stopStage": "AwaitingRoleFreeze",
+        "deadline": 853,
+        "nodeExitCodes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "readOnlyAuditSha256": "bd4904e0fc6347bd309a55a4eeb9bba21efbfc9996fa224d77509dba7983ba18",
+      "diagnosticLogSha256": "bc67341779ef0bc529cc568518f9c055cc5803254d0dfd117ca1158e3eb73f11"
+    },
+    "lagReplay": {
+      "tests": 232,
+      "testLogSha256": "8fbcf78535f0a078953621abf51a021e1784a0c60978e320c689ce6f8242ea27",
+      "sixGenerationOriginCounts": {
+        "(360, 380, 620, 474, 491, 733)": {
+          "0": {
+            "cycleSix": 0,
+            "registration": 2,
+            "allocation": 12,
+            "joined": 2
+          },
+          "1": {
+            "cycleSix": 0,
+            "registration": 0,
+            "allocation": 0,
+            "joined": 1
+          },
+          "2": {
+            "cycleSix": 0,
+            "registration": 1,
+            "allocation": 0,
+            "joined": 0
+          },
+          "3": {
+            "cycleSix": 0,
+            "registration": 1,
+            "allocation": 0,
+            "joined": 0
+          }
+        },
+        "(357, 370, 604, 463, 477, 720)": {
+          "0": {
+            "cycleSix": 2,
+            "registration": 0,
+            "allocation": 0,
+            "joined": 0
+          },
+          "1": {
+            "cycleSix": 2,
+            "registration": 0,
+            "allocation": 0,
+            "joined": 0
+          },
+          "2": {
+            "cycleSix": 2,
+            "registration": 0,
+            "allocation": 0,
+            "joined": 0
+          },
+          "3": {
+            "cycleSix": 2,
+            "registration": 0,
+            "allocation": 0,
+            "joined": 0
+          }
+        },
+        "(358, 370, 612, 464, 478, 721)": {
+          "0": {
+            "cycleSix": 2,
+            "registration": 0,
+            "allocation": 0,
+            "joined": 0
+          },
+          "1": {
+            "cycleSix": 2,
+            "registration": 0,
+            "allocation": 0,
+            "joined": 0
+          },
+          "2": {
+            "cycleSix": 2,
+            "registration": 0,
+            "allocation": 0,
+            "joined": 0
+          },
+          "3": {
+            "cycleSix": 2,
+            "registration": 0,
+            "allocation": 0,
+            "joined": 0
+          }
+        }
+      },
+      "accepted": false
     }
   },
   "otherRecoveryRun": {

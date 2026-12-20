@@ -1,6 +1,6 @@
 # 開発目標
 
-[公開FinalのS2復旧記録](docs/maintenance/testnet12-final-sessions.md) で隔離8台の第2世代起動と支払い56件を照合。ブロック手動中継を含むため無人判定は未達。公開初回権は未使用。
+[公開FinalのS2復旧記録](docs/maintenance/testnet12-final-sessions.md) で隔離8台の第2世代起動と支払い104件を照合。Blue 1,644でDAA 821となりROLE確定条件を満たさず停止。ブロック手動中継を含むため無人判定は未達。公開初回権は未使用。
 
 [公開Testnet12で最初の有償ClaimをFinalにする6セッション](docs/maintenance/testnet12-final-sessions.md) を進行中。S1の対象回帰は完了。S2は新しい隔離台帳で8候補の鍵委任を検証し、4台で初回復旧と4席の鍵登録を確認。全候補の費用・継続委任と8台の同期、第1世代の共同Readyを照合済み。署名状態不明の2入力は予約を保持。公開Finalと無人6世代は未達。
 
