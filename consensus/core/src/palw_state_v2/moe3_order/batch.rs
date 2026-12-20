@@ -915,6 +915,12 @@ mod tests {
         let mut bad = route.clone();
         bad.aux.remove(&(TABLE, CLOCK.to_vec()));
         assert!(check_snapshot(&bad, &BTreeSet::new(), None).is_err());
+        let ids = [h(53), h(54)];
+        assert!(builder.state.auction_orders(&[]).is_err());
+        assert!(builder.state.auction_orders(&[h(53), h(53)]).is_err());
+        let active = builder.state.auction_orders(&ids).unwrap();
+        assert_eq!(active["orders"][h(53).to_string()]["ownerReservedModelAtoms"], "1");
+        assert_eq!(active["orders"][h(54).to_string()]["ownerReservedSompi"], "20000");
         let mid = builder.state.state_root();
         let split = builder.entries.len();
         let end = PalwBlockContextV2 {
@@ -940,6 +946,10 @@ mod tests {
         let seller = model_payout_key(12, 0, &model, &b, b"moe3-batch-sell");
         assert_eq!(builder.state.pending_payout(&seller).unwrap().amount, 9025);
         assert_eq!(builder.state.mdc_trial().unwrap().unwrap().credit().0, 0);
+        let closed = builder.state.auction_orders(&ids).unwrap();
+        assert_eq!(closed["orders"][h(54).to_string()]["filledLots"], 1);
+        assert_eq!(closed["orders"][h(53).to_string()]["clearing"], closed["orders"][h(54).to_string()]["clearing"]);
+        println!("auction-pair {}", serde_json::json!({"before":active,"after":closed}));
         let mut with_bound = extras.clone();
         with_bound.batch_protected_before = Some(13);
         let mut resumed = TransitionBuilder::new(

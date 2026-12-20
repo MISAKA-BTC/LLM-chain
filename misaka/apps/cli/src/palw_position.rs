@@ -182,16 +182,23 @@ fn fund_order(
     Err(CliError::generic("no spendable input set covers the order and fee within the relay mass limit"))
 }
 
-pub(crate) async fn auction_status(ctx: &Ctx, order: Option<Hash64>) -> CliResult {
+pub(crate) async fn auction_status(ctx: &Ctx, orders: Vec<Hash64>, round: bool) -> CliResult {
+    if !round && orders.len() > 1 {
+        return Err(CliError::generic("use --round for multiple orders"));
+    }
     let node = crate::wallet::connect(ctx).await?;
     let pin = sink(&node).await?;
     let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pin)
         .await.map_err(CliError::generic)?;
-    let snapshot = view.state.auction_status(order).map_err(|e| CliError::generic(format!("{e:?}")))?;
+    let snapshot = if round {
+        view.state.auction_orders(&orders)
+    } else {
+        view.state.auction_status(orders.first().copied())
+    }.map_err(|e| CliError::generic(format!("{e:?}")))?;
     if sink(&node).await? != pin {
         return Err(CliError::generic("selected tip changed during auction query"));
     }
-    println!("{}", serde_json::json!({"selected":pin,"root":view.state.state_root(),
+    println!("{}", serde_json::json!({"selected":pin,"root":view.state.state_root(),"daa":view.parent_daa,
         "paramsId":node.params.consensus_params_id(),"auction":snapshot}));
     Ok(())
 }

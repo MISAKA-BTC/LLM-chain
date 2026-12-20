@@ -2,6 +2,8 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+4台照合の拡張は `078902c4a3` から。隔離用v4の単一市場で締切前後に同じ注文ID群を `palw auction-status --round` と getMoe3Position に渡す。台帳のOPEN、価格・所有者予約、FILL、CLOSEと同じ選択親の保有残高を照合し、入力・清算・配分の各ハッシュと残余を別計算する。通常の単件照会、保存形式、合意、公開profileは維持。ネイティブ試験の再編と復元、観測の改変拒否、実ノード結果は別々に判定する。
+
 市場の統合版 `3cfba080aac0434a21afd1d5a734840e15344e81` は専用ブランチ `codex/mainnet-market-optimization`。core 196件、保管済みのDAA 22933移行、署名3件、Python 80件と型検査に合格。選択枝の署名前検査を共有。120回のローカル比較で締切p99は6.077→0.545 ms。実モデル併走・実DB・4ノードの確認は未達。[8項目の詳細と再現手順](docs/maintenance/mainnet-market-1220.md)、[実測](docs/evidence/palw/mainnet-market-load-1220.json)、[移行と検査](docs/evidence/palw/mainnet-market-checks-1220.json)を参照。
 
 市場は [8項目の入口・保存・復元・事前固定した試験条件](docs/maintenance/mainnet-market-1220.md) をすべて必須とする。7c4b7c7ddd起点の専用worktreeに先行5項目を統合。公開配備・Fenceは対象外。
