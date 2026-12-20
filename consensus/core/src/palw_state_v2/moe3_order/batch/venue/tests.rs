@@ -78,7 +78,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     accept_order(&mut b, &ctx(13), limit(last, false, 94, 2, 0), s, h(50)).unwrap();
     assert_eq!(open_count(&b.state), 0);
     accept_order(&mut b, &ctx(13), limit(last, false, 100, 2, 0), s, h(51)).unwrap();
-    accept_order(&mut b, &ctx(13), limit(last, true, 100, 1, 0), a, h(52)).unwrap();
+    accept_order(&mut b, &ctx(13), limit(last, true, 101, 1, 0), a, h(52)).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["indication"]["lots"], 1);
     let change = |target, buy, lots, nonce| {
         order(Side::Replace { target, buy, period: last, tick: 101, lots, nonce, max_fee: 10_000, expires_ms: SWITCH_MS + 1 })
@@ -99,7 +99,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert!(fork.state.batch_order_owned_by(model, h(61), s, last));
         assert!(!fork.state.batch_order_owned_by(model, h(51), s, last));
         assert_eq!(fork.state.moe3_next_nonce(model, s).unwrap(), 2);
-        assert_eq!(fork.state.pending_payout(&palw_model_refund_payout_key_v1(&h(52))).unwrap().amount, 10_000);
+        assert_eq!(fork.state.pending_payout(&palw_model_refund_payout_key_v1(&h(52))).unwrap().amount, 10_100);
         assert_eq!(reservations::balances(&fork.state, model, a).unwrap(), (20_200, 0));
         check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), Some(&fork.state.pending_payouts)).unwrap();
     }
@@ -112,12 +112,55 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     advance_at(&mut b, &ctx(15), p, 499 + SWITCH_MS).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["phase"], "intake-closed");
     let root = b.state.state_root();
+    let image = |state: &PalwChainStateV2, n| {
+        let mut snap = state.auction_orders(&[h(51), h(52)]).unwrap();
+        let queue: Vec<_> = state.pending_payouts_iter().enumerate().map(|(i, (k, v))| {
+            serde_json::json!({"key":k,"owner":v.payload,"sompi":v.amount,"scheduled":i<PALW_V2_MAX_PAYOUTS_PER_BLOCK})
+        }).collect();
+        snap["payouts"] = serde_json::json!(queue);
+        serde_json::json!({"auction":snap,"market":state.listing_status(model).unwrap(),
+            "block":ctx(n).block,"daa":n,"root":state.state_root(),
+            "wallets":[a,s].map(|owner| (owner, state.moe3_wallet_atoms(model, owner).to_string(),
+                state.moe3_next_nonce(model, owner).unwrap().to_string()))})
+    };
+    let opening = image(&b.state, 15);
     let split = b.entries.len();
     advance_at(&mut b, &ctx(16), p, 500 + SWITCH_MS).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["phase"], "continuous");
     assert_eq!(open_count(&b.state), 0);
     assert_eq!(b.state.moe3_wallet_atoms(model, s), 99);
     assert_eq!(b.state.moe3_wallet_atoms(model, a), 1);
+    // Branch with no other order. Consume the normal scheduled prefix and
+    // follow the sole eligible burn through protection and its first slice.
+    {
+        use crate::palw_state_v2::queue_drain_workspace_v2::drain_consumed_queues_v2;
+        let mut payment = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let closed = image(&payment.state, 16);
+        assert_eq!(payment.state.pending_payouts_iter().count(), 2);
+        let mut images = vec![opening, closed];
+        for n in 17..=19 {
+            drain_consumed_queues_v2(&mut payment, &ctx(n)).unwrap();
+            assert_eq!(payment.state.pending_payouts_iter().count(), 0);
+            advance_at(&mut payment, &ctx(n), p, 500 + SWITCH_MS + (n - 16) * 120_000).unwrap();
+            let ledger = payment.state.mdc_trial().unwrap().unwrap();
+            assert_eq!(ledger.credit().0, if n < 18 { 0 } else { 780 });
+            assert_eq!(ledger.extra(), u64::from(n == 19));
+            images.push(image(&payment.state, n));
+        }
+        let after = payment.state.state_root();
+        for entry in payment.entries.iter().rev() {
+            apply_delta_entry(&mut payment.state, entry, true).unwrap();
+        }
+        assert_eq!(payment.state.state_root(), b.state.state_root());
+        assert_eq!(payment.state.pending_payouts_iter().count(), 2);
+        for entry in &payment.entries {
+            apply_delta_entry(&mut payment.state, entry, false).unwrap();
+        }
+        assert_eq!(payment.state.state_root(), after);
+        assert_eq!(payment.state.pending_payouts_iter().count(), 0);
+        assert_eq!(payment.state.mdc_trial().unwrap().unwrap().credit().0, 780);
+        println!("listing-settlement {}", serde_json::json!(images));
+    }
     accept_order(&mut b, &ctx(16), limit(last, false, 100, 1, 1), s, h(54)).unwrap();
     assert_eq!(open_count(&b.state), 0);
     let mut cache = Books::new();
@@ -135,6 +178,24 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         assert!(corrupt.aux.remove(&(TABLE, key)).is_some());
         assert!(check_snapshot(&corrupt, &BTreeSet::new(), None).is_err());
         let mut corrupt = db(&b.state).unwrap().clone();
+        // Corrupt both mirror copies identically, preserving the paid sum,
+        // seller proceeds and all order-level fields.
+        for wrong_split in [true, false] {
+            let mut altered = corrupt.clone();
+            for (l, r) in [(55, 57), (57, 55)] {
+                let k = [TRADE, h(l).as_byte_slice(), h(r).as_byte_slice()].concat();
+                let bytes = altered.aux.get_mut(&(TABLE, k)).unwrap();
+                let mut row: (Hash64, Hash64, u64, u32, TradeRow) = borsh::from_slice(bytes).unwrap();
+                if wrong_split {
+                    row.4.burn -= 1;
+                    row.4.creator += 1;
+                } else {
+                    row.3 = 1;
+                }
+                *bytes = borsh::to_vec(&row).unwrap();
+            }
+            assert!(check_snapshot(&altered, &BTreeSet::new(), None).is_err());
+        }
         let mut hst: History = read(&corrupt, HISTORY, h(57)).unwrap().unwrap();
         hst.1.3 += 1;
         corrupt.aux.insert((TABLE, index(HISTORY, h(57))), borsh::to_vec(&hst).unwrap());
