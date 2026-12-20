@@ -137,6 +137,23 @@ class CandidateTests(unittest.TestCase):
                          fitsBothPhases=True, nativeAdmissionConfirmed=False, publicTimingConfirmed=False))
         self.assertEqual(original["successor"][2][-1], 733)
 
+    def test_unsigned_calendar_search_separates_isolated_and_historical_clocks(self):
+        import testnet12_tb1_clock_search as search
+        original = deepcopy(self.data)
+        report = search.compare(self.data, "early")
+        self.assertEqual(original, self.data)
+        self.assertFalse(report["accepted"] or report["signingAuthorized"] or report["nativeAdmissionConfirmed"])
+        self.assertEqual(report["unchangedWindows"], original["trials"]["early"]["windows"])
+        self.assertEqual(report["attempts"][-1]["lead"], 8)
+        self.assertEqual(report["attempts"][-1]["checkedPatterns"], 64)
+        self.assertEqual(report["attempts"][-1]["completedOrigins"], [0, 1])
+        self.assertEqual(report["initial"][1][-1], 374)
+        registration = report["traces"]["registration"]["bounds"]
+        self.assertEqual(registration["minimumPanelBlue"], 375)
+        self.assertEqual(registration["relaxedOrigins"], 0)
+        self.assertGreater(report["traces"]["allocation"]["bounds"]["relaxedOrigins"], 0)
+        self.assertFalse(any(t["commonOrigins"] for t in report["traces"].values()))
+
     def test_selected_role_delay_keeps_original_deadline_and_cut(self):
         # The isolated second generation's opening binds the predecessor
         # result at 911. Blue 1644 is already at the original DAA 821 release.
