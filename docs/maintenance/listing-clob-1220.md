@@ -45,7 +45,7 @@ core 205件、MDC 60日1件、旧DAA 22933移行1件、型検査、Python 165件
 4. `misaka-rfc12-private-node` と `misaka` の両方で新しい同一の `--minimal-gc2-activation FILE SHA256` とDevnet、GC2、容量設定を指定する。起動時にparamsId・scheduleIdと認可を照合。隔離用IDは `palw/market/listing-40-clob/v1`。このMinimalGC2運転経路はArchival専用。通常のPruned/Archival同期、旧DB復元、実ノードの再編は別の受入条件として残る。
 5. `palw auction-status --model MODEL` の `signedPeriod` を十進文字列のまま `palw position-limit --period` または `palw position-cancel --period` に渡す。`--expires-ms` は市場の開設からの経過ms。`--deadline` はDAA。上場期間の変更は `position-limit --replace ID`。方向、数量、価格、費用上限、nonce、所有者鍵を台帳で照合し、売却可能な残高か独立した買い預託と手数料を用意する。署名はUTXOのML-DSA-87。発効境界では新しい段階を読み直す。
 6. `palw auction-status --order ID` で受付、取消、返却、約定、連続板の残量と順位を確認。op 243の認証済み親状態を使う。表示は暫定。以後の決済済みprefix、Coinbase出力、二重出金防止は別に確認する。市場別集計表示には注文一覧を含めない。少数抑制・定期配信間隔・公開取引を読むBotとの損益差は未確定。
-7. [4台の読取コマンド](mainnet-market-1220.md#round-checks)の `auction_four.py` に `--stage-model MODEL` と個々の `--order ID` を渡す。別のモードと併用不可。4組の相異なるloopbackのRPCポートと4つの別peer IDが必要。直前の親から所有者を識別できる注文を選び、対象の親を確定した次のヘッダーを固定する。未観測、切替前後で枝が異なる、履歴が省略された場合には合格させない。旧版の `--verify-credit` と `--verify-payments` をv6の実証には数えない。v6のMDC有効時は上場と連続板の両方で対象Burnごとの発生DAAを保存する。市場ごとに原点の異なる回番号を使ってMDCの成熟順序を決めない。
+7. [4台の読取コマンド](mainnet-market-1220.md#round-checks)の `auction_four.py` に `--stage-model MODEL` と個々の `--order ID` を渡す。別のモードと併用不可。4組の相異なるloopbackのRPCポートと4つの別peer IDが必要。直前の親から所有者を識別できる注文を選び、対象の親を確定した次のヘッダーを固定する。未観測、切替前後で枝が異なる、履歴が省略された場合には合格させない。支払いとMDCは[上場清算の照合手順](#v6-pay)に従ってv6の記録から再検査する。v6のMDC有効時は上場と連続板の両方で対象Burnごとの発生DAAを保存する。市場ごとに原点の異なる回番号を使ってMDCの成熟順序を決めない。
 
 ### 8項目の到達点
 
@@ -127,3 +127,53 @@ core 205件、MDC 60日1件、旧DAA 22933移行1件、型検査、Python 165件
 | `misaka/apps/cli/src/{main,palw_position}.rs`、`batch/status.rs`、`batch/venue/view.rs` | 既存の親状態照会から市場別表示を生成。v6の共通periodはnull。新しい指定は `--replace`、`--model`。RPCの既存番号を流用して意味を変更しない |
 
 連続板の照合では両側のIDを指定する。旧上場注文の単独取消行は所有者を含まないため、切替試験には取消を済ませた後に残る注文を使う。検査手順は注文取消の単独行からその所有者の全残高を復元しない。
+
+<a id="v6-pay"></a>
+## 上場清算から返金、売却代金、MDCの初回計上まで
+
+Rust `7496b937f356b61aa0271adcb71771f2a78fe993`、照合器 `07af05155b5bc983877303c86d81b884696b80a6`。[コマンドとログ指紋](../evidence/palw/mainnet-v6-settlement-1220.json)と[合意処理の出力5時点](../../scripts/drills/tests/auction_switch_native.json)を保存した。旧版の読取・過去の測定は元のコミットでの結果。今回の本体変更は `consensus/core/src/palw_state_v2/moe3_order/batch/venue/audit.rs` に限る。署名形式、取引、RPCの番号、台帳の符号化、公開profileは変更しない。
+
+| 隔離用DAA | 市場経過ms | 共通経過ms | キューの支払額（sompi） | 生成済みCredit | 当期追加上限 |
+|---|---:|---:|---|---:|---:|
+| 15 | 35,999,999 | 36,000,387 | 空 | 0 | 0 |
+| 16 | 36,000,000 | 36,000,388 | 9,025、100 | 0 | 0 |
+| 17 | 36,120,000 | 36,120,388 | 空 | 0 | 0 |
+| 18 | 36,240,000 | 36,240,388 | 空 | 780 | 0 |
+| 19 | 36,360,000 | 36,360,388 | 空 | 780 | 1 |
+
+第40回に101刻みの買い1ロットと100刻みの売り2ロット。清算は1ロット、売りの未成立1ロットを解放、買いの預託10,100から100を返す。登録者取り分なしのテスト市場で売却代金9,025とBurn 975に一致し、実準備金は不変。次ブロック準備と同じキュー消費関数で2件を消した。保護済み境界を試験入力に固定し、発生から2 DAAで80%を一回計上。最初の120秒分の追加上限は1 sompi。逆適用で両支払いを復元し、再適用でキューが空、Creditが780のまま、状態rootが一致した。自然受賞と追加発行は含まない。
+
+連続板の復元では、売り注文ごとに買い手分を控除してBurnと登録者取り分を合算し、売り手の累計手数料と照合する。対向列の番号が0から連続し、同じブロックに属し、価格・同値順位順に並ぶことも照合する。保存する作業列は新規注文ごとに最大 `max_matches` 件。既存注文に対する後続約定は1件ずつ処理する。約定の両索引が同じ誤記でも、内訳の1 sompi移動と番号の欠落を拒否した。
+
+### 4台での再現手順
+
+隔離v6の同一設定・genesis・paramsIdで4台を揃える。以下は選択枝を固定して読み取るコマンドで、署名・発注は行わない。先にCLIで買いと売りを1件ずつ受理させ、両方の注文IDを指定する。他の注文があるときは全件を列挙し、他の市場に未決注文がないことを確認する。この比較は当該市場が先に清算され、観測区間中に同一の受取人・金額への別支払いがない条件に限定する。追加の共通役務規則やTB1の設定が必要なときは起動時と同じ引数を指定する。各時点の出力は別名で保存し、成功を確認してから次の時点に進む。
+
+```sh
+observe_listing() {
+  python3 -B scripts/drills/auction_four.py --cli "$CLI" --genesis "$GENESIS" --params "$PARAMS" \
+    --paid-devnet-profile "$MANIFEST" "$MANIFEST_SHA" "$ECONOMICS" \
+    --gc2-isolated-profile "$GC2" "$GC2_SHA" --gc2-capacity "$CAP" "$CAP_SHA" \
+    --minimal-gc2-activation "$POLICY" "$POLICY_SHA" \
+    --peer "$B1" "$J1" --peer "$B2" "$J2" --peer "$B3" "$J3" --peer "$B4" "$J4" \
+    --order "$BUY" --order "$SELL" "$@"
+}
+# 受付が終了し、全注文が未決の親
+observe_listing --stage-model "$MODEL" > "$RUN/listing.json"
+# 第40回を清算したブロックが選択先端になった時点
+observe_listing --stage-model "$MODEL" --verify-switch "$RUN/listing.json" > "$RUN/close.json"
+# 支払を含むCoinbaseが受理された後、出力の使用前
+observe_listing --verify-payments "$RUN/listing.json" "$RUN/close.json" > "$RUN/paid.json"
+# 初回の対象Burnが成熟・計上された後
+observe_listing --verify-credit "$RUN/listing.json" "$RUN/close.json" > "$RUN/credit.json"
+```
+
+第1〜39回は `--verify-switch` を `--verify-listing` に替える。次の回の開始直後で、同じ開設点から1回だけ進み、まだ注文がないことを確認する。第40回は空の連続板を照合する。照合器が清算ブロックの次のヘッダーを待って親の状態を認証するため、観測時にすでに次のブロックが選択された場合は検査を保留する。
+
+両方の検査で保存した注文と市場表示を元ヘッダーで再取得する。支払いは清算から4,096ブロック以内に観測し、指定区間内で受理済みの各Coinbaseとキューを確認する。既に消費した行の再出現、同一額の重複出力、原受取人や未使用残高の違いを拒否する。MDCは先行Creditがない状態から、他の対象Burnが生じる前の初回計上を対象にする。市場共通の経過msで120秒の世代を求め、選択枝の計上前後と以降の観測点で発行窓と残高を確認する。次の世代の確認は未使用の出力先で再取得する。再編で対象が外れたら記録を合算しない。
+
+### 検査と制限
+
+- Rustの試験用JSON生成とモジュール参照を修正。ビルド前のHEAD照合後、リンク直後にディスク監視でCargoが終了−2。署名、テスト一覧、追加した観測出力、SHA256を確認し、同じ実行物で同じ対象を直接実行した。206件合格、失敗0、個別指定3件。個別のDAA 22933台帳移行と別指定のMDC 60日分43,201時点が各1件合格。残る負荷測定用2件は今回再測定していない。ノード・CLI・EVMの検査は先行版の記録を維持した。
+- Pythonは181件合格。保存した清算・残量・支払キュー・時計・MDCの5時点はRustのテスト台帳から直接出力し、ファイルの全値が一致することを照合した。第1回の入力、4台の応答、ヘッダー、Coinbase、受理、UTXOは模擬。第40回の入力は独立した合意テスト用で、実BFT採択や実ノードでの送金・署名を含まない。
+- ログは専用 `checks/` に保存。署名済みテスト実行物の利用終了後、展開時にSHA256が同一と確認して圧縮保管。リンクに使われた未使用オブジェクト17件を整理し、型検査用の一時退避242件をハッシュと元の時刻で復元した。復元後の実空き13,550,145,536 B。12 GiBの下限を維持した。
