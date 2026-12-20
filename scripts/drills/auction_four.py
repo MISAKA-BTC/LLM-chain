@@ -97,7 +97,7 @@ def collect(args, pair):
             cmd.append("--round")
         for key in args.order if multiple else [args.order]:
             cmd.extend(["--order", key])
-        if getattr(args, "verify_credit", None):
+        if getattr(args, "verify_credit", None) is True:
             return verify_credit(conn, cmd, args.opening, args.closing, start, identity, args.mdc)
         if getattr(args, "verify_payments", None) is True:
             return verify_payments(conn, cmd, args.opening, args.closing, start, identity)
@@ -178,6 +178,7 @@ def main():
         args.opening, args.closing = (json.loads(p.read_text()) for p in files)
         if args.verify_credit:
             args.mdc = trial(args.minimal_gc2_activation)
+            args.verify_credit = True
         else:
             args.verify_payments = True
         verify_pair(args.opening, args.closing)

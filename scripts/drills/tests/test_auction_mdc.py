@@ -1,3 +1,5 @@
+import contextlib
+import io
 import hashlib
 import json
 import sys
@@ -10,6 +12,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_auction_round import h, observations
 import auction_mdc as m
+import auction_four as collector
 
 POLICY = dict(base_30_days=30_000_000*100_000_000, supply_limit=2**64-1,
               max_events=0, maturity_daa=2)
@@ -89,6 +92,33 @@ class FirstBurn(unittest.TestCase):
         row["available"] = 1
         with self.assertRaises(ValueError):
             m.check_view(view, POLICY, 975, 4)
+
+    def test_cli_requires_four_identical_credit_histories(self):
+        with TemporaryDirectory() as path:
+            args = ["auction_four.py", "--cli", "misaka", "--genesis", h(1), "--params", "1"*64,
+                    "--order", h(53), "--order", h(54), "--paid-devnet-profile", "a", "b", "c",
+                    "--gc2-isolated-profile", "d", "e", "--minimal-gc2-activation", "f", "g",
+                    "--verify-credit"]
+            for name, data in [("open", self.a), ("close", self.b)]:
+                file = Path(path)/name
+                file.write_text(json.dumps(data))
+                args.append(str(file))
+            for i in range(4):
+                args.extend(["--peer", str(1000+i), str(2000+i)])
+
+            def read(options, pair):
+                self.assertIs(options.verify_credit, True)
+                self.assertEqual(options.mdc, POLICY)
+                return dict(peer=str(pair[0]-1000), credit=dict(generation=4+int(bad and pair[0]==1003)))
+
+            with patch.object(sys, "argv", args), patch.object(collector, "trial", return_value=POLICY), \
+                 patch.object(collector, "collect", side_effect=read), contextlib.redirect_stdout(io.StringIO()) as out:
+                bad = False
+                collector.main()
+                self.assertEqual(json.loads(out.getvalue())["stage"], "credit")
+                bad = True
+                with self.assertRaisesRegex(ValueError, "inconsistent credit"):
+                    collector.main()
 
     def test_version_pin(self):
         with TemporaryDirectory() as path:
