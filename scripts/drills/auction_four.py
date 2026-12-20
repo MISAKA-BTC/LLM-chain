@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Collect one closed auction order and its owner's POSITION on four isolated peers."""
+"""Compare a single fill or replay a full single-market auction on four isolated peers."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
+import time
 
+from auction_round import verify_capture, verify_pair
 from misaka_wrpc_json import WsRpc
-from protected_claim_observation import consensus_params_id, hash64, require, unsigned
+from protected_claim_observation import block_read, chain_read, consensus_params_id, hash64, require, unsigned
 from testnet12_tx_observations import read_generation
 
 
@@ -51,6 +53,29 @@ def check(view, position, order_id, params):
     number("virtualSompi")
 
 
+def committed_snapshot(conn, start, identity, cmd, timeout=60):
+    """Bind the POSITION at S to the authenticated state committed by S's next child."""
+    deadline = time.monotonic() + timeout
+    while True:
+        current = read_generation(conn)
+        require(current[0][3:] == start[0][3:], "import or chain changed before next commitment")
+        if current[1] != start[1]:
+            break
+        require(time.monotonic() < deadline, "no confirming header yet")
+        time.sleep(0.25)
+    path = chain_read(conn, start[1], 65536, tip=current[1], include_transactions=False)
+    witness = hash64(path["addedChainBlockHashes"][0])
+    view = json.loads(subprocess.check_output([*cmd, "--commitment-block", witness], timeout=60))
+    require(view["selected"] == start[1] and view["committedBy"] == witness and view["explicitHeader"] is True
+            and view["paramsId"] == start[3], "wrong committed state")
+    header = block_read(conn, witness)["verboseData"]
+    require(header["selectedParentHash"] == start[1] and header["isChainBlock"] is True,
+            "committing header left the selected chain")
+    require(read_generation(conn)[0][3:] == start[0][3:] and identity == conn.call("getInfo")["p2pId"],
+            "identity or import changed during commitment")
+    return view
+
+
 def collect(args, pair):
     borsh, wire = pair
     conn = WsRpc("127.0.0.1", wire)
@@ -64,18 +89,51 @@ def collect(args, pair):
             if values := getattr(args, name):
                 require(all(not s.startswith("-") for s in values), "invalid parameter")
                 cmd.extend(["--"+name.replace("_", "-"), *values])
-        cmd.extend(["palw", "auction-status", "--order", args.order])
+        cmd.extend(["palw", "auction-status"])
+        multiple = isinstance(args.order, list)
+        if multiple:
+            cmd.append("--round")
+        for key in args.order if multiple else [args.order]:
+            cmd.extend(["--order", key])
         view = json.loads(subprocess.check_output(cmd, timeout=60))
-        require(view["selected"] == start[1], "CLI selected another parent")
-        order = view["auction"]["order"]
-        model = hash64(order["clearing"]["model"])
-        owner = hash64(order["owner"])
-        position = conn.call("getMoe3Position", dict(parent=start[1], model=model, owner=owner,
+        # Use the previous state only to discover owner/model pairs.
+        require(view["committedBy"] == start[1] and view["explicitHeader"] is False, "CLI selected another tip")
+        require(view["paramsId"] == args.params, "CLI profile differs")
+
+        def position_for(model, owner):
+            return conn.call("getMoe3Position", dict(parent=start[1], model=hash64(model), owner=hash64(owner),
                                                     spender=owner, bondTxid="", bondIndex=0))
-        check(view, position, args.order, args.params)
+
+        if multiple:
+            orders = view["auction"]["orders"]
+            require(set(orders) == set(args.order), "missing or unexpected order")
+            position = {}
+            stage = "open" if args.capture_open else "closed"
+            for item in orders.values():
+                require(item["status"] == stage, "unexpected order stage")
+                if item["owner"] not in position:
+                    model = item["model"] if args.capture_open else item["clearing"]["model"]
+                    position[item["owner"]] = position_for(model, item["owner"])
+            if not args.capture_open:
+                path = chain_read(conn, args.original_parent, 65536, tip=start[1], include_transactions=False)
+                require(next(iter(orders.values()))["clearing"]["block"] in path["addedChainBlockHashes"],
+                        "clearing outside the selected interval")
+        else:
+            order = view["auction"]["order"]
+            position = position_for(order["clearing"]["model"], order["owner"])
         require(start == read_generation(conn) and identity == conn.call("getInfo")["p2pId"],
                 "node, selected state or import changed during observation")
-        return dict(peer=identity, stamp=start[0], order=view, position=position, ports=pair)
+        confirmed = committed_snapshot(conn, start, identity, cmd)
+        if multiple:
+            require(set(confirmed["auction"]["orders"]) == set(args.order), "committed order set differs")
+            for key, row in confirmed["auction"]["orders"].items():
+                require(row["status"] == stage and row["owner"] == orders[key]["owner"]
+                        and (args.capture_open or row["clearing"] == orders[key]["clearing"]),
+                        "order changed during observation")
+        else:
+            require(confirmed["auction"]["order"] == order, "order changed during observation")
+            check(confirmed, position, args.order, args.params)
+        return dict(peer=identity, genesis=start[2], stamp=start[0], order=confirmed, position=position, ports=pair)
     finally:
         conn.close()
 
@@ -93,21 +151,43 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cli", type=Path, required=True)
     p.add_argument("--peer", type=int, action="append", nargs=2, metavar=("BORSH_PORT","JSON_PORT"), required=True)
-    for flag in ("genesis", "order", "params"):
+    p.add_argument("--order", required=True, action="append")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--capture-open", action="store_true", help="capture every open order before the cutoff")
+    mode.add_argument("--verify-close", type=Path, help="compare against the retained --capture-open JSON")
+    for flag in ("genesis", "params"):
         p.add_argument("--"+flag, required=True)
     for name in ("paid-devnet-profile", "common-role-release-v2", "tb1-generation-rules",
                  "gc2-isolated-profile", "gc2-capacity", "minimal-gc2-activation"):
         p.add_argument("--"+name, nargs=3 if name=="paid-devnet-profile" else 2,
                        required=name in ("paid-devnet-profile", "gc2-isolated-profile", "minimal-gc2-activation"))
     args = p.parse_args()
-    hash64(args.order)
+    require(len(set(map(hash64, args.order))) == len(args.order), "duplicate order ID")
+    if args.verify_close:
+        opening = json.loads(args.verify_close.read_text())
+        original = verify_capture(opening, "open")["order"]
+        require(opening["genesis"] == args.genesis and original["paramsId"] == args.params and
+                set(original["auction"]["orders"]) == set(args.order), "opening profile or order set differs")
+        args.original_parent = original["selected"]
+    elif not args.capture_open:
+        require(len(args.order) == 1, "multiple IDs require --capture-open or --verify-close")
+        args.order = args.order[0]
     hash64(args.genesis)
     consensus_params_id(args.params)
     ports = {v for pair in args.peer for v in pair}
     require(len(args.peer)==4 and len(ports)==8 and all(0<v<65536 for v in ports), "invalid peer ports")
     with ThreadPoolExecutor(max_workers=4) as pool:
         rows = list(pool.map(lambda pair: collect(args, pair),args.peer))
-    print(json.dumps(compare(rows), sort_keys=True))
+    if args.verify_close or args.capture_open:
+        result = dict(stage="open" if args.capture_open else "closed", genesis=args.genesis,
+                      observations=rows, scope="single-market round, before native payout delivery")
+        if args.verify_close:
+            result["verified"] = verify_pair(opening, result)
+        else:
+            verify_capture(result, "open")
+    else:
+        result = compare(rows)
+    print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,276 @@
+"""Independent replay of one controlled, otherwise idle MOE3 market on four peers.
+
+The before image must include every open order in the trial. Compare the actual
+selected state after clearing, without relying on the node's clearing math.
+"""
+from collections import defaultdict
+from hashlib import blake2b
+import json
+
+from protected_claim_observation import consensus_params_id, hash64, require, unsigned
+
+PERIOD = 360_000
+POOL = ("virtualSompi", "realSompi", "seedFloorSompi", "inventoryAtoms",
+        "holderAtoms", "retiredAtoms", "issuedAtoms")
+
+
+def decimal(x, bits=128):
+    require(isinstance(x, str) and x.isascii() and x.isdigit() and str(int(x)) == x,
+            "invalid asset amount")
+    return unsigned(int(x), bits)
+
+
+def raw(h):
+    return bytes.fromhex(hash64(h))
+
+
+def le(value, width=8):
+    return unsigned(value, width * 8).to_bytes(width, "little")
+
+
+def digest(domain, data):
+    return blake2b(data, key=b"MISAKA/auction/" + domain + b"/v1").hexdigest()
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def check_snapshot(row, stage):
+    view, positions = row["order"], row["position"]
+    tip, root = hash64(view["selected"]), hash64(view["root"])
+    require(hash64(view["committedBy"]) != tip and view["explicitHeader"] is True, "missing witness")
+    consensus_params_id(view["paramsId"])
+    unsigned(view["daa"])
+    snap = view["auction"]
+    require(unsigned(snap["elapsedMs"]) // PERIOD == unsigned(snap["period"]), "wrong auction clock")
+    rules, orders = snap["rules"], snap["orders"]
+    require(0 < len(orders) <= unsigned(rules["maxOrders"], 32), "wrong order count")
+    require(unsigned(snap["openOrders"]) == (len(orders) if stage == "open" else 0),
+            "need an isolated round with no unobserved open orders")
+    owners, models = set(), set()
+    for key, order in orders.items():
+        hash64(key)
+        require(order["status"] == stage and type(order["buy"]) is bool, "unexpected order stage")
+        require(0 < unsigned(order["lots"]) <= unsigned(rules["maxLots"]), "invalid quantity")
+        owners.add(hash64(order["owner"]))
+        if stage == "open":
+            require(unsigned(order["period"]) == snap["period"], "wrong opening period")
+            require(type(order["registered"]) is bool, "missing creator class")
+            require(0 < unsigned(order["tick"], 32) <= unsigned(rules["maxTick"], 32), "invalid limit")
+            models.add(hash64(order["model"]))
+        else:
+            models.add(hash64(order["clearing"]["model"]))
+    require(len(models) == 1 and owners == set(positions), "need every owner from one market")
+    pools = set()
+    for p in positions.values():
+        require(p["parent"] == tip and p["root"] == root and p["model"] in models,
+                "POSITION on another branch")
+        require(p["quantityProfile"] == "MOE3" and p["decimals"] == 8, "wrong unit")
+        pools.add(tuple(decimal(p[name]) for name in POOL))
+        decimal(p["nextNonce"], 64)
+        decimal(p["allowanceAtoms"])
+    require(len(pools) == 1, "different pools at the same parent")
+    pool = pools.pop()
+    virtual, real, seed, inventory, held, retired, issued = pool
+    require(real >= seed and inventory > 0 and inventory + held + retired == issued
+            and sum(decimal(p["balanceAtoms"]) for p in positions.values()) <= held,
+            "supply or reserve mismatch")
+    require(0 < unsigned(real + virtual, 128), "invalid reserve")
+    return pool
+
+
+def book_commitment(snap, pool):
+    orders, rules = snap["orders"], snap["rules"]
+    first = next(iter(orders.values()))
+    model, period, registered = raw(first["model"]), le(snap["period"]), first["registered"]
+    lot = decimal(rules["lotAtoms"])
+    require(lot > 0 and sum(o["lots"] for o in orders.values()) <= rules["maxLots"], "invalid lot capacity")
+    book = bytearray(model + period + le(lot, 16) + le(rules["maxTick"], 4)
+                     + le(rules["maxOrders"], 4) + le(rules["maxLots"]) + le(len(orders), 4))
+    pending = bytearray()
+    cash, atoms = defaultdict(int), defaultdict(int)
+    unit = 94 if registered else 95
+    for key, o in sorted(orders.items()):
+        require(o["registered"] == registered, "different creator terms")
+        owner, buy = raw(o["owner"]), o["buy"]
+        lots, tick, fee, expires = le(o["lots"]), le(o["tick"], 4), le(o["maxFeeSompi"]), le(o["expiresMs"])
+        book += raw(key) + owner + bytes([not buy]) + lots + tick + expires + fee
+        pending += model + owner + period + bytes([buy]) + tick + lots + fee + expires
+        pending += le(o["deadlineDaa"]) + bytes([registered])
+        gross = o["lots"] * (o["tick"] * 100 if buy else rules["maxTick"] * unit)
+        # A seller may receive the rounding remainder of an aggregated fee.
+        margin = 0 if buy else 1
+        require(o["maxFeeSompi"] >= (gross + margin * 19) // 20
+                + registered * ((gross + margin * 99) // 100), "fee exceeds authority")
+        if buy:
+            cash[o["owner"]] += gross
+        else:
+            atoms[o["owner"]] += o["lots"] * lot
+    require(set(cash).isdisjoint(atoms), "same owner on both sides")
+    for o in orders.values():
+        require(cash[o["owner"]] == decimal(o["ownerReservedSompi"])
+                and atoms[o["owner"]] == decimal(o["ownerReservedModelAtoms"]), "reservation mismatch")
+    return digest(b"input", book + pending + b"".join(le(v, 16) for v in pool))
+
+
+def price_grid(orders, pool, lot, maximum, unit):
+    # Exhaustive price oracle for the controlled fixture, never run on node threads.
+    virtual, real, floor, inventory, *_ = pool
+    x = virtual + real
+    best = None
+    for tick in range(1, maximum + 1):
+        p = tick * unit
+        demand = sum(o["lots"] for o in orders.values() if o["buy"] and o["tick"] >= tick)
+        supply = sum(o["lots"] for o in orders.values() if not o["buy"] and o["tick"] <= tick)
+        crossed = min(demand, supply)
+        # Solve (x +/- price*n)*(inventory -/+ lot*n) >= x*inventory for n.
+        diff = p * inventory - x * lot
+        if demand > supply:
+            delta = min(demand - supply, max(0, diff // (p * lot)),
+                        (inventory - 1) // lot, ((1 << 128) - 1 - x) // p)
+        else:
+            delta = -min(supply - demand, max(0, -diff // (p * lot)), (real - floor) // p)
+        score = (crossed + abs(delta), crossed, -abs(diff), -tick)
+        if best is None or score > best[0]:
+            best = (score, tick, crossed, delta)
+    require(best and best[0][0] > 0, "expected a positive clearing")
+    return best[1:]
+
+
+def allocate(orders, buy, tick, count):
+    levels = defaultdict(lambda: defaultdict(list))
+    for key, o in sorted(orders.items()):
+        if o["buy"] == buy and (o["tick"] >= tick if buy else o["tick"] <= tick):
+            levels[o["tick"]][o["owner"]].append((key, o["lots"]))
+    fills = {}
+    for price in sorted(levels, reverse=buy):
+        owners = levels[price]
+        sizes = {owner: sum(v for _, v in rows) for owner, rows in owners.items()}
+        total = sum(sizes.values())
+        take = min(total, count)
+        quota = {k: divmod(take * v, total) for k, v in sizes.items()}
+        extra = take - sum(n for n, _ in quota.values())
+        for i, owner in enumerate(sorted(owners, key=lambda k: (-quota[k][1], k))):
+            remaining = quota[owner][0] + (i < extra)
+            for key, size in owners[owner]:
+                fills[key] = min(size, remaining)
+                remaining -= fills[key]
+        count -= take
+    require(count == 0, "allocation shortfall")
+    return fills
+
+
+def audit(before, after):
+    pool = check_snapshot(before, "open")
+    end = check_snapshot(after, "closed")
+    a, b = before["order"], after["order"]
+    require(a["paramsId"] == b["paramsId"] and a["selected"] != b["selected"]
+            and a["root"] != b["root"] and a["daa"] <= b["daa"], "no selected transition")
+    start, finish = a["auction"], b["auction"]
+    orders, results = start["orders"], finish["orders"]
+    rules = start["rules"]
+    require(canonical(rules) == canonical(finish["rules"]) and set(orders) == set(results)
+            and finish["period"] > start["period"], "order set, rules or period changed")
+    root = book_commitment(start, pool)
+    first = next(iter(orders.values()))
+    model, registered = first["model"], first["registered"]
+    period = start["period"]
+    c = next(iter(results.values()))["clearing"]
+    receipt = digest(b"receipt", raw(c["block"]) + raw(model) + period.to_bytes(8, "big") + raw(root))
+    require(c["model"] == model and unsigned(c["period"]) == period
+            and c["inputRoot"] == root and c["receipt"] == receipt, "wrong book or receipt")
+    lot = decimal(rules["lotAtoms"])
+    # If expiry lies between close and observation the observer cannot infer
+    # eligibility. Require the actual close parent in that case.
+    eligible = {}
+    for key, o in orders.items():
+        if o["expiresMs"] < (period + 1) * PERIOD or o["deadlineDaa"] < a["daa"]:
+            continue
+        require(o["expiresMs"] >= finish["elapsedMs"] and o["deadlineDaa"] >= b["daa"],
+                "ambiguous expiry, observe at close or extend the trial order window before signing")
+        eligible[key] = o
+    unit = 94 if registered else 95
+    tick, cross, delta = price_grid(eligible, pool, lot, rules["maxTick"], unit)
+    price = unit * tick
+    require((unsigned(c["priceSompi"]), unsigned(c["crossedLots"]), unsigned(c["poolLots"]))
+            == (price, cross, abs(delta)), "wrong clearing price or volume")
+    fills = allocate(eligible, True, tick, cross + max(0, delta))
+    fills.update(allocate(eligible, False, tick, cross + max(0, -delta)))
+    virtual, real, seed, inventory, held, retired, issued = pool
+    require(end == (virtual, real + delta * price, seed, inventory - delta * lot,
+                    held + delta * lot, retired, issued), "wrong liquidity movement")
+    require((end[0] + end[1]) * end[3] >= (virtual + real) * inventory, "pool product decreased")
+
+    out = bytearray(le(len(orders), 4))
+    credits, sales, releases = defaultdict(int), defaultdict(int), defaultdict(int)
+    paid = burn = creator = refunded = 0
+    for key, o in sorted(orders.items()):
+        r = results[key]
+        owner, buy, n = o["owner"], o["buy"], fills.get(key, 0)
+        require((r["owner"], r["buy"], r["lots"]) == (owner, buy, o["lots"])
+                and canonical(r["clearing"]) == canonical(c), "different order or clearing")
+        cash = atoms = 0
+        if buy:
+            gross = n * tick * 100
+            cash = o["lots"] * o["tick"] * 100 - gross
+            paid += gross
+            refunded += cash
+            burn += gross // 20
+            creator += registered * (gross // 100)
+            if n:
+                credits[owner] += n * lot
+        else:
+            atoms = (o["lots"] - n) * lot
+            releases[owner] += atoms
+            if n:
+                sales[owner] += n * price
+        require((unsigned(r["filledLots"]), unsigned(r["releasedSompi"]), decimal(r["releasedAtoms"]))
+                == (n, cash, atoms), "wrong fill or residual")
+        out += raw(key) + le(n) + le(cash) + le(atoms, 16)
+    # Seller fees are rounded once per owner across all their fills.
+    net = {}
+    for owner, gross in sales.items():
+        fee, leg = gross // 20, registered * (gross // 100)
+        burn += fee
+        creator += leg
+        net[owner] = gross - fee - leg
+    recipients = sorted(set(credits) | set(net))
+    out += le(len(recipients), 4)
+    for owner in recipients:
+        out += raw(owner) + le(net.get(owner, 0)) + le(credits.get(owner, 0), 16)
+    require(digest(b"fills", out) == c["fillsRoot"], "incorrect fill commitment")
+    require(burn == unsigned(c["burnSompi"]) and creator == unsigned(c["creatorSompi"])
+            and paid == sum(net.values()) + burn + creator + delta * price, "fee or cash mismatch")
+    for owner, p in before["position"].items():
+        q = after["position"][owner]
+        require(decimal(q["balanceAtoms"]) == decimal(p["balanceAtoms"]) + releases[owner] + credits[owner]
+                and q["nextNonce"] == p["nextNonce"] and q["allowanceAtoms"] == p["allowanceAtoms"],
+                "owner balance, nonce or allowance mismatch")
+    return dict(receipt=receipt, inputRoot=root, fillsRoot=c["fillsRoot"], period=period, model=model,
+                priceSompi=price, crossedLots=cross, poolSoldLots=delta, paidSompi=paid,
+                refundSompi=refunded, sellerProceedsSompi=net, burnSompi=burn, creatorSompi=creator)
+
+
+def verify_capture(data, stage):
+    require(data["stage"] == stage, "unexpected capture stage")
+    genesis = hash64(data["genesis"])
+    rows = data["observations"]
+    require(len(rows) == 4 and all(isinstance(r["peer"], str) and r["peer"] for r in rows)
+            and len({r["peer"] for r in rows}) == 4, "need four distinct peer IDs")
+    for r in rows:
+        require(r["genesis"] == genesis, "wrong chain")
+        for field in ("order", "position"):
+            require(canonical(r[field]) == canonical(rows[0][field]), "different selected " + field)
+    pool = check_snapshot(rows[0], stage)
+    if stage == "open":
+        book_commitment(rows[0]["order"]["auction"], pool)
+    return rows[0]
+
+
+def verify_pair(start, end):
+    a, b = verify_capture(start, "open"), verify_capture(end, "closed")
+    require(start["genesis"] == end["genesis"] and
+            {r["peer"] for r in start["observations"]} == {r["peer"] for r in end["observations"]},
+            "peer set or genesis changed")
+    return audit(a, b)

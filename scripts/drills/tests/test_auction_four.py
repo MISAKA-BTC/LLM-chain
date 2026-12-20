@@ -47,7 +47,7 @@ class FourPeerObservation(unittest.TestCase):
         stamp = (("initial",), self.view["selected"], args.genesis, self.params)
         with patch.object(probe, "WsRpc") as wire, patch.object(probe, "read_generation",
              side_effect=[stamp, (("changed",), *stamp[1:])]), patch.object(
-             probe.subprocess,"check_output", return_value=json.dumps(self.view)):
+             probe.subprocess,"check_output", return_value=json.dumps(dict(self.view, committedBy=stamp[1], explicitHeader=False))):
             wire.return_value.call.side_effect = [{"p2pId":"p1"}, self.pos]
             with self.assertRaisesRegex(ValueError, "import changed"):
                 probe.collect(args, (9991, 9992))

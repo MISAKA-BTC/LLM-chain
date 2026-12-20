@@ -182,23 +182,44 @@ fn fund_order(
     Err(CliError::generic("no spendable input set covers the order and fee within the relay mass limit"))
 }
 
-pub(crate) async fn auction_status(ctx: &Ctx, orders: Vec<Hash64>, round: bool) -> CliResult {
+pub(crate) async fn auction_status(
+    ctx: &Ctx, orders: Vec<Hash64>, round: bool, commitment_block: Option<Hash64>,
+) -> CliResult {
     if !round && orders.len() > 1 {
         return Err(CliError::generic("use --round for multiple orders"));
     }
     let node = crate::wallet::connect(ctx).await?;
-    let pin = sink(&node).await?;
+    // Op 243 verifies the selected parent's post-state, never the post-state
+    // of the committing header itself. Keep the two hashes separate.
+    let pin = match commitment_block {
+        Some(block) => block,
+        None => sink(&node).await?,
+    };
     let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pin)
         .await.map_err(CliError::generic)?;
-    let snapshot = if round {
+    let mut snapshot = if round {
         view.state.auction_orders(&orders)
     } else {
         view.state.auction_status(orders.first().copied())
     }.map_err(|e| CliError::generic(format!("{e:?}")))?;
-    if sink(&node).await? != pin {
+    if round {
+        // Preserve the native queue order. Only the first scheduled rows
+        // render outputs in the child whose header committed this state.
+        use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PENDING_PAYOUTS, PALW_V2_MAX_PAYOUTS_PER_BLOCK};
+        let rows: Vec<_> = view.state.pending_payouts_iter().take(PALW_V2_MAX_PENDING_PAYOUTS + 1)
+            .enumerate().map(|(index, (key, row))| serde_json::json!({
+                "key":key,"owner":row.payload,"sompi":row.amount,"scheduled":index < PALW_V2_MAX_PAYOUTS_PER_BLOCK
+            })).collect();
+        if rows.len() > PALW_V2_MAX_PENDING_PAYOUTS {
+            return Err(CliError::generic("oversized native payout queue"));
+        }
+        snapshot["payouts"] = Value::Array(rows);
+    }
+    if commitment_block.is_none() && sink(&node).await? != pin {
         return Err(CliError::generic("selected tip changed during auction query"));
     }
-    println!("{}", serde_json::json!({"selected":pin,"root":view.state.state_root(),"daa":view.parent_daa,
+    println!("{}", serde_json::json!({"selected":view.parent,"committedBy":pin,
+        "root":view.state_root,"daa":view.parent_daa,"explicitHeader":commitment_block.is_some(),
         "paramsId":node.params.consensus_params_id(),"auction":snapshot}));
     Ok(())
 }
@@ -228,6 +249,20 @@ pub(crate) async fn trade(
         let view=misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client,&node.params,parent)
             .await.map_err(|e|CliError::generic(e.to_string()))?;
         let state=&view.state;
+        // The authenticated state lags the live sink by one block. Withhold
+        // a new signature if that block changed the signer or market.
+        let live = misaka_palw_sdk::moe3_position::read_position(&node.client, kaspa_rpc_core::GetMoe3PositionRequest {
+            parent: parent.to_string(), model: model.to_string(), owner: payer.to_string(), spender: payer.to_string(),
+            bond_txid: String::new(), bond_index: 0,
+        }).await.map_err(rpc_failure)?;
+        let committed = state.moe3_position_view(model, payer, payer, None).map_err(|e| CliError::generic(e.to_string()))?;
+        if live.parent != parent.to_string() || live.model != model.to_string()
+            || live.next_nonce != nonce.to_string()
+            || (matches!(side, Side::Limit { .. }) && (live.balance_atoms != committed.balance.to_string()
+                || misaka_palw_sdk::moe3_position::market_amounts(&live).map_err(CliError::generic)? != committed.market)) {
+            return Err(CliError::generic("await the header committing the updated auction balance, nonce or market"));
+        }
+        node.virtual_daa = refreshed_daa(&node, parent, deadline, Some(node.virtual_daa)).await?;
         let now=state.batch_elapsed_ms().map_err(|e|CliError::generic(format!("{e:?}")))?
             .ok_or_else(||CliError::generic("missing selected batch clock"))?;
         if period!=now/PERIOD_MS || state.moe3_next_nonce(model,payer).ok()!=Some(nonce) || bond.is_some(){

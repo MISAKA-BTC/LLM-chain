@@ -3198,6 +3198,9 @@ enum PalwCmd {
         /// Read multiple orders against a single authenticated snapshot.
         #[arg(long, requires = "order")]
         round: bool,
+        /// Verify a retained header's parent state. The caller checks chain membership.
+        #[arg(long)]
+        commitment_block: Option<kaspa_consensus_core::Hash64>,
     },
     /// Enter a partial-fill order in the specified six-minute MOE3 auction.
     PositionLimit {
@@ -5636,7 +5639,9 @@ async fn run_cli() -> std::process::ExitCode {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::TransferFrom { owner, recipient, atoms, nonce };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
         }
-        Command::Palw(PalwCmd::AuctionStatus { order, round }) => Box::pin(palw_position::auction_status(ctx, order, round)),
+        Command::Palw(PalwCmd::AuctionStatus { order, round, commitment_block }) => {
+            Box::pin(palw_position::auction_status(ctx, order, round, commitment_block))
+        }
         Command::Palw(PalwCmd::PositionLimit {key,model,side,period,lots,tick,max_fee_sompi,expires_ms,nonce,deadline,yes})=>{
             let side=kaspa_consensus_core::palw_state_v2::moe3_order::Side::Limit{
                 buy:side=="buy",period,tick,lots,max_fee:max_fee_sompi,expires_ms,nonce};
