@@ -1250,7 +1250,20 @@ async fn prepare_online_request(
     path: &Path, header: &kaspa_rpc_core::RpcHeader, mut request: Request,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     request.online = true;
-    request.close_block.resolve_online(client, state).await?;
+    match &mut request.operation {
+        Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
+        | Operation::Final { original_block, .. } => {
+            // Both bodies are bound to this selected snapshot. Limit concurrency
+            // to these two reads and preserve close-first validation errors.
+            let (close, original) = tokio::join!(
+                request.close_block.resolve_online(client, state),
+                original_block.resolve_online(client, state),
+            );
+            close?;
+            original?;
+        }
+        _ => request.close_block.resolve_online(client, state).await?,
+    }
     if let Operation::Mine { supplier: Some(offer), .. } | Operation::Original { supplier: Some(offer), .. } = &mut request.operation {
         let close = request.close_block.open(state)?;
         let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("missing selected EXEC close")?;
@@ -1262,12 +1275,8 @@ async fn prepare_online_request(
         }
         request.close_block = SourceBody::Loaded(Box::new(close));
     }
-    match &mut request.operation {
-        Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
-        | Operation::Final { original_block, .. } | Operation::Award { original_block, .. } => {
-            original_block.resolve_online(client, state).await?;
-        }
-        _ => {}
+    if let Operation::Award { original_block, .. } = &mut request.operation {
+        original_block.resolve_online(client, state).await?;
     }
     let tip_body = if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }
         | Operation::Award { source_block: None, .. }) {

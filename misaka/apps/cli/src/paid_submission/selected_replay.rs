@@ -127,6 +127,36 @@ fn revisit_after_pin(waiting: bool, pending: impl FnOnce() -> Result<bool, CliEr
     Ok(waiting && !pending()?)
 }
 
+// The transport has exhausted its own short retries. Reopen the complete
+// selected review, never the send alone. A moving tip always takes priority.
+#[derive(Default)]
+struct SignedRetry {
+    tip: Option<Hash64>,
+    attempts: usize,
+    due: Option<std::time::Instant>,
+}
+
+impl SignedRetry {
+    fn schedule(&mut self, tip: Hash64, code: i32, now: std::time::Instant) -> bool {
+        if !matches!(code, crate::exit::PAID_SUBMISSION_UNCONFIRMED | crate::exit::CONNECTION) {
+            return false;
+        }
+        if self.tip != Some(tip) {
+            self.tip = Some(tip);
+            self.attempts = 0;
+        }
+        // After the bounded same-tip budget, keep watching for a new branch
+        // or child. Never manufacture another signature or extend the grant.
+        self.due = [2, 5, 15].get(self.attempts).map(|&s| now + Duration::from_secs(s));
+        self.attempts = self.attempts.saturating_add(1);
+        true
+    }
+
+    fn take_due(&mut self, tip: Hash64, now: std::time::Instant) -> bool {
+        self.due.take_if(|due| self.tip == Some(tip) && now >= *due).is_some()
+    }
+}
+
 pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::Selector,
     auth: AssignmentClaimAuthorization, output: &Path, until: u64) -> CliResult {
     let slot = auth.slot;
@@ -143,6 +173,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
     let mut inspected_duty = None;
     let mut last_tip = None;
     let mut waiting_for_pin = false;
+    let mut retry = SignedRetry::default();
     loop {
         let tip = match worker_sink(&node).await {
             Ok(tip) => tip,
@@ -160,13 +191,16 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
         };
         if last_tip == Some(tip) {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            if revisit_after_pin(waiting_for_pin, || selector.waiting_for_miner(node.params.genesis.hash))? {
+            if revisit_after_pin(waiting_for_pin, || selector.waiting_for_miner(node.params.genesis.hash))?
+                || (saved.is_some() && retry.take_due(tip, std::time::Instant::now()))
+            {
                 // Re-fetch the tip and its authenticated carriage, including
-                // the original watch deadline, before acting on the new pin.
+                // the original watch deadline, before acting on a new pin or retrying.
                 last_tip = None;
             }
             continue;
         }
+        retry.due = None;
         let (view, head) = selected_carriage(&node, tip).await?;
         last_tip = Some(tip);
         if head.daa_score >= until {
@@ -309,7 +343,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             continue;
         }
         let Some(actor) = auth.actor else {
-            if follow_final(ctx, &node, &view, &head, &auth, claim, close, intake.original_block, &draw, output, &mut saved).await? {
+            if follow_final(ctx, &node, &view, &head, &auth, claim, close, intake.original_block, &draw, output, &mut saved, &mut retry).await? {
                 return Ok(());
             }
             continue;
@@ -409,6 +443,10 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                     continue;
                 }
                 if let Err(e) = submit_selected_claim(ctx, stage, tip, view.parent).await {
+                    if retry.schedule(tip, e.code, std::time::Instant::now()) {
+                        eprintln!("G14 awaiting selected reconciliation: {}", e.msg);
+                        continue;
+                    }
                     if worker_sink(&node).await? != tip {
                         continue;
                     }
@@ -441,6 +479,7 @@ async fn follow_final(
     draw: &kaspa_consensus_core::palw_tb1::panel_reply_carrier::PanelReplayDuty,
     output: &Path,
     saved: &mut Option<SignedStage>,
+    retry: &mut SignedRetry,
 ) -> Result<bool, CliError> {
     let state = &view.state;
     let approval = state.qf1_panel_approval_block(claim);
@@ -504,6 +543,10 @@ async fn follow_final(
         return Err(error("signed Final reservation expired"));
     }
     if let Err(e) = submit_selected_claim(ctx, stage, head.hash, view.parent).await {
+        if retry.schedule(head.hash, e.code, std::time::Instant::now()) {
+            eprintln!("Final awaiting selected reconciliation: {}", e.msg);
+            return Ok(false);
+        }
         if worker_sink(node).await? == head.hash {
             return Err(e);
         }
@@ -514,6 +557,27 @@ async fn follow_final(
 #[cfg(test)]
 mod short_close_tests {
     use super::*;
+
+    #[test]
+    fn signed_reconciliation_is_bounded_and_requires_transport_uncertainty() {
+        let mut retry = SignedRetry::default();
+        let now = std::time::Instant::now();
+        let tip = Hash64::from_u64_word(1);
+        let other = Hash64::from_u64_word(2);
+        assert!(!retry.schedule(tip, crate::exit::NOT_READY, now));
+        for seconds in [2, 5, 15] {
+            let due = now + Duration::from_secs(seconds);
+            assert!(retry.schedule(tip, crate::exit::PAID_SUBMISSION_UNCONFIRMED, now));
+            assert!(!retry.take_due(other, due));
+            assert!(!retry.take_due(tip, now));
+            assert!(retry.take_due(tip, due));
+            assert!(!retry.take_due(tip, due));
+        }
+        assert!(retry.schedule(tip, crate::exit::CONNECTION, now));
+        assert!(!retry.take_due(tip, now + Duration::from_secs(60)));
+        assert!(retry.schedule(other, crate::exit::CONNECTION, now));
+        assert!(retry.take_due(other, now + Duration::from_secs(2)));
+    }
 
     #[test]
     fn same_tip_reopens_only_the_unsigned_predecessor_wait() {
