@@ -267,6 +267,12 @@ impl Authority {
         retain_once(root, &format!("fast-cycle-action-{}-{}", self.id, self.actions.len()), &borsh::to_vec(&row)?)?;
         self.add(row)
     }
+    // Existence alone never permits signing. A recovery reader still has
+    // to match check_job_reservation against the complete frozen message.
+    pub(super) fn has_job_action(&self, template: Hash64, ordinal: u64) -> io::Result<bool> {
+        let id = digest(&borsh::to_vec(&(b"cycle-job-offer".as_slice(), template, ordinal))?);
+        Ok(self.actions.contains_key(&id))
+    }
     pub(super) fn check_job_reservation(&self,template:Hash64,ordinal:u64,sequence:u64,message:&[u8])->io::Result<()> {
         if !(self.terms.first_sequence..self.terms.end_sequence_exclusive).contains(&sequence) {
             return Err(bad("retained Job leaves original sequence authority"));
@@ -324,7 +330,10 @@ mod purpose_tests{
         let mut a=Authority{terms,id:h(9),rounds:Vec::new(),review_rounds:Vec::new(),review_purposes:Vec::new(),
             actions:BTreeMap::new(),signed_bytes:0,private_bytes:0};
         let template=h(40);let message=b"exact frozen source, nonce, economics and candidate snapshot";
+        assert!(!a.has_job_action(template, 0).unwrap());
         a.job(root.path(),5,template,0,1,message).unwrap();
+        assert!(a.has_job_action(template, 0).unwrap());
+        assert!(!a.has_job_action(template, 1).unwrap());
         let row_name=root.path().join(format!("fast-cycle-action-{}-0",a.id));let raw=std::fs::read(&row_name).unwrap();
         let keys:[ml_dsa_87::MLDSA87KeyPair;3]=std::array::from_fn(|i|ml_dsa_87::generate_key_pair([30+i as u8;32]));
         let domains:[&[u8];3]=[b"test-reserved-owner",b"test-reserved-reward",b"test-reserved-payer"];
