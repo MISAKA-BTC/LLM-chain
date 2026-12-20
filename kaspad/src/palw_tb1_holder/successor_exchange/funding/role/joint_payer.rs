@@ -34,6 +34,27 @@ pub(super) fn scheduled(
     parent_blue.checked_sub(exec_ready.max(panel_ready)).is_some_and(|elapsed| seat == (elapsed % 4) as usize)
 }
 
+/// A new isolated continuation fixes one sponsor for the entire
+/// assignment. A missing ACK, lost mempool entry or Blue jump never grants
+/// another seat the right to issue a different payment. Legacy plans above
+/// retain their original publication contract.
+pub(super) fn continued(packet: &str, epoch: u64, seat: usize) -> bool {
+    if packet.starts_with("ready-packet-") || packet.starts_with("vss-") {
+        return seat < 4;
+    }
+    let stage = match packet {
+        "joint-ready.packet" | "role-freeze.packet" => 0,
+        "epoch-start.packet" => 1,
+        _ if packet.starts_with("freeze-certificate-") => 1,
+        _ if packet.starts_with("release-batch-") => 2,
+        _ if packet.starts_with("certificate-reference-") => 3,
+        // The other singleton in the authenticated candidate list is
+        // the predecessor certificate, named by the parent authority.
+        _ => 2,
+    };
+    role_sponsor(epoch, stage, seat)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,5 +110,27 @@ mod tests {
                 assert!(scheduled(true, name, i, 626, 626, 466, 1));
             }
         }
+    }
+    #[test]
+    fn continuation_has_one_sponsor_even_past_generation_six() {
+        for epoch in (1..=512).chain([u64::MAX]) {
+            for name in [
+                "joint-ready.packet",
+                "epoch-start.packet",
+                "role-freeze.packet",
+                "freeze-certificate-r.packet",
+                "release-batch-r.packet",
+                "certificate-reference-r.packet",
+                "parent.packet",
+            ] {
+                let seats: Vec<_> = (0..4).filter(|&i| continued(name, epoch, i)).collect();
+                assert_eq!(seats.len(), 1);
+                if name == "joint-ready.packet" {
+                    assert_eq!(seats[0], ((epoch - 1) % 4) as usize);
+                }
+            }
+            assert!((0..4).all(|i| continued("ready-packet-r-0-1", epoch, i)));
+        }
+        assert!(!(0..4).any(|i| continued("joint-ready.packet", 0, i)));
     }
 }

@@ -207,6 +207,9 @@ impl Fees {
         }
         let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&custody.join("ready-fee.seed"))?);
         let policy = autonomy_policy::Policy::open(journal, genesis, plan_id, &payer.verification_key)?;
+        if policy.as_ref().is_some_and(|p| p.has_continuation() && (!split_role || !p.supports_three_lanes())) {
+            return Err(invalid("TB1 continuation requires the isolated split fee token"));
+        }
         if split_role && !policy.as_ref().is_some_and(|p| p.has_split_sources()) {
             return Err(invalid("split ROLE requires contiguous outputs of one payer transaction and change authority"));
         }
@@ -1040,7 +1043,13 @@ impl Exchange {
 
     // Dispatch is throttled by complete transaction bytes across all ROLE
     // scopes. Restarting or selecting another scope cannot reset this budget.
-    pub(in crate::palw_tb1_holder) fn reserve_funded_send(&self, tx: &Transaction, now_ms: u64) -> io::Result<SendPermit> {
+    pub(in crate::palw_tb1_holder) fn reserve_funded_send(&self, tx: &Transaction, now_ms: u64, daa: u64) -> io::Result<SendPermit> {
+        let additional = self.additional_successor.as_ref().and_then(|s| s.active.as_ref()).map(|(_, fees)| fees);
+        for fees in self.fees.iter().chain(additional) {
+            if let Some(policy) = &fees.policy {
+                policy.check_role_send(&fees.journal, tx, daa)?;
+            }
+        }
         action_journal::reserve_send(&self.root, tx, now_ms)
     }
 

@@ -33,6 +33,17 @@ fn decode_signed(bytes: &[u8], prepared: &PreparedFeeCarrier) -> io::Result<Tran
     Ok(tx)
 }
 
+/// Reconnect and ordinary publication both require the exact payment
+/// originally signed by this scope. A transaction ID alone omits witnesses.
+pub(super) fn require_original(root: &Path, action: Hash64, binding: Hash64, tx: &Transaction) -> io::Result<()> {
+    let intent = bounded_packet(&root.join(format!("funded-action-{action}.intent")), 64)?;
+    let original = bounded_packet(&root.join(format!("funded-action-{action}.signed")), MAX_SIGNED_BYTES)?;
+    if intent.as_deref() != Some(binding.as_byte_slice()) || original.as_deref() != Some(signed_record(tx)?.as_slice()) {
+        return Err(uncertain("TB1 resend differs from the original signed payment or intent"));
+    }
+    Ok(())
+}
+
 /// Re-carry only the exact signed member of the original group. Recovery
 /// cannot create intents, migrate legacy outboxes, reserve sources or sign.
 pub(in crate::palw_tb1_holder) fn restore_group_member(
@@ -248,6 +259,12 @@ mod tests {
         let (key, prepared) = fixture();
         let action = Hash64::from_u64_word(1);
         let first = sign_once(dir.path(), action, b"original", "old.borsh", false, &prepared, &key, || Ok(())).unwrap();
+        let binding = Hash64::from_bytes(digest(b"original"));
+        require_original(dir.path(), action, binding, &first).unwrap();
+        assert!(require_original(dir.path(), action, Hash64::default(), &first).is_err());
+        let mut changed = first.clone();
+        changed.inputs[0].signature_script[0] ^= 1;
+        assert!(require_original(dir.path(), action, binding, &changed).is_err());
         let checked = std::cell::Cell::new(false);
         let second = sign_once(dir.path(), action, b"original", "old.borsh", true, &prepared, &key, || {
             checked.set(true);
