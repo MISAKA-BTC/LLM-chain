@@ -303,5 +303,162 @@
       5
     ],
     "synthetic": true
-  }
+  },
+  "isolatedLedger": {
+    "genesis": "677752e5a6336000c1e1b58f0f543c3e21336ab170d143f8947a915933ba576e0fcc003d50fdba1ec1b91bee1005520817b66859c9ed90606a0c1a2e2c0a8ca7",
+    "point": {
+      "sink": "3181ab01d9e005fd231becc4caebca439fba87f40dd858081df3275f6cf217346f0778af9a91307ca1c3bf46aa40b7fedc51df2e17ac838f9454ef98b12417a3",
+      "daa": 45,
+      "blue": 92,
+      "virtual": 46,
+      "timestamp": 1797785399158,
+      "parentRoot": "73f956b06dc61bd3cdc00b2684a1c319d77fa8101134a2b8b95030bef87d08927bdc2e5e3c2730fe5a0275b6439e4ab0ff4a46a7f6cd06b3c208f24897e88d24",
+      "parent": "6dbaa9fdc288137ad04ffb5cb08da72c1ea809fa281d8f78537780c3c870fbd2fb96f3859172611ff88cde2fdd4a79c915905045e7a2e4748bf42a6a853e4c4d"
+    },
+    "indexCount": 81,
+    "totals": {
+      "payments": 4,
+      "feesSompi": {
+        "split-3": 1000000,
+        "split-2": 1000000,
+        "split-1": 1000000,
+        "split-0": 1000000
+      },
+      "totalSompi": 999999999996000000,
+      "workerCoinbaseSompi": {
+        "split-0": 900000,
+        "split-1": 900000,
+        "split-2": 900000,
+        "split-3": 900000
+      },
+      "indexedSompi": 999999999999600000
+    },
+    "agreements": 4,
+    "configurationFiles": 24,
+    "verifiedDutyMandates": 4,
+    "verifiedPayerMandates": 4,
+    "transactions": {
+      "split-0": {
+        "transactionId": "eed3ab3d45cf64474f4c86eb340ae8f2b39a77d03174354a8787c6eefcb630ff46655942ab15f805e63e400f1dc2b2b1e8dfa96d056017a276f466f16beee832",
+        "inclusionBlock": "465031e3dab703cee00d0c50f9fba019e078242f3e09dfa186fd7f295de0f61b8a2a22587d114ed813a0f284adff2993273b1d8056cc6055b43464be416f7938",
+        "acceptingDaa": 42,
+        "rewardAcceptingDaa": 43
+      },
+      "split-1": {
+        "transactionId": "7a3c24a027c295676b864e345b757878fbc8e370f5a85fdbef78d51a32a5c85f53b8d6a0e375e845671b42fd4f441b9b2f6df8f4e42b52f58384288d0f2f8ab8",
+        "inclusionBlock": "fafba0d914c8d6be1c350ba0944af1bdb213effcab64cc3b7059e925da09e1d9b1af7634d58f446a562b87edac992994022a8f6d90f4b3beea09a509393f91b7",
+        "acceptingDaa": 43,
+        "rewardAcceptingDaa": 44
+      },
+      "split-2": {
+        "transactionId": "d8853a1aca727dee71221712901fd6dc3607f29ec1e95776e854430f838f5812f93877ddbc6a51a53ae6762fb9438c2f76d2e920bbba59323bb087203e5af1fd",
+        "inclusionBlock": "dfbfa0e3c2cfa7e3aedfb96f750bf398f3362e64e8430d3d39a59a103d74684fb7ef709a0ca82fe82de28bf17252beb1503e2f08620452609b8b667523693284",
+        "acceptingDaa": 44,
+        "rewardAcceptingDaa": 45
+      },
+      "split-3": {
+        "transactionId": "3b88e12118f2f50829d57a281d2a1751ea6542bb6b4920a20af08155567f4c806540800c28d5858cea7417ab3c54ed7b2eb7611942b6e2a5c8845f439134e4db",
+        "inclusionBlock": "6dbaa9fdc288137ad04ffb5cb08da72c1ea809fa281d8f78537780c3c870fbd2fb96f3859172611ff88cde2fdd4a79c915905045e7a2e4748bf42a6a853e4c4d",
+        "acceptingDaa": 45,
+        "rewardAcceptingDaa": 46
+      }
+    },
+    "accountingFix": "1f75734242",
+    "regression": 195,
+    "restartedAfterFirst": true,
+    "unattended": false,
+    "verifiedSha256": "f462a32c5d77099eec1cfbe7510134800c7fa0b12e73a863a5b9dfbc26d8e295",
+    "holderListeners": 4,
+    "feeOutputsCheckedPerPeer": 69,
+    "preflight": {
+      "matchingPeers": 4,
+      "observerSessionsSha256": "612b8c864be9eb76198f3f7ad3f980424ade568d7ffe5dfcf8cd283d171de0f5",
+      "selected": "3181ab01d9e005fd231becc4caebca439fba87f40dd858081df3275f6cf217346f0778af9a91307ca1c3bf46aa40b7fedc51df2e17ac838f9454ef98b12417a3",
+      "virtualParents": [
+        "3181ab01d9e005fd231becc4caebca439fba87f40dd858081df3275f6cf217346f0778af9a91307ca1c3bf46aa40b7fedc51df2e17ac838f9454ef98b12417a3"
+      ],
+      "virtualDaa": 46,
+      "daa": 45,
+      "blue": 92,
+      "allocation": {
+        "payments": 4,
+        "feesSompi": {
+          "split-2": 1000000,
+          "split-3": 1000000,
+          "split-0": 1000000,
+          "split-1": 1000000
+        },
+        "totalSompi": 999999999996000000,
+        "workerCoinbaseSompi": {
+          "split-0": 900000,
+          "split-1": 900000,
+          "split-2": 900000,
+          "split-3": 900000
+        },
+        "indexedSompi": 999999999999600000
+      },
+      "preparation": "absent",
+      "recovery": "absent",
+      "signingAuthorized": false,
+      "submitted": false
+    }
+  },
+  "additionalCompressed": [
+    {
+      "name": "kaspa_consensus-46e86ad3be373774",
+      "meta": ".fingerprint/kaspa-consensus-46e86ad3be373774/test-lib-kaspa_consensus.json",
+      "sourceBytes": 461138816,
+      "storedBytes": 155064504,
+      "mode": "0o700",
+      "sha256": "0a3b786a27e22eeae6177eebf2d4f99d3bc254b82f6ba35366f6b2a36333ab13",
+      "before": 13749698560,
+      "after": 13743976448
+    },
+    {
+      "name": "misaka_palw_remote-55144e6ce32ed5b1",
+      "meta": ".fingerprint/misaka-palw-remote-55144e6ce32ed5b1/test-lib-misaka_palw_remote.json",
+      "sourceBytes": 127371888,
+      "storedBytes": 44877937,
+      "mode": "0o700",
+      "sha256": "6f61dce9f004edd50a9a4c5ffc85196223db9486f72ca88178fe13ed98f28460",
+      "before": 13743964160,
+      "after": 13826347008
+    },
+    {
+      "name": "kaspa_p2p_flows-7415b9cb9c6e5456",
+      "meta": ".fingerprint/kaspa-p2p-flows-7415b9cb9c6e5456/test-lib-kaspa_p2p_flows.json",
+      "sourceBytes": 203927616,
+      "storedBytes": 61565907,
+      "mode": "0o700",
+      "sha256": "75cd63074b3d6668c9c98145bdc691589d487f26d82462d03b4112502d60717a",
+      "before": 13826342912,
+      "after": 13764329472
+    },
+    {
+      "name": "kaspa_consensus_core-1e82c51d5e467e3e",
+      "meta": ".fingerprint/kaspa-consensus-core-1e82c51d5e467e3e/test-lib-kaspa_consensus_core.json",
+      "sourceBytes": 197872224,
+      "storedBytes": 73968245,
+      "mode": "0o700",
+      "sha256": "5424c5d58448d0684f8f466fc470327e78b5160d88670a6f8945b6c8b498a5c8",
+      "before": 13764325376,
+      "after": 13756878848
+    },
+    {
+      "before": 13755645952,
+      "after": 14184157184,
+      "source": "libkaspa_consensus_core-4b8dae172e3794ba.rlib",
+      "raw": 580396808,
+      "compressed": 151722863,
+      "sha256": "d62719e376e23783fdfad169de4770da6293d8bec9db5cb94f8ccb5d00621025"
+    },
+    {
+      "before": 14184181760,
+      "after": 14293635072,
+      "source": "libkaspa_consensus_core-4b8dae172e3794ba.rmeta",
+      "raw": 193937618,
+      "compressed": 67697239,
+      "sha256": "0106ab47449671a4cee872efab21c81fe06206aaf3d5878c3466eb5226f0bcd7"
+    }
+  ]
 }
