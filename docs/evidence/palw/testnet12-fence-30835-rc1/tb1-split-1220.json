@@ -1,0 +1,307 @@
+{
+  "profile": "MSKPDV02 / devnet-1 / macOS / EVM / private-integration-clock",
+  "scope": "private diagnostic only",
+  "previousLedger": {
+    "blue": 741,
+    "virtualDaa": 370,
+    "individualUpper": [
+      526,
+      0,
+      0,
+      0
+    ],
+    "bound": 3,
+    "required": 9,
+    "modified": false
+  },
+  "isolatedWorker": {
+    "commit": "59d9d644a8caa7fb74a35c560b8971d7afa0d8f3",
+    "tree": "82f793adb1da50115622697c66f72fb6f4c565d1",
+    "lockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+    "toolchain": "rustc 1.93.0 (254b59607 2026-01-19)",
+    "args": [
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "check",
+      "--locked",
+      "--offline",
+      "--timings",
+      "-j2",
+      "-p",
+      "kaspad",
+      "-p",
+      "misaka-palw-remote",
+      "--lib",
+      "--tests",
+      "--features",
+      "kaspad/evm,kaspad/private-integration-clock"
+    ],
+    "logSha256": "89a0fc929c5144780f7e7d79082d46e49eb90b993c7035add46be73fb4af5412",
+    "minFreeBytes": 13872037888,
+    "elapsedSampleSec": 154,
+    "exit": 0
+  },
+  "splitAccounting": "ef24082aa82d2a48722593f19c20eab111e52138",
+  "offlineStager": {
+    "commit": "49d1f4b592486a4523a46ec7e0eb2cc55db82a82",
+    "tree": "0903e98bbff71f5f448ee1e82d1a225ebb422e39",
+    "lockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+    "toolchain": "rustc 1.93.0 (254b59607 2026-01-19)",
+    "args": [
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "check",
+      "--locked",
+      "--offline",
+      "--timings",
+      "-j2",
+      "-p",
+      "kaspad",
+      "-p",
+      "misaka-palw-remote",
+      "--example",
+      "tb1-isolated-split",
+      "--features",
+      "kaspad/evm,kaspad/private-integration-clock"
+    ],
+    "logSha256": "85a8123a4304cc5dad7d7faf4b1c8dfff6bf0658c4ad119dc7d9006b984e2166",
+    "minFreeBytes": 14171287552,
+    "elapsedSampleSec": 147,
+    "exit": 0
+  },
+  "operations": {
+    "tests": 195,
+    "source": "38c16241bc8aa304a9717386fa3c840f1273ba18",
+    "logSha256": "4a405f8be7a753cff73419b3d625ef7d155cfe8ba63559abdc72d15a6664a546"
+  },
+  "standalone": {
+    "extractedRustTests": 20,
+    "pythonPolicyAndNativePlan": 1,
+    "nativeSplitMass": 1,
+    "stagerJournal": 1,
+    "fullCargoSuite": false,
+    "logs": [
+      "3324654ad30b2810352d49e9cd1a433b2f805f716f20becf372ffa7615160332",
+      "b0b76574ca3afd92a6aaa2f52f84e560b541f66dfb20308af1a8cdf3add3c437"
+    ]
+  },
+  "simulated": {
+    "sharedSelected": 1,
+    "sharedUnselected": 3,
+    "readyUpper": 12,
+    "oneSeatRolledBack": 9,
+    "twoSeatsRolledBack": 6,
+    "required": 9,
+    "scope": "synthetic closed journals, three roots per seat",
+    "successfulGenerationsClaimed": 0
+  },
+  "nativeFixture": {
+    "feeSompi": 1000000,
+    "fanout": [
+      3,
+      8,
+      12,
+      16,
+      18
+    ],
+    "storageMass": [
+      3200,
+      25200,
+      57200,
+      102000,
+      129200
+    ],
+    "maxMass": [
+      30660,
+      32400,
+      57200,
+      102000,
+      129200
+    ],
+    "chosen": 16,
+    "eachSompi": 624937500
+  },
+  "compressedIntermediates": [
+    {
+      "name": "kaspad_lib-ff474e5d25eaf154",
+      "meta": ".fingerprint/kaspad-ff474e5d25eaf154/test-lib-kaspad_lib.json",
+      "sourceBytes": 460488816,
+      "storedBytes": 147432523,
+      "mode": "0o700",
+      "sha256": "a6dea4330cc70af6914c0a3a907523a40a6651c36009c856f5571688c080d65c",
+      "before": 13969698816,
+      "after": 14204026880
+    },
+    {
+      "name": "kaspa_consensus_core-03cba9aa00147289",
+      "meta": ".fingerprint/kaspa-consensus-core-03cba9aa00147289/test-lib-kaspa_consensus_core.json",
+      "sourceBytes": 388148704,
+      "storedBytes": 116840469,
+      "mode": "0o700",
+      "sha256": "3589a5fb752fe5f211130164e1b8567afa10572a3efed7c3484ac44b4e390bd9",
+      "before": 14204010496,
+      "after": 14411534336
+    },
+    {
+      "name": "misaka_palw_remote-723f9b7a5dcab782",
+      "meta": ".fingerprint/misaka-palw-remote-723f9b7a5dcab782/test-lib-misaka_palw_remote.json",
+      "sourceBytes": 205863184,
+      "storedBytes": 64770634,
+      "mode": "0o700",
+      "sha256": "3ccb54cb3d360105d74b73120fc5e62f453f59dc41d4d0eed48b73583d4512e5",
+      "before": 14411538432,
+      "after": 14552031232
+    },
+    {
+      "name": "kaspa_consensus_core-962265814ffff550",
+      "meta": ".fingerprint/kaspa-consensus-core-962265814ffff550/test-lib-kaspa_consensus_core.json",
+      "sourceBytes": 200208896,
+      "storedBytes": 74624321,
+      "mode": "0o700",
+      "sha256": "ed6b631f70743ef0e76555e50a1391a50ef1540dcfb05bd959a9b69f9650c8da",
+      "before": 14552043520,
+      "after": 14583439360
+    },
+    {
+      "name": "libkaspa_consensus_core-88940b00c8ea94d8.rmeta",
+      "meta": ".fingerprint/kaspa-consensus-core-88940b00c8ea94d8/lib-kaspa_consensus_core.json",
+      "sourceBytes": 116636994,
+      "storedBytes": 35306180,
+      "mode": "0o600",
+      "sha256": "a6d05497aa494cd10619ce8a4d58b4043970ad361baf2b7bb72e17947e590ca3",
+      "before": 14583435264,
+      "after": 14664699904
+    },
+    {
+      "name": "libkaspa_consensus_core-2d823435674b83ca.rmeta",
+      "meta": ".fingerprint/kaspa-consensus-core-2d823435674b83ca/lib-kaspa_consensus_core.json",
+      "sourceBytes": 116620307,
+      "storedBytes": 35279703,
+      "mode": "0o600",
+      "sha256": "6b33bc007a1758f01e61ed5dc8c16404886cf9cc6a02f54f7db25c40214b96c7",
+      "before": 14664699904,
+      "after": 14721466368
+    },
+    {
+      "name": "libkaspa_consensus_core-39309137a432de86.rmeta",
+      "meta": ".fingerprint/kaspa-consensus-core-39309137a432de86/lib-kaspa_consensus_core.json",
+      "sourceBytes": 116203016,
+      "storedBytes": 35172314,
+      "mode": "0o600",
+      "sha256": "743ade1160b1ba34cf11b3f3c04cecddd63934d4cee2fafc7700256c7f00a57c",
+      "before": 14721466368,
+      "after": 14743986176
+    },
+    {
+      "name": "libkaspa_consensus_core-5d214544f6811089.rmeta",
+      "meta": ".fingerprint/kaspa-consensus-core-5d214544f6811089/lib-kaspa_consensus_core.json",
+      "sourceBytes": 116202243,
+      "storedBytes": 35175918,
+      "mode": "0o600",
+      "sha256": "114fb941e80bb54bf19e487cad3efa7cc98370d1ca65f253db06d6680a754fad",
+      "before": 14743998464,
+      "after": 14790049792
+    }
+  ],
+  "freshPrivateManifestSha256": "1585090c34230b9f255e592c8e79f42f5aaad4a193fdd340dd17308e8c86cc12",
+  "public": {
+    "signed": false,
+    "submitted": false,
+    "recovered": false,
+    "activated": false,
+    "deployed": false
+  },
+  "fourGenerationsVerified": false,
+  "candidate": {
+    "build": {
+      "commit": "38c16241bc8aa304a9717386fa3c840f1273ba18",
+      "tree": "99aa677cd3445dfd2ff014a0810bf26859bb5ee0",
+      "lockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+      "toolchain": "rustc 1.93.0 (254b59607 2026-01-19)",
+      "args": [
+        "--config",
+        "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+        "--config",
+        "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+        "build",
+        "--locked",
+        "--offline",
+        "--timings",
+        "-j2",
+        "-p",
+        "kaspad",
+        "-p",
+        "misaka-cli",
+        "-p",
+        "misaka-palw-remote",
+        "-p",
+        "kaspa-consensus-core",
+        "--bin",
+        "misaka-rfc12-private-node",
+        "--bin",
+        "misaka",
+        "--example",
+        "tb1-isolated-split",
+        "--example",
+        "verify-paid-devnet",
+        "--features",
+        "kaspad/evm,kaspad/private-integration-clock,misaka-cli/paid-devnet"
+      ],
+      "logSha256": "5de007d416be972cc91738e288112c79641008789358cef8c24d023133ac56e7",
+      "minFreeBytes": 14000984064,
+      "elapsedSampleSec": 944,
+      "exit": 0
+    },
+    "artifacts": {
+      "misaka-rfc12-private-node": {
+        "size": 473701376,
+        "sha256": "52aa5aca22721db08df6bdd06a85a3a592dcb59932edfcae3546e9555b33ce7b",
+        "embedded": true
+      },
+      "misaka": {
+        "size": 257389920,
+        "sha256": "adda7bc637ee2f3b14cec4b5337375ddc178a406fb7067690227d52d2c2b72ee",
+        "embedded": true
+      },
+      "tb1-isolated-split": {
+        "size": 3381920,
+        "sha256": "133e204b470dcf9c59071384cee3e0cd363fc8c70f42043ed9b3263d7f9734c6",
+        "embedded": false
+      },
+      "verify-paid-devnet": {
+        "size": 84499312,
+        "sha256": "594da46fcd3b6762a45c6bfad117ac0b10ca5a3a329c45f6fa56dea5fbb28d43",
+        "embedded": false
+      }
+    },
+    "headGuardPassed": false,
+    "postBuildHead": "dc61764c97",
+    "sourceDiff": "docs/*.md only; node and CLI embedded pin verified separately",
+    "releaseQualified": false
+  },
+  "splitPreview": {
+    "commit": "f29ecb484a",
+    "tests": 195,
+    "batches": [
+      64,
+      5
+    ],
+    "synthetic": true
+  }
+}
