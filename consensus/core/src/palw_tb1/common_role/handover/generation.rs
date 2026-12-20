@@ -333,6 +333,41 @@ mod tests {
     }
 
     #[test]
+    fn unsigned_316_schedule_fits_native_vss_and_six_successor_plans() {
+        // Unsigned calendar fixture only. No selected result or public G1 authority is assumed.
+        let params = crate::config::params::palw_t12_shipped_params();
+        let policy = crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY;
+        let initial = [[135, 189, 206, 224, 240, 269], [36, 85, 101, 119, 135, 286], [287, 341, 358, 375, 391, 564]];
+        let rule = Rules {
+            blue_after_result: [[172, 224, 244, 262, 278, 331], [71, 120, 139, 155, 172, 347], [350, 404, 422, 438, 454, 625]],
+            daa_after_start: [[136, 143], [144, 152], [284, 316]],
+            max_shift: MAX_SHIFT,
+            ..rules()
+        };
+        assert!(policy.fits_generation_vss(&params, &initial));
+        assert!(policy.fits_generation_vss(&params, &rule.blue_after_result));
+        let mut current = CommonRoleTerms {
+            next_schedule: rule.id(),
+            service_until_exclusive: 916,
+            evidence_until_exclusive: 956,
+            ..terms()
+        };
+        for generation in 0..6 {
+            assert!(rule.fits(&current));
+            let next = next_terms(&current).unwrap();
+            for shift in 0..=rule.max_shift {
+                let opening = rule.candidate(&current, policies(), 150_000 + generation * 632, shift).unwrap();
+                let handover = plan(&opening, &current, &seats()).unwrap();
+                assert_eq!(handover.rounds[2].freeze_policy, next.policy_root());
+                assert_eq!(handover.rounds[2].deadline_exclusive_daa, next.service_from_daa);
+            }
+            current = next;
+        }
+        assert_eq!(current.service_from_daa, 600 + 6 * 316);
+        assert_eq!(current.evidence_until_exclusive, 956 + 6 * 316);
+    }
+
+    #[test]
     fn operations_and_consensus_use_identical_rules_and_storage() {
         let rule = Rules {
             prior_params: Hash::from_bytes([1; 32]),
