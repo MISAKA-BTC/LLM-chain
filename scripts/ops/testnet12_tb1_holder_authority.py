@@ -80,11 +80,17 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
             and payer["network"] == network_domain(tb.GENESIS) and payer["gc2_profile"] is payer["fast_final_profile"] is None
             and duty["initial_assignment"] == trial["dutyAssignment"] and duty["initial_authority"] == trial["keyBoundAssignment"],
             "different public lineage")
-    require(duty["maximum_successor_generations"] >= 3 and duty["maximum_bindings"] >= 3
+    # Six handovers include preparing the seventh assignment. Its full
+    # liability must fit even when the observation ends after generation six.
+    # This admission floor does not extend or reset a finite authority.
+    service_end, evidence_end = candidate.service_horizon(trial["validFromDaa"], 7)
+    require((trial.get("generationSevenServiceEnd"), trial.get("generationSevenEvidenceEnd"))
+            == (service_end, evidence_end), "missing or inconsistent seventh generation horizon")
+    require(duty["maximum_successor_generations"] >= 6 and duty["maximum_bindings"] >= 6
             and duty["maximum_role_exposure_sompi"] >= trial["exposureSompi"]
-            and duty["maximum_service_until_daa"] >= trial["generationFourServiceEnd"]
-            and duty["maximum_evidence_until_daa"] >= trial["generationFourEvidenceEnd"],
-            "duty mandate does not cover four generations")
+            and duty["maximum_service_until_daa"] >= service_end
+            and duty["maximum_evidence_until_daa"] >= evidence_end,
+            "duty mandate does not cover seventh generation preparation")
     start = max(duty["not_before_daa"], payer["not_before_daa"])
     end = min(duty["expires_daa"], payer["expires_daa"])
     require(start <= tb.uint(daa) < end and payer["fee_plan"] == views["common-fees"]["authorityId"]
@@ -96,9 +102,10 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
     sources = [point(s) for s in payer["authorized_sources"]]
     require(sources and len(sources) == len(set(sources)) and not excluded.intersection(sources),
             "invalid payer inputs or initial funding overlap")
-    require(start <= trial["validFromDaa"] and end >= trial["generationFourServiceEnd"],
+    require(start <= trial["validFromDaa"] and end >= service_end,
             "payer and duty do not cover the proposed run")
-    return dict(admissionFrom=start, admissionUntilExclusive=end, bond=bond, authorizedSources=sources,
+    return dict(reviewedSuccessors=6, serviceUntilExclusive=service_end, evidenceUntilExclusive=evidence_end,
+                admissionFrom=start, admissionUntilExclusive=end, bond=bond, authorizedSources=sources,
                 maximumFeePerAction=min(payer["maximum_fee_per_action_sompi"], fees["maximum_fee_sompi"]),
                 archiveLivePayloadBytes=archive["maximum_live_claims"]*archive["maximum_payload_bytes_per_claim"],
                 signingAuthorized=False, paymentAuthorized=False, nativeAdmissionConfirmed=False, submitted=False)
@@ -138,7 +145,7 @@ def main():
     tb.fields(trial, "activation anchor blue daa initial successor windows")
     require(tb.uint(trial["activation"]) > stage["activation_daa"], "requires independent Fence")
     indexed = document(raw)["palw_common_duty"].get("common_role_release_v2") is not None
-    report = candidate.plan(identity, **trial, indexed=indexed)
+    report = candidate.preflight(identity, trial, indexed=indexed)
     inventory = document(args.holders.read_bytes())
     peers = document(args.peers.read_bytes())["peers"]
     copies = {}
@@ -148,7 +155,9 @@ def main():
         for kind, name in DOCS.items():
             with (args.copies/f"bond-{bond}"/name).open("rb") as file:
                 copies[bond][kind] = file.read(local.CONFIGS[name]+1)
-    print(canonical(fleet(args.cli, inventory, peers, copies, identity, report, args.daa)).decode())
+    review = fleet(args.cli, inventory, peers, copies, identity, report, args.daa)
+    review["isolatedAlternatingClock"] = report["isolatedAlternatingClock"]
+    print(canonical(review).decode())
 
 
 if __name__ == "__main__":

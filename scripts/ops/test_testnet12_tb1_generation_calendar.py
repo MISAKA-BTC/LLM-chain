@@ -20,10 +20,19 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual([cand.storage(n)["indexedFree"] for n in (24, 3300, 3347, 3352)], [438516,6084,-120,-780])
         self.assertEqual(cand.storage(3300)["free"], 6291)
 
+    def test_finite_service_horizon(self):
+        self.assertEqual(cand.service_horizon(100, 7), (2676, 2820))
+        self.assertEqual(cand.service_horizon(100, 8), (3044, 3188))
+        for start, count in [(100, 0), (100, True), (2**64-368, 1), (2**64-512, 1)]:
+            with self.assertRaises(ValueError):
+                cand.service_horizon(start, count)
+
     def test_explicit_unsigned_candidates_only(self):
         for trial in self.data["trials"].values():
             r = cand.plan(self.data["identity"], **trial, indexed=True)
             self.assertFalse(r["adopted"] or r["diagnosticPolicy"] or r["signingAuthorized"] or r["submitted"])
+            self.assertEqual(r["generationSevenServiceEnd"], trial["daa"] + 7*368)
+            self.assertEqual(r["generationSevenEvidenceEnd"], trial["daa"] + 7*368 + 144)
             self.assertEqual(r["panelPolicy"], g.preview.PANEL)
             self.assertNotEqual(r["suite"], g.preview.SUITE)
             self.assertNotEqual(r["execPolicy"], g.preview.EXEC)
@@ -108,6 +117,25 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(r["outcomes"][3]["timingAndSlots"], 4)
         self.assertFalse(r["accepted"])
         self.assertEqual(set(r["reservations"]["checked"]), set(map(str, range(16))))
+
+    def test_unsigned_alternate_survives_both_s2_phases_with_mixed_publication(self):
+        def check(trial):
+            report = cand.preflight(self.data["identity"], trial, indexed=self.data["indexed"])
+            self.assertFalse(report["signingAuthorized"] or report["submitted"])
+            return report["isolatedAlternatingClock"]
+
+        original = self.data["trials"]["early"]
+        self.assertFalse(check(original)["fitsBothPhases"])
+        trial = deepcopy(original)
+        # New unsigned trial only. Keep all DAA windows, advance the ROLE
+        # freeze six Blue slots without shortening any ROLE VSS interval.
+        trial["initial"][0][-1] = 358
+        trial["initial"][1][-1] = 374
+        trial["successor"] = deepcopy(self.data["trials"]["weighted"]["successor"])
+        trial["successor"][1][-1] = 483
+        self.assertEqual(check(trial), dict(completedOrigins=[0, 1], checkedPatterns=64,
+                         fitsBothPhases=True, nativeAdmissionConfirmed=False, publicTimingConfirmed=False))
+        self.assertEqual(original["successor"][2][-1], 733)
 
     def test_selected_role_delay_keeps_original_deadline_and_cut(self):
         # The isolated second generation's opening binds the predecessor

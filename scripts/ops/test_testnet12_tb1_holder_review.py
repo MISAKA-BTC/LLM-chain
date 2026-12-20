@@ -101,21 +101,21 @@ class InventoryTests(TestCase):
             with self.assertRaisesRegex(ValueError, "wrong inspected"):
                 authority.inspect("cli", "duty-keys", b"{}")
 
-    def test_four_generation_mandate_cross_checks(self):
+    def test_seventh_generation_mandate_cross_checks(self):
         # Synthetic native inspection receipts, never usable as signatures.
         tx = dict(transactionId="31"*64, index=1)
         domain = dict(genesis=tb.GENESIS, consensus_params="01"*32, consensus_schedule="03"*32,
-                      not_before_daa=100, expires_daa=2000)
+                      not_before_daa=100, expires_daa=2676)
         identity = dict(genesis=tb.GENESIS, params=domain["consensus_params"], schedule=domain["consensus_schedule"])
         trial = dict(status="UNADOPTED_CANDIDATE", signingAuthorized=False, submitted=False,
                      dutyAssignment="24"*64, keyBoundAssignment="25"*64, validFromDaa=100,
-                     exposureSompi=1000, generationFourServiceEnd=1572, generationFourEvidenceEnd=1716,
+                     exposureSompi=1000, generationSevenServiceEnd=2676, generationSevenEvidenceEnd=2820,
                      roleTermsSha256="10"*32)
         material = authority.document((holder.PUBLIC/"bond-0.json").read_bytes())
         duty = dict(domain, version=3, profile=tb.ADOPTED_STAGE_POLICY_ID, initial_assignment=trial["dutyAssignment"],
                     initial_authority=trial["keyBoundAssignment"], channels=[c["commitment"] for c in material["channels"]],
-                    maximum_successor_generations=3, maximum_bindings=3, maximum_role_exposure_sompi=1000,
-                    maximum_service_until_daa=1572, maximum_evidence_until_daa=1716)
+                    maximum_successor_generations=6, maximum_bindings=6, maximum_role_exposure_sompi=1000,
+                    maximum_service_until_daa=2676, maximum_evidence_until_daa=2820)
         payer = dict(domain, network=authority.network_domain(tb.GENESIS), gc2_profile=None, fast_final_profile=None,
                      fee_plan="11"*64, authorized_sources=[tx], maximum_fee_per_action_sompi=2000)
         entries = authority.unsigned_settings("12"*64, 1000, [dict(directory="a",backup="b")], 4, 2, 4096)
@@ -139,8 +139,13 @@ class InventoryTests(TestCase):
                 patch.object(authority, "inspect", side_effect=inspect):
             self.assertEqual(review()["maximumFeePerAction"], 1000)
             for obj, field, value in [(payer, "expires_daa", 110), (payer,"fee_plan","00"*64),
-                                      (duty,"version",2), (duty,"maximum_bindings",2),
-                                      (duty,"maximum_evidence_until_daa",1715),
+                                      (duty,"version",2), (duty,"maximum_bindings",5),
+                                      (duty,"maximum_successor_generations",5),
+                                      (duty,"maximum_service_until_daa",2675),
+                                      (payer,"expires_daa",2675), (duty,"expires_daa",2675),
+                                      (trial,"generationSevenServiceEnd",1572),
+                                      (trial,"generationSevenEvidenceEnd",1716),
+                                      (duty,"maximum_evidence_until_daa",2819),
                                       (duty,"initial_authority",trial["dutyAssignment"]),
                                       (payer,"authorized_sources",[tx,tx])]:
                 with patch.dict(obj, {field:value}), self.assertRaises(ValueError):
