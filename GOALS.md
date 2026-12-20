@@ -1,5 +1,7 @@
 # 開発目標
 
+[TB1継続運転](docs/maintenance/parallel-1220.md) は `86432780fb` の6世代無人・第7世代準備を適用。旧隔離版で第2世代の共同Readyまで確認。新候補の実走、公開条件採択と公開4台の実証は未完了。
+
 ## 2026-12-20 Testnet12 次回通常Fenceの統合
 
 [引き継ぎ指示書](docs/maintenance/tb1-next-fence-1220.md)に従い、TB1担当が統合と公開検証を一元管理する。TB1側 `ed4862d6d4` と市場側 `e01efdd7d7`（実装 `d1d60494bb`）が統合元。EVMのPQ移行だけを除外し、既存EVM署名・残高・nonce・入出金を維持する。UTXO、市場、独立したネイティブAccountの対象署名は含める。Mainnet発効は対象外。

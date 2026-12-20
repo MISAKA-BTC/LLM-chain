@@ -5272,3 +5272,7 @@ arm64 10 CPU 32 GiB、既存上限。事前固定した局所比較は逐次と�
 ### 統合候補 055c00289b の検証結果
 
 [実測・テスト名と残件](docs/maintenance/parallel-1220.md)。隔離8台でBlue 1019、DAA 509に第2世代開始。複製からの復元2台と空DB同期2台で後継割当と172出力を確認。途中介入あり。4世代無人運転、変更前後の負荷、公開発効は未達。試験準備は[比較器](scripts/ops/mainnet_parallel_compare.md)、[台帳処理](docs/maintenance/parallel-ledger.md)、[接続・同期](docs/maintenance/parallel-p2p.md)を参照。
+
+### TB1無人6世代・第7世代準備 86432780fb
+
+[進捗と隔離版](docs/maintenance/parallel-1220.md)。入力は全候補の正規委任、固定Genesis、選択親、独立した支払入力。Holderで選出、鍵登録、署名前予約、VSS・Ready、認証、開始を追い、選択枝のEXEC・PANEL実受理を照合する。各席の署名原本、支払予約、釣銭、役務資料と原期限を再起動・再編・IBD後も再照合。初回から6世代と第7準備、未解決上限、解放可能残存ゼロ、二重起動・二重支出ゼロを同じ会期で検査。既存8台の手動診断は別の証跡。公開署名は保留。
