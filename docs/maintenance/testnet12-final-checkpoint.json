@@ -11,18 +11,18 @@
     "S6": "pending"
   },
   "public": {
-    "observedAt": "2026-12-20T20:37:34+09:00",
-    "comparisonSha256": "559457e3036daf74a304fd8f3afa9fd05d1b9b88556927e9bdab5d1b111a2af5",
+    "observedAt": "2026-12-20T20:51:00+09:00",
+    "comparisonSha256": "749b19ebc9f2cfedc9a9f905c4a40b3aa4bce5a68351c35295a548b4faeaee1b",
     "matchingPeers": 4,
     "point": {
-      "block": "eab4ef7da41a5204117538dbf4fd455c850af8893499e3739be5d442b880a0bed5818223f9c989347e78bf8f6af275169dd70dad97cec6a430ceb6077944e9ba",
-      "parent": "c92fa7742ace26d2944a9521aaa87be32e5e81fc9516f8c296d51b120747facf949c38270a1371fdacc99209dded33ffed7cbcdd546fd9be7e56429f9b37df46",
-      "daa": 33051,
-      "blue": 132901,
-      "palwCommitment": "4ee6bd04fe34aa77fbbc9d26b9a9c795e61193b5748fdf95c86807677f093c9dff82b5c9a42c0d0c22273bd21279fbb57caf6ebfc69e630bc02e58a6de50b609",
-      "utxoCommitment": "9b364f998b7613421a0b70aff2bb8d78a73be920f824fc2d579fd0a4ec9f5531432654abca7c167a8c0ffc1718e98f62b8344a964d8fc0101306716a1e67b60f",
-      "virtualDaa": 33051,
-      "nowDaa": 33052
+      "block": "1423d27dea45b3e4ba866e10d2684fb7f32d19122bb9758ecf173888246352b0cab0b0d13d0bee8454ffcf484e5dd14e9a0769eac37238f9c610fee5305af241",
+      "parent": "8027dcd4b58e79f1379d6fcc587ff7e477330b175c8d065304a26729b3bb8a79f4b57c352cb47cc658ae961d37fed1b9f1b0ff64e3df570024a354e5a02b42b2",
+      "daa": 33056,
+      "blue": 132911,
+      "palwCommitment": "c7d116db17be50061b6277d9d768d3b24b6731447e720142c40251fb71641980a32b4025ba377371c6ca2723f0330e7d261d5527fd3e95f88958c9de37a07f36",
+      "utxoCommitment": "28634fa5edcbc7e41568d2a02def7985fd831c03fbcd6efc90ded0e94d61894160b6312d1fd7026132a45116d69b73dcf31c7e576bd4289758f15f351991bd08",
+      "virtualDaa": 33056,
+      "nowDaa": 33057
     },
     "initialRecovery": "absent",
     "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
@@ -138,7 +138,34 @@
     },
     "preStartObservers": 8,
     "preStartNewDatabases": 4,
-    "observerReportSha256": "b63ea7f1b6ed0ca03ae47e16dd579c888464e5e09f939d2c9e29aa3a48a95164"
+    "observerReportSha256": "b63ea7f1b6ed0ca03ae47e16dd579c888464e5e09f939d2c9e29aa3a48a95164",
+    "runtimeStarted": true,
+    "observerCount": 8,
+    "beginSha256": "af3e8df3fc0812fc1f2f2988d36720db53d2b427337924fab118b5699168fea1",
+    "driverSha256": "a69b4a11edf84f7ee879a587c1086b62f0e34abdb749e98720b9f9d3235742d7",
+    "latestCommittee": {
+      "blue": 480,
+      "daa": 239,
+      "generation": 1,
+      "stage": "AwaitingRoleFreeze",
+      "keys": 4,
+      "sha256": "cf65be3dfa43090c0aa40ed7888d7b1e4bcd8adba2381052bdf60f9006849f30"
+    },
+    "panelReady": {
+      "blue": 466,
+      "daa": 232,
+      "peerCount": 8,
+      "holdersByDealer": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "quorum": true,
+      "distinctInputs": 16,
+      "feeSompi": 4608000,
+      "reportSha256": "968c6584540c00f3f66eedb5c6b3f2b96f660c30d9b1882651306db9c9b72e73"
+    }
   },
   "otherRecoveryRun": {
     "source": "055c00289b701af443ff0ccd4cc5c1ad3ad8b6e6",
