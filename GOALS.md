@@ -978,3 +978,6 @@ rdc-600s-parallel-execution-20261210T021647Z に、P2保全・実5 reader結合�
 **保存済みgenesis eb73ca4e… は終了。再起動不可。** 初期KEYは席0の同一本文の再生成を含め4席とも収録。DAA 1452で資本実効化を4台で確認し、初回起動審査は通過した。setupは2,903.037秒、全体は6,150.605秒で停止。初回EXECはBlue 2962、DAA 1475で収録なし。4台の最終点はBlue 2968、DAA 1478。署名後にPANELが拒否した登録の再署名・再送、次の世代への代替、旧入力の再使用を行わない。初期KEYの承認は別の署名に適用しない。登録・新規Claim・実推論開始は各0件。完全再実行、G14 Final、自然受賞、報酬拘束、次Jobと開始間隔600秒の実証は未達。[元ランの証跡](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/same-genesis-exec-stop-and-validation.json)と[4台の台帳](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/exec-stop-four-wal.json)を保全した。
 
 最終候補は独立した検証用checkoutの ead948754250f05a70be3263909ca36e5263e1a1。[ビルド結果とハッシュ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/offline-verification.json)、[運転状態](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/final-state.json)。元の作業ブランチは 5262e95ee17374b18310115d6e678c88ef8b32a8 のまま。候補の12ファイルが作業ツリーに一致した。元台帳を動かさず既存profile・genesisと8件の保管権限を再検査した。候補での初期設定、実動、署名・送信、公開操作、Linux配布版の検証は未実施。
+
+## Testnet12 統合順の改訂
+初回専用枠と安全に統合できるTB1・P0を優先し、最初の公開有償Finalを4台で照合する。残P0と無人継続、次にMDC-24・市場・Falcon・Slashを同じ公開網で実証する。互換性と初回機会を守れる場合に更新を集約する。採択済み機能は発効と公開実証まで追跡する。

@@ -5388,3 +5388,18 @@ d0fa82bec0266406683de81899108f5b1370a4de、Mac session2/first-core-06。checkout
 
 ### Testnet12 初回枠と後続 TB1 の設定回帰
 公開4台の観測 1797801503807035000.census.json は selected DAA 33269。＋100 は試算のみ。初回枠を含む設定全体を読み、最新の Fence から直前の params・schedule を検証する。同時発効では共通の直前設定、段階発効では初回枠適用版を TB1 が参照する。G1 公開復旧は保留。Mac first-core-07/input.json に対象 HEAD・環境、job.log／monitor.log／exit に試験と容量を記録し、終了後に selected-roll-05 の親・設定で明示試験と拡張回帰を行う。配布物には使わない。
+
+### Testnet12 並列担当台帳（基点 d153a6f22a）
+①設計照合 ②実装 ③通常経路 ④回帰・互換 ⑤候補統合 ⑥公開発効 ⑦公開実証。下記は記載部分だけの到達点。公開合格なし。
+
+|担当|対象とcommit|検査・依存・残件|
+|---|---|---|
+|親|初回枠と段階発効 d153a6f22a|Mac first-core-07 134合格4除外、うち2件を明示実行し合格、拡張269合格。公開親からの局所再生。Linux候補 gate407-d153a6f22、t12-regression407、job.log、output/SHA256SUMS。4台観測1797802889354935000.census.json DAA33278。Fence未固定|
+|1|TB1 210939fad2 c55ad0999b|事前検査Python238合格。公開3系列成立起点なし、G1未採択、無人継続未証明|
+|2|Job c069602484 a2557303b4 f54ba1f87e|③競合回避・記録上限・巡回。resident_miningとfast_cycle回帰、原資・二重決済確認待ち|
+|3|G14 1f430da86f|③再照合・資料取得。short_close_testsとpaid_hex64回帰待ち。予備席条件、Court残|
+|4|並列化 b96e288147|③軽量事前検査。validate_body_in_isolation_test、負荷・root一致未測定|
+|5|BFT非依存|移行前版と将来境界を調査。旧契約維持|
+|6|MDC-24・Slash|発行枠・旧49/51互換を調査|
+|7|市場|オークション・CLOB・資産予約の接続を調査|
+|8|Falcon|次の空き枠。UTXOはML-DSA-87を維持|
