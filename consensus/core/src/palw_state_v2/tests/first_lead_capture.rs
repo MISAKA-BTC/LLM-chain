@@ -91,6 +91,12 @@ fn first_lead_t12_selected_parent_budget_fold() {
     let mut budget = rolled.bond_budget().unwrap().clone();
     let first = first_lead::selected_plan(params, &rolled, &budget, at, model).unwrap().unwrap();
     assert!(first.usable(&budget, at));
+    let view = |s: &PalwChainStateV2| {
+        crate::palw_user_status_v1::palw_model_allocation_with_network_v1(s, params, Some(&model), at, Some(&next)).unwrap()
+    };
+    let quoted = view(&rolled);
+    assert_eq!(quoted["firstLeadPool"]["ordinaryAccruedSompi"], 0);
+    assert_eq!(quoted["models"][0]["firstLead"]["usable"], true);
     let units = PALW_BUDGET_BLOCK_UNIT_V1;
     assert!(budget.model_blocks_available_v1(&model, at) < units);
     let ask = PalwBudgetAskV1 { block_units: units, reward_sompi: price, liability_sompi: u128::from(price), ..Default::default() };
@@ -120,6 +126,31 @@ fn first_lead_t12_selected_parent_budget_fold() {
     second.state.bond_budget = Some(budget);
     assert!(matches!(
         second.plan_bond_budget_v1(&point, bond, Some(model), ask, origin, units),
-        Err(PalwStateV2Error::BondBudgetRefused(_))
+        Err(PalwStateV2Error::BondBudgetExhausted {bond: rejected, why})
+            if rejected == bond && why == crate::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity.to_string()
     ));
+    let used = view(&second.state);
+    assert_eq!(used["models"][0]["firstLead"]["usable"], false);
+    assert_eq!(used["models"][0]["firstLead"]["decision"], "assigned");
+    // Sensitivity check only. Hold weights constant and add one actual carve per DAA.
+    let mut ready = None;
+    for daa in at + 1..at + 720 {
+        let budget = second.state.bond_budget.as_mut().unwrap();
+        budget.accrue(price, &mut vec![]);
+        let room = budget.model_blocks_available_v1(&model, daa);
+        let available = budget.model_available(&model);
+        let later = PalwBlockContextV2 { daa_score: daa, ..point };
+        let check = second.plan_bond_budget_v1(&later, bond, Some(model), ask, origin, units);
+        if room < units {
+            assert!(matches!(check,Err(PalwStateV2Error::BondBudgetExhausted {bond: rejected, why})
+                if rejected == bond && why == crate::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity.to_string()));
+        } else {
+            let plan = check.unwrap().unwrap();
+            assert_eq!(plan.reservation().reward_sompi, price.min(available));
+            ready = Some(daa);
+            break;
+        }
+    }
+    eprintln!("selected parent: first Lead at {at}, ordinary block threshold with frozen weights {ready:?}");
+    assert!(ready.is_some());
 }

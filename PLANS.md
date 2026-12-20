@@ -5367,3 +5367,7 @@ b292c5fadbに対するPython変更。session2/role-replay-04/mixed-public.json�
 ### 12月21日 05:08 JST　公開親の予算移行検査
 
 公開4台のDAA 33,241で親33,240の状態root一致。session2/selected-roll-05にcheckpoint.json、parent.bin（884,938 B、SHA256 6a3319de242aa7ff7722cd6a7d21e32e9f913235d6a572bebcf8c726d5632148）と試験専用候補を保存。通常設定をT12_PRIOR_PROFILE、候補をT12_FIRST_PROFILE、親をT12_FIRST_PARENTとしてcore libの --ignored first_lead_t12_selected_parent_budget_fold を実行する。承認済みの初回配賦の抽出、親の新旧復元と同一バイト、予算tick、delta往復、予約振替・二重使用拒否・2件目の通常枠を検査する。試験のDAA 33,341は公開Fenceとしない。実際のJobとClaim・公開での経過・IBDは別途。Mac検査先 first-core-04。
+
+### 12月21日　first-core-04 診断
+
+9cd5c274511b0fcbbaaf87f41450ffc0e5718db4。Mac checkout照合・134件終了0、4除外。テスト実行物 SHA256 0ccc768bd13d1a550d0bbb85b2b3a4b6d9cde9e6f703a4affedcc36fd1756705（full commit未確認）。追加2件中profile合格、公開親検査は2件目の期待型で失敗、終了101。受付時のbudget_refusedはBondBudgetExhaustedで、commit時のBondBudgetRefusedとは異なる。first-core-05ではbond・理由と通常累積による再受付、モデルRPCの予約前後を追加し同じ保存入力で再検査する。
