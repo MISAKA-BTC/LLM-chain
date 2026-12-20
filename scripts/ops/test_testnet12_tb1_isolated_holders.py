@@ -310,3 +310,76 @@ class PremineTest(TestCase):
                                 (coins, dict(virtualDaa=145)), (coins['outpoints'][-1], dict(present=False))]:
             with patch.dict(record, changes), self.assertRaises(ValueError):
                 check()
+
+    def test_private_admission_reserves_no_duty_or_bond_inputs(self):
+        seats = [self.rows[i]['outpoint'] for i in [3, 2, 1, 0]]
+        held = [r['outpoint'] for r in self.rows[9:13]]
+
+        def make():
+            return h.initial_payments(self.wire, self.profile, self.rows, seats, held, recovery_cap=120, binding_cap=140)
+        plan = make()
+        self.assertEqual([p['point']['index'] for p in plan.values()], [40, 48, 47, 46, 45])
+        seats.reverse()
+        self.assertEqual(make(), plan)
+        for point, bad in [(held[0], 45), (held[1], 41), (seats[-1], 0), (seats[0], True)]:
+            with patch.dict(point, index=bad), self.assertRaises(ValueError):
+                make()
+
+    def test_account_for_five_selected_changes_and_reject_stale_or_duplicate_payments(self):
+        from copy import deepcopy
+        seats = [r['outpoint'] for r in self.rows[:4]]
+        held = [r['outpoint'] for r in self.rows[9:13]]
+        caps = dict(recovery_cap=120, binding_cap=140)
+        current = deepcopy(self.rows)
+        receipts = {}
+
+        def check():
+            return h.reconcile_initial(self.wire, self.profile, self.rows, current, receipts, seats, held, **caps)
+        self.assertEqual(check()['payments'], 0)
+        plan = h.initial_payments(self.wire, self.profile, self.rows, seats, held, **caps)
+        for n, (action, item) in enumerate(plan.items(), 1):
+            txid = f'{n:02x}'*64
+            value = item['output']['value']-120
+            tx = dict(subnetworkId='4b'+'00'*19, inputs=[dict(previousOutpoint=item['point'])],
+                      outputs=[dict(item['output'], value=value)], payload=(b'TB1KEY02' if n > 1 else b'TB1RCV03').hex())
+            receipts[action] = dict(transactionId=txid, transaction=tx, acceptingDaa=141+n)
+            row, = (r for r in current if r['outpoint'] == item['point'])
+            with self.assertRaises(ValueError):
+                check()
+            row['outpoint'] = dict(transactionId=txid, index=0)
+            row['utxoEntry'].update(blockDaaScore=141+n, amount=value)
+            self.assertEqual(check()['totalSompi'], 10**18-120*n)
+        for obj, patching in [(tx, dict(outputs=tx['outputs']*2)), (tx, dict(payload='00')),
+                              (tx['outputs'][0], dict(scriptPublicKey='00')), (tx['outputs'][0], dict(value=value-21)),
+                              (receipts[action], dict(transactionId='01'*64)), (receipts[action], dict(acceptingDaa=147)),
+                              (current[0]['utxoEntry'], dict(amount=0)), (tx['inputs'][0], dict(previousOutpoint=held[0]))]:
+            with patch.dict(obj, patching), self.assertRaises(ValueError):
+                check()
+
+    def test_separate_selected_worker_reward_from_recovery_change(self):
+        seats = [r['outpoint'] for r in self.rows[:4]]
+        held = [r['outpoint'] for r in self.rows[9:13]]
+        source = self.rows[8]
+        coin = source['utxoEntry']
+        value = coin['amount']-554025
+        output = dict(value=value, scriptPublicKey=coin['scriptPublicKey'])
+        tx = dict(subnetworkId='4b'+'00'*19, inputs=[dict(previousOutpoint=source['outpoint'])],
+                  outputs=[output], payload=b'TB1RCV03'.hex())
+        receipt = dict(transactionId='01'*64, transaction=tx, inclusionBlock='02'*64, acceptingDaa=142)
+        data = dict(isChainBlock=True, hash='03'*64, selectedParentHash='02'*64, transactionIds=['04'*64])
+        cb = dict(subnetworkId='01'+'00'*19, inputs=[], outputs=[dict(output, value=498623)])
+        child = dict(header=dict(hash='03'*64, daaScore=142), verboseData=data, transactions=[cb])
+        change = dict(outpoint=dict(transactionId='01'*64, index=0), utxoEntry=dict(coin, amount=value, blockDaaScore=142))
+        reward = dict(outpoint=dict(transactionId='04'*64, index=0),
+                      utxoEntry=dict(coin, amount=498623, blockDaaScore=142, isCoinbase=True))
+        current = self.rows[:8]+self.rows[9:]+[change, reward]
+
+        def check():
+            return h.reconcile_initial_rewards(self.wire, self.profile, self.rows, current, dict(recovery=receipt),
+                                               dict(recovery=child), seats, held, recovery_cap=554025, binding_cap=652062)
+        self.assertEqual(check()['indexedSompi'], 10**18-55402)
+        for obj, changes in [(data, dict(isChainBlock=False)), (data, dict(selectedParentHash='05'*64)),
+                             (data, dict(transactionIds=['06'*64])), (cb, dict(outputs=cb['outputs']*2)),
+                             (reward['utxoEntry'], dict(amount=498622)), (child['header'], dict(daaScore=141))]:
+            with patch.dict(obj, changes), self.assertRaises(ValueError):
+                check()

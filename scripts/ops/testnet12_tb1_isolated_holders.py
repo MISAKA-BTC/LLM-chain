@@ -343,3 +343,115 @@ def check_fee_sources(peer, snapshot, rows):
         listed, spent = index(peer, row['address'], expected['scriptPublicKey'])
         require(listed.get(key) == expected and key not in spent, 'changed fee index or pending spend')
     return len(sources)
+
+
+def initial_payments(manifest, installed, rows, seats, reserved, *, recovery_cap, binding_cap):
+    """Separate the five private admission inputs from all ongoing duty reservations.
+
+    Only for an untouched MSKPDV02 allocation. Caps are ceilings, not quotes.
+    The caller separately authenticates the four signed mandates and live preview.
+    """
+    intact_premine(manifest, installed, rows)
+    bonds = [tb.uint(s['index'], 32) for s in seats]
+    require(len(bonds) == len(set(bonds)) == 4 and max(bonds) < 8
+            and all(s['transactionId'] == installed['premineTxid'] for s in seats),
+            'expected four distinct private genesis bonds')
+    held = {41+i for i in bonds}
+    require(len(reserved) == 4 and all(p['transactionId'] == installed['premineTxid'] for p in reserved)
+            and {tb.uint(p['index'], 32) for p in reserved} == held, 'unexpected duty funding reservations')
+    funds = {r['outpoint']['index']: r['utxoEntry'] for r in rows}
+    # Allocate the other four floats deterministically by bond, independent of seat order.
+    assigned = dict(zip(sorted(bonds), sorted(set(range(41, 49))-held), strict=True))
+    plan = {}
+    for action, index, cap in [('recovery', 40, recovery_cap),
+                               *((f'bond-{bond}', assigned[bond], binding_cap) for bond in bonds)]:
+        coin = funds[index]
+        require(0 < tb.uint(cap) < coin['amount'], 'fee cap must preserve change')
+        plan[action] = dict(point=dict(transactionId=installed['premineTxid'], index=index),
+                            output=dict(value=coin['amount'], scriptPublicKey=coin['scriptPublicKey']),
+                            accepting_daa=0, fee_cap=cap)
+    return plan
+
+
+def reconcile_initial(manifest, installed, original, current, receipts, seats, reserved, *, recovery_cap, binding_cap):
+    """Match the private genesis balances to independently confirmed initial payments.
+
+    The caller must supply the exact retained transactions with their selected-chain
+    acceptance DAAs. This accounting check alone never authorizes a payment or retry.
+    """
+    baseline = intact_premine(manifest, installed, original)
+    plan = initial_payments(manifest, installed, original, seats, reserved, recovery_cap=recovery_cap, binding_cap=binding_cap)
+    require(len(current) == len(original) and set(receipts) <= set(plan)
+            and (not receipts or 'recovery' in receipts), 'incomplete allocation or unexpected payment')
+    expected = {(installed['premineTxid'], r['outpoint']['index']): r['utxoEntry'] for r in original}
+    spent, txids, fees = set(), set(), {}
+    for action, receipt in receipts.items():
+        row = plan[action]
+        source = row['point']['transactionId'], tb.uint(row['point']['index'], 32)
+        txid, tx = receipt['transactionId'], receipt['transaction']
+        require(source in expected and source not in spent and source[0] == installed['premineTxid']
+                and (source[1] == 40 if action == 'recovery' else 41 <= source[1] <= 48)
+                and any(tb.digest(txid, 64)) and txid == txid.lower() and txid not in txids
+                and txid != installed['premineTxid'], 'duplicate, collateral or unrelated payment')
+        entry = expected.pop(source)
+        tag = b'TB1RCV03' if action == 'recovery' else b'TB1KEY02'
+        require(bytes.fromhex(tx['payload']).startswith(tag) and tx['subnetworkId'] == '4b'+'00'*19 and len(tx['inputs']) == len(tx['outputs']) == 1
+                and isolated.canonical(tx['inputs'][0]['previousOutpoint']) == isolated.canonical(row['point'])
+                and row['output']['value'] == entry['amount']
+                and tx['outputs'][0]['scriptPublicKey'] == row['output']['scriptPublicKey'] == entry['scriptPublicKey'],
+                'wrong transaction, input or change recipient')
+        amount = tb.uint(tx['outputs'][0]['value'])
+        fee = entry['amount']-amount
+        daa = tb.uint(receipt['acceptingDaa'])
+        require(amount and 0 < fee <= tb.uint(row['fee_cap']) and daa > 0, 'fee or change outside approved terms')
+        spent.add(source)
+        txids.add(txid)
+        fees[action] = fee
+        expected[txid, 0] = dict(entry, amount=amount, blockDaaScore=daa)
+    for row in current:
+        key = row['outpoint']['transactionId'], tb.uint(row['outpoint']['index'], 32)
+        require(key in expected and isolated.canonical(row['utxoEntry']) == isolated.canonical(expected.pop(key)),
+                'missing, repeated or changed balance after payment')
+    total = sum(r['utxoEntry']['amount'] for r in current)
+    require(not expected and total+sum(fees.values()) == baseline['totalSompi'], 'unaccounted balance')
+    return dict(payments=len(fees), feesSompi=fees, totalSompi=total)
+
+
+def reconcile_initial_rewards(manifest, installed, original, current, receipts, children, seats, reserved,
+                              *, recovery_cap, binding_cap):
+    """Account for the worker outputs in the private one-carrier, one-child trial.
+
+    The caller authenticates each retained transaction and selected inclusion block.
+    Match its immediate coinbase-only child and the complete address index here.
+    """
+    ordinary = [r for r in current if r['utxoEntry']['isCoinbase'] is False]
+    totals = reconcile_initial(manifest, installed, original, ordinary, receipts, seats, reserved,
+                               recovery_cap=recovery_cap, binding_cap=binding_cap)
+    require(set(children) == set(receipts) and len(current) == len(ordinary)+len(children),
+            'unexpected reward count or missing block')
+    treasury, = (r['utxoEntry']['scriptPublicKey'] for r in original if r['outpoint']['index'] == 40)
+    rewards, ids, parents = {}, set(), set()
+    for action, child in children.items():
+        data, txs = child['verboseData'], child['transactions']
+        parent = receipts[action]['inclusionBlock']
+        require(data['isChainBlock'] is True and data['hash'] == child['header']['hash']
+                and any(tb.digest(parent, 64)) and data['selectedParentHash'] == parent and parent not in parents
+                and child['header']['daaScore'] == receipts[action]['acceptingDaa']
+                and len(txs) == len(data['transactionIds']) == 1 and txs[0]['subnetworkId'] == '01'+'00'*19
+                and txs[0]['inputs'] == [] and len(txs[0]['outputs']) == 1, 'wrong private acceptance child')
+        txid = data['transactionIds'][0]
+        require(any(tb.digest(txid, 64)) and txid not in ids, 'repeated reward')
+        payment = txs[0]['outputs'][0]
+        fee = totals['feesSompi'][action]
+        amount = fee-fee//10
+        expected = dict(amount=amount, scriptPublicKey=treasury, isCoinbase=True,
+                        blockDaaScore=receipts[action]['acceptingDaa'])
+        matches = [r for r in current if r['outpoint']['transactionId'] == txid]
+        require(len(matches) == 1 and tb.uint(matches[0]['outpoint']['index'], 32) == 0
+                and isolated.canonical(matches[0]['utxoEntry']) == isolated.canonical(expected)
+                and payment['scriptPublicKey'] == treasury and tb.uint(payment['value']) == amount,
+                'worker output differs from child, fee split or address index')
+        ids.add(txid)
+        parents.add(parent)
+        rewards[action] = amount
+    return dict(totals, workerCoinbaseSompi=rewards, indexedSompi=totals['totalSompi']+sum(rewards.values()))
