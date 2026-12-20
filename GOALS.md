@@ -1,8 +1,10 @@
 # 開発目標
 
+12月20日 [Mainnet必須機能の統合表](docs/maintenance/testnet12-mainnet-integration.md)。公開Testnet12で初回配賦DAA 33,520の両枠予約と最初の有償Finalを優先し、後続の経済・市場・認証を同じ網で実証する。両更新とも未配備。
+
 [公開FinalのS2復旧記録](docs/maintenance/testnet12-final-sessions.md) で隔離8台の第2世代起動と支払い104件を照合。Blue 1,644でDAA 821となりROLE確定条件を満たさず停止。ブロック手動中継を含むため無人判定は未達。公開初回権は未使用。
 
-[公開Testnet12で最初の有償ClaimをFinalにする6セッション](docs/maintenance/testnet12-final-sessions.md) を進行中。S1の対象回帰は完了。S2は新しい隔離台帳で8候補の鍵委任を検証し、4台で初回復旧と4席の鍵登録を確認。全候補の費用・継続委任と8台の同期、第1世代の共同Readyを照合済み。署名状態不明の2入力は予約を保持。公開Finalと無人6世代は未達。
+[公開Testnet12で最初の有償ClaimをFinalにする6セッション](docs/maintenance/testnet12-final-sessions.md) を進行中。S1の対象回帰は完了。S2は新しい隔離台帳で8候補の鍵委任を検証し、4台で初回復旧と4席の鍵登録を確認。全候補の費用・継続委任と8台の同期、第1世代の共同Readyを照合済み。署名状態不明の4入力は予約を保持。公開Finalと無人6世代は未達。
 
 [TB1継続運転](docs/maintenance/parallel-1220.md) は `86432780fb` の6世代無人・第7世代準備を適用。旧隔離版で第2世代の共同Readyまで確認。新候補の実走、公開条件採択と公開4台の実証は未完了。
 
