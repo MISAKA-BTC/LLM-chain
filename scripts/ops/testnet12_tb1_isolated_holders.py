@@ -455,3 +455,68 @@ def reconcile_initial_rewards(manifest, installed, original, current, receipts, 
         parents.add(parent)
         rewards[action] = amount
     return dict(totals, workerCoinbaseSompi=rewards, indexedSompi=totals['totalSompi']+sum(rewards.values()))
+
+
+def inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, virtual_daa):
+    """Read one isolated ordinary payer's closed journals and selected UTXOs.
+
+    Inputs are the already verified payer_request terms, contiguous native
+    Reservation and Candidate records in journal order, and the full pinned
+    address index. This diagnoses a stalled source. Never unlock, sign or
+    infer that an unselected signed transaction is safe to replace.
+    """
+    require(installed['network'] == 'devnet-1' and installed['build']['privateIntegrationConfig'] is True
+            and installed['genesis'] != tb.GENESIS and installed['shortCourtProfile'] is False
+            and all(installed[k] == policy[p] for k, p in (
+                ('genesis', 'genesis'), ('consensusParamsId', 'consensus_params'), ('consensusScheduleId', 'consensus_schedule')))
+            and policy['version'] == 1 and policy['service_income'] is None
+            and policy['payer'] == policy['change_recipient'] and len(policy['authorized_sources']) == 1,
+            'expected verified single-source isolated payer')
+    root = policy['authorized_sources'][0]
+    require(root['transactionId'] == installed['premineTxid'] and tb.uint(root['index']) in range(41, 49),
+            'not an isolated operating float')
+    limit = policy['confirmed_change']
+    require(len(reservations) == len(changes) <= min(policy['maximum_actions'], limit['maximum_outputs'], limit['maximum_depth']),
+            'incomplete or excessive payer journals')
+    # Native autonomy_policy::Reservation (one ordinary input), change::Candidate.
+    reserve = struct.Struct('<64s64sI64sIBQQQ64sQQ')
+    change = struct.Struct('<64sIQ64s64sI')
+    point = tb.digest(root['transactionId'], 64), root['index']
+    points = {point: 100*10**8}
+    actions = set()
+    fees = inputs = signed = total_change = 0
+    for depth, (raw, output) in enumerate(zip(reservations, changes, strict=True), 1):
+        require(len(raw) == reserve.size and len(output) == change.size, 'unexpected journal record width')
+        action, binding, count, source, index, kind, fee, amount, size, tip, _, daa = reserve.unpack(raw)
+        dest, slot, value, origin, intent, level = change.unpack(output)
+        require(any(action) and action not in actions and any(binding) and any(tip) and count == 1 and kind == 0
+                and (source, index) == point and amount == points[point] and size > 0
+                and policy['not_before_daa'] <= daa < policy['expires_daa']
+                and 0 < fee <= policy['maximum_fee_per_action_sompi'], 'different ordinary reservation')
+        require((origin, intent, level) == (action, binding, depth) and slot == 0
+                and any(dest) and (dest, slot) not in points and value == amount-fee > 0,
+                'different confirmed change lineage')
+        point = dest, slot
+        points[point] = value
+        actions.add(action)
+        fees += fee
+        inputs += amount
+        signed += size
+        total_change += value
+    require(fees <= policy['maximum_total_fees_sompi'] and signed <= policy['maximum_signed_bytes']
+            and inputs <= policy['maximum_reserved_input_sompi'] and total_change <= limit['maximum_total_sompi'],
+            'payer budget exceeded')
+    live = []
+    for row in selected_utxos:
+        key = row['outpoint']
+        observed = tb.digest(key['transactionId'], 64), tb.uint(key['index'])
+        if observed not in points:
+            continue
+        coin = row['utxoEntry']
+        require(coin['isCoinbase'] is False and tb.uint(coin['amount']) == points[observed]
+                and coin['scriptPublicKey'] == '000076c440'+policy['payer']+'88a6'
+                and tb.uint(coin['blockDaaScore']) <= tb.uint(virtual_daa), 'different selected payer output')
+        live.append(observed)
+    require(len(live) == 1, 'ambiguous or missing selected payer output')
+    return dict(bond=root['index']-41, reservations=len(actions), reservedFeesSompi=fees,
+                selectedInputReserved=live[0] != point, selectedDepth=list(points).index(live[0]))

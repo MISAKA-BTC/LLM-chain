@@ -125,6 +125,7 @@ impl Worker {
     pub(super) fn initial_fee_scope(&self) -> (Hash64, Hash64, Hash64) {
         (self.id(), self.terms.initial_assignment, self.terms.initial_authority)
     }
+    pub(super) fn isolated_generation(&self) -> bool { self.terms.version == 4 }
     pub(super) fn uses_v7_fee_pools(&self) -> bool { self.terms.version == 2 }
     pub(super) fn original_binding(&self) -> bool { self.terms.version == 2 || self.staged_duty() }
     fn name(&self, index: usize, suffix: &str) -> String { format!("resident-duty-key-{}-{index}.{suffix}", self.id) }

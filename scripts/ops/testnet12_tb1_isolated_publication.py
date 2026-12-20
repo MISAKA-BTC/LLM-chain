@@ -224,3 +224,32 @@ def check_joint_body(block, joint, generation, proposal, transaction_id):
     controls = [(txid, tx['payload']) for txid, tx in zip(meta['transactionIds'], block['transactions'], strict=True)
                 if tx['subnetworkId'] == '4b'+'00'*19]
     require(controls == [(transaction_id, b'TB1JRD02'.hex()+generation['assignment'])], 'different joint Ready payment')
+
+
+def check_joint_templates(receipt, generation, templates):
+    """Require four fresh single-parent templates after observe_joint at a fixed private cut.
+
+    Comparing transaction IDs misses independent payer signatures for one
+    assignment. Keep the pool intact for reorg and inspect every carrier.
+    """
+    selected = receipt['selected']
+    assignment = tb.digest(generation['assignment'], 64)
+    require(receipt['jointPreparationConfirmed'] is True and receipt['matchingPeers'] == 4
+            and len(templates) == 4 and any(tb.digest(selected, 64)) and any(assignment),
+            'missing joint observation or private templates')
+    for i, purpose in enumerate(('EXEC', 'PANEL')):
+        expected = sha3_512(b'MISAKA/TB1/testnet12/common-duty-round/v2'+assignment+struct.pack('<Q', i)).hexdigest()
+        require(receipt['rounds'][purpose]['roundRef'] == expected, 'joint receipt belongs to another assignment')
+    for tpl in templates:
+        header = tpl['block']['header']
+        require(tpl['isSynced'] is True and header['parentsByLevel'][0] == [selected]
+                and tb.uint(header['blueScore']) > tb.uint(receipt['blue'])
+                and tb.uint(header['daaScore']) >= tb.uint(receipt['daa']),
+                'stale or multi-parent template requires a new observation')
+        rows = tpl['block']['transactions']
+        require(rows and rows[0]['subnetworkId'] == '01'+'00'*19, 'missing coinbase')
+        for tx in rows[1:]:
+            if tx['subnetworkId'] == '4b'+'00'*19:
+                packet = bytes.fromhex(tx['payload'])
+                if packet.startswith(b'TB1JRD02'):
+                    require(len(packet) == 72 and packet[8:] != assignment, 'repeated or malformed joint Ready')

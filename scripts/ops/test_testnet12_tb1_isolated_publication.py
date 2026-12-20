@@ -153,3 +153,37 @@ class PublicationTest(TestCase):
         for changes in [dict(holderMasks=[15,7,7,0]), dict(cut='56'*64), dict(ends=[None]*4)]:
             with self.assertRaises(ValueError):
                 check_retained_round(dict(expected, **changes), report)
+
+
+class JointTemplateTest(TestCase):
+    def setUp(self):
+        self.receipt = dict(jointPreparationConfirmed=True, matchingPeers=4, selected='01'*64, blue=627, daa=313)
+        self.generation = dict(assignment='02'*64)
+        self.receipt['rounds'] = {p: dict(roundRef=sha3_512(
+            b'MISAKA/TB1/testnet12/common-duty-round/v2'+bytes([2])*64+struct.pack('<Q', i)).hexdigest())
+            for i, p in enumerate(('EXEC', 'PANEL'))}
+        self.header = dict(parentsByLevel=[['01'*64]], blueScore=628, daaScore=313)
+        self.rows = [dict(subnetworkId='01'+'00'*19)]
+        self.tpl = dict(isSynced=True, block=dict(header=self.header, transactions=self.rows))
+
+    def scan(self):
+        from testnet12_tb1_isolated_publication import check_joint_templates
+        check_joint_templates(self.receipt, self.generation, [self.tpl]*4)
+
+    def test_different_fee_input_or_txid_cannot_hide_repeat(self):
+        self.scan()
+        self.rows.append(dict(subnetworkId='4b'+'00'*19, payload=b'TB1JRD02'.hex()+'03'*64))
+        self.scan()
+        for suffix in ['', '02'*64, '02'*65]:
+            with patch.dict(self.rows[-1], dict(payload=(b'TB1JRD02'.hex()+suffix).upper())), self.assertRaises(ValueError):
+                self.scan()
+
+    def test_skip_blue_or_flat_daa_requires_same_verified_parent(self):
+        with patch.dict(self.generation, dict(assignment='03'*64)), self.assertRaises(ValueError):
+            self.scan()
+        with patch.dict(self.header, dict(blueScore=633)):
+            self.scan()
+        for delta in [dict(blueScore=627), dict(daaScore=312), dict(parentsByLevel=[['02'*64]]),
+                      dict(parentsByLevel=[['01'*64, '02'*64]])]:
+            with patch.dict(self.header, delta), self.assertRaises(ValueError):
+                self.scan()

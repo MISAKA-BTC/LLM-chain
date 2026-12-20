@@ -383,3 +383,47 @@ class PremineTest(TestCase):
                              (reward['utxoEntry'], dict(amount=498622)), (child['header'], dict(daaScore=141))]:
             with patch.dict(obj, changes), self.assertRaises(ValueError):
                 check()
+
+class ReservedFloatTest(TestCase):
+    def setUp(self):
+        self.installed = dict(network='devnet-1', genesis='01'*64, build=dict(privateIntegrationConfig=True),
+                              premineTxid='02'*64, consensusParamsId='03'*32, consensusScheduleId='04'*32, shortCourtProfile=False)
+        self.root = dict(transactionId='02'*64, index=41)
+        self.policy = dict(genesis='01'*64, consensus_params='03'*32, consensus_schedule='04'*32,
+                           version=1, payer='05'*64, change_recipient='05'*64, service_income=None,
+                           authorized_sources=[self.root], maximum_actions=5, maximum_fee_per_action_sompi=500,
+                           maximum_total_fees_sompi=1000, maximum_reserved_input_sompi=2*10**10, maximum_signed_bytes=10000,
+                           not_before_daa=100, expires_daa=400,
+                           confirmed_change=dict(maximum_depth=3, maximum_outputs=3, maximum_total_sompi=2*10**10))
+        self.before = dict(outpoint=self.root, utxoEntry=dict(isCoinbase=False, blockDaaScore=0, amount=10**10,
+                                                             scriptPublicKey='000076c440'+'05'*64+'88a6'))
+        self.after = dict(outpoint=dict(transactionId='06'*64, index=0),
+                          utxoEntry=dict(self.before['utxoEntry'], blockDaaScore=200, amount=10**10-100))
+        self.res = struct.pack('<64s64sI64sIBQQQ64sQQ', b'a', b'b', 1, bytes([2])*64, 41, 0, 100, 10**10, 500, b't', 0, 200)
+        self.change = struct.pack('<64sIQ64s64sI', bytes([6])*64, 0, 10**10-100, b'a', b'b', 1)
+
+    def scan(self, *rows):
+        return h.inspect_reserved_float(self.installed, self.policy, [self.res], [self.change], rows, 201)
+
+    def test_selected_input_stays_reserved_across_reorg(self):
+        self.assertTrue(self.scan(self.before)['selectedInputReserved'])
+        self.assertFalse(self.scan(self.after)['selectedInputReserved'])
+        self.assertTrue(self.scan(self.before)['selectedInputReserved'])
+        self.assertEqual(self.scan(self.before)['reservedFeesSompi'], 100)
+
+    def test_no_result_on_split_index_or_stale_change(self):
+        for rows in [[], [self.before, self.after], [self.after, self.after],
+                     [dict(self.after, utxoEntry=dict(self.after['utxoEntry'], blockDaaScore=202))]]:
+            with self.assertRaises(ValueError):
+                self.scan(*rows)
+
+    def test_missing_or_mismatched_change(self):
+        for field in [b'', self.change[:-1], self.change[:76]+b'x'+self.change[77:]]:
+            with self.assertRaises(ValueError):
+                h.inspect_reserved_float(self.installed, self.policy, [self.res], [field], [self.before], 201)
+
+    def test_fail_closed_on_wrong_payer_network_or_exhaustion(self):
+        for field, value in [('maximum_signed_bytes', 499), ('maximum_total_fees_sompi', 99),
+                             ('consensus_params', '00'*32), ('payer', '00'*64)]:
+            with self.assertRaises(ValueError):
+                h.inspect_reserved_float(self.installed, dict(self.policy, **{field:value}), [self.res], [self.change], [self.after], 201)

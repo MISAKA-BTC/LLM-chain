@@ -1,5 +1,6 @@
 //! Bounded native-lineage publication for the ordinary ROLE worker.
 //! Existing native packet builders and payer journals remain authoritative.
+mod joint_payer;
 use super::*;
 use super::super::duty_keys;
 use kaspa_consensus_core::palw_tb1::split_windows::Service;
@@ -67,6 +68,10 @@ fn names(epoch: &CommonVssEpoch, seat: usize, ballot: Option<Hash64>) -> Vec<Str
 impl Exchange {
     fn role_packet(&mut self, worker: &mut duty_keys::Worker, native: &dyn ConsensusApi, tip: Hash64, import: u64,
         epoch: &CommonVssEpoch, blue: u64, seat: usize, name: &str) -> io::Result<Option<Vec<u8>>> {
+        if !joint_payer::scheduled(worker.isolated_generation(), name, seat, blue,
+            epoch.plan.rounds[0].vss_and_freeze_blue[4], epoch.plan.rounds[1].vss_and_freeze_blue[4]) {
+            return Ok(None);
+        }
         let Some((stage, round)) = Publication::from_name(name) else {
             return self.authorized_packet(native, tip, import, blue, epoch, name, seat);
         };
