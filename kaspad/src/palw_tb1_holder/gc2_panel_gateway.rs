@@ -1,12 +1,9 @@
 //! Independent selected P2 replay. The operator need not hold any TB1 dealer seat.
+use super::gateway_delivery::{Delivery, prepare};
 use super::*;
 use kaspa_consensus_core::Hash64;
-use misaka_palw_remote::tb1_exposure::gc2_panel_vote::SignedPanelVoteV2;
-use std::{
-    io::Write,
-    net::{SocketAddr, TcpStream},
-    path::PathBuf,
-};
+
+use std::{net::SocketAddr, path::PathBuf};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -22,7 +19,6 @@ pub(super) struct Gateway {
     profile: Hash64,
     collectors: Vec<SocketAddr>,
     authority: super::worker_authority::Authority,
-    cursor: Option<Hash64>,
     polled: Option<Instant>,
     warned: Option<Instant>,
 }
@@ -70,61 +66,51 @@ impl Gateway {
             profile: cfg.profile,
             collectors: cfg.collectors,
             authority: super::worker_authority::Authority::open(root, params)?,
-            cursor: None,
             polled: None,
             warned: None,
         }))
     }
-    pub(super) fn poll(&mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64) {
+    pub(super) fn poll(&mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64) -> Option<Delivery> {
         if self.polled.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
-            return;
+            return None;
         }
         self.polled = Some(Instant::now());
-        if let Err(e) = self.poll_one(native, params, tip)
-            && e.kind() != io::ErrorKind::WouldBlock
-            && self.warned.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
-        {
-            warn!("[palw-gc2-panel] replay or vote delivery: {e}");
-            self.warned = Some(Instant::now());
+        match self.poll_one(native, params, tip) {
+            Ok(delivery) => delivery,
+            Err(e) => {
+                if e.kind() != io::ErrorKind::WouldBlock && self.warned.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                    warn!("[palw-gc2-panel] replay or delivery preparation: {e}");
+                    self.warned = Some(Instant::now());
+                }
+                None
+            }
         }
     }
-    fn poll_one(&mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64) -> io::Result<()> {
+    fn poll_one(&mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64) -> io::Result<Option<Delivery>> {
+        let epoch = native.pruning_import_status().map_err(io::Error::other)?.0.epoch;
+        kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
+        let lane = super::claim_scan::Lane::Panel;
+        let cursor = lane.resume(&self.root, self.profile, native, tip)?;
         let mut page = None;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-            page = Some(state.gc2_certified_panel_slots_after_v2(tip, self.cursor, 1)?);
+            page = Some(state.gc2_certified_panel_slots_after_v2(tip, cursor, 1)?);
             Ok(())
         })?;
         let (slots, next) = page.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "P2 slot page unavailable"))?;
-        self.cursor = next;
+        kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
+        lane.save(&self.root, self.profile, tip, next)?;
         for slot in slots {
             let Some(vote) = self.authority.poll(native, params, tip, slot, &self.root)? else {
                 continue;
             };
-            if !self.authority.reserve_send(&self.root, self.profile, slot, &vote, kaspa_core::time::unix_now())? {
-                continue;
-            }
-            let mut sent = false;
-            let mut last = None;
-            for peer in &self.collectors {
-                match send_vote(*peer, self.profile, slot, &vote) {
-                    Ok(()) => sent = true,
-                    Err(e) => last = Some(e),
-                }
-            }
-            if !sent && let Some(e) = last {
-                return Err(e);
-            }
+            let mut frame = b"TGC6".to_vec();
+            frame.extend_from_slice(self.profile.as_byte_slice());
+            frame.extend_from_slice(slot.as_byte_slice());
+            borsh::to_writer(&mut frame, &vote)?;
+            return prepare(&self.root, &self.collectors, frame, native, tip, epoch, |_| {
+                self.authority.reserve_send(&self.root, self.profile, slot, &vote, kaspa_core::time::unix_now())
+            });
         }
-        Ok(())
+        Ok(None)
     }
-}
-
-fn send_vote(peer: SocketAddr, profile: Hash64, slot: Hash64, vote: &SignedPanelVoteV2) -> io::Result<()> {
-    let timeout = Duration::from_millis(250);
-    let mut socket = TcpStream::connect_timeout(&peer, timeout)?;
-    socket.set_write_timeout(Some(timeout))?;
-    socket.write_all(b"TGC6")?;
-    socket.write_all(profile.as_byte_slice())?;
-    socket.write_all(slot.as_byte_slice())?;
-    borsh::to_writer(&mut socket, vote)
 }

@@ -17,6 +17,7 @@ struct Offset {
 pub(super) enum Lane {
     Owner,
     Review,
+    Panel,
     Supply,
     Fault,
     Final,
@@ -31,6 +32,7 @@ impl Lane {
         match self {
             Self::Owner => "owner",
             Self::Review => "review",
+            Self::Panel => "panel",
             Self::Supply => "supply",
             Self::Fault => "fault",
             Self::Final => "final",
