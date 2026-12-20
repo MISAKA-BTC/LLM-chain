@@ -3,6 +3,7 @@ pub(in crate::palw_tb1_holder) mod action_journal;
 pub(in crate::palw_tb1_holder) mod autonomy_policy;
 use autonomy_policy::PacketCost;
 mod minimal_payment;
+mod joint_fee;
 pub(super) mod role;
 use super::{Exchange, handover_votes, read_key};
 pub(in crate::palw_tb1_holder) use action_journal::SendPermit;
@@ -479,6 +480,18 @@ fn common_control_required(name: &str, payload: &[u8]) -> bool {
     name == "joint-ready.packet" || (name.starts_with("certificate-reference-") && !payload.starts_with(b"TB1CRA01"))
 }
 fn common_publication_ready(native: &dyn ConsensusApi, tip: Hash64, name: &str, tx: &Transaction) -> io::Result<bool> {
+    if name == "joint-ready.packet" {
+        use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::COMMON_JOINT_TAG;
+        let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(false); };
+        let [exec, panel, _] = &epoch.plan.rounds;
+        let ready = exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4]);
+        if tx.payload.strip_prefix(COMMON_JOINT_TAG) != Some(epoch.assignment.as_byte_slice())
+            || native.palw_tb1_joint_ready(tip)?.is_some()
+            || !joint_fee::unpaid(native, tip, epoch.assignment, ready)?
+        {
+            return Ok(false);
+        }
+    }
     if common_control_required(name, &tx.payload) {
         return misaka_palw_remote::tb1_exposure::worker::certificate::common_control_ready(native, tip, tx);
     }
@@ -1061,6 +1074,10 @@ impl Exchange {
                 {
                     return Ok(None);
                 }
+            }
+            let ready = exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4]);
+            if !joint_fee::unpaid(native, tip, epoch.assignment, ready)? {
+                return Ok(None);
             }
             return Ok(Some([COMMON_JOINT_TAG.as_slice(), epoch.assignment.as_byte_slice()].concat()));
         }
