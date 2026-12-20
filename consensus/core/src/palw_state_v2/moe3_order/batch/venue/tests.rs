@@ -168,6 +168,31 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 3, 1), s, h(55), &mut cache).unwrap();
     accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 2, 2), s, h(56), &mut cache).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["bestAsk"], 70);
+    {
+        let route = db(&b.state).unwrap();
+        let targets = BTreeMap::from([(model, (2, Creator::Genesis)), (h(80), (9, Creator::Registered))]);
+        let staged = independent::load_markets(route, p, &targets).unwrap();
+        let before = b.state.state_root();
+        let apply = |mut books: Books| {
+            let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+            accept_cached(&mut fork, &ctx(16), limit(CONTINUOUS, true, 80, 2, 1), a, h(57), &mut books).unwrap();
+            (
+                fork.state.state_root(),
+                fork.state.moe3_wallet_atoms(model, s),
+                fork.state.moe3_wallet_atoms(model, a),
+                fork.state.auction_status(Some(h(55))).unwrap(),
+                fork.state.auction_status(Some(h(57))).unwrap(),
+            )
+        };
+        let serial = apply(Books::new());
+        assert_ne!(serial.0, before);
+        assert_eq!(apply(staged.clone()), serial);
+        for (id, (rank, who)) in targets {
+            assert_eq!(staged[&id], continuous::load(route, p, id, rank, who).unwrap());
+        }
+        let invalid = BTreeMap::from([(model, (1, Creator::Genesis))]);
+        assert!(independent::load_markets(route, p, &invalid).is_err());
+    }
     accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, true, 80, 2, 1), a, h(57), &mut cache).unwrap();
     assert_eq!(cache[&model], continuous::load(db(&b.state).unwrap(), p, model, 3, Creator::Genesis).unwrap());
     assert_eq!(b.state.auction_status(Some(h(55))).unwrap()["order"]["remainingLots"], 1);
