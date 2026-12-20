@@ -315,7 +315,9 @@ impl Policy {
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<(TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry, SourceClass)>> {
         self.terms.check_params(&config.params)?;
-        self.check_continuation_action(action, native.get_virtual_daa_score())?;
+        if self.has_continuation() {
+            self.check_continuation_action(action, native.get_virtual_daa_score())?;
+        }
         if cost.seat_source.is_some() && !self.has_split_sources() {
             return Err(invalid("missing split ROLE source authority"));
         }

@@ -292,6 +292,19 @@ fn read_offer(text:Option<&String>)->Result<Option<JobOfferV1>,CliError>{
     text.map(|s|decode::<JobOfferV1>(&hex(&Value::String(s.clone()),kaspa_consensus_core::palw_fast_final600::offer::MAX_BODY_BYTES)?)).transpose()
 }
 fn check_duty_context(ctx: &Ctx, kind: Kind, draft: &Draft) -> Result<(), CliError> {
+    if kind == Kind::Tb1Continuation {
+        use kaspa_consensus_core::network::{NetworkId, NetworkType};
+        let terms: legacy::continuation::ContinuationTermsV1 = from(&draft.terms)?;
+        let params = ctx.paid_devnet.as_deref().ok_or_else(|| fail("TB1 continuation requires a pinned paid devnet"))?;
+        if params.net != NetworkId::with_suffix(NetworkType::Devnet, 1) || !params.is_paid_devnet()
+            || params.genesis.hash != terms.genesis || params.is_paid_rolling_court_v7()
+            || params.isolated_gc2_profile().is_some() || params.palw_fast_final600.is_some()
+            || params.palw_mad2_first.is_some()
+            || params.palw_tb1_generation.is_none_or(|r| r.genesis != terms.genesis || r.activation_daa > terms.not_before_daa)
+        {
+            return Err(fail("TB1 continuation differs from the pinned isolated generation profile"));
+        }
+    }
     if kind == Kind::DutyKeys {
         let terms: schema::duty_keys::DutyKeyPolicyTermsV1 = from(&draft.terms)?;
         if terms.version == 4 {

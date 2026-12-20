@@ -124,7 +124,9 @@ impl Exchange {
         } else { None };
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("native successor has no explicit payer authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("duty-key-{}", intent.action()?))?;
-        policy.bind_continuation(worker_policy, intent.assignment, action, native.get_virtual_daa_score())?;
+        if policy.has_continuation() {
+            policy.bind_continuation(worker_policy, intent.assignment, action, native.get_virtual_daa_score())?;
+        }
         let eligible = policy.role_sources(&fees.journal, action, FeeUse::Successor)?;
         let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
             action, PacketCost { seat_source: (fees.split_role && eligible.is_none()).then_some(true), ..PacketCost::single(&intent.quote_packet(), fees.cap) }, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p))
@@ -162,7 +164,9 @@ impl Exchange {
         let tx = action_journal::sign_once(&fees.journal, action, &binding, &format!("resident-duty-key-funded-{action}.borsh"),
             false, &prepared, &fees.payer, || {
                 handover_votes::current(native, tip, import)?;
-                policy.check_continuation_send(native.get_virtual_daa_score())?;
+                if policy.has_continuation() {
+                    policy.check_continuation_send(native.get_virtual_daa_score())?;
+                }
                 check_role_source(native, point, &entry, spent)?;
                 if !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, &payload)?
                 { return Err(io::ErrorKind::WouldBlock.into()); }
@@ -266,7 +270,9 @@ impl Exchange {
         } else { None };
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("role publication lacks signed finite monetary authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("role-{}-{name}", assignment))?;
-        policy.bind_continuation(worker_policy, assignment, action, native.get_virtual_daa_score())?;
+        if policy.has_continuation() {
+            policy.bind_continuation(worker_policy, assignment, action, native.get_virtual_daa_score())?;
+        }
         let purpose = if name.starts_with("ready-packet-") || name.starts_with("vss-") {
             FeeUse::Seat
         } else if name == "epoch-start.packet" {
@@ -299,7 +305,9 @@ impl Exchange {
         let tx = action_journal::sign_once(&fees.journal, action, &binding, &format!("resident-role-funded-{action}.borsh"),
             false, &prepared, &fees.payer, || {
                 handover_votes::current(native, tip, import)?;
-                policy.check_continuation_send(native.get_virtual_daa_score())?;
+                if policy.has_continuation() {
+                    policy.check_continuation_send(native.get_virtual_daa_score())?;
+                }
                 check_role_source(native, point, &entry, spent)?;
                 clock.check(native)?;
                 if native.get_virtual_daa_score() != daa
