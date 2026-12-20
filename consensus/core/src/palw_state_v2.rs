@@ -22193,6 +22193,7 @@ pub struct PalwTransitionExtrasV1 {
     pub pq_vacant_addresses: BTreeSet<[u8; 20]>,
     pub external_locks: Vec<external_lock::AcceptedLock>,
     pub external_payouts: Vec<external_payout::AcceptedPayout>,
+    pub batch_protected_before: Option<u64>,
     pub batch_auction: Option<moe3_order::batch::Profile>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,

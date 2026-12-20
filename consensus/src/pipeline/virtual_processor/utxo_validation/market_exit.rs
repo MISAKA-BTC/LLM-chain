@@ -25,6 +25,13 @@ pub(super) struct ExitGate {
 }
 
 impl ExitGate {
+    pub(super) fn validated_bound(&self, processor: &VirtualStateProcessor) -> Result<Option<u64>, NativeCoverageV1> {
+        let Some(confirmed) = self.confirmed else { return Ok(None) };
+        processor.check_market_commitments_v2(confirmed)
+            .map_err(|e| NativeCoverageV1::unsupported::<Self>("MDC protected prefix", &e.to_string()))?;
+        Ok(self.protected_before)
+    }
+
     fn held() -> Self {
         Self { pending: None, protected_before: None, confirmed: None, _lease: None }
     }

@@ -1183,6 +1183,7 @@ pub(super) fn apply(
         }
     }
     receipt.check_conservation().map_err(bad)?;
+    super::moe3_order::batch::mdc::issue(builder, &receipt, issued, c)?;
     if !immediate || award.review.is_some() && builder.state.qf1_deferred_award_window(reference.claim).is_some() {
         super::qf1_terminal_court::consume_deferred_award_window(builder, reference.claim, reference.reservation, daa)?;
     }

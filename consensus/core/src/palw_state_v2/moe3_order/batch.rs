@@ -1,5 +1,6 @@
 //! RFC-0016 §11 selected branch adapter. Bounded fixed rows keep reservations
 //! on the ordinary kernel journal and use the existing payout/refund queues.
+pub mod mdc;
 use super::*;
 use crate::{
     palw_model_market_v1::moe3::auction::{Book, Limit, PERIOD_MS, Rules, Side as Direction},
@@ -38,9 +39,10 @@ pub struct Profile {
     pub max_tick: u32,
     pub max_orders: u32,
     pub max_lots: u64,
+    pub mdc: Option<mdc::Trial>,
 }
-crate::palw_native_resource_v1::wire::wire_struct!(Profile;u64,u64,u128,u32,u32,u64);
-native_struct!(Profile;activation_daa,max_step_ms,lot_atoms,max_tick,max_orders,max_lots);
+crate::palw_native_resource_v1::wire::wire_struct!(Profile;u64,u64,u128,u32,u32,u64,Option<mdc::Trial>);
+native_struct!(Profile;activation_daa,max_step_ms,lot_atoms,max_tick,max_orders,max_lots,mdc);
 
 impl Profile {
     pub fn rules(self) -> Rules {
@@ -54,6 +56,7 @@ impl Profile {
     pub fn valid(self) -> bool {
         self.activation_daa != u64::MAX
             && self.max_step_ms > 0
+            && self.mdc.is_none_or(mdc::Trial::valid)
             && self.rules().validate().is_ok()
             && self.max_orders as usize <= PALW_V2_MAX_PENDING_PAYOUTS / 4
             && self.max_tick.checked_mul(self.max_orders).is_some()
@@ -76,7 +79,7 @@ pub(crate) fn scan<R: io::Read>(
     } else if suffix(CLOSE) {
         Some(Receipt::scan_native_wire_v1(frame))
     } else {
-        None
+        mdc::scan(key, frame)
     }
 }
 
@@ -101,6 +104,7 @@ pub(super) fn check_snapshot(
     if clock.is_some_and(|(a, b, p)| b < a || !p.valid()) {
         return Err(bad());
     }
+    mdc::restore(route, clock).map_err(|_| bad())?;
     let mut books = BTreeMap::new();
     for (count, ((_, key), v)) in route
         .aux
@@ -471,6 +475,9 @@ fn advance_at(
     }
     let time = time.min(last.saturating_add(profile.max_step_ms));
     let now = time - origin;
+    if let Some(trial) = profile.mdc {
+        mdc::mature(builder, trial, now, ctx.daa_score)?;
+    }
     if now / PERIOD_MS != (last - origin) / PERIOD_MS {
         let books = group(&builder.state, profile, last - origin)?;
         for (model, (book, creator)) in books {
@@ -481,6 +488,18 @@ fn advance_at(
     Ok(())
 }
 
+fn receipt_id(block: Hash64, model: Hash64, period: u64, root: Hash64) -> Hash64 {
+    kaspa_hashes::blake2b_512_keyed(
+        b"MISAKA/auction/receipt/v1",
+        &[
+            block.as_byte_slice().as_slice(),
+            model.as_byte_slice(),
+            &period.to_be_bytes(),
+            root.as_byte_slice(),
+        ]
+        .concat(),
+    )
+}
 fn close(
     builder: &mut TransitionBuilder<'_>,
     ctx: &PalwBlockContextV2,
@@ -521,16 +540,7 @@ fn close(
     }
     input.extend(borsh::to_vec(&market).map_err(|_| DeltaMismatch("pool encoding"))?);
     let root = blake2b_512_keyed(b"MISAKA/auction/input/v1", &input);
-    let digest = blake2b_512_keyed(
-        b"MISAKA/auction/receipt/v1",
-        &[
-            ctx.block.as_byte_slice().as_slice(),
-            model.as_byte_slice(),
-            &book.period.to_be_bytes(),
-            root.as_byte_slice(),
-        ]
-        .concat(),
-    );
+    let digest = receipt_id(ctx.block, model, book.period, root);
     let settle = |enabled: bool| {
         book.clear_orders(ms, market, creator, |id, _| {
             enabled && !expired.contains(&id)
@@ -602,6 +612,9 @@ fn close(
         blake2b_512_keyed(b"MISAKA/auction/fills/v1", &fills),
     );
     builder.write_kernel_row_encoded_v1(TABLE, &index(CLOSE, digest), Some(&receipt))?;
+    if let Some(trial) = builder.extras.batch_auction.and_then(|p| p.mdc) {
+        mdc::enqueue(builder, trial, ctx.daa_score, digest, result.burn)?;
+    }
     builder.model_moves += 1;
     Ok(())
 }
@@ -668,6 +681,12 @@ mod tests {
             max_tick: 150,
             max_orders: 8,
             max_lots: 50,
+            mdc: Some(mdc::Trial {
+                base_30_days: 30_000_000 * 100_000_000,
+                supply_limit: u64::MAX,
+                max_events: 16,
+                maturity_daa: 2,
+            }),
         };
         let extras = PalwTransitionExtrasV1 {
             batch_auction: Some(profile),
@@ -755,6 +774,56 @@ mod tests {
         );
         let seller = model_payout_key(12, 0, &model, &b, b"moe3-batch-sell");
         assert_eq!(builder.state.pending_payout(&seller).unwrap().amount, 9025);
+        assert_eq!(builder.state.mdc_trial().unwrap().unwrap().credit().0, 0);
+        let mut with_bound = extras.clone();
+        with_bound.batch_protected_before = Some(13);
+        let mut resumed = TransitionBuilder::new(
+            &builder.state,
+            &params,
+            false,
+            false,
+            false,
+            false,
+            &with_bound,
+        );
+        let mature = PalwBlockContextV2 {
+            block: h(56),
+            daa_score: 14,
+            blue_score: 13,
+            subsidy: 0,
+        };
+        let tick = crate::palw_model_market_v1::moe3::mdc24::TICK;
+        advance_at(&mut resumed, &mature, profile, 127 + PERIOD_MS + tick).unwrap();
+        let mdc = resumed.state.mdc_trial().unwrap().unwrap();
+        assert_eq!(mdc.credit().0, 780);
+        assert_eq!(mdc.extra(), 0);
+        let next = PalwBlockContextV2 {
+            block: h(57),
+            daa_score: 15,
+            blue_score: 14,
+            subsidy: 0,
+        };
+        advance_at(&mut resumed, &next, profile, 127 + PERIOD_MS + 2 * tick).unwrap();
+        let mdc = resumed.state.mdc_trial().unwrap().unwrap();
+        assert_eq!((mdc.credit().0, mdc.extra()), (780, 1));
+        check_snapshot(
+            resumed.state.kernel_route.as_ref().unwrap(),
+            &BTreeSet::new(),
+            Some(&resumed.state.pending_payouts),
+        )
+        .unwrap();
+        let paid_root = resumed.state.state_root();
+        let journal: Vec<PalwDeltaEntryV2> =
+            borsh::from_slice(&borsh::to_vec(&resumed.entries).unwrap()).unwrap();
+        for e in journal.iter().rev() {
+            apply_delta_entry(&mut resumed.state, e, true).unwrap()
+        }
+        assert_eq!(resumed.state.state_root(), builder.state.state_root());
+        assert_eq!(resumed.state.mdc_trial().unwrap().unwrap().credit().0, 0);
+        for e in &journal {
+            apply_delta_entry(&mut resumed.state, e, false).unwrap()
+        }
+        assert_eq!(resumed.state.state_root(), paid_root);
         let after = builder.state.state_root();
         let bytes = borsh::to_vec(&builder.entries).unwrap();
         let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&bytes).unwrap();

@@ -297,6 +297,12 @@ impl Params {
         }
         if let Some(profile)=self.palw_batch_auction {
             use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+            if profile.mdc.is_some() && (self.net.network_type() != NetworkType::Devnet
+                || self.isolated_gc2_profile_at(profile.activation_daa).is_none()
+                || self.palw_tx_profile_at(profile.activation_daa).is_none())
+            {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("MDC trial requires isolated devnet with selected work protection"));
+            }
             if !profile.valid() || !self.moe3_market_burn_active(profile.activation_daa)
                 || !self.palw_current_protocol_active_at(profile.activation_daa)
                 || !self.palw_exec_schedule.is_some_and(|s| s.activation_daa<=profile.activation_daa

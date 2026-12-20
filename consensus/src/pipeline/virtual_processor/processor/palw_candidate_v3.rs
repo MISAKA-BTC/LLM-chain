@@ -1244,6 +1244,7 @@ impl VirtualStateProcessor {
             extras.pq_authority_carriers.clone_from(&ctx.pq_authority_carriers);
             extras.external_locks.clone_from(&ctx.external_locks);
             extras.external_payouts.clone_from(&ctx.external_payouts);
+            extras.batch_protected_before = ctx.batch_protected_before;
             extras.batch_auction = self.native_redemption_params_v33.palw_batch_auction.filter(|p|point.daa_score>=p.activation_daa);
             extras.private_moe3_orders.clone_from(&ctx.private_moe3_orders);
             extras.private_model_burns.clone_from(&ctx.private_model_burns);
@@ -1591,7 +1592,7 @@ impl VirtualStateProcessor {
             // Rehearsal owns no persistent delta. Only the successful
             // authoritative fold below may publish state and UTXO effects.
         }
-        if transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.external_locks != ctx.external_locks || transition_extras.external_payouts != ctx.external_payouts || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
+        if transition_extras.batch_protected_before != ctx.batch_protected_before || transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.external_locks != ctx.external_locks || transition_extras.external_payouts != ctx.external_payouts || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
             return Err(NativeCoverageV1::unsupported::<Self>("model burn", "UTXO replay changed accepted governance charges").into());
         }
         let moe3 = if projecting { None } else {

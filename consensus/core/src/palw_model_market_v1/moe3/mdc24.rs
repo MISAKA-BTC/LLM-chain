@@ -215,8 +215,12 @@ impl Ledger {
         self.credit_burn(id, posted_burn)
     }
 
-    fn credit_burn(&mut self, id: BurnId, burn: u64) -> Result<(), Refusal> {
-        if self.burns.len() >= self.profile.max_records as usize || self.burns.contains(&id) {
+    pub(crate) fn has_burn(&self, id: BurnId) -> bool {
+        self.burns.contains(&id)
+    }
+
+    pub(crate) fn credit_burn(&mut self, id: BurnId, burn: u64) -> Result<(), Refusal> {
+        if burn == 0 || self.burns.len() >= self.profile.max_records as usize || self.burns.contains(&id) {
             return Err(OutsideQuote);
         }
         let scaled = u128::from(burn) * 4 + u128::from(self.remainder);
