@@ -138,7 +138,8 @@ def capture(peer, block):
     return dict(child=child, parent=parent, table212Count=len(state), rows=rows)
 
 
-def simulate(history, trial, identity, *, indexed, generations=4, role_result_lag=0, origins=None, report_origins=False):
+def simulate(history, trial, identity, *, indexed, generations=4, role_result_lag=0, origins=None, report_origins=False,
+             time_review=None):
     """Repeat one contiguous trace. The snapshot applies at the first parent only."""
     from testnet12_tb1_generation_candidate import unsigned_trial
     spec = dict(trial)
@@ -164,7 +165,7 @@ def simulate(history, trial, identity, *, indexed, generations=4, role_result_la
         require(history["end"][1:3] == rows[-1][1:3], "history end changed")
     return g.replay(rows, occupied, initial, spec["service"], rules, profile, 16, calendar=cal, generations=generations,
                     header_deltas_ms=history.get("headerDeltasMs"), role_result_lag=role_result_lag,
-                    origins=origins, report_origins=report_origins)
+                    origins=origins, report_origins=report_origins, time_review=time_review)
 
 
 def mixed_role_delays(history, trial, identity, *, indexed):

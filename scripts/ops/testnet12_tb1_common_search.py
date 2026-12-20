@@ -163,30 +163,35 @@ def histories(data):
                                            steps=[[1, 0, False], [1, 1, False]]))
 
 
-def verify(data, trial, origins, budget):
+def verify(data, trial, origins, budget, timing=None):
     """Rebuild immutable inputs and reservations on every mixed-delay path."""
     traces = histories(data)
     require(set(origins) == set(LABELS) and origins["s2"] == [0, 1]
             and all(len(origins[k]) == 1 for k in LABELS[:-1]), "require one fixed origin and both S2 phases")
     report = unsigned_trial(data["identity"], **trial, indexed=data["indexed"])
     margins = {}
+    review = None
+    if timing is not None:
+        from testnet12_tb1_service_time import Review
+        review = Review(*timing)
     for name, history in traces.items():
         for pattern in product((0, 1), repeat=6):
             require(budget["replays"] < MAX_REPLAYS, "replay limit")
             budget["replays"] += 1
             result = calendar.simulate(history, trial, data["identity"], indexed=data["indexed"],
-                                       generations=6, origins=origins[name], role_result_lag=list(pattern))
+                                       generations=6, origins=origins[name], role_result_lag=list(pattern),
+                                       time_review=review.observer(name, pattern) if review and name != "s2" else None)
             if result["completedOrigins"] != origins[name]:
                 return None
             if name != "s2":
                 margin = min(result["minIntakeMs"])
                 margins[name] = min(margins.get(name, margin), margin)
-    return dict(ruleId=report["ruleId"], rolePolicy=report["rolePolicy"],
+    return dict(timeBudget=review.report() if review else None, ruleId=report["ruleId"], rolePolicy=report["rolePolicy"],
                 dutyAssignment=report["dutyAssignment"], reviewPacketSha256=report["reviewPacketSha256"],
                 minIntakeMs=margins, patternsPerTrace=64)
 
 
-def search(data, services=(316, 237, 368), *, split=False, max_groups=MAX_GROUPS):
+def search(data, services=(316, 237, 368), *, split=False, max_groups=MAX_GROUPS, timing=None):
     require(0 < len(services) <= MAX_SERVICES and all(200 <= calendar.tb.uint(n) <= 368 for n in services)
             and 0 < calendar.tb.uint(max_groups) <= MAX_GROUPS, "invalid search budget")
     clocks = {name: Clock(h) for name, h in histories(data).items()}
@@ -231,7 +236,7 @@ def search(data, services=(316, 237, 368), *, split=False, max_groups=MAX_GROUPS
                                     return [[e, e+7], [e+gap, e+gap+8], [role, role+32]]
                                 trial = dict(data["trials"]["early"], initial=initial, successor=successor,
                                              windows=windows(first), successor_windows=windows(release), service=service)
-                                verified = verify(data, trial, origins, budget)
+                                verified = verify(data, trial, origins, budget, timing)
                                 if verified:
                                     return dict(report, stop="witness", candidate=trial, origins=origins, verification=verified)
     return dict(report, stop="subset_exhausted")
@@ -243,5 +248,16 @@ if __name__ == "__main__":
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--split", action="store_true")
     parser.add_argument("--services", type=int, nargs="+", default=(316, 237, 368))
+    parser.add_argument("--budget-ms", type=int, nargs=5,
+                        metavar=("PRODUCER", "INVENTORY_REPLAY", "ORIGINAL_EXTRA", "APPROVAL_EXTRA", "FINAL_EXTRA"),
+                        help="offline sensitivity only; include authentication, transport and signer overheads")
+    parser.add_argument("--require-budget", action="store_true",
+                        help="exit 2 for no witness, incomplete costs or a historical deadline miss")
     args = parser.parse_args()
-    print(canonical(search(document(args.evidence.read_bytes()), args.services, split=args.split)).decode())
+    from testnet12_tb1_service_time import Costs, retained
+    timing = (Costs(*args.budget_ms), dict(run="operator sensitivity, not measured")) if args.budget_ms else retained()
+    result = search(document(args.evidence.read_bytes()), args.services, split=args.split, timing=timing)
+    print(canonical(result).decode())
+    if args.require_budget and (result["candidate"] is None
+                                or result["verification"]["timeBudget"]["fitsSuppliedBudget"] is not True):
+        raise SystemExit(2)
