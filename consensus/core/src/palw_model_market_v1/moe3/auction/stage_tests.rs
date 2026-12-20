@@ -95,12 +95,16 @@ fn capped_fifo_prevents_self_trade_and_keeps_partial_priority() {
 // Independent linear scan. No price map or cached depth, recompute the
 // best crossing on every fill and evaluate both fee floors directly.
 #[derive(Default)]
-struct Linear {
-    rows: BTreeMap<Hash64, Resting>,
+pub(super) struct Linear {
+    pub(super) rows: BTreeMap<Hash64, Resting>,
     rank: u64,
 }
 impl Linear {
-    fn submit(&mut self, key: Hash64, o: Limit) -> Execution {
+    pub(super) fn submit(&mut self, key: Hash64, o: Limit) -> Execution {
+        // Both arms admit only valid funded instructions. The sequential
+        // oracle still computes prices and fee floors independently.
+        o.checked(RULES, Creator::Registered).unwrap();
+        assert!(!self.rows.contains_key(&key));
         self.rank += 1;
         let mut order = Resting { order: o, deadline: 20, priority: self.rank, left: o.lots, gross: 0 };
         let mut result = Execution { fills: vec![], released: Assets::default(), self_cancel: false, residual: None };
@@ -180,7 +184,7 @@ fn same_inputs_banded_auctions_and_sequential_clob() {
             let accepted = book.submit_listing(clock, POLICY, id, order, creator);
             assert_eq!(accepted.is_ok(), (POLICY.low..=POLICY.high).contains(&order.tick));
             if accepted.is_ok() && cancel {
-                book.cancel(book.period * PERIOD_MS, id, order.owner).unwrap();
+                book.cancel_listing(clock, id, order.owner).unwrap();
             }
         }
         let next = clock.advance(end, |_| None).unwrap();
@@ -215,6 +219,11 @@ fn same_inputs_banded_auctions_and_sequential_clob() {
         timings[3].push(t.elapsed().as_nanos());
         assert_eq!(actual, expected);
         assert_eq!(b.orders(), &linear.rows);
+        let mut levels = BTreeMap::new();
+        for r in linear.rows.values() {
+            *levels.entry((r.order.side == Side::Buy, r.order.tick)).or_insert(0u64) += r.left;
+        }
+        assert_eq!(b.levels(), &levels);
         orders += actual.len();
         fills += actual.iter().map(|x| x.fills.len()).sum::<usize>();
         prevented += actual.iter().filter(|x| x.self_cancel).count();

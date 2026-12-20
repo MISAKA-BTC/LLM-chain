@@ -1573,9 +1573,9 @@ impl VirtualStateProcessor {
             // Reserve before accepting a deposit. A skipped buy contributes no fee, input spend,
             // output or MuHash. Transactions in one body are already validated as independent.
             let mut body_slots = available_refund_slots;
-            let batch_active=self.native_redemption_params_v33.palw_batch_auction.is_some_and(|p|pov_daa_score>=p.activation_daa);
+            let batch_active=self.native_redemption_params_v33.palw_batch_auction.filter(|p|pov_daa_score>=p.activation_daa);
             if current_market && validated_transactions.iter().any(|(tx, _)| buy_candidate(tx.tx, self.genesis.hash)
-                || (batch_active && tx.tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG))) {
+                || (batch_active.is_some() && tx.tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::batch::TAG))) {
                 let state = case_source_state.ok_or_else(|| NativeCoverageV1::unsupported::<Self>("MOE3 refund admission", "selected PALW state unavailable"))?;
                 let slots = body_slots.get_or_insert_with(|| RefundSlots::at_parent(state));
                 reserve_funded_buys(&mut validated_transactions, &mut inner_multiset, pov_daa_score, self.genesis.hash, slots,batch_active);
@@ -5231,7 +5231,7 @@ fn reserve_funded_buys(
     score: u64,
     genesis: kaspa_consensus_core::Hash64,
     slots: &mut kaspa_consensus_core::palw_state_v2::moe3_order::RefundSlots,
-    batch_active:bool,
+    batch_active:Option<kaspa_consensus_core::palw_state_v2::moe3_order::batch::Profile>,
 ) {
     let before = txs.len();
     txs.retain(|(tx, _)| kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_for_market(tx,genesis,true,batch_active)
@@ -5288,7 +5288,7 @@ mod tests {
         let expected = hash.clone().finalize();
         hash.combine(&MuHash::from_transaction(&body[0].0, 13));
         let mut unavailable = RefundSlots::at_parent(&PalwChainStateV2::genesis());
-        reserve_funded_buys(&mut body, &mut hash, 13, genesis, &mut unavailable,false);
+        reserve_funded_buys(&mut body, &mut hash, 13, genesis, &mut unavailable,None);
         assert_eq!(hash.finalize(), expected);
         assert_eq!(body.iter().map(|(tx, index)| (tx.tx.id(), *index, tx.calculated_fee)).collect::<Vec<_>>(), vec![(foreign.id(), 2, 400_000)]);
     }

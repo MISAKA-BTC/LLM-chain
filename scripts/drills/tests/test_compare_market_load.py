@@ -33,3 +33,13 @@ class Gates(unittest.TestCase):
                 trial = copy.deepcopy(self.arms)
                 trial[-1][field] = bad
                 self.assertFalse(all(evaluate(trial).values()))
+
+    def test_matching_gate_cannot_pass_on_fast_serialization(self):
+        for row in self.arms:
+            row.update(contract="continuous", trades=17, cancelled=15, clob_ns=[1, 300])
+        self.assertFalse(evaluate(self.arms, "continuous")["faster_match"])
+        self.arms[-1]["clob_ns"][1] -= 1
+        self.assertTrue(all(evaluate(self.arms, "continuous").values()))
+        self.assertFalse(evaluate(self.arms, "listing")["contract"])
+        self.arms[-1]["cancelled"] -= 1
+        self.assertFalse(evaluate(self.arms, "continuous")["cancellations"])

@@ -212,6 +212,7 @@ struct Prepared {
     creator: Creator,
     changes: reservations::Changes,
     remaining: Option<u128>,
+    replacement: Option<(Hash64, Assets)>,
 }
 impl PalwChainStateV2 {
     // Called by both the signing client and the accepting fold. Never
@@ -226,22 +227,25 @@ impl PalwChainStateV2 {
         now: u64,
     ) -> Result<Option<Prepared>, PalwStateV2Error> {
         let model = order.model;
-        let Side::Limit {
-            buy,
-            lots,
-            tick,
-            max_fee,
-            expires_ms,
-            period,
-            ..
-        } = order.side
+        let (Side::Limit { buy,lots,tick,max_fee,expires_ms,period,.. }
+            | Side::Replace { buy,lots,tick,max_fee,expires_ms,period,.. }) = order.side
         else {
             return Ok(None);
         };
         let Some(creator) = self.moe3_creator(model, daa, cut) else {
             return Ok(None);
         };
-        let count = open_count(self);
+        let replacement = if let Side::Replace {target,..}=order.side {
+            if profile.listing.is_none() || period==venue::CONTINUOUS
+                || !self.market_phase(model)?.is_some_and(|(signed,_,_,cancel)|signed==period && cancel) {return Ok(None);}
+            let Some(raw) = self.kernel_route.as_ref().and_then(|r|r.aux.get(&(TABLE,index(OPEN,target)))) else{return Ok(None)};
+            let old=decode(raw)?;
+            if old.0 != (model,payer,period,buy) || old.1.3 < now || old.2.0 < daa
+                || old.2.1 != (creator==Creator::Registered) {return Ok(None);}
+            let held=limit(old).reservation(profile.rules()).map_err(|_|DeltaMismatch("old reservation"))?;
+            Some((target,old,held))
+        }else{None};
+        let count = open_count(self).checked_sub(usize::from(replacement.is_some())).ok_or(DeltaMismatch("missing order count"))?;
         if expires_ms < now
             || profile.budget(count as u64 + 1).is_none()
             || (profile.mdc.is_some_and(|t| t.rolling())
@@ -261,14 +265,19 @@ impl PalwChainStateV2 {
         let Ok(assets) = limit(row).checked(profile.rules(), creator) else {
             return Ok(None);
         };
-        let Some(changes) = reservations::plan(self, profile, row, true)? else {
+        let plan=match replacement {
+            Some((_, old,_))=>reservations::replace(self,profile,old,row)?,
+            None=>reservations::plan(self,profile,row,true)?,
+        };
+        let Some(changes) = plan else {
             return Ok(None);
         };
         let remaining = if buy {
             None
         } else {
             let held: u128 = self.position_value(&wallet_position(model, payer))?;
-            let Some(rest) = held.checked_sub(assets.atoms) else {
+            let released=replacement.map_or(0,|v|v.2.atoms);
+            let Some(rest) = held.checked_add(released).and_then(|v|v.checked_sub(assets.atoms)) else {
                 return Ok(None);
             };
             Some(rest)
@@ -279,6 +288,7 @@ impl PalwChainStateV2 {
             creator,
             changes,
             remaining,
+            replacement: replacement.map(|(id,_,held)|(id,held)),
         }))
     }
 
@@ -292,7 +302,7 @@ impl PalwChainStateV2 {
         daa: u64,
         cut: Option<u64>,
     ) -> Result<Option<(Assets, Creator)>, PalwStateV2Error> {
-        let Side::Limit { period, nonce, .. } = order.side else {
+        let (Side::Limit { period, nonce, .. }|Side::Replace{period,nonce,..}) = order.side else {
             return Ok(None);
         };
         let Some(raw) = self
@@ -320,7 +330,7 @@ impl PalwChainStateV2 {
         }
         let local=if let Some(policy)=profile.listing {
             let Some((signed,elapsed,allowed,_))=self.market_phase(order.model)? else {return Ok(None)};
-            let Side::Limit{tick,..}=order.side else{return Ok(None)};
+            let (Side::Limit{tick,..}|Side::Replace{tick,..})=order.side else{return Ok(None)};
             if !allowed || period!=signed || (period!=venue::CONTINUOUS && !(policy.low..=policy.high).contains(&tick)){return Ok(None);}
             elapsed
         }else{now};
@@ -434,6 +444,17 @@ pub(super) fn apply(
     payer: Hash64,
     txid: Hash64,
 ) -> Result<(), PalwStateV2Error> {
+    apply_cached(builder,ctx,order,payer,txid,&mut Default::default())
+}
+
+fn apply_cached(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    order: Order,
+    payer: Hash64,
+    txid: Hash64,
+    books: &mut venue::Books,
+) -> Result<(), PalwStateV2Error> {
     let exec = builder
         .extras
         .exec_carrier
@@ -450,15 +471,27 @@ pub(super) fn apply(
             order.side.deposit().map_or(0, |v| v.0),
         );
     }
-    accept_order(builder, ctx, order, payer, txid)
+    accept_cached(builder, ctx, order, payer, txid, books)
 }
 
+#[cfg(test)]
 fn accept_order(
     builder: &mut TransitionBuilder<'_>,
     ctx: &PalwBlockContextV2,
     order: Order,
     payer: Hash64,
     txid: Hash64,
+) -> Result<(), PalwStateV2Error> {
+    accept_cached(builder,ctx,order,payer,txid,&mut Default::default())
+}
+
+fn accept_cached(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    order: Order,
+    payer: Hash64,
+    txid: Hash64,
+    books: &mut venue::Books,
 ) -> Result<(), PalwStateV2Error> {
     let profile = builder
         .extras
@@ -482,13 +515,14 @@ fn accept_order(
         .ok_or(DeltaMismatch("missing auction clock"))?;
     let model = order.model;
     let (period, nonce) = match order.side {
-        Side::Limit { period, nonce, .. } | Side::Cancel { period, nonce, .. } => (period, nonce),
+        Side::Limit { period, nonce, .. } | Side::Replace { period, nonce, .. } | Side::Cancel { period, nonce, .. } => (period, nonce),
         _ => return Err(DeltaMismatch("wrong auction tag")),
     };
+    if matches!(order.side,Side::Replace{..}) && (profile.listing.is_none() || period==venue::CONTINUOUS) {return reject(builder);}
     let now=if let Some(policy)=profile.listing {
         let Some((signed,elapsed,limits,cancels))=builder.state.market_phase(model)? else{return reject(builder)};
-        if period!=signed || !limits || (matches!(order.side,Side::Cancel{..}) && !cancels)
-            || (period!=venue::CONTINUOUS && matches!(order.side,Side::Limit{tick,..} if !(policy.low..=policy.high).contains(&tick))) {
+        if period!=signed || !limits || (matches!(order.side,Side::Cancel{..}|Side::Replace{..}) && !cancels)
+            || (period!=venue::CONTINUOUS && matches!(order.side,Side::Limit{tick,..}|Side::Replace{tick,..} if !(policy.low..=policy.high).contains(&tick))) {
             return reject(builder);
         }
         elapsed
@@ -502,7 +536,11 @@ fn accept_order(
         return reject(builder);
     }
     if profile.listing.is_some() && period==venue::CONTINUOUS {
-        if !venue::execute(builder,ctx,profile,order,payer,txid,now)? {return reject(builder);}
+        if !venue::execute(builder,ctx,profile,order,payer,txid,now,books)? {
+            // A staged fill might have failed the payout-room check.
+            books.remove(&model);
+            return reject(builder);
+        }
     } else { match order.side {
         Side::Cancel { target, .. } => {
             let k = index(OPEN, target);
@@ -533,7 +571,7 @@ fn accept_order(
                 Some(&(ctx.block, txid)),
             )?;
         }
-        Side::Limit { .. } => {
+        Side::Limit { .. } | Side::Replace{..} => {
             if builder.state.kernel_route.as_ref().is_none_or(|r| {
                 [OPEN, FILL, CANCEL]
                     .into_iter()
@@ -546,6 +584,7 @@ fn accept_order(
                 assets,
                 changes,
                 remaining,
+                replacement,
                 ..
             }) = builder.state.prepare_limit(
                 profile,
@@ -560,6 +599,11 @@ fn accept_order(
             };
             if assets.sompi != order.side.deposit().map_or(0, |v| v.0) {
                 return Err(DeltaMismatch("batch deposit mismatch"));
+            }
+            if let Some((target, held)) = replacement {
+                builder.write_kernel_row(TABLE,index(OPEN,target),None)?;
+                builder.write_kernel_row_encoded_v1(TABLE,&index(CANCEL,target),Some(&(ctx.block,txid)))?;
+                refund(builder,ctx,target,payer,held.sompi)?;
             }
             if let Some(rest) = remaining {
                 write_atoms(builder, wallet_position(model, payer), rest)?;

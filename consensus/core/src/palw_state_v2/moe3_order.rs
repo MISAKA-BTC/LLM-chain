@@ -8,7 +8,7 @@ use crate::palw_model_market_v1::moe3::trade::{Creator, Trade};
 use crate::tx::{ScriptPublicKey, VerifiableTransaction};
 
 use crate::palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1, native_enum, native_struct, native_tuple_struct};
-native_enum!(Side; Buy { gross, min_atoms, sink_index }, Sell { atoms, min_net }, ClaimLegacy, Transfer { recipient, atoms, nonce }, Approve { spender, atoms, nonce }, TransferFrom { owner, recipient, atoms, nonce }, Limit { buy, period, tick, lots, max_fee, expires_ms, nonce }, Cancel { period, target, nonce });
+native_enum!(Side; Buy { gross, min_atoms, sink_index }, Sell { atoms, min_net }, ClaimLegacy, Transfer { recipient, atoms, nonce }, Approve { spender, atoms, nonce }, TransferFrom { owner, recipient, atoms, nonce }, Limit { buy, period, tick, lots, max_fee, expires_ms, nonce }, Cancel { period, target, nonce }, Replace { target, buy, period, tick, lots, max_fee, expires_ms, nonce });
 native_struct!(Order; genesis, model, bond, deadline, side);
 native_tuple_struct!(AcceptedOrder; action);
 native_enum!(AuthenticatedAction; Trade { order, payer, txid }, Legacy { model, deadline, owner, payer });
@@ -51,6 +51,8 @@ pub enum Side {
     TransferFrom { owner: Hash64, recipient: Hash64, atoms: u128, nonce: u64 },
     Limit { buy: bool, period: u64, tick:u32, lots:u64, max_fee:u64, expires_ms:u64, nonce:u64 },
     Cancel { period:u64, target:Hash64, nonce:u64 },
+    /// Listing only. Supersede one same-side order, with fresh buy funding.
+    Replace { target:Hash64, buy:bool, period:u64, tick:u32, lots:u64, max_fee:u64, expires_ms:u64, nonce:u64 },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct Order {
@@ -136,14 +138,31 @@ pub fn funded_buy_in_view(tx: &crate::tx::Transaction, genesis: Hash64, view: &i
     funded_buy_in_view_for_market(tx,genesis,view,false)
 }
 
-pub fn funded_buy_in_view_for_market(tx:&crate::tx::Transaction,genesis:Hash64,view:&impl crate::utxo::utxo_view::UtxoView,batch_active:bool)->bool{
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum MarketMode { Pool, Batch, Listing }
+impl From<Option<batch::Profile>> for MarketMode {
+    fn from(active: Option<batch::Profile>) -> Self {
+        match active {
+            None => Self::Pool,
+            Some(p) if p.listing.is_some() => Self::Listing,
+            Some(_) => Self::Batch,
+        }
+    }
+}
+impl From<bool> for MarketMode {
+    fn from(batch:bool) -> Self { if batch {Self::Batch} else {Self::Pool} }
+}
+
+pub fn funded_buy_in_view_for_market(tx:&crate::tx::Transaction,genesis:Hash64,view:&impl crate::utxo::utxo_view::UtxoView,mode:impl Into<MarketMode>)->bool{
+    let mode=mode.into();
+    let batch_active=mode!=MarketMode::Pool;
     if !buy_candidate(tx, genesis) && !(batch_active && tx.payload.starts_with(batch::TAG)) {
         return false;
     }
     let Some(entries) = tx.inputs.iter().map(|input| view.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>() else {
         return false;
     };
-    Order::accepted_for_market(&crate::tx::PopulatedTransaction::new(tx, entries),genesis,true,batch_active)
+    Order::accepted_for_market(&crate::tx::PopulatedTransaction::new(tx, entries),genesis,true,mode)
         .and_then(|order|order.buy_deposit()).is_some()
 }
 
@@ -255,7 +274,7 @@ impl Side {
     pub fn deposit(self) -> Option<(u64,u32)> {
         match self {
             Self::Buy{gross,sink_index,..}=>Some((gross,sink_index)),
-            Self::Limit{buy:true,lots,tick,..}=>Some((lots.checked_mul(100)?.checked_mul(u64::from(tick))?,0)),
+            Self::Limit{buy:true,lots,tick,..}|Self::Replace{buy:true,lots,tick,..}=>Some((lots.checked_mul(100)?.checked_mul(u64::from(tick))?,0)),
             _=>None
         }
     }
@@ -282,7 +301,7 @@ impl Order {
         match self.side {
             Side::Buy { .. } | Side::Sell { .. } => TAG,
             Side::ClaimLegacy => CLAIM_TAG,
-            Side::Limit{..}|Side::Cancel{..}=>batch::TAG,
+            Side::Limit{..}|Side::Cancel{..}|Side::Replace{..}=>batch::TAG,
             _ => POSITION_TAG,
         }
     }
@@ -308,14 +327,16 @@ impl Order {
         Self::accepted_for_market(tx,genesis,migration_active,false)
     }
 
-    pub fn accepted_for_market(tx:&impl VerifiableTransaction,genesis:Hash64,migration_active:bool,batch_active:bool)->Option<AcceptedOrder>{
+    pub fn accepted_for_market(tx:&impl VerifiableTransaction,genesis:Hash64,migration_active:bool,mode:impl Into<MarketMode>)->Option<AcceptedOrder>{
+        let mode=mode.into();
+        let batch_active=mode!=MarketMode::Pool;
         if tx.tx().subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE { return None; }
         let payload = &tx.tx().payload;
         let claim = migration_active && payload.starts_with(CLAIM_TAG);
         let (tag, bytes) = payload.split_at_checked(TAG.len())?;
         if tag != TAG && !(migration_active && (claim || tag == POSITION_TAG || (batch_active && tag==batch::TAG))) { return None; }
         let order: Self = borsh::from_slice(bytes).ok()?;
-        if tag != order.tag() { return None; }
+        if tag != order.tag() || (matches!(order.side,Side::Replace{..}) && mode!=MarketMode::Listing) { return None; }
         if order.genesis != genesis { return None; }
         let (payer, signer) = crate::mldsa87_primitives::authenticated_first_payer_key(tx)?;
         if claim {
@@ -323,7 +344,7 @@ impl Order {
             let owner = crate::palw_model_market_v1::palw_model_holder_of_pubkey_v1(signer);
             return Some(AcceptedOrder(AuthenticatedAction::Legacy { model: order.model, deadline: order.deadline, owner, payer }));
         }
-        if matches!(order.side,Side::Limit{buy:true,..}) && order.side.deposit().is_none(){return None}
+        if matches!(order.side,Side::Limit{buy:true,..}|Side::Replace{buy:true,..}) && order.side.deposit().is_none(){return None}
         if let Some((gross,sink_index)) = order.side.deposit() {
             let out = tx.tx().outputs.get(sink_index as usize)?;
             if gross == 0 || out.value != gross || out.script_public_key != order.sink(payer) { return None; }

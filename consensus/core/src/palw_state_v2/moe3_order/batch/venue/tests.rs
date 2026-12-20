@@ -80,7 +80,33 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     accept_order(&mut b, &ctx(13), limit(last, false, 100, 2, 0), s, h(51)).unwrap();
     accept_order(&mut b, &ctx(13), limit(last, true, 100, 1, 0), a, h(52)).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["indication"]["lots"], 1);
+    let change = |target, buy, lots, nonce| {
+        order(Side::Replace { target, buy, period: last, tick: 101, lots, nonce, max_fee: 10_000, expires_ms: SWITCH_MS + 1 })
+    };
+    {
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let prior = fork.state.state_root();
+        for (payer, action) in [(s, change(h(51), false, 50, 1)), (a, change(h(51), false, 1, 1))] {
+            assert!(fork.state.preview_batch_limit(p, action, payer, 13, Some(1)).unwrap().is_none());
+            accept_order(&mut fork, &ctx(13), action, payer, h(60)).unwrap();
+            assert_eq!(fork.state.state_root(), prior);
+        }
+        assert!(fork.state.preview_batch_limit(p, change(h(51), false, 3, 1), s, 13, Some(1)).unwrap().is_some());
+        accept_order(&mut fork, &ctx(13), change(h(51), false, 3, 1), s, h(61)).unwrap();
+        accept_order(&mut fork, &ctx(13), change(h(52), true, 2, 1), a, h(62)).unwrap();
+        assert_eq!(open_count(&fork.state), 2);
+        assert_eq!(fork.state.moe3_wallet_atoms(model, s), 97);
+        assert!(fork.state.batch_order_owned_by(model, h(61), s, last));
+        assert!(!fork.state.batch_order_owned_by(model, h(51), s, last));
+        assert_eq!(fork.state.moe3_next_nonce(model, s).unwrap(), 2);
+        assert_eq!(fork.state.pending_payout(&palw_model_refund_payout_key_v1(&h(52))).unwrap().amount, 10_000);
+        assert_eq!(reservations::balances(&fork.state, model, a).unwrap(), (20_200, 0));
+        check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), Some(&fork.state.pending_payouts)).unwrap();
+    }
     advance_at(&mut b, &ctx(14), p, 500 + 39 * ROUND_MS + 600_000).unwrap();
+    let locked = b.state.state_root();
+    accept_order(&mut b, &ctx(14), change(h(51), false, 3, 1), s, h(63)).unwrap();
+    assert_eq!(b.state.state_root(), locked);
     accept_order(&mut b, &ctx(14), order(Side::Cancel { target: h(51), period: last, nonce: 1 }), s, h(53)).unwrap();
     assert_eq!(open_count(&b.state), 2);
     advance_at(&mut b, &ctx(15), p, 499 + SWITCH_MS).unwrap();
@@ -94,10 +120,12 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     assert_eq!(b.state.moe3_wallet_atoms(model, a), 1);
     accept_order(&mut b, &ctx(16), limit(last, false, 100, 1, 1), s, h(54)).unwrap();
     assert_eq!(open_count(&b.state), 0);
-    accept_order(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 3, 1), s, h(55)).unwrap();
-    accept_order(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 2, 2), s, h(56)).unwrap();
+    let mut cache = Books::new();
+    accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 3, 1), s, h(55), &mut cache).unwrap();
+    accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 2, 2), s, h(56), &mut cache).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["bestAsk"], 70);
-    accept_order(&mut b, &ctx(16), limit(CONTINUOUS, true, 80, 2, 1), a, h(57)).unwrap();
+    accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, true, 80, 2, 1), a, h(57), &mut cache).unwrap();
+    assert_eq!(cache[&model], continuous::load(db(&b.state).unwrap(), p, model, 3, Creator::Genesis).unwrap());
     assert_eq!(b.state.auction_status(Some(h(55))).unwrap()["order"]["remainingLots"], 1);
     assert_eq!(b.state.auction_status(Some(h(57))).unwrap()["order"]["releasedSompi"], 2000);
     assert_eq!(b.state.moe3_market(model), Some(market));
@@ -116,6 +144,31 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     }
     assert_eq!(b.state.state_root(), mid);
     advance_at(&mut b, &ctx(18), p, 501 + SWITCH_MS).unwrap();
+    {
+        // The existing maker must be removed before the cross. Cancelling
+        // a same-block order cannot consume its owner's nonce.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let act = |order, payer, n| AcceptedOrder(AuthenticatedAction::Trade { order, payer, txid: h(n) });
+        let instructions = [
+            act(limit(CONTINUOUS, true, 70, 1, 2), a, 70),
+            act(order(Side::Cancel { target: h(70), period: CONTINUOUS, nonce: 2 }), a, 71),
+            act(order(Side::Cancel { target: h(55), period: CONTINUOUS, nonce: 3 }), s, 72),
+            act(limit(CONTINUOUS, false, 71, 1, 4), s, 73),
+        ];
+        let mut seen = vec![];
+        let mut cache = Books::new();
+        for item in ordered(&instructions) {
+            let AuthenticatedAction::Trade { order, payer, txid } = item.0 else { panic!() };
+            seen.push(txid);
+            accept_cached(&mut fork, &ctx(18), order, payer, txid, &mut cache).unwrap();
+        }
+        assert_eq!(seen, [h(71), h(72), h(70), h(73)]);
+        assert_eq!(fork.state.auction_status(Some(h(55))).unwrap()["order"]["status"], "cancelled");
+        assert_eq!(fork.state.auction_status(Some(h(56))).unwrap()["order"]["remainingLots"], 1);
+        assert_eq!(fork.state.auction_status(Some(h(70))).unwrap()["order"]["status"], "filled");
+        assert_eq!(fork.state.moe3_next_nonce(model, s).unwrap(), 5);
+        check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), Some(&fork.state.pending_payouts)).unwrap();
+    }
     let before = b.state.mdc_trial().unwrap().unwrap().credit();
     assert!(before.0 > 780);
     accept_order(&mut b, &ctx(18), limit(CONTINUOUS, true, 70, 2, 2), a, h(58)).unwrap();

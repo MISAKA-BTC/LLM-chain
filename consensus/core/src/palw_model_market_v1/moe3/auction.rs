@@ -293,8 +293,13 @@ impl Book {
     }
 
     pub fn cancel(&mut self, ms: u64, id: Hash64, owner: Hash64) -> Result<Assets, Refusal> {
+        if ms / PERIOD_MS != self.period {return Err(OutsideQuote);}
+        self.cancel_owner(id,owner)
+    }
+
+    fn cancel_owner(&mut self, id: Hash64, owner: Hash64) -> Result<Assets, Refusal> {
         let order = self.orders.get(&id).ok_or(OutsideQuote)?;
-        if ms / PERIOD_MS != self.period || order.owner != owner {
+        if order.owner != owner {
             return Err(OutsideQuote);
         }
         let release = order.reservation(self.rules)?;

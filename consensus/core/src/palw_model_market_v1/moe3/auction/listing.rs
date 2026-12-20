@@ -182,6 +182,13 @@ impl Book {
         }
         self.admit_timed(clock.elapsed(), id, order, creator, ROUND_MS)
     }
+    pub fn cancel_listing(&mut self, clock: Clock, id: Hash64, owner: Hash64) -> Result<Assets, Refusal> {
+        clock.validate()?;
+        if clock.model != self.model || self.period != u64::from(clock.settled) || !clock.admits(clock.settled, true) {
+            return Err(OutsideQuote);
+        }
+        self.cancel_owner(id, owner)
+    }
     pub fn clear_listing(
         &self,
         next: Clock,

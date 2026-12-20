@@ -18,12 +18,12 @@ def sha(path):
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
-def run(binary, directory, arm):
+def run(binary, directory, arm, contract):
     case = "prepare_market_load" if arm == "prepare" else "compare_market_load"
     args = [str(binary), "--ignored", "--nocapture", "--test-threads=1", "--exact",
             "palw_model_market_v1::moe3::auction::load::" + case]
     log = directory / (arm + ".log")
-    env = dict(os.environ, MARKET_ARM=arm, RUST_MIN_STACK="67108864",
+    env = dict(os.environ, MARKET_ARM=arm, MARKET_CONTRACT=contract, RUST_MIN_STACK="67108864",
                MARKET_TEST_SIGNATURES=str(directory / "test.signatures"))
     started = time.monotonic()
     with log.open("x") as out:
@@ -48,7 +48,7 @@ def run(binary, directory, arm):
     if arm == "prepare":
         return
     row = json.loads(text.split("MARKET_RESULT ", 1)[1].splitlines()[0])
-    if row["arm"] != arm:
+    if row["arm"] != arm or row.get("contract", "legacy") != contract:
         raise ValueError("unexpected arm")
     row.update(rss_bytes=usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024),
                cpu_s=usage.ru_utime+usage.ru_stime, wall_s=elapsed, exit=p.returncode)
@@ -56,7 +56,7 @@ def run(binary, directory, arm):
     return row
 
 
-def evaluate(results):
+def evaluate(results, contract="legacy"):
     solo, ref, fast = results
     checks = {
         "identical_results": ref["output"] == fast["output"] and ref["total_bytes"] == fast["total_bytes"],
@@ -70,6 +70,16 @@ def evaluate(results):
                          and r["max_bytes"] <= 2*2**20 for r in results),
         "drain": all(r["backlog"] == 0 and r["late"] == 0 for r in results),
     }
+    if contract != "legacy":
+        checks["contract"] = all(r.get("contract") == contract for r in results)
+        checks["cancellations"] = ref["cancelled"] == fast["cancelled"] > 0
+    if contract == "continuous":
+        # There is no close in a continuous order book. close_ns measures
+        # serialization only in this arm. Compare actual matching time.
+        del checks["faster_close"]
+        checks["trades"] = ref["trades"] == fast["trades"] > 0
+        checks["faster_match"] = fast["clob_ns"][1] < ref["clob_ns"][1]
+        checks["match_latency"] = fast["clob_ns"][1] <= 100_000_000
     return checks
 
 
@@ -77,14 +87,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--contract", choices=["legacy", "listing", "continuous"], default="legacy")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     out = args.out.resolve()
     out.mkdir(exist_ok=False)
     report = dict(machine=platform.platform(), binary_sha256=sha(binary),
                   source=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-                  scope="component measurements only", arms=[])
-    run(binary, out, "prepare")
+                  scope="component measurements only", contract=args.contract, arms=[])
+    run(binary, out, "prepare", args.contract)
     sig = out / "test.signatures"
     if sig.stat().st_size != 9600*4627:
         raise ValueError("incomplete signature fixture")
@@ -92,8 +103,8 @@ def main():
     for mode in ("solo", "reference", "fast"):
         if sha(binary) != report["binary_sha256"] or sha(sig) != report["fixture_sha256"]:
             raise ValueError("test inputs changed")
-        report["arms"].append(run(binary, out, mode))
-    report["checks"] = evaluate(report["arms"])
+        report["arms"].append(run(binary, out, mode, args.contract))
+    report["checks"] = evaluate(report["arms"], args.contract)
     (out / "report.json").write_text(json.dumps(report, indent=2)+"\n")
     print(report["checks"])
     return 0 if all(report["checks"].values()) else 1

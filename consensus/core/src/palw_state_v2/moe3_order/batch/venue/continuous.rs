@@ -79,6 +79,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
     payer: Hash64,
     key: Hash64,
     now: u64,
+    books: &mut Books,
 ) -> ResultV<bool> {
     let r = db(&b.state)?;
     let model = order.model;
@@ -88,6 +89,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
             return Ok(false);
         }
         release(b, ctx, p, target, row, 2)?;
+        books.remove(&model);
         b.write_kernel_row_encoded_v1(TABLE, &index(CANCEL, target), Some(&(ctx.block, key)))?;
         return Ok(true);
     }
@@ -105,7 +107,13 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
     let (mut clock, last): State = read(r, RUN, model)?.ok_or_else(bad)?;
     clock.observed = clock.opened.checked_add(now).ok_or_else(bad)?;
     clock.validate().map_err(|_| bad())?;
-    let mut book = load(r, p, model, last, who)?;
+    let book = match books.entry(model) {
+        std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::btree_map::Entry::Vacant(e) => e.insert(load(r, p, model, last, who)?),
+    };
+    if book.last() != last {
+        return Err(bad());
+    }
     let taker = limit(row);
     let Ok(out) =
         book.submit(p.rules(), who, p.listing.ok_or_else(bad)?.max_matches, key, taker, order.deadline, now, ctx.daa_score, |_| true)

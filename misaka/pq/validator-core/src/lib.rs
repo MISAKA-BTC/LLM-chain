@@ -1988,12 +1988,12 @@ impl ValidatorKey {
                 outputs.push(TransactionOutput::new(gross, order.sink(payer)));
                 gross
             }
-            Side::Limit { buy:true,.. } if order.bond.is_none() => {
+            Side::Limit { buy:true,.. } | Side::Replace{buy:true,..} if order.bond.is_none() => {
                 let (gross,_) = order.side.deposit().filter(|(n,_)|*n>0).ok_or("invalid limit deposit")?;
                 outputs.push(TransactionOutput::new(gross, order.sink(payer)));
                 gross
             }
-            Side::Limit{buy:false,..}|Side::Cancel{..} if order.bond.is_none()=>0,
+            Side::Limit{buy:false,..}|Side::Replace{buy:false,..}|Side::Cancel{..} if order.bond.is_none()=>0,
             Side::Sell { atoms, .. } if atoms > 0 => 0,
             Side::ClaimLegacy if order.bond.is_none() => 0,
             Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. } => 0,

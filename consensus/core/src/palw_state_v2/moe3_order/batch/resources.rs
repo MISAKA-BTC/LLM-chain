@@ -24,13 +24,18 @@ impl Profile {
         // Include one compact checkpoint, the time index and split, and
         // retirement of up to 256 waiting burns. Keep the same node limits.
         let fixed = u64::from(self.mdc.is_some_and(|t| t.rolling()));
+        // v6: at most n incoming actions plus n previously live orders.
+        // Every fill retires a maker or the incoming order. Thus <=2n
+        // fills including partial fills. Also bound clock/phase writes for
+        // all 256 active listings even if there are no orders to settle.
+        let staged = u64::from(self.listing.is_some());
         let q = Budget {
             orders: n,
             signature_checks: n * 2,
-            max_price_probes: probes + fixed * 5000,
-            workspace_bytes: 65536 + n * 16384 + fixed * 524288,
-            delta_bytes: n * 16384 + fixed * 393216,
-            changed_keys: n * 32 + fixed * 280,
+            max_price_probes: probes + fixed * 5000 + staged * (256 * 40 + n * 8),
+            workspace_bytes: 65536 + n * 16384 + fixed * 524288 + staged * (262144 + n * 8192),
+            delta_bytes: n * 16384 + fixed * 393216 + staged * (262144 + n * 16384),
+            changed_keys: n * 32 + fixed * 280 + staged * (512 + n * 32),
         };
         (q.signature_checks <= 512
             && q.max_price_probes <= 90_000
@@ -55,7 +60,16 @@ impl Profile {
 }
 #[test]
 fn all_markets_reserve_before_admission() {
-    let p = Profile { activation_daa: 10, max_step_ms: 500, lot_atoms: 1, max_tick: 512, max_orders: 64, max_lots: 4096, listing: None, mdc: None };
+    let p = Profile {
+        activation_daa: 10,
+        max_step_ms: 500,
+        lot_atoms: 1,
+        max_tick: 512,
+        max_orders: 64,
+        max_lots: 4096,
+        listing: None,
+        mdc: None,
+    };
     let mut limits = MarketLimitsV1 {
         max_blocks: 100,
         max_orders: 64,

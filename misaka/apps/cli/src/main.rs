@@ -3205,12 +3205,14 @@ enum PalwCmd {
         #[arg(long)]
         commitment_block: Option<kaspa_consensus_core::Hash64>,
     },
-    /// Enter a partial-fill order in the specified six-minute MOE3 auction.
+    /// Enter a partial-fill limit at the selected market stage and signed period.
     PositionLimit {
         #[command(flatten)] key:KeyArgs,
         #[arg(long)] model:String,
         #[arg(long, value_parser = ["buy","sell"])] side:String,
         #[arg(long)] period:u64,
+        /// Atomically supersede a same-side order during open listing intake. Buys need fresh funding.
+        #[arg(long)] replace:Option<kaspa_consensus_core::Hash64>,
         #[arg(long)] lots:u64,
         #[arg(long)] tick:u32,
         #[arg(long)] max_fee_sompi:u64,
@@ -5645,9 +5647,13 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::AuctionStatus { model, order, round, commitment_block }) => {
             Box::pin(palw_position::auction_status(ctx, model, order, round, commitment_block))
         }
-        Command::Palw(PalwCmd::PositionLimit {key,model,side,period,lots,tick,max_fee_sompi,expires_ms,nonce,deadline,yes})=>{
-            let side=kaspa_consensus_core::palw_state_v2::moe3_order::Side::Limit{
-                buy:side=="buy",period,tick,lots,max_fee:max_fee_sompi,expires_ms,nonce};
+        Command::Palw(PalwCmd::PositionLimit {key,model,side,period,replace,lots,tick,max_fee_sompi,expires_ms,nonce,deadline,yes})=>{
+            use kaspa_consensus_core::palw_state_v2::moe3_order::Side;
+            let buy=side=="buy";
+            let side=match replace {
+                Some(target)=>Side::Replace{target,buy,period,tick,lots,max_fee:max_fee_sompi,expires_ms,nonce},
+                None=>Side::Limit{buy,period,tick,lots,max_fee:max_fee_sompi,expires_ms,nonce},
+            };
             Box::pin(async move {palw_position::trade(ctx,&key.source(),&model,None,side,deadline,yes).await})
         }
         Command::Palw(PalwCmd::PositionCancel {key,model,period,target,nonce,deadline,yes})=>{

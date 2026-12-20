@@ -100,7 +100,7 @@ impl VirtualStateProcessor {
         let paid = self.palw_current_protocol_active_at(virtual_daa_score) &&
             kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
                         tx, self.genesis.hash, view,
-                        self.native_redemption_params_v33.palw_batch_auction.is_some_and(|p| virtual_daa_score >= p.activation_daa),
+                        self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_daa_score >= p.activation_daa),
                     );
         self.palw_mempool_market_refusal_with(tx, virtual_daa_score, chain_point, &state, paid)
     }
@@ -528,7 +528,7 @@ impl VirtualStateProcessor {
                 let funded_buy = spendable && self.palw_current_protocol_active_at(virtual_state.daa_score)
                     && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
                         tx, self.genesis.hash, &virtual_read.utxo_set,
-                        self.native_redemption_params_v33.palw_batch_auction.is_some_and(|p| virtual_state.daa_score >= p.activation_daa),
+                        self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_state.daa_score >= p.activation_daa),
                     );
                 (spendable, funded_buy)
             })

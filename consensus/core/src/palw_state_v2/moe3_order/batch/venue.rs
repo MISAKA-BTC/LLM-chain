@@ -269,20 +269,37 @@ pub(super) fn snapshot(
     Ok(())
 }
 
+// No cache survives a block, rollback, expiry pass or selected-branch change.
+pub(super) type Books = BTreeMap<Hash64, Clob>;
+
+fn ordered(orders: &[AcceptedOrder]) -> impl Iterator<Item = AcceptedOrder> + '_ {
+    fn priority(a: &&AcceptedOrder) -> bool {
+        matches!(a.0, AuthenticatedAction::Trade { order: Order { side: Side::Cancel { period: CONTINUOUS, .. }, .. }, .. })
+    }
+    orders.iter().filter(priority).chain(orders.iter().filter(|a| !priority(a))).copied()
+}
+
 pub(in crate::palw_state_v2) fn fold_orders(
     b: &mut TransitionBuilder<'_>,
     ctx: &PalwBlockContextV2,
     orders: &[AcceptedOrder],
 ) -> ResultV<()> {
-    let priority = |a: &AcceptedOrder| {
-        matches!(a.0, AuthenticatedAction::Trade { order: Order { side: Side::Cancel { period: CONTINUOUS, .. }, .. }, .. })
-    };
-    if b.extras.batch_auction.and_then(|p| p.listing).is_some() {
-        for &a in orders.iter().filter(|a| priority(a)) {
-            fold(b, ctx, a)?;
-        }
-        for &a in orders.iter().filter(|a| !priority(a)) {
-            fold(b, ctx, a)?;
+    if let Some(p) = b.extras.batch_auction.filter(|p| p.listing.is_some()) {
+        let mut books = Books::new();
+        let mut remaining = p.max_orders;
+        for a in ordered(orders) {
+            if let AuthenticatedAction::Trade { order, payer, txid } = a.0
+                && order.tag() == TAG
+            {
+                if remaining == 0 {
+                    refund(b, ctx, txid, payer, order.side.deposit().map_or(0, |v| v.0))?;
+                    continue;
+                }
+                remaining -= 1;
+                apply_cached(b, ctx, order, payer, txid, &mut books)?;
+            } else {
+                fold(b, ctx, a)?;
+            }
         }
     } else {
         for &a in orders {

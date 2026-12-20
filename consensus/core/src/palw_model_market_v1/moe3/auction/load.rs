@@ -13,6 +13,29 @@ use std::{
     time::{Duration, Instant},
 };
 const ROUNDS: u64 = 120;
+use super::{
+    clob::Clob,
+    listing::{Clock, Policy, ROUND_MS, SWITCH_MS},
+    stage_tests::Linear,
+};
+const POLICY: Policy = Policy { low: 1, high: 512, reference: 256, max_matches: 64 };
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Stage {
+    Legacy,
+    Listing,
+    Continuous,
+}
+fn stage() -> Stage {
+    match std::env::var("MARKET_CONTRACT").as_deref() {
+        Ok("listing") => Stage::Listing,
+        Ok("continuous") => Stage::Continuous,
+        Ok("legacy") | Err(_) => Stage::Legacy,
+        _ => panic!("unknown market contract"),
+    }
+}
+fn clock(model: Hash64, round: u64) -> Clock {
+    Clock::new(model, Hash64::from_u64_word(1220), 0).unwrap().advance((round % 40) * ROUND_MS, |_| None).unwrap()
+}
 const DOMAIN: &[u8] = b"kaspa-pq-v2/tx/mldsa87";
 const RULES: Rules = Rules { lot_atoms: 1, max_tick: 512, max_orders: 64, max_lots: 4096 };
 const POOL: MarketAmounts = MarketAmounts {
@@ -25,7 +48,16 @@ const POOL: MarketAmounts = MarketAmounts {
     retired: 0,
 };
 fn orders(round: u64) -> Vec<(Hash64, Hash64, Limit, bool)> {
-    reference::history(round, if round % 2 == 0 { 1 } else { 4 })
+    let mut orders = reference::history(round, if round % 2 == 0 { 1 } else { 4 });
+    let expiry = match stage() {
+        Stage::Listing => (round % 40 + 1) * ROUND_MS,
+        Stage::Continuous => SWITCH_MS + ROUND_MS,
+        Stage::Legacy => return orders,
+    };
+    for (_, _, o, _) in &mut orders {
+        o.expires_ms = expiry;
+    }
+    orders
 }
 fn messages(round: u64) -> Vec<Hash64> {
     let list = orders(round);
@@ -33,7 +65,12 @@ fn messages(round: u64) -> Vec<Hash64> {
     for cancel in [false, true] {
         for &(m, id, o, remove) in &list {
             if !cancel || remove {
-                out.push(digest(b"LLMarket/component/test/v1", &borsh::to_vec(&(round, m, id, o, cancel)).unwrap()));
+                let domain: &[u8] = match stage() {
+                    Stage::Legacy => b"LLMarket/component/test/v1",
+                    Stage::Listing => b"LLMarket/component/listing/v1",
+                    Stage::Continuous => b"LLMarket/component/continuous/v1",
+                };
+                out.push(digest(domain, &borsh::to_vec(&(round, m, id, o, cancel)).unwrap()));
             }
         }
     }
@@ -87,7 +124,11 @@ fn compare_market_load() {
     let mut durable = WriteOptions::default();
     durable.set_sync(true);
     let db = DB::open(&options, dir.path()).unwrap();
+    let contract = stage();
     let mut admits = Vec::new();
+    let mut match_ns = Vec::new();
+    let mut trades = 0usize;
+    let mut removed = 0usize;
     let mut cancels = Vec::new();
     let mut settle = Vec::new();
     let mut writes = Vec::new();
@@ -149,22 +190,102 @@ fn compare_market_load() {
                     }
                 }
             };
+            if contract == Stage::Continuous {
+                // Each trial starts from an empty book. A second, cancellation-only
+                // block references the previous block's orders (including fills).
+                let mut fifo = BTreeMap::<Hash64, Clob>::new();
+                let mut scan = BTreeMap::<Hash64, Linear>::new();
+                let mut executions = Vec::new();
+                let mut elapsed = 0;
+                for &(m, id, o, _) in &list {
+                    let start = Instant::now();
+                    verify();
+                    let t = Instant::now();
+                    let out = if fast {
+                        fifo.entry(m).or_default().submit(RULES, Creator::Registered, 64, id, o, 20, SWITCH_MS, 1, |_| true).unwrap()
+                    } else {
+                        scan.entry(m).or_default().submit(id, o)
+                    };
+                    elapsed += t.elapsed().as_nanos();
+                    admits.push(start.elapsed().as_nanos());
+                    trades += out.fills.len();
+                    executions.push((m, id, out));
+                }
+                match_ns.push(elapsed);
+                let mut releases = Vec::new();
+                for &(m, id, o, cancel) in &list {
+                    if !cancel {
+                        continue;
+                    }
+                    let t = Instant::now();
+                    verify();
+                    let old = if fast {
+                        fifo.get_mut(&m).unwrap().cancel(id, o.owner).ok()
+                    } else {
+                        let rows = &mut scan.get_mut(&m).unwrap().rows;
+                        if rows.get(&id).is_some_and(|r| r.order.owner == o.owner) { rows.remove(&id) } else { None }
+                    };
+                    removed += usize::from(old.is_some());
+                    releases.push((m, id, old));
+                    cancels.push(t.elapsed().as_nanos());
+                }
+                assert!(msgs.next().is_none());
+                let t = Instant::now();
+                let live: BTreeMap<_, _> = if fast {
+                    fifo.iter().map(|(m, b)| (m, b.orders())).collect()
+                } else {
+                    scan.iter().map(|(m, b)| (m, &b.rows)).collect()
+                };
+                let raw = borsh::to_vec(&(round, executions, releases, live)).unwrap();
+                fingerprint = digest(b"LLMarket/continuous/output/v1", &[&fingerprint.as_byte_slice()[..], raw.as_slice()].concat());
+                let mut batch = WriteBatch::default();
+                batch.put(round.to_be_bytes(), raw);
+                batch.put(b"frontier", fingerprint.as_byte_slice());
+                bytes += batch.size_in_bytes();
+                max_bytes = max_bytes.max(batch.size_in_bytes());
+                settle.push(t.elapsed().as_nanos());
+                let t = Instant::now();
+                db.write_opt(batch, &durable).unwrap();
+                writes.push(t.elapsed().as_nanos());
+                continue;
+            }
             for &(m, id, o, _) in &list {
                 let t = Instant::now();
                 verify();
-                books.entry(m).or_insert_with(|| Book::open(m, 0, RULES).unwrap()).admit(1, id, o, Creator::Registered).unwrap();
+                if contract == Stage::Listing {
+                    let c = clock(m, round);
+                    books
+                        .entry(m)
+                        .or_insert_with(|| Book::listing(c, RULES).unwrap())
+                        .submit_listing(c, POLICY, id, o, Creator::Registered)
+                        .unwrap();
+                } else {
+                    books.entry(m).or_insert_with(|| Book::open(m, 0, RULES).unwrap()).admit(1, id, o, Creator::Registered).unwrap();
+                }
                 admits.push(t.elapsed().as_nanos());
             }
             assert_eq!(books.values().map(|b| b.orders.len()).sum::<usize>(), 64);
             let mut overflow = books.values().next().unwrap().clone();
             if books.len() == 1 {
-                assert!(overflow.admit(1, Hash64::from_u64_word(1_000_000), list[0].2, Creator::Registered).is_err());
+                let id = Hash64::from_u64_word(1_000_000);
+                if contract == Stage::Listing {
+                    assert!(overflow.submit_listing(clock(list[0].0, round), POLICY, id, list[0].2, Creator::Registered).is_err());
+                } else {
+                    assert!(overflow.admit(1, id, list[0].2, Creator::Registered).is_err());
+                }
             }
             for &(m, id, o, cancel) in &list {
                 if cancel {
                     let t = Instant::now();
                     verify();
-                    books.get_mut(&m).unwrap().cancel(PERIOD_MS - 1, id, o.owner).unwrap();
+                    let book = books.get_mut(&m).unwrap();
+                    if contract == Stage::Listing {
+                        let c = clock(m, round);
+                        book.cancel_listing(c.advance(c.elapsed() + 599_999, |_| None).unwrap(), id, o.owner).unwrap();
+                    } else {
+                        book.cancel(PERIOD_MS - 1, id, o.owner).unwrap();
+                    }
+                    removed += 1;
                     cancels.push(t.elapsed().as_nanos());
                 }
             }
@@ -173,7 +294,16 @@ fn compare_market_load() {
             let mut batch = WriteBatch::default();
             let mut closed = 0;
             for (m, b) in books {
-                let c = if fast {
+                let c = if contract == Stage::Listing {
+                    let c = clock(m, round);
+                    let end = c.elapsed() + ROUND_MS;
+                    let next = c.advance(end, |_| None).unwrap();
+                    if fast {
+                        b.clear_listing(next, POLICY, POOL, Creator::Registered, |_, _| true)
+                    } else {
+                        b.reference_band(end, POOL, Creator::Registered, |_, _| true, ROUND_MS, POLICY.low, POLICY.high)
+                    }
+                } else if fast {
                     b.clear(PERIOD_MS, POOL, Creator::Registered, |_| true)
                 } else {
                     b.reference(PERIOD_MS, POOL, Creator::Registered, |_, _| true)
@@ -204,6 +334,7 @@ fn compare_market_load() {
     let (tokens, late, seconds) = worker.join().unwrap();
     let result = serde_json::json!({"arm":arm,"seconds":seconds,"tokens":tokens,"tokens_s":f64::from(tokens)/seconds,"late":late,"backlog":0,
  "admit_ns":timings(admits),"cancel_ns":timings(cancels),"close_ns":timings(settle),"db_ns":timings(writes),
- "total_bytes":bytes,"max_bytes":max_bytes,"verified":verified,"hits":hits,"output":fingerprint});
+ "contract":std::env::var("MARKET_CONTRACT").unwrap_or_else(|_|"legacy".into()),
+ "clob_ns":timings(match_ns),"trades":trades,"cancelled":removed,"total_bytes":bytes,"max_bytes":max_bytes,"verified":verified,"hits":hits,"output":fingerprint});
     println!("MARKET_RESULT {result}");
 }

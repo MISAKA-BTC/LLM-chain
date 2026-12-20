@@ -165,24 +165,27 @@ impl Clob {
         let mut taker = Resting { order, deadline, priority: self.last.checked_add(1).ok_or(Overflow)?, left: order.lots, gross: 0 };
         let buy = order.side == Side::Buy;
         let queue = if buy { &self.asks } else { &self.bids };
-        let mut changes = Vec::new();
+        // Only the final maker may be partially consumed. Do not duplicate
+        // the entire fill list or invalidate its time/price index.
+        let mut partial = None;
         let mut out = Execution { fills: vec![], released: Assets::default(), self_cancel: false, residual: None };
         let mut remaining_orders = self.live.len();
-        for &maker in queue.values() {
+        for (&(price, _), &maker) in queue {
             if taker.left == 0 {
                 break;
             }
-            let mut other = self.live[&maker];
-            let k = other.order.tick;
+            let k = if buy { price } else { u32::MAX - price };
             if if buy { k > order.tick } else { k < order.tick } {
                 break;
             }
+            let mut other = self.live[&maker];
             if other.order.owner == order.owner {
                 out.self_cancel = true;
                 out.released = taker.held(rules)?;
                 break;
             }
-            if changes.len() >= cap as usize || other.order.expires_ms < now || other.deadline < daa || !eligible(other.order.owner) {
+            if out.fills.len() >= cap as usize || other.order.expires_ms < now || other.deadline < daa || !eligible(other.order.owner)
+            {
                 return Err(OutsideQuote);
             }
             let lots = taker.left.min(other.left);
@@ -209,7 +212,9 @@ impl Clob {
                 creator,
             });
             remaining_orders -= usize::from(other.left == 0);
-            changes.push((maker, other));
+            if other.left != 0 {
+                partial = Some(other);
+            }
         }
         if buy {
             let improvement = (order.lots - taker.left) * 100 * u64::from(order.tick) - taker.gross;
@@ -221,11 +226,15 @@ impl Clob {
             }
             out.residual = Some(taker);
         }
-        for (key, r) in changes {
-            self.remove(key);
-            if r.left != 0 {
-                self.insert(key, r);
-            }
+        let n = out.fills.len() - usize::from(partial.is_some());
+        for fill in &out.fills[..n] {
+            self.remove(fill.maker);
+        }
+        if let Some(r) = partial {
+            let fill = &out.fills[n];
+            *self.live.get_mut(&fill.maker).expect("live partial") = r;
+            *self.levels.get_mut(&(!buy, fill.tick)).expect("live price") -= fill.lots;
+            self.volume -= fill.lots;
         }
         self.last = taker.priority;
         if let Some(r) = out.residual {
