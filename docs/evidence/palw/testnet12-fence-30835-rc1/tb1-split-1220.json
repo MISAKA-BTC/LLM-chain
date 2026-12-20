@@ -903,5 +903,74 @@
     "distinctInputsPerTemplate": 4,
     "feePerTransactionSompi": 250000,
     "submitted": false
+  },
+  "isolatedFreeze": {
+    "commit": "7a95936a64cf263cb281d1a86c865dc33c3c0382",
+    "binary": {
+      "size": 473705168,
+      "sha256": "e26e1124df9f4911e89fe141c1f997a779f4327177afacfc1ab8b79a96d9de4f",
+      "embedded": true
+    },
+    "exitCode": 0,
+    "point": {
+      "sink": "890cd3c725d607b9d093bd9e7f23b5077fd039d782cc300388984516ae137eb1354ebead1a0e64e3563eef4d21e7d9c1ac9c8b229505170d85e6126a31911492",
+      "daa": 450,
+      "blue": 902,
+      "virtual": 451,
+      "timestamp": 1797931320334,
+      "parentRoot": "08b1a9f15abc28427926b8aea94ad9cef7387d4946c57c6c7f85c00d7105d3055c68079d171610ed4819fbbb0624803eeee5b352604748f7ac323adb3c77fd29",
+      "parent": "41e59e3d1c79f6638c7b844e1fff26a12983da4663c56b5ca39a120243a08fe3b400751e8e2d92099a899b2e0b73a857451d66a6c015b265282bab0cabc981ac"
+    },
+    "matchingPeers": 4,
+    "templateCounts": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "templateSha256": "e10f379f5bdc7283cd2a5ed6e1e5cdcd3ec9e7b9cbed9bbfafefa7e937b79427",
+    "feeSompi": 250000,
+    "payment": "126393d953f47e5a41a80e87c292f9c909bb927abf414dcecb8d94b771ae76552b2c6c33e7e3496476816ecb6383fbb1c28e8b4fe7029c4bb1c4a1e40d33fd37",
+    "inputIndex": 2,
+    "unchangedOutputs": 98,
+    "holders": [
+      {
+        "bond": 3,
+        "reservations": 14,
+        "reservedFeesSompi": 3956000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "uncertainSharedReservations": 1,
+        "sharedInputsReserved": 1
+      },
+      {
+        "bond": 2,
+        "reservations": 14,
+        "reservedFeesSompi": 3956000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 1
+      },
+      {
+        "bond": 1,
+        "reservations": 13,
+        "reservedFeesSompi": 3706000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 1
+      },
+      {
+        "bond": 0,
+        "reservations": 13,
+        "reservedFeesSompi": 3706000,
+        "selectedInputReserved": false,
+        "selectedDepth": 12,
+        "sharedInputsReserved": 1
+      }
+    ],
+    "stage": "AwaitingRolePublication",
+    "deadlineExclusiveDaa": 485,
+    "verifiedGenerations": 0,
+    "resultSha256": "6650ba1382d0312920623d17bed57703ba4c9e3ea2e9b1b2a7e676dc28b3a3f9"
   }
 }
