@@ -644,6 +644,19 @@ impl PalwChainStateV2 {
         self.moe3_deferred_award_status_with_history(claim, |low, high| low == high)
     }
 
+    /// Scheduling only. An absent or orphaned prior Original cannot be
+    /// assumed failed, and the certificate is not a maturity receipt.
+    pub fn moe3_follow_on_resolved(&self, claim: Hash64) -> std::io::Result<bool> {
+        if self.qf1_original_receipt(claim).is_none() { return Ok(false); }
+        if self.qf1_first_refutation(claim).is_some() || self.qf1_expired_hold(claim).is_some() {
+            return Ok(true);
+        }
+        let Some(source) = self.gc2_original_source(claim)? else { return Ok(false) };
+        let Some(receipt) = self.gc2_selected_certification_receipt(source.subject.work_key)? else { return Ok(false) };
+        Ok(receipt.original == claim && receipt.attempt == source.subject.attempt
+            && receipt.execution_anchor == source.work.execution_anchor)
+    }
+
     pub fn moe3_deferred_award_status_with_history(
         &self, claim: Hash64, is_chain_ancestor: impl FnMut(Hash64, Hash64) -> bool,
     ) -> Result<Option<serde_json::Value>, &'static str> {
@@ -693,6 +706,15 @@ impl PalwChainStateV2 {
             let issued=route.aux.get(&(TABLE,maturity_receipt::claim_key(maturity_receipt::MATURE,claim)))
                 .map(|raw|gc2_settlement::Record::read_verified(route,claim,raw)).transpose()?;
             let proof=issued.as_ref().map(|r|r.confirmed());
+            // Only a committed cursor at the end of a native sweep indicates
+            // that the bounded search ran and did not issue a receipt. A new,
+            // empty search and a partially examined history are distinct.
+            let search = if proof.is_none() && !fault && court && own.is_some() && view.phase == DeferredCustodyPhase::Locked {
+                gc2_discovery::search_status(route, claim, receipt.block, source.work.protocol_profile,
+                    terms.economic_depth, manifest.maturity)?
+            } else { None };
+            status["confirmationSearch"] = serde_json::json!(search);
+            status["originalContractVersion"] = source.version.into();
             let reason=if view.worker_forfeiture.is_some(){Some("worker-forfeited")}
                 else if fault{Some("gc2-profile-court-fault")}
                 else if proof.is_some(){None}
