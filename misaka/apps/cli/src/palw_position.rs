@@ -182,6 +182,20 @@ fn fund_order(
     Err(CliError::generic("no spendable input set covers the order and fee within the relay mass limit"))
 }
 
+pub(crate) async fn auction_status(ctx: &Ctx, order: Option<Hash64>) -> CliResult {
+    let node = crate::wallet::connect(ctx).await?;
+    let pin = sink(&node).await?;
+    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pin)
+        .await.map_err(CliError::generic)?;
+    let snapshot = view.state.auction_status(order).map_err(|e| CliError::generic(format!("{e:?}")))?;
+    if sink(&node).await? != pin {
+        return Err(CliError::generic("selected tip changed during auction query"));
+    }
+    println!("{}", serde_json::json!({"selected":pin,"root":view.state.state_root(),
+        "paramsId":node.params.consensus_params_id(),"auction":snapshot}));
+    Ok(())
+}
+
 pub(crate) async fn trade(
     ctx: &Ctx,
     source: &KeySource,

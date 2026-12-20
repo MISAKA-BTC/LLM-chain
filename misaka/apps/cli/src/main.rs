@@ -3191,6 +3191,11 @@ enum PalwCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Inspect one selected auction, optionally including a signed order id.
+    AuctionStatus {
+        #[arg(long)]
+        order: Option<kaspa_consensus_core::Hash64>,
+    },
     /// Enter a partial-fill order in the specified six-minute MOE3 auction.
     PositionLimit {
         #[command(flatten)] key:KeyArgs,
@@ -4405,7 +4410,7 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. }
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_)
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
-                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
+                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
         }
@@ -5628,6 +5633,7 @@ async fn run_cli() -> std::process::ExitCode {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::TransferFrom { owner, recipient, atoms, nonce };
             Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
         }
+        Command::Palw(PalwCmd::AuctionStatus { order }) => Box::pin(palw_position::auction_status(ctx, order)),
         Command::Palw(PalwCmd::PositionLimit {key,model,side,period,lots,tick,max_fee_sompi,expires_ms,nonce,deadline,yes})=>{
             let side=kaspa_consensus_core::palw_state_v2::moe3_order::Side::Limit{
                 buy:side=="buy",period,tick,lots,max_fee:max_fee_sompi,expires_ms,nonce};

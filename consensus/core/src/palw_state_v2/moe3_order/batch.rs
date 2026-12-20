@@ -1,6 +1,7 @@
 //! RFC-0016 §11 selected branch adapter. Bounded fixed rows keep reservations
 //! on the ordinary kernel journal and use the existing payout/refund queues.
 pub mod mdc;
+mod status;
 use super::*;
 use crate::{
     palw_model_market_v1::moe3::auction::{Book, Limit, PERIOD_MS, Rules, Side as Direction},
@@ -814,6 +815,12 @@ mod tests {
             Some(&resumed.state.pending_payouts),
         )
         .unwrap();
+        let query=resumed.state.auction_status(Some(h(54))).unwrap();
+        assert_eq!(query["order"]["filledLots"],1);
+        assert_eq!(query["order"]["releasedSompi"],10000);
+        assert_eq!(query["order"]["clearing"]["burnSompi"],975);
+        assert_eq!(query["mdcTrial"]["generated"],"780");
+        assert_eq!(resumed.state.auction_status(Some(h(51))).unwrap()["order"]["status"],"cancelled");
         let paid_root = resumed.state.state_root();
         let journal: Vec<PalwDeltaEntryV2> =
             borsh::from_slice(&borsh::to_vec(&resumed.entries).unwrap()).unwrap();
@@ -833,6 +840,7 @@ mod tests {
             apply_delta_entry(&mut builder.state, e, true).unwrap()
         }
         assert_eq!(builder.state.state_root(), mid);
+        assert_eq!(builder.state.auction_status(Some(h(54))).unwrap()["order"]["status"],"open");
         assert_eq!(open_count(&builder.state), 2);
         for e in journal[..split].iter().rev() {
             apply_delta_entry(&mut builder.state, e, true).unwrap()

@@ -174,4 +174,158 @@ mod tests {
         assert!(check(Some(&reset), None).is_err());
         assert!(check_delta(h(2), &k, None, Some(&first)).is_err());
     }
+    #[test]
+    fn devnet_dual_authorization_to_falcon_carriage_and_rollback() {
+        use crate::evm::EVM_CHAIN_ID;
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        use fips205::{
+            slh_dsa_shake_256s::KG,
+            traits::{KeyGen, SerDes, Signer},
+        };
+        use libcrux_ml_dsa::ml_dsa_87;
+        use misaka_pq_auth::{
+            account::{COMMAND_MAGIC, REGISTER},
+            evm::{
+                self, EvmRequest,
+                falcon512::{MANAGE, WalletKey},
+            },
+        };
+        use rand::{SeedableRng, rngs::StdRng};
+        let genesis = Hash64::from_u64_word(73);
+        let ml = ml_dsa_87::generate_key_pair([7; 32]);
+        let (pk, sk) = KG::keygen_from_seed(&[8; 32], &[9; 32], &[10; 32]);
+        let owner = kaspa_hashes::blake2b_512_address_payload(ml.verification_key.as_slice());
+        let keys = [ml.verification_key.as_slice(), &pk.into_bytes()].concat();
+        let mut rng = StdRng::from_seed([41; 32]);
+        let mut sign = |digest: Hash64, domain: &[u8]| {
+            let a =
+                ml_dsa_87::sign(&ml.signing_key, digest.as_byte_slice(), domain, [13; 32]).unwrap();
+            let b = sk
+                .try_sign_with_rng(&mut rng, digest.as_byte_slice(), domain, false)
+                .unwrap();
+            [a.as_slice(), &b].concat()
+        };
+        let policy = palw_kernel_route_policy_v1(genesis, owner);
+        let network = Hash64::from_bytes(policy.network_domain);
+        let address = internal_address(network, owner);
+        let mut route = PalwKernelRouteStateV1::new(policy, None, Default::default());
+        let schedule = Schedule {
+            genesis,
+            generation: 4,
+            suite: 42,
+            register_from: 5,
+            spend_from: 9,
+        };
+        let rules = LaunchRules {
+            activation_daa: 1,
+            falcon: Some(schedule),
+            slh_verify_gas: 500000u64.try_into().unwrap(),
+            contracts: &[],
+            legacy_reserved: &[],
+            recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+            recovery_generation: 1,
+        };
+        rules.validate_pins().unwrap();
+        let (account, msg) = AccountPolicy::prepare(network, owner, None, &keys, false).unwrap();
+        let mut payload = COMMAND_MAGIC.to_vec();
+        payload.push(0);
+        payload.extend(owner.as_bytes());
+        payload.push(0);
+        payload.extend(&keys);
+        payload.extend(sign(msg, REGISTER));
+        let stage = |r: &mut PalwKernelRouteStateV1, daa, bytes: &[u8]| {
+            let delta = r
+                .pq_authority_change(&rules, genesis, daa, bytes, |a| Ok(a == address))
+                .unwrap();
+            let PalwDeltaEntryV2::KernelRouteRow {
+                table,
+                key,
+                old,
+                new: Some(new),
+            } = delta
+            else {
+                panic!("expected registry transition")
+            };
+            assert_eq!(table, TABLE);
+            super::super::check_delta(network, table, &key, old.as_deref(), Some(&new)).unwrap();
+            assert_eq!(r.aux.insert((table, key.clone()), new), old);
+            key
+        };
+        stage(&mut route, 1, &payload);
+        let old_root = route.aux_root();
+        let wallet = WalletKey::generate().unwrap();
+        let reg = Registration {
+            schedule,
+            network,
+            chain_id: EVM_CHAIN_ID,
+            account,
+            address,
+            prior: None,
+            expires: 8,
+        };
+        let authorization = sign(reg.management_digest(wallet.public()).unwrap(), MANAGE);
+        let raw = reg.command(&wallet, &keys, &authorization).unwrap();
+        assert!(
+            route
+                .pq_authority_change(&rules, genesis, 4, &raw, |_| Ok(true))
+                .is_err()
+        );
+        let k = stage(&mut route, 5, &raw);
+        assert!(
+            route
+                .pq_authority_change(&rules, genesis, 6, &raw, |_| Ok(true))
+                .is_err()
+        );
+        let load = |r: &PalwKernelRouteStateV1| {
+            PalwKernelRouteStateV1::from_served_rows_v1(
+                &borsh::to_vec(&r.header).unwrap(),
+                r.rows
+                    .iter()
+                    .chain(&r.aux)
+                    .map(|((t, k), v)| (*t, k.clone(), v.clone())),
+                &r.ledger_root(),
+                &r.aux_root(),
+            )
+            .unwrap()
+        };
+        let mut reopened = load(&route);
+        let ctx = |r: &PalwKernelRouteStateV1| {
+            let (policy, falcon_key) = r
+                .evm_binding(owner, address, Some(schedule))
+                .unwrap()
+                .unwrap();
+            SpendContext {
+                genesis,
+                daa: 9,
+                chain_id: EVM_CHAIN_ID,
+                sender: address,
+                policy,
+                normal_active: true,
+                falcon: Some(schedule),
+                falcon_key,
+            }
+        };
+        let request = EvmRequest {
+            nonce: 37,
+            destination: Some(address),
+            value: [0; 32],
+            gas_limit: 50000,
+            max_fee: 99,
+            priority_fee: 1,
+            data: &[],
+        };
+        let wire = wallet
+            .sign_call(&ctx(&reopened), &request, 18, 8192)
+            .unwrap();
+        assert_eq!(
+            evm::authorize(&wire, &ctx(&reopened), 8192).unwrap().nonce,
+            37
+        );
+        let row = reopened.aux.remove(&(TABLE, k.clone())).unwrap();
+        assert_eq!(reopened.aux_root(), old_root);
+        assert!(evm::authorize(&wire, &ctx(&load(&reopened)), 8192).is_none());
+        reopened.aux.insert((TABLE, k), row);
+        assert_eq!(reopened.aux_root(), route.aux_root());
+        assert!(evm::authorize(&wire, &ctx(&load(&reopened)), 8192).is_some());
+    }
 }

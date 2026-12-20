@@ -54,6 +54,9 @@ pub enum Command {
         funding: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        /// Save the exact funded packet before sending it once.
+        #[arg(long)]
+        submit: bool,
     },
     /// Sign exactly the specified nonce. Only --submit also sends the bytes.
     Call {
@@ -204,6 +207,7 @@ impl Command {
                 approval,
                 funding,
                 out,
+                submit,
                 expires,
                 ..
             } => {
@@ -231,9 +235,19 @@ impl Command {
                     &node.params,
                     &json!({"point":view.parent,"transactions":[tx]}),
                 )?;
+                let native = kaspa_consensus_core::tx::Transaction::try_from(tx.clone()).map_err(error)?;
+                let id = native.id();
+                if submit {
+                    check().await?;
+                    let actual = node.client.submit_transaction(tx, false).await
+                        .map_err(|e|error(format!("registration {id}: {e}, reconcile saved packet before any retry")))?;
+                    if actual != id {
+                        return Err(error("registration response differs from the saved transaction"));
+                    }
+                }
                 println!(
                     "{}",
-                    json!({"selected":pinned,"packet":out,"submitted":false})
+                    json!({"selected":pinned,"packet":out,"submitted":submit,"transactionId":id})
                 );
             }
             Self::Call {

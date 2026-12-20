@@ -2,6 +2,8 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+独立試験版 `d0444a2d626b86dccc6a8c926cb89b706a7a35cf` でcore 129件、CLI 43＋19件、EVM 2＋4件。実行コマンド・中断と再開・未達・経済比較は[統合検査](docs/maintenance/mainnet-initial-1220.md#統合検査と比較試験)。MDCの外部価格・収録遅延・受取人変更に増益例あり。数値採択、長期発行の移行、隔離実動、公開照合、Mainnet発効は保留。
+
 [LLMarket初回公開の工程・依存・合格条件・引継ぎ](docs/maintenance/mainnet-initial-1220.md)を基準とする。
 
 独立候補 `codex/mainnet-initial-1220`。基準 `6b36a0f470`。配賦・後続Jobの署名制御 `4f69b74cbd`、Falconの署名・登録・実行 `12aa7bf3e6`、バッチ清算・MDCの整数計算 `0826e82767`。[検査コマンド、対象profile、復元・未検証項目](docs/maintenance/mainnet-initial-1220.md#checks)。個々の版の合格は統合候補の合格に繰り越さない。Testnet12を操作せず、配布・4台の発効照合は公開担当へ引き継ぐ。
