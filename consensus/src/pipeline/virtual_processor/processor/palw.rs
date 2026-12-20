@@ -583,7 +583,7 @@ impl VirtualStateProcessor {
             locked: self.palw_v2_locked_bond_outpoints(&state, now_daa)?,
             burns: self.palw_v2_bond_burn_obligations(&state, now_daa)?,
             case_source_parent: (self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p|p.manifest().version==2)
-                || self.evm_pq_launch.is_some_and(|p| now_daa >= p.activation_daa)
+                || self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| now_daa >= p.activation_daa)
                 || positive_case.as_ref().is_ok_and(|locks| !locks.is_empty())
                 || assignment.as_ref().is_ok_and(|locks| !locks.is_empty()))
             .then(|| (tip, Arc::clone(&state))),

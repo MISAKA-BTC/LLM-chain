@@ -1437,7 +1437,7 @@ impl VirtualStateProcessor {
             })
             .map_err(|error| archive_store_fault_v2(error, "bounded original relay UTXO archive"))??;
         let populated = PopulatedTransaction::new(tx, entries);
-        let original_parent = if self.evm_pq_launch.is_some_and(|p| replay.origin.accepted_daa >= p.activation_daa) {
+        let original_parent = if self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| replay.origin.accepted_daa >= p.activation_daa) {
             let parent = self.ghostdag_store.get_selected_parent(accepting).map_err(|_| E::Unavailable("relay PQ parent"))?;
             let params = self.palw_state_params_v2.as_ref().ok_or(E::Unavailable("native state parameters"))?;
             let workspace = input_heap.checked_sub(retained_heap).ok_or(E::Unavailable("relay PQ parent heap cap"))?;

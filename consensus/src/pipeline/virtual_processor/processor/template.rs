@@ -192,7 +192,7 @@ impl VirtualStateProcessor {
             let parent=self.gc2_virtual_ledger_tip_v1(virtual_state).map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
             self.check_gc2_relay_lock(tx,utxo_view,virtual_state.ghostdag_data.blue_score,virtual_state.daa_score,parent,&gate)?;
         }
-        let state = self.evm_pq_launch.filter(|p| virtual_state.daa_score >= p.activation_daa)
+        let state = self.native_redemption_params_v33.native_pq_launch().filter(|p| virtual_state.daa_score >= p.activation_daa)
             .and_then(|_| self.palw_v2_state_at(virtual_state.ghostdag_data.selected_parent));
         let registry = self.native_registry(virtual_state.daa_score, state.as_ref().map(|(_, s)| &***s))
             .map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;

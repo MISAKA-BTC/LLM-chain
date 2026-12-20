@@ -1982,7 +1982,7 @@ impl VirtualStateProcessor {
                     }
                     ctx.private_moe3_orders.push(order);
                 }
-                if self.evm_pq_launch.is_some_and(|rules| pov_daa_score >= rules.activation_daa)
+                if self.native_redemption_params_v33.native_pq_launch().is_some_and(|rules| pov_daa_score >= rules.activation_daa)
                     && validated_tx.tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
                     && !validated_tx.tx.inputs.is_empty()
                     && kaspa_consensus_core::pq_accounts::is_authority_carrier(&validated_tx.tx.payload)
@@ -4352,7 +4352,7 @@ impl VirtualStateProcessor {
     pub(in crate::pipeline::virtual_processor) fn native_registry<'a>(
         &self, daa: u64, state: Option<&'a kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
     ) -> Result<Option<&'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>, NativeCoverageV1> {
-        if !self.evm_pq_launch.is_some_and(|rules| daa >= rules.activation_daa) {
+        if !self.native_redemption_params_v33.native_pq_launch().is_some_and(|rules| daa >= rules.activation_daa) {
             return Ok(None);
         }
         state.and_then(|s| s.kernel_route()).map(Some)

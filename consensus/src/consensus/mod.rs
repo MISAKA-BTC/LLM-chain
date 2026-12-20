@@ -362,7 +362,12 @@ impl Consensus {
         let invalid_pq = |why: &str| {
             kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("T12 PQ startup", why)
         };
-        if kaspa_consensus_core::config::params::pq_fence::checked_t12_fence(params).map_err(invalid_pq)?.is_some() {
+        if params.native_pq_v1.is_some() && !cfg!(feature = "evm") {
+            return Err(invalid_pq("native PQ enrollment requires the selected EVM vacancy view"));
+        }
+        if kaspa_consensus_core::config::params::pq_fence::checked_t12_fence(params).map_err(invalid_pq)?.is_some()
+            || params.native_pq_v1.is_some()
+        {
             params.validate_palw_v2().map_err(|why| invalid_pq(&why.to_string()))?;
         }
         let perf_params = &config.perf;
@@ -1688,7 +1693,7 @@ impl ConsensusApi for Consensus {
     }
 
     fn native_pq_witness_relay_active(&self) -> bool {
-        self.config.params.evm_pq_launch.is_some_and(|rules| self.get_virtual_daa_score() >= rules.activation_daa)
+        self.config.params.native_pq_launch().is_some_and(|rules| self.get_virtual_daa_score() >= rules.activation_daa)
     }
 
     fn get_virtual_daa_score(&self) -> u64 {

@@ -4455,6 +4455,8 @@ pub struct Params {
     /// f002-withdraw-cap / f003 precedents and frozen at activation. Receipt logs
     /// and the aggregate `logs_bloom` are unaffected; only the root ENCODING changes.
     pub evm_typed_receipt_root_activation_daa_score: u64,
+    /// Independent native UTXO and AccountPolicy authorization. No EVM dispatch.
+    pub native_pq_v1: Option<pq_fence::NativePqV1>,
     /// PQ EVM authorization cut. None preserves historical ECDSA execution.
     pub evm_pq_launch: Option<crate::pq_accounts::LaunchRules>,
     /// T12 descriptor without the resulting fingerprint or schedule. Absent
@@ -7611,6 +7613,7 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score: self.evm_f003_mldsa_verify_activation_daa_score,
             // §12 Phase-7: consensus-fixed (the receipts-root encoding is consensus), never overridable.
             evm_typed_receipt_root_activation_daa_score: self.evm_typed_receipt_root_activation_daa_score,
+            native_pq_v1: self.native_pq_v1,
             evm_pq_launch: self.evm_pq_launch,
             t12_pq_rules: self.t12_pq_rules,
         };
@@ -8892,6 +8895,7 @@ pub const MAINNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    native_pq_v1: None,
     evm_pq_launch: None,
     t12_pq_rules: None,
 };
@@ -9349,6 +9353,7 @@ pub const TESTNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    native_pq_v1: None,
     evm_pq_launch: None,
     t12_pq_rules: None,
 };
@@ -9724,6 +9729,7 @@ pub const SIMNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    native_pq_v1: None,
     evm_pq_launch: None,
     t12_pq_rules: None,
 };
@@ -15134,6 +15140,7 @@ pub const DEVNET_PARAMS: Params = Params {
     evm_bridge_ledger_activation_daa_score: u64::MAX,
     evm_f003_mldsa_verify_activation_daa_score: u64::MAX,
     evm_typed_receipt_root_activation_daa_score: u64::MAX,
+    native_pq_v1: None,
     evm_pq_launch: None,
     t12_pq_rules: None,
     // kaspa-pq: devnet now uses the same MISAKA DNS seeders as mainnet/testnet for automatic

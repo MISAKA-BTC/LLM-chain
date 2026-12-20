@@ -58,7 +58,7 @@ impl Params {
     /// The private DB owner marker binds the resulting full params ID.
     pub fn install_paid_falcon(&mut self, path: &Path, pin: &str) -> Result<serde_json::Value, String> {
         let manifest = self.paid_devnet_manifest().ok_or("Falcon trial requires paid devnet-1")?;
-        if self.evm_pq_launch.is_some()
+        if self.native_pq_launch().is_some()
             || self.t12_pq_rules.is_some()
             || self.isolated_gc2_profile().is_some()
             || self.palw_common_role_release_v2.is_some()

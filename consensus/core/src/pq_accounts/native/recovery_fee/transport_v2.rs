@@ -356,7 +356,7 @@ fn selected_ballot(
     state: &State, params: &Params, policy: &Policy<'_>, block: &Block<'_>, decision: &FrozenDecision<'_>,
 ) -> io::Result<(Ballot, (Hash64, Hash64, Hash64), Hash64)> {
     let daa = block.accepting_daa;
-    let launch = params.evm_pq_launch.ok_or_else(invalid)?;
+    let launch = params.native_pq_launch().ok_or_else(invalid)?;
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     if params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
         || !block.window.allows(params, block.selected.parent(), block.containing_daa, daa)

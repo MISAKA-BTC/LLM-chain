@@ -98,6 +98,13 @@ fn registration_and_rotation_follow_selected_owner_and_generation() {
     let input_digest = |tx: &Transaction, net| {
         native::digest(net, &PopulatedTransaction::new(tx, vec![entry.clone()]), 0, &Mldsa87SigHashReusedValuesUnsync::new())
     };
+    tx.inputs[0].sig_op_count = 1;
+    let original_digest = input_digest(&tx, domain);
+    let ordinary = sign(&old_ml.signing_key, prior.operation_message(original_digest).as_byte_slice(), native::DOMAIN, [15; 32]).unwrap();
+    let ordinary_witness = [native::MAGIC.as_slice(), &old_keys, ordinary.as_slice()].concat();
+    assert!(native::verify(prior, original_digest, &ordinary_witness));
+    assert!(!native::verify(restored.pq_account(owner, addr).unwrap().unwrap(), original_digest, &ordinary_witness));
+    tx.inputs[0].sig_op_count = 2;
     let spend_digest = input_digest(&tx, domain);
     let message = next.operation_message(spend_digest);
     let ml = sign(&new_ml.signing_key, message.as_byte_slice(), native::DOMAIN, [14; 32]).unwrap();

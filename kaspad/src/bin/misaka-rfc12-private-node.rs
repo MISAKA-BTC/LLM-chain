@@ -32,6 +32,7 @@ use kaspad_lib::{
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
 Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NETWORK MANIFEST SHA256 RELEASE_PROFILE
+  --paid-native-pq FILE SHA256 activates native AccountPolicy only on fresh paid genesis. Cannot combine with --paid-falcon.
   --paid-falcon FILE SHA256 pins the PQ account and Falcon schedule from first startup on a fresh paid genesis.
   --gc2-isolated-profile FILE SHA256 retains its independently audited P2 capability.
   --common-role-release-v2 ABSOLUTE_JSON SHA256 installs a genesis-bound ROLE release fence.
@@ -236,6 +237,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut options = options.to_vec();
         let mut isolated = None;
         let mut falcon_input = None;
+        let mut native_pq_input = None;
         let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
         let mut generation_input: Option<(std::path::PathBuf, String)> = None;
         let mut role_release_input: Option<(std::path::PathBuf, String)> = None;
@@ -243,6 +245,14 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
         let mut index = 0;
         while index < options.len() {
+            if options[index] == "--paid-native-pq" {
+                if native_pq_input.is_some() || options.len() < index + 3 || !cfg!(feature = "evm") {
+                    return Err("expected one --paid-native-pq ABSOLUTE_JSON SHA256 on an EVM build".into());
+                }
+                native_pq_input = Some((options[index + 1].clone(), options[index + 2].clone()));
+                options.drain(index..index + 3);
+                continue;
+            }
             if options[index] == "--paid-falcon" {
                 if falcon_input.is_some() || options.len() < index + 3 || !cfg!(feature = "evm") {
                     return Err("expected one --paid-falcon ABSOLUTE_JSON SHA256 on an EVM build".into());
@@ -292,6 +302,10 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 Path::new(&options[index + 1]), &options[index + 2],
             )?);
             options.drain(index..index + 3);
+        }
+        if let Some((path, pin)) = native_pq_input {
+            if falcon_input.is_some() { return Err("native PQ trial excludes --paid-falcon".into()); }
+            summary["nativePqTrial"] = params.install_paid_native_pq(Path::new(&path), &pin)?;
         }
         if let Some((path, pin)) = falcon_input {
             summary["falconTrial"] = params.install_paid_falcon(Path::new(&path), &pin)?;

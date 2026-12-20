@@ -315,7 +315,8 @@ impl Params {
         if self.t12_pq_rules.is_some() && (!self.is_palw_testnet12_genesis() || self.evm_pq_launch.is_none()) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("orphan T12 PQ rules commitment"));
         }
-        if let Some(profile) = &self.evm_pq_launch {
+        self.check_native_pq_v1().map_err(crate::palw_mode_v2::PalwModeV2Error::Invalid)?;
+        if let Some(profile) = self.native_pq_launch() {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;
             profile.validate_pins().map_err(Invalid)?;
             if profile.falcon.is_some_and(|f| f.genesis != self.genesis.hash) {

@@ -118,7 +118,7 @@ impl TransactionValidator {
         let selected = parent.selected_parent();
         let raw = tx.tx();
         if params.net.network_type != NetworkType::Devnet
-            || !self.recovery_native_active_v1(params.evm_pq_launch.map(|p| p.activation_daa), containing_daa, accepting_daa)
+            || !self.recovery_native_active_v1(params.native_pq_launch().map(|p| p.activation_daa), containing_daa, accepting_daa)
             || !window.allows(params, selected, containing_daa, accepting_daa)
             || raw.payload.len() as u64 > PALW_STANDARD_TX_BYTES
         {

@@ -1528,6 +1528,7 @@ impl Params {
             evm_bridge_ledger_activation_daa_score: _,
             evm_f003_mldsa_verify_activation_daa_score: _,
             evm_typed_receipt_root_activation_daa_score: _,
+            native_pq_v1: _,
             evm_pq_launch: _,
             t12_pq_rules: _,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
@@ -1940,6 +1941,9 @@ impl Params {
         if let Some(value) = palw_common_role_release_v2 {
             fences.push(("palw_common_role_release_v2", Some(ForkActivation::new(value.activation_daa))));
         }
+        if let Some(native) = self.native_pq_v1 {
+            fences.push(("native_pq_v1", Some(ForkActivation::new(native.activation_daa))));
+        }
         if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some()
             && let Some(profile) = self.evm_pq_launch
         {
@@ -2055,6 +2059,7 @@ impl Params {
         let mut h = ConsensusParamsId::new();
         h.write(CONSENSUS_FINGERPRINT_DOMAIN_V1);
         h.write(b"schedule");
+        if self.native_pq_v1.is_some() { h.write(b"native-utxo-account-pq/cut/v1"); }
         if let Some(f) = self.evm_pq_launch.and_then(|p| p.falcon) {
             h.write(b"evm-pq-auth/falcon-padded-512/cuts/v2");
             h.write(f.register_from.to_le_bytes());
@@ -3735,6 +3740,7 @@ impl Params {
             evm_bridge_ledger_activation_daa_score,
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
+            native_pq_v1,
             evm_pq_launch,
             t12_pq_rules: _,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
@@ -3799,6 +3805,7 @@ impl Params {
         }
         visit(evm_f003_mldsa_verify_activation_daa_score);
         visit(evm_typed_receipt_root_activation_daa_score);
+        if let Some(native) = native_pq_v1 { visit(&mut native.activation_daa); }
         if let Some(profile) = evm_pq_launch { visit(&mut profile.activation_daa); }
 
         // Some-only fences, so a network that installs neither still hashes as it did before the
@@ -5521,6 +5528,7 @@ impl Params {
             evm_bridge_ledger_activation_daa_score,
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
+            native_pq_v1,
             evm_pq_launch,
             t12_pq_rules,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
@@ -5603,6 +5611,13 @@ impl Params {
         h.write(evm_f002_withdraw_cap_activation_daa_score.to_le_bytes());
         h.write(evm_f003_mldsa_verify_activation_daa_score.to_le_bytes());
         h.write(evm_typed_receipt_root_activation_daa_score.to_le_bytes());
+        if let Some(native) = native_pq_v1 {
+            h.write(b"native-utxo-account-pq/v1");
+            h.write(native.activation_daa.to_le_bytes());
+            h.write(native.recovery_generation.to_le_bytes());
+            h.write((native.recovery_roster.len() as u64).to_le_bytes());
+            for seat in native.recovery_roster { h.write(seat); }
+        }
         if let Some(pin) = t12_pq_rules {
             h.write(b"testnet-12/pq-rules/v1");
             h.write(pin.as_byte_slice());

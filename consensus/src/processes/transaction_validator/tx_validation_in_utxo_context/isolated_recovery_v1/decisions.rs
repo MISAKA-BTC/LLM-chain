@@ -154,7 +154,7 @@ impl TransactionValidator {
     ) -> TxResult<FreezeEffect> {
         let selected = view.selected_parent();
         let raw = tx.tx();
-        if !self.recovery_native_active_v1(params.evm_pq_launch.map(|p| p.activation_daa), containing_daa, accepting_daa)
+        if !self.recovery_native_active_v1(params.native_pq_launch().map(|p| p.activation_daa), containing_daa, accepting_daa)
             || !view.window().allows(params, selected, containing_daa, accepting_daa)
         {
             return Err(TxRuleError::PqInputUnauthorized(0));

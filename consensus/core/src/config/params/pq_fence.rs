@@ -3,6 +3,8 @@
 //! All roots must come from the authenticated selected-parent view, never RPC
 //! fields supplied by a transaction or the activation descriptor itself.
 pub mod market;
+mod native;
+pub use native::NativePqV1;
 pub mod precut;
 
 use crate::{
@@ -161,6 +163,7 @@ impl ApprovedCut {
 /// Resolve only the dedicated T12 cut. Isolated legacy launch rules on other
 /// networks are handled by their existing validator.
 pub fn checked_t12_fence(params: &Params) -> Result<Option<CheckedFence>, &'static str> {
+    params.check_native_pq_v1()?;
     resolve_runtime_fence(params, APPROVED_T12_PQ_FENCE)
 }
 

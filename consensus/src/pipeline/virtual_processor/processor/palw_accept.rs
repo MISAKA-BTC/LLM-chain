@@ -4418,7 +4418,7 @@ impl VirtualStateProcessor {
             private_moe2_exec_close: None,
             // Attached only by the candidate owner after selected-parent authentication.
             pq_t12_step: None,
-            pq_authority_profile: self.evm_pq_launch.filter(|profile| daa_score >= profile.activation_daa),
+            pq_authority_profile: self.native_redemption_params_v33.native_pq_launch().filter(|profile| daa_score >= profile.activation_daa),
             pq_authority_carriers: Vec::new(),
             pq_vacant_addresses: Default::default(),
             external_locks: Vec::new(),

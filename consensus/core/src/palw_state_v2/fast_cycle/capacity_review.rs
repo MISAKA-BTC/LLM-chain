@@ -159,6 +159,7 @@ pub fn native_capacity_review_v1(
             "courtService": "native compute Mass, transient Mass and verification units under the retained Court accounting interval"},
         "courtAtSource": court(state, params, point.daa_score)?,
         "courtAtNextCandidate": court(state, params, candidate_daa)?,
+        "liveCourtScopes": state.fast_court_scope_review()?,
         "cycleStock": cycle.view, "legacyTb1": tb1_usage(state, params)?, "schedule": schedule,
         "qualification": "One checked source state only. Candidate-DAA accounting does not predict intervening blocks. No hypothetical profile capacity, signing, reservation or admission is performed."
     }))

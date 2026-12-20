@@ -16,13 +16,15 @@ enum PaidAction {
     Binding(Hash64, u8),
     Joint(Hash64),
     ShortFreeze(Hash64),
+    Authorize(Hash64),
+    Activate(Hash64),
 }
 
 impl PaidAction {
     fn history_allows(self, unpaid_joint: Option<Hash64>) -> bool {
         match self {
             Self::Joint(id) => unpaid_joint == Some(id),
-            Self::Binding(..) | Self::Initial | Self::ShortFreeze(_) => true,
+            Self::Binding(..) | Self::Initial | Self::ShortFreeze(_) | Self::Authorize(_) | Self::Activate(_) => true,
         }
     }
 
@@ -34,6 +36,23 @@ impl PaidAction {
             }
             Self::Joint(assignment) => parent.tb1_common_joint_ready(assignment)?.is_none(),
             Self::ShortFreeze(round) => parent.tb1_short_freeze(round)?.is_none(),
+            Self::Authorize(opening) => {
+                // Multiple fee owners and different 3-of-4 subsets can carry one
+                // certificate. The selected predecessor owns just one receipt.
+                use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
+                let Some(source) = RoleSource::selected(parent)? else { return Ok(false) };
+                let Some(authority) = parent.tb1_cohort_authority(source.plan_id())? else { return Ok(false) };
+                let Some(next) = parent.tb1_common_role_assignment(source.round())? else { return Ok(false) };
+                if let Some(decision) = parent.tb1_generation_decision(next.freeze)? {
+                    if decision.opening()?.commitment() != opening { return Ok(false); }
+                }
+                parent.tb1_cohort_successor(authority)?.is_none() && parent.tb1_cohort_authority(next.freeze)?.is_none()
+            }
+            Self::Activate(round) => {
+                use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
+                RoleSource::selected(parent)?.is_some_and(|source| source.round() == round)
+                    && parent.tb1_common_role_assignment(round)?.is_some()
+            }
         })
     }
 }
@@ -157,6 +176,16 @@ impl RoleSelection {
             return false;
         }
         let payload = tx.payload.as_slice();
+        if let Some(body) = payload.strip_prefix(handover::authorization::TAG) {
+            if payload.len() != handover::authorization::CERTIFICATE_BYTES { return true; }
+            let Ok(opening) = borsh::from_slice::<handover::ScheduleOpening>(&body[..handover::authorization::OPENING_BYTES])
+                else { return true };
+            return !unused(PaidAction::Authorize(opening.commitment()));
+        }
+        if let Some(body) = payload.strip_prefix(handover::TAG) {
+            let Some((round, opening)) = body.split_first_chunk::<64>() else { return true };
+            return opening.len() != handover::authorization::OPENING_BYTES || !unused(PaidAction::Activate(Hash64::from_bytes(*round)));
+        }
         if let Some(body) = payload.strip_prefix(FREEZE_TAG) {
             return !self.freeze.is_some_and(|window| window.matches(body));
         }
@@ -318,6 +347,31 @@ mod tests {
         }
         assert!(PaidAction::Initial.history_allows(None));
         assert!(PaidAction::Binding(id, 0).history_allows(None));
+    }
+
+    #[test]
+    fn quorum_variants_and_alternate_payers_share_one_branch_receipt() {
+        use handover::authorization::{TAG, CERTIFICATE_BYTES, OPENING_BYTES};
+        let selection = RoleSelection::new(true);
+        let mut packet = vec![0; CERTIFICATE_BYTES];
+        packet[..TAG.len()].copy_from_slice(TAG);
+        let opening: handover::ScheduleOpening = borsh::from_slice(&[0; OPENING_BYTES]).unwrap();
+        let action = PaidAction::Authorize(opening.commitment());
+        for payer in 0..4 {
+            packet[TAG.len() + OPENING_BYTES] = payer;
+            let tx = carrier(&packet, payer.into());
+            assert!(selection.defer_paid(&tx, |a| a != action));
+            assert!(!selection.defer_paid(&tx, |a| a == action));
+            assert!(selection.deferred_at(&tx, None, None));
+            assert!(!selection.has_exclusive());
+        }
+        let round = Hash64::from_bytes([7; 64]);
+        let start = carrier(&[handover::TAG.as_slice(), round.as_byte_slice(), &[0; OPENING_BYTES]].concat(), 1);
+        assert!(selection.defer_paid(&start, |a| a != PaidAction::Activate(round)));
+        assert!(!selection.defer_paid(&start, |a| a == PaidAction::Activate(round)));
+        for tag in [TAG, handover::TAG] {
+            assert!(selection.defer_paid(&carrier(tag, 1), |_| panic!("truncated")));
+        }
     }
 
     #[test]
