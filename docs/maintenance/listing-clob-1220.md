@@ -193,3 +193,32 @@ observe_listing --stage-model "$MODEL" --replay-stage "$RUN/continuous.json" > "
 4台が保存時と同じgenesis・paramsIdで動き、対象ヘッダーをまだ選択し、対応する親の全ページを保持していることが前提。CLIの `--commitment-block` で注文と市場を読み直し、予約、支払キューを含む親の全データを再構成してrootと照合する。再起動によるpeer IDの交代は許容し、読取中の交代や取込世代の変化、重複peer、再編で外れたヘッダーを拒否する。再編後の別枝は独立に記録する。
 
 `getMoe3Position` は現在の選択先端の照会なので、過去残高の独立再取得は含まない。残高は元の観測時に確認し、決済は別途 `--verify-payments` で確認する。再起動の実施はプロセスとDBのログで確認する。上場・連続板の照合器は模擬試験。実ノードで行った[短いDB復元](mainnet-initial-1220.md#four-reopen)は市場発効前。
+
+<a id="depth"></a>
+### 連続板での売却可能量と内部購入単価の比較
+
+`68d083d3e25fa9b463c8dccf7cc48a872786c407`。RFC-0016 §5・§6・§11.8の[合成条件と全出力](../evidence/palw/mainnet-v6-depth-1220.json)。板の薄さと対向数制限の影響を分けるため、買い指値だけを差し替えた。1ロット1原子、売り30ロット、売り指値90、登録者あり、対向上限4件。プールの実準備金500,000 sompi、仮想500,000 sompi、在庫200原子。内部購入はB=70,000 sompi、J=A=20,000 sompiで13原子、うちLPへ3原子、受取側へ10原子。比較用単価はB/13。通常板の売りにプール資金は使わない。四捨五入で台帳にない単価を作らず、単価比の差を1万倍しゼロ方向に切り捨てた。約定なしでは乖離を定義しない。
+
+| 買い板（刻み×ロット） | 約定 | 板に残る売り | 買い手支出 / 売り手手取（sompi） | 内部購入比（買い / 売り、bps） |
+|---|---:|---:|---:|---:|
+| なし | 0 | 30 | 0 / 0 | — |
+| 89×40 | 0 | 30 | 0 / 0 | — |
+| 100×5、90×7 | 12 | 18 | 113,000 / 99,847 | +7,488 / +5,452 |
+| 100×15、100×10、91×20 | 30 | 0 | 295,500 / 261,105 | +8,292 / +6,163 |
+| 100×6を5件 | 0 | 0 | 0 / 0 | 対向上限で全体拒否 |
+
+対向数上限に達した後でさらに交差すると、仮計算した4件も成立しない。部分約定後の予約継続とは区別する。2段階の費用を整数で計算し、売り側は同じ注文の累積額で丸める。例えば12ロットの場合、手取り99,847、Burn 10,961、登録者2,192の合計が113,000 sompiとなる。これは固定した入力の感度試算で、実需や流動性の合否は判定しない。
+
+```sh
+python3 -B scripts/drills/tests/test_auction_depth.py > "$RUN/synthetic-depth.json"
+cmp docs/evidence/palw/mainnet-v6-depth-1220.json "$RUN/synthetic-depth.json"
+# 連続板の実観測用。全ての売買残注文を --order に指定して採取したファイルを使う
+python3 -B scripts/drills/auction_depth.py "$RUN/continuous.json" \
+  --genesis "$GENESIS" --params "$PARAMS" --model "$MODEL" --seller "$SELLER" \
+  --lots "$LOTS" --floor "$LIMIT_TICK" --cap "$MAX_MATCHES" --registered \
+  --purchase "$MODEL_PURCHASE_SOMPI" --lp "$MODEL_LP_SOMPI" > "$RUN/depth.json"
+```
+
+設定済みの対向上限、登録者の有無（不在時は `--no-registered`）、同じモデルへの正規配分後のBとJを外から指定する。売り手の資格・残高と手数料枠が十分で、観測後に板の変化がなく、他市場との合計資源枠に収まる場合の試算。4台の観測一致、全価格帯と注文内訳、同一モデルの在庫と準備金、期限、対向数、自己取引、残余容量を検査する。保存したJSON自体の出所は別途履歴照合で確認する。CLIによる実発注、選択枝での受理、決済、内部購入の認可を代替しない。
+
+`scripts/drills/tests` の `python3 -B -m unittest -v test_auction_depth` を[4台検査](../evidence/palw/mainnet-four-1220.json)の `firstfour.log` と同じ対象に追加。189件合格、終了0。合成データをCLIでも再取得し、端数、負の乖離、上限による巻戻し、異なるpeer・世代の混入拒否を確認。ログ `../checks/depthpython.log` のSHA256は `2ebc410ad19e41e6b36994e8969a8e9b5f8fa9a6586e501d3cecd25464465ec6`。

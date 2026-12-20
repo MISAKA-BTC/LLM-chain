@@ -2,6 +2,8 @@
 
 ## 2026-12-20 Mainnet初回公開
 
+[連続板の売却可能量と内部購入単価](docs/maintenance/listing-clob-1220.md#depth)。`68d083d3e2` の合成試算で30ロット中12ロットの部分約定と、同量の買いが5件に分かれ対向上限4件で全体拒否となる場合を区別。4台の観測を入力するCLIを含めPython 189件合格。実需、発効後の実売買と同時負荷は未実証。
+
 [初回配賦・4台のDB再開](docs/maintenance/mainnet-initial-1220.md#four-reopen)と[検査記録](docs/evidence/palw/mainnet-four-1220.json)。Rust `951c0da491`、上場・連続板の履歴照合 `49060a24ba`、隔離起動器 `d1973928cc`。core 207件、旧台帳移行とMDC長期各1件、Python 185件合格。隔離4台で別Genesisの2回ともArchivalとPrunedのDB再開前後に親状態・初期資金9出力が一致。容量監視でCargo終了−2のため、署名とcommitを確認した実行物を診断に限定した。配賦と市場は未発効。実売買・有償Job・長期同期・配布版は未合格。
 
 [上場清算・返金・MDC計上](docs/maintenance/listing-clob-1220.md#v6-pay)と[再現記録](docs/evidence/palw/mainnet-v6-settlement-1220.json)。Rust `7496b937f3`、照合器 `07af05155b`。第40回の清算、返金100・売却代金9,025 sompiのキュー消費、Burn 975からCredit 780、次の120秒で追加予算1、巻戻しと再適用を確認。連続板復元時の両側手数料内訳と順位を検査。容量監視でリンク後にCargo中断、同一試験実行物の直接実行206件、旧DAA 22933移行とMDC 60日各1件、Python 181件合格。4台のRPC・Coinbase・UTXOは模擬。実ノードでの支払い、追加発行、両同期と公開発効は未達。
