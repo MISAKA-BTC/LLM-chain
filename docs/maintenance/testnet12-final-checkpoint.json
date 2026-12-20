@@ -11,18 +11,18 @@
     "S6": "pending"
   },
   "public": {
-    "observedAt": "2026-12-20T22:14:21+09:00",
-    "comparisonSha256": "85dc08dfa06d400a57c3f3c39aee1a62635f3799e5b38e973017b13942f2acaf",
+    "observedAt": "2026-12-20T22:21:48+09:00",
+    "comparisonSha256": "dac027ba1a2b01eaa511a2e622acf31ac183b0e4be33e20c84a29485acb8a910",
     "matchingPeers": 4,
     "point": {
-      "block": "965a2dd418859a907691036f3262eb230f8794223afa67083df2b63e3dd3bc138636cbf87d1596f96f0a88040ce530c9fe08db237bd21f769f17a0652f83b326",
-      "parent": "0ec0ef6c0b342d7790887f58cdb50aadce1e9e292981ed8829123748f4813b86a84f085dbfdb7ec6792b73e05c5787dfaef2f33bc945152e21f6b3063b2bf75f",
-      "daa": 33088,
-      "blue": 132975,
-      "palwCommitment": "b91072486bee90363d83265facd35f7f2265b4f12509fbea906e42be9adb161e60bf03a6ca11a2f996db3d377bee44babf7b8873f8770e09ffd2055c03f336ff",
+      "block": "de11acae8081707ea15a8bd47dd16d311aea24c2c67afa912d1a26e2186f6578a25c7193f2cb9a14188bb9b482edf9528c869f8dff07ce9e5d5cfab03cfb5c16",
+      "parent": "e61bd68a33bfec1079f235d4e140f82c202c435d211cc8ed6f2db4298b3b2b66198dacb3adc57bf9c9db505133628cef68c45036a5360196204fcdb4f25f436e",
+      "daa": 33090,
+      "blue": 132979,
+      "palwCommitment": "67b6b99d41c83b4deba188263f77dd49aaa99d171d8a056eacb87755742dea325560d70e3f1cc739b10ceb32444f72db71f8439404aaaba84e287bd14ef8a1f1",
       "utxoCommitment": "5c2fc74729d704509a12d989edf46748be94458bffeddc95461dd571cd6cbc8d435b9d21077a949811f0166bbdefc33e68d2166fe03116cad6e20567db92f010",
-      "virtualDaa": 33088,
-      "nowDaa": 33089
+      "virtualDaa": 33090,
+      "nowDaa": 33091
     },
     "initialRecovery": "absent",
     "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
