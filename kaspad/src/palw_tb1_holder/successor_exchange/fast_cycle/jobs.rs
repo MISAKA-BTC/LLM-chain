@@ -39,6 +39,7 @@ pub(super) struct JobSource {
     pending: BTreeSet<u64>,
     pending_cursor: u64,
     source_cursors: BTreeMap<u64, u64>,
+    retry_sequence: Option<u64>,
     reserved_reward: u64,
     reserved_original_fees: u64,
     reserved_review_fees: u64,
@@ -206,12 +207,24 @@ fn check_frozen_trial(old: &Trial, next: &Trial) -> io::Result<()> {
     }
     Ok(())
 }
-// Seek by ordinal rather than by rank. Completing a retained intent removes
-// it from the pending set and must not shift the next eligible Job past us.
-fn next_pending(pending: &BTreeSet<u64>, cursor: &mut u64) -> Option<u64> {
-    let ordinal = *pending.range(*cursor..).next().or_else(|| pending.first())?;
-    *cursor = ordinal.wrapping_add(1);
-    Some(ordinal)
+// The native queue admits current through PREPARED_CYCLES_AHEAD + 1.
+// Use a half-open window of original ordinals, never a count of completed
+// trials: rollback may bring an earlier cycle back into the selected view.
+fn selected_window(first: u64, end: u64, slots: u64, current: u64) -> io::Result<std::ops::Range<u64>> {
+    let last = current.checked_add(PREPARED_CYCLES_AHEAD + 1).ok_or_else(|| bad("job supply horizon overflow"))?;
+    if first > last || current >= end { return Ok(0..0); }
+    let lo = ordinal(first, end, slots, first.max(current), 0)?;
+    let hi = ordinal(first, end, slots, last.min(end - 1), slots - 1)?;
+    Ok(lo..hi.checked_add(1).ok_or_else(|| bad("Job dispatch ordinal overflow"))?)
+}
+
+fn rotate(window: std::ops::Range<u64>, cursor: u64) -> [std::ops::Range<u64>; 2] {
+    let start = if window.contains(&cursor) { cursor } else { window.start };
+    [start..window.end, window.start..start]
+}
+
+fn pending_pass(pending: &BTreeSet<u64>, window: std::ops::Range<u64>, cursor: u64) -> Vec<u64> {
+    rotate(window, cursor).into_iter().flat_map(|range| pending.range(range).copied()).take(8).collect()
 }
 
 // A missing UTXO must not force a complete template walk on every
@@ -274,7 +287,7 @@ impl JobSource {
             return Err(bad("job template runtime signer differs from its original owner"));
         }
         let profile = params.palw_fast_final600.ok_or_else(|| bad("missing job profile"))?;
-        let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), pending_cursor: 0, source_cursors: BTreeMap::new(), reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0, cursor: 0 };
+        let mut out = Self { terms, minimal, network: profile.network, profile, id, keys, trials: BTreeMap::new(), pending: BTreeSet::new(), pending_cursor: 0, source_cursors: BTreeMap::new(), retry_sequence: None, reserved_reward: 0, reserved_original_fees: 0, reserved_review_fees: 0, cursor: 0 };
         out.reconcile_preparing(root, authority, true)?;
         let mut retained_bytes = 0u64;
         for ordinal in 0..count as u64 {
@@ -416,7 +429,10 @@ impl JobSource {
             if first > end { return Ok(()); }
             let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
             self.source_cursors.retain(|sequence, _| (first..=end).contains(sequence));
-            for sequence in first..=end {
+            // A snapshot or lease-specific hold must not monopolize every
+            // heartbeat. A successful signing restores earliest-first order.
+            let order = rotate(first..end + 1, self.retry_sequence.unwrap_or(first));
+            for sequence in order.into_iter().flatten() {
                 let lease = match &self.minimal {
                     Some(m) => m.selected_lease(state, sequence)?,
                     None => state.fast_cycle_lease(self.terms.lease)?,
@@ -458,6 +474,7 @@ impl JobSource {
                     if owner.pubkey.as_slice() != self.keys[1].verification_key.as_slice() {
                         return Err(bad("template reward owner differs from actual native Bond"));
                     }
+                    self.retry_sequence = Some(sequence + 1);
                     proposal = Some(self.draft(lease.id(), tip, sequence, slot, ordinal)?);
                     return Ok(());
                 }
@@ -507,6 +524,7 @@ impl JobSource {
         self.trials.insert(trial.ordinal, trial.clone());
         self.sign_retained(root,authority,&trial)?;
         self.pending.remove(&trial.ordinal);
+        self.retry_sequence = None;
         Ok(())
     }
     fn sign_retained(&self,root:&Path,authority:&authority::Authority,trial:&Trial)->io::Result<()> {
@@ -531,10 +549,32 @@ impl JobSource {
         retain_once(root, &trial_name(self.id, trial.ordinal, "signed"), &payload)?;
         Ok(())
     }
-    pub(super) fn complete_pending(&mut self,root:&Path,authority:&authority::Authority,params:&Params,
-        native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<()> {
-        for _ in 0..8.min(self.pending.len()) {
-            let ordinal = next_pending(&self.pending, &mut self.pending_cursor).ok_or_else(|| bad("pending Job cursor changed"))?;
+    fn dispatch_window(&self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64)
+        -> io::Result<std::ops::Range<u64>> {
+        view::current(native, tip, epoch)?;
+        let mut window = None;
+        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            if window.is_some() { return Err(bad("repeated Job dispatch callback")); }
+            let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+            if point.block != tip { return Err(io::ErrorKind::WouldBlock.into()); }
+            let Some(profile) = params.palw_fast_final600_at(point.daa_score).filter(|p| p.id() == self.terms.profile) else {
+                window = Some(0..0);
+                return Ok(());
+            };
+            let clock = kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(params, native, state, &profile)?;
+            let current = profile.cycle_at(clock).ok_or_else(|| bad("job dispatch precedes clock origin"))?;
+            window = Some(selected_window(self.terms.first_sequence, self.terms.end_sequence_exclusive,
+                self.terms.jobs_per_cycle, current)?);
+            Ok(())
+        })?;
+        view::current(native, tip, epoch)?;
+        window.ok_or_else(|| io::ErrorKind::WouldBlock.into())
+    }
+
+    fn complete_pending(&mut self,root:&Path,authority:&authority::Authority,params:&Params,
+        native:&dyn ConsensusApi,tip:Hash64,epoch:u64,window:std::ops::Range<u64>)->io::Result<()> {
+        for ordinal in pending_pass(&self.pending, window, self.pending_cursor) {
+            self.pending_cursor = ordinal + 1;
             let trial=self.trials.get(&ordinal).ok_or_else(||bad("pending Job lost its original intent"))?;
             authority.check_job_reservation(self.id,ordinal,trial.offer.cycle_sequence,&trial.offer.message()?)?;
             authority.check_dispatch(native.get_virtual_daa_score())?;
@@ -546,9 +586,10 @@ impl JobSource {
             return Ok(());
         }Ok(())
     }
-    pub fn fundable(
+    pub(super) fn fundable(
         &mut self,
         root: &Path,
+        authority: &authority::Authority,
         native: &dyn ConsensusApi,
         params: &Params,
         tip: Hash64,
@@ -557,10 +598,14 @@ impl JobSource {
         if self.trials.is_empty() {
             return Ok(None);
         }
-        for _ in 0..64.min(self.trials.len()) {
-            let (&ordinal, trial) = self.trials.range(self.cursor..).next().or_else(|| self.trials.first_key_value())
-                .ok_or_else(|| bad("trial cursor changed"))?;
-            self.cursor = ordinal.wrapping_add(1);
+        let window = self.dispatch_window(native, params, tip, epoch)?;
+        if window.is_empty() { return Ok(None); }
+        self.complete_pending(root, authority, params, native, tip, epoch, window.clone())?;
+        // Re-read packet and verify the original signature, branch, fees
+        // and capacity for each candidate. The window only limits disk I/O.
+        let order = rotate(window, self.cursor);
+        for (&ordinal, trial) in order.into_iter().flat_map(|range| self.trials.range(range)).take(64) {
+            self.cursor = ordinal + 1;
             if self.pending.contains(&ordinal){continue;}
             let payload = bounded_packet(&root.join(trial_name(self.id, ordinal, "signed")), offer::MAX_PAYLOAD_BYTES)?
                 .ok_or_else(|| bad("SigningStateUncertain: resident job lost its signed packet"))?;
@@ -772,17 +817,36 @@ mod tests {
 
     #[test]
     fn completing_a_pending_job_does_not_skip_the_next_retained_intent() {
-        let mut pending = BTreeSet::from([2, 8, 21, u64::MAX]);
-        let mut cursor = 0;
-        assert_eq!(next_pending(&pending, &mut cursor), Some(2));
+        let mut pending = BTreeSet::from([2, 8, 21, 31]);
+        assert_eq!(pending_pass(&pending, 0..32, 0), [2, 8, 21, 31]);
         pending.remove(&2);
-        assert_eq!(next_pending(&pending, &mut cursor), Some(8));
+        assert_eq!(pending_pass(&pending, 0..32, 3), [8, 21, 31]);
         pending.insert(1);
-        for ordinal in [21, u64::MAX, 1, 8] {
-            assert_eq!(next_pending(&pending, &mut cursor), Some(ordinal));
-        }
-        pending.clear();
-        assert_eq!(next_pending(&pending, &mut cursor), None);
+        assert_eq!(pending_pass(&pending, 0..32, 9), [21, 31, 1, 8]);
+        assert!(pending_pass(&pending, 0..0, 99).is_empty());
+    }
+
+    #[test]
+    fn selected_job_window_skips_history_and_reopens_on_rollback() {
+        let pending: BTreeSet<_> = (0..1024).collect();
+        let live = selected_window(10, 266, 4, 250).unwrap();
+        assert_eq!(live, 960..976);
+        assert_eq!(pending_pass(&pending, live.clone(), 0), (960..968).collect::<Vec<_>>());
+        assert_eq!(pending_pass(&pending, live, 972), [972, 973, 974, 975, 960, 961, 962, 963]);
+        assert_eq!(selected_window(10, 266, 4, 265).unwrap(), 1020..1024);
+        assert!(selected_window(10, 266, 4, 266).unwrap().is_empty());
+        assert!(selected_window(10, 266, 4, 6).unwrap().is_empty());
+        let prior = selected_window(10, 266, 4, 7).unwrap();
+        assert_eq!(pending_pass(&pending, prior, 972), [0, 1, 2, 3]);
+        assert_eq!(pending.len(), 1024);
+    }
+
+    #[test]
+    fn blocked_cycle_yields_to_next_cycle_without_widening_authority() {
+        let order = |cursor| rotate(40..43, cursor).into_iter().flatten().collect::<Vec<_>>();
+        assert_eq!(order(41), [41, 42, 40]);
+        assert_eq!(order(43), [40, 41, 42]);
+        assert_eq!(order(37), [40, 41, 42]);
     }
 
     #[test]
