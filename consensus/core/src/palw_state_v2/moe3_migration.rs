@@ -227,6 +227,7 @@ pub(super) fn advance(builder: &mut TransitionBuilder<'_>, point: &PalwBlockCont
     }
     let old = builder.state.model_market(&model).copied();
     let amounts = converted(old, p.holder_units)?;
+    super::common_admission::note_opening(builder, point, model)?;
     builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&amounts))?;
     let class = builder.state.class(&model).ok_or(PalwStateV2Error::DeltaMismatch("migration class disappeared"))?;
     if class.artifact_root != p.artifact { return Err(PalwStateV2Error::DeltaMismatch("migration artifact changed")); }

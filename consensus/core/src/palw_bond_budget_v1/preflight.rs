@@ -224,7 +224,7 @@ impl Report {
 type Verifier = BTreeMap<PalwBondKeyV2, BTreeMap<Hash64, u64>>;
 
 struct Projection<'a> {
-    rule: &'a dyn Fn(u64) -> Option<first_lead::Rule<'a>>,
+    rule: &'a dyn Fn(&PalwBondBudgetStateV1, u64) -> Result<Option<first_lead::Rule>, &'static str>,
     mirror: &'a PalwBondBudgetMirrorV1,
     policy: &'a PalwModelAllocationPolicyV1,
     models: BTreeSet<Hash64>,
@@ -239,8 +239,8 @@ impl Projection<'_> {
         let e = b.header.allocation.ok_or("missing selected allocation")?;
         let bootstrap = e.sum_a.is_zero();
         let normal_reward = first_lead::ordinary(b, e.index, e.accrued_sompi, false);
-        let rule = (self.rule)(daa);
-        let plan = |model| rule.and_then(|r| r.plans.iter().find(|p| p.model == model));
+        let rule = (self.rule)(b, daa)?;
+        let plan = |model| rule.as_ref().and_then(|r| r.plans.iter().find(|p| p.model == model));
         let dedicated = |t: &Target| {
             !t.user_escrow
                 && t.block_units == PALW_BUDGET_BLOCK_UNIT_V1
@@ -409,7 +409,7 @@ impl Projection<'_> {
                 );
                 journal.clear();
             }
-            if let Some(rule) = (self.rule)(daa) {
+            if let Some(rule) = (self.rule)(&b, daa)? {
                 rule.apply(&mut b, self.mirror, daa, |m| (self.authorized)(m, daa), &mut journal)?;
             }
             if index == at {
@@ -549,7 +549,7 @@ fn inspect_at(
         |bond: &PalwBondKeyV2| state.bond(bond).map_or((0, false), |b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active)));
     let authorized = |model, daa| state.model_mining_authorized_at_cut(model, daa, network.palw_current_protocol_cut());
     let projection = Projection {
-        rule: &|daa| first_lead::approved_rule(params, daa),
+        rule: &|book, daa| first_lead::approved_rule(params, state, book, daa),
         mirror,
         policy,
         models,
@@ -588,7 +588,7 @@ impl Projection<'_> {
         }
         next.assignments.clone_from(&budget.assignments);
         next.accrue(carve, &mut vec![]);
-        if let Some(rule) = (self.rule)(daa) {
+        if let Some(rule) = (self.rule)(&next, daa)? {
             rule.apply(&mut next, self.mirror, daa, |m| (self.authorized)(m, daa), &mut vec![])?;
         }
         self.report(&next, block, daa, now)
@@ -669,7 +669,7 @@ mod tests {
     }
     fn project<'a>(m: &'a PalwBondBudgetMirrorV1, req: &'a Request) -> Projection<'a> {
         Projection {
-            rule: &|_| None,
+            rule: &|_, _| Ok(None),
             mirror: m,
             policy: m.allocation_at(0).unwrap(),
             models: (1..=7).map(h).collect(),
@@ -751,14 +751,14 @@ mod tests {
                 reward_sompi: 23,
             })
             .collect();
-        let rule = |daa| {
-            (1440..2160).contains(&daa).then_some(first_lead::Rule {
+        let rule = |_: &PalwBondBudgetStateV1, daa| {
+            Ok((1440..2160).contains(&daa).then_some(first_lead::Rule {
                 epoch: 2,
-                plans: &plans,
+                plans: plans.clone(),
                 first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1,
                 first_reward: 23,
                 total_reward: 230,
-            })
+            }))
         };
         let mut p = project(&m, &req);
         p.rule = &rule;

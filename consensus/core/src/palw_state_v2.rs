@@ -2131,6 +2131,9 @@ pub struct PalwStateParamsV2 {
     /// preset, and validation refuses both armed.
     #[borsh(skip)]
     bond_budget: Option<crate::palw_bond_budget_v1::PalwBondBudgetMirrorV1>,
+    /// Runtime mirror of the genesis-only schedule. Legacy state bytes do not change.
+    #[borsh(skip)]
+    pub(crate) first_lead_policy: Option<crate::palw_bond_budget_v1::first_lead::Policy>,
     /// **ADR-0176 amendment (ユーザー判断 2026-10-15: bond式の再設計): `Params::palw_bond_formula_v2`, mirrored by
     /// `Params::sync_palw_bond_formula_v2`.** `None` on every shipped preset; validation refuses it armed.
     #[borsh(skip)]

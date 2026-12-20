@@ -5585,6 +5585,18 @@ impl Params {
                 "palw_current_protocol_v1 must follow full protocol activation",
             ));
         }
+        if self.autonomous_model_governance_at(u64::MAX) {
+            use crate::palw_mode_v2::{PalwConsensusMode, PalwModeV2Error::Invalid};
+            let PalwConsensusMode::ConsensusV2(bundle) = &self.palw_consensus_mode else {
+                return Err(Invalid("autonomous governance requires a funded PALW state"));
+            };
+            let policy = self.first_lead_genesis_policy().ok_or(Invalid("missing first Lead genesis policy"))?;
+            if bundle.state.first_lead_policy != Some(policy)
+                || self.palw_current_protocol_cut().is_none_or(|cut| cut > policy.activation) {
+                return Err(Invalid("first Lead policy differs from genesis"));
+            }
+            policy.validate(bundle.state.bond_budget().ok_or(Invalid("missing first Lead budget"))?).map_err(Invalid)?;
+        }
         if (self.palw_mainnet_paid_tb1.is_some() || self.mainnet_model_profile().is_some_and(|profile| profile.registered_hex64))
             && !self.mainnet_paid_tb1_matches_genesis()
         {

@@ -207,6 +207,8 @@ impl PalwChainStateV2 {
         let point = self.last_point()?;
         let authority = self.mad2_admission_authority()?;
         let profile = self.model_governance_profile_at(params, point.daa_score)?;
+        if params.autonomous_model_governance_at(point.daa_score)
+            && !matches!(control.action, mad2_admission::control::Action::Stop { .. }) { return None; }
         if authority.policy != control.policy || control.version != authority.version || point.block != control.parent
             || point.daa_score >= control.deadline || control.deadline > profile.service_until_exclusive { return None; }
         self.safety_next(control)?;
@@ -539,6 +541,38 @@ impl PalwChainStateV2 {
     }
 }
 
+const OPENING_PREFIX: &[u8] = b"FIRSTL01/market/";
+const OPENING_HEAD: &[u8] = b"FIRSTL01/head";
+
+impl PalwChainStateV2 {
+    pub(crate) fn first_lead_market_position(&self, model: Hash64) -> Option<u64> {
+        self.kernel_route.as_ref()?.aux_row(TABLE, &[OPENING_PREFIX, model.as_byte_slice()].concat())
+    }
+}
+
+/// Selected block order, independent of node time and DAA jumps. Models
+/// opened by a single block share a rank. Re-registration cannot move it.
+pub(super) fn note_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, model: Hash64) -> Result<(), PalwStateV2Error> {
+    if builder.params.first_lead_policy.is_none() { return Ok(()); }
+    let route = builder.state.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing market opening ledger"))?;
+    let key = [OPENING_PREFIX, model.as_byte_slice()].concat();
+    if route.aux.contains_key(&(TABLE, key.clone())) {
+        return Err(PalwStateV2Error::DeltaMismatch("duplicate first Lead opening"));
+    }
+    let head = route.aux.get(&(TABLE, OPENING_HEAD.to_vec()))
+        .map(|bytes| borsh::from_slice::<(Hash64, u64)>(bytes)).transpose()
+        .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid opening history"))?;
+    let position = match head {
+        None => 0,
+        Some((block, rank)) if block == point.block => rank,
+        Some((_, rank)) => rank.checked_add(1).ok_or(PalwStateV2Error::DeltaMismatch("opening position overflow"))?,
+    };
+    if head != Some((point.block, position)) {
+        builder.write_kernel_row_encoded_v1(TABLE, OPENING_HEAD, Some(&(point.block, position)))?;
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&position))
+}
+
 pub(super) fn activate_genesis_models(
     builder: &mut TransitionBuilder<'_>,
     parent: &PalwChainStateV2,
@@ -555,6 +589,9 @@ pub(super) fn activate_genesis_models(
     super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
     for &(model, artifact) in models {
         super::moe3_migration::begin_genesis_market(builder, point, model, artifact)?;
+        if builder.state.moe3_market(model).is_some() {
+            note_opening(builder, point, model)?;
+        }
     }
     Ok(())
 }
@@ -616,6 +653,7 @@ pub(super) fn apply_registration(
             Some(borsh::to_vec(&MarketAmounts::at_registration()).expect("fixed market")),
         )?;
         super::moe3_order::batch::venue::opened(builder, point, model)?;
+        note_opening(builder, point, model)?;
     }
     if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
         link_live_approval(builder, model, block)?;
@@ -673,6 +711,7 @@ pub(super) fn record_decision(
                 super::moe3_migration::close_unused_whole_market(builder, point, model)?;
                 builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&MarketAmounts::at_registration()))?;
                 super::moe3_order::batch::venue::opened(builder, point, model)?;
+                note_opening(builder, point, model)?;
             }
         }
         // Reapproval on an already initialized market leaves inventory, balances,

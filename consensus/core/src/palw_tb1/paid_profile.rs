@@ -53,6 +53,15 @@ impl PaidTb1Profile {
 }
 
 impl Params {
+    /// FIRSTL01 immediately precedes the funded TB1 card on a fresh chain.
+    pub(crate) fn first_lead_genesis_policy(&self) -> Option<crate::palw_bond_budget_v1::first_lead::Policy> {
+        if !self.autonomous_model_governance_at(u64::MAX) { return None; }
+        let prefix = ModelGovernanceProfile::genesis_prefix(self.genesis.coinbase_payload)?;
+        let paid = PaidTb1Profile::read(prefix)?;
+        let trailer = paid.genesis_trailer().ok()?;
+        crate::palw_bond_budget_v1::first_lead::Policy::read(prefix.strip_suffix(trailer.as_slice())?)
+    }
+
     pub(crate) fn install_mainnet_paid_tb1(
         &mut self,
         governance: &ModelGovernanceProfile,

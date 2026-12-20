@@ -97,6 +97,9 @@ impl Params {
         self.palw_common_admission_v1 = at;
         self.mainnet_model_profile().ok_or(PalwModeV2Error::Invalid("invalid mainnet governance terms"))?;
         if profile.registered_hex64 { self.install_mainnet_paid_tb1(&profile)?; }
+        if self.autonomous_model_governance_at(u64::MAX) {
+            self.sync_palw_bond_budget_v1();
+        }
         self.validate_palw_v2()?;
         Ok(self)
     }
