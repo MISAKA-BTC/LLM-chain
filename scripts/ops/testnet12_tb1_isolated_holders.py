@@ -508,7 +508,7 @@ def reconcile_initial_rewards(manifest, installed, original, current, receipts, 
     return dict(totals, workerCoinbaseSompi=rewards, indexedSompi=totals['totalSompi']+sum(rewards.values()))
 
 
-def inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, virtual_daa):
+def inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, virtual_daa, *, split=None):
     """Read one isolated ordinary payer's closed journals and selected UTXOs.
 
     Inputs are the already verified payer_request terms, contiguous native
@@ -521,34 +521,53 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
             and all(installed[k] == policy[p] for k, p in (
                 ('genesis', 'genesis'), ('consensusParamsId', 'consensus_params'), ('consensusScheduleId', 'consensus_schedule')))
             and policy['version'] == 1 and policy['service_income'] is None
-            and policy['payer'] == policy['change_recipient'] and len(policy['authorized_sources']) == 1,
-            'expected verified single-source isolated payer')
-    root = policy['authorized_sources'][0]
+            and policy['payer'] == policy['change_recipient'], 'expected verified isolated payer')
+    roots = policy['authorized_sources']
+    if split is None:
+        require(len(roots) == 1, 'split funding requires the original split observations')
+        root, values = roots[0], [100*10**8]
+    else:
+        tx = split['transaction']
+        require(len(tx['inputs']) == 1, 'wrong split input count')
+        root = tx['inputs'][0]['previousOutpoint']
+        source = dict(outpoint=root, utxoEntry=dict(amount=100*10**8, scriptPublicKey='000076c440'+policy['payer']+'88a6'))
+        expected, _ = split_sources(source, split, policy['maximum_fee_per_action_sompi'])
+        require(roots == expected and tb.uint(split['virtualDaa']) <= tb.uint(virtual_daa),
+                'different signed split roots or future split')
+        values = [o['value'] for o in tx['outputs']]
     require(root['transactionId'] == installed['premineTxid'] and tb.uint(root['index']) in range(41, 49),
             'not an isolated operating float')
     limit = policy['confirmed_change']
-    require(len(reservations) == len(changes) <= min(policy['maximum_actions'], limit['maximum_outputs'], limit['maximum_depth']),
+    require(len(reservations) == len(changes) <= min(policy['maximum_actions'], limit['maximum_outputs']),
             'incomplete or excessive payer journals')
-    # Native autonomy_policy::Reservation (one ordinary input), change::Candidate.
     reserve = struct.Struct('<64s64sI64sIBQQQ64sQQ')
     change = struct.Struct('<64sIQ64s64sI')
-    point = tb.digest(root['transactionId'], 64), root['index']
-    points = {point: 100*10**8}
+    points = {(tb.digest(r['transactionId'], 64), tb.uint(r['index'])): (i, 0, values[i]) for i, r in enumerate(roots)}
+    spent = set()
+    candidates = {}
+    for raw in changes:
+        require(len(raw) == change.size, 'wrong change record width')
+        output = change.unpack(raw)
+        require(output[3] not in candidates, 'duplicate change action')
+        candidates[output[3]] = output
     actions = set()
     fees = inputs = signed = total_change = 0
-    for depth, (raw, output) in enumerate(zip(reservations, changes, strict=True), 1):
-        require(len(raw) == reserve.size and len(output) == change.size, 'unexpected journal record width')
+    for raw in reservations:
+        require(len(raw) == reserve.size, 'unexpected journal record width')
         action, binding, count, source, index, kind, fee, amount, size, tip, _, daa = reserve.unpack(raw)
-        dest, slot, value, origin, intent, level = change.unpack(output)
+        point = source, index
+        require(point in points and point not in spent and action in candidates, 'unknown or reused fee input')
+        branch, depth, original = points[point]
+        dest, slot, value, origin, intent, level = candidates[action]
         require(any(action) and action not in actions and any(binding) and any(tip) and count == 1 and kind == 0
-                and (source, index) == point and amount == points[point] and size > 0
+                and amount == original and size > 0
                 and policy['not_before_daa'] <= daa < policy['expires_daa']
                 and 0 < fee <= policy['maximum_fee_per_action_sompi'], 'different ordinary reservation')
-        require((origin, intent, level) == (action, binding, depth) and slot == 0
+        require((origin, intent, level) == (action, binding, depth+1) and level <= limit['maximum_depth'] and slot == 0
                 and any(dest) and (dest, slot) not in points and value == amount-fee > 0,
                 'different confirmed change lineage')
-        point = dest, slot
-        points[point] = value
+        spent.add(point)
+        points[dest, slot] = branch, level, value
         actions.add(action)
         fees += fee
         inputs += amount
@@ -557,24 +576,30 @@ def inspect_reserved_float(installed, policy, reservations, changes, selected_ut
     require(fees <= policy['maximum_total_fees_sompi'] and signed <= policy['maximum_signed_bytes']
             and inputs <= policy['maximum_reserved_input_sompi'] and total_change <= limit['maximum_total_sompi'],
             'payer budget exceeded')
-    live = []
+    live = {}
     for row in selected_utxos:
         key = row['outpoint']
         observed = tb.digest(key['transactionId'], 64), tb.uint(key['index'])
+        if split is not None:
+            require(key != root, 'live premine input alongside split descendants')
         if observed not in points:
             continue
+        branch, depth, value = points[observed]
         coin = row['utxoEntry']
-        require(coin['isCoinbase'] is False and tb.uint(coin['amount']) == points[observed]
+        require(branch not in live and coin['isCoinbase'] is False and tb.uint(coin['amount']) == value
                 and coin['scriptPublicKey'] == '000076c440'+policy['payer']+'88a6'
-                and tb.uint(coin['blockDaaScore']) <= tb.uint(virtual_daa), 'different selected payer output')
-        live.append(observed)
-    require(len(live) == 1, 'ambiguous or missing selected payer output')
-    return dict(bond=root['index']-41, reservations=len(actions), reservedFeesSompi=fees,
-                selectedInputReserved=live[0] != point, selectedDepth=list(points).index(live[0]))
+                and tb.uint(coin['blockDaaScore']) <= tb.uint(virtual_daa), 'different or duplicate selected payer output')
+        live[branch] = observed, depth
+    require(len(live) == len(roots), 'missing selected payer output')
+    report = dict(bond=root['index']-41, reservations=len(actions), reservedFeesSompi=fees,
+                  selectedInputReserved=live[0][0] in spent, selectedDepth=live[0][1])
+    if split is not None:
+        report['sharedInputsReserved'] = sum(live[i][0] in spent for i in range(1, len(roots)))
+    return report
 
 
-def role_ready_funding_bound(installed, seats, journals, selected_utxos, virtual_daa):
-    """Optimistic limit before any ROLE Ready reservations, for v4 single-source seats.
+def role_ready_funding_bound(installed, seats, journals, selected_utxos, virtual_daa, *, splits=None):
+    """Optimistic limit before any ROLE Ready reservations, for v4 individual funding.
 
     Use the verified four duty/payer bindings and one pinned UTXO index. A
     journal is (policy, reservations, changes) in native order. A prior signed
@@ -588,14 +613,20 @@ def role_ready_funding_bound(installed, seats, journals, selected_utxos, virtual
             and all(s['transactionId'] == installed['premineTxid'] for s in seats)
             and all(type(k) is int for k in journals) and set(bonds) == set(journals),
             'different or missing isolated ROLE seats')
+    if splits is not None:
+        require(all(type(k) is int for k in splits) and set(splits) == set(bonds)
+                and len({tb.digest(s['transaction']['verboseData']['transactionId'], 64) for s in splits.values()}) == 4,
+                'missing or reused split')
     capacities = []
     for bond in bonds:
         policy, reservations, changes = journals[bond]
-        report = inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, now)
+        report = inspect_reserved_float(installed, policy, reservations, changes, selected_utxos, now,
+                                        split=None if splits is None else splits[bond])
         require(report['bond'] == bond, 'payer journal belongs to another bond')
         # Last payment may consume an output without authorizing another change.
-        room = min(policy['maximum_actions'], 1 + policy['confirmed_change']['maximum_depth'],
-                   1 + policy['confirmed_change']['maximum_outputs']) - report['reservations']
+        room = min(policy['maximum_actions'] - report['reservations'],
+                   1 + policy['confirmed_change']['maximum_depth'] - report['selectedDepth'],
+                   1 + policy['confirmed_change']['maximum_outputs'] - report['reservations'])
         if (report['selectedInputReserved'] or not policy['not_before_daa'] <= now < policy['expires_daa']
                 or report['reservedFeesSompi'] >= policy['maximum_total_fees_sompi']):
             room = 0

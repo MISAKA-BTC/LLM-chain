@@ -496,3 +496,75 @@ class ReservedFloatTest(TestCase):
                              (seats[:3]+[dict(seats[3], transactionId='03'*64)], journals)]:
             with self.assertRaises(ValueError):
                 h.role_ready_funding_bound(self.installed, roster, book, rows, 201)
+
+    def split_books(self):
+        from smol_admission_carriers import point
+        seats, journals, old = self.role_inputs()
+        splits, rows = {}, []
+        for seat, original in zip(seats, old, strict=True):
+            i = seat['index']
+            txid, payer = f'{20+i:02x}'*64, f'{30+i:02x}'*64
+            script = '000076c440'+payer+'88a6'
+            amount = 3333000000
+            roots = [dict(transactionId=txid, index=k) for k in range(3)]
+            policy = dict(self.policy, authorized_sources=roots, payer=payer, change_recipient=payer,
+                          maximum_fee_per_action_sompi=10**6, maximum_total_fees_sompi=535*10**6,
+                          maximum_actions=535, maximum_reserved_input_sompi=535*amount,
+                          confirmed_change=dict(maximum_outputs=534, maximum_depth=534, maximum_total_sompi=534*amount))
+            tx = dict(verboseData=dict(transactionId=txid), subnetworkId='00'*20, payload='',
+                      inputs=[dict(previousOutpoint=original['outpoint'])],
+                      outputs=[dict(value=amount, scriptPublicKey=script) for _ in roots])
+            coins = [dict(outpoint=point(original['outpoint']), present=False)]
+            for root in roots:
+                coins.append(dict(outpoint=point(root), present=True, blockDaaScore=110, amount=amount,
+                                  isCoinbase=False, scriptVersion=0, scriptHex=script[4:]))
+                rows.append(dict(outpoint=root, utxoEntry=dict(amount=amount, isCoinbase=False,
+                                                               blockDaaScore=110, scriptPublicKey=script)))
+            read = dict(available=True, sink='83'*64, virtualDaa=120, outpoints=coins)
+            splits[i] = dict(selected=read['sink'], virtualDaa=120, transaction=tx, reads=[read]*4)
+            journals[i] = (policy, [], [])
+            change = self.reserve_output(journals[i], rows[-2], 40+i, 1)
+            if i == 3:
+                rows[-2] = change
+        return seats, journals, rows, splits
+
+    @staticmethod
+    def reserve_output(book, row, tag, depth):
+        key, coin = row['outpoint'], row['utxoEntry']
+        dest, value = bytes([tag])*64, coin['amount']-250000
+        book[1].append(struct.pack('<64s64sI64sIBQQQ64sQQ', dest, b'b', 1, bytes.fromhex(key['transactionId']),
+                                   key['index'], 0, 250000, coin['amount'], 500, b't', 0, 200))
+        book[2].insert(0, struct.pack('<64sIQ64s64sI', dest, 0, value, dest, b'b', depth))
+        return dict(outpoint=dict(transactionId=dest.hex(), index=0),
+                    utxoEntry=dict(coin, amount=value, blockDaaScore=200))
+
+    def test_split_joint_reservations_and_individual_reorg(self):
+        seats, journals, rows, splits = self.split_books()
+
+        def bound():
+            return h.role_ready_funding_bound(self.installed, seats, journals, rows, 201, splits=splits)
+
+        self.assertEqual(bound()['usableReadyUpperBound'], 12)
+        for i in range(4):
+            report = h.inspect_reserved_float(self.installed, *journals[i], rows, 201, split=splits[i])
+            self.assertEqual(report['sharedInputsReserved'], int(i != 3))
+            self.assertFalse(report['selectedInputReserved'])
+        for i, pos in [(3, 0), (2, 3)]:
+            first = self.reserve_output(journals[i], rows[pos], 50+i, 1)
+            rows[pos] = self.reserve_output(journals[i], first, 60+i, 2)
+        self.assertEqual(bound()['newActionsUpperBound'], [532, 532, 534, 534])
+        rows[3] = first
+        self.assertEqual(bound()['usableReadyUpperBound'], 9)
+        rows[0] = self.split_books()[2][0]
+        self.assertEqual(bound()['usableReadyUpperBound'], 6)
+        self.assertTrue(bound()['insufficientForFreshRoleReady'])
+
+    def test_split_rejects_missing_outputs_wrong_lineage_and_reused_sources(self):
+        seats, journals, rows, splits = self.split_books()
+        for index, books in [(rows[:-1], splits), (rows+[self.before], splits),
+                             (rows, {**splits, 1:splits[0]}), (rows, {bool(k) if k == 0 else k:v for k,v in splits.items()})]:
+            with self.assertRaises(ValueError):
+                h.role_ready_funding_bound(self.installed, seats, journals, index, 201, splits=books)
+        self.reserve_output(journals[0], rows[-3], 70, 2)
+        with self.assertRaisesRegex(ValueError, 'lineage'):
+            h.role_ready_funding_bound(self.installed, seats, journals, rows, 201, splits=splits)
