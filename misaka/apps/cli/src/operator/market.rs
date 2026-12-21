@@ -209,6 +209,7 @@ pub(crate) async fn model_list(ctx: &crate::node::Ctx, profile: Profile) -> CliR
         return Ok(());
     }
     println!("{}", paint::bold(&format!("MODELS · {} · {} classes at DAA {}", profile.network, rows.len(), classes.tip_daa)));
+    println!("{}", paint::dim(misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE));
     println!("{}", paint::dim(&observations.summary()));
     let context_header = if contexts.is_some() { format!("{:<11}", "CONTEXT") } else { String::new() };
     println!(
@@ -380,6 +381,7 @@ pub(crate) async fn model_status(ctx: &crate::node::Ctx, profile: Profile, selec
     }
     let group = crate::operator::status::group;
     println!("{}", paint::bold(&format!("MODEL · {name} · {}", profile.network)));
+    println!("{}", paint::dim(misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE));
     println!("{}", paint::dim(&format!("class {} · registered at DAA {}", class.id, group(row.registered_daa))));
     println!("Separate reads · connection virtual DAA {tip} · classes virtual DAA {}", table.tip_daa);
     if let Some(f) = &facts {
@@ -395,14 +397,14 @@ pub(crate) async fn model_status(ctx: &crate::node::Ctx, profile: Profile, selec
     });
     let head = match &stage {
         ClassStage::Live { share } => paint::green(&format!(
-            "● LIVE — weight-bearing at {share} ‰{}",
+            "Legacy class active · share {share} ‰{}",
             epoch.as_ref().map(|e| format!(" · {e}")).unwrap_or_default()
         )),
         ClassStage::Weightless => {
             paint::yellow("◐ ACTIVE, WEIGHTLESS — its claims are judged, but it carries no weight until its block lane is certified")
         }
         ClassStage::Registered { activation_daa, pending_share } => paint::yellow(&format!(
-            "◐ REGISTERED — becomes active at DAA {} ({}), at {pending_share} ‰",
+            "Legacy class transition scheduled at DAA {} ({}) · pending share {pending_share} ‰",
             group(*activation_daa),
             if *activation_daa > tip { format!("in {}", group(activation_daa - tip)) } else { "due now".into() }
         )),
@@ -428,7 +430,7 @@ pub(crate) async fn model_status(ctx: &crate::node::Ctx, profile: Profile, selec
         mark(weighted),
         "block lane",
         match &stage {
-            ClassStage::Live { share } => format!("weight-bearing at {share} ‰"),
+            ClassStage::Live { share } => format!("class share {share} ‰"),
             ClassStage::Weightless => "not certified — the next step".to_string(),
             _ => "—".to_string(),
         }
@@ -479,7 +481,7 @@ pub(crate) async fn model_status(ctx: &crate::node::Ctx, profile: Profile, selec
     let quoted = if selector_arg.contains(' ') { format!("\"{selector_arg}\"") } else { selector_arg.clone() };
     let next: Vec<(String, &str)> = match &stage {
         ClassStage::Live { .. } => {
-            let mut v = vec![(format!("misaka mining setup --model {quoted}"), "mine it")];
+            let mut v = vec![(format!("misaka mining setup --model {quoted}"), "configure after checking mining authorization")];
             if market.as_ref().is_some_and(|m| market_from_response(m).is_open()) {
                 v.push((format!("misaka position quote {} --msk 100", class.id), "hold its positions"));
             }
@@ -507,7 +509,7 @@ pub(crate) async fn model_status(ctx: &crate::node::Ctx, profile: Profile, selec
             ),
         ],
         ClassStage::Registered { .. } => {
-            vec![("misaka model status again at that DAA".to_string(), "nothing to do: the flip is a clock, not an object")]
+            vec![("misaka model status again at that DAA".to_string(), "recheck class status and mining authorization")]
         }
         _ => Vec::new(),
     };

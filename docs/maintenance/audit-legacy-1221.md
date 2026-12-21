@@ -32,3 +32,13 @@
 基点 `d805465682`。Linux 配布グラフの模擬入力で、`kaspad/private-integration-config`、`misaka-cli/private-paid-fixture`、`misaka-cli/paid-devnet` と依存先の試験用設定を拒否することを確認した。変更前は `kaspa-consensus` の `g14-t-campaign-merged` と `g14-t-campaign-intended-api` が通常行でも重複行でも検査を通過した。現在の参照先は `virtual_processor` の `cfg(test)` 配下に限られる。製品で試験処理が実行された証拠はない。
 
 `testnet12_release_features.py` のパッケージ別禁止リストにこの2件を追加した。6パッケージの15組の機能について通常行と `(*)` 付きの重複行を試す回帰を追加。`PYTHONPATH=scripts/ops python3 -B -m unittest -v test_testnet12_release_features` は4件成功。`git diff --check` 成功。実際の Cargo 依存グラフと完成バイナリは今回再検査していない。
+
+## 新規モデル採択と旧クラス表示の分離
+
+基点 `752c85aa8a`。対象は [RFC-0007 §1–6](../rfc/0007-bft-model-admission.md) と [RFC-0016](../rfc/0016-position-market-and-rewards.md)。初期 genesis の記録を維持し、新規採択に必要な BaseCompatible と有効な BFT YES 決定、選択枝での採掘認可を区別した。
+
+- 公開閲覧 UI の冒頭に残っていた追加登録直後の係数 0.3 と審査不要の説明を削除した。冒頭と台帳ガイドで `BFT_DECISION` と全採択モデルの係数 1.0 を表示する。参加ポイントの旧クラス集計条件は保ち、`misaka model add` を新規採択手順として案内する記述を外した。
+- CLI の初期案内、`model add`、一覧、状態、検査、SDK の技術検査結果で新規採択の要件を明記した。旧レジストリの `Active` や正のシェアから翌期の採掘を案内しない。`misaka.model.add.v1` の `next` は市場開設から読み取り専用の `model status` に変更した。旧係数・状態の照会、検査の JSON 形式と終了コード、合意・署名・登録処理は維持した。
+- CLI の有償モデル照会、Studio と参加用 UI・運用スクリプトの確認範囲で、新規採択に `KERNEL_AUTO` や係数 0.3 を使用する経路は見つからなかった。`testnet12_mad2_producer.py` は現 epoch の各行で `commonAdmissionEpoch` と `cPermille=1000` を要求する。旧履歴、試験用設定と fixture は変更していない。
+
+`node --check contrib/misakascan-t12/app.js`、閲覧 UI の `registry`、`model-one-cards`、`attempt-admission` 計21件、`PYTHONPATH=scripts/ops python3 -B -m unittest test_testnet12_mad2_producer` 13件、変更 Rust の rustfmt 構文読取と `git diff --check` が成功した。CLI の旧状態・旧係数の表示と SDK の mine 検査成功時の注記に Rust 回帰を追加した。Cargo、Rust 型検査と試験実行、実台帳、公開画面での確認、配備は未実施。

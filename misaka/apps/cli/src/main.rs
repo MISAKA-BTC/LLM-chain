@@ -1345,17 +1345,15 @@ enum ModelCmd {
         #[command(flatten)]
         profile: ProfileArgs,
     },
-    /// One model's life: registered, active, its lanes certified, live — with its artifact, the bond
-    /// it takes, its market, and the next command.
+    /// Inspect class and registry records. These records alone do not establish mining authorization.
     Status {
         /// base, a model's name, or a class id (or 8+ hex of one).
         model: String,
         #[command(flatten)]
         profile: ProfileArgs,
     },
-    /// Add a model from this build's catalog: register its class with the chain's live terms, then
-    /// certify its lanes — drilling and filing a family only when no chain family covers it, every
-    /// chunk in order. Running it again resumes from the chain. No model: lists the catalog.
+    /// Legacy class registration and lane certification. Omit the model to list this build's catalog.
+    /// New models require BaseCompatible and an effective MAD2 BFT YES decision (RFC-0007).
     Add {
         /// A catalog model id, or a unique part of one (e.g. graph-v5).
         model: Option<String>,
@@ -1537,10 +1535,10 @@ enum ModelCmd {
         #[command(flatten)]
         profile: ProfileArgs,
     },
-    /// Can this be registered, and what is missing? A model (a Hugging Face directory, a config.json, a .gguf): judged
+    /// Check technical compatibility only. A model (a Hugging Face directory, a config.json, a .gguf) is judged
     /// from its HEADERS before any weights are downloaded — convert, register and mine, each ok/blocked/unknown with a
     /// code, the numbers and what exists instead (RFC-0002 Part II §II.2; needs no node). An artifact: would the live
-    /// chain's processor admit it (same reason codes).
+    /// chain's processor admit it (same reason codes). New model admission requires an effective MAD2 BFT YES decision.
     Preflight {
         /// A model, or a registration artifact.
         artifact: std::path::PathBuf,
