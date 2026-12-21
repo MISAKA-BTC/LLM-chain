@@ -27,6 +27,7 @@ mod evm_deposit;
 #[cfg(feature = "evm-send")]
 mod evm_send;
 mod forward;
+#[cfg(test)]
 mod key_roles;
 mod keys;
 /// `palw claim` — what became of a free-prompt claim: its phase on the chain, and the next step.
@@ -362,9 +363,8 @@ enum Command {
     /// Guided VPS setup: preflight, node service, status, and Discord registration helpers.
     #[command(subcommand)]
     Setup(setup::SetupCmd),
-    /// The DNS-finality validator: `setup` and `status` here, and the `kaspa-pq-validator` sidecar's
-    /// own subcommands (keygen, bond, unbond, run, …) forwarded with --network and --rpc injected.
-    /// `misaka validator --help` lists both.
+    /// Inspect historical DNS bonds with status and bonds. The validator sidecar provides
+    /// keygen, unbond and balance for recovery.
     #[command(disable_help_flag = true)]
     Validator(PassThrough),
     /// Join the network for --network-id: start a local node that discovers peers via the DNS
@@ -4372,6 +4372,9 @@ enum EvmTxCmd {
     },
 }
 
+// Keep the historical bond exit available without forwarding diagnostic traffic generation.
+const VALIDATOR_RECOVERY_COMMANDS: &[&str] = &["keygen", "unbond", "balance"];
+
 fn main() -> std::process::ExitCode {
     // Even boxed command futures have construction/poll temporaries in debug builds.
     // Run the dispatcher on a bounded stack of its own so normal CLI invocations do
@@ -5936,23 +5939,18 @@ async fn run_cli() -> std::process::ExitCode {
             if p.args.first().is_none_or(|a| matches!(a.as_str(), "--help" | "-h" | "help")) && p.args.len() <= 1 =>
         {
             Box::pin(async move {
-                {
-                    // Help lists what is served here and what the sidecar serves — clap's own stub named
-                    // only itself and pointed back at itself (ADR-0122 §8.2).
-                    println!("Historical DNS validator bonds");
-                    println!("  status · bonds · keygen · unbond · balance");
-                    Ok(())
-                }
+                println!("Historical DNS validator bonds");
+                println!("  status · bonds · {}", VALIDATOR_RECOVERY_COMMANDS.join(" · "));
+                Ok(())
             })
         }
         Command::Validator(p) => Box::pin(async move {
             match validator_reader::maybe_handle(ctx, &p.args, named_network.as_deref()).await {
                 Some(result) => result,
-                None if p.args.first().is_some_and(|arg| matches!(arg.as_str(), "keygen" | "unbond" | "balance" | "spam")) => {
+                None if p.args.first().is_some_and(|arg| VALIDATOR_RECOVERY_COMMANDS.contains(&arg.as_str())) => {
                     forward::validator(ctx, &p.args)
                 }
                 None => Err(CliError::new(exit::CONFIG, "Unknown or retired DNS validator command")),
-
             }
         }),
         #[cfg(feature = "evm-send")]
@@ -6270,6 +6268,11 @@ mod cli_surface_tests {
             Cli::try_parse_from(["misaka", "bond", "status", "--bond", &outpoint, "--class-id", &class]).is_ok(),
             "an explicit diagnostic class remains accepted"
         );
+    }
+
+    #[test]
+    fn validator_forwarding_only_exposes_recovery_commands() {
+        assert_eq!(VALIDATOR_RECOVERY_COMMANDS, &["keygen", "unbond", "balance"]);
     }
 
     /// **SA-4: `misaka miner` does not exist.**

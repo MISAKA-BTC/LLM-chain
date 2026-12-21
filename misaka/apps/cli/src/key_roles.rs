@@ -18,7 +18,6 @@
 //! same pass that is busy matching another implementation. The KAT is what makes the labels a
 //! commitment: change a label, change the construction, or reorder the preimage, and the vectors
 //! below stop matching — which is a test failure rather than a silently different address.
-#![allow(dead_code)]
 
 use zeroize::Zeroizing;
 

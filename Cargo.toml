@@ -477,7 +477,6 @@ secp256k1 = { version = "0.29.0", features = [
 separator = "0.4.1"
 seqlock = "0.2.0"
 serde = { version = "1.0.190", features = ["derive", "rc"] }
-serde_bytes = "0.11.12"
 serde_json = "1.0.107"
 # The Qwen tokenizer's normalizer is NFC and its pre-tokenizer splits on `\p{L}` / `\p{N}`.
 # Approximating either with `char::is_alphabetic` puts a Roman numeral in the wrong piece, so the
@@ -529,7 +528,6 @@ rustls = { version = "0.23.18", default-features = false, features = ["ring"] }
 
 # workflow dependencies
 workflow-core = { version = "0.18.0" }
-workflow-d3 = { version = "0.18.0" }
 workflow-dom = { version = "0.18.0" }
 workflow-http = { version = "0.18.0", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "charset", "macos-system-configuration"] }
 workflow-log = { version = "0.18.0" }
@@ -545,7 +543,6 @@ workflow-wasm = { version = "0.18.0" }
 # on the workflow-rs crate. This requires that you clone workflow-rs
 # into a sibling folder from https://github.com/workflow-rs/workflow-rs
 # workflow-core = { path = "../workflow-rs/core" }
-# workflow-d3 = { path = "../workflow-rs/d3" }
 # workflow-dom = { path = "../workflow-rs/dom" }
 # # Same features as default but with rustls-tls-webpki-roots instead of native-tls
 # workflow-http = { path = "../workflow-rs/http", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "charset", "macos-system-configuration"] }
@@ -561,7 +558,6 @@ workflow-wasm = { version = "0.18.0" }
 
 # ---
 # workflow-core = { git = "https://github.com/workflow-rs/workflow-rs.git", branch = "master" }
-# workflow-d3 = { git = "https://github.com/workflow-rs/workflow-rs.git", branch = "master" }
 # workflow-dom = { git = "https://github.com/workflow-rs/workflow-rs.git", branch = "master" }
 # workflow-http = { git = "https://github.com/workflow-rs/workflow-rs.git", branch = "master", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "charset", "macos-system-configuration"] }
 # workflow-log = { git = "https://github.com/workflow-rs/workflow-rs.git", branch = "master" }
