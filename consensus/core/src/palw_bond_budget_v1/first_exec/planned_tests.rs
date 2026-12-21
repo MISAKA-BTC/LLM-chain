@@ -184,3 +184,70 @@ fn first_exec_planned_mixed_outcomes_conserve_worker_income() {
     }
     assert_eq!(cases, 1524);
 }
+
+#[test]
+fn first_exec_partial_transfers_keep_opening_order_ahead_of_undecided_proposals() {
+    let (_, mut b) = book();
+    let e = b.header.allocation.unwrap().index;
+    let (early, late) = (h(30).max(h(31)), h(30).min(h(31)));
+    let waiting = h(32);
+    let pending = h(33);
+    plan_opening(&mut b, waiting, h(40), 2000, &mut vec![]).unwrap();
+    fund(&mut b, 5, false);
+    on_admitted_opening(&mut b, waiting, 0, h(40), 1500, &mut vec![]).unwrap();
+    // The smaller model arrives after the first partial increment. Both
+    // amounts transfer before anyone has observed a joint Ready.
+    plan_opening(&mut b, early, h(41), 2000, &mut vec![]).unwrap();
+    fund(&mut b, 2, false);
+    plan_opening(&mut b, late, h(42), 2000, &mut vec![]).unwrap();
+    fund(&mut b, 1, false);
+    on_admitted_opening(&mut b, early, 1, h(41), 1501, &mut vec![]).unwrap();
+    on_admitted_opening(&mut b, late, 2, h(42), 1502, &mut vec![]).unwrap();
+    plan_opening(&mut b, pending, h(43), 2000, &mut vec![]).unwrap();
+    let mut b: Book = borsh::from_slice(&borsh::to_vec(&b).unwrap()).unwrap();
+    fund(&mut b, 4, false);
+    assert_eq!(view(&b, early, false).unwrap()["status"], "waitingForJointReady");
+    let later = view(&b, late, false).unwrap();
+    assert_eq!(later["fundedSompi"], 2);
+    assert!(later["expiresExclusiveEpoch"].is_null());
+    assert_eq!(pool_view(&b, None, false, 7).unwrap()["planned"][0]["fundedSompi"], 0);
+    assert_eq!(deduction(&b, e), 12);
+    fund(&mut b, 4, true);
+    for id in [waiting, early, late] {
+        assert!(matches(&b, id, 5));
+        assert_eq!(entry(&b, id).unwrap().epoch, e);
+    }
+    assert_eq!(pool_view(&b, None, false, 7).unwrap()["planned"][0]["fundedSompi"], 1);
+    assert_eq!(deduction(&b, e), 16);
+}
+
+#[test]
+fn first_exec_queued_listing_cannot_create_an_eighth_preparation_slot() {
+    let (_, mut b) = book();
+    let e = b.header.allocation.unwrap().index;
+    for i in 0..7 {
+        plan_opening(&mut b, h(100 + i), h(200 + i), 2100, &mut vec![]).unwrap();
+    }
+    let queued = h(90);
+    on_opening(&mut b, queued, 0, &mut vec![]).unwrap();
+    // An immediate, fully ready start occupies no preparation slot.
+    let mut ready = b.clone();
+    fund(&mut ready, 5, true);
+    assert!(matches(&ready, queued, 5));
+    assert!(plans_match(&ready, e, 1500));
+    fund(&mut b, 3, false);
+    assert_eq!(entry(&b, queued).unwrap().capital, QUEUED);
+    assert!(plans_match(&b, e, 1500));
+    let (id, anchor) = (0..7).map(|i| (h(100 + i), h(200 + i))).min().unwrap();
+    on_admitted_opening(&mut b, id, 1, anchor, 1500, &mut vec![]).unwrap();
+    assert_eq!(view(&b, id, false).unwrap()["fundedSompi"], 3);
+    plan_opening(&mut b, h(91), h(92), 2100, &mut vec![]).unwrap();
+    assert_eq!(pool_view(&b, None, false, 7).unwrap()["planned"].as_array().unwrap().len(), 6);
+    fund(&mut b, 2, false);
+    assert_eq!(view(&b, id, false).unwrap()["status"], "waitingForJointReady");
+    assert_eq!(deduction(&b, e), 5);
+    fund(&mut b, 1, true);
+    assert!(matches(&b, id, 5));
+    assert_eq!(view(&b, queued, false).unwrap()["fundedSompi"], 1);
+    assert_eq!(deduction(&b, e), 6);
+}
