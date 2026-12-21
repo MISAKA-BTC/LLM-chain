@@ -173,6 +173,32 @@ fn reap_probe<T>(
     Ok(true)
 }
 
+// The native Final reader wraps qf1_source_block_at errors with io::Error::other.
+// Only typed missing bodies and local capacity holds are retryable here. A
+// corrupt body or an unrelated Other error must stop this read.
+fn final_source_error(error: io::Error) -> io::Error {
+    use kaspa_database::prelude::StoreError;
+    if error.kind() != io::ErrorKind::Other {
+        return error;
+    }
+    let kind = match error.get_ref().and_then(|cause| cause.downcast_ref::<StoreError>()) {
+        Some(StoreError::KeyNotFound(_)) => io::ErrorKind::NotFound,
+        Some(StoreError::LocalResourceUnavailable(_)) => io::ErrorKind::WouldBlock,
+        _ => return error,
+    };
+    io::Error::new(kind, error)
+}
+
+// A restart after choosing a plan must also give the next independent
+// Claim a turn if the chosen plan cannot be funded. Never skip a ready
+// runner-up that select_final put back at the front of this page.
+fn final_checkpoint(
+    before: &VecDeque<Hash64>, remaining: &VecDeque<Hash64>, next_page: Option<Hash64>,
+) -> Option<Option<Hash64>> {
+    let Some(first) = remaining.front() else { return Some(next_page) };
+    before.iter().take_while(|id| *id != first).last().copied().map(Some)
+}
+
 // An unavailable disclosure belongs to one claim. Other previews may proceed
 // only if the original selected state and import epoch are still current.
 fn final_preview<T>(
@@ -330,7 +356,7 @@ impl Worker{
                 self.plan(0,subject,lease,tip,deadline,payloads,serde_json::json!({"kind":"exec","cycle":subject}))?
             },
             1=>{
-                let Some(work)=native.palw_minimal_final_payloads_v1(tip,subject)? else{return Ok(None)};
+                let Some(work)=native.palw_minimal_final_payloads_v1(tip,subject).map_err(final_source_error)? else{return Ok(None)};
                 if work.parent!=tip||work.claim!=subject{return Err(io::ErrorKind::WouldBlock.into())}
                 self.plan(1,subject,work.lease,tip,work.terms.deadline_exclusive,work.payloads.into(),serde_json::json!({"kind":"final","terms":work.terms}))?
             },
@@ -523,10 +549,12 @@ impl Worker{
             if self.claims.is_empty(){
                 let(page,next)=native.palw_qf1_live_original_page(tip,self.claim_cursor)?;
                 if page.len()>256{return Err(invalid("native Original page exceeds resident polling bound"));}
+                handover_votes::current(native, tip, epoch)?;
                 self.claim_cursor=next;self.claims.extend(page.into_iter().map(|(claim,_)|claim));
             }
-            let mut queue = std::mem::take(&mut self.claims);
-            let last = queue.iter().take(8).last().copied();
+            // Stage only bounded Claim IDs. Keep the original queue on a
+            // transient branch change or a failed durable cursor write.
+            let mut queue = self.claims.clone();
             let choice = select_final(&mut queue, |claim| {
                 let Some(plan) = final_preview(self.preview(native, params, tip, epoch, 1, claim),
                     &mut unavailable, || handover_votes::current(native,tip,epoch))? else { return Ok(None) };
@@ -541,18 +569,16 @@ impl Worker{
                     return Ok(None);
                 }
                 Ok(Some((plan.deadline, plan)))
-            });
-            self.claims = queue;
-            let choice = choice?;
+            })?;
             handover_votes::current(native,tip,epoch)?;
-            // On restart only skip a batch when no unselected ready plan
-            // remains in its prefix. Re-run all previews on the new branch.
-            if self.claims.is_empty() {
-                Lane::Final.save(&self.root, self.id, tip, self.claim_cursor)?;
-            } else if choice.is_none() {
-                Lane::Final.save(&self.root, self.id, tip, last)?;
+            if let Some(after) = final_checkpoint(&self.claims, &queue, self.claim_cursor) {
+                Lane::Final.save(&self.root, self.id, tip, after)?;
             }
-            if choice.is_none() && let Some(e) = unavailable { return Err(e) }
+            self.claims = queue;
+            if choice.is_none() && let Some(e) = unavailable {
+                // Let independent G14 payments and approvals run this pass.
+                kaspa_core::debug!("[palw-tb1-holder] Final preview deferred at {tip}: {e}");
+            }
             return Ok(choice);
         }
         if !self.allows(0){return Ok(None)}
@@ -655,6 +681,68 @@ mod tests{
         rows.insert(old, true);
         assert!(reap_probe(&mut rows, &mut cursor, |done| *done, |_| panic!("completed")).unwrap());
         assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn missing_final_history_yields_to_an_independent_claim_but_corruption_stops() {
+        use kaspa_database::prelude::{DbKey, StoreError};
+        let h = Hash64::from_u64_word;
+        let missing = || io::Error::other(StoreError::KeyNotFound(DbKey::prefix_only(&[1])));
+        let mut queue = VecDeque::from([h(1), h(2), h(3)]);
+        let mut deferred = None;
+        let mut checks = 0;
+        let selected = select_final(&mut queue, |id| {
+            let result = if id == h(1) {
+                Err(missing())
+            } else if id == h(2) {
+                Err(io::Error::other(StoreError::LocalResourceUnavailable("retained source".into())))
+            } else {
+                Ok(Some((10, id)))
+            };
+            final_preview(result.map_err(final_source_error), &mut deferred, || {
+                checks += 1;
+                Ok(())
+            })
+        }).unwrap();
+        assert_eq!((selected, checks), (Some(h(3)), 2));
+        assert_eq!(deferred.take().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(final_source_error(missing()).kind(), io::ErrorKind::NotFound);
+        for error in [
+            io::Error::other(StoreError::DataInconsistency("retained source".into())),
+            io::Error::other("key not found in store"),
+        ] {
+            assert!(final_preview::<()>(Err(final_source_error(error)), &mut deferred, || Ok(())).is_err());
+        }
+        let stale = final_preview::<()>(Err(final_source_error(missing())), &mut deferred,
+            || Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(stale.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(deferred.is_none());
+    }
+
+    #[test]
+    fn final_restart_resumes_before_the_first_unserved_ready_claim() {
+        struct SameTip;
+        impl ConsensusApi for SameTip {}
+        let tmp = tempfile::tempdir().unwrap();
+        let h = Hash64::from_u64_word;
+        let (scope, tip) = (h(100), h(101));
+        let before = VecDeque::from([h(1), h(2), h(3), h(4)]);
+        let mut queue = before.clone();
+        // A chosen group that subsequently waits for funding must not be
+        // first on every restart. The pending approval is retried on wrap.
+        let selected = select_final(&mut queue, |id| Ok((id != h(2)).then_some((10, id)))).unwrap();
+        assert_eq!(selected, Some(h(1)));
+        let after = final_checkpoint(&before, &queue, None).unwrap();
+        Lane::Final.save(tmp.path(), scope, tip, after).unwrap();
+        assert_eq!(Lane::Final.resume(tmp.path(), scope, &SameTip, tip).unwrap(), Some(h(2)));
+        assert_eq!(queue.front(), Some(&h(3)));
+        // A later Claim with an earlier deadline must leave the first
+        // eligible one visible even after restart.
+        let mut urgent = before.clone();
+        assert_eq!(select_final(&mut urgent, |id| Ok(Some((if id == h(4) { 8 } else { 10 }, id)))).unwrap(), Some(h(4)));
+        assert_eq!(final_checkpoint(&before, &urgent, None), None);
+        assert_eq!(final_checkpoint(&before, &VecDeque::new(), Some(h(5))), Some(Some(h(5))));
+        assert_eq!(final_checkpoint(&before, &VecDeque::new(), None), Some(None));
     }
 
     #[test]
