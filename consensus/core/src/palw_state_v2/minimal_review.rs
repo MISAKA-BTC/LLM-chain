@@ -120,13 +120,20 @@ impl PalwChainStateV2 {
         Ok(out)
     }
     pub fn minimal_review_allocation(&self, claim: Hash64, role: ReviewRoleV1) -> io::Result<Option<MinimalAllocationV1>> {
+        Ok(self.minimal_review_allocation_with_clock(claim, role)?.map(|(allocation, _)| allocation))
+    }
+    /// Read the current seat and its actual start from the same selected
+    /// record. A replacement can start later than its nominal position.
+    pub fn minimal_review_allocation_with_clock(
+        &self, claim: Hash64, role: ReviewRoleV1,
+    ) -> io::Result<Option<(MinimalAllocationV1, u64)>> {
         let Some(route) = &self.kernel_route else { return Ok(None); };
         let Some(id): Option<Hash64> = read(route,role_key(CURRENT,claim,role))? else { return Ok(None); };
         let row: AllocationRecord = read(route,key(ALLOCATION,id))?.ok_or_else(|| invalid("current review allocation lost history"))?;
         if row.allocation.id() != id || row.allocation.claim != claim || row.allocation.role != role {
             return Err(invalid("current review allocation changes exact role scope"));
         }
-        Ok(Some(row.allocation))
+        Ok(Some((row.allocation, row.allocated_ms)))
     }
     pub fn minimal_review_allocation_by_id(&self,id:Hash64)->io::Result<Option<MinimalAllocationV1>> {
         let Some(route)=&self.kernel_route else{return Ok(None)};
