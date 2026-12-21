@@ -396,13 +396,11 @@ fn active_class_without_committee_cannot_self_admit_at_or_after_current_cut() {
 
 const EXEC_FENCE_DAA: u64 = 33_520;
 
-fn first_exec_admission_fixture() -> (PalwChainStateV2, PalwStateParamsV2, PalwTransitionExtrasV1) {
+fn first_exec_admission_seed() -> (PalwChainStateV2, PalwStateParamsV2, PalwTransitionExtrasV1) {
     use crate::palw_bond_budget_v1::{
-        PalwAllocationEpochV1, PalwAllocationWeightV1, PalwBondBudgetMirrorV1, PalwBondBudgetPolicyV1, PalwBondBudgetStateV1,
-        first_exec, first_lead, palw_model_bond_allocation_estimate_v1,
+        PalwBondBudgetMirrorV1, PalwBondBudgetPolicyV1, first_lead, palw_model_bond_allocation_estimate_v1,
     };
     let (mut parent, params, classes) = chain_with_classes(2, 1_000_000);
-    install_admission_route(&mut parent);
     let model = classes[1];
     parent.tir_classes.insert(model, crate::palw_tir_admission_v1::PalwTirClassRecordV1::test_row_v1(model));
     let mirror = PalwBondBudgetMirrorV1 {
@@ -421,6 +419,21 @@ fn first_exec_admission_fixture() -> (PalwChainStateV2, PalwStateParamsV2, PalwT
         }),
     };
     let extras = PalwTransitionExtrasV1 { private_common_admission: true, current_protocol_cut: Some(10), ..Default::default() };
+    let mut params = params.with_bond_budget(Some(mirror));
+    params.first_lead_testnet12 = Some(fence);
+    params.first_lead_policy = Some(first_lead::Policy {
+        activation: 18_400, epoch_daa: 720, epoch_reward_limit: 100, dedicated_leads: 1, dedicated_reward: 5,
+        lead_reward: 5, lifetime_daa: 720, budget_digest: params.bond_budget().unwrap().policy.digest(),
+    });
+    (parent, params, extras)
+}
+
+fn first_exec_admission_fixture() -> (PalwChainStateV2, PalwStateParamsV2, PalwTransitionExtrasV1) {
+    use crate::palw_bond_budget_v1::{PalwAllocationEpochV1, PalwAllocationWeightV1, PalwBondBudgetStateV1, first_exec};
+    let (mut parent, params, extras) = first_exec_admission_seed();
+    install_admission_route(&mut parent);
+    let mirror = params.bond_budget().unwrap();
+    let fence = params.first_lead_testnet12.unwrap();
     let mut book = PalwBondBudgetStateV1::new(mirror.from_daa, &mirror.policy);
     book.header.allocation = Some(PalwAllocationEpochV1 {
         index: mirror.allocation_epoch_at(EXEC_FENCE_DAA).unwrap(),
@@ -428,14 +441,8 @@ fn first_exec_admission_fixture() -> (PalwChainStateV2, PalwStateParamsV2, PalwT
         sum_a: PalwAllocationWeightV1::ZERO,
         accrued_sompi: 0,
     });
-    first_exec::tick(&mut book, &parent, &mirror, fence, 5, EXEC_FENCE_DAA, extras.current_protocol_cut, 0, &mut vec![]).unwrap();
+    first_exec::tick(&mut book, &parent, mirror, fence, 5, EXEC_FENCE_DAA, extras.current_protocol_cut, 0, &mut vec![]).unwrap();
     parent.bond_budget = Some(book);
-    let mut params = params.with_bond_budget(Some(mirror));
-    params.first_lead_testnet12 = Some(fence);
-    params.first_lead_policy = Some(first_lead::Policy {
-        activation: 18_400, epoch_daa: 720, epoch_reward_limit: 100, dedicated_leads: 1, dedicated_reward: 5,
-        lead_reward: 5, lifetime_daa: 720, budget_digest: params.bond_budget().unwrap().policy.digest(),
-    });
     (parent, params, extras)
 }
 
@@ -550,4 +557,161 @@ fn first_exec_plan_is_prospective_and_only_a_first_non_migrating_hex64_listing_c
         }
         assert!(!b.state.first_exec_plan_live(model, opening.block, ballot.daa_score));
     }
+}
+
+#[test]
+fn first_exec_selected_ledger_funds_and_reverses_mad2_yes_no_and_expiry() {
+    use crate::{
+        palw_kernel_route_v1::PalwKernelRouteExtrasV1,
+        palw_tb1::{
+            mad2_admission::{self as mad2, registration::RegistrationOpening},
+            mad2_authority::{AdmissionAuthorityReceipt, roster_marker},
+        },
+        palw_user_status_v1::palw_model_allocation_json_v1,
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        tx::Transaction,
+    };
+    use libcrux_ml_dsa::ml_dsa_87;
+
+    let (seed, params, mut extras) = first_exec_admission_seed();
+    let params = params.with_worker_carve_permille(1000).unwrap();
+    let network = [42; 64];
+    extras.kernel_route = Some(PalwKernelRouteExtrasV1 {
+        network_domain: Hash64::from_bytes(network), ruleset_digest: h64(2), ..Default::default()
+    });
+    let fold = |parent: &PalwChainStateV2, point: PalwBlockContextV2, update: Option<Qf1TerminalUpdate>| {
+        let replay = PositiveCaseReplayInputV2 {
+            selected_parent: parent.last_point().unwrap().block,
+            live_case_cap: 0,
+            load: &mut |_, _| unreachable!("no positive cases in the admission fixture"),
+        };
+        let (state, delta, skipped, _) = apply_palw_transition_retained_v8(
+            parent, &params, None, &point, &[], PalwBlockWorkV3::None, &[], Hash64::default(),
+            false, false, false, false, &extras, replay, None, update,
+        ).unwrap();
+        assert!(skipped.is_empty());
+        let back = revert_delta_v2(&state, &delta, &params).unwrap();
+        assert_eq!(back.state_root(), parent.state_root());
+        assert_eq!(back.bond_budget(), parent.bond_budget());
+        let redo = apply_delta_v2(&back, &delta, &params).unwrap();
+        assert_eq!(redo.state_root(), state.state_root());
+        assert_eq!(redo.bond_budget(), state.bond_budget());
+        redo
+    };
+    let pool = |state: &PalwChainStateV2| {
+        let tip = state.last_point().unwrap();
+        let view = palw_model_allocation_json_v1(state, &params, None, tip.daa_score).unwrap();
+        assert_eq!(view["tipBlock"], tip.block.to_string());
+        view["firstExecPool"].clone()
+    };
+
+    let keys = (1..=4).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect::<Vec<_>>();
+    let authority_point = ctx(4, EXEC_FENCE_DAA - 1, 2);
+    let authority = AdmissionAuthorityReceipt {
+        block: authority_point.block,
+        marker: roster_marker(network, 7, 1, keys.iter().map(|key| key.verification_key.as_slice())),
+        policy: admission_proposal().policy,
+        version: 1,
+    };
+    let enrolled = fold(&seed, authority_point, Some(Qf1TerminalUpdate::CommonAuthority {
+        receipt: authority, funded: None, genesis_models: vec![],
+    }));
+    assert_eq!(enrolled.mad2_admission_authority(), Some(authority));
+    assert!(pool(&enrolled).is_null());
+
+    let carrier_params = crate::config::params::palw_t12_shipped_params();
+    let end = EXEC_FENCE_DAA + 10;
+    let opening = ctx(5, EXEC_FENCE_DAA, 3);
+    let model = h64(2);
+    let proposal = AdmissionProposal {
+        model, artifact_root: enrolled.class(&model).unwrap().artifact_root, deadline_exclusive: end,
+        kernel_contract: mad2::registration::active_kernel(&carrier_params, opening.daa_score).unwrap(),
+        ..admission_proposal()
+    };
+    let tx = |payload| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+    let accepted = mad2::opening(&[tx(proposal.evidence_payload().unwrap())], authority, opening.daa_score).unwrap();
+    // The fixture supplies the typed result of registered-class disclosure
+    // validation. Ballot carriers below go through the quorum verifier.
+    let opened = fold(&enrolled, opening, Some(Qf1TerminalUpdate::CommonOpening(Box::new(accepted), RegistrationOpening::RegisteredHex64)));
+    let first = pool(&opened);
+    assert_eq!(first["planned"][0]["anchor"], opening.block.to_string());
+    assert_eq!(first["planned"][0]["model"], model.to_string());
+    assert_eq!(first["planned"][0]["deadlineExclusiveDaa"], end);
+    assert_eq!(first["planned"][0]["fundedSompi"], 0);
+    let partial = fold(&opened, PalwBlockContextV2 { subsidy: 3, ..ctx(6, end - 1, 4) }, None);
+    assert_eq!(pool(&partial)["planned"][0]["fundedSompi"], 3);
+    assert!(!partial.model_mining_authorized_at_cut(model, end - 1, extras.current_protocol_cut));
+
+    // Identical selected parent and DAA. The pre-object worker carve
+    // completes the price before this block accepts its verified decision.
+    let verify = |state: &PalwChainStateV2, terms: AdmissionProposal, anchor: Hash64, yes: bool, daa: u64| {
+        let message = mad2::ballot(terms.commitment(authority), anchor, yes);
+        let mut wire = mad2::QUORUM_TAG.to_vec();
+        wire.extend_from_slice(&7u64.to_be_bytes());
+        wire.extend_from_slice(&1u32.to_be_bytes());
+        for key in &keys {
+            wire.extend_from_slice(key.verification_key.as_slice());
+        }
+        wire.extend_from_slice(anchor.as_byte_slice());
+        wire.push(u8::from(yes));
+        for (slot, key) in keys[..3].iter().enumerate() {
+            let signature = ml_dsa_87::sign(&key.signing_key, &message, mad2::SIGN_DOMAIN, [88; 32]).unwrap();
+            wire.extend_from_slice(&(slot as u32).to_be_bytes());
+            wire.extend_from_slice(signature.as_slice());
+        }
+        state.common_admission_update(&[tx(wire)], network, daa, &carrier_params, |_, _| {
+            unreachable!("a quorum publication carries no registration")
+        }).map(|(_, update)| update)
+    };
+    let last = |block| PalwBlockContextV2 { subsidy: 2, ..ctx(block, end - 1, 5) };
+    let branch = |block, yes| {
+        let update = verify(&partial, proposal, opening.block, yes, end - 1).unwrap();
+        fold(&partial, last(block), Some(update))
+    };
+    let yes = branch(7, true);
+    let no = branch(8, false);
+    let pending = fold(&partial, last(9), None);
+    assert!(verify(&partial, proposal, opening.block, true, end).is_none());
+    assert_eq!(pool(&pending)["planned"][0]["fundedSompi"], 5);
+    let expired = fold(&pending, ctx(10, end, 6), None);
+    assert_eq!(expired.latest_admission_status(model, end).unwrap().state, "EXPIRED_UNDECIDED");
+    assert_eq!(no.latest_admission_status(model, end - 1).unwrap().state, "REJECTED_BY_VOTE");
+    for (state, block) in [(&no, 11), (&expired, 16)] {
+        let released = pool(state);
+        assert_eq!(released["planned"], serde_json::json!([]));
+        assert_eq!(released["deductedSompi"], 0);
+        assert_eq!(released["refundedSompi"], 5);
+        assert_eq!(released["ordinaryAccruedSompi"], 5);
+        assert_eq!(released["count"], 0);
+        assert!(state.moe3_market(model).is_none());
+        assert_eq!(pool(&fold(state, ctx(block, end + 1, 7), None)), released);
+    }
+    assert!(yes.model_mining_authorized_at_cut(model, end, extras.current_protocol_cut));
+    assert_eq!(yes.first_lead_market_position(model), Some(0));
+    let assigned = pool(&yes);
+    assert_eq!(assigned["planned"], serde_json::json!([]));
+    assert_eq!(assigned["deductedSompi"], 5);
+    assert_eq!(assigned["refundedSompi"], 0);
+    assert_eq!(assigned["ordinaryAccruedSompi"], 0);
+    assert_eq!(assigned["count"], 1);
+    assert_eq!(assigned["models"][0]["model"], model.to_string());
+    assert_eq!(assigned["models"][0]["fundedSompi"], 5);
+    assert_eq!(assigned["models"][0]["status"], "waitingForJointReady");
+    assert_eq!(assigned["models"][0]["budgetReady"], false);
+    assert_eq!(pool(&fold(&yes, ctx(12, end, 6), None)), assigned);
+
+    // A YES for a new registration has no listing to consume the plan.
+    // It survives the decision block but cannot reset the original deadline.
+    let another = ctx(13, EXEC_FENCE_DAA, 3);
+    let terms = AdmissionProposal {
+        model: h64(21), artifact_root: h64(22), proposal_id: h64(41), ..proposal
+    };
+    let pending = fold(&enrolled, another, Some(Qf1TerminalUpdate::CommonOpening(Box::new(terms), RegistrationOpening::NewRegistration)));
+    let vote = verify(&pending, terms, another.block, true, end - 1).unwrap();
+    let approved = fold(&pending, PalwBlockContextV2 { subsidy: 5, ..ctx(14, end - 1, 4) }, Some(vote));
+    assert_eq!(approved.latest_admission_status(terms.model, end - 1).unwrap().state, "BFT_APPROVED");
+    assert!(approved.moe3_market(terms.model).is_none());
+    assert_eq!(pool(&approved)["planned"][0]["fundedSompi"], 5);
+    let expired = fold(&approved, ctx(15, end, 5), None);
+    assert_eq!(pool(&expired), pool(&no));
 }
