@@ -222,6 +222,63 @@ class PassTest(TestCase):
         with patch.object(prog.carrier, 'receipt', missing), self.assertRaisesRegex(ValueError, 'ROLE key acceptance'):
             self.advance(lambda stop: self.submit(keys[1:]))
 
+    def test_last_single_key_needs_acceptance_at_the_certificate(self):
+        keys = self.keys(3, 4)
+        self.row, _ = self.advance(lambda stop: self.submit(keys[:1]))
+        self.keys(4)
+        self.row, single = self.advance(lambda stop: self.submit(keys[1:]))
+        self.assertNotIn('roleKeyChoice', single)
+        self.fx.nodes[0].pool = [fixtures.entry(5, tag='TB1HCR01')]
+        receipt = prog.carrier.receipt
+        def missing(reads, start, sink, txid, signed):
+            if txid == single['transactionId']:
+                return None
+            return receipt(reads, start, sink, txid, signed)
+        with patch.object(prog.carrier, 'receipt', missing):
+            with self.assertRaisesRegex(ValueError, 'direct ROLE handover acceptance'):
+                self.advance(lambda stop: self.submit([fixtures.transaction(5, tag='TB1HCR01')]))
+
+    def test_single_role_receipts_checked_before_progress_after_interruption(self):
+        checked = []
+        for i, tag in enumerate(('TB1KEY02', 'TB1HCR01', 'TB1CHO01'), 3):
+            self.fx.nodes[0].pool = [fixtures.entry(i, tag=tag)]
+            self.row, req = self.advance(lambda stop: self.submit([fixtures.transaction(i, tag=tag)]))
+            checked.append(req['transactionId'])
+        self.keys()
+        self.gate = passes.EmptyPass(self.path, self.row)
+        receipt = prog.carrier.receipt
+        def missing(reads, start, sink, txid, signed):
+            if txid == checked[-1]:
+                return None
+            return receipt(reads, start, sink, txid, signed)
+        with patch.object(prog.carrier, 'receipt', missing):
+            with self.assertRaisesRegex(ValueError, 'direct ROLE handover acceptance'):
+                self.advance(lambda stop: self.submit([]))
+            self.row = self.fleet.fleet(synced=True)
+            self.gate = passes.EmptyPass(self.path, self.row)
+            with self.assertRaisesRegex(ValueError, 'direct ROLE handover acceptance'):
+                self.advance(lambda stop: self.fail('must reconcile before ticking'))
+            self.assertFalse((self.directory / f"request-{self.row['sink']}.json").exists())
+        child, req = self.advance(lambda stop: self.submit([]))
+        self.assertIsNone(req)
+        self.assertEqual(child['parent'], self.row['sink'])
+
+    def test_journal_movement_during_recovered_receipt_stops_before_proposal(self):
+        key, = self.keys(3)
+        self.row, _ = self.advance(lambda stop: self.submit([key]))
+        self.keys()
+        self.gate = passes.EmptyPass(self.path, self.row)
+        self.row, _ = self.advance(lambda stop: self.submit([]))
+        original = self.fleet.receipts
+        def change(*args):
+            report = original(*args)
+            self.fx.recorded(dict(parent=self.row['sink'], sink='99'*64))
+            return report
+        with patch.object(self.fleet, 'receipts', change), self.assertRaisesRegex(ValueError, 'changed pass parent'):
+            self.advance(lambda stop: self.fail('unexpected tick'))
+        self.assertEqual(len(self.calls), 2)
+        self.assertFalse(self.path.exists())
+
     def test_mixed_batch_still_requires_its_single_original_anchor(self):
         tx = self.keys(3)[0]
         self.fx.nodes[0].pool.append(fixtures.entry(4))

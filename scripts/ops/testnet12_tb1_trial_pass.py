@@ -162,23 +162,53 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
                 anchor = fresh['transactionId']
             batch = dict(fresh, transactionId=anchor)
 
-    same_parent()
-    # Only new choice intents carry this marker. Revalidate the selected
-    # predecessor before allowing a fresh proposal for its remaining keys.
-    previous = None
-    deferred_keys = {}
-    for prefix in ('request', 'replacement'):
-        file = directory / f"{prefix}-{before['parent']}.json"
-        if os.path.lexists(file):
+    def previous_role(point):
+        """Recover a choice or a single handover carrier without changing its original permit."""
+        require(digest64(point['parent']), 'invalid retained handover parent')
+        previous = preceding = None
+        for prefix in ('request', 'replacement'):
+            file = directory / f"{prefix}-{point['parent']}.json"
+            if not os.path.lexists(file):
+                continue
             data = prog.document(file)
+            if 'before' not in data:
+                require('request' not in data, 'missing retained handover parent')
+                continue  # Standalone empty-watch records have their own reconciliation.
+            require(data['before']['sink'] == point['parent'] and preceding in (None, data['before']),
+                    'different retained handover parent')
+            preceding = data['before']
             prior_req = data.get('request')
-            if prior_req and 'roleKeyChoice' in prior_req:
-                require(previous is None, 'ambiguous previous ROLE key choice')
-                previous = (data['before'], before, prior_req)
+            if not prior_req:
+                continue
+            rows = prior_req['transactions']
+            if 'roleKeyChoice' in prior_req or (point['transactions'] == 2 and len(rows) == 1
+                    and rows[0]['tag'] in ('TB1KEY02', 'TB1HCR01', 'TB1CHO01')):
+                require(previous is None, 'ambiguous previous ROLE carrier')
+                previous = (preceding, point, prior_req)
                 retained[file] = prog.canonical(data)
-                included = fleet.inclusion(*previous)['included']
-                deferred_keys = {r['transactionId']: r for r in prior_req['transactions']
-                                 if r['transactionId'] not in included}
+        return previous, preceding
+
+    def confirm_role(carried, accepting):
+        report = fleet.receipts(*carried, accepting)
+        accepted = [row for row in report['transactions'] if row['state'] == 'Accepted']
+        require(len(accepted) == 1 and report['included'] == [accepted[0]['transactionId']]
+                and accepted[0]['receipt']['acceptingBlock'] == accepting['sink'],
+                'missing direct ROLE handover acceptance')
+
+    same_parent()
+    previous, preceding = previous_role(before)
+    if preceding and preceding.get('parent'):
+        # A restart may have happened after the accepting child was selected
+        # but before the previous pass checked its receipt. Do not skip it.
+        earlier, _ = previous_role(preceding)
+        if earlier:
+            confirm_role(earlier, before)
+            same_parent()
+    deferred_keys = {}
+    if previous:
+        included = fleet.inclusion(*previous)['included']
+        deferred_keys = {r['transactionId']: r for r in previous[2]['transactions']
+                         if r['transactionId'] not in included}
     req = proposal(before)
     if req is not None:
         req = seal(review_batch(req))
@@ -357,7 +387,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         else:
             require(not os.path.lexists(empty.record), 'unexpected empty decision')
     if previous:
-        fleet.receipts(*previous, child)
+        confirm_role(previous, child)
     guard()
     require(submitted() == sealed and not os.path.lexists(path)
             and all(prog.read(file, private=True) == data for file, data in retained.items()),
