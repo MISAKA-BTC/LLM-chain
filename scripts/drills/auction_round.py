@@ -331,13 +331,20 @@ def audit(before, after, *, switch=False):
                 refundSompi=refunded, sellerProceedsSompi=net, burnSompi=burn, creatorSompi=creator)
 
 
+def require_four_peers(rows):
+    # A restarted node may have a new ID. Each observation still needs four
+    # distinct, nonempty IDs in the same representation as the RPC response.
+    peers = [row.get("peer") for row in rows]
+    require(len(peers) == 4 and all(isinstance(p, str) and p and p == p.strip() for p in peers)
+            and len(set(peers)) == 4, "need four distinct peer IDs")
+
+
 def verify_capture(data, stage, *, switch=False):
     if not switch:
         require(data["stage"] == stage, "unexpected capture stage")
     genesis = hash64(data["genesis"])
     rows = data["observations"]
-    require(len(rows) == 4 and all(isinstance(r["peer"], str) and r["peer"] for r in rows)
-            and len({r["peer"] for r in rows}) == 4, "need four distinct peer IDs")
+    require_four_peers(rows)
     for r in rows:
         require(r["genesis"] == genesis, "wrong chain")
         require(("market" in r) == switch, "mixed settlement contract")

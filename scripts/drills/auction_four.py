@@ -8,7 +8,7 @@ import subprocess
 import time
 
 from auction_stage import collect_stage, check_stage, replay_stage
-from auction_round import canonical, verify_capture, verify_pair
+from auction_round import canonical, require_four_peers, verify_capture, verify_pair
 from auction_payments import verify_payments
 from auction_mdc import trial, verify_credit
 from misaka_wrpc_json import WsRpc
@@ -150,8 +150,7 @@ def collect(args, pair):
 
 
 def compare(rows):
-    require(len(rows) == 4 and all(isinstance(r["peer"], str) and r["peer"] for r in rows)
-            and len({r["peer"] for r in rows}) == 4, "need four distinct peer IDs")
+    require_four_peers(rows)
     staged = any("market" in row for row in rows)
     if staged:
         require(all("market" in row for row in rows), "incomplete stage comparison")
@@ -179,8 +178,8 @@ def retained_stage(image, genesis, params, model, orders):
 
 
 def replay_result(rows, args):
-    require(len(rows) == 4 and len({r["peer"] for r in rows if r["peer"]}) == 4
-            and len({canonical(r["checkpoint"]) for r in rows}) == 1, "different peers or reconstructed market state")
+    require_four_peers(rows)
+    require(len({canonical(r["checkpoint"]) for r in rows}) == 1, "different reconstructed market state")
     return dict(stage="replay", genesis=args.genesis, params=args.params, model=args.stage_model,
                 orders=args.order, observations=rows,
                 scope="selected header, full parent carriage, named orders, reservations, queue and market. "
@@ -255,12 +254,14 @@ def main():
     if args.replay_stage:
         result = replay_result(rows, args)
     elif args.verify_credit:
-        require(len({r["peer"] for r in rows}) == 4 and len({canonical(r["credit"]) for r in rows}) == 1,
+        require_four_peers(rows)
+        require(len({canonical(r["credit"]) for r in rows}) == 1,
                 "inconsistent credit observations")
         result = dict(stage="credit", genesis=args.genesis, observations=rows,
                       scope="first selected market burn, credit boundary and sampled budget totals")
     elif args.verify_payments:
-        require(len(set(r["peer"] for r in rows)) == 4 and len({canonical(r["settlement"]) for r in rows}) == 1
+        require_four_peers(rows)
+        require(len({canonical(r["settlement"]) for r in rows}) == 1
                 and len({r["observedAt"] for r in rows}) == 1, "inconsistent payment observations")
         result = dict(stage="payments", genesis=args.genesis, observations=rows,
                       scope="buyer refunds and seller proceeds through unspent coinbase outputs")

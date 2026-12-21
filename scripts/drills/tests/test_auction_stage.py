@@ -290,6 +290,9 @@ class Stage(unittest.TestCase):
                          dict(data=dict(receipt, root=h(44))), dict(quote=dict(self.quote, daa=111))):
             with self.assertRaises(ValueError):
                 replay(0, **scenario)
+        for peer in (None, True, 3, [], "", "  ", "new-0 "):
+            with self.subTest(peer=peer), self.assertRaisesRegex(ValueError, "distinct peer IDs"):
+                replay_result(restored[:3]+[dict(restored[3], peer=peer)], args)
         for fourth in [restored[0], replay(3, data=dict(receipt, sha256="1"*64))]:
             with self.assertRaises(ValueError):
                 replay_result(restored[:3]+[fourth], args)
