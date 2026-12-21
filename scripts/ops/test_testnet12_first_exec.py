@@ -10,6 +10,7 @@ from testnet12_mad2_producer import EXEC_PRICE, FIRST_PRICE, UNIT, allocation, e
 
 MODEL = "83"*64
 BLOCK = "12"*64
+STATE_PARENT = "21"*64
 PROFILE = dict(RC3, params="14"*32, schedule="15"*32)
 
 
@@ -19,6 +20,7 @@ class Reader:
         self.view = allocation_view
         self.status = status
         self.reads = 0
+        self.parent_daa = 34240
 
     def call(self, method, params=None):
         if method == "getInfo":
@@ -31,9 +33,13 @@ class Reader:
             self.reads += 1
             return dict(network="testnet-12", sink=BLOCK, virtualParentHashes=[BLOCK], virtualDaaScore=34240)
         if method == "getBlock":
+            if params["hash"] == STATE_PARENT:
+                return dict(block=dict(header=dict(hash=STATE_PARENT, daaScore=self.parent_daa, blueScore=132000,
+                                                   palwStateRoot="86"*64, utxoCommitment="87"*64),
+                                       verboseData=dict(hash=STATE_PARENT, isChainBlock=True, selectedParentHash="22"*64)))
             return dict(block=dict(header=dict(hash=BLOCK, daaScore=34240, blueScore=132001,
                                                palwStateRoot="88"*64, utxoCommitment="89"*64),
-                                   verboseData=dict(hash=BLOCK, isChainBlock=True, selectedParentHash="21"*64)))
+                                   verboseData=dict(hash=BLOCK, isChainBlock=True, selectedParentHash=STATE_PARENT)))
         if method == "getPalwFenceSchedule":
             doc = {("mad2-admission", MODEL): self.status, ("model-allocation", ""): self.view}[params["view"], params["key"]]
             return dict(available=True, found=True, nowDaa=34241, viewJson=json.dumps(doc))
@@ -60,8 +66,10 @@ class FirstExec(TestCase):
                            authorityEnrolled=True, commonAdmissionActive=True, model=self.model,
                            authority=dict(version=1, block="11"*64, rosterMarker="bb"*64, policy="cc"*64))
         self.clients = [Reader(i, self.view, self.status) for i in range(4)]
-        self.preview = dict(point=BLOCK, candidateDaa=34241, ticketQualifiedPanel=True, signatures=0,
-                            fundsCommitted=False, fundingAtParent=dict(block=BLOCK, evaluatedAtDaa=34241,
+        self.preview = dict(status="native-unsigned-admission-quote", point=STATE_PARENT, freezeParent=BLOCK,
+                            candidateBlue=132002, candidateDaa=34240, ticketQualifiedPanel=True, signatures=0,
+                            privateKeyReads=0, fundsCommitted=False,
+                            fundingAtParent=dict(block=STATE_PARENT, evaluatedAtDaa=34240,
                             allocationEpoch=22, firstExecDebit=True, rewardSompi=EXEC_PRICE,
                             minimumLiabilitySompi=str(4*EXEC_PRICE), bondCollateralSompi=5*EXEC_PRICE))
         self.preview["class"] = MODEL
@@ -76,12 +84,35 @@ class FirstExec(TestCase):
         observed = self.observe(self.preview)
         self.assertEqual([r.reads for r in self.clients], [2]*4)
         self.assertTrue(observed["fundingPreviewMatched"])
+        self.assertEqual(observed["stateParent"]["block"], STATE_PARENT)
+        self.assertEqual(observed["point"]["block"], BLOCK)
         self.assertFalse(observed["signingAuthorized"] or observed["jobVerified"] or observed["lifetimeNonUseConfirmed"])
         self.assertIsNone(observed["room"]["oneLeadBlockFits"])
         funds = observed["execRewardRoom"]
         self.assertIsNone(funds["selectedModelRewardFits"])
         self.assertTrue(funds["selectedExecRewardFits"] and funds["requiresSignedQuoteAndServiceChecks"])
         self.assertEqual(funds["status"], "firstExecReserved")
+
+    def test_native_quote_binds_both_parents_and_the_actual_candidate(self):
+        # Same DAA, distinct blocks. A tip-based funding preview cannot replace
+        # the carried parent state, even when both copies agree with each other.
+        for change in (dict(freezeParent=STATE_PARENT), dict(point=BLOCK),
+                       dict(point=BLOCK, fundingAtParent=dict(self.preview["fundingAtParent"], block=BLOCK)),
+                       dict(candidateBlue=132001), dict(candidateBlue=132002.0),
+                       dict(candidateDaa=34241, fundingAtParent=dict(self.preview["fundingAtParent"], evaluatedAtDaa=34241)),
+                       dict(privateKeyReads=1), dict(signatures=1), dict(fundsCommitted=True)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "registration preview"):
+                self.observe(dict(self.preview, **change))
+        for status in ("retained-registration-requires-normal-resume", "awaiting-selected-allocation"):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "unsigned first EXEC"):
+                self.observe(dict(status=status))
+
+    def test_quote_cannot_roll_the_carried_book_at_the_first_new_epoch_block(self):
+        for client in self.clients:
+            client.parent_daa = 34239
+        self.assertTrue(self.observe()["execRewardRoom"]["firstExecBudgetReady"])
+        with self.assertRaisesRegex(ValueError, "state parent or allocation epoch"):
+            self.observe(self.preview)
 
     def test_deduct_only_current_carve_no_change_to_ordinary_block_units(self):
         self.view["epoch"].update(accruedSompi=EXEC_PRICE+100, sumA="1")

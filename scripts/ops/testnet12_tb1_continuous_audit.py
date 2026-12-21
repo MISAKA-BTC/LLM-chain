@@ -213,6 +213,14 @@ def role_freeze(chain, close, ready_cut, terms, release, through, paid):
     require(raw == b'TB1CRF01'+bytes.fromhex(ready_cut)+terms and chain.daa(close) < release,
             'wrong ROLE freeze cut, terms or deadline')
     paid.add(tid)
+    return tid
+
+
+def sponsor(generation, seats, stage):
+    """Mirror joint_payer::continued. Blue and retries never rotate the sponsor."""
+    number = u(generation['generation'])
+    require(number > 0 and len(seats) == 4 and 0 <= stage < 4, 'invalid continuation sponsorship')
+    return seats[(number-1+stage) % 4]
 
 
 def publication(chain, proposal, observations, purpose, paid, role_terms):
@@ -225,7 +233,10 @@ def publication(chain, proposal, observations, purpose, paid, role_terms):
             <= chain.blue(first['committee']['selectedTip']),
             'no selected Ready quorum')
     tip = first['committee']['selectedTip']
-    payers = ready_payments(chain, proposal, ready[0], tip, paid)
+    # The selected child accepting each payment must already be visible
+    # in that purpose's Ready snapshot, even if the committee is read later.
+    payers = ready_payments(chain, proposal, ready[0], selected, paid)
+    seats = [s['index'] for s in proposal['seats']]
     if purpose != 'ROLE':
         pub.check_retained_round(first['joint'][purpose.lower()], ready[0])
     txid, batch_id = (digest(first['publications'][purpose][k]) for k in ('reference', 'batch'))
@@ -242,8 +253,11 @@ def publication(chain, proposal, observations, purpose, paid, role_terms):
             and window['releaseFromDaa'] <= chain.daa(batch_block)
             and chain.daa(ref_block) < window['deadlineExclusiveDaa'], 'wrong release reference or original deadline')
     if purpose == 'ROLE':
-        role_freeze(chain, close, source, role_terms, window['releaseFromDaa'], batch_block, paid)
+        freeze = role_freeze(chain, close, source, role_terms, window['releaseFromDaa'], batch_block, paid)
+        payers[freeze] = sponsor(generation, seats, 0)
         require(generation['successor']['resultBlock'] == ref_block, 'different ROLE result')
+    payers[batch_id] = sponsor(generation, seats, 2)
+    payers[txid] = sponsor(generation, seats, 3)
     paid.update((txid, batch_id))
     return payers
 
@@ -299,6 +313,19 @@ def successor(chain, manifest, installed, current, previous, records, paid, prev
     return proposal
 
 
+def same_observation(a, b):
+    """Compare JSON types as well as values without serializing an entire ledger."""
+    if a is b:
+        return True
+    if type(a) is not type(b):
+        return False  # False is not seat 0, nor True seat 1.
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same_observation(v, b[k]) for k, v in a.items())
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same_observation(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def generations(manifest, installed, initial, observers):
     need(len(observers) == 8, 'need eight observers')
     view = observers[0]['ledger']
@@ -307,13 +334,13 @@ def generations(manifest, installed, initial, observers):
     for observer in observers:
         pin = observer['status']
         peer = observer['info']['p2pId']
-        require(peer and peer not in peers and observer['info']['isSynced'] is True
+        require(isinstance(peer, str) and peer and peer not in peers and observer['info']['isSynced'] is True
                 and pin['genesisHash'] == installed['genesis'] and pin['importSessionAvailable'] is True
                 and pin['pruningImportStable'] is True and observer['dag']['sink'] == next(reversed(chain.blocks))
                 and pin['consensusParamsId'] == installed['consensusParamsId']
                 and pin['consensusScheduleId'] == installed['consensusScheduleId'], 'different or unstable observer')
         peers.add(peer)
-        require(observer['ledger'] == view, 'different selected ledger on observer')
+        require(same_observation(observer['ledger'], view), 'different selected ledger on observer')
         need(len(observer['generations']) >= 6, 'missing generations 1 through 6')
     check_selected_ledger(view)
     plan = manifest[PLAN_START:PLAN_START+PLAN_LEN]
@@ -331,7 +358,7 @@ def generations(manifest, installed, initial, observers):
         if index:
             rows = [ordered_generation(chain, entry) for entry in rows]
         row = rows[0]
-        require(all(r == row for r in rows), 'different generation records')
+        require(all(same_observation(r, row) for r in rows[1:]), 'different generation records')
         committee = row['committee']
         current = committee['currentGeneration']
         assignment = digest(current['assignment'])
@@ -383,16 +410,22 @@ def generations(manifest, installed, initial, observers):
         require(jid not in paid, 'joint payment reused')
         pub.check_joint_body(chain.blocks[joint['block']], joint, current, proposal, jid)
         paid.add(jid)
-        payers = {}
+        payers = {jid: sponsor(current, seats, 0)}
         for purpose in pub.PURPOSES:
             payers.update(publication(chain, proposal, rows, purpose, paid, role))
         if previous:
+            # Both controls spend against the predecessor assignment. The
+            # activation is funded by an incoming seat, unlike the certificate.
+            parent = trace[-1]
+            cert, start = row['records'][-2:]
+            parent['payers'][cert['txid']] = sponsor(previous, parent['seats'], 2)
+            parent['payers'][start['txid']] = sponsor(previous, seats, 1)
             require(chain.blue(trace[-1]['tip']) < chain.blue(current['startBlock']), 'overlapping generations')
         keys = {} if not previous else {
             seats[bytes.fromhex(r['payload'])[268]]: r['txid'] for r in row['records'][:4]}
         result = previous['successor']['resultBlock'] if previous else current['startBlock']
         trace.append(dict(assignment=assignment, seats=seats, start=current['startBlock'], tip=tip,
-                          result=result, keys=keys, joint=jid, readyPayers=payers, acceptedAt=row.get('acceptedAt')))
+                          result=result, keys=keys, joint=jid, payers=payers, acceptedAt=row.get('acceptedAt')))
         if index == 5:
             # Preparation is visible only after a selected ROLE result and at least one actual key.
             next_duty = current.get('successor')
@@ -492,7 +525,7 @@ def check_authority(holder, manifest, setup, initial, last):
             and duty['initial_assignment'] == initial['assignment'] and duty['initial_authority'] == initial['authority']
             and duty['maximum_service_until_daa'] >= last['serviceUntilExclusive']
             and duty['maximum_evidence_until_daa'] >= last['evidenceUntilExclusive']
-            and parent == inspected['operation-policy']['terms']
+            and same_observation(parent, inspected['operation-policy']['terms'])
             and all(v['authorityId'] == authority[k] for k, v in inspected.items())
             and all(authority[k] == v for k, v in authority_ids(duty, parent).items())
             and scope == authority['tb1-continuation']+authority['operation-policy']+authority['duty-keys'],
@@ -601,11 +634,14 @@ def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
     next_key, next_bond, next_assignment, result = trace[-1]['nextKey']
     allowed[next_assignment] = result
     key_actions = {t['keys'][bond]: t['assignment'] for t in trace if bond in t['keys']}
-    ready_actions = {tid: t['assignment'] for t in trace for tid, payer in t['readyPayers'].items() if payer == bond}
+    duties = {tid: t['assignment'] for t in trace for tid, payer in t['payers'].items() if payer == bond}
     if bond == next_bond:
         key_actions[next_key] = next_assignment
     records, used = [], set()
     cap = u(parent['maximum_total_fees_sompi'])
+    # payer_request derives both limits from the same setup fee_cap.
+    per_action = u(holder['inspected']['common-fees']['terms']['maximum_fee_sompi'])
+    require(per_action == u(parent['maximum_fee_per_action_sompi']), 'different inspected fee limit')
     changes = change_sum = reused = 0
     for row in holder['reservations']:
         r = reservation(row, prefix)
@@ -617,25 +653,28 @@ def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
                 and terms['not_before_daa'] <= r['daa'] < terms['expires_daa']
                 and r['daa'] >= chain.daa(r['tip']), 'duplicate, precreated or expired payment')
         amount, script, lane, depth, confirmed = coins[source]
-        require(confirmed <= cut and amount == r['amount'] and r['fee'] <= u(parent['maximum_fee_per_action_sompi']),
+        require(confirmed <= cut and amount == r['amount'] and r['fee'] <= per_action,
                 'unconfirmed change or invalid input amount')
         before = exposure(records, chain, cut, cap)
         if 'before' in row:
             snap = row['before']
             require(snap['action'] == r['action'] and snap['policy'] == terms['operation_policy']
                     and snap['selectedTip'] == r['tip'] and snap['importEpoch'] == r['epoch']
-                    and snap['exposure'] == before, 'different native exposure')
+                    and same_observation(snap['exposure'], before), 'different native exposure')
         ordinary = lane < len(roots)-max(1, len(roots)//8)
         require(before['pendingActions']+1 <= terms['maximum_pending_actions']-int(ordinary)
                 and before['pendingInputSompi']+amount <= terms['maximum_pending_input_sompi']
                 - (terms['protected_input_sompi'] if ordinary else 0), 'protected capacity consumed')
         if tid in key_actions:
             require(key_actions.pop(tid) == r['assignment'], 'key paid by different assignment')
-        if tid in ready_actions:
-            require(ready_actions.pop(tid) == r['assignment'], 'Ready paid by different assignment')
+        if tid in duties:
+            require(duties.pop(tid) == r['assignment'], 'duty paid by different assignment')
         if tid in chain.accepted:
             block, payload = chain.carrier(tid)
             check_lane(payload, lane, len(roots))
+            if payload.startswith(b'TB1JRD02'):
+                require(any(t['joint'] == tid and t['assignment'] == r['assignment']
+                            and t['payers'][tid] == bond for t in trace), 'duplicate or misassigned joint payment')
             if payload.startswith(b'TB1KEY02'):
                 check_successor_key(payload, genesis, r['assignment'], bond, holder['inspected']['duty-keys']['terms'])
             tx = chain.transactions[tid][1]
@@ -659,7 +698,9 @@ def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
         records.append(r)
         payments_by_id[tid] = r
     need(not key_actions, 'missing automatic role key payment')
-    need(not ready_actions, 'missing Ready payment by the selected Holder')
+    need(not duties, 'missing duty payment by the selected Holder')
+    require(all(point(row['outpoint']) not in used for row in holder['selectedUtxos']),
+            'selected balance still includes a consumed input')
     require(all(p not in chain.spent or p in used for p in coins), 'untracked spend')
     require(len(records) <= parent['maximum_actions'] and sum(r['fee'] for r in records) <= cap
             and sum(r['amount'] for r in records) <= parent['maximum_reserved_input_sompi']
@@ -678,7 +719,7 @@ def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
         require(cycle['configSha256'] == config and cycle['assignment'] == t['assignment']
                 and cycle['selectedTip'] == t['tip'] and cycle['seat'] == seat
                 and cycle['interventions'] == [] and u(cycle['starts']) == int(seat is not None)
-                and cycle['exposure'] == totals and u(cycle['unreservedNativeSompi']) == available[0]
+                and same_observation(cycle['exposure'], totals) and u(cycle['unreservedNativeSompi']) == available[0]
                 and u(cycle['unreservedChangeSompi']) == available[1]
                 and u(cycle['retainedBytes']) <= u(holder['storageLimitBytes'])
                 and (seat is None or cycle['retainedBytes'] > 0), 'holder activity or accounting differs')
@@ -795,7 +836,7 @@ def review(root, index):
     for ref in index['observers']:
         observer = evidence(root, ref)
         if observers:
-            require(observer['ledger'] == observers[0]['ledger'], 'different observer ledger')
+            require(same_observation(observer['ledger'], observers[0]['ledger']), 'different observer ledger')
             observer['ledger'] = observers[0]['ledger']
         observers.append(observer)
     chain, trace, required = generations(manifest, installed, initial, observers)
@@ -835,7 +876,7 @@ def review(root, index):
         reused += payments(chain, trace, holder, installed['genesis'], actions, sources, paid)
     expected = continuation_requests(installed, {h['bond']: h['inspected'] for h in accounts.values()},
                                      successors=setup['successors'], **index['limits'])
-    require(expected == limits, 'different continuation windows or budget')
+    require(same_observation(expected, limits), 'different continuation windows or budget')
     need(required <= paid.keys(), 'missing selected duty payments')
     need(reused > 0, 'missing confirmed change replenishment')
     for kind in FAULTS:

@@ -58,9 +58,12 @@ class Observations(TestCase):
         receipts = fixture.fleet.receipts(fixture.before, point, request, child)
         rows = rounds.accepted_records(body, receipts, child)
         self.assertEqual([r[1]['txid'] for r in rows], receipts['included'])
-        for bad in (dict(acceptingBlock=point['sink']), dict(signedHash='11'*64), dict(sources=[])):
+        for bad in (dict(acceptingBlock=point['sink']), dict(signedHash='11'*64), dict(sources=[]),
+                    dict(acceptedRoot='11'*64), dict(acceptedCount=len(rows)), dict(acceptedCount=True)):
             with patch.dict(receipts['transactions'][0]['receipt'], bad), self.assertRaises(ValueError):
                 rounds.accepted_records(body, receipts, child)
+        with patch.dict(receipts, notIncluded=[rows[0][1]['txid']]), self.assertRaises(ValueError):
+            rounds.accepted_records(body, receipts, child)
         with patch.dict(receipts['transactions'][0], state='NotIncluded'), self.assertRaises(ValueError):
             rounds.accepted_records(body, receipts, child)
 

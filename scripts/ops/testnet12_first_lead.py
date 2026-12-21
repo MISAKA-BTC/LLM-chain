@@ -126,10 +126,12 @@ def _read_fleet(clients, expected, roster, predecessor):
 def observe_first_exec(clients, expected, profile, model, *, registration=None):
     """Read a pinned T12 successor without requiring an ordinary assignment or its journal.
 
-    An optional unsigned paid-registration preview must name this selected
-    parent. Neither a preview nor a reserved budget is evidence of a signed Job.
+    The optional registration is a CLI jobs[].registrationQuote. Its freeze
+    parent is the tip, whose header commits to its selected parent's state.
+    Neither a preview nor a reserved budget is evidence of a signed Job.
     """
     from concurrent.futures import ThreadPoolExecutor
+    from palw_fleet_pin import selected
     from testnet12_mad2_follow import model_status
     from testnet12_mad2_producer import EXEC_PRICE, exec_reward_room
     from testnet12_paid_producer import _pin, _view
@@ -150,8 +152,17 @@ def observe_first_exec(clients, expected, profile, model, *, registration=None):
         room = check_allocation(cp, status, view, class_id=model)
         funds = exec_reward_room(who, room, view, class_id=model, expected_profile=profile)
         require("firstExecBudgetReady" in funds, "missing first EXEC profile or selected pool")
-        return dict(point=cp, parents=parents, authority=authority, modelStatus=status, budget=view,
-                    room=room, execRewardRoom=funds)
+        reading = dict(point=cp, parents=parents, authority=authority, modelStatus=status, budget=view,
+                       room=room, execRewardRoom=funds)
+        if registration is not None:
+            # The CLI quotes the carried book. It cannot advance that book
+            # across an allocation roll, even if the tip already rolled.
+            parent = selected(peer, cp["parent"])
+            require(parent["block"] != cp["block"] and parent["blue"] < cp["blue"]
+                    and view["epoch"]["startDaa"] <= parent["daa"] <= cp["daa"],
+                    "different first EXEC state parent or allocation epoch")
+            reading["stateParent"] = parent
+        return reading
 
     def recheck(peer, pin, data):
         require(same(_pin(peer, profile), (pin, data["point"], data["parents"])), "first EXEC reader changed")
@@ -163,14 +174,19 @@ def observe_first_exec(clients, expected, profile, model, *, registration=None):
     require(all(same(r, result) for r in readings), "different first EXEC observations")
     if registration is not None:
         cp = result["point"]
+        require(isinstance(registration, dict) and registration.get("status") == "native-unsigned-admission-quote"
+                and isinstance(registration.get("fundingAtParent"), dict), "missing unsigned first EXEC registration quote")
         preview = registration["fundingAtParent"]
-        daa = registration["candidateDaa"]
+        daa, blue = registration.get("candidateDaa"), registration.get("candidateBlue")
         liability = EXEC_PRICE * 4  # T12 export cap 250 per mille.
         require(result["execRewardRoom"]["firstExecBudgetReady"] is True
-                and registration["point"] == preview["block"] == cp["block"] and registration["class"] == model
+                and registration.get("freezeParent") == cp["block"]
+                and registration.get("point") == preview.get("block") == cp["parent"] and registration["class"] == model
                 and registration["ticketQualifiedPanel"] is True and same(registration["signatures"], 0)
+                and same(registration.get("privateKeyReads"), 0)
                 and registration["fundsCommitted"] is False and preview.get("firstExecDebit") is True
-                and uint(daa) and daa >= cp["daa"] and same(preview["evaluatedAtDaa"], daa)
+                and uint(blue) and blue > cp["blue"]
+                and uint(daa) and daa == cp["virtualDaa"] and same(preview["evaluatedAtDaa"], daa)
                 and same(preview["allocationEpoch"], epoch(daa)) and epoch(daa) == epoch(cp["daa"])
                 and same(preview["rewardSompi"], EXEC_PRICE) and preview["minimumLiabilitySompi"] == str(liability)
                 and uint(preview["bondCollateralSompi"]) and preview["bondCollateralSompi"] >= liability,

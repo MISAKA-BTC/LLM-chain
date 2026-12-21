@@ -1,7 +1,8 @@
 """Verify a winner-only paid Final from four synced testnet-12 nodes. Read-only.
 
 Supply the selected child immediately following the Final block. Use one local
-wRPC tunnel per node and a tb1-ready-fixture supporting the deployed override profile. The output directory
+wRPC tunnel per node and a tb1-ready-fixture built for the deployed consensus
+profile. The testnet-12 reader currently uses its compiled parameters. The output directory
 must be new. report.json is written only after all selected-chain checks pass.
 """
 import argparse
@@ -15,7 +16,7 @@ import sys
 from misaka_wrpc_json import WsRpc
 from palw_devnet_spent import pinned_carriage
 from palw_fleet_pin import observe
-from protected_claim_observation import block_read, hash64, require
+from protected_claim_observation import block_read, hash64, require, unsigned
 from protected_registration_workflow import write_new
 from tb1_recovery_request import GENESIS
 
@@ -45,7 +46,7 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
     for value in (child, claim, marker):
         hash64(value)
     require(re.fullmatch("[0-9a-f]{64}", attempt), "invalid EXEC attempt")
-    before = observe(peers, child)
+    before = observe(peers, child, include_parent_daa=True, include_selected_daa=True)
     checkpoint = before["checkpoint"]
     require(checkpoint["genesis"] == GENESIS, "wrong genesis")
     for peer in peers:
@@ -93,26 +94,40 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
     require(all(verified.get(k) == v for k, v in receipt.items()), "Final receipt changed while opening evidence")
     require(verified.get("winner") and verified["attempt"] == attempt and verified["court"] in ("PostFinalNotice", "ReplayVerified"),
             "winner-only Final and G14 evidence missing")
+    final_daa = unsigned(verified.get("finalDaa"))
+    require(final_daa == unsigned(verified.get("daa")) == checkpoint["parentDaa"]
+            == unsigned(headers[final_block]["daaScore"]),
+            "Final DAA differs from the four-node selected parent")
+    deadline = unsigned(verified.get("deadline"))
     if verified["court"] == "PostFinalNotice":
         terms = verified.get("postFinal", {})
         require(all(type(terms.get(k)) is int and terms[k] > 0 for k in
                     ("noticeUntilDaa", "noticeWidthDaa", "minerLiabilitySompi", "panelLiabilitySompi"))
-                and type(verified.get("finalDaa")) is int
-                and verified["finalDaa"] + terms["noticeWidthDaa"] == terms["noticeUntilDaa"],
+                and final_daa + terms["noticeWidthDaa"] == terms["noticeUntilDaa"] < 2**64,
                 "missing or inconsistent post-Final notice and liability evidence")
+    else:
+        require(final_daa >= deadline and "postFinal" not in verified,
+                "ReplayVerified Final conflicts with the original Court contract")
     require(verified.get("g14Approval", {}).get("block") == receipt["approvalBlock"],
             "authenticated G14 approval body missing")
     g14 = verified["g14Approval"]
+    require(hash64(verified.get("duty")) == g14.get("duty"), "G14 approval differs from the Final duty")
+    approval_daa = unsigned(g14.get("daa"))
+    require(approval_daa == unsigned(headers[approval]["daaScore"]) and approval_daa < deadline,
+            "G14 approval DAA differs from the block or misses the original deadline")
     actor = hash64(g14["actor"])
     require(actor == verified["actor"] and actor not in (hash64(g14["producerActor"]), hash64(g14["executorActor"])),
             "G14 signer is not an independent selected seat")
     winner = verified["winner"]
     snapshot = hash64(winner.get("difficultySnapshot", ""))
     require(int(snapshot, 16) != 0, "missing EXEC difficulty snapshot")
-    close_daa = winner.get("closeDaa")
-    require(type(close_daa) is int and close_daa >= 0
-            and close_daa == headers[close]["daaScore"],
+    close_daa = unsigned(winner.get("closeDaa"))
+    require(close_daa == unsigned(headers[close]["daaScore"]),
             "winner target refers to a different EXEC close DAA")
+    original_daa = unsigned(winner.get("originalDaa"))
+    require(original_daa == unsigned(headers[original]["daaScore"])
+            and close_daa <= original_daa <= approval_daa <= final_daa,
+            "Original, G14 and Final DAAs differ from selected history")
     verify_winner(winner, attempt)
     tb1 = verified["tb1"]
     exec_cert = save_block("exec-certificate", hash64(tb1["execCertificate"]), False)
@@ -122,7 +137,7 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
     blue = [headers[file]["blueScore"] for file in path]
     require(all(type(n) is int and 0 <= n < 2**64 for n in blue) and all(a < b for a, b in zip(blue, blue[1:])),
             "TB1 publications and Final evidence are out of selected-chain order")
-    after = observe(peers, child)
+    after = observe(peers, child, include_parent_daa=True, include_selected_daa=True)
     require(after["checkpoint"] == checkpoint, "Final checkpoint moved during collection")
     for prior, current in zip(before["nodes"], after["nodes"]):
         require(all(prior[key] == current[key] for key in ("peer", "importEpoch")), "peer changed during collection")
@@ -134,7 +149,8 @@ def collect(peers, child, claim, marker, attempt, fixture, directory, profile=No
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--ports", type=int, nargs=4, required=True)
-    p.add_argument("--profile", required=True, type=Path, help="Exact override JSON used by the four candidate nodes")
+    p.add_argument("--profile", required=True, type=Path,
+                   help="Path passed to the fixture. The testnet-12 reader uses its compiled consensus parameters")
     p.add_argument("--fixture", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     for name in ("child", "claim", "marker", "attempt"):

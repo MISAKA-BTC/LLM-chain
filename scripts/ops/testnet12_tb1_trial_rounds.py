@@ -8,6 +8,7 @@ from paid_devnet_resume import read_view
 from testnet12_mad2_payments import canonical, retained
 from testnet12_public_fence_preflight import require
 import testnet12_tb1_isolated_publication as publication
+import testnet12_selected_carrier as carrier
 from testnet12_tb1_trial_fleet import _transaction, verify_selected_body
 from testnet12_tb1_trial_vss import ready_snapshot
 from testnet12_tb1_trial_progress import document
@@ -20,12 +21,18 @@ def accepted_records(body, receipts, child):
     require(child['parent'] == receipts['includedBlock'] == point['sink']
             and child['blue'] == point['blue'] + 1 and receipts['matchingSyncedPeers'] == 8
             and receipts['resendAuthorized'] is False, 'unconfirmed selected parent')
-    actual = block['verboseData']['transactionIds'][1:]
+    ids = block['verboseData']['transactionIds']
+    # This trial has a single selected parent. The acceptance batch also
+    # includes its coinbase. Verify the whole batch for each signed record.
+    root = carrier.chained(block['header']['acceptedIdMerkleRoot'], ids)
+    actual = ids[1:]
     rows = receipts['transactions']
     accepted = {item['transactionId']: item for item in rows if item['state'] == 'Accepted'}
     require(actual and receipts['included'] == actual and set(actual) == accepted.keys()
             and len({item['transactionId'] for item in rows}) == len(rows)
-            and all(item['state'] in ('Accepted', 'NotIncluded') for item in rows),
+            and receipts['notIncluded'] == sorted(item['transactionId'] for item in rows if item['state'] == 'NotIncluded')
+            and all(item['state'] == 'Accepted' or (item['state'] == 'NotIncluded' and item['receipt'] is None)
+                    for item in rows),
             'different transaction acceptance')
     result = []
     for tx in block['transactions'][1:]:
@@ -33,7 +40,9 @@ def accepted_records(body, receipts, child):
         tid = wire['transactionId']
         row = accepted[tid]
         claim = row['receipt']
-        require(claim['transactionId'] == tid and claim['sources'] == [point['sink']]
+        require(isinstance(claim, dict) and claim.get('acceptedRoot') == root
+                and type(claim.get('acceptedCount')) is int and claim['acceptedCount'] == len(ids)
+                and claim['transactionId'] == tid and claim['sources'] == [point['sink']]
                 and claim['parent'] == point['sink'] and claim['acceptingBlock'] == child['sink']
                 and claim['acceptingDaa'] == child['daa']
                 and claim['signedHash'] == row['signedHash'] == wire['signedHash'], 'unmatched receipt')

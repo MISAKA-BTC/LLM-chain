@@ -19,29 +19,35 @@ VECTORS = json.loads((Path(__file__).resolve().parents[3] /
 
 def winner_report(v):
     return dict(descriptor=v["decoder"], counts=v["counts"], roots=v["roots"], ticket=v["ticket"],
-                target="00" + "80" + "00" * 31, difficultySnapshot=h(17), closeDaa=100)
+                target="00" + "80" + "00" * 31, difficultySnapshot=h(17), closeDaa=100, originalDaa=101)
 
 
 class FinalCollectionTest(unittest.TestCase):
-    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False, excluded=None, wrong_cut=False, swapped_publications=False, post_final=False, bad_notice=False):
+    def collect(self, root, *, reorg=False, winner=True, approval=True, wrong_profile=False, wrong_child=False,
+                excluded=None, wrong_cut=False, swapped_publications=False, post_final=False, bad_notice=False, change=None):
         state = dict(parent=h(2), root=h(3), bytes=12, sha256="ab" * 32)
-        checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
+        checkpoint = dict(genesis=t12.GENESIS, parent=h(2), parentStateRoot=h(3), parentDaa=103, palwCommitment=h(4), params="ab"*32, schedule="cd"*32)
         fleet = dict(checkpoint=checkpoint, nodes=[dict(peer=i, importEpoch=1) for i in range(4)])
         attempt = VECTORS[1]["attempt"]
         report = dict(claim=h(6), finalMarker=h(7), finalBlock=h(2), originalBlock=h(8), close=h(9),
-                      approvalBlock=h(10), attempt=attempt, court="ReplayVerified", point=h(2), actor=h(13), committedRoot=h(4),
+                      duty=h(19), daa=103, finalDaa=103, deadline=103, approvalBlock=h(10), attempt=attempt,
+                      court="ReplayVerified", point=h(2), actor=h(13), committedRoot=h(4),
                       committingChild=h(1), genesis=t12.GENESIS, params=checkpoint["params"], schedule=checkpoint["schedule"])
         verified = dict(report, tb1=dict(execCertificate=h(16), panelClose=h(17), panelCertificate=h(18)), winner=winner_report(VECTORS[1]) if winner else None,
-                        g14Approval=dict(block=h(10), actor=h(13), producerActor=h(14), executorActor=h(15)) if approval else {})
+                        g14Approval=dict(block=h(10), duty=h(19), daa=102, actor=h(13), producerActor=h(14), executorActor=h(15)) if approval else {})
         if post_final:
-            report.update(court="PostFinalNotice", finalDaa=100)
-            verified.update(report, postFinal=dict(noticeUntilDaa=3883 + int(bad_notice), noticeWidthDaa=3783,
+            report.update(court="PostFinalNotice", deadline=104)
+            verified.update(report, postFinal=dict(noticeUntilDaa=3886 + int(bad_notice), noticeWidthDaa=3783,
                             minerLiabilitySompi=1778248056000, panelLiabilitySompi=1778248056000))
         if swapped_publications:
             verified["tb1"]["execCertificate"], verified["tb1"]["panelCertificate"] = h(18), h(16)
         order = [h(i) for i in (9, 16, 8, 17, 18, 10, 2, 1)]
+        scores = dict(zip(order, (100, 100, 101, 101, 102, 102, 103, 103)))
+        if change:
+            change(checkpoint, report, verified, scores)
+
         def read_block(peer, block, transactions):
-            return dict(verboseData=dict(isChainBlock=True), header=dict(daaScore=100, blueScore=order.index(block)))
+            return dict(verboseData=dict(isChainBlock=True), header=dict(daaScore=scores[block], blueScore=order.index(block)))
         if wrong_cut:
             verified["winner"]["closeDaa"] += 1
         if excluded:
@@ -53,7 +59,7 @@ class FinalCollectionTest(unittest.TestCase):
         after = dict(fleet, checkpoint=dict(checkpoint, parent=h(11))) if reorg else fleet
         node = Mock()
         node.call.return_value = dict(network="testnet-12")
-        with (patch.object(t12, "observe", side_effect=[fleet, after]),
+        with (patch.object(t12, "observe", side_effect=[fleet, after]) as observe,
               patch.object(t12, "pinned_carriage", return_value=state) as carriage,
               patch.object(t12, "block_read", side_effect=read_block),
               patch.object(t12.subprocess, "check_output",
@@ -61,6 +67,8 @@ class FinalCollectionTest(unittest.TestCase):
             result = t12.collect([node] * 4, h(1), h(6), h(7), attempt, Path(__file__), root, root.parent / "profile.json")
             self.assertTrue(all(call.args[0][2] == str((root.parent / "profile.json").resolve()) for call in reader.call_args_list))
             self.assertEqual(carriage.call_count, 4)
+            self.assertEqual([call.kwargs for call in observe.call_args_list],
+                             [dict(include_parent_daa=True, include_selected_daa=True)] * 2)
             return result
 
     def test_requires_native_winner_and_stable_four_node_result(self):
@@ -79,10 +87,37 @@ class FinalCollectionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "post-Final notice"):
                 self.collect(root / "bad-notice", post_final=True, bad_notice=True)
             post = self.collect(root / "post", post_final=True)
-            self.assertEqual(post["final"]["postFinal"]["noticeUntilDaa"], 3883)
+            self.assertEqual(post["final"]["postFinal"]["noticeUntilDaa"], 3886)
             report = self.collect(root / "ok")
             self.assertEqual(len(report["fleet"]["nodes"]), 4)
             self.assertEqual(json.loads((root / "ok/report.json").read_text()), report)
+
+    def test_requires_matching_approval_duty_original_clock_and_final_parent(self):
+        def deadline(daa):
+            def change(checkpoint, report, verified, scores):
+                report["deadline"] = verified["deadline"] = daa
+            return change
+
+        cases = [
+            ("Final duty", lambda c, r, v, s: v["g14Approval"].update(duty=h(20))),
+            ("G14 approval DAA", lambda c, r, v, s: v["g14Approval"].update(daa=101)),
+            ("exact unsigned integer", deadline(True)),
+            ("original deadline", deadline(102)),  # Approval at the exclusive cut.
+            ("ReplayVerified Final", deadline(104)),
+            ("ReplayVerified Final", lambda c, r, v, s: v.update(postFinal={})),
+            ("Original, G14 and Final", lambda c, r, v, s: v["winner"].update(originalDaa=102)),
+            ("Final DAA", lambda c, r, v, s: c.update(parentDaa=102)),
+            ("Final DAA", lambda c, r, v, s: s.update({h(2): 104})),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "profile.json").write_text("{}")
+            for index, (message, change) in enumerate(cases):
+                with self.subTest(index=index):
+                    output = root / str(index)
+                    with self.assertRaisesRegex(ValueError, message):
+                        self.collect(output, change=change)
+                    self.assertFalse((output / "report.json").exists())
 
     def test_ticket_vectors_and_strict_target(self):
         for vector in VECTORS:

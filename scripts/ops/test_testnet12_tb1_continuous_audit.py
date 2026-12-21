@@ -172,6 +172,13 @@ class ContinuousAuditTest(unittest.TestCase):
         with patch.dict(fleet[-1]['ledger'], acceptedTransactionIds=[]), self.assertRaisesRegex(ValueError, 'ledger'):
             audit.generations(b'', installed, {}, fleet)
 
+        with patch.dict(fleet[-1]['ledger']['blocks'][0]['verboseData'], isChainBlock=1), \
+                self.assertRaisesRegex(ValueError, 'ledger'):
+            audit.generations(b'', installed, {}, fleet)
+        row = dict(ready=dict(EXEC=dict(readyHolders=[0, 1, 2])))
+        self.assertTrue(audit.same_observation(row, deepcopy(row)))
+        self.assertFalse(audit.same_observation(row, dict(ready=dict(EXEC=dict(readyHolders=[0, True, 2])))))
+
     def test_handover_orders_keys_by_selected_blocks_without_reordering_controls(self):
         chain = audit.Selected(sample())
         chain.blocks.update({h(i): dict(header=dict(blueScore=3+2*i)) for i in (4, 5, 6)})
@@ -236,6 +243,66 @@ class ContinuousAuditTest(unittest.TestCase):
             chain.accepted.pop(h(53))
             with self.assertRaisesRegex(audit.Missing, 'Ready payment'):
                 audit.ready_payments(chain, proposal, ready, h(3), set())
+
+    def test_ready_requires_acceptance_by_its_own_snapshot(self):
+        view = sample()
+        current = dict(assignment=h(6), keysRegistered=4, startBlock=h(1))
+        ref = sha3_512(b'MISAKA/TB1/testnet12/common-duty-round/v2'+bytes.fromhex(h(6))+bytes(8)).hexdigest()
+        dealers = [dict(dealer=i, readyHolders=[0, 1, 2] if i < 3 else [],
+                        vssEnd=dict(transcriptRoot=h(40+i), anchor=h(1))) for i in range(4)]
+        ready = dict(selectedTip=h(2), purpose='EXEC', readyCut=h(2), roundRef=ref, dealers=dealers,
+                     qualifiedDealers=[0, 1, 2], dealerQuorumMet=True)
+        row = dict(committee=dict(currentGeneration=current, selectedTip=h(3)), ready=dict(EXEC=ready))
+        proposal = dict(rounds=dict(EXEC=dict(vssAndFreezeBlue=[1, 2, 3, 5, 7, 9], releaseFromDaa=5)))
+        view['blocks'][1]['transactions'][1]['payload'] = (
+            b'TB1RDY03'+struct.pack('>I', 64)+bytes.fromhex(ref)+struct.pack('>II', 0, 0)
+            +bytes.fromhex(h(40)+h(1))+b'\x01'*4627).hex()
+        chain = audit.Selected(view)
+        # This packet is accepted at the committee tip, after the Ready snapshot.
+        with self.assertRaisesRegex(audit.Missing, 'after observation'):
+            audit.publication(chain, proposal, [row]*8, 'EXEC', set(), b'')
+        with patch.dict(ready, selectedTip=h(3)), self.assertRaisesRegex(audit.Missing, 'missing selected Ready'):
+            audit.publication(chain, proposal, [row]*8, 'EXEC', set(), b'')
+
+    def test_continuation_sponsors_and_selected_balance(self):
+        seats = [7, 3, 5, 1]
+        for number, sponsors in ((1, [7, 3, 5, 1]), (5, [7, 3, 5, 1]), (6, [3, 5, 1, 7]), (7, [5, 1, 7, 3])):
+            self.assertEqual([audit.sponsor(dict(generation=number), seats, stage) for stage in range(4)], sponsors)
+        view = sample()
+        view['blocks'][1]['transactions'][1].update(payload=b'TB1JRD02'.hex()+h(6),
+                                                    outputs=[dict(value=18, scriptPublicKey='script')])
+        holder = grant()
+        roots = [dict(transactionId=h(8), index=i) for i in range(6)]
+        holder['parent']['terms'].update(authorized_sources=roots, maximum_fee_per_action_sompi=3,
+                                         maximum_total_fees_sompi=5, maximum_signed_bytes=600,
+                                         confirmed_change=dict(maximum_outputs=1, maximum_total_sompi=18, maximum_depth=1))
+        grant_prefix = audit.mandate(holder, h(1))[2]
+        coins = [dict(outpoint=q, utxoEntry=dict(amount=20, scriptPublicKey='script')) for q in roots]
+        cycle = dict(assignment=h(6), selectedTip=h(3), configSha256='ab'*32, seat=0, starts=1,
+                     interventions=[], retainedBytes=1, unreservedNativeSompi=100, unreservedChangeSompi=18,
+                     exposure=dict(pendingActions=0, pendingInputSompi=0, oldestPendingDaa=None,
+                                   confirmedFeesSompi=2, remainingLifetimeFeesSompi=3))
+        fee_plan = dict(maximum_fee_sompi=3)
+        holder['inspected'] = {'common-fees': dict(terms=fee_plan)}
+        holder.update(bond=7, initialCoins=coins, selectedUtxos=coins[:3]+coins[4:]+[
+            dict(outpoint=dict(transactionId=h(9), index=0), utxoEntry=dict(amount=18, scriptPublicKey='script'))],
+            reservations=[journal(grant_prefix)], configSha256=cycle['configSha256'], cycles=[cycle], storageLimitBytes=1)
+        duty = dict(assignment=h(6), seats=seats, result=h(1), tip=h(3), keys={}, joint=h(9), payers={h(9): 7},
+                    nextKey=(h(12), 3, h(13), h(3)))
+
+        def check():
+            return audit.payments(audit.Selected(view), [duty], holder, h(1), set(), set(), {})
+
+        self.assertEqual(check(), 0)
+        with patch.dict(fee_plan, maximum_fee_sompi=1), self.assertRaisesRegex(ValueError, 'fee limit'):
+            check()
+        with patch.dict(duty, payers={h(9): 3}), self.assertRaisesRegex(ValueError, 'joint payment'):
+            check()
+        with patch.dict(holder, selectedUtxos=coins), self.assertRaisesRegex(ValueError, 'consumed input'):
+            check()
+        with patch.dict(holder['reservations'][0], assignment=h(13), childHex=grant_prefix+h(13)+h(5)), \
+                patch.dict(duty, nextKey=(h(12), 3, h(13), h(1))), self.assertRaisesRegex(ValueError, 'different assignment'):
+            check()
 
     def test_no_public_or_self_declared_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
