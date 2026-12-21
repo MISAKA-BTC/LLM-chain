@@ -7,6 +7,7 @@ contract's eligibility, challenge expiry, quorum, or execution.
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import asdict, dataclass
+from re import fullmatch
 
 from testnet12_public_fence_preflight import require, uint
 from tb1_common_recovery_request import earliest_publication
@@ -26,12 +27,61 @@ class Costs:
                 "invalid extra time")
 
 
+@dataclass(frozen=True)
+class Workload:
+    """Identity of the intended job and the configuration used to time it.
+
+    The job input digest covers the exact canonical Job input (including
+    prompt and generation parameters). The execution profile digest covers
+    the network contract, worker builds and producer/verifier environments.
+    """
+
+    model: str
+    artifact_sha256: str
+    job_input_sha256: str
+    execution_profile_sha256: str
+    positions: int
+    generated_tokens: int
+
+    def __post_init__(self):
+        require(isinstance(self.model, str) and bool(self.model.strip()), "missing model")
+        require(all(is_sha256(v) for v in (
+            self.artifact_sha256, self.job_input_sha256, self.execution_profile_sha256,
+        )), "missing workload digest")
+        require(all(uint(v) and v > 0 for v in (self.positions, self.generated_tokens)),
+                "missing workload size")
+
+
+def is_sha256(value):
+    return isinstance(value, str) and fullmatch("[0-9a-f]{64}", value) is not None
+
+
+@dataclass(frozen=True)
+class Measurement:
+    """Caller-verified cost record from one ordinary paid-Job run.
+
+    The evidence digest identifies a record covering all stages under this
+    workload. Review checks the binding and projects the recorded costs;
+    callers must authenticate the evidence and verify how it was measured.
+    """
+
+    workload: Workload
+    costs: Costs
+    evidence_sha256: str
+
+    def __post_init__(self):
+        require(isinstance(self.workload, Workload) and isinstance(self.costs, Costs)
+                and is_sha256(self.evidence_sha256), "invalid timing measurement")
+
+
 def retained():
     from testnet12_tb1_cli_timing import smol_final_slots
     source = smol_final_slots()  # verifies producer, artifact and inventory/replay evidence
     mac = source["mac"]
     return Costs(mac["minerMs"], mac["replayMs"]), dict(
-        model="SmolLM2-1.7B", positions=98, run="single offline Mac HEX64",
+        model="SmolLM2-1.7B", positions=98, generatedTokens=2, contractProfile=None,
+        run="offline Mac HEX64 producer and retained test-profile inventory/replay",
+        scope="shortest saved job only; no end-to-end paid Job measurement",
         fixtureSha256=source["fixtureSha256"], retainedSha256=source["retainedSha256"])
 
 
@@ -62,13 +112,22 @@ def panel_slots(rows, publication, cutoff, occupied, origin, costs):
 
 
 class Review:
-    def __init__(self, costs, source):
+    def __init__(self, costs, source, workload=None, measurement=None):
+        require(workload is None or isinstance(workload, Workload), "invalid target workload")
+        require(measurement is None or isinstance(measurement, Measurement), "invalid timing measurement")
+        self.workload = workload
+        self.measurement = measurement
         self.costs = costs
         self.source = source
         self.traces = {}
+        self.paths = {}
 
     def observer(self, name, pattern):
         row = self.traces.setdefault(name, dict(checks=0, misses=Counter(), minima={}))
+        lags = tuple(pattern)
+        require(len(lags) == 6 and all(type(v) is int and v in (0, 1) for v in lags),
+                "invalid historical lag pattern")
+        paths = self.paths.setdefault(name, set())
 
         def check(origin, generation, rows, index, busy, plan, intake_room, width):
             blue, daa = rows[origin][1:3]
@@ -83,6 +142,9 @@ class Review:
             require(pub is not None, "lost PANEL publication")
             cutoff = rows[ex][2]+width
             g14, final = panel_slots(rows, pub, cutoff, busy, origin, self.costs)
+            key = lags, generation
+            require(0 <= generation < 6 and key not in paths, "duplicate or invalid historical path")
+            paths.add(key)
             row["checks"] += 1
             for stage, room, need in (
                 ("original", intake_room, self.costs.producer+(self.costs.original_extra or 0)),
@@ -103,6 +165,13 @@ class Review:
                 and all(v["checks"] == 64*6 for v in self.traces.values()), "incomplete historical time projection")
         missing = [k for k, v in asdict(self.costs).items() if v is None]
         passes = not any(v["misses"] for v in self.traces.values())
+        measured = self.measurement
+        matched = (self.workload is not None and measured is not None
+                   and measured.workload == self.workload and measured.costs == self.costs)
         return dict(costsMs=asdict(self.costs), source=self.source, traces=self.traces, unmeasured=missing,
-                    fitsHistoricalLowerBound=passes, fitsSuppliedBudget=passes if not missing else None,
+                    fitsHistoricalLowerBound=passes,
+                    fitsNumericProjection=passes if not missing else None,
+                    fitsSuppliedBudget=passes if not missing and matched else None,
+                    targetWorkload=asdict(self.workload) if self.workload else None,
+                    measurement=asdict(measured) if measured else None, measurementMatchesTarget=matched,
                     publicTimingConfirmed=False, signingAuthorized=False, isolatedTiming="no measured header intervals")
