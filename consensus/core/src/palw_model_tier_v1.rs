@@ -367,7 +367,7 @@ impl Params {
     /// abolished, the per-claim drawn certification is the one safety gate, for every tier) at or below it; then the arm-readiness
     /// record for exactly this network and height, naming the fence's own c, κ and catalog tip ([`PalwModelTierArmingRecordV1`]).
     /// [`Self::validate_palw_model_tier_v1`] with `records` as the pinned list (tests and arm-readiness tooling only).
-    pub fn validate_palw_model_tier_with_records_v1(&self, records: &[PalwModelTierArmingRecordV1]) -> Result<(), PalwModeV2Error> {
+    fn validate_palw_model_tier_with_records_v1(&self, records: &[PalwModelTierArmingRecordV1]) -> Result<(), PalwModeV2Error> {
         if let PalwConsensusMode::ConsensusV2(bundle) = &self.palw_consensus_mode
             && bundle.state.model_tier_v1().cloned() != self.palw_model_tier_v1_mirror()
         {

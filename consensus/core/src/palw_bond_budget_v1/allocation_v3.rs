@@ -214,7 +214,7 @@ impl PalwBondBudgetStateV1 {
     /// once kept the unscaled `ΣA`, which let registered capital dilute the approved tier whatever `ρ` was). N registrations never
     /// multiply the tier's share; the approved tier keeps at least `1 − ρ` of the allocation.
     #[allow(clippy::too_many_arguments)]
-    pub fn roll_epoch_v3_tiered(
+    pub(crate) fn roll_epoch_v3_tiered(
         &mut self,
         policy: &PalwModelAllocationPolicyV1,
         index: u64,

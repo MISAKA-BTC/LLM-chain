@@ -980,7 +980,7 @@ impl Params {
     }
 
     /// [`Self::validate_palw_rfc0018_v1`] with `records` as the pinned list (tests and arm-readiness tooling only).
-    pub fn validate_palw_rfc0018_with_records_v1(&self, records: &[PalwRfc0018ArmingRecordV1]) -> Result<(), PalwModeV2Error> {
+    fn validate_palw_rfc0018_with_records_v1(&self, records: &[PalwRfc0018ArmingRecordV1]) -> Result<(), PalwModeV2Error> {
         if let Some(v2) = Self::rfc0018_from(self.palw_rule_e_participation_v2) {
             let rule_e = Self::rfc0018_from(self.palw_fork_choice_rule_e_v1);
             if rule_e.is_none_or(|e| e > v2) {
@@ -1068,7 +1068,7 @@ impl Params {
 impl Params {
     /// **The record gate** against `records` in place of the binary's pinned list (tests and arm-readiness tooling; the node validates
     /// with [`PALW_RFC0018_ARMING_RECORDS_V1`]). Unarmed fences pass.
-    pub fn validate_palw_rfc0018_records_in_v1(&self, records: &[PalwRfc0018ArmingRecordV1]) -> Result<(), PalwModeV2Error> {
+    fn validate_palw_rfc0018_records_in_v1(&self, records: &[PalwRfc0018ArmingRecordV1]) -> Result<(), PalwModeV2Error> {
         if self.has_isolated_g14_genesis_v1() {
             return Ok(());
         }

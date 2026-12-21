@@ -1,0 +1,18 @@
+# 12月21日　旧契約の再生と試験経路の分離
+
+基点は担当2〜6統合後の `cc50b70c2f`。対象は Rust の呼出し元、設定と試験用 API。公開設定、発効点、台帳、wire tag を変更していない。参照範囲はリポジトリ内に限る。外部のライブラリ利用者には以下の公開 API 縮小が影響する。
+
+| 分類 | 判断と変更 |
+| --- | --- |
+| REMOVE | `PalwStateParamsV2::with_test_only_kernel_court_admission_v1` は参照なし。上書き用の非直列化フィールドと分岐も削除。`palw_accept.rs` が読む Court 日程は元の Panel=1 境界以後の固定値のみ。 |
+| TEST_ONLY | `palw_state_v2/state_params.rs` の Panel 利得上限の上書き、非直列化フィールドと参照を `cfg(any(test, feature = "private-integration-config"))` に限定。`consensus` のテストは開発依存の `kaspad` が同 feature を有効にする。 |
+| TEST_ONLY | `palw_state_v2/private_moe2_settlement.rs` の独立した book と delta を直接変更する試験用入口7個と内部処理2個も同じ条件に限定。外部呼出しは `g14_registration_e2e/moe2_checkpoint.rs` で確認。 |
+| ACTIVE / 旧契約互換 | `fold_exec_close_v1` と `fold_exec_award_v1`、親予約、出力照合、履歴参照、delta、GC2 の消費照合は維持。MOE2 名前空間には GC2 と共有の処理があり、一括削除できない。 |
+| ACTIVE / 旧契約互換 | `palw_rfc0018_v1.rs` の旧 Gate C は `claim.accepted_daa` と当時の mirror で判定。任意の record を渡す二つの検査関数をモジュール内に限定。通常の検査は固定リストを使う。PRINCIPLES と RFC-0008 の版付き GC2 の独立担当、G14、旧契約の履行は維持。 |
+| 旧契約互換 | `palw_bond_budget_fold_v1.rs` は common admission を先に処理し、`roll_epoch_v3` が係数1000で集計する。旧モデル係数の直接指定はクレート内に限定。旧 profile の tier mirror と T12 の過去の固定値は再生用に維持。`palw_model_tier_v1.rs` の任意 record による検査はモジュール内に限定。 |
+
+## 統合時の確認事項
+
+- `git diff --check` と変更した Rust 7ファイルの rustfmt 構文読取を実施。型検査、実行試験、公開実証は親の統合検証で扱う。
+- core の `panel_gain_fixture_does_not_change_serialized_params_or_the_court_fence` を追加。`spec1_production_schedule_is_gated_on_the_slice_fence`、`rfc18_gate_c_is_the_identity_below_its_fence_and_on_every_shipped_network`、`the_tiered_roll_is_the_same_after_reorg_ibd_and_restart`、consensus の `g14_kernel_route_e2e` と `moe2_reservation` を含める。配布用グラフで core の private feature が無効かを試験用グラフとは別に確認する。
+- `with_test_only_lattice_windows_v1` は kaspad の通常テストでも使用する。開発依存の feature が異なるため今回は保持。MOE1 は core で同名識別子を検出せず。別名経路の不存在や過去全世代の再生は未証明。
