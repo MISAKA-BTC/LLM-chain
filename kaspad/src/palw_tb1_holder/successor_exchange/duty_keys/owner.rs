@@ -209,7 +209,7 @@ pub(crate) fn serve_owner(
     handover_votes::current(native, tip, import)?;
     worker.check_signing_window(native.get_virtual_daa_score(), admission, saved.is_some())?;
     clock.check(native)?;
-    retain_once(&custody.exchange, &format!("{action}.packet"), &packet)
+    retain_duty_record(&custody.exchange, &format!("{action}.packet"), &packet)
 }
 
 #[cfg(test)]
@@ -305,6 +305,24 @@ mod tests {
             }
         }
         (params, intent, request, packet)
+    }
+
+    #[test]
+    fn repeated_owner_records_do_not_rewrite_or_replace_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("reply.packet");
+        retain_duty_record(root, "reply.packet", b"original").unwrap();
+        let handle = directory(root).unwrap();
+        handle.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+        let modified = handle.metadata().unwrap().modified().unwrap();
+        retain_duty_record(root, "reply.packet", b"original").unwrap();
+        assert_eq!(handle.metadata().unwrap().modified().unwrap(), modified);
+        assert!(retain_duty_record(root, "reply.packet", b"conflict").is_err());
+        assert!(retain_duty_record(root, "reply.packet", b"short").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        symlink(&path, root.join("alias")).unwrap();
+        assert!(retain_duty_record(root, "alias", b"original").is_err());
     }
 
     #[test]

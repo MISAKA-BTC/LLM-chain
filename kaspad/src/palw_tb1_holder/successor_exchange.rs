@@ -376,10 +376,13 @@ impl Exchange {
         if let Some(worker) = &mut self.resident_mining { worker.set_new_payload_admission(allowed); }
     }
 
-    // The resident service must poll unsigned successor scopes before fees exist.
-    // Selection, original deadlines and dedicated inputs remain checked by funded.
+    // The resident service also polls unsigned successor scopes and separate
+    // Bond owners here. Only the operational Holder needs a payer for KEY02.
+    // A directory enables polling only. serve_owner checks both pins and the
+    // signed policy, and funded still requires fees before preparing a spend.
     pub(super) fn has_funding(&self) -> bool {
         self.fees.is_some() || self.deferred_duty.is_some() || self.additional_successor.is_some()
+            || std::fs::symlink_metadata(self.root.join("resident-duty-owner")).is_ok_and(|meta| meta.is_dir())
     }
 
     pub(super) fn poll(&mut self, native: &dyn ConsensusApi, measure_transfer: bool) -> Option<Duration> {
