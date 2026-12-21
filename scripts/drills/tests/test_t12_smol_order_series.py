@@ -30,12 +30,17 @@ class SelectedOrdersTests(unittest.TestCase):
     def test_distribution_pins_the_same_override_for_final_position_and_market(self):
         self.distribution(True)
 
-    def distribution(self, override):
+    def test_final_and_distribution_require_the_same_fleet(self):
+        for field in ('params', 'schedule', 'genesis', 'importEpoch', 'peer', 'order', 'boolEpoch'):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'observer'):
+                self.distribution(False, field)
+
+    def distribution(self, override, drift=None):
         import t12_smol_order_series as series
         final, source, award, child = 'final', 'source', 'award', 'child'
         claim = dict(claim='claim', attempt='attempt', winner=self.smol_winner(), finalBlock=final,
                      payout='payer', minerBond=dict(transactionId='bond', index=3), close='close', slot=1, reservation='res')
-        fleet = dict(checkpoint=dict(genesis='network', parent=award, parentStateRoot='root', palwCommitment='commit'),
+        fleet = dict(checkpoint=dict(genesis='network', params='params', schedule='schedule', parent=award, parentStateRoot='root', palwCommitment='commit'),
                      nodes=[dict(peer=str(i), importEpoch=2) for i in range(4)])
         position = dict(claim='claim', attempt='attempt', model=series.SMOL, creator='registered', bondPayout='payer',
                         minerBondTx='bond', minerBondIndex=3, reservation='res', awardSource=source, awardBlock=award,
@@ -63,7 +68,19 @@ class SelectedOrdersTests(unittest.TestCase):
                     self.assertEqual(profile.read_bytes(), b'{}')
                 else:
                     self.assertIsNone(profile)
-                return dict(final=claim, fleet=fleet)
+                earlier = dict(checkpoint=dict(fleet['checkpoint'], parent=final),
+                               nodes=[dict(n) for n in fleet['nodes']])
+                if drift in ('params', 'schedule', 'genesis'):
+                    earlier['checkpoint'][drift] = 'other'
+                if drift == 'importEpoch':
+                    earlier['nodes'][1]['importEpoch'] += 1
+                if drift == 'peer':
+                    earlier['nodes'][1]['peer'] = 'new'
+                if drift == 'order':
+                    earlier['nodes'].reverse()
+                if drift == 'boolEpoch':
+                    earlier['nodes'][1]['importEpoch'] = True
+                return dict(final=claim, fleet=earlier)
             final_reader = stub('collect_final', side_effect=verify_final)
             stub('observe', return_value=fleet)
             stub('pinned_carriage', return_value=dict(parent=award, root='root'))

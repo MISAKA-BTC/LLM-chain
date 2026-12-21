@@ -262,6 +262,18 @@ def service_payments(chain, award, credits, after, queue_at, open_body, accepted
     return payments
 
 
+def observer_contract(fleet):
+    # Different selected blocks are expected across Final and settlement.
+    # The tunnel-to-peer mapping, import generation and deployed profile must
+    # stay fixed throughout this single collection.
+    checkpoint, nodes = fleet['checkpoint'], fleet['nodes']
+    profile = tuple(checkpoint[k] for k in ('genesis', 'params', 'schedule'))
+    require(len(nodes) == 4 and len({n['peer'] for n in nodes}) == 4
+            and all(type(n['importEpoch']) is int and 0 <= n['importEpoch'] < 2**64 for n in nodes),
+            'invalid settlement observers or import generation')
+    return profile, tuple((n['peer'], n['importEpoch']) for n in nodes)
+
+
 def collect(args, peers):
     # Read once so a replaced configuration cannot change the reward or
     # market rules between the two Final reads and settlement observations.
@@ -287,7 +299,8 @@ def _collect(args, peers, profile):
     check_smol_winner(claim['winner'])
     first = observe(peers,args.end)
     checkpoint = first['checkpoint']
-    require(checkpoint['genesis'] == final['fleet']['checkpoint']['genesis'], 'award is on another network')
+    contract = observer_contract(final['fleet'])
+    require(observer_contract(first) == contract, 'consensus profile or observer changed after Final')
     carriage_path = args.output/'terminal-state.borsh'
     with carriage_path.open('xb') as output:
         carriage = pinned_carriage(peers[0],args.end,output)
@@ -377,8 +390,7 @@ def _collect(args, peers, profile):
         movements[side] = dict(acceptingBlock=accepting, child=successor, beforeCarriage=prior_cut, before=prior,
                                afterCarriage=next_cut, after=following, quote=order_delta(prior, following, order))
     last = observe(peers,args.end)
-    require(first['checkpoint'] == last['checkpoint'] and
-            [(n['peer'],n['importEpoch']) for n in first['nodes']] == [(n['peer'],n['importEpoch']) for n in last['nodes']],
+    require(first['checkpoint'] == last['checkpoint'] and observer_contract(last) == contract,
             'terminal checkpoint or import generation changed')
     result = dict(final=claim, awardAndPositions={k:v for k,v in state.items() if k != 'order'},
                   acceptedOrders={side:dict(views[side]['order'],acceptingBlock=agreed[1][views[side]['order']['txid']])
@@ -409,9 +421,8 @@ def _collect(args, peers, profile):
 
     if distribution_only:
         closing_view = observe(peers, args.end)
-        require(closing_view['checkpoint'] == last['checkpoint'] and
-                [(n['peer'], n['importEpoch']) for n in closing_view['nodes']] ==
-                [(n['peer'], n['importEpoch']) for n in last['nodes']], 'terminal state changed during funding check')
+        require(closing_view['checkpoint'] == last['checkpoint'] and observer_contract(closing_view) == contract,
+                'terminal state changed during funding check')
         result['fleet'] = closing_view
         write_new(args.output/'position-distribution.json', result)
         return result
@@ -501,9 +512,8 @@ def _collect(args, peers, profile):
     result['servicePayments'] = service_payments(chain, award_block, result['serviceAccrual']['credits'],
                                                 following, service_queue, service_body, accepted_coinbase)
     closing_view = observe(peers, args.end)
-    require(closing_view['checkpoint'] == last['checkpoint'] and
-            [(n['peer'], n['importEpoch']) for n in closing_view['nodes']] ==
-            [(n['peer'], n['importEpoch']) for n in last['nodes']], 'terminal state changed during payout proof')
+    require(closing_view['checkpoint'] == last['checkpoint'] and observer_contract(closing_view) == contract,
+            'terminal state changed during payout proof')
     if not result['orderNetworkFeesVerified']:
         write_new(args.output/'order-payout-evidence.json', result)
     result['orderCashFlow'] = order_cash_flow(result['acceptedOrders'], movements)
