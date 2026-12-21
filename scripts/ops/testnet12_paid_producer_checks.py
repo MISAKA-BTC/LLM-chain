@@ -42,6 +42,7 @@ def verify(binary, profile, capture, folder, *, label=SMALL):
     failed = []
     for path, value in [
         ("who.peer", rows[1]["who"]["peer"]), ("who.params", "00"*32), ("end", 0),
+        ("data.parents", [obs["point"]["block"]] * 2),
         ("data.coins.sink", "00"*64), ("data.coins.virtualDaa", 0), ("data.coins.outpoints.0.present", False),
         ("data.coins.outpoints.1.amount", 0), ("data.probes.0.exposureSompi", 0), ("data.pool.seats.0.operator", "00"*64),
         ("data.facts.0.capital.assigned", True), ("data.facts.1.capital.pending", []),
