@@ -106,8 +106,9 @@ impl Worker {
         for index in 0..self.terms.maximum_bindings {
             let Some(bytes) = bounded_packet(&root.join(self.name(usize::from(index), "intent")), 2048)? else {
                 gap = true;
-                if bounded_packet(&root.join(self.name(usize::from(index), "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?.is_some() {
-                    return Err(invalid("SigningStateUncertain: duty packet has no original intent"));
+                if bounded_packet(&root.join(self.name(usize::from(index), "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?.is_some()
+                    || self.key02_request(usize::from(index))?.is_some() {
+                    return Err(invalid("SigningStateUncertain: duty packet or request has no original intent"));
                 }
                 continue;
             };
@@ -484,6 +485,10 @@ impl Worker {
         if state.bond(&elected.bond).is_none_or(|b| b.operator_id != elected.operator || b.pubkey.as_slice() != self.keys[0]) {
             return Err(invalid("native ROLE selection lost the authorized owner"));
         }
+        if self.terms.version == 3 && state.tb1_common_service_duty(intent.assignment).map_err(invalid)?
+            .is_none_or(|duty| duty.seats[usize::from(intent.seat)] != (elected.operator, elected.bond)) {
+            return Err(invalid("KEY02 service duty differs from the elected ROLE operator or Bond"));
+        }
         if self.staged_duty() {
             let generation = self.permitted_generation(state, epoch.assignment)?.and_then(|g| g.checked_add(1));
             if generation != Some(intent.generation) || state.tb1_cohort_successor(intent.parent_authority)?.is_some()
@@ -540,14 +545,46 @@ impl Worker {
         }
         Ok(())
     }
+    // Serialize local v3 Holders sharing custody across the check, both
+    // signing stages and publication of the only original packet.
+    fn lock_key02(&self) -> io::Result<Option<std::fs::File>> {
+        use std::os::fd::AsRawFd;
+        if self.terms.version != 3 { return Ok(None); }
+        let directory = std::fs::File::open(&self.root)?;
+        // SAFETY: the returned File owns the descriptor until the guard drops.
+        if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Some(directory))
+    }
+    // Only requests produced here are passed to the owner. A file left by
+    // a prior attempt is evidence for reconciliation, never signing input.
+    fn key02_request(&self, index: usize) -> io::Result<Option<Vec<u8>>> {
+        if self.terms.version != 3 { return Ok(None); }
+        bounded_packet(&self.journal.join(self.name(index, "request")), local_keys::COMMON_ROLE_KEY_PROOF_BYTES)
+    }
+    fn check_owner_request(&self, index: usize, intent: &Intent, binding: &CommonDutyKeyBinding,
+        request: &[u8]) -> io::Result<()> {
+        if self.terms.version != 3 || self.intents.get(index) != Some(intent)
+            || binding.assignment != intent.assignment || binding.seat != intent.seat
+            || !self.matches_operational_keys(&binding.signing_key, &binding.channels)
+            || bounded_packet(&self.journal.join(self.name(index, "intent")), 2048)? != Some(borsh::to_vec(intent)?)
+            || self.key02_request(index)?.as_deref() != Some(request)
+            || bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::PAYLOAD_LEN)?.is_some() {
+            return Err(invalid("SigningStateUncertain: KEY02 owner request differs from the retained duty"));
+        }
+        Ok(())
+    }
     // The common key helper syncs the body in custody immediately before
     // signing. A v3 intent alone can resume, but after that write a missing
     // packet cannot be distinguished from the loss of a signed original.
     fn check_unsigned_key02(&self, intent: &Intent) -> io::Result<()> {
         if self.terms.version == 3 {
             let name = format!("common-role-keys-{}-{}", intent.assignment, intent.seat);
-            if bounded_packet(&self.root.join(name), common_keys::BODY_LEN)?.is_some() {
-                return Err(invalid("SigningStateUncertain: retained KEY02 body requires its original signed packet"));
+            let index = self.intents.iter().position(|old| old == intent).unwrap_or(self.intents.len());
+            if bounded_packet(&self.root.join(name), common_keys::BODY_LEN)?.is_some()
+                || self.key02_request(index)?.is_some() {
+                return Err(invalid("SigningStateUncertain: retained KEY02 body or request requires its original signed packet"));
             }
         }
         Ok(())
@@ -587,10 +624,14 @@ impl Worker {
         let mut result = None;
         let mut sign_at = |state: &PalwChainStateV2, source: &PalwChainStateV2| {
             if result.is_some() { return Err(invalid("duplicate duty signing source")); }
+            if self.terms.version == 3 && state.last_point().is_none_or(|point| point.block != tip) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             self.check_live(native, state, intent, proposal.as_ref(), source, candidate)?;
             handover_votes::current(native, tip, import)?;
             clock.check(native)?;
             let (index, saved) = self.signing_record(intent, native.get_virtual_daa_score(), admission)?;
+            let _custody_guard = if saved.is_none() { self.lock_key02()? } else { None };
             let payload = if let Some(payload) = &saved {
                 let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                     self.params.net.to_string().as_bytes(), Some(self.params.genesis.hash));
@@ -599,16 +640,35 @@ impl Worker {
                 let binding = checked.binding();
                 if !payload.starts_with(intent.wire_format().0) || binding.assignment != intent.assignment || binding.seat != intent.seat
                     || binding.signing_key != self.keys[1] || binding.channels != self.terms.channels
-                { return Err(invalid("saved duty key packet changes its signed intent")); }
+                    || self.key02_request(index)?.is_some_and(|req| !local_keys::matches_key02_request(&req, payload))
+                { return Err(invalid("saved duty key packet changes its signed intent or request")); }
                 payload.clone()
             } else {
                 if self.staged_duty() { self.check_staged_custody()?; } else { self.check_local_keys()?; }
+                self.check_unsigned_key02(intent)?;
                 handover_votes::current(native, tip, import)?;
                 self.check_signing_window(native.get_virtual_daa_score(), admission, false)?;
                 clock.check(native)?;
-                let payload = local_keys::sign_common_role_keys_with_proposal(
-                    &self.params, state, intent.assignment, intent.seat, &self.root.join("resident-duty-owner-87.seed"),
-                    &self.root, expected, proposal.as_ref(), proposal.as_ref().map(|_|source)).map_err(invalid)?;
+                let owner = self.root.join("resident-duty-owner-87.seed");
+                let payload = if self.terms.version == 3 {
+                    // Same two stages as the split CLI, under the existing local
+                    // custody checks. No remote signer or request inbox is enabled.
+                    let request = local_keys::prepare_common_role_key_proofs(
+                        &self.params, state, intent.assignment, intent.seat, &self.root).map_err(invalid)?;
+                    retain_once(&self.journal, &self.name(index, "request"), &request)?;
+                    local_keys::authorize_checked_key02(
+                        &self.params, state, intent.assignment, intent.seat, &owner, &self.root, &request, |binding| {
+                            self.check_owner_request(index, intent, binding, &request)?;
+                            self.check_live(native, state, intent, None, state, candidate)?;
+                            handover_votes::current(native, tip, import)?;
+                            self.check_signing_window(native.get_virtual_daa_score(), admission, false)?;
+                            clock.check(native)
+                        }).map_err(invalid)?
+                } else {
+                    local_keys::sign_common_role_keys_with_proposal(
+                        &self.params, state, intent.assignment, intent.seat, &owner,
+                        &self.root, expected, proposal.as_ref(), proposal.as_ref().map(|_|source)).map_err(invalid)?
+                };
                 // The existing helper checks actual native Bond ownership;
                 // the policy also pins all four existing operational keys.
                 let body: CommonDutyKeyBinding = borsh::from_slice(&payload[8..8 + common_keys::BODY_LEN])?;
