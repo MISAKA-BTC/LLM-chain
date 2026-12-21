@@ -3160,7 +3160,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             registration.class_id = report.class_id.to_string();
             registration.processor_verdict = report.processor_verdict.clone();
             registration.reject_code = report.reject_code.clone();
-            checks = report.checks.iter().map(rpc_preflight_check).collect();
+            checks = rpc_preflight_checks(&report);
             if let Some(row) = class_row {
                 fill_registration_from_class(&mut registration, &row);
             }
@@ -7837,7 +7837,9 @@ fn palw_tir_preflight_report(
     );
     let (ok, code, message) = match (&gate, already) {
         (_, true) => (false, "CLASS_ALREADY_REGISTERED".to_string(), "the chain already holds this class id".to_string()),
-        (Ok(_), false) => (true, "ADMISSION_OK".to_string(), "admission v10 admits the IR class at the tip".to_string()),
+        (Ok(_), false) => {
+            (true, "ADMISSION_OK".to_string(), "the IR class passes the technical admission v10 checks at the tip".to_string())
+        }
         (Err(e), false) => (false, e.code().to_string(), e.to_string()),
     };
     report.checks.push(PalwModelPreflightCheckV1 { code: "TIR_ADMISSION_V10".to_string(), ok, message: message.clone() });
@@ -7847,10 +7849,23 @@ fn palw_tir_preflight_report(
     report
 }
 
-fn rpc_preflight_check(
-    check: &kaspa_consensus_core::palw_model_registration_v1::PalwModelPreflightCheckV1,
-) -> RpcPalwModelPreflightCheck {
-    RpcPalwModelPreflightCheck { code: check.code.clone(), ok: check.ok, message: check.message.clone() }
+fn rpc_preflight_checks(
+    report: &kaspa_consensus_core::palw_model_registration_v1::PalwModelPreflightReportV1,
+) -> Vec<RpcPalwModelPreflightCheck> {
+    let mut checks: Vec<_> = report
+        .checks
+        .iter()
+        .map(|c| RpcPalwModelPreflightCheck { code: c.code.clone(), ok: c.ok, message: c.message.clone() })
+        .collect();
+    // Scope the final technical check without inventing a successful vote check.
+    // Weightless classes end with CourtCovered instead of ADMISSION_OK.
+    if report.admissible
+        && let Some(check) = checks.last_mut().filter(|c| c.ok)
+    {
+        check.message.push_str(". ");
+        check.message.push_str(kaspa_consensus_core::palw_model_registration_v1::MODEL_ADMISSION_NOTE);
+    }
+    checks
 }
 
 fn rpc_preflight_response(
@@ -7868,7 +7883,7 @@ fn rpc_preflight_response(
         admissible: report.admissible,
         processor_verdict: report.processor_verdict.clone(),
         reject_code: report.reject_code.clone(),
-        checks: report.checks.iter().map(rpc_preflight_check).collect(),
+        checks: rpc_preflight_checks(report),
     }
 }
 
@@ -8543,6 +8558,37 @@ mod palw_settlement_read_tests {
 #[cfg(test)]
 mod palw_class_context_tests {
     use super::*;
+
+    #[test]
+    fn technical_class_preflight_preserves_verdict_and_requires_a_separate_model_decision() {
+        use kaspa_consensus_core::palw_model_registration_v1::{
+            PalwModelPreflightCheckV1 as Check, PalwModelPreflightReportV1 as Report, PalwModelRegistrationCodeV1 as Code,
+        };
+        for check in [
+            Check::from_code(Code::AdmissionOk, true),
+            Check::from_code(Code::CourtCovered, true),
+            Check { code: "TIR_ADMISSION_V10".into(), ok: true, message: "technical IR class checks passed".into() },
+        ] {
+            let mut report = Report::empty();
+            report.admissible = true;
+            report.processor_verdict = Code::AdmissionOk.code().to_string();
+            report.checks.push(check.clone());
+            let reply = rpc_preflight_response(true, 42, &report);
+            assert!(reply.admissible);
+            assert_eq!(reply.processor_verdict, "ADMISSION_OK");
+            assert_eq!(reply.checks.len(), 1);
+            let result = &reply.checks[0];
+            assert_eq!(result.code, check.code);
+            assert!(result.ok && result.message.starts_with(&check.message));
+            assert!(result.message.contains("BaseCompatible") && result.message.contains("BFT_DECISION"));
+        }
+        let mut refused = Report::empty();
+        let failure = Check::from_code(Code::ClassNotAttributable, false);
+        refused.checks.push(failure.clone());
+        let reply = rpc_preflight_response(true, 42, &refused);
+        assert!(!reply.admissible);
+        assert_eq!(reply.checks[0].message, failure.message);
+    }
 
     struct Ledger;
 

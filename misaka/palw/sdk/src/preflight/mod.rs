@@ -37,9 +37,7 @@ pub use source::{InputKind, detect};
 /// The schema id of the JSON report.
 pub const PREFLIGHT_SCHEMA_V1: &str = "misaka.palw.preflight.v1";
 
-/// Scope of class checks and legacy registry observations in operator-facing reports.
-pub const MODEL_ADMISSION_NOTE: &str = "New models require BaseCompatible and an effective MAD2 BFT YES decision (BFT_DECISION, RFC-0007). \
-    Check mining authorization on the selected chain.";
+pub use kaspa_consensus_core::palw_model_registration_v1::MODEL_ADMISSION_NOTE;
 
 /// How far a preflight goes (ADR-0108's depths, renamed for a model).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]

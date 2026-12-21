@@ -57,6 +57,17 @@ fn tick(ok: bool) -> &'static str {
     if ok { "✅" } else { "❌" }
 }
 
+fn inspection_json(summary: &str, lineage: &str, field: &str, rows: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "misaka.model.inspect.v1",
+        "summary": summary,
+        "lineage": lineage,
+        "admission_scope": "technical_class_checks",
+        "model_admission_note": misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE,
+        (field): rows,
+    })
+}
+
 pub(crate) async fn inspect(ctx: &Ctx, profile: Profile, artifact: PathBuf) -> CliResult {
     let net =
         profile.network.parse::<kaspa_consensus_core::network::NetworkId>().map_err(|e| CliError::new(exit::CONFIG, e.to_string()))?;
@@ -85,10 +96,7 @@ pub(crate) async fn inspect(ctx: &Ctx, profile: Profile, artifact: PathBuf) -> C
                 })
             })
             .collect();
-        println!(
-            "{}",
-            serde_json::json!({ "schema": "misaka.model.inspect.v1", "summary": loaded.summary, "lineage": loaded.lineage_id, "pairings": pairings })
-        );
+        println!("{}", inspection_json(&loaded.summary, loaded.lineage_id, "pairings", pairings));
         return Ok(());
     }
     println!("{}", loaded.summary);
@@ -247,10 +255,7 @@ fn inspect_tir(
                 })
             })
             .collect();
-        println!(
-            "{}",
-            serde_json::json!({ "schema": "misaka.model.inspect.v1", "summary": loaded.summary, "lineage": loaded.lineage_id, "ir_classes": classes })
-        );
+        println!("{}", inspection_json(&loaded.summary, loaded.lineage_id, "ir_classes", classes));
         return Ok(());
     }
     println!("{}", loaded.summary);
@@ -482,7 +487,11 @@ pub(crate) async fn preflight(ctx: &Ctx, profile: Profile, artifact: PathBuf) ->
     println!("class_id           {}", resp.class_id);
     println!("artifact_root      {}", resp.artifact_root);
     println!("ctx / layers       {} / {}", resp.n_ctx, resp.layer_count);
-    println!("{}", misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE);
+    // Older nodes return the same verdict without the scope of the technical checks.
+    let note = misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE;
+    if !resp.checks.iter().any(|check| check.message.ends_with(note)) {
+        println!("{note}");
+    }
     println!("admissible         {}  {}", tick(resp.admissible), resp.processor_verdict);
     if !resp.reject_code.is_empty() {
         println!("reject_code        {}", resp.reject_code);
@@ -627,6 +636,7 @@ pub(crate) async fn registration(ctx: &Ctx, profile: Profile, id: String) -> Cli
         println!("{}", serde_json::to_string_pretty(&resp).expect("serializable"));
         return Ok(());
     }
+    println!("Legacy class registration. {}", misaka_palw_sdk::preflight::MODEL_ADMISSION_NOTE);
     println!("class_id     {}", resp.registration.class_id);
     println!("object_id    {}", resp.registration.object_id);
     println!("tx           {}", resp.registration.transaction_id);
@@ -855,7 +865,20 @@ pub(crate) async fn track_after_submit(
 
 #[cfg(test)]
 mod model_read_tests {
-    use super::registry_read_time;
+    use super::{inspection_json, registry_read_time};
+
+    #[test]
+    fn local_inspection_keeps_class_results_separate_from_model_admission() {
+        for field in ["pairings", "ir_classes"] {
+            let row = serde_json::json!({"admissible": true});
+            let doc = inspection_json("local", "test", field, vec![row.clone()]);
+            assert_eq!(doc["schema"], "misaka.model.inspect.v1");
+            assert_eq!(doc[field][0], row);
+            assert_eq!(doc["admission_scope"], "technical_class_checks");
+            let note = doc["model_admission_note"].as_str().unwrap();
+            assert!(note.contains("BaseCompatible") && note.contains("BFT_DECISION"));
+        }
+    }
 
     #[test]
     fn registry_clock_distinguishes_zero_from_no_observation() {

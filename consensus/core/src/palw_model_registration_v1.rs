@@ -200,7 +200,7 @@ impl PalwModelRegistrationCodeV1 {
             Self::FitsGlobalWindow => "the declared shape fits the global enumeration window",
             Self::CourtCovered => "every kernel the graph reaches is in this court's catalog",
             Self::KimiFamilyNeedsItsFence => "the class reaches a Kimi K3 kernel and the Kimi family fence is closed",
-            Self::AdmissionOk => "the processor's admission gate would admit this registration",
+            Self::AdmissionOk => "the registration passes the technical class checks",
             Self::ClassNotAttributable => {
                 "past palw_offence_attribution the class is not attributable (canonical job, logits head, Kimi kernel or prompt form)"
             }
@@ -243,6 +243,10 @@ impl PalwModelRegistrationCodeV1 {
         }
     }
 }
+
+/// Scope of class checks and legacy registry observations in operator-facing reports.
+pub const MODEL_ADMISSION_NOTE: &str = "New models require BaseCompatible and an effective MAD2 BFT YES decision (BFT_DECISION, RFC-0007). \
+    Check mining authorization on the selected chain.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PalwModelPreflightCheckV1 {
