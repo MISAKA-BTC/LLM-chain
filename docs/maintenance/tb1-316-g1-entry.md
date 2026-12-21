@@ -1,0 +1,41 @@
+# 隔離316 DAA試験で初回G1を準備し、通常の署名入口まで進む手順
+
+対象は `codex/t12-next` の `9d27a32a37`（`83b21b1c96` 以後）。以下の行番号はこの版に固定した。旧 session2 は Python ソースの処理順だけを参照した。これは静的調査であり、実行結果、権限付与、公開T12での手順を含まない。新規の有償 devnet-1、MSKPDV02、通常Court、8候補・初回4席、後継6回に限る。[316試験の受入条件](tb1-316-handoff.md)も参照。
+
+**現状の到達点**　新規起動・空ブロック進行と未署名planの組立は別々の入口にある。最初の署名は8候補分の有限委任。前任3席の復旧署名はその後、初回4席の運転費分割と4台の再照合を経て行う。この間を自動で接続する処理は以下の表の通り残っている。
+
+| 順 | 既存入口と保存物 | 統合時に必要な接続 |
+|---|---|---|
+| 1 | `trial_local.py` 42–54、90–150、419–440 の `prepare --root --build --trial --activation-daa --port-base`。新規絶対パス、固定したprivate nodeとmisaka、316候補、40より後の発効を入力し、同じmanifestで規則追加前後の `before.json`、`after.json` と `start.json` を保存する。 | 前任の `predecessorParamsId` を別途取得し、発効前後のIDを区別する。現行の2バイナリ検査は後述の補助ツールの出自を検査しない。 |
+| 2 | `trial_local.py` 180–206、249–277、323–406 の `run --root --heartbeat --timeout` と `observe --root`。Darwinでは起動時に各子のスタック上限を調整する。4台の識別子、選択親、import世代、同期、準備と初回復旧がともに absent、9アドレスの未使用17出力と支払候補9件を同一選択点で照合し、最初の支出前の原本を保持する。 | `trial_progress.py` 47–61、152–155、261–291 の `--root --target-daa --max-blocks --timeout` は選択ヘッダDAAまでの空ブロック専用。実際の選択Blueとvirtual DAAを記録し、候補作成時から初回4鍵受付までの余裕を計算する。 |
+| 3 | `mining prepare-tb1-keys` で各Holderの公開資料を得る。`trial_preflight.opening` と `assemble` で初回proposalとplanを作る。 | 8候補の公開資料収集、前任要約、費用・保管上限、初回4席、実測Blueと受付開始DAAを合わせてtemplateにする生成処理が必要。 |
+| 4 | `continuous_setup.py prepare-duty` で8件を準備する。通常CLIの `palw resident-authority sign`、`inspect` 後、`verify-duty` で全件を再確認する。 | 未署名ファイルの配備、所有者とworkerの照合、署名前の意図保存、署名済み原本と検査記録の固定は呼出側の担当。 |
+| 5 | `isolated_holders.initial_payments` と `tb1-isolated-split` で初回4席の運転費と5件の初回費用を分離する。`continuous_setup.review_initial` で4台の選択親を再照合する。 | 実取引の搬送、各受付子の記録と `split_history` の作成、関数呼出の接続が必要。 |
+| 6 | `mining authorize-tb1-recovery`、前任票の照合・集約、`fund-tb1-recovery`、`submit-paid-hex64`、4件の `bind-tb1-keys`。 | 署名者別の保管と原本復元、受理済み取引と親子の追跡、後続4候補の釣銭分割、全候補の運転委任と通常workerの起動までを接続する。 |
+
+表のPythonファイルはすべて `scripts/ops/testnet12_tb1_` を名前の先頭に付ける。操作用モジュールの探索先は `scripts/ops` と `scripts/drills`。実行中の別会期を手順の入力にしない。
+
+## 最初の署名前に確定する入力
+
+1. **前任の識別子**　[verify-paid-devnet](../../consensus/core/examples/verify-paid-devnet.rs) 6–29 は `devnet-1 MANIFEST SHA256 ECONOMICS` を受け、規則を追加する前の `consensusParamsId`、`consensusScheduleId` と、認証済み復旧規則の `predecessorParamsId` を返す。この呼出にはgeneration引数を付けない。現行のprivate nodeの要約に最後の項目がなく、`before` のparamsを代入する根拠もない。固定版の補助ツールか、同じ `manifest.predecessor_params()` の出力が必要。前任のnetwork、genesis、manifest SHA256、plan、premine、recovery DAA、capacity policy、両IDを `before` と照合する。後継規則のpriorは `before`、委任のparamsとscheduleは `after` に対応する。
+2. **8候補の資料**　[trial_local](../../scripts/ops/testnet12_tb1_trial_local.py) 32–35、73–77、209–211 のbond番号を i とし、担当nodeの添字は i % 4。各候補の独立したrootに対し `misaka --network devnet-1 --output json mining prepare-tb1-keys --custody ROOT` の公開出力を使う。再開時は `--existing-only` で既存一式を検査する。このコマンドは [CLI](../../misaka/apps/cli/src/main.rs) 926–935、4410–4438 のpaid profile許可一覧に含まれない。後続の委任・復旧コマンドには `--network devnet-1 --rpc 127.0.0.1:PORT --paid-devnet-profile MANIFEST SHA256 ECONOMICS --tb1-generation-rules FILE SHA256` を使う。PORTは同じnodeのBorsh用 `ports[j][1]`、復旧時の `--local-rpc-port` はJSON用 `ports[j][2]`。旧固定ポートは流用しない。
+3. **template**　[trial_preflight](../../scripts/ops/testnet12_tb1_trial_preflight.py) 20–88 の `opening(manifest, before, installed, predecessor, materials, seats=…, valid_from=…, exposure=…)` は関数で、同91–108のCLIは既にproposalを含むtemplateを要求する。installedはafter。materialsはbond番号から公開資料への対応。初回4席は8件から重複なく選びoperator順にする。旧試行の0〜3、DAA 141、Blue 283、exposure 100,000,000は現行の固定条件ではない。startの候補行からnodeを別管理に移し、各行を厳密に `{bond,root,material,port}` とする。初回にはsourceとsplitを入れない。
+4. **上限**　templateには `manifest economics before installed predecessor proposal candidates archive payer limits` が必要。archiveは `total live payload`、payerは `fee_cap actions bytes_per_action`、limitsは `pending_actions pending_input protected_input fleet_actions fleet_input`。successorsは6。任意のvirtualDaaは実測時点を記録する。[continuous_setup](../../scripts/ops/testnet12_tb1_continuous_setup.py) 122–191 と [isolated_holders](../../scripts/ops/testnet12_tb1_isolated_holders.py) 931–946 により各候補の件数は席432、共通24、後継12の計468件以上、1件41,476 B以上。ROLEの索引込み残余は6,084 B。実空き12 GiBの停止基準を守り、予測使用量は診断値として扱う。初回準備の `splitChecked=false` は運転費確認前を表す。
+5. **時計**　`trial_preflight.py --template … --trial … --blue B --out PLAN` に観測した選択Blue Bを渡す。[unsigned_horizon](../../scripts/ops/testnet12_tb1_isolated_holders.py) 949–979 は初回の各BlueをB＋初回差分、DAAを受付開始D＋初回窓で構成する。Dは発効以後、受付は [D,D＋16)、初回役務の終了はD＋316、証拠はD＋460。後継termsはD＋316からD＋632、証拠はD＋776。第7世代はD＋2212、証拠はD＋2356。後継は前任ROLE結果を基準とするBlue差分と後継役務開始を基準とするDAA差分を拘束する。Bを2Dと仮定したり、初回と後継の窓を強制的に共通化したりしない。固定の `initial-successor-schedule.borsh` が存在すると準備は失敗する。
+
+## 有限委任と初回復旧の順序
+
+**8件の有限委任**　[continuous_setup](../../scripts/ops/testnet12_tb1_continuous_setup.py) 74–104、194–265、321–347 の各phaseは `--cli CLI --plan PLAN --out STAGING` を取る。Holderと重ならないprivate stagingに `prepare-duty` が出力した各bondの `successor-peers.json`、`managed-court-archives-v1.json`、`initial-role-terms.borsh` を対応するrootへ同一内容で設置し、archiveとbackupを別々に用意する。`duty-keys.prepared.json` のv4、原本のID、委任先、通信鍵、期限と上限を照合して意図を保存する。[resident-authority](../../misaka/apps/cli/src/minimal_services/authority.rs) 54–64、370–384 の `sign --prepared REQUEST --key-file OWNER --key-file WORKER --out SIGNED --json` は所有者、workerの順。出力は各rootの `resident-duty-key-policy-v1.json`。`inspect --kind duty-keys --input SIGNED --json` で原要求とID、署名検証を照合し、8件を `verify-duty` に通す。既存意図に対応する原本が欠けたときの再署名を自動化しない。秘密資料をplanや監査ログに含めない。
+
+**4席の事前分割**　[isolated_holders](../../scripts/ops/testnet12_tb1_isolated_holders.py) 316–362、468–544、546–658 が原残高と変化を検査する。担保0〜7を保全し、40を復旧用、初回各bond iの41＋iを運転用に確保する。残る4入力を昇順の初回bondへ割り当てて鍵登録用にし、支払元と登録者を区別する。各用途の手数料上限を別に確定する。[tb1-isolated-split](../../kaspad/examples/tb1-isolated-split.rs) 21–23、75–105、109–143 は隔離manifest、SHA256、genesis、bondと所有者の保管入力から自己分割だけを作る。初回4件は各16出力、各624,937,500 sompi、手数料1,000,000 sompi。四者の未消費・競合なしを照合し、各実取引の選択ブロックと直後のcoinbaseだけの子を記録する。`split_history=(original, receipts, children, seats, caps)` は元の17出力、`split-i` ごとのtransactionId・transaction・inclusionBlock・acceptingDaa、同名の受付子、operator順の席、recovery_capとbinding_cap。報酬の受理DAAが異なる場合は実測のrewardAcceptingDaaも添える。支出後の照合にはこの履歴を用いる。
+
+**進行制御の不足**　[trial_progress](../../scripts/ops/testnet12_tb1_trial_progress.py) は `coinbaseOnlySink` しか発行せず、選択子の取引数も1件に固定する。[Rust側](../../kaspad/src/palw_heartbeat_miner.rs) 675–699 の通常permitは指定txidの存在を検査する。実取引を伴う進行には4台一致のsink・virtual DAA、対象txid、同じ親のテンプレートと実ブロックがcoinbaseと対象原本だけであること、直後の受付子、4台の再一致を確認する経路が要る。空ブロック許可の緩和、単なる送信成功、旧会期の手動承認ファイルでは代替できない。
+
+**前任署名**　`continuous_setup.review_initial` 309–318 はCLIのphaseに含まれず、8委任とsplit履歴から [4台同時preview](../../scripts/ops/testnet12_tb1_isolated_holders.py) 415–465 を呼ぶ。virtual DAAが受付内、準備と復旧が未使用、anchorが安定、69支払候補の残高・ロック・未消費、template・親・候補時計・空き枠・assignmentの一致を前後で確認する。予定の初回Blueまでに復旧と4鍵を運べない場合は停止する。署名済みの日程や元期限を変更しない。
+
+- 初回復旧bodyのIDが `initial_assignment`。operator順の4鍵commitmentを付けた1,708 BのIDが `initial_authority`。この後者がpreviewのassignmentと `--approved-assignment`。これらは後継規則IDとも初回日程IDとも異なる。[review_packet](../../scripts/drills/tb1_common_recovery_request.py) 1550–1557 は拘束済みbody、同一manifest中の前任plan 10,520 B、空のwitnessから12,228 Bを作る。
+- [authorize-tb1-recovery](../../misaka/apps/cli/src/main.rs) 522–564、4519–4545 に各前任のJSONポート、専用custody、review packet、独立確認したauthority、元の席番号、未使用の署名出力先を渡す。[署名側](../../misaka/palw/remote/src/tb1_exposure/recovery_authorization.rs) 23–63 は自席と同一原本を検査し世代予約を永続化する。[confirm_common](../../misaka/palw/remote/src/tb1_exposure/recovery_review.rs) 90–123 は開始前に候補DAAを開始値まで引き上げる実現性検査も持つため、支出前の実時計照合を省かない。
+- [verified_votes と assemble](../../scripts/drills/tb1_common_recovery_request.py) 1650–1675 で異なる前任3/4以上の各原票を確認し、3票のTB1RCV03を集約する。同じ選択点を再確認し、復旧用入力と証明書を `fund-tb1-recovery` に渡す。支払額・釣銭・親と署名済み原本を検査後、`submit-paid-hex64` の送信、選択と受付子を別々に記録する。以後は各受付子を照合してから `bind-tb1-keys` に **initial_assignment** と席番号を渡し、TB1KEY02を4件順次処理する。
+- 残る4候補は受理された鍵登録の自己釣銭を `--binding-change` で分割する。8候補にsourceとsplitを補い、`prepare-operation`、署名と検査、`prepare-continuation`、署名と検査、`verify` へ進む。最初の運転予約前に継続委任をそろえ、`splitChecked=true` と実際の保管・運転設定を別途確認する。現行の `trial_local.command` は4台の観測用でHolder運転を設定しない。
+
+旧 session2 の照合箇所は `roles.py` 24–78、`duty.py` 28–53、`split.py` 65–104、`preview.py` 14–46、`prepare-payment.py` 14–24、`stage-payment.py` 19–42、`activate.py` 35–55、`bind141.py` 25–53。旧数値・格納先・外部補助スクリプト・鍵・台帳・承認を新試験に引き継がない。
