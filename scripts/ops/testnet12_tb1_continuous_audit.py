@@ -9,7 +9,7 @@ import struct
 from testnet12_public_fence_preflight import require, unique_object
 import testnet12_tb1_isolated_publication as pub
 from testnet12_tb1_isolated_holders import (roster, inspect_reserved_float, continuation_requests,
-                                            PLAN_START, PLAN_LEN, KEY_WIDTH, BOND_START)
+                                            check_316_horizon, trial_316_actions, PLAN_START, PLAN_LEN, KEY_WIDTH, BOND_START)
 
 tb = pub.tb
 u = tb.uint
@@ -664,6 +664,19 @@ def repetitions(rows, trace, limits):
     need(len(lengths) >= 2 and max(lengths) > 6, 'missing different-length replays')
 
 
+def check_trial_316(setup, initial, duty, parent):
+    """The six observed generations can be a prefix of a longer finite grant."""
+    successors = setup['successors']
+    actions = trial_316_actions(successors)
+    check_316_horizon(initial['validFromDaa'], successors, duty)
+    total = sum(actions.values())
+    info = setup['isolated316']
+    fees = total*u(parent['maximum_fee_per_action_sompi'])
+    require(info['fullLoadActionsPerHolder'] == actions and u(parent['maximum_actions']) >= total
+            and 0 < fees == u(info['fullLoadFeesAtCapSompi']) <= u(parent['maximum_total_fees_sompi']),
+            'different 316 Holder action or fee horizon')
+
+
 def review(root, index):
     require(type(index) is dict, 'invalid index')
     require(index.get('unattended') is not False and not any(index.get(k) for k in
@@ -681,8 +694,8 @@ def review(root, index):
     if trial:
         info = setup['isolated316']
         require(info['splitChecked'] is True and info['rolesIndexedFreeBytes'] == 6084
-                and info['volumes'] and all(u(v['freeBytes']) >= 12*(1 << 30) for v in info['volumes'])
-                and setup['successors'] == 6, 'missing 316 Holder preflight')
+                and info['volumes'] and all(u(v['freeBytes']) >= 12*(1 << 30) for v in info['volumes']),
+                'missing 316 Holder preflight')
     need(len(index['observers']) == 8, 'need eight observers')
     observers = []
     for ref in index['observers']:
@@ -704,6 +717,8 @@ def review(root, index):
         selected = observers[0]['generations']
         terms, parent = check_authority(holder, manifest, setup, selected[0]['committee']['currentGeneration'],
                                        selected[5]['committee']['currentGeneration']['successor'])
+        if trial:
+            check_trial_316(setup, initial, holder['inspected']['duty-keys']['terms'], parent)
         require(installed['tb1Generation']['rules']['activation_daa'] <= terms['not_before_daa']
                 and terms['not_before_daa'] <= chain.daa(trace[0]['start'])
                 and chain.daa(trace[-1]['tip']) < terms['expires_daa'], 'inactive grant during service')

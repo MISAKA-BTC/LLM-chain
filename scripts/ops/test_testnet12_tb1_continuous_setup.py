@@ -244,8 +244,7 @@ class ContinuousSetupTest(TestCase):
         with self.assertRaises(ValueError):
             self.review()
 
-    def test_unsigned_316_all_candidates_capacity_and_legacy_opening(self):
-        from types import SimpleNamespace
+    def prepare_316(self):
         import testnet12_tb1_common_search as search
         trial = search.search(setup.decode((h.isolated.gen.preview.E/'tb1-calendar-1220.json').read_bytes()),
                               (316,))['candidate']
@@ -254,11 +253,60 @@ class ContinuousSetupTest(TestCase):
         generation = dict(rules=rules, id=h.tb.generation_rule_id(rules),
                           inputSha256=setup.sha256(setup.canonical(rules)).hexdigest())
         plan['installed']['tb1Generation'] = generation
-        proposal, role, _ = h.unsigned_seven(self.manifest, plan['before'], plan['installed'], plan['predecessor'],
-                                             {i: fixtures.material(i) for i in range(8)}, plan['proposal'], trial, blue=120)
+        proposal, role, requests = h.unsigned_horizon(
+            self.manifest, plan['before'], plan['installed'], plan['predecessor'],
+            {i: fixtures.material(i) for i in range(8)}, plan['proposal'], trial, blue=120,
+            successors=plan.get('successors', 6))
         plan.update(proposal=proposal, roleTermsHex=role.hex())
         (Path(plan['manifest']).parent / 'trial').mkdir(mode=0o700)
         self.authority = setup.Authority('misaka', plan, Path(plan['manifest']).parent / 'trial')
+        return requests
+
+    def test_316_eight_candidates_keep_the_explicit_horizon_through_verification(self):
+        from types import SimpleNamespace
+        import testnet12_tb1_continuous_audit as audit
+        plan = self.plan
+        plan['successors'] = 7
+        requests = self.prepare_316()
+        origin = plan['proposal']['validFromDaa']
+        with patch.object(setup.os, 'statvfs', return_value=SimpleNamespace(f_bavail=12, f_frsize=1 << 30)):
+            plan['payer']['actions'] = 545
+            with self.assertRaisesRegex(ValueError, 'full-load'):
+                self.review('prepare-duty')
+            self.assertFalse(self.calls)
+            plan['payer']['actions'] = 546
+            self.stage()
+            _, report = self.review()
+            self.assertEqual(report['successors'], 7)
+            capacity = report['isolated316']
+            self.assertEqual(capacity['fullLoadActionsPerHolder'], dict(seat=504, shared=28, successor=14))
+            self.assertEqual(capacity['fullLoadFeesAtCapSompi'], 546*10**6)
+            for row in plan['candidates']:
+                root = Path(row['root'])
+                def terms(kind):
+                    return setup.decode((root/setup.FILES[kind]).read_bytes())['terms']
+                duty, parent, child = map(terms, (setup.DUTY, setup.POLICY, setup.CONTINUE))
+                self.assertEqual(duty, requests[row['bond']])
+                for document in (duty, parent, child):
+                    self.assertEqual(document['expires_daa'], origin+8*316)
+                self.assertEqual(duty['drain_until_daa'], origin+8*316+144)
+                audit.check_trial_316(report, plan['proposal'], duty, parent)
+                with patch.dict(duty, maximum_bindings=6), self.assertRaisesRegex(ValueError, 'authority horizon'):
+                    audit.check_trial_316(report, plan['proposal'], duty, parent)
+                with patch.dict(parent, maximum_actions=545), self.assertRaisesRegex(ValueError, 'action or fee'):
+                    audit.check_trial_316(report, plan['proposal'], duty, parent)
+            with patch.dict(capacity, fullLoadFeesAtCapSompi=468*10**6), self.assertRaisesRegex(ValueError, 'action or fee'):
+                audit.check_trial_316(report, plan['proposal'], duty, parent)
+            # A different plan cannot shorten or renew the original signed mandate.
+            for successors in (6, 8):
+                with patch.dict(plan, successors=successors), patch.dict(plan['payer'], actions=624):
+                    with self.assertRaisesRegex(ValueError, 'installed duty-keys differs from plan'):
+                        self.review()
+
+    def test_unsigned_316_all_candidates_capacity_and_legacy_opening(self):
+        from types import SimpleNamespace
+        self.prepare_316()
+        plan = self.plan
         fs = SimpleNamespace(f_bavail=12, f_frsize=1 << 30)
         with patch.object(setup.os, 'statvfs', return_value=fs):
             self.stage()

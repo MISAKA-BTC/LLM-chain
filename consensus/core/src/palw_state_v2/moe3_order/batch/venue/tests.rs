@@ -79,6 +79,41 @@ fn check_pending_clob_burn(r: &Route) {
     }
 }
 
+fn check_auction_inputs(r: &Route, receipt: Hash64, close: Receipt, order: Hash64) {
+    let pending = b"MOE3/batch/v1/unconfirmed/";
+    let reject = |changed: &Route| {
+        mdc::restore(changed, changed.aux_row(TABLE, CLOCK)).unwrap();
+        assert!(check_snapshot(changed, &BTreeSet::new(), None).is_err());
+    };
+    let mut changed = r.clone();
+    changed.aux.remove(&(TABLE, index(FILL, order))).unwrap();
+    reject(&changed);
+    let mut changed = r.clone();
+    for prefix in [CLOSE, HEIGHT, pending.as_slice()] {
+        changed.aux.remove(&(TABLE, index(prefix, receipt))).unwrap();
+    }
+    reject(&changed);
+    let mut changed = r.clone();
+    let mut outcome: Outcome = read(r, FILL, order).unwrap().unwrap();
+    outcome.0.0 = Hash64::from_u64_word(805);
+    changed.aux.insert((TABLE, index(FILL, order)), borsh::to_vec(&outcome).unwrap());
+    reject(&changed);
+    for field in 0..4 {
+        let mut changed = r.clone();
+        let mut copy = close;
+        match field {
+            0 => copy.1.3 -= 1,
+            1 => copy.2 = Hash64::from_u64_word(806),
+            2 => copy.1.2 += 1,
+            _ => copy.1.4 += 1,
+        }
+        let source: u64 = read(r, HEIGHT, receipt).unwrap().unwrap();
+        changed.aux.insert((TABLE, index(CLOSE, receipt)), borsh::to_vec(&copy).unwrap());
+        changed.aux.insert((TABLE, index(pending, receipt)), borsh::to_vec(&(source, receipt, copy.1.3)).unwrap());
+        reject(&changed);
+    }
+}
+
 #[test]
 fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     let h = Hash64::from_u64_word;
@@ -124,6 +159,51 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     opened(&mut b, &ctx(12), model).unwrap();
     advance_at(&mut b, &ctx(12), p, 500).unwrap();
     assert!(opened(&mut b, &ctx(12), model).is_err());
+    {
+        // A completed first auction while the listing is still ACTIVE.
+        // Two sales at 9595 by one owner charge floor(19190/20) = 959.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        for n in 0..2 {
+            accept_order(&mut fork, &ctx(12), limit(ROUND_BASE, false, 101, 1, n), s, h(700 + n)).unwrap();
+        }
+        accept_order(&mut fork, &ctx(12), limit(ROUND_BASE, true, 101, 2, 0), a, h(702)).unwrap();
+        let before = fork.state.state_root();
+        let cut = fork.entries.len();
+        advance_at(&mut fork, &ctx(13), p, 500 + ROUND_MS).unwrap();
+        let validate = |s: &PalwChainStateV2| check_snapshot(db(s).unwrap(), &BTreeSet::new(), None).unwrap();
+        validate(&fork.state);
+        let r = db(&fork.state).unwrap();
+        let ((receipt, _, _), _): Outcome = read(r, FILL, h(702)).unwrap().unwrap();
+        let close: Receipt = read(r, CLOSE, receipt).unwrap().unwrap();
+        assert_eq!((close.0.2, close.1), (0, (9595, 2, 0, 1969, 0)));
+        check_auction_inputs(r, receipt, close, h(700));
+        advance_at(&mut fork, &ctx(15), p, 501 + ROUND_MS).unwrap();
+        let after = fork.state.state_root();
+        assert_eq!(fork.state.mdc_trial().unwrap().unwrap().credit(), (1575, 0, 0, 1));
+        validate(&fork.state);
+        let delta: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&fork.entries[cut..]).unwrap()).unwrap();
+        for e in delta.iter().rev() {
+            apply_delta_entry(&mut fork.state, e, true).unwrap();
+        }
+        assert_eq!(fork.state.state_root(), before);
+        validate(&fork.state);
+        for e in &delta {
+            apply_delta_entry(&mut fork.state, e, false).unwrap();
+        }
+        assert_eq!(fork.state.state_root(), after);
+        validate(&fork.state);
+    }
+    {
+        // The pool can sell a lot even with no matched user pair.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        accept_order(&mut fork, &ctx(12), limit(ROUND_BASE, true, 105, 1, 0), a, h(703)).unwrap();
+        advance_at(&mut fork, &ctx(13), p, 500 + ROUND_MS).unwrap();
+        let r = db(&fork.state).unwrap();
+        let ((receipt, _, _), _): Outcome = read(r, FILL, h(703)).unwrap().unwrap();
+        let close: Receipt = read(r, CLOSE, receipt).unwrap().unwrap();
+        assert_eq!((close.1.1, close.1.2), (0, 1));
+        check_snapshot(r, &BTreeSet::new(), None).unwrap();
+    }
     advance_at(&mut b, &ctx(13), p, 500 + 39 * ROUND_MS).unwrap();
     assert_eq!(b.state.market_phase(model).unwrap().unwrap().0, last);
     accept_order(&mut b, &ctx(13), limit(last, false, 94, 2, 0), s, h(50)).unwrap();
@@ -254,6 +334,7 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         advance_at(&mut fork, &ctx(16), p, 500 + SWITCH_MS).unwrap();
         assert_eq!(fork.state.listing_status(model).unwrap()["phase"], "retired");
         assert!(fork.state.moe3_market(model).is_none());
+        check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), None).unwrap();
         assert_eq!(open_count(&fork.state), 0);
         assert_eq!(fork.state.moe3_wallet_atoms(model, s), 100);
         assert_eq!(fork.state.moe3_wallet_atoms(model, a), 0);

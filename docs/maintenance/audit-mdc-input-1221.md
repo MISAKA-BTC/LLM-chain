@@ -59,3 +59,12 @@ palw-market-migration-audit --mdc-compare "$REPLAY_A" "$REPLAY_B" --testnet12 "$
 - 板寄せの `FILL` は受領票IDを持つ。連続売買にはこの索引がなく、閉鎖後の注文履歴から受理時の時計や署名対象の全項目は戻せない。双方の索引順も異なる。追加コストは `CLOSE` の1走査、各新規注文の約定列の再計算、照合対象1行ずつの展開。集計状態は各4,096 byteの2組、明細は1注文につき `max_matches`（最大256）以内。履歴全体の作業用複製を作らない。入力root、選択履歴、保護祖先の正当性は独立した元履歴照合が必要。今回の照合は板寄せ明細全体の再清算を含まない。
 - [既存の通常経路回帰](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/tests.rs) `native_last_round_partial_fifo_restart_and_boundary_reorg` を拡張。未確定行の一括欠落・重複、消却額・登録者額・約定列rootの変更、確定後の1 sompiの付替え、旧手数料経路、同じ相手への反復約定、複数注文の約定、確定差分の直列化・undo/redo後のrootとCreditを含めた。親の一括検査ではこの試験名も指定する。
 - 独立した整数計算で、対象Burn 2,340、3,704、3,022 sompi に対する（生成額、余り）は順に（1,872、0）、（2,963、1）、（2,417、3）。`python3 -B scripts/sim/palw-mdc24-mixed-check.py`、変更Rust 3ファイルの `rustfmt --edition 2024 --config skip_children=true --check`、`git diff --check` は終了0。Rust型検査・試験、復元時間の実測、実DB・選択履歴での照合は未実施。
+
+## 板寄せのFILLと受領票の対応
+
+基点 `492a4e5fd9`。隔離有償Devnetの二段階市場・rolling MDC・burn-only を対象に、[復元検査](../../consensus/core/src/palw_state_v2/moe3_order/batch/venue/audit/auction.rs) を拡張した。前回の連続売買検査は `CONTINUOUS` だけを照合し、通常の板寄せの回番号0〜39は通過させていた。署名時の `ROUND_BASE` は [板寄せの保存時](../../consensus/core/src/palw_model_market_v1/moe3/auction/listing.rs) には付かない。
+
+- 受領票ID順に注文別 `FILL` をまとめ、[実際の決済](../../consensus/core/src/palw_state_v2/moe3_order/batch.rs) の `CLOSE` と突き合わせる。片方だけが残る場合、異なる受領票への付替え、同じ市場・回の重複、未完了の回を拒否する。注文が一件もない回に受領票は要求しない。発注のあった全額解放の回は数量・価格・Burnが0の受領票と解放済みの各注文を照合する。
+- [元の計算](../../consensus/core/src/palw_model_market_v1/moe3/auction.rs) と同じく買い手は注文単位、売り手は受取人ごとにまとめて手数料を切り捨てる。両側の約定数量の小さい方が板内数量、差の絶対値がプール数量。指定価格帯、返還額、Burnと登録者額、注文別Fillと所有者別受取額のBorsh出力rootを照合する。既存のMDC検査が同じ受領票の元DAAと未確定・確定分を扱う。
+- 復元時の補助索引は板寄せのFILLごとに借用参照2本、板寄せのCLOSEごとに市場と回を指す参照1本。各索引をソートし、復元用の明細は一回分（上限256注文）だけ保持する。索引のメモリ確保失敗は `OutOfMemory` で返す。連続売買の照合と旧契約、保存形式、設定、通常時の約定処理を変更していない。注文と受領票の全履歴が共に脱落する場合や元の指値・期限・選択枝・プール価格の決定には別途元履歴の再生を要する。
+- `native_last_round_partial_fifo_restart_and_boundary_reorg` に第0回の同一売り手2注文、プールのみの約定、廃止での全額返還、明細・受領票の欠落と対応違い、Burn・登録者額・数量・出力root不一致、確定後のundo/redoと再照合を追加。既存の最終回と連続売買の混在も対象。独立整数計算で売却総額19,190から売り手Burn 959、買い手分込み1,969、Credit 1,575、余り1を確認。整形検査3ファイル、既存 `batch.rs` のrustfmt構文読取、差分検査、既存Python混合窓試験は終了0。Rust型検査・実行、実DBと大規模な履歴での資源実測は未実施。

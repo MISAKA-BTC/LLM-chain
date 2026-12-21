@@ -928,14 +928,38 @@ def continuation_requests(installed, candidates, *, pending_actions, pending_inp
     return drafts
 
 
+def trial_316_actions(successors):
+    """Worst case per candidate through the last requested handover, including the next KEY and start."""
+    require(6 <= tb.uint(successors, 16) < 256, 'invalid isolated handover horizon')
+    # Full 48/16/16/16 split per purpose across four seats, plus up to
+    # three shared releases and HCR on one seat at each rotation.
+    return dict(seat=successors*3*((48+16+16+16)//4), shared=successors*4, successor=successors*2)
+
+
+def check_316_horizon(origin, successors, duty):
+    """Match the exact finite mandate, including service and evidence for the final successor."""
+    end = tb.uint(tb.uint(origin) + (tb.uint(successors, 16)+1)*316)
+    require(duty['maximum_successor_generations'] == duty['maximum_bindings'] == successors
+            and duty['not_before_daa'] == origin
+            and duty['maximum_service_until_daa'] == duty['expires_daa'] == end
+            and duty['maximum_evidence_until_daa'] == duty['drain_until_daa'] == tb.uint(end+144),
+            'different 316 trial authority horizon')
+
+
 def unsigned_seven(manifest, before, after, predecessor, materials, template, trial, *, blue):
+    """Original seven-generation preview, including preparation of G7."""
+    return unsigned_horizon(manifest, before, after, predecessor, materials, template, trial, blue=blue, successors=6)
+
+
+def unsigned_horizon(manifest, before, after, predecessor, materials, template, trial, *, blue, successors):
     """Rebuild a fresh private opening. Never import the search identity or edit a signed packet."""
     rules = after['tb1Generation']['rules']
     require(isolated.descriptor(before, sha256(manifest).hexdigest(), trial, rules['activation_daa']) == rules,
             'different isolated successor schedule')
     daa, service = tb.uint(template['validFromDaa']), tb.uint(trial['service'])
     require(template['deadlineExclusiveDaa'] == daa+16 and template['serviceFromDaa'] == daa+16
-            and tb.uint(blue) and tb.uint(daa+service*7+144) < 2**64-1, 'invalid isolated opening')
+            and tb.uint(blue) and 6 <= tb.uint(successors, 16) < 256
+            and tb.uint(daa+service*(successors+1)+144) < 2**64-1, 'invalid isolated opening')
     role = tb.digest(template['suite'], 64) + tb.digest(isolated.gen.rule_id(rules), 64) + struct.pack(
         '<4QI', daa+service, daa+2*service, daa+2*service+144, template['exposureSompi'], template['maxCandidates'])
     baseline = isolated.gen.preview.window_rounds()
@@ -951,5 +975,5 @@ def unsigned_seven(manifest, before, after, predecessor, materials, template, tr
         rounds[name] = dict(vssAndFreezeBlue=[tb.uint(blue+tb.uint(c)) for c in cuts],
                             releaseFromDaa=daa+tb.uint(lo), deadlineExclusiveDaa=daa+tb.uint(hi), freezePolicy=policy)
     proposal = dict(template, rounds=rounds, serviceUntilExclusive=daa+service, evidenceUntilExclusive=daa+service+144)
-    requests = candidate_requests(manifest, before, after, predecessor, materials, proposal, role, successors=6)
+    requests = candidate_requests(manifest, before, after, predecessor, materials, proposal, role, successors=successors)
     return proposal, role, requests

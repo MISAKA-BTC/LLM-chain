@@ -30,3 +30,12 @@
 `repeated_failed_or_pending_ingress_leaves_a_local_turn_before_retry` と `empty_listener_does_not_skip_the_next_early_accept` で接続エラー、受信済みの巡回、空の待受を区別する。`successor_retry_yields_to_independent_role_after_restart` は永続化した送信履歴だけから、時計逆行・待機中・再送可能時刻・上限到達後の2入力の選択を確認する。`corrupt_signature_and_send_journal_gap_fail_closed` に候補選択時の欠番拒否を追加した。
 
 4ファイルの rustfmt 構文読取、`dealer_routes.rs` の整形検査、`git diff --check` を実施。Rust 回帰の実行、実接続での遅延、プロセス再起動、連続世代交代は統合時の確認に残る。担当作業でビルド、署名、公開操作は実施していない。
+
+## 316 DAA 隔離設定での後継回数と委任期限
+
+基点 `492a4e5fd9`。[RFC-0006 §9.4](../rfc/0006-tb1-randomness-and-release.md#continuous-handover) の事前授権と反復準備を点検した。通常の Holder は `successor_generation` で初期割当から選択枝の認証済み後継をたどり、`Worker::next_intent` が ROLE 選出、所有者と運用鍵、先行登録、保存済み intent、署名済み回数と期限を照合する。この経路に第4世代での終端は見つからなかった。旧隔離 v2 の単世代限定や既存の有限委任を拡張していない。
+
+- 隔離 v4 の8候補の準備では `successors` に6〜255回を指定できたが、316 DAA 試算は第7世代の期限と後継6回分の支出に固定され、証跡の照合も6回以外を拒否していた。
+- 未署名の準備から事前検査、証跡の照合まで指定回数を使用する。後継 n 回なら最終役務終了は開始基点＋316×(n＋1)、証拠保持終了はその144 DAA後。各候補の席別・共同・後継の最大支払件数をそれぞれ 72n、4n、2n とし、各支払元と累計手数料の予算を確認する。旧 `unsigned_seven` と既定値の6回を維持した。観測の合格範囲は引き続き第1〜6世代と第7準備で、長い委任だけで後続世代を実証済みにしない。
+- 後継7回を明示した8候補の模擬回帰で、546件の予算と第8世代までの委任を照合した。545件の予算、旧6回分の費用見積、短い鍵登録上限、設置済みの委任を別の回数で読み直す場合は拒否する。`PYTHONPATH=scripts/ops python3 -B -m unittest test_testnet12_tb1_continuous_setup test_testnet12_tb1_continuous_audit test_testnet12_tb1_isolated_holders` は59件成功。CLI の出力は模擬した。`git diff --check` 成功。
+- 公開設定、合意、原期限、署名と支払処理は変更していない。実鍵、実台帳、再編・再起動後を含む実際の無人継続は未確認。親の有限委任や原資が尽きた後の自己延長は行わない。
