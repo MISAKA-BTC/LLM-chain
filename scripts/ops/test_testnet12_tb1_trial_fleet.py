@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import test_testnet12_tb1_trial_progress as fixtures
 import testnet12_tb1_trial_fleet as batch
+import testnet12_tb1_ready_ledger as ledger
 
 trial = batch.progress
 
@@ -145,6 +146,48 @@ class TrialFleet(TestCase):
         self.assertEqual(result['notIncluded'], [transaction(3)['verboseData']['transactionId']])
         self.assertEqual({r['state'] for r in result['transactions']}, {'NotIncluded', 'Accepted'})
         self.assertFalse(result['resendAuthorized'])
+
+    def retained_payments(self):
+        points = {self.before['blue']: self.before}
+        packets = {}
+        for i in (4, 3):
+            tx = transaction(i)
+            parent = points[self.blue]
+            request = self.fleet.pending(parent, anchor=tx['verboseData']['transactionId'])
+            child = self.child([tx])
+            points[self.blue] = child
+            inclusion = self.fleet.inclusion(parent, child, request)
+            packet = dict(selected=child, block=self.blocks[child['sink']], inclusion=inclusion,
+                          details=[batch._transaction(tx)])
+            packets[self.blue] = (packet, request)
+            for peer in self.nodes:
+                peer.pool = [entry(3)] if i == 4 else []
+        last = self.child([])
+        points[self.blue] = last
+        return points, {n: (packet, self.fleet.receipts(points[n-1], points[n], request, last))
+                        for n, (packet, request) in packets.items()}
+
+    def test_retained_payments_reconcile_deferred_original(self):
+        points, packets = self.retained_payments()
+        self.assertEqual([row[-1] for row in ledger._accepted(points, packets)], [False, True])
+        with self.assertRaisesRegex(ValueError, 'unresolved deferred'):
+            list(ledger._accepted(points, {2: packets[2]}))
+        missing, = [r for r in packets[2][1]['transactions'] if r['state'] == 'NotIncluded']
+        missing['signedHash'] = 'a'*128
+        with self.assertRaisesRegex(ValueError, 'changed signed original'):
+            list(ledger._accepted(points, packets))
+
+    def test_retained_payments_bind_accepting_child_and_commitment(self):
+        points, packets = self.retained_payments()
+        original = packets[3][1]['transactions'][0]['receipt']
+        for key, value in [('acceptingBlock', points[2]['sink']), ('acceptedRoot', 'a'*128),
+                           ('acceptingDaa', 99), ('acceptedCount', 1), ('sources', [])]:
+            with self.subTest(key=key), patch.dict(original, {key: value}), self.assertRaisesRegex(ValueError, 'acceptance'):
+                list(ledger._accepted(points, packets))
+        with patch.dict(packets[2][1], matchingSyncedPeers=7), self.assertRaisesRegex(ValueError, 'eight-peer'):
+            list(ledger._accepted(points, packets))
+        with patch.dict(packets[3][0]['details'][0], inputs=['other:0']), self.assertRaisesRegex(ValueError, 'changed payment'):
+            list(ledger._accepted(points, packets))
 
     def test_unplanned_body_and_replaced_request_are_refused(self):
         request = self.fleet.pending(self.before)

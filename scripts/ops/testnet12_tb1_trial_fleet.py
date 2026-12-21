@@ -40,8 +40,11 @@ def _transaction(tx):
 
 
 def _selected_body(peer, point):
+    return verify_selected_body(progress.block(peer, point['sink'], True), point)
+
+
+def verify_selected_body(body, point):
     key = point['sink']
-    body = progress.block(peer, key, True)
     header, meta, txs = body['header'], body['verboseData'], body['transactions']
     require(meta['isChainBlock'] is True and meta['hash'] == header['hash'] == key
             and header['daaScore'] == point['daa'] and header['blueScore'] == point['blue']
