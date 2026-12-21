@@ -17,3 +17,12 @@
 - core の `panel_gain_fixture_does_not_change_serialized_params_or_the_court_fence` を追加。`spec1_production_schedule_is_gated_on_the_slice_fence`、`rfc18_gate_c_is_the_identity_below_its_fence_and_on_every_shipped_network`、`the_tiered_roll_is_the_same_after_reorg_ibd_and_restart`、consensus の `g14_kernel_route_e2e` と `moe2_reservation` を含める。配布用グラフで core の private feature が無効かを試験用グラフとは別に確認する。
 - `with_test_only_lattice_windows_v1` は core の単体試験と kaspad の開発依存 `test-lattice-windows` に限定。`cargo tree --offline --locked` で kaspad の開発依存込みでは有効、Linux 配布用の kaspad/evm・CLI・DNS seeder の通常・ビルド依存では無効と確認。配布検査に同 feature を含む模擬行を追加すると拒否された。コンパイルと実行試験は統合担当に委ねる。
 - MOE1 は core で同名識別子を検出せず。別名経路の不存在や過去全世代の再生は未証明。
+
+## 追加点検　新規モデル採択と単発の有償登録
+
+基点は `422185c4d3`。対象は [RFC-0007 §1–5](../rfc/0007-bft-model-admission.md) と新規有償 EXEC の入口。
+
+- Rust 全体で `KERNEL_AUTO`、`KernelAuto`、`AUTO_APPROVED` 系の識別子は検出しなかった。`common_admission_update` の互換性確認は提案の処理であり、採択には票の確認が残る。`model_authorized_at_cut` の初期 manifest と旧境界、`mad2_profile.rs` の権限区分は維持した。新規 HEX64 には選択枝の決定ブロック、実効 YES、採掘認可の照合がある。別名の全経路や全世代の動作は未確認。
+- `kaspad/src/args.rs` の隔離用設定と `palw_g14_gates_v1.rs` の隔離 genesis 判定を確認した。通常の公開設定で試験条件を採用する経路は今回の確認範囲で見つからなかった。設定、合意、履歴再生、IBD は変更していない。
+- `RegisterPaidHex64` の `prepare_online` は HEX64 省略時も候補テンプレートを要求していた。旧隔離 QF1 設定で他の条件が成立すると、試験機能のない版でも試験モデルや支払鍵の読取処理を経てから拒否する構造だった。公開受付や署名の成功は確認していない。`prepare` と `prepare_online` で入力を読んだ直後に判定し、試験用定数と artifact 読取を `private-paid-fixture` に限定した。試験版でも指定の隔離 genesis が必須。自動登録と P2 は引き続き HEX64 必須。旧 JSON の復号形式は維持した。
+- `one_shot_close_requires_hex64_except_for_explicit_private_fixture` を追加した。通常版と試験版で公開設定、旧隔離設定、旧 JSON の復号、自動登録の拒否を確認する。担当検査は rustfmt の構文読取と `git diff --check` のみ。型検査、両 feature 構成での回帰実行、再生と実動は未確認。
