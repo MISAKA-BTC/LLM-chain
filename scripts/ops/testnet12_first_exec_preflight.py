@@ -12,8 +12,8 @@ from pathlib import Path
 from testnet12_first_lead import check_allocation, rc3_allocation_view, same
 from testnet12_first_lead_history import RC3
 from testnet12_mad2_first_preflight import document
-from testnet12_mad2_follow import model_status
-from testnet12_mad2_producer import EXEC_MAX_PRICES, EXEC_PRICE, exec_reward_room
+from testnet12_mad2_follow import model_digest, model_status
+from testnet12_mad2_producer import EXEC_MAX_PRICES, EXEC_PRICE, _exec_pool, exec_reward_room
 from testnet12_paid_producer import _pin, _view
 from testnet12_public_fence_preflight import digest64, require, uint, validate_model_ids
 
@@ -49,6 +49,40 @@ def service_observation(cp, committee):
                 keysRegistered=current["keysRegistered"], freezeBlue=freeze, releaseFromDaa=release, jointReadyBlock=block)
 
 
+def _proposal_state(peer, cp, status, plan):
+    """Bind preparation to the exact opening, including a YES awaiting registration."""
+    row = _view(peer, "mad2-admission", plan["model"])
+    data = row["model"]
+    proposal = data.get("latestProposal")
+    deadline = plan["deadlineExclusiveDaa"]
+    require(row["selectedBlock"] == cp["block"] and same(row["selectedDaa"], cp["daa"])
+            and same(row["nowDaa"], cp["nowDaa"]) and model_digest(data) == status["modelViewSha256"]
+            and isinstance(proposal, dict) and proposal.get("anchor") == plan["anchor"]
+            and same(proposal.get("deadlineExclusive"), deadline)
+            and uint(proposal.get("generation")) and proposal["generation"] > 0
+            and data.get("latestProposalConflictingQuorums") is None,
+            "first EXEC plan differs from the selected MAD2 proposal")
+    if proposal.get("state") == "BFT_APPROVED":
+        # The live approval pointer is installed only with the market.
+        decision = data.get("latestDecision")
+        require(isinstance(decision, dict) and decision.get("yes") is True
+                and digest64(decision.get("block")) and decision["block"] == proposal.get("decisionBlock")
+                and decision.get("anchor") == plan["anchor"], "missing first EXEC approval")
+        opening = decision.get("opening")
+        state = "awaitingRegistration"
+    else:
+        require(proposal.get("decisionBlock") is None and data.get("latestDecision") is None
+                and status["effectiveAdmissionYes"] is None, "unexpected first EXEC decision")
+        if cp["nowDaa"] >= deadline and proposal.get("state") == "EXPIRED_UNDECIDED":
+            return "proposalWindowClosed"
+        require(proposal.get("state") == "VOTING", "first EXEC proposal is not pending")
+        opening = data.get("pendingAdmissionOpening")
+        state = "pendingProposal"
+    require(isinstance(opening, dict) and same(opening.get("generation"), proposal["generation"]),
+            "first EXEC plan differs from the selected generation")
+    return state if cp["nowDaa"] < deadline else "proposalWindowClosed"
+
+
 def diagnose(who, profile, cp, models, view, committee):
     service = service_observation(cp, committee)
     view = rc3_allocation_view(profile, cp, view)
@@ -65,27 +99,33 @@ def diagnose(who, profile, cp, models, view, committee):
         # cannot be treated as a fresh listing by this diagnostic.
         if grant is not None:
             state = grant["status"]
-        elif status["marketExists"] or status["effectiveAdmissionYes"] is not None:
+        elif status["marketExists"] or (status["effectiveAdmissionYes"] is not None and room.get("firstExecPlan") is None):
             state = "existingDecisionOrMarket"
         elif (status["commonAdmissionActive"] is not True or status["marketMigrationPending"]
               or status["stopped"] or status["burnPaused"] or status["authorized"]):
             state = "notNewOpening"
         else:
-            state = "prospectiveOpening"
+            state = status["planStatus"] if room.get("firstExecPlan") is not None else "prospectiveOpening"
             candidates.append(model)
         details[model] = dict(state=state, miningAuthorized=status["miningAuthorized"],
                               firstExecBudgetReady=funds.get("firstExecBudgetReady"),
                               modelViewSha256=status["modelViewSha256"])
+        if pool is not None and model in candidates:
+            plan = room["firstExecPlan"]
+            credited = plan["fundedSompi"] if plan and cp["nowDaa"] < plan["deadlineExclusiveDaa"] else 0
+            details[model].update(planned=plan, shortfallBeforeStandbySompi=EXEC_PRICE-credited)
     blockers = []
     if service["status"] != "jointReadyObserved":
         blockers.append(service["status"])
-    standby = shortage = remaining_cap = None
-    waiting = []
+    standby = shortage = remaining_cap = remaining_slots = None
+    waiting, competing = [], []
     if pool is None:
         blockers.append("firstExecNotActive")
     else:
         standby = pool["standbySompi"]
-        remaining_cap = EXEC_MAX_PRICES * EXEC_PRICE - pool["deductedSompi"]
+        remaining_slots = EXEC_MAX_PRICES - len(pool["planned"])
+        # Refunds restore ordinary room, never the current epoch's carve limit.
+        remaining_cap = EXEC_MAX_PRICES * EXEC_PRICE - pool["deductedSompi"] - pool["refundedSompi"]
         waiting = sorted(r["model"] for r in pool["models"]
                          if r["status"] in ("queued", "funding", "waitingForJointReady"))
         if view["allocationRollPending"]:
@@ -93,9 +133,18 @@ def diagnose(who, profile, cp, models, view, committee):
         if waiting:
             blockers.append("earlierReservationsNeedReview")
         if candidates:
+            if sum(details[m]["planned"] is None for m in candidates) > remaining_slots:
+                blockers.append("insufficientProposalSlots")
             # This is a lower bound for this batch alone. Do not equate
             # headroom under the cap with realized worker funds.
-            shortage = max(0, len(candidates) * EXEC_PRICE - standby)
+            need = sum(details[m]["shortfallBeforeStandbySompi"] for m in candidates)
+            shortage = max(0, need - standby)
+            if any(details[m]["state"] == "proposalWindowClosed" for m in candidates):
+                blockers.append("proposalWindowClosed")
+            competing = [p["model"] for p in pool["planned"] if p["model"] not in candidates
+                         and cp["nowDaa"] < p["deadlineExclusiveDaa"] and p["fundedSompi"] < EXEC_PRICE]
+            if need and competing:
+                blockers.append("otherPendingProposalsNeedReview")
             if shortage:
                 blockers.append("insufficientStandby")
             if shortage > remaining_cap:
@@ -104,6 +153,7 @@ def diagnose(who, profile, cp, models, view, committee):
         blockers.append("noNewOpening")
     return dict(point=cp, models=details, service=service, standbySompi=standby, quoteSompi=EXEC_PRICE,
                 prospectiveModels=candidates, standbyShortfallSompi=shortage, earlierModels=waiting,
+                competingPlannedModels=competing, remainingProposalSlots=remaining_slots,
                 remainingEpochCarveLimitSompi=remaining_cap, lifetimeNonUseConfirmed=False,
                 blockers=blockers, diagnosticOnly=True, fundsCommitted=False, jobVerified=False,
                 signingAuthorized=False, activationAllowed=False, admissionAuthorized=False,
@@ -130,6 +180,11 @@ def observe(clients, expected, models):
             require(current is not None and (authority is None or same(authority, current)), "inconsistent MAD2 authority")
             authority = current
         budget = _view(peer, "model-allocation", "")
+        if budget.get("firstExecPool") is not None:
+            _, _, plans = _exec_pool(budget)
+            for model, status in statuses.items():
+                if model in plans:
+                    status["planStatus"] = _proposal_state(peer, cp, status, plans[model])
         committee = _view(peer, "tb1-committee", "")
         return start, dict(authority=authority, parents=sorted(parents), models=statuses,
                            budget=budget, committee=committee, point=cp)

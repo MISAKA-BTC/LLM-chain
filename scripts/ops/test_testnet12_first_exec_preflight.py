@@ -18,6 +18,7 @@ class Reader(fx.Reader):
             if params["view"] == "mad2-admission":
                 doc = deepcopy(self.status)
                 doc["model"]["model"] = params["key"]
+                doc["model"].update(self.proposals.get(params["key"], {}))
                 return dict(available=True, found=True, nowDaa=34241, viewJson=json.dumps(doc))
         reply = super().call(method, params)
         if method == "getBlockDagInfo" and self.reads > 1 and getattr(self, "move", False):
@@ -38,11 +39,87 @@ class Listing(TestCase):
                               nowDaa=34240, selectedTipBlueScore=132001, currentGeneration=self.generation,
                               initialRecovery=dict(state="authorized", profile="commonBondDuties"))
         self.clients = [Reader(i, f.view, f.status) for i in range(4)]
+        self.proposals = {}
         for client in self.clients:
             client.committee = self.committee
+            client.proposals = self.proposals
 
     def read(self, *models):
         return observe(self.clients, [r.pin for r in self.clients], list(models or [fx.MODEL]))
+
+    def plan(self, model, funded, deadline=34260, approved=False):
+        anchor = ("a1" if model == fx.MODEL else "a2")*64
+        self.f.pool["planned"].append(dict(model=model, anchor=anchor, deadlineExclusiveDaa=deadline, fundedSompi=funded))
+        state = "BFT_APPROVED" if approved else "VOTING" if deadline > 34241 else "EXPIRED_UNDECIDED"
+        block = "72"*64 if approved else None
+        self.proposals[model] = dict(
+            latestProposal=dict(anchor=anchor, deadlineExclusive=deadline, generation=1, state=state, decisionBlock=block),
+            pendingAdmissionOpening=dict(generation=1) if state == "VOTING" else None,
+            latestDecision=dict(yes=True, anchor=anchor, block=block, opening=dict(generation=1)) if approved else None)
+
+    def test_plans_are_model_bound_and_shared_standby_is_counted_once(self):
+        self.plan(fx.MODEL, fx.EXEC_PRICE-5)
+        self.plan(OTHER, fx.EXEC_PRICE-4, approved=True)
+        self.f.pool["standbySompi"] = 6
+        result = self.read(OTHER, fx.MODEL)
+        self.assertEqual(result["standbyShortfallSompi"], 3)
+        for model, state, need in [(fx.MODEL, "pendingProposal", 5), (OTHER, "awaitingRegistration", 4)]:
+            row = result["models"][model]
+            self.assertEqual((row["state"], row["shortfallBeforeStandbySompi"]), (state, need))
+            self.assertIs(row["firstExecBudgetReady"], False)
+        single = self.read()
+        self.assertEqual(single["competingPlannedModels"], [OTHER])
+        self.assertIn("otherPendingProposalsNeedReview", single["blockers"])
+        self.assertEqual(single["standbyShortfallSompi"], 0)
+
+    def test_full_plan_cannot_pay_for_another_proposal(self):
+        self.plan(OTHER, fx.EXEC_PRICE)
+        self.f.pool["standbySompi"] = 0
+        self.assertEqual(self.read()["standbyShortfallSompi"], fx.EXEC_PRICE)
+        result = self.read(OTHER)
+        self.assertEqual(result["standbyShortfallSompi"], 0)
+        self.assertIs(result["models"][OTHER]["firstExecBudgetReady"], False)
+        self.assertFalse(result["fundsCommitted"] or result["signingAuthorized"])
+
+    def test_full_plan_roster_is_distinct_from_standby_and_epoch_limit(self):
+        self.f.pool["planned"] = [dict(model=f"{n:02x}"*64, anchor=f"{n+16:02x}"*64,
+                                       deadlineExclusiveDaa=34260, fundedSompi=fx.EXEC_PRICE) for n in range(1, 8)]
+        result = self.read()
+        self.assertEqual(result["remainingProposalSlots"], 0)
+        self.assertEqual(result["standbyShortfallSompi"], 0)
+        self.assertEqual(result["blockers"], ["insufficientProposalSlots"])
+
+    def test_original_deadline_also_applies_after_yes_before_registration(self):
+        self.plan(fx.MODEL, fx.EXEC_PRICE, deadline=34241)
+        self.plan(OTHER, fx.EXEC_PRICE, deadline=34241, approved=True)
+        self.f.pool["standbySompi"] = 0
+        result = self.read(fx.MODEL, OTHER)
+        self.assertEqual(result["standbyShortfallSompi"], 2*fx.EXEC_PRICE)
+        self.assertIn("proposalWindowClosed", result["blockers"])
+
+    def test_mad2_anchor_deadline_decision_and_generation_are_bound(self):
+        self.plan(fx.MODEL, fx.EXEC_PRICE)
+        model = self.proposals[fx.MODEL]
+        latest = model["latestProposal"]
+        for k, v in (("anchor", "b3"*64), ("deadlineExclusive", 34259), ("state", "REJECTED_BY_VOTE"),
+                     ("generation", 2), ("state", "BFT_APPROVED"), ("state", "CONFLICT_HELD")):
+            original = latest[k]
+            latest[k] = v
+            with self.subTest(change=k), self.assertRaises(ValueError):
+                self.read()
+            latest[k] = original
+        self.clients[1].view = deepcopy(self.f.view)
+        self.clients[1].view["firstExecPool"]["planned"][0]["fundedSompi"] -= 1
+        with self.assertRaisesRegex(ValueError, "different listing"):
+            self.read()
+
+    def test_refunds_restore_ordinary_room_without_reopening_epoch_cap(self):
+        self.f.pool.update(standbySompi=0, deductedSompi=100, refundedSompi=7*fx.EXEC_PRICE-100)
+        self.f.view["epoch"]["accruedSompi"] = 7*fx.EXEC_PRICE
+        self.f.pool["ordinaryAccruedSompi"] = 7*fx.EXEC_PRICE-100
+        result = self.read()
+        self.assertEqual(result["remainingEpochCarveLimitSompi"], 0)
+        self.assertIn("batchExceedsRemainingEpochCap", result["blockers"])
 
     def test_funded_pre_vote_never_gives_authority(self):
         result = self.read()

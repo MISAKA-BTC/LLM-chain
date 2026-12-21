@@ -69,13 +69,16 @@ def _exec_pool(view):
     e, pool = view["epoch"], view.get("firstExecPool")
     if pool is None:
         require(all("firstExec" not in r for r in view["models"]), "missing first EXEC pool")
-        return e["accruedSompi"], {}
+        return e["accruedSompi"], {}, {}
     index = e["index"]
-    require(view.get("firstLeadPool") is None and index >= epoch(FIRST_FROM)
+    require(view.get("firstLeadPool") is None and gate.uint(index) and index >= epoch(FIRST_FROM)
+            and gate.uint(e["accruedSompi"])
             and same(pool["epoch"], index) and pool["truncated"] is False
             and isinstance(pool["models"], list) and same(pool["count"], len(pool["models"]))
             and gate.uint(pool["standbySompi"]) and pool["standbySompi"] <= EXEC_PRICE
-            and gate.uint(pool["deductedSompi"]) and pool["deductedSompi"] <= min(e["accruedSompi"], EXEC_MAX_PRICES*EXEC_PRICE)
+            and gate.uint(pool["deductedSompi"]) and pool["deductedSompi"] <= e["accruedSompi"]
+            and gate.uint(pool.get("refundedSompi"))
+            and pool["deductedSompi"] + pool["refundedSompi"] <= EXEC_MAX_PRICES*EXEC_PRICE
             and same(pool["ordinaryAccruedSompi"], e["accruedSompi"] - pool["deductedSompi"]),
             "inconsistent first EXEC pool")
     grants = {}
@@ -99,9 +102,25 @@ def _exec_pool(view):
         grants[model] = {k: v for k, v in item.items() if k != "model"}
     for row in view["models"]:
         require(same(row.get("firstExec"), grants.get(row["model"])), "inconsistent first EXEC model record")
-    # Standby and active reserves may have been funded in a previous epoch.
+    planned = pool.get("planned")
+    require(isinstance(planned, list) and len(planned) <= EXEC_MAX_PRICES, "missing or oversized first EXEC plan")
+    plans, anchors = {}, set()
+    previous = ""
+    for item in planned:
+        require(isinstance(item, dict) and set(item) == {"model", "anchor", "deadlineExclusiveDaa", "fundedSompi"},
+                "invalid first EXEC plan fields")
+        model, anchor = item["model"], item["anchor"]
+        require(gate.digest64(model) and previous < model and model not in grants
+                and gate.digest64(anchor) and anchor not in anchors
+                and gate.uint(item["deadlineExclusiveDaa"]) and item["deadlineExclusiveDaa"] > 0
+                and gate.uint(item["fundedSompi"]) and item["fundedSompi"] <= EXEC_PRICE,
+                "invalid or conflicting first EXEC plan")
+        plans[model] = item
+        previous = model
+        anchors.add(anchor)
+    # Standby, plans and active reserves may have been funded in a previous epoch.
     # The current deduction is the only amount removed from this epoch.
-    return pool["ordinaryAccruedSompi"], grants
+    return pool["ordinaryAccruedSompi"], grants, plans
 
 
 def allocation(cp, model, view, *, class_id=c.CLASS):
@@ -140,7 +159,7 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
     require(sum(weight(r["weight"]) for r in current.values()) == total, "wrong allocation weight sum")
     pool = view.get("firstLeadPool")
     dedicated = 0
-    reward, exec_grants = _exec_pool(view)
+    reward, exec_grants, plans = _exec_pool(view)
     usable = False
     if pool is not None:
         dedicated = UNIT
@@ -208,7 +227,13 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
                 selectedEpoch=index, accruedSompi=e["accruedSompi"], reservedSompi=row["reservedSompi"] if row else None,
                 candidateBlockUnits=units, oneLeadBlockFits=None if units is None else (usable or units >= UNIT))
     if view.get("firstExecPool") is not None:
-        result.update(firstExecModel=class_id, firstExec=exec_grants.get(class_id), ordinaryAccruedSompi=reward)
+        plan = plans.get(class_id)
+        if plan is not None:
+            require(model["marketExists"] is False and model["effectiveAdmissionYes"] is not False
+                    and model["authorized"] is model["miningAuthorized"] is False,
+                    "first EXEC plan conflicts with an existing opening")
+        result.update(firstExecModel=class_id, firstExec=exec_grants.get(class_id), firstExecPlan=plan,
+                      ordinaryAccruedSompi=reward)
     if pool is not None:
         result.update(firstLeadUsable=usable, ordinaryLeadLowerBoundDaa=earliest)
         if usable:
@@ -252,7 +277,14 @@ def exec_reward_room(identity, room, view, *, class_id=c.CLASS, expected_profile
         ready = grant is not None and grant["budgetReady"]
         result.update(firstExecBudgetReady=ready, selectedExecRewardFits=True if ready else ordinary,
                       requiresSignedQuoteAndServiceChecks=True)
-        if ready:
+        if room["firstExecPlan"] is not None:
+            # Even a fully funded YES can still be awaiting market registration.
+            result.update(firstExecPlan=room["firstExecPlan"], selectedExecRewardFits=False,
+                          firstExecBudgetReady=False)
+            if room["mode"] != "rollPending":
+                result["status"] = ("firstExecPlanned" if view["nowDaa"] < room["firstExecPlan"]["deadlineExclusiveDaa"]
+                                    else "firstExecPlanDeadlineReached")
+        elif ready:
             result["status"] = "firstExecReserved"
     return result
 
