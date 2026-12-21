@@ -12,6 +12,16 @@
 | 正規の初回登録と再開 | 有効な採択を確認できるPREPARED、役務・担保・手数料・資料容量を確認。MOE3 EXECかFastJobで予約。台帳の消費とCLIの firstExecDebit を照合 | 統合候補のCargo、選択台帳の復元、期越え、失効、二重予約、再編、再起動、IBD、4台での照合が必要 |
 | 初回採掘からFinal | 採択・市場開設、予算利用可能、準備、Job受理、推論開始、Claim、G14、反証期間、公開4台のFinalを同じClaimで記録 | 未実証。TB1復旧と役務、独立原資、選出、原期限を維持。前版のビルドや予算の単体試験を公開合格に数えない |
 
+### 2026-12-21 19:19 JST 次回の単体ビルドと既存ジョブ
+
+- 統合先は `audit-1221-authority` の `codex/t12-1221-integration`。固定中のビルド、隔離05と監査用の旧worktreeは変更しない。記録の基点は管理領域 `integration-a0c20b1f46`。
+- `8e077a9a15` と `c615106cf4`。[ノード単体手順](docs/maintenance/testnet12-build-isolation.md)に次の未固定候補から使う比較処理を追加した。短縮IDが奇数桁のとき単体ノードのログとRPCに同じ偶数桁を用いる。Gitの元の短縮値、完全な40桁、配布物のSHA256を区別する。Rust 1.93.0の小規模試験で7桁の短縮値、通常モード復帰、detached、linked、packed refsを確認した。実物と同じ lib・cdylib 宣言の模擬構成で同一ソースは再生成0、空commitはkaspad_libとkaspad、模擬合意コア変更は両方に加えkaspa_consensus_coreとkaspa_consensusを再生成した。比較・計測のPython回帰12件成功。記録は `comparison-05/build-check2/{realistic.log,unittest3.log}`。実Linuxノードでの短縮時間、起動ログとRPC、cdylibの外部利用とリンク費用は未確認。合意型、Cargo.lock、ThinLTO、配布対象は変更していない。
+- `440223ab0f` までの統合は、有償EXEC v4の複数枠をslot順に同じ予算で試算（`19d25f80f4`）、最小GC2の承認票の送信前に候補を照合（`afeb0c123c`）、状態ページの取得中の合意処理交代を検出して公開設定両IDを検査（`1ba1aa336a`、`9cd52ff70e`）、Finalから受賞・決済まで同一の4台・取込世代・設定を照合（`6adabc5547`）。Rust 8ファイルの構文、Python関連30件と退避・VPS・履歴19件は合格。記録は `comparison-05/next-rust.txt`、`fleet-boundary.log`、`relay-440223ab0f/guard-tests.log`。この統合の実Rust回帰と配布は未実施。
+- 公開旧版は旧候補 `4f1af9fe9a` のビルド失敗後に復帰、19:08に4台でDAA 33,555、Blue 133,923が2回一致した。4席の実行物とRPCを結び付け、DAA 33,529（Blue 133,870・133,871）と33,541（133,894・133,895）の親と直後の選択子を記録した。記録は `comparison-05/pin-33529-*/report.json` と `pin-33541-*/report.json`。停止DBとの一致・生涯未使用の証明は未完了。
+- 修正版 `69e835748e` は19:11に4台でDAA 33,556一致、ビルド先の通常停止後、19:13からseat5のkaspad 4並列とnode0のCLI 5並列。両ホストの `t12-parallel-69e835748e`、`/root/t12-build-69e835748e/{release.log,release.metrics,output}`。最初の319秒のcgroup平均は順に3.97・2.44コア、最低空きメモリ18.1・16.7 GiB。19:15に残る2台の選択DAA 33,558、Blue 133,929一致。失敗時も元のサービスへ復帰。再開時は `comparison-04/build-69e835748e/retry3.log`、両方の終了状態・復帰と `after-all.json`、埋め込みcommitとSHA256を確認する。続くnode0の合意回帰・履歴読取は `comparison-04/verify-69e835748e` で予約済み。重複起動しない。
+- 中継の停止DB退避は `comparison-05/relay-440223ab0f/relay_wait.py` と `wait.log`。事前検査合格、待機中。両配布ビルド成功、node0の回帰・履歴読取用実行物の検査、復帰後の4台一致、停止前の役務・設定・実行物照合が条件。停止前の保留は同ディレクトリの STOP。旧版の復帰と4台一致、退避控えと実DBは個別に確認する。
+- Mac `c0a7d8dab1` は34件成功、4件除外、別途選択履歴2件成功。`comparison-04/b274c9d6d6/check.log` は順序付き配賦の回帰ビルド中。選択履歴の再生後に `comparison-05/queue05.py`、`postcheck05.py` が隔離05と引継ぎ検査を順に実行する。役務用 `63a63e777c` の隔離試験と公開Finalは区別する。新規の公開配備・Fence・TB1初回復旧・公開Finalは未実施。
+
 ### 2026-12-21 19:04 JST 役務の引継ぎ・有償EXEC・Final観測の統合
 
 - 統合 `34aaa18715`。3担当を独立worktreeで統合した。変更Rust 8ファイルの構文と差分を確認した。Pythonの役務、Final、4台の観測、配布・注文の関連86件成功。前の553件と範囲が重なる。管理領域 `comparison-05/merged-profile-role.log` と `merged-rust.txt`。進行中の固定ビルドにこの差分は含まれない。Cargoの型検査、回帰、配布・実証は未実施。
