@@ -128,7 +128,7 @@ class RewardWatch:
         self.commands, self.review = commands, review
         self.external_review = external_review
         self.supplied = None
-        self.settled = False
+        self.settled = self.ended_unawarded = False
         self.record = None
         self.base = directory / 'reward-observations'
         self.base.mkdir(mode=0o700)
@@ -264,8 +264,18 @@ class RewardWatch:
             self.total += size
             self.count += 1
             self.last = state
-        self.settled = (not self.truncated and row.get('settledClaims') == 2
-                        and not row.get('additionalClaims') and 'awardReview' in row)
+        # Only a reviewed four-peer reading can finish the settlement
+        # wait. A released reservation is terminal for that job, never a
+        # settlement. Keep observing another job with outstanding custody.
+        pair = row.get('models', {}).get(self.model, [])
+        released = 'unawardedReservationReleased'
+        has_release = any(c['status'] == released for c in pair)
+        reviewed = (not self.truncated and not row.get('additionalClaims') and len(pair) == 2
+                    and isinstance(row.get('awardReview'), dict))
+        self.ended_unawarded = (reviewed and has_release
+                                and all(c['status'] == released or c['settled'] is True for c in pair))
+        self.settled = (reviewed and not has_release and row.get('settledClaims') == 2
+                        and all(c['settled'] is True for c in pair))
 
     def tick(self, *, reviewed_poll=False):
         self._collect()
@@ -277,7 +287,8 @@ class RewardWatch:
             return
         if not (self.outbox / 'miner-series-authority.json').is_file():
             return
-        if self.supplied is not None and (self.settled or self.frontier_reached or time.monotonic_ns() >= self.deadline_ns):
+        if self.supplied is not None and (self.settled or self.ended_unawarded or self.frontier_reached
+                                          or time.monotonic_ns() >= self.deadline_ns):
             return
         # Only poll_pair checks the holder frontier. Keep the original regular
         # schedule and never give an early retry a retry of its own.
@@ -305,7 +316,7 @@ class RewardWatch:
 
     def poll_pair(self, at_frontier):
         self._collect()
-        if self.settled or self.truncated or time.monotonic_ns() >= self.deadline_ns:
+        if self.settled or self.ended_unawarded or self.truncated or time.monotonic_ns() >= self.deadline_ns:
             return False
         if self.pending is not None and self.pending is not self.before_review:
             return True

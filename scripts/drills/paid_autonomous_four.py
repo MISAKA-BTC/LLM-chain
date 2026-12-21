@@ -1218,6 +1218,16 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                     require(lines, 'award worker exited without an outcome')
                     outcome = json.loads(lines[-1])
                     print(json.dumps(outcome), flush=True)
+                    if outcome['outcome'] == 'unawarded_reservation_released':
+                        # selected_replay returns success for this grant only.
+                        # Even a delayed builder can expire without a packet.
+                        require(unsigned(outcome['slot']) == pin['awardJobs'][str(index)]['slot']
+                                and unsigned(outcome['expiresAt']) <= unsigned(outcome['stateDaa']),
+                                'unawarded release differs from slot or selected parent DAA')
+                        unsigned(outcome['released'])
+                        hash64(outcome['claim'])
+                        hash64(outcome['reservation'])
+                        continue
                     if delay is not None and index == delay.index:
                         require(outcome['outcome'] == 'palw_awarded' and delay.delivery.done(),
                                 'target builder did not report an award after a delivered binary frame delay')
@@ -1226,8 +1236,17 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         job = pin['awardJobs'][str(index)]
                         require(unsigned(outcome['slot']) == job['slot'], 'award worker reported another slot')
                         receipts.append(dict(outcome, expectedModel=job['model']))
-            if report is not None and not observed and len({r['claim'] for r in receipts}) < 2:
-                raise ValueError('authorized jobs ended with fewer than two distinct awards')
+            if report is not None and not observed and verifier is None:
+                require(delay is None or delayed_claim is not None,
+                        'delayed builder ended without an award')
+                # Once every builder has exited, a new common tip cannot
+                # supply a missing nomination. Still review any complete
+                # independent models before recording the remaining failures.
+                claims = {}
+                for receipt in pending_receipts(receipts, reviewed):
+                    claims.setdefault(receipt['expectedModel'], set()).add(receipt['claim'])
+                require(any(len(ids) >= 2 for ids in claims.values()),
+                        'authorized jobs ended with fewer than two distinct awards for any remaining model')
             if verifier is not None and verifier.poll() is not None:
                 if verifier.returncode == 0:
                     review_output.seek(0)
