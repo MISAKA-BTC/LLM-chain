@@ -228,3 +228,59 @@ class TrialLocal(TestCase):
             plain, clean = local.launch_settings(self.root, cfg, i, None)
             self.assertFalse(any('heartbeat' in arg for arg in plain))
             self.assertFalse(any(key.startswith(('KASPA_', 'MISAKA_')) for key in clean))
+
+    def test_darwin_exec_raises_only_the_child_stack_and_reports_early_abort(self):
+        import resource
+        from unittest.mock import Mock
+        self.prepare()
+        proc = Mock(pid=123)
+        proc.poll.return_value = proc.wait.return_value = -local.signal.SIGABRT
+        def abort(argv, **kwargs):
+            kwargs['stdout'].write(b"thread 'main' has overflowed its stack\n")
+            return proc
+        with patch('sys.platform', 'darwin'), patch.object(resource, 'getrlimit', return_value=(8192*1024, 65520*1024)), \
+             patch.object(resource, 'setrlimit') as alter, patch.object(local.subprocess, 'Popen', side_effect=abort) as launch:
+            with self.assertRaisesRegex(RuntimeError, 'startup.*node-1.*SIGABRT.*stack overflow.*node-1.log'):
+                local.run(self.root, 60)
+            alter.assert_not_called()
+        launch.assert_called_once()
+        log = local.decode((self.root/'run/node-1.json').read_bytes())
+        self.assertEqual(launch.call_args.args[0], log['stackPrefix'] + log['argv'])
+        self.assertIn('ulimit -S -s 65520 && exec "$@"', log['stackPrefix'])
+        self.assertEqual(log['argv'][0], str(self.build/'bin'/local.NODE))
+        stopped = local.decode((self.root/'stopped.json').read_bytes())
+        self.assertEqual(stopped['exits'], [-local.signal.SIGABRT])
+        self.assertIn('stack overflow', stopped['diagnostics'][0])
+        proc.send_signal.assert_not_called()
+
+    def test_stack_check_does_not_lower_limits_or_open_a_failed_session(self):
+        import resource
+        self.prepare()
+        ceiling = 65520*1024
+        with patch('sys.platform', 'darwin'), patch.object(resource, 'getrlimit') as get, \
+             patch.object(local.subprocess, 'Popen') as launch:
+            get.side_effect = [(ceiling, ceiling), (resource.RLIM_INFINITY, resource.RLIM_INFINITY), (8192, 8192)]
+            self.assertEqual(local.node_stack_prefix(), [])
+            self.assertEqual(local.node_stack_prefix(), [])
+            with self.assertRaisesRegex(RuntimeError, 'stack ceiling'):
+                local.run(self.root, 60)
+            launch.assert_not_called()
+            self.assertFalse((self.root/'run').exists())
+        with patch('sys.platform', 'linux'), patch.object(resource, 'getrlimit') as get:
+            self.assertEqual(local.node_stack_prefix(), [])
+            get.assert_not_called()
+
+    def test_partial_start_does_not_replace_original_exception_on_unclean_shutdown(self):
+        from unittest.mock import Mock
+        self.prepare()
+        proc = Mock(pid=123)
+        proc.poll.return_value = None
+        proc.wait.return_value = 1
+        failure = OSError('could not execute')
+        with patch.object(local.subprocess, 'Popen', side_effect=[proc, failure]):
+            with self.assertRaisesRegex(OSError, 'could not execute') as caught:
+                local.run(self.root, 60)
+        self.assertIs(caught.exception, failure)
+        self.assertIn('node-2 startup failed', failure.__notes__[0])
+        self.assertIn('node-1 PID 123 exit 1', failure.__notes__[1])
+        proc.send_signal.assert_called_once_with(local.signal.SIGINT)
