@@ -1016,6 +1016,22 @@ mod tests {
         assert!(stage(body.clone()).into_local(&migrated, at - 1).is_ok());
         assert!(stage(body.clone()).into_local(&migrated, at).is_err());
         assert!(Enrollment::for_packet(&migrated, at, &packet).is_err());
+        // Closing the committee enrollment lane cannot consume or block
+        // an independent G14 publication at this same boundary.
+        let (terms, group) = g14_group(at + 1);
+        let transactions = group.into_iter().enumerate().map(|(i, mut tx)| {
+            let source = kaspa_consensus_core::tx::TransactionOutpoint::new(terms.claim, i as u32);
+            tx.inputs.push(TransactionInput::new(source, vec![1], 0, 0));
+            tx.finalize();
+            kaspa_rpc_core::RpcTransaction::from(&tx)
+        }).collect();
+        let approval = PaidPacket {
+            genesis: migrated.genesis.hash, pinned_block: parent, source_parent: Hash64::from_u64_word(1),
+            g14_approval: Some(terms), public_final: None, model_admission: None, fresh_commitment: None, transactions,
+        }.into_local(&migrated, at).unwrap();
+        assert!(Enrollment::for_packet(&migrated, at, &approval).unwrap().is_none());
+        assert!(approval.matches_admission(parent, at, Some(terms.marker.as_bytes()), &approval.transactions));
+        assert!(!approval.matches_admission(parent, at + 1, Some(terms.marker.as_bytes()), &approval.transactions));
         let intent = Enrollment::for_packet(&params, activation_daa, &packet).unwrap().unwrap();
         assert!(Enrollment::for_packet(&params, packet.deadline, &packet).is_err());
         assert!(Enrollment::for_packet(&params, activation_daa - 1, &packet).unwrap().is_none());
@@ -1077,21 +1093,26 @@ mod tests {
         assert!(packet(0).into_local(&palw_t12_shipped_params(), 8).is_err());
     }
 
-    #[test]
-    fn g14_packet_binds_the_one_seat_reply_to_its_claim() {
+    fn g14_group(deadline_exclusive: u64) -> (kaspa_consensus_core::palw_tb1::panel_reply_carrier::G14PacketTerms, [Transaction; 2]) {
         use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
             palw_tb1::panel_reply_carrier::{G14PacketTerms, PANEL_REPLY_KEY_BYTES, PANEL_REPLY_SIGNATURE_BYTES, TAG}};
         let job = Moe2AwardReference { claim: Hash64::from_u64_word(5), attempt: [7; 32],
             close: Hash64::from_u64_word(8), slot: 0, reservation: Hash64::from_u64_word(9) };
-        let terms = G14PacketTerms { claim: job.claim, marker: Hash64::from_u64_word(11), deadline_exclusive: 20 };
+        let terms = G14PacketTerms { claim: job.claim, marker: Hash64::from_u64_word(11), deadline_exclusive };
         let mut reply = TAG.to_vec();
         reply.resize(TAG.len() + PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES, 0);
         // Envelope checks only. The selected duty verifies the signature before producing its native marker.
-        let group = [carrier(&reply), carrier(&job.encode())];
+        (terms, [carrier(&reply), carrier(&job.encode())])
+    }
+
+    #[test]
+    fn g14_packet_binds_the_one_seat_reply_to_its_claim() {
+        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::{G14PacketTerms, TAG};
+        let (terms, group) = g14_group(20);
         assert!(terms.check_group(&group).is_ok());
         assert!(terms.check_group(&group[..1]).is_err());
         assert!(G14PacketTerms { claim: Hash64::default(), ..terms }.check_group(&group).is_err());
-        assert!(terms.check_group(&[carrier(TAG), carrier(&job.encode())]).is_err());
+        assert!(terms.check_group(&[carrier(TAG), group[1].clone()]).is_err());
     }
 
     #[test]
