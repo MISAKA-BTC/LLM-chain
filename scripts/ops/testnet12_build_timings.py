@@ -172,7 +172,9 @@ def node_build(args):
                '--release', '--timings', '-p', 'kaspad', '--bin', 'kaspad', '--features', 'kaspad/evm']
     subprocess.run(probe, check=True)
     env = {**os.environ, EXPECTED: args.commit, NODE_MODE: '1'}
-    context = dict(source=str(root), tree=subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip(),
+    context = dict(source=str(root), host_sha256=hashlib.sha256(os.fsencode(os.uname().nodename)).hexdigest(),
+                   consensus_tree=subprocess.check_output(['git', 'rev-parse', 'HEAD:consensus'], text=True).strip(),
+                   tree=subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip(),
                    probe_sha256=hashlib.sha256(args.node_probe.read_bytes()).hexdigest(),
                    cargo_lock=hashlib.sha256(Path('Cargo.lock').read_bytes()).hexdigest(),
                    rustc=subprocess.check_output(['rustc', '-Vv'], text=True).strip(),

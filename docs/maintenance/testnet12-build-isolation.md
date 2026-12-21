@@ -17,7 +17,7 @@ python3 -B scripts/ops/testnet12_build_timings.py \
 
 この入口は `cargo build --offline --locked --release --timings -p kaspad --bin kaspad --features kaspad/evm` にJSON出力を追加する。事前・事後にHEAD、作業ツリー、通常のGit検査実行物の出力を照合する。ビルド対象に別バイナリが混入した場合や、生成物のパス、終了結果、`kaspad --version` の40桁が一致しない場合は採用しない。配布前にJSONの `verified_node.sha256` とコピー先を照合する。試験・配備・署名は別工程。
 
-内部スイッチ `MISAKA_T12_NODE_ONLY` はこの入口のCargo子プロセスに限定する。シェル、Cargo設定、全体ビルドに設定しない。このモードではkaspa-utilsのGit欄が空になり、kaspadのbuild.rsがHEADと期待値を検証する。kaspadのログとRPC用SystemInfoに短縮値、ノードの長形式バージョンに完全な値を渡す。既存RPCのバイト変換は維持する。通常のCLI・Seeder・WASMと複数対象のビルドは従来のutils経路を使う。
+内部スイッチ `MISAKA_T12_NODE_ONLY` はこの入口のCargo子プロセスに限定する。シェル、Cargo設定、全体ビルドに設定しない。このモードではkaspa-utilsのGit欄が空になり、kaspadのbuild.rsがHEADと期待値を検証する。kaspadのログとRPC用SystemInfoに短縮値、ノードの長形式バージョンに完全な値を渡す。Gitの短縮値が奇数桁の場合、完全なIDから次の1桁を足して偶数桁にする。起動ログと getSystemInfo.version の接尾辞、同じ接頭辞をバイト列化した getSystemInfo.gitHash を照合する。完全な40桁は実行ファイルの --version で確認する。通常のCLI・Seeder・WASMと複数対象のビルドは従来のutils経路を使う。
 
 ## 次の実測と判定
 
@@ -33,6 +33,18 @@ python3 -B scripts/ops/testnet12_build_timings.py \
 `artifacts` のfreshと受信時刻、Cargo timings、cgroupのCPU・メモリ・I/Oを対応付ける。専用のLinux cgroup v2では `process_samples` が1秒間隔で最終バイナリのrustcとその配下のリンカを観測する。リンカはrustcの観測と重なる。0回は未観測であり、0秒を示さない。成果物の到着間隔やrustcとリンカの差からThinLTO単独の時間は求められない。releaseのThinLTOや最適化設定は維持する。
 
 `cargo tree --locked --offline -i kaspa-consensus-core -p kaspad --features kaspad/evm -e normal,build` と再生成記録から、変更頻度と影響が大きい依存先を調べる。公開型・シリアライズ・合意条件の変更を伴う分離は互換試験を先に設計する。TIRの `compiler_digest()` はCargo.lock全文に依存するため、ビルド計測だけで依存クレートを増やさない。
+
+## 保存済みの2回分を照合する
+
+同じ環境で取得した直前と今回の単体ビルドのJSONを指定する。比較処理はCargoやノードを起動しない。
+
+```sh
+python3 -B scripts/ops/testnet12_compare_node_builds.py "$PREVIOUS_LOG" "$LOG"
+```
+
+- 2件とも正常終了し、ノードのバージョンとSHA256を記録済みであること。ホスト名のハッシュ、パス、ツールチェーン、依存グラフ、Cargo.lock、検査実行物、並列数、記録したフラグとコマンドが異なる組は比較から外す。古い形式のログや記録不足は再生成を要求せず別集計する。
+- 2件目の区分とGitのcommit・tree・consensus配下のtreeを照合する。同一ソースなら再生成0件と同一SHA256、commitだけの変更ならノード更新と共通3ライブラリの再利用を検査する。合意処理変更では対象クレートとノードの再生成を確認し、実際の変更先を差分と照合する。ドキュメントだけの変更を合意処理変更に分類しない。
+- 実行時間は両方を秒で出力する。キャッシュの温まり方、他ジョブの負荷、CPU制限は別途計測する。比較の差をそのまま短縮効果として扱わない。kaspad_lib の lib と cdylib は同じCargoターゲットであり、単体ビルドでも再生成され得る。外部利用とリンク計測を確認するまで crate-type を維持する。
 
 ## 軽量回帰
 

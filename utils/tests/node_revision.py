@@ -16,13 +16,14 @@ MODE = 'MISAKA_T12_NODE_ONLY'
 def setup(repo):
     repo.mkdir()
     git(repo, 'init', '-q', '-b', 'main')
-    for key, value in [('user.name', 'fixture'), ('user.email', 'fixture@example.invalid'), ('commit.gpgsign', 'false')]:
+    for key, value in [('user.name', 'fixture'), ('user.email', 'fixture@example.invalid'), ('commit.gpgsign', 'false'), ('core.abbrev', '7')]:
         git(repo, 'config', key, value)
-    (repo/'Cargo.toml').write_text('[workspace]\nmembers=["utils","consensus","kaspad"]\nresolver="3"\n')
+    (repo/'Cargo.toml').write_text('[workspace]\nmembers=["utils","consensus/core","consensus","kaspad"]\nresolver="3"\n')
     for name, folder, deps in [
         ('kaspa-utils', 'utils', '[build-dependencies]\nduct="0.13.7"'),
-        ('fixture-consensus', 'consensus', '[dependencies]\nkaspa-utils={path="../utils"}'),
-        ('kaspad', 'kaspad', '[features]\nevm=[]\n[dependencies]\nkaspa-utils={path="../utils"}\nfixture-consensus={path="../consensus"}'),
+        ('kaspa-consensus-core', 'consensus/core', '[dependencies]\nkaspa-utils={path="../../utils"}'),
+        ('kaspa-consensus', 'consensus', '[dependencies]\nkaspa-consensus-core={path="core"}'),
+        ('kaspad', 'kaspad', '[lib]\nname="kaspad_lib"\ncrate-type=["cdylib","lib"]\n[features]\nevm=[]\n[dependencies]\nkaspa-utils={path="../utils"}\nkaspa-consensus={path="../consensus"}'),
     ]:
         (repo/folder/'src').mkdir(parents=True)
         (repo/folder/'Cargo.toml').write_text(f'[package]\nname="{name}"\nversion="1.1.0"\nedition="2024"\n{deps}\n')
@@ -47,10 +48,11 @@ pub mod sysinfo {
     }
 }
 """)
-    (repo/'consensus/src/lib.rs').write_text('pub fn shared() -> Option<&\'static str> { kaspa_utils::git::hash_str() }')
-    (repo/'kaspad/src/main.rs').write_text("""
+    (repo/'consensus/src/lib.rs').write_text('pub use kaspa_consensus_core::shared;')
+    (repo/'consensus/core/src/lib.rs').write_text('pub fn shared() -> Option<&\'static str> { kaspa_utils::git::hash_str() }')
+    (repo/'kaspad/src/lib.rs').write_text("""
 mod revision;
-fn main() {
+pub fn run() {
     use kaspa_utils::hex::FromHex;
     let info=revision::system_info();
     let full=revision::hash_str().unwrap();
@@ -58,11 +60,17 @@ fn main() {
     let short=info.version.strip_prefix("v1.1.0-").unwrap();
     assert!(full.starts_with(short));
     assert_eq!(info.git_short_hash, Vec::from_hex(short).ok());
-    if cfg!(node_revision) { assert_eq!(fixture_consensus::shared(), None); }
-    else { assert_eq!(fixture_consensus::shared(), Some(full)); }
+    if cfg!(node_revision) {
+        assert_eq!(kaspa_consensus::shared(), None);
+        assert!(short.len() >= 8 && short.len() % 2 == 0);
+        assert_eq!(info.git_short_hash.unwrap(), info.git_hash.unwrap()[..short.len()/2]);
+        assert_eq!(revision::with_short_hash("v1.1.0"), info.version);
+    }
+    else { assert_eq!(kaspa_consensus::shared(), Some(full)); }
     println!("kaspad {}", revision::long_version());
 }
 """)
+    (repo/'kaspad/src/main.rs').write_text('fn main() { kaspad_lib::run(); }')
     sp.run(['cargo', 'generate-lockfile', '--offline'], cwd=repo, check=True)
     git(repo, 'add', '.')
     git(repo, 'commit', '-qm', 'baseline')
@@ -83,7 +91,7 @@ def check(repo, env, label, *, stale=None, mode=True, disabled=False):
     assert run.returncode == 0, run.stderr
     artifacts = [json.loads(x) for x in run.stdout.splitlines()]
     rebuilt = {a['target']['name'] for a in artifacts if a['reason']=='compiler-artifact' and not a['fresh']
-               and a['target']['name'] in ('kaspa_utils','fixture_consensus','kaspad')}
+               and a['target']['name'] in ('kaspa_utils','kaspa_consensus_core','kaspa_consensus','kaspad_lib','kaspad')}
     result = sp.check_output([Path(env['CARGO_TARGET_DIR'])/'debug/kaspad', '--version'], text=True).strip()
     assert result == 'kaspad 1.1.0'+(' '+head if mode else ''), result
     print(label, sorted(rebuilt), flush=True)
@@ -93,13 +101,22 @@ def check(repo, env, label, *, stale=None, mode=True, disabled=False):
 def supervised_fixture(repo, env):
     target = Path(env['CARGO_TARGET_DIR'])
     probe, = (target/'debug/build').glob('kaspa-utils-*/build-script-build')
-    for label in ('baseline', 'same-source', 'commit-only'):
+    previous = None
+    for label in ('baseline', 'same-source', 'commit-only', 'consensus-change'):
+        if label == 'consensus-change':
+            with (repo/'consensus/core/src/lib.rs').open('a') as source:
+                source.write('\npub const NEW_INPUT:u8=2;\n')
+            git(repo, 'commit', '-qam', 'consensus core change')
         if label == 'commit-only':
             git(repo, 'commit', '--allow-empty', '-qm', 'new release revision')
         head = git(repo, 'rev-parse', 'HEAD')
         report = target/(label+'.json')
         sp.run([sys.executable, '-B', ROOT/'scripts/ops/testnet12_build_timings.py', '--case', label,
                 '--commit', head, '--node-probe', probe, '--output', report], cwd=repo, env=env, check=True)
+        if previous:
+            sp.run([sys.executable, '-B', ROOT/'scripts/ops/testnet12_compare_node_builds.py',
+                    previous, report], cwd=repo, check=True)
+        previous = report
         row = json.loads(report.read_bytes())
         assert row['verified_node']['version'].endswith(head)
         assert len(row['verified_node']['sha256']) == 64
@@ -107,7 +124,7 @@ def supervised_fixture(repo, env):
         if label == 'same-source':
             assert not rebuilt, rebuilt
         if label == 'commit-only':
-            assert rebuilt == ['kaspad'], rebuilt
+            assert sorted(rebuilt) == ['kaspad', 'kaspad_lib'], rebuilt
 
 
 def main():
@@ -122,11 +139,11 @@ def main():
         assert check(repo, env, 'same-source') == set()
         git(repo, 'commit', '--allow-empty', '-qm', 'new revision')
         check(repo, env, 'old pin', stale=first)
-        assert check(repo, env, 'commit-only') == {'kaspad'}
+        assert check(repo, env, 'commit-only') == {'kaspad_lib', 'kaspad'}
         with (repo/'consensus/src/lib.rs').open('a') as source:
             source.write('\npub const PROBE:u8=1;\n')
         git(repo, 'commit', '-qam', 'consensus change')
-        assert check(repo, env, 'consensus-change') == {'fixture_consensus', 'kaspad'}
+        assert check(repo, env, 'consensus-change') == {'kaspa_consensus', 'kaspad_lib', 'kaspad'}
         supervised_fixture(repo, env)
         check(repo, env, 'disabled', disabled=True)
         git(repo, 'checkout', '-q', '--detach', first)

@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -7,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import testnet12_build_timings as timings
+from testnet12_compare_node_builds import compare
 
 
 def artifact(name, kind, fresh):
@@ -118,6 +120,45 @@ class Timings(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(b'launched', result.stderr)
         self.assertEqual(self.output.read_text(), 'prior')
+
+
+class Comparison(unittest.TestCase):
+    def setUp(self):
+        context = dict(source='/checkout', target='/target', cargo='cargo', rustc='rustc',
+                       tree='a'*40, consensus_tree='b'*40, jobs='4', host_sha256='a'*64,
+                       flags_sha256='b'*64, probe_sha256='c'*64, cargo_lock='d'*64)
+        libraries = ['kaspa_utils', 'kaspa_consensus_core', 'kaspa_consensus', 'kaspad_lib']
+        lines = [artifact(name, 'lib', True) for name in libraries]
+        graph = timings.collect([*lines, artifact('kaspad', 'bin', True)])['artifacts']
+        self.before = dict(case='same-source', context=context, command=['cargo', 'build'], exit_code=0,
+                           cargo_success=True, invalid_lines=0, elapsed_seconds=1, commit='c'*40,
+                           verified_node=dict(version='kaspad 1.1.0 '+'c'*40, sha256='e'*64), artifacts=graph)
+        self.after = deepcopy(self.before)
+        self.after.update(case='commit-only', commit='d'*40,
+                          verified_node=dict(version='kaspad 1.1.0 '+'d'*40, sha256='f'*64))
+        for row in self.after['artifacts'][-2:]:
+            row['fresh'] = False
+
+    def test_only_node_package_rebuilt(self):
+        self.assertEqual(compare(self.before, self.after)['rebuilt'], ['kaspad_lib', 'kaspad'])
+
+    def test_reject_mixed_conditions_or_rebuilt_shared_dependencies(self):
+        for key, value in [('tree', 'f'*40), ('host_sha256', 'b'*64), ('jobs', '2'), ('target', '/other')]:
+            current = deepcopy(self.after)
+            current['context'][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                compare(self.before, current)
+        for i in range(3):
+            current = deepcopy(self.after)
+            current['artifacts'][i]['fresh'] = False
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                compare(self.before, current)
+
+    def test_reject_incomplete_or_mislabeled_report(self):
+        for change in [dict(case='consensus-change'), dict(case='same-source'), dict(exit_code=1),
+                       dict(verified_node=self.before['verified_node']), dict(artifacts=self.after['artifacts'][1:])]:
+            with self.assertRaises(ValueError):
+                compare(self.before, {**self.after, **change})
 
 
 if __name__ == '__main__':

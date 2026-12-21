@@ -43,6 +43,9 @@ fn main() {
     let short = git(root, &["rev-parse", "--short", &full]);
     assert!(full.len() == 40 && full.bytes().all(|b| b.is_ascii_hexdigit()) && !short.is_empty() && full.starts_with(&short));
     assert_eq!(env::var("RUSTY_KASPA_EXPECTED_COMMIT").as_deref(), Ok(full.as_str()), "expected Git commit differs from HEAD");
+    // RPC carries the same prefix as whole bytes. Extend Git's unique
+    // abbreviation by one nibble if needed, never truncate it.
+    let short = &full[..short.len().next_multiple_of(2)];
     println!("cargo::rustc-cfg=node_revision");
     println!("cargo::rustc-env=MISAKA_NODE_FULL={full}");
     println!("cargo::rustc-env=MISAKA_NODE_SHORT={short}");
