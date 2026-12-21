@@ -175,7 +175,7 @@ class ProgressTests(unittest.TestCase):
         self.pending_tx = transaction()
         self.txid = self.pending_tx['verboseData']['transactionId']
         for peer in self.peers:
-            peer.pool = [dict(isOrphan=False, transaction=deepcopy(self.pending_tx))]
+            peer.pool = [dict(fee=1, is_orphan=False, transaction=deepcopy(self.pending_tx))]
 
     def carry(self, steps=1, **options):
         with ExitStack() as stack:
@@ -224,16 +224,31 @@ class ProgressTests(unittest.TestCase):
             self.carry()
         self.assertEqual(self.stamp, stamp)
 
+    def test_native_pool_entry_requires_explicit_snake_case_false(self):
+        self.submitted()
+        for i in (0, 3):
+            entry = self.peers[i].pool[0]
+            self.assertEqual(set(entry), {'fee', 'is_orphan', 'transaction'})
+            entry.pop('is_orphan')
+            for flags in ({}, {'isOrphan': False}, {'is_orphan': 0}, {'is_orphan': True},
+                          {'is_orphan': False, 'isOrphan': True}):
+                with self.subTest(peer=i, flags=flags), self.assertRaisesRegex(ValueError, 'orphan'):
+                    self.peers[i].pool[0] = {**entry, **flags}
+                    self.carry()
+            self.peers[i].pool[0] = {**entry, 'is_orphan': False}
+        self.assertFalse(list(self.directory.glob('carry-*.json')))
+        self.assertEqual(self.carry()['state'], 'IncludedAcceptanceUnconfirmed')
+
     def test_conflict_or_orphan_before_permit(self):
         self.submitted()
-        self.peers[2].pool.append(dict(isOrphan=True, transaction=transaction(sequence=7)))
+        self.peers[2].pool.append(dict(fee=1, is_orphan=True, transaction=transaction(sequence=7)))
         with self.assertRaisesRegex(ValueError, 'conflicting pool'):
             self.carry()
         self.peers[2].pool.clear()
         self.peers[3].pool[0]['transaction'] = transaction(witness='0000')
         with self.assertRaisesRegex(ValueError, 'signed transaction'):
             self.carry()
-        self.peers[0].pool[0]['isOrphan'] = True
+        self.peers[0].pool[0]['is_orphan'] = True
         with self.assertRaisesRegex(ValueError, 'non-orphan'):
             self.carry()
         self.peers[0].pool.clear()
@@ -258,7 +273,7 @@ class ProgressTests(unittest.TestCase):
         self.pending_tx = transaction(sequence=6)
         self.txid = self.pending_tx['verboseData']['transactionId']
         for peer in self.peers:
-            peer.pool = [dict(isOrphan=False, transaction=deepcopy(self.pending_tx))]
+            peer.pool = [dict(fee=1, is_orphan=False, transaction=deepcopy(self.pending_tx))]
         with self.assertRaisesRegex(ValueError, 'selected parent already contains'):
             self.carry()
         (self.directory/f'carry-{self.sink}.json').touch()
