@@ -36,6 +36,32 @@ class Stage(unittest.TestCase):
         self.report = dict(base, auction=dict(contract="listing-clob-v1", period=None, orders=self.orders,
                            elapsedMs=111+40*SPAN, rules=dict(lotAtoms="1")))
 
+    def test_committed_book_and_listing_share_one_fee_contract(self):
+        def audit():
+            check_stage(h(1), list(self.orders), self.report, self.quote, self.positions)
+        snap = self.report["auction"]
+        audit()  # historical capture without either field
+        snap["burnOnly"] = False
+        with self.assertRaisesRegex(ValueError, "fee schedule"):
+            audit()
+        self.market["burnOnly"] = False
+        audit()
+        del snap["burnOnly"]
+        with self.assertRaisesRegex(ValueError, "fee schedule"):
+            audit()
+        for book, listing in [(False, True), (True, False), (0, False), (False, 0), (None, None)]:
+            snap["burnOnly"], self.market["burnOnly"] = book, listing
+            with self.assertRaisesRegex(ValueError, "fee schedule"):
+                audit()
+        snap["burnOnly"] = self.market["burnOnly"] = True
+        with self.assertRaisesRegex(ValueError, "trading fees"):
+            audit()  # matching flags cannot authorize a legacy creator payout
+        self.orders[h(10)].update(grossSompi=9500, burnSompi=475, creatorSompi=0)
+        self.orders[h(11)]["creatorSompi"] = 0
+        for row in self.orders.values():
+            row["fills"][0].update(sellerNetSompi=9025, burnSompi=975, creatorSompi=0)
+        audit()
+
     def test_selected_market_must_match_the_committing_child(self):
         view = {key: self.quote[key] for key in ("selected", "root", "paramsId", "daa")}
         view["market"] = self.market
@@ -264,6 +290,9 @@ class Stage(unittest.TestCase):
                          dict(data=dict(receipt, root=h(44))), dict(quote=dict(self.quote, daa=111))):
             with self.assertRaises(ValueError):
                 replay(0, **scenario)
+        for peer in (None, True, 3, [], "", "  ", "new-0 "):
+            with self.subTest(peer=peer), self.assertRaisesRegex(ValueError, "distinct peer IDs"):
+                replay_result(restored[:3]+[dict(restored[3], peer=peer)], args)
         for fourth in [restored[0], replay(3, data=dict(receipt, sha256="1"*64))]:
             with self.assertRaises(ValueError):
                 replay_result(restored[:3]+[fourth], args)

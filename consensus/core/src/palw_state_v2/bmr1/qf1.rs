@@ -1058,7 +1058,8 @@ pub(in crate::palw_state_v2) fn finish_distribution(b: &mut TransitionBuilder<'_
     let Some(mut receipt) = read::<RecoveryReceipt>(&b.state, key.clone())? else {
         return producer_award::finish(b, offence, amount, payee);
     };
-    if amount == 0 || receipt.finder_reserve != amount || receipt.awarded != 0 || receipt.terminal_burn != 0
+    if b.state.reward_pending(&offence).is_some() || receipt.finder_output.is_some()
+        || amount == 0 || receipt.finder_reserve != amount || receipt.awarded != 0 || receipt.terminal_burn != 0
         || receipt.initial_burn.checked_add(amount) != Some(receipt.principal_debit)
     { return Err(INVALID); }
     update_totals(b, |s| {
@@ -1108,6 +1109,9 @@ fn admit_finder(b: &mut TransitionBuilder<'_>, claim: Hash64, evidence: Hash64, 
 fn pay_finder(b: &mut TransitionBuilder<'_>, now: u64, offence: Hash64, winner: PalwRewardWinnerV1, amount: u64)
     -> Result<(), PalwStateV2Error> {
     use crate::palw_settlement_once_v1::{PalwSettlementConsumerV1, PalwSettlementDebitV1, PalwSettlementLegV1, PalwSettlementObligationV1};
+    if b.state.reward_pending(&offence).is_some() || b.state.reporter_reward(&offence).is_some()
+        || b.state.pending_payout(&crate::palw_vesting_v1::palw_reporter_payout_key_v1(&offence)).is_some()
+    { return Err(INVALID); }
     b.bind_native_reporter_v1(now, offence, winner, amount, now)?;
     let once = b.settle_once_liable_v1(now, PalwSettlementObligationV1::of(PalwSettlementLegV1::ReporterAward, offence.as_bytes()),
         PalwSettlementConsumerV1::ReporterReveal, amount, PalwSettlementDebitV1::Held { amount },
@@ -1463,11 +1467,34 @@ mod suspension_tests {
             assert_eq!((bond.collateral, bond.slashed), (100_000 - c.cap, c.cap));
             assert_eq!(b.state.bmr1_lot(c.bond, c.index).unwrap().remaining, 0);
             let offence = offence_id(claim, role, c);
+            let payout = PalwPayoutV2 { payload: id(40), amount: receipt.finder_reserve };
+            let queue = crate::palw_vesting_v1::palw_reporter_payout_key_v1(&offence);
+            let mut inconsistent = b.state.clone();
+            inconsistent.reporter_rewards.insert(offence, payout);
+            assert!(accounting::audit(&inconsistent, rule).is_err());
+            assert!(finish_distribution(&mut b, offence, payout.amount, None).is_err());
             b.write_reward_pending(offence, None).unwrap();
+            let mut paid = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+            paid.write_reporter_reward(offence, Some(payout)).unwrap();
+            finish_distribution(&mut paid, offence, payout.amount, Some(payout.payload)).unwrap();
+            accounting::audit(&paid.state, rule).unwrap();
+            paid.state.pending_payouts.insert(queue, payout);
+            assert!(accounting::audit(&paid.state, rule).is_err());
+            paid.state.reporter_rewards.remove(&offence);
+            accounting::audit(&paid.state, rule).unwrap();
+            paid.state.pending_payouts.insert(queue, PalwPayoutV2 { amount: payout.amount + 1, ..payout });
+            assert!(accounting::audit(&paid.state, rule).is_err());
+            paid.state.pending_payouts.insert(queue, PalwPayoutV2 { payload: id(41), ..payout });
+            assert!(accounting::audit(&paid.state, rule).is_err());
+            paid.state.pending_payouts.remove(&queue);
+            accounting::audit(&paid.state, rule).unwrap();
             assert!(accounting::audit(&b.state, rule).is_err());
             finish_distribution(&mut b, offence, receipt.finder_reserve, None).unwrap();
             assert!(finish_distribution(&mut b, offence, receipt.finder_reserve, None).is_err());
             accounting::audit(&b.state, rule).unwrap();
+            let mut burned = b.state.clone();
+            burned.pending_payouts.insert(queue, payout);
+            assert!(accounting::audit(&burned, rule).is_err());
         }
         assert_eq!(b.state.bmr1_supply_totals().unwrap().court_burn, 200);
     }

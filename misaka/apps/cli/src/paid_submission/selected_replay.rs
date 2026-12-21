@@ -127,8 +127,8 @@ fn revisit_after_pin(waiting: bool, pending: impl FnOnce() -> Result<bool, CliEr
     Ok(waiting && !pending()?)
 }
 
-// The transport has exhausted its own short retries. Reopen the complete
-// selected review, never the send alone. A moving tip always takes priority.
+// G14 and Final both reconcile a signed group through the selected
+// receipt. Reopen the complete review, never the send alone.
 #[derive(Default)]
 struct SignedRetry {
     tip: Option<Hash64>,
@@ -137,7 +137,14 @@ struct SignedRetry {
 }
 
 impl SignedRetry {
-    fn schedule(&mut self, tip: Hash64, code: i32, now: std::time::Instant) -> bool {
+    fn await_selected(&mut self, tip: Hash64, code: i32, now: std::time::Instant) -> bool {
+        // A consensus duplicate can precede a committed receipt. Pending
+        // Court review has the same disposition. Only a new tip can resolve
+        // either case, even if a previous transport retry was scheduled.
+        if code == crate::exit::NOT_READY {
+            self.due = None;
+            return true;
+        }
         if !matches!(code, crate::exit::PAID_SUBMISSION_UNCONFIRMED | crate::exit::CONNECTION) {
             return false;
         }
@@ -445,7 +452,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                     continue;
                 }
                 if let Err(e) = submit_selected_claim(ctx, stage, tip, view.parent).await {
-                    if retry.schedule(tip, e.code, std::time::Instant::now()) {
+                    if retry.await_selected(tip, e.code, std::time::Instant::now()) {
                         eprintln!("G14 awaiting selected reconciliation: {}", e.msg);
                         continue;
                     }
@@ -615,12 +622,7 @@ async fn follow_final(
         return Err(error("signed Final reservation expired"));
     }
     if let Err(e) = submit_selected_claim(ctx, stage, head.hash, view.parent).await {
-        if e.code == crate::exit::NOT_READY {
-            // Pending Court review or a consensus duplicate. Reopen only
-            // on a new selected tip, never by resending on this same tip.
-            return Ok(false);
-        }
-        if retry.schedule(head.hash, e.code, std::time::Instant::now()) {
+        if retry.await_selected(head.hash, e.code, std::time::Instant::now()) {
             eprintln!("Final awaiting selected reconciliation: {}", e.msg);
             return Ok(false);
         }
@@ -665,23 +667,36 @@ mod short_close_tests {
     }
 
     #[test]
+    fn g14_and_final_consensus_duplicates_wait_for_a_new_tip_without_resending() {
+        let mut retry = SignedRetry::default();
+        let now = std::time::Instant::now();
+        let tip = Hash64::from_u64_word(1);
+        assert!(retry.await_selected(tip, crate::exit::PAID_SUBMISSION_UNCONFIRMED, now));
+        assert!(retry.await_selected(tip, crate::exit::NOT_READY, now));
+        assert!(!retry.take_due(tip, now + Duration::from_secs(60)));
+        assert!(!retry.await_selected(tip, crate::exit::PAID_WINDOW_EXPIRED, now));
+        assert!(!retry.await_selected(tip, crate::exit::GENERIC, now));
+    }
+
+    #[test]
     fn signed_reconciliation_is_bounded_and_requires_transport_uncertainty() {
         let mut retry = SignedRetry::default();
         let now = std::time::Instant::now();
         let tip = Hash64::from_u64_word(1);
         let other = Hash64::from_u64_word(2);
-        assert!(!retry.schedule(tip, crate::exit::NOT_READY, now));
+        assert!(retry.await_selected(tip, crate::exit::NOT_READY, now));
+        assert!(!retry.take_due(tip, now + Duration::from_secs(60)));
         for seconds in [2, 5, 15] {
             let due = now + Duration::from_secs(seconds);
-            assert!(retry.schedule(tip, crate::exit::PAID_SUBMISSION_UNCONFIRMED, now));
+            assert!(retry.await_selected(tip, crate::exit::PAID_SUBMISSION_UNCONFIRMED, now));
             assert!(!retry.take_due(other, due));
             assert!(!retry.take_due(tip, now));
             assert!(retry.take_due(tip, due));
             assert!(!retry.take_due(tip, due));
         }
-        assert!(retry.schedule(tip, crate::exit::CONNECTION, now));
+        assert!(retry.await_selected(tip, crate::exit::CONNECTION, now));
         assert!(!retry.take_due(tip, now + Duration::from_secs(60)));
-        assert!(retry.schedule(other, crate::exit::CONNECTION, now));
+        assert!(retry.await_selected(other, crate::exit::CONNECTION, now));
         assert!(retry.take_due(other, now + Duration::from_secs(2)));
     }
 

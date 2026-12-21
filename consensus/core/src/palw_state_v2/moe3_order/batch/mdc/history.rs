@@ -3,6 +3,7 @@
 //! digest are journalled. The immutable opening must also ship to pruned readers.
 use super::*;
 mod debt;
+pub mod input;
 pub(super) mod replay;
 use crate::palw_model_market_v1::moe3::mdc24::{
     WINDOW,
@@ -158,6 +159,58 @@ impl Book {
         }
         Ok(())
     }
+    // The native award paths exclude one another even for legacy claims
+    // without GC2 Original rows. Recheck that exclusion at the cut and on
+    // import, after the original one-use budget rows may have retired.
+    fn check_moe2(&self, s: &PalwChainStateV2) -> Checked<()> {
+        let r = route(s)?;
+        for (claim, receipt) in &s.private_moe2_exec_settlements {
+            let (src, amount) = if receipt.position.point.daa_score < self.profile.activation_daa {
+                *self.prior_issues.get(claim).ok_or(BAD)?
+            } else {
+                let prior = self.prior.get(claim).ok_or(BAD)?;
+                if !r.aux_row::<Paid>(TABLE, &index(PAID, *claim)).is_some_and(|(_, id, old, _)| old && id == *claim) {
+                    return Err(BAD);
+                }
+                (prior.source, prior.amount)
+            };
+            if receipt.reservation != src.ticket
+                || receipt.total_reward() != Some(amount)
+                || s.private_moe2_work_claim(&src.work) != Some(claim)
+                || r.aux.contains_key(&(TABLE, row(b'r', claim.as_byte_slice())))
+                || s.moe3_work_consumed(src.work)
+                || s.moe3_consumed_slot(src.ticket)?.is_some()
+            {
+                return Err(BAD);
+            }
+        }
+        if s.private_moe2_attempt_uses.keys().any(|attempt| s.moe3_attempt_consumed(attempt)) {
+            return Err(BAD);
+        }
+        // A journal entry without a native payment must not release a debt.
+        for (key, raw) in rows(r, PAID) {
+            let (_, claim, moe2, _): Paid = borsh::from_slice(raw).map_err(|_| BAD)?;
+            if moe2
+                && (key != claim.as_byte_slice()
+                    || s.private_moe2_exec_settlement(&claim).is_none_or(|r| r.position.point.daa_score < self.profile.activation_daa))
+            {
+                return Err(BAD);
+            }
+        }
+        Ok(())
+    }
+    // The offline audit and the activation fold check the same retained
+    // awards. Older source times and omitted ordinary subsidies cannot be
+    // recovered from a single state and still require selected replay.
+    fn check_native_parent(&self, parent: &PalwChainStateV2) -> Checked<()> {
+        let r = route(parent)?;
+        for (key, raw) in rows(r, b"MOE3r") {
+            let claim = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
+            let receipt: AwardReceipt = borsh::from_slice(raw).map_err(|_| BAD)?;
+            self.check_previous(r, claim, &receipt)?;
+        }
+        self.check_moe2(parent)
+    }
     fn anchor(&self) -> Anchor {
         (self.digest, self.parent, self.parent_root)
     }
@@ -262,6 +315,13 @@ pub(super) fn scan<R: io::Read>(key: &[u8], f: &mut NativeWireReaderV1<R>) -> Op
     }
 }
 
+fn check_pre_cut(r: &PalwKernelRouteStateV1) -> Checked<()> {
+    if r.aux.contains_key(&(TABLE, CLOCK.to_vec())) || rows(r, b"MOE3/mdc24/").next().is_some() {
+        return Err(BAD);
+    }
+    Ok(())
+}
+
 pub(in crate::palw_state_v2) fn begin(
     b: &mut TransitionBuilder<'_>,
     parent: &PalwChainStateV2,
@@ -287,28 +347,11 @@ pub(in crate::palw_state_v2) fn begin(
         book.checked_clock(r)?;
         return Ok(());
     }
-    if r.aux.contains_key(&(TABLE, CLOCK.to_vec())) || rows(r, b"MOE3/mdc24/").next().is_some() {
-        return Err(BAD);
-    }
+    check_pre_cut(r)?;
     let time = b.extras.exec_carrier.as_ref().and_then(|c| c.as_ref().ok()).ok_or(BAD)?.inclusion_window().rate_clock_ms;
     let root = b.native_reservation.state_root_v2(parent).map_err(PalwStateV2Error::NativeResource)?;
     book.check_anchor(prev.block, root, p, time)?;
-    // In addition to checking the externally pinned prefix, require coverage
-    // of every permanent native award still present at the selected cut.
-    for (key, raw) in rows(r, b"MOE3r") {
-        let claim = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
-        let receipt: AwardReceipt = borsh::from_slice(raw).map_err(|_| BAD)?;
-        book.check_previous(r, claim, &receipt)?;
-    }
-    for (claim, receipt) in &parent.private_moe2_exec_settlements {
-        let (src, amount) = book.prior_issues.get(claim).ok_or(BAD)?;
-        if src.ticket != receipt.reservation
-            || Some(*amount) != receipt.total_reward()
-            || parent.private_moe2_work_claim(&src.work) != Some(claim)
-        {
-            return Err(BAD);
-        }
-    }
+    book.check_native_parent(parent)?;
     b.write_kernel_row_encoded_v1(TABLE, CUT, Some(&book.anchor()))
 }
 
@@ -430,36 +473,7 @@ pub(in crate::palw_state_v2) fn validate_state(s: &PalwChainStateV2) -> Checked<
     if !after {
         return Ok(());
     }
-    for (key, raw) in rows(r, PAID) {
-        let (_, claim, moe2, _): Paid = borsh::from_slice(raw).map_err(|_| BAD)?;
-        if !moe2 {
-            continue;
-        }
-        let prior = book.prior.get(&Hash64::from_bytes(key.try_into().map_err(|_| BAD)?)).ok_or(BAD)?;
-        let receipt = s.private_moe2_exec_settlements.get(&claim).ok_or(BAD)?;
-        if receipt.reservation != prior.source.ticket
-            || receipt.total_reward() != Some(prior.amount)
-            || s.private_moe2_work_uses.get(&prior.source.work) != Some(&claim)
-        {
-            return Err(BAD);
-        }
-    }
-    for (claim, receipt) in &s.private_moe2_exec_settlements {
-        if receipt.position.point.daa_score >= book.profile.activation_daa {
-            if !r.aux_row::<Paid>(TABLE, &index(PAID, *claim)).is_some_and(|(_, id, old, _)| old && id == *claim) {
-                return Err(BAD);
-            }
-        } else {
-            let (src, amount) = book.prior_issues.get(claim).ok_or(BAD)?;
-            if src.ticket != receipt.reservation
-                || Some(*amount) != receipt.total_reward()
-                || s.private_moe2_work_claim(&src.work) != Some(claim)
-            {
-                return Err(BAD);
-            }
-        }
-    }
-    Ok(())
+    book.check_moe2(s)
 }
 
 // Used by the candidate processor after authenticated coinbase validation.

@@ -204,6 +204,24 @@ def archive_pin(origin):
                                      "utxoCommitment", "parentStateRoot")}, vestingStateRoot=origin["vestingRoot"])
 
 
+def native_scope_result(origin, report):
+    """Sizing only. Script class does not establish whether an outpoint is locked."""
+    pin = archive_pin(origin)
+    fields = ("genesis", "params", "schedule", "block", "daa", "blue", "vestingStateRoot", "utxoCommitment")
+    counts = ("nativeCount", "otherCount")
+    amounts = ("nativeSompi", "otherSompi")
+    migration._keys(report, (*fields, *counts, *amounts, "scope", "activationAllowed"), "wrong native scope output")
+    gate.require(report["scope"] == "precut_native_utxo_measurement_only" and report["activationAllowed"] is False
+                 and all(encoded(report[k]) == encoded(pin[k]) for k in fields), "wrong native scope pin or purpose")
+    for count_key, amount_key in zip(counts, amounts):
+        migration._quantity(report[amount_key], "invalid native scope amount")
+        count = report[count_key]
+        gate.require(gate.uint(count) and int(report[amount_key]) <= count * (2**64 - 1),
+                     "invalid native scope count or amount")
+    return dict(scope=report["scope"], rightsVerified=False, migrationChecked=False,
+                **{k: report[k] for k in (*counts, *amounts, "utxoCommitment")})
+
+
 def archive_result(origin, report):
     pin = archive_pin(origin)
     fields = ("genesis", "params", "schedule", "block", "daa", "blue", "vestingStateRoot")
@@ -714,6 +732,7 @@ def main():
     mode.add_argument("--market", type=Path)
     mode.add_argument("--archive-pin", action="store_true")
     mode.add_argument("--archive-report", type=Path)
+    mode.add_argument("--native-scope-report", type=Path, help="check a t12-market-close --native-scope measurement at the same pin")
     args = parser.parse_args()
     result = dict(activationAllowed=False, signaturesVerified=False, ledgerWrites=False,
                   independentInventoryCompared=False, independentMarketHistoryCompared=False,
@@ -796,6 +815,12 @@ def main():
         elif args.gaps:
             packet, _ = load(args.gaps)
             result.update(gaps(origin, packet))
+        elif args.native_scope_report:
+            report, digest = load(args.native_scope_report)
+            result.update(native_scope_result(origin, report), nativeScopeSha256=digest,
+                          captureSha256=origin["captureSha256"], block=origin["checkpoint"]["block"],
+                          child=origin["postInventory"]["child"], postCaptureSha256=origin["postInventory"]["captureSha256"],
+                          postExportSha256=origin["postInventory"]["exportSha256"])
         elif args.archive_report:
             report, digest = load(args.archive_report)
             result.update(archive_result(origin, report), archiveReportSha256=digest,

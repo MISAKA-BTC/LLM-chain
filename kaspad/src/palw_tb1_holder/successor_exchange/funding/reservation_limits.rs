@@ -112,21 +112,54 @@ impl Policy {
         format!("tb1-source-v1-{}-{}", self.id, self.reservations.len())
     }
 
+    fn pending_pin(&self, root: &Path) -> io::Result<Option<(Hash64, TransactionOutpoint, u64)>> {
+        bounded_packet(&root.join(self.next_pin()), 256)?
+            .map(|raw| borsh::from_slice(&raw).map_err(|_| invalid("SigningStateUncertain: invalid TB1 source pin")))
+            .transpose()
+    }
+
+    // A pending pin can survive a crash between owner and payer. A payer
+    // intent or signed packet could only be written AFTER the missing row.
+    pub(super) fn check_pending_pin(&self, root: &Path) -> io::Result<()> {
+        if !self.has_continuation() {
+            return Ok(());
+        }
+        let next = self.reservations.len();
+        if bounded_packet(&root.join(format!("tb1-source-v1-{}-{}", self.id, next + 1)), 256)?.is_some() {
+            return Err(invalid("SigningStateUncertain: TB1 source pin beyond the reservation tail"));
+        }
+        let Some((action, point, amount)) = self.pending_pin(root)? else { return Ok(()) };
+        if next >= self.terms.maximum_actions as usize || action == Hash64::default() || amount == 0
+            || self.has_reservation(action) || self.reservations.values().any(|row| row.sources.contains(&point))
+            || (!self.terms.authorized_sources.contains(&point) && !self.change.contains(point))
+        {
+            return Err(invalid("SigningStateUncertain: pending TB1 source differs from its original scope"));
+        }
+        for name in [
+            format!("funded-action-{action}.intent"), format!("funded-action-{action}.signed"),
+            format!("resident-duty-key-funded-{action}.borsh"), format!("resident-role-funded-{action}.borsh"),
+        ] {
+            match root.join(name).symlink_metadata() {
+                Ok(_) => return Err(invalid("SigningStateUncertain: TB1 payer record lost its reservation")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::palw_tb1_holder) fn role_sources(
         &self,
         root: &Path,
         action: Hash64,
         purpose: FeeUse,
     ) -> io::Result<Option<HashSet<TransactionOutpoint>>> {
-        if !self.has_continuation() {
-            return Ok(None);
-        }
-        let pin = if !self.has_reservation(action) {
-            bounded_packet(&root.join(self.next_pin()), 256)?
-                .map(|raw| borsh::from_slice::<(Hash64, TransactionOutpoint, u64)>(&raw))
-                .transpose()?
-        } else {
+        let Some(grant) = &self.continuation else { return Ok(None) };
+        let pin = if let Some(prior) = self.reservations.get(&action) {
+            grant.recheck(prior)?;
             None
+        } else {
+            self.pending_pin(root)?
         };
         if pin.is_some_and(|(id, _, _)| id != action) {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "TB1 payer input pinned before owner signature"));
@@ -144,6 +177,51 @@ impl Policy {
             }
         }
         Ok(Some(eligible))
+    }
+
+    // The ordinary selector stops at the first affordable UTXO. Apply the
+    // continuation limits before that choice too, or one oversized input
+    // can hide a smaller usable one on every pass. A retry stays pinned.
+    pub(in crate::palw_tb1_holder) fn available_role_sources(
+        &self, root: &Path, native: &dyn ConsensusApi, action: Hash64, purpose: FeeUse,
+    ) -> io::Result<Option<HashSet<TransactionOutpoint>>> {
+        let Some(mut eligible) = self.role_sources(root, action, purpose)? else { return Ok(None) };
+        if self.has_reservation(action) || eligible.is_empty() {
+            return Ok(Some(eligible));
+        }
+        let selected = self.selected_payments(native)?;
+        let mut exposure = Exposure::default();
+        for prior in self.reservations.values() {
+            exposure.add(prior, selected.contains(&prior.action))?;
+        }
+        let mut blocked = None;
+        eligible.retain(|point| {
+            let Some(entry) = native.get_virtual_utxo_entry(*point) else { return false };
+            if let Err(reason) = self.check_role_room(&exposure, purpose, entry.amount) {
+                blocked = Some(reason);
+                return false;
+            }
+            true
+        });
+        if eligible.is_empty() && let Some(reason) = blocked {
+            return Err(reason);
+        }
+        Ok(Some(eligible))
+    }
+
+    fn check_role_room(&self, exposure: &Exposure, purpose: FeeUse, amount: u64) -> io::Result<()> {
+        let terms = &self.continuation.as_ref().ok_or_else(|| invalid("missing TB1 continuation"))?.terms;
+        exposure.admit(
+            purpose, amount, terms.maximum_pending_actions, terms.maximum_pending_input_sompi, terms.protected_input_sompi,
+        )?;
+        if purpose != FeeUse::Successor
+            && (self.reservations.len() + 1 >= self.terms.maximum_actions as usize
+                || self.reserved_input.checked_add(amount)
+                    .is_none_or(|v| v > self.terms.maximum_reserved_input_sompi.saturating_sub(terms.protected_input_sompi)))
+        {
+            return Err(invalid("FundingAuthorityExhausted: TB1 successor lifetime capacity protected"));
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -164,6 +242,7 @@ impl Policy {
             return Err(invalid("TB1 payer source changed its signed lane"));
         }
         if let Some(prior) = self.reservations.get(&action) {
+            grant.recheck(prior)?;
             return if prior.sources == [point] && prior.input_sompi == amount {
                 Ok(())
             } else {
@@ -207,23 +286,7 @@ impl Policy {
         let mut snapshot = tempfile::NamedTempFile::new_in(root)?;
         serde_json::to_writer(snapshot.as_file_mut(), &observation)?;
         snapshot.persist(path).map_err(|e| e.error)?;
-        let terms = &grant.terms;
-        exposure.admit(
-            purpose,
-            amount,
-            terms.maximum_pending_actions,
-            terms.maximum_pending_input_sompi,
-            terms.protected_input_sompi,
-        )?;
-        if purpose != FeeUse::Successor
-            && (self.reservations.len() + 1 >= self.terms.maximum_actions as usize
-                || self
-                    .reserved_input
-                    .checked_add(amount)
-                    .is_none_or(|v| v > self.terms.maximum_reserved_input_sompi.saturating_sub(terms.protected_input_sompi)))
-        {
-            return Err(invalid("FundingAuthorityExhausted: TB1 successor lifetime capacity protected"));
-        }
+        self.check_role_room(&exposure, purpose, amount)?;
         if native.palw_producer_read_generation_v1() != Some(before) || native.get_virtual_daa_score() != daa {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -252,6 +315,9 @@ impl Policy {
             .values()
             .find(|r| r.sources == [input.previous_outpoint])
             .ok_or_else(|| invalid("SigningStateUncertain: missing TB1 payer reservation"))?;
+        if let Some(grant) = &self.continuation {
+            grant.recheck(r)?;
+        }
         super::super::action_journal::require_original(root, r.action, r.binding, tx)
     }
 }

@@ -69,7 +69,7 @@ holder は bond（0〜7）、p2pId、configSha256、storageLimitBytes、virtualD
 
 - parent と continuation は署名済みの autonomous-operation-policy-v1.json と tb1-continuation-v1.json。inspected は duty-keys、operation-policy、common-fees ごとのネイティブ inspect 結果。verify.json の authorities と比較する。役務・親の両方の期間、最大拘束、手数料、証拠保持期限を使う。
 - split はセットアップと同じ transaction、reads 等。initialCoins と selectedUtxos は分割受理時と最終時点の getUtxosByAddresses の entries。単一の通常入力、同一支払元への釣銭1件、確定釣銭の再利用を対象とする。
-- reservations は記録順。rawHex は autonomous-reservation のBorsh、childHex は tb1-child のBorsh、changeHex は対応する釣銭候補のBorsh。assignment、txid を付ける。before があれば tb1-exposure-before-input-v1.json 本体も照合する。これは上書きされるため都度退避する。選択未受理のまま残った署名の解放可否はこの検査器では判定できず、未完として扱う。
+- reservations は記録順。rawHex は autonomous-reservation のBorsh、childHex は tb1-child のBorsh、sourcePinHex は同じ予約番号の tb1-source-v1-{policy}-{index} のBorsh（action、入力、金額の順。欠落した旧記録は未完扱い）、changeHex は対応する釣銭候補のBorsh。assignment、txid を付ける。before があれば tb1-exposure-before-input-v1.json 本体も照合する。これは上書きされるため都度退避する。選択未受理のまま残った署名の解放可否はこの検査器では判定できず、未完として扱う。
 - cycles は6行。assignment、selectedTip、seat（控えは null）、configSha256、starts、interventions、retainedBytes、unreservedNativeSompi、unreservedChangeSompi、exposure を記録する。exposure は pendingActions、pendingInputSompi、oldestPendingDaa（なしは null）、confirmedFeesSompi、remainingLifetimeFeesSompi。各世代の committee 観測時点に揃える。別時点の送信前スナップショットを転用しない。
 
 ## 中断と反復

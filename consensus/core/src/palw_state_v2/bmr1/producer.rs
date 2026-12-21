@@ -259,8 +259,11 @@ pub(in crate::palw_state_v2) fn forget_contract(builder: &mut TransitionBuilder<
     Ok(())
 }
 
-fn collection_key(judgement: Hash64) -> Vec<u8> {
-    [b"BMR1/court-collection/".as_slice(), judgement.as_byte_slice()].concat()
+pub(super) const COLLECTION_PREFIX: &[u8] = b"BMR1/court-collection/";
+pub(super) const LOT_PAIR_PREFIX: &[u8] = b"BMR1/court-collection-lots/";
+
+pub(super) fn collection_key(judgement: Hash64) -> Vec<u8> {
+    [COLLECTION_PREFIX, judgement.as_byte_slice()].concat()
 }
 
 impl PalwChainStateV2 {
@@ -275,6 +278,9 @@ impl PalwChainStateV2 {
 pub(in crate::palw_state_v2) fn collect_post_final(
     builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, offence: Hash64, challenger: PalwBondKeyV2, tier: u128, now: u64,
 ) -> Result<Option<u64>, PalwStateV2Error> {
+    if palw_court_conviction_offence_id_v1(&bond.0, &id) != offence {
+        return Err(PalwStateV2Error::DeltaMismatch("BMR1 Court debit differs from producer offence"));
+    }
     let fixed = lot(&builder.state, id, bond)?;
     let priced = formula::court_budget_lot(&builder.state, bond, id)?;
     let Some(first) = fixed.or(priced.map(|(lot, _)| lot)) else {
@@ -344,7 +350,7 @@ pub(in crate::palw_state_v2) fn collect_post_final(
     if builder.slash_bond(bond, settled.collected.into())? != settled.collected { return Err(invalid()); }
     builder.write_kernel_row_encoded_v1(TABLE, &source_key(bond), Some(&source))?;
     if let [fixed, escrow] = evidence.as_slice() {
-        let key = [b"BMR1/court-collection-lots/".as_slice(), offence.as_byte_slice()].concat();
+        let key = [LOT_PAIR_PREFIX, offence.as_byte_slice()].concat();
         builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(*fixed, *escrow)))?;
     }
     let collection = crate::palw_bmr1::CourtCollection {

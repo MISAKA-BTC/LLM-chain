@@ -16,3 +16,18 @@
 変更Rust 4ファイルをrustfmtの標準出力モードで構文確認。git diff --check実施。Cargoと公開操作は行っていない。統合担当は `kaspa-consensus-core` で追加の `restricted_model_authority_refuses_legacy_ballots_but_leaves_worker_updates_alone`、`active_class_without_committee_cannot_self_admit_at_or_after_current_cut`、既存の `autonomous_t12_stored_approval_and_stop_survive_committee_absence`、`autonomous_genesis_market_without_committee_survives_reorg_and_snapshot` を実行し、通常remoteと隔離fixture双方のビルドを確認する。
 
 自律genesisで認可済みでも、登録済みHEX64専用のP2入口では実決議のあるモデルが必要。genesis行しかないモデルについて正規に許可されるJob・Panel経路での開始、委員不在時の採掘からFinal、再編・IBD、支払いまでの実証は未確認。決議の代用品を生成しない。
+
+## 自律genesisとワーカーの追跡（統合基点 `96187d0c01`）
+
+| 入口 | 委員停止時の判定 |
+|---|---|
+| 通常の採掘テンプレート | `palw_producer_v2::palw_producer_class_hold_v1` は選択状態の `model_mining_authorized_at_cut` が偽のときだけ委員未登録を診断する。固定genesis行と既存YESのどちらでも認可を検査できる。remoteの `miner::step` と `template::check_templates` は各ノードの拒否を尊重する。委員不在を理由に拒否を無視する処理は加えない。 |
+| MOE3見積・Panel・G14搬送 | remoteの `tb1_exposure/exec_input/moe2.rs::preview_moe3_for_selected_tip` は見積基点と実行親の両方で認可を照合する。Heartbeatの `local_mad2.rs` はG14返信とモデル提案を別に検査し、初回委員登録の予約は登録・同意の搬送に限る。Mainnetの `public_model_profile_at` はgenesisと発効DAAを照合する。いずれも稼働中の委員への照会を要求しない。 |
+| 登録済みプログラム専用の有償Job | CLIの `paid_submission/ordinary_capacity.rs::Review::observe` の見積経路、`palw_gc2/panel_v2.rs::check_registered_descriptor`、`palw_state_v2/fast_jobs/execution.rs` のEXEC組立は、受理ブロックと決議・開示を照合する。固定genesis行だけでは署名済み登録で指定した受理ブロックや登録済みプログラム開示を構成できない。これらの入口でのgenesis専用モデルの有償運転は未立証。 |
+
+上記の範囲で、認可成立後に委員の稼働を要求する処理は見つからなかった。製品の認可条件を維持した。genesis行だけで有償Jobの開始を保証するには、対象profileで許された登録・開示の原本を使い、同じモデルでJob・Panel・Finalまで実証する必要がある。
+
+今回追加・拡張した試験は次のとおり。いずれもRust構文確認と `git diff --check` のみ実施。統合担当のCargo回帰待ち。
+
+- `misaka-palw-remote` の `remote_worker_requires_selected_model_authorization_but_no_live_committee` は、委員とYES決議がない二つの状態を台帳遷移から構成する。固定genesis行がある場合に模擬2ノードへの提出まで進み、未認可なら推論前に保留することを検査する。実際の有償Jobや公開送信は含まない。
+- `kaspad` の `funded_enrollment_and_consent_travel_in_the_same_native_template` と `g14_packet_binds_the_one_seat_reply_to_its_claim` で、初回委員登録を拒否する境界でもG14返信が委員登録予約を消費せず、元の期限とClaimに拘束されることを検査する。ローカル搬送の検査に限り、署名検証・再実行・台帳受理は未実証。

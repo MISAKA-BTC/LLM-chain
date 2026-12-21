@@ -30,9 +30,16 @@ impl Snapshot {
             || window > self.issued
             || window > 5 * profile.base_30_days
             || self.generations.len() > (HORIZON + 1) as usize
-            || self.consumed > u128::from(self.issued)
-            || self.base_used.checked_add(self.extra_used).is_none_or(|x| x > self.issued)
         {
+            return Err(InvalidMarket);
+        }
+        // This checkpoint has no deferred reservations. Every consumed credit
+        // and every base atom must be backed by distinct issued atoms. Earlier
+        // ticks had their own base, even after their generations aged out.
+        let base_total = u128::from(self.issued).checked_sub(self.consumed).ok_or(InvalidMarket)?;
+        let prior_base = base_total.checked_sub(u128::from(self.base_used)).ok_or(InvalidMarket)?;
+        let prior_extra = self.consumed.checked_sub(u128::from(self.extra_used)).ok_or(InvalidMarket)?;
+        if prior_extra > 4 * prior_base || (prior_extra != 0 && prior_base < u128::from(profile.base_30_days / MONTH)) {
             return Err(InvalidMarket);
         }
         l.ms = self.ms;
@@ -44,6 +51,7 @@ impl Snapshot {
         l.expired = self.expired;
         l.remainder = self.carry;
         let mut previous = None;
+        let mut older_slice_left = false;
         let (mut remaining, mut consumed, mut expired, mut due, mut used) = (0u128, 0u128, 0u128, 0u128, 0u128);
         for &(i, amount, spent, available) in &self.generations {
             let age = (self.ms / TICK).checked_sub(i).ok_or(InvalidMarket)?;
@@ -55,9 +63,12 @@ impl Snapshot {
             let slice = released - cumulative(amount, age.saturating_sub(1), HORIZON);
             let active = slice.checked_sub(available).ok_or(InvalidMarket)?;
             let lost = released.checked_sub(spent).and_then(|x| x.checked_sub(available)).ok_or(InvalidMarket)?;
-            if active > spent {
+            // reserve() consumes this tick's slices oldest first. Future
+            // allocations and expired amounts do not block a newer slice.
+            if active > spent || (active > 0 && older_slice_left) {
                 return Err(InvalidMarket);
             }
+            older_slice_left |= available > 0;
             remaining = remaining.checked_add(amount - released + available).ok_or(Overflow)?;
             consumed = consumed.checked_add(spent).ok_or(Overflow)?;
             expired = expired.checked_add(lost).ok_or(Overflow)?;
@@ -221,6 +232,49 @@ mod tests {
         assert_eq!(View::from(&history), View::from(&jumped));
         assert!(jumped.checkpoint().unwrap().generations.is_empty());
         assert_eq!(jumped.generated, jumped.expired + jumped.consumed);
+    }
+
+    #[test]
+    fn mdc24_checkpoint_cannot_reuse_current_base_for_an_earlier_tick() {
+        let profile = Profile { base_30_days: MONTH * 10, supply_limit: u64::MAX, max_records: 1000 };
+        // The first slice was used at tick 1. Tick 2 has used only its base.
+        let mut s = Snapshot {
+            ms: 2 * TICK,
+            issued: 21,
+            base_used: 10,
+            generated: 720,
+            consumed: 1,
+            generations: vec![(0, 720, 1, 1)],
+            ..Default::default()
+        };
+        assert!(s.open(profile, s.ms, 21).is_ok());
+        for issued in [10, 11, 20] {
+            s.issued = issued;
+            assert!(s.open(profile, s.ms, issued).is_err());
+        }
+        s.consumed = u128::MAX;
+        assert!(s.open(profile, s.ms, 0).is_err());
+    }
+
+    #[test]
+    fn mdc24_checkpoint_rejects_skipped_older_slice_with_equal_totals() {
+        let profile = Profile { base_30_days: MONTH * 10, supply_limit: u64::MAX, max_records: 1000 };
+        // One expired unit at tick 1. At tick 2 each generation supplies one.
+        let mut s = Snapshot {
+            ms: 2 * TICK,
+            issued: 11,
+            base_used: 10,
+            extra_used: 1,
+            generated: 1440,
+            consumed: 1,
+            expired: 1,
+            generations: vec![(0, 720, 1, 0), (1, 720, 0, 1)],
+            ..Default::default()
+        };
+        assert!(s.open(profile, s.ms, 11).is_ok());
+        s.generations = vec![(0, 720, 0, 1), (1, 720, 1, 0)];
+        assert!(s.open(profile, s.ms, 11).is_err());
+        assert!(s.open(profile, s.ms + WINDOW, 0).is_err());
     }
 
     #[test]

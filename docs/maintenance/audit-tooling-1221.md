@@ -16,3 +16,10 @@
 - 統合担当がmisaka-cliの `validator_forwarding_only_exposes_recovery_commands`、`key_roles::tests` と `validator_reader` の回帰を実行する。通常版・配布featureでヘルプと実際の受付、廃止コマンドが子プロセスを起動しないこと、旧担保の読取・解除を確認する。型検査・実動は未了。
 - [旧dispute RPC](../../rpc/core/src/convert/palw_legacy.rs) は既存債務の照会に必要。DNS関連のRPC番号やschemaは、予約番号を再使用せず、T12の接続先・実処理・既債務を照合してから分離する。peer discoveryは維持する。validator単体の負荷生成、Web UIの旧validator設定、CLIの任意evm-send featureと製品ビルド対象の突合せは別途必要。
 - ドリル内の版別review-sourcesには重複があるが、過去の運転・固定証跡と結び付くものは現時点で保持。既存のWeb UI運用スクリプトは独立した監査が必要。管理先ディレクトリの置換、公開HTTPとトークンの受渡し、ノード停止・復帰を伴わないビルドがあり、通常のT12更新手順から切り離す。
+
+## 追加確認（統合基点 `96187d0c01`）
+
+- [デスクトップ](../../contrib/local-desktop-join/scripts/misaka-desktop-web.py) は旧DNS Validatorの自動参加、新規Bond、サービス開始をコマンド一覧から除去した。古い画面からの専用POSTは410、汎用ジョブ経由は400で停止する。MacとWindowsの旧参加用起動ファイルを廃止した。鍵・残高照会、ログ、停止は維持する。
+- [内蔵CLI](../../misaka/apps/cli/src/setup/ui/setup.html) は既存の担保、鍵、サービスの有無によらずノード同期を完了点とし、ダッシュボードへ案内する。旧参加操作への誘導を外した。旧資産の照会、受取アドレス復元と採掘操作を維持する。これはDNS Validator向けの変更で、PALW Panelの選出や正規検証に影響しない。
+- 配布用依存グラフの検査に、`kaspa-testing-integration/private-probe` と `kaspa-wallet-keys/test-utils` を追加した。通常のLinux配布構成で合格し、同名の外部ライブラリ機能と区別する試験、重複する依存行での禁止機能検出、不完全な出力の拒否の3件も通過した。依存の列挙はビルドや実行試験を含まない。
+- 旧validator単体の負荷生成は `d213c78332` で撤去した。再固定スキャンの消失1件は [調査記録](audit-repin-1221.md) のとおり整理し、未分類458件は維持した。

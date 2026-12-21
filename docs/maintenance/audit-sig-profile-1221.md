@@ -15,3 +15,19 @@
 `pq_inventory_must_be_captured_after_the_model_authority_cut` は、正規のモデル権限Fenceと同じDAAにある選択親を許し、基準点を1つ前へ動かして次のParams IDと記述子を再計算しても拒否する。変更ファイルのRust構文読取と差分検査は合格。Cargo回帰は未実行。
 
 `APPROVED_T12_PQ_FENCE` は空。通常ノードから認証済み選択親の移行・復旧台帳を得る経路も未対応で、`validate_palw_v2` に明示的な停止条件がある。発効には正規台帳での凍結・移行・未精算の照合、復旧の定足数と資源制約の確認、4台合意、reorg・restart・Pruned/Archival IBDを要する。今回の修正で署名形式、既存契約、公開時点は変更していない。
+
+## 選択親の全UTXO照合を追加
+
+[隔離V1](../rfc/proposals/RFC-T12-PQ-Precut-Inventory-V1.ja.md) の通常P2PKH範囲では、以前は呼出側が渡した対象行に欠落があっても、独立に読んだUTXO commitmentが合えば処理を継続できた。今回の変更で `CheckedFence::reconcile_native_precut` は `NativeScopeV1` を必須にした。部分的な行リストを受け取る関数はモジュール内部に限定した。
+
+1. `Consensus::t12_pq_native_scope_at_tip_v1` は起動処理前の旧T12 archival DBを対象とする。公開ノードのブロック受理時には走査しない。ヘッダの再計算、selected tip、DAA、Blue、PALW root、実行済みmultiset、GC2有効時の適用親、読取前後の公開世代を照合する。
+2. `NativeScopeV1::from_virtual` はvirtual追加分が実際に同一内容で存在することを確認して除外し、消費分を元に戻す。置換行は旧行を一度だけ入れる。親DAAでの方式で全出力から再計算し、ヘッダと照合する。対象外のcoinbaseや別scriptもこの照合に含む。
+3. 計測はvirtual追加分に比例する作業領域で行う。保持モードは呼出側のローカル件数上限を超えたら全体を失敗させる。件数上限による切捨てはしない。保持した非coinbaseの通常ML-DSA-87 P2PKH出力は元の同意・拘束・受取資格の検査を通し、移行分と凍結分の合計と件数を照合する。計測結果だけでは空集合の場合も移行に使えない。
+
+### 親担当向け検査
+
+- 既存 `t12-market-close` example の先頭に `--native-scope` を付け、既存の停止済み読取専用アーカイブ上の未使用overlay、旧T12設定、独立に固定したpinを指定する。計測は旧市場の履歴監査とは別に行う。通常の引数は従来どおり旧市場監査のみを行う。
+- そのJSONを `testnet12_pq_prepare.py --directory CAPTURE --post-directory POST --native-scope-report REPORT` に渡す。選択子で認証した同じ親の資料と照合する。件数・最小単位総額から個別同意、所有者、登録、原資の未拘束、全資産の保全を推定しない。
+- `kaspa-consensus-core` の `precut_scope_` 2件、`precut_native_consent_and_frozen_balance`、`pq_fence_checks_the_restored_parent_and_never_relabels_unpaid_assets` と、ノード・exampleの型検査、停止済みDBでの読取・ピーク計測を一括検証する。Rust側は構文確認のみ。Python の `test_testnet12_pq*.py` は45件合格。CLI検査は合成資料を使用。
+
+未接続の権利reader、元の契約拘束と認可、同意の通常搬送・保存、EVMを含む全資産の合成、再編・両IBD、公開承認は引き続き必要。旧方式の支出条件、公開Fence、通常のFalcon発効条件に変更はない。

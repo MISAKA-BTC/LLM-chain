@@ -217,6 +217,17 @@ mod tests{
     }
     assert_eq!(b.state.qf1_bmr1_recovery(offences[0]).unwrap().finder_reserve,49);
     assert_eq!(b.state.qf1_bmr1_recovery(offences[1]).unwrap().finder_reserve,50);
+    accounting::audit(&b.state, None).unwrap();
+    // Neither totals nor the two convictions change when the second
+    // receipt points at an already consumed lot or an unsigned one.
+    let mut invalid = b.state.clone();
+    let mut receipt = invalid.qf1_bmr1_recovery(offences[1]).unwrap();
+    for lot in [1, 3] {
+        receipt.lot = lot;
+        let key = (TABLE, row(COLLECTION, offences[1].as_byte_slice()));
+        invalid.kernel_route.as_mut().unwrap().aux.insert(key, borsh::to_vec(&receipt).unwrap());
+        assert!(accounting::audit(&invalid, None).is_err());
+    }
     let old=parent.bond(&bond).cloned();
     let delta=PalwStateDeltaV2{point,entries:b.entries};
     let applied=apply_delta_v2(&parent,&delta,&params).unwrap();

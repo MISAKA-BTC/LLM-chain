@@ -77,13 +77,22 @@ def check_view(view, policy, burn, credited_tick, *, listing=False):
     require(unsigned(row["reserved"]) == 0 and unsigned(row["reserved30d"]) == paid
             and paid <= min(issued, base30*5) and issued <= policy["supply_limit"]
             and (tick >= MONTH or (paid == issued and issued-used <= (k+1)*base30//MONTH)), "issuance window mismatch")
-    # Without other awards, every unspent atom of this period must be available.
+    # Current and historical extra usage each require the full base in
+    # their own tick. In this first-burn trial all extra usage is still in
+    # the rolling window until the earliest eligible tick can age out.
+    past_used = used - active
+    prior_base = max(base30 // MONTH, (past_used + 3) // 4) if past_used else 0
+    current_min = base if active else max(0, issued - used - tick * base30 // MONTH)
+    recent_prior = prior_base + past_used if age <= MONTH else 0
+    current_max = min(base, issued - used - prior_base, paid - active - recent_prior)
+    require(current_min <= current_max, "base and extra cannot share issued atoms")
+    # A supply or moving-window limit can conceal part of the tick balance.
     left = min(policy["supply_limit"]-issued, 5*base30-paid)
     available = unsigned(row["available"])
-    require(min(left, extra-active) <= available <= min(left, base+extra-active)
-            and (not active or available == min(left, extra-active))
-            and (paid or available == min(left, base+extra)), "available amount outside budget")
-    return dict(tick=tick, age=age, generated=generated, used=used, expired=expired,
+    budget = base + extra - active
+    require(min(left, budget-current_max) <= available <= min(left, budget-current_min),
+            "available amount outside budget")
+    return dict(elapsedMs=ms, tick=tick, age=age, generated=generated, used=used, expired=expired,
                 extra=extra, issued=issued, available=available, issued30d=paid)
 
 
@@ -95,7 +104,7 @@ def verify_credit(conn, cmd, opening, closing, start, identity, policy):
     require(burn > 0 and identity in {r["peer"] for r in opening["observations"]}
             and start[2:] == (opening["genesis"], first["paramsId"]), "wrong credit trial or peer")
     listing = opening["stage"] == "listing"
-    check_view(first, policy, burn, None, listing=listing)
+    opening_totals = check_view(first, policy, burn, None, listing=listing)
     check_view(last, policy, burn, None, listing=listing)
     history = [first["selected"]] + chain_read(conn, first["selected"], 65536, tip=start[1],
                                                include_transactions=False)["addedChainBlockHashes"]
@@ -145,13 +154,19 @@ def verify_credit(conn, cmd, opening, closing, start, identity, policy):
     before, admitted = read(left), read(right)
     require(admitted["daa"] >= source + policy["maturity_daa"], "premature credit")
     tick = unsigned(admitted["auction"]["elapsedMs"]) // TICK
-    prior, observed = None, []
+    prior, prior_daa, observed = opening_totals, unsigned(first["daa"]), []
     for i, view in sorted(cache.items()):
         result = check_view(view, policy, burn, tick if i >= right else None, listing=listing)
-        if prior is not None:
-            require(view["daa"] >= observed[-1]["daa"]
-                    and all(prior[k] <= result[k] for k in ("tick", "issued", "expired", "used")),
-                    "clock or lifetime totals reversed")
+        # New issuance and consumption are simultaneous. The amount already
+        # retired from the rolling window can never decrease on one branch.
+        minted = result["issued"] - prior["issued"]
+        require(view["daa"] >= prior_daa and result["elapsedMs"] >= prior["elapsedMs"]
+                and 0 <= result["used"] - prior["used"] <= minted
+                and result["issued30d"] - prior["issued30d"] <= minted
+                and result["expired"] >= prior["expired"]
+                and (result["tick"] != prior["tick"] or result["expired"] == prior["expired"]),
+                "clock or lifetime totals reversed")
+        prior_daa = view["daa"]
         observed.append(dict(selected=view["selected"], witness=view["committedBy"], root=view["root"],
                              daa=view["daa"], **result))
         prior = result

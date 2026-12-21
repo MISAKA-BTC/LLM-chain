@@ -71,7 +71,6 @@ Usage:
 Commands:
   prepare           Install/check local tools, clone source, build binaries
   auto-node         prepare + start-node + status
-  auto-validator    Wait sync, create key, start miner, and show next bond steps
   start-node        Start local kaspad in the background
   stop-node         Stop local kaspad
   restart-node      Restart local kaspad
@@ -88,8 +87,6 @@ Commands:
   miner-start       Start funding miner to the validator funding address
   miner-stop        Stop funding miner
   balance           Check funding address balance
-  bond [amount]     Create stake bond, default 10MSK
-  validator-start   Start validator sidecar
   validator-stop    Stop validator sidecar
   stop-all          Stop validator, miner, and node
   clean             Remove local desktop runtime directory
@@ -544,7 +541,7 @@ validator_status() {
     return 0
   fi
   if [ -z "${BOND_OUTPOINT:-}" ]; then
-    printf 'BOND_OUTPOINT missing. Run bond first.\n'
+    printf 'No historical BOND_OUTPOINT configured.\n'
     return 0
   fi
   ensure_valid_bond_outpoint
@@ -628,16 +625,8 @@ print_next_action() {
     printf 'Run: scripts/misaka-desktop-node.sh start-node\n'
   elif ! printf '%s\n' "$node_doctor_output" | grep -q 'Synced[[:space:]]*true'; then
     printf 'Run: scripts/misaka-desktop-node.sh wait-sync\n'
-  elif [ ! -f "$VALIDATOR_KEY" ]; then
-    printf 'Run: scripts/misaka-desktop-node.sh keygen\n'
-  elif ! pid_alive "$MINER_PID" && [ -z "${BOND_OUTPOINT:-}" ]; then
-    printf 'Run: scripts/misaka-desktop-node.sh miner-start\n'
-  elif [ -z "${BOND_OUTPOINT:-}" ]; then
-    printf 'Run: scripts/misaka-desktop-node.sh balance, then bond 10MSK after mature funding is available\n'
-  elif ! pid_alive "$VALIDATOR_PID"; then
-    printf 'Run: scripts/misaka-desktop-node.sh validator-start\n'
   else
-    printf 'Validator appears configured. Check validator status/logs for attestation progress.\n'
+    printf 'Node synced. DNS validator enrollment is retired.\n'
   fi
 }
 
@@ -812,34 +801,6 @@ wait_sync() {
   done
 }
 
-auto_validator() {
-  say "auto validator preparation"
-  [ -x "$BIN_DIR/misaka" ] || prepare
-  if ! pid_alive "$KASPAD_PID"; then
-    start_node
-  fi
-  wait_sync
-  keygen
-  miner_start
-  printf '\n'
-  say "funding status"
-  balance || true
-  cat <<EOF
-
-Next:
-  1. Keep the miner running until coinbase maturity passes.
-  2. Re-check balance:
-       scripts/misaka-desktop-node.sh balance
-  3. When mature funding is available, create the bond:
-       scripts/misaka-desktop-node.sh bond 10MSK
-  4. Start validator:
-       scripts/misaka-desktop-node.sh validator-start
-
-Note:
-  Visible balance is not always bondable. Mined rewards need coinbase maturity first.
-EOF
-}
-
 keygen() {
   mkdirs
   [ -x "$BIN_DIR/misaka" ] || die "misaka is missing. Run prepare first."
@@ -929,76 +890,15 @@ normalize_bond_outpoint() {
   return 1
 }
 
-extract_bond_outpoint() {
-  local output="$1"
-  local raw_outpoint
-  raw_outpoint="$(printf '%s\n' "$output" | awk '/^[ \t]*bond_outpoint[ \t]*:/ {line=$0; sub(/^[ \t]*bond_outpoint[ \t]*:[ \t]*/, "", line); print line; exit}')"
-  normalize_bond_outpoint "$raw_outpoint"
-}
-
 ensure_valid_bond_outpoint() {
   local normalized
   if ! normalized="$(normalize_bond_outpoint "${BOND_OUTPOINT:-}")"; then
-    die "invalid BOND_OUTPOINT. Expected txid:index; create the bond again if the saved value is not a transaction ID."
+    die "invalid BOND_OUTPOINT. Expected txid:index; check the original StakeBond transaction."
   fi
   if [ "$normalized" != "$BOND_OUTPOINT" ]; then
     warn "repair saved BOND_OUTPOINT by adding the StakeBond output index :0"
     BOND_OUTPOINT="$normalized"
     save_state_value BOND_OUTPOINT "$BOND_OUTPOINT"
-  fi
-}
-
-bond() {
-  [ -x "$BIN_DIR/kaspa-pq-validator" ] || die "kaspa-pq-validator is missing. Run prepare first."
-  amount="${1:-10MSK}"
-  say "create stake bond amount=$amount"
-  set +e
-  output="$("$BIN_DIR/kaspa-pq-validator" bond \
-    --node-wrpc-borsh "127.0.0.1:$WRPC_BORSH_PORT" \
-    --validator-key "$VALIDATOR_KEY" \
-    --amount "$amount" \
-    --network "$NETWORK" 2>&1)"
-  code=$?
-  set -e
-  printf '%s\n' "$output"
-  if [ "$code" -ne 0 ]; then
-    die "bond failed. If it says not enough MATURE funding, keep mining and wait for coinbase maturity."
-  fi
-  if ! outpoint="$(extract_bond_outpoint "$output")"; then
-    die "valid bond_outpoint not found in output"
-  fi
-  save_state_value BOND_OUTPOINT "$outpoint"
-  printf 'bond_outpoint: %s\n' "$outpoint"
-}
-
-validator_start() {
-  mkdirs
-  [ -x "$BIN_DIR/kaspa-pq-validator" ] || die "kaspa-pq-validator is missing. Run prepare first."
-  load_state
-  [ -n "${BOND_OUTPOINT:-}" ] || die "BOND_OUTPOINT missing. Run bond first."
-  ensure_valid_bond_outpoint
-  if pid_alive "$VALIDATOR_PID"; then
-    say "validator already running pid=$(cat "$VALIDATOR_PID")"
-    return
-  fi
-  say "start validator sidecar"
-  (
-    cd "$ROOT_DIR"
-    env HOME="$HOME_DIR" "$BIN_DIR/kaspa-pq-validator" run \
-      --node-wrpc-borsh "127.0.0.1:$WRPC_BORSH_PORT" \
-      --validator-key "$VALIDATOR_KEY" \
-      --stake-bond "$BOND_OUTPOINT" \
-      --signed-epoch-db "$VALIDATOR_DB" \
-      --network "$NETWORK" > "$VALIDATOR_LOG" 2>&1 &
-    echo $! > "$VALIDATOR_PID"
-  )
-  sleep 2
-  if pid_alive "$VALIDATOR_PID"; then
-    printf 'validator started pid=%s\n' "$(cat "$VALIDATOR_PID")"
-    printf 'log: %s\n' "$VALIDATOR_LOG"
-  else
-    tail -n 80 "$VALIDATOR_LOG" || true
-    die "validator failed to start"
   fi
 }
 
@@ -1043,7 +943,6 @@ case "$cmd" in
   help|-h|--help) usage ;;
   prepare) prepare ;;
   auto-node) prepare; start_node; status ;;
-  auto-validator) auto_validator ;;
   start-node) start_node ;;
   stop-node) stop_pid "caffeinate" "$CAFFEINATE_PID"; stop_pid "kaspad" "$KASPAD_PID" ;;
   restart-node) stop_pid "caffeinate" "$CAFFEINATE_PID"; stop_pid "kaspad" "$KASPAD_PID"; start_node ;;
@@ -1059,8 +958,6 @@ case "$cmd" in
   miner-start) miner_start ;;
   miner-stop) stop_pid "miner" "$MINER_PID" ;;
   balance) balance ;;
-  bond) bond "${1:-10MSK}" ;;
-  validator-start) validator_start ;;
   validator-stop) stop_pid "validator" "$VALIDATOR_PID" ;;
   stop-all) stop_all ;;
   clean) clean ;;

@@ -11,6 +11,9 @@ use std::{
 
 const MAX_ASSIGNMENTS: usize = 4096;
 
+#[path = "series_panel_funding.rs"]
+mod panel_funding;
+
 #[path = "series_follower.rs"]
 pub(crate) mod follower;
 
@@ -475,6 +478,8 @@ pub(crate) async fn run(
     if !quote_only && !inspect_authority && target.is_some() {
         super::signing_journal::retain(&root.join(".follow-on-series.json"),&binding,16<<10)?;
     }
+    let manifest_digest = signing_journal::digest(&bytes)?;
+    let mut panel_grants = panel_funding::Inventory::default();
     let mut pending = Vec::new();
     let mut unique_inputs=HashSet::new();
     let mut quoted_funding=Vec::new();
@@ -495,7 +500,12 @@ pub(crate) async fn run(
             None if job.shared_exec => super::ExecDraftRoute::ConnectedNode,
             None => super::ExecDraftRoute::Individual,
         };
+        panel_grants.reserve(index, inputs.signers.as_deref_mut())?;
+        if (quote_only || inspect_authority) && inputs.signers.is_some() {
+            panel_funding::check_retained(&root.join(job.assignment.directory_name()), series.genesis, job.assignment, &miner, &inputs)?;
+        }
         if target.is_some() && let Some(role)=&job.role_inputs {
+            collateral.extend(inputs.signers.iter().flatten().map(|signer| signer.bond));
             collateral.extend(inputs.miner.protected_bonds().map_err(error)?);
             collateral.extend(role.dealer_bonds);
             originals.push(root.join(job.assignment.directory_name()).join("original.json"));
@@ -520,7 +530,11 @@ pub(crate) async fn run(
         }
         pending.push((job.assignment, miner, inputs, job.panel_archive_provider,guard));
     }
+    // Reject replaced grants before opening any payer key. The writer
+    // repeats this comparison under the outbox lease before signing.
+    panel_grants.check(&root, manifest_digest, false)?;
     if quote_only {
+        panel_grants.check_bonds(&unique_inputs)?;
         // A later job can spend an earlier job's producer/supplier bond, or
         // vice versa. Compare only after collecting the complete series.
         for (_,_,inputs,_,_) in &pending {
@@ -621,6 +635,7 @@ pub(crate) async fn run(
             jobs.push(job);
         }
     }
+    panel_grants.check_bonds(&all_sources)?;
     for (_, _, inputs, _, _) in &pending {
         inputs.miner.check_protected_bonds(&all_sources).map_err(error)?;
     }
@@ -631,13 +646,16 @@ pub(crate) async fn run(
     let lease = fs::File::open(&root).map_err(error)?;
     misaka_palw_remote::monetary_material::try_exclusive_lease(&lease)
         .map_err(|why| error(format!("another miner series owns this outbox: {why}")))?;
-    let manifest_digest = signing_journal::digest(&bytes)?;
+    for (selector, miner, inputs, _, _) in &pending {
+        panel_funding::check_retained(&root.join(selector.directory_name()), series.genesis, *selector, miner, inputs)?;
+    }
     let bindings = pending.iter().map(|(assignment, miner, inputs, provider, _)| {
         job_binding(*assignment, miner, inputs, *provider)
     }).collect::<Result<Vec<_>, crate::CliError>>()?;
     signing_journal::retain(&root.join("miner-series-authority.json"),
         &serde_json::json!({"version":1, "genesis":series.genesis,
             "manifest":manifest_digest, "jobs":bindings, "cwd":std::env::current_dir().map_err(error)?}), 1 << 20)?;
+    panel_grants.check(&root, manifest_digest, true)?;
     let has_target = target.is_some();
     let archive_ctx = Ctx::clone(ctx);
     with_archive_deliveries(pending.len(), |archives| async move {

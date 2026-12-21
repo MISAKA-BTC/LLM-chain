@@ -215,7 +215,11 @@ def check_stage(model, ids, order_view, market_view, positions):
     lot = amount(view["lotAtoms"])
     require(lot == amount(snap["rules"]["lotAtoms"]) > 0
             and unsigned(snap["elapsedMs"]) == view["elapsedMs"] + view["openedMs"], "market epoch mismatch")
-    require(type(snap.get("burnOnly", False)) is bool, "invalid book fee schedule")
+    # Before the fee field was introduced neither view carried it. Never
+    # accept a partially upgraded pair or equate numeric 0/1 with booleans.
+    if "burnOnly" in snap or "burnOnly" in view:
+        require(type(snap.get("burnOnly")) is bool and view.get("burnOnly") is snap["burnOnly"],
+                "missing or inconsistent book fee schedule")
     fee_classes = {False} if snap.get("burnOnly") else {False, True}
     priorities = set()
     named_wallets = {}

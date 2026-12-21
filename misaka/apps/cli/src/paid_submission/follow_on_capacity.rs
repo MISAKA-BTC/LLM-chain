@@ -20,13 +20,14 @@ pub(in crate::paid_submission) struct CapacityJob {
     request: PathBuf,
     miner: PathBuf,
     signers: Option<PathBuf>,
+    pins: Vec<Hash64>,
     input: Value,
 }
 impl CapacityJob {
     pub(in crate::paid_submission) fn new(selector: SeriesAssignment, directory: PathBuf,
         request: PathBuf, miner: PathBuf, signers: Option<PathBuf>, inputs: &MinerInputs,
     ) -> Result<Self, CliError> {
-        Ok(Self { selector, directory, request, miner, signers, input: input_binding(inputs)? })
+        Ok(Self { selector, directory, request, miner, signers, pins: super::panel_pins(inputs)?, input: input_binding(inputs)? })
     }
 }
 
@@ -137,7 +138,7 @@ impl SeriesCapacity {
                 reports.push(json!({"job":index,"status":"selected-original","original":original}));
                 continue;
             }
-            let inputs=MinerInputs::load(&job.request,&job.miner,job.signers.as_deref())?;
+            let inputs=super::reload_series(&job.request,&job.miner,job.signers.as_deref(),&job.pins)?;
             if input_binding(&inputs)?!=job.input { return Err(error("finite-series capacity authorization changed")); }
             let saved_registration=job.directory.join("registration.json").try_exists().map_err(error)?;
             let quote=if let Some((at,quote))=current.filter(|(at,_)|*at==index) {

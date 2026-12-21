@@ -739,7 +739,6 @@
         <div class="control-list">
           <button id="btn-check-app" onclick="callApi('/api/bootstrap/status')" data-i18n="btnCheckApp">1. Check app</button>
           <button id="btn-auto-node" class="primary" onclick="autoNodeJoin()" data-i18n="btnAutoNode">Auto node setup</button>
-          <button id="btn-auto-validator" class="primary" onclick="autoValidatorJoin()" data-i18n="btnAutoValidator">Auto validator setup</button>
           <button id="btn-auto-stop" onclick="stopAuto()" data-i18n="btnStopAuto">Stop automatic setup</button>
           <button id="btn-prepare" class="primary" onclick="callApi('/api/bootstrap/prepare')" data-i18n="btnPrepare">2. Prepare VPS</button>
           <button id="btn-prepare-logs" onclick="startPrepareLogs()" data-i18n="btnPrepareLogs">View prepare logs</button>
@@ -771,13 +770,7 @@
           <button id="btn-miner-start" class="primary" onclick="startMiner()" data-i18n="btnMinerStart">10. Start mining</button>
           <button id="btn-miner-logs" onclick="callApi('/api/miner/logs')" data-i18n="btnMinerLogs">Miner logs</button>
           <button id="btn-miner-stop" onclick="callApi('/api/miner/service/stop')" data-i18n="btnMinerStop">Stop miner</button>
-          <button id="btn-validator-balance" onclick="callApi('/api/validator/balance')" data-i18n="btnFunding">11. Check bond balance</button>
-          <div class="field">
-            <label id="bondAmountLabel" class="label" for="bondAmount" data-i18n="bondAmount">Bond amount</label>
-            <input id="bondAmount" value="10BILI" autocomplete="off">
-            <div id="bondHint" class="hint-note" data-i18n="bondHintUnknown">Check bond balance before creating bond.</div>
-            <div class="hint-note warn" data-i18n="bondMaturityExplainer">Visible balance is not always bondable. Mined rewards need coinbase maturity first.</div>
-          </div>
+          <button id="btn-validator-balance" onclick="callApi('/api/validator/balance')" data-i18n="btnFunding">11. Check balance</button>
           <button id="btn-validator-chain" onclick="callApi('/api/validator/chain-status')" data-i18n="btnValidatorChain">13. Validator status</button>
           <button id="btn-validator-logs" onclick="callApi('/api/validator/logs')" data-i18n="btnValidatorLogs">Validator logs</button>
         </div>
@@ -851,7 +844,7 @@
           <div class="card-head">
             <div>
               <div class="card-title" data-i18n="minerCardTitle">Miner and coinbase maturity</div>
-              <div class="card-copy" data-i18n="minerCardBody">See whether mining is producing blocks and when rewards are expected to become bondable.</div>
+              <div class="card-copy" data-i18n="minerCardBody">Check mining results and estimated reward maturity.</div>
             </div>
             <span id="minerCardState" class="pill warn">WAIT</span>
           </div>
@@ -882,7 +875,7 @@
           </div>
           <div id="attestationEvidence" class="evidence-box">
             <strong id="attestationTitle">Waiting for attestation evidence</strong>
-            <span id="attestationDetail">Start the validator, then this card checks its logs automatically.</span>
+            <span id="attestationDetail">Checking existing validator logs.</span>
           </div>
         </article>
       </section>
@@ -1047,7 +1040,7 @@
     const i18n = {
       ja: {
         title: 'ボタンでMISAKA testnetに参加',
-        subtitle: 'VPS準備、node起動、同期確認、validator準備までをブラウザで進めます。bond作成だけは確認してから実行します。',
+        subtitle: 'VPSを準備し、nodeの起動・同期と既存のBondを確認します。',
         languageChoiceTitle: '言語を選択',
         languageChoiceBody: 'あとから左側の切替で変更できます。',
         publicIpTitle: 'VPSの公開IP',
@@ -1077,7 +1070,6 @@
         noLogsYet: 'ログはまだありません。',
         quickRefresh: '参加状況を更新',
         quickAuto: 'node自動開始',
-        quickValidator: 'validator自動開始',
         quickDashboard: 'ダッシュボード',
         quickLearn: '用語と仕組み',
         quickSupport: 'サポート',
@@ -1086,7 +1078,6 @@
         btnSupport: 'サポート情報',
         btnCheckApp: '1. アプリ確認',
         btnAutoNode: '自動でnode参加',
-        btnAutoValidator: '自動でvalidator参加',
         btnStopAuto: '自動実行を停止',
         btnPrepare: '2. VPS準備',
         btnPrepareLogs: '準備ログを見る',
@@ -1099,7 +1090,7 @@
         btnDashboard: '参加ダッシュボード',
         btnLearn: '用語と仕組み',
         minerCardTitle: 'minerとcoinbase maturity',
-        minerCardBody: 'マイニングの成果と、報酬をBondに使えるようになる目安を確認します。',
+        minerCardBody: '採掘結果と報酬の成熟見込みを確認します。',
         minerStatusLabel: 'miner状態',
         fundingAddressLabel: 'funding address',
         visibleBalanceLabel: '表示残高',
@@ -1122,9 +1113,9 @@
         statusRunning: '実行中',
         statusStopped: '停止中',
         statusUnknown: '未確認',
-        balanceNotChecked: '未確認（「11. Bond用残高確認」で更新）',
+        balanceNotChecked: '未確認（「11. 残高確認」で更新）',
         minedNoBlocks: 'まだ採掘成功を確認できません',
-        maturityReadyCard: '目安到達（実際の成熟UTXOはBond時に確認）',
+        maturityReadyCard: '成熟の目安に到達',
         maturityProgressCard: '残り約 {remaining} blocks（{percent}%）',
         bondCreated: '作成済み',
         bondMissing: '未作成',
@@ -1140,28 +1131,19 @@
         btnMinerStart: '10. マイニング開始',
         btnMinerLogs: 'マイニングログ',
         btnMinerStop: 'マイニング停止',
-        btnFunding: '11. Bond用残高確認',
-        btnBond: '12. Bond作成',
+        btnFunding: '11. 残高確認',
         btnValidatorChain: '13. validator状態',
-        btnValidatorApply: '14. validator開始',
         btnValidatorLogs: 'validatorログ',
-        bondAmount: 'Bond amount',
-        bondHintUnknown: '先に「11. Bond用残高確認」を押してください。',
-        bondHintZero: '残高は0です。マイニング後、coinbase maturityを待ってから再確認してください。',
-        bondHintLow: '残高 {balance} BILI は Bond amount {amount} に足りません。',
-        bondHintReady: '残高 {balance} BILI を確認しました。ただしBond作成には成熟済みUTXOが必要です。',
-        bondHintInvalid: 'Bond amountを 10BILI のように入力してください。',
-        bondMaturityExplainer: '注意: 表示される残高と、Bondに使える成熟済みUTXOは別です。マイニング報酬はcoinbase maturityを過ぎてからBondに使えます。現在の必要block数はmaturity表示で確認してください。',
         balanceLine: 'Funding balance: {balance} BILI',
-        balanceMaturityLine: '注意: 残高があっても、成熟済みUTXOでなければBondには使えません。現在の必要block数はmaturity表示で確認してください。',
+        balanceMaturityLine: '表示残高には未成熟の報酬が含まれる場合があります。',
         balanceZeroLine: 'Funding残高は0です。報酬が未成熟、またはnode/UTXO indexの反映待ちの可能性があります。待ってから再確認してください。',
-        bondMatureErrorTitle: 'Bondに使える成熟UTXOがまだ足りません。',
-        bondMatureErrorBody: '残高が表示されていても、マイニング報酬はcoinbase maturityを過ぎるまでBondに使えません。現在の必要block数はmaturity表示で確認してください。',
+        bondMatureErrorTitle: '成熟済みUTXOが不足しています。',
+        bondMatureErrorBody: '採掘報酬の成熟状況を確認してください。',
         maturityProgressLine: '成熟目安: {elapsed}/{required} blocks 経過、残り約 {remaining} blocks',
         maturityDaaLine: '現在DAA: {current} / miner開始DAA: {start}',
-        maturityReadyLine: '開始時点からの目安では必要な {required} blocksを超えています。実際のBond作成時に成熟済みUTXOを最終確認します。',
+        maturityReadyLine: '採掘開始から {required} blocks を経過しました。',
         maturityUnknownLine: '成熟目安はまだ計測できません。Web UIからマイニング開始すると、開始DAAから目安を表示できます。',
-        maturityApproxLine: 'これは目安です。実際にはBond作成時にUTXO単位で成熟済みか確認されます。',
+        maturityApproxLine: '成熟の目安です。実際の成熟はUTXOごとに異なります。',
         nodeNote: 'まだ確認前です。',
         syncNote: 'node開始後に同期します。',
         p2pNote: '26211/tcp の待受を確認します。',
@@ -1207,17 +1189,7 @@
         restoreDone: '現在のVPS状態を復元しました。続きから進められます。',
         running: '実行中です...',
         errorPrefix: 'エラー: ',
-        requiredBond: 'Bond amount が必要です。',
-        bondConfirm: 'Bondはtestnet資金を使います。すぐには戻せません。続けますか: ',
-        bondReadyLog: 'Bond作成前確認: 残高 {balance} BILI / Bond amount {amount}',
         minerConfirm: 'VPS上でマイニングを開始します。VPSのCPUを{threads}スレッド使い、報酬はfunding addressに入ります。開始しますか？',
-        minerStartedPause: 'マイニングを開始しました。しばらく待ってから「11. Bond用残高確認」を押してください。十分に貯まったら、もう一度「自動でvalidator参加」を押します。',
-        minerDiagnoseHint: '診断対象はVPSです。あなたのPC/Macではなく、VPSのCPU数と現在負荷からおすすめを出します。',
-        fundingPause: 'funding addressへマイニング、またはwallet/faucetでfunding後、もう一度「自動でvalidator参加」を押してください。',
-        bondSkipped: 'Bond作成は確認画面でキャンセルされました。作成する場合は、もう一度実行して確認画面でOKを押してください。',
-        validatorAutoStart: 'Auto Validator Setup を開始します。',
-        validatorAutoDone: 'Auto Validator Setup が完了しました。ValidatorがRUNNINGで、ログに submitted attestation shard が出れば参加できています。',
-        validatorNodeRequired: 'validator参加にはnode同期が必要です。先にnode同期を完了してください。',
         needPublicIp: '検出された公開IPを確認し、下の「このIPで進める」を押してください。',
         autoRunningHint: '自動実行中です。実行ログを確認し、止める場合は下の「自動実行を停止」を押してください。現在の処理が一区切りした後に止まります。',
         nextAutoTitle: '自動実行の完了を待つ',
@@ -1230,19 +1202,6 @@
         nextNeedsNodeTitle: 'nodeを開始する',
         nextNodeStartingTitle: 'nodeの応答を確認する',
         nextSyncingTitle: '同期の進行を確認する',
-        nextNeedsValidatorKeyTitle: 'validator keyを作成する',
-        nextNeedsFundingTitle: 'funding minerを開始する',
-        nextMiningTitle: 'マイニングと成熟を待つ',
-        nextMiningBody: 'minerは実行中です。採掘block数と成熟見込みを確認し、残りが0になったら残高を確認します。',
-        nextMaturityReadyTitle: 'Bond用残高を確認する',
-        nextMaturityReadyBody: '成熟の目安に到達しました。表示残高を更新し、Bond作成時に成熟UTXOを最終確認します。',
-        nextNeedsBondTitle: 'Bondを作成する',
-        nextNeedsBondBody: '表示残高はBond amount以上です。確認画面の内容を読んでからBondを作成します。',
-        nextNeedsValidatorTitle: 'validatorを開始する',
-        nextAttestingTitle: 'attestation成功を確認する',
-        nextAttestingBody: 'validatorは実行中です。validatorログを更新し、attestation送信成功の表示を待ちます。',
-        nextAttestedTitle: 'validator参加を確認できました',
-        nextAttestedBody: 'attestation shardの送信成功をログで確認しました。継続運用中はダッシュボードで状態を確認できます。',
         waitPrepare: '次: VPS準備が実行中です。準備ログを見ながら完了まで待ってください。',
         prepareFailed: 'VPS準備が止まりました。準備ログの最後のエラーを確認してください。',
         checkAppAfterPrepare: '次: アプリ確認を押して、kaspad / validator が入ったか確認してください。',
@@ -1253,16 +1212,11 @@
         needNode: '下の「5. nodeを開始」を押して、ネットワーク参加を始めます。',
         waitNode: 'node起動中です。少し待ってから、下の「6. 同期確認」を押してください。',
         waitSync: '同期中です。下の「6. 同期確認」で進行を確認し、SYNCEDになるまで待ちます。',
-        nodeDone: 'node参加は完了です。validator参加するならキー作成に進めます。',
-        needValidatorKey: '次: 「8. キー作成」を押して、validator用のfunding addressを作成してください。',
-        validatorStateMissing: 'validator keyファイルはありますが、funding addressが設定にありません。Web UIが既存キーから復元を試します。「8. キー作成」または「自動でvalidator参加」を押してください。',
+        nodeDone: 'nodeの同期が完了しました。',
+        validatorStateMissing: '既存キーから受取アドレスを復元するには「7. validator確認」を押してください。',
         nodeDoneHuman: 'Node参加が完了しました。',
         nodeSyncingHuman: '同期中です。このまま待ってください。',
         startMinerFunding: '次: まず「9. VPS CPU診断」を押し、おすすめスレッドを確認してから「10. マイニング開始」を押してください。',
-        waitMatureFunding: '次: マイニング中です。しばらく待ってから「11. Bond用残高確認」を押してください。Bondに使える成熟UTXOが足りたらBond作成へ進みます。',
-        needBond: '次: マイニングでBILIを用意します。まだ開始していなければ「9. VPS CPU診断」から進めてください。',
-        needValidator: '次: validator開始を押して、validator serviceを起動してください。',
-        allDone: '完了: node と validator が動作しています。必要ならログ確認だけ行ってください。',
         stepApp: 'アプリ',
         stepAppSub: '必要なコマンドを確認',
         stepPrepare: 'VPS準備',
@@ -1271,8 +1225,8 @@
         stepNodeSub: 'systemdで起動',
         stepSync: 'Sync',
         stepSyncSub: 'testnetに追いつく',
-        stepValidator: 'Validator',
-        stepValidatorSub: '任意で参加',
+        stepValidator: '運用状況',
+        stepValidatorSub: 'ダッシュボードで稼働状況を確認できます。',
         stateWait: 'WAIT',
         stateActive: 'ACTIVE',
         stateDone: 'DONE',
@@ -1289,10 +1243,8 @@
         labelCheckMiner: 'マイニング確認',
         labelCpuCheck: 'VPS CPU診断',
         labelStartMiner: 'マイニング開始',
-        labelCheckFunding: 'Bond用残高確認',
-        labelCreateBond: 'Bond作成',
+        labelCheckFunding: '残高確認',
         labelValidatorStatus: 'validator状態',
-        labelStartValidator: 'validator開始',
         labelValidatorLogs: 'validatorログ',
         autoStepStart: '開始: {label}',
         autoStepDone: '完了: {label}',
@@ -1307,7 +1259,7 @@
         nodeSyncDone: 'node同期が完了しました。',
         autoNodeStart: 'Auto Node Setup を開始します。',
         nodeServiceAlready: 'node service はすでに起動済みです。',
-        autoNodeDone: 'Auto Node Setup は完了です。次は必要に応じてvalidatorに進めます。',
+        autoNodeDone: 'nodeの自動セットアップが完了しました。',
         prepareStillMissing: 'VPS準備後も必要なバイナリが不足しています。',
       },
       en: {
@@ -1342,7 +1294,6 @@
         noLogsYet: 'No logs yet.',
         quickRefresh: 'Refresh participation status',
         quickAuto: 'Auto node',
-        quickValidator: 'Auto validator',
         quickDashboard: 'Dashboard',
         quickLearn: 'Learn',
         quickSupport: 'Support',
@@ -1351,7 +1302,6 @@
         btnSupport: 'Support report',
         btnCheckApp: '1. Check app',
         btnAutoNode: 'Auto node setup',
-        btnAutoValidator: 'Auto validator setup',
         btnStopAuto: 'Stop automatic setup',
         btnPrepare: '2. Prepare VPS',
         btnPrepareLogs: 'View prepare logs',
@@ -1364,7 +1314,7 @@
         btnDashboard: 'Participant dashboard',
         btnLearn: 'Terms and guide',
         minerCardTitle: 'Miner and coinbase maturity',
-        minerCardBody: 'See mining results and the estimate for when rewards can be used for a bond.',
+        minerCardBody: 'Check mining results and estimated reward maturity.',
         minerStatusLabel: 'Miner status',
         fundingAddressLabel: 'Funding address',
         visibleBalanceLabel: 'Visible balance',
@@ -1387,9 +1337,9 @@
         statusRunning: 'RUNNING',
         statusStopped: 'STOPPED',
         statusUnknown: 'NOT CHECKED',
-        balanceNotChecked: 'Not checked (use "11. Check bond balance")',
+        balanceNotChecked: 'Not checked (use "11. Check balance")',
         minedNoBlocks: 'No successfully mined block found yet',
-        maturityReadyCard: 'Estimate reached (actual mature UTXOs are verified during bond creation)',
+        maturityReadyCard: 'Estimated maturity reached',
         maturityProgressCard: 'About {remaining} blocks left ({percent}%)',
         bondCreated: 'CREATED',
         bondMissing: 'NOT CREATED',
@@ -1405,28 +1355,19 @@
         btnMinerStart: '10. Start mining',
         btnMinerLogs: 'Miner logs',
         btnMinerStop: 'Stop miner',
-        btnFunding: '11. Check bond balance',
-        btnBond: '12. Create bond',
+        btnFunding: '11. Check balance',
         btnValidatorChain: '13. Validator status',
-        btnValidatorApply: '14. Start validator',
         btnValidatorLogs: 'Validator logs',
-        bondAmount: 'Bond amount',
-        bondHintUnknown: 'Press "11. Check bond balance" before creating a bond.',
-        bondHintZero: 'Balance is 0. After mining, wait for coinbase maturity, then check again.',
-        bondHintLow: 'Balance {balance} BILI is below the bond amount {amount}.',
-        bondHintReady: 'Balance {balance} BILI found. Bond creation still requires mature UTXOs.',
-        bondHintInvalid: 'Enter a bond amount like 10BILI.',
-        bondMaturityExplainer: 'Note: visible balance and bondable mature UTXOs are different. Mined rewards become bondable only after coinbase maturity. Check the maturity display for the current required block count.',
         balanceLine: 'Funding balance: {balance} BILI',
-        balanceMaturityLine: 'Note: a visible balance is not always bondable. Check the maturity display for the current required block count.',
+        balanceMaturityLine: 'Visible balance may include immature rewards.',
         balanceZeroLine: 'Funding balance is 0. Mined rewards may still be immature, or the node/UTXO index may still be catching up. Wait and check again.',
-        bondMatureErrorTitle: 'Not enough mature UTXOs for bond yet.',
-        bondMatureErrorBody: 'A visible balance does not always mean it can be bonded. Check the maturity display for the current required block count.',
+        bondMatureErrorTitle: 'Insufficient mature UTXOs.',
+        bondMatureErrorBody: 'Check the maturity of mining rewards.',
         maturityProgressLine: 'Maturity estimate: {elapsed}/{required} blocks elapsed, about {remaining} blocks left',
         maturityDaaLine: 'Current DAA: {current} / miner start DAA: {start}',
-        maturityReadyLine: 'The estimate has passed the required {required} blocks since miner start. Bond creation still verifies actual mature UTXOs.',
+        maturityReadyLine: 'At least {required} blocks have elapsed since mining started.',
         maturityUnknownLine: 'Maturity estimate is not available yet. Start mining from this Web UI to track from miner start DAA.',
-        maturityApproxLine: 'This is an estimate. Bond creation verifies maturity per UTXO.',
+        maturityApproxLine: 'This is an estimate. Maturity varies by UTXO.',
         nodeNote: 'Not checked yet.',
         syncNote: 'Sync starts after the node is running.',
         p2pNote: 'Checks the 26211/tcp listener.',
@@ -1472,17 +1413,7 @@
         restoreDone: 'Current VPS state restored. You can continue from here.',
         running: 'Running...',
         errorPrefix: 'Error: ',
-        requiredBond: 'Bond amount is required.',
-        bondConfirm: 'Bond uses your testnet funds and cannot be undone immediately. Continue with ',
-        bondReadyLog: 'Bond pre-check: balance {balance} BILI / bond amount {amount}',
         minerConfirm: 'Start mining on the VPS? It uses {threads} VPS CPU thread(s) and sends rewards to the funding address.',
-        minerStartedPause: 'Mining started. Wait for maturity, then press "11. Check bond balance". When enough mature UTXOs are available, press Auto validator setup again.',
-        minerDiagnoseHint: 'The diagnosis checks the VPS, not your PC/Mac. It recommends threads from VPS CPU count and current load.',
-        fundingPause: 'Mine to the funding address, or fund it from a wallet/faucet, then press Auto validator setup again.',
-        bondSkipped: 'Bond creation was cancelled at the confirmation dialog. Run it again and press OK to create the bond.',
-        validatorAutoStart: 'Auto Validator Setup started.',
-        validatorAutoDone: 'Auto Validator Setup is complete. If Validator is RUNNING and logs show submitted attestation shard, participation is working.',
-        validatorNodeRequired: 'Validator setup requires a synced node first.',
         needPublicIp: 'Confirm the detected public IP, then press "Use this IP" below.',
         autoRunningHint: 'Automatic setup is running. Watch the run log. To stop, press "Stop automatic setup" below; it stops after the current step finishes.',
         nextAutoTitle: 'Wait for automatic setup',
@@ -1495,19 +1426,6 @@
         nextNeedsNodeTitle: 'Start the node',
         nextNodeStartingTitle: 'Check the node response',
         nextSyncingTitle: 'Check sync progress',
-        nextNeedsValidatorKeyTitle: 'Create a validator key',
-        nextNeedsFundingTitle: 'Start the funding miner',
-        nextMiningTitle: 'Wait for mining and maturity',
-        nextMiningBody: 'The miner is running. Watch the mined block count and maturity estimate, then check the balance when the remaining estimate reaches zero.',
-        nextMaturityReadyTitle: 'Check the bond balance',
-        nextMaturityReadyBody: 'The maturity estimate has been reached. Refresh the visible balance; bond creation performs the final mature-UTXO check.',
-        nextNeedsBondTitle: 'Create the bond',
-        nextNeedsBondBody: 'The visible balance is at least the bond amount. Read the confirmation before creating the bond.',
-        nextNeedsValidatorTitle: 'Start the validator',
-        nextAttestingTitle: 'Confirm attestation success',
-        nextAttestingBody: 'The validator is running. Refresh validator logs and wait for the attestation-success evidence.',
-        nextAttestedTitle: 'Validator participation confirmed',
-        nextAttestedBody: 'The validator log shows a successful attestation-shard submission. Use the dashboard for ongoing checks.',
         waitPrepare: 'Next: Prepare VPS is running. Watch the prepare log until it completes.',
         prepareFailed: 'Prepare VPS stopped. Check the last error in the prepare log.',
         checkAppAfterPrepare: 'Next: Check app to confirm kaspad / validator were installed.',
@@ -1518,16 +1436,11 @@
         needNode: 'Press "5. Start node" below to join the network.',
         waitNode: 'The node is starting. Wait briefly, then press "6. Check sync" below.',
         waitSync: 'Syncing is in progress. Use "6. Check sync" below and wait until the status becomes SYNCED.',
-        nodeDone: 'Node join is complete. Generate a validator key if you want to join as a validator.',
-        needValidatorKey: 'Next: press "8. Generate key" to create the validator funding address.',
-        validatorStateMissing: 'A validator key file exists, but the funding address is missing from setup state. The Web UI will try to restore it from the existing key. Press "8. Generate key" or Auto validator setup.',
+        nodeDone: 'Node sync is complete.',
+        validatorStateMissing: 'Use "7. Check validator" to recover the funding address from the existing key.',
         nodeDoneHuman: 'Node participation is complete.',
         nodeSyncingHuman: 'Syncing. Keep waiting.',
         startMinerFunding: 'Next: press "9. VPS CPU check", review the recommended threads, then press "10. Start mining".',
-        waitMatureFunding: 'Next: mining is running. Wait for maturity, then press "11. Check bond balance". Create the bond when enough mature UTXOs are available.',
-        needBond: 'Next: prepare BILI by mining. If mining is not running, start from "9. VPS CPU check".',
-        needValidator: 'Next: start the validator service.',
-        allDone: 'Done: node and validator are running. Check logs when needed.',
         stepApp: 'App',
         stepAppSub: 'Check required commands',
         stepPrepare: 'Prepare',
@@ -1536,8 +1449,8 @@
         stepNodeSub: 'Start with systemd',
         stepSync: 'Sync',
         stepSyncSub: 'Catch up to testnet',
-        stepValidator: 'Validator',
-        stepValidatorSub: 'Optional participation',
+        stepValidator: 'Dashboard',
+        stepValidatorSub: 'Check service status on the dashboard.',
         stateWait: 'WAIT',
         stateActive: 'ACTIVE',
         stateDone: 'DONE',
@@ -1554,10 +1467,8 @@
         labelCheckMiner: 'Check funding miner',
         labelCpuCheck: 'VPS CPU check',
         labelStartMiner: 'Start funding miner',
-        labelCheckFunding: 'Check bond balance',
-        labelCreateBond: 'Create bond',
+        labelCheckFunding: 'Check balance',
         labelValidatorStatus: 'Validator status',
-        labelStartValidator: 'Start validator',
         labelValidatorLogs: 'Validator logs',
         autoStepStart: 'Start: {label}',
         autoStepDone: 'Done: {label}',
@@ -1572,7 +1483,7 @@
         nodeSyncDone: 'Node sync completed.',
         autoNodeStart: 'Auto Node Setup started.',
         nodeServiceAlready: 'Node service is already running.',
-        autoNodeDone: 'Auto Node Setup is complete. Continue to validator setup when needed.',
+        autoNodeDone: 'Auto Node Setup is complete.',
         prepareStillMissing: 'Required binaries are still missing after Prepare VPS.',
       }
     };
@@ -1933,72 +1844,6 @@
       return Math.max(1, Math.min(16, value));
     }
 
-    function parseBondAmountSompi(value) {
-      const raw = String(value || '').trim().toLowerCase().replace(/\s+/g, '');
-      if (!raw) return null;
-      const coinSuffix = raw.endsWith('msk') || raw.endsWith('kas');
-      const sompiSuffix = raw.endsWith('sompi');
-      let num = raw;
-      if (coinSuffix) num = raw.slice(0, -3);
-      if (sompiSuffix) num = raw.slice(0, -5);
-      if (!num) return null;
-      if (!coinSuffix && !sompiSuffix) {
-        return /^\d+$/.test(num) ? Number(num) : null;
-      }
-      if (sompiSuffix) {
-        return /^\d+$/.test(num) ? Number(num) : null;
-      }
-      if (!/^\d*(\.\d*)?$/.test(num) || num === '.') return null;
-      const [intPartRaw, fracPartRaw = ''] = num.split('.');
-      if (fracPartRaw.length > 8) return null;
-      const intPart = intPartRaw ? Number(intPartRaw) : 0;
-      if (!Number.isFinite(intPart)) return null;
-      const frac = (fracPartRaw + '00000000').slice(0, 8);
-      return intPart * 100000000 + Number(frac);
-    }
-
-    function currentBondAmountSompi() {
-      return parseBondAmountSompi(document.getElementById('bondAmount').value);
-    }
-
-    function updateBondHint() {
-      const hint = document.getElementById('bondHint');
-      if (!hint) return;
-      const amountText = document.getElementById('bondAmount').value.trim() || '-';
-      const amountSompi = currentBondAmountSompi();
-      hint.className = 'hint-note';
-      if (!gate.validatorKey) {
-        if (gate.validatorStateMissing) {
-          hint.classList.add('warn');
-          hint.textContent = t('validatorStateMissing');
-          return;
-        }
-        hint.textContent = t('minerNextNeedKey');
-        return;
-      }
-      if (amountSompi === null || amountSompi <= 0) {
-        hint.classList.add('bad');
-        hint.textContent = t('bondHintInvalid');
-        return;
-      }
-      if (gate.fundingBalanceSompi === null || gate.fundingBalanceSompi === undefined) {
-        hint.textContent = t('bondHintUnknown');
-        return;
-      }
-      if (gate.fundingBalanceSompi <= 0) {
-        hint.classList.add('warn');
-        hint.textContent = t('bondHintZero');
-        return;
-      }
-      if (gate.fundingBalanceSompi < amountSompi) {
-        hint.classList.add('warn');
-        hint.textContent = fmt('bondHintLow', { balance: gate.fundingBalanceMsk || '-', amount: amountText });
-        return;
-      }
-      hint.classList.add('ok');
-      hint.textContent = fmt('bondHintReady', { balance: gate.fundingBalanceMsk || '-', amount: amountText });
-    }
-
     function setMinerThreadOptions(options, recommended) {
       const select = document.getElementById('minerThreads');
       if (!select || !Array.isArray(options) || options.length === 0) return;
@@ -2031,7 +1876,6 @@
     }
 
     function stageIndex() {
-      if (gate.validatorRunning) return 4;
       if (gate.nodeSynced) return 4;
       if (gate.nodeService || gate.nodeReachable) return 3;
       if (gate.bootstrapReady) return 2;
@@ -2092,9 +1936,7 @@
       if (!gate.nodeService) return { state: 'NeedsNode', title: t('nextNeedsNodeTitle'), body: t('needNode'), buttonId: 'btn-node-apply' };
       if (!gate.nodeReachable) return { state: 'NodeStarting', title: t('nextNodeStartingTitle'), body: t('waitNode'), buttonId: 'btn-status' };
       if (!gate.nodeSynced) return { state: 'Syncing', title: t('nextSyncingTitle'), body: t('waitSync'), buttonId: 'btn-status' };
-      if (gate.validatorStateMissing) return { state: 'NeedsValidatorKey', title: t('nextNeedsValidatorKeyTitle'), body: t('validatorStateMissing'), buttonId: 'btn-validator-keygen' };
-      if (!gate.validatorKey) return { state: 'NeedsValidatorKey', title: t('nextNeedsValidatorKeyTitle'), body: t('needValidatorKey'), buttonId: 'btn-validator-keygen' };
-      return { state: 'Synced', title: t('labelValidatorStatus'), body: '', buttonId: 'btn-dashboard' };
+      return { state: 'Synced', title: t('nodeDone'), body: t('stepValidatorSub'), buttonId: 'btn-dashboard' };
     }
 
     function renderNextAction() {
@@ -2116,7 +1958,6 @@
     function renderGate() {
       setButton('btn-check-app', true);
       setButton('btn-auto-node', !autoRunning && !gate.nodeSynced);
-      setButton('btn-auto-validator', !autoRunning && (gate.nodeSynced || gate.validatorKey || gate.validatorBond || gate.validatorRunning));
       setButton('btn-quick-refresh', true);
       setButton('btn-quick-auto', !autoRunning && !gate.nodeSynced);
       setButton('btn-quick-learn', true);
@@ -2135,7 +1976,7 @@
       setButton('btn-miner-logs', gate.minerKnown || gate.minerRunning);
       setButton('btn-miner-stop', gate.minerRunning);
       setButton('btn-validator-balance', gate.nodeSynced && gate.validatorKey);
-      setButton('btn-validator-chain', gate.nodeSynced && (gate.validatorKey || gate.validatorBond || gate.validatorRunning));
+      setButton('btn-validator-chain', gate.nodeSynced && gate.validatorBond);
       setButton('btn-validator-logs', gate.validatorRunning);
       setButton('btn-node-restart', gate.nodeService);
       setButton('btn-node-logs', gate.nodeService);
@@ -2145,7 +1986,6 @@
       setButton('btn-stop', true);
       setButton('btn-public-ip-confirm', gate.publicIpKnown || !!publicIpInputValue());
       setButton('btn-public-ip-refresh', true);
-      updateBondHint();
       renderSteps();
       renderParticipationCards();
       renderNextAction();
@@ -2566,8 +2406,8 @@
         if (data.message) lines.unshift(data.message, '');
         if (data.miner.serviceState === 'active') {
           lines.push('', lang === 'ja'
-            ? 'VPSでマイニング中です。しばらく待ってから「11. Bond用残高確認」を押してください。Bondに使える成熟UTXOが足りたらBond作成へ進めます。'
-            : 'Mining is running on this VPS. Wait for maturity, then press "11. Check bond balance". Create the bond when enough mature UTXOs are available.');
+            ? 'VPSでマイニング中です。報酬の成熟状況と残高を確認できます。'
+            : 'Mining is running on this VPS. You can check reward maturity and balance.');
         }
         if (data.miner.maturity) {
           lines.push('', ...maturityLines(data.miner.maturity));
@@ -2599,9 +2439,6 @@
         }
         if (data.validator.balanceOutput) lines.push('', data.validator.balanceOutput);
         if (data.validator.statusOutput) lines.push('', data.validator.statusOutput);
-        if (data.validator.fundingAddress && !data.validator.bondOutpoint) {
-          lines.push('', 'Next funding address:', data.validator.fundingAddress);
-        }
         if (data.message) lines.unshift(data.message, '');
         return lines.join('\n');
       }
@@ -3009,9 +2846,6 @@
     });
     document.getElementById('minerThreads').addEventListener('change', () => {
       minerThreadTouched = true;
-    });
-    document.getElementById('bondAmount').addEventListener('input', () => {
-      renderGate();
     });
     document.getElementById('toggleTerminal').addEventListener('click', () => {
       terminalOpen = !terminalOpen;
