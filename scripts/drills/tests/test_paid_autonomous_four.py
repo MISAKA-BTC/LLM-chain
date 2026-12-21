@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import paid_autonomous_four as launch
@@ -928,6 +928,65 @@ class PaidFourFixture(unittest.TestCase):
                 self.assertEqual(confirm.call_count, count)
                 self.assertEqual(popen.call_count, 4)
 
+    def test_released_builder_finishes_independently_and_cannot_supply_a_missing_pair(self):
+        # A delayed worker can finish without ever submitting a packet.
+        # In fleet mode, two different models can each have one award.
+        for delayed in (True, False):
+            models = [None]*2 if delayed else ['a'*128]*2 + ['b'*128]*2
+            report = self.root / ('delayed.json' if delayed else 'mixed.json')
+            pin = dict(self.pin, awardJobs={str(i): dict(slot=0, model=m) for i, m in enumerate(models)})
+            if not delayed:
+                pin.update(modelDecisions=dict.fromkeys(models), modelJobCounts=dict.fromkeys(models, 2))
+            nodes = [dict(ports=dict(json=i, p2p=i)) for i in range(4)]
+            delay = MagicMock(index=0, endpoint='loopback') if delayed else None
+            commands = [['worker', '--rpc', 'peer'] for _ in models]
+            children = []
+            slept = []
+
+            def rpc(node, method, *args):
+                return {'getPalwNodeStatus': dict(pin, genesisHash=pin['genesis']),
+                        'getInfo': dict(p2pId=str(node['ports']['json'])), 'addPeer': {},
+                        'getServerInfo': dict(isSynced=True), 'getBlockDagInfo': dict(sink='b'*128)}[method]
+
+            def spawn(command, stdout):
+                i = len(children)
+                self.assertLess(i, len(models), 'unexpected award review')
+                result = dict(claim=f'{i+1:0128x}', slot=0, reservation=f'{i+100:0128x}')
+                if i % 2:
+                    result.update(outcome='palw_awarded')
+                else:
+                    result.update(outcome='unawarded_reservation_released', expiresAt=88, stateDaa=88, released=0)
+                stdout.write(json.dumps(result).encode()+b'\n')
+                proc = Mock()
+                proc.poll.side_effect = lambda: None if delayed and i == 1 and not slept else 0
+                children.append(proc)
+                return proc
+
+            def sleep(seconds):
+                self.assertTrue(delayed and not slept, 'waited for an impossible pair')
+                slept.append(seconds)
+
+            node = Mock()
+            node.poll.return_value = None
+            with (self.subTest(delayed=delayed), patch.object(launch.signal, 'signal'),
+                  patch.object(launch, 'rpc', side_effect=rpc), patch.object(launch, 'WsRpc'),
+                  patch.object(launch, 'confirm_decisions'), patch.object(launch, 'spawn_node', return_value=node),
+                  patch.object(launch.shutil, 'disk_usage', return_value=Mock(free=20 << 30)),
+                  patch.object(launch.subprocess, 'Popen', side_effect=spawn),
+                  patch.object(launch.time, 'sleep', side_effect=sleep), patch('builtins.print')):
+                with self.assertRaisesRegex(ValueError, 'delayed builder ended' if delayed else 'remaining model'):
+                    launch.supervise(pin, nodes, [([], {}, self.root)]*4, commands, set(range(len(models))),
+                                     [], report, delay=delay)
+            self.assertEqual(len(slept), int(delayed))
+            for child in children:
+                child.terminate.assert_not_called()
+            if delayed:
+                self.assertFalse(report.exists())
+            else:
+                result = launch.read(report)
+                self.assertFalse(result['qualification'])
+                self.assertEqual(result['missingModels'], sorted(set(models)))
+
     def test_fatal_exit_during_startup_saves_missing_models_without_counting_cleanup(self):
         models = [f'{i:0128x}' for i in range(1, 7)]
         pin = dict(self.pin, fleetRoots={}, minerIndices=list(range(6)), modelDecisions=dict.fromkeys(models),
@@ -1201,6 +1260,7 @@ class PaidFourFixture(unittest.TestCase):
         self.assertTrue(watch.poll_pair(frontier))
         frontier.assert_not_called()
         snapshot = dict(scope='pair', checkpoint=dict(daa=2034), settledClaims=2, additionalClaims=[],
+                        models={watch.model: [dict(status='marketFilled', settled=True) for _ in range(2)]},
                         nativeReadings=[dict(series=watch.series_digest, quote=dict(seriesJobs=[], claims=[]))])
         with (patch('paid_session_rewards.rpc', return_value=dict(sink='b'*128)),
               patch('paid_session_rewards.inspect_prepared', return_value=snapshot)):
@@ -1220,6 +1280,37 @@ class PaidFourFixture(unittest.TestCase):
             watch._sample(watch.pending, watch.supplied)
             self.assertFalse(watch.poll_pair(frontier))
             self.assertTrue(watch.settled)
+
+    def test_released_reservation_ends_only_its_own_settlement_wait(self):
+        watch, _ = self.start_watch()
+        watch.external_review = True
+        watch.supply_pair(dict(workerStartBlock=watch.start, outcome='four_node_award_overlap',
+                               evidence={}, peers=[]), 10**10)
+        released = 'unawardedReservationReleased'
+
+        def record(other, settled, count, review):
+            pair = [dict(claim='a'*128, status=released, settled=False),
+                    dict(claim='b'*128, status=other, settled=settled)]
+            quote = dict(seriesJobs=[dict(claim=c['claim'], status=c['status']) for c in pair], claims=pair)
+            watch._record(dict(scope='pair', qualification=False, awardReview=review, settledClaims=count,
+                               models={watch.model: pair}, additionalClaims=[], nativeReadings=[dict(quote=quote)]))
+
+        with patch.object(watch, 'tick') as tick:
+            record(released, False, 0, 'NOT_CHECKED')
+            self.assertTrue(watch.poll_pair(lambda: False))
+            record('pending', False, 0, watch.supplied)
+            self.assertTrue(watch.poll_pair(lambda: False))
+            self.assertEqual(tick.call_count, 2)
+        # A contradictory aggregate cannot convert the release into a settlement.
+        record('marketFilled', True, 2, watch.supplied)
+        self.assertFalse(watch.poll_pair(lambda: False))
+        self.assertFalse(watch.settled)
+        self.assertFalse(watch.observe_pair(Mock(), lambda: False))
+        watch.tick()
+        self.assertIsNone(watch.pending)
+        record(released, False, 0, watch.supplied)
+        self.assertFalse(watch.poll_pair(lambda: False))
+        self.assertFalse(watch.settled)
 
     def test_attach_retries_only_a_changed_common_cut_before_start(self):
         from paid_session_rewards import attach_observer, TipMoved
