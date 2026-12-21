@@ -238,6 +238,7 @@ fn inputs(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8
     Ok((local, incoming))
 }
 
+mod signing;
 pub mod correction;
 pub mod gc2;
 pub mod fast_cycle;
@@ -270,9 +271,30 @@ pub struct PreparedReady<'a> {
     end: Tb1VssEnd,
     value: Tb1Field,
     storage: &'a [u8; 32],
+    signer: MLDSA87VerificationKey,
 }
 
 impl PreparedReady<'_> {
+    /// Publish only after checking the selected seat and reopening its exact
+    /// end-bound share. A retained signature cannot authorize fresh custody.
+    pub fn publish(self, key: &MLDSA87KeyPair, current: impl Fn() -> io::Result<()>) -> io::Result<()> {
+        if key.verification_key.as_slice() != self.signer.as_slice() {
+            return Err(invalid("common Ready signer differs from assigned seat"));
+        }
+        let message = ready_body(self.round, self.dealer, self.holder, self.end)?;
+        let id = format!("{}-{}-{}", self.round, self.dealer, self.holder);
+        let check = || {
+            current()?;
+            if self.native.get_sink() != self.tip {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(())
+        };
+        signing::Group::ready(&id, &message).publish(&self.dir, key, check, |signed| {
+            check_ready_share(&self.dir, self.round, self.dealer, self.holder, self.end, self.value, self.storage, !signed)
+        })
+    }
+
     pub fn retain(self) -> io::Result<Option<Vec<u8>>> {
         if self.native.get_sink() != self.tip {
             return Ok(None);
@@ -305,27 +327,41 @@ pub fn prepare_ready<'a>(
     let span = scores[4].checked_sub(scores[0]).ok_or_else(|| invalid("invalid common duty deadline"))?;
     let (_, outcome) = common_ready_share(native, tip, epoch, purpose, dealer, holder, &row, &column, &incoming, span)?;
     let Some((end, value)) = outcome else { return Ok(None) };
-    Ok(Some(PreparedReady { native, tip, dir, round, dealer, holder, end, value, storage }))
+    Ok(Some(PreparedReady {
+        native, tip, dir, round, dealer, holder, end, value, storage, signer: MLDSA87VerificationKey::new(epoch.keys[holder]),
+    }))
 }
 
 fn retain_ready_output(
     dir: &Path, round: Hash64, dealer: usize, holder: usize, end: Tb1VssEnd, value: Tb1Field, storage: &[u8; 32],
 ) -> io::Result<Vec<u8>> {
-    let raw = round.as_bytes();
-    let message = common_ready_message(&Tb1Ready { round_ref: &raw, dealer_slot: dealer, holder_slot: holder, end, signature: &[], position: 0 })
-        .ok_or_else(|| invalid("invalid common duty Ready body"))?;
-    // The reservation key excludes the fork-specific end. Only its original
-    // message may proceed to creation of an end-specific encrypted share.
+    let message = ready_body(round, dealer, holder, end)?;
+    // The reservation key excludes the fork-specific end.
     retain_once(dir, &format!("reserved-ready-{round}-{dealer}-{holder}"), &message)?;
+    check_ready_share(dir, round, dealer, holder, end, value, storage, true)?;
+    Ok(message)
+}
+
+fn ready_body(round: Hash64, dealer: usize, holder: usize, end: Tb1VssEnd) -> io::Result<Vec<u8>> {
+    let raw = round.as_bytes();
+    common_ready_message(&Tb1Ready { round_ref: &raw, dealer_slot: dealer, holder_slot: holder, end, signature: &[], position: 0 })
+        .ok_or_else(|| invalid("invalid common duty Ready body"))
+}
+
+fn check_ready_share(
+    dir: &Path, round: Hash64, dealer: usize, holder: usize, end: Tb1VssEnd, value: Tb1Field, storage: &[u8; 32], create: bool,
+) -> io::Result<()> {
     let mut label = b"ready".to_vec();
     label.extend(end.end_anchor);
     label.extend(end.transcript_root);
     let out = entry(dir, round, &label, dealer, holder, holder);
-    save(&out, storage, &Zeroizing::new(value.to_bytes())[..], [value])?;
+    if create {
+        save(&out, storage, &Zeroizing::new(value.to_bytes())[..], [value])?;
+    }
     if out.read::<1>(storage)? != [value] {
         return Err(invalid("common duty Ready custody mismatch"));
     }
-    Ok(message)
+    Ok(())
 }
 
 /// Sync the record and directory before returning, including on identical retries.
