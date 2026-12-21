@@ -12,6 +12,17 @@
 | 正規の初回登録と再開 | 有効な採択を確認できるPREPARED、役務・担保・手数料・資料容量を確認。MOE3 EXECかFastJobで予約。台帳の消費とCLIの firstExecDebit を照合 | 統合候補のCargo、選択台帳の復元、期越え、失効、二重予約、再編、再起動、IBD、4台での照合が必要 |
 | 初回採掘からFinal | 採択・市場開設、予算利用可能、準備、Job受理、推論開始、Claim、G14、反証期間、公開4台のFinalを同じClaimで記録 | 未実証。TB1復旧と役務、独立原資、選出、原期限を維持。前版のビルドや予算の単体試験を公開合格に数えない |
 
+### 2026-12-21 17:54 JST 初回有償EXECとLinux並列ビルド
+
+固定ソースは `4f1af9fe9a4047a108194ddaca2e085c6110904d`。この記録以降の文書差分はビルドに含めない。
+
+- `26baad276e` で共同Readyを待つ他の案件があっても開設した一部充当済み案件の順位を保持し、提案と準備中の合計7件を待ち行列からの移行にも適用した。未発効の旧案との混在を避けるため `4f1af9fe9a` で v4 の識別子を `mad2-plans/v2` に更新した。v3の合意IDは維持。Rust抽出15件合格、修正後の合意コアのテストソース型検査合格。実台帳の未使用履歴と公開発効点は未確定。
+- `685c1738f2` で[TB1KEY02の保管分離](docs/maintenance/tb1-key02-custody-1221.md)を通常のHolderに接続した。型検査、Rust抽出29件、Python中継13件、試験用要求と応答の往復に合格。公開の署名と新規委任は未実施。
+- 隔離316 DAA会期04は別版 `63a63e777c`。DAA 154で8台同期、役務4席、原資128件。Blue 418でPANEL適格ディーラーは4/4、必要数3。Blue 509でReady累計32件、524で共同Ready取込。G7到達と、今回の固定版の実証には数えない。既存のMac再生待ちは `c0a7d8dab1` のまま。
+- 公開RC3は17:51に選択DAA 33,529、Blue 133,870で4台一致。3台でGitツリー、Cargo.lock、Rust 1.93.0、コミット取得、再現用パラメーター、元プロセス、起動引数、復帰先を事前確認した。初回のsystemd起動はHOME未指定で停止操作前に終了し、設定後に再起動。17:52にseat5でEVM有効のkaspad、node0でmisaka CLIの通常停止・DB閉鎖後にreleaseビルドを開始。各8 CPU、約24 GiB、Cargoは各4ジョブ。全CPUの利用を許可し、リンクとIBD復帰用のメモリを確保する。ホストごとに既存キャッシュを読み取り専用の下層として再利用する。
+- 両方のHeartbeat担当が同時に止まらないようにする。ビルドサービスは `t12-parallel-4f1af9fe9a`。正常・異常終了時に元のサービスを復帰し、元の実行物と起動引数を再照合する。node0復帰後にnode0、seat7、中継で取込の安定、同期、同一選択点とPALW commitmentを2回確認し、seat7の合意コア回帰を起動する。17:54にseat7と中継はBlue 133,871で一致。新規配備、Fence、初回復旧、同一有償Claimの公開4台Finalはいずれも未実施。
+- 証跡は管理領域 `comparison-04/build-4f1af9fe9a` の `check*.log`、`started2.log`、`continuity.log`、`sequence.log` と各台の `job.log`、資源統計、実行結果。完了後は個別の終了結果、バイナリ内のコミット、SHA256、試験名・件数、4台復帰を照合する。成果物の結合は同一ソースの配布単位で行い、機械語や中間オブジェクトは合成しない。
+
 ### 2026-12-21 BFT追加予定に応じた初回有償EXECの準備
 
 [RFC-0007](docs/rfc/0007-bft-model-admission.md)・[ADR-0007](docs/adr/0007-bft-only-model-admission.md)・[RFC-0012 §3.5](docs/rfc/0012-bonds-budgets-and-slashing.md#first-paid-exec)・[ADR-0012](docs/adr/0012-role-bonds-budgets-and-slashing.md)。実装候補 `e7a14c8645`。新規提案を対象にした未発効v4の合意IDを更新。単一の待機枠だけを使う旧候補の検査結果やIDをそのまま公開発効に使わない。
