@@ -246,8 +246,12 @@ impl PalwChainStateV2 {
             Some((target,old,held))
         }else{None};
         let count = open_count(self).checked_sub(usize::from(replacement.is_some())).ok_or(DeltaMismatch("missing order count"))?;
+        // A continuous taker is not a resting order. Check the book limit
+        // after the maker walk, but still fund the entire input, payout room
+        // and an independent receipt before any selected-state writes.
+        let continuous = profile.listing.is_some() && period == venue::CONTINUOUS;
         if expires_ms < now
-            || profile.budget(count as u64 + 1).is_none()
+            || profile.budget(count as u64 + u64::from(!continuous)).is_none()
             || (profile.mdc.is_some_and(|t| t.rolling())
                 && !mdc::room(self.kernel_route.as_ref().ok_or(DeltaMismatch("missing MDC route"))?, count + 1)?)
             || !self.model_mining_authorized_at_cut(model, daa, cut)
@@ -266,6 +270,7 @@ impl PalwChainStateV2 {
             return Ok(None);
         };
         let plan=match replacement {
+            None if continuous => Some(reservations::Changes::new()),
             Some((_, old,_))=>reservations::replace(self,profile,old,row)?,
             None=>reservations::plan(self,profile,row,true)?,
         };
@@ -334,9 +339,15 @@ impl PalwChainStateV2 {
             if !allowed || period!=signed || (period!=venue::CONTINUOUS && !(policy.low..=policy.high).contains(&tick)){return Ok(None);}
             elapsed
         }else{now};
-        Ok(self
-            .prepare_limit(profile, order, payer, daa, cut, local)?
-            .map(|r| (r.assets, r.creator)))
+        let Some(prepared) = self.prepare_limit(profile, order, payer, daa, cut, local)? else {
+            return Ok(None);
+        };
+        if profile.listing.is_some() && period == venue::CONTINUOUS
+            && !venue::preview(self, profile, &prepared, local, daa)?
+        {
+            return Ok(None);
+        }
+        Ok(Some((prepared.assets, prepared.creator)))
     }
 
     pub fn batch_order_owned_by(
@@ -709,12 +720,21 @@ fn close(
     stage: Option<crate::palw_model_market_v1::moe3::auction::listing::Clock>,
 ) -> Result<(), PalwStateV2Error> {
     use kaspa_hashes::blake2b_512_keyed;
-    let market = builder
-        .state
-        .read_moe3_market(model)?
-        .ok_or(DeltaMismatch("missing reserved market"))?;
+    // Retirement removes the live pool, not the escrow owed to each
+    // trader. Only the authenticated former pool may price the release-only
+    // receipt. Missing state alone never authorizes a synthetic pool.
+    let (market, retired) = match builder.state.read_moe3_market(model)? {
+        Some(market) => (market, false),
+        None if stage.is_some() => {
+            let record = builder.state.bmr1_retirement(model)
+                .filter(|r| r.ballot.model == model && r.daa <= ctx.daa_score)
+                .ok_or(DeltaMismatch("missing listing retirement"))?;
+            (record.ballot.market, true)
+        }
+        None => return Err(DeltaMismatch("missing reserved market")),
+    };
     let cut = builder.extras.current_protocol_cut;
-    let live = builder
+    let live = !retired && builder
         .state
         .model_mining_authorized_at_cut(model, ctx.daa_score, cut)
         && builder.state.moe3_creator(model, ctx.daa_score, cut) == Some(creator)

@@ -22,6 +22,12 @@ impl PalwChainStateV2 {
             "lotAtoms":p.lot_atoms.to_string(),"switchMs":c.opened+ROUND_MS*u64::from(ROUNDS),
             "settledRounds":c.settled,"settlement":"provisional","clockAllowsOrders":!matches!(c.phase(),Phase::Closed(_)),
             "clockAllowsCancel":matches!(c.phase(),Phase::Open(_)|Phase::Continuous)});
+        if self.bmr1_retirement(model).is_some() {
+            info["phase"] = json!("retired");
+            info["accepting"] = json!(false);
+            info["clockAllowsOrders"] = json!(false);
+            return Ok(info);
+        }
         let mut who = None;
         let mut auction = if c.settled < ROUNDS { Some(restored(model, c, p)?) } else { None };
         for (i, (k, raw)) in entries(r, OPEN).enumerate() {

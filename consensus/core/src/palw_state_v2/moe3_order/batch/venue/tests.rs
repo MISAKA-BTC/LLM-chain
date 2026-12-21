@@ -111,6 +111,15 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     assert_eq!(open_count(&b.state), 2);
     advance_at(&mut b, &ctx(15), p, 499 + SWITCH_MS).unwrap();
     assert_eq!(b.state.listing_status(model).unwrap()["phase"], "intake-closed");
+    {
+        let mut corrupt = db(&b.state).unwrap().clone();
+        let (mut c, rank) = read::<State>(&corrupt, ACTIVE, model).unwrap().unwrap();
+        c.tested = 2;
+        c.cutoff = Some(c.cutoff.unwrap() + listing::SLOT_MS);
+        c.validate().unwrap();
+        corrupt.aux.insert((TABLE, index(ACTIVE, model)), borsh::to_vec(&(c, rank)).unwrap());
+        assert!(check_snapshot(&corrupt, &BTreeSet::new(), None).is_err());
+    }
     let root = b.state.state_root();
     let image = |state: &PalwChainStateV2, n| {
         let mut snap = state.auction_orders(&[h(51), h(52)]).unwrap();
@@ -124,6 +133,39 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         serde_json::json!({"auction":snap,"market":state.listing_status(model).unwrap(),
             "block":ctx(n).block,"daa":n,"root":state.state_root(),"wallets":wallets})
     };
+    {
+        use crate::palw_bmr1::{ReceiptScope, RetirementLotScope};
+        use crate::palw_tb1::mad2_admission::retirement::{Ballot, Record};
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let record = Record {
+            ballot: Ballot {
+                genesis: h(1),
+                parent: ctx(15).block,
+                state_root: root,
+                case_id: h(82),
+                opening: h(81),
+                model,
+                artifact: model,
+                sequence: 1,
+                deadline: 70,
+                market,
+                lots: RetirementLotScope { digest: h(83), count: 0, registrant_sompi: 0, mining_sompi: 0 },
+                receipts: ReceiptScope { digest: h(84), claims: 0, remaining_quanta: 0, unissued_budget_sompi: 0 },
+            },
+            quorum: [1; 64],
+            block: ctx(16).block,
+            daa: 16,
+        };
+        fork.write_kernel_row(TABLE, key(b'n', model.as_byte_slice()), None).unwrap();
+        fork.write_kernel_row_encoded_v1(TABLE, &index(b"BMR1/retired-model/", model), Some(&record)).unwrap();
+        advance_at(&mut fork, &ctx(16), p, 500 + SWITCH_MS).unwrap();
+        assert_eq!(fork.state.listing_status(model).unwrap()["phase"], "retired");
+        assert!(fork.state.moe3_market(model).is_none());
+        assert_eq!(open_count(&fork.state), 0);
+        assert_eq!(fork.state.moe3_wallet_atoms(model, s), 100);
+        assert_eq!(fork.state.moe3_wallet_atoms(model, a), 0);
+        assert_eq!(fork.state.pending_payout(&palw_model_refund_payout_key_v1(&h(52))).unwrap().amount, 10_100);
+    }
     let opening = image(&b.state, 15);
     let split = b.entries.len();
     advance_at(&mut b, &ctx(16), p, 500 + SWITCH_MS).unwrap();
@@ -164,6 +206,37 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     }
     accept_order(&mut b, &ctx(16), limit(last, false, 100, 1, 1), s, h(54)).unwrap();
     assert_eq!(open_count(&b.state), 0);
+    {
+        // Fill every slot. The first maker has the highest ID. Rebuild from
+        // key order, then consume part of that maker with no spare slot.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let mut books = Books::new();
+        for i in 0..u64::from(p.max_orders) {
+            let sell = limit(CONTINUOUS, false, 70, 2, i + 1);
+            accept_cached(&mut fork, &ctx(16), sell, s, h(160 - i), &mut books).unwrap();
+        }
+        assert_eq!(open_count(&fork.state), 8);
+        assert_eq!(reservations::balances(&fork.state, model, s).unwrap().1, 16);
+        let stale = fork.state.state_root();
+        for rejected in [limit(CONTINUOUS, false, 70, 1, 9), limit(CONTINUOUS, false, 70, 2, 8)] {
+            assert!(fork.state.preview_batch_limit(p, rejected, s, 16, Some(1)).unwrap().is_none());
+            accept_cached(&mut fork, &ctx(16), rejected, s, h(161), &mut books).unwrap();
+            assert_eq!(fork.state.state_root(), stale);
+        }
+        let over = limit(CONTINUOUS, true, 70, 9, 1);
+        assert!(fork.state.preview_batch_limit(p, over, a, 16, Some(1)).unwrap().is_none());
+        let buy = limit(CONTINUOUS, true, 70, 1, 1);
+        assert!(fork.state.preview_batch_limit(p, buy, a, 16, Some(1)).unwrap().is_some());
+        accept_order(&mut fork, &ctx(16), buy, a, h(162)).unwrap();
+        assert_eq!(open_count(&fork.state), 8);
+        assert_eq!(fork.state.auction_status(Some(h(160))).unwrap()["order"]["remainingLots"], 1);
+        assert_eq!(fork.state.moe3_wallet_atoms(model, a), 2);
+        assert_eq!(fork.state.moe3_wallet_atoms(model, s), 83);
+        assert_eq!(reservations::balances(&fork.state, model, s).unwrap().1, 15);
+        assert_eq!(reservations::balances(&fork.state, model, a).unwrap().0, 0);
+        assert!(fork.state.preview_batch_limit(p, buy, a, 16, Some(1)).unwrap().is_none());
+        check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), Some(&fork.state.pending_payouts)).unwrap();
+    }
     let mut cache = Books::new();
     accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 3, 1), s, h(55), &mut cache).unwrap();
     accept_cached(&mut b, &ctx(16), limit(CONTINUOUS, false, 70, 2, 2), s, h(56), &mut cache).unwrap();

@@ -6,14 +6,14 @@ use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
 pub use crate::palw_model_market_v1::moe3::auction::listing::Policy;
 use crate::palw_model_market_v1::moe3::auction::{
     clob::{Clob, Match as TradeRow, Resting},
-    listing::{Clock as Listing, Phase, ROUND_MS, ROUNDS},
+    listing::{self, Clock as Listing, Phase, ROUND_MS, ROUNDS},
 };
 use std::collections::btree_map::Entry;
 mod audit;
 mod codec;
 mod continuous;
 mod independent;
-pub(super) use continuous::execute;
+pub(super) use continuous::{execute, preview};
 mod view;
 pub(super) use view::order_view;
 type ResultV<T> = Result<T, PalwStateV2Error>;
@@ -78,6 +78,9 @@ pub(in crate::palw_state_v2) fn opened(b: &mut TransitionBuilder<'_>, ctx: &Palw
         return Ok(());
     }
     let r = db(&b.state)?;
+    if ctx.block == Hash64::default() || b.state.read_moe3_market(model)?.is_none() {
+        return Err(bad());
+    }
     if [NEW, ACTIVE, RUN].iter().any(|p| r.aux.contains_key(&(TABLE, index(p, model)))) {
         return Err(bad());
     }
@@ -101,6 +104,11 @@ fn state(r: &Route, model: Hash64, now: u64) -> ResultV<Option<State>> {
     clock.validate().map_err(|_| bad())?;
     clock.observed = now;
     clock.validate().map_err(|_| bad())?;
+    // The only accepted v6 trial has no provider. A structurally plausible
+    // later cutoff (or still-open intake) cannot be restored on this branch.
+    if clock.settled < ROUNDS && clock.elapsed() % ROUND_MS >= listing::RANDOM_MS && (clock.tested != 1 || clock.cutoff.is_none()) {
+        return Err(bad());
+    }
     Ok(Some((clock, rank)))
 }
 fn slot(c: Listing) -> u64 {
@@ -212,6 +220,7 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
     }
     for (model, (old, next)) in updates {
         if let Some((book, who)) = closing.remove(&model) {
+            reservations::verify_levels(&b.state, &book)?;
             for &key in book.orders().keys() {
                 let row = read::<Pending>(db(&b.state)?, OPEN, key)?.ok_or_else(bad)?;
                 let patch = reservations::plan(&b.state, p, row, false)?.ok_or_else(bad)?;
@@ -275,6 +284,9 @@ pub(super) fn snapshot(
         }
         reservations::rebuild(&mut totals, p, row)?;
         if c.settled == ROUNDS {
+            if row.1.3 < c.elapsed() {
+                return Err(bad());
+            }
             let (orders, _, _) = continuous.entry(model).or_insert((Vec::new(), last, creator(row)));
             orders.push((key, continuous::resting(r, key, row)?));
             ranks += 1;
