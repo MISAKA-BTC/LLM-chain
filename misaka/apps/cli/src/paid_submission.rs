@@ -2262,7 +2262,7 @@ async fn mine_authorized_assignment(
         // exec_candidate verified the synchronized virtual DAA and parent set.
         node.virtual_daa = daa;
         if ordinary_series && reserved_parent.is_none() {
-            let fees: Vec<_> = follow_on::authorized_fees(&intent, &miner, signer_bytes.as_deref())?
+            let fees: Vec<_> = follow_on::authorized_fees(&intent, &miner, signers.as_deref())?
                 .into_iter().map(|(_, fee)| fee).collect();
             misaka_cli::paid_hex64::check_fee_inputs(&view.state, &fees).map_err(error)?;
             let mut held = false;
@@ -2343,6 +2343,9 @@ async fn mine_authorized_assignment(
             tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
             continue;
         }
+        for signer in signers.iter().flatten().filter(|s| s.funding_pin().is_some()) {
+            signer.read_funding()?;
+        }
         let mut reserved = None;
         let mut packet = match request.sign_reserved(&node.params, &view.state, ready.block, &rounds, tip, blue, daa,
             snapshot, opening.as_ref(), model.as_ref(), |report| {
@@ -2381,11 +2384,14 @@ async fn mine_authorized_assignment(
             continue;
         }
         if let Some(group) = signers.take() {
+            let pins: Vec<_> = group.iter().map(panel_directions::Signer::funding_pin).collect();
             if let panel_directions::Attachment::SelectedTipChanged(why) =
                 panel_directions::attach_journaled(&node, &view.state, assignment, tip, daa, &mut packet, group, Some(&stages)).await?
             {
                 eprintln!("{}", why.msg);
-                signers = signer_bytes.as_deref().map(panel_directions::from_bytes).transpose()?;
+                signers = Some(panel_directions::retry(
+                    signer_bytes.as_deref().ok_or_else(|| error("missing PANEL retry authorization"))?, &pins,
+                )?);
                 inputs_checked = false;
                 last_view = None;
                 continue;

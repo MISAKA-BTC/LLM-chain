@@ -31,8 +31,10 @@ pub(super) struct Signer {
     #[serde(default)]
     args: Vec<String>,
     actor: Hash64,
-    bond: TransactionOutpoint,
+    pub(super) bond: TransactionOutpoint,
     funding: PathBuf,
+    #[serde(skip)]
+    reserved_funding: Option<Hash64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -60,8 +62,28 @@ struct Authority {
 
 impl Signer {
     pub(super) fn inspect_funding(&self, spent: &mut HashSet<TransactionOutpoint>) -> CliResult {
-        let funding: Funding = serde_json::from_slice(&read(&self.funding, 64 << 10).map_err(error)?).map_err(error)?;
-        funding.inspect_payer(spent).map_err(error)
+        self.read_funding()?.0.inspect_payer(spent).map_err(error)
+    }
+
+    /// Pin exactly the bytes consumed by the payer journal, including cap and payer path.
+    /// Inspecting the grant does not follow the referenced seed.
+    pub(super) fn reserve_funding(&mut self) -> Result<Hash64, CliError> {
+        let (_, digest) = self.read_funding()?;
+        self.reserved_funding = Some(digest);
+        Ok(digest)
+    }
+
+    pub(super) fn read_funding(&self) -> Result<(Funding, Hash64), CliError> {
+        let bytes = read(&self.funding, 64 << 10).map_err(error)?;
+        let digest = signing_journal::digest(&bytes)?;
+        if self.reserved_funding.is_some_and(|pin| pin != digest) {
+            return Err(error("PANEL funding changed after finite series input reservation"));
+        }
+        Ok((serde_json::from_slice(&bytes).map_err(error)?, digest))
+    }
+
+    pub(super) fn funding_pin(&self) -> Option<Hash64> {
+        self.reserved_funding
     }
 }
 
@@ -71,6 +93,18 @@ pub(super) fn from_bytes(bytes: &[u8]) -> Result<Vec<Signer>, CliError> {
         return Err(error("expected one to three PANEL payee signers"));
     }
     Ok(signers)
+}
+
+/// A tip retry replaces the child session but preserves the series reservation.
+pub(super) fn retry(bytes: &[u8], pins: &[Option<Hash64>]) -> Result<Vec<Signer>, CliError> {
+    let mut group = from_bytes(bytes)?;
+    if group.len() != pins.len() {
+        return Err(error("PANEL retry changed the reserved signer count"));
+    }
+    for (signer, pin) in group.iter_mut().zip(pins) {
+        signer.reserved_funding = *pin;
+    }
+    Ok(group)
 }
 
 pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
@@ -227,9 +261,7 @@ pub(super) async fn attach_journaled(
     let policy = public_panel_policy(&node.params, daa).map_err(error)?;
     let mut planned = Vec::new();
     for (index, signer) in signers.into_iter().enumerate() {
-        let fee_bytes = read(&signer.funding, 64 << 10).map_err(error)?;
-        let fee_digest = signing_journal::digest(&fee_bytes)?;
-        let fee: Funding = serde_json::from_slice(&fee_bytes).map_err(error)?;
+        let (fee, fee_digest) = signer.read_funding()?;
         if !inputs.insert(fee.point) || state.qf1_supplier_input_reserved(fee.point) || state.bond(&PalwBondKeyV2(fee.point)).is_some()
         {
             return Err(error("PANEL carrier fee input is reserved or repeated"));

@@ -125,13 +125,13 @@ pub(super) fn fee_description(purpose: &str, fee: &Funding) -> Value {
 /// Parse only already validated public request fields. This deliberately does
 /// not recurse through paths: a payer/owner/signer seed must never be read.
 pub(super) fn public_fees(inputs: &MinerInputs) -> Result<Vec<(String,Funding)>,CliError> {
-    authorized_fees(&inputs.intent, &inputs.miner, inputs.signer_bytes.as_deref())
+    authorized_fees(&inputs.intent, &inputs.miner, inputs.signers.as_deref())
 }
 
 pub(super) fn authorized_fees(
     intent: &misaka_cli::paid_registration::RegistrationIntent,
     miner: &misaka_cli::paid_hex64::MinerAuthorization,
-    signer_bytes: Option<&[u8]>,
+    signers: Option<&[super::panel_directions::Signer]>,
 ) -> Result<Vec<(String,Funding)>,CliError> {
     let mut fees:Vec<_> = intent.fee_authorizations().into_iter().enumerate()
         .map(|(i,f)|(format!("registration-{i}"),f.clone())).collect();
@@ -142,13 +142,8 @@ pub(super) fn authorized_fees(
     if let Some(publication) = miner.publication {
         fees.push(("supplier-publication".into(), publication.clone()));
     }
-    if let Some(bytes)=signer_bytes {
-        let signers:Vec<Value>=serde_json::from_slice(bytes).map_err(error)?;
-        for (i,signer) in signers.iter().enumerate() {
-            let path:PathBuf=serde_json::from_value(signer["funding"].clone()).map_err(error)?;
-            let fee=public_fee(&path)?.ok_or_else(||error(format!("missing Panel fee authorization {}",path.display())))?;
-            fees.push((format!("panel-direction-{i}"),fee));
-        }
+    for (i, signer) in signers.into_iter().flatten().enumerate() {
+        fees.push((format!("panel-direction-{i}"), signer.read_funding()?.0));
     }
     Ok(fees)
 }
@@ -453,6 +448,25 @@ fn recovery_decision(native:&Value, profile:Hash64, award:Hash64, certified:bool
     (Decision::Admit,"recheck-independent-funding-and-service-capacity")
 }
 
+// Keep the raw grant digests outside the existing on-disk input binding.
+// Reloaded quote/capacity readers must retain the series reservation too.
+fn panel_pins(inputs: &MinerInputs) -> Result<Vec<Hash64>, CliError> {
+    inputs.signers.iter().flatten().map(|signer| {
+        signer.funding_pin().ok_or_else(|| error("missing series PANEL funding reservation"))
+    }).collect()
+}
+
+fn reload_series(request: &Path, miner: &Path, signers: Option<&Path>, expected: &[Hash64]) -> Result<MinerInputs, CliError> {
+    let mut inputs = MinerInputs::load(request, miner, signers)?;
+    for signer in inputs.signers.iter_mut().flatten() {
+        signer.reserve_funding()?;
+    }
+    if panel_pins(&inputs)? != expected {
+        return Err(error("series PANEL funding changed during preflight"));
+    }
+    Ok(inputs)
+}
+
 pub(super) struct JobGuard {
     target:Arc<Target>,
     index:usize,
@@ -463,6 +477,7 @@ pub(super) struct JobGuard {
     request:PathBuf,
     mine_request:PathBuf,
     panel_signers:Option<PathBuf>,
+    pins:Vec<Hash64>,
     series_funding:Option<Arc<SeriesFunding>>,
     series_capacity:Option<Arc<SeriesCapacity>>,
 }
@@ -472,7 +487,7 @@ impl JobGuard {
         request:&Path,mine_request:&Path,panel_signers:Option<&Path>,inputs:&MinerInputs)->Result<Self,CliError> {
         role.validate()?;
         let initial=input_binding(inputs)?;
-        Ok(Self{target,index,base:base.into(),directory:directory.into(),role,initial,
+        Ok(Self{target,index,base:base.into(),directory:directory.into(),role,initial,pins:panel_pins(inputs)?,
             request:request.into(),mine_request:mine_request.into(),panel_signers:panel_signers.map(Path::to_owned),series_funding:None,series_capacity:None})
     }
 
@@ -548,7 +563,7 @@ impl JobGuard {
     /// runs on an already signed journal's ordinary resume path.
     pub(super) async fn before_sign(&self,node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,
         head:&kaspa_rpc_core::RpcHeader,assignment:Hash64,quote:&Value)->Result<Decision,CliError> {
-        let inputs=MinerInputs::load(&self.request,&self.mine_request,self.panel_signers.as_deref())?;
+        let inputs=reload_series(&self.request,&self.mine_request,self.panel_signers.as_deref(),&self.pins)?;
         if input_binding(&inputs)?!=self.initial {return Err(error("finite job authorization files or public job opening changed"));}
         if quote["privateKeyReads"]!=0 || quote["signatures"]!=0 || quote["candidateDaa"].as_u64().is_none_or(|d|d>=self.target.goal.until_daa) {
             return Err(error("follow-on requires an unsigned native quote within its original local DAA limit"));
@@ -589,7 +604,7 @@ impl JobGuard {
 
     pub(super) async fn prerequisites(&self,node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,
         head:&kaspa_rpc_core::RpcHeader,assignment:Option<Hash64>,persist:bool)->Result<(bool,Value),CliError> {
-        let inputs=MinerInputs::load(&self.request,&self.mine_request,self.panel_signers.as_deref())?;
+        let inputs=reload_series(&self.request,&self.mine_request,self.panel_signers.as_deref(),&self.pins)?;
         if input_binding(&inputs)?!=self.initial {return Err(error("follow-on public request inputs changed"));}
         let mut files=Vec::new(); let mut complete=true;
         for (purpose,path) in self.role.records(&self.base) {
@@ -823,18 +838,15 @@ async fn accepted_payment(node:&wallet::NodeView,view:&PalwStateCarriageVerified
 fn panel_fee_quotes(node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,inputs:&MinerInputs)->Result<Vec<Value>,CliError> {
     use kaspa_consensus_core::{config::Config,palw_state_v2::PalwBondKeyV2,palw_tb1::panel_payee,tx::UtxoEntry};
     use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature,MLDSA87VerificationKey};
-    let Some(raw)=&inputs.signer_bytes else{return Ok(Vec::new())};
-    // The normal Signer parser already validated this public record. Dummy
-    // fixed-width signatures are used only by native unsigned Mass quoting.
-    let rows:Vec<Value>=serde_json::from_slice(raw).map_err(error)?;
+    let Some(signers)=&inputs.signers else{return Ok(Vec::new())};
+    // Dummy fixed-width signatures are used only by native unsigned Mass quoting.
     let key=MLDSA87VerificationKey::new([0;2592]);let signature=MLDSA87Signature::new([0;4627]);
     let config=Config::new(node.params.clone());
     let mut quotes=Vec::new();
-    for row in rows {
-        let bond=PalwBondKeyV2(serde_json::from_value(row["bond"].clone()).map_err(error)?);
+    for signer in signers {
+        let bond=PalwBondKeyV2(signer.bond);
         let payout=view.state.bond(&bond).ok_or_else(||error("Panel direction Bond is absent"))?.payout_payload;
-        let path:PathBuf=serde_json::from_value(row["funding"].clone()).map_err(error)?;
-        let fee=public_fee(&path)?.ok_or_else(||error("Panel direction funding is absent"))?;
+        let (fee, _)=signer.read_funding()?;
         let payload=panel_payee::payload(&key,bond,payout,&signature,&signature);
         let entry=UtxoEntry::new(fee.output.value,fee.output.script_public_key.clone(),fee.accepting_daa,false);
         let q=kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(&config,fee.point,&entry,&payload,fee.approved_fee_cap(),0).map_err(error)?;
