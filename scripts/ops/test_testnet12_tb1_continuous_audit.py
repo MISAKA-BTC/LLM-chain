@@ -1,6 +1,6 @@
 """Synthetic negative and wire-level tests. No captures, signing or network access."""
 from copy import deepcopy
-from hashlib import sha256, blake2b
+from hashlib import sha256, blake2b, sha3_512
 from pathlib import Path
 import json
 import struct
@@ -136,14 +136,36 @@ class ContinuousAuditTest(unittest.TestCase):
         parent['authorized_sources'].reverse()
         self.assertNotEqual(audit.authority_ids(duty, parent), original)
 
+    def test_successor_key_must_match_paying_holder_and_channel_openings(self):
+        worker = bytes([9])*2592
+        keys = [bytes([i])*2592 for i in (10, 11, 12)]
+        channels = [sha3_512(b'MISAKA/TB1/common-role/channel-key/v2'+key).digest() for key in keys]
+        duty = dict(worker=blake2b(worker).hexdigest(), channels=[c.hex() for c in channels])
+        network = blake2b(struct.pack('<Q', 8)+b'devnet-1'+bytes.fromhex(h(1)),
+                          key=b'misaka-palw/attempt-v2/network-domain/v1').digest()
+        raw = (b'TB1KEY02'+network+bytes.fromhex(h(7)+h(3)+h(4))+struct.pack('<IB', 2, 1)
+               +worker+b''.join(channels)+bytes(2*4627)+b''.join(key+bytes(4627) for key in keys))
+        self.assertEqual(len(raw), 33964)
+        audit.check_successor_key(raw, h(1), h(7), 2, duty)
+        for offset in (8, 72, 264, 269, 2861, 12307, 19526, 26745):
+            changed = bytearray(raw)
+            changed[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                audit.check_successor_key(bytes(changed), h(1), h(7), 2, duty)
+        with patch.dict(duty, channels=duty['channels'][::-1]), self.assertRaises(ValueError):
+            audit.check_successor_key(raw, h(1), h(7), 2, duty)
+
     def test_repetition_needs_longer_and_bounded_replay(self):
         trace = [dict(assignment=h(i)) for i in range(1, 7)]
+        trace[-1]['nextKey'] = (h(32), 2, h(7), h(31))
         limits = {i: grant()['continuation']['terms'] for i in range(8)}
         rows = [dict(assignment=h(i), generation=i, releasableCount=0,
                      pendingByBond=[dict(actions=1, sompi=10) for _ in range(8)]) for i in range(1, 8)]
         audit.repetitions([rows[:6], rows], trace, limits)
         with self.assertRaises(audit.Missing):
             audit.repetitions([rows, rows], trace, limits)
+        with patch.dict(rows[-1], assignment=h(8)), self.assertRaises(ValueError):
+            audit.repetitions([rows[:6], rows], trace, limits)
         with patch.dict(rows[-1], releasableCount=1), self.assertRaises(ValueError):
             audit.repetitions([rows[:6], rows], trace, limits)
         with patch.dict(rows[-1]['pendingByBond'][7], actions=5), self.assertRaises(ValueError):
@@ -189,6 +211,42 @@ class ContinuousAuditTest(unittest.TestCase):
         audit.check_votes(cert)
         with self.assertRaises(ValueError):
             audit.check_votes(cert[:-4628]+cert[-9256:-4628])
+
+
+class DeliveryTest(unittest.TestCase):
+    def test_successor_lanes_survive_change(self):
+        for n in range(3, 65):
+            for lane in range(n):
+                expected = 0 if lane < n//2 else 2 if lane >= n-max(1, n//8) else 1
+                for i, tag in enumerate([b'TB1VSP03', b'TB1HCR01', b'TB1KEY02']):
+                    if i == expected:
+                        audit.check_lane(tag, lane, n)
+                    else:
+                        with self.assertRaises(ValueError):
+                            audit.check_lane(tag, lane, n)
+
+    def test_restart_preserves_send_prefix_and_expiry_stops_retries(self):
+        raw = b'fixture bytes'
+        send = blake2b(raw).hexdigest()
+        def step(times, sent):
+            return dict(signedBorshHex=raw.hex(), signedSha256=sha256(raw).hexdigest(), sendId=send,
+                        sentTxids=[h(1)] if sent else [], sendJournal=[
+                            dict(id=send, index=i, leHex=struct.pack('<Q', at).hex()) for i, at in enumerate(times)])
+        event = dict(kind='restart', before=step([100], True), during=step([100], False),
+                     after=step([100, 1100], True))
+        audit.check_delivery(event, raw)
+        for times in ([], [100], [100, 1099], [101, 1101], [100, 1100, 3099], [100,1100,3100,7100,15100,31100]):
+            with patch.dict(event, after=step(times, True)), self.assertRaises(ValueError):
+                audit.check_delivery(event, raw)
+        with patch.dict(event['during'], signedBorshHex='dead'), self.assertRaises(ValueError):
+            audit.check_delivery(event, raw)
+        with self.assertRaises(ValueError):
+            audit.check_delivery(event, raw+b'foreign')
+        event['kind'] = 'expired'
+        with self.assertRaises(ValueError):
+            audit.check_delivery(event, raw)
+        event['after'] = step([100], False)
+        audit.check_delivery(event, raw)
 
 
 if __name__ == '__main__':

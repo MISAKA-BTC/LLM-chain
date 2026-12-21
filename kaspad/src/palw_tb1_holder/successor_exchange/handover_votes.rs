@@ -89,7 +89,7 @@ impl Exchange {
         self.last_send = Some(Instant::now());
         let outgoing = TcpStream::connect_timeout(&peers[peer], IO_TIMEOUT)
             .and_then(|s| TimedStream::new(s, IO_TIMEOUT))
-            .and_then(|mut stream| send(&mut stream, &ballot.statement, seat, peer, &ballot.own_vote));
+            .and_then(|mut stream| send(&mut stream, &ballot.statement, seat, peer, &ballot.own_vote, check_view));
         quorum.and(outgoing)
     }
 
@@ -141,8 +141,9 @@ pub(super) fn read_record<const N: usize>(path: &Path) -> io::Result<Option<[u8;
     Ok(Some(data))
 }
 
-fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote: &[u8]) -> io::Result<()> {
-    super::write_frame(w, [TAG, &[from as u8, to as u8], statement.id().as_byte_slice(), vote])
+fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote: &[u8],
+        check: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    super::write_checked_frame(w, [TAG, &[from as u8, to as u8], statement.id().as_byte_slice(), vote], check)
 }
 
 pub(super) fn handle_body(
@@ -224,7 +225,9 @@ mod tests {
                 ml_dsa_87::sign(&keys[signer].signing_key, &statement.message(), DOMAIN, [0; 32]).unwrap().as_slice(),
             );
             let mut wire = Vec::new();
-            send(&mut wire, &statement, signer, 0, &vote).unwrap();
+            assert!(send(&mut wire, &statement, signer, 0, &vote, || Err(io::ErrorKind::WouldBlock.into())).is_err());
+            assert!(wire.is_empty());
+            send(&mut wire, &statement, signer, 0, &vote, || Ok(())).unwrap();
             let (from, verified) = receive_body(&mut &wire[4..], &statement, 0, &pubkeys).unwrap();
             assert_eq!(from, signer);
             retain_once(&directory, &name(&statement, from), &verified).unwrap();

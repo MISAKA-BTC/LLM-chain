@@ -86,6 +86,11 @@ impl Exchange {
             let offset = match stage { Publication::Freeze => 1, Publication::Batch => 2, Publication::Reference => 3 };
             if !joint_payer::role_sponsor(epoch.epoch_number, offset, seat) { return Ok(None); }
         }
+        if worker.isolated_generation() {
+            let end = epoch.plan.rounds[purpose.ordinal() as usize].deadline_exclusive_daa;
+            let (_, candidate) = native.palw_tb1_candidate_clock(tip)?;
+            if candidate >= end || native.get_virtual_daa_score() >= end { return Ok(None); }
+        }
         let service = match stage { Publication::Freeze => Service::ShortFreeze,
             Publication::Batch => Service::Release, Publication::Reference => Service::Certificate };
         let clock = if purpose != RecoveryPurpose::Role && native.palw_tb1_event_service(tip, epoch.assignment)? {
@@ -148,7 +153,8 @@ impl Exchange {
             check_role_source(native, point, &entry, spent)?;
             policy.check_continuation_send(native.get_virtual_daa_score())?;
         }
-        let payload = worker.sign(native, tip, import, &intent, new_payload_admission, clock)?;
+        let payload = super::super::timing::timed("successor_key_sign_or_restore_us", ||
+            worker.sign(native, tip, import, &intent, new_payload_admission, clock))?;
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config, &fees.payer.verification_key, point, &entry, payload.clone(), fees.cap).map_err(io::Error::other)?;
         if payload.len() != intent.wire_format().1 || !payload.starts_with(intent.wire_format().0)
@@ -202,6 +208,35 @@ impl Exchange {
         if !fees.role_publication_policies.contains(&worker_policy) { return Ok(None); }
         let mut protected = self.fast_cycle.as_ref().map(|w| w.protected_job_sources()).unwrap_or_default();
         protected.extend(misaka_palw_remote::tb1_exposure::minimal_producer::template::protected_sources(&self.root)?);
+        // All candidates, including unelected Holders, reach this path. Probe
+        // once at epoch entry and again before ROLE release. Never let a
+        // diagnostic suppress incumbent work or authorize a future payment.
+        if continued && worker.isolated_generation()
+            && let Ok(Some(RoleSource::Common(epoch))) = native.palw_tb1_role_source(tip) {
+            let daa = native.get_virtual_daa_score();
+            let role = &epoch.plan.rounds[2];
+            let phase = (epoch.assignment, epoch.activated_at, import, daa >= role.release_from_daa);
+            if self.standby_probe != Some(phase) && daa < role.deadline_exclusive_daa {
+                let probe = (|| -> io::Result<u64> {
+                    let view = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
+                    worker.check_standby_authority(daa, epoch.epoch_number)?;
+                    if !self.standby_ready || !self.new_payload_admission {
+                        return Err(invalid("standby peers or archive admission unavailable"));
+                    }
+                    let policy = fees.policy.as_ref().ok_or(io::ErrorKind::WouldBlock)?;
+                    let fee = policy.standby_key_quote(&fees.journal, native, config, tip, import,
+                        worker_policy, &fees.payer.verification_key, fees.cap, &|p| spent(p) || protected.contains(&p))?;
+                    handover_votes::current(native, tip, import)?;
+                    if native.palw_producer_read_generation_v1() != Some(view) { return Err(io::ErrorKind::WouldBlock.into()); }
+                    Ok(fee)
+                })();
+                self.standby_probe = Some(phase);
+                match probe {
+                    Ok(fee) => { kaspa_core::info!("[palw-tb1-holder] standby generation={} tip={tip} import={import} daa={daa} key_fee_sompi={fee}", epoch.epoch_number); }
+                    Err(e) => { kaspa_core::warn!("[palw-tb1-holder] standby generation={} tip={tip} import={import} daa={daa} blocked: {e}", epoch.epoch_number); }
+                }
+            }
+        }
         // A selected newcomer may bind its new duty before it owns a seat in
         // the predecessor epoch. Its own intent checks the native lineage.
         match Self::funded_duty_key(worker, fees, self.new_payload_admission && self.standby_ready, native, config, tip, import, spent, &protected) {

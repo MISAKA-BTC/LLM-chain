@@ -1,6 +1,6 @@
 """Read-only RFC-0006 §9.4 isolated evidence review. Never grants public acceptance."""
 import argparse
-from hashlib import sha256, blake2b
+from hashlib import sha256, blake2b, sha3_512
 import json
 from pathlib import Path
 import re
@@ -278,6 +278,8 @@ def generations(manifest, installed, initial, observers):
             proposal = initial
         else:
             proposal = successor(chain, manifest, installed, current, previous, row['records'], paid)
+        require(current['roleDeadlineExclusiveDaa'] == proposal['rounds']['ROLE']['deadlineExclusiveDaa'],
+                'changed ROLE deadline')
         if index == 5:
             require(current['stage'] in ('AwaitingSuccessorKeys', 'AwaitingCertificate', 'WaitingForService')
                     and chain.daa(tip) < current['roleDeadlineExclusiveDaa'], 'seventh generation blocked')
@@ -305,9 +307,15 @@ def generations(manifest, installed, initial, observers):
             next_duty = current.get('successor')
             need(next_duty and u(next_duty['keysRegistered']) > 0, 'no seventh generation preparation')
             require(1 <= next_duty['keysRegistered'] <= 4 and digest(next_duty['assignment']) not in assignments, 'reused seventh assignment')
+            require((current['stage'] == 'AwaitingSuccessorKeys') == (next_duty['keysRegistered'] < 4)
+                    and (current['stage'] == 'WaitingForService') == ('authority' in next_duty)
+                    and ('authority' in next_duty) == ('certificateBlock' in next_duty)
+                    and 'refusal' not in next_duty, 'inconsistent seventh generation stage')
             publication(chain, proposal, rows, 'ROLE', paid)
             key = digest(row['nextKeyTxid'])
             at, raw = chain.carrier(key)
+            require(chain.daa(at) < min(current['roleDeadlineExclusiveDaa'], next_duty['serviceFromDaa'])
+                    and chain.blue(chain.accepted[key]) <= chain.blue(tip), 'late or unobserved seventh key')
             require(key not in paid and len(raw) == 33964 and raw.startswith(b'TB1KEY02')
                     and raw[72:136].hex() == next_duty['assignment'] and raw[268] < 4
                     and raw[200:264].hex() == installed['premineTxid']
@@ -427,6 +435,61 @@ def exposure(records, chain, cut, cap):
                 confirmedFeesSompi=fees-sum(r['fee'] for r in pending), remainingLifetimeFeesSompi=cap-fees)
 
 
+def check_lane(raw, lane, width):
+    """Mirror reservation_limits::lane, using the original split index through change."""
+    require(3 <= width <= 64 and 0 <= lane < width and len(raw) >= 8, 'invalid TB1 split index')
+    if raw[:8] in (b'TB1KEY02', b'TB1CHO01'):
+        expected = 'successor'
+    elif raw[:8] in (b'TB1RDY03', b'TB1VSP03'):
+        expected = 'seat'
+    else:
+        require(raw[:8] in (b'TB1CRF01', b'TB1HCR01', b'TB1JRD02', b'TB1SFR01', b'TB1REL03',
+                            b'TB1CRA01', b'TB1CRT01', b'TB1PCF01'), 'unknown continuation packet')
+        expected = 'shared'
+    actual = 'seat' if lane < width//2 else 'successor' if lane >= width-max(1, width//8) else 'shared'
+    require(actual == expected, 'wrong TB1 payment lane')
+
+
+def check_delivery(event, original):
+    """Check the non-rollback outbox prefix in a separate fault replay."""
+    previous = []
+    for phase in ('before', 'during', 'after'):
+        step = event[phase]
+        history = step['sendJournal']
+        need('signedBorshHex' in step, 'missing retained signed transaction')
+        body = bytes.fromhex(step['signedBorshHex'])
+        require(body == original and 0 < len(body) <= (16 << 20)-64 and sha256(body).hexdigest() == step['signedSha256']
+                and blake2b(body).hexdigest() == step['sendId'], 'changed original transaction')
+        require(isinstance(history, list) and len(history) <= 5 and history[:len(previous)] == previous
+                and len(history) >= len(previous)+len(step['sentTxids']), 'send journal rollback or uncharged retry')
+        times = []
+        for index, record in enumerate(history):
+            require(record['index'] == index and record['id'] == step['sendId'], 'different retry input or index')
+            at, = struct.unpack('<Q', bytes.fromhex(record['leHex']))
+            require(not times or at-times[-1] >= 1000 << (index-1), 'retry backoff violated')
+            times.append(at)
+        if phase != 'before' and event['kind'] == 'expired':
+            require(history == previous, 'expired transaction advanced the retry journal')
+        previous = history
+
+
+def check_successor_key(raw, genesis, assignment, bond, duty):
+    """Cross-check the selected CommonDutyKeyBinding against the inspected Holder grant."""
+    network = blake2b(struct.pack('<Q', 8)+b'devnet-1'+tb.digest(genesis, 64),
+                      key=b'misaka-palw/attempt-v2/network-domain/v1').digest()
+    end = 269+KEY_WIDTH
+    rows = end+3*64+2*4627
+    stride = KEY_WIDTH+4627
+    require(len(raw) == rows+3*stride and raw[:8] == b'TB1KEY02' and raw[8:72] == network
+            and raw[72:136].hex() == assignment and struct.unpack_from('<I', raw, 264)[0] == bond
+            and raw[268] < 4 and blake2b(raw[269:end]).hexdigest() == duty['worker'],
+            'different successor key domain, assignment or Holder')
+    channels = [sha3_512(b'MISAKA/TB1/common-role/channel-key/v2'+raw[pos:pos+KEY_WIDTH]).digest()
+                for pos in range(rows, len(raw), stride)]
+    require(b''.join(channels) == raw[end:end+3*64] and [c.hex() for c in channels] == duty['channels'],
+            'different authorized successor channels')
+
+
 def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
     bond = u(holder['bond'])
     terms, parent, prefix = mandate(holder, genesis)
@@ -474,7 +537,10 @@ def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
         if tid in key_actions:
             require(key_actions.pop(tid) == r['assignment'], 'key paid by different assignment')
         if tid in chain.accepted:
-            block, _ = chain.carrier(tid)
+            block, payload = chain.carrier(tid)
+            check_lane(payload, lane, len(roots))
+            if payload.startswith(b'TB1KEY02'):
+                check_successor_key(payload, genesis, r['assignment'], bond, holder['inspected']['duty-keys']['terms'])
             tx = chain.transactions[tid][1]
             need(len(tx['outputs']) == 1, 'unsupported change layout')
             output = tx['outputs'][0]
@@ -549,7 +615,8 @@ def incident(kind, event, chain, trace, accounts, paid):
         digest(step['stateRoot'])
         u(step['importEpoch'])
         u(step['daa'])
-    require(before['daa'] <= during['daa'] <= after['daa'] and before['bootId'] and after['bootId']
+    require((kind == 'paymentOnlyReorg' or before['daa'] <= during['daa'] <= after['daa'])
+            and before['bootId'] and after['bootId']
             and before['isSynced'] is True and after['isSynced'] is True, 'unstable recovery')
     if kind in ('restart', 'ibd'):
         require(after['selectedTip'] == before['selectedTip'] and after['stateRoot'] == before['stateRoot']
@@ -574,13 +641,14 @@ def incident(kind, event, chain, trace, accounts, paid):
 
 def repetitions(rows, trace, limits):
     lengths = set()
+    expected = [entry['assignment'] for entry in trace] + [trace[-1]['nextKey'][2]]
     for replay in rows:
         need(len(replay) >= 6, 'replay too short')
         seen = set()
         for i, snapshot in enumerate(replay):
             assignment = digest(snapshot['assignment'])
             require(assignment not in seen and u(snapshot['generation']) == i+1
-                    and (i >= len(trace) or assignment == trace[i]['assignment'])
+                    and (i >= len(expected) or assignment == expected[i])
                     and u(snapshot['releasableCount']) == 0, 'repeated or leaking replay')
             seen.add(assignment)
             need(len(snapshot['pendingByBond']) == 8, 'incomplete exposure replay')
@@ -605,6 +673,12 @@ def review(root, index):
     require(setup['phase'] == 'verify' and setup['allSignaturesVerified'] is True
             and setup['genesis'] == installed['genesis'] and setup['network'] == installed['network']
             and 6 <= u(setup['successors']) < 256, 'missing initial setup binding')
+    trial = initial['serviceUntilExclusive'] == u(initial['validFromDaa']) + 316
+    if trial:
+        info = setup['isolated316']
+        require(info['splitChecked'] is True and info['rolesIndexedFreeBytes'] == 6084
+                and info['volumes'] and all(u(v['freeBytes']) >= 12*(1 << 30) for v in info['volumes'])
+                and setup['successors'] == 6, 'missing 316 Holder preflight')
     need(len(index['observers']) == 8, 'need eight observers')
     observers = []
     for ref in index['observers']:
@@ -655,6 +729,13 @@ def review(root, index):
         event = evidence(root, index['faults'][kind])
         require(event['genesis'] == installed['genesis'] and event['kind'] == kind, 'wrong incident')
         incident(kind, event, chain, trace, accounts, paid)
+        if trial:
+            from testnet12_tb1_ledger_capture import signed_record
+            tid = event['txid']
+            chain.carrier(tid)
+            original = signed_record(chain.transactions[tid][1])[64:]
+            require(len(original) == paid[tid]['size'], 'different reserved transaction size')
+            check_delivery(event, original)
     repetitions([evidence(root, ref)['generations'] for ref in index['replays']], trace, limits)
     return dict(generations=len(trace), holders=len(accounts), reservations=len(actions),
                 selectedTip=next(reversed(chain.blocks)), confirmedChangeUses=reused)

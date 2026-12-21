@@ -344,12 +344,15 @@ mod tests {
             max_shift: MAX_SHIFT,
             ..rules()
         };
+        let split_initial = [[135, 189, 206, 224, 240, 267], [36, 85, 101, 119, 135, 284], [285, 339, 355, 373, 389, 564]];
         assert!(policy.fits_generation_vss(&params, &initial));
+        assert!(policy.fits_generation_vss(&params, &split_initial));
         assert!(policy.fits_generation_vss(&params, &rule.blue_after_result));
         let mut current = CommonRoleTerms {
             next_schedule: rule.id(),
             service_until_exclusive: 916,
-            evidence_until_exclusive: 956,
+            evidence_until_exclusive: 1_060,
+            max_candidates: 3_300,
             ..terms()
         };
         for generation in 0..6 {
@@ -364,7 +367,7 @@ mod tests {
             current = next;
         }
         assert_eq!(current.service_from_daa, 600 + 6 * 316);
-        assert_eq!(current.evidence_until_exclusive, 956 + 6 * 316);
+        assert_eq!(current.evidence_until_exclusive, 1_060 + 6 * 316);
     }
 
     #[test]

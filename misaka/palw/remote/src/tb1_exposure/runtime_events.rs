@@ -420,6 +420,91 @@ pub fn paid_miner(identity: PaidMinerIdentity, genesis: Hash64, network: Hash64,
         "canonical_attempt":gc2_work.map(|(attempt, _)|attempt), "work_key":gc2_work.map(|(_, key)|key)
     }))
 }
+/// One bounded observation per Holder. A dropped observation, restart or
+/// subsequent Original cannot synthesize a receipt or change worker state.
+pub struct OriginalWatch {
+    claim: Hash64,
+    offer: Hash64,
+    hashes: Vec<Hash64>,
+    last_tip: Option<Hash64>,
+    receipt: Option<(Hash64, Hash64)>,
+    deadline: u64,
+}
+
+impl OriginalWatch {
+    // A later selected point must still have time under the actual lease,
+    // review and Job. The process clock cannot answer this question.
+    fn remaining(&self, native: &dyn ConsensusApi, tip: Hash64, candidate: u64) -> io::Result<Option<(u64, u64, u64)>> {
+        let mut observed = None;
+        native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+            let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+            let offer = state.fast_cycle_offer(self.offer)?.ok_or(io::ErrorKind::WouldBlock)?;
+            let review = offer.offer.review.as_ref().ok_or(io::ErrorKind::WouldBlock)?;
+            let lease = state.fast_cycle_lease(offer.offer.lease)?.ok_or(io::ErrorKind::WouldBlock)?;
+            let elapsed = state.selected_rate_clock_ms()?.ok_or(io::ErrorKind::WouldBlock)?;
+            let now = lease.profile.origin_ms.checked_add(elapsed).ok_or(io::ErrorKind::InvalidData)?;
+            if point.block == tip && offer.id() == self.offer && !lease.closed()
+                && now < review.original_deadline_ms && point.daa_score < review.original_deadline_daa
+                && candidate < review.original_deadline_daa.min(self.deadline) {
+                observed = Some((now, review.original_deadline_ms, review.original_deadline_daa));
+            }
+            Ok(())
+        })?;
+        Ok(observed)
+    }
+
+    pub fn poll(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> bool {
+        use kaspa_consensus_core::hashing::tx::hash;
+        if self.last_tip == Some(tip) { return false; }
+        self.last_tip = Some(tip);
+        let Ok(Some(block)) = native.palw_qf1_original_block(tip, self.claim) else {
+            return self.receipt.is_some() || native.get_virtual_daa_score() >= self.deadline;
+        };
+        if let Some((original, previous)) = self.receipt {
+            if block == original && native.is_chain_ancestor_of(previous, tip).unwrap_or(false)
+                && let Ok((_, daa)) = native.palw_tb1_candidate_clock(tip)
+                && let Ok(Some((now, end_ms, end_daa))) = self.remaining(native, tip, daa)
+                && kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch).is_ok() {
+                Observation::new(json!({"offer_id":self.offer,"role":"miner","worker_path":"original_carriage"}))
+                    .event("original_window_open", Some(self.claim), json!({"block":block,"previous":previous,
+                        "selected_tip":tip,"candidate_daa":daa,"native_clock_ms":now,
+                        "review_end_ms":end_ms,"review_end_daa":end_daa}), concat!(file!(), "::OriginalWatch::poll"));
+            }
+            return true;
+        }
+        let Ok(body) = native.get_block(block) else { return false };
+        let Ok(parent) = native.get_selected_parent_hash(block) else { return false };
+        let mut found = Vec::new();
+        for tx in body.transactions.iter() {
+            let id = hash(tx);
+            if self.hashes.contains(&id) { found.push(id); }
+        }
+        if found != self.hashes || kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch).is_err() {
+            return false;
+        }
+        Observation::new(json!({"offer_id":self.offer,"role":"miner","worker_path":"original_carriage"}))
+            .event("original_selected", Some(self.claim), json!({"parent":parent,"block":block,"daa":body.header.daa_score,
+                "selected_tip":tip,"signed_hashes":found}), concat!(file!(), "::OriginalWatch::poll"));
+        self.receipt = Some((block, tip));
+        false
+    }
+}
+
+/// Same-process timestamps only. A checked template is not a selected receipt.
+pub fn original_carriage(
+    source: Option<(Hash64, Hash64)>, parent: Hash64, deadline: u64,
+    transactions: &[kaspa_consensus_core::tx::Transaction],
+) -> Option<OriginalWatch> {
+    if transactions.len() != 4 || session().is_none() { return None; }
+    let hashes: Vec<_> = transactions.iter().map(kaspa_consensus_core::hashing::tx::hash).collect();
+    let ids: Vec<_> = transactions.iter().map(|tx| tx.id()).collect();
+    let identity = json!({"offer_id":source.map(|s|s.0),"role":"miner","worker_path":"original_carriage"});
+    Observation::new(identity).event(if source.is_some() { "original_funded" } else { "four_carrier_template" },
+        source.map(|s|s.1), json!({"parent":parent,"deadline_exclusive":deadline,"txids":ids,"signed_hashes":hashes}),
+        concat!(file!(), "::original_carriage"));
+    source.map(|(offer, claim)| OriginalWatch { offer, claim, hashes, last_tip: None, receipt: None, deadline })
+}
+
 pub(super) fn producer(work:&ProducerWorkV1) -> Observation {
     let r=ExecRegistration::inspect_context(&work.context).ok();
     let cycle=r.as_ref().and_then(|r|r.fast_final);

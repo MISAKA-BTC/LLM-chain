@@ -431,11 +431,24 @@ impl Policy {
         if records.len() != 3 {
             return Err(invalid("resident Final requires three funded carriers"));
         }
+        self.preflight_members(records)
+    }
+
+    pub(super) fn preflight_original(&self, config: &Config, records: &[Reservation]) -> io::Result<()> {
+        self.terms.check_params(&config.params)?;
+        if records.len() != 4 || records[0].source_class != SourceClass::NativeOriginalReservation
+            || records[1..].iter().any(|r| r.source_class == SourceClass::NativeOriginalReservation) {
+            return Err(invalid("Original requires its own locked fee and three independent carriers"));
+        }
+        self.preflight_members(records)
+    }
+
+    fn preflight_members(&self, records: &[Reservation]) -> io::Result<()> {
         let mut actions = HashSet::new();
         let mut sources = HashSet::new();
         for record in records {
             if !actions.insert(record.action) || record.sources.len() != 1 || !sources.insert(record.sources[0]) {
-                return Err(invalid("resident Final requires distinct actions and fee inputs"));
+                return Err(invalid("resident group requires distinct actions and fee inputs"));
             }
             self.check_reservation(record)?;
             if borsh::object_length(record)? > MAX_RESERVATION_BYTES {
@@ -906,6 +919,33 @@ mod tests {
         assert_eq!(select(&mut policy, &ledger, true, next), None);
         policy.terms.authorized_sources.reverse();
         assert!(!policy.has_split_sources());
+    }
+
+    #[test]
+    fn original_group_checks_all_four_before_reserving_and_reuses_only_the_same_prefix() {
+        let (config, _, mut terms) = fixture();
+        terms.authorized_sources.push(point(4));
+        terms.maximum_actions = 4;
+        let mut policy = Policy {
+            continuation: None, terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
+            reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
+        };
+        let mut group = [record(1), record(2), record(3), record(4)];
+        group[0].source_class = SourceClass::NativeOriginalReservation;
+        for member in &mut group { member.fee_sompi = 38; }
+        assert!(policy.preflight_original(&config, &group).is_err());
+        assert!(policy.reservations.is_empty());
+        group[3].fee_sompi = 36;
+        policy.preflight_original(&config, &group).unwrap();
+        policy.add(group[0].clone()).unwrap();
+        policy.preflight_original(&config, &group).unwrap();
+        assert!(policy.preflight_original(&config, &group[..3]).is_err());
+        group[0].source_class = SourceClass::SpendableNative;
+        assert!(policy.preflight_original(&config, &group).is_err());
+        group[0].source_class = SourceClass::NativeOriginalReservation;
+        group[3].sources = group[0].sources.clone();
+        assert!(policy.preflight_original(&config, &group).is_err());
+        assert_eq!(policy.reservations.len(), 1);
     }
 
     #[test]

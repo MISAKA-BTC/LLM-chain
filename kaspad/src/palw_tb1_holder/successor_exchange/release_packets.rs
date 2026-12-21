@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
 };
 use std::{
     fs::OpenOptions,
-    io::{self, Read, Write},
+    io::{self, Read},
     net::{SocketAddr, TcpStream},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -19,10 +19,7 @@ use std::{
 pub(super) const TAG: &[u8; 4] = b"SRP1";
 pub(super) const ORIGINAL_TAG: &[u8; 4] = b"SRP2";
 
-pub(super) fn name(round: Hash64, close: Hash64, seat: usize) -> String {
-    let locator = format!("common-role-release-{round}-{close}-{seat}");
-    format!("release-packet-{}", blake2b_simd::blake2b(locator.as_bytes()).to_hex())
-}
+pub(super) use misaka_palw_remote::tb1_exposure::successor_dealer::common::release::packet_name as name;
 
 fn directory(root: &Path, assignment: Hash64) -> PathBuf {
     root.join(format!("common-tb1-{assignment}"))
@@ -114,6 +111,7 @@ impl Exchange {
         peers: &[SocketAddr; 4],
         original_mining: bool,
         closes: &[Option<Close>; 3],
+        isolated: bool,
     ) -> io::Result<()> {
         if self.last_send.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return Ok(());
@@ -142,18 +140,21 @@ impl Exchange {
             self.last_send = Some(Instant::now());
             native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, seat, &raw)?;
             let timeout = Duration::from_millis(500);
-            let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
-            current(native, view.0, view.1)?;
-            if event && !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? { return Ok(()); }
-            if original_mining {
-                stream.write_all(ORIGINAL_TAG)?;
-                stream.write_all(epoch.assignment.as_byte_slice())?;
-            } else {
-                stream.write_all(TAG)?;
-            }
-            stream.write_all(&[(index / 4) as u8, seat as u8, peer as u8])?;
-            stream.write_all(&(raw.len() as u16).to_be_bytes())?;
-            return stream.write_all(&raw);
+            let check = || {
+                let end = epoch.plan.rounds[index / 4].deadline_exclusive_daa;
+                super::Exchange::handover_view(isolated, native, view.0, view.1, end)?;
+                if event && !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(())
+            };
+            check()?;
+            return super::timing::timed("release_connect_write_us", || {
+                let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
+                let (tag, id): (&[u8], &[u8]) = if original_mining { (ORIGINAL_TAG, epoch.assignment.as_byte_slice()) } else { (TAG, &[][..]) };
+                super::write_checked_frame(&mut stream, [tag, id, &[(index / 4) as u8, seat as u8, peer as u8],
+                    &(raw.len() as u16).to_be_bytes(), &raw], check)
+            });
         }
         Ok(())
     }

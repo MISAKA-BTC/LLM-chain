@@ -525,10 +525,14 @@ fn check_final_mass(quotes: &[kaspa_pq_validator_core::palw_carrier::CarrierFeeQ
     if quotes.len() != 3 {
         return Err(invalid("resident Final requires three carrier quotes"));
     }
+    check_group_mass(quotes, limit)
+}
+
+fn check_group_mass(quotes: &[kaspa_pq_validator_core::palw_carrier::CarrierFeeQuote], limit: u64) -> io::Result<()> {
     let mut remaining = [limit; 3];
     for quote in quotes {
         for (room, mass) in remaining.iter_mut().zip([quote.compute_mass, quote.transient_mass, quote.storage_mass]) {
-            *room = room.checked_sub(mass).ok_or_else(|| invalid("resident Final group exceeds native block Mass"))?;
+            *room = room.checked_sub(mass).ok_or_else(|| invalid("resident group exceeds native block Mass"))?;
         }
     }
     Ok(())
@@ -563,7 +567,7 @@ impl Exchange {
         // The journal still verifies intent, exact signed bytes and authority.
         let conflicts = |index, point| pool_conflict(point, saved_final_spend(plan.kind, saved, index, point));
         let mut members=Vec::new();let mut used=HashSet::new();let mut total_fee=0u64;
-        let mut final_quotes = Vec::new();
+        let mut group_quotes = Vec::new();
         let mut pending_input = 0u64;
         let mut pending_storage = 0u64;
         let mut order = plan.payloads.iter().enumerate().map(|(index, payload)| {
@@ -583,6 +587,11 @@ impl Exchange {
                 if authority.claim()!=original.claim||authority.maximum_fee()!=original.original_fee_maximum{return Err(invalid("resident Original fee changes native signed scope"))}
                 let prepared=kaspa_pq_validator_core::palw_carrier::prepare_native_original_carrier(config,
                     &fees.payer.verification_key,&authority,&entry,payload.clone(),fees.cap).map_err(io::Error::other)?;
+                let quote = kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
+                    config, point, &entry, payload, fees.cap.min(authority.maximum_fee()), 0).map_err(io::Error::other)?;
+                if !policy.has_reservation(action) { pending_input = entry.amount; }
+                pending_storage = quote.storage_mass;
+                group_quotes.push(quote);
                 (point,entry,SourceClass::NativeOriginalReservation,prepared)
             }else{
                 let cost = PacketCost { payload, fee_cap: fees.cap, pending_input, pending_storage, seat_source: None };
@@ -590,12 +599,12 @@ impl Exchange {
                     &|point|conflicts(index, point)||protected.contains(&point)||used.contains(&point)||plan.original.as_ref().is_some_and(|p|p.response_inputs.contains(&point)))? else{return Ok(false)};
                 let (prepared, quote) = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
                     config,&fees.payer.verification_key,point,&entry,payload.clone(),fees.cap).map_err(io::Error::other)?;
-                if plan.kind == 1 {
+                if plan.kind == 1 || plan.original.is_some() {
                     if !policy.has_reservation(action) {
-                        pending_input = pending_input.checked_add(entry.amount).ok_or_else(|| invalid("Final input overflow"))?;
+                        pending_input = pending_input.checked_add(entry.amount).ok_or_else(|| invalid("group input overflow"))?;
                     }
-                    pending_storage = pending_storage.checked_add(quote.storage_mass).ok_or_else(|| invalid("Final storage overflow"))?;
-                    final_quotes.push(quote);
+                    pending_storage = pending_storage.checked_add(quote.storage_mass).ok_or_else(|| invalid("group storage overflow"))?;
+                    group_quotes.push(quote);
                 }
                 (point,entry,class,prepared)
             };
@@ -616,14 +625,19 @@ impl Exchange {
             autonomy_policy::reservation(*action, binding, &[(*point, entry.clone())], *class, prepared, tip, epoch, daa)
         }).collect::<io::Result<Vec<_>>>()?;
         if plan.kind == 1 {
-            check_final_mass(&final_quotes, config.params.max_block_mass)?;
+            check_final_mass(&group_quotes, config.params.max_block_mass)?;
             policy.preflight_final(config, &records)?;
+        } else if plan.original.is_some() {
+            plan.check_original_window(native)?;
+            check_group_mass(&group_quotes, config.params.max_block_mass)?;
+            policy.preflight_original(config, &records)?;
         }
         for record in records {
             policy.reserve(&self.root, config, record)?;
         }
         let all_unspent=||->io::Result<()>{
             handover_votes::current(native,tip,epoch)?;
+            plan.check_original_window(native)?;
             let locked=native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
             for (index, (_,point,entry,class,_,_)) in members.iter().enumerate() {
                 if conflicts(index, *point)||native.get_virtual_utxo_entry(*point).as_ref()!=Some(entry){return Err(io::ErrorKind::WouldBlock.into())}
@@ -1675,7 +1689,8 @@ pub(in crate::palw_tb1_holder) struct CandidateGuard(Option<u64>);
 impl CandidateGuard {
     pub(in crate::palw_tb1_holder) fn for_packet(packet: &[u8], generation: Option<u64>) -> io::Result<Self> {
         use kaspa_consensus_core::palw_tb1::{common_keys, common_rebootstrap, common_role::handover, vss_public};
-        let clock_bound = [b"TB1CRF01", handover::TAG, handover::authorization::TAG, common_rebootstrap::KEY_BOUND_TAG,
+        let clock_bound = [b"TB1SFR01", b"TB1REL03", b"TB1CRT01", b"TB1PCF01", b"TB1CRA01",
+            b"TB1CRF01", handover::TAG, handover::authorization::TAG, common_rebootstrap::KEY_BOUND_TAG,
             common_keys::TAG, common_keys::SPLIT_TAG, common_keys::EVENT_TAG, common_keys::SCHEDULE_TAG,
             ready_carrier::COMMON_READY_TAG, vss_public::COMMON_TAG, vss_public::successor_ready::COMMON_JOINT_TAG]
             .iter().any(|tag| packet.starts_with(*tag));
@@ -1771,7 +1786,8 @@ mod tests {
 
     #[test]
     fn clock_bound_fee_needs_publication_generation() {
-        for tag in [b"TB1CRF01", b"TB1CHO01", b"TB1HCR01", b"TB1RCV03", b"TB1JRD02", b"TB1RDY03", b"TB1VSP03",
+        for tag in [b"TB1SFR01", b"TB1REL03", b"TB1CRT01", b"TB1PCF01", b"TB1CRA01",
+            b"TB1CRF01", b"TB1CHO01", b"TB1HCR01", b"TB1RCV03", b"TB1JRD02", b"TB1RDY03", b"TB1VSP03",
             b"TB1KEY02", b"TB1KEY03", b"TB1KEY05", b"TB1KEY06"] {
             assert!(CandidateGuard::for_packet(tag, None).is_err());
             assert_eq!(CandidateGuard::for_packet(tag, Some(3)).unwrap().0, Some(3));

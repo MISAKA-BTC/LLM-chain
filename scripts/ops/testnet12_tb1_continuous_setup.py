@@ -119,6 +119,77 @@ def review(phase, plan, manifest, authority):
     return _review(phase, plan, manifest, authority)
 
 
+def trial_capacity(plan, rows, roots, duties, *, split_ready):
+    """316 DAA exercise only. Forecasts never raise the Mac disk stop threshold."""
+    tb = holders.tb
+    first = plan['proposal']
+    origin = tb.uint(first['validFromDaa'])
+    if first['serviceUntilExclusive'] != origin + 316:
+        return None
+    require(first['serviceFromDaa'] == origin + 16 == first['deadlineExclusiveDaa']
+            and first['evidenceUntilExclusive'] == origin + 460
+            and first['rounds']['ROLE']['deadlineExclusiveDaa'] == origin + 316
+            and all(d['maximum_service_until_daa'] == origin+7*316
+                    and d['maximum_evidence_until_daa'] == origin+7*316+144 for d in duties.values()),
+            'different 316 trial authority horizon')
+    from testnet12_tb1_generation_candidate import storage
+    indexed = storage(first['maxCandidates'])
+    require(first['maxCandidates'] == 3300 and indexed['indexedFree'] == 6084,
+            'different 316 ROLE index allocation')
+    payer, limits = plan['payer'], plan['limits']
+    # Budget the full 48/16/16/16 split per purpose, four seats. In the
+    # largest singleton lane a seat can cover three releases plus HCR.
+    # Also allow KEY and start on every rotation, including preparation of G7.
+    actions = dict(seat=6*3*((48+16+16+16)//4), shared=6*4, successor=6*2)
+    maximum = sum(actions.values())
+    # Transaction Borsh, including one signed input, one 69-byte change
+    # script, the KEY02 payload, storage mass and the cached transaction ID.
+    binding_bytes = (2+4+68+4+7226+8+1) + (4+8+2+4+69) + (8+20+8+4+33964+8+64)
+    require(maximum <= tb.uint(payer['actions']) <= 131072
+            and tb.uint(payer['bytes_per_action']) >= binding_bytes and tb.uint(payer['fee_cap']) > 0,
+            'insufficient full-load actions or key carrier bytes')
+    volumes = {}
+    def allocate(path, size):
+        private_directory(path)
+        fs = os.statvfs(path)
+        free = fs.f_bavail*fs.f_frsize
+        require(free >= 12*(1 << 30), 'Holder filesystem below 12 GiB stop threshold')
+        dev = path.stat().st_dev
+        volume = volumes.setdefault(dev, dict(device=dev, freeBytes=free, projectedBytes=0))
+        volume['freeBytes'] = min(free, volume['freeBytes'])
+        volume['projectedBytes'] = tb.uint(volume['projectedBytes'] + size)
+
+    for i, row in rows.items():
+        root = roots[i]
+        require(not os.path.lexists(root / 'initial-successor-schedule.borsh'),
+                'fixed predecessor opening conflicts with generation rules')
+        allocate(root, duties[i]['maximum_retained_bytes'] + payer['bytes_per_action']*payer['actions'])
+        for name in ('archive', 'backup'):
+            path = root / name
+            if not os.path.lexists(path) and not split_ready:
+                path = root
+            allocate(path, plan['archive']['live'] * plan['archive']['payload'])
+        if not split_ready:
+            continue
+        outputs = row['split']['transaction']['outputs']
+        n = len(outputs)
+        require(3 <= n <= 64, 'missing independent Holder fee lanes')
+        cut = n - max(1, n//8)
+        for lane, coins in zip(actions, (outputs[:n//2], outputs[n//2:cut], outputs[cut:]), strict=True):
+            values = [tb.uint(o['value']) for o in coins]
+            capacity = sum(max(0, (value-1)//payer['fee_cap']) for value in values)
+            require(capacity >= actions[lane], f'bond {i}: insufficient {lane} fee float at cap')
+            protected = tb.uint(limits['protected_input'])
+            room = tb.uint(limits['pending_input']) - protected
+            require(min(values) <= (protected if lane == 'successor' else room),
+                    f'bond {i}: independent {lane} input cannot fit protected budget')
+    for volume in volumes.values():
+        volume['projectedAboveFloorBytes'] = volume['freeBytes'] - volume['projectedBytes'] - 12*(1 << 30)
+    return dict(rolesIndexedFreeBytes=indexed['indexedFree'], fullLoadActionsPerHolder=actions,
+                fullLoadFeesAtCapSompi=tb.uint(maximum*payer['fee_cap']), splitChecked=split_ready,
+                volumes=list(volumes.values()), liveQuoteConfirmed=False, signingAuthorized=False)
+
+
 def _review(phase, plan, manifest, authority):
     duty_only = phase == VERIFY_DUTY
     require(duty_only or phase in PHASES, 'unknown phase')
@@ -139,6 +210,7 @@ def _review(phase, plan, manifest, authority):
                                         plan['proposal'], role, successors=successors)
     settings = holders.local_settings(manifest, installed, materials, {i: c['port'] for i, c in rows.items()},
                                       **plan['archive'])
+    capacity = trial_capacity(plan, rows, roots, duties, split_ready=stage >= 1)
     seen, records, outputs, identities = {}, {}, {}, {}
 
     def existing(i, name):
@@ -229,6 +301,7 @@ def _review(phase, plan, manifest, authority):
         require(read(path, private=True) == snapshot, 'installed document changed during fleet inspection')
     return (records if duty_only else outputs), dict(phase=phase, network=installed['network'], genesis=installed['genesis'],
                          successors=successors, authorities=identities, allSignaturesVerified=stage == 3,
+                         **({'isolated316': capacity} if capacity else {}),
                          nativeAdmissionConfirmed=False, runtimeConfigurationInstalled=False)
 
 
