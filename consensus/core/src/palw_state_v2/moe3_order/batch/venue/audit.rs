@@ -1,9 +1,52 @@
 //! Checkpoint-only reconciliation. Walk each trade twice, once in each
 //! party's order index. Do not retain an unbounded trade history in RAM.
 use super::*;
+use kaspa_muhash::{MuHash, MuHashScheme};
+
+// TRADE is ordered by the parties' IDs. CLOSE is indexed by the original
+// input digest, which cannot be reconstructed from a closed order. Compare
+// the common settlement fields with multiplicity, without retaining a map
+// of every historical receipt. This transient accumulator is never persisted.
+struct Settlements {
+    rows: MuHash,
+    count: usize,
+    burn: u128,
+}
+
+impl Settlements {
+    fn new() -> Self {
+        Self { rows: MuHash::new_with_scheme(MuHashScheme::Shake256V2), count: 0, burn: 0 }
+    }
+
+    fn add(&mut self, block: Hash64, model: Hash64, legs: (u64, u64, u64, u64, u64), root: Hash64) -> ResultV<()> {
+        self.count = self.count.checked_add(1).ok_or_else(bad)?;
+        self.burn = self.burn.checked_add(u128::from(legs.3)).ok_or_else(bad)?;
+        self.rows.add_element(&borsh::to_vec(&(b"MISAKA/clob/settlement/v1", block, model, legs, root)).map_err(|_| bad())?);
+        Ok(())
+    }
+
+    fn check(mut self, r: &Route) -> ResultV<()> {
+        let mut actual = Self::new();
+        for (_, raw) in entries(r, CLOSE) {
+            let ((block, model, period, _), legs, root): Receipt = borsh::from_slice(raw).map_err(|_| bad())?;
+            if period == CONTINUOUS {
+                actual.add(block, model, legs, root)?;
+            } else if period >= u64::from(ROUNDS) {
+                return Err(bad());
+            }
+        }
+        if self.count != actual.count || self.burn != actual.burn || self.rows.finalize() != actual.rows.finalize() {
+            return Err(bad());
+        }
+        Ok(())
+    }
+}
 
 pub(super) fn verify(r: &Route, p: Profile) -> ResultV<()> {
     let mut visited = 0usize;
+    // snapshot() enters here only for the two-stage venue. Keep older
+    // fee contracts and profiles without rolling MDC on their original path.
+    let mut settlements = (burn_only_book(r) && p.mdc.is_some_and(mdc::Trial::rolling)).then(Settlements::new);
     for (suffix, raw) in entries(r, HISTORY) {
         let order = id(suffix)?;
         let ((model, owner, buy, tick), (lots, filled, gross, cash, atoms), (burn, leg, rank, end)): History =
@@ -80,7 +123,7 @@ pub(super) fn verify(r: &Route, p: Profile) -> ResultV<()> {
                 if incoming.len() >= p.listing.ok_or_else(bad)?.max_matches as usize {
                     return Err(bad());
                 }
-                incoming.push((ordinal, if buy { price } else { u32::MAX - price }, maker_rank, block));
+                incoming.push((ordinal, if buy { price } else { u32::MAX - price }, maker_rank, block, f));
             }
             if !buy {
                 // Buyer cost is a multiple of 100. Its fees are exact, even
@@ -103,21 +146,39 @@ pub(super) fn verify(r: &Route, p: Profile) -> ResultV<()> {
             visited = visited.checked_add(1).ok_or_else(bad)?;
         }
         incoming.sort_unstable_by_key(|v| v.0);
-        for (i, &(ordinal, price, maker_rank, block)) in incoming.iter().enumerate() {
+        for (i, &(ordinal, price, maker_rank, block, _)) in incoming.iter().enumerate() {
             if ordinal as usize != i
                 || (i > 0 && {
-                    let (_, prior_price, prior_rank, prior_block) = incoming[i - 1];
+                    let (_, prior_price, prior_rank, prior_block, _) = incoming[i - 1];
                     prior_block != block || (prior_price, prior_rank) >= (price, maker_rank)
                 })
             {
                 return Err(bad());
             }
         }
+        // Each incoming order creates one receipt, even when it crosses
+        // multiple makers. Ignore its subsequent fills as a resting maker.
+        if let Some(totals) = &mut settlements
+            && let Some(&(_, _, _, block, first)) = incoming.first()
+        {
+            let price = u64::from(first.tick) * fees.fees(100).net;
+            let (mut matched, mut burned, mut creator) = (0u64, 0u64, 0u64);
+            let fills: Vec<_> = incoming.into_iter().map(|row| row.4).collect();
+            for f in &fills {
+                matched = matched.checked_add(f.lots).ok_or_else(bad)?;
+                burned = burned.checked_add(f.burn).ok_or_else(bad)?;
+                creator = creator.checked_add(f.creator).ok_or_else(bad)?;
+            }
+            totals.add(block, model, (price, matched, 0, burned, creator), continuous::trade_root(&fills)?)?;
+        }
         if (checked_lots, checked_gross) != (filled, gross)
             || (!buy && (net, seller_burn, seller_leg) != (expected.net, expected.burn, expected.registrant))
         {
             return Err(bad());
         }
+    }
+    if let Some(totals) = settlements {
+        totals.check(r)?;
     }
     if visited != entries(r, TRADE).count() {
         return Err(bad());

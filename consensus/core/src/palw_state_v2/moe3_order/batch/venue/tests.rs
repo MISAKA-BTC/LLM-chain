@@ -29,6 +29,56 @@ fn profile_tags_do_not_reinterpret_older_clocks() {
     assert_eq!(borsh::from_slice::<Profile>(&bytes).unwrap(), p);
     assert!(borsh::from_slice::<Profile>(&bytes[..bytes.len() - 1]).is_err());
 }
+
+// Use a selected auction and one continuous execution. Each altered
+// ledger still satisfies the MDC receipt/height/pending checks in isolation.
+fn check_pending_clob_burn(r: &Route) {
+    let pending = b"MOE3/batch/v1/unconfirmed/";
+    let clock: Clock = r.aux_row(TABLE, CLOCK).unwrap();
+    let (id, receipt) = entries(r, CLOSE)
+        .find_map(|(k, raw)| {
+            let row: Receipt = borsh::from_slice(raw).unwrap();
+            (row.0.2 == CONTINUOUS).then(|| (id(k).unwrap(), row))
+        })
+        .unwrap();
+    let source: u64 = read(r, HEIGHT, id).unwrap().unwrap();
+    assert_eq!(read::<(u64, Hash64, u64)>(r, pending, id).unwrap(), Some((source, id, 1365)));
+    let reject = |changed: &Route| {
+        mdc::restore(changed, Some(clock)).unwrap();
+        assert!(check_snapshot(changed, &BTreeSet::new(), None).is_err());
+    };
+    check_snapshot(r, &BTreeSet::new(), None).unwrap();
+    let mut missing = r.clone();
+    for prefix in [CLOSE, HEIGHT, pending.as_slice()] {
+        missing.aux.remove(&(TABLE, index(prefix, id))).unwrap();
+    }
+    reject(&missing);
+    // A pre-burn-only genesis book retains its original import checks.
+    let mut legacy = missing.clone();
+    legacy.aux.remove(&(TABLE, BURN_ONLY.to_vec())).unwrap();
+    check_snapshot(&legacy, &BTreeSet::new(), None).unwrap();
+    let mut duplicate = r.clone();
+    let mut copy = receipt;
+    copy.0.3 = Hash64::from_u64_word(912);
+    let other = receipt_id(copy.0.0, copy.0.1, copy.0.2, copy.0.3);
+    duplicate.aux.insert((TABLE, index(CLOSE, other)), borsh::to_vec(&copy).unwrap());
+    duplicate.aux.insert((TABLE, index(HEIGHT, other)), borsh::to_vec(&source).unwrap());
+    duplicate.aux.insert((TABLE, index(pending, other)), borsh::to_vec(&(source, other, copy.1.3)).unwrap());
+    reject(&duplicate);
+    for field in 0..3 {
+        let mut changed = r.clone();
+        let mut copy = receipt;
+        match field {
+            0 => copy.1.3 += 1,
+            1 => copy.2 = Hash64::from_u64_word(913),
+            _ => copy.1.4 += 1,
+        }
+        changed.aux.insert((TABLE, index(CLOSE, id)), borsh::to_vec(&copy).unwrap());
+        changed.aux.insert((TABLE, index(pending, id)), borsh::to_vec(&(source, id, copy.1.3)).unwrap());
+        reject(&changed);
+    }
+}
+
 #[test]
 fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     let h = Hash64::from_u64_word;
@@ -324,6 +374,20 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
     }
     assert_eq!(b.state.listing_status(model).unwrap()["bestAsk"], 70);
     {
+        // Three independent takers hit the same resting maker in a block.
+        // The first and third fills are byte-identical; both must count.
+        let mut fork = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        for n in 1..=3 {
+            accept_order(&mut fork, &ctx(16), limit(CONTINUOUS, true, 70, 1, n), a, h(600 + n)).unwrap();
+        }
+        let validate = |s: &PalwChainStateV2| check_snapshot(db(s).unwrap(), &BTreeSet::new(), None).unwrap();
+        validate(&fork.state);
+        // 975 + 3 * 350 + (332 + 333 + 332) = 3022.
+        advance_at(&mut fork, &ctx(18), p, 501 + SWITCH_MS).unwrap();
+        assert_eq!(fork.state.mdc_trial().unwrap().unwrap().credit(), (2417, 0, 0, 3));
+        validate(&fork.state);
+    }
+    {
         let route = db(&b.state).unwrap();
         let targets = BTreeMap::from([(model, (2, Creator::Genesis)), (h(80), (9, Creator::LegacyRegistered))]);
         let staged = independent::load_markets(route, p, &targets).unwrap();
@@ -383,17 +447,18 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         corrupt.aux.insert((TABLE, index(HISTORY, h(57))), borsh::to_vec(&hst).unwrap());
         assert!(check_snapshot(&corrupt, &BTreeSet::new(), None).is_err());
     }
+    check_pending_clob_burn(db(&b.state).unwrap());
     let mid = b.state.state_root();
     let bytes = borsh::to_vec(&b.entries).unwrap();
     #[cfg(not(target_arch = "wasm32"))]
     super::super::storage_tests::reopen(&initial, initial.state_root(), mid, &bytes);
-    let entries: Vec<PalwDeltaEntryV2> = borsh::from_slice(&bytes).unwrap();
-    for e in entries[split..].iter().rev() {
+    let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&bytes).unwrap();
+    for e in journal[split..].iter().rev() {
         apply_delta_entry(&mut b.state, e, true).unwrap();
     }
     assert_eq!(b.state.state_root(), root);
     assert_eq!(open_count(&b.state), 2);
-    for e in &entries[split..] {
+    for e in &journal[split..] {
         apply_delta_entry(&mut b.state, e, false).unwrap();
     }
     check_depth(&b.state);
@@ -426,16 +491,53 @@ fn native_last_round_partial_fifo_restart_and_boundary_reorg() {
         check_snapshot(db(&fork.state).unwrap(), &BTreeSet::new(), Some(&fork.state.pending_payouts)).unwrap();
     }
     let before = b.state.mdc_trial().unwrap().unwrap().credit();
-    assert!(before.0 > 780);
+    // Auction 975 + first continuous taker 700 + 665.
+    assert_eq!(before, (1872, 0, 0, 0));
     accept_order(&mut b, &ctx(18), limit(CONTINUOUS, true, 70, 2, 2), a, h(58)).unwrap();
     assert_eq!(b.state.auction_status(Some(h(55))).unwrap()["order"]["status"], "filled");
     assert_eq!(b.state.auction_status(Some(h(56))).unwrap()["order"]["remainingLots"], 1);
+    let unconfirmed = b.state.state_root();
+    let boundary = b.entries.len();
+    check_snapshot(db(&b.state).unwrap(), &BTreeSet::new(), None).unwrap();
     advance_at(&mut b, &ctx(20), p, 501 + SWITCH_MS + 30_000).unwrap();
     assert_eq!(open_count(&b.state), 0);
     check_depth(&b.state);
     assert_eq!(b.state.moe3_wallet_atoms(model, s), 95);
     assert_eq!(b.state.moe3_wallet_atoms(model, a), 5);
     assert_eq!(b.state.moe3_market(model), Some(market));
-    assert!(b.state.mdc_trial().unwrap().unwrap().credit().0 > before.0);
+    // The next taker crosses two makers. Each seller contributes 332,
+    // the buyer 700. The final division of 4 * (2340 + 1364) leaves 1.
+    let confirmed = b.state.state_root();
+    let credit = |s: &PalwChainStateV2| s.mdc_trial().unwrap().unwrap().credit();
+    assert_eq!(credit(&b.state), (2963, 0, 0, 1));
+    {
+        // Keep the number of receipts, the confirmed total and the head
+        // unchanged while moving one sompi between the two takers.
+        let mut shifted = db(&b.state).unwrap().clone();
+        for n in [16, 18] {
+            let (k, mut row) = entries(&shifted, CLOSE)
+                .find_map(|(k, raw)| {
+                    let row: Receipt = borsh::from_slice(raw).unwrap();
+                    (row.0.0 == ctx(n).block && row.0.2 == CONTINUOUS).then(|| (id(k).unwrap(), row))
+                })
+                .unwrap();
+            row.1.3 = if n == 16 { row.1.3 - 1 } else { row.1.3 + 1 };
+            shifted.aux.insert((TABLE, index(CLOSE, k)), borsh::to_vec(&row).unwrap());
+        }
+        mdc::restore(&shifted, shifted.aux_row(TABLE, CLOCK)).unwrap();
+        assert!(check_snapshot(&shifted, &BTreeSet::new(), None).is_err());
+    }
+    let delta: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries[boundary..]).unwrap()).unwrap();
+    for entry in delta.iter().rev() {
+        apply_delta_entry(&mut b.state, entry, true).unwrap();
+    }
+    assert_eq!(b.state.state_root(), unconfirmed);
+    assert_eq!(credit(&b.state), before);
+    check_snapshot(db(&b.state).unwrap(), &BTreeSet::new(), None).unwrap();
+    for entry in &delta {
+        apply_delta_entry(&mut b.state, entry, false).unwrap();
+    }
+    assert_eq!(b.state.state_root(), confirmed);
+    assert_eq!(credit(&b.state), (2963, 0, 0, 1));
     check_snapshot(db(&b.state).unwrap(), &BTreeSet::new(), Some(&b.state.pending_payouts)).unwrap();
 }
