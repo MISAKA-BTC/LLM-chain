@@ -10,12 +10,8 @@
 
 use alloy_consensus::{Transaction as _, TxEnvelope};
 use alloy_eips::eip2718::{Decodable2718, Encodable2718};
+use kaspa_consensus_core::pq_accounts::call_limit as pq_tx_limit;
 use revm::primitives::{Address, TxEnv, U256};
-
-fn pq_tx_limit() -> usize {
-    use kaspa_consensus_core::evm::{EvmExecutionPayload, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK};
-    MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK - EvmExecutionPayload::default().payload_bytes().len() - 4
-}
 
 fn check_pq_request(request: &misaka_pq_auth::evm::EvmRequest<'_>) -> Result<Address, TxDecodeError> {
     use kaspa_consensus_core::evm::MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK;
@@ -33,8 +29,8 @@ pub fn check_pq_payload(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64, fal
     checked_priority_fee(raw, genesis, daa, falcon).map(|_| ())
 }
 
-/// Preserve the authenticated cap for template policy without rechecking a
-/// signature or reading an unauthenticated offset from the raw envelope.
+/// Stateless body check only. Producers additionally resolve the binding
+/// through PqExecutionAuthority::template_priority_fee at template time.
 pub fn checked_priority_fee(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64, falcon: Option<kaspa_consensus_core::pq_accounts::FalconSchedule>) -> Result<u128, String> {
     let request = misaka_pq_auth::evm::verify_at(raw, genesis, kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, pq_tx_limit(), falcon)
         .ok_or_else(|| "invalid PQ payload envelope or signature".to_owned())?;

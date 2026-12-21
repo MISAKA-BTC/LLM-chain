@@ -2,10 +2,7 @@
 use super::{FalconSchedule, LaunchRules, internal_address, protocol_address};
 use crate::{
     Hash64,
-    evm::{
-        EvmAddress, EvmExecutionPayload, EvmU256, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK,
-        WMISAKA_ADDRESS,
-    },
+    evm::{EvmAddress, EvmU256, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK, WMISAKA_ADDRESS},
     palw_kernel_route_v1::PalwKernelRouteStateV1,
 };
 use kaspa_math::Uint256;
@@ -85,9 +82,7 @@ pub struct CallQuote {
     pub maximum_debit: EvmU256,
 }
 
-pub fn call_limit() -> usize {
-    MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK - EvmExecutionPayload::default().payload_bytes().len() - 4
-}
+pub use super::call_limit;
 
 pub fn quote_call(request: &EvmRequest<'_>) -> Result<CallQuote, &'static str> {
     let resources = CallResources::measure(request, call_limit()).ok_or("invalid Falcon size or fees")?;
