@@ -56,3 +56,25 @@ python3 -B scripts/sim/palw-mdc24-mixed-check.py
 統合担当のRust回帰に `mdc24_checkpoint_` 2件、`mdc24_moe2_settlement_excludes_moe3_owners_at_cut_and_on_debt_replay`、`two_months_of_slices_match_full_history_after_every_reopen`、`paid_submission::miner_series::panel_funding::tests` 4件を含める。通常の発行枠と預託済み支払いの区別、承認済みの移行資料、旧発行表からの移行、合流時のUTXO規則は [担当5記録](testnet12-goal5-1221.md) の未決事項を維持する。
 
 第2回の統合点は `ac067defb4`。Court の回帰4件は[試験名と期待結果](audit-reward-1221.md#検査)を参照。追加差分を含むRust型検査、回帰、実台帳復元、メモリ実測は未実施。親担当の候補 `96187d0c01` への追加分で、公開網の操作は行っていない。
+
+## 第3回監査　継続運転と切替時の照合
+
+12月21日11時54分に親担当の統合点 `d00bf57083` が `6600b928e4` までを含むことをGitで確認した。Macの先行実行物 `96187d0c01` はcore 482件合格、9件除外、終了0。同じ実行物で別途、固定した初回枠とBFT前版4件、隔離TB1の世代規則1件、旧市場移行1件が合格。親担当の記録 `c45f72f5f8` と一致する。下記の追加Rust差分をこの数字に含めない。
+
+| 入口 | 変更 | 次の一括回帰・実証 |
+|---|---|---|
+| [TB1 Holder](audit-tb1-1221.md) | `dbe7b9942f` は隔離用の継続委任で過大な先頭入力を避け、再起動と再送で署名前の原資を照合する。支払操作を待たずに起動時の停止要求を記録する | 運転準備と記録のPython回帰21件合格。Rust試験と無人6世代・次世代準備は未実施 |
+| [G14・Final](audit-g14-1221.md) | `f8cca91279` は選択先端の更新を待って重複応答を再照合する。GC2ではOriginalに対応する試行の消費を確認する | CLI・coreの回帰、再起動、同一有償Claimの4台Final照合 |
+| [旧発行履歴](audit-mdc-input-1221.md) | `ebdc217cb2` は保存状態と独立再生の照合を追加し、同一候補の合流集合で支払原資が重なる場合を拒否する | 実履歴2系列と支払・未払の全原資、合流時の有効額、旧表切替を確認する。未採択の設定は維持 |
+| [署名切替準備](audit-sig-profile-1221.md) | `494684899b` は親の全UTXOから対象出力を抽出する。保持件数と計測結果だけの読取を区別する | 署名移行準備のPython回帰45件合格。停止アーカイブ、実権利、復旧資格、全資産の照合を要する |
+| モデル係数 | `6600b928e4` はop 227の `kernel-classes` で候補DAAの共通採用時に全件1.0を返す。CLIの一覧・投稿見積がこの値を読む。旧 `model-tier` と登録履歴の係数は歴史資料として保持。実効の配賦は従来どおり採用済みepochの `model-allocation` で判定する | 配賦検査のPython回帰12件合格。表示のRust回帰は `kernel_class_quote_uses_candidate_admission_and_preserves_old_reads` と `j1_user_journey_text_prompt_to_certified_text_result_on_the_panel_one_kernel_route` |
+
+### 連続売買の速度条件
+
+親担当の `96187d0c01` による上場オークションは全条件合格。連続売買は両群で9,600件を永続化、4,230約定、857取消、同じ出力を確認したが、64注文ごとの約定処理時間合計のp99が基準41,130 ns、最適化版45,206 nsで `faster_match` 不合格。注文単体や通信を含む確定時間には換算しない。
+
+`3f1c39348f` はこの測定後の差分。公開照会の `reservations::continuous_depth` は従来どおり。CLOB内の検査用の価格別数量は読取時に生成し、注文の受理、取消、期限切れで破棄する。初回買い約定に同一金額の計算済み手数料を使い、部分約定後の追加徴収は元の累積差額を使う。両手数料方式、買い・売り、価格4種類、数量1〜32、過去出来高101種類の51,712組でPythonの算術比較が一致。比較ツールのPython回帰4件合格。性能改善の実測は未了。
+
+次の統合版で `depth_after_partial_fills_restore_rejection_and_expiry_matches_both_fee_contracts`、`same_inputs_banded_auctions_and_sequential_clob`、`full_book_bulk_restore_matches_incremental_fifo_and_releases` を実行する。親担当が同じ版のcore試験実行物で `scripts/drills/compare_market_load.py BINARY NEW_DIR --contract continuous` を実行し、同じ判定条件と署名資料のdigestで比較する。旧結果と新結果を併記する。
+
+公開設定、QF1、承認済みの閾値は変更していない。この監査側での公開送信、署名、配備、ノード運転、Cargo起動はない。
