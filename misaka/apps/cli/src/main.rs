@@ -669,6 +669,10 @@ enum MiningCmd {
         #[arg(long)]
         directory: std::path::PathBuf,
     },
+    /// Prepare, approve and inspect display-only LLM model NFT metadata.
+    #[cfg(unix)]
+    #[command(subcommand)]
+    ModelMetadata(paid_submission::model_metadata::Action),
     /// Review the exact selected-parent MODEL_STOP digest without opening keys.
     #[cfg(unix)]
     ReviewMad2ModelStop(paid_submission::model_stop::Terms),
@@ -4413,7 +4417,7 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::FundMad2ServiceBonds { .. } | MiningCmd::ReviewMad2Enrollment { .. } | MiningCmd::FundMad2Enrollment { .. }
                 | MiningCmd::SignModelContainerBinding { .. } | MiningCmd::PrepareDevnetGenesisBinding { .. }
                 | MiningCmd::ReviewPaidModel { .. } | MiningCmd::QuoteCanonicalModelWork { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
-                | MiningCmd::ReviewMad2ModelStop(_) | MiningCmd::SignMad2ModelStop { .. } | MiningCmd::PrepareMad2ModelStop { .. }
+                | MiningCmd::ModelMetadata(_) | MiningCmd::ReviewMad2ModelStop(_) | MiningCmd::SignMad2ModelStop { .. } | MiningCmd::PrepareMad2ModelStop { .. }
                 | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
                 | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
                 | MiningCmd::FundTb1EpochStart { .. } | MiningCmd::FundTb1Handover { .. } | MiningCmd::FundTb1RoleFreeze { .. }
@@ -4620,6 +4624,9 @@ async fn run_cli() -> std::process::ExitCode {
             println!("{signature}");
             Ok(())
         }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ModelMetadata(action)) =>
+            Box::pin(paid_submission::model_metadata::run(ctx, action)),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ReviewMad2ModelStop(terms)) =>
             Box::pin(paid_submission::model_stop::run(ctx, terms, paid_submission::model_stop::Operation::Review)),
