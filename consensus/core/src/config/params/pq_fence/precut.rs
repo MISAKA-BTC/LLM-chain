@@ -3,7 +3,9 @@
 //! These rows do not pay, register an account, or mutate consensus state.
 
 mod checkpoint;
+mod scope;
 pub use checkpoint::PrecutReplayV1;
+pub use scope::{NativeScopeV1, ScopeTotalsV1};
 
 use std::collections::BTreeMap;
 
@@ -251,7 +253,7 @@ impl PrecutInventoryV1 {
     /// The ancestry predicate includes equality with the selected parent.
     /// The caller must supply the complete scope and distinguish missing data
     /// from an empty ledger before calling. Other rights require their own readers.
-    pub fn finalize(
+    fn finalize(
         &self,
         parent: PrecutPointV1,
         child_daa: u64,
@@ -269,15 +271,10 @@ impl PrecutInventoryV1 {
         {
             return Err("invalid precut parent or crossing");
         }
-        let mut entries = BTreeMap::new();
-        for (outpoint, entry) in native_utxos.map_err(|_| UTXOS_UNAVAILABLE)? {
-            let old_owner = p2pkh_mldsa87_payload(&entry.script_public_key).ok_or("non-P2PKH precut outpoint")?;
-            if entry.is_coinbase
-                || entry.block_daa_score > parent.daa_score
-                || entries.insert(key(outpoint), (outpoint, entry, old_owner)).is_some()
-            {
-                return Err("invalid or duplicate precut outpoint");
-            }
+        let mut entries: Vec<_> = native_utxos.map_err(|_| UTXOS_UNAVAILABLE)?.into_iter().collect();
+        entries.sort_unstable_by_key(|(point, _)| key(*point));
+        if entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err("duplicate precut outpoint");
         }
 
         let policy_matches = selected_policy == (self.context.prior_policy, self.context.prior_policy_generation);
@@ -290,8 +287,14 @@ impl PrecutInventoryV1 {
         let mut frozen_count = 0u64;
         let mut migrated_total = 0u128;
         let mut frozen_total = 0u128;
-        let mut rows = Vec::with_capacity(entries.len());
-        for (index, (outpoint, original, old_owner)) in entries {
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(entries.len()).map_err(|_| "precut result exceeds available workspace")?;
+        for (outpoint, original) in entries {
+            let index = key(outpoint);
+            if original.is_coinbase || original.block_daa_score > parent.daa_score {
+                return Err("invalid precut outpoint");
+            }
+            let old_owner = p2pkh_mldsa87_payload(&original.script_public_key).ok_or("non-P2PKH precut outpoint")?;
             let unencumbered = rights.source_unencumbered(parent, outpoint, old_owner).ok_or(RIGHTS_UNAVAILABLE)?;
             let mut migration_consent = None;
             if let Some((consent, inclusion)) = self.accepted.get(&index) {
@@ -355,7 +358,7 @@ impl super::CheckedFence {
         &self,
         ledger: &PrecutInventoryV1,
         view: NativeCrossingV1<'_>,
-        utxos: Result<impl IntoIterator<Item = (TransactionOutpoint, UtxoEntry)>, &'static str>,
+        scope: NativeScopeV1,
         selected: impl Fn(PrecutPointV1) -> bool,
         rights: &impl PrecutRightsV1,
     ) -> Result<PrecutResultV1, &'static str> {
@@ -377,7 +380,18 @@ impl super::CheckedFence {
         if !selected(parent) {
             return Err("precut ancestry does not include the selected parent");
         }
-        ledger.finalize(parent, view.child_daa, view.policy, utxos, selected, rights)
+        if scope.parent != parent || scope.scheme != self.parent_scheme {
+            return Err("precut UTXO scope belongs to a different parent or schedule");
+        }
+        let totals = scope.totals();
+        let rows = scope.rows.ok_or("precut measurement cannot authorize migration")?;
+        let result = ledger.finalize(parent, view.child_daa, view.policy, Ok(rows), selected, rights)?;
+        if result.rows.len() as u64 != totals.native_count
+            || result.migrated_total.checked_add(result.frozen_total) != Some(totals.native_sompi)
+        {
+            return Err("precut native partition differs from the selected UTXOs");
+        }
+        Ok(result)
     }
 }
 

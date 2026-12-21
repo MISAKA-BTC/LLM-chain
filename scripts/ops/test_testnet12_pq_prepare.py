@@ -228,6 +228,54 @@ class PreparationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "post-state export mismatch"):
                 prep.attach_post_inventory(origin, directory)
 
+    def test_native_scope_measures_only_the_pinned_parent_and_never_authorizes(self):
+        origin, _ = setup_packet()
+        origin.update(postInventory={"child": digest(77)}, vestingRoot=digest(78))
+        pin = prep.archive_pin(origin)
+        report = {k: pin[k] for k in ("genesis", "params", "schedule", "block", "daa", "blue",
+                                     "vestingStateRoot", "utxoCommitment")}
+        report.update(scope="precut_native_utxo_measurement_only", activationAllowed=False, nativeCount=2,
+                      nativeSompi=str(2**64 + 1), otherCount=1, otherSompi="7")
+        result = prep.native_scope_result(origin, report)
+        self.assertEqual(result["nativeSompi"], str(2**64 + 1))
+        self.assertFalse(result["rightsVerified"] or result["migrationChecked"])
+        with self.assertRaises(ValueError):
+            prep.archive_result(origin, report)
+        for change in (dict(block=digest(77)), dict(vestingStateRoot=digest(80)), dict(utxoCommitment=digest(81)),
+                       dict(blue=float(pin["blue"])), dict(scope="verified"), dict(activationAllowed=0),
+                       dict(nativeCount=True), dict(otherCount=0), dict(nativeSompi="01"), dict(otherSompi=7),
+                       dict(otherSompi=str(2**64)), dict(nativeCount=2**64), dict(migration="approved")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                prep.native_scope_result(origin, dict(report, **change))
+
+    def test_native_scope_cli_binds_child_evidence_and_rejects_duplicate_json_fields(self):
+        origin, _ = setup_packet()
+        origin.update(postInventory={"child": digest(77), "captureSha256": "a" * 64, "exportSha256": "b" * 64},
+                      vestingRoot=digest(78))
+        pin = prep.archive_pin(origin)
+        report = {k: pin[k] for k in ("genesis", "params", "schedule", "block", "daa", "blue",
+                                     "vestingStateRoot", "utxoCommitment")}
+        report.update(scope="precut_native_utxo_measurement_only", activationAllowed=False, nativeCount=0,
+                      nativeSompi="0", otherCount=0, otherSompi="0")
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "measurement.json"
+            argv = ["prepare", "--directory", tmp, "--post-directory", tmp, "--native-scope-report", str(path)]
+            for duplicate in (False, True):
+                raw = json.dumps(report)
+                if duplicate:
+                    raw = '{"nativeCount":0,' + raw[1:]
+                path.write_text(raw)
+                output = StringIO()
+                with patch.object(prep.sys, "argv", argv), patch.object(prep, "source", return_value=origin), \
+                        patch.object(prep, "attach_post_inventory", return_value=origin), redirect_stdout(output):
+                    code = prep.main()
+                result = json.loads(output.getvalue())
+                self.assertFalse(result["activationAllowed"] or result["independentInventoryCompared"])
+                self.assertEqual(code, 2 if duplicate else 0)
+                if not duplicate:
+                    self.assertEqual(result["child"], digest(77))
+                    self.assertEqual(result["nativeScopeSha256"], sha256(raw.encode()).hexdigest())
+
     def test_archival_record_cannot_promote_a_different_tip_or_authorize_a_cut(self):
         origin, _ = setup_packet()
         with self.assertRaisesRegex(ValueError, "child evidence"):

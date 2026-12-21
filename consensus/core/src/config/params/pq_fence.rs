@@ -77,6 +77,7 @@ pub struct CheckedFence {
     at: u64,
     network: Hash64,
     parent: ParentInventoryV1,
+    parent_scheme: kaspa_muhash::MuHashScheme,
     id: Hash64,
 }
 
@@ -409,7 +410,8 @@ impl PqFenceV1 {
         if id != approved_id {
             return Err("PQ fence differs from the independently pinned descriptor");
         }
-        Ok(CheckedFence { profile, at, network: self.network, parent: p, id })
+        let parent_scheme = prior.utxo_commitment_scheme_at(a.daa_score);
+        Ok(CheckedFence { profile, at, network: self.network, parent: p, parent_scheme, id })
     }
 }
 
@@ -995,6 +997,11 @@ mod tests {
         let (mut s, prior, mut next) = fixture();
         let h = Hash64::from_u64_word;
         let at = s.activation_daa;
+        use crate::{muhash::MuHashExtensions, tx::{TransactionOutpoint, UtxoEntry}, utxo::utxo_diff::UtxoDiff};
+        let source = UtxoEntry::new(37, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&h(305).as_bytes()), at - 20, false);
+        let outpoint = TransactionOutpoint::new(h(304), 0);
+        let scheme = prior.utxo_commitment_scheme_at(at - 1);
+        s.parent.utxo_commitment = kaspa_muhash::MuHash::from_utxo_with_scheme(&outpoint, &source, scheme).finalize();
         let header = Header::new_finalized(
             crate::constants::EVM_HEADER_VERSION, Default::default(), h(110), h(111), s.parent.utxo_commitment, 1, 0, 0, 0,
             at - 1, Default::default(), 8, h(112),
@@ -1031,7 +1038,6 @@ mod tests {
             assert_eq!(checked.check_archived_market(&parent, close), check_pq_market_drain(&parent));
             {
                 use precut::{NativeCrossingV1, PrecutContextV1, PrecutInventoryV1, PrecutPointV1, PrecutRightsV1};
-                use crate::tx::{TransactionOutpoint, UtxoEntry};
                 struct Free;
                 impl PrecutRightsV1 for Free {
                     fn source_unencumbered(&self, _: PrecutPointV1, _: TransactionOutpoint, _: Hash64) -> Option<bool> {
@@ -1047,12 +1053,14 @@ mod tests {
                     first_daa: at - 9, last_daa: at - 2, cut_daa: at,
                 }).unwrap();
                 let view = || NativeCrossingV1 {
-                    header: &header, state: &parent, utxo: h(3), evm: h(4), market: close, policy: (h(5), 0), child_daa: at + 1,
+                    header: &header, state: &parent, utxo: header.utxo_commitment, evm: h(4), market: close, policy: (h(5), 0), child_daa: at + 1,
                 };
-                let source = UtxoEntry::new(37, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&h(305).as_bytes()), at - 20, false);
-                let rows = [(TransactionOutpoint::new(h(304), 0), source)];
+                let scope = |limit| precut::NativeScopeV1::from_virtual(
+                    PrecutPointV1 { block: header.hash, daa_score: at - 1, utxo_commitment: header.utxo_commitment },
+                    scheme, &UtxoDiff::default(), [Ok((outpoint, source.clone()))], limit,
+                ).unwrap();
                 let selected = |p: PrecutPointV1| p == base || p.block == header.hash;
-                let reconcile = |v| checked.reconcile_native_precut(&ledger, v, Ok(rows.clone()), selected, &Free);
+                let reconcile = |v| checked.reconcile_native_precut(&ledger, v, scope(Some(1)), selected, &Free);
                 if pending {
                     assert!(reconcile(view()).is_err());
                 } else {
@@ -1062,7 +1070,8 @@ mod tests {
                     assert!(reconcile(NativeCrossingV1 { policy: (h(5), 1), ..view() }).is_err());
                     assert!(reconcile(NativeCrossingV1 { market: other, ..view() }).is_err());
                     assert!(reconcile(NativeCrossingV1 { child_daa: at - 1, ..view() }).is_err());
-                    assert!(checked.reconcile_native_precut(&ledger, view(), Ok(rows.clone()), |p| p == base, &Free).is_err());
+                    assert!(checked.reconcile_native_precut(&ledger, view(), scope(Some(1)), |p| p == base, &Free).is_err());
+                    assert!(checked.reconcile_native_precut(&ledger, view(), scope(None), selected, &Free).is_err());
                 }
             }
             if pending {

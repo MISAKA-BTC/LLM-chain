@@ -163,8 +163,12 @@ fn check_history_rows(
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [root, overrides, checkpoint] = args.as_slice() else {
-        return Err("expected FRESH_OVERLAY_DATADIR T12_OVERRIDE_JSON INDEPENDENT_PIN_JSON".into());
+    let (native_only, paths) = match args.as_slice() {
+        [flag, paths @ ..] if flag == "--native-scope" => (true, paths),
+        paths => (false, paths),
+    };
+    let [root, overrides, checkpoint] = paths else {
+        return Err("expected [--native-scope] FRESH_OVERLAY_DATADIR T12_OVERRIDE_JSON INDEPENDENT_PIN_JSON".into());
     };
     let pin: Pin = serde_json::from_slice(&fs::read(checkpoint)?)?;
     let overrides: OverrideParams = serde_json::from_slice(&fs::read(overrides)?)?;
@@ -224,6 +228,21 @@ fn main() -> Result<()> {
         return Err("archive selected path or commitment differs from pin".into());
     }
     let anchor = CapacityAnchorV1 { block: pin.block, daa_score: pin.daa, blue_score: pin.blue, palw_state: pin.vesting_state_root };
+    if native_only {
+        let totals = consensus.t12_pq_native_scope_at_tip_v1(anchor, None)?.totals();
+        if management.active_consensus_dir_name()?.as_ref() != Some(&directory) || consensus.get_checked_sink_v1()? != pin.block {
+            return Err("archive changed during native scope scan".into());
+        }
+        println!(
+            "{}",
+            json!({"scope":"precut_native_utxo_measurement_only","activationAllowed":false,
+            "genesis":pin.genesis,"params":pin.params,"schedule":pin.schedule,"block":pin.block,"daa":pin.daa,"blue":pin.blue,
+            "vestingStateRoot":pin.vesting_state_root,"utxoCommitment":pin.utxo_commitment,
+            "nativeCount":totals.native_count,"nativeSompi":totals.native_sompi.to_string(),
+            "otherCount":totals.other_count,"otherSompi":totals.other_sompi.to_string()})
+        );
+        return Ok(());
+    }
     audit_log(format_args!("T12 market archive selected point matched; checking history row availability"));
     let bodies = DbBlockTransactionsStore::new(db.clone(), Empty);
     let statuses = DbStatusesStore::new(db, Empty);

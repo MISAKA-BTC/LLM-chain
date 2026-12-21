@@ -14,6 +14,7 @@ mod evm_view_projection_hook_v2;
 mod palw_material_hold;
 mod material_reorg;
 mod utxo_set_override;
+mod t12_native_scope;
 
 use crate::pipeline::virtual_processor::PalwWeighFaultV2;
 use kaspa_consensus_core::Hash64;
