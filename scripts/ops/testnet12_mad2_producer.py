@@ -159,6 +159,29 @@ def allocation(cp, model, view, *, class_id=c.CLASS):
     return result
 
 
+def exec_reward_room(identity, room, view):
+    """Judge only ordinary model reward already accrued at the selected parent."""
+    # RC3's consensus identity is also used by the archived legacy-roll audit.
+    from testnet12_first_lead_history import RC3
+
+    if not all(same(identity.get(k), value) for k, value in RC3.items()):
+        return dict(status="unknownProfile", requiredSompi=None, selectedModelRewardFits=None)
+    required = 444_562_014_000  # RC3: PostFinal cap and 250‰ export liability floor coincide.
+    if view.get("firstLeadPool") is not None:
+        # The archived RC3 identity never has the first-Lead overlay.
+        status = "inconsistentProfile"
+    elif room["mode"] == "rollPending":
+        status = "epochRollPending"
+    elif room["mode"] == "bootstrap":
+        status = "bootstrap"
+    elif any(r["model"] == c.CLASS and r["epoch"] != view["epoch"]["index"] for r in view["models"]):
+        status = "staleModelRow"
+    else:
+        return dict(status="selectedModelReward", requiredSompi=required,
+                    selectedModelRewardFits=room["selectedRewardRoomSompi"] >= required)
+    return dict(status=status, requiredSompi=required, selectedModelRewardFits=None)
+
+
 def bond_window(view, cp, collateral):
     """Per-dimension differences only. Joint limits and per-claim terms still apply."""
     require(view["kind"] == "palwBondBudget" and same(view["version"], 1) and view["engine"] is True
@@ -196,6 +219,8 @@ def bond_window(view, cp, collateral):
 
 def sample(peer, cp, model, bond_amount):
     """Called inside the stable peer/epoch checks of assignment_follow.collect."""
+    who, selected, parents = capital._pin(peer, {})
+    require(same(selected, cp), "different producer checkpoint")
     tx, idx = c.REGISTRANT_BOND.split(":")
     facts = peer.call("getPalwProducerFacts", dict(classId=c.CLASS, withBond=True,
                       bondTransactionId=tx, bondIndex=int(idx)))
@@ -213,9 +238,11 @@ def sample(peer, cp, model, bond_amount):
     require(type(model["miningAuthorized"]) is bool and isinstance(reason, str)
             and (reason or facts["bondProducerFloorShortfall"] == 0),
             "inconsistent producer verdict")
-    room = allocation(cp, model, capital._view(peer, "model-allocation", ""))
+    view = capital._view(peer, "model-allocation", "")
+    room = allocation(cp, model, view)
     budget = bond_window(capital._view(peer, "bond-budget", c.REGISTRANT_BOND), cp, facts["bondCollateral"])
-    return dict(room=room, bondWindow=budget, operator=facts["bondOperatorId"], collateralSompi=facts["bondCollateral"],
+    require(same(capital._pin(peer, {}), (who, selected, parents)), "producer profile or checkpoint changed")
+    return dict(room=room, execRewardRoom=exec_reward_room(who, room, view), bondWindow=budget, operator=facts["bondOperatorId"], collateralSompi=facts["bondCollateral"],
                 producerFloorShortfallSompi=facts["bondProducerFloorShortfall"],
                 committedSompi=amount(facts["bondCommitted"]), claimExposureSompi=amount(facts["bondClaimExposure"]),
                 producerDaa=facts["daaScore"], producerHold=reason, miningAuthorized=model["miningAuthorized"],

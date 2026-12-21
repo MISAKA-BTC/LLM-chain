@@ -3,6 +3,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import testnet12_mad2_producer as p
+from testnet12_first_lead_history import RC3
 
 
 class Producer(TestCase):
@@ -45,7 +46,10 @@ class Producer(TestCase):
                      bondCollateral=400, bondProducerFloorShortfall=0, bondCommitted="0", bondClaimExposure="0")
         peer.call.return_value = facts
         views = {("model-allocation", ""): self.view, ("bond-budget", p.c.REGISTRANT_BOND): self.budget}
-        with patch.object(p.capital, "registrant_key"), patch.object(
+        who = dict(RC3, peer="peer", importEpoch=1)
+        pin = (who, self.cp, ["31"*64])
+        with patch.object(p.capital, "_pin", return_value=pin) as pin_check, patch.object(
+                p.capital, "registrant_key"), patch.object(
                 p.capital, "_view", side_effect=lambda peer, view, key: views[view, key]):
             for authorized, reason in ((True, ""), (True, "bond held"), (False, "model stopped")):
                 self.model["miningAuthorized"] = authorized
@@ -54,8 +58,12 @@ class Producer(TestCase):
                 self.assertIs(observed["miningAuthorized"], authorized)
                 self.assertEqual(observed["producerHold"], reason)
                 self.assertTrue(observed["room"]["oneLeadBlockFits"])
+                self.assertIs(observed["execRewardRoom"]["selectedModelRewardFits"], False)
                 self.assertFalse(observed["jobVerified"] or observed["workerVerified"] or observed["signingAuthorized"])
-        self.assertEqual([call.args[0] for call in peer.call.call_args_list], ["getPalwProducerFacts"]*3)
+            pin_check.side_effect = (pin, (dict(who, importEpoch=2), *pin[1:]))
+            with self.assertRaisesRegex(ValueError, "profile or checkpoint changed"):
+                p.sample(peer, self.cp, self.model, 400)
+        self.assertEqual([call.args[0] for call in peer.call.call_args_list], ["getPalwProducerFacts"]*4)
 
     def check(self):
         return p.allocation(self.cp, self.model, self.view)
@@ -143,6 +151,53 @@ class Producer(TestCase):
         self.row.update(availableBlockUnits=500001)
         self.assertRaises(ValueError, self.check)
 
+    def exec_room(self, identity=RC3):
+        return p.exec_reward_room(identity, self.check(), self.view)
+
+    def test_exec_room_rounds_down_and_counts_reservations(self):
+        required = 444_562_014_000
+        self.view["epoch"]["sumA"] = "4"
+        self.view["models"].append(dict(self.row, model="22"*64))
+        self.view["modelCount"] = 2
+        self.row.update(availableBlockUnits=500000)
+        self.selected.update(availableBlockUnits=0)
+        # With half the total weight, one extra gross sompi below the
+        # threshold is rounded down. The existing 5-sompi debit still applies.
+        for gross, fits in ((2 * (required + 5) - 1, False), (2 * (required + 5), True)):
+            self.view["epoch"]["accruedSompi"] = gross
+            self.row["availableSompi"] = self.selected["availableSompi"] = gross // 2 - 5
+            self.assertFalse(self.check()["oneLeadBlockFits"])
+            self.assertEqual(self.exec_room(), dict(status="selectedModelReward", requiredSompi=required,
+                                                  selectedModelRewardFits=fits))
+
+    def test_exec_room_rejects_unverified_profile_and_stale_model_row(self):
+        for identity in ({}, dict(RC3, params="00"*32), dict(RC3, schedule="00"*32),
+                         dict(RC3, genesis="00"*64)):
+            self.assertEqual(self.exec_room(identity), dict(status="unknownProfile", requiredSompi=None,
+                                                           selectedModelRewardFits=None))
+        self.row.update(epoch=17)
+        self.view["models"].append(dict(self.row, model="22"*64, epoch=18))
+        self.view["modelCount"] = 2
+        self.model["selectedEpochAllocation"] = None
+        result = self.exec_room()
+        self.assertEqual(result["status"], "staleModelRow")
+        self.assertIsNone(result["selectedModelRewardFits"])
+
+    def test_exec_room_is_unknown_at_epoch_roll_or_bootstrap(self):
+        self.cp.update(daa=32079, virtualDaa=32079, nowDaa=32080)
+        self.view.update(nowDaa=32080, allocationRollPending=True)
+        self.view["fence"]["allocationEpoch"] = 19
+        self.row.update(availableBlockUnits=None)
+        self.assertEqual(self.exec_room()["status"], "epochRollPending")
+        self.assertIsNone(self.exec_room()["selectedModelRewardFits"])
+        self.cp.update(daa=31360, virtualDaa=31360, nowDaa=31361)
+        self.view.update(nowDaa=31361, allocationRollPending=False, modelCount=0, models=[])
+        self.view["fence"]["allocationEpoch"] = 18
+        self.view["epoch"]["sumA"] = "0"
+        self.model["selectedEpochAllocation"] = None
+        self.assertEqual(self.exec_room()["status"], "bootstrap")
+        self.assertIsNone(self.exec_room()["selectedModelRewardFits"])
+
     def test_unknown_payment_boundary_is_not_zero_or_release_date(self):
         w = p.bond_window(self.budget, self.cp, 400)
         self.assertTrue(w["withdrawalHeld"] and w["releaseUnknown"])
@@ -182,6 +237,8 @@ class Producer(TestCase):
         self.assertTrue(result["firstLeadUsable"] and result["oneLeadBlockFits"])
         self.assertEqual(result["leadRoomLowerBoundDaa"], 33521)
         self.assertEqual(result["candidateBlockUnits"], 0)
+        self.assertEqual(self.exec_room()["status"], "inconsistentProfile")
+        self.assertIsNone(self.exec_room()["selectedModelRewardFits"])
         with patch.dict(grant, decision="assigned", usable=False):
             self.assertFalse(self.check()["oneLeadBlockFits"])
         for wrong in [dict(ownerEpoch=20), dict(usable=False), dict(rewardSompi=1), dict(expiresExclusive=34241)]:
