@@ -355,6 +355,22 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         else:
             require(len(prog.read(empty.record, private=True)) == 64, 'incomplete native empty decision')
 
+    def wait_for_selection(active=None):
+        finish = time.monotonic() + 30
+        while True:
+            guard()
+            if active is not None:
+                inode, wire = active
+                require(os.path.samestat(inode, path.lstat()) and prog.read(path, private=True) == wire
+                        and submitted() == sealed, 'changed ROLE permit or submitted child')
+            selected = fleet.fleet(synced=True)
+            if selected != before:
+                return selected
+            if time.monotonic() >= finish:
+                raise TimeoutError('unconfirmed submission on the original parent')
+            time.sleep(.1)
+
+    child = None
     if req is not None:
         require(remaining > 0, 'no clock budget left for transaction')
         anchor = req['transactionId']
@@ -375,17 +391,15 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
             wire = prog.canonical(dict(sink=parent, daa=empty.daa, transactionId=anchor))
             grant = prog.permit(path, before, anchor)
         with grant:
+            inode = path.lstat()
             run(wire)
+            if 'roleKeyChoice' in req:
+                # Native submission checks this same permit after journaling.
+                # Keep it live without ticking, replacing the choice or retrying.
+                child = wait_for_selection((inode, wire))
 
-    finish = time.monotonic() + 30
-    while True:
-        guard()
-        child = fleet.fleet(synced=True)
-        if child != before:
-            break
-        if time.monotonic() >= finish:
-            raise TimeoutError('unconfirmed submission on the original parent')
-        time.sleep(.1)
+    if child is None:
+        child = wait_for_selection()
     require(submitted() == sealed == child['sink'] and child['blue'] == before['blue'] + 1, 'different submitted child')
     prog.verify_child(before, child, transactions=child['transactions'] if req else 1)
     if req is None:

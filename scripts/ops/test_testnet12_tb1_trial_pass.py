@@ -657,3 +657,67 @@ class PassTest(TestCase):
         child, req = self.advance(tick, proposal)
         self.assertEqual(len(req['transactions']), 1)
         self.assertEqual(child['sink'], self.fx.sink)
+
+    def test_role_late_submit_rechecks_original_permit_after_journal(self):
+        keys = self.keys(3, 4)
+        expected = f'{self.fx.blue + 1:0128x}'
+        started = []
+        def tick(stop):
+            self.assertFalse(started, 'second clock advancement')
+            self.assertFalse(stop())
+            started.append((self.path.stat().st_ino, prog.document(self.path)))
+            self.fx.recorded(dict(parent=self.row['sink'], sink=expected))
+
+        def native_recheck(_):
+            if not started or self.fx.sink == expected:
+                return
+            self.assertTrue(self.path.exists(), 'ROLE permit withdrawn before native final check')
+            self.assertEqual((self.path.stat().st_ino, prog.document(self.path)), started[0])
+            self.assertEqual(prog.read(self.gate.journal, private=True).hex(), self.row['sink'] + expected)
+            self.fx.child([keys[0]])
+
+        with patch.object(passes.time, 'sleep', native_recheck):
+            child, req = self.advance(tick)
+        self.assertEqual(child['sink'], expected)
+        self.assertEqual(req['roleKeyChoice'], started[0][1])
+        self.assertFalse(self.path.exists())
+
+    def test_role_unconfirmed_timeout_withdraws_and_never_reopens(self):
+        self.keys(3, 4)
+        now = [0]
+        def tick(stop):
+            self.assertFalse(stop())
+            self.fx.recorded(dict(parent=self.row['sink'], sink=f'{self.fx.blue + 1:0128x}'))
+        def elapse(seconds):
+            now[0] += seconds
+        with patch.object(passes, 'time') as clock:
+            clock.monotonic.side_effect = lambda: now[0]
+            clock.sleep.side_effect = elapse
+            with self.assertRaisesRegex(TimeoutError, 'unconfirmed submission on the original parent'):
+                self.advance(tick)
+        self.assertFalse(self.path.exists())
+        self.assertGreaterEqual(now[0], 30)
+        self.assertLess(now[0], 30.2)
+        with self.assertRaisesRegex(ValueError, 'prior permit'):
+            self.advance(lambda _: self.fail('reopened ROLE permit'))
+
+    def test_role_child_pointer_change_during_wait_stops_without_retry(self):
+        self.keys(3, 4)
+        expected = f'{self.fx.blue + 1:0128x}'
+        other = f'{self.fx.blue + 2:0128x}'
+        ticks = []
+        def tick(stop):
+            self.assertFalse(stop())
+            ticks.append(True)
+            self.fx.recorded(dict(parent=self.row['sink'], sink=expected))
+
+        def change_pointer(_):
+            if ticks:
+                self.fx.recorded(dict(parent=self.row['sink'], sink=other))
+
+        with patch.object(passes.time, 'sleep', change_pointer):
+            with self.assertRaisesRegex(ValueError, 'changed ROLE permit or submitted child'):
+                self.advance(tick)
+        self.assertEqual(len(ticks), 1)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(prog.read(self.gate.journal, private=True).hex(), self.row['sink'] + other)

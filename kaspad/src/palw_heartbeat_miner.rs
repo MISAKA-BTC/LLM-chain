@@ -633,6 +633,12 @@ impl PalwHeartbeatMinerService {
                         return Err("coinbase-only heartbeat permit requires isolated paid Devnet".into());
                     }
                     if let Some(child) = submitted_child::read(path, permit.sink.as_bytes()).map_err(|err| err.to_string())? {
+                        // A private ROLE choice authorizes one child. The journal precedes
+                        // insertion, so even an unknown or rejected child must be reconciled.
+                        if permit.role_key_choice() {
+                            self.wait_for_slot(MIN_WAIT_MS).await;
+                            return Ok(PassOutcomeV1::Waited);
+                        }
                         let status = session.async_get_block_status(kaspa_consensus_core::BlockHash::from_bytes(child)).await;
                         if status.is_some_and(|status| status.is_utxo_valid_or_pending()) {
                             self.wait_for_slot(MIN_WAIT_MS).await;
@@ -1198,7 +1204,12 @@ impl PalwHeartbeatMinerService {
             if !permit.claim_empty_child(path, hash.as_bytes()).map_err(|err| err.to_string())? {
                 return Ok(PassOutcomeV1::Superseded);
             }
-            submitted_child::write(path, permit.sink.as_bytes(), hash.as_bytes()).map_err(|err| err.to_string())?;
+            if permit.role_key_choice() {
+                submitted_child::write_role_once(path, permit.sink.as_bytes(), hash.as_bytes())
+            } else {
+                submitted_child::write(path, permit.sink.as_bytes(), hash.as_bytes())
+            }
+            .map_err(|err| err.to_string())?;
         }
         // T12-049: a submit past the exit signal waits on a stopped pipeline forever — so it yields to
         // the signal, and the pass reads as the shutdown it is.

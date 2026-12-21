@@ -5886,3 +5886,9 @@ Linux gate407-d153a6f22 の combined-remote322 は28＋4件合格、release.prob
 - Mac隔離版 `16ca53a05c` は通常の有償devnet-1のみに使用する。別の統合枝に監査 `492a4e5fd9`、未署名316入力、Holder期限、Final再試行、板寄せ照合を `a0c20b1f46` まで取り込んだ。Python統合388件合格。追加で初回4席を新規8候補から組み立てる `f50c12c2f1`、4台の親ファイルと認可一覧を照合する `8fcade9b88`、専用起動 `755b035a91`、[G1未署名審査](docs/maintenance/audit-tb1-g1-review-1221.md) `331c5fed3d` を統合。旧ビルドに含まれないRust差分の型検査と実行試験は次の固定候補で行う。
 - 保存された正規RC3のoriginal/profile/releaseで `tb1_common_recovery_request.py --unsigned-g1` を実行。探索用起点の316 DAA案は2位相・64通りを通過した。初回3署名と鍵4件の見積3,162,273 sompi、4署名は3,220,123 sompiで既存上限を超える。診断結果は UNADOPTED_CANDIDATE。実親の予約、正式なsuite・EXEC・ROLE、委任、資金保管と6世代＋第7準備を確認していない。公開署名・配備なし。完了条件は同一の公開有償ClaimのG14・原異議期限・Finalと4台一致。QF1 REVIEW_HOLDを維持する。
 - 12:41 JST、`6f2eaedcc2` のPython統合400件が合格、Rust変更32ファイルを構文確認（型検査は別）。手数料・担保RPCの3台照合は途中で選択点が変わり不採用。Mac隔離版 `16ca53a05c` は16分10秒で完成し、両バイナリのSHA256とfull commit確認後、隔離専用の新規genesis、8候補の未署名資料を作成した。公開状態への変更なし。
+
+### 2026-12-22　Testnet12 Linux 7312 と隔離ROLEの提出確認
+
+- 7312f6483b025bd863db1fba0d38a7d869e2c439 の Linux x86-64 release は kaspad 140分37秒（SHA256 fffc5924f6fa9e4040c9f0abb3de0154dc09522efe2a73fa2d44660ec0ab3987）、misaka 55分09秒（44dac822acdafd8d6acae78971d6fd36e6e18f8b7566af002f4fcaaf74722489）。実行形式と埋込commit、手元とビルド先のSHA256、旧版への復帰を確認した。RC3の稼働4台はDAA33692で一致し、観測中に一度差が出た後、33694で2回連続一致。旧版の回帰を流用しない。新版の適用・G1署名・公開Finalは未実施。
+- 316 DAA隔離会期03はG1のBlue854のROLE公開取引収録まで。後継鍵4件を同じ親に対して選択する許可の提出記録が書かれた後、30秒以内に子を確認できず終了。8台は正常停止。記録確定とRustの最終再照合の間に試験側が許可を撤去し得ることを模擬試験で再現した。実走停止との因果は未確定。
+- private-integration-clock のROLE複数候補に限り同親に提出記録があれば再採掘せず、二度目の記録を拒否する。Pythonは同一許可と提出記録を保ち、再tickせず従来の30秒内に全台で選択を確認する。署名・取引照合と原期限は維持。Python trial回帰154件、Rustの提出記録モジュール単独7件が通過。次は修正版の隔離専用ノードとCLIを同一commitで固定し、独立した会期で再試験する。公開用の数値には転用しない。
