@@ -367,7 +367,8 @@ pub struct RecoveryPlan {
 }
 
 impl RecoveryPlan {
-    pub(crate) fn open(
+    #[cfg(test)]
+    fn open(
         judgement: Hash64, distribution: Hash64, claim: Hash64, model: Hash64, defendant: Hash64, purpose: Purpose,
         ceiling: u64, liabilities: impl IntoIterator<Item = (Lot, u64)>,
     ) -> Result<(Self, Offence), Refusal> {

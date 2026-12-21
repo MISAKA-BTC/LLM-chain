@@ -261,7 +261,37 @@ pub struct CourtLot {
     pub maximum: u64,
 }
 
+// A shared collateral purpose does not identify the acceptance record.
+// A recovery can debit several lots, but must use one contract namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecoveryContract {
+    Legacy,
+    Claim,
+    Producer,
+    Service,
+}
+
+impl RecoveryContract {
+    fn resolve(mut duties: impl Iterator<Item = Duty>) -> Result<Self, crate::palw_bmr1::Refusal> {
+        use crate::palw_bmr1::Refusal;
+        let contract = duties.next().ok_or(Refusal::InsufficientCollateral)?.recovery_contract();
+        if duties.any(|d| d.recovery_contract() != contract) {
+            return Err(Refusal::WrongSource);
+        }
+        Ok(contract)
+    }
+}
+
 impl Duty {
+    fn recovery_contract(self) -> RecoveryContract {
+        match self {
+            Self::Executor | Self::PanelSeat | Self::GateCAttestor | Self::ReceiptRights => RecoveryContract::Legacy,
+            Self::Qf1Miner | Self::Qf1Panel | Self::Qf1Supplier | Self::Gc2G14 | Self::Gc2GateC => RecoveryContract::Claim,
+            Self::Producer | Self::Escrow => RecoveryContract::Producer,
+            Self::CommonService => RecoveryContract::Service,
+        }
+    }
+
     fn purpose(self) -> Purpose {
         match self {
             Self::Qf1Miner | Self::Executor | Self::Producer | Self::ReceiptRights | Self::Escrow => Purpose::Mining,
@@ -477,16 +507,11 @@ impl PalwChainStateV2 {
             }
             liabilities.push((lot, maximum));
         }
-        let split = if duties.iter().all(|lot| matches!(lot.duty,
-            Duty::Qf1Miner | Duty::Qf1Panel | Duty::Qf1Supplier | Duty::Gc2G14 | Duty::Gc2GateC))
-        {
-            qf1::split_from_route(route, claim)
-        } else if duties.iter().all(|lot| matches!(lot.duty, Duty::Producer | Duty::Escrow)) {
-            qf1::split_for(route, qf1::PRODUCER40, claim)
-        } else if duties.iter().all(|lot| matches!(lot.duty, Duty::CommonService)) {
-            qf1::service_split(route, claim)
-        } else {
-            Ok(crate::palw_bmr1::CourtSplit::Legacy49)
+        let split = match RecoveryContract::resolve(duties.iter().map(|lot| lot.duty))? {
+            RecoveryContract::Claim => qf1::split_from_route(route, claim),
+            RecoveryContract::Producer => qf1::split_for(route, qf1::PRODUCER40, claim),
+            RecoveryContract::Service => qf1::service_split(route, claim),
+            RecoveryContract::Legacy => Ok(crate::palw_bmr1::CourtSplit::Legacy49),
         }.map_err(|_| Refusal::WrongSource)?;
         RecoveryPlan::open_for_contract(split, judgement, distribution, claim, model, defendant, purpose, ceiling, liabilities)
     }
@@ -699,6 +724,25 @@ fn move_hold(
 mod pointer_tests {
     use super::*;
     use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+
+    #[test]
+    fn court_recovery_never_defaults_mixed_contracts_to_legacy() {
+        use crate::palw_bmr1::Refusal;
+        use Duty::*;
+        for (a, b) in [
+            (Executor, Producer), (Qf1Miner, Escrow), (PanelSeat, Gc2G14),
+            (GateCAttestor, Gc2GateC), (Qf1Supplier, CommonService),
+        ] {
+            assert_eq!(a.purpose(), b.purpose());
+            assert_eq!(RecoveryContract::resolve([a, b].into_iter()), Err(Refusal::WrongSource));
+            assert_eq!(RecoveryContract::resolve([b, a].into_iter()), Err(Refusal::WrongSource));
+        }
+        assert_eq!(RecoveryContract::resolve([Producer, Escrow].into_iter()), Ok(RecoveryContract::Producer));
+        assert_eq!(RecoveryContract::resolve([Executor, ReceiptRights].into_iter()), Ok(RecoveryContract::Legacy));
+        assert_eq!(RecoveryContract::resolve([Qf1Panel, Gc2G14].into_iter()), Ok(RecoveryContract::Claim));
+        assert_eq!(RecoveryContract::resolve([CommonService].into_iter()), Ok(RecoveryContract::Service));
+        assert_eq!(RecoveryContract::resolve(std::iter::empty()), Err(Refusal::InsufficientCollateral));
+    }
 
     #[test]
     fn winner_lot_liability_is_inclusive_and_bound_to_its_duty() {
