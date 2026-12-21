@@ -9,7 +9,7 @@ from contextlib import ExitStack, closing
 import json
 from pathlib import Path
 
-from testnet12_first_lead import check_allocation, same
+from testnet12_first_lead import check_allocation, rc3_allocation_view, same
 from testnet12_first_lead_history import RC3
 from testnet12_mad2_first_preflight import document
 from testnet12_mad2_follow import model_status
@@ -51,6 +51,7 @@ def service_observation(cp, committee):
 
 def diagnose(who, profile, cp, models, view, committee):
     service = service_observation(cp, committee)
+    view = rc3_allocation_view(profile, cp, view)
     pool = view.get("firstExecPool")
     details = {}
     candidates = []

@@ -190,6 +190,26 @@ def observe_legacy_roll(clients, expected, roster, predecessor, before):
     return audit_legacy_roll(before, after, roster, predecessor), after
 
 
+def rc3_allocation_view(profile, cp, budget):
+    """Interpret RC3's displayed duration without modifying the saved reply.
+
+    RC3 computed nextAllocationEpochDaa from the first selected block of
+    the epoch. Its separate admission view and the consensus roll use the
+    original Fence. Correct only that exact display discrepancy here.
+    """
+    from testnet12_first_lead_history import RC3
+    if (not same(profile, RC3) or budget.get("firstExecPool") is not None
+            or budget.get("firstLeadPool") is not None):
+        return budget
+    from testnet12_mad2_producer import START
+    base = START + epoch(cp["daa"]) * SPAN
+    opened = budget["epoch"]["startDaa"]
+    if (uint(opened) and base < opened <= cp["daa"]
+            and same(budget["nextAllocationEpochDaa"], opened + SPAN)):
+        return dict(budget, nextAllocationEpochDaa=base + SPAN)
+    return budget
+
+
 def audit_legacy_roll(before, after, roster, predecessor):
     """Compare two snapshots. Absence of live reservations cannot establish non-use."""
     from testnet12_mad2_producer import UNIT, share, weight
@@ -214,8 +234,9 @@ def audit_legacy_roll(before, after, roster, predecessor):
     require(set(s["models"]) == set(roster) and budget.get("firstLeadPool") is budget.get("firstExecPool") is None
             and all(r["model"] in roster for r in budget["models"])
             and same(s["opening"], old["opening"]), "market history or pool changed")
+    view = rc3_allocation_view(predecessor, cp, budget)
     for model, status in s["models"].items():
-        check_allocation(cp, status, budget, class_id=model)
+        check_allocation(cp, status, view, class_id=model)
     total = weight(budget["epoch"]["sumA"])
     rows = {r["model"]: r for r in budget["models"] if r["epoch"] == epoch(daa)}
     evidence = []
@@ -228,12 +249,13 @@ def audit_legacy_roll(before, after, roster, predecessor):
         row = rows[model]
         value = weight(row["weight"])
         require(value > 0, "zero allocation weight")
-        gross = share((daa - FIRST_FROM + 1) * UNIT, value, total)
+        gross = share((daa - budget["epoch"]["startDaa"] + 1) * UNIT, value, total)
         held = status["selectedEpochAllocation"]["availableBlockUnits"]
         evidence.append(dict(model=model, reservedSompi=row["reservedSompi"],
                              blockUnitDeficit=gross-held))
     return dict(beforeBlock=old["point"]["block"], selectedBlock=cp["block"],
                 observedDaa=daa, nextEpochDaa=FIRST_FROM+SPAN, evidence=evidence,
+                openedDaa=budget["epoch"]["startDaa"], reportedNextEpochDaa=budget["nextAllocationEpochDaa"],
                 selectedAncestryConfirmed=False, lifetimeNonUseConfirmed=False,
                 migrationAuthorized=False)
 

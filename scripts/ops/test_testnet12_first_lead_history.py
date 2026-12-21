@@ -121,6 +121,35 @@ class History(TestCase):
                 self.assertIs(report["signingAuthorized"], False)
                 self.assertIs(report["deploymentAuthorized"], False)
 
+    def test_rc3_skipped_boundary_never_adds_phantom_blocks_or_extends_roll(self):
+        snap = self.promoted()
+        # A three-DAA jump. Exactly the same first and second ticks of
+        # accrual as in the normal opening fixture, with a shorter epoch.
+        snap["point"].update(daa=33523, virtualDaa=33523, nowDaa=33524)
+        snap["allocation"]["nowDaa"] = 33524
+        b = snap["budget"]
+        b.update(nowDaa=33524, nextAllocationEpochDaa=34243)
+        b["epoch"]["startDaa"] = 33523
+        for status in snap["models"].values():
+            status.update(nowDaa=33524)
+            if status["selectedEpochAllocation"]:
+                status["selectedEpochAllocation"]["epochStartDaa"] = 33523
+        roll = self.audit(snap)["legacyRoll"]
+        self.assertEqual((roll["openedDaa"], roll["nextEpochDaa"], roll["reportedNextEpochDaa"]),
+                         (33523, 34240, 34243))
+        row = roll["evidence"][0]
+        self.assertEqual(row["grossEpochBlockUnits"], 717_000_000 * int(row["selectedWeight"]) //
+                         int(row["selectedWeightSum"]))
+        self.assertEqual((row["blockUnitDeficit"], row["candidateBlockUnitDeficit"]), (0, 0))
+        self.assertEqual(b["nextAllocationEpochDaa"], 34243)
+        b["nextAllocationEpochDaa"] = 34242
+        with self.assertRaises(ValueError):
+            self.audit(snap)
+        b["nextAllocationEpochDaa"] = 34243
+        snap["models"][self.roster[0]]["nextAllocationBoundaryDaa"] = 34243
+        with self.assertRaises(ValueError):
+            self.audit(snap)
+
     def test_full_unit_at_equality_or_above_cannot_exclude_ordinary_use(self):
         for capitals in [(1, 1, 19, 74), (1, 1)]:
             row = self.audit(self.promoted(capitals))["legacyRoll"]["evidence"][0]

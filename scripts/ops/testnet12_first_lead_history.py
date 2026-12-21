@@ -52,10 +52,11 @@ def _epoch21(snapshot, evidence):
     value, total = weight(row["weight"]), weight(b["epoch"]["sumA"])
     # Old policy: no dedicated unit. Gross capacity is monotone in DAA and
     # independent of the number of subsidy carves or remaining reservations.
-    ceiling = share(SPAN * UNIT, value, total)
+    opened = b["epoch"]["startDaa"]
+    ceiling = share((FIRST_FROM + SPAN - opened) * UNIT, value, total)
     candidate_deficit = None
     if not b["allocationRollPending"]:
-        accrued = (cp["nowDaa"] - FIRST_FROM + 1) * UNIT
+        accrued = (cp["nowDaa"] - opened + 1) * UNIT
         candidate_deficit = share(accrued, value, total) - row["availableBlockUnits"]
     flags = []
     if ceiling >= UNIT:
