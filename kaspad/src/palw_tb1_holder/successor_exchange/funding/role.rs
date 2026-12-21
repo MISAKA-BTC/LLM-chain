@@ -199,8 +199,12 @@ impl Exchange {
             check_role_source(native, point, &entry, spent)?;
             policy.check_continuation_send(native.get_virtual_daa_score())?;
         }
-        let payload = super::super::timing::timed("successor_key_sign_or_restore_us", ||
-            worker.sign(native, tip, import, &intent, new_payload_admission, clock))?;
+        let payload = match super::super::timing::timed("successor_key_sign_or_restore_us", ||
+            worker.sign(native, tip, import, &intent, new_payload_admission, clock)) {
+            Ok(payload) => payload,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config, &fees.payer.verification_key, point, &entry, payload.clone(), fees.cap).map_err(io::Error::other)?;
         if payload.len() != intent.wire_format().1 || !payload.starts_with(intent.wire_format().0)

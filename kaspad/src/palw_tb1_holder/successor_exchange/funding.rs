@@ -1236,6 +1236,22 @@ impl Exchange {
         let tip = native.get_sink();
         let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
         handover_votes::current(native, tip, status.epoch)?;
+        let owner_root = self.root.join("resident-duty-owner");
+        let owner = match std::fs::symlink_metadata(&owner_root) {
+            Ok(meta) if meta.is_dir() => super::duty_keys::serve_owner(
+                &owner_root, native, &config.params, tip, status.epoch, self.new_payload_admission),
+            Ok(_) => Err(invalid("resident duty owner requires a private directory")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(error) = owner {
+            if error.kind() != io::ErrorKind::WouldBlock &&
+                self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+                kaspa_core::warn!("[palw-tb1-holder] separate duty owner: {error}");
+                self.last_warning = Some(std::time::Instant::now());
+            }
+        }
+        handover_votes::current(native, tip, status.epoch)?;
         if self.duty_keys.is_none() && self.new_payload_admission {
             if let Some(pending) = &mut self.deferred_duty {
                 let activated = match pending.activate(native, config, tip, status.epoch, &spent) {

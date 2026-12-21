@@ -33,7 +33,8 @@ impl<'a> Custody<'a> {
         misaka_palw_remote::monetary_material::try_exclusive_lease(&lock)?;
         let exchange = root.join("exchange");
         let channel = directory(&exchange)?;
-        let policy = bounded_packet(&root.join(DUTY_KEY_POLICY_FILE), 65536)?.ok_or_else(|| invalid("missing owner duty authority"))?;
+        let policy =
+            bounded_packet(&root.join(DUTY_KEY_POLICY_FILE), 65536)?.ok_or_else(|| invalid("missing owner duty authority"))?;
         let signed: SignedDutyKeyPolicyV1 = serde_json::from_slice(&policy)?;
         if signed.terms.version != 3 {
             return Err(invalid("separate owner requires public Testnet12 v3"));
@@ -149,8 +150,10 @@ pub(crate) fn serve_owner(
         worker.check_signing_window(native.get_virtual_daa_score(), admission, saved.is_some())?;
         clock.check(native)
     };
-    let network =
-        kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+    let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+        params.net.to_string().as_bytes(),
+        Some(params.genesis.hash),
+    );
     let mut result = None;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
         if result.is_some() {
@@ -169,16 +172,24 @@ pub(crate) fn serve_owner(
             let index = worker.reserve_intent(&intent, native.get_virtual_daa_score())?;
             worker.check_unsigned_key02(&intent)?;
             let owner = root.join("resident-duty-owner-87.seed");
-            let packet =
-                local_keys::authorize_checked_key02(params, state, intent.assignment, intent.seat, &owner, root, &request, |checked| {
+            let packet = local_keys::authorize_checked_key02(
+                params,
+                state,
+                intent.assignment,
+                intent.seat,
+                &owner,
+                root,
+                &request,
+                |checked| {
                     if checked != &binding {
                         return Err(invalid("changed owner request"));
                     }
                     retain_once(root, &worker.name(index, "request"), &request)?;
                     worker.check_owner_request(index, &intent, checked, &request)?;
                     current(&worker, state)
-                })
-                .map_err(invalid)?;
+                },
+            )
+            .map_err(invalid)?;
             // Preserve the signed original before the selected read can
             // report a tip change, and before any exchange write.
             retain_once(root, &worker.name(index, "packet"), &packet)?;
@@ -214,9 +225,11 @@ mod tests {
     }
 
     fn fixture(root: &Path) -> (Params, Intent, Vec<u8>, Vec<u8>) {
-        let overrides =
-            serde_json::from_slice(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../misaka/apps/dnsseeder/tests/t12-24618.json")))
-                .unwrap();
+        let overrides = serde_json::from_slice(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../misaka/apps/dnsseeder/tests/t12-24618.json"
+        )))
+        .unwrap();
         let params = kaspa_consensus_core::config::params::palw_t12_shipped_params().override_params(overrides).unwrap();
         let owner = ml_dsa_87::generate_key_pair([31; 32]);
         let worker = ml_dsa_87::generate_key_pair([32; 32]);
@@ -394,5 +407,73 @@ mod tests {
         fs::write(&output, &packet).unwrap();
         fs::remove_file(root.join(name)).unwrap();
         assert!(original(&open(), &intent, &request).is_err(), "exchange cannot replace lost custody");
+    }
+
+    #[test]
+    fn split_worker_only_resumes_a_private_request_with_its_own_action_and_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (params, intent, request, packet) = fixture(root);
+        fs::rename(root.join("owner-mode"), root.join("worker-mode")).unwrap();
+        let reopen = || Worker::open(root, &params).unwrap().unwrap();
+        let mut worker = reopen();
+        let keys = root.join("common-87-keys");
+        fs::create_dir(&keys).unwrap();
+        for (i, name) in [
+            "common-signing-87.seed",
+            "common-channel-EXEC-87.seed",
+            "common-channel-PANEL-87.seed",
+            "common-channel-ROLE-87.seed",
+            "storage.key",
+        ]
+        .iter()
+        .enumerate()
+        {
+            retain_once(&keys, name, &[32 + i as u8; 32]).unwrap();
+        }
+        assert!(worker.check_staged_custody().is_ok());
+        assert_eq!(worker.signing_record(&intent, 32_101, true).unwrap(), (0, None));
+        assert!(worker.arm_split(0, &intent).unwrap());
+        let body = format!("common-role-keys-{}-{}", intent.assignment, intent.seat);
+        retain_once(root, &body, &request[8..8 + common_keys::BODY_LEN]).unwrap();
+        assert!(reopen().signing_record(&intent, 32_102, true).is_err());
+        retain_once(root, &worker.name(0, "request"), &request).unwrap();
+        let action = intent.action().unwrap();
+        let out = root.join("exchange").join(format!("{action}.request"));
+        let received = root.join("exchange").join(format!("{action}.packet"));
+        assert!(reopen().signing_record(&intent, 32_102, false).is_err());
+        assert!(!out.exists());
+        assert_eq!(reopen().signing_record(&intent, 32_102, true).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read(&out).unwrap(), request);
+        fs::write(&received, intent.quote_packet()).unwrap();
+        assert_eq!(reopen().signing_record(&intent, 32_102, true).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        fs::write(&received, &packet).unwrap();
+        assert!(reopen().signing_record(&intent, 33_000, true).is_err());
+        assert_eq!(reopen().signing_record(&intent, 32_102, true).unwrap(), (0, Some(packet)));
+        assert!(!root.join(worker.name(0, "packet")).exists(), "no local receipt before native validation");
+        fs::remove_file(&out).unwrap();
+        fs::remove_file(root.join("worker-mode")).unwrap();
+        assert!(reopen().signing_record(&intent, 32_102, true).is_err());
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn split_worker_cannot_convert_an_uncertain_local_attempt_or_accept_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (params, intent, request, _) = fixture(root);
+        let mut worker = Worker::open(root, &params).unwrap().unwrap();
+        worker.reserve_intent(&intent, 32_101).unwrap();
+        retain_once(root, &worker.name(0, "request"), &request).unwrap();
+        fs::rename(root.join("owner-mode"), root.join("worker-mode")).unwrap();
+        assert!(worker.arm_split(0, &intent).is_err());
+        assert!(worker.split_reply(0, &intent, true).is_err());
+        assert_eq!(fs::read_dir(root.join("exchange")).unwrap().count(), 1);
+        retain_once(root, "resident-duty-owner-87.seed", &[31; 32]).unwrap();
+        assert!(worker.split_worker().is_err());
+        fs::remove_file(root.join("resident-duty-owner-87.seed")).unwrap();
+        fs::rename(root.join("exchange"), root.join("elsewhere")).unwrap();
+        symlink(root.join("elsewhere"), root.join("exchange")).unwrap();
+        assert!(worker.split_worker().is_err());
     }
 }

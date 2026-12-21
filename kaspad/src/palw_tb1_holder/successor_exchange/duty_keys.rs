@@ -1,6 +1,9 @@
 //! Native ROLE-selected key bindings using an explicit, finite two-owner policy.
 //! Only existing operator keys are opened; no recovery or key generation runs here.
 pub(super) mod deferred;
+mod worker_split;
+mod owner;
+pub(super) use owner::serve_owner;
 use super::{funding::bounded_packet, handover_votes, retain_once};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params,
     palw_state_v2::PalwChainStateV2,
@@ -107,7 +110,8 @@ impl Worker {
             let Some(bytes) = bounded_packet(&root.join(self.name(usize::from(index), "intent")), 2048)? else {
                 gap = true;
                 if bounded_packet(&root.join(self.name(usize::from(index), "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?.is_some()
-                    || self.key02_request(usize::from(index))?.is_some() {
+                    || self.key02_request(usize::from(index))?.is_some()
+                    || bounded_packet(&root.join(self.name(usize::from(index), "worker-split")), 64)?.is_some() {
                     return Err(invalid("SigningStateUncertain: duty packet or request has no original intent"));
                 }
                 continue;
@@ -188,9 +192,14 @@ impl Worker {
     }
     fn check_local_keys(&self) -> io::Result<()> {
         use libcrux_ml_dsa::ml_dsa_87;
-        let owner = ml_dsa_87::generate_key_pair(local_keys::read_operator_seed(&self.root.join("resident-duty-owner-87.seed"))?);
+        if !self.split_worker()? {
+            let owner = ml_dsa_87::generate_key_pair(local_keys::read_operator_seed(&self.root.join("resident-duty-owner-87.seed"))?);
+            if owner.verification_key.as_slice() != self.keys[0] {
+                return Err(invalid("existing owner or worker key differs from the finite duty policy"));
+            }
+        }
         let worker = ml_dsa_87::generate_key_pair(super::read_key(&self.root.join("common-87-keys/common-signing-87.seed"))?);
-        if owner.verification_key.as_slice() != self.keys[0] || worker.verification_key.as_slice() != self.keys[1] {
+        if worker.verification_key.as_slice() != self.keys[1] {
             return Err(invalid("existing owner or worker key differs from the finite duty policy"));
         }
         for (index, purpose) in ["EXEC", "PANEL", "ROLE"].iter().enumerate() {
@@ -407,8 +416,12 @@ impl Worker {
                 let drain_only = !new_payload_allowed || daa >= self.terms.expires_daa;
                 if self.staged_duty() && (self.terms.version == 3 || drain_only)
                     && bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::PAYLOAD_LEN)?.is_none() {
-                    self.check_unsigned_key02(old)?;
                     if drain_only { return Ok(()); }
+                    match self.split_reply(index, old, false) {
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                        Err(e) => return Err(e),
+                        Ok(_) => (),
+                    }
                 }
                 found = Some(old.clone());
                 return Ok(());
@@ -607,8 +620,12 @@ impl Worker {
         if self.isolated_generation() && existing.is_some() != saved.is_some() {
             return Err(invalid("SigningStateUncertain: inconsistent isolated duty packet and intent"));
         }
-        if saved.is_none() { self.check_unsigned_key02(intent)?; }
         self.check_signing_window(daa, admission, saved.is_some())?;
+        if saved.is_none() {
+            // Even a complete exchange packet is fresh intake until it has
+            // passed the native checks and is durable in the private journal.
+            return Ok((index, self.split_reply(index, intent, true)?));
+        }
         Ok((index, saved))
     }
     /// The caller prices an actual spendable fee input before this method.
@@ -645,17 +662,27 @@ impl Worker {
                 payload.clone()
             } else {
                 if self.staged_duty() { self.check_staged_custody()?; } else { self.check_local_keys()?; }
-                self.check_unsigned_key02(intent)?;
+                let separate = self.arm_split(index, intent)?;
                 handover_votes::current(native, tip, import)?;
                 self.check_signing_window(native.get_virtual_daa_score(), admission, false)?;
                 clock.check(native)?;
                 let owner = self.root.join("resident-duty-owner-87.seed");
                 let payload = if self.terms.version == 3 {
-                    // Same two stages as the split CLI, under the existing local
-                    // custody checks. No remote signer or request inbox is enabled.
+                    // Both modes first retain exactly the same proofs of possession.
                     let request = local_keys::prepare_common_role_key_proofs(
                         &self.params, state, intent.assignment, intent.seat, &self.root).map_err(invalid)?;
                     retain_once(&self.journal, &self.name(index, "request"), &request)?;
+                    if separate {
+                        self.check_live(native, state, intent, None, state, candidate)?;
+                        handover_votes::current(native, tip, import)?;
+                        self.check_signing_window(native.get_virtual_daa_score(), admission, false)?;
+                        clock.check(native)?;
+                        // Even a response already present must re-enter the
+                        // saved-payload verification path on the next tick.
+                        self.split_reply(index, intent, true)?;
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
+                    if self.split_worker()? { return Err(invalid("duty custody changed during preparation")); }
                     local_keys::authorize_checked_key02(
                         &self.params, state, intent.assignment, intent.seat, &owner, &self.root, &request, |binding| {
                             self.check_owner_request(index, intent, binding, &request)?;
