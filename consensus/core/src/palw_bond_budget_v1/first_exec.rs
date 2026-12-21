@@ -410,12 +410,13 @@ pub(crate) fn pool_view(b: &Book, selected: Option<&Hash64>, roll_pending: bool,
             items.push(item);
         }
     }
-    if selected.is_some() && count == 0 {
+    let planned = plans::view(b, selected)?;
+    if selected.is_some() && count == 0 && planned.is_empty() {
         return None;
     }
     Some(serde_json::json!({
        "epoch":e.index,"standbySompi":(r.capital>>64) as u64,
-       "planned":plans::view(b)?,"refundedSompi":plans::refunded(b,e.index),
+       "planned":planned,"refundedSompi":plans::refunded(b,e.index),
        "deductedSompi":r.capital as u64,"ordinaryAccruedSompi":e.accrued_sompi.saturating_sub(r.capital as u64),
        "truncated":count>items.len(),"count":count,"models":items
     }))

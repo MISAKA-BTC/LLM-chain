@@ -17,6 +17,11 @@ fn first_exec_plans_transfer_separately_without_another_carve() {
     let snapshot = pool_view(&b, None, false, 7).unwrap();
     assert_eq!(snapshot["standbySompi"], 0);
     assert_eq!(snapshot["count"], 0);
+    let filtered = pool_view(&b, Some(&ids[0]), false, 7).unwrap();
+    assert_eq!(filtered["planned"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["planned"][0]["model"], ids[0].to_string());
+    assert_eq!(filtered["count"], 0);
+    assert!(pool_view(&b, Some(&h(96)), false, 7).is_none());
     assert_eq!(snapshot["planned"].as_array().unwrap().len(), 3);
     assert!(plans_match(&b, e, 1999));
     assert!(!plans_match(&b, e, 2000));
@@ -139,4 +144,43 @@ fn first_exec_plan_rejects_wrong_opening_and_does_not_refund_prior_epoch_income(
     assert_eq!(view["ordinaryAccruedSompi"], 2);
     assert_eq!(view["standbySompi"], 3);
     assert_eq!(view["deductedSompi"], 0);
+}
+
+#[test]
+fn first_exec_planned_mixed_outcomes_conserve_worker_income() {
+    let (_, prototype) = book();
+    let mut cases = 0;
+    for n in 1u64..=7 {
+        for standby in 0u64..=5 {
+            for mask in 0u64..(1u64 << n) {
+                let mut b = prototype.clone();
+                let e = b.header.allocation.unwrap().index;
+                fund(&mut b, standby, false);
+                for i in 0..n {
+                    plan_opening(&mut b, h(100 + i), h(200 + i), 2100, &mut vec![]).unwrap();
+                }
+                fund(&mut b, 5 * n - standby, false);
+                assert_eq!(deduction(&b, e), 5 * n);
+                assert!(plans_match(&b, e, 2099));
+                for i in (0..n).rev() {
+                    let id = h(100 + i);
+                    assert!(!matches(&b, id, 5));
+                    if mask & (1 << i) == 0 {
+                        reject_plan(&mut b, id, h(200 + i), &mut vec![]).unwrap();
+                    } else {
+                        on_admitted_opening(&mut b, id, i, h(200 + i), 2099, &mut vec![]).unwrap();
+                    }
+                }
+                fund(&mut b, 0, true);
+                assert!(plans_match(&b, e, 2100));
+                let slots = (0..n).filter(|i| matches(&b, h(100 + *i), 5)).count();
+                assert_eq!(slots, mask.count_ones() as usize);
+                let unassigned = (b.models[&pool()].capital >> 64) as u64;
+                assert_eq!(unassigned + slots as u64 * 5, deduction(&b, e));
+                assert_eq!(deduction(&b, e) + plans::refunded(&b, e), 5 * n);
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 1524);
 }

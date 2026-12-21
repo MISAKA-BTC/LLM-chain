@@ -185,11 +185,12 @@ pub(super) fn fill(
     Ok(any)
 }
 
-pub(super) fn view(b: &Book) -> Option<Vec<serde_json::Value>> {
+pub(super) fn view(b: &Book, selected: Option<&Hash64>) -> Option<Vec<serde_json::Value>> {
     Some(
         records(b)
             .ok()?
             .into_iter()
+            .filter(|p| selected.is_none_or(|want| *want == model(&p.hold)))
             .map(|p| {
                 serde_json::json!({
                     "model": model(&p.hold), "anchor": model(&p.from), "deadlineExclusiveDaa": p.hold.epoch,
