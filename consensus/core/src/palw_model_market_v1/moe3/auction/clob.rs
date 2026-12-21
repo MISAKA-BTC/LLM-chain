@@ -178,6 +178,7 @@ impl Clob {
             return Err(OutsideQuote);
         }
         let (out, partial, priority) = self.plan(rules, c, cap, order, deadline, now, daa, eligible)?;
+        let buy = order.side == Side::Buy;
         let n = out.fills.len() - usize::from(partial.is_some());
         if n != 0 {
             let makers = if buy { &mut self.asks } else { &mut self.bids };
