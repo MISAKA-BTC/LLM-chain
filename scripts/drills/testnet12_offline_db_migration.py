@@ -794,6 +794,37 @@ def check_lead_history(report, pin, first_daa):
             count(earliest, key)
 
 
+def _check_history_extension(part, report):
+    """A later release can reduce the live balance, never erase its earlier write."""
+    need(all(report["unattributed"][k] >= v for k, v in part["unattributed"].items()),
+         "unattributed history changed category")
+    for early, full, event, fields in (
+        (part["models"], report["models"], "earliestAttempt", ("attempts", "mergedAttempts", "riders")),
+        (part["execBudget"]["owners"], report["execBudget"]["owners"], "earliestWrite",
+         ("reservations", "offers", "handoffs", "updates", "deletions", "rewardReductions",
+          "windowReleases", "closes", "consumptions")),
+    ):
+        previous = {r["model"]: r["counts"] for r in early}
+        later = {r["model"]: r["counts"] for r in full}
+        need(previous.keys() <= later.keys(), "history lost a budget owner")
+        for owner, counts in later.items():
+            base = previous.get(owner, {})
+            need(all(counts[k] >= base.get(k, 0) for k in fields), "history lost a budget event")
+            if event == "earliestAttempt":
+                extra = counts["attempts"] - base.get("attempts", 0)
+                need(counts["mergedAttempts"] - base.get("mergedAttempts", 0) <= extra,
+                     "changed earlier merged Attempt attribution")
+                if "classMismatches" in base or "classMismatches" in counts:
+                    need("classMismatches" in counts and (not base or "classMismatches" in base)
+                         and 0 <= counts["classMismatches"] - base.get("classMismatches", 0)
+                         <= extra + counts["riders"] - base.get("riders", 0), "changed earlier class attribution")
+            if base.get(event) is not None:
+                need(counts[event] == base[event], "earliest accepted event changed")
+            elif counts[event] is not None:
+                need(counts[event]["blue"] > part["blue"] and counts[event]["daa"] >= part["daa"],
+                     "new event predates the common cutoff")
+
+
 def check_common_history(report, pin, first, through):
     """Keep the full stopped tip bound, even if the shared cutoff is earlier."""
     check_lead_history(report, pin, first)
@@ -826,6 +857,9 @@ def check_common_history(report, pin, first, through):
         need(0 < skipped <= pin["blue"] - anchor["blue"] and (skipped == 1) == (through == pin["parent"])
              and anchor["parent"] not in (pin["block"], pin["parent"]),
              "out of order common prefix")
+        need(skipped != 1 or pin["parentStateRoot"] == anchor["vestingStateRoot"],
+             "direct child does not commit the common post-state")
+        _check_history_extension(part, report)
     return anchor, part
 
 

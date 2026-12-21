@@ -378,7 +378,8 @@ class Bootstrap(TestCase):
                 run = root / str(i)
                 run.mkdir(exist_ok=True)
                 # All four tips share the cutoff DAA, with one extra child per tip.
-                tip = dict(pin, block=f"{i+16:02x}"*64, blue=pin["blue"]+1, parent=pin["block"])
+                tip = dict(pin, block=f"{i+16:02x}"*64, blue=pin["blue"]+1, parent=pin["block"],
+                           parentStateRoot=pin["vestingStateRoot"])
                 full = dict(report, block=tip["block"], blue=tip["blue"], historyDigest=f"{i+32:02x}"*64,
                             checkedBlocks=1201, execBudget=dict(report["execBudget"], checkedBlocks=1201),
                             commonPrefix=dict(pin=pin, history=deepcopy(report)))

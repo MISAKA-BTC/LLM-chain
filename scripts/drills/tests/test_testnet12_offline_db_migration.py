@@ -211,6 +211,38 @@ class OfflineMigration(unittest.TestCase):
             with self.subTest(through=through), self.assertRaises(ValueError):
                 migration.check_common_history(value, pin, 110, through)
 
+    def test_shared_cut_keeps_owner_and_event_identity_across_same_daa_child(self):
+        from copy import deepcopy
+        anchor, part = self.lead_report()
+        tip = dict(anchor, block="12"*64, parent=anchor["block"], blue=101,
+                   parentStateRoot=anchor["vestingStateRoot"], vestingStateRoot="ab"*64)
+        event = dict(block=anchor["block"], daa=120, blue=100, reservation="31"*64, fundingTransaction="32"*64,
+                     fundingIndex=1, origin="moe2Exec", acceptedDaa=120, expiresAt=130, oldRewardSompi=None, newRewardSompi=7)
+        counts = dict(reservations=1, offers=0, handoffs=0, updates=0, deletions=0, rewardReductions=0,
+                      windowReleases=0, closes=0, consumptions=0, earliestWrite=event)
+        part["execBudget"] = dict(checkedBlocks=8, writes=1, owners=[dict(model="7"*128, counts=counts)])
+        part["models"][0]["counts"]["classMismatches"] = 1
+        full = dict(deepcopy(part), block=tip["block"], blue=101, checkedBlocks=9,
+                    vestingStateRoot=tip["vestingStateRoot"], commonPrefix=dict(pin=anchor, history=part))
+        full["execBudget"].update(checkedBlocks=9, writes=2)
+        full["execBudget"]["owners"][0]["counts"]["deletions"] = 1
+        migration.check_common_history(full, tip, 110, anchor["block"])
+        with self.assertRaisesRegex(ValueError, "direct child"):
+            migration.check_common_history(full, dict(tip, parentStateRoot="13"*64), 110, anchor["block"])
+        for edit in (
+            lambda r: r["models"].pop(),
+            lambda r: r["models"][0]["counts"].update(classMismatches=0),
+            lambda r: r["models"][0]["counts"]["earliestAttempt"].update(claim="a"*128),
+            lambda r: r["execBudget"]["owners"][0].update(model="8"*128),
+            lambda r: r["execBudget"]["owners"][0]["counts"]["earliestWrite"].update(fundingIndex=2),
+            lambda r: r["unattributed"].update(attempts=1, riders=0),
+        ):
+            changed = deepcopy(full)
+            edit(changed)
+            migration.check_lead_history(changed, tip, 110)
+            with self.assertRaises(ValueError):
+                migration.check_common_history(changed, tip, 110, anchor["block"])
+
     def test_archive_overlay_dispatch_preserves_source_and_separates_receipts(self):
         from unittest.mock import Mock, patch
         pin, history = self.lead_report()
