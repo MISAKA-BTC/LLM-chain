@@ -352,6 +352,9 @@ fn ordinary_capacity(carves_per_daa: u64) -> (u64, Option<u64>) {
     (block_daa.unwrap(), exec_reward_room.map(|(daa, _)| daa))
 }
 
+#[path = "../../../../../scripts/ops/testnet12_mad2_fold.rs"]
+mod heartbeat;
+
 #[test]
 #[ignore = "requires pinned DAA 33240 parent and four-peer opening census"]
 fn first_exec_t12_selected_parent_roll_before_fence() {
@@ -386,10 +389,6 @@ fn first_exec_t12_selected_parent_roll_before_fence() {
     assert_ne!(next.consensus_params_id(), prior.consensus_params_id());
     let PalwConsensusMode::ConsensusV2(bundle) = &next.palw_consensus_mode else { panic!() };
     let params = &bundle.state;
-    let extras = PalwTransitionExtrasV1 {
-        private_common_admission: true, current_protocol_cut: cut,
-        escrow_carve: Some(crate::palw_reward_v2::PalwRewardParamsV2::new(920).unwrap()), ..Default::default()
-    };
     let mut state = parent;
     let price = next.palw_post_final_policy_at(33620).unwrap().max_reward_sompi;
     for daa in [33520, 33620, 33621] {
@@ -397,13 +396,15 @@ fn first_exec_t12_selected_parent_roll_before_fence() {
             block: h64(daa), subsidy: PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI,
             ..ctx(daa, daa, state.last_point().unwrap().blue_score + 1)
         };
-        // A DAA jump crosses deadlines on the captured parent. Run the empty
-        // block through normal preparation and finalization so the incremental
-        // deadline index can be compared with both restore and delta replay.
-        let (child, delta) = super::super::apply_palw_transition_v2_with_extras(
-            &state, params, &point, &[], None, false, false, true, false, &extras,
-        )
-        .unwrap_or_else(|err| panic!("empty transition at {daa}: {err:?}"));
+        // A DAA jump crosses deadlines on the captured parent. Use the same
+        // kernel, MAD2 and deadline processing as the offline heartbeat replay.
+        // The header fields are synthetic, like the three future points.
+        let header = serde_json::json!({
+            "timestamp": next.genesis.timestamp + daa * next.target_time_per_block(),
+            "bits": next.genesis.bits,
+        });
+        let (child, delta) = heartbeat::fold(&next, &state, &point, &header, &[], None)
+            .unwrap_or_else(|err| panic!("empty transition at {daa}: {err}"));
         let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&child)).unwrap();
         let restored = restore(&next, &bytes, child.state_root());
         assert!(f.exec_checkpoint_matches(daa, restored.bond_budget()), "checkpoint at {daa}");
