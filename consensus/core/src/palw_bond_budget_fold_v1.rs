@@ -2633,7 +2633,9 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
             let n = builder.state.bond_budget.as_ref()
                 .filter(|b| crate::palw_bond_budget_v1::first_exec::needs_census(b))
                 .map_or(0, |b| b.claims.len());
-            let growth = PalwBudgetGrowthV1::rows(model_rows.saturating_add(n).saturating_add(8));
+            // The seven migration rows, the pool and the epoch refund counter
+            // may all be new. Proposal pairs are already counted in model_rows.
+            let growth = PalwBudgetGrowthV1::rows(model_rows.saturating_add(n).saturating_add(9));
             builder.bond_budget_op(growth, |book, state, j| {
                 crate::palw_bond_budget_v1::first_exec::tick(book, state, &mirror, fence, price, now, cut, carve, j)
             })?.ok_or(PalwStateV2Error::InvalidParams("missing first EXEC budget"))?

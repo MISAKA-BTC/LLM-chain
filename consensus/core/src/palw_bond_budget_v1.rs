@@ -1837,7 +1837,9 @@ impl PalwBondBudgetStateV1 {
     }
 
     pub fn model_row(&self, model: &Hash64) -> Option<&PalwModelBudgetRowV1> {
-        self.models.get(model)
+        // First EXEC also stores proposed models and their anchors in table 5.
+        // A lookup by their storage key must not expose a spendable model row.
+        self.models.get(model).filter(|row| !first_exec::is_record(row))
     }
 
     pub fn assignment_row(&self, bond: &PalwBondKeyV2) -> Option<&PalwCapitalAssignmentRowV1> {
@@ -1882,7 +1884,7 @@ impl PalwBondBudgetStateV1 {
     /// The model `m`'s available reward budget in the current epoch (0 with no allocation, no row, or an old row).
     pub fn model_available(&self, model: &Hash64) -> u64 {
         let Some(epoch) = self.header.allocation else { return 0 };
-        let Some(row) = self.models.get(model).filter(|row| row.epoch == epoch.index) else { return 0 };
+        let Some(row) = self.model_row(model).filter(|row| row.epoch == epoch.index) else { return 0 };
         let normal = first_lead::ordinary(self, epoch.index, epoch.accrued_sompi, false);
         palw_model_available_v1(normal, &row.weight, &epoch.sum_a, row.reserved_sompi)
     }
@@ -3400,7 +3402,7 @@ impl PalwBondBudgetStateV1 {
         if let Some((model, epoch)) = claim.model
             && !(epoch == first_lead::DEDICATED_DEBIT && epoch > claim.accepted_daa)
             && freed.reward_sompi > 0
-            && let Some(mut row) = self.models.get(&model).copied().filter(|row| row.epoch == epoch)
+            && let Some(mut row) = self.model_row(&model).copied().filter(|row| row.epoch == epoch)
         {
             row.reserved_sompi = row.reserved_sompi.saturating_sub(freed.reward_sompi);
             put(&mut self.models, PALW_BUDGET_TABLE_MODELS_V1, &model, Some(row), j);
@@ -3479,7 +3481,7 @@ impl PalwBondBudgetStateV1 {
         }
         if let Some((model, epoch)) = claim.model
             && !(epoch == first_lead::DEDICATED_DEBIT && epoch > claim.accepted_daa)
-            && let Some(mut row) = self.models.get(&model).copied().filter(|row| row.epoch == epoch)
+            && let Some(mut row) = self.model_row(&model).copied().filter(|row| row.epoch == epoch)
         {
             row.reserved_sompi = row.reserved_sompi.checked_sub(released).ok_or(PalwBudgetRefusalV1::Overflow)?;
             put(&mut self.models, PALW_BUDGET_TABLE_MODELS_V1, &model, Some(row), j);
@@ -5333,6 +5335,65 @@ mod tests {
             replay.apply_row(*table, key, old, new, true).unwrap();
         }
         assert_eq!(replay, parent);
+    }
+
+    #[test]
+    fn first_exec_plans_survive_carriage_replay_and_roll_without_ordinary_rights() {
+        let p = crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1();
+        let allocation = palw_model_bond_allocation_estimate_v1();
+        let mut book = PalwBondBudgetStateV1::new(0, &p);
+        let roll = |book: &mut PalwBondBudgetStateV1, epoch| {
+            book.roll_epoch_v3(&allocation, epoch, epoch * 720, |_| (7000, true), &BTreeMap::new(), |_, a| a, &mut vec![]);
+        };
+        book.assign(&allocation, bond(1), &[(h(1), 7000)], 1, 7000, 0, |_| true, &mut vec![]).unwrap();
+        roll(&mut book, 2);
+        first_exec::prefunded_listing_for_test(&mut book, h(9), 5);
+        book.accrue(11, &mut vec![]);
+        let parent = book.clone();
+        let mut journal = Vec::new();
+        for i in 0..7 {
+            first_exec::plan_opening(&mut book, h(100 + i), h(200 + i), 3300, &mut journal).unwrap();
+            assert!(!first_exec::matches(&book, h(100 + i), 5));
+        }
+        let extra: Vec<_> = book.models.keys().filter(|key| !parent.models.contains_key(*key)).copied().collect();
+        assert_eq!(extra.len(), 14);
+        for key in &extra {
+            assert!(PalwBondBudgetStateV1::is_allocation_aux_row_v1(&book.models[key]));
+            assert!(book.model_row(key).is_none());
+            assert_eq!(book.model_available(key), 0);
+            assert_eq!(book.model_blocks_available_v1(key, 1441), 0);
+        }
+        assert_eq!(book.model_available(&h(1)), 11);
+        assert_ne!(book.root_parts().1[4], parent.root_parts().1[4]);
+        let mut restored: PalwBondBudgetStateV1 = borsh::from_slice(&borsh::to_vec(&book).unwrap()).unwrap();
+        assert_eq!(restored.root_parts(), book.root_parts());
+        for w in journal.iter().rev() {
+            let PalwBudgetWriteV1::Row { table, key, old, new } = w else { panic!("proposal changed the budget header") };
+            assert_eq!(*table, PALW_BUDGET_TABLE_MODELS_V1);
+            restored.apply_row(*table, key, old, new, true).unwrap();
+        }
+        assert_eq!(restored, parent);
+        for w in &journal {
+            let PalwBudgetWriteV1::Row { table, key, old, new } = w else { unreachable!() };
+            restored.apply_row(*table, key, old, new, false).unwrap();
+        }
+        assert_eq!(restored, book);
+        // FastJob copies a bounded set, not the proposal queue. Its available
+        // amount and first-EXEC eligibility must agree with the complete book.
+        for model in [h(1), h(9), h(100)] {
+            restored.preview_fast_job_reward(bond(1), model, h(77), |preview| {
+                assert_eq!(preview.model_available(&model), book.model_available(&model));
+                assert_eq!(first_exec::matches(preview, model, 5), first_exec::matches(&book, model, 5));
+                Ok(PalwBudgetVectorV1::ZERO)
+            }).unwrap();
+        }
+        let mut ordinary = parent;
+        roll(&mut ordinary, 3);
+        roll(&mut restored, 3);
+        assert_eq!(restored.header, ordinary.header);
+        for key in extra {
+            assert_eq!(restored.models.get(&key), book.models.get(&key));
+        }
     }
 
     #[test]
