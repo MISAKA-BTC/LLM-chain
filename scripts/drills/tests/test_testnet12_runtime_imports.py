@@ -136,7 +136,19 @@ def main():
 
     def test_worker_stage_keeps_guard_and_stop_path(self):
         from testnet12_runtime_imports import _stage_reward_observation as stage
-        worker = """def run():
+        worker = """def terminal_receipts(workers, children, files):
+    outcomes = []
+    for i, worker in enumerate(workers[1:], 1):
+        if children[i].poll() != 0:
+            continue
+        req = worker['request']
+        row = files[i]
+        if row.get('outcome') not in ('g14_approved', 'public_final', 'palw_awarded'):
+            continue
+        outcomes.append(row)
+    return outcomes
+
+def run():
     pin, nodes, _unused, argv, builders, review = prepare(manifest)
     handles = []
     try:
@@ -147,10 +159,18 @@ def main():
         need(all((p.poll() is None for p in children.values())), 'a follower ended before the Miner started')
         guard()
         launch(0)
-        while True:
+        while time.monotonic() < deadline:
             guard(setup=False)
             if observed < 2 and time.monotonic() >= next_sample:
                 sample()
+            for i, proc in children.items():
+                rc = proc.poll()
+                if i in builders and rc == 0 and (i not in seen):
+                    seen.add(i)
+                    record = files[i]
+                    if record['outcome'] == 'palw_awarded':
+                        receipts.append(record)
+            need(len(seen) < len(builders) or len({r['claim'] for r in receipts}) >= 2, 'builders ended without two natural awards')
             if pair:
                 save('cadence-verdict.json', cadence_verdict(result['paidInferenceTiming']))
                 while True:
@@ -166,6 +186,7 @@ def main():
                 return
     finally:
         sample()
+        save('incomplete-observations.json', dict(accepted=False, outcomes=terminal_receipts(workers, children, files) if len(children) == len(workers) else []))
         cleanup()
 """
         result = stage(worker, 'worker-attach/attach.py')
@@ -179,6 +200,12 @@ def main():
         # between two polls, so a fresh exit check after a stale read loses it.
         import ast
         from unittest.mock import Mock
+        self.assertIn('outcomes=terminal_receipts(workers, children, files, include_releases=True)', result)
+        self.check_incomplete_builder_receipts(result)
+        for before, after in ((" < deadline:", " < deadline + 600:"), (" >= 2,", " >= 1,"),
+                              (" == 'palw_awarded':", " != 'unawarded_reservation_released':")):
+            with self.subTest(before=before), self.assertRaisesRegex(ValueError, 'bounded builder'):
+                stage(worker.replace(before, after), 'worker-attach/attach.py')
         loop, = (n for n in ast.walk(ast.parse(result)) if isinstance(n, ast.While)
                  and 'reward_watch.poll_pair' in ast.unparse(n.body[0]))
         code = compile(ast.Module(body=[loop], type_ignores=[]), 'receipt-loop', 'exec')
@@ -205,6 +232,50 @@ def main():
         self.assertIn('watch_guard(setup=False)', result)
         with self.assertRaises(ValueError):
             stage(worker.replace('prepare(manifest)', 'pass'), 'worker-attach/attach.py')
+
+    def check_incomplete_builder_receipts(self, result):
+        import ast
+        from unittest.mock import Mock
+        env = dict(sha=lambda _: 'a'*64)
+        exec(result, env)
+        read = env['terminal_receipts']
+        req = dict(operation=dict(stage='award'), slot=1)
+        workers = [{}, dict(request=dict(req, slot=0)), dict(request=req)]
+        children = {i: Mock() for i in range(3)}
+        for child in children.values():
+            child.poll.return_value = 0
+        award = dict(outcome='palw_awarded', claim='a'*128)
+        release = dict(outcome='unawarded_reservation_released', claim='b'*128, reservation='c'*128,
+                       execClose='d'*128, slot=1, stateAt='e'*128, stateDaa=100, expiresAt=100,
+                       released=0, stateRoot='f'*128, sink='1'*128)
+        files = {1: award, 2: dict(release, extra='unrelated')}
+        self.assertEqual(read(workers, children, files), [award])
+        saved = read(workers, children, files, include_releases=True)
+        self.assertEqual(saved, [award, dict(release, workerIndex=2, stage='award', stdoutSha256='a'*64,
+                                              qualification=False)])
+        for change in (dict(outcome='source_request_published'), dict(outcome='source_request_allowance_exhausted'),
+                       dict(slot=0), dict(expiresAt=101), dict(claim='bad'), dict(released=True)):
+            files[2] = dict(release, **change)
+            self.assertEqual(read(workers, children, files, include_releases=True), [award])
+        files[2] = release
+        children[2].poll.return_value = None
+        self.assertEqual(read(workers, children, files, include_releases=True), [award])
+        # Exercise the staged builder gate independently of the award reviewer.
+        loop, = (n for n in ast.walk(ast.parse(result)) if isinstance(n, ast.While)
+                 and ast.unparse(n.test) == 'time.monotonic() < deadline')
+        gate_body = [n for n in loop.body if isinstance(n, ast.For) or ast.unparse(n).startswith('need(len(seen)')]
+        self.assertEqual(len(gate_body), 2)
+        gate = compile(ast.Module(body=gate_body, type_ignores=[]), 'builder-gate', 'exec')
+        def need(ok, message):
+            if not ok:
+                raise ValueError(message)
+        env.update(children=children, builders={1, 2}, seen=set(), files=files, receipts=[], need=need)
+        exec(gate, env)
+        self.assertEqual(env['receipts'], [award])
+        children[2].poll.return_value = 0
+        with self.assertRaisesRegex(ValueError, 'without two natural awards'):
+            exec(gate, env)
+        self.assertEqual(env['receipts'], [award])
 
     def test_staged_worker_reports_a_slow_measurement_without_rejecting_it(self):
         from testnet12_runtime_imports import _stage_interval_measurement
