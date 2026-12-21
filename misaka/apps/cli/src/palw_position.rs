@@ -19,6 +19,14 @@ use kaspa_rpc_core::{GetPalwFenceScheduleRequest, api::rpc::RpcApi, error::{Diag
 use serde_json::Value;
 use std::future::Future;
 
+// The ask pays fees on cumulative fills. A per-lot net would misstate
+// proceeds when a seller's accrued fees round across partial fills.
+fn limit_price_summary(tick: u32, creator: Creator) -> String {
+    let paid = 100 * u64::from(tick);
+    let gross = creator.fees(paid).net;
+    format!("At the limit per lot, buyer pays {paid} sompi, seller receives {gross} sompi before seller fees")
+}
+
 fn rpc_failure(error: kaspa_rpc_core::RpcError) -> CliError {
     let fallback = if kaspa_wrpc_client::error::rpc_error_is_connection_loss(&error) {
         CliError::connection(error.to_string())
@@ -307,8 +315,7 @@ pub(crate) async fn trade(
                 let (assets,creator)=state.preview_batch_limit(profile,order,payer,node.virtual_daa,node.params.palw_current_protocol_cut())
                     .map_err(|e|CliError::generic(format!("auction state: {e:?}")))?
                     .ok_or_else(||CliError::generic("limit unavailable on selected branch; check reservations, market authority, amount, fees, expiry and capacity"))?;
-                let price=u64::from(tick)*creator.fees(100).net;
-                format!("Market {model}, {side:?}, reserve {assets:?}, buyer pays {}, seller net {price} sompi per lot at limit",100*u64::from(tick))
+                format!("Market {model}, {side:?}, reserve {assets:?}, {}", limit_price_summary(tick, creator))
             }
             Side::Cancel{target,..}=>{
                 if !state.batch_order_owned_by(model,target,payer,period){return Err(CliError::generic("missing owned limit order"))}
@@ -441,6 +448,16 @@ async fn submit(
 mod tests {
     use super::*;
     use kaspa_consensus_core::{config::params::Params, network::{NetworkId, NetworkType}, tx::PopulatedTransaction};
+
+    #[test]
+    fn limit_price_distinguishes_seller_gross_from_proceeds() {
+        for (terms, gross) in [(Creator::Registered, 9500), (Creator::LegacyRegistered, 9400), (Creator::Genesis, 9500)] {
+            let text = limit_price_summary(100, terms);
+            assert!(text.contains("buyer pays 10000 sompi"));
+            assert!(text.contains(&format!("seller receives {gross} sompi before seller fees")));
+        }
+        assert_eq!(Creator::Registered.fees(9500).net, 9025);
+    }
 
     #[test]
     fn selected_trade_fees_distinguish_legacy_from_burn_only() {
