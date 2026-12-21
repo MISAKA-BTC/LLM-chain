@@ -341,3 +341,72 @@ class RewardWatch:
         if self.partial is not None:
             self._record(self.partial)
             self.partial = None
+
+
+def trace_source_requests(publications, producer_lines, installed=()):
+    """Join offline CLI and producer records. No effect on RewardWatch or its verdict.
+
+    A request may produce several draws, or none. Keep the log order and
+    report only explicit phases. Even 'submitted' says nothing about selection.
+    Each installed row is (parent, claim, reservation, contract) from the
+    producer's parent file, including on versions predating CLI publication logs.
+    """
+    import re
+
+    requests = {}
+
+    def request(parent, claim, reservation):
+        key = (hash64(parent), hash64(claim), hash64(reservation))
+        row = requests.setdefault(parent, dict(parent=parent, claim=claim, reservation=reservation,
+                                               installedContract=None, published=None, events=[]))
+        require(len(requests) <= 256 and key == (parent, row['claim'], row['reservation']),
+                'conflicting or excessive source requests')
+        return row
+
+    for parent, claim, reservation, contract in installed:
+        row = request(parent, claim, reservation)
+        require(row['installedContract'] is None and contract in ('Legacy', 'Expiry', 'Deferred'),
+                'duplicate or unknown source contract')
+        row['installedContract'] = contract
+    for worker, line, event in publications:
+        require(event['outcome'] == 'source_request_published', 'expected a published source request')
+        row = request(event['sink'], event['claim'], event['reservation'])
+        require(row['published'] is None, 'duplicate source publication')
+        row['published'] = dict(workerIndex=unsigned(worker), line=unsigned(line), headerDaa=unsigned(event['headerDaa']))
+
+    pattern = re.compile(
+        r'\[palw-producer\] award_source phase=(\w+) parent=([0-9a-f]{128}) claim=([0-9a-f]{128}) '
+        r'reservation=([0-9a-f]{128}) contract=(Legacy|Expiry|Deferred) '
+        r'bucket=(?:None|Some\(([0-9]{1,20})\)) block=(?:None|Some\(([0-9a-f]{128})\))$')
+    pre_draw = ('read', 'funding_checked', 'zero_issuance')
+    draws = ('class_lost', 'network_check_error', 'network_lost', 'draw_won')
+    blocks = ('submitting', 'submitted', 'external_selected')
+    malformed = unmatched = recorded = 0
+    for line_number, line in enumerate(producer_lines, 1):
+        if '[palw-producer] award_source ' not in line:
+            continue
+        match = pattern.search(line.rstrip())
+        if not match:
+            malformed += 1
+            continue
+        phase, parent, claim, reservation, contract, bucket, block = match.groups()
+        if (phase not in pre_draw + draws + blocks or (bucket is None) != (phase in pre_draw)
+                or (block is not None) != (phase in blocks) or (bucket and int(bucket) >= 2**64)
+                or block == '0'*128):
+            malformed += 1
+            continue
+        row = requests.get(parent)
+        if (not row or (claim, reservation) != (row['claim'], row['reservation'])
+                or row['installedContract'] not in (None, contract)):
+            unmatched += 1
+            continue
+        recorded += 1
+        require(recorded <= 16384, 'excessive source observations')
+        row['events'].append(dict(line=line_number, phase=phase, contract=contract,
+                                  bucket=None if bucket is None else int(bucket), block=block))
+
+    for row in requests.values():
+        phases = [event['phase'] for event in row['events']]
+        row['phaseCounts'] = {phase: phases.count(phase) for phase in pre_draw + draws + blocks}
+    return dict(diagnosticOnly=True, qualification=False, settlement=None, selectedAward=None,
+                requests=list(requests.values()), unmatchedProducerRows=unmatched, malformedProducerRows=malformed)
