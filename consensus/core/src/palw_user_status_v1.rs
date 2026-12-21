@@ -628,6 +628,10 @@ pub fn palw_model_allocation_with_network_v1(
     let epoch = engine.and_then(|b| b.header.allocation);
     let candidate_epoch = params.bond_budget().and_then(|mirror| mirror.allocation_epoch_at(now));
     let roll_pending = candidate_epoch.is_some() && candidate_epoch != epoch.map(|e| e.index);
+    // The first selected block can skip the boundary DAA. The next roll
+    // remains anchored to the original fence, including while it is pending.
+    let next_boundary = epoch.zip(params.bond_budget()).filter(|_| policy.is_some())
+        .and_then(|(e, mirror)| mirror.next_allocation_boundary(e.start_daa));
     // The row's weight was frozen when this epoch rolled. A prospective DAA
     // may already be across the fence while the selected parent still holds the prior roll.
     let uniform_epoch = epoch.filter(|e| {
@@ -724,7 +728,7 @@ pub fn palw_model_allocation_with_network_v1(
             "baseAttemptBudgetModel": base_model.map(|id| id.to_string()),
             "blockUnitsPerBlock": crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1,
             "allocationRollPending": roll_pending,
-            "nextAllocationEpochDaa": epoch.zip(policy).and_then(|(e, p)| e.start_daa.checked_add(p.epoch_daa)),
+            "nextAllocationEpochDaa": next_boundary,
             "modelCount": total,
             "truncated": total > rows.len(),
             "models": rows,
@@ -1136,6 +1140,50 @@ fn palw_status_view_unchecked_with_cut_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_exec_allocation_view_preserves_unweighted_listings_and_the_original_boundary() {
+        use crate::palw_bond_budget_v1::{
+            PalwAllocationEpochV1, PalwAllocationWeightV1, PalwBondBudgetMirrorV1, PalwBondBudgetStateV1,
+            first_exec, palw_model_bond_allocation_estimate_v1,
+        };
+        use crate::palw_state_v2::{PalwBlockContextV2, PalwStateCarriageV2};
+
+        let id = Hash64::from_u64_word(10);
+        let other = Hash64::from_u64_word(11);
+        let mirror = PalwBondBudgetMirrorV1 {
+            from_daa: 18_400,
+            policy: crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1(),
+            allocation: Some((18_400, palw_model_bond_allocation_estimate_v1())),
+        };
+        let mut book = PalwBondBudgetStateV1::new(18_400, &mirror.policy);
+        book.header.allocation = Some(PalwAllocationEpochV1 {
+            index: 21, start_daa: 33_523, sum_a: PalwAllocationWeightV1::ZERO, accrued_sompi: 0,
+        });
+        first_exec::prefunded_listing_for_test(&mut book, id, 5);
+        first_exec::on_opening(&mut book, other, 0, &mut vec![]).unwrap();
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_u64_word(1), 4, 1000, 100, 1000, 0)
+            .unwrap().with_bond_budget(Some(mirror));
+        let mut carriage = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
+        carriage.last_point = Some(PalwBlockContextV2 { block: Hash64::from_u64_word(99), daa_score: 34_239, blue_score: 99, subsidy: 0 });
+        carriage.bond_budget = Some(book);
+        let state = carriage.into_state(&params, None).unwrap();
+        let read = |target, daa| palw_model_allocation_json_v1(&state, &params, target, daa).unwrap();
+        let all = read(None, 34_239);
+        assert_eq!(all["modelCount"], 0);
+        assert_eq!(all["firstExecPool"]["count"], 2);
+        let selected = read(Some(&id), 34_239);
+        assert_eq!(selected["models"], json!([]));
+        assert_eq!(selected["truncated"], false);
+        assert_eq!(selected["nextAllocationEpochDaa"], 34_240);
+        assert_eq!(selected["firstExecPool"]["models"][0]["model"], id.to_string());
+        assert_eq!(selected["firstExecPool"]["models"][0]["budgetReady"], true);
+        assert_eq!(read(Some(&other), 34_239)["firstExecPool"]["models"][0]["budgetReady"], false);
+        let pending = read(Some(&id), 34_240);
+        assert_eq!(pending["allocationRollPending"], true);
+        assert_eq!(pending["nextAllocationEpochDaa"], 34_240);
+        assert_eq!(pending["firstExecPool"]["models"][0]["budgetReady"], false);
+    }
 
     #[test]
     fn void_codes_match_the_rpc_spelling() {

@@ -2299,6 +2299,10 @@ async fn mine_authorized_assignment(
                 .quote_preloaded(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot.clone(), Some(opening), model.as_ref());
             let unsigned = match unsigned {
                 Ok(quote) => quote,
+                Err(e) if e.is::<misaka_cli::paid_registration::AllocationPending>() => {
+                    eprintln!("{e}");
+                    continue;
+                }
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                     eprintln!("{e}");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -2366,6 +2370,10 @@ async fn mine_authorized_assignment(
                 Ok(saved)
             }) {
             Ok(packet) => packet,
+            Err(e) if e.is::<misaka_cli::paid_registration::AllocationPending>() => {
+                eprintln!("{e}");
+                continue;
+            }
             Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                 eprintln!("{e}");
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;

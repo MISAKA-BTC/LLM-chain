@@ -51,6 +51,35 @@ impl std::fmt::Display for CourtCapacityRefusal {
 
 impl std::error::Error for CourtCapacityRefusal {}
 
+/// A valid parent does not yet contain the allocation for this EXEC close.
+#[derive(Debug)]
+pub struct AllocationPending;
+
+impl std::fmt::Display for AllocationPending {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("wait for the selected first EXEC allocation at the candidate DAA")
+    }
+}
+
+impl std::error::Error for AllocationPending {}
+
+fn check_first_exec_parent(
+    fence: &kaspa_consensus_core::palw_bond_budget_v1::first_lead::Testnet12Fence,
+    budget: Option<&kaspa_consensus_core::palw_bond_budget_v1::PalwBondBudgetStateV1>,
+    parent_daa: u64,
+    close_daa: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // reserve_budget checks the book's epoch. A clone of the selected book
+    // cannot roll the allocation or establish a new first EXEC checkpoint.
+    if close_daa < parent_daa || !fence.exec_checkpoint_matches(parent_daa, budget) {
+        return Err("invalid selected first EXEC allocation or stale close clock".into());
+    }
+    if !fence.exec_checkpoint_matches(close_daa, budget) {
+        return Err(Box::new(AllocationPending));
+    }
+    Ok(())
+}
+
 fn court_capacity_error(reason: &'static str) -> Box<dyn std::error::Error> {
     match reason {
         "winner service compute Mass exhausted"
@@ -551,6 +580,9 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
     }
     let (difficulty, target) = params.palw_paid_registration_target(close_daa).ok_or("no adopted paid EXEC target")?;
     let ticket_qualified_panel = params.palw_ticket_qualified_panel_active_at(close_daa);
+    if ticket_qualified_panel && let Some(fence) = &params.palw_first_lead_t12 {
+        check_first_exec_parent(fence, state.bond_budget(), point.daa_score, close_daa)?;
+    }
     if ticket_qualified_panel && request.hex64.is_none() {
         return Err("new paid mining registration requires an authorized HEX64 descriptor".into());
     }
@@ -1165,6 +1197,31 @@ fn check_funded_quotes(transactions:&[kaspa_rpc_core::RpcTransaction], quotes:&[
 #[cfg(test)]
 mod assignment_intent_tests {
     use super::*;
+
+    #[test]
+    fn first_exec_quote_waits_for_activation_but_rejects_a_missing_selected_checkpoint() {
+        use kaspa_consensus_core::palw_bond_budget_v1::first_lead::{ExecHistory, Testnet12Fence};
+        let prior = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        let activation_daa = 33_520;
+        let fence = Testnet12Fence {
+            genesis: prior.genesis.hash,
+            prior_params: prior.consensus_params_id(),
+            prior_schedule: prior.consensus_schedule_id(),
+            activation_daa,
+            openings: [None; 7],
+            exec_history: Some(ExecHistory {
+                through_daa: activation_daa - 1,
+                selected_block: Hash64::from_u64_word(1),
+                census: Hash64::from_u64_word(2),
+                unused_mask: 1,
+            }),
+        };
+        check_first_exec_parent(&fence, None, activation_daa - 1, activation_daa - 1).unwrap();
+        let pending = check_first_exec_parent(&fence, None, activation_daa - 1, activation_daa).unwrap_err();
+        assert!(pending.is::<AllocationPending>());
+        let invalid = check_first_exec_parent(&fence, None, activation_daa, activation_daa + 1).unwrap_err();
+        assert!(!invalid.is::<AllocationPending>());
+    }
 
     #[test]
     fn first_exec_preview_reports_real_epoch_without_changing_ordinary_preview() {
