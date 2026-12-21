@@ -37,6 +37,26 @@ class RetirementTest(unittest.TestCase):
         for action in ("autoValidatorJoin", "/api/validator/bond", "/api/validator/service/apply"):
             self.assertNotIn(action, setup)
 
+    def test_retired_guidance_absent_in_both_languages_and_static_markup(self):
+        for page in ("setup", "dashboard", "learn"):
+            with self.subTest(page=page):
+                source = (ROOT / f"ui/{page}.html").read_text()
+                self.assertNotRegex(
+                    source,
+                    r"(?i)自動でvalidator参加|validator準備|validator参加する|Bond作成|validator開始"
+                    r"|auto validator|validator setup|start (?:the )?validator|bond submission"
+                    r"|bond creation|create (?:the |a )?bond|after bond|prepare mature UTXOs for bond",
+                )
+                self.assertIn("旧", source)
+                self.assertIn("legacy", source.lower())
+
+    def test_dashboard_health_is_independent_of_legacy_participation(self):
+        source = (ROOT / "ui/dashboard.html").read_text()
+        health = source.split("function renderImpact(", 1)[1].split("setPill('overallPill'", 1)[0]
+        self.assertIn("const ok = syncState.code === 'synced' && p2p.listening;", health)
+        self.assertNotIn("attestation.success", health)
+        self.assertNotIn("v.serviceState", health)
+
 
 if __name__ == "__main__":
     unittest.main()
