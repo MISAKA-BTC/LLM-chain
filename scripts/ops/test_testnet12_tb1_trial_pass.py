@@ -136,7 +136,7 @@ class PassTest(TestCase):
             self.late(stop)
             self.gate.record.write_bytes(b'partial')
             self.gate.record.chmod(0o600)
-        with self.assertRaisesRegex(ValueError, 'incomplete native empty decision'):
+        with patch.object(passes, 'WRITE_WAIT_SECONDS', 0), self.assertRaisesRegex(ValueError, 'incomplete native empty decision'):
             self.advance(partial)
         self.assertEqual(self.calls, [self.row['sink']])
         self.assertFalse(self.path.exists())
@@ -204,3 +204,116 @@ class PassTest(TestCase):
         self.gate_check()
         self.assertFalse(self.path.exists())
         self.assertEqual(len(self.calls), 2)
+
+    def test_empty_claim_then_temporary_write_and_rename_wait_on_one_live_permit(self):
+        phases = []
+        def tick(stop):
+            self.assertEqual(phases, [])
+            self.gate.record.touch(mode=0o600)
+            identity = self.path.lstat()
+            previous = self.checked
+            def finish(_):
+                nonlocal previous
+                self.assertGreater(self.checked, previous)
+                previous = self.checked
+                self.assertEqual(self.path.lstat().st_ino, identity.st_ino)
+                self.assertEqual(self.path.read_bytes(), self.gate.wire)
+                if not phases:
+                    child = self.fx.child([])
+                    self.gate.record.write_bytes(bytes.fromhex(child['sink']))
+                    phases.append('claim')
+                elif len(phases) == 1:
+                    self.gate.temp.touch(mode=0o600)
+                    self.gate.temp.write_bytes(bytes.fromhex(self.row['sink'] + self.fx.sink))
+                    phases.append('write')
+                else:
+                    self.gate.temp.replace(self.gate.journal)
+                    phases.append('rename')
+            with patch.object(passes.time, 'sleep', finish):
+                self.assertTrue(stop())
+        child, req = self.advance(tick)
+        self.assertIsNone(req)
+        self.assertEqual(phases, ['claim', 'write', 'rename'])
+        self.gate.check_submitted(child['sink'])
+
+    def test_paid_pointer_rename_after_observation_does_not_advance_clock(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        def tick(stop):
+            prior = self.fleet.fleet
+            moved = False
+            def observed(**kwargs):
+                nonlocal moved
+                if not moved:
+                    moved = True
+                    self.fx.child([fixtures.transaction(3)])
+                    self.gate.temp.touch(mode=0o600)
+                    self.gate.temp.write_bytes(bytes.fromhex(self.row['sink'] + self.fx.sink))
+                return prior(**kwargs)
+            def rename(_):
+                self.assertIn('transactionId', prog.document(self.path))
+                self.gate.temp.replace(self.gate.journal)
+            with patch.object(self.fleet, 'fleet', observed), patch.object(passes.time, 'sleep', rename):
+                self.assertTrue(stop())
+        child, batch = self.advance(tick)
+        self.assertEqual(child['transactions'], 2)
+        self.assertEqual(self.fleet.inclusion(self.row, child, batch)['included'], [batch['transactionId']])
+
+    def test_cancel_loses_to_in_progress_claim_and_keeps_the_permit_until_rename(self):
+        def tick(stop):
+            self.late(stop)
+            self.gate.record.touch(mode=0o600)
+        def finish(_):
+            self.assertEqual(self.path.read_bytes(), self.gate.wire)
+            self.submit([])
+            self.fx.nodes[0].pool = [fixtures.entry(3)]
+        with patch.object(passes.time, 'sleep', finish):
+            child, batch = self.advance(tick)
+        self.assertIsNone(batch)
+        self.gate.check_submitted(child['sink'])
+        self.assertEqual(self.calls, [self.row['sink'], child['sink']])
+
+    def test_abandoned_temp_never_resumes_clock_from_old_pointer(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        ticks = []
+        def tick(stop):
+            ticks.append(1)
+            self.gate.temp.touch(mode=0o600)
+        def abandon(_):
+            self.gate.temp.unlink()
+        with patch.object(passes.time, 'sleep', abandon), patch.object(passes.time, 'monotonic', side_effect=range(100)):
+            with self.assertRaisesRegex(ValueError, 'partial native submission'):
+                self.advance(tick)
+        self.assertEqual(ticks, [1])
+        self.assertFalse(self.path.exists())
+
+    def test_replaced_same_wire_during_wait_is_not_authorized_or_removed(self):
+        def tick(stop):
+            self.gate.temp.touch(mode=0o600)
+        def replace(_):
+            other = self.path.with_suffix('.different')
+            other.write_bytes(self.gate.wire)
+            other.chmod(0o600)
+            other.replace(self.path)
+        with patch.object(passes.time, 'sleep', replace), self.assertRaisesRegex(ValueError, 'permit replaced'):
+            self.advance(tick)
+        self.assertEqual(self.path.read_bytes(), self.gate.wire)
+        self.assertTrue(self.gate.temp.exists())
+
+    def test_changed_empty_decision_before_rename_is_not_reinterpreted(self):
+        def tick(stop):
+            self.gate.record.write_bytes(bytes.fromhex('aa'*64))
+            self.gate.record.chmod(0o600)
+        def change(_):
+            self.submit([])
+        with patch.object(passes.time, 'sleep', change), self.assertRaisesRegex(ValueError, 'invalid native empty child'):
+            self.advance(tick)
+        self.assertFalse(self.path.exists())
+
+    def test_unfinished_paid_temp_keeps_clock_stopped_and_remains_for_review(self):
+        self.fx.nodes[0].pool = [fixtures.entry(3)]
+        def tick(stop):
+            self.gate.temp.touch(mode=0o600)
+        with patch.object(passes, 'WRITE_WAIT_SECONDS', 0), self.assertRaisesRegex(ValueError, 'partial native submission'):
+            self.advance(tick)
+        self.assertTrue(self.gate.temp.exists())
+        self.assertFalse(self.path.exists())

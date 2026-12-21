@@ -15,11 +15,15 @@ Requires the private revocable empty wire. Never sign or resubmit here.
 An interrupted intent remains sealed, even if no child was recorded.
 """
 import os
+import stat
 import time
 
 import testnet12_tb1_trial_progress as prog
 from testnet12_tb1_trial_empty import EmptyPass
 from testnet12_public_fence_preflight import digest64, require
+
+
+WRITE_WAIT_SECONDS = 2.0
 
 
 def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
@@ -48,9 +52,12 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         guard()
         require(not submitted() and fleet.fleet(synced=True) == before and not submitted(), 'changed pass parent')
 
+    retained = {}
+
     def persist(file, data):
         prog.issue_once(file, data)
-        require(prog.read(file, private=True) == prog.canonical(data), 'incomplete pass intent')
+        retained[file] = prog.canonical(data)
+        require(prog.read(file, private=True) == retained[file], 'incomplete pass intent')
 
     def fresh_proposal(point):
         guard()
@@ -66,17 +73,79 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
     persist(intent, dict(before=before, request=req))
     late = {}
     remaining = 60
+    sealed = None
 
     def run(wire):
         nonlocal remaining
+        identity = path.lstat()
+        claim = decision = None
+
+        def check_live():
+            guard()
+            require(os.path.samestat(identity, path.lstat()) and prog.read(path, private=True) == wire,
+                    'changed active permit')
+
+        def active_submission(required=False):
+            # Rust creates the empty decision, syncs its 64 bytes, then
+            # writes and renames the 128-byte child pointer. Once any write
+            # starts, never return to ticking or cancellation on the old tip.
+            nonlocal claim, decision, sealed
+            deadline = time.monotonic() + WRITE_WAIT_SECONDS
+            while True:
+                check_live()
+                if req is None:
+                    if os.path.lexists(empty.record):
+                        meta = empty.record.lstat()
+                        require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == os.geteuid()
+                                and not meta.st_mode & 0o077 and meta.st_size <= 64
+                                and (claim is None or os.path.samestat(claim, meta)), 'invalid native empty decision')
+                        claim = meta
+                        if meta.st_size == 64:
+                            child_id = prog.read(empty.record, private=True).hex()
+                            require(digest64(child_id) and decision in (None, child_id), 'invalid native empty child')
+                            decision = child_id
+                        else:
+                            require(decision is None, 'native empty decision truncated')
+                    else:
+                        require(claim is None, 'native empty decision disappeared')
+                elif empty.cancelled:
+                    require(prog.document(empty.record) == dict(cancelEmpty=parent, daa=empty.daa), 'changed cancellation')
+                else:
+                    require(not os.path.lexists(empty.record), 'unexpected empty decision')
+
+                pointer = empty.journal.lstat()
+                try:
+                    child = submitted()
+                except ValueError:
+                    # A rename can unlink the old inode between open and fstat.
+                    if not os.path.lexists(empty.temp) and os.path.samestat(pointer, empty.journal.lstat()):
+                        raise
+                    required = True
+                else:
+                    if child is not None and (req is not None or decision is not None):
+                        require((decision is None or child == decision) and sealed in (None, child),
+                                'different submitted child')
+                        sealed = child
+                        check_live()
+                        return True
+                    if not required and not child and claim is None and sealed is None:
+                        return False
+                require(time.monotonic() < deadline,
+                        'incomplete native empty decision' if req is None else 'partial native submission')
+                time.sleep(.02)
 
         def stop():
-            guard()
-            require(prog.read(path, private=True) == wire, 'changed active permit')
-            if submitted() or fleet.fleet(synced=True) != before or submitted():
+            if active_submission():
+                return True
+            observed = fleet.fleet(synced=True)
+            if observed != before:
+                active_submission(required=True)
+                require(observed['sink'] == sealed, 'different submitted child')
+                return True
+            if active_submission():
                 return True
             if req is None:
-                if late or os.path.lexists(empty.record):
+                if late:
                     return True
                 # Preserve even a leaf-only arrival before waiting for hub
                 # propagation. The proposal must later contain the same bytes.
@@ -86,23 +155,26 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
                     return True
             else:
                 require(fleet.pending(before, anchor=req['transactionId']) == req, 'changed permitted batch')
-            guard()
-            return bool(submitted())
+            return active_submission()
 
         while not stop():
             if not remaining:
                 raise TimeoutError('no solution within the parent clock budget')
             remaining -= 1
             tick(stop)
+        if req is None and late:
+            persist(arrivals, dict(before=before, transactions=late))
+            check_live()
+            if sealed is None and empty.cancel():
+                return
+        # This also covers selection observed during fleet() and a native
+        # create_new winner whose claim was still empty at cancellation.
+        active_submission(required=True)
 
     if req is None:
         guard()
         with empty.active():
             run(empty.wire)
-            if late:
-                persist(arrivals, dict(before=before, transactions=late))
-                guard()
-                empty.cancel()  # Only an exclusive create can set cancelled.
         if empty.cancelled:
             empty.check_cancelled()
             same_parent()
@@ -136,7 +208,7 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         if time.monotonic() >= finish:
             raise TimeoutError('unconfirmed submission on the original parent')
         time.sleep(.1)
-    require(submitted() == child['sink'] and child['blue'] == before['blue'] + 1, 'different submitted child')
+    require(submitted() == sealed == child['sink'] and child['blue'] == before['blue'] + 1, 'different submitted child')
     prog.verify_child(before, child, transactions=child['transactions'] if req else 1)
     if req is None:
         empty.check_submitted(child['sink'])
@@ -153,4 +225,6 @@ def advance_pass(fleet, directory, path, before, *, proposal, tick, guard):
         else:
             require(not os.path.lexists(empty.record), 'unexpected empty decision')
     guard()
+    require(not os.path.lexists(path) and all(prog.read(file, private=True) == data for file, data in retained.items()),
+            'changed pass intent or active permit')
     return child, req
