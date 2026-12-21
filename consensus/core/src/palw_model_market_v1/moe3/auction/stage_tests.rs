@@ -341,3 +341,57 @@ fn full_book_bulk_restore_matches_incremental_fifo_and_releases() {
     assert_eq!(live.expire(20, 31), restored.expire(20, 31));
     assert_eq!(live, restored);
 }
+
+#[test]
+fn depth_after_partial_fills_restore_rejection_and_expiry_matches_both_fee_contracts() {
+    for creator in [Creator::Registered, Creator::LegacyRegistered, Creator::Genesis] {
+        let mut book = Clob::default();
+        let submit = |b: &mut Clob, id: u64, side, lots| {
+            b.submit(RULES, creator, 64, h(id), limit(id, side, 1, lots), 20, 0, 1, |_| true).unwrap()
+        };
+        submit(&mut book, 1, Side::Sell, 5);
+        submit(&mut book, 2, Side::Sell, 2);
+        let cold = book.clone();
+        assert_eq!(book.levels(), &BTreeMap::from([((false, 1), 7)]));
+        assert_eq!(book, cold);
+        assert!(book.cancel(h(2), h(1)).is_err());
+        assert_eq!(book.levels()[&(false, 1)], 7);
+
+        let mut paid = 0;
+        let mut proceeds = 0;
+        let mut burn = 0;
+        let mut registrant = 0;
+        for n in 1..=5 {
+            let out = submit(&mut book, 10 + n, Side::Buy, 1);
+            assert_eq!(out.fills.len(), 1);
+            let fill = &out.fills[0];
+            assert_eq!(fill.maker, h(1));
+            paid += fill.paid;
+            proceeds += fill.proceeds;
+            burn += fill.burn;
+            registrant += fill.creator;
+            let buyer = creator.fees(n * 100);
+            let seller = creator.fees(buyer.net);
+            assert_eq!((paid, proceeds), (buyer.gross, seller.net));
+            assert_eq!((burn, registrant), (buyer.burn + seller.burn, buyer.registrant + seller.registrant));
+            assert_eq!(book.levels(), &BTreeMap::from([((false, 1), 7 - n)]));
+            let restored = Clob::restore(RULES, creator, book.last(), book.orders().iter().map(|(&k, &r)| (k, r))).unwrap();
+            assert_eq!(book, restored);
+            assert_eq!(book.levels(), restored.levels());
+        }
+        book.cancel(h(2), h(2)).unwrap();
+        assert!(book.levels().is_empty());
+        submit(&mut book, 21, Side::Buy, 5);
+        assert_eq!(book.levels()[&(true, 1)], 5);
+        for n in 1..=3 {
+            let out = submit(&mut book, 21 + n, Side::Sell, 1);
+            let fill = &out.fills[0];
+            let bid = creator.fees(100);
+            let ask = creator.fees(bid.net);
+            assert_eq!((fill.burn, fill.creator, fill.proceeds), (bid.burn + ask.burn, bid.registrant + ask.registrant, ask.net));
+            assert_eq!(book.levels()[&(true, 1)], 5 - n);
+        }
+        assert_eq!(book.expire(0, 21).len(), 1);
+        assert!(book.levels().is_empty());
+    }
+}

@@ -1,6 +1,8 @@
 //! Selected-order limit matching. Only authenticated and funded instructions
 //! enter this book. The caller journals debit, owner nonce and outputs together.
 use super::*;
+use crate::palw_model_market_v1::PalwModelFeeSplitV1;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Resting {
@@ -17,18 +19,24 @@ impl Resting {
         }
         Limit { lots: self.left, ..self.order }.reservation(rules)
     }
-    fn rank(self) -> (u32, u64) {
+    fn rank(&self) -> (u32, u64) {
         let tick = self.order.tick;
         (if self.order.side == Side::Buy { u32::MAX - tick } else { tick }, self.priority)
     }
-    fn apply(&mut self, qty: u64, gross: u64, c: Creator) -> Result<(u64, u64), Refusal> {
-        let old = c.fees(self.gross);
+    fn apply(&mut self, qty: u64, gross: u64, c: Creator, initial: Option<&PalwModelFeeSplitV1>) -> Result<(u64, u64), Refusal> {
+        let previous = self.gross;
         self.gross = self.gross.checked_add(gross).ok_or(Overflow)?;
         self.left = self.left.checked_sub(qty).ok_or(InvalidMarket)?;
-        let new = c.fees(self.gross);
+        // The first bid fill already priced this exact leg. Partial orders
+        // still use the difference of cumulative fees, including both floors.
+        let new = if previous == 0 { initial.copied().unwrap_or_else(|| c.fees(gross)) } else { c.fees(self.gross) };
         if new.burn + new.registrant > self.order.max_fee {
             return Err(OutsideQuote);
         }
+        if previous == 0 {
+            return Ok((new.burn, new.registrant));
+        }
+        let old = c.fees(previous);
         Ok((new.burn - old.burn, new.registrant - old.registrant))
     }
 }
@@ -56,21 +64,41 @@ pub struct Execution {
 // consuming the best price-time prefix is a single truncate. Only ranking
 // keys and IDs move, never the owner, fees or original reservation records.
 type Queue = Vec<((u32, u64), Hash64)>;
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Clob {
     live: BTreeMap<Hash64, Resting>,
     bids: Queue,
     asks: Queue,
-    levels: BTreeMap<(bool, u32), u64>,
+    // Public depth is read from the reservation ledger. Only materialize
+    // the local inspection view on demand, outside the matching path.
+    levels: OnceLock<BTreeMap<(bool, u32), u64>>,
     volume: u64,
     last: u64,
 }
+impl PartialEq for Clob {
+    fn eq(&self, other: &Self) -> bool {
+        // Reading an inspection view must never change book equality.
+        self.last == other.last
+            && self.volume == other.volume
+            && self.bids == other.bids
+            && self.asks == other.asks
+            && self.live == other.live
+    }
+}
+impl Eq for Clob {}
+
 impl Clob {
     pub fn orders(&self) -> &BTreeMap<Hash64, Resting> {
         &self.live
     }
     pub fn levels(&self) -> &BTreeMap<(bool, u32), u64> {
-        &self.levels
+        self.levels.get_or_init(|| {
+            let mut depth = BTreeMap::new();
+            for row in self.live.values() {
+                *depth.entry((row.order.side == Side::Buy, row.order.tick)).or_default() += row.left;
+            }
+            depth
+        })
     }
     pub fn last(&self) -> u64 {
         self.last
@@ -125,8 +153,6 @@ impl Clob {
         self.record(id, r);
     }
     fn record(&mut self, id: Hash64, r: Resting) {
-        let buy = r.order.side == Side::Buy;
-        *self.levels.entry((buy, r.order.tick)).or_default() += r.left;
         self.volume += r.left;
         self.live.insert(id, r);
     }
@@ -138,17 +164,9 @@ impl Clob {
         let pos = queue.partition_point(|(key, _)| *key > rank);
         let removed = queue.remove(pos);
         debug_assert_eq!(removed, (rank, id));
-        self.decrease(r);
-        r
-    }
-    fn decrease(&mut self, r: Resting) {
-        let k = (r.order.side == Side::Buy, r.order.tick);
-        let level = self.levels.get_mut(&k).expect("live price");
-        *level -= r.left;
-        if *level == 0 {
-            self.levels.remove(&k);
-        }
+        self.levels.take();
         self.volume -= r.left;
+        r
     }
     pub fn cancel(&mut self, id: Hash64, owner: Hash64) -> Result<Resting, Refusal> {
         if !self.live.get(&id).is_some_and(|r| r.order.owner == owner) {
@@ -179,19 +197,19 @@ impl Clob {
         }
         let (out, partial, priority) = self.plan(rules, c, cap, order, deadline, now, daa, eligible)?;
         let buy = order.side == Side::Buy;
+        self.levels.take();
         let n = out.fills.len() - usize::from(partial.is_some());
         if n != 0 {
             let makers = if buy { &mut self.asks } else { &mut self.bids };
             makers.truncate(makers.len() - n);
             for fill in &out.fills[..n] {
                 let r = self.live.remove(&fill.maker).expect("executed maker");
-                self.decrease(r);
+                self.volume -= r.left;
             }
         }
         if let Some(r) = partial {
             let fill = &out.fills[n];
             *self.live.get_mut(&fill.maker).expect("live partial") = r;
-            *self.levels.get_mut(&(!buy, fill.tick)).expect("live price") -= fill.lots;
             self.volume -= fill.lots;
         }
         self.last = priority;
@@ -260,10 +278,11 @@ impl Clob {
             }
             let lots = taker.left.min(other.left);
             let paid = lots * u64::from(k) * 100;
-            let gross = c.fees(paid).net;
+            let buyer_fees = c.fees(paid);
+            let gross = buyer_fees.net;
             let (bid, ask) = if buy { (&mut taker, &mut other) } else { (&mut other, &mut taker) };
-            let (bb, bc) = bid.apply(lots, paid, c)?;
-            let (sb, sc) = ask.apply(lots, gross, c)?;
+            let (bb, bc) = bid.apply(lots, paid, c, Some(&buyer_fees))?;
+            let (sb, sc) = ask.apply(lots, gross, c, None)?;
             let burn = bb + sb;
             let creator = bc + sc;
             let proceeds = gross.checked_sub(sb + sc).ok_or(InvalidMarket)?;
