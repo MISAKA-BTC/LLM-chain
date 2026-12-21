@@ -153,15 +153,17 @@ pub(super) fn restore(route: &PalwKernelRouteStateV1, clock: Option<Clock>) -> R
 
 impl PalwChainStateV2 {
     pub fn mdc_trial(&self) -> Result<Option<View>, PalwStateV2Error> {
-        let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec()))) else {
+        let Some(r) = self.kernel_route.as_ref() else {return Ok(None)};
+        let Some(raw) = r.aux.get(&(TABLE, CLOCK.to_vec())) else {
+            history::restore(r, None)?;
             return Ok(None);
         };
         let (start, current, profile): Clock = borsh::from_slice(raw).map_err(|_| DeltaMismatch("invalid auction clock"))?;
         let Some(trial) = profile.mdc else {
+            history::restore(r, Some((start,current,profile)))?;
             return Ok(None);
         };
         let now = current.checked_sub(start).ok_or(DeltaMismatch("invalid MDC clock"))?;
-        let r = route(self)?;
         let ledger = if trial.rolling() { rolling::load(r, trial, now)?.1 } else { replay(r, trial, now)?.0 };
         history::view(r,trial,now,View::from(&ledger)).map(Some)
     }

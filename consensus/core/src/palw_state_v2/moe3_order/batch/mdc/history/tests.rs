@@ -73,10 +73,23 @@ fn mdc24_authenticated_cut_debt_replay_and_exact_clock() {
     run(false, |b| {
         let before = b.state.state_root();
         b.write_kernel_row_encoded_v1(TABLE, CUT, Some(&book.anchor())).unwrap();
+        assert!(b.state.mdc_trial().is_err());
+        let mut restored = route(&b.state).unwrap().clone();
+        assert!(book.checked_clock(&restored).is_err());
+        for (start, end, p, valid) in [
+            (cut, cut + 1, profile(), true),
+            (cut - 1, cut, profile(), false),
+            (cut, cut - 1, profile(), false),
+            (cut, cut + 1, Profile { max_step_ms: TICK - 1, ..profile() }, false),
+        ] {
+            restored.aux.insert((TABLE, CLOCK.to_vec()), borsh::to_vec(&(start, end, p)).unwrap());
+            assert_eq!(book.checked_clock(&restored).is_ok(), valid);
+        }
         let opening = book.view(route(&b.state).unwrap(), 0, empty).unwrap();
         assert_eq!((opening.balances(), opening.windows(), opening.available()), ((9, 17), (9, 7), 0));
         assert!(book.debit(b, 0, empty, src(4), 1, h(4), false).is_err());
         assert!(book.debit(b, 1, empty, src(2), 8, h(2), true).is_err());
+        assert!(book.debit(b, 1, empty, src(2), 9, h(77), true).is_err());
         assert!(book.debit(b, 1, empty, Source { recipient: h(77), ..src(2) }, 9, h(2), true).is_err());
         assert!(book.debit(b, 2, empty, src(2), 9, h(2), true).is_err());
         assert!(book.debit(b, 1, empty, src(2), 9, h(2), true).unwrap());
@@ -221,15 +234,105 @@ fn mdc24_import_checks_mixed_debt_between_new_awards_after_window_retirement() {
         for ms in [2u64, 3] {
             // The first issue leaves at elapsed 3. A simultaneous legacy
             // payment fits then, but at elapsed 2 it exceeds the limit by 1.
-            let mut paid = route.clone();
-            paid.aux.insert((TABLE, index(PAID, h(2))), borsh::to_vec(&(ms, h(2), true)).unwrap());
-            let mut mixed = replay::Replay::new(&book, &paid).unwrap();
+            let mut payment = TransitionBuilder::new(&b.state, b.params, false, false, false, false, b.extras);
+            book.deadlines.pay(&mut payment, ms, 4, h(2), 2, h(2), true).unwrap();
+            let paid = super::route(&payment.state).unwrap();
+            debt::audit(&book, paid, WINDOW + 5).unwrap();
+            let mut mixed = replay::Replay::new(&book, paid).unwrap();
             mixed.advance(1, 0, &mut all_fresh).unwrap();
             mixed.check(1, 1, 1).unwrap();
             let end = WINDOW + 5;
             let empty = View::from(&book.trial.open().unwrap());
-            assert_eq!(book.view(&paid, end, empty).unwrap().windows(), (0, 0));
+            assert_eq!(book.view(paid, end, empty).unwrap().windows(), (0, 0));
             assert_eq!(mixed.advance(end, 1, &mut all_fresh).is_ok(), ms == 3);
         }
+    });
+}
+
+#[test]
+fn mdc24_debt_index_outlives_clearing_capacity_and_reorg() {
+    let cut = WINDOW;
+    let rows: Vec<_> = (1..=513u64)
+        .map(|n| PriorSource { source: src(n), reserved_ms: 0, amount: n, status: PriorStatus::Pending { deadline_ms: cut + n % 13 } })
+        .collect();
+    let total = 513 * 514 / 2;
+    let p = Profile { mdc: Some(Trial { supply_limit: total, ..trial() }), ..profile() };
+    let m = Manifest {
+        network: h(1),
+        parent: h(2),
+        parent_root: h(3),
+        profile: p,
+        opening: Opening {
+            cut_ms: cut,
+            covered_from_ms: 0,
+            issued_before_window: 0,
+            issued_total: 0,
+            reserved_window: 0,
+            outstanding: total,
+            sources: 513,
+        },
+        rows: &rows,
+        retired: &[],
+    };
+    let digest = m.digest().unwrap();
+    assert_eq!(digest, blake2b_512_keyed(b"MISAKA/mdc24/selected-history/v2", &borsh::to_vec(&m).unwrap()));
+    let book = Book::authenticate(m, digest).unwrap();
+    let empty = View::from(&book.trial.open().unwrap());
+    run(false, |b| {
+        let before = b.state.state_root();
+        b.write_kernel_row_encoded_v1(TABLE, CUT, Some(&book.anchor())).unwrap();
+        let mut paid = 0u64;
+        for n in (1..=513u64).rev().filter(|n| n % 2 == 1) {
+            let checkpoint = b.entries.len();
+            assert!(book.debit(b, 0, empty, src(n), n, h(n), true).unwrap());
+            assert!(b.entries.len() - checkpoint <= 34);
+            paid += n;
+        }
+        assert!(book.debit(b, 0, empty, src(513), 513, h(513), true).is_err());
+        assert!(book.debit(b, 1, empty, src(26), 26, h(26), true).is_err());
+        assert!(book.debit(b, 1, empty, src(14), 14, h(14), true).unwrap());
+        let verify = |s: &PalwChainStateV2| {
+            let r = route(s).unwrap();
+            restore_book(r, &book, cut, cut + WINDOW + 1, p).unwrap();
+            let issued = paid + 14;
+            for at in [1, 2, 7, 12, 13, WINDOW, WINDOW + 1] {
+                let due: u64 = (1..=513u64).filter(|n| n % 2 == 0 && *n != 14 && n % 13 >= at).sum();
+                let view = book.view(r, at, empty).unwrap();
+                assert_eq!(view.balances(), (due, issued));
+                assert_eq!(
+                    view.windows(),
+                    (
+                        0,
+                        if at < WINDOW {
+                            issued
+                        } else if at == WINDOW {
+                            14
+                        } else {
+                            0
+                        }
+                    )
+                );
+                assert_eq!(view.available(), total - due - issued);
+            }
+            for prefix in [b"MOE3/mdc24/prior-order/v1/".as_slice(), b"MOE3/mdc24/prior-maturity/v1/", PAID] {
+                let mut bad = r.clone();
+                let key = bad.aux.keys().find(|(t, k)| *t == TABLE && k.starts_with(prefix)).unwrap().clone();
+                bad.aux.remove(&key);
+                assert!(restore_book(&bad, &book, cut, cut + WINDOW + 1, p).is_err());
+            }
+        };
+        verify(&b.state);
+        let after = b.state.state_root();
+        let journal: Vec<PalwDeltaEntryV2> = borsh::from_slice(&borsh::to_vec(&b.entries).unwrap()).unwrap();
+        for entry in journal.iter().rev() {
+            apply_delta_entry(&mut b.state, entry, true).unwrap();
+        }
+        assert_eq!(b.state.state_root(), before);
+        assert_eq!(book.view(route(&b.state).unwrap(), 0, empty).unwrap().balances(), (total, 0));
+        for entry in &journal {
+            apply_delta_entry(&mut b.state, entry, false).unwrap();
+        }
+        assert_eq!(b.state.state_root(), after);
+        verify(&b.state);
     });
 }

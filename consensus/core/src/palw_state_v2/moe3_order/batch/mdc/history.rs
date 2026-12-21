@@ -2,6 +2,7 @@
 //! no RPC, transaction flag or fallback to a fresh-genesis opening. The parent and
 //! digest are journalled. The immutable opening must also ship to pruned readers.
 use super::*;
+mod debt;
 pub(super) mod replay;
 use crate::palw_model_market_v1::moe3::mdc24::{
     WINDOW,
@@ -10,9 +11,9 @@ use crate::palw_model_market_v1::moe3::mdc24::{
 use std::sync::OnceLock;
 
 const CUT: &[u8] = b"MOE3/mdc24/cut/v1";
-const PAID: &[u8] = b"MOE3/mdc24/prior-paid/v1/";
+const PAID: &[u8] = b"MOE3/mdc24/prior-paid/v2/";
 type Anchor = (Hash64, Hash64, Hash64); // approved digest, selected parent, state root
-type Paid = (u64, Hash64, bool); // elapsed RateClock, claim, MOE2
+type Paid = (u64, Hash64, bool, u64); // elapsed RateClock, claim, MOE2, cumulative prior payments
 type Checked<T> = Result<T, PalwStateV2Error>;
 const BAD: PalwStateV2Error = DeltaMismatch("MDC selected issuance history mismatch");
 
@@ -32,12 +33,14 @@ struct Manifest<'a> {
 }
 impl Manifest<'_> {
     fn digest(&self) -> Checked<Hash64> {
-        Ok(blake2b_512_keyed(b"MISAKA/mdc24/selected-history/v1", &borsh::to_vec(self).map_err(|_| BAD)?))
+        let mut digest = blake2b_simd::Params::new().hash_length(64).key(b"MISAKA/mdc24/selected-history/v2").to_state();
+        borsh::to_writer(&mut digest, self).map_err(|_| BAD)?;
+        Ok(Hash64::from_bytes(*digest.finalize().as_array()))
     }
 }
 
-// Exact suffix sums over the immutable input. Only still-live debts need
-// individual journal lookups. The old 30-day archive isn't replayed per block.
+// Exact suffix sums over the immutable input. The old 30-day archive
+// and the full set of predecessor debts are not replayed per block.
 #[derive(Default)]
 struct Suffix(BTreeMap<u64, u64>);
 impl Suffix {
@@ -71,6 +74,7 @@ struct Book {
     trial: Trial,
     opening: Opening,
     prior: BTreeMap<Hash64, PriorSource>,
+    deadlines: debt::Deadlines,
     prior_issues: BTreeMap<Hash64, (Source, u64)>,
     ids: BTreeSet<Hash64>,
     works: BTreeSet<Hash64>,
@@ -101,6 +105,7 @@ impl Book {
             trial,
             opening: m.opening,
             prior: BTreeMap::new(),
+            deadlines: debt::Deadlines::default(),
             prior_issues: BTreeMap::new(),
             ids: BTreeSet::new(),
             works: BTreeSet::new(),
@@ -131,15 +136,14 @@ impl Book {
                     book.issued.insert(m.opening.cut_ms, at_ms, r.amount)?;
                     book.prior_issues.insert(r.source.id, (r.source, r.amount));
                 }
-                PriorStatus::Pending { .. } => {
-                    if book.prior.len() >= rolling::MAX_PENDING as usize {
-                        return Err(BAD);
-                    }
+                PriorStatus::Pending { deadline_ms } => {
+                    book.deadlines.insert(deadline_ms.checked_sub(m.opening.cut_ms).ok_or(BAD)?, r.source.id, r.amount);
                     book.prior.insert(r.source.id, r);
                 }
                 PriorStatus::Forfeited => {}
             }
         }
+        book.deadlines.seal(book.opening.outstanding)?;
         book.reserved.seal()?;
         book.issued.seal()?;
         Ok(book)
@@ -162,26 +166,23 @@ impl Book {
         }
         Ok(())
     }
-    fn view(&self, r: &PalwKernelRouteStateV1, now: u64, current: View) -> Checked<View> {
-        let mut paid = self.opening.issued_total;
-        let mut due = 0u64;
-        let mut window = self.issued.at(now);
-        for (id, prior) in &self.prior {
-            let PriorStatus::Pending { deadline_ms } = prior.status else { return Err(BAD) };
-            let until = deadline_ms.checked_sub(self.opening.cut_ms).ok_or(BAD)?;
-            if let Some(raw) = r.aux.get(&(TABLE, index(PAID, *id))) {
-                let (ms, _, _): Paid = borsh::from_slice(raw).map_err(|_| BAD)?;
-                if ms > until || ms > now {
-                    return Err(BAD);
-                }
-                paid = paid.checked_add(prior.amount).ok_or(BAD)?;
-                if now - ms < WINDOW {
-                    window = window.checked_add(prior.amount).ok_or(BAD)?;
-                }
-            } else if now <= until {
-                due = due.checked_add(prior.amount).ok_or(BAD)?;
-            }
+    // A clock is valid only in the network, profile and elapsed-time domain
+    // pinned at activation. Recheck on quote and debit, including after reorg.
+    fn checked_clock(&self, r: &PalwKernelRouteStateV1) -> Checked<u64> {
+        let (start, time, p): Clock = r.aux_row(TABLE, CLOCK).ok_or(BAD)?;
+        if r.header.policy.network_domain != self.network.as_bytes()
+            || r.aux_row(TABLE, CUT) != Some(self.anchor())
+            || p != self.profile
+            || start != self.opening.cut_ms
+        {
+            return Err(BAD);
         }
+        time.checked_sub(start).ok_or(BAD)
+    }
+    fn view(&self, r: &PalwKernelRouteStateV1, now: u64, current: View) -> Checked<View> {
+        let (due, paid, recent) = self.deadlines.balances(r, now)?;
+        let paid = self.opening.issued_total.checked_add(paid).ok_or(BAD)?;
+        let window = self.issued.at(now).checked_add(recent).ok_or(BAD)?;
         current.with_predecessor(self.trial.budget(), due, paid, self.reserved.at(now), window).map_err(|_| BAD)
     }
     fn debit(
@@ -207,7 +208,7 @@ impl Book {
             {
                 return Err(BAD);
             }
-            b.write_kernel_row_encoded_v1(TABLE, &key, Some(&(now, claim, moe2)))?;
+            self.deadlines.pay(b, now, deadline_ms.checked_sub(self.opening.cut_ms).ok_or(BAD)?, source.id, amount, claim, moe2)?;
             return Ok(true);
         }
         if moe2
@@ -228,7 +229,11 @@ fn approved() -> Checked<Option<&'static Book>> {
     BOOK.get_or_init(|| Book::authenticate(*m, digest).ok()).as_ref().map(Some).ok_or(BAD)
 }
 fn for_route(r: &PalwKernelRouteStateV1) -> Checked<Option<&'static Book>> {
-    Ok(approved()?.filter(|b| b.network.as_bytes() == r.header.policy.network_domain))
+    let approved = approved()?.filter(|b| b.network.as_bytes() == r.header.policy.network_domain);
+    if approved.is_none() && rows(r, b"MOE3/mdc24/").next().is_some() {
+        return Err(BAD);
+    }
+    Ok(approved)
 }
 
 pub(super) fn scan<R: io::Read>(key: &[u8], f: &mut NativeWireReaderV1<R>) -> Option<io::Result<NativeWireShapeV1>> {
@@ -237,7 +242,7 @@ pub(super) fn scan<R: io::Read>(key: &[u8], f: &mut NativeWireReaderV1<R>) -> Op
     } else if key.strip_prefix(PAID).is_some_and(|k| k.len() == 64) {
         Some(Paid::scan_native_wire_v1(f))
     } else {
-        None
+        debt::scan(key, f)
     }
 }
 
@@ -250,22 +255,26 @@ pub(in crate::palw_state_v2) fn begin(
     if point.daa_score < book.profile.activation_daa {
         return Ok(());
     }
-    let Some(r) = parent.kernel_route.as_ref() else { return Ok(()) };
-    if r.header.policy.network_domain != book.network.as_bytes() {
-        return Ok(());
-    }
+    let predecessor = parent.kernel_route.as_ref().filter(|r| r.header.policy.network_domain == book.network.as_bytes());
+    let selected = b.state.kernel_route.as_ref().filter(|r| r.header.policy.network_domain == book.network.as_bytes());
+    let r = match (predecessor, selected) {
+        (None, None) => return Ok(()),
+        (Some(r), Some(_)) => r,
+        _ => return Err(BAD),
+    };
     let p = b.extras.batch_auction.ok_or(BAD)?;
     if !b.extras.private_common_admission || p != book.profile {
         return Err(BAD);
     }
-    if r.aux.contains_key(&(TABLE, CLOCK.to_vec())) {
-        return if r.aux_row(TABLE, CUT) == Some(book.anchor()) { Ok(()) } else { Err(BAD) };
-    }
-    let time = b.extras.exec_carrier.as_ref().and_then(|c| c.as_ref().ok()).ok_or(BAD)?.inclusion_window().rate_clock_ms;
     let prev = parent.last_point().ok_or(BAD)?;
-    if prev.daa_score >= book.profile.activation_daa || r.aux.contains_key(&(TABLE, CUT.to_vec())) {
+    if prev.daa_score >= book.profile.activation_daa {
+        book.checked_clock(r)?;
+        return Ok(());
+    }
+    if r.aux.contains_key(&(TABLE, CLOCK.to_vec())) || rows(r, b"MOE3/mdc24/").next().is_some() {
         return Err(BAD);
     }
+    let time = b.extras.exec_carrier.as_ref().and_then(|c| c.as_ref().ok()).ok_or(BAD)?.inclusion_window().rate_clock_ms;
     let root = b.native_reservation.state_root_v2(parent).map_err(PalwStateV2Error::NativeResource)?;
     book.check_anchor(prev.block, root, p, time)?;
     // In addition to checking the externally pinned prefix, require coverage
@@ -289,7 +298,7 @@ pub(in crate::palw_state_v2) fn begin(
 
 pub(super) fn view(r: &PalwKernelRouteStateV1, trial: Trial, now: u64, current: View) -> Checked<View> {
     let Some(book) = for_route(r)? else { return Ok(current) };
-    if trial != book.trial || r.aux_row(TABLE, CUT) != Some(book.anchor()) {
+    if trial != book.trial || book.checked_clock(r)? != now {
         return Err(BAD);
     }
     book.view(r, now, current)
@@ -306,7 +315,7 @@ pub(super) fn debit(
 ) -> Checked<bool> {
     let r = route(&b.state)?;
     let Some(book) = for_route(r)? else { return Ok(false) };
-    if trial != book.trial || r.aux_row(TABLE, CUT) != Some(book.anchor()) {
+    if trial != book.trial || book.checked_clock(r)? != now {
         return Err(BAD);
     }
     let current = View::from(&rolling::load(r, trial, now)?.1);
@@ -334,9 +343,14 @@ pub(in crate::palw_state_v2) fn old_award(
 }
 
 pub(super) fn restore(r: &PalwKernelRouteStateV1, clock: Option<Clock>) -> Checked<()> {
+    // No migrated chain accepted the earlier unindexed draft. Do not
+    // silently reinterpret or drop such a row when the profile is absent.
+    if rows(r, b"MOE3/mdc24/prior-paid/v1/").next().is_some() {
+        return Err(BAD);
+    }
     let marked = r.aux.contains_key(&(TABLE, CUT.to_vec()));
-    let Some(book) = for_route(r)? else { return if marked || rows(r, PAID).next().is_some() { Err(BAD) } else { Ok(()) } };
-    let Some((start, current, p)) = clock else { return if marked || rows(r, PAID).next().is_some() { Err(BAD) } else { Ok(()) } };
+    let Some(book) = for_route(r)? else { return Ok(()) };
+    let Some((start, current, p)) = clock else { return if marked || debt::present(r) { Err(BAD) } else { Ok(()) } };
     restore_book(r, book, start, current, p)
 }
 fn restore_book(r: &PalwKernelRouteStateV1, book: &Book, start: u64, current: u64, p: Profile) -> Checked<()> {
@@ -346,6 +360,7 @@ fn restore_book(r: &PalwKernelRouteStateV1, book: &Book, start: u64, current: u6
     }
     book.check_anchor(parent, root, p, start)?;
     let now = current.checked_sub(start).ok_or(BAD)?;
+    debt::audit(book, r, now)?;
     let current = View::from(&rolling::load(r, book.trial, now)?.1);
     book.view(r, now, current)?;
     // No award may be dropped from the opening, fresh splits or old debt journal.
@@ -356,7 +371,7 @@ fn restore_book(r: &PalwKernelRouteStateV1, book: &Book, start: u64, current: u6
         let fresh = rolling::owned(r, src.id);
         let paid = r.aux_row::<Paid>(TABLE, &index(PAID, src.id));
         if book.prior.contains_key(&src.id) {
-            if fresh || !paid.is_some_and(|(_, id, old)| !old && id == claim) {
+            if fresh || !paid.is_some_and(|(_, id, old, _)| !old && id == claim) {
                 return Err(BAD);
             }
         } else if book.ids.contains(&src.id) {
@@ -371,7 +386,7 @@ fn restore_book(r: &PalwKernelRouteStateV1, book: &Book, start: u64, current: u6
     for (key, raw) in rows(r, PAID) {
         let id = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
         let prior = book.prior.get(&id).ok_or(BAD)?;
-        let (_, claim, moe2): Paid = borsh::from_slice(raw).map_err(|_| BAD)?;
+        let (_, claim, moe2, _): Paid = borsh::from_slice(raw).map_err(|_| BAD)?;
         if moe2 {
             if claim != id {
                 return Err(BAD);
@@ -388,11 +403,8 @@ fn restore_book(r: &PalwKernelRouteStateV1, book: &Book, start: u64, current: u6
 }
 
 pub(in crate::palw_state_v2) fn validate_state(s: &PalwChainStateV2) -> Checked<()> {
-    let Some(book) = approved()? else { return Ok(()) };
     let Some(r) = &s.kernel_route else { return Ok(()) };
-    if book.network.as_bytes() != r.header.policy.network_domain {
-        return Ok(());
-    }
+    let Some(book) = for_route(r)? else { return Ok(()) };
     let after = s.last_point().is_some_and(|p| p.daa_score >= book.profile.activation_daa);
     if after != r.aux.contains_key(&(TABLE, CUT.to_vec())) {
         return Err(BAD);
@@ -401,7 +413,7 @@ pub(in crate::palw_state_v2) fn validate_state(s: &PalwChainStateV2) -> Checked<
         return Ok(());
     }
     for (key, raw) in rows(r, PAID) {
-        let (_, claim, moe2): Paid = borsh::from_slice(raw).map_err(|_| BAD)?;
+        let (_, claim, moe2, _): Paid = borsh::from_slice(raw).map_err(|_| BAD)?;
         if !moe2 {
             continue;
         }
@@ -416,7 +428,7 @@ pub(in crate::palw_state_v2) fn validate_state(s: &PalwChainStateV2) -> Checked<
     }
     for (claim, receipt) in &s.private_moe2_exec_settlements {
         if receipt.position.point.daa_score >= book.profile.activation_daa {
-            if !r.aux_row::<Paid>(TABLE, &index(PAID, *claim)).is_some_and(|(_, id, old)| old && id == *claim) {
+            if !r.aux_row::<Paid>(TABLE, &index(PAID, *claim)).is_some_and(|(_, id, old, _)| old && id == *claim) {
                 return Err(BAD);
             }
         } else {
