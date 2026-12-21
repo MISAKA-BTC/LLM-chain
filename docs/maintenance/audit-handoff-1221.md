@@ -78,3 +78,18 @@ python3 -B scripts/sim/palw-mdc24-mixed-check.py
 次の統合版で `depth_after_partial_fills_restore_rejection_and_expiry_matches_both_fee_contracts`、`same_inputs_banded_auctions_and_sequential_clob`、`full_book_bulk_restore_matches_incremental_fifo_and_releases` を実行する。親担当が同じ版のcore試験実行物で `scripts/drills/compare_market_load.py BINARY NEW_DIR --contract continuous` を実行し、同じ判定条件と署名資料のdigestで比較する。旧結果と新結果を併記する。
 
 公開設定、QF1、承認済みの閾値は変更していない。この監査側での公開送信、署名、配備、ノード運転、Cargo起動はない。
+
+## 第4回監査　既存権利の照合と新規依頼の分離
+
+12月21日12時03分 JST。親の統合点 `810b2abd74` に監査枝の `6a2ee36794` までが含まれる。親のMac実行物用の固定ソース `382ddda616` はそれより前。以下の追加Rust回帰をその実行結果に含めない。
+
+| 対象 | 変更と確認範囲 | 統合時の確認 |
+|---|---|---|
+| [旧債務と確定Burn](audit-mdc-input-1221.md) | `d3ed332662` で選択点以降に進んだ市場時計と範囲外の原資を拒否。`5f0ee6fe14` で旧予約と発行時刻を判明している親の時計までに制限 | `mdc24_import_cannot_retire_debt_ahead_of_selected_carrier`、`mdc24_confirmed_credit_replays_each_slice_after_full_expiry`、`mdc24_cut_excludes_activity_after_selected_parent_even_if_totals_agree`。親の時計欠落時は原履歴との照合が残る |
+| [既存モデルの決定](audit-g14-1221.md) | `36368038a2` で現委員未登録でも決定時の委員・署名を照合できる。新規提案・新規投票の要件は維持 | 委員が停止した状態で正規の採掘から同じClaimの4台Finalと決済までを実測する |
+| [試験用入力と配布版](audit-legacy-1221.md) | `424dba4fca` で通常版の単発登録が隔離専用入力を鍵と候補の読取前に拒否。`b0df25bd90` でG14試験設定2件も配布検査で拒否 | `one_shot_close_requires_hex64_except_for_explicit_private_fixture` を通常版と試験版で実行し、最終配布の依存関係を再取得する |
+| [旧固定値](audit-repin-1221.md) | 検出対象を維持し、公開genesisに依存しない試験入力等4ファイルを確認 | 454ファイルは未分類のため列挙検査は終了2。再生成する設定と保存する履歴を分ける |
+
+監査枝 `c974a49a13` の Python 3.14 で外部接続・外部プロセス起動を禁止し、MAD2原本・連続性・配賦・採掘診断の5組、配布検査と初回枠を合わせて85件合格。先行の74件と配布4件を含む。ログは `Downloads/t12-audit-1221-cc50b70c2f/c974a49a13-integration/` に保管。既存算術検査の混合窓45,375時点、分割32,768組、旧債務558時点は一致。保存済み `linux-tree.txt` の2,496行を拡張後の配布検査で再確認した。実バイナリの検査は別途必要。
+
+新規G14単独契約について、CLIのMiner・Panel起動から `paid_submission.rs` と `paid_hex64.rs` まで、旧Gate Cの承認を要求する分岐は確認されなかった。GC2/P2の責任と旧契約の照合は残す。CLIの静的調査から稼働中のworkerの挙動は判定していない。今回の監査で署名、送信、配備、サービス変更、Cargo起動は行っていない。
