@@ -65,11 +65,7 @@ pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 
     }
     let dir = directory(root, epoch);
     let marker = dir.with_extension("provisioned");
-    let root_fd = File::open(root)?;
-    // SAFETY: the live directory descriptor owns the lock until prepare returns.
-    if unsafe { libc::flock(root_fd.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let root_fd = lock_directory(root, true)?;
     let check = || -> io::Result<()> {
         for purpose in RecoveryPurpose::ORDERED {
             read_input::<4>(&dir, epoch.round_ref(purpose), "coeff", seat, seat, seat, storage)?;
@@ -397,7 +393,7 @@ fn check_ready_share(
 ) -> io::Result<()> {
     let out = ready_output(dir, round, dealer, holder, end);
     if create {
-        save(&out, storage, &Zeroizing::new(value.to_bytes())[..], [value])?;
+        save_inner(&out, storage, &Zeroizing::new(value.to_bytes())[..], [value], SaveMode::CommonReady)?;
     }
     if out.read::<1>(storage)? != [value] {
         return Err(invalid("common duty Ready custody mismatch"));
@@ -453,6 +449,52 @@ mod tests {
             finish_publication(&root_fd, &dir, &marker, &assignment).unwrap();
             std::fs::remove_file(&marker).unwrap();
         }
+    }
+
+    #[test]
+    fn busy_common_custody_yields_before_ack_or_ready_and_retries_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let round = Hash64::from_bytes([37; 64]);
+        let storage = [91; 32];
+        let end = Tb1VssEnd { end_anchor: [2; 64], transcript_root: [3; 64] };
+        let row = entry(root, round, b"row", 2, 1, 2);
+        let cross = entry(root, round, b"cross", 2, 1, 3);
+        let ready = || check_ready_share(root, round, 2, 1, end,
+            Tb1Field::from_bytes(&[0; 66]).unwrap(), &storage, true);
+        let receive = || receipt::accept(&row, &storage, &[0; 264], false, || Ok(()));
+        let receive_cross = || receipt::accept(&cross, &storage, &[0; 132], true, || Ok(()));
+        let busy = || {
+            let guard = lock_directory(root, true).unwrap();
+            std::thread::scope(|scope| {
+                let (send, recv) = std::sync::mpsc::channel();
+                scope.spawn(move || {
+                    let blocked = [lock_directory(root, true).map(drop), receive(), receive_cross(), ready()]
+                        .map(|result| result.err().map(|error| error.kind()));
+                    let _ = send.send(blocked);
+                });
+                // Drop the held lock before asserting, even if a regression
+                // accidentally restores a blocking flock in the worker.
+                let result = recv.recv_timeout(std::time::Duration::from_secs(5));
+                drop(guard);
+                assert_eq!(result.unwrap(), [Some(io::ErrorKind::WouldBlock); 4]);
+            });
+        };
+        busy();
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+        receive().unwrap();
+        receive_cross().unwrap();
+        ready().unwrap();
+        let original = std::fs::read(&row.path).unwrap();
+        busy();
+        receive().unwrap();
+        receive_cross().unwrap();
+        ready().unwrap();
+        assert_eq!(std::fs::read(&row.path).unwrap(), original);
+        assert!(inputs(root, round, 2, 1, &storage).is_err(), "one cross cannot stand for all peers");
+        let mut other = [0; 264];
+        other[20] = 1;
+        assert!(receipt::accept(&row, &storage, &other, false, || Ok(())).is_err());
     }
 
     #[test]
