@@ -42,34 +42,6 @@ HomebrewがないMacでも、buildに必要な `protoc` はscriptがローカル
 brew install pkg-config openssl@3 protobuf
 ```
 
-## validatorまで試す
-
-nodeが `Synced true` になったあとに実行します。
-
-```text
-prepare-validator.command
-```
-
-これは以下を行います。
-
-```text
-node同期待ち
-validator key作成
-funding address表示
-funding miner開始
-Bond用残高確認
-```
-
-Bondは成熟済みUTXOが必要なので、報酬が見えてもすぐ使えない場合があります。
-
-成熟後にTerminalで実行します。
-
-```bash
-cd contrib/local-desktop-join
-scripts/misaka-desktop-node.sh bond 10MSK
-scripts/misaka-desktop-node.sh validator-start
-```
-
 ## 止める
 
 ```text

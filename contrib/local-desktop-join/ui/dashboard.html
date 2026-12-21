@@ -744,8 +744,6 @@
       const node = status.node || {};
       const syncState = nodeSyncPresentation(node);
       const p2p = status.p2p || {};
-      const v = validator.validator || {};
-      const m = miner.miner || {};
       let item;
       if (syncState.code === 'notStarted' || syncState.code === 'stopped' || syncState.code === 'error') {
         lastStateCode = 'NeedsNode';
@@ -759,21 +757,9 @@
       } else if (!p2p.listening) {
         lastStateCode = 'NeedsP2P';
         item = [tr('nextP2p'), tr('nextP2pBody')];
-      } else if (!v.keyExists) {
-        lastStateCode = 'NeedsValidatorKey';
-        item = [tr('nextKey'), tr('nextKeyBody')];
-      } else if (!v.bondOutpoint) {
-        lastStateCode = m.serviceState === 'active' ? 'Mining' : 'NeedsFunding';
-        item = [tr('nextFunding'), tr('nextFundingBody')];
-      } else if (v.serviceState !== 'active') {
-        lastStateCode = 'Bonded';
-        item = [tr('nextValidator'), tr('nextValidatorBody')];
-      } else if (!attestation.success) {
-        lastStateCode = 'Attesting';
-        item = [tr('nextAttesting'), tr('nextAttestingBody')];
       } else {
-        lastStateCode = 'AttestationSucceeded';
-        item = [tr('nextDone'), tr('nextDoneBody')];
+        lastStateCode = 'Synced';
+        item = [tr('impactSynced'), tr('impactSyncedBody')];
       }
       return [action(1, item[0], item[1])];
     }

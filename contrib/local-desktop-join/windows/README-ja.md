@@ -61,7 +61,6 @@ node状態確認
 | `windows/start-node-wsl.cmd` | node準備から起動まで |
 | `windows/start-web-ui-wsl.cmd` | ローカルWeb UIを起動 |
 | `windows/check-status-wsl.cmd` | 現在の状態確認 |
-| `windows/prepare-validator-wsl.cmd` | validator準備を進める |
 | `windows/stop-all-wsl.cmd` | node / miner / validatorを停止 |
 | `windows/list-distros-wsl.cmd` | WSL distro一覧 |
 | `windows/install-ubuntu-wsl.cmd` | UbuntuをWSLへインストール |
@@ -84,18 +83,6 @@ powershell -ExecutionPolicy Bypass -File .\windows\start-misaka-local-node-wsl.p
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\windows\start-misaka-local-node-wsl.ps1 -Command collect-support-log
-```
-
-validator準備:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\windows\start-misaka-local-node-wsl.ps1 -Command auto-validator
-```
-
-Bond作成:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\windows\start-misaka-local-node-wsl.ps1 -Command bond -Amount 10MSK
 ```
 
 全停止:
