@@ -37,6 +37,24 @@ class TrialPreflight(TestCase):
         with patch.object(preflight.setup.os, "statvfs", return_value=fs):
             return preflight.assemble(self.template, self.fixture.manifest, self.witness, 120)
 
+    def test_fresh_private_opening_is_bound_to_the_actual_predecessor_and_current_seats(self):
+        t = self.template
+        materials = {r["bond"]: r["material"] for r in t["candidates"]}
+        def create(seats):
+            return preflight.opening(self.fixture.manifest, t["before"], t["installed"], t["predecessor"],
+                                     materials, seats=seats, valid_from=141, exposure=100_000_000)
+        t["proposal"] = create([0, 1, 2, 3])
+        self.assertEqual(t["proposal"], create([3, 1, 0, 2]))
+        plan, cap = self.assemble()
+        self.assertFalse(cap["signingAuthorized"])
+        self.assertEqual(plan["proposal"]["stableAnchor"], t["before"]["genesis"])
+        self.assertEqual(plan["proposal"]["serviceUntilExclusive"], 457)
+        self.assertEqual(plan["roleTermsHex"][128:256], t["installed"]["tb1Generation"]["id"])
+        with self.assertRaisesRegex(ValueError, "four opening"):
+            create([0, 0, 1, 2])
+        with patch.dict(t["predecessor"], premineTxid="cd"*64), self.assertRaisesRegex(ValueError, "predecessor"):
+            create([0, 1, 2, 3])
+
     def test_builds_existing_prepare_duty_input_without_installing_authority(self):
         original = deepcopy(self.template)
         plan, capacity = self.assemble()

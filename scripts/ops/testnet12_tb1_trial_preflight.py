@@ -17,6 +17,40 @@ from testnet12_mad2_payments import canonical, document, private_directory, reta
 require = holders.require
 
 
+def opening(manifest, before, installed, predecessor, materials, *, seats, valid_from, exposure):
+    """Construct unsigned private G1 inputs from the new genesis, never an earlier assignment."""
+    tb = holders.tb
+    generation = installed["tb1Generation"]
+    rules = generation["rules"]
+    isolated.compare(before, rules, installed)
+    require(before["build"]["privateIntegrationConfig"] is True and before["shortCourtProfile"] is False
+            and before["network"] == "devnet-1" and before["genesis"] != tb.GENESIS
+            and rules["genesis"] == before["genesis"] and rules["prior_params"] == before["consensusParamsId"]
+            and rules["prior_schedule"] == before["consensusScheduleId"]
+            and before["recoveryDaa"] < rules["activation_daa"] <= tb.uint(valid_from)
+            and all(before[k] == predecessor[k] for k in (
+                "network", "genesis", "manifestSha256", "predecessorPlan", "premineTxid", "recoveryDaa",
+                "capacityPolicy", "consensusParamsId", "consensusScheduleId",
+            )), "different private predecessor or activation")
+    tb.digest(predecessor["predecessorParamsId"], 32)
+    require(set(materials) == set(range(8)) and len(seats) == 4 and len(set(seats)) == 4
+            and all(type(i) is int and i in materials for i in seats) and tb.uint(exposure) > 0,
+            "expected four opening seats from eight isolated candidates and positive exposure")
+    roster, _ = holders.roster(manifest, before, {i: materials[i] for i in seats})
+    context = tb.digest(before["genesis"], 64) + tb.digest(generation["id"], 64)
+    suite = tb.hash_bytes("MISAKA/private/TB1/isolated-generation/suite/v1", context)
+    execution = tb.hash_bytes("MISAKA/private/TB1/isolated-generation/EXEC/v1", context + suite)
+    panel = tb.hash_bytes("MISAKA/private/TB1/PANEL/stake-ticket/full-replay/v1", bytes([0, 0, 0, 1]))
+    # unsigned_seven binds ROLE to the successor descriptor and derives both clocks.
+    start = tb.uint(valid_from + 16)
+    return dict(ruleset=dict(baseConsensusParamsId=predecessor["predecessorParamsId"],
+                             initialRecoveryActivationDaa=before["recoveryDaa"],
+                             commonRolesActivationDaa=before["recoveryDaa"], stagePolicyId=before["capacityPolicy"]),
+                stableAnchor=before["genesis"], validFromDaa=valid_from, deadlineExclusiveDaa=start,
+                serviceFromDaa=start, exposureSompi=exposure, maxCandidates=3300, seats=roster, suite=suite.hex(),
+                rounds=dict(EXEC=dict(freezePolicy=execution.hex()), PANEL=dict(freezePolicy=panel.hex())))
+
+
 def assemble(template, manifest, trial, blue):
     trial = isolated.candidate_trial(trial)
     require(trial.get("service") == 316 and holders.tb.uint(trial["service"]) == 316,
