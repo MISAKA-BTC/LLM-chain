@@ -109,7 +109,12 @@ pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 
 fn read_input<const N: usize>(
     dir: &Path, round: Hash64, kind: &'static str, dealer: usize, holder: usize, peer: usize, storage: &[u8; 32],
 ) -> io::Result<[Tb1Field; N]> {
-    entry(dir, round, kind.as_bytes(), dealer, holder, peer).read(storage).map_err(|e| {
+    let record = entry(dir, round, kind.as_bytes(), dealer, holder, peer);
+    let fields = match kind {
+        "row" | "cross" => receipt::read(&record, storage),
+        _ => record.read(storage),
+    };
+    fields.map_err(|e| {
         io::Error::new(e.kind(), format!("VSS {kind} round={round} dealer={dealer} holder={holder} peer={peer}: {e}"))
     })
 }
@@ -221,9 +226,9 @@ fn transfer_bound_in_scope(
         let out = entry(&dir, round, if cross { b"cross" } else { b"row" }, dealer, recipient, sender);
         record.receive_common(stream, own, &keys[0], |body| {
             if cross {
-                save(&out, storage, body, decode_fields::<2>(body)?)
+                save_inner(&out, storage, body, decode_fields::<2>(body)?, true)
             } else {
-                save(&out, storage, body, decode_fields::<4>(body)?)
+                save_inner(&out, storage, body, decode_fields::<4>(body)?, true)
             }
         })
     }
