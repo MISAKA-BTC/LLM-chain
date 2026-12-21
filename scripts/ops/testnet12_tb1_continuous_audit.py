@@ -421,6 +421,10 @@ def reservation(row, prefix):
     source = digest(raw[132:196].hex()), struct.unpack_from('<I', raw, 196)[0]
     fee, amount, size = struct.unpack_from('<QQQ', raw, 201)
     require(0 < fee < amount and size > 0, 'invalid reservation value')
+    need('sourcePinHex' in row, 'missing original TB1 source pin')
+    # Borsh (action, TransactionOutpoint, input_sompi) before the owner signature.
+    require(row['sourcePinHex'] == (raw[:64] + raw[132:200] + raw[209:217]).hex(),
+            'different TB1 source pin')
     return dict(binding=raw[64:128].hex(), action=action, assignment=assignment, source=source, fee=fee, amount=amount, size=size,
                 tip=digest(raw[225:289].hex()), epoch=struct.unpack_from('<Q', raw, 289)[0],
                 daa=struct.unpack_from('<Q', raw, 297)[0], txid=digest(row['txid']))

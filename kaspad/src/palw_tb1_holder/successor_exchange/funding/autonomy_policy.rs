@@ -178,7 +178,7 @@ impl Policy {
                     let record: Reservation =
                         borsh::from_slice(&bytes).map_err(|_| invalid("SigningStateUncertain: corrupt autonomy reservation"))?;
                     if let Some(grant) = &policy.continuation {
-                        grant.restore(&record)?;
+                        grant.restore(index, &record)?;
                     }
                     policy.check_new(&record)?;
                     policy.add(record)?;
@@ -186,6 +186,7 @@ impl Policy {
                 None => missing = true,
             }
         }
+        policy.check_pending_pin(root)?;
         policy.validate_changes(root)?;
         policy.reconcile_changes(root)?;
         Ok(Some(policy))
@@ -289,6 +290,9 @@ impl Policy {
         self.reserved_input = self.reserved_input.checked_add(record.input_sompi).ok_or_else(|| invalid("input budget overflow"))?;
         self.signed_bytes =
             self.signed_bytes.checked_add(record.signed_bytes).ok_or_else(|| invalid("signed byte budget overflow"))?;
+        if let Some(grant) = &mut self.continuation {
+            grant.remember(record.action, self.reservations.len());
+        }
         self.reservations.insert(record.action, record);
         Ok(())
     }
@@ -463,6 +467,11 @@ impl Policy {
         self.check_continuation_action(record.action, record.admitted_daa)?;
         self.check_reservation(&record)?;
         if let Some(grant) = &self.continuation {
+            if let Some(original) = self.reservations.get(&record.action) {
+                grant.recheck(original)?;
+            } else {
+                grant.check_source(self.reservations.len(), &record)?;
+            }
             grant.retain(record.action)?;
         }
         if self.reservations.contains_key(&record.action) {
@@ -594,7 +603,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
         parent.genesis = Hash64::from_u64_word(23);
-        parent.authorized_sources = (0..3).map(|i| TransactionOutpoint::new(point(1).transaction_id, i)).collect();
+        parent.authorized_sources = (0..4).map(|i| TransactionOutpoint::new(point(1).transaction_id, i)).collect();
         parent.confirmed_change = Some(ConfirmedChangeAuthorityV1 { maximum_depth: 2, maximum_outputs: 2, maximum_total_sompi: 2000 });
         save(path, &key, &parent);
         let worker = Hash64::from_u64_word(76);
@@ -626,13 +635,62 @@ mod tests {
         policy.bind_continuation(worker, worker, row.action, 10).unwrap();
         policy.check_continuation_action(row.action, 10).unwrap();
         assert!(policy.check_continuation_action(record(2).action, 10).is_err());
-        policy.continuation.as_ref().unwrap().retain(row.action).unwrap();
+        // An oversized first root must not starve the other seat input.
+        use kaspa_consensus_core::{api::ConsensusApi, tx::UtxoEntry};
+        struct SeatLedger(Hash64);
+        impl ConsensusApi for SeatLedger {
+            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(88) }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
+            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool), kaspa_consensus_core::errors::pruning::PruningImportError> {
+                Ok((Default::default(), true))
+            }
+            fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
+                let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&self.0.as_bytes());
+                Some(UtxoEntry::new(if point.index == 0 { 3001 } else { 3000 }, script, 1, false))
+            }
+        }
+        let lane = super::super::role::FeeUse::Seat;
+        let available = policy.available_role_sources(path, &SeatLedger(parent.payer), row.action, lane).unwrap();
+        assert_eq!(available, Some(HashSet::from([parent.authorized_sources[1]])));
+        let source = path.join(format!("tb1-source-v1-{}-0", policy.id));
+        let pinned = borsh::to_vec(&(row.action, row.sources[0], row.input_sompi)).unwrap();
+        let grant = policy.continuation.as_ref().unwrap();
+        assert!(grant.check_source(0, &row).is_err());
+        std::fs::write(&source, &pinned).unwrap();
+        grant.check_source(0, &row).unwrap();
+        grant.retain(row.action).unwrap();
+        // Interrupted after owner signature and child mandate. Keep only this
+        // original action eligible. Do not charge it before the reservation.
+        let interrupted = load().unwrap().unwrap();
+        assert_eq!(interrupted.reserved_fees, 0);
+        assert!(interrupted.available_role_sources(path, &SeatLedger(parent.payer), row.action, lane).is_err());
+        assert_eq!(interrupted.role_sources(path, row.action, lane).unwrap(), Some(HashSet::from([row.sources[0]])));
+        assert!(interrupted.role_sources(path, record(2).action, lane).is_err());
+        // A payer intent here means a formerly committed reservation went
+        // missing. Never treat the tail as a fresh source after restart.
+        let orphan = path.join(format!("funded-action-{}.intent", row.action));
+        std::fs::write(&orphan, row.binding.as_byte_slice()).unwrap();
+        assert!(load().is_err());
+        std::fs::remove_file(orphan).unwrap();
         policy.bind_continuation(worker, parent.payer, row.action, 10).unwrap();
         assert!(policy.continuation.as_ref().unwrap().retain(row.action).is_err());
         policy.check_new(&row).unwrap();
         super::super::super::retain_once(path, &format!("autonomous-reservation-{}-0", policy.id), &borsh::to_vec(&row).unwrap()).unwrap();
         let mut restored = load().unwrap().unwrap();
         assert_eq!(restored.reserved_fees, 100);
+        for wrong in [
+            (worker, row.sources[0], row.input_sompi),
+            (row.action, parent.authorized_sources[1], row.input_sompi),
+            (row.action, row.sources[0], row.input_sompi + 1),
+        ] {
+            std::fs::write(&source, borsh::to_vec(&wrong).unwrap()).unwrap();
+            assert!(load().is_err());
+            assert!(restored.role_sources(path, row.action, lane).is_err());
+        }
+        std::fs::remove_file(&source).unwrap();
+        assert!(load().is_err());
+        std::fs::write(&source, &pinned).unwrap();
+        assert_eq!(load().unwrap().unwrap().reserved_fees, 100);
         let mut next = record(2);
         next.sources = vec![parent.authorized_sources[1]];
         restored.bind_continuation(worker, parent.payer, next.action, 12).unwrap();
@@ -641,8 +699,10 @@ mod tests {
         restored.check_continuation_send(17).unwrap();
         let stop = path.join("tb1-continuation-stop-v1");
         std::fs::write(&stop, b"stop").unwrap();
-        assert!(restored.check_continuation_send(17).is_err());
+        let standby = load().unwrap().unwrap();
         std::fs::remove_file(stop).unwrap();
+        assert!(standby.check_continuation_send(17).is_err());
+        assert!(restored.check_continuation_send(17).is_err());
         assert!(load().unwrap().unwrap().check_continuation_send(17).is_err());
         std::fs::remove_file(path.join(FILE)).unwrap();
         assert!(load().is_err());

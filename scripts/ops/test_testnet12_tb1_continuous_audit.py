@@ -44,7 +44,8 @@ def grant():
 def journal(prefix):
     raw = struct.pack('<64s64sI64sIBQQQ64sQQ', bytes.fromhex(h(5)), bytes.fromhex(h(7)),
                       1, bytes.fromhex(h(8)), 3, 0, 2, 20, 600, bytes.fromhex(h(1)), 1, 4)
-    return dict(rawHex=raw.hex(), assignment=h(6), childHex=prefix+h(6)+h(5), txid=h(9))
+    pin = struct.pack('<64s64sIQ', bytes.fromhex(h(5)), bytes.fromhex(h(8)), 3, 20)
+    return dict(rawHex=raw.hex(), sourcePinHex=pin.hex(), assignment=h(6), childHex=prefix+h(6)+h(5), txid=h(9))
 
 
 class ContinuousAuditTest(unittest.TestCase):
@@ -85,6 +86,18 @@ class ContinuousAuditTest(unittest.TestCase):
                                      confirmedFeesSompi=0, remainingLifetimeFeesSompi=8))
         self.assertEqual(after, dict(pendingActions=0, pendingInputSompi=0, oldestPendingDaa=None,
                                     confirmedFeesSompi=2, remainingLifetimeFeesSompi=8))
+
+    def test_source_pin_requires_original_action_outpoint_and_amount(self):
+        prefix = audit.mandate(grant(), h(1))[2]
+        row = journal(prefix)
+        pin = bytearray.fromhex(row.pop('sourcePinHex'))
+        with self.assertRaisesRegex(audit.Missing, 'source pin'):
+            audit.reservation(row, prefix)
+        for index in (0, 64, 128, 132):
+            changed = pin.copy()
+            changed[index] ^= 1
+            with self.assertRaisesRegex(ValueError, 'source pin'):
+                audit.reservation(dict(row, sourcePinHex=changed.hex()), prefix)
 
     def test_double_spend_and_missing_scans(self):
         view = sample()
