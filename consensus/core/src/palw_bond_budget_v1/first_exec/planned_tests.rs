@@ -113,3 +113,30 @@ fn first_exec_plan_partial_commitment_cannot_fund_a_second_model() {
     assert_eq!(deduction(&b, e), 5);
     assert_eq!(plans::refunded(&b, e), 0);
 }
+
+#[test]
+fn first_exec_plan_rejects_wrong_opening_and_does_not_refund_prior_epoch_income() {
+    let (_, mut b) = book();
+    let e = b.header.allocation.unwrap().index;
+    let id = h(77);
+    let anchor = h(78);
+    plan_opening(&mut b, id, anchor, 2400, &mut vec![]).unwrap();
+    fund(&mut b, 3, true);
+    let before = b.clone();
+    assert!(on_admitted_opening(&mut b, id, 1, h(79), 2100, &mut vec![]).is_err());
+    assert!(on_admitted_opening(&mut b, id, 1, anchor, 2400, &mut vec![]).is_err());
+    assert_eq!(b, before);
+    // Isolate the accounting boundary. Full carriage and epoch maintenance
+    // are exercised in first_exec_plans_survive_carriage_replay_and_roll_without_ordinary_rights.
+    let epoch = b.header.allocation.as_mut().unwrap();
+    epoch.index += 1;
+    epoch.accrued_sompi = 0;
+    fund(&mut b, 2, true);
+    assert_eq!(deduction(&b, e + 1), 2);
+    reject_plan(&mut b, id, anchor, &mut vec![]).unwrap();
+    let view = pool_view(&b, None, false, 7).unwrap();
+    assert_eq!(view["refundedSompi"], 2);
+    assert_eq!(view["ordinaryAccruedSompi"], 2);
+    assert_eq!(view["standbySompi"], 3);
+    assert_eq!(view["deductedSompi"], 0);
+}

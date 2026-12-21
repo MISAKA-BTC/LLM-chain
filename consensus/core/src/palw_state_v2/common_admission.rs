@@ -659,13 +659,13 @@ pub(super) fn note_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
 // This path is limited to a first MAD2 YES. Moving an old market,
 // reapproval and genesis installation must not recreate a first right.
 fn note_admitted_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
-    model: Hash64, generation: u64) -> Result<(), PalwStateV2Error> {
+    model: Hash64, generation: u64, anchor: Hash64) -> Result<(), PalwStateV2Error> {
     note_opening(builder, point, model)?;
     if generation == 1 && builder.params.first_lead_testnet12.is_some_and(|f| f.exec_v4() && point.daa_score >= f.activation_daa) {
         let position = builder.state.first_lead_market_position(model)
             .ok_or(PalwStateV2Error::DeltaMismatch("missing first EXEC opening position"))?;
         builder.bond_budget_op(palw_bond_budget_fold_v1::PalwBudgetGrowthV1::point(), |b, _, j| {
-            crate::palw_bond_budget_v1::first_exec::on_opening(b, model, position, j)
+            crate::palw_bond_budget_v1::first_exec::on_admitted_opening(b, model, position, anchor, point.daa_score, j)
         })?.ok_or(PalwStateV2Error::InvalidParams("first EXEC requires a budget"))?
             .map_err(PalwStateV2Error::InvalidParams)?;
     }
@@ -775,7 +775,7 @@ pub(super) fn apply_registration(
             Some(borsh::to_vec(&MarketAmounts::at_registration()).expect("fixed market")),
         )?;
         super::moe3_order::batch::venue::opened(builder, point, model)?;
-        note_admitted_opening(builder, point, model, vote.proposal.generation)?;
+        note_admitted_opening(builder, point, model, vote.proposal.generation, vote.anchor)?;
     }
     if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
         link_live_approval(builder, model, block)?;
@@ -850,7 +850,7 @@ pub(super) fn record_decision(
                 super::moe3_migration::close_unused_whole_market(builder, point, model)?;
                 builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&MarketAmounts::at_registration()))?;
                 super::moe3_order::batch::venue::opened(builder, point, model)?;
-                note_admitted_opening(builder, point, model, vote.proposal.generation)?;
+                note_admitted_opening(builder, point, model, vote.proposal.generation, vote.anchor)?;
             }
         }
         // Reapproval on an already initialized market leaves inventory, balances,

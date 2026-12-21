@@ -59,7 +59,7 @@ def _proposal_state(peer, cp, status, plan):
             and same(row["nowDaa"], cp["nowDaa"]) and model_digest(data) == status["modelViewSha256"]
             and isinstance(proposal, dict) and proposal.get("anchor") == plan["anchor"]
             and same(proposal.get("deadlineExclusive"), deadline)
-            and uint(proposal.get("generation")) and proposal["generation"] > 0
+            and same(proposal.get("generation"), 1)
             and data.get("latestProposalConflictingQuorums") is None,
             "first EXEC plan differs from the selected MAD2 proposal")
     if proposal.get("state") == "BFT_APPROVED":
@@ -123,7 +123,8 @@ def diagnose(who, profile, cp, models, view, committee):
         blockers.append("firstExecNotActive")
     else:
         standby = pool["standbySompi"]
-        remaining_slots = EXEC_MAX_PRICES - len(pool["planned"])
+        held = sum(r["status"] in ("waitingForJointReady", "funding") for r in pool["models"])
+        remaining_slots = max(0, EXEC_MAX_PRICES - len(pool["planned"]) - held)
         # Refunds restore ordinary room, never the current epoch's carve limit.
         remaining_cap = EXEC_MAX_PRICES * EXEC_PRICE - pool["deductedSompi"] - pool["refundedSompi"]
         waiting = sorted(r["model"] for r in pool["models"]

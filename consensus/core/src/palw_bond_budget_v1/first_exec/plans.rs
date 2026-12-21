@@ -222,3 +222,10 @@ pub(super) fn valid(b: &Book, epoch: u64, now: u64) -> bool {
     }
     current <= u128::from(deduction(b, epoch))
 }
+
+pub(super) fn check_opening(b: &Book, id: Hash64, anchor: Hash64, now: u64) -> Result<(), &'static str> {
+    if records(b)?.iter().any(|p| model(&p.hold) == id && (model(&p.from) != anchor || now >= p.hold.epoch)) {
+        return Err("first EXEC opening differs from original proposal or deadline");
+    }
+    Ok(())
+}

@@ -74,6 +74,12 @@ fn enroll(b: &mut Book, id: Hash64, rank: u64, used: bool, j: &mut Writes) {
         put_row(b, key(id), row(rank, id, if used { USED } else { QUEUED }), j);
     }
 }
+pub(crate) fn on_admitted_opening(
+    b: &mut Book, id: Hash64, position: u64, anchor: Hash64, now: u64, j: &mut Writes,
+) -> Result<(), &'static str> {
+    plans::check_opening(b, id, anchor, now)?;
+    on_opening(b, id, position, j)
+}
 pub(crate) fn on_opening(b: &mut Book, id: Hash64, position: u64, j: &mut Writes) -> Result<(), &'static str> {
     let rank = position.checked_add(7).ok_or("first EXEC market position overflow")?;
     if !b.models.contains_key(&key(id)) {

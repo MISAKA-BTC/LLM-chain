@@ -143,6 +143,7 @@ class Listing(TestCase):
         self.window["jointReadyBlock"] = None
         result = self.read()
         self.assertEqual(result["earlierModels"], [OTHER])
+        self.assertEqual(result["remainingProposalSlots"], 6)
         self.assertIn("earlierReservationsNeedReview", result["blockers"])
         self.assertIn("waitingForJointReady", result["blockers"])
 
