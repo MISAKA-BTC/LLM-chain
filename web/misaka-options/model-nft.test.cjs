@@ -178,3 +178,25 @@ test('native POSITION and explorer cards paint a real PNG offline', { skip: !pro
     fs.rmSync(tmp, { recursive:true, force:true, maxRetries:3 });
   }
 });
+
+test('registry respects the node single-reader limit and stops on navigation', async () => {
+  const source = readFileSync(path.resolve(__dirname, '../../contrib/misakascan-t12/app.js'), 'utf8');
+  const scan = source.slice(source.indexOf('async function scanModelArtwork('), source.indexOf('async function renderRegistry('));
+  const slots = [1, 2, 3, 4].map(id => ({ isConnected: true, dataset: { modelArt: String(id) } }));
+  const env = { routeGen: 1, viewFor: () => ({ querySelectorAll: () => slots }),
+    palwRead: async () => ({ sink: selectedTip }), window: { MisakaModelNft: {} } };
+  let busy = false;
+  const calls = [];
+  env.window.MisakaModelNft.show = async (slot, rpc, id, tip, current) => {
+    assert.equal(busy, false);
+    assert.equal(tip, selectedTip);
+    busy = true;
+    calls.push(id);
+    await new Promise(resolve => setImmediate(resolve));
+    if (id === '3') env.routeGen++;
+    assert.equal(current(), id !== '3');
+    busy = false;
+  };
+  await require('node:vm').runInNewContext(scan + '\nscanModelArtwork(1, true)', env);
+  assert.deepEqual(calls, ['1', '2', '3']);
+});

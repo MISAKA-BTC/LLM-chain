@@ -703,15 +703,14 @@ async function scanModelArtwork(generation, compact) {
   if (!slots.length) return;
   const sink = (await palwRead("getBlockDagInfo"))?.sink;
   if (!sink) return;
-  let next = 0;
-  async function load() {
-    while (generation === routeGen && next < slots.length) {
-      const slot = slots[next++];
-      await window.MisakaModelNft.show(slot, palwRead, slot.dataset.modelArt, sink,
-        () => generation === routeGen && slot.isConnected, compact);
-    }
+  // A node verifies at most one bundle at a time. Competing reads from
+  // the same registry page would make valid images disappear as "busy".
+  for (const slot of slots) {
+    if (generation !== routeGen) break;
+    if (!slot.isConnected) continue;
+    await window.MisakaModelNft.show(slot, palwRead, slot.dataset.modelArt, sink,
+      () => generation === routeGen && slot.isConnected, compact);
   }
-  await Promise.all(Array.from({length: Math.min(3, slots.length)}, load));
 }
 
 async function renderRegistry() {

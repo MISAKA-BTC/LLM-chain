@@ -1,5 +1,18 @@
 # 実装計画と進捗
 
+## 2026-12-21 LLM model NFT の表示用メタデータ
+
+[仕様](docs/rfc/0007-bft-model-admission.md#model-nft-display)・[運用手順](docs/maintenance/model-nft-metadata.md)。初版は選択台帳の現委員によるオフチェーン承認を使用する。受理済みの取引形式、モデル追加・停止権限、PALW の進行に変更はない。
+
+| 工程 | 実装・参照 | 確認状況 |
+|---|---|---|
+| 選択モデルと委員、署名、画像 | 459973d0ef、mad2_admission::metadata | 既存依存物による Rust 抽出試験3件。定足数、期間、異なる署名対象、PNG 検査に合格 |
+| 起案から承認・集約 | 5aac9ef38f、mining model-metadata | 実委員の運用鍵を用いた署名なし |
+| 表示 RPC | d6a2f51653、model-nft-scope / model-nft-metadata | ファイル制限2件合格。署名付き試験データを実際の JSON 生成部分に通し、両サイトの表示処理が受理、別の選択先端では拒否 |
+| ウォレットと Explorer | 227745ab4b および一覧の順次読み取り | ブラウザ描画、期限、入力変更、通知遅延、同時読み取り制限等7件合格（模擬 RPC） |
+
+6230a0b079 で Rust 1.93.0 の cargo check --locked --offline --tests が4分42秒で終了コード0。対象は kaspa-consensus-core、kaspa-consensus、kaspa-rpc-service、misaka-cli（paid-devnet）。型検査に既存警告あり。選択台帳の fixture と CLI の単体試験の実行、実際の委員定足数を用いた原案から配布までの通し確認、ノード再起動・再編・世代交代、公開配備と表示実測は別途確認する。TB1 の先行検証バイナリには未搭載。
+
 ## 2026-12-21 TB1の役務間通信と再開
 
 [RFC-0006 §5.1](docs/rfc/0006-tb1-randomness-and-release.md#tb1-vss-resilience)・[RFC-0020 §4.1](docs/rfc/0020-devnet-release-and-migration.md#tb1-vss-trials)・[ADR-0006](docs/adr/0006-threshold-randomness-and-custody.md) を適用。通常Court・隔離316候補。公開条件・署名定足数・発効値は変更しない。
