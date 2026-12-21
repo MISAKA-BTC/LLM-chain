@@ -393,3 +393,31 @@ class GenerationClock(TestCase):
         for phase in ('CertificateExpired', 'RoleExpired', 'ScheduleRefused', 'SuccessorExpired', 'Unknown'):
             with patch.dict(self.current, stage=phase), self.assertRaisesRegex(ValueError, 'unavailable'):
                 self.check(457, 457)
+
+
+class JointObservation(TestCase):
+    def test_never_reinterpret_a_mixed_joint_record(self):
+        pair = dict(reports=[dict(blue=10), dict(blue=10)])
+        self.assertEqual(ledger._joint_point(pair), pair['reports'][0])
+        for name in ('joint', 'selected', 'jointTxid'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'ambiguous joint'):
+                ledger._joint_point({**pair, name: None})
+
+    def test_common_joint_binds_all_peers_and_the_accepting_child(self):
+        peers = list(range(8))
+        selected = dict(sink='aa'*64, parent='bb'*64, blue=20, daa=10)
+        joint = dict(genesis='cc'*64, peers=peers, importEpochs=[0]*8, selected=selected,
+                     jointTxid='dd'*64, joint=dict(block=selected['parent'], exec={}, panel={}))
+        snapshots = {p: dict(views={i: {} for i in peers}) for p in ('EXEC', 'PANEL')}
+        def inspect(row):
+            return ledger._joint_observation(row, dict(genesis=joint['genesis']), {}, {}, peers,
+                {19: dict(sink=selected['parent']), 20: selected}, {19: (dict(block={}), {})}, snapshots, {}, {})
+        with patch.object(ledger.publication, 'check_joint_body') as body, \
+             patch.object(ledger.publication, 'check_retained_round') as check:
+            self.assertEqual(inspect(joint)['transactionId'], joint['jointTxid'])
+            body.assert_called_once()
+            self.assertEqual(check.call_count, 16)
+            for mismatch in (dict(peers=peers[::-1]), dict(genesis='ee'*64), dict(importEpochs=[1]*8),
+                             dict(selected=dict(selected, parent='ff'*64)), dict(joint=dict(block='ee'*64))):
+                with self.subTest(change=list(mismatch)), self.assertRaises(ValueError):
+                    inspect(dict(joint, **mismatch))

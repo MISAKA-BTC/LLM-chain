@@ -414,7 +414,7 @@ def review_removed_joint(selected, virtual_daa, original_block, transaction_id, 
                 phase='PaymentWithoutJointReceipt' if accepted or coins[1]['present'] else 'AcceptanceUnknown')
 
 
-def inspect_first_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa):
+def inspect_first_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa, *, continuations=None):
     """Check the first fresh v4 joint payment against previously verified signed plans.
 
     The caller pins the index, checks native readiness and excludes other pending
@@ -422,7 +422,8 @@ def inspect_first_split_joint(installed, generation, proposal, transaction, plan
     Existing retries must be checked against their original reservation separately.
     """
     require(tb.uint(generation['generation']) == 1, 'expected initial generation')
-    return _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa)
+    return _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa,
+                                continuations=continuations)
 
 
 def inspect_successor_split_joint(manifest, installed, generation, history, transaction, plans, selected_rows,
@@ -436,7 +437,7 @@ def inspect_successor_split_joint(manifest, installed, generation, history, tran
     return _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa)
 
 
-def _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa):
+def _inspect_split_joint(installed, generation, proposal, transaction, plans, selected_rows, parent_blue, virtual_daa, *, continuations=None):
     assignment = generation['assignment']
     require(installed['network'] == 'devnet-1' and installed['genesis'] != tb.GENESIS
             and installed['build']['privateIntegrationConfig'] is True and installed['shortCourtProfile'] is False
@@ -455,7 +456,10 @@ def _inspect_split_joint(installed, generation, proposal, transaction, plans, se
     require(len(seats) == len({tb.uint(s['index']) for s in seats}) == 4
             and all(s['transactionId'] == installed['premineTxid'] and s['index'] < 8 for s in seats),
             'unexpected joint roster')
-    bond = seats[elapsed % 4]['index']
+    # Mirror funding/role/joint_payer.rs. Only a verified continuation
+    # fixes one sponsor across retries. Legacy sponsorship rotates by Blue.
+    seat = elapsed % 4 if continuations is None else (tb.uint(generation['generation']) - 1) % 4
+    bond = seats[seat]['index']
     plan, terms = plans[bond]
     row = plan['entries']
     require(len(row) == 1 and row[0]['packet'] == 'isolated-role-split-v4.packet'
@@ -474,6 +478,13 @@ def _inspect_split_joint(installed, generation, proposal, transaction, plans, se
     require(any(tb.digest(txid, 64)) and txid != installed['premineTxid']
             and roots == [dict(transactionId=txid, index=i) for i in range(len(roots))]
             and 0 < slot < len(roots) and source == roots[slot], 'not the scheduled shared input')
+    if continuations is not None:
+        from testnet12_tb1_continuous_audit import check_lane
+        grant = continuations[bond]
+        require(grant['genesis'] == installed['genesis'] and grant['payer'] == terms['payer']
+                and tb.uint(grant['not_before_daa']) <= virtual_daa < tb.uint(grant['expires_daa']),
+                'wrong joint continuation')
+        check_lane(b'TB1JRD02', slot, len(roots))
     matches = [r['utxoEntry'] for r in selected_rows if r['outpoint'] == source]
     require(len(matches) == 1, 'missing or duplicate shared input')
     coin, output = matches[0], transaction['outputs'][0]
@@ -483,7 +494,7 @@ def _inspect_split_joint(installed, generation, proposal, transaction, plans, se
             and output['value'] > 0 and 0 < fee <= min(tb.uint(plan['maximum_fee_sompi']),
                                                       tb.uint(terms['maximum_fee_per_action_sompi'])),
             'wrong shared input or change')
-    return dict(bond=bond, seat=elapsed % 4, source=source, feeSompi=fee, changeSompi=output['value'])
+    return dict(bond=bond, seat=seat, source=source, feeSompi=fee, changeSompi=output['value'])
 
 
 def successor_proposal(manifest, installed, generation, history):

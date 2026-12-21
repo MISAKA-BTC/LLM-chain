@@ -213,6 +213,22 @@ class PublicationTest(TestCase):
                           (tx, dict(payload='00')), (rows[-1]['utxoEntry'], dict(isCoinbase=True))]:
             with patch.dict(obj, args), self.assertRaises(ValueError):
                 check()
+        # A verified continuation fixes generation one's sponsor even
+        # when the legacy schedule would rotate to another seat.
+        grant = dict(genesis='11'*64, payer=plans[3][1]['payer'], not_before_daa=140, expires_daa=400)
+        def continued():
+            return inspect_first_split_joint(self.installed, self.generation, self.proposal,
+                                             tx, plans, rows, 627, 313, continuations={3: grant})
+        for wrong in (rows[-1], rows[-3]):
+            tx['inputs'][0]['previousOutpoint'] = wrong['outpoint']
+            with self.assertRaises(ValueError):
+                continued()
+        tx['inputs'][0]['previousOutpoint'] = rows[-2]['outpoint']
+        self.assertEqual(continued()['bond'], 3)
+        for change in (dict(expires_daa=313), dict(payer='ff'*64), dict(genesis='aa'*64)):
+            with patch.dict(grant, change), self.assertRaises(ValueError):
+                continued()
+        tx['inputs'][0]['previousOutpoint'] = rows[-1]['outpoint']
         rows.append(rows[-1])
         with self.assertRaises(ValueError):
             check()

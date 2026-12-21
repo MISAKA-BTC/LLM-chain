@@ -74,7 +74,43 @@ def _accepted(points, packets):
     require(not pending, 'unresolved deferred payments')
 
 
-def review(plan, generation, peers, coins, policies, points, packets, snapshots, joint):
+def _joint_point(joint):
+    if 'reports' in joint:
+        require(not any(k in joint for k in ('joint', 'selected', 'jointTxid')), 'ambiguous joint format')
+        return joint['reports'][0]
+    selected = joint['selected']
+    return dict(blue=selected['blue'], selected=selected['sink'], daa=selected['daa'],
+                transactionId=joint['jointTxid'], jointBlock=joint['joint']['block'])
+
+
+def _joint_observation(joint, installed, generation, proposal, peers, points, packets, snapshots, reports, purposes):
+    left = _joint_point(joint)
+    if 'reports' not in joint:
+        # RoundCapture retains a single common RPC result after checking all
+        # eight peers. Bind it to the accepting child, not to a synthetic pair.
+        blue = uint(left['blue'])
+        require(joint['genesis'] == installed['genesis'] and joint['peers'] == peers
+                and joint['importEpochs'] == [0]*fleet.NODES and points.get(blue) == joint['selected']
+                and blue-1 in packets and joint['selected']['parent'] == left['jointBlock']
+                and points[blue-1]['sink'] == left['jointBlock'], 'different retained joint observation')
+        publication.check_joint_body(packets[blue-1][0]['block'], joint['joint'], generation, proposal, left['transactionId'])
+        for purpose in ('EXEC', 'PANEL'):
+            for view in snapshots[purpose]['views'].values():
+                publication.check_retained_round(joint['joint'][purpose.lower()], view)
+        return left
+    left, right = joint['reports']
+    require(left == right and joint['peers'] == peers and left['matchingPeers'] == 4
+            and left['jointPreparationConfirmed'] is True and points[left['blue']]['sink'] == left['selected']
+            and points[left['blue']]['daa'] == left['daa']
+            and all(purposes.get(left['rounds'][p]['roundRef']) == p
+                    and all(left['rounds'][p][field] == reports[p][field]
+                            for field in ('purpose', 'readyCut', 'readyHolders', 'dealerQuorumMet', 'qualifiedDealers'))
+                    for p in ('EXEC', 'PANEL')),
+            'different joint observation')
+    return left
+
+
+def review(plan, generation, peers, coins, policies, points, packets, snapshots, joint, *, continuations=None):
     """Check the first split and its single-step Ready change payments.
 
     points maps consecutive Blue scores to retained Fleet points. packets
@@ -98,15 +134,7 @@ def review(plan, generation, peers, coins, policies, points, packets, snapshots,
         reports[purpose] = dict(report, carrierBlue=[])
         pairs[purpose] = set()
     require(len(purposes) == 3, 'ambiguous round references')
-    left, right = joint['reports']
-    require(left == right and joint['peers'] == peers and left['matchingPeers'] == 4
-            and left['jointPreparationConfirmed'] is True and points[left['blue']]['sink'] == left['selected']
-            and points[left['blue']]['daa'] == left['daa']
-            and all(purposes.get(left['rounds'][p]['roundRef']) == p
-                    and all(left['rounds'][p][field] == reports[p][field]
-                            for field in ('purpose', 'readyCut', 'readyHolders', 'dealerQuorumMet', 'qualifiedDealers'))
-                    for p in ('EXEC', 'PANEL')),
-            'different joint observation')
+    left = _joint_observation(joint, installed, generation, proposal, peers, points, packets, snapshots, reports, purposes)
     start = min(min(cuts[p]) for p in cuts)
     end = max(left['blue'], *(s['blue'] for s in snapshots.values()))
     require(packets and start < min(packets) <= max(packets) < end, 'payment outside observations')
@@ -129,7 +157,7 @@ def review(plan, generation, peers, coins, policies, points, packets, snapshots,
                     and left['blue'] >= blue+1, 'different joint payment')
             before = points[blue-1]
             info = publication.inspect_first_split_joint(installed, generation, proposal, tx, policies, coins,
-                                                         before['blue'], before['virtual'])
+                                                         before['blue'], before['virtual'], continuations=continuations)
             joint_seen = True
         else:
             require(row['tag'] == 'TB1RDY03', 'unexpected trial action')
@@ -172,6 +200,30 @@ def review(plan, generation, peers, coins, policies, points, packets, snapshots,
                 handoverVerified=False, consumerCertificatesVerified=False)
 
 
+def _continuations(session, plan, policies):
+    """Match the installed grants to the pre-run signature inspection."""
+    import testnet12_tb1_continuous_setup as setup
+    from testnet12_tb1_continuous_audit import authority_ids, mandate
+    verified = fleet.progress.document(session / 'verify' / 'verify.json')
+    require(verified['phase'] == 'verify' and verified['allSignaturesVerified'] is True
+            and verified['network'] == 'devnet-1' and verified['genesis'] == plan['installed']['genesis']
+            and verified['successors'] == plan['successors'] >= 6, 'wrong continuation inspection')
+    grants = {}
+    for i in range(fleet.NODES):
+        root = session / f'holder-{i}'
+        ids = verified['authorities'][str(i)]
+        raw = setup.read(root / setup.FILES[setup.CONTINUE], private=True)
+        require(setup.read(root / setup.PIN, private=True) == raw, 'changed continuation pin')
+        signed = fleet.progress.document(root / setup.FILES[setup.POLICY])
+        duty = fleet.progress.document(root / setup.FILES[setup.DUTY])['terms']
+        grant, parent, scope = mandate(dict(continuation=setup.decode(raw), parent=signed), verified['genesis'])
+        require(parent == policies[i][1] and all(ids[k] == v for k, v in authority_ids(duty, parent).items())
+                and scope == ids[setup.CONTINUE]+ids[setup.POLICY]+ids[setup.DUTY],
+                'different verified continuation')
+        grants[i] = grant
+    return grants
+
+
 def retained(run, panel, execution, role, joint):
     """Read only the selected parent path ending at the last observed Ready."""
     import testnet12_tb1_continuous_setup as setup
@@ -186,16 +238,19 @@ def retained(run, panel, execution, role, joint):
     for i in range(fleet.NODES):
         holder = session/f'holder-{i}'
         policies[i] = (read(holder/setup.FILES['common-fees']), read(holder/setup.FILES[setup.POLICY])['terms'])
+    pair = read(joint)
     snapshots = {}
     for name, file in [('PANEL', panel), ('EXEC', execution), ('ROLE', role)]:
         captured = read(file)
+        if 'reports' not in pair:
+            require(all(captured[k] == pair[k] for k in ('peers', 'genesis', 'importEpochs')),
+                    'different capture scope')
         snap = captured['panel'] if 'panel' in captured else captured['snapshot']
         committee = captured['committee']
         require(committee['currentGeneration'] == generation and committee['selectedTip'] == snap['selected'],
                 'different observed assignment or selection')
         snapshots[name] = snap
-    pair = read(joint)
-    joint_view = pair['reports'][0]
+    joint_view = _joint_point(pair)
     end = max([joint_view, *snapshots.values()], key=lambda row: uint(row['blue']))
     start = min(uint(row['vssAndFreezeBlue'][3]) for row in plan['proposal']['rounds'].values())
     require(start < end['blue'] <= uint(plan['proposal']['rounds']['ROLE']['vssAndFreezeBlue'][5]),
@@ -209,7 +264,15 @@ def retained(run, panel, execution, role, joint):
         points[n], block = p, p['parent']
         if n > start and uint(p['transactions']) > 1:
             packets[n] = (read(drive/f'body-{n}.json'), read(drive/f'receipts-{n}.json'))
-    result = review(plan, generation, peers, observed['coins'], policies, points, packets, snapshots, pair)
+    # The installed grant decides who may pay, independently of the
+    # snapshot encoding. A missing pin must not select the rotating rule.
+    import os
+    continued = any(os.path.lexists(session / f'holder-{i}' / name) for i in range(fleet.NODES)
+                    for name in (setup.PIN, setup.FILES[setup.CONTINUE]))
+    require(continued or 'reports' in pair, 'missing continuous assignment')
+    grants = _continuations(session, plan, policies) if continued else None
+    result = review(plan, generation, peers, observed['coins'], policies, points, packets, snapshots, pair,
+                    continuations=grants)
     tail = read(drive/f'view-{max(packets)+1}.json')
     require(tail['row'] == points[max(packets)+1] and all(
         [result[key+'ByBond'].get(i, 0) for i in range(fleet.NODES)] == tail[key] for key in ('fees','counts')),
