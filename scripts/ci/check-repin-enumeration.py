@@ -118,7 +118,6 @@ FROZEN = [
     "consensus/core/src/palw_step_refute.rs",
     "consensus/core/src/palw_v2.rs",
     "kaspad/src/palw_fp_seat.rs",
-    "kaspad/src/validator_service.rs",
     "misaka/apps/cli/src/key_roles.rs",
     "misaka/apps/cli/src/keys.rs",
     "misaka/apps/cli/src/main.rs",
