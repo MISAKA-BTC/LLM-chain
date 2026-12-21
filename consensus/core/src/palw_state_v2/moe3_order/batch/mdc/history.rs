@@ -87,6 +87,7 @@ impl Book {
         let trial = m.profile.mdc.ok_or(BAD)?;
         if !trial.rolling()
             || !m.profile.valid()
+            || m.profile.budget_with_history(m.profile.max_orders.into(), true).is_none()
             || trial.base_30_days != BASE_30_DAYS
             || m.digest()? != expected
             || m.parent == Hash64::default()
@@ -227,6 +228,13 @@ fn approved() -> Checked<Option<&'static Book>> {
     static BOOK: OnceLock<Option<Book>> = OnceLock::new();
     let Some((m, digest)) = APPROVED else { return Ok(None) };
     BOOK.get_or_init(|| Book::authenticate(*m, digest).ok()).as_ref().map(Some).ok_or(BAD)
+}
+pub(in crate::palw_state_v2::moe3_order::batch) fn migration(network: Hash64, profile: Profile) -> Checked<bool> {
+    let Some(book) = approved()?.filter(|b| b.network == network) else { return Ok(false) };
+    if profile != book.profile {
+        return Err(BAD);
+    }
+    Ok(true)
 }
 fn for_route(r: &PalwKernelRouteStateV1) -> Checked<Option<&'static Book>> {
     let approved = approved()?.filter(|b| b.network.as_bytes() == r.header.policy.network_domain);
