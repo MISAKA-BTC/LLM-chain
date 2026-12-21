@@ -351,3 +351,45 @@ class TrialFleet(TestCase):
         with self.assertRaisesRegex(ValueError, 'pending transaction'), self.fleet.empty_permit(*args):
             self.fail('must wait for normal batch processing')
         self.assertFalse(self.path.exists() or self.request.exists())
+
+
+class GenerationClock(TestCase):
+    def setUp(self):
+        self.next = dict(assignment='ab'*64, authority='ac'*64, certificateBlock='ad'*64, resultBlock='ae'*64,
+                         keysRegistered=4, serviceFromDaa=457, serviceUntilExclusive=773)
+        self.current = dict(roleDeadlineExclusiveDaa=457, assignment='13'*64, signingAuthorized=False,
+                            stage='WaitingForService', successor=self.next)
+
+    def check(self, selected, candidate):
+        point = dict(daa=selected, virtual=candidate, sink='ad'*64, blue=915)
+        view = dict(selectedTip=point['sink'], selectedTipBlueScore=point['blue'], nowDaa=selected,
+                    currentGeneration=self.current)
+        batch.check_generation_clock(point, view)
+
+    def test_certificate_remains_valid_at_transition_to_start_review(self):
+        self.check(456, 457)
+        self.current['stage'] = 'RecheckSuccessorStart'
+        self.check(457, 457)
+        self.check(457, 458)
+        with self.assertRaisesRegex(ValueError, 'premature'):
+            self.check(456, 457)
+        with self.assertRaisesRegex(ValueError, 'expired'):
+            self.check(772, 773)
+
+    def test_missed_deadline_cannot_be_extended_by_changing_the_candidate(self):
+        self.current.update(stage='AwaitingCertificate', successor=None)
+        self.check(455, 456)
+        with self.assertRaisesRegex(ValueError, 'uncertified'):
+            self.check(456, 457)
+        with self.assertRaisesRegex(ValueError, 'changed selected'):
+            self.check(457, 456)
+
+    def test_recheck_requires_certification_and_distinct_successor(self):
+        self.current['stage'] = 'RecheckSuccessorStart'
+        for bad in (dict(authority=None), dict(keysRegistered=3), dict(refusal='blocked'),
+                    dict(assignment=self.current['assignment']), dict(certificateBlock='00'*64)):
+            with patch.dict(self.next, bad), self.assertRaisesRegex(ValueError, 'incomplete'):
+                self.check(457, 458)
+        for phase in ('CertificateExpired', 'RoleExpired', 'ScheduleRefused', 'SuccessorExpired', 'Unknown'):
+            with patch.dict(self.current, stage=phase), self.assertRaisesRegex(ValueError, 'unavailable'):
+                self.check(457, 457)

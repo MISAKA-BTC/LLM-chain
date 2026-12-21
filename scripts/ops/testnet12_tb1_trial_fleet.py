@@ -27,6 +27,36 @@ class PendingPropagation(ValueError):
     """A checked leaf transaction has not arrived at the hub yet."""
 
 
+def check_generation_clock(point, committee):
+    """Allow a certified successor to start after the predecessor stops signing.
+
+    The selected clock chooses the RPC stage. The next candidate uses the
+    virtual DAA. Neither clock may reopen a missed certificate deadline.
+    This is a driver guard only. The node still verifies every carrier.
+    """
+    current = committee['currentGeneration']
+    phase = current['stage']
+    selected, candidate = point['daa'], point['virtual']
+    deadline = current['roleDeadlineExclusiveDaa']
+    require(committee['selectedTip'] == point['sink'] and committee['nowDaa'] == selected
+            and committee['selectedTipBlueScore'] == point['blue']
+            and uint(selected) and uint(candidate) and uint(deadline) and selected <= candidate
+            and current['signingAuthorized'] is False, 'changed selected TB1 clock')
+    if phase in ('AwaitingRoleFreeze', 'AwaitingRolePublication', 'AwaitingSuccessorKeys', 'AwaitingCertificate'):
+        require(candidate < deadline, 'uncertified ROLE deadline reached')
+        return
+    require(phase in ('WaitingForService', 'RecheckSuccessorStart'), 'unavailable TB1 successor')
+    successor = current['successor']
+    require(isinstance(successor, dict) and 'refusal' not in successor
+            and successor.get('keysRegistered') == 4
+            and all(digest64(successor.get(k)) for k in ('authority', 'assignment', 'certificateBlock', 'resultBlock'))
+            and successor['assignment'] != current['assignment'], 'incomplete successor certificate')
+    start, end = successor['serviceFromDaa'], successor['serviceUntilExclusive']
+    require(uint(start) and uint(end) and start < end and candidate < end, 'successor service expired')
+    if phase == 'RecheckSuccessorStart':
+        require(selected >= max(start, deadline), 'premature successor start review')
+
+
 def role_key_choice(before, rows):
     """Only a fully reviewed, ordered batch of 2–4 ROLE keys admits one-of selection."""
     if not 2 <= len(rows) <= 4 or not all(row['tag'] == 'TB1KEY02' for row in rows):
