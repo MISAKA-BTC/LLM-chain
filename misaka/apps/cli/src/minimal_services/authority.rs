@@ -58,6 +58,23 @@ enum Command {
         #[arg(long)] out:PathBuf,
         #[arg(long)] json:bool,
     },
+    /// Sign only this custodian's part of a prepared public Testnet12 v3 duty policy.
+    SignDutyPart {
+        #[arg(long)] prepared: PathBuf,
+        #[arg(long, value_enum)] role: DutyRole,
+        #[arg(long)] key_file: PathBuf,
+        /// New file containing the public key and signature for this role.
+        #[arg(long)] out: PathBuf,
+        #[arg(long)] json: bool,
+    },
+    /// Verify both public parts against the same prepared terms and save the ordinary duty policy.
+    CombineDutyParts {
+        #[arg(long)] prepared: PathBuf,
+        #[arg(long)] owner_part: PathBuf,
+        #[arg(long)] worker_part: PathBuf,
+        #[arg(long)] out: PathBuf,
+        #[arg(long)] json: bool,
+    },
     /// Verify a signed mandate or inspect an unsigned finite configuration.
     Inspect {
         #[arg(long,value_enum)] kind:Kind,
@@ -242,13 +259,20 @@ fn document_limit(kind:Kind)->usize {
 fn settings_context(params:Option<kaspa_hashes::Hash>,schedule:Option<kaspa_hashes::Hash>)->Result<Option<(kaspa_hashes::Hash,kaspa_hashes::Hash)>,CliError>{
     match(params,schedule){(None,None)=>Ok(None),(Some(p),Some(s))=>Ok(Some((p,s))),_=>Err(fail("supply both consensus context IDs"))}
 }
+fn check_key(identity: &Identity, key: &[u8; 2592]) -> Result<(), CliError> {
+    let matches = match identity {
+        Identity::Address(id) => kaspa_hashes::blake2b_512_address_payload(key) == *id,
+        Identity::Legacy(id) => kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(key) == *id,
+        Identity::Exact(expected) => key == expected,
+        Identity::Explicit => true,
+    };
+    if !matches { return Err(fail("explicit signer differs from the reviewed authority principal")); }
+    Ok(())
+}
 fn check_keys(d:&Draft,keys:&[[u8;2592]])->Result<(),CliError>{
     if keys.len()!=d.identities.len(){return Err(fail(format!("expected {} explicit keys in role order: {}",d.identities.len(),d.roles.join(", "))));}
     for (key,identity) in keys.iter().zip(&d.identities) {
-        let matches=match identity {Identity::Address(id)=>kaspa_hashes::blake2b_512_address_payload(key)==*id,
-            Identity::Legacy(id)=>kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(key)==*id,
-            Identity::Exact(expected)=>key==expected,Identity::Explicit=>true};
-        if !matches{return Err(fail("explicit signer differs from the reviewed authority principal"));}
+        check_key(identity, key)?;
     }Ok(())
 }
 fn public(path:&Path)->Result<[u8;2592],CliError>{
@@ -329,6 +353,96 @@ fn check_duty_context(ctx: &Ctx, kind: Kind, draft: &Draft) -> Result<(), CliErr
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DutyRole { Owner, Worker }
+
+impl DutyRole {
+    fn index(self) -> usize {
+        match self { Self::Owner => 0, Self::Worker => 1 }
+    }
+}
+
+// Only public material travels between custodians. A part cannot be loaded as
+// a signed duty policy or as a per-assignment KEY02 authorization.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DutyPart {
+    version: u16,
+    authority_id: Hash64,
+    role: DutyRole,
+    verification_key_hex: String,
+    signature_hex: String,
+}
+
+struct PublicDuty(Draft);
+
+impl PublicDuty {
+    fn prepared(p: Prepared) -> Result<Self, CliError> {
+        if p.version != 1 || p.kind != Kind::DutyKeys || p.source_offer_hex.is_some() || p.terms["version"] != 3 {
+            return Err(fail("separate signatures require a prepared public Testnet12 v3 duty policy"));
+        }
+        // Rebuild both identities and domains from the existing finite policy.
+        // A caller cannot supply a signing context or arbitrary message bytes.
+        let d = draft(Kind::DutyKeys, &p.terms, None, None)?;
+        if p.authority_id != d.id || p.canonical_body_hex != faster_hex::hex_string(&d.body) || p.terms != d.terms {
+            return Err(fail("prepared duty authority changed"));
+        }
+        Ok(Self(d))
+    }
+
+    fn read(ctx: &Ctx, path: &Path) -> Result<Self, CliError> {
+        let raw = crate::natural_target::read_bounded(path, 65536)?;
+        let duty = Self::prepared(serde_json::from_slice(&raw).map_err(fail)?)?;
+        check_duty_context(ctx, Kind::DutyKeys, &duty.0)?;
+        Ok(duty)
+    }
+
+    fn sign_part(&self, role: DutyRole, key: &ValidatorKey, out: &Path) -> Result<(), CliError> {
+        let d = &self.0;
+        let public: [u8; 2592] = key.public_key().try_into().map_err(fail)?;
+        check_key(&d.identities[role.index()], &public)?;
+        let domain = d.domains[role.index()];
+        // Claim the output before signing. An existing or interrupted file
+        // must be reconciled instead of overwriting it with another signature.
+        let mut file = create_output(out)?;
+        let signature = key.sign_with_context(&d.body, domain);
+        ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(public), &d.body, domain,
+            &MLDSA87Signature::new(signature)).map_err(|_| fail("invalid duty policy signature"))?;
+        let part = DutyPart {
+            version: 1, authority_id: d.id, role,
+            verification_key_hex: faster_hex::hex_string(&public),
+            signature_hex: faster_hex::hex_string(&signature),
+        };
+        serde_json::to_writer_pretty(&mut file, &part).map_err(fail)?;
+        file.sync_all().map_err(fail)?;
+        #[cfg(unix)]
+        std::fs::File::open(out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))
+            .and_then(|dir| dir.sync_all()).map_err(fail)?;
+        Ok(())
+    }
+
+    fn combine(&self, owner: &Path, worker: &Path) -> Result<Vec<u8>, CliError> {
+        let d = &self.0;
+        let mut keys = Vec::with_capacity(2);
+        let mut signatures = Vec::with_capacity(2);
+        for (role, path) in [(DutyRole::Owner, owner), (DutyRole::Worker, worker)] {
+            let raw = crate::natural_target::read_bounded(path, 32768)?;
+            let part: DutyPart = serde_json::from_slice(&raw).map_err(fail)?;
+            if part.version != 1 || part.role != role || part.authority_id != d.id {
+                return Err(fail("duty signature part has a different role or authority"));
+            }
+            keys.push(key_hex(&Value::String(part.verification_key_hex))?);
+            signatures.push(proof(&Value::String(part.signature_hex))?);
+        }
+        let raw = signed_bytes(Kind::DutyKeys, d, &keys, &signatures)?;
+        // Use the Holder's own complete verification before exposing any policy.
+        let signed: schema::duty_keys::SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw).map_err(fail)?;
+        signed.verify().map_err(fail)?;
+        Ok(raw)
+    }
+}
+
 pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
     match args.command {
         Command::ParallelJobs{jobs,sequence,daa,holder,pinned_block,json}=>{
@@ -382,6 +496,26 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             verify(&d,&public,&signatures)?;
             save_bytes(&out,&signed_bytes(p.kind,&d,&public,&signatures)?)?;show(ctx,json,p.kind,&d,&out,true);Ok(())
         },
+        Command::SignDutyPart { prepared, role, key_file, out, json } => {
+            let duty = PublicDuty::read(ctx, &prepared)?;
+            let key = misaka_palw_remote::tb1_exposure::common_keys::read_operator_seed(&key_file)
+                .map(ValidatorKey::from_seed).map_err(fail)?;
+            duty.sign_part(role, &key, &out)?;
+            let report = serde_json::json!({
+                "version": 1, "kind": "duty-key-part", "authorityId": duty.0.id, "role": role,
+                "path": out.display().to_string(), "partVerified": true, "signaturesVerified": false,
+                "nativeAdmissionConfirmed": false, "runtimeConfigurationInstalled": false
+            });
+            emit(ctx, json, report, |v| serde_json::to_string_pretty(v).unwrap_or_default());
+            Ok(())
+        }
+        Command::CombineDutyParts { prepared, owner_part, worker_part, out, json } => {
+            let duty = PublicDuty::read(ctx, &prepared)?;
+            let bytes = duty.combine(&owner_part, &worker_part)?;
+            save_bytes(&out, &bytes)?;
+            show(ctx, json, Kind::DutyKeys, &duty.0, &out, true);
+            Ok(())
+        }
         Command::Inspect{kind,input,public_key_file,consensus_params,consensus_schedule,json}=>{
             let raw=crate::natural_target::read_bounded(&input,document_limit(kind))?;
             if kind==Kind::JobTemplate {
@@ -467,9 +601,7 @@ mod tests {
         assert_ne!(settings_identity(Kind::ReviewWorkerSettings,&compact).unwrap(),prepared.id);
     }
 
-    #[test]
-    fn duty_key_policy_keeps_owner_worker_domains_and_finite_lineage() {
-        use schema::duty_keys::{DutyKeyPolicyTermsV1,SignedDutyKeyPolicyV1,DUTY_KEY_OWNER_DOMAIN,DUTY_KEY_WORKER_DOMAIN};
+    fn duty_fixture() -> (ValidatorKey, ValidatorKey, [[u8; 2592]; 2], Value) {
         let owner=ValidatorKey::from_seed([71;32]);
         let worker=ValidatorKey::from_seed([72;32]);
         let keys=[<[u8;2592]>::try_from(owner.public_key()).unwrap(),
@@ -488,6 +620,115 @@ mod tests {
             "maximum_retained_bytes":4194304,"maximum_role_exposure_sompi":1000,
             "maximum_service_until_daa":900,"maximum_evidence_until_daa":1000
         });
+        (owner, worker, keys, terms)
+    }
+
+    fn prepared_duty(terms: Value) -> Prepared {
+        let d = draft(Kind::DutyKeys, &terms, None, None).unwrap();
+        Prepared {
+            version: 1, kind: Kind::DutyKeys, terms, source_offer_hex: None,
+            canonical_body_hex: faster_hex::hex_string(&d.body), authority_id: d.id,
+        }
+    }
+
+    fn public_terms(mut terms: Value) -> Value {
+        terms["version"] = serde_json::json!(3);
+        terms["genesis"] = value(&kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash).unwrap();
+        terms["profile"] = value(&kaspa_consensus_core::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()).unwrap();
+        terms
+    }
+
+    #[test]
+    fn separate_duty_signing_requires_the_unmodified_public_v3_preparation() {
+        let (_, _, _, terms) = duty_fixture();
+        assert!(PublicDuty::prepared(prepared_duty(terms.clone())).is_err());
+        let terms = public_terms(terms);
+        let prepared = || prepared_duty(terms.clone());
+        let mut request = prepared();
+        request.kind = Kind::CycleLease;
+        assert!(PublicDuty::prepared(request).is_err());
+        let mut request = prepared();
+        request.source_offer_hex = Some(String::from("00"));
+        assert!(PublicDuty::prepared(request).is_err());
+        let mut request = prepared();
+        request.canonical_body_hex.push_str("00");
+        assert!(PublicDuty::prepared(request).is_err());
+        let mut request = prepared();
+        request.authority_id = Hash64::default();
+        assert!(PublicDuty::prepared(request).is_err());
+        let mut request = prepared();
+        request.terms["expires_daa"] = serde_json::json!(201);
+        assert!(PublicDuty::prepared(request).is_err());
+    }
+
+    #[test]
+    fn two_public_duty_parts_produce_the_existing_policy_and_reject_substitution() {
+        use schema::duty_keys::{SignedDutyKeyPolicyV1, DUTY_KEY_WORKER_DOMAIN};
+        let (owner, worker, keys, terms) = duty_fixture();
+        let mut terms = public_terms(terms);
+        let reviewed = serde_json::to_vec_pretty(&prepared_duty(terms.clone())).unwrap();
+        let duty = PublicDuty::prepared(serde_json::from_slice(&reviewed).unwrap()).unwrap();
+        let owner_host = tempfile::tempdir().unwrap();
+        let worker_host = tempfile::tempdir().unwrap();
+        let a = owner_host.path().join("owner.json");
+        let b = worker_host.path().join("worker.json");
+        assert!(duty.sign_part(DutyRole::Owner, &worker, &a).is_err());
+        assert!(!a.exists());
+        duty.sign_part(DutyRole::Owner, &owner, &a).unwrap();
+        let original = std::fs::read(&a).unwrap();
+        assert!(serde_json::from_slice::<SignedDutyKeyPolicyV1>(&original).is_err());
+        assert!(duty.sign_part(DutyRole::Owner, &owner, &a).is_err());
+        assert_eq!(std::fs::read(&a).unwrap(), original);
+        assert!(duty.combine(&a, &b).is_err());
+        duty.sign_part(DutyRole::Worker, &worker, &b).unwrap();
+        let raw = duty.combine(&a, &b).unwrap();
+        let signed: SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(signed.verify().unwrap(), keys);
+        assert_eq!(signed.terms.id().unwrap(), duty.0.id);
+        assert_eq!(borsh::to_vec(&signed.terms).unwrap(), duty.0.body);
+        assert!(duty.combine(&b, &a).is_err());
+        assert!(duty.combine(&a, &a).is_err());
+
+        terms["expires_daa"] = serde_json::json!(201);
+        let different = PublicDuty::prepared(prepared_duty(terms)).unwrap();
+        let other = worker_host.path().join("other.json");
+        different.sign_part(DutyRole::Worker, &worker, &other).unwrap();
+        assert!(duty.combine(&a, &other).is_err());
+        let mut substituted: DutyPart = serde_json::from_slice(&std::fs::read(&other).unwrap()).unwrap();
+        substituted.authority_id = duty.0.id;
+        std::fs::write(&other, serde_json::to_vec(&substituted).unwrap()).unwrap();
+        assert!(duty.combine(&a, &other).is_err());
+        let mut wrong_domain: DutyPart = serde_json::from_slice(&original).unwrap();
+        wrong_domain.signature_hex = faster_hex::hex_string(&owner.sign_with_context(&duty.0.body, DUTY_KEY_WORKER_DOMAIN));
+        std::fs::write(&other, serde_json::to_vec(&wrong_domain).unwrap()).unwrap();
+        assert!(duty.combine(&other, &b).is_err());
+    }
+
+    #[test]
+    fn separate_duty_cli_takes_one_local_key_and_combines_public_parts_only() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct TestCli {
+            #[command(flatten)]
+            args: AuthorityArgs,
+        }
+        let sign = ["authority", "sign-duty-part", "--prepared", "P", "--role", "owner", "--key-file", "K", "--out", "A"];
+        let parsed = TestCli::try_parse_from(sign).unwrap();
+        assert!(matches!(parsed.args.command, Command::SignDutyPart { role: DutyRole::Owner, .. }));
+        let mut worker = sign;
+        worker[5] = "worker";
+        assert!(matches!(TestCli::try_parse_from(worker).unwrap().args.command, Command::SignDutyPart { role: DutyRole::Worker, .. }));
+        assert!(TestCli::try_parse_from(sign.into_iter().chain(["--key-file", "K2"])).is_err());
+        let combine = ["authority", "combine-duty-parts", "--prepared", "P", "--owner-part", "A", "--worker-part", "B", "--out", "C"];
+        assert!(TestCli::try_parse_from(combine).is_ok());
+        assert!(TestCli::try_parse_from(combine.into_iter().chain(["--key-file", "K"])).is_err());
+    }
+
+    #[test]
+    fn duty_key_policy_keeps_owner_worker_domains_and_finite_lineage() {
+        use schema::duty_keys::{DutyKeyPolicyTermsV1,SignedDutyKeyPolicyV1,DUTY_KEY_OWNER_DOMAIN,DUTY_KEY_WORKER_DOMAIN};
+        let (owner, worker, keys, terms) = duty_fixture();
+        let id=|n|Hash64::from_u64_word(n);
         let d=draft(Kind::DutyKeys,&terms,None,None).unwrap();
         assert_eq!(d.roles,vec!["native Bond owner","operational worker"]);
         let signatures=[owner.sign_with_context(&d.body,DUTY_KEY_OWNER_DOMAIN),
