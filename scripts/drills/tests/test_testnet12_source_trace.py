@@ -37,13 +37,18 @@ class SourceTraceTest(unittest.TestCase):
         workers.mkdir(parents=True)
         self.sources = session/'producer-requests'
         self.sources.mkdir()
-        self.node = session/'node-0/node.log'
+        self.node = session/'node-1/node.log'
         self.node.parent.mkdir()
         self.stdout = workers/'worker-2.stdout'
         roster = [dict(command='mine-paid-series'), dict(command='follow-paid-claim', outputPacket='final-paid.json'),
                   dict(command='follow-paid-claim', outputPacket='award-paid.json')]
         binary = dict(path='/isolated/cli', sha256='a'*64)
-        manifest = dict(genesis=GENESIS, sourceCommit='a'*40, workerBinary=binary,
+        self.topology = self.runtime/'topology.json'
+        nodes = [dict(argv=['--palw-produce', f'--appdir={session}/node-{i+1}/db']) for i in range(8)]
+        self.topology.write_text(json.dumps(dict(node=nodes)))
+        (self.runtime/'active-topology.json').write_bytes(self.topology.read_bytes())
+        manifest = dict(topology=dict(path=str(self.topology), sha256=hashlib.sha256(self.topology.read_bytes()).hexdigest()),
+                        genesis=GENESIS, sourceCommit='a'*40, workerBinary=binary,
                         sourceProducer=0, sourceDirectory=str(self.sources), workers=roster)
         (workers/'manifest.json').write_text(json.dumps(manifest))
         self.start = workers/'worker-2-started.json'
@@ -76,7 +81,7 @@ class SourceTraceTest(unittest.TestCase):
         self.assertTrue(result['diagnosticOnly'])
         self.assertIsNone(result['settlement'])
         self.assertIsNone(result['selectedAward'])
-        self.assertEqual(result['inputs']['node-0/node.log'], hashlib.sha256(log.encode()).hexdigest())
+        self.assertEqual(result['inputs']['node-1/node.log'], hashlib.sha256(log.encode()).hexdigest())
         self.assertEqual(report(self.runtime), result)
 
     def test_old_three_parent_files_without_read_logs_do_not_imply_losses(self):
@@ -108,10 +113,33 @@ class SourceTraceTest(unittest.TestCase):
         row, = result['requests']
         self.assertEqual([event['phase'] for event in row['events']], ['read', 'zero_issuance'])
 
+    def test_log_follows_pinned_store_even_for_nonzero_producer(self):
+        manifest = self.runtime/'ordinary-workers/manifest.json'
+        manifest.write_text(json.dumps(dict(json.loads(manifest.read_bytes()), sourceProducer=1)))
+        self.install()
+        self.node.write_text(producer('network_lost', bucket=4))
+        path = self.runtime.parent/'node-2/node.log'
+        path.parent.mkdir()
+        path.write_text(producer('read'))
+        self.stdout.write_text(publication(outcome='source_request_allowance_exhausted')*2)
+        result = report(self.runtime)
+        self.assertEqual(result['allowanceExhaustion'], [dict(claim=CLAIM, reservation=RESERVATION,
+                                                              firstObservedDaa=1864, logRows=2)])
+        self.assertEqual([e['phase'] for e in result['requests'][0]['events']], ['read'])
+        self.assertNotIn('node-1/node.log', result['inputs'])
+
+    def test_topology_mismatch_rejected_before_log_read(self):
+        (self.runtime/'active-topology.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'active topology'):
+            report(self.runtime)
+        self.topology.write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'changed worker topology'):
+            report(self.runtime)
+
     def test_missing_files_and_incomplete_attempts_stay_unknown(self):
         self.stdout.write_text(publication())
         result = report(self.runtime)
-        self.assertEqual(result['missingInputs'], ['node-0/node.log'])
+        self.assertEqual(result['missingInputs'], ['node-1/node.log'])
         self.assertEqual(result['requests'][0]['events'], [])
         self.node.write_text(producer('read')+producer('funding_checked')+producer('network_check_error', bucket=1))
         counts = report(self.runtime)['requests'][0]['phaseCounts']
@@ -125,7 +153,7 @@ class SourceTraceTest(unittest.TestCase):
         manifest.write_text(json.dumps(dict(json.loads(manifest.read_bytes()), sourceProducer=4)))
         self.stdout.write_text(publication())
         self.node.write_text(producer('network_lost', bucket=1))
-        node = self.runtime.parent/'node-4/node.log'
+        node = self.runtime.parent/'node-5/node.log'
         node.parent.mkdir()
         node.write_text(producer('read'))
         result = report(self.runtime)

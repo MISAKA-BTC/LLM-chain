@@ -55,6 +55,27 @@ def report(runtime):
     genesis, commit = digest(launch['genesis']), digest(launch['sourceCommit'], 40)
     producer = number(launch['sourceProducer'])
     require(producer < 8, 'unexpected source producer')
+    # The producer is a zero-based topology index. The on-disk node names
+    # are assigned by the launcher and ordinarily start at node-1.
+    ref = launch['topology']
+    topo_path = Path(ref['path'])
+    require(topo_path.is_relative_to(runtime), 'topology outside this runtime')
+    topology = load(topo_path, 4 << 20)
+    require(inputs[str(topo_path.relative_to(session))] == digest(ref['sha256'], 64),
+            'changed worker topology')
+    nodes = rows(topology['node'], 8)
+    require(len(nodes) == 8 and load(runtime/'active-topology.json', 4 << 20) == topology,
+            'active topology differs from worker topology')
+    stores = []
+    for index, node in enumerate(nodes):
+        argv = rows(node['argv'], 1024)
+        apps = [Path(arg.split('=', 1)[1]) for arg in argv if arg.startswith('--appdir=')]
+        require(len(apps) == 1 and apps[0].parent.parent == session and apps[0].name == 'db'
+                and re.fullmatch(r'node-[0-9]+', apps[0].parent.name) and apps[0] not in stores,
+                'ambiguous or foreign node directory')
+        if index == producer:
+            require('--palw-produce' in argv, 'pinned source producer not enabled')
+        stores.append(apps[0])
     directory = Path(launch['sourceDirectory'])
     require(directory.is_relative_to(session) and directory.resolve() == directory,
             'source directory outside this session')
@@ -67,6 +88,8 @@ def report(runtime):
         require(index < 1024, 'too many source directory entries')
         if re.fullmatch(r'[0-9a-f]{128}\.json', path.name):
             installed.append(installed_request(path.stem, load(path, 4096), genesis))
+
+    exhausted = {}
 
     def publications():
         for i, worker in enumerate(rows(launch['workers'], 256)):
@@ -81,18 +104,25 @@ def report(runtime):
                     and start['executable'] == binary['path'] and start['binarySha256'] == digest(binary['sha256'], 64),
                     'source follower differs from launch')
             for line_number, line in enumerate(io.BytesIO(raw), 1):
-                if b'source_request_published' not in line or not line.lstrip().startswith(b'{'):
+                if b'source_request_' not in line or not line.lstrip().startswith(b'{'):
                     continue
                 require(len(line) <= 16 << 10, 'oversized publication')
                 event = json.loads(line, object_pairs_hook=distinct)
                 if event.get('outcome') == 'source_request_published':
                     yield i, line_number, event
+                elif event.get('outcome') == 'source_request_allowance_exhausted':
+                    key = (digest(event['claim']), digest(event['reservation']))
+                    daa = number(event['headerDaa'])
+                    row = exhausted.setdefault(key, dict(claim=key[0], reservation=key[1],
+                                                        firstObservedDaa=daa, logRows=0))
+                    require(len(exhausted) <= 256, 'too many exhausted reservations')
+                    row['logRows'] += 1
 
-    log = read(session/f'node-{producer}/node.log', 128 << 20, optional=True)
+    log = read(stores[producer].parent/'node.log', 128 << 20, optional=True)
     lines = (line.decode('utf-8', errors='replace') for line in io.BytesIO(log))
     result = trace_source_requests(publications(), lines, sorted(installed))
     return dict(result, genesis=genesis, sourceCommit=commit, sourceProducer=producer,
-                inputs=inputs, missingInputs=missing)
+                inputs=inputs, missingInputs=missing, allowanceExhaustion=list(exhausted.values()))
 
 
 if __name__ == '__main__':
