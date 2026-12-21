@@ -95,12 +95,22 @@ def opening_fees(estimate, jobs):
     fees = estimate["feesSompi"]
     cap = by_stage["recovery"]["feeCapSompi"]
     total = tb.uint(funding["totalFeeCapSompi"])
-    gen.require(fees["keyBindings"] == len(jobs) == 4
-                and all(fees["perKeyBinding"] <= tb.uint(job["feeCapSompi"]) for job in jobs)
-                and fees["recovery"]["threeSignatures"] <= cap and fees["total"]["threeSignatures"] <= total,
-                "initial quorum or binding exceeds the reference fee caps")
+    key_fee = tb.uint(fees["perKeyBinding"])
+    # unsigned_carrier requires positive change on each independent input.
+    # The sum of the five caps cannot make an underfunded seat spendable.
+    def fits(label):
+        recovery = tb.uint(fees["recovery"][label])
+        amount = tb.uint(fees["total"][label])
+        gen.require(recovery >= tb.CONTROL_FLOOR and amount == recovery + len(jobs)*key_fee,
+                    "inconsistent initial fee caps or totals")
+        return recovery <= cap and recovery < by_stage["recovery"]["amountSompi"] and amount <= total
+
+    gen.require(tb.uint(fees["keyBindings"]) == len(jobs) == 4 and key_fee >= tb.CONTROL_FLOOR
+                and all(key_fee <= tb.uint(job["feeCapSompi"])
+                        and key_fee < by_stage[f"bond-{job['bond']}"]["amountSompi"] for job in jobs)
+                and fits("threeSignatures"), "initial quorum or binding exceeds the reference fee caps or leaves no change")
     return dict(recoveryCapSompi=cap, totalCapSompi=total, referenceOnly=True,
-                fourSignaturesFit=fees["recovery"]["fourSignatures"] <= cap,
+                fourSignaturesFit=fits("fourSignatures"),
                 recurringFeeQuoteSompi=None, selectedSourcesVerified=False)
 
 

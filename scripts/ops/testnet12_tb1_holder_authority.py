@@ -37,7 +37,7 @@ def check_archives(pairs, total, live, payload, *, relative=False):
 
 def unsigned_settings(duty_id, fee_cap, pairs, total, live, payload):
     """Prepare a dedicated ordinary ROLE fee scope and finite archive limits, never sign them."""
-    require(tb.uint(fee_cap), "empty fee bound")
+    require(tb.uint(fee_cap) >= tb.CONTROL_FLOOR, "fee bound below the ordinary carrier floor")
     check_archives(pairs, total, live, payload, relative=True)
     return {"common-fees": dict(genesis=tb.GENESIS, maximum_fee_sompi=fee_cap, entries=[role_scope(duty_id)]),
             "managed-archives": dict(version=1, genesis=tb.GENESIS, maximum_total_claims=total,
@@ -152,13 +152,21 @@ def reconcile(cli, snapshot, documents, identity, bond, trial, daa):
     require(start <= trial["validFromDaa"] and end >= service_end,
             "payer and duty do not cover the proposed run")
     fee_cap = min(tb.uint(payer["maximum_fee_per_action_sompi"]), tb.uint(fees["maximum_fee_sompi"]))
-    require(fee_cap > 0, "empty operation fee cap")
+    reserve_limit = tb.uint(payer["maximum_reserved_input_sompi"])
+    # A selected successor uses the same fixed-width TB1KEY02 carrier as
+    # the opening. A larger UTXO cannot repair an insufficient signed cap.
+    key_fee = tb.uint(trial["initialFeeEstimate"]["feesSompi"]["perKeyBinding"])
+    require(tb.CONTROL_FLOOR <= key_fee <= fee_cap and reserve_limit > key_fee,
+            "ordinary fee or input limit cannot cover the KEY02 estimate with positive change")
+    require(tb.uint(daa) < tb.uint(trial["deadlineExclusiveDaa"]), "initial recovery admission already closed")
     return dict(reviewedSuccessors=6, serviceSpanDaa=span, serviceUntilExclusive=service_end, evidenceUntilExclusive=evidence_end,
                 admissionFrom=start, admissionUntilExclusive=end, bond=bond, authorizedSources=sources+named,
                 dutyAuthorityId=views["duty-keys"]["authorityId"], feePlanId=views["common-fees"]["authorityId"],
                 payerAuthorityId=views["operation-policy"]["authorityId"], payerPublicKeySha256=sha256(payer_key).hexdigest(),
                 policySourceCount=len(sources), namedFeeInputCount=len(named), selectedSourcesVerified=False,
-                maximumFeePerAction=fee_cap, recurringFeeQuoteSompi=None, archivePathsVerified=False,
+                maximumFeePerAction=fee_cap, maximumReservedInputSompi=reserve_limit,
+                minimumCarrierFeeSompi=tb.CONTROL_FLOOR, keyBindingEstimateSompi=key_fee,
+                recurringFeeQuoteSompi=None, archivePathsVerified=False,
                 archiveLivePayloadBytes=archive["maximum_live_claims"]*archive["maximum_payload_bytes_per_claim"],
                 signingAuthorized=False, paymentAuthorized=False, nativeAdmissionConfirmed=False, submitted=False)
 
@@ -191,7 +199,14 @@ def fleet(cli, inventory, expected, copies, identity, trial, daa, *, clients=Non
             groups.append((payer, sources))
     if clients is not None:
         from testnet12_tb1_selected_funding import observe
-        observed = observe(clients, expected, identity, groups)
+        observed = observe(clients, expected, identity, groups, authorities=receipts)
+        cp = observed["point"]
+        # --daa is the selected header clock. The Holder checks its mandate
+        # at the virtual DAA, which can advance without a change of sink.
+        require(cp["daa"] == tb.uint(daa) and observed["selectedSourcesVerified"] is True
+                and tb.uint(cp["virtualDaa"]) < trial["deadlineExclusiveDaa"]
+                and all(r["admissionFrom"] <= cp["virtualDaa"] < r["admissionUntilExclusive"] for r in receipts),
+                "selected or virtual DAA differs from the reviewed recovery window")
         report.update(selectedSourcesVerified=observed["selectedSourcesVerified"], selectedFunding=observed)
         for receipt in receipts:
             receipt["selectedSourcesVerified"] = True

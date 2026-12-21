@@ -16,10 +16,11 @@ class FeePeer(Reader):
         self.stake = False
         self.pending = set()
         self.batches = []
+        self.lock_daa = 34240
 
     def call(self, method, params=None):
         if method == "getPalwProducerFacts":
-            return dict(available=True, chainPoint=BLOCK, lockedBondOutpoints=self.locked)
+            return dict(available=True, chainPoint=BLOCK, daaScore=self.lock_daa, lockedBondOutpoints=self.locked)
         if method == "getStakeBond":
             return dict(available=self.stake)
         if method == "getPalwAcceptanceReads":
@@ -44,9 +45,9 @@ class HolderFunding(TestCase):
         self.peers = [FeePeer(i, payer, self.points) for i in range(4)]
         self.pins = [dict(peer.pin) for peer in self.peers]
 
-    def observe(self):
+    def observe(self, authorities=None):
         with patch.object(funding, "index", side_effect=lambda peer, *a: (peer.coins, peer.pending)):
-            return funding.observe(self.peers, self.pins, PROFILE, self.groups)
+            return funding.observe(self.peers, self.pins, PROFILE, self.groups, authorities=authorities)
 
     def test_four_rechecked_distinct_imports_and_bounded_batches(self):
         result = self.observe()
@@ -56,9 +57,32 @@ class HolderFunding(TestCase):
         self.assertIsNone(result["recurringFeeQuoteSompi"])
         self.assertTrue(all(p.batches == [64, 1] and p.reads == 2 for p in self.peers))
 
+    def test_each_seat_needs_its_own_affordable_ordinary_source(self):
+        authorities = [dict(bond=i, minimumCarrierFeeSompi=250_000, maximumFeePerAction=700_000,
+                            maximumReservedInputSompi=800_000, keyBindingEstimateSompi=652_062, policySourceCount=2, namedFeeInputCount=len(points)-2)
+                       for i, (_, points) in enumerate(self.groups)]
+        for peer in self.peers:
+            for coin in peer.coins.values():
+                coin["amount"] = 800_000
+        self.assertEqual([r["inputsAboveFeeFloorWithinLimit"] for r in self.observe(authorities)["startingFeeRoom"]],
+                         [2]*4)
+        # The same payer has ample other funds. Neither other seats nor
+        # named fee rows cover a shortfall on this particular ordinary lane.
+        a, b = self.groups[2][1][:2]
+        for peer in self.peers:
+            peer.coins[a]["amount"] = 250_000
+            peer.coins[b]["amount"] = 800_001
+        with self.assertRaisesRegex(ValueError, "positive change"):
+            self.observe(authorities)
+        for peer in self.peers:
+            peer.coins[a]["amount"] += 1
+        seat = self.observe(authorities)["startingFeeRoom"][2]
+        self.assertEqual(seat["inputsAboveFeeFloorWithinLimit"], 1)
+        self.assertEqual(seat["inputsAboveKeyEstimateWithinLimit"], 0)
+
     def test_conflicts_and_mismatch(self):
         bad = self.peers[-1]
-        for change in (dict(locked=self.points[:1]), dict(pending={self.points[1]}), dict(stake=True),
+        for change in (dict(lock_daa=34241), dict(locked=self.points[:1]), dict(pending={self.points[1]}), dict(stake=True),
                        dict(change=dict(present=False)), dict(change=dict(scriptHex="00")),
                        dict(change=dict(amount=1)), dict(change=dict(blockDaaScore=False)),
                        dict(change=dict(isCoinbase=True)), dict(change=dict(outpoint=self.points[1]))):
@@ -77,6 +101,16 @@ class HolderFunding(TestCase):
         self.pins[2]["importEpoch"] += 1
         with self.assertRaisesRegex(ValueError, "inventory"):
             self.observe()
+
+    def test_initial_five_input_lock_read_also_requires_the_pinned_virtual_daa(self):
+        import testnet12_tb1_initial_review as initial
+        peer = self.peers[0]
+        peer.lock_daa = 34241
+        with patch.object(initial, "sources", return_value=({"planBorshHex": ""}, {}, {"transactions": []}, {})), \
+                patch.object(initial, "read_view"), patch.object(initial, "inventory"), patch.object(initial, "candidate_summary"), \
+                self.assertRaisesRegex(ValueError, "lock read moved"):
+            initial.sample(peer, identity=PROFILE)
+        self.assertEqual(peer.batches, [])
 
     def test_changed_import_during_read(self):
         bad = self.peers[2]

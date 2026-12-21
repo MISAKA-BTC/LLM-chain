@@ -151,11 +151,21 @@ class InventoryTests(TestCase):
         payers = {b:f"{b+1:02x}"*64 for b in holder.TUNNEL_BONDS}
         copies = {b:{"operation-policy":holder.canonical({"terms":{"payer":payer}})} for b,payer in payers.items()}
         def inspected(cli, snapshot, documents, identity, bond, trial, daa):
-            return dict(bond=bond, authorizedSources=[payers[bond]+":0"], selectedSourcesVerified=False)
+            return dict(bond=bond, authorizedSources=[payers[bond]+":0"], selectedSourcesVerified=False,
+                        admissionFrom=1, admissionUntilExclusive=10)
+        point = dict(daa=1, virtualDaa=2)
+        trial = dict(roleTermsSha256="55"*32, deadlineExclusiveDaa=3)
+        def check():
+            return authority.fleet(None, self.inventory, self.expected, copies, self.profile,
+                                   trial, 1, clients=[object() for _ in range(4)])
         with patch.object(authority, "reconcile", side_effect=inspected), patch.object(
-                selected, "observe", return_value=dict(selectedSourcesVerified=True)) as observe:
-            report = authority.fleet(None, self.inventory, self.expected, copies, self.profile,
-                                     dict(roleTermsSha256="55"*32), 1, clients=[object() for _ in range(4)])
+                selected, "observe", return_value=dict(selectedSourcesVerified=True, point=point)) as observe:
+            report = check()
+            for changes in (dict(daa=2), dict(virtualDaa=3)):
+                with patch.dict(point, changes), self.assertRaisesRegex(ValueError, "reviewed recovery window"):
+                    check()
+            with patch.dict(trial, deadlineExclusiveDaa=20), patch.dict(point, virtualDaa=10), self.assertRaises(ValueError):
+                check()
         self.assertEqual(len(observe.call_args.args[3]), 4)
         for payer, points in observe.call_args.args[3]:
             self.assertEqual(points, [payer+":0"])
@@ -165,14 +175,16 @@ class InventoryTests(TestCase):
 
     def test_unsigned_and_bounded_archive(self):
         pairs = [dict(directory="claims", backup="backup")]
-        settings = authority.unsigned_settings("01"*64, 1000, pairs, 4, 2, 4096)
+        settings = authority.unsigned_settings("01"*64, 700_000, pairs, 4, 2, 4096)
         entry = settings["common-fees"]["entries"][0]
         self.assertEqual(entry, dict(packet=authority.TOKEN, assignment="01"*64, outpoint="ordinary-policy"))
         for path in ("claims", "claims/backup", "../base", "/claims"):
             with self.assertRaises(ValueError):
-                authority.unsigned_settings("01"*64, 1000, [dict(directory="claims", backup=path)], 4, 2, 4096)
+                authority.unsigned_settings("01"*64, 700_000, [dict(directory="claims", backup=path)], 4, 2, 4096)
         with self.assertRaises(ValueError):
-            authority.unsigned_settings("00"*64, 1000, pairs, 4, 2, 4096)
+            authority.unsigned_settings("00"*64, 700_000, pairs, 4, 2, 4096)
+        with self.assertRaisesRegex(ValueError, "floor"):
+            authority.unsigned_settings("01"*64, tb.CONTROL_FLOOR-1, pairs, 4, 2, 4096)
 
     def test_unsigned_fee_config_cannot_impersonate_duty(self):
         info = dict(version=1, kind="common-fees", signaturesVerified=False, authorityId="01"*64,
@@ -188,7 +200,8 @@ class InventoryTests(TestCase):
                       not_before_daa=100, expires_daa=2676)
         identity = dict(genesis=tb.GENESIS, params=domain["consensus_params"], schedule=domain["consensus_schedule"])
         trial = dict(status="UNADOPTED_CANDIDATE", signingAuthorized=False, submitted=False,
-                     dutyAssignment="24"*64, keyBoundAssignment="25"*64, validFromDaa=100,
+                     dutyAssignment="24"*64, keyBoundAssignment="25"*64, validFromDaa=100, deadlineExclusiveDaa=116,
+                     initialFeeEstimate=dict(feesSompi=dict(perKeyBinding=652_062)),
                      exposureSompi=1000, generationSevenServiceEnd=2676, generationSevenEvidenceEnd=2820,
                      roleTermsSha256="10"*32)
         material = authority.document((holder.PUBLIC/"bond-0.json").read_bytes())
@@ -197,8 +210,9 @@ class InventoryTests(TestCase):
                     maximum_successor_generations=6, maximum_bindings=6, maximum_role_exposure_sompi=1000,
                     maximum_service_until_daa=2676, maximum_evidence_until_daa=2820)
         payer = dict(domain, network=authority.network_domain(tb.GENESIS), gc2_profile=None, fast_final_profile=None,
-                     fee_plan="11"*64, authorized_sources=[tx], maximum_fee_per_action_sompi=2000)
-        entries = authority.unsigned_settings("12"*64, 1000, [dict(directory="a",backup="b")], 4, 2, 4096)
+                     fee_plan="11"*64, authorized_sources=[tx], maximum_fee_per_action_sompi=800_000,
+                     maximum_reserved_input_sompi=1_000_000)
+        entries = authority.unsigned_settings("12"*64, 700_000, [dict(directory="a",backup="b")], 4, 2, 4096)
         entries.update({"duty-keys": duty, "operation-policy": payer})
         source = dict(owner_key_hex="ab"*2592, worker_key_hex=material["signingKeyHex"])
         payer_source = dict(verification_key_hex="cd"*2592)
@@ -224,7 +238,7 @@ class InventoryTests(TestCase):
 
         with patch.object(holder.candidate.review, "sources", return_value=(manifest,roster,fees,owners)), \
                 patch.object(authority, "inspect", side_effect=inspect):
-            self.assertEqual(review()["maximumFeePerAction"], 1000)
+            self.assertEqual(review()["maximumFeePerAction"], 700_000)
             role = authority.role_scope("12"*64)
             for obj, field, value in [(owner, "ownerKeySha256", "99"*32), (owner, "bondTransactionId", "66"*64),
                                       (payer, "payer", "33"*64), (payer, "change_recipient", "31"*64),
@@ -234,6 +248,11 @@ class InventoryTests(TestCase):
                                       (entries["common-fees"], "entries", [role, dict(role, packet="isolated-role-split-v4.packet")]),
                                       (entries["common-fees"], "entries", [role, dict(role, packet="x", outpoint=fees["transactions"][0]["outpoint"])]),
                                       (payer, "expires_daa", 110), (payer,"fee_plan","00"*64),
+                                      (trial, "deadlineExclusiveDaa", 110),
+                                      (payer, "maximum_reserved_input_sompi", 652_062),
+                                      (payer, "maximum_fee_per_action_sompi", 652_061),
+                                      (payer, "maximum_fee_per_action_sompi", tb.CONTROL_FLOOR-1),
+                                      (entries["common-fees"], "maximum_fee_sompi", tb.CONTROL_FLOOR-1),
                                       (duty,"version",2), (duty,"maximum_bindings",5),
                                       (duty,"maximum_successor_generations",5),
                                       (duty,"maximum_service_until_daa",2675),

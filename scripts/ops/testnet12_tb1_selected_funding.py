@@ -14,7 +14,8 @@ from testnet12_registrant_observation import MATURITY_DAA, digest, index
 
 def _check_inputs(peer, cp, payers):
     locks = peer.call("getPalwProducerFacts", dict(classId="", bondTransactionId="", bondIndex=0, withBond=False))
-    require(locks["available"] is True and locks["chainPoint"] == cp["block"], "changed payer lock point")
+    require(locks["available"] is True and locks["chainPoint"] == cp["block"]
+            and same(locks["daaScore"], cp["virtualDaa"]), "changed payer lock point")
     locked = set(locks["lockedBondOutpoints"])
     rows = []
     for payer, points in sorted(payers.items()):
@@ -47,7 +48,28 @@ def _check_inputs(peer, cp, payers):
     return rows
 
 
-def observe(clients, expected, identity, groups):
+def _starting_room(rows, groups, authorities):
+    """A necessary condition for a fresh ordinary action, before a native packet quote."""
+    amounts = {key: amount for key, _, amount, _, _ in rows}
+    result = []
+    for (_, points), authority in zip(groups, authorities, strict=True):
+        # reconcile() appends named fee inputs after the ordinary policy
+        # sources. These dedicated inputs cannot fund a new v3 ROLE action.
+        count = authority["policySourceCount"]
+        floor = authority["minimumCarrierFeeSompi"]
+        limit = authority["maximumReservedInputSompi"]
+        require(0 < count <= len(points) and len(points) == count + authority["namedFeeInputCount"]
+                and 0 < floor <= authority["maximumFeePerAction"], "invalid Holder funding scope")
+        eligible = [amounts[key] for key in points[:count] if floor < amounts[key] <= limit]
+        require(eligible, "no ordinary Holder input covers the carrier floor and positive change within the reservation limit")
+        # Current inputs only. A future election needs a new native quote
+        # and selected change/journal reconciliation at that parent.
+        result.append(dict(bond=authority["bond"], inputsAboveFeeFloorWithinLimit=len(eligible),
+                           inputsAboveKeyEstimateWithinLimit=sum(v > authority["keyBindingEstimateSompi"] for v in eligible)))
+    return result
+
+
+def observe(clients, expected, identity, groups, *, authorities=None):
     """groups are (payer address payload, original outpoints) from the inspected policies."""
     require(len(clients) == len(expected) == len(groups) == 4 and len({p["peer"] for p in expected}) == 4,
             "need four distinct public Holder observations")
@@ -74,4 +96,5 @@ def observe(clients, expected, identity, groups):
     return dict(point=cp, virtualParents=parents, observations=4, outpoints=len(rows),
                 inputSha256=digest(rows), amountSompi=sum(row[2] for row in rows),
                 selectedSourcesVerified=True, journalReservationsVerified=False,
+                startingFeeRoom=None if authorities is None else _starting_room(rows, groups, authorities),
                 recurringFeeQuoteSompi=None, signingAuthorized=False, paymentAuthorized=False)
