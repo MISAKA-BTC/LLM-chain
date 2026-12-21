@@ -28,6 +28,7 @@ mod first_exec;
 mod admission;
 mod grant_book;
 mod grant_inventory;
+pub(crate) mod manual_job;
 mod follow_on;
 pub(crate) mod panel_archive;
 #[cfg(unix)]
