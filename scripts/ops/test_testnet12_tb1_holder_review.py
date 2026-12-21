@@ -150,3 +150,20 @@ class InventoryTests(TestCase):
                                       (payer,"authorized_sources",[tx,tx])]:
                 with patch.dict(obj, {field:value}), self.assertRaises(ValueError):
                     review()
+            # Recompute the exact span from the same ROLE terms the snapshot commits.
+            rule = "1a"*64
+            terms, raw = holder.candidate.role_terms(100, 316, rule)
+            trial.update(ruleId=rule, roleTermsSha256=holder.fingerprint(raw), serviceSpanDaa=316,
+                         blueStride=0, daaStride=316, exposureSompi=terms["exposure_sompi"],
+                         generationSevenServiceEnd=2312, generationSevenEvidenceEnd=2456)
+            files["initial-role-terms.borsh"] = trial["roleTermsSha256"]
+            duty.update(maximum_service_until_daa=2312, maximum_evidence_until_daa=2456,
+                        maximum_role_exposure_sompi=terms["exposure_sompi"], expires_daa=2312)
+            payer.update(expires_daa=2312)
+            self.assertEqual(review()["serviceUntilExclusive"], 2312)
+            for obj, field, value in [(trial, "ruleId", "2a"*64), (trial, "blueStride", 1),
+                                      (trial, "daaStride", 368), (trial, "serviceSpanDaa", 315),
+                                      (duty, "maximum_evidence_until_daa", 2455),
+                                      (payer, "maximum_fee_per_action_sompi", 0), (payer, "expires_daa", 2311)]:
+                with patch.dict(obj, {field:value}), self.assertRaises(ValueError):
+                    review()

@@ -146,7 +146,7 @@ def replay(rows, occupied, initial, service, rules, profile, width, *, calendar=
     return result
 
 
-def prepare_review(proposal, terms, rules, identity, *, indexed):
+def prepare_review(proposal, terms, rules, identity, *, indexed, opening=None):
     """Check the key-bound initial body and its committed successor without choosing a ROLE result.
 
     Returns public identifiers, sizes and required resources only. The conservative
@@ -178,7 +178,20 @@ def prepare_review(proposal, terms, rules, identity, *, indexed):
     tb.joint_ready_reservation(profile, loads)
     bound = body + b"".join(tb.digest(r["keyCommitment"], 64) for r in bindings)
     packet = tb.review_packet(bound, manifest, b"")
+    # The first receipt commits the absolute plan. Its ROLE policy separately
+    # binds the relative generation rule. Never hash an opening as either ID.
+    schedule = tb.hash_bytes("MISAKA/TB1/common-duty/first-schedule/v2", body[248:760])
+    require(schedule == body[824:888] and schedule.hex() != result["ruleId"], "wrong first schedule commitment")
+    span = terms["service_until_exclusive"] - terms["service_from_daa"]
+    if opening is not None:
+        result["derivedOpening"] = tb.review_generation_opening(proposal, terms, rules, *opening)
     return dict(result, initial=inspect(proposal), relativeSuccessor=inspect(relative),
+                initialScheduleId=schedule.hex(), serviceSpanDaa=span, blueStride=0, daaStride=span,
+                blueAfterResult=rules["blue_after_result"], daaAfterStart=rules["daa_after_start"],
+                maxShift=rules["max_shift"], nativeAdmissionConfirmed=False, paymentAuthorized=False,
+                initialFeeEstimate=dict(sompiPerComputeMass=tb.CONTROL_RATE, floorSompi=tb.CONTROL_FLOOR,
+                                        premiumDivisor=tb.CONTROL_PREMIUM_DIVISOR,
+                                        feesSompi=loads["initialCarrierPacking"]["feesSompi"]),
                 dutyAssignment=tb.hash_bytes(tb.COMMON_RECOVERY_CONTEXT, body).hex(),
                 keyBoundAssignment=tb.hash_bytes(tb.KEY_BOUND_RECOVERY_CONTEXT, bound).hex(),
                 reviewPacketSha256=sha256(packet).hexdigest(), reviewBytes=len(packet),
