@@ -95,7 +95,8 @@ class Selected:
                 if tid not in self.transactions:
                     continue  # coinbase or merged transaction, never evidence for a selected carrier
                 owner, tx = self.transactions[tid]
-                require(self.blue(owner) <= self.blue(accepting), 'acceptance precedes inclusion')
+                require(self.blocks[accepting]['verboseData']['selectedParentHash'] == owner,
+                        'carrier not accepted by its direct selected child')
                 for entry in tx['inputs']:
                     key = point(entry['previousOutpoint'])
                     require(key not in self.spent, 'accepted double spend')
@@ -112,11 +113,31 @@ class Selected:
     def daa(self, key):
         return self.header(key)['daaScore']
 
-    def carrier(self, tid, block=None):
+    def carrier(self, tid, block=None, *, through=None):
         need(tid in self.accepted and tid in self.transactions, 'missing selected body or acceptance')
+        if through is not None:
+            need(self.blue(self.accepted[tid]) <= self.blue(through), 'acceptance after observation')
         key, tx = self.transactions[tid]
         require(tx['subnetworkId'] == LIFECYCLE and (block is None or block == key), 'wrong lifecycle carrier')
         return key, bytes.fromhex(tx['payload'])
+
+
+def check_selected_ledger(view):
+    """Recheck the recorded RPC bodies and acceptance pages without relying on the capture process."""
+    import testnet12_selected_carrier as carrier
+    blocks, groups = view['blocks'], view['acceptedTransactionIds']
+    need(len(blocks) == len(groups)+1, 'incomplete selected acceptance history')
+    for i, block in enumerate(blocks):
+        header, meta, txs = block['header'], block['verboseData'], block['transactions']
+        require(txs and txs[0]['subnetworkId'] == '01'+'00'*19
+                and meta['transactionIds'] == [t['verboseData']['transactionId'] for t in txs]
+                and carrier.verify_body(block, header['hash'], meta['transactionIds'][0], txs[0]['verboseData']['hash']),
+                'different selected body')
+        if i:
+            group = groups[i-1]
+            require(group['acceptingBlockHash'] == header['hash']
+                    and carrier.chained(blocks[i-1]['header']['acceptedIdMerkleRoot'], group['acceptedTransactionIds'])
+                    == header['acceptedIdMerkleRoot'], 'different selected acceptance commitment')
 
 
 def check_votes(raw):
@@ -153,21 +174,64 @@ def check_batch(raw, round_ref):
     require(offset == len(raw), 'truncated release or trailing bytes')
 
 
-def publication(chain, proposal, observations, purpose, paid):
+def ready_payments(chain, proposal, ready, through, paid):
+    """Match the reported seats across all selected carriers, independent of block grouping."""
+    purpose = ready['purpose']
+    window = proposal['rounds'][purpose]
+    lower, upper = window['vssAndFreezeBlue'][3:5]
+    limit = window['releaseFromDaa']
+    if purpose != 'ROLE':
+        limit = min(limit, proposal['rounds']['EXEC']['releaseFromDaa'])
+    expected = {(dealer['dealer'], seat): dealer['vssEnd']
+                for dealer in ready['dealers'] for seat in dealer['readyHolders']}
+    prefix = (b'TB1RDY03' + struct.pack('>I', 64)).hex() + ready['roundRef']
+    seen = {}
+    for tid, (block, tx) in chain.transactions.items():
+        if tx['subnetworkId'] != LIFECYCLE or not tx['payload'].startswith(prefix) or tid not in chain.accepted:
+            continue
+        _, raw = chain.carrier(tid, through=through)
+        require(len(raw) == 212+4627 and any(raw[212:]) and lower < chain.blue(block) <= upper
+                and chain.daa(block) < limit, 'invalid Ready packet or original window')
+        pair = struct.unpack_from('>II', raw, 76)
+        require(pair in expected and pair not in seen and tid not in paid, 'unexpected or duplicate Ready payment')
+        end = expected[pair]
+        require(raw[84:148].hex() == end['transcriptRoot'] and raw[148:212].hex() == end['anchor'],
+                'different selected Ready transcript or anchor')
+        seen[pair] = tid
+    need(seen.keys() == expected.keys(), 'missing selected Ready payment')
+    paid.update(seen.values())
+    return {tid: proposal['seats'][seat]['index'] for (_, seat), tid in seen.items()}
+
+
+def role_freeze(chain, close, ready_cut, terms, release, through, paid):
+    candidates = [tid for tid in chain.blocks[close]['verboseData']['transactionIds'][1:]
+                  if chain.transactions[tid][1]['payload'].startswith(b'TB1CRF01'.hex())]
+    need(candidates, 'missing ROLE freeze')
+    require(len(candidates) == 1 and candidates[0] not in paid, 'ambiguous ROLE freeze')
+    tid = candidates[0]
+    _, raw = chain.carrier(tid, close, through=through)
+    require(raw == b'TB1CRF01'+bytes.fromhex(ready_cut)+terms and chain.daa(close) < release,
+            'wrong ROLE freeze cut, terms or deadline')
+    paid.add(tid)
+
+
+def publication(chain, proposal, observations, purpose, paid, role_terms):
     ready = [row['ready'][purpose] for row in observations]
     first = observations[0]
     generation = first['committee']['currentGeneration']
     selected = ready[0]['selectedTip']
     checked = pub._check_ready(ready[:4], generation, proposal, purpose, selected, chain.cuts)
-    require(checked['dealerQuorumMet'] and chain.blue(generation['startBlock']) <= chain.blue(selected)
+    require(checked['dealerQuorumMet'] and chain.blue(generation['startBlock']) <= chain.blue(ready[0]['readyCut']) <= chain.blue(selected)
             <= chain.blue(first['committee']['selectedTip']),
             'no selected Ready quorum')
+    tip = first['committee']['selectedTip']
+    payers = ready_payments(chain, proposal, ready[0], tip, paid)
     if purpose != 'ROLE':
         pub.check_retained_round(first['joint'][purpose.lower()], ready[0])
     txid, batch_id = (digest(first['publications'][purpose][k]) for k in ('reference', 'batch'))
     require(not {txid, batch_id} & paid and txid != batch_id, 'carrier reused')
-    ref_block, wire = chain.carrier(txid)
-    batch_block, batch = chain.carrier(batch_id)
+    ref_block, wire = chain.carrier(txid, through=tip)
+    batch_block, batch = chain.carrier(batch_id, through=tip)
     check_batch(batch, ready[0]['roundRef'])
     tag = {'EXEC': b'TB1CRT01', 'PANEL': b'TB1PCF01', 'ROLE': b'TB1CRA01'}[purpose]
     window = proposal['rounds'][purpose]
@@ -178,14 +242,25 @@ def publication(chain, proposal, observations, purpose, paid):
             and window['releaseFromDaa'] <= chain.daa(batch_block)
             and chain.daa(ref_block) < window['deadlineExclusiveDaa'], 'wrong release reference or original deadline')
     if purpose == 'ROLE':
+        role_freeze(chain, close, source, role_terms, window['releaseFromDaa'], batch_block, paid)
         require(generation['successor']['resultBlock'] == ref_block, 'different ROLE result')
     paid.update((txid, batch_id))
+    return payers
 
 
-def successor(chain, manifest, installed, current, previous, records, paid):
-    for record in records:
+def ordered_generation(chain, row):
+    records = row['records']
+    need(len(records) >= 6, 'missing successor keys, certificate or start')
+    require(len(records) == 6, 'ambiguous successor records')
+    # Seat order and inclusion order can differ. Only sort the four key
+    # records, by their actual selected positions, never the two controls.
+    return dict(row, records=sorted(records[:4], key=lambda r: chain.blue(r['selectedBlock'])) + records[4:])
+
+
+def successor(chain, manifest, installed, current, previous, records, paid, previous_tip, tip):
+    for i, record in enumerate(records):
         tid = digest(record['txid'])
-        block, payload = chain.carrier(tid, record['selectedBlock'])
+        block, payload = chain.carrier(tid, record['selectedBlock'], through=previous_tip if i < 5 else tip)
         require(tid not in paid and payload.hex() == record['payload'] and record['blue'] == chain.blue(block)
                 and record['daa'] == chain.daa(block), 'changed handover or duplicate payment')
         paid.add(tid)
@@ -229,6 +304,7 @@ def generations(manifest, installed, initial, observers):
         peers.add(peer)
         require(observer['ledger'] == view, 'different selected ledger on observer')
         need(len(observer['generations']) >= 6, 'missing generations 1 through 6')
+    check_selected_ledger(view)
     plan = manifest[PLAN_START:PLAN_START+PLAN_LEN]
     old_release, = struct.unpack_from('<Q', plan, 64+4*KEY_WIDTH+48)
     require(tb.hash_bytes('MISAKA/private/TB1/isolated-bootstrap/v1', plan).hex() == installed['predecessorPlan'],
@@ -241,6 +317,8 @@ def generations(manifest, installed, initial, observers):
     previous, assignments, authorities, paid, trace = None, set(), set(), set(), []
     for index in range(6):
         rows = [o['generations'][index] for o in observers]
+        if index:
+            rows = [ordered_generation(chain, entry) for entry in rows]
         row = rows[0]
         require(all(r == row for r in rows), 'different generation records')
         committee = row['committee']
@@ -265,9 +343,10 @@ def generations(manifest, installed, initial, observers):
         else:
             nxt = current.get('successor')
             need(nxt, 'first successor selection not observed')
-            role = bytes.fromhex(initial['suite']+rules['id']) + struct.pack(
-                '<4QI', nxt['serviceFromDaa'], nxt['serviceUntilExclusive'], nxt['evidenceUntilExclusive'],
-                initial['exposureSompi'], initial['maxCandidates'])
+        role = bytes.fromhex(initial['suite']+rules['id']) + struct.pack(
+            '<4QI', nxt['serviceFromDaa'], nxt['serviceUntilExclusive'], nxt['evidenceUntilExclusive'],
+            initial['exposureSompi'], initial['maxCandidates'])
+        if previous is None:
             require(initial['serviceUntilExclusive'] == nxt['serviceFromDaa']
                     and initial['rounds']['ROLE']['freezePolicy'] == tb.hash_bytes(
                         'MISAKA/TB1/common-role/terms/v1', role).hex(), 'wrong initial ROLE commitment')
@@ -277,7 +356,7 @@ def generations(manifest, installed, initial, observers):
             require(assignment == origin, 'different initial assignment')
             proposal = initial
         else:
-            proposal = successor(chain, manifest, installed, current, previous, row['records'], paid)
+            proposal = successor(chain, manifest, installed, current, previous, row['records'], paid, trace[-1]['tip'], tip)
         require(current['roleDeadlineExclusiveDaa'] == proposal['rounds']['ROLE']['deadlineExclusiveDaa'],
                 'changed ROLE deadline')
         if index == 5:
@@ -288,20 +367,20 @@ def generations(manifest, installed, initial, observers):
         require(sorted(proposal['seats'], key=lambda s:s['operator']) == expected, 'foreign seat')
         joint = row['joint']
         jid = digest(row['jointTxid'])
-        chain.carrier(jid, joint['block'])
+        chain.carrier(jid, joint['block'], through=tip)
         require(jid not in paid, 'joint payment reused')
         pub.check_joint_body(chain.blocks[joint['block']], joint, current, proposal, jid)
         paid.add(jid)
+        payers = {}
         for purpose in pub.PURPOSES:
-            if purpose != 'ROLE' or index < 5:
-                publication(chain, proposal, rows, purpose, paid)
+            payers.update(publication(chain, proposal, rows, purpose, paid, role))
         if previous:
             require(chain.blue(trace[-1]['tip']) < chain.blue(current['startBlock']), 'overlapping generations')
         keys = {} if not previous else {
             seats[bytes.fromhex(r['payload'])[268]]: r['txid'] for r in row['records'][:4]}
         result = previous['successor']['resultBlock'] if previous else current['startBlock']
         trace.append(dict(assignment=assignment, seats=seats, start=current['startBlock'], tip=tip,
-                          result=result, keys=keys, joint=jid))
+                          result=result, keys=keys, joint=jid, readyPayers=payers))
         if index == 5:
             # Preparation is visible only after a selected ROLE result and at least one actual key.
             next_duty = current.get('successor')
@@ -311,7 +390,6 @@ def generations(manifest, installed, initial, observers):
                     and (current['stage'] == 'WaitingForService') == ('authority' in next_duty)
                     and ('authority' in next_duty) == ('certificateBlock' in next_duty)
                     and 'refusal' not in next_duty, 'inconsistent seventh generation stage')
-            publication(chain, proposal, rows, 'ROLE', paid)
             key = digest(row['nextKeyTxid'])
             at, raw = chain.carrier(key)
             require(chain.daa(at) < min(current['roleDeadlineExclusiveDaa'], next_duty['serviceFromDaa'])
@@ -511,6 +589,7 @@ def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
     next_key, next_bond, next_assignment, result = trace[-1]['nextKey']
     allowed[next_assignment] = result
     key_actions = {t['keys'][bond]: t['assignment'] for t in trace if bond in t['keys']}
+    ready_actions = {tid: t['assignment'] for t in trace for tid, payer in t['readyPayers'].items() if payer == bond}
     if bond == next_bond:
         key_actions[next_key] = next_assignment
     records, used = [], set()
@@ -540,6 +619,8 @@ def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
                 - (terms['protected_input_sompi'] if ordinary else 0), 'protected capacity consumed')
         if tid in key_actions:
             require(key_actions.pop(tid) == r['assignment'], 'key paid by different assignment')
+        if tid in ready_actions:
+            require(ready_actions.pop(tid) == r['assignment'], 'Ready paid by different assignment')
         if tid in chain.accepted:
             block, payload = chain.carrier(tid)
             check_lane(payload, lane, len(roots))
@@ -566,6 +647,7 @@ def payments(chain, trace, holder, genesis, actions, sources, payments_by_id):
         records.append(r)
         payments_by_id[tid] = r
     need(not key_actions, 'missing automatic role key payment')
+    need(not ready_actions, 'missing Ready payment by the selected Holder')
     require(all(p not in chain.spent or p in used for p in coins), 'untracked spend')
     require(len(records) <= parent['maximum_actions'] and sum(r['fee'] for r in records) <= cap
             and sum(r['amount'] for r in records) <= parent['maximum_reserved_input_sompi']
