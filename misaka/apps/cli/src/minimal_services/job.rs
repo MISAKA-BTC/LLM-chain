@@ -41,6 +41,7 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     let observation=prepared(ctx,a.pinned_block,&bytes,&offer).await?;
     let nv=crate::wallet::connect(ctx).await?;
     let reward_public=reward_owner(&nv,&offer).await?;
+    #[cfg(not(unix))]
     let mut output=create_output(&a.out)?;
     let owner=key(&a.owner_key_file)?;let reward=key(&a.reward_key_file)?;let payer=key(&a.payer_key_file)?;
     if owner.public_key()!=offer.job.owner||reward.public_key()!=reward_public||payer.public_key()!=offer.original_fee.payer_key{
@@ -54,10 +55,24 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
         return Err(fail("Job candidate snapshot or reward owner changed before signing"))
     }
     let message=offer.message().map_err(fail)?;let domains=offer.signature_domains().map_err(fail)?;
-    let consent=[owner.sign_with_context(&message,domains[0]),reward.sign_with_context(&message,domains[1]),
-        payer.sign_with_context(&message,domains[2])];
-    let tx=payer.build_minimal_review_job_tx(&offer,[&consent[0],&consent[1],&consent[2]],&reward_public,point,&entry,fee).map_err(fail)?;
-    save(&mut output,&tx)?;
+    let sign = || -> Result<Transaction,CliError> {
+        let consent=[owner.sign_with_context(&message,domains[0]),reward.sign_with_context(&message,domains[1]),
+            payer.sign_with_context(&message,domains[2])];
+        payer.build_minimal_review_job_tx(&offer,[&consent[0],&consent[1],&consent[2]],&reward_public,point,&entry,fee).map_err(fail)
+    };
+    #[cfg(unix)]
+    let tx = crate::paid_submission::manual_job::sign_or_restore(
+        &a.out,nv.params.genesis.hash,offer.job.id(),offer.cycle_sequence,
+        [point,offer.original_fee.input,review.fee_input],
+        (offer.id(),a.pinned_block,offer.lease,point,&entry,fee,a.max_fee,reward_public.as_slice()),sign,
+    )?;
+    #[cfg(not(unix))]
+    let tx = { let tx=sign()?; save(&mut output,&tx)?; tx };
+    if tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+        || tx.payload.len() != unsigned_payload.len() || !tx.payload.starts_with(&message)
+    {
+        return Err(fail("saved Job carrier does not bind the prepared offer"));
+    }
     if a.submit&&(prepared(ctx,a.pinned_block,&bytes,&offer).await?!=observation||reward_owner(&nv,&offer).await?!=reward_public){
         return Err(fail("Job parent changed; saved transaction was not submitted"))
     }

@@ -6,6 +6,10 @@ use crate::CliError;
 use kaspa_consensus_core::{Hash64, tx::TransactionOutpoint};
 use std::path::Path;
 
+pub(super) fn root() -> Result<std::path::PathBuf, CliError> {
+    Ok(dirs::home_dir().ok_or_else(|| error("missing EXEC signer home"))?.join(".misaka-exec-grants-v1"))
+}
+
 pub(super) fn prepare(
     genesis: Hash64,
     journal: &Path,
@@ -15,11 +19,11 @@ pub(super) fn prepare(
     inputs: impl IntoIterator<Item = TransactionOutpoint>,
     resume: bool,
 ) -> Result<super::grant_book::Preparation, CliError> {
-    let root = dirs::home_dir().ok_or_else(|| error("missing EXEC signer home"))?.join(".misaka-exec-grants-v1");
+    let root = root()?;
     prepare_at(&root, genesis, journal, assignment, miner_slot, terms, inputs, resume)
 }
 
-fn prepare_at(
+pub(super) fn prepare_at(
     root: &Path,
     genesis: Hash64,
     journal: &Path,
