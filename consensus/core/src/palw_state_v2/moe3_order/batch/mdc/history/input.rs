@@ -95,11 +95,12 @@ impl PalwChainStateV2 {
         let point = self.last_point().ok_or(BAD)?;
         let r = route(self)?;
         check_pre_cut(r)?;
+        let parent_clock = self.selected_rate_clock_ms().map_err(|_| BAD)?;
         if r.header.policy.network_domain != network.as_bytes()
             || point.block != parent
             || point.daa_score >= profile.activation_daa
             || self.state_root() != parent_root
-            || self.selected_rate_clock_ms().map_err(|_| BAD)?.is_some_and(|ms| ms > opening.cut_ms)
+            || parent_clock.is_some_and(|ms| ms > opening.cut_ms)
         {
             return Err(DeltaMismatch("MDC replay differs from selected parent or clock"));
         }
@@ -110,7 +111,9 @@ impl PalwChainStateV2 {
         let mut rows = Vec::new();
         for row in sources {
             if let PriorStatus::Issued { at_ms } = row.status {
-                if row.reserved_ms > at_ms || at_ms > opening.cut_ms {
+                // Retired identities lose both timestamps in the manifest.
+                // Check the selected upper bound before discarding them.
+                if row.reserved_ms > at_ms || at_ms > parent_clock.unwrap_or(opening.cut_ms) {
                     return Err(BAD);
                 }
                 if opening.cut_ms - at_ms >= WINDOW {

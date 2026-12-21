@@ -600,3 +600,62 @@ fn mdc24_import_cannot_retire_debt_ahead_of_selected_carrier() {
         assert_eq!(b.state.state_root(), after);
     });
 }
+
+#[test]
+fn mdc24_cut_excludes_activity_after_selected_parent_even_if_totals_agree() {
+    use crate::palw_state_v2::exec_carrier::CURSOR;
+    let cut = WINDOW + 100;
+    run(false, |b| {
+        b.state.last_point = Some(PalwBlockContextV2 { block: h(2), daa_score: 7, blue_score: 8, subsidy: 0 });
+        let mut at = |clock: u64| {
+            let cursor = (2u8, h(2), 0u64, clock, true);
+            b.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&cursor)).unwrap();
+            assert_eq!(b.state.selected_rate_clock_ms().unwrap(), Some(clock));
+            let root = b.state.state_root();
+            let audit = |issued: u64, reserved: u64, old: bool| {
+                let opening = Opening {
+                    cut_ms: cut,
+                    covered_from_ms: 100,
+                    issued_before_window: if old { 7 } else { 0 },
+                    issued_total: 7,
+                    reserved_window: if old { 0 } else { 9 },
+                    outstanding: if old { 0 } else { 9 },
+                    sources: if old { 0 } else { 2 },
+                };
+                let mut sources =
+                    vec![PriorSource { source: src(1), amount: 7, reserved_ms: 1, status: PriorStatus::Issued { at_ms: issued } }];
+                if !old {
+                    sources.push(PriorSource {
+                        source: src(2),
+                        amount: 9,
+                        reserved_ms: reserved,
+                        status: PriorStatus::Pending { deadline_ms: cut + 1 },
+                    });
+                }
+                b.state.mdc24_migration_digest(MigrationReplay {
+                    network: h(1),
+                    parent: h(2),
+                    parent_root: root,
+                    profile: profile(),
+                    opening,
+                    sources,
+                })
+            };
+            if clock == 99 {
+                assert!(audit(99, 0, true).is_ok());
+                assert!(audit(100, 0, true).is_err()); // still outside the window
+            } else {
+                let issued = clock.min(cut);
+                assert_eq!(audit(issued, issued, false).is_ok(), clock <= cut);
+                if clock < cut {
+                    assert!(audit(clock + 1, clock, false).is_err());
+                    assert!(audit(clock, clock + 1, false).is_err());
+                }
+            }
+            assert_eq!(b.state.state_root(), root);
+        };
+        for clock in [99, cut - 1, cut, cut + 1] {
+            at(clock);
+        }
+    });
+}

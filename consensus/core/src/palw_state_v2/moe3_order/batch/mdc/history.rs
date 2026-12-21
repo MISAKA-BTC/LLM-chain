@@ -74,6 +74,8 @@ struct Book {
     digest: Hash64,
     trial: Trial,
     opening: Opening,
+    // Derived once from retained rows, never serialized as a new pin.
+    last_prior_event_ms: u64,
     prior: BTreeMap<Hash64, PriorSource>,
     deadlines: debt::Deadlines,
     prior_issues: BTreeMap<Hash64, (Source, u64)>,
@@ -106,6 +108,7 @@ impl Book {
             digest: expected,
             trial,
             opening: m.opening,
+            last_prior_event_ms: 0,
             prior: BTreeMap::new(),
             deadlines: debt::Deadlines::default(),
             prior_issues: BTreeMap::new(),
@@ -132,9 +135,11 @@ impl Book {
             return Err(BAD);
         }
         for &r in m.rows {
+            book.last_prior_event_ms = book.last_prior_event_ms.max(r.reserved_ms);
             book.reserved.insert(m.opening.cut_ms, r.reserved_ms, r.amount)?;
             match r.status {
                 PriorStatus::Issued { at_ms } => {
+                    book.last_prior_event_ms = book.last_prior_event_ms.max(at_ms);
                     book.issued.insert(m.opening.cut_ms, at_ms, r.amount)?;
                     book.prior_issues.insert(r.source.id, (r.source, r.amount));
                 }
@@ -204,6 +209,14 @@ impl Book {
     // recovered from a single state and still require selected replay.
     fn check_native_parent(&self, parent: &PalwChainStateV2) -> Checked<()> {
         let r = route(parent)?;
+        // The cut is the first new carrier. No predecessor may reserve or
+        // issue in the gap between it and the last selected old carrier.
+        // Pending deadlines may be later. Equal timestamps are legitimate.
+        if let Some(at) = parent.selected_rate_clock_ms().map_err(|_| BAD)? {
+            if !(self.last_prior_event_ms..=self.opening.cut_ms).contains(&at) {
+                return Err(BAD);
+            }
+        }
         for (key, raw) in rows(r, b"MOE3r") {
             let claim = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);
             let receipt: AwardReceipt = borsh::from_slice(raw).map_err(|_| BAD)?;
