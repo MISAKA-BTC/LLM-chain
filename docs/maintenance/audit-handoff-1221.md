@@ -34,3 +34,25 @@ CARGO_NET_OFFLINE=true python3 -B scripts/ops/testnet12_release_features.py
 1. 監査枝と統合先の差分を照合し、親側の進行中ジョブ・固定checkoutを保持する。次の一括回帰に [役務試験名](audit-authority-1221.md) と [旧契約互換試験](audit-legacy-1221.md) を含める。開発依存と通常配布依存の分離は `python3 -B scripts/ops/testnet12_release_features.py` で確認する。
 2. 新規の旧Validator操作を受け付けず、旧担保の表示、解除、稼働中サービス停止と同期後の画面遷移を維持する。旧APIを呼ぶ導入済み画面は更新が必要。
 3. [固定値の未分類458件](audit-repin-1221.md)、[署名移行](audit-sig-profile-1221.md)、MDCの旧債務・発行履歴、Court複数立証者、既存契約の再編・IBD、公開TB1から同一有償Claimの4台Finalまでの実証を別途判定する。監査の局所合格を公開合格に加算しない。
+
+## 第2回監査　発行と原資の復元
+
+担当2〜6の提出後も以下の不足を確認した。これらは親担当がビルドしている `96187d0c01` 以後の別差分。
+
+| 経路 | 判定と検査 |
+|---|---|
+| MDCの発行と復元 | `9f4af2e26c`。従来の観測検査で基礎枠138,888,888,889、総発行1、追加消費1、残枠0の記録を受け入れることを再現。基礎枠を先に消費し、同じ発行額を追加分に使えない条件を照合する。時刻と既に30日窓から外れた発行累計の逆行も拒否する。Rustでは現在分・過去分それぞれの原資、同一周期での古い世代からの消費を復元時に検査する。 |
+| MDCの旧債務 | `dbdd5208f7`。MOE2で決済済みのClaim、Work、予約、試行がMOE3でも消費されていれば、移行と復元で拒否する。新規の認可や発行枠を付与しない。 |
+| 複数Jobの原資 | [有限Minerの監査](audit-reservations-1221.md) `a8a9dae842`。PANELの支払承認ファイルをパスだけで再解決する経路を修正した。同一シリーズ内で手数料と別JobのPANEL担保を共用しない。別端末間の実証は残る。 |
+| Courtの担保と支払履歴 | [Court復元検査](audit-reward-1221.md) `9f21cdbe7e`。旧49%・新40%ともに同じ担保ロットの同じ消費前連番を複数回使う履歴、保留・旧キュー・新債務の重複を拒否する。支払後に旧キューの負債記録だけが保管期間中残る場合を区別した。 |
+
+`6ef6ebb30e` の市場検査60件合格。旧56件を含む。うち1件は3種類のBurnと各22,322時点で、基礎・追加予算の消費、失効、30日境界を時刻付き支払履歴と照合した。混合窓45,375時点、分割回収32,768組、旧債務索引558時点も再確認した。どちらもPythonの検査である。
+
+```sh
+PYTHONPATH=scripts/ops:scripts/drills:scripts/drills/tests python3 -B -m unittest discover -s scripts/drills/tests -p 'test_auction*.py'
+python3 -B scripts/sim/palw-mdc24-mixed-check.py
+```
+
+統合担当のRust回帰に `mdc24_checkpoint_` 2件、`mdc24_moe2_settlement_excludes_moe3_owners_at_cut_and_on_debt_replay`、`two_months_of_slices_match_full_history_after_every_reopen`、`paid_submission::miner_series::panel_funding::tests` 4件を含める。通常の発行枠と預託済み支払いの区別、承認済みの移行資料、旧発行表からの移行、合流時のUTXO規則は [担当5記録](testnet12-goal5-1221.md) の未決事項を維持する。
+
+第2回の統合点は `ac067defb4`。Court の回帰4件は[試験名と期待結果](audit-reward-1221.md#検査)を参照。追加差分を含むRust型検査、回帰、実台帳復元、メモリ実測は未実施。親担当の候補 `96187d0c01` への追加分で、公開網の操作は行っていない。
