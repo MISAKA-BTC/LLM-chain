@@ -80,7 +80,7 @@ impl Testnet12Fence {
             // The predecessor parameters already commit to the effective
             // post-Final policy. Do not commit the legacy escrow as its price.
             return keyed64(
-                b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v2",
+                b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v3",
                 &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES)), b"post-final/max_reward_sompi"],
             );
         }
@@ -306,13 +306,15 @@ mod tests {
         assert_eq!(serde_json::from_value::<Testnet12Fence>(json).unwrap(), old);
         let f = exec_fence(&p, FROM);
         let pin = f.exec_history.unwrap();
-        // The first draft neither retained partial opening order nor
-        // counted every preparing listing. It must not share a Fence ID.
-        let draft = keyed64(
-            b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v1",
+        // Neither earlier draft preserved the order of ordinary partial
+        // reservations against transferred proposal funds across a roll.
+        let candidate = |domain: &[u8]| keyed64(
+            domain,
             &[&enc(&f), &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES)), b"post-final/max_reward_sompi"],
         );
-        assert_ne!(f.id(), draft);
+        assert_eq!(f.id(), candidate(b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v3"));
+        assert_ne!(f.id(), candidate(b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v2"));
+        assert_ne!(f.id(), candidate(b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v1"));
         assert!(f.exec_v4() && f.valid_activation() && f.valid_history(100));
         assert_eq!(enc(&f), [legacy(f), enc(&pin)].concat());
         assert_eq!(enc(&f).len(), enc(&old).len() + 137);
