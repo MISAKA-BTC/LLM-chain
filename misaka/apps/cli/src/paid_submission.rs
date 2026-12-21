@@ -26,6 +26,8 @@ pub(crate) mod miner_series;
 mod ordinary_capacity;
 mod first_exec;
 mod admission;
+mod grant_book;
+mod grant_inventory;
 mod follow_on;
 pub(crate) mod panel_archive;
 #[cfg(unix)]
@@ -2395,7 +2397,13 @@ async fn mine_authorized_assignment(
                         }
                     }
                 }
+                let fees = follow_on::authorized_fees(&intent, &miner, signers.as_deref()).map_err(|e| e.msg)?;
+                let inputs = fees.into_iter().map(|(_, fee)| fee.point)
+                    .chain(miner.public_funding()?.replies.into_iter().flatten());
+                let prepared = grant_inventory::prepare(node.params.genesis.hash, journal, assignment, Some(intent.slot()),
+                    (&pin, report), inputs, reserved_parent.is_some()).map_err(|e| e.msg)?;
                 let (stage, saved) = miner_signing::Registration::reserve(journal, &pin, report).map_err(|e| e.msg)?;
+                prepared.commit()?;
                 reserved = Some(stage);
                 Ok(saved)
             }) {
