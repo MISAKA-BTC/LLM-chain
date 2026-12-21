@@ -312,6 +312,11 @@ impl PqFenceV1 {
             prior.palw_public_gc2.map(|v| v.manifest().activation_daa),
             prior.palw_public_gc2.and_then(|v| v.public_minimal_activation()).map(|v| v.activation_daa),
             prior.palw_common_role_release_v2.map(|v| v.activation_daa),
+            prior.palw_tb1_generation.map(|v| v.activation_daa),
+            prior.palw_first_lead_t12.map(|v| v.activation_daa),
+            prior.palw_t12_model_authority.map(|v| v.activation_daa),
+            prior.palw_batch_auction.map(|v| v.activation_daa),
+            prior.palw_moe3_burn_only.filter(|f| *f != super::ForkActivation::never()).map(|f| f.daa_score()),
         ];
         if at == u64::MAX
             || a.daa_score >= at
@@ -883,6 +888,34 @@ mod tests {
         prior.install_mad2_first_activation(first).unwrap();
         let (mut stage, prior, mut next) = fixture_after(prior, &[[1; 64], [2; 64], [3; 64], [4; 64]]);
         stage.parent.anchor.daa_score = first.activation_daa - 1;
+        next.t12_pq_rules = Some(stage.rules_pin().unwrap());
+        stage.next_params = next.consensus_params_id();
+        assert!(matches!(
+            stage.check(&prior, &next, stage.id().unwrap()),
+            Err("invalid or overlapping T12 PQ boundary")
+        ));
+    }
+
+    #[test]
+    fn pq_inventory_must_be_captured_after_the_model_authority_cut() {
+        use crate::palw_tb1::mad2_profile::t12::Fence;
+        let (mut prior, first) = crate::palw_tb1::mad2_first::fixture();
+        prior.install_mad2_first_activation(first).unwrap();
+        let roster: &[[u8; 64]] = &[[1; 64], [2; 64], [3; 64], [4; 64]];
+        let (stage, _, _) = fixture_after(prior.clone(), roster);
+        let authority = Fence {
+            genesis: prior.genesis.hash,
+            activation_daa: stage.parent.anchor.daa_score,
+            prior_params: prior.consensus_params_id(),
+            prior_schedule: prior.consensus_schedule_id(),
+        };
+        assert!(authority.valid(&prior));
+        prior.palw_t12_model_authority = Some(authority);
+
+        let (mut stage, prior, mut next) = fixture_after(prior, roster);
+        assert!(stage.check(&prior, &next, stage.id().unwrap()).is_ok());
+
+        stage.parent.anchor.daa_score = authority.activation_daa - 1;
         next.t12_pq_rules = Some(stage.rules_pin().unwrap());
         stage.next_params = next.consensus_params_id();
         assert!(matches!(
