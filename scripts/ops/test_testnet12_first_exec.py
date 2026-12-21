@@ -45,8 +45,8 @@ class FirstExec(TestCase):
         self.cp = dict(block=BLOCK, daa=34240, virtualDaa=34240, nowDaa=34241)
         self.grant = dict(model=MODEL, status="reserved", rewardSompi=EXEC_PRICE, fundedSompi=EXEC_PRICE,
                           expiresExclusiveEpoch=23, budgetReady=True, requiresSignedQuoteAndServiceChecks=True)
-        self.pool = dict(epoch=22, standbySompi=0, deductedSompi=0, ordinaryAccruedSompi=100,
-                         count=1, truncated=False, models=[self.grant])
+        self.pool = dict(epoch=22, standbySompi=0, deductedSompi=0, refundedSompi=0, ordinaryAccruedSompi=100,
+                         count=1, truncated=False, models=[self.grant], planned=[])
         self.view = dict(kind="palwModelAllocation", version=1, engine=True, allocationRollPending=False,
                          tipBlock=BLOCK, nowDaa=34241, blockUnitsPerBlock=UNIT,
                          fence=dict(status="active", fromDaa=18400, allocationFromDaa=18400, allocationEpoch=22),
@@ -148,6 +148,42 @@ class FirstExec(TestCase):
         self.assertRaises(ValueError, self.check)
         self.grant["budgetReady"] = False
         self.assertEqual(self.check()["mode"], "rollPending")
+
+    def test_planned_funds_never_become_a_usable_first_exec(self):
+        self.model.update(authorized=False, miningAuthorized=False, marketExists=False, effectiveAdmissionYes=None)
+        plan = dict(model=MODEL, anchor="aa"*64, deadlineExclusiveDaa=34242, fundedSompi=EXEC_PRICE)
+        self.pool.update(planned=[plan], models=[], count=0)
+        room = self.check()
+        funds = exec_reward_room(PROFILE, room, self.view, class_id=MODEL, expected_profile=PROFILE)
+        self.assertEqual(funds["firstExecPlan"], plan)
+        self.assertIsNone(room["firstExec"])
+        self.assertEqual(room["ordinaryAccruedSompi"], 100)
+        self.assertEqual(funds["status"], "firstExecPlanned")
+        self.assertFalse(funds["firstExecBudgetReady"] or funds["selectedExecRewardFits"])
+        with patch.dict(self.model, marketExists=True), self.assertRaises(ValueError):
+            self.check()
+
+    def test_invalid_plans_and_gross_carve_are_rejected(self):
+        plans = [dict(model=f"{i:02x}"*64, anchor=f"{i+20:02x}"*64, deadlineExclusiveDaa=34990, fundedSompi=0)
+                 for i in range(1, 9)]
+        with patch.dict(self.pool, planned=plans[:7]):
+            self.assertTrue(self.check()["firstExec"]["budgetReady"])
+        first, second = plans[:2]
+        invalid = [None, {}, plans, [second, first], [first, first], [first, dict(second, anchor=first["anchor"])],
+                   [dict(first, model=MODEL)], [dict(first, incomplete=True)], [{}]]
+        invalid += [[dict(first, **change)] for change in (
+            dict(anchor="AB"*64), dict(model="12"*32), dict(anchor="00"*64), dict(deadlineExclusiveDaa=True),
+            dict(deadlineExclusiveDaa=1 << 64), dict(fundedSompi=-1), dict(fundedSompi=EXEC_PRICE+1), dict(fundedSompi=False))]
+        for value in invalid:
+            with self.subTest(value=value), patch.dict(self.pool, planned=value), self.assertRaises(ValueError):
+                self.check()
+        for field in ("planned", "refundedSompi"):
+            with patch.dict(self.pool), self.assertRaises(ValueError):
+                del self.pool[field]
+                self.check()
+        for value in (True, -1, 7*EXEC_PRICE):
+            with patch.dict(self.pool, deductedSompi=1, ordinaryAccruedSompi=99, refundedSompi=value), self.assertRaises(ValueError):
+                self.check()
 
     def test_unverified_reader_profile_and_registration_do_not_confirm_first_exec(self):
         for profile in (None, RC3, dict(PROFILE, schedule="45"*32)):
