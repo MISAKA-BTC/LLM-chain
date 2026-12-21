@@ -23,6 +23,8 @@ import time
 DATA_DIRECTORY = Path("misaka-testnet-12") / "datadir"
 SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 MIN_FREE = 12 << 30
+ARCHIVE_FIELDS = ("backup", "backupManifestSha256", "minimumFreeBytes", "binary", "binarySha256",
+                  "profile", "profileSha256", "pin", "pinSha256")
 STACK_BYTES = 64 << 20
 PORTS = {"p2p": 38420, "wrpc": 38422, "borsh": 38424, "evm": 38426}
 BLOCK_FIELDS = ("block", "parent", "daa", "blue", "palwCommitment", "utxoCommitment", "parentStateRoot")
@@ -648,8 +650,7 @@ def archive_inputs(path, output, *, first_daa=None):
     if "leadHistoryThroughBlock" in cfg:
         need(first_daa is not None, "common block requires Lead history mode")
         through = exact_hex(cfg.pop("leadHistoryThroughBlock"), 128, "common selected block")
-    only_fields(cfg, ("backup", "backupManifestSha256", "minimumFreeBytes", "binary", "binarySha256",
-                      "profile", "profileSha256", "pin", "pinSha256"), "archival preflight")
+    only_fields(cfg, ARCHIVE_FIELDS, "archival preflight")
     if memory is not None:
         cfg["memoryPreflight"] = memory
     backup = canonical(cfg["backup"])

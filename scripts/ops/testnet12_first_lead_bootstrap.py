@@ -31,7 +31,7 @@ from testnet12_registrant_observation import digest
 from paid_devnet_resume import wire_bytes
 from palw_fleet_pin import identity, selected
 from testnet12_reopen_claims import _parent_rows
-from testnet12_offline_db_migration import check_common_history, check_lead_history, exact_hex, only_fields
+from testnet12_offline_db_migration import ARCHIVE_FIELDS, MIN_FREE, check_common_history, check_lead_history, exact_hex, only_fields
 
 EPOCH19 = FIRST_FROM - 2 * SPAN
 OPEN = 32506
@@ -358,7 +358,7 @@ def compare_native(before, pin, report, replay=None, *, after=None):
                 migrationAuthorized=False, signingAuthorized=False)
 
 
-def check_execution(run, pin_bytes, report_bytes, inputs, profile, binary, commit):
+def check_execution(run, pin_bytes, report_bytes, inputs, profile, binary, commit, *, bound=False):
     """Bind already saved artifacts without opening the DB or executing the binary."""
     exact_hex(commit, 40, "expected full execution commit")
     require(not (run / "failed.json").exists(), "failed archive run")
@@ -367,6 +367,19 @@ def check_execution(run, pin_bytes, report_bytes, inputs, profile, binary, commi
     source = inputs.read_bytes()
     cfg = document(source)
     report = document(report_bytes)
+    if bound:
+        # These are Linux paths in an archived receipt. Never resolve or open them on the audit host.
+        from testnet12_tb1_rc3 import PROFILE
+        optional = ("minimumNativeBytes",) if "minimumNativeBytes" in cfg else ()
+        only_fields(cfg, (*ARCHIVE_FIELDS, "leadHistoryThroughBlock", *optional), "bound archive input")
+        paths = [cfg[k] for k in ("backup", "binary", "profile", "pin")]
+        require(all(isinstance(p, str) and p.startswith("/") and "\0" not in p
+                    and not set(p[1:].split("/")).intersection(("", ".", "..")) for p in paths)
+                and len(set(paths)) == 4 and not any(p.startswith(paths[0]+"/") for p in paths[1:]),
+                "invalid bound archive paths")
+        require(uint(cfg["minimumFreeBytes"]) and cfg["minimumFreeBytes"] >= MIN_FREE
+                and all(uint(cfg[k]) and cfg[k] > 0 for k in optional), "invalid archive reserves")
+        require(cfg["profileSha256"] == PROFILE, "wrong RC3 archive profile")
     manifest = exact_hex(cfg.get("backupManifestSha256"), 64, "backup manifest")
     expected = dict(schema="misaka.selected-lead-history/v1", activationAllowed=False, ledgerWrites=False,
                     inputSha256=sha256(source).hexdigest(), sourceManifestSha256=manifest,
@@ -490,7 +503,7 @@ def compare_archives(before, after, archives, reader, *, sources=None):
         pin_bytes, report_bytes = Path(pin_file).read_bytes(), Path(report_file).read_bytes()
         pin, report = document(pin_bytes), document(report_bytes)
         evidence = check_execution(Path(report_file).parent, pin_bytes, report_bytes,
-                                   Path(inputs), Path(profile), Path(binary), commit)
+                                   Path(inputs), Path(profile), Path(binary), commit, bound=bindings is not None)
         if bindings is not None:
             require(bindings[peer]["backupManifestSha256"] == evidence["manifestSha256"],
                     "different archive source manifest")

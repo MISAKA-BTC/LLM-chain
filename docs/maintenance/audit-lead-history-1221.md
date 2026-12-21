@@ -50,3 +50,21 @@ PYTHONPATH=scripts/ops:scripts/drills python3 -B scripts/ops/testnet12_first_lea
 対象ヘッダーの状態根は親の処理後を表す。対象自身の処理後の根には選択子の親状態を使う。4台で両ヘッダーと再構成結果を比較し、観測後にも選択枝と取込世代を確認する。同じDAAの親子もブロックIDで区別する。出力は停止DB読取器の独立入力であり、読取器が実際の保存先頭と照合するまでDB一致は未判定。過去の任意の観測点を停止先頭の代用にしない。
 
 旧RC3で期の先頭ブロックがDAA 33,520を飛び越した場合、当期のブロック枠は実際の開始DAAから数え、次の期は34,240から始まる。旧RPCが開始DAAに720を足した値を表示した場合は、その値も別に記録する。MAD2側の境界は34,240の一致を要求する。
+
+### 停止前のpeerと停止DBの対応
+
+この照合で使う共通点は `--after` の配賦発効観測点である。停止先頭と共通点は別々に照合する。再起動後のpeerを、再起動前の取得記録のpeerに置き換えてはならない。
+
+1. `CONTINUITY` は停止前の4台分の `peers` と `service` を収める。各行の `who` は同じ順序のpeer観測、`service` は systemd の MainPID・InvocationID・NRestarts・ActiveState と実行物の sha256。前後の配賦観測のpeer・取込世代を照合する。
+2. `HOSTS` の `services` は同じ物理ホスト順で独立に取得した unit・boot・exe の記録。boot は改行を含む boot_id の元バイト、exe は稼働実行物のSHA256。ホスト対応と取得元を事前に固定する。サービス再起動後にも同じOS起動世代を確認する。OSが再起動していればこの組み合わせは使用できない。
+3. 各 `READBACK` は停止前の systemctl show 出力 `before`、実行物SHA256 `exe`、停止完了時の出力 `stopped`、停止DBの verified.json の内容 `receipt` と files.json のSHA256 `manifest`。観測元から独立に取得し、保全済みの記録を変更しない。`PIN` は読取器の入力そのもの、`OBS` はそのpinと直後の選択子を含む単独の4台観測結果。受理履歴からpinを逆算しない。
+
+```sh
+PYTHONPATH=scripts/ops:scripts/drills python3 -B scripts/ops/testnet12_first_exec_archive_sources.py \
+  "$CONTINUITY" "$HOSTS" "$BEFORE" "$AFTER" \
+  --archive "$READBACK1" "$PIN1" "$OBS1" --archive "$READBACK2" "$PIN2" "$OBS2" \
+  --archive "$READBACK3" "$PIN3" "$OBS3" --archive "$READBACK4" "$PIN4" "$OBS4" \
+  --out "$SOURCES"
+```
+
+上記4台比較に `--sources "$SOURCES"` を追加する。RC3設定のSHA256、保存時の入力形式、同一peer・取込世代・manifest・pinの対応が一致した場合に限り `sourceBindingsMatched` が真になる。出所の真正性、保存区間外の利用状況、初回権の発効可否は別途確認する。従来の `--sources` なしの比較は対応を確認しない。退避先の異なる4台が同じ選択先頭を持つ場合、同じpinの使用は可能である。

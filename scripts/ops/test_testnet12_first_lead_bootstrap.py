@@ -390,7 +390,9 @@ class Bootstrap(TestCase):
                     full["commonPrefix"]["history"]["historyDigest"] = "ac"*64
                 cfg = dict(pinSha256=write(run/"pin", tip), binarySha256=audit.sha256(binary.read_bytes()).hexdigest(),
                            profileSha256=audit.sha256(profile.read_bytes()).hexdigest(),
-                           leadHistoryThroughBlock=pin["block"], backupManifestSha256=manifest)
+                           leadHistoryThroughBlock=pin["block"], backupManifestSha256=manifest,
+                           minimumFreeBytes=12 << 30, backup=f"/archives/{i}", binary="/reader",
+                           pin="/input/pin", profile="/input/rc3")
                 receipt = dict(schema="misaka.selected-lead-history/v1", activationAllowed=False, ledgerWrites=False,
                                inputSha256=write(run/"input", cfg), sourceManifestSha256=manifest,
                                reportSha256=write(run/"lead-history.json", full))
@@ -442,7 +444,8 @@ class Bootstrap(TestCase):
                 audit.main(args)
 
     def test_archive_bindings_match_original_generation_manifest_and_pin_by_peer(self):
-        with self._four_archives() as (root, args, _):
+        with self._four_archives() as (root, args, _), patch(
+                "testnet12_tb1_rc3.PROFILE", audit.sha256(b"{}").hexdigest()):
             path = root/"sources.json"
             rows = [dict(peer=str(i), importEpoch=i, backupManifestSha256=str(i+1)*64,
                          pinSha256=audit.sha256((root/str(i)/"pin").read_bytes()).hexdigest())
@@ -459,6 +462,16 @@ class Bootstrap(TestCase):
             for k in ("sourceIdentityVerified", "lifetimeNonUseConfirmed", "migrationAuthorized",
                       "deploymentAuthorized", "signingAuthorized"):
                 self.assertIs(result[k], False)
+
+            with patch("testnet12_tb1_rc3.PROFILE", "f"*64), self.assertRaisesRegex(ValueError, "RC3 archive profile"):
+                audit.main(checked)
+            original = (root/"0"/"input").read_bytes()
+            for key, value in (("pin", "/archives/0/pin"), ("binary", "relative"),
+                               ("minimumFreeBytes", False), ("minimumNativeBytes", 0)):
+                (root/"0"/"input").write_text(json.dumps({**json.loads(original), key: value}))
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "archive paths|archive reserves"):
+                    audit.main(checked)
+            (root/"0"/"input").write_bytes(original)
 
             # Both complete runs have valid receipts and the same common prefix.
             swapped = checked.copy()
