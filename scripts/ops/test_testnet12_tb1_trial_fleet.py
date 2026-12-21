@@ -153,3 +153,134 @@ class TrialFleet(TestCase):
             self.fleet.inclusion(self.before, child, request)
         with self.assertRaisesRegex(ValueError, 'different batch parent'):
             self.fleet.receipts(self.before, child, dict(request, peers=list(reversed(self.ids))), child)
+
+    def empty_session(self):
+        for peer in self.nodes:
+            peer.pool = []
+        directory = self.files[0].parent.resolve()
+        self.path = directory / 'heartbeat-permit.json'
+        self.journal = self.path.with_suffix('.submitted-child')
+        self.requests = directory / 'requests'
+        self.requests.mkdir(mode=0o700)
+        self.request = self.requests / f"request-{self.before['sink']}.json"
+        return self.requests, self.path, self.before
+
+    def recorded(self, child):
+        self.journal.write_bytes(bytes.fromhex(child['parent'] + child['sink']))
+        self.journal.chmod(0o600)
+
+    def test_late_leaf_arrival_keeps_one_permit_then_rechecks_on_new_parent(self):
+        args = self.empty_session()
+        self.recorded(self.before)
+        with self.fleet.empty_permit(*args) as watch:
+            permit = self.path.stat()
+            self.nodes[-1].pool = [entry(3)]
+            self.assertIsNone(watch.poll())
+            self.assertEqual(self.path.stat().st_ino, permit.st_ino)
+            self.assertEqual(trial.document(self.path), dict(coinbaseOnlySink=self.sink, daa=self.virtual))
+            child = self.child([])
+            self.recorded(child)
+            self.assertEqual(watch.poll(), child)
+        self.assertFalse(self.path.exists())
+        with self.assertRaises(batch.PendingPropagation):
+            self.fleet.reconcile_empty(*args)
+        self.nodes[0].pool = [entry(3), entry(4)]
+        result = self.fleet.reconcile_empty(*args)
+        self.assertEqual(result['state'], 'EmptyChildConfirmed')
+        self.assertEqual(result['selected'], child)
+        self.assertFalse(result['signingAuthorized'] or result['resendAuthorized'])
+        self.assertEqual(result['pending'], self.fleet.pending(child))
+        self.assertEqual(result['pending']['parent'], child['sink'])
+        self.assertTrue(self.request.exists())
+        self.assertFalse((self.requests / f"request-{child['sink']}.json").exists())
+
+    def test_unchanged_parent_never_reopens_even_without_native_record(self):
+        args = self.empty_session()
+        with self.fleet.empty_permit(*args) as watch:
+            self.nodes[0].pool = [entry(3)]
+            self.assertIsNone(watch.poll())
+            with self.assertRaisesRegex(ValueError, 'still active'):
+                self.fleet.reconcile_empty(*args)
+        result = self.fleet.reconcile_empty(*args)
+        self.assertEqual(result['state'], 'Unresolved')
+        self.assertIsNone(result['pending'])
+        self.assertFalse(result['resendAuthorized'] or result['signingAuthorized'])
+        self.nodes[0].pool = []
+        with self.assertRaisesRegex(ValueError, 'prior request'), self.fleet.empty_permit(*args):
+            self.fail('must not reissue a permit')
+        self.assertFalse(self.path.exists())
+        self.nodes[0].pool = [entry(3)]
+        child = self.child([])
+        with self.assertRaisesRegex(ValueError, 'native child record'):
+            self.fleet.reconcile_empty(*args)
+        self.recorded(child)
+        self.assertEqual(self.fleet.reconcile_empty(*args)['selected'], child)
+
+    def test_same_id_with_changed_signature_or_disappearing_original_stops(self):
+        args = self.empty_session()
+        with self.fleet.empty_permit(*args) as watch:
+            self.nodes[-1].pool = [entry(3)]
+            self.assertIsNone(watch.poll())
+        self.nodes[-1].pool = []
+        self.recorded(self.child([]))
+        with self.assertRaisesRegex(ValueError, 'missing or changed'):
+            self.fleet.reconcile_empty(*args)
+        self.nodes[0].pool = [entry(3, witness='abcd')]
+        with self.assertRaisesRegex(ValueError, 'changed late'):
+            self.fleet.reconcile_empty(*args)
+        self.assertFalse(self.path.exists())
+
+    def test_transaction_attempt_is_never_an_empty_attempt(self):
+        pending = self.fleet.pending(self.before)
+        args = self.empty_session()
+        trial.issue_once(self.request, pending)
+        with self.assertRaisesRegex(ValueError, 'prior request'), self.fleet.empty_permit(*args):
+            self.fail('must not replace transaction request')
+        with self.assertRaisesRegex(ValueError, 'different empty permit request'):
+            self.fleet.reconcile_empty(*args)
+        self.assertEqual(trial.document(self.request), pending)
+        self.assertFalse(self.path.exists())
+
+    def test_incomplete_or_existing_native_record_blocks_empty_attempt(self):
+        args = self.empty_session()
+        tmp = self.path.with_suffix('.submitted-child.tmp')
+        tmp.write_bytes(b'interrupted')
+        with self.assertRaisesRegex(ValueError, 'incomplete native'), self.fleet.empty_permit(*args):
+            self.fail('must preserve interrupted write')
+        self.assertEqual(tmp.read_bytes(), b'interrupted')
+        tmp.unlink()
+        self.recorded(dict(parent=self.before['sink'], sink='f'*128))
+        with self.assertRaisesRegex(ValueError, 'prior native'), self.fleet.empty_permit(*args):
+            self.fail('must not replace prior submission')
+        self.assertFalse(self.path.exists() or self.request.exists())
+
+    def test_child_needs_exact_native_record_and_no_new_attempt(self):
+        args = self.empty_session()
+        with self.fleet.empty_permit(*args):
+            child = self.child([])
+            self.recorded(dict(child, sink='f'*128))
+        with self.assertRaisesRegex(ValueError, 'native child record'):
+            self.fleet.reconcile_empty(*args)
+        self.recorded(child)
+        self.synced = False
+        self.assertIsNone(self.fleet.reconcile_empty(*args)['pending'])
+        trial.issue_once(self.requests / f"request-{child['sink']}.json", dict(transactionId='f'*128))
+        with self.assertRaisesRegex(ValueError, 'prior request'):
+            self.fleet.reconcile_empty(*args)
+
+    def test_nonempty_child_and_grandchild_are_not_empty_permit_receipts(self):
+        args = self.empty_session()
+        with self.fleet.empty_permit(*args):
+            self.recorded(self.child([transaction(3)]))
+        with self.assertRaisesRegex(ValueError, 'unexpected selected heartbeat child'):
+            self.fleet.reconcile_empty(*args)
+        self.recorded(self.child([]))
+        with self.assertRaisesRegex(ValueError, 'unexpected selected heartbeat child'):
+            self.fleet.reconcile_empty(*args)
+
+    def test_arrival_before_grant_never_consumes_empty_attempt(self):
+        args = self.empty_session()
+        self.nodes[-1].pool = [entry(4)]
+        with self.assertRaisesRegex(ValueError, 'pending transaction'), self.fleet.empty_permit(*args):
+            self.fail('must wait for normal batch processing')
+        self.assertFalse(self.path.exists() or self.request.exists())
