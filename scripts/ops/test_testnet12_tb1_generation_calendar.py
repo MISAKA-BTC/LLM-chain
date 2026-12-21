@@ -2,6 +2,7 @@ import json
 import struct
 import unittest
 from copy import deepcopy
+from unittest.mock import patch
 
 import testnet12_tb1_generation_calendar as cal
 import testnet12_tb1_generation_candidate as cand
@@ -44,6 +45,18 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(len({j["bindingBodySha256"] for j in jobs}), 4)
             self.assertTrue(all(j["bindingBodyBytes"] == 3045 for j in jobs))
             self.assertEqual(sum(j["feeCapSompi"] for j in jobs), 2608248)
+
+    def test_each_opening_carrier_needs_positive_change_and_consistent_totals(self):
+        report = cand.plan(self.data["identity"], **self.data["trials"]["early"], indexed=True)
+        jobs, estimate = report["requiredBindings"], report["initialFeeEstimate"]
+        funding, stages = cand.reference_funding(jobs)
+        with patch.object(cand, "reference_funding", return_value=(funding, stages)):
+            for stage, row in stages.items():
+                with self.subTest(stage=stage), patch.dict(row, amountSompi=row["feeCapSompi"]), self.assertRaises(ValueError):
+                    cand.opening_fees(estimate, jobs)
+            for kind in ("threeSignatures", "fourSignatures"):
+                with patch.dict(estimate["feesSompi"]["total"], {kind: 1}), self.assertRaises(ValueError):
+                    cand.opening_fees(estimate, jobs)
 
     def test_unsigned_316_opening_binds_only_the_selected_relative_rule(self):
         trial = dict(self.data["trials"]["early"], service=316,

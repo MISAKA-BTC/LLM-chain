@@ -40,7 +40,8 @@ def sample(peer, *, identity=IDENTITY):
     pool = candidate_summary(inventory(peer, cp, 100000000), cp["block"], 100000000, roster)
     inputs = [r["outpoint"] for r in fees["transactions"]]
     locks = peer.call("getPalwProducerFacts", dict(classId="", bondTransactionId="", bondIndex=0, withBond=False))
-    require(locks["available"] is True and locks["chainPoint"] == cp["block"], "lock read moved")
+    require(locks["available"] is True and locks["chainPoint"] == cp["block"]
+            and uint(locks["daaScore"]) and locks["daaScore"] == cp["virtualDaa"], "lock read moved")
     coins = peer.call("getPalwAcceptanceReads", dict(reserveBlocks=[], outpoints=inputs))
     require(coins["available"] is True and coins["sink"] == cp["block"]
             and coins["virtualDaa"] == cp["virtualDaa"], "coin read moved")
