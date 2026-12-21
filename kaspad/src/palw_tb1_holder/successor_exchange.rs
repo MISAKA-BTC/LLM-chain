@@ -678,7 +678,7 @@ impl Exchange {
             self.last_warning = Some(Instant::now());
         }
         let ingress_turn = self.ingress_turns.next(self.schedule.enabled() || self.gc2.active());
-        if ingress_turn == IngressTurn::LocalOnly {
+        if ingress_turn == IngressTurn::LocalFirst {
             PollTiming::mark(timing, "reserved-local-turn");
         }
         if ingress_turn == IngressTurn::Early {
@@ -846,8 +846,14 @@ impl Exchange {
         result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes, isolated));
         // A pending incoming exchange takes this poll without charging an outbound turn.
         PollTiming::mark(timing, "common-route-selection");
-        let next = if incoming.is_none() { self.routes.next(slot, &self.done, open) } else { None };
-        let socket = if incoming.is_none() && next.is_none() && ingress_turn == IngressTurn::Late {
+        let next = if incoming.is_none() {
+            self.routes.next_ready(slot, &self.done, open, |p, dealer| {
+                common::cross_row_available(&self.root, epoch, RecoveryPurpose::ORDERED[p], dealer, slot, &storage)
+            })?
+        } else {
+            None
+        };
+        let socket = if incoming.is_none() && ingress_turn.accept_after_local(next) {
             match self.listener.accept() {
                 Ok((s, _)) => Some(s),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
@@ -857,56 +863,56 @@ impl Exchange {
             None
         };
         let timeout = Duration::from_secs(2);
-        let (mut stream, header, index) = if let Some((stream,h)) = incoming {
+        let (mut inbound, header, index) = if let Some((stream,h)) = incoming {
             PollTiming::mark(timing, "common-ingress-pending");
-            (stream,h,None)
+            (Some(stream),h,None)
         } else if let Some(socket) = socket {
             PollTiming::mark(timing, "common-ingress-late");
             let mut stream = TimedStream::new(socket, timeout)?;
             let mut h = [0u8; 4];
             stream.read_exact(&mut h)?;
-            (stream, h, None)
+            (Some(stream), h, None)
         } else if let Some(i) = next {
-            PollTiming::mark(timing, "vss-outbound-connect");
             let peer = i % 4;
             let (sender, recipient) = if i % 8 < 4 { (slot, peer) } else { (peer, slot) };
             let h = [((i % 24) / 8) as u8, sender as u8, recipient as u8, (i / 24) as u8];
-            let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
-            stream.write_all(&h)?;
-            (stream, h, Some(i))
+            (None, h, Some(i))
         } else {
             return result;
         };
-        if index.is_none() {
+        if let Some(stream) = inbound.as_mut() {
             if (&header == minimal_review::TAG || &header == minimal_review::MINER_TAG) {
                 return self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
-                    .receive(native,tip,status.epoch,&header,&mut stream);
+                    .receive(native,tip,status.epoch,&header,stream);
             }
             if &header == fast_cycle::LEASE_TAG {
                 return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
-                    .receive_lease(native,tip,status.epoch,&mut stream);
+                    .receive_lease(native,tip,status.epoch,stream);
             }
             if &header == fast_cycle::TAG {
                 return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
-                    .receive(native,tip,status.epoch,&self.settings,&mut stream);
+                    .receive(native,tip,status.epoch,&self.settings,stream);
+            }
+            if self.schedule.enabled() && &header == schedule::TAG {
+                return result.and(self.schedule.receive(native, tip, status.epoch, &self.root, stream));
             }
             if gc2::handles(&header) {
-                return result.and(self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, &mut stream));
+                return result.and(self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, stream));
             }
             if &header == release_packets::ORIGINAL_TAG || &header == freeze_votes::ORIGINAL_TAG {
-                return result.and(self.receive_original_packet(native, (tip, status.epoch), &mut stream, &header == freeze_votes::ORIGINAL_TAG));
+                return result.and(self.receive_original_packet(native, (tip, status.epoch), stream, &header == freeze_votes::ORIGINAL_TAG));
             }
             if &header == release_packets::TAG {
-                return result.and(release_packets::receive(&mut stream,&self.root,native,(tip,status.epoch),epoch,slot,false,&closes));
+                return result.and(release_packets::receive(stream,&self.root,native,(tip,status.epoch),epoch,slot,false,&closes));
             }
             if &header == freeze_votes::TAG {
-                return result.and(self.freeze_exchange.receive(&mut stream, &self.root, (tip,status.epoch), epoch.assignment, slot,
+                return result.and(self.freeze_exchange.receive(stream, &self.root, (tip,status.epoch), epoch.assignment, slot,
                     &epoch.keys, check_round));
             }
             if &header == handover_votes::TAG {
                 let ballot = self.ballot.as_ref().filter(|_| self.last_ballot_tip == Some((tip,status.epoch)))
                     .ok_or_else(|| io::Error::other("no current predecessor ballot"))?;
-                return result.and(handover_votes::handle_body(&mut stream, ballot, slot, &epoch.keys, ||
+                return result.and(handover_votes::handle_body(stream, ballot, slot, &epoch.keys, ||
                     Self::handover_view(isolated, native, tip, status.epoch, ballot.statement.deadline_exclusive_daa)));
             }
         }
@@ -924,6 +930,18 @@ impl Exchange {
             return Err(io::Error::other("invalid or closed successor dealer route"));
         }
         let purpose = RecoveryPurpose::ORDERED[p];
+        PollTiming::mark(timing, "vss-channel-opening");
+        let keys = [self.common_channel(native, epoch, purpose, sender)?, self.common_channel(native, epoch, purpose, r)?];
+        let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
+        // Finish the cold block reads and durable channel openings before
+        // starting the peer's handshake timeout. A connect can change the view.
+        let Some(mut stream) = dealer_routes::current_stream(inbound, current, || {
+            PollTiming::mark(timing, "vss-outbound-connect");
+            let peer = sender.max(r);
+            let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
+            stream.write_all(&header)?;
+            Ok(stream)
+        })? else { return result };
         PollTiming::mark(timing, match (index.is_some(), purpose) {
             (true, RecoveryPurpose::Exec) => "vss-exec-outbound",
             (true, RecoveryPurpose::Panel) => "vss-panel-outbound",
@@ -932,13 +950,6 @@ impl Exchange {
             (false, RecoveryPurpose::Panel) => "vss-panel-inbound",
             (false, RecoveryPurpose::Role) => "vss-role-inbound",
         });
-        let keys = [self.common_channel(native, epoch, purpose, sender)?, self.common_channel(native, epoch, purpose, r)?];
-        let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
-        // Resolving a cold channel key may read its block and fsync its opening.
-        // Recheck the tip that supplied both deadlines immediately before the private exchange.
-        if let Err(e) = current() {
-            return if e.kind() == io::ErrorKind::WouldBlock { result } else { Err(e) };
-        }
         misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(
             &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut stream,
         )?;
