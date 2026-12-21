@@ -268,14 +268,8 @@ pub(super) async fn attach_journaled(
         }
         let bond = PalwBondKeyV2(signer.bond);
         let payout = state.bond(&bond).ok_or_else(|| error("unknown PANEL payee bond"))?.payout_payload;
-        if !policy.candidates.iter().any(|(actor, _)| *actor == signer.actor)
-            || payees.len() >= 3
-            || payees.iter().any(|(actor, key, _)| *actor == signer.actor || *key == bond)
-        {
-            return Err(error("PANEL signer is duplicate or outside the authorized candidate set"));
-        }
         let expected = (signer.actor, bond, payout);
-        payees.push(expected);
+        add_direction(&policy.candidates, &mut payees, expected)?;
         let request = Request {
             genesis: node.params.genesis.hash,
             assignment,
@@ -360,6 +354,62 @@ pub(super) async fn attach_journaled(
     Ok(Attachment::Complete)
 }
 
+fn add_direction(
+    candidates: &[(Hash64, u64)],
+    payees: &mut Vec<panel_payee::Payee>,
+    expected: panel_payee::Payee,
+) -> CliResult {
+    if !candidates.iter().any(|(actor, _)| *actor == expected.0)
+        || payees.len() >= 3
+        || payees.iter().any(|(actor, bond, _)| *actor == expected.0 || *bond == expected.1)
+    {
+        return Err(error("PANEL signer is duplicate or outside the authorized candidate set"));
+    }
+    payees.push(expected);
+    Ok(())
+}
+
+fn check_planned_payees(
+    candidates: &[(Hash64, u64)],
+    mut retained: Vec<panel_payee::Payee>,
+    planned: impl IntoIterator<Item = panel_payee::Payee>,
+    (executor, producer, miner_bond): (Hash64, Hash64, PalwBondKeyV2),
+) -> CliResult {
+    for payee in planned {
+        add_direction(candidates, &mut retained, payee)?;
+    }
+    let paid = retained.into_iter().filter_map(|(actor, bond, _)| (bond != miner_bond).then_some(actor)).collect();
+    check_draw_payees(candidates, executor, producer, &paid)
+}
+
+/// Check only whether the supplied directions and planned signers can cover
+/// this draw. No signer is called. The signed group is still verified later.
+pub(super) fn check_before_registration(
+    params: &kaspa_consensus_core::config::params::Params,
+    state: &PalwChainStateV2,
+    daa: u64,
+    report: &serde_json::Value,
+    chain: &[u8; 64],
+    retained: &[&[u8]],
+    signers: &[Signer],
+    actors: (Hash64, Hash64, PalwBondKeyV2),
+) -> CliResult {
+    if serde_json::from_value::<Hash64>(report["executorActor"].clone()).map_err(error)? != actors.0 {
+        return Err(error("registered executor differs from Original authorization"));
+    }
+    let policy = public_panel_policy(params, daa).map_err(error)?;
+    let freeze: Hash64 = serde_json::from_value(report["freeze"].clone()).map_err(error)?;
+    let verified = panel_payee::verify_payloads(state, chain, &freeze.as_bytes(), daa, retained.iter().copied()).map_err(error)?;
+    let mut planned = Vec::with_capacity(signers.len());
+    for signer in signers {
+        let bond = PalwBondKeyV2(signer.bond);
+        let row = state.bond(&bond).filter(|row| row.registered_daa <= daa)
+            .ok_or_else(|| error("missing PANEL payee bond at EXEC close"))?;
+        planned.push((signer.actor, bond, row.payout_payload));
+    }
+    check_planned_payees(&policy.candidates, verified, planned, actors)
+}
+
 pub(crate) fn check_coverage(
     params: &kaspa_consensus_core::config::params::Params,
     daa: u64,
@@ -397,6 +447,27 @@ fn check_draw_payees(candidates: &[(Hash64, u64)], executor: Hash64, producer: H
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn individual_preflight_combines_retained_directions_and_planned_signers() {
+        let [a, b, c, producer] = [1, 2, 3, 4].map(Hash64::from_u64_word);
+        let candidates = [(a, 1), (b, 1), (c, 1)];
+        let bond = |n| PalwBondKeyV2(TransactionOutpoint::new(producer, n));
+        let actors = (a, producer, bond(0));
+        let first = (b, bond(1), b);
+        let second = (c, bond(2), c);
+        let check = |retained, planned: Vec<_>| check_planned_payees(&candidates, retained, planned, actors);
+        assert!(check(vec![], vec![]).is_err());
+        assert!(check(vec![first], vec![]).is_err());
+        assert!(check(vec![first], vec![second]).is_ok());
+        assert!(check(vec![first, second], vec![]).is_ok());
+        assert!(check(vec![], vec![second, first]).is_ok());
+        assert!(check(vec![first], vec![(c, bond(0), c)]).is_err());
+        assert!(check(vec![first], vec![(c, bond(1), c)]).is_err());
+        assert!(check(vec![first], vec![(b, bond(3), b), second]).is_err());
+        assert!(check(vec![first], vec![(producer, bond(3), producer), second]).is_err());
+        assert!(check_planned_payees(&candidates, vec![], [second], (a, b, bond(0))).is_ok());
+    }
 
     #[test]
     fn every_possible_independent_draw_has_a_payee() {
