@@ -63,7 +63,8 @@ impl std::fmt::Display for AllocationPending {
 
 impl std::error::Error for AllocationPending {}
 
-fn check_first_exec_parent(
+/// Require the authenticated allocation to cover both the selected parent and the actual close.
+pub fn check_first_exec_parent(
     fence: &kaspa_consensus_core::palw_bond_budget_v1::first_lead::Testnet12Fence,
     budget: Option<&kaspa_consensus_core::palw_bond_budget_v1::PalwBondBudgetStateV1>,
     parent_daa: u64,

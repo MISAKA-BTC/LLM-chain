@@ -24,6 +24,7 @@ pub(crate) mod producer_exec;
 pub(crate) mod assignment;
 pub(crate) mod miner_series;
 mod ordinary_capacity;
+mod first_exec;
 mod follow_on;
 pub(crate) mod panel_archive;
 #[cfg(unix)]
@@ -3469,6 +3470,7 @@ async fn submit_connected(
     use kaspa_consensus_core::palw_tb1::{exec_close_carrier::{ExecCloseCarrier, EXEC_CLOSE_CARRIER_TAG}, panel_payee};
     let mut closes = native.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)).peekable();
     let exec_group = closes.peek().is_some();
+    let mut exec_review = None;
     if let Some(tx) = closes.next() {
         if closes.next().is_some() {
             return Err(error("signed stage contains multiple EXEC closes"));
@@ -3479,6 +3481,10 @@ async fn submit_connected(
         let (blue, daa) = lifecycle_inclusion_clock(&node, &head, tx).await?;
         if !round.accepts_exec_close_at(blue, daa) {
             return Err(error(format!("candidate blue {blue}, DAA {daa} cannot carry this signed EXEC close")));
+        }
+        if first_exec::configured(&node.params) {
+            first_exec::review_saved(node, &view.state, stage.pinned_block, &close, blue, daa).await?;
+            exec_review = Some((tx, (blue, daa)));
         }
         let freeze = close.closure.commitment(stage.pinned_block);
         panel_payee::read_close(&view.state, &round.chain_id, &freeze, daa, &native).map_err(error)?;
@@ -3939,6 +3945,11 @@ async fn submit_connected(
             }
         }
         if exec_group {
+            if let Some((carrier, reviewed)) = exec_review
+                && lifecycle_inclusion_clock(node, &head, carrier).await? != reviewed
+            {
+                return Err(carrier_unconfirmed("EXEC inclusion clock changed after budget review; preserve the signed group"));
+            }
             let sink = worker_sink(node).await?;
             if sink != stage.pinned_block {
                 return Err(error(format!("EXEC parent {} moved to {sink} before carrier {id}; preserve the signed group", stage.pinned_block)));

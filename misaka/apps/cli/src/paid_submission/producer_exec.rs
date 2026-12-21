@@ -89,7 +89,16 @@ async fn assemble_stages(
     if view.state.bond(&PalwBondKeyV2(fee.point)).is_some() || view.state.qf1_supplier_input_reserved(fee.point) {
         return Err(error("shared EXEC requires a dedicated producer fee output"));
     }
-    let current_clock = candidate_clock(&node.client, &node.params, &head, &fee).await.map_err(error)?;
+    let reviewed = if super::first_exec::configured(&node.params) {
+        let observed = super::worker_view(node).await?;
+        let candidate = super::exec_candidate(node, &head, &fee, &observed).await?
+            .ok_or_else(|| error("shared EXEC requires a synchronized candidate at the selected parent"))?;
+        Some((observed, candidate))
+    } else { None };
+    let current_clock = match &reviewed {
+        Some((_, candidate)) => candidate.clock,
+        None => candidate_clock(&node.client, &node.params, &head, &fee).await.map_err(error)?,
+    };
     let (blue, daa) = match grant { Some(grant) => grant.clock(current_clock)?, None => current_clock };
     let retained_stages = grant.map(|_| stages.clone());
     let policy = public_panel_policy(&node.params, daa).map_err(error)?;
@@ -168,11 +177,12 @@ async fn assemble_stages(
     {
         return Err(error(refusal));
     }
-    let (prepared, _) = selected_carriage(&node, close.preparation).await?;
+    let (prepared, preparation) = selected_carriage(&node, close.preparation).await?;
     let freeze = close.closure.commitment(tip);
     let verified = close.verify(tip, blue, daa, freeze, |quote| {
         prepared.state.bond(&quote.funding_bond).map(|row| row.pubkey.as_slice())
     }).map_err(|e| error(format!("shared EXEC registration signature or funding: {e:?}")))?;
+    super::first_exec::review_verified(&node.params, &view.state, &prepared.state, preparation.daa_score, tip, daa, &verified)?;
     use kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistrationProfile;
     let mut required_programs = BTreeSet::new();
     for row in verified.values() {
@@ -182,6 +192,12 @@ async fn assemble_stages(
         if row.deferred_award.is_none() || !row.ticket_qualified_panel {
             return Err(error("shared EXEC registration lacks deadline calendar terms"));
         }
+        if super::first_exec::configured(&node.params)
+            && (rounds.panel().release_from_daa >= row.deadline_exclusive_daa
+                || row.post_final.is_some_and(|post| rounds.panel().release_from_daa > post.last_final_daa))
+        {
+            return Err(error("shared EXEC exceeds its signed PANEL or PostFinal window"));
+        }
         required_programs.insert(descriptor);
     }
     if !programs.keys().copied().eq(required_programs) {
@@ -189,6 +205,11 @@ async fn assemble_stages(
     }
 
     let slots: Vec<_> = verified.keys().copied().collect();
+    if let Some((observed, candidate)) = reviewed
+        && super::exec_candidate(node, &head, &fee, &observed).await? != Some(candidate)
+    {
+        return Err(error("paid EXEC candidate changed during the group budget review"));
+    }
     // Bind all original public inputs and the exact clock before any producer signature.
     let journal = match grant {
         Some(grant) => Some(grant.reserve(&node.params, tip, view.parent, &close, &payload, fee.point,
