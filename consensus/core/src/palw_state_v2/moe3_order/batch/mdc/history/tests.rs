@@ -336,3 +336,113 @@ fn mdc24_debt_index_outlives_clearing_capacity_and_reorg() {
         verify(&b.state);
     });
 }
+
+#[test]
+fn mdc24_moe2_settlement_excludes_moe3_owners_at_cut_and_on_debt_replay() {
+    use crate::palw_model_market_v1::moe2::{
+        Moe2RewardAllocation,
+        settlement::{Moe2NativeExecSettlement, Moe2Position, Moe2SettledReward},
+    };
+
+    let cut = WINDOW + 1;
+    let activation = profile().activation_daa;
+    let signed_slot = h(41);
+    let ticket = blake2b_512_keyed(b"misaka-palw/private/moe2/native-exec-reservation/v1", signed_slot.as_byte_slice());
+    let award = AwardReceipt {
+        source: h(51),
+        block: h(52),
+        work: h(53),
+        model: h(54),
+        reservation: h(55),
+        miner: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(56), 0)),
+        coinbase: 7,
+        purchase: 6,
+        lp_cash: 1,
+        panel: 0,
+        bft: 0,
+        bft_authority: h(57),
+        bft_paid: false,
+        deadline: 30,
+        market_terminal: None,
+        unallocated_cash: 0,
+        gross_atoms: 0,
+        lp_atoms: 0,
+        miner_atoms: 0,
+    };
+    award.check_conservation().unwrap();
+    let issued =
+        PriorSource { source: source(&award).unwrap(), amount: 7, reserved_ms: cut, status: PriorStatus::Issued { at_ms: cut } };
+    let source = Source { ticket, ..src(1) };
+    let claim = source.id;
+    let attempt = [7u8; 32];
+    // Isolate the cross-ledger checks after each native receipt was decoded.
+    for prior_payment in [true, false] {
+        let daa_score = if prior_payment { activation - 1 } else { activation };
+        let status = if prior_payment { PriorStatus::Issued { at_ms: cut } } else { PriorStatus::Pending { deadline_ms: cut + 1 } };
+        let prior = [PriorSource { source, amount: 9, reserved_ms: cut, status }, issued];
+        let opening = Opening {
+            cut_ms: cut,
+            covered_from_ms: 1,
+            issued_before_window: 0,
+            issued_total: if prior_payment { 16 } else { 7 },
+            reserved_window: 16,
+            outstanding: if prior_payment { 0 } else { 9 },
+            sources: 2,
+        };
+        let m = Manifest { network: h(1), parent: h(2), parent_root: h(3), profile: profile(), opening, rows: &prior, retired: &[] };
+        let book = Book::authenticate(m, m.digest().unwrap()).unwrap();
+        run(false, |b| {
+            if !prior_payment {
+                b.write_kernel_row_encoded_v1(TABLE, CUT, Some(&book.anchor())).unwrap();
+                let empty = View::from(&trial().open().unwrap());
+                assert!(book.debit(b, 1, empty, source, 9, claim, true).unwrap());
+                restore_book(route(&b.state).unwrap(), &book, cut, cut + 1, profile()).unwrap();
+                assert!(book.check_moe2(&b.state).is_err());
+            }
+            let point = PalwBlockContextV2 { block: h(42), daa_score, blue_score: 8, subsidy: 0 };
+            let receipt = Moe2NativeExecSettlement {
+                claim,
+                position: Moe2Position { point, ordinal: 0 },
+                model: h(43),
+                artifact_root: h(44),
+                reservation: ticket,
+                signed_slot,
+                reward: Moe2SettledReward {
+                    allocation: Moe2RewardAllocation { miner: 9, panel_pool: 0, market: None },
+                    miner_now: 9,
+                    panel_now: 0,
+                    vest_until: None,
+                },
+                permanent_liquidity: None,
+            };
+            assert!(receipt.has_matching_reservation_key() && receipt.has_consistent_reward());
+            b.state.private_moe2_exec_settlements.insert(claim, receipt);
+            b.state.private_moe2_settled_reservations.insert(ticket);
+            b.state.private_moe2_work_uses.insert(source.work, claim);
+            b.state.private_moe2_attempt_uses.insert(attempt, source.work);
+            book.check_moe2(&b.state).unwrap();
+
+            // An MOE3 source distinct from the MOE2 claim can balance on
+            // its own while wrongly crediting the very same claim.
+            book.check_previous(route(&b.state).unwrap(), claim, &award).unwrap();
+            let other = h(58);
+            let owner = borsh::to_vec(&other).unwrap();
+            for (key, value) in [
+                (row(b'r', claim.as_byte_slice()), borsh::to_vec(&award).unwrap()),
+                (row(b'w', source.work.as_byte_slice()), owner.clone()),
+                (row(b'G', ticket.as_byte_slice()), borsh::to_vec(&(other, 18u64)).unwrap()),
+                (row(b'a', &attempt), owner),
+            ] {
+                let key = (TABLE, key);
+                b.state.kernel_route.as_mut().unwrap().aux.insert(key.clone(), value);
+                assert!(book.check_moe2(&b.state).is_err());
+                b.state.kernel_route.as_mut().unwrap().aux.remove(&key);
+            }
+            book.check_moe2(&b.state).unwrap();
+            if !prior_payment {
+                b.state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, index(PAID, claim)));
+                assert!(book.check_moe2(&b.state).is_err());
+            }
+        });
+    }
+}
