@@ -93,6 +93,49 @@ class FirstBurn(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.check_view(view, POLICY, 975, 4)
 
+    def test_current_credit_requires_distinct_base_issuance(self):
+        view = self.views[h(59)]
+        row = view["auction"]["mdcTrial"]
+        for issued in (1, row["base"]):
+            row.update(issued=issued, issued30d=issued, reserved30d=issued, available=0, used="1")
+            with self.subTest(issued=issued), self.assertRaisesRegex(ValueError, "cannot share"):
+                m.check_view(view, POLICY, 975, 4)
+        # Issuing one base atom cannot erase the rest of the current budget.
+        row.update(issued=1, issued30d=1, reserved30d=1, used="0")
+        with self.assertRaisesRegex(ValueError, "outside budget"):
+            m.check_view(view, POLICY, 975, 4)
+        row["available"] = row["base"]
+        m.check_view(view, POLICY, 975, 4)
+        row["available"] = 0
+        m.check_view(view, dict(POLICY, supply_limit=1), 975, 4)
+
+    def test_previous_slice_cannot_reuse_this_ticks_base(self):
+        view = self.views[h(59)]
+        row = view["auction"]["mdcTrial"]
+        view["auction"].update(elapsedMs=6*m.TICK, period=2)
+        policy = dict(POLICY, base_30_days=10*m.MONTH)
+        row.update(base=10, extra=1, used="1", available=1, issued=11, issued30d=11, reserved30d=11)
+        with self.assertRaises(ValueError):
+            m.check_view(view, policy, 975, 4)
+        row.update(issued=21, issued30d=21, reserved30d=21)
+        m.check_view(view, policy, 975, 4)
+
+    def test_credit_cannot_advance_without_new_issuance_or_reverse_inside_a_tick(self):
+        prior = self.views[h(58)]["auction"]
+        final = self.views[h(59)]["auction"]
+        final.update(elapsedMs=prior["elapsedMs"]+1)
+        final["mdcTrial"].update(extra=0, available=prior["mdcTrial"]["base"])
+        self.run_credit()
+        prior["elapsedMs"] += 2
+        with self.assertRaisesRegex(ValueError, "reversed"):
+            self.run_credit()
+        final["elapsedMs"] = 5*m.TICK
+        total = final["mdcTrial"]["base"]+1
+        prior["mdcTrial"].update(issued=total, issued30d=total, reserved30d=total, available=0)
+        final["mdcTrial"].update(issued=total, issued30d=total, reserved30d=total, available=0, extra=1, used="1")
+        with self.assertRaisesRegex(ValueError, "reversed"):
+            self.run_credit()
+
     def test_cli_requires_four_identical_credit_histories(self):
         with TemporaryDirectory() as path:
             args = ["auction_four.py", "--cli", "misaka", "--genesis", h(1), "--params", "1"*64,
