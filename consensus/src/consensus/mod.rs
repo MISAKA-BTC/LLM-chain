@@ -6841,6 +6841,11 @@ impl ConsensusApi for Consensus {
                 ).map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidInput, reason))?;
                 return Ok(Some(serde_json::to_string(&report).map_err(std::io::Error::other)?));
             }
+            if let PalwStatusViewV1::KernelClasses = view {
+                return Ok(kaspa_consensus_core::palw_user_job_views_v1::palw_kernel_classes_with_network_v1(
+                    state, params, clock, Some(&self.config.params),
+                ).map(|doc| doc.to_string()));
+            }
             if let PalwStatusViewV1::ModelAllocation(model) = view {
                 return Ok(views::palw_model_allocation_with_network_v1(
                     state, params, model.as_ref(), clock.next_daa, Some(&self.config.params),

@@ -392,6 +392,7 @@ pub fn palw_model_tier_json_v1(
     Some(json!({
         "version": PALW_USER_STATUS_VERSION_V1,
         "kind": "palwModelTier",
+        "coefficientSource": "historicalTierView",
         "nowDaa": now,
         "fence": mirror.map(|m| json!({
             "fromDaa": m.from_daa,
@@ -403,7 +404,7 @@ pub fn palw_model_tier_json_v1(
         "classCount": total,
         "truncated": total > rows.len(),
         "classes": rows,
-        "notes": ["the tier is an economic right only: every claim of every tier still needs SecurityCertified (Gate C)"],
+        "notes": ["Historical tier data only. Use model-allocation for the selected epoch. Claim verification follows the original acceptance contract."],
     }))
 }
 

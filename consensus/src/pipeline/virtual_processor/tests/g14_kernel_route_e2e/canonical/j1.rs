@@ -35,6 +35,24 @@ async fn j1_user_journey_text_prompt_to_certified_text_result_on_the_panel_one_k
     let class_id = Hash64::from_bytes(w.class).to_string();
     let row = classes["classes"].as_array().unwrap().iter().find(|c| c["classId"] == class_id).expect("the class is listed").clone();
     assert_eq!(row["tokenizerCommitment"], serde_json::Value::Null, "a kernel class commits to no tokenizer");
+    // The same historical class quote must follow the candidate network
+    // policy without changing the accepted job or its eligibility.
+    {
+        use kaspa_consensus_core::config::params::{ForkActivation, palw_t12_shipped_params};
+        let mut network = palw_t12_shipped_params();
+        let candidate = clock(&w.net);
+        network.palw_common_admission_v1 = Some(ForkActivation::new(candidate.next_daa));
+        let quote = palw_kernel_classes_with_network_v1(
+            &w.net.chain.tip_state().1, &w.net.bundle.state, &candidate, Some(&network),
+        ).unwrap();
+        assert_eq!(quote["coefficientSource"], "commonAdmissionCandidate");
+        let current = quote["classes"].as_array().unwrap().iter().find(|c| c["classId"] == class_id).unwrap();
+        assert_eq!(current["tier"], "1.0");
+        assert_eq!(current["cPermille"], 1000);
+        assert_eq!(current["artifactRoot"], row["artifactRoot"]);
+        assert_eq!(quote["jobQuote"], classes["jobQuote"]);
+        assert_eq!(classes["coefficientSource"], "historicalTierView");
+    }
     let (bound, positions) = (row["tokenBound"].as_u64().unwrap() as u32, row["maxPositions"].as_u64().unwrap() as u32);
 
     // ---- the CLI builder: text → PostJob ----

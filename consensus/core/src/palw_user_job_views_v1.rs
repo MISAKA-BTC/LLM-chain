@@ -34,6 +34,24 @@ pub fn palw_kernel_classes_json_v1(
     params: &PalwStateParamsV2,
     clock: &PalwUserViewClockV1,
 ) -> Option<Value> {
+    palw_kernel_classes_with_network_v1(state, params, clock, None)
+}
+
+/// Resolve the candidate policy separately from the selected epoch's
+/// already committed allocation. Neither value grants a mining licence.
+fn common_coefficient(network: Option<&crate::config::params::Params>, now: u64) -> Option<u32> {
+    network
+        .filter(|p| p.palw_common_admission_active_at(now))
+        .map(|_| crate::palw_model_tier_v1::PALW_MODEL_TIER_APPROVED_PERMILLE_V1)
+}
+
+pub fn palw_kernel_classes_with_network_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    clock: &PalwUserViewClockV1,
+    network: Option<&crate::config::params::Params>,
+) -> Option<Value> {
+    let common = common_coefficient(network, clock.next_daa);
     let ledger = ledger_of(state)?;
     let now = clock.next_daa;
     let rows: Vec<Value> = ledger
@@ -43,12 +61,18 @@ pub fn palw_kernel_classes_json_v1(
         .map(|(id, row)| {
             let class = Hash64::from_bytes(*id);
             let root = row.param_commitments.root();
-            let tier = crate::palw_model_tier_v1::palw_model_tier_at_v1(state, params, &class, now);
-            let c = crate::palw_model_tier_v1::palw_model_tier_coefficient_permille_v1(params.model_tier_v1(), tier, now);
+            let (label, c) = match common {
+                Some(c) => ("1.0", c),
+                None => {
+                    let tier = crate::palw_model_tier_v1::palw_model_tier_at_v1(state, params, &class, now);
+                    let c = crate::palw_model_tier_v1::palw_model_tier_coefficient_permille_v1(params.model_tier_v1(), tier, now);
+                    (if tier.is_approved() { "1.0" } else { "0.3" }, c)
+                }
+            };
             json!({
                 "classId": class.to_string(),
                 "artifactRoot": hex(&root),
-                "tier": if tier.is_approved() { "1.0" } else { "0.3" },
+                "tier": label,
                 "cPermille": c,
                 "attested": ledger.attested_artifacts.contains(&root),
                 "tokenBound": row.program.token_bound,
@@ -60,6 +84,7 @@ pub fn palw_kernel_classes_json_v1(
     Some(json!({
         "version": PALW_USER_JOB_VIEWS_VERSION_V1,
         "kind": "palwKernelClasses",
+        "coefficientSource": if common.is_some() { "commonAdmissionCandidate" } else { "historicalTierView" },
         "nowDaa": now,
         "ledgerDaa": ledger.daa,
         "classCount": ledger.classes.len(),
@@ -199,4 +224,22 @@ pub fn palw_kernel_result_json_v1(state: &PalwChainStateV2, job: &Hash64, clock:
         "tokenizerCommitment": Value::Null,
         "notes": ["token ids only: the node holds no tokenizer; `misaka palw job result --tokenizer <file>` renders text"],
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::common_coefficient;
+    use crate::config::params::{ForkActivation, palw_t12_shipped_params};
+
+    #[test]
+    fn kernel_class_quote_uses_candidate_admission_and_preserves_old_reads() {
+        let mut params = palw_t12_shipped_params();
+        params.palw_common_admission_v1 = Some(ForkActivation::new(101));
+        assert_eq!(common_coefficient(Some(&params), 100), None);
+        assert_eq!(common_coefficient(Some(&params), 101), Some(1000));
+        assert_eq!(common_coefficient(Some(&params), 102), Some(1000));
+        assert_eq!(common_coefficient(None, 102), None);
+        params.palw_common_admission_v1 = None;
+        assert_eq!(common_coefficient(Some(&params), 102), None);
+    }
 }
