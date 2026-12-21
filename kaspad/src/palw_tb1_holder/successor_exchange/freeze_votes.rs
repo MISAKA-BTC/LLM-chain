@@ -190,7 +190,7 @@ mod tests {
             let send = |seat: usize, label: usize, wanted_view, succeed| {
                 let wire = [[label as u8, local as u8].as_slice(), round.as_byte_slice(), &rows[seat]].concat();
                 exchange.receive(&mut wire.as_slice(), root.path(), wanted_view, assignment, local, &public, |checked| {
-                    assert_eq!(checked, purpose);
+                    assert!(checked == purpose, "freeze vote checked against the wrong recovery purpose");
                     if succeed { Ok(()) } else { Err(io::Error::other("tip changed")) }
                 })
             };
