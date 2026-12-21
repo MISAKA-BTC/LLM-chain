@@ -86,6 +86,17 @@ fn check_profile(params: &Params, terms: &DutyKeyPolicyTermsV1) -> io::Result<()
     Ok(())
 }
 
+// The separate owner reopens custody on each poll. On an identical retry
+// keep the directory sync (a previous persist may have been interrupted),
+// without creating, writing and syncing a throwaway file on every tick.
+fn retain_duty_record(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    match bounded_packet(&directory.join(name), bytes.len())? {
+        None => retain_once(directory, name, bytes),
+        Some(saved) if saved == bytes => std::fs::File::open(directory)?.sync_all(),
+        Some(_) => Err(invalid("conflicting stored duty record")),
+    }
+}
+
 impl Worker {
     pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
         Self::open_in(root, root, params)
@@ -97,7 +108,7 @@ impl Worker {
         let terms = signed.terms;
         check_profile(params, &terms)?;
         let id = terms.id()?;
-        retain_once(journal, "resident-duty-key-authority-v1", id.as_byte_slice())?;
+        retain_duty_record(journal, "resident-duty-key-authority-v1", id.as_byte_slice())?;
         let mut me = Self { root: root.into(), journal: journal.into(), params: params.clone(), terms, id, keys,
             activation: deferred::restored_cut(journal)?, intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };
         me.restore_intents()?;
@@ -706,7 +717,7 @@ impl Worker {
             };
             // A verified read may itself report a view change after the callback.
             // Preserve the only signed copy before returning control to it.
-            retain_once(&self.journal, &self.name(index, "packet"), &payload)?;
+            retain_duty_record(&self.journal, &self.name(index, "packet"), &payload)?;
             result = Some(payload);
             Ok(())
         };

@@ -147,6 +147,32 @@ fn additional_only_service_rechecks_the_cut_and_keeps_its_own_pending_authority(
 }
 
 #[test]
+fn separate_owner_dispatches_without_a_payer_but_cannot_sign_with_missing_pins() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());
+    let mut exchange = open_idle(root.path(), &config.params);
+    let mut native = Unselected::new();
+    let owner = root.path().join("resident-duty-owner");
+    assert!(!exchange.has_funding());
+    std::fs::create_dir(&owner).unwrap();
+    std::fs::create_dir(owner.join("exchange")).unwrap();
+    exchange.set_new_payload_admission(true);
+    native.stable = false;
+    assert_eq!(service_dispatch(&mut exchange, &native, &config).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    native.stable = true;
+    service_dispatch(&mut exchange, &native, &config).unwrap();
+    assert!(exchange.last_warning.is_some(), "the incomplete owner must reach the custody checks");
+    assert_eq!(native.selection_reads.load(Ordering::SeqCst), 0);
+    assert!(exchange.fees.is_none() && exchange.duty_keys.is_none());
+    assert_eq!(std::fs::read_dir(&owner).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(owner.join("exchange")).unwrap().count(), 0);
+    let moved = root.path().join("moved");
+    std::fs::rename(&owner, &moved).unwrap();
+    std::os::unix::fs::symlink(moved, &owner).unwrap();
+    assert!(!exchange.has_funding(), "a symlink must not activate the owner");
+}
+
+#[test]
 fn idle_service_without_fees_or_successor_scopes_does_not_read_or_sign() {
     let root = tempfile::tempdir().unwrap();
     let config = Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());
