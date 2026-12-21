@@ -92,6 +92,21 @@ class PassTest(TestCase):
         self.gate.check_submitted(child['sink'])
         self.assertFalse((self.directory / f"replacement-{self.row['sink']}.json").exists())
 
+    def test_same_parent_waits_for_original_role_freeze(self):
+        self.fleet.role_freeze_cut = (self.row["blue"] + 1, self.row["virtual"] + 1)
+        def proposal(point):
+            if len(self.calls) == 1:
+                return None
+            self.fx.nodes[0].pool = [fixtures.entry(3, tag="TB1CRF01")]
+            return self.fleet.pending(point)
+        def tick(stop):
+            self.assertFalse(stop())
+            self.submit([fixtures.transaction(3, tag="TB1CRF01")])
+        selected, batch = self.advance(tick, proposal)
+        self.assertEqual(self.calls, [self.row["sink"]] * 2)
+        self.assertEqual(selected["parent"], self.row["sink"])
+        self.assertEqual(batch["transactions"][0]["tag"], "TB1CRF01")
+
     def test_role_freeze_never_issues_empty_or_slides_its_cut(self):
         self.fleet.role_freeze_cut = (self.row["blue"] + 1, self.row["virtual"] + 1)
         with patch.object(passes, "PROPAGATION_SECONDS", 0), self.assertRaisesRegex(TimeoutError, "only eligible"):
