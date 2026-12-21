@@ -637,14 +637,18 @@ fn note_admitted_opening(builder: &mut TransitionBuilder<'_>, point: &PalwBlockC
     Ok(())
 }
 
-/// Assign only after the last accepted opening. Simultaneous listings
-/// compete by model ID, never by object order. The pre-block tick already
-/// credited this block's actual worker carve.
+/// Assign after the last accepted opening so ties use model ID. A common
+/// PREPARED also starts the clock for an already funded listing, even at
+/// the last block of an epoch. The pre-block tick alone credits the carve.
 pub(super) fn finish_listings(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
     let Some(fence) = builder.params.first_lead_testnet12.filter(|f| f.exec_v4() && point.daa_score >= f.activation_daa)
     else { return Ok(()) };
     let head: Option<(Hash64, u64)> = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, OPENING_HEAD));
-    if !head.is_some_and(|(block, _)| block == point.block) { return Ok(()) }
+    if !head.is_some_and(|(block, _)| block == point.block)
+        && builder.state.tb1_common_preparation_assignment(point.block).is_none()
+    {
+        return Ok(());
+    }
     let params = builder.params;
     let mirror = params.bond_budget().ok_or(PalwStateV2Error::InvalidParams("missing EXEC budget"))?;
     let price = params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC quote"))?.lead_reward;
