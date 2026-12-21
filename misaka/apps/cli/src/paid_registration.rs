@@ -487,6 +487,22 @@ fn post_final_quote_bounds(
     })
 }
 
+/// A first EXEC reservation records a debit marker in the claim's epoch field.
+/// Keep the actual allocation epoch in the preview presented to the operator.
+fn funding_preview_at_parent(
+    block: Hash64, close_daa: u64, debit_epoch: u64, selected_epoch: Option<u64>,
+    ask: kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetAskV1, capital: u64,
+) -> Result<serde_json::Value, &'static str> {
+    let dedicated = debit_epoch == u64::MAX;
+    let epoch = if dedicated { selected_epoch.ok_or("first EXEC debit lacks an allocation epoch")? } else { debit_epoch };
+    let mut preview = serde_json::json!({"block":block, "evaluatedAtDaa":close_daa, "allocationEpoch":epoch,
+        "rewardSompi":ask.reward_sompi, "minimumLiabilitySompi":ask.liability_sompi.to_string(), "bondCollateralSompi":capital});
+    if dedicated {
+        preview["firstExecDebit"] = true.into();
+    }
+    Ok(preview)
+}
+
 fn prepare_at_clock<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
@@ -1012,8 +1028,7 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         let slot = Moe2ExecSlot { registration: key, slot: request.slot, close: close_parent, close_daa: close_daa, quote };
         let epoch = slot.reserve_budget(&mut budget, policy, capital, ask, &mut Vec::new())
             .map_err(|reason| format!("paid registration has insufficient or unavailable budget: {reason:?}"))?;
-        Some(serde_json::json!({"block":point.block, "evaluatedAtDaa":close_daa, "allocationEpoch":epoch,
-            "rewardSompi":ask.reward_sompi, "minimumLiabilitySompi":ask.liability_sompi.to_string(), "bondCollateralSompi":capital}))
+        Some(funding_preview_at_parent(point.block, close_daa, epoch, budget.header.allocation.map(|e| e.index), ask, capital)?)
     } else { None };
     let owner_domain = if gc2_profile.is_some() { kaspa_consensus_core::palw_gc2::registration::SIGNATURE_DOMAIN } else { REGISTRATION_DOMAIN };
     if let Phase::Review(source) = phase {
@@ -1150,6 +1165,21 @@ fn check_funded_quotes(transactions:&[kaspa_rpc_core::RpcTransaction], quotes:&[
 #[cfg(test)]
 mod assignment_intent_tests {
     use super::*;
+
+    #[test]
+    fn first_exec_preview_reports_real_epoch_without_changing_ordinary_preview() {
+        let block = Hash64::from_u64_word(9);
+        let ask = kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetAskV1 {
+            reward_sompi: 1000, liability_sompi: 1200, ..Default::default()
+        };
+        let ordinary = funding_preview_at_parent(block, 68, 2, Some(2), ask, 10_000).unwrap();
+        assert_eq!(ordinary, serde_json::json!({"block":block, "evaluatedAtDaa":68, "allocationEpoch":2,
+            "rewardSompi":1000, "minimumLiabilitySompi":"1200", "bondCollateralSompi":10_000}));
+        let mut first = funding_preview_at_parent(block, 68, u64::MAX, Some(2), ask, 10_000).unwrap();
+        assert_eq!(first.as_object_mut().unwrap().remove("firstExecDebit"), Some(serde_json::json!(true)));
+        assert_eq!(first, ordinary);
+        assert!(funding_preview_at_parent(block, 68, u64::MAX, None, ask, 10_000).is_err());
+    }
 
     #[test]
     fn capacity_pressure_is_distinct_from_invalid_court_state() {

@@ -17,7 +17,7 @@ fn at(daa: u64) -> PalwBlockContextV2 {
     PalwBlockContextV2 { block: h(400 + daa), daa_score: daa, blue_score: daa, subsidy: 0 }
 }
 
-fn fixture() -> (PalwStateParamsV2, PalwTransitionExtrasV1, PalwChainStateV2, Fow1CertificationSubjectV1) {
+fn fixture(model_epoch: u64) -> (PalwStateParamsV2, PalwTransitionExtrasV1, PalwChainStateV2, Fow1CertificationSubjectV1) {
     let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0)
         .unwrap()
         .with_rfc0018_v1(Some(PalwRfc0018MirrorV1 { gate_c_from_daa: Some(1), ..Default::default() }));
@@ -58,7 +58,7 @@ fn fixture() -> (PalwStateParamsV2, PalwTransitionExtrasV1, PalwChainStateV2, Fo
             10_000,
             source.reservation,
             miner,
-            Some((model, 0)),
+            Some((model, model_epoch)),
             3,
             PalwBudgetVectorV1 { claims: 1, reward_sompi: 1000, ..Default::default() },
             1200,
@@ -135,7 +135,7 @@ fn has_gate_c(state: &PalwChainStateV2, subject: &Fow1CertificationSubjectV1) ->
 
 #[test]
 fn public_g14_cannot_fall_back_to_a_carried_gate_c_commit() {
-    let (params, mut extras, ready, subject) = fixture();
+    let (params, mut extras, ready, subject) = fixture(0);
     let claim = subject.source.claim;
     for row in [None, Some(vec![1]), Some(borsh::to_vec(&h(99)).unwrap())] {
         let mut b = TransitionBuilder::new(&ready, &params, false, false, false, false, &extras);
@@ -162,7 +162,7 @@ fn public_g14_cannot_fall_back_to_a_carried_gate_c_commit() {
 
 #[test]
 fn public_g14_final_without_a_committee_obeys_the_original_court_and_funding_bounds() {
-    let (params, extras, ready, subject) = fixture();
+    let (params, extras, ready, subject) = fixture(0);
     assert!(ready.mad2_admission_authority().is_none());
     assert!(ready.model_mining_authorized_at_cut(subject.class, 12, extras.current_protocol_cut));
     let claim = subject.source.claim;
@@ -202,4 +202,49 @@ fn public_g14_final_without_a_committee_obeys_the_original_court_and_funding_bou
         assert_eq!(redo.fow1_public_final_receipt(subject.id()), Some(receipt));
         assert!(!has_gate_c(&redo, &subject));
     }
+}
+
+#[test]
+fn first_exec_debit_survives_g14_replay_and_cannot_refund_ordinary_allocation() {
+    use crate::palw_bond_budget_v1::{PalwAllocationWeightV1, PalwModelBudgetRowV1};
+    use super::super::private_moe2_settlement::same_exec_reservation;
+
+    // Start at the selected EXEC reservation. No ordinary allocation is needed
+    // for either the one-seat Final or the subsequent funding request.
+    let (params, extras, ready, subject) = fixture(u64::MAX);
+    let job = subject.source;
+    let key = job.reservation;
+    let held = *ready.bond_budget().unwrap().claim_row(&key).unwrap();
+    assert_eq!(held.model, Some((subject.class, u64::MAX)));
+    let mut b = TransitionBuilder::new(&ready, &params, false, false, false, false, &extras);
+    close(&mut b, subject, 12).unwrap();
+    let delta = PalwStateDeltaV2 { point: at(12), entries: b.entries.clone() };
+    let undo = revert_delta_v2(&b.state, &delta, &params).unwrap();
+    assert_eq!(undo.state_root(), ready.state_root());
+    let mut redo = apply_delta_v2(&undo, &delta, &params).unwrap();
+    assert!(!has_gate_c(&redo, &subject));
+    assert_eq!(redo.moe3_template_original(job, 29, extras.current_protocol_cut), Ok(h(82)));
+    assert!(redo.moe3_template_original(job, 30, extras.current_protocol_cut).is_err());
+    let budget = redo.bond_budget.as_mut().unwrap();
+    assert_eq!(budget.claim_row(&key), Some(&held));
+    let mut changed = held;
+    changed.model = Some((subject.class, 0));
+    assert!(!same_exec_reservation(&held, &changed));
+
+    let mut unpaid = budget.clone();
+    let mut journal = Vec::new();
+    budget.consume_exec_slot_reward(&key, 800, &mut journal).unwrap();
+    assert_eq!(budget.claim_row(&key).unwrap().model, held.model);
+    assert!(budget.consume_exec_slot_reward(&key, 1, &mut journal).is_err());
+    assert!(budget.expire_unawarded_exec_reward(&key, &mut journal).is_err());
+    assert!(job.check_parent_reservation(&redo, 29).is_err());
+
+    // On the unawarded branch only the bond's reward hold is released.
+    let ordinary = PalwModelBudgetRowV1 { epoch: 1, capital: 10_000, weight: PalwAllocationWeightV1::from_u64(1), reserved_sompi: 7 };
+    unpaid.models.insert(subject.class, ordinary);
+    journal.clear();
+    assert_eq!(unpaid.expire_unawarded_exec_reward(&key, &mut journal), Ok(1000));
+    assert_eq!(unpaid.expire_unawarded_exec_reward(&key, &mut journal), Ok(0));
+    assert_eq!(unpaid.models[&subject.class], ordinary);
+    assert_eq!(unpaid.bonds[&held.bond].window.reward_sompi, 0);
 }
