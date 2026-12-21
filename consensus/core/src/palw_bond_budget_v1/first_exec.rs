@@ -41,6 +41,9 @@ fn entry(b: &Book, id: Hash64) -> Option<Row> {
 pub(crate) fn needs_census(b: &Book) -> bool {
     !b.models.contains_key(&pool())
 }
+pub(crate) fn pool_at_epoch(b: &Book, epoch: u64) -> bool {
+    b.models.get(&pool()).is_some_and(|r| r.reserved_sompi == MARKER && r.epoch == epoch)
+}
 pub(super) fn deduction(b: &Book, epoch: u64) -> u64 {
     b.models.get(&pool()).filter(|r| is_record(r) && r.epoch == epoch).map_or(0, |r| r.capital as u64)
 }
@@ -331,7 +334,7 @@ impl PalwBondBudgetStateV1 {
             || rate == 0
             || ask.liability_sompi != (u128::from(ask.reward_sompi) * 1000).div_ceil(rate)
             || daa < e.start_daa
-            || self.models.get(&pool()).is_none_or(|p| !is_record(p) || p.epoch != e.index)
+            || !pool_at_epoch(self, e.index)
         {
             return Err(PalwBudgetRefusalV1::Short { dim: PalwBudgetDimV1::Reward });
         }

@@ -400,14 +400,28 @@ fn first_exec_t12_selected_parent_roll_before_fence() {
         };
         let mut b = TransitionBuilder::new(&state, params, false, false, true, false, &extras);
         tick_bond_budget_v1(&mut b, &point).unwrap();
+        // Include the normal block's cohort bookkeeping before committing the
+        // point. No synthetic Claim or service receipt is added on this edge.
+        super::super::palw_claim_local_execution_cohort_census_v15::observe_fold_v15(&mut b, &state, &point).unwrap();
         b.entries.push(PalwDeltaEntryV2::LastPoint { old: state.last_point, new: Some(point) });
         b.state.last_point = Some(point);
+        super::super::palw_claim_local_execution_cohort_census_v15::finish_compact_observations_v15(&mut b);
         let delta = PalwStateDeltaV2 { point, entries: b.entries };
         let child = b.state;
-        let restored = restore(&next, &borsh::to_vec(&PalwStateCarriageV2::from_state(&child)).unwrap(), child.state_root());
+        let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&child)).unwrap();
+        let restored = restore(&next, &bytes, child.state_root());
+        assert!(f.exec_checkpoint_matches(daa, restored.bond_budget()), "checkpoint at {daa}");
+        assert!(restored.bond_budget() == child.bond_budget(), "restored budget at {daa}");
         let back = revert_delta_v2(&restored, &delta, params).unwrap();
-        assert!(back == state);
-        assert!(apply_delta_v2(&back, &delta, params).unwrap() == child);
+        assert!(back == state, "undo at {daa}");
+        let redo = apply_delta_v2(&back, &delta, params).unwrap();
+        assert_eq!(redo.state_root(), child.state_root(), "replayed root at {daa}");
+        assert!(redo.bond_budget() == child.bond_budget(), "replayed budget at {daa}");
+        assert!(borsh::to_vec(&PalwStateCarriageV2::from_state(&redo)).unwrap() == bytes, "replayed carriage at {daa}");
+        assert!(redo == restored, "restored vs replayed derived state at {daa}");
+        assert!(redo.execution_cohort_census_v15 == child.execution_cohort_census_v15, "cohort cache at {daa}");
+        assert!(redo.deadlines == child.deadlines, "deadline cache at {daa}");
+        assert!(redo == child, "replayed vs incremental state at {daa}");
         let book = child.bond_budget().unwrap();
         let view = first_exec::view(book, model, false);
         assert!(first_lead::selected_plan(params, &child, book, daa, model).unwrap().is_none());
