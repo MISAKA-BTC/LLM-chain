@@ -148,7 +148,8 @@ pub(crate) struct Outbound {
     // within this assignment. begin_assignment resets the entire scheduler.
     retries: [Option<Retry>; 4],
     cursor: [usize; 3],
-    // Slots skipped for a missing local dealer row, never completed transfers.
+    // Blocked cross-check sends and the one pull that can unblock them.
+    // These are scheduling hints, never completed transfers.
     deferred: [u64; 3],
     waited: [u8; 3],
     turn: u8,
@@ -288,6 +289,14 @@ impl Outbound {
                         let counter = &mut self.counts[p].missing_rows;
                         *counter = counter.saturating_add(1);
                         let sends = 0xfu64 << (phase * 8);
+                        // If we own the connection to this dealer, retry its
+                        // missing row once before sweeping all later phases.
+                        // Never dial a lower seat or bypass endpoint backoff.
+                        // A failed pull leaves the send bits set so it cannot
+                        // capture the next turn. Ordinary sweeps still retry.
+                        if dealer > seat && self.deferred[p] & sends == 0 {
+                            self.deferred[p] |= 1 << (4 + dealer);
+                        }
                         blocked[p] |= sends;
                         self.deferred[p] |= sends;
                         continue;
@@ -454,6 +463,33 @@ mod tests {
                 }
             }
             assert_eq!(routes.turn, 0);
+        }
+    }
+
+    #[test]
+    fn missing_panel_row_from_seat_one_is_pulled_once_before_unrelated_phases() {
+        let open = [None, Some(CUTS[1]), None];
+        let mut routes = Outbound::default();
+        let mut done = [false; 120];
+        let pull = local_route_index(0, 1, 1, 0, 0);
+        // One inbound dealer row was lost in the first sweep of 0 <-> 1.
+        for _ in 0..12 {
+            let i = routes.next(0, &done, open).unwrap();
+            if i != pull { done[i] = true; }
+        }
+        assert_eq!(routes.next_ready(0, &done, open, |_, d| Ok(d != 1)).unwrap(), Some(pull));
+        assert!(!done[pull]);
+        // A second loss cannot monopolize the remaining budget.
+        let other = routes.next_ready(0, &done, open, |_, d| Ok(d != 1)).unwrap().unwrap();
+        assert_ne!(other, pull);
+        assert_eq!(other / 24, 2);
+        assert!(other % 8 >= 4);
+        done[other] = true;
+        assert_eq!(routes.next_ready(0, &done, [None; 3], |_, _| panic!()).unwrap(), None);
+        for peer in 1..4 {
+            let i = routes.next(0, &done, open).unwrap();
+            assert_eq!(i, local_route_index(0, 1, 0, peer, 2));
+            done[i] = true;
         }
     }
 
