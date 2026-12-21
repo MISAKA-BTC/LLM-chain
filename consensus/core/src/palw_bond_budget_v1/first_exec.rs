@@ -215,15 +215,16 @@ fn advance(
     // Bound diversion even if several markets open in a burst.
     let limit = price.checked_mul(first_lead::t12::EXEC_V4_MAX_PRICES).ok_or("first EXEC cap overflow")?;
     let carve = carve.min(limit.saturating_sub(control.capital as u64));
-    let chosen = model(&control);
-    if chosen != Hash64::default() && entry(b, chosen).is_some_and(|r| funded(&r) || r.capital >= LAPSED) {
-        control.weight = PalwAllocationWeightV1::ZERO;
-    }
+    // Derive the surviving partial reservation before routing this carve.
+    // A stale pointer must not skip queued listings when the old owner loses
+    // authorization in this very block. Its past debits stay deducted.
+    let can_start = carve != 0 || control.capital >> 64 != 0;
+    let mut partial = None;
     let mut choice = None;
     let mut awaiting_service = false;
     let mut updates = Vec::new();
     for (k, r) in b.models.iter().filter(|(_, r)| is_record(r) && r.capital < LAPSED) {
-        if *k == pk || (model(&control) != Hash64::default() && r.capital == QUEUED) {
+        if *k == pk || (r.capital == QUEUED && (!can_start || partial.is_some() || awaiting_service)) {
             continue;
         }
         let id = model(r);
@@ -233,14 +234,14 @@ fn advance(
         let valid = eligible(b, id, epoch) && authorized(id);
         if r.capital == QUEUED {
             if valid {
-                let v = (1, r.epoch, id);
+                let v = (r.epoch, id);
                 choice = Some(choice.map_or(v, |old| std::cmp::min(old, v)));
             }
         } else if !valid || (r.epoch != WAIT_READY && !live(r, epoch)) {
             updates.push((*k, row(epoch, id, LAPSED)));
         } else if !funded(r) {
-            if roll {
-                choice = Some((0, 0, id));
+            if partial.replace(id).is_some() {
+                return Err("multiple partial first EXEC reservations");
             }
         } else if !ready && r.epoch == WAIT_READY {
             awaiting_service = true;
@@ -257,10 +258,8 @@ fn advance(
     let mut bank = (control.capital >> 64) as u64;
     let mut debit = control.capital as u64;
     // Do not keep diverting worker income into a backlog while TB1 is down.
-    if awaiting_service {
-        choice = None;
-    }
-    if let Some((_, _, id)) = choice {
+    control.weight = PalwAllocationWeightV1::ZERO;
+    if let Some(id) = partial.or_else(|| choice.map(|(_, id)| id)).filter(|_| !awaiting_service) {
         control.weight = PalwAllocationWeightV1::from_le_bytes(id.as_bytes());
         let mut r = entry(b, id).ok_or("missing first EXEC choice")?;
         if r.capital == QUEUED {
@@ -680,6 +679,82 @@ mod tests {
         );
         assert_ne!(census_digest(block, 33520, &cohort, 1), census_digest(block, 33520, &cohort, 2));
     }
+    #[test]
+    fn first_exec_partial_lapse_routes_only_the_new_carve_to_the_next_listing_or_standby() {
+        for queued in [true, false] {
+            let (_, mut b) = book();
+            let e = b.header.allocation.unwrap().index;
+            let (lost, next) = (h(50), h(51));
+            on_opening(&mut b, lost, 0, &mut vec![]).unwrap();
+            if queued {
+                on_opening(&mut b, next, 1, &mut vec![]).unwrap();
+            }
+            b.accrue(3, &mut vec![]);
+            advance(&mut b, e, 5, 3, true, |_| true, &mut vec![]).unwrap();
+            assert_eq!(entry(&b, lost).unwrap().capital as u64, 3);
+            b.accrue(4, &mut vec![]);
+            let before = b.clone();
+            let mut journal = vec![];
+            advance(&mut b, e, 5, 4, true, |m| m != lost, &mut journal).unwrap();
+            assert_eq!(entry(&b, lost).unwrap().capital, LAPSED);
+            assert_eq!(deduction(&b, e), 7);
+            if queued {
+                assert_eq!(entry(&b, next).unwrap().capital as u64, 4);
+                assert!(!matches(&b, next, 5));
+            }
+            assert_eq!(b.models[&pool()].capital >> 64, if queued { 0 } else { 4 });
+            let after = b.clone();
+            for write in journal.iter().rev() {
+                let PalwBudgetWriteV1::Row { table, key, old, new } = write else { panic!() };
+                b.apply_row(*table, key, old, new, true).unwrap();
+            }
+            assert_eq!(b, before);
+            advance(&mut b, e, 5, 4, true, |m| m != lost, &mut vec![]).unwrap();
+            assert_eq!(b, after);
+            roll(&mut b, e + 1);
+            if !queued {
+                on_opening(&mut b, next, 1, &mut vec![]).unwrap();
+            }
+            b.accrue(5, &mut vec![]);
+            advance(&mut b, e + 1, 5, 5, true, |_| true, &mut vec![]).unwrap();
+            assert_eq!(deduction(&b, e + 1), 1);
+            assert!(matches(&b, next, 5));
+            assert_eq!(entry(&b, lost).unwrap().capital, LAPSED);
+        }
+    }
+
+    #[test]
+    fn first_exec_ready_at_epoch_end_starts_without_new_carve_or_another_listing() {
+        let (_, mut b) = book();
+        let e = b.header.allocation.unwrap().index;
+        let first = h(70).min(h(71));
+        let second = h(70).max(h(71));
+        for id in [second, first] {
+            on_opening(&mut b, id, 0, &mut vec![]).unwrap();
+        }
+        b.accrue(5, &mut vec![]);
+        advance(&mut b, e, 5, 5, false, |_| true, &mut vec![]).unwrap();
+        assert!(!matches(&b, first, 5));
+        // The block that accepts PREPARED has already credited its carve.
+        b.accrue(5, &mut vec![]);
+        advance(&mut b, e, 5, 5, false, |_| true, &mut vec![]).unwrap();
+        advance(&mut b, e, 5, 0, true, |_| true, &mut vec![]).unwrap();
+        assert_eq!(entry(&b, first).unwrap().epoch, e);
+        assert!(matches(&b, first, 5));
+        assert_eq!(entry(&b, second).unwrap().capital, QUEUED);
+        assert_eq!(deduction(&b, e), 5);
+        assert_eq!(b.models[&pool()].capital >> 64, 0);
+        roll(&mut b, e + 1);
+        b.accrue(5, &mut vec![]);
+        advance(&mut b, e + 1, 5, 5, true, |_| true, &mut vec![]).unwrap();
+        assert!(matches(&b, first, 5) && matches(&b, second, 5));
+        roll(&mut b, e + 2);
+        advance(&mut b, e + 2, 5, 0, true, |_| true, &mut vec![]).unwrap();
+        assert_eq!(entry(&b, first).unwrap().capital, LAPSED);
+        assert!(matches(&b, second, 5));
+        assert_eq!(deduction(&b, e + 2), 0);
+    }
+
     #[test]
     fn first_exec_delayed_ready_keeps_unallocated_listing_and_bounds_backlog() {
         let (_, mut b) = book();
