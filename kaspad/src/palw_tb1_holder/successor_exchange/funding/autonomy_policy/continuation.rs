@@ -18,6 +18,8 @@ pub(super) struct Grant {
     id: Hash64,
     // A prepared action never survives a restart. Rebind against selected state.
     current: Option<(Hash64, Hash64)>,
+    // Derived from the original append order, never the sorted action ids.
+    indices: BTreeMap<Hash64, usize>,
 }
 
 impl Grant {
@@ -47,14 +49,19 @@ impl Grant {
             return Err(invalid("TB1 continuation must precede the first payment reservation"));
         }
         super::super::super::retain_once(root, PIN, &original)?;
-        Ok(Some(Self {
+        let grant = Self {
             terms: signed.terms,
             id: digest(&[SCOPE_DOMAIN, body.as_slice()].concat()),
             root: root.to_owned(),
             original,
             parent_digest: digest(parent_raw),
             current: None,
-        }))
+            indices: BTreeMap::new(),
+        };
+        // An unelected standby might not have a payment to check for many
+        // generations. Remember a stop even if no action arrives this boot.
+        grant.latch_stop()?;
+        Ok(Some(grant))
     }
 
     pub(super) fn check_absent(root: &Path) -> io::Result<()> {
@@ -66,12 +73,17 @@ impl Grant {
         Ok(())
     }
 
-    fn active(&self) -> io::Result<()> {
+    fn latch_stop(&self) -> io::Result<()> {
         // A local stop can only remove authority. Latch it before returning,
         // including across restart or removal of the request file.
         if bounded_packet(&self.root.join(STOP), MAX_POLICY_BYTES)?.is_some() {
             super::super::super::retain_once(&self.root, REVOKED, &self.id.as_bytes())?;
         }
+        Ok(())
+    }
+
+    fn active(&self) -> io::Result<()> {
+        self.latch_stop()?;
         if bounded_packet(&self.root.join(REVOKED), 64)?.is_some()
             || bounded_packet(&self.root.join("autonomous-operation-policy-v1.json"), MAX_POLICY_BYTES)?
                 .is_none_or(|raw| digest(&raw) != self.parent_digest)
@@ -90,8 +102,32 @@ impl Grant {
         Ok(())
     }
 
-    pub(super) fn restore(&self, record: &Reservation) -> io::Result<()> {
+    pub(super) fn remember(&mut self, action: Hash64, index: usize) {
+        self.indices.insert(action, index);
+    }
+
+    pub(super) fn check_source(&self, index: usize, record: &Reservation) -> io::Result<()> {
+        let [point] = record.sources.as_slice() else {
+            return Err(invalid("SigningStateUncertain: TB1 continuation requires one original input"));
+        };
+        let name = format!("tb1-source-v1-{}-{index}", self.terms.operation_policy);
+        let expected = borsh::to_vec(&(record.action, *point, record.input_sompi))?;
+        if record.source_class != SourceClass::SpendableNative
+            || bounded_packet(&self.root.join(name), 256)?.as_deref() != Some(expected.as_slice())
+        {
+            return Err(invalid("SigningStateUncertain: missing or changed TB1 source reservation"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn recheck(&self, record: &Reservation) -> io::Result<()> {
+        let index = self.indices.get(&record.action).ok_or_else(|| invalid("SigningStateUncertain: missing TB1 action index"))?;
+        self.restore(*index, record)
+    }
+
+    pub(super) fn restore(&self, index: usize, record: &Reservation) -> io::Result<()> {
         self.window(record.admitted_daa)?;
+        self.check_source(index, record)?;
         let bytes = bounded_packet(&self.root.join(format!("tb1-child-{}", record.action)), 5 * 64)?
             .ok_or_else(|| invalid("SigningStateUncertain: missing TB1 child mandate"))?;
         let (scope, parent, worker, assignment, action): (Hash64, Hash64, Hash64, Hash64, Hash64) = borsh::from_slice(&bytes)?;

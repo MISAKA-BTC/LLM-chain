@@ -274,6 +274,12 @@ class ContinuousSetupTest(TestCase):
                     self.review()
             with patch.dict(plan['limits'], protected_input=1), self.assertRaisesRegex(ValueError, 'protected'):
                 self.review()
+            # A large root beyond the ordinary ceiling may hide a smaller
+            # eligible one. Only the latter contributes to fee capacity.
+            tx = plan['candidates'][0]['split']['transaction']
+            outputs = [dict(value=value) for value in (7_000_000_000, 2_000_000, 200_000_000, 200_000_000)]
+            with patch.dict(tx, outputs=outputs), self.assertRaisesRegex(ValueError, 'insufficient seat fee float'):
+                self.review()
             fs.f_bavail = 11
             with self.assertRaisesRegex(ValueError, '12 GiB'):
                 self.review()

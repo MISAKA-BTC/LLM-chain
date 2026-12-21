@@ -132,7 +132,7 @@ impl Exchange {
         if policy.has_continuation() {
             policy.bind_continuation(worker_policy, intent.assignment, action, native.get_virtual_daa_score())?;
         }
-        let eligible = policy.role_sources(&fees.journal, action, FeeUse::Successor)?;
+        let eligible = policy.available_role_sources(&fees.journal, native, action, FeeUse::Successor)?;
         let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
             action, PacketCost { seat_source: (fees.split_role && eligible.is_none()).then_some(true), ..PacketCost::single(&intent.quote_packet(), fees.cap) }, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p))
                 || eligible.as_ref().is_some_and(|set| !set.contains(&p)))? else { return Ok(None); };
@@ -315,7 +315,7 @@ impl Exchange {
         } else {
             FeeUse::Shared
         };
-        let eligible = policy.role_sources(&fees.journal, action, purpose)?;
+        let eligible = policy.available_role_sources(&fees.journal, native, action, purpose)?;
         let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
             action, PacketCost {
                 seat_source: (fees.split_role && eligible.is_none()).then_some(purpose == FeeUse::Seat),

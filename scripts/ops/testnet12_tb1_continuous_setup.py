@@ -177,12 +177,15 @@ def trial_capacity(plan, rows, roots, duties, *, split_ready):
         cut = n - max(1, n//8)
         for lane, coins in zip(actions, (outputs[:n//2], outputs[n//2:cut], outputs[cut:]), strict=True):
             values = [tb.uint(o['value']) for o in coins]
-            capacity = sum(max(0, (value-1)//payer['fee_cap']) for value in values)
-            require(capacity >= actions[lane], f'bond {i}: insufficient {lane} fee float at cap')
             protected = tb.uint(limits['protected_input'])
-            room = tb.uint(limits['pending_input']) - protected
+            pending = tb.uint(limits['pending_input'])
+            room = pending if lane == 'successor' else pending - protected
             require(min(values) <= (protected if lane == 'successor' else room),
                     f'bond {i}: independent {lane} input cannot fit protected budget')
+            # A larger root cannot be spent even with zero pending payments.
+            # Its hypothetical change cannot contribute to this lane either.
+            capacity = sum(max(0, (value-1)//payer['fee_cap']) for value in values if value <= room)
+            require(capacity >= actions[lane], f'bond {i}: insufficient {lane} fee float at cap')
     for volume in volumes.values():
         volume['projectedAboveFloorBytes'] = volume['freeBytes'] - volume['projectedBytes'] - 12*(1 << 30)
     return dict(rolesIndexedFreeBytes=indexed['indexedFree'], fullLoadActionsPerHolder=actions,
