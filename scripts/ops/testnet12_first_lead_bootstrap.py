@@ -28,7 +28,7 @@ from testnet12_registrant_observation import digest
 from paid_devnet_resume import wire_bytes
 from palw_fleet_pin import identity, selected
 from testnet12_reopen_claims import _parent_rows
-from testnet12_offline_db_migration import check_lead_history, exact_hex, only_fields
+from testnet12_offline_db_migration import check_common_history, check_lead_history, exact_hex, only_fields
 
 EPOCH19 = FIRST_FROM - 2 * SPAN
 OPEN = 32506
@@ -374,6 +374,13 @@ def check_execution(run, pin_bytes, report_bytes, inputs, profile, binary, commi
     require(all(same(receipt.get(k), v) for k, v in expected.items())
             and all(cfg.get(k) == expected[k] for k in ("pinSha256", "profileSha256")),
             "different stopped-DB execution receipt")
+    require(same(cfg.get("leadHistoryThroughBlock"), receipt.get("leadHistoryThroughBlock"))
+            and ("leadHistoryThroughBlock" in cfg) == ("commonPrefix" in report)
+            and ("leadHistoryThroughBlock" in cfg) == ("leadHistoryThroughBlock" in receipt),
+            "different common block in archive receipt")
+    if "commonPrefix" in report:
+        through = exact_hex(cfg["leadHistoryThroughBlock"], 128, "common block in archive input")
+        check_common_history(report, document(pin_bytes), report["firstDaa"], through)
     namespace = preserved.get("namespace")
     require(preserved.get("manifestSha256") == manifest
             and all(uint(preserved.get(k)) and preserved[k] > 0 for k in ("bytes", "files"))
@@ -440,6 +447,50 @@ def exec_census_preview(before, after, pin, report):
                 census=_census_digest(pin["block"], pin["daa"], cohort, mask),
                 lifetimeNonUseConfirmed=False, migrationAuthorized=False, signingAuthorized=False)
 
+def compare_archives(before, after, archives, reader):
+    """Compare four recorded sources. Peer labels are supplied by the collector.
+
+    Equal reports only describe the common interval. Neither a copy with a
+    different manifest nor a local receipt authenticates the originating node.
+    Keep all subsequent uses visible and never turn this into a release vote.
+    """
+    audit_history(before, after)
+    expected = {p["peer"] for p, _ in after}
+    require(len(archives) == len(expected) == 4 and {a[0] for a in archives} == expected,
+            "expected one archive per observed peer")
+    profile, binary, commit = reader
+    through = after[0][1]["point"]["block"]
+    baseline = image = None
+    manifests, receipts = set(), []
+    for peer, pin_file, report_file, inputs in archives:
+        pin_bytes, report_bytes = Path(pin_file).read_bytes(), Path(report_file).read_bytes()
+        pin, report = document(pin_bytes), document(report_bytes)
+        evidence = check_execution(Path(report_file).parent, pin_bytes, report_bytes,
+                                   Path(inputs), Path(profile), Path(binary), commit)
+        require(evidence["manifestSha256"] not in manifests, "repeated archive manifest")
+        manifests.add(evidence["manifestSha256"])
+        current = evidence["binarySha256"]
+        require(image is None or image == current, "archive reader changed")
+        image = current
+        # Validate both independent endpoints. A later use on a single node
+        # must not be hidden by a match at the earlier shared cutoff.
+        full = compare_native(before, pin, report)
+        shared_pin, part = check_common_history(report, pin, report["firstDaa"], through)
+        require(baseline is None or same(baseline, report["commonPrefix"]), "inconsistent common history")
+        baseline = report["commonPrefix"]
+        receipts.append(dict(peer=peer, archiveBlock=pin["block"], archiveDaa=pin["daa"],
+                             additionalBlocks=full["checkedBlocks"] - part["checkedBlocks"],
+                             entireHistoryDigest=full["historyDigest"], entireExecBudget=full["execBudget"],
+                             entireTargetCounts=full["targetCounts"], unattributedAttempts=full["unattributedAttempts"],
+                             execution=evidence))
+    preview = exec_census_preview(before, after, shared_pin, part)
+    return dict(scope="fourArchiveComparisonOnly", sources=receipts, commonBlock=through,
+                checkedBlocks=part["checkedBlocks"], historyDigest=part["historyDigest"],
+                firstDaa=part["firstDaa"], commonCensus=preview, sourceIdentityVerified=False,
+                lifetimeNonUseConfirmed=False, migrationAuthorized=False, signingAuthorized=False,
+                deploymentAuthorized=False, publicRequestsRequired=0)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--carriage", type=Path, help="optional saved 33,240 parent.bin for separate marker scan")
@@ -447,9 +498,19 @@ def main(argv=None):
     parser.add_argument("--exec-census", action="store_true", help="compare an unsigned v4 census against a complete saved interval")
     parser.add_argument("--after", type=Path, help="optional saved epoch-21 census matching the archive pin")
     parser.add_argument("--execution", nargs=4, metavar=("INPUT", "PROFILE", "BINARY", "FULL_COMMIT"))
+    parser.add_argument("--archive", nargs=4, action="append", metavar=("PEER", "PIN", "REPORT", "INPUT"),
+                        help="four saved runs with the same leadHistoryThroughBlock, one per peer")
+    parser.add_argument("--reader", nargs=3, metavar=("PROFILE", "BINARY", "FULL_COMMIT"))
     parser.add_argument("census", type=Path)
     parser.add_argument("streams", type=Path, nargs="*")
     args = parser.parse_intermixed_args(argv)
+    if args.archive or args.reader:
+        if (not args.archive or len(args.archive) != 4 or not args.reader or not args.after
+                or args.native or args.streams or args.execution or args.carriage or args.exec_census):
+            parser.error("four --archive entries require --reader and --after in a separate comparison")
+        before, after = (document(p.read_bytes())["observations"] for p in (args.census, args.after))
+        print(json.dumps(compare_archives(before, after, args.archive, args.reader), indent=2, allow_nan=False))
+        return
     if args.exec_census and not args.after:
         parser.error("--exec-census requires --after and --native")
     if (args.after or args.execution) and not args.native:

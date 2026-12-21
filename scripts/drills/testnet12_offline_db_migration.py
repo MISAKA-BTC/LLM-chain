@@ -644,6 +644,10 @@ def check_archive_memory(required, proc=Path("/proc"), root=Path("/sys/fs/cgroup
 def archive_inputs(path, output, *, first_daa=None):
     cfg = read(path)
     memory = check_archive_memory(cfg.pop("minimumNativeBytes")) if "minimumNativeBytes" in cfg else None
+    through = None
+    if "leadHistoryThroughBlock" in cfg:
+        need(first_daa is not None, "common block requires Lead history mode")
+        through = exact_hex(cfg.pop("leadHistoryThroughBlock"), 128, "common selected block")
     only_fields(cfg, ("backup", "backupManifestSha256", "minimumFreeBytes", "binary", "binarySha256",
                       "profile", "profileSha256", "pin", "pinSha256"), "archival preflight")
     if memory is not None:
@@ -668,6 +672,8 @@ def archive_inputs(path, output, *, first_daa=None):
     if first_daa is not None:
         need(type(first_daa) is int and 0 < first_daa <= pin["daa"], "invalid Lead history start DAA")
         cfg["leadHistoryFirstDaa"] = first_daa
+    if through is not None:
+        cfg["leadHistoryThroughBlock"] = through
     return cfg
 
 
@@ -788,6 +794,41 @@ def check_lead_history(report, pin, first_daa):
             count(earliest, key)
 
 
+def check_common_history(report, pin, first, through):
+    """Keep the full stopped tip bound, even if the shared cutoff is earlier."""
+    check_lead_history(report, pin, first)
+    if through is None:
+        need("commonPrefix" not in report, "unexpected common prefix")
+        return
+    exact_hex(through, 128, "common selected block")
+    common = report.get("commonPrefix")
+    only_fields(common, ("pin", "history"), "common prefix")
+    anchor, part = common["pin"], common["history"]
+    only_fields(anchor, ("genesis", "params", "schedule", "block", "parent", "blue", "daa",
+                         "utxoCommitment", "parentStateRoot", "vestingStateRoot"), "common pin")
+    for name in ("block", "parent", "utxoCommitment", "parentStateRoot", "vestingStateRoot"):
+        exact_hex(anchor[name], 128, name)
+    need(all(anchor[k] == pin[k] for k in ("genesis", "params", "schedule"))
+         and anchor["block"] == through and anchor["parent"] != through
+         and all(type(anchor[k]) is int and 0 < anchor[k] <= pin[k] for k in ("blue", "daa")),
+         "different common anchor")
+    check_lead_history(part, anchor, first)
+    need("commonPrefix" not in part and "execBudget" in part and "execBudget" in report
+         and all(part[k] == report[k] for k in ("priorBlock", "priorDaa"))
+         and part["execBudget"]["writes"] <= report["execBudget"]["writes"]
+         and part["unattributedAttempts"] <= report["unattributedAttempts"],
+         "different common interval")
+    skipped = report["checkedBlocks"] - part["checkedBlocks"]
+    if through == pin["block"]:
+        need(anchor == pin and part == {k: v for k, v in report.items() if k != "commonPrefix"},
+             "common tip does not reproduce full history")
+    else:
+        need(0 < skipped <= pin["blue"] - anchor["blue"] and (skipped == 1) == (through == pin["parent"])
+             and anchor["parent"] not in (pin["block"], pin["parent"]),
+             "out of order common prefix")
+    return anchor, part
+
+
 def archive_in_namespace(cfg, run, parent, input_digest):
     prepare_process_limits()
     backup = Path(cfg["backup"])
@@ -802,6 +843,10 @@ def archive_in_namespace(cfg, run, parent, input_digest):
     first = cfg.get("leadHistoryFirstDaa")
     name = "lead-history" if first is not None else "market"
     mode = ["--lead-history", str(first)] if first is not None else []
+    through = cfg.get("leadHistoryThroughBlock")
+    if through is not None:
+        need(first is not None, "common block requires Lead history mode")
+        mode.extend(["--through", through])
     report_path = run / f"{name}.json"
     started = time.monotonic()
     try:
@@ -818,11 +863,13 @@ def archive_in_namespace(cfg, run, parent, input_digest):
     report = read(report_path)
     pin = cfg["checkpoint"]
     if first is not None:
-        check_lead_history(report, pin, first)
+        check_common_history(report, pin, first, through)
         receipt = dict(schema="misaka.selected-lead-history/v1", scope=report["scope"], ledgerWrites=False,
                        firstDaa=first, historyDigest=report["historyDigest"], checkedBlocks=report["checkedBlocks"],
                        priorBlock=report["priorBlock"], priorDaa=report["priorDaa"],
                        unattributedAttempts=report["unattributedAttempts"])
+        if through is not None:
+            receipt["leadHistoryThroughBlock"] = through
     else:
         need(report["activationAllowed"] is False and report["scope"] == "recorded_market_liabilities_only"
              and all(report[k] == pin[k] for k in ("genesis", "params", "schedule", "block", "blue", "daa", "vestingStateRoot")),

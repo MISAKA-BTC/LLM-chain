@@ -42,7 +42,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Pin {
     genesis: Hash64,
@@ -166,17 +166,22 @@ fn check_history_rows(
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (native_only, history_from, paths) = match args.as_slice() {
-        [flag, paths @ ..] if flag == "--native-scope" => (true, None, paths),
+    let (native_only, history_from, through, paths) = match args.as_slice() {
+        [flag, paths @ ..] if flag == "--native-scope" => (true, None, None, paths),
+        [flag, from, option, block, paths @ ..] if flag == "--lead-history" && option == "--through" => {
+            let daa = from.to_str().ok_or("invalid first DAA")?.parse::<u64>()?;
+            let id = block.to_str().ok_or("invalid common block")?.parse::<Hash64>()?;
+            (false, Some(daa), Some(id), paths)
+        }
         [flag, from, paths @ ..] if flag == "--lead-history" => {
             let daa = from.to_str().ok_or("invalid first DAA")?.parse::<u64>()?;
-            (false, Some(daa), paths)
+            (false, Some(daa), None, paths)
         }
-        paths => (false, None, paths),
+        paths => (false, None, None, paths),
     };
     let [root, overrides, checkpoint] = paths else {
         return Err(
-            "expected [--native-scope | --lead-history FIRST_DAA] FRESH_OVERLAY_DATADIR T12_OVERRIDE_JSON INDEPENDENT_PIN_JSON".into(),
+            "expected [--native-scope | --lead-history FIRST_DAA [--through SELECTED_BLOCK]] FRESH_OVERLAY_DATADIR T12_OVERRIDE_JSON INDEPENDENT_PIN_JSON".into(),
         );
     };
     let pin: Pin = serde_json::from_slice(&fs::read(checkpoint)?)?;
@@ -240,7 +245,7 @@ fn main() -> Result<()> {
     let anchor = CapacityAnchorV1 { block: pin.block, daa_score: pin.daa, blue_score: pin.blue, palw_state: pin.vesting_state_root };
     if let Some((first, state, profile)) = history {
         let statuses = DbStatusesStore::new(db, Empty);
-        let report = lead_history::scan(&consensus, &store, &statuses, &profile, &pin, state, first)?;
+        let report = lead_history::scan(&consensus, &store, &statuses, &profile, &pin, state, first, through)?;
         if management.active_consensus_dir_name()?.as_ref() != Some(&directory) || consensus.get_checked_sink_v1()? != pin.block {
             return Err("archive changed during Lead history scan".into());
         }

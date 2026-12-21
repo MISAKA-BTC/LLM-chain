@@ -25,3 +25,20 @@ python3 -B scripts/drills/testnet12_offline_db_migration.py \
 ## 判定の限界
 
 検査で得られるのは指定範囲に保存された選択枝上の受付履歴。合流の色、未受理の取引、過去の再登録、他の支払経路、将来の発効親までの残区間や独立した全取引の再実行は含まない。受付件数は専用枠の消費件数と異なる。0件でも生涯未使用の判定や公開切替の許可には使えない。有償EXECの資金予約は通常の受付条件で別に確認する。QF1はREVIEW_HOLDを維持する。
+
+## 4台を順次停止した場合の初回EXEC履歴照合
+
+4台で観測した配賦発効後の同じ選択ブロックを先に保存する。各DBには、そのDBを停止したときの独立した先頭pinを用意する。各検査入力の `leadHistoryThroughBlock` に、共通の観測点の完全長ブロックIDを入れる。通常の `--lead-history 32080` 実行で、停止先頭までの全量と、指定ブロックを含む共通部分を同じ走査から出力する。指定点が選択履歴にない場合は停止する。指定を省く従来の単一履歴も読める。
+
+4件の保存元、取得元とpeerの対応、保存時の実行プロセス・取込世代を別途照合する。各REPORTと同じディレクトリに実行時の `receipt.json` と `preserved.json` を置く。親担当の確認用コマンドを以下に示す。
+
+```sh
+PYTHONPATH=scripts/ops:scripts/drills python3 -B scripts/ops/testnet12_first_lead_bootstrap.py \
+  "$BEFORE" --after "$AFTER" --reader "$PROFILE" "$BINARY" "$FULL_COMMIT" \
+  --archive "$PEER1" "$PIN1" "$REPORT1" "$INPUT1" \
+  --archive "$PEER2" "$PIN2" "$REPORT2" "$INPUT2" \
+  --archive "$PEER3" "$PIN3" "$REPORT3" "$INPUT3" \
+  --archive "$PEER4" "$PIN4" "$REPORT4" "$INPUT4"
+```
+
+4件のmanifest重複、取込世代・観測peerの変化、先頭の不整合、共通点までの予算履歴・digest・件数の差を拒否する。peer名は採取側の申告であり、manifestの相違だけで物理的独立性は確定しない。共通点以後の利用は各停止先頭までの記録と発効時の残区間で再照合する。出力の `commonCensus` は共通点時点の比較用。署名・配備や生涯未使用の判定は行わない。

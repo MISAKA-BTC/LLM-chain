@@ -136,6 +136,11 @@ class OfflineMigration(unittest.TestCase):
             with patch.object(migration, "backup_manifest_sha", return_value="a"*64):
                 self.assertEqual(migration.archive_inputs(path, output)["checkpoint"], pin)
                 self.assertEqual(migration.archive_inputs(path, output, first_daa=3)["leadHistoryFirstDaa"], 3)
+                path.write_text(json.dumps(dict(cfg, leadHistoryThroughBlock=pin["block"])))
+                with self.assertRaisesRegex(ValueError, "requires Lead history"):
+                    migration.archive_inputs(path, output)
+                self.assertEqual(migration.archive_inputs(path, output, first_daa=3)["leadHistoryThroughBlock"], pin["block"])
+                path.write_text(json.dumps(cfg))
                 for first in (True, 0, -1, 4):
                     with self.assertRaisesRegex(ValueError, "Lead history start"):
                         migration.archive_inputs(path, output, first_daa=first)
@@ -195,12 +200,26 @@ class OfflineMigration(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 migration.check_lead_history(report, pin, 110)
 
+    def test_prefix_refuses_different_branch_missing_writes_or_mixed_anchor(self):
+        pin, history = self.lead_report()
+        history["execBudget"] = dict(checkedBlocks=8, writes=0, owners=[])
+        shared = dict(history, commonPrefix=dict(pin=pin, history=history))
+        migration.check_common_history(shared, pin, 110, pin["block"])
+        for through, value in ((None, shared), (pin["parent"], shared), (pin["block"], history),
+                               (pin["block"], dict(shared, historyDigest="f"*128)),
+                               (pin["block"], dict(shared, commonPrefix=dict(pin=dict(pin, daa=True), history=history)))):
+            with self.subTest(through=through), self.assertRaises(ValueError):
+                migration.check_common_history(value, pin, 110, through)
+
     def test_archive_overlay_dispatch_preserves_source_and_separates_receipts(self):
         from unittest.mock import Mock, patch
         pin, history = self.lead_report()
         market = dict(pin, scope="recorded_market_liabilities_only", activationAllowed=False, reconciliation="c"*128,
                       openOrders=0, unpaidRefunds=0, unpaidSales=0, unsettledLegs=0)
-        for first, report, valid in ((110, history, True), (110, market, False), (None, market, True), (None, history, False)):
+        history["execBudget"] = dict(checkedBlocks=history["checkedBlocks"], writes=0, owners=[])
+        shared = dict(history, commonPrefix=dict(pin=pin, history=history))
+        for first, report, valid in ((110, history, True), (110, shared, True), (110, market, False),
+                                     (None, market, True), (None, history, False)):
             with self.subTest(first=first, scope=report["scope"]), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp).resolve()
                 run, backup = root / "run", root / "backup"
@@ -215,10 +234,14 @@ class OfflineMigration(unittest.TestCase):
                     cfg[key], cfg[key+"Sha256"] = str(path), migration.sha(path)
                 if first is not None:
                     cfg["leadHistoryFirstDaa"] = first
+                if "commonPrefix" in report:
+                    cfg["leadHistoryThroughBlock"] = pin["block"]
                 app = run / "archive/app"
 
                 def fake_tool(args, **kwargs):
                     flags = ["--lead-history", "110"] if first is not None else []
+                    if "commonPrefix" in report:
+                        flags += ["--through", pin["block"]]
                     self.assertEqual(args, [cfg["binary"], *flags, app / migration.DATA_DIRECTORY, cfg["profile"], cfg["pin"]])
                     self.assertEqual(kwargs["cwd"], run / "archive")
                     kwargs["stdout"].write(json.dumps(report).encode())
@@ -247,6 +270,7 @@ class OfflineMigration(unittest.TestCase):
                     if first is not None:
                         self.assertFalse((run / "market.json").exists())
                         self.assertEqual(receipt["historyDigest"], history["historyDigest"])
+                        self.assertEqual(receipt.get("leadHistoryThroughBlock"), cfg.get("leadHistoryThroughBlock"))
                         self.assertEqual(receipt["unattributedAttempts"], 2)
                         self.assertIs(receipt["ledgerWrites"], False)
                     else:

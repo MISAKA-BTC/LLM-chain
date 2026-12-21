@@ -360,6 +360,76 @@ class Bootstrap(TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             preview()
 
+    def test_four_independent_stopped_tips_compare_one_common_prefix(self):
+        pin, report = self.exec_report()
+        promoted = self.history.promoted()
+        after = self.history.fleet(promoted)
+        for key in ("block", "blue", "daa", "utxoCommitment"):
+            pin[key] = report[key] = promoted["point"][key]
+        pin.update(parent=promoted["point"]["parent"], parentStateRoot=promoted["point"]["palwCommitment"])
+        report.update(models=[], unattributedAttempts=0, unattributed=dict(missingBudget=0, attempts=0, riders=0))
+        report["execBudget"].update(writes=0, owners=[])
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def write(path, value):
+                path.write_bytes(json.dumps(value).encode())
+                return audit.sha256(path.read_bytes()).hexdigest()
+            def pack(i, manifest, corrupt=False):
+                run = root / str(i)
+                run.mkdir(exist_ok=True)
+                # All four tips share the cutoff DAA, with one extra child per tip.
+                tip = dict(pin, block=f"{i+16:02x}"*64, blue=pin["blue"]+1, parent=pin["block"])
+                full = dict(report, block=tip["block"], blue=tip["blue"], historyDigest=f"{i+32:02x}"*64,
+                            checkedBlocks=1201, execBudget=dict(report["execBudget"], checkedBlocks=1201),
+                            commonPrefix=dict(pin=pin, history=deepcopy(report)))
+                if corrupt:
+                    full["commonPrefix"]["history"]["historyDigest"] = "ac"*64
+                cfg = dict(pinSha256=write(run/"pin", tip), binarySha256=audit.sha256(binary.read_bytes()).hexdigest(),
+                           profileSha256=audit.sha256(profile.read_bytes()).hexdigest(),
+                           leadHistoryThroughBlock=pin["block"], backupManifestSha256=manifest)
+                receipt = dict(schema="misaka.selected-lead-history/v1", activationAllowed=False, ledgerWrites=False,
+                               inputSha256=write(run/"input", cfg), sourceManifestSha256=manifest,
+                               reportSha256=write(run/"lead-history.json", full))
+                for k in ("pinSha256", "binarySha256", "profileSha256", "leadHistoryThroughBlock"):
+                    receipt[k] = cfg[k]
+                for k in ("scope", "firstDaa", "historyDigest", "checkedBlocks", "priorBlock", "priorDaa", "unattributedAttempts"):
+                    receipt[k] = full[k]
+                write(run/"receipt.json", receipt)
+                write(run/"preserved.json", dict(manifestSha256=manifest, files=4, bytes=100,
+                      namespace=dict(backupReadOnly=True, interfaces=["lo"], parent=dict(net="n1", mnt="m1"),
+                                     child=dict(net="n2", mnt="m2"))))
+                return ["--archive", str(i), str(run/"pin"), str(run/"lead-history.json"), str(run/"input")]
+
+            profile, binary = root/"profile", root/"binary"
+            write(profile, {})
+            commit = "12"*20
+            elf = bytearray(64)
+            elf[:6] = b"\x7fELF\x02\x01"
+            struct.pack_into("<H", elf, 18, 62)
+            binary.write_bytes(elf + commit.encode())
+            write(root/"before", dict(observations=self.before))
+            write(root/"after", dict(observations=after))
+            args = [str(root/"before"), "--after", str(root/"after"), "--reader", str(profile), str(binary), commit]
+            for i in range(4):
+                args.extend(pack(i, str(i+1)*64))
+            with redirect_stdout(StringIO()) as stream:
+                audit.main(args)
+            result = json.loads(stream.getvalue())
+            self.assertEqual([s["additionalBlocks"] for s in result["sources"]], [1]*4)
+            self.assertEqual(result["commonCensus"]["unusedMask"], 1)
+            self.assertFalse(result["migrationAuthorized"] or result["sourceIdentityVerified"])
+            with self.assertRaisesRegex(ValueError, "one archive per"):
+                audit.main(args[:-5]+args[-10:-5])
+            pack(3, "2"*64)
+            with self.assertRaisesRegex(ValueError, "repeated archive manifest"):
+                audit.main(args)
+            pack(3, "4"*64, corrupt=True)
+            with self.assertRaisesRegex(ValueError, "inconsistent common history"):
+                audit.main(args)
+            (root/"3"/"failed.json").touch()
+            with self.assertRaisesRegex(ValueError, "failed archive"):
+                audit.main(args)
+
     def test_after_pin_checks_legacy_roll_and_does_not_join_a_different_anchor(self):
         pin, report = self.native()
         promoted = self.history.promoted()

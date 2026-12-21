@@ -236,6 +236,47 @@ impl History {
     }
 }
 
+// Keep the complete tip report even if the four archives stopped at different
+// heights. Start a second digest at the exact selected block, including its
+// delta. A same-DAA sibling or a missing ancestor cannot stand in for it.
+struct Interval {
+    pin: Pin,
+    stream: blake2b_simd::State,
+    history: History,
+    blocks: u64,
+}
+
+impl Interval {
+    fn new(pin: Pin, first: u64) -> Result<Self> {
+        let mut stream = blake2b_simd::Params::new().hash_length(64).key(b"MISAKA/T12/lead-history/v1").to_state();
+        borsh::to_writer(&mut stream, &(pin.genesis, &pin.params, &pin.schedule, first, pin.block, pin.vesting_state_root))?;
+        Ok(Self { pin, stream, history: History::default(), blocks: 0 })
+    }
+
+    fn push(&mut self, delta: &PalwStateDeltaV2, parent: Hash64, root: Hash64) -> Result<()> {
+        self.history.observe(delta).map_err(|e| format!("Lead history at {}: {e}", delta.point.block))?;
+        borsh::to_writer(&mut self.stream, &(delta.point, parent, root))?;
+        borsh::to_writer(&mut self.stream, &delta.entries)?;
+        self.blocks += 1;
+        Ok(())
+    }
+
+    fn finish(&self, first: u64, id: Hash64, prior_daa: u64) -> Result<serde_json::Value> {
+        let (history, pin, n) = (&self.history, &self.pin, self.blocks);
+        let models: Vec<_> = history.models.iter().map(|(id, counts)| json!({"model":id, "counts":counts})).collect();
+        let exec: Vec<_> = history.exec.iter().map(|(model, counts)| json!({"model":model, "counts":counts})).collect();
+        Ok(json!({
+            "execBudget":{"checkedBlocks":n, "writes":history.exec_writes, "owners":exec},
+            "scope":"selected_lead_history_only","activationAllowed":false,"ledgerWrites":false,
+            "genesis":pin.genesis,"params":pin.params,"schedule":pin.schedule,"block":pin.block,"daa":pin.daa,"blue":pin.blue,
+            "vestingStateRoot":pin.vesting_state_root,"utxoCommitment":pin.utxo_commitment,
+            "firstDaa":first,"priorBlock":id,"priorDaa":prior_daa,"checkedBlocks":n,
+            "historyDigest":self.stream.finalize().to_hex().as_str(),"models":models,"unattributedAttempts":history.unattributed(),
+            "unattributed":{"missingBudget":history.missing_budget, "attempts":history.unassigned_attempts, "riders":history.unassigned_riders},
+        }))
+    }
+}
+
 pub(super) fn scan(
     api: &dyn ConsensusApi,
     store: &DbPalwStateV2Store,
@@ -244,6 +285,7 @@ pub(super) fn scan(
     pin: &Pin,
     mut state: NativeChainStateV1,
     first: u64,
+    through: Option<Hash64>,
 ) -> Result<serde_json::Value> {
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing T12 rules".into()) };
     if first == 0 || first > pin.daa || !api.is_chain_block(pin.block)? {
@@ -254,10 +296,8 @@ pub(super) fn scan(
     if (header.daa_score, header.blue_score) != (pin.daa, pin.blue) {
         return Err("mixed tip scores".into());
     }
-    let mut stream = blake2b_simd::Params::new().hash_length(64).key(b"MISAKA/T12/lead-history/v1").to_state();
-    borsh::to_writer(&mut stream, &(pin.genesis, &pin.params, &pin.schedule, first, pin.block, pin.vesting_state_root))?;
-    let mut history = History::default();
-    let mut n = 0u64;
+    let mut full = Interval::new(pin.clone(), first)?;
+    let mut common = None;
     // The first DAA may have many selected children. Require an actual
     // predecessor below it, including when an increase skipped that DAA.
     while header.daa_score >= first {
@@ -280,9 +320,18 @@ pub(super) fn scan(
         {
             return Err(format!("inconsistent selected delta at {id}").into());
         }
-        history.observe(&delta).map_err(|e| format!("Lead history at {id}: {e}"))?;
-        borsh::to_writer(&mut stream, &(delta.point, parent, root))?;
-        borsh::to_writer(&mut stream, &delta.entries)?;
+        if through == Some(id) {
+            let at = Pin {
+                block: id, parent, daa: header.daa_score, blue: header.blue_score,
+                utxo_commitment: header.utxo_commitment, parent_state_root: parent_root,
+                vesting_state_root: root, ..pin.clone()
+            };
+            common = Some(Interval::new(at, first)?);
+        }
+        full.push(&delta, parent, root)?;
+        if let Some(part) = &mut common {
+            part.push(&delta, parent, root)?;
+        }
         state = state.into_delta_v1(&delta, &bundle.state, true).map_err(|e| format!("undo at {id}: {e:?}"))?;
         let matches_parent = match state.last_point() {
             Some(p) => (p.block, p.daa_score, p.blue_score) == (parent, previous.daa_score, previous.blue_score),
@@ -293,7 +342,7 @@ pub(super) fn scan(
         }
         id = parent;
         header = previous;
-        n += 1;
+        let n = full.blocks;
         if n % 256 == 0 {
             audit_log(format_args!("Lead history checked {n} deltas, next {id} DAA {}", header.daa_score));
         }
@@ -303,17 +352,15 @@ pub(super) fn scan(
     if hash(&header) != id {
         return Err("unverified Lead history predecessor".into());
     }
-    let models: Vec<_> = history.models.iter().map(|(id, counts)| json!({"model":id, "counts":counts})).collect();
-    let exec: Vec<_> = history.exec.iter().map(|(model, counts)| json!({"model":model, "counts":counts})).collect();
-    Ok(json!({
-        "execBudget":{"checkedBlocks":n, "writes":history.exec_writes, "owners":exec},
-        "scope":"selected_lead_history_only","activationAllowed":false,"ledgerWrites":false,
-        "genesis":pin.genesis,"params":pin.params,"schedule":pin.schedule,"block":pin.block,"daa":pin.daa,"blue":pin.blue,
-        "vestingStateRoot":pin.vesting_state_root,"utxoCommitment":pin.utxo_commitment,
-        "firstDaa":first,"priorBlock":id,"priorDaa":header.daa_score,"checkedBlocks":n,
-        "historyDigest":stream.finalize().to_hex().as_str(),"models":models,"unattributedAttempts":history.unattributed(),
-        "unattributed":{"missingBudget":history.missing_budget, "attempts":history.unassigned_attempts, "riders":history.unassigned_riders},
-    }))
+    let mut result = full.finish(first, id, header.daa_score)?;
+    if through.is_some() {
+        let part = common.ok_or("requested common block absent from verified selected history")?;
+        result["commonPrefix"] = json!({
+            "pin": &part.pin,
+            "history": part.finish(first, id, header.daa_score)?,
+        });
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -469,6 +516,35 @@ mod tests {
         assert_eq!(history.models[&h(33)].attempts, 1);
         delta.entries = vec![write(5, Some(unknown), Some(known))];
         assert!(history.observe(&delta).is_err());
+    }
+
+    #[test]
+    fn archive_stopped_later_preserves_common_digest_and_counts_equal_daa_children_separately() {
+        let pin = Pin {
+            genesis: h(1), params: "profile".into(), schedule: "schedule".into(),
+            block: h(81), parent: h(80), daa: 32506, blue: 81, utxo_commitment: h(4),
+            parent_state_root: h(5), vesting_state_root: h(6),
+        };
+        let mut earlier = Interval::new(pin.clone(), 32506).unwrap();
+        let mut later = Interval::new(Pin {
+            block: h(82), parent: h(81), blue: 82, vesting_state_root: h(7), ..pin.clone()
+        }, 32506).unwrap();
+        let a = admission(81, 81, Origin::Attempt);
+        let b = admission(82, 82, Origin::Rider);
+        earlier.push(&a, h(80), h(6)).unwrap();
+        later.push(&b, h(81), h(7)).unwrap();
+        let mut prefix = Interval::new(pin, 32506).unwrap();
+        for interval in [&mut later, &mut prefix] {
+            interval.push(&a, h(80), h(6)).unwrap();
+        }
+        let prefix = prefix.finish(32506, h(80), 32505).unwrap();
+        let full = later.finish(32506, h(80), 32505).unwrap();
+        assert_eq!(prefix, earlier.finish(32506, h(80), 32505).unwrap());
+        assert_ne!(prefix["historyDigest"], full["historyDigest"]);
+        assert_eq!(prefix["checkedBlocks"], 1);
+        assert_eq!(full["checkedBlocks"], 2);
+        assert_eq!(prefix["models"][0]["counts"]["riders"], 0);
+        assert_eq!(full["models"][0]["counts"]["riders"], 1);
     }
 
     #[test]
