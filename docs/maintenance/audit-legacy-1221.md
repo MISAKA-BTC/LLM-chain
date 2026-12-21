@@ -15,4 +15,5 @@
 
 - `git diff --check` と変更した Rust 7ファイルの rustfmt 構文読取を実施。型検査、実行試験、公開実証は親の統合検証で扱う。
 - core の `panel_gain_fixture_does_not_change_serialized_params_or_the_court_fence` を追加。`spec1_production_schedule_is_gated_on_the_slice_fence`、`rfc18_gate_c_is_the_identity_below_its_fence_and_on_every_shipped_network`、`the_tiered_roll_is_the_same_after_reorg_ibd_and_restart`、consensus の `g14_kernel_route_e2e` と `moe2_reservation` を含める。配布用グラフで core の private feature が無効かを試験用グラフとは別に確認する。
-- `with_test_only_lattice_windows_v1` は kaspad の通常テストでも使用する。開発依存の feature が異なるため今回は保持。MOE1 は core で同名識別子を検出せず。別名経路の不存在や過去全世代の再生は未証明。
+- `with_test_only_lattice_windows_v1` は core の単体試験と kaspad の開発依存 `test-lattice-windows` に限定。`cargo tree --offline --locked` で kaspad の開発依存込みでは有効、Linux 配布用の kaspad/evm・CLI・DNS seeder の通常・ビルド依存では無効と確認。配布検査に同 feature を含む模擬行を追加すると拒否された。コンパイルと実行試験は統合担当に委ねる。
+- MOE1 は core で同名識別子を検出せず。別名経路の不存在や過去全世代の再生は未証明。
