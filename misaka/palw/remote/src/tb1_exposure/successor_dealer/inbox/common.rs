@@ -72,7 +72,7 @@ pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 
     }
     let check = || -> io::Result<()> {
         for purpose in RecoveryPurpose::ORDERED {
-            entry(&dir, epoch.round_ref(purpose), b"coeff", seat, seat, seat).read::<4>(storage)?;
+            read_input::<4>(&dir, epoch.round_ref(purpose), "coeff", seat, seat, seat, storage)?;
         }
         finish_publication(&root_fd, &dir, &marker, &epoch.assignment.as_bytes())
     };
@@ -104,12 +104,47 @@ pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 
     check()
 }
 
+// Include only public routing information in diagnostics. A missing cross
+// during Ready is a different condition from a missing dealer row on send.
+fn read_input<const N: usize>(
+    dir: &Path, round: Hash64, kind: &'static str, dealer: usize, holder: usize, peer: usize, storage: &[u8; 32],
+) -> io::Result<[Tb1Field; N]> {
+    entry(dir, round, kind.as_bytes(), dealer, holder, peer).read(storage).map_err(|e| {
+        io::Error::new(e.kind(), format!("VSS {kind} round={round} dealer={dealer} holder={holder} peer={peer}: {e}"))
+    })
+}
+
+/// Read-only scheduling hint for a cross-check sent by this seat. Only a
+/// missing inbound row can be pending. Neither local custody errors nor
+/// unauthenticated data authorize a transfer. The send path reopens the pair.
+pub fn cross_row_available(
+    root: &Path, epoch: &CommonVssEpoch, purpose: RecoveryPurpose, dealer: usize, sender: usize, storage: &[u8; 32],
+) -> io::Result<bool> {
+    cross_row_available_at(&directory(root, epoch), epoch.round_ref(purpose), dealer, sender, storage)
+}
+
+fn cross_row_available_at(dir: &Path, round: Hash64, dealer: usize, sender: usize, storage: &[u8; 32]) -> io::Result<bool> {
+    if dealer >= 4 || sender >= 4 {
+        return Err(invalid("unknown common duty seat"));
+    }
+    // A missing local polynomial or custody directory is never pending.
+    read_input::<4>(dir, round, "coeff", sender, sender, sender, storage)?;
+    if dealer == sender {
+        return Ok(true);
+    }
+    match read_input::<4>(dir, round, "row", dealer, sender, dealer, storage) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 fn pair(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8; 32]) -> io::Result<([Tb1Field; 2], [Tb1Field; 2])> {
     if dealer == holder {
-        let coeff = entry(dir, round, b"coeff", dealer, holder, holder).read(storage)?;
+        let coeff = read_input(dir, round, "coeff", dealer, holder, holder, storage)?;
         Ok(bootstrap_dealer_pair(coeff, Tb1BootstrapPlan::coordinates()[holder]))
     } else {
-        let [a, b, c, d] = entry(dir, round, b"row", dealer, holder, dealer).read(storage)?;
+        let [a, b, c, d] = read_input(dir, round, "row", dealer, holder, dealer, storage)?;
         Ok(([a, b], [c, d]))
     }
 }
@@ -175,7 +210,7 @@ fn transfer_bound_in_scope(
                 body.extend(v.to_bytes());
             }
         } else {
-            let coeff = entry(&dir, round, b"coeff", dealer, dealer, dealer).read(storage)?;
+            let coeff = read_input(dir, round, "coeff", dealer, dealer, dealer, storage)?;
             let (row, col) = bootstrap_dealer_pair(coeff, Tb1BootstrapPlan::coordinates()[recipient]);
             for v in row.into_iter().chain(col) {
                 body.extend(v.to_bytes());
@@ -198,7 +233,7 @@ fn inputs(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8
     let local = pair(dir, round, dealer, holder, storage)?;
     let mut incoming = [None; 4];
     for (peer, fields) in incoming.iter_mut().enumerate().filter(|(peer, _)| *peer != holder) {
-        *fields = Some(entry(dir, round, b"cross", dealer, holder, peer).read(storage)?);
+        *fields = Some(read_input(dir, round, "cross", dealer, holder, peer, storage)?);
     }
     Ok((local, incoming))
 }
@@ -362,6 +397,63 @@ mod tests {
         assert_eq!(retain_ready_output(dir.path(), round, 1, 0, first, value, &key).unwrap(), message);
         assert!(retain_ready_output(dir.path(), round, 1, 0, other, value, &key).is_err());
         assert_eq!(count(), 2);
+    }
+
+    #[test]
+    fn cross_selection_waits_only_for_the_matching_dealer_row_and_reopens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let round = Hash64::from_bytes([21; 64]);
+        let storage = [92; 32];
+        let body = [0; 4 * 66];
+        let fields = decode_fields::<4>(&body).unwrap();
+        let available = |dealer| cross_row_available_at(root, round, dealer, 1, &storage);
+        assert!(available(1).is_err());
+        assert!(available(2).is_err());
+        assert!(available(4).is_err());
+        let coeff = entry(root, round, b"coeff", 1, 1, 1);
+        save(&coeff, &storage, &body, fields).unwrap();
+        assert!(available(1).unwrap());
+        assert!(!available(2).unwrap());
+        let row = entry(root, round, b"row", 2, 1, 2);
+        assert!(!row.path.exists());
+        save(&row, &storage, &body, fields).unwrap();
+        assert!(available(2).unwrap());
+        assert!(!available(3).unwrap());
+        assert!(cross_row_available_at(root, round, 2, 1, &[93; 32]).is_err());
+        // A receipt for another dealer cannot be copied into this route.
+        let other = entry(root, round, b"row", 3, 1, 3);
+        std::fs::copy(&row.path, &other.path).unwrap();
+        assert_eq!(available(3).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        std::fs::write(&row.path, b"torn").unwrap();
+        assert_eq!(available(2).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        std::fs::remove_file(&coeff.path).unwrap();
+        assert!(available(0).is_err());
+    }
+
+    #[test]
+    fn a_received_cross_never_substitutes_for_a_row_or_another_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let round = Hash64::from_bytes([22; 64]);
+        let storage = [93; 32];
+        let four = [0; 4 * 66];
+        let two = [0; 2 * 66];
+        let get = || inputs(root, round, 2, 1, &storage);
+        let cross = |peer| {
+            save(&entry(root, round, b"cross", 2, 1, peer), &storage, &two, decode_fields::<2>(&two).unwrap()).unwrap();
+        };
+        cross(3);
+        let missing = get().unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert!(missing.to_string().contains("VSS row"));
+        save(&entry(root, round, b"row", 2, 1, 2), &storage, &four, decode_fields::<4>(&four).unwrap()).unwrap();
+        cross(0);
+        let missing = get().unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert!(missing.to_string().contains("dealer=2 holder=1 peer=2"));
+        cross(2);
+        assert!(get().is_ok());
     }
 
     #[test]
