@@ -294,6 +294,41 @@ fn ordinary_t12_unsigned_intent_cannot_reopen_intake_after_restart() {
 }
 
 #[test]
+fn ordinary_t12_started_key02_requires_the_original_packet_without_reopening_keys() {
+    let custody = tempfile::tempdir().unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let reopen = || {
+        let mut worker = ordinary_worker(custody.path());
+        worker.journal = journal.path().into();
+        worker.restore_intents().unwrap();
+        worker
+    };
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
+    let mut first = reopen();
+    first.reserve_intent(&original, 32_101).unwrap();
+    assert_eq!(reopen().signing_record(&original, 32_102, true).unwrap(), (0, None));
+
+    // Journal boundary only. The quote is never submitted to native verification.
+    let packet = original.quote_packet();
+    let name = format!("common-role-keys-{}-{}", original.assignment, original.seat);
+    retain_once(custody.path(), &name, &packet[8..8 + common_keys::BODY_LEN]).unwrap();
+    let mut restarted = reopen();
+    let error = restarted.signing_record(&original, 32_102, true).unwrap_err();
+    assert!(error.to_string().contains("SigningStateUncertain"));
+    assert_eq!(restarted.intents, vec![original.clone()]);
+    let other = Intent { seat: 1, ..original.clone() };
+    restarted.check_unsigned_key02(&other).unwrap();
+    assert!(restarted.reserve_intent(&other, 32_102).is_err());
+
+    let path = restarted.name(0, "packet");
+    retain_once(journal.path(), &path, &packet).unwrap();
+    assert_eq!(reopen().signing_record(&original, 33_099, false).unwrap(), (0, Some(packet)));
+    assert!(reopen().signing_record(&original, 33_100, true).is_err());
+    std::fs::remove_file(journal.path().join(path)).unwrap();
+    assert!(reopen().signing_record(&original, 32_102, true).is_err());
+}
+
+#[test]
 fn expired_predecessor_keeps_the_original_intent_for_a_selected_reorg() {
     let dir = tempfile::tempdir().unwrap();
     let mut worker = ordinary_worker(dir.path());

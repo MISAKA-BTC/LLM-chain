@@ -403,10 +403,11 @@ impl Worker {
                 self.check_original_packet(index, old)?;
                 let daa = native.get_virtual_daa_score();
                 self.time(daa, false)?;
-                if self.staged_duty() && (!new_payload_allowed || daa >= self.terms.expires_daa) {
-                    if bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::PAYLOAD_LEN)?.is_none() {
-                        return Ok(());
-                    }
+                let drain_only = !new_payload_allowed || daa >= self.terms.expires_daa;
+                if self.staged_duty() && (self.terms.version == 3 || drain_only)
+                    && bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::PAYLOAD_LEN)?.is_none() {
+                    self.check_unsigned_key02(old)?;
+                    if drain_only { return Ok(()); }
                 }
                 found = Some(old.clone());
                 return Ok(());
@@ -422,8 +423,10 @@ impl Worker {
             self.check_duty(state, assignment, seat, native.get_virtual_daa_score())?;
             if self.original_binding() {
                 self.check_original(state, assignment, point.daa_score)?;
-                found = Some(Intent { parent_assignment: epoch.assignment, parent_authority, generation: generation + 1,
-                    assignment, seat: seat as u8, terms: Hash64::default(), proposal: Vec::new() });
+                let intent = Intent { parent_assignment: epoch.assignment, parent_authority, generation: generation + 1,
+                    assignment, seat: seat as u8, terms: Hash64::default(), proposal: Vec::new() };
+                self.check_unsigned_key02(&intent)?;
+                found = Some(intent);
                 return Ok(());
             }
             if !default_schedule::required_for_assignment(&self.params, state, assignment, point.daa_score)? {
@@ -537,12 +540,25 @@ impl Worker {
         }
         Ok(())
     }
+    // The common key helper syncs the body in custody immediately before
+    // signing. A v3 intent alone can resume, but after that write a missing
+    // packet cannot be distinguished from the loss of a signed original.
+    fn check_unsigned_key02(&self, intent: &Intent) -> io::Result<()> {
+        if self.terms.version == 3 {
+            let name = format!("common-role-keys-{}-{}", intent.assignment, intent.seat);
+            if bounded_packet(&self.root.join(name), common_keys::BODY_LEN)?.is_some() {
+                return Err(invalid("SigningStateUncertain: retained KEY02 body requires its original signed packet"));
+            }
+        }
+        Ok(())
+    }
     fn signing_record(&mut self, intent: &Intent, daa: u64, admission: bool) -> io::Result<(usize, Option<Vec<u8>>)> {
         let existing = self.intents.iter().position(|old| old == intent);
         if let Some(index) = existing {
             self.check_original_packet(index, intent)?;
         } else if self.staged_duty() {
             self.check_signing_window(daa, admission, false)?;
+            self.check_unsigned_key02(intent)?;
             self.check_staged_custody()?;
         }
         let index = self.reserve_intent(intent, daa)?;
@@ -554,6 +570,7 @@ impl Worker {
         if self.isolated_generation() && existing.is_some() != saved.is_some() {
             return Err(invalid("SigningStateUncertain: inconsistent isolated duty packet and intent"));
         }
+        if saved.is_none() { self.check_unsigned_key02(intent)?; }
         self.check_signing_window(daa, admission, saved.is_some())?;
         Ok((index, saved))
     }
